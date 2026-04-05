@@ -140025,7 +140025,10 @@
       "type": "IMAGE"
     }
   ],
-  "paletteMap": null,
+  "paletteMap": {
+    "paletteCollection": "c466ffeb-9f93-45d0-b7cb-337527d5f0e7",
+    "paletteMap": "da10346f-6964-4998-8798-326ea0455d26"
+  },
   "pluginMetadata": {
     "com.fraymakers.FraymakersMetadata": {
       "objectType": "CHARACTER",
