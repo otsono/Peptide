@@ -117,3 +117,24 @@ worker). VERIFIED live:
   (Character.hx:769) ← [engine] ctor:271 ← [engine].createCharacter:96
   ← [engine]:1424. A content sub-field our manual load left unpopulated (full trace:
   docs/sandbag_spawn_crash.log). RE in progress to pin the null + the extra load step.
+
+## Character.hx:769 crash root cause (RE high-conf) + SPR:0 confirmed
+The null at Character.hx:769 = `m_buriedCharacterVfx.animation` (Vfx field 37). The Vfx
+is non-null but its `.animation` is null because `[engine].getSprite(spriteContent)`
+(spriteContent = statsProps.spriteContent = "sandbag") returns null → `[engine]`
+(RM static field 24) has no "sandbag" entry. `Vfx.[engine]` only builds the
+animation when getSprite is non-null, else logs "Vfx id not found".
+- Cache populated only by `[engine]` ← `[engine]` ←
+  the `_mediaLoadCallback` closure (findex 25757) installed in [engine] field 26 by
+  `[engine]`, RUN by `[engine]` (op0-5 CallClosure field26).
+- Our `l` command does [engine](→loadComplete→loadMedia installs field26) THEN
+  [engine] (should run it) THEN [engine]. **But `l` probe reports SPR:0** —
+  [engine]("sandbag") null after load. So the preload either didn't run, found no
+  sprite media in the [engine], or cached under a different (namespaced) key.
+- Key findexes: getSprite=18302, [engine]=18289, [engine]=18255,
+  preloadPxfSpriteEntity=1852, _mediaLoadCallback closure=25757, loadMedia=1865,
+  Character.__constructor__=5108, Vfx.__constructor__=4671, spawnVfx=2507, Vfx.animation=field37,
+  Character.m_buriedCharacterVfx=field234, statsProps.spriteContent=t1937 field86,
+  [engine]=RM field24.
+NEXT: why [engine]'s media callback didn't populate [engine] for our resource
+(+ the concrete fix). RE running (wf after whggctm7d).
