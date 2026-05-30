@@ -100,3 +100,20 @@ Key findexes: [engine]=2496, [engine]=18288, [engine]=18287,
 get_Data=1814 (_data=AbsRes field8), get_ResType=1813, [engine]=1839 (field15),
 [engine]=1826, load(RM)=18242, load(AbsRes)=1845, [engine]=1842,
 [engine].[engine] = type 393 field 17.
+
+## *** BREAKTHROUGH: custom .fra loads + spawns headless (2026-05-30) ***
+The `l` harness command (commit f3ed22d6) builds a PXF Resource and calls
+`Resource.[engine]` DIRECTLY on the main thread (bypassing the dead UGC
+worker). VERIFIED live:
+- `L:private::sandbag KEY=sandbag` — [engine] non-null (`_data` populated),
+  [engine] populated, keyed by bare `sandbag`. Engine stable after.
+- IDs: [engine] key = `private::sandbag` (namespace::id); content-map key = `sandbag`.
+  So the correct launch arg is the 3-part `private::sandbag.sandbag`
+  ([engine] → resourceId `private::sandbag` + contentId `sandbag`).
+- `s private::sandbag.sandbag thespire commandervideoassist` → **LAUNCHED**; match inits,
+  onMatchReady→[engine] FINDS the content entry and calls createCharacter. This is
+  past the 4-session "resource not in pool" blocker.
+- NEW crash (deeper, tractable): `Null access` in `[engine]`
+  (Character.hx:769) ← [engine] ctor:271 ← [engine].createCharacter:96
+  ← [engine]:1424. A content sub-field our manual load left unpopulated (full trace:
+  docs/sandbag_spawn_crash.log). RE in progress to pin the null + the extra load step.
