@@ -81,3 +81,13 @@ Steam-gated too.
    `[engine]` non-null. Verify buzzwole-style is out of scope; verify
    **sandbag spawns** (no error.log). Then proceed to criteria #4–6
    (moves via internal funcs, animation capture, physics telemetry).
+
+## Task #6 prep (internal move dispatch) — found statically
+Character move API ([engine]), the "drive moves WITHOUT keypresses" lever:
+- [engine] (argc 2)  — entity.playCState(CState.X); converted Script.hx
+  already uses this (e.g. CState.JAB2). PRIMARY lever.
+- [engine] (argc 3), [engine] (argc 2), [engine], [engine]
+Plan: once spawn works, harness `m <stateId>` command = get [engine] player
+Character, call playCState with the CState enum value for the move. Physics
+telemetry (#7) = read Character position/velocity fields each tick. Capture (#8)
+= screencapture per frame after seeking state.
