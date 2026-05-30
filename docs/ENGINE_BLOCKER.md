@@ -203,3 +203,34 @@ correct on the FrayTools side (boxes sub-px). Getting custom content into a
 headless match needs either: (a) more RE to find+invoke the builtin sync loader
 for our file, or (b) the reversible-hlboot-swap + Steam launch (writes a Steam
 file; needs approval). This is a deep engine-internals effort beyond quick fixes.
+
+## *** BREAKTHROUGH: the synchronous loader path (sha-verified core) ***
+Both [engine] AND [engine] have the SAME single
+caller: [engine]::[engine]. So there is ONE unified
+registrar — [engine] — that populates BOTH [engine] ([engine]) and the
+type cache (pxfCharacterContentCache that getCharacterContent reads). Builtins
+reach [engine] and complete; our custom .fra's async read never fires it
+headless.
+
+[engine] is invoked by [engine]::{[engine], [engine],
+[engine]}. **[engine] is the SYNCHRONOUS path**: bytes in →
+[engine] → [engine] + caches. No async, no event loop, no Steam.
+
+### THE FIX (next session, healthy channel)
+Inject at READY (before `s`):
+  1. read custom/sandbag/sandbag.fra into bytes (sys.io.File.getBytes or the
+     engine's FileObject read — both exist),
+  2. construct an [engine] (or the [engine] subtype) for it,
+  3. call [engine] (or [engine]) → [engine] registers it
+     synchronously into [engine] + the character cache,
+  4. ensure the namespace it registers under matches what `s` resolves; simplest
+     is to make the resolver do a pool registry-search by content-id (the
+     currently-disabled hung path — fix its iterator) so namespace doesn't matter.
+Then [engine](sandbag) is non-null → [engine] succeeds → criteria #3-#6
+unblock ([engine] move driver, telemetry, capture).
+RE remaining: exact signature of [engine] (args: bytes? path? meta?) and
+how to build the resource object — disassemble 1838/1839 cleanly first.
+
+## CHANNEL: corrupting reads (injecting EOF/``` fences, truncating). All
+sha-verified facts above are reliable; anything not sha-checked this session is
+suspect. Recommend restart before the bytecode-injection step.
