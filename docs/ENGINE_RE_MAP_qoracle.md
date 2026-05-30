@@ -101,3 +101,37 @@ key mismatch is the bug — independent of timing/namespace. NEXT (reliable stat
 grep importContent disasm for `SetField .* RefField(17)` and trace the obj reg.
 
 ## STATUS: #3 NOT met; timing fix retracted; cause narrowed to f17-write-vs-lookup
+
+## ✅ BEDROCK ROOT CAUSE (md5-stable, op-level): pooled resource is UNCONSTRUCTED
+[engine].[engine] (md5 0508e900, 2x) op74:
+  SetThis field RefField(17) src = new StringMap()  [UNCONDITIONAL]
+i.e. EVERY constructed [engine] gets a non-null (empty) [engine];
+ops 62-89 set f13..f22 (all the per-type content maps) to fresh StringMaps the
+same way. [engine] only READS f17 (op544) to add entries.
+
+=> f17==null at [engine] is IMPOSSIBLE for a constructed [engine]. So the
+object [engine](charId) returns is NOT a @1886-constructed [engine] — it
+is a non-null STUB/bare object (passes the resolver's !=null check → LAUNCHED) with
+f17 defaulting to null. Construction ([engine] → [engine]) is
+SYNCHRONOUS, so if it had run f17 would be non-null regardless of timing — which is
+why NO delay (12s/30s) helps. createFromBytes simply NEVER RAN for our content in
+the headless path; onMatchReady fires because _checkIfAllDirectoriesLoaded sees
+zero outstanding fetches (findLocalUgc/[engine] produced no constructed
+resources in our injected boot).
+
+This is consistent with EVERY reliable observation: buzzwole identical (not
+content-specific), all namespaces identical, all timings identical, load
+"completes" yet f17 null.
+
+## THE FIX (now unambiguous)
+The headless boot must actually CONSTRUCT our content as PXFResources before `s`:
+ensure [engine] → [engine] → [engine] →
+[engine] runs to completion for custom/sandbag (and pools the
+RESULT). Options: (a) make the injected boot drive [engine] synchronously
+for the local dir; (b) call [engine] directly on the .fra bytes +
+[engine] the result; (c) find why [engine]'s threads don't run/complete
+headless (no Steam? event loop?) and fix that. Gate `s` on f17!=null (the `u`
+query) regardless. Success oracle: error.log md5 != 36adae25 + LAUNCHED +
+buzzwole spawns.
+
+## STATUS: #3 NOT met; root cause is now COMPLETE at op level (unconstructed pool entry)
