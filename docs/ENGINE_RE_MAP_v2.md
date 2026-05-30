@@ -1,0 +1,77 @@
+# Engine RE map v2 — re-derived by NAME (build = hlboot-sdl.dat @ 2026-05-30)
+
+Supersedes findex citations in older docs (many were stale; e.g. old "[engine]"
+is wrong — 6801 here is `noDirectionalInfluenceBehaviorCallback`). **Always re-verify a
+findex with `fninfo` before use.** Source: 4-agent static RE workflow (high confidence).
+
+## A/B. Load path — how a character reaches the engine (the headless blocker)
+
+Two SEPARATE registries, both filled SYNCHRONOUSLY (no thread/Steam) by distinct primitives:
+
+| Registry | RM field | Read by | Filled by |
+|---|---|---|---|
+| `[engine]` (+`pool`) | 13 (12) | `[engine]` | `[engine]` — `[engine].set(fqid, resource)` |
+| `pxfCharacterContentCache` | 29 | `[engine]` | `[engine]` ← `[engine]` |
+
+- **`[engine](resource)`** — synchronous `[engine].set([engine], res)`
+  + `pool.push`. Also fills `resourcesHash`/`resources` *only if* `resource.[engine]()` true.
+- **`[engine](manifest)`** — loops manifest `.data[]`, builds a `[engine]`
+  per entry ([engine]: id, path, ResourceType via `[engine]`) and calls `[engine]`.
+  **Gated by static `_lockManifestImport` (RM field 45)**: `Main.[engine]` calls
+  `[engine]` as its FIRST op, permanently setting the lock → at runtime
+  [engine] early-returns ("...has been disabled..."). No unlock fn exists.
+- **Builtins** load fully synchronously at boot: `Config.[engine]` decodes an embedded
+  garbled-JSON manifest → `Config.manifest` (field 9) → `[engine]`; then
+  `[engine].[engine]` re-imports + `[engine]` + `[engine]`.
+  Manifest paths live INSIDE the decoded JSON (no `assets/data` string in bytecode).
+- **Custom `.fra`** reaches `[engine]` ONLY via `[engine].[engine]` (op0=[engine]),
+  an async file-load completion callback. Headless w/o live Steam UGC, it never fires → [engine]
+  stays empty → `[engine]` null → `[engine]` crash. (Confirmed: `[API loaded no]`.)
+
+### C. Synchronous content-publish primitive
+- [engine] in this build has **NO `loadFromBytes`/`onChunkLoaded`** (stale names).
+- `[engine](this)` — synchronous; iterates the resource's decoded [engine] content
+  maps and dispatches each into RM caches: `[engine]`, `[engine]`,
+  `cacheProjectileContent`, … `cacheMenuContent`. All are plain `StringMap.set` into static caches.
+  **Does NOT call [engine].** The async gate is in `[engine] → fetch` (proto#0), not here.
+- Resource object: ctor `[engine](this, id→f0, path→f3, t241 ResType→f4)`;
+  namespace f1 defaults `"private"`; ResType inferred from extension (pxf→PXF) if code null.
+- Content struct for a character = t1975 (id f8, name f10, resource:[engine] f12, script f13,
+  scriptId f14, statsProps f15, type f16).
+- **Sync recipe (if we can parse .fra→[engine]):** ctor → `[engine](pxfres)` →
+  `[engine]` (fills content caches) → `[engine]` (fills [engine]).
+
+### REMAINING GAP (blocker #1)
+The synchronous `.fra bytes → [engine]` parser (populates `[engine]` etc.) is
+NOT yet identified — [engine] is abstract; `fetch`/proto#0 (the byte source) lives in an
+unidentified concrete subclass, and may be event-loop/thread gated. Need: (a) disasm `[engine]`
+in THIS build to see exactly what it dereferences after `[engine]` (does it lazy-load?), and
+(b) find the concrete resource subclass + its synchronous parse entry, OR confirm
+[engine]-then-trigger-`[engine]` completes on the MAIN event loop (vs the dead UGC worker).
+
+## D. Character move-dispatch + telemetry API (FULLY MAPPED — build now)
+
+Live entity: **`[engine]` (type 783)**.
+
+**Move dispatch:** `[engine](char, cstateInt, animName:String)` — primary (60+ callers);
+`[engine](char, cstateInt)`. Move id is a **CState Int** read at runtime exactly as the
+engine does: `GetGlobal(3946)` (`[engine]` statics) → `Field(N)`. Field indices:
+STAND=7, FALL=24, JAB=68, DASH_ATTACK=69, TILT_FORWARD=70, TILT_UP=71, TILT_DOWN=72,
+STRONG_FORWARD=75, STRONG_UP=78, STRONG_DOWN=81, AERIAL_NEUTRAL=82, AERIAL_FORWARD=83,
+AERIAL_BACK=84, AERIAL_UP=85, AERIAL_DOWN=86, SPECIAL_NEUTRAL=87, SPECIAL_SIDE=88,
+SPECIAL_UP=89, SPECIAL_DOWN=90, GRAB=96. (Reference call pattern: `[engine]`.)
+
+**Live Character path:** `[engine]` statics `[engine]` = field 6 → `Match` (type 634)
+`.characters` = field 35 (ArrayObj of Character; `characters[0]` = player 0). (`.players`=f34.)
+
+**Telemetry fields:**
+- state: Character f17 `m_state` (Int CState id; name via `[engine]`→`CState.[engine]`), f53 `stateName` (String), f18 `m_stateGroup`.
+- position: Character f32 `body` (Body t571) → x=f18, y=f19 (Float).
+- velocity: Character f38 `physics` → x_velocity=f24, y_velocity=f25, currentVelocityX=f26, currentVelocityY=f27.
+- damage/%: Character f35 `damage` (t767) → _damage=f20, _effectiveDamage=f21, _maxDamage=f22.
+- animation: Character f37 `animation` → currentAnimation=f23 (String), currentAnimationIndex=f24, currentFrame=f25, totalFrames=f26.
+- facing: Character f34 `transformation` (t573) → scaleX=f21; `[engine]` = scaleX<=0.
+
+Key findexes: toState=4497, setState=4493, getStateName=4491, CState.constToString=19270,
+isFacingLeft=682, fallFromLedge=4276 (ref). CState statics global=3946, Match type=634,
+Character type=783.
