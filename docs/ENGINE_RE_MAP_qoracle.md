@@ -219,3 +219,42 @@ have. So (B) — nothing queued — is the more likely cause: findLocalUgc found
 .fra to fetch in the headless context. That points to option 2 (direct
 createFromBytes on the known custom/sandbag/sandbag.fra bytes) as the robust fix,
 OR fixing findLocalUgc's directory discovery for the headless launch.
+
+## BOTH (A) AND (B) FALSIFIED -> the bug is a KEY/REF MISMATCH (md5-stable)
+- (A) falsified: Main.[engine] (md5 010ca9a0) op0 = Call [engine].[engine],
+  which calls [engine] every frame. Thread results ARE pumped in our
+  headless boot. So it's not "threads never complete".
+- (B) falsified: [engine] (md5 0af946bc) walks getApplicationDirectory
+  -> resolvePath("custom") -> getDirectoryListing, filtering .fra. custom/sandbag/
+  sandbag.fra exists, so it IS discovered + queued + constructed + pooled.
+
+So the resource IS constructed (f17 non-null on the constructed object) and pooled
+— but [engine]'s [engine](charId) returns a DIFFERENT object (a stub) or
+finds nothing under the id it builds, and that returned object has null f17. =>
+KEY/REF MISMATCH between (the key the loaded resource is pooled under) and (the key
+[engine] derives from playerConfig.character).
+
+[engine]: op1 GetThis PlayerConfig.character(f13) -> op2
+[engine](charRef) -> idStr -> op3 [engine]
+(idStr). [engine] pools under [engine]. If the
+fully-qualified id of the LOADED sandbag resource != the resource-identifier-string
+our `s`-handler stuffed into playerConfig.character, [engine] either misses
+(returns the stub created elsewhere) or returns a different entry.
+
+### Pinpoint (next reliable static step)
+1. Our `s`-handler builds the char ref via [engine] on
+   "global::sandbag.sandbag" (LAUNCHED echo). [engine] derives the lookup id
+   from THAT ref via [engine].
+2. The LOADED resource is pooled under [engine] of the
+   [engine] that createFromBytes built from custom/sandbag/sandbag.fra — whose
+   namespace is whatever findLocalUgc/createFromBytes assigns to custom content
+   (likely "custom::sandbag.sandbag", NOT "global::").
+3. So `global::sandbag.sandbag` (what we pass) != the pooled key
+   (`custom::sandbag.sandbag`) -> [engine](global::...) finds a DIFFERENT or
+   stub entry with null f17. THE EARLIER "all namespaces crash" TEST is the
+   counter-evidence to recheck: custom::sandbag.sandbag ALSO crashed 36adae25 —
+   if the pooled key were custom::, that form should have worked. So either the
+   pooled key is yet another form, OR createFromBytes wasn't actually reached.
+   RESOLVE BY: disasm [engine] to see the namespace/id it assigns +
+   the [engine] it pools under; compare to all 3 tested forms.
+   This is the crux and is fully static-tracable (reliable channel).
