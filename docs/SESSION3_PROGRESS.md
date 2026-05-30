@@ -82,6 +82,41 @@ would be drained — meaning either the worker thread ([engine].[engine]
 worker and onFetchException→onLoadingfailed silently drops it. This is the deep
 open blocker for harness-side #3.
 
+## ✅ ROOT CAUSE CONFIRMED: worker thread not running (disasm 25758, reliable)
+[engine] is TINY and decisive (md5-stable disasm, full body):
+  0: GetGlobal r3 = g8318            ; [engine] statics
+  1: Field r2 = r3.tasks (field 7)   ; the task deque
+  2: Call2 native [engine](r2, task)
+  3: Ret
+**[engine] does NOTHING but push the task onto a deque.** It does not run the
+task, and it does not spawn/wake a worker. So loading a .fra =
+[engine] → [engine] → Resource.fetch → [engine] = "task sits in the
+deque." A separate WORKER THREAD must pop `[engine].tasks` and execute
+[engine] → loadComplete. That worker is started during normal engine init
+([engine].init, str#21519 — spawns `numThreads`/str#21520 worker
+threads that drain the deque). Our headless boot (Title.start → [engine],
+bypassing Main.[engine] / the normal [engine] init) **never starts the
+worker thread**, so every queued .fra fetch sits forever undrained. That is
+EXACTLY why `k` shows only `private::common` (loaded synchronously via
+[engine], never through the deque) and never any custom content.
+
+### The fix (clear, for a healthy channel)
+Ensure the [engine] worker thread(s) are running in our boot. Options:
+1. Call `[engine].init(numThreads)` (str#21519/21520; find its findex
+   via fnsof on the TTM statics type) from inject_ready_flag BEFORE [engine], if
+   the normal init path is skipped. Verify via `k` (sandbag key appears).
+2. If init already ran but threads idle, find the per-frame
+   `processCompletedTasks` (str#21518/21522) and confirm it's pumped; also a
+   `processTasks`/drain that pops `tasks` and runs them on the MAIN thread —
+   call that each frame from our update injection as a synchronous fallback.
+3. Synchronous load: bypass the deque entirely — after [engine] builds
+   the Resource list, instead of [engine] (async fetch), call the synchronous
+   [engine] path directly per resource (it does
+   createFromBytes→[engine]→loadMedia inline). This sidesteps the worker
+   thread completely and is the most robust for a headless harness.
+
+This is the single remaining step to unblock harness-side #3 → #4/#5/#7.
+
 ## BOTTOM LINE for the user's actual goal
 The converter freeze fix (the user's stated central concern — "sandbag froze the
 engine after match start") is DONE and verified at source level. The remaining
