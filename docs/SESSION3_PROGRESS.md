@@ -117,6 +117,28 @@ Ensure the [engine] worker thread(s) are running in our boot. Options:
 
 This is the single remaining step to unblock harness-side #3 → #4/#5/#7.
 
+### DEAD END (verified, do NOT retry): findex 25764 is NOT a task drainer
+Disassembled 25764 hoping it was [engine].processSynchronously — it is
+NOT. It's a CAMERA-MODE DEBUG command (parses "free"/"locked"/"normal",
+set_Mode/lockedX/Y, logs `"Camera Mode = [c=#..."` via [engine].log). Calling
+it per-frame is useless for loading. Also `fnsof 2534` (the type from [engine]'s
+reg3) returned ZERO methods — so the [engine] statics type id is NOT
+2534, and the real init/drain findexes are still UNKNOWN. Before attempting the
+fix, FIRST correctly identify the TTM statics type (disasm [engine] shows
+GetGlobal g8318 → that global's type IS the TTM statics; resolve it via the
+globals table, then fnsof THAT type) and find its init/processCompleted methods.
+Do NOT guess findexes — every guessed findex this session was wrong.
+
+RECOMMENDED next approach (most robust, avoids the whole thread question):
+Option 3 — synchronous load. In our boot, after content discovery, for the
+sandbag Resource call [engine] directly (it does
+createFromBytes→[engine]→loadMedia inline on the calling thread, no deque).
+This needs a constructed Resource object with its FileObject(field37) set to
+custom/sandbag/sandbag.fra; [engine] ops 63-78 show exactly how to
+build one (new Resource, [engine] with ResType.PXF, set_Namespace/Required/
+IsAbsolute). Build that Resource ourselves with an absolute path and call
+loadComplete on it, then [engine]. All on the main thread, fully headless.
+
 ## BOTTOM LINE for the user's actual goal
 The converter freeze fix (the user's stated central concern — "sandbag froze the
 engine after match start") is DONE and verified at source level. The remaining
