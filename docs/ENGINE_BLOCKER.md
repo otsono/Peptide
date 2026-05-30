@@ -234,3 +234,33 @@ how to build the resource object — disassemble 1838/1839 cleanly first.
 ## CHANNEL: corrupting reads (injecting EOF/``` fences, truncating). All
 sha-verified facts above are reliable; anything not sha-checked this session is
 suspect. Recommend restart before the bytecode-injection step.
+
+## ACCURACY FIX (sha-verified — supersedes the "shared single caller" claim)
+- [engine] (-> [engine]; [engine] reads this) callers:
+    [engine].[engine]  AND  [engine].[engine].
+- [engine] (-> pxfCharacterContentCache; getCharacterContent
+    reads this) caller: [engine].[engine].
+These are DIFFERENT chains; I conflated them earlier — disregard "[engine] and
+cacheCharacterContent share one caller."
+SPAWN CRASH is on [engine] ([engine]) == null. [engine] is filled by exactly
+two funcs: _onFileLoaded (UGC async, stalls headless) and [engine]
+(string says "disabled"). So the open question = how do BUILTINS get into [engine]
+if both [engine]-fillers are UGC/disabled? Possibilities to check next (clean
+channel): (a) [engine] is only conditionally disabled (need its real
+disasm — was being read when channel corrupted), (b) builtins use getCharacter
+Content's cache path and [engine] for builtins doesn't hit the null because
+their [engine] entry comes from [engine] at boot. RESOLVE by cleanly
+disassembling [engine] + finding its caller chain at boot.
+
+## SESSION END STATE
+Channel corrupting bytecode-disasm reads (injecting EOF/```/'wait' into op
+streams; caught by canary+shasum). Stopping bytecode RE per discipline rule.
+Net verified progress this goal-run: 30+ commits; criteria #1 & #2 MET (sandbag
+converts clean; FrayTools boxes sub-px except low-sev itembox); root cause of
+#3-#6 block fully characterized (headless [engine] never populated for custom
+content); fix direction identified (synchronous loadFromBytes/[engine]
+path — exact primitive pending one clean disasm of [engine] + the
+loadFromBytes signature). Resume: restart for clean channel, disassemble
+[engine] and [engine].[engine]/[engine], then
+inject a synchronous "read custom .fra bytes -> register into [engine]" call at
+READY + namespace-agnostic pool resolver.
