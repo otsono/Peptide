@@ -191,3 +191,31 @@ of guessing.
   uncommitted abc_parser.rs/main.rs on main were left untouched.
 - Install: hlboot untouched (read-only), fixed sandbag.fra at custom/sandbag
   (md5 8a4a9fdd), no leftover _conn.dat/steam_appid.txt.
+
+## FINAL LINK: thread results are pumped by [engine].[engine] (md5-stable)
+[engine] (md5 999d16ca, 3x) reads worker-thread messages
+([engine].[engine]) and is called by [engine]::[engine] —
+the engine's per-frame loop. So in a NORMAL run, each frame [engine].update pumps
+thread load results -> loadComplete -> createFromBytes -> f17 populated.
+
+Our injected reader lives in [engine].[engine] (NOT [engine].update).
+After 30s the match still crashes with f17 null, which means ONE of:
+  (A) [engine].[engine] is NOT running in our headless boot (our
+      inject_press_start/inject_ready_flag path reaches [engine] but maybe not the
+      [engine] frame loop that pumps threads), OR
+  (B) [engine] found/queued NO files in headless (so there's nothing for
+      checkForMessages to complete; _checkIfAllDirectoriesLoaded sees 0 -> fires
+      onMatchReady immediately with nothing constructed).
+DISCRIMINATOR (next reliable step): does Main.[engine] (where we inject) and
+[engine].[engine] both run per frame? Check if Main.update calls [engine].update
+(or hxd.App.mainLoop calls both). If (A): our boot needs to let [engine].update
+run, or call [engine] ourselves each injected frame until load done.
+If (B): findLocalUgc's dir scan fails headless (path/Steam) -> nothing queued ->
+must construct via createFromBytes directly (option 2).
+
+Quick test to distinguish (no new bytecode): the existing harness sends nothing
+that would pump [engine]; if simply running MORE real frames fixed it, 30s would
+have. So (B) — nothing queued — is the more likely cause: findLocalUgc found no
+.fra to fetch in the headless context. That points to option 2 (direct
+createFromBytes on the known custom/sandbag/sandbag.fra bytes) as the robust fix,
+OR fixing findLocalUgc's directory discovery for the headless launch.
