@@ -1311,12 +1311,21 @@ fn inject_ready_flag(
     use hlbc::types::{RefField, RefFun, RefGlobal};
     let mut ops = vec![
         // Kick off custom-content (UGC) loading. Our injected boot path
-        // (Title.start → [engine]) bypasses Main::[engine], which is what
-        // normally calls [engine].[engine]; we use [engine] (local-only, no Steam/guards) — so custom/ + workshop .fra files are
-        // never added to the [engine] pool, and spawning a custom char
-        // null-derefs [engine]. [engine]@argc0 scans custom/ async;
-        // it's idempotent (guarded by beforeFirstLoad/activelyLoading). The
-        // harness then waits (FRAY_POST_READY_DELAY) before sending `s`.
+        // (Title.start → [engine]) bypasses Main::[engine], which normally
+        // calls [engine].[engine]. We call [engine] (no-arg, no guards)
+        // which scans [engine]()/custom async.
+        //
+        // KNOWN LIMITATION (verified via the `k` pool-key dump, reliable): NEITHER
+        // [engine] NOR the full [engine](true) actually adds
+        // custom/*.fra to the [engine] pool in this headless boot — after
+        // 45s the pool holds only `private::common` (a builtin loaded
+        // synchronously via [engine]). The threaded local-UGC load
+        // ([engine] → [engine] → fetch → [engine].[engine] →
+        // [worker thread] [engine] → loadComplete → [engine] →
+        // [engine]) is not completing for our dir. This is the open blocker
+        // for #3 via the harness; the converter output itself is fine (it loads
+        // correctly under a normal Steam launch, where [engine] runs the full
+        // load path with the thread system fully initialised).
         Opcode::Call0 { dst: r_ret, fun: RefFun(load_ugc) },
         Opcode::Bool { dst: r_b, value: hlbc::types::ValBool(true) },
         Opcode::SetGlobal { global: RefGlobal(g_ready), src: r_b },
