@@ -75,3 +75,28 @@ SPECIAL_UP=89, SPECIAL_DOWN=90, GRAB=96. (Reference call pattern: `[engine]`.)
 Key findexes: toState=4497, setState=4493, getStateName=4491, CState.constToString=19270,
 isFacingLeft=682, fallFromLedge=4276 (ref). CState statics global=3946, Match type=634,
 Character type=783.
+
+## [engine] load requirement (RE, high confidence, 2026-05-30)
+`[engine]@2496(Match, PlayerConfig)->Character`: after id resolve
+(`[engine]`) it calls `[engine]`, NullChecks it
+(op4), reads [engine] field 17 `[engine]` + NullChecks (op5-6),
+`StringMap.[engine](map, charId)` (op10, UNCHECKED), feeds entry to
+`[engine].createCharacter` (op15). Uses the resource-LOCAL map, NOT the
+`pxfCharacterContentCache` (field 29) cache — so `[engine]`/
+`[engine]` do NOT help spawn.
+- `[engine]` returns null unless: resource exists in pool AND
+  `[engine]`==PXF AND `[engine]` ([engine] field 8 `_data`)
+  non-null. `[engine]` writes only [engine]/pool (never `_data`) → **[engine]
+  alone is INSUFFICIENT** (crashes at [engine] op4).
+- `_data` (the [engine] w/ [engine]) is set by `[engine]`,
+  populated during the .fra parse/load (`[engine]`→fetch→`[engine]`), NOT by
+  [engine]/cacheCharacterContent. The char-id entry inside the map must exist (op10
+  unchecked → empty map only moves the crash into createCharacter).
+- **Approach:** builtins reach `_data` via `[engine]`/fetch and that path COMPLETES
+  headless (commandervideo spawns); only the UGC worker-thread queue ([engine] →
+  [engine]) stalls. So route a custom .fra Resource through the builtin
+  `[engine]` path (verified next), not [engine].
+Key findexes: [engine]=2496, [engine]=18288, [engine]=18287,
+get_Data=1814 (_data=AbsRes field8), get_ResType=1813, [engine]=1839 (field15),
+[engine]=1826, load(RM)=18242, load(AbsRes)=1845, [engine]=1842,
+[engine].[engine] = type 393 field 17.
