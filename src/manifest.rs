@@ -60,7 +60,7 @@ pub struct Symbol {
 }
 
 impl Symbol {
-    /// Human label, e.g. `hscript.Interp::execute`, `[engine]`,
+    /// Human label, e.g. `hscript.Interp::execute`, `pxf.entity.Character.body`,
     /// `native socket_init`, `sys.net.Socket`.
     pub fn label(&self) -> String {
         match self.kind {
@@ -105,7 +105,7 @@ macro_rules! sym {
 
 /// Every engine symbol the patcher leans on, grouped by subsystem. Extracted from
 /// `connect_edit` — keep them in step. Names are case-sensitive and must match the
-/// engine exactly (e.g. static classes are `$`-prefixed: `[engine]`).
+/// engine exactly (e.g. static classes are `$`-prefixed: `pxf.io.$ResourceManager`).
 pub const MANIFEST: &[Symbol] = &[
     // ── Socket bridge ───────────────────────────────────────────────────────
     // The TCP handshake + command loop. Without ANY of these Peptide cannot talk
