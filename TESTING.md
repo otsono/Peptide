@@ -245,6 +245,7 @@ two live checks re-measure what the converter rests on, one fighter at a time:
 | `tools/tests/gap_scan.py [stage\|character] [--jobs=N] [--only=a,b]` | every installed package converted, one at a time to scratch and deleted after: each statement left out (`not ported: ...`) and each other gap from `port_report.json`, how many packages have it and which, most first, plus every package that fails to convert. offline, so it runs beside a live sweep; the whole tally goes to `build/verify/gap_scan-<kind>.json` |
 | `tools/tests/soak.py fighter ...` / `--changed` / `--all` | a few thousand frames of seeded random play beside the other fighter (hits both ways, grabs, KOs), every distinct script error with its origin, load errors included. several fighters share one engine session; `--changed` plays only those whose scripts changed since their last soak or that reported something then |
 | `tools/tests/rollback_parity.py fighter [--baseline]` | a fighter that plays differently when the match rolls back: the same seeded inputs in an ordinary match and in a local one that rolls back as an online one does (`netcode = 3`), both fighters read every few frames; `--baseline` plays the ordinary one twice to show the harness's own noise |
+| `tools/tests/rollback_parity.py fighter --skip-check` / `--skip-bench` | the rollback improvements option skipping a replay it should not have (two self-checking passes, 0 frames may differ), and what the skips save in engine CPU per frame |
 | `tools/tests/frame_hold.py fighter [input ...]` / `--all` | an object the source holds on one frame (its own timeline stopped) that runs here instead, or the reverse, per object the fighter's own moves put on the stage plus the fighter's own clip |
 
 `crates/ssf2-converter/tests/renamed_real_character.rs` (`cargo test --ignored the_converter_handles_a_character_it_has_never_seen`) is a different kind of check: a corpus
@@ -294,7 +295,9 @@ reading the same control file and stealing each other's commands. `peptide sessi
 drives the pair already running and launches nothing, which is what you want when a session is
 up and you only need to send it commands. `peptide ssf2 session` behaves the same way.
 
-**smooth motion.** `peptide session --smooth` (or the launch screen's "Smooth motion" checkbox)
+**unlocked fps (smooth motion).** `peptide session --unlocked-fps`, also `--smooth` (or the
+launch screen's "Unlocked FPS" checkbox, which warns that it may cause motion sickness: the game
+moves its camera a lot, and a higher frame rate shows it)
 patches the engine to draw every object between its last two ticks, so a display faster than
 60 Hz shows motion on every refresh. it is off by default. the match is unchanged and stays at
 60 ticks a second; what you see is one tick late. the loop only draws faster once a match has
@@ -305,10 +308,34 @@ between ticks) and read a fighter's `view.__smPx`, `view.__smCx`, `view.__smShow
 
 **rollback improvements.** `peptide session --rollback` (or the launch screen's "Rollback
 improvements" checkbox) patches how a match that rolls back behaves on this machine. it is off
-by default. everything in it leaves the simulation alone, so it is safe against an opponent
-without it. what it holds: a sound that began on a frame the match replays carries on from where
-it was, where the unpatched game starts it over on every rollback. to exercise it offline, set
-`netcode = 3` in the match settings (a local match that rolls back as an online one does).
+by default, and off the patch is what it was. to exercise it offline, set `netcode = 3` in the
+match settings (a local match that rolls back as an online one does). what it holds:
+
+| change | what it does | checked |
+|---|---|---|
+| sounds carry on | a sound that began on a frame the match replays carries on from where it was, where the unpatched game starts it over on every rollback. sound only | in a `netcode = 3` match |
+| a right guess is not replayed | when inputs arrive and every input the match already simulated with is the one a replay would use, the match is not restored, replayed and saved again. a wrong guess, or anything that can't be read, takes the game's own rollback | `rollback_parity.py --skip-check`, in a `netcode = 3` match only |
+| injected controls are remembered | `hold` / `press` / `seq` are noted per frame, so a replayed frame gets the controls it first ran with (unpatched, it takes whatever is being injected during the replay) | by the same check |
+
+the second one changes WHEN the simulation runs and must never change what it computes. it is
+not known to be safe against an opponent without it: the online match has its own copy of the
+rollback, which no local match runs, and it stays unverified until a patched and an unpatched
+game play a match clean under the game's own desync check. don't call it safe before that.
+
+- `tools/tests/rollback_parity.py <fighter> --skip-check` is the proof for the local match. the
+  patch checks itself in two passes over seeded inputs, with the other player's recorded inputs
+  changed under the match so guesses go wrong: every rollback it would have skipped is taken and
+  compared frame by frame with what the skip would have kept, then the skips are taken and their
+  frames compared when a later rollback replays them. both must say 0 frames differ.
+- `--skip-bench` measures it: engine CPU per simulated frame, off and on.
+- state changed from outside the simulation (`scenario`, an `e` that sets something) is undone
+  by the next rollback, patched or not. don't use those in a rollback test.
+- patch-time knobs, for telling the changes apart: `PEPTIDE_ROLLBACK_SKIP=0` leaves the skip
+  out, `PEPTIDE_ROLLBACK_SKIP_CAP=N` sets how many confirmed frames the saved state may fall
+  behind before a rollback is taken anyway (8; higher skips more and makes a wrong guess replay
+  further), `PEPTIDE_ROLLBACK_SKIP_VERIFY=1|2` builds the two checking passes.
+- both modes read the match's counters with expressions kept in `docs/rollback_probe.local.json`
+  (engine-side, so not tracked; the local engine notes say what goes in it) and skip without it.
 
 **is it actually animating?** ask per OBJECT, never per pixel. a whole-frame diff cannot answer
 it: parallax, the fighters and the hud move whatever the backdrop does, so a frozen element hides

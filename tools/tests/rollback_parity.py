@@ -18,14 +18,28 @@ every replayed frame (the engine's animation, frame and place, and the runtime's
 against its first playing, and any that differs is state a rollback did not put back. the fighter has to be
 converted and packed on the runtime's path first.
 
+the rollback improvements option has its own check here (`--skip-check`), for the change that
+skips a replay whose inputs were all guessed right. it needs no second run to compare with: the
+patch is built to check itself, in two passes over the same seeded inputs (the local player's, and
+the other player's recorded inputs changed under the match so that guesses go wrong):
+  pass 1  every rollback is taken as before, and each one the patch WOULD have skipped is compared,
+          frame by frame, with what the replay left. any frame that differs is a skip that would
+          have changed the match.
+  pass 2  the skips are taken, and each time a rollback later replays frames a skip had confirmed,
+          those frames are compared with what the skip recorded for them.
+both must report 0 frames differing. `--skip-bench` then measures what the skips buy: the engine's
+CPU time per simulated frame with the option off and on.
+
 usage: tools/tests/rollback_parity.py fighter [--frames=N] [--seed=S] [--baseline] [--engine-record]
+       tools/tests/rollback_parity.py fighter --skip-check [--frames=N] [--seed=S]
+       tools/tests/rollback_parity.py fighter --skip-bench [--frames=N] [--cap=N]
   --baseline  also plays the ordinary match a second time: what differs between two ordinary runs
               is the harness's own noise, not rollback
   --engine-record  read the engine's own per-frame record instead (for a stock fighter, as the
               control: what the engine and the harness do under rollback with no script of ours)
 results: build/verify/rollback-<fighter>.json
 """
-import json, os, random, sys, tempfile
+import json, os, random, subprocess, sys, tempfile
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 import verify as V
 import trajectory as T
@@ -120,6 +134,151 @@ def run(cid, steps, netcode, tag):
         os.environ.pop("PEPTIDE_MATCH_SETTINGS", None)
 
 
+# ── the rollback improvements option: the replay skip ─────────────────────────────────────────
+# how the match's counters are read and how a guess is made to go wrong are engine-side, so they
+# are not written here: they come from a local file (docs/ is not tracked), described in the
+# local engine notes. without it these two modes say so and stop.
+PROBE = os.path.join(ROOT, "docs", "rollback_probe.local.json")
+OPTION = ("PEPTIDE_ROLLBACK_IMPROVEMENTS", "PEPTIDE_ROLLBACK_SKIP", "PEPTIDE_ROLLBACK_SKIP_VERIFY", "PEPTIDE_ROLLBACK_SKIP_CAP")
+
+
+def probe():
+    """`counts`: an expression answering rollbacks taken | skipped (or checked) | frames
+    differing | the frame | frames replayed. `wrong_guess`: one taking (first, last, buttons)
+    that changes the other player's recorded buttons on frames the match has not confirmed yet,
+    from `first` past the confirmed frame to `last` past the current one: a frame already
+    simulated then turns out to have been guessed wrong, and one not yet reached is guessed from
+    a frame that no longer says what it will be."""
+    try:
+        return json.load(open(PROBE, encoding="utf8"))
+    except (OSError, ValueError):
+        return None
+
+
+def wrong_guess(first, last, buttons):
+    return probe()["wrong_guess"] % (first, last, buttons)
+
+
+def option_run(cid, tag, env, drive):
+    """one local match that rolls back, booted fresh with the option's settings (they are read
+    when the engine is patched, so a session already open would not have them)"""
+    for k in OPTION:
+        os.environ.pop(k, None)
+    os.environ.update(env)
+    os.environ["PEPTIDE_MATCH_SETTINGS"] = settings_with(3)
+    f = V.Engine(f"rollback-{cid}-{tag}")
+    try:
+        f.close(final=True)
+        if f.boot(["--char", f"{cid},{cid}", "--stage", V.CHAR_STAGE_FM]) is None:
+            return None
+        T.entrance_over(f, ("ANIM:INTRO",))
+        f.faster(SPEED)
+        f.tick(SPEED * 6)
+        return drive(f)
+    finally:
+        f.close(final=True)
+        for k in OPTION + ("PEPTIDE_MATCH_SETTINGS",):
+            os.environ.pop(k, None)
+
+
+def counts(f):
+    got = str(f.eval(probe()["counts"], 20) or "")
+    parts = got.replace("<< ", "").split(":", 2)[-1].strip().split("|")
+    try:
+        return [float(x) for x in parts]
+    except ValueError:
+        return None
+
+
+def skip_check(cid, steps, seed):
+    rng = random.Random(f"wrong:{cid}:{seed}")
+    # the local player's inputs run on the engine's own frames; between them the other player's
+    # record is changed, some of it behind the current frame and some ahead
+    changes = [(rng.choice([1, 1, 2, 3, 4]), rng.choice([0, 0, 1, 2, 3]), rng.choice([0, 0, 1, 2, 4, 8, 16, 32, 64]),
+                rng.choice([1, 2, 3, 5])) for _ in range(sum(n for _, n in steps) // 3)]
+
+    def drive(f):
+        f.tell_batch(["seq " + " ".join(f"{c}:{n}" for c, n in steps)])
+        for first, last, buttons, wait in changes:
+            f.eval(wrong_guess(first, last, buttons), 20)
+            f.tick(SPEED * wait)
+        if f.crashed():
+            return {"crashed": f.crash_reason()[:300]}
+        errors = [l.strip() for l in f.log().splitlines() if "SCRIPTERR" in l and "(origin: hscript)" not in l]
+        return {"counts": counts(f), "errors": errors[:10]}
+
+    ok = True
+    report = {}
+    for tag, mode, what in (("verify", "1", "rollbacks the patch would have skipped, replayed anyway"),
+                            ("audit", "2", "skips taken, checked when their frames were next replayed")):
+        r = option_run(cid, tag, {"PEPTIDE_ROLLBACK_IMPROVEMENTS": "1", "PEPTIDE_ROLLBACK_SKIP_VERIFY": mode}, drive)
+        report[tag] = r
+        c = (r or {}).get("counts")
+        if not c:
+            print(f"{cid}: the {tag} pass gave no counts" + (f" (crashed: {r.get('crashed')})" if r and r.get("crashed") else ""))
+            ok = False
+            continue
+        rollbacks, n, differing, frames = int(c[0]), int(c[1]), int(c[2]), int(c[3])
+        if tag == "verify":
+            print(f"{cid}: {tag}: {frames} frames, {rollbacks} rollbacks, {n} of them skippable and replayed anyway: {differing} frame(s) differ")
+            ok = ok and n > 0 and n < rollbacks and differing == 0
+            if n >= rollbacks:
+                print("  (no rollback was a wrong guess: the run did not test the other path)")
+        else:
+            print(f"{cid}: {tag}: {frames} frames, {rollbacks} rollbacks taken, {n} skipped: {differing} skipped frame(s) differ when replayed later")
+            ok = ok and n > 0 and differing == 0
+        if r.get("errors"):
+            print(f"  {len(r['errors'])} script error line(s), first: {r['errors'][0][:160]}")
+            ok = False
+    os.makedirs(OUT, exist_ok=True)
+    json.dump(report, open(os.path.join(OUT, f"rollback-skip-{cid}.json"), "w"), indent=1)
+    return 0 if ok else 1
+
+
+def engine_cpu(f):
+    """the engine's CPU seconds so far (user + system): what the simulation costs, where wall
+    time is whatever the display's refresh rounds it to"""
+    try:
+        kv = dict(l.split("=", 1) for l in open(os.path.join(f.dir, "meta"), encoding="utf8").read().splitlines() if "=" in l)
+        r = subprocess.run(["ps", "-p", kv["engine_pid"].strip(), "-o", "utime=,stime="], capture_output=True, text=True)
+        total = 0.0
+        for t in r.stdout.split():
+            parts = [float(x) for x in t.split(":")]
+            total += sum(v * 60 ** i for i, v in enumerate(reversed(parts)))
+        return total
+    except (OSError, KeyError, ValueError):
+        return None
+
+
+def skip_bench(cid, frames):
+    def drive(f):
+        c0, a = engine_cpu(f), counts(f)
+        f.tick(frames)
+        c1, b = engine_cpu(f), counts(f)
+        if None in (c0, c1) or not a or not b or b[3] <= a[3]:
+            return None
+        n = b[3] - a[3]
+        return {"frames": int(n), "ms_per_frame": 1000 * (c1 - c0) / n, "rollbacks": int(b[0] - a[0]),
+                "skips": int(b[1] - a[1]), "replayed": int(b[4] - a[4])}
+
+    cap = opt("cap", "")
+    rows = [("off", {}),
+            ("on", dict({"PEPTIDE_ROLLBACK_IMPROVEMENTS": "1"}, **({"PEPTIDE_ROLLBACK_SKIP_CAP": cap} if cap else {}))),
+            ("on, no skip", {"PEPTIDE_ROLLBACK_IMPROVEMENTS": "1", "PEPTIDE_ROLLBACK_SKIP": "0"})]
+    out = {}
+    for name, env in rows:
+        r = option_run(cid, "bench", env, drive)
+        out[name] = r
+        if r is None:
+            print(f"{cid}: {name}: no measurement")
+            continue
+        print(f"{cid}: {name:12s} {r['ms_per_frame']:.3f} ms of engine CPU per frame over {r['frames']} frames;"
+              f" {r['rollbacks']} rollbacks, {r['skips']} skipped, {r['replayed']} frames replayed")
+    os.makedirs(OUT, exist_ok=True)
+    json.dump(out, open(os.path.join(OUT, f"rollback-bench-{cid}.json"), "w"), indent=1)
+    return 0 if all(out.values()) else 1
+
+
 # what the fighter does between inputs, whose length is the input's own timing rather than the
 # fighter's: a rolled-back match takes inputs a frame or two apart from an offline one
 NEUTRAL = ("stand", "walk", "idle", "crouch", "dash", "run", "skid", "jab", "shield")
@@ -159,6 +318,13 @@ def main():
     cid = args[0]
     frames = int(opt("frames", "2400"))
     steps = plan(cid, opt("seed", "1"), frames)
+    if ("--skip-check" in sys.argv or "--skip-bench" in sys.argv) and probe() is None:
+        print(f"{cid}: skipped, no {os.path.relpath(PROBE, ROOT)} (the engine-side expressions these modes read with)")
+        return 2
+    if "--skip-check" in sys.argv:
+        return skip_check(cid, steps, opt("seed", "1"))
+    if "--skip-bench" in sys.argv:
+        return skip_bench(cid, frames)
     offline = run(cid, steps, 0, "offline")
     rolled = run(cid, steps, 3, "rollback")
     if offline is None or rolled is None:

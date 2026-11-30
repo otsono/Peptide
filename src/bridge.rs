@@ -664,10 +664,12 @@ pub fn session(args: &[String]) {
 \x20 --full            boot to the title with the bridge only (no baked match)\n\
 \x20 --no-boot         launch nothing; wait for an engine to dial in on --port\n\
 \x20 --versus          force versus mode for 1-2 players\n\
-\x20 --smooth          draw motion between ticks on displays faster than 60 Hz (off by default;\n\
-\x20                   shows the match one tick late)\n\
+\x20 --unlocked-fps    draw motion between ticks on displays faster than 60 Hz (off by default;\n\
+\x20                   shows the match one tick late). may cause motion sickness: the game\n\
+\x20                   moves its camera a lot. --smooth is the same\n\
 \x20 --rollback        rollback improvements (off by default): sounds carry on through a\n\
-\x20                   rollback instead of starting over\n\
+\x20                   rollback, and a rollback whose inputs were guessed right is not taken.\n\
+\x20                   checked in a local match only\n\
 \x20 --dir <path>      session directory (default ~/.peptide/session)\n\n\
 A session and the game it drives are ONE pairing: starting another replaces it,\n\
 so you never end up with two engines fighting over the same control file.\n\n\
@@ -727,7 +729,7 @@ Drive it with `peptide tell \"<cmd>\"`, watch it with `peptide log`.");
         (r, w, port, token.unwrap_or_default(), None)
     } else {
         // read by the patcher this launch spawns; a session without the flag patches as before
-        if args.iter().any(|a| a == "--smooth") { std::env::set_var("PEPTIDE_SMOOTH_MOTION", "1"); }
+        if args.iter().any(|a| a == "--smooth" || a == "--unlocked-fps") { std::env::set_var("PEPTIDE_SMOOTH_MOTION", "1"); }
         if args.iter().any(|a| a == "--rollback") { std::env::set_var("PEPTIDE_ROLLBACK_IMPROVEMENTS", "1"); }
         let full = args.iter().any(|a| a == "--full");
         // `--char` may carry a comma-separated roster (e.g. `mario,mario`) so the auto-boot builds
