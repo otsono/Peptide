@@ -63,6 +63,9 @@ impl Asm {
 
     /// Emit a raw (non-branch) opcode.
     pub fn op(&mut self, op: Opcode) { self.ops.push(op); }
+    /// Index the next op will have within this block (for a jump out of the block, whose
+    /// offset the caller sets once it knows where the block lands).
+    pub fn pos(&self) -> usize { self.ops.len() }
 
     fn branch(&mut self, l: Label, op: Opcode) {
         self.fixups.push((self.ops.len(), l.0));
@@ -72,6 +75,7 @@ impl Asm {
     pub fn jnull(&mut self, reg: Reg, l: Label) { self.branch(l, Opcode::JNull { reg, offset: 0 }); }
     pub fn jnotnull(&mut self, reg: Reg, l: Label) { self.branch(l, Opcode::JNotNull { reg, offset: 0 }); }
     pub fn jslt(&mut self, a: Reg, b: Reg, l: Label) { self.branch(l, Opcode::JSLt { a, b, offset: 0 }); }
+    pub fn jsgte(&mut self, a: Reg, b: Reg, l: Label) { self.branch(l, Opcode::JSGte { a, b, offset: 0 }); }
     pub fn jeq(&mut self, a: Reg, b: Reg, l: Label) { self.branch(l, Opcode::JEq { a, b, offset: 0 }); }
     pub fn jtrue(&mut self, cond: Reg, l: Label) { self.branch(l, Opcode::JTrue { cond, offset: 0 }); }
     pub fn jfalse(&mut self, cond: Reg, l: Label) { self.branch(l, Opcode::JFalse { cond, offset: 0 }); }

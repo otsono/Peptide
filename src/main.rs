@@ -6995,6 +6995,12 @@ fn insert_ops_at(f: &mut hlbc::types::Function, at: usize, ops: Vec<Opcode>) -> 
 ///   so one sound can be heard starting over several times. Patched, the replayed sound is put
 ///   where it would be had it never stopped. Sound only: nothing the match computes reads it.
 ///
+/// - **a right guess is not replayed** (`inject_rollback_skip_replay`). This one changes WHEN
+///   the simulation runs. It is checked in a local match that rolls back, and NOT in an online
+///   one, whose rollback is a separate copy: do not call it safe against an unpatched game.
+/// - **injected controls are remembered per frame** (`inject_rollback_input_memory`), so a
+///   session's own inputs replay as real ones do.
+///
 /// It applies to an online match and to the local one that rolls back the same way
 /// (`netcode = 3`). The engine-side detail is in docs/ENGINE_INTERNALS.local.md.
 fn inject_rollback_improvements(code: &mut Bytecode) -> anyhow::Result<()> {
@@ -7014,8 +7020,743 @@ fn inject_rollback_improvements(code: &mut Bytecode) -> anyhow::Result<()> {
         anyhow::bail!("nothing could be patched");
     }
     eprintln!("connect_edit: rollback improvements on (sounds carry on through a rollback)");
+    // a table of what each frame was simulated with, shared by the changes below
+    let tab_t = require_type(code, "haxe.ds.IntMap")?;
+    code.globals.push(hlbc::types::RefType(tab_t));
+    let g_tab = code.globals.len() - 1;
+    {
+        let functions = code.functions.clone();
+        if let Err(e) = inject_rollback_input_memory(code, g_tab) {
+            code.functions = functions;
+            eprintln!("inject_rollback_improvements: injected inputs are not remembered per frame ({e})");
+        }
+    }
+    // the replay skip: on unless PEPTIDE_ROLLBACK_SKIP=0 (for telling the two changes apart)
+    if std::env::var("PEPTIDE_ROLLBACK_SKIP").map(|v| v != "0").unwrap_or(true) {
+        let opts = SkipOpts {
+            cap: std::env::var("PEPTIDE_ROLLBACK_SKIP_CAP").ok().and_then(|v| v.parse().ok()).unwrap_or(SKIP_CAP),
+            verify: std::env::var("PEPTIDE_ROLLBACK_SKIP_VERIFY").map(|v| v == "1").unwrap_or(false),
+            audit: std::env::var("PEPTIDE_ROLLBACK_SKIP_VERIFY").map(|v| v == "2").unwrap_or(false),
+        };
+        let mut skipping = 0;
+        for class in ["pxf.core.RollbackNetworkMatch", "pxf.core.SimulatedRollbackNetworkMatch"] {
+            // a class is patched whole or not at all: a half-applied skip would be a wrong one
+            let (functions, ints) = (code.functions.clone(), code.ints.len());
+            match inject_rollback_skip_replay(code, class, g_tab, &opts) {
+                Ok(()) => skipping += 1,
+                Err(e) => {
+                    code.functions = functions;
+                    code.ints.truncate(ints);
+                    eprintln!("inject_rollback_improvements: replay skip left out for {class} ({e})");
+                }
+            }
+        }
+        if skipping > 0 {
+            eprintln!("connect_edit: rollback improvements: a replay of rightly guessed frames is skipped ({skipping} class(es), cap {}{})",
+                opts.cap, if opts.verify { ", verify only" } else if opts.audit { ", audited" } else { "" });
+        }
+    }
     Ok(())
 }
+
+/// How far the saved state may fall behind the confirmed frame before a rollback is taken
+/// anyway. A wrong guess replays from the saved state, so this bounds the extra frames it has
+/// to replay (see `inject_rollback_skip_replay`).
+const SKIP_CAP: i32 = 8;
+
+struct SkipOpts {
+    cap: i32,
+    /// take every rollback as before, and count the frames where a skip would have left a
+    /// different state than the replay did (`PEPTIDE_ROLLBACK_SKIP_VERIFY=1`). for proving the
+    /// skip, never for play.
+    verify: bool,
+    /// skip for real, and when a rollback is next taken, count the frames a skip confirmed whose
+    /// replay now leaves a different state (`PEPTIDE_ROLLBACK_SKIP_VERIFY=2`). the other half of
+    /// the proof: verify shows a skip would be right, this shows the skips taken were.
+    audit: bool,
+}
+
+/// The controls a session injects (`hold`, `press`, `seq`) are remembered per frame, so a frame
+/// that is replayed gets the controls it was first simulated with.
+///
+/// The injection applies one live value inside the simulation. A real input reaches the match
+/// through its frame record, and a replayed frame reads that record again; an injected one had no
+/// record, so a replayed frame took whatever was being injected at the time of the replay. In a
+/// match that rolls back, that made a replay differ from the first run for a reason no real
+/// input has. With the rollback option on, the first run of a frame notes the injected controls
+/// and a replay of it uses the note.
+fn inject_rollback_input_memory(code: &mut Bytecode, g_tab: usize) -> anyhow::Result<()> {
+    use crate::asm::Asm;
+    use hlbc::types::{RefField, RefFun, RefGlobal, RefInt};
+    let (t_int, t_bool, t_void, t_dyn) = (ty::int(), ty::boolean(), ty::void(), ty::dynamic());
+    let fighter = "pxf.entity.Character";
+    let (match_f, match_t) = field_and_type(code, fighter, "match")?;
+    let frame_f = find_field(code, match_t, "elapsedFrames").ok_or_else(|| anyhow::anyhow!("a match counts no frames"))?;
+    let replaying_f = find_field(code, match_t, "subFrameTick").ok_or_else(|| anyhow::anyhow!("a match has no replay flag"))?;
+    let tab = "haxe.ds.IntMap";
+    let tab_t = require_type(code, tab)?;
+    let tab_new = require_fn(code, "__constructor__", Some("haxe.ds.$IntMap"))?;
+    let (tab_set, tab_get) = (require_fn(code, "set", Some(tab))?, require_fn(code, "get", Some(tab))?);
+    let fx = require_fn(code, "updateGameInput", Some(fighter))?;
+    let fi = function_index_by_findex(code, fx).ok_or_else(|| anyhow::anyhow!("no input update"))?;
+    let (i255, i6, i_slot) = (RefInt(add_int(code, 255)), RefInt(add_int(code, 6)), RefInt(add_int(code, SKIP_INJECTED)));
+    let f = &mut code.functions[fi];
+    // the injected controls are the first integer the update reads off a global
+    let (at, mask) = f.ops.iter().enumerate().find_map(|(i, op)| match op {
+        Opcode::GetGlobal { dst, .. } if f.regs[dst.0 as usize].0 == t_int => Some((i + 1, *dst)),
+        _ => None,
+    }).ok_or_else(|| anyhow::anyhow!("the input update injects nothing"))?;
+    let g_tab = RefGlobal(g_tab);
+    let mut a = Asm::new(f.regs.len() as u32);
+    let (m, v, mt, fr, key, t, rep, got, boxed) = (a.reg(tab_t), a.reg(t_void), a.reg(match_t), a.reg(t_int), a.reg(t_int),
+        a.reg(t_int), a.reg(t_bool), a.reg(t_dyn), a.reg(t_dyn));
+    let (end, have, store) = (a.label(), a.label(), a.label());
+    a.op(Opcode::Field { dst: mt, obj: Reg(0), field: RefField(match_f) });
+    a.jnull(mt, end);
+    a.op(Opcode::GetGlobal { dst: m, global: g_tab });
+    a.jnotnull(m, have);
+    a.op(Opcode::New { dst: m });
+    a.op(Opcode::Call1 { dst: v, fun: RefFun(tab_new), arg0: m });
+    a.op(Opcode::SetGlobal { global: g_tab, src: m });
+    a.place(have);
+    a.op(Opcode::Field { dst: fr, obj: mt, field: RefField(frame_f) });
+    a.op(Opcode::Int { dst: t, ptr: i255 });
+    a.op(Opcode::And { dst: key, a: fr, b: t });
+    a.op(Opcode::Int { dst: t, ptr: i6 });
+    a.op(Opcode::Shl { dst: key, a: key, b: t });
+    a.op(Opcode::Int { dst: t, ptr: i_slot });
+    a.op(Opcode::Add { dst: key, a: key, b: t });
+    a.op(Opcode::Field { dst: rep, obj: mt, field: RefField(replaying_f) });
+    a.jfalse(rep, store);
+    a.op(Opcode::Call2 { dst: got, fun: RefFun(tab_get), arg0: m, arg1: key });
+    a.jnull(got, end);
+    a.op(Opcode::SafeCast { dst: mask, src: got });
+    a.jalways(end);
+    a.place(store);
+    a.op(Opcode::ToDyn { dst: boxed, src: mask });
+    a.op(Opcode::Call3 { dst: v, fun: RefFun(tab_set), arg0: m, arg1: key, arg2: boxed });
+    a.place(end);
+    let (ops, regs) = a.finish();
+    add_regs(f, &regs);
+    insert_ops_at(f, at, ops)?;
+    Ok(())
+}
+
+// keys of the skip's table. per frame (the frame's low 8 bits, shifted by 6): the four input
+// words each player was simulated with at `player * 8 + word`, the state checksum after the
+// frame at SUM, and a copy of it at KEEP while a verify run replays. below zero: counters.
+const SKIP_SUM: i32 = 56;
+const SKIP_KEEP: i32 = 57;
+const SKIP_INJECTED: i32 = 58;  // the controls a session injected on the frame
+const SKIP_GAP: i32 = -1;       // confirmed frames the saved state is behind by
+const SKIP_COUNT: i32 = -2;     // rollbacks skipped
+const SKIP_BAD: i32 = -3;       // verify: frames whose replay differed
+const SKIP_FROM: i32 = -4;      // verify: first frame being checked, while a check is open
+const SKIP_TO: i32 = -5;        // verify: last frame being checked
+const SKIP_CHECKED: i32 = -6;   // verify: rollbacks checked
+
+/// One rollback match class: when frames are confirmed and every input the match already
+/// simulated with is the input a replay would use, the rollback is not taken.
+///
+/// **what a rollback is for.** The match simulates ahead of the inputs it has, guessing the
+/// remote player's. When real inputs arrive it restores the state it saved at the last confirmed
+/// frame, simulates forward again with what it now knows, and saves the state at the new
+/// confirmed frame. It does this whenever a frame is newly confirmed, right or wrong.
+///
+/// **when it is skipped.** Every tick notes the inputs each player was simulated with. On a
+/// confirmation, the inputs a replay WOULD feed are worked out for every frame from the first
+/// newly confirmed one to the current one, by the same rule the engine's tick uses, and compared
+/// with the noted ones. All equal means the replay would reproduce the state the match is
+/// already in, so nothing is restored, replayed or saved. Anything else (a difference, a frame
+/// or input that can't be read) takes the engine's own rollback untouched.
+///
+/// **what the rollback also did, and still has to happen.** Two things:
+/// - it recorded each confirmed frame's state checksum, which the other side compares. Every
+///   tick notes its checksum too, and a skip records the noted ones for the frames it confirms:
+///   the same values, at the same moment.
+/// - it moved the saved state up to the confirmed frame. A skip leaves it where it was, so the
+///   next real rollback replays from further back. That is correct (those frames are confirmed,
+///   and replay with their real inputs) but longer, so once the saved state is `cap` frames
+///   behind, the rollback is taken. The engine's replay records checksums for as many frames as
+///   were newly confirmed; after skips it starts further back, so the count is set from where the
+///   restored state actually is.
+///
+/// Only the mode that keeps a single saved state is touched (the one in use); the mode that
+/// saves every frame runs as it did. The engine-side detail is in docs/ENGINE_INTERNALS.local.md.
+fn inject_rollback_skip_replay(code: &mut Bytecode, class: &str, g_tab: usize, opts: &SkipOpts) -> anyhow::Result<()> {
+    use crate::asm::Asm;
+    use hlbc::types::{RefField, RefFun, RefGlobal, RefInt, Type};
+    let online = class == "pxf.core.RollbackNetworkMatch";
+    let (t_int, t_bool, t_void, t_dyn) = (ty::int(), ty::boolean(), ty::void(), ty::dynamic());
+    let class_t = require_type(code, class)?;
+    let this_field = |code: &Bytecode, name: &str| find_field(code, class_t, name)
+        .ok_or_else(|| anyhow::anyhow!("{class} has no {name}"));
+    let (f_confirm, f_replaying, f_players, f_count) = (this_field(code, "confirmFrame")?,
+        this_field(code, "subFrameTick")?, this_field(code, "players")?, this_field(code, "rollbackCount")?);
+    let f_bench = this_field(code, "benchmarkEnabled")?;
+    // two of the match's own statistics, which the single-state mode never writes, carry the
+    // skip's counts so a session can read them: skips taken (or, verifying, rollbacks checked)
+    // and, verifying, the frames that differed
+    let (f_stat_count, f_stat_bad) = (this_field(code, "flushStatesCount")?, this_field(code, "flushStatesTime")?);
+    {
+        let o = code.types[class_t].get_type_obj().ok_or_else(|| anyhow::anyhow!("{class} is not a class"))?;
+        if o.fields[f_stat_count].t.0 != t_int || o.fields[f_stat_bad].t.0 != ty::float() {
+            anyhow::bail!("the statistics are not a count and a time");
+        }
+    }
+    let players_t = code.types[class_t].get_type_obj().map(|o| o.fields[f_players].t.0)
+        .ok_or_else(|| anyhow::anyhow!("{class} is not a class"))?;
+    let (arr_len_f, arr_arr_f) = (0usize, 1usize);
+    let arr_bytes_t = code.types[players_t].get_type_obj().and_then(|o| o.fields.get(arr_arr_f)).map(|f| f.t.0)
+        .ok_or_else(|| anyhow::anyhow!("the player list is not an array"))?;
+
+    let tab = "haxe.ds.IntMap";
+    let tab_t = require_type(code, tab)?;
+    let tab_new = require_fn(code, "__constructor__", Some("haxe.ds.$IntMap"))?;
+    let (tab_set, tab_get) = (require_fn(code, "set", Some(tab))?, require_fn(code, "get", Some(tab))?);
+
+    let stream = "pxf.net.PlayerDataSyncStream";
+    let stream_t = require_type(code, stream)?;
+    let group = "pxf.net.DataFrameGroup";
+    let group_t = require_type(code, group)?;
+    let frame = "pxf.net.DataFrame";
+    let frame_t = require_type(code, frame)?;
+    let get_group = require_fn(code, "getDataFrameGroup", Some(stream))?;
+    let get_frame = require_fn(code, "getDataFrameFor", Some(group))?;
+    let words = ["buttons", "flags", "leftStickAxes", "rightStickAxes"];
+    let mut frame_word = [0usize; 4];
+    for (k, w) in words.iter().enumerate() {
+        let (f, t) = field_and_type(code, frame, w)?;
+        if t != t_int { anyhow::bail!("an input word is not an integer") }
+        frame_word[k] = f;
+    }
+    let controls = "pxf.input.ControlsObject";
+    let controls_t = require_type(code, controls)?;
+    let feed = "pxf.components.InputFeed";
+    let feed_process = require_fn(code, "process", Some(feed))?;
+    let feed_controls = require_fn(code, "get_rawHeldControls", Some(feed))?;
+    let (ctl_buttons, ctl_flags) = (field_and_type(code, controls, "buttons")?, field_and_type(code, controls, "flags")?);
+    let (ctl_left, ctl_right) = (require_fn(code, "get_leftStickAxes", Some(controls))?,
+        require_fn(code, "get_rightStickAxes", Some(controls))?);
+    if ctl_buttons.1 != t_int || ctl_flags.1 != t_int || fn_ret_type(code, ctl_left)? != t_int || fn_ret_type(code, ctl_right)? != t_int {
+        anyhow::bail!("a held control is not an integer");
+    }
+    let checksum = require_fn(code, "getDesyncInteger", Some("pxf.core.NetworkMatch"))?;
+    let log_checksum = find_fn(code, "logDesyncValue", Some(class))
+        .or_else(|| find_fn(code, "logDesyncValue", Some("pxf.core.NetworkMatch")))
+        .ok_or_else(|| anyhow::anyhow!("no checksum log"))?;
+    let base_tick = require_fn(code, "processTick", Some("pxf.core.Match"))?;
+    let pop_state = require_fn(code, "popState", Some(class))?;
+    let measure_push = require_fn(code, "push", Some("pxf.util.FnMeasure"))?;
+    let fun = |code: &Bytecode, name: &str| -> anyhow::Result<usize> {
+        let fx = require_fn(code, name, Some(class))?;
+        function_index_by_findex(code, fx).ok_or_else(|| anyhow::anyhow!("{class}.{name} has no body"))
+    };
+    let (tick_fi, checks_fi) = (fun(code, "processTick")?, fun(code, "rollbackInputChecks")?);
+    // the frame counter the rollback goes by: the one the tick reads to pick the frame's inputs
+    let f_cur = {
+        let f = &code.functions[tick_fi];
+        let first_group = f.ops.iter().position(|op| matches!(op, Opcode::Call2 { fun, .. } if fun.0 == get_group))
+            .ok_or_else(|| anyhow::anyhow!("the tick reads no frame"))?;
+        f.ops[..first_group].iter().rev().find_map(|op| match op {
+            Opcode::GetThis { dst, field } if f.regs[dst.0 as usize].0 == t_int => Some(field.0),
+            _ => None,
+        }).ok_or_else(|| anyhow::anyhow!("the tick counts no frames"))?
+    };
+
+    // the value an input word holds when no input was stored: the first thing the engine's own
+    // "was the guess right" test compares
+    let no_input = {
+        let fx = require_fn(code, "predicted", Some(frame))?;
+        let fi = function_index_by_findex(code, fx).ok_or_else(|| anyhow::anyhow!("no guess test"))?;
+        code.functions[fi].ops.iter().find_map(|op| match op { Opcode::Int { ptr, .. } => Some(*ptr), _ => None })
+            .ok_or_else(|| anyhow::anyhow!("the guess test compares nothing"))?
+    };
+    // read off the engine's tick: the flags an absent input is given, the register holding the
+    // player's number, and how the frame stream and the local player's number are reached
+    let (default_flags, tick_player, tick_feed, process_at) = {
+        let f = &code.functions[tick_fi];
+        let is_type = |r: Reg, name: &str| type_name_of(code, f.regs[r.0 as usize]) == Some(name);
+        let default_flags = f.ops.windows(2).find_map(|w| match (&w[0], &w[1]) {
+            (Opcode::GetGlobal { dst, global }, Opcode::Field { obj, field, .. })
+                if dst == obj && is_type(*dst, "pxf.input.devices.$Device") => Some((*global, *field, f.regs[dst.0 as usize].0)),
+            _ => None,
+        }).ok_or_else(|| anyhow::anyhow!("the tick gives an absent input no flags"))?;
+        let (process_at, tick_feed) = f.ops.iter().enumerate().find_map(|(i, op)| match op {
+            Opcode::Call1 { fun, arg0, .. } if fun.0 == feed_process => Some((i, *arg0)),
+            _ => None,
+        }).ok_or_else(|| anyhow::anyhow!("the tick feeds no input"))?;
+        if f.ops.iter().filter(|op| matches!(op, Opcode::Call1 { fun, .. } if fun.0 == feed_process)).count() != 1 {
+            anyhow::bail!("the tick feeds input in more than one place");
+        }
+        let tick_player = f.ops[..process_at].iter().find_map(|op| match op {
+            Opcode::Call2 { fun, arg1, .. } if fun.0 == get_frame => Some(*arg1),
+            _ => None,
+        }).ok_or_else(|| anyhow::anyhow!("the tick reads no player's frame"))?;
+        // (the feed register holds a subclass of the feed; its own type is not checked by name)
+        if f.regs[tick_player.0 as usize].0 != t_int || code.types[f.regs[tick_feed.0 as usize].0].get_type_obj().is_none() {
+            anyhow::bail!("the tick's player and feed are not what they should be");
+        }
+        (default_flags, tick_player, tick_feed, process_at)
+    };
+    // online, the stream and the local player's number hang off the lobby's client
+    let lobby = if online {
+        let f = &code.functions[tick_fi];
+        let client_t = require_type(code, "pxf.client.ALobbyClient")?;
+        let (g, lobby_t) = f.ops.iter().find_map(|op| match op {
+            Opcode::GetGlobal { dst, global } if type_name_of(code, f.regs[dst.0 as usize]) == Some("pxf.controllers.$LobbyController") =>
+                Some((*global, f.regs[dst.0 as usize].0)),
+            _ => None,
+        }).ok_or_else(|| anyhow::anyhow!("the tick reaches no lobby"))?;
+        let client_f = find_field(code, lobby_t, "client").ok_or_else(|| anyhow::anyhow!("the lobby has no client"))?;
+        Some((g, lobby_t, client_f, client_t, require_fn(code, "get_PlayerSyncStream", Some("pxf.client.ALobbyClient"))?,
+            require_fn(code, "get_PlayerSlotIndex", Some("pxf.client.ALobbyClient"))?))
+    } else { None };
+    let sim_stream_f = if online { 0 } else { this_field(code, "_simulatedRollbackDataSyncStream")? };
+
+    let int = |code: &mut Bytecode, v: i32| RefInt(add_int(code, v));
+    let (i0, i1, i3, i6, i8, i255) = (int(code, 0), int(code, 1), int(code, 3), int(code, 6), int(code, 8), int(code, 255));
+    let (i_sum, i_keep, i_cap, i_far) = (int(code, SKIP_SUM), int(code, SKIP_KEEP), int(code, opts.cap), int(code, 200));
+    let (i_gap, i_count, i_bad, i_from, i_to, i_checked) = (int(code, SKIP_GAP), int(code, SKIP_COUNT), int(code, SKIP_BAD),
+        int(code, SKIP_FROM), int(code, SKIP_TO), int(code, SKIP_CHECKED));
+    let g_tab = RefGlobal(g_tab);
+
+    // small pieces every block below is built from
+    struct K { m: Reg, key: Reg, boxed: Reg, v: Reg, t1: Reg, t2: Reg, got: Reg }
+    let consts = move |a: &mut Asm| K { m: a.reg(tab_t), key: a.reg(t_int), boxed: a.reg(t_dyn), v: a.reg(t_void),
+        t1: a.reg(t_int), t2: a.reg(t_int), got: a.reg(t_dyn) };
+    // key = ((frame & 255) << 6) + slot, slot a register
+    let key_of = move |a: &mut Asm, k: &K, frame: Reg, slot: Reg| {
+        a.op(Opcode::Int { dst: k.t1, ptr: i255 });
+        a.op(Opcode::And { dst: k.key, a: frame, b: k.t1 });
+        a.op(Opcode::Int { dst: k.t1, ptr: i6 });
+        a.op(Opcode::Shl { dst: k.key, a: k.key, b: k.t1 });
+        a.op(Opcode::Add { dst: k.key, a: k.key, b: slot });
+    };
+    let put = move |a: &mut Asm, k: &K, value: Reg| {
+        a.op(Opcode::ToDyn { dst: k.boxed, src: value });
+        a.op(Opcode::Call3 { dst: k.v, fun: RefFun(tab_set), arg0: k.m, arg1: k.key, arg2: k.boxed });
+    };
+    let get = move |a: &mut Asm, k: &K| a.op(Opcode::Call2 { dst: k.got, fun: RefFun(tab_get), arg0: k.m, arg1: k.key });
+    // counter at a constant key += 1
+    let bump = move |a: &mut Asm, k: &K, at: RefInt| {
+        let have = a.label();
+        a.op(Opcode::Int { dst: k.key, ptr: at });
+        get(a, k);
+        a.op(Opcode::Int { dst: k.t2, ptr: i0 });
+        a.jnull(k.got, have);
+        a.op(Opcode::SafeCast { dst: k.t2, src: k.got });
+        a.place(have);
+        a.op(Opcode::Incr { dst: k.t2 });
+        put(a, k, k.t2);
+    };
+
+    // ---- a tick starts: the table exists ----
+    {
+        let f = &mut code.functions[tick_fi];
+        let mut a = Asm::new(f.regs.len() as u32);
+        let (m, v) = (a.reg(tab_t), a.reg(t_void));
+        let have = a.label();
+        a.op(Opcode::GetGlobal { dst: m, global: g_tab });
+        a.jnotnull(m, have);
+        a.op(Opcode::New { dst: m });
+        a.op(Opcode::Call1 { dst: v, fun: RefFun(tab_new), arg0: m });
+        a.op(Opcode::SetGlobal { global: g_tab, src: m });
+        a.place(have);
+        let (ops, regs) = a.finish();
+        let n = ops.len();
+        add_regs(f, &regs);
+        insert_ops_front(f, ops);
+        let _ = n;
+    }
+    // (the front insert moved everything after it)
+    let front = code.functions[tick_fi].ops.iter().position(|op| matches!(op, Opcode::Call1 { fun, .. } if fun.0 == feed_process))
+        .ok_or_else(|| anyhow::anyhow!("the tick feeds no input"))? - process_at;
+
+    // ---- the tick has simulated a frame: note the state checksum it left ----
+    {
+        let f = &mut code.functions[tick_fi];
+        let at = f.ops.iter().position(|op| matches!(op, Opcode::Call1 { fun, .. } if fun.0 == base_tick))
+            .ok_or_else(|| anyhow::anyhow!("the tick simulates nothing"))? + 1;
+        let mut a = Asm::new(f.regs.len() as u32);
+        let k = consts(&mut a);
+        let (fr, slot, sum) = (a.reg(t_int), a.reg(t_int), a.reg(t_int));
+        let end = a.label();
+        a.op(Opcode::GetGlobal { dst: k.m, global: g_tab });
+        a.jnull(k.m, end);
+        a.op(Opcode::GetThis { dst: fr, field: RefField(f_cur) });
+        a.op(Opcode::Int { dst: slot, ptr: i_sum });
+        key_of(&mut a, &k, fr, slot);
+        a.op(Opcode::Call1 { dst: sum, fun: RefFun(checksum), arg0: Reg(0) });
+        put(&mut a, &k, sum);
+        a.place(end);
+        let (ops, regs) = a.finish();
+        add_regs(f, &regs);
+        insert_ops_at(f, at, ops)?;
+    }
+
+    // ---- the tick is about to feed a player's input: note the four words it holds ----
+    {
+        let f = &mut code.functions[tick_fi];
+        let at = process_at + front;
+        let mut a = Asm::new(f.regs.len() as u32);
+        let k = consts(&mut a);
+        let (fr, slot, word, ctl) = (a.reg(t_int), a.reg(t_int), a.reg(t_int), a.reg(controls_t));
+        let end = a.label();
+        a.op(Opcode::GetGlobal { dst: k.m, global: g_tab });
+        a.jnull(k.m, end);
+        a.jnull(tick_feed, end);
+        a.op(Opcode::Call1 { dst: ctl, fun: RefFun(feed_controls), arg0: tick_feed });
+        a.jnull(ctl, end);
+        // the frame being simulated is the one after the current
+        a.op(Opcode::GetThis { dst: fr, field: RefField(f_cur) });
+        a.op(Opcode::Incr { dst: fr });
+        a.op(Opcode::Int { dst: k.t2, ptr: i3 });
+        a.op(Opcode::Shl { dst: slot, a: tick_player, b: k.t2 });
+        for w in 0..4 {
+            match w {
+                0 => a.op(Opcode::Field { dst: word, obj: ctl, field: RefField(ctl_buttons.0) }),
+                1 => a.op(Opcode::Field { dst: word, obj: ctl, field: RefField(ctl_flags.0) }),
+                2 => a.op(Opcode::Call1 { dst: word, fun: RefFun(ctl_left), arg0: ctl }),
+                _ => a.op(Opcode::Call1 { dst: word, fun: RefFun(ctl_right), arg0: ctl }),
+            }
+            key_of(&mut a, &k, fr, slot);
+            put(&mut a, &k, word);
+            a.op(Opcode::Incr { dst: slot });
+        }
+        a.place(end);
+        let (ops, regs) = a.finish();
+        add_regs(f, &regs);
+        insert_ops_at(f, at, ops)?;
+    }
+
+    // ---- the rollback decision ----
+    // the count of newly confirmed frames: the one register the replay counts down
+    let newly = {
+        let f = &code.functions[checks_fi];
+        let mut decrs = f.ops.iter().filter_map(|op| match op { Opcode::Decr { dst } => Some(*dst), _ => None });
+        let r = decrs.next().ok_or_else(|| anyhow::anyhow!("the replay counts nothing down"))?;
+        if decrs.next().is_some() || f.regs[r.0 as usize].0 != t_int { anyhow::bail!("the replay's count is unclear") }
+        r
+    };
+    // where the single-state mode's rollback begins: the branch taken when the every-frame flag is off
+    let single_at = {
+        let f = &code.functions[checks_fi];
+        f.ops.windows(2).enumerate().find_map(|(i, w)| match (&w[0], &w[1]) {
+            (Opcode::Field { dst, obj, field }, Opcode::JFalse { cond, offset }) if dst == cond => {
+                let named = match &code.types[f.regs[obj.0 as usize].0] {
+                    Type::Virtual { fields } => fields.get(field.0).map(|x| s(code, x.name)),
+                    _ => None,
+                };
+                (named == Some("minimizeRollbackCatchup")).then_some((i as i32 + 2 + offset) as usize)
+            }
+            _ => None,
+        }).ok_or_else(|| anyhow::anyhow!("the rollback has one mode only"))?
+    };
+    let replay_end = |f: &hlbc::types::Function| f.ops.iter().rposition(|op| matches!(op, Opcode::SetThis { field, .. } if field.0 == f_replaying))
+        .ok_or_else(|| anyhow::anyhow!("the rollback replays nothing"));
+    if replay_end(&code.functions[checks_fi])? < single_at {
+        anyhow::bail!("the single-state rollback is not where it should be");
+    }
+
+    // where a skip carries on: the end of the path the engine takes when nothing was confirmed.
+    // found before anything is inserted, and moved along by what is inserted before it
+    let mut skip_to = {
+        let f = &code.functions[checks_fi];
+        let end = replay_end(f)?;
+        let (jump, off) = f.ops.iter().enumerate().skip(end)
+            .find_map(|(i, op)| match op { Opcode::JAlways { offset } => Some((i, *offset)), _ => None })
+            .ok_or_else(|| anyhow::anyhow!("the rollback leads nowhere"))?;
+        let t = (jump as i32 + 1 + off) as usize;
+        let timed = t >= 5 && matches!(f.ops.get(t - 1), Some(Opcode::Call1 { fun, .. }) if fun.0 == measure_push)
+            && matches!(f.ops.get(t - 5), Some(Opcode::GetThis { field, .. }) if field.0 == f_bench);
+        if !timed || t <= end { anyhow::bail!("the path past a rollback is not what it was") }
+        t - 5
+    };
+
+    // ---- checking only: the replay is over, compare what it left with what a skip kept ----
+    if opts.verify || opts.audit {
+        let f = &mut code.functions[checks_fi];
+        let at = replay_end(f)? + 1;
+        let mut a = Asm::new(f.regs.len() as u32);
+        let k = consts(&mut a);
+        let (fr, last, slot, x, y, was) = (a.reg(t_int), a.reg(t_int), a.reg(t_int), a.reg(t_int), a.reg(t_int), a.reg(t_dyn));
+        let bad_f = a.reg(ty::float());
+        let (end, lp, fin, bad, same) = (a.label(), a.label(), a.label(), a.label(), a.label());
+        a.op(Opcode::GetGlobal { dst: k.m, global: g_tab });
+        a.jnull(k.m, end);
+        a.op(Opcode::Int { dst: k.key, ptr: i_from });
+        get(&mut a, &k);
+        a.jnull(k.got, end);
+        a.op(Opcode::SafeCast { dst: fr, src: k.got });
+        a.op(Opcode::Int { dst: k.key, ptr: i_to });
+        get(&mut a, &k);
+        a.jnull(k.got, end);
+        a.op(Opcode::SafeCast { dst: last, src: k.got });
+        a.place_loop(lp);
+        a.jslt(last, fr, fin);
+        a.op(Opcode::Int { dst: slot, ptr: i_sum });
+        key_of(&mut a, &k, fr, slot);
+        get(&mut a, &k);
+        a.op(Opcode::Mov { dst: was, src: k.got });
+        a.op(Opcode::Int { dst: slot, ptr: i_keep });
+        key_of(&mut a, &k, fr, slot);
+        get(&mut a, &k);
+        a.jnull(was, bad);
+        a.jnull(k.got, bad);
+        a.op(Opcode::SafeCast { dst: x, src: was });
+        a.op(Opcode::SafeCast { dst: y, src: k.got });
+        a.jeq(x, y, same);
+        a.place(bad);
+        bump(&mut a, &k, i_bad);
+        a.op(Opcode::ToSFloat { dst: bad_f, src: k.t2 });
+        a.op(Opcode::SetThis { field: RefField(f_stat_bad), src: bad_f });
+        a.place(same);
+        a.op(Opcode::Incr { dst: fr });
+        a.jalways(lp);
+        a.place(fin);
+        bump(&mut a, &k, i_checked);
+        if opts.verify { a.op(Opcode::SetThis { field: RefField(f_stat_count), src: k.t2 }); }
+        a.op(Opcode::Int { dst: k.key, ptr: i_from });
+        a.op(Opcode::Null { dst: k.boxed });
+        a.op(Opcode::Call3 { dst: k.v, fun: RefFun(tab_set), arg0: k.m, arg1: k.key, arg2: k.boxed });
+        a.place(end);
+        let (ops, regs) = a.finish();
+        skip_to += ops.len();
+        add_regs(f, &regs);
+        insert_ops_at(f, at, ops)?;
+    }
+
+    // ---- the saved state has been restored: the replay records checksums from there to the
+    //      confirmed frame, and the saved state is behind by nothing ----
+    {
+        let f = &mut code.functions[checks_fi];
+        let at = f.ops.iter().enumerate().skip(single_at)
+            .find_map(|(i, op)| matches!(op, Opcode::Call1 { fun, .. } if fun.0 == pop_state).then_some(i + 1))
+            .ok_or_else(|| anyhow::anyhow!("the single-state rollback restores nothing"))?;
+        let mut a = Asm::new(f.regs.len() as u32);
+        let k = consts(&mut a);
+        let (now, zero) = (a.reg(t_int), a.reg(t_int));
+        let end = a.label();
+        a.op(Opcode::GetGlobal { dst: k.m, global: g_tab });
+        if opts.audit {
+            // the frames between the restored state and the first newly confirmed one were
+            // confirmed by skips: keep the checksums those recorded, to hold the replay to
+            let (fr, last, slot, lp, done) = (a.reg(t_int), a.reg(t_int), a.reg(t_int), a.label(), a.label());
+            a.jnull(k.m, done);
+            a.op(Opcode::GetThis { dst: last, field: RefField(f_confirm) });
+            a.op(Opcode::Sub { dst: last, a: last, b: newly });
+            a.op(Opcode::GetThis { dst: fr, field: RefField(f_cur) });
+            a.op(Opcode::Incr { dst: fr });
+            a.jslt(last, fr, done);
+            a.op(Opcode::Int { dst: k.key, ptr: i_from });
+            put(&mut a, &k, fr);
+            a.op(Opcode::Int { dst: k.key, ptr: i_to });
+            put(&mut a, &k, last);
+            a.place_loop(lp);
+            a.jslt(last, fr, done);
+            a.op(Opcode::Int { dst: slot, ptr: i_sum });
+            key_of(&mut a, &k, fr, slot);
+            get(&mut a, &k);
+            a.op(Opcode::Int { dst: slot, ptr: i_keep });
+            key_of(&mut a, &k, fr, slot);
+            a.op(Opcode::Call3 { dst: k.v, fun: RefFun(tab_set), arg0: k.m, arg1: k.key, arg2: k.got });
+            a.op(Opcode::Incr { dst: fr });
+            a.jalways(lp);
+            a.place(done);
+        }
+        a.op(Opcode::GetThis { dst: newly, field: RefField(f_confirm) });
+        a.op(Opcode::GetThis { dst: now, field: RefField(f_cur) });
+        a.op(Opcode::Sub { dst: newly, a: newly, b: now });
+        a.jnull(k.m, end);
+        a.op(Opcode::Int { dst: k.key, ptr: i_gap });
+        a.op(Opcode::Int { dst: zero, ptr: i0 });
+        put(&mut a, &k, zero);
+        a.place(end);
+        let (ops, regs) = a.finish();
+        skip_to += ops.len();
+        add_regs(f, &regs);
+        insert_ops_at(f, at, ops)?;
+    }
+
+    // ---- frames were confirmed: would a replay feed anything the match did not already use? ----
+    {
+        let f = &mut code.functions[checks_fi];
+        let mut a = Asm::new(f.regs.len() as u32);
+        let k = consts(&mut a);
+        let (newc, oldc, cur, gap, fr, i, len, local) = (a.reg(t_int), a.reg(t_int), a.reg(t_int), a.reg(t_int),
+            a.reg(t_int), a.reg(t_int), a.reg(t_int), a.reg(t_int));
+        let (slot, absent, lim, got_word, sum) = (a.reg(t_int), a.reg(t_int), a.reg(t_int), a.reg(t_int), a.reg(t_int));
+        let e = [a.reg(t_int), a.reg(t_int), a.reg(t_int), a.reg(t_int)];
+        let (arr, bytes, pl) = (a.reg(players_t), a.reg(arr_bytes_t), a.reg(t_dyn));
+        let (st, grp, cgrp, d, c) = (a.reg(stream_t), a.reg(group_t), a.reg(group_t), a.reg(frame_t), a.reg(frame_t));
+        let flags_of = a.reg(default_flags.2);
+        let (fall, ok, loop_f, next_f, loop_i, cont, stored, take, cmp, no_sum, have_gap) = (a.label(), a.label(), a.label(),
+            a.label(), a.label(), a.label(), a.label(), a.label(), a.label(), a.label(), a.label());
+        a.op(Opcode::GetGlobal { dst: k.m, global: g_tab });
+        a.jnull(k.m, fall);
+        a.op(Opcode::GetThis { dst: newc, field: RefField(f_confirm) });
+        a.op(Opcode::Sub { dst: oldc, a: newc, b: newly });
+        a.op(Opcode::GetThis { dst: cur, field: RefField(f_cur) });
+        // not if the saved state would fall too far behind, or the window is wider than the table
+        a.op(Opcode::Int { dst: k.key, ptr: i_gap });
+        get(&mut a, &k);
+        a.op(Opcode::Int { dst: gap, ptr: i0 });
+        a.jnull(k.got, have_gap);
+        a.op(Opcode::SafeCast { dst: gap, src: k.got });
+        a.place(have_gap);
+        a.op(Opcode::Add { dst: gap, a: gap, b: newly });
+        a.op(Opcode::Int { dst: lim, ptr: i_cap });
+        a.jslt(lim, gap, fall);
+        a.op(Opcode::Sub { dst: k.t2, a: cur, b: oldc });
+        a.op(Opcode::Int { dst: lim, ptr: i_far });
+        a.jsgte(k.t2, lim, fall);
+        match lobby {
+            Some((g, lobby_t, client_f, client_t, get_stream, get_slot)) => {
+                let (lob, client) = (a.reg(lobby_t), a.reg(client_t));
+                a.op(Opcode::GetGlobal { dst: lob, global: g });
+                a.op(Opcode::Field { dst: client, obj: lob, field: RefField(client_f) });
+                a.jnull(client, fall);
+                a.op(Opcode::Call1 { dst: st, fun: RefFun(get_stream), arg0: client });
+                a.op(Opcode::Call1 { dst: local, fun: RefFun(get_slot), arg0: client });
+            }
+            None => {
+                a.op(Opcode::GetThis { dst: st, field: RefField(sim_stream_f) });
+                a.op(Opcode::Int { dst: local, ptr: i0 });
+            }
+        }
+        a.jnull(st, fall);
+        a.op(Opcode::Call2 { dst: cgrp, fun: RefFun(get_group), arg0: st, arg1: newc });
+        a.op(Opcode::Int { dst: absent, ptr: no_input });
+        a.op(Opcode::Mov { dst: fr, src: oldc });
+        a.op(Opcode::Incr { dst: fr });
+        a.place_loop(loop_f);
+        a.jslt(cur, fr, ok);
+        a.op(Opcode::Call2 { dst: grp, fun: RefFun(get_group), arg0: st, arg1: fr });
+        a.jnull(grp, fall);
+        // a frame being confirmed needs its checksum on record
+        a.jslt(newc, fr, no_sum);
+        a.op(Opcode::Int { dst: slot, ptr: i_sum });
+        key_of(&mut a, &k, fr, slot);
+        get(&mut a, &k);
+        a.jnull(k.got, fall);
+        a.place(no_sum);
+        a.op(Opcode::GetThis { dst: arr, field: RefField(f_players) });
+        a.jnull(arr, fall);
+        a.op(Opcode::Field { dst: len, obj: arr, field: RefField(arr_len_f) });
+        a.op(Opcode::Field { dst: bytes, obj: arr, field: RefField(arr_arr_f) });
+        a.op(Opcode::Int { dst: i, ptr: i0 });
+        a.place_loop(loop_i);
+        a.jsgte(i, len, next_f);
+        a.op(Opcode::GetArray { dst: pl, array: bytes, index: i });
+        a.jnull(pl, cont);
+        a.op(Opcode::Call2 { dst: d, fun: RefFun(get_frame), arg0: grp, arg1: i });
+        a.jnull(d, fall);
+        // the engine's rule for which input a tick feeds: the local player's and a confirmed
+        // frame's are the stored ones (an absent one is empty); a guess is the remote's input
+        // at the confirmed frame, or online its own stored input when that has arrived
+        a.jeq(i, local, stored);
+        a.jsgte(newc, fr, stored);
+        if online {
+            a.op(Opcode::Field { dst: e[0], obj: d, field: RefField(frame_word[0]) });
+            a.jnoteq(e[0], absent, take);
+        }
+        a.jnull(cgrp, fall);
+        a.op(Opcode::Call2 { dst: c, fun: RefFun(get_frame), arg0: cgrp, arg1: i });
+        a.jnull(c, fall);
+        for w in 0..4 { a.op(Opcode::Field { dst: e[w], obj: c, field: RefField(frame_word[w]) }); }
+        a.jalways(cmp);
+        a.place(stored);
+        a.op(Opcode::Field { dst: e[0], obj: d, field: RefField(frame_word[0]) });
+        a.jnoteq(e[0], absent, take);
+        a.op(Opcode::Int { dst: e[0], ptr: i0 });
+        a.op(Opcode::GetGlobal { dst: flags_of, global: default_flags.0 });
+        a.op(Opcode::Field { dst: e[1], obj: flags_of, field: default_flags.1 });
+        a.op(Opcode::Int { dst: e[2], ptr: i0 });
+        a.op(Opcode::Int { dst: e[3], ptr: i0 });
+        a.jalways(cmp);
+        a.place(take);
+        for w in 0..4 { a.op(Opcode::Field { dst: e[w], obj: d, field: RefField(frame_word[w]) }); }
+        a.place(cmp);
+        a.op(Opcode::Int { dst: k.t2, ptr: i3 });
+        a.op(Opcode::Shl { dst: slot, a: i, b: k.t2 });
+        for w in e {
+            key_of(&mut a, &k, fr, slot);
+            get(&mut a, &k);
+            a.jnull(k.got, fall);
+            a.op(Opcode::SafeCast { dst: got_word, src: k.got });
+            a.jnoteq(got_word, w, fall);
+            a.op(Opcode::Incr { dst: slot });
+        }
+        a.place(cont);
+        a.op(Opcode::Incr { dst: i });
+        a.jalways(loop_i);
+        a.place(next_f);
+        a.op(Opcode::Incr { dst: fr });
+        a.jalways(loop_f);
+        a.place(ok);
+        a.op(Opcode::Mov { dst: fr, src: oldc });
+        a.op(Opcode::Incr { dst: fr });
+        let jump_out = if opts.verify {
+            // keep what a skip would have left, and let the rollback go ahead
+            let (lp, done) = (a.label(), a.label());
+            a.place_loop(lp);
+            a.jslt(cur, fr, done);
+            a.op(Opcode::Int { dst: slot, ptr: i_sum });
+            key_of(&mut a, &k, fr, slot);
+            get(&mut a, &k);
+            a.op(Opcode::Int { dst: slot, ptr: i_keep });
+            key_of(&mut a, &k, fr, slot);
+            a.op(Opcode::Call3 { dst: k.v, fun: RefFun(tab_set), arg0: k.m, arg1: k.key, arg2: k.got });
+            a.op(Opcode::Incr { dst: fr });
+            a.jalways(lp);
+            a.place(done);
+            a.op(Opcode::Mov { dst: fr, src: oldc });
+            a.op(Opcode::Incr { dst: fr });
+            a.op(Opcode::Int { dst: k.key, ptr: i_from });
+            put(&mut a, &k, fr);
+            a.op(Opcode::Int { dst: k.key, ptr: i_to });
+            put(&mut a, &k, cur);
+            None
+        } else {
+            // the confirmed frames' checksums go on record, as the replay would have put them
+            let (lp, done) = (a.label(), a.label());
+            a.place_loop(lp);
+            a.jslt(newc, fr, done);
+            a.op(Opcode::Int { dst: slot, ptr: i_sum });
+            key_of(&mut a, &k, fr, slot);
+            get(&mut a, &k);
+            a.jnull(k.got, done);
+            a.op(Opcode::SafeCast { dst: sum, src: k.got });
+            a.op(Opcode::Call3 { dst: k.v, fun: RefFun(log_checksum), arg0: Reg(0), arg1: fr, arg2: sum });
+            a.op(Opcode::Incr { dst: fr });
+            a.jalways(lp);
+            a.place(done);
+            a.op(Opcode::Int { dst: k.key, ptr: i_gap });
+            put(&mut a, &k, gap);
+            bump(&mut a, &k, i_count);
+            a.op(Opcode::SetThis { field: RefField(f_stat_count), src: k.t2 });
+            // the engine counted a rollback before it got here; none is being taken
+            a.op(Opcode::GetThis { dst: k.t2, field: RefField(f_count) });
+            a.op(Opcode::Decr { dst: k.t2 });
+            a.op(Opcode::SetThis { field: RefField(f_count), src: k.t2 });
+            let at = a.pos();
+            a.op(Opcode::JAlways { offset: 0 });
+            Some(at)
+        };
+        a.place(fall);
+        let (mut ops, regs) = a.finish();
+        if let Some(at) = jump_out {
+            let n = ops.len();
+            ops[at] = Opcode::JAlways { offset: (skip_to + n) as i32 - (single_at + at) as i32 - 1 };
+        }
+        add_regs(f, &regs);
+        insert_ops_at(f, single_at, ops)?;
+    }
+    let _ = (t_bool, i1, i8);
+    Ok(())
+}
+
 
 /// One rollback match class: a sound the replay plays again starts where it would be had it
 /// never been stopped.
