@@ -568,6 +568,29 @@ fn main() -> anyhow::Result<()> {
             eprintln!("  constants  {:016x}", digest(&format!("{:?}", code.constants)));
             return Ok(());
         }
+        "strref" => {
+            // which functions load a string holding the given text: `strref <text>`
+            let needle = args.get(4).cloned().unwrap_or_default();
+            let hits: std::collections::HashSet<usize> = code.strings.iter().enumerate()
+                .filter(|(_, x)| x.contains(&needle)).map(|(i, _)| i).collect();
+            // a string constant sits in a global whose initializer names the string
+            let const_globals: std::collections::HashSet<usize> = code.constants.as_ref().map(|cs| cs.iter()
+                .filter(|c| c.fields.iter().any(|f| hits.contains(f))).map(|c| c.global.0).collect()).unwrap_or_default();
+            for f in &code.functions {
+                for (oi, op) in f.ops.iter().enumerate() {
+                    let hit = match op {
+                        Opcode::String { ptr, .. } => hits.contains(&ptr.0),
+                        Opcode::GetGlobal { global, .. } => const_globals.contains(&global.0),
+                        _ => false,
+                    };
+                    if hit {
+                        let pn = f.parent.and_then(|rt| type_name_of(&code, rt)).unwrap_or("");
+                        eprintln!("  {pn}.{} findex={} op {oi}", s(&code, f.name), f.findex.0);
+                    }
+                }
+            }
+            return Ok(());
+        }
         "fnat" => {
             // what answers to each given function index in THIS build, with its signature
             for a in args.iter().skip(4) {
@@ -2965,6 +2988,11 @@ fn connect_edit(
     ops.push(Opcode::Int { dst: rr(16), ptr: RefInt(buf_cap_idx) });
     ops.push(Opcode::Call1 { dst: rr(51), fun: RefFun(bytes_alloc), arg0: rr(16) });
     ops.push(Opcode::SetGlobal { global: RefGlobal(g_buf), src: rr(51) });
+    // the menu teardown below is for a match a launch command started: it is armed by that
+    // command and by nothing else. a match the game starts through its own menus (a normal
+    // match, the stress test) keeps the menus it put up, some of which it draws over the match
+    ops.push(Opcode::Bool { dst: rr(1), value: ValBool(true) });
+    ops.push(Opcode::SetGlobal { global: RefGlobal(g_shown), src: rr(1) });
 
     // ---- per-frame receive (runs every frame, but only once load-complete) ----
     let idx_recv = ops.len();
