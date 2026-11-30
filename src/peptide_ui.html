@@ -678,7 +678,7 @@
           </div>
           <label class="launch-opt" title="Forces ApiUtilities.loggingEnabled on so the engine surfaces trapped character/assist/mode/stage script errors (with line + origin) in its console instead of swallowing them silently.">
             <input type="checkbox" id="opt-engine-logging" checked onchange="setEngineLogging(this.checked)">
-            <span>Surface script errors in-game <span class="hint">(shows trapped hscript errors via the engine console)</span></span>
+            <span>Surface script errors in-game <span class="hint">(shows trapped hscript errors via the engine console; a flood of them slows the game)</span></span>
           </label>
           <label class="launch-opt" title="Draws every object between its last two ticks, so a display faster than 60 Hz shows motion on every refresh. The match itself is unchanged; it is shown one tick late. Only while a match is running.">
             <input type="checkbox" id="opt-smooth-motion" onchange="setSmoothMotion(this.checked)">
