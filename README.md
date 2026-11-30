@@ -121,8 +121,9 @@ A conversion lands in `./characters/mario/` as a ready-to-open FrayTools project
 ## 📦 requirements
 
 - **Rust** (stable) to build.
-- **`ffmpeg`** on `PATH` for sound conversion (optional -- conversion still succeeds
-  without it, just skips audio).
+- **`ffmpeg`** for sound and stage music: the release zips ship their own, so there's nothing to
+  install. a source build bundles one too (`tools/build-ffmpeg.sh`, run by the app build), else
+  uses one on `PATH`; without any, conversion still succeeds but skips audio.
 
 ## 📄 licence + disclaimers
 

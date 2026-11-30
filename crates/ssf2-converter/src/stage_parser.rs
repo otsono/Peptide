@@ -3248,9 +3248,17 @@ fn walk_frame(
             // ...and so does one nobody named: an animated clip under a clip that holds sections runs
             // its own clock there (galaxy tours' 45-frame loop under its backdrop), so it is its own
             // piece, which its owner moves (`Instance::clock`)
-            let unnamed_clock = name.is_none() && sym.is_empty() && !still
+            // ...and so does a named one in a camera background: the engine plays the background every
+            // frame and its code holds it a frame at a time, while what it places goes on with its
+            // own loop (final destination's clouds and lens flare turn over while it holds `BG2`)
+            let unnamed_clock = (name.is_none() && sym.is_empty() || my_plane == Some("cambg")) && !still
                 && inst_clip.is_some_and(|c| labelled.contains(&c));
             let child_clock = if unnamed_clock { inst_clip.map(|p| (p, *id, world)) } else { clock };
+            // (a piece on a clock of its own is its own object by what is placed, not only where: the
+            // owner's sections can put another clip on the same depth, and final destination's
+            // clouds and its phase-3 vortex share one; keyed by the depth alone, the vortex was read
+            // as the clouds and lost)
+            let child_path = if unnamed_clock { child_path.wrapping_mul(65537).wrapping_add(*id as u64) } else { child_path };
             let child_clip = if name.is_some() || !sym.is_empty() || unnamed_clock {
                 if still && inst_clip.is_some_and(|c| labelled.contains(&c)) && !labelled.contains(id) { inst_clip } else { Some(*id) }
             } else { inst_clip };
@@ -3599,6 +3607,10 @@ fn clip_segments(
     abcs: &[crate::abc_parser::AbcFile],
     phase_rank: &std::collections::HashMap<(u16, (i64, i64)), usize>,
     deferred_event_clips: &std::cell::RefCell<Vec<String>>,
+    // the engine plays this clip every frame (a camera background): its own stops hold nothing, a
+    // move by label plays on from the label, and a frame whose code can send it somewhere is run as
+    // the playhead passes it, so a section ends before it
+    play_on: bool,
 ) -> Vec<BgSegment> {
     use crate::abc_parser::LabelJump;
     let Some(cid) = inst.and_then(|i| i.inst_clip) else { return Vec::new() };
@@ -3628,6 +3640,17 @@ fn clip_segments(
     let jumps: Vec<(u32, LabelJump)> = sym_names.get(&cid)
         .map(|class| abcs.iter().flat_map(|a| crate::abc_parser::extract_label_jumps(a, class)).collect())
         .unwrap_or_default();
+    let jumps: Vec<(u32, LabelJump)> = if !play_on { jumps } else {
+        jumps.into_iter().filter_map(|(f, j)| match j {
+            LabelJump::Hold(t) => Some((f, LabelJump::Always(t))),
+            LabelJump::Stop => None,
+            j => Some((f, j)),
+        }).collect()
+    };
+    // (1-based: the frames whose code can move it, under a condition or not)
+    let sends: Vec<u32> = if !play_on { Vec::new() } else {
+        sym_names.get(&cid).map(|class| abcs.iter().flat_map(|a| crate::abc_parser::extract_frame_goto_targets(a, class)).map(|(f, _)| f).collect()).unwrap_or_default()
+    };
     let mut segs: Vec<BgSegment> = Vec::new();
     for (li, (label, start)) in labels.iter().enumerate() {
         let s = *start as usize;
@@ -3642,6 +3665,13 @@ fn clip_segments(
             .find(|(f, _)| (*f as usize) > s && (*f as usize) <= e)
             .map(|(f, j)| (*f as usize, Some(j.clone())))
             .unwrap_or((e, None));
+        // (played on: the frame that decides is the clip's code, not a picture of the section; it
+        // is past the section's end, whatever it decides. one on the label's own frame is the
+        // section's entry, and stays in it)
+        let (end, next) = match sends.iter().map(|f| *f as usize).filter(|f| *f > s + 1 && *f <= end).min() {
+            Some(f) => (f - 1, None),
+            None => (end, next),
+        };
         // a move by frame lands in whichever label's span holds that frame
         let next = match next {
             Some(LabelJump::ToFrame(f)) => {
@@ -3657,7 +3687,7 @@ fn clip_segments(
     // own script says: castle siege's sky is sent to `transition1_loop` and stops there, and
     // played through, the loop it was parked on ran as a loop. The target keeps one frame.
     let held: Vec<String> = segs.iter()
-        .filter_map(|s| match &s.next { Some(LabelJump::Hold(t)) => Some(t.clone()), _ => None })
+        .filter_map(|s| match &s.next { Some(LabelJump::Hold(t)) if !play_on => Some(t.clone()), _ => None })
         .collect();
     for s in &mut segs {
         if held.contains(&s.label) && !matches!(s.next, Some(LabelJump::Stop)) {
@@ -4049,12 +4079,21 @@ fn render_art_layers(
     // the owner loops on or stops in shows the piece's whole loop, drawn where the owner holds it
     // (galaxy tours' 45-frame loop froze on the backdrop's two-frame holds). `fr` is the piece's
     // art over the samples, which run the owner straight through.
-    let clock_segments = |inst: &Instance, fr: &[StageArt]| -> Vec<BgSegment> {
+    // `samples` is the walk the piece was read from (the stage's, or a camera background's own), and
+    // `play_on` an owner the engine plays every frame: there a section is held when the frame right
+    // after it has code that can send the clip back to the section's own label (final destination's
+    // `BG2`, which frame 187 sends back to until the music moves on), and the piece's own loop plays
+    // while it holds, as the clouds do in the source
+    let clock_segments = |samples: &[(Vec<Instance>, Option<StageArt>)], play_on: bool, inst: &Instance, fr: &[StageArt]| -> Vec<BgSegment> {
         let Some((owner, own, _)) = inst.clock else { return Vec::new() };
         let mut lead = inst.clone();
         lead.inst_clip = Some(owner);
-        let segs = clip_segments(Some(&&lead), fr, sprites, sym_names, &sprite_frames, abcs, &phase_rank, &deferred_event_clips);
+        let segs = clip_segments(Some(&&lead), fr, sprites, sym_names, &sprite_frames, abcs, &phase_rank, &deferred_event_clips, play_on);
         let own_frames = sprite_frames.get(&own).cloned().unwrap_or_default();
+        // (1-based frame: the labels its code can send the owner to)
+        let sends: Vec<(u32, Vec<String>)> = if !play_on { Vec::new() } else {
+            sym_names.get(&owner).map(|class| abcs.iter().flat_map(|a| crate::abc_parser::extract_frame_goto_targets(a, class)).collect()).unwrap_or_default()
+        };
         let starts: std::collections::HashMap<String, usize> = sprites.get(&owner)
             .map(|t| crate::sprite_parser::extract_frame_labels_from_tags(t).into_iter().map(|(l, f)| (l, f as usize)).collect())
             .unwrap_or_default();
@@ -4062,7 +4101,7 @@ fn render_art_layers(
         let no_phase: std::collections::HashMap<(u16, (i64, i64)), usize> = Default::default();
         // the piece's own loop, its owner holding it where it stands at sample `at`
         let own_loop = |at: usize| -> Option<Vec<StageArt>> {
-            let m = sampled.get(at)?.0.iter()
+            let m = samples.get(at)?.0.iter()
                 .find(|i| i.inst_path == inst.inst_path && i.clock.is_some_and(|c| c.1 == own))?.clock?.2;
             let walked: Vec<Vec<Instance>> = own_frames.iter().enumerate().map(|(k, f)| {
                 let mut out = Vec::new();
@@ -4074,19 +4113,28 @@ fn render_art_layers(
             walked.iter().map(|w| composite_grp(w.iter().collect(), b)).collect()
         };
         segs.into_iter().map(|mut sg| {
+            let back = |sg: &BgSegment| starts.get(&sg.label).is_some_and(|s| {
+                let after = (s + sg.frames.len() + 1) as u32;
+                sends.iter().any(|(f, t)| *f == after && t.contains(&sg.label))
+            });
             let held = match &sg.next {
                 Some(crate::abc_parser::LabelJump::Always(t)) => *t == sg.label,
+                _ if play_on => back(&sg),
                 Some(crate::abc_parser::LabelJump::Stop) | Some(crate::abc_parser::LabelJump::Hold(_)) => true,
                 _ => false,
             };
             if held && sg.frames.len() < own_frames.len() {
-                if let Some(f) = starts.get(&sg.label).and_then(|s| own_loop(*s)) { sg.frames = f; }
+                if let Some(f) = starts.get(&sg.label).and_then(|s| own_loop(*s)) {
+                    sg.frames = f;
+                    // (looping there: the owner's code is what moves it on)
+                    if play_on { sg.next = Some(crate::abc_parser::LabelJump::Always(sg.label.clone())); }
+                }
             }
             sg
         }).collect()
     };
-    let seg = |inst: &Instance, fr: &[StageArt]| if inst.clock.is_some() { clock_segments(inst, fr) }
-        else { clip_segments(Some(&inst), fr, sprites, sym_names, &sprite_frames, abcs, &phase_rank, &deferred_event_clips) };
+    let seg = |inst: &Instance, fr: &[StageArt]| if inst.clock.is_some() { clock_segments(&sampled, false, inst, fr) }
+        else { clip_segments(Some(&inst), fr, sprites, sym_names, &sprite_frames, abcs, &phase_rank, &deferred_event_clips, false) };
     let group_bg_layers = |member: &dyn Fn(&Instance) -> bool, one_canvas: bool| -> Vec<BgLayer> {
         // one layer per distinct PLACEMENT (sym_name + instance anchor), not per symbol: repeated
         // placements of one symbol (16 torch-ember emitters at 16 wall positions) become 16 objects
@@ -4197,7 +4245,7 @@ fn render_art_layers(
                 && per_frame.windows(2).any(|w| w[0].png != w[1].png);
             // a piece running its own clock plays its owner's sections (`clock_segments`)
             if all.first().is_some_and(|i| i.clock.is_some()) {
-                let mut segments = clock_segments(all[0], &per_frame);
+                let mut segments = clock_segments(&sampled, false, all[0], &per_frame);
                 for s in &mut segments { s.frames = rle(std::mem::take(&mut s.frames)); }
                 if !segments.is_empty() {
                     let frames = segments.iter().flat_map(|s| s.frames.iter().cloned()).collect();
@@ -4207,7 +4255,7 @@ fn render_art_layers(
             // a label-segmented clip is a state machine: its emitted art is the segments SSF2 can
             // reach, chained by their jumps, NOT the whole timeline played end to end.
             let segments = if animated {
-                clip_segments(all.first(), &per_frame, sprites, sym_names, &sprite_frames, abcs, &phase_rank, &deferred_event_clips)
+                clip_segments(all.first(), &per_frame, sprites, sym_names, &sprite_frames, abcs, &phase_rank, &deferred_event_clips, false)
             } else { Vec::new() };
             if !segments.is_empty() {
                 // run-length each segment SEPARATELY: collapsing across a boundary (the last frame
@@ -4458,10 +4506,11 @@ fn render_art_layers(
                             let mut insts = Vec::new();
                             // owned by the backdrop clip itself, whose timeline carries the
                             // labels and frame scripts that hold and switch its sections
+                            // (under its own name: the stage's code reaches it by the name it declares)
                             walk_frame(&clip[g % clip.len()], Mat::id(), g, Some(&bg.linkage_id), Some("cambg"), planes,
                                 sym_names, shape_defs, &sprite_frames, &mut insts, 0, (0.0, 0.0),
                                 0, None, &phase_rank, Some(cid), 1.0,
-                                crate::swf_timeline::Tint::ID, &[], &labelled, &std::collections::BTreeSet::new(), false, &std::collections::BTreeSet::new(), false, false, &[], clip.len().max(1), None);
+                                crate::swf_timeline::Tint::ID, &[], &labelled, &std::collections::BTreeSet::new(), false, &std::collections::BTreeSet::new(), false, false, std::slice::from_ref(&bg.linkage_id), clip.len().max(1), None);
                             insts.retain(|i| shape_defs.contains_key(&i.shape_id));
                             (insts, None)
                         })
@@ -4469,7 +4518,11 @@ fn render_art_layers(
                     // its sections too: a backdrop whose timeline is a state machine (castle
                     // siege's sky holds its section and plays a transition when the stage says)
                     // is read the way the placed planes are, so its pieces hold and jump the same
-                    timeline_tracks(&sampled_clip, &|_| true, ox, oy, scale, shape_defs, bitmaps, Some(&seg), &clip_len)
+                    // (the engine plays a camera background every frame: a piece with a loop of its own
+                    // goes on with it wherever the background's code holds it)
+                    let cam_seg = |inst: &Instance, fr: &[StageArt]| if inst.clock.is_some() { clock_segments(&sampled_clip, true, inst, fr) }
+                        else { clip_segments(Some(&inst), fr, sprites, sym_names, &sprite_frames, abcs, &phase_rank, &deferred_event_clips, true) };
+                    timeline_tracks(&sampled_clip, &|_| true, ox, oy, scale, shape_defs, bitmaps, Some(&cam_seg), &clip_len)
                 }).unwrap_or_default();
                 // ONLY WHERE THERE IS MOTION TO KEEP OUT OF THE PIXELS. A backdrop that is ONE
                 // still object is the same picture either way, and reading it as an object measures
@@ -4531,8 +4584,10 @@ fn render_art_layers(
         // collided (each read in its own space, the pieces of one landed a plate's width from the
         // other). a background that loops is still read from the tree as well: galaxy tours'
         // random backdrop is six pictures on six frames, and the library read keeps one of them.
-        let declared_owner = |i: &Instance| i.inst_clip.filter(|c| labelled.contains(c))
-            .and_then(|c| sym_names.get(&c)).is_some_and(|n| {
+        // (a clip with a loop of its own inside one is still the background's: its owner is the clip
+        // over its clock)
+        let declared_owner = |i: &Instance| i.inst_clip.into_iter().chain(i.clock.map(|c| c.0)).filter(|c| labelled.contains(c))
+            .filter_map(|c| sym_names.get(&c)).any(|n| {
                 cam_backgrounds.iter().any(|b| !b.linkage_id.is_empty() && clip_name_is(n, &b.linkage_id.to_ascii_lowercase()))
             });
         let cam_member = |i: &Instance| matches!(art_kind(i), ArtKind::Backdrop | ArtKind::Parallax) && !declared_owner(i);
@@ -4904,8 +4959,15 @@ fn engine_added_bg_layers(
         refd.insert(id);
         if let Some((w, h, _)) = bitmaps.get(&id) { dims.insert((*w, *h)); }
     };
+    // a shape's fills include the fresh tables its records start partway through (`new_styles`):
+    // the compositor paints those (`bitmap_fill_layers`), so a bitmap filled there is placed art
+    // already, and lifting it out again draws it twice, over everything else in its plane
     for s in shape_defs.values() {
-        for f in &s.styles.fill_styles {
+        let tables = std::iter::once(&s.styles.fill_styles).chain(s.shape.iter().filter_map(|r| match r {
+            swf::ShapeRecord::StyleChange(sc) => sc.new_styles.as_ref().map(|ns| &ns.fill_styles),
+            _ => None,
+        }));
+        for f in tables.flatten() {
             if let swf::FillStyle::Bitmap { id, .. } = f { note(*id, bitmaps, &mut referenced, &mut ref_dims); }
         }
     }

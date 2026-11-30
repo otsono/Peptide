@@ -18,6 +18,8 @@ use crate::model::SourceModel;
 pub struct StageInput<'a> {
     /// the stage's own track (`ssf2_music`), what its code reads as the music playing
     pub music: Option<String>,
+    /// each of its own tracks converted: its id, length and loop point in ms (`musicNow`)
+    pub tracks: Vec<(String, f64, f64)>,
     /// where the stage's light starts, when its code moves it with the fighters (this engine's
     /// units): the stage draws their shadows from it (`followLight`)
     pub follow_light: Option<(f64, f64)>,
@@ -550,11 +552,21 @@ fn stage_census(src: &SourceModel, runtime: &Runtime, class: &str, sym: u16, pie
         if timeline_only(src, &c.name) { continue }
         classes.push(c);
     }
+    // (its camera backgrounds' own code: the stage runs it as each one's timeline plays)
+    let cams = camera_classes(src);
+    for (_, cls, _) in &cams {
+        let Some(c) = src.classes.get(cls) else { continue };
+        if runtime.provides(&c.name) || c.name == itself.name || classes.iter().any(|x| x.name == c.name) { continue }
+        if super::native_projectile::is_quiet(src, runtime, &c.name) || timeline_only(src, &c.name) { continue }
+        classes.push(c);
+    }
     let jumps = super::label_jumps(src, pieces);
     let labels = super::native_fighter::stance_labels(src, pieces);
     let frames_of = super::native_fighter::clip_frames_of(src, pieces);
     // (each clip class it runs, by the name it is placed under: its `self` is that clip of the planes)
-    let parts_of: BTreeMap<String, String> = placed_names(src, sym).into_iter().filter(|(c, _)| classes.iter().any(|k| &k.name == c)).collect();
+    let mut parts_of: BTreeMap<String, String> = placed_names(src, sym).into_iter().filter(|(c, _)| classes.iter().any(|k| &k.name == c)).collect();
+    // (a camera background is the plane its name declares, wherever the tree also places it)
+    for (n, cls, _) in &cams { if classes.iter().any(|k| &k.name == cls) { parts_of.insert(cls.clone(), n.clone()); } }
     let none = |_: &str| -> Option<String> { None };
     let no_stat = |_: &str| -> Option<(String, String)> { None };
     let no_effect = |_: &str| -> Option<(String, Option<u32>)> { None };
@@ -678,7 +690,26 @@ fn native_stage(src: &SourceModel, runtime: &Runtime, class: &str, sym: u16, pie
     // each clip of its planes with frame code of its own: run as its timeline reaches each frame
     let mut timelines: BTreeSet<String> = BTreeSet::new();
     let mut seen: BTreeSet<(String, String)> = BTreeSet::new();
+    // (a camera background's: the engine plays it every frame, so the stage keeps its playhead)
+    let cams = camera_classes(src);
+    for (name, cls, csym) in &cams {
+        let cases: Vec<String> = w.frames.iter().filter(|((s, _), _)| s == csym)
+            .map(|((_, f), code)| format!("case {f}: {}", code.lines().map(str::trim).collect::<Vec<_>>().join(" "))).collect();
+        if cases.is_empty() { continue }
+        let Some((rows, total)) = camera_timeline(src, cls, *csym) else { continue };
+        seen.insert((cls.clone(), name.clone()));
+        let fname = format!("camtimeline_{}", compile::ident(name));
+        timelines.insert(fname.clone());
+        let labels = format!("[{}]", rows.iter().map(|(l, f, e)| format!("{{ l: {}, f: {f}, e: {e} }}", compile::quote(l))).collect::<Vec<_>>().join(", "));
+        functions.push(compile::native::helper(runtime, "stage_boot", "camtimeline", &fname, &[("PART", compile::quote(name)), ("LABELS", labels), ("TOTAL", total.to_string()),
+            ("NAMEHead", format!("{fname}Head")), ("NAMESection", format!("{fname}Section")), ("NAMEFrame", format!("{fname}Frame"))], &cases).map_err(|e| vec![e])?);
+        if !functions.iter().any(|f| f.contains("planePart(n)")) {
+            functions.push(compile::native::helper(runtime, "utils", "planePart", "planePart", &[], &[]).map_err(|e| vec![e])?);
+        }
+        upkeep.push(format!("{fname}();"));
+    }
     for (cls, name) in placed_names(src, sym) {
+        if cams.iter().any(|(_, c, _)| *c == cls) { continue }
         if !seen.insert((cls.clone(), name.clone())) { continue }
         let Some(csym) = src.classes.get(&cls).and_then(|c| c.symbol) else { continue };
         let cases: Vec<String> = w.frames.iter().filter(|((s, _), _)| *s == csym)
@@ -726,6 +757,9 @@ fn native_stage(src: &SourceModel, runtime: &Runtime, class: &str, sym: u16, pie
         .map(|b| match b { Value::Arr(items) => items, _ => Vec::new() }).unwrap_or_default().iter()
         .map(|b| b.get("linkage_id").and_then(|v| v.str()).map(compile::quote).unwrap_or_else(|| "null".into())).collect();
     publish.push(format!("self.exports.__cameraBgs = [{}];", cams.join(", ")));
+    // (its own tracks, for the music its code asks about)
+    publish.push(format!("self.exports.__tracks = [{}];", input.tracks.iter()
+        .map(|(id, len, lp)| format!("{{ id: {}, len: {len:.0}, loop: {lp:.0} }}", compile::quote(id))).collect::<Vec<_>>().join(", ")));
     slots.insert("publish", publish);
     let script = compile::native::fill_slots(skeleton, &slots).replace("{title}", id).replace("{classes}", class)
         // (the stage's own sprite, which shows the pictures its code draws from)
@@ -975,6 +1009,50 @@ fn native_object(src: &SourceModel, runtime: &Runtime, dir: &Path, row: &ObjectR
 
 /// whether a clip's class only stops, plays or sends its own timeline to a label (and registers its
 /// frame scripts): its timeline, which the sections drawn for it chain the same way
+/// The camera backgrounds the package declares whose clip has a class of its own: each one's name
+/// (what the stage's code and its pieces know it by), its class, and its symbol.
+fn camera_classes(src: &SourceModel) -> Vec<(String, String, u16)> {
+    let names: Vec<String> = src.declared("camera").and_then(|c| c.get("backgrounds").cloned())
+        .map(|b| match b { Value::Arr(items) => items, _ => Vec::new() }).unwrap_or_default().iter()
+        .filter_map(|b| b.get("linkage_id").and_then(|v| v.str()).map(str::to_string)).collect();
+    names.into_iter().filter_map(|n| {
+        let c = class_of(src, &n)?;
+        Some((n, c.name.clone(), c.symbol?))
+    }).collect()
+}
+
+/// A camera background's timeline as its frame code moves it: each label with the source frame it
+/// starts on and the last one its pieces show of it (a frame whose code can send the clip somewhere
+/// is run as the playhead passes, not drawn), and its length.
+fn camera_timeline(src: &SourceModel, class: &str, sym: u16) -> Option<(Vec<(String, u32, u32)>, u32)> {
+    let c = src.classes.get(class)?;
+    let sp = src.sprites.get(&sym)?;
+    let total = sp.frame_count as u32;
+    // (1-based) the frames whose code moves the clip by label or frame
+    let mut sends: Vec<u32> = Vec::new();
+    for fs in &c.frame_scripts {
+        let Some(m) = c.methods.iter().find(|m| m.name == fs.method) else { continue };
+        let mut moves = false;
+        crate::model::ast::walk_exprs(&m.function.body, &mut |e| {
+            if let Expr::Call(f, _) = e {
+                if matches!(&**f, Expr::Member(t, n) if matches!(**t, Expr::This) && (n == "gotoAndStop" || n == "gotoAndPlay"))
+                    || matches!(&**f, Expr::Name(n) if n == "gotoAndStop" || n == "gotoAndPlay") { moves = true; }
+            }
+        });
+        if moves { sends.push(fs.frame + 1); }
+    }
+    let mut labels: Vec<(usize, String)> = sp.labels.clone();
+    labels.sort();
+    if labels.is_empty() { return None }
+    let rows = labels.iter().enumerate().map(|(i, (f0, l))| {
+        let start = *f0 as u32 + 1;
+        let next = labels.get(i + 1).map(|(f, _)| *f as u32 + 1).unwrap_or(total + 1);
+        let end = sends.iter().copied().filter(|g| *g > start && *g < next).min().map(|g| g - 1).unwrap_or(next - 1);
+        (l.clone(), start, end.max(start))
+    }).collect();
+    Some((rows, total))
+}
+
 fn timeline_only(src: &SourceModel, class: &str) -> bool {
     let Some(c) = src.classes.get(class) else { return false };
     fn own(f: &Expr) -> Option<&str> { match f { Expr::Member(t, m) if matches!(**t, Expr::This) => Some(m.as_str()), Expr::Name(m) => Some(m.as_str()), _ => None } }

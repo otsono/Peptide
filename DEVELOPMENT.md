@@ -199,9 +199,10 @@ only need the files to actually run conversions or exercise the corpus-dependent
 ### 3.1 prerequisites
 
 - **Rust** (stable toolchain) -- required to build the core converter.
-- **`ffmpeg`** on `PATH` -- runtime sound conversion (Nellymoser / MP3 /
-  ADPCM → WAV). if absent the conversion still completes; sound extraction is
-  skipped with a warning.
+- **`ffmpeg`** -- sound conversion (Nellymoser / MP3 / ADPCM → WAV, music → Ogg). the
+  converter runs the one beside the binary first, then the one on `PATH`. `tools/build-ffmpeg.sh`
+  builds that small static LGPL ffmpeg from the pinned release source (the app and Linux builds
+  run it; CI builds the Windows one). with none at all, conversion completes without sound.
 - the desktop app is the `peptide` binary itself (a system webview) -- no extra
   toolchain or OS-specific SDK. the converter is platform-agnostic.
 
