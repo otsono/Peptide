@@ -4,9 +4,17 @@ name: Release (Linux)
 # release host. Linux can't be cross-built from macOS (wry links the system
 # WebKitGTK + GTK3 dev libs), so we build it natively here and attach it to the
 # release. Fires once the release is published with the Mac + Windows zips.
+#
+# Both the Linux and Windows zips carry a small ffmpeg (tools/build-ffmpeg.sh) so sound and
+# stage music convert with nothing installed. The Mac release host can't build the Windows
+# one (no mingw there), so it is built here and added to the Windows zip already attached.
+#
+# Run by hand (workflow_dispatch) it builds everything and keeps the results as run artifacts
+# without touching any release: a dry run of the packaging.
 on:
   release:
     types: [published]
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -18,12 +26,12 @@ jobs:
       - name: Check out the release tag
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.release.tag_name }}
+          ref: ${{ github.event.release.tag_name || github.ref }}
 
-      - name: Install WebKitGTK + GTK3 dev libs
+      - name: Install WebKitGTK + GTK3 dev libs, and mingw for the Windows ffmpeg
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev build-essential
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev build-essential mingw-w64
 
       - name: Set up the Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -31,18 +39,44 @@ jobs:
       - name: Cache cargo + build
         uses: Swatinem/rust-cache@v2
 
-      - name: Build + stage the Linux binary
-        run: ./tools/make-linux.sh
+      - name: Build + stage the Linux binary (with its ffmpeg)
+        run: |
+          ./tools/make-linux.sh
+          test -x build/linux/ffmpeg
+
+      - name: Build the Windows ffmpeg
+        run: ./tools/build-ffmpeg.sh windows build/winffmpeg
 
       - name: Package the Linux zip
         id: package
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
           ZIP="Linux - Peptide ${VERSION}.zip"
-          ( cd build/linux && zip -r -q "../../${ZIP}" peptide data )
+          ( cd build/linux && zip -r -q "../../${ZIP}" peptide data ffmpeg FFMPEG-LICENSE.txt FFMPEG-README.txt )
           echo "zip=${ZIP}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+
+      - name: Keep the builds (dry run)
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: peptide-linux-and-ffmpeg
+          path: |
+            ${{ steps.package.outputs.zip }}
+            build/winffmpeg/
 
       - name: Attach the Linux zip to the release
+        if: github.event_name == 'release'
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release upload "${GITHUB_REF_NAME}" "${{ steps.package.outputs.zip }}" --clobber
+
+      - name: Add ffmpeg to the Windows zip
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          WIN_ZIP="Windows - Peptide ${{ steps.package.outputs.version }}.zip"
+          gh release download "${GITHUB_REF_NAME}" --pattern "${WIN_ZIP}" --dir build
+          ( cd build/winffmpeg && zip -q "../${WIN_ZIP}" ffmpeg.exe FFMPEG-LICENSE.txt FFMPEG-README.txt )
+          gh release upload "${GITHUB_REF_NAME}" "build/${WIN_ZIP}" --clobber

@@ -3715,6 +3715,11 @@ pub(crate) fn extract_label_jumps(abc: &AbcFile, class_name: &str) -> Vec<(u32, 
         let Some(n) = t.name.strip_prefix("frame").and_then(|s| s.parse::<u32>().ok()) else { continue };
         let Some(body) = abc.method_bodies.iter().find(|b| b.method_idx == t.method_idx) else { continue };
         let code = decompiler::decompile_method(body, abc, &t.name, &[]);
+        // a frame that DECIDES where to go is code, not a jump: final destination's backdrop
+        // picks its next phase off the music, and read as its first `gotoAndStop` it held there.
+        // the stage runs such a frame as its clip's timeline reaches it. (a roll of the RNG is
+        // still a jump, by its odds)
+        if code.contains("if (") && !rand_re.is_match(&code) { continue }
         let Some(g) = goto_re.captures(&code) else {
             if let Some(h) = goto_stop_re.captures(&code) {
                 out.push((n, LabelJump::Hold(h[1].to_string())));
@@ -3743,6 +3748,22 @@ pub(crate) fn extract_label_jumps(abc: &AbcFile, class_name: &str) -> Vec<(u32, 
         out.push((n, jump));
     }
     out.sort_by_key(|(f, _)| *f);
+    out
+}
+
+/// Every label a clip class's frame script can send its clip to, by 1-based frame, whether the
+/// move is taken outright or under a condition: what a frame that decides by code may do.
+pub(crate) fn extract_frame_goto_targets(abc: &AbcFile, class_name: &str) -> Vec<(u32, Vec<String>)> {
+    let Some(class) = abc.classes.iter().find(|c| c.name == class_name) else { return Vec::new() };
+    let goto_re = crate::re!(r#"gotoAnd(?:Play|Stop)\("([^"]+)"\)"#);
+    let mut out = Vec::new();
+    for t in &class.instance_methods {
+        let Some(n) = t.name.strip_prefix("frame").and_then(|s| s.parse::<u32>().ok()) else { continue };
+        let Some(body) = abc.method_bodies.iter().find(|b| b.method_idx == t.method_idx) else { continue };
+        let code = decompiler::decompile_method(body, abc, &t.name, &[]);
+        let targets: Vec<String> = goto_re.captures_iter(&code).map(|c| c[1].to_string()).collect();
+        if !targets.is_empty() { out.push((n, targets)); }
+    }
     out
 }
 

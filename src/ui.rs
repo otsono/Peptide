@@ -220,12 +220,15 @@ pub fn patch_and_launch_with_progress(
     let cfg = crate::config::Config::load();
     let fray_dir: PathBuf = cfg.fraymakers_root()
         .ok_or_else(|| io_err("could not determine the Fraymakers install path (set it in Setup or FRAY_DIR)"))?;
-    let boot_name = cfg.boot_name();
-    let boot = fray_dir.join(&boot_name);
+    let boot = cfg.boot_file(&fray_dir);
     let conn = fray_dir.join("_conn.dat");
     let appid = fray_dir.join("steam_appid.txt");
     if !boot.exists() {
-        return Err(io_err(&format!("{} not found (set the Fraymakers install in Setup or FRAY_DIR)", boot.display())));
+        return Err(io_err(&if fray_dir.is_dir() {
+            format!("{} has no hlboot-sdl.dat or hlboot.dat. Point Setup at the Fraymakers game folder (the one with the game's executable in it).", fray_dir.display())
+        } else {
+            format!("{} doesn't exist. Set the Fraymakers install in Setup.", fray_dir.display())
+        }));
     }
 
     // A baked (headless) char should be published to a `.fra` IF it's a custom char. A base/built-in
@@ -233,16 +236,20 @@ pub fn patch_and_launch_with_progress(
     // handler's base-char skip resolves it via public::. So only error if it looks custom but is
     // missing; for an absent file we warn and continue (the base-char path handles it).
     for c in bake_char.into_iter().flat_map(|r| r.split(',')) {
-        // Informational only: the patcher (connect_edit) self-detects base-vs-custom by stat'ing
-        // custom/<c>/<c>.fra itself, so there's no flag to pass — we just warn if it looks absent.
-        let fra = fray_dir.join("custom").join(c).join(format!("{c}.fra"));
-        if !fra.exists() {
-            eprintln!("peptide: no custom build for {c} ({}); treating it as a built-in/base char.",
-                fra.display());
+        // Informational only: the patcher (connect_edit) finds the package itself, so there's no
+        // flag to pass. we just say so when no package under custom/ declares this fighter.
+        if crate::platform::find_custom_package(&fray_dir.join("custom"), c, "character").is_none() {
+            // a fighter converted here but never published has nothing for the game to load, and
+            // launching it as a built-in crashes the match as it spawns. say so instead
+            if crate::platform::find_project_for(&cfg.output_dir(), c).is_some() {
+                return Err(io_err(&format!("{c} isn't built yet: no package under custom/ declares it, publish it first")));
+            }
+            eprintln!("peptide: no package under custom/ declares {c}; treating it as a built-in/base char.");
         }
     }
     let stage = bake_stage.map(str::to_string).unwrap_or_else(|| cfg.stage());
-    let assist = cfg.assist();
+    // (the configured assist may be one per player; the patch bakes player 1's)
+    let assist = cfg.assist().split(',').next().unwrap_or("").trim().to_string();
 
     let seed = pseudo_seed();
     let port: u16 = 18000 + (seed % 2000) as u16;

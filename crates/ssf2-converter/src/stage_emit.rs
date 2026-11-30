@@ -309,7 +309,7 @@ pub fn emit_stage(model: &StageModel, out_root: &Path) -> Result<(PathBuf, PathB
         bg_refs.extend(build_element_layers(&elem_ids[i], bg_layer_name(&layer.name, i),
                                             layer.clip.clone(), &layer.named_path,
                                             &layer.frames, &layer.segments,
-                                            if layer.behind_base { BgPlane::BackgroundBehind } else { BgPlane::Background },
+                                            if layer.behind_base { BgPlane::BackgroundBehind } else { BgPlane::Backdrop },
                                             layer.pan, layer.fades, layer.authored_alpha, &layer.presence, layer.starts_hidden, &mut write_layer)?);
     }
     // The moving elements of the stage's OWN plane, on the same footing as the backdrop's: each
@@ -353,14 +353,33 @@ pub fn emit_stage(model: &StageModel, out_root: &Path) -> Result<(PathBuf, PathB
     // behind the lot. Counting a camera background as the first promoted layer pushed every baked
     // piece after it in front of the containers instead, which put bowser's castle's near
     // background over its torches and stopped them showing at all.
-    let is_element = |l: &BgLayerRef| !inline_bg && l.frames.len() > 1;
-    let is_promoted = |l: &BgLayerRef| is_element(l) || (!inline_bg && l.pan.is_some());
+    //
+    // WHICH baked layers move is a matter of what they COVER: a baked layer goes in front of the
+    // containers when it overlaps an animated element the source draws before it, and stays put
+    // otherwise. Order between pieces that never overlap is invisible, so it is not a reason to
+    // move one -- final destination's floor has a light strip set into each side, each a
+    // still base with a pulsing glow over it, under the floor's own picture: the floor moves in
+    // front (it covers both glows), the far base stays behind (it covers neither), and the glows
+    // land between them as the source draws them.
+    let is_element = |l: &BgLayerRef| !inline_bg && l.frames.len() > 1 && l.pan.is_none();
+    let is_promoted = |l: &BgLayerRef| (!inline_bg && l.frames.len() > 1) || (!inline_bg && l.pan.is_some());
+    let bounds = |l: &BgLayerRef| layer_bounds(&l.frames, model.scale);
+    let covers_earlier = |i: usize, l: &BgLayerRef| -> bool {
+        let Some(mine) = bounds(l) else { return false };
+        bg_refs[..i].iter().filter(|e| is_element(e)).filter_map(bounds)
+            .any(|e| mine.0 < e.2 && e.0 < mine.2 && mine.1 < e.3 && e.1 < mine.3)
+    };
+    let front: Vec<bool> = bg_refs.iter().enumerate().map(|(i, l)| !is_promoted(l) && covers_earlier(i, l)).collect();
     let first_promoted = bg_refs.iter().position(&is_element);
     let (mut baked_bg, mut baked_front, mut promoted_bg) = (Vec::new(), Vec::new(), Vec::new());
     for (i, layer) in bg_refs.into_iter().enumerate() {
         if is_promoted(&layer) { promoted_bg.push(layer); }
-        else if first_promoted.is_some_and(|p| i > p) { baked_front.push(layer); }
+        else if front[i] { baked_front.push(layer); }
         else { baked_bg.push(layer); }
+    }
+    if std::env::var("PEPTIDE_STAGE_DEBUG").is_ok() {
+        let names = |v: &Vec<BgLayerRef>| v.iter().map(|l| l.name.clone()).collect::<Vec<_>>();
+        eprintln!("[bg-split] first_promoted={first_promoted:?} baked={:?} front={:?} promoted={:?}", names(&baked_bg), names(&baked_front), names(&promoted_bg));
     }
     // an ANIMATED foreground element hits the SAME shared-master-clock bug as an animated
     // background one: baked into the stage entity it gets tiled/truncated to the master length
@@ -546,6 +565,16 @@ pub fn emit_stage(model: &StageModel, out_root: &Path) -> Result<(PathBuf, PathB
         }
         let (w, h) = plate.map(|f| (f.w, f.h)).unwrap_or((1, 1));
         let (l, t) = plate.map(|f| (f.x, f.y)).unwrap_or((0.0, 0.0));
+        // THE CLIP'S OWN ORIGIN IS WHAT THE SOURCE CENTRES: it puts a camera background with its
+        // origin in the middle of the view as the camera looks at the stage's origin (read live off
+        // final destination). a backdrop read from its library clip has its pieces in that clip's
+        // own space, so it is centred on the origin; its biggest piece is centred only where it
+        // sits on it (final destination's widest band sits far to one side, and the whole backdrop
+        // came out half a view off)
+        let from_clip = cam_all().next().is_some() && cam_all().all(|l| model.cam_backgrounds.contains(&l.clip));
+        let (l, t) = if from_clip {
+            (-model.origin.0 * model.scale - w as f64 * model.scale / 2.0, -model.origin.1 * model.scale - h as f64 * model.scale / 2.0)
+        } else { (l, t) };
         // Every object's position, from the picture's own top-left and in the picture's own
         // PIXELS. The track positions are in stage units (they were laid out against the world),
         // while a camera background draws its images unscaled and lets the layer transform do the
@@ -674,6 +703,7 @@ pub fn emit_stage(model: &StageModel, out_root: &Path) -> Result<(PathBuf, PathB
     // Ogg Vorbis in its audio and a `music` content of its own (song, artist, loop point), the
     // way a custom stage ships a track
     let mut tracks: Vec<Value> = Vec::new();
+    let mut track_times: Vec<(String, f64, f64)> = Vec::new();
     for id in &model.ssf2_music {
         let Some(t) = crate::sound_extractor::music_track(id) else {
             log::warn!("the stage names the track '{id}', which no package of the game carries");
@@ -690,6 +720,7 @@ pub fn emit_stage(model: &StageModel, out_root: &Path) -> Result<(PathBuf, PathB
             "pluginMetadata": {}, "plugins": [], "tags": [], "version": 1
         }))?;
         log::info!("the stage's track '{id}' ({}, {:.0}s, loops at {}ms) converted", t.title, t.sound.duration_secs(), t.loop_ms);
+        track_times.push((id.clone(), f64::from(t.sound.duration_secs()) * 1000.0, t.loop_ms));
         tracks.push(json!({
             "id": id, "name": t.title, "title": t.title, "artist": t.artist,
             "description": format!("{} from Super Smash Flash 2", t.title),
@@ -782,6 +813,7 @@ pub fn emit_stage(model: &StageModel, out_root: &Path) -> Result<(PathBuf, PathB
     }).collect();
     let input = crate::emit::stage::StageInput {
         music: model.ssf2_music.first().cloned(),
+        tracks: track_times.clone(),
         follow_light: model.stage_script.as_deref().is_some_and(light_follows).then(|| light_place(model)),
         floors: if model.stage_script.as_deref().is_some_and(light_follows) { floor_runs(&entity) } else { Vec::new() },
         tables: &boot, anim: STAGE_ANIM, pan: pan_size, objects,
@@ -1419,10 +1451,6 @@ impl<'a> EntityBuilder<'a> {
                                  "keyframes": kfs, "pluginMetadata": {} }));
         self.anim_layers.push(lid);
     }
-    fn add_image(&mut self, name: &str, image_asset: &str, x: f64, y: f64) {
-        let lid = self.make_image(name, image_asset, x, y, self.scale);
-        self.anim_layers.push(lid);
-    }
     /// Add a parallax camera-background layer as its own `parallax{idx}` animation. The IMAGE
     /// symbol stays at scale 1: the camera's ParallaxBG sizes it from
     /// `originalBGWidth × scaleMultiplier` (set in StageStats), so scaling the symbol too
@@ -1514,16 +1542,33 @@ impl<'a> EntityBuilder<'a> {
         self.add_image_frames_scaled(name, frames, alpha, self.scale);
     }
     fn add_image_frames_scaled(&mut self, name: &str, frames: &[(String, f64, f64, usize)], alpha: f64, sym_scale: f64) {
+        let oriented: Vec<(String, f64, f64, usize, f64, f64, f64)> = frames.iter()
+            .map(|(g, x, y, h)| (g.clone(), *x, *y, *h, 0.0, 1.0, 1.0)).collect();
+        self.add_oriented_frames(name, &oriented, alpha, sym_scale);
+    }
+    /// A backdrop layer from its art, each frame placed as its art says: position, turn and the
+    /// scale (whose sign carries a mirror) on top of the stage's size. A mirrored piece of the
+    /// source is one unmirrored picture turned and flipped, so dropping the orientation draws it
+    /// the wrong way round and off to the side of where it belongs.
+    fn add_art_frames(&mut self, name: &str, frames: &[ArtRef]) {
+        let oriented: Vec<(String, f64, f64, usize, f64, f64, f64)> = frames.iter()
+            .map(|a| (a.guid.clone(), a.x, a.y, a.hold, a.rotation, a.scale_x, a.scale_y)).collect();
+        let scale = self.scale;
+        self.add_oriented_frames(name, &oriented, 1.0, scale);
+    }
+    /// frames: (picture, x, y, hold, rotation, scale x, scale y), the scales relative to `sym_scale`
+    fn add_oriented_frames(&mut self, name: &str, frames: &[(String, f64, f64, usize, f64, f64, f64)], alpha: f64, sym_scale: f64) {
         let mut syms = Vec::new();
-        for (i, (guid, x, y, _)) in frames.iter().enumerate() {
+        for (i, (guid, x, y, _, rot, sx, sy)) in frames.iter().enumerate() {
             let sym = self.uid(&format!("sym:{name}:{i}"));
             self.symbols.push(json!({
                 "$id": sym, "type": "IMAGE", "imageAsset": guid, "alpha": alpha,
-                "x": x, "y": y, "scaleX": sym_scale, "scaleY": sym_scale, "rotation": 0, "pivotX": 0, "pivotY": 0,
+                "x": x, "y": y, "scaleX": sym_scale * sx, "scaleY": sym_scale * sy, "rotation": rot, "pivotX": 0, "pivotY": 0,
                 "pluginMetadata": {}
             }));
             syms.push(sym);
         }
+        let frames: Vec<(String, f64, f64, usize)> = frames.iter().map(|(g, x, y, h, ..)| (g.clone(), *x, *y, *h)).collect();
         let cycle: usize = frames.iter().map(|(_, _, _, h)| (*h).max(1)).sum();
         let target = self.frame_len.max(1);
         let mut kfs = Vec::new();
@@ -1593,6 +1638,25 @@ struct ArtRef { guid: String, x: f64, y: f64, w: u32, h: u32, hold: usize, alpha
     /// The frame's colour transform (rgb multiply + offset), driven onto a shader at runtime rather
     /// than baked, so a day-to-night slide stays a slide instead of a step per cel.
     tint: [f64; 6] }
+
+/// Where a layer draws, as `(left, top, right, bottom)` in stage units: the union of its frames'
+/// pictures at their own position, turn and scale (`scale` being the stage's size), blank frames
+/// left out. `None` when nothing is drawn.
+fn layer_bounds(frames: &[ArtRef], scale: f64) -> Option<(f64, f64, f64, f64)> {
+    let mut b: Option<(f64, f64, f64, f64)> = None;
+    for a in frames.iter().filter(|a| !a.blank && (a.w > 1 || a.h > 1)) {
+        let (w, h) = (a.w as f64 * scale * a.scale_x, a.h as f64 * scale * a.scale_y);
+        let (c, s) = (a.rotation.to_radians().cos(), a.rotation.to_radians().sin());
+        for (u, v) in [(0.0, 0.0), (w, 0.0), (0.0, h), (w, h)] {
+            let (x, y) = (a.x + u * c - v * s, a.y + u * s + v * c);
+            b = Some(match b {
+                None => (x, y, x, y),
+                Some((x0, y0, x1, y1)) => (x0.min(x), y0.min(y), x1.max(x), y1.max(y)),
+            });
+        }
+    }
+    b
+}
 
 /// The frames on which a layer's opacity CHANGES, as `[frame, alpha]` pairs. A backdrop that
 /// holds one opacity throughout yields a single pair (or none); one that cross-fades yields the
@@ -1699,7 +1763,10 @@ struct BgLayerRef {
 /// baked version occupied in the entity's layer stack (background art draws behind the
 /// stage art; foreground art draws in front of the fighters, semi-transparent).
 #[derive(Clone, Copy, PartialEq, Debug)]
-enum BgPlane { BackgroundBehind, Background, Foreground,
+enum BgPlane { BackgroundBehind, Background,
+    /// a moving piece of the backdrop: in the structures container, under any baked layer the
+    /// source draws over it (those are laid out past this container) and under the stage art
+    Backdrop, Foreground,
     /// inside the engine's container for camera background entry `n`: a piece of a backdrop
     /// whose timeline is a state machine, placed and panned by the engine like the plate
     /// beside it, and switched by its own script
@@ -1718,6 +1785,7 @@ impl BgPlane {
             // lattice that should be silhouetted against it.
             BgPlane::BackgroundBehind => "getBackgroundBehindContainer",
             BgPlane::Background => "getBackgroundContainer",
+            BgPlane::Backdrop => "getBackgroundStructuresContainer",
             // the lowest of the four foreground containers, i.e. directly above
             // `Characters Front` — where the baked `Foreground Art` layer sat.
             BgPlane::Foreground => "getForegroundStructuresContainer",
@@ -1729,13 +1797,13 @@ impl BgPlane {
     fn source_plane(self) -> &'static str {
         match self {
             BgPlane::BackgroundBehind | BgPlane::CameraEntry(_) => "background",
-            BgPlane::Background => "midground",
+            BgPlane::Background | BgPlane::Backdrop => "midground",
             BgPlane::Foreground => "foreground",
         }
     }
     /// Matches the alpha the baked path used for this plane (add_image_frames_alpha).
     fn alpha(self) -> f64 {
-        match self { BgPlane::Background | BgPlane::BackgroundBehind | BgPlane::CameraEntry(_) => 1.0, BgPlane::Foreground => 0.5 }
+        match self { BgPlane::Background | BgPlane::BackgroundBehind | BgPlane::Backdrop | BgPlane::CameraEntry(_) => 1.0, BgPlane::Foreground => 0.5 }
     }
     /// where the boot parents a looping element's container (the stage container `container`
     /// names, by the boot tables' name for it)
@@ -1743,6 +1811,7 @@ impl BgPlane {
         match self {
             BgPlane::BackgroundBehind | BgPlane::CameraEntry(_) => "behind",
             BgPlane::Background => "background",
+            BgPlane::Backdrop => "structures",
             BgPlane::Foreground => "foreground",
         }
     }
@@ -1917,21 +1986,13 @@ fn build_entity(model: &StageModel, art: &ArtRefs, carried_names: &BTreeSet<Stri
     // each backdrop element is its own IMAGE layer/animation (SSF2 movieclip model), in
     // back-to-front list order. a one-frame element is a static image; a multi-frame one loops.
     for layer in &art.background {
-        match layer.frames.as_slice() {
-            [] => {}
-            [a] => b.add_image(&layer.name, &a.guid, a.x, a.y),
-            frames => b.add_image_frames(&layer.name, &frames.iter().map(|a| (a.guid.clone(), a.x, a.y, a.hold)).collect::<Vec<_>>()),
-        }
+        if !layer.frames.is_empty() { b.add_art_frames(&layer.name, &layer.frames); }
     }
     b.add_container("Background Behind", "BACKGROUND_BEHIND_CONTAINER");
     b.add_container("Background Structures", "BACKGROUND_STRUCTURES_CONTAINER");
     // baked art the source draws over a promoted element (see the split in `emit_stage`)
     for layer in &art.background_front {
-        match layer.frames.as_slice() {
-            [] => {}
-            [a] => b.add_image(&layer.name, &a.guid, a.x, a.y),
-            frames => b.add_image_frames(&layer.name, &frames.iter().map(|a| (a.guid.clone(), a.x, a.y, a.hold)).collect::<Vec<_>>()),
-        }
+        if !layer.frames.is_empty() { b.add_art_frames(&layer.name, &layer.frames); }
     }
     if !art.stage.is_empty() {
         let frames: Vec<(String, f64, f64, usize)> = art.stage.iter().map(|a| (a.guid.clone(), a.x, a.y, a.hold)).collect();
@@ -4232,8 +4293,9 @@ fn bg_segment_script_hx(eid: &str, layer: &BgLayerRef) -> String {
          \tvar go = self.exports.__go;\n\
          \tif (go != null) {{\n\
          \t\tself.exports.__go = null;\n\
-         \t\t// a clip hidden by its own first frame is shown by the label the stage plays on it\n\
-         \t\tself.setVisible(true);\n\
+         \t\t// a clip hidden by its own first frame is shown by a label the stage plays on it (not\n\
+         \t\t// on a clip over it)\n\
+         \t\tif (self.exports.__goShow != false) self.setVisible(true);\n\
          \t\t// by name, or by frame number (the source's gotoAndPlay(3)): the segment holding that frame\n\
          \t\tvar k = -1;\n\tvar t0 = 0;\n\
          \t\tvar gs = Std.string(go);\n\
