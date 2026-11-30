@@ -1224,10 +1224,17 @@ fn connect_edit(
     let roster: Vec<String> = char_name.as_deref().unwrap_or("commandervideo").split(',')
         .map(|c| c.trim().to_string()).filter(|c| !c.is_empty()).collect();
     let cname = roster.first().map(String::as_str).unwrap_or("commandervideo");
-    let is_custom = |c: &str| std::path::Path::new(&format!("{install_dir}/custom/{c}/{c}.fra")).exists();
+    // a package can sit in any folder under custom/, whatever the folder or file is called, so a
+    // launch finds a fighter, stage or assist by the content it declares. the ones that don't sit
+    // at <id>/<id>.fra are baked in as tables the loads read when that path is missing
+    let custom_root = std::path::Path::new(install_dir).join("custom");
+    let installed = crate::platform::custom_packages(&custom_root);
+    let package_of = |c: &str| crate::platform::find_custom_package(&custom_root, c, "character");
+    let is_custom = |c: &str| package_of(c).is_some();
     let sname = stage_name.as_deref().unwrap_or("thespire");
     let aname = assist_name.as_deref().unwrap_or("commandervideoassist");
-    let char_path = format!("{install_dir}/custom/{cname}/{cname}.fra");
+    let char_path = package_of(cname).map(|p| p.display().to_string())
+        .unwrap_or_else(|| format!("{install_dir}/custom/{cname}/{cname}.fra"));
     let char_pkgid = format!("{cname}.{cname}");
     // A BUILT-IN character lives in the public namespace, a custom build in the private one. Asking
     // for a built-in under private:: resolves to nothing and the engine dies preloading it, which
@@ -1405,6 +1412,9 @@ fn connect_edit(
     // short-name resolution: a bare "sandbag" (no "::") is tried against each
     // namespace prefix; the first whose resource actually exists wins.
     let indexof_fn = require_fn(code, "indexOf", Some("String"))?;
+    // an extra player's `fighter@assist` token is cut in two with this
+    let substr_fn = require_fn(code, "substr", Some("String"))?;
+    let at_g = add_string_const(code, "@");
     let str_add = require_fn(code, "__add__", Some("$String"))?;
     let getresid_fn = require_fn(code, "getResourceIdentifierString", Some("pxf.io.$ResourceManager"))?;
     let getpxf_fn = require_fn(code, "getPXFResource", Some("pxf.io.$ResourceManager"))?;
@@ -1465,6 +1475,20 @@ fn connect_edit(
     let rm_statics_t = code.globals[rm_g].0; // pxf.io.$ResourceManager statics
     let poolhash_field = find_field(code, rm_statics_t, "poolHash")
         .ok_or_else(|| anyhow::anyhow!("poolHash field not found"))?;
+    let poolhash_t = code.types[rm_statics_t].get_type_obj()
+        .and_then(|o| o.fields.get(poolhash_field)).map(|fld| fld.t.0)
+        .ok_or_else(|| anyhow::anyhow!("poolHash field type missing"))?;
+    eprintln!("launch check: pool map {:?}", type_name_of(code, hlbc::types::RefType(poolhash_t)));
+    // the parts of a resolved content reference the pool key is made of (read off the reference,
+    // since asking the manager to spell the id has side effects of its own)
+    let ref_field = |name: &str| -> anyhow::Result<usize> {
+        match code.types.get(669) {
+            Some(hlbc::types::Type::Virtual { fields }) => fields.iter().position(|f| s(code, f.name) == name)
+                .ok_or_else(|| anyhow::anyhow!("content reference has no {name}")),
+            _ => anyhow::bail!("content reference type moved"),
+        }
+    };
+    let (ref_ns_field, ref_res_field) = (ref_field("namespace")?, ref_field("resourceId")?);
     let pool_field = find_field(code, rm_statics_t, "pool")
         .ok_or_else(|| anyhow::anyhow!("pool field not found on RM statics"))?;
     // getFullyQualifiedResourceId@1788 (on AbstractResource): returns the
@@ -1539,6 +1563,10 @@ fn connect_edit(
          (DamageCounter.generateAssistSprite) requires a non-null assist; pass a valid assist id as the \
          3rd token of `s <char> <stage> <assist> …` so extra players inherit it.\n");
     let nl_g = add_string_const(code, "\n");
+    // a launch naming content nothing provides: "LAUNCHFAIL <kind> <id>", and no match
+    let fail_char_g = add_string_const(code, "LAUNCHFAIL fighter ");
+    let fail_stage_g = add_string_const(code, "LAUNCHFAIL stage ");
+    let fail_assist_g = add_string_const(code, "LAUNCHFAIL assist ");
     let getcontentid_fn = require_fn(code, "getContentIdentifierString", Some("pxf.io.$ResourceManager"))?;
     // 'q' query command: report whether a match is live (answers "did it start?").
     let q_idx = add_int(code, 'q' as i32);
@@ -2092,6 +2120,17 @@ fn connect_edit(
     // `s` commands can switch characters without re-injecting. These const pieces + mutable
     // globals support that. customdir is derived from the install dir (no hardcoded path).
     let customdir_g = add_string_const(code, &format!("{install_dir}/custom/"));
+    // packages that don't sit at <id>/<id>.fra: (id, path) consts for emit_package_path
+    // (fighters and assists load the same way, stages their own)
+    let mut moved = |kinds: &[&str]| -> Vec<(usize, usize)> {
+        installed.iter()
+            .filter(|(id, kind, p)| kinds.contains(&kind.as_str()) && *p != custom_root.join(id).join(format!("{id}.fra")))
+            .map(|(id, _, p)| (add_string_const(code, id), add_string_const(code, &p.display().to_string())))
+            .collect()
+    };
+    let moved_packages = moved(&["character", "assist"]);
+    let moved_stages = moved(&["stage"]);
+    eprintln!("packages: {} installed, {} outside <id>/<id>.fra", installed.len(), moved_packages.len() + moved_stages.len());
     let slash_g = add_string_const(code, "/");
     let frasuffix_g = add_string_const(code, ".fra");
     let g_name = code.globals.len();  code.globals.push(hlbc::types::RefType(13)); // String: char name
@@ -2302,6 +2341,19 @@ fn connect_edit(
     let hscript_runner_reg = Reg(add_regs(f, &[hscript_runner_t]));
     // PlayerConfig scratch for post-start spawnPlayer of extra players.
     let cfg_pc_reg = Reg(add_regs(f, &[player_config_t]));
+    // a stage load's media list: the native array (type 11) and its wrapper (type 38), its own
+    // registers so the parts array it runs beside stays untouched
+    let media_base = add_regs(f, &[11, 38]);
+    let (media_arr, media_obj) = (Reg(media_base), Reg(media_base + 1));
+    // a custom assist's load: its name, and the loaded fighter's sprite key kept across it
+    let assist_base = add_regs(f, &[13, 13]);
+    let (assist_name_reg, kept_key_reg) = (Reg(assist_base), Reg(assist_base + 1));
+    // the launch's "is it there" check: the resource manager and its pool, read, never asked to load
+    let pool_base = add_regs(f, &[rm_statics_t, poolhash_t]);
+    let (rm_reg, pool_reg) = (Reg(pool_base), Reg(pool_base + 1));
+    // an extra player's own fighter and assist names, and the assist reference it plays with
+    let extra_base = add_regs(f, &[13, 13, 669]);
+    let (extra_name_reg, extra_assist_reg, extra_assist_ref) = (Reg(extra_base), Reg(extra_base + 1), Reg(extra_base + 2));
     // Scratch for the headless pre-match loading-screen factory set: the MatchController
     // statics object + the factory closure (typed as loadingScreenFactory's function type).
     let ls_regs_base = add_regs(f, &[mc_statics_t, lsf_field_t]);
@@ -2438,6 +2490,43 @@ fn connect_edit(
     // players (parts[4..]) get their char loaded FRESH in this `s` dispatch — the per-frame spawn
     // then finds it cached (a char loaded in a prior, since-cleaned-up match has a dead sprite
     // cache and crashes when re-spawned).
+    // the path in reg `path` is <custom>/<name>/<name>.fra; when no file is there and a package
+    // elsewhere under custom/ declares `name`, swap in that package's path. no ops at all when every
+    // installed package sits at its own name. scratch: r16/r39 (int), r53 (String), r59 (null int), r64 (Bool)
+    let emit_package_path = |ops: &mut Vec<Opcode>, name: u32, path: u32, table: &[(usize, usize)]| {
+        let (Some(fs_exists), cmp) = (fs_exists, indexof_fn) else { return };
+        if table.is_empty() { return; }
+        let r = |i: u32| Reg(base + i);
+        ops.push(Opcode::Call1 { dst: r(64), fun: RefFun(fs_exists), arg0: r(path) });
+        let mut to_done = vec![ops.len()];
+        ops.push(Opcode::JTrue { cond: r(64), offset: 0 });
+        for &(id_g, path_g) in table {
+            // equal = each is found in the other at 0
+            ops.push(Opcode::GetGlobal { dst: r(53), global: RefGlobal(id_g) });
+            ops.push(Opcode::Int { dst: r(39), ptr: RefInt(zero_idx) });
+            ops.push(Opcode::Null { dst: r(59) });
+            ops.push(Opcode::Call3 { dst: r(16), fun: RefFun(cmp), arg0: r(name), arg1: r(53), arg2: r(59) });
+            let j_next = ops.len();
+            ops.push(Opcode::JNotEq { a: r(16), b: r(39), offset: 0 });
+            ops.push(Opcode::Call3 { dst: r(16), fun: RefFun(cmp), arg0: r(53), arg1: r(name), arg2: r(59) });
+            let j_next2 = ops.len();
+            ops.push(Opcode::JNotEq { a: r(16), b: r(39), offset: 0 });
+            ops.push(Opcode::GetGlobal { dst: r(path), global: RefGlobal(path_g) });
+            to_done.push(ops.len());
+            ops.push(Opcode::JAlways { offset: 0 });
+            let next = ops.len();
+            for j in [j_next, j_next2] {
+                if let Opcode::JNotEq { offset, .. } = &mut ops[j] { *offset = next as i32 - j as i32 - 1; }
+            }
+        }
+        let done = ops.len();
+        for j in to_done {
+            match &mut ops[j] {
+                Opcode::JTrue { offset, .. } | Opcode::JAlways { offset } => *offset = done as i32 - j as i32 - 1,
+                _ => {}
+            }
+        }
+    };
     let emit_load_char = |ops: &mut Vec<Opcode>, name: u32| {
         let r = |i: u32| Reg(base + i);
         ops.push(Opcode::SetGlobal { global: RefGlobal(g_name), src: r(name) });
@@ -2458,6 +2547,7 @@ fn connect_edit(
         ops.push(Opcode::Call2 { dst: r(56), fun: RefFun(str_add), arg0: r(56), arg1: r(name) });
         ops.push(Opcode::GetGlobal { dst: r(53), global: RefGlobal(frasuffix_g) });
         ops.push(Opcode::Call2 { dst: r(56), fun: RefFun(str_add), arg0: r(56), arg1: r(53) });
+        emit_package_path(ops, name, 56, &moved_packages);
         ops.push(Opcode::SetGlobal { global: RefGlobal(g_path), src: r(56) });
         ops.push(Opcode::GetGlobal { dst: r(58), global: RefGlobal(g_resid) });
         ops.push(Opcode::Call1 { dst: r(60), fun: RefFun(getpxf_fn), arg0: r(58) });
@@ -2873,6 +2963,7 @@ fn connect_edit(
     ops.push(Opcode::Call2 { dst: rr(56), fun: RefFun(str_add), arg0: rr(56), arg1: rr(55) });
     ops.push(Opcode::GetGlobal { dst: rr(53), global: RefGlobal(frasuffix_g) });
     ops.push(Opcode::Call2 { dst: rr(56), fun: RefFun(str_add), arg0: rr(56), arg1: rr(53) });
+    emit_package_path(&mut ops, 55, 56, &moved_packages);
     ops.push(Opcode::SetGlobal { global: RefGlobal(g_path), src: rr(56) });
     // BASE/BUILT-IN CHAR (player 1): if there's no custom/<char>.fra on disk, player 1 is a
     // built-in (e.g. commandervideo) the engine already ships. Detect that HERE by stat'ing the
@@ -2881,8 +2972,16 @@ fn connect_edit(
     // When it's a base char, skip the custom-fra self-bootstrap UNCONDITIONALLY (running it on a
     // missing file crashes async in finishLoading with null .entities); emit_resolve below loads
     // the base char's media via its public:: load-on-demand (the same path player 2 uses).
+    // decided when the launch runs, not when the engine was patched: a session patched for a
+    // built-in fighter can still be asked for a custom one, and the other way round
     let base_p1 = !std::path::Path::new(&char_path).exists();
-    let idx_basechar_jskip = if base_p1 {
+    let idx_basechar_jskip = if let Some(fs_exists) = fs_exists {
+        ops.push(Opcode::GetGlobal { dst: rr(56), global: RefGlobal(g_path) });
+        ops.push(Opcode::Call1 { dst: rr(64), fun: RefFun(fs_exists), arg0: rr(56) });
+        let i = ops.len();
+        ops.push(Opcode::JFalse { cond: rr(64), offset: 0 });           // no package -> built-in
+        Some(i)
+    } else if base_p1 {
         let i = ops.len();
         ops.push(Opcode::JAlways { offset: 0 });                        // base p1 -> skip custom load
         Some(i)
@@ -2950,7 +3049,10 @@ fn connect_edit(
     let idx_sl_skip = ops.len();
     if let Opcode::JNotNull { offset, .. } = &mut ops[idx_s_load_jskip] { *offset = idx_sl_skip as i32 - idx_s_load_jskip as i32 - 1; }
     if let Some(j) = idx_basechar_jskip {
-        if let Opcode::JAlways { offset, .. } = &mut ops[j] { *offset = idx_sl_skip as i32 - j as i32 - 1; }
+        match &mut ops[j] {
+            Opcode::JAlways { offset } | Opcode::JFalse { offset, .. } => *offset = idx_sl_skip as i32 - j as i32 - 1,
+            _ => {}
+        }
     }
     if let Opcode::JSGte  { offset, .. } = &mut ops[idx_sl_jge]   { *offset = idx_sl_done as i32 - idx_sl_jge as i32 - 1; }
     if let Opcode::JAlways{ offset, .. } = &mut ops[idx_sl_jback] { *offset = idx_sl_loop as i32 - idx_sl_jback as i32 - 1; }
@@ -3018,8 +3120,42 @@ fn connect_edit(
     // CHAR: from g_name, which the name-driven self-bootstrap above already set to
     // parts[1] (the `s` arg) or the baked default — and loaded. So this matches the
     // char that was actually loaded, for both `s <char> …` and a bare `s`.
+    // after a resolve: when nothing provides the content (built-in content is loaded on demand
+    // inside the resolve, so a resource still missing here exists nowhere), report it and jump
+    // past the launch. returns the jump to patch onto the end of the handler
+    let emit_require = |ops: &mut Vec<Opcode>, out: u32, fail_g: usize| -> usize {
+        // registered in the resource pool under its id: a lookup only, so nothing is loaded or
+        // marked as wanted (asking the manager for the resource itself does that, and a load
+        // later in the same launch then trips over it)
+        ops.push(Opcode::Field { dst: rr(58), obj: rr(out), field: RefField(ref_ns_field) });
+        ops.push(Opcode::GetGlobal { dst: rr(53), global: RefGlobal(colon2_g) });
+        ops.push(Opcode::Call2 { dst: rr(58), fun: RefFun(str_add), arg0: rr(58), arg1: rr(53) });
+        ops.push(Opcode::Field { dst: rr(53), obj: rr(out), field: RefField(ref_res_field) });
+        ops.push(Opcode::Call2 { dst: rr(58), fun: RefFun(str_add), arg0: rr(58), arg1: rr(53) });
+        ops.push(Opcode::GetGlobal { dst: rm_reg, global: RefGlobal(rm_g) });
+        ops.push(Opcode::Field { dst: pool_reg, obj: rm_reg, field: RefField(poolhash_field) });
+        ops.push(Opcode::Call2 { dst: rr(64), fun: RefFun(sm_exists), arg0: pool_reg, arg1: rr(58) });
+        let j_ok = ops.len();
+        ops.push(Opcode::JTrue { cond: rr(64), offset: 0 });
+        ops.push(Opcode::GetGlobal { dst: rr(14), global: RefGlobal(fail_g) });
+        ops.push(Opcode::Call1 { dst: rr(53), fun: RefFun(getcontentid_fn), arg0: rr(out) });
+        ops.push(Opcode::Call2 { dst: rr(14), fun: RefFun(str_add), arg0: rr(14), arg1: rr(53) });
+        ops.push(Opcode::GetGlobal { dst: rr(53), global: RefGlobal(nl_g) });
+        ops.push(Opcode::Call2 { dst: rr(14), fun: RefFun(str_add), arg0: rr(14), arg1: rr(53) });
+        ops.push(Opcode::Field { dst: r_out, obj: r_sock2, field: RefField(out_field) });
+        ops.push(Opcode::Null { dst: rr(15) });
+        ops.push(Opcode::Call3 { dst: r_ret, fun: RefFun(write_str), arg0: r_out, arg1: rr(14), arg2: rr(15) });
+        ops.push(Opcode::Call1 { dst: r_ret, fun: RefFun(flush), arg0: r_out });
+        let j_fail = ops.len();
+        ops.push(Opcode::JAlways { offset: 0 });
+        let ok = ops.len();
+        if let Opcode::JTrue { offset, .. } = &mut ops[j_ok] { *offset = ok as i32 - j_ok as i32 - 1; }
+        j_fail
+    };
+    let mut fail_jumps: Vec<usize> = Vec::new();
     ops.push(Opcode::GetGlobal { dst: rr(55), global: RefGlobal(g_name) });
     emit_resolve(&mut ops, 55, 26, char_cmap_field);
+    fail_jumps.push(emit_require(&mut ops, 26, fail_char_g));
     // STAGE: parts.length >= 3 ? parts[2] : baked stage default.
     ops.push(Opcode::Field { dst: rr(16), obj: rr(52), field: RefField(0) }); // parts.length
     ops.push(Opcode::Int { dst: rr(39), ptr: RefInt(three_idx) });
@@ -3053,6 +3189,7 @@ fn connect_edit(
         ops.push(Opcode::Call2 { dst: rr(56), fun: RefFun(str_add), arg0: rr(56), arg1: rr(55) });
         ops.push(Opcode::GetGlobal { dst: rr(53), global: RefGlobal(frasuffix_g) });
         ops.push(Opcode::Call2 { dst: rr(56), fun: RefFun(str_add), arg0: rr(56), arg1: rr(53) }); // the path
+        emit_package_path(&mut ops, 55, 56, &moved_stages);
         ops.push(Opcode::Call1 { dst: rr(64), fun: RefFun(fs_exists), arg0: rr(56) });
         let idx_st_jnofile = ops.len();
         ops.push(Opcode::JFalse { cond: rr(64), offset: 0 });                   // no such package -> skip
@@ -3064,6 +3201,17 @@ fn connect_edit(
         ops.push(Opcode::GetGlobal { dst: rr(72), global: RefGlobal(rt_global) });
         ops.push(Opcode::Field { dst: rr(16), obj: rr(72), field: RefField(pxf_field) });
         ops.push(Opcode::SetField { obj: rr(71), field: RefField(res_type_field), src: rr(16) });
+        // every piece of media preloaded now, as a fighter's is: left to load later, the engine
+        // looks the media up again by a path of its own that only <id>/<id>.fra matches
+        ops.push(Opcode::Type { dst: rr(31), ty: RT(13) });
+        ops.push(Opcode::Int { dst: rr(39), ptr: RefInt(one_idx) });
+        ops.push(Opcode::Call2 { dst: media_arr, fun: RefFun(256), arg0: rr(31), arg1: rr(39) });
+        ops.push(Opcode::Int { dst: rr(39), ptr: RefInt(zero_idx) });
+        ops.push(Opcode::GetGlobal { dst: rr(53), global: RefGlobal(star_g) });
+        ops.push(Opcode::SetArray { array: media_arr, index: rr(39), src: rr(53) });
+        ops.push(Opcode::Call1 { dst: media_obj, fun: RefFun(257), arg0: media_arr });
+        ops.push(Opcode::GetGlobal { dst: rr(65), global: RefGlobal(rm_g) });
+        ops.push(Opcode::SetField { obj: rr(65), field: RefField(reqmedia_field), src: media_obj });
         ops.push(Opcode::Call1 { dst: r_ret, fun: RefFun(fetch_threaded), arg0: rr(71) });
         ops.push(Opcode::Call1 { dst: r_ret, fun: RefFun(finish_loading), arg0: rr(71) });
         ops.push(Opcode::Call1 { dst: r_ret, fun: RefFun(add_resource), arg0: rr(71) });
@@ -3076,6 +3224,7 @@ fn connect_edit(
         eprintln!("custom-stage self-bootstrap: no file check available; only the baked stage loads ({})", custom_stage);
     }
     emit_resolve(&mut ops, 55, 25, stage_cmap_field); // stage ref (loads on demand)
+    fail_jumps.push(emit_require(&mut ops, 25, fail_stage_g));
     // ASSIST: parts.length >= 4 ? parts[3] : baked assist default.
     ops.push(Opcode::Field { dst: rr(16), obj: rr(52), field: RefField(0) }); // parts.length
     ops.push(Opcode::Int { dst: rr(39), ptr: RefInt(four_idx) });
@@ -3090,7 +3239,35 @@ fn connect_edit(
     let idx_assist_done = ops.len();
     if let Opcode::JSLt { offset, .. } = &mut ops[idx_assist_jdef] { *offset = idx_assist_def as i32 - idx_assist_jdef as i32 - 1; }
     if let Opcode::JAlways { offset, .. } = &mut ops[idx_assist_jdone] { *offset = idx_assist_done as i32 - idx_assist_jdone as i32 - 1; }
+    // a CUSTOM assist: the boot never loads the custom folder, so when a package under it holds
+    // the assist named in rr55 (at <id>/<id>.fra or anywhere the package table says) it is loaded
+    // here the way a fighter is. a built-in assist has no such file and is left to the resolve.
+    // rr55 holds the name again afterwards
+    let emit_load_assist = |ops: &mut Vec<Opcode>| {
+        let Some(fs_exists) = fs_exists else { return };
+        ops.push(Opcode::Mov { dst: assist_name_reg, src: rr(55) });
+        ops.push(Opcode::GetGlobal { dst: rr(56), global: RefGlobal(customdir_g) });
+        ops.push(Opcode::Call2 { dst: rr(56), fun: RefFun(str_add), arg0: rr(56), arg1: rr(55) });
+        ops.push(Opcode::GetGlobal { dst: rr(53), global: RefGlobal(slash_g) });
+        ops.push(Opcode::Call2 { dst: rr(56), fun: RefFun(str_add), arg0: rr(56), arg1: rr(53) });
+        ops.push(Opcode::Call2 { dst: rr(56), fun: RefFun(str_add), arg0: rr(56), arg1: rr(55) });
+        ops.push(Opcode::GetGlobal { dst: rr(53), global: RefGlobal(frasuffix_g) });
+        ops.push(Opcode::Call2 { dst: rr(56), fun: RefFun(str_add), arg0: rr(56), arg1: rr(53) });
+        emit_package_path(ops, 55, 56, &moved_packages);
+        ops.push(Opcode::Call1 { dst: rr(64), fun: RefFun(fs_exists), arg0: rr(56) });
+        let j_none = ops.len();
+        ops.push(Opcode::JFalse { cond: rr(64), offset: 0 });
+        // the fighter's sprite key is what a sprite-cache miss falls back to: keep it the fighter's
+        ops.push(Opcode::GetGlobal { dst: kept_key_reg, global: RefGlobal(g_loaded_spritekey) });
+        emit_load_char(ops, 55);
+        ops.push(Opcode::SetGlobal { global: RefGlobal(g_loaded_spritekey), src: kept_key_reg });
+        let none = ops.len();
+        if let Opcode::JFalse { offset, .. } = &mut ops[j_none] { *offset = none as i32 - j_none as i32 - 1; }
+        ops.push(Opcode::Mov { dst: rr(55), src: assist_name_reg });
+    };
+    emit_load_assist(&mut ops);
     emit_resolve(&mut ops, 55, 42, assist_cmap_field); // assist ref (loads on demand)
+    fail_jumps.push(emit_require(&mut ops, 42, fail_assist_g));
     // patch the line-reader jumps
     if let Opcode::JSLt { offset, .. } = &mut ops[idx_s_jslt] { *offset = idx_s_build as i32 - idx_s_jslt as i32 - 1; }
     if let Opcode::JEq { offset, .. } = &mut ops[idx_s_jeq] { *offset = idx_s_build as i32 - idx_s_jeq as i32 - 1; }
@@ -3159,6 +3336,28 @@ fn connect_edit(
         ops.push(Opcode::Field { dst: rr(31), obj: rr(52), field: RefField(1) }); // parts.array (native)
         ops.push(Opcode::Int { dst: rr(39), ptr: RefInt(pk_parts[j]) });
         ops.push(Opcode::GetArray { dst: rr(55), array: rr(31), index: rr(39) }); // parts[k+2] -> rr55
+        // `fighter@assist`: this player's own assist. without one it plays player 1's
+        ops.push(Opcode::Mov { dst: extra_name_reg, src: rr(55) });
+        ops.push(Opcode::Mov { dst: extra_assist_ref, src: rr(42) });
+        ops.push(Opcode::GetGlobal { dst: rr(53), global: RefGlobal(at_g) });
+        ops.push(Opcode::Null { dst: rr(59) });
+        ops.push(Opcode::Call3 { dst: rr(16), fun: RefFun(indexof_fn), arg0: rr(55), arg1: rr(53), arg2: rr(59) });
+        ops.push(Opcode::Int { dst: rr(39), ptr: RefInt(zero_idx) });
+        let j_no_at = ops.len();
+        ops.push(Opcode::JSLt { a: rr(16), b: rr(39), offset: 0 });
+        ops.push(Opcode::ToDyn { dst: rr(59), src: rr(16) });
+        ops.push(Opcode::Call3 { dst: extra_name_reg, fun: RefFun(substr_fn), arg0: rr(55), arg1: rr(39), arg2: rr(59) });
+        ops.push(Opcode::Incr { dst: rr(16) });
+        ops.push(Opcode::Null { dst: rr(59) });
+        ops.push(Opcode::Call3 { dst: extra_assist_reg, fun: RefFun(substr_fn), arg0: rr(55), arg1: rr(16), arg2: rr(59) });
+        ops.push(Opcode::Mov { dst: rr(55), src: extra_assist_reg });
+        emit_load_assist(&mut ops);
+        emit_resolve(&mut ops, 55, 26, assist_cmap_field);
+        fail_jumps.push(emit_require(&mut ops, 26, fail_assist_g));
+        ops.push(Opcode::Mov { dst: extra_assist_ref, src: rr(26) });
+        let no_at = ops.len();
+        if let Opcode::JSLt { offset, .. } = &mut ops[j_no_at] { *offset = no_at as i32 - j_no_at as i32 - 1; }
+        ops.push(Opcode::Mov { dst: rr(55), src: extra_name_reg });
         // synchronously load this char (idempotent). scratches rr31/32/33/39/55/...
         // Skipped when the session's character is BASE content: the load builds a
         // custom/<name>/<name>.fra path, which does not exist for a base-roster fighter, and the
@@ -3166,18 +3365,34 @@ fn connect_edit(
         // already loaded by the ordinary boot this session does anyway.
         // (per player: the baked roster says which of its fighters are custom; a player the
         // bake did not name goes by player 1's kind, as every extra used to)
-        if roster.get(j + 1).map_or(char_is_custom, |c| is_custom(c)) {
+        if let Some(fs_exists) = fs_exists {
+            // a player whose package is on disk (at its own path or where the table says) is
+            // loaded; any other is built in. decided as the launch runs
+            ops.push(Opcode::GetGlobal { dst: rr(56), global: RefGlobal(customdir_g) });
+            ops.push(Opcode::Call2 { dst: rr(56), fun: RefFun(str_add), arg0: rr(56), arg1: rr(55) });
+            ops.push(Opcode::GetGlobal { dst: rr(53), global: RefGlobal(slash_g) });
+            ops.push(Opcode::Call2 { dst: rr(56), fun: RefFun(str_add), arg0: rr(56), arg1: rr(53) });
+            ops.push(Opcode::Call2 { dst: rr(56), fun: RefFun(str_add), arg0: rr(56), arg1: rr(55) });
+            ops.push(Opcode::GetGlobal { dst: rr(53), global: RefGlobal(frasuffix_g) });
+            ops.push(Opcode::Call2 { dst: rr(56), fun: RefFun(str_add), arg0: rr(56), arg1: rr(53) });
+            emit_package_path(&mut ops, 55, 56, &moved_packages);
+            ops.push(Opcode::Call1 { dst: rr(64), fun: RefFun(fs_exists), arg0: rr(56) });
+            let j_none = ops.len();
+            ops.push(Opcode::JFalse { cond: rr(64), offset: 0 });
+            emit_load_char(&mut ops, 55);
+            let none = ops.len();
+            if let Opcode::JFalse { offset, .. } = &mut ops[j_none] { *offset = none as i32 - j_none as i32 - 1; }
+        } else if roster.get(j + 1).map_or(char_is_custom, |c| is_custom(c)) {
             emit_load_char(&mut ops, 55);
         }
-        // re-fetch the name (emit_load_char scratched rr55/rr31/rr39), then resolve it -> rr26
-        ops.push(Opcode::Field { dst: rr(31), obj: rr(52), field: RefField(1) });
-        ops.push(Opcode::Int { dst: rr(39), ptr: RefInt(pk_parts[j]) });
-        ops.push(Opcode::GetArray { dst: rr(55), array: rr(31), index: rr(39) });
+        // the name again (emit_load_char scratched rr55/rr31/rr39), then resolve it -> rr26
+        ops.push(Opcode::Mov { dst: rr(55), src: extra_name_reg });
         emit_resolve(&mut ops, 55, 26, char_cmap_field);                     // char ref -> rr26
+        fail_jumps.push(emit_require(&mut ops, 26, fail_char_g));
         // player virtual { character: rr26, assist: rr42, port: k-1, team: k-1 } -> REUSE rr29
         ops.push(Opcode::New { dst: rr(27) });
         ops.push(Opcode::DynSet { obj: rr(27), field: RS(character_str), src: rr(26) });
-        ops.push(Opcode::DynSet { obj: rr(27), field: RS(assist_str), src: rr(42) });
+        ops.push(Opcode::DynSet { obj: rr(27), field: RS(assist_str), src: extra_assist_ref });
         ops.push(Opcode::Int { dst: rr(39), ptr: RefInt(pk_slot[j]) });
         ops.push(Opcode::ToDyn { dst: rr(28), src: rr(39) });                // port = k-1
         ops.push(Opcode::DynSet { obj: rr(27), field: RS(port_str), src: rr(28) });
@@ -3315,6 +3530,9 @@ fn connect_edit(
 
     // 'q' query -> report whether MatchController.currentMatch is live.
     let idx_q_check = ops.len();
+    for j in fail_jumps.drain(..) {
+        if let Opcode::JAlways { offset } = &mut ops[j] { *offset = idx_q_check as i32 - j as i32 - 1; }
+    }
     ops.push(Opcode::Int { dst: rr(16), ptr: RefInt(q_idx) });
     let idx_jne_q = ops.len();
     ops.push(Opcode::JNotEq { a: r_c, b: rr(16), offset: 0 });          // not 'q' -> L_ORIG

@@ -63,6 +63,15 @@ pub struct Config {
     // ── Engine-launch knobs (were env-only: FRAY_STAGE/ASSIST/BOOT) ───────
     pub stage: String,
     pub assist: String,
+    /// The launch screen's "remember for next quick boot": its stage and assist picks are kept in
+    /// `stage`/`assist` while this is on, and cleared back to the defaults when it is off.
+    pub remember_launch: bool,
+    /// the remembered match picks as the launch screen holds them (a fighter id or a project
+    /// path, an assist id; empty = the default), restored the next time it opens
+    pub launch_p1: String,
+    pub launch_p2: String,
+    pub launch_a1: String,
+    pub launch_a2: String,
     pub boot_name: String,
     /// HashLink runtime binary name inside the Fraymakers install. Empty = per-OS
     /// default (`Fraymakers.exe` on Windows, `hl` elsewhere). Steam renames the
@@ -72,6 +81,12 @@ pub struct Config {
     /// 9222 is already taken by another program on this machine.
     pub fraytools_debug_port: u16,
 }
+
+/// The stage and assist a Fraymakers quick boot uses when nothing else is picked.
+pub const DEFAULT_STAGE: &str = "thespire";
+/// The fighter each player of a quick boot gets when none is picked.
+pub const DEFAULT_FIGHTER: &str = "commandervideo";
+pub const DEFAULT_ASSIST: &str = "commandervideoassist";
 
 fn config_path() -> Option<PathBuf> {
     dirs::config_dir().map(|d| d.join("peptide").join("config.json"))
@@ -118,8 +133,8 @@ impl Config {
         if let Some(d) = std::env::var_os("FRAY_DIR") {
             return Some(PathBuf::from(d));
         }
-        if !self.fraymakers_root.is_empty() {
-            return Some(PathBuf::from(&self.fraymakers_root));
+        if !self.fraymakers_root.trim().is_empty() {
+            return Some(platform::game_folder(&self.fraymakers_root, "Fraymakers"));
         }
         platform::default_fraymakers_root()
     }
@@ -173,7 +188,7 @@ impl Config {
             if !c.is_empty() { return c; }
         }
         if !self.current_char.is_empty() { return self.current_char.clone(); }
-        "commandervideo".to_string()
+        DEFAULT_FIGHTER.to_string()
     }
 
     /// Active SSF2 character. `SSF2_CHAR` env → config → "sandbag".
@@ -210,7 +225,7 @@ impl Config {
             if !s.is_empty() { return s; }
         }
         if !self.stage.is_empty() { return self.stage.clone(); }
-        "thespire".to_string()
+        DEFAULT_STAGE.to_string()
     }
 
     /// Assist id. `FRAY_ASSIST` env → config → "commandervideoassist".
@@ -219,7 +234,7 @@ impl Config {
             if !a.is_empty() { return a; }
         }
         if !self.assist.is_empty() { return self.assist.clone(); }
-        "commandervideoassist".to_string()
+        DEFAULT_ASSIST.to_string()
     }
 
     /// Boot bytecode filename. `FRAY_BOOT` env → config → "hlboot-sdl.dat".
@@ -229,6 +244,20 @@ impl Config {
         }
         if !self.boot_name.is_empty() { return self.boot_name.clone(); }
         "hlboot-sdl.dat".to_string()
+    }
+
+    /// The boot bytecode inside the install `dir`. an explicit `FRAY_BOOT` / config name is
+    /// taken as given; otherwise the first of the builds the game ships that is present (the
+    /// SDL build, then the plain one), so an install that only carries `hlboot.dat` still boots.
+    pub fn boot_file(&self, dir: &std::path::Path) -> PathBuf {
+        let named = self.boot_name();
+        let from_env = std::env::var("FRAY_BOOT").is_ok_and(|b| !b.is_empty());
+        let from_config = !self.boot_name.is_empty() && self.boot_name != "hlboot-sdl.dat";
+        if from_env || from_config {
+            return dir.join(named);
+        }
+        ["hlboot-sdl.dat", "hlboot.dat"].iter().map(|n| dir.join(n)).find(|p| p.is_file())
+            .unwrap_or_else(|| dir.join(named))
     }
 
     /// HashLink runtime binary name. `FRAY_ENGINE` env → config → per-OS default
@@ -298,6 +327,11 @@ mod tests {
             boot_name: "hlboot-sdl.dat".into(),
             engine_name: String::new(),
             fraytools_debug_port: 0,
+            remember_launch: true,
+            launch_p1: "/work/out/mario/mario.fraytools".into(),
+            launch_p2: String::new(),
+            launch_a1: "someassist".into(),
+            launch_a2: String::new(),
         };
         let json = serde_json::to_string(&cfg).unwrap();
         let back: Config = serde_json::from_str(&json).unwrap();
