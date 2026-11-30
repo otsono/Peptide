@@ -21,65 +21,67 @@ pub struct Ssf2Engine {
     pub config_fields: Vec<String>,
 }
 
-/// Decompress `SSF2.swf` and parse its largest ABC block. Returns the SWF frame rate and the
-/// parsed ABC. `None` if the SWF/ABC can't be read. Shared by [`ssf2_engine`] and [`ssf2_doctor`].
-fn load_swf_abc(swf_bytes: &[u8]) -> Option<(f32, Abc)> {
+/// Decompress `SSF2.swf` and parse every code block it holds. a build keeps its classes in one
+/// block or in one block each, so a class is looked for across all of them ([`class_in`]).
+/// Returns the SWF frame rate and the blocks. `None` if the SWF can't be read or holds no code.
+/// Shared by [`ssf2_engine`] and [`ssf2_doctor`].
+fn load_swf_abc(swf_bytes: &[u8]) -> Option<(f32, Vec<Abc>)> {
     let inner = crate::ssf::decompress(swf_bytes).ok()?;
     let buf = swf::decompress_swf(&inner[..]).ok()?;
     let parsed = swf::parse_swf(&buf).ok()?;
     let fps = parsed.header.frame_rate().to_f32();
-    let abc_bytes = parsed.tags.iter().filter_map(|t| match t {
-        swf::Tag::DoAbc2(a) => Some(a.data.to_vec()),
-        swf::Tag::DoAbc(a) => Some(a.to_vec()),
+    let blocks: Vec<Abc> = parsed.tags.iter().filter_map(|t| match t {
+        swf::Tag::DoAbc2(a) => abc_codec::parse(a.data).ok(),
+        swf::Tag::DoAbc(a) => abc_codec::parse(a).ok(),
         _ => None,
-    }).max_by_key(|b| b.len())?;
-    let abc = abc_codec::parse(&abc_bytes).ok()?;
-    Some((fps, abc))
+    }).collect();
+    (!blocks.is_empty()).then_some((fps, blocks))
+}
+
+/// The block that declares a class, and the class's index in it.
+fn class_in<'a>(blocks: &'a [Abc], name: &str) -> Option<(&'a Abc, usize)> {
+    blocks.iter().find_map(|abc| abc.find_class_by_name(name).map(|ci| (abc, ci)))
 }
 
 /// Read `Main`'s logical view size out of its class initializer (`m_width` / `m_height`).
-fn main_view_dims(abc: &Abc) -> (Option<i64>, Option<i64>) {
+fn main_view_dims(blocks: &[Abc]) -> (Option<i64>, Option<i64>) {
     let (mut w, mut h) = (None, None);
-    if let Some(ci) = class_named(abc, "Main") {
-        if let Some(body) = body_for(abc, abc.classes[ci].cinit) {
-            for_each_set(abc, &body.code, |name, c| match (name, c) {
-                ("m_width", Const::Int(v)) => w = Some(*v),
-                ("m_height", Const::Int(v)) => h = Some(*v),
-                _ => {}
-            });
-        }
+    if let Some((abc, ci)) = class_in(blocks, "Main") {
+        for_each_static(abc, ci, |name, c| match (name, c) {
+            ("m_width", Const::Int(v)) => w = Some(*v),
+            ("m_height", Const::Int(v)) => h = Some(*v),
+            _ => {}
+        });
     }
     (w, h)
 }
 
-/// The `VcamBGSettings` class index (camera-background / parallax config), under either its
-/// fully-qualified or bare name.
-fn vcam_settings(abc: &Abc) -> Option<usize> {
-    class_named(abc, "com.mcleodgaming.ssf2.util.VcamBGSettings")
-        .or_else(|| class_named(abc, "VcamBGSettings"))
+/// The `VcamBGSettings` class (camera-background / parallax config) and the block declaring it,
+/// under either its fully-qualified or bare name.
+fn vcam_settings(blocks: &[Abc]) -> Option<(&Abc, usize)> {
+    class_in(blocks, "com.mcleodgaming.ssf2.util.VcamBGSettings")
+        .or_else(|| class_in(blocks, "VcamBGSettings"))
 }
 
 /// Pull [`Ssf2Engine`] out of `SSF2.swf` bytes. `None` if the SWF/ABC can't be read or `Main`'s
 /// view dimensions aren't found.
 pub fn ssf2_engine(swf_bytes: &[u8]) -> Option<Ssf2Engine> {
-    let (fps, abc) = load_swf_abc(swf_bytes)?;
+    let (fps, blocks) = load_swf_abc(swf_bytes)?;
     let fps = Some(fps);
 
     // Main.m_width / m_height
-    let (view_w, view_h) = main_view_dims(&abc);
+    let (view_w, view_h) = main_view_dims(&blocks);
     let (view_w, view_h) = (view_w.map(|v| v as u32), view_h.map(|v| v as u32));
 
     // VcamBGSettings: the camera-background config schema + the mode string constants.
     let (mut modes, mut config_fields) = (Vec::new(), Vec::new());
-    if let Some(ci) = vcam_settings(&abc) {
-        config_fields = slot_field_names(&abc, ci);
-        if let Some(body) = body_for(&abc, abc.classes[ci].cinit) {
-            for_each_set(&abc, &body.code, |name, c| {
-                if let Const::Str(s) = c {
-                    if name.ends_with("_MODE") { modes.push((name.to_string(), s.clone())); }
-                }
-            });
-        }
+    if let Some((abc, ci)) = vcam_settings(&blocks) {
+        config_fields = slot_field_names(abc, ci);
+        for_each_static(abc, ci, |name, c| {
+            if let Const::Str(s) = c {
+                if name.ends_with("_MODE") { modes.push((name.to_string(), s.clone())); }
+            }
+        });
     }
 
     Some(Ssf2Engine { view_w: view_w?, view_h: view_h?, fps, modes, config_fields })
@@ -104,31 +106,29 @@ pub struct EngineCheck {
 /// renumbers every class/trait, so a name lookup that still resolves means the build is
 /// compatible. `None` only if the SWF/ABC can't be read at all.
 pub fn ssf2_doctor(swf_bytes: &[u8]) -> Option<Vec<EngineCheck>> {
-    let (fps, abc) = load_swf_abc(swf_bytes)?;
+    let (fps, blocks) = load_swf_abc(swf_bytes)?;
     let mk = |group, label, why, critical, ok| EngineCheck { group, label, why, critical, ok };
     let mut checks = Vec::new();
 
     // view: Main + its view dims drive the stage scale and the parallax pan formula.
-    let main = class_named(&abc, "Main");
+    let main = class_in(&blocks, "Main");
     checks.push(mk("view", "Main", "owns the logical view size", true, main.is_some()));
-    let (w, h) = main_view_dims(&abc);
+    let (w, h) = main_view_dims(&blocks);
     checks.push(mk("view", "Main.m_width", "view width drives the pan-rate formula", true, w.is_some()));
     checks.push(mk("view", "Main.m_height", "view height drives the vertical pan formula", true, h.is_some()));
     checks.push(mk("view", "SWF frame rate", "engine tick rate (physics + scaling)", false, fps > 0.0));
 
     // parallax: VcamBGSettings backs the camera-background preview (rare: ~1/110 stages).
-    let vcam = vcam_settings(&abc);
+    let vcam = vcam_settings(&blocks);
     checks.push(mk("parallax", "VcamBGSettings", "camera-background (parallax) config class", false, vcam.is_some()));
-    let fields = vcam.map(|ci| slot_field_names(&abc, ci)).unwrap_or_default();
+    let fields = vcam.map(|(abc, ci)| slot_field_names(abc, ci)).unwrap_or_default();
     checks.push(mk("parallax", "VcamBGSettings.xPanMultiplier", "per-layer pan-rate field", false,
         fields.iter().any(|f| f == "xPanMultiplier")));
     let mut has_mode = false;
-    if let Some(ci) = vcam {
-        if let Some(body) = body_for(&abc, abc.classes[ci].cinit) {
-            for_each_set(&abc, &body.code, |name, c| {
-                if matches!(c, Const::Str(_)) && name.ends_with("_MODE") { has_mode = true; }
-            });
-        }
+    if let Some((abc, ci)) = vcam {
+        for_each_static(abc, ci, |name, c| {
+            if matches!(c, Const::Str(_)) && name.ends_with("_MODE") { has_mode = true; }
+        });
     }
     checks.push(mk("parallax", "VcamBGSettings *_MODE consts", "PAN/BOUNDS mode string constants", false, has_mode));
 
@@ -140,7 +140,6 @@ pub fn ssf2_view_dims(swf_bytes: &[u8]) -> Option<(u32, u32)> {
     ssf2_engine(swf_bytes).map(|e| (e.view_w, e.view_h))
 }
 
-fn class_named(abc: &Abc, name: &str) -> Option<usize> { abc.find_class_by_name(name) }
 fn body_for(abc: &Abc, method: u32) -> Option<&abc_codec::MethodBody> { abc.bodies.iter().find(|b| b.method == method) }
 
 /// Instance Slot/Const field names of a class (its data schema), in declaration order.
@@ -151,8 +150,29 @@ fn slot_field_names(abc: &Abc, class_idx: usize) -> Vec<String> {
     }).collect()).unwrap_or_default()
 }
 
-/// A constant pushed by a `push*` op.
+/// A constant pushed by a `push*` op, or declared as a field's value.
 enum Const { Int(i64), Str(String) }
+
+/// Every constant a class gives its static fields, as `f(fieldName, const)`. a build states one
+/// either on the field itself (its declared value) or in the class initializer's code, so both
+/// are read: the declared values first, then whatever the initializer assigns.
+fn for_each_static(abc: &Abc, class_idx: usize, mut f: impl FnMut(&str, &Const)) {
+    let Some(class) = abc.classes.get(class_idx) else { return };
+    for t in &class.traits {
+        let (TraitKindData::Slot { vindex, vkind, .. } | TraitKindData::Const { vindex, vkind, .. }) = &t.data else { continue };
+        let at = (*vindex as usize).checked_sub(1);
+        let value = match vkind {
+            0x03 => at.and_then(|k| abc.ints.get(k)).map(|v| Const::Int(*v as i64)),
+            0x04 => at.and_then(|k| abc.uints.get(k)).map(|v| Const::Int(*v as i64)),
+            // a whole number declared as a Number
+            0x06 => at.and_then(|k| abc.doubles.get(k)).filter(|v| v.fract() == 0.0).map(|v| Const::Int(*v as i64)),
+            0x01 => at.and_then(|k| abc.strings.get(k)).cloned().map(Const::Str),
+            _ => None,
+        };
+        if let (Some(name), Some(v)) = (abc.multiname_local(t.name), value) { f(&name, &v); }
+    }
+    if let Some(body) = body_for(abc, class.cinit) { for_each_set(abc, &body.code, f); }
+}
 
 /// Walk an AVM2 method body, calling `f(propertyName, const)` for each `push<const> N; …
 /// setproperty <name>` (the constant most recently pushed when a `setproperty` fires). Enough
