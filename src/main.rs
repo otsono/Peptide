@@ -6122,6 +6122,12 @@ fn connect_edit(
             eprintln!("inject_smooth_motion: skipped ({e})");
         }
     }
+    // Rollback improvements are opt-in the same way.
+    if std::env::var("PEPTIDE_ROLLBACK_IMPROVEMENTS").map(|v| v == "1").unwrap_or(false) {
+        if let Err(e) = inject_rollback_improvements(code) {
+            eprintln!("inject_rollback_improvements: skipped ({e})");
+        }
+    }
     // Crash diagnostics, split per the "keep logic OUT of bytecode" convention
     // (AGENT_CONTEXT.md): the ONLY thing that must be in bytecode is pulling the one fact
     // `error.log` lacks — the resource id that was null. inject_stage_diag emits that id
@@ -6933,6 +6939,264 @@ fn inject_smooth_motion(code: &mut Bytecode, g_turbo: usize, dispatch_len: usize
     }
     let _ = (t_void, t_bool);
     eprintln!("connect_edit: smooth motion on (views + camera drawn between ticks, loop up to {LOOP_RATE} fps)");
+    Ok(())
+}
+
+/// Insert ops in the middle of a function, moving every jump that crosses the insertion point.
+/// A jump that lands exactly on `at` lands on the inserted ops.
+fn insert_ops_at(f: &mut hlbc::types::Function, at: usize, ops: Vec<Opcode>) -> anyhow::Result<()> {
+    let n = ops.len() as i32;
+    for (j, op) in f.ops.iter_mut().enumerate() {
+        let offset = match op {
+            Opcode::JTrue { offset, .. } | Opcode::JFalse { offset, .. } | Opcode::JNull { offset, .. }
+            | Opcode::JNotNull { offset, .. } | Opcode::JSLt { offset, .. } | Opcode::JSGte { offset, .. }
+            | Opcode::JSGt { offset, .. } | Opcode::JSLte { offset, .. } | Opcode::JULt { offset, .. }
+            | Opcode::JUGte { offset, .. } | Opcode::JNotLt { offset, .. } | Opcode::JNotGte { offset, .. }
+            | Opcode::JEq { offset, .. } | Opcode::JNotEq { offset, .. } | Opcode::JAlways { offset } => offset,
+            Opcode::Switch { .. } | Opcode::Trap { .. } => anyhow::bail!("insert_ops_at: op {j} is a switch or a trap"),
+            _ => continue,
+        };
+        let target = j as i32 + 1 + *offset;
+        if j < at && target > at as i32 {
+            *offset += n;
+        } else if j >= at && target <= at as i32 {
+            *offset -= n;
+        }
+    }
+    let n = n as usize;
+    for (i, op) in ops.into_iter().enumerate() {
+        f.ops.insert(at + i, op);
+    }
+    if let Some(dbg) = f.debug_info.as_mut() {
+        let fill = dbg.get(at).copied().or_else(|| dbg.last().copied()).unwrap_or((0, 0));
+        for _ in 0..n {
+            dbg.insert(at, fill);
+        }
+    }
+    if let Some(assigns) = f.assigns.as_mut() {
+        for (_n, pos) in assigns.iter_mut() {
+            if *pos >= at {
+                *pos += n;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Rollback improvements: changes to how a match that rolls back behaves on THIS machine.
+/// Opt-in (`PEPTIDE_ROLLBACK_IMPROVEMENTS=1` at patch time, which `peptide session --rollback`
+/// and the launch screen's checkbox set). Off, the patch is byte for byte what it was.
+///
+/// Everything in here has to leave the simulation alone: the same inputs must give the same
+/// state as an unpatched game, or a match against one desyncs. What is in it today:
+///
+/// - **sounds carry on through a rollback.** A sound that began on a frame the match has to
+///   replay is stopped and begun again by the replay. Unpatched, it begins again from its start,
+///   so one sound can be heard starting over several times. Patched, the replayed sound is put
+///   where it would be had it never stopped. Sound only: nothing the match computes reads it.
+///
+/// It applies to an online match and to the local one that rolls back the same way
+/// (`netcode = 3`). The engine-side detail is in docs/ENGINE_INTERNALS.local.md.
+fn inject_rollback_improvements(code: &mut Bytecode) -> anyhow::Result<()> {
+    // two maps for every match class: when each sound started, and the sounds a rollback stopped
+    let map_t = require_type(code, "haxe.ds.StringMap")?;
+    code.globals.push(hlbc::types::RefType(map_t));
+    code.globals.push(hlbc::types::RefType(map_t));
+    let (g_start, g_stopped) = (code.globals.len() - 2, code.globals.len() - 1);
+    let mut done = 0;
+    for class in ["pxf.core.RollbackNetworkMatch", "pxf.core.SimulatedRollbackNetworkMatch"] {
+        match inject_rollback_audio_resume(code, class, g_start, g_stopped) {
+            Ok(()) => done += 1,
+            Err(e) => eprintln!("inject_rollback_improvements: audio resume skipped for {class} ({e})"),
+        }
+    }
+    if done == 0 {
+        anyhow::bail!("nothing could be patched");
+    }
+    eprintln!("connect_edit: rollback improvements on (sounds carry on through a rollback)");
+    Ok(())
+}
+
+/// One rollback match class: a sound the replay plays again starts where it would be had it
+/// never been stopped.
+///
+/// Two maps the match classes share, both keyed by a sound's id. `g_start` holds the clock time
+/// the sound last started for real (not as a replay of one a rollback stopped), and is kept.
+/// `g_stopped` marks the sounds the rollback in this update stopped, and is emptied at the top
+/// of every update. A replayed sound that is marked takes its start time from `g_start`, and the
+/// engine's own catch-up then moves it to the time since. The position is never read back off a
+/// sound: it reads ahead after a move, and a rollback every frame would compound that.
+fn inject_rollback_audio_resume(code: &mut Bytecode, class: &str, g_start: usize, g_stopped: usize) -> anyhow::Result<()> {
+    use crate::asm::Asm;
+    use hlbc::types::{RefField, RefFun, RefGlobal, Type};
+    let (t_f64, t_bool, t_void) = (6usize, 7usize, 0usize);
+    let clip = "pxf.audio.AbstractAudioClip";
+    let clip_t = require_type(code, clip)?;
+    let (audio_id_f, str_t) = field_and_type(code, clip, "audioId")?;
+    let stop = require_fn(code, "stop", Some(clip))?;
+    let is_playing = require_fn(code, "get_IsPlaying", Some(clip))?;
+    let map = "haxe.ds.StringMap";
+    let map_t = require_type(code, map)?;
+    let map_new = require_fn(code, "__constructor__", Some("haxe.ds.$StringMap"))?;
+    let (map_set, map_get, map_exists) = (require_fn(code, "set", Some(map))?,
+        require_fn(code, "get", Some(map))?, require_fn(code, "exists", Some(map))?);
+    let (map_remove, map_clear) = (require_fn(code, "remove", Some(map))?, require_fn(code, "clear", Some(map))?);
+    let objmap_set = require_fn(code, "set", Some("haxe.ds.ObjectMap"))?;
+    let sys_time = find_native(code, "sys_time").ok_or_else(|| anyhow::anyhow!("no clock native"))?;
+    let t_dyn = code.types.iter().position(|t| matches!(t, Type::Dyn))
+        .ok_or_else(|| anyhow::anyhow!("no dynamic type"))?;
+    let fun = |code: &Bytecode, name: &str| -> anyhow::Result<usize> {
+        let fx = require_fn(code, name, Some(class))?;
+        function_index_by_findex(code, fx).ok_or_else(|| anyhow::anyhow!("{class}.{name} has no body"))
+    };
+    let (update_fi, pop_fi, played_fi) = (fun(code, "update")?, fun(code, "afterPopState")?, fun(code, "onAudioPlayed")?);
+
+    // where a rollback stops the sounds it is undoing, and which register holds the sound
+    let (stop_at, stop_clip) = code.functions[pop_fi].ops.iter().enumerate()
+        .find_map(|(i, op)| match op {
+            Opcode::Call1 { fun, arg0, .. } if fun.0 == stop => Some((i, *arg0)),
+            _ => None,
+        })
+        .ok_or_else(|| anyhow::anyhow!("the rollback stops no sounds"))?;
+    if code.functions[pop_fi].regs[stop_clip.0 as usize].0 != clip_t {
+        anyhow::bail!("what the rollback stops is not a sound");
+    }
+    // in the handler for a sound being played: how the sound is read off the event, where a
+    // replayed sound's start time is noted, and the registers holding that time and the sound
+    let (data_f, data_t, clip_f, note_at, note_time, note_clip) = {
+        let f = &code.functions[played_fi];
+        let (data_reg, clip_f) = f.ops.iter()
+            .find_map(|op| match op {
+                Opcode::Field { dst, obj, field } if f.regs[dst.0 as usize].0 == clip_t => Some((*obj, field.0)),
+                _ => None,
+            })
+            .ok_or_else(|| anyhow::anyhow!("the played sound is not read off the event"))?;
+        let data_f = f.ops.iter()
+            .find_map(|op| match op {
+                Opcode::Field { dst, obj, field } if *dst == data_reg && obj.0 == 1 => Some(field.0),
+                _ => None,
+            })
+            .ok_or_else(|| anyhow::anyhow!("the event's payload is not read"))?;
+        let (i, time) = f.ops.iter().enumerate()
+            .find_map(|(i, op)| match op {
+                Opcode::Call0 { dst, fun } if fun.0 == sys_time => Some((i, *dst)),
+                _ => None,
+            })
+            .ok_or_else(|| anyhow::anyhow!("a replayed sound's start is not noted"))?;
+        let clip_reg = f.ops[i..].iter()
+            .find_map(|op| match op {
+                Opcode::Call3 { fun, arg1, .. } if fun.0 == objmap_set => Some(*arg1),
+                _ => None,
+            })
+            .ok_or_else(|| anyhow::anyhow!("a replayed sound's start is not kept"))?;
+        if f.regs[clip_reg.0 as usize].0 != clip_t || f.regs[time.0 as usize].0 != t_f64 {
+            anyhow::bail!("the noted start is not a sound and a time");
+        }
+        (data_f, f.regs[data_reg.0 as usize].0, clip_f, i + 1, time, clip_reg)
+    };
+    let (g_start, g_stopped) = (RefGlobal(g_start), RefGlobal(g_stopped));
+
+    // ---- an update starts: both maps exist, and no sound is marked ----
+    {
+        let f = &mut code.functions[update_fi];
+        let mut a = Asm::new(f.regs.len() as u32);
+        let (m, v) = (a.reg(map_t), a.reg(t_void));
+        let (have, done, have_start) = (a.label(), a.label(), a.label());
+        a.op(Opcode::GetGlobal { dst: m, global: g_stopped });
+        a.jnotnull(m, have);
+        a.op(Opcode::New { dst: m });
+        a.op(Opcode::Call1 { dst: v, fun: RefFun(map_new), arg0: m });
+        a.op(Opcode::SetGlobal { global: g_stopped, src: m });
+        a.jalways(done);
+        a.place(have);
+        a.op(Opcode::Call1 { dst: v, fun: RefFun(map_clear), arg0: m });
+        a.place(done);
+        a.op(Opcode::GetGlobal { dst: m, global: g_start });
+        a.jnotnull(m, have_start);
+        a.op(Opcode::New { dst: m });
+        a.op(Opcode::Call1 { dst: v, fun: RefFun(map_new), arg0: m });
+        a.op(Opcode::SetGlobal { global: g_start, src: m });
+        a.place(have_start);
+        let (ops, regs) = a.finish();
+        add_regs(f, &regs);
+        insert_ops_front(f, ops);
+    }
+
+    // ---- a rollback is about to stop a sound that is still playing: mark it ----
+    {
+        let f = &mut code.functions[pop_fi];
+        let mut a = Asm::new(f.regs.len() as u32);
+        let (m, id, on, v, boxed) = (a.reg(map_t), a.reg(str_t), a.reg(t_bool), a.reg(t_void), a.reg(t_dyn));
+        let end = a.label();
+        a.op(Opcode::Call1 { dst: on, fun: RefFun(is_playing), arg0: stop_clip });
+        a.jfalse(on, end);
+        a.op(Opcode::Field { dst: id, obj: stop_clip, field: RefField(audio_id_f) });
+        a.jnull(id, end);
+        a.op(Opcode::GetGlobal { dst: m, global: g_stopped });
+        a.jnull(m, end);
+        a.op(Opcode::ToDyn { dst: boxed, src: on });
+        a.op(Opcode::Call3 { dst: v, fun: RefFun(map_set), arg0: m, arg1: id, arg2: boxed });
+        a.place(end);
+        let (ops, regs) = a.finish();
+        add_regs(f, &regs);
+        insert_ops_at(f, stop_at, ops)?;
+    }
+
+    // ---- the replay notes a sound's start: a marked one started when it first did ----
+    // (inserted before the block after it, which goes at the front and would move this point)
+    {
+        let f = &mut code.functions[played_fi];
+        let mut a = Asm::new(f.regs.len() as u32);
+        let (m, id, was, yes) = (a.reg(map_t), a.reg(str_t), a.reg(t_dyn), a.reg(t_bool));
+        let end = a.label();
+        a.jnull(note_clip, end);
+        a.op(Opcode::Field { dst: id, obj: note_clip, field: RefField(audio_id_f) });
+        a.jnull(id, end);
+        a.op(Opcode::GetGlobal { dst: m, global: g_stopped });
+        a.jnull(m, end);
+        a.op(Opcode::Call2 { dst: yes, fun: RefFun(map_exists), arg0: m, arg1: id });
+        a.jfalse(yes, end);
+        a.op(Opcode::Call2 { dst: yes, fun: RefFun(map_remove), arg0: m, arg1: id });
+        a.op(Opcode::GetGlobal { dst: m, global: g_start });
+        a.jnull(m, end);
+        a.op(Opcode::Call2 { dst: was, fun: RefFun(map_get), arg0: m, arg1: id });
+        a.jnull(was, end);
+        a.op(Opcode::SafeCast { dst: note_time, src: was });
+        a.place(end);
+        let (ops, regs) = a.finish();
+        add_regs(f, &regs);
+        insert_ops_at(f, note_at, ops)?;
+    }
+
+    // ---- any sound is played: unless it is a marked one coming back, this is when it started ----
+    {
+        let f = &mut code.functions[played_fi];
+        let mut a = Asm::new(f.regs.len() as u32);
+        let (data, c, m, id) = (a.reg(data_t), a.reg(clip_t), a.reg(map_t), a.reg(str_t));
+        let (yes, now, boxed, v) = (a.reg(t_bool), a.reg(t_f64), a.reg(t_dyn), a.reg(t_void));
+        let (end, record) = (a.label(), a.label());
+        a.jnull(Reg(1), end);
+        a.op(Opcode::Field { dst: data, obj: Reg(1), field: RefField(data_f) });
+        a.jnull(data, end);
+        a.op(Opcode::Field { dst: c, obj: data, field: RefField(clip_f) });
+        a.jnull(c, end);
+        a.op(Opcode::Field { dst: id, obj: c, field: RefField(audio_id_f) });
+        a.jnull(id, end);
+        a.op(Opcode::GetGlobal { dst: m, global: g_stopped });
+        a.jnull(m, record);
+        a.op(Opcode::Call2 { dst: yes, fun: RefFun(map_exists), arg0: m, arg1: id });
+        a.jtrue(yes, end);
+        a.place(record);
+        a.op(Opcode::GetGlobal { dst: m, global: g_start });
+        a.jnull(m, end);
+        a.op(Opcode::Call0 { dst: now, fun: RefFun(sys_time) });
+        a.op(Opcode::ToDyn { dst: boxed, src: now });
+        a.op(Opcode::Call3 { dst: v, fun: RefFun(map_set), arg0: m, arg1: id, arg2: boxed });
+        a.place(end);
+        let (ops, regs) = a.finish();
+        add_regs(f, &regs);
+        insert_ops_front(f, ops);
+    }
     Ok(())
 }
 

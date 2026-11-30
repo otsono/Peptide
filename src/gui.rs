@@ -347,6 +347,13 @@ pub fn launch() -> std::io::Result<()> {
                 } else {
                     std::env::remove_var("PEPTIDE_SMOOTH_MOTION");
                 }
+            } else if let Some(v) = b.strip_prefix("@@opt:rollback:") {
+                // "Rollback improvements" checkbox: the same route (PEPTIDE_ROLLBACK_IMPROVEMENTS).
+                if v.trim() == "1" {
+                    std::env::set_var("PEPTIDE_ROLLBACK_IMPROVEMENTS", "1");
+                } else {
+                    std::env::remove_var("PEPTIDE_ROLLBACK_IMPROVEMENTS");
+                }
             } else if b.starts_with("@@") {
                 handle_screen_verb(b, &ipc_proxy);
             } else {

@@ -666,6 +666,8 @@ pub fn session(args: &[String]) {
 \x20 --versus          force versus mode for 1-2 players\n\
 \x20 --smooth          draw motion between ticks on displays faster than 60 Hz (off by default;\n\
 \x20                   shows the match one tick late)\n\
+\x20 --rollback        rollback improvements (off by default): sounds carry on through a\n\
+\x20                   rollback instead of starting over\n\
 \x20 --dir <path>      session directory (default ~/.peptide/session)\n\n\
 A session and the game it drives are ONE pairing: starting another replaces it,\n\
 so you never end up with two engines fighting over the same control file.\n\n\
@@ -726,6 +728,7 @@ Drive it with `peptide tell \"<cmd>\"`, watch it with `peptide log`.");
     } else {
         // read by the patcher this launch spawns; a session without the flag patches as before
         if args.iter().any(|a| a == "--smooth") { std::env::set_var("PEPTIDE_SMOOTH_MOTION", "1"); }
+        if args.iter().any(|a| a == "--rollback") { std::env::set_var("PEPTIDE_ROLLBACK_IMPROVEMENTS", "1"); }
         let full = args.iter().any(|a| a == "--full");
         // `--char` may carry a comma-separated roster (e.g. `mario,mario`) so the auto-boot builds
         // a multi-player match directly; the patcher bakes player 1 (first token) and is told the
