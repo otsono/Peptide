@@ -683,6 +683,10 @@
             <input type="checkbox" id="opt-smooth-motion" onchange="setSmoothMotion(this.checked)">
             <span>Smooth motion <span class="hint">(for displays faster than 60 Hz; shows the match one tick late)</span></span>
           </label>
+          <label class="launch-opt" title="Changes how a match that rolls back behaves on this machine only. A sound that a rollback replays carries on from where it was instead of starting over. The simulation is untouched, so it is safe against an opponent without it.">
+            <input type="checkbox" id="opt-rollback" onchange="setRollbackImprovements(this.checked)">
+            <span>Rollback improvements <span class="hint">(sounds carry on through a rollback; safe against an unpatched opponent)</span></span>
+          </label>
           <div class="m-actions-row">
             <button class="btn-ghost" onclick="closeLaunchModal()">Cancel</button>
           </div>
@@ -1137,9 +1141,12 @@
   function setEngineLogging(on){ ipcSend("@@opt:enginelogging:" + (on ? "1" : "0")); }
   // Smooth motion (off by default): the same route, read by the patcher at the next boot.
   function setSmoothMotion(on){ ipcSend("@@opt:smoothmotion:" + (on ? "1" : "0")); }
+  // Rollback improvements (off by default): the same route.
+  function setRollbackImprovements(on){ ipcSend("@@opt:rollback:" + (on ? "1" : "0")); }
   function syncEngineLogging(){
     var c=$("opt-engine-logging"); if(c) setEngineLogging(c.checked);
     var m=$("opt-smooth-motion"); if(m) setSmoothMotion(m.checked);
+    var r=$("opt-rollback"); if(r) setRollbackImprovements(r.checked);
   }
 
   // Boot Fraymakers with NO character selected → a normal (non-headless) boot, not

@@ -2565,6 +2565,16 @@ are catalogued in the two new sections above; the items here are the main conver
   installed provides answers `LAUNCHFAIL <kind> <id>` and starts no match. a project launches
   the fighter its manifest declares, whatever the project file is called. open: the launch ack
   names the last player resolved, not player 1.
+- **rollback improvements holds one change, and two more are open.** in it: a replayed sound
+  carries on (TESTING "rollback improvements"), measured in a `netcode = 3` match and not yet in
+  an online one. open: (1) skipping the replay when every newly confirmed input was guessed
+  right. the game already shortens the rollback by its right guesses but still replays the
+  frames past the newly confirmed one each time; skipping that needs the saved states moved
+  forward without a rollback. (2) saving a state every few frames instead of every frame. both
+  change when the simulation runs and not what it computes, so neither should desync an
+  unpatched opponent when right, and a mistake in either will. neither ships until it has run
+  under the game's own per-frame checksums in an online match between a patched and an unpatched
+  game.
 - **a compiled `.hl` path for engine-side features.** engine features with real control flow
   are hscript today. a compiled Haxe module would mean merging it into the engine's bytecode at
   patch time (the engine has no module loader), remapping every function, type and string index
