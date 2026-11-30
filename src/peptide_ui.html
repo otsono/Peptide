@@ -42,6 +42,7 @@
   .launch-opt{display:flex;align-items:center;gap:8px;margin:10px 2px 2px;font-size:13px;color:var(--ink);cursor:pointer;}
   .launch-opt input{width:auto;margin:0;flex:none;cursor:pointer;}
   .launch-opt .hint{color:var(--muted);font-size:12px;}
+  .launch-warn{margin:4px 2px 2px 26px;padding:7px 10px;border-radius:8px;background:var(--err-bg);color:var(--err-ink);font-size:12px;line-height:1.4;text-align:left;}
   #launch-modal{max-width:580px;}
   .launch-modes{display:flex;flex-direction:column;gap:9px;margin:4px 0 6px;text-align:left;}
   .launch-mode{display:flex;flex-direction:column;gap:3px;width:100%;padding:13px 15px;border-radius:11px;
@@ -681,11 +682,12 @@
           </label>
           <label class="launch-opt" title="Draws every object between its last two ticks, so a display faster than 60 Hz shows motion on every refresh. The match itself is unchanged; it is shown one tick late. Only while a match is running.">
             <input type="checkbox" id="opt-smooth-motion" onchange="setSmoothMotion(this.checked)">
-            <span>Smooth motion <span class="hint">(for displays faster than 60 Hz; shows the match one tick late)</span></span>
+            <span>Unlocked FPS <span class="hint">(for displays faster than 60 Hz; shows the match one tick late)</span></span>
           </label>
-          <label class="launch-opt" title="Changes how a match that rolls back behaves on this machine only. A sound that a rollback replays carries on from where it was instead of starting over. The simulation is untouched, so it is safe against an opponent without it.">
+          <div class="launch-warn" id="warn-smooth-motion" style="display:none">May cause motion sickness: Fraymakers moves its camera a lot, and at a higher frame rate that movement is more noticeable. Turn it off if you feel unwell.</div>
+          <label class="launch-opt" title="Changes how a match that rolls back behaves on this machine. A sound that a rollback replays carries on from where it was instead of starting over. When inputs arrive and the match had guessed them right, it is not restored and replayed. Checked in a local match only: it is not yet known to be safe against an opponent without it.">
             <input type="checkbox" id="opt-rollback" onchange="setRollbackImprovements(this.checked)">
-            <span>Rollback improvements <span class="hint">(sounds carry on through a rollback; safe against an unpatched opponent)</span></span>
+            <span>Rollback improvements <span class="hint">(right guesses aren't replayed, sounds carry on; not yet checked online)</span></span>
           </label>
           <div class="m-actions-row">
             <button class="btn-ghost" onclick="closeLaunchModal()">Cancel</button>
@@ -1139,8 +1141,12 @@
   // so trapped script errors hit the engine console. Sent on change AND before each boot so
   // the patcher (spawned next) reads the right env value.
   function setEngineLogging(on){ ipcSend("@@opt:enginelogging:" + (on ? "1" : "0")); }
-  // Smooth motion (off by default): the same route, read by the patcher at the next boot.
-  function setSmoothMotion(on){ ipcSend("@@opt:smoothmotion:" + (on ? "1" : "0")); }
+  // Unlocked FPS, the smooth motion patch (off by default): the same route, read by the patcher at the next boot.
+  // (shown as "Unlocked FPS"; the warning under it is up for as long as it is ticked)
+  function setSmoothMotion(on){
+    ipcSend("@@opt:smoothmotion:" + (on ? "1" : "0"));
+    var w=$("warn-smooth-motion"); if(w) w.style.display = on ? "" : "none";
+  }
   // Rollback improvements (off by default): the same route.
   function setRollbackImprovements(on){ ipcSend("@@opt:rollback:" + (on ? "1" : "0")); }
   function syncEngineLogging(){
