@@ -2847,6 +2847,16 @@ impl<'o, 'a> Writer<'o, 'a> {
                 self.class = saved;
                 return r;
             }
+            // the stage's own field, read off the stage by one of its clips' code (final destination's
+            // backdrop reads `getStage().frames`): the stage's script is this one, so it is its field
+            Expr::Member(o, f) if self.o.stage && self.o.itself.is_some_and(|c| c.fields.iter().any(|x| x.name == *f && !x.is_static))
+                && self.expr(o).is_ok_and(|(w, _)| w == "stage") => {
+                let owner = self.o.itself.map(|c| c.name.clone()).unwrap_or_default();
+                let saved = std::mem::replace(&mut self.class, owner);
+                let r = self.own(f);
+                self.class = saved;
+                return r;
+            }
             // a field of its owner's (a read of one that is no call)
             Expr::Member(o, f) if !matches!(**o, Expr::This | Expr::Call(..)) && { let w = self.expr(o).map(|x| x.0).unwrap_or_default(); self.owners.contains(&w) } => {
                 let (who, _) = self.expr(o)?;

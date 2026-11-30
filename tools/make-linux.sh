@@ -40,9 +40,15 @@ chmod +x "$OUT/$BIN"
 # app and the converter check a `data/` subfolder next to the binary first, so
 # stage everything into $OUT/data/.
 DATA="$OUT/data"
-mkdir -p "$DATA/mappings"
-cp commands.hsx match_settings.conf src/peptide_ui.html "$DATA/"
+mkdir -p "$DATA/mappings" "$DATA/runtime"
+cp commands.hsx match_settings.conf src/peptide_ui.html src/peptide_overlay.html "$DATA/"
 cp -R crates/ssf2-converter/mappings/. "$DATA/mappings/"
+# the converter's runtime, which every converted script carries a part of
+cp -R crates/ssf2-converter/runtime/. "$DATA/runtime/"
+
+# ffmpeg beside the binary, so sound and stage music convert with nothing installed
+"$HERE/build-ffmpeg.sh" linux "$OUT" >/dev/null \
+  || echo "    (no bundled ffmpeg: tools/build-ffmpeg.sh failed; peptide uses one on PATH)"
 
 cat <<DONE
 

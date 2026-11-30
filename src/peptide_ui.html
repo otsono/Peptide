@@ -42,6 +42,28 @@
   .launch-opt{display:flex;align-items:center;gap:8px;margin:10px 2px 2px;font-size:13px;color:var(--ink);cursor:pointer;}
   .launch-opt input{width:auto;margin:0;flex:none;cursor:pointer;}
   .launch-opt .hint{color:var(--muted);font-size:12px;}
+  #launch-modal{max-width:580px;}
+  .launch-modes{display:flex;flex-direction:column;gap:9px;margin:4px 0 6px;text-align:left;}
+  .launch-mode{display:flex;flex-direction:column;gap:3px;width:100%;padding:13px 15px;border-radius:11px;
+    border:1px solid var(--border);background:var(--bg);color:var(--ink);font:inherit;text-align:left;cursor:pointer;
+    transition:border-color .12s,background .12s;}
+  .launch-mode:hover{border-color:var(--clay);background:var(--surface);}
+  .launch-mode .lm-title{font-size:14px;font-weight:600;}
+  .launch-mode .lm-sub{font-size:12px;color:var(--muted);}
+  .qb-card{cursor:pointer;}
+  .qb-row{display:flex;align-items:center;justify-content:space-between;gap:10px;}
+  .qb-row .qb-start{flex:none;width:auto;padding:6px 18px;font-size:13px;}
+  .qb-row .lm-title{flex:1;min-width:0;}
+  .qb-match{font-size:13px;}
+  .qb-change{align-self:flex-start;background:none;border:none;padding:2px 0 0;color:var(--clay);font-size:12px;cursor:pointer;}
+  .qb-change:hover{text-decoration:underline;}
+  .match-grid{display:grid;grid-template-columns:auto 1fr 1fr;gap:8px 10px;align-items:start;margin:4px 0 4px;text-align:left;}
+  .match-grid .mg-head{font-size:12px;color:var(--muted);font-weight:600;}
+  .match-grid .mg-label{font-size:13px;font-weight:600;color:var(--ink);padding-top:9px;white-space:nowrap;}
+  .match-grid .mg-cell{display:flex;flex-direction:column;gap:6px;min-width:0;}
+  .match-grid .mg-wide{grid-column:2 / span 2;}
+  .match-grid select,.match-grid input{width:100%;min-width:0;font:inherit;font-size:13px;padding:8px 10px;
+    border-radius:9px;border:1px solid var(--border);background:var(--code-bg);color:var(--ink);}
   .spacer{flex:1;}
   .pill{
     display:flex;align-items:center;gap:7px;
@@ -149,7 +171,8 @@
   .modal h2{margin:0 0 7px;font-size:18px;font-weight:650;letter-spacing:-.01em;}
   .modal p{margin:0 0 18px;color:var(--muted);font-size:14px;line-height:1.5;}
   .modal p:empty{margin:0;}
-  .modal .err{color:var(--err-ink);font-size:13px;margin:-8px 0 14px;}
+  .modal .err{color:var(--err-ink);font-size:13px;margin:-8px 0 14px;overflow-wrap:anywhere;max-height:40vh;overflow-y:auto;}
+  .modal p{overflow-wrap:anywhere;}
   .crashlog{display:none;text-align:left;max-height:200px;overflow:auto;margin:0 0 16px;
     padding:11px 13px;background:var(--bg);border:1px solid var(--border);border-radius:9px;
     font:11.5px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--muted);
@@ -225,15 +248,6 @@
   /* launch modal (project picker over Home) */
   .m-actions-row{display:flex;gap:10px;justify-content:flex-end;}
   .m-actions-row .btn-primary,.m-actions-row .btn-ghost{width:auto;}
-  .launch-list{display:flex;flex-direction:column;gap:7px;max-height:46vh;overflow:auto;
-    margin:2px 0 18px;text-align:left;}
-  .launch-row{display:flex;align-items:center;justify-content:space-between;gap:12px;
-    padding:11px 14px;border:1px solid var(--border);border-radius:11px;background:var(--bg);
-    cursor:pointer;transition:border-color .12s,background .12s;}
-  .launch-row:hover{border-color:var(--clay);background:var(--surface);}
-  .launch-row .lr-name{font-weight:650;font-size:15px;}
-  .launch-row .lr-path{color:var(--muted);font-size:12px;font-family:ui-monospace,SFMono-Regular,
-    Menlo,monospace;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:58%;}
   .launch-empty{color:var(--muted);font-size:13.5px;line-height:1.5;padding:6px 2px 16px;text-align:left;}
   /* setup wizard (multi-step modal) */
   .modal.wizard{max-width:520px;text-align:left;}
@@ -437,7 +451,7 @@
            with it set, <b>Launch Peptide</b> can drive SSF2 with the same console.</p>
         <div class="wiz-field">
           <label class="wiz-label">Fraymakers install <span class="badge" id="b-fray">—</span></label>
-          <div class="sublabel">The Steam folder containing <code>hlboot-sdl.dat</code>.</div>
+          <div class="sublabel">The Fraymakers game folder in your Steam library (it holds <code>hlboot.dat</code>).</div>
           <div class="inrow">
             <input id="s-fraymakers" placeholder="…/Steam/steamapps/common/Fraymakers" />
             <button class="btn-sm" onclick="pickDir('s-fraymakers')">Browse…</button>
@@ -523,7 +537,7 @@
       <div class="field">
         <label>SSF2 game <span class="hint" style="font-weight:400">(the items, sounds and effects a fighter uses from the game's shared packages come from here)</span></label>
         <div class="inrow">
-          <input id="c-game" placeholder="the SSF2 path in Setup (/Applications/SSF2.app)" />
+          <input id="c-game" placeholder="the SSF2 path in Setup" />
           <button class="btn-sm" onclick="pickFile('c-game')">Browse…</button>
         </div>
       </div>
@@ -644,22 +658,57 @@
       </div>
 
       <div id="launch-fray">
-        <p>Pick a character to fast-boot straight into a live match — or boot
-           Fraymakers normally with no character and drive it from the console.</p>
-        <div class="launch-list" id="launch-list"></div>
-        <label class="launch-opt" title="Forces ApiUtilities.loggingEnabled on so the engine surfaces trapped character/assist/mode/stage script errors (with line + origin) in its console instead of swallowing them silently.">
-          <input type="checkbox" id="opt-engine-logging" checked onchange="setEngineLogging(this.checked)">
-          <span>Surface script errors in-game <span class="hint">(shows trapped hscript errors via the engine console)</span></span>
-        </label>
-        <label class="launch-opt" title="Draws every object between its last two ticks, so a display faster than 60 Hz shows motion on every refresh. The match itself is unchanged; it is shown one tick late. Only while a match is running.">
-          <input type="checkbox" id="opt-smooth-motion" onchange="setSmoothMotion(this.checked)">
-          <span>Smooth motion <span class="hint">(for displays faster than 60 Hz; shows the match one tick late)</span></span>
-        </label>
-        <div class="m-actions-row">
-          <button class="btn-primary" onclick="launchFrayDefault()" title="Boot straight into a match with the engine's default fighter on the default stage — nothing to pick or publish">Quick match (default fighter)</button>
-          <button class="btn-ghost" onclick="launchBrowse()">Browse…</button>
-          <button class="btn-ghost" onclick="launchFrayNoChar()">Boot without a character</button>
-          <button class="btn-ghost" onclick="closeLaunchModal()">Cancel</button>
+        <!-- step 1: how to start -->
+        <div id="fray-step-mode">
+          <div class="launch-modes">
+            <div class="launch-mode qb-card" onclick="startMatch()" title="Boots straight into this match">
+              <div class="qb-row">
+                <span class="lm-title">Quick boot a fighter and/or stage</span>
+                <button class="btn-primary qb-start" onclick="event.stopPropagation();startMatch()">Start</button>
+              </div>
+              <span class="qb-match" id="qb-match">Default fighters on the default stage</span>
+              <span class="lm-sub" id="qb-assists"></span>
+              <button class="qb-change" onclick="event.stopPropagation();showMatchSetup()">Change fighters or stage…</button>
+            </div>
+            <button class="launch-mode" onclick="launchFrayNoChar()">
+              <span class="lm-title">Boot normally</span>
+              <span class="lm-sub">Fraymakers' own menus, no match. Drive it from the console.</span>
+            </button>
+          </div>
+          <label class="launch-opt" title="Forces ApiUtilities.loggingEnabled on so the engine surfaces trapped character/assist/mode/stage script errors (with line + origin) in its console instead of swallowing them silently.">
+            <input type="checkbox" id="opt-engine-logging" checked onchange="setEngineLogging(this.checked)">
+            <span>Surface script errors in-game <span class="hint">(shows trapped hscript errors via the engine console)</span></span>
+          </label>
+          <label class="launch-opt" title="Draws every object between its last two ticks, so a display faster than 60 Hz shows motion on every refresh. The match itself is unchanged; it is shown one tick late. Only while a match is running.">
+            <input type="checkbox" id="opt-smooth-motion" onchange="setSmoothMotion(this.checked)">
+            <span>Smooth motion <span class="hint">(for displays faster than 60 Hz; shows the match one tick late)</span></span>
+          </label>
+          <div class="m-actions-row">
+            <button class="btn-ghost" onclick="closeLaunchModal()">Cancel</button>
+          </div>
+        </div>
+
+        <!-- step 2: the match (quick boot only) -->
+        <div id="fray-step-match" style="display:none">
+          <div class="match-grid">
+            <div class="mg-head"></div><div class="mg-head">Fighter</div><div class="mg-head">Assist</div>
+            <div class="mg-label">Player 1</div>
+            <div class="mg-cell"><select id="pick-p1" onchange="pickChanged('p1')"></select><input id="pick-p1-other" placeholder="fighter id" style="display:none" /></div>
+            <div class="mg-cell"><select id="pick-a1" onchange="pickChanged('a1')"></select><input id="pick-a1-other" placeholder="assist id" style="display:none" /></div>
+            <div class="mg-label">Player 2</div>
+            <div class="mg-cell"><select id="pick-p2" onchange="pickChanged('p2')"></select><input id="pick-p2-other" placeholder="fighter id" style="display:none" /></div>
+            <div class="mg-cell"><select id="pick-a2" onchange="pickChanged('a2')"></select><input id="pick-a2-other" placeholder="assist id" style="display:none" /></div>
+            <div class="mg-label">Stage</div>
+            <div class="mg-cell mg-wide"><select id="pick-stage" onchange="pickChanged('stage')"></select><input id="pick-stage-other" placeholder="stage id" style="display:none" /></div>
+          </div>
+          <label class="launch-opt" title="Keeps these fighters, assists and stage for the next quick boot. Unticked, they apply to this match only and the next one starts from the defaults.">
+            <input type="checkbox" id="opt-remember-picks">
+            <span>Remember for next quick boot</span>
+          </label>
+          <div class="m-actions-row">
+            <button class="btn-ghost" onclick="showLaunchStart()">Back</button>
+            <button class="btn-primary" onclick="startMatch()">Start match</button>
+          </div>
         </div>
       </div>
 
@@ -920,9 +969,8 @@
     return (path.split(/[\\/]/).pop()||"").replace(/\.fraytools$/i,"");
   }
   // ── launch wizard modal ─────────────────────────────────
-  const launchOverlay=$("launch-overlay"), launchList=$("launch-list");
+  const launchOverlay=$("launch-overlay");
   function openLaunchModal(){
-    launchList.innerHTML="";             // lazy: filled in by onProjects when results arrive
     // SSF2 tab is only enabled once an SSF2 app path resolves (Setup → SSF2 app).
     const sf = $("etab-ssf2");
     if(sf){
@@ -930,8 +978,132 @@
       sf.title = CFG.ssf2Ready ? "" : "Set your SSF2 app path in Setup to enable";
     }
     setLaunchEngine(CFG.ssf2Ready ? launchEngine : "fraymakers");
+    showLaunchStart();
     launchOverlay.classList.add("show");
     ipcSend("@@projects:list");          // Rust → onProjects([...])
+    ipcSend("@@launch:content");         // Rust → onLaunchContent({...})
+  }
+  // ── path hints per OS ──────────────────────────────────
+  // the markup's placeholders are macOS paths; Windows and Linux get their own install
+  // locations and separators (the same ones platform.rs looks in)
+  const HOST_OS = /Windows/i.test(navigator.userAgent) ? "windows"
+                : /Mac OS X|Macintosh/i.test(navigator.userAgent) ? "macos" : "linux";
+  const PATH_HINTS = {
+    windows: {
+      "s-fraymakers": "C:\\Program Files (x86)\\Steam\\steamapps\\common\\Fraymakers",
+      "s-ssf2": "C:\\Program Files (x86)\\Super Smash Flash 2 Beta (or SSF2.exe)",
+      "s-fraytools": "C:\\Users\\you\\AppData\\Local\\Programs\\FrayTools\\FrayTools.exe",
+      "s-output": ".\\characters", "c-output": ".\\characters",
+      "c-input": "…\\mario.ssf", "c-misc": "auto-detect (…\\misc.ssf)",
+      "c-game": "the SSF2 path in Setup (C:\\Program Files (x86)\\Super Smash Flash 2 Beta)",
+      "f-export-project": "…\\mario\\mario.fraytools", "f-render-project": "…\\mario\\mario.fraytools",
+      "f-harness-project": "…\\mario\\mario.fraytools", "f-render-out": "…\\mario.png",
+    },
+    linux: {
+      "s-fraymakers": "~/.local/share/Steam/steamapps/common/Fraymakers",
+      "s-ssf2": "~/SSF2 (the folder holding SSF2.swf, or the SSF2 executable)",
+      "s-fraytools": "~/Applications/FrayTools.AppImage (or the executable)",
+      "c-game": "the SSF2 path in Setup (~/SSF2)",
+    },
+    macos: {
+      "s-fraymakers": "~/Library/Application Support/Steam/steamapps/common/Fraymakers",
+      "c-game": "the SSF2 path in Setup (/Applications/SSF2.app)",
+    },
+  };
+  for(const [id, hint] of Object.entries(PATH_HINTS[HOST_OS])){ const el=$(id); if(el) el.placeholder=hint; }
+
+  // step 1 (how to start) and step 2 (the match a quick boot starts)
+  function showLaunchStart(){ $("fray-step-mode").style.display=""; $("fray-step-match").style.display="none"; showQuickSummary(); }
+  // the quick boot card names the match its Start boots: the picks below, as they stand
+  function showQuickSummary(){
+    const c=launchContent||{}, m=currentPicks();
+    const fighter=(id)=>{ if(!id) return c.defaultFighter||"default"; const p=launchProjects.concat(browsedProjects).find(x=>x.project===id); return p?p.char:id; };
+    const box=$("qb-match"); if(!box) return;
+    box.textContent=fighter(m.p1)+" vs "+fighter(m.p2)+" \u00b7 "+(m.stage||c.defaultStage||"default stage");
+    $("qb-assists").textContent="assists: "+(m.a1||c.defaultAssist||"default")+", "+(m.a2||c.defaultAssist||"default");
+  }
+  function showMatchSetup(){ $("fray-step-mode").style.display="none"; $("fray-step-match").style.display=""; }
+
+  // ── the match picks ────────────────────────────────────
+  // fighters: the default, the converted projects, a project
+  // browsed for, or an id typed by hand. assists and the stage: the default, every custom one
+  // installed in the game's custom folder, or a typed id (the game's own can't be listed)
+  const OTHER="\u0000other", BROWSE="\u0000browse";
+  let launchContent=null, launchProjects=[], browsedProjects=[], lastMatch=null;
+  function fillSelect(sel, first, groups, chosen, browse){
+    sel.innerHTML="";
+    const opt=(parent,value,label)=>{ const o=document.createElement("option"); o.value=value; o.textContent=label; parent.appendChild(o); };
+    opt(sel, "", first);
+    for(const [label, items] of groups){
+      if(!items.length) continue;
+      const g=document.createElement("optgroup"); g.label=label;
+      for(const [value, text] of items) opt(g, value, text);
+      sel.appendChild(g);
+    }
+    if(browse) opt(sel, BROWSE, "Browse for a project…");
+    opt(sel, OTHER, "Other (type an id)…");
+    const known=[...sel.options].some(o=>o.value===chosen);
+    const other=$(sel.id+"-other");
+    if(chosen && !known){ sel.value=OTHER; other.value=chosen; } else { sel.value=chosen||""; }
+    other.style.display = sel.value===OTHER ? "" : "none";
+  }
+  function fighterGroups(){
+    const proj=launchProjects.concat(browsedProjects.filter(b=>!launchProjects.some(p=>p.project===b.project)));
+    return [["Your projects", proj.map(p=>[p.project, p.char])]];
+  }
+  function fillPicks(keep){
+    const c=launchContent||{}, cur=keep||{};
+    const def=c.defaultFighter||"default";
+    fillSelect($("pick-p1"), "Default ("+def+")", fighterGroups(), cur.p1??c.p1??"", true);
+    fillSelect($("pick-p2"), "Default ("+def+")", fighterGroups(), cur.p2??c.p2??"", true);
+    const assists=[["Installed assists", (c.assists||[]).map(a=>[a,a])]];
+    fillSelect($("pick-a1"), "Default ("+(c.defaultAssist||"")+")", assists, cur.a1??c.a1??"", false);
+    fillSelect($("pick-a2"), "Default ("+(c.defaultAssist||"")+")", assists, cur.a2??c.a2??"", false);
+    fillSelect($("pick-stage"), "Default ("+(c.defaultStage||"")+")", [["Installed stages", (c.stages||[]).map(st=>[st,st])]], cur.stage??c.stage??"", false);
+  }
+  function currentPicks(){
+    const v=(k)=>{ const sel=$("pick-"+k); if(!sel) return ""; return sel.value===OTHER ? ($("pick-"+k+"-other").value||"").trim() : (sel.value===BROWSE ? "" : sel.value); };
+    return {p1:v("p1"), p2:v("p2"), a1:v("a1"), a2:v("a2"), stage:v("stage")};
+  }
+  function pickChanged(k){
+    const sel=$("pick-"+k), other=$("pick-"+k+"-other");
+    if(sel.value===BROWSE){
+      const keep=currentPicks();
+      pickFileCb("fraytools",(path)=>{
+        if(path){ browsedProjects.push({char:projectChar(path), project:path}); keep[k]=path; }
+        fillPicks(keep);
+      });
+      return;
+    }
+    other.style.display = sel.value===OTHER ? "" : "none";
+    if(other.style.display===""){ other.focus(); }
+  }
+  window.onLaunchContent=function(c){
+    launchContent=c;
+    // a remembered project is a project even when the list doesn't hold it (one browsed for)
+    for(const p of [c.p1, c.p2]) if(p && /\.fraytools$/i.test(p) && !browsedProjects.some(b=>b.project===p))
+      browsedProjects.push({char:projectChar(p), project:p});
+    $("opt-remember-picks").checked=!!c.remember;
+    fillPicks();
+    showQuickSummary();
+  };
+  window.onProjects=function(list){ launchProjects=(list||[]).map(p=>({char:p.char, project:p.project||p.path})); fillPicks(currentPicks()); showQuickSummary(); };
+
+  // start the picked match: the console takes over while Fraymakers boots into it
+  function startMatch(){
+    const m=Object.assign(currentPicks(), {remember:$("opt-remember-picks").checked});
+    lastMatch=m;
+    const name=(id)=>{ const p=launchProjects.concat(browsedProjects).find(x=>x.project===id); return p?p.char:(id||""); };
+    closeLaunchModal();
+    charName=name(m.p1)||(launchContent&&launchContent.defaultFighter)||"";
+    showScreen("console");
+    consoleBooted=true;
+    flowState="booting";
+    modalWorking("Connecting to Fraymakers…","Booting "+(charName||"a match")+"…");
+    syncEngineLogging();
+    ipcSend("@@boot:match:"+JSON.stringify(m));
+    setStatus(false);
+    setTimeout(()=>{ const i=$("input"); if(i) i.focus(); }, 50);
   }
   // Toggle the Launch modal between the Fraymakers project picker and the SSF2
   // character spawner. Same console drives whichever engine is launched.
@@ -966,8 +1138,8 @@
   // Smooth motion (off by default): the same route, read by the patcher at the next boot.
   function setSmoothMotion(on){ ipcSend("@@opt:smoothmotion:" + (on ? "1" : "0")); }
   function syncEngineLogging(){
-    var c=$("#opt-engine-logging"); if(c) setEngineLogging(c.checked);
-    var m=$("#opt-smooth-motion"); if(m) setSmoothMotion(m.checked);
+    var c=$("opt-engine-logging"); if(c) setEngineLogging(c.checked);
+    var m=$("opt-smooth-motion"); if(m) setSmoothMotion(m.checked);
   }
 
   // Boot Fraymakers with NO character selected → a normal (non-headless) boot, not
@@ -984,21 +1156,6 @@
     setStatus(false);
     setTimeout(()=>{ const i=$("input"); if(i) i.focus(); }, 50);
   }
-  // A match with nothing picked: the engine's own default fighter on the default stage, the
-  // same launch the command line makes. No character is baked (the engine already has its
-  // own), and the match is spawned host-side on READY.
-  function launchFrayDefault(){
-    closeLaunchModal();
-    charName = "";
-    showScreen("console");
-    consoleBooted = true;
-    flowState = "booting";
-    modalWorking("Connecting to Fraymakers…","Booting a default match…");
-    syncEngineLogging();
-    ipcSend("@@boot:quick");
-    setStatus(false);
-    setTimeout(()=>{ const i=$("input"); if(i) i.focus(); }, 50);
-  }
   function launchSsf2Default(){
     closeLaunchModal();
     charName = "";
@@ -1012,35 +1169,7 @@
   }
   function closeLaunchModal(){ launchOverlay.classList.remove("show"); }
   launchOverlay.addEventListener("click",(e)=>{ if(e.target===launchOverlay) closeLaunchModal(); });
-  window.onProjects = function(list){
-    list = list || [];
-    if(!list.length){ launchList.innerHTML=""; return; }   // nothing found → just show Browse below
-    launchList.innerHTML="";
-    for(const p of list){
-      const row=document.createElement("div"); row.className="launch-row"; row.title=p.path;
-      const name=document.createElement("div"); name.className="lr-name"; name.textContent=p.char;
-      const path=document.createElement("div"); path.className="lr-path"; path.textContent=p.path;
-      row.appendChild(name); row.appendChild(path);
-      row.onclick=()=>launchProject(p.char);
-      launchList.appendChild(row);
-    }
-  };
-  function launchBrowse(){
-    pickFileCb("fraytools",(path)=>{ if(path) launchProject(projectChar(path)); });
-  }
-  function launchProject(ch){
-    if(!ch) return;
-    closeLaunchModal();
-    charName = ch;
-    showScreen("console");
-    consoleBooted = true;
-    flowState = "booting";
-    modalWorking("Connecting to Fraymakers…","Booting "+charName+"…");
-    syncEngineLogging();
-    ipcSend("@@boot:quick:"+charName);
-    setStatus(false);
-    setTimeout(()=>{ const i=$("input"); if(i) i.focus(); }, 50);
-  }
+
 
   // ── native pickers (rfd, via Rust) ──────────────────────
   // Rust calls back a generated reply fn with the chosen path.
@@ -1048,8 +1177,10 @@
   function pickInto(targetId, isDir, ext){
     const fn = "__pick"+(_pickSeq++);
     window[fn] = (p)=>{ if(p){ const t=$(targetId); if(t) t.value=p; revalidateSetup(); } delete window[fn]; };
-    if(isDir) ipcSend("@@pick:dir:"+fn);
-    else ipcSend("@@pick:file:"+fn+(ext?(":"+ext):""));
+    // the dialog opens where the field points (Rust walks up to a folder that exists)
+    const t=$(targetId), start=t ? (t.value||"").trim() : "";
+    if(isDir) ipcSend("@@pick:dir:"+fn+(start?(":"+start):""));
+    else ipcSend("@@pick:file:"+fn+":"+(ext||"")+(start?(":"+start):""));
   }
   function pickDir(id){ pickInto(id, true, ""); }
   function pickFile(id, ext){ pickInto(id, false, ext||""); }
@@ -1260,6 +1391,15 @@
       // shared by the CLI and the GUI), so the page no longer launches a match here — it
       // just reflects the connection status. The "launching…" + LAUNCHED lines arrive over
       // the normal engine stream.
+      return;
+    }
+    // a launch naming a fighter, stage or assist nothing installed provides: no match was started
+    if(line.startsWith("LAUNCHFAIL")){
+      const toks=line.slice(10).trim().split(/\s+/);
+      const kind=toks[0]||"content", tok=toks[1]||"";
+      const id=(tok.split("::").pop()||tok).split(".")[0];
+      add("engine","Couldn't start the match: no installed "+kind+" is called "+id+". Publish it, or pick another.", {error:true});
+      if(window.onBootFailed) onBootFailed("No installed "+kind+" is called “"+id+"”, so the match didn't start. Publish it into the game's custom folder, or pick another "+kind+".");
       return;
     }
     if(line.startsWith("LAUNCHED")){
@@ -1574,16 +1714,25 @@
   function modalPrompt(err){
     modal.classList.remove("working"); modal.classList.add("prompt");
     resetPatchbar();
-    mTitle.textContent="Fraymakers doesn’t seem to be open";
-    mMsg.textContent="Do you want to open it?"; mErr.textContent=err||""; actions.innerHTML="";
+    // a launch that failed before the engine ran (no install, a missing file, a failed patch)
+    // is a setup problem, not a closed game: say so and offer Setup alongside a retry
+    const setupIssue=!!err && !/didn.t connect/i.test(err);
+    mTitle.textContent=setupIssue ? "Fraymakers couldn’t start" : "Fraymakers doesn’t seem to be open";
+    mMsg.textContent=setupIssue ? "" : "Do you want to open it?"; mErr.textContent=err||""; actions.innerHTML="";
+    if(setupIssue){
+      const st=document.createElement("button");
+      st.className="btn-primary"; st.textContent="Open Setup";
+      st.onclick=()=>{ dismissModal(); setStatus(false); openSetupModal(); };
+      actions.appendChild(st);
+    }
     // Quick (fast) boot only applies WITH a character to bake; otherwise just a normal boot.
     if(charName){
       const quick=document.createElement("button");
-      quick.className="btn-primary"; quick.textContent="Quick Boot"; quick.onclick=()=>startBoot(true);
+      quick.className=setupIssue?"btn-ghost":"btn-primary"; quick.textContent="Quick Boot"; quick.onclick=()=>startBoot(true);
       actions.appendChild(quick);
     }
     const reg=document.createElement("button");
-    reg.className=charName?"btn-ghost":"btn-primary"; reg.textContent=charName?"Regular Boot":"Boot Fraymakers";
+    reg.className=(charName||setupIssue)?"btn-ghost":"btn-primary"; reg.textContent=charName?"Regular Boot":(setupIssue?"Try again":"Boot Fraymakers");
     reg.onclick=()=>startBoot(false);
     actions.appendChild(reg);
     overlay.classList.add("show"); blockUi(true);
@@ -1688,10 +1837,12 @@
     flowState="booting";
     // Quick (fast) boot only makes sense WITH a character to bake; with none, fall
     // back to a normal boot regardless of which button was pressed.
-    const useQuick = quick && !!charName;
-    modalWorking("Connecting to Fraymakers…", useQuick?("Booting "+charName+"…"):"Launching Fraymakers…");
+    const useQuick = quick && (!!charName || !!lastMatch);
+    modalWorking("Connecting to Fraymakers…", useQuick?("Booting "+(charName||"a match")+"…"):"Launching Fraymakers…");
     syncEngineLogging();
-    ipcSend(useQuick ? ("@@boot:quick:"+charName) : "@@boot:regular");
+    // a quick boot after the launch screen's match restarts that match, both players and all
+    if(useQuick && lastMatch) ipcSend("@@boot:match:"+JSON.stringify(lastMatch));
+    else ipcSend(useQuick ? ("@@boot:quick:"+charName) : "@@boot:regular");
   }
 
   window.onDisconnected=function(){

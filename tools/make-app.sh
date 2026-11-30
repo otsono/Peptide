@@ -75,6 +75,12 @@ cp -R crates/ssf2-converter/mappings/. "$DATA/mappings/"
 # the converter's runtime, which every converted script carries a part of
 cp -R crates/ssf2-converter/runtime/. "$DATA/runtime/"
 
+# ---- ffmpeg beside the binary, so sound and stage music convert with nothing installed ----
+# (built once from the pinned source and cached; a build without it still converts using an
+# ffmpeg on PATH, or without sound)
+"$HERE/build-ffmpeg.sh" mac "$APP/Contents/MacOS" >/dev/null \
+  || echo "    (no bundled ffmpeg: tools/build-ffmpeg.sh failed; the app uses one on PATH)"
+
 # ---- ad-hoc codesign so Gatekeeper lets a local build run (WKWebView needs it) ----
 echo "==> Ad-hoc codesigning…"
 codesign --force --deep --sign - "$APP" 2>/dev/null || true
