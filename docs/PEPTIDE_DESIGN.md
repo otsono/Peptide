@@ -63,8 +63,19 @@ silently, injecting into whatever now sits at the old index. four rules, in prio
 1. **resolve by name, never by index.** use the read-only resolvers in
    [`src/main.rs`](../src/main.rs) (`require_fn`/`find_fn` by name + parent type,
    `require_type`, `require_field`, …). a name survives a recompile as long as the symbol
-   still exists. raw index literals are a last resort, each commented with how to re-derive
-   it.
+   still exists. types get the same treatment: a register's type is found by what it is
+   (`ty::int()`, `ty::string()`, ...), and a type with no name is read off the function that
+   takes or returns it (`fn_arg_type`, `fn_ret_type`). the two boot files one install ships
+   already number their types differently, so a type number written down fits one of them.
+   every patch is checked before it is written (`check_ops`): an op whose registers can't hold
+   what it reads or writes aborts the patch and says where. `peptide <boot> _ opcheck` runs the
+   same check on any file, and `typeat` / `fnat` / `digest` show what a build keeps at an index
+   and whether two files say the same thing.
+   the ssf2 side resolves by name too, and assumes nothing about how a build lays its code out:
+   one build keeps every class in one code block, another gives each class its own. a class is
+   looked for across all blocks, each injection works on the block that holds the class it
+   hooks, and a value is read whether the build states it on the field or in initializer code.
+   `peptide ssf2 doctor` checks both halves against the installed game.
 2. **never silently fall back to a pinned index.** a name miss has to fail **loudly**
    (`require_*` returns `Err`, aborting the patch). the few non-critical fallbacks left are
    marked `critical: false` in the manifest; don't add new ones.

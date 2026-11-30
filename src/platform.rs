@@ -206,6 +206,17 @@ pub fn game_folder(entered: &str, game: &str) -> PathBuf {
     if dir.is_dir() { dir } else { typed }
 }
 
+/// the SSF2 install a Setup entry means: the app bundle on macOS, the folder holding the game
+/// elsewhere. it forgives quotes and spaces, and a file picked inside the install (the
+/// executable, which is what a Browse dialog on Windows hands back, or the game's own file):
+/// that is the bundle it sits in, else the folder it sits in. anything else is kept as typed.
+pub fn ssf2_install(entered: &str) -> PathBuf {
+    let typed = PathBuf::from(entered.trim().trim_matches(|c| c == '"' || c == '\''));
+    if !typed.is_file() { return typed; }
+    let bundle = typed.ancestors().find(|a| a.extension().is_some_and(|x| x == "app"));
+    bundle.or_else(|| typed.parent()).map(Path::to_path_buf).unwrap_or(typed)
+}
+
 /// the closest folder to `hint` that exists: the path itself when it's a folder, its parent
 /// when it's a file, else the nearest existing ancestor. where a Browse dialog opens.
 pub fn nearest_existing_dir(hint: &Path) -> Option<PathBuf> {
@@ -455,7 +466,7 @@ pub fn attach_parent_console() {
         CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
     };
     use windows_sys::Win32::System::Console::{
-        AttachConsole, SetStdHandle, ATTACH_PARENT_PROCESS, STD_ERROR_HANDLE, STD_INPUT_HANDLE,
+        AttachConsole, GetStdHandle, SetStdHandle, ATTACH_PARENT_PROCESS, STD_ERROR_HANDLE, STD_INPUT_HANDLE,
         STD_OUTPUT_HANDLE,
     };
 
@@ -465,6 +476,15 @@ pub fn attach_parent_console() {
     }
 
     unsafe {
+        // a handle the launcher handed us is a redirect (`2> log.txt`, a pipe); read before
+        // attaching, since a GUI-subsystem process starts with none of its own
+        let given = |which| {
+            let h = GetStdHandle(which);
+            !h.is_null() && h != INVALID_HANDLE_VALUE
+        };
+        let (in_given, out_given, err_given) =
+            (given(STD_INPUT_HANDLE), given(STD_OUTPUT_HANDLE), given(STD_ERROR_HANDLE));
+
         // Borrow the parent's console. Fails (returns 0) when launched without
         // one, e.g. from Explorer — leave the (absent) handles as they are.
         if AttachConsole(ATTACH_PARENT_PROCESS) == 0 {
@@ -484,9 +504,10 @@ pub fn attach_parent_console() {
             0,
             std::ptr::null_mut(),
         );
+        // a stream the caller already redirected (a file, a pipe) is left as it is
         if out != INVALID_HANDLE_VALUE {
-            SetStdHandle(STD_OUTPUT_HANDLE, out);
-            SetStdHandle(STD_ERROR_HANDLE, out);
+            if !out_given { SetStdHandle(STD_OUTPUT_HANDLE, out); }
+            if !err_given { SetStdHandle(STD_ERROR_HANDLE, out); }
         }
 
         let conin = wide("CONIN$");
@@ -499,7 +520,7 @@ pub fn attach_parent_console() {
             0,
             std::ptr::null_mut(),
         );
-        if inp != INVALID_HANDLE_VALUE {
+        if inp != INVALID_HANDLE_VALUE && !in_given {
             SetStdHandle(STD_INPUT_HANDLE, inp);
         }
     }
@@ -580,6 +601,23 @@ mod tests {
         assert_eq!(game_folder(&game.join("Fraymakers.exe").display().to_string(), "Fraymakers"), game);
         assert_eq!(game_folder(&root.display().to_string(), "Fraymakers"), game);
         assert_eq!(game_folder(&root.join("steamapps").join("common").display().to_string(), "Fraymakers"), game);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn ssf2_install_is_the_folder_or_bundle_a_picked_file_sits_in() {
+        let root = std::env::temp_dir().join(format!("peptide-s2-{}", std::process::id()));
+        let (flat, bundle) = (root.join("SSF2 portable"), root.join("SSF2.app"));
+        let inner = bundle.join("Contents").join("Resources");
+        std::fs::create_dir_all(&flat).unwrap();
+        std::fs::create_dir_all(&inner).unwrap();
+        std::fs::write(flat.join("SSF2.exe"), b"").unwrap();
+        std::fs::write(inner.join("SSF2.swf"), b"").unwrap();
+        assert_eq!(ssf2_install(&format!(" \"{}\" ", flat.join("SSF2.exe").display())), flat);
+        assert_eq!(ssf2_install(&flat.display().to_string()), flat);
+        assert_eq!(ssf2_install(&inner.join("SSF2.swf").display().to_string()), bundle);
+        assert_eq!(ssf2_install(&bundle.display().to_string()), bundle);
+        assert_eq!(ssf2_install("/no/such/place"), PathBuf::from("/no/such/place"));
         let _ = std::fs::remove_dir_all(&root);
     }
 
