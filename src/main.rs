@@ -536,6 +536,64 @@ fn main() -> anyhow::Result<()> {
             }
             return Ok(());
         }
+        "opcheck" => {
+            // every op whose registers can't hold what it reads or writes (see check_ops)
+            let found = check_ops(&code);
+            for line in found.iter().take(60) { eprintln!("  {line}"); }
+            eprintln!("opcheck: {} op(s) out of step with their registers", found.len());
+            return Ok(());
+        }
+        "digest" => {
+            // one line per section that changes only when the section's meaning does: two files
+            // that say the same thing digest the same, whatever order their tables were written in
+            use std::hash::{Hash, Hasher};
+            let digest = |text: &str| { let mut h = std::collections::hash_map::DefaultHasher::new(); text.hash(&mut h); h.finish() };
+            let mut types = String::new();
+            for t in &code.types {
+                match t.get_type_obj() {
+                    Some(o) => {
+                        let mut binds: Vec<(usize, usize)> = o.bindings.iter().map(|(f, g)| (f.0, g.0)).collect();
+                        binds.sort_unstable();
+                        types.push_str(&format!("{:?} {:?} {:?} {:?} {:?} {binds:?}\n", o.name, o.super_, o.global, o.own_fields, o.protos));
+                    }
+                    None => types.push_str(&format!("{t:?}\n")),
+                }
+            }
+            eprintln!("  types      {:016x}", digest(&types));
+            eprintln!("  functions  {:016x}", digest(&format!("{:?}", code.functions)));
+            eprintln!("  globals    {:016x}", digest(&format!("{:?}", code.globals)));
+            eprintln!("  natives    {:016x}", digest(&format!("{:?}", code.natives)));
+            eprintln!("  strings    {:016x}", digest(&format!("{:?}", code.strings)));
+            eprintln!("  numbers    {:016x}", digest(&format!("{:?} {:?} {:?}", code.ints, code.floats, code.entrypoint)));
+            eprintln!("  constants  {:016x}", digest(&format!("{:?}", code.constants)));
+            return Ok(());
+        }
+        "fnat" => {
+            // what answers to each given function index in THIS build, with its signature
+            for a in args.iter().skip(4) {
+                let Ok(i) = a.parse::<usize>() else { continue };
+                if let Some(f) = code.functions.iter().find(|f| f.findex.0 == i) {
+                    let pn = f.parent.and_then(|rt| type_name_of(&code, rt)).unwrap_or("");
+                    eprintln!("  f{i}: {pn}::{}  {}", s(&code, f.name), describe_type(&code, &code.types[f.t.0]));
+                } else if let Some(n) = code.natives.iter().find(|n| n.findex.0 == i) {
+                    eprintln!("  f{i}: native {}@{}  {}", s(&code, n.lib), s(&code, n.name), describe_type(&code, &code.types[n.t.0]));
+                } else {
+                    eprintln!("  f{i}: nothing");
+                }
+            }
+            return Ok(());
+        }
+        "typeat" => {
+            // what sits at each given type index in THIS build
+            for a in args.iter().skip(4) {
+                let Ok(i) = a.trim_start_matches('t').parse::<usize>() else { continue };
+                match code.types.get(i) {
+                    Some(t) => eprintln!("  t{i}: {}", describe_type(&code, t)),
+                    None => eprintln!("  t{i}: (past the end, {} types)", code.types.len()),
+                }
+            }
+            return Ok(());
+        }
         "newof" => {
             // find functions that `New` a register of the given type index, and print the
             // op right after (usually the constructor Call) — to locate a class constructor.
@@ -622,7 +680,16 @@ fn main() -> anyhow::Result<()> {
             let install_dir = std::path::Path::new(input).parent()
                 .map(|p| p.to_string_lossy().into_owned())
                 .unwrap_or_default();
+            // what the engine's own code already gets flagged for is not the patch's doing
+            let before = check_ops(&code).len();
             connect_edit(&mut code, port, &token, headless, char_name, stage_name, assist_name, &install_dir)?;
+            let after = check_ops(&code);
+            if after.len() > before {
+                for line in after.iter().take(20) { eprintln!("  {line}"); }
+                anyhow::bail!("Error: the patch does not fit this Fraymakers build: {} op(s) would read or write a 
+                    register of the wrong type, and the engine would stop as it starts. nothing was written",
+                    after.len() - before);
+            }
         }
         other => anyhow::bail!("unknown mode: {other}"),
     }
@@ -632,6 +699,237 @@ fn main() -> anyhow::Result<()> {
         .map_err(|e| anyhow::anyhow!("serialize: {e:?}"))?;
     eprintln!("wrote {output} (mode={mode})");
     Ok(())
+}
+
+/// A type written out by what it is (its kind, its name, what it wraps or holds), so two builds
+/// can be compared by meaning where their type numbers differ.
+fn describe_type(code: &Bytecode, t: &hlbc::types::Type) -> String {
+    use hlbc::types::Type as T;
+    let short = |r: &hlbc::types::RefType| match code.types.get(r.0) {
+        Some(T::Obj(o)) | Some(T::Struct(o)) => s(code, o.name).to_string(),
+        Some(T::Enum { name, .. }) | Some(T::Abstract { name }) => s(code, *name).to_string(),
+        Some(T::Virtual { fields }) => format!("virtual({})", fields.len()),
+        Some(T::Fun(f)) | Some(T::Method(f)) => format!("fun({})", f.args.len()),
+        Some(T::Ref(r)) => format!("ref(t{})", r.0),
+        Some(T::Null(r)) => format!("null(t{})", r.0),
+        Some(other) => format!("{other:?}").to_lowercase(),
+        None => "?".into(),
+    };
+    match t {
+        T::Obj(o) | T::Struct(o) => format!("obj {}", s(code, o.name)),
+        T::Enum { name, .. } => format!("enum {}", s(code, *name)),
+        T::Abstract { name } => format!("abstract {}", s(code, *name)),
+        T::Virtual { fields } => format!("virtual {{ {} }}",
+            fields.iter().map(|f| format!("{}: {}", s(code, f.name), short(&f.t))).collect::<Vec<_>>().join(", ")),
+        T::Fun(f) | T::Method(f) => format!("fun({}) -> {}",
+            f.args.iter().map(&short).collect::<Vec<_>>().join(", "), short(&f.ret)),
+        T::Ref(r) => format!("ref<{}>", short(r)),
+        T::Null(r) => format!("null<{}>", short(r)),
+        T::Packed(r) => format!("packed<{}>", short(r)),
+        other => format!("{other:?}").to_lowercase(),
+    }
+}
+
+/// The types every patch needs, by what they are. a build numbers its types in the order its own
+/// code first uses them, so the same type sits at a different number from one build to the next
+/// (and between the two boot files one install ships); a number written down here would name
+/// whatever happens to sit there. each is found in the bytecode being patched, once, before any
+/// op is written.
+mod ty {
+    use super::{find_type, Bytecode};
+    use hlbc::types::Type as T;
+    use std::sync::OnceLock;
+
+    pub struct Known {
+        void: usize, int: usize, float: usize, boolean: usize, type_: usize, dynamic: usize,
+        array: usize, string: usize, array_obj: usize, dynobj: usize, interp: usize,
+    }
+    static KNOWN: OnceLock<Known> = OnceLock::new();
+
+    /// Find them all in `code`. Called at the top of a patch; an engine that lacks one fails
+    /// here, by name, instead of running with a register of the wrong type.
+    pub fn resolve(code: &Bytecode) -> anyhow::Result<()> {
+        let kind = |what: &str, is: fn(&T) -> bool| code.types.iter().position(is)
+            .ok_or_else(|| anyhow::anyhow!("this build has no {what} type"));
+        let class = |name: &str| find_type(code, name)
+            .ok_or_else(|| anyhow::anyhow!("type not found: {name}"));
+        let known = Known {
+            void: kind("void", |t| matches!(t, T::Void))?,
+            int: kind("i32", |t| matches!(t, T::I32))?,
+            float: kind("f64", |t| matches!(t, T::F64))?,
+            boolean: kind("bool", |t| matches!(t, T::Bool))?,
+            type_: kind("type", |t| matches!(t, T::Type))?,
+            dynamic: kind("dynamic", |t| matches!(t, T::Dyn))?,
+            array: kind("array", |t| matches!(t, T::Array))?,
+            dynobj: kind("dynamic object", |t| matches!(t, T::DynObj))?,
+            string: class("String")?,
+            array_obj: class("hl.types.ArrayObj")?,
+            interp: class("hscript.Interp")?,
+        };
+        let _ = KNOWN.set(known);
+        Ok(())
+    }
+
+    fn known() -> &'static Known {
+        KNOWN.get().expect("ty::resolve runs before any patch")
+    }
+    pub fn void() -> usize { known().void }
+    pub fn int() -> usize { known().int }
+    pub fn float() -> usize { known().float }
+    pub fn boolean() -> usize { known().boolean }
+    pub fn type_() -> usize { known().type_ }
+    pub fn dynamic() -> usize { known().dynamic }
+    pub fn array() -> usize { known().array }
+    pub fn string() -> usize { known().string }
+    pub fn array_obj() -> usize { known().array_obj }
+    pub fn dynobj() -> usize { known().dynobj }
+    pub fn interp() -> usize { known().interp }
+}
+
+/// The type index of a function's `n`th argument (a method's `this` is argument 0).
+fn fn_arg_type(code: &Bytecode, findex: usize, n: usize) -> anyhow::Result<usize> {
+    fn_sig(code, findex)?.args.get(n).map(|t| t.0)
+        .ok_or_else(|| anyhow::anyhow!("{} takes no argument {n}", fn_label(code, findex)))
+}
+
+/// The type index a function returns.
+fn fn_ret_type(code: &Bytecode, findex: usize) -> anyhow::Result<usize> {
+    Ok(fn_sig(code, findex)?.ret.0)
+}
+
+fn fn_sig(code: &Bytecode, findex: usize) -> anyhow::Result<&hlbc::types::TypeFun> {
+    let t = code.functions.iter().find(|f| f.findex.0 == findex).map(|f| f.t)
+        .or_else(|| code.natives.iter().find(|n| n.findex.0 == findex).map(|n| n.t))
+        .ok_or_else(|| anyhow::anyhow!("no function {findex}"))?;
+    match code.types.get(t.0) {
+        Some(hlbc::types::Type::Fun(sig) | hlbc::types::Type::Method(sig)) => Ok(sig),
+        _ => anyhow::bail!("function {findex} has no signature"),
+    }
+}
+
+/// The one function no class owns that takes exactly `args` and returns `ret`. the array
+/// wrapper's own helpers are compiled without a class to find them under, so they are found by
+/// what they take and give back; more than one answer is an error, never a guess.
+fn find_free_fn(code: &Bytecode, what: &str, args: &[usize], ret: usize) -> anyhow::Result<usize> {
+    let mut hits = code.functions.iter().filter(|f| f.parent.is_none()).filter(|f| {
+        matches!(code.types.get(f.t.0), Some(hlbc::types::Type::Fun(sig))
+            if sig.ret.0 == ret && sig.args.iter().map(|a| a.0).eq(args.iter().copied()))
+    }).map(|f| f.findex.0);
+    let first = hits.next().ok_or_else(|| anyhow::anyhow!("{what}: no function of that shape"))?;
+    anyhow::ensure!(hits.next().is_none(), "{what}: more than one function of that shape");
+    Ok(first)
+}
+
+/// The constructor a build calls on a fresh object of type `t`, read off the engine's own code:
+/// the call that takes the new object straight after it is made. for a class whose constructor
+/// has no name to find it by.
+fn find_ctor_of(code: &Bytecode, what: &str, t: usize) -> anyhow::Result<usize> {
+    for f in &code.functions {
+        for pair in f.ops.windows(2) {
+            let (Opcode::New { dst }, Opcode::Call1 { fun, arg0, .. }) = (&pair[0], &pair[1]) else { continue };
+            if arg0 == dst && f.regs.get(dst.0 as usize).map(|r| r.0) == Some(t) { return Ok(fun.0); }
+        }
+    }
+    anyhow::bail!("{what}: nothing in this build makes one")
+}
+
+/// The type of a named field of a structural (field-list) type.
+fn virtual_field_type(code: &Bytecode, t: usize, field: &str) -> anyhow::Result<usize> {
+    match code.types.get(t) {
+        Some(hlbc::types::Type::Virtual { fields }) => fields.iter().find(|f| s(code, f.name) == field).map(|f| f.t.0)
+            .ok_or_else(|| anyhow::anyhow!("t{t} has no field {field}")),
+        _ => anyhow::bail!("t{t} is not a field-list type (looking for {field})"),
+    }
+}
+
+/// Ops whose registers can't hold what the op reads or writes: an object made in a register that
+/// isn't an object's, a field read off something with no such field, a call handed the wrong
+/// number of arguments or a value of another size. the engine checks none of this as it loads; it
+/// stops (or reads past a value) on the first one it compiles. run over a patched file, it turns
+/// a patch that doesn't fit the build into a message that says where.
+fn check_ops(code: &Bytecode) -> Vec<String> {
+    use hlbc::types::{RefFun, RefType, Type as T};
+    // how a value of a type is held: its width, and whether it is a float
+    let held = |t: RefType| match code.types.get(t.0) {
+        Some(T::Void) => 0u8,
+        Some(T::UI8 | T::Bool) => 1,
+        Some(T::UI16) => 2,
+        Some(T::I32) => 3,
+        Some(T::I64) => 4,
+        Some(T::F32) => 5,
+        Some(T::F64) => 6,
+        Some(_) => 7, // a pointer
+        None => 255,
+    };
+    let sig_of: std::collections::HashMap<usize, &hlbc::types::TypeFun> = code.functions.iter().map(|f| (f.findex.0, f.t))
+        .chain(code.natives.iter().map(|n| (n.findex.0, n.t)))
+        .filter_map(|(i, t)| match code.types.get(t.0) { Some(T::Fun(s) | T::Method(s)) => Some((i, s)), _ => None })
+        .collect();
+    let mut out = Vec::new();
+    for f in &code.functions {
+        let reg = |r: &Reg| f.regs.get(r.0 as usize).copied();
+        let mut flag = |i: usize, why: String| {
+            let pn = f.parent.and_then(|rt| type_name_of(code, rt)).unwrap_or("");
+            out.push(format!("fn {} {pn}::{} op{i}: {why}", f.findex.0, s(code, f.name)));
+        };
+        let name = |t: RefType| code.types.get(t.0).map(|x| describe_type(code, x)).unwrap_or_else(|| format!("t{} (no such type)", t.0));
+        for (i, op) in f.ops.iter().enumerate() {
+            let call = |fun: &RefFun, dst: &Reg, args: &[&Reg]| -> Option<String> {
+                let sig = sig_of.get(&fun.0)?;
+                // fewer than it takes leaves the rest unset, which the engine runs (a trailing
+                // optional argument); more than it takes has nowhere to go
+                if args.len() > sig.args.len() {
+                    return Some(format!("call of f{} with {} argument(s), it takes {}", fun.0, args.len(), sig.args.len()));
+                }
+                for (k, (a, want)) in args.iter().zip(&sig.args).enumerate() {
+                    let Some(have) = reg(a) else { return Some(format!("argument {k} is r{}, past the function's registers", a.0)) };
+                    if held(have) != held(*want) {
+                        return Some(format!("call of f{} argument {k}: r{} is {}, it takes {}", fun.0, a.0, name(have), name(*want)));
+                    }
+                }
+                // a result kept in a void register is a result thrown away
+                let have = reg(dst)?;
+                (held(sig.ret) != 0 && held(have) != 0 && held(have) != held(sig.ret))
+                    .then(|| format!("call of f{} gives {}, kept in r{} which is {}", fun.0, name(sig.ret), dst.0, name(have)))
+            };
+            let why = match op {
+                Opcode::New { dst } => match reg(dst) {
+                    None => Some(format!("new into r{}, past the function's registers", dst.0)),
+                    Some(t) => (!matches!(code.types.get(t.0), Some(T::Obj(_) | T::Struct(_) | T::DynObj | T::Virtual { .. })))
+                        .then(|| format!("new into r{}, which is {}", dst.0, name(t))),
+                },
+                Opcode::Field { dst, obj, field } | Opcode::SetField { obj, field, src: dst } => match (reg(obj), reg(dst)) {
+                    (Some(ot), Some(vt)) => {
+                        let ft = match code.types.get(ot.0) {
+                            Some(T::Obj(o) | T::Struct(o)) => o.fields.get(field.0).map(|x| x.t),
+                            Some(T::Virtual { fields }) => fields.get(field.0).map(|x| x.t),
+                            _ => None,
+                        };
+                        match ft {
+                            None => Some(format!("field {} of r{}, which is {}", field.0, obj.0, name(ot))),
+                            Some(ft) => (held(ft) != held(vt))
+                                .then(|| format!("field {} of r{} is {}, moved through r{} which is {}", field.0, obj.0, name(ft), dst.0, name(vt))),
+                        }
+                    }
+                    _ => Some("a field op on a register past the function's own".to_string()),
+                },
+                Opcode::GetGlobal { dst, global } | Opcode::SetGlobal { global, src: dst } => match (code.globals.get(global.0), reg(dst)) {
+                    (Some(gt), Some(vt)) => (held(*gt) != held(vt))
+                        .then(|| format!("global {} is {}, moved through r{} which is {}", global.0, name(*gt), dst.0, name(vt))),
+                    _ => Some(format!("global {} or r{} does not exist", global.0, dst.0)),
+                },
+                Opcode::Call0 { dst, fun } => call(fun, dst, &[]),
+                Opcode::Call1 { dst, fun, arg0 } => call(fun, dst, &[arg0]),
+                Opcode::Call2 { dst, fun, arg0, arg1 } => call(fun, dst, &[arg0, arg1]),
+                Opcode::Call3 { dst, fun, arg0, arg1, arg2 } => call(fun, dst, &[arg0, arg1, arg2]),
+                Opcode::Call4 { dst, fun, arg0, arg1, arg2, arg3 } => call(fun, dst, &[arg0, arg1, arg2, arg3]),
+                Opcode::CallN { dst, fun, args } => call(fun, dst, &args.iter().collect::<Vec<_>>()),
+                _ => None,
+            };
+            if let Some(why) = why { flag(i, why); }
+        }
+    }
+    out
 }
 
 /// Find the index into `code.functions` of the function whose findex == target.
@@ -883,7 +1181,7 @@ fn add_string_const(code: &mut Bytecode, val: &str) -> usize {
     let str_idx = add_string(code, val);
     let len_idx = add_int(code, val.chars().count() as i32);
     let g_idx = code.globals.len();
-    code.globals.push(hlbc::types::RefType(13)); // String
+    code.globals.push(hlbc::types::RefType(ty::string())); // String
     code.constants
         .get_or_insert_with(Vec::new)
         .push(hlbc::types::ConstantDef {
@@ -1212,6 +1510,7 @@ fn connect_edit(
     char_name: Option<String>, stage_name: Option<String>, assist_name: Option<String>,
     install_dir: &str,
 ) -> anyhow::Result<()> {
+    ty::resolve(code)?;
     // Character/stage/assist baked as launch defaults. The char drives the self-bootstrap
     // (a custom .fra at <install>/custom/<char>/<char>.fra) and the bare-`s`/auto-launch
     // Base-game defaults when an arg is omitted: character → commandervideo, stage →
@@ -1481,11 +1780,26 @@ fn connect_edit(
     eprintln!("launch check: pool map {:?}", type_name_of(code, hlbc::types::RefType(poolhash_t)));
     // the parts of a resolved content reference the pool key is made of (read off the reference,
     // since asking the manager to spell the id has side effects of its own)
+    // the launch builds its settings as field lists and hands them to the engine, so each list's
+    // type is read off the function that takes it (or gives it back): whatever fields a build adds
+    // to one, the register holding it is still of the type that function expects
+    let content_ref_t = fn_ret_type(code, parseresid_fn)?;
+    let player_virt_t = fn_arg_type(code, create_player_config, 0)?;
+    let made_player_config_t = fn_ret_type(code, create_player_config)?;
+    let mode_config_virt_t = fn_arg_type(code, create_mode, 0)?;
+    let start_config_virt_t = fn_arg_type(code, mode_start_match, 1)?;
+    let match_settings_virt_t = virtual_field_type(code, start_config_virt_t, "matchSettings")?;
+    // a new native array of a given element type, and the wrapper the engine's lists are
+    let alloc_array_fn = find_native(code, "alloc_array").ok_or_else(|| anyhow::anyhow!("native not found: alloc_array"))?;
+    let wrap_array_fn = find_free_fn(code, "array wrapper", &[ty::array()], ty::array_obj())?;
+    // two registers nothing reads, kept so the ones after them keep their places
+    let spare_obj_t = find_type(code, "pxf.core.MatchSettingsConfig").unwrap_or(ty::dynamic());
+    let spare_obj2_t = find_type(code, "fraymakers.util.FraymakersModeSaveDataMigrations").unwrap_or(ty::dynamic());
     let ref_field = |name: &str| -> anyhow::Result<usize> {
-        match code.types.get(669) {
+        match code.types.get(content_ref_t) {
             Some(hlbc::types::Type::Virtual { fields }) => fields.iter().position(|f| s(code, f.name) == name)
                 .ok_or_else(|| anyhow::anyhow!("content reference has no {name}")),
-            _ => anyhow::bail!("content reference type moved"),
+            _ => anyhow::bail!("a content reference is not a field list in this build"),
         }
     };
     let (ref_ns_field, ref_res_field) = (ref_field("namespace")?, ref_field("resourceId")?);
@@ -1998,14 +2312,14 @@ fn connect_edit(
     let hs_expr_return = find_fn(code, "exprReturn", Some("hscript.Interp")).unwrap_or(2216);
     // Tildebugger.log(msg, ?color, ?flag) — the engine console log that Engine.log uses.
     let tilde_log = find_fn(code, "log", Some("pxf.core.$Tildebugger")).unwrap_or(17883);
-    let hs_arr_ctor: usize = 262; // ArrayObj ctor used to reset Interp.declared (see ApiScript.interpretScript)
+    // the array wrapper's constructor, used to reset the interpreter's declared list
+    let hs_arr_ctor = find_ctor_of(code, "array wrapper", ty::array_obj())?;
+    let (hs_depth_f, hs_declared_f) = (require_field(code, "hscript.Interp", "depth")?, require_field(code, "hscript.Interp", "declared")?);
     let eval_cs_g = add_string_const(code, "CS");  // bound to the CState statics (move-id source)
     let hs_parser_t = require_type(code, "hscript.Parser")?;
     let hs_interp_t = require_type(code, "hscript.Interp")?;
-    // hscript.Expr is an unnamed enum (t396) — not name-resolvable; index confirmed by
-    // both parseString's return type and execute's 2nd arg. (Same hardcoded-index style
-    // as RT(1957)/alloc_array=256 elsewhere; re-derive if the engine build changes.)
-    let hs_expr_t: u32 = 396;
+    // the parsed expression has no name to find it by, so it is what the parser gives back
+    let hs_expr_t = fn_ret_type(code, hs_parse)? as u32;
     let eval_script_g = add_string_const(code, "1 + 2");
     let eval_prefix_g = add_string_const(code, "E:");
     let eval_nl_g = add_string_const(code, "\n");
@@ -2066,7 +2380,7 @@ fn connect_edit(
     let res_filepath_field = require_field(code, "pxf.io.AbstractResource", "_filePath")?;
     let res_type_field = require_field(code, "pxf.io.AbstractResource", "_type")?;
     let res_isabs_field = require_field(code, "pxf.io.AbstractResource", "_isAbsolute")?;
-    let enc241_t = 241usize; // 4th ctor arg type (Ref<ResourceType>); passed null
+    let enc241_t = fn_arg_type(code, resource_ctor, 3)?; // the constructor's last argument; passed null
     let l_idx = add_int(code, 'l' as i32);
     let sandbag_id_g = add_string_const(code, cname);
     let sandbag_path_g = add_string_const(code, &char_path);
@@ -2133,28 +2447,28 @@ fn connect_edit(
     eprintln!("packages: {} installed, {} outside <id>/<id>.fra", installed.len(), moved_packages.len() + moved_stages.len());
     let slash_g = add_string_const(code, "/");
     let frasuffix_g = add_string_const(code, ".fra");
-    let g_name = code.globals.len();  code.globals.push(hlbc::types::RefType(13)); // String: char name
-    let g_resid = code.globals.len(); code.globals.push(hlbc::types::RefType(13)); // String: private::<name>
-    let g_pkgid = code.globals.len(); code.globals.push(hlbc::types::RefType(13)); // String: <name>.<name>
-    let g_nskey = code.globals.len(); code.globals.push(hlbc::types::RefType(13)); // String: private::<name>.<name>
-    let g_path = code.globals.len();  code.globals.push(hlbc::types::RefType(13)); // String: <install>/custom/<name>/<name>.fra
+    let g_name = code.globals.len();  code.globals.push(hlbc::types::RefType(ty::string())); // String: char name
+    let g_resid = code.globals.len(); code.globals.push(hlbc::types::RefType(ty::string())); // String: private::<name>
+    let g_pkgid = code.globals.len(); code.globals.push(hlbc::types::RefType(ty::string())); // String: <name>.<name>
+    let g_nskey = code.globals.len(); code.globals.push(hlbc::types::RefType(ty::string())); // String: private::<name>.<name>
+    let g_path = code.globals.len();  code.globals.push(hlbc::types::RefType(ty::string())); // String: <install>/custom/<name>/<name>.fra
     // deferred multiplayer: extra players (parts[4..]) are spawnPlayer'd into the live match
     // one-per-frame from the per-frame update, because currentMatch is NULL synchronously after
     // startMatch. g_pending_parts = the parts ArrayObj (null when nothing pending); g_pending_idx
     // = next parts index (starts 4); g_pending_port = next player port (starts 1).
-    let g_pending_parts = code.globals.len(); code.globals.push(hlbc::types::RefType(38)); // ArrayObj
-    let g_pending_idx = code.globals.len();   code.globals.push(hlbc::types::RefType(3));  // Int
-    let g_pending_port = code.globals.len();  code.globals.push(hlbc::types::RefType(3));  // Int
+    let g_pending_parts = code.globals.len(); code.globals.push(hlbc::types::RefType(ty::array_obj())); // ArrayObj
+    let g_pending_idx = code.globals.len();   code.globals.push(hlbc::types::RefType(ty::int()));  // Int
+    let g_pending_port = code.globals.len();  code.globals.push(hlbc::types::RefType(ty::int()));  // Int
     // addCharacter (#3): the deferred loop NULLs g_pending_parts when drained, so we keep a copy of
     // the parts ArrayObj here (set alongside g_pending_parts at startMatch). The `n` (addCharacter)
     // command re-arms g_pending from this to spawn one more fighter into the LIVE match on demand.
-    let g_saved_parts = code.globals.len(); code.globals.push(hlbc::types::RefType(38)); // ArrayObj
+    let g_saved_parts = code.globals.len(); code.globals.push(hlbc::types::RefType(ty::array_obj())); // ArrayObj
     // `--versus` force flag: set per-launch by the 'S' dispatch byte (true) vs 's' (false); the
     // mode-select reads it to force versus mode even for a 1-2 player roster.
-    let g_force_versus = code.globals.len(); code.globals.push(hlbc::types::RefType(7)); // Bool
+    let g_force_versus = code.globals.len(); code.globals.push(hlbc::types::RefType(ty::boolean())); // Bool
     // resolved assist ref (type 669) stashed from the `s` handler (where the resolve works) so
     // extra players can reuse it — re-resolving an assist mid-match (per-frame) SIGSEGVs.
-    let g_pending_assist = code.globals.len(); code.globals.push(hlbc::types::RefType(669));
+    let g_pending_assist = code.globals.len(); code.globals.push(hlbc::types::RefType(content_ref_t));
     // p1 stash: the live match's extra (2nd) player Character. Set when the deferred
     // spawnPlayer succeeds, reset to null on each start-match. The eval hook binds the `p1`
     // hscript var from this, instead of indexing the raw Match.characters array (which has no
@@ -2162,7 +2476,7 @@ fn connect_edit(
     // Typed like r_ret (the spawnPlayer return register, type 0 = the Dynamic-compatible reg),
     // so the stash SetGlobal from r_ret type-matches and the eval-hook read flows back through
     // r_ret into setVar (which takes Dynamic) with no boxing.
-    let g_live_p1 = code.globals.len(); code.globals.push(hlbc::types::RefType(0));
+    let g_live_p1 = code.globals.len(); code.globals.push(hlbc::types::RefType(ty::void()));
     eprintln!("sprite-fix: get_DataAsPxf={get_data_as_pxf} cacheEntity={cache_sprite_entity} smGet={sm_get} entityMap.f={pxf_entitymap_field} requiredMediaIds.f={reqmedia_field}");
     eprintln!("load-cmd: Resource t={resource_t} ctor={resource_ctor} fetchThreaded={fetch_threaded} finishLoading={finish_loading} addResource={add_resource} RT.g={rt_global} PXF.field={pxf_field} _filePath={res_filepath_field} _type={res_type_field} _isAbsolute={res_isabs_field}");
     // Reveal-the-match plumbing: the match renders in CoreEngine.gameContainer
@@ -2222,20 +2536,20 @@ fn connect_edit(
     let g_sock = code.globals.len();
     code.globals.push(hlbc::types::RefType(sock_t));
     let g_done = code.globals.len();
-    code.globals.push(hlbc::types::RefType(7)); // Bool
+    code.globals.push(hlbc::types::RefType(ty::boolean())); // Bool
     // ready flag: set true by MainMenu.__constructor__ (content load complete).
     // Commands are not processed until this is set (they buffer in TCP).
     let g_ready = code.globals.len();
-    code.globals.push(hlbc::types::RefType(7)); // Bool
+    code.globals.push(hlbc::types::RefType(ty::boolean())); // Bool
     // one-shot guard: once a match goes live we tear down the leftover menu stack
     // (MainMenu/Local Play/etc.) so the match scene underneath becomes visible.
     let g_shown = code.globals.len();
-    code.globals.push(hlbc::types::RefType(7)); // Bool
+    code.globals.push(hlbc::types::RefType(ty::boolean())); // Bool
     // Loaded-character sprite-cache key (e.g. "private::<id>.<id>"), set by the load
     // for WHATEVER char `s` loads. The getPXFSpriteEntity self-heal falls back to this
     // on a cache miss — generic, not sandbag-specific. Null until a char is loaded.
     let g_loaded_spritekey = code.globals.len();
-    code.globals.push(hlbc::types::RefType(13)); // String
+    code.globals.push(hlbc::types::RefType(ty::string())); // String
     // line-command buffer: "startMatch" takes runtime args (char/stage/assist) sent
     // over the socket. We accumulate the arg bytes into a haxe.io.Bytes scratch
     // buffer, then getString() it into a real String to split + parse.
@@ -2243,28 +2557,28 @@ fn connect_edit(
     let g_buf = code.globals.len();
     code.globals.push(hlbc::types::RefType(bytes_t2)); // haxe.io.Bytes
     let g_blen = code.globals.len();
-    code.globals.push(hlbc::types::RefType(3)); // Int
+    code.globals.push(hlbc::types::RefType(ty::int())); // Int
     // Legacy one-shot guard global (now unused — see MULTI-LAUNCH note at the `s`
     // handler). Retained so harness global indices stay stable across the rest of
     // connect_edit; the `s` command may be sent repeatedly to start successive matches.
     let g_launched = code.globals.len();
-    code.globals.push(hlbc::types::RefType(7)); // Bool
+    code.globals.push(hlbc::types::RefType(ty::boolean())); // Bool
     // Persistent top-scope hscript interpreter: created ONCE (with applyInterpreterGlobals
     // -> the engine's global API), reused for every `e`. Null until first eval. This is the
     // single engine-linked interp into which all commands eventually move as one hscript file.
     let g_interp = code.globals.len();
-    code.globals.push(hlbc::types::RefType(506)); // hscript.Interp
+    code.globals.push(hlbc::types::RefType(ty::interp())); // hscript.Interp
     // the interpreters made for compiled scripts, one slot per entity target (four fighters and
     // the stage), each beside the entity it was made for: the next call on the same entity
     // reuses it, so what a line declares is still there on the next, and a new match (new
     // entity objects) gets fresh ones
-    let g_made_interp: Vec<usize> = (0..5).map(|_| { let g = code.globals.len(); code.globals.push(hlbc::types::RefType(506)); g }).collect();
-    let g_made_entity: Vec<usize> = (0..5).map(|_| { let g = code.globals.len(); code.globals.push(hlbc::types::RefType(9)); g }).collect();
+    let g_made_interp: Vec<usize> = (0..5).map(|_| { let g = code.globals.len(); code.globals.push(hlbc::types::RefType(ty::interp())); g }).collect();
+    let g_made_entity: Vec<usize> = (0..5).map(|_| { let g = code.globals.len(); code.globals.push(hlbc::types::RefType(ty::dynamic())); g }).collect();
     // Whether the cached interp is a borrowed CONTENT one. Without this, an `e` sent before the
     // match starts would build the fallback interp and pin it forever, so the sandbox surface
     // would never appear no matter what was running later.
     let g_interp_is_content = code.globals.len();
-    code.globals.push(hlbc::types::RefType(7)); // Bool
+    code.globals.push(hlbc::types::RefType(ty::boolean())); // Bool
 
     // Injected HELD-control bitmask for the input-override handler ('i'). The
     // epilogue appended to Character.updateGameInput ORs this into
@@ -2272,13 +2586,13 @@ fn connect_edit(
     // m_pressedControls, so the engine's own InputResolver maps it to actions
     // (NOT a synthetic keypress). 0 = no injection; an Int global defaults to 0.
     let g_inject_held = code.globals.len();
-    code.globals.push(hlbc::types::RefType(3)); // Int
+    code.globals.push(hlbc::types::RefType(ty::int())); // Int
     // HOW MANY FRAMES PER TICK. The 'u' command sets this; the block at the head of the original
     // update runs the engine's own per-frame update that many times before the tick's own run,
     // so a test that paces on the engine's frame count arrives sooner and measures the same.
     // 0/1 = the engine's own rate.
     let g_turbo = code.globals.len();
-    code.globals.push(hlbc::types::RefType(3)); // Int
+    code.globals.push(hlbc::types::RefType(ty::int())); // Int
     let u_idx = add_int(code, 'u' as i32);
     let u_ok_g = add_string_const(code, "U:OK\n");
     // 'j': an eval INSIDE one entity's own script interpreter (its locals, its `self`), chosen by
@@ -2324,17 +2638,17 @@ fn connect_edit(
     // 66 pool (ArrayObj=38); 67 pool.array (NativeArray=11); 68 pool elem (absres_t=394)
     // 69 Character (char_entity_t); 70 $CState statics (cstate_statics_t)
     // 71 Resource (resource_t); 72 $ResourceType statics (rt_statics_t); 73 enc Ref<ResourceType> (t241)
-    let base = add_regs(f, &[7, 7, sock_t, host_t, 3, out_t, 0, 3, 3, 7, sock_t, handle_t, 3, 3, str_t, enc_t, 3, bytes_t, 3, 3, 3, 3, nulli32_t, tilde_t, console_t, 669, 669, 4366, 9, 1957, 2536, 8, 11, 38, 4366, 675, 668, 6738, 13, 3, dmr_field_t, ms_statics_t, 669, mc_statics_t, match_t, core_statics_t, container_t, h2dobj_t, mode_t, 1194, 4482, bytes_t2, 38, str_t, 0, str_t, str_t, str_t, str_t, nulli32_t2, pxfres_t, keysiter_t, str_t, stringmap_t, 7, rm_statics_t, 38, 11, absres_t, char_entity_t, cstate_statics_t, resource_t, rt_statics_t, enc241_t, sprite_entity_t, cse_arg3_t]);
+    let base = add_regs(f, &[ty::boolean(), ty::boolean(), sock_t, host_t, ty::int(), out_t, ty::void(), ty::int(), ty::int(), ty::boolean(), sock_t, handle_t, ty::int(), ty::int(), str_t, enc_t, ty::int(), bytes_t, ty::int(), ty::int(), ty::int(), ty::int(), nulli32_t, tilde_t, console_t, content_ref_t, content_ref_t, ty::dynobj(), ty::dynamic(), player_virt_t, made_player_config_t, ty::type_(), ty::array(), ty::array_obj(), ty::dynobj(), match_settings_virt_t, spare_obj_t, spare_obj2_t, ty::string(), ty::int(), dmr_field_t, ms_statics_t, content_ref_t, mc_statics_t, match_t, core_statics_t, container_t, h2dobj_t, mode_t, mode_config_virt_t, start_config_virt_t, bytes_t2, ty::array_obj(), str_t, ty::void(), str_t, str_t, str_t, str_t, nulli32_t2, pxfres_t, keysiter_t, str_t, stringmap_t, ty::boolean(), rm_statics_t, ty::array_obj(), ty::array(), absres_t, char_entity_t, cstate_statics_t, resource_t, rt_statics_t, enc241_t, sprite_entity_t, cse_arg3_t]);
     let rr = |i: u32| Reg(base + i);
     // eval regs: hscript Parser, Interp, Expr (parseString result), Dynamic (execute result).
     // Appended after the main block so every existing rr(i) index is unchanged.
-    let eval_regs_base = add_regs(f, &[hs_parser_t as usize, hs_interp_t as usize, hs_expr_t as usize, 9]);
+    let eval_regs_base = add_regs(f, &[hs_parser_t as usize, hs_interp_t as usize, hs_expr_t as usize, ty::dynamic()]);
     let (e_parser, e_interp, e_expr, e_result) =
         (Reg(eval_regs_base), Reg(eval_regs_base + 1), Reg(eval_regs_base + 2), Reg(eval_regs_base + 3));
     // Scratch for the `stage` binding (a typed Field read needs a register of the field's type).
     let stage_reg = Reg(add_regs(f, &[stage_entity_t]));
     // one register per api class statics, each of exactly that statics type
-    let cached_interp_reg = Reg(add_regs(f, &[506]));   // hscript.Interp
+    let cached_interp_reg = Reg(add_regs(f, &[ty::interp()]));   // hscript.Interp
     let borrow_entity_reg = Reg(add_regs(f, &[entity_base_t]));
     let apiscript_reg = Reg(add_regs(f, &[api_script_t]));
     let runner_iface_reg = Reg(add_regs(f, &[runner_iface_t]));
@@ -2343,16 +2657,16 @@ fn connect_edit(
     let cfg_pc_reg = Reg(add_regs(f, &[player_config_t]));
     // a stage load's media list: the native array (type 11) and its wrapper (type 38), its own
     // registers so the parts array it runs beside stays untouched
-    let media_base = add_regs(f, &[11, 38]);
+    let media_base = add_regs(f, &[ty::array(), ty::array_obj()]);
     let (media_arr, media_obj) = (Reg(media_base), Reg(media_base + 1));
     // a custom assist's load: its name, and the loaded fighter's sprite key kept across it
-    let assist_base = add_regs(f, &[13, 13]);
+    let assist_base = add_regs(f, &[ty::string(), ty::string()]);
     let (assist_name_reg, kept_key_reg) = (Reg(assist_base), Reg(assist_base + 1));
     // the launch's "is it there" check: the resource manager and its pool, read, never asked to load
     let pool_base = add_regs(f, &[rm_statics_t, poolhash_t]);
     let (rm_reg, pool_reg) = (Reg(pool_base), Reg(pool_base + 1));
     // an extra player's own fighter and assist names, and the assist reference it plays with
-    let extra_base = add_regs(f, &[13, 13, 669]);
+    let extra_base = add_regs(f, &[ty::string(), ty::string(), content_ref_t]);
     let (extra_name_reg, extra_assist_reg, extra_assist_ref) = (Reg(extra_base), Reg(extra_base + 1), Reg(extra_base + 2));
     // Scratch for the headless pre-match loading-screen factory set: the MatchController
     // statics object + the factory closure (typed as loadingScreenFactory's function type).
@@ -2563,13 +2877,13 @@ fn connect_edit(
         ops.push(Opcode::GetGlobal { dst: r(72), global: RefGlobal(rt_global) });
         ops.push(Opcode::Field { dst: r(16), obj: r(72), field: RefField(pxf_field) });
         ops.push(Opcode::SetField { obj: r(71), field: RefField(res_type_field), src: r(16) });
-        ops.push(Opcode::Type { dst: r(31), ty: RT(13) });
+        ops.push(Opcode::Type { dst: r(31), ty: RT(ty::string()) });
         ops.push(Opcode::Int { dst: r(39), ptr: RefInt(one_idx) });
-        ops.push(Opcode::Call2 { dst: r(32), fun: RefFun(256), arg0: r(31), arg1: r(39) });
+        ops.push(Opcode::Call2 { dst: r(32), fun: RefFun(alloc_array_fn), arg0: r(31), arg1: r(39) });
         ops.push(Opcode::Int { dst: r(39), ptr: RefInt(zero_idx) });
         ops.push(Opcode::GetGlobal { dst: r(53), global: RefGlobal(star_g) });
         ops.push(Opcode::SetArray { array: r(32), index: r(39), src: r(53) });
-        ops.push(Opcode::Call1 { dst: r(33), fun: RefFun(257), arg0: r(32) });
+        ops.push(Opcode::Call1 { dst: r(33), fun: RefFun(wrap_array_fn), arg0: r(32) });
         ops.push(Opcode::GetGlobal { dst: r(65), global: RefGlobal(rm_g) });
         ops.push(Opcode::SetField { obj: r(65), field: RefField(reqmedia_field), src: r(33) });
         ops.push(Opcode::Call1 { dst: r_ret, fun: RefFun(fetch_threaded), arg0: r(71) });
@@ -2697,13 +3011,13 @@ fn connect_edit(
     // RM.requiredMediaIds = ["*"] so emit_resolve's load-on-demand pulls the char's FULL media
     // (sprite entities). A partial load crashes cacheSpriteEntityData/processSpriteSheets when
     // the char is then realized. Same thing the self-bootstrap does for player 1.
-    ops.push(Opcode::Type { dst: rr(31), ty: RT(13) });
+    ops.push(Opcode::Type { dst: rr(31), ty: RT(ty::string()) });
     ops.push(Opcode::Int { dst: rr(39), ptr: RefInt(one_idx) });
-    ops.push(Opcode::Call2 { dst: rr(32), fun: RefFun(256), arg0: rr(31), arg1: rr(39) });
+    ops.push(Opcode::Call2 { dst: rr(32), fun: RefFun(alloc_array_fn), arg0: rr(31), arg1: rr(39) });
     ops.push(Opcode::Int { dst: rr(39), ptr: RefInt(zero_idx) });
     ops.push(Opcode::GetGlobal { dst: rr(53), global: RefGlobal(star_g) });
     ops.push(Opcode::SetArray { array: rr(32), index: rr(39), src: rr(53) });
-    ops.push(Opcode::Call1 { dst: rr(33), fun: RefFun(257), arg0: rr(32) });
+    ops.push(Opcode::Call1 { dst: rr(33), fun: RefFun(wrap_array_fn), arg0: rr(32) });
     ops.push(Opcode::GetGlobal { dst: rr(65), global: RefGlobal(rm_g) });
     ops.push(Opcode::SetField { obj: rr(65), field: RefField(reqmedia_field), src: rr(33) });
     emit_resolve(&mut ops, 55, 26, char_cmap_field);                            // char ref (load-on-demand)
@@ -3002,13 +3316,13 @@ fn connect_edit(
     ops.push(Opcode::Field { dst: rr(16), obj: rr(72), field: RefField(pxf_field) });
     ops.push(Opcode::SetField { obj: rr(71), field: RefField(res_type_field), src: rr(16) });
     // RM.requiredMediaIds = ["*"] so finishLoading's preload populates entityMap
-    ops.push(Opcode::Type { dst: rr(31), ty: RT(13) });
+    ops.push(Opcode::Type { dst: rr(31), ty: RT(ty::string()) });
     ops.push(Opcode::Int { dst: rr(39), ptr: RefInt(one_idx) });
-    ops.push(Opcode::Call2 { dst: rr(32), fun: RefFun(256), arg0: rr(31), arg1: rr(39) });
+    ops.push(Opcode::Call2 { dst: rr(32), fun: RefFun(alloc_array_fn), arg0: rr(31), arg1: rr(39) });
     ops.push(Opcode::Int { dst: rr(39), ptr: RefInt(zero_idx) });
     ops.push(Opcode::GetGlobal { dst: rr(53), global: RefGlobal(star_g) });
     ops.push(Opcode::SetArray { array: rr(32), index: rr(39), src: rr(53) });
-    ops.push(Opcode::Call1 { dst: rr(33), fun: RefFun(257), arg0: rr(32) });
+    ops.push(Opcode::Call1 { dst: rr(33), fun: RefFun(wrap_array_fn), arg0: rr(32) });
     ops.push(Opcode::GetGlobal { dst: rr(65), global: RefGlobal(rm_g) });
     ops.push(Opcode::SetField { obj: rr(65), field: RefField(reqmedia_field), src: rr(33) });
     ops.push(Opcode::Call1 { dst: r_ret, fun: RefFun(fetch_threaded), arg0: rr(71) });
@@ -3203,13 +3517,13 @@ fn connect_edit(
         ops.push(Opcode::SetField { obj: rr(71), field: RefField(res_type_field), src: rr(16) });
         // every piece of media preloaded now, as a fighter's is: left to load later, the engine
         // looks the media up again by a path of its own that only <id>/<id>.fra matches
-        ops.push(Opcode::Type { dst: rr(31), ty: RT(13) });
+        ops.push(Opcode::Type { dst: rr(31), ty: RT(ty::string()) });
         ops.push(Opcode::Int { dst: rr(39), ptr: RefInt(one_idx) });
-        ops.push(Opcode::Call2 { dst: media_arr, fun: RefFun(256), arg0: rr(31), arg1: rr(39) });
+        ops.push(Opcode::Call2 { dst: media_arr, fun: RefFun(alloc_array_fn), arg0: rr(31), arg1: rr(39) });
         ops.push(Opcode::Int { dst: rr(39), ptr: RefInt(zero_idx) });
         ops.push(Opcode::GetGlobal { dst: rr(53), global: RefGlobal(star_g) });
         ops.push(Opcode::SetArray { array: media_arr, index: rr(39), src: rr(53) });
-        ops.push(Opcode::Call1 { dst: media_obj, fun: RefFun(257), arg0: media_arr });
+        ops.push(Opcode::Call1 { dst: media_obj, fun: RefFun(wrap_array_fn), arg0: media_arr });
         ops.push(Opcode::GetGlobal { dst: rr(65), global: RefGlobal(rm_g) });
         ops.push(Opcode::SetField { obj: rr(65), field: RefField(reqmedia_field), src: media_obj });
         ops.push(Opcode::Call1 { dst: r_ret, fun: RefFun(fetch_threaded), arg0: rr(71) });
@@ -3310,8 +3624,8 @@ fn connect_edit(
     if let Opcode::JSLt { offset, .. } = &mut ops[idx_arr_jsolo] { *offset = idx_arr_nset as i32 - idx_arr_jsolo as i32 - 1; }
     // alloc chars[N] into rr67 — a register neither emit_load_char nor emit_resolve clobbers, so
     // the array survives each extra's synchronous self-bootstrap below; store player0 at [0].
-    ops.push(Opcode::Type { dst: rr(31), ty: RT(1957) });
-    ops.push(Opcode::Call2 { dst: rr(67), fun: RefFun(256), arg0: rr(31), arg1: rr(19) }); // alloc[N]
+    ops.push(Opcode::Type { dst: rr(31), ty: RT(player_virt_t) });
+    ops.push(Opcode::Call2 { dst: rr(67), fun: RefFun(alloc_array_fn), arg0: rr(31), arg1: rr(19) }); // alloc[N]
     ops.push(Opcode::Int { dst: rr(39), ptr: RefInt(zero_idx) });
     ops.push(Opcode::SetArray { array: rr(67), index: rr(39), src: rr(29) }); // [0]=player0
     // Build players 2..N as UNROLLED, guarded straight-line blocks (Fraymakers has 4 ports, so at
@@ -3404,7 +3718,7 @@ fn connect_edit(
         let idx_after = ops.len();
         if let Opcode::JSLt { offset, .. } = &mut ops[idx_skip] { *offset = idx_after as i32 - idx_skip as i32 - 1; }
     }
-    ops.push(Opcode::Call1 { dst: rr(33), fun: RefFun(257), arg0: rr(67) }); // wrap -> ArrayObj
+    ops.push(Opcode::Call1 { dst: rr(33), fun: RefFun(wrap_array_fn), arg0: rr(67) }); // wrap -> ArrayObj
     // matchSettings = { stage: rr25, matchRules: defaultMatchRules } (virtual@675)
     ops.push(Opcode::New { dst: rr(34) });
     ops.push(Opcode::DynSet { obj: rr(34), field: RS(stage_str), src: rr(25) });
@@ -3689,9 +4003,9 @@ fn connect_edit(
         let r_lvl = a.reg(png_level_t);
         let r_acc = a.reg(str_t);
         let r_lbl = a.reg(str_t);
-        let r_ret2 = a.reg(9);
-        let r_void = a.reg(0);
-        let r_blk = a.reg(7); // bool, as the socket flag above
+        let r_ret2 = a.reg(ty::dynamic());
+        let r_void = a.reg(ty::void());
+        let r_blk = a.reg(ty::boolean()); // bool, as the socket flag above
         a.op(Opcode::Field { dst: r_out2, obj: r_sock2, field: RefField(out_field) });
         a.op(Opcode::GetGlobal { dst: r_mc, global: RefGlobal(mc_g) });
         a.op(Opcode::Field { dst: r_cm, obj: r_mc, field: RefField(cm_field) });
@@ -3766,22 +4080,22 @@ fn connect_edit(
         let r_out2 = a.reg(output_t);
         let r_mc   = a.reg(mc_statics_t);
         let r_cm   = a.reg(match_t);
-        let r_go   = a.reg(38);              // ArrayObj
+        let r_go   = a.reg(ty::array_obj());              // ArrayObj
         let r_ts   = a.reg(tickstack_t);     // Match.tickStack
-        let r_len  = a.reg(3);
-        let r_i    = a.reg(3);
-        let r_arr  = a.reg(11);              // native array
-        let r_el   = a.reg(9);               // dynobj element
+        let r_len  = a.reg(ty::int());
+        let r_i    = a.reg(ty::int());
+        let r_arr  = a.reg(ty::array());              // native array
+        let r_el   = a.reg(ty::dynamic());               // dynobj element
         let r_ent  = a.reg(entity_t);
-        let r_cls  = a.reg(9);               // Class<Dynamic>, passed by pointer
+        let r_cls  = a.reg(ty::dynamic());               // Class<Dynamic>, passed by pointer
         let r_str  = a.reg(str_t);           // class name / Std.string scratch
-        let r_f    = a.reg(6);               // Float
-        let r_dyn  = a.reg(9);               // boxed Float
+        let r_f    = a.reg(ty::float());               // Float
+        let r_dyn  = a.reg(ty::dynamic());               // boxed Float
         let r_acc  = a.reg(str_t);
         let r_lbl  = a.reg(str_t);
-        let r_ret2 = a.reg(9);               // call-result throwaway
-        let r_blkw = a.reg(7);               // socket blocking flag, for the walk's writes
-        let r_voidw = a.reg(0);
+        let r_ret2 = a.reg(ty::dynamic());               // call-result throwaway
+        let r_blkw = a.reg(ty::boolean());               // socket blocking flag, for the walk's writes
+        let r_voidw = a.reg(ty::void());
         // out = socket.output
         a.op(Opcode::Field { dst: r_out2, obj: r_sock2, field: RefField(out_field) });
         // the walk is thousands of rows written in chunks on a socket kept non-blocking for the
@@ -3889,11 +4203,11 @@ fn connect_edit(
             let r_capi = a.reg(container_api_t);
             let r_cont = a.reg(disp_container_t);
             let r_h2d  = a.reg(h2d_object_t);
-            let r_kids = a.reg(38);              // ArrayObj
-            let r_bool = a.reg(7);               // visible flag
+            let r_kids = a.reg(ty::array_obj());              // ArrayObj
+            let r_bool = a.reg(ty::boolean());               // visible flag
             let r_bounds = a.reg(bounds_t);
-            let r_f2 = a.reg(6);
-            let r_void = a.reg(0);
+            let r_f2 = a.reg(ty::float());
+            let r_void = a.reg(ty::void());
             for (li, getter) in layer_getters.iter().enumerate() {
                 let skip = a.label();
                 a.op(Opcode::GetGlobal { dst: r_mc, global: RefGlobal(mc_g) });
@@ -4028,9 +4342,9 @@ fn connect_edit(
         {
             let r_list = a.reg(dllist_t);
             let r_node = a.reg(dlnode_t);
-            let r_dynb = a.reg(9);   // body, as Dynamic
-            let r_dyna = a.reg(9);   // animation component, as Dynamic
-            let r_dynv = a.reg(9);   // a field value, as Dynamic
+            let r_dynb = a.reg(ty::dynamic());   // body, as Dynamic
+            let r_dyna = a.reg(ty::dynamic());   // animation component, as Dynamic
+            let r_dynv = a.reg(ty::dynamic());   // a field value, as Dynamic
             let done = a.label();
 
             a.op(Opcode::GetGlobal { dst: r_mc, global: RefGlobal(mc_g) });
@@ -4174,13 +4488,13 @@ fn connect_edit(
     let _ = res_filepath_field; // (ctor already set _filePath from arg2)
     // set RM.requiredMediaIds = ["*"] so loadMedia's preload closure (run by finishLoading)
     // actually preloads our entities into _data.entityMap (empty headless otherwise -> SPR:0).
-    ops.push(Opcode::Type { dst: rr(31), ty: RT(13) });                  // String element type
+    ops.push(Opcode::Type { dst: rr(31), ty: RT(ty::string()) });                  // String element type
     ops.push(Opcode::Int { dst: rr(39), ptr: RefInt(one_idx) });
-    ops.push(Opcode::Call2 { dst: rr(32), fun: RefFun(256), arg0: rr(31), arg1: rr(39) }); // alloc_array<String>(1)
+    ops.push(Opcode::Call2 { dst: rr(32), fun: RefFun(alloc_array_fn), arg0: rr(31), arg1: rr(39) }); // alloc_array<String>(1)
     ops.push(Opcode::Int { dst: rr(39), ptr: RefInt(zero_idx) });
     ops.push(Opcode::GetGlobal { dst: rr(53), global: RefGlobal(star_g) });
     ops.push(Opcode::SetArray { array: rr(32), index: rr(39), src: rr(53) });
-    ops.push(Opcode::Call1 { dst: rr(33), fun: RefFun(257), arg0: rr(32) }); // wrap -> ArrayObj
+    ops.push(Opcode::Call1 { dst: rr(33), fun: RefFun(wrap_array_fn), arg0: rr(32) }); // wrap -> ArrayObj
     ops.push(Opcode::GetGlobal { dst: rr(65), global: RefGlobal(rm_g) });    // RM statics
     ops.push(Opcode::SetField { obj: rr(65), field: RefField(reqmedia_field), src: rr(33) });
     // synchronous read+decode (main thread): fetchThreaded -> File.getBytes -> createFromBytes -> set_DataAsPxf
@@ -4331,18 +4645,18 @@ fn connect_edit(
         let after = a.label();
         let r_mc    = a.reg(mc_statics_t);
         let r_cm    = a.reg(match_t);
-        let r_chars = a.reg(38);             // ArrayObj
-        let r_len   = a.reg(3);
-        let r_one   = a.reg(3);
-        let r_z     = a.reg(3);
-        let r_arr   = a.reg(11);             // NativeArray
-        let r_elem  = a.reg(9);              // dyn
+        let r_chars = a.reg(ty::array_obj());             // ArrayObj
+        let r_len   = a.reg(ty::int());
+        let r_one   = a.reg(ty::int());
+        let r_z     = a.reg(ty::int());
+        let r_arr   = a.reg(ty::array());             // NativeArray
+        let r_elem  = a.reg(ty::dynamic());              // dyn
         let r_char  = a.reg(char_entity_t);
-        let r_sel   = a.reg(3);              // selector byte (-1 = none)
-        let r_chr   = a.reg(3);              // recv scratch
-        let r_tmp   = a.reg(3);
+        let r_sel   = a.reg(ty::int());              // selector byte (-1 = none)
+        let r_chr   = a.reg(ty::int());              // recv scratch
+        let r_tmp   = a.reg(ty::int());
         let r_cs    = a.reg(cstate_statics_t);
-        let r_state = a.reg(3);
+        let r_state = a.reg(ty::int());
         // output = sock2.output
         a.op(Opcode::Field { dst: rr(5), obj: rr(10), field: RefField(out_field) });
         // walk to player-0 Character
@@ -4464,12 +4778,12 @@ fn connect_edit(
         let after = a.label();
         let r_mc   = a.reg(mc_statics_t);
         let r_cm   = a.reg(match_t);
-        let r_chs  = a.reg(38);
-        let r_len  = a.reg(3);
-        let r_one  = a.reg(3);
-        let r_z    = a.reg(3);
-        let r_arr  = a.reg(11);
-        let r_el   = a.reg(9);
+        let r_chs  = a.reg(ty::array_obj());
+        let r_len  = a.reg(ty::int());
+        let r_one  = a.reg(ty::int());
+        let r_z    = a.reg(ty::int());
+        let r_arr  = a.reg(ty::array());
+        let r_el   = a.reg(ty::dynamic());
         let r_char = a.reg(char_entity_t);
         // One correctly-typed reg per component: HL computes a Field's byte offset from
         // the reg's STATIC type, so a Body-typed reg can't be reused to read Physics/Damage
@@ -4477,8 +4791,8 @@ fn connect_edit(
         let r_body = a.reg(body_t);
         let r_phys = a.reg(physics_t);
         let r_dmg  = a.reg(damage_t);
-        let r_f    = a.reg(6);               // Float scratch
-        let r_dyn  = a.reg(9);               // boxed Float
+        let r_f    = a.reg(ty::float());               // Float scratch
+        let r_dyn  = a.reg(ty::dynamic());               // boxed Float
         let r_str  = a.reg(str_t);           // Std.string result
         let r_acc  = a.reg(str_t);           // accumulator
         let r_lbl  = a.reg(str_t);
@@ -4568,17 +4882,17 @@ fn connect_edit(
         let after = a.label();
         let r_mc   = a.reg(mc_statics_t);
         let r_cm   = a.reg(match_t);
-        let r_chs  = a.reg(38);
-        let r_len  = a.reg(3);
-        let r_one  = a.reg(3);
-        let r_z    = a.reg(3);
-        let r_arr  = a.reg(11);
-        let r_el   = a.reg(9);
+        let r_chs  = a.reg(ty::array_obj());
+        let r_len  = a.reg(ty::int());
+        let r_one  = a.reg(ty::int());
+        let r_z    = a.reg(ty::int());
+        let r_arr  = a.reg(ty::array());
+        let r_el   = a.reg(ty::dynamic());
         let r_char = a.reg(char_entity_t);
         let r_anim = a.reg(anim_t);
         let r_name = a.reg(str_t);
-        let r_int  = a.reg(3);
-        let r_dyn  = a.reg(9);
+        let r_int  = a.reg(ty::int());
+        let r_dyn  = a.reg(ty::dynamic());
         let r_str  = a.reg(str_t);
         let r_acc  = a.reg(str_t);
         let r_lbl  = a.reg(str_t);
@@ -4643,12 +4957,12 @@ fn connect_edit(
         let mut a = Asm::new(f.regs.len() as u32);
         let nomatch = a.label();
         let after = a.label();
-        let r_mc = a.reg(mc_statics_t); let r_cm = a.reg(match_t); let r_chs = a.reg(38);
-        let r_len = a.reg(3); let r_one = a.reg(3); let r_z = a.reg(3);
-        let r_arr = a.reg(11); let r_el = a.reg(9); let r_char = a.reg(char_entity_t);
-        let r_anim = a.reg(anim_t); let r_name = a.reg(str_t); let r_int = a.reg(3);
-        let r_dyn = a.reg(9); let r_str = a.reg(str_t); let r_acc = a.reg(str_t); let r_lbl = a.reg(str_t);
-        let r_true = a.reg(7); let r_rv = a.reg(0);
+        let r_mc = a.reg(mc_statics_t); let r_cm = a.reg(match_t); let r_chs = a.reg(ty::array_obj());
+        let r_len = a.reg(ty::int()); let r_one = a.reg(ty::int()); let r_z = a.reg(ty::int());
+        let r_arr = a.reg(ty::array()); let r_el = a.reg(ty::dynamic()); let r_char = a.reg(char_entity_t);
+        let r_anim = a.reg(anim_t); let r_name = a.reg(str_t); let r_int = a.reg(ty::int());
+        let r_dyn = a.reg(ty::dynamic()); let r_str = a.reg(str_t); let r_acc = a.reg(str_t); let r_lbl = a.reg(str_t);
+        let r_true = a.reg(ty::boolean()); let r_rv = a.reg(ty::void());
         a.op(Opcode::Field { dst: rr(5), obj: rr(10), field: RefField(out_field) });
         a.op(Opcode::GetGlobal { dst: r_mc, global: RefGlobal(mc_g) });
         a.op(Opcode::Field { dst: r_cm, obj: r_mc, field: RefField(cm_field) });
@@ -4713,10 +5027,10 @@ fn connect_edit(
         let mut a = Asm::new(f.regs.len() as u32);
         let nomatch = a.label();
         let after = a.label();
-        let r_mc = a.reg(mc_statics_t); let r_cm = a.reg(match_t); let r_chs = a.reg(38);
-        let r_len = a.reg(3); let r_one = a.reg(3); let r_z = a.reg(3);
-        let r_arr = a.reg(11); let r_el = a.reg(9); let r_char = a.reg(char_entity_t);
-        let r_false = a.reg(7); let r_acc = a.reg(str_t);
+        let r_mc = a.reg(mc_statics_t); let r_cm = a.reg(match_t); let r_chs = a.reg(ty::array_obj());
+        let r_len = a.reg(ty::int()); let r_one = a.reg(ty::int()); let r_z = a.reg(ty::int());
+        let r_arr = a.reg(ty::array()); let r_el = a.reg(ty::dynamic()); let r_char = a.reg(char_entity_t);
+        let r_false = a.reg(ty::boolean()); let r_acc = a.reg(str_t);
         a.op(Opcode::Field { dst: rr(5), obj: rr(10), field: RefField(out_field) });
         a.op(Opcode::GetGlobal { dst: r_mc, global: RefGlobal(mc_g) });
         a.op(Opcode::Field { dst: r_cm, obj: r_mc, field: RefField(cm_field) });
@@ -5079,10 +5393,10 @@ fn connect_edit(
     let idx_eval_run = ops.len();
     // reset interp (depth=0, declared=new ArrayObj) — same as ApiScript.interpretScript
     ops.push(Opcode::Int { dst: rr(39), ptr: RefInt(zero_idx) });
-    ops.push(Opcode::SetField { obj: e_interp, field: RefField(3), src: rr(39) });   // .depth = 0
+    ops.push(Opcode::SetField { obj: e_interp, field: RefField(hs_depth_f), src: rr(39) });   // .depth = 0
     ops.push(Opcode::New { dst: rr(33) });
     ops.push(Opcode::Call1 { dst: r_ret, fun: RefFun(hs_arr_ctor), arg0: rr(33) });
-    ops.push(Opcode::SetField { obj: e_interp, field: RefField(5), src: rr(33) });   // .declared = new
+    ops.push(Opcode::SetField { obj: e_interp, field: RefField(hs_declared_f), src: rr(33) });   // .declared = new
     ops.push(Opcode::Call2 { dst: e_result, fun: RefFun(hs_expr_return), arg0: e_interp, arg1: e_expr });
     let idx_eval_after_run = ops.len();
     ops.push(Opcode::Call1 { dst: rr(53), fun: RefFun(std_string), arg0: e_result }); // rr53 = result string
@@ -5126,7 +5440,7 @@ fn connect_edit(
     // frame. 'i' no-match -> L_ORIG; a handled 'i' also falls through to L_ORIG (its
     // byte + the rest of the line are consumed by the digit loop). ----
     let idx_i_check = ops.len();
-    let i_b = add_regs(f, &[3, 3, 3]); // acc, digit, tmp (all Int)
+    let i_b = add_regs(f, &[ty::int(), ty::int(), ty::int()]); // acc, digit, tmp (all Int)
     let (r_acc, r_dig, r_tmp) = (Reg(i_b), Reg(i_b + 1), Reg(i_b + 2));
     ops.push(Opcode::Int { dst: rr(16), ptr: RefInt(i_idx) });
     let idx_jne_i = ops.len();
@@ -5166,7 +5480,7 @@ fn connect_edit(
     // ---- 'u' (speed) command: a decimal frames-per-tick into g_turbo. Same parser as 'i',
     // appended after it for the same reason it was appended after 'e'. ----
     let idx_u_check = ops.len();
-    let u_b = add_regs(f, &[3, 3, 3]);
+    let u_b = add_regs(f, &[ty::int(), ty::int(), ty::int()]);
     let (u_acc, u_dig, u_tmp) = (Reg(u_b), Reg(u_b + 1), Reg(u_b + 2));
     ops.push(Opcode::Int { dst: rr(16), ptr: RefInt(u_idx) });
     let idx_jne_u = ops.len();
@@ -5206,7 +5520,7 @@ fn connect_edit(
     // console's. 't' is 's' for the stage or a slot digit for a character. Nothing is cached
     // and nothing is loaded into that interpreter (the console's helpers would shadow the
     // script's own names), so what runs is exactly what the script could have written. ----
-    let j_regs = add_regs(f, &[3, 3, 9, 3, 506]);
+    let j_regs = add_regs(f, &[ty::int(), ty::int(), ty::dynamic(), ty::int(), ty::interp()]);
     let (j_tgt, j_n, j_entdyn, j_slot, j_cached) = (Reg(j_regs), Reg(j_regs + 1), Reg(j_regs + 2), Reg(j_regs + 3), Reg(j_regs + 4));
     ops.push(Opcode::Int { dst: rr(16), ptr: RefInt(j_idx) });
     let idx_jne_j = ops.len();
@@ -5498,10 +5812,10 @@ fn connect_edit(
     ops.push(Opcode::JAlways { offset: 0 });
     let idx_j_evrun = ops.len();
     ops.push(Opcode::Int { dst: rr(39), ptr: RefInt(zero_idx) });
-    ops.push(Opcode::SetField { obj: e_interp, field: RefField(3), src: rr(39) });   // .depth = 0
+    ops.push(Opcode::SetField { obj: e_interp, field: RefField(hs_depth_f), src: rr(39) });   // .depth = 0
     ops.push(Opcode::New { dst: rr(33) });
     ops.push(Opcode::Call1 { dst: r_ret, fun: RefFun(hs_arr_ctor), arg0: rr(33) });
-    ops.push(Opcode::SetField { obj: e_interp, field: RefField(5), src: rr(33) });   // .declared = new
+    ops.push(Opcode::SetField { obj: e_interp, field: RefField(hs_declared_f), src: rr(33) });   // .declared = new
     ops.push(Opcode::Call2 { dst: e_result, fun: RefFun(hs_expr_return), arg0: e_interp, arg1: e_expr });
     let idx_j_evafter = ops.len();
     ops.push(Opcode::Call1 { dst: rr(53), fun: RefFun(std_string), arg0: e_result });
@@ -5620,7 +5934,7 @@ fn connect_edit(
     // seven extra runs of the engine's own per-frame update, each behind its own forward test of
     // g_turbo (unrolled: an injected counted loop is the shape that has corrupted its counter
     // here before). The tick's own run follows as the original body. ----
-    let tb = add_regs(f, &[3, 3, 0]);
+    let tb = add_regs(f, &[ty::int(), ty::int(), ty::void()]);
     let (t_cur, t_k, t_void) = (Reg(tb), Reg(tb + 1), Reg(tb + 2));
     let mut turbo_jumps: Vec<usize> = Vec::new();
     for k_idx in turbo_k_idx {
@@ -5710,7 +6024,7 @@ fn connect_edit(
         let lfi = function_index_by_findex(code, launchscreen_fx)
             .ok_or_else(|| anyhow::anyhow!("launchScreen fn not found"))?;
         let lf = &mut code.functions[lfi];
-        let vreg = add_regs(lf, &[0]); // void-typed scratch reg for the early Ret
+        let vreg = add_regs(lf, &[ty::void()]); // void-typed scratch reg for the early Ret
         insert_ops_front(lf, vec![Opcode::Ret { ret: Reg(vreg) }]);
         eprintln!("connect_edit: [headless] no-op'd launchScreen (skip Title + loadUgc)");
     }
@@ -5949,7 +6263,7 @@ fn inject_anim_telemetry(
     let fidx = function_index_by_findex(code, to_state)
         .ok_or_else(|| anyhow::anyhow!("Character.toState@{to_state} not found"))?;
     let f = &mut code.functions[fidx];
-    let base = add_regs(f, &[sock_t, out_t, str_t, str_t, enc_t, 0]);
+    let base = add_regs(f, &[sock_t, out_t, str_t, str_t, enc_t, ty::void()]);
     let (r_sock, r_out, r_name, r_msg, r_null, r_ret) =
         (Reg(base), Reg(base + 1), Reg(base + 2), Reg(base + 3), Reg(base + 4), Reg(base + 5));
     let mut ops = vec![
@@ -6016,7 +6330,7 @@ fn inject_frame_telemetry(
     // already reports `<label>|<frame>|<x>|<y>`; without the same here, per-frame displacement
     // can only be measured on one engine, and the speed/scale multipliers can't be derived from
     // observation at all -- which is what pushed measurement back onto wall-clock polling.
-    let base = add_regs(f, &[3, 3, sock_t, out_t, str_t, str_t, enc_t, 0, anim_t, str_t, 6, 9, str_t, 3]);
+    let base = add_regs(f, &[ty::int(), ty::int(), sock_t, out_t, str_t, str_t, enc_t, ty::void(), anim_t, str_t, ty::float(), ty::dynamic(), str_t, ty::int()]);
     let (r_team, r_zero, r_sock, r_out, r_name, r_msg, r_null, r_ret, r_anim, r_aname) =
         (Reg(base), Reg(base + 1), Reg(base + 2), Reg(base + 3), Reg(base + 4),
          Reg(base + 5), Reg(base + 6), Reg(base + 7), Reg(base + 8), Reg(base + 9));
@@ -6672,7 +6986,7 @@ fn inject_input_override(code: &mut Bytecode, g_inject_held: usize) -> anyhow::R
     let f = &mut code.functions[fidx];
     // Scratch regs: team, zero, mask, inputFeed, hc, hb, prev, pb, neg1, notprev, edge, pc, pcb.
     // ControlsObject/InputFeed-typed regs so HL computes field offsets correctly.
-    let b = add_regs(f, &[3, 3, 3, if_t, co_t, 3, co_t, 3, 3, 3, 3, co_t, 3]);
+    let b = add_regs(f, &[ty::int(), ty::int(), ty::int(), if_t, co_t, ty::int(), co_t, ty::int(), ty::int(), ty::int(), ty::int(), co_t, ty::int()]);
     let (r_team, r_zero, r_mask, r_if, r_hc, r_hb, r_prev, r_pb, r_neg1, r_notprev, r_edge, r_pc, r_pcb) =
         (Reg(b), Reg(b + 1), Reg(b + 2), Reg(b + 3), Reg(b + 4), Reg(b + 5), Reg(b + 6), Reg(b + 7), Reg(b + 8), Reg(b + 9), Reg(b + 10), Reg(b + 11), Reg(b + 12));
     let this = Reg(0); // updateGameInput(this:Character)
@@ -6872,7 +7186,7 @@ fn inject_animation_guard(
         "SCRIPTERR: playAnimation: this entity has no animation named ");
     let f = &mut code.functions[fidx];
     let (this, name, r_ok) = (Reg(0), Reg(1), Reg(5)); // reg5: the function's own Bool scratch
-    let base = add_regs(f, &[sock_t, out_t, str_t, str_t, enc_t, 0]);
+    let base = add_regs(f, &[sock_t, out_t, str_t, str_t, enc_t, ty::void()]);
     let (r_sock, r_out, r_nl, r_msg, r_null, r_ret) =
         (Reg(base), Reg(base + 1), Reg(base + 2), Reg(base + 3), Reg(base + 4), Reg(base + 5));
     let mut ops = vec![
@@ -6925,7 +7239,7 @@ fn inject_log_socket_mirror(
     let scriptlog_g = add_string_const(code, "SCRIPTLOG: ");
     let f = &mut code.functions[fidx];
     let msg_reg = Reg(0);
-    let base = add_regs(f, &[sock_t, out_t, str_t, str_t, enc_t, 0]);
+    let base = add_regs(f, &[sock_t, out_t, str_t, str_t, enc_t, ty::void()]);
     let (r_sock, r_out, r_name, r_msg, r_null, r_ret) =
         (Reg(base), Reg(base + 1), Reg(base + 2), Reg(base + 3), Reg(base + 4), Reg(base + 5));
     let mut ops = vec![
@@ -6962,7 +7276,7 @@ fn inject_error_socket_mirror(
     let f = &mut code.functions[fidx];
     // reg0 is the error message (String) — prepend runs before the original body touches it.
     let msg_reg = Reg(0);
-    let base = add_regs(f, &[sock_t, out_t, str_t, str_t, enc_t, 0]);
+    let base = add_regs(f, &[sock_t, out_t, str_t, str_t, enc_t, ty::void()]);
     let (r_sock, r_out, r_name, r_msg, r_null, r_ret) =
         (Reg(base), Reg(base + 1), Reg(base + 2), Reg(base + 3), Reg(base + 4), Reg(base + 5));
     let mut ops = vec![
@@ -7002,7 +7316,7 @@ fn inject_ready_flag(
     let fidx = function_index_by_findex(code, ctor_findex)
         .ok_or_else(|| anyhow::anyhow!("ctor @{ctor_findex} not found"))?;
     let f = &mut code.functions[fidx];
-    let base = add_regs(f, &[7, sock_t, out_t, str_t, enc_t, 0]);
+    let base = add_regs(f, &[ty::boolean(), sock_t, out_t, str_t, enc_t, ty::void()]);
     let (r_b, r_sock, r_out, r_str, r_enc, r_ret) =
         (Reg(base), Reg(base + 1), Reg(base + 2), Reg(base + 3), Reg(base + 4), Reg(base + 5));
     use hlbc::types::{RefField, RefFun, RefGlobal};
@@ -7049,6 +7363,7 @@ fn inject_ready_flag(
 /// M1: inject `throw "HARNESS_PROBE_OK"` at the very start of a function, to
 /// prove (a) opcode injection round-trips, (b) the function executes at boot.
 fn probe_edit(code: &mut Bytecode, target_findex: usize) -> anyhow::Result<()> {
+    ty::resolve(code)?;
     // Add our marker string to the constant pool (appended -> no index shifts).
     let marker = "HARNESS_PROBE_OK";
     let str_idx = code.strings.len();
@@ -7072,7 +7387,7 @@ fn probe_edit(code: &mut Bytecode, target_findex: usize) -> anyhow::Result<()> {
         Some(i) => i as u32,
         None => {
             let i = f.regs.len() as u32;
-            f.regs.push(hlbc::types::RefType(13));
+            f.regs.push(hlbc::types::RefType(ty::string()));
             i
         }
     };

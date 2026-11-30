@@ -183,6 +183,122 @@ fn prepend_code(body: &mut MethodBody, payload: &[u8]) {
 //
 // Any NEW SSF2 symbol an injection comes to depend on MUST be listed here.
 
+/// Every code block of the game's main file. a build keeps all its classes in one block or
+/// gives each class a block of its own, so nothing here assumes which: a class is looked for
+/// across all of them, an injection works on the block that holds the class it hooks, and only
+/// the blocks an injection touched are written back. names resolve at runtime across blocks, so
+/// injected code may name any class from any block; what does not cross is a private name, which
+/// belongs to the block that declares it ([`Blocks::doc_root`]).
+pub struct Blocks {
+    abcs: Vec<Abc>,
+    touched: Vec<bool>,
+    /// the document's public handle to itself, once an injection in another block needed one
+    root_alias: bool,
+}
+
+/// How a block reaches the singleton the document keeps of itself: the namespace and name to
+/// read off the document class. made by [`Blocks::doc_root`].
+pub struct RootRef { kind: u8, ns: String, local: &'static str }
+
+impl RootRef {
+    pub fn qname(&self, abc: &mut Abc) -> u32 {
+        let (s, n) = (abc.intern_string(&self.ns), abc.intern_string(self.local));
+        let ns = abc.intern_namespace(self.kind, s);
+        abc.intern_qname(ns, n)
+    }
+}
+
+const ROOT_ALIAS: &str = "peptideRoot";
+
+impl Blocks {
+    pub fn new(abcs: Vec<Abc>) -> Self {
+        Blocks { touched: vec![false; abcs.len()], abcs, root_alias: false }
+    }
+    pub fn len(&self) -> usize { self.abcs.len() }
+    pub fn is_empty(&self) -> bool { self.abcs.is_empty() }
+
+    /// Which block declares a class (by local or fully qualified name).
+    pub fn index_of(&self, class: &str) -> Option<usize> {
+        self.abcs.iter().position(|abc| abc.find_class_by_name(class).is_some())
+    }
+
+    /// The block that declares `class`, to be changed.
+    pub fn holding(&mut self, class: &str) -> anyhow::Result<&mut Abc> {
+        let i = self.index_of(class).ok_or_else(|| anyhow::anyhow!("class {class} not found"))?;
+        self.touched[i] = true;
+        Ok(&mut self.abcs[i])
+    }
+
+    /// The namespace (kind, name) a class declares `member` in: a method, getter, setter or
+    /// slot, on the class or its instances, its own or inherited. walks the super chain across
+    /// blocks and stops at the first super no block declares (a builtin).
+    pub fn member_ns(&self, class: &str, member: &str) -> Option<(u8, String)> {
+        let mut cur = class.to_string();
+        for _ in 0..32 { // depth guard
+            let bi = self.index_of(&cur)?;
+            let abc = &self.abcs[bi];
+            let ci = abc.find_class_by_name(&cur)?;
+            let hit = abc.instances[ci].traits.iter().chain(&abc.classes[ci].traits)
+                .find(|t| abc.multiname_local(t.name).as_deref() == Some(member));
+            if let Some(t) = hit {
+                let (Multiname::QName { ns, .. } | Multiname::QNameA { ns, .. }) = abc.multinames.get(t.name.checked_sub(1)? as usize)? else { return None };
+                let ns = abc.namespaces.get(ns.checked_sub(1)? as usize)?;
+                let name = if ns.name == 0 { String::new() } else { abc.strings.get(ns.name as usize - 1)?.clone() };
+                return Some((ns.kind, name));
+            }
+            cur = abc.multiname_local(abc.instances[ci].super_name)?;
+        }
+        None
+    }
+
+    /// How code in `hook_class`'s block reaches the document's singleton of itself.
+    ///
+    /// the document keeps it under a PRIVATE name (the namespace is the class's own
+    /// `package:Class`), and a public lookup of it throws. inside the document's own block that
+    /// private name is the one to use. from another block it can't be: a private name belongs to
+    /// the block that declares it. so the document is given a public static of its own, set as
+    /// its constructor starts, and other blocks read that.
+    pub fn doc_root(&mut self, doc_class: &str, hook_class: &str) -> anyhow::Result<RootRef> {
+        let doc_bi = self.index_of(doc_class).ok_or_else(|| anyhow::anyhow!("class {doc_class} not found"))?;
+        let hook_bi = self.index_of(hook_class).ok_or_else(|| anyhow::anyhow!("class {hook_class} not found"))?;
+        let (pkg, local) = doc_class.rsplit_once('.').unwrap_or(("", doc_class));
+        if doc_bi == hook_bi {
+            return Ok(RootRef { kind: NS_PRIVATE, ns: format!("{pkg}:{local}"), local: "ROOT" });
+        }
+        // a build that declares it under a name other blocks can use needs no handle
+        if let Some((kind, ns)) = self.member_ns(doc_class, "ROOT") {
+            if kind != NS_PRIVATE { return Ok(RootRef { kind, ns, local: "ROOT" }); }
+        }
+        if !self.root_alias {
+            let abc = self.holding(doc_class)?;
+            let ci = abc.find_class_by_name(doc_class).ok_or_else(|| anyhow::anyhow!("class {doc_class} not found"))?;
+            let pub_ns = { let s = abc.intern_string(""); abc.intern_namespace(NS_PACKAGE, s) };
+            let mn_alias = { let s = abc.intern_string(ROOT_ALIAS); abc.intern_qname(pub_ns, s) };
+            let mn_doc = doc_class_qname(abc, doc_class);
+            abc.classes[ci].traits.push(Trait {
+                name: mn_alias,
+                kind_byte: 0x00, // Slot, no attrs
+                data: TraitKindData::Slot { slot_id: 0, type_name: 0, vindex: 0, vkind: 0 },
+                metadata: Vec::new(),
+            });
+            // Doc.peptideRoot = this, before anything else the constructor does
+            let mut c = Code::default();
+            c.op(OP_GETLOCAL0); c.op(OP_PUSHSCOPE);
+            c.op_u30(OP_GETLEX, mn_doc); c.op(OP_GETLOCAL0); c.op_u30(OP_SETPROPERTY, mn_alias);
+            c.op(OP_POPSCOPE);
+            let payload = c.finish();
+            let iinit = abc.instances[ci].iinit;
+            let body = abc.bodies.iter_mut().find(|b| b.method == iinit)
+                .ok_or_else(|| anyhow::anyhow!("no method body for {doc_class}'s constructor"))?;
+            prepend_code(body, &payload);
+            body.max_stack = body.max_stack.max(2);
+            body.max_scope_depth = body.max_scope_depth.max(body.init_scope_depth + 1).max(2);
+            self.root_alias = true;
+        }
+        Ok(RootRef { kind: NS_PACKAGE, ns: String::new(), local: ROOT_ALIAS })
+    }
+}
+
 /// One SSF2 engine dependency: a class by local name, optionally a member on it.
 pub struct Ssf2Symbol {
     /// Instance class local name (matched by `find_class_by_name`).
@@ -250,37 +366,24 @@ pub const SSF2_MANIFEST: &[Ssf2Symbol] = &[
 /// (e.g. `AttackDataObj`/`getDamage` live on `InteractiveSprite`, the parent of
 /// `Character`). Stops at the first super that isn't a user class (a builtin like
 /// Object/Sprite), and guards against cycles.
-fn class_has_member(abc: &Abc, ci: usize, member: &str) -> bool {
-    let named = |abc: &Abc, c: usize| {
-        let m = |ts: &[Trait]| ts.iter().any(|t| abc.multiname_local(t.name).as_deref() == Some(member));
-        m(&abc.instances[c].traits) || m(&abc.classes[c].traits)
-    };
-    let mut cur = Some(ci);
-    for _ in 0..32 { // depth guard
-        let Some(c) = cur else { return false };
-        if named(abc, c) { return true; }
-        cur = abc.multiname_local(abc.instances[c].super_name)
-            .and_then(|s| abc.find_class_by_name(&s));
-    }
-    false
+fn class_has_member(blocks: &Blocks, class: &str, member: &str) -> bool {
+    blocks.member_ns(class, member).is_some()
 }
 
 /// Resolve each manifest symbol against `abc`, returning `(symbol, resolved?)` for the
 /// doctor checklist and the patch preflight.
-pub fn verify_symbols(abc: &Abc) -> Vec<(&'static Ssf2Symbol, bool)> {
+pub fn verify_symbols(blocks: &Blocks) -> Vec<(&'static Ssf2Symbol, bool)> {
     SSF2_MANIFEST.iter().map(|s| {
-        let ok = match abc.find_class_by_name(s.class) {
-            None => false,
-            Some(ci) => s.member.map(|m| class_has_member(abc, ci, m)).unwrap_or(true),
-        };
+        let ok = blocks.index_of(s.class).is_some()
+            && s.member.map(|m| class_has_member(blocks, s.class, m)).unwrap_or(true);
         (s, ok)
     }).collect()
 }
 
 /// Patch preflight: abort if any CRITICAL manifest symbol is missing, naming what moved
 /// (and why) so a SSF2 layout change fails loudly instead of corrupting the patch.
-pub fn preflight(abc: &Abc) -> anyhow::Result<()> {
-    let missing: Vec<String> = verify_symbols(abc).into_iter()
+pub fn preflight(blocks: &Blocks) -> anyhow::Result<()> {
+    let missing: Vec<String> = verify_symbols(blocks).into_iter()
         .filter(|(s, ok)| s.critical && !ok)
         .map(|(s, _)| match s.member {
             Some(m) => format!("  {}.{} — {}", s.class, m, s.why),
@@ -406,7 +509,8 @@ fn emit_marker_payload(abc: &mut Abc, native_path: &str, content: &str, l_file: 
 /// Inject a "write marker file on startup" payload into the document class
 /// constructor (`Main`). Returns Ok(()) on success. This is the smoke test that
 /// proves injected AVM2 code runs in the live engine.
-pub fn inject_startup_marker(abc: &mut Abc, doc_class_local: &str, native_path: &str, content: &str) -> anyhow::Result<()> {
+pub fn inject_startup_marker(blocks: &mut Blocks, doc_class_local: &str, native_path: &str, content: &str) -> anyhow::Result<()> {
+    let abc = blocks.holding(doc_class_local)?;
     // Locate the document class and its constructor (iinit) method body.
     let ci = abc.find_class_by_name(doc_class_local)
         .ok_or_else(|| anyhow::anyhow!("class {doc_class_local} not found"))?;
@@ -436,7 +540,8 @@ pub fn inject_startup_marker(abc: &mut Abc, doc_class_local: &str, native_path: 
 /// ENTER_FRAME listener on the document object from its constructor. Proves
 /// repeated (per-frame) injected execution — the transport linchpin for the
 /// full command loop. Returns Ok(()) on success.
-pub fn inject_enterframe_heartbeat(abc: &mut Abc, doc_class_local: &str, native_path: &str) -> anyhow::Result<()> {
+pub fn inject_enterframe_heartbeat(blocks: &mut Blocks, doc_class_local: &str, native_path: &str) -> anyhow::Result<()> {
+    let abc = blocks.holding(doc_class_local)?;
     let ci = abc.find_class_by_name(doc_class_local)
         .ok_or_else(|| anyhow::anyhow!("class {doc_class_local} not found"))?;
 
@@ -525,7 +630,8 @@ pub fn inject_enterframe_heartbeat(abc: &mut Abc, doc_class_local: &str, native_
 /// bidirectional host→engine→host transport — the foundation of the command
 /// loop. (Expanding past echo to reflection dispatch is added vocabulary on the
 /// same mechanism.)
-pub fn inject_command_channel(abc: &mut Abc, doc_class_local: &str, cmd_path: &str, resp_path: &str) -> anyhow::Result<()> {
+pub fn inject_command_channel(blocks: &mut Blocks, doc_class_local: &str, cmd_path: &str, resp_path: &str) -> anyhow::Result<()> {
+    let abc = blocks.holding(doc_class_local)?;
     let ci = abc.find_class_by_name(doc_class_local)
         .ok_or_else(|| anyhow::anyhow!("class {doc_class_local} not found"))?;
 
@@ -630,7 +736,9 @@ fn find_qname_by_local_owned(abc: &Abc, local: &str, prefer_owner: &str) -> Opti
     fallback
 }
 
-pub fn inject_socket_bridge(abc: &mut Abc, doc_class_local: &str, host: &str, port: u16) -> anyhow::Result<()> {
+pub fn inject_socket_bridge(blocks: &mut Blocks, doc_class_local: &str, host: &str, port: u16) -> anyhow::Result<()> {
+    let attack_data_ns = blocks.member_ns("Character", "AttackDataObj");
+    let abc = blocks.holding(doc_class_local)?;
     let ci = abc.find_class_by_name(doc_class_local)
         .ok_or_else(|| anyhow::anyhow!("class {doc_class_local} not found"))?;
 
@@ -849,8 +957,18 @@ pub fn inject_socket_bridge(abc: &mut Abc, doc_class_local: &str, host: &str, po
     // AttackDamage with public setters (Damage/KBConstant/Direction/Power); we set the
     // accessor by runtime name. AttackDataObj is protected → reuse the engine's QName.
     let s_v_tune = abc.intern_string("TUNE");
-    let mn_attackdataobj = find_qname_by_local_owned(abc, "AttackDataObj", "InteractiveSprite")
-        .ok_or_else(|| anyhow::anyhow!("AttackDataObj multiname not found in pool"))?;
+    let mn_attackdataobj = match find_qname_by_local_owned(abc, "AttackDataObj", "InteractiveSprite") {
+        Some(mn) => mn,
+        // this block never names it: take the name from the block that declares it
+        None => {
+            let (kind, ns_name) = attack_data_ns
+                .ok_or_else(|| anyhow::anyhow!("AttackDataObj is declared nowhere in this build"))?;
+            anyhow::ensure!(kind != NS_PRIVATE, "AttackDataObj is private to another code block");
+            let (s, n) = (abc.intern_string(&ns_name), abc.intern_string("AttackDataObj"));
+            let ns = abc.intern_namespace(kind, s);
+            abc.intern_qname(ns, n)
+        }
+    };
     let mn_getattack = q(abc, pub_ns, "getAttack");
     let mn_attackboxes = q(abc, pub_ns, "AttackBoxes");
     let s_attackbox = abc.intern_string("attackBox"); // the default box key (AttackBoxes is string-keyed)
@@ -1869,7 +1987,8 @@ pub fn inject_socket_bridge(abc: &mut Abc, doc_class_local: &str, host: &str, po
 ///
 /// Reads off `this` can't throw; an idle/un-targeted controller has `peptideActive`
 /// undefined → falls through to the unmodified body.
-pub fn inject_input_applicator(abc: &mut Abc, _doc_class_local: &str) -> anyhow::Result<()> {
+pub fn inject_input_applicator(blocks: &mut Blocks, _doc_class_local: &str) -> anyhow::Result<()> {
+    let abc = blocks.holding("Controller")?;
     // hook Controller.getControlStatus (resolved by NAME — version-resilient)
     let ctrl_ci = abc.find_class_by_name("Controller")
         .ok_or_else(|| anyhow::anyhow!("Controller not found"))?;
@@ -1969,9 +2088,19 @@ pub fn inject_input_applicator(abc: &mut Abc, _doc_class_local: &str) -> anyhow:
 /// slot on the document, set up by `inject_socket_bridge`) through the document singleton
 /// `Main.ROOT`. The connected guard also prevents an unconnected write from throwing and
 /// aborting the boot.
-pub fn inject_ready_signal(abc: &mut Abc, doc_class_local: &str) -> anyhow::Result<()> {
-    let doc_ci = abc.find_class_by_name(doc_class_local)
-        .ok_or_else(|| anyhow::anyhow!("class {doc_class_local} not found"))?;
+pub fn inject_ready_signal(blocks: &mut Blocks, doc_class_local: &str) -> anyhow::Result<()> {
+    // the flag lives on the document, the hook in the disclaimer: one block or two
+    let root = blocks.doc_root(doc_class_local, "DisclaimerMenu")?;
+    let same_block = blocks.index_of(doc_class_local) == blocks.index_of("DisclaimerMenu");
+    if !same_block {
+        let doc = blocks.holding(doc_class_local)?;
+        let doc_ci = doc.find_class_by_name(doc_class_local)
+            .ok_or_else(|| anyhow::anyhow!("class {doc_class_local} not found"))?;
+        let pub_ns = { let s = doc.intern_string(""); doc.intern_namespace(NS_PACKAGE, s) };
+        let flag = { let s = doc.intern_string("peptideReadySent"); doc.intern_qname(pub_ns, s) };
+        doc.add_instance_slot(doc_ci, flag);
+    }
+    let abc = blocks.holding("DisclaimerMenu")?;
 
     let pub_ns = { let s = abc.intern_string(""); abc.intern_namespace(NS_PACKAGE, s) };
     let q = |abc: &mut Abc, ns: u32, nm: &str| { let s = abc.intern_string(nm); abc.intern_qname(ns, s) };
@@ -1981,7 +2110,7 @@ pub fn inject_ready_signal(abc: &mut Abc, doc_class_local: &str) -> anyhow::Resu
     let (pkg, local) = doc_class_local.rsplit_once('.').unwrap_or(("", doc_class_local));
     let doc_ns = { let s = abc.intern_string(pkg); abc.intern_namespace(NS_PACKAGE, s) };
     let mn_main = { let s = abc.intern_string(local); abc.intern_qname(doc_ns, s) };
-    let mn_root = doc_root_qname(abc, doc_class_local); // the document's singleton of itself
+    let mn_root = root.qname(abc); // the document's singleton of itself
     let mn_sock = q(abc, pub_ns, "peptideSock");     // the bridge socket (instance slot)
     let mn_writeutf = q(abc, pub_ns, "writeUTFBytes");
     let mn_flush = q(abc, pub_ns, "flush");
@@ -1991,7 +2120,11 @@ pub fn inject_ready_signal(abc: &mut Abc, doc_class_local: &str) -> anyhow::Resu
     let s_ready = abc.intern_string("READY\n");
 
     // one-shot flag slot on the document instance (defaults to undefined → falsy)
-    abc.add_instance_slot(doc_ci, mn_readysent);
+    if same_block {
+        let doc_ci = abc.find_class_by_name(doc_class_local)
+            .ok_or_else(|| anyhow::anyhow!("class {doc_class_local} not found"))?;
+        abc.add_instance_slot(doc_ci, mn_readysent);
+    }
 
     // hook DisclaimerMenu.checkDisclaimer — the recurring check that runs while the boot
     // disclaimer video plays (resolved by NAME, version-resilient; it's an instance method).
@@ -2088,9 +2221,10 @@ pub fn inject_ready_signal(abc: &mut Abc, doc_class_local: &str) -> anyhow::Resu
 /// `char_id`/`stage_id` are the resource ids (the same ids the SPAWN verb queues). Queuing an
 /// unknown id is a safe no-op in `queueResources`. This replaces the body wholesale (the
 /// original is ~6 ops: `disclaimerMenu.show()`), so the disclaimer call simply isn't emitted.
-pub fn inject_quickboot(abc: &mut Abc, char_id: &str, stage_id: &str, prime_stage: Option<&str>)
+pub fn inject_quickboot(blocks: &mut Blocks, char_id: &str, stage_id: &str, prime_stage: Option<&str>)
     -> anyhow::Result<()>
 {
+    let abc = blocks.holding("MenuController")?;
     let pub_ns = { let s = abc.intern_string(""); abc.intern_namespace(NS_PACKAGE, s) };
     let util_ns = { let s = abc.intern_string(SSF2_NS_UTIL); abc.intern_namespace(NS_PACKAGE, s) };
     let ctrl_ns = { let s = abc.intern_string(SSF2_NS_CONTROLLERS); abc.intern_namespace(NS_PACKAGE, s) };
@@ -2149,7 +2283,8 @@ pub fn inject_quickboot(abc: &mut Abc, char_id: &str, stage_id: &str, prime_stag
 /// character at `char_index` to `traj_path` every frame. Null-guarded so it's
 /// silent at the menu. The host clears the traj file, triggers a jump (via the
 /// reflection bridge's SETP YSpeed), waits, and reads the trajectory.
-pub fn inject_jump_probe(abc: &mut Abc, doc_class_local: &str, traj_path: &str, char_index: u8) -> anyhow::Result<()> {
+pub fn inject_jump_probe(blocks: &mut Blocks, doc_class_local: &str, traj_path: &str, char_index: u8) -> anyhow::Result<()> {
+    let abc = blocks.holding(doc_class_local)?;
     let ci = abc.find_class_by_name(doc_class_local)
         .ok_or_else(|| anyhow::anyhow!("class {doc_class_local} not found"))?;
     let fs_ns = { let s = abc.intern_string("flash.filesystem"); abc.intern_namespace(NS_PACKAGE, s) };
@@ -2255,7 +2390,8 @@ pub fn inject_jump_probe(abc: &mut Abc, doc_class_local: &str, traj_path: &str, 
 /// by prefix instead of dropping them, which is precisely what the Fraymakers stream pump
 /// does. Writing to the socket rather than a file also drops the per-frame FileStream IO
 /// this first used, and with it the temp file the host had to truncate to open a window.
-pub fn inject_frame_recorder(abc: &mut Abc, doc_class_local: &str, char_index: u8) -> anyhow::Result<()> {
+pub fn inject_frame_recorder(blocks: &mut Blocks, doc_class_local: &str, char_index: u8) -> anyhow::Result<()> {
+    let abc = blocks.holding(doc_class_local)?;
     let ci = abc.find_class_by_name(doc_class_local)
         .ok_or_else(|| anyhow::anyhow!("class {doc_class_local} not found"))?;
     let events_ns = { let s = abc.intern_string("flash.events"); abc.intern_namespace(NS_PACKAGE, s) };
@@ -2484,7 +2620,8 @@ pub fn inject_frame_recorder(abc: &mut Abc, doc_class_local: &str, char_index: u
 /// the SWF ever references it (SSF2's constant pool has none of these names — we intern
 /// them). Registering there catches errors thrown anywhere the engine didn't handle them,
 /// including inside loaded character content.
-pub fn inject_error_reporter(abc: &mut Abc, doc_class_local: &str) -> anyhow::Result<()> {
+pub fn inject_error_reporter(blocks: &mut Blocks, doc_class_local: &str) -> anyhow::Result<()> {
+    let abc = blocks.holding(doc_class_local)?;
     let ci = abc.find_class_by_name(doc_class_local)
         .ok_or_else(|| anyhow::anyhow!("class {doc_class_local} not found"))?;
     let events_ns = { let s = abc.intern_string("flash.events"); abc.intern_namespace(NS_PACKAGE, s) };
@@ -2564,21 +2701,6 @@ pub fn inject_error_reporter(abc: &mut Abc, doc_class_local: &str) -> anyhow::Re
     Ok(())
 }
 
-/// Resolve the singleton the document keeps of itself.
-///
-/// It lives in a PRIVATE namespace, not the public one, and the private namespace's name is the
-/// class's own fully qualified name in `package:Class` form. A public lookup does not merely
-/// return nothing, it throws -- and inside a reporter that is disastrous, because the handler
-/// fails while handling and what reaches the log is its own error instead of the one it was
-/// watching. Every silent diagnostic in this file traced back to exactly that.
-fn doc_root_qname(abc: &mut Abc, doc_class: &str) -> u32 {
-    let (pkg, local) = doc_class.rsplit_once('.').unwrap_or(("", doc_class));
-    let private = abc.intern_string(&format!("{pkg}:{local}"));
-    let ns = abc.intern_namespace(NS_PRIVATE, private);
-    let n = abc.intern_string("ROOT");
-    abc.intern_qname(ns, n)
-}
-
 /// Resolve the document class as a package-qualified name.
 ///
 /// It is NOT in the public namespace, and a lookup that assumes it is throws. That is a
@@ -2604,14 +2726,16 @@ fn doc_class_qname(abc: &mut Abc, doc_class: &str) -> u32 {
 /// error text before the game's own handling runs. Nothing is suppressed -- the original body still
 /// executes exactly as before, and the report is skipped whenever the bridge socket is not up, so
 /// an unpatched or pre-connection load behaves as it always did.
-pub fn inject_load_error_reporter(abc: &mut Abc, doc_class: &str) -> anyhow::Result<()> {
+pub fn inject_load_error_reporter(blocks: &mut Blocks, doc_class: &str) -> anyhow::Result<()> {
+    let root = blocks.doc_root(doc_class, SSF2_RESOURCE_CLASS)?;
+    let abc = blocks.holding(SSF2_RESOURCE_CLASS)?;
     let ci = abc.find_class_by_name(SSF2_RESOURCE_CLASS)
         .ok_or_else(|| anyhow::anyhow!("{SSF2_RESOURCE_CLASS} not found"))?;
 
     let pub_ns = { let s = abc.intern_string(""); abc.intern_namespace(NS_PACKAGE, s) };
     let q = |abc: &mut Abc, ns: u32, nm: &str| { let s = abc.intern_string(nm); abc.intern_qname(ns, s) };
     let mn_main = doc_class_qname(abc, doc_class);
-    let mn_root = doc_root_qname(abc, doc_class);
+    let mn_root = root.qname(abc);
     let mn_loadlog = q(abc, pub_ns, PEPTIDE_LOAD_LOG);
     let mn_sock = q(abc, pub_ns, "peptideSock");
     let mn_connected = q(abc, pub_ns, "connected");
@@ -2705,9 +2829,10 @@ pub fn inject_load_error_reporter(abc: &mut Abc, doc_class: &str) -> anyhow::Res
 ///
 /// `kind` names the resource-type constant (`"STAGE"`, `"CHARACTER"`, ...). `file` is the name as
 /// it appears in the data directory.
-pub fn inject_extra_resource(abc: &mut Abc, id: &str, file: &str, guid: &str, kind: u8)
+pub fn inject_extra_resource(blocks: &mut Blocks, id: &str, file: &str, guid: &str, kind: u8)
     -> anyhow::Result<()>
 {
+    let abc = blocks.holding("MenuController")?;
     let util_ns = { let s = abc.intern_string(SSF2_NS_UTIL); abc.intern_namespace(NS_PACKAGE, s) };
     let ctrl_ns = { let s = abc.intern_string(SSF2_NS_CONTROLLERS); abc.intern_namespace(NS_PACKAGE, s) };
     let pub_ns = { let s = abc.intern_string(""); abc.intern_namespace(NS_PACKAGE, s) };
@@ -2789,7 +2914,9 @@ pub fn inject_extra_resource(abc: &mut Abc, id: &str, file: &str, guid: &str, ki
 /// Listening turns that into a line naming the file and the error, and marking it handled keeps
 /// the game running so the next package still gets its turn. One bad package should cost its own
 /// content, not the session.
-pub fn inject_package_error_reporter(abc: &mut Abc, doc_class: &str) -> anyhow::Result<()> {
+pub fn inject_package_error_reporter(blocks: &mut Blocks, doc_class: &str) -> anyhow::Result<()> {
+    let root = blocks.doc_root(doc_class, SSF2_RESOURCE_CLASS)?;
+    let abc = blocks.holding(SSF2_RESOURCE_CLASS)?;
     let ci = abc.find_class_by_name(SSF2_RESOURCE_CLASS)
         .ok_or_else(|| anyhow::anyhow!("{SSF2_RESOURCE_CLASS} not found"))?;
     let events_ns = { let s = abc.intern_string("flash.events"); abc.intern_namespace(NS_PACKAGE, s) };
@@ -2806,7 +2933,7 @@ pub fn inject_package_error_reporter(abc: &mut Abc, doc_class: &str) -> anyhow::
     let mn_loader = q(abc, pub_ns, SSF2_RESOURCE_LOADER_FIELD);
     let mn_file = q(abc, pub_ns, SSF2_RESOURCE_FILE_FIELD);
     let mn_main = doc_class_qname(abc, doc_class);
-    let mn_root = doc_root_qname(abc, doc_class);
+    let mn_root = root.qname(abc);
     let mn_loadlog = q(abc, pub_ns, PEPTIDE_LOAD_LOG);
     let mn_sock = q(abc, pub_ns, "peptideSock");
     let mn_connected = q(abc, pub_ns, "connected");
@@ -2914,11 +3041,13 @@ pub fn inject_package_error_reporter(abc: &mut Abc, doc_class: &str) -> anyhow::
 /// So check the tree at the point the package is validated, and report each missing part BY NAME
 /// while there is still context to report it with. The game's own behaviour is untouched: this
 /// only reads, and it reads before the walk that would fail.
-pub fn inject_stage_shape_check(abc: &mut Abc, doc_class: &str) -> anyhow::Result<()> {
+pub fn inject_stage_shape_check(blocks: &mut Blocks, doc_class: &str) -> anyhow::Result<()> {
+    let root = blocks.doc_root(doc_class, "ResourceManager")?;
+    let abc = blocks.holding("ResourceManager")?;
     let pub_ns = { let s = abc.intern_string(""); abc.intern_namespace(NS_PACKAGE, s) };
     let q = |abc: &mut Abc, ns: u32, nm: &str| { let s = abc.intern_string(nm); abc.intern_qname(ns, s) };
     let mn_main = doc_class_qname(abc, doc_class);
-    let mn_root = doc_root_qname(abc, doc_class);
+    let mn_root = root.qname(abc);
     let mn_loadlog = q(abc, pub_ns, PEPTIDE_LOAD_LOG);
     let mn_sock = q(abc, pub_ns, "peptideSock");
     let mn_connected = q(abc, pub_ns, "connected");
@@ -3136,15 +3265,17 @@ fn fault_hint(file: &str, line: u32) -> Option<&'static str> {
         .map(|(_, _, why)| *why)
 }
 
-pub fn inject_error_locator(abc: &mut Abc, doc_class: &str, class_local: &str, method_name: &str,
+pub fn inject_error_locator(blocks: &mut Blocks, doc_class: &str, class_local: &str, method_name: &str,
     is_static: bool) -> anyhow::Result<()>
 {
+    let root = blocks.doc_root(doc_class, class_local)?;
+    let abc = blocks.holding(class_local)?;
     let ci = abc.find_class_by_name(class_local)
         .ok_or_else(|| anyhow::anyhow!("class {class_local} not found"))?;
     let pub_ns = { let s = abc.intern_string(""); abc.intern_namespace(NS_PACKAGE, s) };
     let q = |abc: &mut Abc, ns: u32, nm: &str| { let s = abc.intern_string(nm); abc.intern_qname(ns, s) };
     let mn_main = doc_class_qname(abc, doc_class);
-    let mn_root = doc_root_qname(abc, doc_class);
+    let mn_root = root.qname(abc);
     let mn_loadlog = q(abc, pub_ns, PEPTIDE_LOAD_LOG);
     let mn_sock = q(abc, pub_ns, "peptideSock");
     let mn_connected = q(abc, pub_ns, "connected");
@@ -3296,15 +3427,17 @@ fn line_regions(code: &[u8]) -> Vec<(u32, u32, u32)> {
 /// method to report is the one to read.
 ///
 /// Deliberately blunt. It is a probe for triaging one bad package, not something to leave on.
-pub fn inject_method_probe(abc: &mut Abc, doc_class: &str, class_local: &str, method_name: &str, is_static: bool, subject: Option<&str>)
+pub fn inject_method_probe(blocks: &mut Blocks, doc_class: &str, class_local: &str, method_name: &str, is_static: bool, subject: Option<&str>)
     -> anyhow::Result<()>
 {
+    let root = blocks.doc_root(doc_class, class_local)?;
+    let abc = blocks.holding(class_local)?;
     let ci = abc.find_class_by_name(class_local)
         .ok_or_else(|| anyhow::anyhow!("class {class_local} not found"))?;
     let pub_ns = { let s = abc.intern_string(""); abc.intern_namespace(NS_PACKAGE, s) };
     let q = |abc: &mut Abc, ns: u32, nm: &str| { let s = abc.intern_string(nm); abc.intern_qname(ns, s) };
     let mn_main = doc_class_qname(abc, doc_class);
-    let mn_root = doc_root_qname(abc, doc_class);
+    let mn_root = root.qname(abc);
     let mn_loadlog = q(abc, pub_ns, PEPTIDE_LOAD_LOG);
     let mn_sock = q(abc, pub_ns, "peptideSock");
     let mn_connected = q(abc, pub_ns, "connected");
@@ -3418,7 +3551,8 @@ pub fn inject_method_probe(abc: &mut Abc, doc_class: &str, class_local: &str, me
 /// apart by name, and nothing a hit reports afterwards carries it.
 pub const HIT_LOG_VAR: &str = "__peptideHits";
 
-pub fn inject_hit_recorder(abc: &mut Abc) -> anyhow::Result<()> {
+pub fn inject_hit_recorder(blocks: &mut Blocks) -> anyhow::Result<()> {
+    let abc = blocks.holding("Character")?;
     let ci = abc.find_class_by_name("Character")
         .ok_or_else(|| anyhow::anyhow!("hit recorder: the fighter class was not found"))?;
     let method = abc.instances[ci].traits.iter().find_map(|t| match t.data {
@@ -3473,7 +3607,8 @@ pub fn inject_hit_recorder(abc: &mut Abc) -> anyhow::Result<()> {
 /// "LIB:<getLibraryMC> STATS:<m_statObjects[char]>" to `marker`. Isolates whether
 /// the resource parse completes WITHOUT a per-frame FileStream-IO command loop
 /// competing for the event loop (the game itself loads via timers, not per-frame).
-pub fn inject_load_test(abc: &mut Abc, doc_class_local: &str, marker: &str, char_id: &str, stage_id: &str) -> anyhow::Result<()> {
+pub fn inject_load_test(blocks: &mut Blocks, doc_class_local: &str, marker: &str, char_id: &str, stage_id: &str) -> anyhow::Result<()> {
+    let abc = blocks.holding(doc_class_local)?;
     let ci = abc.find_class_by_name(doc_class_local).ok_or_else(|| anyhow::anyhow!("class not found"))?;
     let fs_ns = { let s = abc.intern_string("flash.filesystem"); abc.intern_namespace(NS_PACKAGE, s) };
     let utils_ns = { let s = abc.intern_string("flash.utils"); abc.intern_namespace(NS_PACKAGE, s) };
@@ -3569,7 +3704,8 @@ const OP_IFLT: u8 = 0x15;
 ///     state 1: wait until GameController.stageData != null, then jump the
 ///              character: Characters[0].YSpeed = -CharacterStats.JumpSpeed; state=2.
 ///     state 2: done. (Pair with inject_jump_probe to log the trajectory.)
-pub fn inject_autospawn(abc: &mut Abc, doc_class_local: &str, char_id: &str, stage_id: &str, delay_ms: u32) -> anyhow::Result<()> {
+pub fn inject_autospawn(blocks: &mut Blocks, doc_class_local: &str, char_id: &str, stage_id: &str, delay_ms: u32) -> anyhow::Result<()> {
+    let abc = blocks.holding(doc_class_local)?;
     let ci = abc.find_class_by_name(doc_class_local).ok_or_else(|| anyhow::anyhow!("class not found"))?;
     let utils_ns = { let s = abc.intern_string("flash.utils"); abc.intern_namespace(NS_PACKAGE, s) };
     let ctrl_ns = { let s = abc.intern_string(SSF2_NS_CONTROLLERS); abc.intern_namespace(NS_PACKAGE, s) };
@@ -3705,7 +3841,10 @@ const TAG_DO_ABC2: u16 = 82;
 /// Locate the single DoAbc2 tag inside a raw SWF tag stream and return
 /// (tag_start, tag_total_len, abc_offset_within_stream, abc_len). The tag body
 /// is: flags(u32 LE) + name(NUL-terminated) + abc bytes.
-fn find_doabc2(tags: &[u8]) -> anyhow::Result<(usize, usize, usize, usize)> {
+/// Every DoAbc2 tag in a tag stream, in order, as (tag start, whole tag length, abc offset, abc
+/// length).
+fn find_doabc2s(tags: &[u8]) -> anyhow::Result<Vec<(usize, usize, usize, usize)>> {
+    let mut found = Vec::new();
     let mut i = 0usize;
     while i + 2 <= tags.len() {
         let code_len = u16::from_le_bytes([tags[i], tags[i + 1]]);
@@ -3722,15 +3861,15 @@ fn find_doabc2(tags: &[u8]) -> anyhow::Result<(usize, usize, usize, usize)> {
         if code == TAG_DO_ABC2 {
             // body: flags(4) + name(NUL-terminated) + abc
             let body = &tags[body_start..body_start + len];
-            let name_end = body[4..].iter().position(|&b| b == 0)
+            let name_end = body.get(4..).and_then(|b| b.iter().position(|&b| b == 0))
                 .ok_or_else(|| anyhow::anyhow!("DoAbc2 name not NUL-terminated"))? + 4;
             let abc_off = body_start + name_end + 1;
-            let abc_len = (body_start + len) - abc_off;
-            return Ok((i, hdr + len, abc_off, abc_len));
+            found.push((i, hdr + len, abc_off, (body_start + len) - abc_off));
         }
         i = body_start + len;
     }
-    anyhow::bail!("no DoAbc2 tag found")
+    if found.is_empty() { anyhow::bail!("no DoAbc2 tag found"); }
+    Ok(found)
 }
 
 /// Read an SWF, inject the startup marker into `doc_class` ("…ssf2.Main"), and
@@ -3749,46 +3888,49 @@ pub fn patch_file(
 /// Decompress an SSF2 SWF and parse its DoAbc2 block into an [`Abc`]. The read-only
 /// front half of `patch_file_with`, shared so `peptide ssf2 doctor` checks the exact
 /// same bytecode the patch would.
-pub fn read_abc(in_swf: &Path) -> anyhow::Result<Abc> {
+pub fn read_blocks(in_swf: &Path) -> anyhow::Result<Blocks> {
     let data = std::fs::read(in_swf)?;
     let buf = swf::decompress_swf(&data[..]).map_err(|e| anyhow::anyhow!("decompress: {e}"))?;
-    let (_, _, abc_off, abc_len) = find_doabc2(&buf.data)?;
-    parse(&buf.data[abc_off..abc_off + abc_len])
+    let abcs = find_doabc2s(&buf.data)?.into_iter()
+        .map(|(_, _, off, len)| parse(&buf.data[off..off + len])).collect::<anyhow::Result<Vec<_>>>()?;
+    Ok(Blocks::new(abcs))
 }
 
 pub fn patch_file_with(
     in_swf: &Path, out_swf: &Path,
-    f: impl FnOnce(&mut Abc) -> anyhow::Result<()>,
+    f: impl FnOnce(&mut Blocks) -> anyhow::Result<()>,
 ) -> anyhow::Result<()> {
     let data = std::fs::read(in_swf)?;
     let buf = swf::decompress_swf(&data[..]).map_err(|e| anyhow::anyhow!("decompress: {e}"))?;
     let tags = &buf.data;
 
-    let (tag_start, tag_total, abc_off, abc_len) = find_doabc2(tags)?;
+    // Parse every block, inject, and write back the ones an injection touched. an untouched
+    // block's tag is copied through byte for byte.
+    let found = find_doabc2s(tags)?;
+    let mut blocks = Blocks::new(found.iter()
+        .map(|&(_, _, off, len)| parse(&tags[off..off + len])).collect::<anyhow::Result<Vec<_>>>()?);
+    f(&mut blocks)?;
 
-    // Parse → inject → re-serialize the ABC.
-    let abc_bytes = &tags[abc_off..abc_off + abc_len];
-    let mut abc = parse(abc_bytes)?;
-    f(&mut abc)?;
-    let new_abc = write(&abc);
-
-    // Rebuild the DoAbc2 tag with the new abc bytes (keep flags+name prefix).
-    // Re-emit a long-form header so we never hit the 0x3f short/long boundary.
-    let orig_code_len = u16::from_le_bytes([tags[tag_start], tags[tag_start + 1]]);
-    let orig_hdr = if (orig_code_len & 0x3f) == 0x3f { 6 } else { 2 };
-    let body_start = tag_start + orig_hdr;
-    let body_prefix = &tags[body_start..abc_off]; // flags(4) + name + NUL
-    let new_body_len = body_prefix.len() + new_abc.len();
-
-    let mut out_tags = Vec::with_capacity(tags.len() + new_abc.len());
-    out_tags.extend_from_slice(&tags[..tag_start]);
-    // long-form tag header: ((code<<6)|0x3f) as u16, then u32 length
-    let code_len = (TAG_DO_ABC2 << 6) | 0x3f;
-    out_tags.extend_from_slice(&code_len.to_le_bytes());
-    out_tags.extend_from_slice(&(new_body_len as u32).to_le_bytes());
-    out_tags.extend_from_slice(body_prefix);
-    out_tags.extend_from_slice(&new_abc);
-    out_tags.extend_from_slice(&tags[tag_start + tag_total..]);
+    let mut out_tags = Vec::with_capacity(tags.len() + 64 * 1024);
+    let mut copied = 0usize;
+    for (bi, &(tag_start, tag_total, abc_off, _)) in found.iter().enumerate() {
+        if !blocks.touched[bi] { continue; }
+        let new_abc = write(&blocks.abcs[bi]);
+        // Rebuild the DoAbc2 tag with the new abc bytes (keep flags+name prefix).
+        // Re-emit a long-form header so we never hit the 0x3f short/long boundary.
+        let orig_code_len = u16::from_le_bytes([tags[tag_start], tags[tag_start + 1]]);
+        let orig_hdr = if (orig_code_len & 0x3f) == 0x3f { 6 } else { 2 };
+        let body_prefix = &tags[tag_start + orig_hdr..abc_off]; // flags(4) + name + NUL
+        out_tags.extend_from_slice(&tags[copied..tag_start]);
+        // long-form tag header: ((code<<6)|0x3f) as u16, then u32 length
+        let code_len = (TAG_DO_ABC2 << 6) | 0x3f;
+        out_tags.extend_from_slice(&code_len.to_le_bytes());
+        out_tags.extend_from_slice(&((body_prefix.len() + new_abc.len()) as u32).to_le_bytes());
+        out_tags.extend_from_slice(body_prefix);
+        out_tags.extend_from_slice(&new_abc);
+        copied = tag_start + tag_total;
+    }
+    out_tags.extend_from_slice(&tags[copied..]);
 
     // Reconstruct a Header from the parsed HeaderExt and write a patched SWF.
     let h = &buf.header;
@@ -3808,11 +3950,49 @@ pub fn patch_file_with(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The installed game's main file for the live tests: `PEPTIDE_SSF2_SWF`, else the build
+    /// these were written against. `None` (the tests skip) when neither is there.
+    fn live_swf() -> Option<std::path::PathBuf> {
+        let p = std::env::var_os("PEPTIDE_SSF2_SWF").map(std::path::PathBuf::from).unwrap_or_else(||
+            "/Users/jimmy/Downloads/SSF2BetaMac_v1.4.0.1-standalone 2/SSF2.app/Contents/Resources/SSF2.swf".into());
+        p.exists().then_some(p)
+    }
+
+    /// The bridge goes into the installed build however it lays its code out (one block, or a
+    /// block a class): every hook finds its class, the patched file reads back whole, and what
+    /// the hooks in other classes reach the document through is declared on the document.
+    #[test]
+    fn bridge_patches_the_installed_layout() {
+        let Some(inp) = live_swf() else { eprintln!("SSF2.swf missing; skip"); return };
+        let doc = "com.mcleodgaming.ssf2.Main";
+        let outp = std::env::temp_dir().join("peptide-test-SSF2-bridge.swf");
+        patch_file_with(&inp, &outp, |b| {
+            preflight(b)?;
+            inject_socket_bridge(b, doc, "127.0.0.1", 19999)?;
+            inject_input_applicator(b, doc)?;
+            inject_ready_signal(b, doc)?;
+            inject_error_reporter(b, doc)?;
+            inject_load_error_reporter(b, doc)?;
+            inject_package_error_reporter(b, doc)
+        }).expect("patch");
+        let (before, after) = (read_blocks(&inp).expect("read"), read_blocks(&outp).expect("re-read patched"));
+        assert_eq!(before.len(), after.len(), "no block lost or added");
+        assert!(after.member_ns(doc, "peptideSock").is_some(), "the bridge socket is on the document");
+        assert!(after.member_ns("Controller", "getControlStatus").is_some());
+        // a hook in another block reads the document through a public name of the document's
+        if after.index_of(doc) != after.index_of("DisclaimerMenu") {
+            assert_eq!(after.member_ns(doc, ROOT_ALIAS).map(|(kind, _)| kind), Some(NS_PACKAGE));
+        }
+        let _ = std::fs::remove_file(&outp);
+    }
+
     #[test]
     fn patch_ssf2_marker_reparse() {
-        let inp = std::path::Path::new("/Users/jimmy/Downloads/SSF2BetaMac_v1.4.0.1-standalone 2/SSF2.app/Contents/Resources/SSF2.swf");
-        if !inp.exists() { eprintln!("SSF2.swf missing; skip"); return; }
-        let outp = std::path::Path::new("/tmp/SSF2-patched.swf");
+        let Some(inp) = live_swf() else { eprintln!("SSF2.swf missing; skip"); return };
+        let inp = inp.as_path();
+        let outp = std::env::temp_dir().join("peptide-test-SSF2-patched.swf");
+        let outp = outp.as_path();
         patch_file(inp, outp, "com.mcleodgaming.ssf2.Main",
             "/tmp/peptide_ssf2_marker.txt", "alive").expect("patch");
         // re-parse the patched SWF and the injected ABC to confirm validity
@@ -3829,9 +4009,9 @@ mod tests {
     /// the supported build. Skips cleanly when the SSF2 corpus isn't present.
     #[test]
     fn manifest_resolves_against_real_ssf2() {
-        let inp = std::path::Path::new("/Users/jimmy/Downloads/SSF2BetaMac_v1.4.0.1-standalone 2/SSF2.app/Contents/Resources/SSF2.swf");
-        if !inp.exists() { eprintln!("SSF2.swf missing; skip"); return; }
-        let abc = read_abc(inp).expect("read abc");
+        let Some(inp) = live_swf() else { eprintln!("SSF2.swf missing; skip"); return };
+        let inp = inp.as_path();
+        let abc = read_blocks(inp).expect("read blocks");
         let missing: Vec<_> = verify_symbols(&abc).into_iter().filter(|(_, ok)| !ok)
             .map(|(s, _)| s.member.map(|m| format!("{}.{m}", s.class)).unwrap_or_else(|| s.class.into()))
             .collect();
@@ -3843,13 +4023,13 @@ mod tests {
     /// inherited member), a bogus class/member does not.
     #[test]
     fn verify_detects_missing_symbols() {
-        let inp = std::path::Path::new("/Users/jimmy/Downloads/SSF2BetaMac_v1.4.0.1-standalone 2/SSF2.app/Contents/Resources/SSF2.swf");
-        if !inp.exists() { eprintln!("SSF2.swf missing; skip"); return; }
-        let abc = read_abc(inp).expect("read abc");
-        assert!(abc.find_class_by_name("NoSuchClass_xyz").is_none());
-        let ci = abc.find_class_by_name("Character").expect("Character exists");
-        assert!(class_has_member(&abc, ci, "AttackDataObj"), "inherited member resolves via super chain");
-        assert!(!class_has_member(&abc, ci, "noSuchMember_xyz"), "bogus member is reported missing");
+        let Some(inp) = live_swf() else { eprintln!("SSF2.swf missing; skip"); return };
+        let inp = inp.as_path();
+        let abc = read_blocks(inp).expect("read blocks");
+        assert!(abc.index_of("NoSuchClass_xyz").is_none());
+        assert!(abc.index_of("Character").is_some(), "Character exists");
+        assert!(class_has_member(&abc, "Character", "AttackDataObj"), "inherited member resolves via super chain");
+        assert!(!class_has_member(&abc, "Character", "noSuchMember_xyz"), "bogus member is reported missing");
     }
 }
 
