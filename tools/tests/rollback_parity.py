@@ -31,8 +31,9 @@ both must report 0 frames differing. `--skip-bench` then measures what the skips
 CPU time per simulated frame with the option off and on.
 
 usage: tools/tests/rollback_parity.py fighter [--frames=N] [--seed=S] [--baseline] [--engine-record]
-       tools/tests/rollback_parity.py fighter --skip-check [--frames=N] [--seed=S]
-       tools/tests/rollback_parity.py fighter --skip-bench [--frames=N] [--cap=N]
+       tools/tests/rollback_parity.py fighter --skip-check [--late] [--frames=N] [--seed=S]
+       tools/tests/rollback_parity.py fighter --skip-bench [--late] [--frames=N] [--cap=N] [--states=N]
+  --late  the local match confirms its frames a random distance behind, as inputs arrive online
   --baseline  also plays the ordinary match a second time: what differs between two ordinary runs
               is the harness's own noise, not rollback
   --engine-record  read the engine's own per-frame record instead (for a stock fighter, as the
@@ -139,7 +140,14 @@ def run(cid, steps, netcode, tag):
 # are not written here: they come from a local file (docs/ is not tracked), described in the
 # local engine notes. without it these two modes say so and stop.
 PROBE = os.path.join(ROOT, "docs", "rollback_probe.local.json")
-OPTION = ("PEPTIDE_ROLLBACK_IMPROVEMENTS", "PEPTIDE_ROLLBACK_SKIP", "PEPTIDE_ROLLBACK_SKIP_VERIFY", "PEPTIDE_ROLLBACK_SKIP_CAP")
+OPTION = ("PEPTIDE_ROLLBACK_IMPROVEMENTS", "PEPTIDE_ROLLBACK_SKIP", "PEPTIDE_ROLLBACK_SKIP_VERIFY", "PEPTIDE_ROLLBACK_SKIP_CAP",
+          "PEPTIDE_ROLLBACK_SKIP_STATES", "PEPTIDE_ROLLBACK_SIM_RANDOM")
+
+
+def late():
+    """`--late`: the local match confirms its frames a random distance behind, the way inputs
+    arrive online (and the way the game's own stress test runs it), instead of in step"""
+    return {"PEPTIDE_ROLLBACK_SIM_RANDOM": "1"} if "--late" in sys.argv else {}
 
 
 def probe():
@@ -169,7 +177,8 @@ def option_run(cid, tag, env, drive):
     f = V.Engine(f"rollback-{cid}-{tag}")
     try:
         f.close(final=True)
-        if f.boot(["--char", f"{cid},{cid}", "--stage", V.CHAR_STAGE_FM]) is None:
+        # one of the game's own stages: this checks the match, not a converted stage
+        if f.boot(["--char", f"{cid},{cid}", "--stage", "thespire"]) is None:
             return None
         T.entrance_over(f, ("ANIM:INTRO",))
         f.faster(SPEED)
@@ -211,7 +220,7 @@ def skip_check(cid, steps, seed):
     report = {}
     for tag, mode, what in (("verify", "1", "rollbacks the patch would have skipped, replayed anyway"),
                             ("audit", "2", "skips taken, checked when their frames were next replayed")):
-        r = option_run(cid, tag, {"PEPTIDE_ROLLBACK_IMPROVEMENTS": "1", "PEPTIDE_ROLLBACK_SKIP_VERIFY": mode}, drive)
+        r = option_run(cid, tag, dict({"PEPTIDE_ROLLBACK_IMPROVEMENTS": "1", "PEPTIDE_ROLLBACK_SKIP_VERIFY": mode}, **late()), drive)
         report[tag] = r
         c = (r or {}).get("counts")
         if not c:
@@ -262,9 +271,15 @@ def skip_bench(cid, frames):
                 "skips": int(b[1] - a[1]), "replayed": int(b[4] - a[4])}
 
     cap = opt("cap", "")
-    rows = [("off", {}),
-            ("on", dict({"PEPTIDE_ROLLBACK_IMPROVEMENTS": "1"}, **({"PEPTIDE_ROLLBACK_SKIP_CAP": cap} if cap else {}))),
-            ("on, no skip", {"PEPTIDE_ROLLBACK_IMPROVEMENTS": "1", "PEPTIDE_ROLLBACK_SKIP": "0"})]
+    on = dict({"PEPTIDE_ROLLBACK_IMPROVEMENTS": "1"}, **({"PEPTIDE_ROLLBACK_SKIP_CAP": cap} if cap else {}))
+    # the local match only confirms late with the option's patch in it, so `--late` has no "off"
+    # row of its own: the row with the skip left out is the baseline there
+    rows = ([] if late() else [("off", {})]) + [
+            ("on, no skip", dict(on, PEPTIDE_ROLLBACK_SKIP="0", **late())),
+            ("on", dict(on, **late()))]
+    if opt("states", ""):
+        # states saved ahead: measured for the record, not shipped (it fails `--skip-check --late`)
+        rows.append((f"on, {opt('states', '')} states", dict(on, PEPTIDE_ROLLBACK_SKIP_STATES=opt("states", ""), **late())))
     out = {}
     for name, env in rows:
         r = option_run(cid, "bench", env, drive)
@@ -272,7 +287,7 @@ def skip_bench(cid, frames):
         if r is None:
             print(f"{cid}: {name}: no measurement")
             continue
-        print(f"{cid}: {name:12s} {r['ms_per_frame']:.3f} ms of engine CPU per frame over {r['frames']} frames;"
+        print(f"{cid}: {name:14s} {r['ms_per_frame']:.3f} ms of engine CPU per frame over {r['frames']} frames;"
               f" {r['rollbacks']} rollbacks, {r['skips']} skipped, {r['replayed']} frames replayed")
     os.makedirs(OUT, exist_ok=True)
     json.dump(out, open(os.path.join(OUT, f"rollback-bench-{cid}.json"), "w"), indent=1)

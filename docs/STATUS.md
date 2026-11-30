@@ -2565,24 +2565,42 @@ are catalogued in the two new sections above; the items here are the main conver
   installed provides answers `LAUNCHFAIL <kind> <id>` and starts no match. a project launches
   the fighter its manifest declares, whatever the project file is called. open: the launch ack
   names the last player resolved, not player 1.
-- **rollback improvements: the replay skip is in, unverified online.** the option now also
-  skips the rollback when every input it already simulated with is what a replay would use
-  (TESTING "rollback improvements"). in a `netcode = 3` match `rollback_parity.py --skip-check`
-  passes (commandervideo: 338 skippable rollbacks replayed anyway and 174 skips audited later, 0
-  frames differing) and `--skip-bench` reads 1.56 ms of engine CPU per frame off, 1.30 on (half
-  the rollbacks skipped, about 4.4 ms each). open:
+- **rollback improvements: the replay skip is in, unverified online.** the option skips the
+  rollback when every input it already simulated with is what a replay would use (TESTING
+  "rollback improvements"). `rollback_parity.py --skip-check` passes in step and with `--late`
+  (commandervideo, two seeds late: 548 and 581 skippable rollbacks replayed anyway, 368 skips
+  audited each, 0 frames differing). what it buys, engine CPU per simulated frame, two idle
+  fighters:
+
+  | local match confirms | skip left out | skip on |
+  |---|---|---|
+  | in step | 1.68 ms | 1.37 ms |
+  | late (`--late`) | 2.45 ms | 1.58 ms |
+
+  the game's own stress test (four computer fighters, one run each through peptide) read 43.25
+  average fps off and 46.48 on. open:
   - **an online match.** the online match's rollback is its own copy and one branch of the skip
     (a remote input that arrived out of order) only exists there. it needs a patched and an
     unpatched game to play a match clean under the game's desync check before anyone calls it
     safe.
-  - **the replay itself.** the game keeps one saved state and a skip leaves it where it was, so
-    the frames are still replayed once, later, when the saved state is 8 confirmed frames
-    behind. what a skip saves is the save and the restore (3.4 and 0.8 ms against 0.35 ms for a
-    frame). saving a second state ahead of time would let the replay go too.
+  - **states saved ahead don't hold up.** a skip leaves the one saved state where it was, so the
+    frames are replayed once later, when it is 8 confirmed frames behind. saving another state
+    ahead instead (`PEPTIDE_ROLLBACK_SKIP_STATES`) takes that replay away too: 1.15 ms in step
+    and 1.22 late with 4. but a wrong guess that lands while the newest state is still ahead of
+    the confirmed frame has to restore it and then the one beneath it, and with late
+    confirmations that leaves a few frames different from what the skips recorded (1 to 12 a
+    run, in some runs and not others, with 2 states as with 4). it only happens when the fighters
+    make and remove objects (attacks, specials): the same test with movement only is clean, and
+    so is a single older state (a cap of 20). the game never restores twice in the mode it runs
+    in. so it ships with 1 state, and more needs either a way to drop the newest saved state
+    without restoring it or the reason the double restore differs.
   - **saving a state every few frames is dropped as stated.** the game does not save every
     frame in the mode it runs in; it saves once per rollback, and the skip's cap is already that
-    interval. measured at a cap of 8 / 20 / 40: 1.34 / 1.26 / 1.16 ms per frame against 1.65 off,
-    while a wrong guess replays up to that many more frames, so it stays at 8.
+    interval. measured in step at a cap of 8 / 20 / 40: 1.34 / 1.26 / 1.16 ms per frame against
+    1.65 off, while a wrong guess replays up to that many more frames, so it stays at 8.
+  - **the character harness's stage is gone from this machine.** `verify.py`'s fighter gates
+    boot `battlefieldssf2`, which went with the custom stages; reconvert and pack it before
+    running them.
 - **a compiled `.hl` path for engine-side features.** engine features with real control flow
   are hscript today. a compiled Haxe module would mean merging it into the engine's bytecode at
   patch time (the engine has no module loader), remapping every function, type and string index

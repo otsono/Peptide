@@ -327,15 +327,25 @@ game play a match clean under the game's own desync check. don't call it safe be
   changed under the match so guesses go wrong: every rollback it would have skipped is taken and
   compared frame by frame with what the skip would have kept, then the skips are taken and their
   frames compared when a later rollback replays them. both must say 0 frames differ.
-- `--skip-bench` measures it: engine CPU per simulated frame, off and on.
+- run it with `--late` too. out of the box the local match confirms its frames in step, so no
+  input ever arrives after the frame it is for; `--late` has it confirm a random distance behind,
+  the way inputs arrive online and the way the game's own stress test runs.
+- `--skip-bench` measures it: engine CPU per simulated frame, off and on. with `--late` the
+  baseline is the row with the skip left out.
 - state changed from outside the simulation (`scenario`, an `e` that sets something) is undone
   by the next rollback, patched or not. don't use those in a rollback test.
-- patch-time knobs, for telling the changes apart: `PEPTIDE_ROLLBACK_SKIP=0` leaves the skip
-  out, `PEPTIDE_ROLLBACK_SKIP_CAP=N` sets how many confirmed frames the saved state may fall
-  behind before a rollback is taken anyway (8; higher skips more and makes a wrong guess replay
-  further), `PEPTIDE_ROLLBACK_SKIP_VERIFY=1|2` builds the two checking passes.
-- both modes read the match's counters with expressions kept in `docs/rollback_probe.local.json`
-  (engine-side, so not tracked; the local engine notes say what goes in it) and skip without it.
+- both modes boot one of the game's own stages, and read the match's counters with expressions
+  kept in `docs/rollback_probe.local.json` (engine-side, so not tracked; the local engine notes
+  say what goes in it). without that file they skip.
+- patch-time knobs, for telling the changes apart:
+
+| env | does |
+|---|---|
+| `PEPTIDE_ROLLBACK_SKIP=0` | leaves the skip out |
+| `PEPTIDE_ROLLBACK_SKIP_CAP=N` | how many confirmed frames the saved state may fall behind before a rollback is taken anyway (8; higher skips more and makes a wrong guess replay further) |
+| `PEPTIDE_ROLLBACK_SKIP_VERIFY=1` / `2` | builds the two checking passes |
+| `PEPTIDE_ROLLBACK_SIM_RANDOM=1` | the local match confirms late (what `--late` sets) |
+| `PEPTIDE_ROLLBACK_SKIP_STATES=N` | keeps up to N saved states, saving one ahead instead of taking the catch-up rollback. 1 ships. more is faster and FAILS `--skip-check --late` now and then, so it is for working on, not for play (STATUS) |
 
 **is it actually animating?** ask per OBJECT, never per pixel. a whole-frame diff cannot answer
 it: parallax, the fighters and the hud move whatever the backdrop does, so a frozen element hides

@@ -7059,12 +7059,19 @@ fn inject_rollback_improvements(code: &mut Bytecode) -> anyhow::Result<()> {
             eprintln!("inject_rollback_improvements: injected inputs are not remembered per frame ({e})");
         }
     }
+    if std::env::var("PEPTIDE_ROLLBACK_SIM_RANDOM").map(|v| v == "1").unwrap_or(false) {
+        match inject_rollback_sim_random(code) {
+            Ok(()) => eprintln!("connect_edit: the local match confirms its frames late (test aid)"),
+            Err(e) => eprintln!("inject_rollback_improvements: the local match still confirms in step ({e})"),
+        }
+    }
     // the replay skip: on unless PEPTIDE_ROLLBACK_SKIP=0 (for telling the two changes apart)
     if std::env::var("PEPTIDE_ROLLBACK_SKIP").map(|v| v != "0").unwrap_or(true) {
         let opts = SkipOpts {
             cap: std::env::var("PEPTIDE_ROLLBACK_SKIP_CAP").ok().and_then(|v| v.parse().ok()).unwrap_or(SKIP_CAP),
             verify: std::env::var("PEPTIDE_ROLLBACK_SKIP_VERIFY").map(|v| v == "1").unwrap_or(false),
             audit: std::env::var("PEPTIDE_ROLLBACK_SKIP_VERIFY").map(|v| v == "2").unwrap_or(false),
+            states: std::env::var("PEPTIDE_ROLLBACK_SKIP_STATES").ok().and_then(|v| v.parse().ok()).unwrap_or(SKIP_STATES).max(1),
         };
         let mut skipping = 0;
         for class in ["pxf.core.RollbackNetworkMatch", "pxf.core.SimulatedRollbackNetworkMatch"] {
@@ -7080,17 +7087,23 @@ fn inject_rollback_improvements(code: &mut Bytecode) -> anyhow::Result<()> {
             }
         }
         if skipping > 0 {
-            eprintln!("connect_edit: rollback improvements: a replay of rightly guessed frames is skipped ({skipping} class(es), cap {}{})",
-                opts.cap, if opts.verify { ", verify only" } else if opts.audit { ", audited" } else { "" });
+            eprintln!("connect_edit: rollback improvements: a replay of rightly guessed frames is skipped ({skipping} class(es), a state every {} frames, {} kept{})",
+                opts.cap, opts.states, if opts.verify { ", verify only" } else if opts.audit { ", audited" } else { "" });
         }
     }
     Ok(())
 }
 
-/// How far the saved state may fall behind the confirmed frame before a rollback is taken
-/// anyway. A wrong guess replays from the saved state, so this bounds the extra frames it has
-/// to replay (see `inject_rollback_skip_replay`).
+/// How far the newest saved state may fall behind the confirmed frame before another is saved
+/// (or, with no room for one, a rollback is taken anyway). A wrong guess replays from a saved
+/// state, so this bounds the extra frames it has to replay (see `inject_rollback_skip_replay`).
 const SKIP_CAP: i32 = 8;
+/// How many saved states are kept at most: the one the engine keeps, and the ones saved ahead
+/// of it. 1 saves none ahead, and is what ships: with more, a rollback sometimes has to restore
+/// one state and then the one beneath it, and under late confirmations that leaves a few frames
+/// different from what a skip recorded (the audit build counts them) when the fighters are
+/// making and removing objects. the engine never restores twice in the mode it runs in.
+const SKIP_STATES: i32 = 1;
 
 struct SkipOpts {
     cap: i32,
@@ -7102,6 +7115,41 @@ struct SkipOpts {
     /// replay now leaves a different state (`PEPTIDE_ROLLBACK_SKIP_VERIFY=2`). the other half of
     /// the proof: verify shows a skip would be right, this shows the skips taken were.
     audit: bool,
+    states: i32,
+}
+
+/// Test aid (`PEPTIDE_ROLLBACK_SIM_RANDOM=1`): the local match that rolls back confirms its
+/// frames a random distance behind, as the game's own stress test has it do, so inputs arrive
+/// late the way they do online. Out of the box it confirms in step, a set number of frames at a
+/// time, and nothing ever arrives after the frame it is for.
+fn inject_rollback_sim_random(code: &mut Bytecode) -> anyhow::Result<()> {
+    use hlbc::types::{RefField, RefInt};
+    let class = "pxf.core.SimulatedRollbackNetworkMatch";
+    let statics = "pxf.core.$SimulatedRollbackNetworkMatch";
+    let statics_t = require_type(code, statics)?;
+    let rate_f = require_field(code, statics, "CONFIRM_FRAME_RATE")?;
+    let fi = |code: &Bytecode, name: &str| -> anyhow::Result<usize> {
+        let fx = require_fn(code, name, Some(class))?;
+        function_index_by_findex(code, fx).ok_or_else(|| anyhow::anyhow!("{class}.{name} has no body"))
+    };
+    let g = {
+        let f = &code.functions[fi(code, "rollbackInputChecks")?];
+        f.ops.iter().find_map(|op| match op {
+            Opcode::GetGlobal { dst, global } if f.regs[dst.0 as usize].0 == statics_t => Some(*global),
+            _ => None,
+        }).ok_or_else(|| anyhow::anyhow!("the local match's settings are not reached"))?
+    };
+    let minus_one = RefInt(add_int(code, -1));
+    let tick = fi(code, "processTick")?;
+    let f = &mut code.functions[tick];
+    let base = add_regs(f, &[statics_t, ty::int()]);
+    let (st, r) = (Reg(base), Reg(base + 1));
+    insert_ops_front(f, vec![
+        Opcode::GetGlobal { dst: st, global: g },
+        Opcode::Int { dst: r, ptr: minus_one },
+        Opcode::SetField { obj: st, field: RefField(rate_f), src: r },
+    ]);
+    Ok(())
 }
 
 /// The controls a session injects (`hold`, `press`, `seq`) are remembered per frame, so a frame
@@ -7176,12 +7224,14 @@ fn inject_rollback_input_memory(code: &mut Bytecode, g_tab: usize) -> anyhow::Re
 const SKIP_SUM: i32 = 56;
 const SKIP_KEEP: i32 = 57;
 const SKIP_INJECTED: i32 = 58;  // the controls a session injected on the frame
-const SKIP_GAP: i32 = -1;       // confirmed frames the saved state is behind by
 const SKIP_COUNT: i32 = -2;     // rollbacks skipped
 const SKIP_BAD: i32 = -3;       // verify: frames whose replay differed
 const SKIP_FROM: i32 = -4;      // verify: first frame being checked, while a check is open
 const SKIP_TO: i32 = -5;        // verify: last frame being checked
 const SKIP_CHECKED: i32 = -6;   // verify: rollbacks checked
+const SKIP_LATE: i32 = -9;      // audit: rollbacks that started from too new a state
+const SKIP_TOP: i32 = -7;       // the frame of the newest saved state
+const SKIP_DEPTH: i32 = -8;     // how many states are saved
 
 /// One rollback match class: when frames are confirmed and every input the match already
 /// simulated with is the input a replay would use, the rollback is not taken.
@@ -7202,12 +7252,24 @@ const SKIP_CHECKED: i32 = -6;   // verify: rollbacks checked
 /// - it recorded each confirmed frame's state checksum, which the other side compares. Every
 ///   tick notes its checksum too, and a skip records the noted ones for the frames it confirms:
 ///   the same values, at the same moment.
-/// - it moved the saved state up to the confirmed frame. A skip leaves it where it was, so the
-///   next real rollback replays from further back. That is correct (those frames are confirmed,
-///   and replay with their real inputs) but longer, so once the saved state is `cap` frames
-///   behind, the rollback is taken. The engine's replay records checksums for as many frames as
-///   were newly confirmed; after skips it starts further back, so the count is set from where the
-///   restored state actually is.
+/// - it moved the saved state up to the confirmed frame. A skip leaves it where it was, so a
+///   later rollback would replay from further back. That is correct (those frames are confirmed,
+///   and replay with their real inputs) but longer. So once the newest saved state is `cap`
+///   confirmed frames behind, the skip saves ANOTHER state, of the match as it stands. That one
+///   is ahead of the confirmed frame, so it is a guess too: it can be rolled back to only once
+///   every frame up to it has been confirmed, and that holds exactly when every confirmation
+///   since was skipped, because one that is not skipped takes the rollback below and throws the
+///   state away.
+///
+/// **a rollback, with states saved ahead.** The engine restores the newest saved state. If that
+/// one is past the frame the rollback has to start from (the last frame confirmed before this
+/// confirmation; or, when every guess was right and the rollback is only being taken to make
+/// room, the newly confirmed frame), the next one down is restored instead, and so on. The rest
+/// are dropped with the engine's own call for that, and the replay saves the confirmed frame's
+/// state as it always did, leaving one. The engine's replay records checksums for as many frames
+/// as were newly confirmed; it may now start further back, so the count is set from where the
+/// restored state actually is. At most `states` are kept; with no room for another, the rollback
+/// is taken.
 ///
 /// Only the mode that keeps a single saved state is touched (the one in use); the mode that
 /// saves every frame runs as it did. The engine-side detail is in docs/ENGINE_INTERNALS.local.md.
@@ -7226,6 +7288,8 @@ fn inject_rollback_skip_replay(code: &mut Bytecode, class: &str, g_tab: usize, o
     // skip's counts so a session can read them: skips taken (or, verifying, rollbacks checked)
     // and, verifying, the frames that differed
     let (f_stat_count, f_stat_bad) = (this_field(code, "flushStatesCount")?, this_field(code, "flushStatesTime")?);
+    // (auditing: rollbacks that started from a state past the frame they had to start from)
+    let f_stat_late = this_field(code, "popStateTime")?;
     {
         let o = code.types[class_t].get_type_obj().ok_or_else(|| anyhow::anyhow!("{class} is not a class"))?;
         if o.fields[f_stat_count].t.0 != t_int || o.fields[f_stat_bad].t.0 != ty::float() {
@@ -7275,6 +7339,7 @@ fn inject_rollback_skip_replay(code: &mut Bytecode, class: &str, g_tab: usize, o
         .ok_or_else(|| anyhow::anyhow!("no checksum log"))?;
     let base_tick = require_fn(code, "processTick", Some("pxf.core.Match"))?;
     let pop_state = require_fn(code, "popState", Some(class))?;
+    let (push_state, flush_states) = (require_fn(code, "pushState", Some(class))?, require_fn(code, "flushStates", Some(class))?);
     let measure_push = require_fn(code, "push", Some("pxf.util.FnMeasure"))?;
     let fun = |code: &Bytecode, name: &str| -> anyhow::Result<usize> {
         let fx = require_fn(code, name, Some(class))?;
@@ -7345,8 +7410,11 @@ fn inject_rollback_skip_replay(code: &mut Bytecode, class: &str, g_tab: usize, o
     let int = |code: &mut Bytecode, v: i32| RefInt(add_int(code, v));
     let (i0, i1, i3, i6, i8, i255) = (int(code, 0), int(code, 1), int(code, 3), int(code, 6), int(code, 8), int(code, 255));
     let (i_sum, i_keep, i_cap, i_far) = (int(code, SKIP_SUM), int(code, SKIP_KEEP), int(code, opts.cap), int(code, 200));
-    let (i_gap, i_count, i_bad, i_from, i_to, i_checked) = (int(code, SKIP_GAP), int(code, SKIP_COUNT), int(code, SKIP_BAD),
+    let (i_count, i_bad, i_from, i_to, i_checked) = (int(code, SKIP_COUNT), int(code, SKIP_BAD),
         int(code, SKIP_FROM), int(code, SKIP_TO), int(code, SKIP_CHECKED));
+    let i_late = int(code, SKIP_LATE);
+    let (i_top, i_depth, i_states) = (int(code, SKIP_TOP), int(code, SKIP_DEPTH), int(code, opts.states));
+    if code.ints[i1.0] != 1 { anyhow::bail!("no one") }
     let g_tab = RefGlobal(g_tab);
 
     // small pieces every block below is built from
@@ -7392,10 +7460,8 @@ fn inject_rollback_skip_replay(code: &mut Bytecode, class: &str, g_tab: usize, o
         a.op(Opcode::SetGlobal { global: g_tab, src: m });
         a.place(have);
         let (ops, regs) = a.finish();
-        let n = ops.len();
         add_regs(f, &regs);
         insert_ops_front(f, ops);
-        let _ = n;
     }
     // (the front insert moved everything after it)
     let front = code.functions[tick_fi].ops.iter().position(|op| matches!(op, Opcode::Call1 { fun, .. } if fun.0 == feed_process))
@@ -7417,6 +7483,16 @@ fn inject_rollback_skip_replay(code: &mut Bytecode, class: &str, g_tab: usize, o
         key_of(&mut a, &k, fr, slot);
         a.op(Opcode::Call1 { dst: sum, fun: RefFun(checksum), arg0: Reg(0) });
         put(&mut a, &k, sum);
+        // a match's first frame is where the engine saves its first state: one state, at frame one
+        let (replaying, one) = (a.reg(t_bool), a.reg(t_int));
+        a.op(Opcode::GetThis { dst: replaying, field: RefField(f_replaying) });
+        a.jtrue(replaying, end);
+        a.op(Opcode::Int { dst: one, ptr: i1 });
+        a.jnoteq(fr, one, end);
+        a.op(Opcode::Int { dst: k.key, ptr: i_top });
+        put(&mut a, &k, one);
+        a.op(Opcode::Int { dst: k.key, ptr: i_depth });
+        put(&mut a, &k, one);
         a.place(end);
         let (ops, regs) = a.finish();
         add_regs(f, &regs);
@@ -7502,24 +7578,31 @@ fn inject_rollback_skip_replay(code: &mut Bytecode, class: &str, g_tab: usize, o
         t - 5
     };
 
-    // ---- checking only: the replay is over, compare what it left with what a skip kept ----
-    if opts.verify || opts.audit {
+    // the frame a rollback has to start from, set where the decision is made and read where the
+    // states are restored
+    let target = Reg(add_regs(&mut code.functions[checks_fi], &[t_int]));
+
+    // ---- the replay is over: one state is saved, at the confirmed frame. checking: compare what
+    //      the replay left with what a skip kept ----
+    {
         let f = &mut code.functions[checks_fi];
         let at = replay_end(f)? + 1;
         let mut a = Asm::new(f.regs.len() as u32);
         let k = consts(&mut a);
+        let tail = a.label();
         let (fr, last, slot, x, y, was) = (a.reg(t_int), a.reg(t_int), a.reg(t_int), a.reg(t_int), a.reg(t_int), a.reg(t_dyn));
         let bad_f = a.reg(ty::float());
         let (end, lp, fin, bad, same) = (a.label(), a.label(), a.label(), a.label(), a.label());
         a.op(Opcode::GetGlobal { dst: k.m, global: g_tab });
         a.jnull(k.m, end);
+        if opts.verify || opts.audit {
         a.op(Opcode::Int { dst: k.key, ptr: i_from });
         get(&mut a, &k);
-        a.jnull(k.got, end);
+        a.jnull(k.got, tail);
         a.op(Opcode::SafeCast { dst: fr, src: k.got });
         a.op(Opcode::Int { dst: k.key, ptr: i_to });
         get(&mut a, &k);
-        a.jnull(k.got, end);
+        a.jnull(k.got, tail);
         a.op(Opcode::SafeCast { dst: last, src: k.got });
         a.place_loop(lp);
         a.jslt(last, fr, fin);
@@ -7548,6 +7631,14 @@ fn inject_rollback_skip_replay(code: &mut Bytecode, class: &str, g_tab: usize, o
         a.op(Opcode::Int { dst: k.key, ptr: i_from });
         a.op(Opcode::Null { dst: k.boxed });
         a.op(Opcode::Call3 { dst: k.v, fun: RefFun(tab_set), arg0: k.m, arg1: k.key, arg2: k.boxed });
+        }
+        a.place(tail);
+        a.op(Opcode::GetThis { dst: fr, field: RefField(f_confirm) });
+        a.op(Opcode::Int { dst: k.key, ptr: i_top });
+        put(&mut a, &k, fr);
+        a.op(Opcode::Int { dst: last, ptr: i1 });
+        a.op(Opcode::Int { dst: k.key, ptr: i_depth });
+        put(&mut a, &k, last);
         a.place(end);
         let (ops, regs) = a.finish();
         skip_to += ops.len();
@@ -7564,9 +7655,43 @@ fn inject_rollback_skip_replay(code: &mut Bytecode, class: &str, g_tab: usize, o
             .ok_or_else(|| anyhow::anyhow!("the single-state rollback restores nothing"))?;
         let mut a = Asm::new(f.regs.len() as u32);
         let k = consts(&mut a);
-        let (now, zero) = (a.reg(t_int), a.reg(t_int));
-        let end = a.label();
+        let (now, depth, pops) = (a.reg(t_int), a.reg(t_int), a.reg(t_int));
+        let (no_depth, more, restored, none_left) = (a.label(), a.label(), a.label(), a.label());
         a.op(Opcode::GetGlobal { dst: k.m, global: g_tab });
+        // the engine has restored the newest state. one saved past the frame this rollback has
+        // to start from is no use to it: the next one down is restored, as far as there are any.
+        // with none saved ahead, this restores nothing more and drops nothing
+        a.op(Opcode::Int { dst: depth, ptr: i1 });
+        a.op(Opcode::Int { dst: pops, ptr: i1 });
+        a.jnull(k.m, no_depth);
+        a.op(Opcode::Int { dst: k.key, ptr: i_depth });
+        get(&mut a, &k);
+        a.jnull(k.got, no_depth);
+        a.op(Opcode::SafeCast { dst: depth, src: k.got });
+        a.place(no_depth);
+        a.place_loop(more);
+        a.op(Opcode::GetThis { dst: now, field: RefField(f_cur) });
+        a.jsgte(target, now, restored);
+        a.jsgte(pops, depth, restored);
+        a.op(Opcode::Call1 { dst: k.v, fun: RefFun(pop_state), arg0: Reg(0) });
+        a.op(Opcode::Incr { dst: pops });
+        a.jalways(more);
+        a.place(restored);
+        // what is left under the restored one is older than it and never wanted again
+        a.jsgte(pops, depth, none_left);
+        a.op(Opcode::Call1 { dst: k.v, fun: RefFun(flush_states), arg0: Reg(0) });
+        a.place(none_left);
+        if opts.audit {
+            // a rollback must never start from a state past the frame it has to start from
+            let (fine, bad_f) = (a.label(), a.reg(ty::float()));
+            a.jnull(k.m, fine);
+            a.op(Opcode::GetThis { dst: now, field: RefField(f_cur) });
+            a.jsgte(target, now, fine);
+            bump(&mut a, &k, i_late);
+            a.op(Opcode::ToSFloat { dst: bad_f, src: k.t2 });
+            a.op(Opcode::SetThis { field: RefField(f_stat_late), src: bad_f });
+            a.place(fine);
+        }
         if opts.audit {
             // the frames between the restored state and the first newly confirmed one were
             // confirmed by skips: keep the checksums those recorded, to hold the replay to
@@ -7596,11 +7721,6 @@ fn inject_rollback_skip_replay(code: &mut Bytecode, class: &str, g_tab: usize, o
         a.op(Opcode::GetThis { dst: newly, field: RefField(f_confirm) });
         a.op(Opcode::GetThis { dst: now, field: RefField(f_cur) });
         a.op(Opcode::Sub { dst: newly, a: newly, b: now });
-        a.jnull(k.m, end);
-        a.op(Opcode::Int { dst: k.key, ptr: i_gap });
-        a.op(Opcode::Int { dst: zero, ptr: i0 });
-        put(&mut a, &k, zero);
-        a.place(end);
         let (ops, regs) = a.finish();
         skip_to += ops.len();
         add_regs(f, &regs);
@@ -7612,30 +7732,25 @@ fn inject_rollback_skip_replay(code: &mut Bytecode, class: &str, g_tab: usize, o
         let f = &mut code.functions[checks_fi];
         let mut a = Asm::new(f.regs.len() as u32);
         let k = consts(&mut a);
-        let (newc, oldc, cur, gap, fr, i, len, local) = (a.reg(t_int), a.reg(t_int), a.reg(t_int), a.reg(t_int),
+        let (newc, oldc, cur, fr, i, len, local) = (a.reg(t_int), a.reg(t_int), a.reg(t_int),
             a.reg(t_int), a.reg(t_int), a.reg(t_int), a.reg(t_int));
+        let (top, depth, behind, saving) = (a.reg(t_int), a.reg(t_int), a.reg(t_int), a.reg(t_int));
         let (slot, absent, lim, got_word, sum) = (a.reg(t_int), a.reg(t_int), a.reg(t_int), a.reg(t_int), a.reg(t_int));
         let e = [a.reg(t_int), a.reg(t_int), a.reg(t_int), a.reg(t_int)];
         let (arr, bytes, pl) = (a.reg(players_t), a.reg(arr_bytes_t), a.reg(t_dyn));
         let (st, grp, cgrp, d, c) = (a.reg(stream_t), a.reg(group_t), a.reg(group_t), a.reg(frame_t), a.reg(frame_t));
         let flags_of = a.reg(default_flags.2);
-        let (fall, ok, loop_f, next_f, loop_i, cont, stored, take, cmp, no_sum, have_gap) = (a.label(), a.label(), a.label(),
-            a.label(), a.label(), a.label(), a.label(), a.label(), a.label(), a.label(), a.label());
-        a.op(Opcode::GetGlobal { dst: k.m, global: g_tab });
-        a.jnull(k.m, fall);
+        let (fall, ok, loop_f, next_f, loop_i, cont, stored, take, cmp, no_sum) = (a.label(), a.label(), a.label(),
+            a.label(), a.label(), a.label(), a.label(), a.label(), a.label(), a.label());
+        // a rollback starts from the last frame confirmed before this confirmation, unless
+        // something below says otherwise
         a.op(Opcode::GetThis { dst: newc, field: RefField(f_confirm) });
         a.op(Opcode::Sub { dst: oldc, a: newc, b: newly });
+        a.op(Opcode::Mov { dst: target, src: oldc });
+        a.op(Opcode::GetGlobal { dst: k.m, global: g_tab });
+        a.jnull(k.m, fall);
         a.op(Opcode::GetThis { dst: cur, field: RefField(f_cur) });
-        // not if the saved state would fall too far behind, or the window is wider than the table
-        a.op(Opcode::Int { dst: k.key, ptr: i_gap });
-        get(&mut a, &k);
-        a.op(Opcode::Int { dst: gap, ptr: i0 });
-        a.jnull(k.got, have_gap);
-        a.op(Opcode::SafeCast { dst: gap, src: k.got });
-        a.place(have_gap);
-        a.op(Opcode::Add { dst: gap, a: gap, b: newly });
-        a.op(Opcode::Int { dst: lim, ptr: i_cap });
-        a.jslt(lim, gap, fall);
+        // not if the window is wider than the table
         a.op(Opcode::Sub { dst: k.t2, a: cur, b: oldc });
         a.op(Opcode::Int { dst: lim, ptr: i_far });
         a.jsgte(k.t2, lim, fall);
@@ -7747,6 +7862,30 @@ fn inject_rollback_skip_replay(code: &mut Bytecode, class: &str, g_tab: usize, o
             put(&mut a, &k, cur);
             None
         } else {
+            // every guess was right. is the newest saved state close enough behind?
+            let (skip, save) = (a.label(), a.label());
+            a.op(Opcode::Int { dst: saving, ptr: i0 });
+            a.op(Opcode::Int { dst: k.key, ptr: i_top });
+            get(&mut a, &k);
+            a.jnull(k.got, fall);
+            a.op(Opcode::SafeCast { dst: top, src: k.got });
+            a.op(Opcode::Int { dst: k.key, ptr: i_depth });
+            get(&mut a, &k);
+            a.jnull(k.got, fall);
+            a.op(Opcode::SafeCast { dst: depth, src: k.got });
+            a.jslt(newc, top, skip);                 // one is saved ahead and still waiting
+            a.op(Opcode::Sub { dst: behind, a: newc, b: top });
+            a.op(Opcode::Int { dst: lim, ptr: i_cap });
+            a.jslt(behind, lim, skip);
+            a.op(Opcode::Int { dst: lim, ptr: i_states });
+            a.jslt(depth, lim, save);
+            // no room to save another: take the rollback, from the newest saved state. every
+            // frame up to the confirmed one is as it was guessed, so that state is a true one
+            a.op(Opcode::Mov { dst: target, src: newc });
+            a.jalways(fall);
+            a.place(save);
+            a.op(Opcode::Int { dst: saving, ptr: i1 });
+            a.place(skip);
             // the confirmed frames' checksums go on record, as the replay would have put them
             let (lp, done) = (a.label(), a.label());
             a.place_loop(lp);
@@ -7760,10 +7899,19 @@ fn inject_rollback_skip_replay(code: &mut Bytecode, class: &str, g_tab: usize, o
             a.op(Opcode::Incr { dst: fr });
             a.jalways(lp);
             a.place(done);
-            a.op(Opcode::Int { dst: k.key, ptr: i_gap });
-            put(&mut a, &k, gap);
             bump(&mut a, &k, i_count);
             a.op(Opcode::SetThis { field: RefField(f_stat_count), src: k.t2 });
+            // save the match as it stands, ahead of the confirmed frame
+            let saved = a.label();
+            a.op(Opcode::Int { dst: lim, ptr: i0 });
+            a.jeq(saving, lim, saved);
+            a.op(Opcode::Call1 { dst: k.v, fun: RefFun(push_state), arg0: Reg(0) });
+            a.op(Opcode::Int { dst: k.key, ptr: i_top });
+            put(&mut a, &k, cur);
+            a.op(Opcode::Incr { dst: depth });
+            a.op(Opcode::Int { dst: k.key, ptr: i_depth });
+            put(&mut a, &k, depth);
+            a.place(saved);
             // the engine counted a rollback before it got here; none is being taken
             a.op(Opcode::GetThis { dst: k.t2, field: RefField(f_count) });
             a.op(Opcode::Decr { dst: k.t2 });
