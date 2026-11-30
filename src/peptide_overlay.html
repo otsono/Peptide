@@ -50,6 +50,7 @@
   .err .loc { color: #ffd07a; }
   #count { color: #ff8a8a; font-weight: 600; }
   .empty { color: #5b6472; font-style: italic; }
+  #flood { color: #ffd07a; margin: 3px 0 4px; }
 </style>
 </head>
 <body>
@@ -58,6 +59,7 @@
     <div id="state">state <b id="anim">—</b></div>
     <div id="errwrap">
       <div><span id="count">0</span> script errors</div>
+      <div id="flood" style="display:none">This many errors slows the game down: each one is logged and drawn in its console. Fix what is raising them, or relaunch with "Surface script errors in-game" unticked.</div>
       <div id="errs"><div class="empty">no errors</div></div>
     </div>
   </div>
@@ -67,14 +69,25 @@
   var recent = [];          // last N unique-ish error lines
   var MAX = 6;         // what fits the panel's height once a long one wraps to two lines
   var lastBeat = Date.now();
+  var FLOOD = 200;     // errors past which the logging itself is costing frames
+  var drawPending = false;
+  // a flood of errors is drawn a few times a second, not once per error
+  function drawSoon(){
+    if (drawPending) return;
+    drawPending = true;
+    setTimeout(function(){ drawPending = false; renderErrs(); }, 250);
+  }
 
   function esc(s){ return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
 
   function renderErrs(){
     var box = document.getElementById('errs');
     document.getElementById('count').textContent = errCount;
+    document.getElementById('flood').style.display = errCount >= FLOOD ? '' : 'none';
     if (!recent.length){ box.innerHTML = '<div class="empty">no errors</div>'; return; }
-    box.innerHTML = recent.map(function(e){
+    // the warning takes the room of the oldest lines
+    var shown = errCount >= FLOOD ? recent.slice(-3) : recent;
+    box.innerHTML = shown.map(function(e){
       // split "loc: message" so the file:line is highlighted
       var m = e.match(/^([^ ]+?:[^ ]*?:?\d*):?\s*(.*)$/);
       var loc = m ? m[1] : '';
@@ -97,7 +110,7 @@
       var msg = em[1].replace(/^Script (Interpret|Parse) Error:\s*/, '').replace(/\s*\(origin:[^)]*\)\s*$/, '');
       recent.push(msg);
       if (recent.length > MAX) recent.shift();
-      renderErrs();
+      drawSoon();
       return;
     }
 
