@@ -129,38 +129,87 @@ pub fn resolve_fraytools_exe(picked: &str) -> String {
 
 // ─── Fraymakers install ────────────────────────────────────────────────────────
 
-#[cfg(target_os = "windows")]
-fn fraymakers_root_raw() -> Option<PathBuf> {
-    // Steam's default library on Windows is <SystemDrive>\Program Files (x86)\Steam\…,
-    // NOT %APPDATA% (that's Roaming, where Steam never places games). Derive the
-    // system drive so installs on D:\ etc. resolve too.
-    let drive = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".to_string());
-    Some(
-        Path::new(&drive)
-            .join("Program Files (x86)")
-            .join("Steam")
-            .join("steamapps")
-            .join("common")
-            .join("Fraymakers"),
-    )
-}
-
-#[cfg(target_os = "macos")]
-fn fraymakers_root_raw() -> Option<PathBuf> {
-    dirs::home_dir().map(|h| {
-        h.join("Library/Application Support/Steam/steamapps/common/Fraymakers")
-    })
-}
-
-#[cfg(all(unix, not(target_os = "macos")))]
-fn fraymakers_root_raw() -> Option<PathBuf> {
-    // Steam on Linux: ~/.steam/steam/... (also ~/.local/share/Steam/...).
-    let home = dirs::home_dir()?;
-    let a = home.join(".steam/steam/steamapps/common/Fraymakers");
-    if a.is_dir() {
-        return Some(a);
+/// Steam's own install folders for this OS, most likely first. Windows puts it under the
+/// 32-bit Program Files by default (never %APPDATA%, where Steam doesn't place games); Linux has
+/// the native, Flatpak and Snap installs.
+fn steam_roots() -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    #[cfg(target_os = "windows")]
+    {
+        let drive = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".to_string());
+        for (var, fallback) in [("ProgramFiles(x86)", "Program Files (x86)"), ("ProgramFiles", "Program Files")] {
+            let base = std::env::var_os(var).map(PathBuf::from)
+                .unwrap_or_else(|| Path::new(&format!("{drive}\\")).join(fallback));
+            out.push(base.join("Steam"));
+        }
     }
-    Some(home.join(".local/share/Steam/steamapps/common/Fraymakers"))
+    #[cfg(target_os = "macos")]
+    if let Some(h) = dirs::home_dir() {
+        out.push(h.join("Library/Application Support/Steam"));
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    if let Some(h) = dirs::home_dir() {
+        for rel in [".local/share/Steam", ".steam/steam", ".steam/root",
+                    ".var/app/com.valvesoftware.Steam/.local/share/Steam", "snap/steam/common/.local/share/Steam"] {
+            out.push(h.join(rel));
+        }
+    }
+    out
+}
+
+/// every Steam library folder: each Steam install plus the extra libraries its
+/// `steamapps/libraryfolders.vdf` lists (a game on another drive lives in one of those).
+fn steam_libraries() -> Vec<PathBuf> {
+    let mut libs: Vec<PathBuf> = Vec::new();
+    for root in steam_roots() {
+        if !libs.contains(&root) { libs.push(root.clone()); }
+        let Ok(vdf) = std::fs::read_to_string(root.join("steamapps").join("libraryfolders.vdf")) else { continue };
+        for lib in library_paths(&vdf) {
+            if !libs.contains(&lib) { libs.push(lib); }
+        }
+    }
+    libs
+}
+
+/// the `"path"` entries of a `libraryfolders.vdf` (Steam escapes backslashes in it)
+fn library_paths(vdf: &str) -> Vec<PathBuf> {
+    vdf.lines().filter_map(|line| {
+        let mut q = line.split('"').skip(1).step_by(2);
+        match (q.next(), q.next()) {
+            (Some("path"), Some(v)) => Some(PathBuf::from(v.replace("\\\\", "\\"))),
+            _ => None,
+        }
+    }).collect()
+}
+
+/// the Fraymakers folder: the first Steam library that has it, else where the default
+/// library would hold it (what Setup offers before anything is installed).
+fn fraymakers_root_raw() -> Option<PathBuf> {
+    let candidates: Vec<PathBuf> = steam_libraries().into_iter()
+        .map(|l| l.join("steamapps").join("common").join("Fraymakers")).collect();
+    candidates.iter().find(|d| d.is_dir()).cloned().or_else(|| candidates.into_iter().next())
+}
+
+/// the game folder a Setup entry means. it forgives the usual slips: surrounding quotes and
+/// spaces (Explorer's "Copy as path" adds quotes), a file inside the folder (the executable or
+/// `hlboot.dat`), or a folder above it (the Steam folder, `steamapps` or `common`). an entry that
+/// fits none of those is kept as typed, so the error names what was entered.
+pub fn game_folder(entered: &str, game: &str) -> PathBuf {
+    let typed = PathBuf::from(entered.trim().trim_matches(|c| c == '"' || c == '\''));
+    let dir = if typed.is_file() { typed.parent().map(Path::to_path_buf).unwrap_or(typed.clone()) } else { typed.clone() };
+    let holds_boot = |d: &Path| ["hlboot-sdl.dat", "hlboot.dat"].iter().any(|n| d.join(n).is_file());
+    if holds_boot(&dir) { return dir; }
+    for below in [PathBuf::from(game), Path::new("common").join(game), Path::new("steamapps").join("common").join(game)] {
+        let d = dir.join(below);
+        if holds_boot(&d) { return d; }
+    }
+    if dir.is_dir() { dir } else { typed }
+}
+
+/// the closest folder to `hint` that exists: the path itself when it's a folder, its parent
+/// when it's a file, else the nearest existing ancestor. where a Browse dialog opens.
+pub fn nearest_existing_dir(hint: &Path) -> Option<PathBuf> {
+    hint.ancestors().find(|a| !a.as_os_str().is_empty() && a.is_dir()).map(Path::to_path_buf)
 }
 
 /// The Fraymakers Steam install dir, if it exists on this machine.
@@ -179,6 +228,131 @@ pub fn default_fraymakers_root() -> Option<PathBuf> {
 /// existing yet).
 pub fn fraymakers_custom_dir(char_name: &str) -> Option<PathBuf> {
     fraymakers_root().map(|r| r.join("custom").join(char_name))
+}
+
+// ─── Installed packages ──────────────────────────────────────────────────────────
+
+/// the content a package declares, as `(id, type)` pairs, read from the manifest in its header.
+/// only the header is read, so this is cheap on a package of any size.
+pub fn fra_content(path: &Path) -> Vec<(String, String)> {
+    use std::io::Read;
+    // only the script list is kept: the entities (most of a header, megabytes on a big package)
+    // are skipped over unparsed
+    #[derive(serde::Deserialize)]
+    struct Head { #[serde(default)] scripts: Vec<Script> }
+    #[derive(serde::Deserialize)]
+    struct Script { #[serde(default)] id: String, #[serde(default)] value: serde_json::Value }
+    let read = || -> Option<Vec<(String, String)>> {
+        let mut f = std::fs::File::open(path).ok()?;
+        let mut len = [0u8; 4];
+        f.read_exact(&mut len).ok()?;
+        let mut head = vec![0u8; u32::from_be_bytes(len) as usize];
+        f.read_exact(&mut head).ok()?;
+        let h: Head = serde_json::from_slice(&head).ok().or_else(|| {
+            use base64::Engine;
+            let raw = base64::engine::general_purpose::STANDARD.decode(&head).ok()?;
+            serde_json::from_slice(&raw).ok()
+        })?;
+        let manifest = h.scripts.into_iter().find(|s| s.id == "manifest")?;
+        let m: serde_json::Value = serde_json::from_str(manifest.value.as_str()?).ok()?;
+        Some(m["content"].as_array()?.iter().filter_map(|c| Some((
+            c["id"].as_str()?.to_string(), c["type"].as_str().unwrap_or("").to_string(),
+        ))).collect())
+    };
+    read().unwrap_or_default()
+}
+
+/// the fighters, stages and assists a package declares, `(id, kind)`, from a cache keyed by the
+/// file's size and modification time, so a launch reads a package's header once rather than on
+/// every boot
+fn contents_cached(path: &Path, cache: &mut serde_json::Map<String, serde_json::Value>, dirty: &mut bool) -> Vec<(String, String)> {
+    let stamp = std::fs::metadata(path).ok().map(|m| {
+        let t = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_nanos()).unwrap_or(0);
+        format!("{}:{t}", m.len())
+    }).unwrap_or_default();
+    let key = path.display().to_string();
+    if let Some(e) = cache.get(&key) {
+        if e["stamp"] == stamp.as_str() {
+            if let Some(list) = e["content"].as_array() {
+                return list.iter().filter_map(|v| Some((v[0].as_str()?.to_string(), v[1].as_str()?.to_string()))).collect();
+            }
+        }
+    }
+    let content: Vec<(String, String)> = fra_content(path).into_iter()
+        .filter(|(_, kind)| LAUNCHABLE.contains(&kind.as_str())).collect();
+    cache.insert(key, serde_json::json!({ "stamp": stamp, "content": content }));
+    *dirty = true;
+    content
+}
+
+/// the content kinds a launch names: what `custom_packages` indexes
+const LAUNCHABLE: [&str; 3] = ["character", "stage", "assist"];
+
+/// every package under a `custom` folder, at any depth, with the fighters, stages and assists it
+/// holds: `(content id, kind, package path)`. a package can sit in any folder in there, whatever
+/// the folder or the file is called, so this is where a launch learns which file holds what.
+pub fn custom_packages(custom: &Path) -> Vec<(String, String, PathBuf)> {
+    fn walk(d: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+        let Ok(rd) = std::fs::read_dir(d) else { return };
+        let mut entries: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
+        entries.sort();
+        for p in entries {
+            if p.is_dir() { if depth < 4 { walk(&p, depth + 1, out); } }
+            else if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("fra")) { out.push(p); }
+        }
+    }
+    let mut files = Vec::new();
+    walk(custom, 0, &mut files);
+    let cache_file = dirs::cache_dir().map(|d| d.join("peptide").join("packages.json"));
+    let mut cache: serde_json::Map<String, serde_json::Value> = cache_file.as_ref()
+        .and_then(|f| std::fs::read_to_string(f).ok())
+        .and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+    let mut dirty = false;
+    let out: Vec<(String, String, PathBuf)> = files.iter().flat_map(|p| contents_cached(p, &mut cache, &mut dirty)
+        .into_iter().map(move |(id, kind)| (id, kind, p.clone()))).collect();
+    // forget packages that are gone, so the cache never outgrows the folder
+    let live: std::collections::HashSet<String> = files.iter().map(|p| p.display().to_string()).collect();
+    let before = cache.len();
+    cache.retain(|k, _| live.contains(k));
+    if dirty || cache.len() != before {
+        if let Some(f) = &cache_file {
+            if let Some(d) = f.parent() { let _ = std::fs::create_dir_all(d); }
+            let _ = std::fs::write(f, serde_json::Value::Object(cache).to_string());
+        }
+    }
+    out
+}
+
+/// the fighter a FrayTools project builds: the character its library's manifest declares. a
+/// project's file name says nothing about it (one started from the character template keeps the
+/// template's id until someone changes it), so a launch asks the manifest.
+pub fn project_fighter_id(project_file: &Path) -> Option<String> {
+    let manifest = project_file.parent()?.join("library").join("manifest.json");
+    let m: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(manifest).ok()?).ok()?;
+    m["content"].as_array()?.iter()
+        .find(|c| c["type"] == "character")
+        .and_then(|c| c["id"].as_str()).map(str::to_string)
+}
+
+/// the project under `out` that builds the fighter `id`: `<out>/<id>/<id>.fraytools` or
+/// `<out>/<id>.fraytools` by name, else whichever project's manifest declares that fighter.
+pub fn find_project_for(out: &Path, id: &str) -> Option<PathBuf> {
+    if let Some(p) = find_project_file(&out.join(id)) { return Some(p); }
+    let top = out.join(format!("{id}.fraytools"));
+    if top.is_file() { return Some(top); }
+    std::fs::read_dir(out).ok()?.flatten().map(|e| e.path()).filter_map(|p| {
+        if p.is_dir() { find_project_file(&p) }
+        else { p.extension().is_some_and(|x| x == "fraytools").then_some(p) }
+    }).find(|p| project_fighter_id(p).as_deref() == Some(id))
+}
+
+/// the package that holds the `kind` (`character`, `stage`, `assist`) called `id`:
+/// `<id>/<id>.fra` when it is there, else whichever package under `custom` declares it.
+pub fn find_custom_package(custom: &Path, id: &str, kind: &str) -> Option<PathBuf> {
+    let direct = custom.join(id).join(format!("{id}.fra"));
+    if direct.is_file() { return Some(direct); }
+    custom_packages(custom).into_iter().find(|(c, k, _)| c == id && k == kind).map(|(_, _, p)| p)
 }
 
 // ─── Relative path (forward-slash, for FrayTools publishFolders) ─────────────────
@@ -387,7 +561,50 @@ pub fn keep_behind(_pid: u32) {}
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn steam_library_paths_unescape() {
+        let vdf = "\"libraryfolders\"\n{\n\t\"0\"\n\t{\n\t\t\"path\"\t\t\"C:\\\\Program Files (x86)\\\\Steam\"\n\t\t\"label\"\t\t\"\"\n\t}\n\t\"1\"\n\t{\n\t\t\"path\"\t\t\"/home/me/Games/SteamLibrary\"\n\t}\n}\n";
+        assert_eq!(library_paths(vdf), vec![
+            PathBuf::from("C:\\Program Files (x86)\\Steam"), PathBuf::from("/home/me/Games/SteamLibrary")]);
+    }
+
+    #[test]
+    fn game_folder_forgives_quotes_files_and_parents() {
+        let root = std::env::temp_dir().join(format!("peptide-gf-{}", std::process::id()));
+        let game = root.join("steamapps").join("common").join("Fraymakers");
+        std::fs::create_dir_all(&game).unwrap();
+        std::fs::write(game.join("hlboot-sdl.dat"), b"").unwrap();
+        std::fs::write(game.join("Fraymakers.exe"), b"").unwrap();
+        let q = |p: &Path| format!("  \"{}\" ", p.display());
+        assert_eq!(game_folder(&q(&game), "Fraymakers"), game);
+        assert_eq!(game_folder(&game.join("Fraymakers.exe").display().to_string(), "Fraymakers"), game);
+        assert_eq!(game_folder(&root.display().to_string(), "Fraymakers"), game);
+        assert_eq!(game_folder(&root.join("steamapps").join("common").display().to_string(), "Fraymakers"), game);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn nearest_dir_walks_up() {
+        let tmp = std::env::temp_dir();
+        assert_eq!(nearest_existing_dir(&tmp.join("no/such/folder")), Some(tmp.clone()));
+    }
+
     use super::*;
+
+    #[test]
+    fn a_project_launches_the_fighter_its_manifest_declares_not_its_file_name() {
+        let out = std::env::temp_dir().join(format!("peptide_proj_{}", std::process::id()));
+        let proj = out.join("fray_fraynkie2");
+        std::fs::create_dir_all(proj.join("library")).unwrap();
+        std::fs::write(proj.join("fraynkie.fraytools"), "{}").unwrap();
+        std::fs::write(proj.join("library").join("manifest.json"), r#"{"resourceId":"charactertemplate",
+            "content":[{"id":"charactertemplateAi","type":"characterAi"},{"id":"charactertemplate","type":"character"}]}"#).unwrap();
+        let file = proj.join("fraynkie.fraytools");
+        assert_eq!(project_fighter_id(&file).as_deref(), Some("charactertemplate"));
+        assert_eq!(find_project_for(&out, "charactertemplate"), Some(file));
+        assert_eq!(find_project_for(&out, "fraynkie"), None);
+        let _ = std::fs::remove_dir_all(&out);
+    }
 
     #[cfg(unix)]
     #[test]

@@ -53,7 +53,7 @@ pub const COMMANDS: &[Cmd] = &[
     Cmd { name: "help",    aliases: &["h", "?"],            wire: '\0',
           args: "",                              help: "list these commands + the hscript model (client-side; sends nothing)" },
     Cmd { name: "startMatch", aliases: &["spawn", "start", "launch", "s"], wire: 's',
-          args: "<char[,…]> [stage] [assist] [--versus]", help: "start a 1-4 player match (loads custom content if needed); comma-separate up to 4 characters (3-4 auto-engage versus mode; --versus forces versus for 1-2); stage/assist default to thespire/commandervideoassist" },
+          args: "<char[,…]> [stage] [assist] [--versus]", help: "start a 1-4 player match (loads custom content if needed); comma-separate up to 4 characters (3-4 auto-engage versus mode; --versus forces versus for 1-2); stage/assist default to thespire/commandervideoassist; the assist can be one per player, comma-separated (a1,a2)" },
     Cmd { name: "eval",    aliases: &["e"],                  wire: 'e',
           args: "<hscript>",                     help: "run an hscript expression in the engine and print E:<result>. This is also the default for any unrecognized line." },
     Cmd { name: "eval@",   aliases: &["e@"],                 wire: 'j',
@@ -841,15 +841,21 @@ pub fn command_to_wire(cmd: &Command) -> Translated {
             // is handled separately by `Ssf2Target::spawn` (idle dummies) and never uses this.
             // `--versus` swaps the lead byte to `S` (force versus mode); the engine dispatch
             // treats `S` and `s` identically except for the mode it selects.
+            // the assist may be one per player (`a1,a2`): player 1's is the assist slot, and each
+            // extra player carries its own as `fighter@assist`; a player with none plays player 1's
+            let assists: Vec<&str> = a.assist.as_deref().map(|s| s.split(',').map(str::trim).collect()).unwrap_or_default();
             let mut wire = String::from(if a.force_versus { "S" } else { "s" });
             if !a.characters.is_empty() { wire.push(' '); wire.push_str(a.character()); }
             if a.characters.len() > 1 {
                 wire.push(' '); wire.push_str(a.stage.as_deref().unwrap_or(FM_DEFAULT_STAGE));
-                wire.push(' '); wire.push_str(a.assist.as_deref().unwrap_or(FM_DEFAULT_ASSIST));
-                for c in &a.characters[1..] { wire.push(' '); wire.push_str(c); }
+                wire.push(' '); wire.push_str(assists.first().copied().filter(|s| !s.is_empty()).unwrap_or(FM_DEFAULT_ASSIST));
+                for (i, c) in a.characters[1..].iter().enumerate() {
+                    wire.push(' '); wire.push_str(c);
+                    if let Some(own) = assists.get(i + 1).filter(|s| !s.is_empty()) { wire.push('@'); wire.push_str(own); }
+                }
             } else {
                 if let Some(st) = &a.stage { wire.push(' '); wire.push_str(st); }
-                if let Some(asst) = &a.assist { wire.push(' '); wire.push_str(asst); }
+                if let Some(first) = assists.first().filter(|s| !s.is_empty()) { wire.push(' '); wire.push_str(first); }
             }
             Translated::Wire(wire)
         }
