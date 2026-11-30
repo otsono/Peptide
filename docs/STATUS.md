@@ -1305,6 +1305,26 @@ still open, and what decides each:
     from the entry's centre. the engine places and pans it with the plate; the piece's script
     switches its section. the tree's own copy of a declared background is dropped (the game
     makes a camera background from the library, never from the placement).
+  - a camera background with frame code of its own runs it (`camtimeline` in `stage_boot.hx`).
+    the source plays such a clip every frame whatever a stop in it says, so its code is what holds
+    it: a frame that sends it back to where it was. the stage keeps the playhead, a source frame
+    every two engine frames, runs each frame's translated code as the playhead reaches it, and
+    puts the pieces on the section it moves into. a frame whose code can send the clip somewhere
+    ends the section before it. final destination moves through its three phases on its music
+    (held at `BG1` 62, `BG2` 186, `BG3` 310, as SSF2 holds them), and castle siege's sky loops
+    15 to 25 of `transition1_loop`, both read live off SSF2. a clip placed with a loop of its own
+    keeps looping while its owner holds (final destination's clouds and lens flare).
+  - a camera background read from its library clip is centred on the clip's own origin, as the
+    source centres it (final destination's sits at 318.75, 162 of the 640 by 360 screen with the
+    camera on the stage's origin). the pieces of castle siege, crystal smash, crateria, fourside
+    and battlefield 2 sit within 45 units of it either way; final destination's widest piece sits
+    540 off it, and its backdrop drew half a view out.
+  - `getCurrentMusicInfo` answers with the stage's own track the match picked and the time into
+    it, round the loop the engine plays it on (`musicNow`; each track's length and loop point are
+    read at conversion and published as `__tracks`).
+  - a clip that hides itself on its first frame is shown by a label played on that clip, not on a
+    clip over it: crateria's terrain markers (the beacons, the slope, the safe zone) stay hidden
+    when its terrain plays `rain`, where they came out as green circled `B`s and olive shapes.
   - an SSF2 session opened on a stage alone takes SSF2's own default fighter (the other
     engine's default does not exist there, and without a fighter the stage's class never runs).
     castle siege moves top to middle at thirty seconds on both engines, and bomb factory spawns
@@ -2537,6 +2557,14 @@ are catalogued in the two new sections above; the items here are the main conver
 
 ## peptide / harness todos
 
+- **what a quick-boot launch loads.** fighters, stages and assists are found by the content their
+  package declares, in any folder under `custom/` (an index cached by file size and time, so a
+  boot costs milliseconds). whether a fighter is custom is decided as the launch runs, so a
+  session booted for a built-in can launch a custom one. a stage preloads all its media at load,
+  which is what lets it live outside `<id>/<id>.fra`. a launch naming something nothing
+  installed provides answers `LAUNCHFAIL <kind> <id>` and starts no match. a project launches
+  the fighter its manifest declares, whatever the project file is called. open: the launch ack
+  names the last player resolved, not player 1.
 - **a compiled `.hl` path for engine-side features.** engine features with real control flow
   are hscript today. a compiled Haxe module would mean merging it into the engine's bytecode at
   patch time (the engine has no module loader), remapping every function, type and string index

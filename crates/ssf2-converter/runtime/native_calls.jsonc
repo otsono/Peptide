@@ -84,6 +84,9 @@
 
   // the API's own calls (`SSF2API.print`): an empty row is a call that does nothing here
   "PeptideAPI.print": "",
+  // (a camera background set right after its clip changes: each one's place and size here are its
+  // entry's, set as the stage is converted, so there is nothing to set again)
+  "PeptideAPI.fixBG": "",
   // a stage set up for the game's quality tier: every setting is on here, so nothing is hidden
   // the stage's quality settings: at the highest (as the match runs here), the clips of its second
   // list animate whatever their own code stops (`qualityPlays`)
@@ -381,9 +384,9 @@
   "PeptideAPI.hasFeature": { "code": "false", "returns": "bool" },
   // (and their rate is none, as the source's is with items off)
   "PeptideAPI.getItemFrequency": { "code": "0", "returns": "number" },
-  // the track playing: the stage's own (STAGE_MUSIC), at the match's time in ms. this engine's music
-  // is its own, so where the source's would be is worked out
-  "PeptideAPI.getCurrentMusicInfo": { "code": "{ linkage: STAGE_MUSIC, position: match.getElapsedFrames() * 1000 / 60 }", "returns": "rect" },
+  // the track playing: the stage's own that the match picked, at the match's time in ms round its
+  // loop (`musicNow`). this engine's music is its own, so where the source's would be is worked out
+  "PeptideAPI.getCurrentMusicInfo": { "code": "musicNow(STAGE_MUSIC)", "helper": "musicNow", "returns": "rect" },
   // a point the camera keeps in its shot for a while, and let go
   "addTimedTargetPoint": { "code": "camPoint({self}, {0}, {1})", "helper": "camPoint" },
   "deleteTimedTargetPoint": { "code": "camPointGone({self}, {0})", "helper": "camPoint" },

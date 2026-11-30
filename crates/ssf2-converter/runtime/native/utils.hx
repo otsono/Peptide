@@ -1278,6 +1278,29 @@ function libUpkeep() {
 	}
 }
 
+// ---- musicNow
+// the track playing and how far into it, as the source's code asks (`getCurrentMusicInfo`): the
+// stage's own track the match picked (the stage publishes each one's id, length and loop point in ms,
+// `__tracks`; `fallback` is the track a stage's own script names first), at the match's time, round
+// the loop the engine plays it on
+function musicNow(fallback) {
+	var tracks = stage == null || stage.exports == null || stage.exports.__tracks == null ? [] : stage.exports.__tracks;
+	var id = fallback;
+	if (id == null && tracks.length > 0) id = tracks[0].id;
+	var cfg = match.getMatchSettingsConfig();
+	var m = cfg == null ? null : cfg.music;
+	if (m != null) {
+		var s = Std.string(m);
+		for (t in tracks) if (s == t.id || s.indexOf("::" + t.id) >= 0) id = t.id;
+	}
+	var at = match.getElapsedFrames() * 1000 / 60;
+	for (t in tracks) if (t.id == id && t.len > 0 && at >= t.len) {
+		var lp = t.loop > 0 && t.loop < t.len ? t.loop : 0;
+		at = lp + (at - t.len) % (t.len - lp);
+	}
+	return { linkage: id, position: at };
+}
+
 // ---- camPoint
 // a point the camera keeps in its shot for a while (`addTimedTargetPoint`, the source's units and
 // frames), and the same point let go: the engine's own point for each the source's code gives it

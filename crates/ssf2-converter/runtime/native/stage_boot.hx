@@ -25,6 +25,7 @@ function bootContainer(at) {
 	if (at.pan == true) return panContainer(at.px, at.py);
 	if (at.plane == "camera") return match.getCamera().getBackgroundContainers()[at.n];
 	if (at.plane == "background") return self.getBackgroundContainer();
+	if (at.plane == "structures") return self.getBackgroundStructuresContainer();
 	if (at.plane == "foreground") return self.getForegroundStructuresContainer();
 	return self.getBackgroundBehindContainer();
 }
@@ -214,10 +215,11 @@ function bootSegment(e, owner) {
 // ---- sectioned
 //: a sectioned piece drawn as effects: the section playing is one effect, and at its end an engine
 //: timer plays the section that follows (or the section's last frame, held, where the source
-//: stops); the stage plays a section on it by name
+//: stops); the stage plays a section on it by name. one its clip's own code moves (`driven`, a
+//: camera background the stage keeps the playhead of) loops the section it is on until moved
 function bootSectioned(e, c) {
 	var sec = e.sections;
-	var h = { exports: {}, v: null, k: -1, t: -1, dx: 0.0, dy: 0.0 };
+	var h = { exports: {}, v: null, k: -1, t: -1, dx: 0.0, dy: 0.0, driven: false };
 	var drop = function(v) { if (v != null && !v.isDisposed()) v.kill(); };
 	var show = function(anim, loop) {
 		var v = match.createVfx(new VfxStats({ spriteContent: self.getResource().getContent(e.id), animation: anim, x: e.x, y: e.y, loop: loop, timeout: -1, relativeWith: false, resizeWith: false }));
@@ -228,6 +230,7 @@ function bootSectioned(e, c) {
 		if (h.t >= 0) { self.removeTimer(h.t); h.t = -1; }
 		drop(h.v);
 		h.k = k;
+		if (h.driven) { h.v = show(sec.anims[k], true); return; }
 		var n = e.chain[k];
 		h.v = show(sec.anims[k], n == k);
 		if (n == k) return;
@@ -519,10 +522,12 @@ function phaseOf(l) {
 	}
 	return s;
 }
-// a sectioned piece sent to a label or a source frame
-function goPiece(e, v, go) {
+// a sectioned piece sent to a label or a source frame. `show`: the label is played on the piece's own
+// clip, which a clip that hides itself on its first frame is shown by (a caution sign); one sent
+// with a clip over it stays as its own code left it (crateria's terrain markers, hidden for good)
+function goPiece(e, v, go, show) {
 	var sec = e.sections;
-	if (sec == null) { if (v.exports != null) v.exports.__go = go; return; }
+	if (sec == null) { if (v.exports != null) { v.exports.__go = go; v.exports.__goShow = show; } return; }
 	var k = -1;
 	var at = 0;
 	if (Std.isOfType(go, Float) || Std.isOfType(go, Int)) {
@@ -534,7 +539,7 @@ function goPiece(e, v, go) {
 		}
 	} else k = e.labels.indexOf(go);
 	if (k < 0) return;
-	v.setVisible(true);
+	if (show) v.setVisible(true);
 	v.playAnimation(sec.anims[k]);
 	if (at > 0) v.playFrame(at + 1);
 }
@@ -655,23 +660,32 @@ function partNamed(n) {
 		p.rot = a;
 		each(function(e, v) { if (v.setRotation != null) v.setRotation(v.getRotation() + d); });
 	};
+	// (a clip whose own code the stage runs as it plays, `camtimeline`: the playhead is the stage's,
+	// and a move sent to the clip moves that playhead, which puts the pieces where it lands)
+	p.drive = null;
 	p.playLabel = function(f, stop) {
+		if (p.drive != null) { p.drive.go(f); return; }
+		p.show(f, stop);
+	};
+	p.setDriven = function(on) { each(function(e, v) { if (e.seg) v.driven = on; }); };
+	p.show = function(f, stop) {
 		if (obj != null) { if (obj.exports.__playFrame != null) obj.exports.__playFrame(f); return; }
 		if (!(Std.isOfType(f, Float) || Std.isOfType(f, Int))) {
 			var l = phaseOf(f);
-			each(function(e, v) { if (e.seg && e.labels.indexOf(l) >= 0) goPiece(e, v, l); });
+			each(function(e, v) { if (e.seg && e.labels.indexOf(l) >= 0) goPiece(e, v, l, e.path.length > 0 && e.path[e.path.length - 1] == n); });
 			return;
 		}
 		var n2 = Std.int(f) < 1 ? 1 : Std.int(f);
 		each(function(e, v) {
 			if (!own(e)) return;
-			if (e.seg) goPiece(e, v, n2);
+			if (e.seg) goPiece(e, v, n2, e.path.length > 0 && e.path[e.path.length - 1] == n);
 			else if (v.playFrame != null) { v.playFrame(n2 * 2 - 1); pieceHeld(v, stop); }
 		});
 	};
 	p.hold = function(stop) { each(function(e, v) { if (!own(e)) return; pieceHeld(v, stop); }); };
 	// the frame its clip is on, as the source counts it: its first sectioned piece's section and frame
 	p.getFrame = function() {
+		if (p.drive != null) return p.drive.at < 1 ? 1 : p.drive.at;
 		if (obj != null) return Std.int((obj.getCurrentFrame() - 1) / 2) + 1;
 		for (e in els) {
 			var v = bootBg[e.i];
@@ -699,6 +713,7 @@ function partNamed(n) {
 		return 1;
 	};
 	p.getLabel = function() {
+		if (p.drive != null) return p.drive.label();
 		for (e in els) {
 			var v = bootBg[e.i];
 			if (v == null || e.sections == null || v.getAnimation == null) continue;
@@ -736,6 +751,78 @@ function NAME() {
 	switch (f) {
 		// {cases}
 	}
+}
+
+// ---- camtimeline
+//: a camera background whose own frame code runs as it plays (PART: its name; LABELS: each label, the
+//: source frame it starts on and the last one its pieces show; TOTAL: its frames; its cases are each
+//: frame's code). the engine plays such a clip every frame, whatever a stop in it says, so what holds
+//: it is its code: a frame that sends it back where it was (final destination's `BG1`, held until the
+//: music moves on). the stage keeps the playhead, a source frame every two of this engine's, and puts
+//: the pieces on the section it moves into; each piece loops the section it is on until then
+var NAMEHead = { at: 0, t: 0, to: 0, went: false, inside: false, pending: 0, go: null, label: null };
+function NAMESection(f) {
+	var sec = null;
+	for (x in LABELS) if (x.f <= f && (sec == null || x.f >= sec.f)) sec = x;
+	return sec;
+}
+function NAMEFrame(f) {
+	switch (f) {
+		// {cases}
+	}
+}
+function NAME() {
+	var p = planePart(PART);
+	if (p == null) return;
+	var h = NAMEHead;
+	if (h.go == null) {
+		h.go = function(f) {
+			var to = -1;
+			if (Std.isOfType(f, Float) || Std.isOfType(f, Int)) to = Std.int(f);
+			else {
+				var l = phaseOf(f);
+				for (x in LABELS) if (phaseOf(x.l) == l) to = x.f;
+			}
+			if (to < 1 || to > TOTAL) return;
+			// (sent by other code: it lands as the playhead next moves)
+			if (!h.inside) { h.pending = to; return; }
+			h.went = true;
+			h.to = to;
+		};
+		h.label = function() { var s = NAMESection(h.at); return s == null ? null : s.l; };
+		p.drive = h;
+		p.setDriven(true);
+	}
+	h.t = h.t + 1;
+	if (h.at > 0 && h.t < 2) return;
+	h.t = 0;
+	var from = h.at;
+	var f = from >= TOTAL ? 1 : from + 1;
+	var jumped = false;
+	if (h.pending > 0) { f = h.pending; h.pending = 0; jumped = true; }
+	// (the frame's code may send it on, and the frame it lands on runs its own code too)
+	h.inside = true;
+	for (k in 0...4) {
+		h.went = false;
+		h.at = f;
+		NAMEFrame(f);
+		if (!h.went) break;
+		jumped = true;
+		f = h.to;
+	}
+	h.inside = false;
+	h.at = f;
+	// (sent back to the frame it was on: nothing changes)
+	if (h.at == from) return;
+	var was = NAMESection(from);
+	var now = NAMESection(h.at);
+	if (now == null) return;
+	// (played on within its section, or back to the section's start from the last frame its pieces
+	// show of it: the pieces loop it themselves)
+	if (!jumped && h.at != now.f) return;
+	if (jumped && was == now && h.at == now.f && from == now.e) return;
+	if (h.at == now.f) p.show(now.l, false);
+	else p.show(h.at, false);
 }
 
 // ---- weather

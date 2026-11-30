@@ -493,7 +493,7 @@ class Engine:
     # dying. Detected AFTER the command's mark (commands are serialised), so it belongs to this
     # command's turn. This is what stops a probe on a stage whose source throws from eating 10 s.
     _FAILFAST = re.compile(r"SCRIPTERR|Script (?:Interpret|Parse) Error|Unknown variable|\[crash\]|"
-                           r"Uncaught exception|Called from|hl_error")
+                           r"Uncaught exception|Called from|hl_error|LAUNCHFAIL")
 
     def reply(self, mark, prefix, timeout=10.0, failfast=True):
         """the first line after `mark` that the engine sent back with this prefix: what already

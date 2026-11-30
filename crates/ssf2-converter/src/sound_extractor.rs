@@ -15,6 +15,19 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::Command;
 
+/// the ffmpeg to run: the one shipped beside Peptide when there is one (a release carries its
+/// own, so sound converts on a machine that never installed it), else whichever is on `PATH`
+pub fn ffmpeg() -> std::path::PathBuf {
+    let name = if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" };
+    if let Some(dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.to_path_buf())) {
+        // beside the binary, or in a macOS bundle's Resources
+        for c in [dir.join(name), dir.join("../Resources").join(name)] {
+            if c.is_file() { return c; }
+        }
+    }
+    std::path::PathBuf::from(name)
+}
+
 // ─── Sound format constants ───────────────────────────────────────────────────
 
 const FMT_UNCOMPRESSED: u8 = 0;  // raw PCM, native (big) endian
@@ -167,7 +180,7 @@ fn convert_nellymoser_to_wav(entry: &SoundEntry, out_path: &Path) -> Result<()> 
     let tmp_flv = out_path.with_extension("tmp.flv");
     std::fs::write(&tmp_flv, &flv)?;
 
-    let output = Command::new("ffmpeg")
+    let output = Command::new(ffmpeg())
         .args(["-y", "-i"])
         .arg(&tmp_flv)
         .args(["-c:a", "pcm_s16le", "-vn"])
@@ -190,7 +203,7 @@ fn convert_mp3_to_wav(entry: &SoundEntry, out_path: &Path) -> Result<()> {
     let tmp_mp3 = out_path.with_extension("tmp.mp3");
     std::fs::write(&tmp_mp3, mp3_data)?;
 
-    let status = Command::new("ffmpeg")
+    let status = Command::new(ffmpeg())
         .args(["-y", "-i"])
         .arg(&tmp_mp3)
         .args(["-c:a", "pcm_s16le", "-vn"])
@@ -211,7 +224,7 @@ fn convert_via_flv(entry: &SoundEntry, out_path: &Path) -> Result<()> {
     let flv = build_generic_flv(entry);
     let tmp = out_path.with_extension("tmp.flv");
     std::fs::write(&tmp, &flv)?;
-    let status = Command::new("ffmpeg")
+    let status = Command::new(ffmpeg())
         .args(["-y", "-i"]).arg(&tmp)
         .args(["-c:a", "pcm_s16le", "-vn"])
         .arg(out_path)
@@ -305,7 +318,7 @@ pub fn extract_all_sounds(swf: &swf::Swf, out_dir: &Path, char_id: &str) -> Resu
     std::fs::create_dir_all(out_dir)?;
 
     // Check ffmpeg is available
-    if Command::new("ffmpeg").arg("-version")
+    if Command::new(ffmpeg()).arg("-version")
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .status().is_err()
@@ -488,7 +501,7 @@ pub fn music_track(id: &str) -> Option<MusicTrack> {
 pub fn convert_to_ogg(entry: &SoundEntry, out_path: &Path) -> Result<()> {
     let wav = out_path.with_extension("tmp.wav");
     convert_to_wav(entry, &wav)?;
-    let status = Command::new("ffmpeg")
+    let status = Command::new(ffmpeg())
         .args(["-y", "-i"]).arg(&wav)
         .args(["-vn", "-ac", "2", "-c:a", "vorbis", "-strict", "-2", "-q:a", "5"])
         .arg(out_path)
