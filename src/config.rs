@@ -162,10 +162,10 @@ impl Config {
     /// when nothing is configured and autodetect finds no install.
     pub fn ssf2_app(&self) -> Option<PathBuf> {
         if let Some(d) = std::env::var_os("PEPTIDE_SSF2_APP") {
-            return Some(PathBuf::from(d));
+            return Some(platform::ssf2_install(&d.to_string_lossy()));
         }
         if !self.ssf2_app.is_empty() {
-            return Some(PathBuf::from(&self.ssf2_app));
+            return Some(platform::ssf2_install(&self.ssf2_app));
         }
         platform::default_ssf2_app()
     }

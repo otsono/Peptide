@@ -1184,7 +1184,7 @@ fn cmd_doctor_injections(_args: &[String]) -> Result<()> {
     let app = ssf2_app();
     let swf = ssf2_swf_path(&app);
     if !swf.exists() { bail!("SSF2.swf not found at {}", swf.display()); }
-    let abc = ssf2_converter::abc_inject::read_abc(&swf)?;
+    let abc = ssf2_converter::abc_inject::read_blocks(&swf)?;
     let results = ssf2_converter::abc_inject::verify_symbols(&abc);
     let mut group = "";
     let (mut ok_n, mut miss_crit, mut miss_warn) = (0usize, 0usize, 0usize);
