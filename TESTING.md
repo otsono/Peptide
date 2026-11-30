@@ -303,6 +303,13 @@ been running for two seconds, and nothing is blended while `speed` is above 1. t
 between ticks) and read a fighter's `view.__smPx`, `view.__smCx`, `view.__smShownX` and
 `view.__smRatio` with `e`: the drawn x sits between the previous and latest x.
 
+**rollback improvements.** `peptide session --rollback` (or the launch screen's "Rollback
+improvements" checkbox) patches how a match that rolls back behaves on this machine. it is off
+by default. everything in it leaves the simulation alone, so it is safe against an opponent
+without it. what it holds: a sound that began on a frame the match replays carries on from where
+it was, where the unpatched game starts it over on every rollback. to exercise it offline, set
+`netcode = 3` in the match settings (a local match that rolls back as an online one does).
+
 **is it actually animating?** ask per OBJECT, never per pixel. a whole-frame diff cannot answer
 it: parallax, the fighters and the hud move whatever the backdrop does, so a frozen element hides
 inside a frame that "changed". take a few `tree` dumps and run `tools/anim-advanced.py`, which
