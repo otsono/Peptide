@@ -8,6 +8,7 @@
   "author": "Peptide",
   "category": "Training",
   "description": "counts the hits each fighter takes",
+  "needs_peptide": "0.10.0",
   "engines": ["fraymakers", "ssf2"],
   "changes_match": false,
   "scripts": ["main.hsx"],

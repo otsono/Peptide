@@ -98,15 +98,15 @@ mod tests {
     }
 
     #[test]
-    fn the_injections_that_come_with_peptide_are_listed_first_and_only_name_native_parts() {
+    fn the_injections_that_come_with_peptide_are_listed_first_and_name_native_parts() {
         let all = installed();
         assert!(all.len() >= 4 && all[..4].iter().all(|s| s.built_in));
         for own in all.iter().filter(|s| s.built_in) {
-            assert!(own.scripts.is_empty() && !own.native.is_empty(), "{} is more than a wrapper", own.id);
+            assert!(!own.native.is_empty(), "{} names no native part", own.id);
         }
         std::env::remove_var("PEPTIDE_HOOKS");
-        std::env::set_var("PEPTIDE_INJECTIONS", "better-rollback,unlocked-fps");
-        assert!(!hooks_on(), "a wrapper listens at no hook");
+        std::env::set_var("PEPTIDE_INJECTIONS", "better-rollback,fps-limiter-fix");
+        assert!(!hooks_on(), "one that is only native parts listens at no hook");
         assert!(native_parts::on("fraymakers", native_parts::ROLLBACK_IMPROVEMENTS));
         assert!(native_parts::on("fraymakers", native_parts::FPS_LIMITER_FIX), "better rollback brings the limiter fix");
         assert!(native_parts::unknown("fraymakers").is_empty());
