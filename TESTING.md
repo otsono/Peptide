@@ -246,6 +246,7 @@ two live checks re-measure what the converter rests on, one fighter at a time:
 | `tools/tests/soak.py fighter ...` / `--changed` / `--all` | a few thousand frames of seeded random play beside the other fighter (hits both ways, grabs, KOs), every distinct script error with its origin, load errors included. several fighters share one engine session; `--changed` plays only those whose scripts changed since their last soak or that reported something then |
 | `tools/tests/rollback_parity.py fighter [--baseline]` | a fighter that plays differently when the match rolls back: the same seeded inputs in an ordinary match and in a local one that rolls back as an online one does (`netcode = 3`), both fighters read every few frames; `--baseline` plays the ordinary one twice to show the harness's own noise |
 | `tools/tests/rollback_parity.py fighter --skip-check` / `--skip-bench` | the rollback improvements option skipping a replay it should not have (two self-checking passes, 0 frames may differ), and what the skips save in engine CPU per frame |
+| `tools/tests/rollback_parity.py fighter --same-inputs [--states=N] [--window=N] [--walk=N] [--frames=N]` | the rollback improvements option changing what a match computes: one fight, worked out inside the engine from the frame number so every launch plays it alike, run with the option off (twice, the control), on, on with late confirmations, and with N states; the checksum the engine records for each confirmed frame (what two players compare online) must match the option-off run on every frame. `--window=N` adds an option-off run with removed objects kept N ticks. `--walk=N` changes the fight |
 | `tools/tests/frame_hold.py fighter [input ...]` / `--all` | an object the source holds on one frame (its own timeline stopped) that runs here instead, or the reverse, per object the fighter's own moves put on the stage plus the fighter's own clip |
 
 `crates/ssf2-converter/tests/renamed_real_character.rs` (`cargo test --ignored the_converter_handles_a_character_it_has_never_seen`) is a different kind of check: a corpus
@@ -345,7 +346,10 @@ game play a match clean under the game's own desync check. don't call it safe be
 | `PEPTIDE_ROLLBACK_SKIP_CAP=N` | how many confirmed frames the saved state may fall behind before a rollback is taken anyway (8; higher skips more and makes a wrong guess replay further) |
 | `PEPTIDE_ROLLBACK_SKIP_VERIFY=1` / `2` | builds the two checking passes |
 | `PEPTIDE_ROLLBACK_SIM_RANDOM=1` | the local match confirms late (what `--late` sets) |
-| `PEPTIDE_ROLLBACK_SKIP_STATES=N` | keeps up to N saved states, saving one ahead instead of taking the catch-up rollback. 1 ships. more is faster and FAILS `--skip-check --late` now and then, so it is for working on, not for play (STATUS) |
+| `PEPTIDE_ROLLBACK_SKIP_STATES=N` | keeps up to N saved states (4 by default), saving one ahead instead of taking the catch-up rollback. 1 is the single state the game keeps. `--skip-check --states=N` runs the self-check with N |
+| `PEPTIDE_DISPOSE_WINDOW=N` | removed objects are kept N ticks before they are torn down (the game's 15; the option sets 48 with more than one state) |
+| `PEPTIDE_FIXED_SEED=1` | test aid behind `--same-inputs`: random numbers start over and both fighters' buttons come from the frame number, from a frame the harness names. `PEPTIDE_FIXED_WALK=N` is how many ten-frame turns they first walk together |
+| `PEPTIDE_ROLLBACK_SKIP_VERIFY=3` | the audit pass, and each frame that differs prints both sides' frame dumps (`RBDIFF` lines) |
 
 **is it actually animating?** ask per OBJECT, never per pixel. a whole-frame diff cannot answer
 it: parallax, the fighters and the hud move whatever the backdrop does, so a frozen element hides
