@@ -1,0 +1,15 @@
+// an example of playing a sound: a blip each time a hit lands. the same script on both games.
+{
+  "id": "hit-sound",
+  "name": "Hit sound",
+  "version": "0.1.0",
+  "author": "Peptide",
+  "category": "Training",
+  "description": "plays a blip each time a hit lands",
+  "needs_peptide": "0.10.0",
+  "engines": ["fraymakers", "ssf2"],
+  "changes_match": false,
+  "scripts": ["main.hsx"],
+  // the sounds it plays: files of this folder, played with Peptide.playSound("blip.wav")
+  "sounds": ["blip.wav"]
+}

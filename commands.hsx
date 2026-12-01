@@ -105,6 +105,13 @@ if (ENGINE == "fraymakers") {
     layer.addChild(b);
     return b;
   };
+  // a sound file read into something that can be played many times over
+  __readSound = function(file) {
+    return __PictureFile.fromBytes(file, __File.getBytes(file)).toSound();
+  };
+  __playSound = function(sound, volume) {
+    return sound.play(false, volume, null, null);
+  };
 
   // this engine asks a fighter to take a hit every tick the boxes meet, and the answer says
   // whether it did: (victim, box, taken). only the taken ones are hits
@@ -224,8 +231,20 @@ if (ENGINE == "ssf2") {
     return t;
   };
   __drawRemove = function(o) { if (o.parent != null) o.parent.removeChild(o); };
-  // there is one interpreter here for as long as Peptide is connected: it keeps the pictures itself
-  __pictureStore = null;
+  // there is one interpreter here for as long as Peptide is connected: it keeps what was read itself
+  __loaded = null;
+  // a sound file handed to the player to read, as a picture is
+  __readSound = function(file) {
+    var onDisk = Type.createInstance(lookup("flash.filesystem.File"), [file]);
+    var asked = Type.createInstance(lookup("flash.net.URLRequest"), [onDisk.url]);
+    var sound = Type.createInstance(lookup("flash.media.Sound"), []);
+    sound.load(asked);
+    return sound;
+  };
+  __playSound = function(sound, volume) {
+    var loudness = Type.createInstance(lookup("flash.media.SoundTransform"), [volume, 0]);
+    return sound.play(0, 0, loudness);
+  };
   // a PNG file handed to the player to read. it reads in its own time (a frame or two, more
   // for a big file), which is why this is done as the injection loads and not when it draws
   __readPicture = function(file) {
@@ -364,7 +383,13 @@ Peptide = {
   // one script telling the others: an event of its own, with whatever data it likes
   dispatchEvent: function(type, data) { return __dispatch(type, data); },
   // to Peptide itself: see "messages" below
-  send: function(channel, text) { return __send(channel, text); }
+  send: function(channel, text) { return __send(channel, text); },
+  // one of the injection's sounds (its manifest's "sounds"), by file name. volume is 0 to 1
+  playSound: function(name, volume) {
+    var at = __loadedAt(__loaded.soundNames, name);
+    if (at < 0) return null;
+    return __playSound(__loaded.sounds[at], (volume == null) ? 1 : volume);
+  }
 };
 
 // ---- overrides: a script's own version of one of the game's functions ----
@@ -384,34 +409,47 @@ Peptide = {
 // with draw.remove(it), or take everything away with draw.clear(). a colour is 0xRRGGBB.
 // nothing drawn is part of the match: it is a picture over it.
 __drawn = [];
-// the pictures injections carry (a manifest's "images"). Peptide hands each over as it loads
-// the injection, under "<injection id>/<file name>", and it is read then and there: once, for
-// as long as the game runs, so nothing is read while a match is being played. a script names
-// one by its file name alone, or in full when two injections carry a file of the same name.
+// the pictures and sounds injections carry (a manifest's "images" and "sounds"). Peptide hands
+// each over as it loads the injection, under "<injection id>/<file name>", and it is read then
+// and there: once, for as long as the game runs, so nothing is read while a match is being
+// played. a script names one by its file name alone, or in full when two injections carry a
+// file of the same name.
 //
-// what is read is kept in `__pictureStore`, which outlives this file being loaded again (a
-// new match loads it again on fraymakers), so a picture is never read twice and none is left
-// behind: there is one of each for the life of the game.
-if (__pictureStore == null) {
-  __pictureStore = { names: [], pictures: [] };
+// what is read is kept in `__loaded`, which outlives this file being loaded again (a new match
+// loads it again on fraymakers), so nothing is read twice and nothing is left behind: there is
+// one of each for the life of the game.
+if (__loaded == null) {
+  __loaded = { pictureNames: [], pictures: [], soundNames: [], sounds: [] };
 }
+// where `name` is in `names`: in full, or as the file name after an injection's id
+__loadedAt = function(names, name) {
+  var i = 0;
+  while (i < names.length) {
+    var full = names[i];
+    if (full == name || full.substr(full.length - name.length - 1) == "/" + name) {
+      return i;
+    }
+    i += 1;
+  }
+  return -1;
+};
 __addImage = function(name, file) {
-  if (__pictureStore.names.indexOf(name) < 0) {
-    __pictureStore.names.push(name);
-    __pictureStore.pictures.push(__readPicture(file));
+  if (__loaded.pictureNames.indexOf(name) < 0) {
+    __loaded.pictureNames.push(name);
+    __loaded.pictures.push(__readPicture(file));
+  }
+  return null;
+};
+__addSound = function(name, file) {
+  if (__loaded.soundNames.indexOf(name) < 0) {
+    __loaded.soundNames.push(name);
+    __loaded.sounds.push(__readSound(file));
   }
   return null;
 };
 __pictureOf = function(name) {
-  var i = 0;
-  while (i < __pictureStore.names.length) {
-    var full = __pictureStore.names[i];
-    if (full == name || full.substr(full.length - name.length - 1) == "/" + name) {
-      return __pictureStore.pictures[i];
-    }
-    i += 1;
-  }
-  return null;
+  var at = __loadedAt(__loaded.pictureNames, name);
+  return (at < 0) ? null : __loaded.pictures[at];
 };
 __drawAt = function(thing, x, y) {
   if (thing == null) return null;
