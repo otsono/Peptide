@@ -1,0 +1,19 @@
+// a blip each time a hit lands.
+//
+// the sound is a file of this injection (injection.jsonc, "sounds"). the game reads it once,
+// before the match, so playing it costs nothing mid-match. a sound is not part of the match.
+
+var BLIP = "blip.wav";
+var VOLUME = 0.6;      // 0 is silent, 1 is the file's own loudness
+
+var played = 0;
+
+Peptide.addEventListener(PeptideEvent.HIT_RECEIVED, function(event) {
+  Peptide.playSound(BLIP, VOLUME);
+  played += 1;
+});
+
+// how many it has played, for the debugger
+hitSounds = function() {
+  return "blips played: " + played;
+};
