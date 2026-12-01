@@ -131,6 +131,7 @@ const STAGE_ENGINE_PREFIX: &str = "@@stage:engine:"; // @@stage:engine:<ssf2|fra
 pub fn launch() -> std::io::Result<()> {
     #[cfg(target_os = "linux")]
     apply_default_linux_env_vars();
+    register_link_scheme();
     
     let event_loop = EventLoopBuilder::<Ev>::with_user_event().build();
     // Overlay mode (peptide todo #8): with $PEPTIDE_OVERLAY=1 the console floats ON TOP of the
@@ -417,6 +418,16 @@ pub fn launch() -> std::io::Result<()> {
             Event::UserEvent(Ev::Line(line)) => {
                 let _ = webview.evaluate_script(&format!("window.onLine && onLine({})", js_str(&line)));
             }
+            // the system handed over a link while Peptide is running (macOS does this for a
+            // link that started it, too)
+            Event::Opened { urls } => {
+                for id in urls.iter().filter_map(|url| install_asked_by(url.as_str())) {
+                    eprintln!("peptide: a link asks to install {id}");
+                    *LINK_ASKED.lock().unwrap() = Some(id.clone());
+                    let _ = webview.evaluate_script(&install_link_js(&id));
+                    window.set_focus();
+                }
+            }
             Event::UserEvent(Ev::Js(js)) => {
                 if js.contains("onReconnected") || js.contains("Failed") || js.contains("crash")
                     || js.contains("onPatchProgress") || js.contains("SSF2") {
@@ -587,9 +598,69 @@ fn send_listed_injections(proxy: &EventLoopProxy<Ev>) {
 }
 
 /// The Injections menu's messages. True when `verb` was one of them.
+// ---- peptide:// links ----
+// the marketplace's Install button is a link, `peptide://install/<id>`. the system hands it to
+// Peptide (running already, or started for it), and the Injections menu opens asking whether
+// to install that one. a link never installs anything by itself: the person says yes in the app.
+
+/// how a link to Peptide starts
+pub const LINK_SCHEME: &str = "peptide://";
+
+/// the injection a link asked for, kept until the page is there to be told
+static LINK_ASKED: Mutex<Option<String>> = Mutex::new(None);
+
+/// The injection id a link asks to install, if the link is one of ours and the id is one.
+fn install_asked_by(link: &str) -> Option<String> {
+    let id = link.strip_prefix(LINK_SCHEME)?.strip_prefix("install/")?.trim_end_matches('/');
+    let plain = !id.is_empty() && id.len() <= 64 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    plain.then(|| id.to_string())
+}
+
+/// A link Peptide was started with: remembered for the page to ask about once it has loaded.
+pub fn open_link_at_start(link: &str) {
+    if let Some(id) = install_asked_by(link) {
+        *LINK_ASKED.lock().unwrap() = Some(id);
+    }
+}
+
+/// What the page is told when a link asks for an injection.
+fn install_link_js(id: &str) -> String {
+    format!("window.onInstallLink && onInstallLink({})", js_str(id))
+}
+
+/// Make this copy of Peptide the one the system opens for peptide:// links. macOS reads it
+/// from the app bundle; Windows and Linux are told here, each time the app starts, so a copy
+/// that was moved still works.
+fn register_link_scheme() {
+    let Ok(exe) = std::env::current_exe() else { return };
+    #[cfg(target_os = "windows")]
+    {
+        let key = r"HKCU\Software\Classes\peptide";
+        let run = |args: &[&str]| { let _ = std::process::Command::new("reg").args(args).output(); };
+        run(&["add", key, "/ve", "/d", "URL:Peptide", "/f"]);
+        run(&["add", key, "/v", "URL Protocol", "/d", "", "/f"]);
+        run(&["add", &format!(r"{key}\shell\open\command"), "/ve", "/d", &format!("\"{}\" \"%1\"", exe.display()), "/f"]);
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let Some(apps) = dirs::data_dir().map(|d| d.join("applications")) else { return };
+        let entry = format!("[Desktop Entry]\nType=Application\nName=Peptide\nExec=\"{}\" %u\nNoDisplay=true\nMimeType=x-scheme-handler/peptide;\n", exe.display());
+        if std::fs::create_dir_all(&apps).is_ok() && std::fs::write(apps.join("peptide-link.desktop"), entry).is_ok() {
+            let _ = std::process::Command::new("xdg-mime").args(["default", "peptide-link.desktop", "x-scheme-handler/peptide"]).output();
+        }
+    }
+    let _ = exe;
+}
+
 fn handle_injections_verb(verb: &str, proxy: &EventLoopProxy<Ev>) -> bool {
     let Some(what) = verb.strip_prefix("@@injections:") else { return false };
-    if what == "list" {
+    if what == "link" {
+        // the page has loaded: tell it the link Peptide was started with, if there was one
+        if let Some(id) = LINK_ASKED.lock().unwrap().take() {
+            eprintln!("peptide: started by a link asking to install {id}");
+            let _ = proxy.send_event(Ev::Js(install_link_js(&id)));
+        }
+    } else if what == "list" {
         // the menu opened, or Refresh: what is installed at once, what the registry has when it answers
         send_installed_injections(proxy);
         send_listed_injections(proxy);
