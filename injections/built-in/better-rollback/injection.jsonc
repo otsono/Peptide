@@ -5,7 +5,7 @@
   "version": "1.0.0",
   "author": "otsono",
   "category": "Netplay",
-  "description": "Fixes rollback re-simulating frames it had already predicted right, and restarting sounds on every rollback. Also fixes the FPS cap running slow with vsync off (the FPS Limiter Fix).\n*Tested offline only so far.*",
+  "description": "Skips re-simulating frames the game already predicted right, keeps extra saved states so a wrong prediction replays less, and stops sounds restarting on rollback. Also fixes the FPS cap running slow with vsync off (the FPS Limiter Fix).\n*Tested offline only so far.*",
   "engines": ["fraymakers"],
   "changes_match": false,
   "native": ["rollback-improvements", "fps-limiter-fix"]
