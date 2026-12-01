@@ -7142,8 +7142,10 @@ fn insert_ops_end(f: &mut hlbc::types::Function, ops: Vec<Opcode>) {
 /// Only the pace of drawing changes, and only with vsync off (with it on the loop leaves the
 /// pace to the display). Ticks are counted from the clock as before.
 ///
-/// Written for the loop of the build this was measured on. A build whose loop is shaped
-/// otherwise is left as it is, and said so.
+/// The game ships two builds whose loops are shaped differently, and both are corrected. Only
+/// the one macOS runs has been measured; the other is corrected the same way and checked by
+/// reading the patched loop, not by running it. A loop shaped like neither is left as it is,
+/// and said so.
 fn inject_fps_limiter_fix(code: &mut Bytecode) -> anyhow::Result<()> {
     let main_loop = require_fn(code, "mainLoop", Some("hxd.$System"))?;
     let fi = function_index_by_findex(code, main_loop).ok_or_else(|| anyhow::anyhow!("the loop has no body"))?;
@@ -7160,6 +7162,7 @@ fn inject_fps_limiter_fix(code: &mut Bytecode) -> anyhow::Result<()> {
         hlbc::types::RefFloat(i)
     };
     let (one, none) = (float(code, 1.0), float(code, 0.0));
+    let code_floats = code.floats.clone();
     let f = &mut code.functions[fi];
 
     // where the loop notes the time a frame was shown: read the clock, then keep it
@@ -7169,14 +7172,32 @@ fn inject_fps_limiter_fix(code: &mut Bytecode) -> anyhow::Result<()> {
     let Opcode::Call0 { dst: kept, fun: clock } = f.ops[reads_clock].clone() else {
         anyhow::bail!("the loop is not shaped as expected");
     };
-    // the loop also gets there without showing a frame, by a jump: the clock has to be read
-    // before that jump is decided, so both ways have a reading from before the frame is shown
-    let decides = (0..reads_clock).find(|&j| jump_target(j, &f.ops[j]) == Some(reads_clock))
-        .ok_or_else(|| anyhow::anyhow!("this build's loop paces itself another way: left as it is"))?;
+    // where the clock is read instead, before the frame is shown. the loop comes in two shapes:
+    // - one gets to the note without showing a frame, by a jump: the clock is read before that
+    //   jump is decided, so both ways have a reading from before the frame is shown
+    // - the other waits in a loop of its own and then always shows the frame: the clock is read
+    //   as that wait ends
+    let skips_showing = (0..reads_clock).find(|&j| jump_target(j, &f.ops[j]) == Some(reads_clock));
+    let wait_ends = f.ops[..reads_clock].iter().rposition(|op| matches!(op, Opcode::JAlways { offset } if *offset < 0));
+    let read_at = match (skips_showing, wait_ends) {
+        (Some(decides), _) => decides,
+        (None, Some(wait_end)) => {
+            // this wait lets a frame go a little early, to make up for the time showing took.
+            // with that time now counted, "a little early" becomes "not early"
+            let wait_start = jump_target(wait_end, &f.ops[wait_end]).unwrap_or(0);
+            if let Some(Opcode::Float { ptr, .. }) = wait_start.checked_sub(1).and_then(|before| f.ops.get_mut(before)) {
+                if code_floats.get(ptr.0).is_some_and(|early| *early > 0.0 && *early < 0.01) {
+                    *ptr = none;
+                }
+            }
+            wait_end + 1
+        }
+        (None, None) => anyhow::bail!("this build's loop paces itself another way: left as it is"),
+    };
 
     let before_shown = Reg(add_regs(f, &[f.regs[kept.0 as usize].0]));
     f.ops[reads_clock] = Opcode::Mov { dst: kept, src: before_shown };
-    let mut blocks = vec![(decides, vec![Opcode::Call0 { dst: before_shown, fun: clock }])];
+    let mut blocks = vec![(read_at, vec![Opcode::Call0 { dst: before_shown, fun: clock }])];
 
     // The sleep between frames runs a little long every time, and as shipped nothing makes it
     // up, so each frame is late by that much. The loop already keeps count of the time it owes
