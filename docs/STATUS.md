@@ -2656,13 +2656,11 @@ are catalogued in the two new sections above; the items here are the main conver
     `--skip-check` is clean with 2 and 4 states in step and late, and `--same-inputs` gives the
     option-off checksums on every frame with 1 and 4 states. local evidence only: the online
     match against an unpatched game is still owed.
-  - **TODO: converted content is not usable under rollback yet.** only mario is measured so far. `--skip-check --late` on mario: of the rollbacks
-    replayed with nothing skipped, 252 frames come out different from their first run, and
-    `--same-inputs` parts from the option-off run at frame 195 with 1 state as with 4. the
-    game's own fighters (commandervideo, octodad) show 0 on both, so this is the converted
-    scripts keeping something a rollback does not restore, and it would part two unpatched
-    players as well. not found yet. `rollback_parity.py mario` without a mode stops on a trace
-    export converted fighters no longer have.
+  - **TODO: converted content under rollback is only measured on mario.** `--same-inputs` gives
+    mario the same checksum on every frame with the option off and on (the rollback row at the
+    top). `--skip-check --late` on mario is not measured, and no other converted fighter is.
+    `rollback_parity.py mario` without a mode stops on a trace export converted fighters no
+    longer have.
   - **saving a state every few frames is dropped as stated.** the game does not save every
     frame in the mode it runs in; it saves once per rollback, and the skip's cap is already that
     interval. measured in step at a cap of 8 / 20 / 40: 1.34 / 1.26 / 1.16 ms per frame against
