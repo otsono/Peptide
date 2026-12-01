@@ -427,6 +427,15 @@ pub fn install_patched(port: u16, fastboot: Option<(&str, &str)>) -> Result<Path
                 crate::injections::override_left_out(format!("the event {} is not on this build of the game: nothing will hear it ({e})", s("name")));
             }
         }
+        // an injection that changes the match keeps the game offline, by the game's own switch
+        // for it: the menu draws its online entry as unavailable and choosing it does nothing
+        if crate::injections::native_parts::on("ssf2", crate::injections::native_parts::OFFLINE_ONLY)
+            || crate::injections::native_parts::changes_the_match("ssf2")
+        {
+            if let Err(e) = ssf2_converter::abc_inject::set_class_flag(abc, "Config", "mode_online", false) {
+                crate::injections::override_left_out(format!("online play could not be switched off on this build of the game ({e})"));
+            }
+        }
         // the functions this launch's injections override (injections/overrides.rs)
         for wanted in crate::injections::overrides("ssf2") {
             if let Err(e) = ssf2_converter::abc_inject::inject_script_override(abc, &wanted.class, &wanted.function, &wanted.key(), wanted.args.len()) {
