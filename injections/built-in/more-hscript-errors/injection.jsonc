@@ -6,7 +6,7 @@
   "version": "1.0.0",
   "author": "otsono",
   "category": "Debugging",
-  "description": "Shows script errors the game would swallow, with their line and where they came from, in the game's console.",
+  "description": "Shows script errors the game normally hides, with line numbers, in the in-game console.",
   "engines": ["fraymakers"],
   "changes_match": false,
   "on_by_default": true,
