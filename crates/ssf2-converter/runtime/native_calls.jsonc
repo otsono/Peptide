@@ -96,6 +96,8 @@
   // a number from the match's own random, which a rollback replays alike
   "PeptideAPI.random": { "code": "Random.getFloat(0, 1)", "returns": "number" },
   "PeptideAPI.randomInteger": { "code": "Random.getInt({0}, {1})", "returns": "number" },
+  // the language's own random is not there on the Fraymakers side, and would not replay alike
+  "Math.random": { "code": "Random.getFloat(0, 1)", "returns": "number" },
   "PeptideAPI.getCamera": { "code": "match.getCamera()", "returns": "object" },
   "PeptideAPI.playSound": { "code": "AudioClip.play(self.getResource().getContent({0}))", "returns": "object" },
   "PeptideAPI.stopSound": "if ({0} != null && !Std.isOfType({0}, Float)) {0}.stop()",
