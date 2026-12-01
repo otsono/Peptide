@@ -246,7 +246,7 @@ two live checks re-measure what the converter rests on, one fighter at a time:
 | `tools/tests/soak.py fighter ...` / `--changed` / `--all` | a few thousand frames of seeded random play beside the other fighter (hits both ways, grabs, KOs), every distinct script error with its origin, load errors included. several fighters share one engine session; `--changed` plays only those whose scripts changed since their last soak or that reported something then |
 | `tools/tests/rollback_parity.py fighter [--baseline]` | a fighter that plays differently when the match rolls back: the same seeded inputs in an ordinary match and in a local one that rolls back as an online one does (`netcode = 3`), both fighters read every few frames; `--baseline` plays the ordinary one twice to show the harness's own noise |
 | `tools/tests/rollback_parity.py fighter --skip-check` / `--skip-bench` | the rollback improvements option skipping a replay it should not have (two self-checking passes, 0 frames may differ), and what the skips save in engine CPU per frame |
-| `tools/tests/rollback_parity.py fighter --same-inputs [--states=N] [--window=N] [--walk=N] [--frames=N]` | the rollback improvements option changing what a match computes: one fight, worked out inside the engine from the frame number so every launch plays it alike, run with the option off (twice, the control), on, on with late confirmations, and with N states; the checksum the engine records for each confirmed frame (what two players compare online) must match the option-off run on every frame. `--window=N` adds an option-off run with removed objects kept N ticks. `--walk=N` changes the fight |
+| `tools/tests/rollback_parity.py fighter --same-inputs [--states=N] [--window=N] [--walk=N] [--frames=N]` | the rollback improvements option changing what a match computes: one fight, worked out inside the engine from the frame number so every launch plays it alike, run with the option off (twice, the control), on, on with late confirmations, and with N states; the checksum the engine records for each confirmed frame (what two players compare online) must match the option-off run on every frame. `--window=N` adds an option-off run with removed objects kept N ticks. `--walk=N` changes the fight. `--hooks` adds a run with the hook points in, and `--inject=<id> [--ask="<script>"]` runs with that injection listening (`injections/hook-probe` listens at every hook and only reads; `--ask` prints what it answers, to show it ran) |
 | `tools/tests/frame_hold.py fighter [input ...]` / `--all` | an object the source holds on one frame (its own timeline stopped) that runs here instead, or the reverse, per object the fighter's own moves put on the stage plus the fighter's own clip |
 
 `crates/ssf2-converter/tests/renamed_real_character.rs` (`cargo test --ignored the_converter_handles_a_character_it_has_never_seen`) is a different kind of check: a corpus
@@ -503,6 +503,36 @@ the full command surface -- the tiny friendly vocabulary (`spawn`, `eval`, `hold
 unrecognized runs as an hscript expression against the live match) -- is documented once in
 [`docs/PEPTIDE_GUIDE.md`](docs/PEPTIDE_GUIDE.md) "Commands -- and the hscript model". type
 `peptide help` for the live list. below are only the testing-workflow specifics.
+
+on SSF2 a line is run by the script interpreter Peptide adds to the game, with the names
+`commands.hsx` gives its objects; `PEPTIDE_SSF2_WALK=1` sends lines to the bridge's own walk
+instead (the path before the interpreter, and still the fallback). `e EV <script>` reaches the
+interpreter with no fallback. rebuild the interpreter with `src/ssf2_interp/build.sh` (needs
+haxe; the built file is checked in).
+
+hooks (`hooks.jsonc`) are in the game only for a launch that runs an injection or is started with
+`--hooks`; otherwise the game's functions are untouched. with them in, try one from the debugger
+on either engine:
+`e __n = 0; on("tick", function(m) { __n += 1; }); 1`, `tick 30`, `e __n`, then
+`e off("tick", null)`. a listener that throws does not stop the game: Fraymakers reports it as a
+script error, SSF2 keeps it for `e hookErrors()`.
+
+an injection is a folder with an `injection.jsonc` and scripts (the manifest's fields are at the
+top of `src/injections.rs`; `injections/hit-counter` is a worked one). it runs inside the game on a
+launch that names it, and can add to Peptide too:
+
+| what | how |
+|---|---|
+| install from a folder | `peptide injection install <folder>` (into `peptide injection dir`; `PEPTIDE_INJECTIONS_DIR` moves it) |
+| install from the registry | `peptide injection browse`, then `peptide injection get <id>`. every file is checked against the index's checksum. `PEPTIDE_INJECTIONS_INDEX` names another index (a `file://` one while working on the registry) |
+| run on a launch | `peptide session --inject a,b` (the same on `peptide ssf2 session`). in the app, the Injections menu (the header's button, or Change… in the launch dialog) holds which are on and keeps it between runs |
+| scripts and hooks | its scripts load after `commands.hsx`, its hook rows join `hooks.jsonc`'s. one that fails to load leaves the rest standing and is kept in `e __injectionError` |
+| a command in Peptide | `"peptide": { "commands": [...] }`: a word typed at the debugger runs the injection's script. Peptide's own words win. listed by `help` |
+| a panel in the app | `"peptide": { "panels": [...] }`: shows the latest thing the script told Peptide on that channel, `tell("channel", text)`, from a hook or anywhere. on a command-line session `e toldFeed()` prints what was told as `TOLD:` lines |
+
+three injections come with Peptide and are changes it makes itself as it patches, not scripts:
+`better-rollback`, `unlocked-fps` (both off until ticked) and `more-hscript-errors` (on until
+unticked). `--rollback` and `--smooth` on a session still switch the first two.
 
 per-state-change animation telemetry streams as `ANIM:<state>` (the bridge dedups to changes
 only), the animation-capture readback (criterion #5).

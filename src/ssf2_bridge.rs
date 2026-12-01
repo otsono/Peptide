@@ -183,6 +183,7 @@ pub fn accept_engine(listener: &TcpListener, secs: u64) -> Result<()> {
                     }
                 });
                 *CONN.lock().unwrap_or_else(|e| e.into_inner()) = Some(SockConn { writer });
+                SCRIPT_LOADED.store(false, Ordering::Relaxed);
                 return Ok(());
             }
             Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
@@ -195,7 +196,11 @@ pub fn accept_engine(listener: &TcpListener, secs: u64) -> Result<()> {
 }
 
 /// Drop the current connection (on disconnect / before a fresh boot).
+/// Whether this connection's engine has been given the command script yet.
+pub static SCRIPT_LOADED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 pub fn disconnect() {
+    SCRIPT_LOADED.store(false, Ordering::Relaxed);
     *CONN.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
@@ -378,6 +383,11 @@ pub fn send(args: &[String]) -> Result<()> {
 /// `peptide ssf2 session` — boot the patched app (echo handler for now) and run
 /// the control-file command loop, mirroring each result to out.log.
 pub fn session(args: &[String]) -> Result<()> {
+    // read by the patch this launch makes and by the script loading after it
+    if args.iter().any(|a| a == "--hooks") { std::env::set_var("PEPTIDE_HOOKS", "1"); }
+    if let Some(ids) = arg_val(args, "--inject") {
+        crate::injections::launch_with(&ids);
+    }
     let dir = session_dir(args);
     std::fs::create_dir_all(&dir)?;
     let control = dir.join("control");
@@ -480,6 +490,14 @@ pub fn session(args: &[String]) -> Result<()> {
     };
     slog(if ready { "[ssf2-session] engine READY — peptide ssf2 tell \"<cmd>\"" }
          else { "[ssf2-session] engine never settled — accepting commands anyway" });
+
+    // an injection listens from the start, not from the first line somebody types
+    if ready && std::env::var("PEPTIDE_INJECTIONS").is_ok_and(|v| !v.trim().is_empty()) {
+        match crate::ssf2_target::Ssf2Target::new().load_scripts() {
+            Ok(_) => slog("[ssf2-session] injections loaded"),
+            Err(e) => slog(&format!("[ssf2-session] injections did not load: {e}")),
+        }
+    }
 
     // Quick boot (headless): just like the Fraymakers `session --char`, land straight in a
     // match instead of parking the bridge at the boot screen. The match-launch (SPAWN +

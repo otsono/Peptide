@@ -485,6 +485,14 @@ pub fn parse(line: &str) -> Command {
         }
     }
 
+    // a word one of this launch's injections adds runs that injection's script in the game.
+    // Peptide's own words come first: an injection cannot take one over.
+    if lookup(head).is_none() {
+        if let Some(script) = crate::injections::expand_command(head, &rest) {
+            return Command::Eval(script);
+        }
+    }
+
     if let Some(cmd) = lookup(head) {
         match cmd.name {
             "help" => return Command::Help,
@@ -1027,6 +1035,10 @@ pub const MATCH_STATUS_TAG: &str = "MATCHSTATUS:";
 /// polled, so it lands once per character rather than every tick.
 pub const ICON_TAG: &str = "ICON:";
 
+/// What injections told Peptide: the reply to a polled `e toldFeed()`, `TOLD:` and then one
+/// `<channel>|<text>` per thing told, tab-separated. It goes to the app's panels, not the chat.
+pub const TOLD_TAG: &str = "TOLD:";
+
 /// If `line` is a channel line, return `(channel_name, payload)`. The engine wraps eval
 /// replies as `E:<result>`, so a polled `e matchStatus()` arrives as `E:MATCHSTATUS:<…>`;
 /// we look through the `E:` prefix. Used by the GUI (to route) and the CLI (to suppress).
@@ -1034,6 +1046,7 @@ pub fn channel_payload(line: &str) -> Option<(&'static str, &str)> {
     let l = line.strip_prefix("E:").unwrap_or(line);
     if let Some(p) = l.strip_prefix(MATCH_STATUS_TAG) { return Some(("matchStatus", p)); }
     if let Some(p) = l.strip_prefix(ICON_TAG) { return Some(("charIcon", p)); }
+    if let Some(p) = l.strip_prefix(TOLD_TAG) { return Some(("told", p)); }
     None
 }
 
@@ -1130,6 +1143,14 @@ pub fn help_text() -> String {
     for c in COMMANDS {
         let al = if c.aliases.is_empty() { String::new() } else { format!(" [{}]", c.aliases.join(", ")) };
         out.push_str(&format!("  {:<8}{:<22} {:<26} {}\n", c.name, al, c.args, c.help));
+    }
+    // the words this launch's injections add
+    let added = crate::injections::added_commands();
+    if !added.is_empty() {
+        out.push_str("\nFrom this launch's injections:\n");
+        for command in added {
+            out.push_str(&format!("  {:<30} {}\n", command.name, command.help));
+        }
     }
     out.push_str("\nEverything else is hscript, run in the engine's own interpreter via `e`.\n");
     out.push_str("Live character access (explicit target — no hidden player 0):\n");

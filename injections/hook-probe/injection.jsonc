@@ -1,0 +1,14 @@
+// a test injection: it listens at every hook and only reads. `rollback_parity.py --same-inputs
+// --inject=hook-probe --ask="hookProbe()"` holds a match running it to the checksums of one
+// that is not: a listener that only reads must not change what a match computes.
+{
+  "id": "hook-probe",
+  "name": "Hook probe",
+  "version": "0.1.0",
+  "author": "Peptide",
+  "category": "Testing",
+  "description": "listens at every hook and counts; changes nothing",
+  "engines": ["fraymakers", "ssf2"],
+  "changes_match": false,
+  "scripts": ["main.hsx"]
+}

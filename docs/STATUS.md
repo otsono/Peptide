@@ -2557,6 +2557,29 @@ are catalogued in the two new sections above; the items here are the main conver
 
 ## peptide / harness todos
 
+- **one script language on both engines, hooks, injections.** a line typed at the debugger is the
+  same script on Fraymakers and SSF2 (`commands.hsx`, one file; SSF2 is given the interpreter).
+  `hooks.jsonc` lists where each engine tells scripts something happened (`tick`, `state`, `hit`
+  on both; `tickEnd`, `input` on Fraymakers). an injection is a folder of scripts and hook rows a
+  launch runs (`peptide injection`, `--inject`, the app's Injections menu), and it can add words
+  to the debugger and panels to the app that hear from the game's hooks (`tell`). the menu is a
+  table of Peptide's own three (better rollback, unlocked fps, more hscript errors, which left the
+  launch dialog), the installed ones, and what the registry lists, by category and author. hook
+  points go in only for a launch with a script injection or `--hooks`: with neither, the hooked
+  functions are the game's own, op for op. with them in and an injection listening at every hook
+  and only reading (`injections/hook-probe`), every confirmed frame's checksum is the option-off
+  run's (2360 frames, rollback improvements off and on). an injection that writes to the match is
+  another matter: `changes_match` is what it declares, nothing enforces it yet. open:
+  - the registry is `otsono/peptide-injections` by default and does not exist yet: its files are
+    laid out beside this repo, and `PEPTIDE_INJECTIONS_INDEX` points Peptide at them meanwhile.
+  - the app's menu, panels and installs are checked in a page preview and through the command
+    line, not yet clicked through in the app's own window.
+  - SSF2 hooks fire at a function's start only, and a listener is not told a tick is a replay.
+  - a Fraymakers injection starts listening once the session has sent the game its first line (the
+    session does that at once when a launch has injections).
+  - `log(x)` from the debugger takes Fraymakers down (the console call under it does, on its own).
+  - `src/vocab.rs`'s tables are still the fallback for lines SSF2's interpreter cannot run.
+
 - **what a quick-boot launch loads.** fighters, stages and assists are found by the content their
   package declares, in any folder under `custom/` (an index cached by file size and time, so a
   boot costs milliseconds). whether a fighter is custom is decided as the launch runs, so a

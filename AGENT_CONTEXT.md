@@ -127,7 +127,16 @@ reverse-engineered from first principles during development.
 >   host-facing feature is a trait method. give it a DEFAULT that just evaluates the engine
 >   helper of the same name (`match_status()` → `eval("matchStatus()")`, etc.). both backends
 >   implement `eval`, so a new feature reaches **both** engines the moment each engine's eval
->   knows the expression -- Fraymakers via `commands.hsx`, SSF2 via `src/ssf2_target.rs`. an
+>   knows the expression, and both read it from one file, `commands.hsx`. both engines run
+>   the same script language: SSF2 has none of its own, so Peptide adds one to the patched game
+>   (`src/ssf2_interp`). the file's first part is per engine and only makes the names agree (on
+>   SSF2 it teaches the game's objects the names Fraymakers' have: `extend`, `extendGet`,
+>   `extendSet`); the rest is written once. a line SSF2's interpreter cannot run (a member
+>   outside the public names) falls through to the bridge's own walk in `src/ssf2_target.rs`.
+>   scripts are told what happens in a match through hooks: `hooks.jsonc` lists, per engine, a
+>   name and the function it fires at, Peptide puts the same one call at each, and a script
+>   listens with `on("hit", function(victim, box) { ... })` (`off`, `emit` beside it in
+>   `commands.hsx`). a new hook is a row in that file. an
 >   engine that genuinely can't do a feature *overrides the method to say so* (e.g. SSF2
 >   `char_icon` → `None`); it doesn't get silently special-cased in the caller.
 > - **backends (`FraymakersTarget`, `Ssf2Target`) + the transport** are the ONLY place
@@ -148,7 +157,7 @@ reverse-engineered from first principles during development.
 > override, or the transport. the GUI's per-engine branching is limited to the transport
 > shell (which socket to talk to); the moment it creeps into *what a command does*, you've
 > broken the contract. a new feature should be: add a `DebugTarget` method (default = eval) +
-> implement the expression in `commands.hsx` AND `ssf2_target` -- then it "just works" on both!
+> implement the expression once in `commands.hsx` -- then it "just works" on both!
 > see [`docs/PEPTIDE_DESIGN.md`](docs/PEPTIDE_DESIGN.md) for the full seam.
 
 cross-reference: [`DEVELOPMENT.md`](DEVELOPMENT.md) covers build / pipeline / modules and

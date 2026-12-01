@@ -1,43 +1,226 @@
-// commands.hsx — Peptide's in-engine command vocabulary, in hscript. The ENGINE-SIDE
-// counterpart to interpreter.rs: interpreter.rs translates what you type into a wire
-// line, the engine's `e` bytecode handler (patched in by main.rs) hands the hscript text
-// to its interpreter, and the helpers defined HERE are what that hscript can call.
-// Loaded ONCE into the engine-scoped interpreter (after applyInterpreterGlobals) by the
-// `e`/eval hook. It is deliberately MINIMAL: the engine
-// interpreter already exposes the entire Fraymakers script API (CState, HitboxStats,
-// Assist, MatchModifier, Announcer, … — the same globals every character/mode/stage
-// script gets). The ONE thing the API does not provide to a non-entity script is the
-// live match/character context (a character script gets `self`; we are not one), so the
-// only job of commands.hsx is to expose that context. Everything else, a user writes as
-// plain hscript through `e`:
-//     p0.getStateName()                     entity-level: state, body, damage, everything
-//     p0.toState(CState.SPECIAL_NEUTRAL)
+// commands.hsx -- Peptide's in-engine command vocabulary, in script, for BOTH engines. the same
+// language runs inside each: Fraymakers has its own interpreter (the `e` hook hands it the
+// text), and SSF2 is given the same one by Peptide (src/ssf2_interp). this file is loaded once
+// into either, with `ENGINE` set to "fraymakers" or "ssf2" in front of it.
 //
-// Bound PER-EVAL by the eval hook (so these read live state at call time):
+// it has two parts. the first is per engine and does one job: make the live names mean the
+// same thing (`match`, `camera`, `p0`..`p3`, and on SSF2 the method and member names
+// Fraymakers' objects have). the second is written once against those names and is what a line
+// typed at the debugger can call on either engine: getCharacters(), animFeed(i), hitFeed(i),
+// matchStatus(), log(x). everything else, a user writes as plain script through `e`:
+//     p0.getStateName()
+//     p0.toState(CState.STAND)
+//
+// ---- Fraymakers ----
+// bound PER-EVAL by the eval hook (so these read live state at call time):
 //   match, camera, stage, self = the SANDBOX, exactly what a content script is handed. `e` runs
 //                in a live content interpreter (borrowed from the stage's own script runner), so
-//                anything a converted script can call, `e` can call: match.getCamera().getX(),
-//                match.getMatchSettingsConfig().hazards, and so on. Peptide's own names below are
-//                additive, so engine-level access content never gets is available in the same
-//                breath.
-//   p0, p1     = the match's characters (FraymakersCharacter); plumbing for getCharacters().
-//                Use p0..p3 (or the bare getCharacters()) for ENTITY-level access. `match` is
-//                the content api now, so match.getCharacters() hands back CharacterApi objects
-//                with the script surface, not entities: no getStateName/body/damage on those.
-//   CState, HitboxStats, Assist, MatchModifier, … = the engine script API (applyInterpreterGlobals).
-//   __td       = Tildebugger statics, for the Engine.log facade.
+//                anything a converted script can call, `e` can call. Peptide's own names are
+//                additive, so engine-level access content never gets is there in the same breath.
+//   p0, p1     = the match's characters, for ENTITY-level access. `match` is the content api, so
+//                match.getCharacters() hands back api objects with the script surface, not
+//                entities: no getStateName/body/damage on those.
+//   CState, HitboxStats, Assist, MatchModifier, ... = the engine script API.
+//   __td       = the console's statics, for the Engine.log facade.
+//
+// ---- SSF2 ----
+// the interpreter offers, beyond the language:
+//   lookup("full.class.Name")       a class of the game
+//   extend(name, function(o, ...))  every object answers o.name(...) (the object's own wins)
+//   extendGet / extendSet           the same for a member read or written
+//   raw(o, name) / rawSet(o, name, v)  a member by its own name
+//   __each                          called before every line: the live names are bound there
+// a line it cannot run (a member outside the public names) falls through to the bridge's own
+// walk (src/ssf2_target.rs).
 
-// Engine.log(x) writes to the in-game console (the same sink the eval hook reports
-// errors to). `log(x)` is a global shorthand.
-// `e` runs in the live content's own interpreter, where the engine's own `Engine` is what that
-// content logs through: the facade only fills in where there is none, since replacing it takes the
-// engine down the next time the content logs from its own update.
-var __haveEngine = false;
-try { __haveEngine = Engine != null; } catch (err:Dynamic) {}
-if (!__haveEngine) Engine = {
-  log: function(msg) { __td.log("" + msg, null, null); return null; }
+if (ENGINE == "fraymakers") {
+  // Engine.log(x) writes to the in-game console (the same sink the eval hook reports
+  // errors to). `log(x)` is a global shorthand.
+  // `e` runs in the live content's own interpreter, where the engine's own `Engine` is what that
+  // content logs through: the facade only fills in where there is none, since replacing it takes the
+  // engine down the next time the content logs from its own update.
+  var __haveEngine = false;
+  try { __haveEngine = Engine != null; } catch (err:Dynamic) {}
+  if (!__haveEngine) Engine = {
+    log: function(msg) { __td.log("" + msg, null, null); return null; }
+  };
+  log = function(msg) { Engine.log("" + msg); return "logged: " + msg; };
+
+  // `match` facade — the fallback for when there is no live content interpreter to borrow.
+  // When Peptide can borrow one (see main.rs), `match` is already the REAL MatchApi the running
+  // content was handed, and it must NOT be overwritten: the stage script is still using it, and
+  // replacing it with this facade breaks the stage mid-match (its own getCamera call goes null).
+  // So the facade is only installed when nothing else has set `match`. Peptide sets it to null
+  // on the fallback path so this test can be made without throwing on an unset name.
+  matchFacade = {
+    getCharacters: function() { return getCharacters(); },
+    getCharacter: function(i) { return getCharacters()[i]; },
+    characterCount: function() { return getCharacters().length; }
+  };
+  if (match == null) match = matchFacade;
+
+  // this engine asks a fighter to take a hit every tick the boxes meet, and the answer says
+  // whether it did: (victim, box, taken). only the taken ones are hits
+  __fmAdapt = function(name, a, b, c) {
+    if (name == "hit") { if (c != true) return false; return [a, b, null]; }
+    return null;
+  };
+}
+
+if (ENGINE == "ssf2") {
+  __game = lookup("com.mcleodgaming.ssf2.controllers.GameController");
+  __api = lookup("com.mcleodgaming.ssf2.api.SSF2API");
+
+  match = null; camera = null; p0 = null; p1 = null; p2 = null; p3 = null; self = null;
+
+  __each = function() {
+    match = (__game != null) ? __game.stageData : null;
+    var cs = (match != null) ? match.Characters : null;
+    var n = (cs != null) ? cs.length : 0;
+    p0 = (n > 0) ? cs[0] : null;
+    p1 = (n > 1) ? cs[1] : null;
+    p2 = (n > 2) ? cs[2] : null;
+    p3 = (n > 3) ? cs[3] : null;
+    self = p0;
+    camera = (__api != null && match != null) ? __api.getCamera() : null;
+  };
+
+  log = function(msg) { return "logged: " + msg; };
+
+  // ---- the match ----
+  extend("getCharacters", function(o) { return getCharacters(); });
+  extend("getCharacter", function(o, i) { return getCharacters()[i]; });
+  extend("getPlayer", function(o, i) { return getCharacters()[i]; });
+  extend("characterCount", function(o) { return getCharacters().length; });
+
+  // ---- a fighter: where it is, how fast, what it is doing ----
+  extend("getX", function(o) { return raw(o, "X"); });
+  extend("getY", function(o) { return raw(o, "Y"); });
+  extend("setX", function(o, v) { rawSet(o, "X", v); return v; });
+  extend("setY", function(o, v) { rawSet(o, "Y", v); return v; });
+  extend("getXSpeed", function(o) { return raw(o, "XSpeed"); });
+  extend("getYSpeed", function(o) { return raw(o, "YSpeed"); });
+  extend("setXSpeed", function(o, v) { rawSet(o, "XSpeed", v); return v; });
+  extend("setYSpeed", function(o, v) { rawSet(o, "YSpeed", v); return v; });
+  extend("getXVelocity", function(o) { return raw(o, "XSpeed"); });
+  extend("getYVelocity", function(o) { return raw(o, "YSpeed"); });
+  extend("setXVelocity", function(o, v) { rawSet(o, "XSpeed", v); return v; });
+  extend("setYVelocity", function(o, v) { rawSet(o, "YSpeed", v); return v; });
+  extend("getState", function(o) { return raw(o, "State"); });
+  extend("getStateName", function(o) { return "" + raw(o, "State"); });
+  extend("getTeam", function(o) { return raw(o, "Team"); });
+
+  // ---- the other engine's shapes: `p0.body.x`, `p0.physics.currentVelocityX`, `p0.damage._damage`,
+  // `p0.toState(CState.STAND)`. the wrapper objects are the fighter itself here.
+  extendGet("body", function(o) { return o; });
+  extendGet("physics", function(o) { return o; });
+  extendGet("damage", function(o) { return o; });
+  extendGet("x", function(o) { return raw(o, "X"); });
+  extendGet("y", function(o) { return raw(o, "Y"); });
+  extendSet("x", function(o, v) { rawSet(o, "X", v); });
+  extendSet("y", function(o, v) { rawSet(o, "Y", v); });
+  extendGet("currentVelocityX", function(o) { return raw(o, "XSpeed"); });
+  extendGet("currentVelocityY", function(o) { return raw(o, "YSpeed"); });
+  extendSet("currentVelocityX", function(o, v) { rawSet(o, "XSpeed", v); });
+  extendSet("currentVelocityY", function(o, v) { rawSet(o, "YSpeed", v); });
+  extendGet("_damage", function(o) { return o.getDamage(); });
+  extendSet("_damage", function(o, v) { o.setDamage(v); });
+  CState = { STAND: 0 };
+  extend("toState", function(o, s) { return o.setState(s); });
+
+  // what the helpers below read off a Fraymakers fighter, answered from this one: the clip's
+  // frame label is the animation, and a frame counts from 0 as it does there
+  extendGet("animation", function(o) {
+    var mc = raw(o, "MC");
+    if (mc == null || mc.currentLabel == null) return null;
+    return { currentAnimation: mc.currentLabel, currentFrame: mc.currentFrame - 1, totalFrames: -1 };
+  });
+  extendGet("gameObjectContent", function(o) { return { id: o.getLinkageID() }; });
+
+  // this engine's hit is told by the fighter that landed it: (attacker, victim, box)
+  __ssf2Adapt = function(name, a, b, c) {
+    if (name == "hit") return [b, c, a];
+    return null;
+  };
+}
+
+// what an injection's script threw as it loaded, if one did (a launch's injections load after this file)
+__injectionError = null;
+
+// ---- hooks: `on("tick", function(self, a, b) { ... })` ----
+// the game tells scripts that something happened at the places hooks.jsonc lists, and a script
+// can tell the others the same way with emit("name", ...). the game only has hook points in a
+// launch that asks for them (an injection, or --hooks): any other launch leaves the game's own
+// functions alone, so it plays exactly as an unpatched game does. `on` gives back the function, which
+// is what `off` takes. `__emit` is what the game calls, and it is only there while somebody is
+// listening, so a hook nobody listens to costs nothing.
+// what listeners threw, on the engine that cannot say so as it happens (ssf2): hookErrors()
+__hookErrors = [];
+hookErrors = function() { var s = __hookErrors.join("; "); __hookErrors = []; return s; };
+__hookNames = [];
+__hookFns = [];
+__emit = null;
+// an engine whose own function hands things over in another order says so here, so a hook
+// means the same on both: hit is (the fighter hit, the box that hit it, ...)
+__adapt = null;
+emit = function(name, a, b, c) {
+  if (__adapt != null) {
+    var r = __adapt(name, a, b, c);
+    if (r == false) return null;
+    if (r != null) { a = r[0]; b = r[1]; c = r[2]; }
+  }
+  var i = 0;
+  while (i < __hookNames.length) {
+    if (__hookNames[i] == name) __hookFns[i](a, b, c);
+    i += 1;
+  }
+  return null;
 };
-log = function(msg) { Engine.log("" + msg); return "logged: " + msg; };
+if (ENGINE == "ssf2") __adapt = __ssf2Adapt;
+if (ENGINE == "fraymakers") __adapt = __fmAdapt;
+on = function(name, f) {
+  // without hook points in the game nothing would ever call this, so say so
+  if (HOOKS != true) return "hooks are off for this launch: start it with --hooks, or with an injection";
+  __hookNames.push(name);
+  __hookFns.push(f);
+  __emit = emit;
+  return f;
+};
+off = function(name, f) {
+  var i = __hookNames.length - 1;
+  while (i >= 0) {
+    if (__hookNames[i] == name && (f == null || __hookFns[i] == f)) {
+      __hookNames.splice(i, 1);
+      __hookFns.splice(i, 1);
+    }
+    i -= 1;
+  }
+  if (__hookNames.length == 0) __emit = null;
+  return __hookNames.length;
+};
+
+// ---- telling Peptide: tell("channel", text) ----
+// how something that happens in the game reaches Peptide itself. a script calls tell from
+// anywhere, a hook included; Peptide collects what was told with toldFeed() a few times a second
+// and shows it in the panel listening on that channel (an injection's "peptide" part). what is
+// told waits here until it is collected: the last 40, so a game nobody is watching keeps nothing.
+__told = [];
+tell = function(channel, text) {
+  // one line each: a tab or a line break would split it on the way out
+  var line = ("" + channel + "|" + text).split("\t").join(" ").split("\n").join(" ");
+  if (__told.length >= 40) __told.shift();
+  __told.push(line);
+  return null;
+};
+// "TOLD:" and what was told since the last call, tab-separated, a few hundred characters at most
+toldFeed = function() {
+  var out = "TOLD:";
+  while (__told.length > 0 && out.length + __told[0].length < 400) {
+    if (out.length > 5) out += "\t";
+    out += __told.shift();
+  }
+  return out;
+};
 
 // The live character list, as a NATIVE hscript array. (The raw pxf.core.Match.characters
 // ArrayObj has no usable RTTI — .length/Std.string on it return garbage — so we build a
@@ -52,19 +235,6 @@ getCharacters = function() {
   if (p3 != null) a.push(p3);
   return a;
 };
-
-// `match` facade — the fallback for when there is no live content interpreter to borrow.
-// When Peptide can borrow one (see main.rs), `match` is already the REAL MatchApi the running
-// content was handed, and it must NOT be overwritten: the stage script is still using it, and
-// replacing it with this facade breaks the stage mid-match (its own getCamera call goes null).
-// So the facade is only installed when nothing else has set `match`. Peptide sets it to null
-// on the fallback path so this test can be made without throwing on an unset name.
-matchFacade = {
-  getCharacters: function() { return getCharacters(); },
-  getCharacter: function(i) { return getCharacters()[i]; },
-  characterCount: function() { return getCharacters().length; }
-};
-if (match == null) match = matchFacade;
 
 // animFeed(i) — one character's live ANIMATION CLOCK, the thing anything frame-accurate has
 // to be driven off. Returns "<anim>|<frame>|<total>|<x>|<y>|<state>", or "" when that

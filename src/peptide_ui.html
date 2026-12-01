@@ -42,7 +42,37 @@
   .launch-opt{display:flex;align-items:center;gap:8px;margin:10px 2px 2px;font-size:13px;color:var(--ink);cursor:pointer;}
   .launch-opt input{width:auto;margin:0;flex:none;cursor:pointer;}
   .launch-opt .hint{color:var(--muted);font-size:12px;}
-  .launch-warn{margin:4px 2px 2px 26px;padding:7px 10px;border-radius:8px;background:var(--err-bg);color:var(--err-ink);font-size:12px;line-height:1.4;text-align:left;}
+  .injections-short{display:flex;align-items:baseline;gap:10px;margin:12px 2px 4px;font-size:13px;color:var(--muted);text-align:left;}
+  .injections-short #launch-injections-text{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+  /* the Injections table: a fixed-height box with a scrollbar that is always drawn, so it reads as a list to scroll */
+  .inj-filters{display:flex;flex-wrap:wrap;gap:6px;margin:10px 0 8px;}
+  .inj-filter{font:inherit;font-size:12px;padding:3px 10px;border-radius:12px;border:1px solid var(--border);background:transparent;color:var(--muted);cursor:pointer;}
+  .inj-filter.on{background:var(--chip);color:var(--ink);border-color:var(--chip);}
+  .inj-scroll{height:340px;overflow-y:scroll;border:1px solid var(--border);border-radius:10px;background:var(--bg);}
+  .inj-scroll::-webkit-scrollbar{width:12px;}
+  .inj-scroll::-webkit-scrollbar-track{background:var(--surface);border-left:1px solid var(--border);border-radius:0 10px 10px 0;}
+  .inj-scroll::-webkit-scrollbar-thumb{background:var(--muted);border-radius:6px;border:3px solid var(--surface);}
+  .inj-table{width:100%;border-collapse:collapse;font-size:13px;}
+  .inj-table th{position:sticky;top:0;z-index:1;background:var(--surface);color:var(--muted);font-size:11px;font-weight:600;
+    text-transform:uppercase;letter-spacing:.04em;text-align:left;padding:8px 10px;border-bottom:1px solid var(--border);}
+  .inj-table td{padding:9px 10px;border-bottom:1px solid var(--border);vertical-align:top;color:var(--ink);}
+  .inj-table tr:last-child td{border-bottom:none;}
+  .inj-table input[type=checkbox]{width:auto;margin:2px 0 0;cursor:pointer;}
+  .inj-name{font-weight:600;}
+  .inj-about{font-size:12px;color:var(--muted);margin-top:2px;}
+  .inj-warn{color:var(--clay);}
+  .inj-nowrap{white-space:nowrap;}
+  .inj-act{font:inherit;font-size:12px;padding:3px 10px;border-radius:8px;border:1px solid var(--border);background:transparent;color:var(--ink);cursor:pointer;white-space:nowrap;}
+  .inj-act.primary{background:var(--clay);border-color:var(--clay);color:#fff;}
+  .inj-act[disabled]{opacity:.5;cursor:default;}
+  /* panels injections add to the debugger: a title and the latest thing told on its channel */
+  .inj-panels{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:8px;}
+  .inj-panels:empty{display:none;}
+  .inj-panel{border:1px solid var(--border);border-radius:10px;background:var(--bg);padding:6px 12px;font-size:12px;max-width:100%;}
+  .inj-panel-title{color:var(--muted);font-size:11px;text-transform:uppercase;letter-spacing:.04em;}
+  .inj-panel-text{color:var(--ink);font-family:ui-monospace,Menlo,monospace;white-space:pre-wrap;word-break:break-word;}
+  .inj-foot{display:flex;justify-content:space-between;gap:10px;font-size:12px;color:var(--muted);margin-top:6px;}
+  #injections-count{margin-left:6px;font-size:11px;padding:1px 6px;border-radius:9px;background:var(--chip);color:var(--ink);display:none;}
   #launch-modal{max-width:580px;}
   .launch-modes{display:flex;flex-direction:column;gap:9px;margin:4px 0 6px;text-align:left;}
   .launch-mode{display:flex;flex-direction:column;gap:3px;width:100%;padding:13px 15px;border-radius:11px;
@@ -369,6 +399,8 @@
       <span class="subtitle" id="subtitle">Fraymakers toolkit</span>
     </div>
     <div class="spacer"></div>
+    <button class="gear" id="injections-btn" style="display:none" onclick="openInjectionsModal()"
+            title="Choose which injections run when a game is launched">Injections<span id="injections-count"></span></button>
     <button class="gear" id="gear" style="display:none">⚙ Setup</button>
     <button class="filepill" id="filepill" style="display:none" onclick="openLaunchModal()"
             title="Switch the project / character to run"><span class="filepill-ic">📄</span><span id="filename">—</span></button>
@@ -618,6 +650,7 @@
       <button class="btn-sm disco-launch" onclick="openLaunchModal()">Connect…</button>
     </div>
     <div class="composer"><div class="inner">
+      <div class="inj-panels" id="inj-panels"></div>
       <div class="match-status" id="match-status"></div>
       <div class="inputrow">
         <textarea id="input" rows="1" autocomplete="off" spellcheck="false"
@@ -658,6 +691,12 @@
         <button class="etab" data-eng="ssf2" id="etab-ssf2" onclick="setLaunchEngine('ssf2')">SSF2</button>
       </div>
 
+      <!-- which injections this launch runs, either game: the choice is made in the Injections menu -->
+      <div class="injections-short" id="launch-injections">
+        <span id="launch-injections-text">Injections: none</span>
+        <button class="qb-change" style="padding:0" onclick="openInjectionsModal()">Change…</button>
+      </div>
+
       <div id="launch-fray">
         <!-- step 1: how to start -->
         <div id="fray-step-mode">
@@ -676,19 +715,6 @@
               <span class="lm-sub">Fraymakers' own menus, no match. Drive it from the console.</span>
             </button>
           </div>
-          <label class="launch-opt" title="Forces ApiUtilities.loggingEnabled on so the engine surfaces trapped character/assist/mode/stage script errors (with line + origin) in its console instead of swallowing them silently.">
-            <input type="checkbox" id="opt-engine-logging" checked onchange="setEngineLogging(this.checked)">
-            <span>Surface script errors in-game <span class="hint">(shows trapped hscript errors via the engine console; a flood of them slows the game)</span></span>
-          </label>
-          <label class="launch-opt" title="Draws every object between its last two ticks, so a display faster than 60 Hz shows motion on every refresh. The match itself is unchanged; it is shown one tick late. Only while a match is running.">
-            <input type="checkbox" id="opt-smooth-motion" onchange="setSmoothMotion(this.checked)">
-            <span>Unlocked FPS <span class="hint">(for displays faster than 60 Hz; shows the match one tick late)</span></span>
-          </label>
-          <div class="launch-warn" id="warn-smooth-motion" style="display:none">May cause motion sickness: Fraymakers moves its camera a lot, and at a higher frame rate that movement is more noticeable. Turn it off if you feel unwell.</div>
-          <label class="launch-opt" title="Changes how a match that rolls back behaves on this machine. A sound that a rollback replays carries on from where it was instead of starting over. When inputs arrive and the match had guessed them right, it is not restored and replayed. Checked in a local match only: it is not yet known to be safe against an opponent without it.">
-            <input type="checkbox" id="opt-rollback" onchange="setRollbackImprovements(this.checked)">
-            <span>Rollback improvements <span class="hint">(right guesses aren't replayed, sounds carry on; not yet checked online)</span></span>
-          </label>
           <div class="m-actions-row">
             <button class="btn-ghost" onclick="closeLaunchModal()">Cancel</button>
           </div>
@@ -730,6 +756,29 @@
           <button class="btn-primary" onclick="launchSsf2Default()" title="Boot straight into a match with SSF2's default fighter">Quick match (default fighter)</button>
           <button class="btn-ghost" onclick="closeLaunchModal()">Cancel</button>
         </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ── INJECTIONS (what a launch runs in the game: Peptide's own, installed ones, the registry's) ── -->
+  <div class="overlay" id="injections-overlay">
+    <div class="modal" id="injections-modal" style="max-width:860px;width:92%;text-align:left">
+      <button class="modal-close" onclick="closeInjectionsModal()">×</button>
+      <h2 style="text-align:left">Injections</h2>
+      <p class="hint" style="margin:0;word-break:normal;overflow-wrap:anywhere">Ticked injections run in the next launch of Fraymakers or SSF2. The list comes from the public injections repository; installing one downloads it.</p>
+      <div class="inj-filters" id="inj-filters"></div>
+      <div class="inj-scroll">
+        <table class="inj-table">
+          <thead><tr><th>On</th><th>Injection</th><th>Category</th><th>Author</th><th>Runs on</th><th></th></tr></thead>
+          <tbody id="inj-rows"></tbody>
+        </table>
+      </div>
+      <div class="inj-foot"><span id="inj-count"></span><span id="inj-status"></span></div>
+      <p class="hint" id="injections-dir" style="word-break:break-all;margin-top:8px"></p>
+      <div class="m-actions-row">
+        <button class="btn-ghost" onclick="ipcSend('@@injections:open')">Open injections folder</button>
+        <button class="btn-ghost" onclick="refreshInjections()">Refresh</button>
+        <button class="btn-primary" onclick="closeInjectionsModal()">Done</button>
       </div>
     </div>
   </div>
@@ -789,6 +838,7 @@
     $("pill").style.display = (name==="console") ? "" : "none";
     $("filepill").style.display = (name==="console") ? "" : "none";
     $("gear").style.display = (name==="home") ? "" : "none";
+    $("injections-btn").style.display = (name==="home") ? "" : "none";
     // The connection modal belongs to the console screen; navigating elsewhere
     // dismisses it (the engine keeps running in the background regardless).
     if(name!=="console" && typeof hideModal==="function"){ hideModal(); }
@@ -1132,27 +1182,207 @@
     consoleBooted = true;
     flowState = "booting";
     modalWorking("Connecting to SSF2…", ch ? ("Booting "+ch+"…") : "Booting SSF2…");
+    syncEngineLogging();
     ipcSend(ch ? ("@@boot:ssf2:"+ch) : "@@boot:ssf2");
     setStatus(false);
     setTimeout(()=>{ const i=$("input"); if(i) i.focus(); }, 50);
   }
-  // Engine-side script-error surfacing toggle (the "Surface script errors in-game"
-  // checkbox). On by default; tells the patcher whether to force ApiUtilities.loggingEnabled
-  // so trapped script errors hit the engine console. Sent on change AND before each boot so
-  // the patcher (spawned next) reads the right env value.
-  function setEngineLogging(on){ ipcSend("@@opt:enginelogging:" + (on ? "1" : "0")); }
-  // Unlocked FPS, the smooth motion patch (off by default): the same route, read by the patcher at the next boot.
-  // (shown as "Unlocked FPS"; the warning under it is up for as long as it is ticked)
-  function setSmoothMotion(on){
-    ipcSend("@@opt:smoothmotion:" + (on ? "1" : "0"));
-    var w=$("warn-smooth-motion"); if(w) w.style.display = on ? "" : "none";
+  // ── Injections ──────────────────────────────────────────────────────────────────────
+  // The menu is one table of three kinds of row: the injections built into Peptide, the ones
+  // installed in the injections folder, and the ones the registry lists that are not installed
+  // yet. A ticked row runs in every launch from the app; the host keeps that choice between
+  // runs and reads it when it patches the game.
+  var injInstalled = window.__INJECTIONS__ || [];      // built in + installed, from the host
+  var injListed = [];                                   // what the registry lists
+  var injOn = (window.__INJECTIONS_ON__ || []).slice(); // ids that are ticked
+  var injFolder = window.__INJECTIONS_DIR__ || "";
+  var injCategory = "All";                              // the filter chip that is pressed
+  var injBusy = "";                                     // id being installed or removed, if any
+
+  function gameName(engine){
+    if(engine==="fraymakers") return "Fraymakers";
+    if(engine==="ssf2") return "SSF2";
+    return engine;
   }
-  // Rollback improvements (off by default): the same route.
-  function setRollbackImprovements(on){ ipcSend("@@opt:rollback:" + (on ? "1" : "0")); }
+  function installedInjection(id){
+    return injInstalled.filter(function(s){ return s.id===id; })[0] || null;
+  }
+  // an id only counts as on while it is installed
+  function injectionsOn(){
+    return injOn.filter(function(id){ return installedInjection(id) !== null; });
+  }
+  function setInjectionsOn(ids){
+    injOn = ids.slice();
+    ipcSend("@@opt:injections:" + ids.join(","));
+    showInjectionsSummary();
+  }
+  function toggleInjection(id, on){
+    var ids = injectionsOn().filter(function(x){ return x!==id; });
+    if(on) ids.push(id);
+    setInjectionsOn(ids);
+  }
+
+  // every row the table can show: installed ones first, then the registry's that are not installed
+  function injectionRows(){
+    var rows = injInstalled.map(function(s){
+      var listed = injListed.filter(function(l){ return l.id===s.id; })[0];
+      return { info:s, installed:true, update:!!(listed && listed.version && listed.version!==s.version) };
+    });
+    injListed.forEach(function(l){
+      if(!installedInjection(l.id)) rows.push({ info:l, installed:false, update:false });
+    });
+    return rows;
+  }
+  function injectionCategories(rows){
+    var seen = ["All"];
+    rows.forEach(function(r){ var c=r.info.category||"Other"; if(seen.indexOf(c)<0) seen.push(c); });
+    return seen;
+  }
+
+  function drawInjectionFilters(rows){
+    var box=$("inj-filters"); box.textContent="";
+    injectionCategories(rows).forEach(function(category){
+      var chip=document.createElement("button");
+      chip.className="inj-filter" + (category===injCategory ? " on" : "");
+      chip.textContent=category;
+      chip.onclick=function(){ injCategory=category; drawInjections(); };
+      box.appendChild(chip);
+    });
+  }
+  function injectionCell(text, className){
+    var td=document.createElement("td");
+    if(className) td.className=className;
+    td.textContent=text;
+    return td;
+  }
+  // the last cell: what can be done with this row
+  function injectionActionCell(row){
+    var td=document.createElement("td"); td.className="inj-nowrap";
+    var s=row.info;
+    if(s.built_in){ td.textContent="Built in"; td.style.color="var(--muted)"; return td; }
+    var button=document.createElement("button"); button.className="inj-act";
+    button.disabled = injBusy!=="";
+    if(!row.installed){
+      button.textContent = injBusy===s.id ? "Installing…" : "Install";
+      button.className += " primary";
+      button.onclick=function(){ changeInjection("install", s.id); };
+    } else if(row.update){
+      button.textContent = injBusy===s.id ? "Updating…" : "Update";
+      button.className += " primary";
+      button.onclick=function(){ changeInjection("install", s.id); };
+    } else {
+      button.textContent = injBusy===s.id ? "Removing…" : "Remove";
+      button.onclick=function(){ changeInjection("remove", s.id); };
+    }
+    td.appendChild(button);
+    return td;
+  }
+  function injectionRow(row){
+    var s=row.info;
+    var tr=document.createElement("tr");
+
+    var onCell=document.createElement("td");
+    if(row.installed){
+      var box=document.createElement("input"); box.type="checkbox";
+      box.checked = injectionsOn().indexOf(s.id) >= 0;
+      box.onchange=function(){ toggleInjection(s.id, box.checked); };
+      onCell.appendChild(box);
+    }
+    tr.appendChild(onCell);
+
+    var about=document.createElement("td");
+    var name=document.createElement("div"); name.className="inj-name";
+    name.textContent = s.name + (s.built_in || !s.version ? "" : "  " + s.version);
+    var text=document.createElement("div"); text.className="inj-about"; text.textContent=s.description||"";
+    about.appendChild(name); about.appendChild(text);
+    if(s.changes_match){
+      var warn=document.createElement("div"); warn.className="inj-about inj-warn";
+      warn.textContent="Changes the match: online, both players need it.";
+      about.appendChild(warn);
+    }
+    tr.appendChild(about);
+
+    tr.appendChild(injectionCell(s.category||"Other", "inj-nowrap"));
+    tr.appendChild(injectionCell(s.author||"", "inj-nowrap"));
+    tr.appendChild(injectionCell((s.engines||[]).map(gameName).join(", "), "inj-nowrap"));
+    tr.appendChild(injectionActionCell(row));
+    return tr;
+  }
+  function drawInjections(){
+    var body=$("inj-rows"); if(!body) return;
+    var rows=injectionRows();
+    if(injectionCategories(rows).indexOf(injCategory) < 0) injCategory="All";
+    drawInjectionFilters(rows);
+    var shown=rows.filter(function(r){ return injCategory==="All" || (r.info.category||"Other")===injCategory; });
+    body.textContent="";
+    shown.forEach(function(r){ body.appendChild(injectionRow(r)); });
+    $("inj-count").textContent = shown.length + (shown.length===1 ? " injection" : " injections") + (shown.length>4 ? " · scroll for more" : "");
+    $("injections-dir").textContent = injFolder ? "Injections folder: " + injFolder : "";
+  }
+
+  // the header's count and the launch dialog's line
+  function showInjectionsSummary(){
+    var names=injectionsOn().map(function(id){ return installedInjection(id).name; });
+    var line=$("launch-injections-text");
+    if(line) line.textContent = "Injections: " + (names.length ? names.join(", ") : "none on");
+    var count=$("injections-count");
+    if(count){ count.textContent=String(names.length); count.style.display = names.length ? "inline-block" : "none"; }
+  }
+
+  function changeInjection(what, id){
+    injBusy=id; $("inj-status").textContent=""; drawInjections();
+    ipcSend("@@injections:" + what + ":" + id);
+  }
+  function refreshInjections(){
+    $("inj-status").textContent="Reading the registry…";
+    ipcSend("@@injections:list");
+  }
+
+  // ---- what the host tells the page ----
+  window.onInjections = function(all, folder){
+    injInstalled = all || []; if(folder) injFolder = folder;
+    drawInjections(); setInjectionsOn(injectionsOn());
+  };
+  window.onInjectionsListed = function(listed, error){
+    injListed = listed || [];
+    $("inj-status").textContent = error ? "The registry could not be read: " + error : "";
+    drawInjections();
+  };
+  window.onInjectionChanged = function(id, error){
+    injBusy="";
+    $("inj-status").textContent = error ? id + ": " + error : "";
+    drawInjections();
+  };
+
+  // ---- panels: what this launch's injections add to the debugger screen ----
+  // each shows the latest thing its injection's script told Peptide on the panel's channel
+  // (tell("channel", text) in the game, from a hook or anywhere else)
+  var injPanels = [];      // { title, listen } from the host, for the chosen injections
+  var injTold = {};        // channel -> the latest text told on it
+  function drawInjectionPanels(){
+    var host=$("inj-panels"); if(!host) return;
+    host.textContent="";
+    injPanels.forEach(function(panel){
+      var box=document.createElement("div"); box.className="inj-panel";
+      var title=document.createElement("div"); title.className="inj-panel-title"; title.textContent=panel.title||panel.listen;
+      var text=document.createElement("div"); text.className="inj-panel-text";
+      text.textContent = injTold[panel.listen] === undefined ? "—" : injTold[panel.listen];
+      box.appendChild(title); box.appendChild(text); host.appendChild(box);
+    });
+  }
+  window.onInjectionPanels = function(panels){ injPanels = panels || []; drawInjectionPanels(); };
+  window.onTold = function(channel, text){ injTold[channel] = text; drawInjectionPanels(); };
+
+  var injectionsOverlay=$("injections-overlay");
+  function openInjectionsModal(){ drawInjections(); injectionsOverlay.classList.add("show"); refreshInjections(); }
+  function closeInjectionsModal(){ injectionsOverlay.classList.remove("show"); }
+  injectionsOverlay.addEventListener("click",function(e){ if(e.target===injectionsOverlay) closeInjectionsModal(); });
+  showInjectionsSummary();
+
+  // sent before every launch as well as on a change, so the patcher the launch spawns next
+  // finds the choice in place (the name is from when this sent a single option)
   function syncEngineLogging(){
-    var c=$("opt-engine-logging"); if(c) setEngineLogging(c.checked);
-    var m=$("opt-smooth-motion"); if(m) setSmoothMotion(m.checked);
-    var r=$("opt-rollback"); if(r) setRollbackImprovements(r.checked);
+    setInjectionsOn(injectionsOn());
   }
 
   // Boot Fraymakers with NO character selected → a normal (non-headless) boot, not
@@ -1176,6 +1406,7 @@
     consoleBooted = true;
     flowState = "booting";
     modalWorking("Connecting to SSF2…","Booting a default match…");
+    syncEngineLogging();
     ipcSend("@@boot:ssf2quick");
     setStatus(false);
     setTimeout(()=>{ const i=$("input"); if(i) i.focus(); }, 50);
