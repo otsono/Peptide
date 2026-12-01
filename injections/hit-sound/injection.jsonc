@@ -3,7 +3,7 @@
   "id": "hit-sound",
   "name": "Hit sound",
   "version": "0.1.0",
-  "author": "Peptide",
+  "author": "otsono",
   "category": "Training",
   "description": "plays a blip each time a hit lands",
   "needs_peptide": "0.10.0",

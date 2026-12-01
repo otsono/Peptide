@@ -4,7 +4,7 @@
   "id": "more-hscript-errors",
   "name": "More Hscript Errors",
   "version": "1.0.0",
-  "author": "Peptide",
+  "author": "otsono",
   "category": "Debugging",
   "description": "Shows script errors the game would swallow, with their line and where they came from, in the game's console.",
   "engines": ["fraymakers"],

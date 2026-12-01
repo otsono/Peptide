@@ -5,7 +5,7 @@
   "id": "hit-counter",
   "name": "Hit counter",
   "version": "0.1.0",
-  "author": "Peptide",
+  "author": "otsono",
   "category": "Training",
   "description": "counts the hits each fighter takes",
   "needs_peptide": "0.10.0",

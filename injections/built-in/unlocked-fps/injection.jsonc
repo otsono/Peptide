@@ -4,7 +4,7 @@
   "id": "unlocked-fps",
   "name": "Unlocked FPS",
   "version": "1.0.0",
-  "author": "Peptide",
+  "author": "otsono",
   "category": "Display",
   "description": "Draws motion between ticks, so a display faster than 60 Hz shows every refresh. The match is unchanged and shown one tick late. May cause motion sickness: Fraymakers moves its camera a lot, and at a higher frame rate that is more noticeable. Turn it off if you feel unwell.",
   "engines": ["fraymakers"],
