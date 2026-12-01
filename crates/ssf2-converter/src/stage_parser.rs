@@ -4548,7 +4548,11 @@ fn render_art_layers(
                 }
                 let frames = extract_labeled_clip_anims(cid, sprites, sym_names, shape_defs,
                     bitmaps, planes, &[], 0.0, 0.0, &[]);
-                let art: Vec<StageArt> = frames.into_iter().next().map(|a| a.frames).unwrap_or_default();
+                // (in the space every other piece of a backdrop is laid out in, the stage's own: from
+                // the stage's origin and at its scale. left in the clip's pixels, the one picture of
+                // a backdrop landed off its origin by the stage's, and filled a corner of the view)
+                let art: Vec<StageArt> = frames.into_iter().next().map(|a| a.frames).unwrap_or_default()
+                    .into_iter().map(|mut f| { f.x = (f.x - ox) * scale; f.y = (f.y - oy) * scale; f }).collect();
                 if art.is_empty() {
                     // the package names it and the clip draws nothing: flat zone declares a
                     // backdrop whose clip is empty, and that is the stage, not a gap in the port
