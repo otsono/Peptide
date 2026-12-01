@@ -58,27 +58,59 @@
   .inj-ver.new{color:var(--clay);}
   .injections-short{display:flex;align-items:baseline;gap:10px;margin:12px 2px 4px;font-size:13px;color:var(--muted);text-align:left;}
   .injections-short #launch-injections-text{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
-  /* the Injections table: a fixed-height box with a scrollbar that is always drawn, so it reads as a list to scroll */
-  .inj-filters{display:flex;flex-wrap:wrap;gap:6px;margin:10px 0 8px;}
-  .inj-filter{font:inherit;font-size:12px;padding:3px 10px;border-radius:12px;border:1px solid var(--border);background:transparent;color:var(--muted);cursor:pointer;}
-  .inj-filter.on{background:var(--chip);color:var(--ink);border-color:var(--chip);}
-  .inj-scroll{height:340px;overflow-y:scroll;border:1px solid var(--border);border-radius:10px;background:var(--bg);}
-  .inj-scroll::-webkit-scrollbar{width:12px;}
-  .inj-scroll::-webkit-scrollbar-track{background:var(--surface);border-left:1px solid var(--border);border-radius:0 10px 10px 0;}
-  .inj-scroll::-webkit-scrollbar-thumb{background:var(--muted);border-radius:6px;border:3px solid var(--surface);}
-  .inj-table{width:100%;border-collapse:collapse;font-size:13px;}
-  .inj-table th{position:sticky;top:0;z-index:1;background:var(--surface);color:var(--muted);font-size:11px;font-weight:600;
-    text-transform:uppercase;letter-spacing:.04em;text-align:left;padding:8px 10px;border-bottom:1px solid var(--border);}
-  .inj-table td{padding:9px 10px;border-bottom:1px solid var(--border);vertical-align:top;color:var(--ink);}
-  .inj-table tr:last-child td{border-bottom:none;}
-  .inj-table input[type=checkbox]{width:auto;margin:2px 0 0;cursor:pointer;}
-  .inj-name{font-weight:600;}
-  .inj-about{font-size:12px;color:var(--muted);margin-top:2px;}
-  .inj-warn{color:var(--clay);}
-  .inj-nowrap{white-space:nowrap;}
-  .inj-act{font:inherit;font-size:12px;padding:3px 10px;border-radius:8px;border:1px solid var(--border);background:transparent;color:var(--ink);cursor:pointer;white-space:nowrap;}
+  /* the Injections browser: cards in a darker well, so each one reads as a thing of its own */
+  .inj-filters{display:flex;flex-wrap:wrap;gap:6px;margin:10px 0 10px;}
+  .inj-filter{font:inherit;font-size:12px;padding:4px 11px;border-radius:999px;border:1px solid var(--border);background:transparent;color:var(--muted);cursor:pointer;}
+  .inj-filter:hover{color:var(--ink);border-color:var(--muted);}
+  .inj-filter.on{background:var(--ink);color:var(--paper);border-color:var(--ink);}
+  .inj-filter i{font-style:normal;opacity:.6;margin-left:6px;font-variant-numeric:tabular-nums;}
+  .inj-well{height:min(56vh,520px);overflow-y:auto;border:1px solid var(--border);border-radius:14px;background:var(--code-bg);
+    padding:14px;box-shadow:inset 0 2px 8px rgba(0,0,0,.35);}
+  .inj-well::-webkit-scrollbar{width:12px;}
+  .inj-well::-webkit-scrollbar-thumb{background:var(--border);border-radius:6px;border:3px solid var(--code-bg);}
+  .inj-well::-webkit-scrollbar-thumb:hover{background:var(--muted);}
+  .inj-group{display:flex;align-items:center;gap:10px;margin:4px 2px 10px;color:var(--muted);font-size:11px;font-weight:600;
+    text-transform:uppercase;letter-spacing:.06em;}
+  .inj-group::after{content:"";flex:1;height:1px;background:var(--border);}
+  .inj-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(340px,1fr));gap:12px;margin-bottom:18px;}
+  .inj-grid:last-of-type{margin-bottom:0;}
+  .inj-card{display:flex;flex-direction:column;gap:10px;padding:14px;border-radius:14px;background:var(--surface);
+    border:1px solid var(--border);box-shadow:var(--shadow);transition:transform .12s ease, border-color .12s ease, box-shadow .12s ease;}
+  .inj-card:hover{transform:translateY(-1px);border-color:var(--muted);box-shadow:0 6px 18px rgba(0,0,0,.4);}
+  .inj-card.on{border-color:var(--clay);box-shadow:0 0 0 1px var(--clay), 0 6px 18px rgba(0,0,0,.35);}
+  .inj-card.off{opacity:.92;}
+  .inj-head{display:flex;gap:12px;align-items:center;}
+  .inj-tile{flex:none;width:46px;height:46px;border-radius:12px;display:flex;align-items:center;justify-content:center;
+    font-weight:700;font-size:16px;letter-spacing:.02em;color:#fff;text-shadow:0 1px 2px rgba(0,0,0,.35);
+    box-shadow:inset 0 1px 0 rgba(255,255,255,.22), 0 2px 6px rgba(0,0,0,.35);}
+  .inj-titles{flex:1;min-width:0;}
+  .inj-name{font-weight:650;font-size:15px;line-height:1.25;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+  .inj-meta{font-size:12px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+  .inj-about{font-size:13px;line-height:1.45;color:var(--code-ink);margin:0;display:-webkit-box;-webkit-box-orient:vertical;
+    -webkit-line-clamp:3;overflow:hidden;cursor:pointer;}
+  .inj-about.open{-webkit-line-clamp:unset;}
+  .inj-warn{font-size:12px;line-height:1.4;color:var(--err-ink);background:var(--err-bg);border:1px solid var(--err-border);
+    border-radius:8px;padding:6px 9px;}
+  .inj-card-foot{display:flex;align-items:center;gap:6px;margin-top:auto;}
+  .inj-badge{font-size:11px;padding:2px 8px;border-radius:999px;background:var(--chip);color:var(--muted);white-space:nowrap;}
+  .inj-badge.own{background:var(--clay-soft);color:var(--clay);}
+  .inj-spacer{flex:1;}
+  .inj-note{font-size:12px;color:var(--clay);text-align:right;}
+  .inj-act{font:inherit;font-size:12px;padding:5px 12px;border-radius:8px;border:1px solid var(--border);background:transparent;color:var(--ink);cursor:pointer;white-space:nowrap;}
+  .inj-act:hover:not([disabled]){background:var(--chip-hover);}
   .inj-act.primary{background:var(--clay);border-color:var(--clay);color:#fff;}
+  .inj-act.primary:hover:not([disabled]){background:var(--clay-deep);}
+  .inj-act.quiet{border-color:transparent;color:var(--muted);padding:5px 6px;}
   .inj-act[disabled]{opacity:.5;cursor:default;}
+  /* on or off: a switch, since that is the thing a person comes here to flip */
+  .inj-switch{flex:none;position:relative;width:40px;height:23px;cursor:pointer;}
+  .inj-switch input{position:absolute;opacity:0;width:100%;height:100%;margin:0;cursor:pointer;}
+  .inj-switch span{position:absolute;inset:0;border-radius:999px;background:var(--border);transition:background .15s ease;pointer-events:none;}
+  .inj-switch span::after{content:"";position:absolute;top:3px;left:3px;width:17px;height:17px;border-radius:50%;background:var(--ink);
+    transition:transform .15s ease;box-shadow:0 1px 2px rgba(0,0,0,.4);}
+  .inj-switch input:checked + span{background:var(--clay);}
+  .inj-switch input:checked + span::after{transform:translateX(17px);background:#fff;}
+  .inj-switch input:focus-visible + span{outline:2px solid var(--ink);outline-offset:2px;}
   /* panels injections add to the debugger: a title and the latest thing told on its channel */
   .inj-panels{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:8px;}
   .inj-panels:empty{display:none;}
@@ -782,10 +814,10 @@
 
   <!-- ── INJECTIONS (what a launch runs in the game: Peptide's own, installed ones, the registry's) ── -->
   <div class="overlay" id="injections-overlay">
-    <div class="modal" id="injections-modal" style="max-width:900px;width:94%;text-align:left">
+    <div class="modal" id="injections-modal" style="max-width:980px;width:94%;text-align:left">
       <button class="modal-close" onclick="closeInjectionsModal()">×</button>
       <h2 style="text-align:left">Injections</h2>
-      <p class="hint" style="margin:0;word-break:normal;overflow-wrap:anywhere">Small add-ons that run inside the game. Install one, tick it, and it runs in the next launch of Fraymakers or SSF2.</p>
+      <p class="hint" style="margin:0;word-break:normal;overflow-wrap:anywhere">Small add-ons that run inside the game. Install one, switch it on, and it runs in the next launch of Fraymakers or SSF2.</p>
       <!-- a link from the marketplace asked for one: it is installed only if the person says so -->
       <div class="inj-asked" id="inj-asked" style="display:none">
         <span id="inj-asked-text"></span>
@@ -803,11 +835,8 @@
         </div>
       </div>
       <div class="inj-filters" id="inj-filters"></div>
-      <div class="inj-scroll">
-        <table class="inj-table">
-          <thead><tr><th>On</th><th>Injection</th><th>Category</th><th>Author</th><th>Runs on</th><th></th></tr></thead>
-          <tbody id="inj-rows"></tbody>
-        </table>
+      <div class="inj-well">
+        <div id="inj-cards"></div>
         <p class="inj-empty" id="inj-empty" style="display:none">Nothing here matches.</p>
       </div>
       <div class="inj-foot"><span id="inj-count"></span><span id="inj-status"></span></div>
@@ -1246,7 +1275,7 @@
     setTimeout(()=>{ const i=$("input"); if(i) i.focus(); }, 50);
   }
   // ── Injections ──────────────────────────────────────────────────────────────────────
-  // The menu is one table of three kinds of row: the injections built into Peptide, the ones
+  // The menu is cards of three kinds: the injections built into Peptide, the ones
   // installed in the injections folder, and the ones the registry lists that are not installed
   // yet. A ticked row runs in every launch from the app; the host keeps that choice between
   // runs and reads it when it patches the game.
@@ -1281,7 +1310,7 @@
     setInjectionsOn(ids);
   }
 
-  // every row the table can show: installed ones first, then the registry's that are not installed
+  // every card the menu can show: installed ones first, then the registry's that are not installed
   function injectionRows(){
     var rows = injInstalled.map(function(s){
       var listed = injListed.filter(function(l){ return l.id===s.id; })[0];
@@ -1335,94 +1364,147 @@
       var chip=document.createElement("button");
       chip.className="inj-filter" + (category===injCategory ? " on" : "");
       chip.textContent=category;
+      var count=document.createElement("i");
+      count.textContent=String(rows.filter(function(r){ return category==="All" || (r.info.category||"Other")===category; }).length);
+      chip.appendChild(count);
       chip.onclick=function(){ injCategory=category; drawInjections(); };
       box.appendChild(chip);
     });
   }
-  function injectionCell(text, className){
-    var td=document.createElement("td");
-    if(className) td.className=className;
-    td.textContent=text;
-    return td;
+  // a card's tile: the injection's initials on a colour worked out from its category's name,
+  // so a category nobody has used yet gets a colour of its own with nothing to add here
+  var TILE_HUES = 360;
+  function categoryHue(category){
+    var hue=0;
+    for(var i=0;i<category.length;i++){ hue=(hue*31 + category.charCodeAt(i)) % TILE_HUES; }
+    return hue;
   }
-  // the last cell: what can be done with this row
-  function injectionActionCell(row){
-    var td=document.createElement("td"); td.className="inj-nowrap";
+  function injectionInitials(name){
+    var words=String(name||"?").split(/[^A-Za-z0-9]+/).filter(function(w){ return w!==""; });
+    if(words.length===0) return "?";
+    if(words.length===1) return words[0].slice(0,2).toUpperCase();
+    return (words[0][0] + words[1][0]).toUpperCase();
+  }
+  function injectionTile(s){
+    var tile=document.createElement("div"); tile.className="inj-tile";
+    var hue=categoryHue(s.category||"Other");
+    tile.style.background="linear-gradient(135deg,hsl(" + hue + ",52%,52%),hsl(" + ((hue+40)%TILE_HUES) + ",48%,34%))";
+    tile.textContent=injectionInitials(s.name);
+    return tile;
+  }
+  function injectionBadge(text, className){
+    var badge=document.createElement("span");
+    badge.className="inj-badge" + (className ? " " + className : "");
+    badge.textContent=text;
+    return badge;
+  }
+  // what can be done with this card: install it, update it, remove it, or why none of those
+  function injectionAction(row){
     var s=row.info;
-    if(s.built_in){ td.textContent="Built in"; td.style.color="var(--muted)"; return td; }
+    if(s.built_in) return injectionBadge("Built in", "own");
     var listedRow = injListed.filter(function(l){ return l.id===s.id; })[0];
     var needs = (!row.installed || row.update) ? ((listedRow && listedRow.needs_newer) || s.needs_newer) : s.needs_newer;
     if(needs){
-      td.textContent = needs.split(":")[0];   // "needs Peptide 1.2.0 or newer (this is 1.1.0)"
-      td.className = "inj-about inj-warn"; td.title = needs;
-      return td;
+      var note=document.createElement("span"); note.className="inj-note";
+      note.textContent = needs.split(":")[0];   // "needs Peptide 1.2.0 or newer (this is 1.1.0)"
+      note.title = needs;
+      return note;
     }
     var button=document.createElement("button"); button.className="inj-act";
     button.disabled = injBusy!=="";
     if(!row.installed){
-      button.textContent = injBusy===s.id ? "Installing…" : "Install";
+      button.textContent = injBusy===s.id ? "Installing\u2026" : "Install";
       button.className += " primary";
       button.onclick=function(){ changeInjection("install", s.id); };
     } else if(row.update){
-      button.textContent = injBusy===s.id ? "Updating…" : "Update";
+      button.textContent = injBusy===s.id ? "Updating\u2026" : "Update to " + row.newer;
       button.className += " primary";
       button.onclick=function(){ changeInjection("install", s.id); };
     } else {
-      button.textContent = injBusy===s.id ? "Removing…" : "Remove";
+      button.textContent = injBusy===s.id ? "Removing\u2026" : "Remove";
+      button.className += " quiet";
       button.onclick=function(){ changeInjection("remove", s.id); };
     }
-    td.appendChild(button);
-    return td;
+    return button;
   }
-  function injectionRow(row){
+  function injectionSwitch(s){
+    var label=document.createElement("label"); label.className="inj-switch";
+    var box=document.createElement("input"); box.type="checkbox";
+    box.checked = injectionsOn().indexOf(s.id) >= 0;
+    box.title = box.checked ? "On: runs in the next launch" : "Off";
+    box.onchange=function(){ toggleInjection(s.id, box.checked); drawInjections(); };
+    label.appendChild(box);
+    label.appendChild(document.createElement("span"));
+    return label;
+  }
+  function injectionCard(row){
     var s=row.info;
-    var tr=document.createElement("tr");
+    var isOn = row.installed && injectionsOn().indexOf(s.id) >= 0;
+    var card=document.createElement("div");
+    card.className="inj-card" + (isOn ? " on" : (row.installed ? " off" : ""));
 
-    var onCell=document.createElement("td");
-    if(row.installed){
-      var box=document.createElement("input"); box.type="checkbox";
-      box.checked = injectionsOn().indexOf(s.id) >= 0;
-      box.onchange=function(){ toggleInjection(s.id, box.checked); };
-      onCell.appendChild(box);
-    }
-    tr.appendChild(onCell);
-
-    var about=document.createElement("td");
+    var head=document.createElement("div"); head.className="inj-head";
+    head.appendChild(injectionTile(s));
+    var titles=document.createElement("div"); titles.className="inj-titles";
     var name=document.createElement("div"); name.className="inj-name";
     name.textContent = s.name;
     if(s.version){
       var version=document.createElement("span"); version.className="inj-ver" + (row.update ? " new" : "");
-      version.textContent = row.update ? s.version + " \u2192 " + row.newer : s.version;
+      version.textContent = s.version;
       name.appendChild(version);
     }
-    var text=document.createElement("div"); text.className="inj-about"; text.textContent=s.description||"";
-    about.appendChild(name); about.appendChild(text);
-    if(s.changes_match){
-      var warn=document.createElement("div"); warn.className="inj-about inj-warn";
-      warn.textContent="Changes the match: while it is on, online matchmaking is switched off.";
-      about.appendChild(warn);
-    }
-    tr.appendChild(about);
+    var meta=document.createElement("div"); meta.className="inj-meta";
+    meta.textContent = (s.category||"Other") + (s.author ? " \u00b7 by " + s.author : "");
+    titles.appendChild(name); titles.appendChild(meta);
+    head.appendChild(titles);
+    if(row.installed) head.appendChild(injectionSwitch(s));
+    card.appendChild(head);
 
-    tr.appendChild(injectionCell(s.category||"Other", "inj-nowrap"));
-    tr.appendChild(injectionCell(s.author||"", "inj-nowrap"));
-    tr.appendChild(injectionCell((s.engines||[]).map(gameName).join(", "), "inj-nowrap"));
-    tr.appendChild(injectionActionCell(row));
-    return tr;
+    var about=document.createElement("p"); about.className="inj-about";
+    about.textContent = s.description||"";
+    about.title = "Click to read all of it";
+    about.onclick=function(){ about.classList.toggle("open"); };
+    card.appendChild(about);
+    if(s.changes_match){
+      var warn=document.createElement("div"); warn.className="inj-warn";
+      warn.textContent="Changes the match: while it is on, online matchmaking is switched off.";
+      card.appendChild(warn);
+    }
+
+    var foot=document.createElement("div"); foot.className="inj-card-foot";
+    (s.engines||[]).forEach(function(engine){ foot.appendChild(injectionBadge(gameName(engine))); });
+    var spacer=document.createElement("span"); spacer.className="inj-spacer";
+    foot.appendChild(spacer);
+    foot.appendChild(injectionAction(row));
+    card.appendChild(foot);
+    return card;
+  }
+  // one titled grid of cards
+  function injectionGroup(title, rows){
+    var parts=document.createDocumentFragment();
+    if(rows.length===0) return parts;
+    var heading=document.createElement("div"); heading.className="inj-group";
+    heading.textContent = title + " \u00b7 " + rows.length;
+    var grid=document.createElement("div"); grid.className="inj-grid";
+    rows.forEach(function(r){ grid.appendChild(injectionCard(r)); });
+    parts.appendChild(heading); parts.appendChild(grid);
+    return parts;
   }
   function drawInjections(){
-    var body=$("inj-rows"); if(!body) return;
+    var body=$("inj-cards"); if(!body) return;
     var rows=injectionRows();
     if(injectionCategories(rows).indexOf(injCategory) < 0) injCategory="All";
     drawInjectionFilters(rows);
     var shown=rows.filter(injectionShown);
     body.textContent="";
-    shown.forEach(function(r){ body.appendChild(injectionRow(r)); });
+    body.appendChild(injectionGroup("On this machine", shown.filter(function(r){ return r.installed; })));
+    body.appendChild(injectionGroup("From the marketplace", shown.filter(function(r){ return !r.installed; })));
     $("inj-empty").style.display = shown.length ? "none" : "";
     var updates=rows.filter(function(r){ return r.update; }).length;
     $("inj-updates-count").textContent = updates ? String(updates) : "";
     $("inj-update-all").style.display = updates > 1 ? "" : "none";
-    $("inj-count").textContent = shown.length + (shown.length===1 ? " injection" : " injections") + (shown.length>4 ? " · scroll for more" : "");
+    var on=injectionsOn().length;
+    $("inj-count").textContent = shown.length + (shown.length===1 ? " injection" : " injections") + " \u00b7 " + on + " switched on";
     $("injections-dir").textContent = injFolder ? "Injections folder: " + injFolder : "";
   }
 
