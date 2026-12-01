@@ -94,7 +94,7 @@ an event has a `type` and a `data`:
 | `TICK_START` | each tick, before the match advances | `match` | both |
 | `TICK_END` | each tick, after | `match` | Fraymakers |
 | `MATCH_STARTED` | a match begins | `match` | both |
-| `MATCH_ENDED` | a match ends (not yet seen to fire in testing) | `match` | both |
+| `MATCH_ENDED` | a match ends. a match Peptide starts straight into on Fraymakers is a training match, which never ends | `match` | both |
 | `STATE_CHANGE` | an object changes state | `self`, `toState`, `animation` | both |
 | `HIT_RECEIVED` | a hit lands | `self` (the fighter hit), `hitboxStats`, `foe` (who hit them; `null` on Fraymakers) | both |
 | `KNOCK_OUT` | a fighter loses a stock | `self` | both |
@@ -247,10 +247,10 @@ class Mine extends some.game.Thing {
 `import some.game.Thing;` at the top of a script gives it one of the game's classes under its
 short name.
 
-both name the game's own classes, so both fall under
-[the rule about the games' internals](CONTRIBUTING.md#the-rule-about-the-games-internals):
-name what the script needs and no more, explain nothing about how the game works inside, and
-prefer an event wherever one will do.
+both name the game's own classes, so **an injection that uses either cannot be listed in the
+injections repository**. you can make one for yourself. to share it, open an issue on Peptide
+saying what you need to hear about or reach, so it can be given an event or a helper with a
+name of Peptide's own. see [the rule about the games' internals](CONTRIBUTING.md#the-rule-about-the-games-internals).
 
 ## trying one
 

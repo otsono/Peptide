@@ -2589,9 +2589,9 @@ are catalogued in the two new sections above; the items here are the main conver
     a built-in injection of its own, included in better rollback and unlocked fps, and a native
     part an injection can name. at the game's ordinary 60 the match itself ran at about 52 ticks
     a second without it and 60 with it; unlocked fps asked for 120 draws 120 (was 96) and for
-    240 draws 238 to 240 (was 180). the correction is written for the loop of the
-    build macOS runs; the other build's loop is shaped differently and is left as it is, so
-    there it still falls short. the count is of the loop's passes, not of frames seen on a
+    240 draws 238 to 240 (was 180). both builds of the game
+    are corrected; only the one macOS runs has been measured, the other was checked by reading
+    its patched loop. the count is of the loop's passes, not of frames seen on a
     display.
   - what survives a game update: events, wrappers, overrides and native parts are found by
     name, `doctor` lists which of them a build of the game still has, and a launch says what it
