@@ -39,7 +39,7 @@ subset of Haxe), and the same script runs on Fraymakers and on SSF2.
 | `name`, `author`, `category`, `description` | what the Injections menu and the marketplace show |
 | `version` | three numbers, like `1.2.0`. Peptide offers an update when the listed one is newer |
 | `engines` | the games it runs on: `"fraymakers"`, `"ssf2"` or both |
-| `changes_match` | `true` if it changes what a match computes. while one is on, Peptide switches the game's online play off (the main menu's online entry is drawn as unavailable and does nothing, on both games), because a match it changed would fall out of step with the other player's |
+| `changes_match` | `true` if it changes what a match computes. while one is on, Peptide switches Fraymakers' online matchmaking off (its entry in the online menu is greyed out and does nothing), because a match it changed would fall out of step with a stranger's. lobbies are left alone: everyone in one needs the same injection |
 | `needs_peptide` | the oldest Peptide it runs on, like `"0.10.0"`, if it uses something newer than its first version. an older Peptide says so instead of installing it. leave it out if unsure |
 | `scripts` | the files that run in the game, in order |
 | `images` | PNG files of the folder that the scripts draw (see [pictures](#pictures)) |

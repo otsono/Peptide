@@ -2577,8 +2577,8 @@ are catalogued in the two new sections above; the items here are the main conver
   override a function of the game, written as a Haxe class (`override function`, `super`), on
   both engines (checked with one that makes hits pass through a fighter). an override that only
   calls `super` leaves every checksum as it was; one that does more changes the match. an
-  injection that writes to the match declares `changes_match`, and with one on the game's online
-  play is switched off, on both games. nothing checks that an injection which changes the match
+  injection that writes to the match declares `changes_match`, and with one on Fraymakers'
+  matchmaking is switched off (lobbies are left alone; ssf2 has no matchmaking to switch off). nothing checks that an injection which changes the match
   says so. open:
   - two injections overriding one function: the later one has it, they do not chain.
   - an override takes at most six arguments, and an instance function only.

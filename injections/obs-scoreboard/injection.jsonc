@@ -9,7 +9,7 @@
   "id": "obs-scoreboard",
   "name": "OBS scoreboard",
   "version": "0.1.0",
-  "author": "Peptide",
+  "author": "otsono",
   "category": "Streaming",
   "description": "sends the stocks each fighter has lost to a text source in OBS",
   "needs_peptide": "0.10.0",

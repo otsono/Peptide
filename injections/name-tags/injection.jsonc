@@ -4,7 +4,7 @@
   "id": "name-tags",
   "name": "Name tags",
   "version": "0.1.0",
-  "author": "Peptide",
+  "author": "otsono",
   "category": "Display",
   "description": "a name tag over each fighter's head",
   "needs_peptide": "0.10.0",
