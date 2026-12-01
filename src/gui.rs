@@ -570,6 +570,8 @@ fn injections_json() -> serde_json::Value {
         "id": s.id, "name": s.name, "version": s.version, "author": s.author, "category": s.category,
         "description": s.description, "engines": s.engines, "changes_match": s.changes_match,
         "built_in": s.built_in, "needs_newer": crate::injections::too_old_for(&s.needs_peptide).unwrap_or_default(),
+        "needs_peptide": s.needs_peptide, "on_by_default": s.on_by_default, "adds": s.adds(),
+        "files": s.file_names(), "native": s.native,
     })).collect())
 }
 
@@ -589,6 +591,7 @@ fn send_listed_injections(proxy: &EventLoopProxy<Ev>) {
                 "id": l.id, "name": l.name, "version": l.version, "author": l.author, "category": l.category,
                 "description": l.description, "engines": l.engines, "changes_match": l.changes_match,
                 "needs_newer": crate::injections::too_old_for(&l.needs_peptide).unwrap_or_default(),
+                "needs_peptide": l.needs_peptide, "adds": l.adds, "files": l.file_names(),
             })).collect(), String::new()),
             Err(why) => (Vec::new(), why),
         };

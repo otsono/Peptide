@@ -6,7 +6,7 @@
   "version": "1.0.0",
   "author": "otsono",
   "category": "Display",
-  "description": "Interpolates between ticks so the game draws above 60 FPS on high refresh displays. Gameplay is unchanged, shown one tick late. Can cause motion sickness; turn it off if it bothers you.",
+  "description": "Fixes the game being stuck at 60 FPS on high refresh displays by drawing motion between ticks. Gameplay is unchanged, shown one tick late.\n> [!WARNING] May cause motion sickness. Turn it off if you feel unwell.",
   "engines": ["fraymakers"],
   "changes_match": false,
   "scripts": ["main.hsx"],

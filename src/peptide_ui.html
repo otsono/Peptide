@@ -87,8 +87,25 @@
   .inj-name{font-weight:650;font-size:15px;line-height:1.25;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
   .inj-meta{font-size:12px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
   .inj-about{font-size:13px;line-height:1.45;color:var(--code-ink);margin:0;display:-webkit-box;-webkit-box-orient:vertical;
-    -webkit-line-clamp:3;overflow:hidden;cursor:pointer;}
-  .inj-about.open{-webkit-line-clamp:unset;}
+    -webkit-line-clamp:2;overflow:hidden;}
+  .inj-card{cursor:pointer;}
+  .inj-card.open{grid-column:1/-1;cursor:default;}
+  .inj-card.open .inj-head{cursor:pointer;}
+  .inj-chevron{flex:none;color:var(--muted);font-size:11px;transition:transform .15s ease;}
+  .inj-card.open .inj-chevron{transform:rotate(90deg);}
+  /* a description's markdown */
+  .md-line{margin:0 0 6px;font-size:13px;line-height:1.5;color:var(--code-ink);}
+  .md-line:last-child{margin-bottom:0;}
+  .md-warn{font-size:13px;line-height:1.45;color:var(--err-ink);font-weight:600;}
+  .md code{font-family:ui-monospace,Menlo,monospace;font-size:12px;background:var(--code-bg);border-radius:5px;padding:1px 5px;}
+  .inj-detail{display:grid;grid-template-columns:max-content 1fr;gap:8px 16px;align-items:start;padding-top:12px;
+    border-top:1px solid var(--border);font-size:13px;}
+  .inj-detail dt{color:var(--muted);font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:.05em;padding-top:3px;}
+  .inj-detail dd{margin:0;display:flex;flex-wrap:wrap;gap:6px;align-items:center;min-width:0;}
+  .inj-flag{font-size:12px;padding:2px 9px;border-radius:999px;background:var(--chip);color:var(--ink);white-space:nowrap;}
+  .inj-flag.bad{background:var(--err-bg);color:var(--err-ink);border:1px solid var(--err-border);}
+  .inj-flag.good{color:var(--ok);}
+  .inj-flag.mono{font-family:ui-monospace,Menlo,monospace;font-size:11px;color:var(--code-ink);}
   .inj-warn{font-size:12px;line-height:1.4;color:var(--err-ink);background:var(--err-bg);border:1px solid var(--err-border);
     border-radius:8px;padding:6px 9px;}
   .inj-card-foot{display:flex;align-items:center;gap:6px;margin-top:auto;}
@@ -1286,6 +1303,7 @@
   var injCategory = "All";                              // the filter chip that is pressed
   var injScope = "all";                                 // all, installed, or the ones with an update
   var injBusy = "";                                     // id being installed or removed, if any
+  var injOpen = "";                                     // id of the card that is opened out, if any
 
   function gameName(engine){
     if(engine==="fraymakers") return "Fraymakers";
@@ -1371,6 +1389,57 @@
       box.appendChild(chip);
     });
   }
+  // ---- a description's markdown ----
+  // **bold**, *italic*, `code`, a new line for each line, and a line that starts "> [!WARNING]"
+  // in red on a line of its own. it is built as nodes and never as html, so a description
+  // cannot put markup of its own on the page.
+  var MD_WARNING = /^>\s*\[!WARNING\]\s*/i;
+  var MD_INLINE = /\*\*([^*]+)\*\*|\*([^*]+)\*|`([^`]+)`/g;
+  function mdInline(parent, text){
+    var last=0, found;
+    MD_INLINE.lastIndex=0;
+    while((found=MD_INLINE.exec(text))){
+      parent.appendChild(document.createTextNode(text.slice(last, found.index)));
+      var kind = found[1]!==undefined ? "strong" : (found[2]!==undefined ? "em" : "code");
+      var node=document.createElement(kind);
+      node.textContent = found[1] || found[2] || found[3];
+      parent.appendChild(node);
+      last = found.index + found[0].length;
+    }
+    parent.appendChild(document.createTextNode(text.slice(last)));
+  }
+  function mdLines(text){
+    return String(text||"").split("\n").map(function(line){ return line.trim(); }).filter(function(line){ return line!==""; });
+  }
+  function mdWarning(line){
+    var node=document.createElement("div"); node.className="md md-warn";
+    mdInline(node, "\u26a0 " + line.replace(MD_WARNING, ""));
+    return node;
+  }
+  // every line, each on its own
+  function mdBlock(text){
+    var box=document.createElement("div"); box.className="md";
+    mdLines(text).forEach(function(line){
+      if(MD_WARNING.test(line)){ box.appendChild(mdWarning(line)); return; }
+      var node=document.createElement("p"); node.className="md-line";
+      mdInline(node, line);
+      box.appendChild(node);
+    });
+    return box;
+  }
+  // a card that is not opened out: its plain lines run together and cut short, its warnings whole
+  function mdShort(text){
+    var box=document.createElement("div"); box.className="md";
+    var plain=document.createElement("p"); plain.className="inj-about";
+    mdInline(plain, mdLines(text).filter(function(line){ return !MD_WARNING.test(line); }).join(" "));
+    box.appendChild(plain);
+    mdLines(text).filter(function(line){ return MD_WARNING.test(line); }).forEach(function(line){
+      var warning=mdWarning(line); warning.style.marginTop="6px";
+      box.appendChild(warning);
+    });
+    return box;
+  }
+
   // a card's tile: the injection's initials on a colour worked out from its category's name,
   // so a category nobody has used yet gets a colour of its own with nothing to add here
   var TILE_HUES = 360;
@@ -1437,11 +1506,71 @@
     label.appendChild(document.createElement("span"));
     return label;
   }
+  // an installed injection that is one of Peptide's own parts and nothing else: what another
+  // injection includes when it names that part
+  function injectionOfPart(part, notId){
+    return injInstalled.filter(function(o){
+      return o.id!==notId && (o.native||[]).length===1 && o.native[0]===part && (o.files||[]).length===0;
+    })[0] || null;
+  }
+  function injectionFlag(text, className){
+    var flag=document.createElement("span");
+    flag.className="inj-flag" + (className ? " " + className : "");
+    flag.textContent=text;
+    return flag;
+  }
+  function detailRow(list, title, flags){
+    if(flags.length===0) return;
+    var dt=document.createElement("dt"); dt.textContent=title;
+    var dd=document.createElement("dd");
+    flags.forEach(function(flag){ dd.appendChild(flag); });
+    list.appendChild(dt); list.appendChild(dd);
+  }
+  // an opened card's lower half: what it depends on, its flags, what it adds, its files
+  function injectionDetail(row){
+    var s=row.info;
+    var list=document.createElement("dl"); list.className="inj-detail";
+
+    var needs=[];
+    if(s.needs_peptide) needs.push(injectionFlag("Peptide " + s.needs_peptide + " or newer", s.needs_newer ? "bad" : ""));
+    (s.native||[]).forEach(function(part){
+      var other=injectionOfPart(part, s.id);
+      needs.push(other ? injectionFlag("includes " + other.name) : injectionFlag(part + " (part of Peptide)", "mono"));
+    });
+    if(needs.length===0) needs.push(injectionFlag("nothing else"));
+    detailRow(list, "Depends on", needs);
+
+    var flags=[];
+    flags.push(s.changes_match
+      ? injectionFlag("changes the match: matchmaking is off while it is on", "bad")
+      : injectionFlag("\u2713 does not change the match", "good"));
+    if(s.built_in) flags.push(injectionFlag("built into Peptide"));
+    if(s.on_by_default) flags.push(injectionFlag("on by default"));
+    if(row.update) flags.push(injectionFlag("update to " + row.newer + " waiting"));
+    detailRow(list, "Flags", flags);
+
+    detailRow(list, "Runs on", (s.engines||[]).map(function(engine){ return injectionFlag(gameName(engine)); }));
+    detailRow(list, "Adds", (s.adds||[]).map(function(text){ return injectionFlag(text); }));
+    detailRow(list, "Files", (s.files||[]).map(function(name){ return injectionFlag(name, "mono"); }));
+    detailRow(list, "Id", [injectionFlag(s.id, "mono")]);
+    return list;
+  }
   function injectionCard(row){
     var s=row.info;
     var isOn = row.installed && injectionsOn().indexOf(s.id) >= 0;
+    var isOpen = injOpen===s.id;
     var card=document.createElement("div");
-    card.className="inj-card" + (isOn ? " on" : (row.installed ? " off" : ""));
+    card.className="inj-card" + (isOn ? " on" : (row.installed ? " off" : "")) + (isOpen ? " open" : "");
+    card.title = isOpen ? "" : "Click for everything about it";
+    // a click anywhere but a control opens the card out. opened, its head closes it again
+    card.onclick=function(e){
+      if(e.target.closest("button, input, label")) return;
+      if(isOpen && !e.target.closest(".inj-head")) return;
+      injOpen = isOpen ? "" : s.id;
+      drawInjections();
+      var opened=document.querySelector(".inj-card.open");
+      if(opened) opened.scrollIntoView({ block:"nearest" });
+    };
 
     var head=document.createElement("div"); head.className="inj-head";
     head.appendChild(injectionTile(s));
@@ -1458,21 +1587,20 @@
     titles.appendChild(name); titles.appendChild(meta);
     head.appendChild(titles);
     if(row.installed) head.appendChild(injectionSwitch(s));
+    var chevron=document.createElement("span"); chevron.className="inj-chevron"; chevron.textContent="\u25b6";
+    head.appendChild(chevron);
     card.appendChild(head);
 
-    var about=document.createElement("p"); about.className="inj-about";
-    about.textContent = s.description||"";
-    about.title = "Click to read all of it";
-    about.onclick=function(){ about.classList.toggle("open"); };
-    card.appendChild(about);
-    if(s.changes_match){
+    card.appendChild(isOpen ? mdBlock(s.description) : mdShort(s.description));
+    if(s.changes_match && !isOpen){
       var warn=document.createElement("div"); warn.className="inj-warn";
       warn.textContent="Changes the match: while it is on, online matchmaking is switched off.";
       card.appendChild(warn);
     }
+    if(isOpen) card.appendChild(injectionDetail(row));
 
     var foot=document.createElement("div"); foot.className="inj-card-foot";
-    (s.engines||[]).forEach(function(engine){ foot.appendChild(injectionBadge(gameName(engine))); });
+    if(!isOpen) (s.engines||[]).forEach(function(engine){ foot.appendChild(injectionBadge(gameName(engine))); });
     var spacer=document.createElement("span"); spacer.className="inj-spacer";
     foot.appendChild(spacer);
     foot.appendChild(injectionAction(row));

@@ -37,6 +37,7 @@ subset of Haxe), and the same script runs on Fraymakers and on SSF2.
 |---|---|
 | `id` | the folder's name: letters, digits, `-` and `_` |
 | `name`, `author`, `category`, `description` | what the Injections menu and the marketplace show |
+| markdown in `description` | `**bold**`, `*italic*`, `` `code` ``, `\n` for a new line, and a line that starts `> [!WARNING]` is drawn in red on a line of its own. nothing else is read as markdown |
 | `version` | three numbers, like `1.2.0`. Peptide offers an update when the listed one is newer |
 | `engines` | the games it runs on: `"fraymakers"`, `"ssf2"` or both |
 | `changes_match` | `true` if it changes what a match computes. while one is on, Peptide switches Fraymakers' online matchmaking off (its entry in the online menu is greyed out and does nothing), because a match it changed would fall out of step with a stranger's. lobbies are left alone: everyone in one needs the same injection |
