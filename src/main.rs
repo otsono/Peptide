@@ -591,6 +591,39 @@ fn main() -> anyhow::Result<()> {
             }
             return Ok(());
         }
+        "intat" => {
+            // the integers at the given places in the constant pool: `intat <n>...`
+            for a in args.iter().skip(4) {
+                if let Ok(i) = a.parse::<usize>() { eprintln!("  int {i}: {:?}", code.ints.get(i)); }
+            }
+            return Ok(());
+        }
+        "fielduse" => {
+            // which functions read or write a field of the given name: `fielduse <field>`
+            let needle = args.get(4).cloned().unwrap_or_default();
+            let named = |t: usize, field: usize| -> bool {
+                match &code.types[t] {
+                    hlbc::types::Type::Virtual { fields } => fields.get(field).is_some_and(|x| s(&code, x.name) == needle),
+                    other => other.get_type_obj().and_then(|o| o.fields.get(field)).is_some_and(|x| s(&code, x.name) == needle),
+                }
+            };
+            for f in &code.functions {
+                for (oi, op) in f.ops.iter().enumerate() {
+                    let (hit, w) = match op {
+                        Opcode::Field { obj, field, .. } => (named(f.regs[obj.0 as usize].0, field.0), "reads"),
+                        Opcode::SetField { obj, field, .. } => (named(f.regs[obj.0 as usize].0, field.0), "writes"),
+                        Opcode::GetThis { field, .. } => (named(f.regs[0].0, field.0), "reads"),
+                        Opcode::SetThis { field, .. } => (named(f.regs[0].0, field.0), "writes"),
+                        _ => (false, ""),
+                    };
+                    if hit {
+                        let pn = f.parent.and_then(|rt| type_name_of(&code, rt)).unwrap_or("");
+                        eprintln!("  {pn}.{} findex={} op {oi} {w}", s(&code, f.name), f.findex.0);
+                    }
+                }
+            }
+            return Ok(());
+        }
         "fnat" => {
             // what answers to each given function index in THIS build, with its signature
             for a in args.iter().skip(4) {
@@ -6156,6 +6189,21 @@ fn connect_edit(
             eprintln!("inject_rollback_improvements: skipped ({e})");
         }
     }
+    // test aid: how many ticks a removed object is kept before it is torn down
+    if let Some(n) = std::env::var("PEPTIDE_DISPOSE_WINDOW").ok().and_then(|v| v.parse::<i32>().ok()) {
+        match inject_dispose_window(code, n) {
+            Ok(()) => eprintln!("connect_edit: a removed object is kept {n} ticks"),
+            Err(e) => eprintln!("inject_dispose_window: skipped ({e})"),
+        }
+    }
+    // test aid: the match's random numbers start over from a set seed on the given frame, so
+    // two launches given the same inputs can be compared frame for frame
+    if let Some(n) = std::env::var("PEPTIDE_FIXED_SEED").ok().and_then(|v| v.parse::<i32>().ok()) {
+        match inject_fixed_seed(code, n) {
+            Ok(()) => eprintln!("connect_edit: random numbers are reseeded on frame {n}"),
+            Err(e) => eprintln!("inject_fixed_seed: skipped ({e})"),
+        }
+    }
     // Crash diagnostics, split per the "keep logic OUT of bytecode" convention
     // (AGENT_CONTEXT.md): the ONLY thing that must be in bytecode is pulling the one fact
     // `error.log` lacks — the resource id that was null. inject_stage_diag emits that id
@@ -7070,7 +7118,8 @@ fn inject_rollback_improvements(code: &mut Bytecode) -> anyhow::Result<()> {
         let opts = SkipOpts {
             cap: std::env::var("PEPTIDE_ROLLBACK_SKIP_CAP").ok().and_then(|v| v.parse().ok()).unwrap_or(SKIP_CAP),
             verify: std::env::var("PEPTIDE_ROLLBACK_SKIP_VERIFY").map(|v| v == "1").unwrap_or(false),
-            audit: std::env::var("PEPTIDE_ROLLBACK_SKIP_VERIFY").map(|v| v == "2").unwrap_or(false),
+            audit: std::env::var("PEPTIDE_ROLLBACK_SKIP_VERIFY").map(|v| v == "2" || v == "3").unwrap_or(false),
+            dump: std::env::var("PEPTIDE_ROLLBACK_SKIP_VERIFY").map(|v| v == "3").unwrap_or(false),
             states: std::env::var("PEPTIDE_ROLLBACK_SKIP_STATES").ok().and_then(|v| v.parse().ok()).unwrap_or(SKIP_STATES).max(1),
         };
         let mut skipping = 0;
@@ -7086,6 +7135,16 @@ fn inject_rollback_improvements(code: &mut Bytecode) -> anyhow::Result<()> {
                 }
             }
         }
+        // states saved ahead can fall further behind than a removed object is kept around for,
+        // and a rollback to one would bring back something already torn down: with more than
+        // one, removed objects are kept for as long as the oldest state can lag
+        if skipping > 0 && opts.states > 1 {
+            let ticks = std::env::var("PEPTIDE_DISPOSE_WINDOW").ok().and_then(|v| v.parse().ok()).unwrap_or((opts.cap * opts.states + 16).max(48));
+            match inject_dispose_window(code, ticks) {
+                Ok(()) => eprintln!("connect_edit: rollback improvements: a removed object is kept {ticks} ticks"),
+                Err(e) => anyhow::bail!("states saved ahead need removed objects kept longer ({e})"),
+            }
+        }
         if skipping > 0 {
             eprintln!("connect_edit: rollback improvements: a replay of rightly guessed frames is skipped ({skipping} class(es), a state every {} frames, {} kept{})",
                 opts.cap, opts.states, if opts.verify { ", verify only" } else if opts.audit { ", audited" } else { "" });
@@ -7099,11 +7158,11 @@ fn inject_rollback_improvements(code: &mut Bytecode) -> anyhow::Result<()> {
 /// state, so this bounds the extra frames it has to replay (see `inject_rollback_skip_replay`).
 const SKIP_CAP: i32 = 8;
 /// How many saved states are kept at most: the one the engine keeps, and the ones saved ahead
-/// of it. 1 saves none ahead, and is what ships: with more, a rollback sometimes has to restore
-/// one state and then the one beneath it, and under late confirmations that leaves a few frames
-/// different from what a skip recorded (the audit build counts them) when the fighters are
-/// making and removing objects. the engine never restores twice in the mode it runs in.
-const SKIP_STATES: i32 = 1;
+/// of it, so a wrong guess replays from a recent state and the catch-up rollback a single state
+/// needs is not taken. a rollback can then start from further back than the engine's own ever
+/// does, so with more than one state removed objects are kept around longer before they are
+/// torn down (`inject_dispose_window`; checked to leave every frame's checksum as it was).
+const SKIP_STATES: i32 = 4;
 
 struct SkipOpts {
     cap: i32,
@@ -7115,7 +7174,158 @@ struct SkipOpts {
     /// replay now leaves a different state (`PEPTIDE_ROLLBACK_SKIP_VERIFY=2`). the other half of
     /// the proof: verify shows a skip would be right, this shows the skips taken were.
     audit: bool,
+    /// auditing, and a frame that differs is written out twice in the engine's own words (its
+    /// frame dump): as the skip left it and as the replay did (`PEPTIDE_ROLLBACK_SKIP_VERIFY=3`).
+    /// for finding WHAT differs. slow: every tick takes a dump.
+    dump: bool,
     states: i32,
+}
+
+/// A removed object is kept `ticks` ticks before it is torn down, so a saved state up to that
+/// old still finds everything it holds. The match sets the figure as each tick starts. It is one
+/// of the game's own settings (the game raises it itself where it keeps states for longer), and
+/// `rollback_parity.py --same-inputs --window=N` checks it changes no frame's checksum.
+fn inject_dispose_window(code: &mut Bytecode, ticks: i32) -> anyhow::Result<()> {
+    let fx = require_fn(code, "processTick", Some("pxf.core.Match"))?;
+    let fi = function_index_by_findex(code, fx).ok_or_else(|| anyhow::anyhow!("a match has no tick"))?;
+    let named = |code: &Bytecode, t: usize, field: usize| -> bool {
+        match &code.types[t] {
+            hlbc::types::Type::Virtual { fields } => fields.get(field).is_some_and(|x| s(code, x.name) == "disposalTimeout"),
+            other => other.get_type_obj().and_then(|o| o.fields.get(field)).is_some_and(|x| s(code, x.name) == "disposalTimeout"),
+        }
+    };
+    // the tick reads the figure off the settings: write it the way it is read
+    let (global, via, field, set_t, mid_t) = {
+        let f = &code.functions[fi];
+        let (at, mid, field) = f.ops.iter().enumerate().find_map(|(i, op)| match op {
+            Opcode::Field { obj, field, .. } if named(code, f.regs[obj.0 as usize].0, field.0) => Some((i, *obj, *field)),
+            _ => None,
+        }).ok_or_else(|| anyhow::anyhow!("the tick reads no such figure"))?;
+        let (from, via) = f.ops[..at].iter().rev().find_map(|op| match op {
+            Opcode::Field { dst, obj, field } if *dst == mid => Some((*obj, *field)),
+            _ => None,
+        }).ok_or_else(|| anyhow::anyhow!("the settings are not reached"))?;
+        let global = f.ops[..at].iter().rev().find_map(|op| match op {
+            Opcode::GetGlobal { dst, global } if *dst == from => Some(*global),
+            _ => None,
+        }).ok_or_else(|| anyhow::anyhow!("the settings are not a global"))?;
+        (global, via, field, f.regs[from.0 as usize].0, f.regs[mid.0 as usize].0)
+    };
+    let n = hlbc::types::RefInt(add_int(code, ticks));
+    let f = &mut code.functions[fi];
+    let base = add_regs(f, &[set_t, mid_t, ty::int()]);
+    let (st, mid, r) = (Reg(base), Reg(base + 1), Reg(base + 2));
+    insert_ops_front(f, vec![
+        Opcode::GetGlobal { dst: st, global },
+        Opcode::Field { dst: mid, obj: st, field: via },
+        Opcode::Int { dst: r, ptr: n },
+        Opcode::SetField { obj: mid, field, src: r },
+    ]);
+    Ok(())
+}
+
+/// Test aid: every pass through `frame` starts the match's random numbers over from one seed.
+fn inject_fixed_seed(code: &mut Bytecode, frame: i32) -> anyhow::Result<()> {
+    use hlbc::types::{RefField, RefFun, RefGlobal};
+    let (class, rng, statics) = ("pxf.core.Match", "pxf.util.Random", "pxf.util.$Random");
+    let (rng_t, statics_t) = (require_type(code, rng)?, require_type(code, statics)?);
+    let inst_f = require_field(code, statics, "instance")?;
+    let frame_f = require_field(code, class, "elapsedFrames")?;
+    let seed = require_fn(code, "setSeed", Some(rng))?;
+    let g = code.functions.iter().find_map(|f| f.ops.iter().find_map(|op| match op {
+        Opcode::GetGlobal { dst, global } if f.regs[dst.0 as usize].0 == statics_t => Some(*global),
+        _ => None,
+    })).ok_or_else(|| anyhow::anyhow!("the random numbers are not reached"))?;
+    let word = RefGlobal(add_string_const(code, "peptide"));
+    // which frame: a figure of the match that a rollback leaves alone, set from the console
+    let at_f = require_field(code, class, "pushStateTime")?;
+    let _ = frame;
+    let fx = require_fn(code, "processTick", Some(class))?;
+    let fi = function_index_by_findex(code, fx).ok_or_else(|| anyhow::anyhow!("a match has no tick"))?;
+    let f = &mut code.functions[fi];
+    let base = add_regs(f, &[ty::int(), ty::int(), statics_t, rng_t, ty::string(), ty::void(), ty::float()]);
+    let r = |i: u32| Reg(base + i);
+    insert_ops_front(f, vec![
+        Opcode::GetThis { dst: r(0), field: RefField(frame_f) },
+        Opcode::GetThis { dst: r(6), field: RefField(at_f) },
+        Opcode::ToInt { dst: r(1), src: r(6) },
+        Opcode::JNotEq { a: r(0), b: r(1), offset: 4 },
+        Opcode::GetGlobal { dst: r(2), global: g },
+        Opcode::Field { dst: r(3), obj: r(2), field: RefField(inst_f) },
+        Opcode::GetGlobal { dst: r(4), global: word },
+        Opcode::Call2 { dst: r(5), fun: RefFun(seed), arg0: r(3), arg1: r(4) },
+    ]);
+    // and from that frame on the controls a session injects are worked out from the frame
+    // number alone: ten-frame turns, a mix of buttons held for the first six of each
+    use crate::asm::Asm;
+    use hlbc::types::RefInt;
+    let fighter = "pxf.entity.Character";
+    let (match_f, match_t) = field_and_type(code, fighter, "match")?;
+    let now_f = find_field(code, match_t, "elapsedFrames").ok_or_else(|| anyhow::anyhow!("a match counts no frames"))?;
+    let from_f = find_field(code, match_t, "pushStateTime").ok_or_else(|| anyhow::anyhow!("no figure to start from"))?;
+    let fx = require_fn(code, "updateGameInput", Some(fighter))?;
+    let fi = function_index_by_findex(code, fx).ok_or_else(|| anyhow::anyhow!("no input update"))?;
+    let c = |code: &mut Bytecode, v: i32| RefInt(add_int(code, v));
+    let (i0, i1, i6, i10, mul, sh, bits) = (c(code, 0), c(code, 1), c(code, 6), c(code, 10), c(code, 40503), c(code, 5), c(code, 0x1BF));
+    let (i8, i12, i_walk) = (c(code, 8), c(code, 12), c(code, std::env::var("PEPTIDE_FIXED_WALK").ok().and_then(|v| v.parse().ok()).unwrap_or(12)));
+    let (body_f, body_t) = field_and_type(code, fighter, "body")?;
+    let x_f = find_field(code, body_t, "x").ok_or_else(|| anyhow::anyhow!("a body has no place"))?;
+    let f = &mut code.functions[fi];
+    let (at, mask) = f.ops.iter().enumerate().find_map(|(i, op)| match op {
+        Opcode::GetGlobal { dst, .. } if f.regs[dst.0 as usize].0 == ty::int() => Some((i + 1, *dst)),
+        _ => None,
+    }).ok_or_else(|| anyhow::anyhow!("the input update injects nothing"))?;
+    let mut a = Asm::new(f.regs.len() as u32);
+    let (mt, fl, from, now, k, ph, n) = (a.reg(match_t), a.reg(ty::float()), a.reg(ty::int()), a.reg(ty::int()), a.reg(ty::int()), a.reg(ty::int()), a.reg(ty::int()));
+    let (end, rest, side) = (a.label(), a.label(), a.label());
+    let (body, x, zero) = (a.reg(body_t), a.reg(ty::float()), a.reg(ty::float()));
+    a.op(Opcode::Field { dst: mt, obj: Reg(0), field: RefField(match_f) });
+    a.jnull(mt, end);
+    a.op(Opcode::Field { dst: fl, obj: mt, field: RefField(from_f) });
+    a.op(Opcode::ToInt { dst: from, src: fl });
+    a.op(Opcode::Int { dst: n, ptr: i1 });
+    a.jslt(from, n, end);
+    a.op(Opcode::Field { dst: now, obj: mt, field: RefField(now_f) });
+    a.jslt(now, from, end);
+    a.op(Opcode::Sub { dst: now, a: now, b: from });
+    a.op(Opcode::Int { dst: n, ptr: i10 });
+    a.op(Opcode::SDiv { dst: k, a: now, b: n });
+    a.op(Opcode::Mul { dst: ph, a: k, b: n });
+    a.op(Opcode::Sub { dst: ph, a: now, b: ph });
+    a.op(Opcode::Int { dst: n, ptr: i6 });
+    a.jsgte(ph, n, rest);
+    // the first turns walk the fighters together, so what follows lands
+    a.op(Opcode::Int { dst: mask, ptr: i8 });
+    a.op(Opcode::Int { dst: n, ptr: i_walk });
+    a.jslt(k, n, side);
+    a.op(Opcode::Int { dst: n, ptr: mul });
+    a.op(Opcode::Mul { dst: k, a: k, b: n });
+    a.op(Opcode::Int { dst: n, ptr: sh });
+    a.op(Opcode::UShr { dst: k, a: k, b: n });
+    a.op(Opcode::Int { dst: n, ptr: bits });
+    a.op(Opcode::And { dst: mask, a: k, b: n });
+    // "right" is toward the middle: a fighter on the right half has left and right swapped
+    a.place(side);
+    a.op(Opcode::Field { dst: body, obj: Reg(0), field: RefField(body_f) });
+    a.jnull(body, end);
+    a.op(Opcode::Field { dst: x, obj: body, field: RefField(x_f) });
+    a.op(Opcode::Int { dst: n, ptr: i0 });
+    a.op(Opcode::ToSFloat { dst: zero, src: n });
+    a.jsgte(zero, x, end);
+    a.op(Opcode::Int { dst: n, ptr: i12 });
+    a.op(Opcode::And { dst: k, a: mask, b: n });
+    a.op(Opcode::Int { dst: ph, ptr: i0 });
+    a.jeq(k, ph, end);
+    a.jeq(k, n, end);
+    a.op(Opcode::Xor { dst: mask, a: mask, b: n });
+    a.jalways(end);
+    a.place(rest);
+    a.op(Opcode::Int { dst: mask, ptr: i0 });
+    a.place(end);
+    let (ops, regs) = a.finish();
+    add_regs(f, &regs);
+    insert_ops_at(f, at, ops)?;
+    Ok(())
 }
 
 /// Test aid (`PEPTIDE_ROLLBACK_SIM_RANDOM=1`): the local match that rolls back confirms its
@@ -7224,6 +7434,8 @@ fn inject_rollback_input_memory(code: &mut Bytecode, g_tab: usize) -> anyhow::Re
 const SKIP_SUM: i32 = 56;
 const SKIP_KEEP: i32 = 57;
 const SKIP_INJECTED: i32 = 58;  // the controls a session injected on the frame
+const SKIP_DUMP: i32 = 59;      // dump builds: the engine's frame dump after the frame
+const SKIP_DUMP_KEEP: i32 = 60; // dump builds: a copy of it while an audit replays
 const SKIP_COUNT: i32 = -2;     // rollbacks skipped
 const SKIP_BAD: i32 = -3;       // verify: frames whose replay differed
 const SKIP_FROM: i32 = -4;      // verify: first frame being checked, while a check is open
@@ -7290,6 +7502,7 @@ fn inject_rollback_skip_replay(code: &mut Bytecode, class: &str, g_tab: usize, o
     let (f_stat_count, f_stat_bad) = (this_field(code, "flushStatesCount")?, this_field(code, "flushStatesTime")?);
     // (auditing: rollbacks that started from a state past the frame they had to start from)
     let f_stat_late = this_field(code, "popStateTime")?;
+    let (f_stat_age, f_now) = (this_field(code, "pushStateTime")?, this_field(code, "elapsedFrames")?);
     {
         let o = code.types[class_t].get_type_obj().ok_or_else(|| anyhow::anyhow!("{class} is not a class"))?;
         if o.fields[f_stat_count].t.0 != t_int || o.fields[f_stat_bad].t.0 != ty::float() {
@@ -7413,6 +7626,17 @@ fn inject_rollback_skip_replay(code: &mut Bytecode, class: &str, g_tab: usize, o
     let (i_count, i_bad, i_from, i_to, i_checked) = (int(code, SKIP_COUNT), int(code, SKIP_BAD),
         int(code, SKIP_FROM), int(code, SKIP_TO), int(code, SKIP_CHECKED));
     let i_late = int(code, SKIP_LATE);
+    // audit: how many states the open rollback restored, and the differing frames of the
+    // rollbacks that restored more than one (read back as thousands in the too-new count)
+    let (i_pops, i_bad_multi, i1000) = (int(code, -10), int(code, -11), int(code, 1000));
+    let (i_dump, i_dump_keep) = (int(code, SKIP_DUMP), int(code, SKIP_DUMP_KEEP));
+    let frame_dump = require_fn(code, "getFrameDump", Some("pxf.core.Match"))?;
+    let say = require_fn(code, "error", Some("pxf.core.$Tildebugger"))?;
+    let say_flag_t = fn_arg_type(code, say, 1)?;
+    let str_add = require_fn(code, "__add__", Some("$String"))?;
+    let (was_g, now_g) = if opts.dump {
+        (add_string_const(code, "RBDIFF skip left: "), add_string_const(code, "RBDIFF replay left: "))
+    } else { (0, 0) };
     let (i_top, i_depth, i_states) = (int(code, SKIP_TOP), int(code, SKIP_DEPTH), int(code, opts.states));
     if code.ints[i1.0] != 1 { anyhow::bail!("no one") }
     let g_tab = RefGlobal(g_tab);
@@ -7445,6 +7669,97 @@ fn inject_rollback_skip_replay(code: &mut Bytecode, class: &str, g_tab: usize, o
         a.place(have);
         a.op(Opcode::Incr { dst: k.t2 });
         put(a, k, k.t2);
+    };
+
+    // the saved objects the match holds outside its tree (timers and the like). the engine
+    // restores one of these only if it was marked when a state was saved, and it marks them
+    // only at a confirmed frame; a state saved ahead has to do that marking itself (see the
+    // local notes)
+    let (f_reg, list_t) = field_and_type(code, class, "m_additionalSerializables")?;
+    let node = "pxf.util.DLinkedListNode";
+    let node_t = require_type(code, node)?;
+    let f_first = find_field(code, list_t, "first").ok_or_else(|| anyhow::anyhow!("the list has no first"))?;
+    let (f_value, value_t) = field_and_type(code, node, "value")?;
+    let (f_next, _) = field_and_type(code, node, "next")?;
+    // (the objects the match ticks, fighters and what they spawn among them, carry the same
+    // mark and are dropped at a restore the same way: they are walked too)
+    let held_t = fn_arg_type(code, require_fn(code, "registerSerializable", Some("pxf.core.Match"))?, 1)?;
+    let ticked_t = fn_arg_type(code, require_fn(code, "snapshotTickables", Some("pxf.core.Match"))?, 1)?;
+    let marks = |vt: usize| -> anyhow::Result<[usize; 4]> {
+        let held = |name: &str| -> anyhow::Result<usize> {
+            match code.types.get(vt) {
+                Some(Type::Virtual { fields }) => fields.iter().position(|f| s(code, f.name) == name)
+                    .ok_or_else(|| anyhow::anyhow!("a saved object has no {name}")),
+                _ => anyhow::bail!("a saved object is not a field list in this build"),
+            }
+        };
+        Ok([held("get_disposed")?, held("get_staled")?, held("stable")?, held("initFrame")?])
+    };
+    let (held_m, ticked_m) = (marks(held_t)?, marks(ticked_t)?);
+    let (f_stack, stack_t) = field_and_type(code, class, "tickStack")?;
+    // the lists the engine itself visits when it saves what it ticks
+    let stack_lists: Vec<usize> = {
+        let fx = require_fn(code, "invoke", Some("pxf.core.TickStack"))?;
+        let fi = function_index_by_findex(code, fx).ok_or_else(|| anyhow::anyhow!("the ticked objects are not visited"))?;
+        let f = &code.functions[fi];
+        f.ops.iter().filter_map(|op| match op {
+            Opcode::GetThis { dst, field } if f.regs[dst.0 as usize].0 == list_t => Some(field.0),
+            _ => None,
+        }).collect()
+    };
+    if stack_lists.is_empty() {
+        anyhow::bail!("the ticked objects are in no list");
+    }
+    // every saved object still in play: marked (`after` none), or unmarked if made after `after`
+    let mark_saved = move |a: &mut Asm, after: Option<Reg>| {
+        let stack = a.reg(stack_t);
+        let mut lists: Vec<(Option<usize>, usize, [usize; 4])> = vec![(None, f_reg, held_m)];
+        lists.extend(stack_lists.iter().map(|l| (Some(*l), ticked_t, ticked_m)));
+        for (in_stack, vt_or_field, [h_gone, h_staled, h_stable, h_made]) in lists {
+            let vt = if in_stack.is_some() { vt_or_field } else { held_t };
+            let (list, nd, nx, val, v, b, made) = (a.reg(list_t), a.reg(node_t), a.reg(node_t), a.reg(value_t),
+                a.reg(vt), a.reg(t_bool), a.reg(t_int));
+            let (lp, next, end) = (a.label(), a.label(), a.label());
+            match in_stack {
+                None => a.op(Opcode::GetThis { dst: list, field: RefField(vt_or_field) }),
+                Some(l) => {
+                    a.op(Opcode::GetThis { dst: stack, field: RefField(f_stack) });
+                    a.jnull(stack, end);
+                    a.op(Opcode::Field { dst: list, obj: stack, field: RefField(l) });
+                }
+            }
+            a.jnull(list, end);
+            a.op(Opcode::Field { dst: nd, obj: list, field: RefField(f_first) });
+            a.place_loop(lp);
+            a.jnull(nd, end);
+            a.op(Opcode::Field { dst: val, obj: nd, field: RefField(f_value) });
+            a.op(Opcode::ToVirtual { dst: v, src: val });
+            a.jnull(v, next);
+            a.op(Opcode::CallMethod { dst: b, field: RefField(h_gone), args: vec![v] });
+            a.jtrue(b, next);
+            a.op(Opcode::CallMethod { dst: b, field: RefField(h_staled), args: vec![v] });
+            a.jtrue(b, next);
+            match after {
+                None => a.op(Opcode::Bool { dst: b, value: hlbc::types::ValBool(true) }),
+                Some(frame) => {
+                    a.op(Opcode::Field { dst: made, obj: v, field: RefField(h_made) });
+                    a.jsgte(frame, made, next);
+                    a.op(Opcode::Bool { dst: b, value: hlbc::types::ValBool(false) });
+                }
+            }
+            a.op(Opcode::SetField { obj: v, field: RefField(h_stable), src: b });
+            a.place(next);
+            a.op(Opcode::Field { dst: nx, obj: nd, field: RefField(f_next) });
+            a.op(Opcode::Mov { dst: nd, src: nx });
+            a.jalways(lp);
+            a.place(end);
+        }
+    };
+    // key of the frame of the saved state at a level (1 = oldest)
+    let i_level = int(code, -20);
+    let level_key = move |a: &mut Asm, k: &K, level: Reg| {
+        a.op(Opcode::Int { dst: k.key, ptr: i_level });
+        a.op(Opcode::Sub { dst: k.key, a: k.key, b: level });
     };
 
     // ---- a tick starts: the table exists ----
@@ -7483,6 +7798,15 @@ fn inject_rollback_skip_replay(code: &mut Bytecode, class: &str, g_tab: usize, o
         key_of(&mut a, &k, fr, slot);
         a.op(Opcode::Call1 { dst: sum, fun: RefFun(checksum), arg0: Reg(0) });
         put(&mut a, &k, sum);
+        if opts.dump {
+            let (text, boxed) = (a.reg(ty::string()), a.reg(t_dyn));
+            a.op(Opcode::Int { dst: slot, ptr: i_dump });
+            key_of(&mut a, &k, fr, slot);
+            a.op(Opcode::Call1 { dst: text, fun: RefFun(frame_dump), arg0: Reg(0) });
+            // (a string is an object already: boxing it would wrap it a second time)
+            a.op(Opcode::UnsafeCast { dst: boxed, src: text });
+            a.op(Opcode::Call3 { dst: k.v, fun: RefFun(tab_set), arg0: k.m, arg1: k.key, arg2: boxed });
+        }
         // a match's first frame is where the engine saves its first state: one state, at frame one
         let (replaying, one) = (a.reg(t_bool), a.reg(t_int));
         a.op(Opcode::GetThis { dst: replaying, field: RefField(f_replaying) });
@@ -7492,6 +7816,8 @@ fn inject_rollback_skip_replay(code: &mut Bytecode, class: &str, g_tab: usize, o
         a.op(Opcode::Int { dst: k.key, ptr: i_top });
         put(&mut a, &k, one);
         a.op(Opcode::Int { dst: k.key, ptr: i_depth });
+        put(&mut a, &k, one);
+        level_key(&mut a, &k, one);
         put(&mut a, &k, one);
         a.place(end);
         let (ops, regs) = a.finish();
@@ -7622,6 +7948,36 @@ fn inject_rollback_skip_replay(code: &mut Bytecode, class: &str, g_tab: usize, o
         bump(&mut a, &k, i_bad);
         a.op(Opcode::ToSFloat { dst: bad_f, src: k.t2 });
         a.op(Opcode::SetThis { field: RefField(f_stat_bad), src: bad_f });
+        if opts.audit {
+            let single = a.label();
+            a.op(Opcode::Int { dst: k.key, ptr: i_pops });
+            get(&mut a, &k);
+            a.jnull(k.got, single);
+            a.op(Opcode::SafeCast { dst: x, src: k.got });
+            a.op(Opcode::Int { dst: y, ptr: i1 });
+            a.jsgte(y, x, single);
+            bump(&mut a, &k, i_bad_multi);
+            a.op(Opcode::Int { dst: y, ptr: i1000 });
+            a.op(Opcode::Mul { dst: y, a: k.t2, b: y });
+            a.op(Opcode::ToSFloat { dst: bad_f, src: y });
+            a.op(Opcode::SetThis { field: RefField(f_stat_late), src: bad_f });
+            a.place(single);
+        }
+        if opts.dump {
+            let (text, head, flag, quiet) = (a.reg(ty::string()), a.reg(ty::string()), a.reg(say_flag_t), a.label());
+            for (slot_at, head_g) in [(i_dump_keep, was_g), (i_dump, now_g)] {
+                a.op(Opcode::Int { dst: slot, ptr: slot_at });
+                key_of(&mut a, &k, fr, slot);
+                get(&mut a, &k);
+                a.jnull(k.got, quiet);
+                a.op(Opcode::SafeCast { dst: text, src: k.got });
+                a.op(Opcode::GetGlobal { dst: head, global: RefGlobal(head_g) });
+                a.op(Opcode::Call2 { dst: text, fun: RefFun(str_add), arg0: head, arg1: text });
+                a.op(Opcode::Null { dst: flag });
+                a.op(Opcode::Call2 { dst: k.v, fun: RefFun(say), arg0: text, arg1: flag });
+            }
+            a.place(quiet);
+        }
         a.place(same);
         a.op(Opcode::Incr { dst: fr });
         a.jalways(lp);
@@ -7639,6 +7995,8 @@ fn inject_rollback_skip_replay(code: &mut Bytecode, class: &str, g_tab: usize, o
         a.op(Opcode::Int { dst: last, ptr: i1 });
         a.op(Opcode::Int { dst: k.key, ptr: i_depth });
         put(&mut a, &k, last);
+        level_key(&mut a, &k, last);
+        put(&mut a, &k, fr);
         a.place(end);
         let (ops, regs) = a.finish();
         skip_to += ops.len();
@@ -7679,8 +8037,18 @@ fn inject_rollback_skip_replay(code: &mut Bytecode, class: &str, g_tab: usize, o
         a.place(restored);
         // what is left under the restored one is older than it and never wanted again
         a.jsgte(pops, depth, none_left);
-        a.op(Opcode::Call1 { dst: k.v, fun: RefFun(flush_states), arg0: Reg(0) });
+        // (PEPTIDE_ROLLBACK_SKIP_NOFLUSH leaves them: a test of what dropping them does)
+        if std::env::var("PEPTIDE_ROLLBACK_SKIP_NOFLUSH").is_err() {
+            a.op(Opcode::Call1 { dst: k.v, fun: RefFun(flush_states), arg0: Reg(0) });
+        }
         a.place(none_left);
+        if opts.audit {
+            let skip = a.label();
+            a.jnull(k.m, skip);
+            a.op(Opcode::Int { dst: k.key, ptr: i_pops });
+            put(&mut a, &k, pops);
+            a.place(skip);
+        }
         if opts.audit {
             // a rollback must never start from a state past the frame it has to start from
             let (fine, bad_f) = (a.label(), a.reg(ty::float()));
@@ -7714,6 +8082,14 @@ fn inject_rollback_skip_replay(code: &mut Bytecode, class: &str, g_tab: usize, o
             a.op(Opcode::Int { dst: slot, ptr: i_keep });
             key_of(&mut a, &k, fr, slot);
             a.op(Opcode::Call3 { dst: k.v, fun: RefFun(tab_set), arg0: k.m, arg1: k.key, arg2: k.got });
+            if opts.dump {
+                a.op(Opcode::Int { dst: slot, ptr: i_dump });
+                key_of(&mut a, &k, fr, slot);
+                get(&mut a, &k);
+                a.op(Opcode::Int { dst: slot, ptr: i_dump_keep });
+                key_of(&mut a, &k, fr, slot);
+                a.op(Opcode::Call3 { dst: k.v, fun: RefFun(tab_set), arg0: k.m, arg1: k.key, arg2: k.got });
+            }
             a.op(Opcode::Incr { dst: fr });
             a.jalways(lp);
             a.place(done);
@@ -7906,11 +8282,15 @@ fn inject_rollback_skip_replay(code: &mut Bytecode, class: &str, g_tab: usize, o
             a.op(Opcode::Int { dst: lim, ptr: i0 });
             a.jeq(saving, lim, saved);
             a.op(Opcode::Call1 { dst: k.v, fun: RefFun(push_state), arg0: Reg(0) });
+            // everything in play is in that state, so all of it can be restored from it
+            mark_saved(&mut a, None);
             a.op(Opcode::Int { dst: k.key, ptr: i_top });
             put(&mut a, &k, cur);
             a.op(Opcode::Incr { dst: depth });
             a.op(Opcode::Int { dst: k.key, ptr: i_depth });
             put(&mut a, &k, depth);
+            level_key(&mut a, &k, depth);
+            put(&mut a, &k, cur);
             a.place(saved);
             // the engine counted a rollback before it got here; none is being taken
             a.op(Opcode::GetThis { dst: k.t2, field: RefField(f_count) });
@@ -7921,6 +8301,44 @@ fn inject_rollback_skip_replay(code: &mut Bytecode, class: &str, g_tab: usize, o
             Some(at)
         };
         a.place(fall);
+        {
+            // a rollback is being taken. if it has to go under the newest saved state, what was
+            // made after the state it ends on was never in that state: unmarked, the engine
+            // drops it at the first restore, as it drops anything made after a state
+            let (lv, one, at_f, lp, found, none) = (a.reg(t_int), a.reg(t_int), a.reg(t_int), a.label(), a.label(), a.label());
+            a.op(Opcode::GetGlobal { dst: k.m, global: g_tab });
+            a.jnull(k.m, none);
+            a.op(Opcode::Int { dst: k.key, ptr: i_depth });
+            get(&mut a, &k);
+            a.jnull(k.got, none);
+            a.op(Opcode::SafeCast { dst: lv, src: k.got });
+            a.op(Opcode::Mov { dst: lim, src: lv });
+            a.op(Opcode::Int { dst: one, ptr: i1 });
+            a.place_loop(lp);
+            level_key(&mut a, &k, lv);
+            get(&mut a, &k);
+            a.jnull(k.got, none);
+            a.op(Opcode::SafeCast { dst: at_f, src: k.got });
+            a.jsgte(target, at_f, found);
+            a.jsgte(one, lv, found);
+            a.op(Opcode::Decr { dst: lv });
+            a.jalways(lp);
+            a.place(found);
+            if opts.audit {
+                // for the record: the furthest back any rollback has had to start from
+                let (now, age, most, keep) = (a.reg(t_int), a.reg(ty::float()), a.reg(ty::float()), a.label());
+                a.op(Opcode::GetThis { dst: now, field: RefField(f_now) });
+                a.op(Opcode::Sub { dst: now, a: now, b: at_f });
+                a.op(Opcode::ToSFloat { dst: age, src: now });
+                a.op(Opcode::GetThis { dst: most, field: RefField(f_stat_age) });
+                a.jsgte(most, age, keep);
+                a.op(Opcode::SetThis { field: RefField(f_stat_age), src: age });
+                a.place(keep);
+            }
+            a.jsgte(lv, lim, none);          // it ends on the newest one: nothing to unmark
+            mark_saved(&mut a, Some(at_f));
+            a.place(none);
+        }
         let (mut ops, regs) = a.finish();
         if let Some(at) = jump_out {
             let n = ops.len();

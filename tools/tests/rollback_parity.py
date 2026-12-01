@@ -31,7 +31,8 @@ both must report 0 frames differing. `--skip-bench` then measures what the skips
 CPU time per simulated frame with the option off and on.
 
 usage: tools/tests/rollback_parity.py fighter [--frames=N] [--seed=S] [--baseline] [--engine-record]
-       tools/tests/rollback_parity.py fighter --skip-check [--late] [--frames=N] [--seed=S]
+       tools/tests/rollback_parity.py fighter --skip-check [--late] [--states=N] [--frames=N] [--seed=S]
+       tools/tests/rollback_parity.py fighter --same-inputs [--states=N] [--window=N] [--walk=N] [--frames=N]
        tools/tests/rollback_parity.py fighter --skip-bench [--late] [--frames=N] [--cap=N] [--states=N]
   --late  the local match confirms its frames a random distance behind, as inputs arrive online
   --baseline  also plays the ordinary match a second time: what differs between two ordinary runs
@@ -141,7 +142,8 @@ def run(cid, steps, netcode, tag):
 # local engine notes. without it these two modes say so and stop.
 PROBE = os.path.join(ROOT, "docs", "rollback_probe.local.json")
 OPTION = ("PEPTIDE_ROLLBACK_IMPROVEMENTS", "PEPTIDE_ROLLBACK_SKIP", "PEPTIDE_ROLLBACK_SKIP_VERIFY", "PEPTIDE_ROLLBACK_SKIP_CAP",
-          "PEPTIDE_ROLLBACK_SKIP_STATES", "PEPTIDE_ROLLBACK_SIM_RANDOM")
+          "PEPTIDE_ROLLBACK_SKIP_STATES", "PEPTIDE_ROLLBACK_SIM_RANDOM", "PEPTIDE_FIXED_SEED", "PEPTIDE_FIXED_WALK",
+          "PEPTIDE_DISPOSE_WINDOW")
 
 
 def late():
@@ -211,6 +213,8 @@ def skip_check(cid, steps, seed):
         for first, last, buttons, wait in changes:
             f.eval(wrong_guess(first, last, buttons), 20)
             f.tick(SPEED * wait)
+            if f.crashed():
+                break
         if f.crashed():
             return {"crashed": f.crash_reason()[:300]}
         errors = [l.strip() for l in f.log().splitlines() if "SCRIPTERR" in l and "(origin: hscript)" not in l]
@@ -220,7 +224,12 @@ def skip_check(cid, steps, seed):
     report = {}
     for tag, mode, what in (("verify", "1", "rollbacks the patch would have skipped, replayed anyway"),
                             ("audit", "2", "skips taken, checked when their frames were next replayed")):
-        r = option_run(cid, tag, dict({"PEPTIDE_ROLLBACK_IMPROVEMENTS": "1", "PEPTIDE_ROLLBACK_SKIP_VERIFY": mode}, **late()), drive)
+        env = dict({"PEPTIDE_ROLLBACK_IMPROVEMENTS": "1", "PEPTIDE_ROLLBACK_SKIP_VERIFY": mode}, **late())
+        if opt("states", ""):
+            env["PEPTIDE_ROLLBACK_SKIP_STATES"] = opt("states", "")
+        if opt("window", ""):
+            env["PEPTIDE_DISPOSE_WINDOW"] = opt("window", "")
+        r = option_run(cid, tag, env, drive)
         report[tag] = r
         c = (r or {}).get("counts")
         if not c:
@@ -234,13 +243,76 @@ def skip_check(cid, steps, seed):
             if n >= rollbacks:
                 print("  (no rollback was a wrong guess: the run did not test the other path)")
         else:
-            print(f"{cid}: {tag}: {frames} frames, {rollbacks} rollbacks taken, {n} skipped: {differing} skipped frame(s) differ when replayed later")
+            back = f", a rollback started from at most {int(c[-1])} frames back" if len(c) > 4 else ""
+            print(f"{cid}: {tag}: {frames} frames, {rollbacks} rollbacks taken, {n} skipped: {differing} skipped frame(s) differ when replayed later{back}")
             ok = ok and n > 0 and differing == 0
         if r.get("errors"):
             print(f"  {len(r['errors'])} script error line(s), first: {r['errors'][0][:160]}")
             ok = False
     os.makedirs(OUT, exist_ok=True)
     json.dump(report, open(os.path.join(OUT, f"rollback-skip-{cid}.json"), "w"), indent=1)
+    return 0 if ok else 1
+
+
+def same_inputs(cid, frames):
+    """`--same-inputs`: the same fight, launch after launch, with the option off and on, and the
+    checksum the engine itself records for every confirmed frame (the figure two players compare
+    online) held against the option-off run's. the fight is worked out from the frame number
+    inside the engine (`PEPTIDE_FIXED_SEED`), so nothing about it depends on when a command
+    lands. a second option-off run is the control: if that differs, the comparison says nothing"""
+    def answer(f, expr):
+        return str(f.eval(expr, 20) or "").replace("<< ", "").split(":", 2)[-1].strip()
+
+    def drive(f):
+        start = answer(f, probe()["same_start"]).split("|")[0]
+        if not start.isdigit():
+            return {"error": f"no start frame ({start[:80]})"}
+        start = int(start)
+        while True:
+            if f.crashed():
+                return {"crashed": f.crash_reason()[:300]}
+            f.tick(SPEED * 8)
+            at = answer(f, probe()["same_at"])
+            if not at.isdigit():
+                return {"error": f"no confirmed frame ({at[:80]})"}
+            if int(at) > start + frames + 20:
+                break
+        sums = []
+        for first in range(start, start + frames, 40):
+            sums += [x for x in answer(f, probe()["same_sums"] % (first, first + 40)).split(",") if x]
+        errors = [l.strip() for l in f.log().splitlines() if "SCRIPTERR" in l and "(origin: hscript)" not in l]
+        return {"sums": sums[:frames], "counts": counts(f), "errors": errors[:10]}
+
+    fight = {"PEPTIDE_FIXED_SEED": "1"}
+    if opt("walk", ""):
+        fight["PEPTIDE_FIXED_WALK"] = opt("walk", "")
+    on = dict(fight, PEPTIDE_ROLLBACK_IMPROVEMENTS="1")
+    rows = [("off", fight), ("off again", fight), ("on", on), ("on, late", dict(on, PEPTIDE_ROLLBACK_SIM_RANDOM="1"))]
+    if opt("states", ""):
+        more = dict(on, PEPTIDE_ROLLBACK_SKIP_STATES=opt("states", ""))
+        rows += [(f"on, {opt('states', '')} states", more), (f"on, {opt('states', '')} states, late", dict(more, PEPTIDE_ROLLBACK_SIM_RANDOM="1"))]
+    if opt("window", ""):
+        rows.append((f"off, removed objects kept {opt('window', '')}", dict(fight, PEPTIDE_DISPOSE_WINDOW=opt("window", ""))))
+    settle, base, ok, report = 40, None, True, {}
+    for name, env in rows:
+        r = option_run(cid, "same", env, drive)
+        report[name] = r
+        if not r or not r.get("sums"):
+            print(f"{cid}: {name}: no checksums ({(r or {}).get('crashed') or (r or {}).get('error') or 'no session'})")
+            ok = False
+            continue
+        if base is None:
+            base = r["sums"]
+            print(f"{cid}: {name}: {len(base)} frames, {len(set(base))} different checksums")
+            continue
+        differ = [i for i, (x, y) in enumerate(zip(base, r["sums"])) if x != y and i >= settle]
+        c = r.get("counts") or []
+        skipped = f", {int(c[1])} rollbacks skipped" if len(c) > 1 and "on" in name else ""
+        print(f"{cid}: {name}: {len(differ)} of {len(base) - settle} frames differ from off{skipped}"
+              + (f" (first at {differ[0]})" if differ else ""))
+        ok = ok and not differ and not r.get("errors")
+    os.makedirs(OUT, exist_ok=True)
+    json.dump(report, open(os.path.join(OUT, f"rollback-same-{cid}.json"), "w"), indent=1)
     return 0 if ok else 1
 
 
@@ -278,7 +350,7 @@ def skip_bench(cid, frames):
             ("on, no skip", dict(on, PEPTIDE_ROLLBACK_SKIP="0", **late())),
             ("on", dict(on, **late()))]
     if opt("states", ""):
-        # states saved ahead: measured for the record, not shipped (it fails `--skip-check --late`)
+        # another count of saved states, to compare against the default
         rows.append((f"on, {opt('states', '')} states", dict(on, PEPTIDE_ROLLBACK_SKIP_STATES=opt("states", ""), **late())))
     out = {}
     for name, env in rows:
@@ -336,6 +408,11 @@ def main():
     if ("--skip-check" in sys.argv or "--skip-bench" in sys.argv) and probe() is None:
         print(f"{cid}: skipped, no {os.path.relpath(PROBE, ROOT)} (the engine-side expressions these modes read with)")
         return 2
+    if "--same-inputs" in sys.argv:
+        if probe() is None:
+            print(f"{cid}: skipped, no {os.path.relpath(PROBE, ROOT)}")
+            return 2
+        return same_inputs(cid, frames)
     if "--skip-check" in sys.argv:
         return skip_check(cid, steps, opt("seed", "1"))
     if "--skip-bench" in sys.argv:
