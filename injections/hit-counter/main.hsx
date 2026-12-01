@@ -1,0 +1,18 @@
+// an injection's script runs once, after commands.hsx, in a scope of its own: `var` stays here, and
+// a name set without it is one every later line can call.
+var taken = [0, 0, 0, 0];
+
+on("hit", function(victim, box, by) {
+  var all = getCharacters();
+  var i = 0;
+  while (i < all.length) {
+    if (all[i] == victim) taken[i] += 1;
+    i += 1;
+  }
+  // Peptide's panel for this injection shows whatever is told on its channel
+  tell("hit-counter", taken.slice(0, all.length).join(", "));
+});
+
+hitCounter = function() {
+  return "hits taken: " + taken.slice(0, getCharacters().length).join(", ");
+};

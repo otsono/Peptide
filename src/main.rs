@@ -85,6 +85,7 @@ mod ssf2; // `peptide ssf2` — SSF2 engine model: physics ground-truth + scalin
 mod ssf2_bridge; // host side of the SSF2 runtime bridge (session/tell/log/send over file-IPC)
 mod debug_target; // OOP seam: one Command vocabulary, per-engine DebugTarget backends
 mod ssf2_target; // SSF2 DebugTarget backend (AVM2 reflection eval over file-IPC)
+mod injections; // injection folders: scripts and hook rows a launch runs inside the game
 
 use hlbc::opcodes::Opcode;
 use hlbc::types::{Reg, RefString};
@@ -186,6 +187,10 @@ fn main() -> anyhow::Result<()> {
         }
         Some("pack") => {
             pack::pack(&args)?;
+            return Ok(());
+        }
+        Some("injection") | Some("injections") => {
+            injections::cmd(&args[2..])?;
             return Ok(());
         }
         Some("export") => {
@@ -1315,7 +1320,7 @@ fn asset_candidate_paths(rel: &str) -> Vec<std::path::PathBuf> {
 /// with the list of locations tried if it's missing — the asset files ship next
 /// to the binary, so a missing one is a hard, loud error rather than a silent
 /// stale-content bug.
-fn read_asset(rel: &str) -> String {
+pub(crate) fn read_asset(rel: &str) -> String {
     let tried = asset_candidate_paths(rel);
     for path in &tried {
         if let Ok(text) = std::fs::read_to_string(path) {
@@ -2352,8 +2357,14 @@ fn connect_edit(
     // here so both parse into the same interp at boot.
     let commands_g = add_string_const(
         code,
-        &format!("{}\n{}", read_asset("commands.hsx"), interpreter::UI_BRIDGE_HSX),
+        &format!("ENGINE = \"fraymakers\"; HOOKS = {};\n{}\n{}", injections::hooks_on(), read_asset("commands.hsx"), interpreter::UI_BRIDGE_HSX),
     );
+    // this launch's injections: each script is its own text, loaded after commands.hsx, so one that
+    // does not parse leaves the rest standing
+    let injection_scripts: Vec<usize> = injections::enabled("fraymakers").iter()
+        .flat_map(|s| s.scripts.iter().map(|(_, text)| injections::wrapped(s, text)).collect::<Vec<_>>())
+        .map(|text| add_string_const(code, &text)).collect();
+    let injection_error_g = add_string_const(code, "__injectionError");
     // Bound into scope so commands.hsx's __eval() can parse+run the user command inside an
     // hscript try/catch (crash-proofing): __interp = the interp itself, __parser = a Parser,
     // __cmd = the raw user command line (set per-eval).
@@ -5345,6 +5356,24 @@ fn connect_edit(
     ops.push(Opcode::ToDyn { dst: rr(28), src: rr(23) });
     ops.push(Opcode::GetGlobal { dst: rr(14), global: RefGlobal(eval_td_g) });
     ops.push(Opcode::Call3 { dst: r_ret, fun: RefFun(hs_setvar), arg0: e_interp, arg1: rr(14), arg2: rr(28) });
+    // the injections' scripts, each under its own trap: what one throws is kept in `__injectionError`
+    for g in &injection_scripts {
+        ops.push(Opcode::GetGlobal { dst: rr(14), global: RefGlobal(*g) });
+        ops.push(Opcode::Null { dst: rr(15) });
+        let trap_at = ops.len();
+        ops.push(Opcode::Trap { exc: rr(29), offset: 0 });
+        ops.push(Opcode::Call3 { dst: e_expr, fun: RefFun(hs_parse), arg0: e_parser, arg1: rr(14), arg2: rr(15) });
+        ops.push(Opcode::Call2 { dst: e_result, fun: RefFun(hs_interp_script), arg0: e_expr, arg1: e_interp });
+        ops.push(Opcode::EndTrap { exc: rr(29) });
+        let over_at = ops.len();
+        ops.push(Opcode::JAlways { offset: 0 });
+        let fail_at = ops.len();
+        ops.push(Opcode::GetGlobal { dst: rr(14), global: RefGlobal(injection_error_g) });
+        ops.push(Opcode::Call3 { dst: r_ret, fun: RefFun(hs_setvar), arg0: e_interp, arg1: rr(14), arg2: rr(29) });
+        let next_at = ops.len();
+        if let Opcode::Trap { offset, .. } = &mut ops[trap_at] { *offset = fail_at as i32 - trap_at as i32 - 1; }
+        if let Opcode::JAlways { offset } = &mut ops[over_at] { *offset = next_at as i32 - over_at as i32 - 1; }
+    }
     let idx_e_interp_ready = ops.len();
     if let Opcode::JTrue { offset, .. } = &mut ops[idx_e_haveinterp] { *offset = idx_e_interp_ready as i32 - idx_e_haveinterp as i32 - 1; }
     if let Opcode::JNotNull { offset, .. } = &mut ops[idx_bi_reuse_fallback] { *offset = idx_e_interp_ready as i32 - idx_bi_reuse_fallback as i32 - 1; }
@@ -6177,6 +6206,15 @@ fn connect_edit(
             eprintln!("inject_animation_guard: skipped ({e})");
         }
     }
+    // the hook points of hooks.jsonc: each tells the scripts loaded with commands.hsx
+    // only for a launch that runs an injection or asks for hooks: otherwise no function of the game
+    // gains anything, and the match plays exactly as it does unpatched
+    if injections::hooks_on() {
+        match inject_hooks(code, g_interp) {
+            Ok(n) => eprintln!("connect_edit: {n} hook point(s)"),
+            Err(e) => eprintln!("inject_hooks: skipped ({e})"),
+        }
+    }
     // Smooth motion is opt-in: off, the patch is byte for byte what it was.
     if std::env::var("PEPTIDE_SMOOTH_MOTION").map(|v| v == "1").unwrap_or(false) {
         if let Err(e) = inject_smooth_motion(code, g_turbo, n as usize) {
@@ -6554,6 +6592,176 @@ fn inject_required_filter(code: &mut Bytecode, keep: &[String]) -> anyhow::Resul
     }
     eprintln!("inject_required_filter: queueRequiredResources@18234 — skip public:: in boot load");
     Ok(())
+}
+
+/// Put each block in front of the op at its index (indices of the function as it is now), and
+/// move every jump so it still lands where it did: a jump to an op that gained a block lands on
+/// the block, so a jump to a return runs what was put in front of that return.
+fn insert_blocks(f: &mut hlbc::types::Function, mut blocks: Vec<(usize, Vec<Opcode>)>) {
+    blocks.sort_by_key(|(at, _)| *at);
+    let n = f.ops.len();
+    // where each old index starts in the new stream (its block first), one past the end included
+    let mut starts = vec![0usize; n + 1];
+    let mut added = 0usize;
+    let mut bi = 0;
+    for (i, start) in starts.iter_mut().enumerate() {
+        *start = i + added;
+        while bi < blocks.len() && blocks[bi].0 == i {
+            added += blocks[bi].1.len();
+            bi += 1;
+        }
+    }
+    // an old op itself sits after its block
+    let own = |i: usize| -> usize {
+        let before: usize = blocks.iter().filter(|(at, _)| *at <= i).map(|(_, b)| b.len()).sum();
+        i + before
+    };
+    for (j, op) in f.ops.iter_mut().enumerate() {
+        let fix = |offset: &mut i32| {
+            let target = (j as i32 + 1 + *offset) as usize;
+            *offset = starts[target.min(n)] as i32 - own(j) as i32 - 1;
+        };
+        match op {
+            Opcode::JTrue { offset, .. } | Opcode::JFalse { offset, .. } | Opcode::JNull { offset, .. }
+            | Opcode::JNotNull { offset, .. } | Opcode::JSLt { offset, .. } | Opcode::JSGte { offset, .. }
+            | Opcode::JSGt { offset, .. } | Opcode::JSLte { offset, .. } | Opcode::JULt { offset, .. }
+            | Opcode::JUGte { offset, .. } | Opcode::JNotLt { offset, .. } | Opcode::JNotGte { offset, .. }
+            | Opcode::JEq { offset, .. } | Opcode::JNotEq { offset, .. } | Opcode::JAlways { offset }
+            | Opcode::Trap { offset, .. } => fix(offset),
+            Opcode::Switch { offsets, end, .. } => {
+                for o in offsets.iter_mut() { fix(o); }
+                fix(end);
+            }
+            _ => {}
+        }
+    }
+    let old = std::mem::take(&mut f.ops);
+    let dbg_old = f.debug_info.take();
+    let mut dbg_new = dbg_old.as_ref().map(|_| Vec::new());
+    let mut it = blocks.into_iter().peekable();
+    for (i, op) in old.into_iter().enumerate() {
+        let d = dbg_old.as_ref().and_then(|d| d.get(i).copied()).unwrap_or((0, 0));
+        while it.peek().is_some_and(|(at, _)| *at == i) {
+            let (_, block) = it.next().unwrap();
+            if let Some(dn) = dbg_new.as_mut() { dn.extend(std::iter::repeat_n(d, block.len())); }
+            f.ops.extend(block);
+        }
+        if let Some(dn) = dbg_new.as_mut() { dn.push(d); }
+        f.ops.push(op);
+    }
+    f.debug_info = dbg_new;
+    if let Some(assigns) = f.assigns.as_mut() {
+        for (_n, pos) in assigns.iter_mut() {
+            *pos = starts[(*pos).min(n)];
+        }
+    }
+}
+
+/// The hook points `hooks.jsonc` lists for this engine: at each, one call hands the hook's name,
+/// the object and the function's first arguments to the script function `__emit`, which
+/// commands.hsx sets only while some script is listening (`on`). With no interpreter yet, or
+/// nobody listening, a hook point is a few reads and a jump. A script that throws is caught
+/// here, so a listener cannot take the game down with it.
+fn inject_hooks(code: &mut Bytecode, g_interp: usize) -> anyhow::Result<usize> {
+    use crate::asm::Asm;
+    use hlbc::types::{RefField, RefFun, RefGlobal};
+    let rows = injections::hook_rows("fraymakers").map_err(|e| anyhow::anyhow!("{e}"))?;
+    let (t_dyn, t_interp) = (ty::dynamic(), ty::interp());
+    let (vars_f, vars_t) = field_and_type(code, "hscript.Interp", "variables")?;
+    let vars_get = require_fn(code, "get", Some("haxe.ds.StringMap"))?;
+    let emit_name = RefGlobal(add_string_const(code, "__emit"));
+    let mut placed = 0;
+    for row in &rows {
+        let s = |k: &str| row.get(k).and_then(|v| v.as_str()).unwrap_or("");
+        let (name, class, func, at) = (s("name"), s("in"), s("fn"), s("at"));
+        let nargs = row.get("args").and_then(|v| v.as_u64()).unwrap_or(0).min(2) as usize;
+        // a row that fits no function of this build is left out and said so: the others stand
+        let Some((fx, fi)) = find_fn(code, func, Some(class)).and_then(|fx| function_index_by_findex(code, fx).map(|fi| (fx, fi))) else {
+            eprintln!("inject_hooks: no {class}.{func} for \"{name}\"");
+            continue;
+        };
+        let have = fn_sig(code, fx).map(|s| s.args.len()).unwrap_or(1);
+        let hook_name = RefGlobal(add_string_const(code, name));
+        let plain: Vec<bool> = code.functions[fi].regs.iter().take(3).map(|r| {
+            use hlbc::types::Type;
+            matches!(code.types[r.0], Type::UI8 | Type::UI16 | Type::I32 | Type::I64 | Type::F32 | Type::F64 | Type::Bool)
+        }).chain(std::iter::repeat(false)).take(3).collect();
+        // one block per place the hook fires: the start, or every point the function returns from
+        let rets: Vec<Option<(usize, Reg)>> = if at == "end" {
+            code.functions[fi].ops.iter().enumerate().filter_map(|(i, op)| match op {
+                Opcode::Ret { ret } => Some(Some((i, *ret))),
+                _ => None,
+            }).collect()
+        } else {
+            vec![None]
+        };
+        let mut blocks: Vec<(usize, Vec<Opcode>)> = Vec::new();
+        for place in &rets {
+            let void_ret = place.is_some_and(|(_, r)| code.functions[fi].regs[r.0 as usize].0 == ty::void());
+            let ret_plain = place.is_some_and(|(_, r)| {
+                use hlbc::types::Type;
+                matches!(code.types[code.functions[fi].regs[r.0 as usize].0], Type::UI8 | Type::UI16 | Type::I32 | Type::I64 | Type::F32 | Type::F64 | Type::Bool)
+            });
+            let ret_string = place.is_some_and(|(_, r)| code.functions[fi].regs[r.0 as usize].0 == ty::string());
+            let f = &mut code.functions[fi];
+            let mut a = Asm::new(f.regs.len() as u32);
+            let (interp, vars, key, emit, exc, out) = (a.reg(t_interp), a.reg(vars_t), a.reg(ty::string()), a.reg(t_dyn),
+                a.reg(t_dyn), a.reg(t_dyn));
+            let args: Vec<Reg> = (0..3).map(|_| a.reg(t_dyn)).collect();
+            let (skip, caught) = (a.label(), a.label());
+            a.op(Opcode::GetGlobal { dst: interp, global: RefGlobal(g_interp) });
+            a.jnull(interp, skip);
+            a.op(Opcode::Field { dst: vars, obj: interp, field: RefField(vars_f) });
+            a.jnull(vars, skip);
+            a.op(Opcode::GetGlobal { dst: key, global: emit_name });
+            a.op(Opcode::Call2 { dst: emit, fun: RefFun(vars_get), arg0: vars, arg1: key });
+            a.jnull(emit, skip);
+            a.op(Opcode::GetGlobal { dst: key, global: hook_name });
+            // a string goes as it is: boxed again it would no longer equal the name a script gave
+            let mut passed = vec![key];
+            for (i, r) in args.iter().enumerate() {
+                if i <= nargs && i < have {
+                    if f.regs[i].0 == ty::string() {
+                        passed.push(Reg(i as u32));
+                        continue;
+                    }
+                    // a number or a flag is boxed; an object goes as the object it is (boxed, a
+                    // script would see it as the declared class, with none of what its own adds)
+                    if plain[i] {
+                        a.op(Opcode::ToDyn { dst: *r, src: Reg(i as u32) });
+                    } else {
+                        a.op(Opcode::UnsafeCast { dst: *r, src: Reg(i as u32) });
+                    }
+                } else if let (true, Some((_, ret)), false) = (i == 2 || i == nargs + 1, place, void_ret) {
+                    // an end hook's next place carries what the function is giving back
+                    if i != nargs + 1 {
+                        a.op(Opcode::Null { dst: *r });
+                    } else if ret_string {
+                        passed.push(*ret);
+                        continue;
+                    } else if ret_plain {
+                        a.op(Opcode::ToDyn { dst: *r, src: *ret });
+                    } else {
+                        a.op(Opcode::UnsafeCast { dst: *r, src: *ret });
+                    }
+                } else {
+                    a.op(Opcode::Null { dst: *r });
+                }
+                passed.push(*r);
+            }
+            a.trap(exc, caught);
+            a.op(Opcode::CallClosure { dst: out, fun: emit, args: passed });
+            a.op(Opcode::EndTrap { exc });
+            a.place(caught);
+            a.place(skip);
+            let (ops, regs) = a.finish();
+            add_regs(f, &regs);
+            blocks.push((place.map(|(i, _)| i).unwrap_or(0), ops));
+        }
+        insert_blocks(&mut code.functions[fi], blocks);
+        placed += 1;
+    }
+    Ok(placed)
 }
 
 /// Append ops just before the final Ret of a function (so they run after the
@@ -7028,8 +7236,9 @@ fn insert_ops_at(f: &mut hlbc::types::Function, at: usize, ops: Vec<Opcode>) -> 
             | Opcode::JNotNull { offset, .. } | Opcode::JSLt { offset, .. } | Opcode::JSGte { offset, .. }
             | Opcode::JSGt { offset, .. } | Opcode::JSLte { offset, .. } | Opcode::JULt { offset, .. }
             | Opcode::JUGte { offset, .. } | Opcode::JNotLt { offset, .. } | Opcode::JNotGte { offset, .. }
-            | Opcode::JEq { offset, .. } | Opcode::JNotEq { offset, .. } | Opcode::JAlways { offset } => offset,
-            Opcode::Switch { .. } | Opcode::Trap { .. } => anyhow::bail!("insert_ops_at: op {j} is a switch or a trap"),
+            | Opcode::JEq { offset, .. } | Opcode::JNotEq { offset, .. } | Opcode::JAlways { offset }
+            | Opcode::Trap { offset, .. } => offset,
+            Opcode::Switch { .. } => anyhow::bail!("insert_ops_at: op {j} is a switch"),
             _ => continue,
         };
         let target = j as i32 + 1 + *offset;

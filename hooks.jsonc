@@ -1,0 +1,38 @@
+// hooks.jsonc -- where each engine tells scripts that something happened.
+//
+// a hook is a name and a place: a function of the game, and whether the hook fires as that
+// function starts or as it ends. Peptide puts one call there, the same call at every hook,
+// which hands the name and the function's first arguments to `emit` in commands.hsx. a script
+// listens with `on("name", function(self, a, b) { ... })` and stops with `off`. nothing is
+// called while no script is listening.
+//
+// what a listener is handed, on both engines:
+//   tick, tickEnd  (the match)
+//   state          (the object, the state it is going to, ...)
+//   hit            (the fighter hit, the box that hit it, ...)
+//   input          (the fighter)
+// where an engine's own function hands things over in another order, commands.hsx puts them in
+// this one (`__adapt`). past those, the arguments are whatever that engine's function has.
+//
+// hook points go in only for a launch that runs an injection or is started with --hooks. any other
+// launch leaves these functions exactly as the game has them.
+//
+// adding a hook is adding a row. `args` is how many of the function's arguments go along after
+// the object itself (0 to 2). a hook at a function's end fires wherever the function returns,
+// and hands over what it is giving back in the next place after those arguments. the names are shared by both engines where the thing they name
+// exists on both; a row for one engine is not a promise about the other. on ssf2 a hook fires
+// as its function starts (`at` is read on fraymakers only).
+{
+  "fraymakers": [
+    { "name": "tick",       "in": "pxf.core.Match",       "fn": "processTick",     "at": "start", "args": 0 },
+    { "name": "tickEnd",    "in": "pxf.core.Match",       "fn": "processTick",     "at": "end",   "args": 0 },
+    { "name": "state",      "in": "pxf.entity.Entity",    "fn": "toState",         "at": "start", "args": 2 },
+    { "name": "hit",        "in": "pxf.entity.Character", "fn": "takeHit",         "at": "end",   "args": 1 },
+    { "name": "input",      "in": "pxf.entity.Character", "fn": "updateGameInput", "at": "end",   "args": 0 }
+  ],
+  "ssf2": [
+    { "name": "tick",  "in": "StageData", "fn": "PERFORMALL",    "at": "start", "args": 0 },
+    { "name": "state", "in": "Character", "fn": "setState",      "at": "start", "args": 2 },
+    { "name": "hit",   "in": "Character", "fn": "handleHit",     "at": "start", "args": 2 }
+  ]
+}

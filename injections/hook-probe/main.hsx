@@ -1,0 +1,19 @@
+var n = { tick: 0, tickEnd: 0, state: 0, hit: 0, input: 0 };
+var last = "";
+
+on("tick", function(m) {
+  n.tick += 1;
+  var all = getCharacters();
+  var i = 0;
+  var s = "";
+  while (i < all.length) { s += all[i].getX() + "," + all[i].getY() + " " + all[i].getStateName() + ";"; i += 1; }
+  last = s;
+});
+on("tickEnd", function(m) { n.tickEnd += 1; });
+on("state", function(o, state, anim) { n.state += 1; last = "state " + state + " " + anim; });
+on("hit", function(victim, box, by) { n.hit += 1; last = "hit " + victim.getX() + " " + box; });
+on("input", function(c) { n.input += 1; });
+
+hookProbe = function() {
+  return "tick " + n.tick + " tickEnd " + n.tickEnd + " state " + n.state + " hit " + n.hit + " input " + n.input;
+};

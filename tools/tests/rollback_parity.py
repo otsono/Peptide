@@ -143,7 +143,7 @@ def run(cid, steps, netcode, tag):
 PROBE = os.path.join(ROOT, "docs", "rollback_probe.local.json")
 OPTION = ("PEPTIDE_ROLLBACK_IMPROVEMENTS", "PEPTIDE_ROLLBACK_SKIP", "PEPTIDE_ROLLBACK_SKIP_VERIFY", "PEPTIDE_ROLLBACK_SKIP_CAP",
           "PEPTIDE_ROLLBACK_SKIP_STATES", "PEPTIDE_ROLLBACK_SIM_RANDOM", "PEPTIDE_FIXED_SEED", "PEPTIDE_FIXED_WALK",
-          "PEPTIDE_DISPOSE_WINDOW")
+          "PEPTIDE_DISPOSE_WINDOW", "PEPTIDE_INJECTIONS", "PEPTIDE_HOOKS")
 
 
 def late():
@@ -281,7 +281,8 @@ def same_inputs(cid, frames):
         for first in range(start, start + frames, 40):
             sums += [x for x in answer(f, probe()["same_sums"] % (first, first + 40)).split(",") if x]
         errors = [l.strip() for l in f.log().splitlines() if "SCRIPTERR" in l and "(origin: hscript)" not in l]
-        return {"sums": sums[:frames], "counts": counts(f), "errors": errors[:10]}
+        said = answer(f, opt("ask", "")) if opt("ask", "") else None
+        return {"sums": sums[:frames], "counts": counts(f), "errors": errors[:10], "said": said}
 
     fight = {"PEPTIDE_FIXED_SEED": "1"}
     if opt("walk", ""):
@@ -293,6 +294,13 @@ def same_inputs(cid, frames):
         rows += [(f"on, {opt('states', '')} states", more), (f"on, {opt('states', '')} states, late", dict(more, PEPTIDE_ROLLBACK_SIM_RANDOM="1"))]
     if opt("window", ""):
         rows.append((f"off, removed objects kept {opt('window', '')}", dict(fight, PEPTIDE_DISPOSE_WINDOW=opt("window", ""))))
+    # hooks: the hook points alone, then an injection listening at them, with the option off and on.
+    # a listener that only reads must leave every frame's checksum as it was
+    if "--hooks" in sys.argv or opt("inject", ""):
+        rows.append(("off, hook points in", dict(fight, PEPTIDE_HOOKS="1")))
+    if opt("inject", ""):
+        rows.append((f"off, injection {opt('inject', '')}", dict(fight, PEPTIDE_INJECTIONS=opt("inject", ""))))
+        rows.append((f"on, late, injection {opt('inject', '')}", dict(on, PEPTIDE_ROLLBACK_SIM_RANDOM="1", PEPTIDE_INJECTIONS=opt("inject", ""))))
     settle, base, ok, report = 40, None, True, {}
     for name, env in rows:
         r = option_run(cid, "same", env, drive)
@@ -309,7 +317,7 @@ def same_inputs(cid, frames):
         c = r.get("counts") or []
         skipped = f", {int(c[1])} rollbacks skipped" if len(c) > 1 and "on" in name else ""
         print(f"{cid}: {name}: {len(differ)} of {len(base) - settle} frames differ from off{skipped}"
-              + (f" (first at {differ[0]})" if differ else ""))
+              + (f" (first at {differ[0]})" if differ else "") + (f" [{r['said'][:120]}]" if r.get("said") and "injection" in name else ""))
         ok = ok and not differ and not r.get("errors")
     os.makedirs(OUT, exist_ok=True)
     json.dump(report, open(os.path.join(OUT, f"rollback-same-{cid}.json"), "w"), indent=1)

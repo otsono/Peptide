@@ -80,6 +80,8 @@ impl Asm {
     pub fn jtrue(&mut self, cond: Reg, l: Label) { self.branch(l, Opcode::JTrue { cond, offset: 0 }); }
     pub fn jfalse(&mut self, cond: Reg, l: Label) { self.branch(l, Opcode::JFalse { cond, offset: 0 }); }
     pub fn jnoteq(&mut self, a: Reg, b: Reg, l: Label) { self.branch(l, Opcode::JNotEq { a, b, offset: 0 }); }
+    /// From here to the matching `EndTrap`, anything thrown lands at `l` with the error in `exc`.
+    pub fn trap(&mut self, exc: Reg, l: Label) { self.branch(l, Opcode::Trap { exc, offset: 0 }); }
     /// Point `l` at a `Label` op emitted here: the form a BACKWARD jump has to land on.
     pub fn place_loop(&mut self, l: Label) { self.place(l); self.ops.push(Opcode::Label); }
 
@@ -99,7 +101,8 @@ impl Asm {
                 | Opcode::JSGte { offset, .. }
                 | Opcode::JSLt { offset, .. }
                 | Opcode::JEq { offset, .. }
-                | Opcode::JNotEq { offset, .. } => *offset = off,
+                | Opcode::JNotEq { offset, .. }
+                | Opcode::Trap { offset, .. } => *offset = off,
                 _ => unreachable!("asm: fixup recorded on a non-jump opcode"),
             }
         }

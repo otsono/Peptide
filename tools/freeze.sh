@@ -12,7 +12,7 @@ mkdir -p "$1/assets"
 rm -f "$1/peptide" && cp "$ROOT/build/release/peptide" "$1/peptide"
 rm -rf "$1/mappings" && cp -R "$ROOT/crates/ssf2-converter/mappings" "$1/mappings"
 rm -rf "$1/runtime" && cp -R "$ROOT/crates/ssf2-converter/runtime" "$1/runtime"
-for f in commands.hsx match_settings.conf src/peptide_ui.html; do
+for f in commands.hsx hooks.jsonc match_settings.conf src/peptide_ui.html; do
   [ -f "$ROOT/$f" ] && cp "$ROOT/$f" "$1/assets/$(basename "$f")"
 done
 echo "PEPTIDE_BIN=$1/peptide"
