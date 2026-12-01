@@ -255,7 +255,7 @@ def landed(eng, per, inp, at, hop="short"):
     # source's way (Attacks.freshness), and the search here plays a move more times on one engine
     # than the other (landed at another distance first, then tried where the source landed it)
     if not isinstance(eng, V.Ssf2Engine):
-        eng.tell("e@p0 self.exports.__usedAttacks = []")
+        eng.tell("e@p0 attacksUsed.set([])")
     eng.tick(2 * per)
     # (at the source's own rate from here: at 8 a frame its push has 8 frames to part them again)
     if fast:

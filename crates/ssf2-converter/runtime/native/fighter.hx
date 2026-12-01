@@ -8,9 +8,25 @@
 // ---- its state, in the engine's containers (a rollback puts these back)
 // how many engine frames it has run
 var frames = self.makeInt(0);
-// what its code keeps by name (`setGlobalVariable`) and the stats its code set, on the object it
-// publishes for other objects' scripts (its projectiles) and the debugger (`gvar`)
-var source = { __vars: new haxe.ds.StringMap(), __stats: new haxe.ds.StringMap() };
+// what its code keeps by name (`setGlobalVariable`) and the stats its code set. a write stores a
+// new map, never changes the stored one, so a rollback puts back exactly what was there
+var varsKept = self.makeObject(new haxe.ds.StringMap());
+var statsKept = self.makeObject(new haxe.ds.StringMap());
+function keptSet(kept, k, v) {
+	var next = kept.get().copy();
+	next.set(k, v);
+	kept.set(next);
+}
+function keptMap(kept) {
+	return {
+		get: function(k) { return kept.get().get(k); },
+		exists: function(k) { return kept.get().exists(k); },
+		set: function(k, v) { keptSet(kept, k, v); }
+	};
+}
+// both, on the object it publishes for other objects' scripts (its projectiles) and the debugger
+// (`gvar`)
+var source = { __vars: keptMap(varsKept), __stats: keptMap(statsKept) };
 // {fields}
 
 // ---- its own code

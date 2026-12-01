@@ -536,7 +536,7 @@ var playing = self.makeObject(null);
 function qualityPlays(l) {
 	if (l == null) return;
 	if (playing.get() == null) { playing.set([]); self.addTimer(1, -1, keepPlaying, { persistent: true }); }
-	for (c in l) if (c != null) playing.get().push(c);
+	for (c in l) if (c != null) playing.set(playing.get().concat([c]));
 }
 function keepPlaying() {
 	var l = playing.get();
@@ -609,7 +609,7 @@ var legAt = self.makeInt(0);
 var legT = self.makeFloat(0);
 function addMove(m) {
 	if (legs.get() == null) { legs.set([]); self.addTimer(1, -1, stepLegs, { persistent: true }); }
-	legs.get().push(m);
+	legs.set(legs.get().concat([m]));
 }
 function stepLegs() {
 	var all = legs.get();
@@ -1534,14 +1534,14 @@ function grantFinal(who) {
 	return true;
 }
 // (the frame it goes into a special, from one it was not in: the press that would start it)
-var finalWasSpecial = false;
+var finalWasSpecial = self.makeObject(false);
 function finalHeldFrame() {
 	var special = self.inState(CState.SPECIAL_NEUTRAL) || self.inState(CState.SPECIAL_SIDE) || self.inState(CState.SPECIAL_UP) || self.inState(CState.SPECIAL_DOWN);
-	var started = special && !finalWasSpecial;
-	finalWasSpecial = special;
+	var started = special && !finalWasSpecial.get();
+	finalWasSpecial.set(special);
 	if (self.exports.__finalHeld != true) return;
 	if (self.inStateGroup(CStateGroup.KO)) { self.exports.__finalHeld = false; return; }
-	if (started) { self.exports.__finalHeld = false; finalWasSpecial = false; self.exports.__finalSmash(); }
+	if (started) { self.exports.__finalHeld = false; finalWasSpecial.set(false); self.exports.__finalSmash(); }
 }
 
 // ---- heavyArmor

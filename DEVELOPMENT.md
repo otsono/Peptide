@@ -635,12 +635,14 @@ the clip of the one playing (`stanceJump`), and a jump in a clip several animati
 leftover and is not written. what each field holds is learned from all its code before any of it
 is written; a typed field keeps its type. each frame's code is its keyframe's code, written there
 as it is (a frame other code calls by name stays a function its keyframe calls). keyframe code and
-the script share one scope, and the engine rolls frame variables back too, so a clip's fields are
-plain variables its frame code declares where the fighter comes to the clip: outright where one
+the script share one scope, but a rollback does not put a frame's plain variables back, so a clip's
+fields are containers in the script like the fighter's own, set to what they start at by its frame
+code where the fighter comes to the clip: outright where one
 attack's animation shows the whole clip and its code never jumps it, else unless the fighter was
 showing that clip already (a loop or a jump between its labels keeps the clip it has). a frame's own
-variables keep clear of the names the script defines. only the fighter's own class keeps its fields
-in the script; another object reads a clip's field through a getter. what a clip listens for on
+variables keep clear of the names the script defines, and hold nothing a later frame needs. a list
+or map in a container is stored anew on each change, never changed in place (a rollback puts back
+the value a container held, not what was inside it). what a clip listens for on
 the fighter goes with the clip, as the source's does: the engine drops a listener added without
 `persistent` as the animation changes, so a clip one animation shows listens that way for an event
 heard while the animation plays (`runtime/events.jsonc` `heard_in_animation`). so does a clip shown

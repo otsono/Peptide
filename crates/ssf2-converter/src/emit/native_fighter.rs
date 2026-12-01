@@ -801,7 +801,7 @@ fn root_fields(model: &SourceModel, class: &crate::model::ClassModel, sym: u16) 
 /// where a clip its animations show starts, and what its frame code declares there
 struct Entry { sym: u16, frame: u32, decls: Vec<String>, guard: Option<Vec<String>> }
 
-/// each clip class's fields, declared by its frame code where the fighter comes to the clip: on the
+/// each clip class's fields, set to what they start at by its frame code where the fighter comes to the clip: on the
 /// first frame of each animation showing it. plainly where one animation shows the whole clip from its
 /// first frame, as an attack, and its code never jumps it; else unless the fighter was showing that
 /// clip already (a loop, or a jump between its labels' animations, keeps the clip it has)
