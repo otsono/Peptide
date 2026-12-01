@@ -263,11 +263,15 @@ def same_inputs(cid, frames):
     def answer(f, expr):
         return str(f.eval(expr, 20) or "").replace("<< ", "").split(":", 2)[-1].strip()
 
+    begun = {}
+
     def drive(f):
-        start = answer(f, probe()["same_start"]).split("|")[0]
+        # every launch starts the fight on the same frame of the match (the first launch picks
+        # it), so whatever the fighters did standing about before it is the same too
+        start = answer(f, probe()["same_start"] % begun.get("frame", 0)).split("|")[0]
         if not start.isdigit():
             return {"error": f"no start frame ({start[:80]})"}
-        start = int(start)
+        start = begun["frame"] = int(start)
         while True:
             if f.crashed():
                 return {"crashed": f.crash_reason()[:300]}
@@ -301,7 +305,7 @@ def same_inputs(cid, frames):
     if opt("inject", ""):
         rows.append((f"off, injection {opt('inject', '')}", dict(fight, PEPTIDE_INJECTIONS=opt("inject", ""))))
         rows.append((f"on, late, injection {opt('inject', '')}", dict(on, PEPTIDE_ROLLBACK_SIM_RANDOM="1", PEPTIDE_INJECTIONS=opt("inject", ""))))
-    settle, base, ok, report = 40, None, True, {}
+    settle, base, ok, report = 0, None, True, {}
     for name, env in rows:
         r = option_run(cid, "same", env, drive)
         report[name] = r
