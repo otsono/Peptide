@@ -428,6 +428,16 @@ fn main() -> anyhow::Result<()> {
             }
             return Ok(());
         }
+        "fnnamed" => {
+            // every function with this name, and the class it belongs to: `fnnamed <name>`
+            let wanted = args.get(4).cloned().unwrap_or_default();
+            for f in code.functions.iter().filter(|f| s(&code, f.name) == wanted) {
+                let class = f.parent.and_then(|rt| type_name_of(&code, rt)).unwrap_or("?");
+                let argc = fn_sig(&code, f.findex.0).map(|sig| sig.args.len()).unwrap_or(0);
+                eprintln!("  findex {:6} {class}::{wanted} argc={argc}", f.findex.0);
+            }
+            return Ok(());
+        }
         "fnsof" => {
             let tname = args.get(4).cloned().unwrap();
             eprintln!("functions with parent == {tname}:");
@@ -6291,6 +6301,17 @@ fn connect_edit(
             left_out.push(format!("drawing between ticks does not fit this build of the game ({e})"));
         }
     }
+    // an injection that changes the match keeps the game offline: a match it had changed would
+    // fall out of step with the other player's
+    if native(injections::native_parts::OFFLINE_ONLY) || injections::native_parts::changes_the_match("fraymakers") {
+        match inject_offline_only(code) {
+            Ok(()) => eprintln!("connect_edit: online play is switched off (an injection changes the match)"),
+            Err(e) => {
+                eprintln!("inject_offline_only: skipped ({e})");
+                left_out.push(format!("online play could not be switched off on this build of the game ({e})"));
+            }
+        }
+    }
     // the frame rate asked for is the frame rate the loop runs at
     if native(injections::native_parts::FPS_LIMITER_FIX) {
         match inject_fps_limiter_fix(code) {
@@ -6978,7 +6999,8 @@ fn report_injection_fit(code: &Bytecode, game_file: &str) -> anyhow::Result<()> 
         scratch.globals.push(hlbc::types::RefType(ty::int()));
         inject_smooth_motion(scratch, scratch.globals.len() - 1, 0)
     };
-    let parts: [(&str, Part); 3] = [
+    let parts: [(&str, Part); 4] = [
+        (injections::native_parts::OFFLINE_ONLY, inject_offline_only),
         (injections::native_parts::ROLLBACK_IMPROVEMENTS, inject_rollback_improvements),
         (injections::native_parts::DRAW_OBJECTS_BETWEEN_TICKS, objects),
         (injections::native_parts::FPS_LIMITER_FIX, inject_fps_limiter_fix),
@@ -7138,6 +7160,98 @@ fn insert_ops_end(f: &mut hlbc::types::Function, ops: Vec<Opcode>) {
             }
         }
     }
+}
+
+/// Switch the game's online play off: the main menu's online entry does nothing when chosen,
+/// and is drawn faded so it reads as unavailable. Everything else in the menu is as it was.
+fn inject_offline_only(code: &mut Bytecode) -> anyhow::Result<()> {
+    use crate::asm::Asm;
+    use hlbc::types::{RefField, RefFloat, RefFun, RefGlobal, RefInt};
+    const FADED: f64 = 0.3;
+    let button = "fraymakers.menu.MainMenuButton";
+    let chosen = require_fn(code, "clickCatcher", Some("fraymakers.menu.MainMenu"))?;
+    let drawn = require_fn(code, "update", Some(button))?;
+    let (id_f, _) = field_and_type(code, button, "id")?;
+    let (sprite_f, sprite_t) = field_and_type(code, button, "sprite")?;
+    let (text_f, text_t) = field_and_type(code, button, "text")?;
+    let set_alpha = require_fn(code, "set_alpha", Some("pxf.display.DisplayObject"))?;
+    let compare = find_native(code, "string_compare").ok_or_else(|| anyhow::anyhow!("native not found: string_compare"))?;
+    // a string is its bytes and its length
+    let string_t = ty::string();
+    let string = code.types[string_t].get_type_obj().ok_or_else(|| anyhow::anyhow!("string is not a class"))?;
+    let (bytes_f, length_f) = (
+        string.fields.iter().position(|f| s(code, f.name) == "bytes").ok_or_else(|| anyhow::anyhow!("string has no bytes"))?,
+        string.fields.iter().position(|f| s(code, f.name) == "length").ok_or_else(|| anyhow::anyhow!("string has no length"))?,
+    );
+    let bytes_t = string.fields[bytes_f].t.0;
+    let online = RefGlobal(add_string_const(code, "online"));
+    let zero = RefInt(add_int(code, 0));
+    let faded = {
+        let at = code.floats.iter().position(|v| *v == FADED).unwrap_or_else(|| { code.floats.push(FADED); code.floats.len() - 1 });
+        RefFloat(at)
+    };
+
+    // jump to `other` unless the button's id (in `id`) is the online entry's
+    let unless_online = |a: &mut Asm, id: Reg, other: crate::asm::Label| {
+        let (want, n, m, mine, theirs, same, none) =
+            (a.reg(string_t), a.reg(ty::int()), a.reg(ty::int()), a.reg(bytes_t), a.reg(bytes_t), a.reg(ty::int()), a.reg(ty::int()));
+        a.jnull(id, other);
+        a.op(Opcode::GetGlobal { dst: want, global: online });
+        a.op(Opcode::Field { dst: n, obj: id, field: RefField(length_f) });
+        a.op(Opcode::Field { dst: m, obj: want, field: RefField(length_f) });
+        a.jnoteq(n, m, other);
+        a.op(Opcode::Field { dst: mine, obj: id, field: RefField(bytes_f) });
+        a.op(Opcode::Field { dst: theirs, obj: want, field: RefField(bytes_f) });
+        a.op(Opcode::Call3 { dst: same, fun: RefFun(compare), arg0: mine, arg1: theirs, arg2: n });
+        a.op(Opcode::Int { dst: none, ptr: zero });
+        a.jnoteq(same, none, other);
+    };
+
+    // chosen: the online entry does nothing
+    {
+        let fi = function_index_by_findex(code, chosen).ok_or_else(|| anyhow::anyhow!("the menu's choice has no body"))?;
+        let f = &mut code.functions[fi];
+        let mut a = Asm::new(f.regs.len() as u32);
+        let (id, nothing) = (a.reg(string_t), a.reg(ty::void()));
+        let other = a.label();
+        a.jnull(Reg(1), other);
+        a.op(Opcode::Field { dst: id, obj: Reg(1), field: RefField(id_f) });
+        unless_online(&mut a, id, other);
+        a.op(Opcode::Ret { ret: nothing });
+        a.place(other);
+        let (ops, regs) = a.finish();
+        add_regs(f, &regs);
+        insert_blocks(f, vec![(0, ops)]);
+    }
+    // drawn: the online entry is faded, after the button has drawn itself, on every frame
+    {
+        let fi = function_index_by_findex(code, drawn).ok_or_else(|| anyhow::anyhow!("the button has no body"))?;
+        let returns: Vec<usize> = code.functions[fi].ops.iter().enumerate()
+            .filter_map(|(at, op)| matches!(op, Opcode::Ret { .. }).then_some(at)).collect();
+        let mut blocks = Vec::new();
+        for at in returns {
+            let f = &mut code.functions[fi];
+            let mut a = Asm::new(f.regs.len() as u32);
+            let (id, sprite, text, amount, done) = (a.reg(string_t), a.reg(sprite_t), a.reg(text_t), a.reg(ty::float()), a.reg(ty::float()));
+            let (other, no_sprite) = (a.label(), a.label());
+            a.op(Opcode::Field { dst: id, obj: Reg(0), field: RefField(id_f) });
+            unless_online(&mut a, id, other);
+            a.op(Opcode::Float { dst: amount, ptr: faded });
+            a.op(Opcode::Field { dst: sprite, obj: Reg(0), field: RefField(sprite_f) });
+            a.jnull(sprite, no_sprite);
+            a.op(Opcode::Call2 { dst: done, fun: RefFun(set_alpha), arg0: sprite, arg1: amount });
+            a.place(no_sprite);
+            a.op(Opcode::Field { dst: text, obj: Reg(0), field: RefField(text_f) });
+            a.jnull(text, other);
+            a.op(Opcode::Call2 { dst: done, fun: RefFun(set_alpha), arg0: text, arg1: amount });
+            a.place(other);
+            let (ops, regs) = a.finish();
+            add_regs(f, &regs);
+            blocks.push((at, ops));
+        }
+        insert_blocks(&mut code.functions[fi], blocks);
+    }
+    Ok(())
 }
 
 /// The game's loop gives each frame its share of a second, sleeping off what the frame did not

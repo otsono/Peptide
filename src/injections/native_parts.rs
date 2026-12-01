@@ -39,10 +39,16 @@ pub const FPS_LIMITER_FIX: &str = "fps-limiter-fix";
 /// with no injections at all still shows them.
 pub const MORE_HSCRIPT_ERRORS: &str = "more-hscript-errors";
 
+/// the game's online play is switched off: its entry in the main menu is greyed out and does
+/// nothing. Peptide asks for this itself whenever an injection that changes the match is on,
+/// so a match that would fall out of step with the other player's cannot be started.
+pub const OFFLINE_ONLY: &str = "offline-only";
+
 const NATIVE_PARTS: &[NativePart] = &[
     NativePart { name: ROLLBACK_IMPROVEMENTS, setting: "PEPTIDE_ROLLBACK_IMPROVEMENTS", on: Some("1"), off: None },
     NativePart { name: DRAW_OBJECTS_BETWEEN_TICKS, setting: "PEPTIDE_SMOOTH_OBJECTS", on: Some("1"), off: None },
     NativePart { name: FPS_LIMITER_FIX, setting: "PEPTIDE_FPS_LIMITER_FIX", on: Some("1"), off: None },
+    NativePart { name: OFFLINE_ONLY, setting: "PEPTIDE_OFFLINE_ONLY", on: Some("1"), off: None },
     NativePart { name: MORE_HSCRIPT_ERRORS, setting: "PEPTIDE_ENGINE_LOGGING", on: None, off: Some("0") },
 ];
 
@@ -55,6 +61,12 @@ pub fn on(engine: &str, part: &str) -> bool {
 
 fn names(injections: &[Injection], part: &str) -> bool {
     injections.iter().any(|injection| injection.native.iter().any(|asked| asked == part))
+}
+
+/// Whether an injection of this launch changes what a match computes: with one on, the game
+/// is kept offline.
+pub fn changes_the_match(engine: &str) -> bool {
+    enabled(engine).iter().any(|injection| injection.changes_match)
 }
 
 /// Set every part's setting from the injections that are on. `only_on` leaves a setting that
