@@ -224,7 +224,7 @@ function withInners(effect, name) {
 	if (innerClips.get() == null) innerClips.set([]);
 	for (c in list) {
 		var v = match.createVfx(new VfxStats({ spriteContent: self.getResource().getContent(name), animation: c[1], loop: true, timeout: -1 }), self);
-		if (v != null) innerClips.get().push({ effect: effect, name: name, clip: c[0], vfx: v });
+		if (v != null) innerClips.set(innerClips.get().concat([{ effect: effect, name: name, clip: c[0], vfx: v }]));
 	}
 	followInners();
 	return effect;
@@ -291,7 +291,7 @@ var codedEffects = self.makeObject(null);
 function keepCoded(effect, name) {
 	if (effect == null) return null;
 	if (codedEffects.get() == null) codedEffects.set([]);
-	codedEffects.get().push({ effect: effect, name: name });
+	codedEffects.set(codedEffects.get().concat([{ effect: effect, name: name }]));
 	return effect;
 }
 function runEffectCode() {
