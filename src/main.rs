@@ -6374,6 +6374,10 @@ fn connect_edit(
         set_string_const(code, left_out_script_g, &format!(
             "__injectionError = ((__injectionError == null) ? \"\" : __injectionError + \"; \") + {said:?};"));
     }
+    // every script the game loads is parsed by a parser of its own (see the function)
+    if let Err(e) = inject_own_parser(code) {
+        eprintln!("inject_own_parser: skipped ({e})");
+    }
     // Crash diagnostics, split per the "keep logic OUT of bytecode" convention
     // (AGENT_CONTEXT.md): the ONLY thing that must be in bytecode is pulling the one fact
     // `error.log` lacks — the resource id that was null. inject_stage_diag emits that id
@@ -7631,6 +7635,61 @@ fn inject_smooth_motion(code: &mut Bytecode, g_turbo: usize, dispatch_len: usize
     }
     let _ = (t_void, t_bool);
     eprintln!("connect_edit: objects are drawn between ticks");
+    Ok(())
+}
+
+/// A script the game loads is parsed by a parser made for that one parse, set up as the game's
+/// shared one is. Content loads several scripts at once, and with one parser between them a
+/// script's text came out cut and spliced with another's: hundreds of parse errors on a boot,
+/// different ones each time, on scripts that are well formed. Nothing about a match changes: a
+/// script parses to what it always parsed to when it parsed at all.
+fn inject_own_parser(code: &mut Bytecode) -> anyhow::Result<()> {
+    use hlbc::types::{RefField, RefFun};
+    let (statics, parser) = ("pxf.api.$ApiScript", "hscript.Parser");
+    let (shared_f, parser_t) = require_field_typed(code, statics, "_parser")?;
+    let statics_t = require_type(code, statics)?;
+    let ctor = require_fn(code, "__constructor__", Some("hscript.$Parser"))?;
+    // what the shared parser was set up with, carried over to each parse's own
+    let kept: Vec<(usize, usize)> = ["allowJSON", "allowMetadata", "resumeErrors", "preprocesorValues"].iter()
+        .filter_map(|n| require_field_typed(code, parser, n).ok()).collect();
+    let fx = require_fn(code, "parseScript", Some(statics))?;
+    let fi = function_index_by_findex(code, fx).ok_or_else(|| anyhow::anyhow!("no script parse"))?;
+    let f = &mut code.functions[fi];
+    // each read of the shared parser: the statics, then the field
+    let reads: Vec<usize> = f.ops.iter().enumerate().filter_map(|(i, op)| match op {
+        Opcode::Field { obj, field, .. } if field.0 == shared_f && f.regs[obj.0 as usize].0 == statics_t => Some(i),
+        _ => None,
+    }).collect();
+    let (Some(&first), true) = (reads.first(), reads.iter().all(|&i| i > 0 && matches!(f.ops[i - 1], Opcode::GetGlobal { .. })))
+        else { anyhow::bail!("the script parse reads no shared parser") };
+    let (Opcode::Field { dst: own, .. }, Opcode::GetGlobal { dst: st, global }) = (f.ops[first].clone(), f.ops[first - 1].clone())
+        else { anyhow::bail!("the script parse reads no shared parser") };
+    if reads.iter().any(|&i| !matches!(f.ops[i], Opcode::Field { dst, .. } if dst == own)) || reads.iter().any(|&i| i < first) {
+        anyhow::bail!("the shared parser is held more than one way");
+    }
+    let mut types = vec![ty::void(), parser_t];
+    types.extend(kept.iter().map(|(_, t)| *t));
+    let base = add_regs(f, &types);
+    let (void, shared) = (Reg(base), Reg(base + 1));
+    for &i in reads.iter().skip(1) {
+        f.ops[i - 1] = Opcode::Nop;
+        f.ops[i] = Opcode::Nop;
+    }
+    f.ops[first - 1] = Opcode::New { dst: own };
+    f.ops[first] = Opcode::Call1 { dst: void, fun: RefFun(ctor), arg0: own };
+    let mut ops = vec![
+        Opcode::GetGlobal { dst: st, global },
+        Opcode::Field { dst: shared, obj: st, field: RefField(shared_f) },
+    ];
+    for (k, (field, _)) in kept.iter().enumerate() {
+        let r = Reg(base + 2 + k as u32);
+        ops.push(Opcode::Field { dst: r, obj: shared, field: RefField(*field) });
+        ops.push(Opcode::SetField { obj: own, field: RefField(*field), src: r });
+    }
+    // (the shared parser is there by the time anything is parsed; were it not, the game's own
+    // read of it would have stopped the parse the same way)
+    insert_ops_at(f, first + 1, ops)?;
+    eprintln!("connect_edit: each script is parsed by a parser of its own");
     Ok(())
 }
 
