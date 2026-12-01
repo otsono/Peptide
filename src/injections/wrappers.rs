@@ -28,30 +28,46 @@ struct Wrapper {
     path: &'static [Step],
     /// the call writes the value it is given to the end of the path, instead of reading it
     sets: bool,
+    /// the call always answers this, with no path to follow: for a game that has no such thing
+    /// but where one answer is always true of it
+    always: Option<&'static str>,
 }
 
 use Step::{Call, Get};
 
 const FRAYMAKERS: &[Wrapper] = &[
     // how many frames a second the game's loop is asked to draw
-    Wrapper { name: "getFrameRate", class: "hxd.System", path: &[Get("desiredFrameRate")], sets: false },
-    Wrapper { name: "setFrameRate", class: "hxd.System", path: &[Get("desiredFrameRate")], sets: true },
+    Wrapper { name: "getFrameRate", class: "hxd.System", path: &[Get("desiredFrameRate")], sets: false, always: None },
+    Wrapper { name: "setFrameRate", class: "hxd.System", path: &[Get("desiredFrameRate")], sets: true, always: None },
     // frames drawn since the game started
-    Wrapper { name: "getFrameCount", class: "hxd.Timer", path: &[Get("frameCount")], sets: false },
+    Wrapper { name: "getFrameCount", class: "hxd.Timer", path: &[Get("frameCount")], sets: false, always: None },
     // ticks the match has run
-    Wrapper { name: "getTickCount", class: "pxf.controllers.MatchController", path: &[Get("currentMatch"), Get("elapsedFrames")], sets: false },
+    Wrapper { name: "getTickCount", class: "pxf.controllers.MatchController", path: &[Get("currentMatch"), Get("elapsedFrames")], sets: false, always: None },
     // how far the clock is from the latest tick toward the next, 0 to 1
-    Wrapper { name: "sinceTick", class: "pxf.core.CoreEngine", path: &[Get("process"), Call("getFixedUpdateAccuRatio")], sets: false },
+    Wrapper { name: "sinceTick", class: "pxf.core.CoreEngine", path: &[Get("process"), Call("getFixedUpdateAccuRatio")], sets: false, always: None },
     // what the camera moves: something with x, y, scaleX and scaleY
     Wrapper {
         name: "getCameraView",
         class: "pxf.controllers.MatchController",
         path: &[Get("currentMatch"), Get("camera"), Get("STAGE"), Get("parent")],
         sets: false,
+        always: None,
     },
 ];
 
-const SSF2: &[Wrapper] = &[];
+const SSF2_MAIN: &str = "com.mcleodgaming.ssf2.Main";
+const SSF2_GAME: &str = "com.mcleodgaming.ssf2.controllers.GameController";
+
+const SSF2: &[Wrapper] = &[
+    Wrapper { name: "getFrameRate", class: SSF2_MAIN, path: &[Get("Root"), Get("stage"), Get("frameRate")], sets: false, always: None },
+    Wrapper { name: "setFrameRate", class: SSF2_MAIN, path: &[Get("Root"), Get("stage"), Get("frameRate")], sets: true, always: None },
+    // this game draws one frame for each tick, so the two counts are one
+    Wrapper { name: "getFrameCount", class: SSF2_GAME, path: &[Get("stageData"), Get("ElapsedFrames")], sets: false, always: None },
+    Wrapper { name: "getTickCount", class: SSF2_GAME, path: &[Get("stageData"), Get("ElapsedFrames")], sets: false, always: None },
+    // and for the same reason a frame is never between two ticks
+    Wrapper { name: "sinceTick", class: SSF2_GAME, path: &[], sets: false, always: Some("1") },
+    Wrapper { name: "getCameraView", class: SSF2_GAME, path: &[Get("stageData"), Get("StageRef"), Get("parent")], sets: false, always: None },
+];
 
 fn rows(engine: &str) -> &'static [Wrapper] {
     match engine {
@@ -95,6 +111,7 @@ pub struct PathStep {
 /// game is checked against
 pub fn paths(engine: &str) -> Vec<(&'static str, &'static str, Vec<PathStep>)> {
     rows(engine).iter().map(|wrapper| {
+        // one that always gives the same answer has no path to check
         let steps = wrapper.path.iter().map(|step| match step {
             Get(member) => PathStep { member, is_call: false },
             Call(member) => PathStep { member, is_call: true },
@@ -108,13 +125,23 @@ pub fn paths(engine: &str) -> Vec<(&'static str, &'static str, Vec<PathStep>)> {
 /// of throwing. a wrapper named in `broken` (its path is not in this build of the game) answers
 /// null and touches nothing.
 pub fn script(engine: &str, broken: &[&str]) -> String {
-    rows(engine).iter().map(|wrapper| {
+    // fraymakers is handed its classes by the patcher; ssf2's interpreter looks each one up
+    let found: Vec<String> = if engine == "ssf2" {
+        classes(engine).iter().map(|(held, class)| format!(
+            "{held} = lookup({class:?}); if ({held} == null) __injectionError = \"Peptide's helpers cannot find {class} in this build of the game\";"
+        )).collect()
+    } else {
+        Vec::new()
+    };
+    found.into_iter().chain(rows(engine).iter().map(|wrapper| {
         if broken.contains(&wrapper.name) {
             format!("Peptide.{} = function() {{ null; }};", wrapper.name)
+        } else if let Some(answer) = wrapper.always {
+            format!("Peptide.{} = function() {{ {answer}; }};", wrapper.name)
         } else {
             function_for(wrapper)
         }
-    }).collect::<Vec<_>>().join("\n")
+    })).collect::<Vec<_>>().join("\n")
 }
 
 fn function_for(wrapper: &Wrapper) -> String {
@@ -159,7 +186,9 @@ mod tests {
         let mut names: Vec<&String> = handed.iter().map(|(name, _)| name).collect();
         names.dedup();
         assert_eq!(names.len(), handed.len());
-        assert!(script("ssf2", &[]).is_empty() && classes("ssf2").is_empty());
+        let ssf2 = script("ssf2", &[]);
+        assert!(ssf2.contains("__wrapped_com_mcleodgaming_ssf2_Main = lookup(\"com.mcleodgaming.ssf2.Main\");"), "{ssf2}");
+        assert!(ssf2.contains("Peptide.sinceTick = function() { 1; };"), "{ssf2}");
     }
 
     #[test]
