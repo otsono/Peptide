@@ -77,6 +77,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           WIN_ZIP="Windows - Peptide ${{ steps.package.outputs.version }}.zip"
-          gh release download "${GITHUB_REF_NAME}" --pattern "${WIN_ZIP}" --dir build
+          # a release asset's name has its spaces turned into dots
+          ASSET="${WIN_ZIP// /.}"
+          gh release download "${GITHUB_REF_NAME}" --pattern "${ASSET}" --dir build
+          mv "build/${ASSET}" "build/${WIN_ZIP}"
           ( cd build/winffmpeg && zip -q "../${WIN_ZIP}" ffmpeg.exe FFMPEG-LICENSE.txt FFMPEG-README.txt )
           gh release upload "${GITHUB_REF_NAME}" "build/${WIN_ZIP}" --clobber
