@@ -514,8 +514,8 @@ events are heard the way Fraymakers' own are, on `Peptide`:
 `Peptide.addEventListener(PeptideEvent.HIT_RECEIVED, function(event) { ... })`, with
 `removeEventListener` and `hasEventListener` beside it. `PeptideEvent` (in `commands.hsx`) lists
 the types and what each event's `data` holds: `TICK_START`, `STATE_CHANGE`, `HIT_RECEIVED`,
-`MATCH_STARTED`, `MATCH_ENDED`, `KNOCK_OUT` on both engines, `TICK_END` and `INPUT_UPDATED` on
-Fraymakers. they are Peptide's own listeners and not the match's, so one that only reads changes
+`MATCH_STARTED`, `MATCH_ENDED`, `KNOCK_OUT`, `TICK_END`, `INPUT_UPDATED`, `FRAME_START` and
+`FRAME_END`, all on both engines. they are Peptide's own listeners and not the match's, so one that only reads changes
 nothing the match computes. the hook points behind them (`hooks.jsonc`) are in the game only for
 a launch that runs an injection or is started with `--hooks`; otherwise the game's functions are
 untouched. with them in, try one from the debugger on either engine:

@@ -5,11 +5,17 @@
 // stays. each gives back the thing drawn, which is moved by setting its x and y.
 
 var TAG_COLOR = 0xFFFFFF;
-var TAG_ABOVE_FEET = 120;    // how far above a fighter's feet its tag sits
+// how far above a fighter's feet things sit. the two games draw fighters at different sizes
+#if fraymakers
+var TAG_ABOVE_FEET = 120;
+var MARKER_ABOVE_FEET = 104;
+#else
+var TAG_ABOVE_FEET = 78;
+var MARKER_ABOVE_FEET = 62;
+#end
 var TAG_LEFT_OF_CENTER = 12; // so the tag is roughly centered over the fighter
 
 var MARKER_PICTURE = "marker.png";   // a file of this injection (injection.jsonc, "images")
-var MARKER_ABOVE_FEET = 104;
 var MARKER_HALF_WIDTH = 12;
 
 var CORNER_COLOR = 0xFFE066;

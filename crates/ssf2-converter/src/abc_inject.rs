@@ -3605,6 +3605,107 @@ pub fn inject_script_hook(blocks: &mut Blocks, class_local: &str, method_name: &
     Ok(())
 }
 
+/// A hook point at a method's END: the script interpreter is told once the method has run,
+/// whatever way it returned. The method keeps its code under a name of its own, and a new
+/// method takes its place under the old name: it runs the kept one, tells the interpreter, and
+/// gives back what the kept one gave. Anything thrown while telling is dropped.
+pub fn inject_script_hook_end(blocks: &mut Blocks, class_local: &str, method_name: &str, hook: &str, nargs: usize) -> anyhow::Result<()> {
+    const METHOD_NEEDS_ARGUMENTS: u8 = 0x01;
+    const METHOD_NEEDS_REST: u8 = 0x04;
+    const METHOD_HAS_OPTIONAL: u8 = 0x08;
+    const METHOD_HAS_PARAM_NAMES: u8 = 0x80;
+    const TRAIT_ATTR_OVERRIDE: u8 = 0x20;
+
+    let abc = blocks.holding(class_local)?;
+    let ci = abc.find_class_by_name(class_local).ok_or_else(|| anyhow::anyhow!("class {class_local} not found"))?;
+    let pub_ns = { let s = abc.intern_string(""); abc.intern_namespace(NS_PACKAGE, s) };
+    let q = |abc: &mut Abc, ns: u32, nm: &str| { let s = abc.intern_string(nm); abc.intern_qname(ns, s) };
+    let at = abc.instances[ci].traits.iter().position(|t| matches!(t.data, TraitKindData::Method { .. })
+        && abc.multiname_local(t.name).as_deref() == Some(method_name))
+        .ok_or_else(|| anyhow::anyhow!("{class_local} has no method {method_name} of its own"))?;
+    let shown = abc.instances[ci].traits[at].clone();
+    let TraitKindData::Method { method: own_method, .. } = shown.data else { unreachable!() };
+    let own_info = abc.methods[own_method as usize].clone();
+    if own_info.flags & (METHOD_NEEDS_ARGUMENTS | METHOD_NEEDS_REST) != 0 {
+        anyhow::bail!("{class_local}.{method_name} takes a list of arguments of any length: no hook at its end");
+    }
+    let params = own_info.param_types.len();
+    let gives_nothing = abc.multiname_local(own_info.return_type).as_deref() == Some("void");
+    let own_body = abc.bodies.iter().find(|b| b.method == own_method)
+        .ok_or_else(|| anyhow::anyhow!("no body for {class_local}.{method_name}"))?;
+    let scope_depth = own_body.init_scope_depth;
+
+    // the kept method's own name: the old one, in the same namespace, with a mark
+    let own_ns = match abc.multinames.get(shown.name as usize - 1) {
+        Some(Multiname::QName { ns, .. }) => *ns,
+        _ => anyhow::bail!("{class_local}.{method_name} is not named in a way it can be kept under"),
+    };
+    // (a method hooked twice is kept twice, each under a name nothing else in the class has)
+    let taken: Vec<String> = abc.instances[ci].traits.iter().filter_map(|t| abc.multiname_local(t.name)).collect();
+    let free = (1..).map(|n| format!("{method_name}$peptideOwn{n}")).find(|name| !taken.contains(name)).unwrap_or_default();
+    let own_name = q(abc, own_ns, &free);
+    let mn_interp = q(abc, pub_ns, "PeptideInterp");
+    let mn_hook = q(abc, pub_ns, "hook");
+    let s_name = abc.intern_string(hook);
+    let kept = params as u32 + 1;   // the local that holds what the kept method gave
+
+    let mut c = Code::default();
+    c.op(OP_GETLOCAL0); c.op(OP_PUSHSCOPE);
+    c.op(OP_GETLOCAL0);
+    for i in 1..=params { c.op_u30(OP_GETLOCAL, i as u32); }
+    if gives_nothing {
+        c.op_u30_u30(OP_CALLPROPVOID, own_name, params as u32);
+    } else {
+        c.op_u30_u30(OP_CALLPROPERTY, own_name, params as u32);
+        c.op_u30(OP_SETLOCAL, kept);
+    }
+    let told_from = c.len();
+    c.op_u30(OP_GETLEX, mn_interp);
+    c.op_u30(OP_PUSHSTRING, s_name);
+    c.op(OP_GETLOCAL0);
+    for i in 1..=2usize {
+        if i <= nargs && i <= params { c.op_u30(OP_GETLOCAL, i as u32); } else { c.op(OP_PUSHNULL); }
+    }
+    c.op_u30_u30(OP_CALLPROPVOID, mn_hook, 4);
+    // both ways out of the telling leave the scope stack empty: the player checks that they agree
+    c.op(OP_POPSCOPE);
+    let l_end = c.new_label();
+    c.branch(OP_JUMP, l_end);
+    let handler_at = c.len();
+    c.op(OP_POP);
+    c.place(l_end);
+    if gives_nothing {
+        c.op(OP_RETURNVOID);
+    } else {
+        c.op_u30(OP_GETLOCAL, kept);
+        c.op(OP_RETURNVALUE);
+    }
+    let code = c.finish();
+
+    // the new method is declared as the old one was, so every caller finds what it expects
+    let shown_method = abc.add_method(MethodInfo {
+        flags: own_info.flags & (METHOD_HAS_OPTIONAL | METHOD_HAS_PARAM_NAMES),
+        ..own_info
+    });
+    abc.add_body(MethodBody {
+        method: shown_method,
+        max_stack: params as u32 + 6,
+        local_count: params as u32 + 2,
+        init_scope_depth: scope_depth,
+        max_scope_depth: scope_depth + 1,
+        code,
+        exceptions: vec![Exception { from: told_from as u32, to: handler_at as u32, target: handler_at as u32, exc_type: 0, var_name: 0 }],
+        traits: Vec::new(),
+    });
+    // the kept method: its own name, and no longer the one that overrides anything
+    let kept_trait = &mut abc.instances[ci].traits[at];
+    kept_trait.name = own_name;
+    kept_trait.kind_byte &= !TRAIT_ATTR_OVERRIDE;
+    if let TraitKindData::Method { disp_id, .. } = &mut kept_trait.data { *disp_id = 0; }
+    abc.instances[ci].traits.push(Trait { data: TraitKindData::Method { disp_id: 0, method: shown_method }, ..shown });
+    Ok(())
+}
+
 /// the most arguments an overridden method hands the script (the interpreter's `run` takes this many)
 pub const OVERRIDE_ARGS: usize = 6;
 
