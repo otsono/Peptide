@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 
 use super::registry::copy_dir;
-use super::manifest::{find, too_old_for};
+use super::manifest::{find, plain_description, too_old_for};
 use super::{engine_name, fetch_index, index_url, injections_dir, install_listed, installed, read, remove};
 
 const USAGE: &str = "peptide injection — injections: scripts a launch can run inside the game\n\n\
@@ -29,7 +29,7 @@ pub fn cmd(args: &[String]) -> anyhow::Result<()> {
                 println!("{:<24} {:<8} {:<14} {:<16} {:<18} {}{}{}",
                     s.id, s.version, s.category, s.author, games.join("+"),
                     if s.built_in { "[built in] " } else { "" },
-                    if s.changes_match { "[changes the match] " } else { "" }, s.description);
+                    if s.changes_match { "[changes the match] " } else { "" }, plain_description(&s.description));
             }
         }
         Some("show") => {
@@ -37,7 +37,7 @@ pub fn cmd(args: &[String]) -> anyhow::Result<()> {
             let s = find(id).map_err(|e| anyhow::anyhow!("{id}: {e}"))?;
             let games: Vec<&str> = s.engines.iter().map(|e| engine_name(e)).collect();
             println!("{} ({}) {}\nby {}, in {}\n{}\nruns on: {}\nchanges the match: {}", s.name, s.id, s.version,
-                if s.author.is_empty() { "nobody named" } else { &s.author }, s.category, s.description,
+                if s.author.is_empty() { "nobody named" } else { &s.author }, s.category, plain_description(&s.description),
                 games.join(", "), if s.changes_match { "yes: both players need it" } else { "no" });
             for (name, text) in &s.scripts {
                 println!("script: {name} ({} lines)", text.lines().count());
@@ -75,7 +75,7 @@ pub fn cmd(args: &[String]) -> anyhow::Result<()> {
             for l in listed {
                 let games: Vec<&str> = l.engines.iter().map(|e| engine_name(e)).collect();
                 println!("{:<24} {:<8} {:<14} {:<16} {:<18} {}",
-                    l.id, l.version, l.category, l.author, games.join("+"), l.description);
+                    l.id, l.version, l.category, l.author, games.join("+"), plain_description(&l.description));
             }
         }
         Some("get") => {

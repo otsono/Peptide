@@ -30,10 +30,19 @@ pub struct Listed {
     pub changes_match: bool,
     /// the oldest Peptide it runs on, if it says
     pub needs_peptide: String,
+    /// what it brings, a few words each, as the index says
+    pub adds: Vec<String>,
     /// (file name, sha256 as hex)
     files: Vec<(String, String)>,
     /// where its files are: `<base>/<id>/<file>`
     base: String,
+}
+
+impl Listed {
+    /// the files it is made of, by name
+    pub fn file_names(&self) -> Vec<String> {
+        self.files.iter().map(|(name, _)| name.clone()).collect()
+    }
 }
 
 pub fn fetch_index() -> Result<Vec<Listed>, String> {
@@ -65,6 +74,8 @@ pub fn fetch_index() -> Result<Vec<Listed>, String> {
             engines: engines_of(&row),
             changes_match: row.get("changes_match").and_then(|x| x.as_bool()).unwrap_or(false),
             needs_peptide: s("needs_peptide"),
+            adds: row.get("adds").and_then(|x| x.as_array())
+                .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default(),
             files,
             base: base.clone(),
         });
