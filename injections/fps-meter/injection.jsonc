@@ -1,0 +1,16 @@
+// counts the frames the game draws, so two launches can be compared: `fps` at the debugger
+// says how many frames were drawn and how many ticks ran since it was last asked.
+{
+  "id": "fps-meter",
+  "name": "FPS meter",
+  "version": "0.1.0",
+  "author": "Peptide",
+  "category": "Display",
+  "description": "says how many frames the game drew for the ticks it ran",
+  "engines": ["fraymakers"],
+  "changes_match": false,
+  "scripts": ["main.hsx"],
+  "peptide": {
+    "commands": [ { "name": "fps", "help": "frames drawn and ticks run since last asked", "run": "fpsSinceAsked()" } ]
+  }
+}

@@ -1,0 +1,15 @@
+// an example of drawing over the game: a name tag and a marker picture that follow each
+// fighter, and a line in the corner of the screen. the same script on both games. nothing drawn is part of the match.
+{
+  "id": "name-tags",
+  "name": "Name tags",
+  "version": "0.1.0",
+  "author": "Peptide",
+  "category": "Display",
+  "description": "a name tag over each fighter's head",
+  "engines": ["fraymakers", "ssf2"],
+  "changes_match": false,
+  "scripts": ["main.hsx"],
+  // the pictures it draws: PNG files of this folder, drawn with draw.image(x, y, "marker.png")
+  "images": ["marker.png"]
+}

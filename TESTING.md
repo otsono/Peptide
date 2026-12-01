@@ -510,11 +510,18 @@ instead (the path before the interpreter, and still the fallback). `e EV <script
 interpreter with no fallback. rebuild the interpreter with `src/ssf2_interp/build.sh` (needs
 haxe; the built file is checked in).
 
-hooks (`hooks.jsonc`) are in the game only for a launch that runs an injection or is started with
-`--hooks`; otherwise the game's functions are untouched. with them in, try one from the debugger
-on either engine:
-`e __n = 0; on("tick", function(m) { __n += 1; }); 1`, `tick 30`, `e __n`, then
-`e off("tick", null)`. a listener that throws does not stop the game: Fraymakers reports it as a
+events are heard the way Fraymakers' own are, on `Peptide`:
+`Peptide.addEventListener(PeptideEvent.HIT_RECEIVED, function(event) { ... })`, with
+`removeEventListener` and `hasEventListener` beside it. `PeptideEvent` (in `commands.hsx`) lists
+the types and what each event's `data` holds: `TICK_START`, `STATE_CHANGE`, `HIT_RECEIVED`,
+`MATCH_STARTED`, `MATCH_ENDED`, `KNOCK_OUT` on both engines, `TICK_END` and `INPUT_UPDATED` on
+Fraymakers. they are Peptide's own listeners and not the match's, so one that only reads changes
+nothing the match computes. the hook points behind them (`hooks.jsonc`) are in the game only for
+a launch that runs an injection or is started with `--hooks`; otherwise the game's functions are
+untouched. with them in, try one from the debugger on either engine:
+`e __n = 0; Peptide.addEventListener(PeptideEvent.TICK_START, function(event) { __n += 1; }); 1`,
+`tick 30`, `e __n`, then `e Peptide.removeEventListener(PeptideEvent.TICK_START, null)`. a
+listener that throws does not stop the game: Fraymakers reports it as a
 script error, SSF2 keeps it for `e hookErrors()`.
 
 an injection is a folder with an `injection.jsonc` and scripts (the manifest's fields are at the
@@ -524,15 +531,25 @@ launch that names it, and can add to Peptide too:
 | what | how |
 |---|---|
 | install from a folder | `peptide injection install <folder>` (into `peptide injection dir`; `PEPTIDE_INJECTIONS_DIR` moves it) |
-| install from the registry | `peptide injection browse`, then `peptide injection get <id>`. every file is checked against the index's checksum. `PEPTIDE_INJECTIONS_INDEX` names another index (a `file://` one while working on the registry) |
+| install from the registry | in the app, the Injections menu lists, installs, updates and removes them (search, Installed and Updates views, Update all). the same list is a web page, https://otsono.github.io/Peptide-Injections/. from a terminal: `peptide injection browse`, then `peptide injection get <id>`. every file is checked against the index's checksum. `PEPTIDE_INJECTIONS_INDEX` names another index (a `file://` one while working on the registry) |
 | run on a launch | `peptide session --inject a,b` (the same on `peptide ssf2 session`). in the app, the Injections menu (the header's button, or Change… in the launch dialog) holds which are on and keeps it between runs |
 | scripts and hooks | its scripts load after `commands.hsx`, its hook rows join `hooks.jsonc`'s. one that fails to load leaves the rest standing and is kept in `e __injectionError` |
+| overriding a function of the game | a class in a script: `class Mine extends <the game's class> { override function name(args) { ... } }`. the body runs in the function's place, with `self` for the object, and `super.name(args)` runs the game's own. it names as many arguments as the game's function takes (Peptide says so at launch when it does not). `#if fraymakers` / `#if ssf2` / `#else` / `#end` keep lines for one engine, since a class of one game is not a class of the other. an override changes the match, so the injection declares `changes_match`. an override Peptide cannot place is said in `e __injectionError`. none of the injections here needs one (a wrapper or an event is the first thing to reach for); how a class is read: `src/injections/overrides.rs` |
+| things inside the game, by a plain name | `Peptide.getFrameRate()`, `Peptide.sinceTick()`, `Peptide.getCameraView()` and the rest of "the game's loop" in `injections/API.md` are wrappers: the path to each inside the game is a row in `src/injections/wrappers.rs`, so a script names none of the game's classes. add a row there before reaching for an `import` |
+| a class of the game | `import some.game.Thing;` at the top of a script gives it that class under its short name, for its static members and `new Thing(...)` |
+| work a script is too slow for | `"native": ["draw-objects-between-ticks"]` in the manifest asks Peptide's own patcher for that part (the list, and what each does, is `src/injections/native_parts.rs`). `injections/unlocked-fps-script` is unlocked fps written this way: the camera and the loop's pace in script, the objects and the frame limiter native. it draws as many frames as the built-in one (asked for 240 a second it draws 238 to 240, against 61 unpatched; measured with `injections/fps-meter`'s `fps`, vsync off) for about a tenth more CPU |
+| after a game update | `peptide <the game's boot file> _ doctor` ends with a list of every event, wrapper and native part and whether this build of the game still has a place for it. at launch, anything an injection asks for that is not there (an event, a wrapper, a native part, an override, a Peptide newer than this one) is left out and said in `e __injectionError`, all of it in one line |
+| the Peptide it needs | `"needs_peptide": "0.10.0"` in the manifest. an older Peptide refuses to install it and says to update |
 | a command in Peptide | `"peptide": { "commands": [...] }`: a word typed at the debugger runs the injection's script. Peptide's own words win. listed by `help` |
-| a panel in the app | `"peptide": { "panels": [...] }`: shows the latest thing the script told Peptide on that channel, `tell("channel", text)`, from a hook or anywhere. on a command-line session `e toldFeed()` prints what was told as `TOLD:` lines |
+| drawing over the game | `draw.box(x, y, w, h, color, alpha)` and `draw.text(x, y, text, color)` at a place in the world, `draw.screenBox` / `draw.screenText` on the screen, `draw.remove(it)`, `draw.clear()`. a picture: list PNG files of the folder under `"images"` in the manifest and draw one with `draw.image(x, y, "file.png")` or `draw.screenImage`. the game reads each file itself, once, as the injection loads, which is when the game reports ready and before any match is launched; it is kept for the life of the game, so drawing one reads nothing and a script has no way to load a file during a match. everything drawn is cleared when a match starts. the same lines on both engines; nothing drawn is part of the match. `injections/name-tags` is a worked one |
+| its own code in Peptide | `"peptide": { "script": "peptide.hsx" }`: the same script language, which the app runs in a sandboxed frame, given `Peptide.addEventListener(channel, func)` (what the game sent, as `event.data.text`), `Peptide.eval(script, func)` (run in the game over Peptide's connection, `func` gets the answer) `Peptide.log(msg)` and `Peptide.addTimer(interval, repeats, func)` (frames of 60 a second, 0 repeats for ever). `Peptide.connect(address)` is a connection to another program that looks after itself (it retries until the other end is there, and again when it goes away): `addEventListener(ConnectionEvent.OPEN | MESSAGE | CLOSE, func)`, `send(value)`, `isOpen()`, `close()`. what it sends and hears is JSON without being asked. a name the script has not made is the page's own (`WebSocket`, `fetch`, `JSON`, `setTimeout`), so it can open its own connections out. `injections/obs-scoreboard` is a worked one. the app only: a command-line session runs no Peptide-side code |
+| a panel in the app | `"peptide": { "panels": [...] }`: shows the latest thing the script sent Peptide on that channel, `Peptide.send("channel", text)`, from a listener or anywhere. on a command-line session `e toldFeed()` prints what was sent as `TOLD:` lines |
 
-three injections come with Peptide and are changes it makes itself as it patches, not scripts:
-`better-rollback`, `unlocked-fps` (both off until ticked) and `more-hscript-errors` (on until
-unticked). `--rollback` and `--smooth` on a session still switch the first two.
+four injections come with Peptide (`injections/built-in`): `better-rollback`, `unlocked-fps`,
+`fps-limiter-fix` (all off until ticked) and `more-hscript-errors` (on until unticked). each is
+a manifest that names native parts and nothing else, which is the only way one of Peptide's own
+patches is switched on. `fps-limiter-fix` corrects the game's frame limiter (vsync off only)
+and the first two name it as well. `--rollback` and `--smooth` on a session still switch the first two.
 
 per-state-change animation telemetry streams as `ANIM:<state>` (the bridge dedups to changes
 only), the animation-capture readback (criterion #5).

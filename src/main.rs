@@ -257,6 +257,7 @@ fn main() -> anyhow::Result<()> {
             run_preflight(&code)?;
             check_installed_content();
             eprintln!("doctor: all critical engine symbols resolved — patcher is compatible with this build");
+            report_injection_fit(&code, input)?;
             return Ok(());
         }
         // Every method name the converter EMITS, resolved against the engine that will run it.
@@ -1320,6 +1321,11 @@ fn asset_candidate_paths(rel: &str) -> Vec<std::path::PathBuf> {
 /// with the list of locations tried if it's missing — the asset files ship next
 /// to the binary, so a missing one is a hard, loud error rather than a silent
 /// stale-content bug.
+/// A folder that ships with Peptide, found where `read_asset` finds a file.
+pub(crate) fn asset_dir(rel: &str) -> Option<std::path::PathBuf> {
+    asset_candidate_paths(rel).into_iter().find(|path| path.is_dir())
+}
+
 pub(crate) fn read_asset(rel: &str) -> String {
     let tried = asset_candidate_paths(rel);
     for path in &tried {
@@ -2268,7 +2274,7 @@ fn connect_edit(
     let v_idx = add_int(code, 'v' as i32);
     let std_string = find_fn(code, "string", Some("$Std"))
         .or_else(|| find_fn(code, "string", Some("Std")))
-        .unwrap_or(5791); // $Std::string(Dynamic):String
+        .ok_or_else(|| anyhow::anyhow!("fn not found: Std.string"))?; // $Std::string(Dynamic):String
     let body_t = require_type(code, "pxf.components.Body")?;
     let physics_t = require_type(code, "pxf.components.Physics")?;
     let damage_t = require_type(code, "pxf.components.Damage")?;
@@ -2331,17 +2337,17 @@ fn connect_edit(
     // hand-emitted bytecode. SPIKE: a hardcoded script proves the in-engine pipeline;
     // the socket-driven arbitrary-script form (and engine-class registration) follow. ----
     let e_idx = add_int(code, 'e' as i32);
-    let hs_parser_ctor = find_fn(code, "__constructor__", Some("hscript.$Parser")).unwrap_or(2284);
+    let hs_parser_ctor = require_fn(code, "__constructor__", Some("hscript.$Parser"))?;
     let hs_parse = require_fn(code, "parseString", Some("hscript.Parser"))?;
-    let hs_interp_ctor = find_fn(code, "__constructor__", Some("hscript.$Interp")).unwrap_or(2235);
+    let hs_interp_ctor = require_fn(code, "__constructor__", Some("hscript.$Interp"))?;
     let hs_execute = require_fn(code, "execute", Some("hscript.Interp"))?;
     let hs_setvar = require_fn(code, "setVar", Some("hscript.Interp"))?;
     // The engine NEVER runs a bare interp: Main::init registers FraymakersScriptGlobals.
     // applyInterpreterGlobals as the globals-callback, and runs every program through
     // ApiScript.interpretScript (resets depth/declared, runs exprReturn, TRAPS errors).
     // We mirror that exactly so our top-scope interp is "loaded + ready" like the engine's.
-    let hs_apply_globals = find_fn(code, "applyInterpreterGlobals", Some("fraymakers.api.$FraymakersScriptGlobals")).unwrap_or(18218);
-    let hs_interp_script = find_fn(code, "interpretScript", Some("pxf.api.$ApiScript")).unwrap_or(2202);
+    let hs_apply_globals = require_fn(code, "applyInterpreterGlobals", Some("fraymakers.api.$FraymakersScriptGlobals"))?;
+    let hs_interp_script = require_fn(code, "interpretScript", Some("pxf.api.$ApiScript"))?;
     let eval_p0_g = add_string_const(code, "p0");  // bound to player-0 Character before each eval
     let eval_p1_g = add_string_const(code, "p1");  // bound to player-1 Character (null until 2+ players)
     let eval_p2_g = add_string_const(code, "p2");  // bound to player-2 Character (null until 3+ players)
@@ -2355,16 +2361,54 @@ fn connect_edit(
     // commands.hsx holds the end-user-facing helpers; the host-owned matchStatus icon
     // bridge (driven only by the GUI) lives in interpreter::UI_BRIDGE_HSX and is appended
     // here so both parse into the same interp at boot.
+    // what this build of the game has no place for, of all that injections can use. it is said
+    // where a script's own errors are (`__injectionError`), once every patch has had its turn
+    let mut left_out: Vec<String> = Vec::new();
+    let wrapper_fit = wrappers_fit(code);
+    let broken_wrappers: Vec<&str> = wrapper_fit.iter().filter(|(_, fit)| fit.is_err()).map(|(name, _)| *name).collect();
+    left_out.extend(wrapper_fit.iter().filter_map(|(name, fit)| fit.as_ref().err().map(|why| format!("Peptide.{name}: {why}"))));
+    left_out.extend(injections::native_parts::unknown("fraymakers"));
+    left_out.extend(injections::too_new());
     let commands_g = add_string_const(
         code,
-        &format!("ENGINE = \"fraymakers\"; HOOKS = {};\n{}\n{}", injections::hooks_on(), read_asset("commands.hsx"), interpreter::UI_BRIDGE_HSX),
+        &format!("ENGINE = \"fraymakers\"; HOOKS = {};\n{}\n{}\n{}", injections::hooks_on(), read_asset("commands.hsx"),
+            injections::wrappers::script("fraymakers", &broken_wrappers), interpreter::UI_BRIDGE_HSX),
     );
     // this launch's injections: each script is its own text, loaded after commands.hsx, so one that
     // does not parse leaves the rest standing
     let injection_scripts: Vec<usize> = injections::enabled("fraymakers").iter()
-        .flat_map(|s| s.scripts.iter().map(|(_, text)| injections::wrapped(s, text)).collect::<Vec<_>>())
+        .flat_map(|s| injections::scripts_for(s, "fraymakers").into_iter().map(|(_, ready)| ready))
         .map(|text| add_string_const(code, &text)).collect();
+    // the last script to load says what was left out. its text is not known until every patch
+    // has had its turn, so it starts as nothing and is written at the end (`left_out`)
+    let left_out_script_g = add_string_const(code, "0; /* what was left out */");
+    left_out.extend(override_problems(code));
+    let injection_scripts: Vec<usize> = injection_scripts.into_iter().chain([left_out_script_g]).collect();
     let injection_error_g = add_string_const(code, "__injectionError");
+    // the pictures injections draw are read once and kept for the life of the game, not for the
+    // life of one interpreter: a script keeps them in `__pictureStore`, which is handed to every
+    // new interpreter and taken back once its scripts have loaded
+    let picture_store_name_g = add_string_const(code, "__pictureStore");
+    let g_picture_store = { code.globals.push(hlbc::types::RefType(ty::dynamic())); code.globals.len() - 1 };
+    let (interp_vars_f, interp_vars_t) = field_and_type(code, "hscript.Interp", "variables")?;
+    let interp_vars_get = require_fn(code, "get", Some("haxe.ds.StringMap"))?;
+    // the game's classes a script can name: the drawing ones commands.hsx draws with, and the
+    // ones this launch's injections import. (name as a script sees it, the class's global, its type)
+    let mut named_classes: Vec<(String, String)> = [("Graphics", "h2d.Graphics"), ("Text", "h2d.Text"), ("DefaultFont", "hxd.res.DefaultFont"),
+        ("__Bitmap", "h2d.Bitmap"), ("__File", "sys.io.File"), ("__PictureFile", "hxd.res.Any")]
+        .iter().map(|(name, class)| (name.to_string(), class.to_string())).collect();
+    // the classes Peptide's own wrappers start from (injections/wrappers.rs)
+    named_classes.extend(injections::wrappers::classes("fraymakers"));
+    named_classes.extend(injections::imports("fraymakers").into_iter().map(|class| (injections::short_name(&class).to_string(), class)));
+    let drawing_classes: Vec<(usize, usize, usize)> = named_classes.iter().filter_map(|(name, class)| {
+        let statics = statics_name(class);
+        let found = find_statics_global(code, &statics).zip(find_type(code, &statics));
+        if found.is_none() {
+            eprintln!("connect_edit: no class {class} for a script to name");
+        }
+        let (class_g, class_t) = found?;
+        Some((add_string_const(code, name), class_g, class_t))
+    }).collect();
     // Bound into scope so commands.hsx's __eval() can parse+run the user command inside an
     // hscript try/catch (crash-proofing): __interp = the interp itself, __parser = a Parser,
     // __cmd = the raw user command line (set per-eval).
@@ -2376,9 +2420,9 @@ fn connect_edit(
     let eval_td_g = add_string_const(code, "__td"); // Tildebugger statics, for the Engine.log facade
     let err_prefix_g = add_string_const(code, "ERR: ");
     let err_log_prefix_g = add_string_const(code, "[peptide] eval error: ");
-    let hs_expr_return = find_fn(code, "exprReturn", Some("hscript.Interp")).unwrap_or(2216);
+    let hs_expr_return = require_fn(code, "exprReturn", Some("hscript.Interp"))?;
     // Tildebugger.log(msg, ?color, ?flag) — the engine console log that Engine.log uses.
-    let tilde_log = find_fn(code, "log", Some("pxf.core.$Tildebugger")).unwrap_or(17883);
+    let tilde_log = require_fn(code, "log", Some("pxf.core.$Tildebugger"))?;
     // the array wrapper's constructor, used to reset the interpreter's declared list
     let hs_arr_ctor = find_ctor_of(code, "array wrapper", ty::array_obj())?;
     let (hs_depth_f, hs_declared_f) = (require_field(code, "hscript.Interp", "depth")?, require_field(code, "hscript.Interp", "declared")?);
@@ -2716,6 +2760,10 @@ fn connect_edit(
     let stage_reg = Reg(add_regs(f, &[stage_entity_t]));
     // one register per api class statics, each of exactly that statics type
     let cached_interp_reg = Reg(add_regs(f, &[ty::interp()]));   // hscript.Interp
+    // one register per drawing class, of that class's own type
+    let drawing_regs: Vec<Reg> = drawing_classes.iter().map(|(_, _, class_t)| Reg(add_regs(f, &[*class_t]))).collect();
+    let picture_base = add_regs(f, &[ty::dynamic(), interp_vars_t]);
+    let (picture_store_reg, interp_vars_reg) = (Reg(picture_base), Reg(picture_base + 1));
     let borrow_entity_reg = Reg(add_regs(f, &[entity_base_t]));
     let apiscript_reg = Reg(add_regs(f, &[api_script_t]));
     let runner_iface_reg = Reg(add_regs(f, &[runner_iface_t]));
@@ -5340,6 +5388,21 @@ fn connect_edit(
     // load the hscript command script (commands.hsx) (the ported command implementations) into the interp, once.
     ops.push(Opcode::New { dst: e_parser });
     ops.push(Opcode::Call1 { dst: r_ret, fun: RefFun(hs_parser_ctor), arg0: e_parser });
+    // the engine's own drawing classes, by name, so a script can draw: `new Graphics(parent)`,
+    // `new Text(DefaultFont.get(), parent)`. a class this build does not have is left out.
+    // and the classes this launch's injections import. before any script loads, so a script can
+    // use one as it loads.
+    // the pictures read so far (nothing, the first time)
+    ops.push(Opcode::GetGlobal { dst: picture_store_reg, global: RefGlobal(g_picture_store) });
+    ops.push(Opcode::GetGlobal { dst: rr(14), global: RefGlobal(picture_store_name_g) });
+    ops.push(Opcode::Call3 { dst: r_ret, fun: RefFun(hs_setvar), arg0: e_interp, arg1: rr(14), arg2: picture_store_reg });
+    for ((name_g, class_g, _), class_reg) in drawing_classes.iter().zip(&drawing_regs) {
+        ops.push(Opcode::GetGlobal { dst: *class_reg, global: RefGlobal(*class_g) });
+        // as the object it is: boxed, a script's call through it takes the game down
+        ops.push(Opcode::UnsafeCast { dst: rr(28), src: *class_reg });
+        ops.push(Opcode::GetGlobal { dst: rr(14), global: RefGlobal(*name_g) });
+        ops.push(Opcode::Call3 { dst: r_ret, fun: RefFun(hs_setvar), arg0: e_interp, arg1: rr(14), arg2: rr(28) });
+    }
     ops.push(Opcode::GetGlobal { dst: rr(14), global: RefGlobal(commands_g) });
     ops.push(Opcode::Null { dst: rr(15) });
     ops.push(Opcode::Call3 { dst: e_expr, fun: RefFun(hs_parse), arg0: e_parser, arg1: rr(14), arg2: rr(15) });
@@ -5353,7 +5416,8 @@ fn connect_edit(
     ops.push(Opcode::Call3 { dst: r_ret, fun: RefFun(hs_setvar), arg0: e_interp, arg1: rr(14), arg2: rr(28) });
     // bind __td = Tildebugger statics (so commands.hsx's Engine.log can call __td.log).
     ops.push(Opcode::GetGlobal { dst: rr(23), global: RefGlobal(tilde_global) });
-    ops.push(Opcode::ToDyn { dst: rr(28), src: rr(23) });
+    // as the object it is: boxed, a script's call through it takes the game down
+    ops.push(Opcode::UnsafeCast { dst: rr(28), src: rr(23) });
     ops.push(Opcode::GetGlobal { dst: rr(14), global: RefGlobal(eval_td_g) });
     ops.push(Opcode::Call3 { dst: r_ret, fun: RefFun(hs_setvar), arg0: e_interp, arg1: rr(14), arg2: rr(28) });
     // the injections' scripts, each under its own trap: what one throws is kept in `__injectionError`
@@ -5374,6 +5438,11 @@ fn connect_edit(
         if let Opcode::Trap { offset, .. } = &mut ops[trap_at] { *offset = fail_at as i32 - trap_at as i32 - 1; }
         if let Opcode::JAlways { offset } = &mut ops[over_at] { *offset = next_at as i32 - over_at as i32 - 1; }
     }
+    // keep the pictures the scripts read, for the next interpreter
+    ops.push(Opcode::Field { dst: interp_vars_reg, obj: e_interp, field: RefField(interp_vars_f) });
+    ops.push(Opcode::GetGlobal { dst: rr(14), global: RefGlobal(picture_store_name_g) });
+    ops.push(Opcode::Call2 { dst: picture_store_reg, fun: RefFun(interp_vars_get), arg0: interp_vars_reg, arg1: rr(14) });
+    ops.push(Opcode::SetGlobal { global: RefGlobal(g_picture_store), src: picture_store_reg });
     let idx_e_interp_ready = ops.len();
     if let Opcode::JTrue { offset, .. } = &mut ops[idx_e_haveinterp] { *offset = idx_e_interp_ready as i32 - idx_e_haveinterp as i32 - 1; }
     if let Opcode::JNotNull { offset, .. } = &mut ops[idx_bi_reuse_fallback] { *offset = idx_e_interp_ready as i32 - idx_bi_reuse_fallback as i32 - 1; }
@@ -6206,25 +6275,33 @@ fn connect_edit(
             eprintln!("inject_animation_guard: skipped ({e})");
         }
     }
-    // the hook points of hooks.jsonc: each tells the scripts loaded with commands.hsx
-    // only for a launch that runs an injection or asks for hooks: otherwise no function of the game
-    // gains anything, and the match plays exactly as it does unpatched
-    if injections::hooks_on() {
-        match inject_hooks(code, g_interp) {
-            Ok(n) => eprintln!("connect_edit: {n} hook point(s)"),
-            Err(e) => eprintln!("inject_hooks: skipped ({e})"),
+    // Smooth motion is opt-in: off, the patch is byte for byte what it was. An injection can ask
+    // for its per-object half alone (injections/native_parts.rs) and do the rest in script.
+    let native = |part: &str| injections::native_parts::on("fraymakers", part);
+    let smooth_whole = native(injections::native_parts::UNLOCKED_FPS);
+    let smooth_objects = native(injections::native_parts::DRAW_OBJECTS_BETWEEN_TICKS);
+    if smooth_whole || smooth_objects {
+        let parts = if smooth_whole { SmoothParts::Whole } else { SmoothParts::ObjectsOnly };
+        if let Err(e) = inject_smooth_motion(code, g_turbo, n as usize, parts) {
+            eprintln!("inject_smooth_motion: skipped ({e})");
+            left_out.push(format!("drawing between ticks does not fit this build of the game ({e})"));
         }
     }
-    // Smooth motion is opt-in: off, the patch is byte for byte what it was.
-    if std::env::var("PEPTIDE_SMOOTH_MOTION").map(|v| v == "1").unwrap_or(false) {
-        if let Err(e) = inject_smooth_motion(code, g_turbo, n as usize) {
-            eprintln!("inject_smooth_motion: skipped ({e})");
+    // the frame rate asked for is the frame rate the loop runs at
+    if native(injections::native_parts::FPS_LIMITER_FIX) {
+        match inject_fps_limiter_fix(code) {
+            Ok(()) => eprintln!("connect_edit: the frame rate asked for is the one drawn"),
+            Err(e) => {
+                eprintln!("inject_fps_limiter_fix: skipped ({e})");
+                left_out.push(format!("the fps limiter fix does not fit this build of the game ({e})"));
+            }
         }
     }
     // Rollback improvements are opt-in the same way.
-    if std::env::var("PEPTIDE_ROLLBACK_IMPROVEMENTS").map(|v| v == "1").unwrap_or(false) {
+    if native(injections::native_parts::ROLLBACK_IMPROVEMENTS) {
         if let Err(e) = inject_rollback_improvements(code) {
             eprintln!("inject_rollback_improvements: skipped ({e})");
+            left_out.push(format!("rollback improvements do not fit this build of the game ({e})"));
         }
     }
     // test aid: how many ticks a removed object is kept before it is torn down
@@ -6241,6 +6318,36 @@ fn connect_edit(
             Ok(()) => eprintln!("connect_edit: random numbers are reseeded on frame {n}"),
             Err(e) => eprintln!("inject_fixed_seed: skipped ({e})"),
         }
+    }
+    // the hook points of hooks.jsonc and the functions this launch's injections override, after
+    // every patch above: a hook at a function's start fires before anything Peptide put there,
+    // and an override stands in for the whole function as Peptide leaves it (`super` runs all
+    // of that). only for a launch that runs an injection or asks for hooks: otherwise no
+    // function of the game gains anything, and the match plays exactly as it does unpatched
+    if injections::hooks_on() {
+        match inject_hooks(code, g_interp) {
+            Ok((n, missing)) => {
+                eprintln!("connect_edit: {n} hook point(s)");
+                left_out.extend(missing);
+            }
+            Err(e) => {
+                eprintln!("inject_hooks: skipped ({e})");
+                left_out.push(format!("no events on this build of the game ({e})"));
+            }
+        }
+        match inject_overrides(code, g_interp) {
+            Ok(n) => eprintln!("connect_edit: {n} override point(s)"),
+            Err(e) => eprintln!("inject_overrides: skipped ({e})"),
+        }
+    }
+    // every patch has had its turn: say what was left out, where a script's errors are said
+    if !left_out.is_empty() {
+        for why in &left_out {
+            eprintln!("connect_edit: left out: {why}");
+        }
+        let said = left_out.join("; ");
+        set_string_const(code, left_out_script_g, &format!(
+            "__injectionError = ((__injectionError == null) ? \"\" : __injectionError + \"; \") + {said:?};"));
     }
     // Crash diagnostics, split per the "keep logic OUT of bytecode" convention
     // (AGENT_CONTEXT.md): the ONLY thing that must be in bytecode is pulling the one fact
@@ -6662,7 +6769,7 @@ fn insert_blocks(f: &mut hlbc::types::Function, mut blocks: Vec<(usize, Vec<Opco
 /// commands.hsx sets only while some script is listening (`on`). With no interpreter yet, or
 /// nobody listening, a hook point is a few reads and a jump. A script that throws is caught
 /// here, so a listener cannot take the game down with it.
-fn inject_hooks(code: &mut Bytecode, g_interp: usize) -> anyhow::Result<usize> {
+fn inject_hooks(code: &mut Bytecode, g_interp: usize) -> anyhow::Result<(usize, Vec<String>)> {
     use crate::asm::Asm;
     use hlbc::types::{RefField, RefFun, RefGlobal};
     let rows = injections::hook_rows("fraymakers").map_err(|e| anyhow::anyhow!("{e}"))?;
@@ -6671,6 +6778,7 @@ fn inject_hooks(code: &mut Bytecode, g_interp: usize) -> anyhow::Result<usize> {
     let vars_get = require_fn(code, "get", Some("haxe.ds.StringMap"))?;
     let emit_name = RefGlobal(add_string_const(code, "__emit"));
     let mut placed = 0;
+    let mut missing = Vec::new();
     for row in &rows {
         let s = |k: &str| row.get(k).and_then(|v| v.as_str()).unwrap_or("");
         let (name, class, func, at) = (s("name"), s("in"), s("fn"), s("at"));
@@ -6678,6 +6786,7 @@ fn inject_hooks(code: &mut Bytecode, g_interp: usize) -> anyhow::Result<usize> {
         // a row that fits no function of this build is left out and said so: the others stand
         let Some((fx, fi)) = find_fn(code, func, Some(class)).and_then(|fx| function_index_by_findex(code, fx).map(|fi| (fx, fi))) else {
             eprintln!("inject_hooks: no {class}.{func} for \"{name}\"");
+            missing.push(format!("the event {name} is not on this build of the game: nothing will hear it"));
             continue;
         };
         let have = fn_sig(code, fx).map(|s| s.args.len()).unwrap_or(1);
@@ -6761,6 +6870,248 @@ fn inject_hooks(code: &mut Bytecode, g_interp: usize) -> anyhow::Result<usize> {
         insert_blocks(&mut code.functions[fi], blocks);
         placed += 1;
     }
+    Ok((placed, missing))
+}
+
+/// The override points this launch's injections ask for (`injections/overrides.rs`). Each
+/// overridden function gets:
+///
+/// - a copy of itself as the game wrote it, which is what `super` runs. It is a function of its
+///   own, so running it needs no flag and passes no override point.
+/// - an override point at its top: the script's function is called in the game function's place,
+///   handed the object, that copy bound to the object, and the arguments, and what it gives back
+///   is what the game function gives back.
+///
+/// The script's function is looked up by name once and kept in a global of its own, with the
+/// interpreter it came from, so a call costs no lookups; a new interpreter is looked up again.
+/// A function that throws is caught here and the game's own code runs.
+/// Give a string global made with `add_string_const` other text.
+fn set_string_const(code: &mut Bytecode, global: usize, text: &str) {
+    let (string, length) = (add_string(code, text), add_int(code, text.chars().count() as i32));
+    if let Some(constant) = code.constants.as_mut().and_then(|all| all.iter_mut().find(|c| c.global.0 == global)) {
+        constant.fields = vec![string, length];
+    }
+}
+
+/// A class's static side is a type of its own, named with a `$` before the short name.
+fn statics_name(class: &str) -> String {
+    match class.rsplit_once('.') {
+        Some((package, short)) => format!("{package}.${short}"),
+        None => format!("${class}"),
+    }
+}
+
+/// The type a member of type `t` gives, following one step of a wrapper's path: a member read
+/// (a field, or what its getter gives back) or a function called. `None` is "something, but
+/// not a class whose members can be checked from here".
+fn step_type(code: &Bytecode, t: usize, step: &injections::wrappers::PathStep) -> Result<Option<usize>, String> {
+    let class_of = |t: usize| code.types[t].get_type_obj().is_some().then_some(t);
+    // a function of this class or one it extends
+    let function = |name: &str| {
+        let mut at = Some(t);
+        while let Some(ti) = at {
+            let class = code.types[ti].get_type_obj()?;
+            if let Some(fx) = find_fn(code, name, Some(s(code, class.name))) {
+                return Some(fx);
+            }
+            at = class.super_.map(|parent| parent.0);
+        }
+        None
+    };
+    if step.is_call {
+        let fx = function(step.member).ok_or_else(|| format!("nothing called {}()", step.member))?;
+        return Ok(fn_ret_type(code, fx).ok().and_then(class_of));
+    }
+    if let Some(field) = find_field(code, t, step.member) {
+        let held = code.types[t].get_type_obj().and_then(|class| class.fields.get(field)).map(|f| f.t.0);
+        return Ok(held.and_then(class_of));
+    }
+    let getter = function(&format!("get_{}", step.member)).ok_or_else(|| format!("no member {}", step.member))?;
+    Ok(fn_ret_type(code, getter).ok().and_then(class_of))
+}
+
+/// Whether each wrapper's path is in this build of the game: its name, and why not if not.
+fn wrappers_fit(code: &Bytecode) -> Vec<(&'static str, Result<(), String>)> {
+    injections::wrappers::paths("fraymakers").into_iter().map(|(name, class, steps)| {
+        let walked = (|| {
+            let mut at = Some(find_type(code, &statics_name(class)).ok_or_else(|| format!("no class {class}"))?);
+            for step in &steps {
+                // past something that is not a class there is nothing more to check
+                let Some(t) = at else { break };
+                at = step_type(code, t, step).map_err(|why| format!("{why} on the way from {class}"))?;
+            }
+            Ok(())
+        })();
+        (name, walked)
+    }).collect()
+}
+
+/// The part of `doctor` that is about injections: whether this build of the game still has a
+/// place for every event, every wrapper and every native part. Nothing here stops Peptide
+/// working; each line that fails is something an injection would find missing, and is what to
+/// look at after a game update.
+fn report_injection_fit(code: &Bytecode, game_file: &str) -> anyhow::Result<()> {
+    ty::resolve(code)?;
+    let line = |fits: bool, what: &str, why: &str| {
+        let mark = if fits { "ok     " } else { "MISSING" };
+        let reason = if why.is_empty() { String::new() } else { format!(" ({why})") };
+        eprintln!("  {mark}  {what}{reason}");
+    };
+    eprintln!("\ninjections on this build of the game:");
+    let mut missing = 0;
+    for (event, fits) in events_fit(code) {
+        line(fits, &format!("event {event}"), "");
+        missing += usize::from(!fits);
+    }
+    for (name, fit) in wrappers_fit(code) {
+        line(fit.is_ok(), &format!("Peptide.{name}()"), fit.as_ref().err().map(String::as_str).unwrap_or(""));
+        missing += usize::from(fit.is_err());
+    }
+    // a native part is tried on a copy of the game read afresh, and thrown away
+    type Part = fn(&mut Bytecode) -> anyhow::Result<()>;
+    fn smooth(scratch: &mut Bytecode, parts: SmoothParts) -> anyhow::Result<()> {
+        // the patch reads a counter the rest of Peptide's patch would have made
+        scratch.globals.push(hlbc::types::RefType(ty::int()));
+        inject_smooth_motion(scratch, scratch.globals.len() - 1, 0, parts)
+    }
+    let whole: Part = |scratch| smooth(scratch, SmoothParts::Whole);
+    let objects: Part = |scratch| smooth(scratch, SmoothParts::ObjectsOnly);
+    let parts: [(&str, Part); 4] = [
+        (injections::native_parts::ROLLBACK_IMPROVEMENTS, inject_rollback_improvements),
+        (injections::native_parts::UNLOCKED_FPS, whole),
+        (injections::native_parts::DRAW_OBJECTS_BETWEEN_TICKS, objects),
+        (injections::native_parts::FPS_LIMITER_FIX, inject_fps_limiter_fix),
+    ];
+    for (name, apply) in parts {
+        let mut reader = std::io::BufReader::new(std::fs::File::open(game_file)?);
+        let mut scratch = Bytecode::deserialize(&mut reader).map_err(|e| anyhow::anyhow!("deserialize: {e:?}"))?;
+        let fit = apply(&mut scratch);
+        line(fit.is_ok(), &format!("native part {name}"), &fit.as_ref().err().map(|e| e.to_string()).unwrap_or_default());
+        missing += usize::from(fit.is_err());
+    }
+    if missing == 0 {
+        eprintln!("doctor: everything an injection can use is on this build");
+    } else {
+        eprintln!("doctor: {missing} thing(s) an injection can use are not on this build (see MISSING above)");
+    }
+    Ok(())
+}
+
+/// Whether each event of `hooks.jsonc` has its place in this build of the game.
+fn events_fit(code: &Bytecode) -> Vec<(String, bool)> {
+    let rows = injections::hook_rows("fraymakers").unwrap_or_default();
+    rows.iter().map(|row| {
+        let text = |key: &str| row.get(key).and_then(|v| v.as_str()).unwrap_or("");
+        (text("name").to_string(), find_fn(code, text("fn"), Some(text("in"))).is_some())
+    }).collect()
+}
+
+/// Where an override of this launch fits the game: its function, or why it has none.
+fn override_place(code: &Bytecode, wanted: &injections::Override) -> Result<(usize, usize), String> {
+    let (class, func) = (wanted.class.as_str(), wanted.function.as_str());
+    // a copy made for an earlier override has the same name and class: the game's own is first
+    let found = find_fn(code, func, Some(class)).and_then(|fx| function_index_by_findex(code, fx).map(|fi| (fx, fi)));
+    let (fx, fi) = found.ok_or_else(|| format!("override: this game has no {class}.{func}"))?;
+    let taken = fn_sig(code, fx).map(|sig| sig.args.len()).unwrap_or(0);
+    if taken == 0 || taken > injections::MOST_ARGS + 1 {
+        return Err(format!("override: {class}.{func} is not a method of at most {} arguments", injections::MOST_ARGS));
+    }
+    // `super` hands the game's function what the script names, so the counts have to agree
+    if wanted.args.len() != taken - 1 {
+        return Err(format!("override: {class}.{func} takes {} argument(s), the script names {}", taken - 1, wanted.args.len()));
+    }
+    Ok((fx, fi))
+}
+
+/// Why each override this launch asks for was left out, if any was.
+fn override_problems(code: &Bytecode) -> Vec<String> {
+    injections::overrides("fraymakers").iter().filter_map(|wanted| override_place(code, wanted).err()).collect()
+}
+
+fn inject_overrides(code: &mut Bytecode, g_interp: usize) -> anyhow::Result<usize> {
+    use crate::asm::Asm;
+    use hlbc::types::{RefField, RefFun, RefGlobal, RefType, Type};
+    let (t_dyn, t_interp) = (ty::dynamic(), ty::interp());
+    let (vars_f, vars_t) = field_and_type(code, "hscript.Interp", "variables")?;
+    let vars_get = require_fn(code, "get", Some("haxe.ds.StringMap"))?;
+    let is_plain = |code: &Bytecode, t: usize| {
+        matches!(code.types[t], Type::UI8 | Type::UI16 | Type::I32 | Type::I64 | Type::F32 | Type::F64 | Type::Bool)
+    };
+    let mut placed = 0;
+    for wanted in injections::overrides("fraymakers") {
+        // one that fits no function of this build is left out and said so (override_problems)
+        let Ok((fx, fi)) = override_place(code, &wanted) else { continue };
+        let sig = fn_sig(code, fx)?;
+        let (taken, ret_t) = (sig.args.len(), sig.ret.0);
+        let arg_plain: Vec<bool> = code.functions[fi].regs.iter().take(taken).map(|r| is_plain(code, r.0)).collect();
+        let ret_plain = is_plain(code, ret_t);
+
+        // the game's own function, kept whole under a number of its own
+        let own = RefFun(code.functions.len() + code.natives.len());
+        let mut copy = code.functions[fi].clone();
+        copy.findex = own;
+        code.functions.push(copy);
+
+        let key_name = RefGlobal(add_string_const(code, &wanted.key()));
+        let new_global = |code: &mut Bytecode, t: usize| {
+            code.globals.push(RefType(t));
+            RefGlobal(code.globals.len() - 1)
+        };
+        let (g_script, g_from) = (new_global(code, t_dyn), new_global(code, t_interp));
+
+        let f = &mut code.functions[fi];
+        let mut a = Asm::new(f.regs.len() as u32);
+        let (interp, from, vars, key, script) = (a.reg(t_interp), a.reg(t_interp), a.reg(vars_t), a.reg(ty::string()), a.reg(t_dyn));
+        let (original, exc, out, given) = (a.reg(t_dyn), a.reg(t_dyn), a.reg(t_dyn), a.reg(ret_t));
+        let handed: Vec<Reg> = (0..taken).map(|_| a.reg(t_dyn)).collect();
+        let (skip, caught, look_up, have) = (a.label(), a.label(), a.label(), a.label());
+
+        // the script's function: the one kept from last time, if the interpreter is the same one
+        a.op(Opcode::GetGlobal { dst: interp, global: RefGlobal(g_interp) });
+        a.jnull(interp, skip);
+        a.op(Opcode::GetGlobal { dst: from, global: g_from });
+        a.jnoteq(interp, from, look_up);
+        a.op(Opcode::GetGlobal { dst: script, global: g_script });
+        a.jnotnull(script, have);
+        a.place(look_up);
+        a.op(Opcode::Field { dst: vars, obj: interp, field: RefField(vars_f) });
+        a.jnull(vars, skip);
+        a.op(Opcode::GetGlobal { dst: key, global: key_name });
+        a.op(Opcode::Call2 { dst: script, fun: RefFun(vars_get), arg0: vars, arg1: key });
+        a.jnull(script, skip);
+        a.op(Opcode::SetGlobal { global: g_script, src: script });
+        a.op(Opcode::SetGlobal { global: g_from, src: interp });
+        a.place(have);
+
+        // the object and the arguments, as a script holds them (see inject_hooks)
+        for (i, r) in handed.iter().enumerate() {
+            if arg_plain[i] {
+                a.op(Opcode::ToDyn { dst: *r, src: Reg(i as u32) });
+            } else {
+                a.op(Opcode::UnsafeCast { dst: *r, src: Reg(i as u32) });
+            }
+        }
+        a.op(Opcode::InstanceClosure { dst: original, fun: own, obj: Reg(0) });
+        let mut passed = vec![handed[0], original];
+        passed.extend(handed[1..].iter().copied());
+        a.trap(exc, caught);
+        a.op(Opcode::CallClosure { dst: out, fun: script, args: passed });
+        a.op(Opcode::EndTrap { exc });
+        if ret_t != ty::void() {
+            if ret_plain {
+                a.op(Opcode::SafeCast { dst: given, src: out });
+            } else {
+                a.op(Opcode::UnsafeCast { dst: given, src: out });
+            }
+        }
+        a.op(Opcode::Ret { ret: given });
+        a.place(caught);
+        a.place(skip);
+        let (ops, regs) = a.finish();
+        add_regs(f, &regs);
+        insert_blocks(f, vec![(0, ops)]);
+        placed += 1;
+    }
     Ok(placed)
 }
 
@@ -6806,14 +7157,112 @@ fn insert_ops_end(f: &mut hlbc::types::Function, ops: Vec<Opcode>) {
 /// Every placed object carries `__smPx/__smCx` (previous and latest x), `__smShownX` (where it
 /// was last drawn) and `__smRatio`, readable from `e`, which is how a test sees the blend.
 /// The engine-side detail is in docs/ENGINE_INTERNALS.local.md.
-fn inject_smooth_motion(code: &mut Bytecode, g_turbo: usize, dispatch_len: usize) -> anyhow::Result<()> {
+/// The game's loop gives each frame its share of a second, sleeping off what the frame did not
+/// use, and then shows it. As shipped it reads the clock for the next frame after this one is
+/// shown, so the time showing takes is left out of the count and added to every frame: asked
+/// for 240 a second it draws about 180. Here the clock is read before the frame is shown, so a
+/// frame takes the time asked for, start to start.
+///
+/// Only the pace of drawing changes, and only with vsync off (with it on the loop leaves the
+/// pace to the display). Ticks are counted from the clock as before.
+///
+/// Written for the loop of the build this was measured on. A build whose loop is shaped
+/// otherwise is left as it is, and said so.
+fn inject_fps_limiter_fix(code: &mut Bytecode) -> anyhow::Result<()> {
+    let main_loop = require_fn(code, "mainLoop", Some("hxd.$System"))?;
+    let fi = function_index_by_findex(code, main_loop).ok_or_else(|| anyhow::anyhow!("the loop has no body"))?;
+    let last_frame = require_field(code, "hxd.$System", "lastFrame")?;
+    // for the sleep: the time the loop owes frames for, the rate asked for, and the sleep itself
+    let system_t = require_type(code, "hxd.$System")?;
+    let system_g = hlbc::types::RefGlobal(find_statics_global(code, "hxd.$System").ok_or_else(|| anyhow::anyhow!("system statics not found"))?);
+    let owed_f = hlbc::types::RefField(require_field(code, "hxd.$System", "timeAccumulator")?);
+    let rate_f = hlbc::types::RefField(require_field(code, "hxd.$System", "desiredFrameRate")?);
+    let sleep = find_fn(code, "preciseSleep", Some("pxf.util.$Util"));
+    let t_f64 = ty::float();
+    let float = |code: &mut Bytecode, v: f64| {
+        let i = code.floats.iter().position(|x| x.to_bits() == v.to_bits()).unwrap_or_else(|| { code.floats.push(v); code.floats.len() - 1 });
+        hlbc::types::RefFloat(i)
+    };
+    let (one, none) = (float(code, 1.0), float(code, 0.0));
+    let f = &mut code.functions[fi];
+
+    // where the loop notes the time a frame was shown: read the clock, then keep it
+    let noted = f.ops.iter().rposition(|op| matches!(op, Opcode::SetField { field, .. } if field.0 == last_frame))
+        .ok_or_else(|| anyhow::anyhow!("the loop never notes when a frame was shown"))?;
+    let reads_clock = noted.checked_sub(2).ok_or_else(|| anyhow::anyhow!("the loop is not shaped as expected"))?;
+    let Opcode::Call0 { dst: kept, fun: clock } = f.ops[reads_clock].clone() else {
+        anyhow::bail!("the loop is not shaped as expected");
+    };
+    // the loop also gets there without showing a frame, by a jump: the clock has to be read
+    // before that jump is decided, so both ways have a reading from before the frame is shown
+    let decides = (0..reads_clock).find(|&j| jump_target(j, &f.ops[j]) == Some(reads_clock))
+        .ok_or_else(|| anyhow::anyhow!("this build's loop paces itself another way: left as it is"))?;
+
+    let before_shown = Reg(add_regs(f, &[f.regs[kept.0 as usize].0]));
+    f.ops[reads_clock] = Opcode::Mov { dst: kept, src: before_shown };
+    let mut blocks = vec![(decides, vec![Opcode::Call0 { dst: before_shown, fun: clock }])];
+
+    // The sleep between frames runs a little long every time, and as shipped nothing makes it
+    // up, so each frame is late by that much. The loop already keeps count of the time it owes
+    // frames for: sleep only as long as that count is short of a frame, and a sleep that ran
+    // long makes the next one shorter.
+    if let Some((at, sleep_for)) = sleep.and_then(|sleep_fn| {
+        f.ops.iter().enumerate().find_map(|(at, op)| match op {
+            Opcode::Call1 { fun, arg0, .. } if fun.0 == sleep_fn => Some((at, *arg0)),
+            _ => None,
+        })
+    }) {
+        let mut a = crate::asm::Asm::new(f.regs.len() as u32);
+        let (statics, owed, rate, frame, zero) = (a.reg(system_t), a.reg(t_f64), a.reg(t_f64), a.reg(t_f64), a.reg(t_f64));
+        let long_enough = a.label();
+        a.op(Opcode::GetGlobal { dst: statics, global: system_g });
+        a.op(Opcode::Field { dst: owed, obj: statics, field: owed_f });
+        a.op(Opcode::Field { dst: rate, obj: statics, field: rate_f });
+        a.op(Opcode::Float { dst: frame, ptr: one });
+        a.op(Opcode::SDiv { dst: frame, a: frame, b: rate });
+        a.op(Opcode::Sub { dst: sleep_for, a: frame, b: owed });
+        a.op(Opcode::Float { dst: zero, ptr: none });
+        a.jsgte(sleep_for, zero, long_enough);
+        a.op(Opcode::Mov { dst: sleep_for, src: zero });
+        a.place(long_enough);
+        let (ops, regs) = a.finish();
+        add_regs(f, &regs);
+        blocks.push((at, ops));
+    }
+    insert_blocks(f, blocks);
+    Ok(())
+}
+
+/// Where the op at `j` jumps to, if it is a jump with one place to go.
+fn jump_target(j: usize, op: &Opcode) -> Option<usize> {
+    let offset = match op {
+        Opcode::JTrue { offset, .. } | Opcode::JFalse { offset, .. } | Opcode::JNull { offset, .. }
+        | Opcode::JNotNull { offset, .. } | Opcode::JSLt { offset, .. } | Opcode::JSGte { offset, .. }
+        | Opcode::JSGt { offset, .. } | Opcode::JSLte { offset, .. } | Opcode::JULt { offset, .. }
+        | Opcode::JUGte { offset, .. } | Opcode::JNotLt { offset, .. } | Opcode::JNotGte { offset, .. }
+        | Opcode::JEq { offset, .. } | Opcode::JNotEq { offset, .. } | Opcode::JAlways { offset } => *offset,
+        _ => return None,
+    };
+    Some((j as i32 + 1 + offset) as usize)
+}
+
+/// How much of smooth motion the patch does: all of it, or only the objects, leaving the
+/// camera and the loop's pace to a script that asked for that half alone.
+#[derive(Clone, Copy, PartialEq)]
+enum SmoothParts {
+    Whole,
+    ObjectsOnly,
+}
+
+fn inject_smooth_motion(code: &mut Bytecode, g_turbo: usize, dispatch_len: usize, parts: SmoothParts) -> anyhow::Result<()> {
+    let camera_and_pace = parts == SmoothParts::Whole;
     use crate::asm::Asm;
     use hlbc::types::{ObjField, RefField, RefFloat, RefFun, RefGlobal, RefInt, RefString, RefType};
     const SMOOTH_SNAP: f64 = 200.0;      // px in one tick, past which a move is a jump
     const SMOOTH_SNAP_SCALE: f64 = 0.25; // the same for the camera's zoom
     const LOOP_RATE: f64 = 240.0;        // the cap on drawn frames a second (vsync still applies)
     const LIVE_TICKS: i32 = 120;         // ticks a match has to have run before the loop speeds up
-    let (t_void, t_i32, t_f64, t_bool) = (0usize, 3usize, 6usize, 7usize);
+    let (t_void, t_i32, t_f64, t_bool) = (ty::void(), ty::int(), ty::float(), ty::boolean());
 
     let view_t = require_type(code, "pxf.components.View")?;
     if code.types.iter().any(|t| t.get_type_obj().and_then(|o| o.super_).map(|s| s.0) == Some(view_t)) {
@@ -7065,6 +7514,9 @@ fn inject_smooth_motion(code: &mut Bytecode, g_turbo: usize, dispatch_len: usize
         let (cam_done, no_cam, same_cam, end, r_low, r_ok) = (a.label(), a.label(), a.label(), a.label(), a.label(), a.label());
         a.op(Opcode::GetGlobal { dst: p, global: g_pass });
         a.op(Opcode::GetGlobal { dst: t, global: g_tick });
+        if !camera_and_pace {
+            a.jalways(cam_done);                               // the camera is a script's
+        }
         a.jnoteq(p, t, cam_done);                              // no tick this pass: nothing new
         a.op(Opcode::GetGlobal { dst: mc, global: RefGlobal(mc_g) });
         a.op(Opcode::Field { dst: m, obj: mc, field: RefField(cm_f) });
@@ -7137,7 +7589,9 @@ fn inject_smooth_motion(code: &mut Bytecode, g_turbo: usize, dispatch_len: usize
         a.op(Opcode::GetGlobal { dst: n, global: g_cam_tick });
         a.op(Opcode::GetGlobal { dst: t, global: g_tick });
         a.jnoteq(n, t, no_blend_cam);
-        camera(&mut a, Some(r));
+        if camera_and_pace {
+            camera(&mut a, Some(r));
+        }
         a.place(no_blend_cam);
         a.place(end);
         let (ops, regs) = a.finish();
@@ -7157,7 +7611,7 @@ fn inject_smooth_motion(code: &mut Bytecode, g_turbo: usize, dispatch_len: usize
         // The loop draws faster than the tick rate only while a match is up and settled: the
         // engine's own launch, loading and menus keep the pacing they were written for (a launch
         // at the faster rate takes the engine down), and get it back the moment the match ends.
-        {
+        if camera_and_pace {
             let (cur, fast, live, need, ct, tk) = (a.reg(t_f64), a.reg(t_f64), a.reg(t_i32), a.reg(t_i32), a.reg(t_i32), a.reg(t_i32));
             let (is_fast, slow, set) = (a.label(), a.label(), a.label());
             a.op(Opcode::GetGlobal { dst: sys, global: RefGlobal(sys_g) });
@@ -7222,7 +7676,11 @@ fn inject_smooth_motion(code: &mut Bytecode, g_turbo: usize, dispatch_len: usize
         insert_ops_front(f, ops);
     }
     let _ = (t_void, t_bool);
-    eprintln!("connect_edit: smooth motion on (views + camera drawn between ticks, loop up to {LOOP_RATE} fps)");
+    if camera_and_pace {
+        eprintln!("connect_edit: smooth motion on (views + camera drawn between ticks, loop up to {LOOP_RATE} fps)");
+    } else {
+        eprintln!("connect_edit: objects are drawn between ticks (the camera and the pace are a script's)");
+    }
     Ok(())
 }
 

@@ -47,6 +47,10 @@ const BOOT_REGULAR: &str = "@@boot:regular"; // launch a fresh engine, no auto-s
 const BOOT_SSF2: &str = "@@boot:ssf2";     // launch the patched SSF2 app + drive the same console
 const BOOT_SSF2_QUICK: &str = "@@boot:ssf2quick"; // ...straight into a match with SSF2's default fighter
 const PACK_PREFIX: &str = "@@pack:";          // @@pack:<json{project}> — build the .fra in-process
+// the script interpreter an injection's Peptide-side script runs in (src/peptide_side)
+const SIDE_INTERPRETER: &str = include_str!("peptide_side/peptide_side.js");
+// what that script starts with: `Peptide` and the names beside it
+const SIDE_FRAME: &str = include_str!("peptide_side/frame.js");
 const DISCONNECT: &str = "@@disconnect";   // tear down the current engine (status-button menu)
 
 /// Which engine the live console is attached to. The whole console — commands,
@@ -203,7 +207,7 @@ pub fn launch() -> std::io::Result<()> {
                     route_ssf2_line(&line, &poll_proxy);
                 }
                 // and what this launch's injections told Peptide, when one has a panel for it
-                if !crate::injections::panels().is_empty() {
+                if injections_listen() {
                     if let Ok(line) = target.eval("toldFeed()") {
                         route_ssf2_line(&line, &poll_proxy);
                     }
@@ -215,7 +219,7 @@ pub fn launch() -> std::io::Result<()> {
                         // socket dropped — leave it; boot_new/reconnect installs a fresh one
                     }
                     // and what this launch's injections told Peptide, when one has a panel for it
-                    if !crate::injections::panels().is_empty() {
+                    if injections_listen() {
                         let _ = s.write_all(b"e toldFeed()\n").and_then(|_| s.flush());
                     }
                 }
@@ -281,8 +285,9 @@ pub fn launch() -> std::io::Result<()> {
     // the Injections menu's choice from the last run is this run's launches' list from the start
     let on = crate::injections::chosen();
     crate::injections::choose(&on.join(","));
-    let init = format!("window.__CHAR__={};window.__INJECTIONS__={};window.__INJECTIONS_DIR__={};window.__INJECTIONS_ON__={};",
-        js_str(&char_name), injections, js_str(&crate::injections::injections_dir().display().to_string()), serde_json::json!(on));
+    let init = format!("window.__CHAR__={};window.__INJECTIONS__={};window.__INJECTIONS_DIR__={};window.__INJECTIONS_ON__={};window.__SIDE_INTERPRETER__={};window.__SIDE_FRAME__={};",
+        js_str(&char_name), injections, js_str(&crate::injections::injections_dir().display().to_string()), serde_json::json!(on),
+        serde_json::json!(SIDE_INTERPRETER), serde_json::json!(SIDE_FRAME));
 
     let ipc_writer = writer.clone();
     let ipc_cleanup = cleanup.clone();
@@ -345,6 +350,15 @@ pub fn launch() -> std::io::Result<()> {
                         handle_command(&format!("e iconFeed({n})"), &ipc_writer, &ipc_proxy);
                     }
                 }
+            } else if let Some(rest) = b.strip_prefix("@@injections:run:") {
+                // an injection's Peptide-side code running script in the game: `<n>:<script>`.
+                // it goes down the connection Peptide already holds, as a typed line would, and
+                // the answer comes back tagged with the request's number
+                if let Some((request, script)) = rest.split_once(':') {
+                    let one_line = script.replace(['\n', '\r'], " ");
+                    let line = format!("e \"{}{request}|\" + ({one_line})", crate::interpreter::RAN_TAG);
+                    handle_command(&line, &ipc_writer, &ipc_proxy);
+                }
             } else if let Some(v) = b.strip_prefix("@@opt:injections:") {
                 // the Injections menu's choice, sent before each launch: done here, on the message
                 // thread, so the patcher the launch spawns next finds its settings in place.
@@ -352,6 +366,8 @@ pub fn launch() -> std::io::Result<()> {
                 crate::injections::choose(v);
                 // the panels the chosen injections add, for the debugger screen
                 let _ = ipc_proxy.send_event(Ev::Js(format!("window.onInjectionPanels && onInjectionPanels({})", panels_json())));
+                // and the code they run in the app
+                let _ = ipc_proxy.send_event(Ev::Js(format!("window.onInjectionScripts && onInjectionScripts({})", peptide_scripts_json())));
             } else if b.starts_with("@@") {
                 handle_screen_verb(b, &ipc_proxy);
             } else {
@@ -503,10 +519,29 @@ fn config_json() -> String {
 /// Dispatch a screen-router control message. Everything that blocks (file
 /// dialogs, conversion, FrayTools) runs on a worker thread that posts results
 /// back via Ev::Js — the tao event loop must never block.
+/// Whether anything in the app wants what the game's scripts tell Peptide: a panel, or an
+/// injection's own Peptide-side code. With neither, the game is not asked.
+fn injections_listen() -> bool {
+    !crate::injections::panels().is_empty() || !crate::injections::peptide_scripts().is_empty()
+}
+
 /// The panels this launch's injections add to the app, as the page draws them.
 fn panels_json() -> serde_json::Value {
     serde_json::Value::Array(crate::injections::panels().iter()
         .map(|panel| serde_json::json!({ "title": panel.title, "listen": panel.listen })).collect())
+}
+
+/// The code this launch's injections run in the app itself, as the page loads it.
+fn peptide_scripts_json() -> serde_json::Value {
+    serde_json::Value::Array(crate::injections::peptide_scripts().iter()
+        .map(|(id, code)| serde_json::json!({ "id": id, "code": code })).collect())
+}
+
+/// The game's answer to script an injection's Peptide-side code asked it to run
+/// (`<request number>|<answer>`): back to the page, which hands it to the code that asked.
+fn send_ran(payload: &str, proxy: &EventLoopProxy<Ev>) {
+    let (request, answer) = payload.split_once('|').unwrap_or((payload, ""));
+    let _ = proxy.send_event(Ev::Js(format!("window.onInjectionRan && onInjectionRan({}, {})", js_str(request), js_str(answer))));
 }
 
 /// What injections told Peptide since the last poll (`<channel>|<text>`, tab-separated): each
@@ -523,7 +558,7 @@ fn injections_json() -> serde_json::Value {
     serde_json::Value::Array(crate::injections::installed().iter().map(|s| serde_json::json!({
         "id": s.id, "name": s.name, "version": s.version, "author": s.author, "category": s.category,
         "description": s.description, "engines": s.engines, "changes_match": s.changes_match,
-        "built_in": s.built_in,
+        "built_in": s.built_in, "needs_newer": crate::injections::too_old_for(&s.needs_peptide).unwrap_or_default(),
     })).collect())
 }
 
@@ -542,6 +577,7 @@ fn send_listed_injections(proxy: &EventLoopProxy<Ev>) {
             Ok(listed) => (listed.iter().map(|l| serde_json::json!({
                 "id": l.id, "name": l.name, "version": l.version, "author": l.author, "category": l.category,
                 "description": l.description, "engines": l.engines, "changes_match": l.changes_match,
+                "needs_newer": crate::injections::too_old_for(&l.needs_peptide).unwrap_or_default(),
             })).collect(), String::new()),
             Err(why) => (Vec::new(), why),
         };
@@ -557,6 +593,10 @@ fn handle_injections_verb(verb: &str, proxy: &EventLoopProxy<Ev>) -> bool {
         // the menu opened, or Refresh: what is installed at once, what the registry has when it answers
         send_installed_injections(proxy);
         send_listed_injections(proxy);
+    } else if what == "site" {
+        // the same list on the web, in the person's own browser
+        let opener = if cfg!(target_os = "macos") { "open" } else if cfg!(target_os = "windows") { "explorer" } else { "xdg-open" };
+        let _ = std::process::Command::new(opener).arg(crate::injections::MARKETPLACE_URL).spawn();
     } else if what == "open" {
         // show the injections folder in the system's file browser, making it if it is not there
         let dir = crate::injections::injections_dir();
@@ -1486,6 +1526,8 @@ fn route_ssf2_line(line: &str, proxy: &EventLoopProxy<Ev>) {
                 "window.onMatchStatus && onMatchStatus({})", js_str(payload))));
         } else if ch == "told" {
             send_told(payload, proxy);
+        } else if ch == "ran" {
+            send_ran(payload, proxy);
         }
         return; // other channels (charIcon) don't exist on SSF2
     }
@@ -1544,9 +1586,21 @@ struct GuiStreamSink {
     writer: SharedWriter,
     autostart: Option<String>, // the fastboot command, taken once on the first READY
     resdiag: Vec<String>,      // breadcrumbs for the Enhanced (advanced) crash log
+    injections_loaded: bool,   // this launch's injections were sent for at its first READY
 }
 impl crate::session::FrayStreamSink for GuiStreamSink {
     fn on_ready(&mut self) {
+        // injections load now, before any match is launched: the game loads them (and their
+        // pictures) when it is first sent a line, and that must not be in the middle of a match
+        if !self.injections_loaded && std::env::var("PEPTIDE_INJECTIONS").is_ok_and(|v| !v.trim().is_empty()) {
+            self.injections_loaded = true;
+            if let (Translated::Wire(w), Ok(mut g)) = (translate("e 0"), self.writer.lock()) {
+                if let Some(s) = g.as_mut() {
+                    let _ = s.write_all(format!("{w}\n").as_bytes());
+                    let _ = s.flush();
+                }
+            }
+        }
         // First READY → fire the shared fastboot launch host-side (quick boot). The READY
         // line itself is still forwarded to the page (on_line) so it flips its status.
         if let Some(cmd) = self.autostart.take() {
@@ -1575,6 +1629,7 @@ impl crate::session::FrayStreamSink for GuiStreamSink {
                 }
             }
             "told" => send_told(payload, &self.proxy),
+            "ran" => send_ran(payload, &self.proxy),
             _ => {
                 let _ = self.proxy.send_event(Ev::Js(format!(
                     "window.onMatchStatus && onMatchStatus({})", js_str(payload))));
@@ -1598,7 +1653,7 @@ impl crate::session::FrayStreamSink for GuiStreamSink {
 fn spawn_reader(reader: BufReader<TcpStream>, proxy: EventLoopProxy<Ev>,
                 writer: SharedWriter, autostart: Option<String>) {
     thread::spawn(move || {
-        let mut sink = GuiStreamSink { proxy, writer, autostart, resdiag: Vec::new() };
+        let mut sink = GuiStreamSink { proxy, writer, autostart, resdiag: Vec::new(), injections_loaded: false };
         crate::session::pump_fray_stream(reader, &mut sink);
     });
 }

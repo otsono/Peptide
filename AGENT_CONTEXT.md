@@ -135,7 +135,8 @@ reverse-engineered from first principles during development.
 >   outside the public names) falls through to the bridge's own walk in `src/ssf2_target.rs`.
 >   scripts are told what happens in a match through hooks: `hooks.jsonc` lists, per engine, a
 >   name and the function it fires at, Peptide puts the same one call at each, and a script
->   listens with `on("hit", function(victim, box) { ... })` (`off`, `emit` beside it in
+>   listens the way it would on a Fraymakers object,
+>   `Peptide.addEventListener(PeptideEvent.HIT_RECEIVED, function(event) { ... })` (in
 >   `commands.hsx`). a new hook is a row in that file. an
 >   engine that genuinely can't do a feature *overrides the method to say so* (e.g. SSF2
 >   `char_icon` → `None`); it doesn't get silently special-cased in the caller.

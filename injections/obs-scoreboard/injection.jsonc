@@ -1,0 +1,22 @@
+// an example of an injection with code on both sides. in the game it counts the stocks each
+// fighter has lost and tells Peptide; in Peptide it passes that on to OBS over OBS's own
+// WebSocket, into a text source named "Peptide score". the game never talks to OBS: the game
+// tells Peptide over the connection Peptide already holds, and Peptide's side has the way out.
+//
+// in OBS: Tools > WebSocket Server Settings, enable it with authentication off, and add a
+// text source called "Peptide score". (not yet run against a live OBS.)
+{
+  "id": "obs-scoreboard",
+  "name": "OBS scoreboard",
+  "version": "0.1.0",
+  "author": "Peptide",
+  "category": "Streaming",
+  "description": "sends the stocks each fighter has lost to a text source in OBS",
+  "engines": ["fraymakers", "ssf2"],
+  "changes_match": false,
+  "scripts": ["main.hsx"],
+  "peptide": {
+    "script": "peptide.hsx",
+    "panels": [ { "title": "Stocks lost", "listen": "scoreboard" } ]
+  }
+}

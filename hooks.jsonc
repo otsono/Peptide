@@ -2,17 +2,16 @@
 //
 // a hook is a name and a place: a function of the game, and whether the hook fires as that
 // function starts or as it ends. Peptide puts one call there, the same call at every hook,
-// which hands the name and the function's first arguments to `emit` in commands.hsx. a script
-// listens with `on("name", function(self, a, b) { ... })` and stops with `off`. nothing is
-// called while no script is listening.
+// which hands the name and the function's first arguments to commands.hsx. a script listens
+// the way it would on a Fraymakers object:
+//     Peptide.addEventListener(PeptideEvent.HIT_RECEIVED, function(event) { event.data.self ... })
+// nothing is called while no script is listening.
 //
-// what a listener is handed, on both engines:
-//   tick, tickEnd  (the match)
-//   state          (the object, the state it is going to, ...)
-//   hit            (the fighter hit, the box that hit it, ...)
-//   input          (the fighter)
-// where an engine's own function hands things over in another order, commands.hsx puts them in
-// this one (`__adapt`). past those, the arguments are whatever that engine's function has.
+// a name here is the event's type, and `PeptideEvent` in commands.hsx lists the ones both
+// engines agree on and what each event's data holds. KNOCK_OUT has no row on fraymakers: it is
+// STATE_CHANGE seen going to the KO state (commands.hsx, `__derive`). where an engine's own
+// function hands things over in another order, commands.hsx puts them right (`__adapt`). a
+// row an injection adds is heard by its name, with data.self and data.args.
 //
 // hook points go in only for a launch that runs an injection or is started with --hooks. any other
 // launch leaves these functions exactly as the game has them.
@@ -24,15 +23,22 @@
 // as its function starts (`at` is read on fraymakers only).
 {
   "fraymakers": [
-    { "name": "tick",       "in": "pxf.core.Match",       "fn": "processTick",     "at": "start", "args": 0 },
-    { "name": "tickEnd",    "in": "pxf.core.Match",       "fn": "processTick",     "at": "end",   "args": 0 },
-    { "name": "state",      "in": "pxf.entity.Entity",    "fn": "toState",         "at": "start", "args": 2 },
-    { "name": "hit",        "in": "pxf.entity.Character", "fn": "takeHit",         "at": "end",   "args": 1 },
-    { "name": "input",      "in": "pxf.entity.Character", "fn": "updateGameInput", "at": "end",   "args": 0 }
+    { "name": "TICK_START",       "in": "pxf.core.Match",       "fn": "processTick",     "at": "start", "args": 0 },
+    { "name": "TICK_END",    "in": "pxf.core.Match",       "fn": "processTick",     "at": "end",   "args": 0 },
+    { "name": "STATE_CHANGE",      "in": "pxf.entity.Entity",    "fn": "toState",         "at": "start", "args": 2 },
+    { "name": "HIT_RECEIVED",        "in": "pxf.entity.Character", "fn": "takeHit",         "at": "end",   "args": 1 },
+    { "name": "INPUT_UPDATED",      "in": "pxf.entity.Character", "fn": "updateGameInput", "at": "end",   "args": 0 },
+    { "name": "MATCH_STARTED", "in": "pxf.core.Match",       "fn": "start",           "at": "end",   "args": 0 },
+    { "name": "MATCH_ENDED",   "in": "pxf.core.Match",       "fn": "endMatch",        "at": "start", "args": 0 },
+    { "name": "FRAME_START",   "in": "fraymakers.Main",      "fn": "update",          "at": "start", "args": 1 },
+    { "name": "FRAME_END",     "in": "fraymakers.Main",      "fn": "update",          "at": "end",   "args": 1 }
   ],
   "ssf2": [
-    { "name": "tick",  "in": "StageData", "fn": "PERFORMALL",    "at": "start", "args": 0 },
-    { "name": "state", "in": "Character", "fn": "setState",      "at": "start", "args": 2 },
-    { "name": "hit",   "in": "Character", "fn": "handleHit",     "at": "start", "args": 2 }
+    { "name": "TICK_START",  "in": "StageData", "fn": "PERFORMALL",    "at": "start", "args": 0 },
+    { "name": "STATE_CHANGE", "in": "Character", "fn": "setState",      "at": "start", "args": 2 },
+    { "name": "HIT_RECEIVED",        "in": "Character", "fn": "handleHit",  "at": "start", "args": 2 },
+    { "name": "MATCH_STARTED", "in": "StageData", "fn": "startGame",  "at": "start", "args": 0 },
+    { "name": "MATCH_ENDED",   "in": "StageData", "fn": "endGame",    "at": "start", "args": 0 },
+    { "name": "KNOCK_OUT",         "in": "Character", "fn": "loseLife",   "at": "start", "args": 0 }
   ]
 }

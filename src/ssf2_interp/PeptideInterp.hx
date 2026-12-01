@@ -95,5 +95,43 @@ class PeptideInterp {
         }
     }
 
+    // ---- overrides (injections/overrides.rs) ----
+    // a script's version of one of the game's methods is a script function kept under `key`.
+    // an override point at the top of the game's method asks `wants` and, on a yes, calls `run`
+    // in the method's place.
+
+    // the script's function asked for the game's own method: its next call goes straight through
+    static var passing:Bool = false;
+
+    public static function wants(key:String):Bool {
+        if (passing) {
+            passing = false;
+            return false;
+        }
+        return interp != null && interp.variables.exists(key);
+    }
+
+    // `original` is the game's own method, bound to its object: what `super` runs.
+    // a script function that throws is said so, and the game's own method runs
+    public static function run(key:String, self:Dynamic, original:Dynamic,
+            a0:Dynamic, a1:Dynamic, a2:Dynamic, a3:Dynamic, a4:Dynamic, a5:Dynamic):Dynamic {
+        var taken:Int = untyped original.length;
+        var args:Array<Dynamic> = [a0, a1, a2, a3, a4, a5].slice(0, taken);
+        var gameOwn = Reflect.makeVarArgs(function(given:Array<Dynamic>):Dynamic {
+            passing = true;
+            return Reflect.callMethod(self, original, given);
+        });
+        try {
+            var before = interp.variables.get("__each");
+            if (before != null) before();
+            var script = interp.variables.get(key);
+            return Reflect.callMethod(null, script, [self, gameOwn].concat(args));
+        } catch (e:Dynamic) {
+            var said:Array<String> = interp.variables.get("__hookErrors");
+            if (said != null && said.length < 20) said.push(key + ": " + Std.string(e));
+            return gameOwn(args);
+        }
+    }
+
     static function main() {}
 }

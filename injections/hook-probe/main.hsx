@@ -1,19 +1,72 @@
-var n = { tick: 0, tickEnd: 0, state: 0, hit: 0, input: 0 };
-var last = "";
+// listens to every event and counts them: what the desync check runs to show that listening
+// changes nothing. hookProbe() says how many of each it heard.
 
-on("tick", function(m) {
-  n.tick += 1;
+var heard = {
+  tick: 0,
+  tickEnd: 0,
+  state: 0,
+  hit: 0,
+  input: 0,
+  matchStart: 0,
+  matchEnd: 0,
+  ko: 0
+};
+var last = "";   // something read from the match at the latest event, to prove reading is safe
+
+function whereEveryoneIs() {
   var all = getCharacters();
+  var text = "";
   var i = 0;
-  var s = "";
-  while (i < all.length) { s += all[i].getX() + "," + all[i].getY() + " " + all[i].getStateName() + ";"; i += 1; }
-  last = s;
+  while (i < all.length) {
+    text += all[i].getX() + "," + all[i].getY() + " " + all[i].getStateName() + ";";
+    i += 1;
+  }
+  return text;
+}
+
+Peptide.addEventListener(PeptideEvent.TICK_START, function(event) {
+  heard.tick += 1;
+  last = whereEveryoneIs();
 });
-on("tickEnd", function(m) { n.tickEnd += 1; });
-on("state", function(o, state, anim) { n.state += 1; last = "state " + state + " " + anim; });
-on("hit", function(victim, box, by) { n.hit += 1; last = "hit " + victim.getX() + " " + box; });
-on("input", function(c) { n.input += 1; });
+
+Peptide.addEventListener(PeptideEvent.TICK_END, function(event) {
+  heard.tickEnd += 1;
+});
+
+Peptide.addEventListener(PeptideEvent.STATE_CHANGE, function(event) {
+  heard.state += 1;
+  last = "state " + event.data.toState + " " + event.data.animation;
+});
+
+Peptide.addEventListener(PeptideEvent.HIT_RECEIVED, function(event) {
+  heard.hit += 1;
+  last = "hit " + event.data.self.getX() + " " + event.data.hitboxStats;
+});
+
+Peptide.addEventListener(PeptideEvent.INPUT_UPDATED, function(event) {
+  heard.input += 1;
+});
+
+Peptide.addEventListener(PeptideEvent.MATCH_STARTED, function(event) {
+  heard.matchStart += 1;
+});
+
+Peptide.addEventListener(PeptideEvent.MATCH_ENDED, function(event) {
+  heard.matchEnd += 1;
+});
+
+Peptide.addEventListener(PeptideEvent.KNOCK_OUT, function(event) {
+  heard.ko += 1;
+  last = "ko " + event.data.self.getX();
+});
 
 hookProbe = function() {
-  return "tick " + n.tick + " tickEnd " + n.tickEnd + " state " + n.state + " hit " + n.hit + " input " + n.input;
+  return "tick " + heard.tick
+    + " tickEnd " + heard.tickEnd
+    + " state " + heard.state
+    + " hit " + heard.hit
+    + " input " + heard.input
+    + " matchStart " + heard.matchStart
+    + " matchEnd " + heard.matchEnd
+    + " ko " + heard.ko;
 };

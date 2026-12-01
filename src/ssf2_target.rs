@@ -41,16 +41,20 @@ impl Ssf2Target {
             Ok(self.op(&format!("EV\t{}", s.replace('\t', " ").replace('\n', "\u{1}")))?.replace('\u{1}', "\n"))
         };
         if !crate::ssf2_bridge::SCRIPT_LOADED.load(Ordering::Relaxed) {
-            let r = send(&format!("ENGINE = \"ssf2\"; HOOKS = {};\n{}", crate::injections::hooks_on(), crate::read_asset("commands.hsx")))?;
+            let r = send(&format!("ENGINE = \"ssf2\"; HOOKS = {};\n{}\n{}", crate::injections::hooks_on(), crate::read_asset("commands.hsx"),
+                crate::injections::wrappers::script("ssf2", &[])))?;
             if r.starts_with("ERR") {
                 return Err(anyhow!("commands.hsx did not load: {r}"));
             }
             crate::ssf2_bridge::SCRIPT_LOADED.store(true, Ordering::Relaxed);
+            for why in crate::injections::overrides_left_out().into_iter().chain(crate::injections::too_new()) {
+                let _ = send(&format!("__injectionError = {why:?};"));
+            }
             // this launch's injections, each script on its own: one that fails says so and the
             // rest still load
             for injection in crate::injections::enabled("ssf2") {
-                for (name, text) in &injection.scripts {
-                    let r = send(&crate::injections::wrapped(&injection, text))?;
+                for (name, ready) in crate::injections::scripts_for(&injection, "ssf2") {
+                    let r = send(&ready)?;
                     if r.starts_with("ERR") {
                         eprintln!("[ssf2] injection {} ({name}): {r}", injection.id);
                         let _ = send(&format!("__injectionError = \"{}: \" + {:?};", injection.id, r));

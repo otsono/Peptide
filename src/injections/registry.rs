@@ -4,13 +4,15 @@
 
 use std::path::Path;
 
-use super::built_in::built_in;
+use super::manifest::{is_built_in, too_old_for};
 use super::manifest::valid_id;
 use super::{injections_dir, read, Injection};
 
 /// The registry's index, unless `PEPTIDE_INJECTIONS_INDEX` names another (a fork, or a file
 /// while working on one).
-pub const INDEX_URL: &str = "https://raw.githubusercontent.com/otsono/peptide-injections/main/index.json";
+/// The page that lists the registry's injections for a person to read.
+pub const MARKETPLACE_URL: &str = "https://otsono.github.io/Peptide-Injections/";
+pub const INDEX_URL: &str = "https://raw.githubusercontent.com/otsono/Peptide-Injections/main/index.json";
 
 pub fn index_url() -> String {
     std::env::var("PEPTIDE_INJECTIONS_INDEX").ok().filter(|u| !u.trim().is_empty()).unwrap_or_else(|| INDEX_URL.into())
@@ -26,6 +28,8 @@ pub struct Listed {
     pub description: String,
     pub engines: Vec<String>,
     pub changes_match: bool,
+    /// the oldest Peptide it runs on, if it says
+    pub needs_peptide: String,
     /// (file name, sha256 as hex)
     files: Vec<(String, String)>,
     /// where its files are: `<base>/<id>/<file>`
@@ -46,7 +50,7 @@ pub fn fetch_index() -> Result<Vec<Listed>, String> {
         let s = |k: &str| row.get(k).and_then(|x| x.as_str()).unwrap_or("").to_string();
         let id = s("id");
         // a row that could not be installed safely is not offered
-        if !valid_id(&id) || built_in(&id).is_some() { continue }
+        if !valid_id(&id) || is_built_in(&id) { continue }
         let files: Vec<(String, String)> = row.get("files").and_then(|x| x.as_array()).map(|a| a.iter().filter_map(|f| {
             Some((f.get("path")?.as_str()?.to_string(), f.get("sha256")?.as_str()?.to_lowercase()))
         }).collect()).unwrap_or_default();
@@ -60,6 +64,7 @@ pub fn fetch_index() -> Result<Vec<Listed>, String> {
             description: s("description"),
             engines: engines_of(&row),
             changes_match: row.get("changes_match").and_then(|x| x.as_bool()).unwrap_or(false),
+            needs_peptide: s("needs_peptide"),
             files,
             base: base.clone(),
         });
@@ -72,6 +77,9 @@ pub fn fetch_index() -> Result<Vec<Listed>, String> {
 /// already installed under that id is replaced.
 pub fn install_listed(id: &str) -> Result<Injection, String> {
     let listed = fetch_index()?.into_iter().find(|l| l.id == id).ok_or_else(|| format!("the registry lists no {id}"))?;
+    if let Some(why) = too_old_for(&listed.needs_peptide) {
+        return Err(why);
+    }
     // downloaded into a folder of its own first, named for the injection so it reads as one
     let scratch = std::env::temp_dir().join(format!("peptide-injection-{}-{}", std::process::id(), listed.id));
     let stage = scratch.join(&listed.id);
@@ -105,7 +113,7 @@ pub fn remove(id: &str) -> Result<(), String> {
     if !valid_id(id) {
         return Err(format!("{id:?} is not an injection id"));
     }
-    if built_in(id).is_some() {
+    if is_built_in(id) {
         return Err(format!("{id} is built into Peptide: leave it out of a launch instead"));
     }
     let dir = injections_dir().join(id);

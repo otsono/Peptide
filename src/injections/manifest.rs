@@ -2,7 +2,6 @@
 
 use std::path::{Path, PathBuf};
 
-use super::built_in::{built_in, built_in_injection};
 
 pub struct Injection {
     pub id: String,
@@ -14,12 +13,24 @@ pub struct Injection {
     pub engines: Vec<String>,
     pub changes_match: bool,
     pub scripts: Vec<(String, String)>,
+    /// the pictures it draws with (`draw.image`): each a PNG file of its folder, by name, and
+    /// where that file is
+    pub images: Vec<(String, PathBuf)>,
+    /// the parts of its work it asks Peptide's own patcher to do (`native_parts.rs`)
+    pub native: Vec<String>,
     pub(super) hooks: serde_json::Value,
     /// what it adds to Peptide itself: words for the debugger, panels for the app
     pub commands: Vec<AddedCommand>,
     pub panels: Vec<Panel>,
-    /// one of Peptide's own (`BUILT_IN`): no folder, no scripts, a setting the patcher reads
+    /// its own code that runs in Peptide, not the game (the manifest's `"peptide": { "script" }`):
+    /// script in the language the games run, given `peptide.on`, `peptide.run` and whatever the web platform offers
+    pub peptide_script: Option<String>,
+    /// it comes with Peptide (`injections/built-in`), not from the injections folder
     pub built_in: bool,
+    /// on before the Injections menu has ever been used
+    pub on_by_default: bool,
+    /// the oldest Peptide it runs on, if it says (`"needs_peptide": "0.10.0"`)
+    pub needs_peptide: String,
 }
 
 /// A word an injection adds to the debugger. Typing it runs `run` in the game.
@@ -45,11 +56,62 @@ pub fn injections_dir() -> PathBuf {
     dirs::config_dir().unwrap_or_default().join("peptide").join("injections")
 }
 
-pub fn read(dir: &Path) -> Result<Injection, String> {
-    // a built-in injection is found by its id, wherever it is looked for
-    if let Some(b) = dir.file_name().and_then(|n| n.to_str()).and_then(built_in) {
-        return Ok(built_in_injection(b));
+/// this Peptide's version
+pub const THIS_PEPTIDE: &str = env!("CARGO_PKG_VERSION");
+
+/// "1.2.0" is newer than "1.1.9": versions compared number by number.
+pub fn is_newer(theirs: &str, ours: &str) -> bool {
+    let numbers = |version: &str| -> Vec<u64> { version.split('.').map(|part| part.trim().parse().unwrap_or(0)).collect() };
+    let (theirs, ours) = (numbers(theirs), numbers(ours));
+    for i in 0..theirs.len().max(ours.len()) {
+        let (a, b) = (theirs.get(i).copied().unwrap_or(0), ours.get(i).copied().unwrap_or(0));
+        if a != b {
+            return a > b;
+        }
     }
+    false
+}
+
+/// Why this Peptide is too old for something that needs `needed`, if it is. An injection that
+/// uses a call this Peptide does not have would otherwise fail in the game with an error that
+/// says nothing of the cause.
+pub fn too_old_for(needed: &str) -> Option<String> {
+    is_newer(needed, THIS_PEPTIDE).then(|| format!("needs Peptide {needed} or newer (this is {THIS_PEPTIDE}): update Peptide first"))
+}
+
+/// An injection's pictures as the script that hands them to the game: where each file is, kept
+/// under the injection's id and the file's name (`commands.hsx`, `__addImage`). The game reads
+/// the file itself, then and there, which is as the injection loads: before a match, never
+/// during one.
+pub fn images_script(injection: &Injection) -> Option<String> {
+    if injection.images.is_empty() {
+        return None;
+    }
+    let lines: Vec<String> = injection.images.iter().map(|(name, file)| {
+        format!("__addImage({:?}, {:?});", format!("{}/{name}", injection.id), file.display().to_string())
+    }).collect();
+    Some(lines.join("\n"))
+}
+
+/// Where the injections that come with Peptide are: beside its other files.
+pub fn built_in_dir() -> Option<PathBuf> {
+    crate::asset_dir("injections/built-in")
+}
+
+/// Whether an id is one of the injections that come with Peptide.
+pub fn is_built_in(id: &str) -> bool {
+    valid_id(id) && built_in_dir().is_some_and(|dir| dir.join(id).join("injection.jsonc").exists())
+}
+
+/// The injection of this id: one that comes with Peptide, or else one from the injections folder.
+pub fn find(id: &str) -> Result<Injection, String> {
+    match built_in_dir().map(|dir| dir.join(id)).filter(|dir| dir.join("injection.jsonc").exists()) {
+        Some(dir) => read(&dir).map(|injection| Injection { built_in: true, ..injection }),
+        None => read(&injections_dir().join(id)),
+    }
+}
+
+pub fn read(dir: &Path) -> Result<Injection, String> {
     let text = std::fs::read_to_string(dir.join("injection.jsonc")).map_err(|e| format!("no injection.jsonc ({e})"))?;
     let v = read_jsonc(&text).map_err(|e| format!("injection.jsonc: {e}"))?;
     let s = |k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or("").to_string();
@@ -61,9 +123,6 @@ pub fn read(dir: &Path) -> Result<Injection, String> {
     if !valid_id(&id) {
         return Err(format!("id {id:?} is not letters, digits, - and _"));
     }
-    if built_in(&id).is_some() {
-        return Err(format!("{id} is the id of an injection built into Peptide"));
-    }
     let mut scripts = Vec::new();
     for name in list("scripts") {
         // a script is a file of the injection's own folder, nothing reached by a path
@@ -72,6 +131,17 @@ pub fn read(dir: &Path) -> Result<Injection, String> {
         }
         let text = std::fs::read_to_string(dir.join(&name)).map_err(|e| format!("{name}: {e}"))?;
         scripts.push((name, text));
+    }
+    let mut images = Vec::new();
+    for name in list("images") {
+        if name.contains("..") || name.contains('/') || name.contains('\\') {
+            return Err(format!("image {name:?} is not a file of the injection's folder"));
+        }
+        if !name.to_lowercase().ends_with(".png") {
+            return Err(format!("image {name:?} is not a PNG"));
+        }
+        let file = dir.join(&name).canonicalize().map_err(|e| format!("{name}: {e}"))?;
+        images.push((name, file));
     }
     let engines = list("engines");
     if engines.is_empty() {
@@ -87,10 +157,15 @@ pub fn read(dir: &Path) -> Result<Injection, String> {
         engines,
         changes_match: v.get("changes_match").and_then(|x| x.as_bool()).unwrap_or(false),
         scripts,
+        images,
+        native: list("native"),
         hooks: v.get("hooks").cloned().unwrap_or(serde_json::Value::Null),
         commands: added_commands_of(&v)?,
         panels: panels_of(&v),
+        peptide_script: peptide_script_of(&v, dir)?,
         built_in: false,
+        on_by_default: v.get("on_by_default").and_then(|x| x.as_bool()).unwrap_or(false),
+        needs_peptide: s("needs_peptide"),
     })
 }
 
@@ -132,6 +207,17 @@ fn added_commands_of(manifest: &serde_json::Value) -> Result<Vec<AddedCommand>, 
         commands.push(command);
     }
     Ok(commands)
+}
+
+/// The injection's Peptide-side script, if its manifest names one: a file of its own folder.
+fn peptide_script_of(manifest: &serde_json::Value, dir: &Path) -> Result<Option<String>, String> {
+    let Some(name) = manifest.get("peptide").and_then(|p| p.get("script")).and_then(|x| x.as_str()) else {
+        return Ok(None);
+    };
+    if name.contains("..") || name.contains('/') || name.contains('\\') {
+        return Err(format!("script {name:?} is not a file of the injection's folder"));
+    }
+    std::fs::read_to_string(dir.join(name)).map(Some).map_err(|e| format!("{name}: {e}"))
 }
 
 fn panels_of(manifest: &serde_json::Value) -> Vec<Panel> {

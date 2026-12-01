@@ -1,0 +1,85 @@
+//! native parts: work an injection asks Peptide's own patcher to do.
+//!
+//! an injection is script wherever script will do. where it will not (too slow, or a change
+//! to the game no script can make), its manifest names the part it leaves to Peptide:
+//!
+//! ```jsonc
+//! "native": ["draw-objects-between-ticks", "fps-limiter-fix"]
+//! ```
+//!
+//! that is the only way a part is switched on by a person: the injections that come with
+//! Peptide (`injections/built-in`) are manifests that name one or two of these and nothing
+//! else. nothing outside this file describes a part.
+//!
+//! each part also has a setting the patcher reads, which is how a test or a session's own
+//! flag switches one on with no injection.
+
+use super::launch::enabled;
+use super::Injection;
+
+/// a part, and the setting that switches it
+pub struct NativePart {
+    pub name: &'static str,
+    setting: &'static str,
+    /// what the setting holds with the part on and off (`None`: unset)
+    on: Option<&'static str>,
+    off: Option<&'static str>,
+}
+
+/// a rollback whose inputs were guessed right is not replayed, and a sound a rollback replays
+/// carries on.
+pub const ROLLBACK_IMPROVEMENTS: &str = "rollback-improvements";
+/// everything is drawn between its ticks, and the loop draws faster than it ticks.
+pub const UNLOCKED_FPS: &str = "unlocked-fps";
+/// the per-object half of that alone: where every object stood on its last two ticks, drawn
+/// between them. hundreds of objects a tick is too many calls for a script.
+pub const DRAW_OBJECTS_BETWEEN_TICKS: &str = "draw-objects-between-ticks";
+/// with vsync off, the game's loop runs at the rate it is asked for. as shipped it falls short.
+pub const FPS_LIMITER_FIX: &str = "fps-limiter-fix";
+/// script errors the game would swallow are shown. on unless something says off: a session
+/// with no injections at all still shows them.
+pub const MORE_HSCRIPT_ERRORS: &str = "more-hscript-errors";
+
+const NATIVE_PARTS: &[NativePart] = &[
+    NativePart { name: ROLLBACK_IMPROVEMENTS, setting: "PEPTIDE_ROLLBACK_IMPROVEMENTS", on: Some("1"), off: None },
+    NativePart { name: UNLOCKED_FPS, setting: "PEPTIDE_SMOOTH_MOTION", on: Some("1"), off: None },
+    NativePart { name: DRAW_OBJECTS_BETWEEN_TICKS, setting: "PEPTIDE_SMOOTH_OBJECTS", on: Some("1"), off: None },
+    NativePart { name: FPS_LIMITER_FIX, setting: "PEPTIDE_FPS_LIMITER_FIX", on: Some("1"), off: None },
+    NativePart { name: MORE_HSCRIPT_ERRORS, setting: "PEPTIDE_ENGINE_LOGGING", on: None, off: Some("0") },
+];
+
+/// whether this launch does the part: its setting is on, or an injection of the launch names it
+pub fn on(engine: &str, part: &str) -> bool {
+    let by_setting = NATIVE_PARTS.iter().find(|known| known.name == part)
+        .is_some_and(|known| known.on.is_some() && std::env::var(known.setting).ok().as_deref() == known.on);
+    by_setting || names(&enabled(engine), part)
+}
+
+fn names(injections: &[Injection], part: &str) -> bool {
+    injections.iter().any(|injection| injection.native.iter().any(|asked| asked == part))
+}
+
+/// Set every part's setting from the injections that are on. `only_on` leaves a setting that
+/// is already on alone (a command line's own flag may have set it).
+pub fn set_from(injections: &[Injection], only_on: bool) {
+    let set = |name: &str, value: Option<&str>| match value {
+        Some(v) => std::env::set_var(name, v),
+        None => std::env::remove_var(name),
+    };
+    for part in NATIVE_PARTS {
+        if names(injections, part.name) {
+            set(part.setting, part.on);
+        } else if !only_on {
+            set(part.setting, part.off);
+        }
+    }
+}
+
+/// the parts this launch's injections ask for that Peptide does not have, said for each
+pub fn unknown(engine: &str) -> Vec<String> {
+    let known = |asked: &String| NATIVE_PARTS.iter().any(|part| part.name == asked);
+    enabled(engine).iter()
+        .flat_map(|injection| injection.native.iter().filter(|asked| !known(asked))
+            .map(|asked| format!("{}: Peptide has no native part {asked:?}", injection.id)).collect::<Vec<_>>())
+        .collect()
+}

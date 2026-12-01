@@ -1,0 +1,39 @@
+// the game's side: count the stocks each fighter loses, and send Peptide the score.
+
+var CHANNEL = "scoreboard";
+var MOST_FIGHTERS = 4;
+
+var lost = [0, 0, 0, 0];
+
+function score() {
+  var fighters = getCharacters().length;
+  return lost.slice(0, fighters).join(" - ");
+}
+
+function clearScore() {
+  var i = 0;
+  while (i < MOST_FIGHTERS) {
+    lost[i] = 0;
+    i += 1;
+  }
+}
+
+Peptide.addEventListener(PeptideEvent.MATCH_STARTED, function(event) {
+  clearScore();
+  // the fighters may not be in the match yet: the first score sent then is the first KO's
+  if (getCharacters().length > 0) {
+    Peptide.send(CHANNEL, score());
+  }
+});
+
+Peptide.addEventListener(PeptideEvent.KNOCK_OUT, function(event) {
+  var all = getCharacters();
+  var i = 0;
+  while (i < all.length) {
+    if (all[i] == event.data.self) {
+      lost[i] += 1;
+    }
+    i += 1;
+  }
+  Peptide.send(CHANNEL, score());
+});
