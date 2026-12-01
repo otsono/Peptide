@@ -3706,6 +3706,59 @@ pub fn inject_script_hook_end(blocks: &mut Blocks, class_local: &str, method_nam
     Ok(())
 }
 
+/// Give one of a class's own yes-or-no values (a static constant the game declares as true or
+/// false) the other answer. The game reads it wherever it decides what to offer, so this is
+/// the game's own way of switching something off.
+///
+/// The value is written where the class sets it: as the constant's declared value, and in the
+/// class's own setup code if that is where it is given.
+pub fn set_class_flag(blocks: &mut Blocks, class_local: &str, flag: &str, value: bool) -> anyhow::Result<()> {
+    const KIND_FALSE: u8 = 0x0A;
+    const KIND_TRUE: u8 = 0x0B;
+    const OP_INITPROPERTY: u8 = 0x68;
+    let abc = blocks.holding(class_local)?;
+    let ci = abc.find_class_by_name(class_local).ok_or_else(|| anyhow::anyhow!("class {class_local} not found"))?;
+    let at = abc.classes[ci].traits.iter().position(|t| abc.multiname_local(t.name).as_deref() == Some(flag))
+        .ok_or_else(|| anyhow::anyhow!("{class_local} has no {flag}"))?;
+    let name = abc.classes[ci].traits[at].name;
+    let mut written = false;
+
+    // declared with a value
+    let wanted = if value { KIND_TRUE } else { KIND_FALSE };
+    if let TraitKindData::Slot { vindex, vkind, .. } | TraitKindData::Const { vindex, vkind, .. } = &mut abc.classes[ci].traits[at].data {
+        if *vkind == KIND_TRUE || *vkind == KIND_FALSE {
+            // for a yes or no, the value's place in the file holds the same byte as its kind
+            *vindex = wanted as u32;
+            *vkind = wanted;
+            written = true;
+        }
+    }
+
+    // given its value in the class's setup: "push true (or false), then set <flag>"
+    let mut sets_flag = Vec::new();
+    for setter in [OP_INITPROPERTY, OP_SETPROPERTY] {
+        let mut c = Code::default();
+        c.op_u30(setter, name);
+        sets_flag.push(c.finish());
+    }
+    let setup = abc.classes[ci].cinit;
+    if let Some(body) = abc.bodies.iter_mut().find(|b| b.method == setup) {
+        let places: Vec<usize> = (0..body.code.len()).filter(|&i| {
+            let pushes = body.code[i] == OP_PUSHTRUE || body.code[i] == OP_PUSHFALSE;
+            pushes && sets_flag.iter().any(|set| body.code[i + 1..].starts_with(set))
+        }).collect();
+        // one place, or it is not the plain "set it once" this knows how to change
+        if let [place] = places[..] {
+            body.code[place] = if value { OP_PUSHTRUE } else { OP_PUSHFALSE };
+            written = true;
+        }
+    }
+    if !written {
+        anyhow::bail!("{class_local}.{flag} is not given a plain true or false anywhere this can change");
+    }
+    Ok(())
+}
+
 /// the most arguments an overridden method hands the script (the interpreter's `run` takes this many)
 pub const OVERRIDE_ARGS: usize = 6;
 
