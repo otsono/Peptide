@@ -53,7 +53,7 @@ function attackStat(k, declaredValue) {
 // stats its code writes on the attack: kept for the rest of it
 function attackWrite(k, v) {
 	attackFrame();
-	attackWritten.get().set(k, v);
+	keptSet(attackWritten, k, v);
 }
 
 // every frame: an attack's start and end, on the frame they happen
@@ -176,18 +176,21 @@ function boxMeta(i) {
 var hitAt = self.makeObject([]);
 var fresh = self.makeFloat(1.05);
 var freshOf = self.makeInt(-1);
+// the last nine attacks that landed, newest first
+var attacksUsed = self.makeObject([]);
 
 function freshness(key) {
-	if (self.exports.__usedAttacks == null) self.exports.__usedAttacks = [];
-	var q = self.exports.__usedAttacks;
+	var q = attacksUsed.get();
 	var cut = 0.0;
 	var any = false;
 	var i = 0;
 	while (i < q.length) { if (key != null && q[i] == key) { cut += 0.10 - 0.01 * i; any = true; } i++; }
 	if (freshOf.get() != attackUse.get()) {
 		freshOf.set(attackUse.get());
-		q.insert(0, key == null ? {} : key);
-		if (q.length > 9) q.pop();
+		var next = q.copy();
+		next.insert(0, key == null ? {} : key);
+		if (next.length > 9) next.pop();
+		attacksUsed.set(next);
 		fresh.set(any ? 1 - cut : 1.05);
 	}
 	return fresh.get();
@@ -283,13 +286,13 @@ function onHitDealt(e) {
 			self.releaseCharacter(foe);
 			foe.setXKnockback(kx);
 			foe.setYKnockback(ky);
-			if (foe.exports.__source != null) foe.exports.__source.__relaunch = [kx, ky];
+			if (foe.exports.__source != null) foe.exports.__source.__vars.set("__relaunch", [kx, ky]);
 		}
 	}
 	var them = foe == null || foe.exports == null ? null : foe.exports.__source;
 	if (them != null) {
-		them.__stunLag = boxMeta(hs.index + 1).hitLag;
-		if (them.__stunWant != null && them.__stunLaunch != null) them.__stunWant = stunWant(them.__stunLaunch, them.__stunLag);
+		them.__vars.set("__stunLag", boxMeta(hs.index + 1).hitLag);
+		if (them.__vars.get("__stunWant") != null && them.__vars.get("__stunLaunch") != null) them.__vars.set("__stunWant", stunWant(them.__vars.get("__stunLaunch"), them.__vars.get("__stunLag")));
 	}
 	// which box landed each hit, by the source's name for it, for the harness (`gvar pN __peptideHits`)
 	var was = source.__vars.get("__peptideHits");
@@ -318,8 +321,8 @@ function onHitstun(e) {
 	var ky = self.getYKnockback();
 	var launch = Math.sqrt(kx * kx + ky * ky) / 0.7157;
 	if (!(launch > 0)) return;
-	source.__stunLaunch = launch;
-	source.__stunWant = stunWant(launch, source.__stunLag);
+	source.__vars.set("__stunLaunch", launch);
+	source.__vars.set("__stunWant", stunWant(launch, source.__vars.get("__stunLag")));
 }
 function onHitstunOut(e) {
 	if (stunSet.get() || !self.isOnFloor()) return;
@@ -331,9 +334,9 @@ function onHitReceived(e) {
 }
 // a thrown fighter takes back the launch the let-go cleared, with no freeze of the engine's for it
 function relaunch() {
-	if (source.__relaunch == null || self.inState(CState.HELD)) return;
-	var rl = source.__relaunch;
-	source.__relaunch = null;
+	if (source.__vars.get("__relaunch") == null || self.inState(CState.HELD)) return;
+	var rl = source.__vars.get("__relaunch");
+	source.__vars.set("__relaunch", null);
 	if (self.getHitstop() > 0) self.forceStartHitstop(0, false);
 	self.setXKnockback(rl[0]);
 	self.setYKnockback(rl[1]);
@@ -345,14 +348,14 @@ function onHitstop(e) { relaunch(); }
 // every frame: the hold a hit asked for, put in once its freeze is over
 function hitFrame() {
 	stood.set(self.isOnFloor());
-	if (source.__relaunch != null) relaunch();
-	if (source.__stunWant == null) return;
-	var want = source.__stunWant - 1;
+	if (source.__vars.get("__relaunch") != null) relaunch();
+	if (source.__vars.get("__stunWant") == null) return;
+	var want = source.__vars.get("__stunWant") - 1;
 	if (stunEnd.get() >= 0 && stunEnd.get() - frames.get() > want) want = stunEnd.get() - frames.get();
 	stunEnd.set(frames.get() + want);
-	var launch = source.__stunLaunch;
-	source.__stunWant = null;
-	source.__stunLag = null;
+	var launch = source.__vars.get("__stunLaunch");
+	source.__vars.set("__stunWant", null);
+	source.__vars.set("__stunLag", null);
 	if (want > 0 && self.getHitstun() > 0) {
 		// a hard enough hit sends it flying (8.37 a half frame, held 16 frames or more)
 		if (launch / 2 >= 8.37 && want + 1 >= 32 && !self.inState(CState.HURT_HEAVY)) self.toState(CState.HURT_HEAVY);
@@ -418,7 +421,7 @@ function holdToFloor() {
 var effects = self.makeObject([]);
 var effectsOnChange = self.makeObject(false);
 function addEffectToList(fx) {
-	if (fx != null) effects.get().push(fx);
+	if (fx != null) effects.set(effects.get().concat([fx]));
 	return fx;
 }
 function removeAllEffects(?e) {
@@ -632,11 +635,15 @@ function attackEnabledTell(label) {
 function allowAttack(on, attack, ?frames) {
 	if (!on && frames != null && frames > 0) self.addTimer(Std.int(frames * 2), 1, function() { allowAttack(true, attack, null); }, { persistent: true });
 	var anims = attack.anims;
-	var labels = labelsOff.get();
+	// each list is stored anew, never changed in place, so a rollback puts back what was there
+	var labels = labelsOff.get().copy();
+	var told = false;
 	if (!on && labels.indexOf(attack.label) < 0) labels.push(attack.label);
-	if (on && labels.indexOf(attack.label) >= 0) { labels.remove(attack.label); attackEnabledTell(attack.label); }
-	var off = actionsOff.get();
-	var effects = actionEffects.get();
+	if (on && labels.indexOf(attack.label) >= 0) { labels.remove(attack.label); told = true; }
+	labelsOff.set(labels);
+	if (told) attackEnabledTell(attack.label);
+	var off = actionsOff.get().copy();
+	var effects = actionEffects.get().copy();
 	for (a in actionsOf(anims)) {
 		var k = off.indexOf(a);
 		if (on && k >= 0) {
@@ -649,6 +656,8 @@ function allowAttack(on, attack, ?frames) {
 			effects.push(e == null ? null : e.id);
 		}
 	}
+	actionsOff.set(off);
+	actionEffects.set(effects);
 	if (off.length > 0 && !actionsWatched.get()) {
 		actionsWatched.set(true);
 		self.addEventListener(GameObjectEvent.LAND, actionsBack, { persistent: true });
@@ -659,13 +668,9 @@ function attackAllowed(anims) {
 	return true;
 }
 function actionsBack(?e) {
-	var off = actionsOff.get();
-	var effects = actionEffects.get();
-	while (off.length > 0) {
-		self.removeStatusEffect(StatusEffectType.DISABLE_ACTION, effects[0]);
-		off.splice(0, 1);
-		effects.splice(0, 1);
-	}
+	for (id in actionEffects.get()) self.removeStatusEffect(StatusEffectType.DISABLE_ACTION, id);
+	actionsOff.set([]);
+	actionEffects.set([]);
 	var labels = labelsOff.get().copy();
 	labelsOff.set([]);
 	for (l in labels) attackEnabledTell(l);
@@ -710,8 +715,8 @@ function usedFrame() {
 	if (label == usedLabel.get()) return;
 	usedLabel.set(label);
 	if (label == null) return;
-	if (usedAt.get().exists(label)) usedBefore.get().set(label, usedAt.get().get(label));
-	usedAt.get().set(label, frames.get() / 2);
+	if (usedAt.get().exists(label)) keptSet(usedBefore, label, usedAt.get().get(label));
+	keptSet(usedAt, label, frames.get() / 2);
 }
 function lastUsed(?n) {
 	var cur = animMeta().attack;
@@ -721,7 +726,7 @@ function lastUsed(?n) {
 	if (label == cur && usedLabel.get() != cur && usedAt.get().exists(label)) at = usedAt.get().get(label);
 	return frames.get() / 2 - at;
 }
-function setLastUsed(n, v) { usedBefore.get().set(n, frames.get() / 2 - v); }
+function setLastUsed(n, v) { keptSet(usedBefore, n, frames.get() / 2 - v); }
 
 // ---- char_stats
 // the engine's own value of a stat before its code first changed it (a write moves it by the share
@@ -796,14 +801,17 @@ function rocketAsked(speed, angle, decay, ?rotate) {
 // a speed given, then `decay` less each source frame down to nothing, until its attack is over
 function rideRocket() {
 	if (self.getAnimation() != rocketAnim.get()) { self.removeTimer(rocketTimer.get()); rocketTimer.set(-1); return; }
-	var r = rocketSpeed.get();
-	if (r.n >= 2 && r.n % 2 == 0) {
-		r.vx = r.vx > 0 ? Math.max(0, r.vx - r.dx) : Math.min(0, r.vx + r.dx);
-		r.vy = r.vy > 0 ? Math.max(0, r.vy - r.dy) : Math.min(0, r.vy + r.dy);
+	// stored anew each time, so a rollback puts back the speed it had
+	var was = rocketSpeed.get();
+	var vx = was.vx;
+	var vy = was.vy;
+	if (was.n >= 2 && was.n % 2 == 0) {
+		vx = vx > 0 ? Math.max(0, vx - was.dx) : Math.min(0, vx + was.dx);
+		vy = vy > 0 ? Math.max(0, vy - was.dy) : Math.min(0, vy + was.dy);
 	}
-	r.n++;
-	self.setXSpeed(r.vx * SPEED);
-	self.setYSpeed(r.vy * SPEED);
+	rocketSpeed.set({ vx: vx, vy: vy, dx: was.dx, dy: was.dy, n: was.n + 1 });
+	self.setXSpeed(vx * SPEED);
+	self.setYSpeed(vy * SPEED);
 }
 
 // ---- fresh_clip
@@ -825,7 +833,7 @@ function shownFrame() {
 // fighter leaves it for another clip (the source's clip and its code are gone by then)
 var clipListeners = self.makeObject([]);
 function clipListen(c, ev, fn) {
-	clipListeners.get().push({ c: c, ev: ev, fn: fn });
+	clipListeners.set(clipListeners.get().concat([{ c: c, ev: ev, fn: fn }]));
 }
 function clipLeft(c) {
 	var keep = [];
@@ -898,10 +906,12 @@ function airCancelFrame() {
 // the order its code asked
 var tickEnds = self.makeObject([]);
 function listenTickEnd(fn) {
-	if (tickEnds.get().indexOf(fn) < 0) tickEnds.get().push(fn);
+	if (tickEnds.get().indexOf(fn) < 0) tickEnds.set(tickEnds.get().concat([fn]));
 }
 function unlistenTickEnd(fn) {
-	tickEnds.get().remove(fn);
+	var left = tickEnds.get().copy();
+	left.remove(fn);
+	tickEnds.set(left);
 }
 function tickEndFrame() {
 	for (fn in tickEnds.get().copy()) fn(null);
@@ -937,7 +947,7 @@ function showTint(ct) {
 var linkListeners = self.makeObject([]);
 var linkShownBefore = self.makeObject(null);
 function linkListen(ev, fn) {
-	linkListeners.get().push({ a: self.getAnimation(), ev: ev, fn: fn });
+	linkListeners.set(linkListeners.get().concat([{ a: self.getAnimation(), ev: ev, fn: fn }]));
 }
 function linkUnlisten(ev, fn) {
 	var keep = [];
@@ -1018,7 +1028,7 @@ function makeOwnFloor(x, y, w, h, ?terrain) {
 	st.addToBlacklist(self);
 	st.setX(self.getX());
 	st.setY(self.getY());
-	ownFloors.get().push(st);
+	ownFloors.set(ownFloors.get().concat([st]));
 	return st;
 }
 function dropOwnFloor() {

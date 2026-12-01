@@ -534,6 +534,8 @@ struct Writer<'o, 'a> {
     learned: bool,
     /// the fields kept as plain variables of the frames' own code (a clip's), by member key
     plain: BTreeSet<String>,
+    /// a fighter's clips' fields, by (class, field): containers its frame code sets as the clip starts
+    clip_fields: BTreeSet<String>,
     /// every name the script itself defines, which a frame's own variables keep clear of
     globals: BTreeSet<String>,
     /// the next function written is a frame's code, written straight into its keyframe
@@ -570,7 +572,7 @@ struct Writer<'o, 'a> {
 impl<'o, 'a> Writer<'o, 'a> {
     fn new(o: &'o Object<'a>) -> Result<Self, String> {
         let mut w = Writer { o, flat: BTreeMap::new(), flat_used: BTreeMap::new(), pkg: Vec::new(), pkg_ids: BTreeMap::new(), recs: Vec::new(), rec_lists: BTreeMap::new(), rec_fields: BTreeMap::new(), rt_lists: BTreeMap::new(), lit_rt: BTreeMap::new(), rt_fields: BTreeMap::new(), foreign_handlers: BTreeSet::new(), primed: false, clip_recs: BTreeSet::new(), max_args: BTreeMap::new(), part_params: BTreeMap::new(), nested_recs: BTreeMap::new(), part_lists: BTreeMap::new(), part_locals: BTreeSet::new(), part_written: BTreeSet::new(), record: None, rec_locals: BTreeMap::new(), stage_locals: BTreeSet::new(), empty_locals: BTreeSet::new(), self_locals: BTreeMap::new(), local_src: BTreeMap::new(), game_ticks: BTreeMap::new(), every_frame_extra: BTreeSet::new(), given: None, fields: BTreeMap::new(), methods: BTreeMap::new(), class: String::new(),
-                             locals: BTreeMap::new(), helpers: BTreeMap::new(), gaps: BTreeSet::new(), mid_targets: BTreeSet::new(), kept: BTreeMap::new(), read: BTreeSet::new(), top: false, effects: 0, own_stats: BTreeSet::new(), floor: BTreeMap::new(), floor_speed: false, ends: BTreeMap::new(), release: BTreeSet::new(), statics: BTreeSet::new(), body: Vec::new(), touches: BTreeMap::new(), owners: ["self.getOwner()".to_string()].into(), blocks: BTreeSet::new(), stat_keys: BTreeSet::new(), jump_by_number: None, effect_on: "self".into(), testing: false, in_frame: false, listen_kept: false, captured: BTreeSet::new(), captured_ty: BTreeMap::new(), learning: false, seen: BTreeMap::new(), learned: false, plain: BTreeSet::new(), globals: BTreeSet::new(), inline: false, frame_top: false, nparams: 0, current_fn: String::new(), returns: BTreeMap::new(), method_ty: BTreeMap::new(), param_ty: BTreeMap::new(), param_elem: BTreeMap::new(), part_fields: BTreeMap::new(), drawn: BTreeMap::new(), drawn_locals: BTreeSet::new(), local_elem: BTreeMap::new(), temp_ty: BTreeMap::new(), list_elem: BTreeMap::new(), defaults: Vec::new(), strict: false, arming: false };
+                             locals: BTreeMap::new(), helpers: BTreeMap::new(), gaps: BTreeSet::new(), mid_targets: BTreeSet::new(), kept: BTreeMap::new(), read: BTreeSet::new(), clip_fields: BTreeSet::new(), top: false, effects: 0, own_stats: BTreeSet::new(), floor: BTreeMap::new(), floor_speed: false, ends: BTreeMap::new(), release: BTreeSet::new(), statics: BTreeSet::new(), body: Vec::new(), touches: BTreeMap::new(), owners: ["self.getOwner()".to_string()].into(), blocks: BTreeSet::new(), stat_keys: BTreeSet::new(), jump_by_number: None, effect_on: "self".into(), testing: false, in_frame: false, listen_kept: false, captured: BTreeSet::new(), captured_ty: BTreeMap::new(), learning: false, seen: BTreeMap::new(), learned: false, plain: BTreeSet::new(), globals: BTreeSet::new(), inline: false, frame_top: false, nparams: 0, current_fn: String::new(), returns: BTreeMap::new(), method_ty: BTreeMap::new(), param_ty: BTreeMap::new(), param_elem: BTreeMap::new(), part_fields: BTreeMap::new(), drawn: BTreeMap::new(), drawn_locals: BTreeSet::new(), local_elem: BTreeMap::new(), temp_ty: BTreeMap::new(), list_elem: BTreeMap::new(), defaults: Vec::new(), strict: false, arming: false };
         // every class's names, each kept as it is unless two classes share one
         let mut taken: BTreeSet<String> = ["self", "match", "stage", "characters", "initialize", "update", "onTeardown", "onKill", "onDestroy", "life", "age", "started", "freshHit"]
             .into_iter().map(String::from).collect();
@@ -667,12 +669,13 @@ impl<'o, 'a> Writer<'o, 'a> {
                     || f.type_name.as_deref().is_some_and(|t| o.runtime.native(t).is_some() && !matches!(short(t), "Array" | "Vector" | "Dictionary" | "Object"));
                 let holds = if w.holds_itself(c, &f.name) { Holds::Itself } else if record { Holds::Value(Ty::Rect) } else { Holds::Value(Ty::declared(f.type_name.as_deref())) };
                 let id = if holds == Holds::Itself { "self".to_string() } else { name_for(&f.name, c, &mut taken) };
-                // (a fighter's clip's field is a variable of the clip's own frame code: the frames and
-                // the script share one scope, and the engine rolls those back too)
+                // (a fighter's clip's field is one of the engine's containers like any other, set to
+                // what it starts at by the clip's own frame code as the fighter comes to the clip: a
+                // plain variable of the frame code is not put back when a match rolls back)
                 let own = o.itself.is_some_and(|i| i.name == c.name);
-                let plain = o.fighter && !own && holds != Holds::Itself && c.symbol.is_some_and(|s| s != o.root);
-                if plain { w.plain.insert(member_key(&c.name, &f.name)); }
-                if w.holds_owner(c, &f.name) { w.owners.insert(if plain { id.clone() } else { format!("{id}.get()") }); }
+                let of_clip = o.fighter && !own && holds != Holds::Itself && c.symbol.is_some_and(|s| s != o.root);
+                if of_clip { w.clip_fields.insert(member_key(&c.name, &f.name)); }
+                if w.holds_owner(c, &f.name) { w.owners.insert(format!("{id}.get()")); }
                 let as_records = rt_value_fields(o, c);
                 if let Some(k) = as_records.get(&f.name) { w.rt_fields.insert(member_key(&c.name, &f.name), k.clone()); }
                 else if let Some(k) = flat_class(o, c, &f.name) { w.flat.insert(member_key(&c.name, &f.name), k); }
@@ -1177,13 +1180,10 @@ impl<'o, 'a> Writer<'o, 'a> {
             };
             // (a record's: on the record)
             if id.starts_with("me.") { continue }
-            if self.plain.contains(key) {
-                // (a clip's: declared by its own frame code as the clip starts; another object reads it
-                // through a getter, the scope being the script's)
+            if self.clip_fields.contains(key) {
+                // (a clip's: set back to what it starts at by its own frame code as the clip starts)
                 let start = default.clone().unwrap_or_else(|| match ty { Ty::Num => "0".into(), Ty::Bool => "false".into(), _ => "null".into() });
-                out.frame_fields.entry(class.to_string()).or_default().push(format!("var {id} = {start};"));
-                out.field_ids.insert((class.to_string(), field.to_string()), format!("{{ get: function() {{ return {id}; }}, set: function(v) {{ {id} = v; }} }}"));
-                continue;
+                out.frame_fields.entry(class.to_string()).or_default().push(format!("{id}.set({start});"));
             }
             out.fields.push(format!("var {id} = {make};"));
             out.field_ids.insert((class.to_string(), field.to_string()), id.clone());
@@ -5095,7 +5095,9 @@ impl<'o, 'a> Writer<'o, 'a> {
         let make = if !self.top && (own || named.is_some()) && self.o.size != 1.0 { self.own_art()?; format!("ownArtMade({make})") } else { make };
         if after.is_empty() { return Ok((make, Ty::Object)) }
         self.effects += 1;
-        let v = if self.effects == 1 { "effect".to_string() } else { format!("effect{}", self.effects) };
+        // (named clear of everything the script defines: a frame's code shares the script's scope)
+        let mut v = if self.effects == 1 { "effect".to_string() } else { format!("effect{}", self.effects) };
+        while self.globals.contains(&v) { v = format!("made_{v}"); }
         let set: Vec<String> = after.iter().map(|a| format!("{v}.{a};")).collect();
         Ok((format!("var {v} = {make};\nif ({v} != null) {{ {} }}", set.join(" ")), Ty::Object))
     }
@@ -6726,15 +6728,15 @@ self.playFrameLabel({})", quote(f))); }
         if name == "attackEnabled" && who == "self" && self.o.fighter {
             let h = self.handler(handler)?;
             self.blocks.insert("attack".into()); self.blocks.insert("actions".into());
-            return Ok((if m == "addEventListener" { format!("attackEnabledHeard.get().remove({h});\nattackEnabledHeard.get().push({h})") } else { format!("attackEnabledHeard.get().remove({h})") }, Ty::Any));
+            return Ok((if m == "addEventListener" { format!("attackEnabledHeard.set(attackEnabledHeard.get().filter(function(l) {{ return l != {h}; }}));\nattackEnabledHeard.set(attackEnabledHeard.get().concat([{h}]))") } else { format!("attackEnabledHeard.set(attackEnabledHeard.get().filter(function(l) {{ return l != {h}; }}))") }, Ty::Any));
         }
         if name == "charAttackComplete" && who == "self" && self.o.fighter {
             let h = self.handler(handler)?;
             self.blocks.insert("attack".into());
             // (one added without `persistent` is heard until the fighter is out of its attack)
-            let kept = if self.listen_kept { format!(";\nattackDoneKept.get().push({h})") } else { String::new() };
-            let off = format!("attackDone.get().remove({h});\nattackDoneKept.get().remove({h})");
-            return Ok((if m == "addEventListener" { format!("{off};\nattackDone.get().push({h}){kept}") } else { off }, Ty::Any));
+            let kept = if self.listen_kept { format!(";\nattackDoneKept.set(attackDoneKept.get().concat([{h}]))") } else { String::new() };
+            let off = format!("attackDone.set(attackDone.get().filter(function(l) {{ return l != {h}; }}));\nattackDoneKept.set(attackDoneKept.get().filter(function(l) {{ return l != {h}; }}))");
+            return Ok((if m == "addEventListener" { format!("{off};\nattackDone.set(attackDone.get().concat([{h}])){kept}") } else { off }, Ty::Any));
         }
         // meeting its owner: told by its own frame check, through a note of whether it listens
         if matches!(name.as_str(), "projCollide" | "projCollideOwner") && who == "self" && !self.o.fighter {
@@ -6752,7 +6754,7 @@ self.playFrameLabel({})", quote(f))); }
         if self.o.item && who == "self" {
             if let Some(list) = super::events::table().item.get(&name).cloned() {
                 let h = self.handler(handler)?;
-                return Ok((if m == "addEventListener" { format!("{list}.get().remove({h});\n{list}.get().push({h})") } else { format!("{list}.get().remove({h})") }, Ty::Any));
+                return Ok((if m == "addEventListener" { format!("{list}.set({list}.get().filter(function(l) {{ return l != {h}; }}));\n{list}.set({list}.get().concat([{h}]))") } else { format!("{list}.set({list}.get().filter(function(l) {{ return l != {h}; }}))") }, Ty::Any));
             }
         }
         // another object's every frame (a clip's `enterFrame`): a timer of that object's, each source
