@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use super::manifest::{built_in_dir, find, images_script, too_old_for, valid_id, wrapped};
+use super::manifest::{built_in_dir, find, images_script, sounds_script, too_old_for, valid_id, wrapped};
 use super::native_parts;
 use super::overrides::{translate, Override};
 use super::{injections_dir, read, read_jsonc, AddedCommand, Injection, Panel};
@@ -15,7 +15,8 @@ pub fn installed() -> Vec<Injection> {
     for (dir, comes_with_peptide) in [(built_in_dir(), true), (Some(injections_dir()), false)] {
         let Some(entries) = dir.and_then(|dir| std::fs::read_dir(dir).ok()) else { continue };
         for e in entries.flatten() {
-            if !e.path().is_dir() { continue }
+            // a folder whose name starts with a dot is Peptide's own (converted sounds)
+            if !e.path().is_dir() || e.file_name().to_string_lossy().starts_with('.') { continue }
             match read(&e.path()) {
                 // an id Peptide's own has is Peptide's own: a folder of the same name is not listed twice
                 Ok(s) if out.iter().any(|have: &Injection| have.id == s.id) => {}
@@ -152,7 +153,8 @@ pub fn hook_rows(engine: &str) -> Result<Vec<serde_json::Value>, String> {
 pub fn scripts_for(injection: &Injection, engine: &str) -> Vec<(String, String)> {
     // its pictures first, so its scripts can draw them as they load
     let pictures = images_script(injection).map(|script| ("images".to_string(), script));
-    pictures.into_iter().chain(injection.scripts.iter().map(|(name, text)| {
+    let sounds = sounds_script(injection, engine).map(|script| ("sounds".to_string(), script));
+    pictures.into_iter().chain(sounds).chain(injection.scripts.iter().map(|(name, text)| {
         let ready = match translate(text, engine) {
             Ok(translated) => wrapped(injection, &translated.script),
             Err(why) => format!("__injectionError = {:?};", format!("{} ({name}): {why}", injection.id)),

@@ -16,6 +16,9 @@ pub struct Injection {
     /// the pictures it draws with (`draw.image`): each a PNG file of its folder, by name, and
     /// where that file is
     pub images: Vec<(String, PathBuf)>,
+    /// the sounds it plays (`Peptide.playSound`): each a file of its folder, by name, and where
+    /// that file is
+    pub sounds: Vec<(String, PathBuf)>,
     /// the parts of its work it asks Peptide's own patcher to do (`native_parts.rs`)
     pub native: Vec<String>,
     pub(super) hooks: serde_json::Value,
@@ -54,6 +57,56 @@ pub fn injections_dir() -> PathBuf {
         return PathBuf::from(d);
     }
     dirs::config_dir().unwrap_or_default().join("peptide").join("injections")
+}
+
+/// the kinds of sound file an injection can carry
+pub const SOUND_KINDS: &[&str] = &[".wav", ".ogg", ".mp3"];
+
+/// the kind of sound file each game plays from a file as it is. a sound of another kind is
+/// converted once, with the ffmpeg Peptide carries, and kept beside the injections.
+fn kind_played_by(engine: &str) -> &'static str {
+    match engine {
+        "ssf2" => ".mp3",
+        _ => ".wav",
+    }
+}
+
+/// The file of a sound for `engine`: the injection's own if that game plays its kind, else a
+/// converted copy, made now if it is missing or older than the injection's file.
+fn sound_file_for(injection: &Injection, name: &str, file: &Path, engine: &str) -> Result<PathBuf, String> {
+    let wanted = kind_played_by(engine);
+    if name.to_lowercase().ends_with(wanted) {
+        return Ok(file.to_path_buf());
+    }
+    let converted = injections_dir().join(".sounds").join(&injection.id).join(format!("{name}{wanted}"));
+    let modified = |path: &Path| std::fs::metadata(path).and_then(|m| m.modified()).ok();
+    if converted.exists() && modified(&converted) >= modified(file) {
+        return Ok(converted);
+    }
+    std::fs::create_dir_all(converted.parent().unwrap_or(Path::new("."))).map_err(|e| e.to_string())?;
+    let done = std::process::Command::new(ssf2_converter::sound_extractor::ffmpeg())
+        .args(["-y", "-loglevel", "error", "-i"]).arg(file).arg(&converted)
+        .output().map_err(|e| format!("{name} has to be converted for this game and ffmpeg could not be run ({e})"))?;
+    if !done.status.success() {
+        return Err(format!("{name} could not be converted: {}", String::from_utf8_lossy(&done.stderr).trim()));
+    }
+    Ok(converted)
+}
+
+/// An injection's sounds as the script that hands them to the game, the way its pictures are
+/// (`images_script`): read as the injection loads, never during a match. A sound that cannot
+/// be made ready is said in the same script.
+pub fn sounds_script(injection: &Injection, engine: &str) -> Option<String> {
+    if injection.sounds.is_empty() {
+        return None;
+    }
+    let lines: Vec<String> = injection.sounds.iter().map(|(name, file)| {
+        match sound_file_for(injection, name, file, engine) {
+            Ok(ready) => format!("__addSound({:?}, {:?});", format!("{}/{name}", injection.id), ready.display().to_string()),
+            Err(why) => format!("__injectionError = {:?};", format!("{}: {why}", injection.id)),
+        }
+    }).collect();
+    Some(lines.join("\n"))
 }
 
 /// this Peptide's version
@@ -143,6 +196,17 @@ pub fn read(dir: &Path) -> Result<Injection, String> {
         let file = dir.join(&name).canonicalize().map_err(|e| format!("{name}: {e}"))?;
         images.push((name, file));
     }
+    let mut sounds = Vec::new();
+    for name in list("sounds") {
+        if name.contains("..") || name.contains('/') || name.contains('\\') {
+            return Err(format!("sound {name:?} is not a file of the injection's folder"));
+        }
+        if !SOUND_KINDS.iter().any(|kind| name.to_lowercase().ends_with(kind)) {
+            return Err(format!("sound {name:?} is not one of {}", SOUND_KINDS.join(", ")));
+        }
+        let file = dir.join(&name).canonicalize().map_err(|e| format!("{name}: {e}"))?;
+        sounds.push((name, file));
+    }
     let engines = list("engines");
     if engines.is_empty() {
         return Err("engines is empty: an injection names the engines it runs on".into());
@@ -158,6 +222,7 @@ pub fn read(dir: &Path) -> Result<Injection, String> {
         changes_match: v.get("changes_match").and_then(|x| x.as_bool()).unwrap_or(false),
         scripts,
         images,
+        sounds,
         native: list("native"),
         hooks: v.get("hooks").cloned().unwrap_or(serde_json::Value::Null),
         commands: added_commands_of(&v)?,

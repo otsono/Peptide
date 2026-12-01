@@ -2393,9 +2393,9 @@ fn connect_edit(
     let injection_scripts: Vec<usize> = injection_scripts.into_iter().chain([left_out_script_g]).collect();
     let injection_error_g = add_string_const(code, "__injectionError");
     // the pictures injections draw are read once and kept for the life of the game, not for the
-    // life of one interpreter: a script keeps them in `__pictureStore`, which is handed to every
+    // life of one interpreter: a script keeps them in `__loaded`, which is handed to every
     // new interpreter and taken back once its scripts have loaded
-    let picture_store_name_g = add_string_const(code, "__pictureStore");
+    let picture_store_name_g = add_string_const(code, "__loaded");
     let g_picture_store = { code.globals.push(hlbc::types::RefType(ty::dynamic())); code.globals.len() - 1 };
     let (interp_vars_f, interp_vars_t) = field_and_type(code, "hscript.Interp", "variables")?;
     let interp_vars_get = require_fn(code, "get", Some("haxe.ds.StringMap"))?;
