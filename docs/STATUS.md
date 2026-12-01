@@ -2583,17 +2583,26 @@ are catalogued in the two new sections above; the items here are the main conver
     (a remote input that arrived out of order) only exists there. it needs a patched and an
     unpatched game to play a match clean under the game's desync check before anyone calls it
     safe.
-  - **states saved ahead don't hold up.** a skip leaves the one saved state where it was, so the
-    frames are replayed once later, when it is 8 confirmed frames behind. saving another state
-    ahead instead (`PEPTIDE_ROLLBACK_SKIP_STATES`) takes that replay away too: 1.15 ms in step
-    and 1.22 late with 4. but a wrong guess that lands while the newest state is still ahead of
-    the confirmed frame has to restore it and then the one beneath it, and with late
-    confirmations that leaves a few frames different from what the skips recorded (1 to 12 a
-    run, in some runs and not others, with 2 states as with 4). it only happens when the fighters
-    make and remove objects (attacks, specials): the same test with movement only is clean, and
-    so is a single older state (a cap of 20). the game never restores twice in the mode it runs
-    in. so it ships with 1 state, and more needs either a way to drop the newest saved state
-    without restoring it or the reason the double restore differs.
+  - **states saved ahead: on, up to 4.** a skip leaves the saved state where it was, so with one
+    state the frames are replayed once later, when it is 8 confirmed frames behind. saving more
+    states ahead instead (`PEPTIDE_ROLLBACK_SKIP_STATES`, 4 by default) takes most of that away.
+    late, per simulated frame: 2.42 ms with the skip left out, 1.53 with 1 state, 1.32 with 2,
+    1.19 with 4. two things a state saved ahead of the confirmed frame needed: the game marks
+    what a state may restore (timers, fighters, what they spawn, their scripts) only at a
+    confirmed frame, so the patch does that marking for its own states; and a rollback can start
+    from further back than the game's own (20 frames at most, measured), so removed objects are
+    kept 48 ticks instead of 15 before they are torn down. that figure is one of the game's own
+    settings, and the same fight at 15, 64 and 200 gives the same checksum on every frame.
+    `--skip-check` is clean with 2 and 4 states in step and late, and `--same-inputs` gives the
+    option-off checksums on every frame with 1 and 4 states. local evidence only: the online
+    match against an unpatched game is still owed.
+  - **TODO: converted content is not usable under rollback yet.** only mario is measured so far. `--skip-check --late` on mario: of the rollbacks
+    replayed with nothing skipped, 252 frames come out different from their first run, and
+    `--same-inputs` parts from the option-off run at frame 195 with 1 state as with 4. the
+    game's own fighters (commandervideo, octodad) show 0 on both, so this is the converted
+    scripts keeping something a rollback does not restore, and it would part two unpatched
+    players as well. not found yet. `rollback_parity.py mario` without a mode stops on a trace
+    export converted fighters no longer have.
   - **saving a state every few frames is dropped as stated.** the game does not save every
     frame in the mode it runs in; it saves once per rollback, and the skip's cap is already that
     interval. measured in step at a cap of 8 / 20 / 40: 1.34 / 1.26 / 1.16 ms per frame against
