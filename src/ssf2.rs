@@ -417,8 +417,14 @@ pub fn install_patched(port: u16, fastboot: Option<(&str, &str)>) -> Result<Path
             let s = |k: &str| row.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
             let nargs = row.get("args").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
             // a row that fits no method of this build is left out and said so: the others stand
-            if let Err(e) = ssf2_converter::abc_inject::inject_script_hook(abc, &s("in"), &s("fn"), &s("name"), nargs) {
-                eprintln!("[ssf2] hook \"{}\" left out: {e}", s("name"));
+            // as its function starts, or as it ends
+            let placed = if s("at") == "end" {
+                ssf2_converter::abc_inject::inject_script_hook_end(abc, &s("in"), &s("fn"), &s("name"), nargs)
+            } else {
+                ssf2_converter::abc_inject::inject_script_hook(abc, &s("in"), &s("fn"), &s("name"), nargs)
+            };
+            if let Err(e) = placed {
+                crate::injections::override_left_out(format!("the event {} is not on this build of the game: nothing will hear it ({e})", s("name")));
             }
         }
         // the functions this launch's injections override (injections/overrides.rs)
@@ -1223,13 +1229,51 @@ fn cmd_doctor_injections(_args: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// The part of the doctor that is about injections: whether this build of the game still has a
+/// place for every event of `hooks.jsonc` and every class Peptide's helpers start from. Each
+/// event is tried on a copy of the game's code that is thrown away.
+fn cmd_doctor_events(_args: &[String]) -> Result<()> {
+    let app = ssf2_app();
+    let swf = ssf2_swf_path(&app);
+    let mut scratch = ssf2_converter::abc_inject::read_blocks(&swf)?;
+    println!("\ninjections on this build of the game:");
+    let mut missing = 0;
+    let rows = crate::injections::hook_rows("ssf2").map_err(|e| anyhow!("{e}"))?;
+    for row in rows {
+        let text = |key: &str| row.get(key).and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let nargs = row.get("args").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+        let fit = if text("at") == "end" {
+            ssf2_converter::abc_inject::inject_script_hook_end(&mut scratch, &text("in"), &text("fn"), &text("name"), nargs)
+        } else {
+            ssf2_converter::abc_inject::inject_script_hook(&mut scratch, &text("in"), &text("fn"), &text("name"), nargs)
+        };
+        match fit {
+            Ok(()) => println!("  ok       event {}", text("name")),
+            Err(why) => { missing += 1; println!("  MISSING  event {} ({why})", text("name")); }
+        }
+    }
+    for (_, class) in crate::injections::wrappers::classes("ssf2") {
+        let local = class.rsplit('.').next().unwrap_or(&class).to_string();
+        match scratch.holding(&local) {
+            Ok(_) => println!("  ok       helpers that start from {class}"),
+            Err(why) => { missing += 1; println!("  MISSING  helpers that start from {class} ({why})"); }
+        }
+    }
+    if missing == 0 {
+        println!("doctor: everything an injection can use is on this build");
+    } else {
+        println!("doctor: {missing} thing(s) an injection can use are not on this build (see MISSING above)");
+    }
+    Ok(())
+}
+
 pub fn run_cli(args: &[String]) -> Result<()> {
     // args == everything after the `ssf2` word.
     let sub = args.first().map(|s| s.as_str()).unwrap_or("help");
     let rest = if args.len() > 1 { &args[1..] } else { &[] };
     match sub {
         "manifest" => cmd_manifest(rest),
-        "doctor" => cmd_doctor(rest).and_then(|()| cmd_doctor_injections(rest)),
+        "doctor" => cmd_doctor(rest).and_then(|()| cmd_doctor_injections(rest)).and_then(|()| cmd_doctor_events(rest)),
         "stats" => cmd_stats(rest),
         "scale" => cmd_scale(rest),
         "identify" => cmd_identify(rest),

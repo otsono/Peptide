@@ -94,15 +94,15 @@ an event has a `type` and a `data`:
 | `PeptideEvent.` | when | `event.data` | games |
 |---|---|---|---|
 | `TICK_START` | each tick, before the match advances | `match` | both |
-| `TICK_END` | each tick, after | `match` | Fraymakers |
+| `TICK_END` | each tick, after | `match` | both |
 | `MATCH_STARTED` | a match begins | `match` | both |
 | `MATCH_ENDED` | a match ends. a match Peptide starts straight into on Fraymakers is a training match, which never ends | `match` | both |
 | `STATE_CHANGE` | an object changes state | `self`, `toState`, `animation` | both |
 | `HIT_RECEIVED` | a hit lands | `self` (the fighter hit), `hitboxStats`, `foe` (who hit them; `null` on Fraymakers) | both |
 | `KNOCK_OUT` | a fighter loses a stock | `self` | both |
-| `INPUT_UPDATED` | a fighter's controls are read | `self` | Fraymakers |
-| `FRAME_START` | a drawn frame begins, before the game runs | `elapsed` (seconds since the frame before) | Fraymakers |
-| `FRAME_END` | the game has run and the frame is about to be shown | `elapsed` | Fraymakers |
+| `INPUT_UPDATED` | a fighter's controls are read | `self` | both |
+| `FRAME_START` | a drawn frame begins, before the game runs | `elapsed` (seconds since the frame before; Fraymakers only) | both |
+| `FRAME_END` | the game has run and the frame is about to be shown | `elapsed` (Fraymakers only) | both |
 
 these are Peptide's own listeners, not the match's. one that only reads changes nothing the
 match computes, so it is safe online. a listener that throws is reported and does not stop the game.
@@ -130,7 +130,8 @@ only the names above are sure to be there. setting anything changes the match: s
 ## the game's loop
 
 a game draws frames and runs ticks. these say how that is going, and let a script change the
-pace. Fraymakers only for now.
+pace. SSF2 draws exactly one frame for each tick, so there its frame and tick counts are one
+and `Peptide.sinceTick()` is always 1.
 
 | call | what it does |
 |---|---|

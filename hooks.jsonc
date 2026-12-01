@@ -19,8 +19,8 @@
 // adding a hook is adding a row. `args` is how many of the function's arguments go along after
 // the object itself (0 to 2). a hook at a function's end fires wherever the function returns,
 // and hands over what it is giving back in the next place after those arguments. the names are shared by both engines where the thing they name
-// exists on both; a row for one engine is not a promise about the other. on ssf2 a hook fires
-// as its function starts (`at` is read on fraymakers only).
+// exists on both; a row for one engine is not a promise about the other. on ssf2 a hook at a
+// function's end does not carry what the function gives back.
 {
   "fraymakers": [
     { "name": "TICK_START",       "in": "pxf.core.Match",       "fn": "processTick",     "at": "start", "args": 0 },
@@ -35,10 +35,14 @@
   ],
   "ssf2": [
     { "name": "TICK_START",  "in": "StageData", "fn": "PERFORMALL",    "at": "start", "args": 0 },
+    { "name": "FRAME_START", "in": "StageData", "fn": "PERFORMALL",    "at": "start", "args": 0 },
+    { "name": "TICK_END",    "in": "StageData", "fn": "PERFORMALL",    "at": "end",   "args": 0 },
+    { "name": "FRAME_END",   "in": "StageData", "fn": "PERFORMALL",    "at": "end",   "args": 0 },
     { "name": "STATE_CHANGE", "in": "Character", "fn": "setState",      "at": "start", "args": 2 },
     { "name": "HIT_RECEIVED",        "in": "Character", "fn": "handleHit",  "at": "start", "args": 2 },
     { "name": "MATCH_STARTED", "in": "StageData", "fn": "startGame",  "at": "start", "args": 0 },
     { "name": "MATCH_ENDED",   "in": "StageData", "fn": "endGame",    "at": "start", "args": 0 },
-    { "name": "KNOCK_OUT",         "in": "Character", "fn": "loseLife",   "at": "start", "args": 0 }
+    { "name": "KNOCK_OUT",         "in": "Character", "fn": "loseLife",   "at": "start", "args": 0 },
+    { "name": "INPUT_UPDATED", "in": "Character", "fn": "updateControlsBuffer", "at": "end", "args": 0 }
   ]
 }

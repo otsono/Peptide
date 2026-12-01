@@ -2597,7 +2597,8 @@ are catalogued in the two new sections above; the items here are the main conver
     display.
   - what survives a game update: events, wrappers, overrides and native parts are found by
     name, `doctor` lists which of them a build of the game still has, and a launch says what it
-    had to leave out in `__injectionError`. the same checks do not exist for ssf2.
+    had to leave out in `__injectionError`. ssf2 has the same: `peptide ssf2 doctor` lists its
+    events and helpers, and a launch says what it left out.
   - an override costs about 6 microseconds a call on Fraymakers over the game's own function (a
     pass-through one, timed over 200,000 calls). fine for a function called a few times a tick or
     once per object per tick; per object per drawn frame it is a real share of the frame. not
