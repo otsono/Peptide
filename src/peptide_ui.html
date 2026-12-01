@@ -42,6 +42,9 @@
   .launch-opt{display:flex;align-items:center;gap:8px;margin:10px 2px 2px;font-size:13px;color:var(--ink);cursor:pointer;}
   .launch-opt input{width:auto;margin:0;flex:none;cursor:pointer;}
   .launch-opt .hint{color:var(--muted);font-size:12px;}
+  .inj-asked{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:12px;padding:10px 12px;
+    border:1px solid var(--clay);border-radius:10px;background:var(--clay-soft);font-size:13px;color:var(--ink);}
+  .inj-asked-buttons{display:flex;gap:8px;flex:none;}
   .inj-tools{display:flex;gap:10px;align-items:center;margin:12px 0 2px;}
   .inj-tools .l-input{flex:1;min-width:0;}
   .inj-scopes{display:flex;border:1px solid var(--border);border-radius:9px;overflow:hidden;flex:none;}
@@ -783,6 +786,14 @@
       <button class="modal-close" onclick="closeInjectionsModal()">×</button>
       <h2 style="text-align:left">Injections</h2>
       <p class="hint" style="margin:0;word-break:normal;overflow-wrap:anywhere">Small add-ons that run inside the game. Install one, tick it, and it runs in the next launch of Fraymakers or SSF2.</p>
+      <!-- a link from the marketplace asked for one: it is installed only if the person says so -->
+      <div class="inj-asked" id="inj-asked" style="display:none">
+        <span id="inj-asked-text"></span>
+        <span class="inj-asked-buttons">
+          <button class="inj-act" onclick="answerInstallLink(false)">Not now</button>
+          <button class="inj-act primary" id="inj-asked-yes" onclick="answerInstallLink(true)">Install</button>
+        </span>
+      </div>
       <div class="inj-tools">
         <input id="inj-search" class="l-input" type="search" placeholder="Search injections" oninput="drawInjections()" />
         <div class="inj-scopes" id="inj-scopes">
@@ -1452,6 +1463,44 @@
     ipcSend("@@injections:list");
   }
 
+  // ---- a link from the marketplace (peptide://install/<id>) ----
+  // the Injections menu opens and asks. nothing is installed until the person presses Install.
+  var injLinkAsked = "";   // the id a link asked for, while the question is up
+  function drawInstallLink(){
+    var box=$("inj-asked"); if(!box) return;
+    if(!injLinkAsked){ box.style.display="none"; return; }
+    var listed=injListed.filter(function(l){ return l.id===injLinkAsked; })[0];
+    var have=installedInjection(injLinkAsked);
+    var text=$("inj-asked-text"), yes=$("inj-asked-yes");
+    box.style.display="";
+    yes.style.display="";
+    if(!listed){
+      text.textContent = "Looking for \u201c" + injLinkAsked + "\u201d in the marketplace\u2026";
+      yes.style.display="none";
+    } else if(listed.needs_newer){
+      text.textContent = listed.name + " " + listed.needs_newer + ".";
+      yes.style.display="none";
+    } else if(have && !isNewerVersion(listed.version, have.version)){
+      text.textContent = listed.name + " is already installed. Tick it below to use it.";
+      yes.style.display="none";
+    } else {
+      text.textContent = "Install " + listed.name + " " + listed.version + " by " + (listed.author||"nobody named") + "?";
+      yes.textContent = have ? "Update" : "Install";
+    }
+  }
+  function answerInstallLink(yes){
+    var id=injLinkAsked; injLinkAsked="";
+    drawInstallLink();
+    if(yes && id) changeInjection("install", id);
+  }
+  window.onInstallLink = function(id){
+    injLinkAsked = id;
+    $("inj-search").value = "";
+    setInjectionScope("all");
+    openInjectionsModal();
+    drawInstallLink();
+  };
+
   // ---- what the host tells the page ----
   window.onInjections = function(all, folder){
     injInstalled = all || []; if(folder) injFolder = folder;
@@ -1461,6 +1510,7 @@
     injListed = listed || [];
     $("inj-status").textContent = error ? "The registry could not be read: " + error : "";
     drawInjections();
+    drawInstallLink();
   };
   window.onInjectionChanged = function(id, error){
     injBusy="";
@@ -2346,6 +2396,9 @@
     spawned = !autospawn; // quick boot re-arms auto-spawn; reconnect/regular leaves the match as-is
     add("system","Connected to "+engineName+(charName?(" · "+charName):"")+".");
   };
+
+  // the page is ready: was Peptide started by a link from the marketplace?
+  ipcSend("@@injections:link");
 
   // Default screen before Rust calls bootRoute (e.g. the static :8777 preview,
   // where window.ipc is absent). Real runs get routed by bootRoute immediately.

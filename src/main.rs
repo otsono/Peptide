@@ -112,7 +112,7 @@ fn main() -> anyhow::Result<()> {
         let gui_mode = matches!(
             args.get(1).map(|s| s.as_str()),
             None | Some("ui") | Some("gui")
-        );
+        ) || args.get(1).is_some_and(|a| a.starts_with(gui::LINK_SCHEME));
         if !gui_mode {
             platform::attach_parent_console();
         }
@@ -125,6 +125,13 @@ fn main() -> anyhow::Result<()> {
     match args.get(1).map(|s| s.as_str()) {
         None | Some("ui") | Some("gui") => {
             gui::launch()?; // graphical chat window (default)
+            return Ok(());
+        }
+        // a peptide:// link the system handed over (the marketplace's Install button): the app,
+        // opened on what the link asks for
+        Some(link) if link.starts_with(gui::LINK_SCHEME) => {
+            gui::open_link_at_start(link);
+            gui::launch()?;
             return Ok(());
         }
         Some("tui") => {
