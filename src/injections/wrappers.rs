@@ -69,12 +69,25 @@ const SSF2: &[Wrapper] = &[
     Wrapper { name: "getCameraView", class: SSF2_GAME, path: &[Get("stageData"), Get("StageRef"), Get("parent")], sets: false, always: None },
 ];
 
+/// a game's wrappers, and how its interpreter comes by the classes they start from
+struct Game {
+    rows: &'static [Wrapper],
+    /// the interpreter looks a class up by name itself. otherwise the patcher hands each class
+    /// over before any script loads
+    looks_classes_up: bool,
+}
+
+const GAMES: &[(&str, Game)] = &[
+    ("fraymakers", Game { rows: FRAYMAKERS, looks_classes_up: false }),
+    ("ssf2", Game { rows: SSF2, looks_classes_up: true }),
+];
+
+fn game(engine: &str) -> Option<&'static Game> {
+    GAMES.iter().find(|(name, _)| *name == engine).map(|(_, game)| game)
+}
+
 fn rows(engine: &str) -> &'static [Wrapper] {
-    match engine {
-        "fraymakers" => FRAYMAKERS,
-        "ssf2" => SSF2,
-        _ => &[],
-    }
+    game(engine).map(|game| game.rows).unwrap_or(&[])
 }
 
 /// every call the wrappers add to `Peptide`, on either game: what the API notes have to cover
@@ -125,8 +138,8 @@ pub fn paths(engine: &str) -> Vec<(&'static str, &'static str, Vec<PathStep>)> {
 /// of throwing. a wrapper named in `broken` (its path is not in this build of the game) answers
 /// null and touches nothing.
 pub fn script(engine: &str, broken: &[&str]) -> String {
-    // fraymakers is handed its classes by the patcher; ssf2's interpreter looks each one up
-    let found: Vec<String> = if engine == "ssf2" {
+    // an interpreter that looks classes up itself does so first, and says if one is not there
+    let found: Vec<String> = if game(engine).is_some_and(|game| game.looks_classes_up) {
         classes(engine).iter().map(|(held, class)| format!(
             "{held} = lookup({class:?}); if ({held} == null) __injectionError = \"Peptide's helpers cannot find {class} in this build of the game\";"
         )).collect()
