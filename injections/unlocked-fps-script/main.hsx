@@ -1,0 +1,139 @@
+// draw the game between its ticks, so a display faster than the tick rate shows movement on
+// every refresh.
+//
+// the match is untouched. a tick places everything on screen as it always did; the frames
+// drawn in between move the on-screen copy only, and it is put back before the next tick
+// reads anything. what it costs is one tick of display latency.
+//
+// this script does the camera and the loop's pace. the objects are Peptide's own work
+// (injection.jsonc, "native"): there are too many of them for a script to keep up with.
+
+var SNAP_DISTANCE = 200;   // further than this in one tick is a cut, not a move
+var SNAP_ZOOM = 0.25;      // the same for the camera's zoom
+var LOOP_RATE = 240;       // drawn frames a second while a match is live (vsync still applies)
+var LIVE_TICKS = 120;      // ticks a match must have run before the loop speeds up
+
+var pass = 0;              // passes of the game's loop so far
+var tickPass = 0;          // the pass the latest tick ran in
+var beforePass = 0;        // the pass the tick before it ran in
+var ticksThisPass = 0;     // more than one is a test running fast: nothing to smooth
+
+// a function here can only call the ones written above it
+
+// ---- the camera ----
+
+var camera = null;               // what the camera moves
+var cameraPass = 0;              // the pass its values were last noted in
+var cameraFrom = [0, 0, 1, 1];   // x, y, scaleX, scaleY on the tick before
+var cameraTo = [0, 0, 1, 1];     // the same on the latest tick
+var cameraSteady = false;        // it moved a distance worth drawing in between, not a cut
+var cameraBlended = false;       // the screen is showing an in-between camera
+var liveTicks = 0;               // ticks in a row the same camera has been up
+
+function isJump(distance, most) {
+  distance > most || distance < -most;
+}
+
+function cameraJumped() {
+  isJump(cameraTo[0] - cameraFrom[0], SNAP_DISTANCE)
+    || isJump(cameraTo[1] - cameraFrom[1], SNAP_DISTANCE)
+    || isJump(cameraTo[2] - cameraFrom[2], SNAP_ZOOM)
+    || isJump(cameraTo[3] - cameraFrom[3], SNAP_ZOOM);
+}
+
+// after a tick: where the camera is now, and where it was the tick before
+function noteCamera() {
+  var now = Peptide.getCameraView();
+  if (now == null) {
+    camera = null;
+    liveTicks = 0;
+  } else {
+    var values = [now.x, now.y, now.scaleX, now.scaleY];
+    if (now == camera && cameraPass == beforePass) {
+      cameraFrom = cameraTo;
+      liveTicks += 1;
+    } else {
+      cameraFrom = values;
+      liveTicks = 0;
+    }
+    cameraTo = values;
+    camera = now;
+    cameraPass = pass;
+    cameraSteady = !cameraJumped();
+  }
+}
+
+// amount 0 is where it was on the tick before, 1 where the latest tick put it
+function cameraAt(amount) {
+  camera.x = cameraFrom[0] + (cameraTo[0] - cameraFrom[0]) * amount;
+  camera.y = cameraFrom[1] + (cameraTo[1] - cameraFrom[1]) * amount;
+  camera.scaleX = cameraFrom[2] + (cameraTo[2] - cameraFrom[2]) * amount;
+  camera.scaleY = cameraFrom[3] + (cameraTo[3] - cameraFrom[3]) * amount;
+}
+
+// how far the clock is from the latest tick toward the next, kept between 0 and 1
+function sinceTick() {
+  var amount = Peptide.sinceTick();
+  if (amount == null || amount < 0 || amount > 1) {
+    1;
+  } else {
+    amount;
+  }
+}
+
+function putCameraBack() {
+  if (cameraBlended) {
+    cameraAt(1);
+    cameraBlended = false;
+  }
+}
+
+function drawCameraBetween() {
+  if (camera != null && cameraPass == tickPass && cameraSteady) {
+    cameraAt(sinceTick());
+    cameraBlended = true;
+  }
+}
+
+// ---- the loop's pace ----
+
+var ownRate = 60;          // the cap the game set for itself
+
+// the loop draws faster than it ticks only while a match is up and settled: launch, loading
+// and menus keep the pace they were written for, and get it back the moment the match ends
+function setPace() {
+  if (Peptide.getFrameRate() != LOOP_RATE) {
+    ownRate = Peptide.getFrameRate();
+  }
+  var settled = liveTicks >= LIVE_TICKS && cameraPass == tickPass;
+  Peptide.setFrameRate(settled ? LOOP_RATE : ownRate);
+}
+
+// ---- what the game tells it ----
+
+// a tick starts
+Peptide.addEventListener(PeptideEvent.TICK_START, function(event) {
+  if (pass != tickPass) {
+    beforePass = tickPass;
+    tickPass = pass;
+  }
+  ticksThisPass += 1;
+});
+
+// a drawn frame begins: put the camera back where the last tick left it, before the game runs
+Peptide.addEventListener(PeptideEvent.FRAME_START, function(event) {
+  pass += 1;
+  ticksThisPass = 0;
+  setPace();
+  putCameraBack();
+});
+
+// the game has run: draw the camera between its last two ticks
+Peptide.addEventListener(PeptideEvent.FRAME_END, function(event) {
+  if (tickPass == pass) {
+    noteCamera();
+  }
+  if (ticksThisPass <= 1) {
+    drawCameraBetween();
+  }
+});

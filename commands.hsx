@@ -46,6 +46,19 @@ if (ENGINE == "fraymakers") {
   };
   log = function(msg) { Engine.log("" + msg); return "logged: " + msg; };
 
+  // the language's own Math, where the interpreter in use has none (ssf2's always has it):
+  // the few calls a script reaches for, written out
+  var __haveMath = false;
+  try { __haveMath = Math != null; } catch (err:Dynamic) {}
+  if (!__haveMath) Math = {
+    abs: function(x) { (x < 0) ? -x : x; },
+    min: function(a, b) { (a < b) ? a : b; },
+    max: function(a, b) { (a > b) ? a : b; },
+    floor: function(x) { var whole = x - (x % 1); (whole > x) ? whole - 1 : whole; },
+    ceil: function(x) { var whole = x - (x % 1); (whole < x) ? whole + 1 : whole; },
+    round: function(x) { var up = x + 0.5; var whole = up - (up % 1); (whole > up) ? whole - 1 : whole; }
+  };
+
   // `match` facade — the fallback for when there is no live content interpreter to borrow.
   // When Peptide can borrow one (see main.rs), `match` is already the REAL MatchApi the running
   // content was handed, and it must NOT be overwritten: the stage script is still using it, and
@@ -59,11 +72,60 @@ if (ENGINE == "fraymakers") {
   };
   if (match == null) match = matchFacade;
 
+  // drawing: the layer things are put on, and the two things that can be put there. "world"
+  // moves with the stage (a fighter's own coordinates); "screen" stays put (0,0 top left)
+  __drawLayer = function(space) {
+    if (p0 == null) return null;
+    var holder = (space == "screen") ? p0.match.hud : p0.match.camera.STAGE;
+    return (holder != null) ? holder.displayObject : null;
+  };
+  __drawBox = function(layer, w, h, color, alpha) {
+    var g = new Graphics(null);
+    g.beginFill(color, alpha);
+    g.drawRect(0, 0, w, h);
+    g.endFill();
+    layer.addChild(g);
+    return g;
+  };
+  __drawText = function(layer, text, color) {
+    var t = new Text(DefaultFont.get(), null);
+    t.text = "" + text;
+    t.textColor = color;
+    layer.addChild(t);
+    return t;
+  };
+  __drawRemove = function(o) { o.remove(); };
+  // a PNG file read into a picture that can be put on screen many times over
+  __readPicture = function(file) {
+    return __PictureFile.fromBytes(file, __File.getBytes(file)).toTile();
+  };
+  // one more copy of it on screen: the picture itself is shared, nothing is read here
+  __drawPicture = function(layer, picture) {
+    var b = new __Bitmap(picture, null);
+    layer.addChild(b);
+    return b;
+  };
+
   // this engine asks a fighter to take a hit every tick the boxes meet, and the answer says
   // whether it did: (victim, box, taken). only the taken ones are hits
   __fmAdapt = function(name, a, b, c) {
-    if (name == "hit") { if (c != true) return false; return [a, b, null]; }
+    if (name == "HIT_RECEIVED") { if (c != true) return false; return [a, b, null]; }
+    // the hooks that are handed the match keep p0..p3 current for every listener: between
+    // lines typed at the debugger nothing else rebinds them
+    if (name == "TICK_START" || name == "MATCH_STARTED") __fmBind(a);
     return null;
+  };
+  __fmBind = function(m) {
+    var all = (m != null) ? m.characters : null;
+    var n = (all != null) ? all.length : 0;
+    p0 = (n > 0) ? all[0] : null;
+    p1 = (n > 1) ? all[1] : null;
+    p2 = (n > 2) ? all[2] : null;
+    p3 = (n > 3) ? all[3] : null;
+  };
+  // a fighter losing a stock is its state going to KO
+  __fmDerive = function(name, a, b, c) {
+    if (name == "STATE_CHANGE" && b == CState.KO) __fromGame("KNOCK_OUT", a, null, null);
   };
 }
 
@@ -137,9 +199,54 @@ if (ENGINE == "ssf2") {
   });
   extendGet("gameObjectContent", function(o) { return { id: o.getLinkageID() }; });
 
+  // drawing, as above: "world" is the layer the fighters stand on, "screen" the game's root
+  __drawLayer = function(space) {
+    if (p0 == null) return null;
+    var clip = raw(p0, "MC");
+    if (clip == null) return null;
+    return (space == "screen") ? clip.root : clip.parent;
+  };
+  __drawBox = function(layer, w, h, color, alpha) {
+    var s = Type.createInstance(lookup("flash.display.Shape"), []);
+    s.graphics.beginFill(color, alpha);
+    s.graphics.drawRect(0, 0, w, h);
+    s.graphics.endFill();
+    layer.addChild(s);
+    return s;
+  };
+  __drawText = function(layer, text, color) {
+    var t = Type.createInstance(lookup("flash.text.TextField"), []);
+    t.text = "" + text;
+    t.textColor = color;
+    t.autoSize = "left";
+    t.selectable = false;
+    layer.addChild(t);
+    return t;
+  };
+  __drawRemove = function(o) { if (o.parent != null) o.parent.removeChild(o); };
+  // there is one interpreter here for as long as Peptide is connected: it keeps the pictures itself
+  __pictureStore = null;
+  // a PNG file handed to the player to read. it reads in its own time (a frame or two, more
+  // for a big file), which is why this is done as the injection loads and not when it draws
+  __readPicture = function(file) {
+    var onDisk = Type.createInstance(lookup("flash.filesystem.File"), [file]);
+    var asked = Type.createInstance(lookup("flash.net.URLRequest"), [onDisk.url]);
+    var reader = Type.createInstance(lookup("flash.display.Loader"), []);
+    reader.load(asked);
+    return reader;
+  };
+  // one more copy of it on screen: the picture's pixels are shared, nothing is read here.
+  // nothing is drawn if the player has not finished reading it yet
+  __drawPicture = function(layer, picture) {
+    if (picture.content == null) return null;
+    var b = Type.createInstance(lookup("flash.display.Bitmap"), [picture.content.bitmapData]);
+    layer.addChild(b);
+    return b;
+  };
+
   // this engine's hit is told by the fighter that landed it: (attacker, victim, box)
   __ssf2Adapt = function(name, a, b, c) {
-    if (name == "hit") return [b, c, a];
+    if (name == "HIT_RECEIVED") return [b, c, a];
     return null;
   };
 }
@@ -147,65 +254,220 @@ if (ENGINE == "ssf2") {
 // what an injection's script threw as it loaded, if one did (a launch's injections load after this file)
 __injectionError = null;
 
-// ---- hooks: `on("tick", function(self, a, b) { ... })` ----
-// the game tells scripts that something happened at the places hooks.jsonc lists, and a script
-// can tell the others the same way with emit("name", ...). the game only has hook points in a
-// launch that asks for them (an injection, or --hooks): any other launch leaves the game's own
-// functions alone, so it plays exactly as an unpatched game does. `on` gives back the function, which
-// is what `off` takes. `__emit` is what the game calls, and it is only there while somebody is
-// listening, so a hook nobody listens to costs nothing.
+// ---- events: Peptide.addEventListener(PeptideEvent.HIT_RECEIVED, function(event) { ... }) ----
+// the game tells scripts that something happened at the places hooks.jsonc lists. the calls
+// are the ones Fraymakers' own objects have (addEventListener, removeEventListener,
+// hasEventListener), on `Peptide`, and a listener is handed an event with a `type` and a
+// `data` whose members are named as Fraymakers names them: event.data.self, event.data.foe,
+// event.data.hitboxStats, event.data.toState.
+//
+// these are Peptide's own and not the match's: a listener here is no part of the match, so
+// adding one changes nothing a game without Peptide would compute.
+//
+// the game only has hook points in a launch that asks for them (an injection, or --hooks): any
+// other launch leaves the game's own functions alone. `__emit` is what the game calls, and it
+// is only there while somebody is listening, so an event nobody listens to costs nothing.
+PeptideEvent = {
+  TICK_START: "TICK_START",        // data.match
+  TICK_END: "TICK_END",            // data.match
+  MATCH_STARTED: "MATCH_STARTED",  // data.match
+  MATCH_ENDED: "MATCH_ENDED",      // data.match
+  STATE_CHANGE: "STATE_CHANGE",    // data.self, data.toState, data.animation
+  HIT_RECEIVED: "HIT_RECEIVED",    // data.self (the fighter hit), data.hitboxStats, data.foe
+  KNOCK_OUT: "KNOCK_OUT",          // data.self (the fighter that lost a stock)
+  INPUT_UPDATED: "INPUT_UPDATED",  // data.self
+  FRAME_START: "FRAME_START",      // data.elapsed (seconds since the frame before): a drawn frame begins
+  FRAME_END: "FRAME_END"           // data.elapsed: the game has run, the frame is about to be shown
+};
+
+// what the game hands over at a hook, as the event's data. a hook an injection adds itself has
+// no names of its own: data.self is the object, data.args what came after it
+__eventData = function(type, a, b, c) {
+  if (type == "TICK_START" || type == "TICK_END" || type == "MATCH_STARTED" || type == "MATCH_ENDED") return { match: a };
+  if (type == "STATE_CHANGE") return { self: a, toState: b, animation: c };
+  if (type == "HIT_RECEIVED") return { self: a, hitboxStats: b, foe: c };
+  if (type == "KNOCK_OUT" || type == "INPUT_UPDATED") return { self: a };
+  if (type == "FRAME_START" || type == "FRAME_END") return { elapsed: b };
+  return { self: a, args: [b, c] };
+};
+
 // what listeners threw, on the engine that cannot say so as it happens (ssf2): hookErrors()
 __hookErrors = [];
 hookErrors = function() { var s = __hookErrors.join("; "); __hookErrors = []; return s; };
-__hookNames = [];
-__hookFns = [];
+__listenerTypes = [];
+__listeners = [];
 __emit = null;
-// an engine whose own function hands things over in another order says so here, so a hook
-// means the same on both: hit is (the fighter hit, the box that hit it, ...)
+// an engine whose own function hands things over in another order says so here, so an event
+// means the same on both
 __adapt = null;
-emit = function(name, a, b, c) {
-  if (__adapt != null) {
-    var r = __adapt(name, a, b, c);
-    if (r == false) return null;
-    if (r != null) { a = r[0]; b = r[1]; c = r[2]; }
-  }
+__derive = null;
+if (ENGINE == "ssf2") __adapt = __ssf2Adapt;
+if (ENGINE == "fraymakers") { __adapt = __fmAdapt; __derive = __fmDerive; }
+
+__dispatch = function(type, data) {
+  var event = null;
   var i = 0;
-  while (i < __hookNames.length) {
-    if (__hookNames[i] == name) __hookFns[i](a, b, c);
+  while (i < __listenerTypes.length) {
+    if (__listenerTypes[i] == type) {
+      if (event == null) event = { type: type, data: data };
+      __listeners[i](event);
+    }
     i += 1;
   }
   return null;
 };
-if (ENGINE == "ssf2") __adapt = __ssf2Adapt;
-if (ENGINE == "fraymakers") __adapt = __fmAdapt;
-on = function(name, f) {
-  // without hook points in the game nothing would ever call this, so say so
-  if (HOOKS != true) return "hooks are off for this launch: start it with --hooks, or with an injection";
-  __hookNames.push(name);
-  __hookFns.push(f);
-  __emit = emit;
-  return f;
-};
-off = function(name, f) {
-  var i = __hookNames.length - 1;
-  while (i >= 0) {
-    if (__hookNames[i] == name && (f == null || __hookFns[i] == f)) {
-      __hookNames.splice(i, 1);
-      __hookFns.splice(i, 1);
-    }
-    i -= 1;
+// the game's call: the hook's name and the first things its function was handed
+__fromGame = function(type, a, b, c) {
+  if (__adapt != null) {
+    var r = __adapt(type, a, b, c);
+    if (r == false) return null;
+    if (r != null) { a = r[0]; b = r[1]; c = r[2]; }
   }
-  if (__hookNames.length == 0) __emit = null;
-  return __hookNames.length;
+  // what was drawn belongs to the match it was drawn in: a new match starts with none of it
+  if (type == "MATCH_STARTED") draw.clear();
+  if (Peptide.hasEventListener(type, null)) __dispatch(type, __eventData(type, a, b, c));
+  // an event an engine has no place of its own for is told from one it has
+  if (__derive != null) __derive(type, a, b, c);
+  return null;
 };
 
-// ---- telling Peptide: tell("channel", text) ----
-// how something that happens in the game reaches Peptide itself. a script calls tell from
-// anywhere, a hook included; Peptide collects what was told with toldFeed() a few times a second
-// and shows it in the panel listening on that channel (an injection's "peptide" part). what is
-// told waits here until it is collected: the last 40, so a game nobody is watching keeps nothing.
+Peptide = {
+  addEventListener: function(type, func) {
+    // without hook points in the game nothing would ever call this, so say so
+    if (HOOKS != true) return "events are off for this launch: start it with --hooks, or with an injection";
+    __listenerTypes.push(type);
+    __listeners.push(func);
+    __emit = __fromGame;
+    return func;
+  },
+  // every listener of the type when no function is named
+  removeEventListener: function(type, func) {
+    var i = __listenerTypes.length - 1;
+    while (i >= 0) {
+      if (__listenerTypes[i] == type && (func == null || __listeners[i] == func)) {
+        __listenerTypes.splice(i, 1);
+        __listeners.splice(i, 1);
+      }
+      i -= 1;
+    }
+    if (__listenerTypes.length == 0) __emit = null;
+    return __listenerTypes.length;
+  },
+  hasEventListener: function(type, func) {
+    var i = 0;
+    while (i < __listenerTypes.length) {
+      if (__listenerTypes[i] == type && (func == null || __listeners[i] == func)) return true;
+      i += 1;
+    }
+    return false;
+  },
+  // one script telling the others: an event of its own, with whatever data it likes
+  dispatchEvent: function(type, data) { return __dispatch(type, data); },
+  // to Peptide itself: see "messages" below
+  send: function(channel, text) { return __send(channel, text); }
+};
+
+// ---- overrides: a script's own version of one of the game's functions ----
+// an injection writes one as a class (`class Mine extends <the game's class>` with
+// `override function ...`). Peptide rewrites that into a plain function kept under a name of
+// its own, and puts an override point at the top of the game's function that calls it in the
+// function's place (src/injections/overrides.rs). inside it `super.name(...)` is the game's own
+// function. nothing here takes part: the game calls the script's function directly, which is
+// what keeps an override cheap.
+//
+// an override changes what the match computes, so an injection that has one changes the match.
+
+// ---- drawing: draw.box(x, y, w, h, color, alpha), draw.text(x, y, text, color), draw.image(x, y, "file.png") ----
+// puts a box or a line of text over the game, at a place in the world (a fighter's own
+// coordinates). draw.screenBox and draw.screenText take a place on the screen instead (0,0 is
+// the top left). each gives back the thing drawn: move it by setting its x and y, take it away
+// with draw.remove(it), or take everything away with draw.clear(). a colour is 0xRRGGBB.
+// nothing drawn is part of the match: it is a picture over it.
+__drawn = [];
+// the pictures injections carry (a manifest's "images"). Peptide hands each over as it loads
+// the injection, under "<injection id>/<file name>", and it is read then and there: once, for
+// as long as the game runs, so nothing is read while a match is being played. a script names
+// one by its file name alone, or in full when two injections carry a file of the same name.
+//
+// what is read is kept in `__pictureStore`, which outlives this file being loaded again (a
+// new match loads it again on fraymakers), so a picture is never read twice and none is left
+// behind: there is one of each for the life of the game.
+if (__pictureStore == null) {
+  __pictureStore = { names: [], pictures: [] };
+}
+__addImage = function(name, file) {
+  if (__pictureStore.names.indexOf(name) < 0) {
+    __pictureStore.names.push(name);
+    __pictureStore.pictures.push(__readPicture(file));
+  }
+  return null;
+};
+__pictureOf = function(name) {
+  var i = 0;
+  while (i < __pictureStore.names.length) {
+    var full = __pictureStore.names[i];
+    if (full == name || full.substr(full.length - name.length - 1) == "/" + name) {
+      return __pictureStore.pictures[i];
+    }
+    i += 1;
+  }
+  return null;
+};
+__drawAt = function(thing, x, y) {
+  if (thing == null) return null;
+  thing.x = x;
+  thing.y = y;
+  __drawn.push(thing);
+  return thing;
+};
+draw = {
+  box: function(x, y, w, h, color, alpha) {
+    var layer = __drawLayer("world");
+    return (layer == null) ? null : __drawAt(__drawBox(layer, w, h, color, alpha), x, y);
+  },
+  text: function(x, y, text, color) {
+    var layer = __drawLayer("world");
+    return (layer == null) ? null : __drawAt(__drawText(layer, text, color), x, y);
+  },
+  screenBox: function(x, y, w, h, color, alpha) {
+    var layer = __drawLayer("screen");
+    return (layer == null) ? null : __drawAt(__drawBox(layer, w, h, color, alpha), x, y);
+  },
+  screenText: function(x, y, text, color) {
+    var layer = __drawLayer("screen");
+    return (layer == null) ? null : __drawAt(__drawText(layer, text, color), x, y);
+  },
+  // a picture the injection carries (its manifest's "images"), by file name
+  image: function(x, y, name) {
+    var layer = __drawLayer("world");
+    var picture = __pictureOf(name);
+    return (layer == null || picture == null) ? null : __drawAt(__drawPicture(layer, picture), x, y);
+  },
+  screenImage: function(x, y, name) {
+    var layer = __drawLayer("screen");
+    var picture = __pictureOf(name);
+    return (layer == null || picture == null) ? null : __drawAt(__drawPicture(layer, picture), x, y);
+  },
+  remove: function(thing) {
+    if (thing == null) return null;
+    __drawn.remove(thing);
+    __drawRemove(thing);
+    return null;
+  },
+  clear: function() {
+    while (__drawn.length > 0) __drawRemove(__drawn.pop());
+    return null;
+  }
+};
+
+// ---- messages: Peptide.send("channel", text) ----
+// how something that happens in the game reaches Peptide itself. a script sends from anywhere,
+// a listener included; Peptide collects what was sent with toldFeed() a few times a second and
+// hands it to whatever listens on that channel on its side (an injection's "peptide" part).
+// what is sent waits here until it is collected: the last 40, so a game nobody is watching
+// keeps nothing.
 __told = [];
-tell = function(channel, text) {
+__send = function(channel, text) {
   // one line each: a tab or a line break would split it on the way out
   var line = ("" + channel + "|" + text).split("\t").join(" ").split("\n").join(" ");
   if (__told.length >= 40) __told.shift();

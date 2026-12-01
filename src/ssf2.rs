@@ -421,6 +421,12 @@ pub fn install_patched(port: u16, fastboot: Option<(&str, &str)>) -> Result<Path
                 eprintln!("[ssf2] hook \"{}\" left out: {e}", s("name"));
             }
         }
+        // the functions this launch's injections override (injections/overrides.rs)
+        for wanted in crate::injections::overrides("ssf2") {
+            if let Err(e) = ssf2_converter::abc_inject::inject_script_override(abc, &wanted.class, &wanted.function, &wanted.key(), wanted.args.len()) {
+                crate::injections::override_left_out(format!("override: {e}"));
+            }
+        }
         // make the physics fixture askable by id. the engine's id-to-file map comes from a
         // manifest it carries, so a package outside that manifest is never opened; this adds
         // the one entry without rewriting the manifest or touching any shipped data file.

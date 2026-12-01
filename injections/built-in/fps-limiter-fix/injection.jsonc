@@ -1,0 +1,12 @@
+// comes with Peptide. the work is Peptide's own, named under "native": nothing here is script.
+{
+  "id": "fps-limiter-fix",
+  "name": "FPS Limiter Fix",
+  "version": "1.0.0",
+  "author": "Peptide",
+  "category": "Display",
+  "description": "With vsync off, the game runs at the frame rate it is set to. As it ships it falls short: set to 60 the match itself runs at about 52. Does nothing with vsync on, where the display sets the pace. The match is unchanged.",
+  "engines": ["fraymakers"],
+  "changes_match": false,
+  "native": ["fps-limiter-fix"]
+}

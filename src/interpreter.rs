@@ -1039,6 +1039,10 @@ pub const ICON_TAG: &str = "ICON:";
 /// `<channel>|<text>` per thing told, tab-separated. It goes to the app's panels, not the chat.
 pub const TOLD_TAG: &str = "TOLD:";
 
+/// The answer to script an injection's Peptide-side code ran in the game: `RAN:<n>|<answer>`,
+/// where `<n>` is the number the app gave that request. It goes back to that code, not the chat.
+pub const RAN_TAG: &str = "RAN:";
+
 /// If `line` is a channel line, return `(channel_name, payload)`. The engine wraps eval
 /// replies as `E:<result>`, so a polled `e matchStatus()` arrives as `E:MATCHSTATUS:<…>`;
 /// we look through the `E:` prefix. Used by the GUI (to route) and the CLI (to suppress).
@@ -1047,6 +1051,7 @@ pub fn channel_payload(line: &str) -> Option<(&'static str, &str)> {
     if let Some(p) = l.strip_prefix(MATCH_STATUS_TAG) { return Some(("matchStatus", p)); }
     if let Some(p) = l.strip_prefix(ICON_TAG) { return Some(("charIcon", p)); }
     if let Some(p) = l.strip_prefix(TOLD_TAG) { return Some(("told", p)); }
+    if let Some(p) = l.strip_prefix(RAN_TAG) { return Some(("ran", p)); }
     None
 }
 
@@ -1382,6 +1387,9 @@ mod tests {
         assert_eq!(channel_payload("E:ICON:0:89504e47"), Some(("charIcon", "0:89504e47")));
         assert_eq!(channel_payload("ICON:2:"), Some(("charIcon", "2:"))); // empty hex (graceful fail)
         // not a channel -> goes to the chat
+        // what injections told Peptide, and the answers to script their own code ran
+        assert_eq!(channel_payload("E:TOLD:hits|0, 1"), Some(("told", "hits|0, 1")));
+        assert_eq!(channel_payload("E:RAN:7|42"), Some(("ran", "7|42")));
         assert_eq!(channel_payload("E:hello"), None);
         assert_eq!(channel_payload("LAUNCHED foo"), None);
     }

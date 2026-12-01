@@ -679,7 +679,7 @@ pub fn session(args: &[String]) {
 \x20                   rollback, and a rollback whose inputs were guessed right is not taken.\n\
 \x20                   checked in a local match only\n\
 \x20 --inject <a[,b…]>  run these installed injections in the game (see `peptide injection`)\n\
-\x20 --hooks           put the hook points in with no injection, to use `on(...)` from the debugger\n\
+\x20 --hooks           put the hook points in with no injection, to listen with `Peptide.addEventListener` from the debugger\n\
 \x20 --dir <path>      session directory (default ~/.peptide/session)\n\n\
 A session and the game it drives are ONE pairing: starting another replaces it,\n\
 so you never end up with two engines fighting over the same control file.\n\n\
@@ -739,12 +739,13 @@ Drive it with `peptide tell \"<cmd>\"`, watch it with `peptide log`.");
         (r, w, port, token.unwrap_or_default(), None)
     } else {
         // read by the patcher this launch spawns; a session without the flag patches as before
-        if args.iter().any(|a| a == "--smooth" || a == "--unlocked-fps") { std::env::set_var("PEPTIDE_SMOOTH_MOTION", "1"); }
-        if args.iter().any(|a| a == "--rollback") { std::env::set_var("PEPTIDE_ROLLBACK_IMPROVEMENTS", "1"); }
-        if args.iter().any(|a| a == "--hooks") { std::env::set_var("PEPTIDE_HOOKS", "1"); }
         if let Some(ids) = args.iter().position(|a| a == "--inject").and_then(|i| args.get(i + 1)) {
             crate::injections::launch_with(ids);
         }
+        // a flag for one of Peptide's own injections is that injection, after the ones named
+        if args.iter().any(|a| a == "--smooth" || a == "--unlocked-fps") { crate::injections::launch_also("unlocked-fps"); }
+        if args.iter().any(|a| a == "--rollback") { crate::injections::launch_also("better-rollback"); }
+        if args.iter().any(|a| a == "--hooks") { std::env::set_var("PEPTIDE_HOOKS", "1"); }
         let full = args.iter().any(|a| a == "--full");
         // `--char` may carry a comma-separated roster (e.g. `mario,mario`) so the auto-boot builds
         // a multi-player match directly; the patcher bakes player 1 (first token) and is told the
@@ -851,17 +852,18 @@ Drive it with `peptide tell \"<cmd>\"`, watch it with `peptide log`.");
     // READY with all content loaded but the `s` start-match is socket-driven, so fire the
     // shared fastboot command now. The decision + command live in `fastboot` (one home for
     // CLI + GUI). --full/--attach already cleared `autostart` → bridge-only boot.
+    // an injection loads now, before any match is launched: the game sets its interpreter up
+    // (and loads commands.hsx, the injections and their pictures into it) when it is first sent
+    // a line, and that must not be in the middle of a match
+    if std::env::var("PEPTIDE_INJECTIONS").is_ok_and(|v| !v.trim().is_empty()) {
+        process_cmd(&mut writer, "e 0", &log, &eval_rx);
+    }
     if autostart {
         let opts = crate::fastboot::BootOptions::from_cli(args);
         if let Some(cmd) = crate::fastboot::command(crate::fastboot::Engine::Fraymakers, &opts) {
             slog(&log, &format!("[session] quick boot — auto-launching ({cmd})"));
             process_cmd(&mut writer, &cmd, &log, &eval_rx);
         }
-    }
-    // an injection listens from the start, not from the first line somebody types: the game sets its
-    // interpreter up (and loads commands.hsx and the injections into it) when it is first sent a line
-    if std::env::var("PEPTIDE_INJECTIONS").is_ok_and(|v| !v.trim().is_empty()) {
-        process_cmd(&mut writer, "e 0", &log, &eval_rx);
     }
     // Shared control-file tail loop (see `session::tail_control`). Stop when the engine
     // stream ends (the reader thread set `done`); each line is sent to the engine.

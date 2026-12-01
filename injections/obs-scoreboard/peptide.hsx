@@ -1,0 +1,64 @@
+// Peptide's side: hear the score the game sends, and set a text source in OBS to it.
+
+var OBS_ADDRESS = "ws://127.0.0.1:4455";
+var TEXT_SOURCE = "Peptide score";
+
+// the kinds of message OBS's WebSocket speaks (its "op")
+var OBS_HELLO = 0;        // OBS greets a new connection
+var OBS_IDENTIFY = 1;     // we say who we are
+var OBS_IDENTIFIED = 2;   // OBS accepts us, and will now take requests
+var OBS_REQUEST = 6;      // we ask OBS to do something
+var OBS_RPC_VERSION = 1;
+
+var obs = Peptide.connect(OBS_ADDRESS);
+var identified = false;   // OBS has accepted us
+var latest = "";          // the last score heard, shown again whenever OBS comes back
+
+function identify() {
+  obs.send({
+    op: OBS_IDENTIFY,
+    d: { rpcVersion: OBS_RPC_VERSION }
+  });
+}
+
+function show(text) {
+  if (!identified) {
+    return;
+  }
+  if (text == "") {
+    return;
+  }
+  obs.send({
+    op: OBS_REQUEST,
+    d: {
+      requestType: "SetInputSettings",
+      requestId: "score",
+      requestData: {
+        inputName: TEXT_SOURCE,
+        inputSettings: { text: text }
+      }
+    }
+  });
+}
+
+obs.addEventListener(ConnectionEvent.MESSAGE, function(event) {
+  var kind = event.data.op;
+  if (kind == OBS_HELLO) {
+    identify();
+  }
+  if (kind == OBS_IDENTIFIED) {
+    identified = true;
+    Peptide.log("connected to OBS");
+    show(latest);
+  }
+});
+
+obs.addEventListener(ConnectionEvent.CLOSE, function(event) {
+  identified = false;
+  Peptide.log("waiting for OBS");
+});
+
+Peptide.addEventListener("scoreboard", function(event) {
+  latest = event.data.text;
+  show(latest);
+});

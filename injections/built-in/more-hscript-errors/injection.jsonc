@@ -1,0 +1,14 @@
+// comes with Peptide, and is on until it is switched off. the work is Peptide's own, named
+// under "native": nothing here is script.
+{
+  "id": "more-hscript-errors",
+  "name": "More Hscript Errors",
+  "version": "1.0.0",
+  "author": "Peptide",
+  "category": "Debugging",
+  "description": "Shows script errors the game would swallow, with their line and where they came from, in the game's console.",
+  "engines": ["fraymakers"],
+  "changes_match": false,
+  "on_by_default": true,
+  "native": ["more-hscript-errors"]
+}

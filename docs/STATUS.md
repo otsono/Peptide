@@ -2559,19 +2559,54 @@ are catalogued in the two new sections above; the items here are the main conver
 
 - **one script language on both engines, hooks, injections.** a line typed at the debugger is the
   same script on Fraymakers and SSF2 (`commands.hsx`, one file; SSF2 is given the interpreter).
-  `hooks.jsonc` lists where each engine tells scripts something happened (`tick`, `state`, `hit`
-  on both; `tickEnd`, `input` on Fraymakers). an injection is a folder of scripts and hook rows a
+  `hooks.jsonc` lists where each engine tells scripts something happened, and a script listens
+  with Fraymakers' own calls on `Peptide` (`addEventListener`, `PeptideEvent.HIT_RECEIVED`,
+  `event.data.self`): tick start, state change, hit, match start and end, knock out on both; tick
+  end and input on Fraymakers. a script draws over
+  the game with `draw` (boxes, text and its own PNG pictures, world or screen) on both. an injection can carry its own
+  code for Peptide's side (`peptide.hsx`, the same script language, in a sandboxed frame in the app) that hears the game,
+  runs script in it over Peptide's connection, and opens its own connections out. an injection is a folder of scripts and hook rows a
   launch runs (`peptide injection`, `--inject`, the app's Injections menu), and it can add words
-  to the debugger and panels to the app that hear from the game's hooks (`tell`). the menu is a
+  to the debugger and panels to the app that hear from the game's listeners (`Peptide.send`). the menu is a
   table of Peptide's own three (better rollback, unlocked fps, more hscript errors, which left the
   launch dialog), the installed ones, and what the registry lists, by category and author. hook
   points go in only for a launch with a script injection or `--hooks`: with neither, the hooked
   functions are the game's own, op for op. with them in and an injection listening at every hook
   and only reading (`injections/hook-probe`), every confirmed frame's checksum is the option-off
-  run's (2360 frames, rollback improvements off and on). an injection that writes to the match is
-  another matter: `changes_match` is what it declares, nothing enforces it yet. open:
-  - the registry is `otsono/peptide-injections` by default and does not exist yet: its files are
-    laid out beside this repo, and `PEPTIDE_INJECTIONS_INDEX` points Peptide at them meanwhile.
+  run's (2360 frames, rollback improvements off and on). a script can also
+  override a function of the game, written as a Haxe class (`override function`, `super`), on
+  both engines (checked with one that makes hits pass through a fighter). an override that only
+  calls `super` leaves every checksum as it was; one that does more changes the match. an
+  injection that writes to the match declares `changes_match`, and nothing enforces it yet. open:
+  - two injections overriding one function: the later one has it, they do not chain.
+  - an override takes at most six arguments, and an instance function only.
+  - a function can only call the ones written above it in its script, and a script has `Math`
+    (abs, min, max, floor, ceil, round) on both engines but not the rest of the language's library.
+  - unlocked fps as a script (`injections/unlocked-fps-script`): tracking every object from script
+    took about twice the CPU and the frame rate did not rise, so that half is a native part the
+    manifest names; with it the injection draws what the built-in one does for about a tenth
+    more CPU.
+  - the game's own frame limiter falls short with vsync off, and `fps-limiter-fix` corrects it:
+    a built-in injection of its own, included in better rollback and unlocked fps, and a native
+    part an injection can name. at the game's ordinary 60 the match itself ran at about 52 ticks
+    a second without it and 60 with it; unlocked fps asked for 120 draws 120 (was 96) and for
+    240 draws 238 to 240 (was 180). the correction is written for the loop of the
+    build macOS runs; the other build's loop is shaped differently and is left as it is, so
+    there it still falls short. the count is of the loop's passes, not of frames seen on a
+    display.
+  - what survives a game update: events, wrappers, overrides and native parts are found by
+    name, `doctor` lists which of them a build of the game still has, and a launch says what it
+    had to leave out in `__injectionError`. the same checks do not exist for ssf2.
+  - an override costs about 6 microseconds a call on Fraymakers over the game's own function (a
+    pass-through one, timed over 200,000 calls). fine for a function called a few times a tick or
+    once per object per tick; per object per drawn frame it is a real share of the frame. not
+    measured on ssf2.
+  - the registry is `otsono/Peptide-Injections`, with a page that lists it; the app's Injections
+    menu and launch dialog have only been looked at in a page preview, not in the app's own window.
+  - `matchEnd` has not been seen firing (no match was ended in a test). ssf2 has no `input` hook:
+    the function it would sit on was not found.
+  - `injections/obs-scoreboard` has not been run against a live OBS, and Peptide-side code has
+    only run in a page preview, with the game's answers stood in for.
   - the app's menu, panels and installs are checked in a page preview and through the command
     line, not yet clicked through in the app's own window.
   - SSF2 hooks fire at a function's start only, and a listener is not told a tick is a replay.
