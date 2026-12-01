@@ -29,10 +29,9 @@ pub struct NativePart {
 /// a rollback whose inputs were guessed right is not replayed, and a sound a rollback replays
 /// carries on.
 pub const ROLLBACK_IMPROVEMENTS: &str = "rollback-improvements";
-/// everything is drawn between its ticks, and the loop draws faster than it ticks.
-pub const UNLOCKED_FPS: &str = "unlocked-fps";
-/// the per-object half of that alone: where every object stood on its last two ticks, drawn
-/// between them. hundreds of objects a tick is too many calls for a script.
+/// where every object stood on its last two ticks, drawn between them on each frame. hundreds
+/// of objects a tick is too many calls for a script, so this half of unlocked fps is here and
+/// the rest (the camera, the pace) is script.
 pub const DRAW_OBJECTS_BETWEEN_TICKS: &str = "draw-objects-between-ticks";
 /// with vsync off, the game's loop runs at the rate it is asked for. as shipped it falls short.
 pub const FPS_LIMITER_FIX: &str = "fps-limiter-fix";
@@ -42,7 +41,6 @@ pub const MORE_HSCRIPT_ERRORS: &str = "more-hscript-errors";
 
 const NATIVE_PARTS: &[NativePart] = &[
     NativePart { name: ROLLBACK_IMPROVEMENTS, setting: "PEPTIDE_ROLLBACK_IMPROVEMENTS", on: Some("1"), off: None },
-    NativePart { name: UNLOCKED_FPS, setting: "PEPTIDE_SMOOTH_MOTION", on: Some("1"), off: None },
     NativePart { name: DRAW_OBJECTS_BETWEEN_TICKS, setting: "PEPTIDE_SMOOTH_OBJECTS", on: Some("1"), off: None },
     NativePart { name: FPS_LIMITER_FIX, setting: "PEPTIDE_FPS_LIMITER_FIX", on: Some("1"), off: None },
     NativePart { name: MORE_HSCRIPT_ERRORS, setting: "PEPTIDE_ENGINE_LOGGING", on: None, off: Some("0") },

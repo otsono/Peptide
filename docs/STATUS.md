@@ -2582,10 +2582,9 @@ are catalogued in the two new sections above; the items here are the main conver
   - an override takes at most six arguments, and an instance function only.
   - a function can only call the ones written above it in its script, and a script has `Math`
     (abs, min, max, floor, ceil, round) on both engines but not the rest of the language's library.
-  - unlocked fps as a script (`injections/unlocked-fps-script`): tracking every object from script
-    took about twice the CPU and the frame rate did not rise, so that half is a native part the
-    manifest names; with it the injection draws what the built-in one does for about a tenth
-    more CPU.
+  - unlocked fps is a script (`injections/built-in/unlocked-fps`): the camera and the pace of
+    drawing. tracking every object from script took about twice the CPU and the frame rate did
+    not rise, so that half is a native part its manifest names.
   - the game's own frame limiter falls short with vsync off, and `fps-limiter-fix` corrects it:
     a built-in injection of its own, included in better rollback and unlocked fps, and a native
     part an injection can name. at the game's ordinary 60 the match itself ran at about 52 ticks

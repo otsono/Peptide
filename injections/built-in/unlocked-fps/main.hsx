@@ -7,6 +7,7 @@
 //
 // this script does the camera and the loop's pace. the objects are Peptide's own work
 // (injection.jsonc, "native"): there are too many of them for a script to keep up with.
+// change the values below and relaunch to tune it.
 
 var SNAP_DISTANCE = 200;   // further than this in one tick is a cut, not a move
 var SNAP_ZOOM = 0.25;      // the same for the camera's zoom

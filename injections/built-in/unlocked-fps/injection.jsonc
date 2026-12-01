@@ -1,5 +1,5 @@
-// comes with Peptide. the work is Peptide's own, named under "native": nothing here is script.
-// (injections/unlocked-fps-script is the same thing with its camera and pacing written as script.)
+// comes with Peptide. the camera and the pace of drawing are script (main.hsx), to be read and
+// changed. the parts a script is too slow for are Peptide's own, named under "native".
 {
   "id": "unlocked-fps",
   "name": "Unlocked FPS",
@@ -9,5 +9,6 @@
   "description": "Draws motion between ticks, so a display faster than 60 Hz shows every refresh. The match is unchanged and shown one tick late. May cause motion sickness: Fraymakers moves its camera a lot, and at a higher frame rate that is more noticeable. Turn it off if you feel unwell.",
   "engines": ["fraymakers"],
   "changes_match": false,
-  "native": ["unlocked-fps", "fps-limiter-fix"]
+  "scripts": ["main.hsx"],
+  "native": ["draw-objects-between-ticks", "fps-limiter-fix"]
 }

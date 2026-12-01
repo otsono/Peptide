@@ -12,6 +12,7 @@
   "author": "Peptide",
   "category": "Streaming",
   "description": "sends the stocks each fighter has lost to a text source in OBS",
+  "needs_peptide": "0.10.0",
   "engines": ["fraymakers", "ssf2"],
   "changes_match": false,
   "scripts": ["main.hsx"],
