@@ -36,6 +36,38 @@ pub struct Injection {
     pub needs_peptide: String,
 }
 
+impl Injection {
+    /// what it brings, in a few words each, for a list of injections to show
+    pub fn adds(&self) -> Vec<String> {
+        let mut adds: Vec<String> = self.commands.iter().map(|command| format!("command: {}", command.name)).collect();
+        if !self.panels.is_empty() { adds.push("panel in Peptide".into()); }
+        if self.peptide_script.is_some() { adds.push("code in Peptide".into()); }
+        if !self.images.is_empty() { adds.push("pictures".into()); }
+        if !self.sounds.is_empty() { adds.push("sounds".into()); }
+        adds
+    }
+
+    /// the files of its folder it names, besides the manifest
+    pub fn file_names(&self) -> Vec<String> {
+        self.scripts.iter().map(|(name, _)| name)
+            .chain(self.images.iter().map(|(name, _)| name))
+            .chain(self.sounds.iter().map(|(name, _)| name))
+            .cloned().collect()
+    }
+}
+
+/// a description may hold a little markdown (`**bold**`, `*italic*`, `` `code` ``, a new line,
+/// and a `> [!WARNING]` line). this is the same text for somewhere that draws none of it.
+pub fn plain_description(description: &str) -> String {
+    description.lines().map(str::trim).filter(|line| !line.is_empty()).map(|line| {
+        let line = match line.strip_prefix("> [!WARNING]") {
+            Some(warning) => format!("Warning: {}", warning.trim()),
+            None => line.to_string(),
+        };
+        line.replace("**", "").replace(['*', '`'], "")
+    }).collect::<Vec<_>>().join(" ")
+}
+
 /// A word an injection adds to the debugger. Typing it runs `run` in the game.
 #[derive(Clone)]
 pub struct AddedCommand {
@@ -304,5 +336,16 @@ pub fn engine_name(id: &str) -> &str {
         "fraymakers" => "Fraymakers",
         "ssf2" => "SSF2",
         other => other,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_description_reads_plainly_where_no_markdown_is_drawn() {
+        let plain = plain_description("Draws **more** frames with `vsync` off.\n> [!WARNING] May cause *motion sickness*.");
+        assert_eq!(plain, "Draws more frames with vsync off. Warning: May cause motion sickness.");
     }
 }
