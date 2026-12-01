@@ -56,6 +56,11 @@ sed -i '' "s/^version = \"[^\"]*\"/version = \"$CARGO_VERSION\"/" crates/fra-pac
 cargo update -p peptide -p ssf2_converter -p fra_pack --precise "$CARGO_VERSION" 2>/dev/null \
   || cargo build --release -p peptide --bin peptide >/dev/null
 
+# the notes people writing injections read say which Peptide they describe. the injections
+# repository copies them from this release's tag (its own workflow), so they are published as
+# of this version and never ahead of it.
+sed -i '' "s/^as of .*\\.$/as of Peptide $CARGO_VERSION./" injections/API.md
+
 # ---- 2. Build both platforms (version flows in via PEPTIDE_VERSION) -----------
 export PEPTIDE_VERSION="$CARGO_VERSION"
 echo "==> Building macOS .app…"
@@ -83,9 +88,9 @@ fi
 # ---- 4. Commit the version bump, tag, and publish -----------------------------
 # Idempotent: re-running for the same version updates the tag + release assets
 # in place rather than erroring on "already exists".
-if [ -n "$(git status --porcelain Cargo.toml crates/ssf2-converter/Cargo.toml crates/fra-pack/Cargo.toml Cargo.lock)" ]; then
+if [ -n "$(git status --porcelain Cargo.toml crates/ssf2-converter/Cargo.toml crates/fra-pack/Cargo.toml Cargo.lock injections/API.md)" ]; then
   echo "==> Committing version bump…"
-  git add Cargo.toml crates/ssf2-converter/Cargo.toml crates/fra-pack/Cargo.toml Cargo.lock
+  git add Cargo.toml crates/ssf2-converter/Cargo.toml crates/fra-pack/Cargo.toml Cargo.lock injections/API.md
   git commit -m "peptide: release $TAG
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
@@ -124,5 +129,12 @@ else
     "build/$MAC_ZIP" \
     "build/$WIN_ZIP"
 fi
+
+# the injections repository copies injections/API.md from the latest release once a day. ask
+# it to do so now, so the published notes match this release at once (it is not a failure of
+# the release if this account may not ask).
+gh workflow run api.yml --repo otsono/Peptide-Injections >/dev/null 2>&1 \
+  && echo "==> Asked the injections repository to take this release's API notes." \
+  || echo "    (could not ask the injections repository to update its API notes; it does so itself within a day)"
 
 echo "==> Released: https://github.com/$REPO/releases/tag/$TAG"

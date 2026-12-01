@@ -1,0 +1,15 @@
+// how many frames the game drew for the ticks it ran, since this was last asked.
+
+var TICKS_A_SECOND = 60;
+
+var framesThen = 0;
+var ticksThen = 0;
+
+fpsSinceAsked = function() {
+  var frames = Peptide.getFrameCount() - framesThen;
+  var ticks = Peptide.getTickCount() - ticksThen;
+  framesThen += frames;
+  ticksThen += ticks;
+  var drawnASecond = (ticks > 0) ? Math.round(frames * TICKS_A_SECOND / ticks) : 0;
+  return frames + " frames in " + ticks + " ticks: " + drawnASecond + " drawn a second";
+};

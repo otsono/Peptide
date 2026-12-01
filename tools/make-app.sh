@@ -74,6 +74,9 @@ cp commands.hsx hooks.jsonc match_settings.conf src/peptide_ui.html src/peptide_
 cp -R crates/ssf2-converter/mappings/. "$DATA/mappings/"
 # the converter's runtime, which every converted script carries a part of
 cp -R crates/ssf2-converter/runtime/. "$DATA/runtime/"
+# the injections that come with Peptide
+mkdir -p "$DATA/injections"
+cp -R injections/built-in "$DATA/injections/"
 
 # ---- ffmpeg beside the binary, so sound and stage music convert with nothing installed ----
 # (built once from the pinned source and cached; a build without it still converts using an

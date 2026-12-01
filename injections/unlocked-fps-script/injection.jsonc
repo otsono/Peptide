@@ -1,0 +1,14 @@
+// unlocked fps as an injection: the camera and the pace of drawing are script, to be read and
+// changed. the parts a script is too slow for are left to Peptide itself, named under "native".
+{
+  "id": "unlocked-fps-script",
+  "name": "Unlocked FPS (script)",
+  "version": "0.1.0",
+  "author": "Peptide",
+  "category": "Display",
+  "description": "draws movement on every screen refresh, not only on each tick",
+  "engines": ["fraymakers"],
+  "changes_match": false,
+  "scripts": ["main.hsx"],
+  "native": ["draw-objects-between-ticks", "fps-limiter-fix"]
+}

@@ -1,0 +1,74 @@
+// a name tag and a marker over each fighter's head, and a line in the corner of the screen.
+//
+// `draw.text` and `draw.image` put something at a place in the world, so it moves with the
+// camera like a fighter does; `draw.screenText` puts it at a place on the screen, where it
+// stays. each gives back the thing drawn, which is moved by setting its x and y.
+
+var TAG_COLOR = 0xFFFFFF;
+var TAG_ABOVE_FEET = 120;    // how far above a fighter's feet its tag sits
+var TAG_LEFT_OF_CENTER = 12; // so the tag is roughly centered over the fighter
+
+var MARKER_PICTURE = "marker.png";   // a file of this injection (injection.jsonc, "images")
+var MARKER_ABOVE_FEET = 104;
+var MARKER_HALF_WIDTH = 12;
+
+var CORNER_COLOR = 0xFFE066;
+var CORNER_X = 12;
+var CORNER_Y = 12;
+var CORNER_TEXT = "name tags on";
+
+var tags = [];       // one per fighter, in player order
+var markers = [];    // the same, for the marker under each tag
+var corner = null;   // the line in the corner of the screen
+
+function removeDrawings() {
+  var i = 0;
+  while (i < tags.length) {
+    draw.remove(tags[i]);
+    draw.remove(markers[i]);
+    i += 1;
+  }
+  draw.remove(corner);
+  tags = [];
+  markers = [];
+  corner = null;
+}
+
+function makeDrawings(fighters) {
+  var i = 0;
+  while (i < fighters.length) {
+    tags.push(draw.text(fighters[i].getX(), fighters[i].getY(), "P" + (i + 1), TAG_COLOR));
+    markers.push(draw.image(fighters[i].getX(), fighters[i].getY(), MARKER_PICTURE));
+    i += 1;
+  }
+  corner = draw.screenText(CORNER_X, CORNER_Y, CORNER_TEXT, CORNER_COLOR);
+}
+
+function followFighters(fighters) {
+  var i = 0;
+  while (i < fighters.length) {
+    if (tags[i] != null) {
+      tags[i].x = fighters[i].getX() - TAG_LEFT_OF_CENTER;
+      tags[i].y = fighters[i].getY() - TAG_ABOVE_FEET;
+    }
+    if (markers[i] != null) {
+      markers[i].x = fighters[i].getX() - MARKER_HALF_WIDTH;
+      markers[i].y = fighters[i].getY() - MARKER_ABOVE_FEET;
+    }
+    i += 1;
+  }
+}
+
+// a new match starts clean
+Peptide.addEventListener(PeptideEvent.MATCH_STARTED, function(event) {
+  removeDrawings();
+});
+
+Peptide.addEventListener(PeptideEvent.TICK_START, function(event) {
+  var fighters = getCharacters();
+  if (tags.length != fighters.length) {
+    removeDrawings();
+    makeDrawings(fighters);
+  }
+  followFighters(fighters);
+});

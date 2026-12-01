@@ -17,6 +17,7 @@
 //!   "scripts": ["main.hsx"],        // loaded after commands.hsx, in this order
 //!   "hooks": { "fraymakers": [], "ssf2": [] },  // more rows of the hooks.jsonc kind
 //!   "peptide": {                    // what it adds to Peptide itself
+//!     "script": "peptide.hsx",      // its own code, run in the app
 //!     "commands": [ { "name": "hitcount", "help": "hits each fighter has taken", "run": "hitCounter()" } ],
 //!     "panels":   [ { "title": "Hits", "listen": "hit-counter" } ]
 //!   }
@@ -26,9 +27,28 @@
 //! a command is a word typed at the debugger that runs the injection's script in the game
 //! (`$1`, `$2`... are the words typed after it, `$*` all of them). Peptide's own words win: an
 //! injection cannot take one over. a panel shows, in the app, the
-//! latest thing the script told Peptide on its channel: `tell("hit-counter", text)`, which a
-//! script can call from any hook. that is how something that happens in the game reaches
+//! latest thing the script sent Peptide on its channel: `Peptide.send("hit-counter", text)`, which a
+//! script can call from any listener. that is how something that happens in the game reaches
 //! Peptide.
+//!
+//! `"script"` is the injection's own code on Peptide's side, in the same script language. the
+//! app runs it in a sandboxed frame. it hears what the game sent
+//! (`Peptide.addEventListener("channel", func)`), runs script in the game over the connection
+//! Peptide already holds (`Peptide.eval("p0.getX()", func)`), and reaches other programs with
+//! `Peptide.connect(address)`, a connection that retries by itself and speaks JSON. that is the
+//! bridge between the game and anything else. what it is given is `src/peptide_side/frame.js`.
+//!
+//! `"images": ["marker.png"]` lists PNG files of the folder a script can draw
+//! (`draw.image(x, y, "marker.png")`).
+//!
+//! where a script needs something inside the game, Peptide gives it a plain name
+//! (`Peptide.getFrameRate()`): the path to it is a row in `wrappers.rs`, not something the
+//! script spells out.
+//!
+//! a script can also override a function of the game, written as a class with `override
+//! function` and `super`, and name a class of the game with `import` (`overrides.rs`). work a
+//! script is too slow for, the manifest hands to Peptide's own patcher: `"native": [...]`
+//! (`native_parts.rs`).
 //!
 //! installed injections live in the injections folder (`injections_dir`). a launch runs the ones named in
 //! `PEPTIDE_INJECTIONS` (`--inject a,b` on a session, the app's Injections menu): their hook rows
@@ -37,21 +57,28 @@
 //! the ones anybody can install are listed by a registry: a public repository whose `index.json`
 //! names each injection, its files and their checksums (`fetch_index`, `install_listed`).
 
-mod built_in;
 mod cli;
 mod launch;
+#[cfg(test)]
+mod api_notes;
 mod manifest;
+pub mod native_parts;
+mod overrides;
 mod registry;
+pub mod wrappers;
 
 pub use cli::cmd;
 pub use launch::{
-    added_commands, choose, chosen, enabled, expand_command, hook_rows, hooks_on, installed, launch_with, panels,
+    added_commands, choose, chosen, enabled, expand_command, hook_rows, hooks_on, imports, installed, launch_also, launch_with, override_left_out, overrides, too_new,
+    overrides_left_out, panels, peptide_scripts, scripts_for,
 };
-pub use manifest::{engine_name, injections_dir, read, read_jsonc, wrapped, AddedCommand, Injection, Panel};
-pub use registry::{fetch_index, index_url, install_listed, remove};
+pub use overrides::{short_name, Override, MOST_ARGS};
+pub use manifest::{engine_name, injections_dir, read, read_jsonc, too_old_for, AddedCommand, Injection, Panel};
+pub use registry::{fetch_index, index_url, install_listed, remove, MARKETPLACE_URL};
 
 #[cfg(test)]
 mod tests {
+    use super::manifest::wrapped;
     use super::*;
     use std::path::Path;
 
@@ -62,15 +89,29 @@ mod tests {
     }
 
     #[test]
-    fn built_in_injections_are_listed_first_and_need_no_hooks() {
+    fn an_injection_made_for_a_newer_peptide_is_said_to_be() {
+        use super::manifest::{is_newer, THIS_PEPTIDE};
+        assert!(is_newer("1.2.0", "1.1.9") && is_newer("0.10.0", "0.9.2") && is_newer("1.0.1", "1.0"));
+        assert!(!is_newer("1.1.9", "1.2.0") && !is_newer("1.2", "1.2.0") && !is_newer("", "0.1.0"));
+        assert!(too_old_for("999.0.0").is_some_and(|why| why.contains("needs Peptide 999.0.0")));
+        assert!(too_old_for(THIS_PEPTIDE).is_none() && too_old_for("").is_none());
+    }
+
+    #[test]
+    fn the_injections_that_come_with_peptide_are_listed_first_and_only_name_native_parts() {
         let all = installed();
-        assert!(all.len() >= 3 && all[..3].iter().all(|s| s.built_in));
-        assert!(read(Path::new("anywhere/better-rollback")).unwrap().built_in);
+        assert!(all.len() >= 4 && all[..4].iter().all(|s| s.built_in));
+        for own in all.iter().filter(|s| s.built_in) {
+            assert!(own.scripts.is_empty() && !own.native.is_empty(), "{} is more than a wrapper", own.id);
+        }
         std::env::remove_var("PEPTIDE_HOOKS");
         std::env::set_var("PEPTIDE_INJECTIONS", "better-rollback,unlocked-fps");
-        assert!(!hooks_on());
-        assert!(enabled("fraymakers").is_empty());
+        assert!(!hooks_on(), "a wrapper listens at no hook");
+        assert!(native_parts::on("fraymakers", native_parts::ROLLBACK_IMPROVEMENTS));
+        assert!(native_parts::on("fraymakers", native_parts::FPS_LIMITER_FIX), "better rollback brings the limiter fix");
+        assert!(native_parts::unknown("fraymakers").is_empty());
         std::env::remove_var("PEPTIDE_INJECTIONS");
+        assert!(!native_parts::on("fraymakers", native_parts::ROLLBACK_IMPROVEMENTS));
     }
 
     #[test]

@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 
 use super::registry::copy_dir;
+use super::manifest::{find, too_old_for};
 use super::{engine_name, fetch_index, index_url, injections_dir, install_listed, installed, read, remove};
 
 const USAGE: &str = "peptide injection — injections: scripts a launch can run inside the game\n\n\
@@ -33,7 +34,7 @@ pub fn cmd(args: &[String]) -> anyhow::Result<()> {
         }
         Some("show") => {
             let id = args.get(1).ok_or_else(|| anyhow::anyhow!("usage: peptide injection show <id>"))?;
-            let s = read(&injections_dir().join(id)).map_err(|e| anyhow::anyhow!("{id}: {e}"))?;
+            let s = find(id).map_err(|e| anyhow::anyhow!("{id}: {e}"))?;
             let games: Vec<&str> = s.engines.iter().map(|e| engine_name(e)).collect();
             println!("{} ({}) {}\nby {}, in {}\n{}\nruns on: {}\nchanges the match: {}", s.name, s.id, s.version,
                 if s.author.is_empty() { "nobody named" } else { &s.author }, s.category, s.description,
@@ -51,6 +52,9 @@ pub fn cmd(args: &[String]) -> anyhow::Result<()> {
             let folder = args.get(1).ok_or_else(|| anyhow::anyhow!("usage: peptide injection install <folder>"))?;
             let from = PathBuf::from(folder);
             let s = read(&from).map_err(|e| anyhow::anyhow!("{}: {e}", from.display()))?;
+            if let Some(why) = too_old_for(&s.needs_peptide) {
+                anyhow::bail!("{} {why}", s.id);
+            }
             let to = injections_dir().join(&s.id);
             if to.exists() {
                 std::fs::remove_dir_all(&to)?;

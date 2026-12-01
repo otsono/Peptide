@@ -3605,6 +3605,72 @@ pub fn inject_script_hook(blocks: &mut Blocks, class_local: &str, method_name: &
     Ok(())
 }
 
+/// the most arguments an overridden method hands the script (the interpreter's `run` takes this many)
+pub const OVERRIDE_ARGS: usize = 6;
+
+/// An override point: as the named method starts, the script interpreter is asked whether a
+/// script takes this call (`PeptideInterp.wants`). If one does, the script's body runs in the
+/// method's place (`PeptideInterp.run`) and what it gives back is what the method gives back.
+/// The body is handed the method itself, bound to its object, so it can run the game's own code.
+pub fn inject_script_override(blocks: &mut Blocks, class_local: &str, method_name: &str, key: &str, named_args: usize) -> anyhow::Result<()> {
+    let abc = blocks.holding(class_local)?;
+    let ci = abc.find_class_by_name(class_local).ok_or_else(|| anyhow::anyhow!("class {class_local} not found"))?;
+    let pub_ns = { let s = abc.intern_string(""); abc.intern_namespace(NS_PACKAGE, s) };
+    let q = |abc: &mut Abc, ns: u32, nm: &str| { let s = abc.intern_string(nm); abc.intern_qname(ns, s) };
+    let (method, own_name) = abc.instances[ci].traits.iter().find_map(|t| match t.data {
+        TraitKindData::Method { method, .. } if abc.multiname_local(t.name).as_deref() == Some(method_name) => Some((method, t.name)),
+        _ => None,
+    }).ok_or_else(|| anyhow::anyhow!("{class_local} has no method {method_name} of its own"))?;
+    let params = abc.methods[method as usize].param_types.len();
+    if params > OVERRIDE_ARGS {
+        anyhow::bail!("{class_local}.{method_name} takes {params} arguments: an override can take {OVERRIDE_ARGS}");
+    }
+    // `super` hands the game's method what the script names, so the counts have to agree
+    if named_args != params {
+        anyhow::bail!("{class_local}.{method_name} takes {params} argument(s), the override names {named_args}");
+    }
+    let gives_nothing = abc.multiname_local(abc.methods[method as usize].return_type).as_deref() == Some("void");
+    let body_idx = abc.bodies.iter().position(|b| b.method == method)
+        .ok_or_else(|| anyhow::anyhow!("no body for {class_local}.{method_name}"))?;
+    let mn_interp = q(abc, pub_ns, "PeptideInterp");
+    let mn_wants = q(abc, pub_ns, "wants");
+    let mn_run = q(abc, pub_ns, "run");
+    let s_key = abc.intern_string(key);
+
+    let mut c = Code::default();
+    let l_own = c.new_label();
+    c.op(OP_GETLOCAL0); c.op(OP_PUSHSCOPE);
+    // does a script take this call?
+    c.op_u30(OP_GETLEX, mn_interp);
+    c.op_u30(OP_PUSHSTRING, s_key);
+    c.op_u30_u30(OP_CALLPROPERTY, mn_wants, 1);
+    c.branch(OP_IFFALSE, l_own);
+    // run(key, this, this.<the method>, the arguments...)
+    c.op_u30(OP_GETLEX, mn_interp);
+    c.op_u30(OP_PUSHSTRING, s_key);
+    c.op(OP_GETLOCAL0);
+    c.op(OP_GETLOCAL0); c.op_u30(OP_GETPROPERTY, own_name);
+    for i in 1..=OVERRIDE_ARGS {
+        if i <= params { c.op_u30(OP_GETLOCAL, i as u32); } else { c.op(OP_PUSHNULL); }
+    }
+    c.op_u30_u30(OP_CALLPROPERTY, mn_run, (3 + OVERRIDE_ARGS) as u32);
+    c.op(OP_POPSCOPE);
+    if gives_nothing {
+        c.op(OP_POP);
+        c.op(OP_RETURNVOID);
+    } else {
+        c.op(OP_RETURNVALUE);
+    }
+    c.place(l_own);
+    c.op(OP_POPSCOPE);
+    let payload = c.finish();
+    let body = &mut abc.bodies[body_idx];
+    prepend_code(body, &payload);
+    body.max_stack = body.max_stack.max((4 + OVERRIDE_ARGS) as u32);
+    body.max_scope_depth = body.max_scope_depth.max(body.init_scope_depth + 1);
+    Ok(())
+}
+
 /// The name of the box that landed each hit, kept on the fighter that landed it: the content's
 /// own named value `__peptideHits` gains `<box>,` per hit, read back with `gvar pN __peptideHits`
 /// (cleared by setting it). Two boxes of one move that state the same numbers can only be told

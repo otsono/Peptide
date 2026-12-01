@@ -27,6 +27,13 @@ name an engine class/function/field or cite an engine code line (`name@12345`) -
 map lives only in the patcher source (`manifest.rs`, `connect_edit`, the RE bins). details:
 [`AGENT_CONTEXT.md`](AGENT_CONTEXT.md) "engine-side knowledge is not in this repo".
 
+## injections
+
+- **changed what an injection can use?** (an event, a `draw` or `Peptide` call, a manifest field)
+  put it in `injections/API.md`. a test fails if a name is missing from it, and the injections
+  repository publishes that file from each release, so it is what people writing injections read.
+  what Peptide's own native parts do stays out of it.
+
 ## quick checklist (do before opening a PR / pushing a branch)
 
 a few questions, in order:
