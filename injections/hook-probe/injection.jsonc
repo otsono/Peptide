@@ -5,7 +5,7 @@
   "id": "hook-probe",
   "name": "Hook probe",
   "version": "0.1.0",
-  "author": "Peptide",
+  "author": "otsono",
   "category": "Testing",
   "description": "listens at every hook and counts; changes nothing",
   "engines": ["fraymakers", "ssf2"],
