@@ -905,6 +905,11 @@ pub fn inject_socket_bridge(blocks: &mut Blocks, doc_class_local: &str, host: &s
     // "logged: <msg>" (SSF2 has no on-screen console sink to mirror __td.log, so
     // the reply IS the observable, same as the E:logged:… line Fraymakers returns).
     let s_v_log = abc.intern_string("LOG");
+    // EV <script>: the script interpreter added to the game file runs the text and answers
+    // with what it came to (`add_interpreter` puts it there; without it the verb errors)
+    let s_v_ev = abc.intern_string("EV");
+    let mn_interp = q(abc, pub_ns, "PeptideInterp");
+    let mn_interp_eval = q(abc, pub_ns, "eval");
     let s_logged = abc.intern_string("logged: ");
     // error reporting: a thrown command (e.g. a bad reflection path) is caught and the
     // reply becomes "ERR:<exception>" instead of timing out the host silently.
@@ -1289,6 +1294,10 @@ pub fn inject_socket_bridge(blocks: &mut Blocks, doc_class_local: &str, host: &s
     c.place(next); next = c.new_label();
     c.op_u30(OP_GETLOCAL, l_verb); c.op_u30(OP_PUSHSTRING, s_v_log); c.branch(OP_IFSTRICTNE, next);
     c.op_u30(OP_PUSHSTRING, s_logged); c.op_u30(OP_GETLOCAL, l_a1); c.op(OP_ADD); c.op_u30(OP_SETLOCAL, l_res); c.branch(OP_JUMP, l_done);
+    c.place(next); next = c.new_label();
+    c.op_u30(OP_GETLOCAL, l_verb); c.op_u30(OP_PUSHSTRING, s_v_ev); c.branch(OP_IFSTRICTNE, next);
+    c.op_u30(OP_GETLEX, mn_interp); c.op_u30(OP_GETLOCAL, l_a1); c.op_u30_u30(OP_CALLPROPERTY, mn_interp_eval, 1);
+    c.op(OP_CONVERT_S); c.op_u30(OP_SETLOCAL, l_res); c.branch(OP_JUMP, l_done);
     // SHOT <path>: the engine photographs ITSELF and writes the PNG straight to disk.
     //
     // The counterpart of Fraymakers' `shot`, and the reason the vocabulary can ask both
@@ -3545,6 +3554,57 @@ pub fn inject_method_probe(blocks: &mut Blocks, doc_class: &str, class_local: &s
     Ok(())
 }
 
+/// A hook point: as the named method starts, the script interpreter is told the hook's name,
+/// the object and the method's first `nargs` arguments (`PeptideInterp.hook`, which does nothing
+/// until a script is listening). Anything thrown while telling is dropped, so a listener cannot
+/// break the method it listens to.
+pub fn inject_script_hook(blocks: &mut Blocks, class_local: &str, method_name: &str, hook: &str, nargs: usize) -> anyhow::Result<()> {
+    let abc = blocks.holding(class_local)?;
+    let ci = abc.find_class_by_name(class_local).ok_or_else(|| anyhow::anyhow!("class {class_local} not found"))?;
+    let pub_ns = { let s = abc.intern_string(""); abc.intern_namespace(NS_PACKAGE, s) };
+    let q = |abc: &mut Abc, ns: u32, nm: &str| { let s = abc.intern_string(nm); abc.intern_qname(ns, s) };
+    let (method, is_static) = {
+        let find = |traits: &[Trait]| traits.iter().find_map(|t| match t.data {
+            TraitKindData::Method { method, .. } if abc.multiname_local(t.name).as_deref() == Some(method_name) => Some(method),
+            _ => None,
+        });
+        match (find(&abc.instances[ci].traits), find(&abc.classes[ci].traits)) {
+            (Some(m), _) => (m, false),
+            (None, Some(m)) => (m, true),
+            _ => anyhow::bail!("{class_local}.{method_name} not found"),
+        }
+    };
+    let _ = is_static;
+    let params = abc.methods[method as usize].param_types.len();
+    let body_idx = abc.bodies.iter().position(|b| b.method == method)
+        .ok_or_else(|| anyhow::anyhow!("no body for {class_local}.{method_name}"))?;
+    let mn_interp = q(abc, pub_ns, "PeptideInterp");
+    let mn_hook = q(abc, pub_ns, "hook");
+    let s_name = abc.intern_string(hook);
+    let mut c = Code::default();
+    c.op(OP_GETLOCAL0); c.op(OP_PUSHSCOPE);
+    c.op_u30(OP_GETLEX, mn_interp);
+    c.op_u30(OP_PUSHSTRING, s_name);
+    c.op(OP_GETLOCAL0);
+    for i in 1..=2usize {
+        if i <= nargs && i <= params { c.op_u30(OP_GETLOCAL, i as u32); } else { c.op(OP_PUSHNULL); }
+    }
+    c.op_u30_u30(OP_CALLPROPVOID, mn_hook, 4);
+    c.op(OP_POPSCOPE);
+    let l_end = c.new_label();
+    c.branch(OP_JUMP, l_end);
+    let handler_at = c.len();
+    c.op(OP_POP);
+    c.place(l_end);
+    let payload = c.finish();
+    let body = &mut abc.bodies[body_idx];
+    prepend_code(body, &payload);
+    body.exceptions.push(Exception { from: 0, to: handler_at as u32, target: handler_at as u32, exc_type: 0, var_name: 0 });
+    body.max_stack = body.max_stack.max(5);
+    body.max_scope_depth = body.max_scope_depth.max(body.init_scope_depth + 1);
+    Ok(())
+}
+
 /// The name of the box that landed each hit, kept on the fighter that landed it: the content's
 /// own named value `__peptideHits` gains `<box>,` per hit, read back with `gvar pN __peptideHits`
 /// (cleared by setting it). Two boxes of one move that state the same numbers can only be told
@@ -3947,9 +4007,53 @@ pub fn patch_file_with(
     Ok(())
 }
 
+/// Add the code block of `interp_swf` (the script interpreter, built from
+/// `src/ssf2_interp`) to a patched game file, after the game's own blocks, so the game's
+/// classes and the interpreter's share one domain and the `EV` verb finds it by name.
+pub fn add_interpreter(swf_path: &Path, interp_swf: &[u8]) -> anyhow::Result<()> {
+    let ours = swf::decompress_swf(interp_swf).map_err(|e| anyhow::anyhow!("interpreter: {e}"))?;
+    let (start, total, _, _) = *find_doabc2s(&ours.data)?.first().ok_or_else(|| anyhow::anyhow!("interpreter has no code"))?;
+    let block = &ours.data[start..start + total];
+    let data = std::fs::read(swf_path)?;
+    let buf = swf::decompress_swf(&data[..]).map_err(|e| anyhow::anyhow!("decompress: {e}"))?;
+    let tags = &buf.data;
+    let at = find_doabc2s(tags)?.iter().map(|&(s, n, _, _)| s + n).max().unwrap_or(0);
+    let mut out_tags = Vec::with_capacity(tags.len() + block.len());
+    out_tags.extend_from_slice(&tags[..at]);
+    out_tags.extend_from_slice(block);
+    out_tags.extend_from_slice(&tags[at..]);
+    let h = &buf.header;
+    let header = swf::Header {
+        compression: h.compression(),
+        version: h.version(),
+        stage_size: *h.stage_size(),
+        frame_rate: h.frame_rate(),
+        num_frames: h.num_frames(),
+    };
+    let f = std::fs::File::create(swf_path)?;
+    swf::write::write_swf_raw_tags(&header, &out_tags, std::io::BufWriter::new(f))
+        .map_err(|e| anyhow::anyhow!("write_swf_raw_tags: {e}"))?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The checked-in interpreter is a file with one code block that defines the class the
+    /// bridge's `EV` verb calls, so a rebuild that changed its shape is caught here.
+    #[test]
+    fn the_interpreter_file_has_the_class_the_bridge_calls() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../src/ssf2_interp/peptide_interp.swf");
+        let data = std::fs::read(&path).expect("src/ssf2_interp/peptide_interp.swf");
+        let buf = swf::decompress_swf(&data[..]).expect("a flash file");
+        let blocks = find_doabc2s(&buf.data).expect("a code block");
+        assert_eq!(blocks.len(), 1);
+        let (_, _, off, len) = blocks[0];
+        let abc = parse(&buf.data[off..off + len]).expect("readable by the patcher's own reader");
+        assert!(abc.strings.iter().any(|s| s == "PeptideInterp"));
+        assert!(abc.strings.iter().any(|s| s == "eval"));
+    }
 
     /// The installed game's main file for the live tests: `PEPTIDE_SSF2_SWF`, else the build
     /// these were written against. `None` (the tests skip) when neither is there.

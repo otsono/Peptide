@@ -411,6 +411,16 @@ pub fn install_patched(port: u16, fastboot: Option<(&str, &str)>) -> Result<Path
                     abc, SSF2_DOC_CLASS, class, method, is_static, subject)?;
             }
         }
+        // the hook points of hooks.jsonc: each tells the scripts loaded with commands.hsx
+        let rows = if crate::injections::hooks_on() { crate::injections::hook_rows("ssf2").map_err(|e| anyhow::anyhow!("{e}"))? } else { Vec::new() };
+        for row in rows {
+            let s = |k: &str| row.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let nargs = row.get("args").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+            // a row that fits no method of this build is left out and said so: the others stand
+            if let Err(e) = ssf2_converter::abc_inject::inject_script_hook(abc, &s("in"), &s("fn"), &s("name"), nargs) {
+                eprintln!("[ssf2] hook \"{}\" left out: {e}", s("name"));
+            }
+        }
         // make the physics fixture askable by id. the engine's id-to-file map comes from a
         // manifest it carries, so a package outside that manifest is never opened; this adds
         // the one entry without rewriting the manifest or touching any shipped data file.
@@ -419,6 +429,9 @@ pub fn install_patched(port: u16, fastboot: Option<(&str, &str)>) -> Result<Path
             ssf2_converter::test_fixture::FIXTURE_GUID,
             ssf2_converter::abc_inject::SSF2_RESOURCE_TYPE_STAGE)
     })?;
+    // the script interpreter, so a line typed at the debugger is the same language here as on
+    // the other engine
+    ssf2_converter::abc_inject::add_interpreter(&dst_swf, include_bytes!("ssf2_interp/peptide_interp.swf"))?;
     macos_resign(&dst_app);
     Ok(dst_app)
 }

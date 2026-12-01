@@ -28,6 +28,40 @@ impl Ssf2Target {
     /// Send one reflection verb line ("VERB\ta1\ta2") and return the reply.
     fn op(&self, wire: &str) -> Result<String> { request(wire, T) }
 
+    /// Give the game its scripts now (commands.hsx and this launch's injections) rather than at the
+    /// first line typed, so an injection is listening from the start.
+    pub fn load_scripts(&self) -> Result<String> { self.script("0") }
+
+    /// Run script text in the interpreter inside the game (the same language the other engine
+    /// runs), after giving it `commands.hsx` once per connection. A line break travels as
+    /// \x01 both ways: the bridge's protocol is one line.
+    fn script(&self, src: &str) -> Result<String> {
+        use std::sync::atomic::Ordering;
+        let send = |s: &str| -> Result<String> {
+            Ok(self.op(&format!("EV\t{}", s.replace('\t', " ").replace('\n', "\u{1}")))?.replace('\u{1}', "\n"))
+        };
+        if !crate::ssf2_bridge::SCRIPT_LOADED.load(Ordering::Relaxed) {
+            let r = send(&format!("ENGINE = \"ssf2\"; HOOKS = {};\n{}", crate::injections::hooks_on(), crate::read_asset("commands.hsx")))?;
+            if r.starts_with("ERR") {
+                return Err(anyhow!("commands.hsx did not load: {r}"));
+            }
+            crate::ssf2_bridge::SCRIPT_LOADED.store(true, Ordering::Relaxed);
+            // this launch's injections, each script on its own: one that fails says so and the
+            // rest still load
+            for injection in crate::injections::enabled("ssf2") {
+                for (name, text) in &injection.scripts {
+                    let r = send(&crate::injections::wrapped(&injection, text))?;
+                    if r.starts_with("ERR") {
+                        eprintln!("[ssf2] injection {} ({name}): {r}", injection.id);
+                        let _ = send(&format!("__injectionError = \"{}: \" + {:?};", injection.id, r));
+                    }
+                }
+            }
+        }
+        send(src)
+    }
+
+
     // ── live display-tree walk (the `tree` command) ────────────────────────
     //
     // The walk itself lives in the ENGINE now (the TREE verb): one round trip returns every
@@ -339,6 +373,9 @@ impl Ssf2Target {
     }
 }
 
+/// Set while a line the interpreter refused is being tried on the bridge's own walk.
+static WALKING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 impl DebugTarget for Ssf2Target {
 
     /// Evaluate an expression by walking the object graph via reflection.
@@ -353,6 +390,34 @@ impl DebugTarget for Ssf2Target {
         // animation the character plays, write the pair down.
         if matches!(head, "GC"|"RM"|"STATS"|"MC"|"ROOT"|"GET"|"IDX"|"CALL"|"CALL1"|"CALLS"|"CALLSN"|"SETP"|"READ"|"PING"|"SPAWN"|"GO"|"QUEUE"|"LOADED"|"LOADNEXT"|"HOLD") {
             return self.op(&expr.split_whitespace().collect::<Vec<_>>().join("\t"));
+        }
+
+        // EV <script>: the text goes to the script interpreter inside the game, whole
+        if let Some(src) = expr.strip_prefix("EV ") {
+            return self.script(src);
+        }
+
+        // a line is script, run by the interpreter inside the game: the same language and the
+        // same names as the other engine (`commands.hsx`). what it cannot reach (a member
+        // outside the public names, a call the bridge has a verb for) falls through to the
+        // bridge's own walk below. `PEPTIDE_SSF2_WALK=1` skips the interpreter.
+        if std::env::var_os("PEPTIDE_SSF2_WALK").is_none() && !WALKING.load(std::sync::atomic::Ordering::Relaxed)
+            && !expr.contains(".updateHitboxStats(") {
+            match self.script(expr) {
+                Ok(r) if !r.starts_with("ERR") => return Ok(r),
+                // the walk gets its try; if it fails too, the interpreter's error is the one
+                // that says what was wrong with the line
+                Ok(said) => {
+                    WALKING.store(true, std::sync::atomic::Ordering::Relaxed);
+                    let walked = self.eval(expr);
+                    WALKING.store(false, std::sync::atomic::Ordering::Relaxed);
+                    return match walked {
+                        Ok(r) if !r.starts_with("ERR") => Ok(r),
+                        _ => Ok(said),
+                    };
+                }
+                Err(_) => {}
+            }
         }
 
         // Multi-statement line (`stmt; stmt; …`, e.g. the `reset` macro): SSF2's

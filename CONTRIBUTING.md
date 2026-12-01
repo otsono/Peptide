@@ -70,7 +70,7 @@ a few questions, in order:
 6. **did you add a host-facing debug command or feature?**
    it has to work **identically on both engines** (Fraymakers + SSF2). define it once
    through the shared seam: a `DebugTarget` trait method (default = `eval`) plus the engine
-   helper in `commands.hsx` AND `src/ssf2_target.rs`, never an `if engine == …` branch in
+   helper in `commands.hsx` (one file, both engines), never an `if engine == …` branch in
    command/feature logic. full rule in [`AGENT_CONTEXT.md`](AGENT_CONTEXT.md) "ONE command
    vocabulary, TWO engines".
 

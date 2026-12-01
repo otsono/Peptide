@@ -202,11 +202,21 @@ pub fn launch() -> std::io::Result<()> {
                 if let Ok(Some(line)) = target.match_status() {
                     route_ssf2_line(&line, &poll_proxy);
                 }
+                // and what this launch's injections told Peptide, when one has a panel for it
+                if !crate::injections::panels().is_empty() {
+                    if let Ok(line) = target.eval("toldFeed()") {
+                        route_ssf2_line(&line, &poll_proxy);
+                    }
+                }
             } else if let Ok(mut g) = poll_writer.lock() {
                 // Fraymakers: poll over the live socket (engine runs commands.hsx::matchStatus).
                 if let Some(s) = g.as_mut() {
                     if s.write_all(b"e matchStatus()\n").and_then(|_| s.flush()).is_err() {
                         // socket dropped — leave it; boot_new/reconnect installs a fresh one
+                    }
+                    // and what this launch's injections told Peptide, when one has a panel for it
+                    if !crate::injections::panels().is_empty() {
+                        let _ = s.write_all(b"e toldFeed()\n").and_then(|_| s.flush());
                     }
                 }
             }
@@ -266,7 +276,13 @@ pub fn launch() -> std::io::Result<()> {
     }
 
     let char_name = crate::config::Config::load().char_name();
-    let init = format!("window.__CHAR__={};", js_str(&char_name));
+    // the installed injections, for the launch dialog's list: what each says about itself
+    let injections = injections_json();
+    // the Injections menu's choice from the last run is this run's launches' list from the start
+    let on = crate::injections::chosen();
+    crate::injections::choose(&on.join(","));
+    let init = format!("window.__CHAR__={};window.__INJECTIONS__={};window.__INJECTIONS_DIR__={};window.__INJECTIONS_ON__={};",
+        js_str(&char_name), injections, js_str(&crate::injections::injections_dir().display().to_string()), serde_json::json!(on));
 
     let ipc_writer = writer.clone();
     let ipc_cleanup = cleanup.clone();
@@ -329,31 +345,13 @@ pub fn launch() -> std::io::Result<()> {
                         handle_command(&format!("e iconFeed({n})"), &ipc_writer, &ipc_proxy);
                     }
                 }
-            } else if let Some(v) = b.strip_prefix("@@opt:enginelogging:") {
-                // "Surface script errors in-game" checkbox. Sets the env the patcher reads
-                // (PEPTIDE_ENGINE_LOGGING) — done synchronously on the IPC thread so the boot
-                // message the page sends right after spawns the patcher with the right value.
-                // Default is ON, so we only pin "0" for off and clear it for on.
-                if v.trim() == "0" {
-                    std::env::set_var("PEPTIDE_ENGINE_LOGGING", "0");
-                } else {
-                    std::env::remove_var("PEPTIDE_ENGINE_LOGGING");
-                }
-            } else if let Some(v) = b.strip_prefix("@@opt:smoothmotion:") {
-                // "Smooth motion" checkbox: off unless ticked, read by the patcher the next
-                // boot spawns (PEPTIDE_SMOOTH_MOTION), the same way as the option above.
-                if v.trim() == "1" {
-                    std::env::set_var("PEPTIDE_SMOOTH_MOTION", "1");
-                } else {
-                    std::env::remove_var("PEPTIDE_SMOOTH_MOTION");
-                }
-            } else if let Some(v) = b.strip_prefix("@@opt:rollback:") {
-                // "Rollback improvements" checkbox: the same route (PEPTIDE_ROLLBACK_IMPROVEMENTS).
-                if v.trim() == "1" {
-                    std::env::set_var("PEPTIDE_ROLLBACK_IMPROVEMENTS", "1");
-                } else {
-                    std::env::remove_var("PEPTIDE_ROLLBACK_IMPROVEMENTS");
-                }
+            } else if let Some(v) = b.strip_prefix("@@opt:injections:") {
+                // the Injections menu's choice, sent before each launch: done here, on the message
+                // thread, so the patcher the launch spawns next finds its settings in place.
+                // the built-in ones are settings that patcher reads; the rest are PEPTIDE_INJECTIONS
+                crate::injections::choose(v);
+                // the panels the chosen injections add, for the debugger screen
+                let _ = ipc_proxy.send_event(Ev::Js(format!("window.onInjectionPanels && onInjectionPanels({})", panels_json())));
             } else if b.starts_with("@@") {
                 handle_screen_verb(b, &ipc_proxy);
             } else {
@@ -505,7 +503,86 @@ fn config_json() -> String {
 /// Dispatch a screen-router control message. Everything that blocks (file
 /// dialogs, conversion, FrayTools) runs on a worker thread that posts results
 /// back via Ev::Js — the tao event loop must never block.
+/// The panels this launch's injections add to the app, as the page draws them.
+fn panels_json() -> serde_json::Value {
+    serde_json::Value::Array(crate::injections::panels().iter()
+        .map(|panel| serde_json::json!({ "title": panel.title, "listen": panel.listen })).collect())
+}
+
+/// What injections told Peptide since the last poll (`<channel>|<text>`, tab-separated): each
+/// goes to the page, which shows it in the panel listening on that channel.
+fn send_told(payload: &str, proxy: &EventLoopProxy<Ev>) {
+    for told in payload.split('\t').filter(|t| !t.is_empty()) {
+        let (channel, text) = told.split_once('|').unwrap_or((told, ""));
+        let _ = proxy.send_event(Ev::Js(format!("window.onTold && onTold({}, {})", js_str(channel), js_str(text))));
+    }
+}
+
+/// The installed injections as the page's table lists them: what each says about itself.
+fn injections_json() -> serde_json::Value {
+    serde_json::Value::Array(crate::injections::installed().iter().map(|s| serde_json::json!({
+        "id": s.id, "name": s.name, "version": s.version, "author": s.author, "category": s.category,
+        "description": s.description, "engines": s.engines, "changes_match": s.changes_match,
+        "built_in": s.built_in,
+    })).collect())
+}
+
+/// Tell the page what is installed now.
+fn send_installed_injections(proxy: &EventLoopProxy<Ev>) {
+    let dir = crate::injections::injections_dir().display().to_string();
+    let _ = proxy.send_event(Ev::Js(format!("window.onInjections && onInjections({}, {})", injections_json(), js_str(&dir))));
+}
+
+/// Tell the page what the registry lists, or why it could not be read. Off the message thread:
+/// this waits on the network.
+fn send_listed_injections(proxy: &EventLoopProxy<Ev>) {
+    let proxy = proxy.clone();
+    thread::spawn(move || {
+        let (rows, error) = match crate::injections::fetch_index() {
+            Ok(listed) => (listed.iter().map(|l| serde_json::json!({
+                "id": l.id, "name": l.name, "version": l.version, "author": l.author, "category": l.category,
+                "description": l.description, "engines": l.engines, "changes_match": l.changes_match,
+            })).collect(), String::new()),
+            Err(why) => (Vec::new(), why),
+        };
+        let _ = proxy.send_event(Ev::Js(format!("window.onInjectionsListed && onInjectionsListed({}, {})",
+            serde_json::Value::Array(rows), js_str(&error))));
+    });
+}
+
+/// The Injections menu's messages. True when `verb` was one of them.
+fn handle_injections_verb(verb: &str, proxy: &EventLoopProxy<Ev>) -> bool {
+    let Some(what) = verb.strip_prefix("@@injections:") else { return false };
+    if what == "list" {
+        // the menu opened, or Refresh: what is installed at once, what the registry has when it answers
+        send_installed_injections(proxy);
+        send_listed_injections(proxy);
+    } else if what == "open" {
+        // show the injections folder in the system's file browser, making it if it is not there
+        let dir = crate::injections::injections_dir();
+        let _ = std::fs::create_dir_all(&dir);
+        let opener = if cfg!(target_os = "macos") { "open" } else if cfg!(target_os = "windows") { "explorer" } else { "xdg-open" };
+        let _ = std::process::Command::new(opener).arg(&dir).spawn();
+    } else if let Some(id) = what.strip_prefix("install:") {
+        // a download: off the message thread, and the page hears how it went
+        let (id, proxy) = (id.to_string(), proxy.clone());
+        thread::spawn(move || {
+            let error = crate::injections::install_listed(&id).err().unwrap_or_default();
+            send_installed_injections(&proxy);
+            let _ = proxy.send_event(Ev::Js(format!("window.onInjectionChanged && onInjectionChanged({}, {})", js_str(&id), js_str(&error))));
+        });
+    } else if let Some(id) = what.strip_prefix("remove:") {
+        let error = crate::injections::remove(id).err().unwrap_or_default();
+        send_installed_injections(proxy);
+        let _ = proxy.send_event(Ev::Js(format!("window.onInjectionChanged && onInjectionChanged({}, {})", js_str(id), js_str(&error))));
+    }
+    true
+}
+
 fn handle_screen_verb(verb: &str, proxy: &EventLoopProxy<Ev>) {
+    if handle_injections_verb(verb, proxy) {
+        return;
+    }
     if let Some(rest) = verb.strip_prefix(PICK_DIR_PREFIX) {
         // <replyFn>[:<start>] (the start path last: it can hold a drive colon)
         let mut it = rest.splitn(2, ':');
@@ -1407,6 +1484,8 @@ fn route_ssf2_line(line: &str, proxy: &EventLoopProxy<Ev>) {
         if ch == "matchStatus" {
             let _ = proxy.send_event(Ev::Js(format!(
                 "window.onMatchStatus && onMatchStatus({})", js_str(payload))));
+        } else if ch == "told" {
+            send_told(payload, proxy);
         }
         return; // other channels (charIcon) don't exist on SSF2
     }
@@ -1495,6 +1574,7 @@ impl crate::session::FrayStreamSink for GuiStreamSink {
                     }
                 }
             }
+            "told" => send_told(payload, &self.proxy),
             _ => {
                 let _ = self.proxy.send_event(Ev::Js(format!(
                     "window.onMatchStatus && onMatchStatus({})", js_str(payload))));

@@ -41,7 +41,7 @@ chmod +x "$OUT/$BIN"
 # stage everything into $OUT/data/.
 DATA="$OUT/data"
 mkdir -p "$DATA/mappings" "$DATA/runtime"
-cp commands.hsx match_settings.conf src/peptide_ui.html src/peptide_overlay.html "$DATA/"
+cp commands.hsx hooks.jsonc match_settings.conf src/peptide_ui.html src/peptide_overlay.html "$DATA/"
 cp -R crates/ssf2-converter/mappings/. "$DATA/mappings/"
 # the converter's runtime, which every converted script carries a part of
 cp -R crates/ssf2-converter/runtime/. "$DATA/runtime/"

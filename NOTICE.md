@@ -125,6 +125,14 @@ in our own words, symbol *names* cited as facts for interop, and **illustrative*
 examples we authored (e.g. the `.entity` JSON shapes in `AGENT_CONTEXT.md`), never copied from
 a specific copyrighted file. if you add RE notes, paraphrase, don't paste.
 
+## the script interpreter added to SSF2
+
+`src/ssf2_interp/peptide_interp.swf` is built from `src/ssf2_interp/PeptideInterp.hx` and is
+added to the patched game so both engines run one script language. it contains:
+
+* **[hscript](https://github.com/HaxeFoundation/hscript) 2.7.0** -- the interpreter. MIT.
+* **the [Haxe](https://haxe.org) standard library** (the parts the compiler links in). MIT.
+
 ## bundled fonts
 
 none. the Peptide UI is a system webview (WKWebView / WebView2 / WebKitGTK) and uses the host's

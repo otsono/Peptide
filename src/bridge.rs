@@ -74,7 +74,15 @@ impl<F: FnMut(&str, &str)> crate::session::FrayStreamSink for CliStreamSink<'_, 
     // RESDIAG flows to the sink like a normal line (the caller's `emit` captures the
     // breadcrumb for the crash report and logs it), matching the prior behavior.
     fn on_resdiag(&mut self, line: &str) { (self.emit)(line, &Self::pretty(line)); }
-    // channel feeds: dropped (no-op) — they belong to widgets, not the CLI/log.
+    // channel feeds belong to widgets, not the log, bar one: what an injection told Peptide has
+    // no panel to go to here, so each thing told is a line
+    fn on_channel(&mut self, channel: &str, payload: &str) {
+        if channel != "told" { return; }
+        for told in payload.split('\t').filter(|t| !t.is_empty()) {
+            let line = format!("TOLD:{told}");
+            (self.emit)(&line, &Self::pretty(&line));
+        }
+    }
     // the state-change hook fires for EVERY fighter in the match, the training dummy's hurt
     // and landing included, and nothing on the line says whose it was. the per-frame stream
     // is the driven fighter's alone, so its animation changes are what the log announces.
@@ -670,6 +678,8 @@ pub fn session(args: &[String]) {
 \x20 --rollback        rollback improvements (off by default): sounds carry on through a\n\
 \x20                   rollback, and a rollback whose inputs were guessed right is not taken.\n\
 \x20                   checked in a local match only\n\
+\x20 --inject <a[,b…]>  run these installed injections in the game (see `peptide injection`)\n\
+\x20 --hooks           put the hook points in with no injection, to use `on(...)` from the debugger\n\
 \x20 --dir <path>      session directory (default ~/.peptide/session)\n\n\
 A session and the game it drives are ONE pairing: starting another replaces it,\n\
 so you never end up with two engines fighting over the same control file.\n\n\
@@ -731,6 +741,10 @@ Drive it with `peptide tell \"<cmd>\"`, watch it with `peptide log`.");
         // read by the patcher this launch spawns; a session without the flag patches as before
         if args.iter().any(|a| a == "--smooth" || a == "--unlocked-fps") { std::env::set_var("PEPTIDE_SMOOTH_MOTION", "1"); }
         if args.iter().any(|a| a == "--rollback") { std::env::set_var("PEPTIDE_ROLLBACK_IMPROVEMENTS", "1"); }
+        if args.iter().any(|a| a == "--hooks") { std::env::set_var("PEPTIDE_HOOKS", "1"); }
+        if let Some(ids) = args.iter().position(|a| a == "--inject").and_then(|i| args.get(i + 1)) {
+            crate::injections::launch_with(ids);
+        }
         let full = args.iter().any(|a| a == "--full");
         // `--char` may carry a comma-separated roster (e.g. `mario,mario`) so the auto-boot builds
         // a multi-player match directly; the patcher bakes player 1 (first token) and is told the
@@ -843,6 +857,11 @@ Drive it with `peptide tell \"<cmd>\"`, watch it with `peptide log`.");
             slog(&log, &format!("[session] quick boot — auto-launching ({cmd})"));
             process_cmd(&mut writer, &cmd, &log, &eval_rx);
         }
+    }
+    // an injection listens from the start, not from the first line somebody types: the game sets its
+    // interpreter up (and loads commands.hsx and the injections into it) when it is first sent a line
+    if std::env::var("PEPTIDE_INJECTIONS").is_ok_and(|v| !v.trim().is_empty()) {
+        process_cmd(&mut writer, "e 0", &log, &eval_rx);
     }
     // Shared control-file tail loop (see `session::tail_control`). Stop when the engine
     // stream ends (the reader thread set `done`); each line is sent to the engine.

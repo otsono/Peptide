@@ -1,0 +1,158 @@
+//! the registry: a public repository that lists the injections anybody can install. its
+//! `index.json` names each one, its files and their checksums; nothing is installed that does
+//! not match.
+
+use std::path::Path;
+
+use super::built_in::built_in;
+use super::manifest::valid_id;
+use super::{injections_dir, read, Injection};
+
+/// The registry's index, unless `PEPTIDE_INJECTIONS_INDEX` names another (a fork, or a file
+/// while working on one).
+pub const INDEX_URL: &str = "https://raw.githubusercontent.com/otsono/peptide-injections/main/index.json";
+
+pub fn index_url() -> String {
+    std::env::var("PEPTIDE_INJECTIONS_INDEX").ok().filter(|u| !u.trim().is_empty()).unwrap_or_else(|| INDEX_URL.into())
+}
+
+/// One injection as the registry lists it: what its manifest says, and its files by checksum.
+pub struct Listed {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    pub author: String,
+    pub category: String,
+    pub description: String,
+    pub engines: Vec<String>,
+    pub changes_match: bool,
+    /// (file name, sha256 as hex)
+    files: Vec<(String, String)>,
+    /// where its files are: `<base>/<id>/<file>`
+    base: String,
+}
+
+pub fn fetch_index() -> Result<Vec<Listed>, String> {
+    let url = index_url();
+    let text = String::from_utf8(fetch(&url)?).map_err(|_| "the index is not text".to_string())?;
+    let v: serde_json::Value = serde_json::from_str(&text).map_err(|e| format!("the index does not read: {e}"))?;
+    // `base` is a full address, or a path beside the index
+    let base = match v.get("base").and_then(|b| b.as_str()).unwrap_or("injections") {
+        b if b.contains("://") => b.trim_end_matches('/').to_string(),
+        b => format!("{}/{}", url.rsplit_once('/').map(|(dir, _)| dir).unwrap_or(""), b.trim_matches('/')),
+    };
+    let mut out = Vec::new();
+    for row in v.get("injections").and_then(|x| x.as_array()).cloned().unwrap_or_default() {
+        let s = |k: &str| row.get(k).and_then(|x| x.as_str()).unwrap_or("").to_string();
+        let id = s("id");
+        // a row that could not be installed safely is not offered
+        if !valid_id(&id) || built_in(&id).is_some() { continue }
+        let files: Vec<(String, String)> = row.get("files").and_then(|x| x.as_array()).map(|a| a.iter().filter_map(|f| {
+            Some((f.get("path")?.as_str()?.to_string(), f.get("sha256")?.as_str()?.to_lowercase()))
+        }).collect()).unwrap_or_default();
+        if files.is_empty() || files.iter().any(|(name, sum)| !plain_file_name(name) || sum.len() != 64) { continue }
+        out.push(Listed {
+            name: if s("name").is_empty() { id.clone() } else { s("name") },
+            id,
+            version: s("version"),
+            author: s("author"),
+            category: if s("category").is_empty() { "Other".into() } else { s("category") },
+            description: s("description"),
+            engines: engines_of(&row),
+            changes_match: row.get("changes_match").and_then(|x| x.as_bool()).unwrap_or(false),
+            files,
+            base: base.clone(),
+        });
+    }
+    Ok(out)
+}
+
+/// Download one listed injection and install it. Every file must match the checksum the index
+/// gives for it, and the folder must read as the injection the index named, before anything
+/// already installed under that id is replaced.
+pub fn install_listed(id: &str) -> Result<Injection, String> {
+    let listed = fetch_index()?.into_iter().find(|l| l.id == id).ok_or_else(|| format!("the registry lists no {id}"))?;
+    // downloaded into a folder of its own first, named for the injection so it reads as one
+    let scratch = std::env::temp_dir().join(format!("peptide-injection-{}-{}", std::process::id(), listed.id));
+    let stage = scratch.join(&listed.id);
+    let _ = std::fs::remove_dir_all(&stage);
+    std::fs::create_dir_all(&stage).map_err(|e| e.to_string())?;
+    let result = (|| {
+        for (name, sum) in &listed.files {
+            let bytes = fetch(&format!("{}/{}/{}", listed.base, listed.id, name))?;
+            if sha256_hex(&bytes) != *sum {
+                return Err(format!("{name} is not the file the registry lists (its checksum differs)"));
+            }
+            std::fs::write(stage.join(name), bytes).map_err(|e| e.to_string())?;
+        }
+        let got = read(&stage)?;
+        if got.id != listed.id {
+            return Err(format!("the download says it is {}, not {}", got.id, listed.id));
+        }
+        let to = injections_dir().join(&got.id);
+        if to.exists() {
+            std::fs::remove_dir_all(&to).map_err(|e| e.to_string())?;
+        }
+        copy_dir(&stage, &to).map_err(|e| e.to_string())?;
+        Ok(got)
+    })();
+    let _ = std::fs::remove_dir_all(&scratch);
+    result
+}
+
+/// Delete an installed injection (never a built-in one).
+pub fn remove(id: &str) -> Result<(), String> {
+    if !valid_id(id) {
+        return Err(format!("{id:?} is not an injection id"));
+    }
+    if built_in(id).is_some() {
+        return Err(format!("{id} is built into Peptide: leave it out of a launch instead"));
+    }
+    let dir = injections_dir().join(id);
+    if !dir.join("injection.jsonc").exists() {
+        return Err(format!("no injection {id} in {}", injections_dir().display()));
+    }
+    std::fs::remove_dir_all(&dir).map_err(|e| e.to_string())
+}
+
+/// The engines a row of the index names.
+fn engines_of(row: &serde_json::Value) -> Vec<String> {
+    let Some(items) = row.get("engines").and_then(|x| x.as_array()) else { return Vec::new() };
+    items.iter().filter_map(|x| x.as_str().map(String::from)).collect()
+}
+
+/// Fetch a url's bytes with the system's `curl` (https only, or a local file when the index
+/// itself is one), giving up after a few seconds: a menu must not hang on a dead network.
+fn fetch(url: &str) -> Result<Vec<u8>, String> {
+    let local = url.starts_with("file://");
+    if !local && !url.starts_with("https://") {
+        return Err(format!("{url} is not an https address"));
+    }
+    let out = std::process::Command::new("curl")
+        .args(["-fsSL", "--max-time", "15", "--proto", if local { "=file" } else { "=https" }, url])
+        .output().map_err(|e| format!("curl did not run ({e})"))?;
+    if !out.status.success() {
+        return Err(format!("could not fetch {url}: {}", String::from_utf8_lossy(&out.stderr).trim()));
+    }
+    Ok(out.stdout)
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::Digest;
+    sha2::Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// a file of an injection: a plain name, nothing reached by a path
+fn plain_file_name(name: &str) -> bool {
+    !name.is_empty() && !name.starts_with('.') && !name.contains("..") && !name.contains('/') && !name.contains('\\')
+}
+
+pub(super) fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    for e in std::fs::read_dir(from)? {
+        let e = e?;
+        let dest = to.join(e.file_name());
+        if e.path().is_dir() { copy_dir(&e.path(), &dest)?; } else { std::fs::copy(e.path(), dest)?; }
+    }
+    Ok(())
+}

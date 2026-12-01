@@ -1,0 +1,20 @@
+// an example injection: it counts the hits each fighter takes, on either engine.
+// install it with `peptide injection install injections/hit-counter`, run it with
+// `peptide session --inject hit-counter`, and ask it with `hitcount`.
+{
+  "id": "hit-counter",
+  "name": "Hit counter",
+  "version": "0.1.0",
+  "author": "Peptide",
+  "category": "Training",
+  "description": "counts the hits each fighter takes",
+  "engines": ["fraymakers", "ssf2"],
+  "changes_match": false,
+  "scripts": ["main.hsx"],
+  // what it adds to Peptide itself: `hitcount` typed at the debugger, and a panel in the app
+  // that shows the count every time a hit lands
+  "peptide": {
+    "commands": [ { "name": "hitcount", "help": "the hits each fighter has taken", "run": "hitCounter()" } ],
+    "panels": [ { "title": "Hits taken", "listen": "hit-counter" } ]
+  }
+}

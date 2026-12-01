@@ -1,4 +1,7 @@
 *.swf
+# the script interpreter Peptide adds to SSF2: our own build (src/ssf2_interp), checked in so a
+# checkout needs no Haxe
+!src/ssf2_interp/peptide_interp.swf
 *.ssf
 __pycache__/
 *.pyc
