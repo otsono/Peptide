@@ -5,7 +5,7 @@
   "version": "1.0.0",
   "author": "otsono",
   "category": "Netplay",
-  "description": "A match that rolls back runs better on this machine: a rollback whose inputs were guessed right is not replayed, and a sound a rollback replays carries on instead of starting over. With vsync off the match also runs at its full speed. Checked in local matches only, not yet online against a game without it.",
+  "description": "Smoother rollback: frames whose inputs were predicted right aren't re-simulated, and sounds no longer restart on every rollback. Includes the FPS Limiter Fix. Tested offline only so far.",
   "engines": ["fraymakers"],
   "changes_match": false,
   "native": ["rollback-improvements", "fps-limiter-fix"]
