@@ -47,6 +47,13 @@ if [ "$PUBLISH" = "1" ] && [ -n "$(git status --porcelain)" ]; then
   exit 1
 fi
 
+# ---- 0. The injections that come with Peptide, as the injections repository has them --------
+# they are kept there (built-in/); this takes a fresh copy and refuses to go on if one of them
+# changed without its version going up and being recorded (src/injections/freshness.rs).
+echo "==> Taking the built-in injections from the injections repository…"
+"$HERE/sync-built-in.sh" --remote
+cargo test --quiet --bin peptide built_in_injections
+
 # ---- 1. Bump version in every crate's Cargo.toml + refresh the lock ------------
 echo "==> Bumping version to $CARGO_VERSION…"
 sed -i '' "s/^version = \"[^\"]*\"/version = \"$CARGO_VERSION\"/" Cargo.toml
@@ -88,9 +95,9 @@ fi
 # ---- 4. Commit the version bump, tag, and publish -----------------------------
 # Idempotent: re-running for the same version updates the tag + release assets
 # in place rather than erroring on "already exists".
-if [ -n "$(git status --porcelain Cargo.toml crates/ssf2-converter/Cargo.toml crates/fra-pack/Cargo.toml Cargo.lock injections/API.md)" ]; then
+if [ -n "$(git status --porcelain Cargo.toml crates/ssf2-converter/Cargo.toml crates/fra-pack/Cargo.toml Cargo.lock injections/API.md injections/built-in)" ]; then
   echo "==> Committing version bump…"
-  git add Cargo.toml crates/ssf2-converter/Cargo.toml crates/fra-pack/Cargo.toml Cargo.lock injections/API.md
+  git add Cargo.toml crates/ssf2-converter/Cargo.toml crates/fra-pack/Cargo.toml Cargo.lock injections/API.md injections/built-in
   git commit -m "peptide: release $TAG
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
