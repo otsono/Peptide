@@ -7772,6 +7772,9 @@ fn insert_ops_at(f: &mut hlbc::types::Function, at: usize, ops: Vec<Opcode>) -> 
 ///   one, whose rollback is a separate copy: do not call it safe against an unpatched game.
 /// - **injected controls are remembered per frame** (`inject_rollback_input_memory`), so a
 ///   session's own inputs replay as real ones do.
+/// - **lost inputs come back quickly online** (`inject_rollback_resend`). It changes when
+///   inputs are asked for and how many earlier frames a packet repeats, not what a frame is
+///   simulated with. Not checked in an online match either.
 ///
 /// It applies to an online match and to the local one that rolls back the same way
 /// (`netcode = 3`). The engine-side detail is in docs/ENGINE_INTERNALS.local.md.
@@ -7801,6 +7804,19 @@ fn inject_rollback_improvements(code: &mut Bytecode) -> anyhow::Result<()> {
         if let Err(e) = inject_rollback_input_memory(code, g_tab) {
             code.functions = functions;
             eprintln!("inject_rollback_improvements: injected inputs are not remembered per frame ({e})");
+        }
+    }
+    // lost inputs are asked for sooner and sent more often: on unless PEPTIDE_ROLLBACK_RESEND=0
+    if std::env::var("PEPTIDE_ROLLBACK_RESEND").map(|v| v != "0").unwrap_or(true) {
+        let ticks = std::env::var("PEPTIDE_ROLLBACK_RESEND_TICKS").ok().and_then(|v| v.parse().ok()).unwrap_or(RESEND_TICKS).max(1);
+        let (functions, ints) = (code.functions.clone(), code.ints.len());
+        match inject_rollback_resend(code, ticks) {
+            Ok(()) => eprintln!("connect_edit: rollback improvements: lost inputs are asked for after {ticks} ticks, and every packet repeats enough earlier frames to cover the prediction limit"),
+            Err(e) => {
+                code.functions = functions;
+                code.ints.truncate(ints);
+                eprintln!("inject_rollback_improvements: lost inputs are still waited out ({e})");
+            }
         }
     }
     if std::env::var("PEPTIDE_ROLLBACK_SIM_STALL").map(|v| v == "1").unwrap_or(false) {
@@ -8027,6 +8043,84 @@ fn inject_fixed_seed(code: &mut Bytecode, frame: i32) -> anyhow::Result<()> {
     let (ops, regs) = a.finish();
     add_regs(f, &regs);
     insert_ops_at(f, at, ops)?;
+    Ok(())
+}
+
+/// How many ticks an online match goes without a newly confirmed frame before it asks the other
+/// players for the inputs it is missing (see `inject_rollback_resend`).
+const RESEND_TICKS: i32 = 10;
+
+/// An online match that has lost inputs gets them back quickly, where unpatched it stands still
+/// for about three seconds.
+///
+/// Every packet of inputs repeats a few earlier frames, so one lost packet is covered by the
+/// next. Lose more in a row than a packet repeats and a frame is missing that no later packet
+/// carries: nothing past it can be confirmed, so both sides run to their prediction limit and
+/// stop, and the game only asks for the missing frame on a slow timer. Two changes, neither of
+/// which touches what the match computes (the same inputs reach the same frames, sooner):
+///
+/// - **the ask comes after `ticks` ticks** with nothing newly confirmed. It is the game's own
+///   request, and an unpatched game answers it, so this ends a wait on this side.
+/// - **every packet repeats enough earlier frames to cover the prediction limit**, the amount
+///   the game itself warns is needed. An unpatched game reads however many a packet holds, so
+///   this ends a wait on the other side when it is this side's packets that were lost.
+///
+/// Not checked in an online match: there is no way to run one from a session.
+fn inject_rollback_resend(code: &mut Bytecode, ticks: i32) -> anyhow::Result<()> {
+    use hlbc::types::RefInt;
+    let class = "pxf.client.ALobbyClient";
+    // the ask: the period the client is made with
+    let period_f = require_field(code, class, "RESEND_TIME")?;
+    let ticks_i = RefInt(add_int(code, ticks));
+    let fx = require_fn(code, "__constructor__", Some("pxf.client.$ALobbyClient"))?;
+    let fidx = function_index_by_findex(code, fx).ok_or_else(|| anyhow::anyhow!("the client's constructor has no body"))?;
+    let f = &mut code.functions[fidx];
+    let set = f.ops.iter().position(|op| match op {
+        Opcode::SetThis { field, .. } => field.0 == period_f,
+        Opcode::SetField { obj, field, .. } => obj.0 == 0 && field.0 == period_f,
+        _ => false,
+    }).ok_or_else(|| anyhow::anyhow!("the period is not set where the client is made"))?;
+    let src = match &f.ops[set] {
+        Opcode::SetThis { src, .. } | Opcode::SetField { src, .. } => *src,
+        _ => unreachable!(),
+    };
+    match set.checked_sub(1).and_then(|i| f.ops.get_mut(i)) {
+        Some(Opcode::Int { dst, ptr }) if *dst == src => *ptr = ticks_i,
+        _ => anyhow::bail!("the period is not a plain number"),
+    }
+    // the packet: at least the prediction limit's worth of earlier frames
+    let surrounding = require_fn(code, "getSurroundingDataFrames", Some("pxf.net.PlayerDataSyncStream"))?;
+    let fx = require_fn(code, "sendMyDataFrame", Some(class))?;
+    let fidx = function_index_by_findex(code, fx).ok_or_else(|| anyhow::anyhow!("{class}.sendMyDataFrame has no body"))?;
+    let f = &mut code.functions[fidx];
+    let (at, limit) = f.ops.iter().enumerate().find_map(|(i, op)| match op {
+        Opcode::Call4 { fun, arg2, .. } if fun.0 == surrounding => Some((i, *arg2)),
+        _ => None,
+    }).ok_or_else(|| anyhow::anyhow!("the packet's earlier frames are not gathered here"))?;
+    // the game works out the amount it warns about in this same function: read it the same way
+    let need = f.ops.windows(8).find_map(|w| match w {
+        [Opcode::GetGlobal { dst: c, global: config }, Opcode::Field { dst: n, obj: c2, field: net }, Opcode::NullCheck { reg: n2 },
+         Opcode::Field { dst: m, obj: n3, field: most }, Opcode::GetGlobal { dst: l, global: lobby }, Opcode::Field { dst: d, obj: l2, field: delay },
+         Opcode::Add { dst: sum, a, b }, Opcode::JSGte { a: have, b: sum2, .. }]
+            if c == c2 && n == n2 && n == n3 && l == l2 && a == m && b == d && sum == sum2 && *have == limit =>
+            Some((*c, *config, *n, *net, *most, *l, *lobby, *delay)),
+        _ => None,
+    }).ok_or_else(|| anyhow::anyhow!("the amount the game warns about is not worked out here"))?;
+    let (c, config, n, net, most, l, lobby, delay) = need;
+    let types = [f.regs[c.0 as usize].0, f.regs[n.0 as usize].0, f.regs[l.0 as usize].0, ty::int(), ty::int()];
+    let base = add_regs(f, &types);
+    let (c, n, l, m, d) = (Reg(base), Reg(base + 1), Reg(base + 2), Reg(base + 3), Reg(base + 4));
+    insert_ops_at(f, at, vec![
+        Opcode::GetGlobal { dst: c, global: config },
+        Opcode::Field { dst: n, obj: c, field: net },
+        Opcode::NullCheck { reg: n },
+        Opcode::Field { dst: m, obj: n, field: most },
+        Opcode::GetGlobal { dst: l, global: lobby },
+        Opcode::Field { dst: d, obj: l, field: delay },
+        Opcode::Add { dst: m, a: m, b: d },
+        Opcode::JSGte { a: limit, b: m, offset: 1 },
+        Opcode::Mov { dst: limit, src: m },
+    ])?;
     Ok(())
 }
 
