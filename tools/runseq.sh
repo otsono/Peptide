@@ -17,7 +17,8 @@
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/.." && pwd)"
-FRAY_DIR="${FRAY_DIR:-$HOME/Library/Application Support/Steam/steamapps/common/Fraymakers}"
+. "$HERE/lib.sh"
+FRAY_DIR="${FRAY_DIR:-$(default_fray_dir)}"
 GAP="${1:?gap_s}"; shift
 # Fast-boot defaults: skip-title + filtered required-load reaches READY in ~4.5s, so the
 # old 45s budget + 6s tail were mostly idle waiting. Override via env if a run needs more.
@@ -31,7 +32,7 @@ CONN="$FRAY_DIR/_conn.dat"
 APPID="$FRAY_DIR/steam_appid.txt"
 [ -f "$BOOT" ] || { echo "no hlboot-sdl.dat in $FRAY_DIR" >&2; exit 1; }
 
-# Reliable, graceful shutdown so we don't leave wedged ./hl orphans between runs.
+# Reliable, graceful shutdown so we don't leave wedged engine orphans between runs.
 # SIGTERM first (lets HL exit at a safe point instead of getting stuck U-state in a
 # mid-render Metal syscall, which is what `kill -9` during rendering causes), then
 # SIGKILL only if it didn't exit.
@@ -47,9 +48,9 @@ trap cleanup EXIT INT TERM
 
 # Reap any killable stale engine/bridge from a prior run BEFORE launching a fresh one
 # (sequential runs only; wedged U-state orphans can't be reaped but consume nothing).
-pkill -TERM -f 'hl _conn.dat'   2>/dev/null || true
-pkill -TERM -f 'peptide serve' 2>/dev/null || true
-sleep 0.3
+end_matching "$ENGINE _conn.dat"
+end_matching 'peptide serve'
+sleep 0.3   # a stranger's process ending raises no event here to wait on
 
 [ -x "$ROOT/build/release/peptide" ] || cargo build --release --manifest-path "$ROOT/Cargo.toml" >/dev/null 2>&1
 printf '1420350' > "$APPID"
@@ -91,7 +92,7 @@ sleep 0.7
 rm -f "$FRAY_DIR/error.log"
 # FRAY_ENGINE_LOG: capture engine stdout/stderr (Engine.log output) to a file.
 ENGINE_OUT="${FRAY_ENGINE_LOG:-/dev/null}"
-( cd "$FRAY_DIR" && DYLD_LIBRARY_PATH=. ./hl _conn.dat ) >"$ENGINE_OUT" 2>&1 &
+( cd "$FRAY_DIR" && run_engine _conn.dat ) >"$ENGINE_OUT" 2>&1 &
 ENG=$!
 # Wait for the engine to cleanly exit itself (the 'x' command -> hxd.System.exit), capped
 # at TOTAL. Breaking early as soon as it dies makes iterations fast AND avoids killing it

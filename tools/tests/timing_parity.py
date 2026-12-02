@@ -30,7 +30,7 @@ import json, os, re, subprocess, sys, glob
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 SSFS = os.environ.get("SSF2_SSFS_DIR", os.path.join(ROOT, "..", "ssf2-ssfs"))
-BIN = os.path.join(ROOT, "build", "release", "peptide")
+BIN = os.path.join(ROOT, "build", "release", "peptide.exe" if os.name == "nt" else "peptide")
 
 
 def splits(char, outdir):

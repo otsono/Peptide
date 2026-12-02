@@ -46,7 +46,7 @@ import json, os, re, subprocess, sys, glob, collections
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 SSFS = os.environ.get("SSF2_SSFS_DIR", os.path.join(ROOT, "..", "ssf2-ssfs"))
-BIN = os.path.join(ROOT, "build", "release", "peptide")
+BIN = os.path.join(ROOT, "build", "release", "peptide.exe" if os.name == "nt" else "peptide")
 
 # Linkage families that are deliberately NOT art (AGENT_CONTEXT "SSF2 stage linkage
 # vocabulary"): collision geometry the engine renders invisibly, and scaffolding.
