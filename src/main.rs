@@ -2669,22 +2669,6 @@ fn connect_edit(
     // Commands are not processed until this is set (they buffer in TCP).
     let g_ready = code.globals.len();
     code.globals.push(hlbc::types::RefType(ty::boolean())); // Bool
-    // how many loads the game's own loader has been handed and not yet reported, and how many
-    // frames the commands below have waited on it. a command that loads content does so at
-    // once, on the frame it is read; the game never decodes two things at a time, so commands
-    // are held while its loader has work (see the gate in the per-frame receive)
-    let g_loading = code.globals.len();
-    code.globals.push(hlbc::types::RefType(ty::int()));
-    let g_waited = code.globals.len();
-    code.globals.push(hlbc::types::RefType(ty::int()));
-    let wait_limit_idx = add_int(code, LOADER_WAIT_FRAMES);
-    {
-        let functions = code.functions.clone();
-        if let Err(e) = inject_loader_count(code, g_loading) {
-            code.functions = functions;
-            eprintln!("inject_loader_count: skipped ({e}); commands do not wait for the game's loader");
-        }
-    }
     // one-shot guard: once a match goes live we tear down the leftover menu stack
     // (MainMenu/Local Play/etc.) so the match scene underneath becomes visible.
     let g_shown = code.globals.len();
@@ -3125,22 +3109,6 @@ fn connect_edit(
     ops.push(Opcode::GetGlobal { dst: rr(9), global: RefGlobal(g_ready) });
     let idx_jready = ops.len();
     ops.push(Opcode::JFalse { cond: rr(9), offset: 0 });               // not ready -> L_ORIG
-    // gate: the game's loader has work -> skip this frame (cmds buffer in TCP), for at most
-    // LOADER_WAIT_FRAMES frames; past that the count is taken to be wrong and is cleared
-    ops.push(Opcode::GetGlobal { dst: rr(16), global: RefGlobal(g_loading) });
-    ops.push(Opcode::Int { dst: rr(39), ptr: RefInt(zero_idx) });
-    ops.push(Opcode::JSGte { a: rr(39), b: rr(16), offset: 8 });        // nothing loading -> go on
-    ops.push(Opcode::GetGlobal { dst: rr(16), global: RefGlobal(g_waited) });
-    ops.push(Opcode::Int { dst: rr(39), ptr: RefInt(wait_limit_idx) });
-    ops.push(Opcode::JSGte { a: rr(16), b: rr(39), offset: 3 });        // waited long enough -> clear
-    ops.push(Opcode::Incr { dst: rr(16) });
-    ops.push(Opcode::SetGlobal { global: RefGlobal(g_waited), src: rr(16) });
-    let idx_jbusy = ops.len();
-    ops.push(Opcode::JAlways { offset: 0 });                            // busy -> L_ORIG
-    ops.push(Opcode::Int { dst: rr(39), ptr: RefInt(zero_idx) });
-    ops.push(Opcode::SetGlobal { global: RefGlobal(g_loading), src: rr(39) });
-    ops.push(Opcode::Int { dst: rr(39), ptr: RefInt(zero_idx) });
-    ops.push(Opcode::SetGlobal { global: RefGlobal(g_waited), src: rr(39) });
     // reveal-once: the mode's MATCH_STARTED flow removes the menu *background*, but
     // the menu *screens* (MainMenu) remain because we launched the mode without the
     // menu navigation that normally pops them. Once a match is live, destroy the
@@ -6073,7 +6041,6 @@ fn connect_edit(
     let n = ops.len() as i32;
     if let Opcode::JTrue { offset, .. } = &mut ops[1] { *offset = idx_recv as i32 - 2; }
     if let Opcode::JFalse { offset, .. } = &mut ops[idx_jready] { *offset = n - idx_jready as i32 - 1; }
-    if let Opcode::JAlways { offset } = &mut ops[idx_jbusy] { *offset = n - idx_jbusy as i32 - 1; }
     if let Opcode::JNull { offset, .. } = &mut ops[idx_jnull] { *offset = n - idx_jnull as i32 - 1; }
     if let Opcode::JSLt { offset, .. } = &mut ops[idx_jslt] { *offset = n - idx_jslt as i32 - 1; }
     if let Opcode::JAlways { offset, .. } = &mut ops[idx_e_jdone] { *offset = n - idx_e_jdone as i32 - 1; } // 'e' eval done -> L_ORIG
@@ -9797,39 +9764,6 @@ fn inject_error_socket_mirror(
     Ok(())
 }
 
-/// How many frames a session's commands wait at most for the game's loader to go quiet.
-const LOADER_WAIT_FRAMES: i32 = 600;
-
-/// Count the loads the game's own loader has been handed and has not yet reported: up when
-/// one is queued, down when its result is read. Both happen on the main thread.
-fn inject_loader_count(code: &mut Bytecode, g_loading: usize) -> anyhow::Result<()> {
-    use hlbc::types::RefGlobal;
-    let class = "pxf.io.$ThreadTaskManager";
-    let body = |code: &Bytecode, name: &str| -> anyhow::Result<usize> {
-        let fx = require_fn(code, name, Some(class))?;
-        function_index_by_findex(code, fx).ok_or_else(|| anyhow::anyhow!("{class}.{name} has no body"))
-    };
-    let queue = body(code, "queueTask")?;
-    let f = &mut code.functions[queue];
-    let r = Reg(add_regs(f, &[ty::int()]));
-    insert_ops_front(f, vec![
-        Opcode::GetGlobal { dst: r, global: RefGlobal(g_loading) },
-        Opcode::Incr { dst: r },
-        Opcode::SetGlobal { global: RefGlobal(g_loading), src: r },
-    ]);
-    let check = body(code, "checkForMessages")?;
-    let f = &mut code.functions[check];
-    // a result was read: the first test for "nothing to read" is passed
-    let read = f.ops.iter().position(|op| matches!(op, Opcode::JNull { .. }))
-        .ok_or_else(|| anyhow::anyhow!("the loader's results are not read the way they were"))?;
-    let r = Reg(add_regs(f, &[ty::int()]));
-    insert_ops_at(f, read + 1, vec![
-        Opcode::GetGlobal { dst: r, global: RefGlobal(g_loading) },
-        Opcode::Decr { dst: r },
-        Opcode::SetGlobal { global: RefGlobal(g_loading), src: r },
-    ])
-}
-
 /// Set g_ready=true at the start of MainMenu's constructor AND send a marker over
 /// the harness socket so we can see when the menu is built (= content loaded).
 #[allow(clippy::too_many_arguments)]
@@ -9843,26 +9777,9 @@ fn inject_ready_flag(
     // at DelayBasedNetworkMatch::delayBasedInputCheck → SIGSEGV), so resolve by name.
     let ttm_init = find_fn(code, "init", Some("pxf.io.$ThreadTaskManager"))
         .ok_or_else(|| anyhow::anyhow!("ThreadTaskManager.init not found"))?;
-    // the loader is started only if nothing has started it: a second start is a second worker
-    // on the one queue, and two loads decoding at once is something the game never does
-    let ttm_t = require_type(code, "pxf.io.$ThreadTaskManager")?;
-    let workers_f = require_field(code, "pxf.io.$ThreadTaskManager", "workers")?;
-    let array_t = require_type(code, "hl.types.ArrayObj")?;
-    let ttm_g = function_index_by_findex(code, ttm_init)
-        .and_then(|i| {
-            let f = &code.functions[i];
-            f.ops.iter().find_map(|op| match op {
-                Opcode::GetGlobal { dst, global } if f.regs[dst.0 as usize].0 == ttm_t => Some(*global),
-                _ => None,
-            })
-        })
-        .ok_or_else(|| anyhow::anyhow!("the loader's own state is not reached where it starts"))?;
-    let zero = hlbc::types::RefInt(add_int(code, 0));
     let fidx = function_index_by_findex(code, ctor_findex)
         .ok_or_else(|| anyhow::anyhow!("ctor @{ctor_findex} not found"))?;
     let f = &mut code.functions[fidx];
-    let started = add_regs(f, &[ttm_t, array_t, ty::int(), ty::int()]);
-    let (r_ttm, r_workers, r_count, r_zero) = (Reg(started), Reg(started + 1), Reg(started + 2), Reg(started + 3));
     let base = add_regs(f, &[ty::boolean(), sock_t, out_t, str_t, enc_t, ty::void()]);
     let (r_b, r_sock, r_out, r_str, r_enc, r_ret) =
         (Reg(base), Reg(base + 1), Reg(base + 2), Reg(base + 3), Reg(base + 4), Reg(base + 5));
@@ -9882,12 +9799,6 @@ fn inject_ready_flag(
         // even if our headless boot path skipped the normal init. (Verified: the
         // ONLY function that pops the task deque is init's spawned worker; without
         // it the `k` pool-key dump showed only private::common, never custom.)
-        Opcode::GetGlobal { dst: r_ttm, global: ttm_g },
-        Opcode::Field { dst: r_workers, obj: r_ttm, field: RefField(workers_f) },
-        Opcode::NullCheck { reg: r_workers },
-        Opcode::Field { dst: r_count, obj: r_workers, field: RefField(0) },
-        Opcode::Int { dst: r_zero, ptr: zero },
-        Opcode::JSLt { a: r_zero, b: r_count, offset: 1 }, // one is running: leave it be
         Opcode::Call0 { dst: r_ret, fun: RefFun(ttm_init) },
         // FAST BOOT: do NOT call loadInLocalUgc here — that scanned custom/ and loaded
         // EVERY custom character (the slow "loading all custom content" screen). We only
