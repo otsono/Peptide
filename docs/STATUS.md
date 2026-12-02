@@ -2667,7 +2667,7 @@ are catalogued in the two new sections above; the items here are the main conver
 - **rollback improvements: lost inputs come back quickly online, unverified online.** an
   online match that loses more input packets in a row than a packet repeats stands still for
   about 3 seconds, then carries on. with the option on, the missing inputs are asked for after
-  10 ticks with nothing newly confirmed, and every packet this side sends repeats enough earlier
+  10 ticks with nothing newly confirmed (then every 30 while that lasts), and every packet this side sends repeats enough earlier
   frames to cover the prediction limit (about 340 bytes a packet, from about 150). the first
   ends a wait on this side, the second ends one on the other side when it was this side's
   packets that were lost; an unpatched game answers the one and reads the other. neither
