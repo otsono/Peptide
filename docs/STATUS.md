@@ -2664,6 +2664,16 @@ are catalogued in the two new sections above; the items here are the main conver
     `--skip-check` is clean with 2 and 4 states in step and late, and `--same-inputs` gives the
     option-off checksums on every frame with 1 and 4 states. local evidence only: the online
     match against an unpatched game is still owed.
+- **rollback improvements: lost inputs come back quickly online, unverified online.** an
+  online match that loses more input packets in a row than a packet repeats stands still for
+  about 3 seconds, then carries on. with the option on, the missing inputs are asked for after
+  10 ticks with nothing newly confirmed, and every packet this side sends repeats enough earlier
+  frames to cover the prediction limit (about 340 bytes a packet, from about 150). the first
+  ends a wait on this side, the second ends one on the other side when it was this side's
+  packets that were lost; an unpatched game answers the one and reads the other. neither
+  changes what a frame is simulated with. the patch applies and a local match runs as before.
+  nothing online is measured: a session cannot run an online match, so it needs a match played
+  with it against a game without it.
   - **TODO: converted content under rollback is only measured on mario.** `--same-inputs` gives
     mario the same checksum on every frame with the option off and on (the rollback row at the
     top). `--skip-check --late` on mario is not measured, and no other converted fighter is.
