@@ -147,6 +147,11 @@ pub fn tail_control(
             break;
         }
         if let Ok(mut f) = std::fs::File::open(control) {
+            // a file shorter than what has been read was written over (the next session asking
+            // this one to exit): it is read from its start
+            if f.metadata().is_ok_and(|m| m.len() < offset) {
+                offset = 0;
+            }
             if f.seek(SeekFrom::Start(offset)).is_ok() {
                 let mut chunk = String::new();
                 if let Ok(n) = f.read_to_string(&mut chunk) {
@@ -209,8 +214,39 @@ pub fn pid_alive(pid: u32) -> bool {
     if pid == 0 { return false; }
     #[cfg(unix)]
     { unsafe { libc::kill(pid as i32, 0) == 0 } }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
+        use windows_sys::Win32::System::Threading::{GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+        unsafe {
+            let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if process.is_null() { return false; }
+            let mut code = 0u32;
+            let asked = GetExitCodeProcess(process, &mut code);
+            CloseHandle(process);
+            asked != 0 && code == STILL_ACTIVE as u32
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
     { std::path::Path::new(&format!("/proc/{pid}")).exists() }
+}
+
+/// End a process that would not go when asked.
+fn end_process(pid: u32) {
+    #[cfg(unix)]
+    unsafe { libc::kill(pid as i32, libc::SIGTERM); }
+    #[cfg(windows)]
+    unsafe {
+        use windows_sys::Win32::Foundation::CloseHandle;
+        use windows_sys::Win32::System::Threading::{OpenProcess, TerminateProcess, PROCESS_TERMINATE};
+        let process = OpenProcess(PROCESS_TERMINATE, 0, pid);
+        if !process.is_null() {
+            TerminateProcess(process, 1);
+            CloseHandle(process);
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
+    let _ = pid;
 }
 
 /// The session running in `dir`, if one still is. A stale meta file (the daemon died, or
@@ -262,14 +298,11 @@ pub fn end_pairing(p: &Pairing) {
         if !pid_alive(p.pid) { break; }
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
-    #[cfg(unix)]
-    unsafe {
-        if pid_alive(p.pid) { libc::kill(p.pid as i32, libc::SIGTERM); }
-        // the game only gets signalled if this session started it AND it outlived its daemon
-        if let Some(e) = p.engine_pid {
-            std::thread::sleep(std::time::Duration::from_millis(300));
-            if pid_alive(e) { libc::kill(e as i32, libc::SIGTERM); }
-        }
+    if pid_alive(p.pid) { end_process(p.pid); }
+    // the game is only ended if this session started it AND it outlived its daemon
+    if let Some(e) = p.engine_pid {
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        if pid_alive(e) { end_process(e); }
     }
     let _ = std::fs::remove_file(p.dir.join("meta"));
 }
