@@ -156,6 +156,8 @@ peptide/  (repo root — Cargo workspace; the `peptide` binary is the product)
 │   ├── make-app.sh             macOS: build peptide + wrap it in build/Peptide.app
 │   ├── make-win.sh             Cross-compile the Windows peptide.exe into build/windows/
 │   ├── run.sh / runseq.sh      Boot Fraymakers + send one / a sequence of console commands
+│   ├── lib.sh / procs.py       What differs per platform, for the shell and python harnesses
+│   │                          (engine binary, install folders, ending processes, following a log)
 │   ├── recipe.sh               Run a shareable .recipe (commands + #!char/#!gap directives)
 │   ├── rebuild-sandbag.sh      Quick: rebuild peptide + convert sandbag.ssf
 │   ├── tests/                  Test + parity harnesses and golden fixtures

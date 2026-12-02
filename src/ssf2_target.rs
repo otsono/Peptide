@@ -774,7 +774,7 @@ impl DebugTarget for Ssf2Target {
         let r = self.op(&format!("ADDCHAR\t{ch}\t{slot}"))?;
         Ok(format!("addCharacter {ch} → slot {slot}: {r}"))
     }
-    fn exit(&mut self) -> Result<()> { let _ = std::process::Command::new("pkill").args(["-f", "SSF2-patched"]).status(); Ok(()) }
+    fn exit(&mut self) -> Result<()> { crate::platform::end_processes_matching("SSF2-patched"); Ok(()) }
     fn load(&mut self) -> Result<String> { self.op("LOADED") }
 
     /// SSF2 matchStatus: cheap when idle (short-circuit if no live match), else the

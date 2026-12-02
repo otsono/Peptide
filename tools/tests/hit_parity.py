@@ -616,7 +616,7 @@ def one_fighter(cid, named_moves):
     project = next(iter(glob.glob(os.path.join(ROOT, "characters", cid, "*.fraytools"))), None)
     if project and "--no-pack" not in sys.argv:
         import subprocess
-        subprocess.run([os.path.join(ROOT, "build", "release", "peptide"), "pack", "--project", project],
+        subprocess.run([os.path.join(ROOT, "build", "release", "peptide.exe" if os.name == "nt" else "peptide"), "pack", "--project", project],
                        capture_output=True, check=False)
     # a move named on the command line is played by its inputs, as the sweep plays it (a name
     # the sweep does not know is taken as the inputs themselves)

@@ -71,47 +71,65 @@ fn gui_trace(tag: &str, msg: &str) {
 // ── Standalone transparent overlay (the separate debugger HUD floated over the game) ──
 // The GUI feeds it the same way the CLI session does: tee the engine stream to a log the
 // overlay tails. A separate process/window, so it never touches THIS Peptide window.
-static OVERLAY_LOG: std::sync::OnceLock<Mutex<std::fs::File>> = std::sync::OnceLock::new();
-static OVERLAY_SPAWNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// The overlay this window started, the log it reads, and the game it was told to follow.
+struct Overlay {
+    log: Option<std::fs::File>,
+    child: Option<crate::overlay::OverlayGuard>,
+    owners: &'static str,
+}
+static OVERLAY: Mutex<Overlay> = Mutex::new(Overlay { log: None, child: None, owners: "" });
+const SHOW_OVERLAY: &str = "@@overlay:show"; // bring the overlay back after it was closed
 
 fn overlay_log_path() -> std::path::PathBuf {
     crate::bridge::default_session_dir().join("gui-out.log")
 }
 
-/// Mirror one engine line into the overlay's tail log (no-op until the overlay is spawned).
+/// The window owner names of the game the console is attached to: the overlay follows those.
+fn overlay_owners() -> &'static str {
+    if engine_is_ssf2() { "ssf2" } else { "fraymakers,hl" }
+}
+
+/// Mirror one engine line into the overlay's tail log (no-op until an overlay was started).
 fn tee_overlay(raw: &str) {
-    if let Some(f) = OVERLAY_LOG.get() {
-        if let Ok(mut g) = f.lock() {
+    if let Ok(mut o) = OVERLAY.lock() {
+        if let Some(f) = o.log.as_mut() {
             use std::io::Write;
-            let _ = writeln!(g, "{raw}");
+            let _ = writeln!(f, "{raw}");
         }
     }
 }
 
-/// Spawn the standalone overlay process once per GUI run (it watchdogs our pid and self-
-/// exits when we die). Opt out with PEPTIDE_OVERLAY=0.
-fn spawn_standalone_overlay() {
-    if std::env::var("PEPTIDE_OVERLAY").map(|v| v == "0").unwrap_or(false) {
-        return;
-    }
-    if OVERLAY_SPAWNED.swap(true, Ordering::SeqCst) {
-        return;
-    }
+/// Put the overlay over the game the console is attached to, unless one is already there. It is
+/// started again when it was closed, and replaced when it follows the other engine's game.
+/// `fresh`: a session has just connected, so a new overlay starts from an empty log; without it
+/// a reopened overlay reads the session's log from the top and shows what the closed one did.
+/// It watchdogs our pid and exits when we do. Opt out with PEPTIDE_OVERLAY=0.
+fn show_overlay(fresh: bool) {
+    let owners = overlay_owners();
+    let old = {
+        let Ok(mut o) = OVERLAY.lock() else { return };
+        if o.owners == owners && o.child.as_mut().is_some_and(|c| c.running()) {
+            return;
+        }
+        o.child.take()
+    };
+    drop(old); // closes it, which can take a moment: not while the log is held
     let path = overlay_log_path();
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    if let Ok(f) = std::fs::OpenOptions::new().create(true).write(true).truncate(true).open(&path) {
-        let _ = OVERLAY_LOG.set(Mutex::new(f));
+    let Ok(mut o) = OVERLAY.lock() else { return };
+    if fresh || o.log.is_none() {
+        let _ = std::fs::write(&path, "");
     }
-    if let Ok(exe) = std::env::current_exe() {
-        let _ = std::process::Command::new(exe)
-            .arg("overlay").arg("--log").arg(&path)
-            .arg("--parent").arg(std::process::id().to_string())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn();
+    if o.log.is_none() {
+        // appended to, as the lines SSF2 pushes are: the two writers never overwrite each other
+        o.log = std::fs::OpenOptions::new().create(true).append(true).open(&path).ok();
     }
+    // SSF2's state changes and script errors arrive unasked, and are written here as they do
+    crate::ssf2_bridge::set_push_log(path.clone());
+    o.owners = owners;
+    o.child = crate::overlay::spawn_for_session(&path, &[], owners);
 }
 // Screen-router verbs (Home / Setup / Converter / FrayTools Hook). Heavy work
 // (conversion, FrayTools, file dialogs) runs on a worker thread and posts
@@ -192,6 +210,7 @@ pub fn launch() -> std::io::Result<()> {
                         // SSF2 stopped answering — treat it as gone: tear down + tell
                         // the page (no auto-reconnect; SSF2 has no reconnect path).
                         ssf2_misses = 0;
+                        tee_overlay("[engine stream ended]"); // its overlay goes with it
                         GUI_ENGINE.store(0, Ordering::Relaxed);
                         if let Some(mut c) = poll_cleanup.lock().ok().and_then(|mut g| g.take()) { c.dispose(); }
                         let _ = poll_proxy.send_event(Ev::Js(
@@ -336,6 +355,8 @@ pub fn launch() -> std::io::Result<()> {
                 // the SSF2 menu (no spawn) — the user drives it from the console.
                 let chosen = boot_char(b, BOOT_SSF2);
                 thread::spawn(move || boot_ssf2(cl, px, chosen));
+            } else if b == SHOW_OVERLAY {
+                thread::spawn(|| show_overlay(false));
             } else if b == DISCONNECT {
                 thread::spawn(move || disconnect_engine(w, cl, px));
             } else if let Some(slot) = b.strip_prefix("@@icon:") {
@@ -435,11 +456,12 @@ pub fn launch() -> std::io::Result<()> {
                 }
                 let _ = webview.evaluate_script(&js);
             }
-            // A session connected: spawn the standalone transparent debugger overlay over
+            // A session connected: put the standalone transparent debugger overlay over
             // the game (a separate process/window — does NOT touch this Peptide window).
             // Once per connection; the overlay watchdogs our pid and self-exits when we do.
             Event::UserEvent(Ev::Overlay(true)) => {
-                spawn_standalone_overlay();
+                // off this thread: replacing one that follows the other game waits for it to close
+                thread::spawn(|| show_overlay(true));
             }
             // F8 toggles overlay (always-on-top) live, so you can pop the console on top of the
             // game and drop it back without relaunching (peptide todo #8).
@@ -1586,6 +1608,7 @@ fn disconnect_engine(writer: SharedWriter, cleanup: SharedCleanup, proxy: EventL
         *g = None;
     }
     if let Some(mut c) = cleanup.lock().ok().and_then(|mut g| g.take()) { c.dispose(); }
+    tee_overlay("[engine stream ended]"); // the overlay closes with the engine it was over
     GUI_ENGINE.store(0, Ordering::Relaxed);
     let _ = proxy.send_event(Ev::Js("window.onManualDisconnect && onManualDisconnect()".into()));
 }
@@ -1751,7 +1774,10 @@ fn handle_command(text: &str, writer: &SharedWriter, proxy: &EventLoopProxy<Ev>)
                 match crate::debug_target::run_command(&mut target, &cmd) {
                     Ok(Some(reply)) => route_ssf2_line(&reply, &px),
                     Ok(None) => {}
-                    Err(e) => { let _ = px.send_event(Ev::Line(format!("SYS:ERR:{e}"))); }
+                    Err(e) => {
+                        tee_overlay(&format!("<< ERR: {e}")); // counted by the overlay, as a session's is
+                        let _ = px.send_event(Ev::Line(format!("SYS:ERR:{e}")));
+                    }
                 }
             }
         });

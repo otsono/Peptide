@@ -133,7 +133,7 @@ def victims(cid, moves):
     import glob, subprocess
     project = next(iter(glob.glob(os.path.join(ROOT, "characters", cid, "*.fraytools"))), None)
     if project and "--no-pack" not in sys.argv:
-        subprocess.run([os.path.join(ROOT, "build", "release", "peptide"), "pack", "--project", project],
+        subprocess.run([os.path.join(ROOT, "build", "release", "peptide.exe" if os.name == "nt" else "peptide"), "pack", "--project", project],
                        capture_output=True, check=False)
     s = V.Ssf2Engine(f"vfreeze-ssf2-{cid}")
     if s.boot(["--char", f"{cid},{cid}", "--stage", V.CHAR_STAGE_SSF2]) is None or s.wait(("ANIM:",), 120) is None:

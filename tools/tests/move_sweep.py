@@ -30,13 +30,15 @@ Usage:
   tools/tests/move_sweep.py compare       # compare the two saved sweeps
   tools/tests/move_sweep.py both --only jab,aerial_forward
 
-Each engine's sweep is saved to /tmp/peptide_sweep_<engine>.json so the two halves can be run
+Each engine's sweep is saved to the temp folder as peptide_sweep_<engine>.json so the two halves can be run
 against separate sessions and compared afterwards.
 """
-import json, os, re, subprocess, sys, time
+import json, os, re, shutil, subprocess, sys, time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-BIN = os.path.join(ROOT, "build", "release", "peptide")
+sys.path.insert(0, os.path.join(ROOT, "tools"))
+import procs as P
+BIN = P.exe(os.path.join(ROOT, "build", "release", "peptide"))
 
 # ── the fixture, in each engine's own units ──────────────────────────────────
 # The source geometry is authored once (test_fixture.rs) and the converter scales it, so these
@@ -201,7 +203,7 @@ def tell(engine, cmd):
 
 
 def log_path(engine):
-    return os.environ.get(f"PEPTIDE_{engine.upper()}_LOG", f"/tmp/sweep_{engine}.log")
+    return os.environ.get(f"PEPTIDE_{engine.upper()}_LOG", P.tmp(f"sweep_{engine}.log"))
 
 
 def read_log(engine):
@@ -455,7 +457,7 @@ def sweep(engine, only=None):
             flag = f"  (input reached {row['animation']})"
         print(f"  {name:22} {row['frames']:>4} frames  dx={row['travel_x']:>7.1f}"
               f"  {row['animation'] or '-':22}{flag}")
-    path = f"/tmp/peptide_sweep_{engine}.json"
+    path = P.tmp(f"peptide_sweep_{engine}.json")
     with open(path, "w") as f:
         json.dump(out, f, indent=1)
     print(f"\nwrote {path}")
@@ -508,8 +510,8 @@ def compare():
       naming     animations.jsonc's ssf2_to_fm, which says what each SSF2 animation becomes
     """
     try:
-        fm = {r["move"]: r for r in json.load(open("/tmp/peptide_sweep_fm.json"))}
-        ss = {r["move"]: r for r in json.load(open("/tmp/peptide_sweep_ssf2.json"))}
+        fm = {r["move"]: r for r in json.load(open(P.tmp("peptide_sweep_fm.json")))}
+        ss = {r["move"]: r for r in json.load(open(P.tmp("peptide_sweep_ssf2.json")))}
     except FileNotFoundError as e:
         print(f"missing a sweep: {e}. run both engines first.")
         return 1
@@ -592,11 +594,11 @@ BOOT_READY = {"fm": "auto-launching|READY|CRASH", "ssf2": "auto-launching|never 
 def shutdown():
     """Leave no engine running. Two at once fight over the bridge port."""
     for pat in ("peptide session", "peptide ssf2 session"):
-        subprocess.run(["pkill", "-f", pat], capture_output=True)
-    for pat in ("Fraymakers", "SSF2-patched"):
-        subprocess.run(["pkill", "-9", "-f", pat], capture_output=True)
-    subprocess.run(["rm", "-rf", os.path.expanduser("~/.peptide/session")], capture_output=True)
-    time.sleep(3)
+        P.end(cmdline=pat)
+    P.end(cmdline=P.SSF2, hard=True)
+    P.end_and_wait(name=P.ENGINE, hard=True)
+    P.end_and_wait(cmdline=P.SSF2)
+    shutil.rmtree(P.session_dir(), ignore_errors=True)
 
 
 def boot(engine, timeout=300):
