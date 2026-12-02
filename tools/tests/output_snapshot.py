@@ -13,7 +13,7 @@ usage: tools/tests/output_snapshot.py --save before
 import argparse, concurrent.futures as cf, difflib, hashlib, json, os, shutil, subprocess, sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-BIN = os.environ.get("PEPTIDE_BIN") or os.path.join(ROOT, "build", "release", "peptide")
+BIN = os.environ.get("PEPTIDE_BIN") or os.path.join(ROOT, "build", "release", "peptide.exe" if os.name == "nt" else "peptide")
 SNAP = os.path.join(ROOT, "build", "snapshots")
 TEXT = (".hx", ".entity", ".json", ".meta", ".fraytools", ".palettes")
 

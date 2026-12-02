@@ -483,6 +483,7 @@
       <div class="connmenu" id="connmenu" style="display:none">
         <button onclick="connMenuLaunch()">Connect / switch engine…</button>
         <button onclick="closeConnMenu(); publishPick()">Publish a project…</button>
+        <button id="connmenu-overlay" onclick="closeConnMenu(); ipcSend('@@overlay:show')" title="Bring back the overlay over the game after closing it">Show overlay</button>
         <button id="connmenu-disconnect" onclick="connMenuDisconnect()">Disconnect</button>
       </div>
     </div>
@@ -2057,6 +2058,7 @@
     const m=$("connmenu");
     const show = m.style.display==="none" || m.style.display==="";
     $("connmenu-disconnect").style.display = connected ? "" : "none";
+    $("connmenu-overlay").style.display = connected ? "" : "none";
     m.style.display = show ? "flex" : "none";
   }
   function closeConnMenu(){ const m=$("connmenu"); if(m) m.style.display="none"; }

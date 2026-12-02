@@ -780,13 +780,27 @@ hits p1 40 down:8 down+attack:3        # p0's input timeline plays INSIDE the wa
 
 ### the debugger overlay (a HUD that floats over the game)
 
-`peptide overlay` is a standalone, semi-transparent, click-through HUD that floats on top of
+`peptide overlay` is a standalone, semi-transparent HUD that floats on top of
 the running game and shows the live state (current animation) plus the `SCRIPTERR:` error
 stream. it's a separate process/window, not the Peptide GUI, so it works the same whether the
 session was started from the CLI (`peptide session`) or the GUI. both session paths spawn it
 for you and it self-exits when the engine/session dies. opt out with `--no-overlay` or
-`PEPTIDE_OVERLAY=0`. on macOS it pins to the Fraymakers window and follows it; on other
-platforms it shows as a fixed-position HUD (the per-platform window-find is the open piece).
+`PEPTIDE_OVERLAY=0`. on macOS and Windows it pins to its session's game window (Fraymakers or
+SSF2), follows it, and stays just above it in the window order, so it drops behind whatever you
+bring in front of the game; on Windows it also hides while the game is minimized. on Linux it
+shows as a fixed-position HUD (the window-find there is the open piece).
+
+it takes the mouse but never the keyboard focus, so the game keeps your input:
+
+| to | do |
+|---|---|
+| move it | drag the panel (it stops at the game window's edges) |
+| resize it | drag the bottom-right corner (no larger than the game window) |
+| collapse it | `–` in its header: it becomes a round icon showing the error count. click the icon to reopen, drag it to move |
+| close it | `×` in its header |
+| get it back | "Show overlay" in the GUI's connection menu, or the next session |
+
+its place, size and collapsed state carry over to the next overlay.
 
 it reads the session's `out.log`, so anything the engine surfaces into that log shows up: the
 error half is per-engine (Fraymakers surfaces trapped script errors as `SCRIPTERR:` via the

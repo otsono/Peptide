@@ -24,7 +24,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 import verify as V
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-BIN = os.path.join(ROOT, "build", "release", "peptide")
+BIN = os.path.join(ROOT, "build", "release", "peptide.exe" if os.name == "nt" else "peptide")
 OUT = os.path.join(ROOT, "build", "verify", "boxes")
 INPUTS = ["attack", "right+attack", "up+attack", "down+attack", "special", "right+special",
           "up+special", "down+special", "jump:3 attack", "jump:3 up+attack", "jump:3 down+attack"]

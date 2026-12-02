@@ -57,6 +57,9 @@ windows-sys = { version = "0.59", features = [
     "Win32_Storage_FileSystem",
     "Win32_System_Console",
     "Win32_System_Threading",  # whether a session's process is still there, and ending one
+    "Win32_UI_WindowsAndMessaging", # the overlay: find the game's window and sit just above it
+    "Win32_Graphics_Gdi",      # ClientToScreen, for where the game's client area is on screen
+    "Win32_System_Diagnostics_ToolHelp", # the running processes, to end a game by where it runs from
 ] }
 
 

@@ -23,18 +23,49 @@
     font-size: 11px;
     line-height: 1.35;
     box-shadow: 0 4px 18px rgba(0,0,0,0.45);
+    /* the whole panel is the handle it is dragged by */
+    position: relative; cursor: move; touch-action: none;
   }
   #hdr {
     display: flex; align-items: center; gap: 6px;
     font-weight: 600; letter-spacing: .5px; color: #9aa3b2;
     font-size: 10px; text-transform: uppercase; margin-bottom: 5px;
   }
+  #hdr .gap { flex: 1; }
+  #hdr button {
+    all: unset; cursor: pointer; width: 16px; height: 16px; line-height: 15px; text-align: center;
+    border-radius: 4px; font-size: 14px; color: #9aa3b2; margin: -3px 0;
+  }
+  #hdr button:hover { background: rgba(255,255,255,0.14); color: #fff; }
+  #close { margin-right: -4px; }
+  /* collapsed: the window is the size of this icon, and the panel is put away */
+  #icon {
+    display: none; position: absolute; inset: 4px; box-sizing: border-box;
+    align-items: center; justify-content: center; cursor: pointer; touch-action: none;
+    background: rgba(12, 13, 18, 0.72); border: 1px solid rgba(255,255,255,0.16); border-radius: 50%;
+    color: #d7dae0; font-size: 12px; font-weight: 600;
+  }
+  #icon:hover { border-color: rgba(255,255,255,0.4); }
+  #icon .pip { width: 9px; height: 9px; border-radius: 50%; background: #4ad07a; box-shadow: 0 0 6px #4ad07a; }
+  #icon.stale .pip { background: #6b7280; box-shadow: none; }
+  /* with errors it shows how many, in their colour */
+  #icon.errs { color: #ff8a8a; border-color: rgba(255,138,138,0.55); }
+  #icon.errs .pip { display: none; }
+  body.collapsed #panel { display: none; }
+  body.collapsed #icon { display: flex; }
+  /* the corner it is resized from */
+  #grip {
+    position: absolute; right: 0; bottom: 0; width: 16px; height: 16px;
+    cursor: nwse-resize; touch-action: none; border-bottom-right-radius: 10px;
+    background: linear-gradient(135deg, transparent 0 55%, rgba(255,255,255,0.28) 55% 62%,
+      transparent 62% 74%, rgba(255,255,255,0.28) 74% 81%, transparent 81%);
+  }
   #dot { width: 7px; height: 7px; border-radius: 50%; background: #4ad07a; box-shadow: 0 0 6px #4ad07a; }
   #dot.stale { background: #6b7280; box-shadow: none; }
   #state { color: #7fd4ff; }
   #state b { color: #d7dae0; font-weight: 600; }
   #errwrap { margin-top: 6px; display: flex; flex-direction: column; min-height: 0; flex: 1; }
-  #errs { display: flex; flex-direction: column; gap: 3px; overflow: hidden; min-height: 0; }
+  #errs { display: flex; flex-direction: column; gap: 3px; overflow: hidden; min-height: 0; flex: 1; }
   /* An engine error is a sentence, not a token: let it WRAP rather than run off the edge, and
      hang the continuation lines so it still reads as one message in a list of them. Breaking is
      between words only -- a path or an identifier stays whole and is allowed to overrun rather
@@ -55,19 +86,21 @@
 </head>
 <body>
   <div id="panel">
-    <div id="hdr"><span id="dot"></span><span>peptide overlay</span></div>
+    <div id="hdr"><span id="dot"></span><span>peptide overlay</span><span class="gap"></span><button id="collapse" title="Collapse to an icon">–</button><button id="close" title="Close the overlay">×</button></div>
     <div id="state">state <b id="anim">—</b></div>
     <div id="errwrap">
       <div><span id="count">0</span> script errors</div>
       <div id="flood" style="display:none">This many errors slows the game down: each one is logged and drawn in its console. Fix what is raising them, or relaunch with "Surface script errors in-game" unticked.</div>
       <div id="errs"><div class="empty">no errors</div></div>
     </div>
+    <div id="grip" title="Drag to resize"></div>
   </div>
+  <div id="icon" title="Peptide overlay: click to open, drag to move"><span class="pip"></span><span id="iconcount"></span></div>
 
 <script>
   var errCount = 0;
   var recent = [];          // last N unique-ish error lines
-  var MAX = 6;         // what fits the panel's height once a long one wraps to two lines
+  var MAX = 40;        // kept; how many of them are drawn is what fits the panel
   var lastBeat = Date.now();
   var FLOOD = 200;     // errors past which the logging itself is costing frames
   var drawPending = false;
@@ -83,18 +116,68 @@
   function renderErrs(){
     var box = document.getElementById('errs');
     document.getElementById('count').textContent = errCount;
+    document.getElementById('icon').classList.toggle('errs', errCount > 0);
+    document.getElementById('iconcount').textContent = errCount > 0 ? (errCount > 99 ? '99+' : errCount) : '';
     document.getElementById('flood').style.display = errCount >= FLOOD ? '' : 'none';
     if (!recent.length){ box.innerHTML = '<div class="empty">no errors</div>'; return; }
-    // the warning takes the room of the oldest lines
-    var shown = errCount >= FLOOD ? recent.slice(-3) : recent;
-    box.innerHTML = shown.map(function(e){
+    var rows = recent.map(function(e){
       // split "loc: message" so the file:line is highlighted
       var m = e.match(/^([^ ]+?:[^ ]*?:?\d*):?\s*(.*)$/);
       var loc = m ? m[1] : '';
       var msg = m ? m[2] : e;
       return '<div class="err"><span class="loc">'+esc(loc)+'</span> '+esc(msg)+'</div>';
-    }).join('');
+    });
+    // the newest that fit the panel at the size it is now: the oldest give way first
+    box.innerHTML = rows.join('');
+    while (rows.length > 1 && box.scrollHeight > box.clientHeight){
+      rows.shift();
+      box.innerHTML = rows.join('');
+    }
   }
+  window.addEventListener('resize', drawSoon);
+
+  // ── the overlay's own controls: the host moves and sizes the window, inside the game's ──
+  function post(m){ if (window.ipc && window.ipc.postMessage) window.ipc.postMessage(m); }
+  // a press on `el` followed by a drag reports how far the pointer is from where it went down
+  // let go without having moved, it was a click, and `click` is called instead
+  function drags(el, verb, skip, click){
+    el.addEventListener('pointerdown', function(e){
+      if (e.button !== 0 || (skip && skip(e))) return;
+      e.preventDefault(); e.stopPropagation();
+      var x0 = e.screenX, y0 = e.screenY, id = e.pointerId, far = false;
+      el.setPointerCapture(id);
+      post('grab');
+      function move(ev){
+        var dx = ev.screenX - x0, dy = ev.screenY - y0;
+        if (Math.abs(dx) > 3 || Math.abs(dy) > 3) far = true;
+        if (far || !click) post(verb + ' ' + dx + ' ' + dy);
+      }
+      function up(ev){
+        // where it was let go counts: the last move before it may not have been reported
+        if (ev.type === 'pointerup') move(ev);
+        el.removeEventListener('pointermove', move);
+        el.removeEventListener('pointerup', up);
+        el.removeEventListener('pointercancel', up);
+        try { el.releasePointerCapture(id); } catch (_) {}
+        post('done');
+        if (click && !far && ev.type === 'pointerup') click();
+      }
+      el.addEventListener('pointermove', move);
+      el.addEventListener('pointerup', up);
+      el.addEventListener('pointercancel', up);
+    });
+  }
+  drags(document.getElementById('grip'), 'size');
+  drags(document.getElementById('panel'), 'move', function(e){ return e.target.closest('button, #grip'); });
+  drags(document.getElementById('icon'), 'move', null, function(){ post('expand'); });
+  document.getElementById('close').addEventListener('click', function(){ post('close'); });
+  document.getElementById('collapse').addEventListener('click', function(){ post('collapse'); });
+  // the host says which of the two is showing (it sizes the window to match), and is asked at the start
+  window.setCollapsed = function(on){
+    document.body.classList.toggle('collapsed', !!on);
+    if (!on) drawSoon();
+  };
+  post('ready');
 
   // Called by the host for each engine/log line.
   window.push = function(raw){
@@ -123,6 +206,7 @@
   setInterval(function(){
     var stale = (Date.now() - lastBeat) > 4000;
     document.getElementById('dot').classList.toggle('stale', stale);
+    document.getElementById('icon').classList.toggle('stale', stale);
   }, 1000);
 </script>
 </body>

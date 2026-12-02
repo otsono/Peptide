@@ -577,8 +577,112 @@ pub fn keep_behind(pid: u32) {
     });
 }
 
-#[cfg(not(target_os = "macos"))]
+/// The same on Windows: the window that was in front when the game was launched is brought back
+/// each time a window of the game's process takes its place.
+#[cfg(windows)]
+pub fn keep_behind(pid: u32) {
+    if let Some(watch) = keep_behind_watch(pid, std::time::Duration::from_secs(90)) {
+        std::thread::spawn(watch);
+    }
+}
+
+/// The watch [`keep_behind`] runs, for a caller that has nothing else to stay alive for (a
+/// command that only launches the game) to run itself. None when there is nothing to put back.
+#[cfg(windows)]
+pub fn keep_behind_watch(pid: u32, at_most: std::time::Duration) -> Option<impl FnOnce() + Send + 'static> {
+    use std::time::{Duration, Instant};
+    use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetForegroundWindow, GetWindowThreadProcessId, IsWindow, SetForegroundWindow,
+    };
+    /// the window in front, with the process and the thread it belongs to
+    fn front() -> Option<(isize, u32, u32)> {
+        unsafe {
+            let window = GetForegroundWindow();
+            if window.is_null() { return None }
+            let mut pid = 0u32;
+            let thread = GetWindowThreadProcessId(window, &mut pid);
+            Some((window as isize, pid, thread))
+        }
+    }
+    let (was, was_pid, _) = front()?;
+    // one of this program's own windows in front is a launch from Peptide's window: left alone
+    if was_pid == pid || was_pid == std::process::id() { return None }
+    Some(move || {
+        let start = Instant::now();
+        let mut put_back: Option<Instant> = None;
+        while start.elapsed() < at_most && crate::session::pid_alive(pid) {
+            if put_back.is_some_and(|t| t.elapsed() > Duration::from_secs(8)) { break }
+            if let Some((_, now, game_thread)) = front() {
+                if now == pid {
+                    unsafe {
+                        if IsWindow(was as _) == 0 { break }
+                        // only the thread that has the foreground may hand it on, so this one
+                        // shares the game's input state for the length of the call
+                        let me = GetCurrentThreadId();
+                        AttachThreadInput(me, game_thread, 1);
+                        SetForegroundWindow(was as _);
+                        AttachThreadInput(me, game_thread, 0);
+                    }
+                    put_back.get_or_insert(Instant::now());
+                }
+            }
+            // no event says a window came forward: a short poll is the only way to see it
+            std::thread::sleep(Duration::from_millis(150));
+        }
+    })
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
 pub fn keep_behind(_pid: u32) {}
+
+// ─── Ending a game by where it runs from ───────────────────────────────────────────
+
+/// End every process whose program path has `fragment` in it (the staged copy of a game is known
+/// by the folder it runs from, whoever started it).
+#[cfg(unix)]
+pub fn end_processes_matching(fragment: &str) {
+    let _ = std::process::Command::new("pkill").args(["-f", fragment]).status();
+}
+
+#[cfg(windows)]
+pub fn end_processes_matching(fragment: &str) {
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
+    };
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, QueryFullProcessImageNameW, TerminateProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+        PROCESS_TERMINATE,
+    };
+    let fragment = fragment.to_lowercase();
+    unsafe {
+        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snapshot == INVALID_HANDLE_VALUE { return }
+        let mut entry: PROCESSENTRY32W = std::mem::zeroed();
+        entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+        let mut more = Process32FirstW(snapshot, &mut entry);
+        while more != 0 {
+            let pid = entry.th32ProcessID;
+            more = Process32NextW(snapshot, &mut entry);
+            if pid == 0 || pid == std::process::id() { continue }
+            let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE, 0, pid);
+            if process.is_null() { continue }
+            let mut path = [0u16; 1024];
+            let mut len = path.len() as u32;
+            if QueryFullProcessImageNameW(process, 0, path.as_mut_ptr(), &mut len) != 0
+                && String::from_utf16_lossy(&path[..len as usize]).to_lowercase().contains(&fragment)
+            {
+                TerminateProcess(process, 1);
+            }
+            CloseHandle(process);
+        }
+        CloseHandle(snapshot);
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
+pub fn end_processes_matching(_fragment: &str) {}
 
 #[cfg(test)]
 mod tests {

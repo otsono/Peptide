@@ -197,7 +197,7 @@ def check_char(cid):
     # The converter writes the dump to the platform temp dir (Rust std::env::temp_dir,
     # = $TMPDIR on macOS, not always /tmp). Resolve the same way, and fall back to /tmp.
     ssf2_path = os.path.join(tempfile.gettempdir(), f"parity_{cid}_ssf2.json")
-    if not os.path.exists(ssf2_path) and os.path.exists(f"/tmp/parity_{cid}_ssf2.json"):
+    if not os.path.exists(ssf2_path) and os.name != "nt" and os.path.exists(f"/tmp/parity_{cid}_ssf2.json"):
         ssf2_path = f"/tmp/parity_{cid}_ssf2.json"
     if not os.path.exists(ssf2_path):
         print(f"[{cid}] SKIP — no {ssf2_path} (run: DUMP_PARITY=1 ssf2_converter {cid}.ssf)")
