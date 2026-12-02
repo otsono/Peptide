@@ -2584,6 +2584,10 @@ are catalogued in the two new sections above; the items here are the main conver
   - an override takes at most six arguments, and an instance function only.
   - a function can only call the ones written above it in its script, and a script has `Math`
     (abs, min, max, floor, ceil, round) on both engines but not the rest of the language's library.
+  - unlocked fps holds the camera still while a match waits (an online one waiting for the
+    other side's inputs runs no tick): measured with the stall aid, the camera glides while the
+    match runs and sits on the latest tick's place through a 160-frame wait. the fighters held
+    already.
   - unlocked fps is a script (`injections/built-in/unlocked-fps`): the camera and the pace of
     drawing. tracking every object from script took about twice the CPU and the frame rate did
     not rise, so that half is a native part its manifest names.

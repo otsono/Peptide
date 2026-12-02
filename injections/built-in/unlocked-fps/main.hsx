@@ -89,10 +89,28 @@ function putCameraBack() {
   }
 }
 
+// a match that is waiting (an online one, for the other side's inputs) runs no tick, and the
+// clock goes on to where the next tick was due and starts over. the amount going backwards with
+// no tick in between is that: the camera stays where the latest tick put it until one runs
+var amountDrawn = 0;       // how far toward the next tick the last frame was drawn
+var tickOverdue = false;   // a tick was due and did not run
+
+function noteTick() {
+  amountDrawn = 0;
+  tickOverdue = false;
+}
+
 function drawCameraBetween() {
   if (camera != null && cameraPass == tickPass && cameraSteady) {
-    cameraAt(sinceTick());
-    cameraBlended = true;
+    var amount = sinceTick();
+    if (amount < amountDrawn) {
+      tickOverdue = true;
+    }
+    amountDrawn = amount;
+    if (!tickOverdue) {
+      cameraAt(amount);
+      cameraBlended = true;
+    }
   }
 }
 
@@ -119,6 +137,7 @@ Peptide.addEventListener(PeptideEvent.TICK_START, function(event) {
     tickPass = pass;
   }
   ticksThisPass += 1;
+  noteTick();
 });
 
 // a drawn frame begins: put the camera back where the last tick left it, before the game runs
