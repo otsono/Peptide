@@ -7803,6 +7803,12 @@ fn inject_rollback_improvements(code: &mut Bytecode) -> anyhow::Result<()> {
             eprintln!("inject_rollback_improvements: injected inputs are not remembered per frame ({e})");
         }
     }
+    if std::env::var("PEPTIDE_ROLLBACK_SIM_STALL").map(|v| v == "1").unwrap_or(false) {
+        match inject_rollback_sim_stall(code) {
+            Ok(()) => eprintln!("connect_edit: the local match can be made to wait for inputs (test aid)"),
+            Err(e) => eprintln!("inject_rollback_improvements: the local match cannot be stalled ({e})"),
+        }
+    }
     if std::env::var("PEPTIDE_ROLLBACK_SIM_RANDOM").map(|v| v == "1").unwrap_or(false) {
         match inject_rollback_sim_random(code) {
             Ok(()) => eprintln!("connect_edit: the local match confirms its frames late (test aid)"),
@@ -8055,6 +8061,56 @@ fn inject_rollback_sim_random(code: &mut Bytecode) -> anyhow::Result<()> {
         Opcode::Int { dst: r, ptr: minus_one },
         Opcode::SetField { obj: st, field: RefField(rate_f), src: r },
     ]);
+    Ok(())
+}
+
+/// Test aid (`PEPTIDE_ROLLBACK_SIM_STALL=1`, with the random confirm above): the local match that
+/// rolls back can be made to wait for inputs that do not come, the way an online one does when
+/// the other side falls silent. Writing a count to the match's `popStateTime` from `e` holds
+/// every confirmation back for that many passes of the match; the match runs on to its
+/// prediction limit and stands still there until the count runs out.
+fn inject_rollback_sim_stall(code: &mut Bytecode) -> anyhow::Result<()> {
+    use crate::asm::Asm;
+    use hlbc::types::{RefField, RefInt};
+    let class = "pxf.core.SimulatedRollbackNetworkMatch";
+    let statics = "pxf.core.$SimulatedRollbackNetworkMatch";
+    let statics_t = require_type(code, statics)?;
+    let rate_f = require_field(code, statics, "CONFIRM_FRAME_RATE")?;
+    let count_f = require_field(code, class, "popStateTime")?;
+    let never = RefInt(add_int(code, 1 << 20));
+    let random = RefInt(add_int(code, -1));
+    let zero = RefInt(add_int(code, 0));
+    let fx = require_fn(code, "rollbackInputChecks", Some(class))?;
+    let fidx = function_index_by_findex(code, fx).ok_or_else(|| anyhow::anyhow!("{class}.rollbackInputChecks has no body"))?;
+    let f = &mut code.functions[fidx];
+    let g = f.ops.iter().find_map(|op| match op {
+        Opcode::GetGlobal { dst, global } if f.regs[dst.0 as usize].0 == statics_t => Some(*global),
+        _ => None,
+    }).ok_or_else(|| anyhow::anyhow!("the local match's settings are not reached"))?;
+    let mut a = Asm::new(f.regs.len() as u32);
+    let (st, left, left_f, none, rate) = (a.reg(statics_t), a.reg(ty::int()), a.reg(ty::float()), a.reg(ty::int()), a.reg(ty::int()));
+    let (running, held) = (a.label(), a.label());
+    a.op(Opcode::Field { dst: left_f, obj: Reg(0), field: RefField(count_f) });
+    a.op(Opcode::ToInt { dst: left, src: left_f });
+    a.op(Opcode::Int { dst: none, ptr: zero });
+    a.jsgte(none, left, running);
+    a.op(Opcode::Decr { dst: left });
+    a.op(Opcode::ToSFloat { dst: left_f, src: left });
+    a.op(Opcode::SetField { obj: Reg(0), field: RefField(count_f), src: left_f });
+    a.op(Opcode::GetGlobal { dst: st, global: g });
+    a.op(Opcode::Int { dst: rate, ptr: never });
+    a.op(Opcode::SetField { obj: st, field: RefField(rate_f), src: rate });
+    a.jalways(held);
+    a.place(running);
+    // no count: confirmations come at random again (no tick runs while the match waits, so
+    // the random confirm's own write would never undo the hold)
+    a.op(Opcode::GetGlobal { dst: st, global: g });
+    a.op(Opcode::Int { dst: rate, ptr: random });
+    a.op(Opcode::SetField { obj: st, field: RefField(rate_f), src: rate });
+    a.place(held);
+    let (ops, regs) = a.finish();
+    add_regs(f, &regs);
+    insert_ops_front(f, ops);
     Ok(())
 }
 
