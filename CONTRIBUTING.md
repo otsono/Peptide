@@ -33,6 +33,12 @@ map lives only in the patcher source (`manifest.rs`, `connect_edit`, the RE bins
   put it in `injections/API.md`. a test fails if a name is missing from it, and the injections
   repository publishes that file from each release, so it is what people writing injections read.
   what Peptide's own native parts do stays out of it.
+- **changed what a built-in injection does?** (its manifest, its script, or the patcher code
+  behind a native part it names) raise `version` in its `injection.jsonc`, then
+  `PEPTIDE_RECORD_INJECTIONS=1 cargo test built_in_injections`. a test fails until both are done
+  (`src/injections/freshness.rs`). that also rewrites `injections/built-in.json`, which the
+  injections repository copies from each release to show them on its page. a new native part
+  gets a row in that file's `PART_SOURCES`.
 
 ## quick checklist (do before opening a PR / pushing a branch)
 
