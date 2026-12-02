@@ -7810,8 +7810,9 @@ fn inject_rollback_improvements(code: &mut Bytecode) -> anyhow::Result<()> {
     if std::env::var("PEPTIDE_ROLLBACK_RESEND").map(|v| v != "0").unwrap_or(true) {
         let ticks = std::env::var("PEPTIDE_ROLLBACK_RESEND_TICKS").ok().and_then(|v| v.parse().ok()).unwrap_or(RESEND_TICKS).max(1);
         let (functions, ints) = (code.functions.clone(), code.ints.len());
-        match inject_rollback_resend(code, ticks) {
-            Ok(()) => eprintln!("connect_edit: rollback improvements: lost inputs are asked for after {ticks} ticks, and every packet repeats enough earlier frames to cover the prediction limit"),
+        let again = std::env::var("PEPTIDE_ROLLBACK_RESEND_AGAIN").ok().and_then(|v| v.parse().ok()).unwrap_or(RESEND_AGAIN_TICKS).max(ticks);
+        match inject_rollback_resend(code, ticks, again) {
+            Ok(()) => eprintln!("connect_edit: rollback improvements: lost inputs are asked for after {ticks} ticks (again every {again}), and every packet repeats enough earlier frames to cover the prediction limit"),
             Err(e) => {
                 code.functions = functions;
                 code.ints.truncate(ints);
@@ -8049,6 +8050,10 @@ fn inject_fixed_seed(code: &mut Bytecode, frame: i32) -> anyhow::Result<()> {
 /// How many ticks an online match goes without a newly confirmed frame before it asks the other
 /// players for the inputs it is missing (see `inject_rollback_resend`).
 const RESEND_TICKS: i32 = 10;
+/// How many ticks pass between one ask and the next while still nothing is confirmed. The first
+/// ask is the one that gets a lost packet back; a repeat only matters when the ask itself was
+/// lost, so it comes less often and a long wait sends less.
+const RESEND_AGAIN_TICKS: i32 = 30;
 
 /// An online match that has lost inputs gets them back quickly, where unpatched it stands still
 /// for about three seconds.
@@ -8059,14 +8064,15 @@ const RESEND_TICKS: i32 = 10;
 /// stop, and the game only asks for the missing frame on a slow timer. Two changes, neither of
 /// which touches what the match computes (the same inputs reach the same frames, sooner):
 ///
-/// - **the ask comes after `ticks` ticks** with nothing newly confirmed. It is the game's own
-///   request, and an unpatched game answers it, so this ends a wait on this side.
+/// - **the ask comes after `ticks` ticks** with nothing newly confirmed, and again every
+///   `again` ticks while that lasts. It is the game's own request, and an unpatched game
+///   answers it, so this ends a wait on this side.
 /// - **every packet repeats enough earlier frames to cover the prediction limit**, the amount
 ///   the game itself warns is needed. An unpatched game reads however many a packet holds, so
 ///   this ends a wait on the other side when it is this side's packets that were lost.
 ///
 /// Not checked in an online match: there is no way to run one from a session.
-fn inject_rollback_resend(code: &mut Bytecode, ticks: i32) -> anyhow::Result<()> {
+fn inject_rollback_resend(code: &mut Bytecode, ticks: i32, again: i32) -> anyhow::Result<()> {
     use hlbc::types::RefInt;
     let class = "pxf.client.ALobbyClient";
     // the ask: the period the client is made with
@@ -8087,6 +8093,19 @@ fn inject_rollback_resend(code: &mut Bytecode, ticks: i32) -> anyhow::Result<()>
     match set.checked_sub(1).and_then(|i| f.ops.get_mut(i)) {
         Some(Opcode::Int { dst, ptr }) if *dst == src => *ptr = ticks_i,
         _ => anyhow::bail!("the period is not a plain number"),
+    }
+    // the next ask: where the check starts its count over after asking
+    let timer_f = require_field(code, class, "m_resendTimer")?;
+    let again_i = RefInt(add_int(code, again));
+    let fx = require_fn(code, "checkResend", Some(class))?;
+    let fidx = function_index_by_findex(code, fx).ok_or_else(|| anyhow::anyhow!("{class}.checkResend has no body"))?;
+    let f = &mut code.functions[fidx];
+    let restart = f.ops.windows(2).position(|w| match w {
+        [Opcode::GetThis { dst, field }, Opcode::SetThis { field: to, src }] => field.0 == period_f && to.0 == timer_f && dst == src,
+        _ => false,
+    }).ok_or_else(|| anyhow::anyhow!("the check does not start its count over the way it did"))?;
+    if let Opcode::GetThis { dst, .. } = f.ops[restart] {
+        f.ops[restart] = Opcode::Int { dst, ptr: again_i };
     }
     // the packet: at least the prediction limit's worth of earlier frames
     let surrounding = require_fn(code, "getSurroundingDataFrames", Some("pxf.net.PlayerDataSyncStream"))?;
