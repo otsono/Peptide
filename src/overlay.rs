@@ -1,9 +1,12 @@
 //! overlay — a standalone, semi-transparent debugger HUD that floats over the running
-//! game (any engine). It is NOT the Peptide GUI: it's a separate, decoration-less,
-//! click-through, always-on-top window with a tiny webview, spawned as its own process so
+//! game (any engine). It is NOT the Peptide GUI: it's a separate, decoration-less window with a
+//! tiny webview that never takes the game's focus, spawned as its own process so
 //! it works identically whether the session was started from the CLI (`peptide session`)
 //! or the GUI. It just tails the session's `out.log` and renders the live state + the
 //! `SCRIPTERR:` stream (the socket-mirrored engine/script errors).
+//!
+//! It can be dragged and resized inside the game window it sits on, and closed from its own
+//! button; where it was left is kept for the next one.
 //!
 //! `peptide overlay [--log <path>]` — `--log` points at the session mirror to tail
 //! (defaults to the standard session `out.log`). The session spawns this for you.
@@ -21,32 +24,178 @@ use crate::arg_val;
 
 enum Ev {
     Line(String),
-    /// Pin the overlay to (x, y) screen points AND restack it directly above the game window
-    /// (the CG window number) so it rides the game's z-order instead of floating over every app.
-    /// The follow thread keeps it glued to the game window's top-left corner, and sizes it to
-    /// the game as well: `(x, y, w, h, win_num)`. Only sent on macOS.
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    /// Where the game window is: `(x, y, w, h, window)`. The overlay is kept inside that area and
+    /// restacked directly above that window, so it rides the game's z-order instead of floating
+    /// over every app. macOS sends the window's bounds in screen points with its window number;
+    /// Windows sends its client area in pixels with its handle. Not sent on Linux.
+    #[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
     Follow(f64, f64, f64, f64, i64),
+    /// What the page asks for: `ready`, `grab`, `move <dx> <dy>`, `size <dw> <dh>`, `done`,
+    /// `collapse`, `expand`, `close`.
+    Ui(String),
+    /// The game is minimized: the overlay is hidden until it is back.
+    #[cfg(windows)]
+    Hide,
+    /// The overlay is done (its game or its session is gone): leave through the event loop.
+    #[cfg(windows)]
+    Quit,
 }
 
-/// How far in from the game window's top-left the overlay is parked, and how big it is allowed to
-/// get. The overlay is bounded by the game window first (see the follow thread); these stop it from
-/// taking over a large one.
+/// End the overlay from one of its threads. On Windows it leaves through the event loop, which
+/// closes the webview first: a webview cut off mid-run keeps its browser process around for a
+/// while, and the next overlay cannot start its own until that one has gone.
+fn leave(_proxy: &tao::event_loop::EventLoopProxy<Ev>) -> ! {
+    #[cfg(windows)]
+    if _proxy.send_event(Ev::Quit).is_ok() {
+        // the event loop ends the process; this thread has nothing left to do
+        loop {
+            std::thread::park();
+        }
+    }
+    std::process::exit(0)
+}
+
+/// How far in from the game window's top-left the overlay starts out, and how big. Where it is
+/// dragged and resized to from there is up to the user, inside the game window.
 ///
 /// WIDTH is what an engine error wants: it is a sentence, and the room to say it on one or two
-/// lines is width, not height. HEIGHT stays where it was -- the overlay sits on top of the game
+/// lines is width, not height. HEIGHT is kept low -- the overlay sits on top of the game
 /// being watched, and a tall panel hides the thing you are trying to look at.
-#[cfg(target_os = "macos")]
 const INSET: f64 = 16.0;
-#[cfg(target_os = "macos")]
-const MAX_W: f64 = 620.0;
-#[cfg(target_os = "macos")]
-const MAX_H: f64 = 240.0;
+const START_W: f64 = 620.0;
+const START_H: f64 = 240.0;
+/// The smallest it can be made: its header and one line.
+const MIN_W: f64 = 220.0;
+const MIN_H: f64 = 96.0;
+/// How big it is while collapsed to its icon.
+const ICON: f64 = 44.0;
+/// Where the overlay's area starts on screen while there is no game window to sit on.
+const NO_GAME_AT: (f64, f64) = (8.0, 32.0);
+
+/// Where the overlay is and how big, measured from the top-left of the game's area.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Layout {
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    /// collapsed to its icon: it keeps its place, and its size for when it is opened again
+    icon: bool,
+}
+
+impl Layout {
+    const START: Layout = Layout { x: INSET, y: INSET, w: START_W, h: START_H, icon: false };
+
+    /// How big it is on screen.
+    fn size(self) -> (f64, f64) {
+        if self.icon { (ICON, ICON) } else { (self.w, self.h) }
+    }
+
+    /// This layout kept inside an area `(w, h)`: no smaller than the least size, no larger than
+    /// the area, and wholly within it. With no area there is only the least size to keep to.
+    fn within(self, area: Option<(f64, f64)>) -> Layout {
+        if self.icon {
+            // only the icon's place is held to the area: the size is not on screen
+            let (aw, ah) = area.unwrap_or((f64::INFINITY, f64::INFINITY));
+            return Layout { x: self.x.clamp(0.0, (aw - ICON).max(0.0)), y: self.y.clamp(0.0, (ah - ICON).max(0.0)), ..self };
+        }
+        let Some((aw, ah)) = area else {
+            return Layout { x: self.x.max(0.0), y: self.y.max(0.0), w: self.w.max(MIN_W), h: self.h.max(MIN_H), ..self };
+        };
+        let w = self.w.max(MIN_W).min(aw).max(1.0);
+        let h = self.h.max(MIN_H).min(ah).max(1.0);
+        Layout { x: self.x.clamp(0.0, (aw - w).max(0.0)), y: self.y.clamp(0.0, (ah - h).max(0.0)), w, h, ..self }
+    }
+
+    /// Dragged by `(dx, dy)`: the size stays, the place gives way at the area's edges.
+    fn moved(self, dx: f64, dy: f64, area: Option<(f64, f64)>) -> Layout {
+        Layout { x: self.x + dx, y: self.y + dy, ..self.within(area) }.within(area)
+    }
+
+    /// Resized by `(dw, dh)` from its bottom-right corner: the place stays, the size gives way.
+    fn resized(self, dw: f64, dh: f64, area: Option<(f64, f64)>) -> Layout {
+        let at = self.within(area);
+        if at.icon {
+            return at;
+        }
+        let (mut w, mut h) = ((at.w + dw).max(MIN_W), (at.h + dh).max(MIN_H));
+        if let Some((aw, ah)) = area {
+            w = w.min((aw - at.x).max(1.0));
+            h = h.min((ah - at.y).max(1.0));
+        }
+        Layout { w, h, ..at }.within(area)
+    }
+
+    fn file() -> Option<PathBuf> {
+        dirs::cache_dir().map(|d| d.join("peptide").join("overlay-layout.txt"))
+    }
+
+    /// Where the last overlay was left, or where one starts out.
+    fn load() -> Layout {
+        let read = || {
+            let text = std::fs::read_to_string(Layout::file()?).ok()?;
+            let mut n = text.split_whitespace().map(|v| v.parse::<f64>().ok().filter(|v| v.is_finite()));
+            Some(Layout { x: n.next()??, y: n.next()??, w: n.next()??, h: n.next()??, icon: n.next().flatten() == Some(1.0) })
+        };
+        read().unwrap_or(Layout::START)
+    }
+
+    fn save(self) {
+        let Some(file) = Layout::file() else { return };
+        if let Some(dir) = file.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let _ = std::fs::write(file, format!("{} {} {} {} {}\n", self.x, self.y, self.w, self.h, self.icon as u8));
+    }
+}
+
+/// How many of the game area's units one of the layout's is: the area comes in pixels on Windows,
+/// and in the same points the layout is in everywhere else.
+fn unit(window: &tao::window::Window) -> f64 {
+    if cfg!(windows) { window.scale_factor() } else { 1.0 }
+}
+
+/// Put the overlay where its layout says: inside the game's area and just above the game's
+/// window when there is one, else near the top-left of the screen.
+fn place(window: &tao::window::Window, layout: Layout, game: Option<(f64, f64, f64, f64, i64)>) {
+    let Some((gx, gy, gw, gh, game_window)) = game else {
+        let at = layout.within(None);
+        window.set_outer_position(LogicalPosition::new(NO_GAME_AT.0 + at.x, NO_GAME_AT.1 + at.y));
+        window.set_inner_size(LogicalSize::new(at.size().0, at.size().1));
+        return;
+    };
+    let u = unit(window);
+    let at = layout.within(Some((gw / u, gh / u)));
+    let (x, y, w, h) = (gx + at.x * u, gy + at.y * u, at.size().0 * u, at.size().1 * u);
+    #[cfg(windows)]
+    win::place_over_game(window, (x.round() as i32, y.round() as i32, w.round() as i32, h.round() as i32), game_window as isize);
+    #[cfg(not(windows))]
+    {
+        window.set_outer_position(LogicalPosition::new(x, y));
+        window.set_inner_size(LogicalSize::new(w, h));
+        #[cfg(target_os = "macos")]
+        order_above_game(window, game_window);
+        #[cfg(not(target_os = "macos"))]
+        let _ = game_window;
+    }
+}
+
+/// The overlay window's title (how a session finds the window of the overlay it spawned).
+const TITLE: &str = "Peptide Overlay";
 
 /// Kills the spawned overlay process when the owning session drops.
 pub(crate) struct OverlayGuard(std::process::Child);
+impl OverlayGuard {
+    /// Whether the overlay is still up (it closes itself from its own button, and with its game).
+    pub(crate) fn running(&mut self) -> bool {
+        matches!(self.0.try_wait(), Ok(None))
+    }
+}
 impl Drop for OverlayGuard {
     fn drop(&mut self) {
+        // asked to close first on Windows, and ended only if it does not (see `leave`)
+        #[cfg(windows)]
+        win::close_and_wait(&self.0);
         let _ = self.0.kill();
         let _ = self.0.wait();
     }
@@ -104,6 +253,15 @@ fn json_str(s: &str) -> String {
 /// the window owner names this overlay follows (`--owners a,b`, from its session)
 static OWNERS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
+/// Is `owner` (a window's owning app or process name, lowercased) one this overlay follows? An
+/// exact process name (`hl`) or a name containing the word (`Fraymakers`, `SSF2-patched`). NOT
+/// "peptide": that is our own overlay window, which would self-attach and drift.
+#[cfg(any(target_os = "macos", windows))]
+fn owner_wanted(owner: &str) -> bool {
+    let want = OWNERS.lock().unwrap_or_else(|e| e.into_inner());
+    want.iter().any(|w| owner == *w || (w.len() > 2 && owner.contains(w.as_str())))
+}
+
 pub fn run(args: &[String]) -> std::io::Result<()> {
     let log_path = arg_val(args, "--log")
         .map(PathBuf::from)
@@ -125,8 +283,22 @@ pub fn run(args: &[String]) -> std::io::Result<()> {
     }
     let proxy = event_loop.create_proxy();
 
-    let window = WindowBuilder::new()
-        .with_title("Peptide Overlay")
+    let builder = WindowBuilder::new();
+    #[cfg(windows)]
+    let builder = {
+        use tao::platform::windows::WindowBuilderExtWindows;
+        builder
+            // a transparent window still has a surface of its own under the webview, and nothing
+            // clears it: left alone it shows white behind the page. erased to black it is clear.
+            .with_background_color((0, 0, 0, 0))
+            // the frame an undecorated window keeps for its shadow is drawn as an opaque border
+            .with_undecorated_shadow(false)
+            // a display-only HUD: no taskbar button, and never the active window
+            .with_skip_taskbar(true)
+            .with_focusable(false)
+    };
+    let window = builder
+        .with_title(TITLE)
         .with_decorations(false)
         .with_transparent(true)
         // NOT always-on-top: the follow thread restacks the overlay directly above the game
@@ -140,34 +312,55 @@ pub fn run(args: &[String]) -> std::io::Result<()> {
         .build(&event_loop)
         .map_err(|e| std::io::Error::other(e.to_string()))?;
 
-    // Park top-left of the primary monitor (out of the way of most of the play area).
-    if let Some(mon) = window.current_monitor() {
-        let _ = mon; // position is in logical px from the top-left origin
-    }
-    window.set_outer_position(LogicalPosition::new(24.0, 48.0));
-    // Never steal input from the game underneath — the HUD is display-only.
-    let _ = window.set_ignore_cursor_events(true);
+    // Where the last overlay was left. Until a game window is found it is parked near the
+    // top-left of the screen; from then on it is kept inside that window.
+    let mut layout = Layout::load().within(None);
+    let mut grabbed = layout;
+    let mut game: Option<(f64, f64, f64, f64, i64)> = None;
+    place(&window, layout, game);
     // tao's with_transparent alone leaves the NSWindow opaque on macOS; force it clear.
     #[cfg(target_os = "macos")]
     apply_macos_transparency(&window);
 
     let html = crate::read_asset("peptide_overlay.html");
+    // the page's own controls (drag, resize, close) come back as messages to the event loop
+    let page = || {
+        let proxy = proxy.clone();
+        WebViewBuilder::new()
+            .with_transparent(true)
+            // a new webview takes focus by default, which makes its window key and its app active
+            .with_focused(false)
+            // a press on the overlay is its drag or its button, not a click to wake the window first
+            .with_accept_first_mouse(true)
+            .with_ipc_handler(move |req: wry::http::Request<String>| {
+                let _ = proxy.send_event(Ev::Ui(req.body().clone()));
+            })
+            .with_html(&html)
+    };
     #[cfg(not(target_os = "linux"))]
-    let _webview = WebViewBuilder::new()
-        .with_transparent(true)
-        // a new webview takes focus by default, which makes its window key and its app active
-        .with_focused(false)
-        .with_html(&html)
-        .build(&window)
-        .map_err(|e| std::io::Error::other(e.to_string()))?;
+    let _webview = {
+        let build = || page().build(&window);
+        // On Windows the webview cannot start while the one of an overlay that was just ended is
+        // still shutting down, which is what a session replacing another runs into. It is tried
+        // again for a few seconds (nothing signals that the old one has gone).
+        #[cfg_attr(not(windows), allow(unused_mut))]
+        let mut made = build();
+        #[cfg(windows)]
+        for _ in 0..40 {
+            if made.is_ok() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(250));
+            made = build();
+        }
+        made.map_err(|e| std::io::Error::other(e.to_string()))?
+    };
     #[cfg(target_os = "linux")]
     let _webview = {
         use tao::platform::unix::WindowExtUnix;
         use wry::WebViewBuilderExtUnix;
         let vbox = window.default_vbox().unwrap();
-        WebViewBuilder::new()
-            .with_transparent(true)
-            .with_html(&html)
+        page()
             .build_gtk(vbox)
             .map_err(|e| std::io::Error::other(e.to_string()))?
     };
@@ -195,16 +388,9 @@ pub fn run(args: &[String]) -> std::io::Result<()> {
                         // Send every poll (not just on move): the restack must be re-applied as
                         // the user focuses other apps, so the overlay keeps riding just above the
                         // game. set_outer_position is idempotent when unchanged.
-                        let (px, py) = ((gx + INSET) as i64, (gy + INSET) as i64);
-                        // Sized against the game underneath: an engine error is a sentence and
-                        // wants room, but the overlay must never be larger than the window it
-                        // sits on. Bounded by the game (minus the inset it is parked at), capped
-                        // so it does not take over a big one.
-                        let (ow, oh) = (
-                            (gw - INSET * 2.0).clamp(1.0, MAX_W),
-                            (gh - INSET * 2.0).clamp(1.0, MAX_H),
-                        );
-                        if proxy.send_event(Ev::Follow(px as f64, py as f64, ow, oh, win_num)).is_err() {
+                        // The event loop places the overlay inside these bounds, where the user
+                        // left it.
+                        if proxy.send_event(Ev::Follow(gx, gy, gw, gh, win_num)).is_err() {
                             return;
                         }
                     }
@@ -225,13 +411,61 @@ pub fn run(args: &[String]) -> std::io::Result<()> {
         });
     }
 
+    // The same attachment on Windows. The game's window is looked for twice a second until it is
+    // there, then its handle is kept and only its place is read, which is cheap enough to do
+    // often, so the overlay keeps up with a window being dragged.
+    #[cfg(windows)]
+    {
+        let proxy = proxy.clone();
+        std::thread::spawn(move || {
+            let mut game: Option<isize> = None;
+            let mut ever_seen = false;
+            let mut gone_polls = 0u32;
+            loop {
+                // no event says another process's window moved: a short poll is the only way to see it
+                std::thread::sleep(Duration::from_millis(if game.is_some() { 60 } else { 500 }));
+                if game.is_none() {
+                    game = win::find_game_window();
+                }
+                let sent = match game.map(|g| (g, win::placement(g))) {
+                    Some((g, Some(win::Placement::At(x, y, w, h)))) => {
+                        proxy.send_event(Ev::Follow(x as f64, y as f64, w as f64, h as f64, g as i64))
+                    }
+                    Some((_, Some(win::Placement::Minimized))) => proxy.send_event(Ev::Hide),
+                    // the handle no longer names a window: look for the game again
+                    Some((_, None)) => {
+                        game = None;
+                        continue;
+                    }
+                    None => {
+                        // Gone after we had attached to it: the engine crashed or was closed, so
+                        // the overlay goes too. The grace covers a window an engine remakes.
+                        if ever_seen {
+                            gone_polls += 1;
+                            if gone_polls >= 4 {
+                                leave(&proxy);
+                            }
+                        }
+                        continue;
+                    }
+                };
+                if sent.is_err() {
+                    return;
+                }
+                ever_seen = true;
+                gone_polls = 0;
+            }
+        });
+    }
+
     // Watchdog: when the spawning session dies (incl. SIGKILL, where its Drop guard never
     // runs), tear the overlay down too so no orphaned window is left floating.
-    if let Some(parent) = arg_val(args, "--parent").and_then(|p| p.parse::<i32>().ok()) {
+    if let Some(parent) = arg_val(args, "--parent").and_then(|p| p.parse::<u32>().ok()) {
+        let proxy = proxy.clone();
         std::thread::spawn(move || loop {
             std::thread::sleep(Duration::from_millis(1000));
-            if !parent_alive(parent) {
-                std::process::exit(0);
+            if !crate::session::pid_alive(parent) {
+                leave(&proxy);
             }
         });
     }
@@ -242,11 +476,45 @@ pub fn run(args: &[String]) -> std::io::Result<()> {
             Event::UserEvent(Ev::Line(line)) => {
                 let _ = _webview.evaluate_script(&format!("window.push && push({})", json_str(&line)));
             }
-            Event::UserEvent(Ev::Follow(x, y, w, h, _win_num)) => {
-                window.set_outer_position(LogicalPosition::new(x, y));
-                window.set_inner_size(LogicalSize::new(w, h));
-                #[cfg(target_os = "macos")]
-                order_above_game(&window, _win_num);
+            Event::UserEvent(Ev::Follow(x, y, w, h, win)) => {
+                game = Some((x, y, w, h, win));
+                place(&window, layout, game);
+            }
+            Event::UserEvent(Ev::Ui(msg)) => {
+                let mut words = msg.split_whitespace();
+                let verb = words.next().unwrap_or("");
+                let mut num = || words.next().and_then(|v| v.parse::<f64>().ok()).filter(|v| v.is_finite()).unwrap_or(0.0);
+                let area = game.map(|(_, _, w, h, _)| (w / unit(&window), h / unit(&window)));
+                match verb {
+                    // a drag is measured from where it started, so the overlay comes back under
+                    // the pointer after being held at an edge
+                    "grab" => grabbed = layout.within(area),
+                    "move" => layout = grabbed.moved(num(), num(), area),
+                    "size" => layout = grabbed.resized(num(), num(), area),
+                    "done" => layout.save(),
+                    // to its icon and back; opened, it is brought inside the game from wherever
+                    // the icon was left
+                    "collapse" => layout.icon = true,
+                    "expand" => layout = Layout { icon: false, ..layout }.within(area),
+                    "close" => *control_flow = ControlFlow::Exit,
+                    _ => {}
+                }
+                if matches!(verb, "collapse" | "expand") {
+                    layout.save();
+                }
+                // the page draws the icon or the panel as the host says, so the two never differ
+                if matches!(verb, "ready" | "collapse" | "expand") {
+                    let _ = _webview.evaluate_script(&format!("window.setCollapsed && setCollapsed({})", layout.icon));
+                }
+                if matches!(verb, "move" | "size" | "collapse" | "expand") {
+                    place(&window, layout, game);
+                }
+            }
+            #[cfg(windows)]
+            Event::UserEvent(Ev::Hide) => win::hide(&window),
+            #[cfg(windows)]
+            Event::UserEvent(Ev::Quit) => {
+                *control_flow = ControlFlow::Exit;
             }
             Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => {
                 *control_flow = ControlFlow::Exit;
@@ -368,11 +636,8 @@ fn find_game_window() -> Option<(f64, f64, f64, f64, i64)> {
                 None => continue,
             };
             // Match either engine's game window: Fraymakers runs as the HashLink binary `hl`
-            // (or a "Fraymakers" bundle); SSF2 as its own app. NOT "peptide" — that's our own
-            // overlay window, which would self-attach and drift.
-            let want = OWNERS.lock().unwrap_or_else(|e| e.into_inner()).clone();
-            // an exact process name (`hl`) or a bundle name containing the word (`Fraymakers`, `SSF2-patched`)
-            if !want.iter().any(|w| owner == *w || (w.len() > 2 && owner.contains(w.as_str()))) {
+            // (or a "Fraymakers" bundle); SSF2 as its own app.
+            if !owner_wanted(&owner) {
                 continue;
             }
             let Some(bounds) = dict_get(dict, kCGWindowBounds as *const c_void) else { continue };
@@ -395,16 +660,158 @@ fn find_game_window() -> Option<(f64, f64, f64, f64, i64)> {
     }
 }
 
-/// Is process `pid` still alive? `kill(pid, 0)` sends no signal but errors with ESRCH when
-/// the process is gone. Non-unix has no cheap equivalent here, so assume alive (Drop on the
-/// session side still covers the clean-exit case there).
-#[cfg(unix)]
-fn parent_alive(pid: i32) -> bool {
-    unsafe { libc::kill(pid, 0) == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM) }
-}
-#[cfg(not(unix))]
-fn parent_alive(_pid: i32) -> bool {
-    true
+/// Finding the game's window on Windows and keeping the overlay on it.
+#[cfg(windows)]
+mod win {
+    use super::owner_wanted;
+    use std::ptr::null_mut;
+    use tao::platform::windows::WindowExtWindows;
+    use windows_sys::Win32::Foundation::{CloseHandle, BOOL, HWND, LPARAM, POINT, RECT};
+    use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, QueryFullProcessImageNameW, WaitForSingleObject, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetClientRect, GetWindow, GetWindowLongW, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
+        IsWindow, IsWindowVisible, PostMessageW, SetWindowPos, GWL_EXSTYLE, GW_HWNDPREV, GW_OWNER, HWND_NOTOPMOST,
+        HWND_TOP, HWND_TOPMOST, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, WM_CLOSE,
+        WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    };
+
+    /// Where a game window is: its client area on screen in pixels `(x, y, w, h)`, or minimized.
+    pub enum Placement {
+        At(i32, i32, i32, i32),
+        Minimized,
+    }
+
+    /// the name of the program a window belongs to, lowercased and without its extension
+    unsafe fn owner_name(hwnd: HWND) -> Option<String> {
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, &mut pid);
+        if pid == 0 || pid == std::process::id() {
+            return None;
+        }
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if process.is_null() {
+            return None;
+        }
+        let mut buf = [0u16; 1024];
+        let mut len = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(process, 0, buf.as_mut_ptr(), &mut len);
+        CloseHandle(process);
+        if ok == 0 {
+            return None;
+        }
+        let path = std::path::PathBuf::from(String::from_utf16_lossy(&buf[..len as usize]));
+        path.file_stem().map(|s| s.to_string_lossy().to_lowercase())
+    }
+
+    unsafe fn client_area(hwnd: HWND) -> Option<(i32, i32, i32, i32)> {
+        let mut rc = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+        let mut at = POINT { x: 0, y: 0 };
+        if GetClientRect(hwnd, &mut rc) == 0 || ClientToScreen(hwnd, &mut at) == 0 {
+            return None;
+        }
+        Some((at.x, at.y, rc.right, rc.bottom))
+    }
+
+    unsafe extern "system" fn each_window(hwnd: HWND, found: LPARAM) -> BOOL {
+        // a main window: shown, owned by no other window, and not a tool window
+        if IsWindowVisible(hwnd) == 0
+            || !GetWindow(hwnd, GW_OWNER).is_null()
+            || GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOOLWINDOW != 0
+        {
+            return 1;
+        }
+        if !owner_name(hwnd).is_some_and(|o| owner_wanted(&o)) {
+            return 1;
+        }
+        // big enough to be the game (a minimized window's size says nothing)
+        if IsIconic(hwnd) == 0 && !client_area(hwnd).is_some_and(|(_, _, w, h)| w >= 200 && h >= 150) {
+            return 1;
+        }
+        *(found as *mut HWND) = hwnd;
+        0
+    }
+
+    /// The handle of the game's window: the frontmost main window of a program this overlay follows.
+    pub fn find_game_window() -> Option<isize> {
+        let mut found: HWND = null_mut();
+        unsafe { EnumWindows(Some(each_window), &mut found as *mut HWND as LPARAM) };
+        (!found.is_null()).then_some(found as isize)
+    }
+
+    /// Where the game's window is now, or None once the handle no longer names a shown window.
+    pub fn placement(game: isize) -> Option<Placement> {
+        let game = game as HWND;
+        unsafe {
+            if IsWindow(game) == 0 || IsWindowVisible(game) == 0 {
+                return None;
+            }
+            if IsIconic(game) != 0 {
+                return Some(Placement::Minimized);
+            }
+            client_area(game).map(|(x, y, w, h)| Placement::At(x, y, w, h))
+        }
+    }
+
+    /// Put the overlay at `(x, y, w, h)` on screen, in pixels, and directly above the game in the
+    /// z-order, without activating either window. Run on every poll, so the overlay shows over
+    /// the game and drops behind whatever the user brings in front of the game.
+    pub fn place_over_game(window: &tao::window::Window, (x, y, w, h): (i32, i32, i32, i32), game: isize) {
+        let (me, game) = (window.hwnd() as HWND, game as HWND);
+        unsafe {
+            let topmost = |w: HWND| GetWindowLongW(w, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST != 0;
+            // the overlay is kept above all other windows exactly when the game is
+            let game_top = topmost(game);
+            if topmost(me) && !game_top {
+                SetWindowPos(me, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            }
+            // the overlay goes behind whatever is just in front of the game. when that is a window
+            // kept above all others and the game is not one, the game leads the ordinary windows,
+            // and the overlay goes to the front of those (behind such a window it would become one).
+            let above = GetWindow(game, GW_HWNDPREV);
+            let (after, order) = if above == me {
+                (null_mut(), SWP_NOZORDER)
+            } else if above.is_null() {
+                (if game_top { HWND_TOPMOST } else { HWND_TOP }, 0)
+            } else if topmost(above) && !game_top {
+                (HWND_TOP, 0)
+            } else {
+                (above, 0)
+            };
+            SetWindowPos(me, after, x, y, w, h, order | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        }
+    }
+
+    unsafe extern "system" fn close_overlay_of(hwnd: HWND, pid: LPARAM) -> BOOL {
+        let mut owner = 0u32;
+        GetWindowThreadProcessId(hwnd, &mut owner);
+        if owner == pid as u32 {
+            // the overlay's own window, by its title: the process has other windows that are not
+            // ours to close
+            let mut title = [0u16; 64];
+            let n = GetWindowTextW(hwnd, title.as_mut_ptr(), title.len() as i32).max(0) as usize;
+            if String::from_utf16_lossy(&title[..n]) == super::TITLE {
+                PostMessageW(hwnd, WM_CLOSE, 0, 0);
+            }
+        }
+        1
+    }
+
+    /// Ask a spawned overlay to close its window, and give it a moment to go.
+    pub fn close_and_wait(overlay: &std::process::Child) {
+        use std::os::windows::io::AsRawHandle;
+        unsafe {
+            EnumWindows(Some(close_overlay_of), overlay.id() as LPARAM);
+            WaitForSingleObject(overlay.as_raw_handle() as _, 2000);
+        }
+    }
+
+    pub fn hide(window: &tao::window::Window) {
+        let flags = SWP_HIDEWINDOW | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
+        unsafe { SetWindowPos(window.hwnd() as HWND, null_mut(), 0, 0, 0, 0, flags) };
+    }
 }
 
 /// Follow `path`, emitting each newly appended line. Polls for the file to appear (the
@@ -449,7 +856,7 @@ fn tail_log(path: &Path, proxy: tao::event_loop::EventLoopProxy<Ev>) {
                         || trimmed.contains("engine exited")
                         || trimmed.contains("[ssf2-session] exit") // SSF2 session's stop marker
                     {
-                        std::process::exit(0);
+                        leave(&proxy);
                     }
                     if !trimmed.is_empty() && proxy.send_event(Ev::Line(trimmed.to_string())).is_err() {
                         return; // event loop gone
@@ -458,5 +865,53 @@ fn tail_log(path: &Path, proxy: tao::event_loop::EventLoopProxy<Ev>) {
                 Err(_) => break,
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const AREA: Option<(f64, f64)> = Some((900.0, 520.0));
+
+    #[test]
+    fn a_layout_is_kept_inside_the_game() {
+        assert_eq!(Layout::START.within(AREA), Layout::START);
+        // a game smaller than the overlay: the overlay is the game's size, at its corner
+        let small = Layout::START.within(Some((400.0, 200.0)));
+        assert_eq!(small, Layout { x: 0.0, y: 0.0, w: 400.0, h: 200.0, icon: false });
+        // one left where a larger game had room for it comes back in
+        let far = Layout { x: 1500.0, y: 900.0, w: 300.0, h: 120.0, icon: false }.within(AREA);
+        assert_eq!(far, Layout { x: 600.0, y: 400.0, w: 300.0, h: 120.0, icon: false });
+    }
+
+    #[test]
+    fn a_drag_stops_at_the_edges_and_keeps_the_size() {
+        let at = Layout { x: 100.0, y: 100.0, w: 300.0, h: 120.0, icon: false };
+        assert_eq!(at.moved(50.0, -30.0, AREA), Layout { x: 150.0, y: 70.0, ..at });
+        assert_eq!(at.moved(-500.0, -500.0, AREA), Layout { x: 0.0, y: 0.0, ..at });
+        assert_eq!(at.moved(5000.0, 5000.0, AREA), Layout { x: 600.0, y: 400.0, ..at });
+        // with no game there is no edge but the screen's own corner
+        assert_eq!(at.moved(5000.0, -500.0, None), Layout { x: 5100.0, y: 0.0, ..at });
+    }
+
+    #[test]
+    fn a_resize_stops_at_the_edges_and_the_least_size_and_keeps_the_place() {
+        let at = Layout { x: 100.0, y: 100.0, w: 300.0, h: 120.0, icon: false };
+        assert_eq!(at.resized(40.0, 20.0, AREA), Layout { w: 340.0, h: 140.0, ..at });
+        assert_eq!(at.resized(5000.0, 5000.0, AREA), Layout { w: 800.0, h: 420.0, ..at });
+        assert_eq!(at.resized(-5000.0, -5000.0, AREA), Layout { w: MIN_W, h: MIN_H, ..at });
+    }
+
+    #[test]
+    fn an_icon_reaches_the_edges_and_opens_back_inside_at_the_size_it_had() {
+        let icon = Layout { x: 100.0, y: 100.0, w: 300.0, h: 120.0, icon: true };
+        assert_eq!(icon.size(), (ICON, ICON));
+        // it goes where the open panel could not, and its size is untouched
+        let cornered = icon.moved(5000.0, 5000.0, AREA);
+        assert_eq!(cornered, Layout { x: 900.0 - ICON, y: 520.0 - ICON, ..icon });
+        assert_eq!(icon.resized(50.0, 50.0, AREA), icon);
+        let opened = Layout { icon: false, ..cornered }.within(AREA);
+        assert_eq!(opened, Layout { x: 600.0, y: 400.0, w: 300.0, h: 120.0, icon: false });
     }
 }

@@ -49,11 +49,13 @@ usage:
 reports land in build/verify/<kind>/<id>.json and build/verify/summary.md. exit 1 if anything failed.
 """
 import atexit, glob, json, os, queue, re, shutil, struct, subprocess, sys, threading, time
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import procs as P
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # the binary under test: a frozen copy through PEPTIDE_BIN keeps a long run on one build (the
 # sweep script takes the same name), and a build of an older commit answers "did this change it"
-BIN = os.environ.get("PEPTIDE_BIN") or os.path.join(ROOT, "build", "release", "peptide")
+BIN = os.environ.get("PEPTIDE_BIN") or P.exe(os.path.join(ROOT, "build", "release", "peptide"))
 # a copy made by tools/freeze.sh carries what the binary reads from disk beside it; without
 # these the copy would still read the working tree's mappings and engine scripts
 if os.environ.get("PEPTIDE_BIN"):
@@ -68,10 +70,7 @@ SSFS = os.environ.get("SSF2_SSFS_DIR", os.path.join(ROOT, "..", "ssf2-ssfs"))
 # in one and 23 in the other), and a port compared against a build it was not read from reports
 # every difference between the two builds as a port bug. `PEPTIDE_VERIFY_SOURCE=corpus` keeps the
 # corpus as the source.
-SSF2_DATA = next((d for d in [
-    os.environ.get("SSF2_DATA_DIR", ""),
-    "/Applications/SSF2.app/Contents/Resources/data",
-] if d and os.path.isdir(d)), None)
+SSF2_DATA = P.ssf2_data()
 
 
 def source_ssf(cid, kind):
@@ -137,13 +136,7 @@ ERROR_RE = re.compile(r"SCRIPTERR|\[ Error \]|Unknown variable|Invalid (?:call|f
 
 
 def fraymakers_root():
-    for c in [os.environ.get("FRAYMAKERS_DIR", ""),
-              os.path.expanduser("~/Library/Application Support/Steam/steamapps/common/Fraymakers"),
-              os.path.expanduser("~/.steam/steam/steamapps/common/Fraymakers"),
-              os.path.expanduser("~/.local/share/Steam/steamapps/common/Fraymakers")]:
-        if c and os.path.isdir(c):
-            return c
-    return None
+    return P.fraymakers_root()
 
 
 def installed_fra(cid):
@@ -293,12 +286,13 @@ class Engine:
             pid = int(kv.get("pid", "0"))
             if pid <= 0:
                 return None
-            os.kill(pid, 0)
+            if not P.alive(pid):
+                return None
             ep = kv.get("engine_pid", "").strip()
-            if ep:
-                os.kill(int(ep), 0)
+            if ep and not P.alive(ep):
+                return None
             return pid
-        except (FileNotFoundError, ValueError, ProcessLookupError, PermissionError):
+        except (FileNotFoundError, ValueError):
             return None
 
     def adopt_pairing(self, pid):
@@ -325,13 +319,7 @@ class Engine:
         if self.proc is not None:
             return self.proc.poll() is None
         pid = getattr(self, "daemon_pid", None)
-        if pid:
-            try:
-                os.kill(pid, 0)
-                return True
-            except (ProcessLookupError, PermissionError):
-                return False
-        return False
+        return bool(pid) and P.alive(pid)
 
     def adopt(self, live):
         """take over the session `live` holds: its directory, process and feed."""
@@ -416,11 +404,7 @@ class Engine:
         os.makedirs(self.dir, exist_ok=True)
         self.mark0 = 0
         self.daemon_pid = None
-        subprocess.run(["pkill", "-x", "hl"], capture_output=True)
-        for _ in range(100):
-            if subprocess.run(["pgrep", "-x", "hl"], capture_output=True).returncode != 0:
-                break
-            time.sleep(0.05)
+        P.end_and_wait(name=P.ENGINE)
         self._feed = None
         self.feed_start()
         self.proc = subprocess.Popen([BIN, "session", *args, "--dir", self.dir],
@@ -648,15 +632,7 @@ class Engine:
         return got
 
     def cpu(self):
-        r = subprocess.run(["ps", "-A", "-o", "%cpu=,comm="], capture_output=True, text=True)
-        for line in r.stdout.splitlines():
-            parts = line.split(None, 1)
-            if len(parts) == 2 and os.path.basename(parts[1].strip()) == "hl":
-                try:
-                    return float(parts[0])
-                except ValueError:
-                    pass
-        return None
+        return P.cpu_percent(P.ENGINE)
 
     # ── the match clock ───────────────────────────────────────
     # a moving platform is wherever its cycle has reached, and the two engines reach a moment
@@ -718,12 +694,7 @@ class Engine:
         path = getattr(self, "feed_path", None) or self.log_path
         open(path, "a", encoding="utf8").close()
         self._q = queue.Queue()
-        self._feed = subprocess.Popen(["tail", "-n", "0", "-F", path],
-                                      stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
-        def pump(proc, q):
-            for line in proc.stdout:
-                q.put(line.rstrip("\n"))
-        threading.Thread(target=pump, args=(self._feed, self._q), daemon=True).start()
+        self._feed = P.Follow(path, self._q)
 
     def feed_stop(self):
         f = getattr(self, "_feed", None)
@@ -977,7 +948,7 @@ class Engine:
         # it was run with PEPTIDE_NEED_STEAM set, or against an engine the patch could not reach
         if "Steam" in why:
             try:
-                wh = open(os.path.expanduser("~/Library/Application Support/Steam/logs/webhelper.txt"),
+                wh = open(os.path.join(P.steam_root() or "", "logs", "webhelper.txt"),
                           encoding="utf8", errors="replace").read()[-20000:]
                 if "'Refresh Si" in wh or "-'Shutdown'" in wh:
                     why += " (Steam is asking its user to sign in again and quits when a game attaches; the engine should not have needed it: check the patch log)"
@@ -1024,7 +995,7 @@ class Engine:
         finally:
             if self.proc:
                 self.proc.terminate()
-            subprocess.run(["pkill", "-x", "hl"], capture_output=True)
+            P.end(name=P.ENGINE)
 
 
 class Ssf2Engine(Engine):
@@ -1069,12 +1040,8 @@ class Ssf2Engine(Engine):
         os.makedirs(self.dir, exist_ok=True)
         self.mark0 = 0
         self.daemon_pid = None
-        subprocess.run(["pkill", "-f", "ssf2 session --"], capture_output=True)
-        subprocess.run(["pkill", "-f", "SSF2-patched"], capture_output=True)
-        for _ in range(100):
-            if subprocess.run(["pgrep", "-x", "SSF2-patched"], capture_output=True).returncode != 0:
-                break
-            time.sleep(0.05)
+        P.end(cmdline="ssf2 session --")
+        P.end_and_wait(cmdline=P.SSF2)
         # SSF2 decrypts its assets on demand and a cold boot occasionally never reaches the
         # ready line within the window (a stale patched process, a slow decrypt). that is the
         # engine being flaky, not the stage being wrong, so a boot that times out is tried once
@@ -1082,12 +1049,8 @@ class Ssf2Engine(Engine):
         took = None
         for attempt in range(2):
             if attempt > 0:
-                subprocess.run(["pkill", "-f", "ssf2 session --"], capture_output=True)
-                subprocess.run(["pkill", "-f", "SSF2-patched"], capture_output=True)
-                for _ in range(100):
-                    if subprocess.run(["pgrep", "-x", "SSF2-patched"], capture_output=True).returncode != 0:
-                        break
-                    time.sleep(0.05)
+                P.end(cmdline="ssf2 session --")
+                P.end_and_wait(cmdline=P.SSF2)
                 self.mark0 = 0
             self.log_path = os.path.join(self.dir, "boot.log")
             # the events and replies land in out.log; the boot in boot.log
@@ -1193,7 +1156,7 @@ class Ssf2Engine(Engine):
         finally:
             if self.proc:
                 self.proc.terminate()
-            subprocess.run(["pkill", "-f", "SSF2-patched"], capture_output=True)
+            P.end(cmdline=P.SSF2)
 
 
 # the inputs a fighter is driven with on both engines: a controller input means the same thing

@@ -606,7 +606,7 @@ fn cmd_autojump(args: &[String]) -> Result<()> {
 fn cmd_launch(_args: &[String]) -> Result<()> {
     let app = ssf2_app();
     if !app.exists() {
-        bail!("SSF2.app not found at {} (set $PEPTIDE_SSF2_APP)", app.display());
+        bail!("SSF2 not found at {} (set $PEPTIDE_SSF2_APP)", app.display());
     }
     println!("launching {}", app.display());
     #[cfg(target_os = "macos")]
@@ -618,7 +618,19 @@ fn cmd_launch(_args: &[String]) -> Result<()> {
     }
     #[cfg(not(target_os = "macos"))]
     {
-        bail!("ssf2 launch is only wired for macOS standalone right now");
+        // the game is its own program in the install folder, run from there so it finds its data
+        let exe = ssf2_exe_path(&app);
+        let child = std::process::Command::new(&exe).current_dir(&app)
+            .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null())
+            .spawn().map_err(|e| anyhow!("launch {}: {e}", exe.display()))?;
+        // opened behind whatever the user is doing. the watch that does it lives in this process,
+        // so the command stays until the game's window has come up and been put behind
+        #[cfg(windows)]
+        if let Some(watch) = crate::platform::keep_behind_watch(child.id(), std::time::Duration::from_secs(30)) {
+            watch();
+        }
+        let _ = child;
+        Ok(())
     }
 }
 

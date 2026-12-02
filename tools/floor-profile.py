@@ -5,9 +5,16 @@ a few px off shows up as a row. paces on frames (speed 8 + tick), never on the c
 
 usage: tools/floor-profile.py <stage> [--from X] [--to X] [--step N] [--drop Y] [--frames N]
 """
-import argparse, json, os, subprocess, sys, time
+import argparse, json, os, subprocess, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import verify as V
+import procs as P
+
+
+def clear():
+    """no engine or session left up: two at once fight over the bridge port."""
+    P.end(cmdline="peptide session")
+    P.end_and_wait(name=P.ENGINE)
 
 
 def main():
@@ -35,8 +42,7 @@ def main():
     x = a.x0
     while x <= a.x1 + 1e-9:
         xs.append(x); x += a.step
-    subprocess.run("pkill -x hl; pkill -f 'peptide session'", shell=True, capture_output=True)
-    time.sleep(0.5)
+    clear()
     s = V.Ssf2Engine("profile-s")
     if s.boot(["--char", "mario,mario", "--stage", a.stage]) is None:
         sys.exit("ssf2 did not boot")
@@ -45,8 +51,7 @@ def main():
     for x in xs:
         s.tell(f"e p0.X = {x}"); s.tell(f"e p0.Y = {a.drop}"); s.tell(f"tick {a.frames}")
         src[x] = (float(V.ssf2_read(s, "e p0.X")), float(V.ssf2_read(s, "e p0.Y")))
-    subprocess.run("pkill -x hl; pkill -f 'peptide session'", shell=True, capture_output=True)
-    time.sleep(0.5)
+    clear()
     e = V.Engine("profile-f")
     if e.boot(["--stage", cid], ("engine READY", "LAUNCHED")) is None:
         sys.exit("fraymakers did not boot")
@@ -60,7 +65,7 @@ def main():
         e.tell(f"tick {a.frames}")
         gx, gy = float(rd("match.getCharacters()[0].getX()")), float(rd("match.getCharacters()[0].getY()"))
         port[x] = (gx / sc + ox, gy / sc + oy)
-    subprocess.run("pkill -x hl; pkill -f 'peptide session'", shell=True, capture_output=True)
+    clear()
     bad = 0
     print(f"{'drop x':>8} | {'ssf2 x':>8} {'ssf2 y':>8} | {'fm x':>8} {'fm y':>8} | note")
     for x in xs:

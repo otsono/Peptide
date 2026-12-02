@@ -14,7 +14,8 @@
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/.." && pwd)"
-FRAY_DIR="${FRAY_DIR:-$HOME/Library/Application Support/Steam/steamapps/common/Fraymakers}"
+. "$HERE/lib.sh"
+FRAY_DIR="${FRAY_DIR:-$(default_fray_dir)}"
 CMD="${1:-s commandervideo thespire commandervideoassist}"
 SECS="${2:-20}"
 PORT="${FRAY_PORT:-$(( (RANDOM % 2000) + 18000 ))}"
@@ -22,7 +23,7 @@ TOK="fray-$RANDOM$RANDOM"
 
 BOOT="$FRAY_DIR/hlboot-sdl.dat"   # pristine engine bytecode — patch SOURCE, never written
 CONN="$FRAY_DIR/_conn.dat"        # patched copy we add, launch, and delete
-APPID="$FRAY_DIR/steam_appid.txt" # added so a direct ./hl launch doesn't bounce via Steam
+APPID="$FRAY_DIR/steam_appid.txt" # added so a direct engine launch doesn't bounce via Steam
 [ -f "$BOOT" ] || { echo "no hlboot-sdl.dat in $FRAY_DIR" >&2; exit 1; }
 
 # Remove the files we add, no matter how we exit. hlboot-sdl.dat is left untouched.
@@ -47,7 +48,7 @@ sleep 0.7
 
 # 4. Launch the patched copy directly (hlboot-sdl.dat stays pristine).
 rm -f "$FRAY_DIR/error.log"
-( cd "$FRAY_DIR" && DYLD_LIBRARY_PATH=. ./hl _conn.dat ) >/dev/null 2>&1 &
+( cd "$FRAY_DIR" && run_engine _conn.dat ) >/dev/null 2>&1 &
 ENG=$!
 sleep "$SECS"
 

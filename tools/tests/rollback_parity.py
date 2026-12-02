@@ -333,12 +333,7 @@ def engine_cpu(f):
     time is whatever the display's refresh rounds it to"""
     try:
         kv = dict(l.split("=", 1) for l in open(os.path.join(f.dir, "meta"), encoding="utf8").read().splitlines() if "=" in l)
-        r = subprocess.run(["ps", "-p", kv["engine_pid"].strip(), "-o", "utime=,stime="], capture_output=True, text=True)
-        total = 0.0
-        for t in r.stdout.split():
-            parts = [float(x) for x in t.split(":")]
-            total += sum(v * 60 ** i for i, v in enumerate(reversed(parts)))
-        return total
+        return V.P.cpu_seconds(kv["engine_pid"].strip())
     except (OSError, KeyError, ValueError):
         return None
 

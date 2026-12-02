@@ -13,8 +13,10 @@ Usage: for i in 1 2 3 4; do peptide tell tree; sleep 4; done; tools/anim-advance
 Exits non-zero when an object with a multi-frame animation never advanced in any sample.
 """
 import os, re, sys
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import procs as P
 
-log = sys.argv[1] if len(sys.argv) > 1 else os.path.expanduser('~/.peptide/session/out.log')
+log = sys.argv[1] if len(sys.argv) > 1 else os.path.join(P.session_dir(), 'out.log')
 lines = open(log).read().splitlines()
 marks = [i for i, l in enumerate(lines) if 'TREE:' in l]
 if len(marks) < 2:

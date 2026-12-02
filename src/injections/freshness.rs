@@ -19,7 +19,11 @@ use std::path::{Path, PathBuf};
 use super::native_parts;
 
 /// the patcher's source, where a native part's work is
-const PATCHER: &str = include_str!("../main.rs");
+fn patcher() -> &'static str {
+    // a checkout may hand the source over with CRLF line ends; the code is the same either way
+    static TEXT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    TEXT.get_or_init(|| include_str!("../main.rs").replace("\r\n", "\n"))
+}
 
 /// where each native part's work starts in the patcher. everything those functions call that
 /// is named `inject_*`, and every constant of the patcher they name, counts as the part.
@@ -40,16 +44,16 @@ fn recording() -> bool {
 
 /// a top-level function of the patcher, from its `fn` line to its closing brace
 fn function_source(name: &str) -> Option<&'static str> {
-    let start = PATCHER.find(&format!("\nfn {name}("))? + 1;
-    let end = PATCHER[start..].find("\n}\n")? + start + 2;
-    Some(&PATCHER[start..end])
+    let start = patcher().find(&format!("\nfn {name}("))? + 1;
+    let end = patcher()[start..].find("\n}\n")? + start + 2;
+    Some(&patcher()[start..end])
 }
 
 /// a top-level constant of the patcher, its whole line
 fn constant_source(name: &str) -> Option<&'static str> {
-    let start = PATCHER.find(&format!("\nconst {name}:"))? + 1;
-    let end = PATCHER[start..].find('\n')? + start;
-    Some(&PATCHER[start..end])
+    let start = patcher().find(&format!("\nconst {name}:"))? + 1;
+    let end = patcher()[start..].find('\n')? + start;
+    Some(&patcher()[start..end])
 }
 
 fn words(text: &str) -> impl Iterator<Item = &str> {
@@ -126,7 +130,7 @@ fn built_ins() -> Vec<BuiltIn> {
         files.sort();
         for file in files {
             made_of.push(file.file_name().unwrap().to_string_lossy().into_owned());
-            made_of.push(String::from_utf8_lossy(&std::fs::read(&file).unwrap()).into_owned());
+            made_of.push(String::from_utf8_lossy(&std::fs::read(&file).unwrap()).replace("\r\n", "\n"));
         }
         for part in manifest["native"].as_array().into_iter().flatten().filter_map(|p| p.as_str()) {
             let starts = PART_SOURCES.iter().find(|(name, _)| *name == part)

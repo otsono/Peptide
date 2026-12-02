@@ -18,7 +18,7 @@ import argparse, collections, concurrent.futures as cf, json, os, re, shutil, su
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 BASELINE = os.path.join(ROOT, "tools", "tests", "strike_tally.json")
-BIN = os.environ.get("PEPTIDE_BIN") or os.path.join(ROOT, "build", "release", "peptide")
+BIN = os.environ.get("PEPTIDE_BIN") or os.path.join(ROOT, "build", "release", "peptide.exe" if os.name == "nt" else "peptide")
 MARK = re.compile(r"// \[(no counterpart: [^\]]+|SSF2-only: [\w.]+|SSF2-dead|always false here|always true here|"
                   r"it has no animation of this name|that is the character's animation, not this one's|"
                   r"[^\]]{0,50}has no [\w.]+)\]")
