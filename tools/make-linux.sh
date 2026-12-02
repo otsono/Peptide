@@ -49,10 +49,6 @@ cp -R crates/ssf2-converter/runtime/. "$DATA/runtime/"
 mkdir -p "$DATA/injections"
 cp -R injections/built-in "$DATA/injections/"
 
-# ffmpeg beside the binary, so sound and stage music convert with nothing installed
-"$HERE/build-ffmpeg.sh" linux "$OUT" >/dev/null \
-  || echo "    (no bundled ffmpeg: tools/build-ffmpeg.sh failed; peptide uses one on PATH)"
-
 cat <<DONE
 
 Build complete. Linux files staged in:

@@ -131,7 +131,7 @@ peptide/  (repo root — Cargo workspace; the `peptide` binary is the product)
 │   │   ├── sprite_parser.rs   Per-frame collision-box geometry from SWF timelines
 │   │   ├── image_extractor.rs PNG extraction, placement, skew baking, projectile/effect/head
 │   │   ├── vector_raster.rs   Rasterizes vector-shape sprites (shape-only heads/effects)
-│   │   ├── sound_extractor.rs Audio extraction (Nellymoser / MP3 / ADPCM → WAV via ffmpeg)
+│   │   ├── sound_extractor.rs Audio extraction (Nellymoser / MP3 / ADPCM → WAV, music → Ogg)
 │   │   ├── palette_gen.rs      Costume palette generation
 │   │   ├── api_mappings.rs     Decompiled-Haxe rewriter pipeline (JSONC-driven, ~2530 LOC)
 │   │   ├── mappings.rs         JSONC loader + OnceLock-cached accessors for mappings/*.jsonc
@@ -199,10 +199,9 @@ only need the files to actually run conversions or exercise the corpus-dependent
 ### 3.1 prerequisites
 
 - **Rust** (stable toolchain) -- required to build the core converter.
-- **`ffmpeg`** -- sound conversion (Nellymoser / MP3 / ADPCM → WAV, music → Ogg). the
-  converter runs the one beside the binary first, then the one on `PATH`. `tools/build-ffmpeg.sh`
-  builds that small static LGPL ffmpeg from the pinned release source (the app and Linux builds
-  run it; CI builds the Windows one). with none at all, conversion completes without sound.
+- sound needs nothing installed: Nellymoser, MP3 and ADPCM are decoded in-process and music is
+  written as Ogg Vorbis in-process (`sound_extractor.rs`). the Vorbis encoder is C built by
+  cargo, so a C compiler has to be there (it is wherever Rust already builds).
 - the desktop app is the `peptide` binary itself (a system webview) -- no extra
   toolchain or OS-specific SDK. the converter is platform-agnostic.
 
@@ -373,7 +372,7 @@ process_character():
     │                                       image PLACEMENT (full affine matrix) data
     │                                       + skew-bake on sheared placements
     ▼
-[8] sound_extractor::extract_all_sounds     SWF audio → library/audio/*.wav (via ffmpeg)
+[8] sound_extractor::extract_all_sounds     SWF audio → library/audio/*.wav
     │
 [9] image_extractor::discover_projectiles_and_head
     │                                       find projectile sprites, effect sprites,
@@ -789,8 +788,10 @@ rewrites them as plain translations. `discover_projectiles_and_head` finds proje
 
 #### `sound_extractor.rs`
 `extract_all_sounds(...)`: pulls `DefineSound` out of the SWF and writes `library/audio/*.wav`
-(PCM 16-bit). Nellymoser + MP3 get wrapped in a synthetic **FLV** and remuxed through `ffmpeg`;
-ADPCM uses a generic FLV wrapper.
+(PCM 16-bit). `decode` turns any codec a package carries into samples: Nellymoser through
+Ruffle's decoder, MP3 through `symphonia`, Flash's ADPCM by a decoder of our own. uncompressed
+sound is copied across. `convert_to_ogg` writes a music track as Ogg Vorbis (`vorbis_rs`).
+`decode_file`, `write_wav` and `write_float_pcm` do the same for a sound file an injection carries.
 
 > the hand-rolled SWF tag walker (`parse_sounds`) could be replaced with the `swf` crate's
 > `DefineSound` support (see [`docs/STATUS.md`](docs/STATUS.md)).
@@ -1198,7 +1199,7 @@ characters/mario/
     │   └── Projectile/
     │       └── <Pascal>{Script,Stats,HitboxStats,AnimationStats}.hx (+ .meta)
     └── audio/
-        ├── *.wav                           extracted sounds (PCM 16-bit via ffmpeg) — flat for single-char
+        ├── *.wav                           extracted sounds (PCM 16-bit) — flat for single-char
         └── *.wav.meta                      per-sound content sidecar
 ```
 
@@ -1310,7 +1311,7 @@ what is solid:
 - display-list flattening and tween detection (`flatten.rs`, and the IMAGE keyframes in
   `entity_gen.rs`).
 - costume/palette extraction from `misc.ssf` (with k-means fallback).
-- sound extraction to WAV via `ffmpeg` (Nellymoser, MP3, ADPCM).
+- sound extraction to WAV (Nellymoser, MP3, ADPCM).
 - deterministic GUIDs.
 - entity JSON assembly: LABEL / FRAME_SCRIPT / COLLISION_BODY /
   COLLISION_BOX / POINT / IMAGE layers; per-frame ECB diamond auto-fit

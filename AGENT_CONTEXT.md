@@ -195,7 +195,7 @@ compatible with FrayTools. it extracts:
 - collision box data (hitboxes, hurtboxes, grab/ledge/reflect/absorb boxes) per animation frame
 - frame scripts and classes (read from ABC bytecode and written as plain Fraymakers code; see
   [`docs/CONVERTER_DESIGN.md`](docs/CONVERTER_DESIGN.md))
-- sound references (WAV via `ffmpeg`)
+- sound references (WAV)
 - palette / costume data (15 costumes per character from `misc.ssf`)
 - projectile and effect sprites as standalone `.entity` files
 - a menu / portrait entity for the character-select screen
@@ -934,7 +934,7 @@ cargo run -p ssf2_converter --features dev-tools --bin dump_collision_box -- ../
 | `anim_splitter.rs` | Multi-label SSF2 sprite → multiple FM animations |
 | `api_mappings.rs` | SSF2 → FM API translation pipeline + JSONC-driven rewriters (~2530 LOC) |
 | `mappings.rs` | JSONC loader / cache for the editable mapping files under `mappings/` |
-| `sound_extractor.rs` | DefineSound → WAV via synthetic FLV + `ffmpeg` |
+| `sound_extractor.rs` | DefineSound → WAV, decoded in-process |
 | `palette_gen.rs` | SSF2 costume / k-means palette generation |
 | `swf_parser.rs` | Thin wrapper over the Ruffle `swf` crate |
 | `ssf.rs` | SSF wrapper → raw SWF |

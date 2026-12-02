@@ -1,32 +1,14 @@
 /// Sound extraction from SSF2 .ssf files.
 ///
-/// SSF2 stores sounds as DefineSound tags (SWF format code 6 = Nellymoser).
-/// Fraymakers only supports WAV audio (with content-id based names); we emit
+/// A package keeps its sounds as DefineSound tags, most of them Nellymoser, music as MP3.
+/// Fraymakers plays WAV (and Ogg Vorbis for music), named by content id: we emit
 /// `library/audio/<name>.wav` + `.wav.meta`.
 ///
-/// Pipeline:
-///   SWF DefineSound bytes → minimal FLV container → ffmpeg → WAV
-///
-/// FLV is used as an intermediate because ffmpeg can't decode raw Nellymoser;
-/// it needs a container that carries the codec+rate metadata.
+/// Every codec is decoded here and music is encoded here, so converting runs no other program.
 
 use anyhow::{Result, bail, Context};
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::process::Command;
-
-/// the ffmpeg to run: the one shipped beside Peptide when there is one (a release carries its
-/// own, so sound converts on a machine that never installed it), else whichever is on `PATH`
-pub fn ffmpeg() -> std::path::PathBuf {
-    let name = if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" };
-    if let Some(dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.to_path_buf())) {
-        // beside the binary, or in a macOS bundle's Resources
-        for c in [dir.join(name), dir.join("../Resources").join(name)] {
-            if c.is_file() { return c; }
-        }
-    }
-    std::path::PathBuf::from(name)
-}
 
 // ─── Sound format constants ───────────────────────────────────────────────────
 
@@ -40,6 +22,14 @@ const FMT_NELLYMOSER:  u8 = 6;  // variable rate
 // Nellymoser frame = 64 bytes, decodes to 256 samples regardless of sample rate
 const NELLY_FRAME_BYTES:   usize = 64;
 const NELLY_SAMPLES_FRAME: u32   = 256;
+/// what the Nellymoser decoder's samples are multiplied by to be 16-bit ones
+const NELLY_FULL_SCALE: f32 = 1.0;
+/// a 16-bit sample as the encoder wants it, -1 to 1
+const OGG_FULL_SCALE: f32 = 32768.0;
+/// the encoder's quality, -0.1 to 1: 0.5 is about 160 kbit/s for two channels
+const OGG_QUALITY: f32 = 0.5;
+/// frames handed to the encoder at a time
+const OGG_BLOCK_FRAMES: usize = 4096;
 
 // ─── Parsed sound ─────────────────────────────────────────────────────────────
 
@@ -120,16 +110,62 @@ pub fn parse_sounds(swf: &swf::Swf) -> Vec<SoundEntry> {
     sounds.into_values().collect()
 }
 
-// ─── Convert one SoundEntry to WAV via FLV intermediary ──────────────────────
+// ─── Decode one SoundEntry ───────────────────────────────────────────────────
+
+/// A sound decoded: 16-bit samples, the channels interleaved.
+pub struct Pcm {
+    pub sample_rate: u32,
+    pub channels: u16,
+    pub samples: Vec<i16>,
+}
 
 pub fn convert_to_wav(entry: &SoundEntry, out_path: &Path) -> Result<()> {
     match entry.fmt {
-        FMT_NELLYMOSER | FMT_NELLYMOSER8 => convert_nellymoser_to_wav(entry, out_path),
-        FMT_MP3   => convert_mp3_to_wav(entry, out_path),
-        FMT_ADPCM => convert_via_flv(entry, out_path),
+        // already what a WAV holds: copied across as it is, 8-bit included
         FMT_UNCOMPRESSED | FMT_UNCOMPRESSED_LE => convert_pcm_to_wav(entry, out_path),
+        _ => write_wav(&decode(entry)?, out_path).with_context(|| format!("write WAV '{}'", entry.name)),
+    }
+}
+
+/// Decode a sound, whichever codec its package keeps it in.
+pub fn decode(entry: &SoundEntry) -> Result<Pcm> {
+    match entry.fmt {
+        FMT_NELLYMOSER | FMT_NELLYMOSER8 => Ok(decode_nellymoser(entry)),
+        FMT_MP3 => decode_mp3(entry),
+        FMT_ADPCM => decode_adpcm(entry),
+        FMT_UNCOMPRESSED | FMT_UNCOMPRESSED_LE => Ok(decode_pcm(entry)),
         other => bail!("Unsupported sound format {} for '{}'", other, entry.name),
     }
+}
+
+fn wav_header(sample_rate: u32, channels: u16, bits_per_sample: u16, data_len: u32) -> Vec<u8> {
+    let byte_rate = sample_rate * channels as u32 * bits_per_sample as u32 / 8;
+    let block_align = channels * bits_per_sample / 8;
+    let mut wav = Vec::with_capacity(44 + data_len as usize);
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(36 + data_len).to_le_bytes());
+    wav.extend_from_slice(b"WAVE");
+    wav.extend_from_slice(b"fmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes());      // PCM fmt chunk size
+    wav.extend_from_slice(&1u16.to_le_bytes());        // audioFormat = PCM
+    wav.extend_from_slice(&channels.to_le_bytes());
+    wav.extend_from_slice(&sample_rate.to_le_bytes());
+    wav.extend_from_slice(&byte_rate.to_le_bytes());
+    wav.extend_from_slice(&block_align.to_le_bytes());
+    wav.extend_from_slice(&bits_per_sample.to_le_bytes());
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&data_len.to_le_bytes());
+    wav
+}
+
+/// A decoded sound written as a 16-bit WAV.
+pub fn write_wav(pcm: &Pcm, out_path: &Path) -> Result<()> {
+    let mut wav = wav_header(pcm.sample_rate, pcm.channels, 16, pcm.samples.len() as u32 * 2);
+    for sample in &pcm.samples {
+        wav.extend_from_slice(&sample.to_le_bytes());
+    }
+    std::fs::write(out_path, &wav)?;
+    Ok(())
 }
 
 /// Write raw uncompressed PCM (SWF format 0 = big-endian, format 3 = little-endian)
@@ -148,24 +184,7 @@ fn convert_pcm_to_wav(entry: &SoundEntry, out_path: &Path) -> Result<()> {
         }
     }
 
-    let byte_rate = entry.sample_rate * channels as u32 * bits_per_sample as u32 / 8;
-    let block_align = channels * bits_per_sample / 8;
-    let data_len = pcm.len() as u32;
-
-    let mut wav = Vec::with_capacity(44 + pcm.len());
-    wav.extend_from_slice(b"RIFF");
-    wav.extend_from_slice(&(36 + data_len).to_le_bytes());
-    wav.extend_from_slice(b"WAVE");
-    wav.extend_from_slice(b"fmt ");
-    wav.extend_from_slice(&16u32.to_le_bytes());      // PCM fmt chunk size
-    wav.extend_from_slice(&1u16.to_le_bytes());        // audioFormat = PCM
-    wav.extend_from_slice(&channels.to_le_bytes());
-    wav.extend_from_slice(&entry.sample_rate.to_le_bytes());
-    wav.extend_from_slice(&byte_rate.to_le_bytes());
-    wav.extend_from_slice(&block_align.to_le_bytes());
-    wav.extend_from_slice(&bits_per_sample.to_le_bytes());
-    wav.extend_from_slice(b"data");
-    wav.extend_from_slice(&data_len.to_le_bytes());
+    let mut wav = wav_header(entry.sample_rate, channels, bits_per_sample, pcm.len() as u32);
     wav.extend_from_slice(&pcm);
 
     std::fs::write(out_path, &wav)
@@ -173,137 +192,199 @@ fn convert_pcm_to_wav(entry: &SoundEntry, out_path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn convert_nellymoser_to_wav(entry: &SoundEntry, out_path: &Path) -> Result<()> {
-    // Wrap raw Nellymoser bytes in a minimal FLV audio-only file, then ffmpeg → WAV
-    let flv = build_nellymoser_flv(entry);
-
-    let tmp_flv = out_path.with_extension("tmp.flv");
-    std::fs::write(&tmp_flv, &flv)?;
-
-    let output = Command::new(ffmpeg())
-        .args(["-y", "-i"])
-        .arg(&tmp_flv)
-        .args(["-c:a", "pcm_s16le", "-vn"])
-        .arg(out_path)
-        .output()?;
-
-    let _ = std::fs::remove_file(&tmp_flv);
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let msg: String = stderr.lines().rev().take(3).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join(" | ");
-        bail!("ffmpeg failed for '{}': {}", entry.name, msg);
-    }
-    Ok(())
-}
-
-fn convert_mp3_to_wav(entry: &SoundEntry, out_path: &Path) -> Result<()> {
-    // SWF MP3 has a 2-byte SeekSamples header we skip
-    let mp3_data = if entry.data.len() > 2 { &entry.data[2..] } else { &entry.data[..] };
-    let tmp_mp3 = out_path.with_extension("tmp.mp3");
-    std::fs::write(&tmp_mp3, mp3_data)?;
-
-    let status = Command::new(ffmpeg())
-        .args(["-y", "-i"])
-        .arg(&tmp_mp3)
-        .args(["-c:a", "pcm_s16le", "-vn"])
-        .arg(out_path)
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()?;
-
-    let _ = std::fs::remove_file(&tmp_mp3);
-    if !status.success() {
-        bail!("ffmpeg failed converting MP3 '{}' to WAV", entry.name);
-    }
-    Ok(())
-}
-
-fn convert_via_flv(entry: &SoundEntry, out_path: &Path) -> Result<()> {
-    // Generic FLV wrapper for ADPCM
-    let flv = build_generic_flv(entry);
-    let tmp = out_path.with_extension("tmp.flv");
-    std::fs::write(&tmp, &flv)?;
-    let status = Command::new(ffmpeg())
-        .args(["-y", "-i"]).arg(&tmp)
-        .args(["-c:a", "pcm_s16le", "-vn"])
-        .arg(out_path)
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()?;
-    let _ = std::fs::remove_file(&tmp);
-    if !status.success() {
-        bail!("ffmpeg failed converting ADPCM '{}' to WAV", entry.name);
-    }
-    Ok(())
-}
-
-// ─── FLV builder ──────────────────────────────────────────────────────────────
-
-fn build_nellymoser_flv(entry: &SoundEntry) -> Vec<u8> {
-    // FLV audio header byte: (fmt<<4)|(rate_idx<<2)|(bits16<<1)|stereo
-    // Nellymoser is always mono, but we use the rate from the SWF flags
-    let rate_idx = match entry.sample_rate {
-        5512  => 0u8,
-        11025 => 1,
-        22050 => 2,
-        _     => 3,  // 44100
+/// Uncompressed samples as 16-bit ones: an 8-bit sample is unsigned around 128.
+fn decode_pcm(entry: &SoundEntry) -> Pcm {
+    let samples = if entry.bits16 {
+        let big_endian = entry.fmt == FMT_UNCOMPRESSED;
+        entry.data.as_chunks::<2>().0.iter()
+            .map(|pair| if big_endian { i16::from_be_bytes(*pair) } else { i16::from_le_bytes(*pair) })
+            .collect()
+    } else {
+        entry.data.iter().map(|byte| (*byte as i16 - 128) << 8).collect()
     };
-    let fmt_nibble = if entry.fmt == FMT_NELLYMOSER8 { 5u8 } else { 6u8 };
-    let audio_hdr = (fmt_nibble << 4) | (rate_idx << 2) | (1 << 1);  // 16-bit, mono
-
-    build_flv_from_chunks(audio_hdr, &entry.data, NELLY_FRAME_BYTES, NELLY_SAMPLES_FRAME, entry.sample_rate)
+    Pcm { sample_rate: entry.sample_rate, channels: if entry.stereo { 2 } else { 1 }, samples }
 }
 
-fn build_generic_flv(entry: &SoundEntry) -> Vec<u8> {
-    let rate_idx = match entry.sample_rate {
-        5512  => 0u8,
-        11025 => 1,
-        22050 => 2,
-        _     => 3,
-    };
-    let audio_hdr = (entry.fmt << 4) | (rate_idx << 2) | (1 << 1);
-    // For ADPCM: first chunk has an extra header byte; just send as one big tag
-    build_flv_from_chunks(audio_hdr, &entry.data, entry.data.len().max(1), entry.sample_count, entry.sample_rate)
+/// Nellymoser is always one channel, at the rate the sound's own header gives.
+fn decode_nellymoser(entry: &SoundEntry) -> Pcm {
+    let decoder = nellymoser_rs::Decoder::new(std::io::Cursor::new(&entry.data[..]), entry.sample_rate);
+    // whole frames only: a tail shorter than a frame holds no sound
+    let whole = entry.data.len() / NELLY_FRAME_BYTES * NELLY_SAMPLES_FRAME as usize;
+    // the decoder hands out one silent frame before the first it decodes
+    let samples = decoder.skip(NELLY_SAMPLES_FRAME as usize).take(whole)
+        .map(|sample| (sample * NELLY_FULL_SCALE).round().clamp(i16::MIN as f32, i16::MAX as f32) as i16)
+        .collect();
+    Pcm { sample_rate: entry.sample_rate, channels: 1, samples }
 }
 
-fn build_flv_from_chunks(audio_hdr: u8, data: &[u8], chunk_frames: usize, samples_per_frame: u32, sample_rate: u32) -> Vec<u8> {
-    // FLV file header: "FLV" + version(1) + flags(has_audio=4) + header_size(9) + prev_tag_size=0
-    let mut flv = b"FLV\x01\x04\x00\x00\x00\x09\x00\x00\x00\x00".to_vec();
-
-    let mut offset = 0usize;
-    let mut samples_so_far = 0u32;
-
-    while offset < data.len() {
-        let end = (offset + chunk_frames).min(data.len());
-        let chunk = &data[offset..end];
-
-        let ts_ms = if sample_rate > 0 {
-            (samples_so_far as u64 * 1000 / sample_rate as u64) as u32
-        } else { 0 };
-
-        // Audio tag payload = audio_hdr + chunk
-        let payload: Vec<u8> = std::iter::once(audio_hdr).chain(chunk.iter().copied()).collect();
-        let size = payload.len() as u32;
-
-        // FLV tag: type(1) + data_size(3) + timestamp(3) + ts_extended(1) + stream_id(3) + payload
-        flv.push(8); // audio tag type
-        flv.extend_from_slice(&size.to_be_bytes()[1..]);           // 3 bytes
-        flv.extend_from_slice(&(ts_ms & 0xFFFFFF).to_be_bytes()[1..]); // 3 bytes
-        flv.push((ts_ms >> 24) as u8);                             // ts extended
-        flv.extend_from_slice(&[0u8, 0, 0]);                       // stream id
-        flv.extend_from_slice(&payload);
-
-        // Previous tag size = 11 (tag header) + payload size
-        let prev_size = (11 + size).to_be_bytes();
-        flv.extend_from_slice(&prev_size);
-
-        let n_frames = (end - offset) / chunk_frames.max(1);
-        samples_so_far += n_frames as u32 * samples_per_frame;
-        offset = end;
+/// An MP3 sound starts with how many samples of the decoder's lead-in to leave out (two bytes),
+/// then the MP3 frames themselves.
+fn decode_mp3(entry: &SoundEntry) -> Result<Pcm> {
+    if entry.data.len() < 2 {
+        bail!("MP3 sound '{}' is empty", entry.name);
     }
+    let lead_in = i16::from_le_bytes([entry.data[0], entry.data[1]]).max(0) as usize;
+    let mut pcm = decode_stream(entry.data[2..].to_vec(), "mp3", &entry.name)?;
+    let skip = (lead_in * pcm.channels as usize).min(pcm.samples.len());
+    pcm.samples.drain(..skip);
+    Ok(pcm)
+}
 
-    flv
+/// A sound file as it sits on disk (`.wav`, `.ogg`, `.mp3`), decoded.
+pub fn decode_file(file: &Path) -> Result<Pcm> {
+    let kind = file.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+    let name = file.file_name().and_then(|n| n.to_str()).unwrap_or("sound").to_string();
+    let bytes = std::fs::read(file).with_context(|| format!("{name} could not be read"))?;
+    decode_stream(bytes, &kind, &name)
+}
+
+/// The bytes of a sound file of the given kind, decoded.
+fn decode_stream(bytes: Vec<u8>, kind: &str, name: &str) -> Result<Pcm> {
+    use symphonia::core::audio::SampleBuffer;
+    use symphonia::core::errors::Error;
+    use symphonia::core::io::MediaSourceStream;
+
+    let source = MediaSourceStream::new(Box::new(std::io::Cursor::new(bytes)), Default::default());
+    let mut hint = symphonia::core::probe::Hint::new();
+    hint.with_extension(kind);
+    let probed = symphonia::default::get_probe()
+        .format(&hint, source, &Default::default(), &Default::default())
+        .with_context(|| format!("sound '{name}' does not read"))?;
+    let mut format = probed.format;
+    let track = format.default_track().with_context(|| format!("sound '{name}' holds no audio"))?;
+    let track_id = track.id;
+    let mut decoder = symphonia::default::get_codecs()
+        .make(&track.codec_params, &Default::default())
+        .with_context(|| format!("sound '{name}' does not decode"))?;
+
+    let mut pcm = Pcm { sample_rate: 0, channels: 1, samples: Vec::new() };
+    loop {
+        let packet = match format.next_packet() {
+            Ok(packet) => packet,
+            // the end of the sound
+            Err(Error::IoError(_)) | Err(Error::ResetRequired) => break,
+            Err(e) => return Err(e).with_context(|| format!("sound '{name}' stops reading")),
+        };
+        if packet.track_id() != track_id { continue }
+        match decoder.decode(&packet) {
+            Ok(decoded) => {
+                pcm.sample_rate = decoded.spec().rate;
+                pcm.channels = decoded.spec().channels.count() as u16;
+                let mut block = SampleBuffer::<i16>::new(decoded.capacity() as u64, *decoded.spec());
+                block.copy_interleaved_ref(decoded);
+                pcm.samples.extend_from_slice(block.samples());
+            }
+            // a frame that does not decode is left out, as a player would
+            Err(Error::DecodeError(_)) => continue,
+            Err(e) => return Err(e).with_context(|| format!("sound '{name}' stops decoding")),
+        }
+    }
+    if pcm.sample_rate == 0 {
+        bail!("sound '{name}' holds no audio");
+    }
+    Ok(pcm)
+}
+
+/// The rate and layout of a sound written by [`write_float_pcm`].
+pub const FLOAT_PCM_RATE: u32 = 44100;
+pub const FLOAT_PCM_CHANNELS: usize = 2;
+
+/// A sound as bare samples with no header: 32-bit floats from -1 to 1, little-endian, two
+/// channels interleaved, 44100 a second. A sound at another rate is stretched to that one, each
+/// new sample a mix of the two old ones it falls between.
+pub fn write_float_pcm(pcm: &Pcm, out_path: &Path) -> Result<()> {
+    let channels = pcm.channels.max(1) as usize;
+    let frames = pcm.samples.len() / channels;
+    let at = |frame: usize, side: usize| -> f32 {
+        if frames == 0 { return 0.0 }
+        pcm.samples[frame.min(frames - 1) * channels + side.min(channels - 1)] as f32 / OGG_FULL_SCALE
+    };
+    let out_frames = (frames as u64 * FLOAT_PCM_RATE as u64 / pcm.sample_rate.max(1) as u64) as usize;
+    let mut bytes = Vec::with_capacity(out_frames * FLOAT_PCM_CHANNELS * 4);
+    for frame in 0..out_frames {
+        let place = frame as f64 * pcm.sample_rate as f64 / FLOAT_PCM_RATE as f64;
+        let (before, share) = (place.floor() as usize, place.fract() as f32);
+        for side in 0..FLOAT_PCM_CHANNELS {
+            let sample = at(before, side) * (1.0 - share) + at(before + 1, side) * share;
+            bytes.extend_from_slice(&sample.to_le_bytes());
+        }
+    }
+    std::fs::write(out_path, bytes)?;
+    Ok(())
+}
+
+/// How far the step index moves for each code, by how many bits a code is (2 to 5).
+const ADPCM_INDEX_MOVES: [&[i32]; 4] = [
+    &[-1, 2],
+    &[-1, -1, 2, 4],
+    &[-1, -1, -1, -1, 2, 4, 6, 8],
+    &[-1, -1, -1, -1, -1, -1, -1, -1, 1, 2, 4, 6, 8, 10, 13, 16],
+];
+const ADPCM_STEPS: [i32; 89] = [
+    7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60, 66, 73, 80, 88, 97, 107, 118,
+    130, 143, 157, 173, 190, 209, 230, 253, 279, 307, 337, 371, 408, 449, 494, 544, 598, 658, 724, 796, 876, 963, 1060,
+    1166, 1282, 1411, 1552, 1707, 1878, 2066, 2272, 2499, 2749, 3024, 3327, 3660, 4026, 4428, 4871, 5358, 5894, 6484,
+    7132, 7845, 8630, 9493, 10442, 11487, 12635, 13899, 15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794, 32767,
+];
+/// Samples in one ADPCM block: a whole first sample for each channel, then codes for the rest.
+const ADPCM_BLOCK_SAMPLES: usize = 4096;
+
+/// Bits read off a byte string, most significant first.
+struct BitReader<'a> {
+    data: &'a [u8],
+    at: usize,
+}
+
+impl BitReader<'_> {
+    fn read(&mut self, bits: usize) -> Option<u32> {
+        if self.at + bits > self.data.len() * 8 { return None }
+        let mut value = 0;
+        for _ in 0..bits {
+            let bit = (self.data[self.at / 8] >> (7 - self.at % 8)) & 1;
+            value = (value << 1) | bit as u32;
+            self.at += 1;
+        }
+        Some(value)
+    }
+}
+
+/// Flash's ADPCM: codes of 2 to 5 bits, in blocks that each start from a whole sample.
+fn decode_adpcm(entry: &SoundEntry) -> Result<Pcm> {
+    let channels = if entry.stereo { 2 } else { 1 };
+    let mut bits = BitReader { data: &entry.data, at: 0 };
+    let code_bits = bits.read(2).with_context(|| format!("ADPCM sound '{}' is empty", entry.name))? as usize + 2;
+    let moves = ADPCM_INDEX_MOVES[code_bits - 2];
+    let sign = 1u32 << (code_bits - 1);
+    // the sound says how many samples it holds; one that does not is read to its end
+    let wanted = if entry.sample_count > 0 { entry.sample_count as usize } else { usize::MAX };
+
+    let mut samples: Vec<i16> = Vec::new();
+    let mut value = [0i32; 2];
+    let mut step_index = [0i32; 2];
+    let mut in_block = 0;
+    'sound: while samples.len() / channels < wanted {
+        if in_block == 0 {
+            for channel in 0..channels {
+                let (Some(first), Some(index)) = (bits.read(16), bits.read(6)) else { break 'sound };
+                value[channel] = first as u16 as i16 as i32;
+                step_index[channel] = (index as i32).min(ADPCM_STEPS.len() as i32 - 1);
+                samples.push(value[channel] as i16);
+            }
+        } else {
+            for channel in 0..channels {
+                let Some(code) = bits.read(code_bits) else { break 'sound };
+                let magnitude = code & !sign;
+                let step = ADPCM_STEPS[step_index[channel] as usize];
+                let change = ((2 * magnitude as i32 + 1) * step) >> (code_bits - 1);
+                value[channel] += if code & sign != 0 { -change } else { change };
+                value[channel] = value[channel].clamp(i16::MIN as i32, i16::MAX as i32);
+                step_index[channel] = (step_index[channel] + moves[magnitude as usize]).clamp(0, ADPCM_STEPS.len() as i32 - 1);
+                samples.push(value[channel] as i16);
+            }
+        }
+        in_block = (in_block + 1) % ADPCM_BLOCK_SAMPLES;
+    }
+    Ok(Pcm { sample_rate: entry.sample_rate, channels: channels as u16, samples })
 }
 
 // ─── Bulk extract all sounds from a character ────────────────────────────────
@@ -316,16 +397,6 @@ pub fn extract_all_sounds(swf: &swf::Swf, out_dir: &Path, char_id: &str) -> Resu
     }
 
     std::fs::create_dir_all(out_dir)?;
-
-    // Check ffmpeg is available
-    if Command::new(ffmpeg()).arg("-version")
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status().is_err()
-    {
-        log::warn!("ffmpeg not found — skipping sound extraction. Install ffmpeg to extract audio.");
-        return Ok(sounds);
-    }
 
     let mut ok = 0usize;
     let mut skip = 0usize;
@@ -497,19 +568,44 @@ pub fn music_track(id: &str) -> Option<MusicTrack> {
     Some(MusicTrack { sound, title, artist: field("artist").unwrap_or_default(), loop_ms })
 }
 
-/// A sound written as Ogg Vorbis (a track is minutes long: as wav it would be tens of megabytes)
+/// A sound written as Ogg Vorbis (a track is minutes long: as wav it would be tens of megabytes),
+/// in two channels.
 pub fn convert_to_ogg(entry: &SoundEntry, out_path: &Path) -> Result<()> {
-    let wav = out_path.with_extension("tmp.wav");
-    convert_to_wav(entry, &wav)?;
-    let status = Command::new(ffmpeg())
-        .args(["-y", "-i"]).arg(&wav)
-        .args(["-vn", "-ac", "2", "-c:a", "vorbis", "-strict", "-2", "-q:a", "5"])
-        .arg(out_path)
-        .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null())
-        .status()?;
-    let _ = std::fs::remove_file(&wav);
-    if !status.success() { bail!("ffmpeg failed writing '{}' as Ogg Vorbis", entry.name); }
+    use std::num::{NonZeroU32, NonZeroU8};
+    use vorbis_rs::{VorbisBitrateManagementStrategy, VorbisEncoderBuilder};
+
+    let pcm = decode(entry)?;
+    let rate = NonZeroU32::new(pcm.sample_rate).with_context(|| format!("'{}' has no sample rate", entry.name))?;
+    let channels = pcm.channels.max(1) as usize;
+    let frames = pcm.samples.len() / channels;
+    let side = |channel: usize| -> Vec<f32> {
+        // one channel is heard on both sides
+        let from = channel.min(channels - 1);
+        (0..frames).map(|frame| pcm.samples[frame * channels + from] as f32 / OGG_FULL_SCALE).collect()
+    };
+    let (left, right) = (side(0), side(1));
+
+    let mut file = std::io::BufWriter::new(std::fs::File::create(out_path)?);
+    let mut builder = VorbisEncoderBuilder::new(rate, NonZeroU8::new(2).unwrap(), &mut file)
+        .map_err(|e| anyhow::anyhow!("'{}' cannot be written as Ogg Vorbis: {e}", entry.name))?;
+    builder.bitrate_management_strategy(VorbisBitrateManagementStrategy::QualityVbr { target_quality: OGG_QUALITY });
+    // the stream's serial number is drawn at random unless given: the same sound always gets the
+    // same one, so a conversion is the same bytes each time
+    builder.stream_serial(serial_of(&entry.name));
+    let mut encoder = builder.build()
+        .map_err(|e| anyhow::anyhow!("'{}' cannot be written as Ogg Vorbis: {e}", entry.name))?;
+    for start in (0..frames).step_by(OGG_BLOCK_FRAMES) {
+        let end = (start + OGG_BLOCK_FRAMES).min(frames);
+        encoder.encode_audio_block([&left[start..end], &right[start..end]])
+            .map_err(|e| anyhow::anyhow!("'{}' stopped encoding: {e}", entry.name))?;
+    }
+    encoder.finish().map_err(|e| anyhow::anyhow!("'{}' did not finish encoding: {e}", entry.name))?;
     Ok(())
+}
+
+/// A number for a name, the same each time.
+fn serial_of(name: &str) -> i32 {
+    name.bytes().fold(17u32, |sum, byte| sum.wrapping_mul(31).wrapping_add(byte as u32)) as i32
 }
 
 /// Make sure a project carries each sound a script it ships plays by content id: one the project
@@ -532,4 +628,101 @@ pub fn ensure_project_sounds(project: &Path, ids: &[String], content_id: &str) -
     if want.is_empty() { return Vec::new() }
     pull_shared_sounds(&mut want, &audio, content_id);
     want.into_iter().collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sound(fmt: u8, stereo: bool, bits16: bool, sample_count: u32, data: Vec<u8>) -> SoundEntry {
+        SoundEntry { char_id: 1, name: "test".into(), fmt, sample_rate: 22050, bits16, stereo, sample_count, data }
+    }
+
+    /// bits written most significant first, the way an ADPCM sound is laid out
+    struct BitWriter { bytes: Vec<u8>, used: usize }
+    impl BitWriter {
+        fn write(&mut self, value: u32, bits: usize) {
+            for at in (0..bits).rev() {
+                if self.used.is_multiple_of(8) { self.bytes.push(0); }
+                let last = self.bytes.len() - 1;
+                self.bytes[last] |= (((value >> at) & 1) as u8) << (7 - self.used % 8);
+                self.used += 1;
+            }
+        }
+    }
+
+    #[test]
+    fn adpcm_starts_from_a_whole_sample_and_steps_by_its_codes() {
+        let mut bits = BitWriter { bytes: Vec::new(), used: 0 };
+        bits.write(2, 2);                       // codes are 4 bits
+        bits.write(1000u16 as u32, 16);         // the first sample
+        bits.write(0, 6);                       // step index 0: a step of 7
+        bits.write(0b0011, 4);                  // up by (2*3+1)*7 >> 3 = 6
+        bits.write(0b1001, 4);                  // down by (2*1+1)*7 >> 3 = 2 (the index fell back to 0)
+        let pcm = decode_adpcm(&sound(FMT_ADPCM, false, true, 3, bits.bytes)).unwrap();
+        assert_eq!(pcm.samples, vec![1000, 1006, 1004]);
+        assert_eq!(pcm.channels, 1);
+    }
+
+    #[test]
+    fn adpcm_reads_two_channels_side_by_side() {
+        let mut bits = BitWriter { bytes: Vec::new(), used: 0 };
+        bits.write(0, 2);                       // codes are 2 bits
+        bits.write(-5i16 as u16 as u32, 16);
+        bits.write(0, 6);
+        bits.write(40, 16);
+        bits.write(0, 6);
+        bits.write(0b00, 2);                    // left up by (1*7) >> 1 = 3
+        bits.write(0b10, 2);                    // right down by 3
+        let pcm = decode_adpcm(&sound(FMT_ADPCM, true, true, 2, bits.bytes)).unwrap();
+        assert_eq!(pcm.samples, vec![-5, 40, -2, 37]);
+    }
+
+    #[test]
+    fn eight_bit_sound_is_centred_on_128() {
+        let pcm = decode_pcm(&sound(FMT_UNCOMPRESSED_LE, false, false, 3, vec![128, 255, 0]));
+        assert_eq!(pcm.samples, vec![0, 127 << 8, -128 << 8]);
+    }
+
+    #[test]
+    fn a_sound_written_as_bare_samples_is_two_channels_at_44100() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("sound.pcm");
+        // one channel at half the rate: each sample is heard on both sides, with one made between
+        let pcm = Pcm { sample_rate: FLOAT_PCM_RATE / 2, channels: 1, samples: vec![0, 16384] };
+        write_float_pcm(&pcm, &file).unwrap();
+        let bytes = std::fs::read(&file).unwrap();
+        let floats: Vec<f32> = bytes.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect();
+        assert_eq!(floats, vec![0.0, 0.0, 0.25, 0.25, 0.5, 0.5, 0.5, 0.5]);
+    }
+
+    #[test]
+    fn a_wav_written_reads_back_the_same() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("sound.wav");
+        let pcm = Pcm { sample_rate: 22050, channels: 2, samples: vec![1, -2, 300, -400, 32767, -32768] };
+        write_wav(&pcm, &file).unwrap();
+        let back = decode_file(&file).unwrap();
+        assert_eq!((back.sample_rate, back.channels), (22050, 2));
+        assert_eq!(back.samples, pcm.samples);
+    }
+
+    #[test]
+    fn music_written_as_ogg_reads_back_as_long_and_is_the_same_bytes_each_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let tone: Vec<u8> = (0..22050).flat_map(|i| {
+            let sample = ((i as f32 * 0.05).sin() * 12000.0) as i16;
+            sample.to_le_bytes()
+        }).collect();
+        let entry = sound(FMT_UNCOMPRESSED_LE, false, true, 22050, tone);
+        let (first, second) = (dir.path().join("a.ogg"), dir.path().join("b.ogg"));
+        convert_to_ogg(&entry, &first).unwrap();
+        convert_to_ogg(&entry, &second).unwrap();
+        assert_eq!(std::fs::read(&first).unwrap(), std::fs::read(&second).unwrap());
+        let back = decode_file(&first).unwrap();
+        assert_eq!((back.sample_rate, back.channels), (22050, 2));
+        // a decoder that does not trim the last block's padding reads a little past the end
+        let frames = back.samples.len() / 2;
+        assert!((22050..22050 + 2048).contains(&frames), "{frames} frames");
+    }
 }

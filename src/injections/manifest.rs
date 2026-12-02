@@ -94,34 +94,46 @@ pub fn injections_dir() -> PathBuf {
 /// the kinds of sound file an injection can carry
 pub const SOUND_KINDS: &[&str] = &[".wav", ".ogg", ".mp3"];
 
-/// the kind of sound file each game plays from a file as it is. a sound of another kind is
-/// converted once, with the ffmpeg Peptide carries, and kept beside the injections.
-fn kind_played_by(engine: &str) -> &'static str {
+/// the kind of sound file each game is handed when the injection's own is not one it plays as
+/// it is: a sound of another kind is converted once and kept beside the injections. `.pcm` is
+/// bare samples (`sound_extractor::write_float_pcm`), which is what SSF2 can be handed besides
+/// an MP3.
+fn kind_made_for(engine: &str) -> &'static str {
     match engine {
-        "ssf2" => ".mp3",
+        "ssf2" => ".pcm",
         _ => ".wav",
+    }
+}
+
+/// whether `engine` plays a sound file of this name as it is
+fn played_as_it_is(engine: &str, name: &str) -> bool {
+    let name = name.to_lowercase();
+    match engine {
+        "ssf2" => name.ends_with(".mp3"),
+        _ => name.ends_with(".wav"),
     }
 }
 
 /// The file of a sound for `engine`: the injection's own if that game plays its kind, else a
 /// converted copy, made now if it is missing or older than the injection's file.
 fn sound_file_for(injection: &Injection, name: &str, file: &Path, engine: &str) -> Result<PathBuf, String> {
-    let wanted = kind_played_by(engine);
-    if name.to_lowercase().ends_with(wanted) {
+    if played_as_it_is(engine, name) {
         return Ok(file.to_path_buf());
     }
+    let wanted = kind_made_for(engine);
     let converted = injections_dir().join(".sounds").join(&injection.id).join(format!("{name}{wanted}"));
     let modified = |path: &Path| std::fs::metadata(path).and_then(|m| m.modified()).ok();
     if converted.exists() && modified(&converted) >= modified(file) {
         return Ok(converted);
     }
     std::fs::create_dir_all(converted.parent().unwrap_or(Path::new("."))).map_err(|e| e.to_string())?;
-    let done = std::process::Command::new(ssf2_converter::sound_extractor::ffmpeg())
-        .args(["-y", "-loglevel", "error", "-i"]).arg(file).arg(&converted)
-        .output().map_err(|e| format!("{name} has to be converted for this game and ffmpeg could not be run ({e})"))?;
-    if !done.status.success() {
-        return Err(format!("{name} could not be converted: {}", String::from_utf8_lossy(&done.stderr).trim()));
-    }
+    let sound = ssf2_converter::sound_extractor::decode_file(file)
+        .map_err(|e| format!("{name} could not be converted: {e:#}"))?;
+    let written = match wanted {
+        ".pcm" => ssf2_converter::sound_extractor::write_float_pcm(&sound, &converted),
+        _ => ssf2_converter::sound_extractor::write_wav(&sound, &converted),
+    };
+    written.map_err(|e| format!("{name} could not be converted: {e:#}"))?;
     Ok(converted)
 }
 

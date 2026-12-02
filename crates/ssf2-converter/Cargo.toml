@@ -37,6 +37,11 @@ stdio-override = { version = "0.1", optional = true }
 indicatif = "0.17"
 colored = "2.1"
 regex = "1"
+# sound: every codec a package can carry is decoded here, and music is written as Ogg Vorbis
+# here, so converting needs no other program
+nellymoser-rs = { git = "https://github.com/ruffle-rs/nellymoser", rev = "d933486153d362d1bea58541ed8aacfa8575b4c3" }
+symphonia = { version = "0.5", default-features = false, features = ["mp3", "wav", "pcm", "ogg", "vorbis"] }
+vorbis_rs = "0.5"
 
 [dev-dependencies]
 sha2 = "0.10"
