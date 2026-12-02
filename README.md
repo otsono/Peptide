@@ -121,9 +121,7 @@ A conversion lands in `./characters/mario/` as a ready-to-open FrayTools project
 ## 📦 requirements
 
 - **Rust** (stable) to build.
-- **`ffmpeg`** for sound and stage music: the release zips ship their own, so there's nothing to
-  install. a source build bundles one too (`tools/build-ffmpeg.sh`, run by the app build), else
-  uses one on `PATH`; without any, conversion still succeeds but skips audio.
+- nothing else: sound and stage music are decoded and encoded by Peptide itself.
 
 ## 📄 licence + disclaimers
 

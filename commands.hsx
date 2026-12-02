@@ -234,11 +234,25 @@ if (ENGINE == "ssf2") {
   // there is one interpreter here for as long as Peptide is connected: it keeps what was read itself
   __loaded = null;
   // a sound file handed to the player to read, as a picture is
+  // an MP3 is loaded by the player itself. anything else reaches here as bare samples
+  // (Peptide converts it as the injection loads): floats, two channels, 44100 a second
   __readSound = function(file) {
     var onDisk = Type.createInstance(lookup("flash.filesystem.File"), [file]);
-    var asked = Type.createInstance(lookup("flash.net.URLRequest"), [onDisk.url]);
     var sound = Type.createInstance(lookup("flash.media.Sound"), []);
-    sound.load(asked);
+    if (file.substr(file.length - 4) != ".pcm") {
+      sound.load(Type.createInstance(lookup("flash.net.URLRequest"), [onDisk.url]));
+      return sound;
+    }
+    var BYTES_A_FRAME = 8;
+    var samples = Type.createInstance(lookup("flash.utils.ByteArray"), []);
+    var stream = Type.createInstance(lookup("flash.filesystem.FileStream"), []);
+    stream.open(onDisk, "read");
+    stream.readBytes(samples, 0, stream.bytesAvailable);
+    stream.close();
+    samples.endian = "littleEndian";
+    samples.position = 0;
+    // (the file is whole frames, so the division is exact)
+    sound.loadPCMFromByteArray(samples, samples.length / BYTES_A_FRAME, "float", true, 44100);
     return sound;
   };
   __playSound = function(sound, volume) {
