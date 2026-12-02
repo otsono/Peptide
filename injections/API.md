@@ -2,7 +2,7 @@
      repository at each release. change it there. -->
 # the Peptide injection API
 
-as of Peptide 0.10.0.
+as of Peptide 0.10.1.
 
 everything an injection can use. an injection is a folder with a manifest (`injection.jsonc`)
 and one or more scripts. the scripts are written in the script language Fraymakers mods use (a
