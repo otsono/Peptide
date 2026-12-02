@@ -1,12 +1,14 @@
 //! keeps the injections that come with Peptide up to date with what they do.
 //!
-//! a built-in injection is a manifest, sometimes a script, and the native parts it names. when
-//! any of those changes, what a person gets from switching it on has changed, so its version
-//! has to go up and the list other places read (`injections/built-in.json`, which the
-//! marketplace copies from each release) has to say so. these tests fail until both are done:
+//! a built-in injection is a manifest, sometimes a script, and the native parts it names. the
+//! manifest and script are kept in the injections repository (its `built-in/` folder), where
+//! the marketplace reads them; `injections/built-in` here is a copy `tools/sync-built-in.sh`
+//! takes, and the native parts are the patcher's code. when any of those changes, what a person
+//! gets from switching it on has changed, so its version has to go up. these tests fail until:
 //!
-//! 1. raise `version` in the injection's `injection.jsonc`
-//! 2. `PEPTIDE_RECORD_INJECTIONS=1 cargo test built_in_injections`
+//! 1. `version` is raised in the injection's `injection.jsonc` in the injections repository
+//! 2. `tools/sync-built-in.sh` has brought it here
+//! 3. `PEPTIDE_RECORD_INJECTIONS=1 cargo test built_in_injections` has recorded it
 //!
 //! the record (`built_in.lock`, next to this file) holds each one's version and a fingerprint
 //! of everything it is made of.
@@ -100,7 +102,6 @@ struct BuiltIn {
     id: String,
     version: String,
     fingerprint: String,
-    listed: serde_json::Value,
 }
 
 fn manifest_of(folder: &Path) -> serde_json::Value {
@@ -132,13 +133,7 @@ fn built_ins() -> Vec<BuiltIn> {
                 .unwrap_or_else(|| panic!("{}: native part {part} has no entry in PART_SOURCES (src/injections/freshness.rs)", text("id"))).1;
             made_of.push(code_only(&part_source(starts)));
         }
-        // what other places are told about it: never its native parts
-        let listed = serde_json::json!({
-            "id": text("id"), "name": text("name"), "version": text("version"), "author": text("author"),
-            "category": text("category"), "description": text("description"),
-            "engines": manifest["engines"], "changes_match": manifest["changes_match"],
-        });
-        BuiltIn { id: text("id"), version: text("version"), fingerprint: fingerprint(&made_of), listed }
+        BuiltIn { id: text("id"), version: text("version"), fingerprint: fingerprint(&made_of) }
     }).collect()
 }
 
@@ -161,7 +156,7 @@ fn built_in_injections_raise_their_version_when_what_they_do_changes() {
         match recorded_of(&own.id) {
             Some((version, print)) if version == own.version && print == own.fingerprint => {}
             Some((version, print)) if print != own.fingerprint && !newer(&own.version, &version) => wrong.push(format!(
-                "{} does something different than its version {version} did (its manifest, its script or a native part it names changed): raise \"version\" in injections/built-in/{}/injection.jsonc", own.id, own.id)),
+                "{} does something different than its version {version} did (its manifest, its script or a native part it names changed): raise \"version\" in built-in/{}/injection.jsonc in the injections repository, then tools/sync-built-in.sh", own.id, own.id)),
             Some((version, _)) if !newer(&own.version, &version) => wrong.push(format!("{}: version {} is not newer than the recorded {version}", own.id, own.version)),
             _ if recording() => {}
             _ => wrong.push(format!("{} {} is not recorded: run PEPTIDE_RECORD_INJECTIONS=1 cargo test built_in_injections", own.id, own.version)),
@@ -175,16 +170,37 @@ fn built_in_injections_raise_their_version_when_what_they_do_changes() {
     }
 }
 
-#[test]
-fn built_in_injections_are_listed_as_their_manifests_say() {
-    let path = repo().join("injections/built-in.json");
-    let rows: Vec<serde_json::Value> = built_ins().into_iter().map(|own| own.listed).collect();
-    let text = serde_json::to_string_pretty(&serde_json::json!({ "injections": rows })).unwrap() + "\n";
-    if recording() {
-        std::fs::write(&path, &text).unwrap();
+/// every file under a folder, by its path from the folder
+fn files_under(folder: &Path) -> Vec<(String, Vec<u8>)> {
+    let mut found = Vec::new();
+    let mut todo = vec![folder.to_path_buf()];
+    while let Some(dir) = todo.pop() {
+        for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if entry.file_name().to_string_lossy().starts_with('.') { continue }
+            if path.is_dir() { todo.push(path); continue }
+            let name = path.strip_prefix(folder).unwrap().to_string_lossy().replace('\\', "/");
+            found.push((name, std::fs::read(&path).unwrap_or_default()));
+        }
     }
-    assert!(std::fs::read_to_string(&path).unwrap_or_default() == text,
-        "injections/built-in.json does not say what the manifests in injections/built-in say: run PEPTIDE_RECORD_INJECTIONS=1 cargo test built_in_injections");
+    found.sort();
+    found
+}
+
+/// with the injections repository checked out next to this one (or named by
+/// `PEPTIDE_INJECTIONS_REPO`), the copy here is what it holds. without it there is nothing to
+/// compare with, and a release takes its copy from the repository itself.
+#[test]
+fn built_in_injections_are_the_injections_repository_s() {
+    let theirs = std::env::var("PEPTIDE_INJECTIONS_REPO").map(PathBuf::from).unwrap_or_else(|_| repo().join("../Peptide-Injections")).join("built-in");
+    if !theirs.is_dir() {
+        eprintln!("skipped: no injections repository at {}", theirs.display());
+        return;
+    }
+    let (ours, theirs) = (files_under(&repo().join("injections/built-in")), files_under(&theirs));
+    let differing: Vec<&str> = ours.iter().filter(|file| !theirs.contains(file)).chain(theirs.iter().filter(|file| !ours.contains(file)))
+        .map(|(name, _)| name.as_str()).collect::<BTreeSet<_>>().into_iter().collect();
+    assert!(differing.is_empty(), "injections/built-in is not what the injections repository's built-in/ holds ({}): edit it there, then run tools/sync-built-in.sh", differing.join(", "));
 }
 
 #[test]
