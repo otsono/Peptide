@@ -2591,9 +2591,13 @@ are catalogued in the two new sections above; the items here are the main conver
     a built-in injection of its own, included in better rollback and unlocked fps, and a native
     part an injection can name. at the game's ordinary 60 the match itself ran at about 52 ticks
     a second without it and 60 with it; unlocked fps asked for 120 draws 120 (was 96) and for
-    240 draws 238 to 240 (was 180). both builds of the game
-    are corrected; only the one macOS runs has been measured, the other was checked by reading
-    its patched loop. the count is of the loop's passes, not of frames seen on a
+    240 draws 238 to 240 (was 180). on Windows the game's sleep is cut to whole milliseconds,
+    so the fix waits out the rest on the clock: asked for 240 with vsync off it makes 239 to
+    240 passes a second (350 to 450 without that wait, the extra ones shown to nobody). with
+    vsync on, a 239 Hz display on Windows gets about 205 passes a second with unlocked fps on,
+    off, or no injection at all: that is the game's own pace there, not the cap. both builds of
+    the game are corrected; the one Peptide runs has been measured on macOS and Windows, the
+    other was checked by reading its patched loop. the count is of the loop's passes, not of frames seen on a
     display.
   - what survives a game update: events, wrappers, overrides and native parts are found by
     name, `doctor` lists which of them a build of the game still has, and a launch says what it
