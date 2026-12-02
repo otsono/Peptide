@@ -51,6 +51,7 @@ the crates the shipped `peptide` binary links, across the `peptide`, `ssf2_conve
 | libc            | 0.2     | MIT OR Apache-2.0 |
 | libm            | 0.2     | MIT |
 | log             | 0.4     | MIT OR Apache-2.0 |
+| nellymoser-rs   | 0.1     | MIT (Ruffle; from its git repository) -- Nellymoser decoding |
 | objc2           | 0.6     | MIT (macOS only) |
 | objc2-app-kit   | 0.3     | Zlib OR Apache-2.0 OR MIT (macOS only) |
 | ratatui         | 0.30    | MIT |
@@ -60,15 +61,18 @@ the crates the shipped `peptide` binary links, across the `peptide`, `ssf2_conve
 | serde           | 1.0     | MIT OR Apache-2.0 |
 | serde_json      | 1.0     | MIT OR Apache-2.0 |
 | sha1            | 0.10    | MIT OR Apache-2.0 |
-| **swf**         | 0.3     | MIT OR Apache-2.0 (Ruffle) |
+| **swf**         | 0.4     | MIT OR Apache-2.0 (Ruffle) |
+| **symphonia**   | 0.5     | **MPL-2.0** -- MP3, WAV and Ogg Vorbis decoding; used unmodified |
 | tao             | 0.35    | Apache-2.0 |
 | **tiny-skia**   | 0.11    | **BSD-3-Clause** -- vector-shape rasteriser |
 | toml            | 0.8     | MIT OR Apache-2.0 |
 | tungstenite     | 0.21    | MIT OR Apache-2.0 |
+| **vorbis_rs**   | 0.5     | **BSD-3-Clause** -- Ogg Vorbis encoding; builds in libogg and libvorbis with the aoTuV and Lancer patches (BSD-3-Clause, Xiph.Org Foundation and contributors) |
 | windows-sys     | 0.61    | MIT OR Apache-2.0 (Windows only) |
 | wry             | 0.55    | Apache-2.0 OR MIT |
 
-the MPL-2.0 (`colored`) and BSD-3-Clause (`encoding_rs`, `tiny-skia`) licences require the
+the MPL-2.0 (`colored`, `symphonia`) and BSD-3-Clause (`encoding_rs`, `tiny-skia`, `vorbis_rs`
+with libogg and libvorbis) licences require the
 licence text to travel with redistributions. each licence text is reproduced in full under
 that crate's published source repository; for a binary distribution, this `NOTICE.md` file
 together with the named source URLs satisfies the attribution requirement.

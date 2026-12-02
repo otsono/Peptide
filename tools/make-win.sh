@@ -41,6 +41,11 @@ fi
 echo "==> Building peptide for $TARGET ($MODE)…"
 
 if [ "$MODE" = "xwin" ]; then
+  # the Vorbis encoder's C passes a float pointer to a prefetch that newer clang-cl wants as a
+  # char pointer, and stops on it. it is a hint to the processor, so the mismatch is harmless
+  # (clang-cl reads extra flags from CL, as the compiler it stands in for does; cargo-xwin
+  # writes the CFLAGS variables itself)
+  export CL="-Wno-incompatible-pointer-types${CL:+ $CL}"
   cargo xwin build --release --target "$TARGET" -p peptide --bin peptide >&2
 else
   cargo build --release --target "$TARGET" -p peptide --bin peptide >&2
