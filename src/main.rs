@@ -773,6 +773,11 @@ fn main() -> anyhow::Result<()> {
         other => anyhow::bail!("unknown mode: {other}"),
     }
 
+    // every loop the patch wrote gets the marker the engine expects at its head
+    let marked = label_loop_heads(&mut code);
+    if marked > 0 {
+        eprintln!("loop heads: {marked} marked");
+    }
     let mut w = BufWriter::new(File::create(output)?);
     code.serialize(&mut w)
         .map_err(|e| anyhow::anyhow!("serialize: {e:?}"))?;
@@ -7713,6 +7718,55 @@ fn inject_own_parser(code: &mut Bytecode) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Where a jump of this op lands, if it is a jump with one target.
+fn jump_offset(op: &Opcode) -> Option<i32> {
+    match op {
+        Opcode::JTrue { offset, .. } | Opcode::JFalse { offset, .. } | Opcode::JNull { offset, .. }
+        | Opcode::JNotNull { offset, .. } | Opcode::JSLt { offset, .. } | Opcode::JSGte { offset, .. }
+        | Opcode::JSGt { offset, .. } | Opcode::JSLte { offset, .. } | Opcode::JULt { offset, .. }
+        | Opcode::JUGte { offset, .. } | Opcode::JNotLt { offset, .. } | Opcode::JNotGte { offset, .. }
+        | Opcode::JEq { offset, .. } | Opcode::JNotEq { offset, .. } | Opcode::JAlways { offset } => Some(*offset),
+        _ => None,
+    }
+}
+
+/// The ops a jump goes BACK to that are not a `Label`, in every function: (function, op).
+///
+/// The engine compiles a function assuming a value it has just worked out is still at hand on
+/// the next op, and forgets that only where a `Label` says another path joins. The game's own
+/// compiler puts one at the head of every loop. A loop written by hand without one runs its
+/// head, on every pass after the first, with whatever the end of the body left behind: a wrong
+/// index, a wrong pointer. What that does depends on the ops around it, so it comes and goes
+/// with changes that have nothing to do with the loop.
+fn unmarked_loop_heads(code: &Bytecode) -> Vec<(usize, usize)> {
+    let mut found = Vec::new();
+    for (fi, f) in code.functions.iter().enumerate() {
+        let mut heads: Vec<usize> = f.ops.iter().enumerate().filter_map(|(j, op)| {
+            let target = j as i32 + 1 + jump_offset(op)?;
+            (target >= 0 && target as usize <= j && !matches!(f.ops.get(target as usize), Some(Opcode::Label))).then_some(target as usize)
+        }).collect();
+        heads.sort_unstable();
+        heads.dedup();
+        found.extend(heads.into_iter().map(|at| (fi, at)));
+    }
+    found
+}
+
+/// Put a `Label` at the head of every loop that has none (see `unmarked_loop_heads`). Returns
+/// how many were put in. A function with a switch is left as it is and said so.
+fn label_loop_heads(code: &mut Bytecode) -> usize {
+    let mut marked = 0;
+    let heads = unmarked_loop_heads(code);
+    // from the last op back, so an insertion does not move a head still to be marked
+    for (fi, at) in heads.into_iter().rev() {
+        match insert_ops_at(&mut code.functions[fi], at, vec![Opcode::Label]) {
+            Ok(()) => marked += 1,
+            Err(e) => eprintln!("loop heads: function #{fi} op {at} left unmarked ({e})"),
+        }
+    }
+    marked
+}
+
 /// Insert ops in the middle of a function, moving every jump that crosses the insertion point.
 /// A jump that lands exactly on `at` lands on the inserted ops.
 fn insert_ops_at(f: &mut hlbc::types::Function, at: usize, ops: Vec<Opcode>) -> anyhow::Result<()> {
@@ -9777,9 +9831,26 @@ fn inject_ready_flag(
     // at DelayBasedNetworkMatch::delayBasedInputCheck → SIGSEGV), so resolve by name.
     let ttm_init = find_fn(code, "init", Some("pxf.io.$ThreadTaskManager"))
         .ok_or_else(|| anyhow::anyhow!("ThreadTaskManager.init not found"))?;
+    // the loader is started only if nothing has started it: a second start is a second worker
+    // on the one queue, and two loads decoding at once is something the game never does
+    let ttm_t = require_type(code, "pxf.io.$ThreadTaskManager")?;
+    let workers_f = require_field(code, "pxf.io.$ThreadTaskManager", "workers")?;
+    let array_t = require_type(code, "hl.types.ArrayObj")?;
+    let ttm_g = function_index_by_findex(code, ttm_init)
+        .and_then(|i| {
+            let f = &code.functions[i];
+            f.ops.iter().find_map(|op| match op {
+                Opcode::GetGlobal { dst, global } if f.regs[dst.0 as usize].0 == ttm_t => Some(*global),
+                _ => None,
+            })
+        })
+        .ok_or_else(|| anyhow::anyhow!("the loader's own state is not reached where it starts"))?;
+    let zero = hlbc::types::RefInt(add_int(code, 0));
     let fidx = function_index_by_findex(code, ctor_findex)
         .ok_or_else(|| anyhow::anyhow!("ctor @{ctor_findex} not found"))?;
     let f = &mut code.functions[fidx];
+    let started = add_regs(f, &[ttm_t, array_t, ty::int(), ty::int()]);
+    let (r_ttm, r_workers, r_count, r_zero) = (Reg(started), Reg(started + 1), Reg(started + 2), Reg(started + 3));
     let base = add_regs(f, &[ty::boolean(), sock_t, out_t, str_t, enc_t, ty::void()]);
     let (r_b, r_sock, r_out, r_str, r_enc, r_ret) =
         (Reg(base), Reg(base + 1), Reg(base + 2), Reg(base + 3), Reg(base + 4), Reg(base + 5));
@@ -9799,6 +9870,12 @@ fn inject_ready_flag(
         // even if our headless boot path skipped the normal init. (Verified: the
         // ONLY function that pops the task deque is init's spawned worker; without
         // it the `k` pool-key dump showed only private::common, never custom.)
+        Opcode::GetGlobal { dst: r_ttm, global: ttm_g },
+        Opcode::Field { dst: r_workers, obj: r_ttm, field: RefField(workers_f) },
+        Opcode::NullCheck { reg: r_workers },
+        Opcode::Field { dst: r_count, obj: r_workers, field: RefField(0) },
+        Opcode::Int { dst: r_zero, ptr: zero },
+        Opcode::JSLt { a: r_zero, b: r_count, offset: 1 }, // one is running: leave it be
         Opcode::Call0 { dst: r_ret, fun: RefFun(ttm_init) },
         // FAST BOOT: do NOT call loadInLocalUgc here — that scanned custom/ and loaded
         // EVERY custom character (the slow "loading all custom content" screen). We only
