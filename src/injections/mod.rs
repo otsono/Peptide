@@ -58,6 +58,8 @@
 //! names each injection, its files and their checksums (`fetch_index`, `install_listed`).
 
 mod cli;
+#[cfg(test)]
+mod freshness;
 mod launch;
 #[cfg(test)]
 mod api_notes;
