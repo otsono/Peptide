@@ -48,6 +48,11 @@ fi
 
 echo "==> Staging .exe into $OUT…"
 cp "build/$TARGET/release/$BIN.exe" "$OUT/" 2>/dev/null || true
+# a GNU build loads the webview's loader from beside the .exe (an MSVC one has it linked in)
+if [ "$MODE" = "gnu" ]; then
+  LOADER="$(find "build/$TARGET/release/build" -path '*x64*' -name WebView2Loader.dll 2>/dev/null | head -1)"
+  [ -n "$LOADER" ] && cp "$LOADER" "$OUT/"
+fi
 
 # ---- runtime asset files (NOT embedded — peptide.exe reads them from disk). Both
 # the app and the converter check a `data/` subfolder next to the .exe first, so
@@ -57,6 +62,9 @@ cp commands.hsx hooks.jsonc match_settings.conf src/peptide_ui.html src/peptide_
 cp -R crates/ssf2-converter/mappings/. "$OUT/data/mappings/"
 # the converter's runtime, which every converted script carries a part of
 cp -R crates/ssf2-converter/runtime/. "$OUT/data/runtime/"
+# the injections that come with Peptide
+mkdir -p "$OUT/data/injections"
+cp -R injections/built-in "$OUT/data/injections/"
 
 cat <<DONE
 
