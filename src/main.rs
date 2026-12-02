@@ -7262,9 +7262,9 @@ fn inject_no_matchmaking(code: &mut Bytecode) -> anyhow::Result<()> {
 /// Only the pace of drawing changes, and only with vsync off (with it on the loop leaves the
 /// pace to the display). Ticks are counted from the clock as before.
 ///
-/// The game ships two builds whose loops are shaped differently, and both are corrected. Only
-/// the one macOS runs has been measured; the other is corrected the same way and checked by
-/// reading the patched loop, not by running it. A loop shaped like neither is left as it is,
+/// The game ships two builds whose loops are shaped differently, and both are corrected. The
+/// one Peptide runs has been measured, on macOS and on Windows; the other is corrected the same
+/// way and checked by reading the patched loop, not by running it. A loop shaped like neither is left as it is,
 /// and said so.
 fn inject_fps_limiter_fix(code: &mut Bytecode) -> anyhow::Result<()> {
     let main_loop = require_fn(code, "mainLoop", Some("hxd.$System"))?;
@@ -7323,15 +7323,23 @@ fn inject_fps_limiter_fix(code: &mut Bytecode) -> anyhow::Result<()> {
     // up, so each frame is late by that much. The loop already keeps count of the time it owes
     // frames for: sleep only as long as that count is short of a frame, and a sleep that ran
     // long makes the next one shorter.
-    if let Some((at, sleep_for)) = sleep.and_then(|sleep_fn| {
+    //
+    // A sleep can also come back early: on Windows it is cut to whole milliseconds, and a
+    // frame at 240 a second is a little over four. The loop then went round again with
+    // nothing shown, a whole pass of the game for each sliver of time left, so it made 350 to
+    // 450 passes a second for 240 frames. The rest of the wait is spent here instead, watching
+    // the clock, and the loop makes one pass a frame. Where the sleep is exact this adds one
+    // reading of the clock.
+    if let Some((at, sleep_for, slept)) = sleep.and_then(|sleep_fn| {
         f.ops.iter().enumerate().find_map(|(at, op)| match op {
-            Opcode::Call1 { fun, arg0, .. } if fun.0 == sleep_fn => Some((at, *arg0)),
+            Opcode::Call1 { fun, arg0, dst } if fun.0 == sleep_fn => Some((at, *arg0, *dst)),
             _ => None,
         })
     }) {
         let mut a = crate::asm::Asm::new(f.regs.len() as u32);
         let (statics, owed, rate, frame, zero) = (a.reg(system_t), a.reg(t_f64), a.reg(t_f64), a.reg(t_f64), a.reg(t_f64));
-        let long_enough = a.label();
+        let (began, waited) = (a.reg(t_f64), a.reg(t_f64));
+        let (long_enough, waiting, waited_out) = (a.label(), a.label(), a.label());
         a.op(Opcode::GetGlobal { dst: statics, global: system_g });
         a.op(Opcode::Field { dst: owed, obj: statics, field: owed_f });
         a.op(Opcode::Field { dst: rate, obj: statics, field: rate_f });
@@ -7342,8 +7350,20 @@ fn inject_fps_limiter_fix(code: &mut Bytecode) -> anyhow::Result<()> {
         a.jsgte(sleep_for, zero, long_enough);
         a.op(Opcode::Mov { dst: sleep_for, src: zero });
         a.place(long_enough);
+        // the sleep itself, then the clock until the time asked for has gone by. a clock that
+        // was set back while waiting ends the wait
+        a.op(Opcode::Call0 { dst: began, fun: clock });
+        a.op(Opcode::Call1 { dst: slept, fun: hlbc::types::RefFun(sleep.unwrap_or_default()), arg0: sleep_for });
+        a.place_loop(waiting);
+        a.op(Opcode::Call0 { dst: waited, fun: clock });
+        a.op(Opcode::Sub { dst: waited, a: waited, b: began });
+        a.jslt(waited, zero, waited_out);
+        a.jslt(waited, sleep_for, waiting);
+        a.place(waited_out);
         let (ops, regs) = a.finish();
         add_regs(f, &regs);
+        // the loop's own call is this block's now
+        f.ops[at] = Opcode::Nop;
         blocks.push((at, ops));
     }
     insert_blocks(f, blocks);
