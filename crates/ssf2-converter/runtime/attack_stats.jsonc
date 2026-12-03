@@ -1,7 +1,9 @@
 // an attack's stats as this engine's own animation stats, settled at conversion. an attack's
 // declared stats go into its animation's AnimationStats; a write its code makes while it plays
-// (`updateAttackStats({...})`) becomes `updateAnimationStats({...})` on the spot. a stat with no
-// row here is said in the fighter's gaps.
+// (`updateAttackStats({...})`) becomes `updateAnimationStats({...})` on the spot. one written just
+// before a jump to a label that starts another animation is that animation's own stat too (the
+// engine drops a write when the animation changes): a landing's steering. a stat with no row here
+// is said in the fighter's gaps.
 //
 // each row: the engine field it sets and how its value converts.
 //   bool      the value, as true or false
