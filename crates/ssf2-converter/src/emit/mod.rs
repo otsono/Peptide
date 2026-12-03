@@ -576,22 +576,35 @@ fn attack_cancels(data: &crate::extractor::CharacterData, model: &SourceModel, p
     out
 }
 
-/// The stats a function of the script writes just before it jumps its clip to a label, for each
-/// animation that label starts: a write holds for the attack in the source, and here only until
+/// The stats a function of the script writes just before it jumps its clip into another
+/// animation, for that animation: a write holds for the attack in the source, and here only until
 /// the animation changes, so one made on the way into another animation is that animation's own
 /// (a landing that turns steering off and goes on from its landing part kept steering).
-/// Only values written out, in the jump's own block, and only where every jump to the label in
-/// the script writes the same one. The animation a clip starts with is left alone: it plays
-/// before any such write.
+/// A jump is one by label (every animation the label starts) or the start of an animation the
+/// clip's own code names. Only values written out, in the jump's own block, and only where every
+/// such jump into the animation writes the same one. The animation a clip starts with is left
+/// alone: it plays before any such write.
 fn jump_stat_writes(script: &str, jumps: &BTreeMap<String, crate::compile::ClipJumps>) -> BTreeMap<String, Vec<(String, String)>> {
     let indent = |l: &str| l.len() - l.trim_start_matches('\t').len();
-    // label -> what each jump to it had written
+    let quoted = |t: &str, call: &str| -> Option<String> {
+        let at = t.find(call)?;
+        // (a helper's own name may end in the call's: a package's second fighter has its own)
+        if at > 0 && !t[..at].ends_with("__") && !t[..at].ends_with(": ") { return None }
+        let rest = &t[at + call.len()..];
+        rest.strip_suffix("\");").filter(|l| !l.contains('"')).map(str::to_string)
+    };
+    let heads: BTreeSet<&str> = jumps.values().filter_map(|j| j.anims.first().map(String::as_str)).collect();
+    // animation -> what each jump into it had written
     let mut sites: BTreeMap<String, Vec<BTreeMap<String, String>>> = BTreeMap::new();
     let lines: Vec<&str> = script.lines().collect();
     for (i, l) in lines.iter().enumerate() {
         let t = l.trim_start();
-        let Some(label) = t.strip_prefix("stanceJump(\"").and_then(|r| r.strip_suffix("\");")) else { continue };
-        let depth = indent(l);
+        // (a start one case of a switch over the animation makes sits a level in from the write)
+        let (to, depth): (Vec<String>, usize) = if let Some(label) = quoted(t, "stanceJump(\"") {
+            (jumps.values().filter_map(|j| match j.labels.get(&label) { Some((a, true)) => Some(a.clone()), _ => None }).collect(), indent(l))
+        } else if let Some(anim) = quoted(t, "playStart(\"") {
+            (vec![anim], if t.starts_with("case ") { indent(l).saturating_sub(1) } else { indent(l) })
+        } else { continue };
         let mut had: BTreeMap<String, String> = BTreeMap::new();
         for b in lines[..i].iter().rev() {
             if b.trim().is_empty() { continue }
@@ -606,20 +619,14 @@ fn jump_stat_writes(script: &str, jumps: &BTreeMap<String, crate::compile::ClipJ
                 if plain { had.entry(f.to_string()).or_insert_with(|| v.to_string()); }
             }
         }
-        sites.entry(label.to_string()).or_default().push(had);
+        for a in to { if !heads.contains(a.as_str()) { sites.entry(a).or_default().push(had.clone()); } }
     }
     let mut out: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
-    for (label, had) in &sites {
+    for (anim, had) in &sites {
         let Some(first) = had.first() else { continue };
         let agreed: Vec<(String, String)> = first.iter().filter(|(f, v)| had.iter().all(|h| h.get(*f) == Some(*v)))
             .map(|(f, v)| (f.clone(), v.clone())).collect();
-        if agreed.is_empty() { continue }
-        for j in jumps.values() {
-            let Some((anim, true)) = j.labels.get(label) else { continue };
-            if j.anims.first() == Some(anim) { continue }
-            let fields = out.entry(anim.clone()).or_default();
-            for (f, v) in &agreed { if !fields.iter().any(|(g, _)| g == f) { fields.push((f.clone(), v.clone())); } }
-        }
+        if !agreed.is_empty() { out.insert(anim.clone(), agreed); }
     }
     out
 }
@@ -1077,6 +1084,11 @@ mod landing_stats_tests {
         let got = jump_stat_writes(script, &jumps);
         assert_eq!(got.len(), 1, "{got:?}");
         assert_eq!(got["aerial_up_land"], vec![("allowMovement".to_string(), "false".to_string()), ("leaveGroundType".to_string(), "LeaveGroundType.NONE".to_string())]);
+        // (its clip's own code starting the animation by name, one case of a switch: the same)
+        let own = "{\n\tself.updateAnimationStats({ allowMovement: false });\n\tswitch (self.getAnimation()) {\n\t\tcase \"aerial_up_land\", \"aerial_up\": playStart(\"aerial_up_land\");\n\t\tcase \"jab2\": playStart(\"jab1\");\n\t}\n}\n";
+        let got_own = jump_stat_writes(own, &jumps);
+        assert_eq!(got_own.len(), 1, "{got_own:?}");
+        assert_eq!(got_own["aerial_up_land"], vec![("allowMovement".to_string(), "false".to_string())]);
         // (two jumps to one label that write differently: nothing)
         let two = format!("{script}\n{{\n\tself.updateAnimationStats({{ allowMovement: true }});\n\tstanceJump(\"continue\");\n}}\n");
         assert!(jump_stat_writes(&two, &jumps).is_empty());
