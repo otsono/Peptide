@@ -471,7 +471,9 @@ pub fn fighter(char_dir: &std::path::Path, char_name: &str, char_pascal: &str,
     std::fs::write(dir.join("Script.hx"), &script)?;
     // what a clip's frame writes of its boxes as it starts an animation is that animation's own
     let box_writes = entry_box_writes(&model, &pieces);
-    landing_stats(&dir, &box_writes, &label_jumps(&model, &pieces))?;
+    let jumps = label_jumps(&model, &pieces);
+    landing_stats(&dir, &box_writes, &jumps)?;
+    jump_stats(&dir.join("AnimationStats.hx"), &jump_stat_writes(&script, &jumps))?;
     autolink_entity(&entity_path, &dir.join("HitboxStats.hx"), char_name, &links, units.size)?;
     engine_animations(&entity_path, &dir.join("AnimationStats.hx"), char_name)?;
     native_fighter::write_attack_meta(&dir.join("AnimationStats.hx"), &meta)?;
@@ -572,6 +574,71 @@ fn attack_cancels(data: &crate::extractor::CharacterData, model: &SourceModel, p
         }
     }
     out
+}
+
+/// The stats a function of the script writes just before it jumps its clip to a label, for each
+/// animation that label starts: a write holds for the attack in the source, and here only until
+/// the animation changes, so one made on the way into another animation is that animation's own
+/// (a landing that turns steering off and goes on from its landing part kept steering).
+/// Only values written out, in the jump's own block, and only where every jump to the label in
+/// the script writes the same one. The animation a clip starts with is left alone: it plays
+/// before any such write.
+fn jump_stat_writes(script: &str, jumps: &BTreeMap<String, crate::compile::ClipJumps>) -> BTreeMap<String, Vec<(String, String)>> {
+    let indent = |l: &str| l.len() - l.trim_start_matches('\t').len();
+    // label -> what each jump to it had written
+    let mut sites: BTreeMap<String, Vec<BTreeMap<String, String>>> = BTreeMap::new();
+    let lines: Vec<&str> = script.lines().collect();
+    for (i, l) in lines.iter().enumerate() {
+        let t = l.trim_start();
+        let Some(label) = t.strip_prefix("stanceJump(\"").and_then(|r| r.strip_suffix("\");")) else { continue };
+        let depth = indent(l);
+        let mut had: BTreeMap<String, String> = BTreeMap::new();
+        for b in lines[..i].iter().rev() {
+            if b.trim().is_empty() { continue }
+            if indent(b) < depth || b.starts_with("function ") { break }
+            if indent(b) != depth { continue }
+            let Some(body) = b.trim_start().strip_prefix("self.updateAnimationStats({").and_then(|r| r.strip_suffix("});")) else { continue };
+            for pair in body.split(',') {
+                let Some((f, v)) = pair.split_once(':') else { continue };
+                let (f, v) = (f.trim(), v.trim());
+                let plain = !v.is_empty() && v.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'));
+                // (the nearest write before the jump is the one in force)
+                if plain { had.entry(f.to_string()).or_insert_with(|| v.to_string()); }
+            }
+        }
+        sites.entry(label.to_string()).or_default().push(had);
+    }
+    let mut out: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
+    for (label, had) in &sites {
+        let Some(first) = had.first() else { continue };
+        let agreed: Vec<(String, String)> = first.iter().filter(|(f, v)| had.iter().all(|h| h.get(*f) == Some(*v)))
+            .map(|(f, v)| (f.clone(), v.clone())).collect();
+        if agreed.is_empty() { continue }
+        for j in jumps.values() {
+            let Some((anim, true)) = j.labels.get(label) else { continue };
+            if j.anims.first() == Some(anim) { continue }
+            let fields = out.entry(anim.clone()).or_default();
+            for (f, v) in &agreed { if !fields.iter().any(|(g, _)| g == f) { fields.push((f.clone(), v.clone())); } }
+        }
+    }
+    out
+}
+
+/// Those stats, set on each animation's AnimationStats line.
+fn jump_stats(path: &std::path::Path, writes: &BTreeMap<String, Vec<(String, String)>>) -> anyhow::Result<()> {
+    if writes.is_empty() { return Ok(()) }
+    let Ok(text) = std::fs::read_to_string(path) else { return Ok(()) };
+    let out: Vec<String> = text.lines().map(|l| {
+        let name = l.trim_start().split(':').next().unwrap_or("").trim();
+        let Some(fields) = writes.get(name).filter(|_| l.starts_with('\t') && !l.starts_with("\t\t")) else { return l.to_string() };
+        let (Some(o), Some(c)) = (l.find('{'), l.rfind('}')) else { return l.to_string() };
+        let mut props: Vec<String> = l[o + 1..c].split(',').map(|p| p.trim().to_string())
+            .filter(|p| !p.is_empty() && !fields.iter().any(|(f, _)| p.split(':').next().map(str::trim) == Some(f.as_str()))).collect();
+        props.extend(fields.iter().map(|(f, t)| format!("{f}: {t}")));
+        format!("{}{{ {} }}{}", &l[..o], props.join(", "), &l[c + 1..])
+    }).collect();
+    std::fs::write(path, out.join("\n") + "\n")?;
+    Ok(())
 }
 
 /// A landing's own animation takes what its listener wrote: the attack's stats on its
@@ -993,6 +1060,37 @@ fn walk_script_speeds(model: &SourceModel, fighter: &crate::model::declare::Figh
 #[cfg(test)]
 mod landing_stats_tests {
     use super::*;
+
+    /// a write made on the way into a label's animation is that animation's own stat: steering
+    /// turned off as a landing goes on from its landing part stays off there
+    #[test]
+    fn a_write_before_a_jump_is_the_animation_s_it_starts() {
+        let script = "{\n\tself.updateAnimationStats({ allowMovement: false, leaveGroundType: LeaveGroundType.NONE });\n\tstanceJump(\"continue\");\n}\n\n{\n\tif (x) {\n\t\tself.updateAnimationStats({ friction: 2 });\n\t}\n\tstanceJump(\"loop\");\n}\n";
+        let clip = |anims: &[&str], label: &str, at: &str, start: bool| crate::compile::ClipJumps { anims: anims.iter().map(|a| a.to_string()).collect(),
+            labels: [(label.to_string(), (at.to_string(), start))].into(), autolink: None, declared: BTreeMap::new(), sounds: BTreeMap::new(), freeze_unstated: (false, false) };
+        let mut jumps = BTreeMap::new();
+        jumps.insert("Air".to_string(), clip(&["aerial_up", "aerial_up_land"], "continue", "aerial_up_land", true));
+        // (a label inside an animation, and one that starts its clip's first: neither takes it)
+        jumps.insert("Mid".to_string(), clip(&["tilt_up"], "continue", "tilt_up", false));
+        jumps.insert("Head".to_string(), clip(&["jab1", "jab2"], "continue", "jab1", true));
+        jumps.insert("Loop".to_string(), clip(&["crouch_in", "crouch_loop"], "loop", "crouch_loop", true));
+        let got = jump_stat_writes(script, &jumps);
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert_eq!(got["aerial_up_land"], vec![("allowMovement".to_string(), "false".to_string()), ("leaveGroundType".to_string(), "LeaveGroundType.NONE".to_string())]);
+        // (two jumps to one label that write differently: nothing)
+        let two = format!("{script}\n{{\n\tself.updateAnimationStats({{ allowMovement: true }});\n\tstanceJump(\"continue\");\n}}\n");
+        assert!(jump_stat_writes(&two, &jumps).is_empty());
+
+        let dir = std::env::temp_dir().join(format!("peptide-jump-stats-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("AnimationStats.hx");
+        std::fs::write(&path, "{\n\taerial_up: {allowMovement:true},\n\taerial_up_land: {allowMovement:true, slideOff:true},\n}\n").unwrap();
+        jump_stats(&path, &got).unwrap();
+        let anim = std::fs::read_to_string(&path).unwrap();
+        std::fs::remove_dir_all(&dir).ok();
+        assert!(anim.contains("\taerial_up_land: { slideOff:true, allowMovement: false, leaveGroundType: LeaveGroundType.NONE },"), "{anim}");
+        assert!(anim.contains("\taerial_up: {allowMovement:true},"), "{anim}");
+    }
 
     /// a landing listener's writes land on its landing animation's own stats: the attack's on its
     /// AnimationStats line, a box's on a HitboxStats entry made from the move's own
