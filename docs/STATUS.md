@@ -2460,10 +2460,6 @@ are catalogued in the two new sections above; the items here are the main conver
    installed game's packages leave out (`not ported: ...`) and every other gap, most common first.
    a new `native_calls.jsonc` row or writer form for the top one helps the most content.
 
-   `rocketAttack` keeps a per-fighter attack table the source's engine keeps too, so a fighter
-   added later rockets in nothing until it gains a row; it should come from what the source
-   declares, if the source declares it anywhere.
-
 3. **the portrait is the head clip, composited and MASKED**. a head clip is a little
    scene: pieces stacked at depths, the character art scaled down inside it, and a mask cropping
    the result to a window. taking one placement out of it got the drop shadow; taking the art

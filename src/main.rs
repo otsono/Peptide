@@ -6334,6 +6334,22 @@ fn connect_edit(
             left_out.push(format!("rollback improvements do not fit this build of the game ({e})"));
         }
     }
+    // test aid: a line in the game's console each time lost inputs are asked for again
+    if std::env::var("PEPTIDE_ROLLBACK_RESEND_LOG").is_ok_and(|v| v == "1") {
+        let (functions, strings, ints, globals) = (code.functions.clone(), code.strings.len(), code.ints.len(), code.globals.len());
+        let constants = code.constants.clone();
+        match inject_rollback_resend_log(code) {
+            Ok(()) => eprintln!("connect_edit: each ask for lost inputs is written to the console (RBRESEND)"),
+            Err(e) => {
+                code.functions = functions;
+                code.strings.truncate(strings);
+                code.ints.truncate(ints);
+                code.globals.truncate(globals);
+                code.constants = constants;
+                eprintln!("inject_rollback_resend_log: skipped ({e})");
+            }
+        }
+    }
     // test aid: how many ticks a removed object is kept before it is torn down
     if let Some(n) = std::env::var("PEPTIDE_DISPOSE_WINDOW").ok().and_then(|v| v.parse::<i32>().ok()) {
         match inject_dispose_window(code, n) {
@@ -8193,6 +8209,35 @@ fn inject_rollback_resend(code: &mut Bytecode, ticks: i32, again: i32) -> anyhow
         Opcode::Add { dst: m, a: m, b: d },
         Opcode::JSGte { a: limit, b: m, offset: 1 },
         Opcode::Mov { dst: limit, src: m },
+    ])?;
+    Ok(())
+}
+
+/// Test aid (`PEPTIDE_ROLLBACK_RESEND_LOG=1`): the game's console gets an `RBRESEND` line each time
+/// an online match asks the other side for inputs it is missing, so a real match shows how often
+/// it stalls and for how long (one line a stall that the first ask ends, one more for each ask
+/// after it).
+fn inject_rollback_resend_log(code: &mut Bytecode) -> anyhow::Result<()> {
+    use hlbc::types::{RefFun, RefGlobal};
+    let class = "pxf.client.ALobbyClient";
+    let timer_f = require_field(code, class, "m_resendTimer")?;
+    let say = require_fn(code, "error", Some("pxf.core.$Tildebugger"))?;
+    let (flag_t, ret_t) = (fn_arg_type(code, say, 1)?, fn_ret_type(code, say)?);
+    let line = add_string_const(code, "RBRESEND asked for missing inputs");
+    let fx = require_fn(code, "checkResend", Some(class))?;
+    let fidx = function_index_by_findex(code, fx).ok_or_else(|| anyhow::anyhow!("{class}.checkResend has no body"))?;
+    let f = &mut code.functions[fidx];
+    // where the check starts its count over after asking: a number put in a register, then stored
+    let restart = f.ops.windows(2).position(|w| match w {
+        [Opcode::GetThis { dst, .. } | Opcode::Int { dst, .. }, Opcode::SetThis { field, src }] => field.0 == timer_f && dst == src,
+        _ => false,
+    }).ok_or_else(|| anyhow::anyhow!("the check does not start its count over the way it did"))?;
+    let base = add_regs(f, &[ty::string(), flag_t, ret_t]);
+    let (text, flag, out) = (Reg(base), Reg(base + 1), Reg(base + 2));
+    insert_ops_at(f, restart, vec![
+        Opcode::GetGlobal { dst: text, global: RefGlobal(line) },
+        Opcode::Null { dst: flag },
+        Opcode::Call2 { dst: out, fun: RefFun(say), arg0: text, arg1: flag },
     ])?;
     Ok(())
 }
