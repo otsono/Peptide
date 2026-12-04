@@ -335,7 +335,13 @@ character; after that a **Home** screen offers these:
   remembered). the library is the project's files as a
   tree, as they are on disk (entities, scripts, sprites, audio, palettes). an entity opens
   as its animations in the Animations tab (the fighter's own with their trails counted, and
-  first); a script opens in the code editor, to change and save. the editor colours the
+  first); a script opens in the code editor, to change and save. a script that is one object
+  (a stats file, a trail's entry) has a Fields / Script switch: as fields it lists only what
+  the script itself sets, each with its value and a way to take it out, and an Add box that
+  offers what that kind of script can hold (a trail's settings; for stats, what the api says
+  character, animation or hitbox stats have, by the role the manifest gives the script). a
+  value typed there is put into the script's text where the old one was, so comments and
+  layout stay. the editor colours the
   script, numbers its lines and checks it as it is typed, the way the game's script reader
   reads it: an unclosed bracket or string, a missing `;`, a `,` before a closing bracket, a `(`
   on the line after a `}`, each said under the editor with its line (a click goes there). it

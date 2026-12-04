@@ -626,6 +626,24 @@
   .tv-key.sel{box-shadow:inset 0 0 0 2px var(--ink);}
   .tv-scrub{display:none;}
   .tv-head{top:16px;left:calc(200px + (100% - 200px) * var(--at, 0));}
+  /* a script that is one object (a stats file, a trail's entry) as fields: only what the script sets, each with its value, a way to
+     take it out, and a way to add another */
+  .fx-seg{flex:none;display:inline-flex;padding:2px;border-radius:9px;border:1px solid var(--border);background:var(--code-bg);}
+  .fx-box{flex:1 1 0;min-height:120px;overflow-y:auto;border-radius:10px;border:1px solid var(--border);background:var(--code-bg);padding:6px 6px 10px;}
+  .fx{font-size:12.5px;}
+  .fx-row{display:grid;grid-template-columns:minmax(90px,42%) 1fr 20px;align-items:center;gap:6px;padding:2px 4px;border-radius:6px;}
+  .fx-row:hover{background:var(--chip);}
+  .fx-row .k{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ink);}
+  .fx-row input,.fx-row select{width:100%;min-width:0;font:12px ui-monospace,"SF Mono",Menlo,Consolas,monospace;padding:3px 6px;border-radius:6px;border:1px solid var(--border);background:var(--surface);color:var(--code-ink);}
+  .fx-row input:focus,.fx-row select:focus{outline:none;border-color:var(--clay);color:var(--ink);}
+  .fx-x,.fx-add{display:inline-flex;align-items:center;justify-content:center;flex:none;width:18px;height:18px;padding:0;border:none;border-radius:5px;background:transparent;color:var(--muted);cursor:pointer;font-size:13px;line-height:1;opacity:0;}
+  .fx-row:hover .fx-x,.fx-grp:hover>.fx-add,.fx-x:focus,.fx-add:focus{opacity:1;} .fx-x:hover{background:var(--err-bg);color:var(--err-ink);} .fx-add:hover{background:var(--chip-hover);color:var(--ink);}
+  .fx-grp{display:flex;align-items:center;gap:4px;padding:3px 4px;border-radius:6px;cursor:pointer;color:var(--ink);font-weight:600;}
+  .fx-grp:hover{background:var(--chip);} .fx-grp svg{flex:none;width:13px;height:13px;fill:none;stroke:var(--muted);stroke-width:2;stroke-linecap:round;stroke-linejoin:round;}
+  .fx-grp .nm{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;} .fx-grp .fx-x{opacity:0;} .fx-grp:hover .fx-x{opacity:1;}
+  .fx-kids{margin-left:13px;padding-left:5px;border-left:1px solid var(--border);}
+  .fx-new{display:flex;gap:6px;padding:4px;} .fx-new input{flex:1;min-width:0;font:12px ui-monospace,"SF Mono",Menlo,Consolas,monospace;padding:4px 7px;border-radius:6px;border:1px dashed var(--border);background:transparent;color:var(--ink);}
+  .fx-new input:focus{outline:none;border-color:var(--clay);border-style:solid;}
   /* sizes: the timeline's rows and bars follow --tz (0.5 is 100%), the script's text --hx-fs and --hx-lh; each has a small "- 100% +" */
   .tv-lanes{--tz:.5;}
   .tv-lane{height:calc(24px * var(--tz) + 2px);}
@@ -923,11 +941,13 @@
         <div id="trail-code" class="tv-code">
           <div class="tv-row" style="margin-top:0;">
             <select id="trail-code-pick" class="tv-select" style="flex:1;" onchange="trailCodePick(this.value)"></select>
-            <button class="inj-act primary" onclick="trailCodeRun()" title="Redraw with this code. Nothing is written. Ctrl or Cmd + Enter">Run</button>
+            <span id="fx-seg" class="fx-seg" style="display:none;"><button id="fx-seg-fields" class="tv-seg" onclick="fxView('fields')">Fields</button><button id="fx-seg-script" class="tv-seg" onclick="fxView('script')">Script</button></span>
+            <button id="trail-code-run" class="inj-act primary" onclick="trailCodeRun()" title="Redraw with this code. Nothing is written. Ctrl or Cmd + Enter">Run</button>
             <button class="inj-act quiet" onclick="trailCodeRevert()" title="Back to what the file says">Revert</button>
             <span class="zm" data-zoom="script"><button onclick="zoomStep('script',-1)" title="Smaller (Ctrl + scroll)">−</button><button class="pct" onclick="zoomStep('script',0)" title="Back to 100%">100%</button><button onclick="zoomStep('script',1)" title="Larger (Ctrl + scroll)">+</button></span>
           </div>
           <div id="trail-code-note" class="tv-note"></div>
+          <div id="fx-box" class="fx-box" style="display:none;"></div>
           <div id="hx-ed" class="hx-ed"><div id="hx-gut" class="hx-gut"></div><div class="hx-box"><pre id="hx-hl" class="hx-hl" aria-hidden="true"></pre>
             <textarea id="trail-code-text" spellcheck="false" autocapitalize="off" autocomplete="off" wrap="off" onkeydown="trailCodeKey(event)" oninput="trailCodeNote(); hxTyped()" onscroll="hxPaint(); if(HX.pop) hxPopDraw()"
               onclick="hxMoved()" onkeyup="hxMoved()" onblur="hxPopShut()"></textarea></div></div>
@@ -2138,23 +2158,10 @@
     $("trail-info").style.display=""; $("trail-ins-title").textContent=now&&now.entry?"Trail":"Animation";
     if(!now||!now.entry){ box.innerHTML=now&&now.name?"<div class='tv-h'>"+trailEsc(now.name)+"</div>"
       +"<div class='tv-row' style='margin:8px 0 10px;'><button class='inj-act primary' onclick='trailAdd()'>Add a trail</button></div>":""; return; }
-    const own=trailFields(trailEntryText()), defs=(d.defaults||[]).map(x=>[x.key, x.value]), find=(list,k)=>{ const p=list.find(x=>x[0]===k); return p?p[1]:undefined; };
-    const modeName=String(find(own,"mode")||find(defs,"mode")||"").replace(/["']/g,""), mode=trailFields((d.modeTexts||{})[modeName]||"{}"), falls=d.fallbacks||{}, notes=d.notes||{};
-    const keys=[]; own.concat(mode).forEach(p=>{ if(p[0]!=="move"&&keys.indexOf(p[0])<0) keys.push(p[0]); }); if(keys.indexOf("mode")<0) keys.unshift("mode");
-    Object.keys(falls).forEach(k=>{ if(k!=="move"&&keys.indexOf(k)<0) keys.push(k); });
-    const attr=t=>trailEsc(t).replace(/"/g,"&quot;");
-    let h="<div class='tv-h'>"+trailEsc(now.name)+"</div>";
-    h+="<input id='trail-vars-find' class='l-input' placeholder='Find a setting' value=\""+attr(TRAIL.find)+"\" oninput='trailVarsFind(this.value)' style='margin-bottom:8px;'>";
-    h+="<table id='trail-vars-table' class='tv-vars'>";
-    keys.forEach(k=>{
-      const mine=find(own,k), from=mine!==undefined?"entry":(find(defs,k)!==undefined?"defaults":(find(mode,k)!==undefined?"mode":"fallback"));
-      const value=mine!==undefined?mine:(find(defs,k)!==undefined?find(defs,k):(find(mode,k)!==undefined?find(mode,k):(falls[k]===undefined?"":falls[k])));
-      const field=k==="mode"
-        ?"<select data-key='mode' onchange='trailSetVar(this.dataset.key, JSON.stringify(this.value))'>"+(d.modes||[]).map(m=>"<option"+(m===modeName?" selected":"")+">"+trailEsc(m)+"</option>").join("")+"</select>"
-        :"<input data-key=\""+attr(k)+"\" value=\""+attr(value)+"\" onchange='trailSetVar(this.dataset.key, this.value)'>";
-      h+="<tr class='"+(from==="entry"||k==="mode"?"own":"")+"' data-name=\""+attr(k.toLowerCase())+"\" title=\""+attr(notes[k]||"")+"\"><td class='k'>"+trailEsc(k)+"</td><td class='v'>"+field+"</td></tr>";
-    });
-    box.innerHTML=h+"</table>"+(now.entry.added?"<div class='tv-row' style='margin:10px 0 0;'><span class='inj-badge own'>new, not saved</span><span class='spacer'></span><button class='inj-act quiet' onclick='trailRemoveAdded()'>Remove this trail</button></div>":""); trailVarsFind(TRAIL.find);
+    const key="entry:"+TRAIL.entry;
+    box.innerHTML="<div class='tv-h'>"+trailEsc(now.name)+"</div><div id='trail-fx' class='fx-in' data-doc=\""+key+"\"></div>"
+      +(now.entry.added?"<div class='tv-row' style='margin:10px 0 0;'><span class='spacer'></span><button class='inj-act quiet' onclick='trailRemoveAdded()'>Remove this trail</button></div>":"");
+    fxDraw($("trail-fx"), key);
   }
   function trailVarsFind(text){
     TRAIL.find=text; const want=text.trim().toLowerCase(), table=$("trail-vars-table"); if(!table) return;
@@ -2207,6 +2214,113 @@
   function trailToggleCode(){
     if(dkState().hidden.script) dkOpen("script"); else dkShut("script");
   }
+  // ── FIELDS. a script that is one object and nothing else (a stats file, a trail's entry) can be worked on as fields
+  // instead of text: each thing it sets, with its value. only what the script itself says is listed (what it leaves to the
+  // game or to a trail's mode is not there until it is added), every field can be taken out, and a value typed here is
+  // put into the script's own text where the old one was, so comments and layout stay as they are
+  const FX = { fold:{}, view:{} };
+  function fxParse(text){           // the object the text is: { open, close, fields: [{ key, ks, vs, ve, comma, obj }] }, or null if it is not just that
+    const T=hxLex(text).toks.filter(t=>t.t!=="com"); let p=0; const is=(i, v)=>!!T[i]&&T[i].t==="p"&&T[i].v===v;
+    if(!is(0, "{")) return null;
+    function obj(){
+      const open=T[p++], fields=[];
+      while(p<T.length&&!is(p, "}")){
+        const k=T[p]; if((k.t!=="id"&&k.t!=="str"&&k.t!=="kw")||!is(p+1, ":")||!T[p+2]) return null; p+=2;
+        const vs=T[p].s; let child=null, d=0;
+        if(is(p, "{")){ const back=p, c=obj(); if(c&&(is(p, ",")||is(p, "}"))) child=c; else p=back; }
+        if(!child) for(;p<T.length;p++){ const t=T[p]; if(t.t!=="p") continue; if(t.v==="("||t.v==="["||t.v==="{") d++; else if(t.v===")"||t.v==="]"||t.v==="}"){ if(!d) break; d--; } else if(t.v===","&&!d) break; }
+        if(p>=T.length) return null; const ve=T[p-1].e; let comma=0; if(is(p, ",")){ comma=T[p].e; p++; }
+        fields.push({ key:k.t==="str"?k.v.slice(1, -1):k.v, ks:k.s, vs:vs, ve:ve, comma:comma, obj:child });
+      }
+      if(!is(p, "}")) return null; const close=T[p++]; return { open:open.s, close:close.s, end:close.e, fields:fields };
+    }
+    const root=obj(); if(!root) return null; while(is(p, ";")) p++; return p>=T.length?root:null;
+  }
+  function fxAt(root, path){ let o=root; for(let i=0;i<path.length&&o;i++){ const f=o.fields.find(x=>x.key===path[i]); o=f?f.obj:null; } return o; }
+  function fxField(root, path){ const o=fxAt(root, path.slice(0, -1)); return o?o.fields.find(x=>x.key===path[path.length-1])||null:null; }
+  function fxSetText(text, path, value){ const f=fxField(fxParse(text), path); return f?text.slice(0, f.vs)+value+text.slice(f.ve):text; }
+  function fxRemoveText(text, path){
+    const o=fxAt(fxParse(text), path.slice(0, -1)); if(!o) return text; const i=o.fields.findIndex(x=>x.key===path[path.length-1]); if(i<0) return text; const f=o.fields[i];
+    let a=f.ks, b=f.comma||f.ve, out=text;
+    // (its whole line goes with it, if nothing else is on that line)
+    let la=a; while(la>0&&(out[la-1]===" "||out[la-1]==="\t")) la--; let lb=b; while(lb<out.length&&(out[lb]===" "||out[lb]==="\t")) lb++;
+    if((la===0||out[la-1]==="\n")&&(lb>=out.length||out[lb]==="\n")){ a=la; b=Math.min(out.length, lb+1); } else if(out[b]===" ") b++;
+    out=out.slice(0, a)+out.slice(b);
+    if(!f.comma&&i>0){ const prev=o.fields[i-1]; if(prev.comma) out=out.slice(0, prev.comma-1)+out.slice(prev.comma); }       // (the last of them: the comma before it has nothing to part now)
+    return out;
+  }
+  function fxAddText(text, path, key, value){
+    const o=fxAt(fxParse(text), path); if(!o) return text; const piece=key+": "+value;
+    if(!o.fields.length) return text.slice(0, o.open+1)+" "+piece+" "+text.slice(o.close);
+    const last=o.fields[o.fields.length-1], at=last.comma||last.ve; let ls=last.ks; while(ls>0&&text[ls-1]!=="\n") ls--; const lead=text.slice(ls, last.ks), lines=/^[ \t]*$/.test(lead)&&text.slice(o.open, o.close).indexOf("\n")>=0;
+    return text.slice(0, at)+(last.comma?"":",")+(lines?"\n"+lead:" ")+piece+text.slice(at);
+  }
+  function fxText(key){ return TRAIL.edits[key]!==undefined?TRAIL.edits[key]:trailCodeOnDisk(key); }
+  function fxPathOf(key){ const d=TRAIL.data; return key.indexOf("file:")===0?key.slice(5):key.indexOf("obj:")===0?(((d.run||{}).paths||{})[key.slice(4)]||""):d.script; }
+  // what a field at `path` could be, by what the script is: a trail's entry takes the trail's settings; a stats script takes
+  // what the api says that kind of stats holds (its own, an animation's, a hitbox's)
+  function fxKind(key, path){
+    const d=TRAIL.data; if(key.indexOf("entry:")===0) return path.length?null:{ trail:true };
+    const role=(d.scriptRoles||{})[fxPathOf(key)]; if(!role||!HX.api) return null; const pascal=t=>String(t||"").replace(/(^|_)([a-z])/g, (m, a, c)=>c.toUpperCase()).replace(/^./, c=>c.toUpperCase());
+    const depth={ objectStats:0, animationStats:1, hitboxStats:2 }[role.role]; if(depth===undefined||path.length!==depth) return null;
+    const names=role.role==="hitboxStats"?["HitboxStatsProps"]:role.role==="animationStats"?[pascal(role.type)+"AnimationStatsProps", "AnimationStatsProps"]:[pascal(role.type)+"StatsProps", "GameObjectStatsProps"];
+    const ty=names.find(n=>HX.api.types[n]); return ty?{ type:ty }:null;
+  }
+  function fxAvail(key, path){      // [{ n, value (what to start it as), d (what it is) }]
+    const d=TRAIL.data, kind=fxKind(key, path); if(!kind) return [];
+    if(kind.trail){ const own=trailFields(fxText(key)), find=k=>{ const q=own.find(x=>x[0]===k); return q?q[1]:undefined; }, mode=trailFields((d.modeTexts||{})[String(find("mode")||"").replace(/["']/g, "")]||"{}"), falls=d.fallbacks||{}, notes=d.notes||{}, out=[], seen={};
+      mode.map(m=>[m[0], m[1]]).concat(Object.keys(falls).map(k=>[k, falls[k]])).forEach(q=>{ if(q[0]!=="move"&&!seen[q[0]]){ seen[q[0]]=1; out.push({ n:q[0], value:String(q[1]===undefined||q[1]===null?"null":q[1]), d:notes[q[0]]||"" }); } });
+      if(!seen.mode) out.unshift({ n:"mode", value:JSON.stringify((d.modes||[])[0]||""), d:"" }); return out; }
+    return hxMembers(kind.type).filter(m=>m.k==="v").map(m=>({ n:m.n, value:/^(number|Int|Float)$/.test(m.t)?"0":/^(boolean|Bool)$/.test(m.t)?"false":/^(string|String)$/.test(m.t)?'""':"null", d:m.d||m.t }));
+  }
+  function fxDraw(box, key){        // the fields of the script under `key`, into `box`. false if the script is not one object
+    const d=TRAIL.data, text=fxText(key), root=fxParse(text); if(!box) return !!root; if(!root){ box.innerHTML=""; return false; }
+    const esc=t=>trailEsc(t).replace(/"/g, "&quot;").replace(/'/g, "&#39;"), dk=esc(key);
+    const walk=(o, path)=>{ const avail=fxAvail(key, path), about={}; avail.forEach(a=>{ about[a.n]=a.d; }); let h="";
+      o.fields.forEach(f=>{ const here=path.concat([f.key]), pj=esc(JSON.stringify(here)), tip=about[f.key]?' title="'+esc(about[f.key])+'"':"";
+        if(f.obj){ const id=key+"|"+here.join("/"), open=!!FX.fold[id];
+          h+='<div class="fx-grp" data-doc="'+dk+'" data-path="'+pj+'" onclick="fxFold(this)"'+tip+'>'+TRAIL_ICONS[open?"down":"right"]+'<span class="nm">'+trailEsc(f.key)+'</span><button class="fx-x" title="Take it out" onclick="event.stopPropagation(); fxRemove(this.parentNode)">×</button></div>';
+          if(open) h+='<div class="fx-kids">'+walk(f.obj, here)+'</div>'; return; }
+        const v=text.slice(f.vs, f.ve), pick=kindOf=>kindOf;
+        const field=(v==="true"||v==="false")?'<select onchange="fxEdit(this)"><option'+(v==="true"?" selected":"")+'>true</option><option'+(v==="false"?" selected":"")+'>false</option></select>'
+          :(key.indexOf("entry:")===0&&f.key==="mode"&&!path.length)?'<select onchange="fxEdit(this, true)">'+(d.modes||[]).map(m=>'<option'+(JSON.stringify(m)===v.replace(/'/g, '"')?" selected":"")+'>'+trailEsc(m)+'</option>').join("")+'</select>'
+          :'<input value="'+esc(v)+'" spellcheck="false" onchange="fxEdit(this)">';
+        h+='<div class="fx-row" data-doc="'+dk+'" data-path="'+pj+'"'+tip+'><span class="k">'+trailEsc(f.key)+'</span>'+field+'<button class="fx-x" title="Take it out" onclick="fxRemove(this.parentNode)">×</button></div>'; });
+      const left=avail.filter(a=>!o.fields.some(f=>f.key===a.n)), lid="fx-dl-"+Math.abs(hxHash(key+"|"+path.join("/")));
+      h+='<div class="fx-new" data-doc="'+dk+'" data-path="'+esc(JSON.stringify(path))+'"><input placeholder="Add…" list="'+lid+'" spellcheck="false" onchange="fxAdd(this)" onkeydown="if(event.key===\'Enter\'){ event.preventDefault(); fxAdd(this); }"><datalist id="'+lid+'">'+left.map(a=>'<option value="'+esc(a.n)+'">').join("")+'</datalist></div>';
+      return h; };
+    const top=box.scrollTop; box.innerHTML='<div class="fx">'+walk(root, [])+'</div>'; box.scrollTop=top; return true;
+  }
+  function hxHash(t){ let h=0; for(let i=0;i<t.length;i++) h=(h*31+t.charCodeAt(i))|0; return h; }
+  function fxRowOf(el){ const row=el.closest("[data-doc]"); return { key:row.dataset.doc, path:JSON.parse(row.dataset.path) }; }
+  function fxCommit(key, text){     // the script's text is now this: an unsaved edit, shown everywhere it shows
+    const entry=key.indexOf("entry:")===0?TRAIL.data.entries[+key.slice(6)]:null;
+    if(text===trailCodeOnDisk(key)&&!(entry&&entry.added)) delete TRAIL.edits[key]; else TRAIL.edits[key]=text;
+    TRAIL.sims={}; TRAIL.js={}; if(trailCodeKeyOf()===key&&$("trail-code-text")){ $("trail-code-text").value=text; hxInput(true); trailCodeNote(); }
+    fxShow(); trailDraw(); if(TRAIL.gameOn) trailGame(); peerSoon();
+  }
+  function fxEdit(el, quoted){ const r=fxRowOf(el), v=quoted?JSON.stringify(el.value):el.value.trim(); if(v==="") return fxRemove(el.closest("[data-doc]")); fxCommit(r.key, fxSetText(fxText(r.key), r.path, v)); }
+  function fxRemove(row){ const r=fxRowOf(row); fxCommit(r.key, fxRemoveText(fxText(r.key), r.path)); }
+  function fxAdd(el){
+    const r=fxRowOf(el), name=el.value.trim(); if(!name) return; el.value=""; if(!/^[A-Za-z_$][\w$]*$/.test(name)){ trailStatus("a field's name is letters, digits and _"); return; }
+    const text=fxText(r.key), o=fxAt(fxParse(text), r.path); if(!o||o.fields.some(f=>f.key===name)) return;
+    const a=fxAvail(r.key, r.path).find(x=>x.n===name), kind=fxKind(r.key, r.path), below=fxKind(r.key, r.path.concat([name]))||(!kind&&r.path.length<2&&(TRAIL.data.scriptRoles||{})[fxPathOf(r.key)]);
+    fxCommit(r.key, fxAddText(text, r.path, name, a?a.value:(below?"{}":"null")));
+    if(below){ FX.fold[r.key+"|"+r.path.concat([name]).join("/")]=true; fxShow(); }
+    const want=JSON.stringify(r.path.concat([name])); document.querySelectorAll(".fx-row").forEach(row=>{ if(row.dataset.doc===r.key&&row.dataset.path===want){ const i=row.querySelector("input, select"); if(i){ i.focus(); if(i.select) i.select(); } } });
+  }
+  function fxFold(el){ const r=fxRowOf(el), id=r.key+"|"+r.path.join("/"); FX.fold[id]=!FX.fold[id]; fxShow(); }
+  // the Script panel: fields or text, for a script that can be either. (the Properties panel shows a trail's fields too)
+  function fxShow(){
+    const d=TRAIL.data, seg=$("fx-seg"), box=$("fx-box"), ed=$("hx-ed"); if(!d||!seg) return; const key=trailCodeKeyOf();
+    const can=!!fxParse(fxText(key))&&(key.indexOf("entry:")===0||/Stats$/.test(((d.scriptRoles||{})[fxPathOf(key)]||{}).role||""));
+    if(FX.view[key]===undefined) FX.view[key]=can?"fields":"script"; const fields=can&&FX.view[key]==="fields";
+    seg.style.display=can?"":"none"; trailSwitch("fx-seg-fields", fields); trailSwitch("fx-seg-script", !fields);
+    box.style.display=fields?"":"none"; ed.style.display=fields?"none":""; $("trail-code-run").style.display=fields?"none":""; document.querySelector('.zm[data-zoom="script"]').style.display=fields?"none":"";
+    if(fields) fxDraw(box, key); else if(TRAIL.codeOn) hxPaint();
+    const props=$("trail-fx"); if(props&&props.dataset.doc) fxDraw(props, props.dataset.doc);
+  }
+  function fxView(which){ const key=trailCodeKeyOf(), ta=$("trail-code-text"); if(which==="fields"&&ta.value!==fxText(key)) trailCodeRun(); FX.view[key]=which; fxShow(); if(which==="script") hxInput(true); }
   // ── THE SCRIPT EDITOR: colours a script as it is typed, checks it the way the game's script reader
   // reads it (the first thing it would stop at, said in words, where it is), and completes from the
   // published api, which Rust reads out of FrayTools' own type definitions on this machine.
@@ -2431,6 +2545,7 @@
     const cls=String(f.object).toLowerCase().split("_").map(w=>w.charAt(0).toUpperCase()+w.slice(1)).join(""); return HX.api.types[cls]?cls:null;
   }
   function hxOpen(){                // (the code view shows another text)
+    fxShow();
     const el=hxEls(); if(!el.ta) return; const key=trailCodeKeyOf();
     HX.on = key.indexOf("file:")!==0 || /\.hx$/.test(key); HX.wrap = TRAIL.code==="entry"; HX.probs=[]; HX.probsFor=null; hxPopShut();
     el.box.classList.toggle("plain", !HX.on); el.box.classList.toggle("wrap", HX.wrap);
