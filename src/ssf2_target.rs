@@ -47,7 +47,7 @@ impl Ssf2Target {
                 return Err(anyhow!("commands.hsx did not load: {r}"));
             }
             crate::ssf2_bridge::SCRIPT_LOADED.store(true, Ordering::Relaxed);
-            for why in crate::injections::overrides_left_out().into_iter().chain(crate::injections::too_new()) {
+            for why in crate::injections::overrides_left_out().into_iter().chain(crate::injections::too_new()).chain(crate::injections::native_parts::unknown("ssf2")) {
                 let _ = send(&format!("__injectionError = {why:?};"));
             }
             // this launch's injections, each script on its own: one that fails says so and the

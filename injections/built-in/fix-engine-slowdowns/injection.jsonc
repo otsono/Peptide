@@ -1,0 +1,12 @@
+// comes with Peptide. the work is Peptide's own, named under "native": nothing here is script.
+{
+  "id": "fix-engine-slowdowns",
+  "name": "Fix Engine Slowdowns",
+  "version": "1.0.0",
+  "author": "otsono",
+  "category": "Performance",
+  "description": "Stops the game redoing work on every frame: a fighter's costume colours are applied once to each picture, not again every frame it stays on screen, and ground checks stop making throwaway objects on every call. Helps most on slower computers and in matches with many fighters.\n*Not tested in a match yet.*",
+  "engines": ["ssf2"],
+  "changes_match": false,
+  "native": ["engine-slowdown-fixes"]
+}
