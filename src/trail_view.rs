@@ -68,6 +68,8 @@ pub fn view(fraytools: &Path, pictures: bool, also: &[String]) -> Result<String,
     let mut moves: BTreeMap<String, Value> = BTreeMap::new();
     // each picture shown, with the costume colours of the entity that shows it
     let mut used_images: Vec<(String, Option<(String, String)>)> = Vec::new();
+    // (and which entity each picture is one of: the page colours it for the costume that entity wears)
+    let mut image_entity = serde_json::Map::new();
     for (index, text) in listed.iter().enumerate() {
         let own = fields(text);
         let get = |key: &str| own.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone());
@@ -104,6 +106,7 @@ pub fn view(fraytools: &Path, pictures: bool, also: &[String]) -> Result<String,
         if !move_name.is_empty() && !moves.contains_key(&move_name) {
             match move_data(&parsed, &move_name) {
                 Some((data, images, costume)) => {
+                    for g in &images { image_entity.entry(g.clone()).or_insert(data["entity"].clone()); }
                     for g in images { if !used_images.iter().any(|(u, _)| *u == g) { used_images.push((g, costume.clone())); } }
                     moves.insert(move_name.clone(), data);
                 }
@@ -136,6 +139,7 @@ pub fn view(fraytools: &Path, pictures: bool, also: &[String]) -> Result<String,
         };
         match found {
             Some((data, images, costume)) => {
+                for g in &images { image_entity.entry(g.clone()).or_insert(data["entity"].clone()); }
                 for g in images { if !used_images.iter().any(|(u, _)| *u == g) { used_images.push((g, costume.clone())); } }
                 moves.insert(name.clone(), data);
             }
@@ -183,26 +187,19 @@ pub fn view(fraytools: &Path, pictures: bool, also: &[String]) -> Result<String,
     problems.extend(run_problems);
     for g in run_images { if !used_images.iter().any(|(u, _)| *u == g) { used_images.push((g, None)); } }
 
-    // the costume colour swaps the project defines, by (collection, map)
+    // the costumes the project defines: each palette file's own colours, and for each of its maps what
+    // every one of those colours becomes. the art is stored in a palette's own colours and the page
+    // colours it for the map its entity wears, so a colour changed there shows at once
     let mut palette_files = Vec::new();
     walk(&lib, "palettes", &mut palette_files);
-    let mut costumes: HashMap<(String, String), HashMap<[u8; 3], [u8; 3]>> = HashMap::new();
-    // (and each palette file with its costumes' names, for an entity to choose among)
     let mut palettes: Vec<Value> = Vec::new();
     for path in palette_files {
         let Ok(v) = std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|t| serde_json::from_str::<Value>(&t).map_err(|e| e.to_string())) else { continue };
         let Some(collection) = v["guid"].as_str() else { continue };
         palettes.push(json!({ "path": path.strip_prefix(dir).unwrap_or(&path).display().to_string().replace('\\', "/"), "guid": collection, "id": v["id"],
-            "maps": v["maps"].as_array().into_iter().flatten().map(|m| json!({ "id": m["$id"], "name": m["name"] })).collect::<Vec<_>>() }));
-        let drawn: HashMap<&str, [u8; 3]> = v["colors"].as_array().into_iter().flatten()
-            .filter_map(|c| Some((c["$id"].as_str()?, rgb(c["color"].as_str()?)?))).collect();
-        for map in v["maps"].as_array().into_iter().flatten() {
-            let Some(id) = map["$id"].as_str() else { continue };
-            let swap: HashMap<[u8; 3], [u8; 3]> = map["colors"].as_array().into_iter().flatten()
-                .filter_map(|c| Some((*drawn.get(c["paletteColorId"].as_str()?)?, rgb(c["targetColor"].as_str()?)?)))
-                .filter(|(from, to)| from != to).collect();
-            costumes.insert((collection.to_string(), id.to_string()), swap);
-        }
+            "colors": v["colors"].as_array().into_iter().flatten().map(|c| json!([c["$id"], c["color"], c["name"]])).collect::<Vec<_>>(),
+            "maps": v["maps"].as_array().into_iter().flatten().map(|m| json!({ "id": m["$id"], "name": m["name"],
+                "colors": m["colors"].as_array().into_iter().flatten().map(|c| json!([c["paletteColorId"], c["targetColor"]])).collect::<Vec<_>>() })).collect::<Vec<_>>() }));
     }
 
     // the pictures the listed moves show, by asset id
@@ -212,13 +209,9 @@ pub fn view(fraytools: &Path, pictures: bool, also: &[String]) -> Result<String,
     for meta in metas {
         let Ok(v) = std::fs::read_to_string(&meta).map_err(|e| e.to_string()).and_then(|t| serde_json::from_str::<Value>(&t).map_err(|e| e.to_string())) else { continue };
         let Some(guid) = v["guid"].as_str() else { continue };
-        let Some((_, costume)) = used_images.iter().find(|(g, _)| g == guid) else { continue };
-        if let Ok(mut bytes) = std::fs::read(meta.with_extension("")) {
+        if !used_images.iter().any(|(g, _)| g == guid) { continue; }
+        if let Ok(bytes) = std::fs::read(meta.with_extension("")) {
             use base64::Engine;
-            // art is stored in colours the game swaps for a costume's: the entity names its own
-            if let Some(swap) = costume.as_ref().and_then(|c| costumes.get(c)) {
-                if let Some(painted) = recolour(&bytes, swap) { bytes = painted; }
-            }
             images.insert(guid.to_string(), json!(format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes))));
         }
     }
@@ -229,7 +222,7 @@ pub fn view(fraytools: &Path, pictures: bool, also: &[String]) -> Result<String,
         "script": rel(&lister_path), "controller": controller_path.as_deref().map(rel),
         "defaults": defaults.iter().map(|(k, v)| json!({ "key": k, "value": v })).collect::<Vec<_>>(),
         "modes": modes.keys().collect::<Vec<_>>(), "modeTexts": modes, "fallbacks": fallbacks, "notes": notes, "animations": animations, "entities": listing, "palettes": palettes, "files": files, "contentScripts": content_scripts(&lib, dir)["scripts"].clone(), "scriptRoles": content_scripts(&lib, dir)["roles"].clone(), "scriptNames": content_scripts(&lib, dir)["names"].clone(),
-        "entries": entries, "moves": moves, "images": images, "run": run, "problems": problems,
+        "entries": entries, "moves": moves, "images": images, "imageEntity": image_entity, "run": run, "problems": problems,
     }).to_string())
 }
 
@@ -1185,27 +1178,6 @@ fn run_data(lib: &Path, scripts: &[PathBuf], controller: Option<&Path>, lister: 
     // the fighter whose script lists the trails, by the id the game knows it by
     let fighter = content_of(lister).and_then(|c| c["id"].as_str());
     (json!({ "objects": objects, "paths": paths, "start": start, "fighter": fighter, "stats": stats, "sprites": sprites }), images, problems)
-}
-
-/// `0xAARRGGBB` as its red, green and blue.
-fn rgb(hex: &str) -> Option<[u8; 3]> {
-    let n = u32::from_str_radix(hex.trim_start_matches("0x").trim_start_matches("0X"), 16).ok()?;
-    Some([(n >> 16) as u8, (n >> 8) as u8, n as u8])
-}
-
-/// a PNG with each swapped colour replaced, or None when nothing in it changes.
-fn recolour(png: &[u8], swap: &HashMap<[u8; 3], [u8; 3]>) -> Option<Vec<u8>> {
-    if swap.is_empty() { return None; }
-    let mut img = image::load_from_memory(png).ok()?.to_rgba8();
-    let mut changed = false;
-    for px in img.pixels_mut() {
-        if px[3] == 0 { continue; }
-        if let Some(to) = swap.get(&[px[0], px[1], px[2]]) { px.0[..3].copy_from_slice(to); changed = true; }
-    }
-    if !changed { return None; }
-    let mut out = std::io::Cursor::new(Vec::new());
-    image::DynamicImage::ImageRgba8(img).write_to(&mut out, image::ImageFormat::Png).ok()?;
-    Some(out.into_inner())
 }
 
 /// how many frames of the animation carry a custom box, for choosing between entities.
