@@ -1476,7 +1476,7 @@
         { label:"Rename", act:()=>{ edSelect({ kind:"layer", id:l.id }); const i=document.querySelector("#trail-vars input"); if(i){ i.focus(); i.select(); } } }, { sep:1 },
         { label:"Copy its name", act:()=>ctxCopy(l.name||"") }];
     };
-    const keyItems=(l, k)=>[{ title:"Keyframe, frames "+(k.start+1)+" to "+(k.start+k.length) }, { label:"Go to it", act:()=>{ ED.sel={ kind:"layer", id:l.id }; trailSeek(k.start+1); trailVars(); trailLanes(); } },
+    const keyItems=(l, k)=>[{ title:"Keyframe, frames "+(k.start+1)+" to "+(k.start+k.length) }, l.type==="FRAME_SCRIPT"?{ label:"Edit its script", act:()=>edOpenFrame(l.id, k.id) }:null, { label:"Go to it", act:()=>{ ED.sel={ kind:"layer", id:l.id }; trailSeek(k.start+1); trailVars(); trailLanes(); } },
       { label:"Hold a frame longer", act:()=>edSet("keyframes", k.id, { length:k.length+1 }) }, { label:"Hold a frame less", off:k.length<=1, act:()=>edSet("keyframes", k.id, { length:k.length-1 }) },
       k.symbol&&typeof k.symbol.x==="number"?{ label:"Copy its place", hint:k.symbol.x+", "+k.symbol.y, act:()=>ctxCopy(k.symbol.x+", "+k.symbol.y) }:null,
       k.code?{ label:"Copy its script", act:()=>ctxCopy(k.code) }:null, { sep:1 }];
@@ -1712,6 +1712,7 @@
     const root=$("screen-trail"); root.addEventListener("pointerdown", dkDown); window.addEventListener("pointermove", dkMove); window.addEventListener("pointerup", dkUp); window.addEventListener("pointercancel", dkUp);
     root.addEventListener("dblclick", e=>{ const bar=e.target.closest&&e.target.closest(".dk-bar"); if(!bar||e.target.closest(".dk-b")) return; const id=bar.parentNode.dataset.pane; if(dkState().float[id]) dkDock(id); else dkFloat(id); });
     setTimeout(dkLay, 0); zoomStart();
+    root.addEventListener("dblclick", e=>{ const key=e.target.closest&&e.target.closest(".tv-key"), lane=key&&key.closest(".tv-lane"); if(!key||!lane||!lane.dataset.layer) return; const now=trailNow(), l=now&&now.move&&(now.move.layers||[]).find(x=>x.id===lane.dataset.layer); if(l&&l.type==="FRAME_SCRIPT") edOpenFrame(l.id, key.dataset.key); });
     if(document.readyState==="complete") peerStart(); else window.addEventListener("load", peerStart);     // (once the whole page is here: a panel's window shows the editor at once)
   }
   // ── A PANEL IN A WINDOW OF ITS OWN is this same page again, in a second window, showing that one panel and nothing
@@ -2064,8 +2065,8 @@
     return out;
   }
   // a change: made on the page at once, kept as an unsaved edit, and written into the entity on Save
-  function edSet(list, id, fields, quiet){
-    const now=trailNow(); if(!now||!now.move) return; const move=now.move, hit=edFind(move, list, id); if(!hit.length) return;
+  function edSet(list, id, fields, quiet, at){
+    const now=at||trailNow(); if(!now||!now.move) return; const move=now.move, hit=edFind(move, list, id); if(!hit.length) return;
     Object.keys(fields).forEach(field=>{
       const key=move.entity+"|"+list+"|"+id+"|"+field, was=ED.ops[key]?ED.ops[key].was:hit[0][field], value=fields[field];
       hit.forEach(o=>{ o[field]=value; });
@@ -2151,7 +2152,7 @@
         h+="</table>";
       }
       if(k.name) h+="<div class='l-label'>Label</div><div class='tv-pre'>"+trailEsc(k.name)+"</div>";
-      if(k.code) h+="<div class='l-label'>Frame script</div><div class='tv-pre'>"+trailEsc(k.code)+"</div>";
+      if(l.type==="FRAME_SCRIPT") h+="<div class='tv-row' style='margin:8px 0 0;'><button class='inj-act' onclick=\"edOpenFrame('"+esc(l.id)+"','"+esc(k.id)+"')\">Edit script</button></div>";
 
     }
     box.innerHTML=h; $("trail-info").style.display="none"; $("trail-ins-title").textContent="Properties";
@@ -2235,32 +2236,45 @@
   // Run redraws the preview from the edited text and writes nothing; Save writes it into the
   // project's file and reads the project again; Reload reads files changed elsewhere.
   function trailCodeKeyOf(){ return TRAIL.code==="entry"?"entry:"+TRAIL.entry:TRAIL.code; }
+  // a frame script is a document too, named frame:<animation>|<layer>|<keyframe>. its text is the keyframe's code, and a
+  // change to it is an edit of that keyframe (saved into the entity with the rest)
+  function frameDoc(key){
+    const d=TRAIL.data; if(!d||String(key).indexOf("frame:")!==0) return null; const p=key.slice(6).split("|"), move=d.moves[p[0]]; if(!move) return null;
+    const layer=(move.layers||[]).find(l=>l.id===p[1]), kf=layer&&layer.keyframes.find(k=>k.id===p[2]); return kf?{ name:p[0], move:move, layer:layer, kf:kf }:null;
+  }
+  function edOpenFrame(layerId, kfId){ const now=trailNow(); if(!now||!now.move) return; TRAIL.code="frame:"+now.name+"|"+layerId+"|"+kfId; if(dkState().hidden.script) dkOpen("script"); else trailCodeFill(); }
   function trailCodeOnDisk(key){ const d=TRAIL.data; if(!d) return ""; if(key.indexOf("file:")===0) return TRAIL.docs[key.slice(5)]||"";
+    if(key.indexOf("frame:")===0){ const f=frameDoc(key); return f?(f.kf.code||""):""; }
     return key.indexOf("entry:")===0?((d.entries[+key.slice(6)]||{}).text||""):(((d.run||{}).objects||{})[key.slice(4)]||""); }
   function trailCodeFill(){
     const d=TRAIL.data, pick=$("trail-code-pick"); if(!d||!pick) return;
     const ids=Object.keys((d.run||{}).objects||{}), docs=Object.keys(TRAIL.docs).filter(p=>!ids.some(id=>d.run.paths[id]===p));
-    if(TRAIL.code!=="entry"&&!(TRAIL.code.indexOf("file:")===0?TRAIL.docs[TRAIL.code.slice(5)]!==undefined:ids.indexOf(TRAIL.code.slice(4))>=0)) TRAIL.code="entry";
+    const frame=frameDoc(TRAIL.code);
+    if(TRAIL.code!=="entry"&&!frame&&!(TRAIL.code.indexOf("file:")===0?TRAIL.docs[TRAIL.code.slice(5)]!==undefined:ids.indexOf(TRAIL.code.slice(4))>=0)) TRAIL.code="entry";
     pick.innerHTML=""; const add=(v,t)=>{ const o=document.createElement("option"); o.value=v; o.textContent=t; pick.appendChild(o); };
-    add("entry", "this trail's entry"); ids.forEach(id=>add("obj:"+id, ((d.run.paths||{})[id]||id).split("/").pop())); docs.forEach(p=>add("file:"+p, p.split("/").pop())); pick.value=TRAIL.code;
+    add("entry", "this trail's entry"); ids.forEach(id=>add("obj:"+id, ((d.run.paths||{})[id]||id).split("/").pop())); docs.forEach(p=>add("file:"+p, p.split("/").pop()));
+    if(frame) add(TRAIL.code, frame.name+", frame "+(frame.kf.start+1)); pick.value=TRAIL.code;
     // (an entry is one long line; a file that is not a script is there to read)
     const key=trailCodeKeyOf(); $("trail-code-text").wrap=TRAIL.code==="entry"?"soft":"off"; $("trail-code-text").readOnly=TRAIL.code.indexOf("file:")===0&&!/\.hx$/.test(TRAIL.code);
     $("trail-code-text").value=TRAIL.edits[key]!==undefined?TRAIL.edits[key]:trailCodeOnDisk(key); trailCodeNote(); hxOpen();
   }
   function trailCodeNote(){
     const d=TRAIL.data; if(!d) return; const key=trailCodeKeyOf(), text=$("trail-code-text").value, disk=trailCodeOnDisk(key);
-    $("trail-code-note").textContent=text!==(TRAIL.edits[key]!==undefined?TRAIL.edits[key]:disk)?"not run yet":(TRAIL.edits[key]!==undefined?"unsaved":"");
+    const frame=frameDoc(key), held=frame?!!ED.ops[frame.move.entity+"|keyframes|"+frame.kf.id+"|code"]:TRAIL.edits[key]!==undefined;
+    $("trail-code-note").textContent=text!==(TRAIL.edits[key]!==undefined?TRAIL.edits[key]:disk)?"not run yet":(held?"unsaved":"");
   }
   function trailCodePick(v){ TRAIL.code=v; trailCodeFill(); }
   function trailCodeRun(){
     const key=trailCodeKeyOf(), text=$("trail-code-text").value;
+    const frame=frameDoc(key); if(frame){ edSet("keyframes", frame.kf.id, { code:text }, false, frame); trailCodeNote(); return; }
     const added=key.indexOf("entry:")===0&&(TRAIL.data.entries[+key.slice(6)]||{}).added;
     if(added&&!text.trim()){ trailStatus("a new trail's entry cannot be empty: remove the trail instead"); return; }
     if(text===trailCodeOnDisk(key)&&!added) delete TRAIL.edits[key]; else TRAIL.edits[key]=text;
     TRAIL.sims={}; TRAIL.js={}; trailCodeNote(); trailDraw();
     if(TRAIL.gameOn) trailGame();      // (the game's drawing follows the edit too)
   }
-  function trailCodeRevert(){ delete TRAIL.edits[trailCodeKeyOf()]; TRAIL.sims={}; TRAIL.js={}; trailCodeFill(); trailDraw(); if(TRAIL.gameOn) trailGame(); }
+  function trailCodeRevert(){ const frame=frameDoc(trailCodeKeyOf()); if(frame){ const op=ED.ops[frame.move.entity+"|keyframes|"+frame.kf.id+"|code"]; if(op) edSet("keyframes", frame.kf.id, { code:op.was }, false, frame); trailCodeFill(); return; }
+    delete TRAIL.edits[trailCodeKeyOf()]; TRAIL.sims={}; TRAIL.js={}; trailCodeFill(); trailDraw(); if(TRAIL.gameOn) trailGame(); }
   function trailCodeSave(){ trailCodeRun(); trailSaveAll(false); }
   function trailCodeKey(e){
     if(hxKey(e)) return;
@@ -2392,7 +2406,10 @@
     const d=TRAIL.data, cs=(d&&d.contentScripts)||{}, path=hxDocPath(), ids=Object.keys(cs);
     return (HX.game||[]).filter(e=>{ const c=String(e.origin||"").split(":")[0]; return !e.origin||!ids.length||cs[c]!==undefined||c==="hscript"; }).map(e=>{
       const parts=String(e.origin||"").split(":"), inFrame=parts.length>=3, here=!inFrame&&cs[parts[0]]===path&&e.line>0&&HX.starts&&e.line<=HX.starts.length;
-      return { e:e, here:here, line:here?e.line:0, where:inFrame?"frame script of "+parts[1]+", "+parts[2].replace("frame", "frame ")+(e.line?", line "+e.line:""):(e.origin&&!here?e.origin+(e.line?", line "+e.line:""):"") }; });
+      // (an error in a frame script names its animation and frame: the keyframe that holds that frame is the script to open)
+      let frame=null; if(inFrame&&d){ const n=+String(parts[2]).replace(/\D/g, ""), move=d.moves[parts[1]]; (move&&move.layers||[]).forEach(l=>{ if(l.type!=="FRAME_SCRIPT"||frame) return;
+        const k=l.keyframes.find(q=>q.code&&n>=q.start&&n<q.start+q.length)||l.keyframes.find(q=>q.code&&n-1>=q.start&&n-1<q.start+q.length); if(k) frame=[parts[1], l.id, k.id, e.line||1]; }); }
+      return { e:e, here:here, frame:frame, line:here?e.line:0, where:inFrame?"frame script of "+parts[1]+", "+parts[2].replace("frame", "frame ")+(e.line?", line "+e.line:""):(e.origin&&!here?e.origin+(e.line?", line "+e.line:""):"") }; });
   }
   window.onTrailApi = function(table, err){
     HX.api = table||null; HX.apiNote = table ? "api: "+(table.from||"") : (err||"no api");
@@ -2457,6 +2474,7 @@
     const hint=(tok, msg)=>{ if(!mute) probs.push({ s:tok.s, e:tok.e, m:msg, lv:"hint" }); };
     const want=(v, why)=>{ if(is(v)) return T[p++]; const t=peek(); fail(t||null, "expected `"+v+"` "+(why||"")+found(t)); };
     const setVar=(name, e)=>{ const ty=e?(e.arr?e.arr+"[]":(e.stat?null:e.ty))||null:null; vars[name]=Object.prototype.hasOwnProperty.call(vars, name)&&vars[name]!==ty?null:ty; };
+    (HX.shared||[]).forEach(n=>{ decl[n]=1; });      // (a frame script runs among the names its entity's own script makes)
     // names the script makes its own anywhere in it (a class's name used for a variable is the variable)
     for(let i=0;i<T.length-1;i++){ const a=T[i], b=T[i+1]; if(b.t!=="id") continue;
       if(a.t==="kw"&&(a.v==="var"||a.v==="final"||a.v==="function"||a.v==="catch")) decl[b.v]=1;
@@ -2596,6 +2614,7 @@
   function hxEls(){ return { ta:$("trail-code-text"), hl:$("hx-hl"), gut:$("hx-gut"), probs:$("hx-probs"), sig:$("hx-sig"), box:$("hx-ed") }; }
   function hxSelfOf(){              // what `self` is in the open script: the kind of object the project says runs it
     const d=TRAIL.data; if(!d||!HX.api) return null; const key=trailCodeKeyOf();
+    const fr=frameDoc(key); if(fr){ const ent=(d.entities||[]).find(x=>x.file===fr.move.entity), kind=String((ent&&ent.kind)||"").toLowerCase().split("_").map(w=>w.charAt(0).toUpperCase()+w.slice(1)).join(""); return HX.api.types[kind]?kind:null; }
     const path=key.indexOf("file:")===0?key.slice(5):key.indexOf("obj:")===0?((d.run||{}).paths||{})[key.slice(4)]:d.script;
     const f=(d.files||[]).find(x=>x.path===path); if(!f||!f.object) return null;
     const cls=String(f.object).toLowerCase().split("_").map(w=>w.charAt(0).toUpperCase()+w.slice(1)).join(""); return HX.api.types[cls]?cls:null;
@@ -2617,7 +2636,8 @@
   function hxCheck(){
     const el=hxEls(); if(!el.ta) return;
     if(!HX.on){ HX.probs=[]; el.probs.innerHTML=""; el.sig.textContent=""; return; }
-    HX.selfTy=hxSelfOf(); HX.anims=null;
+    HX.selfTy=hxSelfOf(); HX.anims=null; HX.shared=null;
+    { const fr=frameDoc(trailCodeKeyOf()); if(fr&&TRAIL.data){ const path=(TRAIL.data.contentScripts||{})[fr.move.entityId]; HX.shared=(TRAIL.data.scriptNames||{})[path]||null; HX.anims={}; ((TRAIL.data.entities||[]).find(x=>x.file===fr.move.entity)||{ animations:[] }).animations.forEach(a=>{ HX.anims[a]=1; }); } }
     if(TRAIL.data&&hxDocPath()===TRAIL.data.script){ HX.anims={}; (TRAIL.data.animations||[]).forEach(a=>{ HX.anims[a]=1; }); }
     let out; try{ out=hxParse(HX.src, HX.lex||hxLex(HX.src)); }catch(x){ out={ probs:[{ s:0, e:0, m:"the check itself failed: "+x.message, lv:"warn" }], vars:{}, decl:{} }; }
     const caret=el.ta.selectionStart;        // (a name still being typed is not yet a name to remark on)
@@ -2629,7 +2649,7 @@
     const say=(n, word)=>n?[n+" "+word+(n>1?"s":"")]:[];
     HX.rows={ doc:hxDocPath().split("/").pop()||"", head:HX.probs.length?say(errs, "error").concat(say(warns, "warning"), say(notes, "note")).join(", "):"no problems found", errs:errs, warns:warns,
       api:HX.apiNote||(HX.asked?"reading the api…":""), list:HX.probs.slice(0, 60).map(x=>({ lv:x.lv, m:x.m, line:hxLineOf(HX.src, x.s), s:x.s, e:x.e })),
-      game:hxGame().slice(0, 40).map(g=>({ here:g.here, line:g.line, message:g.e.message, count:g.e.count, where:g.where })) };
+      game:hxGame().slice(0, 40).map(g=>({ here:g.here, frame:g.frame, line:g.line, message:g.e.message, count:g.e.count, where:g.where })) };
     hxRowsDraw(HX.rows); if(!PEER.pane) hxConsoleAuto(errs); peerSoon();
   }
   // an error brings the console up under the code, once: closed by hand it stays closed until the script is clean again
@@ -2644,9 +2664,17 @@
     let h='<div class="hx-phead'+(r.errs?" bad":r.warns?" soso":"")+'">'+trailEsc(r.doc)+" · "+r.head+'<span>'+trailEsc(/^(api: |reading the api)/.test(r.api)?"":r.api)+'</span></div>'
       +r.list.map(x=>'<button class="hx-prob '+x.lv+'" onclick="hxRowGo('+x.line+','+x.s+','+x.e+')"><b>'+x.line+'</b>'+trailEsc(x.m)+'</button>').join("");
     if(r.game.length) h+='<div class="hx-phead game" title="Script errors the game reported the last times it ran (More Hscript Errors). They stay listed until the game runs again. Click to read the logs again." onclick="ipcSend(\'@@trail:errors\')">From the game<span>'+r.game.length+'</span></div>'
-      +r.game.map(g=>'<button class="hx-prob game" '+(g.here?'onclick="hxRowGo('+g.line+')"':'')+'><b>'+(g.here?g.line:"·")+'</b><span>'+trailEsc(g.message)+(g.count>1?' <i>×'+g.count+'</i>':'')+(g.where?'<em>'+trailEsc(g.where)+'</em>':'')+'</span></button>').join("");
+      +r.game.map((g,i)=>'<button class="hx-prob game" '+(g.here?'onclick="hxRowGo('+g.line+')"':g.frame?'onclick="hxRowFrame('+i+')"':'')+'><b>'+(g.here?g.line:"·")+'</b><span>'+trailEsc(g.message)+(g.count>1?' <i>×'+g.count+'</i>':'')+(g.where?'<em>'+trailEsc(g.where)+'</em>':'')+'</span></button>').join("");
     box.innerHTML=h;
   }
+  function hxRowFrame(i){           // (an error the game reported in a frame script: open that script at its line)
+    const r=peerOwns("script")?HX.rows:HX.rowsPeer, g=r&&r.game[i]; if(!g||!g.frame) return;
+    if(PEER.pane){ peerCall("main", "hxFrameOpen", g.frame); return; } hxFrameOpen.apply(null, g.frame);
+  }
+  window.hxFrameOpen = function(move, layerId, kfId, line){
+    const d=TRAIL.data; if(!d||!d.moves[move]) return; if(trailNow().name!==move){ const i=(d.entries||[]).findIndex(e=>e.move===move); if(i>=0) trailPick(i); else { TRAIL.anim=move; TRAIL.frame=1; trailDraw(); } }
+    edOpenFrame(layerId, kfId); setTimeout(()=>{ if(peerOwns("script")) hxGoLine(line); else peerCall("script", "hxGoLine", [line]); }, 60);
+  };
   // a row clicked goes to its line, in whichever window the script is in
   function hxRowGo(line, s, e){
     if(!peerOwns("script")){ peerCall(PEER.pane?(PEER.rowsFrom||"main"):"script", "hxRowGo", [line, s, e]); return; }

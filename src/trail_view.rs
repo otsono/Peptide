@@ -223,7 +223,7 @@ pub fn view(fraytools: &Path, pictures: bool, also: &[String]) -> Result<String,
         "project": fraytools.file_name().and_then(|n| n.to_str()).unwrap_or(""), "path": fraytools.display().to_string(),
         "script": rel(&lister_path), "controller": controller_path.as_deref().map(rel),
         "defaults": defaults.iter().map(|(k, v)| json!({ "key": k, "value": v })).collect::<Vec<_>>(),
-        "modes": modes.keys().collect::<Vec<_>>(), "modeTexts": modes, "fallbacks": fallbacks, "notes": notes, "animations": animations, "entities": listing, "files": files, "contentScripts": content_scripts(&lib, dir)["scripts"].clone(), "scriptRoles": content_scripts(&lib, dir)["roles"].clone(),
+        "modes": modes.keys().collect::<Vec<_>>(), "modeTexts": modes, "fallbacks": fallbacks, "notes": notes, "animations": animations, "entities": listing, "files": files, "contentScripts": content_scripts(&lib, dir)["scripts"].clone(), "scriptRoles": content_scripts(&lib, dir)["roles"].clone(), "scriptNames": content_scripts(&lib, dir)["names"].clone(),
         "entries": entries, "moves": moves, "images": images, "run": run, "problems": problems,
     }).to_string())
 }
@@ -492,6 +492,7 @@ fn settable(list: &str, key: &str, value: &Value) -> bool {
         ("layers", "hidden" | "locked") => value.is_boolean(),
         ("layers", "name") => value.is_string(),
         ("keyframes", "length") => value.as_u64().is_some_and(|n| n >= 1),
+        ("keyframes", "code") => value.is_string(),
         ("symbols", "x" | "y" | "scaleX" | "scaleY" | "rotation" | "pivotX" | "pivotY" | "alpha") => value.is_number(),
         _ => false,
     }
@@ -775,7 +776,25 @@ fn content_scripts(lib: &Path, project: &Path) -> Value {
             roles.entry(path.clone()).or_insert(json!({ "type": c["type"], "role": role }));
         }
     }
-    json!({ "scripts": out, "roles": roles })
+    // the names each script makes at its own top (a frame script of an entity runs among its main script's)
+    let mut names = serde_json::Map::new();
+    for (_, path) in by_id.iter() {
+        let Ok(text) = std::fs::read_to_string(project.join(path)) else { continue };
+        let mut made: Vec<&str> = Vec::new();
+        for line in text.lines() {
+            let line = line.trim_start();
+            for word in ["var ", "function ", "final "] {
+                if let Some(rest) = line.strip_prefix(word) {
+                    let name = rest.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$')).next().unwrap_or("");
+                    if !name.is_empty() { made.push(name); }
+                }
+            }
+        }
+        made.sort_unstable();
+        made.dedup();
+        names.insert(path.clone(), json!(made));
+    }
+    json!({ "scripts": out, "roles": roles, "names": names })
 }
 
 fn run_data(lib: &Path, scripts: &[PathBuf], controller: Option<&Path>, lister: &Path, listed: &[String], moves: &BTreeMap<String, Value>,
