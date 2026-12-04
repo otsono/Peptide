@@ -1553,6 +1553,7 @@
       { label:"New keyframe at the playhead", off:!(at0>k.start&&at0<k.start+k.length), act:()=>edKeySplit(l.id) }, { label:"Delete this keyframe", off:l.keyframes.length<2, act:()=>edKeyRemove(l.id, k.id) },
       { label:"Copy", hint:(APP_MAC?"⌘":"Ctrl+")+"C", act:()=>{ if(!(ED.keys&&ED.keys[k.id])){ ED.keys={}; ED.keys[k.id]=1; } edKeyCopy(); trailLanes(); } },
       { label:"Paste at the playhead", hint:(APP_MAC?"⌘":"Ctrl+")+"V", off:!(ED.clip&&ED.clip.length), act:()=>{ ED.sel={ kind:"layer", id:l.id }; edKeyPaste(); } },
+      { label:"Paste over at the playhead", hint:(APP_MAC?"⇧⌘":"Ctrl+Shift+")+"V", off:!(ED.clip&&ED.clip.length), act:()=>{ ED.sel={ kind:"layer", id:l.id }; edKeyPaste(true); } },
       { label:"Move earlier", hint:(APP_MAC?"⌥":"Alt+")+"←", off:l.keyframes.indexOf(k)<1, act:()=>{ ED.keys={}; ED.keys[k.id]=1; edKeyMove(-1); } }, { label:"Move later", hint:(APP_MAC?"⌥":"Alt+")+"→", off:l.keyframes.indexOf(k)>=l.keyframes.length-1, act:()=>{ ED.keys={}; ED.keys[k.id]=1; edKeyMove(1); } }, { label:"Go to it", act:()=>{ ED.sel={ kind:"layer", id:l.id }; trailSeek(k.start+1); trailVars(); trailLanes(); } },
       k.symbol?{ label:"Tween to the next keyframe", on:!!k.tweened, act:()=>edTweenSet(k.id, k.tweened?"":(k.tweenType||"LINEAR")) }:null,
       { label:"Hold a frame longer", act:()=>edSet("keyframes", k.id, { length:k.length+1 }) }, { label:"Hold a frame less", off:k.length<=1, act:()=>edSet("keyframes", k.id, { length:k.length-1 }) },
@@ -1579,7 +1580,7 @@
       else if(now.entry) items.push({ label:"Trail settings", act:()=>edSelect({ kind:"trail", entry:TRAIL.entry }) }, { sep:1 });
       items.push({ label:"Play this in the running game", act:()=>trailLive(false, false) }, { sep:1 });
       items.push({ title:"Stage" }, { label:"Grid", on:TRAIL.grid, act:()=>trailToggleGrid() }, { label:"Draft: drawn here, at once", on:!TRAIL.gameOn, act:()=>trailSource(false) }, { label:"Game: drawn by the game", on:TRAIL.gameOn, act:()=>trailSource(true) },
-        { label:"Every frame side by side", on:TRAIL.tiles, act:()=>trailToggleTiles() }, { sep:1 }, { label:TRAIL.playing?"Pause":"Play", act:()=>trailPlay() }, { label:"Sounds", on:!TRAIL.mute, act:()=>{ TRAIL.mute=!TRAIL.mute; } },
+        { label:"Every frame side by side", on:TRAIL.tiles, act:()=>trailToggleTiles() }, { sep:1 }, { label:TRAIL.playing?"Pause":"Play", act:()=>trailPlay() }, { label:"Sounds", on:!TRAIL.mute, act:()=>{ TRAIL.mute=!TRAIL.mute; } }, { label:"Sounds inside conditions too", on:!!TRAIL.sndAll, off:!!TRAIL.mute, act:()=>{ TRAIL.sndAll=!TRAIL.sndAll; trailLanes(); if(TRAIL.playing) sndReady(); } },
         hit?{ label:"Copy this place", hint:Math.round(hit.at[0])+", "+Math.round(hit.at[1]), act:()=>ctxCopy(Math.round(hit.at[0]*100)/100+", "+Math.round(hit.at[1]*100)/100) }:null);
       return items;
     }
@@ -1593,7 +1594,7 @@
       const into=folder?path:path.split("/").slice(0, -1).join("/"), stem=node.dataset.kind==="entity"?path.split("/").pop().replace(/\.entity$/, ""):null, wears=stem&&!edIsStage(stem)&&edEntityPalette(stem).collection;
       return [{ title:path.split("/").pop() }, folder?{ label:TRAIL.tree[path]?"Fold away":"Open out", act:()=>trailFold(path) }:{ label:"Open", act:()=>trailOpenFile(path, node.dataset.kind) },
         wears?{ label:"Edit palette", act:()=>palOpenFor(stem) }:null, { sep:1 },
-        { label:"New script…", act:()=>libNew(into, false) }, { label:"New entity…", act:()=>entityNew(into, stem) }, { label:"New folder…", act:()=>libNew(into, true) }, { label:"Bring in files…", act:()=>libOp({ op:"import", into:into }) }, { sep:1 },
+        { label:"New script…", act:()=>libNew(into, false) }, { label:stem?"New entity like this…":"New entity…", act:()=>entityNew(into, stem) }, { label:"New folder…", act:()=>libNew(into, true) }, { label:"Bring in files…", act:()=>libOp({ op:"import", into:into }) }, { sep:1 },
         { label:"Rename…", off:path==="library", act:()=>libRename(path) }, { label:"Delete…", danger:true, off:path==="library", act:()=>libDelete(path) }, { sep:1 }, { label:"Copy its path", act:()=>ctxCopy(path) }]; }
     if(t.closest("#trail-tree")&&d) return [{ label:"New script…", act:()=>libNew("library/scripts", false) }, { label:"New entity…", act:()=>entityNew("library/entities", null) }, { label:"New folder…", act:()=>libNew("library", true) }, { label:"Bring in files…", act:()=>libOp({ op:"import", into:"library" }) }];
     const item=t.closest(".tv-item");
@@ -2381,7 +2382,7 @@
   }
   // SOUNDS. a frame script that plays a sound outright (an `AudioClip.play` of content named in quotes, not inside a
   // condition) is heard when the playhead reaches its keyframe while the animation plays. the files are read when play starts
-  function sndOf(code){ let c=String(code||""); if(c.indexOf("AudioClip.play")<0) return []; while(/\{[^{}]*\}/.test(c)) c=c.replace(/\{[^{}]*\}/g, "");
+  function sndOf(code){ let c=String(code||""); if(c.indexOf("AudioClip.play")<0) return []; c=c.replace(/\/\/[^\n]*/g, ""); if(!TRAIL.sndAll) while(/\{[^{}]*\}/.test(c)) c=c.replace(/\{[^{}]*\}/g, "");
     const out=[], re=/AudioClip\.play\([^;]*?getContent\(\s*["']([^"']+)["']/g; let m; while((m=re.exec(c))) out.push(m[1]); return out; }
   function sndPath(id){ const f=((TRAIL.data||{}).files||[]).find(x=>x.kind==="sound"&&x.id===id); return f?f.path:null; }
   function sndReady(){              // ask for the sounds the open animation plays that are not here yet
@@ -2451,7 +2452,7 @@
   }
   function edKeyCopy(){ const now=trailNow(); if(!now||!now.move) return 0; const p=edKeysOr(now);
     if(p.length) ED.clip=p.map(x=>({ layer:x.layer.id, type:x.layer.type, kind:x.layer.kind||null, name:x.layer.name, key:JSON.stringify(x.key) })); return p.length; }
-  function edKeyPaste(){            // the copied keyframes go in at the playhead, pushing what follows later: one layer's into the selected layer if it is that kind, else each into the layer it came from (or one like it)
+  function edKeyPaste(over){        // the copied keyframes go in at the playhead, pushing what follows later (or, pasted over, taking the place of as many frames): one layer's into the selected layer if it is that kind, else each into the layer it came from (or one like it)
     const now=trailNow(); if(!now||!now.move||!ED.clip||!ED.clip.length) return 0; const f=Math.max(0, Math.min(TRAIL.frame, now.move.total)-1), sel=ED.sel&&ED.sel.kind==="layer"?edLayerOf(now, ED.sel.id):null;
     const one=ED.clip.every(c=>c.layer===ED.clip[0].layer), fits=(l, c)=>!!l&&l.type===c.type&&(l.kind||null)===c.kind&&!l.locked, L=now.move.layers;
     const dest=c=>one&&fits(sel, c)?sel:(L.find(l=>l.id===c.layer&&fits(l, c))||L.find(l=>fits(l, c)&&l.name===c.name)||L.find(l=>fits(l, c)));
@@ -2460,7 +2461,8 @@
     groups.forEach((list, l)=>{
       let i=l.keyframes.findIndex(q=>f>=q.start&&f<q.start+q.length);
       if(i<0) i=l.keyframes.length; else { const k=l.keyframes[i]; if(k.start<f){ const tail=JSON.parse(JSON.stringify(k)); tail.id=edUid(); if(tail.symbol) tail.symbol.$id=edUid(); tail.length=k.start+k.length-f; k.length=f-k.start; l.keyframes.splice(i+1, 0, tail); i++; } }
-      list.forEach((c, j)=>{ const k=JSON.parse(c.key); k.id=edUid(); if(k.symbol) k.symbol.$id=edUid(); l.keyframes.splice(i+j, 0, k); ED.keys[k.id]=1; n++; }); });
+      let room=0; list.forEach((c, j)=>{ const k=JSON.parse(c.key); k.id=edUid(); if(k.symbol) k.symbol.$id=edUid(); l.keyframes.splice(i+j, 0, k); ED.keys[k.id]=1; room+=k.length; n++; });
+      if(over) for(let j=i+list.length;room>0&&j<l.keyframes.length;){ const k=l.keyframes[j]; if(k.length<=room){ room-=k.length; l.keyframes.splice(j, 1); } else { k.length-=room; room=0; } } });
     edShaped(now); trailVars(); return n;
   }
   function edKeyMove(dir){          // each picked keyframe changes places with the one beside it on its lane
@@ -2476,7 +2478,7 @@
     if(!$("screen-trail").classList.contains("active")||!TRAIL.data||e.defaultPrevented) return; const a=document.activeElement, typing=a&&(a.tagName==="TEXTAREA"||a.tagName==="SELECT"||a.isContentEditable||(a.tagName==="INPUT"&&!/^(checkbox|radio|button|range)$/.test(a.type)));
     if(typing||document.querySelector(".overlay.show, #ctx")||String(window.getSelection&&window.getSelection()||"")) return; const cmd=(/Mac|iPhone|iPad/.test(navigator.platform||"")?e.metaKey:e.ctrlKey), k=String(e.key||"").toLowerCase();
     if(cmd&&!e.shiftKey&&!e.altKey&&k==="c"){ if(edKeyCopy()) e.preventDefault(); }
-    else if(cmd&&!e.shiftKey&&!e.altKey&&k==="v"){ if(edKeyPaste()) e.preventDefault(); }
+    else if(cmd&&!e.altKey&&k==="v"){ if(edKeyPaste(e.shiftKey)) e.preventDefault(); }
     else if(e.altKey&&!cmd&&(k==="arrowleft"||k==="arrowright")){ e.preventDefault(); edKeyMove(k==="arrowleft"?-1:1); }
     else if(!cmd&&!e.altKey&&(k==="delete"||k==="backspace")&&ED.keys&&Object.keys(ED.keys).length){ e.preventDefault(); edKeysRemove(); }
   });
@@ -2640,13 +2642,21 @@
     // a press on a lane's frames goes to that frame and picks what is there; dragging on scrubs
     box.onpointerdown=e=>{
       if(e.button!==0) return; const lane=e.target.closest(".tv-lane"), track=lane&&lane.querySelector(".tv-track, .tv-ruler"); if(!track||e.target.closest(".hd")) return;
-      const to=ev=>{ const r=track.getBoundingClientRect(); return 1+Math.floor(Math.max(0, Math.min(0.9999, (ev.clientX-r.left)/r.width))*N); };
+      const to=ev=>{ const r=(box.querySelector(".tv-track")||track).getBoundingClientRect(); return 1+Math.floor(Math.max(0, Math.min(0.9999, (ev.clientX-r.left)/r.width))*N); };
       TRAIL.frame=Math.max(1, Math.min(TRAIL.most||1, to(e)));
-      { const key=e.target.closest(".tv-key"), id=key&&lane.dataset.layer?key.dataset.key:null, more=e.shiftKey||e.metaKey||e.ctrlKey;      // (which keyframes are picked: this one, or with shift or cmd held this one too)
-        if(!more) ED.keys={}; if(id){ ED.keys=ED.keys||{}; if(more&&ED.keys[id]) delete ED.keys[id]; else ED.keys[id]=1; } }
+      let dragKey=null;
+      { const key=e.target.closest(".tv-key"), id=key&&lane.dataset.layer?key.dataset.key:null, lid=lane.dataset.layer, was=!!(id&&ED.keys&&ED.keys[id]), anchor=ED.keyAnchor; ED.keys=ED.keys||{};
+        // which keyframes are picked: this one; with cmd held this one too (or no longer); with shift held every one from the last picked on this lane to this one. a press on one already picked keeps them, to drag
+        if(id&&e.shiftKey&&anchor&&anchor.layer===lid){ const K=(edLayer(trailNow().move, lid)||{ keyframes:[] }).keyframes, a=K.findIndex(q=>q.id===anchor.id), b=K.findIndex(q=>q.id===id); if(a>=0&&b>=0){ ED.keys={}; for(let i=Math.min(a, b);i<=Math.max(a, b);i++) ED.keys[K[i].id]=1; } }
+        else if(id&&(e.metaKey||e.ctrlKey||e.shiftKey)){ if(was) delete ED.keys[id]; else ED.keys[id]=1; ED.keyAnchor={ layer:lid, id:id }; }
+        else if(id){ if(was) dragKey=id; else { ED.keys={}; ED.keys[id]=1; } ED.keyAnchor={ layer:lid, id:id }; }
+        else ED.keys={}; }
       if(lane.dataset.layer) ED.sel={ kind:"layer", id:lane.dataset.layer }; else if(lane.dataset.trail!==undefined) ED.sel={ kind:"trail", entry:+lane.dataset.trail };
       if(ED.sel&&ED.sel.kind==="trail"&&ED.sel.entry!==TRAIL.entry){ const keep=TRAIL.frame; trailPick(ED.sel.entry); trailSeek(keep); } else { trailVars(); trailLanes(); trailStage(); }
-      const live=$("trail-lanes"); live.setPointerCapture(e.pointerId); live.onpointermove=ev=>{ const n=to(ev); if(n!==TRAIL.frame){ trailSeek(n); if(ED.sel&&ED.sel.kind==="layer") trailVars(); } };
+      const live=$("trail-lanes"); live.setPointerCapture(e.pointerId); live.onpointermove=ev=>{ const n=to(ev);
+        if(dragKey){ const L=edLayer(trailNow().move, lane.dataset.layer), k=L&&L.keyframes.find(q=>q.id===dragKey); if(!k||L.locked) return; const i=L.keyframes.indexOf(k);      // (a picked keyframe dragged goes along its lane, a place at a time as the pointer passes its neighbour)
+          if(n-1<k.start&&i>0) edKeyMove(-1); else if(n-1>=k.start+k.length&&i<L.keyframes.length-1) edKeyMove(1); return; }
+        if(n!==TRAIL.frame){ trailSeek(n); if(ED.sel&&ED.sel.kind==="layer") trailVars(); } };
       live.onpointerup=live.onpointercancel=()=>{ live.onpointermove=null; trailLanes(); };
     };
     TRAIL.lanesN=N; trailHead();
