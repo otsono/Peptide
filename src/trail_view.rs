@@ -720,6 +720,21 @@ pub fn library_op(fraytools: &Path, op: &Value) -> Result<String, String> {
             let path = files.iter().find(|p| p.file_stem().and_then(|s| s.to_str()) == Some(stem)).ok_or_else(|| format!("no entity named {stem} in this project"))?;
             let mut entity: Value = serde_json::from_str(&std::fs::read_to_string(path).map_err(io)?).map_err(|e| e.to_string())?;
             let said = animation_op(&mut entity, op)?;
+            // what is kept by the animation's name goes with it: its entries in the entity's stats scripts, and the trails listed for it
+            let (what, name, to) = (op["do"].as_str().unwrap_or(""), op["name"].as_str().unwrap_or("").trim(), op["to"].as_str().unwrap_or("").trim());
+            let scripts = content_scripts(&lib, dir);
+            let mut follow: Vec<PathBuf> = ["hitboxStats", "animationStats"].iter().filter_map(|k| entity["id"].as_str().and_then(|id| scripts[*k][id].as_str())).map(|rel| dir.join(rel)).collect();
+            follow.dedup();
+            for script in follow {
+                let Ok(text) = std::fs::read_to_string(&script) else { continue };
+                if let Some(changed) = keyed_field(&text, what, name, to) { std::fs::write(&script, changed).map_err(io)?; }
+            }
+            if what == "rename" {
+                if let Some((lister, text)) = trail_scripts(&lib).2 {
+                    let changed = trail_moves_renamed(&text, name, to);
+                    if changed != text { std::fs::write(&lister, changed).map_err(io)?; }
+                }
+            }
             if op["do"] == "delete" {
                 // (the entity as it was goes to the trash first: an animation taken out is not in any other file)
                 let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
@@ -745,11 +760,144 @@ pub fn library_op(fraytools: &Path, op: &Value) -> Result<String, String> {
             entity["guid"] = json!(fresh_guid(&path.display().to_string()));
             entity["id"] = json!(plain_id(&path));
             if let Some(parent) = path.parent() { std::fs::create_dir_all(parent).map_err(io)?; }
+            let like_id = like.and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| serde_json::from_str::<Value>(&t).ok()).and_then(|e| e["id"].as_str().map(str::to_string));
+            let plan = like_id.as_deref().map(|l| content_like(&lib, dir, l, &plain_id(&path), &path)).transpose()?.flatten();
             std::fs::write(&path, serde_json::to_string_pretty(&entity).map_err(|e| e.to_string())?).map_err(io)?;
-            Ok(format!("made {}", path.file_name().unwrap_or_default().to_string_lossy()))
+            let mut said = format!("made {}", path.file_name().unwrap_or_default().to_string_lossy());
+            if let Some((manifest, files)) = plan {
+                for (file, text, meta) in &files {
+                    if let Some(parent) = file.parent() { std::fs::create_dir_all(parent).map_err(io)?; }
+                    std::fs::write(file, text).map_err(io)?;
+                    std::fs::write(meta_of(file), serde_json::to_string_pretty(meta).map_err(|e| e.to_string())?).map_err(io)?;
+                }
+                std::fs::write(lib.join("manifest.json"), serde_json::to_string_pretty(&manifest).map_err(|e| e.to_string())?).map_err(io)?;
+                said.push_str(&format!(", its content and {} script{}", files.len(), if files.len() == 1 { "" } else { "s" }));
+            }
+            Ok(said)
         }
         other => Err(format!("\"{other}\" is not something done to the library")),
     }
+}
+
+/// what a new entity needs to be something the game can make, modelled on the content the entity it is like belongs to: the
+/// manifest with one more entry (that content's kind and costumes, under the new id), and a script for each one that
+/// content names. its stats are that content's own with the new entity named as their sprite; its other stats start
+/// empty, and so does its code. None when the entity it is like belongs to no content (art that something else places).
+type NewScript = (PathBuf, String, Value);
+fn content_like(lib: &Path, project: &Path, like_id: &str, new_id: &str, entity_path: &Path) -> Result<Option<(Value, Vec<NewScript>)>, String> {
+    let Some(mut manifest) = std::fs::read_to_string(lib.join("manifest.json")).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()) else { return Ok(None) };
+    let scripts = content_scripts(lib, project);
+    let by_id = |id: &str| scripts["ids"][id].as_str().map(|rel| project.join(rel));
+    let sprite = |c: &Value| c["objectStatsId"].as_str().and_then(by_id).and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| sprite_named(&t)).or_else(|| c["id"].as_str().map(str::to_string));
+    let Some(model) = manifest["content"].as_array().and_then(|a| a.iter().find(|c| c["objectStatsId"].is_string() && sprite(c).as_deref() == Some(like_id)).cloned()) else { return Ok(None) };
+    if manifest["content"].as_array().is_some_and(|a| a.iter().any(|c| c["id"] == new_id)) { return Err(format!("the manifest already has content with the id {new_id}")); }
+    let model_id = model["id"].as_str().unwrap_or("");
+    let folder = lib.join("scripts").join(entity_path.file_stem().unwrap_or_default());
+    let mut entry = json!({ "id": new_id, "type": model["type"] });
+    let mut files: Vec<NewScript> = Vec::new();
+    for (key, value) in model.as_object().into_iter().flatten() {
+        let (Some(role), Some(old)) = (key.strip_suffix("Id"), value.as_str()) else { continue };
+        if role == "ai" { continue; }                                       // (an ai is content of its own: the new thing has none yet)
+        let Some(source) = by_id(old) else { entry[key] = value.clone(); continue };   // (costumes: the palette file is shared)
+        let id = if !model_id.is_empty() && old.to_lowercase().starts_with(&model_id.to_lowercase()) { format!("{new_id}{}", &old[model_id.len()..]) }
+            else { format!("{new_id}{}{}", role[..1].to_uppercase(), &role[1..]) };
+        let file = folder.join(source.file_name().unwrap_or_default());
+        if file.exists() { return Err(format!("{} is already there", file.strip_prefix(project).unwrap_or(&file).display())); }
+        let text = match role {
+            "objectStats" => { let t = std::fs::read_to_string(&source).map_err(|e| e.to_string())?; t.replace(&format!("getContent(\"{like_id}\")"), &format!("getContent(\"{new_id}\")")).replace(&format!("getContent('{like_id}')"), &format!("getContent('{new_id}')")) }
+            "script" => String::new(),
+            _ => "{\n}\n".to_string(),
+        };
+        let mut meta = std::fs::read_to_string(format!("{}.meta", source.display())).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).unwrap_or_else(|| json!({ "export": true, "language": "hscript", "pluginMetadata": {}, "plugins": [], "tags": [], "version": 1 }));
+        meta["guid"] = json!(fresh_guid(&file.display().to_string()));
+        meta["id"] = json!(id);
+        entry[key] = json!(id);
+        files.push((file, text, meta));
+    }
+    manifest["content"].as_array_mut().ok_or("the manifest has no list of content")?.push(entry);
+    Ok(Some((manifest, files)))
+}
+
+/// the entity a stats script names as its sprite (`spriteContent: ... getContent("id")`).
+fn sprite_named(stats: &str) -> Option<String> {
+    let line = stats.lines().find(|l| l.contains("spriteContent"))?;
+    let rest = line[line.find("getContent(")? + 11..].trim_start();
+    let quote = rest.chars().next().filter(|q| *q == '"' || *q == '\'')?;
+    rest[1..].find(quote).map(|end| rest[1..1 + end].to_string())
+}
+
+/// where the field `key` of the outermost object in a script's text is: its name's start and end, where its value ends,
+/// and where the comma after it ends (the value's end again if it has none). comments and strings are stepped over.
+fn top_field(text: &str, key: &str) -> Option<(usize, usize, usize, usize)> {
+    let b = text.as_bytes();
+    let (mut i, mut depth, mut found): (usize, i32, Option<(usize, usize)>) = (0, 0, None);
+    let mut fresh = false;       // (at the start of a field: just past the object's `{` or a `,`)
+    while i < b.len() {
+        match b[i] {
+            b'/' if b.get(i + 1) == Some(&b'/') => { while i < b.len() && b[i] != b'\n' { i += 1; } continue; }
+            b'/' if b.get(i + 1) == Some(&b'*') => { i += 2; while i + 1 < b.len() && !(b[i] == b'*' && b[i + 1] == b'/') { i += 1; } i += 2; continue; }
+            q @ (b'"' | b'\'') if !(depth == 1 && fresh && found.is_none()) => { i += 1; while i < b.len() && b[i] != q { if b[i] == b'\\' { i += 1; } i += 1; } }
+            b'{' | b'[' | b'(' => { depth += 1; fresh = depth == 1; }
+            b'}' | b']' | b')' => { depth -= 1; if depth == 0 { return found.map(|(s, e)| { let end = text[..i].trim_end().len(); (s, e, end, end) }); } }
+            b',' if depth == 1 => { if let Some((s, e)) = found { return Some((s, e, text[..i].trim_end().len(), i + 1)); } fresh = true; }
+            c if depth == 1 && fresh && found.is_none() && !c.is_ascii_whitespace() => {
+                // a field's name, bare or in quotes, then its colon
+                let start = i;
+                let quoted = c == b'"' || c == b'\'';
+                if quoted { i += 1; while i < b.len() && b[i] != c { i += 1; } i += 1; } else { while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_' || b[i] == b'$') { i += 1; } }
+                let name = if quoted { &text[start + 1..i.saturating_sub(1).max(start + 1)] } else { &text[start..i] };
+                let mut j = i;
+                while j < b.len() && b[j].is_ascii_whitespace() { j += 1; }
+                fresh = false;
+                if i > start && b.get(j) == Some(&b':') && name == key { found = Some((start, i)); }
+                if i == start { i += 1; }
+                continue;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
+/// a stats script with the entry kept under an animation's name renamed, copied under another name, or taken out
+/// (`what`: rename, duplicate, delete). None when the script has no such entry.
+fn keyed_field(text: &str, what: &str, name: &str, to: &str) -> Option<String> {
+    let (ks, ke, ve, end) = top_field(text, name)?;
+    let quoted = text[ks..ke].starts_with('"') || text[ks..ke].starts_with('\'');
+    let named = |n: &str| if quoted { format!("{}{n}{}", &text[ks..ks + 1], &text[ks..ks + 1]) } else { n.to_string() };
+    match what {
+        "rename" => Some(format!("{}{}{}", &text[..ks], named(to), &text[ke..])),
+        "duplicate" => {
+            let indent: String = text[..ks].rsplit('\n').next().unwrap_or("").chars().take_while(|c| c.is_whitespace()).collect();
+            let copy = format!("{}{}", named(to), &text[ke..ve]);
+            Some(if end > ve { format!("{}\n{indent}{copy},{}", &text[..end], &text[end..]) } else { format!("{},\n{indent}{copy}{}", &text[..ve], &text[ve..]) })
+        }
+        "delete" => {
+            // its own line's lead goes with it; the last field of the object takes the comma before it instead of one after
+            let line = text[..ks].rfind('\n').filter(|at| text[*at..ks].trim().is_empty()).unwrap_or(ks);
+            if end > ve { Some(format!("{}{}", &text[..line], &text[end..])) }
+            else { let before = text[..line].trim_end(); let cut = if before.ends_with(',') { before.len() - 1 } else { line }; Some(format!("{}{}", &text[..cut], &text[ve..])) }
+        }
+        _ => None,
+    }
+}
+
+/// the trail list with every entry for the move `name` made an entry for `to` (`move: "name"`, either kind of quote).
+fn trail_moves_renamed(text: &str, name: &str, to: &str) -> String {
+    let (mut out, mut rest) = (String::new(), text);
+    while let Some(at) = rest.find("move") {
+        let after = &rest[at + 4..];
+        let value = after.trim_start().strip_prefix(':').map(str::trim_start);
+        let hit = value.and_then(|v| ['"', '\''].into_iter().find(|q| v.strip_prefix(*q).and_then(|x| x.strip_prefix(name)).is_some_and(|x| x.starts_with(*q))).map(|q| (v, q)));
+        let word_start = at == 0 || !rest.as_bytes()[at - 1].is_ascii_alphanumeric() && rest.as_bytes()[at - 1] != b'_';
+        match hit {
+            Some((v, q)) if word_start => { let upto = rest.len() - v.len(); out.push_str(&rest[..upto]); out.push(q); out.push_str(to); out.push(q); rest = &v[name.len() + 2..]; }
+            _ => { out.push_str(&rest[..at + 4]); rest = after; }
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 /// one change to which animations an entity has. a new one is empty; a copy has layers, keyframes and
@@ -1230,17 +1378,13 @@ fn content_scripts(lib: &Path, project: &Path) -> Value {
         }
     }
     let manifest = read(&lib.join("manifest.json")).unwrap_or(Value::Null);
-    let (mut out, mut roles, mut hits) = (serde_json::Map::new(), serde_json::Map::new(), serde_json::Map::new());
+    let (mut out, mut roles, mut hits, mut anim_stats) = (serde_json::Map::new(), serde_json::Map::new(), serde_json::Map::new(), serde_json::Map::new());
     for c in manifest["content"].as_array().into_iter().flatten() {
         // whose hit boxes a hitbox stats script is for: the entity its content's stats name as their sprite, else the one of its own id
         if let Some(path) = c["hitboxStatsId"].as_str().and_then(|s| by_id.get(s)) {
-            let named = c["objectStatsId"].as_str().and_then(|s| by_id.get(s)).and_then(|p| std::fs::read_to_string(project.join(p)).ok()).and_then(|t| {
-                let line = t.lines().find(|l| l.contains("spriteContent"))?;
-                let rest = line[line.find("getContent(")? + 11..].trim_start();
-                let quote = rest.chars().next().filter(|q| *q == '"' || *q == '\'')?;
-                rest[1..].find(quote).map(|end| rest[1..1 + end].to_string())
-            });
-            if let Some(id) = named.or_else(|| c["id"].as_str().map(str::to_string)) { hits.entry(id).or_insert(json!(path)); }
+            let named = c["objectStatsId"].as_str().and_then(|s| by_id.get(s)).and_then(|p| std::fs::read_to_string(project.join(p)).ok()).and_then(|t| sprite_named(&t));
+            if let Some(id) = named.clone().or_else(|| c["id"].as_str().map(str::to_string)) { hits.entry(id).or_insert(json!(path)); }
+            if let (Some(id), Some(stats)) = (named.or_else(|| c["id"].as_str().map(str::to_string)), c["animationStatsId"].as_str().and_then(|s| by_id.get(s))) { anim_stats.entry(id).or_insert(json!(stats)); }
         }
         if let (Some(id), Some(path)) = (c["id"].as_str(), c["scriptId"].as_str().and_then(|s| by_id.get(s))) { out.insert(id.to_string(), json!(path)); }
         for (key, value) in c.as_object().into_iter().flatten() {
@@ -1266,7 +1410,7 @@ fn content_scripts(lib: &Path, project: &Path) -> Value {
         made.dedup();
         names.insert(path.clone(), json!(made));
     }
-    json!({ "scripts": out, "roles": roles, "names": names, "hitboxStats": hits, "ids": by_id })
+    json!({ "scripts": out, "roles": roles, "names": names, "hitboxStats": hits, "animationStats": anim_stats, "ids": by_id })
 }
 
 fn run_data(lib: &Path, scripts: &[PathBuf], controller: Option<&Path>, lister: Option<&Path>, listed: &[String], moves: &BTreeMap<String, Value>,
@@ -1375,6 +1519,59 @@ mod tests {
         assert_eq!(x, vec![0.0, 0.0, 4.0, 4.0, 8.0], "moved on every second frame, then the keyframe it reaches");
         assert!(settable("keyframes", "tweened", &json!(true)) && settable("keyframes", "tweenType", &json!("EASE_OUT_QUINT")) && settable("keyframes", "pluginMetadata", &json!({})));
         assert!(!settable("keyframes", "tweenType", &json!("BOUNCE")));
+    }
+
+    #[test]
+    fn a_new_entity_gets_the_content_and_scripts_of_the_one_it_is_like() {
+        let dir = std::env::temp_dir().join(format!("peptide-newentity-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("library/scripts/Shot")).unwrap();
+        std::fs::create_dir_all(dir.join("library/entities")).unwrap();
+        for (file, id, text) in [("Stats", "heroShotStats", "{ spriteContent: self.getResource().getContent(\"shotSprite\"), gravity: 1 }"), ("HitboxStats", "heroShotHitboxStats", "{ fly: { hitbox0: { damage: 4 } } }"), ("Script", "heroShotScript", "var a = 1;")] {
+            std::fs::write(dir.join(format!("library/scripts/Shot/{file}.hx")), text).unwrap();
+            std::fs::write(dir.join(format!("library/scripts/Shot/{file}.hx.meta")), format!(r#"{{"guid":"g-{file}","id":"{id}","language":"hscript"}}"#)).unwrap();
+        }
+        std::fs::write(dir.join("library/manifest.json"), r#"{"resourceId":"hero","content":[{"id":"heroShot","type":"projectile","name":"Shot","scriptId":"heroShotScript","objectStatsId":"heroShotStats","hitboxStatsId":"heroShotHitboxStats","costumesId":"heroCostumes","aiId":"x"}]}"#).unwrap();
+        std::fs::write(dir.join("library/entities/Shot.entity"), r#"{"id":"shotSprite","animations":[{"$id":"a","name":"fly","layers":[]}],"layers":[],"keyframes":[],"symbols":[],"pluginMetadata":{"p":{"objectType":"PROJECTILE"}}}"#).unwrap();
+        std::fs::write(dir.join("library/entities/Art.entity"), r#"{"id":"art","animations":[],"layers":[],"keyframes":[],"symbols":[]}"#).unwrap();
+        let project = dir.join("hero.fraytools");
+        std::fs::write(&project, "{}").unwrap();
+        let said = library_op(&project, &json!({ "op": "entity", "path": "library/entities/Bolt.entity", "like": "Shot" })).unwrap();
+        assert!(said.contains("3 scripts"), "{said}");
+        let made: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("library/entities/Bolt.entity")).unwrap()).unwrap();
+        assert!(made["id"] == "Bolt" && made["animations"] == json!([]) && made["pluginMetadata"]["p"]["objectType"] == "PROJECTILE");
+        let manifest: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("library/manifest.json")).unwrap()).unwrap();
+        assert_eq!(manifest["content"][1], json!({ "id": "Bolt", "type": "projectile", "scriptId": "BoltScript", "objectStatsId": "BoltStats", "hitboxStatsId": "BoltHitboxStats", "costumesId": "heroCostumes" }));
+        assert_eq!(std::fs::read_to_string(dir.join("library/scripts/Bolt/Stats.hx")).unwrap(), "{ spriteContent: self.getResource().getContent(\"Bolt\"), gravity: 1 }");
+        assert_eq!((std::fs::read_to_string(dir.join("library/scripts/Bolt/HitboxStats.hx")).unwrap().as_str(), std::fs::read_to_string(dir.join("library/scripts/Bolt/Script.hx")).unwrap().as_str()), ("{\n}\n", ""));
+        let meta: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("library/scripts/Bolt/Stats.hx.meta")).unwrap()).unwrap();
+        assert!(meta["id"] == "BoltStats" && meta["guid"] != "g-Stats" && meta["language"] == "hscript");
+        // the reader now knows whose hit boxes the new stats are
+        let data: Value = serde_json::from_str(&view(&project, false, &[]).unwrap()).unwrap();
+        assert_eq!(data["hitboxStats"]["Bolt"], "library/scripts/Bolt/HitboxStats.hx");
+        // one like art that belongs to no content is only the entity
+        let plain = library_op(&project, &json!({ "op": "entity", "path": "library/entities/Glow.entity", "like": "Art" })).unwrap();
+        assert!(!plain.contains("script") && !dir.join("library/scripts/Glow").exists());
+        // and an animation renamed takes its stats with it
+        library_op(&project, &json!({ "op": "animation", "entity": "Shot", "do": "rename", "name": "fly", "to": "soar" })).unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("library/scripts/Shot/HitboxStats.hx")).unwrap(), "{ soar: { hitbox0: { damage: 4 } } }");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn what_is_kept_by_an_animations_name_follows_it() {
+        let stats = "// stats\n{\n\t// a jab {\n\tjab1: {\n\t\thitbox0: { damage: 2, limb: \"a,b}\" }\n\t},\n\tjab2: { hitbox0: { damage: 3 } },\n\t\"dash\": { }\n}\n";
+        assert_eq!(keyed_field(stats, "rename", "jab1", "poke").unwrap(), stats.replace("jab1:", "poke:"));
+        assert_eq!(keyed_field(stats, "rename", "dash", "run").unwrap(), stats.replace("\"dash\"", "\"run\""));
+        assert!(keyed_field(stats, "rename", "hitbox0", "x").is_none() && keyed_field(stats, "rename", "damage", "x").is_none());
+        let copied = keyed_field(stats, "duplicate", "jab2", "jab3").unwrap();
+        assert!(copied.contains("\tjab2: { hitbox0: { damage: 3 } },\n\tjab3: { hitbox0: { damage: 3 } },\n\t\"dash\""));
+        let last = keyed_field(stats, "duplicate", "dash", "roll").unwrap();
+        assert!(last.contains("\t\"dash\": { },\n\t\"roll\": { }\n}"));
+        assert_eq!(keyed_field(stats, "delete", "jab2", "").unwrap(), stats.replace("\n\tjab2: { hitbox0: { damage: 3 } },", ""));
+        assert_eq!(keyed_field(stats, "delete", "dash", "").unwrap(), stats.replace(",\n\t\"dash\": { }", ""));
+        let list = "exports.trails = [ { move: \"jab1\", mode: A }, { move:'jab1' }, { move: \"jab12\" }, { remove: \"jab1\" } ];";
+        assert_eq!(trail_moves_renamed(list, "jab1", "poke"), "exports.trails = [ { move: \"poke\", mode: A }, { move:'poke' }, { move: \"jab12\" }, { remove: \"jab1\" } ];");
     }
 
     #[test]
