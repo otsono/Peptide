@@ -106,7 +106,12 @@ peptide/  (repo root — Cargo workspace; the `peptide` binary is the product)
 │   ├── config.rs              persisted config + env-override resolvers
 │   ├── platform.rs            FrayTools/Fraymakers path discovery + publish-folder editing
 │   ├── gui.rs                 webview glue (wry/tao): screen router IPC, boot flow
-│   ├── peptide_ui.html        the UI (home / setup / converter / frayhook / console)
+│   ├── peptide_ui.html        the UI (home / setup / converter / frayhook / console / stage preview / animation editor)
+│   ├── trail_view.rs          `peptide trail-view` + the animation editor's reader and saver (layers, keyframes, boxes, trails)
+│   ├── fray_api.rs            `peptide fray-api`: the published scripting api, fetched from the community reference and kept in `~/.peptide/cache`
+│   ├── trail_engine.rs        `peptide trail-render`: the game draws a listed trail's move with its own display classes, frame by frame
+│   ├── trail_harness.hsx      what that render runs inside the game: a stand-in match and a picture-only fighter for the trail scripts
+│   ├── trail_stage.rs         the blank stage the kept game's match is on, written out as a FrayTools project
 │   ├── ui.rs / bridge.rs      ratatui TUI + headless TCP runtime + the launcher
 │   ├── manifest.rs            engine-symbol dependency table (doctor preflight)
 │   ├── fraytools.rs           FrayTools driver (export / render / harness)
@@ -291,13 +296,122 @@ the graphical app **is** `peptide` -- running the binary with no arguments opens
 the system-webview window (wry/tao; WKWebView on macOS, WebView2 on Windows,
 WebKitGTK on Linux). the whole UI is `src/peptide_ui.html`. on first run a
 **Setup** screen captures where Fraymakers and FrayTools live and the current
-character; after that a **Home** screen offers three buttons:
+character; after that a **Home** screen offers these:
 
 - **Launch Peptide** -- boot the engine and drive a live match (the console).
 - **SSF2 → Fraymakers Converter** -- run a conversion in-process (a worker thread
   calling `run_conversion`), with a progress bar and a result panel.
 - **Publish** -- build a project's `.fra` in-process (or have FrayTools publish it).
 - **FrayTools Hook** -- render an entity / extract box geometry with your local FrayTools.
+- **Animation Editor** -- open a `.fraytools` project and work on its animations the way
+  FrayTools does, on the project's own files. the stage sits in the middle and five panels dock
+  round it: Library, Timeline, Properties, Script, Console. each has a title bar with a small x
+  beside its name to close it: drag the bar onto one of
+  the lines that light up to dock the panel there (left, right or bottom, at any place among
+  the panels already there), or anywhere else to give it a window of its own; double-click
+  it, or the icon in it, to pop it out and put it back. the edges between panels and the stage,
+  between two panels of a zone, and of a floating window all drag to resize. panels close and
+  reopen from the editor's View button, from a right click on any panel's name or on the top
+  bar, and on macOS from the app's own View menu (`src/app_menu.rs`, which also gives the Edit
+  menu its keys; `PEPTIDE_MENU_CHECK=1` prints what the menu holds and chooses an item, for a
+  run with nobody at the mouse); each of those can put every panel back. where they are is
+  remembered. the timeline, the stage and the script each have a size of their own: Ctrl (or a
+  pinch) and the wheel over one changes it, and so does the small "- 100% +" beside it; zoomed
+  in, the wheel moves the stage's picture. the screen says nothing a hand does not need: no
+  counts, paths or how-to lines, and the status line only says what is happening or wrong.
+  the Console lists what the script check found and what the game reported; an
+  error in the script opens it under the Script panel by itself, and it closes again when the
+  script is clean, unless it was closed or opened by hand. a panel
+  popped out is a real window: the same page again in a second webview, showing that panel
+  alone (`@@pane:open:` / `@@pane:close:` in `src/gui.rs`). every window holds the whole editor,
+  so each tells the others what changed after anything is done in it (the animation, the
+  frame, what is picked, the unsaved edits, what the check found) through `@@peer:`, which the
+  app only passes along; only the main window talks to the app, and hands on what comes back.
+  closing a panel's window puts it back in the main one, and so does dragging it over a place
+  it can dock and letting it rest there. Save and Export sit at the top right of the app while
+  the editor is up, with Cmd/Ctrl+S and Cmd/Ctrl+E (and the File menu on macOS). the Library panel has two
+  tabs, Library and Animations: each closes on its x and comes back from the View menu (which
+  ones are open is
+  remembered). the library is the project's files as a
+  tree, as they are on disk (entities, scripts, sprites, audio, palettes). an entity opens
+  as its animations in the Animations tab (the fighter's own with their trails counted, and
+  first); a script opens in the code editor, to change and save. the editor colours the
+  script, numbers its lines and checks it as it is typed, the way the game's script reader
+  reads it: an unclosed bracket or string, a missing `;`, a `,` before a closing bracket, a `(`
+  on the line after a `}`, each said under the editor with its line (a click goes there). it
+  completes from the published api (`.` after `self`, `match`, `camera`, `stage`, a class, or a
+  variable holding one of them; Ctrl+Space anywhere) and from the script's own functions,
+  with what the comment over each says: `@param`, `@return`, `@deprecated`, `@example`, `@see`
+  and any other tag are each shown under their own name. it shows what the call the caret is in
+  wants, and warns when an api call is given the wrong number of arguments. it also says
+  ahead of time what the More Hscript Errors patch would report when the game runs: a name
+  nothing in the script makes and the api lacks ("Unknown variable"), and a `playAnimation` of
+  an animation the entity does not have. and what the game DID report is listed under the
+  check's findings: `trail_engine::script_errors` reads the patch's lines out of the session
+  logs (`~/.peptide/session`, and the editor's own Game view), and one that names the open
+  script's content is marked on its line. they stay listed until the game runs again. the api is not
+  carried: `src/fray_api.rs` fetches it each time the editor opens from
+  github.com/shifterbit/fraymakers-api-docs (the official type definitions and class pages at
+  the versions that repository pins, plus its own notes) and keeps the result in
+  `~/.peptide/cache/fray-api`, replacing it when the repository has changed. offline it uses
+  the kept copy, and with none, the Fraymakers API Types plugin in the user's FrayTools data
+  folder. `self` is
+  the class the script's own `.meta` names. a picture or a sound shows
+  on the right; anything else opens as text to read. middle, the stage:
+  one large picture of the frame the timeline is on, every layer's box and point drawn on
+  it; a click picks one, dragging moves it. Draft or Game in its corner says who draws the
+  trail, with icons for the grid and for the sheet of every frame side by side. under it,
+  icon transport and the timeline: a lane for each layer of the animation in the file's
+  order (pictures, labels, the body, every collision box, points, frame scripts), each
+  keyframe a block, hollow where it shows nothing, with the layer's eye and lock. dragging
+  across the lanes scrubs. right, the properties of what is selected: a layer's name,
+  hidden and locked, its keyframe's length, its symbol's place, size, turn, pivot and
+  alpha. a change is only ever to a field the entity file already holds (`settable` in
+  `src/trail_view.rs`), is made on the page at once as an unsaved edit, and Save writes it
+  into the entity's text where the value stands, so not one other byte of the file differs.
+  a trail is not a layer in the file. where an animation has one it is shown as a folder,
+  folded by default, over the custom box layers it reads; picking it shows the trail's
+  settings in place of the properties: every setting with its value and where it comes from
+  (the entry, the character's defaults, the mode, the settings script's fallback), the
+  settings script's own note on hover. type a value to try it, empty it to stop setting it.
+  the plus adds a trail. the code icon swaps the inspector for the code editor.
+  everything has a right-click menu (`ctxFor` in `peptide_ui.html`, one menu for the whole
+  app): a layer, a keyframe, a trail, a box on the stage, an animation in the library, a
+  setting, and the other screens' own things (a console message, an injection, a field).
+  every item is something a button already does; text being typed keeps the system's menu.
+  Save writes every change made here in one go (`trail_view::save`: entity fields, entries
+  changed or added, scripts edited), and Export saves and then builds the character's
+  package into its publish folders. leaving the screen ends the game kept for Game.
+  the reader is `src/trail_view.rs`: each animation's layers and keyframes, the trail list
+  in the character's script, the modes, fallbacks and notes in the settings script, the
+  costume colours in the palettes. what a file does not state shows as unread.
+  not built yet: adding or removing layers and keyframes, picture layers' art, scripts in
+  frame-script keyframes, adding, renaming or deleting the library's files.
+  Draft is the page drawing the trail itself: it runs the project's own trail scripts (the
+  TRAIL RUNNER block in `peptide_ui.html` turns their text into JavaScript and stands in for
+  the calls they make) on the move frame by frame and on until the trail has faded. the
+  inspector's Preview numbers move the fighter each frame, for trails that need movement. a
+  call the page has no stand-in for stops the run and is shown as the reason. the scripts'
+  own log lines show in the inspector.
+  the code editor works on the open trail's entry or either trail script: Run (ctrl/cmd +
+  enter) redraws from the edited text and writes nothing, Revert drops the edit. the round
+  arrow in the top bar reads files changed elsewhere. the boxes and the inspector's text
+  always show the saved files.
+  Game has the game itself draw the open trail (`src/trail_engine.rs`), so nothing
+  of the game is redone for it. a game is kept running behind other windows with the project
+  loaded, and `src/trail_harness.hsx` runs the project's trail scripts inside it against a
+  stand-in match and a fighter that is only a picture: the game's own Sprite, Container,
+  shader and filter classes draw everything, and nothing moves or collides, so any animation
+  plays one frame at a time. a render is one request: the game steps through the frames and
+  writes the part of its screen around the fighter to a PNG for each, then on as the trail
+  fades. the first press starts the game (about 20 seconds); after that a whole move redraws
+  in about three seconds, and every change redraws it, unsaved edits included. the game is
+  repacked and its match restarted only when the project's pictures or entities change (the
+  match is on `src/trail_stage.rs`'s blank stage and is there only so the game has loaded
+  them). `peptide trail-render <project.fraytools> <entry>
+  [first last] [--after <frames>] [--out <dir>]` writes the same frames as PNGs, and `--stop`
+  ends the game.
+  `peptide trail-view <project.fraytools> [out.json]` prints the same data as JSON.
 
 the webview glue lives in `src/gui.rs` (see [`docs/PEPTIDE_DESIGN.md`](docs/PEPTIDE_DESIGN.md)
 for the harness internals); there's no separate GUI crate anymore.
