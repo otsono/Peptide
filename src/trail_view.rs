@@ -176,8 +176,11 @@ pub fn view(fraytools: &Path, pictures: bool, also: &[String]) -> Result<String,
             let object = (kind == "script").then(|| std::fs::read_to_string(format!("{}.meta", path.display())).ok()).flatten()
                 .and_then(|t| serde_json::from_str::<Value>(&t).ok())
                 .and_then(|m| m["pluginMetadata"].as_object().and_then(|p| p.values().find_map(|v| v["objectType"].as_str().map(str::to_string))));
+            // (a sound is played by the id its own bookkeeping gives it)
+            let id = (kind == "sound").then(|| std::fs::read_to_string(format!("{}.meta", path.display())).ok()).flatten()
+                .and_then(|t| serde_json::from_str::<Value>(&t).ok()).and_then(|m| m["id"].as_str().map(str::to_string));
             out.push(json!({ "path": path.strip_prefix(root).unwrap_or(&path).display().to_string().replace('\\', "/"), "kind": kind,
-                "size": std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0), "object": object }));
+                "size": std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0), "object": object, "id": id }));
         }
     }
     list(&lib, dir, &mut files);
@@ -224,7 +227,8 @@ pub fn view(fraytools: &Path, pictures: bool, also: &[String]) -> Result<String,
         "project": fraytools.file_name().and_then(|n| n.to_str()).unwrap_or(""), "path": fraytools.display().to_string(),
         "script": lister_path.as_deref().map(rel), "controller": controller_path.as_deref().map(rel),
         "defaults": defaults.iter().map(|(k, v)| json!({ "key": k, "value": v })).collect::<Vec<_>>(),
-        "modes": modes.keys().collect::<Vec<_>>(), "modeTexts": modes, "fallbacks": fallbacks, "notes": notes, "animations": animations, "entities": listing, "palettes": palettes, "files": files, "contentScripts": content_scripts(&lib, dir)["scripts"].clone(), "scriptRoles": content_scripts(&lib, dir)["roles"].clone(), "scriptNames": content_scripts(&lib, dir)["names"].clone(), "hitboxStats": content_scripts(&lib, dir)["hitboxStats"].clone(),
+        "modes": modes.keys().collect::<Vec<_>>(), "modeTexts": modes, "fallbacks": fallbacks, "notes": notes, "animations": animations, "entities": listing, "palettes": palettes, "files": files, "contentScripts": content_scripts(&lib, dir)["scripts"].clone(), "scriptRoles": content_scripts(&lib, dir)["roles"].clone(), "scriptNames": content_scripts(&lib, dir)["names"].clone(), "hitboxStats": content_scripts(&lib, dir)["hitboxStats"].clone(), "scriptIds": content_scripts(&lib, dir)["ids"].clone(),
+        "projectFile": fraytools.file_name().and_then(|n| n.to_str()), "projectText": std::fs::read_to_string(fraytools).ok(), "manifestText": std::fs::read_to_string(lib.join("manifest.json")).ok(),
         "entries": entries, "moves": moves, "images": images, "imageEntity": image_entity, "run": run, "problems": problems,
     }).to_string())
 }
@@ -708,7 +712,117 @@ pub fn library_op(fraytools: &Path, op: &Value) -> Result<String, String> {
             if count == 0 { return Err("no file was brought in".into()); }
             Ok(format!("brought in {count} file{}", if count == 1 { "" } else { "s" }))
         }
+        // an entity's animations: `{ op: "animation", entity: <stem>, do: "new" | "duplicate" | "rename" | "delete", name, to }`
+        "animation" => {
+            let stem = op["entity"].as_str().ok_or("an animation change needs its entity")?;
+            let mut files = Vec::new();
+            walk(&lib.join("entities"), "entity", &mut files);
+            let path = files.iter().find(|p| p.file_stem().and_then(|s| s.to_str()) == Some(stem)).ok_or_else(|| format!("no entity named {stem} in this project"))?;
+            let mut entity: Value = serde_json::from_str(&std::fs::read_to_string(path).map_err(io)?).map_err(|e| e.to_string())?;
+            let said = animation_op(&mut entity, op)?;
+            if op["do"] == "delete" {
+                // (the entity as it was goes to the trash first: an animation taken out is not in any other file)
+                let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+                let to = dir.join(".peptide-trash").join(stamp.to_string()).join(path.strip_prefix(dir).map_err(|e| e.to_string())?);
+                if let Some(parent) = to.parent() { std::fs::create_dir_all(parent).map_err(io)?; }
+                std::fs::copy(path, &to).map_err(io)?;
+            }
+            std::fs::write(path, serde_json::to_string_pretty(&entity).map_err(|e| e.to_string())?).map_err(io)?;
+            Ok(said)
+        }
+        // a new entity: `{ op: "entity", path, like }`, empty, of the kind the entity at `like` is (or the project's first)
+        "entity" => {
+            let path = library_path(dir, op["path"].as_str().ok_or("a new entity needs its path")?)?;
+            if path.extension().is_none_or(|e| e != "entity") { return Err("an entity's name ends in .entity".into()); }
+            if path.exists() { return Err(format!("{} is already there", path.file_name().unwrap_or_default().to_string_lossy())); }
+            let mut files = Vec::new();
+            walk(&lib.join("entities"), "entity", &mut files);
+            files.sort();
+            let like = op["like"].as_str().and_then(|s| files.iter().find(|p| p.file_stem().and_then(|x| x.to_str()) == Some(s))).or(files.first());
+            let mut entity = like.and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| serde_json::from_str::<Value>(&t).ok())
+                .unwrap_or_else(|| json!({ "export": true, "paletteMap": { "paletteCollection": null, "paletteMap": null }, "pluginMetadata": {}, "plugins": [], "tags": [], "terrains": [], "tilesets": [], "version": 14 }));
+            for list in ["animations", "keyframes", "layers", "symbols", "terrains", "tilesets"] { entity[list] = json!([]); }
+            entity["guid"] = json!(fresh_guid(&path.display().to_string()));
+            entity["id"] = json!(plain_id(&path));
+            if let Some(parent) = path.parent() { std::fs::create_dir_all(parent).map_err(io)?; }
+            std::fs::write(&path, serde_json::to_string_pretty(&entity).map_err(|e| e.to_string())?).map_err(io)?;
+            Ok(format!("made {}", path.file_name().unwrap_or_default().to_string_lossy()))
+        }
         other => Err(format!("\"{other}\" is not something done to the library")),
+    }
+}
+
+/// one change to which animations an entity has. a new one is empty; a copy has layers, keyframes and
+/// symbols of its own, each with a fresh id; a deleted one takes with it what only it used.
+fn animation_op(entity: &mut Value, op: &Value) -> Result<String, String> {
+    let name = op["name"].as_str().map(str::trim).unwrap_or("");
+    let to = op["to"].as_str().map(str::trim).unwrap_or("");
+    let has = |e: &Value, n: &str| e["animations"].as_array().is_some_and(|a| a.iter().any(|x| x["name"] == n));
+    let fresh = |seed: &str| fresh_guid(&format!("{seed}|{name}|{to}"));
+    let what = op["do"].as_str().unwrap_or("");
+    if what != "new" && !has(entity, name) { return Err(format!("no animation named {name}")); }
+    if what != "delete" {
+        let made = if what == "new" { name } else { to };
+        if made.is_empty() { return Err("an animation needs a name".into()); }
+        if has(entity, made) { return Err(format!("an animation named {made} is already there")); }
+    }
+    let at = |e: &Value| e["animations"].as_array().and_then(|a| a.iter().position(|x| x["name"] == name));
+    match what {
+        "new" => {
+            let mut one = entity["animations"].as_array().and_then(|a| a.first().cloned()).unwrap_or_else(|| json!({ "pluginMetadata": {} }));
+            one["$id"] = json!(fresh("animation")); one["name"] = json!(name); one["layers"] = json!([]);
+            if !entity["animations"].is_array() { entity["animations"] = json!([]); }
+            entity["animations"].as_array_mut().ok_or("the entity has no list of animations")?.push(one);
+            Ok(format!("made {name}"))
+        }
+        "rename" => { let i = at(entity).ok_or("gone")?; entity["animations"][i]["name"] = json!(to); Ok(format!("renamed to {to}")) }
+        "duplicate" => {
+            let i = at(entity).ok_or("gone")?;
+            let by_id = |list: &str| -> BTreeMap<String, Value> { entity[list].as_array().into_iter().flatten().filter_map(|v| v["$id"].as_str().map(|k| (k.to_string(), v.clone()))).collect() };
+            let (layers, keys, syms) = (by_id("layers"), by_id("keyframes"), by_id("symbols"));
+            let mut anim = entity["animations"][i].clone();
+            let (mut new_layers, mut new_keys, mut new_syms, mut layer_ids) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+            for lid in anim["layers"].as_array().into_iter().flatten().filter_map(|l| l.as_str()) {
+                let Some(mut layer) = layers.get(lid).cloned() else { continue };
+                let mut key_ids = Vec::new();
+                for kid in layer["keyframes"].as_array().into_iter().flatten().filter_map(|k| k.as_str()) {
+                    let Some(mut key) = keys.get(kid).cloned() else { continue };
+                    if let Some(mut sym) = key["symbol"].as_str().and_then(|s| syms.get(s)).cloned() {
+                        let id = fresh(&format!("symbol|{kid}"));
+                        sym["$id"] = json!(id); key["symbol"] = json!(id); new_syms.push(sym);
+                    }
+                    let id = fresh(&format!("keyframe|{kid}"));
+                    key["$id"] = json!(id); key_ids.push(json!(id)); new_keys.push(key);
+                }
+                let id = fresh(&format!("layer|{lid}"));
+                layer["$id"] = json!(id); layer["keyframes"] = json!(key_ids); layer_ids.push(json!(id)); new_layers.push(layer);
+            }
+            anim["$id"] = json!(fresh("animation")); anim["name"] = json!(to); anim["layers"] = json!(layer_ids);
+            entity["animations"].as_array_mut().ok_or("gone")?.insert(i + 1, anim);
+            for (list, more) in [("layers", new_layers), ("keyframes", new_keys), ("symbols", new_syms)] { entity[list].as_array_mut().ok_or_else(|| format!("the entity has no list of {list}"))?.extend(more); }
+            Ok(format!("made {to}"))
+        }
+        "delete" => {
+            let i = at(entity).ok_or("gone")?;
+            let gone = entity["animations"].as_array_mut().ok_or("gone")?.remove(i);
+            let ids = |v: &Value| -> std::collections::BTreeSet<String> { v.as_array().into_iter().flatten().filter_map(|x| x.as_str().map(str::to_string)).collect() };
+            // (what another animation still names stays)
+            let kept_layers: std::collections::BTreeSet<String> = entity["animations"].as_array().into_iter().flatten().flat_map(|a| ids(&a["layers"])).collect();
+            let drop_layers: std::collections::BTreeSet<String> = ids(&gone["layers"]).into_iter().filter(|l| !kept_layers.contains(l)).collect();
+            let mut drop_keys = std::collections::BTreeSet::new();
+            for l in entity["layers"].as_array().into_iter().flatten() { if l["$id"].as_str().is_some_and(|i| drop_layers.contains(i)) { drop_keys.extend(ids(&l["keyframes"])); } }
+            let kept_keys: std::collections::BTreeSet<String> = entity["layers"].as_array().into_iter().flatten().filter(|l| !l["$id"].as_str().is_some_and(|i| drop_layers.contains(i))).flat_map(|l| ids(&l["keyframes"])).collect();
+            drop_keys.retain(|k| !kept_keys.contains(k));
+            let mut drop_syms = std::collections::BTreeSet::new();
+            for k in entity["keyframes"].as_array().into_iter().flatten() { if k["$id"].as_str().is_some_and(|i| drop_keys.contains(i)) { if let Some(s) = k["symbol"].as_str() { drop_syms.insert(s.to_string()); } } }
+            let kept_syms: std::collections::BTreeSet<String> = entity["keyframes"].as_array().into_iter().flatten().filter(|k| !k["$id"].as_str().is_some_and(|i| drop_keys.contains(i))).filter_map(|k| k["symbol"].as_str().map(str::to_string)).collect();
+            drop_syms.retain(|s| !kept_syms.contains(s));
+            for (list, drop) in [("layers", &drop_layers), ("keyframes", &drop_keys), ("symbols", &drop_syms)] {
+                if let Some(a) = entity[list].as_array_mut() { a.retain(|v| !v["$id"].as_str().is_some_and(|i| drop.contains(i))); }
+            }
+            Ok(format!("deleted {name}"))
+        }
+        other => Err(format!("\"{other}\" is not something done to an animation")),
     }
 }
 
@@ -946,6 +1060,13 @@ pub fn save(fraytools: &Path, edit: &Value) -> Result<String, String> {
     let (scripts, _, lister) = trail_scripts(&dir.join("library"));
     let write = |path: &Path, text: &str| std::fs::write(path, text).map_err(|e| format!("write {}: {e}", path.display()));
     if let (Some(file), Some(text)) = (edit["file"].as_str(), edit["text"].as_str()) {
+        // (the project's own file and its manifest are settings: each stays one object, and the manifest keeps its list of content)
+        if fraytools.file_name().and_then(|n| n.to_str()) == Some(file) || file == "library/manifest.json" {
+            let v: Value = serde_json::from_str(text).map_err(|e| format!("the change would have broken {file}: {e}"))?;
+            if !v.is_object() || (file == "library/manifest.json" && !v["content"].is_array()) { return Err(format!("the change would have broken {file}")); }
+            write(&dir.join(file), text)?;
+            return Ok(file.to_string());
+        }
         // (a palette file is the project's too: its costumes' colours are edited as its text, which must stay what it is)
         if file.ends_with(".palettes") {
             let path = library_path(dir, file)?;
@@ -1145,7 +1266,7 @@ fn content_scripts(lib: &Path, project: &Path) -> Value {
         made.dedup();
         names.insert(path.clone(), json!(made));
     }
-    json!({ "scripts": out, "roles": roles, "names": names, "hitboxStats": hits })
+    json!({ "scripts": out, "roles": roles, "names": names, "hitboxStats": hits, "ids": by_id })
 }
 
 fn run_data(lib: &Path, scripts: &[PathBuf], controller: Option<&Path>, lister: Option<&Path>, listed: &[String], moves: &BTreeMap<String, Value>,
@@ -1254,6 +1375,29 @@ mod tests {
         assert_eq!(x, vec![0.0, 0.0, 4.0, 4.0, 8.0], "moved on every second frame, then the keyframe it reaches");
         assert!(settable("keyframes", "tweened", &json!(true)) && settable("keyframes", "tweenType", &json!("EASE_OUT_QUINT")) && settable("keyframes", "pluginMetadata", &json!({})));
         assert!(!settable("keyframes", "tweenType", &json!("BOUNCE")));
+    }
+
+    #[test]
+    fn animations_are_made_copied_renamed_and_deleted() {
+        let mut e = json!({ "animations": [{ "$id": "a", "name": "idle", "layers": ["l"], "pluginMetadata": {} }], "layers": [{ "$id": "l", "keyframes": ["k"], "name": "Image", "type": "IMAGE" }],
+            "keyframes": [{ "$id": "k", "length": 4, "symbol": "s" }], "symbols": [{ "$id": "s", "x": 3 }] });
+        animation_op(&mut e, &json!({ "do": "duplicate", "name": "idle", "to": "walk" })).unwrap();
+        assert_eq!((e["animations"].as_array().unwrap().len(), e["layers"].as_array().unwrap().len(), e["keyframes"].as_array().unwrap().len(), e["symbols"].as_array().unwrap().len()), (2, 2, 2, 2));
+        let copy = &e["animations"][1];
+        assert!(copy["name"] == "walk" && copy["$id"] != "a" && copy["layers"][0] != "l");
+        // the copy names layers, keyframes and symbols of its own
+        let layer = e["layers"].as_array().unwrap().iter().find(|l| l["$id"] == copy["layers"][0]).unwrap();
+        let key = e["keyframes"].as_array().unwrap().iter().find(|k| k["$id"] == layer["keyframes"][0]).unwrap();
+        assert!(key["$id"] != "k" && key["symbol"] != "s" && key["length"] == 4);
+        assert_eq!(e["symbols"].as_array().unwrap().iter().find(|s| s["$id"] == key["symbol"]).unwrap()["x"], 3);
+        assert!(animation_op(&mut e, &json!({ "do": "rename", "name": "walk", "to": "idle" })).is_err());
+        animation_op(&mut e, &json!({ "do": "rename", "name": "walk", "to": "run" })).unwrap();
+        animation_op(&mut e, &json!({ "do": "new", "name": "jump" })).unwrap();
+        assert!(e["animations"][2]["name"] == "jump" && e["animations"][2]["layers"] == json!([]));
+        animation_op(&mut e, &json!({ "do": "delete", "name": "run" })).unwrap();
+        // the first one's own layer, keyframe and symbol are all that is left
+        assert_eq!((e["layers"].clone(), e["keyframes"][0]["$id"].clone(), e["symbols"][0]["$id"].clone(), e["symbols"].as_array().unwrap().len()), (json!([{ "$id": "l", "keyframes": ["k"], "name": "Image", "type": "IMAGE" }]), json!("k"), json!("s"), 1));
+        assert!(animation_op(&mut e, &json!({ "do": "delete", "name": "run" })).is_err());
     }
 
     #[test]
