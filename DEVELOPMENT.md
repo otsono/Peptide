@@ -313,7 +313,8 @@ character; after that a **Home** screen offers these:
   between two panels of a zone, and of a floating window all drag to resize. panels close and
   reopen from the editor's View button, from a right click on any panel's name or on the top
   bar, and on macOS from the app's own View menu (`src/app_menu.rs`, which also gives the Edit
-  menu its keys; `PEPTIDE_MENU_CHECK=1` prints what the menu holds and chooses an item, for a
+  menu its keys; on windows and linux, where the app has no menu bar of its own, the editor's
+  bar carries File and Edit beside View with the same choices (`appMenu`); `PEPTIDE_MENU_CHECK=1` prints what the menu holds and chooses an item, for a
   run with nobody at the mouse); each of those can put every panel back. where they are is
   remembered. the timeline, the stage and the script each have a size of their own: Ctrl (or a
   pinch) and the wheel over one changes it, and so does the small "- 100% +" beside it; zoomed
@@ -379,7 +380,12 @@ character; after that a **Home** screen offers these:
   the class the script's own `.meta` names. a picture or a sound shows
   on the right; anything else opens as text to read. middle, the stage:
   one large picture of the frame the timeline is on, every layer's box and point drawn on
-  it; a click picks one, dragging moves it. Draft or Game in its corner says who draws the
+  it; a click picks one, dragging moves it, and a corner of the picked box or picture dragged
+  sizes it with the far corner held (`edGripDown`: a box keeps its turn, a picture's scale
+  follows the pointer and shift keeps its shape). a hit box carries an arrow at the angle its
+  entity's hitbox stats script gives it for the open animation, as long as its base knockback,
+  with dashes for the growth (`edHitStats`; the reader's `hitboxStats` says which script is
+  whose). Draft or Game in its corner says who draws the
   trail, with icons for the grid and for the sheet of every frame side by side. under it,
   icon transport and the timeline: a lane for each layer of the animation in the file's
   order (pictures, labels, the body, every collision box, points, frame scripts), each
@@ -404,7 +410,8 @@ character; after that a **Home** screen offers these:
   package into its publish folders. leaving the screen ends the game kept for Game.
   the reader is `src/trail_view.rs`: each animation's layers and keyframes, the trail list
   in the character's script, the modes, fallbacks and notes in the settings script, the
-  costume colours in the palettes. what a file does not state shows as unread.
+  costume colours in the palettes. what a file does not state shows as unread, and a project
+  with no trail list at all (any plain FrayTools project) opens the same, with no trails.
   an animation's shape changes too: a new layer of any kind the format has (the + by the
   transport, or a layer's menu), a layer deleted, a keyframe started at the playhead or
   deleted, a box or point put on a keyframe or taken off. the page changes its own copy at
@@ -430,7 +437,10 @@ character; after that a **Home** screen offers these:
   entity) opens it: the file's preview picture on top wearing it (ctrl + scroll or the zoom
   buttons to zoom, drag to move), its name, and under that its colours as pairs, the stored
   colour beside what it becomes. a click on the picture picks the colour under the pointer, a
-  pair pointed at stands out on the picture, and the picked colour's name can be changed. a
+  pair pointed at stands out on the picture, and the picked colour's name and stored colour can
+  be changed. costumes are added, duplicated and deleted in the picker (one an entity wears
+  stays), colours with the + after the pairs (shift + click the picture adds the colour under
+  the pointer) and the bin by the picked one (`palChange`, which writes the file back whole). a
   colour or a name changed is changed in the file's text where it stands, and a library
   picture's "Use as palette preview" writes the file's `imageAsset` the same way. the reader
   sends the art in the colours it is stored in and each palette's tables, and the page colours
