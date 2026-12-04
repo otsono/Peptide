@@ -671,6 +671,12 @@
   .ctx .ttl{padding:4px 10px 5px;color:var(--muted);font-size:11px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
   /* Save and Export, at the top right of the app while the editor is up, each with its key */
   .app-acts{display:flex;align-items:center;gap:8px;margin-right:6px;}
+  .app-acts .tv-ic[disabled]{opacity:.3;cursor:default;}
+  /* a question the app asks before something would be lost */
+  .ask{position:fixed;inset:0;z-index:500;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,.45);}
+  .ask .card{width:min(420px,calc(100vw - 40px));padding:20px 22px 16px;border-radius:14px;border:1px solid var(--border);background:var(--surface);box-shadow:var(--shadow-pop);}
+  .ask h3{margin:0 0 6px;font-size:15px;font-weight:650;} .ask p{margin:0 0 16px;color:var(--muted);font-size:13px;line-height:1.45;}
+  .ask .row{display:flex;justify-content:flex-end;gap:8px;}
   .app-key{margin-left:8px;font:inherit;font-size:11px;opacity:.6;letter-spacing:.02em;}
   /* the left column's panels are tabs: one shows at a time, each closes on its x and comes back from the View menu */
   .tv-tabs{display:flex;align-items:stretch;gap:2px;padding:8px 8px 0;border-bottom:1px solid var(--border);}
@@ -759,6 +765,8 @@
     </div>
     <div class="spacer"></div>
     <div id="app-acts" class="app-acts" style="display:none;">
+      <button id="hist-undo" class="tv-ic" onclick="histUndo()" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 7L4 12l5 5M4 12h10a6 6 0 0 1 0 12h-2" transform="translate(0,-4)"/></svg></button>
+      <button id="hist-redo" class="tv-ic" onclick="histRedo()" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 7l5 5-5 5M20 12H10a6 6 0 0 0 0 12h2" transform="translate(0,-4)"/></svg></button>
       <button id="trail-save" class="inj-act" onclick="appAct('save')"><span id="trail-save-t">Save</span><kbd class="app-key" data-key="S"></kbd></button>
       <button id="trail-export" class="inj-act primary" onclick="appAct('export')">Export<kbd class="app-key" data-key="E"></kbd></button>
     </div>
@@ -839,10 +847,10 @@
   <section class="screen" id="screen-trail">
     <div class="tv-bar">
       <div class="crumb"><button onclick="showScreen('home')">← Home</button></div>
-      <button class="btn-sm" onclick="ipcSend('@@trail:open')">Open Project…</button>
+      <button class="btn-sm" onclick="appGuard(()=>ipcSend('@@trail:open'))">Open Project…</button>
       <button id="trail-view" class="btn-sm" onclick="trailViewMenu(this)" title="Show or hide this screen's panels">View</button>
       <span id="trail-status" class="tv-status"></span>
-      <button class="tv-ic" onclick="trailReload()" title="Read the project's files again (after editing them elsewhere)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/></svg></button>
+      <button class="tv-ic" onclick="appGuard(trailReload)" title="Read the project's files again (after editing them elsewhere)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/></svg></button>
     </div>
     <div class="tv-body" id="dk-root">
       <div id="dk-left" class="dk-zone dk-v"></div>
@@ -1458,8 +1466,8 @@
   // the editor's menus: an animation in the library, a layer, a keyframe, a trail, the stage, a setting, the bar
   function ctxEditor(t, e){
     const d=TRAIL.data, now=d?trailNow():null, move=now&&now.move, file=[{ label:"Save", hint:(Object.keys(TRAIL.edits).length+Object.keys(ED.ops).length)||"", act:()=>trailSaveAll(false) },
-      { label:"Export", act:()=>trailSaveAll(true) }, { label:"Read the files again", act:()=>trailReload() }, { label:"Open Project…", act:()=>ipcSend("@@trail:open") }];
-    if(!d) return [{ label:"Open Project…", act:()=>ipcSend("@@trail:open") }, { sep:1 }].concat(ctxPlaces());
+      { label:"Export", act:()=>trailSaveAll(true) }, { label:"Read the files again", act:()=>trailReload() }, { label:"Open Project…", act:()=>appGuard(()=>ipcSend("@@trail:open")) }];
+    if(!d) return [{ label:"Open Project…", act:()=>appGuard(()=>ipcSend("@@trail:open")) }, { sep:1 }].concat(ctxPlaces());
     const layerItems=l=>{
       const trails=edTrails(now), mine=l.type==="COLLISION_BOX"&&l.kind?trails.find(x=>{ const k=trailBoxKey(l.kind); return k===x.live.front||k===x.live.back; }):null, custom=l.type==="COLLISION_BOX"&&l.kind&&l.kind.indexOf("CUSTOM")===0;
       return [{ title:l.name||l.type }, { label:"Properties", act:()=>edSelect({ kind:"layer", id:l.id }) },
@@ -1542,7 +1550,9 @@
     const ids=Object.keys(data.images||{}); let pending=ids.length;
     trailStatus("loading…");
     trailFillPickers();
-    const done=()=>{ trailStatus(how&&how.saved?"saved":""); trailCodeFill(); trailDraw(); if(TRAIL.gameOn) trailGame(); };
+    const done=()=>{ trailStatus(how&&how.saved?"saved":""); trailCodeFill(); trailDraw(); if(TRAIL.gameOn) trailGame();
+      if(!keep||(how&&how.saved)) histStart(); else histMark();
+      if(how&&how.saved&&TRAIL.afterSave){ const then=TRAIL.afterSave; TRAIL.afterSave=null; then(); } };
     if(!pending) done();
     ids.forEach(id=>{ const im=new Image(); im.onload=im.onerror=()=>{ if(--pending===0) done(); }; im.src=data.images[id]; TRAIL.imgs[id]=im; });
   };
@@ -1630,7 +1640,7 @@
   }
   function dkPanelItems(){ return [{ title:"Panels" }].concat(Object.keys(DK.panes).map(id=>({ label:DK.panes[id], on:!dkState().hidden[id], act:()=>dkToggle(id) })), [{ label:"Put every panel back", act:()=>dkReset() }]); }
   function dkTold(){ if(PEER.pane) return; const s=dkState(); ipcSend("@@trail:panels:"+JSON.stringify(Object.keys(DK.panes).map(id=>({ id:id, name:DK.panes[id], on:!s.hidden[id] })))); }   // (the app's own View menu shows the same ticks)
-  window.dkMenu = function(id){ if(id==="save"||id==="export") appAct(id); else if(id==="reset") dkReset(); else if(DK.panes[id]){ showScreen("trail"); dkToggle(id); } };
+  window.dkMenu = function(id){ if(id==="undo"||id==="redo") histKey(id==="redo"); else if(id==="save"||id==="export") appAct(id); else if(id==="reset") dkReset(); else if(DK.panes[id]){ showScreen("trail"); dkToggle(id); } };
   function dkReset(){ if(dkAway("dkReset", arguments)) return; const t=trailTabsState(); t.open={ library:true, animations:true }; DK.st=dkDefault(); DK.st.hidden={ console:true }; dkLay(); trailTabs(); trailCodeFill(); dkTold(); }
   function dkTake(id){ const s=dkState(); DK.zones.forEach(z=>{ const i=s.zones[z].indexOf(id); if(i>=0){ s.last[id]={ zone:z, at:i }; s.zones[z].splice(i, 1); } }); }
   function dkFloat(id, x, y){       // out into a window of its own, at (x, y) or over the middle of the stage
@@ -1913,6 +1923,52 @@
   }
   // ── Save and Export: every change made here (settings typed, entries and scripts edited, trails added) goes into
   // the project's own files in one go; Export then builds the character's package, as Publish does
+  // ── UNDO AND REDO. every change made here is one of two things: text that differs from a file's (a trail's entry, a
+  // script), or a field of a layer, keyframe or box set to something else. a step back is both of those as they were
+  // one change ago; the files are not touched until Save
+  const HIST = { stack:[], at:-1 };
+  function histNow(){ return JSON.stringify({ edits:TRAIL.edits||{}, ops:ED.ops||{} }); }
+  function histStart(){ HIST.stack=[histNow()]; HIST.at=0; histShow(); }
+  function histMark(){              // (after anything is done: if it changed something, that is a step)
+    if(!TRAIL.data||PEER.pane||HIST.at<0) return; const now=histNow(); if(now===HIST.stack[HIST.at]) return;
+    HIST.stack.length=HIST.at+1; HIST.stack.push(now); if(HIST.stack.length>300) HIST.stack.shift(); HIST.at=HIST.stack.length-1; histShow();
+  }
+  function histShow(){ const u=$("hist-undo"), r=$("hist-redo"); if(!u) return; u.disabled=HIST.at<=0; r.disabled=HIST.at>=HIST.stack.length-1; const k=APP_MAC?"⌘":"Ctrl+"; u.title="Undo ("+k+"Z)"; r.title="Redo ("+(APP_MAC?"⇧⌘Z":"Ctrl+Y")+")"; }
+  function histGo(to){
+    if(PEER.pane){ if(!window.__peerQuiet) peerCall("main", to<0?"histUndo":"histRedo", []); return; }
+    const d=TRAIL.data, at=HIST.at+to; if(!d||at<0||at>=HIST.stack.length) return; HIST.at=at; const snap=JSON.parse(HIST.stack[at]);
+    edTake(snap.ops);
+    // (trails added here and not yet saved are entries past the files' own: they come and go with their text)
+    const own=d.entries.filter(e=>!e.added).length; d.entries.length=own; TRAIL.edits={};
+    Object.keys(snap.edits).forEach(k=>{ if(k.indexOf("entry:")!==0||+k.slice(6)<own) TRAIL.edits[k]=snap.edits[k]; });
+    for(let i=own;snap.edits["entry:"+i]!==undefined;i++) trailPutAdded(snap.edits["entry:"+i]);
+    if(TRAIL.entry>=d.entries.length){ TRAIL.entry=Math.max(0, d.entries.length-1); }
+    TRAIL.sims={}; TRAIL.js={}; trailFillPickers(); trailCodeFill(); trailDraw(); if(TRAIL.gameOn) trailGame(); histShow(); peerSoon();
+  }
+  function histUndo(){ histGo(-1); } function histRedo(){ histGo(1); }
+  function histKey(redo){           // (in a box being typed in, the keys are the typing's own undo)
+    const a=document.activeElement, typing=a&&(a.tagName==="TEXTAREA"||(a.tagName==="INPUT"&&!/^(checkbox|radio|button|range)$/.test(a.type)));
+    if(typing){ try{ document.execCommand(redo?"redo":"undo"); }catch(x){} return; } histGo(redo?1:-1);
+  }
+  ["pointerup","keyup","change"].forEach(ev=>window.addEventListener(ev, ()=>setTimeout(histMark, 0), true));
+  window.addEventListener("keydown", e=>{
+    if(!(APP_MAC?e.metaKey:e.ctrlKey)||e.altKey||!$("screen-trail").classList.contains("active")) return; const k=String(e.key||"").toLowerCase(), redo=(k==="z"&&e.shiftKey)||(k==="y"&&!APP_MAC); if(k!=="z"&&!redo) return;
+    const a=document.activeElement; if(a&&(a.tagName==="TEXTAREA"||(a.tagName==="INPUT"&&!/^(checkbox|radio|button|range)$/.test(a.type)))) return;
+    e.preventDefault(); histGo(redo?1:-1); }, true);
+  // ── NOTHING IS LOST WITHOUT ASKING. opening another project, reading the files again or closing the app with changes
+  // not yet saved asks first: save them, drop them, or stay
+  function appDirty(){ return !!TRAIL.data&&(Object.keys(TRAIL.edits||{}).length+Object.keys(ED.ops||{}).length)>0; }
+  function appAsk(title, text, buttons){
+    const old=$("ask"); if(old) old.remove(); const box=document.createElement("div"); box.id="ask"; box.className="ask";
+    box.innerHTML='<div class="card"><h3></h3><p></p><div class="row"></div></div>'; box.querySelector("h3").textContent=title; box.querySelector("p").textContent=text;
+    buttons.forEach(b=>{ const el=document.createElement("button"); el.className="inj-act"+(b.primary?" primary":b.quiet?" quiet":""); el.textContent=b.label; el.onclick=()=>{ box.remove(); if(b.act) b.act(); }; box.querySelector(".row").appendChild(el); });
+    box.addEventListener("keydown", e=>{ if(e.key==="Escape"){ box.remove(); } }); document.body.appendChild(box); const first=box.querySelector(".primary")||box.querySelector("button"); if(first) first.focus();
+  }
+  function appGuard(then){
+    if(!appDirty()){ then(); return; }
+    appAsk("Save your changes?", "This project has changes that are not saved yet.", [{ label:"Cancel", quiet:true }, { label:"Don't save", act:then }, { label:"Save", primary:true, act:()=>{ TRAIL.afterSave=then; appAct("save"); } }]);
+  }
+  window.onAppClose = function(){ appGuard(()=>ipcSend("@@app:quit")); };
   // Save and Export have keys: Cmd+S and Cmd+E on a Mac, Ctrl+S and Ctrl+E elsewhere (on a Mac the app's File menu holds them too)
   const APP_MAC=/Mac|iPhone|iPad/.test(navigator.platform||navigator.userAgent||"");
   document.querySelectorAll(".app-key").forEach(k=>{ k.textContent=(APP_MAC?"⌘":"Ctrl+")+k.dataset.key; });

@@ -37,6 +37,7 @@ enum Ev {
     PaneOpen(String),  // a panel of the editor gets a window of its own: {id, title, x, y, w, h}, measured from the main window's page
     PaneClose(String), // that panel's window goes
     Peer { from: String, json: String }, // one window's page to others': {to: "main" | "all" | a panel's id, msg}
+    Quit, // the page agrees the app can close (it was asked, and nothing unsaved stands in the way)
 }
 
 type SharedWriter = Arc<Mutex<Option<TcpStream>>>;
@@ -347,6 +348,7 @@ pub fn launch() -> std::io::Result<()> {
     };
     let pane_proxy = event_loop.create_proxy();
     let mut panes: std::collections::HashMap<String, (tao::window::Window, wry::WebView)> = std::collections::HashMap::new();
+    let mut close_asked = false;
 
     let webview_builder = WebViewBuilder::new()
         .with_html(&ui_html)
@@ -578,7 +580,21 @@ pub fn launch() -> std::io::Result<()> {
                 overlay_on = !overlay_on;
                 window.set_always_on_top(overlay_on);
             }
+            // closing the app: the page is asked first, so changes not yet saved can be saved or dropped by choice. it
+            // answers with `@@app:quit`. asked a second time the app closes whatever the page says, so a page that has
+            // stopped answering cannot hold the window open
+            Event::WindowEvent { window_id, event: WindowEvent::CloseRequested, .. } if window_id == window.id() && !close_asked => {
+                close_asked = true;
+                let _ = webview.evaluate_script("if (window.onAppClose) { onAppClose(); } else { window.ipc.postMessage('@@app:quit'); }");
+            }
             Event::WindowEvent { window_id, event: WindowEvent::CloseRequested, .. } if window_id == window.id() => {
+                panes.clear();
+                if let Some(mut c) = cleanup.lock().ok().and_then(|mut g| g.take()) {
+                    c.dispose();
+                }
+                *control_flow = ControlFlow::Exit;
+            }
+            Event::UserEvent(Ev::Quit) => {
                 panes.clear();
                 if let Some(mut c) = cleanup.lock().ok().and_then(|mut g| g.take()) {
                     c.dispose();
@@ -823,6 +839,10 @@ fn handle_injections_verb(verb: &str, proxy: &EventLoopProxy<Ev>) -> bool {
 }
 
 fn handle_screen_verb(verb: &str, proxy: &EventLoopProxy<Ev>) {
+    if verb == "@@app:quit" {
+        let _ = proxy.send_event(Ev::Quit);
+        return;
+    }
     if let Some(text) = verb.strip_prefix("@@log:") {
         eprintln!("[page] {text}");
         return;

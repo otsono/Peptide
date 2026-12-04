@@ -26,6 +26,8 @@ thread_local! {
 const RESET: isize = 1000;
 const SAVE: isize = 1001;
 const EXPORT: isize = 1002;
+const UNDO: isize = 1003;
+const REDO: isize = 1004;
 
 define_class!(
     // SAFETY: NSObject has no subclassing requirements, and Target does not implement Drop.
@@ -38,7 +40,8 @@ define_class!(
         #[unsafe(method(pick:))]
         fn pick(&self, sender: &NSMenuItem) {
             let tag = sender.tag();
-            let id = if tag == RESET { Some("reset".to_string()) } else if tag == SAVE { Some("save".to_string()) } else if tag == EXPORT { Some("export".to_string()) } else { VIEW.with(|v| v.borrow().as_ref().and_then(|(_, _, ids)| ids.get(tag as usize).cloned())) };
+            let id = if tag == RESET { Some("reset".to_string()) } else if tag == SAVE { Some("save".to_string()) } else if tag == EXPORT { Some("export".to_string()) }
+                else if tag == UNDO { Some("undo".to_string()) } else if tag == REDO { Some("redo".to_string()) } else { VIEW.with(|v| v.borrow().as_ref().and_then(|(_, _, ids)| ids.get(tag as usize).cloned())) };
             if let Some(id) = id { SEND.with(|s| { if let Some(send) = s.borrow().as_ref() { send(id); } }); }
         }
     }
@@ -82,7 +85,14 @@ pub fn install(send: impl Fn(String) + 'static) {
         file.addItem(&it);
     }
     let edit = submenu(mtm, &bar, "Edit");
-    for (title, action, key) in [("Undo", sel!(undo:), "z"), ("Redo", sel!(redo:), "Z")] { edit.addItem(&item(mtm, title, Some(action), key)); }
+    // (undo and redo are the page's to do: in a box being typed in they are the typing's, anywhere else the editor's own)
+    for (title, key, tag) in [("Undo", "z", UNDO), ("Redo", "Z", REDO)] {
+        let it = item(mtm, title, Some(sel!(pick:)), key);
+        // SAFETY: as for Save and Export above.
+        unsafe { it.setTarget(Some(target_obj)) };
+        it.setTag(tag);
+        edit.addItem(&it);
+    }
     edit.addItem(&NSMenuItem::separatorItem(mtm));
     for (title, action, key) in [("Cut", sel!(cut:), "x"), ("Copy", sel!(copy:), "c"), ("Paste", sel!(paste:), "v"), ("Select All", sel!(selectAll:), "a")] {
         edit.addItem(&item(mtm, title, Some(action), key));
