@@ -408,7 +408,13 @@ character; after that a **Home** screen offers these:
   new (each new layer and keyframe written as one of its type already in the file is),
   takes out what is gone, rewrites the lists that name them, and refuses to write an entity
   that names something that is not there.
-  not built yet: picture layers' art, adding, renaming or deleting the library's files.
+  the library's own files change from the tree's menu: a new script or folder, a rename, files
+  brought in from anywhere, a delete (`trail_view::library_op`). a new or imported file gets a
+  `.meta` written as a file of its kind already there has it, with a guid of its own; a rename
+  takes the `.meta` along (everything names a file by its guid or id, so nothing else changes);
+  a delete says how many places use the file and moves it to `.peptide-trash` beside the
+  project.
+  not built yet: picture layers' art.
   Draft is the page drawing the trail itself: it runs the project's own trail scripts (the
   TRAIL RUNNER block in `peptide_ui.html` turns their text into JavaScript and stands in for
   the calls they make) on the move frame by frame and on until the trail has faded. the

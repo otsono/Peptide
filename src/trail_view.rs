@@ -573,6 +573,140 @@ fn with_field(object: &str, key: &str, value: &str) -> String {
     format!("{}{lead}\"{key}\":{}{value}{}", &object[..last], if spaced { " " } else { "" }, &object[last..])
 }
 
+// ── the library's files themselves: a new one, a rename, a delete, an import ───────────────────
+// each file of a library has a `.meta` beside it (its id and its guid, which is what everything
+// else names it by, so a rename breaks nothing). a new or imported file gets one written as a
+// file of its kind already in the library has it, with a guid of its own. a delete moves the
+// file out of the library into `.peptide-trash` beside the project, where it can be had back.
+
+/// a guid of its own for a new file.
+fn fresh_guid(seed: &str) -> String {
+    use sha2::Digest;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    let h: String = sha2::Sha256::digest(format!("{seed}|{now}|{}", std::process::id())).iter().map(|b| format!("{b:02x}")).collect();
+    format!("{}-{}-4{}-a{}-{}", &h[..8], &h[8..12], &h[13..16], &h[17..20], &h[20..32])
+}
+
+/// a path of the project's, by its name from the project's folder: inside `library`, nowhere else.
+fn library_path(dir: &Path, rel: &str) -> Result<PathBuf, String> {
+    let rel = rel.trim_matches('/');
+    if rel.split('/').any(|p| p.is_empty() || p == "." || p == ".." || p.contains('\\')) || !(rel == "library" || rel.starts_with("library/")) {
+        return Err(format!("{rel} is not a place in this project's library"));
+    }
+    Ok(dir.join(rel))
+}
+
+fn every_file(dir: &Path, out: &mut Vec<PathBuf>) {
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() { let p = e.path(); if p.is_dir() { every_file(&p, out); } else { out.push(p); } }
+}
+
+/// the `.meta` a new file at `path` gets: one of a file of the same kind (its own folder's first, then
+/// any in the library), with a guid of its own and the id given.
+fn meta_for(lib: &Path, path: &Path, id: &str) -> Value {
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+    let mut all = Vec::new();
+    every_file(lib, &mut all);
+    let like = |p: &&PathBuf| p.to_string_lossy().to_lowercase().ends_with(&format!(".{ext}.meta"));
+    let near = all.iter().filter(like).find(|p| p.parent() == path.parent()).or_else(|| all.iter().find(like));
+    let mut meta = near.and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .unwrap_or_else(|| json!({ "export": false, "id": "", "pluginMetadata": {}, "plugins": [], "tags": [], "version": 2 }));
+    meta["guid"] = json!(fresh_guid(&path.display().to_string()));
+    if meta["id"].as_str().is_some_and(|i| !i.is_empty()) || ext == "hx" { meta["id"] = json!(id); }
+    // (what kind of object runs a script is that script's own to say: a new one says nothing yet)
+    if let Some(plugins) = meta["pluginMetadata"].as_object_mut() { for (_, v) in plugins.iter_mut() { if let Some(o) = v.as_object_mut() { o.remove("objectType"); } } }
+    meta
+}
+
+/// how many places in the project name the file at `rel` (by its guid, or its id in the manifest).
+pub fn file_references(fraytools: &Path, rel: &str) -> Result<usize, String> {
+    let dir = fraytools.parent().ok_or("project path has no parent")?;
+    let path = library_path(dir, rel)?;
+    let read = |p: &Path| std::fs::read_to_string(p).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok());
+    let meta = read(&PathBuf::from(format!("{}.meta", path.display()))).or_else(|| read(&path)).unwrap_or(Value::Null);
+    let (guid, id) = (meta["guid"].as_str().unwrap_or(""), meta["id"].as_str().unwrap_or(""));
+    let mut all = Vec::new();
+    every_file(&dir.join("library"), &mut all);
+    let mut count = 0;
+    for p in all.iter().filter(|p| **p != path && !p.to_string_lossy().ends_with(".meta")) {
+        let name = p.to_string_lossy().to_lowercase();
+        if !(name.ends_with(".entity") || name.ends_with(".json") || name.ends_with(".hx") || name.ends_with(".palettes")) { continue; }
+        let Ok(text) = std::fs::read_to_string(p) else { continue };
+        if !guid.is_empty() { count += text.matches(guid).count(); }
+        if !id.is_empty() && name.ends_with("manifest.json") { count += text.matches(&format!("\"{id}\"")).count(); }
+        if !id.is_empty() && name.ends_with(".hx") { count += text.matches(&format!("getContent(\"{id}\")")).count(); }
+    }
+    Ok(count)
+}
+
+/// one change to the library's files: `{ op: "new", path }` (a script, or with `folder: true` a
+/// folder), `{ op: "rename", from, to }`, `{ op: "delete", path }`, `{ op: "import", into, files }`
+/// (files from anywhere, copied in). says what it did.
+pub fn library_op(fraytools: &Path, op: &Value) -> Result<String, String> {
+    let dir = fraytools.parent().ok_or("project path has no parent")?;
+    let lib = dir.join("library");
+    let io = |e: std::io::Error| e.to_string();
+    let meta_of = |p: &Path| PathBuf::from(format!("{}.meta", p.display()));
+    let plain_id = |p: &Path| -> String { p.file_stem().map(|s| s.to_string_lossy().chars().filter(|c| c.is_alphanumeric() || *c == '_').collect()).unwrap_or_default() };
+    let write_meta = |p: &Path, id: &str| -> Result<(), String> {
+        let text = serde_json::to_string_pretty(&meta_for(&lib, p, id)).map_err(|e| e.to_string())?;
+        std::fs::write(meta_of(p), text).map_err(io)
+    };
+    match op["op"].as_str().unwrap_or("") {
+        "new" => {
+            let path = library_path(dir, op["path"].as_str().ok_or("a new file needs its path")?)?;
+            if path.exists() { return Err(format!("{} is already there", path.file_name().unwrap_or_default().to_string_lossy())); }
+            if op["folder"].as_bool() == Some(true) { std::fs::create_dir_all(&path).map_err(io)?; return Ok("made the folder".into()); }
+            if path.extension().is_none_or(|e| e != "hx") { return Err("a new file here is a script: its name ends in .hx".into()); }
+            if let Some(parent) = path.parent() { std::fs::create_dir_all(parent).map_err(io)?; }
+            std::fs::write(&path, "").map_err(io)?;
+            write_meta(&path, &plain_id(&path))?;
+            Ok(format!("made {}", path.file_name().unwrap_or_default().to_string_lossy()))
+        }
+        "rename" => {
+            let from = library_path(dir, op["from"].as_str().ok_or("a rename needs what to rename")?)?;
+            let to = library_path(dir, op["to"].as_str().ok_or("a rename needs the new name")?)?;
+            if !from.exists() { return Err("that file is not there any more".into()); }
+            if to.exists() { return Err(format!("{} is already there", to.file_name().unwrap_or_default().to_string_lossy())); }
+            if from == lib { return Err("the library itself keeps its name".into()); }
+            if let Some(parent) = to.parent() { std::fs::create_dir_all(parent).map_err(io)?; }
+            std::fs::rename(&from, &to).map_err(io)?;
+            if meta_of(&from).exists() { std::fs::rename(meta_of(&from), meta_of(&to)).map_err(io)?; }
+            Ok(format!("renamed to {}", to.file_name().unwrap_or_default().to_string_lossy()))
+        }
+        "delete" => {
+            let path = library_path(dir, op["path"].as_str().ok_or("a delete needs what to delete")?)?;
+            if !path.exists() || path == lib { return Err("that file is not there".into()); }
+            let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+            let bin = dir.join(".peptide-trash").join(stamp.to_string());
+            let rel = path.strip_prefix(dir).map_err(|e| e.to_string())?;
+            let to = bin.join(rel);
+            if let Some(parent) = to.parent() { std::fs::create_dir_all(parent).map_err(io)?; }
+            std::fs::rename(&path, &to).map_err(io)?;
+            if meta_of(&path).exists() { std::fs::rename(meta_of(&path), meta_of(&to)).map_err(io)?; }
+            Ok(format!("moved {} to .peptide-trash", rel.display()))
+        }
+        "import" => {
+            let into = library_path(dir, op["into"].as_str().ok_or("an import needs where to put the files")?)?;
+            std::fs::create_dir_all(&into).map_err(io)?;
+            let mut count = 0;
+            for file in op["files"].as_array().into_iter().flatten().filter_map(|f| f.as_str()) {
+                let src = Path::new(file);
+                let Some(name) = src.file_name() else { continue };
+                if !src.is_file() || name.to_string_lossy().ends_with(".meta") { continue; }
+                let to = into.join(name);
+                if to.exists() { return Err(format!("{} is already there", name.to_string_lossy())); }
+                std::fs::copy(src, &to).map_err(io)?;
+                // (it brings its own bookkeeping if it has any beside it; otherwise it gets some)
+                if meta_of(src).exists() { std::fs::copy(meta_of(src), meta_of(&to)).map_err(io)?; } else { write_meta(&to, &plain_id(&to))?; }
+                count += 1;
+            }
+            if count == 0 { return Err("no file was brought in".into()); }
+            Ok(format!("brought in {count} file{}", if count == 1 { "" } else { "s" }))
+        }
+        other => Err(format!("\"{other}\" is not something done to the library")),
+    }
+}
+
 /// where the array a top-level field of an entity holds starts (its `[`) and ends (after its `]`).
 fn list_span(text: &str, key: &str) -> Option<(usize, usize)> {
     let open = text.find(&format!("\n  \"{key}\": ["))? + key.len() + 7;
@@ -1076,6 +1210,43 @@ fn box_corners(s: &Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_librarys_files_are_made_renamed_brought_in_and_trashed() {
+        let dir = std::env::temp_dir().join(format!("peptide-libop-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("library/scripts/Hero")).unwrap();
+        std::fs::create_dir_all(dir.join("library/sprites")).unwrap();
+        std::fs::write(dir.join("library/scripts/Hero/Script.hx"), "var a = 1;").unwrap();
+        std::fs::write(dir.join("library/scripts/Hero/Script.hx.meta"), r#"{"export":true,"guid":"g-script","id":"heroScript","language":"hscript","pluginMetadata":{"p":{"objectType":"CHARACTER","version":"0.3.0"}},"plugins":["p"],"tags":[],"version":1}"#).unwrap();
+        std::fs::write(dir.join("library/manifest.json"), r#"{"content":[{"id":"hero","scriptId":"heroScript"}]}"#).unwrap();
+        let project = dir.join("hero.fraytools");
+        std::fs::write(&project, "{}").unwrap();
+        // a new script is written as the one beside it is, with a guid and an id of its own and no kind yet
+        library_op(&project, &json!({ "op": "new", "path": "library/scripts/Hero/Helper.hx" })).unwrap();
+        let meta: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("library/scripts/Hero/Helper.hx.meta")).unwrap()).unwrap();
+        assert_eq!((meta["id"].as_str(), meta["language"].as_str()), (Some("Helper"), Some("hscript")));
+        assert!(meta["guid"].as_str().unwrap() != "g-script" && meta["guid"].as_str().unwrap().len() == 36);
+        assert!(meta["pluginMetadata"]["p"].get("objectType").is_none() && meta["pluginMetadata"]["p"]["version"] == "0.3.0");
+        assert!(library_op(&project, &json!({ "op": "new", "path": "library/scripts/Hero/Helper.hx" })).is_err());
+        assert!(library_op(&project, &json!({ "op": "new", "path": "library/../outside.hx" })).is_err());
+        // a rename takes the bookkeeping along; the manifest names the script by id, so nothing else changes
+        library_op(&project, &json!({ "op": "rename", "from": "library/scripts/Hero/Script.hx", "to": "library/scripts/Hero/Main.hx" })).unwrap();
+        assert!(dir.join("library/scripts/Hero/Main.hx.meta").exists() && !dir.join("library/scripts/Hero/Script.hx").exists());
+        assert_eq!(file_references(&project, "library/scripts/Hero/Main.hx").unwrap(), 1);
+        // a file from outside comes in with bookkeeping made for it
+        let outside = dir.join("pic.png");
+        std::fs::write(&outside, [0u8; 4]).unwrap();
+        library_op(&project, &json!({ "op": "import", "into": "library/sprites", "files": [outside.display().to_string()] })).unwrap();
+        assert!(dir.join("library/sprites/pic.png").exists() && dir.join("library/sprites/pic.png.meta").exists());
+        // a delete moves it out of the library, where it can be had back
+        library_op(&project, &json!({ "op": "delete", "path": "library/scripts/Hero/Helper.hx" })).unwrap();
+        assert!(!dir.join("library/scripts/Hero/Helper.hx").exists() && !dir.join("library/scripts/Hero/Helper.hx.meta").exists());
+        let mut trashed = Vec::new();
+        every_file(&dir.join(".peptide-trash"), &mut trashed);
+        assert_eq!(trashed.len(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn an_animations_shape_is_written_into_the_entity() {
