@@ -626,6 +626,12 @@
   .tv-key.sel{box-shadow:inset 0 0 0 2px var(--ink);}
   .tv-scrub{display:none;}
   .tv-head{top:16px;left:calc(200px + (100% - 200px) * var(--at, 0));}
+  .hx-find{flex:none;display:flex;align-items:center;gap:6px;}
+  .hx-find input{flex:1;min-width:60px;font:12px ui-monospace,"SF Mono",Menlo,Consolas,monospace;padding:4px 8px;border-radius:7px;border:1px solid var(--border);background:var(--code-bg);color:var(--ink);}
+  .hx-find input:focus{outline:none;border-color:var(--clay);} .hx-find .n{flex:none;min-width:38px;text-align:center;font-size:11.5px;color:var(--muted);font-variant-numeric:tabular-nums;}
+  .hx-find .tv-ic{width:24px;height:24px;} .hx-find .inj-act{padding:3px 9px;font-size:12px;}
+  .hx-tip{position:fixed;z-index:85;max-width:420px;border-radius:10px;border:1px solid var(--border);background:var(--surface);box-shadow:var(--shadow-pop);pointer-events:none;}
+  .hx-tip .hx-doc{width:auto;max-height:none;border:none;}
   /* a script that is one object (a stats file, a trail's entry) as fields: only what the script sets, each with its value, a way to
      take it out, and a way to add another */
   .fx-seg{flex:none;display:inline-flex;padding:2px;border-radius:9px;border:1px solid var(--border);background:var(--code-bg);}
@@ -956,10 +962,19 @@
             <span class="zm" data-zoom="script"><button onclick="zoomStep('script',-1)" title="Smaller (Ctrl + scroll)">−</button><button class="pct" onclick="zoomStep('script',0)" title="Back to 100%">100%</button><button onclick="zoomStep('script',1)" title="Larger (Ctrl + scroll)">+</button></span>
           </div>
           <div id="trail-code-note" class="tv-note"></div>
+          <div id="hx-find" class="hx-find" style="display:none;">
+            <input id="hx-find-q" placeholder="Find" spellcheck="false" oninput="hxFind(0)" onkeydown="hxFindKey(event)">
+            <span id="hx-find-n" class="n"></span>
+            <button class="tv-ic" onclick="hxFind(-1)" title="Previous (Shift + Enter)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 15l6-6 6 6"/></svg></button>
+            <button class="tv-ic" onclick="hxFind(1)" title="Next (Enter)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></button>
+            <input id="hx-find-r" placeholder="Replace" spellcheck="false" onkeydown="hxFindKey(event, true)">
+            <button class="inj-act quiet" onclick="hxReplace(false)">Replace</button><button class="inj-act quiet" onclick="hxReplace(true)">All</button>
+            <button class="tv-ic" onclick="hxFindShut()" title="Close (Esc)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+          </div>
           <div id="fx-box" class="fx-box" style="display:none;"></div>
           <div id="hx-ed" class="hx-ed"><div id="hx-gut" class="hx-gut"></div><div class="hx-box"><pre id="hx-hl" class="hx-hl" aria-hidden="true"></pre>
             <textarea id="trail-code-text" spellcheck="false" autocapitalize="off" autocomplete="off" wrap="off" onkeydown="trailCodeKey(event)" oninput="trailCodeNote(); hxTyped()" onscroll="hxPaint(); if(HX.pop) hxPopDraw()"
-              onclick="hxMoved()" onkeyup="hxMoved()" onblur="hxPopShut()"></textarea></div></div>
+              onclick="if(event.metaKey||event.ctrlKey){ hxDefine(this.selectionStart); } hxMoved()" onkeyup="hxMoved()" onblur="hxPopShut(); hxTipShut()" onmousemove="hxHover(event)" onmouseleave="hxTipShut()"></textarea></div></div>
           <div class="hx-foot"><div id="hx-sig" class="hx-sig"></div><button id="hx-sum" class="hx-sum" onclick="dkToggle('console')" title="What the check found. Click to show or hide the Console"></button></div>
         </div>
         </div>
@@ -1981,8 +1996,10 @@
   $("trail-save").title="Write every change made here into the project's own files ("+(APP_MAC?"⌘S":"Ctrl+S")+")";
   $("trail-export").title="Save, then build the character's package into its publish folders, the game's among them ("+(APP_MAC?"⌘E":"Ctrl+E")+")";
   window.addEventListener("keydown", e=>{
-    if(!(APP_MAC?e.metaKey:e.ctrlKey)||e.altKey||e.shiftKey) return; const k=String(e.key||"").toLowerCase(); if(k!=="s"&&k!=="e") return;
-    if(!$("screen-trail").classList.contains("active")) return; e.preventDefault(); appAct(k==="s"?"save":"export"); }, true);
+    if(!(APP_MAC?e.metaKey:e.ctrlKey)||e.altKey||e.shiftKey) return; const k=String(e.key||"").toLowerCase(); if(k!=="s"&&k!=="e"&&k!=="f") return;
+    if(!$("screen-trail").classList.contains("active")) return;
+    if(k==="f"){ if(!TRAIL.codeOn||!peerOwns("script")||$("hx-ed").style.display==="none") return; e.preventDefault(); hxFindOpen(); return; }
+    e.preventDefault(); appAct(k==="s"?"save":"export"); }, true);
   function appAct(what){ if(!$("screen-trail").classList.contains("active")||!TRAIL.data) return; if(TRAIL.codeOn&&$("trail-code-text")&&trailCodeKeyOf&&$("trail-code-text").value!==(TRAIL.edits[trailCodeKeyOf()]!==undefined?TRAIL.edits[trailCodeKeyOf()]:trailCodeOnDisk(trailCodeKeyOf()))) trailCodeRun();   // (what is typed in the Script panel is part of the save)
     trailSaveAll(what==="export"); }
   function trailSaveAll(andExport){
@@ -2687,7 +2704,7 @@
     el.box.classList.toggle("plain", !HX.on); el.box.classList.toggle("wrap", HX.wrap);
     if(!HX.api&&!HX.asked){ HX.asked=true; ipcSend("@@trail:api"); }
     ipcSend("@@trail:errors");
-    el.ta.scrollTop=0; el.ta.scrollLeft=0; hxInput(true);
+    el.ta.scrollTop=0; el.ta.scrollLeft=0; hxInput(true); hxGoPending();
   }
   function hxInput(now){
     const el=hxEls(); HX.src=el.ta.value; HX.lex=HX.on?hxLex(HX.src):{ toks:[], errs:[] };
@@ -2880,7 +2897,8 @@
     const says=about&&about.t?argName+": "+about.t:(doc.said[0]||""); if(says) el.sig.innerHTML+=' <span>'+trailEsc(says)+'</span>';
   }
   function hxKey(e){                // (true when the key was the editor's own)
-    const ta=e.target, P=HX.pop;
+    const ta=e.target, P=HX.pop; hxTipShut();
+    if(e.key==="F12"){ e.preventDefault(); hxDefine(ta.selectionStart>0&&!/[\w$]/.test(ta.value[ta.selectionStart]||"")?ta.selectionStart-1:ta.selectionStart); return true; }
     if(P){
       if(e.key==="ArrowDown"||e.key==="ArrowUp"){ e.preventDefault(); P.sel=(P.sel+(e.key==="ArrowDown"?1:P.items.length-1))%P.items.length; hxPopDraw(); return true; }
       if((e.key==="Enter"&&!e.metaKey&&!e.ctrlKey)||e.key==="Tab"){ e.preventDefault(); hxPopPick(); return true; }
@@ -2892,6 +2910,54 @@
       e.preventDefault(); hxPut(ta, a, ta.selectionEnd, "\n"+lead+(deeper?"\t":"")); hxInput(); return true; }
     return false;
   }
+  // ── find and replace, in the script that is open
+  function hxFindOpen(){ const bar=$("hx-find"), ta=hxEls().ta; if(!bar||!HX.on&&!ta.value) return; bar.style.display=""; const q=$("hx-find-q"), sel=ta.value.slice(ta.selectionStart, ta.selectionEnd); if(sel&&sel.indexOf("\n")<0) q.value=sel; q.focus(); q.select(); hxFind(0); }
+  function hxFindShut(){ $("hx-find").style.display="none"; hxEls().ta.focus(); }
+  function hxFindAll(){ const q=$("hx-find-q").value, t=hxEls().ta.value, out=[]; if(!q) return out; const low=t.toLowerCase(), ql=q.toLowerCase(); for(let i=low.indexOf(ql);i>=0&&out.length<5000;i=low.indexOf(ql, i+ql.length)) out.push(i); return out; }
+  function hxFind(dir){             // the match at or after the caret (0), the next (1) or the one before (-1): picked, and scrolled to
+    const ta=hxEls().ta, hits=hxFindAll(), q=$("hx-find-q").value, n=$("hx-find-n"); if(!hits.length){ n.textContent=q?"0":""; return; }
+    const at=dir<0?ta.selectionStart:(dir>0?ta.selectionEnd:ta.selectionStart); let i=dir<0?hits.length-1:0;
+    if(dir<0){ for(let k=hits.length-1;k>=0;k--) if(hits[k]<at){ i=k; break; } } else { const k=hits.findIndex(h=>h>=at); i=k<0?0:k; }
+    ta.setSelectionRange(hits[i], hits[i]+q.length); const line=hxLineOf(ta.value, hits[i])-1; if(line*HX.LH<ta.scrollTop||line*HX.LH>ta.scrollTop+ta.clientHeight-HX.LH*2) ta.scrollTop=Math.max(0, line*HX.LH-ta.clientHeight/2);
+    n.textContent=(i+1)+"/"+hits.length; hxPaint();
+  }
+  function hxFindKey(e, inReplace){ if(e.key==="Escape"){ e.preventDefault(); e.stopPropagation(); hxFindShut(); } else if(e.key==="Enter"){ e.preventDefault(); if(inReplace) hxReplace(false); else hxFind(e.shiftKey?-1:1); } }
+  function hxReplace(all){
+    const ta=hxEls().ta, q=$("hx-find-q").value, r=$("hx-find-r").value; if(!q||ta.readOnly) return;
+    if(all){ const hits=hxFindAll(); if(!hits.length) return; let t=ta.value, out="", last=0; hits.forEach(h=>{ out+=t.slice(last, h)+r; last=h+q.length; }); out+=t.slice(last); hxPut(ta, 0, t.length, out); }
+    else { if(ta.value.slice(ta.selectionStart, ta.selectionEnd).toLowerCase()!==q.toLowerCase()){ hxFind(0); return; } hxPut(ta, ta.selectionStart, ta.selectionEnd, r); }
+    hxInput(); trailCodeNote(); $("trail-code-text").blur(); hxFind(0);
+  }
+  // ── where the mouse is in the text, what is there, and where that was made
+  function hxOffsetAt(e){
+    const ta=hxEls().ta, r=ta.getBoundingClientRect(); if(HX.wrap||!HX.starts) return -1; const cs=getComputedStyle(ta);
+    if(HX.cwFor!==cs.font){ const c=document.createElement("canvas").getContext("2d"); c.font=cs.font; HX.cw=c.measureText("MMMMMMMMMM").width/10; HX.cwFor=cs.font; }
+    const x=e.clientX-r.left-12+ta.scrollLeft, y=e.clientY-r.top-10+ta.scrollTop, line=Math.floor(y/HX.LH); if(x<0||y<0||line>=HX.starts.length) return -1;
+    const from=HX.starts[line], to=line+1<HX.starts.length?HX.starts[line+1]-1:HX.src.length, want=x/HX.cw; let col=0;
+    for(let i=from;i<to;i++){ const w=HX.src[i]==="\t"?4-(col%4):1; if(want<col+w) return i; col+=w; } return -1;
+  }
+  function hxWordAt(at){            // the name at a place in the text, and what it is: { name, s, e, m (a member of the api or of this script), of }
+    const src=HX.src||""; if(at<0||!/[\w$]/.test(src[at]||"")) return null; let s=at, e=at; while(s>0&&/[\w$]/.test(src[s-1])) s--; while(e<src.length&&/[\w$]/.test(src[e])) e++;
+    const tok=(HX.lex?HX.lex.toks:[]).find(t=>t.s<=at&&t.e>at); if(!tok||(tok.t!=="id"&&tok.t!=="kw")) return null; const name=src.slice(s, e); let m=null, of="";
+    if(src[s-1]==="."&&HX.api){ const dot=src[s-2]==="?"?s-2:s-1, chain=hxChainBefore(src, dot), r=chain?hxResolve(chain):null; if(r&&r.ty){ m=hxMember(r.ty, name); of=r.ty; } }
+    else { const mine=hxLocals()[name]; if(mine) m=Object.assign({ mine:true }, mine);
+      else if(HX.api){ const b=hxBase(name, HX.vars||{}, HX.decl||{}); if(b.ty||b.arr) m={ n:name, k:"v", s:name+": "+(b.arr?b.arr+"[]":b.ty)+(b.stat?" (class)":""), d:"" }; } }
+    return { name:name, s:s, e:e, m:m, of:of };
+  }
+  function hxTipShut(){ clearTimeout(HX.tipT); const t=$("hx-tip"); if(t) t.remove(); }
+  function hxHover(e){              // a rest of the mouse on a name shows what it is
+    hxTipShut(); if(!HX.on||HX.pop||e.buttons) return; const x=e.clientX, y=e.clientY;
+    HX.tipT=setTimeout(()=>{ const w=hxWordAt(hxOffsetAt({ clientX:x, clientY:y })); if(!w||!w.m) return;
+      const tip=document.createElement("div"); tip.id="hx-tip"; tip.className="hx-tip"; tip.innerHTML='<div class="hx-doc"><code>'+trailEsc(w.m.s||w.name)+'</code>'+hxDocHtml(w.m.d)+(w.of?'<em>'+trailEsc(w.of)+'</em>':"")+'</div>'; document.body.appendChild(tip);
+      const r=tip.getBoundingClientRect(); tip.style.left=Math.max(6, Math.min(x+10, window.innerWidth-r.width-6))+"px"; tip.style.top=(y+18+r.height>window.innerHeight?Math.max(6, y-r.height-10):y+18)+"px"; }, 380);
+  }
+  function hxDefine(at){            // go to where the name at `at` is made: in this script, or (from a frame script) in its entity's own
+    const w=hxWordAt(at); if(!w) return false; const src=HX.src, toks=HX.lex?HX.lex.toks:[];
+    for(let i=0;i<toks.length-1;i++){ const a=toks[i], b=toks[i+1]; if(a.t==="kw"&&(a.v==="function"||a.v==="var"||a.v==="final")&&b.t==="id"&&b.v===w.name&&b.s!==w.s){ const ta=hxEls().ta; ta.focus(); ta.setSelectionRange(b.s, b.e); ta.scrollTop=Math.max(0, (hxLineOf(src, b.s)-1)*HX.LH-ta.clientHeight/2); hxPaint(); return true; } }
+    const fr=frameDoc(trailCodeKeyOf()), d=TRAIL.data; if(fr&&d){ const path=(d.contentScripts||{})[fr.move.entityId]; if(path&&((d.scriptNames||{})[path]||[]).indexOf(w.name)>=0){ HX.goTo=w.name; if(TRAIL.docs[path]!==undefined){ TRAIL.code="file:"+path; trailCodeFill(); } else trailOpenFile(path, "script"); return true; } }
+    return false;
+  }
+  function hxGoPending(){ const name=HX.goTo; if(!name) return; HX.goTo=null; const toks=HX.lex?HX.lex.toks:[]; for(let i=0;i<toks.length-1;i++){ const a=toks[i], b=toks[i+1]; if(a.t==="kw"&&(a.v==="function"||a.v==="var"||a.v==="final")&&b.t==="id"&&b.v===name){ const ta=hxEls().ta; ta.focus(); ta.setSelectionRange(b.s, b.e); ta.scrollTop=Math.max(0, (hxLineOf(HX.src, b.s)-1)*HX.LH-ta.clientHeight/2); hxPaint(); return; } } }
   function hxTyped(){ hxInput(); const ta=hxEls().ta, c=ta.value[ta.selectionStart-1]||""; if(/[\w$.]/.test(c)) hxComplete(false); else hxPopShut(); hxSig(); }
   function hxMoved(){ if(HX.pop&&hxEls().ta.selectionStart!==HX.pop.at) hxPopShut(); hxSig(); }
   window.hxState = function(){ return { probs:HX.probs, pop:HX.pop?HX.pop.items.slice(0, 12).map(x=>x.n):null, of:HX.pop?HX.pop.of:"", self:HX.selfTy, api:!!HX.api }; };   // test hook
