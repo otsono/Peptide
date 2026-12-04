@@ -425,7 +425,7 @@ character; after that a **Home** screen offers these:
   `.peptide-trash`). on the timeline a press picks a keyframe and shift or cmd adds to the
   picked: they copy and paste in at the playhead (cmd/ctrl + C, V), change places with a
   neighbour (alt + arrows) and delete together (`edKeyCopy`, `edKeyPaste`, `edKeyMove`,
-  `edKeysRemove`). Project settings (File menu, or the bar's menu) shows in Properties the
+  `edKeysRemove`). Project settings (File menu) shows in Properties the
   project file's frame rate and publish folders and the manifest's package id and content,
   each with the scripts it names, changed in those files' text (`edProjectProps`).
   an animation's shape changes too: a new layer of any kind the format has (the + by the
@@ -457,7 +457,9 @@ character; after that a **Home** screen offers these:
   be changed. costumes are added, duplicated and deleted in the picker (one an entity wears
   stays), colours with the + after the pairs (shift + click the picture adds the colour under
   the pointer) and the bin by the picked one (`palChange`, which writes the file back whole),
-  and a right click on a costume or a colour moves it a place. a
+  and a right click on a costume or a colour moves it a place. the colours show sorted (greys
+  dark to light, then each hue; the button by the costume's name shows the file's order
+  instead), and a colour's menu writes that order into the file (`palSorted`, `palSortFile`). a
   colour or a name changed is changed in the file's text where it stands, and a library
   picture's "Use as palette preview" writes the file's `imageAsset` the same way. the reader
   sends the art in the colours it is stored in and each palette's tables, and the page colours
