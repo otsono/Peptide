@@ -638,7 +638,7 @@
   .pal-view canvas{position:absolute;inset:0;width:100%;height:100%;display:block;}
   .pal-top{display:flex;align-items:center;gap:6px;padding:8px 4px 6px;} .pal-top .tv-select,.pal-top input{flex:1;min-width:0;margin:0;}
   .pal-top input,.pal-name{font:inherit;font-size:12.5px;padding:5px 8px;border-radius:7px;border:1px solid var(--border);background:var(--code-bg);color:var(--ink);}
-  .pal-top .tv-ic{width:26px;height:26px;} .pal-top input[type=color]{flex:none;} .pal>.tv-ic{width:22px;height:22px;border-radius:5px;}
+  .pal-top .tv-ic{width:26px;height:26px;} .pal-top .tv-ic.set{color:var(--clay);} .pal-top input[type=color]{flex:none;} .pal>.tv-ic{width:22px;height:22px;border-radius:5px;}
   .pal-top .tv-ic svg,.pal-row .tv-ic svg,.pal>.tv-ic svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;}
   .pal-name{display:block;width:calc(100% - 8px);margin:0 4px 6px;box-sizing:border-box;}
   .pal-row{display:flex;align-items:center;gap:8px;padding:5px 6px;border-radius:7px;cursor:pointer;}
@@ -1587,7 +1587,7 @@
     if(prow){ const id=prow.dataset.map, p=(d.palettes||[]).find(x=>x.path===PAL.path), now2=p&&palNow(p), i=now2?now2.maps.findIndex(m=>m.id===id):-1; if(i>=0) return [{ title:now2.maps[i].name||"costume" }, { label:"Edit", act:()=>palEdit(id) }, { label:"Duplicate", act:()=>palMapAdd(id) },
       { label:"Move up", off:i<1, act:()=>palMove("map", id, -1) }, { label:"Move down", off:i>=now2.maps.length-1, act:()=>palMove("map", id, 1) }, { sep:1 }, { label:"Delete", danger:true, off:palMapKept(now2, id), act:()=>palMapDelete(id) }]; }
     if(ppair){ const id=ppair.dataset.color, p=(d.palettes||[]).find(x=>x.path===PAL.path), now2=p&&palNow(p), i=now2?now2.colors.findIndex(c=>c[0]===id):-1; if(i>=0) return [{ title:now2.colors[i][2]||"colour" },
-      { label:"Move earlier", off:i<1, act:()=>palMove("color", id, -1) }, { label:"Move later", off:i>=now2.colors.length-1, act:()=>palMove("color", id, 1) }, { sep:1 }, { label:"Delete", danger:true, act:()=>palColorDelete(id) }]; }
+      { label:"Move earlier", off:i<1||PAL.sorted!==false, act:()=>palMove("color", id, -1) }, { label:"Move later", off:i>=now2.colors.length-1||PAL.sorted!==false, act:()=>palMove("color", id, 1) }, { label:"Sort the file's colours this way", act:()=>palSortFile() }, { sep:1 }, { label:"Delete", danger:true, act:()=>palColorDelete(id) }]; }
     const node=t.closest(".tv-node");
     if(node){ const path=node.dataset.path, folder=node.classList.contains("tv-folder");
       const into=folder?path:path.split("/").slice(0, -1).join("/"), stem=node.dataset.kind==="entity"?path.split("/").pop().replace(/\.entity$/, ""):null, wears=stem&&!edIsStage(stem)&&edEntityPalette(stem).collection;
@@ -2019,7 +2019,15 @@
   const PAL = { path:null, wear:null, cache:{}, sel:null, over:null, hot:null, panX:0, panY:0, edit:false };
   const PAL_ICONS={ back:"<svg viewBox='0 0 24 24' aria-hidden='true'><path d='M15 5l-7 7 7 7'/></svg>", edit:"<svg viewBox='0 0 24 24' aria-hidden='true'><path d='M4 20h4L19 9l-4-4L4 16v4zM13 7l4 4'/></svg>",
     copy:"<svg viewBox='0 0 24 24' aria-hidden='true'><rect x='9' y='9' width='11' height='11' rx='2'/><path d='M5 15V6a2 2 0 0 1 2-2h9'/></svg>", del:"<svg viewBox='0 0 24 24' aria-hidden='true'><path d='M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13'/></svg>",
-    add:"<svg viewBox='0 0 24 24' aria-hidden='true'><path d='M12 5v14M5 12h14'/></svg>" };
+    add:"<svg viewBox='0 0 24 24' aria-hidden='true'><path d='M12 5v14M5 12h14'/></svg>", sort:"<svg viewBox='0 0 24 24' aria-hidden='true'><path d='M4 7h16M4 12h11M4 17h6'/></svg>" };
+  // the colours in an order that keeps like with like: the greys from dark to light, then each hue in turn from dark to light
+  function palSorted(now){
+    const key=c=>{ const v=parseInt(String(c[1]).slice(-6), 16), r=(v>>16)/255, g=((v>>8)&255)/255, b=(v&255)/255, mx=Math.max(r, g, b), mn=Math.min(r, g, b), l=(mx+mn)/2, d=mx-mn, s=d?d/(1-Math.abs(2*l-1)):0;
+      let h=0; if(d){ h=mx===r?((g-b)/d)%6:mx===g?(b-r)/d+2:(r-g)/d+4; h=(h*60+360)%360; } return s<0.12||l<0.06||l>0.96?[-1, l]:[Math.floor(((h+15)%360)/30), l]; };
+    return now.colors.map((c, i)=>({ id:c[0], k:key(c), i:i })).sort((a, b)=>a.k[0]-b.k[0]||a.k[1]-b.k[1]||a.i-b.i).map(x=>x.id);
+  }
+  function palSortFile(){ const p=((TRAIL.data||{}).palettes||[]).find(x=>x.path===PAL.path); if(!p) return; const order=palSorted(palNow(p)), at={}; order.forEach((id, i)=>{ at[id]=i; });
+    palChange(v=>{ const was=(v.colors||[]).map(c=>c.$id).join(); v.colors.sort((a, b)=>at[a.$id]-at[b.$id]); (v.maps||[]).forEach(m=>m.colors.sort((a, b)=>(at[a.paletteColorId]===undefined?1e9:at[a.paletteColorId])-(at[b.paletteColorId]===undefined?1e9:at[b.paletteColorId]))); if(was===v.colors.map(c=>c.$id).join()) return false; }); }
   function edPaletteText(path){ const k="file:"+path; return TRAIL.edits[k]!==undefined?TRAIL.edits[k]:(TRAIL.docs[path]||""); }
   function palNow(p){               // a palette file as it is now: with the colours changed here, if any
     const text=TRAIL.edits["file:"+p.path]; if(text===undefined) return p; const c=PAL.cache[p.path]; if(c&&c.text===text) return c.data;
@@ -2063,10 +2071,12 @@
           +(palMapKept(now, q.id)?"":"<button class='tv-ic' title='Delete' onclick='event.stopPropagation();palMapDelete(this.parentNode.dataset.map)'>"+PAL_ICONS.del+"</button>")+"</div>"; });
       h+="<div class='pal-top'><button class='tv-ic' title='New costume' onclick='palMapAdd(null)'>"+PAL_ICONS.add+"</button></div>";
     } else {                         // one costume open: its name, and every colour as the stored colour beside what it becomes
-      h+="<div class='pal-top'><button class='tv-ic' title='Back to the costumes' onclick='palEdit(null)'>"+PAL_ICONS.back+"</button><input value=\""+esc(m.name||"")+"\" title='Costume name' data-id=\""+esc(m.id)+"\" onchange='palName(this.dataset.id, this.value)'></div>";
+      h+="<div class='pal-top'><button class='tv-ic' title='Back to the costumes' onclick='palEdit(null)'>"+PAL_ICONS.back+"</button><input value=\""+esc(m.name||"")+"\" title='Costume name' data-id=\""+esc(m.id)+"\" onchange='palName(this.dataset.id, this.value)'>"
+        +"<button class='tv-ic"+(PAL.sorted!==false?" set":"")+"' title='"+(PAL.sorted!==false?"Sorted by colour":"In the file&#39;s order")+"' onclick='PAL.sorted=PAL.sorted===false;palDraw()'>"+PAL_ICONS.sort+"</button></div>";
       h+="<div class='pal-top pal' id='pal-crow' style='display:none'><input type='color' id='pal-cbase' title='Stored colour' onchange='palBase(PAL.sel, this.value)'><input class='pal-name' id='pal-cname' title='Colour name' onchange='palName(this.dataset.id, this.value)'>"
         +"<button class='tv-ic' title='Delete this colour' onclick='palColorDelete(PAL.sel)'>"+PAL_ICONS.del+"</button></div>";
-      h+="<div class='pal'>"+m.colors.map(c=>"<span class='pal-pair"+(c[0]===PAL.sel?" on":"")+"' data-color=\""+esc(c[0])+"\" title=\""+esc(names[c[0]]||"")+"\" onclick='palPick(this.dataset.color)'><i style='background:"+sw(base[c[0]])+"'></i>"
+      const shown=PAL.sorted!==false?palSorted(now).map(id=>m.colors.find(c=>c[0]===id)).filter(Boolean):m.colors;
+      h+="<div class='pal'>"+shown.map(c=>"<span class='pal-pair"+(c[0]===PAL.sel?" on":"")+"' data-color=\""+esc(c[0])+"\" title=\""+esc(names[c[0]]||"")+"\" onclick='palPick(this.dataset.color)'><i style='background:"+sw(base[c[0]])+"'></i>"
         +"<input type='color' value='"+sw(c[1])+"' data-map=\""+esc(m.id)+"\" data-color=\""+esc(c[0])+"\" oninput='palSet(this)' onchange='palSet(this)'></span>").join("")+"<button class='tv-ic' title='New colour (shift + click the picture to add the colour under the pointer)' onclick='palColorAdd()'>"+PAL_ICONS.add+"</button></div>";
     }
     palStart(); setTimeout(palMark, 0);
