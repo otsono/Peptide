@@ -344,7 +344,10 @@ character; after that a **Home** screen offers these:
   offers what that kind of script can hold (a trail's settings; for stats, what the api says
   character, animation or hitbox stats have, by the role the manifest gives the script). a
   value typed there is put into the script's text where the old one was, so comments and
-  layout stay. the editor colours the
+  layout stay. a frame script opens there too (double-click its keyframe, or its menu):
+  its text is the keyframe's code, a change is an edit of that keyframe saved into the entity,
+  and the check knows the names the entity's own script makes, since the two run together.
+  the editor colours the
   script, numbers its lines and checks it as it is typed, the way the game's script reader
   reads it: an unclosed bracket or string, a missing `;`, a `,` before a closing bracket, a `(`
   on the line after a `}`, each said under the editor with its line (a click goes there). it
