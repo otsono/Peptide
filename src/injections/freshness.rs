@@ -22,7 +22,9 @@ use super::native_parts;
 fn patcher() -> &'static str {
     // a checkout may hand the source over with CRLF line ends; the code is the same either way
     static TEXT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    TEXT.get_or_init(|| include_str!("../main.rs").replace("\r\n", "\n"))
+    // both games' patchers: a function of the second is `pub fn` in its own file, read here as `fn`
+    TEXT.get_or_init(|| [include_str!("../main.rs"), include_str!("../ssf2.rs"), include_str!("../../crates/ssf2-converter/src/abc_inject.rs")]
+        .join("\n").replace("\r\n", "\n").replace("\npub fn ", "\nfn "))
 }
 
 /// where each native part's work starts in the patcher. everything those functions call that
@@ -31,6 +33,7 @@ const PART_SOURCES: &[(&str, &[&str])] = &[
     (native_parts::ROLLBACK_IMPROVEMENTS, &["inject_rollback_improvements"]),
     (native_parts::DRAW_OBJECTS_BETWEEN_TICKS, &["inject_smooth_motion"]),
     (native_parts::FPS_LIMITER_FIX, &["inject_fps_limiter_fix"]),
+    (native_parts::ENGINE_SLOWDOWN_FIXES, &["inject_engine_slowdown_fixes"]),
     (native_parts::MORE_HSCRIPT_ERRORS, &["inject_logging_override", "inject_console_display_override"]),
 ];
 

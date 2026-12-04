@@ -463,6 +463,90 @@ pub fn generate_palettes_and_remap(
     Ok(result)
 }
 
+/// gives every palette file of a finished project its preview picture: the art that wears the
+/// palette, in the colours it is stored in, so a costume can be judged on it and any colour picked
+/// off it. an entity wears a palette by naming its collection, so the pictures are the ones those
+/// entities place (the fighter, its menu art, its projectiles). each such entity gives the picture
+/// of its that shows the most palette colours, and then whichever picture adds the most colours
+/// not yet shown joins until every colour any of them shows is on the sheet
+pub fn write_previews(project: &Path) {
+    use std::collections::{BTreeSet, HashMap};
+    use std::path::PathBuf;
+    fn files(d: &Path, out: &mut Vec<PathBuf>) {
+        let Ok(rd) = fs::read_dir(d) else { return };
+        let mut inside: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
+        inside.sort();
+        for p in inside { if p.is_dir() { files(&p, out) } else { out.push(p) } }
+    }
+    let mut all = Vec::new();
+    files(project, &mut all);
+    let ends = |p: &Path, ext: &str| p.to_string_lossy().ends_with(ext);
+    let json = |p: &Path| fs::read_to_string(p).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok());
+    let by_guid: HashMap<String, PathBuf> = all.iter().filter(|p| ends(p, ".png.meta"))
+        .filter_map(|m| Some((json(m)?["guid"].as_str()?.to_string(), m.with_extension("")))).collect();
+    let entities: Vec<Value> = all.iter().filter(|p| ends(p, ".entity")).filter_map(|p| json(p)).collect();
+    for file in all.iter().filter(|p| ends(p, ".palettes")) {
+        let Some(pal) = json(file) else { continue };
+        let (Some(collection), Some(out)) = (pal["guid"].as_str(), pal["imageAsset"].as_str().and_then(|g| by_guid.get(g))) else { continue };
+        let slot: HashMap<[u8; 3], usize> = pal["colors"].as_array().into_iter().flatten().enumerate().filter_map(|(i, c)| {
+            let v = u32::from_str_radix(c["color"].as_str()?.trim_start_matches("0x").trim_start_matches("0X"), 16).ok()?;
+            Some(([(v >> 16) as u8, (v >> 8) as u8, v as u8], i))
+        }).collect();
+        // which palette colours each picture shows and on how many pixels, by the entity placing it
+        let mut seen: Vec<(usize, PathBuf, BTreeSet<usize>, u64)> = Vec::new();
+        for (wearer, entity) in entities.iter().filter(|e| e["paletteMap"]["paletteCollection"] == collection).enumerate() {
+            let placed: BTreeSet<&PathBuf> = entity["symbols"].as_array().into_iter().flatten()
+                .filter_map(|s| by_guid.get(s["imageAsset"].as_str()?)).filter(|p| *p != out).collect();
+            for path in placed {
+                if seen.iter().any(|(_, p, _, _)| p == path) { continue }
+                let Ok(img) = image::open(path) else { continue };
+                let img = img.to_rgba8();
+                let (mut has, mut count, mut last): (BTreeSet<usize>, u64, Option<([u8; 3], Option<usize>)>) = (BTreeSet::new(), 0, None);
+                for p in img.pixels() {
+                    if p[3] == 0 { continue }
+                    let rgb = [p[0], p[1], p[2]];
+                    let at = match last { Some((c, at)) if c == rgb => at, _ => { let at = slot.get(&rgb).copied(); last = Some((rgb, at)); at } };
+                    if let Some(i) = at { has.insert(i); count += 1; }
+                }
+                if !has.is_empty() { seen.push((wearer, path.clone(), has, count)); }
+            }
+        }
+        let (mut covered, mut picks): (BTreeSet<usize>, Vec<PathBuf>) = (BTreeSet::new(), Vec::new());
+        let wearers: BTreeSet<usize> = seen.iter().map(|s| s.0).collect();
+        let mut firsts: Vec<&(usize, PathBuf, BTreeSet<usize>, u64)> = wearers.iter()
+            .filter_map(|w| seen.iter().filter(|s| s.0 == *w).max_by_key(|s| (s.2.len(), s.3))).collect();
+        firsts.sort_by_key(|s| std::cmp::Reverse((s.2.len(), s.3)));
+        for (_, path, has, _) in firsts { covered.extend(has.iter().copied()); picks.push(path.clone()); }
+        while let Some((_, path, has, _)) = seen.iter().filter(|s| s.2.difference(&covered).next().is_some())
+            .max_by_key(|s| (s.2.difference(&covered).count(), s.3)) {
+            covered.extend(has.iter().copied());
+            picks.push(path.clone());
+        }
+        log::info!("palette preview {}: {} pictures show {} of {} colours", out.display(), picks.len(), covered.len(), slot.len());
+        // each picture cut to what it shows, set in rows
+        let cuts: Vec<image::RgbaImage> = picks.iter().filter_map(|path| {
+            let img = image::open(path).ok()?.to_rgba8();
+            let (mut x0, mut y0, mut x1, mut y1) = (u32::MAX, u32::MAX, 0u32, 0u32);
+            for (x, y, p) in img.enumerate_pixels() { if p[3] != 0 { x0 = x0.min(x); y0 = y0.min(y); x1 = x1.max(x); y1 = y1.max(y); } }
+            (x0 <= x1).then(|| image::imageops::crop_imm(&img, x0, y0, x1 - x0 + 1, y1 - y0 + 1).to_image())
+        }).collect();
+        if cuts.is_empty() { continue }
+        const GAP: u32 = 8;
+        let wide = cuts.iter().map(|c| c.width()).max().unwrap_or(0).max(640) + 2 * GAP;
+        let (mut places, mut x, mut y, mut row) = (Vec::new(), GAP, GAP, 0u32);
+        for cut in &cuts {
+            if x > GAP && x + cut.width() + GAP > wide { x = GAP; y += row + GAP; row = 0; }
+            places.push((x, y));
+            x += cut.width() + GAP;
+            row = row.max(cut.height());
+        }
+        let width = places.iter().zip(&cuts).map(|(p, c)| p.0 + c.width()).max().unwrap_or(0) + GAP;
+        let mut sheet = image::RgbaImage::new(width, y + row + GAP);
+        for ((x, y), cut) in places.iter().zip(&cuts) { image::imageops::overlay(&mut sheet, cut, *x as i64, *y as i64); }
+        if let Err(e) = sheet.save(out) { log::warn!("palette preview {} was not written: {e}", out.display()); }
+    }
+}
+
 /// Snap every `skew_*.png` bitmap's opaque pixels to the nearest colour in the costume
 /// color array (`colors` is ARGB). `changeable[i]` marks slots that at least one costume map
 /// recolours; slots no map ever changes are "fixed" (eyes/special). Alpha is untouched.

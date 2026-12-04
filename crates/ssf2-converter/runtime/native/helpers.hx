@@ -121,7 +121,10 @@ function NAME(name, on, options) {
 	if (options.layer != null) stats.layer = options.layer;
 	if (options.loop == true) { stats.loop = true; stats.timeout = -1; }
 	if (options.relativeWith == true) { stats.relativeWith = true; stats.resizeWith = true; stats.flipWith = true; }
-	return MADE;
+	// (made a frame into its clip, as `frameIn` makes one: the source plays the clip on the frame that makes it)
+	var made = MADE;
+	if (made != null && stats.timeout != null && stats.timeout >= 2) made.playFrame(3);
+	return made;
 }
 function effectArt(name) {
 	switch (name) {
@@ -552,6 +555,14 @@ function NAME(o, i, r) {
 	var s = {};
 	// {cases}
 	o.updateHitboxStats(i, s);
+}
+
+// ---- frame_in
+// an effect is made a frame into its clip: the source plays the clip on the frame that makes it, so
+// its second frame is the first one seen. (its life is already counted from there)
+function NAME(v) {
+	if (v != null) v.playFrame(3);
+	return v;
 }
 
 // ---- own_art
