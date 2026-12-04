@@ -1,0 +1,145 @@
+//! Peptide's own menu bar on macOS: the usual app and Edit menus (so copy, paste and undo have
+//! their keys in the page's text boxes), a File menu with the editor's Save and Export and their
+//! keys, and a View menu that lists the animation editor's panels
+//! with a tick on each one showing, the same list the editor's own View button gives. choosing
+//! one tells the page, and the page says back what is showing now.
+//!
+//! other systems have no menu bar here yet: there the editor's View button and its context menus
+//! are the way.
+#![cfg(target_os = "macos")]
+
+use objc2::rc::Retained;
+use objc2::runtime::AnyObject;
+use objc2::{define_class, msg_send, sel, MainThreadMarker, MainThreadOnly};
+use objc2_app_kit::{NSApplication, NSMenu, NSMenuItem};
+use objc2_foundation::{NSObject, NSObjectProtocol, NSString};
+use std::cell::RefCell;
+
+type Send = Box<dyn Fn(String)>;
+
+thread_local! {
+    /// what a chosen View item is handed to (the panel's id), and the menu and its target, kept alive
+    static SEND: RefCell<Option<Send>> = const { RefCell::new(None) };
+    static VIEW: RefCell<Option<(Retained<NSMenu>, Retained<Target>, Vec<String>)>> = const { RefCell::new(None) };
+}
+
+const RESET: isize = 1000;
+const SAVE: isize = 1001;
+const EXPORT: isize = 1002;
+
+define_class!(
+    // SAFETY: NSObject has no subclassing requirements, and Target does not implement Drop.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "PeptideMenuTarget"]
+    struct Target;
+
+    impl Target {
+        #[unsafe(method(pick:))]
+        fn pick(&self, sender: &NSMenuItem) {
+            let tag = sender.tag();
+            let id = if tag == RESET { Some("reset".to_string()) } else if tag == SAVE { Some("save".to_string()) } else if tag == EXPORT { Some("export".to_string()) } else { VIEW.with(|v| v.borrow().as_ref().and_then(|(_, _, ids)| ids.get(tag as usize).cloned())) };
+            if let Some(id) = id { SEND.with(|s| { if let Some(send) = s.borrow().as_ref() { send(id); } }); }
+        }
+    }
+
+    unsafe impl NSObjectProtocol for Target {}
+);
+
+fn item(mtm: MainThreadMarker, title: &str, action: Option<objc2::runtime::Sel>, key: &str) -> Retained<NSMenuItem> {
+    let it = NSMenuItem::new(mtm);
+    it.setTitle(&NSString::from_str(title));
+    it.setKeyEquivalent(&NSString::from_str(key));
+    // SAFETY: the action is a selector the responder chain (or the item's target) answers to.
+    unsafe { it.setAction(action) };
+    it
+}
+
+fn submenu(mtm: MainThreadMarker, bar: &NSMenu, title: &str) -> Retained<NSMenu> {
+    let menu = NSMenu::initWithTitle(mtm.alloc(), &NSString::from_str(title));
+    let holder = NSMenuItem::new(mtm);
+    holder.setSubmenu(Some(&menu));
+    bar.addItem(&holder);
+    menu
+}
+
+/// put the menu bar up. `send` is handed the id of a panel chosen in View (or "reset").
+pub fn install(send: impl Fn(String) + 'static) {
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    SEND.with(|s| *s.borrow_mut() = Some(Box::new(send)));
+    let bar = NSMenu::new(mtm);
+    let app = submenu(mtm, &bar, "Peptide");
+    app.addItem(&item(mtm, "Hide Peptide", Some(sel!(hide:)), "h"));
+    // SAFETY: a plain `init` of an NSObject subclass with no instance variables.
+    let target: Retained<Target> = unsafe { msg_send![Target::alloc(mtm), init] };
+    let target_obj: &AnyObject = &target;
+    let file = submenu(mtm, &bar, "File");
+    for (title, key, tag) in [("Save", "s", SAVE), ("Export", "e", EXPORT)] {
+        let it = item(mtm, title, Some(sel!(pick:)), key);
+        // SAFETY: the target is kept alive in VIEW below and answers `pick:`.
+        unsafe { it.setTarget(Some(target_obj)) };
+        it.setTag(tag);
+        file.addItem(&it);
+    }
+    let edit = submenu(mtm, &bar, "Edit");
+    for (title, action, key) in [("Undo", sel!(undo:), "z"), ("Redo", sel!(redo:), "Z")] { edit.addItem(&item(mtm, title, Some(action), key)); }
+    edit.addItem(&NSMenuItem::separatorItem(mtm));
+    for (title, action, key) in [("Cut", sel!(cut:), "x"), ("Copy", sel!(copy:), "c"), ("Paste", sel!(paste:), "v"), ("Select All", sel!(selectAll:), "a")] {
+        edit.addItem(&item(mtm, title, Some(action), key));
+    }
+    let view = submenu(mtm, &bar, "View");
+    view.setAutoenablesItems(false);
+    VIEW.with(|v| *v.borrow_mut() = Some((view, target, Vec::new())));
+    set_panels("[]");
+    NSApplication::sharedApplication(mtm).setMainMenu(Some(&bar));
+}
+
+/// what the View menu lists: `[{ id, name, on }]` as the page says it (none: the editor is not open).
+pub fn set_panels(json: &str) {
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    let rows: Vec<serde_json::Value> = serde_json::from_str(json).unwrap_or_default();
+    VIEW.with(|v| {
+        let mut v = v.borrow_mut();
+        let Some((menu, target, ids)) = v.as_mut() else { return };
+        menu.removeAllItems();
+        ids.clear();
+        if rows.is_empty() {
+            let none = item(mtm, "Open the Animation Editor for its panels", None, "");
+            none.setEnabled(false);
+            menu.addItem(&none);
+            return;
+        }
+        let target_obj: &AnyObject = target;
+        for row in &rows {
+            let it = item(mtm, row["name"].as_str().unwrap_or(""), Some(sel!(pick:)), "");
+            // SAFETY: the target outlives the menu (both are kept in VIEW) and answers `pick:`.
+            unsafe { it.setTarget(Some(target_obj)) };
+            it.setTag(ids.len() as isize);
+            it.setState(if row["on"].as_bool() == Some(true) { 1 } else { 0 });
+            ids.push(row["id"].as_str().unwrap_or("").to_string());
+            menu.addItem(&it);
+        }
+        menu.addItem(&NSMenuItem::separatorItem(mtm));
+        let reset = item(mtm, "Put Every Panel Back", Some(sel!(pick:)), "");
+        // SAFETY: as above.
+        unsafe { reset.setTarget(Some(target_obj)) };
+        reset.setTag(RESET);
+        menu.addItem(&reset);
+    });
+}
+
+/// with `PEPTIDE_MENU_CHECK=1`: fill the View menu with two sample panels, say what it then holds,
+/// and choose its first item the way a click does, so a run from a terminal shows the whole path
+/// working without anyone at the mouse.
+pub fn check() {
+    if std::env::var("PEPTIDE_MENU_CHECK").ok().as_deref() != Some("1") { return; }
+    set_panels(r#"[{"id":"timeline","name":"Timeline","on":true},{"id":"console","name":"Console","on":false}]"#);
+    VIEW.with(|v| {
+        let v = v.borrow();
+        let Some((menu, _, _)) = v.as_ref() else { return };
+        let rows: Vec<String> = (0..menu.numberOfItems()).filter_map(|i| menu.itemAtIndex(i)).map(|it| format!("{}{}", it.title(), if it.state() == 1 { " [on]" } else { "" })).collect();
+        eprintln!("menu check: View holds {rows:?}");
+        menu.performActionForItemAtIndex(1);
+    });
+    set_panels("[]");
+}

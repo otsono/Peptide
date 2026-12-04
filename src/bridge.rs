@@ -869,7 +869,9 @@ Drive it with `peptide tell \"<cmd>\"`, watch it with `peptide log`.");
     // stream ends (the reader thread set `done`); each line is sent to the engine.
     crate::session::tail_control(
         &control,
-        Duration::from_millis(50),
+        // how often the command file is looked at: a command waits this long at most before it
+        // is sent, so a caller sending many (a render, a gate) is not held up by it
+        Duration::from_millis(4),
         || {
             if done.load(Relaxed) {
                 slog(&log, "[session] engine gone; exiting");

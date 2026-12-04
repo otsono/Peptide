@@ -1,0 +1,1047 @@
+//! the trail viewer's reader. a trail is drawn by two scripts a project carries (a settings
+//! script and a drawer) from custom collision boxes its animations place. this reads what the
+//! project's own files say and hands it to the GUI page as JSON: the trail list in the
+//! character's script, each mode's settings and every setting's fallback in the settings script,
+//! each listed move's poses and boxes in the entity, and the scripts themselves with the
+//! pictures they draw with, so the page can run them. nothing about a trail is assumed here:
+//! a mode, a setting or a box type that the files don't state is reported as unread.
+
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
+
+/// `peptide trail-view <project.fraytools> [out.json]`: the viewer's JSON, printed or written.
+pub fn cli(args: &[String]) -> std::io::Result<()> {
+    let Some(project) = args.first() else {
+        eprintln!("usage: peptide trail-view <project.fraytools> [out.json] [--also <animation>]");
+        return Ok(());
+    };
+    // `--file <path>`: one file of the library, as the editor is handed it
+    if let Some(rel) = args.iter().position(|a| a == "--file").and_then(|i| args.get(i + 1)) {
+        match file_json(Path::new(project), rel) { Ok(json) => println!("{json}"), Err(e) => eprintln!("trail-view: {e}") }
+        return Ok(());
+    }
+    // `--also <animation>`: its poses and boxes too, though no trail is listed for it
+    let also: Vec<String> = args.iter().position(|a| a == "--also").and_then(|i| args.get(i + 1)).cloned().into_iter().collect();
+    match view(Path::new(project), true, &also) {
+        Ok(json) => match args.get(1).filter(|a| !a.starts_with("--")) {
+            Some(out) => std::fs::write(out, json)?,
+            None => println!("{json}"),
+        },
+        Err(e) => eprintln!("trail-view: {e}"),
+    }
+    Ok(())
+}
+
+/// everything the viewer shows for one project, as JSON.
+pub fn view_json(fraytools: &Path) -> Result<String, String> { view(fraytools, true, &[]) }
+
+/// the same, with or without the pictures (reading and recolouring them is most of the work,
+/// and a reader that only wants the moves and scripts does not need them), and with the poses
+/// and boxes of `also`: animations to look at that no trail is listed for.
+pub fn view(fraytools: &Path, pictures: bool, also: &[String]) -> Result<String, String> {
+    let dir = fraytools.parent().ok_or_else(|| "project path has no parent".to_string())?;
+    let lib = dir.join("library");
+    let mut problems: Vec<String> = Vec::new();
+    let (scripts, controller, lister) = trail_scripts(&lib);
+    let (lister_path, lister_code) = lister.ok_or_else(|| "no script in this project lists trails (exports.trails = [...])".to_string())?;
+    let (modes, fallbacks, controller_path) = match &controller {
+        Some((path, code)) => (parse_modes(code), parse_fallbacks(code), Some(path.clone())),
+        None => {
+            problems.push("no settings script found (one defining modeChanges), so modes and fallbacks are unread".into());
+            (BTreeMap::new(), BTreeMap::new(), None)
+        }
+    };
+    let defaults = object_after(&lister_code, "exports.trailDefaults").map(|t| fields(&t)).unwrap_or_default();
+    let listed = list_after(&lister_code, "exports.trails").unwrap_or_default();
+
+    let mut entities = Vec::new();
+    walk(&lib.join("entities"), "entity", &mut entities);
+    let mut parsed: Vec<(PathBuf, Value)> = Vec::new();
+    for path in entities {
+        if let Ok(v) = std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|t| serde_json::from_str::<Value>(&t).map_err(|e| e.to_string())) {
+            parsed.push((path, v));
+        }
+    }
+
+    let mut entries = Vec::new();
+    let mut moves: BTreeMap<String, Value> = BTreeMap::new();
+    // each picture shown, with the costume colours of the entity that shows it
+    let mut used_images: Vec<(String, Option<(String, String)>)> = Vec::new();
+    for (index, text) in listed.iter().enumerate() {
+        let own = fields(text);
+        let get = |key: &str| own.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone());
+        let move_name = get("move").map(|v| unquote(&v)).unwrap_or_default();
+        let mode_name = get("mode").or_else(|| defaults.iter().find(|(k, _)| k == "mode").map(|(_, v)| v.clone())).map(|v| unquote(&v));
+        let mode_fields: Vec<(String, String)> = mode_name.as_ref().and_then(|m| modes.get(m)).map(|t| fields(t)).unwrap_or_default();
+        let mut notes: Vec<String> = Vec::new();
+        if let Some(m) = &mode_name {
+            if controller.is_some() && !modes.contains_key(m) { notes.push(format!("mode {m} is not one the settings script defines")); }
+        }
+        // each setting, from the nearest place that states it: the entry, the character's
+        // defaults, the mode, the settings script's fallback
+        let mut keys: Vec<String> = Vec::new();
+        for (k, _) in own.iter().chain(defaults.iter()).chain(mode_fields.iter()) {
+            if !keys.contains(k) { keys.push(k.clone()); }
+        }
+        for k in ["frontBox", "backBox", "shape"] {
+            if !keys.iter().any(|x| x == k) { keys.push(k.to_string()); }
+        }
+        let resolve = |key: &str| -> Option<(String, &'static str)> {
+            own.iter().find(|(k, _)| k == key).map(|(_, v)| (v.clone(), "entry"))
+                .or_else(|| defaults.iter().find(|(k, _)| k == key).map(|(_, v)| (v.clone(), "defaults")))
+                .or_else(|| mode_fields.iter().find(|(k, _)| k == key).map(|(_, v)| (v.clone(), "mode")))
+                .or_else(|| fallbacks.get(key).map(|v| (v.clone(), "fallback")))
+        };
+        let settings: Vec<Value> = keys.iter().filter(|k| k.as_str() != "move").map(|k| match resolve(k) {
+            Some((value, from)) => json!({ "key": k, "value": value, "from": from }),
+            None => json!({ "key": k, "value": null, "from": "unread" }),
+        }).collect();
+        let front = resolve("frontBox").map(|(v, _)| v);
+        let back = resolve("backBox").map(|(v, _)| v);
+        if front.is_none() { notes.push("which box draws in front is unread: every custom box on the move is shown".into()); }
+
+        if !move_name.is_empty() && !moves.contains_key(&move_name) {
+            match move_data(&parsed, &move_name) {
+                Some((data, images, costume)) => {
+                    for g in images { if !used_images.iter().any(|(u, _)| *u == g) { used_images.push((g, costume.clone())); } }
+                    moves.insert(move_name.clone(), data);
+                }
+                None => notes.push(format!("no entity in this project has an animation named {move_name}")),
+            }
+        }
+        entries.push(json!({
+            "index": index, "text": text, "move": move_name, "mode": mode_name,
+            "modeText": mode_name.as_ref().and_then(|m| modes.get(m)),
+            "front": front.as_deref().map(box_key), "back": back.as_deref().map(box_key),
+            "frames": get("frames"), "settings": settings, "notes": notes,
+        }));
+    }
+
+    // animations asked for beside the listed ones
+    for name in also {
+        if moves.contains_key(name) { continue; }
+        // `Entity::animation` is that entity's own animation (two entities can share a name)
+        let found = match name.split_once("::") {
+            Some((stem, anim)) => parsed.iter().find(|(p, _)| p.file_stem().and_then(|s| s.to_str()) == Some(stem)).and_then(|(path, entity)| {
+                let a = entity["animations"].as_array()?.iter().find(|a| a["name"].as_str() == Some(anim))?;
+                let (mut data, images) = animation_data(entity, a)?;
+                data["entity"] = json!(path.file_stem().and_then(|s| s.to_str()).unwrap_or(""));
+                data["entityId"] = entity["id"].clone();
+                data["name"] = json!(anim);
+                let costume = entity["paletteMap"]["paletteCollection"].as_str().zip(entity["paletteMap"]["paletteMap"].as_str()).map(|(c, m)| (c.to_string(), m.to_string()));
+                Some((data, images, costume))
+            }),
+            None => move_data(&parsed, name),
+        };
+        match found {
+            Some((data, images, costume)) => {
+                for g in images { if !used_images.iter().any(|(u, _)| *u == g) { used_images.push((g, costume.clone())); } }
+                moves.insert(name.clone(), data);
+            }
+            None => problems.push(format!("no entity in this project has an animation named {name}")),
+        }
+    }
+    // every animation of the entities the listed moves are in: what there is to look at
+    let mut animations: Vec<&str> = Vec::new();
+    for (_, e) in &parsed {
+        let names: Vec<&str> = e["animations"].as_array().into_iter().flatten().filter_map(|a| a["name"].as_str()).collect();
+        if names.iter().any(|n| moves.contains_key(*n)) { for n in names { if !animations.contains(&n) { animations.push(n); } } }
+    }
+    // every entity of the project and its animations, as a library to open them from
+    let mut listing: Vec<Value> = parsed.iter().map(|(path, e)| json!({
+        "file": path.file_stem().and_then(|s| s.to_str()).unwrap_or(""), "id": e["id"],
+        "kind": e["pluginMetadata"].as_object().and_then(|m| m.values().find_map(|v| v["objectType"].as_str())),
+        "animations": e["animations"].as_array().into_iter().flatten().filter_map(|a| a["name"].as_str()).collect::<Vec<_>>(),
+    })).collect();
+    listing.sort_by(|a, b| a["file"].as_str().cmp(&b["file"].as_str()));
+    // the library itself: every file the project keeps, by its path from the project's folder
+    // (the .meta beside each is its own bookkeeping, not a thing to open)
+    let mut files: Vec<Value> = Vec::new();
+    fn list(dir: &Path, root: &Path, out: &mut Vec<Value>) {
+        let mut inside: Vec<PathBuf> = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).collect();
+        inside.sort();
+        for path in inside {
+            if path.is_dir() { list(&path, root, out); continue; }
+            let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+            if ext == "meta" || path.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.')) { continue; }
+            let kind = match ext.as_str() { "entity" => "entity", "hx" => "script", "png" | "jpg" | "jpeg" => "picture", "wav" | "ogg" | "mp3" => "sound", "palettes" => "palettes", _ => "file" };
+            // a script's own bookkeeping says what kind of object runs it, which is what `self` is inside it
+            let object = (kind == "script").then(|| std::fs::read_to_string(format!("{}.meta", path.display())).ok()).flatten()
+                .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+                .and_then(|m| m["pluginMetadata"].as_object().and_then(|p| p.values().find_map(|v| v["objectType"].as_str().map(str::to_string))));
+            out.push(json!({ "path": path.strip_prefix(root).unwrap_or(&path).display().to_string().replace('\\', "/"), "kind": kind,
+                "size": std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0), "object": object }));
+        }
+    }
+    list(&lib, dir, &mut files);
+    // what the settings script says each setting is for: the note written beside it
+    let notes: BTreeMap<String, String> = controller.as_ref().and_then(|(p, _)| std::fs::read_to_string(p).ok()).map(|t| setting_notes(&t)).unwrap_or_default();
+
+    let (run, run_images, run_problems) = run_data(&lib, &scripts, controller.as_ref().map(|(p, _)| p.as_path()), &lister_path, &listed, &moves, &parsed);
+    problems.extend(run_problems);
+    for g in run_images { if !used_images.iter().any(|(u, _)| *u == g) { used_images.push((g, None)); } }
+
+    // the costume colour swaps the project defines, by (collection, map)
+    let mut palette_files = Vec::new();
+    walk(&lib, "palettes", &mut palette_files);
+    let mut costumes: HashMap<(String, String), HashMap<[u8; 3], [u8; 3]>> = HashMap::new();
+    for path in palette_files {
+        let Ok(v) = std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|t| serde_json::from_str::<Value>(&t).map_err(|e| e.to_string())) else { continue };
+        let Some(collection) = v["guid"].as_str() else { continue };
+        let drawn: HashMap<&str, [u8; 3]> = v["colors"].as_array().into_iter().flatten()
+            .filter_map(|c| Some((c["$id"].as_str()?, rgb(c["color"].as_str()?)?))).collect();
+        for map in v["maps"].as_array().into_iter().flatten() {
+            let Some(id) = map["$id"].as_str() else { continue };
+            let swap: HashMap<[u8; 3], [u8; 3]> = map["colors"].as_array().into_iter().flatten()
+                .filter_map(|c| Some((*drawn.get(c["paletteColorId"].as_str()?)?, rgb(c["targetColor"].as_str()?)?)))
+                .filter(|(from, to)| from != to).collect();
+            costumes.insert((collection.to_string(), id.to_string()), swap);
+        }
+    }
+
+    // the pictures the listed moves show, by asset id
+    let mut metas = Vec::new();
+    if pictures { walk(&lib.join("sprites"), "meta", &mut metas); }
+    let mut images = serde_json::Map::new();
+    for meta in metas {
+        let Ok(v) = std::fs::read_to_string(&meta).map_err(|e| e.to_string()).and_then(|t| serde_json::from_str::<Value>(&t).map_err(|e| e.to_string())) else { continue };
+        let Some(guid) = v["guid"].as_str() else { continue };
+        let Some((_, costume)) = used_images.iter().find(|(g, _)| g == guid) else { continue };
+        if let Ok(mut bytes) = std::fs::read(meta.with_extension("")) {
+            use base64::Engine;
+            // art is stored in colours the game swaps for a costume's: the entity names its own
+            if let Some(swap) = costume.as_ref().and_then(|c| costumes.get(c)) {
+                if let Some(painted) = recolour(&bytes, swap) { bytes = painted; }
+            }
+            images.insert(guid.to_string(), json!(format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes))));
+        }
+    }
+
+    let rel = |p: &Path| p.strip_prefix(dir).unwrap_or(p).display().to_string();
+    Ok(json!({
+        "project": fraytools.file_name().and_then(|n| n.to_str()).unwrap_or(""), "path": fraytools.display().to_string(),
+        "script": rel(&lister_path), "controller": controller_path.as_deref().map(rel),
+        "defaults": defaults.iter().map(|(k, v)| json!({ "key": k, "value": v })).collect::<Vec<_>>(),
+        "modes": modes.keys().collect::<Vec<_>>(), "modeTexts": modes, "fallbacks": fallbacks, "notes": notes, "animations": animations, "entities": listing, "files": files, "contentScripts": content_scripts(&lib, dir),
+        "entries": entries, "moves": moves, "images": images, "run": run, "problems": problems,
+    }).to_string())
+}
+
+/// every file under `dir` with that extension, sorted so a read is the same every time.
+fn walk(dir: &Path, ext: &str, out: &mut Vec<PathBuf>) {
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    let mut paths: Vec<PathBuf> = rd.filter_map(|e| e.ok()).map(|e| e.path()).collect();
+    paths.sort();
+    for p in paths {
+        if p.is_dir() { walk(&p, ext, out); } else if p.extension().and_then(|x| x.to_str()) == Some(ext) { out.push(p); }
+    }
+}
+
+/// a script with its `//` and `/* */` comments blanked, strings left alone.
+fn strip_comments(text: &str) -> String {
+    let b: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    while i < b.len() {
+        let c = b[i];
+        if c == '"' || c == '\'' {
+            out.push(c); i += 1;
+            while i < b.len() {
+                out.push(b[i]);
+                if b[i] == '\\' && i + 1 < b.len() { out.push(b[i + 1]); i += 2; continue; }
+                if b[i] == c { i += 1; break; }
+                i += 1;
+            }
+        } else if c == '/' && b.get(i + 1) == Some(&'/') {
+            while i < b.len() && b[i] != '\n' { i += 1; }
+        } else if c == '/' && b.get(i + 1) == Some(&'*') {
+            i += 2;
+            while i + 1 < b.len() && !(b[i] == '*' && b[i + 1] == '/') { i += 1; }
+            i += 2;
+        } else { out.push(c); i += 1; }
+    }
+    out
+}
+
+/// the text from an opening bracket at `open` to its match, both included.
+fn bracketed(code: &str, open: usize) -> Option<&str> {
+    let bytes = code.as_bytes();
+    let (mut depth, mut i, mut quote) = (0i32, open, 0u8);
+    while i < bytes.len() {
+        let c = bytes[i];
+        if quote != 0 {
+            if c == b'\\' { i += 1; } else if c == quote { quote = 0; }
+        } else if c == b'"' || c == b'\'' { quote = c; }
+        else if c == b'{' || c == b'[' || c == b'(' { depth += 1; }
+        else if c == b'}' || c == b']' || c == b')' {
+            depth -= 1;
+            if depth == 0 { return Some(&code[open..=i]); }
+        }
+        i += 1;
+    }
+    None
+}
+
+/// the bracketed value assigned to `name` (`name = [` or `name = {`), if the code assigns one.
+fn assigned(code: &str, name: &str, open: char) -> Option<String> {
+    let mut from = 0;
+    while let Some(at) = code[from..].find(name) {
+        let after = from + at + name.len();
+        let rest = code[after..].trim_start();
+        if let Some(value) = rest.strip_prefix('=') {
+            let value = value.trim_start();
+            if value.starts_with(open) {
+                let start = code.len() - value.len();
+                return bracketed(code, start).map(|s| s.to_string());
+            }
+        }
+        from = after;
+    }
+    None
+}
+
+/// the entries of the list assigned to `name`, each as its own `{ ... }` text.
+fn list_after(code: &str, name: &str) -> Option<Vec<String>> {
+    let list = assigned(code, name, '[')?;
+    Some(split_top(&list[1..list.len() - 1]).into_iter().filter(|p| p.starts_with('{')).collect())
+}
+
+fn object_after(code: &str, name: &str) -> Option<String> { assigned(code, name, '{') }
+
+/// the pieces of `text` between its top-level commas, trimmed, empty ones dropped.
+fn split_top(text: &str) -> Vec<String> {
+    let bytes = text.as_bytes();
+    let (mut depth, mut quote, mut start, mut out) = (0i32, 0u8, 0usize, Vec::new());
+    let mut i = 0;
+    while i < bytes.len() {
+        let c = bytes[i];
+        if quote != 0 {
+            if c == b'\\' { i += 1; } else if c == quote { quote = 0; }
+        } else if c == b'"' || c == b'\'' { quote = c; }
+        else if c == b'{' || c == b'[' || c == b'(' { depth += 1; }
+        else if c == b'}' || c == b']' || c == b')' { depth -= 1; }
+        else if c == b',' && depth == 0 { out.push(text[start..i].trim().to_string()); start = i + 1; }
+        i += 1;
+    }
+    out.push(text[start.min(text.len())..].trim().to_string());
+    out.into_iter().filter(|p| !p.is_empty()).collect()
+}
+
+/// an object literal's `key: value` pairs, in the order written.
+fn fields(object: &str) -> Vec<(String, String)> {
+    let inner = object.trim().trim_start_matches('{').trim_end_matches('}');
+    split_top(inner).into_iter().filter_map(|pair| {
+        let colon = pair.find(':')?;
+        let key = pair[..colon].trim();
+        if key.is_empty() || !key.chars().all(|c| c.is_alphanumeric() || c == '_') { return None; }
+        let value = pair[colon + 1..].split_whitespace().collect::<Vec<_>>().join(" ");
+        Some((key.to_string(), value))
+    }).collect()
+}
+
+fn unquote(v: &str) -> String { v.trim().trim_matches(|c| c == '"' || c == '\'').to_string() }
+
+/// each mode the settings script defines, with the object it returns: `case "NAME": return { ... }`.
+fn parse_modes(code: &str) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    let Some(start) = code.find("function modeChanges(") else { return out };
+    let Some(body_open) = code[start..].find('{').map(|i| start + i) else { return out };
+    let Some(body) = bracketed(code, body_open) else { return out };
+    let mut from = 0;
+    while let Some(at) = body[from..].find("case ") {
+        let rest = &body[from + at + 5..];
+        from += at + 5;
+        let name_end = rest.find(':').unwrap_or(0);
+        let name = unquote(&rest[..name_end]);
+        let after = rest[name_end..].trim_start_matches(':').trim_start();
+        let Some(value) = after.strip_prefix("return") else { continue };
+        let value = value.trim_start();
+        if !value.starts_with('{') { continue; }
+        let open = body.len() - value.len();
+        if let Some(object) = bracketed(body, open) {
+            out.insert(name, object.split_whitespace().collect::<Vec<_>>().join(" "));
+        }
+    }
+    out
+}
+
+/// each setting's fallback, as the settings script writes it: the last argument of
+/// `pick(asked.<setting>, mode.<setting>, <fallback>)`.
+fn parse_fallbacks(code: &str) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    let mut from = 0;
+    while let Some(at) = code[from..].find("pick(asked.") {
+        let open = from + at + 4;
+        from = open + 1;
+        let Some(call) = bracketed(code, open) else { continue };
+        let args = split_top(&call[1..call.len() - 1]);
+        let (Some(first), Some(last)) = (args.first(), args.last()) else { continue };
+        if args.len() < 3 { continue; }
+        let key = first.trim_start_matches("asked.").to_string();
+        out.entry(key).or_insert_with(|| last.clone());
+    }
+    out
+}
+
+/// the note beside each setting in the settings script: the comment on the line that reads
+/// the setting (`name: pick(asked.name, ...),   // what it is for`), or on the lines under it.
+fn setting_notes(text: &str) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    let lines: Vec<&str> = text.lines().collect();
+    for (i, line) in lines.iter().enumerate() {
+        let t = line.trim_start();
+        let Some((key, rest)) = t.split_once(':') else { continue };
+        if key.is_empty() || !key.chars().all(|c| c.is_alphanumeric() || c == '_') || !rest.trim_start().starts_with("pick(asked.") { continue; }
+        let mut note = rest.split_once("//").map(|(_, n)| n.trim().to_string()).unwrap_or_default();
+        if note.is_empty() {
+            let under: Vec<&str> = lines[i + 1..].iter().map(|l| l.trim()).take_while(|l| l.starts_with("//")).map(|l| l.trim_start_matches('/').trim()).collect();
+            note = under.join(" ");
+        }
+        if !note.is_empty() { out.entry(key.to_string()).or_insert(note); }
+    }
+    out
+}
+
+/// a box type as either file writes it (`CollisionBoxType.CUSTOMB`, `CUSTOM_BOX_B`), reduced to
+/// the letters they share.
+/// one file of the project's library for the editor to show: a script or other text as its
+/// text, a picture or a sound as a data URL. only ever a file inside the library.
+pub fn file_json(fraytools: &Path, rel: &str) -> Result<String, String> {
+    use base64::Engine;
+    let dir = fraytools.parent().ok_or_else(|| "project path has no parent".to_string())?;
+    let lib = std::fs::canonicalize(dir.join("library")).map_err(|e| e.to_string())?;
+    let path = std::fs::canonicalize(dir.join(rel)).map_err(|e| format!("{rel}: {e}"))?;
+    if !path.starts_with(&lib) { return Err(format!("{rel} is not in this project's library")); }
+    let bytes = std::fs::read(&path).map_err(|e| format!("{rel}: {e}"))?;
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+    let media = match ext.as_str() { "png" => Some("image/png"), "jpg" | "jpeg" => Some("image/jpeg"), "wav" => Some("audio/wav"), "ogg" => Some("audio/ogg"), "mp3" => Some("audio/mpeg"), _ => None };
+    let meta: Value = std::fs::read_to_string(format!("{}.meta", path.display())).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);
+    let mut out = json!({ "path": rel, "size": bytes.len(), "id": meta["id"], "guid": meta["guid"] });
+    match media {
+        Some(kind) => out["url"] = json!(format!("data:{kind};base64,{}", base64::engine::general_purpose::STANDARD.encode(&bytes))),
+        // (an entity is megabytes of structure: it is opened as its animations, not read as text)
+        None if ext == "entity" => out["text"] = Value::Null,
+        None => out["text"] = json!(String::from_utf8_lossy(&bytes)),
+    }
+    Ok(out.to_string())
+}
+
+/// the project's scripts, and of them the settings script (the one that defines the modes) and
+/// the one that lists the trails, each with its code less its comments.
+type Found = Option<(PathBuf, String)>;
+fn trail_scripts(lib: &Path) -> (Vec<PathBuf>, Found, Found) {
+    let mut scripts = Vec::new();
+    walk(&lib.join("scripts"), "hx", &mut scripts);
+    let (mut controller, mut lister): (Found, Found) = (None, None);
+    for path in &scripts {
+        let Ok(text) = std::fs::read_to_string(path) else { continue };
+        let code = strip_comments(&text);
+        if code.contains("function modeChanges(") {
+            controller.get_or_insert((path.clone(), code));
+        } else if code.contains("exports.trails") && list_after(&code, "exports.trails").is_some() {
+            lister.get_or_insert((path.clone(), code));
+        }
+    }
+    (scripts, controller, lister)
+}
+
+/// the text with every comment blanked out, byte for byte, so a place found in it is the same
+/// place in the text itself.
+fn blank_comments(text: &str) -> String {
+    let b = text.as_bytes();
+    let mut out = b.to_vec();
+    let mut i = 0;
+    while i < b.len() {
+        let c = b[i];
+        if c == b'"' || c == b'\'' {
+            i += 1;
+            while i < b.len() && b[i] != c { if b[i] == b'\\' { i += 1; } i += 1; }
+            i += 1;
+        } else if c == b'/' && b.get(i + 1) == Some(&b'/') {
+            while i < b.len() && b[i] != b'\n' { out[i] = b' '; i += 1; }
+        } else if c == b'/' && b.get(i + 1) == Some(&b'*') {
+            while i < b.len() && !(b[i] == b'*' && b.get(i + 1) == Some(&b'/')) { if b[i] != b'\n' { out[i] = b' '; } i += 1; }
+            for slot in out.iter_mut().take(i + 2).skip(i) { *slot = b' '; }
+            i += 2;
+        } else { i += 1; }
+    }
+    String::from_utf8(out).unwrap_or_else(|_| text.to_string())
+}
+
+/// the script with one more entry at the end of its trail list, set out like the entries
+/// already there. None when the list is not found.
+fn with_entry_added(text: &str, entry: &str) -> Option<String> {
+    let code = blank_comments(text);
+    let at = code.find("exports.trails")?;
+    let open = at + code[at..].find('[')?;
+    if !code[at + "exports.trails".len()..open].trim().starts_with('=') || code[at + "exports.trails".len()..open].trim() != "=" { return None; }
+    let close = open + bracketed(&code, open)?.len() - 1;
+    // after the last thing written in the list (an entry, or the bracket of an empty list)
+    let last = code[..close].rfind(|c: char| !c.is_whitespace())?;
+    let line = &text[text[..last].rfind('\n').map_or(0, |n| n + 1)..];
+    let indent: String = if last == open { "\t\t".into() } else { line.chars().take_while(|c| *c == ' ' || *c == '\t').collect() };
+    let lead = if last == open || code.as_bytes()[last] == b',' { "" } else { "," };
+    Some(format!("{}{lead}\n{indent}{entry}{}", &text[..=last], &text[last + 1..]))
+}
+
+/// the fields the editor may set, by the list they are in: only ones an entity file already
+/// holds for that kind of thing, so a saved file is one FrayTools reads as its own.
+fn settable(list: &str, key: &str, value: &Value) -> bool {
+    match (list, key) {
+        ("layers", "hidden" | "locked") => value.is_boolean(),
+        ("layers", "name") => value.is_string(),
+        ("keyframes", "length") => value.as_u64().is_some_and(|n| n >= 1),
+        ("symbols", "x" | "y" | "scaleX" | "scaleY" | "rotation" | "pivotX" | "pivotY" | "alpha") => value.is_number(),
+        _ => false,
+    }
+}
+
+/// where the object that holds `"$id": "<id>"` starts and ends in an entity's text.
+fn object_span(text: &str, id: &str) -> Option<(usize, usize)> {
+    let at = [format!("\"$id\": \"{id}\""), format!("\"$id\":\"{id}\"")].iter().find_map(|k| text.find(k.as_str()))?;
+    let b = text.as_bytes();
+    // the brace that opens it is the nearest one before the id that is still open at the id
+    let mut open = at;
+    for _ in 0..64 {
+        open = text[..open].rfind('{')?;
+        let (mut depth, mut i, mut at_id) = (0i32, open, -1i32);
+        while i < b.len() {
+            if i == at { at_id = depth; }
+            match b[i] {
+                b'"' => { i += 1; while i < b.len() && b[i] != b'"' { if b[i] == b'\\' { i += 1; } i += 1; } }
+                b'{' | b'[' => depth += 1,
+                b'}' | b']' => { depth -= 1; if depth == 0 { break; } }
+                _ => {}
+            }
+            i += 1;
+        }
+        if at_id == 1 && i < b.len() { return Some((open, i + 1)); }
+    }
+    None
+}
+
+/// an object's text with one of its own fields set to `value` (already written as JSON): the
+/// value is swapped where the field is, or the field is added at the object's end. everything
+/// else in the text stays as it is.
+fn with_field(object: &str, key: &str, value: &str) -> String {
+    let b = object.as_bytes();
+    let (mut depth, mut i) = (0i32, 0usize);
+    let name = format!("\"{key}\"");
+    while i < b.len() {
+        match b[i] {
+            b'"' => {
+                let start = i;
+                i += 1;
+                while i < b.len() && b[i] != b'"' { if b[i] == b'\\' { i += 1; } i += 1; }
+                if depth == 1 && &object[start..=i.min(b.len() - 1)] == name.as_str() {
+                    let after = &object[i + 1..];
+                    if after.trim_start().starts_with(':') {
+                        // the value runs from after the colon to the comma or brace that ends the field
+                        let from = i + 1 + after.find(':').unwrap_or(0) + 1;
+                        let from = from + object[from..].len() - object[from..].trim_start().len();
+                        let (mut d, mut j) = (0i32, from);
+                        while j < b.len() {
+                            match b[j] {
+                                b'"' => { j += 1; while j < b.len() && b[j] != b'"' { if b[j] == b'\\' { j += 1; } j += 1; } }
+                                b'{' | b'[' => d += 1,
+                                b'}' | b']' if d == 0 => break,
+                                b'}' | b']' => d -= 1,
+                                b',' if d == 0 => break,
+                                _ => {}
+                            }
+                            j += 1;
+                        }
+                        let end = from + object[from..j].trim_end().len();
+                        return format!("{}{value}{}", &object[..from], &object[end..]);
+                    }
+                }
+            }
+            b'{' | b'[' => depth += 1,
+            b'}' | b']' => depth -= 1,
+            _ => {}
+        }
+        i += 1;
+    }
+    // not there: after the last field, set out as the others are
+    let close = object.rfind('}').unwrap_or(object.len());
+    let last = object[..close].trim_end().len();
+    let spaced = object.contains("\": ");
+    let indent: String = object.find('"').map(|q| object[..q].rsplit('\n').next().unwrap_or("").to_string()).filter(|w| w.chars().all(char::is_whitespace)).unwrap_or_default();
+    let lead = if object.contains('\n') { format!(",\n{indent}") } else { ",".to_string() };
+    format!("{}{lead}\"{key}\":{}{value}{}", &object[..last], if spaced { " " } else { "" }, &object[last..])
+}
+
+/// changes to one entity: each `{ list, id, set: { field: value } }` sets fields of the layer,
+/// keyframe or symbol with that id. the values are changed where they stand in the file's
+/// text, so not one other byte of it differs (an entity is megabytes of someone's work, and a
+/// file written out afresh would reorder its keys and reround its numbers).
+fn save_entity(fraytools: &Path, stem: &str, changes: &[&Value]) -> Result<String, String> {
+    let dir = fraytools.parent().ok_or_else(|| "project path has no parent".to_string())?;
+    let mut files = Vec::new();
+    walk(&dir.join("library").join("entities"), "entity", &mut files);
+    let path = files.iter().find(|p| p.file_stem().and_then(|s| s.to_str()) == Some(stem)).ok_or_else(|| format!("no entity named {stem} in this project"))?;
+    let mut text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let entity: Value = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+    for change in changes {
+        let (Some(list), Some(id), Some(set)) = (change["list"].as_str(), change["id"].as_str(), change["set"].as_object()) else { return Err("an entity change needs a list, an id and what to set".into()) };
+        if !entity[list].as_array().is_some_and(|a| a.iter().any(|v| v["$id"].as_str() == Some(id))) { return Err(format!("{stem} has nothing in its {list} with the id {id}")); }
+        for (key, value) in set {
+            if !settable(list, key, value) { return Err(format!("{key} of {list} is not something the editor sets")); }
+            let (from, to) = object_span(&text, id).ok_or_else(|| format!("the {list} entry {id} was not found in the file's text"))?;
+            let changed = with_field(&text[from..to], key, &serde_json::to_string(value).map_err(|e| e.to_string())?);
+            text.replace_range(from..to, &changed);
+        }
+    }
+    // what is written must still be an entity
+    serde_json::from_str::<Value>(&text).map_err(|e| format!("the change would have broken {}: {e}", path.display()))?;
+    std::fs::write(path, text).map_err(|e| format!("write {}: {e}", path.display()))?;
+    Ok(path.strip_prefix(dir).unwrap_or(path).display().to_string())
+}
+
+/// writes an edit from the viewer into the project. `{ file, text }` replaces one of the
+/// project's scripts whole; `{ old, new }` replaces one trail entry where the listing script
+/// writes it; `{ add }` puts one more entry at the end of its list; `{ batch: [...] }` does
+/// several of those, in order; `{ entity, list, id, set }` sets fields of a layer, keyframe or
+/// symbol in an entity. nothing outside the project's scripts and entities is ever written.
+pub fn save(fraytools: &Path, edit: &Value) -> Result<String, String> {
+    if let Some(batch) = edit["batch"].as_array() {
+        let mut files: Vec<String> = Vec::new();
+        // changes to an entity are made together, so its file is read and written once
+        let mut by_entity: BTreeMap<String, Vec<&Value>> = BTreeMap::new();
+        for one in batch {
+            match one["entity"].as_str() {
+                Some(stem) => by_entity.entry(stem.to_string()).or_default().push(one),
+                None => { let f = save(fraytools, one)?; if !files.contains(&f) { files.push(f); } }
+            }
+        }
+        for (stem, changes) in by_entity { files.push(save_entity(fraytools, &stem, &changes)?); }
+        return if files.is_empty() { Err("nothing to save".into()) } else { Ok(files.join(", ")) };
+    }
+    if let Some(stem) = edit["entity"].as_str() { return save_entity(fraytools, stem, &[edit]); }
+    let dir = fraytools.parent().ok_or_else(|| "project path has no parent".to_string())?;
+    let (scripts, _, lister) = trail_scripts(&dir.join("library"));
+    let write = |path: &Path, text: &str| std::fs::write(path, text).map_err(|e| format!("write {}: {e}", path.display()));
+    if let (Some(file), Some(text)) = (edit["file"].as_str(), edit["text"].as_str()) {
+        let path = scripts.iter().find(|p| p.strip_prefix(dir).is_ok_and(|rel| rel == Path::new(file)))
+            .ok_or_else(|| format!("{file} is not one of this project's scripts"))?;
+        write(path, text)?;
+        return Ok(file.to_string());
+    }
+    let (path, _) = lister.ok_or_else(|| "no script in this project lists trails".to_string())?;
+    let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+    let rel = path.strip_prefix(dir).unwrap_or(&path).display().to_string();
+    if let Some(entry) = edit["add"].as_str() {
+        let added = with_entry_added(&text, entry.trim()).ok_or_else(|| format!("the trail list was not found in {rel}, so the new entry was not written"))?;
+        write(&path, &added)?;
+        return Ok(rel);
+    }
+    let (Some(old), Some(new)) = (edit["old"].as_str(), edit["new"].as_str()) else { return Err("nothing to save".into()) };
+    if text.matches(old).count() != 1 {
+        return Err(format!("the entry is not written in {rel} exactly as shown (a comment inside it, or the same entry twice): edit that file itself"));
+    }
+    write(&path, &text.replacen(old, new, 1))?;
+    Ok(rel)
+}
+
+fn box_key(name: &str) -> String {
+    name.rsplit('.').next().unwrap_or(name).to_uppercase().replace("BOX", "").replace('_', "")
+}
+
+/// a listed move as the entity holds it: per frame, the pictures shown and every collision
+/// box, by box type. also the asset ids of the pictures it shows.
+fn move_data(entities: &[(PathBuf, Value)], name: &str) -> Option<(Value, Vec<String>, Option<(String, String)>)> {
+    // the entity whose animation of this name places custom boxes, else the first with the name
+    let has = |e: &Value| e["animations"].as_array().is_some_and(|a| a.iter().any(|x| x["name"].as_str() == Some(name)));
+    let (path, entity) = entities.iter().filter(|(_, e)| has(e))
+        .max_by_key(|(_, e)| custom_boxes(e, name))?;
+    let anim = entity["animations"].as_array()?.iter().find(|a| a["name"].as_str() == Some(name))?;
+    let (mut data, images) = animation_data(entity, anim)?;
+    data["entity"] = json!(path.file_stem().and_then(|s| s.to_str()).unwrap_or(""));
+    data["entityId"] = entity["id"].clone();
+    data["name"] = json!(name);
+    let costume = entity["paletteMap"]["paletteCollection"].as_str().zip(entity["paletteMap"]["paletteMap"].as_str())
+        .map(|(c, m)| (c.to_string(), m.to_string()));
+    Some((data, images, costume))
+}
+
+/// one animation of an entity. per frame: the pictures shown (`frames`, indexing `syms`), each
+/// collision box's corners (`boxes`) and the box as the entity states it (`raw`), by box type,
+/// and the top of its hurt boxes (`hurtTop`).
+fn animation_data(entity: &Value, anim: &Value) -> Option<(Value, Vec<String>)> {
+    let by_id = |key: &str| -> HashMap<&str, &Value> {
+        entity[key].as_array().map(|a| a.iter().filter_map(|v| v["$id"].as_str().map(|id| (id, v))).collect()).unwrap_or_default()
+    };
+    let (layers, keyframes, symbols) = (by_id("layers"), by_id("keyframes"), by_id("symbols"));
+    let mut syms: Vec<Value> = Vec::new();
+    let mut frames: Vec<Vec<usize>> = Vec::new();
+    let mut boxes: BTreeMap<String, Vec<Value>> = BTreeMap::new();
+    let mut raw: BTreeMap<String, Vec<Value>> = BTreeMap::new();
+    let mut images: Vec<String> = Vec::new();
+    // the top of each frame's hurt boxes: where the game puts the fighter's head on that frame
+    let mut hurt_top: Vec<Option<f64>> = Vec::new();
+    let mut total = 0usize;
+    // every layer as the file has it, in the file's order: its keyframes (where each starts, how
+    // long it holds, the symbol it shows, a label's name, a frame script's code) for the timeline
+    let mut all_layers: Vec<Value> = Vec::new();
+    for lid in anim["layers"].as_array()? {
+        let Some(layer) = lid.as_str().and_then(|id| layers.get(id)) else { continue };
+        let mut start = 0u64;
+        let frames_of: Vec<Value> = layer["keyframes"].as_array().into_iter().flatten().filter_map(|k| k.as_str().and_then(|id| keyframes.get(id))).map(|kf| {
+            let length = kf["length"].as_u64().unwrap_or(1);
+            let symbol = kf["symbol"].as_str().and_then(|id| symbols.get(id)).map(|s| (*s).clone()).unwrap_or(Value::Null);
+            let one = json!({ "id": kf["$id"], "start": start, "length": length, "symbol": symbol, "name": kf["name"], "code": kf["code"], "tweened": kf["tweened"] });
+            start += length;
+            one
+        }).collect();
+        let meta = layer["pluginMetadata"].as_object().and_then(|m| m.values().next());
+        let kind = meta.and_then(|m| ["collisionBoxType", "pointType", "containerType", "lineSegmentType"].iter().find_map(|k| m[*k].as_str()));
+        all_layers.push(json!({ "id": layer["$id"], "name": layer["name"], "type": layer["type"], "hidden": layer["hidden"].as_bool().unwrap_or(false),
+            "locked": layer["locked"].as_bool().unwrap_or(false), "kind": kind, "keyframes": frames_of }));
+        let kind = layer["type"].as_str().unwrap_or("");
+        let box_type = layer["pluginMetadata"].as_object().and_then(|m| m.values().find_map(|v| v["collisionBoxType"].as_str()));
+        let mut at = 0usize;
+        for kid in layer["keyframes"].as_array().into_iter().flatten() {
+            let Some(kf) = kid.as_str().and_then(|id| keyframes.get(id)) else { continue };
+            let length = kf["length"].as_u64().unwrap_or(1) as usize;
+            let sym = kf["symbol"].as_str().and_then(|id| symbols.get(id));
+            let num = |s: &Value, k: &str, d: f64| s[k].as_f64().unwrap_or(d);
+            if let Some(s) = sym {
+                if kind == "IMAGE" && layer["hidden"].as_bool() != Some(true) {
+                    if let Some(guid) = s["imageAsset"].as_str() {
+                        if !images.iter().any(|g| g == guid) { images.push(guid.to_string()); }
+                        syms.push(json!({ "img": guid, "x": num(s, "x", 0.0), "y": num(s, "y", 0.0), "sx": num(s, "scaleX", 1.0),
+                            "sy": num(s, "scaleY", 1.0), "rot": num(s, "rotation", 0.0), "alpha": num(s, "alpha", 1.0) }));
+                        if frames.len() < at + length { frames.resize(at + length, Vec::new()); }
+                        for f in frames.iter_mut().skip(at).take(length) { f.push(syms.len() - 1); }
+                    }
+                } else if kind == "COLLISION_BOX" {
+                    if let Some(t) = box_type {
+                        let list = boxes.entry(box_key(t)).or_default();
+                        if list.len() < at + length { list.resize(at + length, Value::Null); }
+                        let corners = box_corners(s);
+                        for slot in list.iter_mut().skip(at).take(length) { *slot = corners.clone(); }
+                        if t == "HURT_BOX" {
+                            let top = corners.as_array().into_iter().flatten().filter_map(|c| c[1].as_f64()).fold(f64::INFINITY, f64::min);
+                            if hurt_top.len() < at + length { hurt_top.resize(at + length, None); }
+                            for slot in hurt_top.iter_mut().skip(at).take(length) { *slot = Some(slot.map_or(top, |was| was.min(top))); }
+                        }
+                        let stated = json!({ "x": num(s, "x", 0.0), "y": num(s, "y", 0.0), "width": num(s, "scaleX", 0.0), "height": num(s, "scaleY", 0.0),
+                            "pivotX": num(s, "pivotX", 0.0), "pivotY": num(s, "pivotY", 0.0), "rotation": num(s, "rotation", 0.0) });
+                        let list = raw.entry(box_key(t)).or_default();
+                        if list.len() < at + length { list.resize(at + length, Value::Null); }
+                        for slot in list.iter_mut().skip(at).take(length) { *slot = stated.clone(); }
+                    }
+                }
+            }
+            at += length;
+        }
+        total = total.max(at);
+    }
+    frames.resize(total, Vec::new());
+    hurt_top.resize(total, None);
+    for list in boxes.values_mut().chain(raw.values_mut()) { list.resize(total, Value::Null); }
+    Some((json!({ "total": total, "syms": syms, "frames": frames, "boxes": boxes, "raw": raw, "hurtTop": hurt_top, "layers": all_layers }), images))
+}
+
+/// what the page needs to run the project's own trail scripts instead of guessing what they
+/// draw: every scripted object the manifest declares (by content id, as written), which of
+/// them the settings script is, the pictures of each entity those scripts name, and the
+/// numbers in the stats script of the fighter whose script lists the trails.
+/// which script each thing the manifest declares is run by: content id -> the script's path from
+/// the project's folder. (an error the game reports names the content it happened in.)
+fn content_scripts(lib: &Path, project: &Path) -> Value {
+    let read = |p: &Path| std::fs::read_to_string(p).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok());
+    let mut by_id: BTreeMap<String, String> = BTreeMap::new();
+    fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
+        for e in std::fs::read_dir(dir).into_iter().flatten().flatten() { let p = e.path(); if p.is_dir() { walk(&p, out); } else if p.extension().is_some_and(|x| x == "hx") { out.push(p); } }
+    }
+    let mut scripts = Vec::new();
+    walk(lib, &mut scripts);
+    for path in scripts {
+        if let Some(id) = read(&PathBuf::from(format!("{}.meta", path.display()))).and_then(|m| m["id"].as_str().map(str::to_string)) {
+            by_id.insert(id, path.strip_prefix(project).unwrap_or(&path).display().to_string().replace('\\', "/"));
+        }
+    }
+    let manifest = read(&lib.join("manifest.json")).unwrap_or(Value::Null);
+    let mut out = serde_json::Map::new();
+    for c in manifest["content"].as_array().into_iter().flatten() {
+        if let (Some(id), Some(path)) = (c["id"].as_str(), c["scriptId"].as_str().and_then(|s| by_id.get(s))) { out.insert(id.to_string(), json!(path)); }
+    }
+    Value::Object(out)
+}
+
+fn run_data(lib: &Path, scripts: &[PathBuf], controller: Option<&Path>, lister: &Path, listed: &[String], moves: &BTreeMap<String, Value>,
+            entities: &[(PathBuf, Value)]) -> (Value, Vec<String>, Vec<String>) {
+    let mut problems: Vec<String> = Vec::new();
+    let read = |p: &Path| std::fs::read_to_string(p).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok());
+    let meta_id = |p: &Path| read(&PathBuf::from(format!("{}.meta", p.display()))).and_then(|m| m["id"].as_str().map(str::to_string));
+    let script_of = |id: &str| scripts.iter().find(|p| meta_id(p).as_deref() == Some(id));
+    let manifest = read(&lib.join("manifest.json")).unwrap_or(Value::Null);
+    let content: Vec<&Value> = manifest["content"].as_array().into_iter().flatten().collect();
+
+    let mut objects = serde_json::Map::new();
+    let mut paths = serde_json::Map::new();
+    let project = lib.parent().unwrap_or(lib);
+    for c in content.iter().filter(|c| c["type"].as_str() == Some("customApiObject")) {
+        let (Some(id), Some(path)) = (c["id"].as_str(), c["scriptId"].as_str().and_then(script_of)) else { continue };
+        if let Ok(code) = std::fs::read_to_string(path) {
+            objects.insert(id.to_string(), json!(code));
+            paths.insert(id.to_string(), json!(path.strip_prefix(project).unwrap_or(path).display().to_string()));
+        }
+    }
+    let content_of = |path: &Path| meta_id(path).and_then(|sid| content.iter().find(|c| c["scriptId"].as_str() == Some(sid.as_str())).copied());
+    let start = controller.and_then(content_of).and_then(|c| c["id"].as_str().map(str::to_string));
+    if start.is_none() { problems.push("the manifest declares no object for the settings script, so the trails are not run".into()); }
+
+    let mut stats = serde_json::Map::new();
+    match content_of(lister).and_then(|c| c["objectStatsId"].as_str()).and_then(script_of).and_then(|p| std::fs::read_to_string(p).ok()) {
+        Some(text) => for line in strip_comments(&text).lines() {
+            let Some((key, value)) = line.split_once(':') else { continue };
+            let key = key.trim();
+            if key.is_empty() || !key.chars().all(|c| c.is_alphanumeric() || c == '_') { continue; }
+            if let Ok(n) = value.trim().trim_end_matches(',').trim().parse::<f64>() { stats.insert(key.to_string(), json!(n)); }
+        },
+        None => problems.push("the stats of the fighter whose script lists the trails are unread, so it is run at scale 1 with no body height".into()),
+    }
+
+    // an entity is one the scripts draw with when they (or the list) name its id in quotes
+    let mut named = listed.join("\n");
+    for code in objects.values() { named.push_str(&strip_comments(code.as_str().unwrap_or(""))); }
+    let mut sprites = serde_json::Map::new();
+    let mut images: Vec<String> = Vec::new();
+    for (_, entity) in entities {
+        let Some(id) = entity["id"].as_str() else { continue };
+        if id.is_empty() || !named.contains(&format!("\"{id}\"")) { continue; }
+        let all: Vec<&Value> = entity["animations"].as_array().into_iter().flatten().collect();
+        // an entity that holds listed moves is drawn with those; any other, with all it has
+        let is_move = |a: &&Value| a["name"].as_str().is_some_and(|n| moves.contains_key(n));
+        let shown: Vec<&Value> = if all.iter().any(&is_move) { all.iter().copied().filter(&is_move).collect() } else { all };
+        let mut animations = serde_json::Map::new();
+        for anim in shown {
+            let (Some(name), Some((data, used))) = (anim["name"].as_str(), animation_data(entity, anim)) else { continue };
+            for g in used { if !images.contains(&g) { images.push(g); } }
+            animations.insert(name.to_string(), data);
+        }
+        sprites.insert(id.to_string(), Value::Object(animations));
+    }
+    // the fighter whose script lists the trails, by the id the game knows it by
+    let fighter = content_of(lister).and_then(|c| c["id"].as_str());
+    (json!({ "objects": objects, "paths": paths, "start": start, "fighter": fighter, "stats": stats, "sprites": sprites }), images, problems)
+}
+
+/// `0xAARRGGBB` as its red, green and blue.
+fn rgb(hex: &str) -> Option<[u8; 3]> {
+    let n = u32::from_str_radix(hex.trim_start_matches("0x").trim_start_matches("0X"), 16).ok()?;
+    Some([(n >> 16) as u8, (n >> 8) as u8, n as u8])
+}
+
+/// a PNG with each swapped colour replaced, or None when nothing in it changes.
+fn recolour(png: &[u8], swap: &HashMap<[u8; 3], [u8; 3]>) -> Option<Vec<u8>> {
+    if swap.is_empty() { return None; }
+    let mut img = image::load_from_memory(png).ok()?.to_rgba8();
+    let mut changed = false;
+    for px in img.pixels_mut() {
+        if px[3] == 0 { continue; }
+        if let Some(to) = swap.get(&[px[0], px[1], px[2]]) { px.0[..3].copy_from_slice(to); changed = true; }
+    }
+    if !changed { return None; }
+    let mut out = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgba8(img).write_to(&mut out, image::ImageFormat::Png).ok()?;
+    Some(out.into_inner())
+}
+
+/// how many frames of the animation carry a custom box, for choosing between entities.
+fn custom_boxes(entity: &Value, name: &str) -> usize {
+    let Some(anim) = entity["animations"].as_array().and_then(|a| a.iter().find(|x| x["name"].as_str() == Some(name))) else { return 0 };
+    let ids: Vec<&str> = anim["layers"].as_array().into_iter().flatten().filter_map(|l| l.as_str()).collect();
+    entity["layers"].as_array().into_iter().flatten()
+        .filter(|l| l["$id"].as_str().is_some_and(|id| ids.contains(&id)))
+        .filter(|l| l["pluginMetadata"].as_object().is_some_and(|m| m.values().any(|v| v["collisionBoxType"].as_str().is_some_and(|t| t.contains("CUSTOM")))))
+        .map(|l| l["keyframes"].as_array().map_or(0, |k| k.len())).sum()
+}
+
+/// a collision box's four corners in animation units: its rectangle turned about its pivot.
+fn box_corners(s: &Value) -> Value {
+    let n = |k: &str, d: f64| s[k].as_f64().unwrap_or(d);
+    let (x, y, w, h, px, py) = (n("x", 0.0), n("y", 0.0), n("scaleX", 0.0), n("scaleY", 0.0), n("pivotX", 0.0), n("pivotY", 0.0));
+    let (sin, cos) = n("rotation", 0.0).to_radians().sin_cos();
+    let corner = |cx: f64, cy: f64| json!([
+        ((x + px + (cx - px) * cos - (cy - py) * sin) * 100.0).round() / 100.0,
+        ((y + py + (cx - px) * sin + (cy - py) * cos) * 100.0).round() / 100.0,
+    ]);
+    json!([corner(0.0, 0.0), corner(w, 0.0), corner(w, h), corner(0.0, h)])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const CONTROLLER: &str = r#"
+// self.exports.trails = [ { move: "in_a_comment" } ];
+function settingsFor(asked, mode) {
+    return {
+        frontBox: pick(asked.frontBox, mode.frontBox, CollisionBoxType.CUSTOMB),    // in front
+        backBox: pick(asked.backBox, mode.backBox, CollisionBoxType.CUSTOMA),
+        length: pick(asked.length, mode.length, 12),
+        ahead: pick(asked.ahead, mode.ahead, pick(asked.length, mode.length, 0)),
+    };
+}
+function modeChanges(mode) {
+    switch (mode) {
+        case "PLAIN": return {};
+        case "SWING": return { shape: "sword", length: 3,
+            fade: [[0, 1], [1, 0]] };
+    }
+    return null;
+}
+"#;
+    const SCRIPT: &str = r#"
+function initialize() {
+    self.exports.trailDefaults = { backBox: CollisionBoxType.CUSTOMC };
+    self.exports.trails = [
+        { move: "swing", mode: "SWING", length: 5, colors: [0xFF, 0x00] },   // a note, with a comma
+        { move: "missing", mode: "NOPE" }
+    ];
+}
+"#;
+
+    #[test]
+    fn reads_modes_and_fallbacks_from_the_settings_script() {
+        let code = strip_comments(CONTROLLER);
+        let modes = parse_modes(&code);
+        assert_eq!(modes.keys().collect::<Vec<_>>(), ["PLAIN", "SWING"]);
+        assert_eq!(fields(&modes["SWING"]), [("shape".into(), "\"sword\"".into()), ("length".into(), "3".into()), ("fade".into(), "[[0, 1], [1, 0]]".into())]);
+        let fallbacks = parse_fallbacks(&code);
+        assert_eq!(fallbacks["frontBox"], "CollisionBoxType.CUSTOMB");
+        assert_eq!(fallbacks["length"], "12");
+        assert_eq!(fallbacks["ahead"], "pick(asked.length, mode.length, 0)");
+    }
+
+    #[test]
+    fn reads_the_list_and_ignores_comments() {
+        assert!(list_after(&strip_comments(CONTROLLER), "exports.trails").is_none());
+        let list = list_after(&strip_comments(SCRIPT), "exports.trails").unwrap();
+        assert_eq!(list.len(), 2);
+        assert_eq!(fields(&list[0])[3], ("colors".to_string(), "[0xFF, 0x00]".to_string()));
+    }
+
+    #[test]
+    fn box_types_match_across_the_two_spellings() {
+        assert_eq!(box_key("CollisionBoxType.CUSTOMB"), box_key("CUSTOM_BOX_B"));
+        assert_ne!(box_key("CollisionBoxType.CUSTOMA"), box_key("CUSTOM_BOX_B"));
+    }
+
+    #[test]
+    fn a_project_reads_end_to_end() {
+        let root = std::env::temp_dir().join(format!("peptide_trail_view_{}", std::process::id()));
+        let lib = root.join("library");
+        for d in ["scripts/Trail", "scripts/Hero", "entities", "sprites"] { std::fs::create_dir_all(lib.join(d)).unwrap(); }
+        std::fs::write(lib.join("scripts/Trail/TrailController.hx"), CONTROLLER).unwrap();
+        std::fs::write(lib.join("scripts/Hero/Script.hx"), SCRIPT).unwrap();
+        // the manifest ties a scripted object to the settings script, and the fighter to its stats
+        std::fs::write(lib.join("scripts/Trail/TrailController.hx.meta"), json!({ "id": "settingsScript" }).to_string()).unwrap();
+        std::fs::write(lib.join("scripts/Hero/Script.hx.meta"), json!({ "id": "heroScript" }).to_string()).unwrap();
+        std::fs::write(lib.join("scripts/Hero/Stats.hx"), "{\n\tbaseScaleX: 1.5,   // drawn bigger\n\tname: \"hero\",\n}").unwrap();
+        std::fs::write(lib.join("scripts/Hero/Stats.hx.meta"), json!({ "id": "heroStats" }).to_string()).unwrap();
+        std::fs::write(lib.join("manifest.json"), json!({ "content": [
+            { "id": "hero", "type": "character", "scriptId": "heroScript", "objectStatsId": "heroStats" },
+            { "id": "trail", "type": "customApiObject", "scriptId": "settingsScript" },
+        ] }).to_string()).unwrap();
+        let meta = |t: &str| json!({ "com.fraymakers.FraymakersMetadata": { "collisionBoxType": t, "index": 0 } });
+        let entity = json!({
+            "animations": [{ "name": "swing", "layers": ["art", "front", "back"] }],
+            "layers": [
+                { "$id": "art", "type": "IMAGE", "keyframes": ["a1"] },
+                { "$id": "front", "type": "COLLISION_BOX", "pluginMetadata": meta("CUSTOM_BOX_B"), "keyframes": ["gap", "b1"] },
+                { "$id": "back", "type": "COLLISION_BOX", "pluginMetadata": meta("CUSTOM_BOX_C"), "keyframes": ["c1"] },
+            ],
+            "keyframes": [
+                { "$id": "a1", "length": 3, "symbol": "pic" }, { "$id": "gap", "length": 1, "symbol": null },
+                { "$id": "b1", "length": 2, "symbol": "box" }, { "$id": "c1", "length": 3, "symbol": "box" },
+            ],
+            "symbols": [
+                { "$id": "pic", "imageAsset": "guid-1", "x": -4, "y": -8, "scaleX": 1, "scaleY": 1, "rotation": 0 },
+                { "$id": "box", "x": 10, "y": 0, "scaleX": 20, "scaleY": 4, "pivotX": 10, "pivotY": 2, "rotation": 90 },
+            ],
+        });
+        std::fs::write(lib.join("entities/Hero.entity"), entity.to_string()).unwrap();
+        std::fs::write(lib.join("sprites/hero.png"), b"png").unwrap();
+        std::fs::write(lib.join("sprites/hero.png.meta"), json!({ "guid": "guid-1" }).to_string()).unwrap();
+
+        let view: Value = serde_json::from_str(&view_json(&root.join("hero.fraytools")).unwrap()).unwrap();
+        // an edited entry is written where the listing script has it; a script is replaced whole;
+        // a file that is not one of the project's scripts is refused
+        let project = root.join("hero.fraytools");
+        let entry = view["entries"][0]["text"].as_str().unwrap();
+        assert_eq!(save(&project, &json!({ "old": entry, "new": entry.replace("length: 5", "length: 9") })).unwrap(), "library/scripts/Hero/Script.hx");
+        save(&project, &json!({ "file": "library/scripts/Trail/TrailController.hx", "text": CONTROLLER.replace("length: 3", "length: 4") })).unwrap();
+        assert!(save(&project, &json!({ "file": "library/entities/Hero.entity", "text": "x" })).is_err());
+        assert!(save(&project, &json!({ "old": "not there", "new": "x" })).is_err());
+        // an entity's own fields: a layer hidden, a box moved; anything else is refused and the file keeps its shape
+        save(&project, &json!({ "batch": [{ "entity": "Hero", "list": "layers", "id": "front", "set": { "hidden": true } },
+            { "entity": "Hero", "list": "symbols", "id": "box", "set": { "x": 12.5 } }] })).unwrap();
+        assert!(save(&project, &json!({ "entity": "Hero", "list": "symbols", "id": "box", "set": { "imageAsset": "x" } })).is_err());
+        let hero: Value = serde_json::from_str(&std::fs::read_to_string(lib.join("entities/Hero.entity")).unwrap()).unwrap();
+        assert_eq!(hero["layers"][1]["hidden"], true);
+        assert_eq!(hero["symbols"][1]["x"], 12.5);
+        assert_eq!(hero["symbols"][1]["scaleX"], 20);
+        // set in place: a field swapped where it stands, a missing one added at the end, the rest untouched
+        assert_eq!(with_field("{\n  \"$id\": \"a\",\n  \"x\": 1.50,\n  \"y\": [1, {\"x\": 9}]\n}", "x", "2"), "{\n  \"$id\": \"a\",\n  \"x\": 2,\n  \"y\": [1, {\"x\": 9}]\n}");
+        assert_eq!(with_field("{\n  \"$id\": \"a\"\n}", "hidden", "true"), "{\n  \"$id\": \"a\",\n  \"hidden\": true\n}");
+        assert_eq!(with_field("{\"$id\":\"a\",\"x\":1}", "x", "-3.25"), "{\"$id\":\"a\",\"x\":-3.25}");
+        // a new entry goes at the end of the list, after the last one, past the comment on its line
+        save(&project, &json!({ "batch": [{ "add": "{ move: \"swing\", mode: \"PLAIN\" }" }] })).unwrap();
+        let written = std::fs::read_to_string(lib.join("scripts/Hero/Script.hx")).unwrap();
+        assert!(written.contains("{ move: \"missing\", mode: \"NOPE\" },\n        { move: \"swing\", mode: \"PLAIN\" }\n    ];"), "{written}");
+        assert!(written.contains("// a note, with a comma"), "the script's own comments stay");
+        let again: Value = serde_json::from_str(&super::view(&project, true, &["missing".to_string()]).unwrap()).unwrap();
+        // one file for the editor to show: a script as text, and nothing from outside the library
+        let script: Value = serde_json::from_str(&file_json(&project, "library/scripts/Hero/Script.hx").unwrap()).unwrap();
+        assert!(script["text"].as_str().unwrap().contains("exports.trails"));
+        assert!(file_json(&project, "hero.fraytools").is_err() && file_json(&project, "library/../../x").is_err());
+        std::fs::remove_dir_all(&root).ok();
+        let length = again["entries"][0]["settings"].as_array().unwrap().iter().find(|s| s["key"] == "length").unwrap();
+        assert_eq!(length["value"], "9");
+        assert_eq!(again["entries"].as_array().unwrap().len(), 3);
+        assert_eq!(again["entries"][2]["mode"], "PLAIN");
+        assert!(again["entries"][0]["modeText"].as_str().unwrap().contains("length: 4"));
+        assert_eq!(again["run"]["paths"]["trail"], "library/scripts/Trail/TrailController.hx");
+        // what the page lists: every animation of the move's entity, each setting's fallback and note, each mode as written
+        assert_eq!(again["animations"], json!(["swing"]));
+        assert_eq!(again["entities"][0]["file"], "Hero");
+        let kinds: Vec<(String, String)> = again["files"].as_array().unwrap().iter().map(|f| (f["path"].as_str().unwrap().to_string(), f["kind"].as_str().unwrap().to_string())).collect();
+        assert!(kinds.contains(&("library/entities/Hero.entity".into(), "entity".into())) && kinds.contains(&("library/sprites/hero.png".into(), "picture".into())), "{kinds:?}");
+        assert!(kinds.iter().all(|(p, _)| !p.ends_with(".meta")));
+        assert_eq!(again["moves"]["swing"]["name"], "swing");
+        let layers = again["moves"]["swing"]["layers"].as_array().unwrap();
+        assert_eq!(layers.iter().map(|l| l["name"].clone()).collect::<Vec<_>>().len(), 3);
+        assert_eq!((layers[1]["kind"].as_str(), layers[1]["hidden"].as_bool()), (Some("CUSTOM_BOX_B"), Some(true)));
+        assert_eq!((layers[1]["keyframes"][1]["start"].as_u64(), layers[1]["keyframes"][1]["symbol"]["x"].as_f64()), (Some(1), Some(12.5)));
+        assert_eq!(again["fallbacks"]["length"], "12");
+        assert_eq!(again["notes"]["frontBox"], "in front");
+        assert!(again["modeTexts"]["SWING"].as_str().unwrap().contains("shape: \"sword\""));
+        assert!(again["problems"].as_array().unwrap().iter().any(|p| p.as_str().unwrap().contains("named missing")), "an animation asked for that is not there is said");
+        assert_eq!(view["entries"].as_array().unwrap().len(), 2);
+        let swing = &view["entries"][0];
+        assert_eq!(swing["front"], "CUSTOMB");
+        assert_eq!(swing["back"], "CUSTOMC", "the character's defaults come before the settings script's fallback");
+        let length = swing["settings"].as_array().unwrap().iter().find(|s| s["key"] == "length").unwrap();
+        assert_eq!((length["value"].as_str(), length["from"].as_str()), (Some("5"), Some("entry")));
+        let data = &view["moves"]["swing"];
+        assert_eq!(data["total"], 3);
+        assert!(data["boxes"]["CUSTOMB"][0].is_null());
+        // a 20 by 4 box turned a quarter turn about its middle stands upright
+        assert_eq!(data["boxes"]["CUSTOMB"][1], json!([[22.0, -8.0], [22.0, 12.0], [18.0, 12.0], [18.0, -8.0]]));
+        assert!(view["images"]["guid-1"].as_str().unwrap().starts_with("data:image/png;base64,"));
+        // what the page runs: the settings script as written, under the id the manifest gives it,
+        // the box as the entity states it, and the fighter's own numbers
+        assert_eq!(view["run"]["start"], "trail");
+        assert!(view["run"]["objects"]["trail"].as_str().unwrap().contains("in_a_comment"), "the script is handed over whole");
+        assert_eq!(view["run"]["stats"], json!({ "baseScaleX": 1.5 }));
+        assert_eq!(data["raw"]["CUSTOMB"][1], json!({ "x": 10.0, "y": 0.0, "width": 20.0, "height": 4.0, "pivotX": 10.0, "pivotY": 2.0, "rotation": 90.0 }));
+        assert!(view["problems"].as_array().unwrap().is_empty());
+        let missing = &view["entries"][1];
+        assert_eq!(missing["notes"].as_array().unwrap().len(), 2, "an unknown mode and a move no entity has are both said");
+    }
+}
