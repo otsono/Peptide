@@ -4,8 +4,8 @@
 //! with a tick on each one showing, the same list the editor's own View button gives. choosing
 //! one tells the page, and the page says back what is showing now.
 //!
-//! other systems have no menu bar here yet: there the editor's View button and its context menus
-//! are the way.
+//! other systems give the app no menu bar of its own: there the editor's own bar carries File,
+//! Edit and View (the page's `appMenu`), with the same choices and keys.
 #![cfg(target_os = "macos")]
 
 use objc2::rc::Retained;
