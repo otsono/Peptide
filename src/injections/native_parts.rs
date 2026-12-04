@@ -39,6 +39,11 @@ pub const FPS_LIMITER_FIX: &str = "fps-limiter-fix";
 /// with no injections at all still shows them.
 pub const MORE_HSCRIPT_ERRORS: &str = "more-hscript-errors";
 
+/// two things SSF2 redoes on every frame are done once: a fighter's pictures are recoloured
+/// for its costume when they first show, and a ground query with no options of its own shares
+/// one set where it made a new one each call. neither changes what a match computes.
+pub const ENGINE_SLOWDOWN_FIXES: &str = "engine-slowdown-fixes";
+
 /// the game's online matchmaking is switched off: its entry in the online menu is greyed out
 /// and does nothing. Peptide asks for this itself whenever an injection that changes the match
 /// is on, so a match that would fall out of step with a stranger's cannot be started. a lobby
@@ -50,6 +55,7 @@ const NATIVE_PARTS: &[NativePart] = &[
     NativePart { name: DRAW_OBJECTS_BETWEEN_TICKS, setting: "PEPTIDE_SMOOTH_OBJECTS", on: Some("1"), off: None },
     NativePart { name: FPS_LIMITER_FIX, setting: "PEPTIDE_FPS_LIMITER_FIX", on: Some("1"), off: None },
     NativePart { name: NO_MATCHMAKING, setting: "PEPTIDE_NO_MATCHMAKING", on: Some("1"), off: None },
+    NativePart { name: ENGINE_SLOWDOWN_FIXES, setting: "PEPTIDE_ENGINE_SLOWDOWN_FIXES", on: Some("1"), off: None },
     NativePart { name: MORE_HSCRIPT_ERRORS, setting: "PEPTIDE_ENGINE_LOGGING", on: None, off: Some("0") },
 ];
 

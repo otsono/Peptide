@@ -1,6 +1,7 @@
 # each built-in injection's version and a fingerprint of what it is made of.
 # written by PEPTIDE_RECORD_INJECTIONS=1 cargo test built_in_injections (src/injections/freshness.rs)
 better-rollback 1.1.1 31241e3bf8ea02aa
+fix-engine-slowdowns 1.0.0 47789d9e20980019
 fps-limiter-fix 1.0.0 7b638f975892fa50
 more-hscript-errors 1.0.0 ca6913431c1483ca
 unlocked-fps 1.0.1 2fbd13d19c915dea

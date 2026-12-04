@@ -367,6 +367,7 @@ pub fn run_conversion(opts: ConvertOptions) -> Result<ConversionSummary> {
         identities.iter().map(|i| opts.output.join(&i.id)).collect()
     };
     for dir in &lint_dirs {
+        crate::palette_gen::write_previews(dir);
         match prune_unplaced_sprites(dir) {
             Ok(0) => {}
             Ok(n) => log::info!("dropped {n} sprite(s) nothing places"),
@@ -452,7 +453,7 @@ fn prune_unplaced_sprites(dir: &Path) -> Result<usize> {
         fs::remove_file(meta)?;
         dropped += 1;
     }
-    if dropped > 0 {
+    {
         for plan in all.iter().filter(|p| named(p, "verify.json")) {
             let Some(root) = plan.parent() else { continue };
             let Ok(mut v) = fs::read_to_string(plan).map(|t| serde_json::from_str::<serde_json::Value>(&t)) else { continue };

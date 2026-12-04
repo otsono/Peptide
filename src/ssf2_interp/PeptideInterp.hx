@@ -133,5 +133,65 @@ class PeptideInterp {
         }
     }
 
+    // ---- engine slowdown fixes (a native part) ----
+    // the game asks these from its own code, compiled, so a call costs what a call of its own does.
+    // everything is made on first use: nothing here runs before the game calls it.
+
+    // the palette each picture was last recoloured with. weak, so a picture the game lets go
+    // of is forgotten with it
+    static var recoloured:flash.utils.Dictionary;
+    // whether recolouring twice with a palette gives what once does, worked out once for each
+    static var settled:flash.utils.Dictionary;
+    static var groundAsk:Dynamic;
+
+    // true when recolouring `picture` with `palette` again would change nothing: it was the
+    // last palette put on it, nothing has put the picture back since (`recolourReset`), and
+    // no colour the palette writes is one it also replaces
+    public static function recolourDone(picture:Dynamic, palette:Dynamic):Bool {
+        try {
+            if (picture == null || palette == null) return false;
+            if (recoloured == null) {
+                recoloured = new flash.utils.Dictionary(true);
+                settled = new flash.utils.Dictionary(true);
+            }
+            var once:Dynamic = untyped settled[palette];
+            if (once == null) {
+                once = settlesInOnePass(palette);
+                untyped settled[palette] = once;
+            }
+            if (once != true) return false;
+            if (untyped recoloured[picture] == palette) return true;
+            untyped recoloured[picture] = palette;
+            return false;
+        } catch (e:Dynamic) {
+            return false;
+        }
+    }
+
+    static function settlesInOnePass(palette:Dynamic):Bool {
+        var from:Array<Dynamic> = palette.colors;
+        var to:Array<Dynamic> = palette.replacements;
+        if (from == null || to == null || to.length < from.length) return false;
+        for (i in 0...from.length) {
+            if (from[i] == to[i]) continue;
+            for (j in 0...from.length) {
+                if (from[j] != to[j] && from[j] == to[i]) return false;
+            }
+        }
+        return true;
+    }
+
+    // pictures were put back to their first colours: nothing is known about any of them
+    public static function recolourReset():Void {
+        recoloured = null;
+    }
+
+    // the one set of options a ground query with none of its own reads. the query fills in
+    // the same values each time and only reads them, so every such query can share it
+    public static function groundOptions():Dynamic {
+        if (groundAsk == null) groundAsk = {};
+        return groundAsk;
+    }
+
     static function main() {}
 }

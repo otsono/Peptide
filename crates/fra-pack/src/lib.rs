@@ -73,6 +73,25 @@ fn fm_meta(v: &Value) -> Value {
     v.get("pluginMetadata").and_then(|p| p.get(FM_META)).cloned().unwrap_or_else(|| json!({}))
 }
 
+/// the plugin key Peptide keeps its own settings under on a library object: the editor carries
+/// it through a save untouched, and nothing under it reaches the package
+pub const PEPTIDE_META: &str = "com.peptide.PeptideMetadata";
+
+/// how many frames each step of a tweened keyframe holds (its `tweenStep`): 1 unless it says more
+pub fn tween_step(keyframe: &Value) -> u64 {
+    keyframe.get("pluginMetadata").and_then(|p| p.get(PEPTIDE_META)).and_then(|m| m.get("tweenStep")).and_then(Value::as_u64).filter(|n| *n >= 1).unwrap_or(1)
+}
+
+/// the layer types a tween moves
+pub fn tweens(layer_type: &str) -> bool { matches!(layer_type, "IMAGE" | "COLLISION_BOX" | "COLLISION_BODY" | "POINT" | "LINE_SEGMENT") }
+
+/// the symbol a tweened keyframe shows on frame `i` of its `len`, on the way from its own symbol
+/// to `to` (the next keyframe's, or the layer's first after its last), by its `tweenType` and step
+pub fn tween_frame(from: &Value, to: &Value, layer_type: &str, tween_type: &str, i: u64, len: u64, step: u64) -> Value {
+    let at = i - i % step.max(1);
+    if at == 0 || len == 0 { from.clone() } else { tween_symbol(from, to, layer_type, at as f64 / len as f64, Ease::of(tween_type)) }
+}
+
 fn exported(meta: &Value) -> bool {
     meta.get("export").and_then(Value::as_bool).unwrap_or(true)
 }
@@ -558,21 +577,26 @@ fn compile_entity(e: &Value, group: &str, placed: &HashMap<(String, String), Pla
                 }
                 // a tweened keyframe plays one frame per frame of its length, each eased from its
                 // own symbol toward the next keyframe's (the layer's first, after its last)
-                let tweened = k.get("tweened").and_then(Value::as_bool) == Some(true)
-                    && matches!(ltype, "IMAGE" | "COLLISION_BOX" | "COLLISION_BODY" | "POINT" | "LINE_SEGMENT");
+                let tweened = k.get("tweened").and_then(Value::as_bool) == Some(true) && tweens(ltype);
                 let len = k.get("length").and_then(Value::as_u64).unwrap_or(1);
                 let from = k.get("symbol").and_then(Value::as_str).and_then(|s| symbols.get(s).copied());
                 let to = symbol_at(ki + 1).or_else(|| symbol_at(0));
                 if let (true, true, Some(from), Some(to)) = (tweened, len > 1, from, to) {
                     let ease = Ease::of(k.get("tweenType").and_then(Value::as_str).unwrap_or("LINEAR"));
-                    kf.insert("length".into(), json!(1));
+                    // each step holds `tweenStep` frames: one, as the editor's own publish writes
+                    // a tween, unless the keyframe asks for more
+                    let step = tween_step(k);
+                    kf.insert("length".into(), json!(step.min(len)));
                     out_kfs.push(Value::Object(kf.clone()));
-                    for i in 1..len {
+                    let mut i = step;
+                    while i < len {
                         let between = tween_symbol(from, to, ltype, i as f64 / len as f64, ease);
                         let sym = compile_symbol(&between, ltype, group, placed).with_context(|| format!("{eid} {} layer {}", a["name"], l["name"]))?;
                         let mut f = kf.clone();
                         f.insert("symbol".into(), sym);
+                        f.insert("length".into(), json!(step.min(len - i)));
                         out_kfs.push(Value::Object(f));
+                        i += step;
                     }
                     continue;
                 }
@@ -770,6 +794,32 @@ mod tests {
         let x: Vec<f64> = kfs.iter().map(|k| k["symbol"]["data"][0].as_f64().unwrap()).collect();
         assert_eq!(x, vec![0.0, 2.0, 4.0, 6.0, 8.0]);
         assert_eq!(kfs[2]["symbol"]["data"][3].as_f64().unwrap(), 45.0);
+    }
+
+    #[test]
+    fn a_tween_step_holds_each_step_that_many_frames() {
+        let e = json!({
+            "id": "t", "guid": "g", "animations": [{ "name": "a", "layers": ["L"] }],
+            "layers": [{ "$id": "L", "name": "p", "type": "POINT", "keyframes": ["k1", "k2"] }],
+            "keyframes": [
+                { "$id": "k1", "length": 8, "symbol": "s1", "tweened": true, "tweenType": "LINEAR", "pluginMetadata": { PEPTIDE_META: { "tweenStep": 3 } } },
+                { "$id": "k2", "length": 1, "symbol": "s2" },
+            ],
+            "symbols": [{ "$id": "s1", "x": 0, "y": 0, "alpha": 1, "rotation": 0 }, { "$id": "s2", "x": 8, "y": 0, "alpha": 1, "rotation": 0 }],
+        });
+        let out = compile_entity(&e, "x", &HashMap::new(), false).expect("compiles");
+        let kfs = out["animations"][0]["layers"][0]["keyframes"].as_array().unwrap();
+        let seen: Vec<(u64, f64)> = kfs.iter().map(|k| (k["length"].as_u64().unwrap(), k["symbol"]["data"][0].as_f64().unwrap())).collect();
+        assert_eq!(seen, vec![(3, 0.0), (3, 3.0), (2, 6.0), (1, 8.0)], "the same eight frames, moved on every third");
+        assert!(kfs.iter().all(|k| k["metadata"] == json!({})), "the step itself stays out of the package");
+        assert_eq!(tween_frame(&e["symbols"][0], &e["symbols"][1], "POINT", "LINEAR", 5, 8, 3)["x"], json!(3.0));
+        // a box turning about its pivot, and a picture doing the same: the editor's page works these out alike
+        let (a, b) = (json!({ "x": 0.0, "y": 0.0, "scaleX": 10.0, "scaleY": 6.0, "rotation": 0.0, "pivotX": 5.0, "pivotY": 3.0 }), json!({ "x": 8.0, "y": 2.0, "scaleX": 20.0, "scaleY": 6.0, "rotation": 90.0, "pivotX": 5.0, "pivotY": 3.0 }));
+        let near = |v: &Value, k: &str, want: f64| assert!((v[k].as_f64().unwrap() - want).abs() < 0.005, "{k} is {} and should be {want}", v[k]);
+        let boxed = tween_frame(&a, &b, "COLLISION_BOX", "EASE_OUT_QUAD", 1, 2, 1);
+        near(&boxed, "x", 5.858); near(&boxed, "y", 0.233);
+        let pictured = tween_frame(&a, &b, "IMAGE", "EASE_OUT_QUAD", 1, 2, 1);
+        near(&pictured, "x", 25.645); near(&pictured, "y", -6.728);
     }
 
     #[test]
