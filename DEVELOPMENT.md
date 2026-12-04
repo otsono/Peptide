@@ -382,10 +382,17 @@ character; after that a **Home** screen offers these:
   one large picture of the frame the timeline is on, every layer's box and point drawn on
   it; a click picks one, dragging moves it, and a corner of the picked box or picture dragged
   sizes it with the far corner held (`edGripDown`: a box keeps its turn, a picture's scale
-  follows the pointer and shift keeps its shape). a hit box carries an arrow at the angle its
+  follows the pointer and shift keeps its shape). the handle past its top edge turns it (a box
+  about its pivot, a picture about its middle, shift by 15 degrees) and the crossed circle is
+  its pivot, moved without moving the thing. a hit box carries an arrow at the angle its
   entity's hitbox stats script gives it for the open animation, as long as its base knockback,
   with dashes for the growth (`edHitStats`; the reader's `hitboxStats` says which script is
-  whose). Draft or Game in its corner says who draws the
+  whose). the arrow's tip dragged sets the angle (alt by 15 degrees, shift sets the base
+  knockback from its length too), and the hit box's Properties list every field the script
+  gives it: a change is written into the script's text where it stands (`edHitWrite`).
+  a frame script that plays a sound outright (`AudioClip.play` of content named in quotes,
+  outside any condition) is heard when playback reaches its keyframe, which shows a clay dot
+  (`sndOf`, `sndAt`). Draft or Game in its corner says who draws the
   trail, with icons for the grid and for the sheet of every frame side by side. under it,
   icon transport and the timeline: a lane for each layer of the animation in the file's
   order (pictures, labels, the body, every collision box, points, frame scripts), each
@@ -412,6 +419,15 @@ character; after that a **Home** screen offers these:
   in the character's script, the modes, fallbacks and notes in the settings script, the
   costume colours in the palettes. what a file does not state shows as unread, and a project
   with no trail list at all (any plain FrayTools project) opens the same, with no trails.
+  an animation's menu in the Animations tab makes, duplicates, renames and deletes animations
+  and the library's menu makes an entity (`animOp`, `entityNew`; `library_op`'s `animation`
+  and `entity`: done in the file at once, a delete keeping the entity as it was in
+  `.peptide-trash`). on the timeline a press picks a keyframe and shift or cmd adds to the
+  picked: they copy and paste in at the playhead (cmd/ctrl + C, V), change places with a
+  neighbour (alt + arrows) and delete together (`edKeyCopy`, `edKeyPaste`, `edKeyMove`,
+  `edKeysRemove`). Project settings (File menu, or the bar's menu) shows in Properties the
+  project file's frame rate and publish folders and the manifest's package id and content,
+  each with the scripts it names, changed in those files' text (`edProjectProps`).
   an animation's shape changes too: a new layer of any kind the format has (the + by the
   transport, or a layer's menu), a layer deleted, a keyframe started at the playhead or
   deleted, a box or point put on a keyframe or taken off. the page changes its own copy at
@@ -440,7 +456,8 @@ character; after that a **Home** screen offers these:
   pair pointed at stands out on the picture, and the picked colour's name and stored colour can
   be changed. costumes are added, duplicated and deleted in the picker (one an entity wears
   stays), colours with the + after the pairs (shift + click the picture adds the colour under
-  the pointer) and the bin by the picked one (`palChange`, which writes the file back whole). a
+  the pointer) and the bin by the picked one (`palChange`, which writes the file back whole),
+  and a right click on a costume or a colour moves it a place. a
   colour or a name changed is changed in the file's text where it stands, and a library
   picture's "Use as palette preview" writes the file's `imageAsset` the same way. the reader
   sends the art in the colours it is stored in and each palette's tables, and the page colours
