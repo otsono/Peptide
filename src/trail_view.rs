@@ -223,7 +223,7 @@ pub fn view(fraytools: &Path, pictures: bool, also: &[String]) -> Result<String,
         "project": fraytools.file_name().and_then(|n| n.to_str()).unwrap_or(""), "path": fraytools.display().to_string(),
         "script": rel(&lister_path), "controller": controller_path.as_deref().map(rel),
         "defaults": defaults.iter().map(|(k, v)| json!({ "key": k, "value": v })).collect::<Vec<_>>(),
-        "modes": modes.keys().collect::<Vec<_>>(), "modeTexts": modes, "fallbacks": fallbacks, "notes": notes, "animations": animations, "entities": listing, "files": files, "contentScripts": content_scripts(&lib, dir),
+        "modes": modes.keys().collect::<Vec<_>>(), "modeTexts": modes, "fallbacks": fallbacks, "notes": notes, "animations": animations, "entities": listing, "files": files, "contentScripts": content_scripts(&lib, dir)["scripts"].clone(), "scriptRoles": content_scripts(&lib, dir)["roles"].clone(),
         "entries": entries, "moves": moves, "images": images, "run": run, "problems": problems,
     }).to_string())
 }
@@ -748,8 +748,11 @@ fn animation_data(entity: &Value, anim: &Value) -> Option<(Value, Vec<String>)> 
 /// draw: every scripted object the manifest declares (by content id, as written), which of
 /// them the settings script is, the pictures of each entity those scripts name, and the
 /// numbers in the stats script of the fighter whose script lists the trails.
-/// which script each thing the manifest declares is run by: content id -> the script's path from
-/// the project's folder. (an error the game reports names the content it happened in.)
+/// what the manifest says of the project's scripts. `scripts`: which script each thing it declares
+/// is run by, content id -> the script's path from the project's folder (an error the game reports
+/// names the content it happened in). `roles`: what each script is to its content, path ->
+/// `{ type, role }`, the role being the manifest's own key for it without its "Id" (script,
+/// objectStats, animationStats, hitboxStats ...), which says what the fields of a stats script are.
 fn content_scripts(lib: &Path, project: &Path) -> Value {
     let read = |p: &Path| std::fs::read_to_string(p).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok());
     let mut by_id: BTreeMap<String, String> = BTreeMap::new();
@@ -764,11 +767,15 @@ fn content_scripts(lib: &Path, project: &Path) -> Value {
         }
     }
     let manifest = read(&lib.join("manifest.json")).unwrap_or(Value::Null);
-    let mut out = serde_json::Map::new();
+    let (mut out, mut roles) = (serde_json::Map::new(), serde_json::Map::new());
     for c in manifest["content"].as_array().into_iter().flatten() {
         if let (Some(id), Some(path)) = (c["id"].as_str(), c["scriptId"].as_str().and_then(|s| by_id.get(s))) { out.insert(id.to_string(), json!(path)); }
+        for (key, value) in c.as_object().into_iter().flatten() {
+            let (Some(role), Some(path)) = (key.strip_suffix("Id"), value.as_str().and_then(|s| by_id.get(s))) else { continue };
+            roles.entry(path.clone()).or_insert(json!({ "type": c["type"], "role": role }));
+        }
     }
-    Value::Object(out)
+    json!({ "scripts": out, "roles": roles })
 }
 
 fn run_data(lib: &Path, scripts: &[PathBuf], controller: Option<&Path>, lister: &Path, listed: &[String], moves: &BTreeMap<String, Value>,
