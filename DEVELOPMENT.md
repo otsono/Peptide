@@ -425,11 +425,29 @@ character; after that a **Home** screen offers these:
   collection and which of that collection's maps it wears (greyed out on a stage, which wears
   none). the Palette panel (from there, from
   a right click on an entity that has a palette, or by opening a palette file) is that
-  collection's costumes, each colour a swatch; a colour changed is changed in the file's text
-  where it stands. the reader sends the art in the colours it is stored in and each palette's
-  tables, and the page colours every picture for the map its entity wears (`palTint`), so a
-  swatch or a choice of map shows on the stage as it changes; the costume open in the panel is
-  the one the stage wears while the panel is up.
+  collection. it opens as a picker: the collection's costumes in a list, and the one picked is
+  the one the stage wears while the panel is up. Edit on a costume (or "Edit palette" on an
+  entity) opens it: the file's preview picture on top wearing it (ctrl + scroll or the zoom
+  buttons to zoom, drag to move), its name, and under that its colours as pairs, the stored
+  colour beside what it becomes. a click on the picture picks the colour under the pointer, a
+  pair pointed at stands out on the picture, and the picked colour's name can be changed. a
+  colour or a name changed is changed in the file's text where it stands, and a library
+  picture's "Use as palette preview" writes the file's `imageAsset` the same way. the reader
+  sends the art in the colours it is stored in and each palette's tables, and the page colours
+  every picture for the map its entity wears (`palTint`).
+  the timeline is frame cells of one width that scroll sideways under the layer names: a
+  keyframe is the cell with the dot, the frames it holds are the plain run after it, a blank
+  keyframe is a ring on empty cells, and a tweened keyframe carries a line with an arrow to the
+  next. a keyframe's tween (none, linear, or ease in / out / in-out of quad, cubic, quart,
+  quint) is set in its properties or its menu and saved as `tweened` + `tweenType`. a publish
+  writes a tween as one keyframe a frame, each eased toward the next keyframe's symbol (the
+  layer's first, after its last): FrayTools' own publish does and so does `fra_pack`. a tweened
+  keyframe's "every" is how many frames each of those steps holds (`tweenStep`, 1 unless set),
+  kept on the keyframe under `pluginMetadata["com.peptide.PeptideMetadata"]`: FrayTools carries
+  a key it does not know through a save (checked on the official template), and nothing under
+  it reaches the package. only `fra_pack` honours the step; FrayTools' own publish moves every
+  frame. the reader and the page (`edSymAt`) work a tweened frame out with the packer's maths
+  (`fra_pack::tween_frame`), which a packer test pins the page's numbers against.
   Draft is the page drawing the trail itself: it runs the project's own trail scripts (the
   TRAIL RUNNER block in `peptide_ui.html` turns their text into JavaScript and stands in for
   the calls they make) on the move frame by frame and on until the trail has faded. the
@@ -1023,7 +1041,11 @@ negation, matching SWF's `atan2(b, a)`).
 `generate_palettes_and_remap(...)`: `build_from_ssf2` is the real path (uses `misc.ssf` costume
 tables, ~15 costumes); `build_from_sprites` / `kmeans` / `rotate_hue` is the fallback (k-means
 from idle-sprite pixels + hue-rotated team variants). `build_output` writes `costumes.palettes`,
-its `.meta`, and the preview PNG.
+its `.meta`, and the preview PNG. the conversion's last step
+(`write_previews`) then gives each palette file its preview: the art of every entity that wears
+the palette (the fighter, its menu art, its projectiles), in the colours it is stored in. each
+such entity gives its picture showing the most palette colours, then whichever picture adds the
+most colours not yet shown joins until every colour that art shows is on the sheet.
 
 #### `fraytools_project.rs`
 `generate_fraytools_project(char_name)`: the `<name>.fraytools` descriptor, including the

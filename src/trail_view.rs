@@ -196,7 +196,9 @@ pub fn view(fraytools: &Path, pictures: bool, also: &[String]) -> Result<String,
     for path in palette_files {
         let Ok(v) = std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|t| serde_json::from_str::<Value>(&t).map_err(|e| e.to_string())) else { continue };
         let Some(collection) = v["guid"].as_str() else { continue };
-        palettes.push(json!({ "path": path.strip_prefix(dir).unwrap_or(&path).display().to_string().replace('\\', "/"), "guid": collection, "id": v["id"],
+        // the picture the file names as its preview goes with the rest, so the panel can show a costume on it
+        if let Some(g) = v["imageAsset"].as_str() { if !used_images.iter().any(|(u, _)| u == g) { used_images.push((g.to_string(), None)); } }
+        palettes.push(json!({ "path": path.strip_prefix(dir).unwrap_or(&path).display().to_string().replace('\\', "/"), "guid": collection, "id": v["id"], "image": v["imageAsset"],
             "colors": v["colors"].as_array().into_iter().flatten().map(|c| json!([c["$id"], c["color"], c["name"]])).collect::<Vec<_>>(),
             "maps": v["maps"].as_array().into_iter().flatten().map(|m| json!({ "id": m["$id"], "name": m["name"],
                 "colors": m["colors"].as_array().into_iter().flatten().map(|c| json!([c["paletteColorId"], c["targetColor"]])).collect::<Vec<_>>() })).collect::<Vec<_>>() }));
@@ -491,6 +493,9 @@ fn settable(list: &str, key: &str, value: &Value) -> bool {
         ("layers", "name") => value.is_string(),
         ("keyframes", "length") => value.as_u64().is_some_and(|n| n >= 1),
         ("keyframes", "code") => value.is_string(),
+        ("keyframes", "tweened") => value.is_boolean(),
+        ("keyframes", "tweenType") => value.as_str().is_some_and(|t| TWEENS.contains(&t)),
+        ("keyframes", "pluginMetadata") => value.is_object(),
         ("symbols", "imageAsset") => value.is_string(),
         ("symbols", "x" | "y" | "scaleX" | "scaleY" | "rotation" | "pivotX" | "pivotY" | "alpha") => value.is_number(),
         _ => false,
@@ -1015,7 +1020,7 @@ fn animation_data(entity: &Value, anim: &Value) -> Option<(Value, Vec<String>)> 
         let frames_of: Vec<Value> = layer["keyframes"].as_array().into_iter().flatten().filter_map(|k| k.as_str().and_then(|id| keyframes.get(id))).map(|kf| {
             let length = kf["length"].as_u64().unwrap_or(1);
             let symbol = kf["symbol"].as_str().and_then(|id| symbols.get(id)).map(|s| (*s).clone()).unwrap_or(Value::Null);
-            let one = json!({ "id": kf["$id"], "start": start, "length": length, "symbol": symbol, "name": kf["name"], "code": kf["code"], "tweened": kf["tweened"] });
+            let one = json!({ "id": kf["$id"], "start": start, "length": length, "symbol": symbol, "name": kf["name"], "code": kf["code"], "tweened": kf["tweened"], "tweenType": kf["tweenType"], "pluginMetadata": kf["pluginMetadata"] });
             start += length;
             one
         }).collect();
@@ -1026,37 +1031,48 @@ fn animation_data(entity: &Value, anim: &Value) -> Option<(Value, Vec<String>)> 
         let kind = layer["type"].as_str().unwrap_or("");
         let box_type = layer["pluginMetadata"].as_object().and_then(|m| m.values().find_map(|v| v["collisionBoxType"].as_str()));
         let mut at = 0usize;
-        for kid in layer["keyframes"].as_array().into_iter().flatten() {
-            let Some(kf) = kid.as_str().and_then(|id| keyframes.get(id)) else { continue };
+        let kfs: Vec<&Value> = layer["keyframes"].as_array().into_iter().flatten().filter_map(|k| k.as_str().and_then(|id| keyframes.get(id)).copied()).collect();
+        for (n, kf) in kfs.iter().enumerate() {
             let length = kf["length"].as_u64().unwrap_or(1) as usize;
-            let sym = kf["symbol"].as_str().and_then(|id| symbols.get(id));
+            let sym = kf["symbol"].as_str().and_then(|id| symbols.get(id)).copied();
+            // a tweened keyframe moves its symbol toward the one the next keyframe shows (the
+            // layer's first, after its last), a step at a time, as the packer writes it
+            let toward = (kf["tweened"].as_bool() == Some(true) && length > 1 && fra_pack::tweens(kind))
+                .then(|| kfs.get(n + 1).or(kfs.first()).and_then(|k| k["symbol"].as_str()).and_then(|id| symbols.get(id)).copied()).flatten();
+            let step = fra_pack::tween_step(kf) as usize;
             let num = |s: &Value, k: &str, d: f64| s[k].as_f64().unwrap_or(d);
-            if let Some(s) = sym {
-                if kind == "IMAGE" && layer["hidden"].as_bool() != Some(true) {
-                    if let Some(guid) = s["imageAsset"].as_str() {
+            if let Some(first) = sym {
+                let mut held: Option<usize> = None;
+                for i in 0..length {
+                    let moved = toward.filter(|_| i >= step).map(|to| fra_pack::tween_frame(first, to, kind, kf["tweenType"].as_str().unwrap_or("LINEAR"), i as u64, length as u64, step as u64));
+                    let s = moved.as_ref().unwrap_or(first);
+                    let f = at + i;
+                    if kind == "IMAGE" && layer["hidden"].as_bool() != Some(true) {
+                        let Some(guid) = s["imageAsset"].as_str() else { break };
                         if !images.iter().any(|g| g == guid) { images.push(guid.to_string()); }
-                        syms.push(json!({ "img": guid, "x": num(s, "x", 0.0), "y": num(s, "y", 0.0), "sx": num(s, "scaleX", 1.0),
-                            "sy": num(s, "scaleY", 1.0), "rot": num(s, "rotation", 0.0), "alpha": num(s, "alpha", 1.0) }));
-                        if frames.len() < at + length { frames.resize(at + length, Vec::new()); }
-                        for f in frames.iter_mut().skip(at).take(length) { f.push(syms.len() - 1); }
-                    }
-                } else if kind == "COLLISION_BOX" {
-                    if let Some(t) = box_type {
-                        let list = boxes.entry(box_key(t)).or_default();
-                        if list.len() < at + length { list.resize(at + length, Value::Null); }
+                        if held.is_none() || (moved.is_some() && i % step == 0) {
+                            syms.push(json!({ "img": guid, "x": num(s, "x", 0.0), "y": num(s, "y", 0.0), "sx": num(s, "scaleX", 1.0),
+                                "sy": num(s, "scaleY", 1.0), "rot": num(s, "rotation", 0.0), "alpha": num(s, "alpha", 1.0) }));
+                            held = Some(syms.len() - 1);
+                        }
+                        if frames.len() <= f { frames.resize(f + 1, Vec::new()); }
+                        frames[f].push(held.unwrap());
+                    } else if kind == "COLLISION_BOX" {
+                        let Some(t) = box_type else { break };
                         let corners = box_corners(s);
-                        for slot in list.iter_mut().skip(at).take(length) { *slot = corners.clone(); }
+                        let list = boxes.entry(box_key(t)).or_default();
+                        if list.len() <= f { list.resize(f + 1, Value::Null); }
+                        list[f] = corners.clone();
                         if t == "HURT_BOX" {
                             let top = corners.as_array().into_iter().flatten().filter_map(|c| c[1].as_f64()).fold(f64::INFINITY, f64::min);
-                            if hurt_top.len() < at + length { hurt_top.resize(at + length, None); }
-                            for slot in hurt_top.iter_mut().skip(at).take(length) { *slot = Some(slot.map_or(top, |was| was.min(top))); }
+                            if hurt_top.len() <= f { hurt_top.resize(f + 1, None); }
+                            hurt_top[f] = Some(hurt_top[f].map_or(top, |was| was.min(top)));
                         }
-                        let stated = json!({ "x": num(s, "x", 0.0), "y": num(s, "y", 0.0), "width": num(s, "scaleX", 0.0), "height": num(s, "scaleY", 0.0),
-                            "pivotX": num(s, "pivotX", 0.0), "pivotY": num(s, "pivotY", 0.0), "rotation": num(s, "rotation", 0.0) });
                         let list = raw.entry(box_key(t)).or_default();
-                        if list.len() < at + length { list.resize(at + length, Value::Null); }
-                        for slot in list.iter_mut().skip(at).take(length) { *slot = stated.clone(); }
-                    }
+                        if list.len() <= f { list.resize(f + 1, Value::Null); }
+                        list[f] = json!({ "x": num(s, "x", 0.0), "y": num(s, "y", 0.0), "width": num(s, "scaleX", 0.0), "height": num(s, "scaleY", 0.0),
+                            "pivotX": num(s, "pivotX", 0.0), "pivotY": num(s, "pivotY", 0.0), "rotation": num(s, "rotation", 0.0) });
+                    } else { break }
                 }
             }
             at += length;
@@ -1191,6 +1207,10 @@ fn custom_boxes(entity: &Value, name: &str) -> usize {
 }
 
 /// a collision box's four corners in animation units: its rectangle turned about its pivot.
+/// the kinds of tween a keyframe can name
+pub const TWEENS: [&str; 13] = ["LINEAR", "EASE_IN_QUAD", "EASE_OUT_QUAD", "EASE_IN_OUT_QUAD", "EASE_IN_CUBIC", "EASE_OUT_CUBIC", "EASE_IN_OUT_CUBIC",
+    "EASE_IN_QUART", "EASE_OUT_QUART", "EASE_IN_OUT_QUART", "EASE_IN_QUINT", "EASE_OUT_QUINT", "EASE_IN_OUT_QUINT"];
+
 fn box_corners(s: &Value) -> Value {
     let n = |k: &str, d: f64| s[k].as_f64().unwrap_or(d);
     let (x, y, w, h, px, py) = (n("x", 0.0), n("y", 0.0), n("scaleX", 0.0), n("scaleY", 0.0), n("pivotX", 0.0), n("pivotY", 0.0));
@@ -1205,6 +1225,24 @@ fn box_corners(s: &Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_tween_is_worked_out_as_the_packer_writes_it() {
+        let entity = json!({
+            "animations": [{ "name": "a", "layers": ["L"] }],
+            "layers": [{ "$id": "L", "name": "box", "type": "COLLISION_BOX", "keyframes": ["k1", "k2"], "pluginMetadata": { "x": { "collisionBoxType": "HIT_BOX" } } }],
+            "keyframes": [
+                { "$id": "k1", "length": 4, "symbol": "s1", "tweened": true, "tweenType": "LINEAR", "pluginMetadata": { fra_pack::PEPTIDE_META: { "tweenStep": 2 } } },
+                { "$id": "k2", "length": 1, "symbol": "s2", "tweened": false, "tweenType": "LINEAR" },
+            ],
+            "symbols": [{ "$id": "s1", "x": 0.0, "y": 0.0, "scaleX": 10.0, "scaleY": 10.0, "rotation": 0.0 }, { "$id": "s2", "x": 8.0, "y": 0.0, "scaleX": 10.0, "scaleY": 10.0, "rotation": 0.0 }],
+        });
+        let (data, _) = animation_data(&entity, &entity["animations"][0]).unwrap();
+        let x: Vec<f64> = data["raw"]["HIT"].as_array().unwrap().iter().map(|r| r["x"].as_f64().unwrap()).collect();
+        assert_eq!(x, vec![0.0, 0.0, 4.0, 4.0, 8.0], "moved on every second frame, then the keyframe it reaches");
+        assert!(settable("keyframes", "tweened", &json!(true)) && settable("keyframes", "tweenType", &json!("EASE_OUT_QUINT")) && settable("keyframes", "pluginMetadata", &json!({})));
+        assert!(!settable("keyframes", "tweenType", &json!("BOUNCE")));
+    }
 
     #[test]
     fn the_librarys_files_are_made_renamed_brought_in_and_trashed() {
