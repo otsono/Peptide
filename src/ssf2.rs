@@ -433,6 +433,10 @@ pub fn install_patched(port: u16, fastboot: Option<(&str, &str)>) -> Result<Path
                 crate::injections::override_left_out(format!("override: {e}"));
             }
         }
+        // work the game redoes on every frame, done once (a native part an injection names)
+        if crate::injections::native_parts::on("ssf2", crate::injections::native_parts::ENGINE_SLOWDOWN_FIXES) {
+            inject_engine_slowdown_fixes(abc);
+        }
         // make the physics fixture askable by id. the engine's id-to-file map comes from a
         // manifest it carries, so a package outside that manifest is never opened; this adds
         // the one entry without rewriting the manifest or touching any shipped data file.
@@ -446,6 +450,17 @@ pub fn install_patched(port: u16, fastboot: Option<(&str, &str)>) -> Result<Path
     ssf2_converter::abc_inject::add_interpreter(&dst_swf, include_bytes!("ssf2_interp/peptide_interp.swf"))?;
     macos_resign(&dst_app);
     Ok(dst_app)
+}
+
+/// The engine slowdown fixes, each on its own: one that fits no method of this build is left
+/// out and said so, and the others stand.
+fn inject_engine_slowdown_fixes(abc: &mut ssf2_converter::abc_inject::Blocks) {
+    if let Err(e) = ssf2_converter::abc_inject::inject_recolour_once(abc) {
+        crate::injections::override_left_out(format!("engine slowdown fixes: costume colours are still redone every frame ({e})"));
+    }
+    if let Err(e) = ssf2_converter::abc_inject::inject_shared_ground_options(abc) {
+        crate::injections::override_left_out(format!("engine slowdown fixes: ground queries still make their options every call ({e})"));
+    }
 }
 
 /// The data-directory name the fixture package is installed under. Deliberately far above the

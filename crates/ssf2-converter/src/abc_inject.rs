@@ -30,7 +30,7 @@ const OP_CONVERT_I: u8 = 0x73;
 const OP_RETURNVOID: u8 = 0x47;
 // branches + stack/value ops for the reflection dispatcher
 const OP_JUMP: u8 = 0x10;
-#[allow(dead_code)] const OP_IFTRUE: u8 = 0x11;
+const OP_IFTRUE: u8 = 0x11;
 const OP_IFFALSE: u8 = 0x12;
 const OP_PUSHFALSE: u8 = 0x27;
 const OP_IFSTRICTEQ: u8 = 0x19;
@@ -3772,6 +3772,101 @@ pub fn inject_script_override(blocks: &mut Blocks, class_local: &str, method_nam
     Ok(())
 }
 
+/// The body of a method a class declares, on the class itself or on its instances.
+fn own_method_body(abc: &Abc, class: &str, name: &str) -> anyhow::Result<usize> {
+    let ci = abc.find_class_by_name(class).ok_or_else(|| anyhow::anyhow!("class {class} not found"))?;
+    let method = abc.instances[ci].traits.iter().chain(&abc.classes[ci].traits).find_map(|t| match t.data {
+        TraitKindData::Method { method, .. } if abc.multiname_local(t.name).as_deref() == Some(name) => Some(method),
+        _ => None,
+    }).ok_or_else(|| anyhow::anyhow!("{class} has no method {name} of its own"))?;
+    abc.bodies.iter().position(|b| b.method == method).ok_or_else(|| anyhow::anyhow!("no body for {class}.{name}"))
+}
+
+/// Put `payload` at the start of a method, with room for what it pushes.
+fn prepend_to(abc: &mut Abc, body_idx: usize, payload: &[u8], stack: u32) {
+    let body = &mut abc.bodies[body_idx];
+    prepend_code(body, payload);
+    body.max_stack = body.max_stack.max(stack);
+    body.max_scope_depth = body.max_scope_depth.max(body.init_scope_depth + 1);
+}
+
+/// A fighter's pictures are recoloured for its costume once, not again on every frame they
+/// stay on screen. The recolouring asks first whether this picture already carries this palette
+/// (`PeptideInterp.recolourDone`) and leaves when it does; putting pictures back to their first
+/// colours forgets what is known (`PeptideInterp.recolourReset`). Nothing a match computes reads
+/// these pictures.
+pub fn inject_recolour_once(blocks: &mut Blocks) -> anyhow::Result<()> {
+    let abc = blocks.holding("Utils")?;
+    let one_picture = own_method_body(abc, "Utils", "replacePaletteHelper")?;
+    let every_picture = own_method_body(abc, "Utils", "replacePalette")?;
+    let method = abc.bodies[every_picture].method;
+    let params = abc.methods[method as usize].param_types.len();
+    if params < 4 {
+        anyhow::bail!("Utils.replacePalette takes {params} arguments: the one that puts pictures back is the fourth");
+    }
+    let pub_ns = { let s = abc.intern_string(""); abc.intern_namespace(NS_PACKAGE, s) };
+    let q = |abc: &mut Abc, nm: &str| { let s = abc.intern_string(nm); abc.intern_qname(pub_ns, s) };
+    let (mn_interp, mn_done, mn_reset) = (q(abc, "PeptideInterp"), q(abc, "recolourDone"), q(abc, "recolourReset"));
+
+    // if (PeptideInterp.recolourDone(picture, palette)) return;
+    let mut c = Code::default();
+    let l_run = c.new_label();
+    c.op(OP_GETLOCAL0); c.op(OP_PUSHSCOPE);
+    c.op_u30(OP_GETLEX, mn_interp);
+    c.op_u30(OP_GETLOCAL, 1); c.op_u30(OP_GETLOCAL, 2);
+    c.op_u30_u30(OP_CALLPROPERTY, mn_done, 2);
+    c.branch(OP_IFFALSE, l_run);
+    c.op(OP_POPSCOPE);
+    c.op(OP_RETURNVOID);
+    c.place(l_run);
+    c.op(OP_POPSCOPE);
+    prepend_to(abc, one_picture, &c.finish(), 3);
+
+    // if (putBack) PeptideInterp.recolourReset();
+    let mut c = Code::default();
+    let l_kept = c.new_label();
+    c.op(OP_GETLOCAL0); c.op(OP_PUSHSCOPE);
+    c.op_u30(OP_GETLOCAL, 4);
+    c.branch(OP_IFFALSE, l_kept);
+    c.op_u30(OP_GETLEX, mn_interp);
+    c.op_u30_u30(OP_CALLPROPVOID, mn_reset, 0);
+    c.place(l_kept);
+    c.op(OP_POPSCOPE);
+    prepend_to(abc, every_picture, &c.finish(), 1);
+    Ok(())
+}
+
+/// A ground query asked with no options of its own reads one shared set
+/// (`PeptideInterp.groundOptions`) where it made a new set, and a new empty list, on every
+/// call. The query fills the set with the same values each time and only reads it, so what it
+/// answers is the same.
+pub fn inject_shared_ground_options(blocks: &mut Blocks) -> anyhow::Result<()> {
+    let abc = blocks.holding("StageData")?;
+    let query = own_method_body(abc, "StageData", "testGroundWithCoord")?;
+    let method = abc.bodies[query].method;
+    let params = abc.methods[method as usize].param_types.len();
+    if params != 3 {
+        anyhow::bail!("StageData.testGroundWithCoord takes {params} arguments: its options were the third of three");
+    }
+    let pub_ns = { let s = abc.intern_string(""); abc.intern_namespace(NS_PACKAGE, s) };
+    let q = |abc: &mut Abc, nm: &str| { let s = abc.intern_string(nm); abc.intern_qname(pub_ns, s) };
+    let (mn_interp, mn_options) = (q(abc, "PeptideInterp"), q(abc, "groundOptions"));
+
+    // if (!options) options = PeptideInterp.groundOptions();
+    let mut c = Code::default();
+    let l_given = c.new_label();
+    c.op(OP_GETLOCAL0); c.op(OP_PUSHSCOPE);
+    c.op_u30(OP_GETLOCAL, 3);
+    c.branch(OP_IFTRUE, l_given);
+    c.op_u30(OP_GETLEX, mn_interp);
+    c.op_u30_u30(OP_CALLPROPERTY, mn_options, 0);
+    c.op_u30(OP_SETLOCAL, 3);
+    c.place(l_given);
+    c.op(OP_POPSCOPE);
+    prepend_to(abc, query, &c.finish(), 1);
+    Ok(())
+}
+
 /// The name of the box that landed each hit, kept on the fighter that landed it: the content's
 /// own named value `__peptideHits` gains `<box>,` per hit, read back with `gvar pN __peptideHits`
 /// (cleared by setting it). Two boxes of one move that state the same numbers can only be told
@@ -4220,6 +4315,30 @@ mod tests {
         let abc = parse(&buf.data[off..off + len]).expect("readable by the patcher's own reader");
         assert!(abc.strings.iter().any(|s| s == "PeptideInterp"));
         assert!(abc.strings.iter().any(|s| s == "eval"));
+        // what the engine slowdown fixes call from the game's own code
+        for name in ["recolourDone", "recolourReset", "groundOptions"] {
+            assert!(abc.strings.iter().any(|s| s == name), "the interpreter file has no {name}: rebuild it (src/ssf2_interp/build.sh)");
+        }
+    }
+
+    /// The engine slowdown fixes go into the installed build: each method starts with its
+    /// check, grew by exactly that, and the patched file reads back whole.
+    #[test]
+    fn slowdown_fixes_patch_the_installed_build() {
+        let Some(inp) = live_swf() else { eprintln!("SSF2.swf missing; skip"); return };
+        let outp = std::env::temp_dir().join("peptide-test-SSF2-slowdowns.swf");
+        patch_file_with(&inp, &outp, |b| { inject_recolour_once(b)?; inject_shared_ground_options(b) }).expect("patch");
+        let (before, after) = (read_blocks(&inp).expect("read"), read_blocks(&outp).expect("re-read patched"));
+        let code = |blocks: &Blocks, class: &str, name: &str| {
+            let abc = &blocks.abcs[blocks.index_of(class).expect("the class")];
+            abc.bodies[own_method_body(abc, class, name).expect("the method")].code.clone()
+        };
+        for (class, name) in [("Utils", "replacePaletteHelper"), ("Utils", "replacePalette"), ("StageData", "testGroundWithCoord")] {
+            let (was, is) = (code(&before, class, name), code(&after, class, name));
+            assert!(is.len() > was.len() && is.ends_with(&was), "{class}.{name} keeps all of its own code after the check");
+            assert_eq!(&is[..2], &[OP_GETLOCAL0, OP_PUSHSCOPE], "{class}.{name} starts with the check");
+        }
+        let _ = std::fs::remove_file(&outp);
     }
 
     /// The installed game's main file for the live tests: `PEPTIDE_SSF2_SWF`, else the build

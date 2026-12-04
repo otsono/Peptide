@@ -2587,6 +2587,9 @@ are catalogued in the two new sections above; the items here are the main conver
   - unlocked fps is a script (`injections/built-in/unlocked-fps`): the camera and the pace of
     drawing. tracking every object from script took about twice the CPU and the frame rate did
     not rise, so that half is a native part its manifest names.
+  - `fix-engine-slowdowns` (built in, ssf2) has never run in a match: it is checked against the
+    installed game file only. to do: a match with costumes on a stage with platforms, colours
+    and landings compared with it off, then frame times with it on and off.
   - the game's own frame limiter falls short with vsync off, and `fps-limiter-fix` corrects it:
     a built-in injection of its own, included in better rollback and unlocked fps, and a native
     part an injection can name. at the game's ordinary 60 the match itself ran at about 52 ticks
