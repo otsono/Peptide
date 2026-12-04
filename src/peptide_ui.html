@@ -646,6 +646,7 @@
   .fx-row:hover{background:var(--chip);}
   .fx-row .k{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ink);}
   .fx-row input,.fx-row select{width:100%;min-width:0;font:12px ui-monospace,"SF Mono",Menlo,Consolas,monospace;padding:3px 6px;border-radius:6px;border:1px solid var(--border);background:var(--surface);color:var(--code-ink);}
+  .tv-vars select[disabled],.tv-vars input[disabled]{opacity:.4;cursor:default;}
   .fx-row input:focus,.fx-row select:focus{outline:none;border-color:var(--clay);color:var(--ink);}
   .fx-x,.fx-add{display:inline-flex;align-items:center;justify-content:center;flex:none;width:18px;height:18px;padding:0;border:none;border-radius:5px;background:transparent;color:var(--muted);cursor:pointer;font-size:13px;line-height:1;opacity:0;}
   .fx-row:hover .fx-x,.fx-grp:hover>.fx-add,.fx-x:focus,.fx-add:focus{opacity:1;} .fx-x:hover{background:var(--err-bg);color:var(--err-ink);} .fx-add:hover{background:var(--chip-hover);color:var(--ink);}
@@ -1542,7 +1543,7 @@
     }
     const node=t.closest(".tv-node");
     if(node){ const path=node.dataset.path, folder=node.classList.contains("tv-folder");
-      const into=folder?path:path.split("/").slice(0, -1).join("/"), stem=node.dataset.kind==="entity"?path.split("/").pop().replace(/\.entity$/, ""):null, wears=stem&&edEntityPalette(stem).collection;
+      const into=folder?path:path.split("/").slice(0, -1).join("/"), stem=node.dataset.kind==="entity"?path.split("/").pop().replace(/\.entity$/, ""):null, wears=stem&&!edIsStage(stem)&&edEntityPalette(stem).collection;
       return [{ title:path.split("/").pop() }, folder?{ label:TRAIL.tree[path]?"Fold away":"Open out", act:()=>trailFold(path) }:{ label:"Open", act:()=>trailOpenFile(path, node.dataset.kind) },
         wears?{ label:"Edit palette", act:()=>palOpenFor(stem) }:null, { sep:1 },
         { label:"New script…", act:()=>libNew(into, false) }, { label:"New folder…", act:()=>libNew(into, true) }, { label:"Bring in files…", act:()=>libOp({ op:"import", into:into }) }, { sep:1 },
@@ -1909,13 +1910,15 @@
   // an entity's own properties, as FrayTools has them: which palette collection it uses and which of that collection's
   // maps it wears. the collection is edited as the palette file it is
   function edEntityPalette(stem){ const d=TRAIL.data, e=(d.entities||[]).find(x=>x.file===stem)||{}, t=(ED.tops||{})[stem]; return t?{ collection:t.paletteCollection, map:t.paletteMap }:(e.palette||{}); }
+  function edIsStage(stem){ const e=((TRAIL.data||{}).entities||[]).find(x=>x.file===stem); return !!e&&String(e.kind||"").toUpperCase()==="STAGE"; }
   function edEntityProps(){
     const d=TRAIL.data, stem=ED.sel.file, e=(d.entities||[]).find(x=>x.file===stem), esc=t=>trailEsc(t).replace(/"/g, "&quot;"); $("trail-info").style.display="none"; $("trail-ins-title").textContent="Entity";
-    if(!e){ $("trail-vars").innerHTML=""; return; } const now=edEntityPalette(stem), pals=d.palettes||[], pal=pals.find(p=>p.guid===now.collection), row=(k, v)=>"<tr class='own'><td class='k'>"+k+"</td><td class='v'>"+v+"</td></tr>";
+    if(!e){ $("trail-vars").innerHTML=""; return; } const stage=edIsStage(stem), off=stage?" disabled":"";      // (a stage wears no costume: its palette is not a thing to choose)
+    const now=edEntityPalette(stem), pals=d.palettes||[], pal=pals.find(p=>p.guid===now.collection), row=(k, v)=>"<tr class='own'><td class='k'>"+k+"</td><td class='v'>"+v+"</td></tr>";
     let h="<div class='tv-h'>"+trailEsc(stem)+"</div><table class='tv-vars'>"+row("id", "<input value=\""+esc(e.id||"")+"\" readonly>")
-      +row("palette collection", "<select data-stem=\""+esc(stem)+"\" onchange='edEntityPick(this, true)'><option value=''>None</option>"+pals.map(p=>"<option value=\""+esc(p.guid)+"\""+(p.guid===now.collection?" selected":"")+">"+trailEsc(p.id||p.path.split("/").pop())+"</option>").join("")+"</select>")
-      +row("palette map", "<select data-stem=\""+esc(stem)+"\" onchange='edEntityPick(this, false)'"+(pal?"":" disabled")+">"+(pal?pal.maps.map(m=>"<option value=\""+esc(m.id)+"\""+(m.id===now.map?" selected":"")+">"+trailEsc(m.name||"")+"</option>").join(""):"")+"</select>")+"</table>";
-    if(pal) h+="<div class='tv-row' style='margin:10px 0 0;'><button class='inj-act' data-path=\""+esc(pal.path)+"\" onclick=\"palOpenFor('"+esc(stem)+"')\">Edit palette</button></div>";
+      +row("palette collection", "<select data-stem=\""+esc(stem)+"\" onchange='edEntityPick(this, true)'"+off+"><option value=''>None</option>"+pals.map(p=>"<option value=\""+esc(p.guid)+"\""+(p.guid===now.collection?" selected":"")+">"+trailEsc(p.id||p.path.split("/").pop())+"</option>").join("")+"</select>")
+      +row("palette map", "<select data-stem=\""+esc(stem)+"\" onchange='edEntityPick(this, false)'"+(pal&&!stage?"":" disabled")+">"+(pal?pal.maps.map(m=>"<option value=\""+esc(m.id)+"\""+(m.id===now.map?" selected":"")+">"+trailEsc(m.name||"")+"</option>").join(""):"")+"</select>")+"</table>";
+    if(pal&&!stage) h+="<div class='tv-row' style='margin:10px 0 0;'><button class='inj-act' data-path=\""+esc(pal.path)+"\" onclick=\"palOpenFor('"+esc(stem)+"')\">Edit palette</button></div>";
     $("trail-vars").innerHTML=h;
   }
   function edEntityPick(el, collection){
