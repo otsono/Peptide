@@ -778,7 +778,7 @@ fn content_scripts(lib: &Path, project: &Path) -> Value {
     }
     // the names each script makes at its own top (a frame script of an entity runs among its main script's)
     let mut names = serde_json::Map::new();
-    for (_, path) in by_id.iter() {
+    for path in by_id.values() {
         let Ok(text) = std::fs::read_to_string(project.join(path)) else { continue };
         let mut made: Vec<&str> = Vec::new();
         for line in text.lines() {
