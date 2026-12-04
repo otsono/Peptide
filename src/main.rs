@@ -81,6 +81,12 @@ mod gui; // the webview app window, the default
 mod overlay; // standalone transparent debugger HUD that floats over the game (CLI + GUI)
 mod fraytools; // drive FrayTools: export .fra / render / harness
 mod pack; // `peptide pack` — build the engine package from a project's library, no FrayTools
+mod trail_engine;
+mod trail_stage;
+#[cfg(target_os = "macos")]
+mod app_menu; // the menu bar on macOS: Edit, and a View menu of the animation editor's panels
+mod fray_api; // the published scripting api, read from FrayTools' own type definitions, for the code editor
+mod trail_view; // `peptide trail-view` + the GUI's trail viewer: a project's trails, boxes and settings as its files state them
 mod ssf2; // `peptide ssf2` — SSF2 engine model: physics ground-truth + scaling + quickboot
 mod ssf2_bridge; // host side of the SSF2 runtime bridge (session/tell/log/send over file-IPC)
 mod debug_target; // OOP seam: one Command vocabulary, per-engine DebugTarget backends
@@ -194,6 +200,33 @@ fn main() -> anyhow::Result<()> {
         }
         Some("pack") => {
             pack::pack(&args)?;
+            return Ok(());
+        }
+        Some("trail-render") => {
+            trail_engine::cli(&args[2..])?;
+            return Ok(());
+        }
+        Some("trail-save") => {
+            // `peptide trail-save <project.fraytools> <edit.json>`: what the viewer's Save writes, from a file
+            let edit = args.get(3).and_then(|f| std::fs::read_to_string(f).ok()).and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok());
+            match (args.get(2), edit) {
+                (Some(project), Some(edit)) => match trail_view::save(std::path::Path::new(project), &edit) { Ok(f) => println!("saved {f}"), Err(e) => eprintln!("trail-save: {e}") },
+                _ => eprintln!("usage: peptide trail-save <project.fraytools> <edit.json>"),
+            }
+            return Ok(());
+        }
+        Some("trail-stage") => {
+            let root = args.get(2).map(std::path::PathBuf::from).unwrap_or_else(std::env::temp_dir);
+            println!("{}", trail_stage::write(&root)?.display());
+            return Ok(());
+        }
+        Some("fray-api") => {
+            // `peptide fray-api [out.json]`: the api table the code editor completes from
+            if let Err(e) = fray_api::cli(&args[2..]) { eprintln!("fray-api: {e}"); }
+            return Ok(());
+        }
+        Some("trail-view") => {
+            trail_view::cli(&args[2..])?;
             return Ok(());
         }
         Some("injection") | Some("injections") => {

@@ -816,6 +816,12 @@ the GUI can be driven headlessly for reproducible boot testing:
   after `@@boot:`, e.g. `quick:mario`, `regular`, `ssf2:mario`. same as clicking that button.
 - `PEPTIDE_GUI_TRACE=1` echoes every incoming IPC message and page-bound event to stderr, so a
   run can be captured + read back (pair it with `screencapture` to see the result).
+- `PEPTIDE_GUI_EVAL=<file.js>` runs that script in the main window's page once it has loaded, so
+  a run from a terminal can drive the page itself (open the editor, pop a panel out, type). the
+  script reports back with `window.ipc.postMessage("@@log:" + text)`, printed as `[page] text`
+  (`[page:<panel>]` from a panel's own window). the page has hooks for it: `peerProbe(tag)` has
+  a panel's window say what it holds, `peerDo(fn, args)` does something there as if by hand.
+- `PEPTIDE_MENU_CHECK=1` (macOS) prints what the View menu holds and chooses one of its items.
 - `PEPTIDE_NO_POLL=1` disables the per-200ms `matchStatus` poll (isolation knob when you suspect
   the host poll is perturbing a fragile match-start).
 
