@@ -328,7 +328,11 @@ character; after that a **Home** screen offers these:
   frame, what is picked, the unsaved edits, what the check found) through `@@peer:`, which the
   app only passes along; only the main window talks to the app, and hands on what comes back.
   closing a panel's window puts it back in the main one, and so does dragging it over a place
-  it can dock and letting it rest there. every change is a step that Undo and Redo walk
+  it can dock and letting it rest there; a panel's window keeps the size it was given. an
+  export also reaches a game that is running: if a session is up (`peptide session`), the
+  fighter is started again from the new package and put into the animation that is open
+  (`trail_engine::live_play`, `peptide trail-live <id> <animation> [--respawn]`; the stage's
+  menu does the same without an export). every change is a step that Undo and Redo walk
   (Cmd/Ctrl+Z, Shift+Cmd+Z or Ctrl+Y; in a box being typed in the keys are the typing's own), up
   to the last Save. opening another project, reading the files again or closing the app with
   changes not yet saved asks first. Save and Export sit at the top right of the app while

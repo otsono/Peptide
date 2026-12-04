@@ -1522,6 +1522,7 @@
     if(t.id==="trail-stage"&&move){
       const hit=edStageHit(e), items=[]; if(hit&&hit.layer){ items.push.apply(items, (hit.key?keyItems(hit.layer, hit.key):[]).concat(layerItems(hit.layer))); items.push({ sep:1 }); }
       else if(now.entry) items.push({ label:"Trail settings", act:()=>edSelect({ kind:"trail", entry:TRAIL.entry }) }, { sep:1 });
+      items.push({ label:"Play this in the running game", act:()=>trailLive(false, false) }, { sep:1 });
       items.push({ title:"Stage" }, { label:"Grid", on:TRAIL.grid, act:()=>trailToggleGrid() }, { label:"Draft: drawn here, at once", on:!TRAIL.gameOn, act:()=>trailSource(false) }, { label:"Game: drawn by the game", on:TRAIL.gameOn, act:()=>trailSource(true) },
         { label:"Every frame side by side", on:TRAIL.tiles, act:()=>trailToggleTiles() }, { sep:1 }, { label:TRAIL.playing?"Pause":"Play", act:()=>trailPlay() },
         hit?{ label:"Copy this place", hint:Math.round(hit.at[0])+", "+Math.round(hit.at[1]), act:()=>ctxCopy(Math.round(hit.at[0]*100)/100+", "+Math.round(hit.at[1]*100)/100) }:null);
@@ -1580,6 +1581,7 @@
     trailFillPickers();
     const done=()=>{ trailStatus(how&&how.saved?"saved":""); trailCodeFill(); trailDraw(); if(TRAIL.gameOn) trailGame();
       if(!keep||(how&&how.saved)) histStart(); else histMark();
+      if(TRAIL.liveAfter){ TRAIL.liveAfter=false; trailLive(true, true); }      // (an export: if a game session is running, it plays this animation from the new package)
       if(how&&how.saved&&TRAIL.afterSave){ const then=TRAIL.afterSave; TRAIL.afterSave=null; then(); } };
     if(!pending) done();
     ids.forEach(id=>{ const im=new Image(); im.onload=im.onerror=()=>{ if(--pending===0) done(); }; im.src=data.images[id]; TRAIL.imgs[id]=im; });
@@ -1802,6 +1804,7 @@
     Object.keys(window).filter(k=>/^onTrail/.test(k)&&typeof window[k]==="function").forEach(k=>{ const own=window[k];
       window[k]=function(){ const r=own.apply(this, arguments); if(!PEER.pane&&Object.keys(PEER.out).length&&!window.__peerQuiet){ peerCall("all", k, Array.prototype.slice.call(arguments)); peerSoon(); } return r; }; });
   }
+  window.onPaneSized = function(id, w, h){ const f=dkState().float[id]; if(f&&f.os){ f.w=Math.round(w); f.h=Math.round(h); dkKeep(); } };      // (its window resized: that is its size next time)
   window.onPaneClosed = function(id){ delete PEER.out[id]; delete PEER.win[id]; const s=dkState(); if(s.float[id]) dkDock(id); };     // (its window was closed: the panel is back in the main one)
   // a panel's window dragged over a place it can dock lights that place up, and let rest there it snaps in. (the app is
   // told where the window is as it moves, not when it is let go of: a short stillness over the place is the letting go)
@@ -2046,6 +2049,7 @@
     e.preventDefault(); appAct(k==="s"?"save":"export"); }, true);
   function appAct(what){ if(!$("screen-trail").classList.contains("active")||!TRAIL.data) return; if(TRAIL.codeOn&&$("trail-code-text")&&trailCodeKeyOf&&$("trail-code-text").value!==(TRAIL.edits[trailCodeKeyOf()]!==undefined?TRAIL.edits[trailCodeKeyOf()]:trailCodeOnDisk(trailCodeKeyOf()))) trailCodeRun();   // (what is typed in the Script panel is part of the save)
     trailSaveAll(what==="export"); }
+  function trailLive(respawn, quiet){ const now=trailNow(); if(!now||!now.move) return; ipcSend("@@trail:live:"+JSON.stringify({ id:now.move.entityId, animation:now.move.name, respawn:!!respawn, quiet:!!quiet })); }
   function trailSaveAll(andExport){
     const d=TRAIL.data; if(!d) return; const batch=[];
     Object.keys(TRAIL.edits).forEach(k=>{
@@ -2056,7 +2060,7 @@
     Object.keys(ED.shapes).forEach(k=>{ const m=d.moves[ED.shapes[k]]; if(m) batch.push({ entity:m.entity, shape:{ animation:m.name, layers:m.layers } }); });
     Object.keys(ED.ops).forEach(k=>{ const o=ED.ops[k], set={}, m=d.moves[o.move]; if(!m||!edFind(m, o.list, o.id).length) return; set[o.field]=o.value; batch.push({ entity:o.entity, list:o.list, id:o.id, set:set }); });
     if(!batch.length&&!andExport){ trailStatus("nothing to save"); return; }
-    TRAIL.saving="all"; trailStatus(andExport?"exporting…":"saving…");
+    TRAIL.saving="all"; TRAIL.liveAfter=!!andExport; trailStatus(andExport?"exporting…":"saving…");
     const ask={ project:d.path, also:TRAIL.also, export:!!andExport }; if(batch.length) ask.batch=batch;
     ipcSend((batch.length?"@@trail:save:":"@@trail:export:")+JSON.stringify(ask));
   }

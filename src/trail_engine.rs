@@ -36,6 +36,49 @@ pub fn session_dir() -> PathBuf {
     std::env::var("HOME").map(PathBuf::from).unwrap_or_else(|_| std::env::temp_dir()).join(".peptide").join("trail-session")
 }
 
+/// the user's own game session (`peptide session`, or one the app started), if one is running:
+/// the fighter `id` is started again from its package (the one an export just wrote) and put
+/// into `animation`, so an edit is seen in play at once. the state it plays in is the one the
+/// animation's own name leads to: the longest start of it the game has a state called.
+pub fn live_play(id: &str, animation: &str, respawn: bool, session: Option<&Path>) -> Result<String, String> {
+    let dir = session.map(Path::to_path_buf).unwrap_or_else(|| std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")).map(PathBuf::from).unwrap_or_else(|_| std::env::temp_dir()).join(".peptide").join("session"));
+    let meta = std::fs::read_to_string(dir.join("meta")).map_err(|_| "no game session is running".to_string())?;
+    let field = |k: &str| meta.lines().find_map(|l| l.strip_prefix(&format!("{k}=")).map(str::to_string));
+    if !field("pid").and_then(|p| p.parse::<u32>().ok()).is_some_and(crate::session::pid_alive) { return Err("no game session is running".into()); }
+    if field("engine").as_deref() != Some("fraymakers") { return Err("the running session is not Fraymakers".into()); }
+    let mut link = Link::new(&dir, false);
+    if respawn {
+        link.tell(&format!("spawn {id}"), "<< LAUNCHED", 60)?;
+        link.wait("<< ANIM:", 60)?;
+    }
+    let at = |link: &mut Link, code: &str| -> Result<String, String> {
+        if code.len() >= 430 { return Err("the line for the game is too long".into()); }
+        let reply = link.tell(&format!("e@p0 {code}"), "<< E:", 30)?;
+        if reply.starts_with("ERR") { Err(format!("the game refused `{code}`: {reply}")) } else { Ok(reply.trim().to_string()) }
+    };
+    // a form's animations carry the form's name in front (form__animation): the fighter turns into it first
+    let (form, plain) = match animation.split_once("__") { Some((f, a)) => (Some(f), a), None => (None, animation) };
+    if let Some(form) = form {
+        at(&mut link, &format!("if (self.exports.__formSwitch != null) {{ self.exports.__formSwitch(\"{form}\", null, null); }} 1"))?;
+        link.ticks(20)?;
+    }
+    let upper = plain.to_uppercase();
+    let mut names = vec![upper.clone(), upper.trim_end_matches(|c: char| c.is_ascii_digit()).to_string()];
+    while let Some((head, _)) = names.last().cloned().unwrap_or_default().rsplit_once('_') { names.push(head.to_string()); }
+    let mut state = None;
+    for name in names.iter().filter(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')) {
+        match at(&mut link, &format!("CState.{name}")) {
+            Ok(r) if r.parse::<i64>().is_ok() => { state = Some(name.clone()); break; }
+            Ok(_) => {}
+            Err(e) if e.contains("refused") => {}
+            Err(e) => return Err(e),       // (the game is not answering: that is what to say, not that it has no such state)
+        }
+    }
+    let state = state.ok_or_else(|| format!("the game has no state that {plain} is played in"))?;
+    at(&mut link, &format!("self.toState(CState.{state}, \"{animation}\"); 1"))?;
+    Ok(format!("playing {animation} in the running game"))
+}
+
 /// one script error as the game reported it (the More Hscript Errors patch puts them in a
 /// session's log): what it said, the line it gave, and the content it named, each distinct one once
 /// with how often it came. the newest session logs are read, the last stretch of each.

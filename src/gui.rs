@@ -161,6 +161,7 @@ const TRAIL_FILE_PREFIX: &str = "@@trail:file:";   // @@trail:file:<json{project
 const PANE_OPEN_PREFIX: &str = "@@pane:open:";     // @@pane:open:<json{id, title, x, y, w, h}>
 const PANE_CLOSE_PREFIX: &str = "@@pane:close:";   // @@pane:close:<id>
 const PEER_PREFIX: &str = "@@peer:";               // @@peer:<json{to, msg}> — handed to the page(s) named, as onPeer(from, msg)
+const TRAIL_LIVE_PREFIX: &str = "@@trail:live:";    // @@trail:live:<json{id, animation, respawn}> — the running game session plays that animation (after a respawn, for an export)
 const TRAIL_FILEOP_PREFIX: &str = "@@trail:fileop:"; // @@trail:fileop:<json{project, also, op}> — a library file made, renamed, brought in or trashed, then the project read again
 const TRAIL_PANELS_PREFIX: &str = "@@trail:panels:"; // @@trail:panels:<json[{id, name, on}]> — what the editor's panels are, for the app's View menu
 const TRAIL_ERRORS: &str = "@@trail:errors";      // the script errors the game has reported in this machine's sessions, for the code editor
@@ -555,6 +556,12 @@ pub fn launch() -> std::io::Result<()> {
                     let _ = webview.evaluate_script(&format!("window.onPaneClosed && onPaneClosed({})", js_str(&id)));
                 }
             }
+            Event::WindowEvent { window_id, event: WindowEvent::Resized(size), .. } if window_id != window.id() => {
+                if let Some((id, (w, _))) = panes.iter().find(|(_, (w, _))| w.id() == window_id) {
+                    let size = size.to_logical::<f64>(w.scale_factor());
+                    let _ = webview.evaluate_script(&format!("window.onPaneSized && onPaneSized({}, {}, {})", js_str(id), size.width, size.height));
+                }
+            }
             Event::WindowEvent { window_id, event: WindowEvent::Moved(at), .. } if window_id != window.id() => {
                 if let Some((id, (w, _))) = panes.iter().find(|(_, (w, _))| w.id() == window_id) {
                     let scale = window.scale_factor();
@@ -909,6 +916,19 @@ fn handle_screen_verb(verb: &str, proxy: &EventLoopProxy<Ev>) {
     } else if let Some(json) = verb.strip_prefix(TRAIL_RELOAD_PREFIX) {
         let (json, px) = (json.to_string(), proxy.clone());
         thread::spawn(move || edit_trail_view(&json, false, &px));
+    } else if let Some(json) = verb.strip_prefix(TRAIL_LIVE_PREFIX) {
+        let (json, px) = (json.to_string(), proxy.clone());
+        thread::spawn(move || {
+            let req: serde_json::Value = serde_json::from_str(&json).unwrap_or(serde_json::Value::Null);
+            let said = match (req["id"].as_str(), req["animation"].as_str()) {
+                (Some(id), Some(animation)) => crate::trail_engine::live_play(id, animation, req["respawn"].as_bool() == Some(true), None),
+                _ => Err("no animation was named".into()),
+            };
+            // (with no session running there is nothing to say after an export: it was only an offer)
+            let quiet = req["quiet"].as_bool() == Some(true);
+            let text = match said { Ok(t) => t, Err(e) if quiet && e.starts_with("no game session") => return, Err(e) => e };
+            let _ = px.send_event(Ev::Js(format!("window.onTrailNote && onTrailNote({})", js_str(&text))));
+        });
     } else if let Some(json) = verb.strip_prefix(TRAIL_FILEOP_PREFIX) {
         let (json, px) = (json.to_string(), proxy.clone());
         thread::spawn(move || library_trail_view(&json, &px));

@@ -220,6 +220,15 @@ fn main() -> anyhow::Result<()> {
             println!("{}", trail_stage::write(&root)?.display());
             return Ok(());
         }
+        Some("trail-live") => {
+            // `peptide trail-live <content id> <animation> [--respawn] [--dir <session>]`: the running session plays that animation
+            let dir = args.iter().position(|a| a == "--dir").and_then(|i| args.get(i + 1)).map(std::path::PathBuf::from);
+            match (args.get(2), args.get(3)) {
+                (Some(id), Some(animation)) => match trail_engine::live_play(id, animation, args.iter().any(|a| a == "--respawn"), dir.as_deref()) { Ok(t) => println!("{t}"), Err(e) => eprintln!("trail-live: {e}") },
+                _ => eprintln!("usage: peptide trail-live <content id> <animation> [--respawn] [--dir <session>]"),
+            }
+            return Ok(());
+        }
         Some("fray-api") => {
             // `peptide fray-api [out.json]`: the api table the code editor completes from
             if let Err(e) = fray_api::cli(&args[2..]) { eprintln!("fray-api: {e}"); }
