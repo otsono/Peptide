@@ -1525,7 +1525,11 @@
     }
     const node=t.closest(".tv-node");
     if(node){ const path=node.dataset.path, folder=node.classList.contains("tv-folder");
-      return [{ title:path.split("/").pop() }, folder?{ label:TRAIL.tree[path]?"Fold away":"Open out", act:()=>trailFold(path) }:{ label:"Open", act:()=>trailOpenFile(path, node.dataset.kind) }, { sep:1 }, { label:"Copy its path", act:()=>ctxCopy(path) }]; }
+      const into=folder?path:path.split("/").slice(0, -1).join("/");
+      return [{ title:path.split("/").pop() }, folder?{ label:TRAIL.tree[path]?"Fold away":"Open out", act:()=>trailFold(path) }:{ label:"Open", act:()=>trailOpenFile(path, node.dataset.kind) }, { sep:1 },
+        { label:"New script…", act:()=>libNew(into, false) }, { label:"New folder…", act:()=>libNew(into, true) }, { label:"Bring in files…", act:()=>libOp({ op:"import", into:into }) }, { sep:1 },
+        { label:"Rename…", off:path==="library", act:()=>libRename(path) }, { label:"Delete…", danger:true, off:path==="library", act:()=>libDelete(path) }, { sep:1 }, { label:"Copy its path", act:()=>ctxCopy(path) }]; }
+    if(t.closest("#trail-tree")&&d) return [{ label:"New script…", act:()=>libNew("library/scripts", false) }, { label:"New folder…", act:()=>libNew("library", true) }, { label:"Bring in files…", act:()=>libOp({ op:"import", into:"library" }) }];
     const item=t.closest(".tv-item");
     if(item){ const name=item.dataset.name, has=(d.entries||[]).some(x=>x.move===name);
       return [{ title:name }, { label:"Open", act:()=>trailPickAnim(name) }, { label:has?"Add another trail":"Add a trail", act:()=>{ trailPickAnim(name); const wait=()=>{ const n=trailNow(); if(n&&n.name===name&&n.move) trailAdd(); else setTimeout(wait, 120); }; wait(); } }, { sep:1 }, { label:"Copy its name", act:()=>ctxCopy(name) }]; }
@@ -1985,6 +1989,21 @@
     buttons.forEach(b=>{ const el=document.createElement("button"); el.className="inj-act"+(b.primary?" primary":b.quiet?" quiet":""); el.textContent=b.label; el.onclick=()=>{ box.remove(); if(b.act) b.act(); }; box.querySelector(".row").appendChild(el); });
     box.addEventListener("keydown", e=>{ if(e.key==="Escape"){ box.remove(); } }); document.body.appendChild(box); const first=box.querySelector(".primary")||box.querySelector("button"); if(first) first.focus();
   }
+  function appPrompt(title, value, ok, then){   // a name asked for
+    const old=$("ask"); if(old) old.remove(); const box=document.createElement("div"); box.id="ask"; box.className="ask";
+    box.innerHTML='<div class="card"><h3></h3><input class="l-input" spellcheck="false" style="width:100%;margin:6px 0 16px;"><div class="row"><button class="inj-act quiet">Cancel</button><button class="inj-act primary"></button></div></div>';
+    box.querySelector("h3").textContent=title; const input=box.querySelector("input"), btn=box.querySelectorAll("button"); input.value=value||""; btn[1].textContent=ok;
+    const go=()=>{ const v=input.value.trim(); if(!v) return; box.remove(); then(v); }; btn[0].onclick=()=>box.remove(); btn[1].onclick=go;
+    input.addEventListener("keydown", e=>{ if(e.key==="Enter"){ e.preventDefault(); go(); } else if(e.key==="Escape"){ box.remove(); } }); document.body.appendChild(box); input.focus(); const dot=input.value.lastIndexOf("."); input.setSelectionRange(0, dot>0?dot:input.value.length);
+  }
+  // ── the library's own files: made, renamed, brought in, deleted (changes not yet saved are asked about first, since the
+  // project is read again after)
+  function libOp(op){ const d=TRAIL.data; if(!d) return; appGuard(()=>{ trailStatus("…"); ipcSend("@@trail:fileop:"+JSON.stringify({ project:d.path, also:TRAIL.also, op:op })); }); }
+  function libNew(into, folder){ appPrompt(folder?"New folder":"New script", folder?"":"Script.hx", "Create", name=>{ if(!folder&&!/\.hx$/i.test(name)) name+=".hx"; TRAIL.tree[into]=true; libOp(folder?{ op:"new", path:into+"/"+name, folder:true }:{ op:"new", path:into+"/"+name }); }); }
+  function libRename(path){ const parts=path.split("/"), name=parts.pop(); appPrompt("Rename", name, "Rename", to=>{ if(to!==name) libOp({ op:"rename", from:path, to:parts.concat([to]).join("/") }); }); }
+  function libDelete(path){ const d=TRAIL.data; if(!d) return; TRAIL.refsFor=path; ipcSend("@@trail:fileop:"+JSON.stringify({ project:d.path, op:{ op:"refs", path:path } })); }
+  window.onTrailRefs = function(path, n){ if(TRAIL.refsFor!==path) return; TRAIL.refsFor=null;
+    appAsk("Delete "+path.split("/").pop()+"?", (n?"It is used in "+n+" place"+(n>1?"s":"")+" in this project. ":"")+"It moves to the project's .peptide-trash folder.", [{ label:"Cancel", quiet:true }, { label:"Delete", primary:true, act:()=>libOp({ op:"delete", path:path }) }]); };
   function appGuard(then){
     if(!appDirty()){ then(); return; }
     appAsk("Save your changes?", "This project has changes that are not saved yet.", [{ label:"Cancel", quiet:true }, { label:"Don't save", act:then }, { label:"Save", primary:true, act:()=>{ TRAIL.afterSave=then; appAct("save"); } }]);

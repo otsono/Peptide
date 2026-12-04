@@ -161,6 +161,7 @@ const TRAIL_FILE_PREFIX: &str = "@@trail:file:";   // @@trail:file:<json{project
 const PANE_OPEN_PREFIX: &str = "@@pane:open:";     // @@pane:open:<json{id, title, x, y, w, h}>
 const PANE_CLOSE_PREFIX: &str = "@@pane:close:";   // @@pane:close:<id>
 const PEER_PREFIX: &str = "@@peer:";               // @@peer:<json{to, msg}> — handed to the page(s) named, as onPeer(from, msg)
+const TRAIL_FILEOP_PREFIX: &str = "@@trail:fileop:"; // @@trail:fileop:<json{project, also, op}> — a library file made, renamed, brought in or trashed, then the project read again
 const TRAIL_PANELS_PREFIX: &str = "@@trail:panels:"; // @@trail:panels:<json[{id, name, on}]> — what the editor's panels are, for the app's View menu
 const TRAIL_ERRORS: &str = "@@trail:errors";      // the script errors the game has reported in this machine's sessions, for the code editor
 const TRAIL_API: &str = "@@trail:api";            // the published scripting api, for the code editor's completion and checks
@@ -908,6 +909,9 @@ fn handle_screen_verb(verb: &str, proxy: &EventLoopProxy<Ev>) {
     } else if let Some(json) = verb.strip_prefix(TRAIL_RELOAD_PREFIX) {
         let (json, px) = (json.to_string(), proxy.clone());
         thread::spawn(move || edit_trail_view(&json, false, &px));
+    } else if let Some(json) = verb.strip_prefix(TRAIL_FILEOP_PREFIX) {
+        let (json, px) = (json.to_string(), proxy.clone());
+        thread::spawn(move || library_trail_view(&json, &px));
     } else if let Some(json) = verb.strip_prefix(PANE_OPEN_PREFIX) {
         let _ = proxy.send_event(Ev::PaneOpen(json.to_string()));
     } else if let Some(id) = verb.strip_prefix(PANE_CLOSE_PREFIX) {
@@ -1112,6 +1116,38 @@ fn engine_trail_view(json: &str, proxy: &EventLoopProxy<Ev>) {
 
 /// The trail viewer's Save and Reload: write the edit the page sent into the open project (Save
 /// only), then read the project again so the page shows what the files now say.
+/// A change to the library's own files from the editor (`trail_view::library_op`), then the
+/// project read again. Asking how many places name a file answers with that count instead, and
+/// an import with no files named asks which.
+fn library_trail_view(json: &str, proxy: &EventLoopProxy<Ev>) {
+    let fail = |e: String| { let _ = proxy.send_event(Ev::Js(format!("window.onTrailViewError && onTrailViewError({})", js_str(&e)))); };
+    let Ok(req) = serde_json::from_str::<serde_json::Value>(json) else { return fail("the page sent a change that could not be read".into()) };
+    let Some(project) = req["project"].as_str().map(std::path::PathBuf::from) else { return fail("no project is open".into()) };
+    let mut op = req["op"].clone();
+    if op["op"] == "refs" {
+        let path = op["path"].as_str().unwrap_or("");
+        match crate::trail_view::file_references(&project, path) {
+            Ok(n) => { let _ = proxy.send_event(Ev::Js(format!("window.onTrailRefs && onTrailRefs({}, {n})", js_str(path)))); }
+            Err(e) => fail(e),
+        }
+        return;
+    }
+    if op["op"] == "import" && !op["files"].is_array() {
+        let Some(files) = rfd::FileDialog::new().pick_files() else { return };
+        op["files"] = serde_json::json!(files.iter().map(|f| f.display().to_string()).collect::<Vec<_>>());
+    }
+    match crate::trail_view::library_op(&project, &op) {
+        Ok(said) => {
+            let also: Vec<String> = req["also"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_string)).collect();
+            match crate::trail_view::view(&project, true, &also) {
+                Ok(view) => { let _ = proxy.send_event(Ev::Js(format!("window.onTrailView && onTrailView({view}, {{ keep: true }}); window.onTrailNote && onTrailNote({})", js_str(&said)))); }
+                Err(e) => fail(e),
+            }
+        }
+        Err(e) => fail(e),
+    }
+}
+
 fn edit_trail_view(json: &str, save: bool, proxy: &EventLoopProxy<Ev>) {
     let fail = |e: String| { let _ = proxy.send_event(Ev::Js(format!("window.onTrailViewError && onTrailViewError({})", js_str(&e)))); };
     let Ok(req) = serde_json::from_str::<serde_json::Value>(json) else { return fail("the page sent an edit that could not be read".into()) };
