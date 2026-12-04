@@ -347,6 +347,10 @@ character; after that a **Home** screen offers these:
   layout stay. a frame script opens there too (double-click its keyframe, or its menu):
   its text is the keyframe's code, a change is an edit of that keyframe saved into the entity,
   and the check knows the names the entity's own script makes, since the two run together.
+  in the text: Cmd/Ctrl+F finds and replaces, a rest of the mouse on a name shows what it is
+  (an api member's signature and notes, or the comment over one of the script's own), and
+  F12 or a Cmd/Ctrl click goes to where a name is made, from a frame script into the
+  entity's own script.
   the editor colours the
   script, numbers its lines and checks it as it is typed, the way the game's script reader
   reads it: an unclosed bracket or string, a missing `;`, a `,` before a closing bracket, a `(`
