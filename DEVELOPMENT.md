@@ -392,7 +392,7 @@ character; after that a **Home** screen offers these:
   gives it: a change is written into the script's text where it stands (`edHitWrite`).
   a frame script that plays a sound outright (`AudioClip.play` of content named in quotes,
   outside any condition) is heard when playback reaches its keyframe, which shows a clay dot
-  (`sndOf`, `sndAt`). Draft or Game in its corner says who draws the
+  (`sndOf`, `sndAt`); the stage's menu can have the ones inside conditions heard too. Draft or Game in its corner says who draws the
   trail, with icons for the grid and for the sheet of every frame side by side. under it,
   icon transport and the timeline: a lane for each layer of the animation in the file's
   order (pictures, labels, the body, every collision box, points, frame scripts), each
@@ -422,9 +422,17 @@ character; after that a **Home** screen offers these:
   an animation's menu in the Animations tab makes, duplicates, renames and deletes animations
   and the library's menu makes an entity (`animOp`, `entityNew`; `library_op`'s `animation`
   and `entity`: done in the file at once, a delete keeping the entity as it was in
-  `.peptide-trash`). on the timeline a press picks a keyframe and shift or cmd adds to the
-  picked: they copy and paste in at the playhead (cmd/ctrl + C, V), change places with a
-  neighbour (alt + arrows) and delete together (`edKeyCopy`, `edKeyPaste`, `edKeyMove`,
+  `.peptide-trash`). what is kept by an animation's name goes with it: its entry in the
+  entity's animation and hitbox stats scripts is renamed, copied or taken out, and a rename
+  reaches the trails listed for it (`keyed_field`, `trail_moves_renamed`). a new entity is
+  made like the one its menu was opened on: where that one belongs to content, the new one
+  gets a manifest entry of the same type and a script for each that content names, its
+  object stats copied with the new entity as their sprite and the rest empty
+  (`content_like`). on the timeline a press picks a keyframe, cmd adds one to the
+  picked and shift takes the run from the last one picked. they copy and paste in at the
+  playhead (cmd/ctrl + C, V; with shift the paste takes the place of as many frames), change
+  places with a neighbour (alt + arrows, or a picked one dragged along its lane) and delete
+  together (`edKeyCopy`, `edKeyPaste`, `edKeyMove`,
   `edKeysRemove`). Project settings (File menu) shows in Properties the
   project file's frame rate and publish folders and the manifest's package id and content,
   each with the scripts it names, changed in those files' text (`edProjectProps`).
