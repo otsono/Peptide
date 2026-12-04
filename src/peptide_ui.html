@@ -910,6 +910,7 @@
             <button class="tv-ic" onclick="trailSeek(TRAIL.frame+1)" title="One frame on"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6l8 6-8 6V6zM18 6v12"/></svg></button>
             <span id="trail-time-label" class="tv-clock"></span>
             <span class="spacer"></span>
+            <button class="tv-ic" onclick="const r=this.getBoundingClientRect(); edLayerMenu({ clientX:r.left, clientY:r.bottom+4 })" title="New layer"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
             <span class="zm" data-zoom="timeline"><button onclick="zoomStep('timeline',-1)" title="Smaller (Ctrl + scroll)">−</button><button class="pct" onclick="zoomStep('timeline',0)" title="Back to 100%">100%</button><button onclick="zoomStep('timeline',1)" title="Larger (Ctrl + scroll)">+</button></span>
             <button id="trail-rate" class="tv-fps" onclick="trailRate()" title="How fast Play runs. The game runs 60 a second">12 fps</button>
           </div>
@@ -1474,9 +1475,12 @@
         mine?{ label:"Trail settings", act:()=>edSelect({ kind:"trail", entry:mine.i }) }:(custom?{ label:"Add a trail from this box", act:()=>trailAdd(trailBoxKey(l.kind)) }:null), { sep:1 },
         { label:"Hidden", on:!!l.hidden, act:()=>edSet("layers", l.id, { hidden:!l.hidden }) }, { label:"Locked", on:!!l.locked, act:()=>edSet("layers", l.id, { locked:!l.locked }) },
         { label:"Rename", act:()=>{ edSelect({ kind:"layer", id:l.id }); const i=document.querySelector("#trail-vars input"); if(i){ i.focus(); i.select(); } } }, { sep:1 },
-        { label:"Copy its name", act:()=>ctxCopy(l.name||"") }];
+        { label:"Copy its name", act:()=>ctxCopy(l.name||"") }, { sep:1 }, { label:"New layer…", act:()=>setTimeout(()=>edLayerMenu(e), 0) }, { label:"Delete this layer", danger:true, act:()=>edLayerRemove(l.id) }];
     };
-    const keyItems=(l, k)=>[{ title:"Keyframe, frames "+(k.start+1)+" to "+(k.start+k.length) }, l.type==="FRAME_SCRIPT"?{ label:"Edit its script", act:()=>edOpenFrame(l.id, k.id) }:null, { label:"Go to it", act:()=>{ ED.sel={ kind:"layer", id:l.id }; trailSeek(k.start+1); trailVars(); trailLanes(); } },
+    const boxy=l=>l.type==="COLLISION_BOX"||l.type==="POINT", at0=Math.min(TRAIL.frame, move?move.total:1)-1;
+    const keyItems=(l, k)=>[{ title:"Keyframe, frames "+(k.start+1)+" to "+(k.start+k.length) }, l.type==="FRAME_SCRIPT"?{ label:"Edit its script", act:()=>edOpenFrame(l.id, k.id) }:null,
+      boxy(l)&&!k.symbol?{ label:l.type==="POINT"?"Put a point here":"Put a box here", act:()=>edBoxAdd(l.id, k.id) }:null, boxy(l)&&k.symbol?{ label:l.type==="POINT"?"Take the point off":"Take the box off", act:()=>edBoxRemove(l.id, k.id) }:null,
+      { label:"New keyframe at the playhead", off:!(at0>k.start&&at0<k.start+k.length), act:()=>edKeySplit(l.id) }, { label:"Delete this keyframe", off:l.keyframes.length<2, act:()=>edKeyRemove(l.id, k.id) }, { label:"Go to it", act:()=>{ ED.sel={ kind:"layer", id:l.id }; trailSeek(k.start+1); trailVars(); trailLanes(); } },
       { label:"Hold a frame longer", act:()=>edSet("keyframes", k.id, { length:k.length+1 }) }, { label:"Hold a frame less", off:k.length<=1, act:()=>edSet("keyframes", k.id, { length:k.length-1 }) },
       k.symbol&&typeof k.symbol.x==="number"?{ label:"Copy its place", hint:k.symbol.x+", "+k.symbol.y, act:()=>ctxCopy(k.symbol.x+", "+k.symbol.y) }:null,
       k.code?{ label:"Copy its script", act:()=>ctxCopy(k.code) }:null, { sep:1 }];
@@ -1495,7 +1499,7 @@
     const lane=t.closest(".tv-lane");
     if(lane&&lane.dataset.trail!==undefined) return trailItems(+lane.dataset.trail);
     if(lane&&lane.dataset.layer&&move){ const l=edLayer(move, lane.dataset.layer), key=t.closest(".tv-key"), k=key&&l?l.keyframes.find(x=>x.id===key.dataset.key):null; if(l) return (k?keyItems(l, k):[]).concat(layerItems(l)); }
-    if(t.closest("#trail-lanes")&&move) return [{ label:"Add a trail", act:()=>trailAdd() }, { label:TRAIL.playing?"Pause":"Play", act:()=>trailPlay() }];
+    if(t.closest("#trail-lanes")&&move) return [{ label:"New layer…", act:()=>setTimeout(()=>edLayerMenu(e), 0) }, { label:"Add a trail", act:()=>trailAdd() }, { label:TRAIL.playing?"Pause":"Play", act:()=>trailPlay() }];
     if(t.id==="trail-stage"&&move){
       const hit=edStageHit(e), items=[]; if(hit&&hit.layer){ items.push.apply(items, (hit.key?keyItems(hit.layer, hit.key):[]).concat(layerItems(hit.layer))); items.push({ sep:1 }); }
       else if(now.entry) items.push({ label:"Trail settings", act:()=>edSelect({ kind:"trail", entry:TRAIL.entry }) }, { sep:1 });
@@ -1536,7 +1540,8 @@
   window.onTrailView = function(data, how){
     const keep=how&&how.keep&&TRAIL.data&&TRAIL.data.path===data.path, n=(data.entries||[]).length;
     const pending0=keep&&!how.saved?trailAddedNow():[];      // (trails added here, still unsaved, go back on the end of what was read)
-    if(!keep||how.saved){ TRAIL.edits={}; ED.ops={}; } if(!keep){ ED.sel=null; ED.open={}; }
+    const shapes0=keep&&!how.saved&&TRAIL.data?edShapesNow():{};
+    if(!keep||how.saved){ TRAIL.edits={}; ED.ops={}; } if(!keep){ ED.sel=null; ED.open={}; } ED.shapes={}; ED.orig={};
     edReapply(data);
     if(!keep||how.saved){ } else Object.keys(TRAIL.edits).forEach(k=>{ if(k.indexOf("entry:")===0&&+k.slice(6)>=n) delete TRAIL.edits[k]; });
     if(!keep){ TRAIL.code="entry"; } TRAIL.saving=null;
@@ -1544,7 +1549,7 @@
     TRAIL.home=trailHomeOf(data); if(!keep){ TRAIL.entityOpen=null; TRAIL.fileSel=null; TRAIL.docs={}; }
     if(keep) TRAIL.also.forEach(a=>{ const p=a.split("::"); if(p.length===2&&p[0]===TRAIL.home&&!data.moves[p[1]]&&data.moves[a]) data.moves[p[1]]=data.moves[a]; });
     if(!keep){ TRAIL.anim=null; TRAIL.also=[]; TRAIL.frame=1; } else if(TRAIL.anim&&!data.moves[TRAIL.anim]) TRAIL.anim=null;
-    TRAIL.data=data; TRAIL.imgs={}; TRAIL.sims={}; TRAIL.js={}; TRAIL.tints=null;
+    TRAIL.data=data; TRAIL.imgs={}; TRAIL.sims={}; TRAIL.js={}; TRAIL.tints=null; edShapesTake(shapes0);
     pending0.forEach(a=>{ if(data.moves[a.move]) trailPutAdded(a.text); });
     TRAIL.entry=keep?Math.min(TRAIL.entry, Math.max(data.entries.length-1,0)):0;
     const ids=Object.keys(data.images||{}); let pending=ids.length;
@@ -1727,7 +1732,7 @@
   function peerOwns(id){ return PEER.pane?PEER.pane===id:!PEER.win[id]; }     // (is that panel shown in THIS window)
   function peerState(){             // what the editor is on, as the other windows need it
     return { entry:TRAIL.entry, anim:TRAIL.anim||null, frame:TRAIL.frame, also:TRAIL.also||[], entityOpen:TRAIL.entityOpen||null, fileSel:TRAIL.fileSel||null, code:TRAIL.code, run:TRAIL.run, grid:TRAIL.grid,
-      most:TRAIL.most||0, hidden:TRAIL.hidden||{}, sel:ED.sel||null, open:ED.open||{}, tabs:TRAIL.tabs||null, edits:TRAIL.edits||{}, ops:ED.ops||{}, rows:peerOwns("script")?(HX.rows||null):undefined, vx:TRAIL.vx||0, vy:TRAIL.vy||0 };
+      most:TRAIL.most||0, hidden:TRAIL.hidden||{}, sel:ED.sel||null, open:ED.open||{}, tabs:TRAIL.tabs||null, edits:TRAIL.edits||{}, ops:ED.ops||{}, shapes:edShapesNow(), rows:peerOwns("script")?(HX.rows||null):undefined, vx:TRAIL.vx||0, vy:TRAIL.vy||0 };
   }
   function peerSoon(){ if(!peerAny()||window.__peerQuiet) return; clearTimeout(PEER.soon); PEER.soon=setTimeout(peerTell, 0); }
   function peerTell(all){          // say what changed since the last telling (all: everything, to a window just opened)
@@ -1737,11 +1742,11 @@
   }
   function peerTake(st){            // what another window says the editor is on now
     const had={}; Object.keys(st).forEach(k=>{ PEER.last[k]=JSON.stringify(st[k]); had[k]=1; });
-    if(had.ops) edTake(st.ops);
+    if(had.ops) edTake(st.ops); if(had.shapes) edShapesTake(st.shapes);
     ["entry","anim","frame","also","entityOpen","fileSel","code","run","grid","most","hidden","open","tabs","edits","vx","vy"].forEach(k=>{ if(had[k]) TRAIL[k]=st[k]; });
     if(had.open) ED.open=st.open; if(had.sel) ED.sel=st.sel; if(had.rows){ HX.rowsPeer=st.rows; if(!peerOwns("script")){ hxRowsDraw(st.rows); if(!PEER.pane) hxConsoleAuto(st.rows?st.rows.errs:0); } }
     if(!TRAIL.data) return;
-    if(had.edits||had.ops||had.run||had.entry||had.anim){ TRAIL.sims={}; TRAIL.js={}; }
+    if(had.edits||had.ops||had.shapes||had.run||had.entry||had.anim){ TRAIL.sims={}; TRAIL.js={}; }
     if(had.tabs) trailTabs(); if(had.entityOpen||had.fileSel||had.also||had.entry||had.anim){ trailTree(); trailLibrary(); }
     if(had.grid) trailSwitch("trail-grid", TRAIL.grid);
     const typing=document.activeElement===$("trail-code-text"); if((had.code||had.edits||had.entry)&&!typing) trailCodeFill();
@@ -1928,7 +1933,7 @@
   // script), or a field of a layer, keyframe or box set to something else. a step back is both of those as they were
   // one change ago; the files are not touched until Save
   const HIST = { stack:[], at:-1 };
-  function histNow(){ return JSON.stringify({ edits:TRAIL.edits||{}, ops:ED.ops||{} }); }
+  function histNow(){ return JSON.stringify({ edits:TRAIL.edits||{}, ops:ED.ops||{}, shapes:edShapesNow() }); }
   function histStart(){ HIST.stack=[histNow()]; HIST.at=0; histShow(); }
   function histMark(){              // (after anything is done: if it changed something, that is a step)
     if(!TRAIL.data||PEER.pane||HIST.at<0) return; const now=histNow(); if(now===HIST.stack[HIST.at]) return;
@@ -1938,7 +1943,7 @@
   function histGo(to){
     if(PEER.pane){ if(!window.__peerQuiet) peerCall("main", to<0?"histUndo":"histRedo", []); return; }
     const d=TRAIL.data, at=HIST.at+to; if(!d||at<0||at>=HIST.stack.length) return; HIST.at=at; const snap=JSON.parse(HIST.stack[at]);
-    edTake(snap.ops);
+    edTake(snap.ops); edShapesTake(snap.shapes||{});
     // (trails added here and not yet saved are entries past the files' own: they come and go with their text)
     const own=d.entries.filter(e=>!e.added).length; d.entries.length=own; TRAIL.edits={};
     Object.keys(snap.edits).forEach(k=>{ if(k.indexOf("entry:")!==0||+k.slice(6)<own) TRAIL.edits[k]=snap.edits[k]; });
@@ -1958,7 +1963,7 @@
     e.preventDefault(); histGo(redo?1:-1); }, true);
   // ── NOTHING IS LOST WITHOUT ASKING. opening another project, reading the files again or closing the app with changes
   // not yet saved asks first: save them, drop them, or stay
-  function appDirty(){ return !!TRAIL.data&&(Object.keys(TRAIL.edits||{}).length+Object.keys(ED.ops||{}).length)>0; }
+  function appDirty(){ return !!TRAIL.data&&(Object.keys(TRAIL.edits||{}).length+Object.keys(ED.ops||{}).length+Object.keys(ED.shapes||{}).length)>0; }
   function appAsk(title, text, buttons){
     const old=$("ask"); if(old) old.remove(); const box=document.createElement("div"); box.id="ask"; box.className="ask";
     box.innerHTML='<div class="card"><h3></h3><p></p><div class="row"></div></div>'; box.querySelector("h3").textContent=title; box.querySelector("p").textContent=text;
@@ -1987,7 +1992,8 @@
       if(k.indexOf("entry:")===0){ const e=d.entries[+k.slice(6)]; if(!e) return; batch.push(e.added?{ add:text }:{ old:e.text, new:text }); }
       else batch.push({ file:k.indexOf("file:")===0?k.slice(5):(d.run.paths||{})[k.slice(4)], text:text });
     });
-    Object.keys(ED.ops).forEach(k=>{ const o=ED.ops[k], set={}; set[o.field]=o.value; batch.push({ entity:o.entity, list:o.list, id:o.id, set:set }); });
+    Object.keys(ED.shapes).forEach(k=>{ const m=d.moves[ED.shapes[k]]; if(m) batch.push({ entity:m.entity, shape:{ animation:m.name, layers:m.layers } }); });
+    Object.keys(ED.ops).forEach(k=>{ const o=ED.ops[k], set={}, m=d.moves[o.move]; if(!m||!edFind(m, o.list, o.id).length) return; set[o.field]=o.value; batch.push({ entity:o.entity, list:o.list, id:o.id, set:set }); });
     if(!batch.length&&!andExport){ trailStatus("nothing to save"); return; }
     TRAIL.saving="all"; trailStatus(andExport?"exporting…":"saving…");
     const ask={ project:d.path, also:TRAIL.also, export:!!andExport }; if(batch.length) ask.batch=batch;
@@ -2027,7 +2033,62 @@
   // selected shows its properties, and a change is to a field the file already holds (a layer's name, hidden,
   // locked; a keyframe's length; a symbol's place, size, turn). a trail is not a layer in the file: where an
   // animation has one, it is shown as a folder over the custom boxes it reads.
-  const ED = { sel:null, ops:{}, open:{}, drag:null };
+  const ED = { sel:null, ops:{}, open:{}, drag:null, shapes:{}, orig:{} };
+  // ── AN ANIMATION'S SHAPE: its layers, their keyframes, and the box or point each keyframe shows. putting one in or taking
+  // one out changes the animation's layers as the page holds them, at once; the animation is marked, and Save writes its
+  // whole shape into the entity (what is new put in, what is gone taken out)
+  function edUid(){ return window.crypto&&crypto.randomUUID?crypto.randomUUID():"xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, c=>{ const r=Math.random()*16|0; return (c==="x"?r:(r&3|8)).toString(16); }); }
+  function edPristine(name){        // the animation's layers as the file has them (what field edits changed, put back)
+    const copy=JSON.parse(JSON.stringify(TRAIL.data.moves[name].layers));
+    Object.keys(ED.ops).forEach(k=>{ const o=ED.ops[k]; if(o.move!==name) return; copy.forEach(l=>{ if(o.list==="layers"&&l.id===o.id) l[o.field]=o.was;
+      l.keyframes.forEach(q=>{ if(o.list==="keyframes"&&q.id===o.id) q[o.field]=o.was; if(o.list==="symbols"&&q.symbol&&q.symbol.$id===o.id) q.symbol[o.field]=o.was; }); }); });
+    return JSON.stringify(copy);
+  }
+  function edTouch(now){ const key=now.move.entity+"|"+now.name; if(!ED.orig[key]) ED.orig[key]=edPristine(now.name); ED.shapes[key]=now.name; }
+  function edShapesNow(){ const out={}; Object.keys(ED.shapes).forEach(k=>{ const m=TRAIL.data&&TRAIL.data.moves[ED.shapes[k]]; if(m) out[k]={ move:ED.shapes[k], layers:JSON.stringify(m.layers) }; }); return out; }
+  function edShapesTake(shapes){    // the shapes as they are to be (from a step back, or another window): the rest go back to the files'
+    const d=TRAIL.data; if(!d) return; const keys={}; Object.keys(ED.shapes).forEach(k=>{ keys[k]=ED.shapes[k]; }); Object.keys(shapes||{}).forEach(k=>{ keys[k]=shapes[k].move; });
+    Object.keys(keys).forEach(k=>{ const move=d.moves[keys[k]]; if(!move) return; if(!ED.orig[k]) ED.orig[k]=edPristine(keys[k]);
+      if(shapes&&shapes[k]){ move.layers=JSON.parse(shapes[k].layers); ED.shapes[k]=keys[k]; }
+      else { move.layers=JSON.parse(ED.orig[k]); delete ED.shapes[k]; Object.keys(ED.ops).forEach(q=>{ const o=ED.ops[q]; if(o.move===keys[k]) edFind(move, o.list, o.id).forEach(x=>{ x[o.field]=o.value; }); }); }
+      edRebuild(move); });
+  }
+  function edShaped(now){ edRebuild(now.move); TRAIL.sims={}; trailDraw(); if(TRAIL.gameOn) trailGame(); peerSoon(); }
+  function edLayerOf(now, id){ return (now.move.layers||[]).find(l=>l.id===id); }
+  function edLayerAdd(type, kind){
+    const now=trailNow(); if(!now||!now.move) return; edTouch(now); const n=now.move.layers.filter(l=>l.type===type&&(l.kind||null)===(kind||null)).length, flat=t=>String(t).toLowerCase().replace(/_/g, "");
+    const name=type==="COLLISION_BOX"?flat(kind||"box")+n:type==="IMAGE"?"Image "+n:type==="LABEL"?"Labels":type==="FRAME_SCRIPT"?"Scripts":type==="POINT"?flat(kind||"point")+n:"Body", plain=type==="LABEL"||type==="FRAME_SCRIPT";
+    const l={ id:edUid(), name:name, type:type, kind:kind||null, hidden:false, locked:false, keyframes:[{ id:edUid(), start:0, length:Math.max(1, now.move.total||1), symbol:null, name:type==="LABEL"?"":null, code:type==="FRAME_SCRIPT"?"":null, tweened:plain?null:false }] };
+    now.move.layers.push(l); ED.sel={ kind:"layer", id:l.id }; edShaped(now);
+  }
+  function edLayerRemove(id){ const now=trailNow(); if(!now||!now.move||!edLayerOf(now, id)) return; edTouch(now); now.move.layers=now.move.layers.filter(l=>l.id!==id); if(ED.sel&&ED.sel.id===id) ED.sel=null; edShaped(now); }
+  function edKeySplit(layerId){     // a keyframe starts at the playhead: the one it is in is cut in two there, the second half showing a copy of what the first shows
+    const now=trailNow(), l=now&&now.move&&edLayerOf(now, layerId); if(!l) return; const f=Math.min(TRAIL.frame, now.move.total)-1, k=l.keyframes.find(q=>f>=q.start&&f<q.start+q.length); if(!k||k.start===f) return;
+    edTouch(now); const sym=k.symbol?Object.assign(JSON.parse(JSON.stringify(k.symbol)), { $id:edUid() }):null;
+    const made={ id:edUid(), start:f, length:k.start+k.length-f, symbol:sym, name:l.type==="LABEL"?(k.name||""):null, code:l.type==="FRAME_SCRIPT"?"":null, tweened:k.tweened };
+    k.length=f-k.start; l.keyframes.splice(l.keyframes.indexOf(k)+1, 0, made); edShaped(now);
+  }
+  function edKeyRemove(layerId, kfId){ // its frames go to the keyframe before it (or after, for the first)
+    const now=trailNow(), l=now&&now.move&&edLayerOf(now, layerId); if(!l) return; const i=l.keyframes.findIndex(q=>q.id===kfId); if(i<0||l.keyframes.length<2) return;
+    edTouch(now); l.keyframes[i>0?i-1:1].length+=l.keyframes[i].length; l.keyframes.splice(i, 1); edShaped(now);
+  }
+  function edBoxLike(l){            // a box or point to model a new one on: this layer's nearest, else one of the same kind anywhere read, else a plain one
+    const d=TRAIL.data; let found=null; l.keyframes.forEach(q=>{ if(q.symbol&&!found) found=q.symbol; });
+    if(!found) Object.keys(d.moves).forEach(n=>(d.moves[n].layers||[]).forEach(x=>{ if(found||x.type!==l.type||(x.kind||null)!==(l.kind||null)) return; x.keyframes.forEach(q=>{ if(q.symbol&&!found) found=q.symbol; }); }));
+    if(found) return JSON.parse(JSON.stringify(found));
+    if(l.type==="COLLISION_BOX") return { alpha:0.5, color:"0xff0000", pivotX:10, pivotY:10, pluginMetadata:{}, rotation:0, scaleX:20, scaleY:20, type:"COLLISION_BOX", x:-10, y:-40 };
+    if(l.type==="POINT") return { alpha:1, color:"0x9999ff", pluginMetadata:{}, rotation:0, type:"POINT", x:0, y:-20 };
+    return null;
+  }
+  function edBoxAdd(layerId, kfId){ const now=trailNow(), l=now&&now.move&&edLayerOf(now, layerId), k=l&&l.keyframes.find(q=>q.id===kfId); if(!k||k.symbol) return; const like=edBoxLike(l); if(!like) return;
+    edTouch(now); like.$id=edUid(); k.symbol=like; ED.sel={ kind:"layer", id:l.id }; edShaped(now); }
+  function edBoxRemove(layerId, kfId){ const now=trailNow(), l=now&&now.move&&edLayerOf(now, layerId), k=l&&l.keyframes.find(q=>q.id===kfId); if(!k||!k.symbol) return; edTouch(now); k.symbol=null; edShaped(now); }
+  const ED_BOXES=["HIT_BOX","HURT_BOX","GRAB_BOX","LEDGE_GRAB_BOX","REFLECT_BOX","CUSTOM_BOX_A","CUSTOM_BOX_B","CUSTOM_BOX_C","NONE"];
+  function edLayerMenu(at){         // the kinds of layer an animation can have
+    const say=k=>k.toLowerCase().replace(/_/g, " ").replace(/^./, c=>c.toUpperCase());
+    ctxOpen(at, [{ title:"New layer" }, { label:"Picture", act:()=>edLayerAdd("IMAGE") }, { label:"Frame script", act:()=>edLayerAdd("FRAME_SCRIPT") }, { label:"Label", act:()=>edLayerAdd("LABEL") }, { label:"Point", act:()=>edLayerAdd("POINT") }, { sep:1 }, { title:"Collision box" }]
+      .concat(ED_BOXES.map(k=>({ label:say(k), act:()=>edLayerAdd("COLLISION_BOX", k) }))));
+  }
   const ED_HUE = { HURT_BOX:"240,214,110", HIT_BOX:"235,96,96", GRAB_BOX:"190,120,235", LEDGE_GRAB_BOX:"120,210,160", REFLECT_BOX:"110,200,230", NONE:"156,151,139",
     IMAGE:"110,110,104", LABEL:"156,151,139", FRAME_SCRIPT:"95,176,122", COLLISION_BODY:"255,165,60", POINT:"242,240,232" };
   function edHue(layer){
@@ -2918,7 +2979,7 @@
     const move=now.move; const kinds=move?trailKinds(entry, move):[];
     const sim=TRAIL.run&&move&&now.entry?(TRAIL.sims[TRAIL.entry]||(TRAIL.sims[TRAIL.entry]=trailSim(d, TRAIL.entry))):null;
     trailVars(); trailLibrary();
-    const dirty=Object.keys(TRAIL.edits).length+Object.keys(ED.ops).length; $("trail-save-t").textContent=dirty?"Save "+dirty:"Save"; $("trail-save").classList.toggle("primary", dirty>0); $("trail-export").classList.toggle("primary", !dirty);
+    const dirty=Object.keys(TRAIL.edits).length+Object.keys(ED.ops).length+Object.keys(ED.shapes).length; $("trail-save-t").textContent=dirty?"Save "+dirty:"Save"; $("trail-save").classList.toggle("primary", dirty>0); $("trail-export").classList.toggle("primary", !dirty);
     trailInfo(entry, move||{boxes:{},total:0,entity:""}, kinds, sim);
     const ctx=cv.getContext("2d"), dpr=window.devicePixelRatio||1;
     if(!move){ cv.width=cv.height=0; trailStage(); return; }
