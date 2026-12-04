@@ -414,7 +414,11 @@ character; after that a **Home** screen offers these:
   takes the `.meta` along (everything names a file by its guid or id, so nothing else changes);
   a delete says how many places use the file and moves it to `.peptide-trash` beside the
   project.
-  not built yet: picture layers' art.
+  pictures: one is picked and dragged on the stage like a box (where no box is over it), and
+  a picture opened from the library goes onto the picture layer at the playhead with "Use
+  on". the onion-skin switch by the grid draws the frames before and after, faint. a palette
+  file opens as its costumes, each colour a swatch; a colour changed is changed in the file's
+  text where it stands (the stage shows the new colours once saved).
   Draft is the page drawing the trail itself: it runs the project's own trail scripts (the
   TRAIL RUNNER block in `peptide_ui.html` turns their text into JavaScript and stands in for
   the calls they make) on the move frame by frame and on until the trail has faded. the
