@@ -1565,7 +1565,7 @@
     const keep=how&&how.keep&&TRAIL.data&&TRAIL.data.path===data.path, n=(data.entries||[]).length;
     const pending0=keep&&!how.saved?trailAddedNow():[];      // (trails added here, still unsaved, go back on the end of what was read)
     const shapes0=keep&&!how.saved&&TRAIL.data?edShapesNow():{};
-    if(!keep||how.saved){ TRAIL.edits={}; ED.ops={}; } if(!keep){ ED.sel=null; ED.open={}; } ED.shapes={}; ED.orig={};
+    if(!keep||how.saved){ TRAIL.edits={}; ED.ops={}; ED.tops={}; } if(!keep){ ED.sel=null; ED.open={}; } ED.shapes={}; ED.orig={};
     edReapply(data);
     if(!keep||how.saved){ } else Object.keys(TRAIL.edits).forEach(k=>{ if(k.indexOf("entry:")===0&&+k.slice(6)>=n) delete TRAIL.edits[k]; });
     if(!keep){ TRAIL.code="entry"; } TRAIL.saving=null;
@@ -1879,7 +1879,7 @@
   function trailFold(path){ TRAIL.tree[path]=!TRAIL.tree[path]; trailTree(); }
   function trailOpenFile(path, kind){
     const d=TRAIL.data; if(!d) return;
-    if(kind==="entity"){ TRAIL.entityOpen=path.split("/").pop().replace(/\.entity$/,""); TRAIL.fileSel=path; TRAIL.libShown=null; trailTree(); trailLibrary(); $("trail-lib").scrollTop=0; trailTab("animations"); return; }
+    if(kind==="entity"){ TRAIL.entityOpen=path.split("/").pop().replace(/\.entity$/,""); TRAIL.fileSel=path; TRAIL.libShown=null; ED.sel={ kind:"entity", file:TRAIL.entityOpen }; trailTree(); trailLibrary(); $("trail-lib").scrollTop=0; trailTab("animations"); trailVars(); trailLanes(); return; }
     TRAIL.fileSel=path; trailTree(); trailStatus("reading "+path.split("/").pop()+"…"); ipcSend("@@trail:file:"+JSON.stringify({ project:d.path, path:path }));
   }
   // a file that was asked for: text goes to the code editor (a script can be changed and saved; anything else
@@ -1892,6 +1892,24 @@
     const mine=Object.keys((d.run||{}).paths||{}).find(id=>d.run.paths[id]===f.path);
     TRAIL.docs[f.path]=f.text; TRAIL.code=mine?"obj:"+mine:"file:"+f.path; if(!TRAIL.codeOn) trailToggleCode(); else trailCodeFill();
   };
+  // an entity's own properties, as FrayTools has them: which palette collection it uses and which of that collection's
+  // maps it wears. the collection is edited as the palette file it is
+  function edEntityPalette(stem){ const d=TRAIL.data, e=(d.entities||[]).find(x=>x.file===stem)||{}, t=(ED.tops||{})[stem]; return t?{ collection:t.paletteCollection, map:t.paletteMap }:(e.palette||{}); }
+  function edEntityProps(){
+    const d=TRAIL.data, stem=ED.sel.file, e=(d.entities||[]).find(x=>x.file===stem), esc=t=>trailEsc(t).replace(/"/g, "&quot;"); $("trail-info").style.display="none"; $("trail-ins-title").textContent="Entity";
+    if(!e){ $("trail-vars").innerHTML=""; return; } const now=edEntityPalette(stem), pals=d.palettes||[], pal=pals.find(p=>p.guid===now.collection), row=(k, v)=>"<tr class='own'><td class='k'>"+k+"</td><td class='v'>"+v+"</td></tr>";
+    let h="<div class='tv-h'>"+trailEsc(stem)+"</div><table class='tv-vars'>"+row("id", "<input value=\""+esc(e.id||"")+"\" readonly>")
+      +row("palette collection", "<select data-stem=\""+esc(stem)+"\" onchange='edEntityPick(this, true)'><option value=''>None</option>"+pals.map(p=>"<option value=\""+esc(p.guid)+"\""+(p.guid===now.collection?" selected":"")+">"+trailEsc(p.id||p.path.split("/").pop())+"</option>").join("")+"</select>")
+      +row("palette map", "<select data-stem=\""+esc(stem)+"\" onchange='edEntityPick(this, false)'"+(pal?"":" disabled")+">"+(pal?pal.maps.map(m=>"<option value=\""+esc(m.id)+"\""+(m.id===now.map?" selected":"")+">"+trailEsc(m.name||"")+"</option>").join(""):"")+"</select>")+"</table>";
+    if(pal) h+="<div class='tv-row' style='margin:10px 0 0;'><button class='inj-act' data-path=\""+esc(pal.path)+"\" onclick=\"trailOpenFile(this.dataset.path, 'palettes')\">Edit palette collection</button></div>";
+    $("trail-vars").innerHTML=h;
+  }
+  function edEntityPick(el, collection){
+    const d=TRAIL.data, stem=el.dataset.stem, e=(d.entities||[]).find(x=>x.file===stem), now=edEntityPalette(stem); if(!e) return; if(!ED.tops) ED.tops={};
+    let next; if(collection){ const pal=(d.palettes||[]).find(p=>p.guid===el.value); next=pal?{ paletteCollection:pal.guid, paletteMap:(pal.maps[0]||{}).id||null }:null; } else next={ paletteCollection:now.collection, paletteMap:el.value };
+    const was=e.palette||{}, same=next?(next.paletteCollection===was.collection&&next.paletteMap===was.map):(!was.collection&&!was.map);
+    if(same) delete ED.tops[stem]; else ED.tops[stem]=next||{}; trailVars(); trailDraw(); peerSoon();
+  }
   // a palette file's costumes: every colour of each is a swatch. a colour changed is changed in the file's own text, where it stands
   function edPaletteText(path){ const k="file:"+path; return TRAIL.edits[k]!==undefined?TRAIL.edits[k]:(TRAIL.docs[path]||""); }
   function edPaletteProps(){
@@ -1980,7 +1998,7 @@
   // script), or a field of a layer, keyframe or box set to something else. a step back is both of those as they were
   // one change ago; the files are not touched until Save
   const HIST = { stack:[], at:-1 };
-  function histNow(){ return JSON.stringify({ edits:TRAIL.edits||{}, ops:ED.ops||{}, shapes:edShapesNow() }); }
+  function histNow(){ return JSON.stringify({ edits:TRAIL.edits||{}, ops:ED.ops||{}, shapes:edShapesNow(), tops:ED.tops||{} }); }
   function histStart(){ HIST.stack=[histNow()]; HIST.at=0; histShow(); }
   function histMark(){              // (after anything is done: if it changed something, that is a step)
     if(!TRAIL.data||PEER.pane||HIST.at<0) return; const now=histNow(); if(now===HIST.stack[HIST.at]) return;
@@ -1990,7 +2008,7 @@
   function histGo(to){
     if(PEER.pane){ if(!window.__peerQuiet) peerCall("main", to<0?"histUndo":"histRedo", []); return; }
     const d=TRAIL.data, at=HIST.at+to; if(!d||at<0||at>=HIST.stack.length) return; HIST.at=at; const snap=JSON.parse(HIST.stack[at]);
-    edTake(snap.ops); edShapesTake(snap.shapes||{});
+    edTake(snap.ops); edShapesTake(snap.shapes||{}); ED.tops=snap.tops||{};
     // (trails added here and not yet saved are entries past the files' own: they come and go with their text)
     const own=d.entries.filter(e=>!e.added).length; d.entries.length=own; TRAIL.edits={};
     Object.keys(snap.edits).forEach(k=>{ if(k.indexOf("entry:")!==0||+k.slice(6)<own) TRAIL.edits[k]=snap.edits[k]; });
@@ -2010,7 +2028,7 @@
     e.preventDefault(); histGo(redo?1:-1); }, true);
   // ── NOTHING IS LOST WITHOUT ASKING. opening another project, reading the files again or closing the app with changes
   // not yet saved asks first: save them, drop them, or stay
-  function appDirty(){ return !!TRAIL.data&&(Object.keys(TRAIL.edits||{}).length+Object.keys(ED.ops||{}).length+Object.keys(ED.shapes||{}).length)>0; }
+  function appDirty(){ return !!TRAIL.data&&(Object.keys(TRAIL.edits||{}).length+Object.keys(ED.ops||{}).length+Object.keys(ED.shapes||{}).length+Object.keys(ED.tops||{}).length)>0; }
   function appAsk(title, text, buttons){
     const old=$("ask"); if(old) old.remove(); const box=document.createElement("div"); box.id="ask"; box.className="ask";
     box.innerHTML='<div class="card"><h3></h3><p></p><div class="row"></div></div>'; box.querySelector("h3").textContent=title; box.querySelector("p").textContent=text;
@@ -2057,6 +2075,7 @@
       if(k.indexOf("entry:")===0){ const e=d.entries[+k.slice(6)]; if(!e) return; batch.push(e.added?{ add:text }:{ old:e.text, new:text }); }
       else batch.push({ file:k.indexOf("file:")===0?k.slice(5):(d.run.paths||{})[k.slice(4)], text:text });
     });
+    Object.keys(ED.tops||{}).forEach(stem=>{ batch.push({ entity:stem, top:{ paletteMap:ED.tops[stem] } }); });
     Object.keys(ED.shapes).forEach(k=>{ const m=d.moves[ED.shapes[k]]; if(m) batch.push({ entity:m.entity, shape:{ animation:m.name, layers:m.layers } }); });
     Object.keys(ED.ops).forEach(k=>{ const o=ED.ops[k], set={}, m=d.moves[o.move]; if(!m||!edFind(m, o.list, o.id).length) return; set[o.field]=o.value; batch.push({ entity:o.entity, list:o.list, id:o.id, set:set }); });
     if(!batch.length&&!andExport){ trailStatus("nothing to save"); return; }
@@ -2349,6 +2368,7 @@
     const d=TRAIL.data, box=$("trail-vars"), now=trailNow(); if(!box||!d) return;
     if(ED.sel&&ED.sel.kind==="file") return edFileProps();
     if(ED.sel&&ED.sel.kind==="palette") return edPaletteProps();
+    if(ED.sel&&ED.sel.kind==="entity") return edEntityProps();
     if(ED.sel&&ED.sel.kind==="layer"&&now&&now.move) return edProps();
     $("trail-info").style.display=""; $("trail-ins-title").textContent=now&&now.entry?"Trail":"Animation";
     if(!now||!now.entry){ box.innerHTML=now&&now.name?"<div class='tv-h'>"+trailEsc(now.name)+"</div>"
@@ -3108,7 +3128,7 @@
     const move=now.move; const kinds=move?trailKinds(entry, move):[];
     const sim=TRAIL.run&&move&&now.entry?(TRAIL.sims[TRAIL.entry]||(TRAIL.sims[TRAIL.entry]=trailSim(d, TRAIL.entry))):null;
     trailVars(); trailLibrary();
-    const dirty=Object.keys(TRAIL.edits).length+Object.keys(ED.ops).length+Object.keys(ED.shapes).length; $("trail-save-t").textContent=dirty?"Save "+dirty:"Save"; $("trail-save").classList.toggle("primary", dirty>0); $("trail-export").classList.toggle("primary", !dirty);
+    const dirty=Object.keys(TRAIL.edits).length+Object.keys(ED.ops).length+Object.keys(ED.shapes).length+Object.keys(ED.tops||{}).length; $("trail-save-t").textContent=dirty?"Save "+dirty:"Save"; $("trail-save").classList.toggle("primary", dirty>0); $("trail-export").classList.toggle("primary", !dirty);
     trailInfo(entry, move||{boxes:{},total:0,entity:""}, kinds, sim);
     const ctx=cv.getContext("2d"), dpr=window.devicePixelRatio||1;
     if(!move){ cv.width=cv.height=0; trailStage(); return; }
