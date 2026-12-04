@@ -42,6 +42,8 @@ jobs:
         id: package
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
+          # (a dry run on a branch: its name may hold a slash, which a file name cannot)
+          VERSION="${VERSION//\//-}"
           ZIP="Linux - Peptide ${VERSION}.zip"
           ( cd build/linux && zip -r -q "../../${ZIP}" peptide data )
           echo "zip=${ZIP}" >> "$GITHUB_OUTPUT"

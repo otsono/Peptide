@@ -23,6 +23,7 @@ tao = "0.35.3"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 sha2 = "0.10" # checksums of injections downloaded from the registry
+flate2 = "1.1" # unpacking the api reference the code editor completes from
 tungstenite = "0.21"
 image = "0.25.10"  # PNG decode/encode for recoloring the ripped stock icon (palette swap)
 libc = "0.2"       # parent-pid liveness check so the overlay self-exits when its session dies
@@ -43,7 +44,8 @@ env_logger = "0.11"
 # absorb every dep declared below it into the macOS-only set.)
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", features = ["NSWindow", "NSColor", "NSResponder", "NSView"] }
+objc2-app-kit = { version = "0.3", features = ["NSWindow", "NSColor", "NSResponder", "NSView", "NSApplication", "NSMenu", "NSMenuItem", "NSCell"] }
+objc2-foundation = { version = "0.3", features = ["NSString", "NSObject"] }
 core-graphics = "0.25"
 core-foundation = "0.10"
 

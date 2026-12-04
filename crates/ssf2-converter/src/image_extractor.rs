@@ -345,11 +345,16 @@ pub fn extract_images_from_swf_only(
             for fill in &shape.styles.fill_styles {
                 if let swf::FillStyle::Bitmap { id, matrix, .. } = fill {
                     if *id != 65535 {
-                        shape_to_bitmap.insert(shape.id, *id);
                         // fill matrix: a/d are in twips-per-20-pixels, tx/ty in twips/20.
                         // scale_x = a/20 (pixels per shape-unit); pivot_x = -tx / scale_x
                         let l = [matrix.a.to_f64() / 20.0, matrix.b.to_f64() / 20.0,
                                  matrix.c.to_f64() / 20.0, matrix.d.to_f64() / 20.0];
+                        // a fill that shears its picture (its two axes are not square to each
+                        // other) cannot be a placed picture: a placement only scales and turns.
+                        // the shape is left unmapped, so it is drawn as it stands further down
+                        let (ax, ay) = ((l[0] * l[0] + l[1] * l[1]).sqrt(), (l[2] * l[2] + l[3] * l[3]).sqrt());
+                        if ax > 1e-6 && ay > 1e-6 && ((l[0] * l[2] + l[1] * l[3]) / (ax * ay)).abs() > 0.02 { break; }
+                        shape_to_bitmap.insert(shape.id, *id);
                         let ftx = matrix.tx.get() as f64 / 20.0;
                         let fty = matrix.ty.get() as f64 / 20.0;
                         let det = l[0] * l[3] - l[1] * l[2];

@@ -5091,6 +5091,14 @@ impl<'o, 'a> Writer<'o, 'a> {
             self.inner_clips()?;
             format!("withInners(match.createVfx(new VfxStats({{ {} }}), {on}), {})", st.join(", "), quote(&name))
         } else { format!("match.createVfx(new VfxStats({{ {} }}), {on})", st.join(", ")) };
+        // (the source plays an effect's clip on the frame that makes it, so it is made a frame in;
+        // one named as it runs is started the same way where it is made, `namedEffect`)
+        let make = if named.is_none() && gone.is_some_and(|n| n >= 2) {
+            if !self.helpers.contains_key("frameIn") {
+                self.helpers.insert("frameIn".into(), helper(self.o.runtime, "helpers", "frame_in", "frameIn", &[], &[])?);
+            }
+            format!("frameIn({make})")
+        } else { make };
         // (one its code keeps, of its own art: noted, for a scale its code gives it later)
         let make = if !self.top && (own || named.is_some()) && self.o.size != 1.0 { self.own_art()?; format!("ownArtMade({make})") } else { make };
         if after.is_empty() { return Ok((make, Ty::Object)) }

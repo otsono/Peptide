@@ -33,6 +33,11 @@ enum Ev {
     Line(String), // an engine reply line -> onLine(...)
     Js(String),   // arbitrary JS to evaluate (status, modal, reconnect/boot callbacks)
     Overlay(bool),// engage/disengage overlay (float-on-top) — fired when a session connects
+    Panels(String), // the animation editor's panels and which are showing, for the app's View menu
+    PaneOpen(String),  // a panel of the editor gets a window of its own: {id, title, x, y, w, h}, measured from the main window's page
+    PaneClose(String), // that panel's window goes
+    Peer { from: String, json: String }, // one window's page to others': {to: "main" | "all" | a panel's id, msg}
+    Quit, // the page agrees the app can close (it was asked, and nothing unsaved stands in the way)
 }
 
 type SharedWriter = Arc<Mutex<Option<TcpStream>>>;
@@ -144,6 +149,24 @@ const PROJECTS_LIST: &str = "@@projects:list";      // enumerate .fraytools proj
 const LAUNCH_CONTENT: &str = "@@launch:content";    // installed custom stages + assists (launch modal)
 const FRAY_PREFIX: &str = "@@fray:";                // @@fray:export|render|harness:<json>
 const STAGE_OPEN: &str = "@@stage:open";           // pick a stage .fraytools + recreate it for the parallax preview
+const TRAIL_OPEN: &str = "@@trail:open";           // pick a character .fraytools + read its trails for the trail viewer
+const TRAIL_RELOAD_PREFIX: &str = "@@trail:reload:"; // @@trail:reload:<json{project}> — read the open project again
+const TRAIL_ENGINE_STOP: &str = "@@trail:engine:stop"; // end the game kept for the trail viewer's renders
+const TRAIL_ENGINE_PREFIX: &str = "@@trail:engine:"; // @@trail:engine:<json{project, entry, first, last}> — the game draws that trail's move
+const TRAIL_SAVE_PREFIX: &str = "@@trail:save:";   // @@trail:save:<json{project, batch|file,text|old,new|add, export?}> — write edits (and pack, for an export), then read again
+const TRAIL_FILE_PREFIX: &str = "@@trail:file:";   // @@trail:file:<json{project, path}> — one file of the library, to show
+// a panel of the animation editor in a window of its own is the same page again, showing that panel alone. the pages
+// keep each other current themselves; all that is done here is making and closing the windows and passing their
+// messages along
+const PANE_OPEN_PREFIX: &str = "@@pane:open:";     // @@pane:open:<json{id, title, x, y, w, h}>
+const PANE_CLOSE_PREFIX: &str = "@@pane:close:";   // @@pane:close:<id>
+const PEER_PREFIX: &str = "@@peer:";               // @@peer:<json{to, msg}> — handed to the page(s) named, as onPeer(from, msg)
+const TRAIL_LIVE_PREFIX: &str = "@@trail:live:";    // @@trail:live:<json{id, animation, respawn}> — the running game session plays that animation (after a respawn, for an export)
+const TRAIL_FILEOP_PREFIX: &str = "@@trail:fileop:"; // @@trail:fileop:<json{project, also, op}> — a library file made, renamed, brought in or trashed, then the project read again
+const TRAIL_PANELS_PREFIX: &str = "@@trail:panels:"; // @@trail:panels:<json[{id, name, on}]> — what the editor's panels are, for the app's View menu
+const TRAIL_ERRORS: &str = "@@trail:errors";      // the script errors the game has reported in this machine's sessions, for the code editor
+const TRAIL_API: &str = "@@trail:api";            // the published scripting api, for the code editor's completion and checks
+const TRAIL_EXPORT_PREFIX: &str = "@@trail:export:"; // @@trail:export:<json{project}> — pack the project as it is on disk
 const STAGE_ENGINE_PREFIX: &str = "@@stage:engine:"; // @@stage:engine:<ssf2|fraymakers> — pull that engine's parallax params live
 
 pub fn launch() -> std::io::Result<()> {
@@ -317,6 +340,17 @@ pub fn launch() -> std::io::Result<()> {
     // Read the UI from disk at launch (no compiled-in copy); wry's with_html
     // borrows a &str, so the String must outlive the builder.
     let ui_html = crate::read_asset("peptide_ui.html");
+    let pane_html = ui_html.clone();
+    let pane_init = init.clone();
+    // PEPTIDE_GUI_EVAL=<file.js>: that script runs in the main window's page once it has loaded, so a run from a
+    // terminal can drive the page (it reports back with ipc `@@log:<text>`, printed here)
+    let init = match std::env::var("PEPTIDE_GUI_EVAL").ok().and_then(|f| std::fs::read_to_string(f).ok()) {
+        Some(js) => format!("{init};window.addEventListener('load', function(){{ {js}\n }});"),
+        None => init,
+    };
+    let pane_proxy = event_loop.create_proxy();
+    let mut panes: std::collections::HashMap<String, (tao::window::Window, wry::WebView)> = std::collections::HashMap::new();
+    let mut close_asked = false;
 
     let webview_builder = WebViewBuilder::new()
         .with_html(&ui_html)
@@ -428,6 +462,16 @@ pub fn launch() -> std::io::Result<()> {
 
 
 
+    // the menu bar (macOS): a panel chosen in its View menu is the page's to show or hide
+    #[cfg(target_os = "macos")]
+    {
+        let menu_proxy = event_loop.create_proxy();
+        crate::app_menu::install(move |id| {
+            if std::env::var("PEPTIDE_MENU_CHECK").ok().as_deref() == Some("1") { eprintln!("menu check: chose {id}"); }
+            let _ = menu_proxy.send_event(Ev::Js(format!("window.dkMenu && dkMenu({})", js_str(&id))));
+        });
+        crate::app_menu::check();
+    }
     event_loop.run(move |event, _t, control_flow| {
         *control_flow = ControlFlow::Wait;
         match event {
@@ -459,6 +503,78 @@ pub fn launch() -> std::io::Result<()> {
             // A session connected: put the standalone transparent debugger overlay over
             // the game (a separate process/window — does NOT touch this Peptide window).
             // Once per connection; the overlay watchdogs our pid and self-exits when we do.
+            Event::UserEvent(Ev::PaneOpen(json)) => {
+                let req: serde_json::Value = serde_json::from_str(&json).unwrap_or(serde_json::Value::Null);
+                let Some(id) = req["id"].as_str().map(str::to_string) else { return };
+                if let Some((w, _)) = panes.get(&id) { w.set_focus(); return; }
+                let scale = window.scale_factor();
+                let origin = window.inner_position().map(|p| p.to_logical::<f64>(scale)).unwrap_or(LogicalPosition::new(80.0, 80.0));
+                let num = |k: &str, d: f64| req[k].as_f64().unwrap_or(d);
+                let built = tao::window::WindowBuilder::new()
+                    .with_title(format!("{} - Peptide", req["title"].as_str().unwrap_or("Panel")))
+                    .with_inner_size(LogicalSize::new(num("w", 520.0).max(240.0), num("h", 420.0).max(160.0)))
+                    .with_position(LogicalPosition::new(origin.x + num("x", 80.0), origin.y + num("y", 80.0)))
+                    .build(_t);
+                let pane_window = match built { Ok(w) => w, Err(e) => { eprintln!("peptide: no window for the {id} panel: {e}"); return; } };
+                let (from, px) = (id.clone(), pane_proxy.clone());
+                let builder = WebViewBuilder::new()
+                    .with_html(&pane_html)
+                    .with_initialization_script(format!("{pane_init};window.__PANE__={};", js_str(&id)))
+                    .with_ipc_handler(move |req: Request<String>| {
+                        // a panel's page only ever talks to the other pages: what it wants of the app goes through the main one
+                        let body = req.body();
+                        gui_trace(&format!("ipc from the {from} panel"), body);
+                        if let Some(text) = body.strip_prefix("@@log:") { eprintln!("[page:{from}] {text}"); }
+                        if let Some(json) = body.strip_prefix(PEER_PREFIX) { let _ = px.send_event(Ev::Peer { from: from.clone(), json: json.to_string() }); }
+                    });
+                #[cfg(not(target_os = "linux"))]
+                let made = builder.build(&pane_window);
+                #[cfg(target_os = "linux")]
+                let made = {
+                    use gtk::traits::{ContainerExt, WidgetExt};
+                    use tao::platform::unix::WindowExtUnix;
+                    let vbox = gtk::Box::new(gtk::Orientation::Vertical, 0);
+                    pane_window.gtk_window().add(&vbox);
+                    vbox.show_all();
+                    builder.build_gtk(&vbox)
+                };
+                match made { Ok(view) => { panes.insert(id, (pane_window, view)); } Err(e) => eprintln!("peptide: no page for the {id} panel: {e}") }
+            }
+            Event::UserEvent(Ev::PaneClose(id)) => { panes.remove(&id); }
+            Event::UserEvent(Ev::Peer { from, json }) => {
+                let req: serde_json::Value = serde_json::from_str(&json).unwrap_or(serde_json::Value::Null);
+                let to = req["to"].as_str().unwrap_or("");
+                let js = format!("window.onPeer && onPeer({}, {})", js_str(&from), req["msg"]);
+                if (to == "main" || to == "all") && from != "main" { let _ = webview.evaluate_script(&js); }
+                for (id, (_, view)) in panes.iter() { if (to == "all" || to == id) && *id != from { let _ = view.evaluate_script(&js); } }
+            }
+            // a panel's own window: closing it puts the panel back in the main window; where it is dragged to is the main
+            // page's to know, so a panel let go of over a place it can dock snaps in there
+            Event::WindowEvent { window_id, event: WindowEvent::CloseRequested, .. } if window_id != window.id() => {
+                if let Some(id) = panes.iter().find(|(_, (w, _))| w.id() == window_id).map(|(id, _)| id.clone()) {
+                    panes.remove(&id);
+                    let _ = webview.evaluate_script(&format!("window.onPaneClosed && onPaneClosed({})", js_str(&id)));
+                }
+            }
+            Event::WindowEvent { window_id, event: WindowEvent::Resized(size), .. } if window_id != window.id() => {
+                if let Some((id, (w, _))) = panes.iter().find(|(_, (w, _))| w.id() == window_id) {
+                    let size = size.to_logical::<f64>(w.scale_factor());
+                    let _ = webview.evaluate_script(&format!("window.onPaneSized && onPaneSized({}, {}, {})", js_str(id), size.width, size.height));
+                }
+            }
+            Event::WindowEvent { window_id, event: WindowEvent::Moved(at), .. } if window_id != window.id() => {
+                if let Some((id, (w, _))) = panes.iter().find(|(_, (w, _))| w.id() == window_id) {
+                    let scale = window.scale_factor();
+                    let (here, main) = (at.to_logical::<f64>(w.scale_factor()), window.inner_position().map(|p| p.to_logical::<f64>(scale)).unwrap_or(LogicalPosition::new(0.0, 0.0)));
+                    let _ = webview.evaluate_script(&format!("window.onPaneMoved && onPaneMoved({}, {}, {})", js_str(id), here.x - main.x, here.y - main.y));
+                }
+            }
+            Event::UserEvent(Ev::Panels(json)) => {
+                #[cfg(target_os = "macos")]
+                crate::app_menu::set_panels(&json);
+                #[cfg(not(target_os = "macos"))]
+                let _ = json;
+            }
             Event::UserEvent(Ev::Overlay(true)) => {
                 // off this thread: replacing one that follows the other game waits for it to close
                 thread::spawn(|| show_overlay(true));
@@ -472,7 +588,22 @@ pub fn launch() -> std::io::Result<()> {
                 overlay_on = !overlay_on;
                 window.set_always_on_top(overlay_on);
             }
-            Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => {
+            // closing the app: the page is asked first, so changes not yet saved can be saved or dropped by choice. it
+            // answers with `@@app:quit`. asked a second time the app closes whatever the page says, so a page that has
+            // stopped answering cannot hold the window open
+            Event::WindowEvent { window_id, event: WindowEvent::CloseRequested, .. } if window_id == window.id() && !close_asked => {
+                close_asked = true;
+                let _ = webview.evaluate_script("if (window.onAppClose) { onAppClose(); } else { window.ipc.postMessage('@@app:quit'); }");
+            }
+            Event::WindowEvent { window_id, event: WindowEvent::CloseRequested, .. } if window_id == window.id() => {
+                panes.clear();
+                if let Some(mut c) = cleanup.lock().ok().and_then(|mut g| g.take()) {
+                    c.dispose();
+                }
+                *control_flow = ControlFlow::Exit;
+            }
+            Event::UserEvent(Ev::Quit) => {
+                panes.clear();
                 if let Some(mut c) = cleanup.lock().ok().and_then(|mut g| g.take()) {
                     c.dispose();
                 }
@@ -716,6 +847,14 @@ fn handle_injections_verb(verb: &str, proxy: &EventLoopProxy<Ev>) -> bool {
 }
 
 fn handle_screen_verb(verb: &str, proxy: &EventLoopProxy<Ev>) {
+    if verb == "@@app:quit" {
+        let _ = proxy.send_event(Ev::Quit);
+        return;
+    }
+    if let Some(text) = verb.strip_prefix("@@log:") {
+        eprintln!("[page] {text}");
+        return;
+    }
     if handle_injections_verb(verb, proxy) {
         return;
     }
@@ -762,6 +901,76 @@ fn handle_screen_verb(verb: &str, proxy: &EventLoopProxy<Ev>) {
     } else if verb == STAGE_OPEN {
         let px = proxy.clone();
         thread::spawn(move || open_stage_preview(&px));
+    } else if verb == TRAIL_OPEN {
+        let px = proxy.clone();
+        thread::spawn(move || open_trail_view(&px));
+    } else if verb == TRAIL_ENGINE_STOP {
+        let px = proxy.clone();
+        thread::spawn(move || {
+            let said = if crate::trail_engine::stop() { "the game kept for trails is stopped" } else { "no game is kept for trails" };
+            let _ = px.send_event(Ev::Js(format!("window.onTrailEngineNote && onTrailEngineNote(-1, {})", js_str(said))));
+        });
+    } else if let Some(json) = verb.strip_prefix(TRAIL_ENGINE_PREFIX) {
+        let (json, px) = (json.to_string(), proxy.clone());
+        thread::spawn(move || engine_trail_view(&json, &px));
+    } else if let Some(json) = verb.strip_prefix(TRAIL_RELOAD_PREFIX) {
+        let (json, px) = (json.to_string(), proxy.clone());
+        thread::spawn(move || edit_trail_view(&json, false, &px));
+    } else if let Some(json) = verb.strip_prefix(TRAIL_LIVE_PREFIX) {
+        let (json, px) = (json.to_string(), proxy.clone());
+        thread::spawn(move || {
+            let req: serde_json::Value = serde_json::from_str(&json).unwrap_or(serde_json::Value::Null);
+            let said = match (req["id"].as_str(), req["animation"].as_str()) {
+                (Some(id), Some(animation)) => crate::trail_engine::live_play(id, animation, req["respawn"].as_bool() == Some(true), None),
+                _ => Err("no animation was named".into()),
+            };
+            // (with no session running there is nothing to say after an export: it was only an offer)
+            let quiet = req["quiet"].as_bool() == Some(true);
+            let text = match said { Ok(t) => t, Err(e) if quiet && e.starts_with("no game session") => return, Err(e) => e };
+            let _ = px.send_event(Ev::Js(format!("window.onTrailNote && onTrailNote({})", js_str(&text))));
+        });
+    } else if let Some(json) = verb.strip_prefix(TRAIL_FILEOP_PREFIX) {
+        let (json, px) = (json.to_string(), proxy.clone());
+        thread::spawn(move || library_trail_view(&json, &px));
+    } else if let Some(json) = verb.strip_prefix(PANE_OPEN_PREFIX) {
+        let _ = proxy.send_event(Ev::PaneOpen(json.to_string()));
+    } else if let Some(id) = verb.strip_prefix(PANE_CLOSE_PREFIX) {
+        let _ = proxy.send_event(Ev::PaneClose(id.to_string()));
+    } else if let Some(json) = verb.strip_prefix(PEER_PREFIX) {
+        let _ = proxy.send_event(Ev::Peer { from: "main".into(), json: json.to_string() });
+    } else if let Some(json) = verb.strip_prefix(TRAIL_PANELS_PREFIX) {
+        let _ = proxy.send_event(Ev::Panels(json.to_string()));
+    } else if verb == TRAIL_ERRORS {
+        let js = format!("window.onTrailErrors && onTrailErrors({})", crate::trail_engine::script_errors());
+        let _ = proxy.send_event(Ev::Js(js));
+    } else if verb == TRAIL_API {
+        let px = proxy.clone();
+        thread::spawn(move || {
+            let js = match crate::fray_api::table_json() {
+                Ok(table) => format!("window.onTrailApi && onTrailApi({table})"),
+                Err(e) => format!("window.onTrailApi && onTrailApi(null, {})", js_str(&e)),
+            };
+            let _ = px.send_event(Ev::Js(js));
+        });
+    } else if let Some(json) = verb.strip_prefix(TRAIL_FILE_PREFIX) {
+        let (json, px) = (json.to_string(), proxy.clone());
+        thread::spawn(move || {
+            let req: serde_json::Value = serde_json::from_str(&json).unwrap_or(serde_json::Value::Null);
+            let js = match (req["project"].as_str(), req["path"].as_str()) {
+                (Some(project), Some(path)) => match crate::trail_view::file_json(std::path::Path::new(project), path) {
+                    Ok(file) => format!("window.onTrailFile && onTrailFile({file})"),
+                    Err(e) => format!("window.onTrailViewError && onTrailViewError({})", js_str(&e)),
+                },
+                _ => "window.onTrailViewError && onTrailViewError(\"no file was named\")".to_string(),
+            };
+            let _ = px.send_event(Ev::Js(js));
+        });
+    } else if let Some(json) = verb.strip_prefix(TRAIL_EXPORT_PREFIX) {
+        let (json, px) = (json.to_string(), proxy.clone());
+        thread::spawn(move || edit_trail_view(&json, false, &px));
+    } else if let Some(json) = verb.strip_prefix(TRAIL_SAVE_PREFIX) {
+        let (json, px) = (json.to_string(), proxy.clone());
+        thread::spawn(move || edit_trail_view(&json, true, &px));
     } else if let Some(engine) = verb.strip_prefix(STAGE_ENGINE_PREFIX) {
         let (engine, px) = (engine.to_string(), proxy.clone());
         thread::spawn(move || {
@@ -880,6 +1089,107 @@ fn fm_mode_constants(code: &hlbc::Bytecode, statics_name: &str) -> Vec<String> {
         let is_int = matches!(code.types.get(f.t.0), Some(hlbc::types::Type::I32));
         (is_int && !n.starts_with("__")).then(|| n.to_string())
     }).collect()
+}
+
+/// Pick a character `.fraytools` and read its trails for the trail viewer: the list in its script,
+/// the modes and fallbacks in its settings script, and each listed move's poses and boxes. sent to
+/// the page as `onTrailView(json)`.
+fn open_trail_view(proxy: &EventLoopProxy<Ev>) {
+    let mut d = rfd::FileDialog::new().add_filter("FrayTools project", &["fraytools"]);
+    if let Some(start) = resolved_project_dir() { d = d.set_directory(start); }
+    let Some(path) = d.pick_file() else { return };
+    let js = match crate::trail_view::view_json(&path) {
+        Ok(json) => format!("window.onTrailView && onTrailView({json})"),
+        Err(e) => format!("window.onTrailViewError && onTrailViewError({})", js_str(&e)),
+    };
+    let _ = proxy.send_event(Ev::Js(js));
+}
+
+/// The trail viewer's Game button: the game draws one listed move frame by frame on a blank
+/// stage (`trail_engine`) and the frames go to the page as pictures. One at a time: a second
+/// ask while one runs is turned away, since both would drive the same game.
+fn engine_trail_view(json: &str, proxy: &EventLoopProxy<Ev>) {
+    use base64::Engine;
+    static BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    let req: serde_json::Value = serde_json::from_str(json).unwrap_or(serde_json::Value::Null);
+    let name = req["move"].as_str().unwrap_or("").to_string();
+    let filed = req["as"].as_str().unwrap_or(&name).to_string();        // (what the page files the frames under: the name it knows the animation by)
+    let entry = js_str(&filed);
+    let fail = |e: String| { let _ = proxy.send_event(Ev::Js(format!("window.onTrailEngineError && onTrailEngineError({entry}, {})", js_str(&e)))); };
+    let Some(project) = req["project"].as_str().map(std::path::PathBuf::from) else { return fail("no project is open".into()) };
+    if BUSY.swap(true, std::sync::atomic::Ordering::SeqCst) { return fail("the game is still drawing the last one asked for".into()); }
+    let (first, last) = (req["first"].as_u64().unwrap_or(1) as usize, req["last"].as_u64().unwrap_or(u64::MAX) as usize);
+    let mut note = |n: &str| { let _ = proxy.send_event(Ev::Js(format!("window.onTrailEngineNote && onTrailEngineNote({entry}, {})", js_str(n)))); };
+    let after = req["after"].as_u64().unwrap_or(0) as usize;
+    let result = crate::trail_engine::render(&project, &name, first, last, after, &req["edits"], &mut note);
+    BUSY.store(false, std::sync::atomic::Ordering::SeqCst);
+    match result {
+        Ok(r) => {
+            let frames: Vec<serde_json::Value> = r.frames.iter().map(|f| serde_json::json!({ "frame": f.frame, "foot": [f.foot.0, f.foot.1],
+                "png": format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(&f.png)) })).collect();
+            let js = serde_json::json!({ "move": filed, "frames": frames, "notes": r.notes }).to_string();
+            let _ = proxy.send_event(Ev::Js(format!("window.onTrailEngine && onTrailEngine({js})")));
+        }
+        Err(e) => fail(e),
+    }
+}
+
+/// The trail viewer's Save and Reload: write the edit the page sent into the open project (Save
+/// only), then read the project again so the page shows what the files now say.
+/// A change to the library's own files from the editor (`trail_view::library_op`), then the
+/// project read again. Asking how many places name a file answers with that count instead, and
+/// an import with no files named asks which.
+fn library_trail_view(json: &str, proxy: &EventLoopProxy<Ev>) {
+    let fail = |e: String| { let _ = proxy.send_event(Ev::Js(format!("window.onTrailViewError && onTrailViewError({})", js_str(&e)))); };
+    let Ok(req) = serde_json::from_str::<serde_json::Value>(json) else { return fail("the page sent a change that could not be read".into()) };
+    let Some(project) = req["project"].as_str().map(std::path::PathBuf::from) else { return fail("no project is open".into()) };
+    let mut op = req["op"].clone();
+    if op["op"] == "refs" {
+        let path = op["path"].as_str().unwrap_or("");
+        match crate::trail_view::file_references(&project, path) {
+            Ok(n) => { let _ = proxy.send_event(Ev::Js(format!("window.onTrailRefs && onTrailRefs({}, {n})", js_str(path)))); }
+            Err(e) => fail(e),
+        }
+        return;
+    }
+    if op["op"] == "import" && !op["files"].is_array() {
+        let Some(files) = rfd::FileDialog::new().pick_files() else { return };
+        op["files"] = serde_json::json!(files.iter().map(|f| f.display().to_string()).collect::<Vec<_>>());
+    }
+    match crate::trail_view::library_op(&project, &op) {
+        Ok(said) => {
+            let also: Vec<String> = req["also"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_string)).collect();
+            match crate::trail_view::view(&project, true, &also) {
+                Ok(view) => { let _ = proxy.send_event(Ev::Js(format!("window.onTrailView && onTrailView({view}, {{ keep: true }}); window.onTrailNote && onTrailNote({})", js_str(&said)))); }
+                Err(e) => fail(e),
+            }
+        }
+        Err(e) => fail(e),
+    }
+}
+
+fn edit_trail_view(json: &str, save: bool, proxy: &EventLoopProxy<Ev>) {
+    let fail = |e: String| { let _ = proxy.send_event(Ev::Js(format!("window.onTrailViewError && onTrailViewError({})", js_str(&e)))); };
+    let Ok(req) = serde_json::from_str::<serde_json::Value>(json) else { return fail("the page sent an edit that could not be read".into()) };
+    let Some(project) = req["project"].as_str().map(std::path::PathBuf::from) else { return fail("no project is open".into()) };
+    let saved = if save {
+        match crate::trail_view::save(&project, &req) { Ok(file) => js_str(&file), Err(e) => return fail(e) }
+    } else { "null".to_string() };
+    // Export: the project as it now is on disk, packed into its publish folders (the game's own among them)
+    if req["export"].as_bool() == Some(true) {
+        let said = match crate::pack::pack(&["--project".to_string(), project.display().to_string()]) {
+            Ok(warnings) => format!("exported {} to its publish folders{}", project.file_name().and_then(|n| n.to_str()).unwrap_or(""),
+                if warnings.is_empty() { String::new() } else { format!(" ({} warnings: {})", warnings.len(), warnings.join("; ")) }),
+            Err(e) => return fail(format!("export: {e}")),
+        };
+        let _ = proxy.send_event(Ev::Js(format!("window.onTrailNote && onTrailNote({})", js_str(&said))));
+    }
+    // the animations being looked at beside the listed ones come back too
+    let also: Vec<String> = req["also"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_string)).collect();
+    match crate::trail_view::view(&project, true, &also) {
+        Ok(view) => { let _ = proxy.send_event(Ev::Js(format!("window.onTrailView && onTrailView({view}, {{ keep: true, saved: {saved} }})"))); }
+        Err(e) => fail(e),
+    }
 }
 
 /// Reconstruct a stage's preview layers from its emitted FrayTools package: each IMAGE layer's
