@@ -1409,7 +1409,7 @@ function initialize() {
         // an entity's own fields: a layer hidden, a box moved; anything else is refused and the file keeps its shape
         save(&project, &json!({ "batch": [{ "entity": "Hero", "list": "layers", "id": "front", "set": { "hidden": true } },
             { "entity": "Hero", "list": "symbols", "id": "box", "set": { "x": 12.5 } }] })).unwrap();
-        assert!(save(&project, &json!({ "entity": "Hero", "list": "symbols", "id": "box", "set": { "imageAsset": "x" } })).is_err());
+        assert!(save(&project, &json!({ "entity": "Hero", "list": "symbols", "id": "box", "set": { "type": "x" } })).is_err());
         let hero: Value = serde_json::from_str(&std::fs::read_to_string(lib.join("entities/Hero.entity")).unwrap()).unwrap();
         assert_eq!(hero["layers"][1]["hidden"], true);
         assert_eq!(hero["symbols"][1]["x"], 12.5);
