@@ -152,6 +152,7 @@ pub fn view(fraytools: &Path, pictures: bool, also: &[String]) -> Result<String,
     let mut listing: Vec<Value> = parsed.iter().map(|(path, e)| json!({
         "file": path.file_stem().and_then(|s| s.to_str()).unwrap_or(""), "id": e["id"],
         "kind": e["pluginMetadata"].as_object().and_then(|m| m.values().find_map(|v| v["objectType"].as_str())),
+        "palette": { "collection": e["paletteMap"]["paletteCollection"], "map": e["paletteMap"]["paletteMap"] },
         "animations": e["animations"].as_array().into_iter().flatten().filter_map(|a| a["name"].as_str()).collect::<Vec<_>>(),
     })).collect();
     listing.sort_by(|a, b| a["file"].as_str().cmp(&b["file"].as_str()));
@@ -186,9 +187,13 @@ pub fn view(fraytools: &Path, pictures: bool, also: &[String]) -> Result<String,
     let mut palette_files = Vec::new();
     walk(&lib, "palettes", &mut palette_files);
     let mut costumes: HashMap<(String, String), HashMap<[u8; 3], [u8; 3]>> = HashMap::new();
+    // (and each palette file with its costumes' names, for an entity to choose among)
+    let mut palettes: Vec<Value> = Vec::new();
     for path in palette_files {
         let Ok(v) = std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|t| serde_json::from_str::<Value>(&t).map_err(|e| e.to_string())) else { continue };
         let Some(collection) = v["guid"].as_str() else { continue };
+        palettes.push(json!({ "path": path.strip_prefix(dir).unwrap_or(&path).display().to_string().replace('\\', "/"), "guid": collection, "id": v["id"],
+            "maps": v["maps"].as_array().into_iter().flatten().map(|m| json!({ "id": m["$id"], "name": m["name"] })).collect::<Vec<_>>() }));
         let drawn: HashMap<&str, [u8; 3]> = v["colors"].as_array().into_iter().flatten()
             .filter_map(|c| Some((c["$id"].as_str()?, rgb(c["color"].as_str()?)?))).collect();
         for map in v["maps"].as_array().into_iter().flatten() {
@@ -223,7 +228,7 @@ pub fn view(fraytools: &Path, pictures: bool, also: &[String]) -> Result<String,
         "project": fraytools.file_name().and_then(|n| n.to_str()).unwrap_or(""), "path": fraytools.display().to_string(),
         "script": rel(&lister_path), "controller": controller_path.as_deref().map(rel),
         "defaults": defaults.iter().map(|(k, v)| json!({ "key": k, "value": v })).collect::<Vec<_>>(),
-        "modes": modes.keys().collect::<Vec<_>>(), "modeTexts": modes, "fallbacks": fallbacks, "notes": notes, "animations": animations, "entities": listing, "files": files, "contentScripts": content_scripts(&lib, dir)["scripts"].clone(), "scriptRoles": content_scripts(&lib, dir)["roles"].clone(), "scriptNames": content_scripts(&lib, dir)["names"].clone(),
+        "modes": modes.keys().collect::<Vec<_>>(), "modeTexts": modes, "fallbacks": fallbacks, "notes": notes, "animations": animations, "entities": listing, "palettes": palettes, "files": files, "contentScripts": content_scripts(&lib, dir)["scripts"].clone(), "scriptRoles": content_scripts(&lib, dir)["roles"].clone(), "scriptNames": content_scripts(&lib, dir)["names"].clone(),
         "entries": entries, "moves": moves, "images": images, "run": run, "problems": problems,
     }).to_string())
 }
@@ -884,10 +889,19 @@ fn save_entity(fraytools: &Path, stem: &str, changes: &[&Value]) -> Result<Strin
     walk(&dir.join("library").join("entities"), "entity", &mut files);
     let path = files.iter().find(|p| p.file_stem().and_then(|s| s.to_str()) == Some(stem)).ok_or_else(|| format!("no entity named {stem} in this project"))?;
     let mut text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
-    // an animation's shape first (layers, keyframes and boxes put in or taken out), then the fields
+    // what the entity itself says first: which palette file and which of its costumes it wears (`{ top: { paletteMap: { paletteCollection, paletteMap } } }`)
+    for change in changes.iter().filter(|c| c["top"].is_object()) {
+        for (key, value) in change["top"].as_object().into_iter().flatten() {
+            let ok = key == "paletteMap" && value.as_object().is_some_and(|o| o.iter().all(|(k, v)| (k == "paletteCollection" || k == "paletteMap") && (v.is_string() || v.is_null())));
+            if !ok { return Err(format!("{key} of an entity is not something the editor sets")); }
+            let written = if value.as_object().is_some_and(|o| o.is_empty()) { "{}".to_string() } else { written(value, "  ").trim_start().to_string() };
+            text = with_field(&text, key, &written);
+        }
+    }
+    // an animation's shape next (layers, keyframes and boxes put in or taken out), then the fields
     for change in changes.iter().filter(|c| c["shape"].is_object()) { sync_shape(&mut text, &change["shape"])?; }
     let entity: Value = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
-    for change in changes.iter().filter(|c| !c["shape"].is_object()) {
+    for change in changes.iter().filter(|c| !c["shape"].is_object() && !c["top"].is_object()) {
         let (Some(list), Some(id), Some(set)) = (change["list"].as_str(), change["id"].as_str(), change["set"].as_object()) else { return Err("an entity change needs a list, an id and what to set".into()) };
         if !entity[list].as_array().is_some_and(|a| a.iter().any(|v| v["$id"].as_str() == Some(id))) { return Err(format!("{stem} has nothing in its {list} with the id {id}")); }
         for (key, value) in set {
