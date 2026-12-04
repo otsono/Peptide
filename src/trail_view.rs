@@ -493,6 +493,7 @@ fn settable(list: &str, key: &str, value: &Value) -> bool {
         ("layers", "name") => value.is_string(),
         ("keyframes", "length") => value.as_u64().is_some_and(|n| n >= 1),
         ("keyframes", "code") => value.is_string(),
+        ("symbols", "imageAsset") => value.is_string(),
         ("symbols", "x" | "y" | "scaleX" | "scaleY" | "rotation" | "pivotX" | "pivotY" | "alpha") => value.is_number(),
         _ => false,
     }
@@ -932,6 +933,14 @@ pub fn save(fraytools: &Path, edit: &Value) -> Result<String, String> {
     let (scripts, _, lister) = trail_scripts(&dir.join("library"));
     let write = |path: &Path, text: &str| std::fs::write(path, text).map_err(|e| format!("write {}: {e}", path.display()));
     if let (Some(file), Some(text)) = (edit["file"].as_str(), edit["text"].as_str()) {
+        // (a palette file is the project's too: its costumes' colours are edited as its text, which must stay what it is)
+        if file.ends_with(".palettes") {
+            let path = library_path(dir, file)?;
+            if !path.is_file() { return Err(format!("{file} is not one of this project's palette files")); }
+            serde_json::from_str::<Value>(text).map_err(|e| format!("the change would have broken {file}: {e}"))?;
+            write(&path, text)?;
+            return Ok(file.to_string());
+        }
         let path = scripts.iter().find(|p| p.strip_prefix(dir).is_ok_and(|rel| rel == Path::new(file)))
             .ok_or_else(|| format!("{file} is not one of this project's scripts"))?;
         write(path, text)?;
