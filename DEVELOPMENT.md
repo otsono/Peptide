@@ -422,7 +422,8 @@ character; after that a **Home** screen offers these:
   a picture opened from the library goes onto the picture layer at the playhead with "Use
   on". the onion-skin switch by the grid draws the frames before and after, faint. an entity
   picked in the library shows its own properties the way FrayTools does: its palette
-  collection and which of that collection's maps it wears. the Palette panel (from there, from
+  collection and which of that collection's maps it wears (greyed out on a stage, which wears
+  none). the Palette panel (from there, from
   a right click on an entity that has a palette, or by opening a palette file) is that
   collection's costumes, each colour a swatch; a colour changed is changed in the file's text
   where it stands. the reader sends the art in the colours it is stored in and each palette's
