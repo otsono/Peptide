@@ -346,6 +346,7 @@ game play a match clean under the game's own desync check. don't call it safe be
 | `PEPTIDE_ROLLBACK_SKIP_CAP=N` | how many confirmed frames the saved state may fall behind before a rollback is taken anyway (8; higher skips more and makes a wrong guess replay further) |
 | `PEPTIDE_ROLLBACK_SKIP_VERIFY=1` / `2` | builds the two checking passes |
 | `PEPTIDE_ROLLBACK_RESEND=0` | leaves out the quicker recovery of lost inputs online. `PEPTIDE_ROLLBACK_RESEND_TICKS=N` sets how many ticks with nothing newly confirmed pass before the missing inputs are asked for (10), and `PEPTIDE_ROLLBACK_RESEND_AGAIN=N` how many between one ask and the next (30) |
+| `PEPTIDE_ENGINE_SLOWDOWN_FIXES=1` | patches ssf2 with the engine slowdown fixes (what the `fix-engine-slowdowns` injection switches on) with no injection enabled |
 | `PEPTIDE_ROLLBACK_RESEND_LOG=1` | the game's console gets an `RBRESEND` line each time an online match asks for inputs it is missing: one line is a stall the first ask ended, each further line another wait of the repeat period. unrun in a real match so far |
 | `PEPTIDE_ROLLBACK_SIM_RANDOM=1` | the local match confirms late (what `--late` sets) |
 | `PEPTIDE_ROLLBACK_SIM_STALL=1` | with the one above: writing a count to the match's `popStateTime` from `e` holds every confirmation back for that many passes, so the match runs to its prediction limit and waits there, as an online one does when the other side falls silent |
