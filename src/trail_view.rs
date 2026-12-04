@@ -44,11 +44,12 @@ pub fn view(fraytools: &Path, pictures: bool, also: &[String]) -> Result<String,
     let lib = dir.join("library");
     let mut problems: Vec<String> = Vec::new();
     let (scripts, controller, lister) = trail_scripts(&lib);
-    let (lister_path, lister_code) = lister.ok_or_else(|| "no script in this project lists trails (exports.trails = [...])".to_string())?;
+    // (a project with no trails listed is still a project: its entities, animations and files open the same)
+    let (lister_path, lister_code) = lister.map(|(p, c)| (Some(p), c)).unwrap_or_default();
     let (modes, fallbacks, controller_path) = match &controller {
         Some((path, code)) => (parse_modes(code), parse_fallbacks(code), Some(path.clone())),
         None => {
-            problems.push("no settings script found (one defining modeChanges), so modes and fallbacks are unread".into());
+            if lister_path.is_some() { problems.push("no settings script found (one defining modeChanges), so modes and fallbacks are unread".into()); }
             (BTreeMap::new(), BTreeMap::new(), None)
         }
     };
@@ -183,7 +184,7 @@ pub fn view(fraytools: &Path, pictures: bool, also: &[String]) -> Result<String,
     // what the settings script says each setting is for: the note written beside it
     let notes: BTreeMap<String, String> = controller.as_ref().and_then(|(p, _)| std::fs::read_to_string(p).ok()).map(|t| setting_notes(&t)).unwrap_or_default();
 
-    let (run, run_images, run_problems) = run_data(&lib, &scripts, controller.as_ref().map(|(p, _)| p.as_path()), &lister_path, &listed, &moves, &parsed);
+    let (run, run_images, run_problems) = run_data(&lib, &scripts, controller.as_ref().map(|(p, _)| p.as_path()), lister_path.as_deref(), &listed, &moves, &parsed);
     problems.extend(run_problems);
     for g in run_images { if !used_images.iter().any(|(u, _)| *u == g) { used_images.push((g, None)); } }
 
@@ -221,9 +222,9 @@ pub fn view(fraytools: &Path, pictures: bool, also: &[String]) -> Result<String,
     let rel = |p: &Path| p.strip_prefix(dir).unwrap_or(p).display().to_string();
     Ok(json!({
         "project": fraytools.file_name().and_then(|n| n.to_str()).unwrap_or(""), "path": fraytools.display().to_string(),
-        "script": rel(&lister_path), "controller": controller_path.as_deref().map(rel),
+        "script": lister_path.as_deref().map(rel), "controller": controller_path.as_deref().map(rel),
         "defaults": defaults.iter().map(|(k, v)| json!({ "key": k, "value": v })).collect::<Vec<_>>(),
-        "modes": modes.keys().collect::<Vec<_>>(), "modeTexts": modes, "fallbacks": fallbacks, "notes": notes, "animations": animations, "entities": listing, "palettes": palettes, "files": files, "contentScripts": content_scripts(&lib, dir)["scripts"].clone(), "scriptRoles": content_scripts(&lib, dir)["roles"].clone(), "scriptNames": content_scripts(&lib, dir)["names"].clone(),
+        "modes": modes.keys().collect::<Vec<_>>(), "modeTexts": modes, "fallbacks": fallbacks, "notes": notes, "animations": animations, "entities": listing, "palettes": palettes, "files": files, "contentScripts": content_scripts(&lib, dir)["scripts"].clone(), "scriptRoles": content_scripts(&lib, dir)["roles"].clone(), "scriptNames": content_scripts(&lib, dir)["names"].clone(), "hitboxStats": content_scripts(&lib, dir)["hitboxStats"].clone(),
         "entries": entries, "moves": moves, "images": images, "imageEntity": image_entity, "run": run, "problems": problems,
     }).to_string())
 }
@@ -1027,7 +1028,7 @@ fn animation_data(entity: &Value, anim: &Value) -> Option<(Value, Vec<String>)> 
         let meta = layer["pluginMetadata"].as_object().and_then(|m| m.values().next());
         let kind = meta.and_then(|m| ["collisionBoxType", "pointType", "containerType", "lineSegmentType"].iter().find_map(|k| m[*k].as_str()));
         all_layers.push(json!({ "id": layer["$id"], "name": layer["name"], "type": layer["type"], "hidden": layer["hidden"].as_bool().unwrap_or(false),
-            "locked": layer["locked"].as_bool().unwrap_or(false), "kind": kind, "keyframes": frames_of }));
+            "locked": layer["locked"].as_bool().unwrap_or(false), "kind": kind, "index": meta.and_then(|m| m["index"].as_u64()), "keyframes": frames_of }));
         let kind = layer["type"].as_str().unwrap_or("");
         let box_type = layer["pluginMetadata"].as_object().and_then(|m| m.values().find_map(|v| v["collisionBoxType"].as_str()));
         let mut at = 0usize;
@@ -1108,8 +1109,18 @@ fn content_scripts(lib: &Path, project: &Path) -> Value {
         }
     }
     let manifest = read(&lib.join("manifest.json")).unwrap_or(Value::Null);
-    let (mut out, mut roles) = (serde_json::Map::new(), serde_json::Map::new());
+    let (mut out, mut roles, mut hits) = (serde_json::Map::new(), serde_json::Map::new(), serde_json::Map::new());
     for c in manifest["content"].as_array().into_iter().flatten() {
+        // whose hit boxes a hitbox stats script is for: the entity its content's stats name as their sprite, else the one of its own id
+        if let Some(path) = c["hitboxStatsId"].as_str().and_then(|s| by_id.get(s)) {
+            let named = c["objectStatsId"].as_str().and_then(|s| by_id.get(s)).and_then(|p| std::fs::read_to_string(project.join(p)).ok()).and_then(|t| {
+                let line = t.lines().find(|l| l.contains("spriteContent"))?;
+                let rest = line[line.find("getContent(")? + 11..].trim_start();
+                let quote = rest.chars().next().filter(|q| *q == '"' || *q == '\'')?;
+                rest[1..].find(quote).map(|end| rest[1..1 + end].to_string())
+            });
+            if let Some(id) = named.or_else(|| c["id"].as_str().map(str::to_string)) { hits.entry(id).or_insert(json!(path)); }
+        }
         if let (Some(id), Some(path)) = (c["id"].as_str(), c["scriptId"].as_str().and_then(|s| by_id.get(s))) { out.insert(id.to_string(), json!(path)); }
         for (key, value) in c.as_object().into_iter().flatten() {
             let (Some(role), Some(path)) = (key.strip_suffix("Id"), value.as_str().and_then(|s| by_id.get(s))) else { continue };
@@ -1134,10 +1145,10 @@ fn content_scripts(lib: &Path, project: &Path) -> Value {
         made.dedup();
         names.insert(path.clone(), json!(made));
     }
-    json!({ "scripts": out, "roles": roles, "names": names })
+    json!({ "scripts": out, "roles": roles, "names": names, "hitboxStats": hits })
 }
 
-fn run_data(lib: &Path, scripts: &[PathBuf], controller: Option<&Path>, lister: &Path, listed: &[String], moves: &BTreeMap<String, Value>,
+fn run_data(lib: &Path, scripts: &[PathBuf], controller: Option<&Path>, lister: Option<&Path>, listed: &[String], moves: &BTreeMap<String, Value>,
             entities: &[(PathBuf, Value)]) -> (Value, Vec<String>, Vec<String>) {
     let mut problems: Vec<String> = Vec::new();
     let read = |p: &Path| std::fs::read_to_string(p).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok());
@@ -1158,16 +1169,17 @@ fn run_data(lib: &Path, scripts: &[PathBuf], controller: Option<&Path>, lister: 
     }
     let content_of = |path: &Path| meta_id(path).and_then(|sid| content.iter().find(|c| c["scriptId"].as_str() == Some(sid.as_str())).copied());
     let start = controller.and_then(content_of).and_then(|c| c["id"].as_str().map(str::to_string));
-    if start.is_none() { problems.push("the manifest declares no object for the settings script, so the trails are not run".into()); }
+    if start.is_none() && lister.is_some() { problems.push("the manifest declares no object for the settings script, so the trails are not run".into()); }
 
     let mut stats = serde_json::Map::new();
-    match content_of(lister).and_then(|c| c["objectStatsId"].as_str()).and_then(script_of).and_then(|p| std::fs::read_to_string(p).ok()) {
+    match lister.and_then(content_of).and_then(|c| c["objectStatsId"].as_str()).and_then(script_of).and_then(|p| std::fs::read_to_string(p).ok()) {
         Some(text) => for line in strip_comments(&text).lines() {
             let Some((key, value)) = line.split_once(':') else { continue };
             let key = key.trim();
             if key.is_empty() || !key.chars().all(|c| c.is_alphanumeric() || c == '_') { continue; }
             if let Ok(n) = value.trim().trim_end_matches(',').trim().parse::<f64>() { stats.insert(key.to_string(), json!(n)); }
         },
+        None if lister.is_none() => {}
         None => problems.push("the stats of the fighter whose script lists the trails are unread, so it is run at scale 1 with no body height".into()),
     }
 
@@ -1192,7 +1204,7 @@ fn run_data(lib: &Path, scripts: &[PathBuf], controller: Option<&Path>, lister: 
         sprites.insert(id.to_string(), Value::Object(animations));
     }
     // the fighter whose script lists the trails, by the id the game knows it by
-    let fighter = content_of(lister).and_then(|c| c["id"].as_str());
+    let fighter = lister.and_then(content_of).and_then(|c| c["id"].as_str());
     (json!({ "objects": objects, "paths": paths, "start": start, "fighter": fighter, "stats": stats, "sprites": sprites }), images, problems)
 }
 
@@ -1242,6 +1254,31 @@ mod tests {
         assert_eq!(x, vec![0.0, 0.0, 4.0, 4.0, 8.0], "moved on every second frame, then the keyframe it reaches");
         assert!(settable("keyframes", "tweened", &json!(true)) && settable("keyframes", "tweenType", &json!("EASE_OUT_QUINT")) && settable("keyframes", "pluginMetadata", &json!({})));
         assert!(!settable("keyframes", "tweenType", &json!("BOUNCE")));
+    }
+
+    #[test]
+    fn a_project_that_lists_no_trails_still_opens() {
+        let dir = std::env::temp_dir().join(format!("peptide-notrails-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("library/scripts/Hero")).unwrap();
+        std::fs::create_dir_all(dir.join("library/entities")).unwrap();
+        std::fs::write(dir.join("library/scripts/Hero/Script.hx"), "var a = 1;").unwrap();
+        std::fs::write(dir.join("library/scripts/Hero/Script.hx.meta"), r#"{"guid":"g-script","id":"heroScript"}"#).unwrap();
+        std::fs::write(dir.join("library/scripts/Hero/Stats.hx"), "{ spriteContent: self.getResource().getContent(\"heroSprite\") }").unwrap();
+        std::fs::write(dir.join("library/scripts/Hero/Stats.hx.meta"), r#"{"guid":"g-stats","id":"heroStats"}"#).unwrap();
+        std::fs::write(dir.join("library/scripts/Hero/HitboxStats.hx"), "{}").unwrap();
+        std::fs::write(dir.join("library/scripts/Hero/HitboxStats.hx.meta"), r#"{"guid":"g-hit","id":"heroHitboxStats"}"#).unwrap();
+        std::fs::write(dir.join("library/manifest.json"), r#"{"content":[{"id":"hero","type":"character","scriptId":"heroScript","objectStatsId":"heroStats","hitboxStatsId":"heroHitboxStats"}]}"#).unwrap();
+        std::fs::write(dir.join("library/entities/Hero.entity"), r#"{"id":"heroSprite","animations":[{"$id":"a","name":"idle","layers":[]}],"layers":[],"keyframes":[],"symbols":[],"paletteMap":{}}"#).unwrap();
+        let project = dir.join("hero.fraytools");
+        std::fs::write(&project, "{}").unwrap();
+        let data: Value = serde_json::from_str(&view(&project, false, &["idle".to_string()]).unwrap()).unwrap();
+        assert!(data["script"].is_null() && data["entries"].as_array().unwrap().is_empty() && data["problems"].as_array().unwrap().is_empty());
+        assert_eq!(data["entities"][0]["animations"], json!(["idle"]));
+        assert!(data["moves"]["idle"].is_object());
+        // the hit boxes' stats are found by the entity the content's stats name as their sprite
+        assert_eq!(data["hitboxStats"]["heroSprite"], "library/scripts/Hero/HitboxStats.hx");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
