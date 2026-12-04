@@ -397,8 +397,14 @@ character; after that a **Home** screen offers these:
   the reader is `src/trail_view.rs`: each animation's layers and keyframes, the trail list
   in the character's script, the modes, fallbacks and notes in the settings script, the
   costume colours in the palettes. what a file does not state shows as unread.
-  not built yet: adding or removing layers and keyframes, picture layers' art, scripts in
-  frame-script keyframes, adding, renaming or deleting the library's files.
+  an animation's shape changes too: a new layer of any kind the format has (the + by the
+  transport, or a layer's menu), a layer deleted, a keyframe started at the playhead or
+  deleted, a box or point put on a keyframe or taken off. the page changes its own copy at
+  once and Save sends the animation's whole shape; `trail_view::sync_shape` puts in what is
+  new (each new layer and keyframe written as one of its type already in the file is),
+  takes out what is gone, rewrites the lists that name them, and refuses to write an entity
+  that names something that is not there.
+  not built yet: picture layers' art, adding, renaming or deleting the library's files.
   Draft is the page drawing the trail itself: it runs the project's own trail scripts (the
   TRAIL RUNNER block in `peptide_ui.html` turns their text into JavaScript and stands in for
   the calls they make) on the move frame by frame and on until the trail has faded. the
