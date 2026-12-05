@@ -11,7 +11,7 @@ met by this file when the project is redistributed.
 
 ## SWF / Flash parsing
 
-* **`swf` 0.4** -- part of the [Ruffle](https://github.com/ruffle-rs/ruffle) project. MIT OR
+* **`swf`** (0.4, built from the project's main branch at a fixed commit) -- part of the [Ruffle](https://github.com/ruffle-rs/ruffle) project. MIT OR
   Apache-2.0. the converter's entire Flash-parsing path (decompression, tag walking, ABC block
   extraction) sits on top of this crate. ABC decompilation and SSF-wrapper handling are written
   from scratch in this repo, but the SWF binary parsing itself is `swf`'s.
@@ -61,7 +61,7 @@ the crates the shipped `peptide` binary links, across the `peptide`, `ssf2_conve
 | serde           | 1.0     | MIT OR Apache-2.0 |
 | serde_json      | 1.0     | MIT OR Apache-2.0 |
 | sha1            | 0.10    | MIT OR Apache-2.0 |
-| **swf**         | 0.4     | MIT OR Apache-2.0 (Ruffle) |
+| **swf**         | 0.4 (git) | MIT OR Apache-2.0 (Ruffle) |
 | **symphonia**   | 0.5     | **MPL-2.0** -- MP3, WAV and Ogg Vorbis decoding; used unmodified |
 | tao             | 0.35    | Apache-2.0 |
 | **tiny-skia**   | 0.11    | **BSD-3-Clause** -- vector-shape rasteriser |

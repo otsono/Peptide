@@ -63,6 +63,7 @@ fn main() -> anyhow::Result<()> {
                                     }
                                 }
                             }
+                            swf::PlaceObjectAction::None => {}
                         }
                     }
                     _ => {}
