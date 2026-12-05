@@ -58,7 +58,7 @@ fn inspect(swf: &swf::Swf<'_>, id: u16) -> Report {
                 swf::Tag::PlaceObject(po) => {
                     let cid = match &po.action {
                         swf::PlaceObjectAction::Place(i) | swf::PlaceObjectAction::Replace(i) => Some(*i),
-                        swf::PlaceObjectAction::Modify => None,
+                        swf::PlaceObjectAction::Modify | swf::PlaceObjectAction::None => None,
                     };
                     r.placements += 1;
                     if po.clip_depth.is_some() { r.windows += 1; }
@@ -218,7 +218,7 @@ fn main() {
                 print!("  [f{frame}]");
                 let cid = match &po.action {
                     swf::PlaceObjectAction::Place(i) | swf::PlaceObjectAction::Replace(i) => Some(*i),
-                    swf::PlaceObjectAction::Modify => None,
+                    swf::PlaceObjectAction::Modify | swf::PlaceObjectAction::None => None,
                 };
                 let m = po.matrix.map(|m| format!(
                     "tx={:.1} ty={:.1} a={:.3} d={:.3}",
