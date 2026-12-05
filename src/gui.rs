@@ -34,7 +34,8 @@ enum Ev {
     Js(String),   // arbitrary JS to evaluate (status, modal, reconnect/boot callbacks)
     Overlay(bool),// engage/disengage overlay (float-on-top) — fired when a session connects
     GameView(String), // where on the page the game's own picture goes (`{x,y,w,h}`), or "off"
-    GameFrame,      // the game has presented another frame: the view shows it
+    #[cfg(any(target_os = "macos", windows))]
+    GameFrame,      // the game has presented another frame: the view shows it (where the app shows the game's picture)
     Title(String),  // what the main window's title bar says (the open project, or the app's name)
     Panels(String), // the animation editor's panels and which are showing, for the app's View menu
     PaneOpen(String),  // a panel of the editor gets a window of its own: {id, title, x, y, w, h}, measured from the main window's page
@@ -602,7 +603,8 @@ pub fn launch() -> std::io::Result<()> {
             #[cfg(any(target_os = "macos", windows))]
             Event::UserEvent(Ev::GameFrame) => { crate::game_view::frame(); }
             #[cfg(not(any(target_os = "macos", windows)))]
-            Event::UserEvent(Ev::GameView(_)) | Event::UserEvent(Ev::GameFrame) => {}
+            // (no picture of the game is shown in the app here: where it goes is said and let be)
+            Event::UserEvent(Ev::GameView(at)) => { let _ = at; }
             Event::UserEvent(Ev::Panels(json)) => {
                 #[cfg(target_os = "macos")]
                 crate::app_menu::set_panels(&json);
