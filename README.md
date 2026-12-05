@@ -41,8 +41,8 @@ Boot directly into a sandbox-mode match from the command line, about 10x faster 
 clicking through menus. perfect for a tight test loop.
 
 ### 🛠️ publish -- hands-free
-Build a project's `.fra` straight into the game's custom folder from the app's home
-screen (Publish a Project) or the console's status menu, in a fraction of a second, or
+Build a project's `.fra` straight into the game's custom folder from the editor (Export)
+or the console's status menu, in a fraction of a second, or
 hook your local FrayTools and let it publish. no manual clicking, no babysitting.
 
 ### 🔄 convert from SSF2 -- a whole character, one command

@@ -10,7 +10,7 @@
 //! everything asked of the game goes through a session (`peptide session`) of its own, as
 //! commands a person could type: script through the game's public script calls, and captures.
 
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -247,6 +247,43 @@ fn package_stamp(project_dir: &Path) -> u64 {
     best
 }
 
+/// what the running game has read of each project. it reads a package once, when a match first
+/// uses it, so one that has changed since is only read by a game started afresh. kept beside the
+/// session as `{ project: [pictures, everything] }` (the two stamps: a render is fed the scripts
+/// from their files and needs only the pictures to be current, Live needs all of it).
+fn game_read(dir: &Path) -> serde_json::Map<String, Value> {
+    std::fs::read_to_string(dir.join("read.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+}
+
+fn stamps(project_dir: &Path) -> [u64; 2] {
+    let mut all = 0;
+    for e in walk(&project_dir.join("library")) {
+        if let Ok(t) = e.metadata().and_then(|m| m.modified()) { all = all.max(t.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)); }
+    }
+    [package_stamp(project_dir), all]
+}
+
+fn walk(dir: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = e.path();
+        if path.is_dir() { out.extend(walk(&path)); } else { out.push(path); }
+    }
+    out
+}
+
+/// true when the running game read this project before it changed (`which`: 0 its pictures, 1 any of it).
+fn game_is_behind(dir: &Path, project: &Path, project_dir: &Path, which: usize) -> bool {
+    game_read(dir).get(&project.display().to_string()).is_some_and(|was| was[which].as_u64() != Some(stamps(project_dir)[which]))
+}
+
+/// noted once a match has used the project: `fresh` when the game was started for it just now.
+fn game_has_read(dir: &Path, project: &Path, project_dir: &Path, fresh: bool) {
+    let mut read = if fresh { Default::default() } else { game_read(dir) };
+    read.entry(project.display().to_string()).or_insert_with(|| json!(stamps(project_dir)));
+    let _ = std::fs::write(dir.join("read.json"), Value::Object(read).to_string());
+}
+
 /// the frames of one animation, drawn by the game with whatever trails are listed for it:
 /// `first..=last` of it (counting from 1), then `after` more with it over, as a trail fades.
 /// `edits` holds text not yet saved: `{ entries: { "<index>": text }, added: [{ move, text }], objects: { "<content id>": code } }`.
@@ -254,7 +291,10 @@ pub fn render(project: &Path, move_name: &str, first: usize, last: usize, after:
     let project = std::fs::canonicalize(project).map_err(|e| format!("{}: {e}", project.display()))?;
     let project_dir = project.parent().ok_or("the project has no folder")?.to_path_buf();
     let move_name = move_name.to_string();
-    let view: Value = serde_json::from_str(&crate::trail_view::view(&project, false, std::slice::from_ref(&move_name))?).map_err(|e| e.to_string())?;
+    // (PEPTIDE_TIMING=1: how long each part of a render took, said as it goes)
+    let (clock, timing) = (Instant::now(), std::env::var_os("PEPTIDE_TIMING").is_some());
+    let view = project_view(&project, &project_dir, &move_name)?;
+    if timing { note(&format!("timing: project read by {} ms", clock.elapsed().as_millis())); }
     let fighter = view["run"]["fighter"].as_str().ok_or("the manifest names no fighter for the script that lists the trails")?.to_string();
     let total = edits["total"].as_u64().or(view["moves"][&move_name]["total"].as_u64()).unwrap_or(0) as usize;
     if total == 0 { return Err(format!("no animation named {move_name} was read")); }
@@ -265,7 +305,9 @@ pub fn render(project: &Path, move_name: &str, first: usize, last: usize, after:
     // the game holds the project's pictures from when its match started: it is given them again
     // only when they have changed, or another project's fighter is up
     let stamp = format!("{}\n{}\n{}", fighter, project.display(), package_stamp(&project_dir));
-    let live = crate::session::live_pairing(&dir).filter(|p| p.engine_pid.is_some());
+    let mut live = crate::session::live_pairing(&dir).filter(|p| p.engine_pid.is_some());
+    if live.is_some() && game_is_behind(&dir, &project, &project_dir, 0) { stop(); live = None; }
+    let fresh = live.is_none();
     let same = live.is_some() && std::fs::read_to_string(dir.join("loaded")).is_ok_and(|was| was == stamp);
     let mut link = if same { Link::new(&dir, false) } else {
         let pack = |p: &Path| crate::pack::pack(&["--project".to_string(), p.display().to_string()]).map(|_| ()).map_err(|e| format!("packing {}: {e}", p.display()));
@@ -275,7 +317,7 @@ pub fn render(project: &Path, move_name: &str, first: usize, last: usize, after:
         let mut link = match live {
             Some(_) => {
                 let mut link = Link::new(&dir, false);
-                link.tell(&format!("spawn {fighter}"), "<< LAUNCHED", 60)?;
+                link.tell(&format!("spawn {fighter} {}", crate::trail_stage::ID), "<< LAUNCHED", 60)?;
                 link
             }
             None => {
@@ -283,8 +325,11 @@ pub fn render(project: &Path, move_name: &str, first: usize, last: usize, after:
                 let _ = std::fs::remove_file(dir.join("out.log"));
                 let exe = std::env::current_exe().map_err(|e| e.to_string())?;
                 let quiet = || std::fs::File::create(dir.join("session.out")).map(std::process::Stdio::from).unwrap_or_else(|_| std::process::Stdio::null());
+                // (where the game can share its frames, it does: the editor's live view shows them)
+                let tap = crate::game_view::tap_env(&tap_file());
+                let _ = if tap.is_empty() { std::fs::remove_file(dir.join("tapped")) } else { std::fs::write(dir.join("tapped"), "") };
                 std::process::Command::new(exe)
-                    .args(["session", "--char", &fighter, "--stage", crate::trail_stage::ID, "--no-overlay", "--dir"]).arg(&dir)
+                    .args(["session", "--char", &fighter, "--stage", crate::trail_stage::ID, "--no-overlay", "--dir"]).arg(&dir).envs(tap)
                     .stdin(std::process::Stdio::null()).stdout(quiet()).stderr(quiet())
                     .spawn().map_err(|e| format!("starting the session: {e}"))?;
                 let mut link = Link::new(&dir, true);
@@ -308,12 +353,14 @@ pub fn render(project: &Path, move_name: &str, first: usize, last: usize, after:
         link.say("tvGive = function(i, at) { var v = i.variables; for (g in tvG) { v.set(g[0], g[1]); } for (g in [[\"globals\", tvG], [\"real\", match], [\"stage\", stage], \
                   [\"fighter\", match.getCharacters()[0]], [\"load\", tvLoad], [\"me\", i], [\"layer\", __drawLayer], [\"files\", __File], [\"folder\", at]]) { v.set(g[0], g[1]); } return v; }; 1")?;
         std::fs::write(dir.join("loaded"), &stamp).map_err(|e| e.to_string())?;
+        game_has_read(&dir, &project, &project_dir, fresh);
         link
     };
 
     // the harness, fresh each time, and the whole render as one request: the last one's drawings
     // come off, the scripts load anew, and the game steps through the frames and writes each
     // picture itself, into this folder
+    if timing { note(&format!("timing: game ready by {} ms", clock.elapsed().as_millis())); }
     note("drawing");
     let after = if last == total { after } else { 0 };
     let data = format!("{}data.first = {first}; data.last = {last}; data.after = {after};\n", harness_data(&view, &dir, &project_dir, &move_name, edits)?);
@@ -325,6 +372,7 @@ pub fn render(project: &Path, move_name: &str, first: usize, last: usize, after:
     let folder = serde_json::to_string(&dir.display().to_string()).unwrap_or_default();
     let reply = link.say_long(&format!("try {{ tvV.get(\"stop\")(); }} catch (e:Dynamic) {{ }} tvH = new hscript.Interp(); tvV = tvGive(tvH, {folder}); \
         tvLoad(tvH, {folder} + \"/harness.hsx\"); tvV.get(\"film\")()"))?;
+    if timing { note(&format!("timing: frames drawn by {} ms", clock.elapsed().as_millis())); }
     let mut parts = reply.splitn(3, '|');
     let made: usize = parts.next().and_then(|n| n.trim().parse().ok()).ok_or_else(|| format!("the game answered \"{reply}\""))?;
     let foot: Vec<u32> = parts.next().unwrap_or("").split(',').filter_map(|v| v.trim().parse().ok()).collect();
@@ -335,12 +383,220 @@ pub fn render(project: &Path, move_name: &str, first: usize, last: usize, after:
         let png = std::fs::read(dir.join(format!("frame_{frame}.png"))).map_err(|e| format!("the picture of frame {frame}: {e}"))?;
         frames.push(Frame { frame, png, foot: (foot[0], foot[1]) });
     }
+    if timing { note(&format!("timing: pictures read by {} ms", clock.elapsed().as_millis())); }
     if frames.len() != made { return Err(format!("the game drew {made} pictures and {} were found", frames.len())); }
     Ok(Render { frames, notes })
 }
 
+/// what was read of the project for a move, kept until something in its library changes: a
+/// render asks for it every time, and reading a large project again is a second or two.
+fn project_view(project: &Path, project_dir: &Path, move_name: &str) -> Result<Value, String> {
+    static KEPT: std::sync::Mutex<Option<(String, Value)>> = std::sync::Mutex::new(None);
+    fn newest(dir: &Path, best: &mut u64) {
+        for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let path = e.path();
+            if path.is_dir() { newest(&path, best); continue; }
+            if let Ok(t) = e.metadata().and_then(|m| m.modified()) { *best = (*best).max(t.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)); }
+        }
+    }
+    let mut stamp = 0;
+    newest(&project_dir.join("library"), &mut stamp);
+    let key = format!("{}|{move_name}|{stamp}", project.display());
+    if let Some((k, v)) = KEPT.lock().ok().and_then(|g| g.clone()) { if k == key { return Ok(v); } }
+    let view: Value = serde_json::from_str(&crate::trail_view::view(project, false, &[move_name.to_string()])?).map_err(|e| e.to_string())?;
+    if let Ok(mut g) = KEPT.lock() { *g = Some((key, view.clone())); }
+    Ok(view)
+}
+
+/// the file the editor's own game shares its frames through (macOS).
+pub fn tap_file() -> PathBuf { session_dir().join("frametap.bin") }
+
+/// what the strip under the Live game asks of the loop: the HUD shown or hidden, and the recording
+/// (0 none, 1 asked for, 2 running, 3 asked to stop).
+static LIVE_HUD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+static LIVE_REC: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+pub fn live_hud(show: bool) { LIVE_HUD.store(show, std::sync::atomic::Ordering::SeqCst); }
+
+/// a recording is asked for or ended. while one runs, every turn of the loop is saved as its move
+/// begins and, as it ends (or at once when the recording is ended), the match is put back there
+/// and played forward again in one step, the way an online match rolls back, and what came out is
+/// compared with the first playing.
+pub fn live_record(on: bool) {
+    use std::sync::atomic::Ordering;
+    let steps: &[(u8, u8)] = if on { &[(0, 1)] } else { &[(1, 0), (2, 3)] };
+    for (from, to) in steps {
+        if LIVE_REC.compare_exchange(*from, *to, Ordering::SeqCst, Ordering::SeqCst).is_ok() { break; }
+    }
+}
+
+/// what a rollback over a recorded stretch left, from the game's answer `first/frames/again`: each
+/// side is one `animation,frame,x,y,damage` per fighter and then the count of projectiles.
+pub fn rolled(answer: &str) -> Value {
+    let parts: Vec<&str> = answer.split('/').collect();
+    if parts.len() != 3 { return json!({ "error": answer }); }
+    let side = |t: &str| -> Vec<String> { t.split(';').map(str::to_string).collect() };
+    let (was, now) = (side(parts[0]), side(parts[2]));
+    let mut differs = Vec::new();
+    for (i, (a, b)) in was.iter().zip(now.iter()).enumerate() {
+        if a == b { continue; }
+        let last = i + 1 == was.len();
+        let short = |t: &str| { let f: Vec<&str> = t.split(',').collect(); if f.len() >= 2 { format!("{} {}", f[0], f[1]) } else { t.to_string() } };
+        let (fa, fb): (Vec<&str>, Vec<&str>) = (a.split(',').collect(), b.split(',').collect());
+        // the animation and frame say it when they differ; else the place or the damage does
+        let (x, y) = if last { (format!("{a} projectiles"), format!("{b} projectiles")) }
+            else if fa.len() == 5 && fb.len() == 5 && fa[..2] == fb[..2] {
+                if fa[4] != fb[4] { (format!("{}%", fa[4]), format!("{}%", fb[4])) } else { (format!("at {}, {}", fa[2], fa[3]), format!("at {}, {}", fb[2], fb[3])) }
+            } else { (short(a), short(b)) };
+        differs.push(json!({ "who": if last { Value::Null } else { json!(i + 1) }, "was": x, "now": y }));
+    }
+    json!({ "frames": parts[1].trim().parse::<u64>().unwrap_or(0), "differs": differs })
+}
+
+static LIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static LIVE_RUN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// the move played for real in the editor's own game, over and over: the project as it is on
+/// disk, its fighter with the game's physics on the blank stage, a second fighter stood in front
+/// of it to be hit. the game is left running the loop until `live_stop` (or another `live_start`).
+pub fn live_start(project: &Path, move_name: &str, note: &mut dyn FnMut(&str), said: Box<dyn Fn(&str, &str) + Send>) -> Result<String, String> {
+    use std::sync::atomic::Ordering;
+    let project = std::fs::canonicalize(project).map_err(|e| format!("{}: {e}", project.display()))?;
+    let project_dir = project.parent().ok_or("the project has no folder")?.to_path_buf();
+    let view = project_view(&project, &project_dir, move_name)?;
+    let name = view["moves"][move_name]["name"].as_str().unwrap_or(move_name).to_string();
+    let total = view["moves"][move_name]["total"].as_u64().unwrap_or(0) as usize;
+    if total == 0 { return Err(format!("no animation named {move_name} was read")); }
+    // the fighter: the one whose script lists the trails, else the first character the manifest declares
+    let fighter = view["run"]["fighter"].as_str().map(str::to_string).or_else(|| {
+        let m: Value = std::fs::read_to_string(project_dir.join("library/manifest.json")).ok().and_then(|t| serde_json::from_str(&t).ok())?;
+        m["content"].as_array()?.iter().find(|c| c["type"] == "character").and_then(|c| c["id"].as_str().map(str::to_string))
+    }).ok_or("the manifest declares no fighter to play it")?;
+    let dir = session_dir();
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    LIVE.store(false, Ordering::SeqCst);
+    LIVE_REC.store(0, Ordering::SeqCst);
+    let run = LIVE_RUN.fetch_add(1, Ordering::SeqCst) + 1;
+    let pack = |p: &Path| crate::pack::pack(&["--project".to_string(), p.display().to_string()]).map(|_| ()).map_err(|e| format!("packing {}: {e}", p.display()));
+    note("packing the project");
+    pack(&project)?;
+    pack(&crate::trail_stage::write_live(&dir).map_err(|e| e.to_string())?)?;
+    // a game kept from before that does not share its frames is ended, so the one started here does
+    let wants_tap = !crate::game_view::tap_env(&tap_file()).is_empty();
+    if wants_tap && !dir.join("tapped").exists() { stop(); }
+    // and so is one that read the project before it was last saved: it would play the old one
+    if crate::session::live_pairing(&dir).is_some_and(|p| p.engine_pid.is_some()) && game_is_behind(&dir, &project, &project_dir, 1) { stop(); }
+    let _ = std::fs::remove_file(dir.join("loaded"));       // (a render after this prepares the game afresh)
+    let kept = crate::session::live_pairing(&dir).filter(|p| p.engine_pid.is_some());
+    let fresh = kept.is_none();
+    let mut link = match kept {
+        Some(_) => { let mut link = Link::new(&dir, false); link.tell(&format!("spawn {fighter},{fighter} {}", crate::trail_stage::LIVE_ID), "<< LAUNCHED", 60)?; link }
+        None => {
+            note("starting the game (about 20 seconds, the first time only)");
+            let _ = std::fs::remove_file(dir.join("out.log"));
+            let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+            let quiet = || std::fs::File::create(dir.join("session.out")).map(std::process::Stdio::from).unwrap_or_else(|_| std::process::Stdio::null());
+            let tap = crate::game_view::tap_env(&tap_file());
+            let _ = if tap.is_empty() { std::fs::remove_file(dir.join("tapped")) } else { std::fs::write(dir.join("tapped"), "") };
+            std::process::Command::new(exe)
+                .args(["session", "--char", &fighter, "--stage", crate::trail_stage::LIVE_ID, "--no-overlay", "--dir"]).arg(&dir).envs(tap)
+                .stdin(std::process::Stdio::null()).stdout(quiet()).stderr(quiet())
+                .spawn().map_err(|e| format!("starting the session: {e}"))?;
+            let mut link = Link::new(&dir, true);
+            link.wait("<< LAUNCHED", 150)?;
+            link
+        }
+    };
+    link.wait("<< ANIM:", 60)?;
+    game_has_read(&dir, &project, &project_dir, fresh);
+    link.tell("speed 8", "<< U:", 15)?;
+    link.ticks(150)?;
+    link.tell("speed 1", "<< U:", 15)?;
+    // where the two stand at the start of every turn: the second a little in front of the first
+    let at = link.say("var a = match.getCharacters(); tvAt = [a[0].getX(), a[0].getY()]; tvAt[0] + \"|\" + tvAt[1] + \"|\" + a.length")?;
+    link.say("tvSum = function() { var s = \"\"; for (c in match.getCharacters()) s += c.getAnimation() + \",\" + c.getCurrentFrame() + \",\" + Math.round(c.getX() * 100) / 100 + \",\" + Math.round(c.getY() * 100) / 100 + \",\" + c.getDamage() + \";\"; return s + match.getProjectiles().length; }; 1")?;
+    link.say("tvRoll = function() { var m = p0.match; var a = tvSum(); var to = m.elapsedFrames; m.popState(); var k = 0; while (m.elapsedFrames < to && k < 3000) { m.processTick(); k++; } return a + \"/\" + k + \"/\" + tvSum(); }; 1")?;
+    note("playing");
+    LIVE.store(true, Ordering::SeqCst);
+    std::thread::spawn(move || {
+        let alive = || LIVE.load(Ordering::SeqCst) && LIVE_RUN.load(Ordering::SeqCst) == run;
+        let (mut told, mut hud, mut recording) = (false, true, false);
+        let show = |link: &mut Link, hud: &mut bool| -> Result<(), String> {
+            let want = LIVE_HUD.load(Ordering::SeqCst);
+            if want != *hud {
+                link.say(&format!("for (c in match.getCharacters()) c.getDamageCounterContainer().alpha = {}; 1", if want { 1 } else { 0 }))?;
+                *hud = want;
+            }
+            Ok(())
+        };
+        while alive() {
+            let turn = (|| -> Result<bool, String> {
+                show(&mut link, &mut hud)?;
+                link.say("var a = match.getCharacters(); a[0].setX(tvAt[0]); a[0].setY(tvAt[1]); if (a.length > 1) { a[1].setX(tvAt[0] + 60); a[1].setY(tvAt[1]); a[1].setDamage(0); } 1")?;
+                link.ticks(12)?;
+                let playing = |link: &mut Link| -> Result<bool, String> { Ok(link.say("match.getCharacters()[0].getAnimation()")?.eq_ignore_ascii_case(&name)) };
+                link.tell(&format!("move {name}"), "<< MOVE:", 15)?;
+                link.ticks(2)?;
+                let mut on = playing(&mut link)?;
+                if !on {
+                    // a move the ground will not start is tried from the air (an aerial started standing only lands)
+                    link.say("var c = match.getCharacters()[0]; c.setY(tvAt[1] - 150); c.setYSpeed(0); 1")?;
+                    link.ticks(2)?;
+                    link.tell(&format!("move {name}"), "<< MOVE:", 15)?;
+                    link.ticks(2)?;
+                    on = playing(&mut link)?;
+                }
+                // a recording begins with the move: nothing but the game touches the match until it ends
+                if LIVE_REC.compare_exchange(1, 2, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
+                    link.say("p0.match.pushState(); 1")?;
+                    recording = true;
+                    said("rec", "on");
+                }
+                // the rest of the turn, a few frames at a time, so the strip is answered at once
+                let mut left = total + 45;
+                while left > 0 && alive() {
+                    let run = left.min(6);
+                    link.ticks(run)?;
+                    left -= run;
+                    show(&mut link, &mut hud)?;
+                    match LIVE_REC.load(Ordering::SeqCst) {
+                        1 if !recording => break,
+                        3 => break,
+                        _ => {}
+                    }
+                }
+                if recording {
+                    recording = false;
+                    let answer = link.say("tvRoll()")?;
+                    // a recording left running takes the next turn too: it ends only when asked to
+                    let more = alive() && LIVE_REC.compare_exchange(2, 1, Ordering::SeqCst, Ordering::SeqCst).is_ok();
+                    if !more { LIVE_REC.store(0, Ordering::SeqCst); }
+                    let mut out = rolled(&answer);
+                    out["more"] = json!(more);
+                    said("roll", &out.to_string());
+                    link.ticks(40)?;
+                }
+                Ok(on)
+            })();
+            match turn {
+                Ok(true) => { if told { told = false; said("note", ""); } }
+                Ok(false) => { if !told && alive() { told = true; said("note", &format!("the game will not start {name} from standing or from the air")); } }
+                Err(_) => break,
+            }
+        }
+        // a recording the loop was stopped under leaves nothing saved behind it
+        if recording { let _ = link.say("p0.match.popState(); 1"); said("roll", "{}"); }
+        if LIVE_REC.load(Ordering::SeqCst) != 0 && LIVE_RUN.load(Ordering::SeqCst) == run { LIVE_REC.store(0, Ordering::SeqCst); }
+    });
+    Ok(at)
+}
+
+/// the loop stops (the game is left as it is: a render after this prepares it afresh).
+pub fn live_stop() -> bool { LIVE.swap(false, std::sync::atomic::Ordering::SeqCst) }
+
 /// ends the game kept for these renders, if one is running.
 pub fn stop() -> bool {
+    LIVE.store(false, std::sync::atomic::Ordering::SeqCst);
     match crate::session::live_pairing(&session_dir()) {
         Some(p) => { crate::session::end_pairing(&p); true }
         None => false,
@@ -405,6 +661,19 @@ mod tests {
         assert_eq!((e["line"].as_u64(), e["message"].as_str(), e["origin"].as_str()), (Some(2133), Some("Unknown variable: foo"), Some("hero")));
         let e = script_error("playAnimation: this entity has no animation named uncrouch");
         assert_eq!((e["line"].as_u64(), e["message"].as_str()), (None, Some("playAnimation: this entity has no animation named uncrouch")));
+    }
+
+    #[test]
+    fn a_rollback_that_changes_nothing_reports_no_difference_and_one_that_does_names_the_fighter() {
+        let same = rolled("jab1,9,-30,-1,0;stand,4,30,-1,5.4;0/42/jab1,9,-30,-1,0;stand,4,30,-1,5.4;0");
+        assert_eq!(same["frames"], 42);
+        assert_eq!(same["differs"].as_array().unwrap().len(), 0);
+        let other = rolled("stand,15,-30,-1,0;hurt,3,35,-104,16.9;1/75/side,29,-30,-1,0;stand,3,35,-104,5.4;0");
+        let d = other["differs"].as_array().unwrap();
+        assert_eq!(d.len(), 3);
+        assert_eq!((d[0]["who"].as_u64(), d[0]["was"].as_str(), d[0]["now"].as_str()), (Some(1), Some("stand 15"), Some("side 29")));
+        assert_eq!(d[2]["who"], Value::Null);
+        assert!(rolled("an error the game gave").get("error").is_some());
     }
 
     #[test]
