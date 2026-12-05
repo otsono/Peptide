@@ -336,6 +336,10 @@ pub fn patch_and_launch_with_progress(
     if let Some(var) = lib_var {
         cmd.env(var, ".");
     }
+    // a library for the game alone to load as it starts (PEPTIDE_ENGINE_INSERT=<path>): Peptide itself must not, so it
+    // is handed over here and not left in the environment both would read
+    #[cfg(target_os = "macos")]
+    if let Some(lib) = std::env::var_os("PEPTIDE_ENGINE_INSERT") { cmd.env("DYLD_INSERT_LIBRARIES", lib); }
     let engine = match cmd.spawn() {
         Ok(child) => Some(child),
         Err(_) => {

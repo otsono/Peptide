@@ -296,14 +296,61 @@ the graphical app **is** `peptide` -- running the binary with no arguments opens
 the system-webview window (wry/tao; WKWebView on macOS, WebView2 on Windows,
 WebKitGTK on Linux). the whole UI is `src/peptide_ui.html`. on first run a
 **Setup** screen captures where Fraymakers and FrayTools live and the current
-character; after that a **Home** screen offers these:
+character; after that a **Home** screen: the name over a wall of the projects' own art
+drifting in lanes (`homeWall`, built from the cards' pictures; still under reduced motion),
+the three ways in (Open Project…, Import from SSF2, Test Project), then the projects as
+cards, the ones opened lately first, then every project in the projects folder and beside
+those. a card shows the project's
+palette preview and what its manifest says it is; the app sends the cards at once and each
+picture as it finds it (`@@home:list`, `home_cards`, `home_thumb`, `onHomeThumb`). the list of
+projects opened lately is kept with the panels' places in `~/.peptide/ui-prefs.json`: a page
+shown from its own text has no storage, so `prefGet` / `prefSet` go through the app. the
+editor with no project open shows the same two ways in and the latest cards over its panels
+(`trailEmptyDraw`). there is no bar across the top of the app: the window's title is the
+open project's name (`appTitle`, `@@title:`), Save and Export sit in the editor's own bar,
+Settings and Injections are in the app's menu (the File menu where there is no menu bar) and
+the home screen's corner, and the connection sits over the test page's side. the ways in:
 
-- **Launch Peptide** -- boot the engine and drive a live match (the console).
-- **SSF2 → Fraymakers Converter** -- run a conversion in-process (a worker thread
+- **Test Project** -- the open project in a match: its animations down the side, each played
+  in the running game on a press, Start match… with its fighter picked, Export, and the
+  match's console beside them (`testDraw`).
+  on macOS "Game on this page" shows the running game's own picture there, at the game's own
+  rate: the next game started loads a small library (`src/frametap/`, built by its
+  `build.sh` into the `frametap.dylib` kept beside it) that copies each frame the game
+  presents into a surface on the graphics card, and a native layer over the page shows that
+  surface (`src/game_view.rs`, `@@game:tap:`, `@@game:view:`). nothing of the game is patched
+  for it. on windows the same switch takes the running game's own window into Peptide's, as
+  a child laid over that place, and gives it back as it was when the view goes or Peptide
+  closes: it is still the game's window, so it takes keys as it always does. off, and on
+  linux, the game keeps to its own window.
+  the editor's stage has a third way to show the open animation beside Draft and Game (macOS):
+  Live plays it for real in the editor's own game, over and over, the project as it is on
+  disk with the game's physics on and a second fighter stood in front to be
+  hit, and the game's picture takes the stage over (`trail_engine::live_start`, the same
+  view fed from that game's own file). it plays on a stage of its own (`trail_stage::write_live`):
+  the blank one with the editor's grid as its backdrop, the two fighters coming in side by
+  side and the camera kept close on them. a move the ground will not start is tried from the
+  air, and one the game starts neither way is said so.
+  on macOS the game's picture lies under the page (the page is see-through there, the window's own
+  colour behind the rest), so it takes the whole stage and the stage's trays float over it. the
+  trays are faint until the mouse nears them.
+  a strip under the game holds its options: the damage counters shown or hidden, and a record
+  button. while it records, each turn of the loop saves the match as the move begins and, as
+  the turn ends (or at once on stop), puts the match back there and plays the same frames again
+  in one step, the way an online match rolls back. the strip says how many frames and whether each fighter came out
+  as it did the first time (`trail_engine::live_record`, `rolled`); a difference reads DESYNC, with
+  what differed shown when pointed at or clicked. a difference is state the
+  fighter's scripts keep that a rollback does not put back. a stock fighter comes out the same.
+  the game reads a project's package once, so one saved since is only read by a game started
+  afresh: Live and Game end the kept game and start another when the project changed since it
+  was read (`read.json` beside the session holds what it read).
+- **Import from SSF2** -- run a conversion in-process (a worker thread
   calling `run_conversion`), with a progress bar and a result panel.
-- **Publish** -- build a project's `.fra` in-process (or have FrayTools publish it).
-- **FrayTools Hook** -- render an entity / extract box geometry with your local FrayTools.
-- **Animation Editor** -- open a `.fraytools` project and work on its animations the way
+- **the editor** -- what a project opens in. its menus hold what were screens of their own:
+  Export and Publish via FrayTools (File), Render via FrayTools on an entity, Box geometry
+  via FrayTools on the stage (the open animation and frame), and for a stage project Parallax
+  preview. a job's result comes up in a dialog (`runPack`, `runFray`, `jobDone`).
+  open a `.fraytools` project and work on its animations the way
   FrayTools does, on the project's own files. the stage sits in the middle and five panels dock
   round it: Library, Timeline, Properties, Script, Console. each has a title bar with a small x
   beside its name to close it: drag the bar onto one of
@@ -397,7 +444,15 @@ character; after that a **Home** screen offers these:
   icon transport and the timeline: a lane for each layer of the animation in the file's
   order (pictures, labels, the body, every collision box, points, frame scripts), each
   keyframe a block, hollow where it shows nothing, with the layer's eye and lock. dragging
-  across the lanes scrubs. right, the properties of what is selected: a layer's name,
+  along the ruler scrubs. dragging across a layer's frames picks every keyframe the sweep
+  touches, on every lane from the one pressed to the one under the pointer (cmd or shift adds
+  to what is picked). a press on a layer's name picks the layer and all its keyframes, and the
+  name dragged up or down moves the layer there in the file's order (`edLayerPlace`). what is
+  picked is copied, cut, pasted at the playhead, moved or deleted together; the copy is kept
+  across animations and shared with the editor's other windows. one layer's keyframes go into
+  the selected layer when it is their kind and into a new layer made under it when it is not;
+  several layers' go each into the layer they came from, else one like it, else a new one,
+  keeping how far apart they started (`edKeyPaste`). right, the properties of what is selected: a layer's name,
   hidden and locked, its keyframe's length, its symbol's place, size, turn, pivot and
   alpha. a change is only ever to a field the entity file already holds (`settable` in
   `src/trail_view.rs`), is made on the page at once as an unsaved edit, and Save writes it
