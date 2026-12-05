@@ -2587,9 +2587,34 @@ are catalogued in the two new sections above; the items here are the main conver
   - unlocked fps is a script (`injections/built-in/unlocked-fps`): the camera and the pace of
     drawing. tracking every object from script took about twice the CPU and the frame rate did
     not rise, so that half is a native part its manifest names.
-  - `fix-engine-slowdowns` (built in, ssf2) has never run in a match: it is checked against the
-    installed game file only. to do: a match with costumes on a stage with platforms, colours
-    and landings compared with it off, then frame times with it on and off.
+  - the stage's Live (macOS): a ground move and an aerial of a converted fighter both loop in
+    the editor's game and show on the stage. a move of the fighter's other form does not start
+    (the game is asked for it by name from standing and from the air, and it takes neither);
+    a jab lands on the second fighter (its damage counts up and the hit's effects show);
+    unsaved changes are not in it. with other work loading the machine the game presented 37
+    to 44 frames a second, where it gave 59 alone: its rate on a quiet machine with the closer
+    camera is unmeasured.
+    a render reads the project once and keeps it until a file changes (it was a second or two
+    of every render); of the rest of a 36 frame render, setting up the draw is about 1.9 s and
+    the frames 25 to 75 ms each, measured on a busy machine.
+  - the game on the test page (macOS, off until switched on): the game's frames reach another
+    process at the rate it presents them (59 of 59 a second seen, 0.15 ms a frame to copy at
+    1280x720) and show in Peptide's window. not there yet: keys pressed on the page do not reach
+    the game (it is played from its own window, which still shows), and the rate the layer
+    itself redraws at is unmeasured. on windows the game's own window is taken into Peptide's
+    instead: that half builds and has never been run. linux has no such view.
+  - `fix-engine-slowdowns` (built in, ssf2) runs in a match and changes nothing a match
+    computes: four costumed marios on battlefield, one frame-locked input timeline (walks,
+    jumps onto the platforms, landings, three attacks), and the driven fighter's per-frame
+    record is the same with it on and off through every move (363 frames). after that, runs
+    differ by a unit or two of push between two standing fighters, which follows the match
+    frame the inputs start on: two runs with it off differ the same way. a pair of runs
+    starting on the same frame, one on and one off, has not been taken. the costume colours on screen are the same. the patched game file
+    carries the fix's calls only when the injection is on. what it does not show yet is a
+    saving: engine cpu a frame read 4.03 ms off and 4.06 ms on over three sessions each
+    (15 readings of 2400 frames, spread 0.09 and 0.26), with another session loading the
+    machine at the time. to do: the same reading on a quiet machine, and a count of how often
+    the recolouring is skipped, to say whether the fix does anything in ordinary play.
   - the game's own frame limiter falls short with vsync off, and `fps-limiter-fix` corrects it:
     a built-in injection of its own, included in better rollback and unlocked fps, and a native
     part an injection can name. at the game's ordinary 60 the match itself ran at about 52 ticks

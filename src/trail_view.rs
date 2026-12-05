@@ -22,7 +22,7 @@ pub fn cli(args: &[String]) -> std::io::Result<()> {
         return Ok(());
     }
     // `--also <animation>`: its poses and boxes too, though no trail is listed for it
-    let also: Vec<String> = args.iter().position(|a| a == "--also").and_then(|i| args.get(i + 1)).cloned().into_iter().collect();
+    let also: Vec<String> = args.iter().position(|a| a == "--also").and_then(|i| args.get(i + 1)).map(|t| t.split(',').map(str::to_string).collect()).unwrap_or_default();
     match view(Path::new(project), true, &also) {
         Ok(json) => match args.get(1).filter(|a| !a.starts_with("--")) {
             Some(out) => std::fs::write(out, json)?,
