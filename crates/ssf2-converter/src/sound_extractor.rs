@@ -375,7 +375,13 @@ fn decode_adpcm(entry: &SoundEntry) -> Result<Pcm> {
                 let Some(code) = bits.read(code_bits) else { break 'sound };
                 let magnitude = code & !sign;
                 let step = ADPCM_STEPS[step_index[channel] as usize];
-                let change = ((2 * magnitude as i32 + 1) * step) >> (code_bits - 1);
+                // (magnitude + a half) steps, scaled to the code's width. each bit of the code adds
+                // its own share of the step, rounded down by itself: the sum the format's encoder
+                // counted on, which one multiply and one shift does not always match
+                let mut change = step >> (code_bits - 1);
+                for bit in 0..code_bits - 1 {
+                    if magnitude & (1 << bit) != 0 { change += step >> (code_bits - 2 - bit); }
+                }
                 value[channel] += if code & sign != 0 { -change } else { change };
                 value[channel] = value[channel].clamp(i16::MIN as i32, i16::MAX as i32);
                 step_index[channel] = (step_index[channel] + moves[magnitude as usize]).clamp(0, ADPCM_STEPS.len() as i32 - 1);
@@ -657,10 +663,10 @@ mod tests {
         bits.write(2, 2);                       // codes are 4 bits
         bits.write(1000u16 as u32, 16);         // the first sample
         bits.write(0, 6);                       // step index 0: a step of 7
-        bits.write(0b0011, 4);                  // up by (2*3+1)*7 >> 3 = 6
-        bits.write(0b1001, 4);                  // down by (2*1+1)*7 >> 3 = 2 (the index fell back to 0)
+        bits.write(0b0011, 4);                  // up by 7>>3 + 7>>2 + 7>>1 = 4
+        bits.write(0b1001, 4);                  // down by 7>>3 + 7>>2 = 1 (the index fell back to 0)
         let pcm = decode_adpcm(&sound(FMT_ADPCM, false, true, 3, bits.bytes)).unwrap();
-        assert_eq!(pcm.samples, vec![1000, 1006, 1004]);
+        assert_eq!(pcm.samples, vec![1000, 1004, 1003]);
         assert_eq!(pcm.channels, 1);
     }
 
@@ -672,7 +678,7 @@ mod tests {
         bits.write(0, 6);
         bits.write(40, 16);
         bits.write(0, 6);
-        bits.write(0b00, 2);                    // left up by (1*7) >> 1 = 3
+        bits.write(0b00, 2);                    // left up by 7>>1 = 3
         bits.write(0b10, 2);                    // right down by 3
         let pcm = decode_adpcm(&sound(FMT_ADPCM, true, true, 2, bits.bytes)).unwrap();
         assert_eq!(pcm.samples, vec![-5, 40, -2, 37]);
