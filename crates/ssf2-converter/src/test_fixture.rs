@@ -68,7 +68,8 @@ fn bitmap_tag(id: u16, w: u16, h: u16, argb: &[u8]) -> Tag<'static> {
         format: swf::BitmapFormat::Rgb32,
         width: w,
         height: h,
-        data: std::borrow::Cow::Owned(data),
+        // the tag borrows its bytes, and the fixture's tags outlive this call
+        data: Box::leak(data.into_boxed_slice()),
     })
 }
 
