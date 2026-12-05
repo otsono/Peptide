@@ -1430,11 +1430,11 @@ fn apply_image_fallbacks(result: &mut BTreeMap<String, AnimFrameImages>) {
 }
 
 /// Decode DefineBitsLossless/DefineBitsLossless2 → RGBA pixels
-pub(crate) fn decode_lossless(bmp: &swf::DefineBitsLossless) -> Result<Vec<u8>> {
+pub(crate) fn decode_lossless(bmp: &swf::DefineBitsLossless<&[u8]>) -> Result<Vec<u8>> {
     use flate2::read::ZlibDecoder;
     use std::io::Read;
 
-    let mut decoder = ZlibDecoder::new(&bmp.data[..]);
+    let mut decoder = ZlibDecoder::new(bmp.data);
     let mut decompressed = Vec::new();
     decoder.read_to_end(&mut decompressed)?;
 
