@@ -408,9 +408,8 @@ running.
   publish (24 to 43 s) is FrayTools gathering the project before any exporter runs.
 - **`peptide export`** has FrayTools publish a converted project and prints the published `.fra`
   path. "Publish All" writes both `<projectDir>/build/` and the Fraymakers `custom/<id>/` dir the
-  converter wired up. this is what the GUI's "Publish via FrayTools" button runs; its "Publish"
-  button (and the home screen's "Publish a Project") runs `peptide pack` in-process instead, the
-  same packer the verify gates publish with.
+  converter wired up. this is what the editor's "Publish via FrayTools" runs; its Export
+  runs `peptide pack` in-process instead, the same packer the verify gates publish with.
 - **`peptide harness`** opens an entity at an animation and frame, reads its box geometry,
   captures it as a PNG, and emits a JSON report whose `rendered_anchor` field is *FrayTools' own*
   placement of each box's pivot.
