@@ -83,6 +83,7 @@ mod fraytools; // drive FrayTools: export .fra / render / harness
 mod pack; // `peptide pack` — build the engine package from a project's library, no FrayTools
 mod trail_engine;
 mod trail_stage;
+mod game_view; // the running game's picture inside Peptide's own window (macOS, Windows)
 #[cfg(target_os = "macos")]
 mod app_menu; // the menu bar on macOS: Edit, and a View menu of the animation editor's panels
 mod fray_api; // the published scripting api, read from FrayTools' own type definitions, for the code editor

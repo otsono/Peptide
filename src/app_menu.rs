@@ -29,6 +29,8 @@ const EXPORT: isize = 1002;
 const UNDO: isize = 1003;
 const REDO: isize = 1004;
 const PROJECT: isize = 1005;
+const SETUP: isize = 1006;
+const INJECTIONS: isize = 1007;
 
 define_class!(
     // SAFETY: NSObject has no subclassing requirements, and Target does not implement Drop.
@@ -42,7 +44,7 @@ define_class!(
         fn pick(&self, sender: &NSMenuItem) {
             let tag = sender.tag();
             let id = if tag == RESET { Some("reset".to_string()) } else if tag == SAVE { Some("save".to_string()) } else if tag == EXPORT { Some("export".to_string()) }
-                else if tag == PROJECT { Some("project".to_string()) } else if tag == UNDO { Some("undo".to_string()) } else if tag == REDO { Some("redo".to_string()) } else { VIEW.with(|v| v.borrow().as_ref().and_then(|(_, _, ids)| ids.get(tag as usize).cloned())) };
+                else if tag == PROJECT { Some("project".to_string()) } else if tag == SETUP { Some("setup".to_string()) } else if tag == INJECTIONS { Some("injections".to_string()) } else if tag == UNDO { Some("undo".to_string()) } else if tag == REDO { Some("redo".to_string()) } else { VIEW.with(|v| v.borrow().as_ref().and_then(|(_, _, ids)| ids.get(tag as usize).cloned())) };
             if let Some(id) = id { SEND.with(|s| { if let Some(send) = s.borrow().as_ref() { send(id); } }); }
         }
     }
@@ -73,10 +75,18 @@ pub fn install(send: impl Fn(String) + 'static) {
     SEND.with(|s| *s.borrow_mut() = Some(Box::new(send)));
     let bar = NSMenu::new(mtm);
     let app = submenu(mtm, &bar, "Peptide");
-    app.addItem(&item(mtm, "Hide Peptide", Some(sel!(hide:)), "h"));
     // SAFETY: a plain `init` of an NSObject subclass with no instance variables.
     let target: Retained<Target> = unsafe { msg_send![Target::alloc(mtm), init] };
     let target_obj: &AnyObject = &target;
+    for (title, key, tag) in [("Settings…", ",", SETUP), ("Injections…", "", INJECTIONS)] {
+        let it = item(mtm, title, Some(sel!(pick:)), key);
+        // SAFETY: the target is kept alive in VIEW below and answers `pick:`.
+        unsafe { it.setTarget(Some(target_obj)) };
+        it.setTag(tag);
+        app.addItem(&it);
+    }
+    app.addItem(&NSMenuItem::separatorItem(mtm));
+    app.addItem(&item(mtm, "Hide Peptide", Some(sel!(hide:)), "h"));
     let file = submenu(mtm, &bar, "File");
     for (title, key, tag) in [("Save", "s", SAVE), ("Export", "e", EXPORT), ("Project Settings", "", PROJECT)] {
         let it = item(mtm, title, Some(sel!(pick:)), key);

@@ -423,6 +423,64 @@
   .bigbtn.hero .bt{font-size:22px;}
   .bigbtn.hero:hover{background:#43342c;}
   .home-row{display:flex;gap:14px;}
+  /* home: the name over a slow wall of the projects' own art, the three ways in, then the projects as cards */
+  #screen-home{overflow-y:auto;}
+  .home-hero{position:relative;flex:none;min-height:min(58vh,560px);display:flex;align-items:center;justify-content:center;overflow:hidden;isolation:isolate;
+    background:radial-gradient(900px 420px at 50% -8%, rgba(209,124,94,.34), transparent 70%), radial-gradient(700px 380px at 12% 110%, rgba(143,184,214,.10), transparent 70%),
+      radial-gradient(rgba(255,255,255,.05) 1px, transparent 1.6px) 0 0/22px 22px, var(--code-bg);}
+  .home-hero.alone{flex:1;min-height:0;}
+  .home-wall{position:absolute;inset:-6% -4%;z-index:-2;display:flex;flex-direction:column;justify-content:center;gap:14px;transform:rotate(-4deg) scale(1.08);opacity:0;transition:opacity 1.2s ease;}
+  .home-wall.on{opacity:.8;}
+  .home-wall .lane{display:flex;gap:16px;width:max-content;align-items:center;animation:homeDrift 120s linear infinite;will-change:transform;}
+  .home-wall .lane:nth-child(even){animation-direction:reverse;animation-duration:150s;}
+  .home-wall .lane:nth-child(3n){animation-duration:180s;}
+  .home-wall img{height:104px;width:auto;image-rendering:pixelated;flex:none;}
+  @keyframes homeDrift{ from{transform:translateX(0);} to{transform:translateX(-50%);} }
+  @media (prefers-reduced-motion: reduce){ .home-wall .lane{animation:none;} }
+  .home-veil{position:absolute;inset:0;z-index:-1;pointer-events:none;
+    background:radial-gradient(ellipse 46% 62% at 50% 46%, rgba(31,30,28,.94) 0%, rgba(31,30,28,.70) 55%, rgba(31,30,28,.18) 100%), linear-gradient(to bottom, transparent 62%, var(--paper) 100%);}
+  .home-title{display:flex;flex-direction:column;align-items:center;gap:18px;padding:56px 24px 64px;text-align:center;}
+  .home-mark{width:76px;height:76px;border-radius:21px;display:flex;align-items:center;justify-content:center;font-size:40px;font-weight:800;color:#fff;
+    background:linear-gradient(145deg, #E39474, var(--clay) 45%, var(--clay-deep));box-shadow:0 0 0 1px rgba(255,255,255,.10) inset, 0 18px 60px rgba(209,124,94,.55), 0 2px 6px rgba(0,0,0,.4);}
+  #screen-home h1.home-word{margin:0;font-size:clamp(52px, 8.4vw, 104px);line-height:.95;font-weight:780;letter-spacing:-.045em;
+    background:linear-gradient(180deg, #FFFDF6 10%, #E9C9B4 62%, var(--clay) 100%);-webkit-background-clip:text;background-clip:text;color:transparent;filter:drop-shadow(0 6px 28px rgba(0,0,0,.55));}
+  .home-go{display:flex;gap:12px;flex-wrap:wrap;justify-content:center;margin-top:14px;}
+  .home-pill{display:inline-flex;align-items:center;gap:10px;font:inherit;font-size:15px;font-weight:650;padding:13px 22px;border-radius:999px;cursor:pointer;color:var(--ink);
+    border:1px solid rgba(255,255,255,.10);background:rgba(48,48,46,.66);-webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px);box-shadow:0 6px 22px rgba(0,0,0,.35);transition:transform .12s ease, background .12s ease, box-shadow .12s ease;}
+  .home-pill:hover{transform:translateY(-2px);background:rgba(61,60,55,.82);} .home-pill:active{transform:translateY(0);}
+  .home-pill.primary{color:#fff;border-color:rgba(255,255,255,.18);background:linear-gradient(180deg, #DD8A6B, var(--clay-deep));box-shadow:0 10px 34px rgba(209,124,94,.50), 0 2px 6px rgba(0,0,0,.35);}
+  .home-pill.primary:hover{background:linear-gradient(180deg, #E5967A, var(--clay));box-shadow:0 14px 44px rgba(209,124,94,.62), 0 2px 6px rgba(0,0,0,.35);}
+  .home-pill svg,.home-act svg{width:18px;height:18px;flex:none;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round;}
+  .home-act{display:flex;align-items:center;gap:10px;font:inherit;font-size:14px;font-weight:600;padding:11px 14px;border-radius:10px;border:none;background:transparent;color:var(--ink);cursor:pointer;text-align:left;}
+  .home-act:hover{background:var(--chip);} .home-act.primary{background:var(--clay);color:#fff;} .home-act.primary:hover{background:var(--clay-deep);}
+  .home-main{flex:none;width:100%;max-width:1240px;margin:0 auto;padding:6px 32px 48px;} .home-main:empty{display:none;}
+  .home-head{display:flex;align-items:center;gap:12px;margin:0 0 14px;} .home-head h2{flex:1;margin:0;font-size:12px;font-weight:650;letter-spacing:.1em;text-transform:uppercase;color:var(--muted);}
+  .home-head .l-input{width:220px;margin:0;}
+  .home-cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:16px;margin:0 0 34px;}
+  .home-cards.small{grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px;}
+  .home-card{display:flex;flex-direction:column;padding:0;border:1px solid var(--border);border-radius:12px;background:var(--surface);color:var(--ink);cursor:pointer;overflow:hidden;font:inherit;text-align:left;box-shadow:var(--shadow);transition:transform .08s ease,border-color .08s ease;}
+  .home-card:hover{border-color:var(--clay);transform:translateY(-3px);box-shadow:0 14px 34px rgba(0,0,0,.42);} .home-card.on{border-color:var(--clay);}
+  .home-card .art{height:140px;background:var(--code-bg) 14px center/auto 84% no-repeat;image-rendering:pixelated;display:flex;align-items:center;justify-content:center;font-size:38px;font-weight:700;color:var(--border);text-transform:uppercase;}
+  .home-cards.small .art{height:76px;font-size:26px;background-position:10px center;}
+  .home-card .meta{display:flex;align-items:baseline;gap:8px;padding:9px 12px;min-width:0;}
+  .home-card .nm{font-size:13.5px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;} .home-card .kd{margin-left:auto;flex:none;font-size:11.5px;color:var(--muted);}
+  .home-none{height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;}
+  .home-none .mark{width:76px;height:76px;border-radius:20px;background:var(--clay-soft);color:var(--clay);display:flex;align-items:center;justify-content:center;margin-bottom:8px;} .home-none .mark svg{width:36px;height:36px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round;}
+  .home-none .row{display:flex;gap:10px;} .home-none .home-act{border:1px solid var(--border);} .home-none .home-act.primary{border-color:var(--clay);margin:0;}
+  /* the editor before a project is open: the same two ways in, and the projects opened lately */
+  .tv-body{position:relative;} .tv-empty{position:absolute;inset:0;z-index:6;background:var(--paper);overflow-y:auto;display:none;} .tv-empty.show{display:block;}
+  .tv-empty .inner{max-width:760px;margin:0 auto;padding:9vh 28px 40px;display:flex;flex-direction:column;align-items:center;gap:10px;}
+  .tv-empty .home-cards{width:100%;margin-top:26px;}
+  /* the test page: the project and its animations down the side, the match's console beside them */
+  .test-wrap{flex:1;display:flex;min-height:0;} .test-main{flex:1;min-width:0;display:flex;flex-direction:column;}
+  .test-side{width:250px;flex:none;border-right:1px solid var(--border);padding:12px;display:flex;flex-direction:column;gap:8px;min-height:0;}
+  .test-game{flex:none;margin:10px 18px 0;aspect-ratio:16/9;max-height:62%;align-self:center;width:min(100% - 36px, 110vh);background:#000;border-radius:10px;border:1px solid var(--border);}
+  .test-conn{display:flex;align-items:center;gap:8px;flex-wrap:wrap;} .test-conn .connmenu{left:0;right:auto;} .test-conn:empty{display:none;}
+  .test-body{flex:1;min-height:0;display:flex;flex-direction:column;gap:8px;}
+  .home-corner{position:absolute;top:14px;right:18px;z-index:2;display:flex;gap:4px;} .home-corner .gear{padding:6px 11px;border-radius:999px;color:var(--ink);background:rgba(31,30,28,.62);-webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px);border:1px solid rgba(255,255,255,.08);} .home-corner .gear:hover{background:rgba(255,255,255,.07);color:var(--ink);}
+  .tv-bar .app-acts{margin:0;}
+  .test-side .tv-h{margin:0;} .test-side .row{display:flex;gap:6px;flex-wrap:wrap;} .test-side .list{flex:1;min-height:0;overflow-y:auto;display:flex;flex-direction:column;gap:1px;}
+  .ask p{white-space:pre-wrap;max-height:50vh;overflow:auto;}
   .home-row .bigbtn{flex:1;}
 
   /* forms (setup / convert / frayhook) */
@@ -587,6 +645,22 @@
   .tv-ic.big{width:36px;height:36px;border-radius:11px;background:var(--clay);color:#fff;}
   .tv-ic.big:hover{background:var(--clay-deep);color:#fff;}
   .tv-stage{position:relative;}
+  .tv-strip{display:none;position:absolute;left:0;right:0;bottom:0;height:40px;align-items:center;gap:4px;padding:0 10px;border-top:1px solid var(--border);background:var(--surface);}
+  .tv-stage.live .tv-strip{display:flex;} .tv-stage.live .zmc{display:none;}
+  /* where the game's picture lies under the page (macOS), the page is see-through there and the stage's controls float over the picture */
+  body.holed{background:transparent;} #test-game.hole{background:transparent;}
+  .tv-stage.live.under{background:transparent;box-shadow:none;}
+  .tv-stage.live.under .tv-strip{left:10px;right:auto;bottom:10px;height:auto;max-width:calc(100% - 20px);padding:3px 10px 3px 3px;border:1px solid var(--border);border-radius:10px;background:rgba(38,38,36,.86);align-items:flex-start;}
+  /* the stage's trays are faint until the mouse comes near them */
+  .tv-stage .tv-corner,.tv-stage .tv-strip{opacity:var(--near,.3);transition:opacity .12s;}
+  .tv-strip .roll .ds{font-weight:700;letter-spacing:.02em;} .tv-strip .roll .dbg{display:none;font-size:11px;color:var(--muted);white-space:normal;margin-top:2px;}
+  .tv-strip .roll.bad{cursor:pointer;align-self:center;white-space:normal;} .tv-strip .roll.bad:hover .dbg,.tv-strip .roll.open .dbg{display:block;}
+  .tv-strip .sep{width:1px;height:18px;background:var(--border);margin:0 4px;}
+  .tv-strip .tv-ic.rec{color:#fff;background:#c0392b;animation:tvrec 1.1s ease-in-out infinite;}
+  .tv-strip .tv-ic.rec.wait{animation:none;opacity:.6;}
+  .tv-strip .roll{flex:1;min-width:0;font-size:12.5px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-variant-numeric:tabular-nums;}
+  .tv-strip .roll.bad{color:var(--err-ink);} .tv-strip .roll.ok{color:var(--ok);}
+  @keyframes tvrec{50%{opacity:.55;}}
   .tv-well canvas{height:min(46vh,460px);}
   .tv-corner{position:absolute;top:10px;display:flex;gap:2px;padding:3px;border-radius:10px;background:rgba(38,38,36,.86);border:1px solid var(--border);}
   .tv-seg{font:inherit;font-size:12px;padding:4px 11px;border-radius:7px;border:none;background:transparent;color:var(--muted);cursor:pointer;transition:background .12s,color .12s;}
@@ -673,16 +747,18 @@
   .fx-new input:focus{outline:none;border-color:var(--clay);border-style:solid;}
   /* sizes: the timeline's rows and bars follow --tz (0.5 is 100%), the script's text --hx-fs and --hx-lh; each has a small "- 100% +" */
   .tv-lanes{--tz:.5;}
-  .tv-lane{height:calc(24px * var(--tz) + 2px);}
+  .tv-lane{height:calc(38px * var(--tz) + 2px);border-bottom:1px solid var(--border);}
+  .tv-lane.drop-above{box-shadow:inset 0 2px 0 var(--clay);} .tv-lane.drop-below{box-shadow:inset 0 -2px 0 var(--clay);} .tv-lane.lift{opacity:.55;}
+  .tv-lane[data-layer] .hd{cursor:grab;}
   .tv-lane .hd{font-size:clamp(9.5px, calc(7.5px + 5px * var(--tz)), 13px);line-height:1;}
   .tv-lane .tv-ic{width:calc(12px + 10px * var(--tz));height:calc(22px * var(--tz) + 1px);border-radius:4px;} .tv-lane .tv-ic svg{width:calc(7px + 7px * var(--tz));height:calc(7px + 7px * var(--tz));}
   .tv-lane .dot{width:calc(4px + 4px * var(--tz));height:calc(4px + 4px * var(--tz));}
-  .tv-track{height:calc(14px * var(--tz) + 1px);border-radius:calc(4px * var(--tz) + 1px);}
-  .tv-blk,.tv-key{height:calc(14px * var(--tz) + 1px);border-radius:calc(3px * var(--tz) + 1px);}
+  .tv-track{height:calc(30px * var(--tz) + 1px);border-radius:calc(4px * var(--tz) + 1px);}
+  .tv-blk,.tv-key{height:calc(30px * var(--tz) + 1px);border-radius:calc(3px * var(--tz) + 1px);}
   /* the frames are cells of one width (--cw), as many as the longest animation (--n), and the lanes scroll sideways under the names.
      a keyframe is the cell with the dot, the frames it holds are the plain run after it, a blank keyframe is a ring on empty cells,
      and a tween is the line with the arrow from its keyframe to the next */
-  .tv-lanes{--cw:10px;--n:1;--kd:calc(3px + 4px * var(--tz));overflow-x:auto;}
+  .tv-lanes{--cw:8px;--n:1;--kd:calc(3px + 4px * var(--tz));overflow-x:auto;}
   .tv-lane{grid-template-columns:200px max-content;width:max-content;min-width:100%;}
   .tv-lane .hd{position:sticky;left:0;z-index:3;align-self:stretch;background:var(--surface);}
   .tv-lane.sel .hd{background:color-mix(in srgb, var(--clay) 10%, var(--surface));}
@@ -697,6 +773,8 @@
   .tv-key.tween.one::after,.tv-key.tween.one i{display:none;}
   .tv-key.sel{box-shadow:inset 0 0 0 2px var(--ink);} .tv-key.picked{box-shadow:inset 0 0 0 2px var(--clay);} .tv-key.snd::before{background:var(--clay);box-shadow:none;}
   .tv-head{z-index:2;left:calc(200px + var(--cw) * var(--at, 0));}
+  /* a layer's name: a readable size, with a line between the names and the frames */
+  .tv-lane .hd{font-size:clamp(10px, calc(8.5px + 5px * var(--tz)), 13px);border-right:1px solid var(--border);}
   .zm{flex:none;display:inline-flex;align-items:center;border:1px solid var(--border);border-radius:999px;overflow:hidden;font-variant-numeric:tabular-nums;}
   .zm button{font:inherit;font-size:11px;line-height:1;padding:4px 6px;border:none;background:transparent;color:var(--muted);cursor:pointer;}
   .zm button:hover{color:var(--ink);background:var(--chip);} .zm .pct{min-width:38px;text-align:center;padding:4px 2px;}
@@ -802,80 +880,32 @@
 </style>
 </head>
 <body>
-  <header>
-    <div class="mark">P</div>
-    <div>
-      <span class="title">Peptide</span>
-      <span class="subtitle" id="subtitle">Fraymakers toolkit</span>
-    </div>
-    <div class="spacer"></div>
-    <div id="app-acts" class="app-acts" style="display:none;">
-      <button id="hist-undo" class="tv-ic" onclick="histUndo()" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 7L4 12l5 5M4 12h10a6 6 0 0 1 0 12h-2" transform="translate(0,-4)"/></svg></button>
-      <button id="hist-redo" class="tv-ic" onclick="histRedo()" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 7l5 5-5 5M20 12H10a6 6 0 0 0 0 12h2" transform="translate(0,-4)"/></svg></button>
-      <button id="trail-save" class="inj-act" onclick="appAct('save')"><span id="trail-save-t">Save</span><kbd class="app-key" data-key="S"></kbd></button>
-      <button id="trail-export" class="inj-act primary" onclick="appAct('export')">Export<kbd class="app-key" data-key="E"></kbd></button>
-    </div>
-    <button class="gear" id="injections-btn" style="display:none" onclick="openInjectionsModal()"
-            title="Choose which injections run when a game is launched">Injections<span id="injections-count"></span></button>
-    <button class="gear" id="gear" style="display:none">⚙ Setup</button>
-    <button class="filepill" id="filepill" style="display:none" onclick="openLaunchModal()"
-            title="Switch the project / character to run"><span class="filepill-ic">📄</span><span id="filename">—</span></button>
-    <div class="connwrap">
-      <button class="pill" id="pill" style="display:none" onclick="toggleConnMenu(event)"
-              title="Connection — click to switch engine or disconnect"><span class="dot"></span><span id="pilltext">Disconnected</span><span class="pill-caret">▾</span></button>
-      <div class="connmenu" id="connmenu" style="display:none">
-        <button onclick="connMenuLaunch()">Connect / switch engine…</button>
-        <button onclick="closeConnMenu(); publishPick()">Publish a project…</button>
-        <button id="connmenu-overlay" onclick="closeConnMenu(); ipcSend('@@overlay:show')" title="Bring back the overlay over the game after closing it">Show overlay</button>
-        <button id="connmenu-disconnect" onclick="connMenuDisconnect()">Disconnect</button>
-      </div>
-    </div>
-  </header>
+  <span id="subtitle" hidden></span>
 
   <!-- ── HOME ───────────────────────────────────────────── -->
   <section class="screen" id="screen-home">
-    <div class="wrap">
-      <h1>Peptide</h1>
-      <p class="lede">Your Fraymakers toolkit — test characters live, convert from SSF2, and drive FrayTools.</p>
-      <div class="home-grid">
-        <button class="bigbtn hero" onclick="goConsole()">
-          <span class="bt">Launch Peptide</span>
-          <span class="bd">Open the debugger — connect Fraymakers or SSF2 and drive a live match: spawn, move, read state, run commands.</span>
-        </button>
-        <div class="home-row">
-          <button class="bigbtn" onclick="showScreen('convert')">
-            <span class="bt">SSF2 → Fraymakers Converter</span>
-            <span class="bd">Turn an SSF2 <code>.ssf</code> into a FrayTools character package.</span>
-          </button>
-          <button class="bigbtn" onclick="showScreen('frayhook')">
-            <span class="bt">FrayTools Hook</span>
-            <span class="bd">Render an entity or extract box geometry through your local FrayTools.</span>
-          </button>
-        </div>
-        <div class="home-row">
-          <button class="bigbtn" onclick="showScreen('publish')">
-            <span class="bt">Publish a Project</span>
-            <span class="bd">Build a <code>.fraytools</code> project into the <code>.fra</code> the game loads, in a fraction of a second. FrayTools isn't needed.</span>
-          </button>
-        </div>
-        <div class="home-row">
-          <button class="bigbtn" onclick="showScreen('stage')">
-            <span class="bt">Stage Parallax Preview</span>
-            <span class="bd">Open a converted stage <code>.fraytools</code> and move the mouse to drive the parallax. Add camera targets to frame the shot.</span>
-          </button>
-          <button class="bigbtn" onclick="showScreen('trail')">
-            <span class="bt">Animation Editor</span>
-            <span class="bd">Open a <code>.fraytools</code> project and work on its animations: layers, keyframes and boxes on a timeline, trails, and the game's own preview.</span>
-          </button>
+    <div class="home-hero" id="home-hero">
+      <div class="home-wall" id="home-wall" aria-hidden="true"></div>
+      <div class="home-veil" aria-hidden="true"></div>
+      <div class="home-corner"><button class="gear" id="injections-btn" style="display:none" onclick="openInjectionsModal()"
+            title="Choose which injections run when a game is launched">Injections<span id="injections-count"></span></button><button class="gear" id="gear" style="display:none">Settings</button></div>
+      <div class="home-title">
+        <div class="home-mark">P</div>
+        <h1 class="home-word">Peptide</h1>
+        <div class="home-go">
+          <button class="home-pill primary" onclick="homeOpen()" title="Open a .fraytools project in the editor"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v1H3zM3 10h18l-2 9H5z"/></svg>Open Project…</button>
+          <button class="home-pill" onclick="showScreen('convert')" title="Turn an SSF2 .ssf into a project"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v11M7 10l5 5 5-5M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>Import from SSF2</button>
+          <button class="home-pill" onclick="goConsole()" title="Run the project in Fraymakers or SSF2 and drive the match"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4l13 8-13 8z"/></svg>Test Project</button>
         </div>
       </div>
     </div>
+    <div class="home-main" id="home-main"></div>
   </section>
 
   <!-- ── STAGE PARALLAX PREVIEW (recreate a converted stage; mouse-driven parallax) ── -->
   <section class="screen" id="screen-stage">
     <div class="crumb" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
-      <button onclick="showScreen('home')">← Home</button>
+      <button onclick="showScreen(STAGE.back||'home')" id="stage-back">← Home</button>
       <button onclick="ipcSend('@@stage:open')">Open Stage…</button>
       <button onclick="stageAddTarget()">+ Camera Target</button>
       <button onclick="stageClearTargets()">Clear Targets</button>
@@ -897,9 +927,16 @@
       <button class="btn-sm app-menu" onmousedown="event.preventDefault()" onclick="appMenu(this,'edit')">Edit</button>
       <button id="trail-view" class="btn-sm" onclick="trailViewMenu(this)" title="Show or hide this screen's panels">View</button>
       <span id="trail-status" class="tv-status"></span>
+      <div id="app-acts" class="app-acts" style="display:none;">
+      <button id="hist-undo" class="tv-ic" onclick="histUndo()" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 7L4 12l5 5M4 12h10a6 6 0 0 1 0 12h-2" transform="translate(0,-4)"/></svg></button>
+      <button id="hist-redo" class="tv-ic" onclick="histRedo()" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 7l5 5-5 5M20 12H10a6 6 0 0 0 0 12h2" transform="translate(0,-4)"/></svg></button>
+      <button id="trail-save" class="inj-act" onclick="appAct('save')"><span id="trail-save-t">Save</span><kbd class="app-key" data-key="S"></kbd></button>
+      <button id="trail-export" class="inj-act primary" onclick="appAct('export')">Export<kbd class="app-key" data-key="E"></kbd></button>
+    </div>
       <button class="tv-ic" onclick="appGuard(trailReload)" title="Read the project's files again (after editing them elsewhere)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/></svg></button>
     </div>
     <div class="tv-body" id="dk-root">
+      <div class="tv-empty" id="trail-empty"></div>
       <div id="dk-left" class="dk-zone dk-v"></div>
       <div class="dk-split dk-sx" data-split="left"></div>
       <div class="dk-mid">
@@ -911,6 +948,7 @@
             <div class="tv-corner" style="left:10px;" title="Who draws the trail: this page, at once, or the game itself (the first time starts it in the background, about 20 seconds)">
               <button id="trail-src-draft" class="tv-seg on" onclick="trailSource(false)">Draft</button>
               <button id="trail-src-game" class="tv-seg" onclick="trailSource(true)">Game</button>
+              <button id="trail-src-live" class="tv-seg" style="display:none" onclick="trailSource('live')" title="The move played for real, over and over: the game's own physics on a blank stage, with a second fighter to hit (what is saved, not what is unsaved)">Live</button>
             </div>
             <div class="tv-corner" style="right:10px;">
               <button id="trail-zoom-out" class="tv-ic" style="display:none;" onclick="trailZoom(-1)" title="Smaller frames"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/></svg></button>
@@ -918,6 +956,12 @@
               <button id="trail-tiles" class="tv-ic" onclick="trailToggleTiles()" title="Every frame side by side"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="7" height="7" rx="1.5"/><rect x="14" y="4" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="6" rx="1.5"/><rect x="14" y="14" width="7" height="6" rx="1.5"/></svg></button>
               <button id="trail-onion" class="tv-ic" onclick="trailToggleOnion()" title="Onion skin: the frames before and after, faint"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="12" r="6"/><circle cx="15" cy="12" r="6"/></svg></button>
               <button id="trail-grid" class="tv-ic on" onclick="trailToggleGrid()" title="Grid"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h16v16H4zM4 9.33h16M4 14.67h16M9.33 4v16M14.67 4v16"/></svg></button>
+            </div>
+            <div id="trail-live-strip" class="tv-strip">
+              <button id="live-hud" class="tv-ic on" onclick="liveHud()" title="Damage counters"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="14" width="18" height="6" rx="2"/><path d="M7 10V8M12 10V5M17 10V7"/></svg></button>
+              <span class="sep"></span>
+              <button id="live-rec" class="tv-ic" onclick="liveRec()"></button>
+              <span id="live-roll" class="roll" onclick="this.classList.toggle('open')"></span>
             </div>
           </div>
           </div>
@@ -1164,67 +1208,28 @@
   </section>
 
   <!-- ── PUBLISH ────────────────────────────────────────── -->
-  <section class="screen" id="screen-publish">
-    <div class="wrap">
-      <div class="crumb"><button onclick="showScreen('home')">← Home</button></div>
-      <h1>Publish</h1>
-      <p class="lede">Build a <code>.fraytools</code> project into the <code>.fra</code> the game loads and write it to every publish folder the project names, the game's custom folder among them. Peptide builds it itself in a fraction of a second; FrayTools isn't needed.</p>
-      <div class="field">
-        <label>Project (.fraytools)</label>
-        <div class="inrow">
-          <input id="f-export-project" placeholder="…/mario/mario.fraytools" />
-          <button class="btn-sm" onclick="pickFile('f-export-project','fraytools')">Browse…</button>
-        </div>
-      </div>
-      <div class="form-actions">
-        <button class="btn-primary" onclick="runPack()">Publish</button>
-        <button class="btn-ghost" onclick="runFray('export')" title="Have FrayTools publish it instead: the same package, much slower, and FrayTools has to be set up.">Publish via FrayTools</button>
-      </div>
-      <div class="convbar" id="p-bar"><i></i></div>
-      <div class="result" id="p-result"></div>
-    </div>
-  </section>
 
-  <!-- ── FRAYTOOLS HOOK ─────────────────────────────────── -->
-  <section class="screen" id="screen-frayhook">
-    <div class="wrap">
-      <div class="crumb"><button onclick="showScreen('home')">← Home</button></div>
-      <h1>FrayTools Hook</h1>
-      <p class="lede">Render an entity or extract box geometry with your local FrayTools.</p>
-      <div class="tabs">
-        <button class="tab active" data-tab="render" onclick="frayTab('render')">Render entity</button>
-        <button class="tab" data-tab="harness" onclick="frayTab('harness')">Box geometry</button>
-      </div>
-      <div class="panel active" id="fp-render">
-        <div class="field"><label>Project (.fraytools)</label>
-          <div class="inrow"><input id="f-render-project" placeholder="…/mario/mario.fraytools" />
-          <button class="btn-sm" onclick="pickFile('f-render-project','fraytools')">Browse…</button></div></div>
-        <div class="field"><label>Entity (relative under library/)</label>
-          <input id="f-render-entity" placeholder="entities/Mario.entity" /></div>
-        <div class="field"><label>Output PNG <span class="hint" style="font-weight:400">(optional)</span></label>
-          <input id="f-render-out" placeholder="…/mario.png" /></div>
-        <div class="form-actions"><button class="btn-primary" onclick="runFray('render')">Render</button></div>
-      </div>
-      <div class="panel" id="fp-harness">
-        <div class="field"><label>Project (.fraytools)</label>
-          <div class="inrow"><input id="f-harness-project" placeholder="…/mario/mario.fraytools" />
-          <button class="btn-sm" onclick="pickFile('f-harness-project','fraytools')">Browse…</button></div></div>
-        <div class="field"><label>Entity (relative under library/)</label>
-          <input id="f-harness-entity" placeholder="entities/Mario.entity" /></div>
-        <div class="field"><label>Animation <span class="hint" style="font-weight:400">(optional)</span></label>
-          <input id="f-harness-animation" placeholder="idle" /></div>
-        <div class="field"><label>Frame <span class="hint" style="font-weight:400">(optional)</span></label>
-          <input id="f-harness-frame" placeholder="0" /></div>
-        <div class="form-actions"><button class="btn-primary" onclick="runFray('harness')">Extract</button></div>
-      </div>
-      <div class="convbar" id="f-bar"><i></i></div>
-      <div class="result" id="f-result"></div>
-    </div>
-  </section>
 
   <!-- ── CONSOLE (Launch Peptide) ───────────────────────── -->
   <section class="screen" id="screen-console">
+   <div class="test-wrap">
+    <aside class="test-side">
+      <div class="test-conn"><div class="connwrap">
+      <button class="pill" id="pill" style="display:none" onclick="toggleConnMenu(event)"
+              title="Connection — click to switch engine or disconnect"><span class="dot"></span><span id="pilltext">Disconnected</span><span class="pill-caret">▾</span></button>
+      <div class="connmenu" id="connmenu" style="display:none">
+        <button onclick="connMenuLaunch()">Connect / switch engine…</button>
+        <button onclick="closeConnMenu(); publishPick()">Publish a project…</button>
+        <button id="connmenu-overlay" onclick="closeConnMenu(); ipcSend('@@overlay:show')" title="Bring back the overlay over the game after closing it">Show overlay</button>
+        <button id="connmenu-disconnect" onclick="connMenuDisconnect()">Disconnect</button>
+      </div>
+    </div><button class="filepill" id="filepill" style="display:none" onclick="openLaunchModal()"
+            title="Switch the project / character to run"><span class="filepill-ic">📄</span><span id="filename">—</span></button></div>
+      <div class="test-body" id="test-side"></div>
+    </aside>
+    <div class="test-main">
     <div class="crumb" style="padding:10px 18px 0;margin:0;"><button onclick="showScreen('home')">← Home</button></div>
+    <div class="test-game" id="test-game" style="display:none"></div>
     <div id="scroll"><div id="messages"></div></div>
     <div class="disco-bar" id="disco-bar">
       <span class="disco-msg"><span class="disco-dot"></span> Not connected — launch an engine to begin.</span>
@@ -1239,6 +1244,8 @@
         <button id="send">Send</button>
       </div>
     </div></div>
+    </div>
+   </div>
   </section>
 
   <div class="overlay" id="overlay">
@@ -1419,17 +1426,21 @@
   // ── screen router ───────────────────────────────────────
   // Setup is no longer a screen — it's the wizard MODAL (openSetupModal).
   const SUBTITLES = {
-    home:"Fraymakers toolkit", convert:"SSF2 → Fraymakers",
-    publish:"Publish", frayhook:"FrayTools Hook", console:"Fraymakers console", trail:"Animation editor",
+    home:"Fraymakers editor", convert:"SSF2 → Fraymakers",
+    console:"Test project", trail:"Editor",
   };
   let consoleBooted = false; // the engine is launched lazily on first console visit
+  function appTitle(){              // the window's own title: the open project in the editor and on the test page, the app's name anywhere else
+    const on=(document.querySelector(".screen.active")||{}).id, d=typeof TRAIL!=="undefined"?TRAIL.data:null, name=d?String(d.projectFile||"").replace(/\.fraytools$/i, ""):"";
+    const title=(name&&(on==="screen-trail"||on==="screen-console"))?name+" - Peptide":"Peptide"; if(appTitle.was===title) return; appTitle.was=title; document.title=title; ipcSend("@@title:"+title);
+  }
   function showScreen(name){
     document.querySelectorAll(".screen").forEach(s=>s.classList.remove("active"));
     const el=$("screen-"+name); if(el) el.classList.add("active");
     $("app-acts").style.display = (name==="trail") ? "" : "none";       // (Save and Export are the editor's, kept at the top right of the app)
     if(name==="trail") setTimeout(()=>{ dkLay(); dkTold(); }, 0);      // (its panels size themselves once the screen shows; the app's View menu lists them)
     else ipcSend("@@trail:panels:[]");
-    $("subtitle").textContent = SUBTITLES[name] || "Fraymakers toolkit";
+    appTitle(); if(name==="home"){ homeDraw(); homeAsk(); } if(name==="trail"){ trailEmptyDraw(); if(!TRAIL.data&&!HOME.data) homeAsk(); } if(name==="console") testDraw(); if(typeof gameViewSync==="function") setTimeout(gameViewSync, 0);
     // header chrome: the live pill + gear only make sense on certain screens
     $("pill").style.display = (name==="console") ? "" : "none";
     $("filepill").style.display = (name==="console") ? "" : "none";
@@ -1452,6 +1463,10 @@
     // leaving the trail screen ends the game it kept in the background (there is no button for that to forget)
     else { try { if(TRAIL.gameOn){ trailToggleGame(); ipcSend("@@trail:engine:stop"); } } catch(e){} }
   }
+  // what is kept between runs (the panels' places, the zooms, the projects opened lately): the app keeps it in a file,
+  // since a page shown from its own text has no storage; a browser showing the page keeps it itself
+  function prefGet(k){ const p=window.__PREFS__||{}; if(typeof p[k]==="string") return p[k]; try{ return localStorage["getItem"](k); }catch(x){ return null; } }
+  function prefSet(k, v){ (window.__PREFS__=window.__PREFS__||{})[k]=String(v); try{ localStorage["setItem"](k, String(v)); }catch(x){} if(window.ipc&&window.ipc.postMessage) window.ipc.postMessage("@@prefs:"+JSON.stringify({ k:k, v:String(v) })); }
   function ipcSend(m){
     if(window.__PANE__&&String(m).indexOf("@@peer:")!==0){ if(!window.__peerQuiet) ipcSend("@@peer:"+JSON.stringify({ to:"main", msg:{ ipc:String(m) } })); return; }
     if(window.ipc && window.ipc.postMessage) window.ipc.postMessage(m);
@@ -1495,8 +1510,7 @@
   // where to go from anywhere
   function ctxPlaces(){
     const here=(document.querySelector(".screen.active")||{}).id||"", go=(name, label, act)=>({ label:label, on:here==="screen-"+name, act:act||(()=>showScreen(name)) });
-    return [{ title:"Peptide" }, go("home","Home"), go("console","Launch Peptide", ()=>goConsole()), go("trail","Animation Editor"), go("convert","SSF2 → Fraymakers Converter"),
-      go("stage","Stage Parallax Preview"), go("publish","Publish a Project"), go("frayhook","FrayTools Hook"), { sep:1 },
+    return [{ title:"Peptide" }, go("home","Home"), go("trail","Editor"), go("console","Test Project", ()=>goConsole()), go("convert","Import from SSF2"), { sep:1 },
       { label:"Injections…", act:()=>openInjectionsModal() }, { label:"Setup…", act:()=>openSetupModal() }];
   }
   function ctxFor(t, e){
@@ -1531,13 +1545,13 @@
       if(browse) items.push({ label:"Browse…", act:()=>browse.click() });
       if(box) items.push({ label:"Copy what it says", off:!box.value, act:()=>ctxCopy(box.value) }, { label:"Empty it", off:!box.value, act:()=>{ box.value=""; box.dispatchEvent(new Event("input", { bubbles:true })); } }, { sep:1 }); }
     if(id==="screen-convert") items.push({ label:"Convert", act:()=>runConvert() }, { sep:1 });
-    if(id==="screen-publish") items.push({ label:"Choose a project…", act:()=>publishPick() }, { label:"Publish", act:()=>runPack() }, { sep:1 });
     return items.concat(ctxPlaces());
   }
   // the editor's menus: an animation in the library, a layer, a keyframe, a trail, the stage, a setting, the bar
   function ctxEditor(t, e){
     const d=TRAIL.data, now=d?trailNow():null, move=now&&now.move, file=[{ label:"Save", hint:(Object.keys(TRAIL.edits).length+Object.keys(ED.ops).length)||"", act:()=>trailSaveAll(false) },
-      { label:"Export", act:()=>trailSaveAll(true) }, { label:"Project settings", act:()=>projOpen() }, { label:"Read the files again", act:()=>trailReload() }, { label:"Open Project…", act:()=>appGuard(()=>ipcSend("@@trail:open")) }];
+      { label:"Export", act:()=>trailSaveAll(true) }, { label:"Publish via FrayTools", act:()=>appGuard(()=>runFray("export", { project:d.path })) },
+      (d&&edIsStage(TRAIL.home))?{ label:"Parallax preview", act:()=>stageOpenFor(d.path) }:null, { label:"Project settings", act:()=>projOpen() }, { label:"Read the files again", act:()=>trailReload() }, { label:"Open Project…", act:()=>appGuard(()=>ipcSend("@@trail:open")) }];
     if(!d) return [{ label:"Open Project…", act:()=>appGuard(()=>ipcSend("@@trail:open")) }, { sep:1 }].concat(ctxPlaces());
     const layerItems=l=>{
       const trails=edTrails(now), mine=l.type==="COLLISION_BOX"&&l.kind?trails.find(x=>{ const k=trailBoxKey(l.kind); return k===x.live.front||k===x.live.back; }):null, custom=l.type==="COLLISION_BOX"&&l.kind&&l.kind.indexOf("CUSTOM")===0;
@@ -1552,6 +1566,7 @@
       boxy(l)&&!k.symbol?{ label:l.type==="POINT"?"Put a point here":"Put a box here", act:()=>edBoxAdd(l.id, k.id) }:null, boxy(l)&&k.symbol?{ label:l.type==="POINT"?"Take the point off":"Take the box off", act:()=>edBoxRemove(l.id, k.id) }:null,
       { label:"New keyframe at the playhead", off:!(at0>k.start&&at0<k.start+k.length), act:()=>edKeySplit(l.id) }, { label:"Delete this keyframe", off:l.keyframes.length<2, act:()=>edKeyRemove(l.id, k.id) },
       { label:"Copy", hint:(APP_MAC?"⌘":"Ctrl+")+"C", act:()=>{ if(!(ED.keys&&ED.keys[k.id])){ ED.keys={}; ED.keys[k.id]=1; } edKeyCopy(); trailLanes(); } },
+      { label:"Cut", hint:(APP_MAC?"⌘":"Ctrl+")+"X", act:()=>{ if(!(ED.keys&&ED.keys[k.id])){ ED.keys={}; ED.keys[k.id]=1; } edKeyCut(); trailLanes(); } },
       { label:"Paste at the playhead", hint:(APP_MAC?"⌘":"Ctrl+")+"V", off:!(ED.clip&&ED.clip.length), act:()=>{ ED.sel={ kind:"layer", id:l.id }; edKeyPaste(); } },
       { label:"Paste over at the playhead", hint:(APP_MAC?"⇧⌘":"Ctrl+Shift+")+"V", off:!(ED.clip&&ED.clip.length), act:()=>{ ED.sel={ kind:"layer", id:l.id }; edKeyPaste(true); } },
       { label:"Move earlier", hint:(APP_MAC?"⌥":"Alt+")+"←", off:l.keyframes.indexOf(k)<1, act:()=>{ ED.keys={}; ED.keys[k.id]=1; edKeyMove(-1); } }, { label:"Move later", hint:(APP_MAC?"⌥":"Alt+")+"→", off:l.keyframes.indexOf(k)>=l.keyframes.length-1, act:()=>{ ED.keys={}; ED.keys[k.id]=1; edKeyMove(1); } }, { label:"Go to it", act:()=>{ ED.sel={ kind:"layer", id:l.id }; trailSeek(k.start+1); trailVars(); trailLanes(); } },
@@ -1578,7 +1593,8 @@
     if(t.id==="trail-stage"&&move){
       const hit=edStageHit(e), items=[]; if(hit&&hit.layer){ items.push.apply(items, (hit.key?keyItems(hit.layer, hit.key):[]).concat(layerItems(hit.layer))); items.push({ sep:1 }); }
       else if(now.entry) items.push({ label:"Trail settings", act:()=>edSelect({ kind:"trail", entry:TRAIL.entry }) }, { sep:1 });
-      items.push({ label:"Play this in the running game", act:()=>trailLive(false, false) }, { sep:1 });
+      items.push({ label:"Play this in the running game", act:()=>trailLive(false, false) },
+        { label:"Box geometry via FrayTools", act:()=>{ const f=(d.files||[]).find(x=>x.kind==="entity"&&x.path.split("/").pop()===move.entity+".entity"); if(f) runFray("harness", { project:d.path, entity:f.path.replace(/^library\//, ""), animation:move.name, frame:String(Math.max(0, TRAIL.frame-1)) }); } }, { sep:1 });
       items.push({ title:"Stage" }, { label:"Grid", on:TRAIL.grid, act:()=>trailToggleGrid() }, { label:"Draft: drawn here, at once", on:!TRAIL.gameOn, act:()=>trailSource(false) }, { label:"Game: drawn by the game", on:TRAIL.gameOn, act:()=>trailSource(true) },
         { label:"Every frame side by side", on:TRAIL.tiles, act:()=>trailToggleTiles() }, { sep:1 }, { label:TRAIL.playing?"Pause":"Play", act:()=>trailPlay() }, { label:"Sounds", on:!TRAIL.mute, act:()=>{ TRAIL.mute=!TRAIL.mute; } }, { label:"Sounds inside conditions too", on:!!TRAIL.sndAll, off:!!TRAIL.mute, act:()=>{ TRAIL.sndAll=!TRAIL.sndAll; trailLanes(); if(TRAIL.playing) sndReady(); } },
         hit?{ label:"Copy this place", hint:Math.round(hit.at[0])+", "+Math.round(hit.at[1]), act:()=>ctxCopy(Math.round(hit.at[0]*100)/100+", "+Math.round(hit.at[1]*100)/100) }:null);
@@ -1593,7 +1609,8 @@
     if(node){ const path=node.dataset.path, folder=node.classList.contains("tv-folder");
       const into=folder?path:path.split("/").slice(0, -1).join("/"), stem=node.dataset.kind==="entity"?path.split("/").pop().replace(/\.entity$/, ""):null, wears=stem&&!edIsStage(stem)&&edEntityPalette(stem).collection;
       return [{ title:path.split("/").pop() }, folder?{ label:TRAIL.tree[path]?"Fold away":"Open out", act:()=>trailFold(path) }:{ label:"Open", act:()=>trailOpenFile(path, node.dataset.kind) },
-        wears?{ label:"Edit palette", act:()=>palOpenFor(stem) }:null, { sep:1 },
+        wears?{ label:"Edit palette", act:()=>palOpenFor(stem) }:null, stem?{ label:"Render via FrayTools", act:()=>runFray("render", { project:d.path, entity:path.replace(/^library\//, ""), out:"" }) }:null,
+        stem&&edIsStage(stem)?{ label:"Parallax preview", act:()=>stageOpenFor(d.path) }:null, { sep:1 },
         { label:"New script…", act:()=>libNew(into, false) }, { label:stem?"New entity like this…":"New entity…", act:()=>entityNew(into, stem) }, { label:"New folder…", act:()=>libNew(into, true) }, { label:"Bring in files…", act:()=>libOp({ op:"import", into:into }) }, { sep:1 },
         { label:"Rename…", off:path==="library", act:()=>libRename(path) }, { label:"Delete…", danger:true, off:path==="library", act:()=>libDelete(path) }, { sep:1 }, { label:"Copy its path", act:()=>ctxCopy(path) }]; }
     if(t.closest("#trail-tree")&&d) return [{ label:"New script…", act:()=>libNew("library/scripts", false) }, { label:"New entity…", act:()=>entityNew("library/entities", null) }, { label:"New folder…", act:()=>libNew("library", true) }, { label:"Bring in files…", act:()=>libOp({ op:"import", into:"library" }) }];
@@ -1629,12 +1646,13 @@
     const keep=how&&how.keep&&TRAIL.data&&TRAIL.data.path===data.path, n=(data.entries||[]).length;
     const pending0=keep&&!how.saved?trailAddedNow():[];      // (trails added here, still unsaved, go back on the end of what was read)
     const shapes0=keep&&!how.saved&&TRAIL.data?edShapesNow():{};
+    if(keep&&how.saved) Object.keys(TRAIL.edits).forEach(k=>{ if(k.indexOf("file:")===0&&TRAIL.docs[k.slice(5)]!==undefined) TRAIL.docs[k.slice(5)]=TRAIL.edits[k]; });      // (a file saved from here now reads as it was saved)
     if(!keep||how.saved){ TRAIL.edits={}; ED.ops={}; ED.tops={}; } if(!keep){ ED.sel=null; ED.open={}; } ED.shapes={}; ED.orig={};
     edReapply(data);
     if(!keep||how.saved){ } else Object.keys(TRAIL.edits).forEach(k=>{ if(k.indexOf("entry:")===0&&+k.slice(6)>=n) delete TRAIL.edits[k]; });
     if(!keep){ TRAIL.code="entry"; } TRAIL.saving=null;
     TRAIL.game={};       // (what the game drew is of the files as they were)
-    TRAIL.home=trailHomeOf(data); if(!keep){ TRAIL.entityOpen=null; TRAIL.fileSel=null; TRAIL.docs={}; } if(data.projectFile&&data.projectText!=null) TRAIL.docs[data.projectFile]=data.projectText; if(data.manifestText!=null) TRAIL.docs["library/manifest.json"]=data.manifestText;
+    TRAIL.home=trailHomeOf(data); recentAdd(data.path); setTimeout(()=>{ homeDraw(); testDraw(); trailEmptyDraw(); appTitle(); }, 0); if(!keep){ TRAIL.entityOpen=null; TRAIL.fileSel=null; TRAIL.docs={}; } if(data.projectFile&&data.projectText!=null) TRAIL.docs[data.projectFile]=data.projectText; if(data.manifestText!=null) TRAIL.docs["library/manifest.json"]=data.manifestText;
     if(keep) TRAIL.also.forEach(a=>{ const p=a.split("::"); if(p.length===2&&p[0]===TRAIL.home&&!data.moves[p[1]]&&data.moves[a]) data.moves[p[1]]=data.moves[a]; });
     if(!keep){ TRAIL.anim=null; TRAIL.also=[]; TRAIL.frame=1; } else if(TRAIL.anim&&!data.moves[TRAIL.anim]) TRAIL.anim=null;
     TRAIL.data=data; TRAIL.imgs={}; TRAIL.sims={}; TRAIL.js={}; TRAIL.tints=null; edShapesTake(shapes0);
@@ -1651,7 +1669,7 @@
     TRAIL.raw={};
     ids.forEach(id=>{ const im=new Image(); im.onload=im.onerror=()=>{ palTint(id); if(--pending===0) done(); }; im.src=data.images[id]; TRAIL.raw[id]=im; TRAIL.imgs[id]=im; });
   };
-  window.onTrailNote = function(text){ trailStatus(text); };
+  window.onTrailNote = function(text){ if($("screen-console").classList.contains("active")&&text) add("system", text); else trailStatus(text); };
   // the two pickers: the trails listed (and the ones added here), and every animation, the ones with a trail marked
   function trailFillPickers(){ trailTree(); trailLibrary(); trailTabs(); }
   // the library: every animation of the fighter, the ones with trails counted. one click opens it
@@ -1684,7 +1702,7 @@
   function dkDefault(){ return { zones:{ left:["library"], right:["props","palette","script","console"], bottom:["timeline"] }, size:{ left:272, right:400, bottom:300 }, w:{}, float:{}, hidden:{ script:true, console:true, palette:true }, last:{} }; }
   function dkState(){
     if(DK.st) return DK.st; DK.st=dkDefault();
-    try{ const kept=JSON.parse(localStorage.getItem("peptide.editor.dock")||"null"); if(kept&&kept.zones&&kept.size) DK.st=kept; }catch(x){}
+    try{ const kept=JSON.parse(prefGet("peptide.editor.dock")||"null"); if(kept&&kept.zones&&kept.size) DK.st=kept; }catch(x){}
     const s=DK.st, seen={}, first=dkDefault(); s.float=s.float||{}; s.hidden=s.hidden||{}; s.w=s.w||{}; s.last=s.last||{};       // (every panel is somewhere, once)
     DK.zones.forEach(z=>{ s.zones[z]=(s.zones[z]||[]).filter(id=>DK.panes[id]&&!seen[id]&&!s.float[id]&&(seen[id]=1)); if(!(s.size[z]>0)) s.size[z]=first.size[z]; });
     Object.keys(s.float).forEach(id=>{ if(!DK.panes[id]||seen[id]) delete s.float[id]; else seen[id]=1; });
@@ -1692,11 +1710,11 @@
     return s;
   }
   function dkAway(fn, args){ if(!PEER.pane) return false; if(!window.__peerQuiet) peerCall("main", fn, Array.prototype.slice.call(args)); return true; }
-  function dkKeep(){ if(PEER.pane) return; try{ localStorage.setItem("peptide.editor.dock", JSON.stringify(DK.st)); }catch(x){} }
+  function dkKeep(){ if(PEER.pane) return; try{ prefSet("peptide.editor.dock", JSON.stringify(DK.st)); }catch(x){} }
   function dkZoneOf(id){ const s=dkState(); return DK.zones.find(z=>s.zones[z].indexOf(id)>=0)||null; }
   function dkLay(){                 // put every panel where the state says it is
     if(PEER.pane){ TRAIL.codeOn=PEER.pane==="script"; dkDrawn(); return; }
-    const s=dkState(), root=$("dk-root"); if(!root||!DK.els.library) return; const R=root.getBoundingClientRect();
+    const s=dkState(), root=$("dk-root"); if(!root||!DK.els.library) return; const R=root.getBoundingClientRect(); if(R.width<80||R.height<80) return;      // (not on screen: there is no room to size the panels to, and what is kept must not be squeezed for it)
     const had=document.activeElement, hadIn=had&&had.closest&&had.closest(".dk-pane")?{ el:had, a:had.selectionStart, b:had.selectionEnd, top:had.scrollTop, left:had.scrollLeft }:null;
     DK.zones.forEach(z=>{
       const zone=$("dk-"+z), shown=s.zones[z].filter(id=>!s.hidden[id]), across=z==="bottom", most=Math.max(160, (across?R.height:R.width)*0.7);
@@ -1735,7 +1753,7 @@
   }
   function dkPanelItems(){ return [{ title:"Panels" }].concat(Object.keys(DK.panes).map(id=>({ label:DK.panes[id], on:!dkState().hidden[id], act:()=>dkToggle(id) })), [{ label:"Put every panel back", act:()=>dkReset() }]); }
   function dkTold(){ if(PEER.pane) return; const s=dkState(); ipcSend("@@trail:panels:"+JSON.stringify(Object.keys(DK.panes).map(id=>({ id:id, name:DK.panes[id], on:!s.hidden[id] })))); }   // (the app's own View menu shows the same ticks)
-  window.dkMenu = function(id){ if(id==="undo"||id==="redo") histKey(id==="redo"); else if(id==="save"||id==="export") appAct(id); else if(id==="project") projOpen(); else if(id==="reset") dkReset(); else if(DK.panes[id]){ showScreen("trail"); dkToggle(id); } };
+  window.dkMenu = function(id){ if(id==="undo"||id==="redo") histKey(id==="redo"); else if(id==="save"||id==="export") appAct(id); else if(id==="project") projOpen(); else if(id==="setup") openSetupModal(); else if(id==="injections") openInjectionsModal(); else if(id==="reset") dkReset(); else if(DK.panes[id]){ showScreen("trail"); dkToggle(id); } };
   function dkReset(){ if(dkAway("dkReset", arguments)) return; const t=trailTabsState(); t.open={ library:true, animations:true }; DK.st=dkDefault(); DK.st.hidden={ console:true, palette:true }; dkLay(); trailTabs(); trailCodeFill(); dkTold(); }
   function dkTake(id){ const s=dkState(); DK.zones.forEach(z=>{ const i=s.zones[z].indexOf(id); if(i>=0){ s.last[id]={ zone:z, at:i }; s.zones[z].splice(i, 1); } }); }
   function dkFloat(id, x, y){       // out into a window of its own, at (x, y) or over the middle of the stage
@@ -1822,7 +1840,7 @@
   function peerOwns(id){ return PEER.pane?PEER.pane===id:!PEER.win[id]; }     // (is that panel shown in THIS window)
   function peerState(){             // what the editor is on, as the other windows need it
     return { entry:TRAIL.entry, anim:TRAIL.anim||null, frame:TRAIL.frame, also:TRAIL.also||[], entityOpen:TRAIL.entityOpen||null, fileSel:TRAIL.fileSel||null, code:TRAIL.code, run:TRAIL.run, grid:TRAIL.grid,
-      most:TRAIL.most||0, hidden:TRAIL.hidden||{}, sel:ED.sel||null, open:ED.open||{}, tabs:TRAIL.tabs||null, edits:TRAIL.edits||{}, ops:ED.ops||{}, shapes:edShapesNow(), rows:peerOwns("script")?(HX.rows||null):undefined, vx:TRAIL.vx||0, vy:TRAIL.vy||0 };
+      most:TRAIL.most||0, hidden:TRAIL.hidden||{}, sel:ED.sel||null, open:ED.open||{}, tabs:TRAIL.tabs||null, edits:TRAIL.edits||{}, ops:ED.ops||{}, shapes:edShapesNow(), clip:ED.clip||null, rows:peerOwns("script")?(HX.rows||null):undefined, vx:TRAIL.vx||0, vy:TRAIL.vy||0 };
   }
   function peerSoon(){ if(!peerAny()||window.__peerQuiet) return; clearTimeout(PEER.soon); PEER.soon=setTimeout(peerTell, 0); }
   function peerTell(all){          // say what changed since the last telling (all: everything, to a window just opened)
@@ -1834,7 +1852,7 @@
     const had={}; Object.keys(st).forEach(k=>{ PEER.last[k]=JSON.stringify(st[k]); had[k]=1; });
     if(had.ops) edTake(st.ops); if(had.shapes) edShapesTake(st.shapes);
     ["entry","anim","frame","also","entityOpen","fileSel","code","run","grid","most","hidden","open","tabs","edits","vx","vy"].forEach(k=>{ if(had[k]) TRAIL[k]=st[k]; });
-    if(had.open) ED.open=st.open; if(had.sel) ED.sel=st.sel; if(had.rows){ HX.rowsPeer=st.rows; if(!peerOwns("script")){ hxRowsDraw(st.rows); if(!PEER.pane) hxConsoleAuto(st.rows?st.rows.errs:0); } }
+    if(had.open) ED.open=st.open; if(had.sel) ED.sel=st.sel; if(had.clip) ED.clip=st.clip; if(had.rows){ HX.rowsPeer=st.rows; if(!peerOwns("script")){ hxRowsDraw(st.rows); if(!PEER.pane) hxConsoleAuto(st.rows?st.rows.errs:0); } }
     if(!TRAIL.data) return;
     if(had.edits||had.ops||had.shapes||had.run||had.entry||had.anim){ TRAIL.sims={}; TRAIL.js={}; } if(had.edits){ palRetint(); palDraw(); }
     if(had.tabs) trailTabs(); if(had.entityOpen||had.fileSel||had.also||had.entry||had.anim){ trailTree(); trailLibrary(); }
@@ -1897,15 +1915,15 @@
   // ── SIZES. the timeline, the stage and the script each have a size of their own: Ctrl (or a pinch) and the wheel over
   // one changes it, and so do the "- 100% +" beside it (the number puts it back). kept for next time
   const ZOOM = { timeline:{ v:100, steps:[50,75,100,125,150,200,300,400] }, stage:{ v:100, steps:[25,50,75,100,150,200,300,400,600,800] }, script:{ v:100, steps:[60,70,80,90,100,115,130,150,175,200] }, palette:{ v:100, steps:[50,75,100,150,200,300,400,600,800,1200,1600] } };
-  try{ const kept=JSON.parse(localStorage.getItem("peptide.editor.zoom")||"{}"); Object.keys(ZOOM).forEach(n=>{ if(kept[n]>0) ZOOM[n].v=kept[n]; }); }catch(x){}
+  try{ const kept=JSON.parse(prefGet("peptide.editor.zoom")||"{}"); Object.keys(ZOOM).forEach(n=>{ if(kept[n]>0) ZOOM[n].v=kept[n]; }); }catch(x){}
   function zoomApply(name){
     const z=ZOOM[name]; document.querySelectorAll('.zm[data-zoom="'+name+'"] .pct').forEach(b=>{ b.textContent=z.v+"%"; });
-    if(name==="timeline"){ const el=$("trail-lanes"); if(el){ el.style.setProperty("--tz", (z.v/200).toFixed(3)); el.style.setProperty("--cw", (z.v/10).toFixed(2)+"px"); } }
+    if(name==="timeline"){ const el=$("trail-lanes"); if(el){ el.style.setProperty("--tz", (z.v/200).toFixed(3)); el.style.setProperty("--cw", (z.v*0.08).toFixed(2)+"px"); } }
     if(name==="stage"){ if(z.v<=100){ TRAIL.panX=0; TRAIL.panY=0; } if(TRAIL.data) trailStage(); }
     if(name==="palette") palPaint();
     if(name==="script"){ const k=z.v/100, ed=$("hx-ed"); HX.LH=Math.max(8, Math.round(18*k)); if(ed){ ed.style.setProperty("--hx-fs", (12.5*k).toFixed(2)+"px"); ed.style.setProperty("--hx-lh", HX.LH+"px"); } if(TRAIL.codeOn) hxPaint(); }
   }
-  function zoomSet(name, v){ const z=ZOOM[name]; z.v=Math.max(z.steps[0], Math.min(z.steps[z.steps.length-1], Math.round(v))); try{ const all={}; Object.keys(ZOOM).forEach(n=>{ all[n]=ZOOM[n].v; }); localStorage.setItem("peptide.editor.zoom", JSON.stringify(all)); }catch(x){} zoomApply(name); }
+  function zoomSet(name, v){ const z=ZOOM[name]; z.v=Math.max(z.steps[0], Math.min(z.steps[z.steps.length-1], Math.round(v))); try{ const all={}; Object.keys(ZOOM).forEach(n=>{ all[n]=ZOOM[n].v; }); prefSet("peptide.editor.zoom", JSON.stringify(all)); }catch(x){} zoomApply(name); }
   function zoomStep(name, d){
     const z=ZOOM[name]; if(!d){ if(name==="stage"){ TRAIL.panX=0; TRAIL.panY=0; } if(name==="palette"){ PAL.panX=0; PAL.panY=0; } zoomSet(name, 100); return; }
     const next=d>0?z.steps.find(v=>v>z.v):z.steps.slice().reverse().find(v=>v<z.v); if(next) zoomSet(name, next);
@@ -1922,7 +1940,7 @@
   function zoomStart(){ $("screen-trail").addEventListener("wheel", zoomWheel, { passive:false }); setTimeout(()=>Object.keys(ZOOM).forEach(zoomApply), 0); }
   const TRAIL_TABS=[["library","Library"],["animations","Animations"]];
   function trailTabsState(){
-    if(!TRAIL.tabs){ TRAIL.tabs={ open:{ library:true, animations:true }, on:"library" }; try{ const t=JSON.parse(localStorage.getItem("peptide.editor.tabs")||"null"); if(t&&t.open) TRAIL.tabs=t; }catch(x){} }
+    if(!TRAIL.tabs){ TRAIL.tabs={ open:{ library:true, animations:true }, on:"library" }; try{ const t=JSON.parse(prefGet("peptide.editor.tabs")||"null"); if(t&&t.open) TRAIL.tabs=t; }catch(x){} }
     return TRAIL.tabs;
   }
   function trailTabs(){
@@ -1933,7 +1951,7 @@
     if(!open.length&&!dkState().hidden.library) dkShut("library", true);
     $("trail-tree").style.display=t.on==="library"?"":"none"; $("trail-lib").style.display=t.on==="animations"?"":"none"; $("trail-lib-of").style.display=t.on==="animations"?"":"none";
     $("trail-lib-find").placeholder=t.on==="animations"?"Find an animation":"Find a file";
-    try{ localStorage.setItem("peptide.editor.tabs", JSON.stringify(t)); }catch(x){}
+    try{ prefSet("peptide.editor.tabs", JSON.stringify(t)); }catch(x){}
     if(TRAIL.data) trailDraw();
   }
   function trailTab(name){ const t=trailTabsState(); t.open[name]=true; t.on=name; trailTabs(); if(dkState().hidden.library) dkOpen("library"); }
@@ -2311,6 +2329,96 @@
       to=>{ if(what==="new") go({ name:to }); else if(to!==name) go({ name:name, to:to }); });
   }
   function entityNew(into, like){ appPrompt("New entity", "", "Create", name=>{ if(!/\.entity$/i.test(name)) name+=".entity"; const at=/^library\/entities(\/|$)/.test(into)?into:"library/entities"; TRAIL.tree[at]=true; libOp({ op:"entity", path:at+"/"+name, like:like||TRAIL.home }); }); }
+  function stageOpenFor(project){ STAGE.back="trail"; $("stage-back").textContent="← Editor"; showScreen("stage"); ipcSend("@@stage:load:"+project); }
+  // HOME: the project open now, then the ones opened lately (kept on this machine)
+  function recentList(){ try{ return JSON.parse(prefGet("peptide.recent")||"[]").filter(x=>typeof x==="string"); }catch(x){ return []; } }
+  function recentAdd(path){ if(!path) return; try{ prefSet("peptide.recent", JSON.stringify([path].concat(recentList().filter(x=>x!==path)).slice(0, 8))); }catch(x){} }
+  function homeOpen(){ appGuard(()=>{ showScreen("trail"); ipcSend("@@trail:open"); }); }
+  function homeRecent(path){ const d=TRAIL.data; if(d&&d.path===path){ showScreen("trail"); return; } appGuard(()=>{ showScreen("trail"); trailStatus("reading…"); ipcSend("@@trail:reload:"+JSON.stringify({ project:path })); }); }
+  const HOME={ data:null, find:"" }, HOME_ICONS={ open:"<svg viewBox='0 0 24 24' aria-hidden='true'><path d='M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v1H3zM3 10h18l-2 9H5z'/></svg>", bring:"<svg viewBox='0 0 24 24' aria-hidden='true'><path d='M12 3v11M7 10l5 5 5-5M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2'/></svg>" };
+  window.onHome=function(d){ const had=HOME.thumbs=HOME.thumbs||{}; (d.recent||[]).concat(d.found||[]).forEach(c=>{ if(!c.thumb&&had[c.path]) c.thumb=had[c.path]; else if(c.thumb) had[c.path]=c.thumb; }); HOME.data=d; homeDraw(); trailEmptyDraw(); };
+  window.onHomeThumb=function(path, url, wears){   // a card's picture, found after the cards were drawn: recoloured as its base costume wears it, then put on the cards already there
+    const put=u=>{ if((HOME.thumbs=HOME.thumbs||{})[path]===u) return; HOME.thumbs[path]=u; const d=HOME.data||{}; (d.recent||[]).concat(d.found||[]).forEach(c=>{ if(c.path===path) c.thumb=u; });
+      homeWall(); document.querySelectorAll(".home-card").forEach(el=>{ if(el.dataset.path!==path) return; const art=el.querySelector(".art"); art.textContent=""; art.style.backgroundImage="url("+u+")"; art.dataset.art=u; homeArt(el.parentNode); }); };
+    if(!wears||!wears.length){ put(url); return; }
+    if((HOME.raw=HOME.raw||{})[path]===url) return; HOME.raw[path]=url;
+    const im=new Image(); im.onload=()=>{ try{ const c=document.createElement("canvas"); c.width=im.naturalWidth; c.height=im.naturalHeight; const x=c.getContext("2d"); x.drawImage(im, 0, 0); const px=x.getImageData(0, 0, c.width, c.height), b=px.data, swap=new Map(), hex=s=>parseInt(String(s).slice(-6), 16);
+        wears.forEach(w=>swap.set(hex(w[0]), hex(w[1]))); for(let i=0;i<b.length;i+=4){ if(!b[i+3]) continue; const to=swap.get((b[i]<<16)|(b[i+1]<<8)|b[i+2]); if(to!==undefined){ b[i]=to>>16; b[i+1]=(to>>8)&255; b[i+2]=to&255; } }
+        x.putImageData(px, 0, 0); put(c.toDataURL("image/png")); }catch(e){ put(url); } }; im.onerror=()=>put(url); im.src=url;
+  };
+  function homeAsk(){ const now=Date.now(); if(HOME.asked&&now-HOME.asked<4000) return; HOME.asked=now; ipcSend("@@home:list"); }      // (the app reads every library for the pictures: not again within a few seconds)
+  function homeCard(c, here){ const esc=s=>trailEsc(s).replace(/"/g, "&quot;"), name=c.name||String(c.path).split(/[\\/]/).pop().replace(/\.fraytools$/i, "");
+    return "<button class='home-card"+(c.path===here?" on":"")+"' data-path=\""+esc(c.path)+"\" title=\""+esc(c.path)+"\" onclick='homeRecent(this.dataset.path)'><span class='art'"+(c.thumb?" data-art=\""+c.thumb+"\" style=\"background-image:url("+c.thumb+")\"":"")+">"+(c.thumb?"":trailEsc(name.slice(0, 1)))+"</span>"
+      +"<span class='meta'><span class='nm'>"+trailEsc(name)+"</span>"+(c.kind?"<span class='kd'>"+trailEsc(c.kind)+"</span>":"")+"</span></button>"; }
+  function homeArt(root){             // each card's picture at a size that suits it: one row of art fills the card's height, a taller sheet shows its first row larger
+    root.querySelectorAll(".home-card .art[data-art]").forEach(el=>{ const im=new Image(); im.onload=()=>{ const H=el.clientHeight||100, w=im.naturalWidth, h=im.naturalHeight, k=h<=150?H*0.84/h:Math.max(1, H*0.84/110);
+      el.style.backgroundSize=Math.round(w*k)+"px "+Math.round(h*k)+"px"; el.style.backgroundPosition=h<=150?"14px center":"12px 10px"; }; im.src=el.dataset.art; el.removeAttribute("data-art"); });
+  }
+  function homeCards(){               // the projects opened lately (as the app read them, or just their names until it has), and the ones in the projects folder
+    const d=HOME.data||{}, here=TRAIL.data&&TRAIL.data.path, known={}; (d.recent||[]).concat(d.found||[]).forEach(c=>{ known[c.path]=c; });
+    const order=(here?[here]:[]).concat(recentList().filter(x=>x!==here)), recent=order.map(p=>known[p]||(HOME.data&&p!==here?null:{ path:p })).filter(Boolean);
+    return { here:here, recent:recent, found:d.found||[] };
+  }
+  function homeDraw(){
+    const box=$("home-main"); if(!box) return; const c=homeCards(), want=HOME.find.trim().toLowerCase(), found=c.found.filter(x=>!want||String(x.name||"").toLowerCase().indexOf(want)>=0);
+    $("home-hero").classList.toggle("alone", !c.recent.length&&!c.found.length);
+    let h=""; if(c.recent.length) h+="<div class='home-head'><h2>Recent</h2></div><div class='home-cards'>"+c.recent.map(x=>homeCard(x, c.here)).join("")+"</div>";
+    if(c.found.length) h+="<div class='home-head'><h2>Projects</h2><input class='l-input' id='home-find' placeholder='Find a project' spellcheck='false' value=\""+trailEsc(HOME.find).replace(/"/g, "&quot;")+"\" oninput='HOME.find=this.value;homeFound()'></div><div class='home-cards small' id='home-found'>"+found.map(x=>homeCard(x, c.here)).join("")+"</div>";
+    box.innerHTML=h; homeArt(box); homeWall();
+  }
+  // the wall behind the name: the projects' own art in lanes that drift past each other. built once the pictures are in, and again only when there are more of them
+  function homeWall(){               // (up as soon as ten pictures are in, then once more when the rest have stopped arriving)
+    const n=Object.keys(HOME.thumbs||{}).length; if(!n) return; if(!HOME.walled&&n>=10) homeWallBuild(); clearTimeout(HOME.wallT); HOME.wallT=setTimeout(homeWallBuild, 700);
+  }
+  function homeWallBuild(){
+    const box=$("home-wall"); if(!box) return; const urls=Object.keys(HOME.thumbs||{}).sort().map(k=>HOME.thumbs[k]); if(!urls.length||HOME.walled===urls.length) return; HOME.walled=urls.length;
+    const lanes=6, rows=[]; for(let i=0;i<lanes;i++) rows.push([]); urls.forEach((u, i)=>rows[i%lanes].push(u));
+    box.innerHTML=rows.map((r, i)=>{ let list=r.length?r:urls.slice(0, 3); while(list.length<8) list=list.concat(list); const off=list.slice(i%list.length).concat(list.slice(0, i%list.length)), imgs=off.map(u=>"<img src=\""+u+"\" alt=''>").join(""); return "<div class='lane'>"+imgs+imgs+"</div>"; }).join("");
+    box.classList.add("on");
+  }
+  function homeFound(){ const box=$("home-found"); if(!box) return; const c=homeCards(), want=HOME.find.trim().toLowerCase(); box.innerHTML=c.found.filter(x=>!want||String(x.name||"").toLowerCase().indexOf(want)>=0).map(x=>homeCard(x, c.here)).join(""); homeArt(box); }
+  function trailEmptyDraw(){          // the editor with no project open says how to get one in
+    const box=$("trail-empty"); if(!box) return; const none=!TRAIL.data; box.classList.toggle("show", none); { const on=$("screen-trail").classList.contains("active"), acts=$("app-acts"), view=$("trail-view"); if(on&&acts) acts.style.display=none?"none":""; if(view) view.style.display=none?"none":""; } if(!none){ box.innerHTML=""; return; }
+    const c=homeCards(), list=(c.recent.length?c.recent:c.found).slice(0, 8);
+    box.innerHTML="<div class='inner'><div class='home-none' style='height:auto'><div class='mark'>"+HOME_ICONS.open+"</div><div class='row'><button class='home-act primary' onclick=\"appGuard(()=>ipcSend('@@trail:open'))\">"+HOME_ICONS.open+"Open Project…</button>"
+      +"<button class='home-act' onclick=\"showScreen('convert')\">"+HOME_ICONS.bring+"Import from SSF2</button></div></div>"+(list.length?"<div class='home-cards small'>"+list.map(x=>homeCard(x, null)).join("")+"</div>":"")+"</div>"; homeArt(box);
+  }
+  // TEST PROJECT: the open project's fighter in a match. down the side, the project, the match and every animation of its
+  // own entity, one press to play it in the running game; beside it the match's console
+  const TEST={ find:"", want:null };
+  function testDraw(){
+    const box=$("test-side"); if(!box) return; const d=TRAIL.data, esc=s=>trailEsc(s).replace(/"/g, "&quot;");
+    if(!d){ box.innerHTML="<div class='row'><button class='inj-act primary' onclick='homeOpen()'>Open Project…</button></div>"; return; }
+    const e=(d.entities||[]).find(x=>x.file===TRAIL.home)||{ animations:[] }, want=TEST.find.trim().toLowerCase();
+    box.innerHTML="<div class='tv-h'>"+trailEsc(String(d.projectFile||"").replace(/\.fraytools$/i, ""))+"</div>"
+      +"<div class='row'><button class='inj-act primary' onclick='testStart()' title='Choose the match and start it'>Start match…</button><button class='inj-act' onclick='trailSaveAll(true)' title='Save, then build the package into the game'>Export</button>"
+      +"<button class='inj-act quiet' onclick=\"showScreen('trail')\">Editor</button></div>"
+      +(GAMEVIEW.can?"<label class='launch-opt' title='"+(APP_MAC?"Show the game on this page (the next game started)":"Show the game on this page")+"'><input type='checkbox' "+(gameViewOn()?"checked ":"")+"onchange='gameViewSet(this.checked)'><span>Game on this page</span></label>":"")
+      +"<input class='l-input' id='test-find' placeholder='Find an animation' spellcheck='false' value=\""+esc(TEST.find)+"\" oninput='TEST.find=this.value;testList()'>"
+      +"<div class='list' id='test-list'></div>"; testList();
+  }
+  function testList(){
+    const box=$("test-list"), d=TRAIL.data; if(!box||!d) return; const e=(d.entities||[]).find(x=>x.file===TRAIL.home)||{ animations:[] }, want=TEST.find.trim().toLowerCase();
+    box.innerHTML=e.animations.filter(n=>!want||n.toLowerCase().indexOf(want)>=0).map(n=>"<button class='tv-item' data-name=\""+trailEsc(n).replace(/"/g, "&quot;")+"\" onclick='testPlay(this.dataset.name)'><span class='nm'>"+trailEsc(n)+"</span></button>").join("");
+  }
+  // the game's own picture on this page (macOS): the next game started shares its frames, and the app lays them over the
+  // place kept for them here, at the game's own rate. off, the game keeps to its own window as it always has
+  const GAMEVIEW={ can:/Mac|Win/.test(navigator.platform||navigator.userAgent||""), mac:/Mac/.test(navigator.platform||navigator.userAgent||""), live:false };
+  function gameViewOn(){ return GAMEVIEW.can&&prefGet("peptide.gameview")==="1"; }
+  function gameViewSet(on){ prefSet("peptide.gameview", on?"1":"0"); ipcSend("@@game:tap:"+(on?"1":"0")); testDraw(); gameViewSync(); }
+  function gameViewSync(){            // one view, for whichever asks: the test page's game, or the editor's own on its stage (where the view lies over the page, not while a dialog or a menu is up; on macOS it lies under, and the page is see-through there)
+    const box=$("test-game"); if(!box) return; const blocked=!GAMEVIEW.mac&&!!document.querySelector(".overlay.show, #ask, #ctx");
+    const test=gameViewOn()&&$("screen-console").classList.contains("active")&&!blocked; box.style.display=gameViewOn()&&$("screen-console").classList.contains("active")?"":"none";
+    let want=null; if(test){ const r=box.getBoundingClientRect(); if(r.width>=40) want={ x:Math.round(r.left), y:Math.round(r.top), w:Math.round(r.width), h:Math.round(r.height) }; }
+    else if(TRAIL.liveOn&&TRAIL.data&&$("screen-trail").classList.contains("active")&&!blocked) want=stageLiveRect();
+    document.body.classList.toggle("holed", GAMEVIEW.mac&&!!want); box.classList.toggle("hole", GAMEVIEW.mac&&!!want&&test);
+    const at=want?JSON.stringify(want):"off"; if(GAMEVIEW.sent===at) return; GAMEVIEW.sent=at; ipcSend("@@game:view:"+at);
+  }
+  window.onGameView=function(live){ GAMEVIEW.live=!!live; };
+  if(GAMEVIEW.can){ window.addEventListener("resize", ()=>gameViewSync()); setTimeout(()=>{ if(gameViewOn()) ipcSend("@@game:tap:1"); }, 0); setInterval(()=>{ if(TRAIL.liveOn){ const n=trailNow(); if(n&&n.move&&n.name!==TRAIL.liveMove) trailLiveGo(); } if(gameViewOn()||TRAIL.liveOn||GAMEVIEW.sent&&GAMEVIEW.sent!=="off") gameViewSync(); }, 500); }
+  if(GAMEVIEW.mac) setTimeout(()=>{ const b=$("trail-src-live"); if(b) b.style.display=""; }, 0);
+  function testPlay(name){ const d=TRAIL.data, e=d&&(d.entities||[]).find(x=>x.file===TRAIL.home); if(!e) return; ipcSend("@@trail:live:"+JSON.stringify({ id:e.id, animation:name, respawn:false, quiet:false })); }
+  function testStart(){ const d=TRAIL.data; TEST.want=d?projectChar(d.path):null; openLaunchModal(); }
   function libDelete(path){ const d=TRAIL.data; if(!d) return; TRAIL.refsFor=path; ipcSend("@@trail:fileop:"+JSON.stringify({ project:d.path, op:{ op:"refs", path:path } })); }
   window.onTrailRefs = function(path, n){ if(TRAIL.refsFor!==path) return; TRAIL.refsFor=null;
     appAsk("Delete "+path.split("/").pop()+"?", (n?"It is used in "+n+" place"+(n>1?"s":"")+" in this project. ":"")+"It moves to the project's .peptide-trash folder.", [{ label:"Cancel", quiet:true }, { label:"Delete", primary:true, act:()=>libOp({ op:"delete", path:path }) }]); };
@@ -2334,7 +2442,7 @@
   function appMenu(el, which){
     const r=el.getBoundingClientRect(), was=document.activeElement, back=fn=>()=>{ if(was&&was.focus&&was!==document.body) was.focus(); fn(); }, has=!!TRAIL.data;
     const items=which==="file"?[{ label:"Open Project…", act:()=>appGuard(()=>ipcSend("@@trail:open")) }, { sep:1 }, { label:"Save", hint:"Ctrl+S", off:!has, act:()=>appAct("save") }, { label:"Export", hint:"Ctrl+E", off:!has, act:()=>appAct("export") },
-        { sep:1 }, { label:"Project settings", off:!has, act:()=>projOpen() }, { label:"Read the files again", off:!has, act:()=>appGuard(trailReload) }]
+        { label:"Publish via FrayTools", off:!has, act:()=>appGuard(()=>runFray("export", { project:TRAIL.data.path })) }, { sep:1 }, { label:"Project settings", off:!has, act:()=>projOpen() }, { label:"Read the files again", off:!has, act:()=>appGuard(trailReload) }, { sep:1 }, { label:"Injections…", act:()=>openInjectionsModal() }, { label:"Settings…", act:()=>openSetupModal() }]
       :[{ label:"Undo", hint:"Ctrl+Z", act:back(()=>histKey(false)) }, { label:"Redo", hint:"Ctrl+Y", act:back(()=>histKey(true)) }];
     setTimeout(()=>ctxOpen({ clientX:r.left, clientY:r.bottom+4 }, items), 0);
   }
@@ -2372,7 +2480,63 @@
   // an eye on a lane: a kind of box, or the trail itself, shown or not
   function trailEye(what){ if(what==="trail"){ trailToggleRun(); return; } TRAIL.hidden[what]=!TRAIL.hidden[what]; trailLanes(); trailStage(); }
   // who draws the trail: this page (the draft, at once) or the game
-  function trailSource(game){ if(!!game!==TRAIL.gameOn) trailToggleGame(); }
+  // who shows the open animation: this page (Draft), the game a frame at a time (Game), or the game playing it for real over
+  // and over with its physics on, a second fighter stood in front to be hit (Live: the game's own picture, laid over the stage)
+  function trailSource(mode){
+    const m=mode===true?"game":mode===false?"draft":mode;
+    if(m==="live"){ if(!GAMEVIEW.mac||TRAIL.liveOn) return; appGuard(()=>{ if(TRAIL.gameOn) trailToggleGame(); TRAIL.liveOn=true; trailSegs(); trailStage(); trailLiveGo(); }); return; }
+    if(TRAIL.liveOn){ TRAIL.liveOn=false; TRAIL.liveMove=null; ipcSend("@@trail:live-stop"); TRAIL.liveRec=0; trailStatus(""); gameViewSync(); }
+    if((m==="game")!==TRAIL.gameOn) trailToggleGame(); trailSegs(); trailStage();
+  }
+  function trailSegs(){ const on=(id, v)=>{ const el=$(id); if(el) el.classList.toggle("on", !!v); }; on("trail-src-live", TRAIL.liveOn); on("trail-src-game", TRAIL.gameOn&&!TRAIL.liveOn); on("trail-src-draft", !TRAIL.gameOn&&!TRAIL.liveOn); liveStrip(); }
+  function trailLiveGo(){ const d=TRAIL.data, now=trailNow(); if(!d||!now||!now.move) return; TRAIL.liveMove=now.name; TRAIL.liveRec=0; TRAIL.liveRoll=null; liveStrip(); trailStatus("starting…"); ipcSend("@@trail:live-hud:"+(liveHudOn()?1:0)); ipcSend("@@trail:live-start:"+JSON.stringify({ project:d.path, move:now.name })); gameViewSync(); }
+  window.onTrailLive=function(ok, msg){ if(ok){ trailStatus(""); return; } trailStatus("error: "+msg); TRAIL.liveOn=false; TRAIL.liveMove=null; TRAIL.liveRec=0; trailSegs(); gameViewSync(); };
+  // the strip under the Live game: the damage counters shown or hidden, and a stretch recorded and then
+  // rolled back (the game is put back to where the recording began and plays it again in one step, as
+  // an online match does; what the strip then says is whether it came out as it did the first time)
+  function liveHudOn(){ return prefGet("peptide.live.hud")!=="0"; }
+  function liveHud(){ prefSet("peptide.live.hud", liveHudOn()?"0":"1"); ipcSend("@@trail:live-hud:"+(liveHudOn()?1:0)); liveStrip(); }
+  function liveRec(){
+    if(TRAIL.liveRec){ ipcSend("@@trail:live-rec:0"); if(TRAIL.liveRec===1) TRAIL.liveRec=0; }
+    else { TRAIL.liveRec=1; TRAIL.liveRoll=null; ipcSend("@@trail:live-rec:1"); }
+    liveStrip();
+  }
+  window.onTrailRec=function(m){ if(m==="on"&&TRAIL.liveOn){ TRAIL.liveRec=2; liveStrip(); } };
+  window.onTrailRoll=function(t){ let r={}; try{ r=JSON.parse(t); }catch(x){} TRAIL.liveRec=r.more&&TRAIL.liveRec?1:0; TRAIL.liveRoll=r.error||r.frames!=null?r:null; liveStrip(); };
+  function liveStrip(){
+    const s=$("trail-live-strip"); if(!s) return; s.parentNode.classList.toggle("live", !!TRAIL.liveOn); s.parentNode.classList.toggle("under", !!TRAIL.liveOn&&GAMEVIEW.mac); if(!TRAIL.liveOn){ trayNear(); return; }
+    $("live-hud").classList.toggle("on", liveHudOn());
+    const b=$("live-rec"), on=TRAIL.liveRec||0; b.classList.toggle("rec", on>0); b.classList.toggle("wait", on===1&&!TRAIL.liveRoll);
+    b.title=on?"Stop rolling back":"Roll the game back over every turn of the move, until stopped";
+    b.innerHTML=on?'<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="1.5" fill="currentColor" stroke="none"/></svg>':'<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="5.5" fill="#c0392b" stroke="none"/></svg>';
+    const out=$("live-roll"), r=TRAIL.liveRoll, bad=r&&(r.error||r.differs&&r.differs.length);
+    out.classList.toggle("bad", !!bad); out.classList.toggle("ok", !!r&&!bad); trayNear();
+    out.textContent=""; out.title=""; if(!r) out.classList.remove("open");
+    if(r&&!bad) out.textContent=r.frames+" frames · same";
+    else if(r){        // what went wrong is one line; what was read of it sits under, shown when pointed at or clicked
+      const head=document.createElement("span"); head.className="ds"; head.textContent="DESYNC!"; out.appendChild(head);
+      out.appendChild(document.createTextNode(" This might not be a rollback safe character..."));
+      const dbg=document.createElement("div"); dbg.className="dbg"; dbg.textContent=r.error?r.error:r.frames+" frames rolled back · "+r.differs.map(d=>(d.who?"P"+d.who+" ":"")+d.now+", was "+d.was).join(" · "); out.appendChild(dbg);
+    }
+  }
+  // the stage's trays (its corners of buttons, the strip in Live) grow solid as the mouse nears them; a strip
+  // that is recording or has a desync to show stays solid
+  const TRAY={ x:-1, y:-1 };
+  function trayNear(){
+    document.querySelectorAll(".tv-stage .tv-corner, .tv-stage .tv-strip").forEach(el=>{
+      const r=el.getBoundingClientRect(); if(!r.width){ return; }
+      const dx=Math.max(r.left-TRAY.x, 0, TRAY.x-r.right), dy=Math.max(r.top-TRAY.y, 0, TRAY.y-r.bottom), far=TRAY.x<0?1e9:Math.hypot(dx, dy);
+      const held=el.classList.contains("tv-strip")&&(TRAIL.liveRec||el.querySelector(".roll.bad"));
+      el.style.setProperty("--near", held?1:Math.max(.3, Math.min(1, 1-(far-20)/130)).toFixed(2));
+    });
+  }
+  window.addEventListener("pointermove", e=>{ TRAY.x=e.clientX; TRAY.y=e.clientY; trayNear(); }, { passive:true });
+  document.addEventListener("pointerleave", ()=>{ TRAY.x=TRAY.y=-1; trayNear(); });
+  function stageLiveRect(){           // where the game's picture goes: the whole stage, between the stage's own row of controls and the strip under it
+    const cv=$("trail-stage"); if(!cv) return null; const r=cv.getBoundingClientRect(), top=GAMEVIEW.mac?0:46, strip=GAMEVIEW.mac?0:40;      // (under the page, the picture takes the whole stage and the controls float over it) if(r.width<80||r.height-top-strip<60) return null;
+    const w=Math.round(r.width), h=Math.round(r.height-top-strip);      // (a stage much narrower than the game's picture shows all of it; any other is filled)
+    return { x:Math.round(r.left), y:Math.round(r.top+top), w:w, h:h, source:"editor", whole:w/h<1.25 };
+  }
   function trailRate(){ const all=[12,30,60,4]; TRAIL.rate=all[(all.indexOf(TRAIL.rate)+1)%all.length]; $("trail-rate").textContent=TRAIL.rate+" fps"; }
   // ── the timeline: one frame at a time on the large picture, by the slider, the step buttons or Play
   function trailSeek(n){ TRAIL.frame=Math.max(1, Math.min(TRAIL.most||1, n)); trailStage(); peerSoon(); }
@@ -2451,19 +2615,42 @@
     const l=ED.sel&&ED.sel.kind==="layer"&&edLayerOf(now, ED.sel.id), k=l&&edKeyAt(l, Math.min(TRAIL.frame, now.move.total)-1); return k?[{ layer:l, key:k }]:[];
   }
   function edKeyCopy(){ const now=trailNow(); if(!now||!now.move) return 0; const p=edKeysOr(now);
-    if(p.length) ED.clip=p.map(x=>({ layer:x.layer.id, type:x.layer.type, kind:x.layer.kind||null, name:x.layer.name, key:JSON.stringify(x.key) })); return p.length; }
-  function edKeyPaste(over){        // the copied keyframes go in at the playhead, pushing what follows later (or, pasted over, taking the place of as many frames): one layer's into the selected layer if it is that kind, else each into the layer it came from (or one like it)
+    if(p.length){ ED.clip=p.map(x=>({ layer:x.layer.id, type:x.layer.type, kind:x.layer.kind||null, name:x.layer.name, at:x.key.start, key:JSON.stringify(x.key) })); peerSoon(); } return p.length; }
+  function edKeyCut(){ const n=edKeyCopy(); if(n) edKeysRemove(); return n; }
+  // the copied keyframes go in at the playhead, pushing what follows later (or, pasted over, taking the place of as many
+  // frames). keyframes from one layer go into the selected layer when it is their kind, and into a new layer made under it
+  // when it is not; from several layers, each lot goes into the layer it came from, else one like it, else a new one, and
+  // keeps how far after the first lot it started
+  function edKeyPaste(over){
     const now=trailNow(); if(!now||!now.move||!ED.clip||!ED.clip.length) return 0; const f=Math.max(0, Math.min(TRAIL.frame, now.move.total)-1), sel=ED.sel&&ED.sel.kind==="layer"?edLayerOf(now, ED.sel.id):null;
-    const one=ED.clip.every(c=>c.layer===ED.clip[0].layer), fits=(l, c)=>!!l&&l.type===c.type&&(l.kind||null)===c.kind&&!l.locked, L=now.move.layers;
-    const dest=c=>one&&fits(sel, c)?sel:(L.find(l=>l.id===c.layer&&fits(l, c))||L.find(l=>fits(l, c)&&l.name===c.name)||L.find(l=>fits(l, c)));
-    const groups=new Map(); ED.clip.forEach(c=>{ const l=dest(c); if(!l) return; if(!groups.has(l)) groups.set(l, []); groups.get(l).push(c); }); if(!groups.size) return 0;
-    edTouch(now); ED.keys={}; let n=0;
-    groups.forEach((list, l)=>{
-      let i=l.keyframes.findIndex(q=>f>=q.start&&f<q.start+q.length);
-      if(i<0) i=l.keyframes.length; else { const k=l.keyframes[i]; if(k.start<f){ const tail=JSON.parse(JSON.stringify(k)); tail.id=edUid(); if(tail.symbol) tail.symbol.$id=edUid(); tail.length=k.start+k.length-f; k.length=f-k.start; l.keyframes.splice(i+1, 0, tail); i++; } }
-      let room=0; list.forEach((c, j)=>{ const k=JSON.parse(c.key); k.id=edUid(); if(k.symbol) k.symbol.$id=edUid(); l.keyframes.splice(i+j, 0, k); ED.keys[k.id]=1; room+=k.length; n++; });
-      if(over) for(let j=i+list.length;room>0&&j<l.keyframes.length;){ const k=l.keyframes[j]; if(k.length<=room){ room-=k.length; l.keyframes.splice(j, 1); } else { k.length-=room; room=0; } } });
+    const fits=(l, c)=>!!l&&l.type===c.type&&(l.kind||null)===(c.kind||null)&&!l.locked, L=now.move.layers, total=Math.max(1, now.move.total||1);
+    const lots=[]; ED.clip.forEach(c=>{ let g=lots.find(x=>x.src===c.layer); if(!g){ g={ src:c.layer, c:c, list:[], at:c.at||0 }; lots.push(g); } g.list.push(c); g.at=Math.min(g.at, c.at||0); });
+    const first=Math.min.apply(null, lots.map(g=>g.at)), used=new Set(), made=new Set(); let under=sel;
+    const blank=c=>({ id:edUid(), start:0, length:total, symbol:null, name:c.type==="LABEL"?"":null, code:c.type==="FRAME_SCRIPT"?"":null, tweened:c.type==="LABEL"||c.type==="FRAME_SCRIPT"?null:false });
+    const fresh=c=>{ const name=L.some(l=>l.name===c.name)?(c.name||c.type)+" copy":(c.name||c.type), l={ id:edUid(), name:name, type:c.type, kind:c.kind||null, hidden:false, locked:false, keyframes:[blank(c)] };
+      const i=under?L.indexOf(under)+1:L.length; L.splice(i, 0, l); under=l; made.add(l); return l; };
+    edTouch(now);
+    lots.forEach(g=>{ const c=g.c, free=l=>fits(l, c)&&!used.has(l);
+      g.to=lots.length===1?(fits(sel, c)?sel:sel?fresh(c):(L.find(l=>l.id===c.layer&&free(l))||L.find(l=>free(l)&&l.name===c.name)||L.find(free)||fresh(c)))
+        :(L.find(l=>l.id===c.layer&&free(l))||L.find(l=>free(l)&&l.name===c.name)||fresh(c));
+      used.add(g.to); });
+    ED.keys={}; let n=0;
+    lots.forEach(g=>{ const l=g.to, at=f+(g.at-first), cover=over||made.has(l);
+      let i=l.keyframes.findIndex(q=>at>=q.start&&at<q.start+q.length);
+      if(i<0){ const end=l.keyframes.reduce((t, q)=>t+q.length, 0); if(at>end&&l.keyframes.length) l.keyframes[l.keyframes.length-1].length+=at-end; i=l.keyframes.length; }
+      else { const k=l.keyframes[i]; if(k.start<at){ const tail=JSON.parse(JSON.stringify(k)); tail.id=edUid(); if(tail.symbol) tail.symbol.$id=edUid(); tail.length=k.start+k.length-at; k.length=at-k.start; l.keyframes.splice(i+1, 0, tail); i++; } }
+      let room=0; g.list.forEach((c, j)=>{ const k=JSON.parse(c.key); k.id=edUid(); if(k.symbol) k.symbol.$id=edUid(); l.keyframes.splice(i+j, 0, k); ED.keys[k.id]=1; room+=k.length; n++; });
+      if(cover) for(let j=i+g.list.length;room>0&&j<l.keyframes.length;){ const k=l.keyframes[j]; if(k.length<=room){ room-=k.length; l.keyframes.splice(j, 1); } else { k.length-=room; room=0; } } });
+    if(made.size) ED.sel={ kind:"layer", id:lots[0].to.id };
     edShaped(now); trailVars(); return n;
+  }
+  function edLayerPick(id, add){    // a layer picked by its name: it is selected, and every keyframe on it is picked
+    const now=trailNow(), l=now&&now.move&&edLayerOf(now, id); if(!l) return; if(!add||!ED.keys) ED.keys={}; l.keyframes.forEach(k=>{ ED.keys[k.id]=1; }); ED.keyAnchor={ layer:id, id:l.keyframes[0].id }; edSelect({ kind:"layer", id:id });
+  }
+  function edLayerPlace(id, by, after){   // a layer goes to just before (or after) another, in the file's order
+    const now=trailNow(), L=now&&now.move&&now.move.layers; if(!L||id===by) return false; const l=edLayerOf(now, id), t=edLayerOf(now, by); if(!l||!t) return false;
+    const was=L.indexOf(l); let to=L.indexOf(t)+(after?1:0); if(was<to) to--; if(to===was) return false;
+    edTouch(now); L.splice(was, 1); L.splice(to, 0, l); edShaped(now); return true;
   }
   function edKeyMove(dir){          // each picked keyframe changes places with the one beside it on its lane
     const now=trailNow(); if(!now||!now.move) return; const p=edKeysOr(now).filter(x=>!x.layer.locked); if(!p.length) return; const ids={}; p.forEach(x=>{ ids[x.key.id]=1; }); let moved=false;
@@ -2478,6 +2665,7 @@
     if(!$("screen-trail").classList.contains("active")||!TRAIL.data||e.defaultPrevented) return; const a=document.activeElement, typing=a&&(a.tagName==="TEXTAREA"||a.tagName==="SELECT"||a.isContentEditable||(a.tagName==="INPUT"&&!/^(checkbox|radio|button|range)$/.test(a.type)));
     if(typing||document.querySelector(".overlay.show, #ctx")||String(window.getSelection&&window.getSelection()||"")) return; const cmd=(/Mac|iPhone|iPad/.test(navigator.platform||"")?e.metaKey:e.ctrlKey), k=String(e.key||"").toLowerCase();
     if(cmd&&!e.shiftKey&&!e.altKey&&k==="c"){ if(edKeyCopy()) e.preventDefault(); }
+    else if(cmd&&!e.shiftKey&&!e.altKey&&k==="x"){ if(edKeyCut()) e.preventDefault(); }
     else if(cmd&&!e.altKey&&k==="v"){ if(edKeyPaste(e.shiftKey)) e.preventDefault(); }
     else if(e.altKey&&!cmd&&(k==="arrowleft"||k==="arrowright")){ e.preventDefault(); edKeyMove(k==="arrowleft"?-1:1); }
     else if(!cmd&&!e.altKey&&(k==="delete"||k==="backspace")&&ED.keys&&Object.keys(ED.keys).length){ e.preventDefault(); edKeysRemove(); }
@@ -2623,7 +2811,7 @@
       return "<div class='tv-lane"+(child?" child":"")+(sel?" sel":"")+"' data-ctx='layer' data-layer='"+esc(l.id)+"'><div class='hd'>"
         +ic(l.hidden?"eyeoff":"eye", "edSet('layers','"+esc(l.id)+"',{hidden:"+(!l.hidden)+"})", l.hidden?"Show this layer":"Hide this layer", l.hidden?"set":"dim")
         +ic("lock", "edSet('layers','"+esc(l.id)+"',{locked:"+(!l.locked)+"})", l.locked?"Unlock this layer":"Lock this layer", l.locked?"set":"dim")
-        +"<span class='dot' style='background:rgb("+hue+");'></span><span class='nm' style='cursor:pointer;' onclick=\"edSelect({kind:'layer',id:'"+esc(l.id)+"'})\" title='"+esc(l.type+(l.kind?" · "+l.kind:""))+"'>"+trailEsc(l.name||l.type)+"</span></div><div class='tv-track'>"+keys+"</div></div>";
+        +"<span class='dot' style='background:rgb("+hue+");'></span><span class='nm' title='"+esc(l.type+(l.kind?" · "+l.kind:""))+"'>"+trailEsc(l.name||l.type)+"</span></div><div class='tv-track'>"+keys+"</div></div>";
     };
     trails.forEach(t=>{
       const kids=layers.filter(l=>under[l.id]===t.i), open=!!ED.open[t.i], own=trailFields(t.text), get=k=>{ const p=own.find(x=>x[0]===k); return p?p[1]:null; };
@@ -2641,21 +2829,38 @@
     box.innerHTML=h+"<div id='trail-head' class='tv-head'></div>";
     // a press on a lane's frames goes to that frame and picks what is there; dragging on scrubs
     box.onpointerdown=e=>{
-      if(e.button!==0) return; const lane=e.target.closest(".tv-lane"), track=lane&&lane.querySelector(".tv-track, .tv-ruler"); if(!track||e.target.closest(".hd")) return;
+      if(e.button!==0) return; const lane=e.target.closest(".tv-lane"), track=lane&&lane.querySelector(".tv-track, .tv-ruler"); if(!track) return;
+      const live=$("trail-lanes"), rows=()=>Array.from(live.querySelectorAll(".tv-lane[data-layer]")), rowAt=y=>{ const R=rows(); let best=R[0]||null; R.forEach(r=>{ if(y>=r.getBoundingClientRect().top) best=r; }); return best; };
+      if(e.target.closest(".hd")){      // a layer's name: a press picks the layer and its keyframes; dragged up or down, the layer goes there
+        if(!lane.dataset.layer||e.target.closest(".tv-ic")) return; const id=lane.dataset.layer, y0=e.clientY; let moved=false, drop=null;
+        try{ live.setPointerCapture(e.pointerId); }catch(x){}
+        live.onpointermove=ev=>{ if(!moved&&Math.abs(ev.clientY-y0)<5) return; moved=true; const r=rowAt(ev.clientY); rows().forEach(x=>x.classList.remove("drop-above", "drop-below", "lift")); if(!r) return;
+          const me=rows().find(x=>x.dataset.layer===id); if(me) me.classList.add("lift"); const q=r.getBoundingClientRect(), after=ev.clientY>q.top+q.height/2; drop={ by:r.dataset.layer, after:after }; if(r.dataset.layer!==id) r.classList.add(after?"drop-below":"drop-above"); };
+        live.onpointerup=live.onpointercancel=ev=>{ live.onpointermove=live.onpointerup=live.onpointercancel=null; const add=ev.metaKey||ev.ctrlKey||ev.shiftKey;
+          if(moved&&drop&&ev.type==="pointerup"){ ED.sel={ kind:"layer", id:id }; if(!edLayerPlace(id, drop.by, drop.after)) trailLanes(); else trailVars(); } else if(!moved) edLayerPick(id, add); else trailLanes(); };
+        return;
+      }
       const to=ev=>{ const r=(box.querySelector(".tv-track")||track).getBoundingClientRect(); return 1+Math.floor(Math.max(0, Math.min(0.9999, (ev.clientX-r.left)/r.width))*N); };
       TRAIL.frame=Math.max(1, Math.min(TRAIL.most||1, to(e)));
-      let dragKey=null;
+      let dragKey=null; const n0=TRAIL.frame, lid0=lane.dataset.layer||null, adding=e.metaKey||e.ctrlKey||e.shiftKey;
       { const key=e.target.closest(".tv-key"), id=key&&lane.dataset.layer?key.dataset.key:null, lid=lane.dataset.layer, was=!!(id&&ED.keys&&ED.keys[id]), anchor=ED.keyAnchor; ED.keys=ED.keys||{};
         // which keyframes are picked: this one; with cmd held this one too (or no longer); with shift held every one from the last picked on this lane to this one. a press on one already picked keeps them, to drag
         if(id&&e.shiftKey&&anchor&&anchor.layer===lid){ const K=(edLayer(trailNow().move, lid)||{ keyframes:[] }).keyframes, a=K.findIndex(q=>q.id===anchor.id), b=K.findIndex(q=>q.id===id); if(a>=0&&b>=0){ ED.keys={}; for(let i=Math.min(a, b);i<=Math.max(a, b);i++) ED.keys[K[i].id]=1; } }
         else if(id&&(e.metaKey||e.ctrlKey||e.shiftKey)){ if(was) delete ED.keys[id]; else ED.keys[id]=1; ED.keyAnchor={ layer:lid, id:id }; }
         else if(id){ if(was) dragKey=id; else { ED.keys={}; ED.keys[id]=1; } ED.keyAnchor={ layer:lid, id:id }; }
         else ED.keys={}; }
+      const base=Object.assign({}, ED.keys);
       if(lane.dataset.layer) ED.sel={ kind:"layer", id:lane.dataset.layer }; else if(lane.dataset.trail!==undefined) ED.sel={ kind:"trail", entry:+lane.dataset.trail };
       if(ED.sel&&ED.sel.kind==="trail"&&ED.sel.entry!==TRAIL.entry){ const keep=TRAIL.frame; trailPick(ED.sel.entry); trailSeek(keep); } else { trailVars(); trailLanes(); trailStage(); }
-      const live=$("trail-lanes"); live.setPointerCapture(e.pointerId); live.onpointermove=ev=>{ const n=to(ev);
+      let swept=false;
+      try{ live.setPointerCapture(e.pointerId); }catch(x){} live.onpointermove=ev=>{ const n=to(ev);
         if(dragKey){ const L=edLayer(trailNow().move, lane.dataset.layer), k=L&&L.keyframes.find(q=>q.id===dragKey); if(!k||L.locked) return; const i=L.keyframes.indexOf(k);      // (a picked keyframe dragged goes along its lane, a place at a time as the pointer passes its neighbour)
           if(n-1<k.start&&i>0) edKeyMove(-1); else if(n-1>=k.start+k.length&&i<L.keyframes.length-1) edKeyMove(1); return; }
+        if(lid0){         // dragged across a layer's frames: every keyframe the sweep touches is picked, on every lane from the one pressed to the one the pointer is over
+          const R=rows(), a=R.findIndex(r=>r.dataset.layer===lid0), r=rowAt(ev.clientY), b=r?R.indexOf(r):a; if(a<0) return; if(!swept&&n===n0&&b===a) return; swept=true;
+          const f1=Math.min(n0, n)-1, f2=Math.max(n0, n)-1, move=trailNow().move; ED.keys=adding?Object.assign({}, base):{};
+          for(let i=Math.min(a, b);i<=Math.max(a, b);i++){ const l=edLayer(move, R[i].dataset.layer); if(l) l.keyframes.forEach(k=>{ if(k.start<=f2&&k.start+k.length-1>=f1) ED.keys[k.id]=1; }); }
+          live.querySelectorAll(".tv-key").forEach(el=>el.classList.toggle("picked", !!ED.keys[el.dataset.key])); return; }
         if(n!==TRAIL.frame){ trailSeek(n); if(ED.sel&&ED.sel.kind==="layer") trailVars(); } };
       live.onpointerup=live.onpointercancel=()=>{ live.onpointermove=null; trailLanes(); };
     };
@@ -3536,8 +3741,8 @@
   function hxMoved(){ if(HX.pop&&hxEls().ta.selectionStart!==HX.pop.at) hxPopShut(); hxSig(); }
   window.hxState = function(){ return { probs:HX.probs, pop:HX.pop?HX.pop.items.slice(0, 12).map(x=>x.n):null, of:HX.pop?HX.pop.of:"", self:HX.selfTy, api:!!HX.api }; };   // test hook
   function trailReload(){ if(TRAIL.data) ipcSend("@@trail:reload:"+JSON.stringify({ project:TRAIL.data.path, also:TRAIL.also })); }
-  function trailToggleOnion(){ TRAIL.onion=!TRAIL.onion; trailSwitch("trail-onion", TRAIL.onion); try{ localStorage.setItem("peptide.editor.onion", TRAIL.onion?"1":""); }catch(x){} trailStage(); }
-  try{ if(localStorage.getItem("peptide.editor.onion")){ TRAIL.onion=true; setTimeout(()=>trailSwitch("trail-onion", true), 0); } }catch(x){}
+  function trailToggleOnion(){ TRAIL.onion=!TRAIL.onion; trailSwitch("trail-onion", TRAIL.onion); try{ prefSet("peptide.editor.onion", TRAIL.onion?"1":""); }catch(x){} trailStage(); }
+  try{ if(prefGet("peptide.editor.onion")){ TRAIL.onion=true; setTimeout(()=>trailSwitch("trail-onion", true), 0); } }catch(x){}
   function trailOnion(ctx, move, f, Z, ox, oy, dpr){ if(!TRAIL.onion) return; if(f>0) trailPose(ctx, move, f-1, Z, ox, oy, dpr, 0.3); if(f+1<move.total) trailPose(ctx, move, f+1, Z, ox, oy, dpr, 0.16); }
   function trailToggleGrid(){ TRAIL.grid=!TRAIL.grid; trailSwitch("trail-grid", TRAIL.grid); trailDraw(); }
   window.addEventListener("resize", ()=>{ dkLay(); });
@@ -3547,7 +3752,7 @@
   // picture (onTrailEngine). nothing of the game is redone on this page for it.
   // the Game switch: on, the game draws what is open and draws it again on every change; off, its frames are put away
   function trailToggleGame(){
-    TRAIL.gameOn=!TRAIL.gameOn; $("trail-src-game").classList.toggle("on", TRAIL.gameOn); $("trail-src-draft").classList.toggle("on", !TRAIL.gameOn);
+    TRAIL.gameOn=!TRAIL.gameOn; trailSegs();
     if(TRAIL.gameOn) trailGame(); else { TRAIL.game={}; trailDraw(); }
   }
   function trailGame(){
@@ -3739,6 +3944,7 @@
     const d=TRAIL.data, cv=$("trail-stage"), now=trailNow(); if(!cv) return; const ctx=cv.getContext("2d"), dpr=window.devicePixelRatio||1;
     const W=cv.clientWidth||600, H=cv.clientHeight||400; cv.width=W*dpr; cv.height=H*dpr; ctx.setTransform(dpr,0,0,dpr,0,0); ctx.imageSmoothingEnabled=false;
     ctx.fillStyle=TRAIL_PAPER; ctx.fillRect(0,0,W,H); if(!d||!now||!now.move){ $("trail-time-label").textContent=""; return; }
+    if(TRAIL.liveOn){ if(GAMEVIEW.mac) ctx.clearRect(0,0,W,H); return; }        // (the game's own picture is the stage while it plays the move: nothing of the page's is drawn over it)
     const move=now.move, size=((d.run||{}).stats||{}).baseScaleX||1, game=TRAIL.game[now.name], sim=now.entry&&TRAIL.run?TRAIL.sims[TRAIL.entry]:null;
     // how long the timeline is: the animation, and the frames after it that either drawing has
     const most=Math.max(move.total, game?game.frames.reduce((m,f)=>Math.max(m,f.frame), 0):0, sim?sim.frames.length:0);
@@ -4173,8 +4379,6 @@
       "s-output": ".\\characters", "c-output": ".\\characters",
       "c-input": "…\\mario.ssf", "c-misc": "auto-detect (…\\misc.ssf)",
       "c-game": "the SSF2 path in Setup (C:\\Program Files (x86)\\Super Smash Flash 2 Beta)",
-      "f-export-project": "…\\mario\\mario.fraytools", "f-render-project": "…\\mario\\mario.fraytools",
-      "f-harness-project": "…\\mario\\mario.fraytools", "f-render-out": "…\\mario.png",
     },
     linux: {
       "s-fraymakers": "~/.local/share/Steam/steamapps/common/Fraymakers",
@@ -4281,7 +4485,8 @@
     fillPicks();
     showQuickSummary();
   };
-  window.onProjects=function(list){ launchProjects=(list||[]).map(p=>({char:p.char, project:p.project||p.path})); fillPicks(currentPicks()); showQuickSummary(); };
+  window.onProjects=function(list){ launchProjects=(list||[]).map(p=>({char:p.char, project:p.project||p.path})); fillPicks(currentPicks()); showQuickSummary();
+    if(TEST.want){ const sel=$("pick-p1"), want=TEST.want; TEST.want=null; if(sel&&[].some.call(sel.options, o=>o.value===want)){ sel.value=want; pickChanged("p1"); } } };
 
   // start the picked match: the console takes over while Fraymakers boots into it
   function startMatch(){
@@ -5357,45 +5562,18 @@
     $("c-result").appendChild(d);
   };
 
-  // ── FrayTools Hook screen ───────────────────────────────
-  function frayTab(name){
-    document.querySelectorAll("#screen-frayhook .tab").forEach(t=>t.classList.toggle("active", t.dataset.tab===name));
-    document.querySelectorAll("#screen-frayhook .panel").forEach(p=>p.classList.remove("active"));
-    $("fp-"+name).classList.add("active");
-  }
-  // the built-in packer: the package from the project's library, written to its publish folders
-  function runPack(){
-    const e=$("f-export-project"); const project = e ? e.value.trim() : "";
-    if(!project){ showResult("p-result","Pick a .fraytools project first.","warn"); return; }
-    $("p-bar").classList.add("show"); $("p-result").innerHTML="";
-    ipcSend("@@pack:"+JSON.stringify({project}));
-  }
-  // publish from anywhere (home, the connection menu): pick the project, then pack it
-  function publishPick(){
-    pickFileCb("fraytools",(path)=>{
-      if(!path) return;
-      showScreen("publish");
-      const e=$("f-export-project"); if(e) e.value=path;
-      runPack();
-    });
-  }
-  // which screen a FrayTools job reports to: its publish on the Publish screen, the rest on the Hook
-  let frayOut="f";
-  function runFray(action){
-    const g=(id)=>{ const e=$("f-"+action+"-"+id); return e?e.value.trim():""; };
-    const payload = {project:g("project")};
-    if(action!=="export"){ payload.entity=g("entity"); payload.out=g("out"); }
-    if(action==="harness"){ payload.animation=g("animation"); payload.frame=g("frame"); }
-    frayOut = action==="export" ? "p" : "f";
-    if(!payload.project){ showResult(frayOut+"-result","Pick a .fraytools project first.","warn"); return; }
-    $(frayOut+"-bar").classList.add("show"); $(frayOut+"-result").innerHTML="";
-    ipcSend("@@fray:"+action+":"+JSON.stringify(payload));
-  }
+  // ── jobs on a project (the packer's publish, and FrayTools' own publish, render and box read): run from the editor's
+  // menus for the open project, or for one picked; what a job says while it runs shows where the user is, its result in a dialog
+  function jobSay(msg){ if($("screen-trail").classList.contains("active")) trailStatus(msg||"working…"); else if($("screen-console").classList.contains("active")&&msg) add("system", msg); }
+  function jobDone(ok, msg){ trailStatus(""); appAsk(ok?"Done":"It did not work", String(msg||""), [{ label:"Copy", quiet:true, act:()=>ctxCopy(msg||"") }, { label:"Close", primary:true }]); }
+  function runPack(project){ if(!project) return; jobSay("publishing…"); ipcSend("@@pack:"+JSON.stringify({ project:project })); }
+  function publishPick(){ pickFileCb("fraytools", path=>{ if(path) runPack(path); }); }
+  function runFray(action, payload){ if(!payload||!payload.project) return; jobSay("asking FrayTools…"); ipcSend("@@fray:"+action+":"+JSON.stringify(payload)); }
   window.onFrayProgress = function(msg){
     // An inline publish from the "isn't built yet" modal narrates into the spinner,
     // not the (hidden) Hook screen result line.
     if(pendingBuildBoot){ if(msg) mMsg.textContent=msg; return; }
-    showResult(frayOut+"-result", msg||"Running…");
+    jobSay(msg||"running…");
   };
   // the not-built prompt's publish finished: on success the boot picks back up (READY spawns
   // into the chat); on failure the prompt comes back so they can retry or cancel
@@ -5411,21 +5589,17 @@
   }
   window.onFrayResult = function(ok, msg){
     if(pendingBuildBoot){ buildBootDone(ok, msg); return; }
-    $(frayOut+"-bar").classList.remove("show");
-    showResult(frayOut+"-result", msg, ok?"ok":"warn");
+    jobDone(ok, msg);
   };
   // the built-in packer's progress and result: on the Publish screen, or, when the not-built
   // prompt asked for it, straight on into the boot
   window.onPackProgress = function(msg){
     if(pendingBuildBoot){ if(msg) mMsg.textContent=msg; return; }
-    showResult("p-result", msg||"Publishing…");
+    jobSay(msg||"publishing…");
   };
   window.onPackResult = function(ok, msg){
     if(pendingBuildBoot){ buildBootDone(ok, msg); return; }
-    $("p-bar").classList.remove("show");
-    // published with warnings (a sprite drawn as the placeholder) reads as a warning, one per line
-    const warned = ok && (msg||"").indexOf("\nWarning:") >= 0;
-    showResult("p-result", msg, ok && !warned ? "ok" : "warn");
+    jobDone(ok, msg);
   };
 
   function showResult(id, text, kind){
