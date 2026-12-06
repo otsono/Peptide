@@ -49,6 +49,22 @@ cp -R crates/ssf2-converter/runtime/. "$DATA/runtime/"
 mkdir -p "$DATA/injections"
 cp -R injections/built-in "$DATA/injections/"
 
+# ---- the icon and a desktop entry, so a launcher and the taskbar show Peptide's icon. copy
+# peptide.desktop to ~/.local/share/applications/ and peptide.png to
+# ~/.local/share/icons/hicolor/256x256/apps/ to put it in the app menu.
+cp assets/icon/peptide-256.png "$OUT/peptide.png"
+cat > "$OUT/peptide.desktop" <<DESKTOP
+[Desktop Entry]
+Type=Application
+Name=Peptide
+Comment=Fraymakers and SSF2 modding toolkit
+Exec=$(cd "$OUT" && pwd)/$BIN
+Icon=peptide
+StartupWMClass=peptide
+Categories=Development;Game;
+Terminal=false
+DESKTOP
+
 cat <<DONE
 
 Build complete. Linux files staged in:

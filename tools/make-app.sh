@@ -46,6 +46,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundleShortVersionString</key><string>$VERSION</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleExecutable</key><string>$BIN</string>
+  <key>CFBundleIconFile</key><string>peptide</string>
   <key>LSMinimumSystemVersion</key><string>11.0</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>CFBundleURLTypes</key>
@@ -66,6 +67,9 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </dict>
 </plist>
 PLIST
+
+# ---- the icon (assets/icon, made by tools/make-icons.sh) ----
+cp assets/icon/peptide.icns "$APP/Contents/Resources/peptide.icns"
 
 # ---- the single peptide binary is the bundle executable ----
 cp "build/release/$BIN" "$APP/Contents/MacOS/$BIN"

@@ -41,8 +41,9 @@ _conn.dat
 hlboot*
 eng.log
 # Peptide render/harness PNG dumps (converter sprite PNGs live under characters/,
-# already ignored above). No source PNGs are tracked in this repo.
+# already ignored above). the app icon's PNGs are the only ones tracked.
 *.png
+!assets/icon/*.png
 
 # engine RE notes (compliance: never tracked)
 docs/*.local.md
