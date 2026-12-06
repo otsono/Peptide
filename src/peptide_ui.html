@@ -2058,7 +2058,7 @@
       else if(now.entry) items.push({ label:"Trail settings", act:()=>edSelect({ kind:"trail", entry:TRAIL.entry }) }, { sep:1 });
       items.push({ label:"Play this in the running game", act:()=>trailLive(false, false) },
         { label:"Box geometry via FrayTools", act:()=>{ const f=(d.files||[]).find(x=>x.kind==="entity"&&x.path.split("/").pop()===move.entity+".entity"); if(f) runFray("harness", { project:d.path, entity:f.path.replace(/^library\//, ""), animation:move.name, frame:String(Math.max(0, TRAIL.frame-1)) }); } }, { sep:1 });
-      items.push({ title:"Stage" }, { label:"Grid", on:TRAIL.grid, act:()=>trailToggleGrid() }, stageOpen()?{ label:"Rounded death bounds", on:!!TRAIL.roundDeath, act:()=>trailToggleRoundDeath() }:null, stageOpen()?{ label:"Game camera limits", on:!!TRAIL.camLock, act:()=>trailToggleCamLock() }:null, stageOpen()?{ label:"Blur around the stage", on:!!TRAIL.blurOut, act:()=>trailToggleBlurOut() }:null, { label:"Draft: drawn here, at once", on:!TRAIL.gameOn, act:()=>trailSource(false) }, { label:"Game: drawn by the game", on:TRAIL.gameOn, act:()=>trailSource(true) },
+      items.push({ title:"Stage" }, { label:"Grid", on:TRAIL.grid, act:()=>trailToggleGrid() }, stageOpen()?{ label:"Rounded camera bounds", on:!!TRAIL.roundCam, act:()=>trailToggleRoundCam() }:null, stageOpen()?{ label:"Game camera limits", on:!!TRAIL.camLock, act:()=>trailToggleCamLock() }:null, stageOpen()?{ label:"Continue the backdrop", on:!!TRAIL.bgRun, act:()=>trailToggleBgRun() }:null, { label:"Draft: drawn here, at once", on:!TRAIL.gameOn, act:()=>trailSource(false) }, { label:"Game: drawn by the game", on:TRAIL.gameOn, act:()=>trailSource(true) },
         { label:"Every frame side by side", on:TRAIL.tiles, act:()=>trailToggleTiles() }, { sep:1 }, { label:TRAIL.playing?"Pause":"Play", act:()=>trailPlay() }, { label:"Sounds", on:!TRAIL.mute, act:()=>{ TRAIL.mute=!TRAIL.mute; } }, { label:"Sounds inside conditions too", on:!!TRAIL.sndAll, off:!!TRAIL.mute, act:()=>{ TRAIL.sndAll=!TRAIL.sndAll; trailLanes(); if(TRAIL.playing) sndReady(); } },
         hit?{ label:"Copy this place", hint:Math.round(hit.at[0])+", "+Math.round(hit.at[1]), act:()=>ctxCopy(Math.round(hit.at[0]*100)/100+", "+Math.round(hit.at[1]*100)/100) }:null);
       return items;
@@ -2468,7 +2468,7 @@
   function trailViewItems(){
     const t=trailTabsState();
     return [{ title:"Library's tabs" }].concat(TRAIL_TABS.map(x=>({ label:x[1], on:!!t.open[x[0]], act:()=>trailTabFlip(x[0]) })),
-      [{ sep:1 }], dkPanelItems(), [{ sep:1 }, { title:"Stage" }, { label:"Grid", on:TRAIL.grid, act:()=>trailToggleGrid() }, { label:"Onion skin", on:!!TRAIL.onion, act:()=>trailToggleOnion() }].concat(stageOpen()?[{ label:"Rounded death bounds", on:!!TRAIL.roundDeath, act:()=>trailToggleRoundDeath() }, { label:"Game camera limits", on:!!TRAIL.camLock, act:()=>trailToggleCamLock() }, { label:"Blur around the stage", on:!!TRAIL.blurOut, act:()=>trailToggleBlurOut() }]:[]));
+      [{ sep:1 }], dkPanelItems(), [{ sep:1 }, { title:"Stage" }, { label:"Grid", on:TRAIL.grid, act:()=>trailToggleGrid() }, { label:"Onion skin", on:!!TRAIL.onion, act:()=>trailToggleOnion() }].concat(stageOpen()?[{ label:"Rounded camera bounds", on:!!TRAIL.roundCam, act:()=>trailToggleRoundCam() }, { label:"Game camera limits", on:!!TRAIL.camLock, act:()=>trailToggleCamLock() }, { label:"Continue the backdrop", on:!!TRAIL.bgRun, act:()=>trailToggleBgRun() }]:[]));
   }
   function trailViewMenu(el){ const r=el.getBoundingClientRect(); setTimeout(()=>ctxOpen({ clientX:r.left, clientY:r.bottom+4 }, trailViewItems()), 0); }
   dkStart(); trailTabs();
@@ -3800,8 +3800,8 @@
       if(l.type==="COLLISION_BOX"){
         if(!sel&&l.kind&&trail.indexOf(trailBoxKey(l.kind))>=0) return;
         const c=edCorners(s).map(at); ctx.beginPath();
-        if(l.kind==="DEATH_BOX"&&TRAIL.roundDeath){ const xs=c.map(p=>p[0]), ys=c.map(p=>p[1]), x0=Math.min.apply(null, xs), y0=Math.min.apply(null, ys), w=Math.max.apply(null, xs)-x0, h=Math.max.apply(null, ys)-y0;
-          ctx.roundRect(x0, y0, w, h, Math.min(w, h)*0.12); }      // (the death box as a rounded box around its extent)
+        if(l.kind==="CAMERA_BOX"&&TRAIL.roundCam&&stageOpen()){ const xs=c.map(p=>p[0]), ys=c.map(p=>p[1]), x0=Math.min.apply(null, xs), y0=Math.min.apply(null, ys), w=Math.max.apply(null, xs)-x0, h=Math.max.apply(null, ys)-y0;
+          ctx.roundRect(x0, y0, w, h, stageRound(w, h)); }      // (the camera box, the backdrop's bounds, with rounded corners)
         else { c.forEach((p,i)=>{ if(i) ctx.lineTo(p[0],p[1]); else ctx.moveTo(p[0],p[1]); }); ctx.closePath(); }
         ctx.fillStyle="rgba("+hue+","+(sel?0.28:0.10)+")"; ctx.fill(); ctx.strokeStyle=sel?"#F2F0E8":"rgba("+hue+",.75)"; ctx.lineWidth=sel?2:1; ctx.stroke();
         if(sel){ c.forEach(p=>{ ctx.fillStyle="#F2F0E8"; ctx.fillRect(p[0]-3, p[1]-3, 6, 6); }); more(l, k, edCorners(s)); }
@@ -4512,15 +4512,15 @@
   window.hxState = function(){ return { probs:HX.probs, pop:HX.pop?HX.pop.items.slice(0, 12).map(x=>x.n):null, of:HX.pop?HX.pop.of:"", self:HX.selfTy, api:!!HX.api }; };   // test hook
   function trailReload(){ if(TRAIL.data) ipcSend("@@trail:reload:"+JSON.stringify({ project:TRAIL.data.path, also:TRAIL.also })); }
   function trailToggleOnion(){ TRAIL.onion=!TRAIL.onion; trailSwitch("trail-onion", TRAIL.onion); try{ prefSet("peptide.editor.onion", TRAIL.onion?"1":""); }catch(x){} trailStage(); }
-  // a stage's death box drawn as a rounded box (off: the plain box, like every other kind)
-  function trailToggleRoundDeath(){ TRAIL.roundDeath=!TRAIL.roundDeath; try{ prefSet("peptide.editor.roundDeath", TRAIL.roundDeath?"":"off"); }catch(x){} trailStage(); }
-  try{ TRAIL.roundDeath=prefGet("peptide.editor.roundDeath")!=="off"; }catch(x){ TRAIL.roundDeath=true; }
+  // a stage's camera box (the backdrop's bounds) with rounded corners (off: square)
+  function trailToggleRoundCam(){ TRAIL.roundCam=!TRAIL.roundCam; try{ prefSet("peptide.editor.roundCam", TRAIL.roundCam?"":"off"); }catch(x){} trailStage(); }
+  try{ TRAIL.roundCam=prefGet("peptide.editor.roundCam")!=="off"; }catch(x){ TRAIL.roundCam=true; }
   // a stage's view held to what the game's camera does (off: panned and zoomed freely)
   function trailToggleCamLock(){ TRAIL.camLock=!TRAIL.camLock; try{ prefSet("peptide.editor.camLock", TRAIL.camLock?"":"off"); }catch(x){} trailStage(); }
   try{ TRAIL.camLock=prefGet("peptide.editor.camLock")!=="off"; }catch(x){ TRAIL.camLock=true; }
-  // around a stage's view: the stage blurred (off: darkened)
-  function trailToggleBlurOut(){ TRAIL.blurOut=!TRAIL.blurOut; try{ prefSet("peptide.editor.blurOut", TRAIL.blurOut?"":"off"); }catch(x){} trailStage(); }
-  try{ TRAIL.blurOut=prefGet("peptide.editor.blurOut")!=="off"; }catch(x){ TRAIL.blurOut=true; }
+  // past a stage's camera box: the backdrop's colours running on (off: darkened)
+  function trailToggleBgRun(){ TRAIL.bgRun=!TRAIL.bgRun; try{ prefSet("peptide.editor.bgRun", TRAIL.bgRun?"":"off"); }catch(x){} trailStage(); }
+  try{ TRAIL.bgRun=prefGet("peptide.editor.bgRun")!=="off"; }catch(x){ TRAIL.bgRun=true; }
   try{ if(prefGet("peptide.editor.onion")){ TRAIL.onion=true; setTimeout(()=>trailSwitch("trail-onion", true), 0); } }catch(x){}
   function trailOnion(ctx, move, f, Z, ox, oy, dpr){ if(!TRAIL.onion) return; if(f>0) trailPose(ctx, move, f-1, Z, ox, oy, dpr, 0.3); if(f+1<move.total) trailPose(ctx, move, f+1, Z, ox, oy, dpr, 0.16); }
   function trailToggleGrid(){ TRAIL.grid=!TRAIL.grid; trailSwitch("trail-grid", TRAIL.grid); trailDraw(); }
@@ -4875,26 +4875,48 @@
   // what the game can show: outside the camera box dimmed, the game's view (zoom 1) framed where its camera would be for this one,
   // and a side of the box red while the view is past where the camera stops on that side (the backgrounds are held there)
   function stageReach(ctx, cam, view, Z, ox, oy, W, H){
-    const b=cam.box, x0=ox+b.x0*Z, y0=oy+b.y0*Z, x1=ox+b.x1*Z, y1=oy+b.y1*Z, hit=(view&&view.hit)||{}, s=cam.s||1;
-    // what is around: the game's view while held to its camera, else the camera box
-    const ar=cam.held&&view?[ox+(view.cx-cam.vw*s/2)*Z, oy+(view.cy-cam.vh*s/2)*Z, cam.vw*s*Z, cam.vh*s*Z]:[x0, y0, x1-x0, y1-y0];
-    ctx.save(); ctx.beginPath(); ctx.rect(0, 0, W, H); ctx.rect(ar[0], ar[1], ar[2], ar[3]);
-    if(TRAIL.blurOut){ ctx.save(); ctx.clip("evenodd"); stageBlurred(ctx, W, H); ctx.fillStyle="rgba(10,10,9,.18)"; ctx.fillRect(0, 0, W, H); ctx.restore(); }      // (the stage, out of focus)
-    else { ctx.fillStyle="rgba(10,10,9,.45)"; ctx.fill("evenodd"); if(cam.held&&view){ ctx.beginPath(); ctx.rect(0, 0, W, H); ctx.rect(x0, y0, x1-x0, y1-y0); ctx.fill("evenodd"); } }
+    const b=cam.box, x0=ox+b.x0*Z, y0=oy+b.y0*Z, x1=ox+b.x1*Z, y1=oy+b.y1*Z, hit=(view&&view.hit)||{}, s=cam.s||1, r=stageRound(x1-x0, y1-y0);
+    const boxPath=()=>{ if(r) ctx.roundRect(x0, y0, x1-x0, y1-y0, r); else ctx.rect(x0, y0, x1-x0, y1-y0); };
+    ctx.save();
+    // outside the camera box: darkened (lightly over the backdrop running on)
+    ctx.fillStyle=cam.filled?"rgba(10,10,9,.3)":"rgba(10,10,9,.45)"; ctx.beginPath(); ctx.rect(0, 0, W, H); boxPath(); ctx.fill("evenodd");
+    // held to the game's camera: outside its view darkened too
+    if(cam.held&&view){ ctx.fillStyle="rgba(10,10,9,.35)"; ctx.beginPath(); ctx.rect(0, 0, W, H); ctx.rect(ox+(view.cx-cam.vw*s/2)*Z, oy+(view.cy-cam.vh*s/2)*Z, cam.vw*s*Z, cam.vh*s*Z); ctx.fill("evenodd"); }
     const red=getComputedStyle(document.documentElement).getPropertyValue("--red").trim()||"#FF6961";
-    [["l", x0, y0, x0, y1], ["r", x1, y0, x1, y1], ["t", x0, y0, x1, y0], ["b", x0, y1, x1, y1]].forEach(([k, a, c, d, e])=>{ if(!hit[k]) return;
+    [["l", x0, y0+r, x0, y1-r], ["r", x1, y0+r, x1, y1-r], ["t", x0+r, y0, x1-r, y0], ["b", x0+r, y1, x1-r, y1]].forEach(([k, a, c, d, e])=>{ if(!hit[k]) return;
       ctx.beginPath(); ctx.moveTo(a, c); ctx.lineTo(d, e); ctx.strokeStyle=red; ctx.lineWidth=3; ctx.stroke(); });
     if(view){ const fx=ox+(view.cx-cam.vw*s/2)*Z, fy=oy+(view.cy-cam.vh*s/2)*Z; ctx.setLineDash([6, 5]); ctx.strokeStyle="rgba(242,240,232,.6)"; ctx.lineWidth=1;
       ctx.strokeRect(Math.round(fx)+.5, Math.round(fy)+.5, Math.round(cam.vw*s*Z), Math.round(cam.vh*s*Z)); }
     ctx.restore();
   }
-  // the stage drawn so far, out of focus: shrunk and grown back smoothly (the same everywhere, with no filter support needed)
-  function stageBlurred(ctx, W, H){
-    const cv=ctx.canvas, k=10, a=document.createElement("canvas"), b=document.createElement("canvas");
-    a.width=Math.max(1, Math.round(W/k*2)); a.height=Math.max(1, Math.round(H/k*2)); b.width=Math.max(1, Math.round(W/k)); b.height=Math.max(1, Math.round(H/k));
-    const ac=a.getContext("2d"), bc=b.getContext("2d"); ac.imageSmoothingEnabled=bc.imageSmoothingEnabled=true; ac.imageSmoothingQuality=bc.imageSmoothingQuality="high";
-    ac.drawImage(cv, 0, 0, a.width, a.height); bc.drawImage(a, 0, 0, b.width, b.height); ac.clearRect(0, 0, a.width, a.height); ac.drawImage(b, 0, 0, a.width, a.height);
-    const was=ctx.imageSmoothingEnabled; ctx.imageSmoothingEnabled=true; ctx.imageSmoothingQuality="high"; ctx.drawImage(a, 0, 0, W, H); ctx.imageSmoothingEnabled=was;
+  // a camera box's corner radius, on screen (0: square corners)
+  function stageRound(w, h){ return TRAIL.roundCam?Math.max(0, Math.min(w, h)*0.08):0; }
+  // the backdrop runs on: the back backgrounds, drawn on a layer of their own, are found where they end, and past that
+  // their own edge colours carry on outward (each side its edge, each corner its corner) across the whole view
+  function stageBackdropRun(ctx, lay, W, H, dpr){
+    const cv=lay.canvas, k=8, a=document.createElement("canvas"); a.width=Math.max(1, Math.ceil(cv.width/k)); a.height=Math.max(1, Math.ceil(cv.height/k));
+    const ac=a.getContext("2d"); ac.drawImage(cv, 0, 0, a.width, a.height); const px=ac.getImageData(0, 0, a.width, a.height).data;
+    let x0=a.width, y0=a.height, x1=-1, y1=-1;
+    for(let y=0;y<a.height;y++) for(let x=0;x<a.width;x++) if(px[(y*a.width+x)*4+3]>200){ if(x<x0) x0=x; if(x>x1) x1=x; if(y<y0) y0=y; if(y>y1) y1=y; }
+    if(x1<0) return false; if(x1-x0>2){ x0++; x1--; } if(y1-y0>2){ y0++; y1--; }      // (one cell in from where they end: the edge's own colour, not its fade)
+    const u=k/dpr, R={ x:x0*u, y:y0*u, w:(x1-x0+1)*u, h:(y1-y0+1)*u }, X1=R.x+R.w, Y1=R.y+R.h;      // (where they end, on screen)
+    // the backdrop averaged to a few cells, its edge cells carried out as far as the view goes, then grown back smoothly:
+    // the colours fade into one another with no seams
+    const n=12, sw=Math.max(2, Math.round(n*Math.min(1, R.w/R.h))), sh=Math.max(2, Math.round(n*Math.min(1, R.h/R.w))), cw=R.w/sw, ch=R.h/sh;
+    const sm=document.createElement("canvas"); sm.width=sw; sm.height=sh; const sc=sm.getContext("2d"); sc.imageSmoothingEnabled=true; sc.imageSmoothingQuality="high";
+    sc.drawImage(cv, R.x*dpr, R.y*dpr, R.w*dpr, R.h*dpr, 0, 0, sw, sh);
+    const pl=Math.ceil(R.x/cw)+1, pr=Math.ceil((W-X1)/cw)+1, pt=Math.ceil(R.y/ch)+1, pb=Math.ceil((H-Y1)/ch)+1;
+    const ex=document.createElement("canvas"); ex.width=sw+pl+pr; ex.height=sh+pt+pb; const ec=ex.getContext("2d"); ec.imageSmoothingEnabled=false;
+    const put=(sx, sy, w, h, dx, dy, dw, dh)=>{ if(dw>0&&dh>0) ec.drawImage(sm, sx, sy, w, h, dx, dy, dw, dh); };
+    put(0, 0, sw, sh, pl, pt, sw, sh);
+    put(0, 0, 1, sh, 0, pt, pl, sh); put(sw-1, 0, 1, sh, pl+sw, pt, pr, sh); put(0, 0, sw, 1, pl, 0, sw, pt); put(0, sh-1, sw, 1, pl, pt+sh, sw, pb);
+    put(0, 0, 1, 1, 0, 0, pl, pt); put(sw-1, 0, 1, 1, pl+sw, 0, pr, pt); put(0, sh-1, 1, 1, 0, pt+sh, pl, pb); put(sw-1, sh-1, 1, 1, pl+sw, pt+sh, pr, pb);
+    // softened twice over (shrunk and grown back), so the bands each edge cell carries out melt into one another
+    let soft=ex; for(const f of [3, 3]){ const c=document.createElement("canvas"); c.width=Math.max(1, Math.round(soft.width/f)); c.height=Math.max(1, Math.round(soft.height/f));
+      const cc=c.getContext("2d"); cc.imageSmoothingEnabled=true; cc.imageSmoothingQuality="high"; cc.drawImage(soft, 0, 0, c.width, c.height); soft=c; }
+    ctx.save(); ctx.imageSmoothingEnabled=true; ctx.imageSmoothingQuality="high";
+    ctx.drawImage(soft, R.x-pl*cw, R.y-pt*ch, ex.width*cw, ex.height*ch);
+    ctx.restore(); return true;
   }
   // a background is the camera's: its own origin sits where the camera started (the camera box's centre) and moves by its share
   // (the pan multipliers) of how far the view is from there, at its own scale; one that repeats (a loop size on an axis with
@@ -4953,7 +4975,11 @@
       else if(r){ view.hit={ l:view.cx<r.x0, r:view.cx>r.x1, t:view.cy<r.y0, b:view.cy>r.y1 };      // (a side the view is past: the game's camera, and its backgrounds, stop there)
         view.cx=Math.max(r.x0, Math.min(r.x1, view.cx)); view.cy=Math.max(r.y0, Math.min(r.y1, view.cy)); view.sx=ox+view.cx*Z; view.sy=oy+view.cy*Z; } }
     const Zb=held?Z*cam.s:Z;      // (the game keeps its backgrounds at their screen size however far it zooms out)
-    if(bgs) bgs.filter(b=>!b.front).forEach(b=>stageBgDraw(ctx, b, n, Zb, ox, oy, dpr, view));
+    const back=bgs?bgs.filter(b=>!b.front):[], run=!!(TRAIL.bgRun&&cam&&cam.box&&back.length);
+    if(run){ const lc=document.createElement("canvas"); lc.width=cv.width; lc.height=cv.height; const lay=lc.getContext("2d"); lay.setTransform(dpr,0,0,dpr,0,0); lay.imageSmoothingEnabled=false;
+      back.forEach(b=>stageBgDraw(lay, b, n, Zb, ox, oy, dpr, view)); cam.filled=stageBackdropRun(ctx, lay, W, H, dpr);
+      ctx.save(); ctx.setTransform(1,0,0,1,0,0); ctx.drawImage(lc, 0, 0); ctx.restore(); }
+    else back.forEach(b=>stageBgDraw(ctx, b, n, Zb, ox, oy, dpr, view));
     ctx.save(); if(!bgs){ ctx.beginPath(); ctx.rect(x,y,w,h); ctx.clip(); }
     if(drawn) ctx.drawImage(drawn.im, x, y, w, h);
     else if(ran){

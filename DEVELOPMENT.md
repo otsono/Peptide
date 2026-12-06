@@ -394,11 +394,13 @@ the home screen's corner, and the connection sits over the test page's side. the
   (`stageCamera`). with "Game camera limits" on (View menu, the default) the stage view is the
   game's camera: it zooms in only to the stats' `minZoomHeight` and out only until its 640 by 360
   view fills the camera box on one side, and pans only where that view stays inside the box. the
-  backgrounds keep their screen size at any zoom, as the game draws them. outside the game's view
-  the stage is shown blurred ("Blur around the stage"; off, darkened), a dashed frame marks it, and a side of the box turns red while the view is stopped
+  backgrounds keep their screen size at any zoom, as the game draws them. past where the back
+  backgrounds end, their own edge colours run on softly across the view ("Continue the backdrop";
+  off, darkened), and outside the camera box (the backdrop's bounds, with "Rounded camera bounds"
+  its corners rounded) is dimmed. outside the game's view is darkened, a dashed frame marks it, and a side of the box turns red while the view is stopped
   against it (`stageReach`). this matches the game on Dream Land at zoom 1 and at full zoom-out.
   off, the view pans and zooms freely, with the backgrounds held where the zoom-1 camera would
-  stop. "Rounded death bounds" draws the `DEATH_BOX` as a rounded box. a stage opens framed on its
+  stop. a stage opens framed on its
   camera box. one
   that loops (`loopWidth`/`loopHeight` with `horizontalScroll`/`verticalScroll` on, or `BOUNDS`
   mode at its `originalBGWidth`/`Height`) repeats across the view (`stageBgs`, `stageBgDraw`). on a stage the picture pans at any zoom, by a drag
