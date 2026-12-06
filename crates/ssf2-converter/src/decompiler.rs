@@ -283,7 +283,7 @@ impl Expr {
                 //
                 // setYSpeed needs no wrap: there is no facing on the vertical axis.
                 match method.as_str() {
-                    "setXSpeed" | "setYSpeed" => {
+                    "setXSpeed" | "setYSpeed" if !AS_IS.with(|a| a.get()) => {
                         // SSF2's second argument says which SPACE the speed is in, and it is the
                         // whole question for direction: `false` means facing-relative, which is
                         // what Fraymakers speaks natively. Read it BEFORE dropping it -- FM's call
@@ -325,7 +325,7 @@ impl Expr {
                 // Check if obj is self and method is an API call
                 // a call on a sum keeps its brackets: `(i + 1).toString()` is not `i + 1.toString()`
                 let obj_str = obj.render_as_receiver();
-                if obj_str == "self" || obj_str == "this" {
+                if (obj_str == "self" || obj_str == "this") && !AS_IS.with(|a| a.get()) {
                     if let Some(entry) = lookup_api(method) {
                         let fm = entry.fm;
                         // A note rides INSIDE an expression, so it has to be a block
@@ -3059,6 +3059,18 @@ fn optional_params(params: &[String]) -> String {
 thread_local! {
     /// the method being decoded, for a diagnostic to name
     static CURRENT_METHOD: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+    /// the source's own calls are written as the source makes them (no Fraymakers names, no change
+    /// of a speed's facing): for keeping SSF2 code as SSF2 code
+    static AS_IS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// what `f` decompiles is written in the source's own names: a call reads as the source makes it,
+/// not as the Fraymakers call it becomes.
+pub fn as_is<T>(f: impl FnOnce() -> T) -> T {
+    let was = AS_IS.with(|a| a.replace(true));
+    let out = f();
+    AS_IS.with(|a| a.set(was));
+    out
 }
 
 pub fn decompile_method(
