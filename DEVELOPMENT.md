@@ -106,7 +106,7 @@ peptide/  (repo root — Cargo workspace; the `peptide` binary is the product)
 │   ├── config.rs              persisted config + env-override resolvers
 │   ├── platform.rs            FrayTools/Fraymakers path discovery + publish-folder editing
 │   ├── gui.rs                 webview glue (wry/tao): screen router IPC, boot flow
-│   ├── peptide_ui.html        the UI (home / setup / converter / frayhook / console / stage preview / animation editor)
+│   ├── peptide_ui.html        the UI (home / setup / converter / frayhook / console / animation editor)
 │   ├── trail_view.rs          `peptide trail-view` + the animation editor's reader and saver (layers, keyframes, boxes, trails)
 │   ├── fray_api.rs            `peptide fray-api`: the published scripting api, fetched from the community reference and kept in `~/.peptide/cache`
 │   ├── trail_engine.rs        `peptide trail-render`: the game draws a listed trail's move with its own display classes, frame by frame
@@ -334,22 +334,75 @@ the home screen's corner, and the connection sits over the test page's side. the
   on macOS the game's picture lies under the page (the page is see-through there, the window's own
   colour behind the rest), so it takes the whole stage and the stage's trays float over it. the
   trays are faint until the mouse nears them.
-  a strip under the game holds its options: the damage counters shown or hidden, and a record
-  button. while it records, each turn of the loop saves the match as the move begins and, as
-  the turn ends (or at once on stop), puts the match back there and plays the same frames again
-  in one step, the way an online match rolls back. the strip says how many frames and whether each fighter came out
-  as it did the first time (`trail_engine::live_record`, `rolled`); a difference reads DESYNC, with
-  what differed shown when pointed at or clicked. a difference is state the
-  fighter's scripts keep that a rollback does not put back. a stock fighter comes out the same.
-  the game reads a project's package once, so one saved since is only read by a game started
-  afresh: Live and Game end the kept game and start another when the project changed since it
-  was read (`read.json` beside the session holds what it read).
+  a strip under the game holds what is used most: the move's loop on or off, record, the
+  game's own collision boxes, the damage counters, and a gear for the rest (what the second
+  fighter does and the damage it starts at, how a recording rolls back, the controls).
+  a click on the game plays the fighter by hand: the keyboard and the first controller go to it
+  and nothing else in the app hears them until a click elsewhere or Escape, and the loop stands
+  aside until its button is pressed again (`live_by_hand`, `live_hold`; the page's `LIVE_MAP`).
+  what is held is written to the fighter at the start of every frame and kept by frame.
+  recording saves the match and rolls it back: put back to the state saved and played forward
+  again in one step, each replayed frame given the controls it was given first, then compared
+  with the first playing. whole turn rolls back once, over everything since the recording began
+  (in the loop, every turn as it ends); online style rolls back a few frames every few frames.
+  the strip says how many frames and whether each fighter came out the same; a difference reads
+  DESYNC, with what differed shown when pointed at or clicked (`live_record`, `rolled`,
+  `LIVE_SCRIPT`). a difference is state the fighter's scripts keep that a rollback does not put
+  back; the official template and a stock fighter come out the same.
+  the game reads a project's package once, so one saved since is forgotten by the game and read
+  again by the next match (`forget`; `read.json` beside the session holds what it read): a save
+  is in Live in a few seconds, with no restart.
+  no pause or frame step: the game offers none to a match started this way.
+  the strip's first switch is which game plays it. SSF2 plays the fighter the project was
+  converted from, the same move by the name the conversion recorded for it, on a stage of its
+  own, with the loop, hand play, the second fighter and its starting damage
+  (`trail_engine::live_start_ssf2`, a kept `peptide ssf2 session` beside the Fraymakers one). its
+  picture is shared the same way by a second library (`src/frametap/airtap.m`), with the patched
+  copy told to draw through the graphics card. SSF2 cannot save a match and put it back, so
+  nothing is recorded there; its boxes and the second fighter's behaviour have no switch.
+- **native projects** -- a project is always in the one format the editor works on; what
+  differs is its code, and `peptide.json` in its folder says which game it is native to
+  (`src/native_project.rs`). `peptide import <file.ssf>` (the import screen's first choice) makes
+  one native to SSF2: the structure converted, the package's own classes as its scripts
+  (`library/scripts/Source`, read-only for now), what the package declares as numbers
+  (`library/stats/<fighter>.json`: its stats, each attack's boxes, each projectile's, in the
+  package's own names and units, written by `ssf2_converter::declared`), and the package kept in
+  `source/`. code and stats are translated only when the project is published for Fraymakers:
+  `pack` builds `build/fraymakers` from the project as it stands plus the translation (the code
+  from the kept package, the stats from the project's files; kept in `build/translated` and done
+  again when either changes), and packs that. `peptide convert` makes one native to Fraymakers, its code
+  translated at once, to be edited as Fraymakers scripts. Live starts in the game a project is
+  native to. publishing a project for SSF2 is not built: see `docs/STATUS.md`.
+  for running a package's code as script text in SSF2: `peptide ssf2 hook <package> <out> [list.json]`
+  puts an override point in every method of the package's own classes (the game's own classes are
+  left alone: its copy is the one that runs) and gives each class `__pg` / `__ps`, which the
+  interpreter falls back to for members the class keeps in its own namespaces. a method runs as
+  it is until a script is kept under its key (`abc_inject::hook_key`). `ssf2 decompile --source`
+  writes the source's own calls, not the Fraymakers names the converter writes.
 - **Import from SSF2** -- run a conversion in-process (a worker thread
   calling `run_conversion`), with a progress bar and a result panel.
 - **the editor** -- what a project opens in. its menus hold what were screens of their own:
   Export and Publish via FrayTools (File), Render via FrayTools on an entity, Box geometry
-  via FrayTools on the stage (the open animation and frame), and for a stage project Parallax
-  preview. a job's result comes up in a dialog (`runPack`, `runFray`, `jobDone`).
+  via FrayTools on the stage (the open animation and frame). a job's result comes up in a dialog
+  (`runPack`, `runFray`, `jobDone`). an animation of a stage entity (the entity whose type is
+  `STAGE`) is drawn with the stage's backgrounds: the `backgrounds` list of the StageStats the
+  manifest gives the stage, each an animation of the content it names, drawn behind the stage's
+  art (in front, when `foreground`), deepest `depth` first, at its `scaleMultiplier` and
+  `offsetX`/`offsetY`. a background belongs to the camera: its origin sits at the centre of the
+  stage's camera box (the `CAMERA_BOX` in its animation; else the camera's `startX`/`startY`), and
+  moves by its `xPanMultiplier`/`yPanMultiplier` share of how far the view is from there
+  (`stageCamera`). with "Game camera limits" on (View menu, the default) the stage view is the
+  game's camera: it zooms in only to the stats' `minZoomHeight` and out only until its 640 by 360
+  view fills the camera box on one side, and pans only where that view stays inside the box. the
+  backgrounds keep their screen size at any zoom, as the game draws them. outside the game's view
+  the stage is shown blurred ("Blur around the stage"; off, darkened), a dashed frame marks it, and a side of the box turns red while the view is stopped
+  against it (`stageReach`). this matches the game on Dream Land at zoom 1 and at full zoom-out.
+  off, the view pans and zooms freely, with the backgrounds held where the zoom-1 camera would
+  stop. "Rounded death bounds" draws the `DEATH_BOX` as a rounded box. a stage opens framed on its
+  camera box. one
+  that loops (`loopWidth`/`loopHeight` with `horizontalScroll`/`verticalScroll` on, or `BOUNDS`
+  mode at its `originalBGWidth`/`Height`) repeats across the view (`stageBgs`, `stageBgDraw`). on a stage the picture pans at any zoom, by a drag
+  on empty stage or the wheel, so the layers slide against each other as in the game.
   open a `.fraytools` project and work on its animations the way
   FrayTools does, on the project's own files. the stage sits in the middle and five panels dock
   round it: Library, Timeline, Properties, Script, Console. each has a title bar with a small x
@@ -387,10 +440,33 @@ the home screen's corner, and the connection sits over the test page's side. the
   the editor is up, with Cmd/Ctrl+S and Cmd/Ctrl+E (and the File menu on macOS). the Library panel has two
   tabs, Library and Animations: each closes on its x and comes back from the View menu (which
   ones are open is
-  remembered). the library is the project's files as a
-  tree, as they are on disk (entities, scripts, sprites, audio, palettes). an entity opens
+  remembered). the library shows the project by kind (`libByKind`): the main entity first with the
+  scripts its manifest content runs on under it, then the other entities by the `objectType` each
+  declares (projectiles, custom game objects, then any other type), then sprites, sounds and
+  palettes, each with its own folders under the folder its files share, then scripts no content
+  names. FrayTools finds a file by its guid (a picture) or id (a sound, a script), never by its
+  folder, so folders are free; the right-click menu switches to the plain disk tree. a file
+  brought into the library as a whole goes to its kind's usual folder (`kind_folder`), and gets an
+  id no other file has (`unique_id`: `sheik_jump` beside `jump`).
+  a GIF comes in as its frames, PNGs in a folder named after it, each tagged with how many game
+  frames it shows (`gif_frames`, `frames:N` in its `.meta`); an MP3 comes in as Ogg (`write_ogg`).
+  pictures dragged from the library (one, or a folder of them) or dropped from the desktop onto the
+  timeline or the stage become a new picture layer from that frame, a keyframe each, shown for the
+  GIF's own timing or every n frames, asked in a popover (`edPlaceAsk`, `edPlacePictures`). FrayTools
+  plays a sound from a frame script, so the timeline's Sounds lane shows each `AudioClip.play` line
+  as a clip as long as the sound (`sndClips`); a sound dropped on it becomes such a line on that
+  frame, in the plain api (`self.getResource().getContent`), and a clip dragged or deleted moves
+  or takes out its line. one inside a condition shows faint and stays put. files dropped from the
+  desktop come through wry's drag-and-drop handler (`onFilesDropped`). an entity opens
   as its animations in the Animations tab (the fighter's own with their trails counted, and
-  first); a script opens in the code editor, to change and save. a script that is one object
+  first); a script opens in the code editor, to change and save. a picture or a sound takes the
+  stage (`fileOpen`, `fileStage`): a picture pixel for pixel on a checkerboard at a whole-number
+  zoom, a sound as its shape with a seconds ruler, seeked by a click or drag and played from a glass
+  tray (Space plays). the app decodes a sound for its shape and length (`sound_json`) and sends an
+  `.ogg` as WAV too, since WebKit may not play Ogg. the timeline shows the open file: a sound as one
+  lane its length in game frames (60 a second) with its shape in it, the playhead following it as it
+  plays and seeking it when moved (`fileLanes`, `fileWave`, which draws only the part in view); a
+  picture as one frame. opening an entity or an animation goes back. a script that is one object
   (a stats file, a trail's entry) has a Fields / Script switch: as fields it lists only what
   the script itself sets, each with its value and a way to take it out, and an Add box that
   offers what that kind of script can hold (a trail's settings; for stats, what the api says
@@ -569,6 +645,44 @@ the home screen's corner, and the connection sits over the test page's side. the
 the webview glue lives in `src/gui.rs` (see [`docs/PEPTIDE_DESIGN.md`](docs/PEPTIDE_DESIGN.md)
 for the harness internals); there's no separate GUI crate anymore.
 
+**the design system.** the app follows Apple's Human Interface Guidelines for macOS, Liquid Glass
+included. the tokens and components are at the top and bottom of `peptide_ui.html`'s stylesheet;
+the older rules are written against aliases of the tokens (`--paper`, `--clay`, `--muted`...), so
+they follow the theme too. the rules:
+
+- **two layers.** content (the stage, the timeline, code, lists) sits on solid surfaces (`--bg`,
+  `--content`, `--raised`, `--well`). what floats over it is glass: menus, sheets, floating panels,
+  the stage's trays. glass never goes inside content.
+- **glass is a material**, not a colour: a tint, a blur that lifts the colour of what is behind it, a
+  rim of light brightest top-left (`--rim`) and a sheen from the top (`--sheen`).
+- **four glasses.** `--glass` for bars and trays, `--glass-panel` for panes of text, `--glass-thick`
+  for menus and sheets, `--glass-clear` only over the running game.
+- **one accent** (`--accent`), on the primary action's background, selection and the playhead.
+  at most one prominent action per view, on the trailing edge. toolbars stay monochrome.
+- **labels and fills** are one ink at fixed strengths (`--label` to `--label-4`, `--fill` to
+  `--fill-3`, `--sep`), so they read on any surface. status colours (`--red`, `--yellow`,
+  `--blue`, `--green`, `--orange`, `--purple`) double as the box kinds.
+- **type** is macOS points: 13 body, 12 callout, 11 labels, 15/17/22 titles. section labels are
+  sentence case, 11 semibold. monospace (`--mono`) only for code, values and frame numbers.
+- **shape**: a 4pt grid; radii nest (inner = outer minus the gap): window 20, panel 12, control 8,
+  small 6, pill. controls are 22, 28 or 34 tall. symbol buttons are borderless; fields are a fill
+  with a hairline and an accent focus ring; switches and slider knobs turn to glass while held.
+- **the editor's toolbar** has three groups: back and the library toggle with the animation's name
+  (`edTitle`) leading, Draft / Game / Live in the middle, the view toggles and Save / Export trailing.
+- **motion** is a spring (`--spring`): menus and sheets grow out of where they open, a segmented
+  control's choice is one lozenge that slides (`segSync`), presses squash and spring back, glass
+  catches a light where the pointer is, and a panel that docks, floats, opens or makes room morphs
+  from where it was (`dkFlip`, on the operations that set `DK.morph`; not on drags and resizes).
+  reduced motion turns all of it off.
+- **appearance** is a pref (`peptide.look`, set in Settings > Appearance, `lookApply`): theme
+  (dark, light, system), panels (detached: the stage fills the window and everything floats over it on
+  glass, the toolbar, the side panes and the timeline between them (a pane's contents are see-through, so
+  the stage shows through it); the picture is centred in the opening they leave (`stageClear`), and in
+  Live on macOS the game is sharp in the opening with a blurred, enlarged copy of it filling the stage
+  behind the glass (`game_view::surround`); attached: the panes sit flush beside the stage with
+  hairlines) and transparency (glass, or reduced: every glass solid, as the
+  system's Reduce Transparency also does).
+
 **double-clickable macOS app.** `./tools/make-app.sh` builds the `peptide`
 binary and wraps it in `build/Peptide.app` -- a normal Finder app (name, dock
 icon, `.ssf` association) with `peptide` as the bundle executable. it
@@ -585,6 +699,13 @@ then opens it on success (`--no-open` to just build). `build/` is git-ignored.
 `mingw-w64`; prints the exact install command if neither toolchain is present),
 or build natively on Windows with `cargo build --release`. the webview uses the
 WebView2 runtime that ships with Windows 10/11.
+
+**the app icon.** `assets/icon/peptide.svg` is the source; `tools/make-icons.sh` (macOS: Chrome,
+`iconutil`, Pillow, `brew install llvm`) makes the rest beside it, and they are tracked so no build
+needs those tools: `peptide.icns` goes in the Mac bundle (`make-app.sh`), `peptide.res` /
+`peptide-res.o` are linked into the Windows `.exe` by `build.rs` (MSVC / GNU), `peptide-256.png` is
+the window icon the app sets at runtime (`app_icon`, the taskbar on Windows and Linux), and
+`make-linux.sh` stages it with a `peptide.desktop` entry. run it again after changing the svg.
 
 ---
 

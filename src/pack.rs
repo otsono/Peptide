@@ -26,6 +26,8 @@ of each package written.");
     // absolute, so the project's publish folders (relative to it) resolve against it and not
     // against wherever this was run from
     let project = std::fs::canonicalize(&project).with_context(|| format!("pack: no project at {project}"))?;
+    // (a project native to SSF2 is packed as its Fraymakers build: its code translated, the rest as it stands)
+    let project = crate::native_project::for_fraymakers(&project)?;
     let project_dir = project.parent().map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from("."));
     let lib = project_dir.join("library");
     if !lib.is_dir() { bail!("pack: no library beside the project at {}", lib.display()); }

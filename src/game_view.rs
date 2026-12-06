@@ -39,9 +39,12 @@ mod mac {
 
     /// the library the game loads, as it was built (`src/frametap/build.sh`).
     const TAP: &[u8] = include_bytes!("frametap/frametap.dylib");
+    /// the one for a game that draws through the system's own OpenGL context (`frametap/airtap.m`).
+    const AIR_TAP: &[u8] = include_bytes!("frametap/airtap.dylib");
     static WATCHING: AtomicBool = AtomicBool::new(false);
 
-    struct Shown { view: Retained<NSView>, surface: *mut c_void, id: u32 }
+    // `view` is the sharp picture; `around`, when the page asks for it, the same frames blurred and enlarged behind it
+    struct Shown { view: Retained<NSView>, around: Option<Retained<NSView>>, surface: *mut c_void, id: u32 }
     thread_local! { static SHOWN: RefCell<Option<Shown>> = const { RefCell::new(None) }; }
 
     fn home() -> PathBuf {
@@ -61,6 +64,15 @@ mod mac {
         if std::fs::create_dir_all(home()).is_err() { return Vec::new(); }
         if std::fs::read(&lib).ok().as_deref() != Some(TAP) && std::fs::write(&lib, TAP).is_err() { return Vec::new(); }
         vec![("PEPTIDE_ENGINE_INSERT", lib.into_os_string()), ("PEPTIDE_FRAMETAP", file.as_os_str().to_os_string())]
+    }
+
+    /// the same for SSF2: its library, where to write, and its window drawn through the graphics
+    /// card (the only way its frames can be taken from it).
+    pub fn tap_env_ssf2(file: &std::path::Path) -> Vec<(&'static str, std::ffi::OsString)> {
+        let lib = home().join("airtap.dylib");
+        if std::fs::create_dir_all(home()).is_err() { return Vec::new(); }
+        if std::fs::read(&lib).ok().as_deref() != Some(AIR_TAP) && std::fs::write(&lib, AIR_TAP).is_err() { return Vec::new(); }
+        vec![("PEPTIDE_SSF2_INSERT", lib.into_os_string()), ("PEPTIDE_FRAMETAP", file.as_os_str().to_os_string()), ("PEPTIDE_SSF2_RENDER", "direct".into())]
     }
 
     /// what that file says now: `(surface, width, height, frames)`, once the game has shared a frame.
@@ -114,7 +126,7 @@ mod mac {
                     }
                     // (under the page, which is see-through where the game shows: the page's own controls stay over the picture)
                     let _: () = msg_send![content, addSubview: &*view, positioned: -1isize, relativeTo: std::ptr::null::<AnyObject>()];
-                    *s = Some(Shown { view, surface: std::ptr::null_mut(), id: 0 });
+                    *s = Some(Shown { view, around: None, surface: std::ptr::null_mut(), id: 0 });
                 }
                 if let Some(shown) = s.as_ref() {
                     shown.view.setFrame(frame);
@@ -125,6 +137,53 @@ mod mac {
             });
         }
         frame()
+    }
+
+    /// a blurred, enlarged copy of the game's picture filling this place (in the page's units) behind the sharp one, so
+    /// the page's glass panels have the game to show through them; `None` takes it away. call after `place`.
+    pub fn surround(window: &tao::window::Window, at: Option<(f64, f64, f64, f64)>) {
+        use tao::platform::macos::WindowExtMacOS;
+        let Some(mtm) = MainThreadMarker::new() else { return };
+        let content = window.ns_view() as *mut AnyObject;
+        if content.is_null() { return; }
+        SHOWN.with(|s| {
+            let mut s = s.borrow_mut();
+            let Some(shown) = s.as_mut() else { return };
+            let Some((x, y, w, h)) = at else { if let Some(v) = shown.around.take() { v.removeFromSuperview(); } return };
+            // SAFETY: the window's live content view and views made here, with plain AppKit and Core Animation calls on the main thread.
+            unsafe {
+                let bounds: NSRect = msg_send![content, bounds];
+                let flipped: bool = msg_send![content, isFlipped];
+                // (a little past the place on every side, so the blur's soft edge falls outside what is seen)
+                let (gx, gy, gw, gh) = (x - 60.0, y - 60.0, w + 120.0, h + 120.0);
+                let frame = NSRect::new(NSPoint::new(gx, if flipped { gy } else { bounds.size.height - gy - gh }), NSSize::new(gw, gh));
+                if shown.around.is_none() {
+                    let view = NSView::initWithFrame(mtm.alloc(), frame);
+                    view.setWantsLayer(true);
+                    let _: () = msg_send![&*view, setLayerUsesCoreImageFilters: true];
+                    let layer: *mut AnyObject = msg_send![&*view, layer];
+                    if !layer.is_null() {
+                        let _: () = msg_send![layer, setContentsGravity: &*NSString::from_str("resizeAspectFill")];
+                        let _: () = msg_send![layer, setMasksToBounds: true];
+                        if let Some(ci) = objc2::runtime::AnyClass::get(c"CIFilter") {
+                            let blur: *mut AnyObject = msg_send![ci, filterWithName: &*NSString::from_str("CIGaussianBlur")];
+                            if !blur.is_null() {
+                                let _: () = msg_send![blur, setDefaults];
+                                let r: *mut AnyObject = msg_send![objc2::class!(NSNumber), numberWithDouble: 34.0f64];
+                                let _: () = msg_send![blur, setValue: r, forKey: &*NSString::from_str("inputRadius")];
+                                let list: *mut AnyObject = msg_send![objc2::class!(NSArray), arrayWithObject: blur];
+                                let _: () = msg_send![layer, setFilters: list];
+                            }
+                        }
+                    }
+                    // (under the sharp picture, which is itself under the page)
+                    let _: () = msg_send![content, addSubview: &*view, positioned: -1isize, relativeTo: &*shown.view];
+                    shown.around = Some(view);
+                }
+                if let Some(v) = shown.around.as_ref() { v.setFrame(frame); }
+            }
+        });
+        frame();
     }
 
     /// show the game's newest frame. true when there was one.
@@ -146,6 +205,10 @@ mod mac {
                 // (a layer redraws a surface it already holds only when it is handed over afresh)
                 let _: () = msg_send![layer, setContents: std::ptr::null::<AnyObject>()];
                 let _: () = msg_send![layer, setContents: shown.surface as *mut AnyObject];
+                if let Some(around) = shown.around.as_ref() {
+                    let back: *mut AnyObject = msg_send![&**around, layer];
+                    if !back.is_null() { let _: () = msg_send![back, setContents: std::ptr::null::<AnyObject>()]; let _: () = msg_send![back, setContents: shown.surface as *mut AnyObject]; }
+                }
             }
             true
         })
@@ -161,12 +224,38 @@ mod mac {
         unsafe { (*ptr).setBackgroundColor(Some(&objc2_app_kit::NSColor::colorWithSRGBRed_green_blue_alpha(rgb.0, rgb.1, rgb.2, 1.0))); }
     }
 
+    thread_local! { static AWAKE: RefCell<Option<Retained<AnyObject>>> = const { RefCell::new(None) }; }
+    /// while a game is being driven from here, the system is asked not to slow the app down when its
+    /// window is covered or in the background (it would answer the game late). `false` lets it again.
+    pub fn awake(on: bool) {
+        if MainThreadMarker::new().is_none() { return; }
+        AWAKE.with(|a| {
+            let mut a = a.borrow_mut();
+            if on == a.is_some() { return; }
+            // SAFETY: plain Foundation calls on the main thread; the token is kept until it is handed back.
+            unsafe {
+                let info: *mut AnyObject = msg_send![objc2::class!(NSProcessInfo), processInfo];
+                if info.is_null() { return; }
+                match a.take() {
+                    Some(token) => { let _: () = msg_send![info, endActivity: &*token]; }
+                    None => {
+                        // (user-initiated work that must be answered promptly)
+                        let options: u64 = 0x00FF_FFFF | 0xFF_0000_0000;
+                        let token: *mut AnyObject = msg_send![info, beginActivityWithOptions: options, reason: &*NSString::from_str("driving the game")];
+                        *a = Retained::retain(token);
+                    }
+                }
+            }
+        });
+    }
+
     /// take the view away.
     pub fn hide() {
         WATCHING.store(false, Ordering::SeqCst);
         SHOWN.with(|s| {
             if let Some(shown) = s.borrow_mut().take() {
                 shown.view.removeFromSuperview();
+                if let Some(v) = shown.around.as_ref() { v.removeFromSuperview(); }
                 // SAFETY: the surface was opened here and is let go of once.
                 if !shown.surface.is_null() { unsafe { CFRelease(shown.surface) }; }
             }
@@ -191,6 +280,10 @@ mod mac {
 /// (only macOS has a library for a game to load)
 #[cfg(not(target_os = "macos"))]
 pub fn tap_env(_file: &std::path::Path) -> Vec<(&'static str, std::ffi::OsString)> { Vec::new() }
+#[cfg(not(target_os = "macos"))]
+pub fn awake(_on: bool) {}
+#[cfg(not(target_os = "macos"))]
+pub fn tap_env_ssf2(_file: &std::path::Path) -> Vec<(&'static str, std::ffi::OsString)> { Vec::new() }
 
 #[cfg(windows)]
 mod win {
@@ -275,6 +368,9 @@ mod win {
             true
         })
     }
+
+    /// (the game's window sits on top of the page here, so there is nothing under the page's glass to blur)
+    pub fn surround(_window: &tao::window::Window, _at: Option<(f64, f64, f64, f64)>) {}
 
     /// give the game its window back as it was: its own style, no parent, where it stood.
     pub fn hide() {

@@ -83,7 +83,8 @@ mod fraytools; // drive FrayTools: export .fra / render / harness
 mod pack; // `peptide pack` — build the engine package from a project's library, no FrayTools
 mod trail_engine;
 mod trail_stage;
-mod game_view; // the running game's picture inside Peptide's own window (macOS, Windows)
+mod game_view;
+mod native_project; // the running game's picture inside Peptide's own window (macOS, Windows)
 #[cfg(target_os = "macos")]
 mod app_menu; // the menu bar on macOS: Edit, and a View menu of the animation editor's panels
 mod fray_api; // the published scripting api, read from FrayTools' own type definitions, for the code editor
@@ -191,6 +192,11 @@ fn main() -> anyhow::Result<()> {
                 std::process::exit(2);
             });
             bridge::send_once(bridge::parse_port(&args), bridge::parse_token(&args).as_deref(), &cmd);
+            return Ok(());
+        }
+        Some("import") => {
+            // an SSF2 package as a project native to SSF2: its structure in the editor's format, its own code kept
+            convert::run_cli_as(&args[2..], true)?;
             return Ok(());
         }
         Some("convert") => {
@@ -2460,7 +2466,11 @@ fn connect_edit(
     // the game's classes a script can name: the drawing ones commands.hsx draws with, and the
     // ones this launch's injections import. (name as a script sees it, the class's global, its type)
     let mut named_classes: Vec<(String, String)> = [("Graphics", "h2d.Graphics"), ("Text", "h2d.Text"), ("DefaultFont", "hxd.res.DefaultFont"),
-        ("__Bitmap", "h2d.Bitmap"), ("__File", "sys.io.File"), ("__PictureFile", "hxd.res.Any")]
+        ("__Bitmap", "h2d.Bitmap"), ("__File", "sys.io.File"), ("__PictureFile", "hxd.res.Any"),
+        // (the game's own store of what it has loaded: a package dropped from it is read again by the next match that uses it)
+        ("__Loaded", "pxf.io.ResourceManager"),
+        // (the game's own switches for what it draws over a match: its collision boxes, by kind)
+        ("__Drawn", "pxf.core.plugins.DebugUIPlugin")]
         .iter().map(|(name, class)| (name.to_string(), class.to_string())).collect();
     // the classes Peptide's own wrappers start from (injections/wrappers.rs)
     named_classes.extend(injections::wrappers::classes("fraymakers"));

@@ -34,7 +34,8 @@ enum Ev {
     Js(String),   // arbitrary JS to evaluate (status, modal, reconnect/boot callbacks)
     Overlay(bool),// engage/disengage overlay (float-on-top) — fired when a session connects
     GameView(String), // where on the page the game's own picture goes (`{x,y,w,h}`), or "off"
-    GameFrame,      // the game has presented another frame: the view shows it
+    #[cfg(any(target_os = "macos", windows))]
+    GameFrame,      // the game has presented another frame: the view shows it (where the app shows the game's picture)
     Title(String),  // what the main window's title bar says (the open project, or the app's name)
     Panels(String), // the animation editor's panels and which are showing, for the app's View menu
     PaneOpen(String),  // a panel of the editor gets a window of its own: {id, title, x, y, w, h}, measured from the main window's page
@@ -157,6 +158,7 @@ const TRAIL_RELOAD_PREFIX: &str = "@@trail:reload:"; // @@trail:reload:<json{pro
 const TRAIL_ENGINE_STOP: &str = "@@trail:engine:stop"; // end the game kept for the trail viewer's renders
 const TRAIL_ENGINE_PREFIX: &str = "@@trail:engine:"; // @@trail:engine:<json{project, entry, first, last}> — the game draws that trail's move
 const TRAIL_SAVE_PREFIX: &str = "@@trail:save:";   // @@trail:save:<json{project, batch|file,text|old,new|add, export?}> — write edits (and pack, for an export), then read again
+const TRAIL_PLACE_PREFIX: &str = "@@trail:place:"; // @@trail:place:<json{project, paths, at}> — pictures of the library to put on the timeline
 const TRAIL_FILE_PREFIX: &str = "@@trail:file:";   // @@trail:file:<json{project, path}> — one file of the library, to show
 // a panel of the animation editor in a window of its own is the same page again, showing that panel alone. the pages
 // keep each other current themselves; all that is done here is making and closing the windows and passing their
@@ -186,6 +188,7 @@ pub fn launch() -> std::io::Result<()> {
     let overlay = std::env::var("PEPTIDE_OVERLAY").map(|v| v == "1" || v.eq_ignore_ascii_case("true")).unwrap_or(false);
     let mut builder = WindowBuilder::new()
         .with_title("Peptide")
+        .with_window_icon(app_icon())
         .with_always_on_top(overlay)
         .with_min_inner_size(LogicalSize::new(360.0, 280.0));
     builder = if overlay {
@@ -362,8 +365,24 @@ pub fn launch() -> std::io::Result<()> {
     // (macOS: the page is see-through over the window's own colour, so the game's picture can lie under its stage)
     #[cfg(target_os = "macos")]
     crate::game_view::backdrop(&window, (38.0 / 255.0, 38.0 / 255.0, 36.0 / 255.0));
+    // files dragged in from the desktop: the page is told what and where they landed (it brings them into the library, and
+    // onto the timeline when that is where they fell); the webview itself does nothing with them
+    let drop_proxy = event_loop.create_proxy();
     let webview_builder = WebViewBuilder::new()
+        .with_drag_drop_handler(move |e| {
+            let js = match e {
+                wry::DragDropEvent::Enter { position, .. } | wry::DragDropEvent::Over { position } => format!("window.onFilesOver && onFilesOver({}, {})", position.0, position.1),
+                wry::DragDropEvent::Drop { paths, position } => format!("window.onFilesDropped && onFilesDropped({}, {}, {})",
+                    serde_json::json!(paths.iter().map(|p| p.display().to_string()).collect::<Vec<_>>()), position.0, position.1),
+                wry::DragDropEvent::Leave => "window.onFilesOver && onFilesOver(null)".to_string(),
+                _ => return true,
+            };
+            let _ = drop_proxy.send_event(Ev::Js(js));
+            true
+        })
         .with_transparent(cfg!(target_os = "macos") && !overlay)
+        // (the page drives a game and shows its picture: it is not to be slowed when its window is covered)
+        .with_background_throttling(wry::BackgroundThrottlingPolicy::Disabled)
         .with_html(&ui_html)
         .with_initialization_script(&init)
         .with_bounds(Rect {
@@ -525,6 +544,7 @@ pub fn launch() -> std::io::Result<()> {
                 let num = |k: &str, d: f64| req[k].as_f64().unwrap_or(d);
                 let built = tao::window::WindowBuilder::new()
                     .with_title(format!("{} - Peptide", req["title"].as_str().unwrap_or("Panel")))
+                    .with_window_icon(app_icon())
                     .with_inner_size(LogicalSize::new(num("w", 520.0).max(240.0), num("h", 420.0).max(160.0)))
                     .with_position(LogicalPosition::new(origin.x + num("x", 80.0), origin.y + num("y", 80.0)))
                     .build(_t);
@@ -590,19 +610,25 @@ pub fn launch() -> std::io::Result<()> {
                         let n = |k: &str| r[k].as_f64().unwrap_or(0.0);
                         // (which game: the editor's own for its stage, else the one started for testing)
                         #[cfg(target_os = "macos")]
-                        crate::game_view::set_source(if r["source"] == "editor" { crate::trail_engine::tap_file() } else { crate::game_view::info_path() });
+                        crate::game_view::set_source(r["source"].as_str().and_then(crate::trail_engine::tap_of).unwrap_or_else(crate::game_view::info_path));
+                        crate::game_view::awake(true);
                         let live = crate::game_view::place(&window, n("x"), n("y"), n("w"), n("h"), r["whole"] == true);
+                        // (and behind it, filling the whole stage, the same picture blurred for the glass over it)
+                        let around = &r["around"];
+                        let g = |k: &str| around[k].as_f64().unwrap_or(0.0);
+                        crate::game_view::surround(&window, around.is_object().then(|| (g("x"), g("y"), g("w"), g("h"))));
                         let px = game_proxy.clone();
                         crate::game_view::watch(move || { let _ = px.send_event(Ev::GameFrame); });
                         let _ = webview.evaluate_script(&format!("window.onGameView && onGameView({live})"));
                     }
-                    None => crate::game_view::hide(),
+                    None => { crate::game_view::awake(false); crate::game_view::hide(); }
                 }
             }
             #[cfg(any(target_os = "macos", windows))]
             Event::UserEvent(Ev::GameFrame) => { crate::game_view::frame(); }
             #[cfg(not(any(target_os = "macos", windows)))]
-            Event::UserEvent(Ev::GameView(_)) | Event::UserEvent(Ev::GameFrame) => {}
+            // (no picture of the game is shown in the app here: where it goes is said and let be)
+            Event::UserEvent(Ev::GameView(at)) => { let _ = at; }
             Event::UserEvent(Ev::Panels(json)) => {
                 #[cfg(target_os = "macos")]
                 crate::app_menu::set_panels(&json);
@@ -1005,8 +1031,12 @@ fn handle_screen_verb(verb: &str, proxy: &EventLoopProxy<Ev>) {
         thread::spawn(move || edit_trail_view(&json, false, &px));
     } else if verb == "@@trail:live-stop" {
         crate::trail_engine::live_stop();
-    } else if let Some(on) = verb.strip_prefix("@@trail:live-hud:") {
-        crate::trail_engine::live_hud(on == "1");
+    } else if let Some(json) = verb.strip_prefix("@@trail:live-opt:") {
+        crate::trail_engine::live_options(&serde_json::from_str(json).unwrap_or(serde_json::Value::Null));
+    } else if let Some(on) = verb.strip_prefix("@@trail:live-play:") {
+        crate::trail_engine::live_by_hand(on == "1");
+    } else if let Some(mask) = verb.strip_prefix("@@trail:live-hold:") {
+        crate::trail_engine::live_hold(mask.parse().unwrap_or(0));
     } else if let Some(on) = verb.strip_prefix("@@trail:live-rec:") {
         crate::trail_engine::live_record(on == "1");
     } else if let Some(json) = verb.strip_prefix("@@trail:live-start:") {
@@ -1021,7 +1051,7 @@ fn handle_screen_verb(verb: &str, proxy: &EventLoopProxy<Ev>) {
                 let call = match what { "rec" => "onTrailRec", "roll" => "onTrailRoll", _ => "onTrailNote" };
                 let _ = px2.send_event(Ev::Js(format!("window.{call} && {call}({})", js_str(m))));
             });
-            let said = crate::trail_engine::live_start(std::path::Path::new(project), name, &mut note, each);
+            let said = crate::trail_engine::live_start(std::path::Path::new(project), name, req["game"].as_str().unwrap_or(""), &mut note, each);
             let _ = px.send_event(Ev::Js(match said {
                 Ok(_) => format!("window.onTrailLive && onTrailLive(true, {})", js_str(name)),
                 Err(e) => format!("window.onTrailLive && onTrailLive(false, {})", js_str(&e)),
@@ -1060,6 +1090,20 @@ fn handle_screen_verb(verb: &str, proxy: &EventLoopProxy<Ev>) {
             let js = match crate::fray_api::table_json() {
                 Ok(table) => format!("window.onTrailApi && onTrailApi({table})"),
                 Err(e) => format!("window.onTrailApi && onTrailApi(null, {})", js_str(&e)),
+            };
+            let _ = px.send_event(Ev::Js(js));
+        });
+    } else if let Some(json) = verb.strip_prefix(TRAIL_PLACE_PREFIX) {
+        let (json, px) = (json.to_string(), proxy.clone());
+        thread::spawn(move || {
+            let req: serde_json::Value = serde_json::from_str(&json).unwrap_or(serde_json::Value::Null);
+            let paths: Vec<String> = req["paths"].as_array().into_iter().flatten().filter_map(|p| p.as_str().map(str::to_string)).collect();
+            let js = match req["project"].as_str() {
+                Some(project) => match crate::trail_view::place_json(std::path::Path::new(project), &paths) {
+                    Ok(list) => format!("window.onTrailPlace && onTrailPlace({list}, {})", req["at"]),
+                    Err(e) => format!("window.onTrailViewError && onTrailViewError({})", js_str(&e)),
+                },
+                None => "window.onTrailViewError && onTrailViewError(\"no project was named\")".to_string(),
             };
             let _ = px.send_event(Ev::Js(js));
         });
@@ -1690,7 +1734,10 @@ fn run_convert(json: &str, proxy: &EventLoopProxy<Ev>) {
         "window.onConvertProgress && onConvertProgress({})",
         js_str(&format!("Converting {}…", input)))));
 
-    match run_conversion(opts) {
+    // (an import keeps the package's own code; a conversion translates it now)
+    let (native, from) = (json_str_field(json, "native").as_deref() != Some("fraymakers"), opts.input.clone());
+    let ran = if native { crate::native_project::import(opts) } else { run_conversion(opts).inspect(|s| crate::native_project::mark_fraymakers(&s.project_dir, &from)) };
+    match ran {
         Ok(summary) => {
             // Build a JSON result: project dir, chars, .fraytools files, warnings.
             let files: Vec<String> = summary.fraytools_files.iter()
@@ -2424,4 +2471,12 @@ mod icon_tests {
         let hexed: String = png_1px([1, 2, 3, 255]).iter().map(|b| format!("{b:02x}")).collect();
         assert!(icon_data_url(&hexed, "").unwrap().starts_with("data:image/png;base64,"));
     }
+}
+
+/// The window's icon (the taskbar and the title bar on Windows and Linux; macOS takes the
+/// bundle's). made with the rest of the icons by tools/make-icons.sh.
+fn app_icon() -> Option<tao::window::Icon> {
+    let img = image::load_from_memory(include_bytes!("../assets/icon/peptide-256.png")).ok()?.into_rgba8();
+    let (w, h) = img.dimensions();
+    tao::window::Icon::from_rgba(img.into_raw(), w, h).ok()
 }

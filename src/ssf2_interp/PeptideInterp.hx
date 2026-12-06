@@ -12,9 +12,19 @@ class Extending extends hscript.Interp {
     public var getters:Map<String, Dynamic> = new Map();
     public var setters:Map<String, Dynamic> = new Map();
 
-    // the object's own member wins: a taught name fills in where the object has none
+    // a member the object's own code names through a namespace of its class (protected, private):
+    // a class of a package Peptide prepared answers `__pg` / `__ps` for it, from inside the class
+    function hidden(o:Dynamic, f:String):Dynamic {
+        if (o == null) return null;
+        var pg:Dynamic = try Reflect.getProperty(o, "__pg") catch (e:Dynamic) null;
+        if (pg == null) return null;
+        return try pg(f) catch (e:Dynamic) null;
+    }
+
+    // the object's own member wins, a hidden one included: a taught name fills in where the object has none
     override function get(o:Dynamic, f:String):Dynamic {
         var v = super.get(o, f);
+        if (v == null) v = hidden(o, f);
         if (v == null) {
             var g = getters.get(f);
             if (g != null) return g(o);
@@ -24,13 +34,17 @@ class Extending extends hscript.Interp {
 
     override function set(o:Dynamic, f:String, v:Dynamic):Dynamic {
         var s = setters.get(f);
-        if (s != null && super.get(o, f) == null) { s(o, v); return v; }
+        if (s != null && get(o, f) == null) { s(o, v); return v; }
+        if (super.get(o, f) == null && hidden(o, f) != null) {
+            var ps:Dynamic = try Reflect.getProperty(o, "__ps") catch (e:Dynamic) null;
+            if (ps != null) { ps(f, v); return v; }
+        }
         return super.set(o, f, v);
     }
 
     override function fcall(o:Dynamic, f:String, args:Array<Dynamic>):Dynamic {
         var m = methods.get(f);
-        if (m != null && super.get(o, f) == null) return Reflect.callMethod(null, m, [o].concat(args));
+        if (m != null && get(o, f) == null) return Reflect.callMethod(null, m, [o].concat(args));
         return super.fcall(o, f, args);
     }
 }
