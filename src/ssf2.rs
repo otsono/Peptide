@@ -136,6 +136,15 @@ fn macos_resign(app: &Path) {
 
 /// Copy the SSF2 install to a writable staging location for patching. Prefers the
 /// sibling `SSF2-patched[.app]`; falls back to a per-platform cache dir, then temp.
+/// the patched copy's own descriptor is told how its window is to be drawn (`direct`, `gpu`, `cpu`).
+fn render_mode(app: &Path, mode: &str) {
+    if !matches!(mode, "direct" | "gpu" | "cpu" | "auto") { return; }
+    let file = ssf2_swf_path(app).with_file_name("META-INF").join("AIR").join("application.xml");
+    let Ok(text) = std::fs::read_to_string(&file) else { return };
+    if text.contains("<renderMode>") { return; }
+    let _ = std::fs::write(&file, text.replacen("</initialWindow>", &format!("  <renderMode>{mode}</renderMode>\n  </initialWindow>"), 1));
+}
+
 fn stage_patched_bundle(app: &Path) -> Result<PathBuf> {
     let name = ssf2_patched_name();
     let mut candidates: Vec<PathBuf> = Vec::new();
@@ -329,6 +338,19 @@ pub fn install_patched(port: u16, fastboot: Option<(&str, &str)>) -> Result<Path
     let src_swf = ssf2_swf_path(&app);
     if !src_swf.exists() { bail!("SSF2.swf not found at {}", src_swf.display()); }
     let dst_app = stage_patched_bundle(&app)?;
+    // (a game asked to share its frames draws through the graphics card, where they can be taken from)
+    if let Ok(mode) = std::env::var("PEPTIDE_SSF2_RENDER") { render_mode(&dst_app, &mode); }
+    // a data file of the patched copy put in place of the game's own: `DAT240.ssf=/path/to/it`
+    if let Ok(swap) = std::env::var("PEPTIDE_SSF2_DATA") {
+        for one in swap.split(';').filter(|x| !x.is_empty()) {
+            if let Some((name, from)) = one.split_once('=') {
+                if !name.contains('/') && !name.contains("..") {
+                    let to = ssf2_swf_path(&dst_app).with_file_name("data").join(name);
+                    std::fs::copy(from, &to).with_context(|| format!("putting {from} in place of {}", to.display()))?;
+                }
+            }
+        }
+    }
     let dst_swf = ssf2_swf_path(&dst_app);
     let traj = crate::ssf2_bridge::traj_path();
     ssf2_converter::abc_inject::patch_file_with(&src_swf, &dst_swf, |abc| {
@@ -1145,9 +1167,33 @@ fn cmd_model(args: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// `peptide ssf2 hook <package> <out> [<list.json>]`: the package with an override point in every
+/// method of its code (`abc_inject::hook_every_method`), and the list of what was hooked.
+fn cmd_hook(args: &[String]) -> Result<()> {
+    let (Some(input), Some(output)) = (args.first(), args.get(1)) else { bail!("usage: peptide ssf2 hook <package.ssf> <out.ssf> [<list.json>]") };
+    let raw = std::fs::read(input)?;
+    let swf = ssf2_converter::ssf::decompress(&raw)?;
+    let tmp = std::env::temp_dir().join(format!("peptide-hook-{}", std::process::id()));
+    std::fs::create_dir_all(&tmp)?;
+    let (a, b) = (tmp.join("in.swf"), tmp.join("out.swf"));
+    std::fs::write(&a, &swf)?;
+    // the classes the game itself defines: its copy is the one that runs, whatever the package carries
+    let games = ssf2_converter::abc_inject::class_names(&ssf2_swf_path(&ssf2_app()))?;
+    let mut hooked = Vec::new();
+    let mut reach = 0;
+    ssf2_converter::abc_inject::patch_file_with(&a, &b, |blocks| { hooked = ssf2_converter::abc_inject::hook_every_method(blocks, &games); reach = ssf2_converter::abc_inject::add_member_access(blocks, &games); Ok(()) })?;
+    let out_swf = std::fs::read(&b)?;
+    let _ = std::fs::remove_dir_all(&tmp);
+    let packed = ssf2_converter::ssf::rewrap_dat(&raw, &out_swf).unwrap_or(out_swf);
+    std::fs::write(output, packed)?;
+    if let Some(list) = args.get(2) { std::fs::write(list, serde_json::to_string_pretty(&hooked)?)?; }
+    println!("{} methods hooked, {} classes given member access, written to {output}", hooked.len(), reach);
+    Ok(())
+}
+
 fn cmd_decompile(args: &[String]) -> Result<()> {
     let want = args.first().cloned()
-        .ok_or_else(|| anyhow::anyhow!("usage: peptide ssf2 decompile <ClassName> [method] [--swf <file> | --package <id|all>] [--asm]"))?;
+        .ok_or_else(|| anyhow::anyhow!("usage: peptide ssf2 decompile <ClassName> [method] [--swf <file> | --package <id|all>] [--asm] [--source]"))?;
     let method = args.get(1).filter(|a| !a.starts_with("--")).cloned();
     let swf_path = args.iter().position(|a| a == "--swf").and_then(|i| args.get(i + 1))
         .map(PathBuf::from).unwrap_or_else(|| ssf2_swf_path(&ssf2_app()));
@@ -1172,7 +1218,39 @@ fn cmd_decompile(args: &[String]) -> Result<()> {
         if !any { bail!("no shared package {id}"); }
         return Ok(());
     }
+    // `--source`: the source's own calls, as the source makes them (not the Fraymakers names)
+    if args.iter().any(|a| a == "--source") { return ssf2_converter::decompiler::as_is(|| cmd_decompile_in(&bytes, &want, method.as_deref(), &shown, asm)); }
     cmd_decompile_in(&bytes, &want, method.as_deref(), &shown, asm)
+}
+
+/// one class of a package as text, in the source's own names: what it extends, the values it
+/// states, and every method as the decompiler reads it.
+pub fn class_text(abc: &ssf2_converter::abc_parser::AbcFile, class: &ssf2_converter::abc_parser::Class) -> String {
+    ssf2_converter::decompiler::as_is(|| class_text_of(abc, class))
+}
+
+fn class_text_of(abc: &ssf2_converter::abc_parser::AbcFile, class: &ssf2_converter::abc_parser::Class) -> String {
+    use std::fmt::Write;
+    let mut out = String::new();
+    let _ = writeln!(out, "// class {} extends {}", class.name, class.super_name);
+    let slots: Vec<&ssf2_converter::abc_parser::Trait> = class.class_methods.iter()
+        .chain(class.instance_methods.iter()).filter(|t| t.kind == 0 || t.kind == 6).collect();
+    for (n, v) in ssf2_converter::abc_parser::class_const_values(abc, &class.name) {
+        match slots.iter().find(|t| t.name == n).and_then(|t| t.type_name.as_deref()) {
+            Some(ty) => { let _ = writeln!(out, "// const {n}: {ty} = {v}"); }
+            None => { let _ = writeln!(out, "// const {n} = {v}"); }
+        }
+    }
+    let params_of = |idx: u32| -> Vec<String> { abc.methods.get(idx as usize).map(|m| (0..m.param_count).map(|i| format!("arg{i}")).collect()).unwrap_or_default() };
+    if let Some(body) = abc.method_bodies.iter().find(|b| b.method_idx == class.constructor_idx) {
+        let _ = writeln!(out, "{}", ssf2_converter::decompiler::decompile_method(body, abc, "new", &params_of(body.method_idx)));
+    }
+    for t in class.class_methods.iter().chain(class.instance_methods.iter()) {
+        let Some(body) = abc.method_bodies.iter().find(|b| b.method_idx == t.method_idx) else { continue };
+        let _ = writeln!(out, "{}", ssf2_converter::abc_parser::with_param_defaults(
+            ssf2_converter::decompiler::decompile_method(body, abc, &t.name, &params_of(t.method_idx)), abc.methods.get(t.method_idx as usize)));
+    }
+    out
 }
 
 fn cmd_decompile_in(bytes: &[u8], want: &str, method: Option<&str>, shown: &str, asm: bool) -> Result<()> {
@@ -1316,6 +1394,8 @@ pub fn run_cli(args: &[String]) -> Result<()> {
         // clips do at runtime (a stage hands its lighting sheets to one), and without reading them a port can only guess at behaviour the timeline
         // does not carry.
         "decompile" | "class" => cmd_decompile(rest),
+        // a package with an override point in every method, so each can be run as script text
+        "hook" => cmd_hook(rest),
         // what a package is made of, as the converter's source model reads it
         "model" => cmd_model(rest),
         "tags" => cmd_tags(rest),

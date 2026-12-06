@@ -49,6 +49,7 @@ pub mod forms;
 pub mod identity;
 pub mod ssf;
 pub mod test_fixture;
+pub mod declared;
 pub mod uuid_gen;
 pub use swf;
 pub mod swf_parser;
