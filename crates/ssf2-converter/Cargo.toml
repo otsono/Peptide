@@ -25,18 +25,13 @@ serde_json = "1.0"
 toml = "0.8"
 fasteval = "0.2"
 anyhow = "1.0"
-clap = { version = "4.0", features = ["derive"] }
 log = "0.4"
-env_logger = "0.11"
-bytes = "1.0"
 byteorder = "1.5"
 encoding_rs = "0.8"
 image = "0.25.10"
 tiny-skia = "0.11"
 sha1 = "0.10"
 stdio-override = { version = "0.1", optional = true }
-indicatif = "0.17"
-colored = "2.1"
 regex = "1"
 # sound: every codec a package can carry is decoded here, and music is written as Ogg Vorbis
 # here, so converting needs no other program
@@ -47,6 +42,7 @@ vorbis_rs = "0.5"
 [dev-dependencies]
 sha2 = "0.10"
 tempfile = "3"
+env_logger = "0.11"
 
 [[bin]]
 name = "dump_raw_stats"
