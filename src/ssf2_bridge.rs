@@ -209,7 +209,13 @@ pub fn disconnect() {
 pub fn pick_port() -> u16 {
     use std::time::{SystemTime, UNIX_EPOCH};
     let n = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(7);
-    19000 + (n % 2000) as u16
+    // the clock is coarse on some machines (the same two or three values come back), and a
+    // second session may already hold the one it gives: take the first free port from there
+    let first = n % 2000;
+    (0..2000u32)
+        .map(|step| 19000 + ((first + step) % 2000) as u16)
+        .find(|port| TcpListener::bind(("127.0.0.1", *port)).is_ok())
+        .unwrap_or(19000 + first as u16)
 }
 
 /// A process-unique starting seq (seeded from the wall clock; the atomic increments
@@ -380,6 +386,27 @@ pub fn send(args: &[String]) -> Result<()> {
     bail!("no reply from the SSF2 session within 10s");
 }
 
+/// What runs the patched game. Its own program by default; with `PEPTIDE_SSF2_PLAYER` set, that
+/// player instead, handed the patched movie (and `PEPTIDE_SSF2_PLAYER_ARGS` before it, split on
+/// spaces), so the same session drives the game inside another Flash player. That player's own
+/// output is kept in the session directory, since what it reports is the point of running it.
+fn engine_command(app: &std::path::Path, dir: &std::path::Path) -> std::process::Command {
+    let Some(player) = std::env::var_os("PEPTIDE_SSF2_PLAYER") else {
+        let mut cmd = std::process::Command::new(crate::ssf2::ssf2_exe_path(app));
+        cmd.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).envs(engine_insert());
+        return cmd;
+    };
+    let mut cmd = std::process::Command::new(player);
+    if let Ok(extra) = std::env::var("PEPTIDE_SSF2_PLAYER_ARGS") {
+        cmd.args(extra.split_whitespace());
+    }
+    cmd.arg(crate::ssf2::ssf2_swf_path(app));
+    let out = |name: &str| std::fs::File::create(dir.join(name))
+        .map(std::process::Stdio::from).unwrap_or_else(|_| std::process::Stdio::null());
+    cmd.stdout(out("player.out")).stderr(out("player.err"));
+    cmd
+}
+
 /// `peptide ssf2 session` — boot the patched app (echo handler for now) and run
 /// the control-file command loop, mirroring each result to out.log.
 pub fn session(args: &[String]) -> Result<()> {
@@ -440,11 +467,7 @@ pub fn session(args: &[String]) -> Result<()> {
     };
     let app = crate::ssf2::install_patched(
         port, fastboot.as_ref().map(|(c, s)| (c.as_str(), s.as_str())))?;
-    let exe = crate::ssf2::ssf2_exe_path(&app);
-    let mut child = std::process::Command::new(&exe)
-        .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null())
-        .envs(engine_insert())
-        .spawn()?;
+    let mut child = engine_command(&app, &dir).spawn()?;
     crate::platform::keep_behind(child.id());
     let _ = &metap;
     crate::session::write_pairing(&dir, "ssf2", port, "", Some(child.id()));
@@ -469,10 +492,7 @@ pub fn session(args: &[String]) -> Result<()> {
             let _ = child.kill();
             let _ = child.wait();
             unlink_named_semaphore(&name);
-            child = std::process::Command::new(&exe)
-                .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null())
-                .envs(engine_insert())
-                .spawn()?;
+            child = engine_command(&app, &dir).spawn()?;
             crate::platform::keep_behind(child.id());
             crate::session::write_pairing(&dir, "ssf2", port, "", Some(child.id()));
             slog(&format!("[ssf2-session] booted {} again (pid {}); waiting for connection…", app.display(), child.id()));
