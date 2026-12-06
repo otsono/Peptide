@@ -400,8 +400,8 @@ the home screen's corner, and the connection sits over the test page's side. the
   off, darkened), and outside the camera box (the backdrop's bounds, with "Rounded camera bounds"
   its corners rounded) is dimmed. outside the game's view is darkened, a dashed frame marks it, and a side of the box turns red while the view is stopped
   against it (`stageReach`). this matches the game on Dream Land at zoom 1 and at full zoom-out.
-  off, the view pans and zooms freely, with the backgrounds held where the zoom-1 camera would
-  stop. a stage opens framed on its
+  off, the view pans and zooms freely, with the backgrounds drawn as the game would at the nearest
+  zoom it can have. also measured on Bomb Factory (zoom-out limit and clamp). a stage opens framed on its
   camera box. one
   that loops (`loopWidth`/`loopHeight` with `horizontalScroll`/`verticalScroll` on, or `BOUNDS`
   mode at its `originalBGWidth`/`Height`) repeats across the view (`stageBgs`, `stageBgDraw`). on a stage the picture pans at any zoom, by a drag

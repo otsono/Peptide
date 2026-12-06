@@ -2429,6 +2429,14 @@ fn js_str(s: &str) -> String {
     out
 }
 
+/// The window's icon (the taskbar and the title bar on Windows and Linux; macOS takes the
+/// bundle's). made with the rest of the icons by tools/make-icons.sh.
+fn app_icon() -> Option<tao::window::Icon> {
+    let img = image::load_from_memory(include_bytes!("../assets/icon/peptide-256.png")).ok()?.into_rgba8();
+    let (w, h) = img.dimensions();
+    tao::window::Icon::from_rgba(img.into_raw(), w, h).ok()
+}
+
 #[cfg(test)]
 mod icon_tests {
     use super::*;
@@ -2471,12 +2479,4 @@ mod icon_tests {
         let hexed: String = png_1px([1, 2, 3, 255]).iter().map(|b| format!("{b:02x}")).collect();
         assert!(icon_data_url(&hexed, "").unwrap().starts_with("data:image/png;base64,"));
     }
-}
-
-/// The window's icon (the taskbar and the title bar on Windows and Linux; macOS takes the
-/// bundle's). made with the rest of the icons by tools/make-icons.sh.
-fn app_icon() -> Option<tao::window::Icon> {
-    let img = image::load_from_memory(include_bytes!("../assets/icon/peptide-256.png")).ok()?.into_rgba8();
-    let (w, h) = img.dimensions();
-    tao::window::Icon::from_rgba(img.into_raw(), w, h).ok()
 }
