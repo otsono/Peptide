@@ -443,6 +443,7 @@ pub fn session(args: &[String]) -> Result<()> {
     let exe = crate::ssf2::ssf2_exe_path(&app);
     let mut child = std::process::Command::new(&exe)
         .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null())
+        .envs(engine_insert())
         .spawn()?;
     crate::platform::keep_behind(child.id());
     let _ = &metap;
@@ -470,6 +471,7 @@ pub fn session(args: &[String]) -> Result<()> {
             unlink_named_semaphore(&name);
             child = std::process::Command::new(&exe)
                 .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null())
+                .envs(engine_insert())
                 .spawn()?;
             crate::platform::keep_behind(child.id());
             crate::session::write_pairing(&dir, "ssf2", port, "", Some(child.id()));
@@ -683,3 +685,12 @@ fn unlink_named_semaphore(name: &str) {
 /// Windows has no POSIX named semaphores, so there is none to clear.
 #[cfg(not(unix))]
 fn unlink_named_semaphore(_name: &str) {}
+
+/// a library the game is asked to load as it starts (macOS: one that shares its frames), named by
+/// `$PEPTIDE_SSF2_INSERT`. it is set on the game alone, never on Peptide.
+fn engine_insert() -> Vec<(&'static str, std::ffi::OsString)> {
+    match std::env::var_os("PEPTIDE_SSF2_INSERT") {
+        Some(lib) if cfg!(target_os = "macos") && !lib.is_empty() => vec![("DYLD_INSERT_LIBRARIES", lib)],
+        _ => Vec::new(),
+    }
+}

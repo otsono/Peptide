@@ -1984,6 +1984,9 @@ pub fn extract_character_with_timeline(
         }
     }
 
+    // (a project that keeps these as its own files has them written, or taken from, there)
+    crate::declared::apply(char_name, &mut attacks, &mut projectiles, &mut stats);
+
     Ok(ExtractedCharacter {
         getters,
         // ONLY THE TIMELINE'S OWN RENAMES reach the frame scripts. A helper clip class that kept

@@ -2973,3 +2973,9 @@ anyone writes after this.
 so this is closed as far as reading takes it. what would move it is content, not
 code.
 
+## publishing for SSF2
+
+not built. a project native to SSF2 keeps its package, and a package read into its tags and
+written out again holds the same tags (`tests/swf_round_trip.rs`), so the pieces a save needs are
+there. what is missing: writing a project's edited structure back into a package, the package's
+code as something that can be edited, and running a Fraymakers-native project's scripts in SSF2.

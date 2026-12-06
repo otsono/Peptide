@@ -228,6 +228,7 @@ pub fn view(fraytools: &Path, pictures: bool, also: &[String]) -> Result<String,
         "script": lister_path.as_deref().map(rel), "controller": controller_path.as_deref().map(rel),
         "defaults": defaults.iter().map(|(k, v)| json!({ "key": k, "value": v })).collect::<Vec<_>>(),
         "modes": modes.keys().collect::<Vec<_>>(), "modeTexts": modes, "fallbacks": fallbacks, "notes": notes, "animations": animations, "entities": listing, "palettes": palettes, "files": files, "contentScripts": content_scripts(&lib, dir)["scripts"].clone(), "scriptRoles": content_scripts(&lib, dir)["roles"].clone(), "scriptNames": content_scripts(&lib, dir)["names"].clone(), "hitboxStats": content_scripts(&lib, dir)["hitboxStats"].clone(), "scriptIds": content_scripts(&lib, dir)["ids"].clone(),
+        "native": crate::native_project::native_of(dir).name(),
         "projectFile": fraytools.file_name().and_then(|n| n.to_str()), "projectText": std::fs::read_to_string(fraytools).ok(), "manifestText": std::fs::read_to_string(lib.join("manifest.json")).ok(),
         "entries": entries, "moves": moves, "images": images, "imageEntity": image_entity, "run": run, "problems": problems,
     }).to_string())
@@ -423,6 +424,11 @@ pub fn file_json(fraytools: &Path, rel: &str) -> Result<String, String> {
     let media = match ext.as_str() { "png" => Some("image/png"), "jpg" | "jpeg" => Some("image/jpeg"), "wav" => Some("audio/wav"), "ogg" => Some("audio/ogg"), "mp3" => Some("audio/mpeg"), _ => None };
     let meta: Value = std::fs::read_to_string(format!("{}.meta", path.display())).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);
     let mut out = json!({ "path": rel, "size": bytes.len(), "id": meta["id"], "guid": meta["guid"] });
+    // a sound also comes with what the page draws and plays it from: its shape, its length, and (for a kind the page
+    // may not play itself) the same sound as plain PCM
+    if media.is_some_and(|m| m.starts_with("audio/")) {
+        if let Ok(pcm) = ssf2_converter::sound_extractor::decode_file(&path) { sound_json(&pcm, ext == "ogg", &mut out); }
+    }
     match media {
         Some(kind) => out["url"] = json!(format!("data:{kind};base64,{}", base64::engine::general_purpose::STANDARD.encode(&bytes))),
         // (an entity is megabytes of structure: it is opened as its animations, not read as text)
@@ -430,6 +436,46 @@ pub fn file_json(fraytools: &Path, rel: &str) -> Result<String, String> {
         None => out["text"] = json!(String::from_utf8_lossy(&bytes)),
     }
     Ok(out.to_string())
+}
+
+/// how many columns a sound's shape is given in at least (about a screen's width), and at most: one a game frame between,
+/// so the timeline, which counts a sound in frames, has a column for each of them
+const SOUND_PEAKS: usize = 1600;
+const SOUND_PEAKS_MAX: usize = 60_000;
+/// past this, a sound's plain copy is not sent (the page plays the file as it is): a long piece of music as PCM is tens of megabytes
+const SOUND_PLAIN_MAX: usize = 48 << 20;
+
+/// a decoded sound's length, rate, channels and shape (the loudest and quietest sample in each of `SOUND_PEAKS` columns,
+/// the channels mixed), and with `plain` the sound as a WAV the page can play whatever it can decode.
+fn sound_json(pcm: &ssf2_converter::sound_extractor::Pcm, plain: bool, out: &mut Value) {
+    use base64::Engine;
+    let ch = pcm.channels.max(1) as usize;
+    let frames = pcm.samples.len() / ch;
+    let mono = |f: usize| -> f32 { (0..ch).map(|c| pcm.samples[f * ch + c] as f32).sum::<f32>() / (ch as f32 * 32768.0) };
+    let game_frames = (frames as f64 / pcm.sample_rate.max(1) as f64 * 60.0).ceil() as usize;
+    let cols = game_frames.clamp(SOUND_PEAKS, SOUND_PEAKS_MAX).min(frames.max(1));
+    let mut peaks = Vec::with_capacity(cols * 2);
+    for i in 0..cols {
+        let (a, b) = (i * frames / cols, ((i + 1) * frames / cols).max(i * frames / cols + 1).min(frames));
+        let (mut lo, mut hi) = (0f32, 0f32);
+        for f in a..b { let v = mono(f); lo = lo.min(v); hi = hi.max(v); }
+        peaks.push((lo * 1000.0).round() / 1000.0);
+        peaks.push((hi * 1000.0).round() / 1000.0);
+    }
+    out["sound"] = json!({ "seconds": frames as f64 / pcm.sample_rate.max(1) as f64, "rate": pcm.sample_rate, "channels": pcm.channels, "peaks": peaks });
+    if plain && pcm.samples.len() * 2 <= SOUND_PLAIN_MAX {
+        // (a 16-bit PCM WAV: the 44-byte header, then the samples as they are)
+        let data = pcm.samples.len() * 2;
+        let mut w = Vec::with_capacity(44 + data);
+        let (rate, chans) = (pcm.sample_rate, pcm.channels.max(1));
+        w.extend_from_slice(b"RIFF"); w.extend_from_slice(&((36 + data) as u32).to_le_bytes()); w.extend_from_slice(b"WAVEfmt ");
+        w.extend_from_slice(&16u32.to_le_bytes()); w.extend_from_slice(&1u16.to_le_bytes()); w.extend_from_slice(&chans.to_le_bytes());
+        w.extend_from_slice(&rate.to_le_bytes()); w.extend_from_slice(&(rate * chans as u32 * 2).to_le_bytes());
+        w.extend_from_slice(&(chans * 2).to_le_bytes()); w.extend_from_slice(&16u16.to_le_bytes());
+        w.extend_from_slice(b"data"); w.extend_from_slice(&(data as u32).to_le_bytes());
+        for s in &pcm.samples { w.extend_from_slice(&s.to_le_bytes()); }
+        out["play"] = json!(format!("data:audio/wav;base64,{}", base64::engine::general_purpose::STANDARD.encode(&w)));
+    }
 }
 
 /// the project's scripts, and of them the settings script (the one that defines the modes) and
@@ -647,6 +693,97 @@ pub fn file_references(fraytools: &Path, rel: &str) -> Result<usize, String> {
     Ok(count)
 }
 
+/// the folder a file usually lives in, by its kind: where a file brought into the library as a whole goes
+fn kind_folder(file: &Path) -> &'static str {
+    match file.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase().as_str() {
+        "wav" | "ogg" | "mp3" => "library/audio",
+        "png" | "jpg" | "jpeg" | "gif" => "library/sprites",
+        "hx" => "library/scripts",
+        "entity" => "library/entities",
+        _ => "library",
+    }
+}
+
+/// a GIF's frames as PNGs in a folder named after it inside `into` (`spark/spark_00.png`, ...): each the whole picture as it
+/// shows at that frame, and for each how many of the game's frames (60 a second) it is shown for
+fn gif_frames(src: &Path, into: &Path) -> Result<(Vec<PathBuf>, Vec<u32>), String> {
+    use image::AnimationDecoder;
+    let stem: String = src.file_stem().map(|s| s.to_string_lossy().chars().filter(|c| c.is_alphanumeric() || *c == '_' || *c == '-').collect()).unwrap_or_else(|| "gif".into());
+    let folder = into.join(&stem);
+    if folder.exists() { return Err(format!("{stem} is already there")); }
+    let file = std::io::BufReader::new(std::fs::File::open(src).map_err(|e| e.to_string())?);
+    let frames = image::codecs::gif::GifDecoder::new(file).map_err(|e| format!("{stem}: {e}"))?.into_frames().collect_frames().map_err(|e| format!("{stem}: {e}"))?;
+    if frames.is_empty() { return Err(format!("{stem} has no frames")); }
+    std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
+    let width = frames.len().to_string().len().max(2);
+    let (mut out, mut shown) = (Vec::new(), Vec::new());
+    for (i, f) in frames.into_iter().enumerate() {
+        let (num, den) = f.delay().numer_denom_ms();
+        let ms = if den == 0 { 100.0 } else { num as f64 / den as f64 };
+        // (a GIF frame with no delay is shown for a tenth of a second, as browsers show it)
+        let ms = if ms <= 10.0 { 100.0 } else { ms };
+        shown.push(((ms * 60.0 / 1000.0).round() as u32).max(1));
+        let png = folder.join(format!("{stem}_{:0width$}.png", i));
+        f.into_buffer().save(&png).map_err(|e| e.to_string())?;
+        out.push(png);
+    }
+    Ok((out, shown))
+}
+
+/// a picture's own bookkeeping notes how many of the game's frames it is shown for (`frames:4` among its tags), which
+/// is what placing it on the timeline goes by
+fn tag_frames(meta: &Path, frames: u32) -> Result<(), String> {
+    let mut m: Value = std::fs::read_to_string(meta).ok().and_then(|t| serde_json::from_str(&t).ok()).ok_or("its bookkeeping did not read")?;
+    let mut tags: Vec<Value> = m["tags"].as_array().cloned().unwrap_or_default();
+    tags.retain(|t| !t.as_str().is_some_and(|s| s.starts_with("frames:")));
+    tags.push(json!(format!("frames:{frames}")));
+    m["tags"] = json!(tags);
+    std::fs::write(meta, serde_json::to_string_pretty(&m).map_err(|e| e.to_string())?).map_err(|e| e.to_string())
+}
+
+/// pictures of the library as the page places them on the timeline: each one's guid, the picture itself, and how many
+/// of the game's frames it is shown for when its bookkeeping says (a GIF's frames do)
+pub fn place_json(fraytools: &Path, paths: &[String]) -> Result<String, String> {
+    let mut out = Vec::new();
+    for rel in paths {
+        let f: Value = serde_json::from_str(&file_json(fraytools, rel)?).map_err(|e| e.to_string())?;
+        if !f["url"].as_str().is_some_and(|u| u.starts_with("data:image/")) || f["guid"].is_null() { continue; }
+        let dir = fraytools.parent().ok_or("project path has no parent")?;
+        let meta: Value = std::fs::read_to_string(dir.join(format!("{rel}.meta"))).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);
+        let frames = meta["tags"].as_array().into_iter().flatten().filter_map(|t| t.as_str()).find_map(|t| t.strip_prefix("frames:").and_then(|n| n.parse::<u32>().ok()));
+        out.push(json!({ "path": rel, "guid": f["guid"], "url": f["url"], "frames": frames }));
+    }
+    Ok(Value::Array(out).to_string())
+}
+
+/// every id and guid the library's files already have
+fn library_ids(lib: &Path) -> (std::collections::HashSet<String>, std::collections::HashSet<String>) {
+    let (mut ids, mut guids) = (std::collections::HashSet::new(), std::collections::HashSet::new());
+    fn walk(dir: &Path, ids: &mut std::collections::HashSet<String>, guids: &mut std::collections::HashSet<String>) {
+        for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let p = e.path();
+            if p.is_dir() { walk(&p, ids, guids); continue; }
+            if p.extension().is_some_and(|x| x == "meta") || p.extension().is_some_and(|x| x == "entity") {
+                if let Some(m) = std::fs::read_to_string(&p).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()) {
+                    if let Some(i) = m["id"].as_str() { ids.insert(i.to_string()); }
+                    if let Some(g) = m["guid"].as_str() { guids.insert(g.to_string()); }
+                }
+            }
+        }
+    }
+    walk(lib, &mut ids, &mut guids);
+    (ids, guids)
+}
+
+/// `base` if no file of the library has it as its id yet; else with the folder it is in before it (`sheik_jump`), else numbered
+fn unique_id(base: &str, path: &Path, ids: &std::collections::HashSet<String>) -> String {
+    if !ids.contains(base) { return base.to_string(); }
+    let folder: String = path.parent().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().chars().filter(|c| c.is_alphanumeric() || *c == '_').collect()).unwrap_or_default();
+    let with = format!("{folder}_{base}");
+    if !folder.is_empty() && !ids.contains(&with) { return with; }
+    (2..).map(|n| format!("{base}_{n}")).find(|i| !ids.contains(i)).unwrap_or_else(|| base.to_string())
+}
+
 /// one change to the library's files: `{ op: "new", path }` (a script, or with `folder: true` a
 /// folder), `{ op: "rename", from, to }`, `{ op: "delete", path }`, `{ op: "import", into, files }`
 /// (files from anywhere, copied in). says what it did.
@@ -695,18 +832,48 @@ pub fn library_op(fraytools: &Path, op: &Value) -> Result<String, String> {
             Ok(format!("moved {} to .peptide-trash", rel.display()))
         }
         "import" => {
-            let into = library_path(dir, op["into"].as_str().ok_or("an import needs where to put the files")?)?;
-            std::fs::create_dir_all(&into).map_err(io)?;
+            let asked = op["into"].as_str().ok_or("an import needs where to put the files")?;
+            // (brought into the library as a whole, each file goes to the folder its kind usually lives in; into a folder, it goes there)
+            let whole = asked.trim_matches('/') == "library";
+            let (mut ids, mut guids) = library_ids(&lib);
             let mut count = 0;
             for file in op["files"].as_array().into_iter().flatten().filter_map(|f| f.as_str()) {
                 let src = Path::new(file);
                 let Some(name) = src.file_name() else { continue };
                 if !src.is_file() || name.to_string_lossy().ends_with(".meta") { continue; }
+                let into = if whole { library_path(dir, kind_folder(src))? } else { library_path(dir, asked)? };
+                std::fs::create_dir_all(&into).map_err(io)?;
+                let ext = src.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+                // a GIF is not a picture FrayTools can show: its frames come in as pictures of their own, in a folder named
+                // after it, each saying how many of the game's frames it is shown for
+                if ext == "gif" {
+                    let made = gif_frames(src, &into)?;
+                    for png in &made.0 { write_meta(png, "")?; }
+                    for (png, frames) in made.0.iter().zip(made.1.iter()) { tag_frames(&meta_of(png), *frames)?; }
+                    count += made.0.len();
+                    continue;
+                }
+                // an MP3 comes in as Ogg Vorbis, which the game plays
+                let (name, ogg) = if ext == "mp3" { (std::ffi::OsString::from(format!("{}.ogg", src.file_stem().unwrap_or_default().to_string_lossy())), true) } else { (name.to_os_string(), false) };
+                let name = name.as_os_str();
                 let to = into.join(name);
                 if to.exists() { return Err(format!("{} is already there", name.to_string_lossy())); }
-                std::fs::copy(src, &to).map_err(io)?;
-                // (it brings its own bookkeeping if it has any beside it; otherwise it gets some)
-                if meta_of(src).exists() { std::fs::copy(meta_of(src), meta_of(&to)).map_err(io)?; } else { write_meta(&to, &plain_id(&to))?; }
+                if ogg {
+                    let pcm = ssf2_converter::sound_extractor::decode_file(src).map_err(|e| e.to_string())?;
+                    ssf2_converter::sound_extractor::write_ogg(&pcm, &name.to_string_lossy(), &to).map_err(|e| e.to_string())?;
+                } else { std::fs::copy(src, &to).map_err(io)?; }
+                // it brings its own bookkeeping if it has any beside it and that names nothing already here; otherwise it gets some,
+                // with an id no other file of the library has (a script asks for a sound or a picture by its id, folders or not)
+                let theirs: Option<Value> = std::fs::read_to_string(meta_of(src)).ok().and_then(|t| serde_json::from_str(&t).ok());
+                let clash = theirs.as_ref().is_some_and(|m| m["id"].as_str().is_some_and(|i| ids.contains(i)) || m["guid"].as_str().is_some_and(|g| guids.contains(g)));
+                match theirs {
+                    Some(m) if !clash => {
+                        std::fs::copy(meta_of(src), meta_of(&to)).map_err(io)?;
+                        if let Some(i) = m["id"].as_str() { ids.insert(i.to_string()); }
+                        if let Some(g) = m["guid"].as_str() { guids.insert(g.to_string()); }
+                    }
+                    _ => { let id = unique_id(&plain_id(&to), &to, &ids); write_meta(&to, &id)?; ids.insert(id); }
+                }
                 count += 1;
             }
             if count == 0 { return Err("no file was brought in".into()); }
@@ -1502,6 +1669,90 @@ fn box_corners(s: &Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_gif_comes_in_as_its_frames_each_with_how_long_it_shows() {
+        use image::{Delay, Frame, RgbaImage};
+        let dir = std::env::temp_dir().join(format!("peptide-gif-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("library")).unwrap();
+        std::fs::write(dir.join("p.fraytools"), "{}").unwrap();
+        // three frames of 4 by 2: shown 100 ms, 50 ms and 200 ms
+        let gif = dir.join("spark.gif");
+        {
+            let mut enc = image::codecs::gif::GifEncoder::new(std::fs::File::create(&gif).unwrap());
+            for (i, ms) in [100u32, 50, 200].iter().enumerate() {
+                let img = RgbaImage::from_pixel(4, 2, image::Rgba([i as u8 * 80, 0, 0, 255]));
+                enc.encode_frame(Frame::from_parts(img, 0, 0, Delay::from_numer_denom_ms(*ms, 1))).unwrap();
+            }
+        }
+        let said = library_op(&dir.join("p.fraytools"), &json!({ "op": "import", "into": "library", "files": [gif.display().to_string()] })).unwrap();
+        assert!(said.contains('3'), "{said}");
+        let rel: Vec<String> = (0..3).map(|i| format!("library/sprites/spark/spark_{i:02}.png")).collect();
+        for r in &rel { assert!(dir.join(r).is_file(), "{r}"); }
+        let placed: Value = serde_json::from_str(&place_json(&dir.join("p.fraytools"), &rel).unwrap()).unwrap();
+        let frames: Vec<u64> = placed.as_array().unwrap().iter().map(|p| p["frames"].as_u64().unwrap()).collect();
+        // 100 ms is 6 of the game's frames, 50 is 3, 200 is 12; each has a guid of its own
+        assert_eq!(frames, vec![6, 3, 12]);
+        let guids: std::collections::HashSet<&str> = placed.as_array().unwrap().iter().map(|p| p["guid"].as_str().unwrap()).collect();
+        assert_eq!(guids.len(), 3);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn files_brought_into_the_library_go_by_kind_with_ids_of_their_own() {
+        let dir = std::env::temp_dir().join(format!("peptide-import-{}", std::process::id()));
+        let out = dir.join("outside");
+        std::fs::create_dir_all(dir.join("library").join("audio").join("zelda")).unwrap();
+        std::fs::create_dir_all(&out).unwrap();
+        std::fs::write(dir.join("p.fraytools"), "{}").unwrap();
+        // a sound already there, with the id "jump"
+        std::fs::write(dir.join("library/audio/zelda/jump.wav"), b"RIFF").unwrap();
+        std::fs::write(dir.join("library/audio/zelda/jump.wav.meta"), r#"{"id":"jump","guid":"g1"}"#).unwrap();
+        std::fs::write(out.join("jump.wav"), b"RIFF").unwrap();
+        std::fs::write(out.join("spark.png"), b"PNG").unwrap();
+        let files = json!([out.join("jump.wav").display().to_string(), out.join("spark.png").display().to_string()]);
+        library_op(&dir.join("p.fraytools"), &json!({ "op": "import", "into": "library", "files": files })).unwrap();
+        let id = |p: &str| -> String { serde_json::from_str::<Value>(&std::fs::read_to_string(dir.join(format!("{p}.meta"))).unwrap()).unwrap()["id"].as_str().unwrap().to_string() };
+        // each went to the folder of its kind, and the second jump has an id of its own
+        assert_eq!(id("library/audio/jump.wav"), "audio_jump");
+        // (a picture is known by its guid, as FrayTools has it: its id stays blank)
+        assert_eq!(id("library/sprites/spark.png"), "");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_sound_in_the_library_comes_with_its_shape_and_length() {
+        // a project holding a half-second 1 kHz tone at 22050 Hz, mono
+        let dir = std::env::temp_dir().join(format!("peptide-sound-{}", std::process::id()));
+        let audio = dir.join("library").join("audio");
+        std::fs::create_dir_all(&audio).unwrap();
+        std::fs::write(dir.join("p.fraytools"), "{}").unwrap();
+        let rate = 22050u32;
+        let samples: Vec<i16> = (0..rate / 2).map(|i| ((i as f32 * 2.0 * std::f32::consts::PI * 1000.0 / rate as f32).sin() * 16000.0) as i16).collect();
+        let data = samples.len() * 2;
+        let mut w = Vec::new();
+        w.extend_from_slice(b"RIFF"); w.extend_from_slice(&((36 + data) as u32).to_le_bytes()); w.extend_from_slice(b"WAVEfmt ");
+        w.extend_from_slice(&16u32.to_le_bytes()); w.extend_from_slice(&1u16.to_le_bytes()); w.extend_from_slice(&1u16.to_le_bytes());
+        w.extend_from_slice(&rate.to_le_bytes()); w.extend_from_slice(&(rate * 2).to_le_bytes()); w.extend_from_slice(&2u16.to_le_bytes()); w.extend_from_slice(&16u16.to_le_bytes());
+        w.extend_from_slice(b"data"); w.extend_from_slice(&(data as u32).to_le_bytes());
+        for s in &samples { w.extend_from_slice(&s.to_le_bytes()); }
+        std::fs::write(audio.join("tone.wav"), &w).unwrap();
+        let out: Value = serde_json::from_str(&file_json(&dir.join("p.fraytools"), "library/audio/tone.wav").unwrap()).unwrap();
+        std::fs::remove_dir_all(&dir).ok();
+        let sound = &out["sound"];
+        assert!((sound["seconds"].as_f64().unwrap() - 0.5).abs() < 0.01, "{sound}");
+        assert_eq!(sound["rate"], 22050);
+        assert_eq!(sound["channels"], 1);
+        let peaks = sound["peaks"].as_array().unwrap();
+        assert_eq!(peaks.len(), SOUND_PEAKS * 2);
+        // a steady tone at about half of full scale: that is its loudest and quietest, and no column is flat
+        let v: Vec<f64> = peaks.iter().map(|p| p.as_f64().unwrap()).collect();
+        let (lo, hi) = (v.iter().cloned().fold(1.0, f64::min), v.iter().cloned().fold(-1.0, f64::max));
+        assert!((hi - 0.488).abs() < 0.02 && (lo + 0.488).abs() < 0.02, "{lo} {hi}");
+        assert!(v.chunks(2).all(|p| p[1] - p[0] > 0.1));
+        // a WAV plays as it is: no plain copy is made of it
+        assert!(out["play"].is_null() && out["url"].as_str().unwrap().starts_with("data:audio/wav"));
+    }
 
     #[test]
     fn a_tween_is_worked_out_as_the_packer_writes_it() {
