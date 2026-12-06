@@ -395,7 +395,8 @@ the home screen's corner, and the connection sits over the test page's side. the
   game's camera: it zooms in only to the stats' `minZoomHeight` and out only until its 640 by 360
   view fills the camera box on one side, and pans only where that view stays inside the box. the
   backgrounds keep their screen size at any zoom, as the game draws them. past where the back
-  backgrounds end, their own edge colours run on softly across the view ("Continue the backdrop";
+  backgrounds end, their own colours fill the view, their edge beside them and their overall colour
+  far off, at any zoom ("Continue the backdrop";
   off, darkened), and outside the camera box (the backdrop's bounds, with "Rounded camera bounds"
   its corners rounded) is dimmed. outside the game's view is darkened, a dashed frame marks it, and a side of the box turns red while the view is stopped
   against it (`stageReach`). this matches the game on Dream Land at zoom 1 and at full zoom-out.
