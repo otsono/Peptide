@@ -4,7 +4,7 @@ resolver = "2"
 
 [package]
 name = "peptide"
-version = "0.10.1"
+version = "0.11.0"
 edition = "2021"
 license = "Apache-2.0"
 
