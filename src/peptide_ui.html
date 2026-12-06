@@ -2222,15 +2222,19 @@
     const first=DK.morph&&MOTION_OK()?dkRects():null; DK.morph=false;
     const s=dkState(), root=$("dk-root"); if(!root||!DK.els.library) return; const R=root.getBoundingClientRect(); if(R.width<80||R.height<80) return;      // (not on screen: there is no room to size the panels to, and what is kept must not be squeezed for it)
     const had=document.activeElement, hadIn=had&&had.closest&&had.closest(".dk-pane")?{ el:had, a:had.selectionStart, b:had.selectionEnd, top:had.scrollTop, left:had.scrollLeft }:null;
+    // a narrow window: the side columns give way (each in proportion, never under 120) so the stage keeps some room;
+    // their sizes as set are kept for when there is room again
+    const on=z=>s.zones[z].some(id=>!s.hidden[id]), keep=360, cap=v=>Math.min(Math.max(160, R.width*0.7), v), sides=(on("left")?cap(s.size.left):0)+(on("right")?cap(s.size.right):0), give=sides>0?Math.min(1, Math.max(0, R.width-keep)/sides):1;
+    const bottomGive=on("bottom")&&s.size.bottom>0?Math.min(1, Math.max(0, R.height-200)/s.size.bottom):1;
     DK.zones.forEach(z=>{
       const zone=$("dk-"+z), shown=s.zones[z].filter(id=>!s.hidden[id]), across=z==="bottom", most=Math.max(160, (across?R.height:R.width)*0.7);
-      s.size[z]=Math.max(140, Math.min(most, s.size[z]));
+      s.size[z]=Math.max(140, s.size[z]); const size=Math.max(120, Math.round(Math.min(most, s.size[z])*(across?bottomGive:give)));
       // (a panel already in its place is left where it is: taking it out and putting it back would drop the caret and the scrolling in it)
       Array.from(zone.children).forEach(c=>{ if(c.classList.contains("dk-split")) c.remove(); else if(shown.indexOf(c.dataset.pane)<0) $("dk-hold").appendChild(c); });
       shown.forEach((id,i)=>{ const el=DK.els[id]; if(zone.children[i]!==el) zone.insertBefore(el, zone.children[i]||null); el.classList.remove("float"); el.style.cssText="flex:"+(s.w[id]>0?s.w[id]:1)+" 1 0px;"; });
       shown.forEach((id,i)=>{ if(!i) return; const sp=document.createElement("div"); sp.className="dk-split"; sp.dataset.a=shown[i-1]; sp.dataset.b=id; zone.insertBefore(sp, DK.els[id]); });
-      zone.style.display=shown.length?"":"none"; zone.style[across?"height":"width"]=s.size[z]+"px";
-      root.style.setProperty(across?"--dk-bh":z==="left"?"--dk-lw":"--dk-rw", (shown.length?s.size[z]:-8)+"px");      // (detached: what the stage keeps clear; an empty side leaves its 8 of gap)
+      zone.style.display=shown.length?"":"none"; zone.style[across?"height":"width"]=size+"px";
+      root.style.setProperty(across?"--dk-bh":z==="left"?"--dk-lw":"--dk-rw", (shown.length?size:-8)+"px");      // (detached: what the stage keeps clear; an empty side leaves its 8 of gap)
       const edge=root.querySelector('.dk-split[data-split="'+z+'"]'); if(edge) edge.style.display=shown.length?"":"none";
     });
     Object.keys(DK.panes).forEach(id=>{
@@ -2299,7 +2303,8 @@
     const btn=t.closest(".dk-b"); if(btn&&pane){ e.preventDefault(); if(btn.dataset.act==="shut") dkShut(id); else if(s.float[id]) dkDock(id); else dkFloat(id); return; }
     const split=t.closest(".dk-split"), grip=t.closest(".dk-rs"), bar=t.closest(".dk-bar");
     if(split){ e.preventDefault(); const z=split.dataset.split;
-      if(z) DK.drag={ kind:"edge", zone:z, x:e.clientX, y:e.clientY, from:s.size[z], el:split };
+      if(z){ const zr=$("dk-"+z).getBoundingClientRect(), shownSize=z==="bottom"?zr.height:zr.width;      // (from the size it is drawn at: a narrow window may have it narrower than set)
+        DK.drag={ kind:"edge", zone:z, x:e.clientX, y:e.clientY, from:shownSize>0?Math.round(shownSize):s.size[z], el:split }; }
       else { const zone=split.parentNode, across=zone.id==="dk-bottom", ids=Array.from(zone.children).filter(c=>c.classList.contains("dk-pane")).map(c=>c.dataset.pane);
         ids.forEach(p=>{ const r=DK.els[p].getBoundingClientRect(); s.w[p]=Math.max(1, across?r.width:r.height); });
         DK.drag={ kind:"between", a:split.dataset.a, b:split.dataset.b, across:across, x:e.clientX, y:e.clientY, wa:s.w[split.dataset.a], wb:s.w[split.dataset.b], el:split }; }
@@ -2617,6 +2622,7 @@
     m.colors.forEach(c=>{ const from=base[c[0]], to=hex(c[1]); if(from!==undefined&&from!==to) swap.set(from, to); }); return swap.size?swap:null;
   }
   function palTint(guid){
+    STAGE_PICS++;      // (a picture loaded or recoloured: a kept backdrop is drawn again)
     const raw=(TRAIL.raw||{})[guid]; if(!raw||!raw.naturalWidth||!TRAIL.data) return; const stem=(TRAIL.data.imageEntity||{})[guid], swap=stem?palSwap(stem):null;
     if(!swap){ TRAIL.imgs[guid]=raw; return; }
     const c=document.createElement("canvas"); c.width=raw.naturalWidth; c.height=raw.naturalHeight; const x=c.getContext("2d", { willReadFrequently:true }); x.drawImage(raw, 0, 0);
@@ -4865,14 +4871,12 @@
     const text=Object.keys(TRAIL.docs||{}).filter(p=>/stats/i.test(p)).map(p=>TRAIL.docs[p]).find(t=>/\bbackgrounds\s*:/.test(t||"")), num=(k, v)=>{ const m=new RegExp("\\b"+k+"\\s*:\\s*(-?[\\d.]+)").exec(text||""); return m?parseFloat(m[1]):v; };
     const vw=640, vh=360;      // (the game's view at zoom 1: the closest the camera gets)
     if(c&&c.width&&c.height){ const x0=c.x, y0=c.y, x1=x0+c.width, y1=y0+c.height;      // (a box's x and y are its corner; its pivot is only what it turns about)
-      // where the camera's centre can go: half the view in from each side of the box (the box's middle, where it is smaller than the view)
-      const lim=(a, b, half)=>b-a>=2*half?[a+half, b-half]:[(a+b)/2, (a+b)/2], [rx0, rx1]=lim(x0, x1, vw/2), [ry0, ry1]=lim(y0, y1, vh/2);
       // how far it zooms: in to the stats' least height, out until the view fills the box on one side
       const s0=Math.max(0.01, num("minZoomHeight", vh)/vh), s1=Math.max(s0, Math.min((x1-x0)/vw, (y1-y0)/vh));
-      return { x:(x0+x1)/2, y:(y0+y1)/2, box:{ x0:x0, y0:y0, x1:x1, y1:y1 }, reach:{ x0:rx0, x1:rx1, y0:ry0, y1:ry1 }, vw:vw, vh:vh, s0:s0, s1:s1, s:1 }; }
-    return TRAIL.data?{ x:num("startX", 0), y:num("startY", 0), box:null, reach:null, vw:vw, vh:vh }:null;
+      return { x:(x0+x1)/2, y:(y0+y1)/2, box:{ x0:x0, y0:y0, x1:x1, y1:y1 }, vw:vw, vh:vh, s0:s0, s1:s1, s:1 }; }
+    return TRAIL.data?{ x:num("startX", 0), y:num("startY", 0), box:null, vw:vw, vh:vh }:null;
   }
-  // what the game can show: outside the camera box dimmed, the game's view (zoom 1) framed where its camera would be for this one,
+  // what the game can show: outside the camera box dimmed, the game's view (at its zoom) framed where its camera would be for this one,
   // and a side of the box red while the view is past where the camera stops on that side (the backgrounds are held there)
   function stageReach(ctx, cam, view, Z, ox, oy, W, H){
     const b=cam.box, x0=ox+b.x0*Z, y0=oy+b.y0*Z, x1=ox+b.x1*Z, y1=oy+b.y1*Z, hit=(view&&view.hit)||{}, s=cam.s||1, r=stageRound(x1-x0, y1-y0);
@@ -4893,13 +4897,13 @@
   function stageRound(w, h){ return TRAIL.roundCam?Math.max(0, Math.min(w, h)*0.08):0; }
   // the backdrop runs on: past where the back backgrounds (drawn on a layer of their own) end, their edge colours carry
   // straight on, then fade into their overall colour, over a distance set by the backdrop's own size (the same at any zoom)
-  function stageBackdropRun(ctx, lay, W, H, dpr){
+  function stageBackdropRun(lay, W, H, dpr){
     const mk=(w, h)=>{ const c=document.createElement("canvas"); c.width=w; c.height=h; const x=c.getContext("2d"); x.imageSmoothingEnabled=true; x.imageSmoothingQuality="high"; return c; };
     const src=lay.canvas, k=8, a=mk(Math.max(1, Math.ceil(src.width/k)), Math.max(1, Math.ceil(src.height/k))), ac=a.getContext("2d"); ac.drawImage(src, 0, 0, a.width, a.height);
     const px=ac.getImageData(0, 0, a.width, a.height).data; let x0=a.width, y0=a.height, x1=-1, y1=-1, r=0, g=0, b=0, n=0;
     for(let y=0;y<a.height;y++) for(let x=0;x<a.width;x++){ const q=(y*a.width+x)*4, al=px[q+3]; if(!al) continue; r+=px[q]*al; g+=px[q+1]*al; b+=px[q+2]*al; n+=al;
       if(al>200){ if(x<x0) x0=x; if(x>x1) x1=x; if(y<y0) y0=y; if(y>y1) y1=y; } }
-    if(x1<0||!n) return false; if(x1-x0>2){ x0++; x1--; } if(y1-y0>2){ y0++; y1--; }      // (one cell in from where they end: the edge's own colour, not its fade)
+    if(x1<0||!n) return null; if(x1-x0>2){ x0++; x1--; } if(y1-y0>2){ y0++; y1--; }      // (one cell in from where they end: the edge's own colour, not its fade)
     const avg=[r/n, g/n, b/n], u=k/dpr, R={ x:x0*u, y:y0*u, w:(x1-x0+1)*u, h:(y1-y0+1)*u };
     // the backdrop averaged to a few cells, its edge cells carried out across the view, each cell fading to the overall
     // colour by how far it is from the backdrop
@@ -4912,9 +4916,10 @@
       const t=Math.min(1, Math.hypot(dx, dy)/reach), f=t*t*(3-2*t), q=(cy*sw+cx)*4, w=(y*ew+x)*4;
       for(let c=0;c<3;c++) o[w+c]=sp[q+c]*(1-f)+avg[c]*f; o[w+3]=255; }
     ec.putImageData(out, 0, 0);
-    ctx.save(); ctx.imageSmoothingEnabled=true; ctx.imageSmoothingQuality="high"; ctx.drawImage(ex, R.x-pl*cw, R.y-pt*ch, ew*cw, eh*ch); ctx.restore();
-    return true;
+    return { img:ex, x:R.x-pl*cw, y:R.y-pt*ch, w:ew*cw, h:eh*ch };
   }
+  // the backdrop's layer and its run, kept while the view and each background's frame stay the same
+  var STAGE_RUN=null, STAGE_PICS=0;
   // a background is the camera's: its own origin sits where the camera started (the camera box's centre) and moves by its share
   // (the pan multipliers) of how far the view is from there, at its own scale; one that repeats (a loop size on an axis with
   // scrolling on, or BOUNDS, which repeats at the background's own size) is drawn again each loop across the view
@@ -4957,8 +4962,10 @@
     const clear=stageClear(), CW=Math.max(80, W-clear.l-clear.r);      // (detached: the panels float over the stage's sides)
     const CH=Math.max(60, H-clear.t-clear.b), fitB=Math.min(CW/(b.x1-b.x0), CH/(b.y1-b.y0)); let Z=fitB*(ZOOM.stage.v/100);
     // held to the game's camera: zoomed only as far in and out as it goes, its view (fitted to the stage) only where it can be
-    const held=!!(TRAIL.camLock&&cam&&cam.box), fit1=held?Math.min(CW/cam.vw, CH/cam.vh):1;
-    if(held){ cam.held=true; cam.s=Math.max(cam.s0, Math.min(cam.s1, fit1/Z)); Z=fit1/cam.s; ZOOM.stage.v=Z/fitB*100;
+    // free, the backgrounds are drawn as the game would at the nearest zoom it can have (the canvas taken as its screen)
+    const held=!!(TRAIL.camLock&&cam&&cam.box), fit1=cam&&cam.box?Math.min(CW/cam.vw, CH/cam.vh):1;
+    if(cam&&cam.box) cam.s=Math.max(cam.s0, Math.min(cam.s1, fit1/Z));
+    if(held){ cam.held=true; Z=fit1/cam.s; ZOOM.stage.v=Z/fitB*100;
       document.querySelectorAll('.zm[data-zoom="stage"] .pct').forEach(e=>{ e.textContent=Math.round(ZOOM.stage.v)+"%"; }); }
     const w=(b.x1-b.x0)*Z, h=(b.y1-b.y0)*Z; let x=clear.l+(CW-w)/2+(TRAIL.panX||0), y=clear.t+(CH-h)/2+(TRAIL.panY||0), ox=x-b.x0*Z, oy=y-b.y0*Z, edge=null;
     if(held){ const hx=cam.vw*cam.s/2, hy=cam.vh*cam.s/2, bx=cam.box, cl=(v, a, c)=>a<=c?Math.max(a, Math.min(c, v)):(a+c)/2, near=(v, a)=>Math.abs(v-a)<0.5/Z;
@@ -4967,15 +4974,22 @@
       edge={ l:near(nx, bx.x0+hx), r:near(nx, bx.x1-hx), t:near(ny, bx.y0+hy), b:near(ny, bx.y1-hy) }; }      // (a side it has stopped against)
     if(TRAIL.grid) trailGrid(ctx, { x0:-ox/Z, y0:-oy/Z, x1:(W-ox)/Z, y1:(H-oy)/Z }, Z, 0, 0, W, H);      // (the grid runs the whole stage, under the floating panels too)
     const bgs=drawn?null:stageBgs(), view=cam&&(bgs||cam.box)?{ sx:clear.l+CW/2, sy:clear.t+CH/2, c0x:cam.x, c0y:cam.y }:null;
-    if(view){ const r=cam.reach; view.cx=(view.sx-ox)/Z; view.cy=(view.sy-oy)/Z;      // (the backgrounds go where the game's camera would be: held inside its reach)
+    if(view){ const s=cam.s||1, r=cam.box?{ x0:cam.box.x0+cam.vw*s/2, x1:cam.box.x1-cam.vw*s/2, y0:cam.box.y0+cam.vh*s/2, y1:cam.box.y1-cam.vh*s/2 }:null;
+      if(r){ if(r.x0>r.x1) r.x0=r.x1=(cam.box.x0+cam.box.x1)/2; if(r.y0>r.y1) r.y0=r.y1=(cam.box.y0+cam.box.y1)/2; }
+      view.cx=(view.sx-ox)/Z; view.cy=(view.sy-oy)/Z;      // (the backgrounds go where the game's camera would be: held inside its reach at that zoom)
       if(edge) view.hit=edge;
       else if(r){ view.hit={ l:view.cx<r.x0, r:view.cx>r.x1, t:view.cy<r.y0, b:view.cy>r.y1 };      // (a side the view is past: the game's camera, and its backgrounds, stop there)
         view.cx=Math.max(r.x0, Math.min(r.x1, view.cx)); view.cy=Math.max(r.y0, Math.min(r.y1, view.cy)); view.sx=ox+view.cx*Z; view.sy=oy+view.cy*Z; } }
-    const Zb=held?Z*cam.s:Z;      // (the game keeps its backgrounds at their screen size however far it zooms out)
+    const Zb=cam&&cam.box?Z*cam.s:Z;      // (the game keeps its backgrounds at their screen size however far it zooms out)
     const back=bgs?bgs.filter(b=>!b.front):[], run=!!(TRAIL.bgRun&&cam&&cam.box&&back.length);
-    if(run){ const lc=document.createElement("canvas"); lc.width=cv.width; lc.height=cv.height; const lay=lc.getContext("2d"); lay.setTransform(dpr,0,0,dpr,0,0); lay.imageSmoothingEnabled=false;
-      back.forEach(b=>stageBgDraw(lay, b, n, Zb, ox, oy, dpr, view)); cam.filled=stageBackdropRun(ctx, lay, W, H, dpr);
-      ctx.save(); ctx.setTransform(1,0,0,1,0,0); ctx.drawImage(lc, 0, 0); ctx.restore(); }
+    if(run){
+      const key=[W, H, dpr, Zb, ox, oy, view?view.cx:0, view?view.cy:0].map(v=>Math.round(v*100)).join()+"|"+back.map(b=>b.stem+"::"+b.anim+":"+((n-1)%Math.max(1, b.move.total||1))).join();
+      const same=STAGE_RUN&&STAGE_RUN.key===key&&STAGE_RUN.pics===STAGE_PICS&&STAGE_RUN.edits===TRAIL.edits&&STAGE_RUN.moves.length===back.length&&STAGE_RUN.moves.every((m, i)=>m===back[i].move);
+      if(!same){ const lc=document.createElement("canvas"); lc.width=cv.width; lc.height=cv.height; const lay=lc.getContext("2d"); lay.setTransform(dpr,0,0,dpr,0,0); lay.imageSmoothingEnabled=false;
+        back.forEach(b=>stageBgDraw(lay, b, n, Zb, ox, oy, dpr, view)); STAGE_RUN={ key:key, pics:STAGE_PICS, edits:TRAIL.edits, moves:back.map(b=>b.move), lay:lc, fill:stageBackdropRun(lay, W, H, dpr) }; }
+      const c=STAGE_RUN; cam.filled=!!c.fill; ctx.save();
+      if(c.fill){ ctx.imageSmoothingEnabled=true; ctx.imageSmoothingQuality="high"; ctx.drawImage(c.fill.img, c.fill.x, c.fill.y, c.fill.w, c.fill.h); }
+      ctx.setTransform(1,0,0,1,0,0); ctx.imageSmoothingEnabled=false; ctx.drawImage(c.lay, 0, 0); ctx.restore(); }
     else back.forEach(b=>stageBgDraw(ctx, b, n, Zb, ox, oy, dpr, view));
     ctx.save(); if(!bgs){ ctx.beginPath(); ctx.rect(x,y,w,h); ctx.clip(); }
     if(drawn) ctx.drawImage(drawn.im, x, y, w, h);
