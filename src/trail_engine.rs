@@ -429,6 +429,7 @@ pub fn ssf2_dir() -> PathBuf { session_dir().with_file_name("trail-session-ssf2"
 pub fn ssf2_tap_file() -> PathBuf { ssf2_dir().join("frametap.bin") }
 
 /// where the game the page names shares its frames: `editor` and `ssf2` are the two kept for Live.
+#[cfg(target_os = "macos")]
 pub fn tap_of(source: &str) -> Option<PathBuf> {
     match source { "editor" => Some(tap_file()), "ssf2" => Some(ssf2_tap_file()), _ => None }
 }

@@ -368,7 +368,7 @@ mod tests {
 
     #[test]
     fn a_bundle_gives_up_its_definition_files() {
-        let bundle = format!("x = (\"declare type A = number;\\r\\ndeclare class B {{\\r\\n}}\"); y = (\"other\"); z = (\"declare var q:B;\");");
+        let bundle = "x = (\"declare type A = number;\\r\\ndeclare class B {\\r\\n}\"); y = (\"other\"); z = (\"declare var q:B;\");".to_string();
         let files = typedefs(&bundle);
         assert_eq!(files.len(), 2);
         assert_eq!(files[0], "declare type A = number;\ndeclare class B {\n}");
