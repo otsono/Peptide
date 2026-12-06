@@ -253,3 +253,44 @@ pub fn parsed_stage(name: &str) -> Option<std::sync::Arc<ssf2_converter::StageMo
     cache.lock().unwrap().insert(name.to_string(), parsed.clone());
     parsed
 }
+
+/// The movies a survey reads, handed over one at a time as (name, unwrapped movie bytes).
+///
+/// `sample` is the corpus-relative packages a plain run reads. `SURVEY_ALL=1` reads every package
+/// in the corpus instead, and `SURVEY_DIR=<dir>` reads every `.ssf` and `.swf` under a directory
+/// of your choosing, for content the corpus does not hold.
+#[allow(dead_code)]
+pub fn for_each_survey_movie(sample: &[String], mut each: impl FnMut(&str, &[u8])) {
+    fn walk(dir: &std::path::Path, out: &mut Vec<PathBuf>) {
+        let Ok(entries) = std::fs::read_dir(dir) else { return };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() { walk(&path, out); continue; }
+            if matches!(path.extension().and_then(|e| e.to_str()), Some("ssf" | "swf")) { out.push(path); }
+        }
+    }
+    let corpus = ssfs_dir();
+    let (root, mut paths) = match std::env::var("SURVEY_DIR") {
+        Ok(dir) => { let dir = PathBuf::from(dir); let mut v = Vec::new(); walk(&dir, &mut v); (dir, v) }
+        Err(_) if std::env::var("SURVEY_ALL").is_ok() => { let mut v = Vec::new(); walk(&corpus, &mut v); (corpus, v) }
+        Err(_) => { let v = sample.iter().map(|rel| corpus.join(rel)).collect(); (corpus, v) }
+    };
+    paths.sort();
+    for path in paths {
+        let name = path.strip_prefix(&root).unwrap_or(&path).display().to_string();
+        let Ok(raw) = std::fs::read(&path) else { println!("{name}: not there"); continue };
+        if path.extension().and_then(|e| e.to_str()) == Some("swf") { each(&name, &raw); continue; }
+        match ssf2_converter::ssf::decompress(&raw) {
+            Ok(bytes) => each(&name, &bytes),
+            Err(_) => println!("{name}: did not unwrap"),
+        }
+    }
+}
+
+/// The packages a survey reads when it is not told to read more: five stages, five characters.
+#[allow(dead_code)]
+pub fn survey_sample() -> Vec<String> {
+    ["battlefield", "bombfactory", "crateria", "fourside", "huecomundo"].iter().map(|s| format!("stages/{s}.ssf"))
+        .chain(["sandbag", "mario", "kirby", "zelda", "bowser"].iter().map(|s| format!("{s}.ssf")))
+        .collect()
+}
