@@ -41,6 +41,9 @@ fi
 echo "==> Building peptide for $TARGET ($MODE)…"
 
 if [ "$MODE" = "xwin" ]; then
+  # cargo-xwin 0.22 cannot find the headers of the newest SDK Microsoft lists (10.0.26100), so
+  # ask for the one before it unless told otherwise
+  export XWIN_SDK_VERSION="${XWIN_SDK_VERSION:-10.0.22621}"
   # the Vorbis encoder's C passes a float pointer to a prefetch that newer clang-cl wants as a
   # char pointer, and stops on it. it is a hint to the processor, so the mismatch is harmless
   # (clang-cl reads extra flags from CL, as the compiler it stands in for does; cargo-xwin

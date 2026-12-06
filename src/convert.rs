@@ -99,7 +99,10 @@ fn output_outside_custom(output: &std::path::Path, custom: &std::path::Path) -> 
 }
 
 /// Parse `convert` args (everything after the `convert` word) and run a conversion.
-pub fn run_cli(args: &[String]) -> anyhow::Result<()> {
+pub fn run_cli(args: &[String]) -> anyhow::Result<()> { run_cli_as(args, false) }
+
+/// the same, as an import (`native`): the package's own code is kept, not translated.
+pub fn run_cli_as(args: &[String], native: bool) -> anyhow::Result<()> {
     let mut input: Option<PathBuf> = None;
     let mut output: Option<PathBuf> = None;
     let mut name: Option<String> = None;
@@ -164,7 +167,9 @@ pub fn run_cli(args: &[String]) -> anyhow::Result<()> {
     opts.per_character_projects = per_character_projects;
     refuse_output_in_game(&opts.output)?;
 
-    let summary = run_conversion(opts)?;
+    let from = opts.input.clone();
+    let summary = if native { crate::native_project::import(opts)? } else { run_conversion(opts)? };
+    if !native { crate::native_project::mark_fraymakers(&summary.project_dir, &from); }
 
     // Human-readable summary (stdout — the log facade goes to stderr).
     println!();

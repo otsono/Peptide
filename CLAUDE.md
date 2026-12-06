@@ -28,6 +28,16 @@ FrayTools to publish. see [`README.md`](README.md) for the pitch.
 
 ## must-knows (don't learn these the hard way)
 
+- **the editor is a general-purpose FrayTools editor, not a converter viewer.** it opens any
+  `.fraytools` project: hand-made ones, other tools' ones, ones started from scratch. so editor
+  code (`peptide_ui.html`, `trail_view.rs`, `native_project.rs`) never assumes a project carries
+  what the converter writes: no `ownResource` or other helpers from converted scripts, no
+  converter prefixes or naming, no converter tags or `.meta` fields, no SSF2 ids. a feature built
+  on something only some projects have (the trail kit) shows where the project has it and is
+  simply absent elsewhere, never required. read what FrayTools itself defines (the manifest, `.entity` and `.meta` as FrayTools writes
+  them), and write the plain Fraymakers api (`self.getResource().getContent("id")`, not a
+  converted fighter's own helper). a feature that only works on converted projects is a bug in
+  the editor, the same as a keyword list is in the converter.
 - **edit the JSONC and the .hx, not the Rust.** most conversion behavior lives in
   `crates/ssf2-converter/mappings/*.jsonc` (stat scaling, anim names) and
   `crates/ssf2-converter/runtime/` (the API's calls, names and classes as JSONC tables, and the

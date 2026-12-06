@@ -3706,6 +3706,123 @@ pub fn inject_script_hook_end(blocks: &mut Blocks, class_local: &str, method_nam
     Ok(())
 }
 
+/// one method a package's code was given an override point in: its class (qualified), its name,
+/// how many arguments it takes, and the name a script keeps its version under.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct Hooked { pub class: String, pub method: String, pub args: usize, pub key: String }
+
+/// every class a game file defines, by the name `hook_every_method` and `add_member_access` know a
+/// class by.
+pub fn class_names(swf: &Path) -> anyhow::Result<std::collections::HashSet<String>> {
+    let blocks = read_blocks(swf)?;
+    Ok(blocks.abcs.iter().flat_map(|abc| abc.instances.iter().filter_map(|i| abc.multiname_qualified(i.name))).collect())
+}
+
+/// the name a script keeps its version of `class.method` under: one identifier the interpreter
+/// can hold as a variable.
+pub fn hook_key(class: &str, method: &str) -> String {
+    let plain: String = format!("{class}_{method}").chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
+    format!("__ov_{plain}")
+}
+
+/// an override point in every method of every class the code holds (`inject_script_override`):
+/// each runs as it is until a script is kept under its key, and that script's version from then
+/// on. a method that takes a list of any length, or more arguments than an override hands on,
+/// is left as it is and not listed, and so is every class the game itself defines (`games`): the
+/// game's copy of it is the one that runs.
+pub fn hook_every_method(blocks: &mut Blocks, games: &std::collections::HashSet<String>) -> Vec<Hooked> {
+    const METHOD_NEEDS_ARGUMENTS: u8 = 0x01;
+    const METHOD_NEEDS_REST: u8 = 0x04;
+    let mut todo = Vec::new();
+    for abc in &blocks.abcs {
+        for inst in &abc.instances {
+            let Some(class) = abc.multiname_qualified(inst.name) else { continue };
+            if games.contains(&class) { continue; }
+            for t in &inst.traits {
+                let TraitKindData::Method { method, .. } = t.data else { continue };
+                let Some(name) = abc.multiname_local(t.name) else { continue };
+                let info = &abc.methods[method as usize];
+                if info.flags & (METHOD_NEEDS_ARGUMENTS | METHOD_NEEDS_REST) != 0 || info.param_types.len() > OVERRIDE_ARGS { continue; }
+                todo.push((class.clone(), name.to_string(), info.param_types.len()));
+            }
+        }
+    }
+    let mut done = Vec::new();
+    for (class, method, args) in todo {
+        let key = hook_key(&class, &method);
+        if inject_script_override(blocks, &class, &method, &key, args).is_ok() { done.push(Hooked { class, method, args, key }); }
+    }
+    done
+}
+
+/// every class the code declares gets two public methods, `__pg(name)` and `__ps(name, value)`,
+/// that read and write a member by name from inside the class: through the namespaces its own code
+/// names members in (its private and protected ones, and those of the classes above it here), so
+/// a script, which names a member only by its plain name, reaches what the class's own code reaches.
+/// a class the game itself defines (`games`) is left as it is: the game's own copy is the one that
+/// runs, and one of the package's classes below it overriding what the game's lacks is refused.
+/// gives back how many classes were given them.
+pub fn add_member_access(blocks: &mut Blocks, games: &std::collections::HashSet<String>) -> usize {
+    const INTERFACE: u8 = 0x04;
+    const PROTECTED_NS: u8 = 0x08;
+    let mut given = 0;
+    for bi in 0..blocks.abcs.len() {
+        let abc = &mut blocks.abcs[bi];
+        let ns_of = |abc: &Abc, mn: u32| -> Option<u32> { match abc.multinames.get((mn as usize).checked_sub(1)?)? { Multiname::QName { ns, .. } | Multiname::QNameA { ns, .. } => Some(*ns), _ => None } };
+        let by_name: std::collections::HashMap<String, usize> = abc.instances.iter().enumerate()
+            .filter_map(|(i, inst)| abc.multiname_qualified(inst.name).map(|n| (n, i))).collect();
+        let empty = abc.intern_string("");
+        let public = abc.intern_namespace(NS_PACKAGE, empty);
+        let pg_name = { let n = abc.intern_string("__pg"); abc.intern_qname(public, n) };
+        let ps_name = { let n = abc.intern_string("__ps"); abc.intern_qname(public, n) };
+        // a class above one here that gets them too has them already: the one below overrides them
+        let gets = |abc: &Abc, ci: usize| abc.instances[ci].flags & INTERFACE == 0
+            && abc.multiname_qualified(abc.instances[ci].name).is_some_and(|n| !games.contains(&n));
+        for ci in 0..abc.instances.len() {
+            if !gets(abc, ci) { continue; }
+            if abc.instances[ci].traits.iter().any(|t| t.name == pg_name) { continue; }
+            let overrides = abc.multiname_qualified(abc.instances[ci].super_name).and_then(|s| by_name.get(&s).copied()).is_some_and(|sup| gets(abc, sup));
+            // the namespaces this class's code can name members through: its own and those of the classes above it here
+            let mut nss = vec![public];
+            let (mut cur, mut guard) = (Some(ci), 0);
+            while let Some(c) = cur {
+                guard += 1; if guard > 64 { break; }
+                if abc.instances[c].flags & PROTECTED_NS != 0 && !nss.contains(&abc.instances[c].protected_ns) { nss.push(abc.instances[c].protected_ns); }
+                for t in abc.instances[c].traits.iter().chain(abc.classes[c].traits.iter()) {
+                    if let Some(ns) = ns_of(abc, t.name) { if !nss.contains(&ns) { nss.push(ns); } }
+                }
+                cur = abc.multiname_qualified(abc.instances[c].super_name).and_then(|s| by_name.get(&s).copied());
+            }
+            let set = abc.intern_ns_set(nss);
+            let by_runtime_name = abc.intern_multinamel(set);
+            let depth = abc.bodies.iter().find(|b| b.method == abc.instances[ci].iinit).map(|b| b.init_scope_depth).unwrap_or(0);
+            // __pg(name): this[name], as the class's own code would read it
+            let mut c = Code::default();
+            c.op(OP_GETLOCAL0); c.op(OP_PUSHSCOPE);
+            c.op(OP_GETLOCAL0); c.op_u30(OP_GETLOCAL, 1);
+            c.op_u30(OP_GETPROPERTY, by_runtime_name);
+            c.op(OP_RETURNVALUE);
+            let m = abc.add_method(MethodInfo { param_types: vec![0], return_type: 0, name: 0, flags: 0, options: Vec::new(), param_names: Vec::new() });
+            abc.add_body(MethodBody { method: m, max_stack: 2, local_count: 2, init_scope_depth: depth, max_scope_depth: depth + 1, code: c.finish(), exceptions: Vec::new(), traits: Vec::new() });
+            abc.add_instance_method_trait(ci, pg_name, m);
+            if overrides { if let Some(t) = abc.instances[ci].traits.last_mut() { t.kind_byte |= 0x20; } }
+            // __ps(name, value): this[name] = value
+            let mut c = Code::default();
+            c.op(OP_GETLOCAL0); c.op(OP_PUSHSCOPE);
+            c.op(OP_GETLOCAL0); c.op_u30(OP_GETLOCAL, 1); c.op_u30(OP_GETLOCAL, 2);
+            c.op_u30(OP_SETPROPERTY, by_runtime_name);
+            c.op(OP_RETURNVOID);
+            let m = abc.add_method(MethodInfo { param_types: vec![0, 0], return_type: 0, name: 0, flags: 0, options: Vec::new(), param_names: Vec::new() });
+            abc.add_body(MethodBody { method: m, max_stack: 3, local_count: 3, init_scope_depth: depth, max_scope_depth: depth + 1, code: c.finish(), exceptions: Vec::new(), traits: Vec::new() });
+            abc.add_instance_method_trait(ci, ps_name, m);
+            if overrides { if let Some(t) = abc.instances[ci].traits.last_mut() { t.kind_byte |= 0x20; } }
+            given += 1;
+        }
+        blocks.touched[bi] = true;
+    }
+    given
+}
+
 /// the most arguments an overridden method hands the script (the interpreter's `run` takes this many)
 pub const OVERRIDE_ARGS: usize = 6;
 

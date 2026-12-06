@@ -577,11 +577,15 @@ pub fn music_track(id: &str) -> Option<MusicTrack> {
 /// A sound written as Ogg Vorbis (a track is minutes long: as wav it would be tens of megabytes),
 /// in two channels.
 pub fn convert_to_ogg(entry: &SoundEntry, out_path: &Path) -> Result<()> {
+    let pcm = decode(entry)?;
+    write_ogg(&pcm, &entry.name, out_path)
+}
+
+/// Decoded samples written as Ogg Vorbis, in two channels, at the same quality as a converted sound.
+pub fn write_ogg(pcm: &Pcm, name: &str, out_path: &Path) -> Result<()> {
     use std::num::{NonZeroU32, NonZeroU8};
     use vorbis_rs::{VorbisBitrateManagementStrategy, VorbisEncoderBuilder};
-
-    let pcm = decode(entry)?;
-    let rate = NonZeroU32::new(pcm.sample_rate).with_context(|| format!("'{}' has no sample rate", entry.name))?;
+    let rate = NonZeroU32::new(pcm.sample_rate).with_context(|| format!("'{}' has no sample rate", name))?;
     let channels = pcm.channels.max(1) as usize;
     let frames = pcm.samples.len() / channels;
     let side = |channel: usize| -> Vec<f32> {
@@ -593,19 +597,19 @@ pub fn convert_to_ogg(entry: &SoundEntry, out_path: &Path) -> Result<()> {
 
     let mut file = std::io::BufWriter::new(std::fs::File::create(out_path)?);
     let mut builder = VorbisEncoderBuilder::new(rate, NonZeroU8::new(2).unwrap(), &mut file)
-        .map_err(|e| anyhow::anyhow!("'{}' cannot be written as Ogg Vorbis: {e}", entry.name))?;
+        .map_err(|e| anyhow::anyhow!("'{}' cannot be written as Ogg Vorbis: {e}", name))?;
     builder.bitrate_management_strategy(VorbisBitrateManagementStrategy::QualityVbr { target_quality: OGG_QUALITY });
     // the stream's serial number is drawn at random unless given: the same sound always gets the
     // same one, so a conversion is the same bytes each time
-    builder.stream_serial(serial_of(&entry.name));
+    builder.stream_serial(serial_of(name));
     let mut encoder = builder.build()
-        .map_err(|e| anyhow::anyhow!("'{}' cannot be written as Ogg Vorbis: {e}", entry.name))?;
+        .map_err(|e| anyhow::anyhow!("'{}' cannot be written as Ogg Vorbis: {e}", name))?;
     for start in (0..frames).step_by(OGG_BLOCK_FRAMES) {
         let end = (start + OGG_BLOCK_FRAMES).min(frames);
         encoder.encode_audio_block([&left[start..end], &right[start..end]])
-            .map_err(|e| anyhow::anyhow!("'{}' stopped encoding: {e}", entry.name))?;
+            .map_err(|e| anyhow::anyhow!("'{}' stopped encoding: {e}", name))?;
     }
-    encoder.finish().map_err(|e| anyhow::anyhow!("'{}' did not finish encoding: {e}", entry.name))?;
+    encoder.finish().map_err(|e| anyhow::anyhow!("'{}' did not finish encoding: {e}", name))?;
     Ok(())
 }
 

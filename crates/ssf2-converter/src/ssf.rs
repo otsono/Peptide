@@ -112,6 +112,25 @@ const DAT_MAX_INDEX_ENTRIES: u32 = 4096;
 /// header, and a real SWF magic at the computed offset before committing — so the
 /// SSF-wrapped format (whose leading bytes are a little-endian length, not a zlib
 /// stream) is never mistaken for a DAT archive.
+/// a `DAT*.ssf` archive with its SWF replaced: the same index the archive carried, the new SWF
+/// after it, compressed the way the game reads it. `None` when `original` is not such an archive.
+pub fn rewrap_dat(original: &[u8], swf: &[u8]) -> Option<Vec<u8>> {
+    use flate2::{write::ZlibEncoder, Compression};
+    use std::io::Write;
+    try_extract_dat(original)?;
+    let mut buf = Vec::new();
+    ZlibDecoder::new(original).read_to_end(&mut buf).ok()?;
+    let count = u32::from_be_bytes([buf[4], buf[5], buf[6], buf[7]]) as usize;
+    let header = 8 + count * 4;
+    let mut raw = Vec::with_capacity(header + swf.len());
+    raw.extend_from_slice(&(swf.len() as u32).to_be_bytes());
+    raw.extend_from_slice(&buf[4..header]);
+    raw.extend_from_slice(swf);
+    let mut enc = ZlibEncoder::new(Vec::new(), Compression::default());
+    enc.write_all(&raw).ok()?;
+    enc.finish().ok()
+}
+
 fn try_extract_dat(data: &[u8]) -> Option<Vec<u8>> {
     // zlib stream header: CM=8 (deflate) and the 16-bit big-endian (CMF,FLG) is a
     // multiple of 31. This is a cheap pre-filter; the inflate below is the real test.
