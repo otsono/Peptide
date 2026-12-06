@@ -4891,32 +4891,20 @@
   }
   // a camera box's corner radius, on screen (0: square corners)
   function stageRound(w, h){ return TRAIL.roundCam?Math.max(0, Math.min(w, h)*0.08):0; }
-  // the backdrop runs on: the back backgrounds, drawn on a layer of their own, are found where they end, and past that
-  // their own edge colours carry on outward (each side its edge, each corner its corner) across the whole view
+  // the backdrop runs on: the back backgrounds, drawn on a layer of their own, fill what they leave empty with their own
+  // colours, more averaged the farther from them (each half size of the layer is drawn under the one above it, the
+  // smallest made solid), so beside the pictures it carries their edge on and far off it settles to their overall colour
   function stageBackdropRun(ctx, lay, W, H, dpr){
-    const cv=lay.canvas, k=8, a=document.createElement("canvas"); a.width=Math.max(1, Math.ceil(cv.width/k)); a.height=Math.max(1, Math.ceil(cv.height/k));
-    const ac=a.getContext("2d"); ac.drawImage(cv, 0, 0, a.width, a.height); const px=ac.getImageData(0, 0, a.width, a.height).data;
-    let x0=a.width, y0=a.height, x1=-1, y1=-1;
-    for(let y=0;y<a.height;y++) for(let x=0;x<a.width;x++) if(px[(y*a.width+x)*4+3]>200){ if(x<x0) x0=x; if(x>x1) x1=x; if(y<y0) y0=y; if(y>y1) y1=y; }
-    if(x1<0) return false; if(x1-x0>2){ x0++; x1--; } if(y1-y0>2){ y0++; y1--; }      // (one cell in from where they end: the edge's own colour, not its fade)
-    const u=k/dpr, R={ x:x0*u, y:y0*u, w:(x1-x0+1)*u, h:(y1-y0+1)*u }, X1=R.x+R.w, Y1=R.y+R.h;      // (where they end, on screen)
-    // the backdrop averaged to a few cells, its edge cells carried out as far as the view goes, then grown back smoothly:
-    // the colours fade into one another with no seams
-    const n=12, sw=Math.max(2, Math.round(n*Math.min(1, R.w/R.h))), sh=Math.max(2, Math.round(n*Math.min(1, R.h/R.w))), cw=R.w/sw, ch=R.h/sh;
-    const sm=document.createElement("canvas"); sm.width=sw; sm.height=sh; const sc=sm.getContext("2d"); sc.imageSmoothingEnabled=true; sc.imageSmoothingQuality="high";
-    sc.drawImage(cv, R.x*dpr, R.y*dpr, R.w*dpr, R.h*dpr, 0, 0, sw, sh);
-    const pl=Math.ceil(R.x/cw)+1, pr=Math.ceil((W-X1)/cw)+1, pt=Math.ceil(R.y/ch)+1, pb=Math.ceil((H-Y1)/ch)+1;
-    const ex=document.createElement("canvas"); ex.width=sw+pl+pr; ex.height=sh+pt+pb; const ec=ex.getContext("2d"); ec.imageSmoothingEnabled=false;
-    const put=(sx, sy, w, h, dx, dy, dw, dh)=>{ if(dw>0&&dh>0) ec.drawImage(sm, sx, sy, w, h, dx, dy, dw, dh); };
-    put(0, 0, sw, sh, pl, pt, sw, sh);
-    put(0, 0, 1, sh, 0, pt, pl, sh); put(sw-1, 0, 1, sh, pl+sw, pt, pr, sh); put(0, 0, sw, 1, pl, 0, sw, pt); put(0, sh-1, sw, 1, pl, pt+sh, sw, pb);
-    put(0, 0, 1, 1, 0, 0, pl, pt); put(sw-1, 0, 1, 1, pl+sw, 0, pr, pt); put(0, sh-1, 1, 1, 0, pt+sh, pl, pb); put(sw-1, sh-1, 1, 1, pl+sw, pt+sh, pr, pb);
-    // softened twice over (shrunk and grown back), so the bands each edge cell carries out melt into one another
-    let soft=ex; for(const f of [3, 3]){ const c=document.createElement("canvas"); c.width=Math.max(1, Math.round(soft.width/f)); c.height=Math.max(1, Math.round(soft.height/f));
-      const cc=c.getContext("2d"); cc.imageSmoothingEnabled=true; cc.imageSmoothingQuality="high"; cc.drawImage(soft, 0, 0, c.width, c.height); soft=c; }
-    ctx.save(); ctx.imageSmoothingEnabled=true; ctx.imageSmoothingQuality="high";
-    ctx.drawImage(soft, R.x-pl*cw, R.y-pt*ch, ex.width*cw, ex.height*ch);
-    ctx.restore(); return true;
+    const mk=(w, h)=>{ const c=document.createElement("canvas"); c.width=w; c.height=h; const x=c.getContext("2d"); x.imageSmoothingEnabled=true; x.imageSmoothingQuality="high"; return c; };
+    const src=lay.canvas; let w=Math.max(1, Math.round(src.width/4)), h=Math.max(1, Math.round(src.height/4)), c=mk(w, h); c.getContext("2d").drawImage(src, 0, 0, w, h);
+    const lv=[c]; while(w>1||h>1){ w=Math.max(1, Math.ceil(w/2)); h=Math.max(1, Math.ceil(h/2)); const d=mk(w, h); d.getContext("2d").drawImage(lv[lv.length-1], 0, 0, w, h); lv.push(d); }
+    // the overall colour, made solid: read from a level still big enough that the pictures have not faded out of it
+    const mid=lv.find(l=>l.width*l.height<=4096)||lv[lv.length-1], md=mid.getContext("2d").getImageData(0, 0, mid.width, mid.height).data; let r=0, g=0, bl=0, a=0;
+    for(let k=0;k<md.length;k+=4){ const al=md[k+3]; r+=md[k]*al; g+=md[k+1]*al; bl+=md[k+2]*al; a+=al; } if(!a) return false;
+    const top=lv[lv.length-1], tc=top.getContext("2d"); tc.clearRect(0, 0, top.width, top.height); tc.fillStyle="rgb("+Math.round(r/a)+","+Math.round(g/a)+","+Math.round(bl/a)+")"; tc.fillRect(0, 0, top.width, top.height);
+    let acc=top; for(let i=lv.length-2;i>=0;i--){ const d=mk(lv[i].width, lv[i].height), dc=d.getContext("2d"); dc.drawImage(acc, 0, 0, d.width, d.height); dc.drawImage(lv[i], 0, 0); acc=d; }
+    ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.imageSmoothingEnabled=true; ctx.imageSmoothingQuality="high"; ctx.drawImage(acc, 0, 0, ctx.canvas.width, ctx.canvas.height); ctx.restore();
+    return true;
   }
   // a background is the camera's: its own origin sits where the camera started (the camera box's centre) and moves by its share
   // (the pan multipliers) of how far the view is from there, at its own scale; one that repeats (a loop size on an axis with
