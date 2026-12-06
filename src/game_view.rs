@@ -280,7 +280,7 @@ mod mac {
 /// (only macOS has a library for a game to load)
 #[cfg(not(target_os = "macos"))]
 pub fn tap_env(_file: &std::path::Path) -> Vec<(&'static str, std::ffi::OsString)> { Vec::new() }
-#[cfg(not(target_os = "macos"))]
+#[cfg(windows)]
 pub fn awake(_on: bool) {}
 #[cfg(not(target_os = "macos"))]
 pub fn tap_env_ssf2(_file: &std::path::Path) -> Vec<(&'static str, std::ffi::OsString)> { Vec::new() }
