@@ -1,0 +1,2 @@
+// the .exe's icon (tools/make-icons.sh). the first icon group is the one Windows shows
+1 ICON "peptide.ico"
