@@ -16,10 +16,10 @@ use crate::arg_val;
 /// the warnings the packer gave (what it packed anyway), once the package is written
 pub fn pack(args: &[String]) -> Result<Vec<String>> {
     if args.iter().any(|a| a == "--help" || a == "-h") {
-        println!("peptide pack --project <abs.fraytools> [--out <dir>]...\n\n\
+        println!("peptide pack --project <abs.fraytools> [--out <dir>]... [--test-root <dir>]\n\n\
 build the engine package from the project's library, in-process, and write it to every\n\
-publish folder the project names (or only to the --out dirs when given). prints the path\n\
-of each package written.");
+publish folder the project names (or only to the --out dirs when given, or only to\n\
+<test-root>/<id>/ for a build to test with). prints the path of each package written.");
         return Ok(Vec::new());
     }
     let project = arg_val(args, "--project").ok_or_else(|| anyhow!("pack: --project <.fraytools> is required"))?;
@@ -32,7 +32,10 @@ of each package written.");
     let lib = project_dir.join("library");
     if !lib.is_dir() { bail!("pack: no library beside the project at {}", lib.display()); }
 
-    let outs: Vec<PathBuf> = {
+    // a build to test with goes in its own folder under `--test-root`, named for the package, and
+    // nowhere else: a test never writes over what was published
+    let test_root = arg_val(args, "--test-root").map(PathBuf::from);
+    let outs: Vec<PathBuf> = if test_root.is_some() { Vec::new() } else {
         let given: Vec<PathBuf> = args.windows(2).filter(|w| w[0] == "--out").map(|w| PathBuf::from(&w[1])).collect();
         if !given.is_empty() { given } else {
             // the game's own custom folder for this project is a publish folder whether or
@@ -46,9 +49,10 @@ of each package written.");
                 .filter_map(|f| f["path"].as_str().map(|p| project_dir.join(p))).collect()).unwrap_or_default()
         }
     };
-    if outs.is_empty() { bail!("pack: the project names no publish folder and no --out was given"); }
+    if outs.is_empty() && test_root.is_none() { bail!("pack: the project names no publish folder and no --out was given"); }
 
     let built = fra_pack::build(&read_library(&lib)?)?;
+    let outs = match &test_root { Some(root) => vec![root.join(&built.name)], None => outs };
     for dir in outs {
         std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
         let path = dir.join(format!("{}.fra", built.name));
