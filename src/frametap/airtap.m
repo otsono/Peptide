@@ -10,10 +10,13 @@
 #include <OpenGL/glext.h>
 #include <OpenGL/CGLIOSurface.h>
 #include <IOSurface/IOSurface.h>
-#include <mach/mach_time.h>
+#include <notify.h>
+#include <time.h>
 #include <sys/mman.h>
 #include <fcntl.h>
 struct tap_info { unsigned int magic, surface, width, height; unsigned long long frames, copy_ns, last_ns; };
+// (the clock Peptide reads too: nanoseconds, the same under Rosetta)
+static unsigned long long now_ns(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
 static struct tap_info *info; static IOSurfaceRef surf; static GLuint tex, fbo; static int sw, sh;
 static void num(CFMutableDictionaryRef d, CFStringRef k, int v) { CFNumberRef n = CFNumberCreate(NULL, kCFNumberIntType, &v); CFDictionarySetValue(d, k, n); CFRelease(n); }
 static int ensure(int w, int h) {
@@ -34,10 +37,11 @@ static int ensure(int w, int h) {
 }
 static void tap(NSOpenGLContext *ctx) {
     NSView *v = ctx.view; if (!v || !CGLGetCurrentContext()) return; NSRect b = [v convertRectToBacking:v.bounds]; int w = (int)b.size.width, h = (int)b.size.height; if (w <= 0 || h <= 0) return;
-    unsigned long long t0 = mach_absolute_time(); GLint rd, dr, tx; glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING_EXT, &rd); glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING_EXT, &dr); glGetIntegerv(GL_TEXTURE_BINDING_RECTANGLE_ARB, &tx);
+    unsigned long long t0 = now_ns(); GLint rd, dr, tx; glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING_EXT, &rd); glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING_EXT, &dr); glGetIntegerv(GL_TEXTURE_BINDING_RECTANGLE_ARB, &tx);
     if (ensure(w, h)) { glBindFramebufferEXT(GL_READ_FRAMEBUFFER_EXT, 0); glBindFramebufferEXT(GL_DRAW_FRAMEBUFFER_EXT, fbo);
         glBlitFramebufferEXT(0, 0, w, h, 0, h, w, 0, GL_COLOR_BUFFER_BIT, GL_NEAREST); glFlush();
-        info->frames++; info->copy_ns += mach_absolute_time() - t0; info->last_ns = mach_absolute_time(); }
+        info->frames++; info->copy_ns += now_ns() - t0; info->last_ns = now_ns();
+        notify_post("peptide.frametap"); }   // (Peptide wakes on this rather than looking at the file over and over)
     glBindFramebufferEXT(GL_READ_FRAMEBUFFER_EXT, rd); glBindFramebufferEXT(GL_DRAW_FRAMEBUFFER_EXT, dr); glBindTexture(GL_TEXTURE_RECTANGLE_ARB, tx);
 }
 static IMP was;

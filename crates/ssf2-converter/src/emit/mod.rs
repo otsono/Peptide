@@ -31,7 +31,6 @@ pub struct Piece {
     pub frames: u32,
     /// frames taken from the stance clip's head after the slice (a seamless loop)
     pub head: u32,
-    pub reversed: bool,
     /// the frames are another animation's: the label's own animation is a different one, and
     /// this one borrows its frames (a ladder climb shown with the standing frames)
     pub borrowed: bool,
@@ -50,7 +49,7 @@ pub struct Piece {
 /// the labels of every clip an object's animations show, as one table: the jumps its own class
 /// makes, which play its clip (or the stance its clip places) by label
 pub fn own_jumps(model: &SourceModel, pieces: &[Piece], root: Option<u16>) -> crate::compile::ClipJumps {
-    let own: Vec<&Piece> = pieces.iter().filter(|p| !p.borrowed && !p.reversed && p.head == 0).collect();
+    let own: Vec<&Piece> = pieces.iter().filter(|p| !p.borrowed && p.head == 0).collect();
     let mut j = crate::compile::ClipJumps { anims: own.iter().map(|p| p.fm_name.clone()).collect(), labels: BTreeMap::new(), autolink: None, declared: BTreeMap::new(), sounds: BTreeMap::new(), freeze_unstated: (false, false) };
     // (its clip's own labels first: each one plays the stance it places there from its start, or the
     // clip itself from the label)
@@ -121,7 +120,7 @@ pub fn label_jumps(model: &SourceModel, pieces: &[Piece]) -> BTreeMap<String, cr
     for sym in syms {
         let Some(c) = model.class_of(sym) else { continue };
         let Some(sprite) = model.sprites.get(&sym) else { continue };
-        let own: Vec<&Piece> = pieces.iter().filter(|p| p.sym == sym && !p.borrowed && !p.reversed && p.head == 0).collect();
+        let own: Vec<&Piece> = pieces.iter().filter(|p| p.sym == sym && !p.borrowed && p.head == 0).collect();
         let mut j = crate::compile::ClipJumps { anims: own.iter().map(|p| p.fm_name.clone()).collect(), labels: BTreeMap::new(), autolink: None, declared: BTreeMap::new(), sounds: BTreeMap::new(), freeze_unstated: (false, false) };
         for (f0, label) in &sprite.labels {
             let f = *f0 as u32 + 1;
@@ -321,7 +320,6 @@ pub fn fighter(char_dir: &std::path::Path, char_name: &str, char_pascal: &str,
             from: offset + start as u32 + 1,
             frames: end.saturating_sub(start).max(1) as u32,
             head: s.append_head_frames as u32,
-            reversed: s.reversed,
             borrowed: data.ssf2_to_fm_anim.get(&label).is_some_and(|own| *own != s.source_anim),
             item_box: item_box(start, end.saturating_sub(start)),
             on: s.plays_on.clone(),
@@ -1148,7 +1146,7 @@ pub struct AnimLink {
 fn autolink_plan(model: &SourceModel, pieces: &[Piece]) -> Vec<AnimLink> {
     use crate::compile::autolink::Step;
     let mut out = Vec::new();
-    for p in pieces.iter().filter(|p| !p.reversed) {
+    for p in pieces.iter() {
         let Some(c) = model.class_of(p.sym) else { continue };
         let Some(al) = compile::autolink::of_class(c) else { continue };
         let inside = |f: u32| f >= p.from && f < p.from + p.frames;
@@ -1409,7 +1407,7 @@ fn entry_box_writes(model: &SourceModel, pieces: &[Piece]) -> Vec<(crate::compil
         match e { Expr::Member(o, n) if matches!(**o, Expr::This) => Some(n.clone()), Expr::Name(n) => Some(n.clone()), _ => None }
     };
     let mut out = Vec::new();
-    for p in pieces.iter().filter(|p| !p.reversed) {
+    for p in pieces.iter() {
         let Some(c) = model.class_of(p.sym) else { continue };
         let Some(fs) = c.frame_scripts.iter().find(|fs| fs.frame + 1 == p.from) else { continue };
         let Some(m) = c.methods.iter().find(|m| m.name == fs.method) else { continue };

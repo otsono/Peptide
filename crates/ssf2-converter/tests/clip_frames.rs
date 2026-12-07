@@ -76,7 +76,7 @@ fn a_package_with_its_clips_set_to_play_draws_as_the_editor_drew_them() {
     let def = ClipDef::of("mario_fla.FSmash_24");
     let (_, kids) = nested(&swf, &def, &[]).unwrap();
     // nothing set: the package as it came
-    let (same, said) = ssf2_converter::clip_write::write_plays(&bytes, &[def.clone()]).unwrap();
+    let (same, said) = ssf2_converter::clip_write::write_plays(&bytes, std::slice::from_ref(&def)).unwrap();
     assert!(said.is_empty() && same == bytes);
     // each way of playing, and a blend on a clip left to play itself
     for (mode, blend) in [(Mode::Single, None), (Mode::Once, None), (Mode::Loop, Some(swf::BlendMode::Screen)), (Mode::Scripted, Some(swf::BlendMode::Multiply))] {
