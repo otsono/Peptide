@@ -7,7 +7,7 @@ use crate::abc_parser::AbcFile;
 
 /// how an opcode's operands are laid out after it
 #[derive(Clone, Copy)]
-enum Ops {
+pub(crate) enum Ops {
     None,
     U8,
     U30,
@@ -23,7 +23,7 @@ enum Ops {
     Debug,
 }
 
-fn op(code: u8) -> Option<(&'static str, Ops)> {
+pub(crate) fn op(code: u8) -> Option<(&'static str, Ops)> {
     use Ops::*;
     Some(match code {
         0x01 => ("bkpt", None), 0x02 => ("nop", None), 0x03 => ("throw", None),
@@ -94,7 +94,7 @@ fn op(code: u8) -> Option<(&'static str, Ops)> {
     })
 }
 
-fn u30(bc: &[u8], at: &mut usize) -> u32 {
+pub(crate) fn u30(bc: &[u8], at: &mut usize) -> u32 {
     let mut v = 0u32;
     let mut shift = 0;
     while *at < bc.len() {
@@ -107,7 +107,7 @@ fn u30(bc: &[u8], at: &mut usize) -> u32 {
     v
 }
 
-fn s24(bc: &[u8], at: &mut usize) -> i32 {
+pub(crate) fn s24(bc: &[u8], at: &mut usize) -> i32 {
     if *at + 3 > bc.len() { *at = bc.len(); return 0; }
     let v = bc[*at] as i32 | (bc[*at + 1] as i32) << 8 | (bc[*at + 2] as i32) << 16;
     *at += 3;
