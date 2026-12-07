@@ -1282,6 +1282,8 @@ fn cmd_export(args: &[String]) -> Result<()> {
     }
     for path in &built.written.not_written { eprintln!("not written (the package states no single value for it): {path}"); }
     for clip in &built.played { eprintln!("clip set to play as the project sets it: {clip}"); }
+    for change in &built.code { eprintln!("own code: {change}"); }
+    for plugin in &built.plugins { eprintln!("plugin put in: {plugin}"); }
     println!("{} ({} value(s) changed, {} not written, {} in {} ms)", at.display(), built.written.changed.len(), built.written.not_written.len(),
         if built.made { "made" } else { "unchanged, kept" }, started.elapsed().as_millis());
     Ok(())
@@ -1338,39 +1340,23 @@ fn cmd_decompile(args: &[String]) -> Result<()> {
         if !any { bail!("no shared package {id}"); }
         return Ok(());
     }
-    // `--source`: the source's own calls, as the source makes them (not the Fraymakers names)
+    // `--source`: the source's own calls, as the source makes them (not the Fraymakers names),
+    // and with no method named, each class whole, as the file an imported mod shows
+    if args.iter().any(|a| a == "--source") && method.is_none() && !asm {
+        let swf = ssf2_converter::swf_parser::parse(&bytes)?;
+        let mut found = false;
+        for block in &swf.abc_blocks {
+            let Ok(classes) = ssf2_converter::as3_source::classes(block) else { continue };
+            for class in classes.into_iter().filter(|c| c.name.contains(&want)) {
+                found = true;
+                println!("// {}\n{}", class.name, class.text);
+            }
+        }
+        if !found { bail!("no class matching {want} in {shown}"); }
+        return Ok(());
+    }
     if args.iter().any(|a| a == "--source") { return ssf2_converter::decompiler::as_is(|| cmd_decompile_in(&bytes, &want, method.as_deref(), &shown, asm)); }
     cmd_decompile_in(&bytes, &want, method.as_deref(), &shown, asm)
-}
-
-/// one class of a package as text, in the source's own names: what it extends, the values it
-/// states, and every method as the decompiler reads it.
-pub fn class_text(abc: &ssf2_converter::abc_parser::AbcFile, class: &ssf2_converter::abc_parser::Class) -> String {
-    ssf2_converter::decompiler::as_is(|| class_text_of(abc, class))
-}
-
-fn class_text_of(abc: &ssf2_converter::abc_parser::AbcFile, class: &ssf2_converter::abc_parser::Class) -> String {
-    use std::fmt::Write;
-    let mut out = String::new();
-    let _ = writeln!(out, "// class {} extends {}", class.name, class.super_name);
-    let slots: Vec<&ssf2_converter::abc_parser::Trait> = class.class_methods.iter()
-        .chain(class.instance_methods.iter()).filter(|t| t.kind == 0 || t.kind == 6).collect();
-    for (n, v) in ssf2_converter::abc_parser::class_const_values(abc, &class.name) {
-        match slots.iter().find(|t| t.name == n).and_then(|t| t.type_name.as_deref()) {
-            Some(ty) => { let _ = writeln!(out, "// const {n}: {ty} = {v}"); }
-            None => { let _ = writeln!(out, "// const {n} = {v}"); }
-        }
-    }
-    let params_of = |idx: u32| -> Vec<String> { abc.methods.get(idx as usize).map(|m| (0..m.param_count).map(|i| format!("arg{i}")).collect()).unwrap_or_default() };
-    if let Some(body) = abc.method_bodies.iter().find(|b| b.method_idx == class.constructor_idx) {
-        let _ = writeln!(out, "{}", ssf2_converter::decompiler::decompile_method(body, abc, "new", &params_of(body.method_idx)));
-    }
-    for t in class.class_methods.iter().chain(class.instance_methods.iter()) {
-        let Some(body) = abc.method_bodies.iter().find(|b| b.method_idx == t.method_idx) else { continue };
-        let _ = writeln!(out, "{}", ssf2_converter::abc_parser::with_param_defaults(
-            ssf2_converter::decompiler::decompile_method(body, abc, &t.name, &params_of(t.method_idx)), abc.methods.get(t.method_idx as usize)));
-    }
-    out
 }
 
 fn cmd_decompile_in(bytes: &[u8], want: &str, method: Option<&str>, shown: &str, asm: bool) -> Result<()> {
@@ -1409,6 +1395,8 @@ fn cmd_decompile_in(bytes: &[u8], want: &str, method: Option<&str>, shown: &str,
                 }
             }
             for t in class.class_methods.iter().chain(class.instance_methods.iter()) {
+                // (a field has no code: only a method, a getter and a setter do)
+                if !matches!(t.kind, 1..=3) { continue; }
                 if method.as_deref().is_some_and(|m| m != t.name) { continue; }
                 let Some(body) = abc.method_bodies.iter().find(|b| b.method_idx == t.method_idx) else { continue };
                 if asm {

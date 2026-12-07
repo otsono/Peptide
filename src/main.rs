@@ -84,6 +84,8 @@ mod pack; // `peptide pack` — build the engine package from a project's librar
 mod trail_engine;
 mod trail_stage;
 mod game_view;
+mod lens; // the page under a piece of glass, as pixels the page can bend
+mod plugins; // the plugins Peptide ships with: a Fraymakers half and an SSF2 half each
 mod native_project; // the running game's picture inside Peptide's own window (macOS, Windows)
 #[cfg(target_os = "macos")]
 mod app_menu; // the menu bar on macOS: Edit, and a View menu of the animation editor's panels

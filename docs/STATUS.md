@@ -956,7 +956,7 @@ measured live afterwards, against what the source's own arithmetic says each lau
   | --- | --- |
   | an effect's offset follows facing once | the source flips the offset by hand (`self.flipX(78)`) and fraymakers mirrors it via `flipWith`, so the source's flip is dropped exactly when `flipWith` is set (measured live: `flipWith` + raw `x: 78` lands at +78 facing right, -78 facing left) |
   | `run_turn` faces the way it turns from | the engine flips facing when the turn starts, so the whole animation mirrors: scaleX, x AND rotation, since reflecting about the vertical axis maps an angle to its negative |
-  | `crouch_out` plays the entry backwards | splits carry a `reversed` flag; the exit runs the entry in reverse |
+  | `crouch_out` and `shield_out` are the source's own frames, never a clip run backwards | `crouch_out` is the `uncrouch` section of whichever clip has it (mario's is in `stand`, measured live as what SSF2 plays standing up); where the source has none, it and `shield_out` hold `stand`'s first frame, since SSF2 goes straight to standing (measured on mario's shield drop) |
   | `fall_loop` loops at the clip's own loop point | the loop comes from the clip's OWN loop-back call, with the entry frames peeled off the front |
 
   the loop detection is structural, not a name list: a looping SSF2 stance ends by playing a label
@@ -2601,8 +2601,11 @@ are catalogued in the two new sections above; the items here are the main conver
     process at the rate it presents them (59 of 59 a second seen, 0.15 ms a frame to copy at
     1280x720) and show in Peptide's window. not there yet: keys pressed on the page do not reach
     the game (it is played from its own window, which still shows), and the rate the layer
-    itself redraws at is unmeasured. on windows the game's own window is taken into Peptide's
-    instead: that half builds and has never been run. linux has no such view.
+    itself redraws at is unmeasured. Peptide's own part (from the game presenting a frame to
+    the frame handed to the layer) is 0.15 ms median, 1.5 to 3 ms at the 95th percentile,
+    measured against a stand-in game; what the screen adds after that is unmeasured. on
+    windows and linux the game's own window is taken into Peptide's instead, and captured while
+    the page lies over it: both halves build and type-check and have never been run.
   - `fix-engine-slowdowns` (built in, ssf2) runs in a match and changes nothing a match
     computes: four costumed marios on battlefield, one frame-locked input timeline (walks,
     jumps onto the platforms, landings, three attacks), and the driven fighter's per-frame
@@ -2981,7 +2984,12 @@ export"), and SSF2 Live plays that package. what is still missing:
 - edits to the structure (animations, boxes, art, sounds, colours) are not written back: only
   `library/stats`. a package read into its tags and written out again holds the same tags
   (`tests/swf_round_trip.rs`), so the writing side is there.
-- the package's code is shown, not compiled: an edit to a `Source` class does nothing.
+- the `Source` classes are written out to read, not compiled: an edit to one does nothing. code
+  changes go in `.as` files (a `Source` class copied whole into one compiles back). a file can't
+  yet put static code or a computed static field into a class the package has.
+- the written source names locals `localN` and untyped parameters `argN` (packages carry no
+  names for them), and marks a value the decompiler can't read `(/* ? */ null)`. a field the
+  class gets from outside the package (a clip's `x`) keeps its `this.`.
 - a stat new to the file, or one the package works out from others, is reported and skipped.
 - SSF2 Live plays fighters the game ships, in that fighter's slot. a fighter the game does not
   have cannot play there yet.
