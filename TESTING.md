@@ -864,6 +864,31 @@ matching `require_*` call → repeat until clean → then the in-engine spawn-te
 concrete engine symbol names and the technique for locating them are compliance-sensitive, so
 keep them in local notes only; see the boundary note above.)
 
+SSF2 has the same check for any build, from any machine: `peptide ssf2 patchcheck <SSF2.swf>`
+reads the engine names, then writes the whole session patch (both boots, every hook, the built-in
+injections or `--inject <ids>`) into a scratch copy and lists anything a build did not fit. it
+launches nothing, so a Windows build's `SSF2.swf` is checked on a Mac. to see one run, put that
+`SSF2.swf` (and its `data`, if it differs) in a copy of the Mac app and start a session with
+`PEPTIDE_SSF2_APP` pointing at it: the game's code runs in the Mac's AIR the same. checked this
+way: Mac 1.4.0.1, Windows 1.4.0.1 and Windows 1.3.1.2 all patch clean and play a four-fighter
+match.
+
+measuring SSF2's own cost, for finding what is worth fixing (developer switches, set when the
+session starts):
+
+| switch | what it gives |
+|---|---|
+| `PEPTIDE_SSF2_CPU_LEVEL=9` | the spawn's extra fighters are computer players that fight: a busy match to measure on |
+| `PEPTIDE_PROFILE=Class.method,Class.*` | calls and milliseconds of those methods; `e profReport()` reads them, `e profReset()` starts over |
+| `PEPTIDE_PROFILE_MEMORY=1` | the same in bytes allocated (noisy: the collector frees as it goes) |
+| `PEPTIDE_PROFILE_SKIP=Class.method` | those methods do nothing: what one costs, measured by its absence |
+| `PEPTIDE_SSF2_LEAN=1` | leaves out the file trace written every frame |
+| `PEPTIDE_SSF2_TELEMETRY=1` | the runtime sends full telemetry (function samples, allocations) to whatever `~/.telemetry.cfg` names |
+
+`e ftStart()` then `e ftReport()` gives each frame's time between them (mean, percentiles, worst,
+how many past 33 ms) and which slow frames had a collection in them; `e filtersReport()` lists the
+objects on screen that carry filters. what these found is in `docs/STATUS.md`.
+
 ### 3.1 headless content load · 4. engine symbol map
 
 > **not in this repo (compliance).** this repo doesn't document how custom content loads into a
