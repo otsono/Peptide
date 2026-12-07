@@ -1,0 +1,13 @@
+[package]
+name = "as3c"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Peptide's ActionScript 3 compiler: AS3 source to AVM2 bytecode, no outside tools"
+publish = false
+
+[dependencies]
+as3_parser = { path = "../as3-parser" }
+ssf2_converter = { path = "../ssf2-converter" }
+swf = { git = "https://github.com/ruffle-rs/ruffle", rev = "5edd0008936bc25b110ef071a1f45aec39fba1d5" }
+anyhow = "1.0"

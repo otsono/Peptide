@@ -210,10 +210,30 @@ fn read_kv(dir: &std::path::Path) -> std::collections::HashMap<String, String> {
 }
 
 /// Is this process still there? Signal 0 asks the kernel without touching the process.
+#[cfg(target_os = "macos")]
+fn zombie(pid: u32) -> bool {
+    // (the process table still lists it, as a zombie: its own info is no longer given)
+    // (the process entry as the kernel lays it out on 64-bit macOS: 648 bytes, its state at 36)
+    const SIZE: usize = 648;
+    const STAT: usize = 36;
+    const SZOMB: u8 = 5;
+    let mut mib = [libc::CTL_KERN, libc::KERN_PROC, libc::KERN_PROC_PID, pid as i32];
+    let mut info = [0u8; SIZE];
+    let mut size = SIZE;
+    let got = unsafe { libc::sysctl(mib.as_mut_ptr(), 4, info.as_mut_ptr().cast(), &mut size, std::ptr::null_mut(), 0) };
+    got == 0 && size == SIZE && info[STAT] == SZOMB
+}
+#[cfg(all(unix, not(target_os = "macos")))]
+fn zombie(pid: u32) -> bool {
+    // (the state follows the name in parentheses, which may itself hold spaces)
+    std::fs::read_to_string(format!("/proc/{pid}/stat")).ok().and_then(|t| t.rsplit_once(')').map(|(_, r)| r.trim_start().starts_with('Z'))).unwrap_or(false)
+}
+
 pub fn pid_alive(pid: u32) -> bool {
     if pid == 0 { return false; }
+    // (a game that has exited and was not yet reaped by the session that started it is not alive)
     #[cfg(unix)]
-    { unsafe { libc::kill(pid as i32, 0) == 0 } }
+    { (unsafe { libc::kill(pid as i32, 0) == 0 }) && !zombie(pid) }
     #[cfg(windows)]
     {
         use windows_sys::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
