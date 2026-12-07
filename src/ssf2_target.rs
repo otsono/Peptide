@@ -292,11 +292,17 @@ fn tune_accessor(fm: &str) -> Option<&'static str> {
 /// rather than making the caller keep two vocabularies. `None` when nothing converted here has
 /// that name, and the caller passes the name through.
 pub fn ssf2_label_for(fm_name: &str) -> Option<String> {
+    let files: Vec<std::path::PathBuf> = std::fs::read_dir("characters").into_iter().flatten().flatten().map(|e| e.path().join("conversion_stats.json")).collect();
+    ssf2_label_in(&files, fm_name)
+}
+
+/// [`ssf2_label_for`], out of the records named (a project's own, for one kept anywhere).
+pub fn ssf2_label_in(files: &[std::path::PathBuf], fm_name: &str) -> Option<String> {
     // the name as it is, then the clip it was cut from: this engine's `jab1` is a piece of the
     // source's `jab`, and `strong_forward_attack` a piece of its `a_forwardsmash`
     let mut want = fm_name.to_string();
     loop {
-        if let Some(found) = ssf2_label_exactly(&want) { return Some(found) }
+        if let Some(found) = ssf2_label_exactly(files, &want) { return Some(found) }
         let trimmed = want.trim_end_matches(|c: char| c.is_ascii_digit());
         let next = if trimmed.len() < want.len() { trimmed.to_string() }
             else { want[..want.rfind('_')?].to_string() };
@@ -305,13 +311,10 @@ pub fn ssf2_label_for(fm_name: &str) -> Option<String> {
     }
 }
 
-fn ssf2_label_exactly(fm_name: &str) -> Option<String> {
+fn ssf2_label_exactly(files: &[std::path::PathBuf], fm_name: &str) -> Option<String> {
     use std::io::Read;
-    let dir = std::path::Path::new("characters");
-    let entries = std::fs::read_dir(dir).ok()?;
-    for e in entries.flatten() {
-        let p = e.path().join("conversion_stats.json");
-        let Ok(mut f) = std::fs::File::open(&p) else { continue };
+    for p in files {
+        let Ok(mut f) = std::fs::File::open(p) else { continue };
         let mut text = String::new();
         if f.read_to_string(&mut text).is_err() { continue }
         let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) else { continue };

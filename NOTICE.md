@@ -22,6 +22,13 @@ parsing) happens **in-process** in this repo's own Rust code (`src/ssf.rs`,
 above. there's no external decompiler dependency and **no GPL code** is statically or
 dynamically linked (see `DEVELOPMENT.md` §3).
 
+## ActionScript parsing
+
+* **`as3_parser`** (1.0.25) -- [hydroper/as3parser](https://github.com/hydroper/as3parser), copyright
+  2024 hydroper. Apache-2.0. vendored in `crates/as3-parser` (its licence is kept there) with its
+  macros rewritten as `macro_rules!` so it builds on stable rust; `crates/as3c` reads AS3 source
+  with it.
+
 ## all direct Rust dependencies
 
 the crates the shipped `peptide` binary links, across the `peptide`, `ssf2_converter` and

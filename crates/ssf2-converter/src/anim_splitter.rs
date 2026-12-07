@@ -31,10 +31,6 @@ pub struct SplitAnim {
     /// walk_loop sliced from [walk_in_len, total) appends [0, walk_in_len) so the full cycle
     /// plays starting just after the lean-in. 0 = no appended frames (the common case).
     pub append_head_frames: u16,
-    /// Play the sliced frames BACKWARDS. SSF2 draws an entry animation only and runs it in
-    /// reverse to exit, so an exit slot filled from the entry has to be reversed or the character
-    /// stands up by crouching again.
-    pub reversed: bool,
     /// the animation the source's clip plays on into once this one's frames are done, where the
     /// engine's own state machine has no way on of its own (a charge special's base, which runs
     /// into its attack when the charge is let go)
@@ -270,10 +266,11 @@ pub fn split_animations(
                 }
             }
 
-            // ── Stand: stand / idle_bored (uncrouch NOT extracted from stand) ──
+            // ── Stand: stand / idle_bored / crouch_out ──
             // FM's canonical standing-state animation is "stand" (CState.STAND),
             // NOT "idle". The bored flavor segment stays "idle_bored" (extra anim,
-            // no state references it).
+            // no state references it). the stand-up the source plays leaving a crouch is the
+            // stand clip's own `uncrouch` section, where the source has one there.
             "stand" => {
                 let bored_f = label_map.get("bored")
                     .or_else(|| label_map.get("blink"))
@@ -286,9 +283,11 @@ pub fn split_animations(
                     // bored: from bored label to uncrouch (or end)
                     let bored_end = uncrouch_f.unwrap_or(total);
                     push_split(&mut out, "idle_bored", anim_name, bf, bored_end, &labels, false, None);
-                    // uncrouch NOT emitted from stand — crouch_out comes from crouch anim
                 } else {
                     push_split(&mut out, "stand", anim_name, 0, uncrouch_f.unwrap_or(total), &labels, true, Some(0));
+                }
+                if let Some(uf) = uncrouch_f.filter(|&u| u < total) {
+                    push_split(&mut out, "crouch_out", anim_name, uf, total, &labels, false, None);
                 }
             }
 
@@ -311,16 +310,17 @@ pub fn split_animations(
                             push_split(&mut out, "crouch_back", anim_name, cb_f, total, &labels, true, Some(0));
                         }
                     } else {
-                        push_split(&mut out, "crouch_loop", anim_name, lf, total, &labels, true, Some(0));
+                        // (a stand-up kept at the crouch clip's own end is that clip's `uncrouch`)
+                        let uncrouch_f = label_map.get("uncrouch").copied().filter(|&u| u > lf && u < total);
+                        push_split(&mut out, "crouch_loop", anim_name, lf, uncrouch_f.unwrap_or(total), &labels, true, Some(0));
+                        if let Some(uf) = uncrouch_f {
+                            push_split(&mut out, "crouch_out", anim_name, uf, total, &labels, false, None);
+                        }
                     }
                 } else {
                     push_full(&mut out, anim_name, total, &labels);
                 }
             }
-
-            // ── Crouch_out: extract from 'uncrouch' label in crouch (if present)
-            // Actually crouch_out comes from the crouch sprite's uncrouch label.
-            // It's handled above in "crouch" — we don't emit it from "idle".
 
             // ── Special up: active frames / helpless fall ─────────────────────
             "special_up" | "special_up_air" => {
@@ -765,8 +765,9 @@ pub fn split_animations(
         // hurt_heavy comes from the SSF2 "flying" xframe (the launched somersault),
         // not the light-hurt reuse.
         ("hurt_thrown",        "hurt"),
-        // Crouch exit reuses the crouch entry (SSF2 has no separate un-crouch sprite).
-        ("crouch_out",   "crouch_in"),
+        // Crouch exit, where the source draws no stand-up of its own: it goes straight to standing
+        // (its first frame, below)
+        ("crouch_out",   "stand"),
         // Stand turn reuses the idle pose (SSF2 has no turn-in-place sprite).
         ("stand_turn",   "stand"),
         // Parry has no SSF2 equivalent — reuse the shield startup pose.
@@ -775,8 +776,9 @@ pub fn split_animations(
         ("parry_fail",    "shield_in"),
         // Shield-hurt reuses the held-shield pose.
         ("shield_hurt",  "shield_loop"),
-        // Shield drop, where the source draws none of its own: the raise run backwards
-        ("shield_out",   "shield_in"),
+        // Shield drop, where the source draws none of its own: it goes straight to standing (its
+        // first frame, below)
+        ("shield_out",   "stand"),
         // Emote (taunt) reuses an existing taunt: whichever of the fighter's taunts it has, in
         // this order (sonic has no up taunt, and his taunt button played a one-frame stub)
         ("emote",        "taunt_up"),
@@ -812,8 +814,9 @@ pub fn split_animations(
         ("assist_call_air", "item_raise"),
         ("assist_call_air", "jump_in"),
     ];
-    // Slots whose donor must run BACKWARDS (see SplitAnim::reversed).
-    const REVERSED_ALIASES: &[&str] = &["crouch_out", "shield_out"];
+    // Slots the source has no frames for, filled with only the first frame of their donor: the
+    // source goes straight on to the donor, and Fraymakers needs the slot to last a frame.
+    const FIRST_FRAME_ALIASES: &[&str] = &["crouch_out", "shield_out"];
 
     // the donor for a slot: of the ones listed for it, in order, the first that moves (more than a
     // frame -- fox's up taunt is one empty frame and his taunt is 138), else the first that has
@@ -842,9 +845,15 @@ pub fn split_animations(
                 a.append_head_frames = 0;
                 a.labels.retain(|(_, f)| *f < STAND_TURN_FRAMES);
             }
-            a.reversed = REVERSED_ALIASES.contains(&target);
-            log::debug!("anim alias: '{}' <- reuse of '{}'{}", target, src,
-                if a.reversed { " (reversed)" } else { "" });
+            if FIRST_FRAME_ALIASES.contains(&target) {
+                a.end_frame = a.start_frame + 1;
+                a.loop_tail = false;
+                a.loop_frame = None;
+                a.append_head_frames = 0;
+                let (from, to) = (a.start_frame, a.end_frame);
+                a.labels.retain(|(_, f)| *f >= from && *f < to);
+            }
+            log::debug!("anim alias: '{}' <- reuse of '{}'", target, src);
             out.push(a);
         }
     }
@@ -869,7 +878,6 @@ pub fn split_animations(
 
 fn push_full(out: &mut Vec<SplitAnim>, name: &str, total: u16, labels: &[(String, u16)]) {
     out.push(SplitAnim {
-        reversed: false,
         fm_name:     name.to_string(),
         source_anim: name.to_string(),
         start_frame: 0,
@@ -899,7 +907,6 @@ fn push_split(
         .collect();
 
     out.push(SplitAnim {
-        reversed: false,
         fm_name:     fm_name.to_string(),
         source_anim: source_anim.to_string(),
         start_frame: start,

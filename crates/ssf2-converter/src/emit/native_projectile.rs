@@ -536,7 +536,7 @@ fn start_animation(char_dir: &Path, entity_key: &str) -> Option<String> {
 /// the clip frame each source frame of an animation shows: its section in the order it plays
 /// (backwards for one played backwards), then the lead-in it borrows from the clip's head
 fn clip_frame(p: &Piece, k: u32) -> u32 {
-    if k >= p.frames { 1 + (k - p.frames) } else if p.reversed { p.from + p.frames - 1 - k } else { p.from + k }
+    if k >= p.frames { 1 + (k - p.frames) } else { p.from + k }
 }
 
 /// the entity's keyframes: a "Source frames" layer on each animation, whose keyframe on each
@@ -612,27 +612,25 @@ pub fn keyframes_with(path: &Path, key: &str, model: &SourceModel, pieces: &[Pie
             layers_of.entry(p.fm_name.clone()).or_default().push(layer);
         }
         // the clip's labels inside the animation
-        if !p.reversed {
-            let mut marks: Vec<(u32, String)> = model.sprites.get(&p.sym).map(|s| s.labels.iter()
-                .map(|(f0, l)| (*f0 as u32 + 1, l.clone()))
-                .filter(|(f, _)| *f > p.from && *f < p.from + p.frames)
-                .map(|(f, l)| (2 * (f - p.from), l)).collect()).unwrap_or_default();
-            if !marks.is_empty() {
-                let shadowed = marks.iter().any(|(_, l)| *l == p.fm_name);
-                marks.insert(0, (0, if shadowed { String::new() } else { p.fm_name.clone() }));
-                marks.retain(|(i, _)| *i < total);
-                let ltag = format!("{key}::{}::labels", p.fm_name);
-                let mut lids = Vec::new();
-                for (n, (at, name)) in marks.iter().enumerate() {
-                    let next = marks.get(n + 1).map(|(i, _)| *i).unwrap_or(total);
-                    let l = id(format!("{ltag}::{at}"));
-                    new_keyframes.push(serde_json::json!({ "$id": l, "type": "LABEL", "length": (next - at).max(1), "name": name, "pluginMetadata": {} }));
-                    lids.push(l);
-                }
-                let lid = id(format!("{ltag}::layer"));
-                new_layers.push(serde_json::json!({ "$id": lid, "name": "Source labels", "type": "LABEL", "keyframes": lids, "hidden": false, "locked": false, "pluginMetadata": {} }));
-                layers_of.entry(p.fm_name.clone()).or_default().push(lid);
+        let mut marks: Vec<(u32, String)> = model.sprites.get(&p.sym).map(|s| s.labels.iter()
+            .map(|(f0, l)| (*f0 as u32 + 1, l.clone()))
+            .filter(|(f, _)| *f > p.from && *f < p.from + p.frames)
+            .map(|(f, l)| (2 * (f - p.from), l)).collect()).unwrap_or_default();
+        if !marks.is_empty() {
+            let shadowed = marks.iter().any(|(_, l)| *l == p.fm_name);
+            marks.insert(0, (0, if shadowed { String::new() } else { p.fm_name.clone() }));
+            marks.retain(|(i, _)| *i < total);
+            let ltag = format!("{key}::{}::labels", p.fm_name);
+            let mut lids = Vec::new();
+            for (n, (at, name)) in marks.iter().enumerate() {
+                let next = marks.get(n + 1).map(|(i, _)| *i).unwrap_or(total);
+                let l = id(format!("{ltag}::{at}"));
+                new_keyframes.push(serde_json::json!({ "$id": l, "type": "LABEL", "length": (next - at).max(1), "name": name, "pluginMetadata": {} }));
+                lids.push(l);
             }
+            let lid = id(format!("{ltag}::layer"));
+            new_layers.push(serde_json::json!({ "$id": lid, "name": "Source labels", "type": "LABEL", "keyframes": lids, "hidden": false, "locked": false, "pluginMetadata": {} }));
+            layers_of.entry(p.fm_name.clone()).or_default().push(lid);
         }
     }
     // a conversion run again replaces what it wrote before
@@ -659,7 +657,7 @@ pub fn keyframes_with(path: &Path, key: &str, model: &SourceModel, pieces: &[Pie
 
 /// each animation and the one that shows its clip's next frame, which the clip plays on into
 fn next_pieces<'a>(model: &SourceModel, pieces: &'a [Piece]) -> Vec<(&'a Piece, &'a Piece)> {
-    pieces.iter().filter(|p| !p.borrowed && !p.reversed && p.head == 0).filter_map(|p| {
+    pieces.iter().filter(|p| !p.borrowed && p.head == 0).filter_map(|p| {
         let total = model.sprites.get(&p.sym).map(|s| s.frames.len() as u32).unwrap_or(0);
         let next = if p.from + p.frames > total { 1 } else { p.from + p.frames };
         pieces.iter().find(|q| !q.borrowed && q.sym == p.sym && next >= q.from && next < q.from + q.frames).map(|q| (p, q))

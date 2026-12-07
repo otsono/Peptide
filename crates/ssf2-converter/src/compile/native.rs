@@ -1709,7 +1709,9 @@ impl<'o, 'a> Writer<'o, 'a> {
             }
             Stmt::Assign(p, v) => {
                 if let Place::Local(i) = p { self.local_src.insert(*i, v.clone()); }
-                self.assign(p, v)?.into_iter().map(|l| format!("{tab}{l}")).collect()
+                let lines = self.assign(p, v)?;
+                let lines = if let [one] = lines.as_slice() { vec![compound(one)] } else { lines };
+                lines.into_iter().map(|l| format!("{tab}{l}")).collect()
             }
             Stmt::If(c, then, els) => {
                 let test = self.test(c)?;
@@ -1719,6 +1721,15 @@ impl<'o, 'a> Writer<'o, 'a> {
                 if test == "false" || (test.starts_with("false && ") && !test.contains("||")) { return self.block(els, depth) }
                 let mut out = vec![format!("{tab}if ({test}) {{")];
                 out.extend(self.block(then, depth + 1)?);
+                // (an else that is only another if is `else if`, the rest of its chain with it)
+                if let [inner @ Stmt::If(..)] = els.as_slice() {
+                    let chain = self.stmt(inner, depth)?;
+                    if chain.first().is_some_and(|l| l.starts_with(&format!("{tab}if ("))) && chain.last().is_some_and(|l| *l == format!("{tab}}}")) {
+                        out.push(format!("{tab}}} else {}", &chain[0][tab.len()..]));
+                        out.extend(chain.into_iter().skip(1));
+                        return Ok(out);
+                    }
+                }
                 if !els.is_empty() {
                     out.push(format!("{tab}}} else {{"));
                     out.extend(self.block(els, depth + 1)?);
@@ -3144,7 +3155,7 @@ impl<'o, 'a> Writer<'o, 'a> {
             Expr::New(c, a) if matches!(&**c, Expr::Name(n) if calls().records.contains_key(short(n))) => {
                 let Expr::Name(n) = &**c else { unreachable!() };
                 let mut t = calls().records[short(n)].clone();
-                for (i, x) in a.iter().enumerate() { let (v, _) = self.expr(x)?; t = t.replace(&format!("{{{i}}}"), &paren(&v)); }
+                for (i, x) in a.iter().enumerate() { let (v, _) = self.expr(x)?; t = fill_slot(&t, i, &v); }
                 (crate::re!(r"\{\d\}").replace_all(&t, "null").to_string(), Ty::Rect)
             }
             Expr::New(c, a) if matches!(&**c, Expr::Name(n) if short(n) == "Point") && a.len() <= 2 => {
@@ -3352,11 +3363,11 @@ impl<'o, 'a> Writer<'o, 'a> {
             }
             Expr::And(a, b) => {
                 let (a, b) = (self.test(a)?, self.test(b)?);
-                (match (a.as_str(), b.as_str()) { ("true", _) => b, (_, "true") => a, _ => format!("{} && {}", paren(&a), paren(&b)) }, Ty::Bool)
+                (match (a.as_str(), b.as_str()) { ("true", _) => b, (_, "true") => a, _ => format!("{} && {}", operand(&a, "&&", false), operand(&b, "&&", true)) }, Ty::Bool)
             }
             Expr::Or(a, b) => {
                 let (a, b) = (self.test(a)?, self.test(b)?);
-                (match (a.as_str(), b.as_str()) { ("true", _) | (_, "true") => "true".into(), _ => format!("{} || {}", paren(&a), paren(&b)) }, Ty::Bool)
+                (match (a.as_str(), b.as_str()) { ("true", _) | (_, "true") => "true".into(), _ => format!("{} || {}", operand(&a, "||", false), operand(&b, "||", true)) }, Ty::Bool)
             }
             Expr::Cond(c, a, b) => {
                 let c = self.test(c)?;
@@ -4225,7 +4236,7 @@ impl<'o, 'a> Writer<'o, 'a> {
             BinOp::Shl => ("<<", Ty::Num), BinOp::Shr => (">>", Ty::Num),
             _ => return Err(format!("uses {op:?}")),
         };
-        Ok((format!("{} {sym} {}", paren(&x), paren(&y)), out))
+        Ok((format!("{} {sym} {}", operand(&x, sym, false), operand(&y, sym, true)), out))
     }
 
     // ---- calls --------------------------------------------------------------------------------
@@ -6504,7 +6515,9 @@ self.playFrameLabel({})", quote(f))); }
             // (an argument the row does not take is not written)
             if !t.contains(&format!("{{{i}}}")) { continue }
             let (v, _) = self.expr(a)?;
-            t = t.replace(&format!("{{{i}}}"), &paren(&v));
+            // (a row brackets a slot, `({0})`, for a value that needs it: the slot is filled
+            // bracketed when it does anyway)
+            t = fill_slot(&t, i, &v);
         }
         if t.contains("{0}") || t.contains("{1}") { return Err(format!("calls {m} with fewer arguments than its row takes")) }
         Ok((fold(&t), row.returns))
@@ -7747,12 +7760,94 @@ fn number(n: f64) -> String {
     s
 }
 
-/// a value bracketed when it is worked out (so it reads right inside another)
+/// a value bracketed when it is worked out (so it reads right inside another, or before a member)
 fn paren(t: &str) -> String {
     let plain = t.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.' || c == '"')
         || (t.ends_with(')') && !t.starts_with('(') && !t.contains(' '))
         || (t.ends_with("()") && !t.contains(' '));
-    if plain || (t.starts_with('(') && t.ends_with(')') && balanced_outer(t)) { t.to_string() } else { format!("({t})") }
+    if plain || is_term(t) || (t.starts_with('(') && t.ends_with(')') && balanced_outer(t)) { t.to_string() } else { format!("({t})") }
+}
+
+/// the words of a text that stand outside any bracket or string
+fn top_words(t: &str) -> Vec<&str> {
+    let b = t.as_bytes();
+    let (mut out, mut depth, mut start, mut i) = (vec![], 0i32, 0, 0);
+    while i < b.len() {
+        match b[i] {
+            q @ (b'"' | b'\'') => { i += 1; while i < b.len() && b[i] != q { i += if b[i] == b'\\' { 2 } else { 1 } } }
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => depth -= 1,
+            b' ' | b'\t' | b'\n' if depth == 0 => { if start < i { out.push(&t[start..i]) } start = i + 1 }
+            _ => {}
+        }
+        i += 1;
+    }
+    if start < t.len() { out.push(&t[start.min(t.len())..]) }
+    out
+}
+
+/// a name, a member, a call or an index on one: nothing outside its brackets but itself, so it
+/// needs none round it anywhere (not a literal block, which the parser would read as a block)
+fn is_term(t: &str) -> bool {
+    !t.is_empty() && !t.starts_with(['!', '-', '~', '+', '{']) && top_words(t).len() == 1
+}
+
+/// how loosely an operator binds in Fraymakers' script language (larger binds looser); it is the
+/// host's own order, not the source's (`%` binds tighter than `*`, `&` than `==`)
+fn binding(op: &str) -> Option<u8> {
+    Some(match op {
+        "%" => 0, "*" | "/" => 1, "+" | "-" => 2, "<<" | ">>" | ">>>" => 3, "|" | "&" | "^" => 4,
+        "==" | "!=" | "<" | ">" | "<=" | ">=" => 5, "&&" => 7, "||" => 8, "?" | ":" => 9,
+        _ => return None,
+    })
+}
+
+/// a written value as one side of `op`: bracketed only when what it does last binds looser than
+/// `op` (or as loosely, on its right, but for `&&` and `||`), and an `&&` inside an `||` too, which
+/// reads easier
+fn operand(t: &str, op: &str, right: bool) -> String {
+    if is_term(t) || (t.starts_with('(') && t.ends_with(')') && balanced_outer(t)) { return t.to_string() }
+    let words = top_words(t);
+    let loosest = words.iter().filter_map(|w| binding(w)).max();
+    // (a prefix and its value alone binds tighter than any operator; anything else unknown keeps
+    // its brackets)
+    let Some(q) = loosest else {
+        return if words.len() == 1 && !t.starts_with('{') { t.to_string() } else { format!("({t})") };
+    };
+    let p = binding(op).unwrap_or(0);
+    let chain = q == p && matches!(op, "&&" | "||");
+    if q > p || (right && q == p && !chain) || (op == "||" && q == 7) { format!("({t})") } else { t.to_string() }
+}
+
+/// a row's slot `{i}` filled with a value, bracketed where it needs to be. a slot the row brackets
+/// itself, `({i})`, for a value that might need it, gets only the brackets the value needs; a
+/// call's own brackets round a slot (`f({i})`) are the call's and stay
+fn fill_slot(row: &str, i: usize, v: &str) -> String {
+    let (slot, own) = (format!("{{{i}}}"), format!("({{{i}}})"));
+    let mut out = String::new();
+    let mut rest = row;
+    while let Some(at) = rest.find(&own) {
+        let called = rest[..at].ends_with(|c: char| c.is_alphanumeric() || c == '_' || c == ')' || c == ']');
+        out.push_str(&rest[..at]);
+        out.push_str(&if called { format!("({})", paren(v)) } else { paren(v) });
+        rest = &rest[at + own.len()..];
+    }
+    out.push_str(rest);
+    out.replace(&slot, &paren(v))
+}
+
+/// `x = x + v` written `x += v` when `v` is one term (with more, a string joined to two numbers, or
+/// a subtraction, would read differently)
+fn compound(line: &str) -> String {
+    let Some(body) = line.strip_suffix(';') else { return line.to_string() };
+    let Some((target, value)) = body.split_once(" = ") else { return line.to_string() };
+    if !target.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.') || target.is_empty() { return line.to_string() }
+    for op in ["+", "-", "*", "/"] {
+        if let Some(rest) = value.strip_prefix(&format!("{target} {op} ")) {
+            if is_term(rest) { return format!("{target} {op}= {rest};") }
+        }
+    }
+    line.to_string()
 }
 
 /// whether a text's first bracket closes at its very end
@@ -8479,5 +8574,50 @@ impl<'r> Drawing<'r> {
             if next == d.fields { return d }
             d.fields = next;
         }
+    }
+}
+
+#[cfg(test)]
+mod tidy_tests {
+    use super::{compound, operand, paren};
+
+    #[test]
+    fn a_term_needs_no_brackets() {
+        assert_eq!(paren("effects.get()[v2]"), "effects.get()[v2]");
+        assert_eq!(paren("f(a + b).x"), "f(a + b).x");
+        assert_eq!(paren("-x"), "(-x)");
+        assert_eq!(paren("a + b"), "(a + b)");
+    }
+
+    #[test]
+    fn an_operand_is_bracketed_by_the_hosts_own_order() {
+        assert_eq!(operand("a == b", "&&", false), "a == b");
+        assert_eq!(operand("a && b", "||", false), "(a && b)");
+        assert_eq!(operand("a || b", "&&", true), "(a || b)");
+        assert_eq!(operand("a && b", "&&", true), "a && b");
+        assert_eq!(operand("a - b", "-", true), "(a - b)");
+        assert_eq!(operand("a - b", "-", false), "a - b");
+        assert_eq!(operand("a * b", "%", false), "(a * b)");
+        assert_eq!(operand("a & b", "==", false), "a & b");
+        assert_eq!(operand("c ? a : b", "+", false), "(c ? a : b)");
+        assert_eq!(operand("new Point(1, 2)", "+", false), "(new Point(1, 2))");
+        assert_eq!(operand("!x.y", "&&", false), "!x.y");
+    }
+
+    #[test]
+    fn a_rows_own_slot_brackets_go_but_a_calls_stay() {
+        use super::fill_slot;
+        assert_eq!(fill_slot("Math.cos(({1}) * k)", 1, "a.get()"), "Math.cos(a.get() * k)");
+        assert_eq!(fill_slot("Math.cos(({1}) * k)", 1, "a + b"), "Math.cos((a + b) * k)");
+        assert_eq!(fill_slot("res.getContent({0})", 0, "\"x\""), "res.getContent(\"x\")");
+        assert_eq!(fill_slot("f({0}, ({0}))", 0, "a - b"), "f((a - b), (a - b))");
+    }
+
+    #[test]
+    fn a_step_by_one_term_is_compound() {
+        assert_eq!(compound("v2 = v2 + 1;"), "v2 += 1;");
+        assert_eq!(compound("e.damage = e.damage * 1.05;"), "e.damage *= 1.05;");
+        assert_eq!(compound("s = s + 1 + 2;"), "s = s + 1 + 2;");
+        assert_eq!(compound("a = b + 1;"), "a = b + 1;");
     }
 }

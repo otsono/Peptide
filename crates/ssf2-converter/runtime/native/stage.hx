@@ -74,12 +74,12 @@ function bootStage() {
 }
 
 function update() {
-	__verifyFrames = __verifyFrames + 1;
+	__verifyFrames += 1;
 	if (!__verifyBuilt) {
 		bootStage();
 		if (!__verifyBuilt) return;
 	}
-	stageFrames = stageFrames + 1;
+	stageFrames += 1;
 	var t = self.getCurrentFrame() > 1 ? self.getCurrentFrame() : stageFrames;
 	// {upkeep}
 	// what its own class runs each of the source's frames (every second engine frame)

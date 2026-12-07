@@ -3338,7 +3338,7 @@ fn self_platform_code(box_: (f64, f64, f64, f64), scale: f64,
              \tvar k = 0;\n\
              \twhile (k < __spCount()) {{\n\
              \t\tif (__face(k) == f) {{ return true; }}\n\
-             \t\tk = k + 1;\n\
+             \t\tk += 1;\n\
              \t}}\n\
              \treturn false;\n\
              }}\n\n\
@@ -3416,7 +3416,7 @@ fn self_platform_code(box_: (f64, f64, f64, f64), scale: f64,
              \twhile (k < __spCount()) {{\n\
              \t\tvar d = __face(k);\n\
              \t\tif (d != null) {{ d.setX(self.getX()); d.setY(self.getY()); }}\n\
-             \t\tk = k + 1;\n\
+             \t\tk += 1;\n\
              \t}}\n\
              }}\n\n\
              function __removeSelfPlatform() {{\n\
@@ -3426,7 +3426,7 @@ fn self_platform_code(box_: (f64, f64, f64, f64), scale: f64,
              \twhile (k < __spCount()) {{\n\
              \t\tvar d = __face(k);\n\
              \t\tif (d != null) {{ d.setX(-2000); d.setY(-3000); }}\n\
-             \t\tk = k + 1;\n\
+             \t\tk += 1;\n\
              \t}}\n\
              }}\n\n\
              // whether the body is off, kept here: the engine's face has no getter, and the class\n\
@@ -3439,7 +3439,7 @@ fn self_platform_code(box_: (f64, f64, f64, f64), scale: f64,
              \twhile (k < __spCount()) {{\n\
              \t\tvar d = __face(k);\n\
              \t\tif (d != null) {{ d.updateStructureStats({{ disabled: b }}); }}\n\
-             \t\tk = k + 1;\n\
+             \t\tk += 1;\n\
              \t}}\n\
              }}\n\
              // what the stage's own timeline asks of this object's body (a plane flips its\n\

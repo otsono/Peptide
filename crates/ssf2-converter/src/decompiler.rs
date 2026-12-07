@@ -206,8 +206,11 @@ impl Expr {
             Expr::GetProperty(o, _) => o.is_propagatable(),
             Expr::UnOp(_, e) => e.is_propagatable(),
             Expr::BinOp(_, a, b) => a.is_propagatable() && b.is_propagatable(),
-            Expr::Array(v) => v.iter().all(Expr::is_propagatable),
-            Expr::Object(v) => v.iter().all(|(_, e)| e.is_propagatable()),
+            // a literal is one object, and what is done to it through the local has to happen to
+            // that one: copied to each read, a change made through one read was made to a copy the
+            // others never see. one read alone is put back where it is read
+            // (`inline_single_reads`).
+            Expr::Array(_) | Expr::Object(_) => false,
             // a call, a constructor, or a closure body: performing it twice is not the same as
             // performing it once
             Expr::Call(..) | Expr::New(..) | Expr::Closure(..) => false,
@@ -228,16 +231,18 @@ impl Expr {
                 .replace('\n', "\\n").replace('\r', "\\r").replace('\t', "\\t")),
             Expr::Bool(b)   => b.to_string(),
             Expr::Null      => "null".to_string(),
-            Expr::This      => "self".to_string(),
-            Expr::Local(n)  => format!("_v{}", n),
+            Expr::This      => if as3() { THIS_IS.with(|t| t.borrow().clone()).unwrap_or_else(|| "this".into()) } else { "self".to_string() },
+            Expr::Local(n)  => local_name(*n),
             Expr::GetLex(n)              => n.clone(),
-            Expr::Closure(params, stmts)  => render_closure(params, stmts, 0),
+            Expr::Closure(params, stmts)  => render_closure(params, stmts, if as3() { INDENT.with(|i| i.get()) } else { 0 }),
             // A decompiler-unreconstructable expression. Renders as a bare comment so
             // that in STATEMENT position (`/* ? */ foo();`) it's harmless whitespace.
             // In CONDITION position a bare comment is a parse error (`if (/* ? */)`) that
             // kills the whole script — `render_condition` substitutes `false` there.
-            Expr::Unknown => "/* ? */".to_string(),
+            // (ActionScript: as a value that still parses wherever it stands, a receiver too)
+            Expr::Unknown => if as3() { "(/* ? */ null)".to_string() } else { "/* ? */".to_string() },
             Expr::GetProperty(obj, name) => {
+                if bare(obj, name, false) { return name.clone(); }
                 format!("{}.{}", obj.render_as_receiver(), name)
             }
             Expr::Call(obj, method, args) => {
@@ -249,7 +254,7 @@ impl Expr {
                 // the source's reverse() answers the array (a chain reads on: `split("").reverse()
                 // .join("")`); the host's reverses in place and answers nothing, so the chain
                 // threw and metaknight's special-mode read answered null
-                if method == "reverse" && args.is_empty() {
+                if method == "reverse" && args.is_empty() && !as3() {
                     return format!("__arrayReversed({})", obj.render());
                 }
                 // a function VALUE applied (the generic `call`): `obj[name](args)`, no member dot
@@ -266,7 +271,7 @@ impl Expr {
                     "addEventListener" | "removeEventListener" => Some(1),
                     _ => None,
                 };
-                if let Some(i) = cb_idx {
+                if let Some(i) = cb_idx.filter(|_| !as3()) {
                     if let Some(cb) = rendered.get_mut(i) {
                         if !is_callback_ref(cb) {
                             *cb = format!("__cb({cb})");
@@ -351,6 +356,7 @@ impl Expr {
                         return format!("{}({}){}", fm, arg_str, suffix);
                     }
                 }
+                if bare(obj, method, true) { return format!("{method}({arg_str})"); }
                 format!("{}.{}({})", obj_str, method, arg_str)
             }
             Expr::New(cls, args) => {
@@ -358,13 +364,20 @@ impl Expr {
                 format!("new {}({})", cls, arg_str)
             }
             Expr::Array(items) => {
-                format!("[{}]", items.iter().map(|i| i.render()).collect::<Vec<_>>().join(", "))
+                let one = format!("[{}]", items.iter().map(|i| i.render()).collect::<Vec<_>>().join(", "));
+                if as3() && items.len() > 1 && one.len() + INDENT.with(|i| i.get()) * 4 > LINE {
+                    return as3_lines("[", "]", || items.iter().map(|i| i.render()).collect());
+                }
+                one
             }
             Expr::Object(pairs) => {
                 if pairs.is_empty() { return "{}".to_string(); }
                 let items = pairs.iter()
                     .map(|(k, v)| format!("{}: {}", k, v.render()))
                     .collect::<Vec<_>>().join(", ");
+                if as3() && (items.len() + 4 + INDENT.with(|i| i.get()) * 4 > LINE || items.contains('\n')) {
+                    return as3_lines("{", "}", || pairs.iter().map(|(k, v)| format!("{}: {}", k, v.render())).collect());
+                }
                 format!("{{ {} }}", items)
             }
             // An operand that is ITSELF an operation keeps its own brackets. A value here is often
@@ -385,7 +398,7 @@ impl Expr {
             // runs. The test goes through __truthy because the host's ?: wants a bool and the
             // operand is whatever the source left there. Locals are not block-scoped here, so
             // every emission names its own.
-            Expr::BinOp(op @ ("||" | "&&"), l, r) => {
+            Expr::BinOp(op @ ("||" | "&&"), l, r) if !as3() => {
                 let v = format!("_sc{}", SHORT_CIRCUIT_N.fetch_add(1, Ordering::Relaxed));
                 // parenthesised: a bare `{` where an argument or an assigned value begins reads
                 // as an object literal to the host's parser, and one bad read drops the whole
@@ -395,6 +408,23 @@ impl Expr {
                 } else {
                     format!("({{ var {v} = ({}); __truthy({v}) ? {v} : ({}); }})", l.render(), r.render())
                 }
+            }
+            // (ActionScript: brackets only where the operators need them, and around an `&&`
+            // inside an `||`, which reads easier)
+            Expr::BinOp(op, l, r) if as3() => {
+                let p = precedence(op);
+                let operand = |e: &Expr, right: bool| match e {
+                    Expr::BinOp(c, ..) => {
+                        let q = precedence(c);
+                        let chain = c == op && matches!(*op, "&&" | "||");
+                        if q < p || (right && q == p && !chain) || (*op == "||" && *c == "&&") { format!("({})", e.render()) } else { e.render() }
+                    }
+                    _ => e.render(),
+                };
+                format!("{} {} {}", operand(l, false), op, operand(r, true))
+            }
+            Expr::UnOp(op, e) if as3() && matches!(**e, Expr::BinOp(..)) && !(*op == "!" && matches!(&**e, Expr::BinOp(c, ..) if matches!(*c, "==" | "!=" | "<" | ">" | "<=" | ">="))) => {
+                format!("{op}({})", e.render())
             }
             Expr::BinOp(op, l, r) => {
                 let operand = |e: &Expr| match e {
@@ -500,8 +530,38 @@ fn render_local_decls(stmts: &[Stmt], param_count: usize, depth: usize) -> Strin
     collect_local_writes(stmts, &mut writes);
     let tab = "\t".repeat(depth);
     let mut out = String::new();
+    // (one declared where it is first written needs no line of its own)
+    let mut named = std::collections::BTreeSet::new();
+    fn named_in(stmts: &[Stmt], out: &mut std::collections::BTreeSet<String>) {
+        for s in stmts {
+            match s {
+                Stmt::NamedAssign(n, _) => { out.insert(n.clone()); }
+                Stmt::If(_, t, e) => { named_in(t, out); named_in(e, out); }
+                Stmt::While(_, b) => named_in(b, out),
+                _ => {}
+            }
+        }
+    }
+    // (nor one a `for in` loop takes as its key: its header declares it)
+    fn keys_in(stmts: &[Stmt], out: &mut std::collections::BTreeSet<String>) {
+        for s in stmts {
+            match s {
+                Stmt::While(Expr::GetLex(t), b) if t.starts_with('\u{1}') => {
+                    if let Some(Stmt::VarDecl(n, Expr::GetLex(x))) = b.first() {
+                        if x.starts_with("__iterName(") || x.starts_with("__iterValue(") { out.insert(local_name(*n)); }
+                    }
+                    keys_in(b, out);
+                }
+                Stmt::If(_, t, e) => { keys_in(t, out); keys_in(e, out); }
+                Stmt::While(_, b) => keys_in(b, out),
+                _ => {}
+            }
+        }
+    }
+    if as3() { named_in(stmts, &mut named); keys_in(stmts, &mut named); }
     for &n in &writes {
-        if (1..=param_count).contains(&(n as usize)) { continue; }
+        if (1..=param_count).contains(&(n as usize)) || named.contains(&local_name(n)) { continue; }
+        if as3() { out.push_str(&format!("{}var {}:*;\n", tab, local_name(n))); continue; }
         out.push_str(&format!("{}var _v{} = null;\n", tab, n));
     }
     out
@@ -527,7 +587,38 @@ fn render_closure(params: &[String], stmts: &[Stmt], depth: usize) -> String {
 fn render_stmts(stmts: &[Stmt], depth: usize) -> String {
     let mut out = String::new();
     let tab = "\t".repeat(depth);
-    for s in stmts {
+    let mut skip = false;
+    for (k, s) in stmts.iter().enumerate() {
+        if std::mem::take(&mut skip) { continue; }
+        INDENT.with(|i| i.set(depth));
+        // (ActionScript: a local set again by the very next statement, before it is read, is
+        // only declared there)
+        if let (true, Stmt::NamedAssign(name, v), Some(Stmt::NamedAssign(next, w))) = (as3(), s, stmts.get(k + 1)) {
+            let reads = crate::re!(r"[A-Za-z_$][A-Za-z0-9_$]*").find_iter(&w.render()).any(|m| m.as_str() == name);
+            if next == name && v.is_propagatable() && !reads { continue; }
+        }
+        // ActionScript: a counter set, then a loop that steps it last, is a `for`
+        if let (true, Stmt::NamedAssign(name, init), Some(Stmt::While(cond, body))) = (as3(), s, stmts.get(k + 1)) {
+            if let Some(Stmt::Expr(Expr::GetLex(step))) = body.last() {
+                // (one with a `continue` stays a while: the code steps the counter itself before
+                // each one, and a `for` would step it again)
+                let inner = render_stmts(body, depth + 1);
+                if step.starts_with(&format!("{name} = ")) && !inner.contains("continue") {
+                    // (the counter starts as a number, so adding one is `++`)
+                    let step = match step.strip_prefix(&format!("{name} = {name} ")) {
+                        Some("+ 1") => format!("{name}++"),
+                        Some("- 1") => format!("{name}--"),
+                        Some(r) if r.len() > 2 && matches!(&r[..2], "+ " | "- " | "* " | "/ ") => format!("{name} {}= {}", &r[..1], &r[2..]),
+                        _ => step.clone(),
+                    };
+                    out.push_str(&format!("{tab}for (var {name} = {}; {}; {step}) {{\n", init.render(), render_condition(cond)));
+                    out.push_str(&render_stmts(&body[..body.len() - 1], depth + 1));
+                    out.push_str(&format!("{tab}}}\n"));
+                    skip = true;
+                    continue;
+                }
+            }
+        }
         match s {
             Stmt::NamedAssign(name, v) => {
                 let val_str = if let Expr::Closure(params, stmts) = v {
@@ -539,6 +630,7 @@ fn render_stmts(stmts: &[Stmt], depth: usize) -> String {
                 let reads_itself = regex::Regex::new(&format!(r"\b{}\b", regex::escape(name)))
                     .map(|re| re.is_match(&val_str)).unwrap_or(false);
                 if reads_itself {
+                    if let Some(step) = compound(name, v) { out.push_str(&format!("{tab}{step};\n")); continue; }
                     out.push_str(&format!("{}{} = {};\n", tab, name, val_str));
                 } else {
                     out.push_str(&format!("{}var {} = {};\n", tab, name, val_str));
@@ -558,35 +650,117 @@ fn render_stmts(stmts: &[Stmt], depth: usize) -> String {
                 // Render it under a synthetic name (`_v0`) instead so the
                 // statement is at least a syntactically valid local — the
                 // user can choose to use it or delete it.
-                let var_name = format!("_v{}", n);
+                let var_name = local_name(*n);
                 let val_str = if let Expr::Closure(params, stmts) = v {
                     render_closure(params, stmts, depth)
                 } else { v.render() };
+                if let Some(step) = compound(&var_name, v) { out.push_str(&format!("{tab}{step};\n")); continue; }
                 out.push_str(&format!("{}{} = {};\n", tab, var_name, val_str));
             }
             Stmt::SetProp(obj, name, val) => {
                 // an empty name is the `receiver[name]` form: the target renders whole already
-                let target = if name.is_empty() { obj.render() } else { format!("{}.{}", obj.render(), name) };
+                let target = if name.is_empty() { obj.render() } else if bare(obj, name, false) { name.clone() } else { format!("{}.{}", obj.render(), name) };
+                if let Some(step) = compound(&target, val) { out.push_str(&format!("{tab}{step};\n")); continue; }
                 out.push_str(&format!("{}{} = {};\n", tab, target, val.render()));
             }
             Stmt::Expr(e) => out.push_str(&format!("{}{};\n", tab, e.render())),
             Stmt::If(cond, then_b, else_b) => {
-                out.push_str(&format!("{}if ({}) {{\n", tab, render_condition(cond)));
+                out.push_str(&format!("{}if ({}) {{\n", tab, long_condition(cond, depth)));
                 out.push_str(&render_stmts(then_b, depth + 1));
-                if !else_b.is_empty() {
+                // (ActionScript: an else that is only another if reads as `else if`)
+                let mut rest = else_b;
+                while as3() {
+                    let [Stmt::If(c, t, e)] = rest.as_slice() else { break };
+                    out.push_str(&format!("{}}} else if ({}) {{\n", tab, long_condition(c, depth)));
+                    out.push_str(&render_stmts(t, depth + 1));
+                    rest = e;
+                }
+                if !rest.is_empty() {
                     out.push_str(&format!("{}}} else {{\n", tab));
-                    out.push_str(&render_stmts(else_b, depth + 1));
+                    out.push_str(&render_stmts(rest, depth + 1));
                 }
                 out.push_str(&format!("{}}}\n", tab));
             }
+            // (a `for in` loop folded by `fold_for_in`: its key, or its value for `for each`, is
+            // the local the body first sets from it, or one named for its index)
+            Stmt::While(Expr::GetLex(t), body) if t.starts_with('\u{1}') => {
+                let parts: Vec<&str> = t.split('\u{1}').collect();
+                let (o, i, walked) = (parts[1].parse::<u32>().unwrap_or(0), parts[2].parse::<u32>().unwrap_or(0), parts[3]);
+                let name_of = format!("__iterName({}, {})", local_name(o), local_name(i));
+                let value_of = format!("__iterValue({}, {})", local_name(o), local_name(i));
+                let mut body = body.clone();
+                let first = match body.first() {
+                    Some(Stmt::VarDecl(n, Expr::GetLex(x))) if *x == name_of || *x == value_of => Some((format!("var {}", local_name(*n)), *x == value_of)),
+                    Some(Stmt::NamedAssign(n, Expr::GetLex(x))) if *x == name_of || *x == value_of => Some((format!("var {n}"), *x == value_of)),
+                    _ => None,
+                };
+                if first.is_some() { body.remove(0); }
+                let inner = render_stmts(&body, depth + 1);
+                let (var, each) = first.unwrap_or_else(|| (format!("var {}", local_name(i)), inner.contains(&value_of) && !inner.contains(&name_of)));
+                let bare = var.trim_start_matches("var ").to_string();
+                let inner = inner.replace(if each { &value_of } else { &name_of }, &bare);
+                out.push_str(&format!("{tab}for{} ({var} in {walked}) {{\n{inner}{tab}}}\n", if each { " each" } else { "" }));
+            }
             Stmt::While(cond, body) => {
-                out.push_str(&format!("{}while ({}) {{\n", tab, render_condition(cond)));
+                out.push_str(&format!("{}while ({}) {{\n", tab, long_condition(cond, depth)));
                 out.push_str(&render_stmts(body, depth + 1));
                 out.push_str(&format!("{}}}\n", tab));
             }
         }
     }
     out
+}
+
+/// a condition as written; in ActionScript, one too long for its line is broken after each
+/// `&&` or `||` of its outermost chain
+fn long_condition(cond: &Expr, depth: usize) -> String {
+    let one = render_condition(cond);
+    let Expr::BinOp(op @ ("&&" | "||"), ..) = cond else { return one };
+    if !as3() || one.len() + depth * 4 + 6 <= LINE || one.contains("/* ? */") { return one; }
+    fn flat<'a>(e: &'a Expr, op: &str, out: &mut Vec<&'a Expr>) {
+        match e {
+            Expr::BinOp(o, l, r) if *o == op => { flat(l, op, out); flat(r, op, out); }
+            _ => out.push(e),
+        }
+    }
+    let mut terms = vec![];
+    flat(cond, op, &mut terms);
+    let terms: Vec<String> = terms.iter().map(|t| match t {
+        Expr::BinOp(c, ..) if precedence(c) < precedence(op) || (*op == "||" && *c == "&&") => format!("({})", t.render()),
+        _ => t.render(),
+    }).collect();
+    terms.join(&format!(" {op}\n{}", "\t".repeat(depth + 2)))
+}
+
+/// how tightly an ActionScript operator binds (higher binds tighter); 0 for one not listed,
+/// which always keeps its brackets
+fn precedence(op: &str) -> u8 {
+    match op {
+        "*" | "/" | "%" => 10,
+        "+" | "-" => 9,
+        "<<" | ">>" | ">>>" => 8,
+        "<" | ">" | "<=" | ">=" | "is" | "as" | "in" | "instanceof" => 7,
+        "==" | "!=" | "===" | "!==" => 6,
+        "&" => 5,
+        "^" => 4,
+        "|" => 3,
+        "&&" => 2,
+        "||" => 1,
+        _ => 0,
+    }
+}
+
+/// ActionScript's own short form of a write that steps what it writes: `x = x + 2` as `x += 2`,
+/// `x = x - 1` as `x--`. None outside ActionScript, or for any other write.
+fn compound(target: &str, value: &Expr) -> Option<String> {
+    if !as3() { return None; }
+    let Expr::BinOp(op @ ("+" | "-" | "*" | "/" | "%"), l, r) = value else { return None };
+    if l.render() != target { return None; }
+    // (only a minus: `+ 1` may be a string's append, which `++` is not)
+    if matches!(**r, Expr::Num(n) if n == 1.0) && *op == "-" {
+        return Some(format!("{target}--"));
+    }
+    Some(format!("{target} {op}= {}", r.render()))
 }
 
 /// Render an `if`/`while` condition, guaranteeing it's a parse-valid expression.
@@ -608,6 +782,8 @@ fn render_stmts(stmts: &[Stmt], depth: usize) -> String {
 /// other way. Everything else goes through `__truthy`, which is AS3's own rule spelled out, so a
 /// bool stays itself and an object or a number is read the way the source reads it.
 fn as_test(e: &Expr) -> String {
+    // (ActionScript reads any value as a test itself)
+    if as3() { return e.render(); }
     let group = |t: String, inner: &Expr| match inner {
         Expr::BinOp(..) => format!("({t})"),
         _ => t,
@@ -1285,6 +1461,11 @@ impl<'a> BlockDecoder<'a> {
                     } else {
                         // the same mark as a write lands on: `findpropstrict X` pushes the scope
                         // that owns X as `self.X`, and reading X off it names X twice
+                        // (ActionScript reads it as the bare name, which is what finding it means)
+                        if as3() && matches!(&obj, Expr::GetProperty(inner, n) if matches!(**inner, Expr::This) && *n == name) {
+                            self.stack.push(Expr::GetLex(name));
+                            continue;
+                        }
                         let obj = match &obj {
                             Expr::GetProperty(inner, n)
                                 if matches!(**inner, Expr::This) && *n == name => Expr::This,
@@ -1448,7 +1629,9 @@ impl<'a> BlockDecoder<'a> {
                     let mut args: Vec<Expr> = (0..argc.min(self.stack.len())).map(|_| self.pop()).collect();
                     args.reverse();
                     let cls = self.pop();
-                    self.stack.push(Expr::Call(Box::new(cls), "new".into(), args));
+                    // (ActionScript constructs whatever value it is handed with `new`)
+                    if as3() { self.stack.push(Expr::New(cls.render_as_receiver(), args)); }
+                    else { self.stack.push(Expr::Call(Box::new(cls), "new".into(), args)); }
                 }
                 // WHAT A GENERIC HOLDS IS NOT A SECOND THING ON THE STACK. `Vector.<int>` is
                 // built by naming Vector, naming int, and applying one to the other. Left
@@ -1460,7 +1643,14 @@ impl<'a> BlockDecoder<'a> {
                 // survive the trip, so applying it leaves the thing it was applied to.
                 OP_APPLYTYPE => {
                     let argc = read_u30_at(self.bc, &mut pos) as usize;
-                    for _ in 0..argc.min(self.stack.len()) { self.pop(); }
+                    let mut held: Vec<Expr> = (0..argc.min(self.stack.len())).map(|_| self.pop()).collect();
+                    // (ActionScript writes it: `Vector.<int>`)
+                    if as3() {
+                        held.reverse();
+                        let base = self.pop();
+                        let held: Vec<String> = held.iter().map(|e| e.render()).collect();
+                        self.stack.push(Expr::GetLex(format!("{}.<{}>", base.render(), held.join(", "))));
+                    }
                 }
 
                 OP_CONSTRUCTSUPER => {
@@ -1468,7 +1658,11 @@ impl<'a> BlockDecoder<'a> {
                     let mut args: Vec<Expr> = (0..argc.min(self.stack.len())).map(|_| self.pop()).collect();
                     args.reverse();
                     self.pop();
-                    self.stmts.push(Stmt::Comment(format!("super({})", args.iter().map(|a| a.render()).collect::<Vec<_>>().join(", "))));
+                    if as3() {
+                        self.stmts.push(Stmt::Expr(Expr::Call(Box::new(Expr::GetLex("super".into())), String::new(), args)));
+                    } else {
+                        self.stmts.push(Stmt::Comment(format!("super({})", args.iter().map(|a| a.render()).collect::<Vec<_>>().join(", "))));
+                    }
                 }
 
                 OP_NEWOBJECT => {
@@ -1506,6 +1700,13 @@ impl<'a> BlockDecoder<'a> {
                 }
                 OP_NEWCLASS    => { read_u30_at(self.bc, &mut pos); self.stack.push(Expr::GetLex("/* class */".into())); }
 
+                // (ActionScript keeps `as` and `is`: `as` gives null for a value not of the type)
+                OP_ASTYPE | OP_ISTYPE if as3() => {
+                    let ty = Expr::GetLex(self.multiname(read_u30_at(self.bc, &mut pos)));
+                    let v = self.pop();
+                    self.stack.push(Expr::BinOp(if op == OP_ASTYPE { "as" } else { "is" }, Box::new(v), Box::new(ty)));
+                }
+                OP_ASTYPELATE if as3() => { let ty = self.pop(); let v = self.pop(); self.stack.push(Expr::BinOp("as", Box::new(v), Box::new(ty))); }
                 OP_COERCE | OP_ASTYPE | OP_ISTYPE => { read_u30_at(self.bc, &mut pos); }
                 OP_COERCE_A | OP_COERCE_B | OP_COERCE_I | OP_COERCE_D | OP_COERCE_S | OP_COERCE_U | OP_COERCE_O => {}
                 // `value as Type` (type from the stack). The coercion is a no-op
@@ -1540,7 +1741,11 @@ impl<'a> BlockDecoder<'a> {
                     // assignment on the floor and leaves reads of a variable nobody wrote.
                     let next_is_store = matches!(self.bc.get(pos),
                         Some(&OP_SETLOCAL) | Some(&0xD4) | Some(&0xD5) | Some(&0xD6) | Some(&0xD7));
-                    if top.is_propagatable() || !next_is_store {
+                    // (ActionScript: an object built and then filled in before it is stored, as a
+                    // vector literal is, is built once too, unless the next thing tests it)
+                    let next_tests = matches!(self.bc.get(pos), Some(&OP_IFTRUE) | Some(&OP_IFFALSE));
+                    let built = matches!(top, Expr::New(..)) && as3() && !next_tests;
+                    if top.is_propagatable() || (!next_is_store && !built) {
                         self.stack.push(top);
                     } else {
                         let tmp = self.next_temp;
@@ -1612,7 +1817,7 @@ impl<'a> BlockDecoder<'a> {
                 OP_HASNEXT2 => {
                     let obj = read_u30_at(self.bc, &mut pos);
                     let idx = read_u30_at(self.bc, &mut pos);
-                    self.stack.push(Expr::GetLex(format!("((_v{idx} = __iterNext(_v{obj}, _v{idx})) != 0)")));
+                    self.stack.push(Expr::GetLex(format!("(({i} = __iterNext({o}, {i})) != 0)", i = local_name(idx), o = local_name(obj))));
                 }
                 OP_HASNEXT => {
                     let idx = self.pop(); let obj = self.pop();
@@ -1661,7 +1866,10 @@ impl<'a> BlockDecoder<'a> {
                     }
                 }
             }
-            if self.stack.len() > 64 { self.stack.drain(0..32); }
+            // a guard against a misread op growing the stack without end, set far above what
+            // real code pushes: a clip's addFrameScript passes two values per scripted frame, and
+            // a cap of 64 cut the start off a long one (frame scripts lost their first frames)
+            if self.stack.len() > 4096 { self.stack.drain(0..2048); }
         }
         // Don't drain — carry propagates via out_carry in decode_from_with_stack_out
         None
@@ -2930,7 +3138,7 @@ fn rename_loop_counters(stmts: Vec<Stmt>) -> Vec<Stmt> {
     // in the converter's own namespace: a loop counter of the port's is never one of the
     // source's names, and a frame script that reaches a fighter's own `i` must find the
     // fighter's (pacman counts its dots in one, and a helper's counter had taken its place)
-    let counter_names = ["__i", "__j", "__k", "__l"];
+    let counter_names = if as3() { ["i", "j", "k", "l"] } else { ["__i", "__j", "__k", "__l"] };
     let mut name_idx = 0usize;
     for i in 0..stmts.len() {
         if let Stmt::VarDecl(n, Expr::Num(v)) = &stmts[i] {
@@ -3050,6 +3258,7 @@ fn collapse_duplicate_ifs(stmts: Vec<Stmt>) -> Vec<Stmt> {
 /// optional, a method takes what it is given and reads the rest as null, which is what
 /// the source's own runtime did with a missing argument.
 fn optional_params(params: &[String]) -> String {
+    if as3() { return params.join(", "); }
     params.iter()
         .map(|p| if p.starts_with('?') { p.clone() } else { format!("?{p}") })
         .collect::<Vec<_>>()
@@ -3062,7 +3271,76 @@ thread_local! {
     /// the source's own calls are written as the source makes them (no Fraymakers names, no change
     /// of a speed's facing): for keeping SSF2 code as SSF2 code
     static AS_IS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// what `this` reads as in ActionScript, where it is not the object (a class's static setup)
+    static THIS_IS: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+    /// ActionScript: the members of the class being written (its own and its parents' in the
+    /// package), read without `this.`, and the names a body's locals and parameters take, which
+    /// keep it
+    static MEMBERS: std::cell::RefCell<Option<std::collections::HashSet<String>>> = const { std::cell::RefCell::new(None) };
+    static SHADOWED: std::cell::RefCell<std::collections::HashSet<String>> = std::cell::RefCell::new(std::collections::HashSet::new());
+    /// ActionScript: how deep the line being written is, for a literal or a function written
+    /// across lines inside it
+    static INDENT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
+
+/// past this many characters an ActionScript line is broken up
+const LINE: usize = 110;
+
+/// ActionScript: a literal's items one to a line, a level deeper than the line it is on
+fn as3_lines(open: &str, close: &str, items: impl Fn() -> Vec<String>) -> String {
+    let d = INDENT.with(|i| i.get());
+    INDENT.with(|i| i.set(d + 1));
+    let inner = "\t".repeat(d + 1);
+    let lines: Vec<String> = items().into_iter().map(|x| format!("{inner}{x}")).collect();
+    INDENT.with(|i| i.set(d));
+    format!("{open}\n{}\n{}{close}", lines.join(",\n"), "\t".repeat(d))
+}
+
+/// the words ActionScript keeps for itself, as `as3_parser` reserves them (held to its list by
+/// `as3c`'s `the_reserved_words_are_the_parsers`): no declaration, name or bare read may be one.
+pub const AS3_RESERVED: &[&str] = &[
+    "as", "do", "if", "in", "is", "for", "new", "not", "try", "use", "var", "case", "else", "null",
+    "this", "true", "void", "with", "await", "break", "catch", "class", "const", "false", "super",
+    "throw", "while", "yield", "delete", "import", "public", "return", "switch", "typeof",
+    "default", "extends", "finally", "package", "private", "continue", "function", "internal",
+    "interface", "protected", "implements", "instanceof",
+];
+
+/// words that mean something only where they stand (`get`, `static`, `each`): a name may be one,
+/// but a parameter or a bare read is kept clear of them so nothing reads twice.
+pub const AS3_CONTEXTUAL: &[&str] = &[
+    "each", "get", "set", "namespace", "include", "dynamic", "final", "override", "static", "native",
+];
+
+/// a name the written source keeps clear of (reserved or contextual)
+pub fn as3_word(name: &str) -> bool { AS3_RESERVED.contains(&name) || AS3_CONTEXTUAL.contains(&name) }
+
+/// whether `this.name` can be written `name`: in ActionScript, on the object itself, a name no
+/// local or parameter takes. a field must be one the class declares (a bare name that isn't
+/// one is read off the scope, and written to the global object); a call finds the same method
+/// either way.
+fn bare(obj: &Expr, name: &str, call: bool) -> bool {
+    if !as3() || THIS_IS.with(|t| t.borrow().is_some()) { return false; }
+    if !matches!(obj, Expr::This) && !matches!(obj, Expr::GetLex(n) if n == "this") { return false; }
+    let ident = name.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_' || c == '$')
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$');
+    if !ident || as3_word(name) || SHADOWED.with(|s| s.borrow().contains(name)) { return false; }
+    MEMBERS.with(|m| m.borrow().as_ref().is_some_and(|m| call || m.contains(name)))
+}
+
+/// what `f` writes reads the members named without `this.` (see `bare`)
+pub fn with_members<T>(members: std::collections::HashSet<String>, f: impl FnOnce() -> T) -> T {
+    let was = MEMBERS.with(|m| m.replace(Some(members)));
+    let out = f();
+    MEMBERS.with(|m| *m.borrow_mut() = was);
+    out
+}
+
+/// whether what is being decompiled is written as ActionScript (the source's own form)
+fn as3() -> bool { AS_IS.with(|a| a.get()) }
+
+/// a register's name: `_vN` in a translated script, `localN` in ActionScript
+fn local_name(n: u32) -> String { if as3() { format!("local{n}") } else { format!("_v{n}") } }
 
 /// what `f` decompiles is written in the source's own names: a call reads as the source makes it,
 /// not as the Fraymakers call it becomes.
@@ -3079,10 +3357,254 @@ pub fn decompile_method(
     name: &str,
     params: &[String],
 ) -> String {
-    CURRENT_METHOD.with(|c| *c.borrow_mut() = name.to_string());
     if body.bytecode.is_empty() {
         return format!("function {}({}) {{\n}}\n\n", name, optional_params(params));
     }
+    let stmts = method_stmts(body, abc, name, params);
+    let param_str = optional_params(params);
+    let mut out = format!("function {}({}) {{\n", name, param_str);
+    out.push_str(&render_local_decls(&stmts, params.len(), 1));
+    out.push_str(&render_stmts(&stmts, 1));
+    out.push_str("}\n\n");
+    out
+}
+
+/// a method's body as ActionScript statements: writes nothing reads left out, and no closing
+/// `return;`. `render_body` writes them out.
+pub fn statements(
+    body: &crate::abc_parser::MethodBody,
+    abc: &AbcFile,
+    name: &str,
+    params: &[String],
+) -> Vec<Stmt> {
+    as_is(|| {
+        if body.bytecode.is_empty() { return vec![]; }
+        // (the loops first: their tests name the registers they walk only as text)
+        let mut stmts = drop_unread_writes(fold_for_in(method_stmts(body, abc, name, params)));
+        if matches!(stmts.last(), Some(Stmt::Return(None))) { stmts.pop(); }
+        declare_at_first_write(stmts, params.len())
+    })
+}
+
+/// the registers a `for in` / `for each` loop steps through: (object, index), read off the
+/// test the decoder writes for it
+fn for_in_regs(cond: &Expr) -> Option<(u32, u32)> {
+    let Expr::GetLex(t) = cond else { return None };
+    let c = crate::re!(r"^\(\(local(\d+) = __iterNext\(local(\d+), local(\d+)\)\) != 0\)$").captures(t)?;
+    let (i, o, i2) = (c[1].parse().ok()?, c[2].parse().ok()?, c[3].parse::<u32>().ok()?);
+    (i == i2).then_some((o, i))
+}
+
+/// a `for in` loop: the object it walks and the index it starts at are set just ahead of it,
+/// and go into its header (`fold_for_in` takes them out of the statements); the loop's own
+/// test keeps naming its registers
+fn fold_for_in(stmts: Vec<Stmt>) -> Vec<Stmt> {
+    let mut out: Vec<Stmt> = Vec::with_capacity(stmts.len());
+    for s in stmts {
+        let s = match s {
+            Stmt::If(c, t, e) => Stmt::If(c, fold_for_in(t), fold_for_in(e)),
+            Stmt::While(c, b) => Stmt::While(c, fold_for_in(b)),
+            s => s,
+        };
+        if let Stmt::While(cond, body) = &s {
+            if let Some((o, i)) = for_in_regs(cond) {
+                // (the two writes just ahead, in either order: the object, and the index from 0)
+                let mut walked = None;
+                let mut started = false;
+                for _ in 0..2 {
+                    match out.last() {
+                        Some(Stmt::VarDecl(n, v)) if *n == o && walked.is_none() => { walked = Some(v.clone()); out.pop(); }
+                        Some(Stmt::VarDecl(n, Expr::Num(z))) if *n == i && *z == 0.0 && !started => { started = true; out.pop(); }
+                        _ => break,
+                    }
+                }
+                if let (Some(v), true) = (walked, started) {
+                    out.push(Stmt::While(Expr::GetLex(format!("\u{1}{o}\u{1}{i}\u{1}{}", render_value(&v))), body.clone()));
+                    continue;
+                }
+            }
+        }
+        out.push(s);
+    }
+    out
+}
+
+/// a local whose first use is a write at the top of the body is declared there (`var local1 =
+/// 0;`), not on a line of its own ahead of everything
+fn declare_at_first_write(mut stmts: Vec<Stmt>, param_count: usize) -> Vec<Stmt> {
+    fn mentions(stmts: &[Stmt], n: u32) -> bool {
+        stmts.iter().any(|s| match s {
+            Stmt::VarDecl(m, v) => *m == n || reads_register_n(v, n),
+            Stmt::NamedAssign(name, v) => *name == local_name(n) || reads_register_n(v, n),
+            Stmt::Expr(v) | Stmt::Return(Some(v)) => reads_register_n(v, n),
+            Stmt::SetProp(o, _, v) => reads_register_n(o, n) || reads_register_n(v, n),
+            Stmt::If(c, t, e) => reads_register_n(c, n) || mentions(t, n) || mentions(e, n),
+            Stmt::While(c, b) => reads_register_n(c, n) || mentions(b, n),
+            _ => false,
+        })
+    }
+    for k in 0..stmts.len() {
+        let Stmt::VarDecl(n, v) = &stmts[k] else { continue };
+        let (n, v) = (*n, v.clone());
+        if n == 0 || (1..=param_count).contains(&(n as usize)) || matches!(v, Expr::Closure(..)) { continue; }
+        if mentions(&stmts[..k], n) || reads_register_n(&v, n) { continue; }
+        stmts[k] = Stmt::NamedAssign(local_name(n), v);
+    }
+    stmts
+}
+
+/// whether a value reads register `n` (not looking inside a function written in place)
+fn reads_register_n(e: &Expr, n: u32) -> bool {
+    let r = |x: &Expr| reads_register_n(x, n);
+    match e {
+        Expr::Local(m) => *m == n,
+        Expr::GetProperty(o, _) | Expr::UnOp(_, o) => r(o),
+        Expr::Call(o, _, a) => r(o) || a.iter().any(r),
+        Expr::New(_, a) | Expr::Array(a) => a.iter().any(r),
+        Expr::Object(p) => p.iter().any(|(_, x)| r(x)),
+        Expr::BinOp(_, a, b) => r(a) || r(b),
+        _ => false,
+    }
+}
+
+/// ActionScript statements written out `depth` tabs in, the locals they use declared first
+pub fn render_body(stmts: &[Stmt], params: &[String], depth: usize) -> String {
+    // (a member a local or parameter shares a name with keeps its `this.`)
+    fn names(stmts: &[Stmt], out: &mut std::collections::HashSet<String>) {
+        fn in_expr(e: &Expr, out: &mut std::collections::HashSet<String>) {
+            match e {
+                Expr::Closure(ps, b) => { out.extend(ps.iter().map(|p| p.trim_start_matches('?').to_string())); names(b, out); }
+                Expr::GetProperty(o, _) | Expr::UnOp(_, o) => in_expr(o, out),
+                Expr::Call(o, _, a) => { in_expr(o, out); a.iter().for_each(|x| in_expr(x, out)); }
+                Expr::New(_, a) | Expr::Array(a) => a.iter().for_each(|x| in_expr(x, out)),
+                Expr::Object(p) => p.iter().for_each(|(_, x)| in_expr(x, out)),
+                Expr::BinOp(_, a, b) => { in_expr(a, out); in_expr(b, out); }
+                _ => {}
+            }
+        }
+        for s in stmts {
+            match s {
+                Stmt::VarDecl(n, v) => { out.insert(local_name(*n)); in_expr(v, out); }
+                Stmt::NamedAssign(n, v) => { out.insert(n.clone()); in_expr(v, out); }
+                Stmt::SetProp(o, _, v) => { in_expr(o, out); in_expr(v, out); }
+                Stmt::Expr(v) | Stmt::Return(Some(v)) => in_expr(v, out),
+                Stmt::If(c, t, e) => { in_expr(c, out); names(t, out); names(e, out); }
+                Stmt::While(c, b) => { in_expr(c, out); names(b, out); }
+                _ => {}
+            }
+        }
+    }
+    as_is(|| {
+        let mut shadowed: std::collections::HashSet<String> = params.iter().cloned().collect();
+        names(stmts, &mut shadowed);
+        // (the counters a loop is given, and the locals named for their register)
+        shadowed.extend(["i", "j", "k", "l"].map(String::from));
+        let was = SHADOWED.with(|s| s.replace(shadowed));
+        let out = format!("{}{}", render_local_decls(stmts, params.len(), depth), render_stmts(stmts, depth));
+        SHADOWED.with(|s| *s.borrow_mut() = was);
+        out
+    })
+}
+
+/// one ActionScript value written out
+/// (as a field's starting value, two levels in)
+pub fn render_value(e: &Expr) -> String {
+    as_is(|| {
+        let was = INDENT.with(|i| i.replace(2));
+        let out = e.render();
+        INDENT.with(|i| i.set(was));
+        out
+    })
+}
+
+/// whether a value reads a register: a local, or one of the parameters (named `params`)
+pub fn reads_register(e: &Expr, params: &[String]) -> bool {
+    let r = |x: &Expr| reads_register(x, params);
+    match e {
+        Expr::Local(_) => true,
+        Expr::GetLex(n) => params.contains(n),
+        Expr::GetProperty(o, _) | Expr::UnOp(_, o) => r(o),
+        Expr::Call(o, _, a) => r(o) || a.iter().any(r),
+        Expr::New(_, a) | Expr::Array(a) => a.iter().any(r),
+        Expr::Object(p) => p.iter().any(|(_, x)| r(x)),
+        Expr::BinOp(_, a, b) => r(a) || r(b),
+        // (a function written in place may read them too)
+        Expr::Closure(..) | Expr::Unknown => true,
+        _ => false,
+    }
+}
+
+/// what `f` writes is written where `this` is the class itself (its static setup), so `this`
+/// reads as the class's name
+pub fn in_static<T>(class: &str, f: impl FnOnce() -> T) -> T {
+    let was = THIS_IS.with(|t| t.replace(Some(class.to_string())));
+    let out = f();
+    THIS_IS.with(|t| *t.borrow_mut() = was);
+    out
+}
+
+/// writes to a register nothing reads, where the value written does nothing itself: what the
+/// compiler leaves of `x++` (the receiver and the new value kept aside) and of clearing a
+/// register at the end of its use
+fn drop_unread_writes(stmts: Vec<Stmt>) -> Vec<Stmt> {
+    fn reads(e: &Expr, n: u32) -> bool {
+        match e {
+            Expr::Local(m) => *m == n,
+            Expr::GetProperty(o, _) | Expr::UnOp(_, o) => reads(o, n),
+            Expr::Call(o, _, a) => reads(o, n) || a.iter().any(|x| reads(x, n)),
+            Expr::New(_, a) | Expr::Array(a) => a.iter().any(|x| reads(x, n)),
+            Expr::Object(p) => p.iter().any(|(_, x)| reads(x, n)),
+            Expr::BinOp(_, a, b) => reads(a, n) || reads(b, n),
+            // (a function written inside has registers of its own)
+            _ => false,
+        }
+    }
+    fn read_in(stmts: &[Stmt], n: u32) -> bool {
+        stmts.iter().any(|s| match s {
+            Stmt::VarDecl(_, v) | Stmt::NamedAssign(_, v) | Stmt::Expr(v) | Stmt::Return(Some(v)) => reads(v, n),
+            Stmt::SetProp(o, _, v) => reads(o, n) || reads(v, n),
+            Stmt::If(c, t, e) => reads(c, n) || read_in(t, n) || read_in(e, n),
+            Stmt::While(c, b) => reads(c, n) || read_in(b, n),
+            _ => false,
+        })
+    }
+    // (making a literal does nothing else, though it is not copied to its reads)
+    fn pure(v: &Expr) -> bool {
+        match v {
+            Expr::Array(a) => a.iter().all(pure),
+            Expr::Object(p) => p.iter().all(|(_, x)| pure(x)),
+            Expr::New(c, a) => a.is_empty() && (c == "Object" || c == "Array"),
+            _ => v.is_propagatable(),
+        }
+    }
+    fn strip(stmts: Vec<Stmt>, all: &[Stmt]) -> Vec<Stmt> {
+        stmts.into_iter().filter_map(|s| match s {
+            Stmt::VarDecl(n, v) if n != 0 && pure(&v) && !read_in(all, n) => None,
+            Stmt::If(c, t, e) => Some(Stmt::If(c, strip(t, all), strip(e, all))),
+            Stmt::While(c, b) => Some(Stmt::While(c, strip(b, all))),
+            s => Some(s),
+        }).collect()
+    }
+    let all = stmts.clone();
+    let mut kept = strip(stmts, &all);
+    // (and a write the very next statement writes over without reading it)
+    let mut k = 0;
+    while k + 1 < kept.len() {
+        if let (Stmt::VarDecl(a, v), Stmt::VarDecl(b, w)) = (&kept[k], &kept[k + 1]) {
+            if a == b && *a != 0 && pure(v) && !reads(w, *a) { kept.remove(k); continue; }
+        }
+        k += 1;
+    }
+    kept
+}
+
+fn method_stmts(
+    body: &crate::abc_parser::MethodBody,
+    abc: &AbcFile,
+    name: &str,
+    params: &[String],
+) -> Vec<Stmt> {
+    CURRENT_METHOD.with(|c| *c.borrow_mut() = name.to_string());
 
     // debug (`PEPTIDE_DUMP_OPS=<method name>`): the raw opcodes of one method, one per line with
     // its offset and, for a branch, where it goes. For reading a shape the structured decoder
@@ -3152,18 +3674,146 @@ pub fn decompile_method(
     }).collect();
     let stmts = collapse_duplicate_ifs(stmts);
     let stmts = rename_loop_counters(stmts);
+    // (ActionScript keeps its loops as written: the guard is the host's, against a loop that
+    // never ends there, and the steps it would add are not in the source)
+    if as3() { return stmts; }
     let stmts = guard_loop_termination(stmts);
     // AFTER the guard: the guard is what puts the loop's step at the end of a body whose only
     // advance sat inside a branch, and that branch's own advance is the `continue`. Both together
     // step twice and skip an item.
     let stmts = strip_continue_steps(stmts);
+    inline_single_reads(stmts)
+}
 
-    let param_str = optional_params(params);
-    let mut out = format!("function {}({}) {{\n", name, param_str);
-    out.push_str(&render_local_decls(&stmts, params.len(), 1));
-    out.push_str(&render_stmts(&stmts, 1));
-    out.push_str("}\n\n");
-    out
+/// a literal whose items are all plain values (a nested literal too)
+fn pure_literal(e: &Expr) -> bool {
+    match e {
+        Expr::Array(v) => v.iter().all(|x| x.is_propagatable() || pure_literal(x)),
+        Expr::Object(v) => v.iter().all(|(_, x)| x.is_propagatable() || pure_literal(x)),
+        _ => false,
+    }
+}
+
+/// how a function uses each of its registers: reads, writes, and whether a read is somewhere a
+/// literal can't be moved to (a loop, a closure, text already written out)
+#[derive(Default, Clone, Copy)]
+struct RegUse { reads: usize, writes: usize, fixed: bool }
+
+fn reg_uses(stmts: &[Stmt], looped: bool, out: &mut std::collections::HashMap<u32, RegUse>) {
+    fn expr(e: &Expr, looped: bool, out: &mut std::collections::HashMap<u32, RegUse>) {
+        match e {
+            Expr::Local(n) => {
+                let u = out.entry(*n).or_default();
+                u.reads += 1;
+                u.fixed |= looped;
+            }
+            // (text a pass already wrote out names a register as `_vN`: never move it there)
+            Expr::GetLex(t) => for n in text_regs(t) { out.entry(n).or_default().fixed = true; },
+            Expr::GetProperty(o, _) | Expr::UnOp(_, o) => expr(o, looped, out),
+            Expr::Call(o, _, a) => { expr(o, looped, out); a.iter().for_each(|x| expr(x, looped, out)); }
+            Expr::New(_, a) | Expr::Array(a) => a.iter().for_each(|x| expr(x, looped, out)),
+            Expr::Object(p) => p.iter().for_each(|(_, x)| expr(x, looped, out)),
+            Expr::BinOp(_, a, b) => { expr(a, looped, out); expr(b, looped, out); }
+            Expr::Closure(_, b) => reg_uses(b, true, out),
+            _ => {}
+        }
+    }
+    for s in stmts {
+        match s {
+            Stmt::VarDecl(n, e) => { out.entry(*n).or_default().writes += 1; expr(e, looped, out); }
+            Stmt::NamedAssign(name, e) => {
+                for n in text_regs(name) { out.entry(n).or_default().fixed = true; }
+                expr(e, looped, out);
+            }
+            Stmt::SetProp(o, _, v) => { expr(o, looped, out); expr(v, looped, out); }
+            Stmt::Expr(e) | Stmt::Return(Some(e)) => expr(e, looped, out),
+            Stmt::If(c, t, f) => { expr(c, looped, out); reg_uses(t, looped, out); reg_uses(f, looped, out); }
+            Stmt::While(c, b) => { expr(c, true, out); reg_uses(b, true, out); }
+            Stmt::Return(None) | Stmt::Comment(_) => {}
+        }
+    }
+}
+
+/// the registers text names as `_vN`
+fn text_regs(t: &str) -> Vec<u32> {
+    crate::re!(r"\b_v(\d+)\b").captures_iter(t).filter_map(|c| c[1].parse().ok()).collect()
+}
+
+fn put_in_expr(e: Expr, n: u32, v: &mut Option<Expr>) -> Expr {
+    if matches!(e, Expr::Local(m) if m == n) && v.is_some() { return v.take().unwrap(); }
+    let mut go = |x: Expr| put_in_expr(x, n, v);
+    match e {
+        Expr::GetProperty(o, p) => Expr::GetProperty(Box::new(go(*o)), p),
+        Expr::UnOp(op, o) => Expr::UnOp(op, Box::new(go(*o))),
+        Expr::Call(o, m, a) => { let o = go(*o); Expr::Call(Box::new(o), m, a.into_iter().map(&mut go).collect()) }
+        Expr::New(c, a) => Expr::New(c, a.into_iter().map(go).collect()),
+        Expr::Array(a) => Expr::Array(a.into_iter().map(go).collect()),
+        Expr::Object(p) => Expr::Object(p.into_iter().map(|(k, x)| (k, go(x))).collect()),
+        Expr::BinOp(op, a, b) => { let a = go(*a); Expr::BinOp(op, Box::new(a), Box::new(go(*b))) }
+        other => other,
+    }
+}
+
+fn put_in_stmt(s: Stmt, n: u32, v: &mut Option<Expr>) -> Stmt {
+    match s {
+        Stmt::VarDecl(m, e) => Stmt::VarDecl(m, put_in_expr(e, n, v)),
+        Stmt::NamedAssign(name, e) => Stmt::NamedAssign(name, put_in_expr(e, n, v)),
+        Stmt::SetProp(o, p, x) => { let o = put_in_expr(o, n, v); Stmt::SetProp(o, p, put_in_expr(x, n, v)) }
+        Stmt::Expr(e) => Stmt::Expr(put_in_expr(e, n, v)),
+        Stmt::Return(Some(e)) => Stmt::Return(Some(put_in_expr(e, n, v))),
+        Stmt::If(c, t, f) => {
+            let c = put_in_expr(c, n, v);
+            let t = t.into_iter().map(|x| put_in_stmt(x, n, v)).collect();
+            Stmt::If(c, t, f.into_iter().map(|x| put_in_stmt(x, n, v)).collect())
+        }
+        other => other,
+    }
+}
+
+/// a literal kept in a local is put back where the local is read when that is its one read and
+/// its one write, outside any loop or closure: the object is still made once and seen once.
+/// anything else keeps the local, so a change made through it reaches every read.
+fn inline_single_reads(stmts: Vec<Stmt>) -> Vec<Stmt> {
+    // (marks a declaration whose literal moved, until the list is put back together)
+    const MOVED: &str = "\u{0}moved";
+    let mut uses = std::collections::HashMap::new();
+    reg_uses(&stmts, false, &mut uses);
+    fn walk(stmts: Vec<Stmt>, uses: &std::collections::HashMap<u32, RegUse>) -> Vec<Stmt> {
+        let mut out: Vec<Stmt> = Vec::with_capacity(stmts.len());
+        let mut held: Vec<(u32, Expr, usize)> = vec![];
+        for s in stmts {
+            let s = match s {
+                Stmt::If(c, t, f) => Stmt::If(c, walk(t, uses), walk(f, uses)),
+                Stmt::While(c, b) => Stmt::While(c, walk(b, uses)),
+                other => other,
+            };
+            if let Stmt::VarDecl(n, e) = &s {
+                let u = uses.get(n).copied().unwrap_or_default();
+                if pure_literal(e) && u.writes == 1 && u.reads == 1 && !u.fixed {
+                    held.push((*n, e.clone(), out.len()));
+                    out.push(s);
+                    continue;
+                }
+            }
+            let mut s = s;
+            for (n, lit, at) in held.iter_mut() {
+                if !stmt_reads(&s, *n) { continue; }
+                let mut v = Some(lit.clone());
+                s = put_in_stmt(s, *n, &mut v);
+                if v.is_none() { out[*at] = Stmt::Comment(MOVED.into()); *n = u32::MAX; }
+            }
+            held.retain(|(n, ..)| *n != u32::MAX);
+            out.push(s);
+        }
+        out.into_iter().filter(|s| !matches!(s, Stmt::Comment(c) if c == MOVED)).collect()
+    }
+    walk(stmts, &uses)
+}
+
+fn stmt_reads(s: &Stmt, n: u32) -> bool {
+    let mut u = std::collections::HashMap::new();
+    reg_uses(std::slice::from_ref(s), false, &mut u);
+    u.get(&n).is_some_and(|u| u.reads > 0)
 }
 
 #[cfg(test)]
@@ -3482,5 +4132,38 @@ mod value_chain_tests {
         let or = |l: &str, r: &str| format!("({{ var _sc = ({l}); __truthy(_sc) ? _sc : ({r}); }})");
         let want = format!("return {};", or(&and(&or("arg0", "arg1"), "arg2"), &and("arg3", "arg4")));
         assert!(norm.contains(&want), "got:\n{norm}\nwant a line:\n{want}");
+    }
+}
+
+#[cfg(test)]
+mod literal_tests {
+    use super::{inline_single_reads, render_stmts, Expr, Stmt};
+
+    fn obj() -> Expr { Expr::Object(vec![("x".into(), Expr::Num(1.0))]) }
+    fn call(arg: Expr) -> Stmt { Stmt::Expr(Expr::Call(Box::new(Expr::This), "f".into(), vec![arg])) }
+
+    #[test]
+    fn a_literal_read_once_is_written_where_it_is_read() {
+        let out = render_stmts(&inline_single_reads(vec![Stmt::VarDecl(1, obj()), call(Expr::Local(1))]), 0);
+        assert_eq!(out.trim(), "self.f({ x: 1 });");
+    }
+
+    #[test]
+    fn a_literal_changed_through_its_local_stays_one_object() {
+        // `var o = {x: 1}; o.x = 2; f(o)`: copied to each read, `f` never saw the 2
+        let stmts = vec![
+            Stmt::VarDecl(1, obj()),
+            Stmt::SetProp(Expr::Local(1), "x".into(), Expr::Num(2.0)),
+            call(Expr::Local(1)),
+        ];
+        let out = render_stmts(&inline_single_reads(stmts), 0);
+        assert!(out.contains("_v1 = { x: 1 };") && out.contains("_v1.x = 2;") && out.contains("self.f(_v1);"), "{out}");
+    }
+
+    #[test]
+    fn a_literal_read_in_a_loop_is_not_made_again_each_time() {
+        let stmts = vec![Stmt::VarDecl(1, obj()), Stmt::While(Expr::Bool(true), vec![call(Expr::Local(1))])];
+        let out = render_stmts(&inline_single_reads(stmts), 0);
+        assert!(out.contains("_v1 = { x: 1 };") && out.contains("self.f(_v1);"), "{out}");
     }
 }

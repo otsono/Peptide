@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/ssf2-converter", "crates/fra-pack"]
+members = ["crates/ssf2-converter", "crates/fra-pack", "crates/as3-parser", "crates/as3c"]
 resolver = "2"
 
 [package]
@@ -32,6 +32,8 @@ dirs = "5"
 rfd = "0.15"
 # ── In-process SSF2 → Fraymakers conversion (folded in; no more sidecar bin) ──
 ssf2_converter = { path = "crates/ssf2-converter" }
+# ── our own AS3 compiler: the SSF2 halves of plugins ──
+as3c = { path = "crates/as3c" }
 # ── The package builder `peptide pack` and the FrayTools publish plugin share ──
 fra_pack = { path = "crates/fra-pack" }
 rayon = "1.10"
@@ -46,6 +48,7 @@ env_logger = "0.11"
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", features = ["NSWindow", "NSColor", "NSResponder", "NSView", "NSApplication", "NSMenu", "NSMenuItem", "NSCell"] }
 objc2-foundation = { version = "0.3", features = ["NSString", "NSObject"] }
+block2 = "0.6"      # (the completion handler of the page snapshot the glass lens bends)
 core-graphics = "0.25"
 core-foundation = "0.10"
 
@@ -61,12 +64,22 @@ windows-sys = { version = "0.59", features = [
     "Win32_System_Threading",  # whether a session's process is still there, and ending one
     "Win32_UI_WindowsAndMessaging", # the overlay: find the game's window and sit just above it
     "Win32_Graphics_Gdi",      # ClientToScreen, for where the game's client area is on screen
+    "Win32_Graphics_Dwm",      # the game's view: capturing it paced on the screen's own composition
+    "Win32_Storage_Xps",       # the game's view: PrintWindow, how its window is captured while the page lies over it
     "Win32_System_Diagnostics_ToolHelp", # the running processes, to end a game by where it runs from
 ] }
+# the page snapshot the glass lens bends: WebView2's own capture (the same versions wry is built on)
+webview2-com = "0.38"
+windows = { version = "0.61", features = ["Win32_System_Com", "Win32_UI_Shell"] }
 
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gtk = "0.18.0"
+# the game's view: Peptide's own window as the X server knows it, and the game's window taken in, captured while covered
+gdkx11 = "0.18"
+# the page snapshot the glass lens bends (the same version wry is built on)
+webkit2gtk = { version = "2.0", features = ["v2_40"] }
+x11rb = { version = "0.13", features = ["composite", "damage"] }
 
 # Conversion-hot crates are built OPTIMIZED even in dev/test; everything else (including the
 # whole GUI/webview tree) stays at opt-level 0. A conversion is almost entirely inflate, image
