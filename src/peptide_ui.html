@@ -689,6 +689,23 @@
     font:var(--hx-fs,12.5px)/var(--hx-lh,18px) var(--mono);}
   .hx-gut>div{position:absolute;left:0;right:0;top:10px;}
   .hx-gut div div{height:var(--hx-lh,18px);padding-right:8px;opacity:.75;}
+  /* a line a script helper reads: a bolt at the gutter's left, lit while its panel is open */
+  .hx-gut div div:has(.hx-bolt){opacity:1;}
+  .hx-gut>div>div{position:relative;}
+  .hx-bolt{position:absolute;left:3px;top:0;width:calc(var(--hx-lh,18px) - 4px);height:calc(var(--hx-lh,18px) - 4px);margin-top:2px;display:grid;place-items:center;border-radius:5px;color:var(--accent);cursor:pointer;opacity:.7;transition:opacity .12s, background .12s;}
+  .hx-bolt svg{width:78%;height:78%;fill:currentColor;stroke:none;}
+  .hx-bolt:hover{opacity:1;background:color-mix(in srgb, var(--accent) 16%, transparent);} .hx-bolt.on{opacity:1;color:var(--on-accent,#fff);background:var(--accent);}
+  .sh-pop{position:fixed;z-index:85;width:248px;max-height:min(70vh,520px);overflow:auto;padding:6px;border-radius:12px;background:var(--glass-thick);-webkit-backdrop-filter:var(--glass-blur);backdrop-filter:var(--glass-blur);
+    box-shadow:var(--shadow-pop), inset 0 0 0 .5px var(--glass-edge), inset 0 1px 0 var(--glass-hi);font-size:var(--fs-callout);}
+  .sh-sec+.sh-sec{margin-top:6px;padding-top:6px;border-top:.5px solid var(--sep);}
+  .sh-ttl{display:flex;align-items:center;gap:6px;padding:2px 4px 6px;font-weight:var(--w-semibold);color:var(--label);} .sh-ttl svg{width:13px;height:13px;fill:var(--accent);stroke:none;flex:none;}
+  .sh-ttl span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+  .sh-row{display:flex;align-items:center;gap:8px;padding:2px 4px;} .sh-row>span{flex:1;color:var(--label-2);} .sh-row input[type=number]{width:84px;flex:none;}
+  .sh-row input[type=color]{width:44px;height:22px;padding:0;border:none;border-radius:6px;background:none;cursor:pointer;} .sh-hex{font-family:var(--mono);}
+  .sh-find{width:calc(100% - 8px);margin:2px 4px 4px;box-sizing:border-box;}
+  .sh-list{max-height:180px;overflow:auto;margin:0 2px;} .sh-it{display:block;width:100%;text-align:left;padding:3px 8px;border:none;border-radius:6px;background:transparent;color:var(--label);font:inherit;cursor:pointer;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+  .sh-it:hover{background:var(--chip-hover);} .sh-it.on{background:var(--accent);color:var(--on-accent,#fff);}
+  .sh-act{margin:6px 4px 2px;}
   .hx-gut div .error{opacity:1;color:var(--err-ink);background:var(--err-bg);}
   .hx-gut div .warn{opacity:1;color:var(--clay);background:var(--clay-soft);}
   .hx-ed.wrap .hx-gut,.hx-ed.plain .hx-gut{display:none;}
@@ -3609,7 +3626,7 @@ void main(){
   // is to read), a picture or a sound to the right-hand side
   window.onTrailFile = function(f){
     const d=TRAIL.data; if(!d) return; trailStatus("");
-    if(f.url&&ED.snd&&ED.snd[f.path]==="asked"){ ED.snd[f.path]=new Audio(f.play||f.url); (ED.sndInfo=ED.sndInfo||{})[f.path]=f.sound||{ seconds:0, peaks:[] }; if(!TRAIL.view) trailLanes(); return; }
+    if(f.url&&ED.snd&&ED.snd[f.path]==="asked"){ ED.snd[f.path]=new Audio(f.play||f.url); if(SH.playWant===f.path){ SH.playWant=null; ED.snd[f.path].play(); } (ED.sndInfo=ED.sndInfo||{})[f.path]=f.sound||{ seconds:0, peaks:[] }; if(!TRAIL.view) trailLanes(); return; }
     if(f.url){ fileOpen(f); return; }
     if(f.text==null) return;
     if(ED.statAsked&&ED.statAsked[f.path]===true){ ED.statAsked[f.path]=1; if(TRAIL.docs[f.path]===undefined) TRAIL.docs[f.path]=f.text; trailStage(); if(ED.sel&&ED.sel.kind==="layer") trailVars(); return; }
@@ -3910,16 +3927,21 @@ void main(){
   }
   // the sounds an animation plays: each `AudioClip.play` of content named in quotes in a frame script, on the frame its keyframe starts.
   // one inside a condition plays only when the code says, so it shows but is not moved from here
-  const SND_RE=/AudioClip\.play\([^;\n]*?getContent\(\s*["']([^"']+)["']/g;
+  // a line that plays a sound, in each language a frame script can be in: Fraymakers' plain api, and an SSF2 package's
+  const SND={ hscript:{ word:"AudioClip.play", re:/AudioClip\.play\([^;\n]*?getContent\(\s*["']([^"']+)["']/g, line:id=>"AudioClip.play(self.getResource().getContent(\""+id+"\"));" },
+    as3:{ word:"playSound", re:/\bself\.playSound\(\s*["']([^"']+)["']/g, line:id=>"self.playSound(\""+id+"\");" } };
+  function sndLang(l){ return SND[(l&&l.language)||"hscript"]||SND.hscript; }
+  // the language a new frame script layer is written in: a project kept as an SSF2 package runs its clips' ActionScript
+  function edScriptLang(){ return TRAIL.data&&TRAIL.data.native==="ssf2"?"as3":null; }
   function sndClips(move){
-    const out=[]; (move.layers||[]).forEach(l=>{ if(l.type!=="FRAME_SCRIPT") return; l.keyframes.forEach(k=>{ const code=String(k.code||""), plain=sndOf(code); let m; SND_RE.lastIndex=0;
-      const seen={}; while((m=SND_RE.exec(code.replace(/\/\/[^\n]*/g, "")))){ const id=m[1], n=(seen[id]=(seen[id]||0)+1); out.push({ id:id, layer:l, key:k, start:k.start, fixed:plain.filter(x=>x===id).length<n||l.locked, hidden:l.hidden }); } }); });
+    const out=[]; (move.layers||[]).forEach(l=>{ if(l.type!=="FRAME_SCRIPT") return; const S=sndLang(l); l.keyframes.forEach(k=>{ const code=String(k.code||""), plain=sndOf(code, l); let m; const re=new RegExp(S.re.source, "g");
+      const seen={}; while((m=re.exec(code.replace(/\/\/[^\n]*/g, "")))){ const id=m[1], n=(seen[id]=(seen[id]||0)+1); out.push({ id:id, layer:l, key:k, start:k.start, fixed:plain.filter(x=>x===id).length<n||l.locked, hidden:l.hidden }); } }); });
     return out;
   }
   function sndInfo(id){ const p=sndPath(id); if(!p) return null; ED.sndInfo=ED.sndInfo||{}; if(ED.sndInfo[p]) return ED.sndInfo[p]; ED.snd=ED.snd||{};
     if(ED.snd[p]!=="asked"){ ED.snd[p]="asked"; ipcSend("@@trail:file:"+JSON.stringify({ project:TRAIL.data.path, path:p })); } return null; }
   // a line that plays it, in the plain FrayTools api: the editor works on any project, so it assumes nothing the converter writes
-  function sndLine(now, id){ return "AudioClip.play(self.getResource().getContent(\""+id+"\"));"; }
+  function sndLine(now, id, l){ return sndLang(l||{ language:edScriptLang() }).line(id); }
   function edKeyAtFrame(l, f){      // the keyframe on this lane that starts on frame f (0-based), cutting the one it falls in (and growing the lane to reach it)
     const end=l.keyframes.reduce((t, k)=>t+k.length, 0); if(f>=end){ l.keyframes[l.keyframes.length-1].length+=f-end+1; }
     let at=0; for(let i=0;i<l.keyframes.length;i++){ const k=l.keyframes[i]; k.start=at; if(f>=at&&f<at+k.length){ if(f===at) return k;
@@ -3929,13 +3951,13 @@ void main(){
   }
   function edSoundAdd(id, f, quiet, layer){
     const now=trailNow(); if(!now||!now.move||!id) return; edTouch(now); let l=(layer&&now.move.layers.find(x=>x.id===layer&&x.type==="FRAME_SCRIPT"&&!x.locked))||now.move.layers.find(x=>x.type==="FRAME_SCRIPT"&&!x.locked);
-    if(!l){ l={ id:edUid(), name:"Scripts", type:"FRAME_SCRIPT", kind:null, hidden:false, locked:false, keyframes:[{ id:edUid(), start:0, length:Math.max(1, now.move.total||1), symbol:null, name:null, code:"", tweened:null }] }; now.move.layers.push(l); }
-    const k=edKeyAtFrame(l, Math.max(0, f)), code=String(k.code||""); k.code=(code&&!/\n$/.test(code)?code+"\n":code)+sndLine(now, id)+"\n";
+    if(!l){ l={ id:edUid(), name:"Scripts", type:"FRAME_SCRIPT", kind:null, hidden:false, locked:false, language:edScriptLang(), keyframes:[{ id:edUid(), start:0, length:Math.max(1, now.move.total||1), symbol:null, name:null, code:"", tweened:null }] }; now.move.layers.push(l); }
+    const k=edKeyAtFrame(l, Math.max(0, f)), code=String(k.code||""); k.code=(code&&!/\n$/.test(code)?code+"\n":code)+sndLine(now, id, l)+"\n";
     edShaped(now); sndInfo(id); if(!quiet){ trailLanes(); histMark(); }
   }
   function edSoundRemove(layerId, kfId, id, quiet){
     const now=trailNow(), l=now&&now.move&&edLayerOf(now, layerId), k=l&&l.keyframes.find(q=>q.id===kfId); if(!k) return false; edTouch(now);
-    const lines=String(k.code||"").split("\n"), i=lines.findIndex(t=>t.indexOf("AudioClip.play")>=0&&(t.indexOf("\""+id+"\"")>=0||t.indexOf("'"+id+"'")>=0)); if(i<0) return false; lines.splice(i, 1);
+    const lines=String(k.code||"").split("\n"), i=lines.findIndex(t=>t.indexOf(sndLang(l).word)>=0&&(t.indexOf("\""+id+"\"")>=0||t.indexOf("'"+id+"'")>=0)); if(i<0) return false; lines.splice(i, 1);
     k.code=lines.join("\n"); const j=l.keyframes.indexOf(k); if(!k.code.trim()&&j>0){ l.keyframes[j-1].length+=k.length; l.keyframes.splice(j, 1); }
     edShaped(now); if(!quiet){ trailLanes(); histMark(); } return true;
   }
@@ -4014,7 +4036,7 @@ void main(){
   function hxSoundPut(id, n){
     const ta=hxEls().ta; if(!ta) return; const src=ta.value, starts=HX.starts||[0], at=n<starts.length?starts[n]:src.length;
     const near=src.slice(starts[Math.min(n, starts.length-1)]||0).match(/^[ \t]*/)[0], before=at>0&&src[at-1]!=="\n"?"\n":"";
-    hxPut(ta, at, at, before+near+sndLine(trailNow(), id)+(at<src.length?"\n":"")); sndInfo(id);
+    hxPut(ta, at, at, before+near+sndLine(trailNow(), id, { language:HX.lang })+(at<src.length?"\n":"")); sndInfo(id);
   }
   // the lane of the timeline at a height, if any
   function laneAt(y){ const box=$("trail-lanes"); return box?Array.from(box.querySelectorAll(".tv-lane")).find(l=>{ const b=l.getBoundingClientRect(); return y>=b.top&&y<=b.bottom; })||null:null; }
@@ -4813,16 +4835,16 @@ void main(){
   }
   // SOUNDS. a frame script that plays a sound outright (an `AudioClip.play` of content named in quotes, not inside a
   // condition) is heard when the playhead reaches its keyframe while the animation plays. the files are read when play starts
-  function sndOf(code){ let c=String(code||""); if(c.indexOf("AudioClip.play")<0) return []; c=c.replace(/\/\/[^\n]*/g, ""); if(!TRAIL.sndAll) while(/\{[^{}]*\}/.test(c)) c=c.replace(/\{[^{}]*\}/g, "");
-    const out=[], re=/AudioClip\.play\([^;]*?getContent\(\s*["']([^"']+)["']/g; let m; while((m=re.exec(c))) out.push(m[1]); return out; }
+  function sndOf(code, l){ const S=sndLang(l); let c=String(code||""); if(c.indexOf(S.word)<0) return []; c=c.replace(/\/\/[^\n]*/g, ""); if(!TRAIL.sndAll) while(/\{[^{}]*\}/.test(c)) c=c.replace(/\{[^{}]*\}/g, "");
+    const out=[], re=new RegExp(S.re.source, "g"); let m; while((m=re.exec(c))) out.push(m[1]); return out; }
   function sndPath(id){ const f=((TRAIL.data||{}).files||[]).find(x=>x.kind==="sound"&&x.id===id); return f?f.path:null; }
   function sndReady(){              // ask for the sounds the open animation plays that are not here yet
     const now=trailNow(), d=TRAIL.data; if(!now||!now.move||TRAIL.mute) return; ED.snd=ED.snd||{};
-    (now.move.layers||[]).forEach(l=>{ if(l.type!=="FRAME_SCRIPT") return; l.keyframes.forEach(k=>sndOf(k.code).forEach(id=>{ const p=sndPath(id); if(p&&!ED.snd[p]){ ED.snd[p]="asked"; ipcSend("@@trail:file:"+JSON.stringify({ project:d.path, path:p })); } })); });
+    (now.move.layers||[]).forEach(l=>{ if(l.type!=="FRAME_SCRIPT") return; l.keyframes.forEach(k=>sndOf(k.code, l).forEach(id=>{ const p=sndPath(id); if(p&&!ED.snd[p]){ ED.snd[p]="asked"; ipcSend("@@trail:file:"+JSON.stringify({ project:d.path, path:p })); } })); });
   }
   function sndAt(frame){            // the sounds of the keyframes that start on this frame
     const now=trailNow(); if(!now||!now.move||TRAIL.mute||!ED.snd) return 0; let n=0;
-    (now.move.layers||[]).forEach(l=>{ if(l.type!=="FRAME_SCRIPT"||l.hidden) return; const k=l.keyframes.find(q=>q.start===frame-1); if(k) sndOf(k.code).forEach(id=>{ const a=ED.snd[sndPath(id)]; if(a&&a!=="asked"){ n++; try{ const one=a.cloneNode(); const p=one.play(); if(p&&p.catch) p.catch(()=>{}); }catch(x){} } }); });
+    (now.move.layers||[]).forEach(l=>{ if(l.type!=="FRAME_SCRIPT"||l.hidden) return; const k=l.keyframes.find(q=>q.start===frame-1); if(k) sndOf(k.code, l).forEach(id=>{ const a=ED.snd[sndPath(id)]; if(a&&a!=="asked"){ n++; try{ const one=a.cloneNode(); const p=one.play(); if(p&&p.catch) p.catch(()=>{}); }catch(x){} } }); });
     return n;
   }
   function trailTick(t){
@@ -4861,7 +4883,7 @@ void main(){
   function edLayerAdd(type, kind){
     const now=trailNow(); if(!now||!now.move) return; edTouch(now); const n=now.move.layers.filter(l=>l.type===type&&(l.kind||null)===(kind||null)).length, flat=t=>String(t).toLowerCase().replace(/_/g, "");
     const name=type==="COLLISION_BOX"?flat(kind||"box")+n:type==="IMAGE"?"Image "+n:type==="LABEL"?"Labels":type==="FRAME_SCRIPT"?"Scripts":type==="POINT"?flat(kind||"point")+n:"Body", plain=type==="LABEL"||type==="FRAME_SCRIPT";
-    const l={ id:edUid(), name:name, type:type, kind:kind||null, hidden:false, locked:false, keyframes:[{ id:edUid(), start:0, length:Math.max(1, now.move.total||1), symbol:null, name:type==="LABEL"?"":null, code:type==="FRAME_SCRIPT"?"":null, tweened:plain?null:false }] };
+    const l={ id:edUid(), name:name, type:type, kind:kind||null, hidden:false, locked:false, language:type==="FRAME_SCRIPT"?edScriptLang():undefined, keyframes:[{ id:edUid(), start:0, length:Math.max(1, now.move.total||1), symbol:null, name:type==="LABEL"?"":null, code:type==="FRAME_SCRIPT"?"":null, tweened:plain?null:false }] };
     now.move.layers.push(l); ED.sel={ kind:"layer", id:l.id }; edShaped(now);
   }
   function edLayerRemove(id){ const now=trailNow(); if(!now||!now.move||!edLayerOf(now, id)) return; edTouch(now); now.move.layers=now.move.layers.filter(l=>l.id!==id); if(ED.sel&&ED.sel.id===id) ED.sel=null; edShaped(now); }
@@ -5122,7 +5144,7 @@ void main(){
     const picked=edLaysPicked(now), layerRow=(l, child)=>{
       const hue=edHue(l), sel=ED.sel&&ED.sel.kind==="layer"&&ED.sel.id===l.id, also=picked.includes(l.id);
       const keys=l.keyframes.map((k, i)=>{ const blank=!k.symbol&&!k.name&&!k.code, on=sel&&f0>=k.start&&f0<k.start+k.length, tween=edTweens(l, i);
-        return "<div class='tv-key"+(blank?" blank":"")+(tween?" tween":"")+(k.length<2?" one":"")+(on?" sel":"")+(ED.keys&&ED.keys[k.id]?" picked":"")+(l.type==="FRAME_SCRIPT"&&sndOf(k.code).length?" snd":"")+"' data-ctx='key' data-key='"+esc(k.id)+"' style='left:"+at(k.start)+";width:"+at(k.length)+";"+(blank?"":"background:rgba("+hue+","+(l.hidden?0.25:0.75)+");")+"'>"+(tween?"<i></i>":"")+"</div>"; }).join("");
+        return "<div class='tv-key"+(blank?" blank":"")+(tween?" tween":"")+(k.length<2?" one":"")+(on?" sel":"")+(ED.keys&&ED.keys[k.id]?" picked":"")+(l.type==="FRAME_SCRIPT"&&sndOf(k.code, l).length?" snd":"")+"' data-ctx='key' data-key='"+esc(k.id)+"' style='left:"+at(k.start)+";width:"+at(k.length)+";"+(blank?"":"background:rgba("+hue+","+(l.hidden?0.25:0.75)+");")+"'>"+(tween?"<i></i>":"")+"</div>"; }).join("");
       return "<div class='tv-lane"+(child?" child":"")+(also?" sel":"")+"' data-ctx='layer' data-layer='"+esc(l.id)+"'><div class='hd'>"
         +ic(l.hidden?"eyeoff":"eye", "edSet('layers','"+esc(l.id)+"',{hidden:"+(!l.hidden)+"})", l.hidden?"Show this layer":"Hide this layer", l.hidden?"set":"dim")
         +ic("lock", "edSet('layers','"+esc(l.id)+"',{locked:"+(!l.locked)+"})", l.locked?"Unlock this layer":"Lock this layer", l.locked?"set":"dim")
@@ -5392,7 +5414,7 @@ void main(){
     return true;
   }
   function edStageDown(e){
-    if(e.button!==0) return; if(TRAIL.view){ fileDown(e); return; } if(edHitDown(e)||edGripDown(e)) return; const hit=edStageHit(e); if(!hit){ if(stageOpen()) stagePan(e); return; }
+    if(e.button!==0) return; if(TRAIL.view){ fileDown(e); return; } if(shStageDown(e)||edHitDown(e)||edGripDown(e)) return; const hit=edStageHit(e); if(!hit){ if(stageOpen()) stagePan(e); return; }
     if(!hit.layer){ if(ED.sel&&ED.sel.kind==="layer"){ const now=trailNow(); ED.sel=now&&now.entry?{ kind:"trail", entry:TRAIL.entry }:null; trailVars(); trailLanes(); trailStage(); } return; }
     ED.sel={ kind:"layer", id:hit.layer.id }; if(hit.layer.type==="IMAGE") ED.picLayer=hit.layer.id; trailVars(); trailLanes(); trailStage();
     const s=hit.key.symbol; if(hit.layer.locked||typeof s.x!=="number"||edSymAt(hit.layer, Math.min(TRAIL.frame, trailNow().move.total)-1)!==s) return;      // (part of the way through a tween there is nothing of the file's to drag)
@@ -5638,7 +5660,7 @@ void main(){
   // ── THE SCRIPT EDITOR: colours a script as it is typed, checks it the way the game's script reader
   // reads it (the first thing it would stop at, said in words, where it is), and completes from the
   // published api, which Rust reads out of FrayTools' own type definitions on this machine.
-  const HX = { api:null, apiNote:"", asked:false, on:false, lex:null, probs:[], probsFor:null, vars:{}, selfTy:null, pop:null, timer:0, LH:18, PAD:10 };
+  const HX = { api:null, apiFm:null, apiAs3:null, lang:"hscript", as3probs:null, as3for:null, clipTy:null, apiNote:"", asked:false, on:false, lex:null, probs:[], probsFor:null, vars:{}, selfTy:null, pop:null, timer:0, LH:18, PAD:10 };
   const HX_KW = new Set("var final function if else for while do return break continue new switch case default try catch throw in true false null this inline cast untyped".split(" "));
   const HX_OPS = [">>>=", "...", ">>>", "<<=", ">>=", "=>", "->", "==", "!=", "<=", ">=", "&&", "||", "++", "--", "+=", "-=", "*=", "/=", "%=", "|=", "&=", "^=", "<<", ">>", "??", "?."];
   const HX_GLOBALS = { match:"Match", camera:"Camera", stage:"Stage" };
@@ -5656,8 +5678,20 @@ void main(){
       return { e:e, here:here, frame:frame, line:here?e.line:0, where:inFrame?"frame script of "+parts[1]+", "+parts[2].replace("frame", "frame ")+(e.line?", line "+e.line:""):(e.origin&&!here?e.origin+(e.line?", line "+e.line:""):"") }; });
   }
   window.onTrailApi = function(table, err){
-    HX.api = table||null; HX.apiNote = table ? "api: "+(table.from||"") : (err||"no api");
+    HX.apiFm = table||null; if(HX.lang!=="as3"){ HX.api=HX.apiFm; HX.apiNote = table ? "api: "+(table.from||"") : (err||"no api"); }
     if(HX.on) hxCheck(true);
+  };
+  // a project kept as an SSF2 package: its own classes, to complete its ActionScript from
+  window.onTrailAs3Api = function(table, err){
+    HX.apiAs3 = table||null; if(HX.lang==="as3"){ HX.api=HX.apiAs3; HX.apiNote = table ? "api: "+(table.from||"") : (err||"no api"); }
+    if(HX.on) hxCheck(true);
+  };
+  // what the compiler found in the frame's ActionScript (for the text it was asked about)
+  window.onTrailAs3Check = function(code, res){
+    if(HX.lang!=="as3"||code!==HX.src) return; const st=HX.starts||[0];
+    HX.as3for=code; HX.as3probs=((res&&res.probs)||[]).map(p=>{ const ls=st[Math.min(st.length, p.line)-1]||0, le=p.line<st.length?st[p.line]-1:HX.src.length; return { s:Math.min(le, ls+p.col-1), e:le, m:p.message, lv:"err" }; });
+    if(res&&res.error) HX.as3probs=[];
+    hxCheck(true);
   };
   // the text as pieces: comments, strings, numbers, words and marks, each with where it starts and ends
   function hxLex(src){
@@ -5701,6 +5735,7 @@ void main(){
     if(!HX.api) return { ty:null };
     if(decl[name]||Object.prototype.hasOwnProperty.call(vars, name)){ const v=vars[name]; if(!v) return { ty:null, name:name }; return v.slice(-2)==="[]"?{ ty:null, arr:v.slice(0,-2), name:name }:{ ty:v, name:name }; }
     if(name==="self") return { ty:HX.selfTy, name:name };
+    if(HX.lang==="as3"&&HX.clipTy){ const m=hxMember(HX.clipTy, name); if(m) return m.k==="f"?{ fn:m, ty:null, name:name }:Object.assign({ name:name }, hxTypeOf(m.t)); }
     if(HX_GLOBALS[name]&&HX.api.types[HX_GLOBALS[name]]) return { ty:HX_GLOBALS[name], name:name };
     if(HX.api.vars[name]) return Object.assign({ name:name }, hxTypeOf(HX.api.vars[name]));
     if(HX.api.types[name]) return { ty:name, stat:true, name:name };
@@ -5858,28 +5893,39 @@ void main(){
   function hxEls(){ return { ta:$("trail-code-text"), hl:$("hx-hl"), gut:$("hx-gut"), probs:$("hx-probs"), sig:$("hx-sig"), box:$("hx-ed") }; }
   function hxSelfOf(){              // what `self` is in the open script: the kind of object the project says runs it
     const d=TRAIL.data; if(!d||!HX.api) return null; const key=trailCodeKeyOf();
+    if(HX.lang==="as3"){ const c=hxClipOf(key); HX.clipTy=c&&HX.api.types[c.short]?c.short:null; const m=HX.clipTy&&hxMember(HX.clipTy, "self"); return m&&m.t&&HX.api.types[m.t]?m.t:null; }
     const fr=frameDoc(key); if(fr){ const ent=(d.entities||[]).find(x=>x.file===fr.move.entity), kind=String((ent&&ent.kind)||"").toLowerCase().split("_").map(w=>w.charAt(0).toUpperCase()+w.slice(1)).join(""); return HX.api.types[kind]?kind:null; }
     const path=key.indexOf("file:")===0?key.slice(5):key.indexOf("obj:")===0?((d.run||{}).paths||{})[key.slice(4)]:(d.script||"");
     const f=(d.files||[]).find(x=>x.path===path); if(!f||!f.object) return null;
     const cls=String(f.object).toLowerCase().split("_").map(w=>w.charAt(0).toUpperCase()+w.slice(1)).join(""); return HX.api.types[cls]?cls:null;
   }
-  function hxIsHscript(key){        // a script its .meta says is in another language (an imported package's own classes) is shown, not checked
+  // the language a script is in: a frame script's layer says, a file's .meta says, else it is the game's script
+  function hxLangOf(key){
+    const fr=frameDoc(key); if(fr) return fr.layer.language||"hscript";
     const path=key.indexOf("file:")===0?key.slice(5):hxDocPath(), f=((TRAIL.data||{}).files||[]).find(x=>x.path===path);
-    return !f||!f.language||f.language==="hscript";
+    return (f&&f.language)||"hscript";
+  }
+  // the clip a frame's ActionScript runs in (a project kept as an SSF2 package says which clip each animation shows)
+  function hxClipOf(key){
+    const fr=frameDoc(key), d=TRAIL.data; if(!fr||!d) return null;
+    const c=(d.frameClasses||[]).find(x=>x.anim===fr.name.split("::").pop()&&String(x.entity).split("/").pop().replace(/\.entity$/, "")===fr.move.entity);
+    return c?{ entity:c.entity, anim:c.anim, cls:c["class"], short:String(c["class"]).split(".").pop(), start:fr.kf.start }:null;
   }
   function hxOpen(){                // (the code view shows another text)
     fxShow();
-    const el=hxEls(); if(!el.ta) return; const key=trailCodeKeyOf();
-    HX.on = (key.indexOf("file:")!==0 || /\.hx$/.test(key)) && hxIsHscript(key); HX.wrap = TRAIL.code==="entry"; HX.probs=[]; HX.probsFor=null; hxPopShut();
+    const el=hxEls(); if(!el.ta) return; const key=trailCodeKeyOf(); if(SH.open&&SH.open.key!==key) shClose();
+    HX.lang = hxLangOf(key); HX.on = (key.indexOf("file:")!==0 || /\.hx$/.test(key)) && (HX.lang==="hscript" || (HX.lang==="as3" && key.indexOf("frame:")===0));
+    HX.api = HX.lang==="as3" ? HX.apiAs3 : HX.apiFm; HX.as3probs=null; HX.as3for=null;
+    if(HX.lang==="as3"&&!HX.apiAs3&&HX.as3asked!==(TRAIL.data||{}).path&&TRAIL.data){ HX.as3asked=TRAIL.data.path; ipcSend("@@trail:as3api:"+JSON.stringify({ project:TRAIL.data.path })); } HX.wrap = TRAIL.code==="entry"; HX.probs=[]; HX.probsFor=null; hxPopShut();
     el.box.classList.toggle("plain", !HX.on); el.box.classList.toggle("wrap", HX.wrap);
-    if(!HX.api&&!HX.asked){ HX.asked=true; ipcSend("@@trail:api"); }
+    if(!HX.apiFm&&!HX.asked){ HX.asked=true; ipcSend("@@trail:api"); }
     ipcSend("@@trail:errors");
     el.ta.scrollTop=0; el.ta.scrollLeft=0; hxInput(true); hxGoPending();
   }
   function hxInput(now){
     const el=hxEls(); HX.src=el.ta.value; HX.lex=HX.on?hxLex(HX.src):{ toks:[], errs:[] };
     HX.starts=[0]; for(let i=0;i<HX.src.length;i++) if(HX.src.charCodeAt(i)===10) HX.starts.push(i+1);
-    hxPaint(); clearTimeout(HX.timer); if(now) hxCheck(); else HX.timer=setTimeout(hxCheck, 220);
+    hxPaint(); if(SH.open&&$("sh-pop")) shDraw(); clearTimeout(HX.timer); if(now) hxCheck(); else HX.timer=setTimeout(hxCheck, 220);
   }
   function hxCheck(){
     const el=hxEls(); if(!el.ta) return;
@@ -5888,8 +5934,14 @@ void main(){
     { const fr=frameDoc(trailCodeKeyOf()); if(fr&&TRAIL.data){ const path=(TRAIL.data.contentScripts||{})[fr.move.entityId]; HX.shared=(TRAIL.data.scriptNames||{})[path]||null; HX.anims={}; ((TRAIL.data.entities||[]).find(x=>x.file===fr.move.entity)||{ animations:[] }).animations.forEach(a=>{ HX.anims[a]=1; }); } }
     if(TRAIL.data&&hxDocPath()===TRAIL.data.script){ HX.anims={}; (TRAIL.data.animations||[]).forEach(a=>{ HX.anims[a]=1; }); }
     let out; try{ out=hxParse(HX.src, HX.lex||hxLex(HX.src)); }catch(x){ out={ probs:[{ s:0, e:0, m:"the check itself failed: "+x.message, lv:"warn" }], vars:{}, decl:{} }; }
+    // ActionScript is checked by compiling it into its clip, the way publishing does: what the compiler says, and the text's own unclosed brackets and strings
+    if(HX.lang==="as3"){ out.probs=((HX.lex&&HX.lex.errs)||[]).concat(HX.as3for===HX.src?(HX.as3probs||[]):[]); hxAs3Ask(); }
     const caret=el.ta.selectionStart;        // (a name still being typed is not yet a name to remark on)
     HX.probs=out.probs.filter(x=>!(x.lv==="hint"&&x.e===caret&&document.activeElement===el.ta)).sort((a,b)=>a.s-b.s); HX.probsFor=HX.src; HX.vars=out.vars; HX.decl=out.decl; hxPaint(); hxProblems();
+  }
+  function hxAs3Ask(){
+    const c=hxClipOf(trailCodeKeyOf()); if(!c||!TRAIL.data||HX.as3sent===HX.src) return; HX.as3sent=HX.src;
+    ipcSend("@@trail:as3check:"+JSON.stringify({ project:TRAIL.data.path, entity:c.entity, anim:c.anim, start:c.start, code:HX.src }));
   }
   function hxProblems(){            // what the check found, as rows any window can show (the script may be in another one)
     if(!peerOwns("script")){ hxRowsDraw(HX.rowsPeer||null); return; }
@@ -5958,9 +6010,328 @@ void main(){
     if(HX.wrap||!HX.on){ el.gut.innerHTML=""; return; }
     const bad={}; fresh.forEach(x=>{ if(x.lv==="hint"||x.s<a||x.s>=b) return; const l=hxLineOf(src, x.s)-1; if(bad[l]!=="error") bad[l]=x.lv; });
     hxGame().forEach(x=>{ if(x.here&&!bad[x.line-1]) bad[x.line-1]="game"; });
-    let g=""; for(let l=first;l<=last;l++) g+='<div'+(bad[l]?' class="'+bad[l]+'"':'')+'>'+(l+1)+'</div>';
+    const bolts=shScan(src); let g=""; for(let l=first;l<=last;l++) g+='<div'+(bad[l]?' class="'+bad[l]+'"':'')+'>'+(bolts[l]?'<b class="hx-bolt'+(SH.open&&SH.open.line===l?' on':'')+'" data-l="'+l+'" title="'+bolts[l].map(id=>SHS.find(h=>h.id===id).name).join(", ")+'">'+shBolt()+'</b>':'')+(l+1)+'</div>';
     el.gut.innerHTML='<div style="transform:translateY('+(first*LH-ta.scrollTop)+'px)">'+g+'</div>';
   }
+  // ── SCRIPT HELPERS. a line of a script the editor knows the shape of (a projectile fired, a sound played, a hitbox's
+  // stats changed...) gets a bolt in the gutter; clicked, it opens a small panel that sets what the line says, and where
+  // the line puts something on the fighter, a handle on the stage to drag it there. every one reads and writes the plain
+  // Fraymakers api as the line is written, so it works on any project's scripts, and a line it cannot read is left alone
+  const SH = { open:null, cache:null, drag:null };
+  const SH_NUM=/^\s*(-?\d+(?:\.\d+)?)\s*$/;
+  function shFmt(v){ return String(Math.round((+v||0)*100)/100); }
+  function shBolt(){ return "<svg viewBox='0 0 24 24' aria-hidden='true'><path d='M13 2L4 14h7l-1 8 9-12h-7l1-8z'/></svg>"; }
+  function shClose(){ const was=!!SH.open; SH.open=null; SH.drag=null; const p=$("sh-pop"); if(p) p.remove(); if(was){ hxPaint(); if(TRAIL.data) trailStage(); } }
+  // what the open script is on: its animation and frame for a frame script, the entity a script file belongs to
+  function shWhere(){
+    const d=TRAIL.data, key=trailCodeKeyOf(), fr=frameDoc(key); if(fr) return { move:fr.move, name:fr.name, frame:fr.kf.start+1, entity:fr.move.entity };
+    const path=key.indexOf("file:")===0?key.slice(5):"", ids=d.contentScripts||{}, id=Object.keys(ids).find(k=>ids[k]===path), ent=id&&(d.entities||[]).find(e=>e.id===id);
+    return { move:null, name:null, frame:null, entity:ent?ent.file:TRAIL.home };
+  }
+  // the brackets a call opened at `open` closes at, and its arguments split at the top level: { s, e } each
+  function shArgs(src, open){
+    const out=[]; let d=0, q=null, from=open+1;
+    for(let i=open;i<src.length;i++){ const c=src[i];
+      if(q){ if(c==="\\") i++; else if(c===q) q=null; continue; }
+      if(c==='"'||c==="'"){ q=c; continue; }
+      if(c==="("||c==="["||c==="{") d++;
+      else if(c===")"||c==="]"||c==="}"){ d--; if(d===0){ if(src.slice(from, i).trim()) out.push({ s:from, e:i }); return { close:i, args:out }; } }
+      else if(c===","&&d===1){ out.push({ s:from, e:i }); from=i+1; } }
+    return null;
+  }
+  // an object literal's own fields, by name: where each value is, and where a new one goes
+  function shObj(src, open){
+    const a=shArgs(src, open); if(!a) return null; const fields={};
+    a.args.forEach(p=>{ const t=src.slice(p.s, p.e), m=/^\s*["']?(\w+)["']?\s*:/.exec(t); if(m){ const r=shTrim(src, p.s+m[0].length, p.e); fields[m[1]]={ s:r.s, e:r.e, v:src.slice(r.s, r.e) }; } });
+    return { open:open, close:a.close, fields:fields, empty:!a.args.length };
+  }
+  // a slot for a number field of an object: set in place, or added before the object's close
+  function shObjNum(src, o, key, dflt){
+    const f=o.fields[key]; if(f){ const m=SH_NUM.exec(src.slice(f.s, f.e)); return m?{ s:f.s, e:f.e, v:+m[1], put:v=>shFmt(v) }:{ v:null, fixed:true }; }
+    let at=o.close; while(at>o.open+1&&/\s/.test(src[at-1])) at--; const lead=src[at-1]==="{"?"":src[at-1]===","?" ":", ";
+    return { v:dflt, at:at, add:v=>lead+key+": "+shFmt(v) };
+  }
+  function shTrim(src, s, e){ while(s<e&&/\s/.test(src[s])) s++; while(e>s&&/\s/.test(src[e-1])) e--; return { s:s, e:e }; }
+  function shLine(src, n){ const st=HX.starts||[0]; return { s:st[n]||0, e:n+1<st.length?st[n+1]-1:src.length }; }
+  function shCode(t){ return t.replace(/\/\/.*$/, ""); }
+  function shIndent(src, s){ return src.slice(s).match(/^[ \t]*/)[0]; }
+  function shStatementEnd(src, from){ const i=src.indexOf(";", from); const nl=src.indexOf("\n", from); return i<0?(nl<0?src.length:nl):i+1; }
+  function shAnims(entity){ const e=(TRAIL.data.entities||[]).find(x=>x.file===entity); return e?(e.animations||[]):[]; }
+
+  const SHS=[
+    { id:"proj", name:"Projectile", test:/\b(\w+)\s*=\s*match\.createProjectile\s*\(/, stage:"point",
+      match(src, L){
+        const m=this.test.exec(shCode(src.slice(L.s, L.e))); if(!m) return null; const v=m[1], call=src.indexOf("createProjectile", L.s), a=shArgs(src, src.indexOf("(", call)); if(!a) return null;
+        const what=/getContent\(\s*["']([^"']+)["']/.exec(src.slice(call, a.close)), stop=shStatementEnd(src, a.close), near=src.slice(stop, Math.min(src.length, stop+1200)), slots={};
+        const one=(axis, line)=>{ const at=near.search(new RegExp("\\b"+v+"\\.set"+axis+"\\s*\\(")); if(at<0) return null; const open=stop+near.indexOf("(", at), b=shArgs(src, open); if(!b) return null;
+          const t=src.slice(open+1, b.close), get=axis==="X"?"getX":"getY", fm=new RegExp("^\\s*self\\."+get+"\\(\\)\\s*(?:([+-])\\s*(?:self\\.flipX\\(\\s*(-?\\d+(?:\\.\\d+)?)\\s*\\)|(-?\\d+(?:\\.\\d+)?)))?\\s*$").exec(t);
+          if(!fm) return { v:null, fixed:true }; const n=fm[2]!==undefined?+fm[2]:fm[3]!==undefined?+fm[3]:0, val=(fm[1]==="-"?-1:1)*n, flip=axis==="X"&&(fm[2]!==undefined||fm[3]===undefined);
+          return { s:open+1, e:b.close, v:val, put:x=>"self."+get+"() "+(x<0?"-":"+")+" "+(flip?"self.flipX("+shFmt(Math.abs(x))+")":shFmt(Math.abs(x))) }; };
+        const ind=shIndent(src, L.s);
+        slots.x=one("X")||{ v:0, at:stop, add:x=>"\n"+ind+v+".setX(self.getX() + self.flipX("+shFmt(x)+"));" };
+        slots.y=one("Y")||{ v:0, at:stop, add:y=>"\n"+ind+v+".setY(self.getY() "+(y<0?"-":"+")+" "+shFmt(Math.abs(y))+");" };
+        return { slots:slots, label:what?what[1]:v, art:what?{ content:what[1] }:null };
+      },
+      ui:()=>[{ t:"num", key:"x", label:"X", tip:"Across from the fighter, the way it faces" }, { t:"num", key:"y", label:"Y", tip:"Down from the fighter's feet (up is less than 0)" }] },
+
+    { id:"vfx", name:"Effect", test:/\bcreateVfx\s*\(/, stage:"point",
+      match(src, L){
+        const call=src.indexOf("createVfx", L.s); if(call<0||call>L.e) return null; const a=shArgs(src, src.indexOf("(", call)); if(!a) return null;
+        const open=src.indexOf("{", call); if(open<0||open>a.close) return null; const o=shObj(src, open); if(!o) return null;
+        const anim=o.fields.animation&&/["']([^"']*)["']/.exec(o.fields.animation.v), sprite=o.fields.spriteContent&&/getContent\(\s*["']([^"']+)["']/.exec(o.fields.spriteContent.v);
+        return { slots:{ x:shObjNum(src, o, "x", 0), y:shObjNum(src, o, "y", 0), scaleX:shObjNum(src, o, "scaleX", 1), scaleY:shObjNum(src, o, "scaleY", 1), rotation:shObjNum(src, o, "rotation", 0), timeout:shObjNum(src, o, "timeout", -1) },
+          label:anim?anim[1]:"effect", art:sprite?{ content:sprite[1], anim:anim?anim[1]:null }:null };
+      },
+      ui:()=>[{ t:"num", key:"x", label:"X", tip:"Across from the fighter, the way it faces" }, { t:"num", key:"y", label:"Y", tip:"Down from the fighter's feet" }, { t:"num", key:"scaleX", label:"Scale X", step:0.1 }, { t:"num", key:"scaleY", label:"Scale Y", step:0.1 }, { t:"num", key:"rotation", label:"Turn", tip:"Degrees" }, { t:"num", key:"timeout", label:"Frames", tip:"How long it stays (-1: until its animation ends)" }] },
+
+    { id:"speed", name:"Speed", lang:"*", test:/\bself\.set[XY]Speed\(\s*(?:-?\d+(?:\.\d+)?|self\.flipX\(\s*-?\d+(?:\.\d+)?\s*\))\s*\)/, stage:"arrow",
+      match(src, L){
+        const st=HX.starts||[0], n=st.findIndex((s, i)=>s<=L.s&&(i+1>=st.length||st[i+1]>L.s)), from=st[Math.max(0, n-2)], to=n+3<st.length?st[n+3]:src.length, near=src.slice(from, to), slots={};
+        ["X","Y"].forEach(axis=>{ const re=new RegExp("\\bself\\.set"+axis+"Speed\\(\\s*(?:(-?\\d+(?:\\.\\d+)?)|self\\.flipX\\(\\s*(-?\\d+(?:\\.\\d+)?)\\s*\\))\\s*\\)"), m=re.exec(near); if(!m) return;
+          const s=from+m.index+m[0].indexOf("(")+1, e=from+m.index+m[0].length-1, flip=m[2]!==undefined;
+          slots[axis.toLowerCase()]={ s:s, e:e, v:+(flip?m[2]:m[1]), put:v=>flip?"self.flipX("+shFmt(v)+")":shFmt(v) }; });
+        return Object.keys(slots).length?{ slots:slots }:null;
+      },
+      ui:h=>["x","y"].filter(k=>h.slots[k]).map(k=>({ t:"num", key:k, label:k==="x"?"Across":"Down", step:0.5, tip:k==="x"?"Pixels a frame, the way it faces":"Pixels a frame (up is less than 0)" })) },
+
+    { id:"hit", name:"Hitbox", test:/\bupdateHitboxStats\(\s*\d+\s*,\s*\{/, stage:"angle",
+      match(src, L){
+        const call=src.indexOf("updateHitboxStats", L.s), m=/updateHitboxStats\(\s*(\d+)\s*,/.exec(src.slice(call, call+60)); if(!m) return null; const open=src.indexOf("{", call), o=shObj(src, open); if(!o) return null;
+        return { index:+m[1], slots:{ damage:shObjNum(src, o, "damage", 0), angle:shObjNum(src, o, "angle", 0), baseKnockback:shObjNum(src, o, "baseKnockback", 0), knockbackGrowth:shObjNum(src, o, "knockbackGrowth", 0), hitstop:shObjNum(src, o, "hitstop", -1) } };
+      },
+      ui:()=>[{ t:"num", key:"damage", label:"Damage" }, { t:"num", key:"angle", label:"Angle", tip:"Degrees, 0 the way it faces, 90 up" }, { t:"num", key:"baseKnockback", label:"Base knockback" }, { t:"num", key:"knockbackGrowth", label:"Growth" }, { t:"num", key:"hitstop", label:"Hitstop", tip:"Frames (-1: worked out from the damage)" }] },
+
+    { id:"shake", name:"Camera shake", test:/\b(?:getCamera\(\)|camera)\.(?:shake|horizontalShake|verticalShake)\s*\(/,
+      match(src, L){
+        const m=/\.(shake|horizontalShake|verticalShake)\s*\(/.exec(src.slice(L.s, L.e)); if(!m) return null; const open=L.s+m.index+m[0].length-1, a=shArgs(src, open); if(!a) return null;
+        const num=p=>{ if(!p) return null; const r=shTrim(src, p.s, p.e), t=SH_NUM.exec(src.slice(r.s, r.e)); return t?{ s:r.s, e:r.e, v:+t[1], put:v=>shFmt(v) }:{ v:null, fixed:true }; };
+        const slots={ intensity:num(a.args[0])||{ v:10, at:open+1, add:v=>shFmt(v) } };
+        slots.duration=num(a.args[1])||(a.args[0]?{ v:12, at:a.args[0].e, add:v=>", "+shFmt(v) }:{ v:null, fixed:true });
+        return { slots:slots, way:m[1] };
+      },
+      ui:()=>[{ t:"num", key:"intensity", label:"Strength" }, { t:"num", key:"duration", label:"Frames" }, { t:"act", label:"Try it", run:h=>shShake(h) }] },
+
+    { id:"sound", name:"Sound", test:/AudioClip\.play\([^;\n]*?getContent\(\s*["'][^"']+["']/,
+      match(src, L){ const m=/getContent\(\s*(["'])([^"']+)\1/.exec(src.slice(L.s, L.e)); if(!m) return null; const s=L.s+m.index+m[0].indexOf(m[1])+1;
+        return { slots:{ id:{ s:s, e:s+m[2].length, v:m[2], put:v=>v } } }; },
+      ui:()=>[{ t:"list", key:"id", items:()=>(TRAIL.data.files||[]).filter(f=>f.kind==="sound"&&f.id).map(f=>f.id).sort() }, { t:"act", label:"Play", run:h=>shPlay(h.slots.id.v) }] },
+
+    { id:"anim", name:"Animation", test:/\.playAnimation\(\s*["'][^"']*["']\s*\)/,
+      match(src, L){ const m=/\.playAnimation\(\s*(["'])([^"']*)\1/.exec(src.slice(L.s, L.e)); if(!m) return null; const s=L.s+m.index+m[0].indexOf(m[1])+1;
+        return { slots:{ name:{ s:s, e:s+m[2].length, v:m[2], put:v=>v } } }; },
+      ui:()=>[{ t:"list", key:"name", items:()=>shAnims(shWhere().entity) }, { t:"act", label:"Open it", run:h=>edOpenAnim(shWhere().entity, h.slots.name.v) }] },
+
+    { id:"frame", name:"Frame", test:/\.playFrame(?:Label)?\(\s*(?:\d+|["'][^"']*["'])\s*\)/,
+      match(src, L){
+        const t=src.slice(L.s, L.e), n=/\.playFrame\(\s*(\d+)\s*\)/.exec(t), l=/\.playFrameLabel\(\s*(["'])([^"']*)\1\s*\)/.exec(t);
+        if(n){ const s=L.s+n.index+n[0].indexOf(n[1]); return { slots:{ frame:{ s:s, e:s+n[1].length, v:+n[1], put:v=>String(Math.max(1, Math.round(v))) } } }; }
+        if(l){ const s=L.s+l.index+l[0].indexOf(l[1])+1; return { slots:{ label:{ s:s, e:s+l[2].length, v:l[2], put:v=>v } } }; }
+        return null;
+      },
+      ui:h=>h.slots.frame?[{ t:"num", key:"frame", label:"Frame", step:1 }, { t:"act", label:"Show it", run:h2=>shSeek(h2.slots.frame.v) }]
+        :[{ t:"list", key:"label", items:()=>shLabels().map(x=>x.name) }, { t:"act", label:"Show it", run:h2=>{ const x=shLabels().find(q=>q.name===h2.slots.label.v); if(x) shSeek(x.frame); } }] },
+
+    { id:"state", name:"State", test:/\.toState(?:FromInput)?\(\s*CState\.[A-Z_]+/,
+      match(src, L){ const m=/\.toState(?:FromInput)?\(\s*CState\.([A-Z_]+)/.exec(src.slice(L.s, L.e)); if(!m) return null; const s=L.s+m.index+m[0].length-m[1].length;
+        return { slots:{ state:{ s:s, e:s+m[1].length, v:m[1], put:v=>v } } }; },
+      ui:()=>[{ t:"list", key:"state", items:()=>{ const t=HX.api&&HX.api.types.CState; return t?t.m.map(x=>x.n).filter(n=>/^[A-Z_]+$/.test(n)).sort():[]; } }] },
+
+    { id:"color", name:"Colour", lang:"*", test:/\b0x[0-9A-Fa-f]{6}\b/,
+      match(src, L){ const slots={}, re=/\b0x([0-9A-Fa-f]{6})\b/g, t=shCode(src.slice(L.s, L.e)); let m, i=0; while((m=re.exec(t))){ const s=L.s+m.index+2; slots["c"+(i++)]={ s:s, e:s+6, v:"#"+m[1].toLowerCase(), put:v=>String(v).replace("#", "").toUpperCase() }; }
+        return i?{ slots:slots }:null; },
+      ui:h=>Object.keys(h.slots).map(k=>({ t:"color", key:k })) },
+
+    // ── the same helpers for an SSF2 package's ActionScript, as its frame code writes them
+    { id:"proj", lang:"as3", name:"Projectile", test:/\bfireProjectile\(\s*["']/, stage:"point",
+      match(src, L){
+        const call=src.indexOf("fireProjectile", L.s); if(call<0||call>L.e) return null; const a=shArgs(src, src.indexOf("(", call)); if(!a||!a.args.length) return null;
+        const what=/^\s*["']([^"']+)["']/.exec(src.slice(a.args[0].s, a.args[0].e)), num=(p, k)=>{ const r=shTrim(src, p.s, p.e), t=SH_NUM.exec(src.slice(r.s, r.e)); return t?{ s:r.s, e:r.e, v:+t[1], put:v=>shFmt(v) }:{ v:null, fixed:true }; };
+        // (its x is the way the fighter faces already: the game turns it)
+        // (neither written: whichever is set first writes both)
+        const both=(k, v, all)=>{ const w=Object.assign({ x:0, y:0 }, all||{}, { [k]:v }); return (all&&"x" in all&&k!=="x")?"":", "+shFmt(w.x)+", "+shFmt(w.y); };
+        const slots={ x:a.args[1]?num(a.args[1]):{ v:0, at:a.args[0].e, add:(v, all)=>both("x", v, all) },
+          y:a.args[2]?num(a.args[2]):a.args[1]?{ v:0, at:a.args[1].e, add:v=>", "+shFmt(v) }:{ v:0, at:a.args[0].e, add:(v, all)=>both("y", v, all) } };
+        const id=what&&(((TRAIL.data||{}).contentNames||{})[what[1].replace(/_/g, "").toLowerCase()]||what[1]);
+        return { slots:slots, label:what?what[1]:"projectile", art:id?{ content:id }:null };
+      },
+      ui:()=>[{ t:"num", key:"x", label:"X", tip:"Across from the fighter, the way it faces" }, { t:"num", key:"y", label:"Y", tip:"Down from the fighter's feet (up is less than 0)" }] },
+
+    { id:"vfx", lang:"as3", name:"Effect", test:/\battachEffect\(\s*["']/, stage:"point",
+      match(src, L){
+        const call=src.indexOf("attachEffect", L.s); if(call<0||call>L.e) return null; const a=shArgs(src, src.indexOf("(", call)); if(!a||!a.args.length) return null;
+        const what=/^\s*["']([^"']+)["']/.exec(src.slice(a.args[0].s, a.args[0].e)), open=a.args[1]?src.indexOf("{", a.args[1].s):-1, o=open>=0&&open<a.close?shObj(src, open):null;
+        let slots;
+        if(o){ const f=o.fields.x, xm=f&&/^self\.flipX\(\s*(-?\d+(?:\.\d+)?)\s*\)$/.exec(src.slice(f.s, f.e)), xs=xm?{ s:f.s, e:f.e, v:+xm[1], put:v=>"self.flipX("+shFmt(v)+")" }:shObjNum(src, o, "x", 0);
+          if(!f){ const lead=xs.add; xs.add=v=>lead(0).replace(/0$/, "self.flipX("+shFmt(v)+")"); }
+          slots={ x:xs, y:shObjNum(src, o, "y", 0), scaleX:shObjNum(src, o, "scaleX", 1), scaleY:shObjNum(src, o, "scaleY", 1) }; }
+        else { // (no options yet: the first value set writes them all)
+          const at=a.args[0].e, keys=["x","y","scaleX","scaleY"], add=(k, v, all)=>{ const want=Object.assign({ x:0, y:0 }, all||{}, { [k]:v }), first=keys.find(q=>all&&q in all)||k; if(first!==k) return "";
+            return ", { "+keys.filter(q=>q in want).map(q=>q+": "+(q==="x"?"self.flipX("+shFmt(want[q])+")":shFmt(want[q]))).join(", ")+" }"; };
+          slots={}; keys.forEach(k=>{ slots[k]={ v:k.indexOf("scale")===0?1:0, at:at, add:(v, all)=>add(k, v, all) }; }); }
+        return { slots:slots, label:what?what[1]:"effect", art:what?{ content:what[1] }:null };
+      },
+      ui:()=>[{ t:"num", key:"x", label:"X", tip:"Across from the fighter, the way it faces" }, { t:"num", key:"y", label:"Y", tip:"Down from the fighter's feet" }, { t:"num", key:"scaleX", label:"Scale X", step:0.1 }, { t:"num", key:"scaleY", label:"Scale Y", step:0.1 }] },
+
+    { id:"hit", lang:"as3", name:"Hitbox", test:/\bupdateAttackBoxStats\(\s*\d+\s*,\s*\{/, stage:"angle",
+      match(src, L){
+        const call=src.indexOf("updateAttackBoxStats", L.s), m=/updateAttackBoxStats\(\s*(\d+)\s*,/.exec(src.slice(call, call+60)); if(!m) return null; const open=src.indexOf("{", call), o=shObj(src, open); if(!o) return null;
+        // (its boxes count from 1)
+        return { index:+m[1]-1, slots:{ damage:shObjNum(src, o, "damage", 0), angle:shObjNum(src, o, "direction", 0), baseKnockback:shObjNum(src, o, "kbConstant", 0), knockbackGrowth:shObjNum(src, o, "power", 0), hitstop:shObjNum(src, o, "hitLag", 0) } };
+      },
+      ui:()=>[{ t:"num", key:"damage", label:"Damage" }, { t:"num", key:"angle", label:"Angle", tip:"Degrees, 0 the way it faces, 90 up" }, { t:"num", key:"baseKnockback", label:"Base knockback" }, { t:"num", key:"knockbackGrowth", label:"Growth" }, { t:"num", key:"hitstop", label:"Hitstop" }] },
+
+    { id:"shake", lang:"as3", name:"Camera shake", test:/\bgetCamera\(\)\.shake\s*\(/,
+      match(src, L){
+        const m=/\.shake\s*\(/.exec(src.slice(L.s, L.e)); if(!m) return null; const open=L.s+m.index+m[0].length-1, a=shArgs(src, open); if(!a) return null;
+        const p=a.args[0], r=p&&shTrim(src, p.s, p.e), t=r&&SH_NUM.exec(src.slice(r.s, r.e));
+        return { slots:{ intensity:p?(t?{ s:r.s, e:r.e, v:+t[1], put:v=>shFmt(v) }:{ v:null, fixed:true }):{ v:10, at:open+1, add:v=>shFmt(v) }, duration:{ v:12, fixed:true } }, way:"shake" };
+      },
+      ui:()=>[{ t:"num", key:"intensity", label:"Strength" }, { t:"act", label:"Try it", run:h=>shShake(h) }] },
+
+    { id:"sound", lang:"as3", name:"Sound", test:/\bplaySound\(\s*["'][^"']+["']/,
+      match(src, L){ const m=/playSound\(\s*(["'])([^"']+)\1/.exec(src.slice(L.s, L.e)); if(!m) return null; const s=L.s+m.index+m[0].indexOf(m[1])+1;
+        return { slots:{ id:{ s:s, e:s+m[2].length, v:m[2], put:v=>v } } }; },
+      ui:()=>[{ t:"list", key:"id", items:()=>(TRAIL.data.files||[]).filter(f=>f.kind==="sound"&&f.id).map(f=>f.id).sort() }, { t:"act", label:"Play", run:h=>shPlay(h.slots.id.v) }] },
+
+    { id:"frame", lang:"as3", name:"Frame", test:/\bgoto(?:AndPlay|AndStop)\(\s*(?:\d+|["'][^"']*["'])\s*\)/,
+      match(src, L){
+        const t=src.slice(L.s, L.e), n=/goto(?:AndPlay|AndStop)\(\s*(\d+)\s*\)/.exec(t), l=/goto(?:AndPlay|AndStop)\(\s*(["'])([^"']*)\1\s*\)/.exec(t);
+        if(n){ const s=L.s+n.index+n[0].indexOf(n[1]); return { slots:{ frame:{ s:s, e:s+n[1].length, v:+n[1], put:v=>String(Math.max(1, Math.round(v))) } } }; }
+        if(l){ const s=L.s+l.index+l[0].indexOf(l[1])+1; return { slots:{ label:{ s:s, e:s+l[2].length, v:l[2], put:v=>v } } }; }
+        return null;
+      },
+      ui:h=>h.slots.frame?[{ t:"num", key:"frame", label:"Frame", step:1 }]
+        :[{ t:"list", key:"label", items:()=>shLabels().map(x=>x.name) }, { t:"act", label:"Show it", run:h2=>{ const x=shLabels().find(q=>q.name===h2.slots.label.v); if(x) shSeek(x.frame); } }] },
+
+    { id:"state", lang:"as3", name:"State", test:/\bsetState\(\s*CState\.[A-Z_]+/,
+      match(src, L){ const m=/setState\(\s*CState\.([A-Z_]+)/.exec(src.slice(L.s, L.e)); if(!m) return null; const s=L.s+m.index+m[0].length-m[1].length;
+        return { slots:{ state:{ s:s, e:s+m[1].length, v:m[1], put:v=>v } } }; },
+      ui:()=>[{ t:"list", key:"state", items:()=>{ const t=HX.api&&HX.api.types.CState; return t?t.m.map(x=>x.n).filter(n=>/^[A-Z_]+$/.test(n)).sort():[]; } }] }
+  ];
+  // a helper is for the language its line is in
+  function shFor(h){ const l=h.lang||"hscript"; return l==="*"||l===HX.lang; }
+
+  // the bolts on the lines that show: which helpers each line has (looked for again only when the text changes)
+  function shScan(src){
+    const key=TRAIL.data?trailCodeKeyOf():""; if(!HX.on||!(key.indexOf("frame:")===0||key.indexOf("file:")===0)) return {};
+    if(SH.cache&&SH.cache.src===src&&SH.cache.key===key) return SH.cache.lines; const lines={}, st=HX.starts||[0];
+    st.forEach((s, n)=>{ const t=shCode(src.slice(s, n+1<st.length?st[n+1]-1:src.length)); if(t.indexOf("(")<0&&t.indexOf("0x")<0) return; const ids=SHS.filter(h=>shFor(h)&&h.test.test(t)).map(h=>h.id); if(ids.length) lines[n]=ids; });
+    SH.cache={ src:src, key:key, lines:lines }; return lines;
+  }
+  function shHits(n){        // the helpers of a line, each read from the text as it is now
+    const ta=hxEls().ta, src=ta?ta.value:"", L=shLine(src, n), ids=(shScan(src)[n])||[];
+    return ids.map(id=>{ const h=SHS.find(x=>x.id===id&&shFor(x)), hit=h.match(src, L); return hit?Object.assign(hit, { h:h }):null; }).filter(Boolean);
+  }
+  function shOpen(n, from){
+    SH.open={ line:n, key:trailCodeKeyOf() }; const w=shWhere();
+    // (a frame script's helpers show its frame: the stage is on the pose the line runs on)
+    if(w.frame&&TRAIL.data&&trailNow()&&trailNow().move===w.move&&TRAIL.frame!==w.frame) shSeek(w.frame);
+    shDraw(from&&from.getBoundingClientRect()); hxPaint(); trailStage();
+  }
+  function shSeek(f){ const now=trailNow(); if(!now||!now.move) return; trailSeek(Math.max(1, Math.min(TRAIL.most||now.move.total, Math.round(f)))); }
+  function shLabels(){ const w=shWhere(), move=w.move||(trailNow()||{}).move, out=[]; if(!move) return out;
+    (move.layers||[]).forEach(l=>{ if(l.type==="LABEL") l.keyframes.forEach(k=>{ if(k.name) out.push({ name:k.name, frame:k.start+1 }); }); }); return out; }
+  // values written into the line: each slot set where it stands, a missing one added; from the end back, so the places hold
+  function shSet(id, vals){
+    if(!SH.open) return; const hit=shHits(SH.open.line).find(x=>x.h.id===id); if(!hit) return; const ta=hxEls().ta, puts=[];
+    Object.keys(vals).forEach(k=>{ const sl=hit.slots[k]; if(!sl||sl.fixed) return; if(sl.put) puts.push({ s:sl.s, e:sl.e, text:sl.put(vals[k]) }); else if(sl.add) puts.push({ s:sl.at, e:sl.at, text:sl.add(vals[k], vals) }); });
+    puts.sort((a, b)=>b.s-a.s||b.e-a.e); const keep=[ta.selectionStart, ta.selectionEnd], sc=ta.scrollTop;
+    puts.forEach(p=>{ if(ta.value.slice(p.s, p.e)!==p.text) hxPut(ta, p.s, p.e, p.text); });
+    try{ ta.setSelectionRange(Math.min(keep[0], ta.value.length), Math.min(keep[1], ta.value.length)); }catch(x){} ta.scrollTop=sc;
+    hxInput(); shDraw(); trailStage();
+  }
+  function shDraw(at){
+    if(!SH.open) return; const hits=shHits(SH.open.line); if(!hits.length){ shClose(); return; }
+    let pop=$("sh-pop"); const made=!pop; if(made){ pop=document.createElement("div"); pop.id="sh-pop"; pop.className="sh-pop"; document.body.appendChild(pop); }
+    const esc=t=>trailEsc(String(t)).replace(/"/g, "&quot;").replace(/'/g, "&#39;"), was=document.activeElement&&pop.contains(document.activeElement)?document.activeElement.dataset.k:null, find=(pop.querySelector(".sh-find")||{}).value||"";
+    pop.innerHTML=hits.map((hit, hi)=>"<div class='sh-sec' data-h='"+hi+"'><div class='sh-ttl'>"+shBolt()+"<span>"+esc(hit.h.name)+(hit.label?" · "+esc(hit.label):"")+"</span></div>"+hit.h.ui(hit).map(u=>{
+      const sl=hit.slots[u.key];
+      if(u.t==="num") return "<label class='sh-row'"+(u.tip?" title='"+esc(u.tip)+"'":"")+"><span>"+esc(u.label)+"</span><input class='l-input' type='number' step='"+(u.step||1)+"' data-k='"+hi+":"+u.key+"' value='"+(sl&&sl.v!=null?shFmt(sl.v):"")+"'"+(sl&&!sl.fixed?"":" disabled title='Set by its code'")+"></label>";
+      if(u.t==="color") return "<label class='sh-row'><span class='sh-hex'>"+esc(String(sl.v).toUpperCase())+"</span><input type='color' data-k='"+hi+":"+u.key+"' value='"+esc(sl.v)+"'></label>";
+      if(u.t==="act") return "<button class='inj-act quiet sh-act' data-act='"+hi+":"+hit.h.ui(hit).indexOf(u)+"'>"+esc(u.label)+"</button>";
+      if(u.t==="list"){ const all=u.items(), want=find.toLowerCase(), show=all.filter(x=>!want||x.toLowerCase().indexOf(want)>=0).slice(0, 200);
+        return "<input class='l-input sh-find' placeholder='Find' value='"+esc(find)+"' data-k='find'><div class='sh-list'>"+(all.indexOf(sl.v)<0?"<button class='sh-it on' disabled>"+esc(sl.v)+"</button>":"")
+          +show.map(x=>"<button class='sh-it"+(x===sl.v?" on":"")+"' data-pick='"+hi+":"+u.key+"' data-v='"+esc(x)+"'>"+esc(x)+"</button>").join("")+"</div>"; }
+      return ""; }).join("")+"</div>").join("");
+    pop.querySelectorAll("input[data-k]").forEach(i=>{ const k=i.dataset.k; if(k==="find"){ i.oninput=()=>shDraw(); return; } const [hi, key]=k.split(":"), id=hits[+hi].h.id;
+      const go=()=>{ if(i.type==="number"&&i.value==="") return; const o={}; o[key]=i.type==="number"?+i.value:i.value; shSet(id, o); };
+      if(i.type==="color") i.oninput=go; else i.onchange=go; i.onkeydown=e=>{ if(e.key==="Enter") go(); }; });
+    pop.querySelectorAll("[data-pick]").forEach(b=>{ b.onclick=()=>{ const [hi, key]=b.dataset.pick.split(":"), o={}; o[key]=b.dataset.v; shSet(hits[+hi].h.id, o); }; });
+    pop.querySelectorAll("[data-act]").forEach(b=>{ b.onclick=()=>{ const [hi, j]=b.dataset.act.split(":"), hit=hits[+hi]; hit.h.ui(hit)[+j].run(hit); }; });
+    if(was){ const f=pop.querySelector("[data-k='"+was+"']"); if(f){ f.focus(); if(was==="find") f.setSelectionRange(f.value.length, f.value.length); } }
+    if(at){ const r={ width:pop.offsetWidth, height:pop.offsetHeight }; pop.style.left=Math.max(8, Math.min(innerWidth-r.width-8, at.right+6))+"px"; pop.style.top=Math.max(8, Math.min(innerHeight-r.height-8, at.top-8))+"px"; }
+  }
+  function shPlay(id){ const p=sndPath(id), a=p&&ED.snd&&ED.snd[p]; if(a&&a.play){ a.currentTime=0; a.play(); return; } SH.playWant=p; sndInfo(id); }      // (one not here yet plays when it comes)
+  // the stage's shake, as the line asks for it: the picture jolted by its strength and settling over its frames
+  function shShake(hit){ const cv=$("trail-stage"); if(!cv||!MOTION_OK()) return; const amp=Math.min(40, +hit.slots.intensity.v||0), n=Math.max(1, Math.round(+(hit.slots.duration&&hit.slots.duration.v)||12)), way=hit.way; let f=0;
+    const step=()=>{ if(f>=n){ cv.style.transform=""; return; } const k=amp*(1-f/n)*(f%2?-1:1)*0.5, r=Math.random()*2-1; cv.style.transform="translate("+(way==="verticalShake"?0:k)+"px,"+(way==="horizontalShake"?0:k*r)+"px)"; f++; requestAnimationFrame(step); }; step(); }
+
+  // ── the handle on the stage: a point (where something starts), an arrow (a speed), or a hit's angle on its box
+  function shStageHit(){ if(!SH.open||!peerOwns("script")) return null; return shHits(SH.open.line).find(x=>x.h.stage)||null; }
+  function shHitAt(hit, move, f){     // a hitbox's centre on a frame: the hit box layer with that index
+    const l=(move.layers||[]).find(q=>q.type==="COLLISION_BOX"&&q.kind==="HIT_BOX"&&(q.index===hit.index||(q.index==null&&/\d+$/.test(q.name||"")&&+(/\d+$/.exec(q.name)[0])===hit.index)));
+    const s=l&&edSymAt(l, f); if(!s) return [0, -30]; const c=edCorners(s); return [(c[0][0]+c[2][0])/2, (c[0][1]+c[2][1])/2];
+  }
+  function shStageMarks(move, f){      // where the handle is drawn, in animation units: { from, to } for an arrow, { at } for a point
+    const hit=shStageHit(); if(!hit) return null; const v=k=>{ const d=SH.drag&&SH.drag.vals&&SH.drag.vals[k]; return d!=null?d:(hit.slots[k]&&hit.slots[k].v!=null?hit.slots[k].v:0); };
+    const fs=shFs(move);
+    if(hit.h.stage==="point") return { hit:hit, at:[v("x")/fs, v("y")/fs] };
+    if(hit.h.stage==="arrow") return { hit:hit, from:[0, -30], to:[v("x")*8/fs, -30+v("y")*8/fs] };
+    const c=shHitAt(hit, move, f), a=v("angle")*Math.PI/180, len=14+v("baseKnockback")*0.5; return { hit:hit, from:c, to:[c[0]+Math.cos(a)*len, c[1]-Math.sin(a)*len] };
+  }
+  // what a point's line makes, to draw under its handle: the entity its content id names, at the animation the line asks
+  // for (else its first). one not read yet is asked for, and drawn once it comes
+  // an entity's base scale, as its stats file says (1 until that file is read; it is asked for)
+  function shScaleOf(ent){
+    const d=TRAIL.data; if(!d||!ent) return 1;
+    let m=null; try{ m=JSON.parse(d.manifestText||"null"); }catch(x){}
+    const c=((m&&m.content)||[]).find(x=>x.id===ent.id&&x.objectStatsId), path=c&&(d.scriptIds||{})[c.objectStatsId]; if(!path) return 1;
+    const text=TRAIL.edits["file:"+path]!==undefined?TRAIL.edits["file:"+path]:TRAIL.docs[path];
+    if(text===undefined){ ED.statAsked=ED.statAsked||{}; if(!ED.statAsked[path]){ ED.statAsked[path]=true; ipcSend("@@trail:file:"+JSON.stringify({ project:d.path, path:path })); } return 1; }
+    const n=/\bbaseScaleX\s*:\s*([\d.]+)/.exec(text); return n&&+n[1]>0?+n[1]:1;
+  }
+  // the game reads a line's numbers in world units; the stage draws the animation unscaled, so they're divided by the fighter's scale
+  function shFs(move){ const d=TRAIL.data; return shScaleOf(((d&&d.entities)||[]).find(e=>e.file===(move&&move.entity))); }
+  function shArt(hit){
+    const d=TRAIL.data, a=hit.art; if(!a||!a.content) return null; const e=(d.entities||[]).find(x=>x.id===a.content); if(!e||!(e.animations||[]).length) return null;
+    const anim=a.anim&&e.animations.indexOf(a.anim)>=0?a.anim:e.animations[0], m=stageMove(e.file, anim); if(m){ m.artScale=hit.h.id==="proj"?shScaleOf(e):1; return m; }
+    const k=e.file+"::"+anim; if(TRAIL.also.indexOf(k)<0){ TRAIL.also.push(k); ipcSend("@@trail:reload:"+JSON.stringify({ project:d.path, also:TRAIL.also })); } return null;
+  }
+  function shStageDraw(ctx, move, f, Z, ox, oy){
+    const m=shStageMarks(move, f); if(!m) return;
+    // (it plays from the frame its line runs on, as it would in the game)
+    if(m.at){ const art=shArt(m.hit), w=shWhere(), v=k=>{ const sl=m.hit.slots[k]; return sl&&sl.v!=null?sl.v:1; };
+      if(art&&art.total){ const fi=((f-(w.frame?w.frame-1:0))%art.total+art.total)%art.total; trailPose(ctx, art, fi, Z*(art.artScale||1)*Math.abs(m.hit.slots.scaleX?v("scaleX"):1)/shFs(move), ox+m.at[0]*Z, oy+m.at[1]*Z, window.devicePixelRatio||1, 0.9); } } const at=p=>[ox+p[0]*Z, oy+p[1]*Z], ink=tcA(1), acc=getComputedStyle(document.documentElement).getPropertyValue("--accent").trim()||"#d97757";
+    ctx.save(); ctx.lineWidth=2; ctx.strokeStyle=acc; ctx.fillStyle=acc;
+    if(m.at){ const p=at(m.at); ctx.beginPath(); ctx.arc(p[0], p[1], 7, 0, Math.PI*2); ctx.globalAlpha=.25; ctx.fill(); ctx.globalAlpha=1; ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(p[0]-11, p[1]); ctx.lineTo(p[0]+11, p[1]); ctx.moveTo(p[0], p[1]-11); ctx.lineTo(p[0], p[1]+11); ctx.lineWidth=1; ctx.stroke();
+      const o=at([0, 0]); ctx.setLineDash([3, 3]); ctx.globalAlpha=.6; ctx.beginPath(); ctx.moveTo(o[0], o[1]); ctx.lineTo(p[0], p[1]); ctx.stroke(); ctx.setLineDash([]); ctx.globalAlpha=1;
+      if(m.hit.label){ ctx.font="11px "+getComputedStyle(document.body).fontFamily; ctx.fillStyle=ink; ctx.fillText(m.hit.label, p[0]+10, p[1]-10); }
+      SH.grab=p; }
+    else { const a=at(m.from), b=at(m.to), ang=Math.atan2(b[1]-a[1], b[0]-a[0]);
+      if(m.hit.h.stage==="arrow"){ ctx.globalAlpha=.5; for(let i=1;i<=8;i++){ const q=[a[0]+(b[0]-a[0])*i/8, a[1]+(b[1]-a[1])*i/8]; ctx.beginPath(); ctx.arc(q[0], q[1], 1.6, 0, Math.PI*2); ctx.fill(); } ctx.globalAlpha=1; }
+      ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(b[0], b[1]); ctx.lineTo(b[0]-9*Math.cos(ang-0.45), b[1]-9*Math.sin(ang-0.45)); ctx.lineTo(b[0]-9*Math.cos(ang+0.45), b[1]-9*Math.sin(ang+0.45)); ctx.closePath(); ctx.fill();
+      ctx.beginPath(); ctx.arc(a[0], a[1], 3, 0, Math.PI*2); ctx.fill(); SH.grab=b; }
+    ctx.restore();
+  }
+  function shStageDown(e){
+    const hit=shStageHit(), g=SH.grab; if(!hit||!g||!TRAIL.geo) return false; const cv=$("trail-stage"), r=cv.getBoundingClientRect();
+    if(Math.hypot(e.clientX-r.left-g[0], e.clientY-r.top-g[1])>10) return false; const G=TRAIL.geo, now=trailNow(), f=Math.min(TRAIL.frame, now.move.total)-1, id=hit.h.id; cv.setPointerCapture(e.pointerId);
+    const fs=shFs(now.move), unit=ev=>[(ev.clientX-r.left-G.ox)/G.Z, (ev.clientY-r.top-G.oy)/G.Z]; SH.drag={ vals:{} };
+    cv.onpointermove=ev=>{ const p=unit(ev), snap=v=>ev.altKey?Math.round(v/5)*5:Math.round(v);
+      if(hit.h.stage==="point") SH.drag.vals={ x:snap(p[0]*fs), y:snap(p[1]*fs) };
+      else if(hit.h.stage==="arrow"){ const o={}; if(hit.slots.x) o.x=Math.round(p[0]*fs/8*2)/2; if(hit.slots.y) o.y=Math.round((p[1]+30)*fs/8*2)/2; SH.drag.vals=o; }
+      else { const c=shHitAt(hit, now.move, f), dx=p[0]-c[0], dy=p[1]-c[1]; if(Math.hypot(dx, dy)*G.Z<4) return; let ang=Math.atan2(-dy, dx)*180/Math.PI; ang=Math.round(((ang%360)+360)%360/(ev.altKey?15:1))*(ev.altKey?15:1)%360;
+        const o={ angle:ang }; if(ev.shiftKey) o.baseKnockback=Math.max(0, Math.round((Math.hypot(dx, dy)-14)/0.5)); SH.drag.vals=o; }
+      trailStage(); };
+    cv.onpointerup=cv.onpointercancel=()=>{ cv.onpointermove=cv.onpointerup=cv.onpointercancel=null; const vals=SH.drag&&SH.drag.vals; SH.drag=null; if(vals&&Object.keys(vals).length) shSet(id, vals); else trailStage(); };
+    return true;
+  }
+  document.addEventListener("pointerdown", e=>{ const b=e.target.closest&&e.target.closest(".hx-bolt");
+    if(b){ e.preventDefault(); e.stopPropagation(); const n=+b.dataset.l; if(SH.open&&SH.open.line===n){ shClose(); return; } shOpen(n, b); return; }
+    const pop=$("sh-pop"); if(pop&&!pop.contains(e.target)&&!(e.target.closest&&e.target.closest("#trail-stage, #hx-ed"))) shClose(); }, true);
+  document.addEventListener("keydown", e=>{ if(e.key==="Escape"&&SH.open){ e.preventDefault(); e.stopPropagation(); shClose(); } }, true);
   // ── completion
   function hxBack(src, i){ let d=0; for(let k=i;k>=0;k--){ const c=src[k]; if(c===")"||c==="]") d++; else if(c==="("||c==="["){ d--; if(d===0) return k; } } return -1; }
   function hxResolve(chain){        // what a written chain (a.b(c).d) is, by the api and by what the script's own variables hold
@@ -6644,6 +7015,7 @@ void main(){
     });
     if(!after) edStageLayers(ctx, move, f, Z, ox, oy);
     ctx.restore(); if(bgs) bgs.filter(b=>b.front).forEach(b=>stageBgDraw(ctx, b, n, Zb, ox, oy, dpr, view));
+    shStageDraw(ctx, move, f, Z, ox, oy);      // (a script helper's handle and what it makes, wherever on the stage it is put)
     if(cam&&cam.box) stageReach(ctx, cam, view, Z, ox, oy, W, H);
     $("trail-time-label").textContent=(after?"+"+after+" after":n+" / "+move.total)+(game&&game.busy?"  ·  the game is drawing…":"");
     trailHead();

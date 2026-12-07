@@ -51,6 +51,56 @@ pub fn can(project_dir: &Path) -> std::collections::BTreeMap<String, bool> {
     features.into_iter().map(|f| (f.clone(), mine.get(f).copied().unwrap_or(false))).collect()
 }
 
+/// the project's content a project native to SSF2's code names by the package's names: each projectile
+/// its stats declare, by that name folded the way the game matches it (case and `_` set aside), and the
+/// project's content id for it. none for a project native to Fraymakers.
+pub fn content_names(project_dir: &Path) -> std::collections::BTreeMap<String, String> {
+    let mut out = std::collections::BTreeMap::new();
+    if native_of(project_dir) != Native::Ssf2 { return out }
+    let manifest = std::fs::read_to_string(project_dir.join("library/manifest.json")).unwrap_or_default();
+    let mut stats = Vec::new();
+    files_under(&stats_dir(project_dir), &mut stats);
+    for f in stats {
+        let Ok(d) = serde_json::from_str::<Value>(&std::fs::read_to_string(&f).unwrap_or_default()) else { continue };
+        for name in d["projectiles"].as_object().into_iter().flat_map(|m| m.keys()) {
+            let id = ssf2_converter::projectile_gen::projectile_content_id(name);
+            if manifest.contains(&format!("\"{id}\"")) { out.insert(name.replace('_', "").to_lowercase(), id); }
+        }
+    }
+    out
+}
+
+/// the package a project native to SSF2 was imported from, as it keeps it
+pub fn source_of(project_dir: &Path) -> Result<PathBuf> {
+    Ok(project_dir.join(tag(project_dir)["source"].as_str().ok_or_else(|| anyhow!("{TAG} names no source package"))?))
+}
+
+/// what the frame scripts of a project native to SSF2 show: the clip and frames of each animation
+/// (`ssf2_converter::frame_map`). none for a project native to Fraymakers.
+pub fn frame_scripts(project_dir: &Path) -> Vec<ssf2_converter::frame_map::Shown> {
+    serde_json::from_value(tag(project_dir)["frameScripts"].clone()).unwrap_or_default()
+}
+
+/// a project native to SSF2 imported before its animations carried their clips' frame code: the
+/// package read again for which clip each animation shows, and that code put on its frames. once.
+pub fn frame_scripts_ensure(project_dir: &Path) -> Result<()> {
+    if native_of(project_dir) != Native::Ssf2 || !tag(project_dir)["frameScripts"].is_null() { return Ok(()) }
+    let t = tag(project_dir);
+    let source = project_dir.join(t["source"].as_str().ok_or_else(|| anyhow!("{TAG} names no source package"))?);
+    let staging = std::env::temp_dir().join(format!("peptide-frames-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&staging);
+    let mut opts = ConvertOptions::new(&source);
+    opts.output = staging.clone();
+    let shown = { let _frames = ssf2_converter::frame_map::record(); let r = run_conversion(opts); let s = ssf2_converter::frame_map::take(); r.map(|_| s) };
+    let _ = std::fs::remove_dir_all(&staging);
+    let raw = std::fs::read(&source)?;
+    let shown = crate::native_frames::put(project_dir, &shown?, &ssf2_converter::ssf::decompress(&raw).unwrap_or(raw.clone()))?;
+    let mut t = t;
+    t["frameScripts"] = serde_json::to_value(shown)?;
+    std::fs::write(project_dir.join(TAG), serde_json::to_string_pretty(&t)?)?;
+    Ok(())
+}
+
 /// an error unless the project in this folder may have `feature` built (`can`).
 pub fn require(project_dir: &Path, feature: &str) -> Result<()> {
     if can(project_dir).get(feature).copied().unwrap_or(false) { return Ok(()); }
@@ -122,7 +172,12 @@ pub fn import(mut opts: ConvertOptions) -> Result<ConversionSummary> {
     let done = (|| -> Result<ConversionSummary> {
         // (what the package declares is written out as the conversion reads it)
         let declared = staging.join(".declared");
-        let mut summary = { let _keep = ssf2_converter::declared::record_into(&declared); run_conversion(opts)? };
+        let (mut summary, shown) = {
+            let _keep = ssf2_converter::declared::record_into(&declared);
+            let _frames = ssf2_converter::frame_map::record();
+            let s = run_conversion(opts)?;
+            (s, ssf2_converter::frame_map::take())
+        };
         let made = project_folder(&summary);
         let rel = made.strip_prefix(&staging).map_err(|_| anyhow!("the conversion wrote outside its folder"))?.to_path_buf();
         if rel.as_os_str().is_empty() { bail!("import: this package converts into several projects; import one fighter of it with --name"); }
@@ -159,13 +214,15 @@ pub fn import(mut opts: ConvertOptions) -> Result<ConversionSummary> {
                 classes += 1;
             }
         }
+        // the frame code of the clips the animations show, on their frames, in the package's own language
+        let shown = crate::native_frames::put(&made, &shown, &swf_bytes)?;
         // the package itself, which is where its code is read from when the project is published
         let kept = made.join("source");
         std::fs::create_dir_all(&kept)?;
         let file = input.file_name().ok_or_else(|| anyhow!("the input has no file name"))?;
         std::fs::write(kept.join(file), &raw)?;
         std::fs::write(made.join(TAG), serde_json::to_string_pretty(&json!({
-            "native": Native::Ssf2.name(), "source": format!("source/{}", file.to_string_lossy()), "from": std::fs::canonicalize(&input).unwrap_or(input.clone()).display().to_string(), "classes": classes }))?)?;
+            "native": Native::Ssf2.name(), "source": format!("source/{}", file.to_string_lossy()), "from": std::fs::canonicalize(&input).unwrap_or(input.clone()).display().to_string(), "classes": classes, "frameScripts": shown }))?)?;
         let _ = std::fs::remove_dir_all(made.join("build"));
         if dest.exists() { std::fs::remove_dir_all(&dest)?; }
         if let Some(parent) = dest.parent() { std::fs::create_dir_all(parent)?; }
@@ -348,9 +405,11 @@ pub fn for_ssf2(project: &Path) -> Result<Ssf2Package> {
     // the project's own ActionScript compiled in: a class the package has takes the members a file states,
     // a class it has not is added (before the plugins, which start from the fighters' own code as it then is)
     let mut code = Vec::new();
-    let swf = if own.is_empty() { swf } else {
-        let sources = own.iter().map(|f| Ok(as3c::Source { path: f.strip_prefix(dir).unwrap_or(f).display().to_string(), text: std::fs::read_to_string(f)? }))
-            .collect::<Result<Vec<_>>>()?;
+    let mut sources = own.iter().map(|f| Ok(as3c::Source { path: f.strip_prefix(dir).unwrap_or(f).display().to_string(), text: std::fs::read_to_string(f)? }))
+        .collect::<Result<Vec<_>>>()?;
+    // (and what its frame scripts change in the clips the animations show)
+    sources.extend(crate::native_frames::sources(dir, &frame_scripts(dir))?);
+    let swf = if sources.is_empty() { swf } else {
         let (swf, changed) = as3c::into_package(&swf, &sources).context("compiling the project's ActionScript into the package")?;
         code.extend(changed.replaced.iter().map(|m| format!("replaced {m}")));
         code.extend(changed.added.iter().map(|m| format!("added {m}")));
@@ -367,7 +426,7 @@ pub fn for_ssf2(project: &Path) -> Result<Ssf2Package> {
         None => (swf, None),
     };
     // (nothing changed: the package as it came, byte for byte)
-    let bytes = if written.changed.is_empty() && played.is_empty() && own.is_empty() && trail.is_none() { raw } else { ssf2_converter::ssf::rewrap(&raw, &swf) };
+    let bytes = if written.changed.is_empty() && played.is_empty() && code.is_empty() && trail.is_none() { raw } else { ssf2_converter::ssf::rewrap(&raw, &swf) };
     std::fs::create_dir_all(&out_dir)?;
     std::fs::write(&out, bytes)?;
     let mut said = serde_json::to_value(&written)?;
