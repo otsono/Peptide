@@ -103,3 +103,9 @@ dump BIN *ARGS:
 # build the double-clickable macOS app -> build/Peptide.app
 app:
     ./tools/make-app.sh
+
+# drop build output cargo never removes by itself: what old rust toolchains built, and anything
+# no build has touched in 30 days (needs `cargo-sweep`: brew install cargo-sweep)
+clean-stale:
+    cargo sweep --installed
+    cargo sweep --time 30

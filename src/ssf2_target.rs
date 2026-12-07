@@ -536,117 +536,15 @@ impl DebugTarget for Ssf2Target {
     }
 
     fn spawn(&mut self, args: &SpawnArgs) -> Result<String> {
-        // `--versus` (args.force_versus) is a no-op here BY DESIGN: SSF2 has no separate
-        // training mode, every match is a versus Game, so the flag that forces versus on
-        // Fraymakers is already the only mode on SSF2. Same engine-subset parity as assists
-        // being Fraymakers-only and stamina being SSF2-only. We accept it and ignore it.
-        let _ = args.force_versus;
-        crate::ssf2_bridge::anim_reset();
-        // Stage: caller-supplied, else the configured SSF2 stage (parity with how
-        // Fraymakers resolves its stage from config — names differ per engine).
-        let stage = args.stage.clone()
-            .unwrap_or_else(|| crate::config::Config::load().ssf2_stage());
-        // SHARED match rules (match_settings.conf — the same source Fraymakers bakes
-        // into its start-match), so an SSF2 spawn plays by the same rules.
-        let ms = crate::interpreter::load_match_settings();
-        // Players: comma-separated character list; player 0 is the one you control,
-        // the rest are idle dummies. (Assists are Fraymakers-only → ignored here.)
-        let chars: Vec<String> = if args.characters.is_empty() {
-            vec![args.character().to_string()]
-        } else { args.characters.clone() };
-        let n = chars.len().max(1);
-        // Reserve one spare slot (capped at SSF2's 4-player max) so `addCharacter` has a
-        // pre-allocated slot to fill live — the match's player containers are fixed-size
-        // at startGame, so a slot can't be grown afterward. The spare is marked
-        // exist=false + null character below, so startGame skips it (no ghost fighter).
-        let slots = (n + 1).min(4);
-
-        // a match already running is ended first: the engine's own start ignores a new game
-        // while one is in progress, so the spawn would answer as if it had happened and leave
-        // the old match playing. its own end-of-match path is used, then its stage data freed
-        if self.match_live() {
-            // the engine's own end of a game first: it stops the match's per-frame loop and
-            // its fighters' events. skipped, the old fighters kept polling the controller the
-            // new ones were handed (a one-frame tap was eaten) and their scripts kept throwing
-            let _ = self.eval("GC.stageData.endGame(true)");
-            crate::session::frame_wait(6, Duration::from_millis(1500));
-            let _ = self.eval("MC.disposeAllMenus()");
-            let _ = self.eval("GC.endMatch()");
-            let _ = self.eval("GC.destroyStageData()");
-            crate::session::frame_wait(2, Duration::from_millis(400));
-        }
-        // SPAWN: build a VERSUS Game with `slots` player slots, set player 0's character,
-        // queue stage+char0, load. (3rd arg = slot count → Game(slots, VERSUS).)
-        self.op(&format!("SPAWN\t{}\t{}\t{}", chars[0], stage, slots))?;
-
-        // Add players 1..N: each is an idle dummy — a human slot (so NO CPU AI) that
-        // simply never receives input (only player 0 is driven by the input injector),
-        // so it stands still. Set character (SETS = string set; SETP coerces to Number),
-        // queue its resources, then re-drive the load for them.
-        for (i, ch) in chars.iter().enumerate().skip(1) {
-            let _ = self.op("GC"); let _ = self.op("GET\tcurrentGame"); let _ = self.op("GET\tPlayerSettings"); let _ = self.op(&format!("IDX\t{i}"));
-            let _ = self.op(&format!("SETS\tcharacter\t{ch}"));
-            let _ = self.op("SETP\thuman\t1");
-            let _ = self.op("SETP\tcostume\t0");
-            let _ = self.op(&format!("QUEUE1\t{ch}"));
-        }
-        if n > 1 { let _ = self.op("MLOAD"); }
-
-        // Mark reserved spare slots [n..slots) as non-participating (exist=false, null
-        // character) so startGame's makePlayer loop skips them and the match doesn't count
-        // them as fighters. addCharacter later flips exist=true and fills one.
-        for i in n..slots {
-            let _ = self.op("GC"); let _ = self.op("GET\tcurrentGame"); let _ = self.op("GET\tPlayerSettings"); let _ = self.op(&format!("IDX\t{i}"));
-            let _ = self.op("SETP\texist\t0"); // character stays null from PlayerSetting.init() → startGame skips it
-        }
-
-        // Apply the FULL match config on the REAL config objects BEFORE startMatch reads
-        // them. Global rules live on Game.LevelData (GameSettings, lowercase slots); the
-        // per-player STOCK COUNT lives on each PlayerSetting.lives (the source startMatch
-        // inits from — Game.Lives is only a display mirror). Best-effort; never fail the
-        // spawn over a single setting. cur stays put across the SETPs.
-        let ut = if ms.time > 0 { 1 } else { 0 };
-        let team = if ms.team_damage { 1 } else { 0 };
-        let stam = if ms.using_stamina { 1 } else { 0 };
-        let _ = self.op("GC"); let _ = self.op("GET\tcurrentGame"); let _ = self.op("GET\tLevelData");
-        let _ = self.op(&format!("SETP\tlives\t{}", ms.lives));
-        let _ = self.op("SETP\tusingLives\t1");
-        let _ = self.op(&format!("SETP\ttime\t{}", ms.time));
-        let _ = self.op(&format!("SETP\tusingTime\t{ut}"));
-        let _ = self.op(&format!("SETP\tdamageRatio\t{}", ms.damage_ratio));
-        let _ = self.op(&format!("SETP\tteamDamage\t{team}"));
-        let _ = self.op(&format!("SETP\tusingStamina\t{stam}"));
-        let _ = self.op(&format!("SETP\tstartStamina\t{}", ms.start_stamina));
-        let _ = self.op(&format!("SETP\tstartDamage\t{}", ms.start_damage));
-        let _ = self.op(&format!("SETP\tsizeRatio\t{}", ms.size_ratio));
-        // per-player rules (lives = the real stock source; damage/start-damage)
-        for i in 0..n {
-            let _ = self.op("GC"); let _ = self.op("GET\tcurrentGame"); let _ = self.op("GET\tPlayerSettings"); let _ = self.op(&format!("IDX\t{i}"));
-            let _ = self.op(&format!("SETP\tlives\t{}", ms.lives));
-            let _ = self.op(&format!("SETP\tdamageRatio\t{}", ms.damage_ratio));
-            let _ = self.op(&format!("SETP\tstartDamage\t{}", ms.start_damage));
-        }
-        // items (best-effort; ItemFrequency on the Game)
-        let _ = self.op("GC"); let _ = self.op("GET\tcurrentGame");
-        let _ = self.op(&format!("SETP\tItemFrequency\t{}", ms.item_frequency));
-
-        // wait for the stage library to register (load-ready signal). More slack for
-        // multiplayer (extra character resources to decrypt/parse).
-        let mut ready = false;
-        let iters = (40 + 15 * (n - 1)).max(40);
-        for _ in 0..iters {
-            std::thread::sleep(Duration::from_millis(400));
-            if self.op(&format!("CALLS\tgetLibraryMC\tstage_{stage}")).is_ok()
-                && self.op("READ").map(|r| r.contains("[object")).unwrap_or(false) { ready = true; break; }
-            // (re-navigating cur each poll; CALLS sets cur, READ reads it)
-            let _ = self.op("RM");
-        }
-        self.op("GO")?;
-
-        Ok(format!("spawn {} on {} (versus, {} player(s): lives={}, time={}, damage_ratio={}, loaded={ready})",
-                   chars.join(","), stage, n, ms.lives, ms.time, ms.damage_ratio))
+        // the game takes one command a frame: at its own 30 frames a second, the seventy or so a
+        // spawn sends take seconds. it runs at 240 for the spawn and is put back as the match
+        // starts (and here too, should the spawn fail part way)
+        let rate = self.stage_rate();
+        if rate.is_some() { self.set_stage_rate(240.0); }
+        let done = self.spawn_at(args, rate);
+        if let Some(r) = rate { self.set_stage_rate(r); }
+        done
     }
-
     fn speed(&mut self, n: u32) -> Result<String> {
         // the player's stage frame rate is the engine's clock: everything the gates measure
         // is counted in frames, so raising it runs the same frames sooner, the way the
@@ -765,8 +663,10 @@ impl DebugTarget for Ssf2Target {
         let _ = self.op(&format!("QUEUE1\t{ch}"));
         let _ = self.op("MLOAD");
         // wait for the dummy's stats to load (exactly what the Character ctor reads)
-        for _ in 0..30 {
-            std::thread::sleep(Duration::from_millis(400));
+        // checked each frame the game draws, within the same overall allowance
+        let deadline = std::time::Instant::now() + Duration::from_secs(12);
+        while std::time::Instant::now() < deadline {
+            crate::session::frame_wait(1, Duration::from_millis(400));
             let _ = self.op("STATS");
             if self.op(&format!("CALLS\tgetStats\t{ch}")).is_ok()
                 && self.op("READ").map(|r| r.contains("[object")).unwrap_or(false) { break; }
@@ -824,7 +724,7 @@ impl DebugTarget for Ssf2Target {
             let _ = self.eval_quiet("match.characterCount()"); // pump the socket
             let n = crate::ssf2_bridge::frames_take().len();
             if n as u32 > frames || std::time::Instant::now() > deadline { break; }
-            std::thread::sleep(std::time::Duration::from_millis(60));
+            crate::session::frame_wait(1, std::time::Duration::from_millis(100));
         }
         let pushed = crate::ssf2_bridge::frames_take();
         if pushed.is_empty() { return Ok(None); } // no recorder in this build: fall back to polling
@@ -1159,5 +1059,144 @@ impl Ssf2Target {
             i += 1;
         }
         self.run_ops(&ops, true)
+    }
+}
+
+impl Ssf2Target {
+    /// the game's stage frame rate, read through the walk verbs (no fighter needed)
+    fn stage_rate(&self) -> Option<f64> {
+        self.op("ROOT").ok()?;
+        self.op("GET\tstage").ok()?;
+        self.op("GET\tframeRate").ok()?;
+        self.op("READ").ok()?.trim().parse().ok()
+    }
+    fn set_stage_rate(&self, rate: f64) {
+        let _ = self.op("ROOT");
+        let _ = self.op("GET\tstage");
+        let _ = self.op(&format!("SETP\tframeRate\t{rate}"));
+    }
+
+    fn spawn_at(&mut self, args: &SpawnArgs, rate: Option<f64>) -> Result<String> {
+        // `--versus` (args.force_versus) is a no-op here BY DESIGN: SSF2 has no separate
+        // training mode, every match is a versus Game, so the flag that forces versus on
+        // Fraymakers is already the only mode on SSF2. Same engine-subset parity as assists
+        // being Fraymakers-only and stamina being SSF2-only. We accept it and ignore it.
+        let _ = args.force_versus;
+        crate::ssf2_bridge::anim_reset();
+        // Stage: caller-supplied, else the configured SSF2 stage (parity with how
+        // Fraymakers resolves its stage from config — names differ per engine).
+        let stage = args.stage.clone()
+            .unwrap_or_else(|| crate::config::Config::load().ssf2_stage());
+        // SHARED match rules (match_settings.conf — the same source Fraymakers bakes
+        // into its start-match), so an SSF2 spawn plays by the same rules.
+        let ms = crate::interpreter::load_match_settings();
+        // Players: comma-separated character list; player 0 is the one you control,
+        // the rest are idle dummies. (Assists are Fraymakers-only → ignored here.)
+        let chars: Vec<String> = if args.characters.is_empty() {
+            vec![args.character().to_string()]
+        } else { args.characters.clone() };
+        let n = chars.len().max(1);
+        // Reserve one spare slot (capped at SSF2's 4-player max) so `addCharacter` has a
+        // pre-allocated slot to fill live — the match's player containers are fixed-size
+        // at startGame, so a slot can't be grown afterward. The spare is marked
+        // exist=false + null character below, so startGame skips it (no ghost fighter).
+        let slots = (n + 1).min(4);
+
+        // a match already running is ended first: the engine's own start ignores a new game
+        // while one is in progress, so the spawn would answer as if it had happened and leave
+        // the old match playing. its own end-of-match path is used, then its stage data freed
+        if self.match_live() {
+            // the engine's own end of a game first: it stops the match's per-frame loop and
+            // its fighters' events. skipped, the old fighters kept polling the controller the
+            // new ones were handed (a one-frame tap was eaten) and their scripts kept throwing
+            let _ = self.eval("GC.stageData.endGame(true)");
+            crate::session::frame_wait(6, Duration::from_millis(1500));
+            if rate.is_some() { self.set_stage_rate(240.0); }
+            let _ = self.eval("MC.disposeAllMenus()");
+            let _ = self.eval("GC.endMatch()");
+            let _ = self.eval("GC.destroyStageData()");
+            crate::session::frame_wait(2, Duration::from_millis(400));
+        }
+        // (ending a match puts the game back on its own frame rate: raised again for the rest)
+        if rate.is_some() { self.set_stage_rate(240.0); }
+        // SPAWN: build a VERSUS Game with `slots` player slots, set player 0's character,
+        // queue stage+char0, load. (3rd arg = slot count → Game(slots, VERSUS).)
+        self.op(&format!("SPAWN\t{}\t{}\t{}", chars[0], stage, slots))?;
+
+        // Add players 1..N: each is an idle dummy — a human slot (so NO CPU AI) that
+        // simply never receives input (only player 0 is driven by the input injector),
+        // so it stands still. Set character (SETS = string set; SETP coerces to Number),
+        // queue its resources, then re-drive the load for them.
+        // (`PEPTIDE_SSF2_CPU_LEVEL=9` makes them computer players of that level instead, so they
+        // fight: a busy match to measure the game's own cost on)
+        let cpu = std::env::var("PEPTIDE_SSF2_CPU_LEVEL").ok().and_then(|v| v.parse::<u32>().ok()).filter(|l| (1..=9).contains(l));
+        for (i, ch) in chars.iter().enumerate().skip(1) {
+            let _ = self.op("GC"); let _ = self.op("GET\tcurrentGame"); let _ = self.op("GET\tPlayerSettings"); let _ = self.op(&format!("IDX\t{i}"));
+            let _ = self.op(&format!("SETS\tcharacter\t{ch}"));
+            match cpu {
+                Some(level) => { let _ = self.op("SETP\thuman\t0"); let _ = self.op(&format!("SETP\tlevel\t{level}")); }
+                None => { let _ = self.op("SETP\thuman\t1"); }
+            }
+            let _ = self.op("SETP\tcostume\t0");
+            let _ = self.op(&format!("QUEUE1\t{ch}"));
+        }
+        if n > 1 { let _ = self.op("MLOAD"); }
+
+        // Mark reserved spare slots [n..slots) as non-participating (exist=false, null
+        // character) so startGame's makePlayer loop skips them and the match doesn't count
+        // them as fighters. addCharacter later flips exist=true and fills one.
+        for i in n..slots {
+            let _ = self.op("GC"); let _ = self.op("GET\tcurrentGame"); let _ = self.op("GET\tPlayerSettings"); let _ = self.op(&format!("IDX\t{i}"));
+            let _ = self.op("SETP\texist\t0"); // character stays null from PlayerSetting.init() → startGame skips it
+        }
+
+        // Apply the FULL match config on the REAL config objects BEFORE startMatch reads
+        // them. Global rules live on Game.LevelData (GameSettings, lowercase slots); the
+        // per-player STOCK COUNT lives on each PlayerSetting.lives (the source startMatch
+        // inits from — Game.Lives is only a display mirror). Best-effort; never fail the
+        // spawn over a single setting. cur stays put across the SETPs.
+        let ut = if ms.time > 0 { 1 } else { 0 };
+        let team = if ms.team_damage { 1 } else { 0 };
+        let stam = if ms.using_stamina { 1 } else { 0 };
+        let _ = self.op("GC"); let _ = self.op("GET\tcurrentGame"); let _ = self.op("GET\tLevelData");
+        let _ = self.op(&format!("SETP\tlives\t{}", ms.lives));
+        let _ = self.op("SETP\tusingLives\t1");
+        let _ = self.op(&format!("SETP\ttime\t{}", ms.time));
+        let _ = self.op(&format!("SETP\tusingTime\t{ut}"));
+        let _ = self.op(&format!("SETP\tdamageRatio\t{}", ms.damage_ratio));
+        let _ = self.op(&format!("SETP\tteamDamage\t{team}"));
+        let _ = self.op(&format!("SETP\tusingStamina\t{stam}"));
+        let _ = self.op(&format!("SETP\tstartStamina\t{}", ms.start_stamina));
+        let _ = self.op(&format!("SETP\tstartDamage\t{}", ms.start_damage));
+        let _ = self.op(&format!("SETP\tsizeRatio\t{}", ms.size_ratio));
+        // per-player rules (lives = the real stock source; damage/start-damage)
+        for i in 0..n {
+            let _ = self.op("GC"); let _ = self.op("GET\tcurrentGame"); let _ = self.op("GET\tPlayerSettings"); let _ = self.op(&format!("IDX\t{i}"));
+            let _ = self.op(&format!("SETP\tlives\t{}", ms.lives));
+            let _ = self.op(&format!("SETP\tdamageRatio\t{}", ms.damage_ratio));
+            let _ = self.op(&format!("SETP\tstartDamage\t{}", ms.start_damage));
+        }
+        // items (best-effort; ItemFrequency on the Game)
+        let _ = self.op("GC"); let _ = self.op("GET\tcurrentGame");
+        let _ = self.op(&format!("SETP\tItemFrequency\t{}", ms.item_frequency));
+
+        // wait for the stage library to register (load-ready signal). More slack for
+        // multiplayer (extra character resources to decrypt/parse).
+        // checked each frame the game draws (its own clock), within the same overall allowance
+        let mut ready = false;
+        let deadline = std::time::Instant::now() + Duration::from_millis(400 * (40 + 15 * (n as u64 - 1)).max(40));
+        while std::time::Instant::now() < deadline {
+            crate::session::frame_wait(1, Duration::from_millis(400));
+            if self.op(&format!("CALLS\tgetLibraryMC\tstage_{stage}")).is_ok()
+                && self.op("READ").map(|r| r.contains("[object")).unwrap_or(false) { ready = true; break; }
+            // (re-navigating cur each poll; CALLS sets cur, READ reads it)
+            let _ = self.op("RM");
+        }
+        // the match starts at the game's own rate
+        if let Some(r) = rate { self.set_stage_rate(r); }
+        self.op("GO")?;
+
+        Ok(format!("spawn {} on {} (versus, {} player(s): lives={}, time={}, damage_ratio={}, loaded={ready})",
+                   chars.join(","), stage, n, ms.lives, ms.time, ms.damage_ratio))
     }
 }

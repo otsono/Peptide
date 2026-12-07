@@ -314,6 +314,19 @@ the home screen's corner, and the connection sits over the test page's side. the
 - **Test Project** -- the open project in a match: its animations down the side, each played
   in the running game on a press, Start match… with its fighter picked, Export, and the
   match's console beside them (`testDraw`).
+  the console runs the whole command vocabulary on both games: a command Peptide runs itself
+  (`info`, `hits`, `tick`, `await`, `move`, `record` and the rest) goes through
+  `bridge::run_host_side` on Fraymakers and `debug_target::run_command` on SSF2, the same as
+  `peptide tell`. a right-click on a fighter's button gives its quick actions (damage, KO,
+  reset, a hits watch; `fighterCmds`), and Cmd+K lists them too. the Hits panel under the
+  animations runs a `hits` watch on the fighter picked and lists each hit taken from its
+  reply (damage, the knockback the engine set, the state); it is a watch of so many frames,
+  not a feed that is always on. Run a script… (Cmd+K, the console's menu, or a file dropped on
+  the console) runs a file of commands one a line, `#` lines skipped, through the same path a
+  typed line takes (`gui::run_batch`, `@@batch:run:`, Stop is `@@batch:stop`).
+  everything the console is asked runs on one worker in the order asked (`gui::queue_job`), and
+  an eval's answer always reaches the console: a command Peptide runs itself first waits for
+  the answers still owed (`EVAL_OWED`), so it never reads an earlier line's.
   on macOS "Game on this page" shows the running game's own picture there, at the game's own
   rate: the next game started loads a small library (`src/frametap/`, built by its
   `build.sh` into the `frametap.dylib` kept beside it) that copies each frame the game
@@ -340,6 +353,8 @@ the home screen's corner, and the connection sits over the test page's side. the
   a click on the game plays the fighter by hand: the keyboard and the first controller go to it
   and nothing else in the app hears them until a click elsewhere or Escape, and the loop stands
   aside until its button is pressed again (`live_by_hand`, `live_hold`; the page's `LIVE_MAP`).
+  saving while Live is on starts it again, so the game reads the saved project and plays the
+  move with the new values (a stale Fraymakers session is forgotten, an SSF2 one refreshed).
   what is held is written to the fighter at the start of every frame and kept by frame.
   recording saves the match and rolls it back: put back to the state saved and played forward
   again in one step, each replayed frame given the controls it was given first, then compared
@@ -706,13 +721,37 @@ they follow the theme too. the rules:
 - **labels and fills** are one ink at fixed strengths (`--label` to `--label-4`, `--fill` to
   `--fill-3`, `--sep`), so they read on any surface. status colours (`--red`, `--yellow`,
   `--blue`, `--green`, `--orange`, `--purple`) double as the box kinds.
-- **type** is macOS points: 13 body, 12 callout, 11 labels, 15/17/22 titles. section labels are
-  sentence case, 11 semibold. monospace (`--mono`) only for code, values and frame numbers.
+- **type** is macOS points, written as tokens, never raw pixels: `--fs-caption` 10, `--fs-label` 11,
+  `--fs-callout` 12, `--fs-body` 13, `--fs-title3` 15, `--fs-title2` 17, `--fs-title1` 22, `--fs-large` 26
+  (only zoom-scaled text and the home screen's display type sit off the scale). weights are SF's own, also
+  tokens: `--w-regular`, `--w-medium` (controls), `--w-semibold` (labels, names), `--w-bold` (titles),
+  `--w-heavy` (display only). section labels are sentence case, 11 semibold. every control inherits the
+  app's font. monospace (`--mono`) only for code, values and frame numbers.
 - **shape**: a 4pt grid; radii nest (inner = outer minus the gap): window 20, panel 12, control 8,
   small 6, pill. controls are 22, 28 or 34 tall. symbol buttons are borderless; fields are a fill
   with a hairline and an accent focus ring; switches and slider knobs turn to glass while held.
 - **the editor's toolbar** has three groups: back and the library toggle with the animation's name
   (`edTitle`) leading, Draft / Game / Live in the middle, the view toggles and Save / Export trailing.
+  the stage preview, the test page and the converter use the same back button and groups.
+- **feedback**: something finished is a toast (`toast(text, kind)`), not a dialog; a dialog is for
+  a failure the user has to read or copy. the editor's console stays shut until an error (the check's
+  or the game's) and comes back for each new one. Cmd+K / Ctrl+K opens the command palette (`cmdkAll`
+  lists what it offers); a press held or a right click on undo / redo lists the steps (`histLabel`).
+- **pop-up buttons**: a `<select>` opens the app's glass menu (`selOpen`), the chosen item ticked and laid over
+  the button as macOS does; picking sends the select the usual `input` and `change` events, so write plain
+  selects with an `onchange` and they get this for free.
+  right-click menus and the panels menu (`ctxOpen`) take the same keys: arrows, Home / End, Enter, letters, Esc.
+- **dialogs**: every `.overlay` is handled in one place (`DLG_CANCEL`, `dlgWatch`): Esc cancels where it can be
+  left, Return presses the visible primary button, Tab stays inside, focus goes back after, and VoiceOver hears a
+  dialog named by its `h2`. a new dialog adds its cancel to `DLG_CANCEL` and needs nothing else. reopened, setup is
+  Settings (Cmd+, from the app menu, Ctrl+, elsewhere): every section at once, Cancel and Save.
+- **focus**: keyboard focus is one accent ring on every control (`:focus-visible`); fields keep their own.
+- **connection**: losing the game never blocks the app: the not-connected capsule shows the reconnect with Stop, and
+  only a failed reconnect opens a dialog. the game a session was on is the game it boots again (`engineName`):
+  closing SSF2 offers Boot SSF2, never Fraymakers.
+- **canvases** draw in the theme's colours: `tcRead` reads the tokens into `TC` and `TRAIL_PAPER` / `TRAIL_INK` /
+  `TRAIL_MUTED`, and runs again when the theme changes. draw with those (`tcA(alpha)` for the ink at an alpha), never a
+  literal colour, so light mode follows. box hues (`ED_HUE`) stay as they are.
 - **motion** is a spring (`--spring`): menus and sheets grow out of where they open, a segmented
   control's choice is one lozenge that slides (`segSync`), presses squash and spring back, glass
   catches a light where the pointer is, and a panel that docks, floats, opens or makes room morphs
