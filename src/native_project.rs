@@ -147,12 +147,12 @@ pub fn import(mut opts: ConvertOptions) -> Result<ConversionSummary> {
         std::fs::create_dir_all(&source)?;
         let mut classes = 0;
         for block in &swf.abc_blocks {
-            let Ok(abc) = ssf2_converter::abc_parser::parse(block) else { continue };
-            for class in &abc.classes {
+            let Ok(found) = ssf2_converter::as3_source::classes(block) else { continue };
+            for class in found {
                 let name: String = class.name.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' }).collect();
                 if name.is_empty() { continue; }
                 let file = source.join(format!("{name}.hx"));
-                std::fs::write(&file, crate::ssf2::class_text(&abc, class))?;
+                std::fs::write(&file, &class.text)?;
                 std::fs::write(format!("{}.meta", file.display()), serde_json::to_string_pretty(&json!({
                     "export": false, "guid": ssf2_converter::uuid_gen::det_uuid(&format!("source:{}", class.name)), "id": format!("source_{name}"),
                     "language": "as3", "pluginMetadata": {}, "plugins": [], "tags": ["ssf2"], "version": 1 }))?)?;
@@ -189,7 +189,9 @@ fn stamp_of(files: &[PathBuf]) -> String {
     files.sort();
     files.iter().map(|f| format!("{}:{}:{}", f.display(), f.metadata().map(|m| m.len()).unwrap_or(0),
         f.metadata().and_then(|m| m.modified()).ok().and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_millis())))
-        .chain([env!("CARGO_PKG_VERSION").to_string()]).collect::<Vec<_>>().join("|")
+        // (and the Peptide that made it: a build of the same version can make it differently)
+        .chain([env!("CARGO_PKG_VERSION").to_string(), std::env::current_exe().ok().and_then(|e| e.metadata().ok()).map(|m| format!("{}:{:?}", m.len(), m.modified().ok())).unwrap_or_default()])
+        .collect::<Vec<_>>().join("|")
 }
 
 /// the fighters a project native to SSF2 keeps stats for: the ids its package knows them by.
@@ -208,6 +210,10 @@ pub struct Ssf2Package {
     pub written: ssf2_converter::declared_write::Written,
     /// the nested clips set to play other than by their own scripts (`clip_write`)
     pub played: Vec<String>,
+    /// what the project's own ActionScript (`.as` files in its scripts) changed in the package's code
+    pub code: Vec<String>,
+    /// what the plugins the project uses put in (`plugins`)
+    pub plugins: Vec<String>,
     /// false when the one from before was still current
     pub made: bool,
 }
@@ -287,7 +293,14 @@ pub fn for_ssf2(project: &Path) -> Result<Ssf2Package> {
     inputs.push(source.clone());
     // (and how its clips are set to play)
     inputs.push(dir.join(TAG));
-    let stamp = stamp_of(&inputs);
+    // (and what the plugins it uses read: its scripts and entities)
+    for (folder, ext) in [("library/scripts", "hx"), ("library/entities", "entity")] { crate::trail_view::walk(&dir.join(folder), ext, &mut inputs); }
+    // (and its own ActionScript)
+    let mut own = Vec::new();
+    crate::trail_view::walk(&dir.join("library/scripts"), "as", &mut own);
+    inputs.extend(own.iter().cloned());
+    // (and the plugins' own code, built into Peptide)
+    let stamp = format!("{} {}", stamp_of(&inputs), crate::plugins::digest());
     let report = out_dir.join("written.json");
     if out.exists() && std::fs::read_to_string(out_dir.join("stamp")).ok().as_deref() == Some(stamp.as_str()) {
         let written = std::fs::read_to_string(&report).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).map(|v| ssf2_converter::declared_write::Written {
@@ -296,7 +309,11 @@ pub fn for_ssf2(project: &Path) -> Result<Ssf2Package> {
         }).unwrap_or_default();
         let played = std::fs::read_to_string(&report).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok())
             .and_then(|v| serde_json::from_value(v["played"].clone()).ok()).unwrap_or_default();
-        return Ok(Ssf2Package { path: out, written, played, made: false });
+        let plugins = std::fs::read_to_string(&report).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok())
+            .and_then(|v| serde_json::from_value(v["plugins"].clone()).ok()).unwrap_or_default();
+        let code = std::fs::read_to_string(&report).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok())
+            .and_then(|v| serde_json::from_value(v["code"].clone()).ok()).unwrap_or_default();
+        return Ok(Ssf2Package { path: out, written, played, code, plugins, made: false });
     }
     let raw = std::fs::read(&source)?;
     let mut swf = ssf2_converter::ssf::decompress(&raw)?;
@@ -328,15 +345,38 @@ pub fn for_ssf2(project: &Path) -> Result<Ssf2Package> {
     // its clips, played as the project sets them
     let defs: Vec<ssf2_converter::clip_frames::ClipDef> = clip_defs(dir).into_values().collect();
     let (swf, played) = ssf2_converter::clip_write::write_plays(&swf, &defs).context("setting how the package's clips play")?;
+    // the project's own ActionScript compiled in: a class the package has takes the members a file states,
+    // a class it has not is added (before the plugins, which start from the fighters' own code as it then is)
+    let mut code = Vec::new();
+    let swf = if own.is_empty() { swf } else {
+        let sources = own.iter().map(|f| Ok(as3c::Source { path: f.strip_prefix(dir).unwrap_or(f).display().to_string(), text: std::fs::read_to_string(f)? }))
+            .collect::<Result<Vec<_>>>()?;
+        let (swf, changed) = as3c::into_package(&swf, &sources).context("compiling the project's ActionScript into the package")?;
+        code.extend(changed.replaced.iter().map(|m| format!("replaced {m}")));
+        code.extend(changed.added.iter().map(|m| format!("added {m}")));
+        code.extend(changed.classes.iter().map(|c| format!("added class {c}")));
+        swf
+    };
+    // the plugins the project uses, their SSF2 halves compiled in
+    let mut plugins = Vec::new();
+    let (swf, trail) = match crate::plugins::trail_into_ssf2(dir, &swf).context("putting the trail in the package")? {
+        Some((swf, t)) => {
+            plugins.push(format!("trail: {} moves, started from {}", t.moves, t.hooked.join(", ")));
+            (swf, Some(t))
+        }
+        None => (swf, None),
+    };
     // (nothing changed: the package as it came, byte for byte)
-    let bytes = if written.changed.is_empty() && played.is_empty() { raw } else { ssf2_converter::ssf::rewrap(&raw, &swf) };
+    let bytes = if written.changed.is_empty() && played.is_empty() && own.is_empty() && trail.is_none() { raw } else { ssf2_converter::ssf::rewrap(&raw, &swf) };
     std::fs::create_dir_all(&out_dir)?;
     std::fs::write(&out, bytes)?;
     let mut said = serde_json::to_value(&written)?;
     said["played"] = json!(played);
+    said["code"] = json!(code);
+    said["plugins"] = json!(plugins);
     std::fs::write(&report, serde_json::to_string_pretty(&said)?)?;
     std::fs::write(out_dir.join("stamp"), &stamp)?;
-    Ok(Ssf2Package { path: out, written, played, made: true })
+    Ok(Ssf2Package { path: out, written, played, code, plugins, made: true })
 }
 
 /// a project native to SSF2 exported: its package, built as `for_ssf2` builds it, put in the
@@ -407,11 +447,11 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("peptide-can-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         // a Fraymakers project: no nested clips
-        assert_eq!(super::can(&dir)["nestedClips"], false);
+        assert!(!super::can(&dir)["nestedClips"]);
         assert!(super::require(&dir, "nestedClips").is_err());
         // a project kept as an SSF2 package: nested clips are the package's own
         std::fs::write(dir.join(super::TAG), r#"{ "native": "ssf2", "source": "source/a.ssf" }"#).unwrap();
-        assert_eq!(super::can(&dir)["nestedClips"], true);
+        assert!(super::can(&dir)["nestedClips"]);
         assert!(super::require(&dir, "nestedClips").is_ok());
         let _ = std::fs::remove_dir_all(&dir);
     }

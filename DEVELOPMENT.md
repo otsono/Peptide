@@ -112,6 +112,7 @@ peptide/  (repo root — Cargo workspace; the `peptide` binary is the product)
 │   ├── trail_engine.rs        `peptide trail-render`: the game draws a listed trail's move with its own display classes, frame by frame
 │   ├── trail_harness.hsx      what that render runs inside the game: a stand-in match and a picture-only fighter for the trail scripts
 │   ├── trail_stage.rs         the blank stage the kept game's match is on, written out as a FrayTools project
+│   ├── plugins.rs             the plugins built into peptide (`plugins/`), and putting the trail into an SSF2 package as it is published
 │   ├── ui.rs / bridge.rs      ratatui TUI + headless TCP runtime + the launcher
 │   ├── manifest.rs            engine-symbol dependency table (doctor preflight)
 │   ├── fraytools.rs           FrayTools driver (export / render / harness)
@@ -127,7 +128,8 @@ peptide/  (repo root — Cargo workspace; the `peptide` binary is the product)
 │   │   ├── swf_timeline.rs    display list frame by frame — the ONE reader, shared by the
 │   │   │                      character and stage paths (matrix, ratio, blend, alpha, visibility)
 │   │   ├── abc_parser.rs      AVM2/ABC bytecode parser + semantic extractors (~2650 LOC)
-│   │   ├── decompiler.rs      ABC bytecode → Haxe-ish source (~2050 LOC)
+│   │   ├── decompiler.rs      ABC bytecode → Haxe-ish source, or ActionScript (`as_is`)
+│   │   ├── as3_source.rs      a package's classes written out whole as ActionScript
 │   │   ├── model/             the source model and its decompiler (see §5.3)
 │   │   ├── compile/           the native writer: the model's trees as Fraymakers code (see §5.3)
 │   │   ├── emit/              each object's script, filled into its skeleton (see §5.3)
@@ -145,6 +147,7 @@ peptide/  (repo root — Cargo workspace; the `peptide` binary is the product)
 │   │   │                       empty out invisible ones, fold runs of identical keyframes
 │   │   ├── haxe_gen.rs         Top-level output orchestrator — writes the whole package
 │   │   ├── fraytools_project.rs  Emits the `<name>.fraytools` project file
+│   │   ├── package_code.rs    adds compiled code and pictures to an SSF2 package, and a call to it from a class's method
 │   │   ├── fraytools_transform.rs  Shared FrayTools transform/coordinate helpers
 │   │   ├── project.rs         Shared project / manifest structs
 │   │   ├── uuid_gen.rs         Deterministic UUID v5 generation
@@ -153,6 +156,15 @@ peptide/  (repo root — Cargo workspace; the `peptide` binary is the product)
 │   │   ├── commands.jsonc      universal SSF2 → FM API command conversions
 │   │   └── character/          animations.jsonc / stats.jsonc / hitbox_stats.jsonc
 │   └── tests/                 integration + golden tests
+│
+├── crates/as3-parser/         the ActionScript 3 parser (hydroper/as3parser, vendored so it builds on stable rust)
+├── crates/as3c/               peptide's AS3 compiler: source to an ABC block a package can carry, or into one it
+│                              already has (`src/transplant.rs`). `src/air.rs` runs classes in the installed game's
+│                              AIR runtime, for tests that check what compiled code does
+│
+├── plugins/                   features a project takes into its library, each in two halves kept line for line:
+│   └── trail/                 `fraymakers/` (hscript, taken as is) and `ssf2/` (AS3, compiled into the package
+│                              as it is published). see `plugins/trail/README.md`
 │
 ├── crates/fra-pack/           package `fra_pack`: the .fra builder, from a library in memory
 │                              (the Lazy Town Exporter plugin builds the same crate for FrayTools)
@@ -332,10 +344,16 @@ the home screen's corner, and the connection sits over the test page's side. the
   `build.sh` into the `frametap.dylib` kept beside it) that copies each frame the game
   presents into a surface on the graphics card, and a native layer over the page shows that
   surface (`src/game_view.rs`, `@@game:tap:`, `@@game:view:`). nothing of the game is patched
-  for it. on windows the same switch takes the running game's own window into Peptide's, as
-  a child laid over that place, and gives it back as it was when the view goes or Peptide
-  closes: it is still the game's window, so it takes keys as it always does. off, and on
-  linux, the game keeps to its own window.
+  for it. the library posts `peptide.frametap` as each frame is copied and Peptide wakes on it
+  (`PEPTIDE_GAME_VIEW_LATENCY=1` prints how long after the game presents a frame it reaches the
+  layer). on windows and linux (X11, `src/game_view_x11.rs`) the same switch takes the running
+  game's own window into Peptide's, as a child laid over that place, and gives it back as it was
+  when the view goes or Peptide closes: it is still the game's window, so it takes keys as it
+  always does. a child always lies over the page, so while glass, a menu or a dialog lies over
+  the game (`cover` in the view's `@@game:view:`) its window steps out to just under Peptide's
+  at the same place and the page shows it as captured (windows: `PrintWindow` paced on the
+  screen's composition; linux: the composite extension, paced on the game's own damage events),
+  at `peptidelens://cover/<n>`. off, the game keeps to its own window.
   the editor's stage has a third way to show the open animation beside Draft and Game (macOS):
   Live plays it for real in the editor's own game, over and over, the project as it is on
   disk with the game's physics on and a second fighter stood in front to be
@@ -379,7 +397,9 @@ the home screen's corner, and the connection sits over the test page's side. the
   differs is its code, and `peptide.json` in its folder says which game it is native to
   (`src/native_project.rs`). `peptide import <file.ssf>` (the import screen's first choice) makes
   one native to SSF2: the structure converted, the package's own classes as its scripts
-  (`library/scripts/Source`, read-only for now), what the package declares as numbers
+  (`library/scripts/Source`, each class written out whole as ActionScript by
+  `ssf2_converter::as3_source`: package, imports, typed fields with their starting values,
+  signatures, bodies; for reading, and a start for a `.as` file, see SSF2 export), what the package declares as numbers
   (`library/stats/<fighter>.json`: its stats, each attack's boxes, each projectile's, in the
   package's own names and units, written by `ssf2_converter::declared`), and the package kept in
   `source/`. code and stats are translated only when the project is published for Fraymakers:
@@ -387,7 +407,21 @@ the home screen's corner, and the connection sits over the test page's side. the
   from the kept package, the stats from the project's files; kept in `build/translated` and done
   again when either changes), and packs that. `peptide convert` makes one native to Fraymakers, its code
   translated at once, to be edited as Fraymakers scripts. Live in a project native to SSF2 plays
-  in SSF2 only; one native to Fraymakers starts in Fraymakers.
+  in SSF2 only; one native to Fraymakers starts in Fraymakers. there SSF2 is asked for a move by
+  the name it had in the package, read from the `conversion_stats.json` beside the project
+  (`ssf2_label_in`), and starts it as an attack: a move it won't start (standing, a revival) says so
+  in the status line, to be played by hand. Game in a project native to SSF2 is drawn by SSF2
+  (`render_ssf2`): the match's fighter is posed on each frame of the clip the animation is in its
+  package (`clip_frames` in `conversion_stats.json`, so an older import is asked to be imported
+  again) and drawn alone, in the colours its art is stored in. the page dresses those frames as it
+  dresses the project's pictures (`gameTint`, `palSwap`), so Game wears the costume Draft and the
+  Palette panel show. nested clips inside a frame stay on their first frame, and other objects'
+  animations are drawn in Draft. a frame either game drew is put on the stage by its origin, in the
+  box Draft frames the move in, so it lines up with Draft and the boxes. Live and Game share one start-up
+  (`game_up`), and Game reuses the match when the project hasn't changed. in a project native to
+  Fraymakers Game draws the trail kit's trails, so it is off without the kit (`trailGameWhyNot`). on macOS the game lies under the page, which turns see-through over it
+  (`holed`, on the page's root, `#screen-trail` and `#dk-root` too). a session whose game has
+  exited is not kept: `pid_alive` counts a game its session has not reaped as gone.
 - **SSF2 export** -- a project native to SSF2 publishes as its own package: `peptide ssf2 export
   <project.fraytools> [-o out.ssf]`, the editor's Export (into the project's `export/`), and SSF2
   Live all go through `native_project::for_ssf2`. only what differs from what the package
@@ -397,7 +431,15 @@ the home screen's corner, and the connection sits over the test page's side. the
   handlers moved to match). the result is read back and has to match the project. it is kept in
   `build/ssf2` and made again only when the package or a stats file changes, so an unchanged
   project costs nothing and a changed one about 25 ms. a value with no instruction of its own
-  (worked out from others, or new to the file) is reported, not written.
+  (worked out from others, or new to the file) is reported, not written. the project's own
+  ActionScript (`.as` files anywhere under `library/scripts`) is compiled in by `as3c::into_package`:
+  a class the package has takes the members a file states (a method in place of its own, keeping
+  its signature; a constant field's value; anything new added) and keeps the rest, its constructor
+  too unless the file states one. so a file holds only what it changes. a new `override` takes
+  the signature of what it overrides; a member a class under it already has (not as an override)
+  is refused, as the game would refuse it. a class the package hasn't is added.
+  `crates/as3c/tests/transplant_packages.rs` puts a change into every fighter and stage package of the
+  installed game and runs it there. this runs before the plugins, so they start from the code as edited.
 - **SSF2 Live on a project's package** -- the session is started with the package in the slot the
   game's inventory names for that fighter, in the game's own container (`ssf2::live_swap`). the
   game reads packages as it starts, and builds every match from what it read then: a kept game
@@ -408,7 +450,11 @@ the home screen's corner, and the connection sits over the test page's side. the
   left alone: its copy is the one that runs) and gives each class `__pg` / `__ps`, which the
   interpreter falls back to for members the class keeps in its own namespaces. a method runs as
   it is until a script is kept under its key (`abc_inject::hook_key`). `ssf2 decompile --source`
-  writes the source's own calls, not the Fraymakers names the converter writes.
+  writes the source's own calls as ActionScript, not the Fraymakers names the converter writes;
+  with no method named it prints each matching class whole, as the import writes it.
+  `crates/as3c/tests/written_source.rs` holds every class the game ships to parsing, and
+  `transplant_packages.rs` compiles each fighter's and stage's main class back from its written
+  source and runs it beside the shipped one: the same outcome, the same public fields.
 - **Import from SSF2** -- run a conversion in-process (a worker thread
   calling `run_conversion`), with a progress bar and a result panel.
 - **the editor** -- what a project opens in. its menus hold what were screens of their own:
@@ -437,9 +483,14 @@ the home screen's corner, and the connection sits over the test page's side. the
   mode at its `originalBGWidth`/`Height`) repeats across the view (`stageBgs`, `stageBgDraw`). on a stage the picture pans at any zoom, by a drag
   on empty stage or the wheel, so the layers slide against each other as in the game.
   open a `.fraytools` project and work on its animations the way
-  FrayTools does, on the project's own files. the stage sits in the middle and five panels dock
-  round it: Library, Timeline, Properties, Script, Console. each has a title bar with a small x
-  beside its name to close it: drag the bar onto one of
+  FrayTools does, on the project's own files. the stage sits in the middle and the panels dock
+  round it: Library, Animations, Timeline, Properties, Script, Console, Palette. a panel's bar is
+  a row of tabs, each with a small x to close it, and panels stack as tabs of one place
+  (`s.stacks`, Library and Animations to begin with; `dkStack`, `dkUnstack`, `dkBarsDraw`). with
+  more than one, the shown tab sits on a glass lozenge that slides to the tab picked (`dkThumbs`)
+  as the panel's body comes up (`dkFrontIn`). a tab dragged out of the bar takes that panel
+  alone, and a tab let go over another panel's bar flows into a tab opened there and is that
+  stack's shown tab; the bar round the tabs moves the whole stack. drag the bar onto one of
   the lines that light up to dock the panel there (left, right or bottom, at any place among
   the panels already there), or anywhere else to give it a window of its own; double-click
   it, or the icon in it, to pop it out and put it back. the edges between panels and the stage,
@@ -450,7 +501,8 @@ the home screen's corner, and the connection sits over the test page's side. the
   bar carries File and Edit beside View with the same choices (`appMenu`); `PEPTIDE_MENU_CHECK=1` prints what the menu holds and chooses an item, for a
   run with nobody at the mouse); each of those can put every panel back. where they are is
   remembered. the timeline, the stage and the script each have a size of their own: Ctrl (or a
-  pinch) and the wheel over one changes it, and so does the small "- 100% +" beside it; zoomed
+  pinch) and the wheel over one changes it, and so does the small "- 100% +" beside it; the stage
+  and the palette zoom about the pointer (`stageZoomAt`), the buttons about the middle; zoomed
   in, the wheel moves the stage's picture. the screen says nothing a hand does not need: no
   counts, paths or how-to lines, and the status line only says what is happening or wrong.
   the Console lists what the script check found and what the game reported; an
@@ -508,7 +560,10 @@ the home screen's corner, and the connection sits over the test page's side. the
   (`native_project::require`). a feature the formats differ on gets its row there first.
   pictures dragged from the library (one, or a folder of them) or dropped from the desktop onto the
   timeline or the stage become a new picture layer from that frame, a keyframe each, shown for the
-  GIF's own timing or every n frames, asked in a popover (`edPlaceAsk`, `edPlacePictures`). FrayTools
+  GIF's own timing or every n frames, asked in a popover only when there are several
+  (`edPlaceAsk`, `edPlacePictures`); one picture goes on over the frames of the picture it lands
+  on, else one frame. a folder holding several pictures of its own is a run of frames as a movie
+  clip is, and shows the same icon as the package's clips (`TRAIL_ICONS.clip`, `libPics`). FrayTools
   plays a sound from a frame script, so the timeline's Sounds lane shows each `AudioClip.play` line
   as a clip as long as the sound (`sndClips`); a sound dropped on it becomes such a line on that
   frame, in the plain api (`self.getResource().getContent`), and a clip dragged or deleted moves
@@ -578,8 +633,10 @@ the home screen's corner, and the connection sits over the test page's side. the
   keyframe a block, hollow where it shows nothing, with the layer's eye and lock. dragging
   along the ruler scrubs. dragging across a layer's frames picks every keyframe the sweep
   touches, on every lane from the one pressed to the one under the pointer (cmd or shift adds
-  to what is picked). a press on a layer's name picks the layer and all its keyframes, and the
-  name dragged up or down moves the layer there in the file's order (`edLayerPlace`). what is
+  to what is picked). a press on a layer's name picks the layer and all its keyframes (cmd adds
+  the layer to those picked or takes it out, shift picks every layer from the last one picked,
+  `edLayerPick`, `edLaysPicked`), and the name dragged up or down moves the layer there in the
+  file's order, the other layers picked with it going along as one block (`edLayersPlace`). what is
   picked is copied, cut, pasted at the playhead, moved or deleted together; the copy is kept
   across animations and shared with the editor's other windows. one layer's keyframes go into
   the selected layer when it is their kind and into a new layer made under it when it is not;
@@ -621,8 +678,8 @@ the home screen's corner, and the connection sits over the test page's side. the
   (`content_like`). on the timeline a press picks a keyframe, cmd adds one to the
   picked and shift takes the run from the last one picked. they copy and paste in at the
   playhead (cmd/ctrl + C, V; with shift the paste takes the place of as many frames), change
-  places with a neighbour (alt + arrows, or a picked one dragged along its lane) and delete
-  together (`edKeyCopy`, `edKeyPaste`, `edKeyMove`,
+  places with a neighbour (alt + arrows), drag along the frames together, on every layer they are picked on, and
+  delete together (`edKeyCopy`, `edKeyPaste`, `edKeyMove`, `edKeysShift`,
   `edKeysRemove`). Project settings (File menu) shows in Properties the
   project file's frame rate and publish folders and the manifest's package id and content,
   each with the scripts it names, changed in those files' text (`edProjectProps`).
@@ -733,6 +790,58 @@ they follow the theme too. the rules:
 - **the editor's toolbar** has three groups: back and the library toggle with the animation's name
   (`edTitle`) leading, Draft / Game / Live in the middle, the view toggles and Save / Export trailing.
   the stage preview, the test page and the converter use the same back button and groups.
+- **pages without a stage** (the converter, the test page) sit on `--ambient`, a lit backdrop for their glass to
+  lift: the converter's form is one glass sheet, the test page's side a floating panel, what is typed a capsule.
+- **glass moves like a liquid**: a segmented choice (and a row of name-only `.pick-card`s) is one lozenge that
+  stretches as it slides (`segSync`); a menu grows out of the point it was asked from; a control on glass swells and
+  lights when pressed, where a solid one squashes. a panel dragged rides in a drop of glass (`dkCarry`, `dkLiquid`):
+  the panel itself goes into `#dk-carrier`, kept at its own size and scaled as one to the drop's shape. lifted, it is a small
+  drop; pulled clear, it grows back to the panel's size, and over any place it can go it draws in to the drop again
+  (`sl.big`, sprung on `g.over`). the room it left is a gap (`DK.gaps`) that closes as the panels beside it flow in. the
+  places it can go are dark wells; held over one a moment, the panels there part and the gap is a pool of glass that
+  the drop leans into (`dkGapOpen`); let go over one before that moment has passed, as a quick flick does, it opens then and the drop goes there. held over another panel's tabs, a tab opens there (`dkJoinOpen`) and the drop reaches up into it; let go there, it flows into that tab as the panel draws in to it. let go elsewhere, the drop fills the pool with the panel growing in it, and the panel is handed over at
+  the size it is drawn at (`dkLet`). gaps move by
+  their share of the column (`dkFlowApply`), so panels reflow for real and nothing is stretched; an emptied or filled
+  column folds the same way (`DK.zf`). every flow is a critically damped spring from rest (`flowEase`). nothing bounces.
+- **everything carried rides the same glass** (`lqLift`, with `lqPress` for the press that becomes a drag): a layer
+  (its whole row, name and frames, carried up and down the lanes as the others part to make room; layers picked
+  together go as one stack of rows), the picked keyframes on every layer at once (carried as one along whole frames,
+  `keysLift`; let go they take the place of what is on those frames and leave empty frames where they were,
+  `edKeysShift`, `edLayOver`) and a file of the library (it goes on any frame of a layer that takes its kind, a picture
+  an image layer and a sound a script layer or the Sounds lane, `libTakes`; over a picture already there it takes its
+  place and pose). the glass is as thick as the drop is big (`thk`), so a keyframe's is a thin sliver and a panel's
+  a deep lens. the caller says where it may go (`aim`), what letting go
+  there does (`drop`) and what has moved under it (`stale`); the drop, its springs (`lqDropStep`) and the places it
+  joins (`lqPlace`) are shared with the dock's carry. what a drop changes is a step of undo, and nothing on the page is
+  selected as text while something is carried (`lq-busy`). a new thing that can be dragged uses `lqLift`, never its own
+  ghost or drop line, so the motion stays one design as the editor grows.
+- **resizing is held by a glass handle** (`DKG`, detached layout): a pill rides the gap under the pointer
+  (`dkgOver`), stretches with its speed and tints when pressed (`dkgHold`), and the panels on either side squeeze
+  like a balloon, trailing the pointer by its speed and springing back past their place on release (`dkgFrame`).
+  none of it moves under reduced motion.
+- **moves shown, not jumped** (`flipTake`, `flipPlay`): a change that redraws the timeline at once, undo and redo,
+  slides each layer and keyframe still there from where it was to where it is now on the spring, and grows in each one
+  that is new.
+- **liquid glass** (`lqDraw`): the drop and the gaps are one body in one shader. each is a rounded box and they are
+  joined with a polynomial smooth minimum of their distance fields, so a filleted neck grows as they near, thins as they
+  part and snaps. the join's reach shrinks while two still overlap, so they don't swell. holding the panel, the drop is a rim of glass round it
+  (`hollow`); elsewhere it is clear and bends what is under it; the gaps are translucent glass over the live page, and so is the drop over any column that has moved
+  since the page was pictured. on landing the two become one glass and let go of the panel.
+- **the lens** (`src/lens.rs`): the dragged glass bends what is under it, the same on every system. a web
+  view cannot read back what it painted, so as a panel is lifted the app takes a picture of the page at its own size, read off the main thread (`@@lens:snap`;
+  WKWebView, WebView2 and WebKitGTK each have their own call) and hands it over at `peptidelens://snap/<n>` as RGBA
+  rows. the liquid shader lays the stage's own canvas over it (it keeps moving) and bends the lot: the rim pulls in what
+  lies past the edge, the middle magnifies a little, colours part at the rim, light catches the top edge. where the
+  game lies under the glass the app hands over that part of each frame (`@@lens:game:`, `peptidelens://game/<n>`).
+  `PEPTIDE_LENS_DEBUG=1` logs each picture and what was asked for.
+- **the project's colours**: the open project's fighter or stage gives the app two hues (`tintFrom`, `--tint-a`/`--tint-b`)
+  that the backdrop and the home veil take on; the glass keeps its own colour. the glass rim catches the pointer's light (`.glint`).
+- **home's top** (`homeStage`): the library's newest stage plays behind the name and its newest fighter idles in front,
+  each drifting with the pointer at its own depth, with the project opened last a press away. a library with neither
+  keeps the wall of pictures.
+- **moments**: a hit sends a ripple and sparks out from the fighter's chip with its damage rising off it (`fxHit`), a KO shakes the test
+  page, and a conversion's pictures fly in and assemble before the fighter steps out (`convReveal`). all of it is
+  skipped when motion is turned down (`MOTION_OK`).
 - **feedback**: something finished is a toast (`toast(text, kind)`), not a dialog; a dialog is for
   a failure the user has to read or copy. the editor's console stays shut until an error (the check's
   or the game's) and comes back for each new one. Cmd+K / Ctrl+K opens the command palette (`cmdkAll`
@@ -749,6 +858,18 @@ they follow the theme too. the rules:
 - **connection**: losing the game never blocks the app: the not-connected capsule shows the reconnect with Stop, and
   only a failed reconnect opens a dialog. the game a session was on is the game it boots again (`engineName`):
   closing SSF2 offers Boot SSF2, never Fraymakers.
+- **motion**: three springs and one ease, as tokens (`--spring`, `--spring-soft`, `--spring-bouncy`, `--ease-out`, with
+  `--dur-*`): real damped springs sampled into `linear()`, beziers where an engine has none. script-run animations take the
+  same curves through `ease(name)` and `moveBy`. a fresh list comes in one after another (`stagger`). going between
+  screens from something the user pressed is `screenGo`: it slides the way it is going and a pressed card grows into the
+  screen it opens (view transitions); code that reads the screen right after switching it calls `showScreen`, which is
+  instant. everything checks `MOTION_OK()` or has a reduced-motion rule.
+- **fighters on their own**: `@@sprite:<project>` returns the main entity's `stand` (the animation Fraymakers plays while
+  a fighter stands; else its first) with its pictures and base costume, and `spritePlay` draws it at sixty frames a second
+  on any canvas. the newest home card plays it, any other card on hover, and a finished conversion shows its fighter.
+  a project with a stage and no character returns its scene instead (`stage_scene`): the animation its manifest renders
+  it by, its camera box, and the backgrounds its stats list. `spriteScene` frames it as the game opens on it, and a stage's
+  card shows that standing still and plays it on hover.
 - **canvases** draw in the theme's colours: `tcRead` reads the tokens into `TC` and `TRAIL_PAPER` / `TRAIL_INK` /
   `TRAIL_MUTED`, and runs again when the theme changes. draw with those (`tcA(alpha)` for the ink at an alpha), never a
   literal colour, so light mode follows. box hues (`ED_HUE`) stay as they are.
@@ -760,7 +881,9 @@ they follow the theme too. the rules:
 - **appearance** is a pref (`peptide.look`, set in Settings > Appearance, `lookApply`): theme
   (dark, light, system), panels (detached: the stage fills the window and everything floats over it on
   glass, the toolbar, the side panes and the timeline between them (a pane's contents are see-through, so
-  the stage shows through it); the picture is centred in the opening they leave (`stageClear`), and in
+  the stage shows through it, and each pane is shaped as a folder by `dkCut`: its tabs and buttons on a
+  tab of glass, the bar beside them faint glass (a mask), the slot it is docked in, so a pane reads as
+  something to pick up); the picture is centred in the opening they leave (`stageClear`), and in
   Live on macOS the game is sharp in the opening with a blurred, enlarged copy of it filling the stage
   behind the glass (`game_view::surround`); attached: the panes sit flush beside the stage with
   hairlines) and transparency (glass, or reduced: every glass solid, as the
@@ -1022,7 +1145,20 @@ fighter's stance clip's is the animation.
 body doesn't advance the counter (SSF2 mutates arrays mid-iteration via `splice`); it only
 touches loops missing the advance. `decompile_method` / `decompile_closure` are the entry
 points; `lookup_api` is a small inline SSF2 → FM table used during decompilation, distinct from
-the JSONC rewriter in `api_mappings`.
+the JSONC rewriter in `api_mappings`. a literal kept in a local stays in it, so a change made
+through the local reaches every read; it is put back where it is read only when that is its one
+read, outside any loop or closure (`inline_single_reads`).
+
+inside `as_is` it writes ActionScript instead: the source's own operators and tests, brackets
+only where precedence needs them, no host helpers, `new Vector.<T>()`, `as`/`is`, `super(...)` as
+a call, every literal kept in its local, `x += v`, `else if`, a counted `while` as a `for`, `for in` / `for each`,
+and locals declared where first written. `this.` is dropped before a call and before a member the
+class or an ancestor in the package declares, unless a local or parameter has the name. a literal
+or a `&&`/`||` test longer than a line is broken over lines. the loop guard the host form adds is
+not used.
+`statements` / `render_body` give a body this way, writes nothing reads left out; `as3_source`
+builds each class from them, putting the field values a constructor or static setup sets first
+back onto the fields.
 
 #### `model/` (the source model)
 reads a package once, in the source's own shape, for the native writer to translate (see
@@ -1050,6 +1186,12 @@ functions, and every API call the engine's own. there is one path and no fallbac
 the writer has no plain form for is left out with a `// (not ported: <why>)` comment where it
 stood and listed in that object's gaps; a writer failure that isn't a statement (a structural
 problem) fails the conversion.
+
+it writes code the way a person would: an operand is bracketed only where the host's own
+operator order needs it (`binding`, which is not the source's: `%` binds tighter than `*` and
+`&` than `==` there), an `else` holding one `if` is `else if`, and `x = x + v` is `x += v` when
+`v` is one term. a call row that brackets a slot, `({0})`, gets the value bracketed only when it
+needs to be.
 
 `runtime/` holds the API's tables and the skeletons every script is filled from:
 

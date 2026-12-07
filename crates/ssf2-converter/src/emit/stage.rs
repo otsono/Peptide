@@ -124,7 +124,7 @@ pub fn stage(model: &crate::stage_parser::StageModel, dir: &Path, input: &StageI
     let frames = src.sprites.get(&sym).map(|s| s.frame_count as u32).unwrap_or(1).max(1);
     let pieces: Vec<Piece> = entity_animations(&entity).contains(input.anim).then(|| Piece {
         fm_name: input.anim.to_string(), label: String::new(), sym, from: 1, frames, head: 0,
-        reversed: false, borrowed: false, item_box: Vec::new(), on: None,
+        borrowed: false, item_box: Vec::new(), on: None,
     }).into_iter().collect();
     let scaling = &crate::mappings::character_stats().scaling;
     let units = Units { size: model.scale, speed: scaling.velocity_scale(), item_toss: scaling.item_toss_speed, toss_angle: scaling.item_toss_angle, toss_frame: scaling.item_toss_frame, accel: scaling.accel_scale() };
@@ -435,7 +435,7 @@ fn object_pieces(src: &SourceModel, entity: &Path, root: u16) -> (Vec<Piece>, Ve
         if !root_label {
             if let Some((sym, from, span, label)) = in_stance(name) {
                 let frames = (*len / 2).min(span.max(1)).max(1);
-                pieces.push(Piece { fm_name: name.clone(), label, sym, from, frames, head: 0, reversed: false, borrowed: false, item_box: Vec::new(), on: None });
+                pieces.push(Piece { fm_name: name.clone(), label, sym, from, frames, head: 0, borrowed: false, item_box: Vec::new(), on: None });
                 continue;
             }
         }
@@ -449,7 +449,7 @@ fn object_pieces(src: &SourceModel, entity: &Path, root: u16) -> (Vec<Piece>, Ve
         let (sym, from, span) = place(f0);
         // no more frames than the source shows there (the engine's animation can run longer)
         let frames = (*len / 2).min(span.max(1)).max(1);
-        pieces.push(Piece { fm_name: name.clone(), label, sym, from, frames, head: 0, reversed: false, borrowed: false, item_box: Vec::new(), on: None });
+        pieces.push(Piece { fm_name: name.clone(), label, sym, from, frames, head: 0, borrowed: false, item_box: Vec::new(), on: None });
     }
     (pieces, unplaced)
 }
@@ -832,7 +832,7 @@ fn native_object(src: &SourceModel, runtime: &Runtime, dir: &Path, row: &ObjectR
     let labels = super::native_fighter::stance_labels(src, &pieces);
     let mut frames_of = super::native_fighter::clip_frames_of(src, &pieces);
     // (a clip with no class of its own still has its frames counted, under its symbol)
-    for p in pieces.iter().filter(|p| !p.reversed && p.head == 0 && src.class_of(p.sym).is_none()) {
+    for p in pieces.iter().filter(|p| p.head == 0 && src.class_of(p.sym).is_none()) {
         frames_of.entry(format!("#{}", p.sym)).or_default().push((p.fm_name.clone(), p.from, p.frames));
     }
     let no_stat = |_: &str| -> Option<(String, String)> { None };

@@ -159,6 +159,7 @@ pub fn view(fraytools: &Path, pictures: bool, also: &[String]) -> Result<String,
         "kind": e["pluginMetadata"].as_object().and_then(|m| m.values().find_map(|v| v["objectType"].as_str())),
         "palette": { "collection": e["paletteMap"]["paletteCollection"], "map": e["paletteMap"]["paletteMap"] },
         "animations": e["animations"].as_array().into_iter().flatten().filter_map(|a| a["name"].as_str()).collect::<Vec<_>>(),
+        "customBoxes": custom_kinds(e),
     })).collect();
     listing.sort_by(|a, b| a["file"].as_str().cmp(&b["file"].as_str()));
     // the library itself: every file the project keeps, by its path from the project's folder
@@ -265,7 +266,7 @@ fn package_clips(dir: &Path) -> Vec<Value> {
 }
 
 /// every file under `dir` with that extension, sorted so a read is the same every time.
-fn walk(dir: &Path, ext: &str, out: &mut Vec<PathBuf>) {
+pub(crate) fn walk(dir: &Path, ext: &str, out: &mut Vec<PathBuf>) {
     let Ok(rd) = std::fs::read_dir(dir) else { return };
     let mut paths: Vec<PathBuf> = rd.filter_map(|e| e.ok()).map(|e| e.path()).collect();
     paths.sort();
@@ -338,12 +339,12 @@ fn assigned(code: &str, name: &str, open: char) -> Option<String> {
 }
 
 /// the entries of the list assigned to `name`, each as its own `{ ... }` text.
-fn list_after(code: &str, name: &str) -> Option<Vec<String>> {
+pub(crate) fn list_after(code: &str, name: &str) -> Option<Vec<String>> {
     let list = assigned(code, name, '[')?;
     Some(split_top(&list[1..list.len() - 1]).into_iter().filter(|p| p.starts_with('{')).collect())
 }
 
-fn object_after(code: &str, name: &str) -> Option<String> { assigned(code, name, '{') }
+pub(crate) fn object_after(code: &str, name: &str) -> Option<String> { assigned(code, name, '{') }
 
 /// the pieces of `text` between its top-level commas, trimmed, empty ones dropped.
 fn split_top(text: &str) -> Vec<String> {
@@ -510,8 +511,8 @@ fn sound_json(pcm: &ssf2_converter::sound_extractor::Pcm, plain: bool, out: &mut
 
 /// the project's scripts, and of them the settings script (the one that defines the modes) and
 /// the one that lists the trails, each with its code less its comments.
-type Found = Option<(PathBuf, String)>;
-fn trail_scripts(lib: &Path) -> (Vec<PathBuf>, Found, Found) {
+pub(crate) type Found = Option<(PathBuf, String)>;
+pub(crate) fn trail_scripts(lib: &Path) -> (Vec<PathBuf>, Found, Found) {
     let mut scripts = Vec::new();
     walk(&lib.join("scripts"), "hx", &mut scripts);
     let (mut controller, mut lister): (Found, Found) = (None, None);
@@ -564,6 +565,29 @@ fn with_entry_added(text: &str, entry: &str) -> Option<String> {
     let indent: String = if last == open { "\t\t".into() } else { line.chars().take_while(|c| *c == ' ' || *c == '\t').collect() };
     let lead = if last == open || code.as_bytes()[last] == b',' { "" } else { "," };
     Some(format!("{}{lead}\n{indent}{entry}{}", &text[..=last], &text[last + 1..]))
+}
+
+/// the script with one entry of its trail list taken out, with the comma that parted it from the
+/// next one (or, for the last, the one before), and its line when nothing else is left on it.
+/// None unless the entry is written once.
+fn with_entry_removed(text: &str, old: &str) -> Option<String> {
+    if old.is_empty() || text.matches(old).count() != 1 { return None; }
+    let b = text.as_bytes();
+    let (mut start, mut end) = (text.find(old)?, 0);
+    end += start + old.len();
+    let mut j = end;
+    while j < b.len() && (b[j] == b' ' || b[j] == b'\t') { j += 1; }
+    if j < b.len() && b[j] == b',' { end = j + 1; } else {
+        let mut k = start;
+        while k > 0 && b[k - 1].is_ascii_whitespace() { k -= 1; }
+        if k > 0 && b[k - 1] == b',' { start = k - 1; }
+    }
+    let from = text[..start].rfind('\n').map_or(0, |n| n + 1);
+    let to = text[end..].find('\n').map_or(text.len(), |n| end + n);
+    if text[from..start].trim().is_empty() && text[end..to].trim().is_empty() {
+        return Some(format!("{}{}", &text[..from], &text[(to + 1).min(text.len())..]));
+    }
+    Some(format!("{}{}", &text[..start], &text[end..]))
 }
 
 /// the fields the editor may set, by the list they are in: only ones an entity file already
@@ -1501,6 +1525,11 @@ pub fn save(fraytools: &Path, edit: &Value) -> Result<String, String> {
         write(&path, &added)?;
         return Ok(rel);
     }
+    if let Some(old) = edit["remove"].as_str() {
+        let left = with_entry_removed(&text, old).ok_or_else(|| format!("the entry is not written in {rel} exactly as shown (a comment inside it, or the same entry twice): take it out of that file itself"))?;
+        write(&path, &left)?;
+        return Ok(rel);
+    }
     let (Some(old), Some(new)) = (edit["old"].as_str(), edit["new"].as_str()) else { return Err("nothing to save".into()) };
     if text.matches(old).count() != 1 {
         return Err(format!("the entry is not written in {rel} exactly as shown (a comment inside it, or the same entry twice): edit that file itself"));
@@ -1515,7 +1544,7 @@ fn box_key(name: &str) -> String {
 
 /// a listed move as the entity holds it: per frame, the pictures shown and every collision
 /// box, by box type. also the asset ids of the pictures it shows.
-fn move_data(entities: &[(PathBuf, Value)], name: &str) -> Option<(Value, Vec<String>, Option<(String, String)>)> {
+pub(crate) fn move_data(entities: &[(PathBuf, Value)], name: &str) -> Option<(Value, Vec<String>, Option<(String, String)>)> {
     // the entity whose animation of this name places custom boxes, else the first with the name
     let has = |e: &Value| e["animations"].as_array().is_some_and(|a| a.iter().any(|x| x["name"].as_str() == Some(name)));
     let (path, entity) = entities.iter().filter(|(_, e)| has(e))
@@ -1743,6 +1772,23 @@ fn run_data(lib: &Path, scripts: &[PathBuf], controller: Option<&Path>, lister: 
     // the fighter whose script lists the trails, by the id the game knows it by
     let fighter = lister.and_then(content_of).and_then(|c| c["id"].as_str());
     (json!({ "objects": objects, "paths": paths, "start": start, "fighter": fighter, "stats": stats, "sprites": sprites }), images, problems)
+}
+
+/// the custom box kinds each animation of an entity has a layer of, by the animation's name:
+/// what the editor needs to tell a box a trail may take from one something else already uses.
+fn custom_kinds(entity: &Value) -> Value {
+    let kind_of = |l: &Value| l["pluginMetadata"].as_object().and_then(|m| m.values().find_map(|v| v["collisionBoxType"].as_str()))
+        .filter(|t| t.contains("CUSTOM")).map(str::to_string);
+    let mut out = serde_json::Map::new();
+    for anim in entity["animations"].as_array().into_iter().flatten() {
+        let Some(name) = anim["name"].as_str() else { continue };
+        let ids: Vec<&str> = anim["layers"].as_array().into_iter().flatten().filter_map(|l| l.as_str()).collect();
+        let mut kinds: Vec<String> = entity["layers"].as_array().into_iter().flatten()
+            .filter(|l| l["$id"].as_str().is_some_and(|id| ids.contains(&id))).filter_map(kind_of).collect();
+        kinds.sort(); kinds.dedup();
+        if !kinds.is_empty() { out.insert(name.to_string(), json!(kinds)); }
+    }
+    Value::Object(out)
 }
 
 /// how many frames of the animation carry a custom box, for choosing between entities.
@@ -2225,6 +2271,11 @@ function initialize() {
         let written = std::fs::read_to_string(lib.join("scripts/Hero/Script.hx")).unwrap();
         assert!(written.contains("{ move: \"missing\", mode: \"NOPE\" },\n        { move: \"swing\", mode: \"PLAIN\" }\n    ];"), "{written}");
         assert!(written.contains("// a note, with a comma"), "the script's own comments stay");
+        // a listed entry taken out goes with its comma and its line; the last one takes the comma before it
+        assert_eq!(with_entry_removed("[\n  { a },\n  { b },\n  { c }\n]", "{ b }").unwrap(), "[\n  { a },\n  { c }\n]");
+        assert_eq!(with_entry_removed("[\n  { a },\n  { c }\n]", "{ c }").unwrap(), "[\n  { a }\n]");
+        assert_eq!(with_entry_removed("[{ a }, { b }]", "{ a }").unwrap(), "[ { b }]");
+        assert!(with_entry_removed("[{ a }, { a }]", "{ a }").is_none());
         let again: Value = serde_json::from_str(&super::view(&project, true, &["missing".to_string()]).unwrap()).unwrap();
         // one file for the editor to show: a script as text, and nothing from outside the library
         let script: Value = serde_json::from_str(&file_json(&project, "library/scripts/Hero/Script.hx").unwrap()).unwrap();

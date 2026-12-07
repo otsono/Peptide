@@ -34,7 +34,9 @@ enum Ev {
     Js(String),   // arbitrary JS to evaluate (status, modal, reconnect/boot callbacks)
     Overlay(bool),// engage/disengage overlay (float-on-top) — fired when a session connects
     GameView(String), // where on the page the game's own picture goes (`{x,y,w,h}`), or "off"
-    #[cfg(any(target_os = "macos", windows))]
+    LensSnap,         // glass has appeared over the page: take a picture of the page for it to bend
+    LensGame,         // glass moved over the game's picture: hand it the part under it now
+    #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
     GameFrame,      // the game has presented another frame: the view shows it (where the app shows the game's picture)
     Title(String),  // what the main window's title bar says (the open project, or the app's name)
     Panels(String), // the animation editor's panels and which are showing, for the app's View menu
@@ -368,6 +370,7 @@ pub fn launch() -> std::io::Result<()> {
     // files dragged in from the desktop: the page is told what and where they landed (it brings them into the library, and
     // onto the timeline when that is where they fell); the webview itself does nothing with them
     let drop_proxy = event_loop.create_proxy();
+    let lens_proxy = event_loop.create_proxy();
     let webview_builder = WebViewBuilder::new()
         .with_drag_drop_handler(move |e| {
             let js = match e {
@@ -380,6 +383,8 @@ pub fn launch() -> std::io::Result<()> {
             let _ = drop_proxy.send_event(Ev::Js(js));
             true
         })
+        // (the glass lens's pictures of the page: see lens.rs)
+        .with_asynchronous_custom_protocol("peptidelens".into(), |_id, req, responder| { responder.respond(crate::lens::serve(&format!("{}{}", req.uri().host().unwrap_or(""), req.uri().path()))); })
         .with_transparent(cfg!(target_os = "macos") && !overlay)
         // (the page drives a game and shows its picture: it is not to be slowed when its window is covered)
         .with_background_throttling(wry::BackgroundThrottlingPolicy::Disabled)
@@ -506,7 +511,7 @@ pub fn launch() -> std::io::Result<()> {
         });
         crate::app_menu::check();
     }
-    #[cfg(any(target_os = "macos", windows))]
+    #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
     let game_proxy = event_loop.create_proxy();
     event_loop.run(move |event, _t, control_flow| {
         *control_flow = ControlFlow::Wait;
@@ -528,6 +533,11 @@ pub fn launch() -> std::io::Result<()> {
                     let _ = webview.evaluate_script(&install_link_js(&id));
                     window.set_focus();
                 }
+            }
+            Event::UserEvent(Ev::LensGame) => { if let Some(js) = crate::lens::game_shot() { let _ = webview.evaluate_script(&js); } }
+            Event::UserEvent(Ev::LensSnap) => {
+                let px = lens_proxy.clone();
+                crate::lens::snap(&webview, move |js| { let _ = px.send_event(Ev::Js(js)); });
             }
             Event::UserEvent(Ev::Js(js)) => {
                 if js.contains("onReconnected") || js.contains("Failed") || js.contains("crash")
@@ -607,7 +617,7 @@ pub fn launch() -> std::io::Result<()> {
                 }
             }
             Event::UserEvent(Ev::Title(title)) => window.set_title(&title),
-            #[cfg(any(target_os = "macos", windows))]
+            #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
             Event::UserEvent(Ev::GameView(json)) => {
                 match serde_json::from_str::<serde_json::Value>(&json).ok().filter(|v| v.is_object()) {
                     Some(r) => {
@@ -617,20 +627,34 @@ pub fn launch() -> std::io::Result<()> {
                         crate::game_view::set_source(r["source"].as_str().and_then(crate::trail_engine::tap_of).unwrap_or_else(crate::game_view::info_path));
                         crate::game_view::awake(true);
                         let live = crate::game_view::place(&window, n("x"), n("y"), n("w"), n("h"), r["whole"] == true);
+                        if std::env::var_os("PEPTIDE_GAME_VIEW_DEBUG").is_some() { eprintln!("game view: placed at {json}, showing a frame: {live}"); }
                         // (and behind it, filling the whole stage, the same picture blurred for the glass over it)
                         let around = &r["around"];
                         let g = |k: &str| around[k].as_f64().unwrap_or(0.0);
                         crate::game_view::surround(&window, around.is_object().then(|| (g("x"), g("y"), g("w"), g("h"))));
                         let px = game_proxy.clone();
                         crate::game_view::watch(move || { let _ = px.send_event(Ev::GameFrame); });
+                        // (something of the page over the game: on Windows and Linux its window steps out from over the page and is shown as captured)
+                        #[cfg(any(windows, target_os = "linux"))]
+                        crate::game_view::cover(&window, r["cover"] == true);
                         let _ = webview.evaluate_script(&format!("window.onGameView && onGameView({live})"));
                     }
-                    None => { crate::game_view::awake(false); crate::game_view::hide(); }
+                    None => {
+                        if std::env::var_os("PEPTIDE_GAME_VIEW_DEBUG").is_some() { eprintln!("game view: taken away ({json})"); }
+                        crate::game_view::awake(false);
+                        crate::game_view::hide();
+                    }
                 }
             }
-            #[cfg(any(target_os = "macos", windows))]
-            Event::UserEvent(Ev::GameFrame) => { crate::game_view::frame(); }
-            #[cfg(not(any(target_os = "macos", windows)))]
+            #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+            Event::UserEvent(Ev::GameFrame) => {
+                crate::game_view::frame();
+                // (glass over the game bends the frame just shown)
+                if let Some(js) = crate::lens::game_shot() { let _ = webview.evaluate_script(&js); }
+                #[cfg(any(windows, target_os = "linux"))]
+                if let Some(js) = crate::lens::cover_shot() { let _ = webview.evaluate_script(&js); }
+            }
+            #[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
             // (no picture of the game is shown in the app here: where it goes is said and let be)
             Event::UserEvent(Ev::GameView(at)) => { let _ = at; }
             Event::UserEvent(Ev::Panels(json)) => {
@@ -661,7 +685,7 @@ pub fn launch() -> std::io::Result<()> {
             }
             Event::WindowEvent { window_id, event: WindowEvent::CloseRequested, .. } if window_id == window.id() => {
                 // (a game window taken into this one goes back to the game before this one closes)
-                #[cfg(any(target_os = "macos", windows))]
+                #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
                 crate::game_view::hide();
                 panes.clear();
                 if let Some(mut c) = cleanup.lock().ok().and_then(|mut g| g.take()) {
@@ -671,7 +695,7 @@ pub fn launch() -> std::io::Result<()> {
             }
             Event::UserEvent(Ev::Quit) => {
                 // (a game window taken into this one goes back to the game before this one closes)
-                #[cfg(any(target_os = "macos", windows))]
+                #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
                 crate::game_view::hide();
                 panes.clear();
                 if let Some(mut c) = cleanup.lock().ok().and_then(|mut g| g.take()) {
@@ -930,10 +954,12 @@ fn handle_screen_verb(verb: &str, proxy: &EventLoopProxy<Ev>) {
         }
         return;
     }
+    if verb == "@@lens:snap" { let _ = proxy.send_event(Ev::LensSnap); return; }
+    if let Some(at) = verb.strip_prefix("@@lens:game:") { crate::lens::want_game(at); let _ = proxy.send_event(Ev::LensGame); return; }
     if let Some(rest) = verb.strip_prefix("@@game:view:") { let _ = proxy.send_event(Ev::GameView(rest.to_string())); return; }
     if let Some(on) = verb.strip_prefix("@@game:tap:") {
         // whether the next game started loads the library that shares its frames (macOS)
-        #[cfg(any(target_os = "macos", windows))]
+        #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
         { if on == "1" { if let Err(e) = crate::game_view::arm() { eprintln!("peptide: the game view's library could not be written: {e}"); } } else { crate::game_view::disarm(); } }
         let _ = on;
         return;
@@ -954,6 +980,15 @@ fn handle_screen_verb(verb: &str, proxy: &EventLoopProxy<Ev>) {
                     let _ = px.send_event(Ev::Js(format!("window.onHomeThumb && onHomeThumb({}, {}, {wears})", js_str(path), js_str(&thumb))));
                 }
             }
+        });
+        return;
+    }
+    // @@sprite:<.fraytools>: one animation of the project to play on its own (a card, a conversion's result)
+    if let Some(path) = verb.strip_prefix("@@sprite:") {
+        let (path, px) = (path.to_string(), proxy.clone());
+        thread::spawn(move || {
+            let json = sprite_json(std::path::Path::new(&path)).unwrap_or_else(|| "null".into());
+            let _ = px.send_event(Ev::Js(format!("window.onSprite && onSprite({}, {json})", js_str(&path))));
         });
         return;
     }
@@ -1150,6 +1185,19 @@ fn handle_screen_verb(verb: &str, proxy: &EventLoopProxy<Ev>) {
 /// page shows it as it is worn.
 fn home_thumb(project: &std::path::Path) -> Option<(String, serde_json::Value)> {
     use base64::Engine;
+    let (all, guid, wears) = base_costume(project)?;
+    let needle = format!("\"{guid}\"");
+    let mut metas: Vec<&std::path::PathBuf> = all.iter().filter(|p| p.to_string_lossy().ends_with(".png.meta")).collect();
+    metas.sort_by_key(|p| !p.to_string_lossy().to_lowercase().contains("preview"));
+    let meta = metas.into_iter().find(|p| std::fs::read_to_string(p).is_ok_and(|t| t.contains(&needle)))?;
+    let bytes = std::fs::read(meta.to_string_lossy().trim_end_matches(".meta")).ok().filter(|b| b.len() <= 400_000)?;
+    Some((format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)), serde_json::json!(wears)))
+}
+
+/// the project's first palette file: every file of its library, the picture the palette is for, and what its base costume
+/// turns each stored colour into (`[[from, to], ...]`)
+type Costume = (Vec<std::path::PathBuf>, String, Vec<serde_json::Value>);
+fn base_costume(project: &std::path::Path) -> Option<Costume> {
     let lib = project.parent()?.join("library");
     let read = |p: &std::path::Path| std::fs::read_to_string(p).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok());
     fn walk(d: &std::path::Path, out: &mut Vec<std::path::PathBuf>) { for e in std::fs::read_dir(d).into_iter().flatten().flatten() { let p = e.path(); if p.is_dir() { walk(&p, out); } else { out.push(p); } } }
@@ -1166,23 +1214,93 @@ fn home_thumb(project: &std::path::Path) -> Option<(String, serde_json::Value)> 
         let to = c["targetColor"].as_str()?;
         (from != to).then(|| serde_json::json!([from, to]))
     }).collect();
-    let needle = format!("\"{guid}\"");
-    let mut metas: Vec<&std::path::PathBuf> = all.iter().filter(|p| p.to_string_lossy().ends_with(".png.meta")).collect();
-    metas.sort_by_key(|p| !p.to_string_lossy().to_lowercase().contains("preview"));
-    let meta = metas.into_iter().find(|p| std::fs::read_to_string(p).is_ok_and(|t| t.contains(&needle)))?;
-    let bytes = std::fs::read(meta.to_string_lossy().trim_end_matches(".meta")).ok().filter(|b| b.len() <= 400_000)?;
-    Some((format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)), serde_json::json!(wears)))
+    Some((all, guid, wears))
+}
+
+/// one animation of a project, to play by itself: the main entity's (the first character, else the first entity) `stand`,
+/// the animation Fraymakers plays while a fighter stands, else its first. its frames and placed pictures as the editor reads
+/// them, only the pictures it shows, and the base costume's colours (as the card's picture wears them). none when the project
+/// has no animation with pictures, or they are too big to hand over.
+fn sprite_json(project: &std::path::Path) -> Option<String> {
+    let bare: serde_json::Value = serde_json::from_str(&crate::trail_view::view(project, false, &[]).ok()?).ok()?;
+    let ents = bare["entities"].as_array()?;
+    if !ents.iter().any(|e| e["kind"] == "CHARACTER") {
+        if let Some(stage) = ents.iter().find(|e| e["kind"] == "STAGE") { return stage_scene(project, &bare, stage); }
+    }
+    let e = ents.iter().find(|e| e["kind"] == "CHARACTER").or_else(|| ents.iter().find(|e| e["animations"].as_array().is_some_and(|a| !a.is_empty())))?;
+    let stem = e["file"].as_str()?;
+    let anims: Vec<&str> = e["animations"].as_array()?.iter().filter_map(|a| a.as_str()).collect();
+    let anim = anims.iter().find(|a| **a == "stand").or(anims.first())?;
+    let key = format!("{stem}::{anim}");
+    let full: serde_json::Value = serde_json::from_str(&crate::trail_view::view(project, true, std::slice::from_ref(&key)).ok()?).ok()?;
+    let mv = full["moves"].get(&key)?.clone();
+    let mut images = serde_json::Map::new();
+    let mut size = 0usize;
+    for sym in mv["syms"].as_array().into_iter().flatten() {
+        let Some(g) = sym["img"].as_str() else { continue };
+        if images.contains_key(g) { continue; }
+        let Some(url) = full["images"][g].as_str() else { continue };
+        size += url.len();
+        images.insert(g.to_string(), serde_json::json!(url));
+    }
+    if images.is_empty() || size > 8_000_000 { return None; }
+    let wears = base_costume(project).map(|c| serde_json::json!(c.2)).unwrap_or_else(|| serde_json::json!([]));
+    Some(serde_json::json!({ "name": anim, "move": { "total": mv["total"], "syms": mv["syms"], "frames": mv["frames"] }, "images": images, "wears": wears }).to_string())
+}
+
+/// a stage project's picture, as the game opens on it: the animation its manifest shows the stage by (its content's
+/// `metadata.ui.render.animation`, else the entity's first), with its camera box, and every animation its stats name as a
+/// background (looked up on the entity the background's content names, else the stage's own), with the stats' text for the
+/// page to read the backgrounds' placing from. none when it has no pictures, or they are too big to hand over.
+fn stage_scene(project: &std::path::Path, bare: &serde_json::Value, stage: &serde_json::Value) -> Option<String> {
+    let (stem, id) = (stage["file"].as_str()?, stage["id"].as_str().unwrap_or_default());
+    let anims = |e: &serde_json::Value| -> Vec<String> { e["animations"].as_array().into_iter().flatten().filter_map(|a| a.as_str().map(str::to_string)).collect() };
+    let manifest: serde_json::Value = bare["manifestText"].as_str().and_then(|t| serde_json::from_str(t).ok()).unwrap_or_default();
+    let content = manifest["content"].as_array().and_then(|a| a.iter().find(|c| c["id"] == id && c["objectStatsId"].is_string()).cloned()).unwrap_or_default();
+    let own = anims(stage);
+    let anim = content["metadata"]["ui"]["render"]["animation"].as_str().filter(|a| own.iter().any(|x| x == a)).map(str::to_string).or_else(|| own.first().cloned())?;
+    let stats = content["objectStatsId"].as_str().and_then(|s| bare["scriptIds"][s].as_str())
+        .and_then(|rel| std::fs::read_to_string(project.parent().unwrap_or(project).join(rel)).ok()).unwrap_or_default();
+    // the backgrounds: each `{ … }` after `backgrounds:` that names an animation, on the entity of the content it names
+    let mut keys = vec![format!("{stem}::{anim}")];
+    if let Some(at) = stats.find("backgrounds") {
+        let ents = bare["entities"].as_array().cloned().unwrap_or_default();
+        for block in stats[at..].split('{').skip(1) {
+            let field = |k: &str| block.split(k).nth(1).and_then(|r| r.split('"').nth(1)).map(str::to_string);
+            let Some(bg) = field("animationId") else { continue };
+            let on = field("getContent(").and_then(|c| ents.iter().find(|e| e["id"] == c.as_str())).unwrap_or(stage);
+            let Some(file) = on["file"].as_str() else { continue };
+            let key = format!("{file}::{bg}");
+            if anims(on).contains(&bg) && !keys.contains(&key) { keys.push(key); }
+        }
+    }
+    let full: serde_json::Value = serde_json::from_str(&crate::trail_view::view(project, true, &keys).ok()?).ok()?;
+    let (mut images, mut size, mut bgs) = (serde_json::Map::new(), 0usize, serde_json::Map::new());
+    let mut take = |mv: &serde_json::Value| -> serde_json::Value {
+        for sym in mv["syms"].as_array().into_iter().flatten() {
+            let Some(g) = sym["img"].as_str() else { continue };
+            if images.contains_key(g) { continue; }
+            let Some(url) = full["images"][g].as_str() else { continue };
+            size += url.len();
+            images.insert(g.to_string(), serde_json::json!(url));
+        }
+        serde_json::json!({ "total": mv["total"], "syms": mv["syms"], "frames": mv["frames"], "cam": mv["raw"]["CAMERA"] })
+    };
+    let main = take(full["moves"].get(&keys[0])?);
+    for k in &keys[1..] { if let Some(mv) = full["moves"].get(k) { bgs.insert(k.rsplit("::").next().unwrap_or(k).to_string(), take(mv)); } }
+    if images.is_empty() || size > 12_000_000 { return None; }
+    Some(serde_json::json!({ "name": anim, "move": main, "bgs": bgs, "stats": stats, "images": images, "wears": [] }).to_string())
 }
 
 /// the home screen's projects: the ones opened lately (from the page's kept list) and every one in the projects folder
-/// and beside those, each with its name and what it is (the type of the first thing its manifest declares).
+/// and beside those, each with its name, what it is (the type of the first thing its manifest declares) and the game it is kept for.
 fn home_cards() -> serde_json::Value {
     fn card(project: &std::path::Path) -> serde_json::Value {
         let dir = project.parent().unwrap_or(project);
         let kind = std::fs::read_to_string(dir.join("library").join("manifest.json")).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
             .and_then(|m| m["content"].as_array().and_then(|a| a.first().and_then(|c| c["type"].as_str().map(str::to_string))));
         serde_json::json!({ "path": project.display().to_string(), "name": project.file_stem().map(|s| s.to_string_lossy().into_owned()),
-            "folder": dir.file_name().map(|s| s.to_string_lossy().into_owned()), "kind": kind, "thumb": null, "exists": project.is_file() })
+            "folder": dir.file_name().map(|s| s.to_string_lossy().into_owned()), "kind": kind, "native": crate::native_project::native_of(dir).name(), "thumb": null, "exists": project.is_file() })
     }
     let kept: Vec<String> = std::fs::read_to_string(prefs_path()).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
         .and_then(|v| v["peptide.recent"].as_str().and_then(|s| serde_json::from_str::<Vec<String>>(s).ok())).unwrap_or_default();
@@ -1410,8 +1528,9 @@ fn edit_trail_view(json: &str, save: bool, proxy: &EventLoopProxy<Ev>) {
     let ssf2 = project.parent().is_some_and(|d| crate::native_project::native_of(d) == crate::native_project::Native::Ssf2);
     if req["export"].as_bool() == Some(true) && ssf2 {
         let said = match crate::native_project::export_ssf(&project) {
-            Ok((at, built)) => format!("exported {}{}{}", at.display(),
+            Ok((at, built)) => format!("exported {}{}{}{}", at.display(),
                 if built.played.is_empty() { String::new() } else { format!(", {} nested clip(s) set to play or blend as set", built.played.len()) },
+                if built.code.is_empty() { String::new() } else { format!(", its own code: {}", built.code.join(", ")) },
                 if built.written.not_written.is_empty() { String::new() } else { format!(" ({} change(s) the package has no value of its own for: {})", built.written.not_written.len(), built.written.not_written.join(", ")) }),
             Err(e) => return fail(format!("export: {e}")),
         };

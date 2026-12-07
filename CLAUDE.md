@@ -116,6 +116,13 @@ FrayTools to publish. see [`README.md`](README.md) for the pitch.
   one home (status/TODOs live in `docs/STATUS.md`, the format reference in `AGENT_CONTEXT.md`),
   so link across docs instead of restating. prefer a table or list over a paragraph when it
   carries the same info shorter. if a sentence doesn't change what the reader does, delete it.
+- **a plugin has two halves, and a change to one is made to the other.** `plugins/<name>/` holds a
+  Fraymakers half (`fraymakers/`, hscript a project's library takes as is) and an SSF2 half
+  (`ssf2/`, ActionScript that `crates/as3c` compiles into a package as it is published). they are
+  hand-written ports of each other, line for line where the languages allow: fix a bug, add a
+  setting or change a look in one and the same change goes into the other in the same commit.
+  `tests/trail_halves.rs` holds the trail's settings and modes to the same text; the drawing is
+  held by running both on one scripted fighter and comparing what they draw.
 - **the test corpus isn't in the repo.** the SSF2 `.ssf` files are yours to supply (default
   `../ssf2-ssfs/`, or set `$SSF2_SSFS_DIR`). you don't need them to build or `cargo test` --
   corpus-dependent tests skip cleanly without them.

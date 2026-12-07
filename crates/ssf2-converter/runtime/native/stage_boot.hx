@@ -376,7 +376,7 @@ function bootDeck(o, chars) {
 	while (k < chars.length) {
 		var c = chars[k];
 		if (c != null && c.getX() >= h.getX() + o.deck.l && c.getX() <= h.getX() + o.deck.r && c.getY() > h.getY() + o.deck.t) c.setY(h.getY() + o.deck.t);
-		k = k + 1;
+		k += 1;
 	}
 }
 
@@ -793,7 +793,7 @@ function NAME() {
 		p.drive = h;
 		p.setDriven(true);
 	}
-	h.t = h.t + 1;
+	h.t += 1;
 	if (h.at > 0 && h.t < 2) return;
 	h.t = 0;
 	var from = h.at;

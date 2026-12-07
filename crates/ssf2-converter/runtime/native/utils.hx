@@ -822,7 +822,7 @@ var uidAt = self.makeInt(0);
 function nextUid() {
 	if (stage == null || stage.exports == null) { uidAt.set(uidAt.get() + 1); return uidAt.get(); }
 	if (stage.exports.__uid == null) stage.exports.__uid = 0;
-	stage.exports.__uid = stage.exports.__uid + 1;
+	stage.exports.__uid += 1;
 	return stage.exports.__uid;
 }
 
