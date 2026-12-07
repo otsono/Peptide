@@ -169,7 +169,7 @@ pub fn run_cli_as(args: &[String], native: bool) -> anyhow::Result<()> {
 
     let from = opts.input.clone();
     let summary = if native { crate::native_project::import(opts)? } else { run_conversion(opts)? };
-    if !native { crate::native_project::mark_fraymakers(&summary.project_dir, &from); }
+    if !native { crate::native_project::mark_fraymakers(&crate::native_project::project_folder(&summary), &from); }
 
     // Human-readable summary (stdout — the log facade goes to stderr).
     println!();

@@ -1167,6 +1167,51 @@ fn cmd_model(args: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// what a session started for a project native to SSF2 puts in place of the game's own data, as
+/// `PEPTIDE_SSF2_DATA` takes it (`DAT357.ssf=/path;...`): the project's package, in the container
+/// the game's copy comes in, in the slot the game reads that fighter from. written into `dir`, and
+/// done again only when the package changes.
+pub fn live_swap(package: &Path, fighters: &[String], dir: &Path) -> Result<String> {
+    let app = ssf2_app();
+    let swf = ssf2_swf_path(&app);
+    let data = swf.parent().map(|p| p.join("data")).unwrap_or_default();
+    let inv = ssf2_converter::ssf2_manifest::read(&swf, &data)?;
+    let slot = fighters.iter().find_map(|f| inv.character.get(f.as_str()).map(|e| e.file_pub.clone()))
+        .ok_or_else(|| anyhow!("SSF2 has no fighter {} to play the project in place of: Live in SSF2 plays fighters the game ships", fighters.join(" or ")))?;
+    if slot.contains('/') || slot.contains("..") { bail!("the game names {slot} as the fighter's file"); }
+    let out = dir.join("data").join(&slot);
+    let stamp = format!("{}:{}", package.display(), package.metadata().and_then(|m| m.modified()).ok().and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_millis()));
+    let stamp_file = dir.join("data").join(format!("{slot}.from"));
+    if !out.exists() || std::fs::read_to_string(&stamp_file).ok().as_deref() != Some(stamp.as_str()) {
+        let theirs = std::fs::read(data.join(&slot)).with_context(|| format!("reading the game's {slot}"))?;
+        let ours = ssf2_converter::ssf::decompress(&std::fs::read(package)?)?;
+        let packed = ssf2_converter::ssf::rewrap_dat(&theirs, &ours).ok_or_else(|| anyhow!("the game's {slot} is not in the container it reads"))?;
+        std::fs::create_dir_all(dir.join("data"))?;
+        std::fs::write(&out, packed)?;
+        std::fs::write(&stamp_file, &stamp)?;
+    }
+    Ok(format!("{slot}={}", out.display()))
+}
+
+/// `peptide ssf2 export <project.fraytools> [-o <out.ssf>]`: the project's package with what its
+/// stats files change written in (`native_project::for_ssf2`), copied to `-o` when given.
+fn cmd_export(args: &[String]) -> Result<()> {
+    let project = args.iter().find(|a| !a.starts_with('-') && args.iter().position(|x| x == "-o").is_none_or(|i| args.get(i + 1) != Some(a)))
+        .ok_or_else(|| anyhow!("usage: peptide ssf2 export <project.fraytools> [-o <out.ssf>]"))?;
+    let started = std::time::Instant::now();
+    let built = crate::native_project::for_ssf2(Path::new(project))?;
+    let mut at = built.path.clone();
+    if let Some(out) = args.iter().position(|a| a == "-o").and_then(|i| args.get(i + 1)) {
+        std::fs::copy(&built.path, out)?;
+        at = PathBuf::from(out);
+    }
+    for path in &built.written.not_written { eprintln!("not written (the package states no single value for it): {path}"); }
+    for clip in &built.played { eprintln!("clip set to play as the project sets it: {clip}"); }
+    println!("{} ({} value(s) changed, {} not written, {} in {} ms)", at.display(), built.written.changed.len(), built.written.not_written.len(),
+        if built.made { "made" } else { "unchanged, kept" }, started.elapsed().as_millis());
+    Ok(())
+}
+
 /// `peptide ssf2 hook <package> <out> [<list.json>]`: the package with an override point in every
 /// method of its code (`abc_inject::hook_every_method`), and the list of what was hooked.
 fn cmd_hook(args: &[String]) -> Result<()> {
@@ -1396,6 +1441,8 @@ pub fn run_cli(args: &[String]) -> Result<()> {
         "decompile" | "class" => cmd_decompile(rest),
         // a package with an override point in every method, so each can be run as script text
         "hook" => cmd_hook(rest),
+        // a project native to SSF2 as a package the game reads, with its edits written in
+        "export" => cmd_export(rest),
         // what a package is made of, as the converter's source model reads it
         "model" => cmd_model(rest),
         "tags" => cmd_tags(rest),

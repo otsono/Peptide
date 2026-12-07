@@ -663,7 +663,7 @@ pub fn script_templates() -> &'static HelperTemplates {
 /// String-aware — comment markers and commas inside string literals are
 /// preserved. `serde_json` is used (not a JSON5 crate) because it keeps the
 /// integer/float distinction the `constants` section relies on.
-pub(crate) fn strip_jsonc(src: &str) -> String {
+pub fn strip_jsonc(src: &str) -> String {
     // Pass 1 — remove comments.
     let mut decommented = String::with_capacity(src.len());
     let mut chars = src.chars().peekable();

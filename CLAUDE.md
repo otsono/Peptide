@@ -86,6 +86,11 @@ FrayTools to publish. see [`README.md`](README.md) for the pitch.
   sweep-stages` (a fixed ten-stage sample chosen for coverage), and live-verify the stages the
   change was made for plus that sample. SCANNING the corpus is fine (`--info` parses
   without emitting, minutes not hours) when you need to know how widespread something is.
+- **build only what the project's own format can publish.** the formats differ: Fraymakers
+  files have no nested clips and no blend modes, an SSF2 package (swf) has both. a project is kept
+  in one of them (`peptide.json`'s `native`). `src/publish_features.jsonc` is the list of
+  differences: add the row before building a feature the formats differ on, gate the editor on
+  `edCan` and the library on `native_project::require`.
 - **ONE command vocabulary, TWO engines.** a host-facing feature must behave the same on
   Fraymakers and SSF2 via the `DebugTarget` seam, never an `if engine == ...` branch in feature
   logic. (enforced by `crates/ssf2-converter/tests/conventions.rs`.)

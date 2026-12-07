@@ -371,8 +371,23 @@ the home screen's corner, and the connection sits over the test page's side. the
   `pack` builds `build/fraymakers` from the project as it stands plus the translation (the code
   from the kept package, the stats from the project's files; kept in `build/translated` and done
   again when either changes), and packs that. `peptide convert` makes one native to Fraymakers, its code
-  translated at once, to be edited as Fraymakers scripts. Live starts in the game a project is
-  native to. publishing a project for SSF2 is not built: see `docs/STATUS.md`.
+  translated at once, to be edited as Fraymakers scripts. Live in a project native to SSF2 plays
+  in SSF2 only; one native to Fraymakers starts in Fraymakers.
+- **SSF2 export** -- a project native to SSF2 publishes as its own package: `peptide ssf2 export
+  <project.fraytools> [-o out.ssf]`, the editor's Export (into the project's `export/`), and SSF2
+  Live all go through `native_project::for_ssf2`. only what differs from what the package
+  declares is written, in place, by `ssf2_converter::declared_write`: every number of the block is
+  swapped for a tag and the block read again as an import reads it, so each value names the one
+  instruction it came from, and that instruction alone is given the new number (branches and
+  handlers moved to match). the result is read back and has to match the project. it is kept in
+  `build/ssf2` and made again only when the package or a stats file changes, so an unchanged
+  project costs nothing and a changed one about 25 ms. a value with no instruction of its own
+  (worked out from others, or new to the file) is reported, not written.
+- **SSF2 Live on a project's package** -- the session is started with the package in the slot the
+  game's inventory names for that fighter, in the game's own container (`ssf2::live_swap`). the
+  game reads packages as it starts, and builds every match from what it read then: a kept game
+  whose package has since changed only in attack box values gets them set on the fighters of each
+  new match and read back (`declared_write::box_changes`); any other change starts a new game.
   for running a package's code as script text in SSF2: `peptide ssf2 hook <package> <out> [list.json]`
   puts an override point in every method of the package's own classes (the game's own classes are
   left alone: its copy is the one that runs) and gives each class `__pg` / `__ps`, which the
@@ -453,6 +468,29 @@ the home screen's corner, and the connection sits over the test page's side. the
   id no other file has (`unique_id`: `sheik_jump` beside `jump`).
   a GIF comes in as its frames, PNGs in a folder named after it, each tagged with how many game
   frames it shows (`gif_frames`, `frames:N` in its `.meta`); an MP3 comes in as Ogg (`write_ogg`).
+  a project native to SSF2 also lists every movie clip its package exports, as folders under
+  `library/sprites/clips`; opening one or dropping it on the timeline brings it in the same way, its
+  frames drawn as the game shows them, a run of identical frames held as one picture
+  (`clip_frames`, the `clip` library op). nested clips play through their own frame scripts
+  (stops, jumps, a guide that hides itself); boxes the format names are left out. the pictures are
+  the raw art, and the entity's costume recolours them on the stage like any other.
+  a clip folder opens in Properties with which of its frames it draws, and the clips nested in it,
+  opened a level at a time as Flash's edit bar does, each set to play as Flash lets a placed symbol
+  play (as scripted, loop, play once, single frame, from a first frame) and blend (Flash's blend
+  modes, where the format has them). publishing the package writes those settings into it
+  (`clip_write`): a nested clip set to loop, play once or hold one frame becomes a clip of its own
+  laid out in that order, without its frame scripts or class; a blend goes on its placements;
+  every other tag is kept byte for byte. the editor draws a nested clip's own nested clips on by
+  time, so a clip held on one frame still lets the ones in it play, as the game does. any nested clip can be
+  brought in as a folder of its own inside its parent's. each clip folder's settings are kept in
+  `peptide.json` (`clips`, a `ClipDef` each); a change draws the folder again, every picture
+  keeping its file and guid (pictures past the new end go to `.peptide-trash`). a folder dragged
+  onto the timeline places its own pictures, not its folders'.
+- **what the editor may build** is what the open project's own format carries: a Fraymakers
+  project's files or an SSF2 package. `src/publish_features.jsonc` lists each format's features
+  (nested clips and blend modes are the package's only), `native_project::can` reads the project's
+  row, the page asks `edCan(feature)` before offering one and the library refuses it otherwise
+  (`native_project::require`). a feature the formats differ on gets its row there first.
   pictures dragged from the library (one, or a folder of them) or dropped from the desktop onto the
   timeline or the stage become a new picture layer from that frame, a keyframe each, shown for the
   GIF's own timing or every n frames, asked in a popover (`edPlaceAsk`, `edPlacePictures`). FrayTools
@@ -548,7 +586,10 @@ the home screen's corner, and the connection sits over the test page's side. the
   every item is something a button already does; text being typed keeps the system's menu.
   Save writes every change made here in one go (`trail_view::save`: entity fields, entries
   changed or added, scripts edited), and Export saves and then builds the character's
-  package into its publish folders. leaving the screen ends the game kept for Game.
+  package into its publish folders. testing never writes there: the Game view and Live pack
+  the project into `~/.peptide/test-packages` and the game they start reads it from there
+  (`PEPTIDE_TEST_PACKAGES`), so what was exported stays as it was. an SSF2 Live plays the package
+  from its own session folder the same way. leaving the screen ends the game kept for Game.
   the reader is `src/trail_view.rs`: each animation's layers and keyframes, the trail list
   in the character's script, the modes, fallbacks and notes in the settings script, the
   costume colours in the palettes. what a file does not state shows as unread, and a project
