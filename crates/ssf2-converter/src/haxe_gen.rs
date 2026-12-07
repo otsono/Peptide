@@ -362,6 +362,15 @@ pub fn generate(output_dir: &Path, char_name: &str, char_pascal: &str, data: &Ch
         // each animation the conversion cut, by the animation whose frames it shows
         "splits": splits.iter().map(|s| (s.fm_name.clone(), serde_json::Value::String(s.source_anim.clone())))
             .collect::<serde_json::Map<_, _>>(),
+        // where each one's frames are in the package: the clip the game plays it as (by the name the
+        // game gives that animation), its first frame there (from 0), the frame after its last (none:
+        // to the clip's end), frames it adds from the clip's start, and whether it plays backwards
+        "clip_frames": splits.iter().filter_map(|s| {
+            let b = sprite_boxes.get(&s.source_anim)?;
+            let at = b.sprite_frame_offset as u32 + s.start_frame as u32;
+            let to = if s.end_frame == u16::MAX { serde_json::Value::Null } else { (b.sprite_frame_offset as u32 + s.end_frame as u32).into() };
+            Some((s.fm_name.clone(), serde_json::json!({ "clip": b.ssf2_name, "from": at, "to": to, "head": s.append_head_frames })))
+        }).collect::<serde_json::Map<_, _>>(),
         // the throws drawn and launched already turned (entity_gen::turned_throws)
         "turned": entity_gen::turned_throws(data),
     });

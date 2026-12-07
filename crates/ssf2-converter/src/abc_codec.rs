@@ -94,6 +94,13 @@ impl Writer {
 
 // ─────────────────────────── data model ───────────────────────────────────
 
+/// namespace kinds, as the format numbers them
+pub const NS_PRIVATE: u8 = 0x05;
+pub const NS_PACKAGE: u8 = 0x16;
+pub const NS_INTERNAL: u8 = 0x17;
+pub const NS_PROTECTED: u8 = 0x18;
+pub const NS_STATIC_PROTECTED: u8 = 0x1A;
+
 #[derive(Debug, Clone)]
 pub struct Namespace { pub kind: u8, pub name: u32 }
 

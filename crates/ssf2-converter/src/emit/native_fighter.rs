@@ -115,7 +115,7 @@ pub(super) fn plain(v: &Value) -> Option<String> {
 pub fn stance_labels(model: &SourceModel, pieces: &[Piece]) -> BTreeMap<String, Vec<(String, String, bool)>> {
     let mut out: BTreeMap<String, Vec<(String, String, bool)>> = BTreeMap::new();
     // (a piece cut under another label's name still shows the clip's own frames: its own first)
-    let mut own: Vec<&Piece> = pieces.iter().filter(|p| !p.reversed && p.head == 0).collect();
+    let mut own: Vec<&Piece> = pieces.iter().filter(|p| p.head == 0).collect();
     own.sort_by_key(|p| p.borrowed);
     let syms: BTreeSet<u16> = own.iter().map(|p| p.sym).collect();
     for sym in syms {
@@ -143,7 +143,7 @@ pub fn stance_labels(model: &SourceModel, pieces: &[Piece]) -> BTreeMap<String, 
 /// the clip frames each animation shows (its first, how many), by the clip's class
 pub fn clip_frames_of(model: &SourceModel, pieces: &[Piece]) -> BTreeMap<String, Vec<(String, u32, u32)>> {
     let mut frames_of: BTreeMap<String, Vec<(String, u32, u32)>> = BTreeMap::new();
-    let mut shown: Vec<&Piece> = pieces.iter().filter(|p| !p.reversed && p.head == 0).collect();
+    let mut shown: Vec<&Piece> = pieces.iter().filter(|p| p.head == 0).collect();
     shown.sort_by_key(|p| p.borrowed);
     for p in shown {
         if let Some(c) = model.class_of(p.sym) { frames_of.entry(c.name.clone()).or_default().push((p.fm_name.clone(), p.from, p.frames)); }
@@ -244,7 +244,7 @@ fn written<'a>(f: &Fighting<'a>, all: bool) -> Result<(native::Written, Parts<'a
     let root_anim = |l: &str| f.anim_of.get(l).cloned();
     let stat = |k: &str| match f.fighter.stats.get(k) { Some(Value::Num(n)) => *n, _ => 0.0 };
     let start = stat("accel_start") * stat("norm_xSpeed") * f.units.speed;
-    let mut clips: Vec<(String, u16, u32, u32)> = f.pieces.iter().filter(|p| !p.reversed && p.head == 0).map(|p| (p.fm_name.clone(), p.sym, p.from, p.frames)).collect();
+    let mut clips: Vec<(String, u16, u32, u32)> = f.pieces.iter().filter(|p| p.head == 0).map(|p| (p.fm_name.clone(), p.sym, p.from, p.frames)).collect();
     clips.sort();
     let object = native::Object {
         model, itself: parts.itself, classes: parts.classes.clone(), jumps: &jumps, runtime: f.runtime, declared: &declares, switches: &switches,
@@ -549,7 +549,7 @@ pub fn write(char_dir: &Path, char_pascal: &str, title: &str, f: &Fighting, firs
     walk_starts(f, &mut frames);
     // (an animation its code jumps into at a label: its first frame's own code waits that out,
     // its clip's declarations do not)
-    for p in f.pieces.iter().filter(|p| w.mid_targets.contains(&p.fm_name) && !p.reversed && p.head == 0) {
+    for p in f.pieces.iter().filter(|p| w.mid_targets.contains(&p.fm_name) && p.head == 0) {
         let at = (p.sym, p.from);
         if let Some(code) = frames.get_mut(&at).filter(|c| !c.trim().is_empty()) {
             *code = format!("if (!midJump.get()) {{\n{}\n}}", code.lines().map(|l| format!("\t{l}")).collect::<Vec<_>>().join("\n"));
@@ -636,7 +636,7 @@ pub fn write(char_dir: &Path, char_pascal: &str, title: &str, f: &Fighting, firs
 /// the label its clip is on (the last one at or before the frame it shows), as the source reads it
 pub fn clip_labels(model: &SourceModel, pieces: &[Piece]) -> Vec<String> {
     let mut t = Vec::new();
-    for p in pieces.iter().filter(|p| !p.reversed && p.head == 0) {
+    for p in pieces.iter().filter(|p| p.head == 0) {
         let Some(sprite) = model.sprites.get(&p.sym) else { continue };
         let mut labels: Vec<(u32, &str)> = sprite.labels.iter().map(|(f0, l)| (*f0 as u32 + 1, l.as_str())).collect();
         labels.sort();
@@ -819,12 +819,12 @@ fn clip_entries(f: &Fighting, w: &native::Written) -> Vec<Entry> {
                 if matches!(&**g, Expr::Member(_, n) | Expr::Name(n) if matches!(n.as_str(), "gotoAndPlay" | "gotoAndStop" | "nextFrame" | "prevFrame" | "play")) { jumps = true }
             });
         }
-        let one = pieces.len() == 1 && { let p = pieces[0]; p.from == 1 && !p.reversed && p.head == 0 && f.fighter.attacks.get(&p.label).is_some() };
+        let one = pieces.len() == 1 && { let p = pieces[0]; p.from == 1 && p.head == 0 && f.fighter.attacks.get(&p.label).is_some() };
         let mut anims: Vec<String> = pieces.iter().map(|p| p.fm_name.clone()).collect();
         anims.sort();
         anims.dedup();
         let mut at: BTreeSet<u32> = BTreeSet::new();
-        for p in &pieces { at.insert(if p.reversed { p.from + p.frames - 1 } else { p.from }); }
+        for p in &pieces { at.insert(p.from); }
         for frame in at {
             out.push(Entry { sym, frame, decls: decls.clone(), guard: if one && !jumps { None } else { Some(anims.clone()) } });
         }
@@ -956,7 +956,7 @@ fn item_box_layers(entity: &std::path::Path, key: &str, pieces: &[Piece], size: 
 /// the label a piece's clip is on as it starts (the last at or before its first frame) and the ones
 /// inside it, by the piece's own frame; none for a piece shown backwards or after a head
 fn clip_label_data(model: &SourceModel, p: &Piece) -> Option<(Option<String>, Vec<(u32, String)>)> {
-    if p.reversed || p.head != 0 { return None }
+    if p.head != 0 { return None }
     let sprite = model.sprites.get(&p.sym)?;
     let mut labels: Vec<(u32, &str)> = sprite.labels.iter().map(|(f0, l)| (*f0 as u32 + 1, l.as_str())).collect();
     labels.sort();

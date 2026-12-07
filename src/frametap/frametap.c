@@ -9,7 +9,8 @@
 #include <OpenGL/CGLIOSurface.h>
 #include <IOSurface/IOSurface.h>
 #include <CoreFoundation/CoreFoundation.h>
-#include <mach/mach_time.h>
+#include <notify.h>
+#include <time.h>
 #include <sys/mman.h>
 #include <fcntl.h>
 #include <unistd.h>
@@ -22,6 +23,8 @@ extern void SDL_GL_SwapWindow(SDL_Window *);
 extern void SDL_GL_GetDrawableSize(SDL_Window *, int *, int *);
 
 struct tap_info { unsigned int magic, surface, width, height; unsigned long long frames, copy_ns, last_ns; };
+// (the clock Peptide reads too: nanoseconds, the same under Rosetta)
+static unsigned long long now_ns(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
 static struct tap_info *info;
 static IOSurfaceRef surf; static GLuint tex, fbo; static int sw, sh;
 
@@ -58,13 +61,14 @@ static void tap_swap(SDL_Window *win) {
     if (CGLGetCurrentContext()) {
         SDL_GL_GetDrawableSize(win, &w, &h);
         if (w > 0 && h > 0) {
-            unsigned long long t0 = mach_absolute_time();
+            unsigned long long t0 = now_ns();
             GLint rd, dr, tx; glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &rd); glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &dr); glGetIntegerv(GL_TEXTURE_BINDING_RECTANGLE, &tx);
             if (ensure(w, h)) {
                 glBindFramebuffer(GL_READ_FRAMEBUFFER, 0); glBindFramebuffer(GL_DRAW_FRAMEBUFFER, fbo);
                 glBlitFramebuffer(0, 0, w, h, 0, h, w, 0, GL_COLOR_BUFFER_BIT, GL_NEAREST);   // (turned over: a surface's first row is its top)
                 glFlush();
-                info->frames++; info->copy_ns += mach_absolute_time() - t0; info->last_ns = mach_absolute_time();
+                info->frames++; info->copy_ns += now_ns() - t0; info->last_ns = now_ns();
+                notify_post("peptide.frametap");   // (Peptide wakes on this rather than looking at the file over and over)
             }
             glBindFramebuffer(GL_READ_FRAMEBUFFER, rd); glBindFramebuffer(GL_DRAW_FRAMEBUFFER, dr); glBindTexture(GL_TEXTURE_RECTANGLE, tx);
         }

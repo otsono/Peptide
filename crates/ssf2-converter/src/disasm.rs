@@ -123,6 +123,30 @@ fn name(abc: &AbcFile, i: u32) -> String {
     }
 }
 
+/// the pool indices of every name the code refers to (a property, a class, a type it checks),
+/// in the order it first does
+pub(crate) fn names_used(bc: &[u8]) -> Vec<u32> {
+    let mut out: Vec<u32> = Vec::new();
+    let mut at = 0usize;
+    while at < bc.len() {
+        let code = bc[at];
+        at += 1;
+        let Some((_, ops)) = op(code) else { continue };
+        match ops {
+            Ops::None => {}
+            Ops::U8 => at += 1,
+            Ops::U30 | Ops::Str | Ops::Int | Ops::Uint | Ops::Double => { u30(bc, &mut at); }
+            Ops::Name => { let n = u30(bc, &mut at); if !out.contains(&n) { out.push(n); } }
+            Ops::NameArgs => { let n = u30(bc, &mut at); u30(bc, &mut at); if !out.contains(&n) { out.push(n); } }
+            Ops::U30U30 => { u30(bc, &mut at); u30(bc, &mut at); }
+            Ops::Branch => { s24(bc, &mut at); }
+            Ops::Switch => { s24(bc, &mut at); let n = u30(bc, &mut at); for _ in 0..=n { s24(bc, &mut at); } }
+            Ops::Debug => { at += 1; u30(bc, &mut at); at += 1; u30(bc, &mut at); }
+        }
+    }
+    out
+}
+
 /// The method body's code, one instruction a line: its address, mnemonic and operands.
 pub fn listing(bc: &[u8], abc: &AbcFile) -> String {
     let mut out = String::new();

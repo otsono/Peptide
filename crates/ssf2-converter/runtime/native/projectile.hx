@@ -35,7 +35,7 @@ function initialize() {
 }
 
 function freshHit(e) {
-	e.data.hitboxStats.damage = e.data.hitboxStats.damage * 1.05;
+	e.data.hitboxStats.damage *= 1.05;
 }
 
 function update() {
