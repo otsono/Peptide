@@ -131,6 +131,31 @@ pub fn rewrap_dat(original: &[u8], swf: &[u8]) -> Option<Vec<u8>> {
     enc.finish().ok()
 }
 
+/// a package with its SWF replaced, in the container `original` came in: a `DAT*.ssf` archive,
+/// the length-and-header wrapper (its header kept as it was), or a bare SWF.
+pub fn rewrap(original: &[u8], swf: &[u8]) -> Vec<u8> {
+    use flate2::{write::ZlibEncoder, Compression};
+    use std::io::Write;
+    if let Some(dat) = rewrap_dat(original, swf) { return dat; }
+    let bare = original.len() >= 3 && matches!(&original[..3], b"FWS" | b"CWS" | b"ZWS");
+    if !bare && original.len() >= 8 {
+        let header = u32::from_le_bytes([original[4], original[5], original[6], original[7]]) as usize;
+        if let Some(end) = 8usize.checked_add(header).filter(|e| *e <= original.len()) {
+            let mut enc = ZlibEncoder::new(Vec::new(), Compression::default());
+            if enc.write_all(swf).is_ok() {
+                if let Ok(z) = enc.finish() {
+                    let mut out = Vec::with_capacity(end + z.len());
+                    out.extend_from_slice(&(swf.len() as u32).to_le_bytes());
+                    out.extend_from_slice(&original[4..end]);
+                    out.extend_from_slice(&z);
+                    return out;
+                }
+            }
+        }
+    }
+    swf.to_vec()
+}
+
 fn try_extract_dat(data: &[u8]) -> Option<Vec<u8>> {
     // zlib stream header: CM=8 (deflate) and the 16-bit big-endian (CMF,FLG) is a
     // multiple of 31. This is a cheap pre-filter; the inflate below is the real test.

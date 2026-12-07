@@ -1370,6 +1370,14 @@ fn library_trail_view(json: &str, proxy: &EventLoopProxy<Ev>) {
         }
         return;
     }
+    if op["op"] == "clipnested" {
+        let sub: Vec<(u16, u16)> = op["sub"].as_array().into_iter().flatten().filter_map(|v| Some((v[0].as_u64()? as u16, v[1].as_u64()? as u16))).collect();
+        match crate::trail_view::clip_nested(&project, op["folder"].as_str().unwrap_or(""), &sub) {
+            Ok(info) => { let _ = proxy.send_event(Ev::Js(format!("window.onTrailClipNested && onTrailClipNested({info})"))); }
+            Err(e) => fail(e),
+        }
+        return;
+    }
     if op["op"] == "import" && !op["files"].is_array() {
         let Some(files) = rfd::FileDialog::new().pick_files() else { return };
         op["files"] = serde_json::json!(files.iter().map(|f| f.display().to_string()).collect::<Vec<_>>());
@@ -1394,7 +1402,17 @@ fn edit_trail_view(json: &str, save: bool, proxy: &EventLoopProxy<Ev>) {
         match crate::trail_view::save(&project, &req) { Ok(file) => js_str(&file), Err(e) => return fail(e) }
     } else { "null".to_string() };
     // Export: the project as it now is on disk, packed into its publish folders (the game's own among them)
-    if req["export"].as_bool() == Some(true) {
+    // (a project native to SSF2 exports as the package the game reads, with its edits written into it)
+    let ssf2 = project.parent().is_some_and(|d| crate::native_project::native_of(d) == crate::native_project::Native::Ssf2);
+    if req["export"].as_bool() == Some(true) && ssf2 {
+        let said = match crate::native_project::export_ssf(&project) {
+            Ok((at, built)) => format!("exported {}{}{}", at.display(),
+                if built.played.is_empty() { String::new() } else { format!(", {} nested clip(s) set to play or blend as set", built.played.len()) },
+                if built.written.not_written.is_empty() { String::new() } else { format!(" ({} change(s) the package has no value of its own for: {})", built.written.not_written.len(), built.written.not_written.join(", ")) }),
+            Err(e) => return fail(format!("export: {e}")),
+        };
+        let _ = proxy.send_event(Ev::Js(format!("window.onTrailNote && onTrailNote({})", js_str(&said))));
+    } else if req["export"].as_bool() == Some(true) {
         let said = match crate::pack::pack(&["--project".to_string(), project.display().to_string()]) {
             Ok(warnings) => format!("exported {} to its publish folders{}", project.file_name().and_then(|n| n.to_str()).unwrap_or(""),
                 if warnings.is_empty() { String::new() } else { format!(" ({} warnings: {})", warnings.len(), warnings.join("; ")) }),
@@ -1736,7 +1754,7 @@ fn run_convert(json: &str, proxy: &EventLoopProxy<Ev>) {
 
     // (an import keeps the package's own code; a conversion translates it now)
     let (native, from) = (json_str_field(json, "native").as_deref() != Some("fraymakers"), opts.input.clone());
-    let ran = if native { crate::native_project::import(opts) } else { run_conversion(opts).inspect(|s| crate::native_project::mark_fraymakers(&s.project_dir, &from)) };
+    let ran = if native { crate::native_project::import(opts) } else { run_conversion(opts).inspect(|s| crate::native_project::mark_fraymakers(&crate::native_project::project_folder(s), &from)) };
     match ran {
         Ok(summary) => {
             // Build a JSON result: project dir, chars, .fraytools files, warnings.

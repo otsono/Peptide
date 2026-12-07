@@ -36,6 +36,19 @@ pub fn session_dir() -> PathBuf {
     std::env::var("HOME").map(PathBuf::from).unwrap_or_else(|_| std::env::temp_dir()).join(".peptide").join("trail-session")
 }
 
+/// where the editor's game reads the project it tests: packed here, never into the project's
+/// publish folders, so testing leaves what was exported as it was
+pub fn test_packages() -> PathBuf { session_dir().with_file_name("test-packages") }
+
+/// a project packed to test with, into `test_packages`
+fn pack_for_test(project: &Path) -> Result<(), String> {
+    crate::pack::pack(&["--project".to_string(), project.display().to_string(), "--test-root".to_string(), test_packages().display().to_string()])
+        .map(|_| ()).map_err(|e| format!("packing {}: {e}", project.display()))
+}
+
+/// what a Fraymakers session the editor starts is told, so it reads the packages tested with
+fn test_env() -> Vec<(&'static str, std::ffi::OsString)> { vec![("PEPTIDE_TEST_PACKAGES", test_packages().into_os_string())] }
+
 /// the user's own game session (`peptide session`, or one the app started), if one is running:
 /// the fighter `id` is started again from its package (the one an export just wrote) and put
 /// into `animation`, so an edit is seen in play at once. the state it plays in is the one the
@@ -317,6 +330,8 @@ pub fn render(project: &Path, move_name: &str, first: usize, last: usize, after:
     // the game holds the project's pictures from when its match started: it is given them again
     // only when they have changed, or another project's fighter is up
     let stamp = format!("{}\n{}\n{}", fighter, project.display(), package_stamp(&project_dir));
+    // (a game kept from before it was told where the tested packages are reads the published ones: it is started again)
+    if !dir.join("tested").exists() { if let Some(p) = crate::session::live_pairing(&dir) { crate::session::end_pairing(&p); } }
     let live = crate::session::live_pairing(&dir).filter(|p| p.engine_pid.is_some());
     let behind = live.is_some() && game_is_behind(&dir, &project, &project_dir, 0);
     let fresh = live.is_none();
@@ -324,7 +339,7 @@ pub fn render(project: &Path, move_name: &str, first: usize, last: usize, after:
     let mut link = if same { Link::new(&dir, false) } else {
         let pack = |p: &Path| crate::pack::pack(&["--project".to_string(), p.display().to_string()]).map(|_| ()).map_err(|e| format!("packing {}: {e}", p.display()));
         note("packing the project");
-        pack(&project)?;
+        pack_for_test(&project)?;
         pack(&crate::trail_stage::write(&dir).map_err(|e| e.to_string())?)?;
         let mut link = match live {
             Some(_) => {
@@ -342,9 +357,10 @@ pub fn render(project: &Path, move_name: &str, first: usize, last: usize, after:
                 let tap = crate::game_view::tap_env(&tap_file());
                 let _ = if tap.is_empty() { std::fs::remove_file(dir.join("tapped")) } else { std::fs::write(dir.join("tapped"), "") };
                 std::process::Command::new(exe)
-                    .args(["session", "--char", &fighter, "--stage", crate::trail_stage::ID, "--no-overlay", "--dir"]).arg(&dir).envs(tap)
+                    .args(["session", "--char", &fighter, "--stage", crate::trail_stage::ID, "--no-overlay", "--dir"]).arg(&dir).envs(tap).envs(test_env())
                     .stdin(std::process::Stdio::null()).stdout(quiet()).stderr(quiet())
                     .spawn().map_err(|e| format!("starting the session: {e}"))?;
+                let _ = std::fs::write(dir.join("tested"), "");
                 let mut link = Link::new(&dir, true);
                 link.wait("<< LAUNCHED", 150)?;
                 link
@@ -521,6 +537,16 @@ trait LiveGame: Send {
     /// where its kept session is, and where it shares its frames
     fn dir(&self) -> PathBuf;
     fn tap(&self) -> Vec<(&'static str, std::ffi::OsString)>;
+    /// what else its session is started with, from what `prepare` left in `dir`
+    fn env(&self, _dir: &Path) -> Vec<(&'static str, std::ffi::OsString)> { Vec::new() }
+    /// a kept session started with other packages than `prepare` just made, which only a new one can read
+    fn stale(&self, _dir: &Path) -> bool { false }
+    /// noted as a session is started, so `stale` can tell
+    fn started(&self, _dir: &Path) {}
+    /// a stale kept session can be brought up to date in place, each match, by `refresh`
+    fn refreshable(&self, _dir: &Path) -> bool { false }
+    /// what changed since the session started, put into the match just begun: true when anything was
+    fn refresh(&self, _link: &mut Link, _dir: &Path) -> Result<bool, String> { Ok(false) }
     /// the words that start its session, and what it says once a match is up
     fn session(&self) -> Vec<&'static str>;
     fn launched(&self) -> &'static str;
@@ -571,12 +597,16 @@ impl LiveGame for Fraymakers {
     fn dir(&self) -> PathBuf { session_dir() }
     fn tap(&self) -> Vec<(&'static str, std::ffi::OsString)> { crate::game_view::tap_env(&tap_file()) }
     fn session(&self) -> Vec<&'static str> { vec!["session", "--no-overlay"] }
+    fn env(&self, _dir: &Path) -> Vec<(&'static str, std::ffi::OsString)> { test_env() }
+    // (a game kept from before it was told where the tested packages are reads the published ones)
+    fn stale(&self, dir: &Path) -> bool { !dir.join("tested").exists() }
+    fn started(&self, dir: &Path) { let _ = std::fs::write(dir.join("tested"), ""); }
     fn launched(&self) -> &'static str { "<< LAUNCHED" }
     fn starting(&self) -> &'static str { "starting the game (about 20 seconds, the first time only)" }
     fn prepare(&self, project: &Path, dir: &Path, note: &mut dyn FnMut(&str)) -> Result<String, String> {
         let pack = |p: &Path| crate::pack::pack(&["--project".to_string(), p.display().to_string()]).map(|_| ()).map_err(|e| format!("packing {}: {e}", p.display()));
         note("packing the project");
-        pack(project)?;
+        pack_for_test(project)?;
         pack(&crate::trail_stage::write_live(dir).map_err(|e| e.to_string())?)?;
         let _ = std::fs::remove_file(dir.join("loaded"));       // (a render after this prepares the game afresh)
         Ok(crate::trail_stage::LIVE_ID.to_string())
@@ -638,6 +668,41 @@ impl LiveGame for Fraymakers {
     fn frames(&self, total: usize) -> usize { total + 45 }
 }
 
+/// the package a swap puts in the game
+fn swap_package(dir: &Path) -> Option<PathBuf> {
+    let text = std::fs::read_to_string(dir.join("swap")).ok()?;
+    text.lines().next()?.split(';').find_map(|one| one.split_once('=').map(|(_, p)| PathBuf::from(p)))
+}
+
+/// what a swap names and when what it names was last written: a session started on it reads that
+fn swap_said(file: &Path) -> String {
+    let Ok(text) = std::fs::read_to_string(file) else { return String::new() };
+    let first = text.lines().next().unwrap_or("").to_string();
+    let when: Vec<String> = first.split(';').filter_map(|one| one.split_once('=')).map(|(_, p)| {
+        std::fs::metadata(p).and_then(|m| m.modified()).ok().and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_millis()).to_string()
+    }).collect();
+    format!("{first}@{}", when.join(","))
+}
+
+impl Ssf2 {
+    /// the box changes between the package the game started on and the one `prepare` made; `None`
+    /// when something else changed, and no changes at all when the game plays no package of the project's
+    fn changes(&self, dir: &Path) -> Result<Option<Vec<ssf2_converter::declared_write::BoxChange>>, String> {
+        let (Some(new), Ok(old)) = (swap_package(dir), std::fs::read(dir.join("started.ssf"))) else {
+            return Ok(if swap_package(dir).is_none() && !dir.join("started.ssf").exists() { Some(Vec::new()) } else { None });
+        };
+        let new = std::fs::read(&new).map_err(|e| e.to_string())?;
+        let (old, new) = (ssf2_converter::ssf::decompress(&old).map_err(|e| e.to_string())?, ssf2_converter::ssf::decompress(&new).map_err(|e| e.to_string())?);
+        // (a change past the code, such as a clip set to play another way, takes a new game)
+        if !ssf2_converter::clip_write::same_but_code(&old, &new).map_err(|e| e.to_string())? { return Ok(None) }
+        let mut all = Vec::new();
+        for fighter in std::fs::read_to_string(dir.join("fighters")).unwrap_or_default().lines().filter(|l| !l.is_empty()) {
+            match ssf2_converter::declared_write::box_changes(&old, &new, fighter).map_err(|e| e.to_string())? { Some(c) => all.extend(c), None => return Ok(None) }
+        }
+        Ok(Some(all))
+    }
+}
+
 impl LiveGame for Ssf2 {
     fn dir(&self) -> PathBuf { ssf2_dir() }
     fn tap(&self) -> Vec<(&'static str, std::ffi::OsString)> { crate::game_view::tap_env_ssf2(&ssf2_tap_file()) }
@@ -648,7 +713,54 @@ impl LiveGame for Ssf2 {
     fn cast(&self, home: &str, full: &str) -> (String, String) {
         match full.split_once("__") { Some((form, rest)) if !form.is_empty() => (form.to_string(), rest.to_string()), _ => (home.to_string(), full.to_string()) }
     }
-    fn prepare(&self, _project: &Path, _dir: &Path, _note: &mut dyn FnMut(&str)) -> Result<String, String> { Ok("finaldestination".to_string()) }
+    // a project native to SSF2 plays as its own package, in the slot of the game's copy of that fighter
+    fn prepare(&self, project: &Path, dir: &Path, note: &mut dyn FnMut(&str)) -> Result<String, String> {
+        let project_dir = project.parent().ok_or("the project has no folder")?;
+        let swap = dir.join("swap");
+        if crate::native_project::native_of(project_dir) == crate::native_project::Native::Ssf2 {
+            note("building the package");
+            let built = crate::native_project::for_ssf2(project).map_err(|e| format!("building the package: {e:#}"))?;
+            let fighters = crate::native_project::fighters_of(project_dir);
+            let said = crate::ssf2::live_swap(&built.path, &fighters, dir).map_err(|e| format!("{e:#}"))?;
+            std::fs::write(&swap, said).map_err(|e| e.to_string())?;
+            std::fs::write(dir.join("fighters"), fighters.join("\n")).map_err(|e| e.to_string())?;
+        } else {
+            let _ = std::fs::remove_file(&swap);
+        }
+        Ok("finaldestination".to_string())
+    }
+    fn env(&self, dir: &Path) -> Vec<(&'static str, std::ffi::OsString)> {
+        std::fs::read_to_string(dir.join("swap")).ok().map(|s| vec![("PEPTIDE_SSF2_DATA", s.into())]).unwrap_or_default()
+    }
+    // (the game reads its packages as it starts: a changed one needs a new game)
+    fn stale(&self, dir: &Path) -> bool { swap_said(&dir.join("swap")) != std::fs::read_to_string(dir.join("swapped")).unwrap_or_default() }
+    fn started(&self, dir: &Path) {
+        let _ = std::fs::write(dir.join("swapped"), swap_said(&dir.join("swap")));
+        // (and the package it started on, to tell later what has changed since)
+        match swap_package(dir) { Some(p) => { let _ = std::fs::copy(p, dir.join("started.ssf")); } None => { let _ = std::fs::remove_file(dir.join("started.ssf")); } }
+    }
+    // what changed since the game started is only attack box values: each is set on the match's
+    // fighters, where it still holds the number the game started with, and read back. a match is
+    // built from the package the game started on, so this is done for every match.
+    fn refreshable(&self, dir: &Path) -> bool { self.changes(dir).is_ok_and(|c| c.is_some()) }
+    fn refresh(&self, link: &mut Link, dir: &Path) -> Result<bool, String> {
+        let Some(changes) = self.changes(dir)? else { return Err("the package changed in a way the running game cannot take".into()) };
+        for c in &changes {
+            let acc = match c.field.as_str() { "kbConstant" => "KBConstant".to_string(), "weightKB" => "WeightKB".to_string(), f => f[..1].to_uppercase() + &f[1..] };
+            let mut took = false;
+            for who in ["p0", "p1"] {
+                for attack in &c.attacks {
+                    let at = format!("{who}.AttackDataObj.getAttack(\"{attack}\").AttackBoxes[\"{}\"].{acc}", c.box_key);
+                    if self.ask(link, &at).ok().and_then(|t| t.parse::<f64>().ok()) != Some(c.was) { continue }
+                    self.ask(link, &format!("{at} = {}", c.now))?;
+                    if self.ask(link, &at).ok().and_then(|t| t.parse::<f64>().ok()) != Some(c.now) { return Err(format!("{} {} {} did not take {}", c.attacks.join("/"), c.box_key, c.field, c.now)) }
+                    took = true;
+                }
+            }
+            if !took { return Err(format!("no fighter in the match has {} {} {} at {}", c.attacks.join("/"), c.box_key, c.field, c.was)) }
+        }
+        Ok(!changes.is_empty())
+    }
     // (a move is named there by what the conversion recorded for it, read from the folder the projects are in)
     fn root(&self, project_dir: &Path) -> Option<PathBuf> {
         project_dir.parent().filter(|p| p.file_name().is_some_and(|n| n == "characters")).and_then(|p| p.parent()).map(Path::to_path_buf)
@@ -716,6 +828,10 @@ pub fn live_start(project: &Path, move_name: &str, game: &str, note: &mut dyn Fn
     // a game kept from before that does not share its frames is ended, so the one started here does
     let tap = g.tap();
     if !tap.is_empty() && !dir.join("tapped").exists() { if let Some(p) = crate::session::live_pairing(&dir) { crate::session::end_pairing(&p); } }
+    // a kept game on an older package takes what changed in place where it can, and is started again where it cannot
+    if g.stale(&dir) {
+        if let Some(p) = crate::session::live_pairing(&dir) { if p.engine_pid.is_none() || !g.refreshable(&dir) { crate::session::end_pairing(&p); } }
+    }
     let kept = crate::session::live_pairing(&dir).filter(|p| p.engine_pid.is_some());
     let fresh = kept.is_none();
     // one that read the project before it was last saved is made to read it again
@@ -730,16 +846,23 @@ pub fn live_start(project: &Path, move_name: &str, game: &str, note: &mut dyn Fn
             let quiet = || std::fs::File::create(dir.join("session.out")).map(std::process::Stdio::from).unwrap_or_else(|_| std::process::Stdio::null());
             let _ = if tap.is_empty() { std::fs::remove_file(dir.join("tapped")) } else { std::fs::write(dir.join("tapped"), "") };
             let mut start = std::process::Command::new(exe);
-            start.args(g.session()).args(["--char", &roster, "--stage", &stage, "--dir"]).arg(&dir).envs(tap)
+            start.args(g.session()).args(["--char", &roster, "--stage", &stage, "--dir"]).arg(&dir).envs(tap).envs(g.env(&dir))
                 .stdin(std::process::Stdio::null()).stdout(quiet()).stderr(quiet());
             if let Some(root) = g.root(&project_dir) { start.current_dir(root); }
             start.spawn().map_err(|e| format!("starting the session: {e}"))?;
+            g.started(&dir);
             let mut link = Link::new(&dir, true);
             link.wait(g.launched(), 150)?;
             link
         }
     };
     g.settle(&mut link)?;
+    match g.refresh(&mut link, &dir) {
+        Ok(true) => note("the project's changes put into the running game"),
+        Ok(false) => {}
+        // (the next Live starts the game on the new package)
+        Err(e) => { if let Some(p) = crate::session::live_pairing(&dir) { crate::session::end_pairing(&p); } return Err(format!("{e}: Live again starts the game on the new package")) }
+    }
     g.read(&dir, &project, &project_dir, fresh, behind);
     // where the two stand at the start of every turn: the second a little in front of the first
     let at = g.place_now(&mut link)?;
