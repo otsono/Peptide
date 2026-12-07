@@ -50,6 +50,7 @@ pub mod identity;
 pub mod ssf;
 pub mod test_fixture;
 pub mod declared;
+pub mod frame_map;
 pub mod declared_write;
 pub mod uuid_gen;
 pub use swf;

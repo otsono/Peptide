@@ -172,6 +172,8 @@ const TRAIL_LIVE_PREFIX: &str = "@@trail:live:";    // @@trail:live:<json{id, an
 const TRAIL_FILEOP_PREFIX: &str = "@@trail:fileop:"; // @@trail:fileop:<json{project, also, op}> — a library file made, renamed, brought in or trashed, then the project read again
 const TRAIL_PANELS_PREFIX: &str = "@@trail:panels:"; // @@trail:panels:<json[{id, name, on}]> — what the editor's panels are, for the app's View menu
 const TRAIL_ERRORS: &str = "@@trail:errors";      // the script errors the game has reported in this machine's sessions, for the code editor
+const TRAIL_AS3_API_PREFIX: &str = "@@trail:as3api:";   // a project native to SSF2: its package's classes, to complete its ActionScript from
+const TRAIL_AS3_CHECK_PREFIX: &str = "@@trail:as3check:"; // a frame's ActionScript compiled into its clip, for the problems the compiler finds
 const TRAIL_API: &str = "@@trail:api";            // the published scripting api, for the code editor's completion and checks
 const TRAIL_EXPORT_PREFIX: &str = "@@trail:export:"; // @@trail:export:<json{project}> — pack the project as it is on disk
 const STAGE_LOAD_PREFIX: &str = "@@stage:load:";   // @@stage:load:<project.fraytools> — that project's stage, for the parallax preview
@@ -1123,6 +1125,27 @@ fn handle_screen_verb(verb: &str, proxy: &EventLoopProxy<Ev>) {
     } else if verb == TRAIL_ERRORS {
         let js = format!("window.onTrailErrors && onTrailErrors({})", crate::trail_engine::script_errors());
         let _ = proxy.send_event(Ev::Js(js));
+    } else if let Some(json) = verb.strip_prefix(TRAIL_AS3_API_PREFIX) {
+        let px = proxy.clone();
+        let want: serde_json::Value = serde_json::from_str(json).unwrap_or_default();
+        thread::spawn(move || {
+            let dir = std::path::Path::new(want["project"].as_str().unwrap_or("")).parent().map(std::path::Path::to_path_buf).unwrap_or_default();
+            let js = match crate::native_frames::api_table(&dir) {
+                Ok(table) => format!("window.onTrailAs3Api && onTrailAs3Api({table})"),
+                Err(e) => format!("window.onTrailAs3Api && onTrailAs3Api(null, {})", js_str(&format!("{e:#}"))),
+            };
+            let _ = px.send_event(Ev::Js(js));
+        });
+    } else if let Some(json) = verb.strip_prefix(TRAIL_AS3_CHECK_PREFIX) {
+        let px = proxy.clone();
+        let want: serde_json::Value = serde_json::from_str(json).unwrap_or_default();
+        thread::spawn(move || {
+            let dir = std::path::Path::new(want["project"].as_str().unwrap_or("")).parent().map(std::path::Path::to_path_buf).unwrap_or_default();
+            let said = crate::native_frames::check(&dir, want["entity"].as_str().unwrap_or(""), want["anim"].as_str().unwrap_or(""), want["start"].as_u64().unwrap_or(0), want["code"].as_str().unwrap_or(""));
+            let out = match said { Ok(p) => serde_json::json!({ "probs": p }), Err(e) => serde_json::json!({ "error": format!("{e:#}") }) };
+            let js = format!("window.onTrailAs3Check && onTrailAs3Check({}, {})", want["code"], out);
+            let _ = px.send_event(Ev::Js(js));
+        });
     } else if verb == TRAIL_API {
         let px = proxy.clone();
         thread::spawn(move || {

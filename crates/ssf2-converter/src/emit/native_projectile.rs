@@ -570,6 +570,10 @@ pub fn keyframes_with(path: &Path, key: &str, model: &SourceModel, pieces: &[Pie
         let Some(anim) = json["animations"].as_array().and_then(|a| a.iter().find(|x| x["name"] == p.fm_name.as_str())) else { continue };
         let total = anim["layers"].as_array().map(|ls| ls.iter().filter_map(|l| lens.get(l.as_str()?)).copied().max().unwrap_or(0)).unwrap_or(0) as u32;
         if total == 0 { continue }
+        if let Some(c) = model.class_of(p.sym) {
+            crate::frame_map::seen(crate::frame_map::Shown { entity: path.to_path_buf(), anim: p.fm_name.clone(), class: c.name.replace("::", "."),
+                frames: (0..(p.frames + p.head)).map(|k| clip_frame(p, k)).collect(), step: 2 });
+        }
         // its frames with code, by engine frame (two to a source frame)
         let mut at: Vec<(u32, String)> = Vec::new();
         for k in 0..(p.frames + p.head) {

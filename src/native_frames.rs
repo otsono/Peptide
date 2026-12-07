@@ -1,0 +1,416 @@
+//! the frame code of a project native to SSF2: each animation's frame scripts are the frame code of
+//! the package clip it shows (`ssf2_converter::frame_map`), in the package's own ActionScript.
+//! importing puts that code on the animations' frames; publishing puts what changed there back
+//! into the clips, as source the package's code is compiled with (`as3c`).
+
+use anyhow::{anyhow, bail, Context, Result};
+use serde_json::{json, Value};
+use ssf2_converter::frame_map::Shown;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::{Path, PathBuf};
+
+/// the language a frame script layer of such a project is written in (the layer's `language`)
+pub const LANGUAGE: &str = "as3";
+
+/// the classes of a project's package, read once per package file as it stands
+fn classes_of(dir: &Path) -> Result<std::sync::Arc<HashMap<String, String>>> {
+    use std::sync::{Arc, Mutex};
+    type Cache = HashMap<PathBuf, (Option<std::time::SystemTime>, Arc<HashMap<String, String>>)>;
+    static CACHE: Mutex<Option<Cache>> = Mutex::new(None);
+    let source = crate::native_project::source_of(dir)?;
+    let when = std::fs::metadata(&source).and_then(|m| m.modified()).ok();
+    if let Some((w, c)) = CACHE.lock().ok().and_then(|c| c.as_ref().and_then(|m| m.get(&source).cloned())) { if w == when { return Ok(c); } }
+    let raw = std::fs::read(&source)?;
+    let made = Arc::new(class_texts(&ssf2_converter::ssf::decompress(&raw).unwrap_or(raw))?);
+    if let Ok(mut c) = CACHE.lock() { c.get_or_insert_with(HashMap::new).insert(source, (when, made.clone())); }
+    Ok(made)
+}
+
+/// every class of the package, as source, by its full name (`pkg.Name`)
+pub fn class_texts(swf_bytes: &[u8]) -> Result<HashMap<String, String>> {
+    let swf = ssf2_converter::swf_parser::parse(swf_bytes)?;
+    let mut out = HashMap::new();
+    for block in &swf.abc_blocks {
+        let Ok(found) = ssf2_converter::as3_source::classes(block) else { continue };
+        for c in found { out.insert(c.name.replace("::", "."), c.text); }
+    }
+    Ok(out)
+}
+
+/// a class's frame code: its frames (0-based) and the method each runs, as its constructor sets them
+pub fn frame_list(text: &str) -> BTreeMap<u32, String> {
+    let Some(at) = text.find("addFrameScript(") else { return BTreeMap::new() };
+    let args = &text[at + "addFrameScript(".len()..];
+    let args = &args[..args.find(')').unwrap_or(args.len())];
+    let parts: Vec<&str> = args.split(',').map(str::trim).collect();
+    parts.chunks(2).filter_map(|p| Some((p.first()?.parse().ok()?, p.get(1)?.to_string()))).collect()
+}
+
+/// where a method's text is: the start of its `function` line and the end past its closing brace,
+/// and the body between the braces
+fn method_span(text: &str, name: &str) -> Option<(usize, usize, std::ops::Range<usize>)> {
+    let needle = format!("function {name}(");
+    let at = text.find(&needle)?;
+    let line = text[..at].rfind('\n').map_or(0, |i| i + 1);
+    let open = at + text[at..].find('{')?;
+    let (mut depth, mut i, b) = (0i32, open, text.as_bytes());
+    let mut quote: Option<u8> = None;
+    while i < b.len() {
+        let c = b[i];
+        match quote {
+            Some(q) => { if c == b'\\' { i += 1; } else if c == q { quote = None; } }
+            None => match c {
+                b'"' | b'\'' => quote = Some(c),
+                b'/' if b.get(i + 1) == Some(&b'/') => { while i < b.len() && b[i] != b'\n' { i += 1; } }
+                b'{' => depth += 1,
+                b'}' => { depth -= 1; if depth == 0 { let end = text[i..].find('\n').map_or(text.len(), |n| i + n + 1); return Some((line, end, open + 1..i)); } }
+                _ => {}
+            },
+        }
+        i += 1;
+    }
+    None
+}
+
+/// a method's body, as written, its indent taken off
+pub fn method_body(text: &str, name: &str) -> Option<String> {
+    let (_, _, body) = method_span(text, name)?;
+    let lines: Vec<&str> = text[body].lines().collect();
+    let lines: Vec<&str> = lines.iter().copied().skip_while(|l| l.trim().is_empty()).collect::<Vec<_>>().into_iter().rev().skip_while(|l| l.trim().is_empty()).collect::<Vec<_>>().into_iter().rev().collect();
+    let indent = lines.iter().filter(|l| !l.trim().is_empty()).map(|l| l.len() - l.trim_start().len()).min().unwrap_or(0);
+    Some(lines.iter().map(|l| if l.len() >= indent { &l[indent..] } else { l.trim_start() }).collect::<Vec<_>>().join("\n"))
+}
+
+fn rel_of(entity: &Path) -> Option<PathBuf> {
+    let s = entity.to_string_lossy();
+    let at = s.rfind("library/entities/").or_else(|| s.rfind("library\\entities\\"))?;
+    Some(PathBuf::from(s[at..].replace('\\', "/")))
+}
+
+fn uuid(s: &str) -> String { ssf2_converter::uuid_gen::det_uuid(s) }
+
+/// an animation's frame count, as its layers' keyframes add up
+fn total_of(json: &Value, anim: &Value) -> u64 {
+    let lens: HashMap<&str, u64> = json["keyframes"].as_array().into_iter().flatten().filter_map(|k| Some((k["$id"].as_str()?, k["length"].as_u64().unwrap_or(1)))).collect();
+    let layers: HashMap<&str, &Value> = json["layers"].as_array().into_iter().flatten().filter_map(|l| Some((l["$id"].as_str()?, l))).collect();
+    anim["layers"].as_array().into_iter().flatten().filter_map(|id| layers.get(id.as_str()?))
+        .map(|l| l["keyframes"].as_array().into_iter().flatten().filter_map(|k| lens.get(k.as_str()?)).sum::<u64>()).max().unwrap_or(0)
+}
+
+/// the project's entities with each recorded animation's frame scripts made the clip's own frame
+/// code, and the record kept in the project (as `frameScripts` in its tag)
+pub fn put(dir: &Path, shown: &[Shown], swf_bytes: &[u8]) -> Result<Vec<Shown>> {
+    let classes = class_texts(swf_bytes)?;
+    let mut kept = Vec::new();
+    let mut by_entity: BTreeMap<PathBuf, Vec<&Shown>> = BTreeMap::new();
+    for s in shown { if let Some(rel) = rel_of(&s.entity) { by_entity.entry(rel).or_default().push(s); } }
+    for (rel, list) in by_entity {
+        let path = dir.join(&rel);
+        let Ok(text) = std::fs::read_to_string(&path) else { continue };
+        let mut json: Value = serde_json::from_str(&text).with_context(|| format!("reading {}", path.display()))?;
+        for s in list {
+            let Some(class) = classes.get(&s.class) else { continue };
+            let Some(ai) = json["animations"].as_array().and_then(|a| a.iter().position(|x| x["name"] == s.anim.as_str())) else { continue };
+            let total = total_of(&json, &json["animations"][ai]).max(1);
+            let scripts = frame_list(class);
+            // (what the conversion put on its frames goes: the clip's own code takes its place)
+            let gone: BTreeSet<String> = json["animations"][ai]["layers"].as_array().into_iter().flatten().filter_map(|id| id.as_str())
+                .filter(|id| json["layers"].as_array().into_iter().flatten().any(|l| l["$id"] == *id && l["type"] == "FRAME_SCRIPT")).map(String::from).collect();
+            let gone_kfs: BTreeSet<String> = json["layers"].as_array().into_iter().flatten().filter(|l| gone.contains(l["$id"].as_str().unwrap_or("")))
+                .flat_map(|l| l["keyframes"].as_array().cloned().unwrap_or_default()).filter_map(|k| k.as_str().map(String::from)).collect();
+            let place = json["animations"][ai]["layers"].as_array().and_then(|a| a.iter().position(|id| gone.contains(id.as_str().unwrap_or("")))).unwrap_or(0);
+            if let Some(a) = json["layers"].as_array_mut() { a.retain(|l| !gone.contains(l["$id"].as_str().unwrap_or(""))); }
+            if let Some(a) = json["keyframes"].as_array_mut() { a.retain(|k| !gone_kfs.contains(k["$id"].as_str().unwrap_or(""))); }
+            if let Some(a) = json["animations"][ai]["layers"].as_array_mut() { a.retain(|id| !gone.contains(id.as_str().unwrap_or(""))); }
+            let tag = format!("ssf2frames:{}:{}", rel.display(), s.anim);
+            let mut at: Vec<(u64, String)> = Vec::new();
+            for (k, f) in s.frames.iter().enumerate() {
+                let Some(method) = f.checked_sub(1).and_then(|i| scripts.get(&i)) else { continue };
+                let start = k as u64 * s.step as u64;
+                if start >= total { break }
+                at.push((start, method_body(class, method).unwrap_or_default()));
+            }
+            let (mut ids, mut kfs, mut cursor) = (Vec::new(), Vec::new(), 0u64);
+            for (start, code) in at {
+                if start > cursor { let g = uuid(&format!("{tag}:gap{cursor}")); kfs.push(json!({ "$id": g, "type": "FRAME_SCRIPT", "length": start - cursor, "code": "", "pluginMetadata": {} })); ids.push(g); }
+                let k = uuid(&format!("{tag}:{start}"));
+                kfs.push(json!({ "$id": k, "type": "FRAME_SCRIPT", "length": 1, "code": code, "pluginMetadata": {} }));
+                ids.push(k);
+                cursor = start + 1;
+            }
+            if cursor < total { let t = uuid(&format!("{tag}:tail")); kfs.push(json!({ "$id": t, "type": "FRAME_SCRIPT", "length": total - cursor, "code": "", "pluginMetadata": {} })); ids.push(t); }
+            let layer = uuid(&format!("{tag}:layer"));
+            if let Some(a) = json["keyframes"].as_array_mut() { a.extend(kfs); }
+            if let Some(a) = json["layers"].as_array_mut() {
+                a.push(json!({ "$id": layer, "name": "Scripts", "type": "FRAME_SCRIPT", "keyframes": ids, "hidden": false, "locked": false, "language": LANGUAGE, "pluginMetadata": {} }));
+            }
+            if let Some(a) = json["animations"][ai]["layers"].as_array_mut() { a.insert(place.min(a.len()), json!(layer)); }
+            kept.push(Shown { entity: rel.clone(), ..s.clone() });
+        }
+        std::fs::write(&path, serde_json::to_string_pretty(&json)?)?;
+    }
+    Ok(kept)
+}
+
+/// the frame code on a recorded animation now: each clip frame (1-based) with code, and its code;
+/// `covered` takes the clip frames the animation is long enough to show
+fn on_frames(dir: &Path, s: &Shown, out: &mut BTreeMap<u32, Vec<String>>, covered: &mut BTreeSet<u32>) -> Result<()> {
+    let path = dir.join(&s.entity);
+    let json: Value = serde_json::from_str(&std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?)?;
+    let Some(anim) = json["animations"].as_array().and_then(|a| a.iter().find(|x| x["name"] == s.anim.as_str())) else { return Ok(()) };
+    let total = total_of(&json, anim);
+    for (k, f) in s.frames.iter().enumerate() { if (k as u64) * (s.step as u64) < total { covered.insert(*f); } }
+    let kfs: HashMap<&str, &Value> = json["keyframes"].as_array().into_iter().flatten().filter_map(|k| Some((k["$id"].as_str()?, k))).collect();
+    let mut here: BTreeMap<u32, Vec<String>> = BTreeMap::new();
+    for id in anim["layers"].as_array().into_iter().flatten().filter_map(|x| x.as_str()) {
+        let Some(l) = json["layers"].as_array().and_then(|a| a.iter().find(|l| l["$id"] == id)) else { continue };
+        if l["type"] != "FRAME_SCRIPT" { continue }
+        let mut start = 0u64;
+        for k in l["keyframes"].as_array().into_iter().flatten().filter_map(|k| kfs.get(k.as_str()?)) {
+            let code = k["code"].as_str().unwrap_or("").trim();
+            let i = (start / s.step.max(1) as u64) as usize;
+            if !code.is_empty() { if let Some(f) = s.frames.get(i) { here.entry(*f).or_default().push(code.to_string()); } }
+            start += k["length"].as_u64().unwrap_or(1);
+        }
+    }
+    for (f, codes) in here { out.entry(f).or_default().push(codes.join("\n")); }
+    Ok(())
+}
+
+fn same(a: &str, b: &str) -> bool {
+    let n = |s: &str| s.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n");
+    n(a) == n(b)
+}
+
+/// what the project's frame scripts change in the package's clips, as source to compile in: per
+/// clip, the methods its changed frames run (and its constructor, where frames gained or lost code)
+pub fn sources(dir: &Path, shown: &[Shown]) -> Result<Vec<as3c::Source>> {
+    if shown.is_empty() { return Ok(vec![]) }
+    let classes = classes_of(dir)?;
+    let mut by_class: BTreeMap<&str, Vec<&Shown>> = BTreeMap::new();
+    for s in shown { by_class.entry(s.class.as_str()).or_default().push(s); }
+    let mut out = Vec::new();
+    for (name, list) in by_class {
+        let Some(text) = classes.get(name) else { continue };
+        let had = frame_list(text);
+        let mut now: BTreeMap<u32, Vec<String>> = BTreeMap::new();
+        let mut shown_frames: BTreeSet<u32> = BTreeSet::new();
+        for s in &list { on_frames(dir, s, &mut now, &mut shown_frames)?; }
+        // (a frame shown twice with two different changes can't be both)
+        let mut want: BTreeMap<u32, String> = BTreeMap::new();
+        for (f, codes) in &now {
+            let orig = f.checked_sub(1).and_then(|i| had.get(&i)).and_then(|m| method_body(text, m)).unwrap_or_default();
+            let mut changed: Vec<&String> = codes.iter().filter(|c| !same(c, &orig)).collect();
+            changed.dedup_by(|a, b| same(a, b));
+            match changed.as_slice() {
+                [] => { want.insert(*f, orig); }
+                [one] => { want.insert(*f, (*one).clone()); }
+                _ => bail!("{name} frame {f}: shown on more than one animation frame, changed differently on each: make them the same"),
+            }
+        }
+        // what changes: code on a frame that had none or other code, and frames that lost theirs
+        let mut methods: Vec<(String, String)> = Vec::new();
+        let mut frames = had.clone();
+        for f in &shown_frames {
+            let i = f - 1;
+            match (had.get(&i), want.get(f)) {
+                (Some(m), Some(code)) => { if !same(&method_body(text, m).unwrap_or_default(), code) { methods.push((m.clone(), code.clone())); } }
+                // (a frame whose code is empty has none to lose: the package is left as it was)
+                (Some(m), None) => { if !method_body(text, m).unwrap_or_default().trim().is_empty() { frames.remove(&i); } }
+                (None, Some(code)) => {
+                    let mut m = format!("frame{f}");
+                    while text.contains(&format!("function {m}(")) { m.push('_'); }
+                    frames.insert(i, m.clone());
+                    methods.push((m, code.clone()));
+                }
+                (None, None) => {}
+            }
+        }
+        if methods.is_empty() && frames == had { continue }
+        out.push(as3c::Source { path: format!("{}.frames.as", name), text: restated(text, name, &methods, (frames != had).then_some(&frames))? });
+    }
+    Ok(out)
+}
+
+/// the class stating only its fields, the given methods, and the constructor with `frames` set (when given)
+fn restated(text: &str, name: &str, methods: &[(String, String)], frames: Option<&BTreeMap<u32, String>>) -> Result<String> {
+    let head_end = text.find(" class ").and_then(|c| text[c..].find('{').map(|o| c + o + 1)).ok_or_else(|| anyhow!("{name}: its source has no class"))?;
+    let mut out = String::from(&text[..head_end]);
+    out.push('\n');
+    // (its fields, so the code can name them; a field's starting value stays the class's own)
+    for line in text[head_end..].lines() {
+        let t = line.trim_start();
+        let depth = line.len() - t.len();
+        if depth > 2 || t.contains(" static ") || t.starts_with("static ") || t.contains(" const ") { continue }
+        if t.starts_with("public var ") || t.starts_with("internal var ") || t.starts_with("private var ") || t.starts_with("protected var ") || t.starts_with("var ") {
+            let decl = t.split(" = ").next().unwrap_or(t).trim_end_matches(';');
+            out.push_str(&format!("\t\t{decl};\n"));
+        }
+    }
+    let short = name.rsplit('.').next().unwrap_or(name);
+    if let Some(frames) = frames {
+        let (start, end, _) = method_span(text, short).ok_or_else(|| anyhow!("{name}: its source has no constructor"))?;
+        let ctor = &text[start..end];
+        let list = frames.iter().map(|(i, m)| format!("{i}, {m}")).collect::<Vec<_>>().join(", ");
+        let ctor = match (ctor.find("addFrameScript("), frames.is_empty()) {
+            (Some(a), _) => {
+                let close = a + ctor[a..].find(')').unwrap_or(0);
+                let call = if frames.is_empty() { String::new() } else { format!("addFrameScript({list})") };
+                let mut c = format!("{}{}{}", &ctor[..a], call, &ctor[close + 1..]);
+                if frames.is_empty() { c = c.lines().filter(|l| l.trim() != ";").collect::<Vec<_>>().join("\n") + "\n"; }
+                c
+            }
+            (None, true) => ctor.to_string(),
+            (None, false) => {
+                let at = ctor.find("super();").map(|i| i + "super();".len()).or_else(|| ctor.find('{').map(|i| i + 1)).unwrap_or(0);
+                format!("{}\n\t\t\taddFrameScript({list});{}", &ctor[..at], &ctor[at..])
+            }
+        };
+        out.push('\n');
+        out.push_str(&ctor);
+    }
+    for (m, code) in methods {
+        let kind = method_span(text, m).map(|(s, _, _)| text[s..].trim_start().split("function").next().unwrap_or("").trim().to_string()).filter(|k| !k.is_empty()).unwrap_or_else(|| "internal".into());
+        let body: String = code.lines().map(|l| if l.trim().is_empty() { "\n".to_string() } else { format!("\t\t\t{l}\n") }).collect();
+        out.push_str(&format!("\n\t\t{kind} function {m}():* {{\n{body}\t\t}}\n"));
+    }
+    out.push_str("\t}\n}\n");
+    Ok(out)
+}
+
+/// one problem the compiler found in a frame's code: its line and column in that code (1-based)
+#[derive(serde::Serialize, Debug, PartialEq)]
+pub struct Problem { pub line: usize, pub col: usize, pub message: String }
+
+/// the code of one animation frame checked the way publishing compiles it: put into the clip that
+/// frame shows, and that clip compiled into the package. none when it compiles.
+pub fn check(dir: &Path, entity: &str, anim: &str, start: u64, code: &str) -> Result<Vec<Problem>> {
+    let shown = crate::native_project::frame_scripts(dir);
+    let s = shown.iter().find(|s| s.entity.to_string_lossy() == entity && s.anim == anim).ok_or_else(|| anyhow!("{anim}: its clip is not known"))?;
+    let f = *s.frames.get((start / s.step.max(1) as u64) as usize).ok_or_else(|| anyhow!("{anim}: frame {start} is past its clip"))?;
+    let classes = classes_of(dir)?;
+    let text = classes.get(&s.class).ok_or_else(|| anyhow!("{}: not in the package", s.class))?;
+    let mut frames = frame_list(text);
+    let m = match frames.get(&(f - 1)) { Some(m) => m.clone(), None => { let mut m = format!("frame{f}"); while text.contains(&format!("function {m}(")) { m.push('_'); } frames.insert(f - 1, m.clone()); m } };
+    let added = !frame_list(text).contains_key(&(f - 1));
+    let src = restated(text, &s.class, &[(m.clone(), code.to_string())], added.then_some(&frames))?;
+    let head = src.lines().position(|l| l.contains(&format!("function {m}():* {{"))).unwrap_or(0) + 1;
+    let raw = std::fs::read(crate::native_project::source_of(dir)?)?;
+    let swf = ssf2_converter::ssf::decompress(&raw).unwrap_or(raw);
+    let path = "frame.as";
+    match as3c::into_package(&swf, &[as3c::Source { path: path.into(), text: src }]) {
+        Ok(_) => Ok(vec![]),
+        Err(e) => Ok(format!("{e:#}").lines().filter_map(|l| {
+            let at = l.find(&format!("{path}:"))?;
+            let rest = &l[at + path.len() + 1..];
+            let mut it = rest.splitn(3, ':');
+            let (line, col): (usize, usize) = (it.next()?.trim().parse().ok()?, it.next()?.trim().parse().ok()?);
+            Some(Problem { line: line.saturating_sub(head).max(1), col: col.saturating_sub(3).max(1), message: it.next()?.trim().to_string() })
+        }).collect()),
+    }
+}
+
+/// the package's classes as the code editor completes from them: each class's members (methods
+/// with their signatures, fields with their types) and what it extends, by its short name, as the
+/// published Fraymakers api is given (`fray_api`)
+pub fn api_table(dir: &Path) -> Result<Value> {
+    let classes = classes_of(dir)?;
+    let short = |t: &str| -> String { let t = t.trim(); if t == "*" || t.is_empty() { String::new() } else { t.rsplit('.').next().unwrap_or(t).to_string() } };
+    let class_re = regex::Regex::new(r"(?m)^\s*(?:public |internal )?(?:final |dynamic )*class (\w+)(?: extends ([\w.]+))?").expect("class pattern");
+    let fn_re = regex::Regex::new(r"(?m)^\t\t(?:(?:public|internal|protected|private|override|final) )*(static )?(?:(?:public|internal|protected|private|override|final) )*function (?:(get|set) )?(\w+)\(([^)]*)\)(?::\s*([\w.*]+))?").expect("function pattern");
+    let var_re = regex::Regex::new(r"(?m)^\t\t(?:(?:public|internal|protected|private) )*(static )?(?:(?:public|internal|protected|private) )*(?:var|const) (\w+)(?::\s*([\w.*]+))?").expect("field pattern");
+    let mut types = serde_json::Map::new();
+    for (name, text) in classes.iter() {
+        let Some(c) = class_re.captures(text) else { continue };
+        let own = c[1].to_string();
+        let mut members: Vec<Value> = Vec::new();
+        for f in fn_re.captures_iter(text) {
+            let n = f[3].to_string();
+            if n == own { continue }
+            let params: Vec<&str> = f[4].split(',').map(str::trim).filter(|p| !p.is_empty()).collect();
+            let need = params.iter().filter(|p| !p.contains('=') && !p.starts_with("...")).count();
+            let most = if params.iter().any(|p| p.starts_with("...")) { 99 } else { params.len() };
+            let ret = f.get(5).map(|r| short(r.as_str())).unwrap_or_default();
+            if f.get(2).is_some() { members.push(json!({ "n": n, "k": "v", "t": ret, "st": f.get(1).is_some(), "s": format!("{n}: {}", f.get(5).map_or("*", |r| r.as_str())), "d": "" })); continue }
+            members.push(json!({ "n": n, "k": "f", "a": [need, most], "t": ret, "st": f.get(1).is_some(), "s": format!("{n}({}): {}", params.join(", "), f.get(5).map_or("*", |r| r.as_str())), "d": "" }));
+        }
+        for v in var_re.captures_iter(text) {
+            let t = v.get(3).map(|t| short(t.as_str())).unwrap_or_default();
+            members.push(json!({ "n": &v[2], "k": "v", "t": t, "st": v.get(1).is_some(), "s": format!("{}: {}", &v[2], v.get(3).map_or("*", |t| t.as_str())), "d": "" }));
+        }
+        let ext: Vec<String> = c.get(2).map(|e| short(e.as_str())).into_iter().collect();
+        types.insert(own.clone(), json!({ "ext": ext, "m": members, "full": name }));
+    }
+    Ok(json!({ "from": "the package's own classes", "types": types, "vars": {} }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const CLIP: &str = "package mario_fla {\n\timport flash.display.MovieClip;\n\n\tpublic dynamic class BAir_43 extends MovieClip {\n\t\tpublic var self:MarioExt;\n\t\tpublic var playsound:Number = 2;\n\t\tpublic static var shared:int;\n\n\t\tpublic function BAir_43() {\n\t\t\tsuper();\n\t\t\taddFrameScript(0, frame1, 3, frame4);\n\t\t}\n\n\t\tinternal function frame1():* {\n\t\t\tif (self) {\n\t\t\t\tself.say(\"}\");\n\t\t\t}\n\t\t}\n\n\t\tinternal function frame4():* {\n\t\t\tself.endAttack();\n\t\t}\n\t}\n}\n";
+
+    /// a real package, imported, published untouched, edited, checked and completed from. skips
+    /// without the corpus (`$SSF2_SSFS_DIR`, else `../ssf2-ssfs`).
+    #[test]
+    fn a_packages_frame_code_goes_onto_the_animations_and_back() {
+        let corpus = std::env::var("SSF2_SSFS_DIR").map(PathBuf::from).unwrap_or_else(|_| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../ssf2-ssfs"));
+        let Some(ssf) = std::fs::read_dir(&corpus).ok().and_then(|d| d.flatten().map(|e| e.path()).find(|p| p.file_name().is_some_and(|n| n == "mario.ssf"))) else { return };
+        let out = std::env::temp_dir().join(format!("peptide-frames-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&out);
+        let mut opts = ssf2_converter::ConvertOptions::new(&ssf);
+        opts.output = out.clone();
+        let summary = crate::native_project::import(opts).unwrap();
+        let dir = summary.project_dir.clone();
+        let project = summary.fraytools_files[0].clone();
+        let shown = crate::native_project::frame_scripts(&dir);
+        assert!(!shown.is_empty(), "the import records which clip each animation shows");
+        // (untouched, it publishes as it came)
+        let built = crate::native_project::for_ssf2(&project).unwrap();
+        assert_eq!(std::fs::read(&built.path).unwrap(), std::fs::read(crate::native_project::source_of(&dir).unwrap()).unwrap());
+        // the first frame with code: its keyframe holds the clip's own method body
+        let classes = classes_of(&dir).unwrap();
+        let (s, f, method) = shown.iter().find_map(|s| { let fl = frame_list(&classes[&s.class]); s.frames.iter().enumerate().find_map(|(k, f)| fl.get(&(f - 1)).filter(|m| !method_body(&classes[&s.class], m).unwrap_or_default().trim().is_empty()).map(|m| (s, k as u64 * s.step as u64, m.clone()))) }).unwrap();
+        let body = method_body(&classes[&s.class], &method).unwrap();
+        let mut now = BTreeMap::new();
+        on_frames(&dir, s, &mut now, &mut BTreeSet::new()).unwrap();
+        assert!(now.values().flatten().any(|c| same(c, &body)), "{} frame {f}: {body}", s.anim);
+        // a syntax error is found where it is written
+        let probs = check(&dir, &s.entity.to_string_lossy(), &s.anim, f, &format!("{body}\nvar broken = (1;")).unwrap();
+        assert_eq!(probs.len(), 1, "{probs:?}");
+        assert_eq!(probs[0].line, body.lines().count() + 1, "{probs:?}");
+        assert!(check(&dir, &s.entity.to_string_lossy(), &s.anim, f, &body).unwrap().is_empty());
+        // an edit is compiled into the clip, and nothing else changes
+        let path = dir.join(&s.entity);
+        let text = std::fs::read_to_string(&path).unwrap().replacen(&serde_json::to_string(&body).unwrap(), &serde_json::to_string(&format!("{body}\nvar more = 1;")).unwrap(), 1);
+        std::fs::write(&path, text).unwrap();
+        let built = crate::native_project::for_ssf2(&project).unwrap();
+        assert_eq!(built.code, vec![format!("replaced {}.{method}", s.class)], "{:?}", built.code);
+        // the editor completes from the package's classes, the clip's own among them
+        let table = api_table(&dir).unwrap();
+        let short = s.class.rsplit('.').next().unwrap();
+        assert!(table["types"][short]["m"].as_array().is_some_and(|m| !m.is_empty()), "{short}");
+        let _ = std::fs::remove_dir_all(&out);
+    }
+
+    #[test]
+    fn a_clips_frames_and_bodies_read_as_written() {
+        assert_eq!(frame_list(CLIP), BTreeMap::from([(0, "frame1".to_string()), (3, "frame4".to_string())]));
+        assert_eq!(method_body(CLIP, "frame1").unwrap(), "if (self) {\n\tself.say(\"}\");\n}");
+        assert_eq!(method_body(CLIP, "frame4").unwrap(), "self.endAttack();");
+    }
+
+    #[test]
+    fn a_restated_clip_states_its_fields_the_changed_methods_and_the_frames() {
+        let frames = BTreeMap::from([(0, "frame1".to_string()), (3, "frame4".to_string()), (5, "frame6".to_string())]);
+        let s = restated(CLIP, "mario_fla.BAir_43", &[("frame6".into(), "self.jump();".into())], Some(&frames)).unwrap();
+        assert!(s.contains("\t\tpublic var self:MarioExt;\n\t\tpublic var playsound:Number;\n"), "{s}");
+        assert!(!s.contains("shared"), "{s}");
+        assert!(s.contains("addFrameScript(0, frame1, 3, frame4, 5, frame6);"), "{s}");
+        assert!(s.contains("internal function frame6():* {\n\t\t\tself.jump();\n\t\t}"), "{s}");
+        assert!(!s.contains("endAttack"), "{s}");
+        // (an existing method keeps how it was declared)
+        let s = restated(CLIP, "mario_fla.BAir_43", &[("frame4".into(), "self.land();".into())], None).unwrap();
+        assert!(s.contains("internal function frame4():* {\n\t\t\tself.land();\n\t\t}") && !s.contains("addFrameScript"), "{s}");
+    }
+}
