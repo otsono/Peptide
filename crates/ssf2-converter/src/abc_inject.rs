@@ -2475,6 +2475,14 @@ pub fn inject_frame_recorder(blocks: &mut Blocks, doc_class_local: &str, char_in
     c.op(OP_GETLOCAL0); c.op_u30(OP_GETPROPERTY, mn_sock); c.op_u30_u30(OP_CALLPROPVOID, mn_flush, 0);
     c.op(OP_GETLOCAL0); c.op(OP_PUSHNULL); c.op_u30(OP_SETPROPERTY, mn_loadlog);
     c.place(l_nolog);
+    // the first recorder says each frame has passed, match or no match: Peptide's frame clock
+    // counts these, so a wait on frames is answered in menus and while loading too
+    if char_index == 0 {
+        let s_tick = abc.intern_string("FRAMETICK\n");
+        c.op(OP_GETLOCAL0); c.op_u30(OP_GETPROPERTY, mn_sock); c.op_u30(OP_PUSHSTRING, s_tick);
+        c.op_u30_u30(OP_CALLPROPVOID, mn_writeutf, 1);
+        c.op(OP_GETLOCAL0); c.op_u30(OP_GETPROPERTY, mn_sock); c.op_u30_u30(OP_CALLPROPVOID, mn_flush, 0);
+    }
     // sd = GameController.stageData; if (sd == null) return;
     c.op_u30(OP_GETLEX, mn_gc); c.op_u30(OP_GETPROPERTY, mn_stagedata); c.op_u30(OP_SETLOCAL, l_sd);
     c.op_u30(OP_GETLOCAL, l_sd); c.op(OP_PUSHNULL); c.branch(OP_IFSTRICTEQ, l_skip);
@@ -3710,6 +3718,117 @@ pub fn inject_script_hook_end(blocks: &mut Blocks, class_local: &str, method_nam
     Ok(())
 }
 
+/// A developer's timer on one of the game's methods (`PEPTIDE_PROFILE`): the method keeps its code
+/// under a name of its own, and a new method in its place notes the clock, runs the kept one,
+/// and adds the time it took and one call to `PeptideInterp.prof(id, ms)`. The clock is whole
+/// milliseconds, so one call reads 0 or 1, but summed over many calls the total comes out right.
+/// A throw passes straight through (that call is not counted). Nothing here is for players.
+pub fn inject_method_timer(blocks: &mut Blocks, class_local: &str, method_name: &str, is_static: bool) -> anyhow::Result<()> {
+    inject_method_meter(blocks, class_local, method_name, is_static, false)
+}
+
+/// The same, measuring memory instead of time (`by_memory`): what `System.totalMemoryNumber` grew by
+/// across each call, in bytes. A collection inside a call reads as a large drop.
+pub fn inject_method_meter(blocks: &mut Blocks, class_local: &str, method_name: &str, is_static: bool, by_memory: bool) -> anyhow::Result<()> {
+    const METHOD_NEEDS_ARGUMENTS: u8 = 0x01;
+    const METHOD_NEEDS_REST: u8 = 0x04;
+    const METHOD_HAS_OPTIONAL: u8 = 0x08;
+    const METHOD_HAS_PARAM_NAMES: u8 = 0x80;
+    const TRAIT_ATTR_OVERRIDE: u8 = 0x20;
+    const OP_SUBTRACT: u8 = 0xA1;
+
+    let abc = blocks.holding(class_local)?;
+    let ci = abc.find_class_by_name(class_local).ok_or_else(|| anyhow::anyhow!("class {class_local} not found"))?;
+    let pub_ns = { let s = abc.intern_string(""); abc.intern_namespace(NS_PACKAGE, s) };
+    let utils_ns = { let s = abc.intern_string("flash.utils"); abc.intern_namespace(NS_PACKAGE, s) };
+    let q = |abc: &mut Abc, ns: u32, nm: &str| { let s = abc.intern_string(nm); abc.intern_qname(ns, s) };
+    let traits = if is_static { &abc.classes[ci].traits } else { &abc.instances[ci].traits };
+    let at = traits.iter().position(|t| matches!(t.data, TraitKindData::Method { .. })
+        && abc.multiname_local(t.name).as_deref() == Some(method_name))
+        .ok_or_else(|| anyhow::anyhow!("{class_local} has no method {method_name} of its own"))?;
+    let shown = traits[at].clone();
+    let TraitKindData::Method { method: own_method, .. } = shown.data else { unreachable!() };
+    let own_info = abc.methods[own_method as usize].clone();
+    if own_info.flags & (METHOD_NEEDS_ARGUMENTS | METHOD_NEEDS_REST) != 0 {
+        anyhow::bail!("{class_local}.{method_name} takes a list of arguments of any length");
+    }
+    let params = own_info.param_types.len();
+    let gives_nothing = abc.multiname_local(own_info.return_type).as_deref() == Some("void");
+    let scope_depth = abc.bodies.iter().find(|b| b.method == own_method)
+        .ok_or_else(|| anyhow::anyhow!("no body for {class_local}.{method_name}"))?.init_scope_depth;
+    let own_ns = match abc.multinames.get(shown.name as usize - 1) {
+        Some(Multiname::QName { ns, .. }) => *ns,
+        _ => anyhow::bail!("{class_local}.{method_name} is not named in a way it can be kept under"),
+    };
+    let taken: Vec<String> = abc.instances[ci].traits.iter().chain(&abc.classes[ci].traits).filter_map(|t| abc.multiname_local(t.name)).collect();
+    // (the class's name in it too: a parent and a child timed on the same method must not keep
+    // their code under one name, or the child's would read as an undeclared override)
+    let free = (1..).map(|n| format!("{method_name}$peptideTimed{class_local}{n}")).find(|name| !taken.contains(name)).unwrap_or_default();
+    let own_name = q(abc, own_ns, &free);
+    let mn_interp = q(abc, pub_ns, "PeptideInterp");
+    let mn_prof = q(abc, pub_ns, "prof");
+    let mn_timer = q(abc, utils_ns, "getTimer");
+    let system_ns = { let s = abc.intern_string("flash.system"); abc.intern_namespace(NS_PACKAGE, s) };
+    let (mn_system, mn_mem) = (q(abc, system_ns, "System"), q(abc, pub_ns, "totalMemoryNumber"));
+    // the reading taken before and after the call: the clock, or the memory in use
+    let read = |c: &mut Code| if by_memory { c.op_u30(OP_GETLEX, mn_system); c.op_u30(OP_GETPROPERTY, mn_mem); }
+        else { c.op_u30(OP_FINDPROPSTRICT, mn_timer); c.op_u30_u30(OP_CALLPROPERTY, mn_timer, 0); };
+    let s_id = abc.intern_string(&format!("{class_local}{}{method_name}", if is_static { "::" } else { "." }));
+    let (t0, kept) = (params as u32 + 1, params as u32 + 2);
+
+    let mut c = Code::default();
+    c.op(OP_GETLOCAL0); c.op(OP_PUSHSCOPE);
+    read(&mut c); c.op_u30(OP_SETLOCAL, t0);
+    c.op(OP_GETLOCAL0);
+    for i in 1..=params { c.op_u30(OP_GETLOCAL, i as u32); }
+    if gives_nothing { c.op_u30_u30(OP_CALLPROPVOID, own_name, params as u32); }
+    else { c.op_u30_u30(OP_CALLPROPERTY, own_name, params as u32); c.op_u30(OP_SETLOCAL, kept); }
+    c.op_u30(OP_GETLEX, mn_interp);
+    c.op_u30(OP_PUSHSTRING, s_id);
+    read(&mut c);
+    c.op_u30(OP_GETLOCAL, t0); c.op(OP_SUBTRACT);
+    c.op_u30_u30(OP_CALLPROPVOID, mn_prof, 2);
+    c.op(OP_POPSCOPE);
+    if gives_nothing { c.op(OP_RETURNVOID); } else { c.op_u30(OP_GETLOCAL, kept); c.op(OP_RETURNVALUE); }
+    let code = c.finish();
+    let shown_method = abc.add_method(MethodInfo { flags: own_info.flags & (METHOD_HAS_OPTIONAL | METHOD_HAS_PARAM_NAMES), ..own_info });
+    abc.add_body(MethodBody {
+        method: shown_method, max_stack: params as u32 + 6, local_count: params as u32 + 3,
+        init_scope_depth: scope_depth, max_scope_depth: scope_depth + 1, code, exceptions: Vec::new(), traits: Vec::new(),
+    });
+    let traits = if is_static { &mut abc.classes[ci].traits } else { &mut abc.instances[ci].traits };
+    let kept_trait = &mut traits[at];
+    kept_trait.name = own_name;
+    kept_trait.kind_byte &= !TRAIT_ATTR_OVERRIDE;
+    if let TraitKindData::Method { disp_id, .. } = &mut kept_trait.data { *disp_id = 0; }
+    traits.push(Trait { data: TraitKindData::Method { disp_id: 0, method: shown_method }, ..shown });
+    Ok(())
+}
+
+/// A developer's knockout (`PEPTIDE_PROFILE_SKIP`): a method that gives nothing back returns at once,
+/// to measure what it costs by its absence. Never for players: whatever it did is not done.
+pub fn inject_method_skip(blocks: &mut Blocks, class_local: &str, method_name: &str) -> anyhow::Result<()> {
+    let abc = blocks.holding(class_local)?;
+    let body = own_method_body(abc, class_local, method_name)?;
+    let method = abc.bodies[body].method;
+    if abc.multiname_local(abc.methods[method as usize].return_type).as_deref() != Some("void") {
+        anyhow::bail!("{class_local}.{method_name} gives something back: it cannot just return");
+    }
+    prepend_to(abc, body, &[OP_RETURNVOID], 1);
+    Ok(())
+}
+
+/// The plain methods a class declares, `(name, is_static)`: what `Class.*` times.
+pub fn own_methods(blocks: &mut Blocks, class_local: &str) -> anyhow::Result<Vec<(String, bool)>> {
+    let abc = blocks.holding(class_local)?;
+    let ci = abc.find_class_by_name(class_local).ok_or_else(|| anyhow::anyhow!("class {class_local} not found"))?;
+    let mut out = Vec::new();
+    for (list, is_static) in [(&abc.instances[ci].traits, false), (&abc.classes[ci].traits, true)] {
+        for t in list { if matches!(t.data, TraitKindData::Method { .. }) { if let Some(n) = abc.multiname_local(t.name) { out.push((n, is_static)); } } }
+    }
+    Ok(out)
+}
+
 /// one method a package's code was given an override point in: its class (qualified), its name,
 /// how many arguments it takes, and the name a script keeps its version under.
 #[derive(Debug, Clone, serde::Serialize)]
@@ -4397,6 +4516,28 @@ pub fn patch_bytes_with(
     swf::write::write_swf_raw_tags(&header, &out_tags, &mut out)
         .map_err(|e| anyhow::anyhow!("write_swf_raw_tags: {e}"))?;
     Ok(out)
+}
+
+/// Mark a patched game file as one the runtime may send full telemetry about (a developer's
+/// switch): an EnableTelemetry tag, with no password, right after the file's first tag. With it,
+/// and a `~/.telemetry.cfg` asking for them, the runtime samples function calls and allocations.
+pub fn enable_telemetry(swf_path: &Path) -> anyhow::Result<()> {
+    const TAG_ENABLE_TELEMETRY: u16 = 93;
+    let data = std::fs::read(swf_path)?;
+    let buf = swf::decompress_swf(&data[..]).map_err(|e| anyhow::anyhow!("decompress: {e}"))?;
+    let tags = &buf.data;
+    let code_len = u16::from_le_bytes([tags[0], tags[1]]);
+    let first_len = if (code_len & 0x3f) == 0x3f { 6 + u32::from_le_bytes([tags[2], tags[3], tags[4], tags[5]]) as usize } else { 2 + (code_len & 0x3f) as usize };
+    let mut out = Vec::with_capacity(tags.len() + 4);
+    out.extend_from_slice(&tags[..first_len]);
+    out.extend_from_slice(&((TAG_ENABLE_TELEMETRY << 6) | 2).to_le_bytes());
+    out.extend_from_slice(&[0, 0]);
+    out.extend_from_slice(&tags[first_len..]);
+    let h = &buf.header;
+    let header = swf::Header { compression: h.compression(), version: h.version(), stage_size: *h.stage_size(), frame_rate: h.frame_rate(), num_frames: h.num_frames() };
+    let f = std::fs::File::create(swf_path)?;
+    swf::write::write_swf_raw_tags(&header, &out, std::io::BufWriter::new(f)).map_err(|e| anyhow::anyhow!("write: {e}"))?;
+    Ok(())
 }
 
 /// Add the code block of `interp_swf` (the script interpreter, built from

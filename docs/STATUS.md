@@ -2975,7 +2975,37 @@ code.
 
 ## publishing for SSF2
 
-not built. a project native to SSF2 keeps its package, and a package read into its tags and
-written out again holds the same tags (`tests/swf_round_trip.rs`), so the pieces a save needs are
-there. what is missing: writing a project's edited structure back into a package, the package's
-code as something that can be edited, and running a Fraymakers-native project's scripts in SSF2.
+a project native to SSF2 exports as its own package with its stats written in (DEVELOPMENT "SSF2
+export"), and SSF2 Live plays that package. what is still missing:
+
+- edits to the structure (animations, boxes, art, sounds, colours) are not written back: only
+  `library/stats`. a package read into its tags and written out again holds the same tags
+  (`tests/swf_round_trip.rs`), so the writing side is there.
+- the package's code is shown, not compiled: an edit to a `Source` class does nothing.
+- a stat new to the file, or one the package works out from others, is reported and skipped.
+- SSF2 Live plays fighters the game ships, in that fighter's slot. a fighter the game does not
+  have cannot play there yet.
+- a Fraymakers-native project's scripts do not run in SSF2.
+
+## where SSF2's frame time goes
+
+measured on a busy match (mario and three level 9 computer players on battlefield), with the
+switches in `TESTING.md`:
+
+- a frame takes about 5 ms against the 33 ms a 30 fps frame has: about half the game's own code,
+  half drawing. averages are not the problem.
+- the stutter is the garbage collector: a 38 to 48 ms pause every ~9 seconds of a busy match (one
+  dropped frame each). the pause is set by how much the game keeps loaded, so finishing
+  collections early makes it longer (60 to 90 ms, tried); only fewer collections help.
+- garbage is about 170 KB a frame busy and 87 KB with nobody moving. the sources are many and
+  small: shapes the timeline builds as animations change frame, hit test results and points made
+  on every test, bound callbacks. caching the fighter's current hit box animation (hundreds of
+  strings a frame) changed neither the collections nor the frame time, so it was not kept.
+- in the game's own code: recolouring new pictures ~15%, the shadow redraw ~12% (no effect on the
+  collections when knocked out), hit tests ~11%, animation stepping ~15% (the runtime's).
+- loading in a match is mostly waiting, and the game already loads its packages in parallel. the
+  tens of thousands of errors class lookups raise while booting cost no measurable time (an index
+  that removed 90% of them changed nothing).
+
+open: fewer collections would take pooling the hit test results and points, each worth maybe 5
+to 10%.
