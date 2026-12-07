@@ -6,16 +6,26 @@
 //! has presented another frame: the game's own picture at the game's own rate, with nothing
 //! copied through the page.
 //!
-//! Windows: the game's own window is taken into Peptide's, as a child laid over the page at the
-//! place kept for it, and given back as it was when the view goes. it is still the game's
-//! window, so it draws and takes keys as it always does.
+//! Windows and Linux (X11): the game's own window is taken into Peptide's, as a child laid over
+//! the page at the place kept for it, and given back as it was when the view goes. it is still
+//! the game's window, so it draws and takes keys as it always does. while something of the page
+//! lies over it (glass, a menu, a dialog) it steps out to just under Peptide's window and the
+//! page shows it as captured, so nothing sits between the player and the game while playing.
 //!
 //! other systems have no such view yet: there the game keeps its own window.
+
+/// a part of the game's picture handed to the page: its size, RGBA rows top first, and where on the page it lies
+pub type Crop = (u32, u32, Vec<u8>, (f64, f64, f64, f64));
 
 #[cfg(target_os = "macos")]
 pub use mac::*;
 #[cfg(windows)]
 pub use win::*;
+#[cfg(target_os = "linux")]
+#[path = "game_view_x11.rs"]
+mod lin;
+#[cfg(target_os = "linux")]
+pub use lin::*;
 
 #[cfg(target_os = "macos")]
 mod mac {
@@ -32,9 +42,22 @@ mod mac {
     #[link(name = "IOSurface", kind = "framework")]
     extern "C" {
         fn IOSurfaceLookup(id: u32) -> *mut c_void;
+        fn IOSurfaceLock(s: *mut c_void, options: u32, seed: *mut u32) -> i32;
+        fn IOSurfaceUnlock(s: *mut c_void, options: u32, seed: *mut u32) -> i32;
+        fn IOSurfaceGetBaseAddress(s: *mut c_void) -> *const u8;
+        fn IOSurfaceGetBytesPerRow(s: *mut c_void) -> usize;
+        fn IOSurfaceGetWidth(s: *mut c_void) -> usize;
+        fn IOSurfaceGetHeight(s: *mut c_void) -> usize;
     }
     extern "C" {
         fn CFRelease(cf: *const c_void);
+        fn clock_gettime_nsec_np(clock: u32) -> u64;
+    }
+    /// the clock the game's library stamps each frame with (the same one under Rosetta, in nanoseconds)
+    const UPTIME_RAW: u32 = 8;
+    fn now_ns() -> u64 {
+        // SAFETY: a plain clock read.
+        unsafe { clock_gettime_nsec_np(UPTIME_RAW) }
     }
 
     /// the library the game loads, as it was built (`src/frametap/build.sh`).
@@ -44,7 +67,8 @@ mod mac {
     static WATCHING: AtomicBool = AtomicBool::new(false);
 
     // `view` is the sharp picture; `around`, when the page asks for it, the same frames blurred and enlarged behind it
-    struct Shown { view: Retained<NSView>, around: Option<Retained<NSView>>, surface: *mut c_void, id: u32 }
+    // `at` is where the view was put (page units) and whether it shows the whole picture
+    struct Shown { view: Retained<NSView>, around: Option<Retained<NSView>>, surface: *mut c_void, id: u32, at: (f64, f64, f64, f64, bool) }
     thread_local! { static SHOWN: RefCell<Option<Shown>> = const { RefCell::new(None) }; }
 
     fn home() -> PathBuf {
@@ -82,6 +106,33 @@ mod mac {
         let u = |i: usize| u32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
         let frames = u64::from_le_bytes(b[16..24].try_into().ok()?);
         (u(4) != 0).then(|| (u(4), u(8), u(12), frames))
+    }
+
+    /// when the game's library finished copying its newest frame (its clock, nanoseconds), where it says.
+    fn presented_ns() -> Option<u64> {
+        let b = std::fs::read(source()).ok()?;
+        (b.len() >= 40).then(|| u64::from_le_bytes(b[32..40].try_into().unwrap_or_default())).filter(|&t| t != 0)
+    }
+
+    /// with `PEPTIDE_GAME_VIEW_LATENCY` set: how long after the game presented a frame it was noticed here and handed to
+    /// the view, summed up every few seconds on stderr.
+    struct Lag { noticed: Vec<u64>, shown: Vec<u64> }
+    static LAG: std::sync::Mutex<Lag> = std::sync::Mutex::new(Lag { noticed: Vec::new(), shown: Vec::new() });
+    static NOTICED_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    fn lag_on() -> bool { std::env::var_os("PEPTIDE_GAME_VIEW_LATENCY").is_some() }
+    fn lag_note(shown_ns: u64) {
+        let Some(at) = presented_ns() else { return };
+        let Ok(mut l) = LAG.lock() else { return };
+        let noticed = NOTICED_NS.load(Ordering::SeqCst);
+        if noticed >= at { l.noticed.push(noticed - at); }
+        if shown_ns >= at { l.shown.push(shown_ns - at); }
+        if l.shown.len() >= 240 {
+            let sum = |v: &mut Vec<u64>| { v.sort_unstable(); let q = |p: f64| v[((v.len() - 1) as f64 * p) as usize] as f64 / 1e6;
+                if v.is_empty() { String::from("-") } else { format!("p50 {:.2} p95 {:.2} max {:.2} ms", q(0.5), q(0.95), q(1.0)) } };
+            let (a, b) = (sum(&mut l.noticed), sum(&mut l.shown));
+            eprintln!("game view: present -> noticed {a}; present -> handed to the view {b}");
+            l.noticed.clear(); l.shown.clear();
+        }
     }
 
     /// have the next game Peptide starts load the library: it is written out beside Peptide's own
@@ -126,9 +177,10 @@ mod mac {
                     }
                     // (under the page, which is see-through where the game shows: the page's own controls stay over the picture)
                     let _: () = msg_send![content, addSubview: &*view, positioned: -1isize, relativeTo: std::ptr::null::<AnyObject>()];
-                    *s = Some(Shown { view, around: None, surface: std::ptr::null_mut(), id: 0 });
+                    *s = Some(Shown { view, around: None, surface: std::ptr::null_mut(), id: 0, at: (x, y, w, h, whole) });
                 }
-                if let Some(shown) = s.as_ref() {
+                if let Some(shown) = s.as_mut() {
+                    shown.at = (x, y, w, h, whole);
                     shown.view.setFrame(frame);
                     // a place far from the game's own shape shows the whole picture inside it; any other is filled, what does not fit off its edges
                     let layer: *mut AnyObject = msg_send![&*shown.view, layer];
@@ -209,8 +261,58 @@ mod mac {
                     let back: *mut AnyObject = msg_send![&**around, layer];
                     if !back.is_null() { let _: () = msg_send![back, setContents: std::ptr::null::<AnyObject>()]; let _: () = msg_send![back, setContents: shown.surface as *mut AnyObject]; }
                 }
+                if lag_on() { lag_note(now_ns()); }
             }
             true
+        })
+    }
+
+    /// the part of the game's newest frame that lies under `at` (page units), as RGBA rows top first at the frame's own
+    /// pixels (at most `most` on a side), and where on the page that part lies. none while the view shows no frame there.
+    pub fn crop(at: (f64, f64, f64, f64), most: usize) -> Option<crate::game_view::Crop> {
+        SHOWN.with(|s| {
+            let s = s.borrow();
+            let dbg = std::env::var_os("PEPTIDE_GAME_VIEW_DEBUG").is_some();
+            let shown = s.as_ref()?;
+            if shown.surface.is_null() { return None; }
+            let surf = shown.surface;
+            // SAFETY: the surface was opened by `frame` and stays open while it is shown; it is read only between lock and unlock.
+            unsafe {
+                let (sw, sh) = (IOSurfaceGetWidth(surf), IOSurfaceGetHeight(surf));
+                if sw == 0 || sh == 0 { return None; }
+                // where the picture lies: filling the view (its overflow cut off) or whole inside it, centred either way
+                let (vx, vy, vw, vh, whole) = shown.at;
+                let k = if whole { (vw / sw as f64).min(vh / sh as f64) } else { (vw / sw as f64).max(vh / sh as f64) };
+                let (px, py) = (vx + (vw - sw as f64 * k) / 2.0, vy + (vh - sh as f64 * k) / 2.0);
+                let (l, t) = (at.0.max(vx).max(px), at.1.max(vy).max(py));
+                let (r, b) = ((at.0 + at.2).min(vx + vw).min(px + sw as f64 * k), (at.1 + at.3).min(vy + vh).min(py + sh as f64 * k));
+                if r - l < 1.0 || b - t < 1.0 { return None; }
+                let (x0, y0) = (((l - px) / k).floor().max(0.0) as usize, ((t - py) / k).floor().max(0.0) as usize);
+                let (x1, y1) = ((((r - px) / k).ceil() as usize).min(sw), (((b - py) / k).ceil() as usize).min(sh));
+                if x1 <= x0 || y1 <= y0 { return None; }
+                let step = ((x1 - x0).max(y1 - y0)).div_ceil(most.max(1)).max(1);
+                let (ow, oh) = ((x1 - x0).div_ceil(step), (y1 - y0).div_ceil(step));
+                const READ_ONLY: u32 = 1;
+                let locked = IOSurfaceLock(surf, READ_ONLY, std::ptr::null_mut());
+                if locked != 0 { if dbg { eprintln!("game view: the frame could not be read ({locked})"); } return None; }
+                let (base, row) = (IOSurfaceGetBaseAddress(surf), IOSurfaceGetBytesPerRow(surf));
+                let mut out = vec![0u8; ow * oh * 4];
+                if !base.is_null() {
+                    for oy in 0..oh {
+                        let line = base.add((y0 + oy * step) * row);
+                        for ox in 0..ow {
+                            // (the game shares its frames as BGRA; what it leaves in alpha is not meant to be seen through)
+                            let p = line.add((x0 + ox * step) * 4);
+                            let o = (oy * ow + ox) * 4;
+                            out[o] = *p.add(2); out[o + 1] = *p.add(1); out[o + 2] = *p; out[o + 3] = 255;
+                        }
+                    }
+                }
+                IOSurfaceUnlock(surf, READ_ONLY, std::ptr::null_mut());
+                if base.is_null() { return None; }
+                let page = (px + x0 as f64 * k, py + y0 as f64 * k, (x1 - x0) as f64 * k, (y1 - y0) as f64 * k);
+                Some((ow as u32, oh as u32, out, page))
+            }
         })
     }
 
@@ -262,19 +364,74 @@ mod mac {
         });
     }
 
+    extern "C" {
+        fn notify_register_file_descriptor(name: *const std::ffi::c_char, fd: *mut i32, flags: i32, token: *mut i32) -> u32;
+        fn notify_cancel(token: i32) -> u32;
+        fn pthread_set_qos_class_self_np(class: u32, relative: i32) -> i32;
+    }
+    /// the system's highest priority for ordinary work, the one it gives what the user is looking at
+    const QOS_USER_INTERACTIVE: u32 = 0x21;
+
     /// watch the game's frame count and call `each` once for every new frame (off the main thread:
     /// `each` is to ask the main thread to redraw). one watcher at a time; `hide` ends it.
+    ///
+    /// the game's library posts a notification as each frame is copied, and the watcher sleeps until it comes. (until one
+    /// has come, as from a game started with an older library that posts none, it looks at the file every couple of
+    /// milliseconds instead; once they come, a look now and then only notices `hide`.)
     pub fn watch(each: impl Fn() + Send + 'static) {
         if WATCHING.swap(true, Ordering::SeqCst) { return; }
         std::thread::spawn(move || {
-            let mut last = 0u64;
+            // (a frame waits on this thread: it runs as promptly as the window it draws in)
+            // SAFETY: sets this thread's own priority class.
+            unsafe { pthread_set_qos_class_self_np(QOS_USER_INTERACTIVE, 0); }
+            let (mut fd, mut token) = (-1i32, 0i32);
+            // SAFETY: a plain registration with the system's notification centre; the descriptor is ours until cancelled.
+            let ok = unsafe { notify_register_file_descriptor(c"peptide.frametap".as_ptr(), &mut fd, 0, &mut token) } == 0 && fd >= 0;
+            let (mut last, mut heard) = (0u64, false);
             while WATCHING.load(Ordering::SeqCst) {
-                if let Some((_, _, _, frames)) = info() { if frames != last { last = frames; each(); } }
-                // (the file has no event to wake on: a look every couple of milliseconds)
-                std::thread::sleep(std::time::Duration::from_millis(2));
+                if ok {
+                    let mut p = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
+                    // SAFETY: polls the one descriptor above, then drains what was posted (a token per notification).
+                    unsafe {
+                        if libc::poll(&mut p, 1, if heard { 100 } else { 2 }) > 0 {
+                            let mut buf = [0u8; 64];
+                            let _ = libc::read(fd, buf.as_mut_ptr() as *mut c_void, buf.len());
+                            heard = true;
+                        }
+                    }
+                } else {
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                }
+                if let Some((_, _, _, frames)) = info() { if frames != last { last = frames; NOTICED_NS.store(now_ns(), Ordering::SeqCst); each(); } }
             }
+            // SAFETY: the registration made above, cancelled once.
+            if ok { unsafe { notify_cancel(token); } }
         });
     }
+}
+
+/// the part of a frame (RGBA rows, top first, `fw` x `fh`) shown stretched over `place` (page units) that lies under `at`,
+/// sampled at most `most` on a side; and where on the page that part lies.
+#[cfg(any(windows, target_os = "linux"))]
+pub fn crop_of(px: &[u8], fw: usize, fh: usize, place: (f64, f64, f64, f64), at: (f64, f64, f64, f64), most: usize) -> Option<crate::game_view::Crop> {
+    let (vx, vy, vw, vh) = place;
+    if fw == 0 || fh == 0 || vw <= 0.0 || vh <= 0.0 { return None; }
+    let (kx, ky) = (vw / fw as f64, vh / fh as f64);
+    let (l, t, r, b) = (at.0.max(vx), at.1.max(vy), (at.0 + at.2).min(vx + vw), (at.1 + at.3).min(vy + vh));
+    if r - l < 1.0 || b - t < 1.0 { return None; }
+    let (x0, y0) = (((l - vx) / kx).floor().max(0.0) as usize, ((t - vy) / ky).floor().max(0.0) as usize);
+    let (x1, y1) = ((((r - vx) / kx).ceil() as usize).min(fw), (((b - vy) / ky).ceil() as usize).min(fh));
+    if x1 <= x0 || y1 <= y0 { return None; }
+    let step = (x1 - x0).max(y1 - y0).div_ceil(most.max(1)).max(1);
+    let (ow, oh) = ((x1 - x0).div_ceil(step), (y1 - y0).div_ceil(step));
+    let mut out = vec![0u8; ow * oh * 4];
+    for oy in 0..oh {
+        for ox in 0..ow {
+            let i = ((y0 + oy * step) * fw + x0 + ox * step) * 4;
+            out[(oy * ow + ox) * 4..][..4].copy_from_slice(&px[i..i + 4]);
+        }
+    }
+    Some((ow as u32, oh as u32, out, (vx + x0 as f64 * kx, vy + y0 as f64 * ky, (x1 - x0) as f64 * kx, (y1 - y0) as f64 * ky)))
 }
 
 /// (only macOS has a library for a game to load)
@@ -288,19 +445,40 @@ pub fn tap_env_ssf2(_file: &std::path::Path) -> Vec<(&'static str, std::ffi::OsS
 #[cfg(windows)]
 mod win {
     use std::cell::RefCell;
+    use std::ffi::c_void;
     use std::ptr::null_mut;
+    use std::sync::atomic::{AtomicIsize, Ordering};
+    use std::sync::{Arc, Mutex};
     use tao::platform::windows::WindowExtWindows;
-    use windows_sys::Win32::Foundation::{CloseHandle, BOOL, HWND, LPARAM, RECT};
+    use windows_sys::Win32::Foundation::{CloseHandle, BOOL, HWND, LPARAM, POINT, RECT};
+    use windows_sys::Win32::Graphics::Dwm::DwmFlush;
+    use windows_sys::Win32::Graphics::Gdi::{
+        ClientToScreen, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, ReleaseDC, SelectObject, BITMAPINFO,
+        BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS,
+    };
+    use windows_sys::Win32::Storage::Xps::PrintWindow;
     use windows_sys::Win32::System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        EnumWindows, GetParent, GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsWindow, IsWindowVisible,
-        SetParent, SetWindowLongPtrW, SetWindowPos, GWL_STYLE, GW_OWNER, HWND_TOP, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOZORDER,
-        SWP_SHOWWINDOW, WS_CAPTION, WS_CHILD, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
+        EnumWindows, GetClientRect, GetParent, GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsWindow,
+        IsWindowVisible, SetParent, SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE, GWL_STYLE, GW_OWNER, HWND_TOP, SWP_FRAMECHANGED,
+        SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW, WS_CAPTION, WS_CHILD, WS_EX_TOOLWINDOW, WS_MAXIMIZEBOX, WS_MINIMIZEBOX,
+        WS_POPUP, WS_SYSMENU, WS_THICKFRAME, WS_VISIBLE,
     };
 
-    /// the game's window while it is Peptide's child, and what it was before: its style and where it stood.
-    struct Taken { game: isize, style: isize, at: RECT }
+    /// the game's window while Peptide holds it, and what it was before: its style, its extended style and where it stood.
+    /// `place` is where it was put (page units); `covered` while something of the page lies over it (see `cover`).
+    struct Taken { game: isize, style: isize, ex: isize, at: RECT, place: (f64, f64, f64, f64), covered: bool }
     thread_local! { static TAKEN: RefCell<Option<Taken>> = const { RefCell::new(None) }; }
+
+    /// what is called for each frame captured while covered (set by `watch`: it asks the main thread to show it)
+    static EACH: Mutex<Option<Box<dyn Fn() + Send>>> = Mutex::new(None);
+    /// the window being captured (0 for none): the capture ends once this no longer names it
+    static CAPTURING: AtomicIsize = AtomicIsize::new(0);
+    /// the newest frame captured: its size and RGBA rows, top first
+    type Frame = (u32, u32, Arc<Vec<u8>>);
+    static CAPTURED: Mutex<Option<Frame>> = Mutex::new(None);
+    /// where the view lies on the page (page units), for the capture's crops
+    static PLACE: Mutex<(f64, f64, f64, f64)> = Mutex::new((0.0, 0.0, 0.0, 0.0));
 
     /// where a window's program runs from, lowercased.
     unsafe fn program_of(hwnd: HWND) -> Option<String> {
@@ -339,34 +517,162 @@ mod win {
     pub fn arm() -> std::io::Result<()> { Ok(()) }
     pub fn disarm() {}
     pub fn frame() -> bool { TAKEN.with(|t| t.borrow().is_some()) }
-    pub fn watch(_each: impl Fn() + Send + 'static) {}
+    /// `each` is called for every frame captured while the view is covered (from the capture's own thread).
+    pub fn watch(each: impl Fn() + Send + 'static) {
+        if let Ok(mut e) = EACH.lock() { *e = Some(Box::new(each)); }
+    }
 
-    /// put the game's window at this place in Peptide's (in the page's own units, from its top left), over the page.
-    /// called again, it moves. true once the game's window is there.
+    /// the game's own style with its frame taken off
+    fn bare(style: isize, child: bool) -> isize {
+        let s = style as u32 & !(WS_POPUP | WS_CAPTION | WS_THICKFRAME | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_CHILD);
+        (if child { s | WS_CHILD } else { s | WS_POPUP | WS_VISIBLE }) as isize
+    }
+
+    /// put the game's window at this place in Peptide's (in the page's own units, from its top left). called again, it
+    /// moves. true once the game's window is there.
+    ///
+    /// while nothing of the page lies over it the game's window is Peptide's child, over the page: it draws and takes keys
+    /// as it always does, with nothing in between. while something does (`cover`), it is a window of its own again, just
+    /// under Peptide's at the same place, and the page shows it as it is captured, so the page can lie over it.
     pub fn place(window: &tao::window::Window, x: f64, y: f64, w: f64, h: f64, _whole: bool) -> bool {
         let me = window.hwnd() as HWND;
         let scale = window.scale_factor();
         let px = |v: f64| (v * scale).round() as i32;
+        if let Ok(mut p) = PLACE.lock() { *p = (x, y, w, h); }
         TAKEN.with(|t| {
             let mut t = t.borrow_mut();
             // SAFETY: plain window calls on handles checked to still name windows; done on the thread that owns Peptide's.
             unsafe {
-                if t.as_ref().is_some_and(|k| IsWindow(k.game as HWND) == 0) { *t = None; }       // (the game went: nothing to give back)
+                if t.as_ref().is_some_and(|k| IsWindow(k.game as HWND) == 0) { *t = None; CAPTURING.store(0, Ordering::SeqCst); }       // (the game went: nothing to give back)
                 if t.is_none() {
                     let Some(game) = game_window() else { return false };
                     let mut at = RECT { left: 0, top: 0, right: 0, bottom: 0 };
                     GetWindowRect(game, &mut at);
                     let style = GetWindowLongPtrW(game, GWL_STYLE);
-                    let bare = (style as u32 & !(WS_POPUP | WS_CAPTION | WS_THICKFRAME | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX)) | WS_CHILD;
-                    SetWindowLongPtrW(game, GWL_STYLE, bare as isize);
+                    let ex = GetWindowLongPtrW(game, GWL_EXSTYLE);
+                    SetWindowLongPtrW(game, GWL_STYLE, bare(style, true));
                     SetParent(game, me);
-                    *t = Some(Taken { game: game as isize, style, at });
+                    *t = Some(Taken { game: game as isize, style, ex, at, place: (x, y, w, h), covered: false });
                 }
-                let Some(k) = t.as_ref() else { return false };
-                SetWindowPos(k.game as HWND, HWND_TOP, px(x), px(y), px(w), px(h), SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                let Some(k) = t.as_mut() else { return false };
+                k.place = (x, y, w, h);
+                put(me, k, scale);
+                let _ = px;
             }
             true
         })
+    }
+
+    /// lay the game's window where it goes: as a child at its place, or (covered) on the screen at the same spot, just
+    /// under Peptide's window.
+    unsafe fn put(me: HWND, k: &Taken, scale: f64) {
+        let (x, y, w, h) = k.place;
+        let px = |v: f64| (v * scale).round() as i32;
+        if k.covered {
+            let mut at = POINT { x: px(x), y: px(y) };
+            ClientToScreen(me, &mut at);
+            SetWindowPos(k.game as HWND, me, at.x, at.y, px(w), px(h), SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        } else {
+            SetWindowPos(k.game as HWND, HWND_TOP, px(x), px(y), px(w), px(h), SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        }
+    }
+
+    /// whether something of the page lies over the game: then its window leaves Peptide's (a child is always over the page)
+    /// and is captured each time the screen is composed, for the page to show; else it comes back in as a child.
+    pub fn cover(window: &tao::window::Window, on: bool) {
+        let me = window.hwnd() as HWND;
+        let scale = window.scale_factor();
+        TAKEN.with(|t| {
+            let mut t = t.borrow_mut();
+            let Some(k) = t.as_mut() else { return };
+            if k.covered == on { return; }
+            let game = k.game as HWND;
+            // SAFETY: as in `place`.
+            unsafe {
+                if IsWindow(game) == 0 { return; }
+                k.covered = on;
+                if on {
+                    SetParent(game, null_mut());
+                    SetWindowLongPtrW(game, GWL_STYLE, bare(k.style, false));
+                    // (kept off the taskbar while it is out)
+                    SetWindowLongPtrW(game, GWL_EXSTYLE, k.ex | WS_EX_TOOLWINDOW as isize);
+                    put(me, k, scale);
+                    capture(k.game);
+                } else {
+                    CAPTURING.store(0, Ordering::SeqCst);
+                    if let Ok(mut c) = CAPTURED.lock() { *c = None; }
+                    SetWindowLongPtrW(game, GWL_EXSTYLE, k.ex);
+                    SetWindowLongPtrW(game, GWL_STYLE, bare(k.style, true));
+                    SetParent(game, me);
+                    put(me, k, scale);
+                }
+            }
+        });
+    }
+
+    /// capture `game` each time the screen is composed, until `CAPTURING` names another window.
+    fn capture(game: isize) {
+        CAPTURING.store(game, Ordering::SeqCst);
+        std::thread::spawn(move || {
+            while CAPTURING.load(Ordering::SeqCst) == game {
+                // (paced on the screen itself: this returns once the next frame has been composed)
+                // SAFETY: a plain call that waits for composition.
+                if unsafe { DwmFlush() } < 0 { break; }
+                let Some(f) = grab(game as HWND) else { continue };
+                if let Ok(mut c) = CAPTURED.lock() { *c = Some((f.0, f.1, Arc::new(f.2))); }
+                if let Ok(e) = EACH.lock() { if let Some(e) = e.as_ref() { e(); } }
+            }
+        });
+    }
+
+    /// what `game` shows now, as RGBA rows top first: it is asked to draw itself, as composed, into memory.
+    fn grab(game: HWND) -> Option<(u32, u32, Vec<u8>)> {
+        // SAFETY: GDI objects made here are selected out and deleted before returning; the bits are read while they live.
+        unsafe {
+            let mut rc = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+            if GetClientRect(game, &mut rc) == 0 { return None; }
+            let (w, h) = (rc.right - rc.left, rc.bottom - rc.top);
+            if w <= 0 || h <= 0 { return None; }
+            let screen = GetDC(null_mut());
+            let mem = CreateCompatibleDC(screen);
+            let mut bi: BITMAPINFO = std::mem::zeroed();
+            bi.bmiHeader = BITMAPINFOHEADER { biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, biCompression: BI_RGB, ..std::mem::zeroed() };
+            let mut bits: *mut c_void = null_mut();
+            let dib = CreateDIBSection(mem, &bi, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+            let mut out = None;
+            if !dib.is_null() && !bits.is_null() {
+                let old = SelectObject(mem, dib);
+                // only the client area, as the screen composes it (a game drawing through the graphics card included)
+                const PW_CLIENTONLY: u32 = 1;
+                const PW_RENDERFULLCONTENT: u32 = 2;
+                if PrintWindow(game, mem, PW_CLIENTONLY | PW_RENDERFULLCONTENT) != 0 {
+                    let src = std::slice::from_raw_parts(bits as *const u8, (w * h * 4) as usize);
+                    let mut rgba = vec![0u8; src.len()];
+                    for (o, i) in rgba.as_chunks_mut::<4>().0.iter_mut().zip(src.as_chunks::<4>().0) { o[0] = i[2]; o[1] = i[1]; o[2] = i[0]; o[3] = 255; }
+                    out = Some((w as u32, h as u32, rgba));
+                }
+                SelectObject(mem, old);
+                DeleteObject(dib);
+            }
+            DeleteDC(mem);
+            ReleaseDC(null_mut(), screen);
+            out
+        }
+    }
+
+    /// the part of the newest captured frame under `at` (page units), as RGBA rows at most `most` on a side, and where on
+    /// the page that part lies. none while nothing is captured.
+    pub fn crop(at: (f64, f64, f64, f64), most: usize) -> Option<crate::game_view::Crop> {
+        let (fw, fh, px) = CAPTURED.lock().ok()?.clone()?;
+        let place = *PLACE.lock().ok()?;
+        crate::game_view::crop_of(&px, fw as usize, fh as usize, place, at, most)
+    }
+
+    /// the whole newest captured frame, at most `most` wide, for the page to show where the game is; and where that is.
+    pub fn covered_frame(most: usize) -> Option<crate::game_view::Crop> {
+        let place = *PLACE.lock().ok()?;
+        let (fw, fh, px) = CAPTURED.lock().ok()?.clone()?;
+        crate::game_view::crop_of(&px, fw as usize, fh as usize, place, place, most)
     }
 
     /// (the game's window sits on top of the page here, so there is nothing under the page's glass to blur)
@@ -374,13 +680,16 @@ mod win {
 
     /// give the game its window back as it was: its own style, no parent, where it stood.
     pub fn hide() {
+        CAPTURING.store(0, Ordering::SeqCst);
+        if let Ok(mut c) = CAPTURED.lock() { *c = None; }
         TAKEN.with(|t| {
             let Some(k) = t.borrow_mut().take() else { return };
             let game = k.game as HWND;
             // SAFETY: as in `place`; a game that has gone is left alone.
             unsafe {
-                if IsWindow(game) == 0 || GetParent(game).is_null() { return; }
-                SetParent(game, null_mut());
+                if IsWindow(game) == 0 || (!k.covered && GetParent(game).is_null()) { return; }
+                if !k.covered { SetParent(game, null_mut()); }
+                SetWindowLongPtrW(game, GWL_EXSTYLE, k.ex);
                 SetWindowLongPtrW(game, GWL_STYLE, k.style);
                 SetWindowPos(game, null_mut(), k.at.left, k.at.top, k.at.right - k.at.left, k.at.bottom - k.at.top, SWP_FRAMECHANGED | SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW);
             }

@@ -1,0 +1,17 @@
+{
+  "export": true,
+  "guid": "c8bf8a25-3f85-5a62-9575-71715a7816cf",
+  "id": "trailControllerScript",
+  "language": "hscript",
+  "pluginMetadata": {
+    "com.fraymakers.FraymakersMetadata": {
+      "objectType": "CUSTOM_API_OBJECT",
+      "version": "0.1.1"
+    }
+  },
+  "plugins": [
+    "com.fraymakers.FraymakersMetadata"
+  ],
+  "tags": [],
+  "version": 1
+}

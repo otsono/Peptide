@@ -320,7 +320,11 @@ pub fn render(project: &Path, move_name: &str, first: usize, last: usize, after:
     let (clock, timing) = (Instant::now(), std::env::var_os("PEPTIDE_TIMING").is_some());
     let view = project_view(&project, &project_dir, &move_name)?;
     if timing { note(&format!("timing: project read by {} ms", clock.elapsed().as_millis())); }
-    let fighter = view["run"]["fighter"].as_str().ok_or("the manifest names no fighter for the script that lists the trails")?.to_string();
+    // a project native to SSF2 is drawn by SSF2, from its own package
+    if crate::native_project::native_of(&project_dir) == crate::native_project::Native::Ssf2 {
+        return render_ssf2(&project, &project_dir, &view, &move_name, first, last, after, note);
+    }
+    let fighter = fighter_of(&view, &project_dir).ok_or("the manifest declares no fighter to draw it")?;
     let total = edits["total"].as_u64().or(view["moves"][&move_name]["total"].as_u64()).unwrap_or(0) as usize;
     if total == 0 { return Err(format!("no animation named {move_name} was read")); }
     let (first, last) = (first.clamp(1, total), last.clamp(1, total));
@@ -415,6 +419,91 @@ pub fn render(project: &Path, move_name: &str, first: usize, last: usize, after:
     if timing { note(&format!("timing: pictures read by {} ms", clock.elapsed().as_millis())); }
     if frames.len() != made { return Err(format!("the game drew {made} pictures and {} were found", frames.len())); }
     Ok(Render { frames, notes })
+}
+
+/// the fighter a project is drawn and played as: the one whose script lists the trails, else the
+/// first character the manifest declares.
+fn fighter_of(view: &Value, project_dir: &Path) -> Option<String> {
+    view["run"]["fighter"].as_str().map(str::to_string).or_else(|| {
+        let m: Value = std::fs::read_to_string(project_dir.join("library/manifest.json")).ok().and_then(|t| serde_json::from_str(&t).ok())?;
+        m["content"].as_array()?.iter().find(|c| c["type"] == "character").and_then(|c| c["id"].as_str().map(str::to_string))
+    })
+}
+
+/// the id a project's entity file of that name declares, wherever in the library it is kept
+fn entity_id(dir: &Path, stem: &str) -> Option<String> {
+    for e in std::fs::read_dir(dir).ok()?.flatten() {
+        let p = e.path();
+        if p.is_dir() { if let Some(id) = entity_id(&p, stem) { return Some(id) } continue }
+        if p.extension().is_some_and(|x| x == "entity") && p.file_stem().is_some_and(|n| n.to_string_lossy() == stem) {
+            let v: Value = serde_json::from_str(&std::fs::read_to_string(&p).ok()?).ok()?;
+            return v["id"].as_str().map(str::to_string);
+        }
+    }
+    None
+}
+
+/// the frames of one animation of a project native to SSF2, drawn by SSF2: its fighter posed on each
+/// frame of the clip the animation is in its package (where the import recorded it) and drawn alone,
+/// in the colours its art is stored in (the page dresses it as it dresses the project's pictures). each frame of the package's is two of the project's, as the
+/// import made them; `after` more hold the last.
+#[allow(clippy::too_many_arguments)]
+fn render_ssf2(project: &Path, project_dir: &Path, view: &Value, move_name: &str, first: usize, last: usize, after: usize, note: &mut dyn FnMut(&str)) -> Result<Render, String> {
+    use std::sync::atomic::Ordering;
+    let g = Ssf2;
+    let full = view["moves"][move_name]["name"].as_str().unwrap_or(move_name).to_string();
+    let total = view["moves"][move_name]["total"].as_u64().unwrap_or(0) as usize;
+    if total == 0 { return Err(format!("no animation named {move_name} was read")); }
+    let home = fighter_of(view, project_dir).ok_or("the manifest declares no fighter to draw it")?;
+    // the game poses its fighter: another object's animation is drawn in Draft
+    if let Some((entity, _)) = move_name.split_once("::") {
+        if entity_id(&project_dir.join("library"), entity).is_some_and(|id| !id.eq_ignore_ascii_case(&home)) {
+            return Err(format!("Game draws {home}'s own animations in SSF2: {entity} is drawn in Draft"));
+        }
+    }
+    let (fighter, name) = g.cast(&home, &full);
+    let record: Value = std::fs::read_to_string(project_dir.join("conversion_stats.json")).ok().and_then(|t| serde_json::from_str(&t).ok())
+        .ok_or("the import's record of the package's animations (conversion_stats.json) is not beside the project")?;
+    let ranges = record["clip_frames"].as_object().ok_or("this project was imported before Peptide kept where each animation's frames are in the package: import it again")?;
+    let r = ranges.get(&name).or_else(|| ranges.get(&full)).ok_or_else(|| format!("the import kept no frames in the package for {move_name}"))?;
+    let clip = r["clip"].as_str().unwrap_or("");
+    let plain = |t: &str| !t.is_empty() && t.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    if !plain(&fighter) || !plain(clip) { return Err(format!("{full} is not a name the game can be asked for")); }
+    let (from, to, head) = (r["from"].as_u64().unwrap_or(0), r["to"].as_i64().unwrap_or(-1), r["head"].as_u64().unwrap_or(0));
+    // (the game is drawn from here, not played: Live stands aside)
+    LIVE.store(false, Ordering::SeqCst);
+    LIVE_RUN.fetch_add(1, Ordering::SeqCst);
+    let mut link = game_up(&g, project, project_dir, &fighter, false, note)?;
+    note("drawing");
+    let dir = g.dir();
+    for old in std::fs::read_dir(&dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("frame_"))) {
+        let _ = std::fs::remove_file(old);
+    }
+    let folder = serde_json::to_string(&dir.display().to_string()).unwrap_or_default();
+    let end = if last >= total { total + after } else { last };
+    // frame f of the project's is the package's (f - 1) / 2 of the slice, then of the frames added from
+    // the clip's start (the slice begins after them); the fighter's own clip holds the animation in `stance`
+    let code = format!("var mc = p0.MC; mc.gotoAndStop(\"{clip}\"); var st = mc.getChildByName(\"stance\"); if (st == null) st = mc; \
+        var to = {to} < 0 ? st.totalFrames : {to}; var n = to - {from}; var out = \"\"; \
+        for (f in {first}...{end} + 1) {{ var k = Math.floor((Math.min(f, {total}) - 1) / 2); \
+        var at = k < n ? {from} + k : {from} - {head} + (k - n); \
+        st.gotoAndStop(at + 1); var b = mc.getBounds(mc); var x0 = Math.floor(b.x) - 1; var y0 = Math.floor(b.y) - 1; \
+        var bd = new flash.display.BitmapData(Math.max(1, Math.ceil(b.x + b.width) - x0 + 1), Math.max(1, Math.ceil(b.y + b.height) - y0 + 1), true, 0); \
+        var m = new flash.geom.Matrix(); m.translate(-x0, -y0); bd.draw(mc, m); var fs = new flash.filesystem.FileStream(); \
+        fs.open(new flash.filesystem.File({folder} + \"/frame_\" + f + \".png\"), \"write\"); fs.writeBytes(bd.encode(bd.rect, new flash.display.PNGEncoderOptions())); fs.close(); \
+        out += (-x0) + \",\" + (-y0) + \";\"; }} out");
+    let reply = g.ask(&mut link, &code)?;
+    let feet: Vec<(u32, u32)> = reply.split(';').filter(|t| !t.is_empty()).filter_map(|t| {
+        let (x, y) = t.split_once(',')?;
+        Some((x.trim().parse().ok()?, y.trim().parse().ok()?))
+    }).collect();
+    if feet.len() != end + 1 - first { return Err(format!("the game answered \"{}\"", reply.chars().take(200).collect::<String>())); }
+    let mut frames = Vec::new();
+    for (frame, foot) in (first..=end).zip(feet) {
+        let png = std::fs::read(dir.join(format!("frame_{frame}.png"))).map_err(|e| format!("the picture of frame {frame}: {e}"))?;
+        frames.push(Frame { frame, png, foot });
+    }
+    Ok(Render { frames, notes: Vec::new() })
 }
 
 /// what was read of the project for a move, kept until something in its library changes: a
@@ -571,6 +660,10 @@ trait LiveGame: Send {
     fn place(&self, link: &mut Link, at: (f64, f64), damage: u32) -> Result<(), String>;
     /// the move begun; false when the game will not start it
     fn begin(&self, link: &mut Link, name: &str, at: (f64, f64)) -> Result<bool, String>;
+    /// what is said of a move the game would not start
+    fn refused(&self, name: &str) -> String { format!("the game will not start {name}") }
+    /// the game's own name for a move of the project in that folder
+    fn spell(&self, _project_dir: &Path, name: &str) -> String { name.to_string() }
     /// the controls held for the fighter played by hand
     fn hold(&self, link: &mut Link, mask: u32) -> Result<(), String>;
     /// the page's options, where the game has them
@@ -706,7 +799,7 @@ impl Ssf2 {
 impl LiveGame for Ssf2 {
     fn dir(&self) -> PathBuf { ssf2_dir() }
     fn tap(&self) -> Vec<(&'static str, std::ffi::OsString)> { crate::game_view::tap_env_ssf2(&ssf2_tap_file()) }
-    fn session(&self) -> Vec<&'static str> { vec!["ssf2", "session"] }
+    fn session(&self) -> Vec<&'static str> { vec!["ssf2", "session", "--no-overlay"] }
     fn launched(&self) -> &'static str { "<< spawn" }
     fn starting(&self) -> &'static str { "starting SSF2 (about 15 seconds, the first time only)" }
     // a move of another form the project holds is that form's own fighter there, under its own name
@@ -779,6 +872,12 @@ impl LiveGame for Ssf2 {
     fn begin(&self, link: &mut Link, name: &str, _at: (f64, f64)) -> Result<bool, String> {
         Ok(link.tell(&format!("move {name}"), "<< MOVE:", 15)?.trim_end().ends_with("ok"))
     }
+    // (a move is started there as an attack: standing, walking and the like are its fighter's own, played from the controls)
+    fn refused(&self, name: &str) -> String { format!("SSF2 won't start {name} on its own: play it by hand") }
+    // (a project converted from SSF2 records, beside it, the name each of its animations had there)
+    fn spell(&self, project_dir: &Path, name: &str) -> String {
+        crate::ssf2_target::ssf2_label_in(&[project_dir.join("conversion_stats.json")], name).unwrap_or_else(|| name.to_string())
+    }
     // (its grab is the control the session calls action)
     fn hold(&self, link: &mut Link, mask: u32) -> Result<(), String> {
         let mask = if mask & 0x400 != 0 { (mask & !0x400) | 0x40 } else { mask };
@@ -798,6 +897,60 @@ impl LiveGame for Ssf2 {
     fn stride(&self) -> usize { 3 }
 }
 
+/// one of the two games up on the project, with a match of its fighter against itself: a game kept
+/// from before is used where it can be (given what changed in place, or told to read the project
+/// again), else one is started. `again`: a new match even when the one up is of this project as it is.
+fn game_up(g: &dyn LiveGame, project: &Path, project_dir: &Path, fighter: &str, again: bool, note: &mut dyn FnMut(&str)) -> Result<Link, String> {
+    let dir = g.dir();
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let stage = g.prepare(project, &dir, note)?;
+    // a game kept from before that does not share its frames is ended, so the one started here does
+    let tap = g.tap();
+    if !tap.is_empty() && !dir.join("tapped").exists() { if let Some(p) = crate::session::live_pairing(&dir) { crate::session::end_pairing(&p); } }
+    // a kept game on an older package takes what changed in place where it can, and is started again where it cannot
+    if g.stale(&dir) {
+        if let Some(p) = crate::session::live_pairing(&dir) { if p.engine_pid.is_none() || !g.refreshable(&dir) { crate::session::end_pairing(&p); } }
+    }
+    let kept = crate::session::live_pairing(&dir).filter(|p| p.engine_pid.is_some());
+    let fresh = kept.is_none();
+    // one that read the project before it was last saved is made to read it again
+    let behind = kept.is_some() && g.behind(&dir, project, project_dir);
+    let roster = format!("{fighter},{fighter}");
+    // (what the match up holds: a new one is spawned when it is of something else)
+    let holds = format!("{roster}\n{}\n{}", project.display(), swap_said(&dir.join("swap")));
+    let same = !again && !behind && std::fs::read_to_string(dir.join("match")).is_ok_and(|was| was == holds);
+    let mut link = match kept {
+        Some(_) if same => Link::new(&dir, false),
+        Some(_) => { let mut link = Link::new(&dir, false); if behind { g.forget(&mut link, project_dir)?; } link.tell(&format!("spawn {roster} {stage}"), g.launched(), 60)?; link }
+        None => {
+            note(g.starting());
+            let _ = std::fs::remove_file(dir.join("out.log"));
+            let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+            let quiet = || std::fs::File::create(dir.join("session.out")).map(std::process::Stdio::from).unwrap_or_else(|_| std::process::Stdio::null());
+            let _ = if tap.is_empty() { std::fs::remove_file(dir.join("tapped")) } else { std::fs::write(dir.join("tapped"), "") };
+            let mut start = std::process::Command::new(exe);
+            start.args(g.session()).args(["--char", &roster, "--stage", &stage, "--dir"]).arg(&dir).envs(tap).envs(g.env(&dir))
+                .stdin(std::process::Stdio::null()).stdout(quiet()).stderr(quiet());
+            if let Some(root) = g.root(project_dir) { start.current_dir(root); }
+            start.spawn().map_err(|e| format!("starting the session: {e}"))?;
+            g.started(&dir);
+            let mut link = Link::new(&dir, true);
+            link.wait(g.launched(), 150)?;
+            link
+        }
+    };
+    if !same { g.settle(&mut link)?; }
+    match g.refresh(&mut link, &dir) {
+        Ok(true) => note("the project's changes put into the running game"),
+        Ok(false) => {}
+        // (the next start begins the game on the new package)
+        Err(e) => { if let Some(p) = crate::session::live_pairing(&dir) { crate::session::end_pairing(&p); } return Err(format!("{e}: trying again starts the game on the new package")) }
+    }
+    g.read(&dir, project, project_dir, fresh, behind);
+    let _ = std::fs::write(dir.join("match"), holds);
+    Ok(link)
+}
+
 /// the open animation played for real, over and over, in one of the two games: the project as it
 /// is on disk (in SSF2, the fighter it was converted from), with the game's physics on a stage of
 /// its own and a second fighter stood in front to be hit. the game is left running the loop until
@@ -811,12 +964,9 @@ pub fn live_start(project: &Path, move_name: &str, game: &str, note: &mut dyn Fn
     let full = view["moves"][move_name]["name"].as_str().unwrap_or(move_name).to_string();
     let total = view["moves"][move_name]["total"].as_u64().unwrap_or(0) as usize;
     if total == 0 { return Err(format!("no animation named {move_name} was read")); }
-    // the fighter: the one whose script lists the trails, else the first character the manifest declares
-    let home = view["run"]["fighter"].as_str().map(str::to_string).or_else(|| {
-        let m: Value = std::fs::read_to_string(project_dir.join("library/manifest.json")).ok().and_then(|t| serde_json::from_str(&t).ok())?;
-        m["content"].as_array()?.iter().find(|c| c["type"] == "character").and_then(|c| c["id"].as_str().map(str::to_string))
-    }).ok_or("the manifest declares no fighter to play it")?;
+    let home = fighter_of(&view, &project_dir).ok_or("the manifest declares no fighter to play it")?;
     let (fighter, name) = g.cast(&home, &full);
+    let (shown, name) = (move_name.to_string(), g.spell(&project_dir, &name));
     let plain = |t: &str| !t.is_empty() && t.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
     if !plain(&fighter) || !plain(&name) { return Err(format!("{full} is not a name the game can be asked for")); }
     let dir = g.dir();
@@ -824,46 +974,7 @@ pub fn live_start(project: &Path, move_name: &str, game: &str, note: &mut dyn Fn
     LIVE.store(false, Ordering::SeqCst);
     LIVE_REC.store(0, Ordering::SeqCst);
     let run = LIVE_RUN.fetch_add(1, Ordering::SeqCst) + 1;
-    let stage = g.prepare(&project, &dir, note)?;
-    // a game kept from before that does not share its frames is ended, so the one started here does
-    let tap = g.tap();
-    if !tap.is_empty() && !dir.join("tapped").exists() { if let Some(p) = crate::session::live_pairing(&dir) { crate::session::end_pairing(&p); } }
-    // a kept game on an older package takes what changed in place where it can, and is started again where it cannot
-    if g.stale(&dir) {
-        if let Some(p) = crate::session::live_pairing(&dir) { if p.engine_pid.is_none() || !g.refreshable(&dir) { crate::session::end_pairing(&p); } }
-    }
-    let kept = crate::session::live_pairing(&dir).filter(|p| p.engine_pid.is_some());
-    let fresh = kept.is_none();
-    // one that read the project before it was last saved is made to read it again
-    let behind = kept.is_some() && g.behind(&dir, &project, &project_dir);
-    let roster = format!("{fighter},{fighter}");
-    let mut link = match kept {
-        Some(_) => { let mut link = Link::new(&dir, false); if behind { g.forget(&mut link, &project_dir)?; } link.tell(&format!("spawn {roster} {stage}"), g.launched(), 60)?; link }
-        None => {
-            note(g.starting());
-            let _ = std::fs::remove_file(dir.join("out.log"));
-            let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-            let quiet = || std::fs::File::create(dir.join("session.out")).map(std::process::Stdio::from).unwrap_or_else(|_| std::process::Stdio::null());
-            let _ = if tap.is_empty() { std::fs::remove_file(dir.join("tapped")) } else { std::fs::write(dir.join("tapped"), "") };
-            let mut start = std::process::Command::new(exe);
-            start.args(g.session()).args(["--char", &roster, "--stage", &stage, "--dir"]).arg(&dir).envs(tap).envs(g.env(&dir))
-                .stdin(std::process::Stdio::null()).stdout(quiet()).stderr(quiet());
-            if let Some(root) = g.root(&project_dir) { start.current_dir(root); }
-            start.spawn().map_err(|e| format!("starting the session: {e}"))?;
-            g.started(&dir);
-            let mut link = Link::new(&dir, true);
-            link.wait(g.launched(), 150)?;
-            link
-        }
-    };
-    g.settle(&mut link)?;
-    match g.refresh(&mut link, &dir) {
-        Ok(true) => note("the project's changes put into the running game"),
-        Ok(false) => {}
-        // (the next Live starts the game on the new package)
-        Err(e) => { if let Some(p) = crate::session::live_pairing(&dir) { crate::session::end_pairing(&p); } return Err(format!("{e}: Live again starts the game on the new package")) }
-    }
-    g.read(&dir, &project, &project_dir, fresh, behind);
+    let mut link = game_up(g.as_ref(), &project, &project_dir, &fighter, true, note)?;
     // where the two stand at the start of every turn: the second a little in front of the first
     let at = g.place_now(&mut link)?;
     g.learn(&mut link)?;
@@ -969,7 +1080,7 @@ pub fn live_start(project: &Path, move_name: &str, game: &str, note: &mut dyn Fn
             })();
             match turn {
                 Ok(true) => { if refused { refused = false; said("note", ""); } }
-                Ok(false) => { if !refused && alive() { refused = true; said("note", &format!("the game will not start {name}")); } }
+                Ok(false) => { if !refused && alive() { refused = true; said("note", &g.refused(&shown)); } }
                 Err(_) => break,
             }
         }

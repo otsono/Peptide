@@ -1028,14 +1028,12 @@ pub fn generate_entity(
                     // and gameplay timelines are equal length this is the identity.
                     let img_len = anim_imgs.frames.keys().max()
                         .map(|m| *m as u32 + 1).unwrap_or(1).max(1);
-                    let mut held: Vec<Option<crate::image_extractor::FrameImageEntry>> = (0..total)
+                    let held: Vec<Option<crate::image_extractor::FrameImageEntry>> = (0..total)
                         .map(|f| {
                             let looped = (image_frame(f) as u32 % img_len) as u16;
                             anim_imgs.frames.get(&looped).and_then(|v| v.get(slot)).cloned()
                         })
                         .collect();
-                    // An exit slot filled from its entry animation plays the entry BACKWARDS.
-                    if split.reversed { held.reverse(); }
 
                     // Each frame's picture and where the entity places it: x, y, scale x and y,
                     // turn and opacity.
@@ -2330,7 +2328,7 @@ pub fn generate_projectile_entity(
     };
     let piece = |anim: &str, label: &str, sym: u16, from: u32, frames: u32, borrowed: bool| crate::emit::Piece {
         fm_name: anim.to_string(), label: label.to_string(), sym, from, frames: frames.max(1),
-        head: 0, reversed: false, borrowed, item_box: Vec::new(), on: None,
+        head: 0, borrowed, item_box: Vec::new(), on: None,
     };
     let mut pieces: Vec<crate::emit::Piece> = Vec::new();
     // The same names the stats files use. When these two disagree the state map points at an
@@ -2729,7 +2727,7 @@ pub fn generate_effect_entity(
         c.borrow_mut().insert(effect.name.clone(), segments.iter().map(|(anim, start, end)| crate::emit::Piece {
             fm_name: anim.clone(), label: String::new(), sym: if BORROWING.with(|b| b.get()) { 0 } else { effect.sprite_id },
             from: *start as u32 + 1, frames: end.saturating_sub(*start).max(1) as u32,
-            head: 0, reversed: false, borrowed: false, item_box: Vec::new(), on: None,
+            head: 0, borrowed: false, item_box: Vec::new(), on: None,
         }).collect());
     });
     // (and once more as a screen or add blend draws it, where its fighter's code sets one on it)

@@ -159,7 +159,7 @@ pub fn same_but_code(a: &[u8], b: &[u8]) -> Result<bool> {
 }
 
 /// each top-level tag's bytes, header and all, up to the End tag
-fn tag_ranges(data: &[u8]) -> Result<Vec<(usize, usize)>> {
+pub fn tag_ranges(data: &[u8]) -> Result<Vec<(usize, usize)>> {
     let mut out = Vec::new();
     let mut at = 0;
     while at + 2 <= data.len() {
@@ -179,7 +179,7 @@ fn tag_ranges(data: &[u8]) -> Result<Vec<(usize, usize)>> {
 }
 
 /// the first character id past every one the package defines
-fn next_id(data: &[u8], ranges: &[(usize, usize)]) -> Result<u16> {
+pub(crate) fn next_id(data: &[u8], ranges: &[(usize, usize)]) -> Result<u16> {
     // (every tag that defines a character starts its body with the id)
     const DEFINES: &[u16] = &[2, 6, 7, 10, 11, 14, 20, 21, 22, 32, 33, 34, 35, 36, 37, 39, 46, 48, 60, 75, 83, 84, 87, 90, 91];
     let mut top = 0u16;
