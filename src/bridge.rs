@@ -191,24 +191,7 @@ pub fn serve(port: u16, token: Option<&str>) {
         // `info` enumerates live players, which needs the reply channel — same host-side
         // shape as record/trace.
         if matches!(parsed, crate::interpreter::Command::Info) {
-            let w = &mut write_half;
-            for idx in 0..4 {
-                if !send_wire(w, &format!("e animFeed({idx})")) { break; }
-                let deadline = Instant::now() + Duration::from_millis(1200);
-                let mut sample = None;
-                while Instant::now() < deadline {
-                    match eval_rx.recv_timeout(Duration::from_millis(200)) {
-                        Ok(v) => { if let Some(s) = crate::debug_target::AnimState::parse(&v) {
-                            sample = Some(s); break; } }
-                        Err(mpsc::RecvTimeoutError::Timeout) => continue,
-                        Err(_) => break,
-                    }
-                }
-                if let Some(s) = sample {
-                    println!("<< p{idx}: anim={} frame={}/{} pos=({:.1},{:.1}) state={}",
-                             s.anim, s.frame, s.total, s.x, s.y, s.state);
-                }
-            }
+            for l in info_over_socket(&mut write_half, &eval_rx) { println!("<< {l}"); }
             first = false;
             continue;
         }
@@ -487,11 +470,50 @@ fn hits_over_socket(
     }, masks)
 }
 
-fn run_host_side(
+/// `info`: every live player's animation, frame, place and state, one line each. It enumerates
+/// the players, so it needs the reply channel like the other host-side commands.
+fn info_over_socket(writer: &mut TcpStream, eval_rx: &mpsc::Receiver<String>) -> Vec<String> {
+    let mut out = Vec::new();
+    for idx in 0..4 {
+        if !send_wire(writer, &format!("e animFeed({idx})")) { break; }
+        let deadline = Instant::now() + Duration::from_millis(1200);
+        let mut sample = None;
+        while Instant::now() < deadline {
+            // a player the game has states its animation; an empty slot answers null
+            match eval_rx.recv_timeout(Duration::from_millis(200)) {
+                Ok(v) => {
+                    if let Some(st) = crate::debug_target::AnimState::parse(&v) { sample = Some(st); break; }
+                    // (another eval's line passing through is skipped; a bare null is the empty slot's own reply)
+                    let bare = v.trim().trim_start_matches("E:").trim();
+                    if bare.is_empty() || bare == "null" { break; }
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(_) => break,
+            }
+        }
+        // players fill the slots in order, so the first empty one is the end of them
+        let Some(s) = sample else { break };
+        out.push(format!("p{idx}: anim={} frame={}/{} pos=({:.1},{:.1}) state={}", s.anim, s.frame, s.total, s.x, s.y, s.state));
+    }
+    out
+}
+
+/// True for a command Peptide runs itself, reading the game's replies as it goes (a watch, a
+/// wait on the frame clock, a read of every player), rather than one line sent to the game.
+pub(crate) fn is_host_side(raw: &str) -> bool {
+    use crate::interpreter::Command;
+    matches!(crate::interpreter::parse(raw),
+        Command::Tick { .. } | Command::Clock | Command::Record { .. } | Command::Trace { .. } | Command::Hits { .. }
+        | Command::Catch { .. } | Command::Var { .. } | Command::Move { .. } | Command::Await { .. }
+        | Command::AwaitMatch { .. } | Command::Info)
+}
+
+pub(crate) fn run_host_side(
     writer: &mut TcpStream, raw: &str, eval_rx: &mpsc::Receiver<String>,
 ) -> Option<Vec<String>> {
     use crate::interpreter::Command;
     let parsed = crate::interpreter::parse(raw);
+    if let Command::Info = parsed { return Some(info_over_socket(writer, eval_rx)); }
     // a wait on the engine's own frame clock: the pacing primitive, host-side on both engines
     if let Command::Tick { n } = parsed {
         return Some(vec![crate::session::frame_wait_reply(n)]);

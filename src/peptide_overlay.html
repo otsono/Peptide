@@ -3,11 +3,28 @@
 <head>
 <meta charset="utf-8">
 <style>
+  /* the app's tokens (peptide_ui.html's :root, the dark set: the overlay sits over a game, whatever the app's theme) */
+  :root{
+    --accent:#D9805F; --ink-rgb:242,240,232;
+    --label:rgba(var(--ink-rgb),.92); --label-2:rgba(var(--ink-rgb),.58); --label-3:rgba(var(--ink-rgb),.36);
+    --fill:rgba(var(--ink-rgb),.12); --fill-2:rgba(var(--ink-rgb),.08);
+    --red:#FF6961; --orange:#FFB340; --green:#4CD97B; --err-ink:#FF8A80;
+    --glass-tint:38,38,36; --glass-edge:rgba(255,255,255,.14); --glass-hi:rgba(255,255,255,.09);
+    --glass-shadow:0 10px 34px rgba(0,0,0,.38), 0 1px 3px rgba(0,0,0,.3);
+    --r-panel:12px; --r-small:6px;
+    --fs-caption:10px; --fs-label:11px; --fs-callout:12px;
+    --w-medium:510; --w-semibold:590;
+    --font:-apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI",system-ui,sans-serif;
+    --mono:"SF Mono",ui-monospace,Menlo,Consolas,monospace;
+    /* (a window of its own over the game: nothing behind the page to blur, so the glass is tinted enough to read on its own) */
+    --overlay-glass:rgba(var(--glass-tint),.78);
+  }
   html, body {
     margin: 0; padding: 0; background: transparent; overflow: hidden;
-    font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+    font-family: var(--font); -webkit-font-smoothing: antialiased;
     -webkit-user-select: none; user-select: none;
   }
+  button { font: inherit; }
   #panel {
     /* fills the overlay window, which the host sizes against the game underneath */
     margin: 8px;
@@ -15,83 +32,86 @@
     box-sizing: border-box;
     display: flex; flex-direction: column;
     overflow: hidden;
-    background: rgba(12, 13, 18, 0.62);
-    border: 1px solid rgba(255,255,255,0.10);
-    border-radius: 10px;
-    padding: 8px 10px;
-    color: #d7dae0;
-    font-size: 11px;
+    background: var(--overlay-glass);
+    border-radius: var(--r-panel);
+    padding: 8px 10px 10px;
+    color: var(--label);
+    font-size: var(--fs-callout);
     line-height: 1.35;
-    box-shadow: 0 4px 18px rgba(0,0,0,0.45);
+    box-shadow: var(--glass-shadow), inset 0 0 0 .5px var(--glass-edge), inset 0 1px 0 var(--glass-hi);
     /* the whole panel is the handle it is dragged by */
     position: relative; cursor: move; touch-action: none;
   }
   #hdr {
-    display: flex; align-items: center; gap: 6px;
-    font-weight: 600; letter-spacing: .5px; color: #9aa3b2;
-    font-size: 10px; text-transform: uppercase; margin-bottom: 5px;
+    display: flex; align-items: center; gap: 7px;
+    font-size: var(--fs-label); font-weight: var(--w-semibold); color: var(--label-2);
+    margin-bottom: 6px;
   }
   #hdr .gap { flex: 1; }
   #hdr button {
-    all: unset; cursor: pointer; width: 16px; height: 16px; line-height: 15px; text-align: center;
-    border-radius: 4px; font-size: 14px; color: #9aa3b2; margin: -3px 0;
+    all: unset; cursor: pointer; width: 18px; height: 18px; border-radius: 50%;
+    display: inline-flex; align-items: center; justify-content: center;
+    color: var(--label-2); background: var(--fill-2); margin: -2px 0;
   }
-  #hdr button:hover { background: rgba(255,255,255,0.14); color: #fff; }
-  #close { margin-right: -4px; }
+  #hdr button svg { width: 10px; height: 10px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; }
+  #hdr button:hover { background: var(--fill); color: var(--label); }
   /* collapsed: the window is the size of this icon, and the panel is put away */
   #icon {
     display: none; position: absolute; inset: 4px; box-sizing: border-box;
     align-items: center; justify-content: center; cursor: pointer; touch-action: none;
-    background: rgba(12, 13, 18, 0.72); border: 1px solid rgba(255,255,255,0.16); border-radius: 50%;
-    color: #d7dae0; font-size: 12px; font-weight: 600;
+    background: var(--overlay-glass); border-radius: 50%;
+    box-shadow: var(--glass-shadow), inset 0 0 0 .5px var(--glass-edge), inset 0 1px 0 var(--glass-hi);
+    color: var(--label); font-size: var(--fs-callout); font-weight: var(--w-semibold); font-variant-numeric: tabular-nums;
   }
-  #icon:hover { border-color: rgba(255,255,255,0.4); }
-  #icon .pip { width: 9px; height: 9px; border-radius: 50%; background: #4ad07a; box-shadow: 0 0 6px #4ad07a; }
-  #icon.stale .pip { background: #6b7280; box-shadow: none; }
+  #icon:hover { box-shadow: var(--glass-shadow), inset 0 0 0 1px var(--accent); }
+  #icon .pip { width: 9px; height: 9px; border-radius: 50%; background: var(--green); }
+  #icon.stale .pip { background: var(--label-3); }
   /* with errors it shows how many, in their colour */
-  #icon.errs { color: #ff8a8a; border-color: rgba(255,138,138,0.55); }
+  #icon.errs { color: var(--err-ink); box-shadow: var(--glass-shadow), inset 0 0 0 1px rgba(255,105,97,.55); }
   #icon.errs .pip { display: none; }
   body.collapsed #panel { display: none; }
   body.collapsed #icon { display: flex; }
   /* the corner it is resized from */
   #grip {
     position: absolute; right: 0; bottom: 0; width: 16px; height: 16px;
-    cursor: nwse-resize; touch-action: none; border-bottom-right-radius: 10px;
-    background: linear-gradient(135deg, transparent 0 55%, rgba(255,255,255,0.28) 55% 62%,
-      transparent 62% 74%, rgba(255,255,255,0.28) 74% 81%, transparent 81%);
+    cursor: nwse-resize; touch-action: none; border-bottom-right-radius: var(--r-panel);
+    background: linear-gradient(135deg, transparent 0 55%, var(--label-3) 55% 62%,
+      transparent 62% 74%, var(--label-3) 74% 81%, transparent 81%);
   }
-  #dot { width: 7px; height: 7px; border-radius: 50%; background: #4ad07a; box-shadow: 0 0 6px #4ad07a; }
-  #dot.stale { background: #6b7280; box-shadow: none; }
-  #state { color: #7fd4ff; }
-  #state b { color: #d7dae0; font-weight: 600; }
-  #errwrap { margin-top: 6px; display: flex; flex-direction: column; min-height: 0; flex: 1; }
-  #errs { display: flex; flex-direction: column; gap: 3px; overflow: hidden; min-height: 0; flex: 1; }
+  #dot { width: 7px; height: 7px; border-radius: 50%; background: var(--green); }
+  #dot.stale { background: var(--label-3); }
+  #state { color: var(--label-2); }
+  #state b { color: var(--label); font-family: var(--mono); font-size: var(--fs-label); font-weight: var(--w-medium); }
+  #errwrap { margin-top: 8px; display: flex; flex-direction: column; min-height: 0; flex: 1; }
+  #errhead { color: var(--label-2); margin-bottom: 4px; }
+  #errs { display: flex; flex-direction: column; gap: 4px; overflow: hidden; min-height: 0; flex: 1; }
   /* An engine error is a sentence, not a token: let it WRAP rather than run off the edge, and
      hang the continuation lines so it still reads as one message in a list of them. Breaking is
      between words only -- a path or an identifier stays whole and is allowed to overrun rather
      than be split somewhere that changes what it says. */
   .err {
-    color: #ff8a8a;
+    color: var(--err-ink);
+    font-family: var(--mono); font-size: var(--fs-label);
     white-space: pre-wrap;
     overflow-wrap: normal;
     word-break: normal;
     padding-left: 1.5em;
     text-indent: -1.5em;
   }
-  .err .loc { color: #ffd07a; }
-  #count { color: #ff8a8a; font-weight: 600; }
-  .empty { color: #5b6472; font-style: italic; }
-  #flood { color: #ffd07a; margin: 3px 0 4px; }
+  .err .loc { color: var(--orange); }
+  #count { color: var(--err-ink); font-weight: var(--w-semibold); font-variant-numeric: tabular-nums; }
+  .empty { color: var(--label-3); }
+  #flood { color: var(--orange); margin: 2px 0 6px; font-size: var(--fs-label); }
 </style>
 </head>
 <body>
   <div id="panel">
-    <div id="hdr"><span id="dot"></span><span>peptide overlay</span><span class="gap"></span><button id="collapse" title="Collapse to an icon">–</button><button id="close" title="Close the overlay">×</button></div>
-    <div id="state">state <b id="anim">—</b></div>
+    <div id="hdr"><span id="dot"></span><span>Peptide</span><span class="gap"></span><button id="collapse" title="Collapse to an icon"><svg viewBox="0 0 10 10" aria-hidden="true"><path d="M2 5h6"/></svg></button><button id="close" title="Close the overlay"><svg viewBox="0 0 10 10" aria-hidden="true"><path d="M2.5 2.5l5 5M7.5 2.5l-5 5"/></svg></button></div>
+    <div id="state">State <b id="anim">–</b></div>
     <div id="errwrap">
-      <div><span id="count">0</span> script errors</div>
-      <div id="flood" style="display:none">This many errors slows the game down: each one is logged and drawn in its console. Fix what is raising them, or relaunch with "Surface script errors in-game" unticked.</div>
-      <div id="errs"><div class="empty">no errors</div></div>
+      <div id="errhead"><span id="count">0</span> script errors</div>
+      <div id="flood" style="display:none" title="Each one is logged and drawn in the game's console. Fix what raises them, or relaunch with &quot;Surface script errors in-game&quot; unticked">Errors this many slow the game down</div>
+      <div id="errs"><div class="empty">No errors</div></div>
     </div>
     <div id="grip" title="Drag to resize"></div>
   </div>
@@ -119,13 +139,13 @@
     document.getElementById('icon').classList.toggle('errs', errCount > 0);
     document.getElementById('iconcount').textContent = errCount > 0 ? (errCount > 99 ? '99+' : errCount) : '';
     document.getElementById('flood').style.display = errCount >= FLOOD ? '' : 'none';
-    if (!recent.length){ box.innerHTML = '<div class="empty">no errors</div>'; return; }
+    if (!recent.length){ box.innerHTML = '<div class="empty">No errors</div>'; return; }
     var rows = recent.map(function(e){
       // split "loc: message" so the file:line is highlighted
       var m = e.match(/^([^ ]+?:[^ ]*?:?\d*):?\s*(.*)$/);
       var loc = m ? m[1] : '';
       var msg = m ? m[2] : e;
-      return '<div class="err"><span class="loc">'+esc(loc)+'</span> '+esc(msg)+'</div>';
+      return '<div class="err">'+(loc?'<span class="loc">'+esc(loc)+'</span> ':'')+esc(msg)+'</div>';
     });
     // the newest that fit the panel at the size it is now: the oldest give way first
     box.innerHTML = rows.join('');
