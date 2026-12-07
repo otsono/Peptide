@@ -43,6 +43,8 @@ pub fn view(fraytools: &Path, pictures: bool, also: &[String]) -> Result<String,
     let dir = fraytools.parent().ok_or_else(|| "project path has no parent".to_string())?;
     let lib = dir.join("library");
     let mut problems: Vec<String> = Vec::new();
+    // (a project native to SSF2 from before its animations carried their clips' own frame code gets it now)
+    if let Err(e) = crate::native_project::frame_scripts_ensure(dir) { problems.push(format!("the package's frame code is not on the animations: {e:#}")); }
     let (scripts, controller, lister) = trail_scripts(&lib);
     // (a project with no trails listed is still a project: its entities, animations and files open the same)
     let (lister_path, lister_code) = lister.map(|(p, c)| (Some(p), c)).unwrap_or_default();
@@ -235,6 +237,8 @@ pub fn view(fraytools: &Path, pictures: bool, also: &[String]) -> Result<String,
         "modes": modes.keys().collect::<Vec<_>>(), "modeTexts": modes, "fallbacks": fallbacks, "notes": notes, "animations": animations, "entities": listing, "palettes": palettes, "files": files, "contentScripts": scripts_of["scripts"].clone(), "scriptRoles": scripts_of["roles"].clone(), "scriptNames": scripts_of["names"].clone(), "hitboxStats": scripts_of["hitboxStats"].clone(), "scriptIds": scripts_of["ids"].clone(),
         "native": crate::native_project::native_of(dir).name(), "clips": package_clips(dir), "clipFolders": crate::native_project::clip_defs(dir), "clipFrames": clip_frames(dir),
         "can": crate::native_project::can(dir), "format": crate::native_project::format_of(dir),
+        "contentNames": crate::native_project::content_names(dir),
+        "frameClasses": crate::native_project::frame_scripts(dir).iter().map(|s| json!({ "entity": s.entity, "anim": s.anim, "class": s.class })).collect::<Vec<_>>(),
         "projectFile": fraytools.file_name().and_then(|n| n.to_str()), "projectText": std::fs::read_to_string(fraytools).ok(), "manifestText": std::fs::read_to_string(lib.join("manifest.json")).ok(),
         "entries": entries, "moves": moves, "images": images, "imageEntity": image_entity, "run": run, "problems": problems,
     }).to_string())
@@ -1375,6 +1379,8 @@ fn sync_shape(text: &mut String, shape: &Value) -> Result<(), String> {
                     .unwrap_or_else(|| json!({ "hidden": false, "locked": false, "pluginMetadata": {}, "type": ty }));
                 made["$id"] = json!(lid); made["name"] = l["name"].clone(); made["hidden"] = json!(l["hidden"].as_bool().unwrap_or(false)); made["locked"] = json!(l["locked"].as_bool().unwrap_or(false));
                 made["keyframes"] = json!(key_ids);
+                // (a frame script layer is in the language the page says, else the one it was written as)
+                if let Some(lang) = l["language"].as_str() { made["language"] = json!(lang); }
                 if let (Some(kind), "COLLISION_BOX") = (kind, ty) {
                     // its number among the boxes of its kind on this animation: the first one free
                     let used: Vec<i64> = had_layers.iter().filter_map(|i| layers.get(i).copied()).chain(new_layers.iter())
@@ -1591,7 +1597,8 @@ fn animation_data(entity: &Value, anim: &Value) -> Option<(Value, Vec<String>)> 
         let meta = layer["pluginMetadata"].as_object().and_then(|m| m.values().next());
         let kind = meta.and_then(|m| ["collisionBoxType", "pointType", "containerType", "lineSegmentType"].iter().find_map(|k| m[*k].as_str()));
         all_layers.push(json!({ "id": layer["$id"], "name": layer["name"], "type": layer["type"], "hidden": layer["hidden"].as_bool().unwrap_or(false),
-            "locked": layer["locked"].as_bool().unwrap_or(false), "kind": kind, "index": meta.and_then(|m| m["index"].as_u64()), "keyframes": frames_of }));
+            "locked": layer["locked"].as_bool().unwrap_or(false), "kind": kind, "index": meta.and_then(|m| m["index"].as_u64()), "keyframes": frames_of,
+            "language": layer["language"].as_str().filter(|l| !l.is_empty()) }));
         let kind = layer["type"].as_str().unwrap_or("");
         let box_type = layer["pluginMetadata"].as_object().and_then(|m| m.values().find_map(|v| v["collisionBoxType"].as_str()));
         let mut at = 0usize;
