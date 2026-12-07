@@ -227,6 +227,21 @@ fn main() -> anyhow::Result<()> {
             println!("{}", trail_stage::write(&root)?.display());
             return Ok(());
         }
+        Some("trail-live-start") => {
+            // `peptide trail-live-start <project.fraytools> <animation> [--game ssf2]`: the editor's Live, started as the
+            // app starts it (the project built and put in the kept game); the game stays up for `trail-live` and `tell`
+            match (args.get(2), args.get(3)) {
+                (Some(project), Some(animation)) => {
+                    let game = args.iter().position(|a| a == "--game").and_then(|i| args.get(i + 1)).map_or("fraymakers", |g| g.as_str());
+                    match trail_engine::live_start(std::path::Path::new(project), animation, game, &mut |n| eprintln!("trail-live-start: {n}"), Box::new(|_, _| {})) {
+                        Ok(at) => { trail_engine::live_stop(); println!("live at {at}") }
+                        Err(e) => eprintln!("trail-live-start: {e}"),
+                    }
+                }
+                _ => eprintln!("usage: peptide trail-live-start <project.fraytools> <animation> [--game ssf2]"),
+            }
+            return Ok(());
+        }
         Some("trail-live") => {
             // `peptide trail-live <content id> <animation> [--respawn] [--dir <session>]`: the running session plays that animation
             let dir = args.iter().position(|a| a == "--dir").and_then(|i| args.get(i + 1)).map(std::path::PathBuf::from);
@@ -1666,7 +1681,11 @@ fn connect_edit(
     // at <id>/<id>.fra are baked in as tables the loads read when that path is missing
     let custom_root = std::path::Path::new(install_dir).join("custom");
     let installed = crate::platform::custom_packages(&custom_root);
-    let package_of = |c: &str| crate::platform::find_custom_package(&custom_root, c, "character");
+    // packages built to test with (the editor's game view) sit outside custom/, so a test never
+    // writes over what was published: a launch looks there first
+    let test_root = std::env::var_os("PEPTIDE_TEST_PACKAGES").map(std::path::PathBuf::from).filter(|p| p.is_dir());
+    let package_of = |c: &str| test_root.as_ref().map(|t| t.join(c).join(format!("{c}.fra"))).filter(|p| p.is_file())
+        .or_else(|| crate::platform::find_custom_package(&custom_root, c, "character"));
     let is_custom = |c: &str| package_of(c).is_some();
     let sname = stage_name.as_deref().unwrap_or("thespire");
     let aname = assist_name.as_deref().unwrap_or("commandervideoassist");
@@ -2633,6 +2652,7 @@ fn connect_edit(
     eprintln!("packages: {} installed, {} outside <id>/<id>.fra", installed.len(), moved_packages.len() + moved_stages.len());
     let slash_g = add_string_const(code, "/");
     let frasuffix_g = add_string_const(code, ".fra");
+    let testdir_g = test_root.as_ref().map(|t| add_string_const(code, &format!("{}/", t.display())));
     let g_name = code.globals.len();  code.globals.push(hlbc::types::RefType(ty::string())); // String: char name
     let g_resid = code.globals.len(); code.globals.push(hlbc::types::RefType(ty::string())); // String: private::<name>
     let g_pkgid = code.globals.len(); code.globals.push(hlbc::types::RefType(ty::string())); // String: <name>.<name>
@@ -2996,13 +3016,33 @@ fn connect_edit(
     // cache and crashes when re-spawned).
     // the path in reg `path` is <custom>/<name>/<name>.fra; when no file is there and a package
     // elsewhere under custom/ declares `name`, swap in that package's path. no ops at all when every
-    // installed package sits at its own name. scratch: r16/r39 (int), r53 (String), r59 (null int), r64 (Bool)
+    // installed package sits at its own name. a package built to test with (PEPTIDE_TEST_PACKAGES) comes first.
+    // scratch: r16/r39 (int), r53/r62 (String), r59 (null int), r64 (Bool)
     let emit_package_path = |ops: &mut Vec<Opcode>, name: u32, path: u32, table: &[(usize, usize)]| {
         let (Some(fs_exists), cmp) = (fs_exists, indexof_fn) else { return };
-        if table.is_empty() { return; }
+        if table.is_empty() && testdir_g.is_none() { return; }
         let r = |i: u32| Reg(base + i);
+        let mut to_done = Vec::new();
+        // a package built to test with, where there is one, before anything under custom/
+        if let Some(testdir_g) = testdir_g {
+            ops.push(Opcode::GetGlobal { dst: r(53), global: RefGlobal(testdir_g) });
+            ops.push(Opcode::Call2 { dst: r(53), fun: RefFun(str_add), arg0: r(53), arg1: r(name) });
+            ops.push(Opcode::GetGlobal { dst: r(62), global: RefGlobal(slash_g) });
+            ops.push(Opcode::Call2 { dst: r(53), fun: RefFun(str_add), arg0: r(53), arg1: r(62) });
+            ops.push(Opcode::Call2 { dst: r(53), fun: RefFun(str_add), arg0: r(53), arg1: r(name) });
+            ops.push(Opcode::GetGlobal { dst: r(62), global: RefGlobal(frasuffix_g) });
+            ops.push(Opcode::Call2 { dst: r(53), fun: RefFun(str_add), arg0: r(53), arg1: r(62) });
+            ops.push(Opcode::Call1 { dst: r(64), fun: RefFun(fs_exists), arg0: r(53) });
+            let j_none = ops.len();
+            ops.push(Opcode::JFalse { cond: r(64), offset: 0 });
+            ops.push(Opcode::Mov { dst: r(path), src: r(53) });
+            to_done.push(ops.len());
+            ops.push(Opcode::JAlways { offset: 0 });
+            let next = ops.len();
+            if let Opcode::JFalse { offset, .. } = &mut ops[j_none] { *offset = next as i32 - j_none as i32 - 1; }
+        }
         ops.push(Opcode::Call1 { dst: r(64), fun: RefFun(fs_exists), arg0: r(path) });
-        let mut to_done = vec![ops.len()];
+        to_done.push(ops.len());
         ops.push(Opcode::JTrue { cond: r(64), offset: 0 });
         for &(id_g, path_g) in table {
             // equal = each is found in the other at 0

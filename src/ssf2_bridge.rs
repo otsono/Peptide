@@ -89,6 +89,8 @@ fn route_pushed(line: &str) -> bool {
         if !push_log(line) { ERRORS.lock().unwrap_or_else(|e| e.into_inner()).push(line.to_string()); }
         return true;
     }
+    // one each frame the game draws, match or not: the frame clock
+    if line == "FRAMETICK" { crate::session::frame_tick(); return true; }
     if let Some(rest) = line.strip_prefix("FRAME:") {
         // label is the first field; a change is an animation transition. Only the FIRST
         // character's stream drives that: both are recorded now, and two interleaved streams
@@ -96,7 +98,7 @@ fn route_pushed(line: &str) -> bool {
         let f: Vec<&str> = rest.split('|').collect();
         let player: usize = f.get(9).and_then(|t| t.trim().parse().ok()).unwrap_or(0);
         let label = f.first().copied().unwrap_or("").trim().to_string();
-        if player == 0 { crate::session::frame_tick(); }
+        // (the clock is the FRAMETICK line above, one a frame whether or not there is a match)
         if !label.is_empty() && player == 0 {
             let mut last = LAST_LABEL.lock().unwrap_or_else(|e| e.into_inner());
             if *last != label {
@@ -188,6 +190,7 @@ pub fn accept_engine(listener: &TcpListener, secs: u64) -> Result<()> {
             }
             Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                 if Instant::now() >= deadline { bail!("SSF2 did not connect within {secs}s"); }
+                // (the game is still starting: no frames and no event to wait on yet)
                 std::thread::sleep(Duration::from_millis(50));
             }
             Err(e) => bail!("accept failed: {e}"),
@@ -300,7 +303,8 @@ pub fn wait_ready(needed: u32, total: Duration) -> bool {
         if probe_responsive() {
             streak += 1;
             if streak >= needed && start.elapsed() >= floor { return true; }
-            std::thread::sleep(Duration::from_millis(250));
+            // the next frame if the game's clock is running, at most a quarter second if not
+            crate::session::frame_wait(2, Duration::from_millis(250));
         } else {
             streak = 0; // a dropped probe means the engine is still loading — restart
         }

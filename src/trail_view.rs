@@ -173,14 +173,17 @@ pub fn view(fraytools: &Path, pictures: bool, also: &[String]) -> Result<String,
             if ext == "meta" || path.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.')) { continue; }
             let kind = match ext.as_str() { "entity" => "entity", "hx" => "script", "png" | "jpg" | "jpeg" => "picture", "wav" | "ogg" | "mp3" => "sound", "palettes" => "palettes", _ => "file" };
             // a script's own bookkeeping says what kind of object runs it, which is what `self` is inside it
-            let object = (kind == "script").then(|| std::fs::read_to_string(format!("{}.meta", path.display())).ok()).flatten()
-                .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+            let script_meta = (kind == "script").then(|| std::fs::read_to_string(format!("{}.meta", path.display())).ok()).flatten()
+                .and_then(|t| serde_json::from_str::<Value>(&t).ok());
+            let object = script_meta.as_ref()
                 .and_then(|m| m["pluginMetadata"].as_object().and_then(|p| p.values().find_map(|v| v["objectType"].as_str().map(str::to_string))));
+            // (and what language it is written in: only hscript gets the hscript check)
+            let language = script_meta.as_ref().and_then(|m| m["language"].as_str().map(str::to_string));
             // (a sound is played by the id its own bookkeeping gives it)
             let id = (kind == "sound").then(|| std::fs::read_to_string(format!("{}.meta", path.display())).ok()).flatten()
                 .and_then(|t| serde_json::from_str::<Value>(&t).ok()).and_then(|m| m["id"].as_str().map(str::to_string));
             out.push(json!({ "path": path.strip_prefix(root).unwrap_or(&path).display().to_string().replace('\\', "/"), "kind": kind,
-                "size": std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0), "object": object, "id": id }));
+                "size": std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0), "object": object, "id": id, "language": language }));
         }
     }
     list(&lib, dir, &mut files);
@@ -223,15 +226,42 @@ pub fn view(fraytools: &Path, pictures: bool, also: &[String]) -> Result<String,
     }
 
     let rel = |p: &Path| p.strip_prefix(dir).unwrap_or(p).display().to_string();
+    let scripts_of = content_scripts(&lib, dir);
     Ok(json!({
         "project": fraytools.file_name().and_then(|n| n.to_str()).unwrap_or(""), "path": fraytools.display().to_string(),
         "script": lister_path.as_deref().map(rel), "controller": controller_path.as_deref().map(rel),
         "defaults": defaults.iter().map(|(k, v)| json!({ "key": k, "value": v })).collect::<Vec<_>>(),
-        "modes": modes.keys().collect::<Vec<_>>(), "modeTexts": modes, "fallbacks": fallbacks, "notes": notes, "animations": animations, "entities": listing, "palettes": palettes, "files": files, "contentScripts": content_scripts(&lib, dir)["scripts"].clone(), "scriptRoles": content_scripts(&lib, dir)["roles"].clone(), "scriptNames": content_scripts(&lib, dir)["names"].clone(), "hitboxStats": content_scripts(&lib, dir)["hitboxStats"].clone(), "scriptIds": content_scripts(&lib, dir)["ids"].clone(),
-        "native": crate::native_project::native_of(dir).name(),
+        "modes": modes.keys().collect::<Vec<_>>(), "modeTexts": modes, "fallbacks": fallbacks, "notes": notes, "animations": animations, "entities": listing, "palettes": palettes, "files": files, "contentScripts": scripts_of["scripts"].clone(), "scriptRoles": scripts_of["roles"].clone(), "scriptNames": scripts_of["names"].clone(), "hitboxStats": scripts_of["hitboxStats"].clone(), "scriptIds": scripts_of["ids"].clone(),
+        "native": crate::native_project::native_of(dir).name(), "clips": package_clips(dir), "clipFolders": crate::native_project::clip_defs(dir), "clipFrames": clip_frames(dir),
+        "can": crate::native_project::can(dir), "format": crate::native_project::format_of(dir),
         "projectFile": fraytools.file_name().and_then(|n| n.to_str()), "projectText": std::fs::read_to_string(fraytools).ok(), "manifestText": std::fs::read_to_string(lib.join("manifest.json")).ok(),
         "entries": entries, "moves": moves, "images": images, "imageEntity": image_entity, "run": run, "problems": problems,
     }).to_string())
+}
+
+/// how many frames each clip of a project's source package has, by its name
+fn clip_frames(dir: &Path) -> serde_json::Map<String, Value> {
+    if crate::native_project::native_of(dir) != crate::native_project::Native::Ssf2 { return Default::default(); }
+    crate::native_project::package_clips(dir).unwrap_or_default().into_iter().map(|c| (c.name, json!(c.frames))).collect()
+}
+
+/// the clips nested in the one brought in as `folder`, one level below the placements `sub` leads to, as the page lists them.
+pub fn clip_nested(fraytools: &Path, folder: &str, sub: &[(u16, u16)]) -> Result<String, String> {
+    let dir = fraytools.parent().ok_or("project path has no parent")?;
+    let def = crate::native_project::clip_defs(dir).remove(folder).ok_or("that folder is not a clip brought in from the package")?;
+    let (frames, list) = crate::native_project::package_nested(dir, &def, sub).map_err(|e| e.to_string())?;
+    Ok(json!({ "folder": folder, "sub": sub, "def": def, "frames": frames, "nested": list }).to_string())
+}
+
+/// the movie clips of a project's source package not yet brought into its library: each one's name, the folder it would come
+/// in as, and its frame count. none for a project that has no package of its own
+fn package_clips(dir: &Path) -> Vec<Value> {
+    if crate::native_project::native_of(dir) != crate::native_project::Native::Ssf2 { return Vec::new(); }
+    let clips = crate::native_project::package_clips(dir).unwrap_or_default();
+    clips.iter().filter_map(|c| {
+        let path = format!("{}/{}", crate::native_project::CLIPS_DIR, crate::native_project::clip_folder(&c.name));
+        (!dir.join(&path).exists()).then(|| json!({ "name": c.name, "path": path, "frames": c.frames }))
+    }).collect()
 }
 
 /// every file under `dir` with that extension, sorted so a read is the same every time.
@@ -878,6 +908,74 @@ pub fn library_op(fraytools: &Path, op: &Value) -> Result<String, String> {
             }
             if count == 0 { return Err("no file was brought in".into()); }
             Ok(format!("brought in {count} file{}", if count == 1 { "" } else { "s" }))
+        }
+        // a movie clip of the project's source package (one native to SSF2), brought in the way a GIF is: its frames as pictures
+        // in a folder named after it, each saying how many of the game's frames it is shown for. `{ name }` brings in a clip the
+        // package exports; `{ from, sub, label }` one nested in a clip already in, into a folder inside that one's, playing as it
+        // was set to there; `{ folder, first?, last?, play? }` changes how one already in plays (`play: { key, mode, first }` for
+        // a clip nested in it) and draws it again, each picture keeping its file and guid. anything about nested clips needs a
+        // project whose format has them (`require`)
+        "clip" => {
+            use ssf2_converter::clip_frames::{ClipDef, Play};
+            let defs = crate::native_project::clip_defs(dir);
+            let pair = |v: &Value| -> Option<(u16, u16)> { Some((v[0].as_u64()? as u16, v[1].as_u64()? as u16)) };
+            let nested = |dir: &Path| crate::native_project::require(dir, "nestedClips").map_err(|e| e.to_string());
+            let (folder, mut def, fresh) = if let Some(f) = op["folder"].as_str() {
+                (f.to_string(), defs.get(f).cloned().ok_or("that folder is not a clip brought in from the package")?, false)
+            } else if let Some(from) = op["from"].as_str() {
+                nested(dir)?;
+                let parent = defs.get(from).ok_or("that folder is not a clip brought in from the package")?;
+                let sub: Vec<(u16, u16)> = op["sub"].as_array().into_iter().flatten().filter_map(pair).collect();
+                if sub.is_empty() { return Err("opening a nested clip needs which one".into()); }
+                let prefix = format!("{}/", sub.iter().map(|(d, c)| format!("{d}:{c}")).collect::<Vec<_>>().join("/"));
+                let mut def = ClipDef { root: parent.root.clone(), path: parent.path.iter().copied().chain(sub.iter().copied()).collect(), ..Default::default() };
+                def.nested = parent.nested.iter().filter_map(|(k, v)| k.strip_prefix(&prefix).map(|k| (k.to_string(), *v))).collect();
+                // (the clip itself starts where it was set to start inside its parent)
+                if let Some(p) = parent.nested.get(prefix.trim_end_matches('/')) { if p.first > 0 { def.first = Some(p.first); } }
+                let label = crate::native_project::clip_folder(op["label"].as_str().unwrap_or("clip"));
+                (format!("{from}/{label}"), def, true)
+            } else {
+                let name = op["name"].as_str().ok_or("bringing in a clip needs its name")?;
+                (format!("{}/{}", crate::native_project::CLIPS_DIR, crate::native_project::clip_folder(name)), ClipDef::of(name), true)
+            };
+            if let Some(key) = op["play"]["key"].as_str() {
+                nested(dir)?;
+                let play: Play = serde_json::from_value(op["play"].clone()).map_err(|e| format!("how the clip plays: {e}"))?;
+                if play.blend.is_some() { crate::native_project::require(dir, "blendModes").map_err(|e| e.to_string())?; }
+                if play.as_is() { def.nested.remove(key); } else { def.nested.insert(key.to_string(), play); }
+            }
+            let at = library_path(dir, &folder)?;
+            if fresh && at.exists() { return Err(format!("{} is already there", folder.rsplit('/').next().unwrap_or(&folder))); }
+            let frame = |k: &str| op.get(k).map(|v| v.as_u64().map(|n| n as usize));
+            if let Some(f) = frame("first") { def.first = f; }
+            if let Some(l) = frame("last") { def.last = l; }
+            let shown = crate::native_project::package_clip(dir, &def).map_err(|e| e.to_string())?;
+            std::fs::create_dir_all(&at).map_err(io)?;
+            let stem = at.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+            let named = |i: usize| at.join(format!("{stem}_{i:02}.png"));
+            for (i, (picture, frames)) in shown.iter().enumerate() {
+                let png = named(i);
+                picture.save(&png).map_err(|e| e.to_string())?;
+                // (a picture drawn again keeps its bookkeeping: the animations placing it name it by its guid)
+                if !meta_of(&png).exists() { write_meta(&png, "")?; }
+                tag_frames(&meta_of(&png), *frames)?;
+            }
+            // pictures past the new end go where a deleted file goes
+            let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+            let mut gone = 0;
+            for i in shown.len().. {
+                let png = named(i);
+                if !png.exists() { break; }
+                let to = dir.join(".peptide-trash").join(stamp.to_string()).join(png.strip_prefix(dir).map_err(|e| e.to_string())?);
+                if let Some(parent) = to.parent() { std::fs::create_dir_all(parent).map_err(io)?; }
+                std::fs::rename(&png, &to).map_err(io)?;
+                if meta_of(&png).exists() { std::fs::rename(meta_of(&png), meta_of(&to)).map_err(io)?; }
+                gone += 1;
+            }
+            crate::native_project::set_clip_def(dir, &folder, &def).map_err(|e| e.to_string())?;
+            let n = shown.len();
+            Ok(format!("{} {stem}: {n} picture{}{}", if fresh { "brought in" } else { "drew" }, if n == 1 { "" } else { "s" },
+                if gone > 0 { format!(", {gone} no longer drawn moved to .peptide-trash") } else { String::new() }))
         }
         // an entity's animations: `{ op: "animation", entity: <stem>, do: "new" | "duplicate" | "rename" | "delete", name, to }`
         "animation" => {
@@ -1559,6 +1657,13 @@ fn content_scripts(lib: &Path, project: &Path) -> Value {
             roles.entry(path.clone()).or_insert(json!({ "type": c["type"], "role": role }));
         }
     }
+    // a project native to SSF2 keeps each fighter's declared hit stats as a file of its own, named for the fighter
+    if crate::native_project::native_of(project) == crate::native_project::Native::Ssf2 {
+        for id in manifest["content"].as_array().into_iter().flatten().filter_map(|c| c["id"].as_str()) {
+            let rel = crate::native_project::stats_file(id);
+            if project.join(&rel).is_file() { hits.entry(id.to_string()).or_insert(json!(rel)); }
+        }
+    }
     // the names each script makes at its own top (a frame script of an entity runs among its main script's)
     let mut names = serde_json::Map::new();
     for path in by_id.values() {
@@ -1870,6 +1975,50 @@ mod tests {
         assert!(data["moves"]["idle"].is_object());
         // the hit boxes' stats are found by the entity the content's stats name as their sprite
         assert_eq!(data["hitboxStats"]["heroSprite"], "library/scripts/Hero/HitboxStats.hx");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_fraymakers_project_is_refused_what_its_files_cannot_carry() {
+        let dir = std::env::temp_dir().join(format!("peptide-nest-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("library")).unwrap();
+        let project = dir.join("p.fraytools");
+        std::fs::write(&project, "{}").unwrap();
+        for op in [json!({ "op": "clip", "from": "library/sprites/clips/a", "sub": [[1, 2]], "label": "b" }),
+                   json!({ "op": "clip", "folder": "library/sprites/clips/a", "play": { "key": "1:2", "mode": "loop" } })] {
+            let said = library_op(&project, &op).unwrap_err();
+            assert!(said.contains("nestedClips") || said.contains("not a clip"), "{said}");
+        }
+        let said = library_op(&project, &json!({ "op": "clip", "from": "library/sprites/clips/a", "sub": [[1, 2]] })).unwrap_err();
+        assert!(said.contains("cannot have nestedClips"), "{said}");
+        assert!(clip_nested(&project, "library/sprites/clips/a", &[]).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_project_native_to_ssf2_shows_its_declared_hit_stats_and_its_own_language() {
+        let dir = std::env::temp_dir().join(format!("peptide-ssf2native-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("library/scripts/Source")).unwrap();
+        std::fs::create_dir_all(dir.join("library/entities")).unwrap();
+        std::fs::create_dir_all(dir.join("library/stats")).unwrap();
+        std::fs::write(dir.join("peptide.json"), r#"{"native":"ssf2"}"#).unwrap();
+        std::fs::write(dir.join("library/scripts/Source/Hero.hx"), "package { public class Hero {} }").unwrap();
+        std::fs::write(dir.join("library/scripts/Source/Hero.hx.meta"), r#"{"guid":"g-src","id":"Hero","language":"as3"}"#).unwrap();
+        std::fs::write(dir.join("library/stats/hero.json"), r#"{"attacks":{"idle":{"hitboxes":[{"__box":0,"damage":3}],"stats":{}}}}"#).unwrap();
+        std::fs::write(dir.join("library/manifest.json"), r#"{"content":[{"id":"hero","type":"character","hitboxStatsId":"heroHitboxStats"}]}"#).unwrap();
+        std::fs::write(dir.join("library/entities/Hero.entity"), r#"{"id":"hero","animations":[{"$id":"a","name":"idle","layers":[]}],"layers":[],"keyframes":[],"symbols":[],"paletteMap":{}}"#).unwrap();
+        let project = dir.join("hero.fraytools");
+        std::fs::write(&project, "{}").unwrap();
+        let data: Value = serde_json::from_str(&view(&project, false, &["idle".to_string()]).unwrap()).unwrap();
+        assert_eq!(data["native"], "ssf2");
+        assert_eq!(data["hitboxStats"]["hero"], "library/stats/hero.json");
+        let source = data["files"].as_array().unwrap().iter().find(|f| f["path"] == "library/scripts/Source/Hero.hx").unwrap();
+        assert_eq!(source["language"], "as3");
+        // (the same files in a project not native to SSF2 are only files)
+        std::fs::remove_file(dir.join("peptide.json")).unwrap();
+        let data: Value = serde_json::from_str(&view(&project, false, &["idle".to_string()]).unwrap()).unwrap();
+        assert!(data["hitboxStats"]["hero"].is_null());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

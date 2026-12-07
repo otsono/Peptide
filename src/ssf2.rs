@@ -295,6 +295,44 @@ fn cmd_patch(args: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// `peptide ssf2 patchcheck <SSF2.swf> [--inject <ids>]` -- would a session's patch take on this
+/// build of the game? Reads the engine names the converter and patcher look for, then writes the
+/// whole session patch (both boots, every hook, the built-in injections or the ones named, the
+/// script interpreter) into a scratch copy, and lists anything a build of the game did not fit.
+/// Nothing is launched, so any build can be checked from any machine: a Windows one on a Mac.
+fn cmd_patchcheck(args: &[String]) -> Result<()> {
+    let swf = args.iter().find(|a| !a.starts_with("--")).ok_or_else(|| anyhow!("usage: peptide ssf2 patchcheck <SSF2.swf> [--inject <ids>]"))?;
+    let swf = Path::new(swf);
+    let bytes = std::fs::read(swf).with_context(|| format!("reading {}", swf.display()))?;
+    let checks = ssf2_converter::engine_probe::ssf2_doctor(&bytes).ok_or_else(|| anyhow!("could not read the game's code from {}", swf.display()))?;
+    let missing: Vec<_> = checks.iter().filter(|c| !c.ok).collect();
+    println!("{}: {}/{} engine names found", swf.display(), checks.len() - missing.len(), checks.len());
+    for c in &missing { println!("  missing{}: {} ({})", if c.critical { " (critical)" } else { "" }, c.label, c.why); }
+    // the injections that come with Peptide for this engine, unless others are named
+    let ids = args.iter().position(|a| a == "--inject").and_then(|i| args.get(i + 1)).cloned()
+        .unwrap_or_else(|| "fix-engine-slowdowns".to_string());
+    crate::injections::launch_with(&ids);
+    std::env::set_var("PEPTIDE_HOOKS", "1");
+    let dir = std::env::temp_dir().join(format!("peptide-patchcheck-{}", std::process::id()));
+    std::fs::create_dir_all(&dir)?;
+    let mut failed = 0;
+    for (what, fastboot) in [("quick boot", Some(("mario", "battlefield"))), ("normal boot", None)] {
+        let out = dir.join("SSF2.swf");
+        let done = ssf2_converter::abc_inject::patch_file_with(swf, &out, |abc| apply_session_patches(abc, 20000, fastboot))
+            .and_then(|()| ssf2_converter::abc_inject::add_interpreter(&out, include_bytes!("ssf2_interp/peptide_interp.swf")));
+        match done {
+            Ok(()) => println!("  {what}: patched ({} bytes, from {})", std::fs::metadata(&out).map(|m| m.len()).unwrap_or(0), bytes.len()),
+            Err(e) => { failed += 1; println!("  {what}: FAILED: {e:#}"); }
+        }
+    }
+    let left = crate::injections::overrides_left_out();
+    for why in &left { println!("  left out: {why}"); }
+    let _ = std::fs::remove_dir_all(&dir);
+    if failed > 0 || missing.iter().any(|c| c.critical) { bail!("this build does not take the patch"); }
+    println!("ok{}", if left.is_empty() { String::new() } else { format!(", with {} left out", left.len()) });
+    Ok(())
+}
+
 /// `peptide ssf2 install [--heartbeat]` — build a patched copy of the SSF2 install
 /// with the bridge payload injected (and resigned on macOS so Gatekeeper accepts it).
 fn cmd_install(args: &[String]) -> Result<PathBuf> {
@@ -352,126 +390,163 @@ pub fn install_patched(port: u16, fastboot: Option<(&str, &str)>) -> Result<Path
         }
     }
     let dst_swf = ssf2_swf_path(&dst_app);
-    let traj = crate::ssf2_bridge::traj_path();
-    ssf2_converter::abc_inject::patch_file_with(&src_swf, &dst_swf, |abc| {
-        // resilience preflight: abort loudly (naming what moved) if a critical SSF2 engine
-        // symbol the injections depend on was renamed/repackaged by an SSF2 update, instead
-        // of emitting a patch whose injected calls fail silently at runtime.
-        ssf2_converter::abc_inject::preflight(abc)?;
-        ssf2_converter::abc_inject::inject_socket_bridge(abc, SSF2_DOC_CLASS, "127.0.0.1", port)?;
-        // per-frame input applicator (hold/seq/scenario): reads the bridge's HOLD/SEQ
-        // state and drives the target player's controls each frame.
-        ssf2_converter::abc_inject::inject_input_applicator(abc, SSF2_DOC_CLASS)?;
-        match fastboot {
-            Some((ch, stage)) => {
-                // Headless quick boot: skip the disclaimer/menus at the call site and queue
-                // the match's char + stage so they load during the boot loading screen.
-                ssf2_converter::abc_inject::inject_quickboot(abc, ch, stage, std::env::var("PEPTIDE_PRIME_STAGE").ok().as_deref())?;
-            }
-            None => {
-                // Normal boot: the disclaimer plays and fires the event-driven READY.
-                ssf2_converter::abc_inject::inject_ready_signal(abc, SSF2_DOC_CLASS)?;
-            }
-        }
-        // a second ENTER_FRAME listener that logs Characters[0] physics each frame
-        ssf2_converter::abc_inject::inject_jump_probe(abc, SSF2_DOC_CLASS, &traj, 0)?;
-        // per-frame animation recorder: the engine PUSHES FRAME: lines over the same bridge
-        // socket, exactly as Fraymakers pushes ANIM: telemetry. Polling can't do this job —
-        // it races the move (a 7-frame attack is ~233ms, the same order as the round trip
-        // between sending input and starting to watch). See inject_frame_recorder.
-        // both fighters get one: a hit is two characters, and the launch belongs to whichever
-        // one took it. Each line names the character it describes.
-        ssf2_converter::abc_inject::inject_frame_recorder(abc, SSF2_DOC_CLASS, 0)?;
-        ssf2_converter::abc_inject::inject_frame_recorder(abc, SSF2_DOC_CLASS, 1)?;
-        // which box landed each hit, kept on the fighter as a named value (`gvar pN __peptideHits`)
-        if let Err(e) = ssf2_converter::abc_inject::inject_hit_recorder(abc) {
-            eprintln!("[ssf2] hit recorder not installed: {e}");
-        }
-        // engine-error telemetry, the SSF2 half of Fraymakers' SCRIPTERR channel
-        ssf2_converter::abc_inject::inject_error_reporter(abc, SSF2_DOC_CLASS)?;
-        // and the load-time half: a package the engine refuses names itself instead of
-        // failing silently, which is the only signal a custom-content author ever gets
-        ssf2_converter::abc_inject::inject_load_error_reporter(abc, SSF2_DOC_CLASS)?;
-        // and the surface nothing was watching: an error thrown by a package's OWN code as it
-        // loads goes to the loader, not the app, and unhandled there it ends the process
-        ssf2_converter::abc_inject::inject_package_error_reporter(abc, SSF2_DOC_CLASS)?;
-        // and the one an author can act on: which part of the stage clip tree is missing, by
-        // name, instead of an undefined-value error from somewhere inside the engine.
-        //
-        // OPT-IN (`PEPTIDE_STAGE_CHECK`), because of WHERE it has to run. It reads a resource
-        // while the game is validating it, and even wrapped in a catch-all it still perturbs the
-        // load: with it on, the queue gets a fraction of the way it otherwise does. A diagnostic
-        // that degrades the thing it is diagnosing is worse than no diagnostic, so it stays off
-        // by default until it can run somewhere off the load path.
-        if std::env::var("PEPTIDE_STAGE_CHECK").is_ok() {
-            ssf2_converter::abc_inject::inject_stage_shape_check(abc, SSF2_DOC_CLASS)?;
-        }
-        // Attribute a thrown error to the method it came from. The runtime strips line
-        // information out of errors, so without this an author gets a bare code and no idea
-        // which file to open; each of these reports against its own compiled-in source location
-        // and rethrows, leaving behaviour untouched.
-        for (class, method, is_static) in if std::env::var("PEPTIDE_NO_LOCATOR").is_ok() { vec![] } else { vec![
-            ("GameController", "actuallyStartMatch", true),
-            ("GameController", "startMatch", true),
-            ("StageData", "<ctor>", false),
-            ("StageData", "startGame", false),
-            ("Resource", "getProp", false),
-            ("ResourceManager", "validateResource", true),
-            ("StageData", "findObjects", false),
-            ("MovingPlatform", "<ctor>", false),
-            ("Platform", "<ctor>", false),
-            ("BitmapCollisionBoundary", "<ctor>", false),
-        ] } {
-            ssf2_converter::abc_inject::inject_error_locator(abc, SSF2_DOC_CLASS, class, method, is_static)?;
-        }
-        if std::env::var("PEPTIDE_PROBE_LOAD").is_ok() {
-            for (class, method, is_static, subject) in [
-                ("Resource", "load", false, Some("ID")),
-                ("Resource", "loadComplete", false, Some("ID")),
-            ] {
-                ssf2_converter::abc_inject::inject_method_probe(
-                    abc, SSF2_DOC_CLASS, class, method, is_static, subject)?;
-            }
-        }
-        // the hook points of hooks.jsonc: each tells the scripts loaded with commands.hsx
-        let rows = if crate::injections::hooks_on() { crate::injections::hook_rows("ssf2").map_err(|e| anyhow::anyhow!("{e}"))? } else { Vec::new() };
-        for row in rows {
-            let s = |k: &str| row.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
-            let nargs = row.get("args").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
-            // a row that fits no method of this build is left out and said so: the others stand
-            // as its function starts, or as it ends
-            let placed = if s("at") == "end" {
-                ssf2_converter::abc_inject::inject_script_hook_end(abc, &s("in"), &s("fn"), &s("name"), nargs)
-            } else {
-                ssf2_converter::abc_inject::inject_script_hook(abc, &s("in"), &s("fn"), &s("name"), nargs)
-            };
-            if let Err(e) = placed {
-                crate::injections::override_left_out(format!("the event {} is not on this build of the game: nothing will hear it ({e})", s("name")));
-            }
-        }
-        // the functions this launch's injections override (injections/overrides.rs)
-        for wanted in crate::injections::overrides("ssf2") {
-            if let Err(e) = ssf2_converter::abc_inject::inject_script_override(abc, &wanted.class, &wanted.function, &wanted.key(), wanted.args.len()) {
-                crate::injections::override_left_out(format!("override: {e}"));
-            }
-        }
-        // work the game redoes on every frame, done once (a native part an injection names)
-        if crate::injections::native_parts::on("ssf2", crate::injections::native_parts::ENGINE_SLOWDOWN_FIXES) {
-            inject_engine_slowdown_fixes(abc);
-        }
-        // make the physics fixture askable by id. the engine's id-to-file map comes from a
-        // manifest it carries, so a package outside that manifest is never opened; this adds
-        // the one entry without rewriting the manifest or touching any shipped data file.
-        ssf2_converter::abc_inject::inject_extra_resource(
-            abc, ssf2_converter::test_fixture::FIXTURE_ID, FIXTURE_DAT_FILE,
-            ssf2_converter::test_fixture::FIXTURE_GUID,
-            ssf2_converter::abc_inject::SSF2_RESOURCE_TYPE_STAGE)
-    })?;
+    ssf2_converter::abc_inject::patch_file_with(&src_swf, &dst_swf, |abc| apply_session_patches(abc, port, fastboot))?;
     // the script interpreter, so a line typed at the debugger is the same language here as on
     // the other engine
     ssf2_converter::abc_inject::add_interpreter(&dst_swf, include_bytes!("ssf2_interp/peptide_interp.swf"))?;
+    // (`PEPTIDE_SSF2_TELEMETRY=1`: the runtime may send full telemetry, function samples and
+    // allocations, to whatever `~/.telemetry.cfg` names. a developer's switch, for profiling)
+    if std::env::var_os("PEPTIDE_SSF2_TELEMETRY").is_some() { ssf2_converter::abc_inject::enable_telemetry(&dst_swf)?; }
     macos_resign(&dst_app);
     Ok(dst_app)
+}
+
+/// Everything a session's launch writes into the game's code: the bridge, the boot, the
+/// recorders and reporters, the hooks and overrides its injections ask for, and the fixture's
+/// entry. `install_patched` runs it on the copy it launches; `patchcheck` runs it on any build.
+fn apply_session_patches(abc: &mut ssf2_converter::abc_inject::Blocks, port: u16, fastboot: Option<(&str, &str)>) -> anyhow::Result<()> {
+    // resilience preflight: abort loudly (naming what moved) if a critical SSF2 engine
+    // symbol the injections depend on was renamed/repackaged by an SSF2 update, instead
+    // of emitting a patch whose injected calls fail silently at runtime.
+    ssf2_converter::abc_inject::preflight(abc)?;
+    ssf2_converter::abc_inject::inject_socket_bridge(abc, SSF2_DOC_CLASS, "127.0.0.1", port)?;
+    // per-frame input applicator (hold/seq/scenario): reads the bridge's HOLD/SEQ
+    // state and drives the target player's controls each frame.
+    ssf2_converter::abc_inject::inject_input_applicator(abc, SSF2_DOC_CLASS)?;
+    match fastboot {
+        Some((ch, stage)) => {
+            // Headless quick boot: skip the disclaimer/menus at the call site and queue
+            // the match's char + stage so they load during the boot loading screen.
+            ssf2_converter::abc_inject::inject_quickboot(abc, ch, stage, std::env::var("PEPTIDE_PRIME_STAGE").ok().as_deref())?;
+        }
+        None => {
+            // Normal boot: the disclaimer plays and fires the event-driven READY.
+            ssf2_converter::abc_inject::inject_ready_signal(abc, SSF2_DOC_CLASS)?;
+        }
+    }
+    // a second ENTER_FRAME listener that logs Characters[0] physics each frame
+    // (`PEPTIDE_SSF2_LEAN=1` leaves out this file trace, written every frame: for measuring what
+    // a frame costs the game. the frame recorders stay, `tick` counts frames by them)
+    let lean = std::env::var_os("PEPTIDE_SSF2_LEAN").is_some();
+    if !lean { ssf2_converter::abc_inject::inject_jump_probe(abc, SSF2_DOC_CLASS, &crate::ssf2_bridge::traj_path(), 0)?; }
+    // per-frame animation recorder: the engine PUSHES FRAME: lines over the same bridge
+    // socket, exactly as Fraymakers pushes ANIM: telemetry. Polling can't do this job —
+    // it races the move (a 7-frame attack is ~233ms, the same order as the round trip
+    // between sending input and starting to watch). See inject_frame_recorder.
+    // both fighters get one: a hit is two characters, and the launch belongs to whichever
+    // one took it. Each line names the character it describes.
+    ssf2_converter::abc_inject::inject_frame_recorder(abc, SSF2_DOC_CLASS, 0)?;
+    ssf2_converter::abc_inject::inject_frame_recorder(abc, SSF2_DOC_CLASS, 1)?;
+    // which box landed each hit, kept on the fighter as a named value (`gvar pN __peptideHits`)
+    if let Err(e) = ssf2_converter::abc_inject::inject_hit_recorder(abc) {
+        eprintln!("[ssf2] hit recorder not installed: {e}");
+    }
+    // engine-error telemetry, the SSF2 half of Fraymakers' SCRIPTERR channel
+    ssf2_converter::abc_inject::inject_error_reporter(abc, SSF2_DOC_CLASS)?;
+    // and the load-time half: a package the engine refuses names itself instead of
+    // failing silently, which is the only signal a custom-content author ever gets
+    ssf2_converter::abc_inject::inject_load_error_reporter(abc, SSF2_DOC_CLASS)?;
+    // and the surface nothing was watching: an error thrown by a package's OWN code as it
+    // loads goes to the loader, not the app, and unhandled there it ends the process
+    ssf2_converter::abc_inject::inject_package_error_reporter(abc, SSF2_DOC_CLASS)?;
+    // and the one an author can act on: which part of the stage clip tree is missing, by
+    // name, instead of an undefined-value error from somewhere inside the engine.
+    //
+    // OPT-IN (`PEPTIDE_STAGE_CHECK`), because of WHERE it has to run. It reads a resource
+    // while the game is validating it, and even wrapped in a catch-all it still perturbs the
+    // load: with it on, the queue gets a fraction of the way it otherwise does. A diagnostic
+    // that degrades the thing it is diagnosing is worse than no diagnostic, so it stays off
+    // by default until it can run somewhere off the load path.
+    if std::env::var("PEPTIDE_STAGE_CHECK").is_ok() {
+        ssf2_converter::abc_inject::inject_stage_shape_check(abc, SSF2_DOC_CLASS)?;
+    }
+    // Attribute a thrown error to the method it came from. The runtime strips line
+    // information out of errors, so without this an author gets a bare code and no idea
+    // which file to open; each of these reports against its own compiled-in source location
+    // and rethrows, leaving behaviour untouched.
+    for (class, method, is_static) in if std::env::var("PEPTIDE_NO_LOCATOR").is_ok() { vec![] } else { vec![
+        ("GameController", "actuallyStartMatch", true),
+        ("GameController", "startMatch", true),
+        ("StageData", "<ctor>", false),
+        ("StageData", "startGame", false),
+        ("Resource", "getProp", false),
+        ("ResourceManager", "validateResource", true),
+        ("StageData", "findObjects", false),
+        ("MovingPlatform", "<ctor>", false),
+        ("Platform", "<ctor>", false),
+        ("BitmapCollisionBoundary", "<ctor>", false),
+    ] } {
+        ssf2_converter::abc_inject::inject_error_locator(abc, SSF2_DOC_CLASS, class, method, is_static)?;
+    }
+    if std::env::var("PEPTIDE_PROBE_LOAD").is_ok() {
+        for (class, method, is_static, subject) in [
+            ("Resource", "load", false, Some("ID")),
+            ("Resource", "loadComplete", false, Some("ID")),
+        ] {
+            ssf2_converter::abc_inject::inject_method_probe(
+                abc, SSF2_DOC_CLASS, class, method, is_static, subject)?;
+        }
+    }
+    // the hook points of hooks.jsonc: each tells the scripts loaded with commands.hsx
+    let rows = if crate::injections::hooks_on() { crate::injections::hook_rows("ssf2").map_err(|e| anyhow::anyhow!("{e}"))? } else { Vec::new() };
+    for row in rows {
+        let s = |k: &str| row.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let nargs = row.get("args").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+        // a row that fits no method of this build is left out and said so: the others stand
+        // as its function starts, or as it ends
+        let placed = if s("at") == "end" {
+            ssf2_converter::abc_inject::inject_script_hook_end(abc, &s("in"), &s("fn"), &s("name"), nargs)
+        } else {
+            ssf2_converter::abc_inject::inject_script_hook(abc, &s("in"), &s("fn"), &s("name"), nargs)
+        };
+        if let Err(e) = placed {
+            crate::injections::override_left_out(format!("the event {} is not on this build of the game: nothing will hear it ({e})", s("name")));
+        }
+    }
+    // the functions this launch's injections override (injections/overrides.rs)
+    for wanted in crate::injections::overrides("ssf2") {
+        if let Err(e) = ssf2_converter::abc_inject::inject_script_override(abc, &wanted.class, &wanted.function, &wanted.key(), wanted.args.len()) {
+            crate::injections::override_left_out(format!("override: {e}"));
+        }
+    }
+    // a developer's knockouts, `PEPTIDE_PROFILE_SKIP=Class.method,...`: those methods do nothing, to
+    // measure what they cost by their absence
+    if let Ok(list) = std::env::var("PEPTIDE_PROFILE_SKIP") {
+        for one in list.split(',').map(str::trim).filter(|x| !x.is_empty()) {
+            if let Some((class, method)) = one.split_once('.') {
+                if let Err(e) = ssf2_converter::abc_inject::inject_method_skip(abc, class, method) { eprintln!("[skip] {one}: {e}"); }
+            }
+        }
+    }
+    // work the game redoes on every frame, done once (a native part an injection names)
+    if crate::injections::native_parts::on("ssf2", crate::injections::native_parts::ENGINE_SLOWDOWN_FIXES) {
+        inject_engine_slowdown_fixes(abc);
+    }
+    // a developer's timers on the game's own methods, last, so they time the game's code as patched: `PEPTIDE_PROFILE=Class.method,Class::static,Class.*`,
+    // read with `e PeptideInterp.profReport()`
+    if let Ok(list) = std::env::var("PEPTIDE_PROFILE") {
+        for one in list.split(',').map(str::trim).filter(|x| !x.is_empty()) {
+            let (class, method, is_static) = match one.split_once("::") {
+                Some((c, m)) => (c, m, true),
+                None => match one.split_once('.') { Some((c, m)) => (c, m, false), None => continue },
+            };
+            let wanted: Vec<(String, bool)> = if method == "*" {
+                ssf2_converter::abc_inject::own_methods(abc, class).unwrap_or_default()
+            } else { vec![(method.to_string(), is_static)] };
+            for (m, st) in wanted {
+                // (`PEPTIDE_PROFILE_MEMORY=1`: bytes each call allocates, in place of milliseconds)
+                let by_memory = std::env::var_os("PEPTIDE_PROFILE_MEMORY").is_some();
+                if let Err(e) = ssf2_converter::abc_inject::inject_method_meter(abc, class, &m, st, by_memory) { eprintln!("[profile] {class}.{m}: {e}"); }
+            }
+        }
+    }
+    // make the physics fixture askable by id. the engine's id-to-file map comes from a
+    // manifest it carries, so a package outside that manifest is never opened; this adds
+    // the one entry without rewriting the manifest or touching any shipped data file.
+    ssf2_converter::abc_inject::inject_extra_resource(
+        abc, ssf2_converter::test_fixture::FIXTURE_ID, FIXTURE_DAT_FILE,
+        ssf2_converter::test_fixture::FIXTURE_GUID,
+        ssf2_converter::abc_inject::SSF2_RESOURCE_TYPE_STAGE)
 }
 
 /// The engine slowdown fixes, each on its own: one that fits no method of this build is left
@@ -1167,6 +1242,51 @@ fn cmd_model(args: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// what a session started for a project native to SSF2 puts in place of the game's own data, as
+/// `PEPTIDE_SSF2_DATA` takes it (`DAT357.ssf=/path;...`): the project's package, in the container
+/// the game's copy comes in, in the slot the game reads that fighter from. written into `dir`, and
+/// done again only when the package changes.
+pub fn live_swap(package: &Path, fighters: &[String], dir: &Path) -> Result<String> {
+    let app = ssf2_app();
+    let swf = ssf2_swf_path(&app);
+    let data = swf.parent().map(|p| p.join("data")).unwrap_or_default();
+    let inv = ssf2_converter::ssf2_manifest::read(&swf, &data)?;
+    let slot = fighters.iter().find_map(|f| inv.character.get(f.as_str()).map(|e| e.file_pub.clone()))
+        .ok_or_else(|| anyhow!("SSF2 has no fighter {} to play the project in place of: Live in SSF2 plays fighters the game ships", fighters.join(" or ")))?;
+    if slot.contains('/') || slot.contains("..") { bail!("the game names {slot} as the fighter's file"); }
+    let out = dir.join("data").join(&slot);
+    let stamp = format!("{}:{}", package.display(), package.metadata().and_then(|m| m.modified()).ok().and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_millis()));
+    let stamp_file = dir.join("data").join(format!("{slot}.from"));
+    if !out.exists() || std::fs::read_to_string(&stamp_file).ok().as_deref() != Some(stamp.as_str()) {
+        let theirs = std::fs::read(data.join(&slot)).with_context(|| format!("reading the game's {slot}"))?;
+        let ours = ssf2_converter::ssf::decompress(&std::fs::read(package)?)?;
+        let packed = ssf2_converter::ssf::rewrap_dat(&theirs, &ours).ok_or_else(|| anyhow!("the game's {slot} is not in the container it reads"))?;
+        std::fs::create_dir_all(dir.join("data"))?;
+        std::fs::write(&out, packed)?;
+        std::fs::write(&stamp_file, &stamp)?;
+    }
+    Ok(format!("{slot}={}", out.display()))
+}
+
+/// `peptide ssf2 export <project.fraytools> [-o <out.ssf>]`: the project's package with what its
+/// stats files change written in (`native_project::for_ssf2`), copied to `-o` when given.
+fn cmd_export(args: &[String]) -> Result<()> {
+    let project = args.iter().find(|a| !a.starts_with('-') && args.iter().position(|x| x == "-o").is_none_or(|i| args.get(i + 1) != Some(a)))
+        .ok_or_else(|| anyhow!("usage: peptide ssf2 export <project.fraytools> [-o <out.ssf>]"))?;
+    let started = std::time::Instant::now();
+    let built = crate::native_project::for_ssf2(Path::new(project))?;
+    let mut at = built.path.clone();
+    if let Some(out) = args.iter().position(|a| a == "-o").and_then(|i| args.get(i + 1)) {
+        std::fs::copy(&built.path, out)?;
+        at = PathBuf::from(out);
+    }
+    for path in &built.written.not_written { eprintln!("not written (the package states no single value for it): {path}"); }
+    for clip in &built.played { eprintln!("clip set to play as the project sets it: {clip}"); }
+    println!("{} ({} value(s) changed, {} not written, {} in {} ms)", at.display(), built.written.changed.len(), built.written.not_written.len(),
+        if built.made { "made" } else { "unchanged, kept" }, started.elapsed().as_millis());
+    Ok(())
+}
+
 /// `peptide ssf2 hook <package> <out> [<list.json>]`: the package with an override point in every
 /// method of its code (`abc_inject::hook_every_method`), and the list of what was hooked.
 fn cmd_hook(args: &[String]) -> Result<()> {
@@ -1385,6 +1505,7 @@ pub fn run_cli(args: &[String]) -> Result<()> {
         "findsound" => cmd_findsound(rest),
         "stage" => cmd_stage(rest),
         "patch" => cmd_patch(rest),
+        "patchcheck" => cmd_patchcheck(rest),
         "install" => cmd_install(rest).map(|_| ()),
         "selftest" => cmd_selftest(rest),
         "loadtest" => cmd_loadtest(rest),
@@ -1396,6 +1517,8 @@ pub fn run_cli(args: &[String]) -> Result<()> {
         "decompile" | "class" => cmd_decompile(rest),
         // a package with an override point in every method, so each can be run as script text
         "hook" => cmd_hook(rest),
+        // a project native to SSF2 as a package the game reads, with its edits written in
+        "export" => cmd_export(rest),
         // what a package is made of, as the converter's source model reads it
         "model" => cmd_model(rest),
         "tags" => cmd_tags(rest),

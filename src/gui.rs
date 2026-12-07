@@ -454,6 +454,10 @@ pub fn launch() -> std::io::Result<()> {
                 let _ = ipc_proxy.send_event(Ev::Js(format!("window.onInjectionPanels && onInjectionPanels({})", panels_json())));
                 // and the code they run in the app
                 let _ = ipc_proxy.send_event(Ev::Js(format!("window.onInjectionScripts && onInjectionScripts({})", peptide_scripts_json())));
+            } else if let Some(path) = b.strip_prefix("@@batch:run:") {
+                queue_job(Job::Script(path.to_string()), &w, &px);
+            } else if b == "@@batch:stop" {
+                BATCH_STOP.store(true, Ordering::SeqCst);
             } else if b.starts_with("@@") {
                 handle_screen_verb(b, &ipc_proxy);
             } else {
@@ -1370,6 +1374,14 @@ fn library_trail_view(json: &str, proxy: &EventLoopProxy<Ev>) {
         }
         return;
     }
+    if op["op"] == "clipnested" {
+        let sub: Vec<(u16, u16)> = op["sub"].as_array().into_iter().flatten().filter_map(|v| Some((v[0].as_u64()? as u16, v[1].as_u64()? as u16))).collect();
+        match crate::trail_view::clip_nested(&project, op["folder"].as_str().unwrap_or(""), &sub) {
+            Ok(info) => { let _ = proxy.send_event(Ev::Js(format!("window.onTrailClipNested && onTrailClipNested({info})"))); }
+            Err(e) => fail(e),
+        }
+        return;
+    }
     if op["op"] == "import" && !op["files"].is_array() {
         let Some(files) = rfd::FileDialog::new().pick_files() else { return };
         op["files"] = serde_json::json!(files.iter().map(|f| f.display().to_string()).collect::<Vec<_>>());
@@ -1394,7 +1406,17 @@ fn edit_trail_view(json: &str, save: bool, proxy: &EventLoopProxy<Ev>) {
         match crate::trail_view::save(&project, &req) { Ok(file) => js_str(&file), Err(e) => return fail(e) }
     } else { "null".to_string() };
     // Export: the project as it now is on disk, packed into its publish folders (the game's own among them)
-    if req["export"].as_bool() == Some(true) {
+    // (a project native to SSF2 exports as the package the game reads, with its edits written into it)
+    let ssf2 = project.parent().is_some_and(|d| crate::native_project::native_of(d) == crate::native_project::Native::Ssf2);
+    if req["export"].as_bool() == Some(true) && ssf2 {
+        let said = match crate::native_project::export_ssf(&project) {
+            Ok((at, built)) => format!("exported {}{}{}", at.display(),
+                if built.played.is_empty() { String::new() } else { format!(", {} nested clip(s) set to play or blend as set", built.played.len()) },
+                if built.written.not_written.is_empty() { String::new() } else { format!(" ({} change(s) the package has no value of its own for: {})", built.written.not_written.len(), built.written.not_written.join(", ")) }),
+            Err(e) => return fail(format!("export: {e}")),
+        };
+        let _ = proxy.send_event(Ev::Js(format!("window.onTrailNote && onTrailNote({})", js_str(&said))));
+    } else if req["export"].as_bool() == Some(true) {
         let said = match crate::pack::pack(&["--project".to_string(), project.display().to_string()]) {
             Ok(warnings) => format!("exported {} to its publish folders{}", project.file_name().and_then(|n| n.to_str()).unwrap_or(""),
                 if warnings.is_empty() { String::new() } else { format!(" ({} warnings: {})", warnings.len(), warnings.join("; ")) }),
@@ -1736,7 +1758,7 @@ fn run_convert(json: &str, proxy: &EventLoopProxy<Ev>) {
 
     // (an import keeps the package's own code; a conversion translates it now)
     let (native, from) = (json_str_field(json, "native").as_deref() != Some("fraymakers"), opts.input.clone());
-    let ran = if native { crate::native_project::import(opts) } else { run_conversion(opts).inspect(|s| crate::native_project::mark_fraymakers(&s.project_dir, &from)) };
+    let ran = if native { crate::native_project::import(opts) } else { run_conversion(opts).inspect(|s| crate::native_project::mark_fraymakers(&crate::native_project::project_folder(s), &from)) };
     match ran {
         Ok(summary) => {
             // Build a JSON result: project dir, chars, .fraytools files, warnings.
@@ -2223,10 +2245,7 @@ impl crate::session::FrayStreamSink for GuiStreamSink {
         if !self.injections_loaded && std::env::var("PEPTIDE_INJECTIONS").is_ok_and(|v| !v.trim().is_empty()) {
             self.injections_loaded = true;
             if let (Translated::Wire(w), Ok(mut g)) = (translate("e 0"), self.writer.lock()) {
-                if let Some(s) = g.as_mut() {
-                    let _ = s.write_all(format!("{w}\n").as_bytes());
-                    let _ = s.flush();
-                }
+                if let Some(s) = g.as_mut() { write_wire(s, &w); }
             }
         }
         // First READY → fire the shared fastboot launch host-side (quick boot). The READY
@@ -2236,8 +2255,7 @@ impl crate::session::FrayStreamSink for GuiStreamSink {
                 if let Ok(mut g) = self.writer.lock() {
                     if let Some(s) = g.as_mut() {
                         let _ = self.proxy.send_event(Ev::Line("SYS:Engine ready — launching…".into()));
-                        let _ = s.write_all(format!("{w}\n").as_bytes());
-                        let _ = s.flush();
+                        write_wire(s, &w);
                     }
                 }
             }
@@ -2266,10 +2284,18 @@ impl crate::session::FrayStreamSink for GuiStreamSink {
     }
     // on_anim: dropped — shown live in the matchStatus widget, not the chat transcript.
     fn on_line(&mut self, raw: &str) {
+        // an answer the console is owed is the console's, whatever else is running
+        let owed = raw.starts_with("E:") && eval_answered();
+        if let Some(tx) = GUI_EVAL.lock().ok().and_then(|g| g.clone()).filter(|_| !owed) {
+            // a command Peptide is running reads the game's replies itself; the input frames it plays are its own
+            if let Some(v) = raw.strip_prefix("E:") { let _ = tx.send(v.to_string()); return; }
+            if raw.starts_with("I:OK") { return; }
+        }
         tee_overlay(raw); // mirror to the standalone overlay's tail log (SCRIPTERR/ANIM/etc.)
         let _ = self.proxy.send_event(Ev::Line(raw.to_string()));
     }
     fn on_eof(&mut self) {
+        eval_forget();
         // The engine stream ended (crash or quit). The GUI survives to show reconnect, so the
         // overlay's parent-pid watchdog won't fire — write the close marker into its tail log
         // so it tears down too (also covers non-macOS, where the window-vanish poll doesn't run).
@@ -2294,41 +2320,129 @@ fn spawn_reader(reader: BufReader<TcpStream>, proxy: EventLoopProxy<Ev>,
 /// wire frames with distinct replies. A single (multi-line) command is just the one-block
 /// case. See `interpreter::split_commands`.
 fn handle_command(text: &str, writer: &SharedWriter, proxy: &EventLoopProxy<Ev>) {
-    // SSF2 mode: the SAME Command vocabulary, executed over the reflection bridge.
-    // File-IPC blocks (poll loop + per-request waits), so run it off-thread and post
-    // replies back through the shared channel router — identical UX to Fraymakers.
+    queue_job(Job::Lines(split_commands(text)), writer, proxy);
+}
+
+// what the console is asked to run, run by one worker in the order it was asked: SSF2 answers
+// over a bridge that blocks, and a command Peptide runs itself (a watch, a wait on the frame
+// clock) takes as long as the game does, so they run off the window's thread, and a line typed
+// meanwhile, or a script, waits its turn instead of overtaking them
+enum Job { Lines(Vec<String>), Script(String) }
+static JOBS: Mutex<Option<std::sync::mpsc::Sender<(Job, SharedWriter, EventLoopProxy<Ev>)>>> = Mutex::new(None);
+fn queue_job(job: Job, writer: &SharedWriter, proxy: &EventLoopProxy<Ev>) {
+    let Ok(mut g) = JOBS.lock() else { return };
+    let mut item = (job, writer.clone(), proxy.clone());
+    if let Some(tx) = g.as_ref() {
+        match tx.send(item) { Ok(()) => return, Err(e) => item = e.0 }
+    }
+    let (tx, rx) = std::sync::mpsc::channel::<(Job, SharedWriter, EventLoopProxy<Ev>)>();
+    thread::spawn(move || for (job, w, px) in rx {
+        match job {
+            Job::Lines(cmds) => for c in &cmds { run_line(c, &w, &px); },
+            Job::Script(path) => run_batch(&path, &w, &px),
+        }
+    });
+    let _ = tx.send(item);
+    *g = Some(tx);
+}
+
+// a command Peptide runs itself borrows the game's eval replies while it reads them (else the
+// console would show every sample a watch takes), and only one runs at a time, since a second
+// would take the first one's replies
+static GUI_EVAL: Mutex<Option<std::sync::mpsc::Sender<String>>> = Mutex::new(None);
+static GUI_HOST: Mutex<()> = Mutex::new(());
+
+// the answers the game still owes the console: one for each eval line sent it, and it answers in
+// order. they are shown in the console even while a command Peptide runs is reading the game's
+// replies, and that command first waits for them, so it never reads an earlier line's answer
+// (and a script's `tick` after a `dmg` starts once the damage is set)
+static EVAL_OWED: (Mutex<u32>, std::sync::Condvar) = (Mutex::new(0), std::sync::Condvar::new());
+fn is_eval_line(l: &str) -> bool { l == "e" || l.starts_with("e ") || l.starts_with("e@") }
+/// Send a translated wire line to the game, counting the answers it now owes.
+fn write_wire(s: &mut TcpStream, w: &str) {
+    let evals = w.lines().filter(|l| is_eval_line(l.trim_start())).count() as u32;
+    // counted before it goes, so the answer can never arrive first
+    if evals > 0 { if let Ok(mut n) = EVAL_OWED.0.lock() { *n += evals; } }
+    let _ = s.write_all(format!("{w}\n").as_bytes());
+    let _ = s.flush();
+}
+/// An eval answer came in: true when it was one the console is owed.
+fn eval_answered() -> bool {
+    let Ok(mut n) = EVAL_OWED.0.lock() else { return false };
+    if *n == 0 { return false; }
+    *n -= 1;
+    EVAL_OWED.1.notify_all();
+    true
+}
+/// Wait for the answers still owed. Woken by each one as it lands; the cap is only for an answer
+/// a game that went away will never send, after which nothing is owed.
+fn eval_settle() {
+    let Ok(n) = EVAL_OWED.0.lock() else { return };
+    if let Ok((mut n, _)) = EVAL_OWED.1.wait_timeout_while(n, Duration::from_secs(3), |n| *n > 0) { *n = 0; }
+}
+fn eval_forget() { if let Ok(mut n) = EVAL_OWED.0.lock() { *n = 0; } EVAL_OWED.1.notify_all(); }
+
+/// One command, run to its end: on SSF2 through its target; on Fraymakers as the line it is
+/// sent as or, for what Peptide runs itself, over the game's socket with its replies, the way
+/// the terminal driver runs it. What it says goes to the page.
+fn run_line(cmd: &str, writer: &SharedWriter, proxy: &EventLoopProxy<Ev>) {
     if engine_is_ssf2() {
-        let (text, px) = (text.to_string(), proxy.clone());
-        thread::spawn(move || {
-            for cmd in split_commands(&text) {
-                let mut target = crate::ssf2_target::Ssf2Target::new();
-                match crate::debug_target::run_command(&mut target, &cmd) {
-                    Ok(Some(reply)) => route_ssf2_line(&reply, &px),
-                    Ok(None) => {}
-                    Err(e) => {
-                        tee_overlay(&format!("<< ERR: {e}")); // counted by the overlay, as a session's is
-                        let _ = px.send_event(Ev::Line(format!("SYS:ERR:{e}")));
-                    }
-                }
+        let mut target = crate::ssf2_target::Ssf2Target::new();
+        match crate::debug_target::run_command(&mut target, cmd) {
+            Ok(Some(reply)) => route_ssf2_line(&reply, proxy),
+            Ok(None) => {}
+            Err(e) => {
+                tee_overlay(&format!("<< ERR: {e}")); // counted by the overlay, as a session's is
+                let _ = proxy.send_event(Ev::Line(format!("SYS:ERR:{e}")));
             }
-        });
+        }
         return;
     }
-    let send = |w: &str| {
-        if w.is_empty() { return; }
-        if let Ok(mut g) = writer.lock() {
-            if let Some(s) = g.as_mut() {
-                let _ = s.write_all(format!("{w}\n").as_bytes());
-                let _ = s.flush();
+    if crate::bridge::is_host_side(cmd) {
+        let Some(mut stream) = writer.lock().ok().and_then(|g| g.as_ref().and_then(|s| s.try_clone().ok())) else {
+            let _ = proxy.send_event(Ev::Line("SYS:ERR:no game is connected".into()));
+            return;
+        };
+        let _one = GUI_HOST.lock();
+        eval_settle();
+        let (tx, rx) = std::sync::mpsc::channel();
+        if let Ok(mut g) = GUI_EVAL.lock() { *g = Some(tx); }
+        let said = crate::bridge::run_host_side(&mut stream, cmd, &rx);
+        if let Ok(mut g) = GUI_EVAL.lock() { *g = None; }
+        if let Some(lines) = said.filter(|l| !l.is_empty()) { let _ = proxy.send_event(Ev::Line(lines.join("\n"))); }
+        return;
+    }
+    match translate(cmd) {
+        Translated::Wire(w) => {
+            if w.is_empty() { return; }
+            if let Ok(mut g) = writer.lock() {
+                if let Some(s) = g.as_mut() { write_wire(s, &w); }
             }
         }
-    };
-    for cmd in split_commands(text) {
-        match translate(&cmd) {
-            Translated::Wire(w) => send(&w),
-            Translated::Client(t) => { let _ = proxy.send_event(Ev::Line(format!("SYS:OUT:{}", t.trim_end_matches('\n')))); }
-        }
+        Translated::Client(t) => { let _ = proxy.send_event(Ev::Line(format!("SYS:OUT:{}", t.trim_end_matches('\n')))); }
     }
+}
+
+// a script: a file of commands, one a line (blank lines and `#` notes skipped), run in order
+// through the same path a typed line takes, as `peptide tell --file` runs one. Stop ends it
+// before its next line.
+static BATCH_STOP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+fn run_batch(path: &str, writer: &SharedWriter, proxy: &EventLoopProxy<Ev>) {
+    let text = match std::fs::read_to_string(path) {
+        Ok(t) => t,
+        Err(e) => { let _ = proxy.send_event(Ev::Js(format!("window.onBatchDone && onBatchDone(0, 0, false, {})", js_str(&format!("{path}: {e}"))))); return; }
+    };
+    let lines: Vec<&str> = text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).collect();
+    BATCH_STOP.store(false, Ordering::SeqCst);
+    let mut ran = 0;
+    for (i, l) in lines.iter().enumerate() {
+        if BATCH_STOP.load(Ordering::SeqCst) { break; }
+        let _ = proxy.send_event(Ev::Js(format!("window.onBatchLine && onBatchLine({i}, {}, {})", lines.len(), js_str(l))));
+        run_line(l, writer, proxy);
+        ran += 1;
+    }
+    let stopped = ran < lines.len();
+    let _ = proxy.send_event(Ev::Js(format!("window.onBatchDone && onBatchDone({ran}, {}, {stopped}, \"\")", lines.len())));
 }
 
 /// Decode an engine-emitted PNG hex string (`haxe.io.Bytes.toHex`), apply the character's
