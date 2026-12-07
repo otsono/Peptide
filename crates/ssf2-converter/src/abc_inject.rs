@@ -215,6 +215,10 @@ impl Blocks {
         Blocks { touched: vec![false; abcs.len()], abcs, root_alias: false }
     }
     pub fn len(&self) -> usize { self.abcs.len() }
+    /// block `i`, to read.
+    pub fn block(&self, i: usize) -> &Abc { &self.abcs[i] }
+    /// block `i`, to change: it is written back.
+    pub fn block_mut(&mut self, i: usize) -> &mut Abc { self.touched[i] = true; &mut self.abcs[i] }
     pub fn is_empty(&self) -> bool { self.abcs.is_empty() }
 
     /// Which block declares a class (by local or fully qualified name).
@@ -4339,8 +4343,17 @@ pub fn patch_file_with(
     in_swf: &Path, out_swf: &Path,
     f: impl FnOnce(&mut Blocks) -> anyhow::Result<()>,
 ) -> anyhow::Result<()> {
-    let data = std::fs::read(in_swf)?;
-    let buf = swf::decompress_swf(&data[..]).map_err(|e| anyhow::anyhow!("decompress: {e}"))?;
+    let out = patch_bytes_with(&std::fs::read(in_swf)?, f)?;
+    std::fs::write(out_swf, out)?;
+    Ok(())
+}
+
+/// `patch_file_with` on a SWF held in memory: the patched SWF's bytes.
+pub fn patch_bytes_with(
+    data: &[u8],
+    f: impl FnOnce(&mut Blocks) -> anyhow::Result<()>,
+) -> anyhow::Result<Vec<u8>> {
+    let buf = swf::decompress_swf(data).map_err(|e| anyhow::anyhow!("decompress: {e}"))?;
     let tags = &buf.data;
 
     // Parse every block, inject, and write back the ones an injection touched. an untouched
@@ -4380,10 +4393,10 @@ pub fn patch_file_with(
         frame_rate: h.frame_rate(),
         num_frames: h.num_frames(),
     };
-    let f = std::fs::File::create(out_swf)?;
-    swf::write::write_swf_raw_tags(&header, &out_tags, std::io::BufWriter::new(f))
+    let mut out = Vec::new();
+    swf::write::write_swf_raw_tags(&header, &out_tags, &mut out)
         .map_err(|e| anyhow::anyhow!("write_swf_raw_tags: {e}"))?;
-    Ok(())
+    Ok(out)
 }
 
 /// Add the code block of `interp_swf` (the script interpreter, built from
