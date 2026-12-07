@@ -3200,6 +3200,7 @@ dependencies = [
  "objc2-foundation",
  "ratatui",
  "rayon",
+ "regex",
  "rfd",
  "serde",
  "serde_json",
