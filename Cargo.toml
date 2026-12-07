@@ -13,6 +13,7 @@ name = "peptide"
 path = "src/main.rs"
 
 [dependencies]
+regex = "1"
 # ── Engine harness (bytecode patcher + webview UI + FrayTools driver) ──
 hlbc = "=0.7.0"
 anyhow = "1.0"
