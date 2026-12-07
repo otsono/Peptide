@@ -37,7 +37,7 @@ const TAG_BASE: f64 = 1_099_511_627_776.0;
 
 /// where a number came from: block, body, the instruction's address, whether it pushed a bool
 #[derive(Clone, Copy, Debug)]
-struct Origin { body: usize, at: usize, boolean: bool }
+pub(crate) struct Origin { pub(crate) body: usize, pub(crate) at: usize, pub(crate) boolean: bool }
 
 /// each instruction of a body: (address, length)
 fn instructions(bc: &[u8]) -> Vec<(usize, usize)> {
@@ -66,7 +66,7 @@ fn instructions(bc: &[u8]) -> Vec<(usize, usize)> {
 }
 
 /// the block with every number its code pushes swapped for a tag, and where each tag came from
-fn tagged(abc: &AbcFile) -> (AbcFile, Vec<Origin>) {
+pub(crate) fn tagged(abc: &AbcFile) -> (AbcFile, Vec<Origin>) {
     let mut t = abc.clone();
     let mut origins = Vec::new();
     for (bi, body) in abc.method_bodies.iter().enumerate() {
@@ -89,7 +89,7 @@ fn tagged(abc: &AbcFile) -> (AbcFile, Vec<Origin>) {
     (t, origins)
 }
 
-fn write_u30(out: &mut Vec<u8>, mut v: u32) {
+pub(crate) fn write_u30(out: &mut Vec<u8>, mut v: u32) {
     loop {
         let b = (v & 0x7F) as u8;
         v >>= 7;
@@ -99,7 +99,7 @@ fn write_u30(out: &mut Vec<u8>, mut v: u32) {
 }
 
 /// the origin a read value carries, and whether the reader negated it on the way
-fn origin_of(v: f64, origins: &[Origin]) -> Option<(Origin, bool)> {
+pub(crate) fn origin_of(v: f64, origins: &[Origin]) -> Option<(Origin, bool)> {
     let (k, negated) = if v >= TAG_BASE { (v - TAG_BASE, false) } else if v <= -TAG_BASE { (-v - TAG_BASE, true) } else { return None };
     (k.fract() == 0.0).then(|| origins.get(k as usize).map(|o| (*o, negated))).flatten()
 }
@@ -127,7 +127,7 @@ fn read(abc: &AbcFile, fighter: &str) -> Declared {
 }
 
 /// the instruction that pushes `v`
-fn encode(v: f64, boolean: bool, doubles: &mut Vec<f64>) -> Vec<u8> {
+pub(crate) fn encode(v: f64, boolean: bool, doubles: &mut Vec<f64>) -> Vec<u8> {
     if boolean { return vec![if v != 0.0 { OP_PUSHTRUE } else { OP_PUSHFALSE }]; }
     if v.fract() == 0.0 && (-128.0..=127.0).contains(&v) && !(v == 0.0 && v.is_sign_negative()) {
         return vec![OP_PUSHBYTE, v as i8 as u8];
@@ -143,7 +143,7 @@ fn encode(v: f64, boolean: bool, doubles: &mut Vec<f64>) -> Vec<u8> {
 }
 
 /// a body's code with some instructions replaced, its branches and handlers moved to match
-fn rewrite(code: &[u8], exceptions: &mut [crate::abc_codec::Exception], edits: &BTreeMap<usize, Vec<u8>>) -> Vec<u8> {
+pub(crate) fn rewrite(code: &[u8], exceptions: &mut [crate::abc_codec::Exception], edits: &BTreeMap<usize, Vec<u8>>) -> Vec<u8> {
     let list = instructions(code);
     // where each old address lands
     let mut shift: Vec<(usize, i64)> = Vec::new();
