@@ -440,6 +440,21 @@ the home screen's corner, and the connection sits over the test page's side. the
   is refused, as the game would refuse it. a class the package hasn't is added.
   `crates/as3c/tests/transplant_packages.rs` puts a change into every fighter and stage package of the
   installed game and runs it there. this runs before the plugins, so they start from the code as edited.
+- **SSF2 frame scripts** -- each animation of a project native to SSF2 shows a clip of its package,
+  and its frame script layer holds that clip's own frame code, in ActionScript (the layer's
+  `language` is `as3`). the import records which clip and which of its frames each animation frame
+  is (`ssf2_converter::frame_map`, kept as `frameScripts` in `peptide.json`) and puts each frame's
+  method body on its keyframe (`native_frames::put`); a project imported before that gets it the
+  first time it opens (`frame_scripts_ensure`). publishing compares every frame's code with the
+  clip's and compiles in only what changed (`native_frames::sources`): a changed body replaces
+  that frame's method, a frame that gains or loses code restates the constructor's frame list. an
+  untouched project publishes byte for byte as it came. the editor checks a frame's ActionScript
+  by compiling it into its clip the same way (`native_frames::check`, `@@trail:as3check`) and
+  completes from the package's own classes (`native_frames::api_table`), `self` and the clip's
+  fields typed as the clip declares them. the script helpers, the sound drop and the sounds lane
+  read and write the calls the package's own frame code makes (`SHS` entries with `lang: "as3"`); a projectile named the package's way finds its entity by `contentNames`. the
+  package's numbers are its art's own units (a fighter there is drawn at 1), so its handles sit where
+  the game puts things: a fired projectile's x already turns with the fighter, an effect's does not.
 - **SSF2 Live on a project's package** -- the session is started with the package in the slot the
   game's inventory names for that fighter, in the game's own container (`ssf2::live_swap`). the
   game reads packages as it starts, and builds every match from what it read then: a kept game
@@ -565,9 +580,11 @@ the home screen's corner, and the connection sits over the test page's side. the
   on, else one frame. a folder holding several pictures of its own is a run of frames as a movie
   clip is, and shows the same icon as the package's clips (`TRAIL_ICONS.clip`, `libPics`). FrayTools
   plays a sound from a frame script, so the timeline's Sounds lane shows each `AudioClip.play` line
-  as a clip as long as the sound (`sndClips`); a sound dropped on it becomes such a line on that
-  frame, in the plain api (`self.getResource().getContent`), and a clip dragged or deleted moves
-  or takes out its line. one inside a condition shows faint and stays put. files dropped from the
+  as a clip as long as the sound (`sndClips`); a sound dropped on it or on a script layer becomes
+  such a line on that frame, in the plain api (`self.getResource().getContent`), and one dropped
+  into the script being edited goes in as a line where it fell (`hxDropLine`, `hxSoundPut`). the
+  stage does not take a sound: it plays from a script, so that is where it goes. a clip dragged
+  or deleted moves or takes out its line. one inside a condition shows faint and stays put. files dropped from the
   desktop come through wry's drag-and-drop handler (`onFilesDropped`). an entity opens
   as its animations in the Animations tab (the fighter's own with their trails counted, and
   first); a script opens in the code editor, to change and save. a picture or a sound takes the
@@ -589,7 +606,21 @@ the home screen's corner, and the connection sits over the test page's side. the
   in the text: Cmd/Ctrl+F finds and replaces, a rest of the mouse on a name shows what it is
   (an api member's signature and notes, or the comment over one of the script's own), and
   F12 or a Cmd/Ctrl click goes to where a name is made, from a frame script into the
-  entity's own script.
+  entity's own script. a line whose shape the editor knows gets a bolt in the gutter
+  (`SHS`, `shScan`); clicked, a panel sets what the line says, written back into the line as it
+  stands (a missing field or call added after it): where a projectile starts, an effect's place,
+  size, turn and frames, a speed, a hitbox's damage, angle, knockback and hitstop, a camera shake
+  (with Try it, shaking the stage), the sound played, the animation, frame or label gone to, the
+  state, and any `0xRRGGBB` colour. where the line puts something on the fighter (a projectile's
+  start, an effect's place, a speed, a hit's angle on its box) a handle on the stage drags it, with
+  the projectile or effect itself drawn under it (the entity its content id names, at the line's
+  animation, playing from the line's frame: `shArt`). the line's numbers are world units and the
+  stage draws the animation unscaled, so they are divided by the fighter's `baseScaleX`; a
+  projectile's art draws at its own `baseScaleX`, an effect's at its `scaleX` alone (`shScaleOf`,
+  read from each entity's stats as the manifest links them). a project kept as an SSF2 package
+  gets all of it in ActionScript (below). a
+  frame script's panel moves the playhead to its frame. it reads only the plain api as written, so
+  any project's scripts get it, and a value set by code it cannot read is shown and left alone.
   the editor colours the
   script, numbers its lines and checks it as it is typed, the way the game's script reader
   reads it: an unclosed bracket or string, a missing `;`, a `,` before a closing bracket, a `(`
@@ -646,12 +677,19 @@ the home screen's corner, and the connection sits over the test page's side. the
   alpha. a change is only ever to a field the entity file already holds (`settable` in
   `src/trail_view.rs`), is made on the page at once as an unsaved edit, and Save writes it
   into the entity's text where the value stands, so not one other byte of the file differs.
-  a trail is not a layer in the file. where an animation has one it is shown as a folder,
-  folded by default, over the custom box layers it reads; picking it shows the trail's
-  settings in place of the properties: every setting with its value and where it comes from
-  (the entry, the character's defaults, the mode, the settings script's fallback), the
-  settings script's own note on hover. type a value to try it, empty it to stop setting it.
-  the plus adds a trail. the code icon swaps the inspector for the code editor.
+  a trail is a layer of the editor's own, not of the file: the trail's entry in the project's trail
+  list, shown as a folder over the custom box layers it reads. one is added from the new layer
+  menu where the project has the trail kit (`trailLayerAdd`), with a box layer for it to draw from.
+  custom boxes are for anything (a converted fighter keeps its item boxes on them), so a new trail
+  takes a kind nothing else on the entity uses and names it as its `frontBox` (and `backBox` the
+  same, when no other kind is free), and only kinds nothing else uses go in a trail's folder
+  (`trailBoxesTaken`, from each animation's custom box kinds the reader lists, `customBoxes`). its
+  menu adds a box behind, and deleting it takes its boxes with it and its entry out of the list on
+  Save. picking it shows the trail's settings in place of the properties: every setting with its
+  value and where it comes from (the entry, the character's defaults, the mode, the settings
+  script's fallback), the settings script's own note on hover, and the draft's preview movement.
+  type a value to try it, empty it to stop setting it. the code icon swaps the inspector for the
+  code editor.
   everything has a right-click menu (`ctxFor` in `peptide_ui.html`, one menu for the whole
   app): a layer, a keyframe, a trail, a box on the stage, an animation in the library, a
   setting, and the other screens' own things (a console message, an injection, a field).
