@@ -426,7 +426,7 @@ pub fn session(args: &[String]) -> Result<()> {
         let project = std::path::PathBuf::from(project);
         let built = crate::native_project::for_ssf2(&project)?;
         let fighters = crate::native_project::fighters_of(project.parent().unwrap_or(std::path::Path::new(".")));
-        std::env::set_var("PEPTIDE_SSF2_DATA", crate::ssf2::live_swap(&built.path, &fighters, &dir)?);
+        std::env::set_var("PEPTIDE_SSF2_DATA", crate::ssf2::live_swap(&built.path, built.costumes.as_deref(), &fighters, &dir)?);
     }
     let control = dir.join("control");
     let logp = dir.join("out.log");

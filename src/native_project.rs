@@ -95,10 +95,93 @@ pub fn frame_scripts_ensure(project_dir: &Path) -> Result<()> {
     let _ = std::fs::remove_dir_all(&staging);
     let raw = std::fs::read(&source)?;
     let shown = crate::native_frames::put(project_dir, &shown?, &ssf2_converter::ssf::decompress(&raw).unwrap_or(raw.clone()))?;
+    crate::native_frames::keep_frame_code(project_dir, &shown)?;
     let mut t = t;
     t["frameScripts"] = serde_json::to_value(shown)?;
     std::fs::write(project_dir.join(TAG), serde_json::to_string_pretty(&t)?)?;
     Ok(())
+}
+
+/// where a project native to SSF2 keeps its import's boxes (`box_map::Kept`), within `source/`
+const BOXES: &str = "boxes.json";
+
+/// the project's entity files, by their path within it
+fn entities_of(dir: &Path) -> Result<Vec<(String, Value)>> {
+    let mut files = Vec::new();
+    crate::trail_view::walk(&dir.join("library/entities"), "entity", &mut files);
+    files.sort();
+    files.iter().map(|f| {
+        let rel = f.strip_prefix(dir).unwrap_or(f).to_string_lossy().replace('\\', "/");
+        Ok((rel, serde_json::from_str(&std::fs::read_to_string(f)?).with_context(|| format!("reading {}", f.display()))?))
+    }).collect()
+}
+
+/// the boxes a project native to SSF2 was imported with. one imported before they were kept has
+/// the package converted again for them, once (and one kept in a form this Peptide doesn't read):
+/// its boxes as that makes them are what it was imported with.
+fn boxes_kept(dir: &Path) -> Result<Vec<ssf2_converter::box_map::Kept>> {
+    let file = dir.join("source").join(BOXES);
+    if let Some(kept) = std::fs::read_to_string(&file).ok().and_then(|t| serde_json::from_str(&t).ok()) { return Ok(kept) }
+    let t = tag(dir);
+    let source = dir.join(t["source"].as_str().ok_or_else(|| anyhow!("{TAG} names no source package"))?);
+    let staging = std::env::temp_dir().join(format!("peptide-boxes-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&staging);
+    let mut opts = ConvertOptions::new(&source);
+    opts.output = staging.clone();
+    let made = { let _boxes = ssf2_converter::box_map::record(); let r = run_conversion(opts); let reads = ssf2_converter::box_map::take(); r.map(|s| (project_folder(&s), reads)) };
+    let kept = made.and_then(|(at, (reads, flipped))| Ok(ssf2_converter::box_map::keep(&reads, &flipped, &entities_of(&at)?)));
+    let _ = std::fs::remove_dir_all(&staging);
+    let kept = kept?;
+    std::fs::write(&file, serde_json::to_string(&kept)?)?;
+    Ok(kept)
+}
+
+/// where a project native to SSF2 keeps its palettes files as imported, within `source/`
+const PALETTES: &str = "palettes.json";
+
+/// the project's palettes files, by their path within it
+fn palettes_of(dir: &Path) -> Result<std::collections::BTreeMap<String, Value>> {
+    let mut files = Vec::new();
+    crate::trail_view::walk(&dir.join("library"), "palettes", &mut files);
+    files.iter().map(|f| {
+        let rel = f.strip_prefix(dir).unwrap_or(f).to_string_lossy().replace('\\', "/");
+        Ok((rel, serde_json::from_str(&std::fs::read_to_string(f)?).with_context(|| format!("reading {}", f.display()))?))
+    }).collect()
+}
+
+/// the project's colours put in a copy of the game's costume table where they differ from the
+/// import's (`costume_write`): the copy, in `out_dir` under the table's own file name, and what was
+/// said. (a project imported before its palettes were kept keeps them as they are now.)
+fn costumes_into(dir: &Path, fighters: &[String], out_dir: &Path) -> Result<(Option<PathBuf>, ssf2_converter::costume_write::Written)> {
+    let mut said = ssf2_converter::costume_write::Written::default();
+    let file = dir.join("source").join(PALETTES);
+    let now = palettes_of(dir)?;
+    let Some(was) = std::fs::read_to_string(&file).ok().and_then(|t| serde_json::from_str::<std::collections::BTreeMap<String, Value>>(&t).ok()) else {
+        std::fs::write(&file, serde_json::to_string(&now)?)?;
+        return Ok((None, said));
+    };
+    let edited: Vec<(&String, &Value)> = now.iter().filter(|(k, v)| was.get(*k) != Some(*v)).collect();
+    if edited.is_empty() { return Ok((None, said)) }
+    let Some(fighter) = fighters.first() else { return Ok((None, said)) };
+    let from = tag(dir)["from"].as_str().map(PathBuf::from);
+    let Some(table) = from.as_ref().and_then(|f| f.parent()).and_then(ssf2_converter::costume_write::table_near) else {
+        said.not_written.push(format!("the colours: no costume table of the game's beside {}", from.map(|f| f.display().to_string()).unwrap_or_else(|| "where the package was imported from".into())));
+        return Ok((None, said));
+    };
+    let mut bytes = std::fs::read(&table).with_context(|| format!("reading the game's costume table {}", table.display()))?;
+    let mut any = false;
+    for (path, palettes) in edited {
+        let Some(old) = was.get(path) else { said.not_written.push(format!("{path}: a palette the import did not make")); continue };
+        let (next, w) = ssf2_converter::costume_write::write(&bytes, fighter, old, palettes).with_context(|| format!("putting {path} in the costume table"))?;
+        if let Some(next) = next { bytes = next; any = true; }
+        said.changed.extend(w.changed.into_iter().map(|c| format!("{path}: {c}")));
+        said.not_written.extend(w.not_written.into_iter().map(|c| format!("{path}: {c}")));
+    }
+    if !any { return Ok((None, said)) }
+    let out = out_dir.join(table.file_name().ok_or_else(|| anyhow!("the costume table has no file name"))?);
+    std::fs::create_dir_all(out_dir)?;
+    std::fs::write(&out, bytes)?;
+    Ok((Some(out), said))
 }
 
 /// an error unless the project in this folder may have `feature` built (`can`).
@@ -175,9 +258,11 @@ pub fn import(mut opts: ConvertOptions) -> Result<ConversionSummary> {
         let (mut summary, shown) = {
             let _keep = ssf2_converter::declared::record_into(&declared);
             let _frames = ssf2_converter::frame_map::record();
+            let _boxes = ssf2_converter::box_map::record();
             let s = run_conversion(opts)?;
-            (s, ssf2_converter::frame_map::take())
+            (s, (ssf2_converter::frame_map::take(), ssf2_converter::box_map::take()))
         };
+        let (shown, reads) = shown;
         let made = project_folder(&summary);
         let rel = made.strip_prefix(&staging).map_err(|_| anyhow!("the conversion wrote outside its folder"))?.to_path_buf();
         if rel.as_os_str().is_empty() { bail!("import: this package converts into several projects; import one fighter of it with --name"); }
@@ -201,6 +286,7 @@ pub fn import(mut opts: ConvertOptions) -> Result<ConversionSummary> {
         let source = scripts.join("Source");
         std::fs::create_dir_all(&source)?;
         let mut classes = 0;
+        let mut imported = Vec::new();
         for block in &swf.abc_blocks {
             let Ok(found) = ssf2_converter::as3_source::classes(block) else { continue };
             for class in found {
@@ -208,6 +294,7 @@ pub fn import(mut opts: ConvertOptions) -> Result<ConversionSummary> {
                 if name.is_empty() { continue; }
                 let file = source.join(format!("{name}.hx"));
                 std::fs::write(&file, &class.text)?;
+                imported.push((name.clone(), class.text.clone()));
                 std::fs::write(format!("{}.meta", file.display()), serde_json::to_string_pretty(&json!({
                     "export": false, "guid": ssf2_converter::uuid_gen::det_uuid(&format!("source:{}", class.name)), "id": format!("source_{name}"),
                     "language": "as3", "pluginMetadata": {}, "plugins": [], "tags": ["ssf2"], "version": 1 }))?)?;
@@ -216,9 +303,19 @@ pub fn import(mut opts: ConvertOptions) -> Result<ConversionSummary> {
         }
         // the frame code of the clips the animations show, on their frames, in the package's own language
         let shown = crate::native_frames::put(&made, &shown, &swf_bytes)?;
+        crate::native_frames::keep_frame_code(&made, &shown)?;
         // the package itself, which is where its code is read from when the project is published
         let kept = made.join("source");
         std::fs::create_dir_all(&kept)?;
+        // (and each class as it was written, so publishing can tell an edited one from one left alone)
+        let as_written = kept.join("classes");
+        std::fs::create_dir_all(&as_written)?;
+        for (name, text) in &imported { std::fs::write(as_written.join(format!("{name}.as")), text)?; }
+        // (and each box as it was made and the placement it came from, so publishing can put an edited one back)
+        let kept_boxes = ssf2_converter::box_map::keep(&reads.0, &reads.1, &entities_of(&made)?);
+        std::fs::write(kept.join(BOXES), serde_json::to_string(&kept_boxes)?)?;
+        // (and its colours, so publishing can tell an edited costume from one left alone)
+        std::fs::write(kept.join(PALETTES), serde_json::to_string(&palettes_of(&made)?)?)?;
         let file = input.file_name().ok_or_else(|| anyhow!("the input has no file name"))?;
         std::fs::write(kept.join(file), &raw)?;
         std::fs::write(made.join(TAG), serde_json::to_string_pretty(&json!({
@@ -271,6 +368,14 @@ pub struct Ssf2Package {
     pub code: Vec<String>,
     /// what the plugins the project uses put in (`plugins`)
     pub plugins: Vec<String>,
+    /// the boxes put back where the package places them (`box_map`), and the box edits it has no place for
+    pub boxes: Vec<String>,
+    pub boxes_not: Vec<String>,
+    /// the game's costume table with the project's colours put in, beside the package (`costume_write`);
+    /// none when no colour changed. and the colours put in, and the colour edits it has no place for
+    pub costumes: Option<PathBuf>,
+    pub colours: Vec<String>,
+    pub colours_not: Vec<String>,
     /// false when the one from before was still current
     pub made: bool,
 }
@@ -335,6 +440,51 @@ pub fn set_clip_def(dir: &Path, folder: &str, def: &ssf2_converter::clip_frames:
     Ok(())
 }
 
+/// whether a script is ActionScript: its `.meta` says so (FrayTools keeps every script as `.hx`)
+fn is_as3(script: &Path) -> bool {
+    std::fs::read_to_string(format!("{}.meta", script.display())).ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .is_some_and(|m| m["language"] == "as3")
+}
+
+/// the project's own ActionScript, to be compiled into its package: every `.as` file, and every
+/// script written as ActionScript cut to the members changed since the import wrote it
+/// (`source/classes`; an import older than that is compared whole with the package's own class as
+/// it reads now). an untouched class costs nothing and leaves the package as it came
+fn own_code(dir: &Path, own: &[PathBuf], raw: &[u8]) -> Result<Vec<as3c::Source>> {
+    let norm = |t: &str| t.replace("\r\n", "\n").lines().map(str::trim_end).collect::<Vec<_>>().join("\n").trim().to_string();
+    let written = dir.join("source").join("classes");
+    let mut shipped = None;
+    let mut out = Vec::new();
+    for f in own {
+        let mut text = std::fs::read_to_string(f)?;
+        if f.extension().is_some_and(|x| x != "as") {
+            let stem = f.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+            match std::fs::read_to_string(written.join(format!("{stem}.as"))) {
+                // (only the members changed since it was written: the rest stay as the package has them)
+                // (the same text is no change, and is told without parsing either)
+                Ok(was) if was == text => continue,
+                Ok(was) => match as3c::changed_members(&was, &text) {
+                    as3c::Narrowed::Unchanged => continue,
+                    as3c::Narrowed::Members(cut) => text = cut,
+                    as3c::Narrowed::Unread => {}
+                },
+                Err(_) => {
+                    if shipped.is_none() {
+                        let swf = ssf2_converter::swf_parser::parse(&ssf2_converter::ssf::decompress(raw)?)?;
+                        shipped = Some(swf.abc_blocks.iter()
+                            .flat_map(|b| ssf2_converter::as3_source::classes(b).unwrap_or_default())
+                            .map(|c| norm(&c.text)).collect::<std::collections::HashSet<_>>());
+                    }
+                    if shipped.as_ref().is_some_and(|s| s.contains(&norm(&text))) { continue; }
+                }
+            }
+        }
+        out.push(as3c::Source { path: f.strip_prefix(dir).unwrap_or(f).display().to_string(), text });
+    }
+    Ok(out)
+}
+
 pub fn for_ssf2(project: &Path) -> Result<Ssf2Package> {
     let dir = project.parent().ok_or_else(|| anyhow!("the project has no folder"))?;
     if native_of(dir) != Native::Ssf2 { bail!("{} is not a project native to SSF2: it publishes for Fraymakers", project.display()); }
@@ -352,9 +502,14 @@ pub fn for_ssf2(project: &Path) -> Result<Ssf2Package> {
     inputs.push(dir.join(TAG));
     // (and what the plugins it uses read: its scripts and entities)
     for (folder, ext) in [("library/scripts", "hx"), ("library/entities", "entity")] { crate::trail_view::walk(&dir.join(folder), ext, &mut inputs); }
-    // (and its own ActionScript)
+    // (and its colours)
+    crate::trail_view::walk(&dir.join("library"), "palettes", &mut inputs);
+    // (and its own ActionScript: `.as` files, and the scripts its `.meta` says are ActionScript)
     let mut own = Vec::new();
     crate::trail_view::walk(&dir.join("library/scripts"), "as", &mut own);
+    let mut scripts = Vec::new();
+    crate::trail_view::walk(&dir.join("library/scripts"), "hx", &mut scripts);
+    own.extend(scripts.into_iter().filter(|f| is_as3(f)));
     inputs.extend(own.iter().cloned());
     // (and the plugins' own code, built into Peptide)
     let stamp = format!("{} {}", stamp_of(&inputs), crate::plugins::digest());
@@ -370,7 +525,15 @@ pub fn for_ssf2(project: &Path) -> Result<Ssf2Package> {
             .and_then(|v| serde_json::from_value(v["plugins"].clone()).ok()).unwrap_or_default();
         let code = std::fs::read_to_string(&report).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok())
             .and_then(|v| serde_json::from_value(v["code"].clone()).ok()).unwrap_or_default();
-        return Ok(Ssf2Package { path: out, written, played, code, plugins, made: false });
+        let boxes = std::fs::read_to_string(&report).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok())
+            .and_then(|v| serde_json::from_value(v["boxes"].clone()).ok()).unwrap_or_default();
+        let boxes_not = std::fs::read_to_string(&report).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok())
+            .and_then(|v| serde_json::from_value(v["boxes_not"].clone()).ok()).unwrap_or_default();
+        let said = std::fs::read_to_string(&report).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).unwrap_or_default();
+        let costumes = said["costumes"].as_str().map(PathBuf::from).filter(|p| p.exists());
+        let colours = serde_json::from_value(said["colours"].clone()).unwrap_or_default();
+        let colours_not = serde_json::from_value(said["colours_not"].clone()).unwrap_or_default();
+        return Ok(Ssf2Package { path: out, written, played, code, plugins, boxes, boxes_not, costumes, colours, colours_not, made: false });
     }
     let raw = std::fs::read(&source)?;
     let mut swf = ssf2_converter::ssf::decompress(&raw)?;
@@ -399,14 +562,19 @@ pub fn for_ssf2(project: &Path) -> Result<Ssf2Package> {
             }
         }
     }
+    // its boxes, put back where the package places them (before the clips are set to play, which can make new ones)
+    let (swf, boxes, boxes_not) = {
+        let kept = boxes_kept(dir)?;
+        let plan = ssf2_converter::box_map::plan(&kept, &entities_of(dir)?)?;
+        (ssf2_converter::box_map::write(&swf, &plan.changes).context("putting the boxes back in the package")?, plan.written, plan.not_written)
+    };
     // its clips, played as the project sets them
     let defs: Vec<ssf2_converter::clip_frames::ClipDef> = clip_defs(dir).into_values().collect();
     let (swf, played) = ssf2_converter::clip_write::write_plays(&swf, &defs).context("setting how the package's clips play")?;
     // the project's own ActionScript compiled in: a class the package has takes the members a file states,
     // a class it has not is added (before the plugins, which start from the fighters' own code as it then is)
     let mut code = Vec::new();
-    let mut sources = own.iter().map(|f| Ok(as3c::Source { path: f.strip_prefix(dir).unwrap_or(f).display().to_string(), text: std::fs::read_to_string(f)? }))
-        .collect::<Result<Vec<_>>>()?;
+    let mut sources = own_code(dir, &own, &raw)?;
     // (and what its frame scripts change in the clips the animations show)
     sources.extend(crate::native_frames::sources(dir, &frame_scripts(dir))?);
     let swf = if sources.is_empty() { swf } else {
@@ -426,16 +594,28 @@ pub fn for_ssf2(project: &Path) -> Result<Ssf2Package> {
         None => (swf, None),
     };
     // (nothing changed: the package as it came, byte for byte)
-    let bytes = if written.changed.is_empty() && played.is_empty() && code.is_empty() && trail.is_none() { raw } else { ssf2_converter::ssf::rewrap(&raw, &swf) };
+    let bytes = if written.changed.is_empty() && boxes.is_empty() && played.is_empty() && code.is_empty() && trail.is_none() { raw } else { ssf2_converter::ssf::rewrap(&raw, &swf) };
     std::fs::create_dir_all(&out_dir)?;
     std::fs::write(&out, bytes)?;
+    // its colours, in a copy of the game's costume table (which every fighter shares, so it is not the package's)
+    let (costumes, colours) = costumes_into(dir, &fighters, &out_dir)?;
+    if costumes.is_none() {
+        if let Ok(list) = std::fs::read_dir(&out_dir) {
+            for f in list.flatten() { if f.path() != out && f.path().extension().is_some_and(|x| x == "ssf") { let _ = std::fs::remove_file(f.path()); } }
+        }
+    }
     let mut said = serde_json::to_value(&written)?;
     said["played"] = json!(played);
     said["code"] = json!(code);
+    said["boxes"] = json!(boxes);
+    said["boxes_not"] = json!(boxes_not);
     said["plugins"] = json!(plugins);
+    said["costumes"] = json!(costumes.as_ref().map(|p| p.display().to_string()));
+    said["colours"] = json!(colours.changed);
+    said["colours_not"] = json!(colours.not_written);
     std::fs::write(&report, serde_json::to_string_pretty(&said)?)?;
     std::fs::write(out_dir.join("stamp"), &stamp)?;
-    Ok(Ssf2Package { path: out, written, played, code, plugins, made: true })
+    Ok(Ssf2Package { path: out, written, played, code, plugins, boxes, boxes_not, costumes, colours: colours.changed, colours_not: colours.not_written, made: true })
 }
 
 /// a project native to SSF2 exported: its package, built as `for_ssf2` builds it, put in the
@@ -446,6 +626,9 @@ pub fn export_ssf(project: &Path) -> Result<(PathBuf, Ssf2Package)> {
     std::fs::create_dir_all(&dir)?;
     let at = dir.join(built.path.file_name().ok_or_else(|| anyhow!("the package has no name"))?);
     std::fs::copy(&built.path, &at)?;
+    // (and the costume table with its colours, under the game's own name for it; one from before goes)
+    for f in std::fs::read_dir(&dir)?.flatten() { if f.path() != at && f.path().extension().is_some_and(|x| x == "ssf") { let _ = std::fs::remove_file(f.path()); } }
+    if let Some(table) = &built.costumes { std::fs::copy(table, dir.join(table.file_name().unwrap_or_default()))?; }
     Ok((at, built))
 }
 

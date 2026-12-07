@@ -814,7 +814,7 @@ impl LiveGame for Ssf2 {
             note("building the package");
             let built = crate::native_project::for_ssf2(project).map_err(|e| format!("building the package: {e:#}"))?;
             let fighters = crate::native_project::fighters_of(project_dir);
-            let said = crate::ssf2::live_swap(&built.path, &fighters, dir).map_err(|e| format!("{e:#}"))?;
+            let said = crate::ssf2::live_swap(&built.path, built.costumes.as_deref(), &fighters, dir).map_err(|e| format!("{e:#}"))?;
             std::fs::write(&swap, said).map_err(|e| e.to_string())?;
             std::fs::write(dir.join("fighters"), fighters.join("\n")).map_err(|e| e.to_string())?;
         } else {

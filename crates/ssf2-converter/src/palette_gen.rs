@@ -41,32 +41,22 @@ pub struct PaletteResult {
 // defining a parallel struct here.
 pub use crate::abc_parser::CostumeData as Ssf2Costume;
 
+/// the fighter a costume table files `char_name`'s costumes under: the name as it is, lower-cased
+/// or without spaces, else the first that starts the other
+pub fn costume_key<'a>(keys: impl Iterator<Item = &'a String> + Clone, char_name: &str) -> Option<String> {
+    let lower = char_name.to_lowercase();
+    let candidates = [lower.clone(), char_name.to_string(), char_name.replace(' ', "").to_lowercase()];
+    candidates.iter().find(|c| keys.clone().any(|k| k == *c)).cloned()
+        .or_else(|| keys.clone().find(|k| { let kl = k.to_lowercase(); kl.starts_with(&lower) || lower.starts_with(&kl) }).cloned())
+}
+
 /// Load costume data for a character from ssf2_costumes.json.
 /// Returns None if the file doesn't exist or the character isn't found.
 pub fn load_ssf2_costumes(json_path: &Path, char_name: &str) -> Option<Vec<Ssf2Costume>> {
     let raw = fs::read_to_string(json_path).ok()?;
     let v: serde_json::Value = serde_json::from_str(&raw).ok()?;
-
-    // Try exact name and common variations (mario, Mario, mario_bro, etc.)
-    let lower = char_name.to_lowercase();
-    let candidates = [
-        lower.clone(),
-        char_name.to_string(),
-        char_name.replace(' ', "").to_lowercase(),
-    ];
-
-    let arr = candidates.iter().find_map(|k| v.get(k).and_then(|x| x.as_array()))
-        // Fuzzy fallback: find any key that starts with or contains char_name
-        .or_else(|| {
-            v.as_object()?.iter().find_map(|(k, val)| {
-                let kl = k.to_lowercase();
-                if kl.starts_with(&lower) || lower.starts_with(&kl) {
-                    val.as_array()
-                } else {
-                    None
-                }
-            })
-        })?;
+    let key = costume_key(v.as_object()?.keys(), char_name)?;
+    let arr = v.get(&key)?.as_array()?;
 
     let costumes = arr.iter().filter_map(|entry| {
         let name = entry.get("name").and_then(|n| n.as_str())?.to_string();

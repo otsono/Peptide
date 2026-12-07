@@ -152,21 +152,37 @@ pub fn put(dir: &Path, shown: &[Shown], swf_bytes: &[u8]) -> Result<Vec<Shown>> 
     Ok(kept)
 }
 
+/// an entity read once, with its animations, layers and keyframes found by id
+struct Read { json: Value, anims: HashMap<String, usize>, layers: HashMap<String, usize>, kfs: HashMap<String, usize> }
+
+impl Read {
+    fn of(path: &Path) -> Result<Read> {
+        let json: Value = serde_json::from_str(&std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?)?;
+        let index = |key: &str, field: &str| -> HashMap<String, usize> {
+            json[key].as_array().into_iter().flatten().enumerate().filter_map(|(i, x)| Some((x[field].as_str()?.to_string(), i))).collect()
+        };
+        let (anims, layers, kfs) = (index("animations", "name"), index("layers", "$id"), index("keyframes", "$id"));
+        Ok(Read { json, anims, layers, kfs })
+    }
+    fn layer(&self, id: &str) -> Option<&Value> { self.layers.get(id).map(|&i| &self.json["layers"][i]) }
+    fn keyframe(&self, id: &str) -> Option<&Value> { self.kfs.get(id).map(|&i| &self.json["keyframes"][i]) }
+}
+
 /// the frame code on a recorded animation now: each clip frame (1-based) with code, and its code;
 /// `covered` takes the clip frames the animation is long enough to show
-fn on_frames(dir: &Path, s: &Shown, out: &mut BTreeMap<u32, Vec<String>>, covered: &mut BTreeSet<u32>) -> Result<()> {
-    let path = dir.join(&s.entity);
-    let json: Value = serde_json::from_str(&std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?)?;
-    let Some(anim) = json["animations"].as_array().and_then(|a| a.iter().find(|x| x["name"] == s.anim.as_str())) else { return Ok(()) };
-    let total = total_of(&json, anim);
+fn on_frames(dir: &Path, s: &Shown, parsed: &mut HashMap<PathBuf, Read>, out: &mut BTreeMap<u32, Vec<String>>, covered: &mut BTreeSet<u32>) -> Result<()> {
+    // (each entity is read once: a fighter's is large, and every animation in it is asked about)
+    if !parsed.contains_key(&s.entity) { parsed.insert(s.entity.clone(), Read::of(&dir.join(&s.entity))?); }
+    let e = &parsed[&s.entity];
+    let Some(anim) = e.anims.get(&s.anim).map(|&i| &e.json["animations"][i]) else { return Ok(()) };
+    let layers: Vec<&Value> = anim["layers"].as_array().into_iter().flatten().filter_map(|id| e.layer(id.as_str()?)).collect();
+    let keyframes = |l: &Value| -> Vec<&Value> { l["keyframes"].as_array().into_iter().flatten().filter_map(|k| e.keyframe(k.as_str()?)).collect() };
+    let total = layers.iter().map(|l| keyframes(l).iter().map(|k| k["length"].as_u64().unwrap_or(1)).sum::<u64>()).max().unwrap_or(0);
     for (k, f) in s.frames.iter().enumerate() { if (k as u64) * (s.step as u64) < total { covered.insert(*f); } }
-    let kfs: HashMap<&str, &Value> = json["keyframes"].as_array().into_iter().flatten().filter_map(|k| Some((k["$id"].as_str()?, k))).collect();
     let mut here: BTreeMap<u32, Vec<String>> = BTreeMap::new();
-    for id in anim["layers"].as_array().into_iter().flatten().filter_map(|x| x.as_str()) {
-        let Some(l) = json["layers"].as_array().and_then(|a| a.iter().find(|l| l["$id"] == id)) else { continue };
-        if l["type"] != "FRAME_SCRIPT" { continue }
+    for l in layers.iter().filter(|l| l["type"] == "FRAME_SCRIPT") {
         let mut start = 0u64;
-        for k in l["keyframes"].as_array().into_iter().flatten().filter_map(|k| kfs.get(k.as_str()?)) {
+        for k in keyframes(l) {
             let code = k["code"].as_str().unwrap_or("").trim();
             let i = (start / s.step.max(1) as u64) as usize;
             if !code.is_empty() { if let Some(f) = s.frames.get(i) { here.entry(*f).or_default().push(code.to_string()); } }
@@ -186,19 +202,21 @@ fn same(a: &str, b: &str) -> bool {
 /// clip, the methods its changed frames run (and its constructor, where frames gained or lost code)
 pub fn sources(dir: &Path, shown: &[Shown]) -> Result<Vec<as3c::Source>> {
     if shown.is_empty() { return Ok(vec![]) }
+    // each clip's frame code as the animations hold it now; a clip whose code is as it was imported
+    // changes nothing, and the package's classes are only read when one isn't
+    let now = frame_code(dir, shown)?;
+    let was: BTreeMap<String, ClipCode> = std::fs::read_to_string(dir.join(FRAMES)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+    let changed: Vec<(&String, &ClipCode)> = now.iter().filter(|(name, code)| was.get(*name) != Some(code)).collect();
+    if changed.is_empty() { return Ok(vec![]) }
     let classes = classes_of(dir)?;
-    let mut by_class: BTreeMap<&str, Vec<&Shown>> = BTreeMap::new();
-    for s in shown { by_class.entry(s.class.as_str()).or_default().push(s); }
     let mut out = Vec::new();
-    for (name, list) in by_class {
-        let Some(text) = classes.get(name) else { continue };
+    for (name, code) in changed {
+        let Some(text) = classes.get(name.as_str()) else { continue };
         let had = frame_list(text);
-        let mut now: BTreeMap<u32, Vec<String>> = BTreeMap::new();
-        let mut shown_frames: BTreeSet<u32> = BTreeSet::new();
-        for s in &list { on_frames(dir, s, &mut now, &mut shown_frames)?; }
+        let (now, shown_frames) = (&code.code, &code.covered);
         // (a frame shown twice with two different changes can't be both)
         let mut want: BTreeMap<u32, String> = BTreeMap::new();
-        for (f, codes) in &now {
+        for (f, codes) in now {
             let orig = f.checked_sub(1).and_then(|i| had.get(&i)).and_then(|m| method_body(text, m)).unwrap_or_default();
             let mut changed: Vec<&String> = codes.iter().filter(|c| !same(c, &orig)).collect();
             changed.dedup_by(|a, b| same(a, b));
@@ -211,7 +229,7 @@ pub fn sources(dir: &Path, shown: &[Shown]) -> Result<Vec<as3c::Source>> {
         // what changes: code on a frame that had none or other code, and frames that lost theirs
         let mut methods: Vec<(String, String)> = Vec::new();
         let mut frames = had.clone();
-        for f in &shown_frames {
+        for f in shown_frames {
             let i = f - 1;
             match (had.get(&i), want.get(f)) {
                 (Some(m), Some(code)) => { if !same(&method_body(text, m).unwrap_or_default(), code) { methods.push((m.clone(), code.clone())); } }
@@ -230,6 +248,33 @@ pub fn sources(dir: &Path, shown: &[Shown]) -> Result<Vec<as3c::Source>> {
         out.push(as3c::Source { path: format!("{}.frames.as", name), text: restated(text, name, &methods, (frames != had).then_some(&frames))? });
     }
     Ok(out)
+}
+
+/// where a project keeps its clips' frame code as it was imported (`ClipCode` by class), so
+/// publishing can tell a changed clip without reading the package's classes
+const FRAMES: &str = "source/frames.json";
+
+/// one clip's frame code as its animations hold it: each clip frame (1-based) with code and its
+/// code, once per animation that shows it, and the frames the animations are long enough to show
+#[derive(serde::Serialize, serde::Deserialize, PartialEq, Default, Debug)]
+struct ClipCode { code: BTreeMap<u32, Vec<String>>, covered: BTreeSet<u32> }
+
+/// every recorded clip's frame code as the project's animations hold it, by class
+fn frame_code(dir: &Path, shown: &[Shown]) -> Result<BTreeMap<String, ClipCode>> {
+    let mut parsed = HashMap::new();
+    let mut out: BTreeMap<String, ClipCode> = BTreeMap::new();
+    for s in shown {
+        let c = out.entry(s.class.clone()).or_default();
+        on_frames(dir, s, &mut parsed, &mut c.code, &mut c.covered)?;
+    }
+    Ok(out)
+}
+
+/// the project's frame code kept as it is now, as what publishing compares against
+pub fn keep_frame_code(dir: &Path, shown: &[Shown]) -> Result<()> {
+    std::fs::create_dir_all(dir.join("source"))?;
+    std::fs::write(dir.join(FRAMES), serde_json::to_string(&frame_code(dir, shown)?)?)?;
+    Ok(())
 }
 
 /// the class stating only its fields, the given methods, and the constructor with `frames` set (when given)
@@ -373,7 +418,7 @@ mod tests {
         let (s, f, method) = shown.iter().find_map(|s| { let fl = frame_list(&classes[&s.class]); s.frames.iter().enumerate().find_map(|(k, f)| fl.get(&(f - 1)).filter(|m| !method_body(&classes[&s.class], m).unwrap_or_default().trim().is_empty()).map(|m| (s, k as u64 * s.step as u64, m.clone()))) }).unwrap();
         let body = method_body(&classes[&s.class], &method).unwrap();
         let mut now = BTreeMap::new();
-        on_frames(&dir, s, &mut now, &mut BTreeSet::new()).unwrap();
+        on_frames(&dir, s, &mut HashMap::new(), &mut now, &mut BTreeSet::new()).unwrap();
         assert!(now.values().flatten().any(|c| same(c, &body)), "{} frame {f}: {body}", s.anim);
         // a syntax error is found where it is written
         let probs = check(&dir, &s.entity.to_string_lossy(), &s.anim, f, &format!("{body}\nvar broken = (1;")).unwrap();

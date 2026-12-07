@@ -115,7 +115,7 @@ pub fn write_plays(swf_bytes: &[u8], defs: &[ClipDef]) -> Result<(Vec<u8>, Vec<S
 }
 
 /// a DefineSprite tag from its own tags' bytes (an End is put after them)
-fn sprite_tag(id: u16, frames: u16, inner: &[u8]) -> Vec<u8> {
+pub(crate) fn sprite_tag(id: u16, frames: u16, inner: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(inner.len() + 12);
     out.extend_from_slice(&((39u16 << 6) | 0x3f).to_le_bytes());
     out.extend_from_slice(&((inner.len() + 6) as u32).to_le_bytes());
@@ -374,7 +374,7 @@ fn char_of(p: &swf::PlaceObject) -> Option<u16> {
 }
 
 /// what a later placement at the same depth changes
-fn merge<'a>(was: &mut swf::PlaceObject<'a>, p: &swf::PlaceObject<'a>) {
+pub(crate) fn merge<'a>(was: &mut swf::PlaceObject<'a>, p: &swf::PlaceObject<'a>) {
     if p.matrix.is_some() { was.matrix = p.matrix }
     if p.color_transform.is_some() { was.color_transform = p.color_transform }
     if p.ratio.is_some() { was.ratio = p.ratio }
@@ -393,7 +393,7 @@ fn same(a: &swf::PlaceObject, b: &swf::PlaceObject) -> bool {
         && a.clip_depth == b.clip_depth && a.filters == b.filters && a.blend_mode == b.blend_mode && a.is_visible == b.is_visible
 }
 
-fn copy<'a>(p: &swf::PlaceObject<'a>) -> swf::PlaceObject<'a> {
+pub(crate) fn copy<'a>(p: &swf::PlaceObject<'a>) -> swf::PlaceObject<'a> {
     swf::PlaceObject {
         version: p.version, action: p.action, depth: p.depth, matrix: p.matrix, color_transform: p.color_transform,
         ratio: p.ratio, name: p.name, clip_depth: p.clip_depth, class_name: p.class_name, filters: p.filters.clone(),

@@ -1244,9 +1244,10 @@ fn cmd_model(args: &[String]) -> Result<()> {
 
 /// what a session started for a project native to SSF2 puts in place of the game's own data, as
 /// `PEPTIDE_SSF2_DATA` takes it (`DAT357.ssf=/path;...`): the project's package, in the container
-/// the game's copy comes in, in the slot the game reads that fighter from. written into `dir`, and
+/// the game's copy comes in, in the slot the game reads that fighter from, and the costume table with
+/// the project's colours in place of the game's own where there is one. written into `dir`, and
 /// done again only when the package changes.
-pub fn live_swap(package: &Path, fighters: &[String], dir: &Path) -> Result<String> {
+pub fn live_swap(package: &Path, costumes: Option<&Path>, fighters: &[String], dir: &Path) -> Result<String> {
     let app = ssf2_app();
     let swf = ssf2_swf_path(&app);
     let data = swf.parent().map(|p| p.join("data")).unwrap_or_default();
@@ -1265,7 +1266,8 @@ pub fn live_swap(package: &Path, fighters: &[String], dir: &Path) -> Result<Stri
         std::fs::write(&out, packed)?;
         std::fs::write(&stamp_file, &stamp)?;
     }
-    Ok(format!("{slot}={}", out.display()))
+    let table = costumes.and_then(|c| Some(format!(";{}={}", c.file_name()?.to_str()?, c.display()))).unwrap_or_default();
+    Ok(format!("{slot}={}{table}", out.display()))
 }
 
 /// `peptide ssf2 export <project.fraytools> [-o <out.ssf>]`: the project's package with what its
@@ -1282,6 +1284,16 @@ fn cmd_export(args: &[String]) -> Result<()> {
     }
     for path in &built.written.not_written { eprintln!("not written (the package states no single value for it): {path}"); }
     for clip in &built.played { eprintln!("clip set to play as the project sets it: {clip}"); }
+    for b in &built.boxes { eprintln!("box put back: {b}"); }
+    for b in &built.boxes_not { eprintln!("box not written: {b}"); }
+    for c in &built.colours { eprintln!("colour put back: {c}"); }
+    for c in &built.colours_not { eprintln!("colour not written: {c}"); }
+    // (the costume table beside the package, under the game's own name for it)
+    if let Some(table) = &built.costumes {
+        let to = at.parent().unwrap_or(Path::new(".")).join(table.file_name().unwrap_or_default());
+        if to != *table { std::fs::copy(table, &to)?; }
+        eprintln!("costume table: {} (put it in place of the game's own)", to.display());
+    }
     for change in &built.code { eprintln!("own code: {change}"); }
     for plugin in &built.plugins { eprintln!("plugin put in: {plugin}"); }
     println!("{} ({} value(s) changed, {} not written, {} in {} ms)", at.display(), built.written.changed.len(), built.written.not_written.len(),
