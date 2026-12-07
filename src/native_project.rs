@@ -32,6 +32,31 @@ pub fn native_of(project_dir: &Path) -> Native {
     if matches!(tag(project_dir)["native"].as_str(), Some("ssf2")) { Native::Ssf2 } else { Native::Fraymakers }
 }
 
+/// the format a project in this folder is kept and published in: a Fraymakers project's files, or
+/// an SSF2 package (`.swf` inside `.ssf`). a project native to SSF2 can also be translated for
+/// Fraymakers, but what that makes is a translation of it: the project itself is the package.
+pub fn format_of(project_dir: &Path) -> &'static str { native_of(project_dir).name() }
+
+/// what each engine is able to carry (`publish_features.jsonc`), by engine then feature.
+pub fn publish_features() -> std::collections::BTreeMap<String, std::collections::BTreeMap<String, bool>> {
+    serde_json::from_str(&ssf2_converter::mappings::strip_jsonc(include_str!("publish_features.jsonc"))).unwrap_or_default()
+}
+
+/// what the editor may build in the project in this folder: each feature, and whether the format the
+/// project is kept in carries it. a feature its format does not list is one it does not have.
+pub fn can(project_dir: &Path) -> std::collections::BTreeMap<String, bool> {
+    let table = publish_features();
+    let mine = table.get(format_of(project_dir)).cloned().unwrap_or_default();
+    let features: std::collections::BTreeSet<&String> = table.values().flat_map(|f| f.keys()).collect();
+    features.into_iter().map(|f| (f.clone(), mine.get(f).copied().unwrap_or(false))).collect()
+}
+
+/// an error unless the project in this folder may have `feature` built (`can`).
+pub fn require(project_dir: &Path, feature: &str) -> Result<()> {
+    if can(project_dir).get(feature).copied().unwrap_or(false) { return Ok(()); }
+    bail!("a {} project cannot have {feature}: {} files do not carry it", format_of(project_dir), format_of(project_dir))
+}
+
 /// a project converted for Fraymakers is marked as native to it, with where it came from.
 pub fn mark_fraymakers(project_dir: &Path, input: &Path) {
     let _ = std::fs::write(project_dir.join(TAG), serde_json::to_string_pretty(&json!({ "native": Native::Fraymakers.name(), "from": input.display().to_string() })).unwrap_or_default());
@@ -70,6 +95,22 @@ fn is_translated(script: &Path) -> bool {
 /// where an SSF2-native project keeps what its package declares, one file a fighter.
 fn stats_dir(project_dir: &Path) -> PathBuf { project_dir.join("library/stats") }
 
+/// where, inside a project native to SSF2, the declared stats of the fighter `id` are kept.
+pub fn stats_file(id: &str) -> String {
+    let name: String = id.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' }).collect();
+    format!("library/stats/{name}.json")
+}
+
+/// the folder a conversion's project is in: the one its `.fraytools` file sits in (a single
+/// fighter's run reports the output folder and writes the project a level down), or the run's own
+/// folder when its files sit in more than one (one package made into several projects)
+pub fn project_folder(summary: &ConversionSummary) -> PathBuf {
+    let mut parents: Vec<PathBuf> = summary.fraytools_files.iter().filter_map(|f| f.parent().map(Path::to_path_buf)).collect();
+    parents.sort();
+    parents.dedup();
+    match parents.as_slice() { [one] => one.clone(), _ => summary.project_dir.clone() }
+}
+
 /// import an SSF2 package as a project native to SSF2: the structure in the editor's format, the
 /// package's own code in place of scripts, the package kept in `source/`. the options are a
 /// conversion's. a Fraymakers-native project already at the destination is left alone.
@@ -82,7 +123,7 @@ pub fn import(mut opts: ConvertOptions) -> Result<ConversionSummary> {
         // (what the package declares is written out as the conversion reads it)
         let declared = staging.join(".declared");
         let mut summary = { let _keep = ssf2_converter::declared::record_into(&declared); run_conversion(opts)? };
-        let made = summary.project_dir.clone();
+        let made = project_folder(&summary);
         let rel = made.strip_prefix(&staging).map_err(|_| anyhow!("the conversion wrote outside its folder"))?.to_path_buf();
         if rel.as_os_str().is_empty() { bail!("import: this package converts into several projects; import one fighter of it with --name"); }
         let dest = output.join(&rel);
@@ -142,6 +183,173 @@ pub fn import(mut opts: ConvertOptions) -> Result<ConversionSummary> {
 /// pictures, sounds, colours, manifest), with its code and its stats translated: the code from the
 /// package kept in it, the stats from the project's own files. the translation is kept in
 /// `build/translated` and done again only when the package or those files change.
+/// what a project's files were when something was last made of them: names, sizes, change times
+fn stamp_of(files: &[PathBuf]) -> String {
+    let mut files = files.to_vec();
+    files.sort();
+    files.iter().map(|f| format!("{}:{}:{}", f.display(), f.metadata().map(|m| m.len()).unwrap_or(0),
+        f.metadata().and_then(|m| m.modified()).ok().and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_millis())))
+        .chain([env!("CARGO_PKG_VERSION").to_string()]).collect::<Vec<_>>().join("|")
+}
+
+/// the fighters a project native to SSF2 keeps stats for: the ids its package knows them by.
+pub fn fighters_of(project_dir: &Path) -> Vec<String> {
+    let mut stats = Vec::new();
+    files_under(&stats_dir(project_dir), &mut stats);
+    stats.sort();
+    stats.iter().filter(|f| f.extension().is_some_and(|x| x == "json")).filter_map(|f| f.file_stem().and_then(|s| s.to_str()).map(str::to_string)).collect()
+}
+
+/// a project native to SSF2, built as an SSF2 package: the package it keeps, with what its stats
+/// files change written into it and nothing else touched. kept in `build/ssf2` under the package's
+/// own file name, and made again only when the package or those files change.
+pub struct Ssf2Package {
+    pub path: PathBuf,
+    pub written: ssf2_converter::declared_write::Written,
+    /// the nested clips set to play other than by their own scripts (`clip_write`)
+    pub played: Vec<String>,
+    /// false when the one from before was still current
+    pub made: bool,
+}
+
+/// the package a project native to SSF2 was imported from, kept in the project.
+pub fn source_package(dir: &Path) -> Result<PathBuf> {
+    if native_of(dir) != Native::Ssf2 { bail!("{} is not a project native to SSF2", dir.display()); }
+    Ok(dir.join(tag(dir)["source"].as_str().ok_or_else(|| anyhow!("{TAG} names no source package"))?))
+}
+
+/// where a clip of the package goes in the library once it is brought in, its frames inside.
+pub const CLIPS_DIR: &str = "library/sprites/clips";
+
+/// a clip's folder name: its exported name, kept to what a file name can hold
+pub fn clip_folder(name: &str) -> String {
+    name.chars().map(|c| if c.is_alphanumeric() || c == '_' || c == '-' { c } else { '_' }).collect()
+}
+
+/// every clip the project's source package exports by name, and how many frames each has. read
+/// once per package as it is on disk: the library is listed again after every change to it.
+pub fn package_clips(dir: &Path) -> Result<Vec<ssf2_converter::clip_frames::Clip>> {
+    use std::sync::Mutex;
+    static SEEN: Mutex<Option<(String, Vec<ssf2_converter::clip_frames::Clip>)>> = Mutex::new(None);
+    let source = source_package(dir)?;
+    let stamp = format!("{}:{}", source.display(), stamp_of(std::slice::from_ref(&source)));
+    if let Some((s, clips)) = SEEN.lock().map_err(|_| anyhow!("clip list poisoned"))?.as_ref() {
+        if *s == stamp { return Ok(clips.clone()); }
+    }
+    let swf = ssf2_converter::ssf::decompress(&std::fs::read(&source)?)?;
+    let clips = ssf2_converter::clip_frames::clips_in(&swf)?;
+    *SEEN.lock().map_err(|_| anyhow!("clip list poisoned"))? = Some((stamp, clips.clone()));
+    Ok(clips)
+}
+
+/// a clip of the project's source package as the game shows it, or as `def` sets it to play: each
+/// picture, and how many of the game's frames (60 a second) it stays up for.
+pub fn package_clip(dir: &Path, def: &ssf2_converter::clip_frames::ClipDef) -> Result<Vec<(image::RgbaImage, u32)>> {
+    let swf = ssf2_converter::ssf::decompress(&std::fs::read(source_package(dir)?)?)?;
+    ssf2_converter::clip_frames::shown_in(&swf, def)
+}
+
+/// the clips nested in the one `def` draws, one level below the placements `sub` leads to, and how
+/// many frames the clip `sub` leads to has.
+pub fn package_nested(dir: &Path, def: &ssf2_converter::clip_frames::ClipDef, sub: &[(u16, u16)]) -> Result<(usize, Vec<ssf2_converter::clip_frames::Nested>)> {
+    require(dir, "nestedClips")?;
+    let swf = ssf2_converter::ssf::decompress(&std::fs::read(source_package(dir)?)?)?;
+    ssf2_converter::clip_frames::nested_in(&swf, def, sub)
+}
+
+/// every clip brought into the library, by its folder: what it draws and how it is set to play.
+/// kept in `peptide.json`, so a change to how one plays draws it again from the package.
+pub fn clip_defs(dir: &Path) -> std::collections::BTreeMap<String, ssf2_converter::clip_frames::ClipDef> {
+    serde_json::from_value(tag(dir)["clips"].clone()).unwrap_or_default()
+}
+
+/// keep how the clip in `folder` is drawn.
+pub fn set_clip_def(dir: &Path, folder: &str, def: &ssf2_converter::clip_frames::ClipDef) -> Result<()> {
+    let mut t = tag(dir);
+    if !t.is_object() { bail!("{TAG} did not read"); }
+    t["clips"][folder] = serde_json::to_value(def)?;
+    std::fs::write(dir.join(TAG), serde_json::to_string_pretty(&t)?)?;
+    Ok(())
+}
+
+pub fn for_ssf2(project: &Path) -> Result<Ssf2Package> {
+    let dir = project.parent().ok_or_else(|| anyhow!("the project has no folder"))?;
+    if native_of(dir) != Native::Ssf2 { bail!("{} is not a project native to SSF2: it publishes for Fraymakers", project.display()); }
+    let source = dir.join(tag(dir)["source"].as_str().ok_or_else(|| anyhow!("{TAG} names no source package"))?);
+    let name = source.file_name().ok_or_else(|| anyhow!("the source package has no name"))?;
+    let out_dir = dir.join("build/ssf2");
+    let out = out_dir.join(name);
+    let mut stats = Vec::new();
+    files_under(&stats_dir(dir), &mut stats);
+    stats.retain(|f| f.extension().is_some_and(|x| x == "json"));
+    let fighters: Vec<String> = stats.iter().filter_map(|f| f.file_stem().and_then(|s| s.to_str()).map(str::to_string)).collect();
+    let mut inputs = stats.clone();
+    inputs.push(source.clone());
+    // (and how its clips are set to play)
+    inputs.push(dir.join(TAG));
+    let stamp = stamp_of(&inputs);
+    let report = out_dir.join("written.json");
+    if out.exists() && std::fs::read_to_string(out_dir.join("stamp")).ok().as_deref() == Some(stamp.as_str()) {
+        let written = std::fs::read_to_string(&report).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).map(|v| ssf2_converter::declared_write::Written {
+            changed: v["changed"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(str::to_string)).collect(),
+            not_written: v["not_written"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(str::to_string)).collect(),
+        }).unwrap_or_default();
+        let played = std::fs::read_to_string(&report).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok())
+            .and_then(|v| serde_json::from_value(v["played"].clone()).ok()).unwrap_or_default();
+        return Ok(Ssf2Package { path: out, written, played, made: false });
+    }
+    let raw = std::fs::read(&source)?;
+    let mut swf = ssf2_converter::ssf::decompress(&raw)?;
+    let mut written = ssf2_converter::declared_write::Written::default();
+    for (file, fighter) in stats.iter().zip(&fighters) {
+        let want: ssf2_converter::declared::Declared = serde_json::from_str(&std::fs::read_to_string(file)?).with_context(|| format!("reading {}", file.display()))?;
+        let (next, w) = ssf2_converter::declared_write::write_into(&swf, fighter, &want)?;
+        if !w.changed.is_empty() { swf = next; }
+        written.changed.extend(w.changed);
+        written.not_written.extend(w.not_written);
+    }
+    // (what was written is read back the way an import reads it: a value that did not take is an error, not a quiet miss)
+    if !written.changed.is_empty() {
+        for (file, fighter) in stats.iter().zip(&fighters) {
+            let want: ssf2_converter::declared::Declared = serde_json::from_str(&std::fs::read_to_string(file)?)?;
+            let got = ssf2_converter::declared_write::read_from(&swf, fighter)?;
+            let (want, got) = (serde_json::to_value(&want)?, serde_json::to_value(&got)?);
+            for path in written.changed.iter() {
+                let at = |v: &Value| path.split('.').try_fold(v, |v, k| v.get(k).or_else(|| k.parse::<usize>().ok().and_then(|i| v.get(i)))).cloned();
+                let w = at(&want).or_else(|| at(&want.get("stats").cloned().map(|s| json!({ "stats": s["values"].clone() })).unwrap_or(Value::Null)));
+                let g = at(&got).or_else(|| at(&got.get("stats").cloned().map(|s| json!({ "stats": s["values"].clone() })).unwrap_or(Value::Null)));
+                if w.is_none() || g.is_none() { bail!("{path}: not found reading the package back (wanted {w:?}, read {g:?})"); }
+                if w.as_ref().and_then(Value::as_f64).or_else(|| w.as_ref().and_then(Value::as_bool).map(|b| b as u8 as f64)) != g.as_ref().and_then(Value::as_f64).or_else(|| g.as_ref().and_then(Value::as_bool).map(|b| b as u8 as f64)) {
+                    bail!("{path}: written as {w:?} but the package reads {g:?}");
+                }
+            }
+        }
+    }
+    // its clips, played as the project sets them
+    let defs: Vec<ssf2_converter::clip_frames::ClipDef> = clip_defs(dir).into_values().collect();
+    let (swf, played) = ssf2_converter::clip_write::write_plays(&swf, &defs).context("setting how the package's clips play")?;
+    // (nothing changed: the package as it came, byte for byte)
+    let bytes = if written.changed.is_empty() && played.is_empty() { raw } else { ssf2_converter::ssf::rewrap(&raw, &swf) };
+    std::fs::create_dir_all(&out_dir)?;
+    std::fs::write(&out, bytes)?;
+    let mut said = serde_json::to_value(&written)?;
+    said["played"] = json!(played);
+    std::fs::write(&report, serde_json::to_string_pretty(&said)?)?;
+    std::fs::write(out_dir.join("stamp"), &stamp)?;
+    Ok(Ssf2Package { path: out, written, played, made: true })
+}
+
+/// a project native to SSF2 exported: its package, built as `for_ssf2` builds it, put in the
+/// project's `export` folder under the package's own name.
+pub fn export_ssf(project: &Path) -> Result<(PathBuf, Ssf2Package)> {
+    let built = for_ssf2(project)?;
+    let dir = project.parent().ok_or_else(|| anyhow!("the project has no folder"))?.join("export");
+    std::fs::create_dir_all(&dir)?;
+    let at = dir.join(built.path.file_name().ok_or_else(|| anyhow!("the package has no name"))?);
+    std::fs::copy(&built.path, &at)?;
+    Ok((at, built))
+}
+
 pub fn for_fraymakers(project: &Path) -> Result<PathBuf> {
     let dir = project.parent().ok_or_else(|| anyhow!("the project has no folder"))?;
     if native_of(dir) != Native::Ssf2 { return Ok(project.to_path_buf()); }
@@ -152,10 +360,7 @@ pub fn for_fraymakers(project: &Path) -> Result<PathBuf> {
     // (the translation is of the package's code and of the stats the project holds: it is done again when either changes)
     let mut inputs = vec![source.clone()];
     files_under(&stats_dir(dir), &mut inputs);
-    inputs.sort();
-    let stamp = inputs.iter().map(|f| format!("{}:{}:{}", f.display(), f.metadata().map(|m| m.len()).unwrap_or(0),
-        f.metadata().and_then(|m| m.modified()).ok().and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_millis())))
-        .chain([env!("CARGO_PKG_VERSION").to_string()]).collect::<Vec<_>>().join("|");
+    let stamp = stamp_of(&inputs);
     if std::fs::read_to_string(translated.join("stamp")).ok().as_deref() != Some(stamp.as_str()) {
         let _ = std::fs::remove_dir_all(&translated);
         let mut opts = ConvertOptions::new(&source);
@@ -193,6 +398,24 @@ pub fn for_fraymakers(project: &Path) -> Result<PathBuf> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_editor_builds_only_what_the_format_a_project_is_kept_in_can_carry() {
+        let table = super::publish_features();
+        assert!(table.contains_key("fraymakers") && table.contains_key("ssf2"), "both engines listed: {table:?}");
+        let keys: Vec<Vec<&String>> = table.values().map(|f| f.keys().collect()).collect();
+        assert!(keys.windows(2).all(|w| w[0] == w[1]), "every engine says yes or no to every feature: {table:?}");
+        let dir = std::env::temp_dir().join(format!("peptide-can-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // a Fraymakers project: no nested clips
+        assert_eq!(super::can(&dir)["nestedClips"], false);
+        assert!(super::require(&dir, "nestedClips").is_err());
+        // a project kept as an SSF2 package: nested clips are the package's own
+        std::fs::write(dir.join(super::TAG), r#"{ "native": "ssf2", "source": "source/a.ssf" }"#).unwrap();
+        assert_eq!(super::can(&dir)["nestedClips"], true);
+        assert!(super::require(&dir, "nestedClips").is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     use super::*;
 
     #[test]

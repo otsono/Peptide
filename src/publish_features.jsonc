@@ -1,0 +1,23 @@
+// what each format a project can be kept in is able to carry: a Fraymakers project's files, or an
+// SSF2 package (a swf).
+//
+// the editor offers to build a thing only when the open project's own format has it
+// (`native_project::can`, `edCan` on the page), and the library refuses it otherwise
+// (`native_project::require`). so nothing gets made in a project that its format cannot publish.
+// a feature a format's list leaves out is one it does not have.
+//
+// add a row here when the formats turn out to differ, before building the feature.
+{
+  "fraymakers": {
+    // a clip inside a clip, each playing its own timeline. Fraymakers files hold pictures on
+    // layers, so there a clip can only be its frames, what it nests drawn into them
+    "nestedClips": false,
+    // blending a picture with what is under it (multiply, screen...). the scripting api has no
+    // blend modes, so a converter bakes them into the art
+    "blendModes": false
+  },
+  "ssf2": {
+    "nestedClips": true,
+    "blendModes": true
+  }
+}

@@ -74,6 +74,12 @@ class PeptideInterp {
         });
         v.set("rawSet", function(o:Dynamic, name:String, value:Dynamic) { Reflect.setProperty(o, name, value); });
         // a class of the game by its full name: how a prelude script reaches the engine
+        // a developer's method timers (PEPTIDE_PROFILE)
+        v.set("profReport", profReport);
+        v.set("profReset", profReset);
+        v.set("ftStart", ftStart);
+        v.set("filtersReport", filtersReport);
+        v.set("ftReport", ftReport);
         v.set("lookup", function(name:String):Dynamic {
             return try flash.system.ApplicationDomain.currentDomain.getDefinition(name) catch (e:Dynamic) null;
         });
@@ -173,9 +179,10 @@ class PeptideInterp {
                 once = settlesInOnePass(palette);
                 untyped settled[palette] = once;
             }
-            if (once != true) return false;
-            if (untyped recoloured[picture] == palette) return true;
+            if (once != true) { if (profCalls != null) prof("recolour: palette does not settle", 0); return false; }
+            if (untyped recoloured[picture] == palette) { if (profCalls != null) prof("recolour: skipped", 0); return true; }
             untyped recoloured[picture] = palette;
+            if (profCalls != null) prof("recolour: done fresh", 0);
             return false;
         } catch (e:Dynamic) {
             return false;
@@ -197,6 +204,7 @@ class PeptideInterp {
 
     // pictures were put back to their first colours: nothing is known about any of them
     public static function recolourReset():Void {
+        if (profCalls != null) prof("recolour: reset", 0);
         recoloured = null;
     }
 
@@ -205,6 +213,118 @@ class PeptideInterp {
     public static function groundOptions():Dynamic {
         if (groundAsk == null) groundAsk = {};
         return groundAsk;
+    }
+
+    // a developer's timers (PEPTIDE_PROFILE): calls and milliseconds by method, since the last reset
+    static var profCalls:Map<String, Int>;
+    static var profMs:Map<String, Float>;
+    static var profFrom:Int = 0;
+    static var profFirst:Map<String, Int>;
+    static var profLast:Map<String, Int>;
+    public static function prof(id:String, ms:Float):Void {
+        if (profCalls == null) { profCalls = new Map(); profMs = new Map(); profFrom = flash.Lib.getTimer(); }
+        // (measuring memory: a collection during the call reads as a large drop, not a cost of it)
+        if (ms < -100000) { prof(id + " (collected during)", 0); return; }
+        var n = profCalls.get(id);
+        profCalls.set(id, n == null ? 1 : n + 1);
+        var now = flash.Lib.getTimer();
+        if (profFirst == null) { profFirst = new Map(); profLast = new Map(); }
+        if (!profFirst.exists(id)) profFirst.set(id, now);
+        profLast.set(id, now);
+        var t = profMs.get(id);
+        profMs.set(id, t == null ? ms : t + ms);
+    }
+    public static function profReset():Void { profCalls = null; profMs = null; profFirst = null; profLast = null; }
+    // "id calls ms" a line, most time first, and the time since the reset
+    public static function profReport():String {
+        if (profCalls == null) return "nothing timed";
+        var ids = [for (k in profMs.keys()) k];
+        ids.sort(function(a, b) return profMs.get(b) > profMs.get(a) ? 1 : (profMs.get(b) < profMs.get(a) ? -1 : 0));
+        var out = ["over " + (flash.Lib.getTimer() - profFrom) + " ms"];
+        for (k in ids) out.push(k + " " + profCalls.get(k) + " " + Math.round(profMs.get(k))
+            + (profFirst != null && profFirst.exists(k) ? " first " + (profFirst.get(k) - profFrom) + " last " + (profLast.get(k) - profFrom) : ""));
+        return out.join("\n");
+    }
+
+    // a developer's frame clock: how long each frame took, start to start, drawing included
+    static var ftList:Array<Int>;
+    static var ftLast:Int = 0;
+    // the game's own stage (this library's root is never put on it)
+    static function gameStage():Dynamic {
+        var main:Dynamic = try flash.system.ApplicationDomain.currentDomain.getDefinition("com.mcleodgaming.ssf2.Main") catch (e:Dynamic) null;
+        return main != null && main.Root != null ? main.Root.stage : null;
+    }
+    public static function ftStart():String {
+        var st:Dynamic = gameStage();
+        if (st == null) return "no stage";
+        ftList = [];
+        ftLast = flash.Lib.getTimer();
+        st.addEventListener(flash.events.Event.ENTER_FRAME, ftTick);
+        return "started";
+    }
+    // memory each frame too: a frame where it dropped is one the collector ran in
+    static var ftMem:Array<Float>;
+    static function ftTick(_:Dynamic):Void {
+        var t = flash.Lib.getTimer();
+        ftList.push(t - ftLast);
+        if (ftMem == null) ftMem = [];
+        ftMem.push(flash.system.System.totalMemoryNumber);
+        ftLast = t;
+    }
+    // frames, mean, 50/90/99th, worst, and how many took past 33 ms (a 30 fps frame) and 50 ms
+    public static function ftReport():String {
+        var st:Dynamic = gameStage();
+        if (st != null) st.removeEventListener(flash.events.Event.ENTER_FRAME, ftTick);
+        if (ftList == null || ftList.length < 2) return "no frames";
+        var l = ftList.slice(1);
+        var sum = 0.0;
+        for (x in l) sum += x;
+        var s = l.copy();
+        s.sort(function(a, b) return a - b);
+        var at = function(p:Float) return s[Std.int(Math.min(s.length - 1, Math.floor(p * s.length)))];
+        var over33 = 0, over50 = 0;
+        for (x in l) { if (x > 33) over33++; if (x > 50) over50++; }
+        // the slow frames (past 25 ms): how long, and how much memory changed in that frame
+        var slow = [];
+        var gcAll = 0, gcSlow = 0, allocSum = 0.0, allocN = 0;
+        for (i in 1...ftList.length) {
+            var d = ftMem[i] - ftMem[i - 1];
+            if (d < -1000000) gcAll++; else { allocSum += d; allocN++; }
+            if (ftList[i] > 25) { slow.push(ftList[i] + "ms/" + Math.round(d / 1048576) + "MB"); if (d < -1000000) gcSlow++; }
+        }
+        var tail = " | memory drops (collections) " + gcAll + ", of them in slow frames " + gcSlow
+            + " | grows " + Math.round(allocSum / Math.max(1, allocN) / 1024) + " KB a frame | slow: " + slow.join(" ");
+        ftMem = null;
+        return "frames " + l.length + " mean " + Math.round(sum / l.length * 100) / 100 + " p50 " + at(0.5) + " p90 " + at(0.9)
+            + " p99 " + at(0.99) + " max " + s[s.length - 1] + " over33 " + over33 + " over50 " + over50 + tail;
+    }
+
+    // a developer's look at the display tree: every object carrying filters, by its path of
+    // names, the filters' kinds, whether it is cached as a bitmap, and how many there are
+    public static function filtersReport():String {
+        var st:Dynamic = gameStage();
+        if (st == null) return "no stage";
+        var found = new Map<String, Int>();
+        var total = 0, objects = 0;
+        function walk(o:Dynamic, path:String, depth:Int) {
+            objects++;
+            var f:Array<Dynamic> = try o.filters catch (e:Dynamic) null;
+            if (f != null && f.length > 0) {
+                var kinds = [for (x in f) Type.getClassName(Type.getClass(x)).split(".").pop()];
+                var key = path + " [" + kinds.join(",") + (o.cacheAsBitmap ? " cached" : "") + (o.visible ? "" : " hidden") + "]";
+                found.set(key, (found.exists(key) ? found.get(key) : 0) + 1);
+                total++;
+            }
+            var n:Int = try o.numChildren catch (e:Dynamic) 0;
+            if (depth < 12) for (i in 0...n) {
+                var c:Dynamic = try o.getChildAt(i) catch (e:Dynamic) null;
+                if (c != null) walk(c, path + "/" + (c.name == null ? "?" : c.name), depth + 1);
+            }
+        }
+        walk(st, "", 0);
+        var out = ["objects " + objects + ", filtered " + total];
+        for (k in found.keys()) out.push(found.get(k) + "x " + k);
+        return out.join("\n");
     }
 
     static function main() {}

@@ -2044,6 +2044,29 @@ pub fn extract_class_methods(abc: &AbcFile, class_name: &str) -> BTreeMap<String
 /// `docs/path2_unification_plan.md` §1: strip `get`, lowercase, compare
 /// — no camelCase splitting, no underscore handling beyond preservation.
 /// Returns the bundle method's body and the original method name.
+/// what a fighter declares as numbers, read the way `extract_character` reads it: from its bundle
+/// (`Main::get<X>()`), else the attack and stats objects anywhere in the block. what a project
+/// native to SSF2 keeps as its stats file, and what an export of one writes back.
+pub(crate) fn declared_sources(abc: &AbcFile, char_name: &str)
+    -> (BTreeMap<String, AttackData>, BTreeMap<String, ProjectileData>, Option<CharStats>)
+{
+    let (mut attacks, mut projectiles, mut stats) = (BTreeMap::new(), BTreeMap::new(), None);
+    if let Some((body, _)) = find_bundle_method(abc, char_name) {
+        attacks = extract_attack_objects(&body.bytecode, abc);
+        projectiles = extract_projectile_objects(&body.bytecode, abc);
+        stats = extract_ssf2_stats(&body.bytecode, abc);
+    }
+    if attacks.is_empty() {
+        for body in &abc.method_bodies {
+            for (name, data) in extract_attack_objects(&body.bytecode, abc) { attacks.entry(name).or_insert(data); }
+        }
+    }
+    if stats.is_none() {
+        stats = abc.method_bodies.iter().find_map(|b| extract_stats_from_body(&b.bytecode, abc));
+    }
+    (attacks, projectiles, stats)
+}
+
 pub fn find_bundle_method<'a>(abc: &'a AbcFile, char_name: &str)
     -> Option<(&'a MethodBody, String)>
 {
@@ -4665,7 +4688,7 @@ fn read_u30_at(data: &[u8], i: &mut usize) -> Option<u32> {
 }
 
 /// Is this string an SSF2 attack/move name?
-fn is_attack_name(s: &str) -> bool {
+pub(crate) fn is_attack_name(s: &str) -> bool {
     matches!(s, 
         "a" | "a_tilt" | "a_forward" | "a_forward_tilt" | "a_up_tilt" | "a_down_tilt" |
         "crouch_attack" | "a_forwardsmash" | "a_up" | "a_down" |
