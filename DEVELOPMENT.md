@@ -437,8 +437,11 @@ the home screen's corner, and the connection sits over the test page's side. the
   its signature; a constant field's value; anything new added) and keeps the rest, its constructor
   too unless the file states one. so a file holds only what it changes. a new `override` takes
   the signature of what it overrides; a member a class under it already has (not as an override)
-  is refused, as the game would refuse it. a class the package hasn't is added.
-  `crates/as3c/tests/transplant_packages.rs` puts a change into every fighter and stage package of the
+  is refused, as the game would refuse it. a class the package hasn't is added. the classes the
+  import shows (`library/scripts/Source`, `.hx` files whose `.meta` says `as3`) count too: the
+  import keeps each as it wrote it (`source/classes`), and an edited one is cut to the members
+  that read differently (`as3c::changed_members`), so an untouched class leaves the package as it
+  came. `crates/as3c/tests/transplant_packages.rs` puts a change into every fighter and stage package of the
   installed game and runs it there. this runs before the plugins, so they start from the code as edited.
 - **SSF2 frame scripts** -- each animation of a project native to SSF2 shows a clip of its package,
   and its frame script layer holds that clip's own frame code, in ActionScript (the layer's
@@ -455,6 +458,32 @@ the home screen's corner, and the connection sits over the test page's side. the
   read and write the calls the package's own frame code makes (`SHS` entries with `lang: "as3"`); a projectile named the package's way finds its entity by `contentNames`. the
   package's numbers are its art's own units (a fighter there is drawn at 1), so its handles sit where
   the game puts things: a fired projectile's x already turns with the fighter, an effect's does not.
+- **SSF2 boxes** -- a project native to SSF2 keeps, from its import, every box layer as it was made
+  and, for each of its frames, the clip frame it shows and the placement of its box there: the clip,
+  the depth, the shape, its matrix, where the clip is placed and the animation's shift
+  (`ssf2_converter::box_map`, in `source/boxes.json`; a project imported before that has its package
+  converted again for it, once). a layer cut out of another (a projectile's label) keeps the frames
+  it was cut from; a box layer the package has no box for (the converter's own) is kept as it was,
+  so only an edit to it is said. publishing compares each layer frame by frame with how it was
+  imported:
+  - a changed box is the change from the old box to the new one in its own frame (FrayTools turns
+    a box about its pivot), carried back through the clip's placement, the shift and a turned
+    throw's mirror, and applied to the placement's matrix on that clip frame
+  - a box gone takes the placement off that frame; a box put on a frame that had none places the
+    layer's shape there, sized by how the layer's other boxes come from their placements (an
+    upright one first)
+  - a new layer is placed as a new instance named the way the package names its kind
+    (`attackBox2`), shaped after a box of that kind, on the clip its animation shows
+  - `box_map::write` changes only those frames: the frames after get back what the clip had. an
+    untouched layer writes nothing, and two layers that go back to one placement on one frame have
+    to agree.
+- **SSF2 colours** -- a project native to SSF2 keeps its palettes as imported (`source/palettes.json`).
+  a costume colour that differs is written into a copy of the game's costume table, the archive
+  the import read the costumes from (`ssf2_converter::costume_write`), the same way a stat is: every
+  number of the table's code tagged, the table read again as an import reads it, and each colour
+  given its new number on the instruction that pushed it, then read back. every other fighter's
+  costumes stay as they were. the copy goes beside the package under the game's own name for the
+  table (`export/`), and Live puts it in place of the game's (`ssf2::live_swap`).
 - **SSF2 Live on a project's package** -- the session is started with the package in the slot the
   game's inventory names for that fighter, in the game's own container (`ssf2::live_swap`). the
   game reads packages as it starts, and builds every match from what it read then: a kept game

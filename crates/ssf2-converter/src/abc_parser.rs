@@ -4783,6 +4783,8 @@ pub fn scan_all_costume_methods(abc: &AbcFile) -> BTreeMap<String, Vec<CostumeDa
 struct CostumeVisitor {
     per_char: BTreeMap<String, Vec<CostumeData>>,
     alt_counters: BTreeMap<String, usize>,
+    /// each costume's colours and replacements as the code pushed them, beside `per_char`'s
+    numbers: BTreeMap<String, Vec<(Vec<f64>, Vec<f64>)>>,
 }
 
 impl AbcVisitor for CostumeVisitor {
@@ -4820,6 +4822,7 @@ impl AbcVisitor for CostumeVisitor {
                     *alt_n += 1;
                     format!("Alt {}", alt_n)
                 };
+                self.numbers.entry(char_key.clone()).or_default().push((stackval_arr_to_f64(ps.get("colors")), stackval_arr_to_f64(ps.get("replacements"))));
                 self.per_char.entry(char_key).or_default()
                     .push(CostumeData { name: costume_name, colors, replacements, team });
             }
@@ -4833,6 +4836,7 @@ impl AbcVisitor for CostumeVisitor {
             }).collect();
             if colors.len() >= 4 {
                 let char_key = current_char.clone().unwrap_or_else(|| "unknown".to_string());
+                self.numbers.entry(char_key.clone()).or_default().push((vec![], vec![]));
                 self.per_char.entry(char_key).or_default()
                     .push(CostumeData { name: name.clone(), colors, replacements: vec![], team: false });
             }
@@ -4851,13 +4855,38 @@ fn stackval_arr_to_u32(v: Option<&StackVal>) -> Vec<u32> {
     }
 }
 
-fn decode_costume_objects(code: &[u8], abc: &AbcFile) -> BTreeMap<String, Vec<CostumeData>> {
-    let mut v = CostumeVisitor {
-        per_char: BTreeMap::new(),
-        alt_counters: BTreeMap::new(),
-    };
+fn stackval_arr_to_f64(v: Option<&StackVal>) -> Vec<f64> {
+    match v {
+        Some(StackVal::Arr(arr)) => arr.iter().filter_map(|x| if let StackVal::Num(n) = x { Some(*n) } else { None }).collect(),
+        _ => vec![],
+    }
+}
+
+fn costume_visit(code: &[u8], abc: &AbcFile) -> CostumeVisitor {
+    let mut v = CostumeVisitor { per_char: BTreeMap::new(), alt_counters: BTreeMap::new(), numbers: BTreeMap::new() };
     scan_method(code, abc, &mut v);
-    v.per_char
+    v
+}
+
+fn decode_costume_objects(code: &[u8], abc: &AbcFile) -> BTreeMap<String, Vec<CostumeData>> {
+    costume_visit(code, abc).per_char
+}
+
+/// a costume as `scan_all_costume_methods` reads it, and the numbers its colours and replacements
+/// were pushed as (before they are made colours of)
+pub type CostumeNumbers = (CostumeData, Vec<f64>, Vec<f64>);
+
+/// every fighter's costumes as `scan_all_costume_methods` reads them, each with its numbers
+pub fn scan_costume_numbers(abc: &AbcFile) -> BTreeMap<String, Vec<CostumeNumbers>> {
+    let mut out: BTreeMap<String, Vec<CostumeNumbers>> = BTreeMap::new();
+    for body in &abc.method_bodies {
+        let mut v = costume_visit(&body.bytecode, abc);
+        for (k, list) in v.per_char {
+            let nums = v.numbers.remove(&k).unwrap_or_default();
+            for (c, (cs, rs)) in list.into_iter().zip(nums) { out.entry(k.clone()).or_default().push((c, cs, rs)); }
+        }
+    }
+    out
 }
 
 // ─── Tests ───────────────────────────────────────────────────────────────────

@@ -698,7 +698,7 @@ fn hscript_structural_problem(src: &str) -> Option<String> {
 /// methods (the installed game keeps it in a numbered DAT archive). Found by what the archive
 /// holds, never by its number, and remembered per directory so a roster of conversions scans
 /// once.
-fn costume_source_near(dir: &Path) -> Option<PathBuf> {
+pub fn costume_source_near(dir: &Path) -> Option<PathBuf> {
     let named = dir.join("misc.ssf");
     if named.exists() { return Some(named) }
     let key = {
