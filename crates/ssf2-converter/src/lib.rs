@@ -84,7 +84,7 @@ pub mod sound_extractor;
 pub mod api_mappings;
 pub mod mappings;
 pub mod project;
-pub mod fraytools_transform;
+pub mod entity_transform;
 pub mod fm_placement;
 pub mod vector_raster;
 pub mod physics_sim;

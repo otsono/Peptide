@@ -120,8 +120,8 @@ the gait it declares and drives every move off the engine's per-frame trace. eve
 is how to look closer when a gate fails.
 
 ```bash
-# the .fra the engine loads is built by FrayTools. ALWAYS re-export after regenerating:
-peptide export --project "$(pwd)/characters/<id>/<id>.fraytools"
+# the engine loads the published .fra. ALWAYS re-pack after regenerating:
+peptide pack --project "$(pwd)/characters/<id>/<id>.fraytools"
 peptide session --char <id>,<id>     # boots FM; out.log streams ANIM/SCRIPTERR
 ```
 
@@ -176,8 +176,8 @@ tools/verify.py corpus --chars           # every fighter, when a change touches 
 
 ## known gotchas (character-side)
 
-- the engine loads the FrayTools-published `.fra`, not the converter's source output;
-  regenerating without re-exporting tests stale code.
+- the engine loads the published `.fra`, not the converter's source output;
+  regenerating without re-packing tests stale code.
 - frame scripts read the main Script's vars by bare name; a frame-script "Unknown variable"
   error means the main Script has a parse error upstream.
 - SSF2 `setXSpeed` is facing-relative; keep it 1:1 (mapping it to a world-space velocity

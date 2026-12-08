@@ -27,14 +27,14 @@ enum Ev {
     /// Where the game window is: `(x, y, w, h, window)`. The overlay is kept inside that area and
     /// restacked directly above that window, so it rides the game's z-order instead of floating
     /// over every app. macOS sends the window's bounds in screen points with its window number;
-    /// Windows sends its client area in pixels with its handle. Not sent on Linux.
-    #[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
+    /// Windows sends its client area in pixels with its handle, and Linux its area in pixels with
+    /// its X window.
     Follow(f64, f64, f64, f64, i64),
     /// What the page asks for: `ready`, `grab`, `move <dx> <dy>`, `size <dw> <dh>`, `done`,
     /// `collapse`, `expand`, `close`.
     Ui(String),
     /// The game is minimized: the overlay is hidden until it is back.
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     Hide,
     /// The overlay is done (its game or its session is gone): leave through the event loop.
     #[cfg(windows)]
@@ -152,7 +152,7 @@ impl Layout {
 /// How many of the game area's units one of the layout's is: the area comes in pixels on Windows,
 /// and in the same points the layout is in everywhere else.
 fn unit(window: &tao::window::Window) -> f64 {
-    if cfg!(windows) { window.scale_factor() } else { 1.0 }
+    if cfg!(any(windows, target_os = "linux")) { window.scale_factor() } else { 1.0 }
 }
 
 /// Put the overlay where its layout says: inside the game's area and just above the game's
@@ -169,14 +169,20 @@ fn place(window: &tao::window::Window, layout: Layout, game: Option<(f64, f64, f
     let (x, y, w, h) = (gx + at.x * u, gy + at.y * u, at.size().0 * u, at.size().1 * u);
     #[cfg(windows)]
     win::place_over_game(window, (x.round() as i32, y.round() as i32, w.round() as i32, h.round() as i32), game_window as isize);
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
     {
         window.set_outer_position(LogicalPosition::new(x, y));
         window.set_inner_size(LogicalSize::new(w, h));
-        #[cfg(target_os = "macos")]
         order_above_game(window, game_window);
-        #[cfg(not(target_os = "macos"))]
+    }
+    // (the X server's pixels; the window manager keeps it above the game, which it is told it belongs to)
+    #[cfg(target_os = "linux")]
+    {
+        use tao::dpi::{PhysicalPosition, PhysicalSize};
         let _ = game_window;
+        window.set_outer_position(PhysicalPosition::new(x.round() as i32, y.round() as i32));
+        window.set_inner_size(PhysicalSize::new(w.round().max(1.0) as u32, h.round().max(1.0) as u32));
+        window.set_visible(true);
     }
 }
 
@@ -202,7 +208,7 @@ impl Drop for OverlayGuard {
 }
 
 /// Spawn the overlay for a debug session, tailing `logp`. Engine-agnostic: BOTH the
-/// Fraymakers (`bridge`) and SSF2 (`ssf2_bridge`) sessions call this with their own log
+/// Fraymakers (`link`) and SSF2 (`ssf2_link`) sessions call this with their own log
 /// path, so the host-facing overlay feature is shared, not bolted onto one engine. Returns
 /// None when disabled (`--no-overlay` / `PEPTIDE_OVERLAY=0`) or if spawn fails — the overlay
 /// is cosmetic and must never take a session down. The child also watchdogs `--parent`, so
@@ -256,16 +262,18 @@ static OWNERS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new())
 /// Is `owner` (a window's owning app or process name, lowercased) one this overlay follows? An
 /// exact process name (`hl`) or a name containing the word (`Fraymakers`, `SSF2-patched`). NOT
 /// "peptide": that is our own overlay window, which would self-attach and drift.
-#[cfg(any(target_os = "macos", windows))]
 fn owner_wanted(owner: &str) -> bool {
     let want = OWNERS.lock().unwrap_or_else(|e| e.into_inner());
     want.iter().any(|w| owner == *w || (w.len() > 2 && owner.contains(w.as_str())))
 }
 
 pub fn run(args: &[String]) -> std::io::Result<()> {
+    // (through X11 on Linux, as the app runs, so the game's window can be found and followed under Wayland too)
+    #[cfg(target_os = "linux")]
+    crate::gui::apply_default_linux_env_vars();
     let log_path = arg_val(args, "--log")
         .map(PathBuf::from)
-        .unwrap_or_else(|| crate::bridge::default_session_dir().join("out.log"));
+        .unwrap_or_else(|| crate::engine_link::default_session_dir().join("out.log"));
     // which game window this overlay belongs over: the owner names its session named, so two
     // sessions with both games open each follow their own
     let owners = arg_val(args, "--owners").unwrap_or_else(|| "fraymakers,hl".to_string());
@@ -296,6 +304,12 @@ pub fn run(args: &[String]) -> std::io::Result<()> {
             // a display-only HUD: no taskbar button, and never the active window
             .with_skip_taskbar(true)
             .with_focusable(false)
+    };
+    // (a display-only HUD on Linux too: no taskbar entry)
+    #[cfg(target_os = "linux")]
+    let builder = {
+        use tao::platform::unix::WindowBuilderExtUnix;
+        builder.with_skip_taskbar(true)
     };
     let window = builder
         .with_title(TITLE)
@@ -458,6 +472,17 @@ pub fn run(args: &[String]) -> std::io::Result<()> {
         });
     }
 
+    // The same attachment on Linux, through the X server. Each change to the game's window is an
+    // event there (moved, resized, minimized, closed), so the overlay waits on those rather than
+    // polling; only before the game has a window, and for a moment after it closes one, is the
+    // window list read again as it changes.
+    #[cfg(target_os = "linux")]
+    {
+        let proxy = proxy.clone();
+        let me = lx::own_window(&window);
+        std::thread::spawn(move || lx::follow(me, &proxy));
+    }
+
     // Watchdog: when the spawning session dies (incl. SIGKILL, where its Drop guard never
     // runs), tear the overlay down too so no orphaned window is left floating.
     if let Some(parent) = arg_val(args, "--parent").and_then(|p| p.parse::<u32>().ok()) {
@@ -512,6 +537,8 @@ pub fn run(args: &[String]) -> std::io::Result<()> {
             }
             #[cfg(windows)]
             Event::UserEvent(Ev::Hide) => win::hide(&window),
+            #[cfg(target_os = "linux")]
+            Event::UserEvent(Ev::Hide) => window.set_visible(false),
             #[cfg(windows)]
             Event::UserEvent(Ev::Quit) => {
                 *control_flow = ControlFlow::Exit;
@@ -811,6 +838,126 @@ mod win {
     pub fn hide(window: &tao::window::Window) {
         let flags = SWP_HIDEWINDOW | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
         unsafe { SetWindowPos(window.hwnd() as HWND, null_mut(), 0, 0, 0, 0, flags) };
+    }
+}
+
+/// The game's window on Linux, through the X server: the one the window manager lists whose
+/// program is one this overlay follows (by its process's name or the file it was started from).
+#[cfg(target_os = "linux")]
+mod lx {
+    use super::Ev;
+    use x11rb::connection::Connection;
+    use x11rb::protocol::xproto::{AtomEnum, ChangeWindowAttributesAux, ConnectionExt as _, EventMask, MapState, PropMode, Window};
+    use x11rb::protocol::Event;
+    use x11rb::rust_connection::RustConnection;
+    use x11rb::wrapper::ConnectionExt as _;
+
+    /// The overlay's own window as the X server knows it.
+    pub fn own_window(window: &tao::window::Window) -> Option<Window> {
+        use gtk::glib::Cast;
+        use gtk::prelude::WidgetExt;
+        use tao::platform::unix::WindowExtUnix;
+        let gdk = window.gtk_window().window()?;
+        Some(gdk.downcast::<gdkx11::X11Window>().ok()?.xid() as Window)
+    }
+
+    fn atom(conn: &RustConnection, name: &str) -> Option<u32> {
+        Some(conn.intern_atom(false, name.as_bytes()).ok()?.reply().ok()?.atom)
+    }
+
+    /// The program that owns `w`, lowercased: its process's name and the file it was started from.
+    fn owner(conn: &RustConnection, w: Window, pid_atom: u32) -> Option<(String, String)> {
+        let pid = conn.get_property(false, w, pid_atom, AtomEnum::CARDINAL, 0, 1).ok()?.reply().ok()?.value32()?.next()?;
+        if pid == std::process::id() {
+            return None;
+        }
+        let comm = std::fs::read_to_string(format!("/proc/{pid}/comm")).unwrap_or_default().trim().to_lowercase();
+        let exe = std::fs::read_link(format!("/proc/{pid}/exe")).ok().and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_lowercase())).unwrap_or_default();
+        Some((comm, exe))
+    }
+
+    /// The game's window: the topmost one listed whose program this overlay follows.
+    fn find(conn: &RustConnection, root: Window) -> Option<Window> {
+        let pid_atom = atom(conn, "_NET_WM_PID")?;
+        let list = atom(conn, "_NET_CLIENT_LIST_STACKING")?;
+        let windows: Vec<u32> = conn.get_property(false, root, list, AtomEnum::WINDOW, 0, 4096).ok()?.reply().ok()?.value32()?.collect();
+        // (the stacking list runs from the bottom up)
+        windows.into_iter().rev().find(|&w| owner(conn, w, pid_atom).is_some_and(|(comm, exe)| super::owner_wanted(&comm) || super::owner_wanted(&exe)))
+    }
+
+    /// Where the game's window is on the screen, in pixels; None when it is not shown (minimized).
+    /// Err when it is gone.
+    fn area(conn: &RustConnection, root: Window, w: Window) -> Result<Option<(f64, f64, f64, f64)>, ()> {
+        let attrs = conn.get_window_attributes(w).map_err(|_| ())?.reply().map_err(|_| ())?;
+        if attrs.map_state != MapState::VIEWABLE {
+            return Ok(None);
+        }
+        let g = conn.get_geometry(w).map_err(|_| ())?.reply().map_err(|_| ())?;
+        let on = conn.translate_coordinates(w, root, 0, 0).map_err(|_| ())?.reply().map_err(|_| ())?;
+        Ok(Some((on.dst_x as f64, on.dst_y as f64, g.width as f64, g.height as f64)))
+    }
+
+    /// Follow the game's window for as long as there is one, telling the event loop where it is.
+    pub fn follow(me: Option<Window>, proxy: &tao::event_loop::EventLoopProxy<Ev>) {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        use std::sync::Arc;
+        let Ok((conn, screen)) = x11rb::connect(None) else { return };
+        let Some(root) = conn.setup().roots.get(screen).map(|s| s.root) else { return };
+        // (the window list changing is how a game's window appearing is seen)
+        let _ = conn.change_window_attributes(root, &ChangeWindowAttributesAux::new().event_mask(EventMask::PROPERTY_CHANGE));
+        let _ = conn.flush();
+        // (counts each time a window is taken up: a game whose window closes has a moment to make it again, and the
+        // overlay leaves only if, by then, it has not)
+        let taken = Arc::new(AtomicU64::new(0));
+        let mut game: Option<Window> = None;
+        loop {
+            if game.is_none() {
+                if let Some(w) = find(&conn, root) {
+                    // (its moves, sizes, minimizing and closing come as events from here on; and the window manager
+                    // keeps a window that says it belongs to another just above it)
+                    let _ = conn.change_window_attributes(w, &ChangeWindowAttributesAux::new().event_mask(EventMask::STRUCTURE_NOTIFY));
+                    if let Some(me) = me {
+                        let _ = conn.change_property32(PropMode::REPLACE, me, AtomEnum::WM_TRANSIENT_FOR, AtomEnum::WINDOW, &[w]);
+                    }
+                    let _ = conn.flush();
+                    game = Some(w);
+                    taken.fetch_add(1, Ordering::SeqCst);
+                }
+            }
+            let mut lost = false;
+            if let Some(w) = game {
+                let sent = match area(&conn, root, w) {
+                    Ok(Some((x, y, wd, ht))) => proxy.send_event(Ev::Follow(x, y, wd, ht, w as i64)),
+                    Ok(None) => proxy.send_event(Ev::Hide),
+                    Err(()) => {
+                        lost = true;
+                        Ok(())
+                    }
+                };
+                if sent.is_err() {
+                    return;
+                }
+            }
+            // what changes next: the game's window, or the window list (every event queued is looked at: one look at
+            // the window then answers them all)
+            let Ok(first) = conn.wait_for_event() else { return };
+            let mut events = vec![first];
+            while let Ok(Some(e)) = conn.poll_for_event() {
+                events.push(e);
+            }
+            lost |= events.iter().any(|e| matches!(e, Event::DestroyNotify(d) if Some(d.window) == game));
+            if lost {
+                game = None;
+                // (the one wait here is the game's grace to make its window again: nothing says it will not)
+                let (proxy, taken, was) = (proxy.clone(), taken.clone(), taken.load(Ordering::SeqCst));
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_secs(2));
+                    if taken.load(Ordering::SeqCst) == was {
+                        super::leave(&proxy);
+                    }
+                });
+            }
+        }
     }
 }
 
