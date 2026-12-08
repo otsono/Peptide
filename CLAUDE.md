@@ -116,6 +116,14 @@ their packages itself. see [`README.md`](README.md) for the pitch.
   one home (status/TODOs live in `docs/STATUS.md`, the format reference in `AGENT_CONTEXT.md`),
   so link across docs instead of restating. prefer a table or list over a paragraph when it
   carries the same info shorter. if a sentence doesn't change what the reader does, delete it.
+- **UI text is a name, not an explanation.** menu items, buttons, tooltips and dialog titles
+  name the command in Title Case, the way a Mac app would: "Copy Path", "Reload", "Show
+  Positions", never "Copy its path", "Read the files again", "Show where everyone is". a
+  tooltip is the control's name plus its shortcut, at most five words, never a sentence about
+  how it works or when to use it. dialog bodies say what will happen in one short sentence.
+  no chatty or roundabout phrasing ("put it back in the box", "what the mode gives"), no
+  colon-and-gloss labels ("Draft: drawn here, at once"). (tooltips and menu labels enforced by
+  `crates/ssf2-converter/tests/conventions.rs`.)
 - **a plugin has two halves, and a change to one is made to the other.** `plugins/<name>/` holds a
   Fraymakers half (`fraymakers/`, hscript a project's library takes as is) and an SSF2 half
   (`ssf2/`, ActionScript that `crates/as3c` compiles into a package as it is published). they are

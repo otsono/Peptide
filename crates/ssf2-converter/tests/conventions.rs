@@ -435,3 +435,28 @@ fn no_shared_code_in_the_writers_strings() {
     }
     assert!(bad.is_empty(), "named Haxe functions in the writer's strings:\n{}", bad.join("\n"));
 }
+
+/// UI text names the command, it doesn't explain it (CLAUDE.md "UI text is a name"). so in the
+/// editor page every fixed tooltip is at most five words and every fixed menu label is Title
+/// Case. text built at runtime (a name, a count) is not checked.
+#[test]
+fn editor_text_names_its_commands() {
+    let page = std::fs::read_to_string(repo_root().join("src/peptide_ui.html")).unwrap();
+    let small = ["a", "an", "and", "as", "at", "by", "for", "from", "in", "into", "of", "on", "or", "per", "the", "to", "with", "hscript"];
+    let mut bad = Vec::new();
+    let tip = regex::Regex::new(r#"\btitle=(?:"([^"]*)"|'([^']*)')"#).unwrap();
+    for c in tip.captures_iter(&page) {
+        let v = c.get(1).or(c.get(2)).unwrap().as_str();
+        if v.contains('+') || v.contains("${") { continue }
+        if v.split_whitespace().count() > 5 { bad.push(format!("tooltip over five words: {v}")) }
+    }
+    let label = regex::Regex::new(r#"\blabel:\s*"([^"]+)""#).unwrap();
+    let word = regex::Regex::new(r"[A-Za-z][\w']*").unwrap();
+    for c in label.captures_iter(&page) {
+        let v = &c[1];
+        if word.find_iter(v).any(|w| w.as_str().starts_with(|ch: char| ch.is_ascii_lowercase()) && !small.contains(&w.as_str())) {
+            bad.push(format!("menu label not in Title Case: {v}"));
+        }
+    }
+    assert!(bad.is_empty(), "editor text that explains instead of naming:\n{}", bad.join("\n"));
+}

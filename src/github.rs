@@ -125,13 +125,9 @@ pub fn sign_out() { if let Some(p) = auth_path() { let _ = std::fs::remove_file(
 
 fn client_id() -> String { std::env::var("PEPTIDE_GITHUB_CLIENT_ID").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| CLIENT_ID.to_string()) }
 
-/// whether this build can sign in (it needs the oauth app's client id)
-pub fn can_sign_in() -> bool { !client_id().is_empty() }
-
 /// sign in with github. `code` is told the code to paste and the page to paste it on. returns the account's name
 pub fn sign_in(code: impl Fn(&str, &str)) -> Result<String, String> {
     let id = client_id();
-    if id.is_empty() { return Err("this build of peptide has no github app to sign in with".into()) }
     let form = |url: &str, fields: &[(&str, &str)]| -> Result<Value, String> {
         let body: String = fields.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join("&");
         let cfg = format!("url = \"{url}\"\nrequest = \"POST\"\nsilent\nshow-error\nproto = \"=https\"\nmax-time = 30\nuser-agent = \"peptide\"\nheader = \"Accept: application/json\"\ndata = \"{body}\"\n");
@@ -533,7 +529,7 @@ pub fn status(dirs: &[PathBuf]) -> Value {
         (key(d), json!({ "link": link(d), "synced": commit, "name": repo_name(&d.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()) }))
     }).collect();
     json!({ "login": a.as_ref().and_then(|a| a["login"].as_str()), "name": a.as_ref().map(|a| a["name"].clone()), "avatar": a.as_ref().map(|a| a["avatar"].clone()),
-            "ready": can_sign_in(), "prefs": prefs(), "projects": projects })
+            "prefs": prefs(), "projects": projects })
 }
 
 #[cfg(test)]

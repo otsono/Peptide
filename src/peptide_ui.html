@@ -1896,9 +1896,9 @@
         <div class="home-mark">P</div>
         <h1 class="home-word">Peptide</h1>
         <div class="home-go">
-          <button class="home-pill primary" onclick="homeOpen()" title="Open a .fraytools project in the editor"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v1H3zM3 10h18l-2 9H5z"/></svg>Open Project…</button>
-          <button class="home-pill" onclick="screenGo('convert')" title="Turn an SSF2 .ssf into a project"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v11M7 10l5 5 5-5M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>Import from SSF2</button>
-          <button class="home-pill" onclick="goConsole()" title="Run the project in Fraymakers or SSF2 and drive the match"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4l13 8-13 8z"/></svg>Test Project</button>
+          <button class="home-pill primary" onclick="homeOpen()" title="Open Project"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v1H3zM3 10h18l-2 9H5z"/></svg>Open Project…</button>
+          <button class="home-pill" onclick="screenGo('convert')" title="Import from SSF2"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v11M7 10l5 5 5-5M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>Import from SSF2</button>
+          <button class="home-pill" onclick="goConsole()" title="Test Project"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4l13 8-13 8z"/></svg>Test Project</button>
         </div>
       </div>
     </div>
@@ -1915,16 +1915,16 @@
         </div>
         <div class="tb-title"><b id="stage-title"></b></div>
       </div>
-      <div class="tb-seg" title="Whose camera the backgrounds pan with">
+      <div class="tb-seg" title="Camera">
         <button id="stage-eng-ssf2" class="tv-seg on" onclick="stageSetEngine('ssf2')">SSF2</button>
         <button id="stage-eng-fm" class="tv-seg" onclick="stageSetEngine('fraymakers')">Fraymakers</button>
       </div>
       <div class="tb-trail">
         <span id="stage-status" class="tv-status"></span>
         <div class="tb-group">
-          <button class="tv-ic" onclick="stageAddTarget()" title="Add a camera target (drag it on the stage)"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></svg></button>
-          <button class="tv-ic" onclick="stageClearTargets()" title="Clear the camera targets"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
-          <button class="tv-ic" id="stage-info-btn" onclick="stageInfoToggle()" title="The engine's camera numbers"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.01"/></svg></button>
+          <button class="tv-ic" onclick="stageAddTarget()" title="Add Camera Target"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></svg></button>
+          <button class="tv-ic" onclick="stageClearTargets()" title="Clear Camera Targets"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+          <button class="tv-ic" id="stage-info-btn" onclick="stageInfoToggle()" title="Camera Values"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.01"/></svg></button>
         </div>
       </div>
     </div>
@@ -1948,20 +1948,20 @@
         <button class="btn-sm app-menu" onmousedown="event.preventDefault()" onclick="appMenu(this,'file')">File</button>
         <button class="btn-sm app-menu" onmousedown="event.preventDefault()" onclick="appMenu(this,'edit')">Edit</button>
       </div>
-      <div class="tb-seg" title="Who draws the trail: this page, at once, or the game itself (the first time starts it in the background, about 20 seconds)">
+      <div class="tb-seg" title="Draft or Game">
               <button id="trail-src-draft" class="tv-seg on" onclick="trailSource(false)">Draft</button>
               <button id="trail-src-game" class="tv-seg" onclick="trailSource(true)">Game</button>
-              <button id="trail-src-live" class="tv-seg" style="display:none" onclick="trailSource('live')" title="The move played for real, over and over: the game's own physics on a blank stage, with a second fighter to hit (what is saved, not what is unsaved)">Live</button>
+              <button id="trail-src-live" class="tv-seg" style="display:none" onclick="trailSource('live')" title="Play in Game">Live</button>
       </div>
       <div class="tb-trail">
         <div class="tb-group">
               <button id="trail-zoom-out" class="tv-ic" style="display:none;" onclick="trailZoom(-1)" title="Smaller frames"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/></svg></button>
               <button id="trail-zoom-in" class="tv-ic" style="display:none;" onclick="trailZoom(1)" title="Larger frames"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
-              <button id="trail-tiles" class="tv-ic" onclick="trailToggleTiles()" title="Every frame side by side"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="7" height="7" rx="1.5"/><rect x="14" y="4" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="6" rx="1.5"/><rect x="14" y="14" width="7" height="6" rx="1.5"/></svg></button>
-              <button id="trail-onion" class="tv-ic" onclick="trailToggleOnion()" title="Onion skin: the frames before and after, faint"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="12" r="6"/><circle cx="15" cy="12" r="6"/></svg></button>
+              <button id="trail-tiles" class="tv-ic" onclick="trailToggleTiles()" title="Every Frame"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="7" height="7" rx="1.5"/><rect x="14" y="4" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="6" rx="1.5"/><rect x="14" y="14" width="7" height="6" rx="1.5"/></svg></button>
+              <button id="trail-onion" class="tv-ic" onclick="trailToggleOnion()" title="Onion Skin"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="12" r="6"/><circle cx="15" cy="12" r="6"/></svg></button>
               <button id="trail-grid" class="tv-ic on" onclick="trailToggleGrid()" title="Grid"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h16v16H4zM4 9.33h16M4 14.67h16M9.33 4v16M14.67 4v16"/></svg></button>
           <button id="trail-view" class="tv-ic" onclick="trailViewMenu(this)" title="Panels"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4.5" width="18" height="15" rx="3"/><path d="M14.5 4.5v15M3 14h11.5"/></svg></button>
-          <button class="tv-ic" onclick="appGuard(trailReload)" title="Read the project's files again (after editing them elsewhere)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/></svg></button>
+          <button class="tv-ic" onclick="appGuard(trailReload)" title="Reload"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/></svg></button>
         </div>
         <div id="app-acts" class="app-acts" style="display:none;">
       <span class="tb-group acts-hist">
@@ -1978,8 +1978,8 @@
     </div>
     <div id="ph-rail" class="ph-rail glass-float">
       <button class="tv-ic" data-r="undo" onclick="histUndo()" title="Undo"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 7L4 12l5 5M4 12h10a6 6 0 0 1 0 12h-2" transform="translate(0,-4)"/></svg></button>
-      <button class="tv-ic" data-r="layer" onclick="const r=this.getBoundingClientRect(); edLayerMenu({ clientX:r.left, clientY:r.top })" title="New layer"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="6" width="16" height="12" rx="2"/><path d="M12 9v6M9 12h6"/></svg></button>
-      <button class="tv-ic" data-r="onion" onclick="trailToggleOnion(); phRailSync()" title="Onion skin"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="12" r="6"/><circle cx="15" cy="12" r="6"/></svg></button>
+      <button class="tv-ic" data-r="layer" onclick="const r=this.getBoundingClientRect(); edLayerMenu({ clientX:r.left, clientY:r.top })" title="New Layer"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="6" width="16" height="12" rx="2"/><path d="M12 9v6M9 12h6"/></svg></button>
+      <button class="tv-ic" data-r="onion" onclick="trailToggleOnion(); phRailSync()" title="Onion Skin"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="12" r="6"/><circle cx="15" cy="12" r="6"/></svg></button>
       <button class="tv-ic" data-r="grid" onclick="trailToggleGrid(); phRailSync()" title="Grid"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h16v16H4zM4 9.33h16M4 14.67h16M9.33 4v16M14.67 4v16"/></svg></button>
       <button class="tv-ic" data-r="line" data-st onclick="PH.line=!PH.line; phRailSync()" title="Draw a platform"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 15h16"/><circle cx="4" cy="15" r="2"/><circle cx="20" cy="15" r="2"/></svg></button>
       <button class="tv-ic" data-r="tilt" data-st onclick="phTilt()" title="Tilt to look around"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="3" width="10" height="18" rx="2" transform="rotate(-15 12 12)"/></svg></button>
@@ -1996,7 +1996,7 @@
             <canvas id="trail-stage" data-ctx="stage"></canvas>
             <div class="tv-corner zmc"><span class="zm" data-zoom="stage"><button onclick="zoomStep('stage',-1)" title="Smaller (Ctrl + scroll)">−</button><button class="pct" onclick="zoomStep('stage',0)" title="Back to 100%">100%</button><button onclick="zoomStep('stage',1)" title="Larger (Ctrl + scroll)">+</button></span></div>
             <div id="trail-live-strip" class="tv-strip">
-              <button id="live-loop" class="tv-ic on" onclick="liveLoop()" title="Loop the move. Click the game to play the fighter yourself"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M17 2l3 3-3 3M4 11V9a4 4 0 0 1 4-4h12M7 22l-3-3 3-3M20 13v2a4 4 0 0 1-4 4H4"/></svg></button>
+              <button id="live-loop" class="tv-ic on" onclick="liveLoop()" title="Loop"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M17 2l3 3-3 3M4 11V9a4 4 0 0 1 4-4h12M7 22l-3-3 3-3M20 13v2a4 4 0 0 1-4 4H4"/></svg></button>
               <button id="live-rec" class="tv-ic fm-roll" onclick="liveRec()"></button>
               <span class="sep"></span>
               <button id="live-boxes" class="tv-ic fm-only" onclick="liveOptSet('boxes', !liveOpts().boxes)" title="Collision boxes"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="9" width="10" height="11" rx="1"/><rect x="11" y="4" width="9" height="8" rx="1"/></svg></button>
@@ -2018,9 +2018,9 @@
     <div id="dk-solo"></div>
     <div id="dk-hold" style="display:none;">
       <section class="dk-pane" data-pane="library" data-ctx="pane">
-        <header class="dk-bar" title="Drag a tab to move that panel, the bar to move them all: onto a highlighted line to dock, onto another panel's tabs to join them, anywhere else to float. Double-click to pop out or put back">
+        <header class="dk-bar" title="Drag to Dock">
           <div class="dk-tabs"></div><span class="spacer"></span>
-          <button class="dk-b" data-act="pop" title="Pop out into its own window, or put it back"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4H5a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4M13 4h7v7M20 4l-9 9"/></svg></button>
+          <button class="dk-b" data-act="pop" title="Pop Out"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4H5a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4M13 4h7v7M20 4l-9 9"/></svg></button>
         </header>
         <div class="dk-in tv-lib">
         <input id="trail-lib-find" class="l-input" placeholder="Find a file" oninput="trailTree()">
@@ -2029,9 +2029,9 @@
         <i class="dk-rs e"></i><i class="dk-rs w"></i><i class="dk-rs s"></i><i class="dk-rs se"></i><i class="dk-rs sw"></i>
       </section>
       <section class="dk-pane" data-pane="animations" data-ctx="pane">
-        <header class="dk-bar" title="Drag a tab to move that panel, the bar to move them all: onto a highlighted line to dock, onto another panel's tabs to join them, anywhere else to float. Double-click to pop out or put back">
+        <header class="dk-bar" title="Drag to Dock">
           <div class="dk-tabs"></div><span class="spacer"></span>
-          <button class="dk-b" data-act="pop" title="Pop out into its own window, or put it back"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4H5a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4M13 4h7v7M20 4l-9 9"/></svg></button>
+          <button class="dk-b" data-act="pop" title="Pop Out"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4H5a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4M13 4h7v7M20 4l-9 9"/></svg></button>
         </header>
         <div class="dk-in tv-lib">
         <input id="trail-anim-find" class="l-input" placeholder="Find an animation" oninput="trailLibrary()">
@@ -2041,9 +2041,9 @@
         <i class="dk-rs e"></i><i class="dk-rs w"></i><i class="dk-rs s"></i><i class="dk-rs se"></i><i class="dk-rs sw"></i>
       </section>
       <section class="dk-pane" data-pane="timeline" data-ctx="pane">
-        <header class="dk-bar" title="Drag a tab to move that panel, the bar to move them all: onto a highlighted line to dock, onto another panel's tabs to join them, anywhere else to float. Double-click to pop out or put back">
+        <header class="dk-bar" title="Drag to Dock">
           <div class="dk-tabs"></div><span class="spacer"></span>
-          <button class="dk-b" data-act="pop" title="Pop out into its own window, or put it back"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4H5a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4M13 4h7v7M20 4l-9 9"/></svg></button>
+          <button class="dk-b" data-act="pop" title="Pop Out"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4H5a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4M13 4h7v7M20 4l-9 9"/></svg></button>
         </header>
         <div class="dk-in tv-time-pane">
           <div class="tv-row">
@@ -2052,18 +2052,18 @@
             <button class="tv-ic" onclick="trailSeek(TRAIL.frame+1)" title="One frame on"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6l8 6-8 6V6zM18 6v12"/></svg></button>
             <span id="trail-time-label" class="tv-clock"></span>
             <span class="spacer"></span>
-            <button class="tv-ic" onclick="const r=this.getBoundingClientRect(); edLayerMenu({ clientX:r.left, clientY:r.bottom+4 })" title="New layer"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
+            <button class="tv-ic" onclick="const r=this.getBoundingClientRect(); edLayerMenu({ clientX:r.left, clientY:r.bottom+4 })" title="New Layer"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
             <span class="zm" data-zoom="timeline"><button onclick="zoomStep('timeline',-1)" title="Smaller (Ctrl + scroll)">−</button><button class="pct" onclick="zoomStep('timeline',0)" title="Back to 100%">100%</button><button onclick="zoomStep('timeline',1)" title="Larger (Ctrl + scroll)">+</button></span>
-            <button id="trail-rate" class="tv-fps" onclick="trailRate()" title="How fast Play runs. The game runs 60 a second">60 fps</button>
+            <button id="trail-rate" class="tv-fps" onclick="trailRate()" title="Playback Speed">60 fps</button>
           </div>
           <div id="trail-lanes" class="tv-lanes"></div>
         </div>
         <i class="dk-rs e"></i><i class="dk-rs w"></i><i class="dk-rs s"></i><i class="dk-rs se"></i><i class="dk-rs sw"></i>
       </section>
       <section class="dk-pane" data-pane="props" data-ctx="pane">
-        <header class="dk-bar" title="Drag a tab to move that panel, the bar to move them all: onto a highlighted line to dock, onto another panel's tabs to join them, anywhere else to float. Double-click to pop out or put back">
+        <header class="dk-bar" title="Drag to Dock">
           <div class="dk-tabs"></div><span class="spacer"></span>
-          <button class="dk-b" data-act="pop" title="Pop out into its own window, or put it back"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4H5a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4M13 4h7v7M20 4l-9 9"/></svg></button>
+          <button class="dk-b" data-act="pop" title="Pop Out"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4H5a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4M13 4h7v7M20 4l-9 9"/></svg></button>
         </header>
         <div id="trail-ins" class="dk-in tv-ins">
         <div class="tv-row" style="margin:8px 10px 0 16px;">
@@ -2075,7 +2075,7 @@
           <div id="trail-vars"></div>
           <div id="trail-info"></div>
           <div id="trail-prev" class="ed-anim-only" style="display:none;"><div class="l-label">Preview</div>
-          <div class="tv-row" style="margin-top:0;" title="How far the fighter moves each frame in the draft, in game units: across, down. A run or a dash needs it">
+          <div class="tv-row" style="margin-top:0;" title="Draft Movement (x, y)">
             <span class="tv-sub" style="flex:1;margin:0;">Fighter moves each frame</span>
             <input id="trail-vx" class="tv-select tv-num" type="number" value="0" step="1" onchange="trailMove()">
             <input id="trail-vy" class="tv-select tv-num" type="number" value="0" step="1" onchange="trailMove()">
@@ -2085,18 +2085,18 @@
         <i class="dk-rs e"></i><i class="dk-rs w"></i><i class="dk-rs s"></i><i class="dk-rs se"></i><i class="dk-rs sw"></i>
       </section>
       <section class="dk-pane" data-pane="script" data-ctx="pane">
-        <header class="dk-bar" title="Drag a tab to move that panel, the bar to move them all: onto a highlighted line to dock, onto another panel's tabs to join them, anywhere else to float. Double-click to pop out or put back">
+        <header class="dk-bar" title="Drag to Dock">
           <div class="dk-tabs"></div><span class="spacer"></span>
-          <button class="dk-b" data-act="pop" title="Pop out into its own window, or put it back"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4H5a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4M13 4h7v7M20 4l-9 9"/></svg></button>
+          <button class="dk-b" data-act="pop" title="Pop Out"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4H5a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4M13 4h7v7M20 4l-9 9"/></svg></button>
         </header>
         <div class="dk-in">
         <div id="trail-code" class="tv-code">
           <div class="tv-row" style="margin-top:0;">
             <select id="trail-code-pick" class="tv-select" style="flex:1;" onchange="trailCodePick(this.value)"></select>
             <span id="fx-seg" class="fx-seg" style="display:none;"><button id="fx-seg-fields" class="tv-seg" onclick="fxView('fields')">Fields</button><button id="fx-seg-script" class="tv-seg" onclick="fxView('script')">Script</button></span>
-            <button id="trail-code-run" class="inj-act primary" onclick="trailCodeRun()" title="Redraw with this code. Nothing is written. Ctrl or Cmd + Enter">Run</button>
-            <button class="inj-act quiet" onclick="trailCodeRevert()" title="Back to what the file says">Revert</button>
-            <button id="trail-code-max" class="tv-ic" onclick="codeMax()" title="Full screen (Esc to come back)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button>
+            <button id="trail-code-run" class="inj-act primary" onclick="trailCodeRun()" title="Preview (Ctrl/⌘ + Enter)">Run</button>
+            <button class="inj-act quiet" onclick="trailCodeRevert()" title="Revert">Revert</button>
+            <button id="trail-code-max" class="tv-ic" onclick="codeMax()" title="Full Screen (Esc)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button>
             <span class="zm" data-zoom="script"><button onclick="zoomStep('script',-1)" title="Smaller (Ctrl + scroll)">−</button><button class="pct" onclick="zoomStep('script',0)" title="Back to 100%">100%</button><button onclick="zoomStep('script',1)" title="Larger (Ctrl + scroll)">+</button></span>
           </div>
           <div id="trail-code-note" class="tv-note"></div>
@@ -2113,15 +2113,15 @@
           <div id="hx-ed" class="hx-ed"><div id="hx-gut" class="hx-gut"></div><div class="hx-box"><pre id="hx-hl" class="hx-hl" aria-hidden="true"></pre>
             <textarea id="trail-code-text" spellcheck="false" autocapitalize="off" autocomplete="off" wrap="off" onkeydown="trailCodeKey(event)" oninput="trailCodeNote(); hxTyped()" onscroll="hxPaint(); if(HX.pop) hxPopDraw()"
               onclick="if(event.metaKey||event.ctrlKey){ hxDefine(this.selectionStart); } hxMoved()" onkeyup="hxMoved()" onblur="hxPopShut(); hxTipShut()" onmousemove="hxHover(event)" onmouseleave="hxTipShut()"></textarea></div></div>
-          <div class="hx-foot"><div id="hx-sig" class="hx-sig"></div><button id="hx-sum" class="hx-sum" onclick="dkToggle('console')" title="What the check found. Click to show or hide the Console"></button></div>
+          <div class="hx-foot"><div id="hx-sig" class="hx-sig"></div><button id="hx-sum" class="hx-sum" onclick="dkToggle('console')" title="Problems"></button></div>
         </div>
         </div>
         <i class="dk-rs e"></i><i class="dk-rs w"></i><i class="dk-rs s"></i><i class="dk-rs se"></i><i class="dk-rs sw"></i>
       </section>
       <section class="dk-pane" data-pane="console" data-ctx="pane">
-        <header class="dk-bar" title="Drag a tab to move that panel, the bar to move them all: onto a highlighted line to dock, onto another panel's tabs to join them, anywhere else to float. Double-click to pop out or put back">
+        <header class="dk-bar" title="Drag to Dock">
           <div class="dk-tabs"></div><span class="spacer"></span>
-          <button class="dk-b" data-act="pop" title="Pop out into its own window, or put it back"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4H5a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4M13 4h7v7M20 4l-9 9"/></svg></button>
+          <button class="dk-b" data-act="pop" title="Pop Out"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4H5a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4M13 4h7v7M20 4l-9 9"/></svg></button>
         </header>
         <div class="dk-in">
           <div id="hx-probs" class="hx-probs"></div>
@@ -2129,9 +2129,9 @@
         <i class="dk-rs e"></i><i class="dk-rs w"></i><i class="dk-rs s"></i><i class="dk-rs se"></i><i class="dk-rs sw"></i>
       </section>
       <section class="dk-pane" data-pane="palette" data-ctx="pane">
-        <header class="dk-bar" title="Drag a tab to move that panel, the bar to move them all: onto a highlighted line to dock, onto another panel's tabs to join them, anywhere else to float. Double-click to pop out or put back">
+        <header class="dk-bar" title="Drag to Dock">
           <div class="dk-tabs"></div><span class="spacer"></span>
-          <button class="dk-b" data-act="pop" title="Pop out into its own window, or put it back"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4H5a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4M13 4h7v7M20 4l-9 9"/></svg></button>
+          <button class="dk-b" data-act="pop" title="Pop Out"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4H5a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4M13 4h7v7M20 4l-9 9"/></svg></button>
         </header>
         <div class="dk-in">
           <div id="pal-view" class="pal-view"><canvas id="pal-cv"></canvas>
@@ -2152,20 +2152,20 @@
 
       <div class="wiz-step active" data-step="welcome">
         <h2>Welcome to Peptide</h2>
-        <p>A few folders and you're set. What could be found already is filled in.</p>
+        <p>Detected folders are filled in.</p>
       </div>
 
       <div class="wiz-step" data-step="engines">
         <h2>Game locations</h2>
         <div class="wiz-field">
-          <label class="wiz-label" title="The Fraymakers game folder in your Steam library (it holds hlboot.dat)">Fraymakers <span class="badge" id="b-fray">–</span></label>
+          <label class="wiz-label" title="Fraymakers Folder">Fraymakers <span class="badge" id="b-fray">–</span></label>
           <div class="inrow">
             <input id="s-fraymakers" placeholder="…/Steam/steamapps/common/Fraymakers" />
             <button class="btn-sm" onclick="pickDir('s-fraymakers')">Browse…</button>
           </div>
         </div>
         <div class="wiz-field">
-          <label class="wiz-label" title="The Super Smash Flash 2 app. With it set, the test page drives SSF2 too">SSF2 <span class="badge" id="b-ssf2">–</span> <span class="opt">optional</span></label>
+          <label class="wiz-label" title="SSF2 App">SSF2 <span class="badge" id="b-ssf2">–</span> <span class="opt">optional</span></label>
           <div class="inrow">
             <input id="s-ssf2" placeholder="/Applications/SSF2.app (or the executable)" />
             <button class="btn-sm" onclick="pickFile('s-ssf2')">Browse…</button>
@@ -2174,7 +2174,7 @@
       </div>
 
       <div class="wiz-step" data-step="output">
-        <h2 title="Where converted characters are written, and where projects are looked for">Project folder</h2>
+        <h2 title="Projects Folder">Project folder</h2>
         <div class="inrow">
           <input id="s-output" placeholder="./characters" />
           <button class="btn-sm" onclick="pickDir('s-output')">Browse…</button>
@@ -2200,7 +2200,7 @@
 
       <div class="wiz-actions">
         <button class="btn-ghost" id="wiz-reset" onclick="resetSetup()"
-                title="Clear saved settings and start setup over">Reset to defaults</button>
+                title="Reset Settings">Reset to defaults</button>
         <span class="wiz-spacer"></span>
         <button class="btn-ghost" id="wiz-back" onclick="wizBack()">Back</button>
         <button class="btn-primary" id="wiz-next" onclick="wizNext()">Next</button>
@@ -2214,16 +2214,16 @@
     <div class="wrap">
       <h1>SSF2 → Fraymakers Converter</h1>
       <input id="c-input" type="hidden" />
-      <button class="conv-drop" id="c-drop" onclick="pickFile('c-input','ssf,swf,dat')" title="An SSF2 .ssf, .swf or .dat">
+      <button class="conv-drop" id="c-drop" onclick="pickFile('c-input','ssf,swf,dat')" title="SSF2 File">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/><path d="M12 17v-6M9 14l3-3 3 3"/></svg>
         <span class="cd-name" id="c-drop-name">Choose or drop an SSF2 file</span>
         <span class="cd-sub" id="c-drop-sub"></span>
       </button>
       <div class="field">
-        <label title="SSF2's own: kept as the package has it, translated when published. Fraymakers: translated now, to edit as Fraymakers scripts">Code</label>
+        <label title="Script Language">Code</label>
         <div class="pick-cards live-cards" id="c-native">
-          <button class="pick-card active" data-native="ssf2" onclick="convNative('ssf2')" title="Kept as the package has it. Translated when published for Fraymakers"><span class="pc-name">SSF2's own</span></button>
-          <button class="pick-card" data-native="fraymakers" onclick="convNative('fraymakers')" title="Translated now, to be edited as Fraymakers scripts"><span class="pc-name">Fraymakers</span></button>
+          <button class="pick-card active" data-native="ssf2" onclick="convNative('ssf2')" title="Keep ActionScript"><span class="pc-name">SSF2's own</span></button>
+          <button class="pick-card" data-native="fraymakers" onclick="convNative('fraymakers')" title="Convert to hscript"><span class="pc-name">Fraymakers</span></button>
         </div>
       </div>
       <div class="field">
@@ -2236,27 +2236,27 @@
       <details class="conv-more">
         <summary>More</summary>
         <div class="field">
-          <label title="Picks one fighter from a package that declares several. It doesn't rename">Fighter</label>
-          <input id="c-name" placeholder="auto-detect" title="Picks one fighter from a package that declares several. It doesn't rename" />
+          <label title="Fighter">Fighter</label>
+          <input id="c-name" placeholder="auto-detect" title="Fighter" />
         </div>
         <div class="field">
-          <label title="What the fighter goes by, and what its project is filed under">Name and id</label>
+          <label title="Name and ID">Name and id</label>
           <div class="inrow">
-            <input id="c-display" placeholder="the name it declares" title="What the fighter goes by" />
-            <input id="c-id" placeholder="auto" title="What its project is filed under" />
+            <input id="c-display" placeholder="the name it declares" title="Name" />
+            <input id="c-id" placeholder="auto" title="ID" />
           </div>
         </div>
         <div class="field">
-          <label title="Found next to the SSF2 file when left empty">misc.ssf</label>
+          <label title="Auto-detected when empty">misc.ssf</label>
           <div class="inrow">
-            <input id="c-misc" placeholder="auto-detect (…/misc.ssf)" title="Found next to the SSF2 file when left empty" />
+            <input id="c-misc" placeholder="auto-detect (…/misc.ssf)" title="Auto-detected when empty" />
             <button class="btn-sm" onclick="pickFile('c-misc','ssf,swf,dat')">Browse…</button>
           </div>
         </div>
         <div class="field">
-          <label title="The items, sounds and effects a fighter uses from the game's shared packages come from here">SSF2 game</label>
+          <label title="Shared Assets">SSF2 game</label>
           <div class="inrow">
-            <input id="c-game" placeholder="the SSF2 path in Setup" title="The items, sounds and effects a fighter uses from the game's shared packages come from here" />
+            <input id="c-game" placeholder="the SSF2 path in Setup" title="Shared Assets" />
             <button class="btn-sm" onclick="pickFile('c-game')">Browse…</button>
           </div>
         </div>
@@ -2281,12 +2281,12 @@
               title="Connection"><span class="dot"></span><span id="pilltext">Disconnected</span><svg class="pill-caret" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 10l5 5 5-5"/></svg></button>
 
     </div><button class="filepill" id="filepill" style="display:none" onclick="openLaunchModal()"
-            title="Switch the project / character to run"><svg class="filepill-ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/></svg><span id="filename">–</span></button></div>
+            title="Switch Project"><svg class="filepill-ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/></svg><span id="filename">–</span></button></div>
       <div class="test-body" id="test-side"></div>
       <div class="hits" id="hits" hidden>
         <div class="hits-h"><span class="tv-h">Hits</span><button class="tv-ic" id="hits-clear" title="Clear" onclick="hitsClear()"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
-        <div class="row"><select class="tv-select" id="hits-who" title="Whose hits taken to watch"></select><select class="tv-select" id="hits-len" title="How many frames to watch"><option value="120">120 f</option><option value="240" selected>240 f</option><option value="480">480 f</option></select></div>
-        <button class="inj-act" id="hits-go" onclick="hitsWatch()" title="Watch for hits taken, then list each one's damage and knockback">Watch</button>
+        <div class="row"><select class="tv-select" id="hits-who" title="Fighter"></select><select class="tv-select" id="hits-len" title="How many frames to watch"><option value="120">120 f</option><option value="240" selected>240 f</option><option value="480">480 f</option></select></div>
+        <button class="inj-act" id="hits-go" onclick="hitsWatch()" title="Log Hits">Watch</button>
         <div class="hits-list" id="hits-list"></div>
       </div>
     </aside>
@@ -2314,7 +2314,7 @@
   <div class="overlay" id="overlay">
     <div class="modal working" id="modal">
       <button class="modal-close" id="modal-close" onclick="dismissModal()"
-              title="Dismiss and stay in the debugger (the game stays disconnected)">×</button>
+              title="Stay Disconnected">×</button>
       <div class="bigspin"></div>
       <div class="icon" id="m-icon" aria-hidden="true"></div>
       <h2 id="m-title">Reconnecting to Fraymakers…</h2>
@@ -2400,7 +2400,7 @@
             <div class="mg-label">Stage</div>
             <div class="mg-cell mg-wide"><select id="pick-stage" onchange="pickChanged('stage')"></select><input id="pick-stage-other" placeholder="stage id" style="display:none" /></div>
           </div>
-          <label class="launch-opt" title="Keeps these fighters, assists and stage for the next launch. Unticked, they apply to this match only and the next one starts from the defaults.">
+          <label class="launch-opt">
             <input type="checkbox" id="opt-remember-picks">
             <span>Remember this match for next time</span>
           </label>
@@ -2431,7 +2431,7 @@
   <div class="overlay" id="injections-overlay">
     <div class="modal" id="injections-modal" style="max-width:980px;width:94%;text-align:left">
       <button class="modal-close" onclick="closeInjectionsModal()">×</button>
-      <h2 style="text-align:left" title="Add-ons that run inside the game, from its next launch">Injections</h2>
+      <h2 style="text-align:left" title="Injections">Injections</h2>
       <!-- a link from the marketplace asked for one: it is installed only if the person says so -->
       <div class="inj-asked" id="inj-asked" style="display:none">
         <span id="inj-asked-text"></span>
@@ -2455,7 +2455,7 @@
       </div>
       <div class="inj-foot"><span id="inj-status"></span></div>
       <div class="m-actions-row">
-        <button class="btn-ghost" onclick="ipcSend('@@injections:site')" title="The same list, on the web">Open the marketplace</button>
+        <button class="btn-ghost" onclick="ipcSend('@@injections:site')" title="Open in Browser">Open the marketplace</button>
         <button class="btn-ghost" onclick="ipcSend('@@injections:open')">Open injections folder</button>
         <button class="btn-ghost" onclick="refreshInjections()">Refresh</button>
         <button class="btn-ghost" id="inj-update-all" style="display:none" onclick="updateAllInjections()">Update all</button>
@@ -2508,7 +2508,7 @@
   // Setup is no longer a screen — it's the wizard MODAL (openSetupModal).
   const SUBTITLES = {
     home:"Fraymakers editor", convert:"SSF2 → Fraymakers",
-    console:"Test project", trail:"Editor",
+    console:"Test Project", trail:"Editor",
   };
   let consoleBooted = false; // the engine is launched lazily on first console visit
   function appTitle(){              // the window's own title: the open project in the editor and on the test page, the app's name anywhere else
@@ -2637,8 +2637,8 @@
     // a dialog on top answers first
     const card=t.closest(".inj-card");
     if(card){ const on=card.classList.contains("on"), inj=card.dataset.inj; return [{ title:inj },
-      { label:on?"Turn off":"Turn on", off:!card.dataset.installed, hint:card.dataset.installed?"":"not installed", act:()=>{ toggleInjection(inj, !on); drawInjections(); } },
-      { label:card.classList.contains("open")?"Fold away":"Show everything about it", act:()=>{ injOpen=card.classList.contains("open")?"":inj; drawInjections(); } }, { sep:1 }, { label:"Copy its id", act:()=>ctxCopy(inj) }]; }
+      { label:on?"Turn Off":"Turn On", off:!card.dataset.installed, hint:card.dataset.installed?"":"not installed", act:()=>{ toggleInjection(inj, !on); drawInjections(); } },
+      { label:card.classList.contains("open")?"Collapse":"Expand", act:()=>{ injOpen=card.classList.contains("open")?"":inj; drawInjections(); } }, { sep:1 }, { label:"Copy ID", act:()=>ctxCopy(inj) }]; }
     if(t.closest("#injections-modal")) return [{ label:"Close", act:()=>closeInjectionsModal() }];
     if(t.closest("#launch-modal")) return [{ label:"Start", act:()=>launchChosen() }, { label:"Close", act:()=>closeLaunchModal() }];
     if(t.closest("#setup-modal")) return [{ label:"Close", act:()=>closeSetupModal() }];
@@ -2646,25 +2646,25 @@
     if(id==="screen-trail") return ctxEditor(t, e);
     if(id==="screen-console"){
       const msg=t.closest(".msg"), all=()=>Array.prototype.map.call(document.querySelectorAll("#messages .msg"), m=>m.textContent).join("\n");
-      const items=[]; if(msg){ items.push({ label:"Copy this message", act:()=>ctxCopy(msg.textContent) });
-        if(msg.classList.contains("you")) items.push({ label:"Send it again", act:()=>send(msg.textContent) }, { label:"Put it back in the box", act:()=>{ const i=$("input"); i.value=msg.textContent; i.focus(); } }); }
-      items.push({ label:"Copy everything", act:()=>ctxCopy(all()) }, { sep:1 }, { label:"Run a script…", off:!connected, act:()=>batchPick() }, { label:"Start a match…", act:()=>openLaunchModal() },
-        { label:engineName==="SSF2"&&!connected?"Boot SSF2…":"Reconnect", act:()=>startReconnect() }, { label:"Show the overlay", act:()=>ipcSend("@@overlay:show") }, { label:"Disconnect", danger:true, act:()=>connMenuDisconnect() }, { sep:1 });
+      const items=[]; if(msg){ items.push({ label:"Copy Message", act:()=>ctxCopy(msg.textContent) });
+        if(msg.classList.contains("you")) items.push({ label:"Resend", act:()=>send(msg.textContent) }, { label:"Edit Again", act:()=>{ const i=$("input"); i.value=msg.textContent; i.focus(); } }); }
+      items.push({ label:"Copy All", act:()=>ctxCopy(all()) }, { sep:1 }, { label:"Run Script…", off:!connected, act:()=>batchPick() }, { label:"Start Match…", act:()=>openLaunchModal() },
+        { label:engineName==="SSF2"&&!connected?"Boot SSF2…":"Reconnect", act:()=>startReconnect() }, { label:"Show Overlay", act:()=>ipcSend("@@overlay:show") }, { label:"Disconnect", danger:true, act:()=>connMenuDisconnect() }, { sep:1 });
       return items.concat(ctxPlaces());
     }
     if(id==="screen-stage"){
-      return [{ label:"Open Stage…", act:()=>ipcSend("@@stage:open") }, { sep:1 }, { label:"Add a camera target", act:()=>stageAddTarget() }, { label:"Clear the camera targets", act:()=>stageClearTargets() }, { sep:1 },
-        { label:"Camera as SSF2 has it", on:$("stage-eng-ssf2").classList.contains("on"), act:()=>stageSetEngine("ssf2") },
-        { label:"Camera as Fraymakers has it", on:$("stage-eng-fm").classList.contains("on"), act:()=>stageSetEngine("fraymakers") }, { sep:1 }].concat(ctxPlaces());
+      return [{ label:"Open Stage…", act:()=>ipcSend("@@stage:open") }, { sep:1 }, { label:"Add Camera Target", act:()=>stageAddTarget() }, { label:"Clear Camera Targets", act:()=>stageClearTargets() }, { sep:1 },
+        { label:"SSF2 Camera", on:$("stage-eng-ssf2").classList.contains("on"), act:()=>stageSetEngine("ssf2") },
+        { label:"Fraymakers Camera", on:$("stage-eng-fm").classList.contains("on"), act:()=>stageSetEngine("fraymakers") }, { sep:1 }].concat(ctxPlaces());
     }
     const hc=t.closest(".home-card");
-    if(hc){ const path=hc.dataset.path, name=(hc.querySelector(".nm")||{}).textContent||path.split(/[\\/]/).pop(); return [{ title:name }, { label:"Open", act:()=>hc.click() }, { label:"Project Settings…", act:()=>psetOpen(path, name) }, { sep:1 }, { label:"Copy its path", act:()=>ctxCopy(path) }]; }
+    if(hc){ const path=hc.dataset.path, name=(hc.querySelector(".nm")||{}).textContent||path.split(/[\\/]/).pop(); return [{ title:name }, { label:"Open", act:()=>hc.click() }, { label:"Project Settings…", act:()=>psetOpen(path, name) }, { sep:1 }, { label:"Copy Path", act:()=>ctxCopy(path) }]; }
     if(id==="screen-home"){ const big=t.closest(".bigbtn"); return (big?[{ label:"Open", act:()=>big.click() }, { sep:1 }]:[]).concat(ctxPlaces()); }
     // the form screens: the field under the pointer, then the screen's own action
     const field=t.closest(".field"), items=[];
     if(field){ const box=field.querySelector("input"), browse=field.querySelector(".btn-sm");
       if(browse) items.push({ label:"Browse…", act:()=>browse.click() });
-      if(box) items.push({ label:"Copy what it says", off:!box.value, act:()=>ctxCopy(box.value) }, { label:"Empty it", off:!box.value, act:()=>{ box.value=""; box.dispatchEvent(new Event("input", { bubbles:true })); } }, { sep:1 }); }
+      if(box) items.push({ label:"Copy", off:!box.value, act:()=>ctxCopy(box.value) }, { label:"Clear", off:!box.value, act:()=>{ box.value=""; box.dispatchEvent(new Event("input", { bubbles:true })); } }, { sep:1 }); }
     if(id==="screen-convert") items.push({ label:"Convert", act:()=>runConvert() }, { sep:1 });
     return items.concat(ctxPlaces());
   }
@@ -2672,7 +2672,7 @@
   function ctxEditor(t, e){
     const d=TRAIL.data, now=d?trailNow():null, move=now&&now.move, file=[{ label:"Save", hint:(Object.keys(TRAIL.edits).length+Object.keys(ED.ops).length)||"", act:()=>trailSaveAll(false) },
       { label:"Export", act:()=>trailSaveAll(true) }, { label:"Publish", act:()=>appGuard(()=>runPack(d.path)) },
-      { label:"Project Settings…", act:()=>projOpen() }, { label:"Read the files again", act:()=>trailReload() }, { label:"Open Project…", act:()=>appGuard(()=>ipcSend("@@trail:open")) }];
+      { label:"Project Settings…", act:()=>projOpen() }, { label:"Reload", act:()=>trailReload() }, { label:"Open Project…", act:()=>appGuard(()=>ipcSend("@@trail:open")) }];
     if(!d) return [{ label:"Open Project…", act:()=>appGuard(()=>ipcSend("@@trail:open")) }, { sep:1 }].concat(ctxPlaces());
     const K=APP_MAC?"⌘":"Ctrl+", KS=APP_MAC?"⇧⌘":"Ctrl+Shift+", KA=APP_MAC?"⌥":"Alt+";
     const redraw=fn=>()=>{ fn(); trailVars(); trailLanes(); };
@@ -2731,34 +2731,34 @@
     if(t.id==="trail-stage"&&move){
       const hit=edStageHit(e), items=[], f0=Math.min(TRAIL.frame, move.total||1)-1; if(hit&&hit.layer){ items.push.apply(items, frameItems(hit.layer, f0).concat([{ sep:1 }], layerItems(hit.layer))); items.push({ sep:1 }); }
       else if(now.entry) items.push({ label:"Trail Settings", act:()=>edSelect({ kind:"trail", entry:TRAIL.entry }) }, { sep:1 });
-      items.push({ label:"Play this in the running game", act:()=>trailLive(false, false) }, { sep:1 });
-      items.push({ title:"Stage" }, { label:"Grid", on:TRAIL.grid, act:()=>trailToggleGrid() }, stageOpen()?{ label:"Rounded camera bounds", on:!!TRAIL.roundCam, act:()=>trailToggleRoundCam() }:null, stageOpen()?{ label:"Game camera limits", on:!!TRAIL.camLock, act:()=>trailToggleCamLock() }:null, stageOpen()?{ label:"Continue the backdrop", on:!!TRAIL.bgRun, act:()=>trailToggleBgRun() }:null, { label:"Draft: drawn here, at once", on:!TRAIL.gameOn, act:()=>trailSource(false) }, { label:"Game: drawn by the game", on:TRAIL.gameOn, act:()=>trailSource(true) },
-        { label:"Every frame side by side", on:TRAIL.tiles, act:()=>trailToggleTiles() }, { sep:1 }, { label:TRAIL.playing?"Pause":"Play", act:()=>trailPlay() }, { label:"Sounds", on:!TRAIL.mute, act:()=>{ TRAIL.mute=!TRAIL.mute; } }, { label:"Sounds inside conditions too", on:!!TRAIL.sndAll, off:!!TRAIL.mute, act:()=>{ TRAIL.sndAll=!TRAIL.sndAll; trailLanes(); if(TRAIL.playing) sndReady(); } },
-        hit?{ label:"Copy this place", hint:Math.round(hit.at[0])+", "+Math.round(hit.at[1]), act:()=>ctxCopy(Math.round(hit.at[0]*100)/100+", "+Math.round(hit.at[1]*100)/100) }:null);
+      items.push({ label:"Play in Game", act:()=>trailLive(false, false) }, { sep:1 });
+      items.push({ title:"Stage" }, { label:"Grid", on:TRAIL.grid, act:()=>trailToggleGrid() }, stageOpen()?{ label:"Rounded Camera Bounds", on:!!TRAIL.roundCam, act:()=>trailToggleRoundCam() }:null, stageOpen()?{ label:"Game Camera Limits", on:!!TRAIL.camLock, act:()=>trailToggleCamLock() }:null, stageOpen()?{ label:"Continue Backdrop", on:!!TRAIL.bgRun, act:()=>trailToggleBgRun() }:null, { label:"Draft", on:!TRAIL.gameOn, act:()=>trailSource(false) }, { label:"Game", on:TRAIL.gameOn, act:()=>trailSource(true) },
+        { label:"Every Frame", on:TRAIL.tiles, act:()=>trailToggleTiles() }, { sep:1 }, { label:TRAIL.playing?"Pause":"Play", act:()=>trailPlay() }, { label:"Sounds", on:!TRAIL.mute, act:()=>{ TRAIL.mute=!TRAIL.mute; } }, { label:"Conditional Sounds", on:!!TRAIL.sndAll, off:!!TRAIL.mute, act:()=>{ TRAIL.sndAll=!TRAIL.sndAll; trailLanes(); if(TRAIL.playing) sndReady(); } },
+        hit?{ label:"Copy Position", hint:Math.round(hit.at[0])+", "+Math.round(hit.at[1]), act:()=>ctxCopy(Math.round(hit.at[0]*100)/100+", "+Math.round(hit.at[1]*100)/100) }:null);
       return items;
     }
     const prow=t.closest(".pal-row"), ppair=t.closest(".pal-pair");
     if(prow){ const id=prow.dataset.map, p=(d.palettes||[]).find(x=>x.path===PAL.path), now2=p&&palNow(p), i=now2?now2.maps.findIndex(m=>m.id===id):-1; if(i>=0) return [{ title:now2.maps[i].name||"costume" }, { label:"Edit", act:()=>palEdit(id) }, { label:"Duplicate", act:()=>palMapAdd(id) },
-      { label:"Move up", off:i<1, act:()=>palMove("map", id, -1) }, { label:"Move down", off:i>=now2.maps.length-1, act:()=>palMove("map", id, 1) }, { sep:1 }, { label:"Delete", danger:true, off:palMapKept(now2, id), act:()=>palMapDelete(id) }]; }
+      { label:"Move Up", off:i<1, act:()=>palMove("map", id, -1) }, { label:"Move Down", off:i>=now2.maps.length-1, act:()=>palMove("map", id, 1) }, { sep:1 }, { label:"Delete", danger:true, off:palMapKept(now2, id), act:()=>palMapDelete(id) }]; }
     if(ppair){ const id=ppair.dataset.color, p=(d.palettes||[]).find(x=>x.path===PAL.path), now2=p&&palNow(p), i=now2?now2.colors.findIndex(c=>c[0]===id):-1; if(i>=0) return [{ title:now2.colors[i][2]||"colour" },
-      { label:"Move earlier", off:i<1||PAL.sorted!==false, act:()=>palMove("color", id, -1) }, { label:"Move later", off:i>=now2.colors.length-1||PAL.sorted!==false, act:()=>palMove("color", id, 1) }, { label:"Sort the file's colours this way", act:()=>palSortFile() }, { sep:1 }, { label:"Delete", danger:true, act:()=>palColorDelete(id) }]; }
+      { label:"Move Earlier", off:i<1||PAL.sorted!==false, act:()=>palMove("color", id, -1) }, { label:"Move Later", off:i>=now2.colors.length-1||PAL.sorted!==false, act:()=>palMove("color", id, 1) }, { label:"Save This Order", act:()=>palSortFile() }, { sep:1 }, { label:"Delete", danger:true, act:()=>palColorDelete(id) }]; }
     const node=t.closest(".tv-node");
     if(node){ const path=node.dataset.path, folder=node.classList.contains("tv-folder");
       const into=folder?path:path.split("/").slice(0, -1).join("/"), stem=node.dataset.kind==="entity"?path.split("/").pop().replace(/\.entity$/, ""):null, wears=stem&&!edIsStage(stem)&&edEntityPalette(stem).collection;
-      return [{ title:path.split("/").pop() }, folder?{ label:TRAIL.tree[path]?"Fold away":"Open out", act:()=>trailFold(path) }:{ label:"Open", act:()=>trailOpenFile(path, node.dataset.kind) },
-        wears?{ label:"Edit palette", act:()=>palOpenFor(stem) }:null,
+      return [{ title:path.split("/").pop() }, folder?{ label:TRAIL.tree[path]?"Collapse":"Expand", act:()=>trailFold(path) }:{ label:"Open", act:()=>trailOpenFile(path, node.dataset.kind) },
+        wears?{ label:"Edit Palette", act:()=>palOpenFor(stem) }:null,
         { sep:1 },
-        { label:"New script…", act:()=>libNew(into, false) }, { label:stem?"New entity like this…":"New entity…", act:()=>entityNew(into, stem) }, { label:"New folder…", act:()=>libNew(into, true) }, { label:"Bring in files…", act:()=>libOp({ op:"import", into:into }) }, { sep:1 },
-        { label:"Rename…", off:path==="library", act:()=>libRename(path) }, { label:"Delete…", danger:true, off:path==="library", act:()=>libDelete(path) }, { sep:1 }, { label:"Copy its path", act:()=>ctxCopy(path) }, libViewItem()]; }
-    if(t.closest("#trail-tree")&&d) return [{ label:"New script…", act:()=>libNew("library/scripts", false) }, { label:"New entity…", act:()=>entityNew("library/entities", null) }, { label:"New folder…", act:()=>libNew("library", true) }, { label:"Bring in files…", act:()=>libOp({ op:"import", into:"library" }) }, { sep:1 }, libViewItem()];
+        { label:"New Script…", act:()=>libNew(into, false) }, { label:stem?"New Entity Like This…":"New Entity…", act:()=>entityNew(into, stem) }, { label:"New Folder…", act:()=>libNew(into, true) }, { label:"Import…", act:()=>libOp({ op:"import", into:into }) }, { sep:1 },
+        { label:"Rename…", off:path==="library", act:()=>libRename(path) }, { label:"Delete…", danger:true, off:path==="library", act:()=>libDelete(path) }, { sep:1 }, { label:"Copy Path", act:()=>ctxCopy(path) }, libViewItem()]; }
+    if(t.closest("#trail-tree")&&d) return [{ label:"New Script…", act:()=>libNew("library/scripts", false) }, { label:"New Entity…", act:()=>entityNew("library/entities", null) }, { label:"New Folder…", act:()=>libNew("library", true) }, { label:"Import…", act:()=>libOp({ op:"import", into:"library" }) }, { sep:1 }, libViewItem()];
     const item=t.closest(".tv-item");
     if(item){ const name=item.dataset.name, has=(d.entries||[]).some(x=>x.move===name);
       return [{ title:name }, { label:"Open", act:()=>edOpenAnim(TRAIL.entityOpen||TRAIL.home, name) }, d.controller&&!trailKitWhyNot()?{ label:has?"Add another trail layer":"Add a trail layer", act:()=>{ trailPickAnim(name); const wait=()=>{ const n=trailNow(); if(n&&n.name===name&&n.move) trailLayerAdd(); else setTimeout(wait, 120); }; wait(); } }:null, { sep:1 },
-        { label:"New animation…", act:()=>animOp("new") }, { label:"Duplicate…", act:()=>animOp("duplicate", name) }, { label:"Rename…", act:()=>animOp("rename", name) }, { label:"Delete…", danger:true, act:()=>animOp("delete", name) }, { sep:1 }, { label:"Copy its name", act:()=>ctxCopy(name) }]; }
-    if(t.closest("#trail-lib")&&d) return [{ label:"New animation…", act:()=>animOp("new") }];
+        { label:"New Animation…", act:()=>animOp("new") }, { label:"Duplicate…", act:()=>animOp("duplicate", name) }, { label:"Rename…", act:()=>animOp("rename", name) }, { label:"Delete…", danger:true, act:()=>animOp("delete", name) }, { sep:1 }, { label:"Copy Name", act:()=>ctxCopy(name) }]; }
+    if(t.closest("#trail-lib")&&d) return [{ label:"New Animation…", act:()=>animOp("new") }];
     const row=t.closest("#trail-vars tr[data-name]");
     if(row&&now&&now.entry){ const input=row.querySelector("input, select"), key=input&&input.dataset.key, own=row.classList.contains("own");
-      if(key) return [{ title:key }, { label:"Back to what the mode gives", off:!own||key==="mode", act:()=>trailSetVar(key, "") }, { label:"Copy its value", act:()=>ctxCopy(input.value) }, { label:"Copy its name", act:()=>ctxCopy(key) }, row.title?{ sep:1 }:null, row.title?{ label:row.title, off:true }:null]; }
+      if(key) return [{ title:key }, { label:"Reset to Default", off:!own||key==="mode", act:()=>trailSetVar(key, "") }, { label:"Copy Value", act:()=>ctxCopy(input.value) }, { label:"Copy Name", act:()=>ctxCopy(key) }, row.title?{ sep:1 }:null, row.title?{ label:row.title, off:true }:null]; }
     if(t.closest("#trail-scroll")) return [{ label:"Zoom In", act:()=>trailZoom(1) }, { label:"Zoom Out", act:()=>trailZoom(-1) }, { sep:1 }, { label:"Close Sheet", act:()=>trailToggleTiles() }];
     return file.concat([{ sep:1 }], ctxPlaces());
   }
@@ -2901,7 +2901,7 @@
   // each shown panel's bar: a tab for each panel in its stack
   function dkBarsDraw(){
     Object.keys(DK.panes).forEach(id=>{ const el=DK.els[id], box=el&&el.querySelector(".dk-bar>.dk-tabs"); if(!box) return; const list=PEER.pane?[id]:dkTabs(id), k=list.join(",")+"|"+id; if(box.dataset.k===k) return; box.dataset.k=k;
-      box.innerHTML=list.map(m=>'<span class="dk-tab'+(m===id?" on":"")+'" data-tab="'+m+'"><span class="t"></span><button class="dk-b dk-x" data-act="shut" data-tab="'+m+'" title="Close this panel (View, or a right click on any panel\'s name, brings it back)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5l14 14M19 5L5 19"/></svg></button></span>').join("");
+      box.innerHTML=list.map(m=>'<span class="dk-tab'+(m===id?" on":"")+'" data-tab="'+m+'"><span class="t"></span><button class="dk-b dk-x" data-act="shut" data-tab="'+m+'" title="Close Panel"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5l14 14M19 5L5 19"/></svg></button></span>').join("");
       box.querySelectorAll(".dk-tab").forEach(t=>{ t.firstChild.textContent=DK.panes[t.dataset.tab]; });
       box.classList.toggle("many", list.length>1); if(list.length>1) box.insertAdjacentHTML("afterbegin", '<span class="dk-thumb still"></span>'); });
     dkThumbs();
@@ -3298,7 +3298,7 @@
     dial.onpointerup=dial.onpointercancel=()=>{ dial.onpointermove=null; if(moved){ trailSaveShow(); peerSoon(); trailVars(); if(TRAIL.codeOn) trailCodeFill(); } };
   });
   function phNudgeHtml(sym){ const id=trailEsc(sym).replace(/"/g, "&quot;"), arrow=(d, p, t)=>"<button type='button' class='tv-ic' data-d='"+d+"' title='"+t+"'><svg viewBox='0 0 24 24' aria-hidden='true'><path d='"+p+"'/></svg></button>";
-    return "<div class='ph-nudge' data-sym=\""+id+"\"><div class='ph-pad' title='Move it at a quarter of your finger&#39;s speed'></div><div class='ph-arrows'><i></i>"+arrow("0,-1", "M6 15l6-6 6 6", "Up a pixel")+"<i></i>"
+    return "<div class='ph-nudge' data-sym=\""+id+"\"><div class='ph-pad' title='Fine Nudge'></div><div class='ph-arrows'><i></i>"+arrow("0,-1", "M6 15l6-6 6 6", "Up a pixel")+"<i></i>"
       +arrow("-1,0", "M15 6l-6 6 6 6", "Left a pixel")+"<i class='px'>1px</i>"+arrow("1,0", "M9 6l6 6-6 6", "Right a pixel")+"<i></i>"+arrow("0,1", "M6 9l6 6 6-6", "Down a pixel")+"<i></i></div></div>"; }
   function phSym(id){ const now=trailNow(), hit=now&&now.move&&edFind(now.move, "symbols", id); return hit&&hit[0]||null; }
   document.addEventListener("click", e=>{ const b=e.target.closest&&e.target.closest(".ph-nudge [data-d]"); if(!b) return; const id=b.closest(".ph-nudge").dataset.sym, s=phSym(id); if(!s) return;
@@ -3469,7 +3469,7 @@
       if(id==="script"){ TRAIL.codeOn=true; trailCodeFill(); hxKeysMake(); hxFnsMake(); hxTyping(false); phStripSoon(); } dkShown(id); }
     else { if(PANEMAX.id!==id) return; if(PANEMAX.con) paneMax("console", false); PANEMAX.id=null; const el=DK.els[id]; if(el) $("dk-hold").appendChild(el);
       document.documentElement.classList.remove("code-max-on"); const h=$("code-max"); if(h) h.remove(); dkLay(); }
-    const b=$("trail-code-max"), sc=PANEMAX.id==="script"; if(b){ b.title=sc?"Back (Esc)":"Full screen (Esc to come back)"; b.innerHTML='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="'+(sc?"M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5":"M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5")+'"/></svg>'; }
+    const b=$("trail-code-max"), sc=PANEMAX.id==="script"; if(b){ b.title=sc?"Back (Esc)":"Full Screen (Esc)"; b.innerHTML='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="'+(sc?"M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5":"M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5")+'"/></svg>'; }
     requestAnimationFrame(()=>{ if(TRAIL.codeOn) hxPaint(); const ta=$("trail-code-text"); if(sc&&on&&ta&&!ta.readOnly&&!matchMedia("(pointer:coarse)").matches) ta.focus(); });
   }
   function dkLayNow(){ dkLay(); }
@@ -4296,7 +4296,7 @@ void main(){
   function zoomStart(){ const sc=$("screen-trail"); sc.addEventListener("wheel", zoomWheel, { passive:false }); sc.addEventListener("gesturestart", gestStart, { passive:false }); sc.addEventListener("gesturechange", gestChange, { passive:false }); sc.addEventListener("gestureend", gestEnd, { passive:false });
     sc.addEventListener("pointerdown", pinchDown, true); window.addEventListener("pointermove", pinchMove, true); window.addEventListener("pointerup", pinchUp, true); window.addEventListener("pointercancel", pinchUp, true); setTimeout(()=>Object.keys(ZOOM).forEach(zoomApply), 0); }
   function trailViewItems(){
-    return [].concat(dkPanelItems(), [{ sep:1 }, { title:"Stage" }, { label:"Grid", ic:"grid", on:TRAIL.grid, act:()=>trailToggleGrid() }, { label:"Onion skin", ic:"onion", on:!!TRAIL.onion, act:()=>trailToggleOnion() }].concat(stageOpen()?[{ label:"Rounded camera bounds", on:!!TRAIL.roundCam, act:()=>trailToggleRoundCam() }, { label:"Game camera limits", on:!!TRAIL.camLock, act:()=>trailToggleCamLock() }, { label:"Continue the backdrop", on:!!TRAIL.bgRun, act:()=>trailToggleBgRun() }]:[]));
+    return [].concat(dkPanelItems(), [{ sep:1 }, { title:"Stage" }, { label:"Grid", ic:"grid", on:TRAIL.grid, act:()=>trailToggleGrid() }, { label:"Onion Skin", ic:"onion", on:!!TRAIL.onion, act:()=>trailToggleOnion() }].concat(stageOpen()?[{ label:"Rounded Camera Bounds", on:!!TRAIL.roundCam, act:()=>trailToggleRoundCam() }, { label:"Game Camera Limits", on:!!TRAIL.camLock, act:()=>trailToggleCamLock() }, { label:"Continue Backdrop", on:!!TRAIL.bgRun, act:()=>trailToggleBgRun() }]:[]));
   }
   function trailViewMenu(el){ const r=el.getBoundingClientRect(); setTimeout(()=>ctxOpen({ clientX:r.left, clientY:r.bottom+4 }, trailViewItems()), 0); }
   dkStart();
@@ -4305,7 +4305,7 @@ void main(){
   // ones the manifest gives its content; scripts no content names, and other files, come last
   const LIB_KIND_NAMES={ PROJECTILE:"Projectiles", CUSTOM_GAME_OBJECT:"Custom game objects", CHARACTER:"Characters", VFX:"Effects", ASSIST:"Assists", STAGE:"Stages" };
   const LIB_KIND_ORDER=["PROJECTILE", "CUSTOM_GAME_OBJECT"];
-  function libViewItem(){ return { label:TRAIL.treeDisk?"Show by kind":"Show as folders on disk", act:()=>{ TRAIL.treeDisk=!TRAIL.treeDisk; prefSet("peptide.library.disk", TRAIL.treeDisk?"1":""); trailTree(); } }; }
+  function libViewItem(){ return { label:TRAIL.treeDisk?"Show by Kind":"Show Folders", act:()=>{ TRAIL.treeDisk=!TRAIL.treeDisk; prefSet("peptide.library.disk", TRAIL.treeDisk?"1":""); trailTree(); } }; }
   try{ if(prefGet("peptide.library.disk")) TRAIL.treeDisk=true; }catch(x){}
   function libKindName(k){ return LIB_KIND_NAMES[k]||(k?String(k).toLowerCase().replace(/_/g, " ").replace(/^./, c=>c.toUpperCase())+"s":"Other entities"); }
   function libOwned(d){                // which scripts each entity's content names in the manifest
@@ -4401,7 +4401,7 @@ void main(){
           +"<select onchange=\"clipPlay("+i+", 'mode', this.value)\">"+modes.map(m=>"<option value='"+m[0]+"'"+(m[0]===n.play.mode?" selected":"")+">"+m[1]+"</option>").join("")+"</select>"
           +"<input type='number' class='clip-first' min='1' max='"+n.frames+"' value='"+(n.play.first+1)+"' title='First frame' onchange=\"clipPlay("+i+", 'first', this.value)\">"
           +(blends?"<select class='clip-blend' title='Blend' onchange=\"clipPlay("+i+", 'blend', this.value)\">"+BLENDS.map(b=>"<option value='"+b[0]+"'"+(b[0]===(n.play.blend||"")?" selected":"")+">"+b[1]+"</option>").join("")+"</select>":"")
-          +"<button class='tv-ic' title='Bring in as a folder of its own' onclick='clipBring("+i+")'>"+PAL_ICONS.add+"</button>"
+          +"<button class='tv-ic' title='Import as Folder' onclick='clipBring("+i+")'>"+PAL_ICONS.add+"</button>"
           +(n.nests?"<button class='tv-ic' title='Open' onclick='clipDown("+i+")'>"+TRAIL_ICONS.right+"</button>":"")+"</td></tr>"; });
       h+="</table>"; }
     $("trail-vars").innerHTML=h;
@@ -4483,7 +4483,7 @@ void main(){
   // signed out: the button, then the code to paste on github's page
   function ghSignInHtml(st){
     let h=""; if(GH.code) h+="<div class='gh-code-card'><div class='gh-code'>"+trailEsc(GH.code.code)+"</div><div class='inrow gh-code-acts'><button class='btn-sm' onclick=\"navigator.clipboard&&navigator.clipboard.writeText('"+ghQ(GH.code.code)+"'); this.textContent='Copied'\">Copy code</button><button class='btn-sm' onclick=\"ipcSend('@@github:'+JSON.stringify({ op:'page', page:'"+ghQ(GH.code.page)+"' }))\" title='"+ghEsc(GH.code.page)+"'>Open GitHub</button></div></div>";
-    else h+="<button class='gh-signin'"+(st.ready?"":" disabled title='This build has no GitHub app to sign in with'")+(GH.busy==="signin"?" disabled":"")+" onclick=\"ghDo('signin')\">"+GH_MARK+"<span>"+(GH.busy==="signin"?"Signing in…":"Sign in with GitHub")+"</span></button>";
+    else h+="<button class='gh-signin'"+(GH.busy==="signin"?" disabled":"")+" onclick=\"ghDo('signin')\">"+GH_MARK+"<span>"+(GH.busy==="signin"?"Signing in…":"Sign in with GitHub")+"</span></button>";
     return h; }
   function ghDraw(){ ghDrawApp(); psetDraw(); }
   // Settings: the account, and how new repositories are made and whether saves are sent
@@ -4516,7 +4516,7 @@ void main(){
         +"<span class='l-label'>State</span><div class='gh-row'><span class='gh-state"+(s&&s.state==="error"?" bad":"")+"' title=\""+ghEsc(s&&s.state==="error"?s.message:p.synced?String(p.synced).slice(0, 7):"")+"\">"+state+"</span>"
         +"<button class='btn-sm'"+(s&&s.state==="syncing"?" disabled":"")+" onclick=\"ghAsk('sync', null, '"+ghQ(path)+"')\">"+GH_SYNC+"Sync now</button></div></div>"
         +psetHistHtml(path)
-        +"<div class='pset-acts'><button class='btn-ghost' onclick=\"psetUnlink()\">Stop backing up</button></div>"; }
+        +"<div class='pset-acts'><button class='btn-ghost' onclick=\"psetUnlink()\">Stop Backing Up</button></div>"; }
     if(GH.err) h+="<div class='gh-err'>"+trailEsc(GH.err)+"</div>";
     h+="</div>";
     if(TRAIL.data&&TRAIL.data.path===path) h+="<div class='pset-sec pset-gen'>"+projPropsHtml()+"</div>";
@@ -4545,7 +4545,7 @@ void main(){
     const st={ added:"added", removed:"removed", modified:"", renamed:"renamed" };
     (v.files||[]).forEach(f=>{ const a=f.animations, list=(k, say)=>a&&a[k]&&a[k].length?"<span>"+say+" <b>"+a[k].map(trailEsc).join("</b>, <b>")+"</b></span>":"";
       h+="<div class='pv-file'><span class='p' title=\""+ghEsc(f.path)+"\">"+trailEsc(String(f.path).split("/").pop())+"</span><span class='s'>"+(st[f.status]||"")+"</span>"
-        +(newest||f.status==="removed"?"":"<button class='tv-ic' title='Restore this file as it was here' onclick=\"psetRestore('"+ghQ(c.sha)+"', '"+ghQ(f.path)+"')\">"+GH_SYNC+"</button>")+"</div>";
+        +(newest||f.status==="removed"?"":"<button class='tv-ic' title='Restore File' onclick=\"psetRestore('"+ghQ(c.sha)+"', '"+ghQ(f.path)+"')\">"+GH_SYNC+"</button>")+"</div>";
       const said=[list("changed", "changed"), list("added", "added"), list("removed", "removed")].filter(Boolean).join(" · "); if(said) h+="<div class='pv-anims'>"+said+"</div>"; });
     if(!newest) h+="<div class='pv-acts'><button class='btn-sm' onclick=\"psetRestore('"+ghQ(c.sha)+"')\">Restore this version</button></div>";
     return h+"</div>";
@@ -4554,7 +4554,7 @@ void main(){
   function psetVer(sha){ const H=PSET.hist; if(!H) return; H.open=H.open===sha?null:sha; if(H.open&&!H.ver[sha]) ghAsk("version", { sha:sha }, PSET.path); psetDraw(); }
   function psetRestore(sha, file){ const H=PSET.hist, c=H&&H.list.find(x=>x.sha===sha), when=c?psetWhen(c.date):"", path=PSET.path;
     const what=file?String(file).split("/").pop():PSET.name;
-    appAsk("Restore "+what+" as it was "+(/ago$|now/.test(when)?when:"on "+when)+"?", "What there is now is backed up to GitHub first, so it can be restored too.", [{ label:"Cancel", quiet:true }, { label:"Restore", primary:true, act:()=>{
+    appAsk("Restore "+what+" as it was "+(/ago$|now/.test(when)?when:"on "+when)+"?", "The current version is backed up first.", [{ label:"Cancel", quiet:true }, { label:"Restore", primary:true, act:()=>{
       // (the open project's unsaved changes are asked about first: it is read again from what is restored)
       const go=()=>{ if(PSET.path!==path) return; PSET.hist.busy="Restoring…"; psetDraw(); ghAsk("restore", file?{ sha:sha, path:file }:{ sha:sha }, path); };
       if(TRAIL.data&&TRAIL.data.path===path) appGuard(go); else go(); } }]);
@@ -4567,10 +4567,10 @@ void main(){
       else { trailStatus("restored "+v.files+" file"+(v.files===1?"":"s")+(v.trashed?", "+v.trashed+" moved to .peptide-trash":"")); if(TRAIL.data&&TRAIL.data.path===v.project) trailReload(); H.list=null; H.ver={}; H.open=null; ghAsk("history", null, v.project); } }
     psetDraw();
   }
-  function psetUnlink(){ const path=PSET.path; appAsk("Stop backing up "+PSET.name+"?", "Its saves stop going to GitHub. The repository and what is in it stay on GitHub.", [{ label:"Cancel", quiet:true }, { label:"Stop backing up", primary:true, act:()=>ghDo("unlink", null, path, " ") }]); }
+  function psetUnlink(){ const path=PSET.path; appAsk("Stop backing up "+PSET.name+"?", "Saves stop syncing. The repository stays on GitHub.", [{ label:"Cancel", quiet:true }, { label:"Stop Backing Up", primary:true, act:()=>ghDo("unlink", null, path, " ") }]); }
   function ghVis(priv, path, repo){      // made public: anyone can see it, so that is asked first
     if(priv){ ghDo("private", { private:true }, path, " "); return; }
-    appAsk("Make "+repo+" public?", "Anyone will be able to see the project and every change sent to it.", [{ label:"Cancel", quiet:true }, { label:"Make public", primary:true, act:()=>ghDo("private", { private:false }, path, " ") }]);
+    appAsk("Make "+repo+" public?", "Anyone can see the project and its history.", [{ label:"Cancel", quiet:true }, { label:"Make Public", primary:true, act:()=>ghDo("private", { private:false }, path, " ") }]);
   }
   function edEntityProps(){
     const d=TRAIL.data, stem=ED.sel.file, e=(d.entities||[]).find(x=>x.file===stem), esc=t=>trailEsc(t).replace(/"/g, "&quot;"); $("trail-info").style.display="none"; $("trail-ins-title").textContent="Entity";
@@ -5032,7 +5032,7 @@ void main(){
   function trailKitWhyNot(){ const d=TRAIL.data; if(!d) return "no project"; if(!d.controller) return "this project has no trail kit"; if(!d.script) return "no script in this project lists trails";
     const now=trailNow(); if(now&&now.name&&now.move&&now.move.entity!==TRAIL.home) return "trails go on the fighter's own animations"; return ""; }
   function entryGone(i){ return TRAIL.edits["entry:"+i]===""; }        // (a listed trail taken out: Save takes it out of the list)
-  function trailBoxName(k){ const i=CUSTOM_KINDS.map(trailBoxKey).indexOf(k); return i<0?k:"Custom box "+"ABC"[i]; }
+  function trailBoxName(k){ const i=CUSTOM_KINDS.map(trailBoxKey).indexOf(k); return i<0?k:"Custom Box "+"ABC"[i]; }
   // the custom box kinds something other than a trail uses on an entity, each with how many animations use it so: a kind
   // a layer has on an animation where no trail reads it. an animation open here is taken as it is now, unsaved layers and all
   function trailBoxesTaken(entity){
@@ -5199,20 +5199,20 @@ void main(){
   function cmdkKeep(text){ try{ prefSet("peptide.commands", JSON.stringify([text].concat(cmdkCmds().filter(x=>x!==text)).slice(0, 20))); }catch(x){} }
   function cmdkAll(){
     const on=n=>$("screen-"+n).classList.contains("active"), d=TRAIL.data, k=APP_MAC?"⌘":"Ctrl+", out=[], add=(group, label, act, key, code)=>out.push({ group, label, act, key:key||"", code:!!code });
-    add("Go to", "Home", ()=>screenGo("home"));
-    if(d) add("Go to", "Editor", ()=>screenGo("trail"));
-    add("Go to", "Test project", ()=>goConsole());
-    add("Go to", "Convert an SSF2 file", ()=>screenGo("convert"));
-    add("Go to", "Stage preview", ()=>{ screenGo("stage"); if(!STAGE.loaded) ipcSend("@@stage:open"); });
-    add("Project", "Open a project…", ()=>homeOpen());
+    add("Go To", "Home", ()=>screenGo("home"));
+    if(d) add("Go To", "Editor", ()=>screenGo("trail"));
+    add("Go To", "Test Project", ()=>goConsole());
+    add("Go To", "Import from SSF2", ()=>screenGo("convert"));
+    add("Go To", "Stage Preview", ()=>{ screenGo("stage"); if(!STAGE.loaded) ipcSend("@@stage:open"); });
+    add("Project", "Open Project…", ()=>homeOpen());
     recentList().filter(x=>!d||x!==d.path).slice(0, 6).forEach(path=>add("Project", "Open "+String(path).split(/[\\/]/).pop().replace(/\.fraytools$/i, ""), ()=>homeRecent(path)));
     if(d){
       add("Project", "Save", ()=>appAct("save"), k+"S"); add("Project", "Export", ()=>appAct("export"), k+"E");
-      add("Project", "Publish", ()=>runPack(d.path)); add("Project", "Read the files again", ()=>appGuard(trailReload)); add("Project", "Project Settings…", ()=>projOpen()); add("Project", "Versions…", ()=>{ projOpen(); psetHistLoad(); });
+      add("Project", "Publish", ()=>runPack(d.path)); add("Project", "Reload", ()=>appGuard(trailReload)); add("Project", "Project Settings…", ()=>projOpen()); add("Project", "Versions…", ()=>{ projOpen(); psetHistLoad(); });
       add("Edit", "Undo", ()=>histUndo(), k+"Z"); add("Edit", "Redo", ()=>histRedo(), APP_MAC?"⇧⌘Z":"Ctrl+Y");
-      if(HIST.at>0) add("Edit", "Undo history", ()=>histMenu($("hist-undo")));
+      if(HIST.at>0) add("Edit", "Undo History", ()=>histMenu($("hist-undo")));
       Object.keys(DK.panes).forEach(id=>add("Panels", (dkState().hidden[id]?"Show ":"Hide ")+DK.panes[id], ()=>{ showScreen("trail"); dkToggle(id); }));
-      add("Panels", "Put every panel back", ()=>{ showScreen("trail"); dkReset(); });
+      add("Panels", "Reset Panels", ()=>{ showScreen("trail"); dkReset(); });
       (d.animations||[]).forEach(a=>add("Animations", a, ()=>{ showScreen("trail"); trailPickAnim(a); }));
       // (the stage's switches, as the View menu has them, each saying whether it is on)
       const view=trailViewItems(), at=view.findIndex(x=>x&&x.title==="Stage"); view.slice(at<0?view.length:at).forEach(it=>{ if(it&&it.label&&it.act&&!it.off) add("View", it.label+(it.on!==undefined?(it.on?": on":": off"):""), ()=>{ showScreen("trail"); it.act(); }); });
@@ -5220,17 +5220,17 @@ void main(){
       (d.entities||[]).forEach(e=>{ if(!e.file||e.file===TRAIL.home) return; (e.animations||[]).forEach(a=>add("Animations", e.file+" / "+a, ()=>{ showScreen("trail"); TRAIL.entityOpen=e.file; edOpenAnim(e.file, a); })); });
       (d.files||[]).forEach(f=>add("Files", f.path, ()=>{ showScreen("trail"); trailOpenFile(f.path, f.kind); }));
     }
-    add("Game", "Launch a game…", ()=>{ showScreen("console"); openLaunchModal(); });
-    add("Game", "Run a script…", ()=>{ showScreen("console"); batchPick(); });
+    add("Game", "Launch Game…", ()=>{ showScreen("console"); openLaunchModal(); });
+    add("Game", "Run Script…", ()=>{ showScreen("console"); batchPick(); });
     if(connected){
-      add("Game", "Reset fighters", ()=>send("reset")); add("Game", "Show where everyone is", ()=>send("info"));
+      add("Game", "Reset Fighters", ()=>send("reset")); add("Game", "Show Positions", ()=>send("info"));
       slotIds.forEach((id, i)=>{ if(!id||id==="?") return; const p="p"+i;
-        add("Fighters", "Watch hits on "+id+" ("+p+")", ()=>{ goConsole(); hitsWatch(i); });
-        add("Fighters", "Set damage for "+id+" ("+p+")…", ()=>appPrompt("Damage for "+id, "", "Set", v=>{ if(isFinite(parseFloat(v))) send("dmg "+p+" "+parseFloat(v)); }));
+        add("Fighters", "Log Hits on "+id+" ("+p+")", ()=>{ goConsole(); hitsWatch(i); });
+        add("Fighters", "Set Damage for "+id+" ("+p+")…", ()=>appPrompt("Damage for "+id, "", "Set", v=>{ if(isFinite(parseFloat(v))) send("dmg "+p+" "+parseFloat(v)); }));
         add("Fighters", "KO "+id+" ("+p+")", ()=>send("kill "+p)); });
     }
-    if(on("console")) cmdkCmds().forEach(c=>add("Run again", c, ()=>{ send(c); inputEl.focus(); }, "", true));
-    add("App", "Settings", ()=>openSetupModal()); add("App", "Injections", ()=>openInjectionsModal());
+    if(on("console")) cmdkCmds().forEach(c=>add("Run Again", c, ()=>{ send(c); inputEl.focus(); }, "", true));
+    add("App", "Settings…", ()=>openSetupModal()); add("App", "Injections…", ()=>openInjectionsModal());
     return out;
   }
   function cmdkScore(label, q){      // the letters typed, in order: earlier, together and at word starts scores higher
@@ -5538,7 +5538,7 @@ void main(){
     if(!d){ box.innerHTML="<div class='row'><button class='inj-act primary' onclick='homeOpen()'>Open Project…</button></div>"; return; }
     const e=(d.entities||[]).find(x=>x.file===TRAIL.home)||{ animations:[] }, want=TEST.find.trim().toLowerCase();
     box.innerHTML="<div class='tv-h'>"+trailEsc(String(d.projectFile||"").replace(/\.fraytools$/i, ""))+"</div>"
-      +"<div class='row'><button class='inj-act primary' onclick='testStart()' title='Choose the match and start it'>Start match…</button><button class='inj-act' onclick='trailSaveAll(true)' title='Save, then build the package into the game'>Export</button>"
+      +"<div class='row'><button class='inj-act primary' onclick='testStart()' title='Start Match'>Start Match…</button><button class='inj-act' onclick='trailSaveAll(true)' title='Export'>Export</button>"
       +"<button class='inj-act quiet' onclick=\"screenGo('trail')\">Editor</button></div>"
       +(GAMEVIEW.can?"<label class='launch-opt' title='"+(APP_MAC?"Show the game on this page (the next game started)":"Show the game on this page")+"'><input type='checkbox' "+(gameViewOn()?"checked ":"")+"onchange='gameViewSet(this.checked)'><span>Game on this page</span></label>":"")
       +"<input class='l-input' id='test-find' placeholder='Find an animation' spellcheck='false' value=\""+esc(TEST.find)+"\" oninput='TEST.find=this.value;testList()'>"
@@ -5573,14 +5573,14 @@ void main(){
     appAsk("Delete "+path.split("/").pop()+"?", (n?"It is used in "+n+" place"+(n>1?"s":"")+" in this project. ":"")+"It moves to the project's .peptide-trash folder.", [{ label:"Cancel", quiet:true }, { label:"Delete", primary:true, act:()=>libOp({ op:"delete", path:path }) }]); };
   function appGuard(then){
     if(!appDirty()){ then(); return; }
-    appAsk("Save your changes?", "This project has changes that are not saved yet.", [{ label:"Cancel", quiet:true }, { label:"Don't save", act:then }, { label:"Save", primary:true, act:()=>{ TRAIL.afterSave=then; appAct("save"); } }]);
+    appAsk("Save your changes?", "This project has changes that are not saved yet.", [{ label:"Cancel", quiet:true }, { label:"Don't Save", act:then }, { label:"Save", primary:true, act:()=>{ TRAIL.afterSave=then; appAct("save"); } }]);
   }
   window.onAppClose = function(){ appGuard(()=>ipcSend("@@app:quit")); };
   // Save and Export have keys: Cmd+S and Cmd+E on a Mac, Ctrl+S and Ctrl+E elsewhere (on a Mac the app's File menu holds them too)
   const APP_MAC=/Mac|iPhone|iPad/.test(navigator.platform||navigator.userAgent||"");
   document.querySelectorAll(".app-key").forEach(k=>{ k.textContent=(APP_MAC?"⌘":"Ctrl+")+k.dataset.key; });
-  $("trail-save").title="Write every change made here into the project's own files ("+(APP_MAC?"⌘S":"Ctrl+S")+")";
-  $("trail-export").title="Save, then build the character's package into its publish folders, the game's among them ("+(APP_MAC?"⌘E":"Ctrl+E")+")";
+  $("trail-save").title="Save ("+(APP_MAC?"⌘S":"Ctrl+S")+")";
+  $("trail-export").title="Export ("+(APP_MAC?"⌘E":"Ctrl+E")+")";
   window.addEventListener("keydown", e=>{
     if(!(APP_MAC?e.metaKey:e.ctrlKey)||e.altKey||e.shiftKey) return; const k=String(e.key||"").toLowerCase(); if(k!=="s"&&k!=="e"&&k!=="f") return;
     if(!$("screen-trail").classList.contains("active")) return;
@@ -5591,13 +5591,13 @@ void main(){
   function appMenu(el, which){ const r=el.getBoundingClientRect(), items=appMenuItems(which); setTimeout(()=>ctxOpen({ clientX:r.left, clientY:r.bottom+4 }, items), 0); }
   function tbMore(el){ const r=el.getBoundingClientRect(), view=trailViewItems(), stage=dkCompactMode()?view.slice(view.findIndex(x=>x&&x.title==="Stage")):view;
     const small=$("trail-save").offsetParent===null&&$("app-acts").offsetParent!==null&&!dkCompactMode(), edits=small?[{ label:"Redo", ic:"redo", off:$("hist-redo").disabled, act:()=>histRedo() }, { sep:1 }]:[];
-    const ph=dkCompactMode()?[{ label:"Undo", ic:"undo", off:$("hist-undo").disabled, act:()=>histUndo() }, { label:"Redo", ic:"redo", off:$("hist-redo").disabled, act:()=>histRedo() }, { sep:1 }, { label:"Animations and files", ic:"list", act:()=>dkCompactOpen("animations") }, { label:"Properties", ic:"props", act:()=>dkCompactOpen("props") }, { label:"Script", ic:"code", act:()=>paneMax("script", true) },
+    const ph=dkCompactMode()?[{ label:"Undo", ic:"undo", off:$("hist-undo").disabled, act:()=>histUndo() }, { label:"Redo", ic:"redo", off:$("hist-redo").disabled, act:()=>histRedo() }, { sep:1 }, { label:"Animations and Files", ic:"list", act:()=>dkCompactOpen("animations") }, { label:"Properties", ic:"props", act:()=>dkCompactOpen("props") }, { label:"Script", ic:"code", act:()=>paneMax("script", true) },
         { label:"Palette", ic:"palette", act:()=>paneMax("palette", true) }, { label:"Console", ic:"console", act:()=>paneMax("console", true) }, { sep:1 }]:[];
-    setTimeout(()=>ctxOpen({ clientX:r.right, clientY:r.bottom+4 }, edits.concat(ph, [{ title:"View" }, { label:"Every frame", ic:"tiles", on:!!TRAIL.tiles, act:()=>trailToggleTiles() }, { sep:1 }].concat(stage, [{ sep:1 }, { title:"File" }], appMenuItems("file")))), 0); }
+    setTimeout(()=>ctxOpen({ clientX:r.right, clientY:r.bottom+4 }, edits.concat(ph, [{ title:"View" }, { label:"Every Frame", ic:"tiles", on:!!TRAIL.tiles, act:()=>trailToggleTiles() }, { sep:1 }].concat(stage, [{ sep:1 }, { title:"File" }], appMenuItems("file")))), 0); }
   function appMenuItems(which){
     const was=document.activeElement, back=fn=>()=>{ if(was&&was.focus&&was!==document.body) was.focus(); fn(); }, has=!!TRAIL.data;
     return which==="file"?[{ label:"Open Project…", ic:"open", act:()=>appGuard(()=>ipcSend("@@trail:open")) }, { sep:1 }, { label:"Save", ic:"save", hint:"Ctrl+S", off:!has, act:()=>appAct("save") }, { label:"Export", ic:"export", hint:"Ctrl+E", off:!has, act:()=>appAct("export") },
-        { label:"Publish", ic:"publish", off:!has, act:()=>appGuard(()=>runPack(TRAIL.data.path)) }, { sep:1 }, { label:"Project Settings…", ic:"project", off:!has, act:()=>projOpen() }, { label:"Read the files again", ic:"reload", off:!has, act:()=>appGuard(trailReload) }, { sep:1 }, { label:"Injections…", ic:"inject", act:()=>openInjectionsModal() }, { label:"Settings…", ic:"settings", act:()=>openSetupModal() }]
+        { label:"Publish", ic:"publish", off:!has, act:()=>appGuard(()=>runPack(TRAIL.data.path)) }, { sep:1 }, { label:"Project Settings…", ic:"project", off:!has, act:()=>projOpen() }, { label:"Reload", ic:"reload", off:!has, act:()=>appGuard(trailReload) }, { sep:1 }, { label:"Injections…", ic:"inject", act:()=>openInjectionsModal() }, { label:"Settings…", ic:"settings", act:()=>openSetupModal() }]
       :[{ label:"Undo", ic:"undo", hint:"Ctrl+Z", act:back(()=>histKey(false)) }, { label:"Redo", ic:"redo", hint:"Ctrl+Y", act:back(()=>histKey(true)) }];
   }
   function appAct(what){ if(!$("screen-trail").classList.contains("active")||!TRAIL.data) return; if(TRAIL.codeOn&&$("trail-code-text")&&trailCodeKeyOf&&$("trail-code-text").value!==(TRAIL.edits[trailCodeKeyOf()]!==undefined?TRAIL.edits[trailCodeKeyOf()]:trailCodeOnDisk(trailCodeKeyOf()))) trailCodeRun();   // (what is typed in the Script panel is part of the save)
@@ -5961,9 +5961,9 @@ void main(){
   }
   const ED_BOXES=["HIT_BOX","HURT_BOX","GRAB_BOX","LEDGE_GRAB_BOX","REFLECT_BOX","CUSTOM_BOX_A","CUSTOM_BOX_B","CUSTOM_BOX_C","NONE"];
   function edLayerMenu(at){         // the kinds of layer an animation can have
-    const say=k=>k.toLowerCase().replace(/_/g, " ").replace(/^./, c=>c.toUpperCase());
+    const say=k=>k.toLowerCase().replace(/_/g, " ").replace(/\b./g, c=>c.toUpperCase());
     const d=TRAIL.data, why=trailKitWhyNot(), trail=d&&d.controller?[{ label:"Trail", off:!!why, hint:why?"not here":"", act:()=>trailLayerAdd() }]:[];
-    ctxOpen(at, [{ title:"New layer" }, { label:"Picture", act:()=>edLayerAdd("IMAGE") }, { label:"Frame script", act:()=>edLayerAdd("FRAME_SCRIPT") }, { label:"Label", act:()=>edLayerAdd("LABEL") }, { label:"Point", act:()=>edLayerAdd("POINT") }].concat(stageOpen()?[{ label:"Line segment", act:()=>edLineAdd() }]:[]).concat(trail, [{ sep:1 }, { title:"Collision box" }])
+    ctxOpen(at, [{ title:"New Layer" }, { label:"Picture", act:()=>edLayerAdd("IMAGE") }, { label:"Frame Script", act:()=>edLayerAdd("FRAME_SCRIPT") }, { label:"Label", act:()=>edLayerAdd("LABEL") }, { label:"Point", act:()=>edLayerAdd("POINT") }].concat(stageOpen()?[{ label:"Line Segment", act:()=>edLineAdd() }]:[]).concat(trail, [{ sep:1 }, { title:"Collision Box" }])
       .concat(ED_BOXES.map(k=>({ label:say(k), act:()=>edLayerAdd("COLLISION_BOX", k) }))));
   }
   const ED_HUE = { HURT_BOX:"240,214,110", HIT_BOX:"235,96,96", GRAB_BOX:"190,120,235", LEDGE_GRAB_BOX:"120,210,160", REFLECT_BOX:"110,200,230", NONE:"156,151,139",
@@ -6094,7 +6094,7 @@ void main(){
       h+="<div class='tv-lane pick"+(sel?" sel":"")+"' data-ctx='trail' data-trail='"+t.i+"'><div class='hd'>"
         +ic(open?"down":"right", "ED.open["+t.i+"]=!ED.open["+t.i+"];trailLanes()", open?"Fold its boxes away":"Show the boxes it reads", kids.length?"":"dim")
         +ic(TRAIL.run?"eye":"eyeoff", "trailEye('trail')", "Show or hide the trail in the draft", TRAIL.run?"dim":"set")
-        +"<span class='dot' style='background:var(--clay);border-radius:50%;'></span><span class='nm' onclick=\"edSelect({kind:'trail',entry:"+t.i+"})\" title='A trail layer: drawn from the boxes in it'>"
+        +"<span class='dot' style='background:var(--clay);border-radius:50%;'></span><span class='nm' onclick=\"edSelect({kind:'trail',entry:"+t.i+"})\" title='Trail Layer'>"
         +"Trail · "+trailEsc(String(t.e.mode||"trail").replace(/_/g," ").toLowerCase())+"</span></div><div class='tv-track'>"+blocks(draws, "var(--clay)", 1)+blocks(fade, "var(--clay)", 0.35)+"</div></div>";
       if(open) kids.forEach(l=>{ h+=layerRow(l, true); });
     });
@@ -6626,13 +6626,13 @@ void main(){
     const walk=(o, path)=>{ const avail=fxAvail(key, path), about={}; avail.forEach(a=>{ about[a.n]=a.d; }); let h="";
       o.fields.forEach(f=>{ const here=path.concat([f.key]), pj=esc(JSON.stringify(here)), tip=about[f.key]?' title="'+esc(about[f.key])+'"':"";
         if(f.obj){ const id=key+"|"+here.join("/"), open=!!FX.fold[id];
-          h+='<div class="fx-grp" data-doc="'+dk+'" data-path="'+pj+'" onclick="fxFold(this)"'+tip+'>'+TRAIL_ICONS[open?"down":"right"]+'<span class="nm">'+trailEsc(f.key)+'</span><button class="fx-x" title="Take it out" onclick="event.stopPropagation(); fxRemove(this.parentNode)">×</button></div>';
+          h+='<div class="fx-grp" data-doc="'+dk+'" data-path="'+pj+'" onclick="fxFold(this)"'+tip+'>'+TRAIL_ICONS[open?"down":"right"]+'<span class="nm">'+trailEsc(f.key)+'</span><button class="fx-x" title="Remove" onclick="event.stopPropagation(); fxRemove(this.parentNode)">×</button></div>';
           if(open) h+='<div class="fx-kids">'+walk(f.obj, here)+'</div>'; return; }
         const v=text.slice(f.vs, f.ve), pick=kindOf=>kindOf;
         const field=(v==="true"||v==="false")?'<select onchange="fxEdit(this)"><option'+(v==="true"?" selected":"")+'>true</option><option'+(v==="false"?" selected":"")+'>false</option></select>'
           :(key.indexOf("entry:")===0&&f.key==="mode"&&!path.length)?'<select onchange="fxEdit(this, true)">'+(d.modes||[]).map(m=>'<option'+(JSON.stringify(m)===v.replace(/'/g, '"')?" selected":"")+'>'+trailEsc(m)+'</option>').join("")+'</select>'
           :'<input value="'+esc(v)+'" spellcheck="false" onchange="fxEdit(this)">';
-        h+='<div class="fx-row" data-doc="'+dk+'" data-path="'+pj+'"'+tip+'><span class="k">'+trailEsc(f.key)+'</span>'+field+'<button class="fx-x" title="Take it out" onclick="fxRemove(this.parentNode)">×</button></div>'; });
+        h+='<div class="fx-row" data-doc="'+dk+'" data-path="'+pj+'"'+tip+'><span class="k">'+trailEsc(f.key)+'</span>'+field+'<button class="fx-x" title="Remove" onclick="fxRemove(this.parentNode)">×</button></div>'; });
       const left=avail.filter(a=>!o.fields.some(f=>f.key===a.n)), lid="fx-dl-"+Math.abs(hxHash(key+"|"+path.join("/")));
       h+='<div class="fx-new" data-doc="'+dk+'" data-path="'+esc(JSON.stringify(path))+'"><input placeholder="Add…" list="'+lid+'" spellcheck="false" onchange="fxAdd(this)" onkeydown="if(event.key===\'Enter\'){ event.preventDefault(); fxAdd(this); }"><datalist id="'+lid+'">'+left.map(a=>'<option value="'+esc(a.n)+'">').join("")+'</datalist></div>';
       return h; };
@@ -6979,7 +6979,7 @@ void main(){
     if(!box) return;
     let h='<div class="hx-phead'+(r.errs?" bad":r.warns?" soso":"")+'">'+trailEsc(r.doc)+" · "+r.head+'<span>'+trailEsc(/^(api: |reading the api)/.test(r.api)?"":r.api)+'</span></div>'
       +r.list.map(x=>'<button class="hx-prob '+x.lv+'" onclick="hxRowGo('+x.line+','+x.s+','+x.e+')"><b>'+x.line+'</b>'+trailEsc(x.m)+'</button>').join("");
-    if(r.game.length) h+='<div class="hx-phead game" title="Script errors the game reported the last times it ran (More Hscript Errors). They stay listed until the game runs again. Click to read the logs again." onclick="ipcSend(\'@@trail:errors\')">From the game<span>'+r.game.length+'</span></div>'
+    if(r.game.length) h+='<div class="hx-phead game" title="Game Script Errors" onclick="ipcSend(\'@@trail:errors\')">From the game<span>'+r.game.length+'</span></div>'
       +r.game.map((g,i)=>'<button class="hx-prob game" '+(g.here?'onclick="hxRowGo('+g.line+')"':g.frame?'onclick="hxRowFrame('+i+')"':'')+'><b>'+(g.here?g.line:"·")+'</b><span>'+trailEsc(g.message)+(g.count>1?' <i>×'+g.count+'</i>':'')+(g.where?'<em>'+trailEsc(g.where)+'</em>':'')+'</span></button>').join("");
     box.innerHTML=h;
   }
@@ -7110,7 +7110,7 @@ void main(){
         const call=src.indexOf("updateHitboxStats", L.s), m=/updateHitboxStats\(\s*(\d+)\s*,/.exec(src.slice(call, call+60)); if(!m) return null; const open=src.indexOf("{", call), o=shObj(src, open); if(!o) return null;
         return { index:+m[1], slots:{ damage:shObjNum(src, o, "damage", 0), angle:shObjNum(src, o, "angle", 0), baseKnockback:shObjNum(src, o, "baseKnockback", 0), knockbackGrowth:shObjNum(src, o, "knockbackGrowth", 0), hitstop:shObjNum(src, o, "hitstop", -1) } };
       },
-      ui:()=>[{ t:"num", key:"damage", label:"Damage" }, { t:"num", key:"angle", label:"Angle", tip:"Degrees, 0 the way it faces, 90 up" }, { t:"num", key:"baseKnockback", label:"Base knockback" }, { t:"num", key:"knockbackGrowth", label:"Growth" }, { t:"num", key:"hitstop", label:"Hitstop", tip:"Frames (-1: worked out from the damage)" }] },
+      ui:()=>[{ t:"num", key:"damage", label:"Damage" }, { t:"num", key:"angle", label:"Angle", tip:"Degrees, 0 the way it faces, 90 up" }, { t:"num", key:"baseKnockback", label:"Base Knockback" }, { t:"num", key:"knockbackGrowth", label:"Growth" }, { t:"num", key:"hitstop", label:"Hitstop", tip:"Frames (-1: worked out from the damage)" }] },
 
     { id:"shake", name:"Camera shake", test:/\b(?:getCamera\(\)|camera)\.(?:shake|horizontalShake|verticalShake)\s*\(/,
       match(src, L){
@@ -7120,7 +7120,7 @@ void main(){
         slots.duration=num(a.args[1])||(a.args[0]?{ v:12, at:a.args[0].e, add:v=>", "+shFmt(v) }:{ v:null, fixed:true });
         return { slots:slots, way:m[1] };
       },
-      ui:()=>[{ t:"num", key:"intensity", label:"Strength" }, { t:"num", key:"duration", label:"Frames" }, { t:"act", label:"Try it", run:h=>shShake(h) }] },
+      ui:()=>[{ t:"num", key:"intensity", label:"Strength" }, { t:"num", key:"duration", label:"Frames" }, { t:"act", label:"Try", run:h=>shShake(h) }] },
 
     { id:"sound", name:"Sound", test:/AudioClip\.play\([^;\n]*?getContent\(\s*["'][^"']+["']/,
       match(src, L){ const m=/getContent\(\s*(["'])([^"']+)\1/.exec(src.slice(L.s, L.e)); if(!m) return null; const s=L.s+m.index+m[0].indexOf(m[1])+1;
@@ -7130,7 +7130,7 @@ void main(){
     { id:"anim", name:"Animation", test:/\.playAnimation\(\s*["'][^"']*["']\s*\)/,
       match(src, L){ const m=/\.playAnimation\(\s*(["'])([^"']*)\1/.exec(src.slice(L.s, L.e)); if(!m) return null; const s=L.s+m.index+m[0].indexOf(m[1])+1;
         return { slots:{ name:{ s:s, e:s+m[2].length, v:m[2], put:v=>v } } }; },
-      ui:()=>[{ t:"list", key:"name", items:()=>shAnims(shWhere().entity) }, { t:"act", label:"Open it", run:h=>edOpenAnim(shWhere().entity, h.slots.name.v) }] },
+      ui:()=>[{ t:"list", key:"name", items:()=>shAnims(shWhere().entity) }, { t:"act", label:"Open", run:h=>edOpenAnim(shWhere().entity, h.slots.name.v) }] },
 
     { id:"frame", name:"Frame", test:/\.playFrame(?:Label)?\(\s*(?:\d+|["'][^"']*["'])\s*\)/,
       match(src, L){
@@ -7139,8 +7139,8 @@ void main(){
         if(l){ const s=L.s+l.index+l[0].indexOf(l[1])+1; return { slots:{ label:{ s:s, e:s+l[2].length, v:l[2], put:v=>v } } }; }
         return null;
       },
-      ui:h=>h.slots.frame?[{ t:"num", key:"frame", label:"Frame", step:1 }, { t:"act", label:"Show it", run:h2=>shSeek(h2.slots.frame.v) }]
-        :[{ t:"list", key:"label", items:()=>shLabels().map(x=>x.name) }, { t:"act", label:"Show it", run:h2=>{ const x=shLabels().find(q=>q.name===h2.slots.label.v); if(x) shSeek(x.frame); } }] },
+      ui:h=>h.slots.frame?[{ t:"num", key:"frame", label:"Frame", step:1 }, { t:"act", label:"Show", run:h2=>shSeek(h2.slots.frame.v) }]
+        :[{ t:"list", key:"label", items:()=>shLabels().map(x=>x.name) }, { t:"act", label:"Show", run:h2=>{ const x=shLabels().find(q=>q.name===h2.slots.label.v); if(x) shSeek(x.frame); } }] },
 
     { id:"state", name:"State", test:/\.toState(?:FromInput)?\(\s*CState\.[A-Z_]+/,
       match(src, L){ const m=/\.toState(?:FromInput)?\(\s*CState\.([A-Z_]+)/.exec(src.slice(L.s, L.e)); if(!m) return null; const s=L.s+m.index+m[0].length-m[1].length;
@@ -7189,7 +7189,7 @@ void main(){
         // (its boxes count from 1)
         return { index:+m[1]-1, slots:{ damage:shObjNum(src, o, "damage", 0), angle:shObjNum(src, o, "direction", 0), baseKnockback:shObjNum(src, o, "kbConstant", 0), knockbackGrowth:shObjNum(src, o, "power", 0), hitstop:shObjNum(src, o, "hitLag", 0) } };
       },
-      ui:()=>[{ t:"num", key:"damage", label:"Damage" }, { t:"num", key:"angle", label:"Angle", tip:"Degrees, 0 the way it faces, 90 up" }, { t:"num", key:"baseKnockback", label:"Base knockback" }, { t:"num", key:"knockbackGrowth", label:"Growth" }, { t:"num", key:"hitstop", label:"Hitstop" }] },
+      ui:()=>[{ t:"num", key:"damage", label:"Damage" }, { t:"num", key:"angle", label:"Angle", tip:"Degrees, 0 the way it faces, 90 up" }, { t:"num", key:"baseKnockback", label:"Base Knockback" }, { t:"num", key:"knockbackGrowth", label:"Growth" }, { t:"num", key:"hitstop", label:"Hitstop" }] },
 
     { id:"shake", lang:"as3", name:"Camera shake", test:/\bgetCamera\(\)\.shake\s*\(/,
       match(src, L){
@@ -7197,7 +7197,7 @@ void main(){
         const p=a.args[0], r=p&&shTrim(src, p.s, p.e), t=r&&SH_NUM.exec(src.slice(r.s, r.e));
         return { slots:{ intensity:p?(t?{ s:r.s, e:r.e, v:+t[1], put:v=>shFmt(v) }:{ v:null, fixed:true }):{ v:10, at:open+1, add:v=>shFmt(v) }, duration:{ v:12, fixed:true } }, way:"shake" };
       },
-      ui:()=>[{ t:"num", key:"intensity", label:"Strength" }, { t:"act", label:"Try it", run:h=>shShake(h) }] },
+      ui:()=>[{ t:"num", key:"intensity", label:"Strength" }, { t:"act", label:"Try", run:h=>shShake(h) }] },
 
     { id:"sound", lang:"as3", name:"Sound", test:/\bplaySound\(\s*["'][^"']+["']/,
       match(src, L){ const m=/playSound\(\s*(["'])([^"']+)\1/.exec(src.slice(L.s, L.e)); if(!m) return null; const s=L.s+m.index+m[0].indexOf(m[1])+1;
@@ -7212,7 +7212,7 @@ void main(){
         return null;
       },
       ui:h=>h.slots.frame?[{ t:"num", key:"frame", label:"Frame", step:1 }]
-        :[{ t:"list", key:"label", items:()=>shLabels().map(x=>x.name) }, { t:"act", label:"Show it", run:h2=>{ const x=shLabels().find(q=>q.name===h2.slots.label.v); if(x) shSeek(x.frame); } }] },
+        :[{ t:"list", key:"label", items:()=>shLabels().map(x=>x.name) }, { t:"act", label:"Show", run:h2=>{ const x=shLabels().find(q=>q.name===h2.slots.label.v); if(x) shSeek(x.frame); } }] },
 
     { id:"state", lang:"as3", name:"State", test:/\bsetState\(\s*CState\.[A-Z_]+/,
       match(src, L){ const m=/setState\(\s*CState\.([A-Z_]+)/.exec(src.slice(L.s, L.e)); if(!m) return null; const s=L.s+m.index+m[0].length-m[1].length;
@@ -9293,8 +9293,8 @@ void main(){
     const p="p"+slot, out=[];
     out.push({ label:"Run hscript…", act:()=>openCharModal(slot, id) }, { sep:1 });
     [0, 50, 100, 150].forEach(v=>out.push({ label:"Damage "+v+"%", act:()=>send("dmg "+p+" "+v) }));
-    out.push({ label:"Set damage…", act:()=>appPrompt("Damage for "+id, "", "Set", v=>{ if(isFinite(parseFloat(v))) send("dmg "+p+" "+parseFloat(v)); else toast("Damage is a number", "err"); }) }, { sep:1 });
-    out.push({ label:"Watch hits on "+id, act:()=>hitsWatch(slot) }, { label:"Show where everyone is", act:()=>send("info") }, { label:"Reset fighters", act:()=>send("reset") }, { sep:1 });
+    out.push({ label:"Set Damage…", act:()=>appPrompt("Damage for "+id, "", "Set", v=>{ if(isFinite(parseFloat(v))) send("dmg "+p+" "+parseFloat(v)); else toast("Damage is a number", "err"); }) }, { sep:1 });
+    out.push({ label:"Log Hits on "+id, act:()=>hitsWatch(slot) }, { label:"Show Positions", act:()=>send("info") }, { label:"Reset Fighters", act:()=>send("reset") }, { sep:1 });
     out.push({ label:"KO "+id, danger:true, act:()=>{ mstatKo(slot); send("kill "+p); } });
     return out;
   }
@@ -9498,9 +9498,9 @@ void main(){
     if(e) e.stopPropagation(); if(ctxClose.from==="pill"&&Date.now()-(ctxClose.at||0)<400) return;
     const r=$("pill").getBoundingClientRect();
     ctxOpen({ clientX:r.left, clientY:r.bottom+6 }, [
-      { label:"Connect or switch game…", act:()=>openLaunchModal() },
-      { label:"Publish a project…", act:()=>publishPick() },
-      connected?{ label:"Show overlay", act:()=>ipcSend("@@overlay:show") }:null,
+      { label:"Switch Game…", act:()=>openLaunchModal() },
+      { label:"Publish…", act:()=>publishPick() },
+      connected?{ label:"Show Overlay", act:()=>ipcSend("@@overlay:show") }:null,
       connected?{ sep:true }:null,
       connected?{ label:"Disconnect", danger:true, act:()=>connMenuDisconnect() }:null ]);
     const m=document.getElementById("ctx"); if(m) m.dataset.from="pill";
@@ -9680,7 +9680,7 @@ void main(){
 
   // reset asks first, in the app's own dialog
   function resetSetup(){
-    appAsk("Reset settings?", "The game and project folders and the appearance go back to their defaults, and setup starts over.",
+    appAsk("Reset settings?", "Folders and appearance reset, and setup starts over.",
       [{ label:"Cancel", quiet:true }, { label:"Reset", primary:true, act:()=>{ prefSet("peptide.look", "{}"); lookApply(); ipcSend("@@setup:reset"); } }]);   // (Rust clears the config and opens setup again)
   }
   function badge(id, ok, txt){
@@ -9726,7 +9726,7 @@ void main(){
   }
   // the file to convert: chosen, or dropped on the screen
   function convDropShow(){ const v=$("c-input").value.trim(), parts=v.split(/[\\/]/), name=parts.pop(); $("c-drop").classList.toggle("set", !!v);
-    $("c-drop-name").textContent=v?name:"Choose or drop an SSF2 file"; $("c-drop-sub").textContent=v?(parts.length>3?"…/"+parts.slice(-3).join("/"):parts.join("/")):""; $("c-drop").title=v||"An SSF2 .ssf, .swf or .dat"; }
+    $("c-drop-name").textContent=v?name:"Choose or drop an SSF2 file"; $("c-drop-sub").textContent=v?(parts.length>3?"…/"+parts.slice(-3).join("/"):parts.join("/")):""; $("c-drop").title=v||"SSF2 File"; }
   document.addEventListener("input", e=>{ if(e.target&&e.target.id==="c-input") convDropShow(); });
   function convNative(n){ document.querySelectorAll("#c-native .pick-card").forEach(b=>b.classList.toggle("active", b.dataset.native===n)); }
   function doConvert(){
@@ -9823,7 +9823,7 @@ void main(){
   // ── jobs on a project (the packer's publish): run from the editor's
   // menus for the open project, or for one picked; what a job says while it runs shows where the user is, its result in a dialog
   function jobSay(msg){ if($("screen-trail").classList.contains("active")) trailStatus(msg||"working…"); else if($("screen-console").classList.contains("active")&&msg) add("system", msg); }
-  function jobDone(ok, msg){ trailStatus(""); if(ok&&String(msg||"").split("\n").length<=2&&String(msg||"").length<=160){ toast(msg||"Done", "ok"); return; } appAsk(ok?"Done":"It did not work", String(msg||""), [{ label:"Copy", quiet:true, act:()=>ctxCopy(msg||"") }, { label:"Close", primary:true }]); }
+  function jobDone(ok, msg){ trailStatus(""); if(ok&&String(msg||"").split("\n").length<=2&&String(msg||"").length<=160){ toast(msg||"Done", "ok"); return; } appAsk(ok?"Done":"Failed", String(msg||""), [{ label:"Copy", quiet:true, act:()=>ctxCopy(msg||"") }, { label:"Close", primary:true }]); }
   function runPack(project){ if(!project) return; jobSay("publishing…"); ipcSend("@@pack:"+JSON.stringify({ project:project })); }
   function publishPick(){ pickFileCb("fraytools", path=>{ if(path) runPack(path); }); }
   // the not-built prompt's publish finished: on success the boot picks back up (READY spawns
