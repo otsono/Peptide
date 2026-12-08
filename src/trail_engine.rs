@@ -1,11 +1,6 @@
-//! the trail viewer's engine render: the game itself draws a listed move's trail, and Peptide
-//! only takes the pictures. a game is kept running in the background with the project's
-//! pictures loaded (a match on the blank stage of `trail_stage`, its fighters stopped and
-//! hidden: the match is only there so the game has loaded them). the project's trail scripts
-//! are then run inside the game by `trail_harness.hsx`, against a stand-in match and a fighter
-//! that is only a picture, so nothing moves or collides and any animation plays one frame at a
-//! time. every picture, container, shader and filter is the game's own class, so a game update
-//! needs nothing changed here.
+//! the editor's Live: the open animation played for real in a game kept running in the
+//! background (Fraymakers, or SSF2 for a project native to it), over and over on a stage of its
+//! own with a second fighter to hit, the game's own picture shown in the editor.
 //!
 //! everything asked of the game goes through a session (`peptide session`) of its own, as
 //! commands a person could type: script through the game's public script calls, and captures.
@@ -15,23 +10,7 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-/// one captured frame: the picture around the fighter, and where in it the fighter stands.
-pub struct Frame {
-    pub frame: usize,
-    pub png: Vec<u8>,
-    pub foot: (u32, u32),
-}
-
-pub struct Render {
-    pub frames: Vec<Frame>,
-    /// what the scripts logged on the way, for the person looking
-    pub notes: Vec<String>,
-}
-
-/// how much of the game's frame is kept around the fighter: left and right of it, above and below its feet
-const AROUND: (i64, i64, i64, i64) = (170, 170, 200, 80);
-
-/// the session this render keeps for itself, apart from one a person is driving.
+/// the session Live keeps for itself, apart from one a person is driving.
 pub fn session_dir() -> PathBuf {
     std::env::var("HOME").map(PathBuf::from).unwrap_or_else(|_| std::env::temp_dir()).join(".peptide").join("trail-session")
 }
@@ -101,7 +80,7 @@ pub fn live_play(id: &str, animation: &str, respawn: bool, session: Option<&Path
 pub fn script_errors() -> Value {
     let home = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")).map(PathBuf::from).unwrap_or_else(|_| std::env::temp_dir()).join(".peptide");
     let mut seen: Vec<(String, usize, &str)> = Vec::new();
-    for (folder, from) in [("session", "your game session"), ("trail-session", "the editor's Game view")] {
+    for (folder, from) in [("session", "your game session"), ("trail-session", "the editor's Live view")] {
         let Ok(bytes) = std::fs::read(home.join(folder).join("out.log")) else { continue };
         let text = String::from_utf8_lossy(&bytes[bytes.len().saturating_sub(400_000)..]).to_string();
         for line in text.lines() {
@@ -182,9 +161,6 @@ impl Link {
     /// script run in the game, where the match, the stage and the script calls are in reach.
     fn say(&mut self, code: &str) -> Result<String, String> { self.say_for(code, 30) }
 
-    /// the same, for script that does a whole render before it answers.
-    fn say_long(&mut self, code: &str) -> Result<String, String> { self.say_for(code, 180) }
-
     fn say_for(&mut self, code: &str, secs: u64) -> Result<String, String> {
         if code.len() >= 440 { return Err(format!("a line of {} letters is longer than the game takes", code.len())); }
         let reply = self.tell(&format!("e {code}"), "<< E:", secs)?;
@@ -194,62 +170,8 @@ impl Link {
     fn ticks(&mut self, frames: usize) -> Result<(), String> { self.tell(&format!("tick {frames}"), "<< TICK:", 30).map(|_| ()) }
 }
 
-/// the script run inside the game for a render, kept beside this file so it reads as what it is.
-const HARNESS: &str = include_str!("trail_harness.hsx");
-/// the script calls the trail scripts may name, handed to each of them by name. these are the
-/// game's own public classes; one a script uses that is not listed stops the render with its name.
-const SCRIPT_CALLS: &[&str] = &["Container", "Sprite", "SolidColorShader", "HsbcColorFilter", "CollisionBoxType", "MatchEvent", "CameraEvent",
-    "VfxLayer", "VfxStats", "Random", "Engine", "Math", "Std"];
-
-/// what the harness is told: the move's frames and boxes as the entity states them, where each
-/// scripted object's script is, and the trail list as the project writes it.
-fn harness_data(view: &Value, dir: &Path, project_dir: &Path, key: &str, edits: &Value) -> Result<String, String> {
-    let text = |v: &str| serde_json::to_string(v).unwrap_or_default();
-    let m = &view["moves"][key];
-    // the animation's own name is what plays and what a trail is listed under (the key can be
-    // `Entity::animation`, for one of an entity that is not the fighter's: no trail is its)
-    let move_name = m["name"].as_str().unwrap_or(key);
-    let listed = !key.contains("::") || edits["listed"].as_bool() == Some(true);
-    let entity = m["entityId"].as_str().ok_or("the move's entity has no id")?;
-    let start = view["run"]["start"].as_str().ok_or("the manifest declares no object for the settings script")?;
-    // only the trails of this move: the others never draw while it plays, and each one listed
-    // has its pictures made before anything is drawn, which is most of a render's time
-    let mut entries: Vec<String> = view["entries"].as_array().into_iter().flatten().enumerate().filter(|(_, e)| listed && e["move"].as_str() == Some(move_name))
-        .map(|(i, e)| edits["entries"][i.to_string()].as_str().or(e["text"].as_str()).unwrap_or("{}").to_string()).collect();
-    // trails added in the viewer and not yet written into the list
-    entries.extend(edits["added"].as_array().into_iter().flatten().filter(|a| listed && a["move"].as_str() == Some(move_name)).filter_map(|a| a["text"].as_str().map(str::to_string)));
-    let defaults: Vec<String> = view["defaults"].as_array().into_iter().flatten()
-        .filter_map(|d| Some(format!("{}: {}", d["key"].as_str()?, d["value"].as_str()?))).collect();
-    let mut out = format!("data = {{ entity: {}, start: {}, move: {}, around: [{}, {}, {}, {}], moves: new haxe.ds.StringMap(), scripts: new haxe.ds.StringMap(), trails: [{}], defaults: {} }};\n",
-        text(entity), text(start), text(move_name), AROUND.0, AROUND.1, AROUND.2, AROUND.3, entries.join(", "),
-        if defaults.is_empty() { "null".to_string() } else { format!("{{ {} }}", defaults.join(", ")) });
-    // a script is read from the project's own file, or from a copy holding an edit not yet saved
-    for (id, rel) in view["run"]["paths"].as_object().into_iter().flatten() {
-        let file = match edits["objects"][id].as_str() {
-            Some(code) => { let f = dir.join(format!("edit_{id}.hx")); std::fs::write(&f, code).map_err(|e| e.to_string())?; f }
-            None => project_dir.join(rel.as_str().unwrap_or("")),
-        };
-        out.push_str(&format!("data.scripts.set({}, {});\n", text(id), text(&file.display().to_string())));
-    }
-    let num = |v: &Value| v.as_f64().map_or("null".to_string(), |n| n.to_string());
-    // boxes moved in the editor and not yet saved come along in place of the file's
-    let raw = if edits["raw"].is_object() { &edits["raw"] } else { &m["raw"] };
-    let tops_of = if edits["hurtTop"].is_array() { &edits["hurtTop"] } else { &m["hurtTop"] };
-    let frames_in = edits["total"].as_u64().or(m["total"].as_u64()).unwrap_or(0);
-    let kinds: Vec<String> = raw.as_object().into_iter().flatten().filter(|(k, _)| k.chars().all(|c| c.is_ascii_alphanumeric())).map(|(kind, frames)| {
-        let each: Vec<String> = frames.as_array().into_iter().flatten().map(|b| if b.is_null() { "null".to_string() } else {
-            format!("{{ x: {}, y: {}, width: {}, height: {}, pivotX: {}, pivotY: {}, rotation: {} }}", num(&b["x"]), num(&b["y"]), num(&b["width"]), num(&b["height"]),
-                num(&b["pivotX"]), num(&b["pivotY"]), num(&b["rotation"]))
-        }).collect();
-        format!("[CollisionBoxType.{kind}, [{}]]", each.join(", "))
-    }).collect();
-    let tops: Vec<String> = tops_of.as_array().into_iter().flatten().map(num).collect();
-    out.push_str(&format!("data.moves.set({}, {{ total: {}, hurtTop: [{}], boxes: [{}] }});\n", text(move_name), frames_in, tops.join(", "), kinds.join(", ")));
-    Ok(out)
-}
-
 /// the newest change to what the game holds of a project once a match has started (its pictures,
-/// entities, colours and manifest: not its scripts, which the harness reads from their files).
+/// entities, colours and manifest: not its scripts, which a package read again brings anew).
 fn package_stamp(project_dir: &Path) -> u64 {
     fn newest(dir: &Path, skip_scripts: bool, best: &mut u64) {
         for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
@@ -272,47 +194,19 @@ fn holds(dir: &Path, project: &Path, project_dir: &Path) -> bool {
 }
 fn now_holds(dir: &Path, project: &Path, project_dir: &Path) { let _ = std::fs::write(dir.join("holding"), holding(project, project_dir)); }
 
-/// a copy of the project with the page's unsaved entity changes written in (`batch`, as Save
-/// sends it), so the game draws what the page shows rather than what is on disk
-fn draft_project(project: &Path, batch: &[Value]) -> Result<PathBuf, String> {
-    fn copy(from: &Path, to: &Path) -> std::io::Result<()> {
-        std::fs::create_dir_all(to)?;
-        for e in std::fs::read_dir(from)?.flatten() {
-            let (src, dst) = (e.path(), to.join(e.file_name()));
-            if src.is_dir() { copy(&src, &dst)?; } else { std::fs::copy(&src, &dst)?; }
-        }
-        Ok(())
-    }
-    let from = project.parent().ok_or("the project has no folder")?;
-    let to = session_dir().join("draft").join(from.file_name().ok_or("the project has no folder")?);
-    let _ = std::fs::remove_dir_all(&to);
-    std::fs::create_dir_all(&to).map_err(|e| e.to_string())?;
-    // (the project file, what sits beside it, and its library: not whatever else the folder holds)
-    for e in std::fs::read_dir(from).map_err(|e| e.to_string())?.flatten() {
-        let src = e.path();
-        if src.is_file() { std::fs::copy(&src, to.join(e.file_name())).map_err(|e| e.to_string())?; }
-    }
-    copy(&from.join("library"), &to.join("library")).map_err(|e| format!("copying the project: {e}"))?;
-    let file = to.join(project.file_name().ok_or("the project has no name")?);
-    crate::trail_view::save(&file, &json!({ "batch": batch }))?;
-    Ok(file)
-}
-
 /// what the running game has read of each project. it reads a package once, when a match first
 /// uses it, so one that has changed since has to be forgotten (`forget`) before the next match
-/// reads it again. kept beside the
-/// session as `{ project: [pictures, everything] }` (the two stamps: a render is fed the scripts
-/// from their files and needs only the pictures to be current, Live needs all of it).
+/// reads it again. kept beside the session as `{ project: the library's newest change }`.
 fn game_read(dir: &Path) -> serde_json::Map<String, Value> {
     std::fs::read_to_string(dir.join("read.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
 }
 
-fn stamps(project_dir: &Path) -> [u64; 2] {
+fn library_stamp(project_dir: &Path) -> u64 {
     let mut all = 0;
     for e in walk(&project_dir.join("library")) {
         if let Ok(t) = e.metadata().and_then(|m| m.modified()) { all = all.max(t.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)); }
     }
-    [package_stamp(project_dir), all]
+    all
 }
 
 fn walk(dir: &Path) -> Vec<PathBuf> {
@@ -324,9 +218,9 @@ fn walk(dir: &Path) -> Vec<PathBuf> {
     out
 }
 
-/// true when the running game read this project before it changed (`which`: 0 its pictures, 1 any of it).
-fn game_is_behind(dir: &Path, project: &Path, project_dir: &Path, which: usize) -> bool {
-    game_read(dir).get(&project.display().to_string()).is_some_and(|was| was[which].as_u64() != Some(stamps(project_dir)[which]))
+/// true when the running game read this project before it changed.
+fn game_is_behind(dir: &Path, project: &Path, project_dir: &Path) -> bool {
+    game_read(dir).get(&project.display().to_string()).is_some_and(|was| was.as_u64() != Some(library_stamp(project_dir)))
 }
 
 /// noted once a match has used the project: `fresh` when the game was started for it just now,
@@ -335,7 +229,7 @@ fn game_has_read(dir: &Path, project: &Path, project_dir: &Path, fresh: bool, ag
     let mut read = if fresh { Default::default() } else { game_read(dir) };
     let key = project.display().to_string();
     if again { read.remove(&key); }
-    read.entry(key).or_insert_with(|| json!(stamps(project_dir)));
+    read.entry(key).or_insert_with(|| json!(library_stamp(project_dir)));
     let _ = std::fs::write(dir.join("read.json"), Value::Object(read).to_string());
 }
 
@@ -347,139 +241,10 @@ fn forget(link: &mut Link, project_dir: &Path) -> Result<(), String> {
     link.say(&format!("var id = \"private::{id}\"; var r = __Loaded.getResourceByID(id); if (r != null) {{ __Loaded.poolHash.remove(id); __Loaded.pool.remove(r); }} 1")).map(|_| ())
 }
 
-/// the frames of one animation, drawn by the game with whatever trails are listed for it:
-/// `first..=last` of it (counting from 1), then `after` more with it over, as a trail fades.
-/// `edits` holds text not yet saved: `{ entries: { "<index>": text }, added: [{ move, text }], objects: { "<content id>": code } }`.
-pub fn render(project: &Path, move_name: &str, first: usize, last: usize, after: usize, edits: &Value, note: &mut dyn FnMut(&str)) -> Result<Render, String> {
-    let _one = GAME.lock().unwrap_or_else(|e| e.into_inner());
-    render_now(project, move_name, first, last, after, edits, note)
-}
-
-/// the kept game is driven by one thing at a time: a render, or Live setting up its match (one asked
-/// for while the other runs waits for it)
+/// the kept game is set up by one Live start at a time (one asked for while another runs waits for it)
 static GAME: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-fn render_now(project: &Path, move_name: &str, first: usize, last: usize, after: usize, edits: &Value, note: &mut dyn FnMut(&str)) -> Result<Render, String> {
-    let project = std::fs::canonicalize(project).map_err(|e| format!("{}: {e}", project.display()))?;
-    // pictures changed on the page and not saved: the game draws a copy of the project with them in
-    if let Some(batch) = edits["batch"].as_array().filter(|b| !b.is_empty()) {
-        let draft = draft_project(&project, batch)?;
-        let mut rest = edits.clone();
-        if let Some(o) = rest.as_object_mut() { o.remove("batch"); }
-        return render_now(&draft, move_name, first, last, after, &rest, note);
-    }
-    let project_dir = project.parent().ok_or("the project has no folder")?.to_path_buf();
-    let move_name = move_name.to_string();
-    // (PEPTIDE_TIMING=1: how long each part of a render took, said as it goes)
-    let (clock, timing) = (Instant::now(), std::env::var_os("PEPTIDE_TIMING").is_some());
-    let view = project_view(&project, &project_dir, &move_name)?;
-    if timing { note(&format!("timing: project read by {} ms", clock.elapsed().as_millis())); }
-    // a project native to SSF2 is drawn by SSF2, from its own package
-    if crate::native_project::native_of(&project_dir) == crate::native_project::Native::Ssf2 {
-        return render_ssf2(&project, &project_dir, &view, &move_name, first, last, after, note);
-    }
-    let fighter = fighter_of(&view, &project_dir).ok_or("the manifest declares no fighter to draw it")?;
-    let total = edits["total"].as_u64().or(view["moves"][&move_name]["total"].as_u64()).unwrap_or(0) as usize;
-    if total == 0 { return Err(format!("no animation named {move_name} was read")); }
-    let (first, last) = (first.clamp(1, total), last.clamp(1, total));
-    let dir = session_dir();
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-
-    // the game holds the project's pictures from when its match started: it is given them again
-    // only when they have changed, or another project's fighter is up
-    let stamp = format!("{}\n{}\n{}", fighter, project.display(), package_stamp(&project_dir));
-    // (a game kept from before it was told where the tested packages are reads the published ones: it is started again)
-    if !dir.join("tested").exists() { if let Some(p) = crate::session::live_pairing(&dir) { crate::session::end_pairing(&p); } }
-    let live = crate::session::live_pairing(&dir).filter(|p| p.engine_pid.is_some());
-    // (one holding another package's pictures is started afresh)
-    if let Some(p) = live.as_ref().filter(|_| !holds(&dir, &project, &project_dir)) { crate::session::end_pairing(p); }
-    let live = live.filter(|_| holds(&dir, &project, &project_dir));
-    let behind = live.is_some() && game_is_behind(&dir, &project, &project_dir, 0);
-    let fresh = live.is_none();
-    let same = live.is_some() && std::fs::read_to_string(dir.join("loaded")).is_ok_and(|was| was == stamp);
-    let mut link = if same { Link::new(&dir, false) } else {
-        let pack = |p: &Path| crate::pack::pack(&["--project".to_string(), p.display().to_string()]).map(|_| ()).map_err(|e| format!("packing {}: {e}", p.display()));
-        note("packing the project");
-        pack_for_test(&project)?;
-        pack(&crate::trail_stage::write(&dir).map_err(|e| e.to_string())?)?;
-        let mut link = match live {
-            Some(_) => {
-                let mut link = Link::new(&dir, false);
-                if behind { forget(&mut link, &project_dir)?; }
-                link.tell(&format!("spawn {fighter} {}", crate::trail_stage::ID), "<< LAUNCHED", 60)?;
-                link
-            }
-            None => {
-                note("starting the game (about 20 seconds, the first time only)");
-                let _ = std::fs::remove_file(dir.join("out.log"));
-                let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-                let quiet = || std::fs::File::create(dir.join("session.out")).map(std::process::Stdio::from).unwrap_or_else(|_| std::process::Stdio::null());
-                // (where the game can share its frames, it does: the editor's live view shows them)
-                let tap = crate::game_view::tap_env(&tap_file());
-                let _ = if tap.is_empty() { std::fs::remove_file(dir.join("tapped")) } else { std::fs::write(dir.join("tapped"), "") };
-                std::process::Command::new(exe)
-                    .args(["session", "--char", &fighter, "--stage", crate::trail_stage::ID, "--no-overlay", "--dir"]).arg(&dir).envs(tap).envs(test_env()).envs([hidden_env()])
-                    .stdin(std::process::Stdio::null()).stdout(quiet()).stderr(quiet())
-                    .spawn().map_err(|e| format!("starting the session: {e}"))?;
-                let _ = std::fs::write(dir.join("tested"), "");
-                let mut link = Link::new(&dir, true);
-                link.wait("<< LAUNCHED", 150)?;
-                link
-            }
-        };
-        link.wait("<< ANIM:", 60)?;
-        // past the fighters' entrances; then they are stopped where they stand and taken off the
-        // screen with their damage panels, so the camera rests and only the harness's picture shows
-        link.tell("speed 8", "<< U:", 15)?;
-        link.ticks(150)?;
-        link.tell("speed 1", "<< U:", 15)?;
-        link.say("for (c in match.getCharacters()) { c.forceStartHitstop(99999999, false); c.setAlpha(0); c.getDamageCounterContainer().alpha = 0; } 1")?;
-        link.ticks(30)?;
-        // what every render after this uses, kept in the game: a way to run a script file, and the script calls by name
-        link.say("tvV = null; tvP = new hscript.Parser(); tvP.allowTypes = true; tvP.allowJSON = true; tvLoad = function(i, f) { return i.execute(tvP.parseString(__File.getBytes(f).toString())); }; 1")?;
-        let pairs: Vec<String> = SCRIPT_CALLS.iter().map(|n| format!("[\"{n}\", {n}]")).collect();
-        link.say(&format!("tvG = [{}]; 1", pairs.join(", ")))?;
-        // and what a harness is given beside them (see the top of trail_harness.hsx)
-        link.say("tvGive = function(i, at) { var v = i.variables; for (g in tvG) { v.set(g[0], g[1]); } for (g in [[\"globals\", tvG], [\"real\", match], [\"stage\", stage], \
-                  [\"fighter\", match.getCharacters()[0]], [\"load\", tvLoad], [\"me\", i], [\"layer\", __drawLayer], [\"files\", __File], [\"folder\", at]]) { v.set(g[0], g[1]); } return v; }; 1")?;
-        std::fs::write(dir.join("loaded"), &stamp).map_err(|e| e.to_string())?;
-        now_holds(&dir, &project, &project_dir);
-        game_has_read(&dir, &project, &project_dir, fresh, behind);
-        link
-    };
-
-    // the harness, fresh each time, and the whole render as one request: the last one's drawings
-    // come off, the scripts load anew, and the game steps through the frames and writes each
-    // picture itself, into this folder
-    if timing { note(&format!("timing: game ready by {} ms", clock.elapsed().as_millis())); }
-    note("drawing");
-    let after = if last == total { after } else { 0 };
-    let data = format!("{}data.first = {first}; data.last = {last}; data.after = {after};\n", harness_data(&view, &dir, &project_dir, &move_name, edits)?);
-    std::fs::write(dir.join("harness.hsx"), HARNESS).map_err(|e| e.to_string())?;
-    std::fs::write(dir.join("data.hsx"), data).map_err(|e| e.to_string())?;
-    for old in std::fs::read_dir(&dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("frame_"))) {
-        let _ = std::fs::remove_file(old);
-    }
-    let folder = serde_json::to_string(&dir.display().to_string()).unwrap_or_default();
-    let reply = link.say_long(&format!("try {{ tvV.get(\"stop\")(); }} catch (e:Dynamic) {{ }} tvH = new hscript.Interp(); tvV = tvGive(tvH, {folder}); \
-        tvLoad(tvH, {folder} + \"/harness.hsx\"); tvV.get(\"film\")()"))?;
-    if timing { note(&format!("timing: frames drawn by {} ms", clock.elapsed().as_millis())); }
-    let mut parts = reply.splitn(3, '|');
-    let made: usize = parts.next().and_then(|n| n.trim().parse().ok()).ok_or_else(|| format!("the game answered \"{reply}\""))?;
-    let foot: Vec<u32> = parts.next().unwrap_or("").split(',').filter_map(|v| v.trim().parse().ok()).collect();
-    if foot.len() != 2 { return Err("where the fighter stands in the pictures was not read".into()); }
-    let notes: Vec<String> = parts.next().map(str::trim).filter(|n| !n.is_empty()).map(|n| vec![n.to_string()]).unwrap_or_default();
-    let mut frames = Vec::new();
-    for frame in first..=last + after {
-        let png = std::fs::read(dir.join(format!("frame_{frame}.png"))).map_err(|e| format!("the picture of frame {frame}: {e}"))?;
-        frames.push(Frame { frame, png, foot: (foot[0], foot[1]) });
-    }
-    if timing { note(&format!("timing: pictures read by {} ms", clock.elapsed().as_millis())); }
-    if frames.len() != made { return Err(format!("the game drew {made} pictures and {} were found", frames.len())); }
-    Ok(Render { frames, notes })
-}
-
-/// the fighter a project is drawn and played as: the one whose script lists the trails, else the
+/// the fighter a project is played as: the one whose script lists the trails, else the
 /// first character the manifest declares.
 fn fighter_of(view: &Value, project_dir: &Path) -> Option<String> {
     view["run"]["fighter"].as_str().map(str::to_string).or_else(|| {
@@ -488,84 +253,8 @@ fn fighter_of(view: &Value, project_dir: &Path) -> Option<String> {
     })
 }
 
-/// the id a project's entity file of that name declares, wherever in the library it is kept
-fn entity_id(dir: &Path, stem: &str) -> Option<String> {
-    for e in std::fs::read_dir(dir).ok()?.flatten() {
-        let p = e.path();
-        if p.is_dir() { if let Some(id) = entity_id(&p, stem) { return Some(id) } continue }
-        if p.extension().is_some_and(|x| x == "entity") && p.file_stem().is_some_and(|n| n.to_string_lossy() == stem) {
-            let v: Value = serde_json::from_str(&std::fs::read_to_string(&p).ok()?).ok()?;
-            return v["id"].as_str().map(str::to_string);
-        }
-    }
-    None
-}
-
-/// the frames of one animation of a project native to SSF2, drawn by SSF2: its fighter posed on each
-/// frame of the clip the animation is in its package (where the import recorded it) and drawn alone,
-/// in the colours its art is stored in (the page dresses it as it dresses the project's pictures). each frame of the package's is two of the project's, as the
-/// import made them; `after` more hold the last.
-#[allow(clippy::too_many_arguments)]
-fn render_ssf2(project: &Path, project_dir: &Path, view: &Value, move_name: &str, first: usize, last: usize, after: usize, note: &mut dyn FnMut(&str)) -> Result<Render, String> {
-    use std::sync::atomic::Ordering;
-    let g = Ssf2;
-    let full = view["moves"][move_name]["name"].as_str().unwrap_or(move_name).to_string();
-    let total = view["moves"][move_name]["total"].as_u64().unwrap_or(0) as usize;
-    if total == 0 { return Err(format!("no animation named {move_name} was read")); }
-    let home = fighter_of(view, project_dir).ok_or("the manifest declares no fighter to draw it")?;
-    // the game poses its fighter: another object's animation is drawn in Draft
-    if let Some((entity, _)) = move_name.split_once("::") {
-        if entity_id(&project_dir.join("library"), entity).is_some_and(|id| !id.eq_ignore_ascii_case(&home)) {
-            return Err(format!("Game draws {home}'s own animations in SSF2: {entity} is drawn in Draft"));
-        }
-    }
-    let (fighter, name) = g.cast(&home, &full);
-    let record: Value = std::fs::read_to_string(project_dir.join("conversion_stats.json")).ok().and_then(|t| serde_json::from_str(&t).ok())
-        .ok_or("the import's record of the package's animations (conversion_stats.json) is not beside the project")?;
-    let ranges = record["clip_frames"].as_object().ok_or("this project was imported before Peptide kept where each animation's frames are in the package: import it again")?;
-    let r = ranges.get(&name).or_else(|| ranges.get(&full)).ok_or_else(|| format!("the import kept no frames in the package for {move_name}"))?;
-    let clip = r["clip"].as_str().unwrap_or("");
-    let plain = |t: &str| !t.is_empty() && t.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
-    if !plain(&fighter) || !plain(clip) { return Err(format!("{full} is not a name the game can be asked for")); }
-    let (from, to, head) = (r["from"].as_u64().unwrap_or(0), r["to"].as_i64().unwrap_or(-1), r["head"].as_u64().unwrap_or(0));
-    // (the game is drawn from here, not played: Live stands aside)
-    LIVE.store(false, Ordering::SeqCst);
-    LIVE_RUN.fetch_add(1, Ordering::SeqCst);
-    let mut link = game_up(&g, project, project_dir, &fighter, false, note)?;
-    note("drawing");
-    let dir = g.dir();
-    for old in std::fs::read_dir(&dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("frame_"))) {
-        let _ = std::fs::remove_file(old);
-    }
-    let folder = serde_json::to_string(&dir.display().to_string()).unwrap_or_default();
-    let end = if last >= total { total + after } else { last };
-    // frame f of the project's is the package's (f - 1) / 2 of the slice, then of the frames added from
-    // the clip's start (the slice begins after them); the fighter's own clip holds the animation in `stance`
-    let code = format!("var mc = p0.MC; mc.gotoAndStop(\"{clip}\"); var st = mc.getChildByName(\"stance\"); if (st == null) st = mc; \
-        var to = {to} < 0 ? st.totalFrames : {to}; var n = to - {from}; var out = \"\"; \
-        for (f in {first}...{end} + 1) {{ var k = Math.floor((Math.min(f, {total}) - 1) / 2); \
-        var at = k < n ? {from} + k : {from} - {head} + (k - n); \
-        st.gotoAndStop(at + 1); var b = mc.getBounds(mc); var x0 = Math.floor(b.x) - 1; var y0 = Math.floor(b.y) - 1; \
-        var bd = new flash.display.BitmapData(Math.max(1, Math.ceil(b.x + b.width) - x0 + 1), Math.max(1, Math.ceil(b.y + b.height) - y0 + 1), true, 0); \
-        var m = new flash.geom.Matrix(); m.translate(-x0, -y0); bd.draw(mc, m); var fs = new flash.filesystem.FileStream(); \
-        fs.open(new flash.filesystem.File({folder} + \"/frame_\" + f + \".png\"), \"write\"); fs.writeBytes(bd.encode(bd.rect, new flash.display.PNGEncoderOptions())); fs.close(); \
-        out += (-x0) + \",\" + (-y0) + \";\"; }} out");
-    let reply = g.ask(&mut link, &code)?;
-    let feet: Vec<(u32, u32)> = reply.split(';').filter(|t| !t.is_empty()).filter_map(|t| {
-        let (x, y) = t.split_once(',')?;
-        Some((x.trim().parse().ok()?, y.trim().parse().ok()?))
-    }).collect();
-    if feet.len() != end + 1 - first { return Err(format!("the game answered \"{}\"", reply.chars().take(200).collect::<String>())); }
-    let mut frames = Vec::new();
-    for (frame, foot) in (first..=end).zip(feet) {
-        let png = std::fs::read(dir.join(format!("frame_{frame}.png"))).map_err(|e| format!("the picture of frame {frame}: {e}"))?;
-        frames.push(Frame { frame, png, foot });
-    }
-    Ok(Render { frames, notes: Vec::new() })
-}
-
-/// what was read of the project for a move, kept until something in its library changes: a
-/// render asks for it every time, and reading a large project again is a second or two.
+/// what was read of the project for a move, kept until something in its library changes: Live
+/// asks for it every start, and reading a large project again is a second or two.
 fn project_view(project: &Path, project_dir: &Path, move_name: &str) -> Result<Value, String> {
     static KEPT: std::sync::Mutex<Option<(String, Value)>> = std::sync::Mutex::new(None);
     fn newest(dir: &Path, best: &mut u64) {
@@ -762,11 +451,10 @@ impl LiveGame for Fraymakers {
         let pack = |p: &Path| crate::pack::pack(&["--project".to_string(), p.display().to_string()]).map(|_| ()).map_err(|e| format!("packing {}: {e}", p.display()));
         note("packing the project");
         pack_for_test(project)?;
-        pack(&crate::trail_stage::write_live(dir).map_err(|e| e.to_string())?)?;
-        let _ = std::fs::remove_file(dir.join("loaded"));       // (a render after this prepares the game afresh)
-        Ok(crate::trail_stage::LIVE_ID.to_string())
+        pack(&crate::trail_stage::write(dir).map_err(|e| e.to_string())?)?;
+        Ok(crate::trail_stage::ID.to_string())
     }
-    fn behind(&self, dir: &Path, project: &Path, project_dir: &Path) -> bool { game_is_behind(dir, project, project_dir, 1) }
+    fn behind(&self, dir: &Path, project: &Path, project_dir: &Path) -> bool { game_is_behind(dir, project, project_dir) }
     fn forget(&self, link: &mut Link, project_dir: &Path) -> Result<(), String> { forget(link, project_dir) }
     fn read(&self, dir: &Path, project: &Path, project_dir: &Path, fresh: bool, again: bool) { game_has_read(dir, project, project_dir, fresh, again) }
     fn settle(&self, link: &mut Link) -> Result<(), String> {
@@ -1170,62 +858,8 @@ const LIVE_SCRIPT: &[&str] = &[
     "tvStep = function() { var r = tvHeld ? tvRoll() : \"\"; p0.match.pushState(); tvHeld = true; return r; }; tvEnd = function() { var r = tvHeld ? tvRoll() : \"\"; tvHeld = false; return r; }; 1",
 ];
 
-/// the loop stops (the game is left as it is: a render after this prepares it afresh).
+/// the loop stops (the game is left as it is, for the next start to use).
 pub fn live_stop() -> bool { LIVE.swap(false, std::sync::atomic::Ordering::SeqCst) }
-
-/// ends the game kept for these renders, if one is running.
-pub fn stop() -> bool {
-    LIVE.store(false, std::sync::atomic::Ordering::SeqCst);
-    let ssf2 = crate::session::live_pairing(&ssf2_dir()).map(|p| crate::session::end_pairing(&p)).is_some();
-    match crate::session::live_pairing(&session_dir()) {
-        Some(p) => { crate::session::end_pairing(&p); true }
-        None => ssf2,
-    }
-}
-
-/// `peptide trail-render <project.fraytools> <entry> [first last] [--out <dir>]`, or `--stop`.
-pub fn cli(args: &[String]) -> std::io::Result<()> {
-    if args.iter().any(|a| a == "--stop") {
-        println!("{}", if stop() { "stopped the game kept for trail renders" } else { "no game is kept for trail renders" });
-        return Ok(());
-    }
-    let plain: Vec<&String> = args.iter().filter(|a| !a.starts_with("--")).collect();
-    let out_dir = args.iter().position(|a| a == "--out").and_then(|i| args.get(i + 1)).map(PathBuf::from);
-    // what follows a flag is that flag's, not a frame or a project
-    let taken: Vec<&String> = args.iter().enumerate().filter(|(i, _)| *i > 0 && args[i - 1].starts_with("--")).map(|(_, a)| a).collect();
-    let plain: Vec<&String> = plain.into_iter().filter(|a| !taken.iter().any(|t| std::ptr::eq(*t, *a))).collect();
-    let (Some(project), Some(which)) = (plain.first(), plain.get(1)) else {
-        eprintln!("usage: peptide trail-render <project.fraytools> <entry, from 0 | animation> [first last] [--after <frames>] [--edits <file.json>] [--out <dir>] | --stop\n\
-                   the game draws that trail's move, frame by frame, and the frames are written as PNGs.");
-        return Ok(());
-    };
-    let first = plain.get(2).and_then(|v| v.parse().ok()).unwrap_or(1);
-    let last = plain.get(3).and_then(|v| v.parse().ok()).unwrap_or(usize::MAX);
-    let after = args.iter().position(|a| a == "--after").and_then(|i| args.get(i + 1)).and_then(|v| v.parse().ok()).unwrap_or(0);
-    // text not yet saved, as the viewer sends it: a JSON file of { entries: { "<index>": text }, objects: { "<id>": code } }
-    let edits_file = args.iter().position(|a| a == "--edits").and_then(|i| args.get(i + 1));
-    let edits = edits_file.and_then(|f| std::fs::read_to_string(f).ok()).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);
-    let started = Instant::now();
-    // a number is a trail in the list, by its place; anything else is an animation's name
-    let move_name = match which.parse::<usize>() {
-        Ok(entry) => {
-            let view: Value = crate::trail_view::view(Path::new(project.as_str()), false, &[]).ok().and_then(|v| serde_json::from_str(&v).ok()).unwrap_or(Value::Null);
-            match view["entries"][entry]["move"].as_str() { Some(m) => m.to_string(), None => { eprintln!("trail-render: the project lists no trail {entry}"); return Ok(()); } }
-        }
-        Err(_) => which.to_string(),
-    };
-    match render(Path::new(project.as_str()), &move_name, first, last, after, &edits, &mut |n| eprintln!("trail-render: {n}")) {
-        Ok(r) => {
-            let out = out_dir.unwrap_or_else(|| PathBuf::from("."));
-            std::fs::create_dir_all(&out)?;
-            for f in &r.frames { std::fs::write(out.join(format!("frame_{:03}.png", f.frame)), &f.png)?; }
-            for n in &r.notes { println!("{n}"); }
-            println!("{} frames in {:.1}s, in {}", r.frames.len(), started.elapsed().as_secs_f64(), out.display());
-        }
-        Err(e) => eprintln!("trail-render: {e}"),
-    }
-    Ok(())
-}
 
 #[cfg(test)]
 mod tests {
@@ -1256,23 +890,4 @@ mod tests {
         assert!(rolled("an error the game gave").get("error").is_some());
     }
 
-    #[test]
-    fn the_harness_is_told_the_move_the_scripts_and_the_list() {
-        let view = serde_json::json!({
-            "entries": [{ "move": "swing", "text": "{ move: \"swing\", mode: \"ARC\" }" }, { "move": "other", "text": "{ move: \"other\" }" },
-                { "move": "swing", "text": "{ move: \"swing\", frames: [1, 2] }" }],
-            "defaults": [{ "key": "backBox", "value": "CollisionBoxType.CUSTOMC" }],
-            "run": { "start": "trail", "paths": { "trail": "library/scripts/Trail/Settings.hx" } },
-            "moves": { "swing": { "entityId": "hero", "total": 2, "hurtTop": [-40.5, null],
-                "raw": { "CUSTOMB": [null, { "x": 1.0, "y": 2.0, "width": 20.0, "height": 4.0, "pivotX": 10.0, "pivotY": 2.0, "rotation": 90.0 }] } } },
-        });
-        let dir = std::env::temp_dir();
-        let edits = serde_json::json!({ "entries": { "1": "{ move: \"other\", length: 9 }", "2": "{ move: \"swing\", length: 9 }" } });
-        let data = harness_data(&view, &dir, Path::new("/proj"), "swing", &edits).unwrap();
-        assert!(data.contains("entity: \"hero\", start: \"trail\""));
-        assert!(data.contains("trails: [{ move: \"swing\", mode: \"ARC\" }, { move: \"swing\", length: 9 }]"), "the move's own trails, an unsaved one in the saved one's place");
-        assert!(data.contains("defaults: { backBox: CollisionBoxType.CUSTOMC }"));
-        assert!(data.contains("data.scripts.set(\"trail\", \"/proj/library/scripts/Trail/Settings.hx\");"));
-        assert!(data.contains("hurtTop: [-40.5, null], boxes: [[CollisionBoxType.CUSTOMB, [null, { x: 1, y: 2, width: 20, height: 4, pivotX: 10, pivotY: 2, rotation: 90 }]]]"));
-    }
 }

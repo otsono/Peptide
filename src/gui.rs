@@ -157,8 +157,6 @@ const FRAY_PREFIX: &str = "@@fray:";                // @@fray:export|render|harn
 const STAGE_OPEN: &str = "@@stage:open";           // pick a stage .fraytools + recreate it for the parallax preview
 const TRAIL_OPEN: &str = "@@trail:open";           // pick a character .fraytools + read its trails for the trail viewer
 const TRAIL_RELOAD_PREFIX: &str = "@@trail:reload:"; // @@trail:reload:<json{project}> — read the open project again
-const TRAIL_ENGINE_STOP: &str = "@@trail:engine:stop"; // end the game kept for the trail viewer's renders
-const TRAIL_ENGINE_PREFIX: &str = "@@trail:engine:"; // @@trail:engine:<json{project, entry, first, last}> — the game draws that trail's move
 const TRAIL_SAVE_PREFIX: &str = "@@trail:save:";   // @@trail:save:<json{project, batch|file,text|old,new|add, export?}> — write edits (and pack, for an export), then read again
 const TRAIL_PLACE_PREFIX: &str = "@@trail:place:"; // @@trail:place:<json{project, paths, at}> — pictures of the library to put on the timeline
 const TRAIL_FILE_PREFIX: &str = "@@trail:file:";   // @@trail:file:<json{project, path}> — one file of the library, to show
@@ -1058,15 +1056,6 @@ fn handle_screen_verb(verb: &str, proxy: &EventLoopProxy<Ev>) {
     } else if verb == TRAIL_OPEN {
         let px = proxy.clone();
         thread::spawn(move || open_trail_view(&px));
-    } else if verb == TRAIL_ENGINE_STOP {
-        let px = proxy.clone();
-        thread::spawn(move || {
-            let said = if crate::trail_engine::stop() { "the game kept for trails is stopped" } else { "no game is kept for trails" };
-            let _ = px.send_event(Ev::Js(format!("window.onTrailEngineNote && onTrailEngineNote(-1, {})", js_str(said))));
-        });
-    } else if let Some(json) = verb.strip_prefix(TRAIL_ENGINE_PREFIX) {
-        let (json, px) = (json.to_string(), proxy.clone());
-        thread::spawn(move || engine_trail_view(&json, &px));
     } else if let Some(json) = verb.strip_prefix(TRAIL_RELOAD_PREFIX) {
         let (json, px) = (json.to_string(), proxy.clone());
         thread::spawn(move || edit_trail_view(&json, false, &px));
@@ -1466,35 +1455,6 @@ fn open_trail_view(proxy: &EventLoopProxy<Ev>) {
         Err(e) => format!("window.onTrailViewError && onTrailViewError({})", js_str(&e)),
     };
     let _ = proxy.send_event(Ev::Js(js));
-}
-
-/// The trail viewer's Game button: the game draws one listed move frame by frame on a blank
-/// stage (`trail_engine`) and the frames go to the page as pictures. One at a time: a second
-/// ask while one runs is turned away, since both would drive the same game.
-fn engine_trail_view(json: &str, proxy: &EventLoopProxy<Ev>) {
-    use base64::Engine;
-    static BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    let req: serde_json::Value = serde_json::from_str(json).unwrap_or(serde_json::Value::Null);
-    let name = req["move"].as_str().unwrap_or("").to_string();
-    let filed = req["as"].as_str().unwrap_or(&name).to_string();        // (what the page files the frames under: the name it knows the animation by)
-    let entry = js_str(&filed);
-    let fail = |e: String| { let _ = proxy.send_event(Ev::Js(format!("window.onTrailEngineError && onTrailEngineError({entry}, {})", js_str(&e)))); };
-    let Some(project) = req["project"].as_str().map(std::path::PathBuf::from) else { return fail("no project is open".into()) };
-    if BUSY.swap(true, std::sync::atomic::Ordering::SeqCst) { return fail("the game is still drawing the last one asked for".into()); }
-    let (first, last) = (req["first"].as_u64().unwrap_or(1) as usize, req["last"].as_u64().unwrap_or(u64::MAX) as usize);
-    let mut note = |n: &str| { let _ = proxy.send_event(Ev::Js(format!("window.onTrailEngineNote && onTrailEngineNote({entry}, {})", js_str(n)))); };
-    let after = req["after"].as_u64().unwrap_or(0) as usize;
-    let result = crate::trail_engine::render(&project, &name, first, last, after, &req["edits"], &mut note);
-    BUSY.store(false, std::sync::atomic::Ordering::SeqCst);
-    match result {
-        Ok(r) => {
-            let frames: Vec<serde_json::Value> = r.frames.iter().map(|f| serde_json::json!({ "frame": f.frame, "foot": [f.foot.0, f.foot.1],
-                "png": format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(&f.png)) })).collect();
-            let js = serde_json::json!({ "move": filed, "frames": frames, "notes": r.notes }).to_string();
-            let _ = proxy.send_event(Ev::Js(format!("window.onTrailEngine && onTrailEngine({js})")));
-        }
-        Err(e) => fail(e),
-    }
 }
 
 /// The trail viewer's Save and Reload: write the edit the page sent into the open project (Save

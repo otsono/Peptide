@@ -212,10 +212,6 @@ fn main() -> anyhow::Result<()> {
             pack::pack(&args)?;
             return Ok(());
         }
-        Some("trail-render") => {
-            trail_engine::cli(&args[2..])?;
-            return Ok(());
-        }
         Some("trail-save") => {
             // `peptide trail-save <project.fraytools> <edit.json>`: what the viewer's Save writes, from a file
             let edit = args.get(3).and_then(|f| std::fs::read_to_string(f).ok()).and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok());
@@ -223,11 +219,6 @@ fn main() -> anyhow::Result<()> {
                 (Some(project), Some(edit)) => match trail_view::save(std::path::Path::new(project), &edit) { Ok(f) => println!("saved {f}"), Err(e) => eprintln!("trail-save: {e}") },
                 _ => eprintln!("usage: peptide trail-save <project.fraytools> <edit.json>"),
             }
-            return Ok(());
-        }
-        Some("trail-stage") => {
-            let root = args.get(2).map(std::path::PathBuf::from).unwrap_or_else(std::env::temp_dir);
-            println!("{}", trail_stage::write(&root)?.display());
             return Ok(());
         }
         Some("trail-live-start") => {
