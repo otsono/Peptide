@@ -31,7 +31,7 @@ use std::path::PathBuf;
 /// that side is ours to name. See AGENT_CONTEXT.md "engine-side knowledge is not
 /// in this repo" and CONTRIBUTING.md "special case".
 pub const ENGINE_SYMBOL_NEEDLES: &[&str] = &[
-    // Fraymakers / FrayTools (HashLink)
+    // Fraymakers (HashLink)
     "fraymakers.Main",
     "Main.onLoaded",
     "MatchController",

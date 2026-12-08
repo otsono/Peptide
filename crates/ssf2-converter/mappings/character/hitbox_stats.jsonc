@@ -23,7 +23,7 @@
   // at: the engine states a shield damage MULTIPLIER where the source states an
   // amount, and a camera shake TYPE where the source states its own shake setting,
   // so passing one as the other would be reading a number in the wrong units.
-  // The stats the engine actually has, from the api definitions FrayTools publishes.
+  // The stats the engine actually has, from the published api definitions.
   // A hitbox write is rejected WHOLE for one name the engine does not know, taking the
   // damage, angle and knockback beside it overboard, so anything not named here is
   // dropped from a runtime write. Stated as what the engine HAS rather than as a list

@@ -3,7 +3,7 @@
 //! The existing `abc_parser` is a lossy, extraction-oriented reader (flattened
 //! multinames, no namespaces/ns-sets, no method signatures/options, no metadata,
 //! no exception tables) — it cannot reproduce the input. To INJECT a runtime
-//! debug bridge into SSF2.swf we must parse the engine's ABC, add new strings /
+//! debug link into SSF2.swf we must parse the engine's ABC, add new strings /
 //! namespaces / multinames / methods / method-bodies, and re-serialize *exactly*
 //! (every untouched structure byte-identical). This module is that faithful
 //! codec, following the AVM2 Overview spec.

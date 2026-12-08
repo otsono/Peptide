@@ -8,7 +8,7 @@
 //! box (the referenced shape's local bounds transformed by the compounded matrix).
 //!
 //! Output is in **Fraymakers stage coordinates**: SSF2 world coords minus the
-//! `stageMC` origin (FrayTools and SSF2 share a y-down pixel space at 1:1 scale —
+//! `stageMC` origin (the editor and SSF2 share a y-down pixel space at 1:1 scale —
 //! the battlefield floor is ~520px wide in both). The FM stage emitter consumes
 //! this model directly. Read-only on the input file.
 //!

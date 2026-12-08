@@ -1,30 +1,14 @@
 //! the published Fraymakers scripting api, for the code editor's completion and its checks. nothing
 //! is carried here: it is fetched from the community reference each time the editor opens and kept
-//! in Peptide's own folder (see "the community reference" below), with FrayTools' own type
-//! definitions plugin on this machine as what is used when neither that nor a kept copy is there.
+//! in Peptide's own folder (see "the community reference" below).
 //!
-//! `parse` turns type definitions' declarations into a table (`typedefs` pulls them out of the
-//! plugin's bundle, which holds each definitions file as one string):
+//! `parse` turns type definitions' declarations into a table:
 //! `{ types: { Name: { ext: [names], m: [{ n, k: "f" | "v", st, s, t, a: [least, most], d }] } }, vars: { name: type } }`
 //! (`k` a function or a value, `st` asked of the class itself, `s` as declared, `t` what it gives,
 //! `a` how many arguments it takes, `d` what its comment says).
 
 use serde_json::{json, Map, Value};
 use std::path::Path;
-
-/// every definitions file inside the plugin's bundle, as text.
-pub fn typedefs(bundle: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut from = 0;
-    while let Some(at) = bundle[from..].find("(\"declare ") {
-        let start = from + at + 1;
-        match serde_json::Deserializer::from_str(&bundle[start..]).into_iter::<String>().next() {
-            Some(Ok(text)) => { from = start + text.len(); out.push(text.replace("\r\n", "\n")); }
-            _ => from = start + 1,
-        }
-    }
-    out
-}
 
 /// where a bracket opened at `open` closes (strings and comments looked past), or the text's end.
 fn close_of(s: &[u8], open: usize) -> usize {
@@ -152,18 +136,6 @@ pub fn parse(dts: &str, types: &mut Map<String, Value>, vars: &mut Map<String, V
         entry["m"].as_array_mut().unwrap().extend(members);
         at = close;
     }
-}
-
-/// the table for the page: the api as the plugin at `bundle` declares it.
-pub fn table(bundle: &Path) -> Result<Value, String> {
-    let text = std::fs::read_to_string(bundle).map_err(|e| format!("could not read {}: {e}", bundle.display()))?;
-    let (mut types, mut vars) = (Map::new(), Map::new());
-    let files = typedefs(&text);
-    if files.is_empty() { return Err(format!("{} holds no type definitions", bundle.display())); }
-    for f in &files { parse(f, &mut types, &mut vars); }
-    let version = bundle.parent().and_then(|d| std::fs::read_to_string(d.join("manifest.json")).ok())
-        .and_then(|t| serde_json::from_str::<Value>(&t).ok()).and_then(|m| m["version"].as_str().map(str::to_string));
-    Ok(json!({ "from": format!("FrayTools' api types plugin{}", version.map(|v| format!(" {v}")).unwrap_or_default()), "types": types, "vars": vars }))
 }
 
 // ── the community reference ────────────────────────────────────────────────────────────────────
@@ -332,7 +304,7 @@ fn refresh() -> Result<String, String> {
 }
 
 /// the table as json text: the community reference as it is now, else the copy kept from last time,
-/// else what FrayTools' own plugin on this machine declares, else why there is none.
+/// else why there is none.
 pub fn table_json() -> Result<String, String> {
     let why = match refresh() { Ok(table) => return Ok(table), Err(e) => e };
     if let Ok(text) = std::fs::read_to_string(cache_dir().join("table.json")) {
@@ -341,10 +313,7 @@ pub fn table_json() -> Result<String, String> {
             return Ok(v.to_string());
         }
     }
-    match crate::config::Config::load().fraymakers_api_types() {
-        Some(path) => table(&path).map(|v| v.to_string()),
-        None => Err(format!("no api to complete from: {why}, and FrayTools' Fraymakers API Types plugin is not installed here either")),
-    }
+    Err(format!("no api to complete from: {why}"))
 }
 
 /// `peptide fray-api [out.json]`: the table, to a file or the terminal.
@@ -365,15 +334,6 @@ mod tests {
         \tmove(x: number, y?: number): void;\n\tstatic readonly KIND: number;\n\tstatic make(...parts: Thing[]): Thing;\n\
         \tonDone(callback: (a: number, b: number) => void, options?: {persistent?: boolean}): number;\n}\n\
         declare type State = TState & {\n\tSTAND: number;\n}\ndeclare interface Thing {\n\textra(): Thing[];\n}\ndeclare var State:State;\n";
-
-    #[test]
-    fn a_bundle_gives_up_its_definition_files() {
-        let bundle = "x = (\"declare type A = number;\\r\\ndeclare class B {\\r\\n}\"); y = (\"other\"); z = (\"declare var q:B;\");".to_string();
-        let files = typedefs(&bundle);
-        assert_eq!(files.len(), 2);
-        assert_eq!(files[0], "declare type A = number;\ndeclare class B {\n}");
-        assert_eq!(files[1], "declare var q:B;");
-    }
 
     #[test]
     fn pages_and_notes_add_to_the_definitions() {

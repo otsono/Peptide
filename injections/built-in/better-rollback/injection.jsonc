@@ -2,10 +2,10 @@
 {
   "id": "better-rollback",
   "name": "Better Rollback",
-  "version": "1.1.1",
+  "version": "1.2.0",
   "author": "otsono",
   "category": "Netplay",
-  "description": "Skips re-simulating frames the game already predicted right, keeps extra saved states so a wrong prediction replays less, and stops sounds restarting on rollback. Online, a burst of lost packets freezes the match for 3 seconds before the game asks for what's missing: this asks after about 10 frames, and sends more controls history in every packet so the other player recovers faster too. Also fixes the FPS cap running slow with vsync off (the FPS Limiter Fix).\n*Tested offline only so far.*",
+  "description": "Skips re-simulating frames the game already predicted right, keeps extra saved states so a wrong prediction replays less, and stops sounds restarting on rollback. Online, a burst of lost packets freezes the match for 3 seconds before the game asks for what's missing: this asks after about 10 frames. Also fixes the FPS cap running slow with vsync off (the FPS Limiter Fix).",
   "engines": ["fraymakers"],
   "changes_match": false,
   "native": ["rollback-improvements", "fps-limiter-fix"]

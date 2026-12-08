@@ -4,8 +4,8 @@ agent on-ramp for this repo. read this first, then jump to the doc it points you
 whatever you're doing.
 
 **what this is:** Peptide -- a Fraymakers modding toolkit (one Rust binary) that (1) converts
-SSF2 characters into Fraymakers mods, (2) drives the live engine to test them, and (3) drives
-FrayTools to publish. see [`README.md`](README.md) for the pitch.
+SSF2 characters into Fraymakers mods, (2) drives the live engine to test them, and (3) publishes
+their packages itself. see [`README.md`](README.md) for the pitch.
 
 ## where to look
 
@@ -28,13 +28,13 @@ FrayTools to publish. see [`README.md`](README.md) for the pitch.
 
 ## must-knows (don't learn these the hard way)
 
-- **the editor is a general-purpose FrayTools editor, not a converter viewer.** it opens any
+- **the editor is a general-purpose Fraymakers project editor, not a converter viewer.** it opens any
   `.fraytools` project: hand-made ones, other tools' ones, ones started from scratch. so editor
   code (`peptide_ui.html`, `trail_view.rs`, `native_project.rs`) never assumes a project carries
   what the converter writes: no `ownResource` or other helpers from converted scripts, no
   converter prefixes or naming, no converter tags or `.meta` fields, no SSF2 ids. a feature built
   on something only some projects have (the trail kit) shows where the project has it and is
-  simply absent elsewhere, never required. read what FrayTools itself defines (the manifest, `.entity` and `.meta` as FrayTools writes
+  simply absent elsewhere, never required. read what the format itself defines (the manifest, `.entity` and `.meta` as the format has
   them), and write the plain Fraymakers api (`self.getResource().getContent("id")`, not a
   converted fighter's own helper). a feature that only works on converted projects is a bug in
   the editor, the same as a keyword list is in the converter.
@@ -96,7 +96,7 @@ FrayTools to publish. see [`README.md`](README.md) for the pitch.
   logic. (enforced by `crates/ssf2-converter/tests/conventions.rs`.)
 - **compliance: no engine-RE in the repo, and that means BOTH engines.** never put the
   methodology for decompiling/patching an engine, its keys, or specific engine
-  class/function/field names in any tracked file. this covers Fraymakers and FrayTools AND
+  class/function/field names in any tracked file. this covers Fraymakers AND
   SSF2: the converter reads SSF2, but how SSF2 is built inside is not ours to publish.
   it applies to CODE COMMENTS as much as to docs, and to commit messages.
   where does the detail go: `docs/` is gitignored except for an explicit negation list, so a

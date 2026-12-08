@@ -1,4 +1,4 @@
-//! Tier-2 probe: does FrayTools render the itembox's hand-anchor where
+//! Tier-2 probe: does the editor render the itembox's hand-anchor where
 //! the SSF2 source actually puts the hand?
 //!
 //! Ground truth comes from the SSF2 source (via `sprite_parser`), NOT
@@ -10,7 +10,7 @@
 //!      places the item box around.
 //!   2. RAW emission (what the converter did before the bake): emit
 //!      top-left `(fb.x, fb.y)` with pivot = (w/2, h) and rotation θ.
-//!      Compute FrayTools' rendered anchor and measure the drift from
+//!      Compute the editor's rendered anchor and measure the drift from
 //!      the true hand. (This is the bug.)
 //!   3. BAKED emission (the fix): solve top-left = hand − anchor(0,0,
 //!      pivot,θ), emit that, and re-measure. Drift must be ~0.
@@ -20,7 +20,7 @@
 //!
 //! Usage:  probe_itembox <file.ssf> [char_name] [max_rows]
 
-use ssf2_converter::fraytools_transform::{collision_box_anchor, intended_pivot_point};
+use ssf2_converter::entity_transform::{collision_box_anchor, intended_pivot_point};
 use ssf2_converter::sprite_parser::{self, BoxType};
 use std::collections::BTreeMap;
 

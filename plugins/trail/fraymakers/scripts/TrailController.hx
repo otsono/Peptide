@@ -3,7 +3,7 @@
 //  1. in your character's Script.hx initialize(), list your moves and make the trail:
 //         self.exports.trails = [ { move: "aerial_up", mode: "COMET_TRAIL" }, { move: "jab1", mode: "SWORD_TRAIL", color: 0xFF7FB8 } ];
 //         match.createCustomApiObject(self.getResource().getContent("trail"), self);
-//  2. in FrayTools, put a Custom Box B on the frames of each move that should draw (Custom Box A draws behind the fighters):
+//  2. in the editor, put a Custom Box B on the frames of each move that should draw (Custom Box A draws behind the fighters):
 //     a square one where the trail comes from, as wide as the trail; or a long one along a blade, turned with it, for a swing.
 //     Nothing showing? The game's log says why, on a line starting "Trail:". self.exports.trailsEnabled = false turns trails off.
 // Each move takes its mode's look and changes only the settings it lists (all below). To set some for every move of your character at

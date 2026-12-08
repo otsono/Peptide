@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Build Peptide for Linux. Peptide is a single binary (engine harness + converter
-# + FrayTools driver); the GUI is a wry webview backed by WebKitGTK.
+# Build Peptide for Linux. Peptide is a single binary (engine harness + converter);
+# the GUI is a wry webview backed by WebKitGTK.
 #
 # Run this NATIVELY on Linux (like make-app.sh on macOS). Cross-compiling from
 # macOS is impractical because wry links the system WebKitGTK + GTK3 dev libs.

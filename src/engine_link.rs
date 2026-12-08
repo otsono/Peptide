@@ -1,5 +1,5 @@
-//! bridge — headless runtime: the loopback TCP server that the injected engine
-//! dials into. `serve` is the interactive stdin<->socket bridge; `send_once` is a
+//! link — headless runtime: the loopback TCP server that the injected engine
+//! dials into. `serve` is the interactive stdin<->socket link; `send_once` is a
 //! one-shot for scripts. Connection setup (await_engine) lives in `ui` and is shared.
 
 use std::io::{BufRead, BufReader, IsTerminal, Read, Write};
@@ -137,19 +137,19 @@ pub fn serve(port: u16, token: Option<&str>) {
                 if history.len() > 16 { history.pop_front(); }
             }
         });
-        eprintln!("peptide-bridge: engine stream ended (holding socket open)");
+        eprintln!("peptide-link: engine stream ended (holding socket open)");
         if !history.is_empty() {
-            eprintln!("peptide-bridge: ── last {} engine events before stream ended (crash context) ──", history.len());
-            for ev in &history { eprintln!("peptide-bridge:    {ev}"); }
+            eprintln!("peptide-link: ── last {} engine events before stream ended (crash context) ──", history.len());
+            for ev in &history { eprintln!("peptide-link:    {ev}"); }
         }
     });
 
     // Always wait for READY before accepting any input.
-    eprintln!("peptide-bridge: waiting for engine READY…");
+    eprintln!("peptide-link: waiting for engine READY…");
     match ready_rx.recv_timeout(Duration::from_secs(60)) {
-        Ok(()) => eprintln!("peptide-bridge: engine is READY — enter commands:"),
+        Ok(()) => eprintln!("peptide-link: engine is READY — enter commands:"),
         Err(_) => {
-            eprintln!("peptide-bridge: timed out waiting for READY");
+            eprintln!("peptide-link: timed out waiting for READY");
             return;
         }
     }
@@ -277,12 +277,12 @@ pub fn serve(port: u16, token: Option<&str>) {
                 }
                 first = false;
                 if wire == raw.trim() {
-                    eprintln!("peptide-bridge: SENT {wire:?}");
+                    eprintln!("peptide-link: SENT {wire:?}");
                 } else {
-                    eprintln!("peptide-bridge: SENT {wire:?}  (from {:?})", raw.trim());
+                    eprintln!("peptide-link: SENT {wire:?}  (from {:?})", raw.trim());
                 }
                 if !send_wire(&mut write_half, &wire) {
-                    eprintln!("peptide-bridge: write failed (engine gone?)");
+                    eprintln!("peptide-link: write failed (engine gone?)");
                     break;
                 }
             }
@@ -296,7 +296,7 @@ pub fn serve(port: u16, token: Option<&str>) {
     let hold = std::env::var("FRAY_HOLD_SECS").ok()
         .and_then(|s| s.trim().parse::<u64>().ok())
         .unwrap_or(600);
-    eprintln!("peptide-bridge: stdin closed; holding socket open up to {hold}s (engine keeps running)");
+    eprintln!("peptide-link: stdin closed; holding socket open up to {hold}s (engine keeps running)");
     let mut probe = [0u8; 1];
     let deadline = Duration::from_secs(hold);
     let step = Duration::from_millis(250);
@@ -308,7 +308,7 @@ pub fn serve(port: u16, token: Option<&str>) {
         thread::sleep(step);
         waited += step;
         if write_half.write_all(&[]).is_err() || write_half.flush().is_err() {
-            eprintln!("peptide-bridge: engine gone; exiting");
+            eprintln!("peptide-link: engine gone; exiting");
             break;
         }
         let _ = &mut probe; // reserved for future liveness ping
@@ -329,26 +329,26 @@ pub fn send_once(port: u16, token: Option<&str>, cmd: &str) {
     // engine code mid-load, which crashes. Bounded read-timeout loop so a stalled
     // boot eventually gives up instead of blocking forever.
     let _ = reader.get_ref().set_read_timeout(Some(Duration::from_secs(1)));
-    eprintln!("peptide-bridge: waiting for engine READY…");
+    eprintln!("peptide-link: waiting for engine READY…");
     let ready_deadline = std::time::Instant::now() + Duration::from_secs(60);
     let mut line = String::new();
     loop {
         line.clear();
         match reader.read_line(&mut line) {
-            Ok(0) => { eprintln!("peptide-bridge: connection closed before READY"); return; }
+            Ok(0) => { eprintln!("peptide-link: connection closed before READY"); return; }
             Ok(_) => {
                 let l = line.trim();
                 if !l.is_empty() { println!("<< {l}"); }
-                if l.contains("READY") { eprintln!("peptide-bridge: engine is READY"); break; }
+                if l.contains("READY") { eprintln!("peptide-link: engine is READY"); break; }
             }
             Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock
                 || e.kind() == std::io::ErrorKind::TimedOut => {
                 if std::time::Instant::now() >= ready_deadline {
-                    eprintln!("peptide-bridge: timed out waiting for READY — aborting send");
+                    eprintln!("peptide-link: timed out waiting for READY — aborting send");
                     return;
                 }
             }
-            Err(_) => { eprintln!("peptide-bridge: read error waiting for READY — aborting"); return; }
+            Err(_) => { eprintln!("peptide-link: read error waiting for READY — aborting"); return; }
         }
     }
     // Optional delay AFTER READY before sending the command. READY fires at boot
@@ -359,7 +359,7 @@ pub fn send_once(port: u16, token: Option<&str>, cmd: &str) {
     if let Ok(d) = std::env::var("FRAY_POST_READY_DELAY") {
         if let Ok(secs) = d.trim().parse::<f64>() {
             if secs > 0.0 {
-                eprintln!("peptide-bridge: post-READY delay {secs}s (let UGC load)…");
+                eprintln!("peptide-link: post-READY delay {secs}s (let UGC load)…");
                 thread::sleep(Duration::from_millis((secs * 1000.0) as u64));
             }
         }
@@ -367,11 +367,11 @@ pub fn send_once(port: u16, token: Option<&str>, cmd: &str) {
 
     // Execute through the SAME OOP dispatcher SSF2 uses: parse → Command → backend.
     let mut target = crate::debug_target::FraymakersTarget::new(reader, write_half);
-    eprintln!("peptide-bridge: sent {cmd:?}");
+    eprintln!("peptide-link: sent {cmd:?}");
     match crate::debug_target::run_command(&mut target, cmd) {
         Ok(Some(reply)) => for l in reply.lines() { println!("<< {l}"); },
         Ok(None) => {}
-        Err(e) => eprintln!("peptide-bridge: {e}"),
+        Err(e) => eprintln!("peptide-link: {e}"),
     }
 }
 
@@ -590,7 +590,7 @@ pub(crate) fn run_host_side(
         } else {
             name.to_ascii_uppercase()
         };
-        crate::bridge::send_wire(writer, &format!("e p{idx}.toState(CState.{state})"));
+        crate::engine_link::send_wire(writer, &format!("e p{idx}.toState(CState.{state})"));
         return Some(vec![format!("MOVE:p{idx} {name}")]);
     }
     if !matches!(parsed, Command::Await { .. } | Command::AwaitMatch { .. }) { return None; }
@@ -691,7 +691,7 @@ pub fn session(args: &[String]) {
 \x20 --char <a[,b…]>   character(s) to bake for the fast boot\n\
 \x20 --stage <id>      stage to bake alongside them\n\
 \x20 --attach          drive the session already running instead of starting another\n\
-\x20 --full            boot to the title with the bridge only (no baked match)\n\
+\x20 --full            boot to the title with the link only (no baked match)\n\
 \x20 --no-boot         launch nothing; wait for an engine to dial in on --port\n\
 \x20 --versus          force versus mode for 1-2 players\n\
 \x20 --unlocked-fps    draw motion between ticks on displays faster than 60 Hz (off by default;\n\
@@ -741,7 +741,7 @@ Drive it with `peptide tell \"<cmd>\"`, watch it with `peptide log`.");
     }
 
     // Acquire the engine connection. Default: BOOT a throwaway engine we own (a
-    // baked --char triggers headless fast-boot; --full does a Title/UGC bridge
+    // baked --char triggers headless fast-boot; --full does a Title/UGC link
     // boot you then drive with `spawn`). `--no-boot`/`--attach`: connect to an
     // engine someone else launched on --port/--token.
     // `--attach` is handled above (adopt a running pair). With no pair to adopt it falls
@@ -873,7 +873,7 @@ Drive it with `peptide tell \"<cmd>\"`, watch it with `peptide log`.");
     // Quick boot: a baked-char headless boot lands straight in a match. The engine is
     // READY with all content loaded but the `s` start-match is socket-driven, so fire the
     // shared fastboot command now. The decision + command live in `fastboot` (one home for
-    // CLI + GUI). --full/--attach already cleared `autostart` → bridge-only boot.
+    // CLI + GUI). --full/--attach already cleared `autostart` → link-only boot.
     // an injection loads now, before any match is launched: the game sets its interpreter up
     // (and loads commands.hsx, the injections and their pictures into it) when it is first sent
     // a line, and that must not be in the middle of a match

@@ -14,7 +14,7 @@ path = "src/main.rs"
 
 [dependencies]
 regex = "1"
-# ── Engine harness (bytecode patcher + webview UI + FrayTools driver) ──
+# ── Engine harness (bytecode patcher + webview UI) ──
 hlbc = "=0.7.0"
 anyhow = "1.0"
 ratatui = "0.30.0"
@@ -24,8 +24,8 @@ tao = "0.35.3"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 sha2 = "0.10" # checksums of injections downloaded from the registry
+sha1 = "0.10" # git's own hash of a file, so a project on github sends only what changed
 flate2 = "1.1" # unpacking the api reference the code editor completes from
-tungstenite = "0.21"
 image = "0.25.10"  # PNG decode/encode for recoloring the ripped stock icon (palette swap)
 libc = "0.2"       # parent-pid liveness check so the overlay self-exits when its session dies
 # ── Config persistence + native file dialogs ──
@@ -35,10 +35,10 @@ rfd = "0.15"
 ssf2_converter = { path = "crates/ssf2-converter" }
 # ── our own AS3 compiler: the SSF2 halves of plugins ──
 as3c = { path = "crates/as3c" }
-# ── The package builder `peptide pack` and the FrayTools publish plugin share ──
+# ── The package builder `peptide pack` ──
 fra_pack = { path = "crates/fra-pack" }
 rayon = "1.10"
-base64 = "0.22.1"  # a FrayTools package header can be base64
+base64 = "0.22.1"  # a package header can be base64
 log = "0.4"
 env_logger = "0.11"
 

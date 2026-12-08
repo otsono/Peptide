@@ -21,7 +21,7 @@
 //!     runs, see commands.hsx) does that on the other side of the socket.
 //!
 //! Both `peptide` (the patcher, which generates the move-dispatch jump table from
-//! `MOVES` for the still-present `m` bytecode handler) and `peptide-bridge` (the
+//! `MOVES` for the still-present `m` bytecode handler) and `peptide-link` (the
 //! client that calls `translate()`) include this file, so the host-side command
 //! surface and the patched-in protocol can never drift apart.
 
@@ -1180,11 +1180,8 @@ pub fn help_text() -> String {
     out.push_str("  (no args) | gui               open the Peptide window (default)\n");
     out.push_str("  tui                           terminal console\n");
     out.push_str("  convert <file.ssf> [opts]     SSF2 → Fraymakers conversion (peptide convert --help)\n");
-    out.push_str("  pack    --project <.fraytools>   build the .fra from the library in-process (no FrayTools)\n");
-    out.push_str("  export  --project <.fraytools>   drive FrayTools Publish → build the .fra\n");
-    out.push_str("  render  --entity <rel> [...]     render an entity to PNG via FrayTools\n");
-    out.push_str("  harness --entity <rel> [...]     extract box geometry + PNG + JSON report\n");
-    out.push_str("  headless | send \"<cmd>\"        TCP bridge runtime / one-shot command\n");
+    out.push_str("  pack    --project <.fraytools>   build the .fra from the project's library\n");
+    out.push_str("  headless | send \"<cmd>\"        engine link runtime / one-shot command\n");
     out.push_str("\nPersistent session (iterate on a char/fix; the engine keeps streaming back):\n");
     out.push_str("  session [--char C | --full]   boot + hold a live engine, read commands from a control file\n");
     out.push_str("  tell \"<command>\"              queue a command for the running session (e.g. tell \"spawn sandbag\")\n");
@@ -1193,7 +1190,7 @@ pub fn help_text() -> String {
     out
 }
 
-/// Host-owned **UI bridge** hscript — the matchStatus stock-icon feed.
+/// Host-owned **UI feed** hscript — the matchStatus stock-icon feed.
 ///
 /// These helpers must *execute* in-engine (they reflect over live engine objects:
 /// the DamageCounter, the SpriteApi, the h2d.TileGroup texture, the PaletteSwapShader),
@@ -1207,12 +1204,12 @@ pub fn help_text() -> String {
 /// Requested by the GUI via `@@icon:<slot>` → `e iconFeed(<slot>)` → the `charIcon`
 /// channel. Emits PNG **hex** (an instance method — reflection-safe; a static Base64
 /// closure call crashes the engine) plus the palette-swap map; the host recolors.
-pub const UI_BRIDGE_HSX: &str = r#"
-// ─── peptide UI bridge (host-owned; see interpreter.rs::UI_BRIDGE_HSX) ───
+pub const UI_FEED_HSX: &str = r#"
+// ─── peptide UI feed (host-owned; see interpreter.rs::UI_FEED_HSX) ───
 // matchStatus stock-icon feed. Defined in-engine but driven only by the host GUI.
 
 // iconRaw(c) — pull the character's STOCK icon straight out of the ENGINE as PNG hex. Works for
-// ANY character in the match, including ones with no FrayTools project on disk. The chain is pure
+// ANY character in the match, including ones with no Fraymakers project on disk. The chain is pure
 // reflection over engine objects — ZERO bytecode: the character's DamageCounter
 // (get_fraymakersDamageCounter) -> getStockIconSprites().icons[0] (a pxf SpriteApi — note
 // getStockIconSprites lives on the API, not the entity, so we go through the DamageCounter exactly

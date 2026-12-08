@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Build Peptide for Windows (.exe) from macOS/Linux, or natively on Windows.
-# Peptide is a single binary (engine harness + converter + FrayTools driver).
+# Peptide is a single binary (engine harness + converter).
 #
 # Cross-compiling needs one of:
 #   - cargo-xwin  (MSVC ABI; recommended)   cargo install cargo-xwin + LLVM

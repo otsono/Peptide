@@ -1,7 +1,7 @@
 //! Regression guard for the itembox anchor-bake fix (Tier 2).
 //!
-//! FrayTools renders a COLLISION_BOX's registration anchor at
-//! `s + R(-θ)·pivot` (docs/fraytools_internals.md §2), which moves with
+//! the editor renders a COLLISION_BOX's registration anchor at
+//! `s + R(-θ)·pivot` (see entity_transform), which moves with
 //! rotation. The converter bakes the rotation into the emitted itembox
 //! top-left so the hand attachment point stays pinned to the SSF2 source
 //! position. This test reproduces the bake the same way `entity_gen`
@@ -11,7 +11,7 @@
 //!
 //! Skipped if `../ssf2-ssfs/` is absent (matches golden_sandbag).
 
-use ssf2_converter::fraytools_transform::{collision_box_anchor, intended_pivot_point};
+use ssf2_converter::entity_transform::{collision_box_anchor, intended_pivot_point};
 use ssf2_converter::sprite_parser::{self, BoxType};
 use std::collections::BTreeMap;
 use std::path::PathBuf;

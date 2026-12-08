@@ -108,6 +108,8 @@ pub fn install(send: impl Fn(String) + 'static) {
     for (title, action, key) in [("Cut", sel!(cut:), "x"), ("Copy", sel!(copy:), "c"), ("Paste", sel!(paste:), "v"), ("Select All", sel!(selectAll:), "a")] {
         edit.addItem(&item(mtm, title, Some(action), key));
     }
+    // (the app's windows are never tabs of each other, so the View menu holds only the panels)
+    objc2_app_kit::NSWindow::setAllowsAutomaticWindowTabbing(false, mtm);
     let view = submenu(mtm, &bar, "View");
     view.setAutoenablesItems(false);
     VIEW.with(|v| *v.borrow_mut() = Some((view, target, Vec::new())));
