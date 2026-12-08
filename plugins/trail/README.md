@@ -8,7 +8,7 @@ where the trail goes.
 | mode | what it looks like |
 | --- | --- |
 | `COMET_TRAIL` | a glowing comet: round glow, white-hot head, a rainbow band and outlined white strands ending in sharp points |
-| `ATTACK_TRAIL_SWOOSH` | a plain swoosh: a soft white band with a few thin streaks. on a long box it hugs the outer half of the swing and follows its round sweep |
+| `ATTACK_TRAIL_SWOOSH` | a plain swoosh: a soft white band with a few thin streaks. it sweeps the whole limb, hugging the outer half of the swing on its round sweep |
 | `SWORD_TRAIL` | a glassy blade arc: see-through colour with a crisp bright rim |
 | `SWORD_TRAIL_BOLD` | a solid blade arc: strong colour, a thick white rim and a soft glow |
 | `SWORD_TRAIL_SSF2` | a deep blue arc that fades along the swing, with fine streaks and a thick white rim |
@@ -18,7 +18,7 @@ where the trail goes.
 | `ATTACK_TRAIL_LUNGE` | a long pointed streak for a straight punch or kick, laid along the way the fist went: a round white-hot bloom at the front, a yellow body, and thin orange lines trailing far back. gone three frames after the move's boxes end |
 | `ATTACK_TRAIL_FLARE` | the rounder, softer take on the same move: a solid yellow teardrop with a wide white core and a forked tail on top, a soft flame with loose streaks underneath, which is left glowing as the top one fades |
 | `STOMP_TRAIL` | leaves a picture of your own along the way a box moves: stretched into a smear, or as separate afterimages, or scattered (dust) |
-| `CUSTOM_TRAIL` | no look of its own: it starts from the plain settings below and takes whatever the move lists. `shape: "sword"` makes it a swing (a long box), left out it follows a box like a comet |
+| `CUSTOM_TRAIL` | no look of its own: it starts from the plain settings below and takes whatever the move lists. `shape: "sword"` makes it a swing (it sweeps the limb), left out it follows the tip like a comet |
 
 ## Setup: five steps
 
@@ -64,10 +64,9 @@ only reads a custom box layer whose name starts that way.
 
 ![where the box goes](boxes.png)
 
-- **Comet or swoosh:** a square box over the thing that leaves the trail (a fist, a foot, the whole
-  body). The trail is as wide as the box.
-- **Sword looks:** a long, thin box lying along the blade, turned with it on each frame. It can start
-  at the hand or the body; the trail fills what the box sweeps through.
+Every mode takes the same box: one lying along the limb or blade, from the joint (or the body) out to
+the tip, turned with it on each frame and as thick as the trail should be. a square box over a fist or
+foot works too: its tip is its middle.
 
 **5. Export and play the move.** That is all of it.
 
@@ -127,20 +126,21 @@ Copy a line, change the move's name.
 
 ## How the box shapes the trail
 
-- The box's size is the trail's size: its width, its pieces and its `lead` are all counted in boxes.
-  make it the size of the fist or foot it follows, not the whole hitbox.
+- Each mode reads the box as a limb, and its `follows` says which part it draws from:
+  - `"tip"` (comet, lunge, flare, stomp): follows the box's outer end, as wide as the box is
+    thick. its pieces and its `lead` are counted in that thickness.
+  - `"limb"` (every sword look, arc, swoosh, and a custom trail with `shape: "sword"`): swings the box round its inner end, the one nearer the
+    fighter's body, so its far end sweeps a round arc. its reach is the box's length.
+- Make the box as thick as the fist, foot or blade it follows, not the whole hitbox.
 - Boxes can move, grow, shrink and turn from frame to frame; the trail blends smoothly between them.
 - Frames with no box draw nothing, and the trail fades out.
 - A box of the move's `frontBox` type draws in front of the fighters, of its `backBox` type behind
   them (a move with no `backBox` only draws in front). Switch from one to the other partway through a
   move and the trail passes behind (or in front) there.
-- A square box is followed by its middle. A long box is swung round its inner end, the one nearer the
-  fighter's body, so its far end sweeps a round arc.
-- A sword look on a square box draws a flat ribbon along the box's path: use it for a sweep seen
-  edge-on.
-- A comet or swoosh on a long box runs along the box's far end. On a box drawn from the body outward,
-  give it `reachFrom` (about 0.5) so it covers the outer part and not the whole box.
-- Every mode reads boxes the same way, so you can change a move's mode without redrawing anything.
+- A limb needs a box at least twice as long as it is thick. a shorter one (a square box) is followed at
+  its tip instead, so a sword look on it draws a flat ribbon along the box's path: use it for a sweep
+  seen edge-on.
+- Every mode reads the box the same way, so you can change a move's mode without redrawing anything.
 
 ## Customizing
 
@@ -201,9 +201,10 @@ size.
 | `overshoot` | a swing reaches this share of its first turn back past its first box (`1.1` in `ATTACK_TRAIL_ARC`), so two box positions give a full crescent |
 | `overshootAhead` | the share of each turn it reaches on past the box it arrives at (`0.65` in `ATTACK_TRAIL_ARC`); left out, it equals `overshoot`. set both to `0` when boxes follow the limb over several frames |
 | `lead` | `[along, down]`, in boxes: a comet's first move counts as coming from that far off, level with where it lands and that much below, so a limb that snaps out in one frame leaves a streak that long. the streak stays whole while its box holds still (`[14, 1.0]` in `ATTACK_TRAIL_LUNGE`). a box that never moves gives it no way to go, so it draws nothing: key the box along the limb |
-| `size` | how big it is next to its box |
-| `minSize` | the least a square box counts as, in pixels, so a small box still draws a trail you can see (10). a long box keeps its own length |
-| `reachFrom` | on a long box: the trail fills it from this share of the way out to its far end. draw the box from the body out past the weapon's tip and set this so the trail starts around the tip |
+| `follows` | `"tip"`: it follows the box's outer end, as wide as the box is thick. `"limb"`: it sweeps the box round its inner end. set by the mode |
+| `size` | how big it is next to its box: a tip's width, of the box's thickness, or a limb's reach, of its length |
+| `minSize` | the least a tip counts as, in pixels, so a thin box still draws a trail you can see (10). a limb keeps its own length |
+| `reachFrom` | on a limb: the trail fills it from this share of the way out to its far end. draw the box from the body out past the weapon's tip and set this so the trail starts around the tip |
 | `opacity` | how solid it is |
 | `hitstopPause` | freeze with the fighter during hitstop (on by default) |
 | `momentum` | how much the fighter's own movement stretches the trail, from 0 to 1 (default 0.5). `0`: it rides along with them and keeps the shape their animation draws. `1`: it stays where it was drawn in the world. between: it follows them and stretches a little |
@@ -249,7 +250,7 @@ size.
 | `spacing` | a copy every this many points (`1`: one on every point, a continuous smear). with `stretch: 0` and a spacing of 3 or more, the copies are separate afterimages |
 | `scatter` | over 0, each copy is turned by up to this many degrees and varies in size, for dust and debris |
 
-it follows a square box, like a comet, and uses the comet's `length`, `bandTail`, `bandTaper`, `bandStrength` and `opacity`. two smears on one
+it follows the box's tip, like a comet, and uses the comet's `length`, `bandTail`, `bandTaper`, `bandStrength` and `opacity`. two smears on one
 move (both shoes) each need a box type of their own: give each entry its own `frontBox`.
 
 **Sword**
