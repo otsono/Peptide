@@ -3,12 +3,12 @@
 {
   "id": "more-hscript-errors",
   "name": "More Hscript Errors",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "author": "otsono",
   "category": "Debugging",
   "description": "Shows script errors the game normally hides, with line numbers, in the in-game console.",
   "engines": ["fraymakers"],
-  "changes_match": false,
+  "online_safe": true,
   "on_by_default": true,
   "native": ["more-hscript-errors"]
 }

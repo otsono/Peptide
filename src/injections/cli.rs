@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 
 use super::registry::copy_dir;
-use super::manifest::{find, plain_description, too_old_for};
+use super::manifest::{find, plain_description, too_old_for, OnlineSafe};
 use super::{engine_name, fetch_index, index_url, injections_dir, install_listed, installed, read, remove};
 
 const USAGE: &str = "peptide injection — injections: scripts a launch can run inside the game\n\n\
@@ -29,16 +29,16 @@ pub fn cmd(args: &[String]) -> anyhow::Result<()> {
                 println!("{:<24} {:<8} {:<14} {:<16} {:<18} {}{}{}",
                     s.id, s.version, s.category, s.author, games.join("+"),
                     if s.built_in { "[built in] " } else { "" },
-                    if s.changes_match { "[changes the match] " } else { "" }, plain_description(&s.description));
+                    match s.online_safe { OnlineSafe::Yes => "", OnlineSafe::Fallback => "[online with others who have it] ", OnlineSafe::No => "[not safe online] " }, plain_description(&s.description));
             }
         }
         Some("show") => {
             let id = args.get(1).ok_or_else(|| anyhow::anyhow!("usage: peptide injection show <id>"))?;
             let s = find(id).map_err(|e| anyhow::anyhow!("{id}: {e}"))?;
             let games: Vec<&str> = s.engines.iter().map(|e| engine_name(e)).collect();
-            println!("{} ({}) {}\nby {}, in {}\n{}\nruns on: {}\nchanges the match: {}", s.name, s.id, s.version,
+            println!("{} ({}) {}\nby {}, in {}\n{}\nruns on: {}\nsafe online: {}", s.name, s.id, s.version,
                 if s.author.is_empty() { "nobody named" } else { &s.author }, s.category, plain_description(&s.description),
-                games.join(", "), if s.changes_match { "yes: both players need it" } else { "no" });
+                games.join(", "), match s.online_safe { OnlineSafe::Yes => "yes", OnlineSafe::Fallback => "yes, and it only works when every player has it", OnlineSafe::No => "no: every player needs it, matchmaking is off" });
             for (name, text) in &s.scripts {
                 println!("script: {name} ({} lines)", text.lines().count());
             }

@@ -1,0 +1,23 @@
+// a bar across the top of the screen when another player's game doesn't have this, so the
+// match falls back to the game's own netcode for them. it goes away by itself.
+
+var MESSAGE = "The opponent doesn't have GGPOIRB enabled. Falling back.";
+var SHOW_FOR = 240;   // ticks
+var HEIGHT = 22;
+var BORDER = 2;
+
+// told by the netcode itself, once for each player whose game doesn't have it
+Peptide.addEventListener(PeptideEvent.PLAYERS_WITHOUT_ACKS, function(event) {
+  var width = Peptide.getScreenWidth();
+  var border = draw.screenBox(0, 0, width, HEIGHT, 0x1B1B1B, 1);
+  var bar = draw.screenBox(0, 0, width, HEIGHT - BORDER, 0xFFFFFF, 1);
+  var text = draw.screenText(0, 0, MESSAGE, 0x1B1B1B);
+  text.x = Math.round((width - text.textWidth) / 2);
+  text.y = Math.round((HEIGHT - BORDER - text.textHeight) / 2);
+
+  Peptide.addTimer(SHOW_FOR, 1, function() {
+    draw.remove(border);
+    draw.remove(bar);
+    draw.remove(text);
+  });
+});
