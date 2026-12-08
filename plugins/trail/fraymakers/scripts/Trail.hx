@@ -1,7 +1,7 @@
 // Trail.hx : draws the trails that TrailController.hx sets up. Nothing here needs touching: the settings, modes and setup steps are all in there.
 // ---- fine details
 var PIECES = "trail_pieces"; var SLICES = 16; var PIECE_LENGTH = 64;     // the entity holding the pictures, and how long its line pictures are, in pixels
-var DEGREES = 180 / Math.PI; var LONG_BOX = 2.0;        // a box this many times longer than it is thick swings round its inner end
+var DEGREES = 180 / Math.PI; var LONG_BOX = 2.0;        // a limb this many times longer than it is thick swings round its inner end
 var POINTS_PER_FRAME = [3, 4];              // points laid each frame (a comet, a sword): more is rounder, fewer is cheaper
 var ANGLE_STEP = 6; var SWORD_MAX_POINTS = 9;           // a swung box also lays a point for every 6 degrees it turns, up to 9 in one frame
 var TAIL_SPEED = 1.5;                       // the fastest the tail catches up, against the head's speed
@@ -221,14 +221,17 @@ function readBox(trail) {
 	var cos = Math.cos(box.rotation / DEGREES); var sin = Math.sin(box.rotation / DEGREES);
 	var x = box.x + box.pivotX + (box.width / 2 - box.pivotX) * cos - (box.height / 2 - box.pivotY) * sin;
 	var y = box.y + box.pivotY + (box.width / 2 - box.pivotX) * sin + (box.height / 2 - box.pivotY) * cos; var wide = box.width >= box.height;
-	var length = wide ? box.width : box.height; var alongX = wide ? cos : -sin; var alongY = wide ? sin : cos;
+	var length = wide ? box.width : box.height; var thick = wide ? box.height : box.width; var alongX = wide ? cos : -sin; var alongY = wide ? sin : cos;
 	// its length points away from the middle of the fighter's body
 	var bodyY = y - owner.getEcbHeadY() / 2; var halfX = alongX * length / 2; var halfY = alongY * length / 2;
 	var outwards = (x + halfX) * (x + halfX) + (bodyY + halfY) * (bodyY + halfY) < (x - halfX) * (x - halfX) + (bodyY - halfY) * (bodyY - halfY) ? -1 : 1;
 	var facing = owner.isFacingRight() ? 1 : -1; alongX = alongX * outwards * facing; alongY = alongY * outwards;
-	// a long box is followed by its inner end and swung round it, so its far end sweeps a round arc (a square one: by its middle)
-	var swings = length >= LONG_BOX * (wide ? box.height : box.width); var size = (swings ? length * s.size : Math.max(length * s.size, s.minSize)) * ownerScale;
-	x = x * facing * ownerScale - (swings ? alongX * size / 2 : 0); y = y * ownerScale - (swings ? alongY * size / 2 : 0);
+	// a limb is swung round its inner end, so its far end sweeps a round arc. a tip (or a box too short to swing) is followed at its outer
+	// end, as wide as the box is thick: a square box's outer end is its middle
+	var swings = s.follows == "limb" && length >= LONG_BOX * thick; var size = (swings ? length * s.size : Math.max(thick * s.size, s.minSize)) * ownerScale;
+	var toTip = (length - thick) / 2;
+	x = swings ? x * facing * ownerScale - alongX * size / 2 : (x * facing + alongX * toTip) * ownerScale;
+	y = swings ? y * ownerScale - alongY * size / 2 : (y + alongY * toTip) * ownerScale;
 	box = trail.boxes[trail.boxAt];        // one of three kept boxes: the two read before it may still be in use
 	box.fromOwnerX = x; box.fromOwnerY = y; box.size = size; box.angle = Math.atan2(alongY, alongX); box.behind = behind; box.swings = swings; return box;
 }

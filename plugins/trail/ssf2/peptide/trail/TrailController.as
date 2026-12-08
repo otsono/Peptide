@@ -10,6 +10,7 @@ package peptide.trail {
 				move: asked.move,                                                          // the animation that draws this trail
 				frames: asked.frames,                                                      // [first, last] frame of it to draw on (all, if left out)
 				shape: sword ? "sword" : "comet",                                           // set by the mode (CUSTOM_TRAIL: by you)
+				follows: pick(asked.follows, mode.follows, sword ? "limb" : "tip"),         // "tip": follows the box's outer end, as wide as the box is thick. "limb": sweeps the box round its inner end
 				frontBox: asked.frontBox,                                                   // the box that draws in front of the fighters (every move names its own)
 				backBox: asked.backBox,                                                     // the box that draws behind them (none, if left out)
 				length: pick(asked.length, mode.length, 12),                                // how many frames of movement the trail is long
@@ -32,9 +33,9 @@ package peptide.trail {
 				holdStart: pick(asked.holdStart, mode.holdStart, 0),                        // extra frames it stays joined to where the box started
 				shortenWhenHeld: pick(asked.shortenWhenHeld, mode.shortenWhenHeld, false),  // its tail closes in by half a frame's worth each frame the box holds still
 				maxLength: pick(asked.maxLength, mode.maxLength, 0),                        // the longest it runs along its path, in pixels (0: no limit)
-				size: pick(asked.size, mode.size, 1.0),                                     // its width (a sword: its reach), of the box
-				minSize: pick(asked.minSize, mode.minSize, 10),                             // the least it is drawn from, in pixels: a smaller square box counts as this big
-				reachFrom: pick(asked.reachFrom, mode.reachFrom, 0.0),                      // a long box is filled from this share of the way out along it
+				size: pick(asked.size, mode.size, 1.0),                                     // its width (a limb: its reach), of the box's thickness
+				minSize: pick(asked.minSize, mode.minSize, 10),                             // the least it is drawn from, in pixels: a thinner box at the tip counts as this thick
+				reachFrom: pick(asked.reachFrom, mode.reachFrom, 0.0),                      // a limb is filled from this share of the way out along it
 				opacity: pick(asked.opacity, mode.opacity, 1.0),                            // how solid the whole trail is
 				momentum: pick(asked.momentum, mode.momentum, 0.5),                         // how much the fighter's movement stretches it: 0 rides along, 1 stays put
 				tilt: pick(asked.tilt, mode.tilt, 1.0),                                    // a spin seen from the side: its circle's height over its width (1: face-on)
@@ -42,7 +43,7 @@ package peptide.trail {
 				switchAt: pick(asked.switchAt, mode.switchAt, -1),                          // how far through a sweep (0 to 1) it changes between in front and behind
 				minWidth: pick(asked.minWidth, mode.minWidth, -1),                          // a sword's band is as wide as its box moved that frame: no less than this
 				maxWidth: pick(asked.maxWidth, mode.maxWidth, 1.0),                         // and no more than this, of the box (minWidth -1: always all of it)
-				rounding: pick(asked.rounding, mode.rounding, 0),                           // 1: a long box's far end sweeps round the fighter's body
+				rounding: pick(asked.rounding, mode.rounding, 0),                           // 1: a limb's far end sweeps round the fighter's body
 				hitstopPause: pick(asked.hitstopPause, mode.hitstopPause, true),            // freeze with the fighter while a hit pauses them
 				glowColor: pick(asked.glowColor, mode.glowColor, 0xF06EB4),                 // the round glow at a comet's head, or along a sword's rim
 				glowSize: pick(asked.glowSize, mode.glowSize, 1.53),                        // of the box (0 for none)
@@ -133,7 +134,7 @@ package peptide.trail {
 			switch (mode) {
 				case "COMET_TRAIL": return {};
 				case "CUSTOM_TRAIL": return {};      // nothing changed: the settings above, and whatever the move lists (shape: "sword" for a swing)
-				case "ATTACK_TRAIL_SWOOSH": return { rounding: 1, reachFrom: 0.45, length: 8, fadeFrames: 4, colors: [0xF4F6FA, 0xB4BCCC], colorsHeld: 0,
+				case "ATTACK_TRAIL_SWOOSH": return { follows: "limb", rounding: 1, reachFrom: 0.45, length: 8, fadeFrames: 4, colors: [0xF4F6FA, 0xB4BCCC], colorsHeld: 0,
 					bandTail: 0.09, bandTaper: 0.8,
 					bandStrength: [[0, 0.9], [0.5, 0.7], [1, 0]], glowSize: 0, headSize: 0, strands: 4, strandWidth: 0.136, strandSpread: 0.18, strandLength: 0.8,
 					strandTaper: 0.5, outline: false, sparkles: 0 };
