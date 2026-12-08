@@ -3,13 +3,13 @@
 {
   "id": "name-tags",
   "name": "Name tags",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "author": "otsono",
   "category": "Display",
   "description": "a name tag over each fighter's head",
   "needs_peptide": "0.10.0",
   "engines": ["fraymakers", "ssf2"],
-  "changes_match": false,
+  "online_safe": true,
   "scripts": ["main.hsx"],
   // the pictures it draws: PNG files of this folder, drawn with draw.image(x, y, "marker.png")
   "images": ["marker.png"]

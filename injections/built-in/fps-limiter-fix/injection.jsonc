@@ -2,11 +2,11 @@
 {
   "id": "fps-limiter-fix",
   "name": "FPS Limiter Fix",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "author": "otsono",
   "category": "Display",
   "description": "Fixes a bug in the game's FPS cap that makes it run up to ~25% slower than it's set to. Only matters with vsync off.",
   "engines": ["fraymakers"],
-  "changes_match": false,
+  "online_safe": true,
   "native": ["fps-limiter-fix"]
 }
