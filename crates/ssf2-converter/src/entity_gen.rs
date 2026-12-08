@@ -1021,6 +1021,14 @@ pub fn generate_entity(
                 .map(|a| a.max_depth_slots.max(1))
                 .unwrap_or(1);
 
+            // (and, when recording, the shape that paints each picture, for a picture swapped in on publish)
+            if crate::image_map::recording() {
+                for (shape, bitmap) in &img_result.shape_to_bitmap {
+                    let fill = img_result.shape_fill_scale.get(shape).copied().unwrap_or([1.0, 0.0, 0.0, 1.0]);
+                    let pivot = img_result.shape_pivot.get(shape).copied().unwrap_or((0.0, 0.0));
+                    crate::image_map::seen_painter(*bitmap, (*shape, crate::image_map::fill_of(fill, pivot)));
+                }
+            }
             for slot in 0..num_slots {
                 let img_layer_id = uuid(char_id, &format!("layer_image_{}_{}", anim_name, slot));
                 let mut img_kf_ids: Vec<String> = Vec::new();
@@ -1118,6 +1126,19 @@ pub fn generate_entity(
                         Some((meta_guid, [fm_x, fm_y, fm_sx, fm_sy, round2(rot), round2(entry.alpha), pivot_x, pivot_y]))
                     };
                     let mut placed: Vec<Option<(String, crate::flatten::Pose)>> = (0..total).map(place).collect();
+                    // (when recording: each frame's placement in the package, where it is one of the clip's own)
+                    if crate::image_map::recording() {
+                        let frames = (0..total as usize).map(|f| {
+                            let e = held[f].as_ref()?;
+                            let s = e.src.filter(|s| s.shape == e.shape_id)?;
+                            let fill = img_result.shape_fill_scale.get(&e.shape_id).copied().unwrap_or([1.0, 0.0, 0.0, 1.0]);
+                            let pivot = img_result.shape_pivot.get(&e.shape_id).copied().unwrap_or((0.0, 0.0));
+                            Some(crate::image_map::Src { clip: s.clip, frame: s.frame, depth: s.depth, shape: s.shape, matrix: s.matrix, fill: crate::image_map::fill_of(fill, pivot) })
+                        }).collect();
+                        let drawn = |how| (0..total as usize).filter(|&f| held[f].as_ref().is_some_and(|e| e.drawn == how)).collect();
+                        let (merged, held) = (drawn(crate::image_extractor::Drawn::Merged), drawn(crate::image_extractor::Drawn::Held));
+                        crate::image_map::seen(crate::image_map::LayerRead { layer: img_layer_id.clone(), frames, held, merged });
+                    }
                     // each run of one picture on the layer takes the pivot its tweens fit best: the
                     // registration point (a turn about it) or the picture's corner (a scale about
                     // it, as FrayTools keeps the corner's offset from the pivot at the start scale

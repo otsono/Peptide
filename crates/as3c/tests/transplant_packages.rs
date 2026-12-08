@@ -185,7 +185,7 @@ fn every_package_from_written_source(base: &str, at_least: usize) {
     std::fs::create_dir_all(&work).unwrap();
     let mut files: Vec<_> = std::fs::read_dir(&data).unwrap().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "ssf")).collect();
     files.sort();
-    let (mut targets, mut list, mut refused) = (vec![], vec![], vec![]);
+    let (mut targets, mut list) = (vec![], vec![]);
     for path in files {
         let raw = std::fs::read(&path).unwrap();
         let Ok(swf) = ssf2_converter::ssf::decompress(&raw) else { continue };
@@ -194,11 +194,8 @@ fn every_package_from_written_source(base: &str, at_least: usize) {
         let Some((block, f)) = parsed.abc_blocks.iter().find_map(|b| abc_codec::parse(b).ok().and_then(|abc| target_of(&abc, &file, base)).map(|f| (b, f))) else { continue };
         if std::env::var("PEPTIDE_TRANSPLANT_ONLY").is_ok_and(|only| !f.file.starts_with(&only)) { continue; }
         let written = ssf2_converter::as3_source::classes(block).unwrap().into_iter().find(|c| c.name == f.class).unwrap();
-        // (a class with code of its own outside its methods can't take a file's change: the
-        // compiler says so, and that class is left out)
         let changed_swf = match as3c::into_package(&swf, &[Source { path: format!("{}.as", f.class), text: written.text }]) {
             Ok((s, _)) => s,
-            Err(e) if format!("{e:#}").contains("static fields or loose code") => { refused.push(f.file.clone()); continue; }
             Err(e) => panic!("{} {}: {e:#}", f.file, f.class),
         };
         let shipped = work.join(format!("{}.shipped.swf", f.file));
@@ -223,7 +220,7 @@ fn every_package_from_written_source(base: &str, at_least: usize) {
         let written = pair[1].split('\t').nth(1).unwrap_or("");
         if shipped != written { problems.push(format!("{} {}:\n  shipped {shipped}\n  written {written}", f.file, f.class)); }
     }
-    eprintln!("{} packages with a {base} ran from their written source, {} made and run outside the game, {} left out for code outside methods ({})",
-        targets.len(), lines.chunks(2).filter(|p| p[0].contains("\tOK")).count(), refused.len(), refused.join(", "));
+    eprintln!("{} packages with a {base} ran from their written source, {} made and run outside the game",
+        targets.len(), lines.chunks(2).filter(|p| p[0].contains("\tOK")).count());
     assert!(problems.is_empty(), "{} of {} differ:\n{}", problems.len(), targets.len(), problems.join("\n"));
 }

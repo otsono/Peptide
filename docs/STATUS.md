@@ -2950,23 +2950,25 @@ code.
 a project native to SSF2 exports as its own package with its stats written in (DEVELOPMENT "SSF2
 export"), and SSF2 Live plays that package. what is still missing:
 
-- edits to animations, art and sounds are not written back: only stats, boxes, colours, clip play
-  settings and code. a package read into its tags and written out again holds the same tags
-  (`tests/swf_round_trip.rs`), so the writing side is there.
+- art and animation edits are written where the package has a placement for them (DEVELOPMENT
+  "SSF2 animation pictures"). a frame drawn by a clip inside the animation (mario's intro flip), a
+  picture the import merged from several pieces (mario's dizzy ring), one held over from an earlier
+  frame, or one two animations share and set differently is reported, not written, each with its
+  own reason. menu
+  art, charge loops the converter builds, KO effects and projectile entities have no placement of
+  their own, so their picture edits are reported too.
 - box edits with no place in the package are reported, not written: a box frame past the end of the
   clip it shows, a box layer on an animation with no box of the package, one the converter added
   for Fraymakers (the item box's custom boxes) edited (DEVELOPMENT "SSF2 boxes").
-- colours: a new costume, one taken out and the art's own colours are reported, not written, and
-  the bigger art (the portrait the HUD shows) keeps its old colours, since the costume's swap list
-  for it is not read into the project (DEVELOPMENT "SSF2 colours").
-- a file can't yet put static code or a computed static field into a class the package has.
+- a picture edit changes the picture everywhere the package shows it: the package keeps one bitmap
+  per picture, shared by every clip that places it.
 - the written source names locals `localN` and untyped parameters `argN` (packages carry no
   names for them), and marks a value the decompiler can't read `(/* ? */ null)`. a field the
   class gets from outside the package (a clip's `x`) keeps its `this.`.
-- a stat new to the file, or one the package works out from others, is reported and skipped.
-- SSF2 Live plays fighters the game ships, in that fighter's slot. a fighter the game does not
-  have cannot play there yet.
-- a Fraymakers-native project's scripts do not run in SSF2.
+- SSF2 Live plays a fighter the game ships in that fighter's slot, and lists one it does not have
+  in a copy of the game's fighter list. the game loads such a package; picking it on the select
+  screen and playing a match with it is not checked yet, and it has no chip or portrait art of
+  its own there.
 
 ## where SSF2's frame time goes
 

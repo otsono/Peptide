@@ -17,6 +17,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <objc/runtime.h>
+#include <objc/message.h>
 
 typedef struct SDL_Window SDL_Window;
 extern void SDL_GL_SwapWindow(SDL_Window *);
@@ -56,8 +58,26 @@ static int ensure(int w, int h) {
     return 1;
 }
 
+// in a session Peptide's editor drives ($PEPTIDE_FRAMETAP_HIDE), nobody looks at the game's own window: Peptide shows the
+// frames itself. so the window is made see-through and lets clicks fall through to what is under it. (the frames are
+// copied below before they reach it, so nothing is lost.)
+static void hide_windows(void) {
+    static int done; if (done || !getenv("PEPTIDE_FRAMETAP_HIDE")) return;
+    Class cls = objc_getClass("NSApplication"); if (!cls) return;
+    id app = ((id (*)(Class, SEL))objc_msgSend)(cls, sel_registerName("sharedApplication"));
+    id wins = app ? ((id (*)(id, SEL))objc_msgSend)(app, sel_registerName("windows")) : NULL;
+    unsigned long n = wins ? ((unsigned long (*)(id, SEL))objc_msgSend)(wins, sel_registerName("count")) : 0;
+    for (unsigned long i = 0; i < n; i++) {
+        id w = ((id (*)(id, SEL, unsigned long))objc_msgSend)(wins, sel_registerName("objectAtIndex:"), i);
+        ((void (*)(id, SEL, double))objc_msgSend)(w, sel_registerName("setAlphaValue:"), 0.0);
+        ((void (*)(id, SEL, signed char))objc_msgSend)(w, sel_registerName("setIgnoresMouseEvents:"), 1);
+    }
+    if (n) { done = 1; fprintf(stderr, "frametap: %lu window(s) hidden\n", n); }
+}
+
 static void tap_swap(SDL_Window *win) {
     int w = 0, h = 0;
+    hide_windows();
     if (CGLGetCurrentContext()) {
         SDL_GL_GetDrawableSize(win, &w, &h);
         if (w > 0 && h > 0) {
