@@ -8,13 +8,13 @@
 {
   "id": "obs-scoreboard",
   "name": "OBS scoreboard",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "author": "otsono",
   "category": "Streaming",
   "description": "sends the stocks each fighter has lost to a text source in OBS",
   "needs_peptide": "0.10.0",
   "engines": ["fraymakers", "ssf2"],
-  "changes_match": false,
+  "online_safe": true,
   "scripts": ["main.hsx"],
   "peptide": {
     "script": "peptide.hsx",

@@ -2564,7 +2564,7 @@ are catalogued in the two new sections above; the items here are the main conver
   runs script in it over Peptide's connection, and opens its own connections out. an injection is a folder of scripts and hook rows a
   launch runs (`peptide injection`, `--inject`, the app's Injections menu), and it can add words
   to the debugger and panels to the app that hear from the game's listeners (`Peptide.send`). the menu is a
-  table of Peptide's own three (better rollback, unlocked fps, more hscript errors, which left the
+  table of Peptide's own three (faster local rollbacks, unlocked fps, more hscript errors, which left the
   launch dialog), the installed ones, and what the registry lists, by category and author. hook
   points go in only for a launch with a script injection or `--hooks`: with neither, the hooked
   functions are the game's own, op for op. with them in and an injection listening at every hook
@@ -2573,7 +2573,7 @@ are catalogued in the two new sections above; the items here are the main conver
   override a function of the game, written as a Haxe class (`override function`, `super`), on
   both engines (checked with one that makes hits pass through a fighter). an override that only
   calls `super` leaves every checksum as it was; one that does more changes the match. an
-  injection that writes to the match declares `changes_match`, and with one on Fraymakers'
+  injection that writes to the match says `"online_safe": false`, and with one on Fraymakers'
   matchmaking is switched off (lobbies are left alone; ssf2 has no matchmaking to switch off). nothing checks that an injection which changes the match
   says so. open:
   - two injections overriding one function: the later one has it, they do not chain.
@@ -2619,7 +2619,7 @@ are catalogued in the two new sections above; the items here are the main conver
     machine at the time. to do: the same reading on a quiet machine, and a count of how often
     the recolouring is skipped, to say whether the fix does anything in ordinary play.
   - the game's own frame limiter falls short with vsync off, and `fps-limiter-fix` corrects it:
-    a built-in injection of its own, included in better rollback and unlocked fps, and a native
+    a built-in injection of its own, included in faster local rollbacks, ggpo-inspired netcode and unlocked fps, and a native
     part an injection can name. at the game's ordinary 60 the match itself ran at about 52 ticks
     a second without it and 60 with it; unlocked fps asked for 120 draws 120 (was 96) and for
     240 draws 238 to 240 (was 180). on Windows the game's sleep is cut to whole milliseconds,
@@ -2686,16 +2686,69 @@ are catalogued in the two new sections above; the items here are the main conver
     settings, and the same fight at 15, 64 and 200 gives the same checksum on every frame.
     `--skip-check` is clean with 2 and 4 states in step and late, and `--same-inputs` gives the
     option-off checksums on every frame with 1 and 4 states.
-- **rollback improvements: lost inputs come back quickly online.** an online match that loses
-  more input packets in a row than a packet repeats stands still for about 3 seconds, then
-  carries on. with the option on, the missing inputs are asked for after 10 ticks with nothing
-  newly confirmed (then every 30 while that lasts), which ends a wait on this side; an unpatched
-  game answers the ask. it does not change what a frame is simulated with.
-- **bigger rollback packets.** its own injection (`bigger-rollback-packets`): every packet this
-  side sends repeats more earlier frames, halfway from the game's own amount to the prediction
-  limit's worth (about 245 bytes a packet, from about 150; covering the whole limit was about
-  340). it ends a wait on the other side when it was this side's packets that were lost; an
-  unpatched game reads however many a packet holds.
+- **sounds carry on through a rollback** (`rollback-audio`). a sound a rollback replays picks up
+  where it was instead of starting over. sounds still play on guessed frames, so a sound from a
+  wrong guess is cut short rather than never heard. faster local rollbacks and ggpo-inspired
+  netcode both bring it, and both bring the fps limiter fix.
+- **faster local rollbacks vs ggpo-inspired rollback netcode.** the first (`better-rollback`)
+  holds everything that works against any opponent: the replay skip, asking sooner for lost
+  inputs, time sync and the sound fix. the second (`ggpo-inspired-netcode`) holds what needs
+  both players, the acknowledgements, and falls back to the game's own netcode otherwise. its
+  script shows a toast across the top of the screen for 4 seconds when it falls back: the
+  netcode tells it (`PLAYERS_WITHOUT_ACKS`), and it listens to ticks only while the toast is up,
+  so it costs nothing the rest of the time (measured: the same cpu per tick as no script). each works alone; both together is the intended setup.
+- **the netcode parts.** `rollback-resend` and `rollback-time-sync` are in faster local rollbacks,
+  `rollback-acks` in ggpo-inspired rollback netcode:
+  - `rollback-resend`: an online match that loses more input packets in a row than a packet
+    repeats stands still for about 3 seconds, then asks for them. with this the missing inputs
+    are asked for after 10 ticks with nothing newly confirmed (then every 30 while that lasts);
+    it is the game's own request, so a player without it answers, and it does not change what a
+    frame is simulated with.
+  - `rollback-acks`: every packet of inputs ends with four more bytes, the first frame this side
+    does not hold everyone's inputs for (counted on through the frames it holds whole, not the
+    game's own counter, which stops while this side runs behind). an unpatched game reads only
+    the frames the header counts. once every other player has sent one, a packet carries every
+    frame from the oldest of those to this one, at least what the input delay leaves unconfirmed
+    and at most 32 (1048 bytes); anyone without it in the match leaves packets as they were.
+  - `rollback-time-sync`: the game's own "how far behind am I" runs every tick instead of only
+    once the match has stopped to wait, so a drift is caught up by its own small frame rate nudge.
+    it only runs in an online match, so nothing offline measures it.
+  - measured offline: two clients in one game, each sending through a pipe that drops one way
+    for a burst, each freezing past the rollback window and sending its frame again each tick the
+    way a match does (600 ticks):
+
+    | burst lost | stock freeze | resend only | acks | bytes a tick, stock / acks |
+    |---|---|---|---|---|
+    | none | 0 | 0 | 0 | 342 / 152 |
+    | 9 ticks | 2 | 2 | 2 | 342 / 153 |
+    | 12 ticks | 187 | 17 | 5 | 342 / 211 |
+    | 20 ticks | 195 | 25 | 13 | 342 / 270 |
+    | 45 ticks | 220 | 50 | 38 | 342 / 281 |
+
+    with acks a side freezes only for the part of a burst past the rollback window. the acks
+    column is the same with faster local rollbacks on or off; against a peer without acks it is
+    the resend only column (a player with neither: the stock one). after a
+    freeze the side that stalled stays behind in this test (nothing offline nudges the frame
+    rate), so it is sent its frames since the freeze: that is the bytes above 152.
+  - measured over a link with delay and jitter (a tick is about 17 ms,
+    ping is twice the delay). an ack is a round trip old, so packets carry every frame still in
+    flight and grow with ping: bytes a tick on a clean link, steady / with 0 to 2 ticks jitter,
+    against 342 stock:
+
+    | ping | acks |
+    |---|---|
+    | 33 ms | 152 / 209 |
+    | 67 ms | 215 / 272 |
+    | 100 ms | 279 / 336 |
+    | 133 ms | 342 / 424 |
+
+    a burst still ends on the first packet through at every ping (20 ticks at 67 ms: 15 frozen,
+    stock 203). the resend's ask wait swept 1 to 10 ticks: under 3, jitter alone sets it
+    off hundreds of times in 600 ticks; from 3 up it asks by mistake 0 to 5 times, and the freeze
+    after a burst moves with where the asks land against the drop more than with the wait (12 to
+    24 ticks for a 12-tick burst), so it stays at 10.
+  - **TODO: an online match with two accounts**, both patched (packet sizes and stalls with
+    `PEPTIDE_ROLLBACK_RESEND_LOG=1`) and one patched against one not.
   - **TODO: converted content under rollback is only measured on mario.** `--same-inputs` gives
     mario the same checksum on every frame with the option off and on (the rollback row at the
     top). `--skip-check --late` on mario is not measured, and no other converted fighter is.
