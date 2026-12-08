@@ -27,8 +27,6 @@ pub struct Config {
     pub configured: bool,
     /// Fraymakers Steam install dir (was the `FRAY_DIR` env var only).
     pub fraymakers_root: String,
-    /// FrayTools path — a `.app` bundle on macOS or the executable elsewhere.
-    pub fraytools_path: String,
     /// SSF2 application path — the `SSF2.app` bundle on macOS or the executable
     /// elsewhere. Empty = autodetect (was the `PEPTIDE_SSF2_APP` env var only).
     /// Lets "Launch Peptide" target SSF2 with the same console as Fraymakers.
@@ -77,9 +75,6 @@ pub struct Config {
     /// default (`Fraymakers.exe` on Windows, `hl` elsewhere). Steam renames the
     /// HashLink runtime to the game name on Windows, so it's not `hl.exe` there.
     pub engine_name: String,
-    /// The local port Peptide reaches FrayTools on. 0 = default (9222). Override when
-    /// 9222 is already taken by another program on this machine.
-    pub fraytools_debug_port: u16,
 }
 
 /// The stage and assist a Fraymakers quick boot uses when nothing else is picked.
@@ -137,24 +132,6 @@ impl Config {
             return Some(platform::game_folder(&self.fraymakers_root, "Fraymakers"));
         }
         platform::default_fraymakers_root()
-    }
-
-    /// Resolved FrayTools executable. config (`.app` resolved) → per-OS default.
-    pub fn fraytools_exe(&self) -> Option<PathBuf> {
-        if !self.fraytools_path.is_empty() {
-            return Some(PathBuf::from(platform::resolve_fraytools_exe(&self.fraytools_path)));
-        }
-        platform::default_fraytools_exe()
-    }
-
-    /// Public Fraymakers API type definitions. `PEPTIDE_FM_API_TYPES` env →
-    /// per-OS default. `None` when FrayTools isn't installed here, in which case
-    /// the checks that use it skip rather than fail.
-    pub fn fraymakers_api_types(&self) -> Option<PathBuf> {
-        if let Some(d) = std::env::var_os("PEPTIDE_FM_API_TYPES") {
-            return Some(PathBuf::from(d));
-        }
-        platform::default_fraymakers_api_types()
     }
 
     /// SSF2 application path. `PEPTIDE_SSF2_APP` env → config → autodetect.
@@ -272,18 +249,6 @@ impl Config {
         if cfg!(target_os = "windows") { "Fraymakers.exe".to_string() } else { "hl".to_string() }
     }
 
-    /// The FrayTools port. `PEPTIDE_FT_DEBUG_PORT` env → config → 9222. Lets a user
-    /// move it off 9222 when another program already holds that port.
-    pub fn fraytools_debug_port(&self) -> u16 {
-        if let Ok(p) = std::env::var("PEPTIDE_FT_DEBUG_PORT") {
-            if let Ok(n) = p.trim().parse::<u16>() {
-                if n != 0 { return n; }
-            }
-        }
-        if self.fraytools_debug_port != 0 { return self.fraytools_debug_port; }
-        9222
-    }
-
     /// Output directory for conversions. config → "./characters".
     pub fn output_dir(&self) -> PathBuf {
         if !self.output_dir.is_empty() {
@@ -292,14 +257,11 @@ impl Config {
         PathBuf::from("./characters")
     }
 
-    /// True when the required setup paths resolve to something usable: the
-    /// Fraymakers root exists and FrayTools resolves to an existing exe. The
-    /// character is NOT part of setup anymore (it is chosen at launch time by
-    /// picking a `.fraytools` project), so it is not checked here.
+    /// True when the required setup path resolves to something usable: the Fraymakers root
+    /// exists. The character is NOT part of setup (it is chosen at launch time by picking a
+    /// `.fraytools` project), so it is not checked here.
     pub fn setup_complete(&self) -> bool {
-        let fray_ok = self.fraymakers_root().map(|p| p.is_dir()).unwrap_or(false);
-        let ft_ok = self.fraytools_exe().map(|p| p.is_file()).unwrap_or(false);
-        fray_ok && ft_ok
+        self.fraymakers_root().map(|p| p.is_dir()).unwrap_or(false)
     }
 }
 
@@ -312,7 +274,6 @@ mod tests {
         let cfg = Config {
             configured: true,
             fraymakers_root: "/games/Fraymakers".into(),
-            fraytools_path: "/Applications/FrayTools.app".into(),
             ssf2_app: "/Applications/SSF2.app".into(),
             ssf2_stage: "finaldestination".into(),
             current_char: "mario".into(),
@@ -326,7 +287,6 @@ mod tests {
             assist: "someassist".into(),
             boot_name: "hlboot-sdl.dat".into(),
             engine_name: String::new(),
-            fraytools_debug_port: 0,
             remember_launch: true,
             launch_p1: "/work/out/mario/mario.fraytools".into(),
             launch_p2: String::new(),
@@ -336,7 +296,6 @@ mod tests {
         let json = serde_json::to_string(&cfg).unwrap();
         let back: Config = serde_json::from_str(&json).unwrap();
         assert_eq!(back.current_char, "mario");
-        assert_eq!(back.fraytools_path, "/Applications/FrayTools.app");
         assert!(back.fraymakers_auto_publish);
         assert_eq!(back.stage, "battlefield");
         assert_eq!(back.roster, "mario,sandbag");
@@ -372,15 +331,9 @@ mod tests {
 
     #[test]
     fn setup_incomplete_with_bogus_paths() {
-        // Nonexistent paths → setup not complete (independent of any env vars,
-        // since explicit non-empty fields take precedence over env/defaults...
-        // except FRAY_DIR/FRAY_CHAR env could still satisfy those two. We assert
-        // the FrayTools leg, which has no env override, fails on a bogus path.
-        let cfg = Config {
-            fraytools_path: "/no/such/fraytools/binary".into(),
-            ..Default::default()
-        };
-        assert!(!cfg.fraytools_exe().map(|p| p.is_file()).unwrap_or(false));
+        // a Fraymakers root that is not there → setup not complete (an explicit field wins
+        // over FRAY_DIR and the per-OS default)
+        let cfg = Config { fraymakers_root: "/no/such/fraymakers".into(), ..Default::default() };
         assert!(!cfg.setup_complete());
     }
 }

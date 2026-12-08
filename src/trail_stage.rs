@@ -1,4 +1,4 @@
-//! the blank stage the trail viewer's engine render plays on: a FrayTools stage project with one
+//! the blank stage the trail viewer's engine render plays on: a Fraymakers stage project with one
 //! long floor and no art, no backdrop, no shadows and an empty script, so a frame taken on
 //! it shows only the fighter and what its scripts draw. it is written out as a project (and
 //! packed like any other) instead of shipped built, so it is always in the form the installed

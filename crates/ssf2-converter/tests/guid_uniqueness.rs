@@ -1,6 +1,6 @@
 //! GUID-conflict guard.
 //!
-//! Every FrayTools object the converter emits gets a deterministic GUID from
+//! Every the format's object the converter emits gets a deterministic GUID from
 //! `det_uuid("{char_id}::{context}")`. Two objects colliding on the same
 //! `context` (or a missing `char_id` namespace) would assign one GUID to two
 //! different definitions — which corrupts the project (and, in a merged

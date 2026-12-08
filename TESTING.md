@@ -1,33 +1,29 @@
 # validating a converted character
 
-how to take a converted SSF2 character end-to-end and prove it's correct, both in the
-**FrayTools editor** (does it lay out / render right?) and in the **Fraymakers engine** (does
-it load, spawn, animate, and behave at runtime?).
+how to take a converted SSF2 character end-to-end and prove it's correct in the **Fraymakers
+engine** (does it load, spawn, animate, and behave at runtime?).
 
-there are **two** harnesses doing two different jobs. each lives under `tools/` and contains
-**no Fraymakers/FrayTools code, assets, or strings** -- they just drive the user's *local*
-installs over standard protocols. everything they touch (engine artifacts, patched copies,
+the harness lives in `src/` + `tools/` and contains **no Fraymakers code, assets, or strings**
+-- it just drives the user's *local* install over standard protocols. everything they touch (engine artifacts, patched copies,
 `.fra` packages, `node_modules/`) stays on the user's machine and is git-ignored.
 
 > **copyright / compliance boundary -- never publish.** to respect Team Fray's wishes, the
-> tracked docs **don't explain how to decompile or patch the Fraymakers engine or
-> the FrayTools bundle**, and **don't name specific non-hscript engine classes / functions /
-> fields** or the engine's internal symbol map (move-dispatch / telemetry / load symbols, the
-> FrayTools render internals). we haven't included that material; please keep it that way. it's
+> tracked docs **don't explain how to decompile or patch the Fraymakers engine**, and **don't name specific non-hscript engine classes / functions /
+> fields** or the engine's internal symbol map (move-dispatch / telemetry / load symbols). we haven't included that material; please keep it that way. it's
 > fine to document what the harness *does* and how to contribute to it (the commands, the
 > patcher workflow, resolve-by-name, the `doctor` preflight). never commit or publish the
-> Fraymakers engine bytecode/Haxe/disassembly, FrayTools bundle code, SSF2 AS3, decompiled
+> Fraymakers engine bytecode/Haxe/disassembly, SSF2 AS3, decompiled
 > output, or any of their assets. see [`NOTICE.md`](NOTICE.md) "Reverse-engineering &
 > copyright boundary" and [`AGENT_CONTEXT.md`](AGENT_CONTEXT.md) "engine-side knowledge is not
 > in this repo".
 
 | Harness | Dir | Drives | Transport | Answers |
 |---|---|---|---|---|
-| **FrayTools** (`peptide`) | `src/fraytools.rs` | the user's FrayTools editor | the editor, run locally | "does it render / lay out right? publish me a `.fra`" |
+| **publish** (`peptide pack`) | `src/pack.rs` + `crates/fra-pack` | nothing, it builds in-process | none | "publish me a `.fra`" |
 | **Fraymakers** (`peptide`) | `src/` + `tools/` | the user's Fraymakers engine | patched engine copy + loopback TCP | "does it behave at runtime? load / spawn / move / read state" |
 
 both surfaces are subcommands of the one `peptide` binary; the detailed command surface lives in:
-- [`docs/PEPTIDE_GUIDE.md`](docs/PEPTIDE_GUIDE.md) -- `peptide export` (publish), `peptide harness` (box geometry + capture), `peptide render`, the live-engine harness, the loopback bridge, and `tools/run.sh`. `compare_boxes` is a `dev-tools`-gated diagnostic bin.
+- [`docs/PEPTIDE_GUIDE.md`](docs/PEPTIDE_GUIDE.md) -- `peptide pack` (publish), the live-engine harness, the loopback link, and `tools/run.sh`.
 
 this doc is the **cross-tool workflow + the current validation status**. the engine-side
 integration map isn't in the tracked repo (removed for compliance, see the boundary note).
@@ -266,7 +262,7 @@ cargo build --release
 ./build/release/peptide convert ../ssf2-ssfs/<id>.ssf
 #    → ./characters/<id>/   (⚠ verify it is FRESH — see §6 stale-output trap)
 
-# 3. Publish to .fra → lands in Fraymakers' custom/<id>/ (built in-process, no FrayTools)
+# 3. Publish to .fra → lands in Fraymakers' custom/<id>/ (built in-process)
 ./build/release/peptide pack \
   --project "$PWD/characters/<id>/<id>.fraytools"
 
@@ -366,7 +362,7 @@ the same frame of a short loop by chance and report a moving object as frozen.
 into a match and `peptide ssf2 tell "shot <path>"` captures it, which is how a converted stage is
 judged against the source rather than against memory. two things to know: the stage must be baked
 at boot (re-spawning over a live match reports the new stage and keeps the old one), and a stale
-ssf2 already running makes the bridge come up mute, so close it first.
+ssf2 already running makes the link come up mute, so close it first.
 
 **validating a boot (notes for agents):**
 - a quick boot is **fast** -- you'll see `READY` → `LAUNCHED` → `ANIM:STAND` in **under ~20s**.
@@ -379,10 +375,6 @@ ssf2 already running makes the bridge come up mute, so close it first.
 **which harness when:**
 - **`peptide pack`** -- the publishable `.fra`, built from the project's library in-process in
   well under a second. this is what the gates publish with.
-- **FrayTools-side** (`peptide harness` / `peptide export`) -- visual/layout ground truth (box
-  geometry, pivots, rendering), and FrayTools' own publish as a cross-check of `pack`
-  (`PEPTIDE_PUBLISH=fraytools` makes the gates use it). pair with `compare_boxes` for a
-  numeric verdict.
 - **Fraymakers-side** (`peptide session`) -- runtime behaviour (loads, spawns, animates,
   transitions state, responds to a move dispatch). where freeze / crash / physics bugs surface.
 
@@ -391,46 +383,17 @@ ssf2 already running makes the bridge come up mute, so close it first.
 
 ---
 
-## 2. FrayTools harness -- publish + box geometry
+## 2. publish -- `peptide pack`
 
-code: `src/fraytools.rs`. it drives the user's local FrayTools, launching it when it isn't
-running.
+code: `src/pack.rs`, with the builder in `crates/fra-pack`.
 
-- **`peptide pack`** builds the `.fra` from a project's library without FrayTools and writes it
-  to every publish folder the project names (`--out <dir>` to choose). its header matches
-  FrayTools' field for field on the sample and its sheets hold the same pictures, their colours
-  rounded through premultiplied alpha the way FrayTools stores them (a see-through stage's sheets
-  shrink by a third or more); the sheets' compression is its own. the builder is `crates/fra-pack`: pictures decode, sheets compress in
-  bands of rows and a fighter's animations compile on every core, and the output is the same
-  bytes on any machine and any number of threads.
-- **the Lazy Town Exporter** (its own repository) is the same builder as a FrayTools publish
-  plugin, on a pool of WebAssembly threads: publishing kirby or sky pillars through it takes about
-  1 s of the plugin's own time where FrayTools' exporter takes about 25 s and 8 s; the rest of a
-  publish (24 to 43 s) is FrayTools gathering the project before any exporter runs.
-- **`peptide export`** has FrayTools publish a converted project and prints the published `.fra`
-  path. "Publish All" writes both `<projectDir>/build/` and the Fraymakers `custom/<id>/` dir the
-  converter wired up. this is what the editor's "Publish via FrayTools" runs; its Export
-  runs `peptide pack` in-process instead, the same packer the verify gates publish with.
-- **`peptide harness`** opens an entity at an animation and frame, reads its box geometry,
-  captures it as a PNG, and emits a JSON report whose `rendered_anchor` field is *FrayTools' own*
-  placement of each box's pivot.
-
-tested against **FrayTools 0.4.0**. FrayTools is left running on success; if a run can't reach it,
-quit FrayTools and run again so it starts fresh.
-
-### `compare_boxes` -- numeric verdict
-
-```
-cargo run -p ssf2_converter --features dev-tools --bin compare_boxes -- \
-  --ssf2 ../ssf2-ssfs/<id>.ssf \
-  --char <id> --json /tmp/box.json [--tolerance 2.0]
-```
-
-reads the harness JSON, parses the SSF2 source, matches boxes by type + size, and reports
-per-box drift (FrayTools rendered anchor vs SSF2 intended position). it's **split-aware** --
-split sub-animations (`strong_forward_attack`, `*_land`, `grab_hold`, …) map back to their
-source SSF2 anim + start-frame offset so they verify instead of being skipped. exits 0 on full
-pass, 1 on any failure.
+- **`peptide pack`** builds the `.fra` from a project's library and writes it to every publish
+  folder the project names (`--out <dir>` to choose). the editor's Publish runs it, and so do the
+  verify gates. its sheets' colours are rounded through premultiplied alpha the way the format
+  stores them (a see-through stage's sheets shrink by a third or more); the sheets' compression
+  is its own. pictures decode, sheets compress in bands of rows and a fighter's animations
+  compile on every core, and the output is the same bytes on any machine and any number of
+  threads.
 
 ---
 
@@ -478,7 +441,7 @@ shut the engine down.
   touched), binds the loopback server, and waits for the engine to dial in + reach READY. on
   clean exit (or `tell exit`) it kills the engine and removes the transient files. needs
   `dangerouslyDisableSandbox` (the engine's window).
-  - `--full` = Title/UGC bridge boot, then drive it with `tell "spawn <id>"` once READY (the
+  - `--full` = Title/UGC link boot, then drive it with `tell "spawn <id>"` once READY (the
     reliable path; avoids the headless filtered-load crash).
   - `--char <id>` = headless fast-boot baking that character. `--char a,b` is a roster, and it may
     mix built-in and converted fighters (`--char commandervideo,sandbag`: a stock fighter trying a
@@ -509,7 +472,7 @@ unrecognized runs as an hscript expression against the live match) -- is documen
 `peptide help` for the live list. below are only the testing-workflow specifics.
 
 on SSF2 a line is run by the script interpreter Peptide adds to the game, with the names
-`commands.hsx` gives its objects; `PEPTIDE_SSF2_WALK=1` sends lines to the bridge's own walk
+`commands.hsx` gives its objects; `PEPTIDE_SSF2_WALK=1` sends lines to the link's own walk
 instead (the path before the interpreter, and still the fallback). `e EV <script>` reaches the
 interpreter with no fallback. rebuild the interpreter with `src/ssf2_interp/build.sh` (needs
 haxe; the built file is checked in).
@@ -551,14 +514,15 @@ launch that names it, and can add to Peptide too:
 | its own code in Peptide | `"peptide": { "script": "peptide.hsx" }`: the same script language, which the app runs in a sandboxed frame, given `Peptide.addEventListener(channel, func)` (what the game sent, as `event.data.text`), `Peptide.eval(script, func)` (run in the game over Peptide's connection, `func` gets the answer) `Peptide.log(msg)` and `Peptide.addTimer(interval, repeats, func)` (frames of 60 a second, 0 repeats for ever). `Peptide.connect(address)` is a connection to another program that looks after itself (it retries until the other end is there, and again when it goes away): `addEventListener(ConnectionEvent.OPEN | MESSAGE | CLOSE, func)`, `send(value)`, `isOpen()`, `close()`. what it sends and hears is JSON without being asked. a name the script has not made is the page's own (`WebSocket`, `fetch`, `JSON`, `setTimeout`), so it can open its own connections out. `injections/obs-scoreboard` is a worked one. the app only: a command-line session runs no Peptide-side code |
 | a panel in the app | `"peptide": { "panels": [...] }`: shows the latest thing the script sent Peptide on that channel, `Peptide.send("channel", text)`, from a listener or anywhere. on a command-line session `e toldFeed()` prints what was sent as `TOLD:` lines |
 
-four injections come with Peptide (`injections/built-in`): `better-rollback`, `unlocked-fps`,
-`fps-limiter-fix` (all off until ticked) and `more-hscript-errors` (on until unticked). each is
+the injections that come with Peptide are in `injections/built-in`: `better-rollback`,
+`bigger-rollback-packets`, `unlocked-fps`, `fps-limiter-fix`, `fix-engine-slowdowns` (all off
+until ticked) and `more-hscript-errors` (on until unticked). each is
 a manifest that names native parts and nothing else, which is the only way one of Peptide's own
 patches is switched on. `fps-limiter-fix` corrects the game's frame limiter (vsync off only)
 and the first two name it as well. `--rollback` and `--smooth` on a session still switch the first two.
 
-per-state-change animation telemetry streams as `ANIM:<state>` (the bridge dedups to changes
-only), the animation-capture readback (criterion #5).
+per-state-change animation telemetry streams as `ANIM:<state>` (the link dedups to changes
+only), the animation-capture readback (criterion #4).
 
 short-name resolution (`spawn` / `load`): a bare `sandbag` (no `::`) is tried against
 `private::`, `custom::`, `public::`, `global::` in order; first existing resource wins.
@@ -806,7 +770,7 @@ its place, size and collapsed state carry over to the next overlay.
 
 it reads the session's `out.log`, so anything the engine surfaces into that log shows up: the
 error half is per-engine (Fraymakers surfaces trapped script errors as `SCRIPTERR:` via the
-bytecode patch; SSF2 surfaces its own through its bridge), the overlay just renders whatever
+bytecode patch; SSF2 surfaces its own through its link), the overlay just renders whatever
 arrives. same ONE-vocabulary-TWO-engines seam as everything else (see AGENT_CONTEXT).
 
 ### driving + observing the GUI from code
@@ -911,17 +875,16 @@ objects on screen that carry filters. what these found is in `docs/STATUS.md`.
 
 ## 5. in-engine validation status
 
-stop-condition for "a converted character is validated" (the original 6-criterion mandate,
-sandbag as the reference character):
+stop-condition for "a converted character is validated" (sandbag as the
+reference character):
 
 | # | Criterion | sandbag | mario |
 |---|---|---|---|
 | 1 | **Conversion clean** -- exit 0; `conversion_log.json` triaged | **MET** | **MET** |
-| 2 | **FrayTools layout match** -- `compare_boxes` in tolerance | **MET** (§6) | not re-run |
-| 3 | **Engine boots + spawns**, no crash | **MET** -- spawn → `T:STAND` | **MET** -- spawn → INTRO → STAND, stable |
-| 4 | **Every move runs** via the internal control path | **MET** (spot-checked across categories) | **MET** -- full moveset driven |
-| 5 | **Animations play** (per-state `ANIM:` stream) | **MET** | **MET** |
-| 6 | **Physics within tolerance** of `CharacterStats.hx` | readback live | readback live (dash_attack moves x −130→49) |
+| 2 | **Engine boots + spawns**, no crash | **MET** -- spawn → `T:STAND` | **MET** -- spawn → INTRO → STAND, stable |
+| 3 | **Every move runs** via the internal control path | **MET** (spot-checked across categories) | **MET** -- full moveset driven |
+| 4 | **Animations play** (per-state `ANIM:` stream) | **MET** | **MET** |
+| 5 | **Physics within tolerance** of `CharacterStats.hx` | readback live | readback live (dash_attack moves x −130→49) |
 
 **both reference characters (sandbag, mario) drive their full movesets in-engine, verified
 live.** every state produces the expected `ANIM:<STATE>` transition + `M:OK` and recovers to
@@ -936,38 +899,7 @@ function that does nothing while the slot is empty. nothing is neutralized with 
 
 ---
 
-## 6. validation template -- sandbag box geometry
-
-the reference sweep, the template for the rest of the roster. convert clean, then:
-
-```
-peptide harness \
-  --project "$PWD/characters/sandbag/sandbag.fraytools" \
-  --entity entities/Sandbag.entity --animation <anim> --frame <n> \
-  --out-json /tmp/box.json --port 9222
-cargo run -p ssf2_converter --features dev-tools --bin compare_boxes -- \
-  --ssf2 ../ssf2-ssfs/sandbag.ssf \
-  --char sandbag --json /tmp/box.json --tolerance 2.0
-```
-
-(`compare_boxes` is a `dev-tools`-gated diagnostic bin.)
-
-FrayTools renders only **static** collision layers (hurt / item / body); hitboxes are runtime
-script data and don't appear here, so they're validated at runtime instead (§5).
-
-**result (current output):** every hurt / hit / body box converts sub-pixel (0.000–0.001 px
-drift) across the move set (idle, jabs, tilts, strongs, aerials, grab, specials), 0 FAIL.
-
-**itembox -- the one to watch.** the `itemBox` is the only routinely rotated collision box
-(placed relative to the hand attachment point, with `pivotY = height` so it rotates about the
-hand). its rotated-affine anchor bake (`entity_gen.rs`) lands at <0.01 px drift in current
-output. it's gameplay-noncritical (item pickup range, not hit/hurt detection), but since it's
-the trickiest geometry it's the **first box type to re-check** if anything looks off. `peptide
-harness`'s `rendered_anchor` is FrayTools' ground truth to bake against.
-
----
-
-## 7. pitfalls
+## 6. pitfalls
 
 - **stale-output trap -- verify you're debugging FRESH output.** the converter **merges into**
   whatever already exists in `characters/<id>/`; it doesn't wipe the dir first, so files from

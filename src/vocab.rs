@@ -24,7 +24,7 @@ pub struct Root {
 }
 
 /// The roots `commands.hsx` binds per eval (`match`, `p0`..`p3`) plus the engine
-/// singletons the SSF2 reflection bridge exposes (`gc`/`rm`/`stats`/`root`).
+/// singletons the SSF2 reflection link exposes (`gc`/`rm`/`stats`/`root`).
 /// On Fraymakers these are hscript globals; on SSF2 each lowers to the verb chain
 /// that reaches the same live object (the per-player character node in the live match, …).
 pub const ROOTS: &[Root] = &[
