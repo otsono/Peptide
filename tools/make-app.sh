@@ -3,7 +3,7 @@
 #
 # Peptide is now the whole product — a single binary that bundles the engine
 # harness (webview UI + bytecode patcher), the in-process SSF2 → Fraymakers
-# converter, and the FrayTools driver. No sidecar binaries.
+# converter. No sidecar binaries.
 #
 # Usage:
 #   ./make-app.sh            build + assemble build/Peptide.app + launch it

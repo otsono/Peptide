@@ -6,7 +6,7 @@ gates.
 
 ## copyright boundary (read first)
 
-SSF2 (© McLeodGaming) and Fraymakers / FrayTools (© Team Fray) are proprietary.
+SSF2 (© McLeodGaming) and Fraymakers (© Team Fray) are proprietary.
 **never commit or publish their source, bytecode, decompiled output, disassembly, stack
 traces, assets, or extracted strings** -- not in code, not in docs, not in commit
 messages. reverse-engineering notes are fine **in our own words** for interoperability, so
@@ -16,7 +16,7 @@ this, it's just not where durable notes belong (see "the `docs/` folder" below).
 
 **special case -- the Fraymakers engine.** to respect Team Fray's wishes, two
 things stay out of the tracked repo: (1) how to **decompile or patch** the
-Fraymakers engine or the FrayTools bundle, and (2) **specific non-hscript engine class /
+Fraymakers engine, and (2) **specific non-hscript engine class /
 function / field names** or the engine's internal symbol map. that's the one category of
 RE notes that never gets promoted into a durable doc. it stays local-only in the gitignored
 `docs/` scratch space. it's totally **fine** to document what Peptide does and how to
@@ -114,7 +114,7 @@ webview UI, engine driver) is the root `src/`.
 | `crates/ssf2-converter/src/haxe_gen.rs` (output orchestrator + transformation banner) | DEVELOPMENT §5.6 |
 | `crates/ssf2-converter/src/palette_gen.rs` | DEVELOPMENT §5.6 |
 | `crates/ssf2-converter/src/uuid_gen.rs` | DEVELOPMENT §5.6; AGENT_CONTEXT §"Top-Level Structure" if GUID seeding changes |
-| Peptide root `src/` (gui.rs, peptide_ui.html, config.rs, platform.rs, manifest.rs, fraytools.rs) | docs/PEPTIDE_DESIGN.md; docs/PEPTIDE_GUIDE.md; TESTING.md |
+| Peptide root `src/` (gui.rs, peptide_ui.html, config.rs, platform.rs, manifest.rs, pack.rs) | docs/PEPTIDE_DESIGN.md; docs/PEPTIDE_GUIDE.md; TESTING.md |
 | `crates/ssf2-converter/mappings/commands.jsonc` | DEVELOPMENT §6.1 |
 | `crates/ssf2-converter/mappings/character/*.jsonc` | DEVELOPMENT §6.2–§6.4 |
 | `src/bin/*` | DEVELOPMENT §5.7 (add a row to the table) |
@@ -147,11 +147,11 @@ we don't gate on docs. we do have two light checks:
   known-stale terms (references to deleted functions, a detection paradigm we replaced,
   etc.); add a pattern whenever you remove something user-visible.
   `no_engine_internals_in_tracked_docs` is the **compliance trip-wire**, and it fails if any
-  tracked doc names a Fraymakers/FrayTools engine-internal symbol (see the "special case"
+  tracked doc names a Fraymakers engine-internal symbol (see the "special case"
   above). keep those names in the gitignored `docs/` scratch space only. both run in
   `cargo test`.
 - **`tests/conventions.rs :: no_engine_internals_in_code_comments`** -- the same compliance
-  trip-wire for `.rs` comments: it fails if a comment names a Fraymakers/FrayTools engine
+  trip-wire for `.rs` comments: it fails if a comment names a Fraymakers engine
   symbol or cites an engine code line (`name@12345`), outside the patcher source that is the
   symbol map's home (`manifest.rs`, `connect_edit` in `main.rs`, the `src/bin/` RE tools).
 - **`tests/constructor_walk_detection.rs :: corpus_constructor_walk_matches_path2_enumeration`**
@@ -201,7 +201,7 @@ top-level doc, or one of the tracked `docs/` files), then delete the scratch not
 durable knowledge live only in untracked scratch, because the next person (or agent) cloning
 the repo never sees it.
 
-**the one exception:** Fraymakers engine and FrayTools RE notes (see the "special
+**the one exception:** Fraymakers engine RE notes (see the "special
 case" under copyright boundary above) are **never** promoted. they stay in the gitignored
 scratch space permanently. `docs/ENGINE_INTERNALS.local.md` is the seed for that material,
 so extend it locally and never move it into a tracked file.

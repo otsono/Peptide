@@ -1,5 +1,5 @@
-// Every method the PUBLISHED Fraymakers scripting api declares, taken from the api-types
-// plugin that ships with FrayTools. Nothing here is read out of the engine: it is the surface
+// Every method the PUBLISHED Fraymakers scripting api declares, taken from the published
+// api-types definitions. Nothing here is read out of the engine: it is the surface
 // the engine documents for scripts, the same surface commands.jsonc already maps onto.
 //
 // What it is FOR: a call this engine cannot answer does not fail quietly, it takes the whole

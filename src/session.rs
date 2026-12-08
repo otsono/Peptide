@@ -313,6 +313,8 @@ pub fn adopt_pairing(p: &Pairing, spawn: Option<&str>, args: &[String], tell: &s
 /// its own control file first (so it shuts the game down the clean way it already knows),
 /// and only signal it directly if it will not go.
 pub fn end_pairing(p: &Pairing) {
+    // (a game held still is let go first: a stopped process answers nothing, not even being asked to end)
+    if let Some(e) = p.engine_pid { crate::platform::hold_process(e, false); }
     let _ = std::fs::write(p.dir.join("control"), b"exit\n");
     for _ in 0..40 {
         if !pid_alive(p.pid) { break; }

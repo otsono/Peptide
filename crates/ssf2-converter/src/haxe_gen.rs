@@ -183,7 +183,7 @@ pub fn generate(output_dir: &Path, char_name: &str, char_pascal: &str, data: &Ch
         Ok(pal) => {
             // Suffix goes on the BASE name, not the extension: char 2 is
             // `costumes2.palettes`, NOT `costumes.palettes2`. A `.palettes2`
-            // extension is malformed — FrayTools only recognizes `.palettes`
+            // extension is malformed — the editor only recognizes `.palettes`
             // collections, so the 2nd+ char's costumes never loaded (the engine's
             // "Could not find script: <char>Costumes" lookup then failed). Same
             // class of bug as the palette_preview.png suffix fixed below.
@@ -192,7 +192,7 @@ pub fn generate(output_dir: &Path, char_name: &str, char_pascal: &str, data: &Ch
             // CHAR-UNIQUE preview filename. The old `palette_preview.png{suffix}` scheme
             // gave the 2nd+ char of a multi-char project a name like `palette_preview.png2`
             // — a malformed extension that ALSO shares the base name `palette_preview` with
-            // char 1, so FrayTools (which derives a sprite's GUID from its path) collides
+            // char 1, so the editor (which derives a sprite's GUID from its path) collides
             // the two previews. A char-prefixed `.png` name is unique + valid. The palette
             // links its preview by GUID (imageAsset), so the filename isn't referenced elsewhere.
             let preview_name = format!("{}_palette_preview.png", char_id);
@@ -354,7 +354,7 @@ pub fn generate(output_dir: &Path, char_name: &str, char_pascal: &str, data: &Ch
         let image_symbol_count = entity_json.matches("\"imageAsset\"").count();
         if image_symbol_count == 0 && effect.frame_count > 0 {
             blank_effects.push(effect.name.clone());
-            log::warn!("Effect '{}' has no extractable images ({} frames) — renders blank in FrayTools (no vector/bitmap content found to rasterize)", effect.name, effect.frame_count);
+            log::warn!("Effect '{}' has no extractable images ({} frames) — renders blank in the editor (no vector/bitmap content found to rasterize)", effect.name, effect.frame_count);
         }
         note_entity_written(&entities_dir.join(&filename));
         fs::write(entities_dir.join(&filename), entity_json)?;
@@ -1584,7 +1584,7 @@ fn generate_manifest_meta(guid: &str) -> String {
 /// Which kind of `.hx.meta` sidecar to emit. The choice determines the
 /// `language`, `pluginMetadata`, and `plugins` fields — values are taken
 /// verbatim from the Fraymakers/character-template reference repo so that
-/// FrayTools recognises our exports the same way it does first-party ones.
+/// the editor recognises our exports the same way it does first-party ones.
 #[derive(Copy, Clone)]
 pub enum ScriptMetaKind {
     /// Character `Script.hx.meta` — objectType=CHARACTER + plugin listed.

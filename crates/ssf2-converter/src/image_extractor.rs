@@ -91,7 +91,7 @@ impl ImageLocalMatrix {
     ///   sy = magnitude of y-axis column vector, NEGATED when det<0 (encodes flip)
     ///   rotation = atan2(b, a) — angle of the x-axis column
     ///
-    /// With sy negative (flip), FrayTools reconstruct:
+    /// With sy negative (flip), the editor reconstructs:
     ///   x' = sx*cos(rot)*x - sy*sin(rot)*y
     ///   y' = sx*sin(rot)*x + sy*cos(rot)*y
     /// which exactly matches the original a/b/c/d when the flip is encoded in sy.
@@ -634,7 +634,7 @@ pub fn extract_images_from_swf_only(
     // to it and its baked output would silently go missing.
     pngs.flush()?;
 
-    // 5. Pre-render frames whose world matrix contains shear — FrayTools
+    // 5. Pre-render frames whose world matrix contains shear — the editor
     //    keyframes can't express shear, so the shear is baked into a new
     //    bitmap and the frame becomes a plain translation.
     let skew_count = prerender_skewed_frames(
@@ -665,12 +665,12 @@ pub fn extract_images_from_swf_only(
 
 /// Pre-render frames whose WORLD placement matrix contains shear.
 ///
-/// FrayTools' IMAGE keyframe expresses translation, rotation and
+/// the editor's IMAGE keyframe expresses translation, rotation and
 /// scaleX/scaleY but NOT shear. When a SWF places a sprite with a sheared
 /// matrix, decomposing it to scale+rotation is lossy — the sprite appears to
 /// shrink/balloon instead of stretching. For those frames we bake the full
 /// linear part of the world matrix into a fresh bitmap and rewrite the entry
-/// as a plain translation, which FrayTools can reproduce exactly.
+/// as a plain translation, which the editor can reproduce exactly.
 ///
 /// Non-sheared frames (pure rotation + scale, with or without flip) are left
 /// untouched — only genuine shear is baked.
@@ -2754,7 +2754,7 @@ pub fn discover_projectiles_and_head_from_swf(
     // emitted as phantom effect entities — and their ids tend to
     // case-collide with the projectile entity's `<name>Projectile` id
     // (e.g. `deeFinalSmashProjectile` vs `deefinalsmashProjectile`),
-    // which FrayTools rejects as a duplicate-id error when it normalizes
+    // which the editor rejects as a duplicate-id error when it normalizes
     // ids for cross-resource lookup.
     let mut projectile_ids: std::collections::BTreeSet<u16> =
         projectiles.iter().map(|p| p.sprite_id).collect();

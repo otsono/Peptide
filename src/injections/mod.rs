@@ -36,7 +36,7 @@
 //! (`Peptide.addEventListener("channel", func)`), runs script in the game over the connection
 //! Peptide already holds (`Peptide.eval("p0.getX()", func)`), and reaches other programs with
 //! `Peptide.connect(address)`, a connection that retries by itself and speaks JSON. that is the
-//! bridge between the game and anything else. what it is given is `src/peptide_side/frame.js`.
+//! link between the game and anything else. what it is given is `src/peptide_side/frame.js`.
 //!
 //! `"images": ["marker.png"]` lists PNG files of the folder a script can draw
 //! (`draw.image(x, y, "marker.png")`).

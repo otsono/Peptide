@@ -71,7 +71,7 @@ fn walk(root: &Path) -> Vec<PathBuf> {
     found
 }
 
-/// The emitted project must have the layout FrayTools expects: a `.fraytools` at the root,
+/// The emitted project must have the layout a project has: a `.fraytools` at the root,
 /// a PascalCase entity, and the per-character script files under `scripts/<Pascal>/`.
 /// `Script.hx` itself is compiled from the fighter's AS3, which a synthetic SWF has none of.
 #[test]
@@ -87,7 +87,7 @@ fn emits_the_fraytools_project_layout() {
     for f in ["CharacterStats.hx", "AnimationStats.hx", "HitboxStats.hx"] {
         assert!(scripts.join(f).exists(), "scripts/Synthchar/{f} must exist");
     }
-    // every emitted script needs its FrayTools sidecar or the import silently drops it
+    // every emitted script needs its .meta sidecar or the import silently drops it
     for f in ["CharacterStats.hx", "AnimationStats.hx", "HitboxStats.hx", "Script.hx"] {
         assert!(scripts.join(format!("{f}.meta")).exists(), "{f}.meta sidecar must exist");
     }
@@ -134,7 +134,7 @@ fn writes_a_conversion_log_for_the_character() {
     assert!(warned, "the missing fighter script is reported: {}", log["validation_warnings"]);
 }
 
-/// Every `"guid"` in the emitted package must be unique — duplicates make FrayTools drop
+/// Every `"guid"` in the emitted package must be unique — duplicates make the editor drop
 /// content silently.
 #[test]
 fn emitted_guids_are_unique() {

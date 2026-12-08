@@ -17,6 +17,7 @@
 struct tap_info { unsigned int magic, surface, width, height; unsigned long long frames, copy_ns, last_ns; };
 // (the clock Peptide reads too: nanoseconds, the same under Rosetta)
 static unsigned long long now_ns(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
+static void hide_windows(void);
 static struct tap_info *info; static IOSurfaceRef surf; static GLuint tex, fbo; static int sw, sh;
 static void num(CFMutableDictionaryRef d, CFStringRef k, int v) { CFNumberRef n = CFNumberCreate(NULL, kCFNumberIntType, &v); CFDictionarySetValue(d, k, n); CFRelease(n); }
 static int ensure(int w, int h) {
@@ -41,8 +42,15 @@ static void tap(NSOpenGLContext *ctx) {
     if (ensure(w, h)) { glBindFramebufferEXT(GL_READ_FRAMEBUFFER_EXT, 0); glBindFramebufferEXT(GL_DRAW_FRAMEBUFFER_EXT, fbo);
         glBlitFramebufferEXT(0, 0, w, h, 0, h, w, 0, GL_COLOR_BUFFER_BIT, GL_NEAREST); glFlush();
         info->frames++; info->copy_ns += now_ns() - t0; info->last_ns = now_ns();
-        notify_post("peptide.frametap"); }   // (Peptide wakes on this rather than looking at the file over and over)
+        notify_post("peptide.frametap"); if (info->frames % 30 == 1) hide_windows(); }   // (Peptide wakes on this rather than looking at the file over and over; now and then a window the game made later is hidden too)
     glBindFramebufferEXT(GL_READ_FRAMEBUFFER_EXT, rd); glBindFramebufferEXT(GL_DRAW_FRAMEBUFFER_EXT, dr); glBindTexture(GL_TEXTURE_RECTANGLE_ARB, tx);
+}
+// with $PEPTIDE_FRAMETAP_HIDE set the game is seen only in Peptide: its windows are made see-through and let the
+// pointer through, and it keeps out of the Dock and the app switcher (it still runs and draws, and is driven from Peptide)
+static void hide_windows(void) {
+    static BOOL policy; if (!getenv("PEPTIDE_FRAMETAP_HIDE")) return;
+    if (!policy) { policy = YES; [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory]; }
+    for (NSWindow *w in NSApp.windows) { if (w.alphaValue == 0) continue; w.alphaValue = 0; w.ignoresMouseEvents = YES; w.hasShadow = NO; }
 }
 static IMP was;
 static void flushed(id self, SEL _cmd) { tap(self); ((void (*)(id, SEL))was)(self, _cmd); }
