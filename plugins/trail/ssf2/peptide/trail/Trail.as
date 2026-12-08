@@ -239,14 +239,17 @@ package peptide.trail {
 			var cos:Number = Math.cos(box.rotation / DEGREES); var sin:Number = Math.sin(box.rotation / DEGREES);
 			var x:Number = box.x + box.pivotX + (box.width / 2 - box.pivotX) * cos - (box.height / 2 - box.pivotY) * sin;
 			var y:Number = box.y + box.pivotY + (box.width / 2 - box.pivotX) * sin + (box.height / 2 - box.pivotY) * cos; var wide:Boolean = box.width >= box.height;
-			var length:Number = wide ? box.width : box.height; var alongX:Number = wide ? cos : -sin; var alongY:Number = wide ? sin : cos;
+			var length:Number = wide ? box.width : box.height; var thick:Number = wide ? box.height : box.width; var alongX:Number = wide ? cos : -sin; var alongY:Number = wide ? sin : cos;
 			// its length points away from the middle of the fighter's body
 			var bodyY:Number = y - owner.getEcbHeadY() / 2; var halfX:Number = alongX * length / 2; var halfY:Number = alongY * length / 2;
 			var outwards:Number = (x + halfX) * (x + halfX) + (bodyY + halfY) * (bodyY + halfY) < (x - halfX) * (x - halfX) + (bodyY - halfY) * (bodyY - halfY) ? -1 : 1;
 			var facing:Number = owner.isFacingRight() ? 1 : -1; alongX = alongX * outwards * facing; alongY = alongY * outwards;
-			// a long box is followed by its inner end and swung round it, so its far end sweeps a round arc (a square one: by its middle)
-			var swings:Boolean = length >= LONG_BOX * (wide ? box.height : box.width); var size:Number = (swings ? length * s.size : Math.max(length * s.size, s.minSize)) * ownerScale;
-			x = x * facing * ownerScale - (swings ? alongX * size / 2 : 0); y = y * ownerScale - (swings ? alongY * size / 2 : 0);
+			// a limb is swung round its inner end, so its far end sweeps a round arc. a tip (or a box too short to swing) is followed at its outer
+			// end, as wide as the box is thick: a square box's outer end is its middle
+			var swings:Boolean = s.follows == "limb" && length >= LONG_BOX * thick; var size:Number = (swings ? length * s.size : Math.max(thick * s.size, s.minSize)) * ownerScale;
+			var toTip:Number = (length - thick) / 2;
+			x = swings ? x * facing * ownerScale - alongX * size / 2 : (x * facing + alongX * toTip) * ownerScale;
+			y = swings ? y * ownerScale - alongY * size / 2 : (y + alongY * toTip) * ownerScale;
 			box = trail.boxes[trail.boxAt];        // one of three kept boxes: the two read before it may still be in use
 			box.fromOwnerX = x; box.fromOwnerY = y; box.size = size; box.angle = Math.atan2(alongY, alongX); box.behind = behind; box.swings = swings; return box;
 		}
