@@ -47,6 +47,7 @@ const EDIT: &str = r#"package game {
 }
 "#;
 
+#[cfg(target_os = "macos")]
 const CASE: &str = r#"package {
     import game.*;
     public class Case {
@@ -68,16 +69,20 @@ fn a_class_the_block_has_takes_the_members_the_source_states() {
     assert_eq!(changed.replaced, vec!["game.Fighter.attack", "game.Fighter.NAME"]);
     assert_eq!(changed.added, vec!["game.Fighter.twice", "game.Fighter.made"]);
 
-    let Some(ran) = as3c::air::run_built(&["Case".to_string()], |harness| {
-        let (abc, _) = compile_into(abc, &[src("Case.as", CASE), harness]).map_err(|e| e.join("\n"))?;
-        Ok(ssf2_converter::abc_codec::write(&abc))
-    }) else {
-        eprintln!("skipped: no SSF2 app to run it in");
-        return;
-    };
-    let got = ran.expect("the movie ran").remove(0).expect("the case did not throw");
-    // (the constructor is still the package's: hp starts at 12; the static constant reads the new value)
-    assert_eq!(got, "attack 10 20|fighter base|new 2|made|heavy attack 10 20");
+    // the game's runtime only runs on macos; elsewhere the compile is checked and the run skipped
+    #[cfg(target_os = "macos")]
+    {
+        let Some(ran) = as3c::air::run_built(&["Case".to_string()], |harness| {
+            let (abc, _) = compile_into(abc, &[src("Case.as", CASE), harness]).map_err(|e| e.join("\n"))?;
+            Ok(ssf2_converter::abc_codec::write(&abc))
+        }) else {
+            eprintln!("skipped: no SSF2 app to run it in");
+            return;
+        };
+        let got = ran.expect("the movie ran").remove(0).expect("the case did not throw");
+        // (the constructor is still the package's: hp starts at 12; the static constant reads the new value)
+        assert_eq!(got, "attack 10 20|fighter base|new 2|made|heavy attack 10 20");
+    }
 }
 
 #[test]
