@@ -852,7 +852,7 @@
   .tv-stage.live.under{background:transparent;box-shadow:none;}
   .tv-stage.live.under .tv-strip{left:10px;right:auto;bottom:10px;height:auto;max-width:calc(100% - 20px);padding:3px 10px 3px 3px;border:1px solid var(--border);border-radius:8px;background:var(--glass-panel);align-items:flex-start;}
   .tv-stage.live.focus{outline:2px solid var(--clay);outline-offset:-2px;}
-  .tv-strip .tv-game{display:inline-flex;margin-right:4px;} .tv-strip .tv-game .tv-seg{padding:3px 8px;font-size:var(--fs-label);} .tv-strip.ssf2 .fm-only,.modal.ssf2 .fm-only{display:none;} .tv-strip.ssf2 .fm-roll,.modal.ssf2 .fm-roll{opacity:.3;pointer-events:none;filter:grayscale(1);}
+  .tv-strip.ssf2 .fm-only,.modal.ssf2 .fm-only{display:none;} .tv-strip.ssf2 .fm-roll,.modal.ssf2 .fm-roll{opacity:.3;pointer-events:none;filter:grayscale(1);}
   .live-cards{grid-template-columns:repeat(4, 1fr);} .live-cards.two{grid-template-columns:1fr 1fr;} .live-cards .pick-card{padding:9px 11px;}
   .live-keys td{padding:3px 6px;font-size:var(--fs-callout);} .live-keys td.k{color:var(--muted);width:34%;} .live-keys kbd{font:inherit;font-size:var(--fs-label);padding:1px 6px;border-radius:6px;border:1px solid var(--border);background:var(--code-bg);margin-right:3px;}
   /* the stage's trays are faint until the mouse comes near them */
@@ -1996,7 +1996,6 @@
             <canvas id="trail-stage" data-ctx="stage"></canvas>
             <div class="tv-corner zmc"><span class="zm" data-zoom="stage"><button onclick="zoomStep('stage',-1)" title="Smaller (Ctrl + scroll)">−</button><button class="pct" onclick="zoomStep('stage',0)" title="Back to 100%">100%</button><button onclick="zoomStep('stage',1)" title="Larger (Ctrl + scroll)">+</button></span></div>
             <div id="trail-live-strip" class="tv-strip">
-              <span class="tv-game" title="Which game plays it: the port in Fraymakers, or the fighter it was converted from in SSF2"><button id="live-game-fm" class="tv-seg on" onclick="liveGame('fm')">Fraymakers</button><button id="live-game-ssf2" class="tv-seg" onclick="liveGame('ssf2')">SSF2</button></span>
               <button id="live-loop" class="tv-ic on" onclick="liveLoop()" title="Loop the move. Click the game to play the fighter yourself"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M17 2l3 3-3 3M4 11V9a4 4 0 0 1 4-4h12M7 22l-3-3 3-3M20 13v2a4 4 0 0 1-4 4H4"/></svg></button>
               <button id="live-rec" class="tv-ic fm-roll" onclick="liveRec()"></button>
               <span class="sep"></span>
@@ -2798,7 +2797,7 @@
     if(!keep||how.saved){ } else Object.keys(TRAIL.edits).forEach(k=>{ if(k.indexOf("entry:")===0&&+k.slice(6)>=n) delete TRAIL.edits[k]; });
     if(!keep){ TRAIL.code=""; ghAsk("opened", null, data.path); } TRAIL.saving=null;
     TRAIL.game={};       // (what the game drew is of the files as they were)
-    if(!keep||data.native==="ssf2") TRAIL.liveGame=data.native==="ssf2"?"ssf2":"fm";
+    TRAIL.liveGame=data.native==="ssf2"?"ssf2":"fm";      // (Live plays the game the project is native to)
     { const x=$("trail-export"); if(x) x.title=data.native==="ssf2"?"Save, then build the .ssf package into the project's export folder":"Save, then build the package into its publish folders"; }      // (Live starts in the game the project is native to)
     TRAIL.home=trailHomeOf(data); recentAdd(data.path); tintFrom(data.path); setTimeout(()=>{ homeDraw(); testDraw(); trailEmptyDraw(); appTitle(); dropWantNow(); }, 0); if(!keep){ TRAIL.entityOpen=null; TRAIL.fileSel=null; TRAIL.docs={}; } if(data.projectFile&&data.projectText!=null) TRAIL.docs[data.projectFile]=data.projectText; if(data.manifestText!=null) TRAIL.docs["library/manifest.json"]=data.manifestText;
     if(keep) TRAIL.also.forEach(a=>{ const p=a.split("::"); if(p.length===2&&p[0]===TRAIL.home&&!data.moves[p[1]]&&data.moves[a]) data.moves[p[1]]=data.moves[a]; });
@@ -2931,7 +2930,7 @@
   function stagger(root, sel, max){ if(!root||!MOTION_OK()) return; Array.prototype.slice.call(root.querySelectorAll(sel), 0, max||14).forEach((el, i)=>{ el.style.setProperty("--i", i); el.classList.remove("rise"); void el.offsetWidth; el.classList.add("rise"); }); }
   function moveBy(el, frames, opts){ if(!el||!el.animate||!MOTION_OK()) return null; return el.animate(frames, Object.assign({ duration:420, easing:ease("spring") }, opts||{})); }
   function segSync(){
-    document.querySelectorAll(".tv-corner,.tv-game,.inj-scopes,.tb-seg,.pick-cards.live-cards").forEach(c=>{
+    document.querySelectorAll(".tv-corner,.inj-scopes,.tb-seg,.pick-cards.live-cards").forEach(c=>{
       if(c.classList.contains("pick-cards")&&c.querySelector(".pc-sub")) return;      // (cards that say more than a name stay cards)
       const bs=Array.from(c.children).filter(b=>b.classList.contains("tv-seg")||b.classList.contains("inj-scope")||b.classList.contains("pick-card")); if(bs.length<2) return;
       let th=c.querySelector(":scope>.seg-thumb"); const fresh=!th;
@@ -2948,7 +2947,7 @@
   }
   // (only what adds or takes away a segmented control, or one of its segments: text changing anywhere, as a frame
   // number does every frame of Play, leaves them where they are)
-  const SEG_SEL=".tv-seg,.inj-scope,.pick-card,.tv-corner,.tv-game,.inj-scopes,.tb-seg,.pick-cards";
+  const SEG_SEL=".tv-seg,.inj-scope,.pick-card,.tv-corner,.inj-scopes,.tb-seg,.pick-cards";
   function segTouched(m){ if(m.target.matches&&m.target.matches(SEG_SEL)) return true;
     for(const list of [m.addedNodes, m.removedNodes]) for(const n of list) if(n.nodeType===1&&(n.matches(SEG_SEL)||n.querySelector(SEG_SEL))) return true; return false; }
   let _segQ=0; function segSoon(){ if(_segQ) return; _segQ=requestAnimationFrame(()=>{ _segQ=0; segSync(); }); }
@@ -5651,7 +5650,7 @@ void main(){
   function trailGameCan(){ return !trailGameWhyNot(); }
   function trailSegs(){ const on=(id, v)=>{ const el=$(id); if(el) el.classList.toggle("on", !!v); }; on("trail-src-live", TRAIL.liveOn);
     const gb=$("trail-src-game"); if(gb){ const can=trailGameCan(); gb.disabled=!can; gb.title=trailGameWhyNot(); } on("trail-src-game", TRAIL.gameOn&&!TRAIL.liveOn); on("trail-src-draft", !TRAIL.gameOn&&!TRAIL.liveOn); liveStrip(); }
-  function trailLiveGo(){ const d=TRAIL.data, now=trailNow(); if(!d||!now||!now.move) return; TRAIL.liveMove=now.name; TRAIL.liveRec=0; TRAIL.liveRoll=null; liveStrip(); trailStatus("starting…"); TRAIL.livePlay=false; liveFocus(false); liveOptSend(); ipcSend("@@trail:live-play:0"); ipcSend("@@trail:live-start:"+JSON.stringify({ project:d.path, move:now.name, game:TRAIL.liveGame||"fm" })); gameViewSync(); }
+  function trailLiveGo(){ const d=TRAIL.data, now=trailNow(); if(!d||!now||!now.move) return; TRAIL.liveMove=now.name; TRAIL.liveRec=0; TRAIL.liveRoll=null; liveStrip(); trailStatus("starting…"); TRAIL.livePlay=false; liveFocus(false); liveOptSend(); ipcSend("@@trail:live-play:0"); ipcSend("@@trail:live-start:"+JSON.stringify({ project:d.path, move:now.name })); gameViewSync(); }
   window.onTrailLive=function(ok, msg){ if(ok){ trailStatus(""); if(TRAIL.retuned){ TRAIL.retuned=false; liveUpdated(); } return; } TRAIL.retuned=false; trailFail("error: "+msg); TRAIL.liveOn=false; TRAIL.liveMove=null; TRAIL.liveRec=0; trailSegs(); gameViewSync(); };
   // the game has the saved values: a ring runs out across the game and a capsule says so
   function liveUpdated(){
@@ -5671,8 +5670,6 @@ void main(){
   function liveHud(){ liveOptSet("hud", !liveOpts().hud); }
   function liveModal(on){ $("live-overlay").classList.toggle("show", !!on); if(on){ liveFocus(false); liveModalDraw(); } gameViewSync(); }
   // which game plays it. SSF2 plays the fighter the project was converted from, the same move by its own name there
-  function liveSsf2Only(){ return !!(TRAIL.data&&TRAIL.data.native==="ssf2"); }      // (a project native to SSF2 plays in SSF2 only: there is no Fraymakers fighter of it until it is published)
-  function liveGame(g){ if(!GAMEVIEW.mac||(TRAIL.liveGame||"fm")===g||(g==="fm"&&liveSsf2Only())) return; TRAIL.liveGame=g; liveFocus(false); GAMEVIEW.sent=null; liveStrip(); if(TRAIL.liveOn) trailLiveGo(); }
   function liveModalDraw(){
     const o=liveOpts(), box=$("live-foe"); if(!box||!$("live-overlay").classList.contains("show")) return; $("live-modal").classList.toggle("ssf2", TRAIL.liveGame==="ssf2");
     const card=(key, value, name, sub)=>"<button class='pick-card"+(o[key]===value?" active":"")+"' onclick=\"liveOptSet('"+key+"', "+JSON.stringify(value).replace(/"/g, "&quot;")+")\"><span class='pc-name'>"+name+"</span>"+(sub?"<span class='pc-sub'>"+sub+"</span>":"")+"</button>";
@@ -5716,7 +5713,6 @@ void main(){
   window.onTrailRoll=function(t){ let r={}; try{ r=JSON.parse(t); }catch(x){} TRAIL.liveRec=r.more&&TRAIL.liveRec?(TRAIL.livePlay?2:1):0; TRAIL.liveRoll=r.error||r.frames!=null?r:null; liveStrip(); };
   function liveStrip(){
     const s=$("trail-live-strip"); if(!s) return; s.parentNode.classList.toggle("live", !!TRAIL.liveOn); s.parentNode.classList.toggle("under", !!TRAIL.liveOn&&GAMEVIEW.mac); if(!TRAIL.liveOn){ trayNear(); return; }
-    if(liveSsf2Only()) TRAIL.liveGame="ssf2"; s.querySelector(".tv-game").style.display=liveSsf2Only()?"none":"";
     const o=liveOpts(); $("live-hud").classList.toggle("on", o.hud); $("live-boxes").classList.toggle("on", o.boxes); $("live-loop").classList.toggle("on", !TRAIL.livePlay); s.classList.toggle("ssf2", TRAIL.liveGame==="ssf2"); $("live-game-fm").classList.toggle("on", TRAIL.liveGame!=="ssf2"); $("live-game-ssf2").classList.toggle("on", TRAIL.liveGame==="ssf2");
     const b=$("live-rec"), on=TRAIL.liveRec||0; b.classList.toggle("rec", on>0); b.classList.toggle("wait", on===1&&!TRAIL.liveRoll);
     b.title=TRAIL.liveGame==="ssf2"?"SSF2 cannot roll a match back":on?"Stop rolling back":"Record, rolling the game back as it goes, until stopped"; b.disabled=TRAIL.liveGame==="ssf2";
@@ -8699,11 +8695,12 @@ void main(){
     });
   }
   // ---- a description's markdown ----
-  // **bold**, *italic*, `code`, a new line for each line, and a line that starts "> [!WARNING]"
-  // in red on a line of its own. it is built as nodes and never as html, so a description
+  // **bold**, *italic*, `code`, a new line for each line, a line that starts "* " or "- " as a
+  // bullet, and a line that starts "> [!WARNING]" in red on a line of its own. it is built as nodes and never as html, so a description
   // cannot put markup of its own on the page.
   var MD_WARNING = /^>\s*\[!WARNING\]\s*/i;
   var MD_INLINE = /\*\*([^*]+)\*\*|\*([^*]+)\*|`([^`]+)`/g;
+  var MD_BULLET = /^[*-]\s+/;
   function mdInline(parent, text){
     var last=0, found;
     MD_INLINE.lastIndex=0;
@@ -8718,7 +8715,7 @@ void main(){
     parent.appendChild(document.createTextNode(text.slice(last)));
   }
   function mdLines(text){
-    return String(text||"").split("\n").map(function(line){ return line.trim(); }).filter(function(line){ return line!==""; });
+    return String(text||"").split("\n").map(function(line){ return line.trim().replace(MD_BULLET, "\u2022 "); }).filter(function(line){ return line!==""; });
   }
   function mdWarning(line){
     var node=document.createElement("div"); node.className="md md-warn";
@@ -8850,9 +8847,9 @@ void main(){
     detailRow(list, "Depends on", needs);
 
     var flags=[];
-    flags.push(s.changes_match
-      ? injectionFlag("changes the match: matchmaking is off while it is on", "bad")
-      : injectionFlag("\u2713 does not change the match", "good"));
+    flags.push(s.online_safe===true ? injectionFlag("\u2713 safe online", "good")
+      : s.online_safe==="fallback" ? injectionFlag("\u2713 safe online, works when every player has it", "good")
+      : injectionFlag("not safe online: matchmaking is off while it is on", "bad"));
     if(s.built_in) flags.push(injectionFlag("built into Peptide"));
     if(s.on_by_default) flags.push(injectionFlag("on by default"));
     if(row.update) flags.push(injectionFlag("update to " + row.newer + " waiting"));
@@ -8902,9 +8899,9 @@ void main(){
     card.appendChild(head);
 
     card.appendChild(isOpen ? mdBlock(s.description) : mdShort(s.description));
-    if(s.changes_match && !isOpen){
+    if(s.online_safe===false && !isOpen){
       var warn=document.createElement("div"); warn.className="inj-warn";
-      warn.textContent="Changes the match: while it is on, online matchmaking is switched off.";
+      warn.textContent="Not safe online: while it is on, online matchmaking is switched off.";
       card.appendChild(warn);
     }
     if(isOpen) card.appendChild(injectionDetail(row));

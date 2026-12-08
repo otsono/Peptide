@@ -9,7 +9,7 @@
   "description": "says how many frames the game drew for the ticks it ran",
   "needs_peptide": "0.10.0",
   "engines": ["fraymakers", "ssf2"],
-  "changes_match": false,
+  "online_safe": true,
   "scripts": ["main.hsx"],
   "peptide": {
     "commands": [ { "name": "fps", "help": "frames drawn and ticks run since last asked", "run": "fpsSinceAsked()" } ]
