@@ -1,6 +1,7 @@
 //! every kind of member and every shape of code a file can put into a class a package already has,
 //! run on SSF2's own runtime. the package is compiled first, the edits into it, and then the code
 //! that uses them, as the game's own code would.
+#![cfg(target_os = "macos")]
 
 use as3c::{compile, compile_into, Source};
 

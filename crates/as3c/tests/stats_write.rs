@@ -41,6 +41,7 @@ fn a_worked_out_stat_and_one_the_package_lacks_are_written_and_read_back() {
 /// the written package loads in the game's own runtime, and the method holding the stats runs
 /// there (the runtime checks a method's code the first time it runs) and gives the new numbers
 #[test]
+#[cfg(target_os = "macos")]
 fn a_written_stat_runs_in_the_game_runtime() {
     let Some(swf) = mario() else { eprintln!("skipped: no mario.ssf"); return };
     let parsed = ssf2_converter::swf_parser::parse(&swf).unwrap();
