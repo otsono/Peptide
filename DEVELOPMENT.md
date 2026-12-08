@@ -109,9 +109,8 @@ peptide/  (repo root — Cargo workspace; the `peptide` binary is the product)
 │   ├── peptide_ui.html        the UI (home / setup / converter / frayhook / console / animation editor)
 │   ├── trail_view.rs          `peptide trail-view` + the animation editor's reader and saver (layers, keyframes, boxes, trails)
 │   ├── fray_api.rs            `peptide fray-api`: the published scripting api, fetched from the community reference and kept in `~/.peptide/cache`
-│   ├── trail_engine.rs        `peptide trail-render`: the game draws a listed trail's move with its own display classes, frame by frame
-│   ├── trail_harness.hsx      what that render runs inside the game: a stand-in match and a picture-only fighter for the trail scripts
-│   ├── trail_stage.rs         the blank stage the kept game's match is on, written out as a FrayTools project
+│   ├── trail_engine.rs        the editor's Live: the open animation played for real in a game kept in the background
+│   ├── trail_stage.rs         the stage Live plays on, written out as a FrayTools project
 │   ├── plugins.rs             the plugins built into peptide (`plugins/`), and putting the trail into an SSF2 package as it is published
 │   ├── ui.rs / bridge.rs      ratatui TUI + headless TCP runtime + the launcher
 │   ├── manifest.rs            engine-symbol dependency table (doctor preflight)
@@ -354,12 +353,12 @@ the home screen's corner, and the connection sits over the test page's side. the
   at the same place and the page shows it as captured (windows: `PrintWindow` paced on the
   screen's composition; linux: the composite extension, paced on the game's own damage events),
   at `peptidelens://cover/<n>`. off, the game keeps to its own window.
-  the editor's stage has a third way to show the open animation beside Draft and Game (macOS):
+  the editor's stage has a second way to show the open animation beside Draft (macOS):
   Live plays it for real in the editor's own game, over and over, the project as it is on
   disk with the game's physics on and a second fighter stood in front to be
   hit, and the game's picture takes the stage over (`trail_engine::live_start`, the same
-  view fed from that game's own file). it plays on a stage of its own (`trail_stage::write_live`):
-  the blank one with the editor's grid as its backdrop, the two fighters coming in side by
+  view fed from that game's own file). it plays on a stage of its own (`trail_stage::write`):
+  one long floor with the editor's grid as its backdrop, the two fighters coming in side by
   side and the camera kept close on them. a move the ground will not start is tried from the
   air, and one the game starts neither way is said so.
   on macOS the game's picture lies under the page (the page is see-through there, the window's own
@@ -410,16 +409,8 @@ the home screen's corner, and the connection sits over the test page's side. the
   in SSF2 only; one native to Fraymakers starts in Fraymakers. there SSF2 is asked for a move by
   the name it had in the package, read from the `conversion_stats.json` beside the project
   (`ssf2_label_in`), and starts it as an attack: a move it won't start (standing, a revival) says so
-  in the status line, to be played by hand. Game in a project native to SSF2 is drawn by SSF2
-  (`render_ssf2`): the match's fighter is posed on each frame of the clip the animation is in its
-  package (`clip_frames` in `conversion_stats.json`, so an older import is asked to be imported
-  again) and drawn alone, in the colours its art is stored in. the page dresses those frames as it
-  dresses the project's pictures (`gameTint`, `palSwap`), so Game wears the costume Draft and the
-  Palette panel show. nested clips inside a frame stay on their first frame, and other objects'
-  animations are drawn in Draft. a frame either game drew is put on the stage by its origin, in the
-  box Draft frames the move in, so it lines up with Draft and the boxes. Live and Game share one start-up
-  (`game_up`), and Game reuses the match when the project hasn't changed. in a project native to
-  Fraymakers Game draws the trail kit's trails, so it is off without the kit (`trailGameWhyNot`). on macOS the game lies under the page, which turns see-through over it
+  in the status line, to be played by hand. both games start through `game_up`, which reuses a
+  kept game where it can. on macOS the game lies under the page, which turns see-through over it
   (`holed`, on the page's root, `#screen-trail` and `#dk-root` too). a session whose game has
   exited is not kept: `pid_alive` counts a game its session has not reaped as gone.
 - **SSF2 export** -- a project native to SSF2 publishes as its own package: `peptide ssf2 export
@@ -704,7 +695,7 @@ the home screen's corner, and the connection sits over the test page's side. the
   nothing in the script makes and the api lacks ("Unknown variable"), and a `playAnimation` of
   an animation the entity does not have. and what the game DID report is listed under the
   check's findings: `trail_engine::script_errors` reads the patch's lines out of the session
-  logs (`~/.peptide/session`, and the editor's own Game view), and one that names the open
+  logs (`~/.peptide/session`, and the editor's own Live view), and one that names the open
   script's content is marked on its line. they stay listed until the game runs again. the api is not
   carried: `src/fray_api.rs` fetches it each time the editor opens from
   github.com/shifterbit/fraymakers-api-docs (the official type definitions and class pages at
@@ -727,8 +718,8 @@ the home screen's corner, and the connection sits over the test page's side. the
   gives it: a change is written into the script's text where it stands (`edHitWrite`).
   a frame script that plays a sound outright (`AudioClip.play` of content named in quotes,
   outside any condition) is heard when playback reaches its keyframe, which shows a clay dot
-  (`sndOf`, `sndAt`); the stage's menu can have the ones inside conditions heard too. Draft or Game in its corner says who draws the
-  trail, with icons for the grid and for the sheet of every frame side by side. under it,
+  (`sndOf`, `sndAt`); the stage's menu can have the ones inside conditions heard too. its corner has
+  icons for the grid and for the sheet of every frame side by side. under it,
   icon transport and the timeline: a lane for each layer of the animation in the file's
   order (pictures, labels, the body, every collision box, points, frame scripts), each
   keyframe a block, hollow where it shows nothing, with the layer's eye and lock. dragging
@@ -769,10 +760,10 @@ the home screen's corner, and the connection sits over the test page's side. the
   every item is something a button already does; text being typed keeps the system's menu.
   Save writes every change made here in one go (`trail_view::save`: entity fields, entries
   changed or added, scripts edited), and Export saves and then builds the character's
-  package into its publish folders. testing never writes there: the Game view and Live pack
+  package into its publish folders. testing never writes there: Live packs
   the project into `~/.peptide/test-packages` and the game they start reads it from there
   (`PEPTIDE_TEST_PACKAGES`), so what was exported stays as it was. an SSF2 Live plays the package
-  from its own session folder the same way. leaving the screen ends the game kept for Game.
+  from its own session folder the same way.
   the reader is `src/trail_view.rs`: each animation's layers and keyframes, the trail list
   in the character's script, the modes, fallbacks and notes in the settings script, the
   costume colours in the palettes. what a file does not state shows as unread, and a project
@@ -853,20 +844,6 @@ the home screen's corner, and the connection sits over the test page's side. the
   enter) redraws from the edited text and writes nothing, Revert drops the edit. the round
   arrow in the top bar reads files changed elsewhere. the boxes and the inspector's text
   always show the saved files.
-  Game has the game itself draw the open trail (`src/trail_engine.rs`), so nothing
-  of the game is redone for it. a game is kept running behind other windows with the project
-  loaded, and `src/trail_harness.hsx` runs the project's trail scripts inside it against a
-  stand-in match and a fighter that is only a picture: the game's own Sprite, Container,
-  shader and filter classes draw everything, and nothing moves or collides, so any animation
-  plays one frame at a time. a render is one request: the game steps through the frames and
-  writes the part of its screen around the fighter to a PNG for each, then on as the trail
-  fades. the first press starts the game (about 20 seconds); after that a whole move redraws
-  in about three seconds, and every change redraws it, unsaved edits included. the game is
-  repacked and its match restarted only when the project's pictures or entities change (the
-  match is on `src/trail_stage.rs`'s blank stage and is there only so the game has loaded
-  them). `peptide trail-render <project.fraytools> <entry>
-  [first last] [--after <frames>] [--out <dir>]` writes the same frames as PNGs, and `--stop`
-  ends the game.
   `peptide trail-view <project.fraytools> [out.json]` prints the same data as JSON.
 
 the webview glue lives in `src/gui.rs` (see [`docs/PEPTIDE_DESIGN.md`](docs/PEPTIDE_DESIGN.md)
@@ -899,7 +876,7 @@ they follow the theme too. the rules:
   small 6, pill. controls are 22, 28 or 34 tall. symbol buttons are borderless; fields are a fill
   with a hairline and an accent focus ring; switches and slider knobs turn to glass while held.
 - **the editor's toolbar** has three groups: back and the library toggle with the animation's name
-  (`edTitle`) leading, Draft / Game / Live in the middle, the view toggles and Save / Export trailing.
+  (`edTitle`) leading, Draft / Live in the middle, the view toggles and Save / Export trailing.
   the stage preview, the test page and the converter use the same back button and groups.
 - **pages without a stage** (the converter, the test page) sit on `--ambient`, a lit backdrop for their glass to
   lift: the converter's form is one glass sheet, the test page's side a floating panel, what is typed a capsule.

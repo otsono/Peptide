@@ -1741,10 +1741,9 @@
         <button class="btn-sm app-menu" onmousedown="event.preventDefault()" onclick="appMenu(this,'file')">File</button>
         <button class="btn-sm app-menu" onmousedown="event.preventDefault()" onclick="appMenu(this,'edit')">Edit</button>
       </div>
-      <div class="tb-seg" title="Who draws the trail: this page, at once, or the game itself (the first time starts it in the background, about 20 seconds)">
+      <div class="tb-seg" title="Who shows the move: this page, at once, or the game playing it for real">
               <button id="trail-src-draft" class="tv-seg on" onclick="trailSource(false)">Draft</button>
-              <button id="trail-src-game" class="tv-seg" onclick="trailSource(true)">Game</button>
-              <button id="trail-src-live" class="tv-seg" style="display:none" onclick="trailSource('live')" title="The move played for real, over and over: the game's own physics on a blank stage, with a second fighter to hit (what is saved, not what is unsaved)">Live</button>
+              <button id="trail-src-live" class="tv-seg" style="display:none" onclick="trailSource('live')" title="The move played for real, over and over: the game's own physics on a stage of its own, with a second fighter to hit (what is saved, not what is unsaved)">Live</button>
       </div>
       <div class="tb-trail">
         <div class="tb-group">
@@ -2330,8 +2329,6 @@
     if(name==="stage"){ if(typeof stageStartLoop==="function") stageStartLoop(); if(typeof STAGE!=="undefined" && !STAGE.loaded) stageStatus(""); }
     else if(name!=="stage" && typeof stageStopLoop==="function"){ stageStopLoop(); }
     if(name==="trail"){ if(TRAIL.data) trailDraw(); else trailStatus(""); }
-    // leaving the trail screen ends the game it kept in the background (there is no button for that to forget)
-    else { try { if(TRAIL.gameOn){ trailToggleGame(); ipcSend("@@trail:engine:stop"); } } catch(e){} }
   }
   // what is kept between runs (the panels' places, the zooms, the projects opened lately): the app keeps it in a file,
   // since a page shown from its own text has no storage; a browser showing the page keeps it itself
@@ -2481,7 +2478,7 @@
       else if(now.entry) items.push({ label:"Trail settings", act:()=>edSelect({ kind:"trail", entry:TRAIL.entry }) }, { sep:1 });
       items.push({ label:"Play this in the running game", act:()=>trailLive(false, false) },
         { label:"Box geometry via FrayTools", act:()=>{ const f=(d.files||[]).find(x=>x.kind==="entity"&&x.path.split("/").pop()===move.entity+".entity"); if(f) runFray("harness", { project:d.path, entity:f.path.replace(/^library\//, ""), animation:move.name, frame:String(Math.max(0, TRAIL.frame-1)) }); } }, { sep:1 });
-      items.push({ title:"Stage" }, { label:"Grid", on:TRAIL.grid, act:()=>trailToggleGrid() }, stageOpen()?{ label:"Rounded camera bounds", on:!!TRAIL.roundCam, act:()=>trailToggleRoundCam() }:null, stageOpen()?{ label:"Game camera limits", on:!!TRAIL.camLock, act:()=>trailToggleCamLock() }:null, stageOpen()?{ label:"Continue the backdrop", on:!!TRAIL.bgRun, act:()=>trailToggleBgRun() }:null, { label:"Draft: drawn here, at once", on:!TRAIL.gameOn, act:()=>trailSource(false) }, { label:"Game: drawn by the game", on:TRAIL.gameOn, act:()=>trailSource(true) },
+      items.push({ title:"Stage" }, { label:"Grid", on:TRAIL.grid, act:()=>trailToggleGrid() }, stageOpen()?{ label:"Rounded camera bounds", on:!!TRAIL.roundCam, act:()=>trailToggleRoundCam() }:null, stageOpen()?{ label:"Game camera limits", on:!!TRAIL.camLock, act:()=>trailToggleCamLock() }:null, stageOpen()?{ label:"Continue the backdrop", on:!!TRAIL.bgRun, act:()=>trailToggleBgRun() }:null,
         { label:"Every frame side by side", on:TRAIL.tiles, act:()=>trailToggleTiles() }, { sep:1 }, { label:TRAIL.playing?"Pause":"Play", act:()=>trailPlay() }, { label:"Sounds", on:!TRAIL.mute, act:()=>{ TRAIL.mute=!TRAIL.mute; } }, { label:"Sounds inside conditions too", on:!!TRAIL.sndAll, off:!!TRAIL.mute, act:()=>{ TRAIL.sndAll=!TRAIL.sndAll; trailLanes(); if(TRAIL.playing) sndReady(); } },
         hit?{ label:"Copy this place", hint:Math.round(hit.at[0])+", "+Math.round(hit.at[1]), act:()=>ctxCopy(Math.round(hit.at[0]*100)/100+", "+Math.round(hit.at[1]*100)/100) }:null);
       return items;
@@ -2518,9 +2515,9 @@
   // and boxes from the entity. Nothing here knows a mode or a box type by name: what the
   // files did not state is shown as unread. Each tile is one frame: its pose, the boxes on
   // it, the boxes of the frames before (fading) and the path of their middles.
-  const TRAIL = { data:null, entry:0, grid:true, run:true, zoom:0, imgs:{}, back:6, sims:{}, vx:0, vy:0, edits:{}, code:"entry", saving:null, game:{}, range:null,
+  const TRAIL = { data:null, entry:0, grid:true, run:true, zoom:0, imgs:{}, back:6, sims:{}, vx:0, vy:0, edits:{}, code:"entry", saving:null, range:null,
     tree:{ "library":true, "library/entities":true }, entityOpen:null, home:null, docs:{}, fileSel:null,
-    frame:1, playing:false, rate:60, boxes:true, tiles:false, most:1, hidden:{}, anim:null, also:[], gameOn:false, find:"", bounds:null, wide:null };
+    frame:1, playing:false, rate:60, boxes:true, tiles:false, most:1, hidden:{}, anim:null, also:[], find:"", bounds:null, wide:null };
   // the pictures' own colours, from the page's: the ground a tile is on, its labels, quieter labels, a heading
   let TRAIL_PAPER="#181817", TRAIL_INK="rgba(242,240,232,.92)", TRAIL_MUTED="rgba(242,240,232,.58)";
   const TC={ ink:"242,240,232", red:"#FF6961" };      // the canvases' colours, read from the theme's tokens (tcRead runs again when the theme changes)
@@ -2545,14 +2542,13 @@
     edReapply(data);
     if(!keep||how.saved){ } else Object.keys(TRAIL.edits).forEach(k=>{ if(k.indexOf("entry:")===0&&+k.slice(6)>=n) delete TRAIL.edits[k]; });
     if(!keep){ TRAIL.code="entry"; } TRAIL.saving=null;
-    TRAIL.game={};       // (what the game drew is of the files as they were)
     if(!keep||data.native==="ssf2") TRAIL.liveGame=data.native==="ssf2"?"ssf2":"fm";
     { const x=$("trail-export"); if(x) x.title=data.native==="ssf2"?"Save, then build the .ssf package into the project's export folder":"Save, then build the package into its publish folders"; }      // (Live starts in the game the project is native to)
     TRAIL.home=trailHomeOf(data); recentAdd(data.path); tintFrom(data.path); setTimeout(()=>{ homeDraw(); testDraw(); trailEmptyDraw(); appTitle(); dropWantNow(); }, 0); if(!keep){ TRAIL.entityOpen=null; TRAIL.fileSel=null; TRAIL.docs={}; } if(data.projectFile&&data.projectText!=null) TRAIL.docs[data.projectFile]=data.projectText; if(data.manifestText!=null) TRAIL.docs["library/manifest.json"]=data.manifestText;
     if(keep) TRAIL.also.forEach(a=>{ const p=a.split("::"); if(p.length===2&&p[0]===TRAIL.home&&!data.moves[p[1]]&&data.moves[a]) data.moves[p[1]]=data.moves[a]; });
     if(!keep){ TRAIL.anim=null; TRAIL.also=[]; TRAIL.frame=1; } else if(TRAIL.anim&&!data.moves[TRAIL.anim]) TRAIL.anim=null;
     TRAIL.data=data; TRAIL.imgs={}; TRAIL.sims={}; TRAIL.js={}; TRAIL.tints=null; edShapesTake(shapes0);
-    if(TRAIL.gameOn&&!trailGameCan()) trailToggleGame(); trailSegs();
+    trailSegs();
     pending0.forEach(a=>{ if(data.moves[a.move]) trailPutAdded(a.text); });
     TRAIL.entry=keep?Math.min(TRAIL.entry, Math.max(data.entries.length-1,0)):0;
     const ids=Object.keys(data.images||{}); let pending=ids.length;
@@ -2561,7 +2557,7 @@
     const done=()=>{ trailStatus(""); if(how&&how.saved) toast("Saved", "ok");
       // (a project just opened shows its entity's first animation)
       if(!keep){ const ent=(data.entities||[]).find(e=>e.file===TRAIL.home), first=ent&&(ent.animations||[])[0]; if(first){ edOpenAnim(TRAIL.home, first); trailFillPickers(); } }
-      trailCodeFill(); trailDraw(); if(TRAIL.gameOn) trailGame();
+      trailCodeFill(); trailDraw();
       if(!keep||(how&&how.saved)) histStart(); else histMark();
       if(TRAIL.liveAfter){ TRAIL.liveAfter=false; trailLive(true, true); }      // (an export: if a game session is running, it plays this animation from the new package)
       else if(how&&how.saved&&TRAIL.liveOn){ TRAIL.retuned=true; trailLiveGo(); }      // (saved while Live: the game reads the project again and plays the move as it now is)
@@ -3766,8 +3762,7 @@ void main(){
     x.putImageData(px, 0, 0); c.naturalWidth=c.width; c.naturalHeight=c.height; return c;      // (drawn as a picture is, sizes and all)
   }
   // frames a game drew in the colours the art is stored in wear the costume the move's pictures wear
-  function gameTint(g){ if(!g||!g.stem) return; const swap=palSwap(g.stem); (g.frames||[]).forEach(fr=>{ fr.im=palRecolor(fr.raw, swap); }); }
-  function palRetint(){ if(!TRAIL.data||!TRAIL.raw) return; Object.keys(TRAIL.raw).forEach(palTint); Object.values(TRAIL.game||{}).forEach(gameTint); TRAIL.tints=null; trailStage(); if(TRAIL.tiles) trailDraw(); palPaint(); }
+  function palRetint(){ if(!TRAIL.data||!TRAIL.raw) return; Object.keys(TRAIL.raw).forEach(palTint); TRAIL.tints=null; trailStage(); if(TRAIL.tiles) trailDraw(); palPaint(); }
   function palOpen(path, mapId, edit){    // the Palette panel on that file, with one costume open (the one named, else the first)
     const d=TRAIL.data, p=d&&(d.palettes||[]).find(x=>x.path===path); if(!p) return; PAL.path=path; if(edit!==undefined) PAL.edit=!!edit; { const maps=palNow(p).maps; PAL.wear=mapId||(PAL.wear&&maps.some(m=>m.id===PAL.wear)?PAL.wear:(maps[0]||{}).id)||null; }
     if(TRAIL.docs[path]===undefined&&!PAL.asked){ PAL.asked=path; ipcSend("@@trail:file:"+JSON.stringify({ project:d.path, path:path })); }
@@ -4133,7 +4128,7 @@ void main(){
     const d=TRAIL.data; if(!d) return; const home=stem===TRAIL.home, key=home?name:stem+"::"+name;
     if(home){ const i=(d.entries||[]).findIndex((e, j)=>e.move===name&&!entryGone(j)); if(i>=0){ trailPick(i); return; } }
     TRAIL.anim=key; TRAIL.frame=1; ED.sel=null;
-    if(d.moves[key]){ trailDraw(); if(TRAIL.gameOn) trailGame(); return; }
+    if(d.moves[key]){ trailDraw(); return; }
     const ask=stem+"::"+name; if(TRAIL.also.indexOf(ask)<0) TRAIL.also.push(ask);
     trailStatus("reading "+name+"…"); ipcSend("@@trail:reload:"+JSON.stringify({ project:d.path, also:TRAIL.also }));
   }
@@ -4152,7 +4147,7 @@ void main(){
     if(!front){ trailStatus("every custom box is in use on this fighter: there is none left for a trail"); return; }
     const from=", frontBox: CollisionBoxType."+front;
     const i=trailPutAdded("{ move: "+JSON.stringify(now.name)+(mode?", mode: "+JSON.stringify(mode):"")+from+" }");
-    TRAIL.anim=null; TRAIL.entry=i; TRAIL.frame=1; TRAIL.sims={}; trailFillPickers(); trailCodeFill(); trailDraw(); if(TRAIL.gameOn) trailGame();
+    TRAIL.anim=null; TRAIL.entry=i; TRAIL.frame=1; TRAIL.sims={}; trailFillPickers(); trailCodeFill(); trailDraw();
     trailStatus("");
   }
   // ── TRAIL LAYERS. a trail goes on an animation as a layer of its own: its entry in the project's trail list, shown as a
@@ -4186,7 +4181,7 @@ void main(){
     const front=CUSTOM_KINDS.map(trailBoxKey).find(free); if(!front){ trailStatus("every custom box is in use on this fighter: there is none left for a trail"); return; }
     trailBoxLayer(front);
     const i=trailPutAdded(base+", frontBox: CollisionBoxType."+front+" }"); ED.open[i]=true;
-    TRAIL.anim=null; TRAIL.entry=i; ED.sel={ kind:"trail", entry:i }; TRAIL.sims={}; trailFillPickers(); trailCodeFill(); trailDraw(); trailLanes(); if(TRAIL.gameOn) trailGame(); histMark(); trailStatus("");
+    TRAIL.anim=null; TRAIL.entry=i; ED.sel={ kind:"trail", entry:i }; TRAIL.sims={}; trailFillPickers(); trailCodeFill(); trailDraw(); trailLanes(); histMark(); trailStatus("");
   }
   function trailBehindFree(i){ const now=trailNow(); if(!now||!now.move||!TRAIL.data.entries[i]) return null; const t=edTrails(now).find(x=>x.i===i); if(!t) return null;
     const has=k=>now.move.layers.some(l=>l.type==="COLLISION_BOX"&&l.kind&&trailBoxKey(l.kind)===k); if(t.live.back&&t.live.back!==t.live.front&&!has(t.live.back)) return t.live.back;
@@ -4252,7 +4247,7 @@ void main(){
     Object.keys(snap.edits).forEach(k=>{ if(k.indexOf("entry:")!==0||+k.slice(6)<own) TRAIL.edits[k]=snap.edits[k]; });
     for(let i=own;snap.edits["entry:"+i]!==undefined;i++) trailPutAdded(snap.edits["entry:"+i]);
     if(TRAIL.entry>=d.entries.length){ TRAIL.entry=Math.max(0, d.entries.length-1); }
-    TRAIL.sims={}; TRAIL.js={}; trailFillPickers(); trailCodeFill(); palRetint(); palDraw(); trailDraw(); flipPlay(fl, $("trail-lanes")); if(TRAIL.gameOn) trailGame(); histShow(); peerSoon();
+    TRAIL.sims={}; TRAIL.js={}; trailFillPickers(); trailCodeFill(); palRetint(); palDraw(); trailDraw(); flipPlay(fl, $("trail-lanes")); histShow(); peerSoon();
   }
   function histUndo(){ if(HIST.held){ HIST.held=0; return; } histGo(-1); } function histRedo(){ if(HIST.held){ HIST.held=0; return; } histGo(1); }
   ["hist-undo","hist-redo"].forEach(id=>{ const b=$(id); if(!b) return; let timer=0;      // (a press held on either shows the history too, and is not also a click)
@@ -4743,7 +4738,7 @@ void main(){
     const d=TRAIL.data; if(!d) return null; const e0=TRAIL.anim?null:(d.entries||[])[TRAIL.entry], entry=e0&&!entryGone(TRAIL.entry)?e0:null, name=TRAIL.anim||(e0&&e0.move)||null;
     return { entry:entry, name:name, move:name?d.moves[name]:null };
   }
-  function trailPick(i){ ED.sel={ kind:"trail", entry:i }; TRAIL.entry=i; TRAIL.anim=null; TRAIL.frame=1; trailCodeFill(); trailDraw(); if(TRAIL.gameOn) trailGame(); }
+  function trailPick(i){ ED.sel={ kind:"trail", entry:i }; TRAIL.entry=i; TRAIL.anim=null; TRAIL.frame=1; trailCodeFill(); trailDraw(); }
   // any animation: one with a trail listed opens that trail; another is read from the project (once) and shown as it is
   function trailPickAnim(name){ edOpenAnim(TRAIL.home, name); }
   function trailSwitch(id, on){ const e=$(id); if(e) e.classList.toggle("on", !!on); }      // (a lit icon shows what is so, however it came to be)
@@ -4753,23 +4748,14 @@ void main(){
   }
   // an eye on a lane: a kind of box, or the trail itself, shown or not
   function trailEye(what){ if(what==="trail"){ trailToggleRun(); return; } TRAIL.hidden[what]=!TRAIL.hidden[what]; trailLanes(); trailStage(); }
-  // who draws the trail: this page (the draft, at once) or the game
-  // who shows the open animation: this page (Draft), the game a frame at a time (Game), or the game playing it for real over
-  // and over with its physics on, a second fighter stood in front to be hit (Live: the game's own picture, laid over the stage)
+  // who shows the open animation: this page (Draft), or the game playing it for real over and over with its physics on, a
+  // second fighter stood in front to be hit (Live: the game's own picture, laid over the stage)
   function trailSource(mode){
-    const m=mode===true?"game":mode===false?"draft":mode;
-    if(m==="live"){ if(!GAMEVIEW.mac||TRAIL.liveOn) return; appGuard(()=>{ if(TRAIL.gameOn) trailToggleGame(); TRAIL.liveOn=true; trailSegs(); trailStage(); trailLiveGo(); }); return; }
+    if(mode==="live"){ if(!GAMEVIEW.mac||TRAIL.liveOn) return; appGuard(()=>{ TRAIL.liveOn=true; trailSegs(); trailStage(); trailLiveGo(); }); return; }
     if(TRAIL.liveOn){ TRAIL.liveOn=false; TRAIL.liveMove=null; liveFocus(false); ipcSend("@@trail:live-stop"); TRAIL.liveRec=0; trailStatus(""); gameViewSync(); }
-    if(m==="game"&&!trailGameCan()) return;
-    if((m==="game")!==TRAIL.gameOn) trailToggleGame(); trailSegs(); trailStage();
+    trailSegs(); trailStage();
   }
-  // Game is Fraymakers drawing the trail kit's trails a frame at a time: there is nothing for it to draw in a project
-  // without the kit, and a project native to SSF2 has no Fraymakers fighter until it is published
-  function trailGameWhyNot(){ const d=TRAIL.data; if(!d) return ""; if(d.native==="ssf2") return "";
-    return d.run&&d.run.start?"":"Game draws the project's trails in Fraymakers, and this project has no trail kit"; }
-  function trailGameCan(){ return !trailGameWhyNot(); }
-  function trailSegs(){ const on=(id, v)=>{ const el=$(id); if(el) el.classList.toggle("on", !!v); }; on("trail-src-live", TRAIL.liveOn);
-    const gb=$("trail-src-game"); if(gb){ const can=trailGameCan(); gb.disabled=!can; gb.title=trailGameWhyNot(); } on("trail-src-game", TRAIL.gameOn&&!TRAIL.liveOn); on("trail-src-draft", !TRAIL.gameOn&&!TRAIL.liveOn); liveStrip(); }
+  function trailSegs(){ const on=(id, v)=>{ const el=$(id); if(el) el.classList.toggle("on", !!v); }; on("trail-src-live", TRAIL.liveOn); on("trail-src-draft", !TRAIL.liveOn); liveStrip(); }
   function trailLiveGo(){ const d=TRAIL.data, now=trailNow(); if(!d||!now||!now.move) return; TRAIL.liveMove=now.name; TRAIL.liveRec=0; TRAIL.liveRoll=null; liveStrip(); trailStatus("starting…"); TRAIL.livePlay=false; liveFocus(false); liveOptSend(); ipcSend("@@trail:live-play:0"); ipcSend("@@trail:live-start:"+JSON.stringify({ project:d.path, move:now.name, game:TRAIL.liveGame||"fm" })); gameViewSync(); }
   window.onTrailLive=function(ok, msg){ if(ok){ trailStatus(""); if(TRAIL.retuned){ TRAIL.retuned=false; liveUpdated(); } return; } TRAIL.retuned=false; trailFail("error: "+msg); TRAIL.liveOn=false; TRAIL.liveMove=null; TRAIL.liveRec=0; trailSegs(); gameViewSync(); };
   // the game has the saved values: a ring runs out across the game and a capsule says so
@@ -4933,7 +4919,7 @@ void main(){
       else { move.layers=JSON.parse(ED.orig[k]); delete ED.shapes[k]; Object.keys(ED.ops).forEach(q=>{ const o=ED.ops[q]; if(o.move===keys[k]) edFind(move, o.list, o.id).forEach(x=>{ x[o.field]=o.value; }); }); }
       edRebuild(move); });
   }
-  function edShaped(now){ edRebuild(now.move); TRAIL.sims={}; trailDraw(); if(TRAIL.gameOn) trailGame(); peerSoon(); }
+  function edShaped(now){ edRebuild(now.move); TRAIL.sims={}; trailDraw(); peerSoon(); }
   function edLayerOf(now, id){ return (now.move.layers||[]).find(l=>l.id===id); }
   function edLayerAdd(type, kind){
     const now=trailNow(); if(!now||!now.move) return; edTouch(now); const n=now.move.layers.filter(l=>l.type===type&&(l.kind||null)===(kind||null)).length, flat=t=>String(t).toLowerCase().replace(/_/g, "");
@@ -5175,7 +5161,7 @@ void main(){
       if(value===was) delete ED.ops[key]; else ED.ops[key]={ entity:move.entity, list:list, id:id, field:field, value:value, was:was, move:now.name };
     });
     edRebuild(move); if(quiet){ trailStage(); return; }
-    TRAIL.sims={}; trailDraw(); if(TRAIL.gameOn) trailGame();
+    TRAIL.sims={}; trailDraw();
   }
   // unsaved changes go back onto what was just read (a reload, or an animation opened for the first time)
   function edReapply(data){
@@ -5444,7 +5430,7 @@ void main(){
         if(Math.abs(sx)<0.01||Math.abs(sy)<0.01) return; const ox=a-uo*sx, oy=b-vo*sy;
         edSet("symbols", s.$id, { x:rnd(was.x+ox*c-oy*n), y:rnd(was.y+ox*n+oy*c), scaleX:rnd(sx, 1000), scaleY:rnd(sy, 1000) }, true);
       } };
-    cv.onpointerup=cv.onpointercancel=()=>{ cv.onpointermove=null; if(moved){ TRAIL.sims={}; trailDraw(); trailVars(); if(TRAIL.gameOn) trailGame(); } };
+    cv.onpointerup=cv.onpointercancel=()=>{ cv.onpointermove=null; if(moved){ TRAIL.sims={}; trailDraw(); trailVars(); } };
     return true;
   }
   function edStageHover(e){         // the pointer says what a press there would do
@@ -5510,7 +5496,7 @@ void main(){
     const cv=$("trail-stage"), from=[e.clientX, e.clientY], was=[s.x, s.y], Z=TRAIL.geo.Z; let moved=false; cv.setPointerCapture(e.pointerId);
     cv.onpointermove=ev=>{ const dx=(ev.clientX-from[0])/Z, dy=(ev.clientY-from[1])/Z; if(!moved&&Math.abs(dx)+Math.abs(dy)<0.5) return; moved=true;
       edSet("symbols", s.$id, { x:Math.round((was[0]+dx)*100)/100, y:Math.round((was[1]+dy)*100)/100 }, true); };
-    cv.onpointerup=cv.onpointercancel=()=>{ cv.onpointermove=null; if(moved){ TRAIL.sims={}; trailDraw(); if(TRAIL.gameOn) trailGame(); } };
+    cv.onpointerup=cv.onpointercancel=()=>{ cv.onpointermove=null; if(moved){ TRAIL.sims={}; trailDraw(); } };
   }
   // every layer's box and point on the stage's frame (the ones a trail reads keep their path, drawn before this)
   function edStageLayers(ctx, move, f, Z, ox, oy){
@@ -5601,7 +5587,7 @@ void main(){
     const text="{ "+own.map(p=>p[0]+": "+p[1]).join(", ")+" }", k="entry:"+TRAIL.entry;
     if(text===d.entries[TRAIL.entry].text) delete TRAIL.edits[k]; else TRAIL.edits[k]=text;
     if(d.entries[TRAIL.entry].added&&key==="mode"){ d.entries[TRAIL.entry].mode=value.replace(/["']/g,""); trailFillPickers(); }
-    TRAIL.sims={}; TRAIL.js={}; trailCodeFill(); trailDraw(); if(TRAIL.gameOn) trailGame();
+    TRAIL.sims={}; TRAIL.js={}; trailCodeFill(); trailDraw();
   }
   // ── the code panel: the open trail's entry or one of the project's trail scripts, edited here.
   // Run redraws the preview from the edited text and writes nothing; Save writes it into the
@@ -5653,10 +5639,9 @@ void main(){
     if(added&&!text.trim()){ trailStatus("a new trail's entry cannot be empty: remove the trail instead"); return; }
     if(text===trailCodeOnDisk(key)&&!added) delete TRAIL.edits[key]; else TRAIL.edits[key]=text;
     TRAIL.sims={}; TRAIL.js={}; trailCodeNote(); trailDraw();
-    if(TRAIL.gameOn) trailGame();      // (the game's drawing follows the edit too)
   }
   function trailCodeRevert(){ const frame=frameDoc(trailCodeKeyOf()); if(frame){ const op=ED.ops[frame.move.entity+"|keyframes|"+frame.kf.id+"|code"]; if(op) edSet("keyframes", frame.kf.id, { code:op.was }, false, frame); trailCodeFill(); return; }
-    delete TRAIL.edits[trailCodeKeyOf()]; TRAIL.sims={}; TRAIL.js={}; trailCodeFill(); trailDraw(); if(TRAIL.gameOn) trailGame(); }
+    delete TRAIL.edits[trailCodeKeyOf()]; TRAIL.sims={}; TRAIL.js={}; trailCodeFill(); trailDraw(); }
   function trailCodeSave(){ trailCodeRun(); trailSaveAll(false); }
   function trailCodeKey(e){
     if(hxKey(e)) return;
@@ -5749,7 +5734,7 @@ void main(){
     const entry=key.indexOf("entry:")===0?TRAIL.data.entries[+key.slice(6)]:null;
     if(text===trailCodeOnDisk(key)&&!(entry&&entry.added)) delete TRAIL.edits[key]; else TRAIL.edits[key]=text;
     TRAIL.sims={}; TRAIL.js={}; if(trailCodeKeyOf()===key&&$("trail-code-text")){ $("trail-code-text").value=text; hxInput(true); trailCodeNote(); }
-    fxShow(); trailDraw(); if(TRAIL.gameOn) trailGame(); peerSoon();
+    fxShow(); trailDraw(); peerSoon();
   }
   function fxEdit(el, quoted){ const r=fxRowOf(el), v=quoted?JSON.stringify(el.value):el.value.trim(); if(v==="") return fxRemove(el.closest("[data-doc]")); fxCommit(r.key, fxSetText(fxText(r.key), r.path, v)); }
   function fxRemove(row){ const r=fxRowOf(row); fxCommit(r.key, fxRemoveText(fxText(r.key), r.path)); }
@@ -6640,37 +6625,6 @@ void main(){
   function trailToggleGrid(){ TRAIL.grid=!TRAIL.grid; trailSwitch("trail-grid", TRAIL.grid); trailDraw(); }
   window.addEventListener("resize", ()=>{ dkLay(); });
   function trailZoom(d){ TRAIL.zoom=Math.max(-3, Math.min(6, TRAIL.zoom+d)); trailDraw(); }
-  // ── the game's own drawing: Rust has the game run the trail scripts with its own display classes
-  // against a stand-in match and a fighter that is only a picture, and sends each frame back as a
-  // picture (onTrailEngine). nothing of the game is redone on this page for it.
-  // the Game switch: on, the game draws what is open and draws it again on every change; off, its frames are put away
-  function trailToggleGame(){
-    TRAIL.gameOn=!TRAIL.gameOn; trailSegs();
-    if(TRAIL.gameOn) trailGame(); else { TRAIL.game={}; trailDraw(); }
-  }
-  function trailGame(){
-    const d=TRAIL.data, now=trailNow(); if(!d||!now||!now.move) return; const move=now.move, was=TRAIL.game[now.name];
-    if(was&&was.busy){ was.again=true; return; }        // (one at a time: the change is drawn when this one is back)
-    // (a game that draws in stored colours leaves the costume to the page: the one the move's own pictures wear)
-    const stem=d.native==="ssf2"?(move.entity||(move.syms||[]).map(q=>(d.imageEntity||{})[q.img]).find(Boolean)||null):null;
-    TRAIL.game[now.name]={ busy:true, frames:was?was.frames:[], notes:[], error:null, stem:stem }; trailDraw();
-    // text not yet saved goes along: the game runs it in place of the file's
-    const edits={ entries:{}, objects:{}, added:trailAddedNow() };
-    if(move.changed){ edits.raw=move.raw; edits.hurtTop=move.hurtTop; edits.total=move.total; }      // (boxes moved here and not yet saved)
-    Object.keys(TRAIL.edits).forEach(k=>{ if(k.indexOf("entry:")===0){ if(!(d.entries[+k.slice(6)]||{}).added) edits.entries[k.slice(6)]=TRAIL.edits[k]; } else if(k.indexOf("obj:")===0) edits.objects[k.slice(4)]=TRAIL.edits[k]; });
-    edits.listed=now.name.indexOf("::")<0;      // (the fighter's own animation: the trails listed under its name are its)
-    if(edUnsavedDraws()) edits.batch=edEntityBatch();      // (pictures changed and not yet saved: the game draws a copy of the project with them in)
-    ipcSend("@@trail:engine:"+JSON.stringify({ project:d.path, move:move.entity&&move.name?move.entity+"::"+move.name:now.name, as:now.name, first:1, last:move.total, after:10, edits:edits }));
-  }
-  window.onTrailEngineNote = function(entry, text){ trailStatus("game: "+text); };
-  window.onTrailEngineError = function(name, msg){ TRAIL.game[name]={ busy:false, frames:[], notes:[], error:msg }; trailFail("game: "+msg); trailDraw(); };
-  window.onTrailEngine = function(res){
-    ipcSend("@@trail:errors");       // (the game just ran the scripts: read what it reported)
-    const was=TRAIL.game[res.move]||{}, again=was.again, g={ busy:false, frames:[], notes:res.notes||[], error:null, stem:was.stem||null }; let left=(res.frames||[]).length;
-    const done=()=>{ gameTint(g); TRAIL.game[res.move]=g; trailStatus(""); trailDraw(); if(again&&TRAIL.gameOn) trailGame(); };
-    if(!left) done();
-    (res.frames||[]).forEach(f=>{ const im=new Image(); im.onload=im.onerror=()=>{ if(--left===0) done(); }; im.src=f.png; g.frames.push({ frame:f.frame, im:im, raw:im, foot:f.foot }); });
-  };
   function trailToggleRun(){ TRAIL.run=!TRAIL.run; trailDraw(); }
   function trailMove(){ TRAIL.vx=+$("trail-vx").value||0; TRAIL.vy=+$("trail-vy").value||0; TRAIL.sims={}; trailDraw(); }
   window.trailShowRun = function(){ $("trail-scroll").scrollTop=TRAIL.runTop||0; };   // test hook: scrolls to the scripts' tiles
@@ -6679,8 +6633,6 @@ void main(){
   function trailInfo(entry, move, kinds, sim){
     const d=TRAIL.data; let h="";
     (entry.notes||[]).concat(d.problems||[]).forEach(n=>{ h+="<div class='tv-warn'>"+trailEsc(n)+"</div>"; });
-    const game=TRAIL.game[entry.move];
-    if(game&&game.error) h+="<div class='tv-warn'>"+trailEsc(game.error)+"</div>";
     if(sim&&sim.error) h+="<div class='tv-warn'>"+trailEsc(sim.error)+"</div>";
     if(sim&&sim.logs.length){ h+="<div class='l-label'>Log</div>"; sim.logs.forEach(l=>{ h+="<div class='tv-edit'>"+trailEsc(l)+"</div>"; }); }
     $("trail-info").innerHTML=h;
@@ -6766,14 +6718,9 @@ void main(){
       bt.x0=Math.floor(bt.x0/10)*10; bt.y0=Math.floor(bt.y0/10)*10; bt.x1=Math.ceil(bt.x1/10)*10; bt.y1=Math.ceil(bt.y1/10)*10;
     }
     const Wt=Math.round((bt.x1-bt.x0)*Z), Ht=Math.round((bt.y1-bt.y0)*Z), colsT=Math.max(1, Math.floor(avail/(Wt+gap))), rowsT=Math.ceil(run.length/colsT);
-    // the game's own frames, when asked for: each a cut of its screen around the fighter, one game pixel a world unit
     TRAIL.bounds=b; TRAIL.wide=run.length?bt:null; TRAIL.kinds=kinds;
-    // (the game draws the whole animation; the tiles show the frames around the boxes, and on to the end of the fade)
-    const game=TRAIL.game[now.name], drawn=((game&&game.frames)||[]).filter(fr=>fr.frame>shown[0]&&(fr.frame<=shown[shown.length-1]+12||fr.frame>move.total)), size=((d.run||{}).stats||{}).baseScaleX||1;
-    const sample=drawn.find(f=>f.im.naturalWidth), Wg=sample?Math.round(sample.im.naturalWidth*Z/size):W, Hg=sample?Math.round(sample.im.naturalHeight*Z/size):H;
-    const colsG=Math.max(1, Math.floor(avail/(Wg+gap))), rowsG=Math.ceil(drawn.length/colsG), topG=rows*(H+gap)+gap+(run.length?22+rowsT*(Ht+gap):0)+22;
-    const cw=Math.max(cols*(W+gap), run.length?Math.min(colsT, run.length)*(Wt+gap):0, drawn.length?Math.min(colsG, drawn.length)*(Wg+gap):0, 420)+gap,
-      ch=topG-22+(game?22+rowsG*(Hg+gap):0);
+    const cw=Math.max(cols*(W+gap), run.length?Math.min(colsT, run.length)*(Wt+gap):0, 420)+gap,
+      ch=rows*(H+gap)+gap+(run.length?22+rowsT*(Ht+gap):0);
     cv.width=cw*dpr; cv.height=ch*dpr; cv.style.width=cw+"px"; cv.style.height=ch+"px";
     ctx.setTransform(dpr,0,0,dpr,0,0); ctx.imageSmoothingEnabled=false; ctx.clearRect(0,0,cw,ch);
     const at=(p,x,y)=>[x+(p[0]-b.x0)*Z, y+(p[1]-b.y0)*Z];
@@ -6814,15 +6761,6 @@ void main(){
       label("every frame's box, numbered", x+8, y+H-8, TRAIL_MUTED);
     });
     TRAIL.runTop=run.length?top-22:0; trailStage(); trailLanes();
-    if(game){
-      label(game.busy?"the game is drawing…":(game.error?"the game drew nothing":"drawn by the game"), gap+2, topG-7, TRAIL_MUTED);
-      drawn.forEach((fr,n)=>{
-        if(!fr.im.naturalWidth) return; const x=gap+(n%colsG)*(Wg+gap), y=topG+Math.floor(n/colsG)*(Hg+gap);
-        const bg={ x0:-fr.foot[0]/size, y0:-fr.foot[1]/size, x1:(fr.im.naturalWidth-fr.foot[0])/size, y1:(fr.im.naturalHeight-fr.foot[1])/size };
-        ctx.save(); ctx.beginPath(); ctx.rect(x,y,Wg,Hg); ctx.clip(); ctx.fillStyle=TRAIL_PAPER; ctx.fillRect(x,y,Wg,Hg); ctx.drawImage(fr.im, x, y, Wg, Hg);
-        if(TRAIL.grid) trailGrid(ctx, bg, Z, x, y, Wg, Hg); label(fr.frame>move.total?"+"+(fr.frame-move.total)+" after":"frame "+fr.frame, x+8, y+Hg-8, fr.frame>move.total?TRAIL_MUTED:TRAIL_INK); ctx.restore();
-      });
-    }
     if(!run.length) return;
     label("what the project's trail scripts draw", gap+2, top-7, TRAIL_MUTED);
     const off=TRAIL.tile||(TRAIL.tile=document.createElement("canvas")); off.width=Wt*dpr; off.height=Ht*dpr;
@@ -7068,14 +7006,13 @@ void main(){
     ctx.setTransform(dpr,0,0,dpr,0,0); ctx.globalAlpha=1; ctx.globalCompositeOperation="source-over"; ctx.imageSmoothingEnabled=false;
     ctx.fillStyle=TRAIL_PAPER; ctx.fillRect(0,0,W,H); if(TRAIL.view){ fileStage(ctx, W, H); return; } edTitle(now); if(!d||!now||!now.move){ $("trail-time-label").textContent=""; return; }
     if(TRAIL.liveOn){ if(GAMEVIEW.mac) ctx.clearRect(0,0,W,H); return; }        // (the game's own picture is the stage while it plays the move: nothing of the page's is drawn over it)
-    const move=now.move, size=((d.run||{}).stats||{}).baseScaleX||1, game=TRAIL.game[now.name], sim=now.entry&&TRAIL.run?TRAIL.sims[TRAIL.entry]:null;
-    // how long the timeline is: the animation, and the frames after it that either drawing has
-    const most=Math.max(move.total, game?game.frames.reduce((m,f)=>Math.max(m,f.frame), 0):0, sim?sim.frames.length:0);
+    const move=now.move, sim=now.entry&&TRAIL.run?TRAIL.sims[TRAIL.entry]:null;
+    // how long the timeline is: the animation, and the frames after it that the trails draw
+    const most=Math.max(move.total, sim?sim.frames.length:0);
     TRAIL.most=most; if(TRAIL.frame>most) TRAIL.frame=most; if(TRAIL.lanesN!==most) trailLanes();
     const n=TRAIL.frame, after=Math.max(0, n-move.total), f=Math.min(n, move.total)-1;
-    const drawn=game&&game.frames.find(x=>x.frame===n&&x.im.naturalWidth), ran=sim&&sim.frames[n-1];
-    // (a frame the game drew is framed as Draft frames the move, put by where its origin is: it stays where Draft has it)
-    const cam=drawn?null:stageCamera(move, f), b=cam&&cam.box?cam.box:(TRAIL.wide||TRAIL.bounds||{ x0:-80, y0:-120, x1:80, y1:40 });
+    const ran=sim&&sim.frames[n-1];
+    const cam=stageCamera(move, f), b=cam&&cam.box?cam.box:(TRAIL.wide||TRAIL.bounds||{ x0:-80, y0:-120, x1:80, y1:40 });
     const clear=stageClear(), CW=Math.max(80, W-clear.l-clear.r);      // (detached: the panels float over the stage's sides)
     const CH=Math.max(60, H-clear.t-clear.b), fitB=Math.min(CW/(b.x1-b.x0), CH/(b.y1-b.y0)); let Z=fitB*(ZOOM.stage.v/100);
     // held to the game's camera: zoomed only as far in and out as it goes, its view (fitted to the stage) only where it can be
@@ -7090,7 +7027,7 @@ void main(){
       TRAIL.panX=(TRAIL.panX||0)+(cx-nx)*Z; TRAIL.panY=(TRAIL.panY||0)+(cy-ny)*Z; x+=(cx-nx)*Z; y+=(cy-ny)*Z; ox=x-b.x0*Z; oy=y-b.y0*Z;
       edge={ l:near(nx, bx.x0+hx), r:near(nx, bx.x1-hx), t:near(ny, bx.y0+hy), b:near(ny, bx.y1-hy) }; }      // (a side it has stopped against)
     if(TRAIL.grid) trailGridKept(ctx, { x0:-ox/Z, y0:-oy/Z, x1:(W-ox)/Z, y1:(H-oy)/Z }, Z, 0, 0, W, H);      // (the grid runs the whole stage, under the floating panels too)
-    const bgs=drawn?null:stageBgs(), view=cam&&(bgs||cam.box)?{ sx:clear.l+CW/2, sy:clear.t+CH/2, c0x:cam.x, c0y:cam.y }:null;
+    const bgs=stageBgs(), view=cam&&(bgs||cam.box)?{ sx:clear.l+CW/2, sy:clear.t+CH/2, c0x:cam.x, c0y:cam.y }:null;
     if(view){ const s=cam.s||1, r=cam.box?{ x0:cam.box.x0+cam.vw*s/2, x1:cam.box.x1-cam.vw*s/2, y0:cam.box.y0+cam.vh*s/2, y1:cam.box.y1-cam.vh*s/2 }:null;
       if(r){ if(r.x0>r.x1) r.x0=r.x1=(cam.box.x0+cam.box.x1)/2; if(r.y0>r.y1) r.y0=r.y1=(cam.box.y0+cam.box.y1)/2; }
       view.cx=(view.sx-ox)/Z; view.cy=(view.sy-oy)/Z;      // (the backgrounds go where the game's camera would be: held inside its reach at that zoom)
@@ -7108,9 +7045,8 @@ void main(){
       if(c.fill){ ctx.imageSmoothingEnabled=true; ctx.imageSmoothingQuality="high"; ctx.drawImage(c.fill.img, c.fill.x, c.fill.y, c.fill.w, c.fill.h); }
       ctx.setTransform(1,0,0,1,0,0); ctx.imageSmoothingEnabled=false; ctx.drawImage(c.lay, 0, 0); ctx.restore(); }
     else back.forEach(b=>stageBgDraw(ctx, b, n, Zb, ox, oy, dpr, view));
-    ctx.save(); if(!bgs&&!drawn){ ctx.beginPath(); ctx.rect(x,y,w,h); ctx.clip(); }
-    if(drawn) ctx.drawImage(drawn.im, ox-drawn.foot[0]/size*Z, oy-drawn.foot[1]/size*Z, drawn.im.naturalWidth/size*Z, drawn.im.naturalHeight/size*Z);
-    else if(ran){
+    ctx.save(); if(!bgs){ ctx.beginPath(); ctx.rect(x,y,w,h); ctx.clip(); }
+    if(ran){
       const per=Z*dpr/(sim.scale||1), B=[per, ox*dpr-ran.x*per, oy*dpr-ran.y*per];
       trailPaint(ctx, ran.layers.back, B, 1, 0); if(!after) trailOnion(ctx, move, f, Z, ox, oy, dpr); trailPose(ctx, move, f, Z, ox, oy, dpr, after?0.4:1);
       trailPaint(ctx, ran.layers.front, B, 1, 0); trailPaint(ctx, ran.layers.screen, B, 1, 0); ctx.setTransform(dpr,0,0,dpr,0,0); ctx.globalAlpha=1;
@@ -7132,7 +7068,7 @@ void main(){
     ctx.restore(); if(bgs) bgs.filter(b=>b.front).forEach(b=>stageBgDraw(ctx, b, n, Zb, ox, oy, dpr, view));
     shStageDraw(ctx, move, f, Z, ox, oy);      // (a script helper's handle and what it makes, wherever on the stage it is put)
     if(cam&&cam.box) stageReach(ctx, cam, view, Z, ox, oy, W, H);
-    $("trail-time-label").textContent=(after?"+"+after+" after":n+" / "+move.total)+(game&&game.busy?"  ·  the game is drawing…":"");
+    $("trail-time-label").textContent=(after?"+"+after+" after":n+" / "+move.total);
     trailHead();
   }
 
