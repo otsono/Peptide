@@ -207,7 +207,7 @@ the same file converts and runs on the other engine with no special handling:
 
 ```
 peptide ssf2 stage <fixture>.ssf --out <dir>
-peptide export --project <dir>/peptidefixturessf2/peptidefixturessf2.fraytools
+peptide pack --project <dir>/peptidefixturessf2/peptidefixturessf2.fraytools
 peptide session --char sandbag --stage peptidefixturessf2
 ```
 

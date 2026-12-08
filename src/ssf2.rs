@@ -1,7 +1,7 @@
 //! `peptide ssf2` — Peptide's integration with SSF2's engine.
 //!
 //! SSF2 is an Adobe AIR / Flash title (SWF + ABC bytecode at 30fps). Where the
-//! Fraymakers side patches HashLink bytecode and drives a live socket bridge,
+//! Fraymakers side patches HashLink bytecode and drives a live socket link,
 //! the SSF2 side is approached through a faithful, deterministic re-implementation
 //! of its physics — the engine's per-frame integration was reverse-engineered
 //! from the SWF (see docs/ssf2-physics-model.md) and re-coded in Rust
@@ -334,7 +334,7 @@ fn cmd_patchcheck(args: &[String]) -> Result<()> {
 }
 
 /// `peptide ssf2 install [--heartbeat]` — build a patched copy of the SSF2 install
-/// with the bridge payload injected (and resigned on macOS so Gatekeeper accepts it).
+/// with the link payload injected (and resigned on macOS so Gatekeeper accepts it).
 fn cmd_install(args: &[String]) -> Result<PathBuf> {
     let heartbeat = args.iter().any(|a| a == "--heartbeat");
     let app = ssf2_app();
@@ -358,12 +358,12 @@ fn cmd_install(args: &[String]) -> Result<PathBuf> {
         ssf2_converter::abc_inject::patch_file(&src_swf, &dst_swf, SSF2_DOC_CLASS, &marker, "alive")?;
     }
     macos_resign(&dst_app);
-    println!("installed patched bridge: {}", dst_app.display());
+    println!("installed patched link: {}", dst_app.display());
     Ok(dst_app)
 }
 
-/// Install a patched SSF2 copy carrying the socket bridge and return its path. The
-/// bridge dials `127.0.0.1:<port>` from the document constructor so the host must
+/// Install a patched SSF2 copy carrying the socket link and return its path. The
+/// link dials `127.0.0.1:<port>` from the document constructor so the host must
 /// already be listening. On macOS the copy is resigned so Gatekeeper accepts it.
 ///
 /// `fastboot = Some((char, stage))` produces a HEADLESS quick-boot patch: it rewrites
@@ -401,7 +401,7 @@ pub fn install_patched(port: u16, fastboot: Option<(&str, &str)>) -> Result<Path
     Ok(dst_app)
 }
 
-/// Everything a session's launch writes into the game's code: the bridge, the boot, the
+/// Everything a session's launch writes into the game's code: the link, the boot, the
 /// recorders and reporters, the hooks and overrides its injections ask for, and the fixture's
 /// entry. `install_patched` runs it on the copy it launches; `patchcheck` runs it on any build.
 fn apply_session_patches(abc: &mut ssf2_converter::abc_inject::Blocks, port: u16, fastboot: Option<(&str, &str)>) -> anyhow::Result<()> {
@@ -409,8 +409,8 @@ fn apply_session_patches(abc: &mut ssf2_converter::abc_inject::Blocks, port: u16
     // symbol the injections depend on was renamed/repackaged by an SSF2 update, instead
     // of emitting a patch whose injected calls fail silently at runtime.
     ssf2_converter::abc_inject::preflight(abc)?;
-    ssf2_converter::abc_inject::inject_socket_bridge(abc, SSF2_DOC_CLASS, "127.0.0.1", port)?;
-    // per-frame input applicator (hold/seq/scenario): reads the bridge's HOLD/SEQ
+    ssf2_converter::abc_inject::inject_socket_link(abc, SSF2_DOC_CLASS, "127.0.0.1", port)?;
+    // per-frame input applicator (hold/seq/scenario): reads the link's HOLD/SEQ
     // state and drives the target player's controls each frame.
     ssf2_converter::abc_inject::inject_input_applicator(abc, SSF2_DOC_CLASS)?;
     match fastboot {
@@ -428,8 +428,8 @@ fn apply_session_patches(abc: &mut ssf2_converter::abc_inject::Blocks, port: u16
     // (`PEPTIDE_SSF2_LEAN=1` leaves out this file trace, written every frame: for measuring what
     // a frame costs the game. the frame recorders stay, `tick` counts frames by them)
     let lean = std::env::var_os("PEPTIDE_SSF2_LEAN").is_some();
-    if !lean { ssf2_converter::abc_inject::inject_jump_probe(abc, SSF2_DOC_CLASS, &crate::ssf2_bridge::traj_path(), 0)?; }
-    // per-frame animation recorder: the engine PUSHES FRAME: lines over the same bridge
+    if !lean { ssf2_converter::abc_inject::inject_jump_probe(abc, SSF2_DOC_CLASS, &crate::ssf2_link::traj_path(), 0)?; }
+    // per-frame animation recorder: the engine PUSHES FRAME: lines over the same link
     // socket, exactly as Fraymakers pushes ANIM: telemetry. Polling can't do this job —
     // it races the move (a 7-frame attack is ~233ms, the same order as the round trip
     // between sending input and starting to watch). See inject_frame_recorder.
@@ -565,7 +565,7 @@ fn inject_engine_slowdown_fixes(abc: &mut ssf2_converter::abc_inject::Blocks) {
 pub const FIXTURE_DAT_FILE: &str = "DAT9000.ssf";
 
 /// `peptide ssf2 selftest` — install, boot, confirm injected code executed
-/// (the marker file appears). Proves the code-execution bridge end-to-end.
+/// (the marker file appears). Proves the code-execution link end-to-end.
 fn cmd_selftest(args: &[String]) -> Result<()> {
     let echo = args.iter().any(|a| a == "--echo");
     if echo {
@@ -630,7 +630,7 @@ fn cmd_selftest(args: &[String]) -> Result<()> {
 }
 
 /// `peptide ssf2 loadtest` — install ONLY a timer-driven load test (no per-frame
-/// bridge), boot, and report whether the resource content parses (LIB/STATS).
+/// link), boot, and report whether the resource content parses (LIB/STATS).
 fn cmd_loadtest(args: &[String]) -> Result<()> {
     let ch = args.iter().rev().find(|a| !a.starts_with("--")).cloned().unwrap_or_else(|| "sandbag".into());
     let app = ssf2_app();
@@ -644,7 +644,7 @@ fn cmd_loadtest(args: &[String]) -> Result<()> {
     })?;
     macos_resign(&dst_app);
     let exe = ssf2_exe_path(&dst_app);
-    println!("booting timer-driven load test (char={ch}, no per-frame bridge)…");
+    println!("booting timer-driven load test (char={ch}, no per-frame link)…");
     let mut child = std::process::Command::new(&exe).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn()?;
     crate::platform::keep_behind(child.id());
     let mp = Path::new(&marker);
@@ -658,14 +658,14 @@ fn cmd_loadtest(args: &[String]) -> Result<()> {
     let final_s = std::fs::read_to_string(mp).unwrap_or_default();
     let _ = child.kill();
     if final_s.contains("LIB:[object") {
-        println!("PASS: content PARSED via timer-driven load — the per-frame bridge IO was starving it! ({})", final_s.trim());
+        println!("PASS: content PARSED via timer-driven load — the per-frame link IO was starving it! ({})", final_s.trim());
         Ok(())
     } else {
         bail!("content still did not parse via timer-driven load: {:?} — not a starvation issue", final_s.trim())
     }
 }
 
-/// `peptide ssf2 autojump [char]` — timer-driven autospawn (no per-frame bridge,
+/// `peptide ssf2 autojump [char]` — timer-driven autospawn (no per-frame link,
 /// which would starve the load) + jump probe; boots, lets the engine load+spawn
 /// the char, jump it, and capture the per-frame trajectory. The LIVE SSF2 jump.
 fn cmd_autojump(args: &[String]) -> Result<()> {
@@ -674,7 +674,7 @@ fn cmd_autojump(args: &[String]) -> Result<()> {
     let src_swf = ssf2_swf_path(&app);
     let dst_app = stage_patched_bundle(&app)?;
     let dst_swf = ssf2_swf_path(&dst_app);
-    let traj = crate::ssf2_bridge::traj_path();
+    let traj = crate::ssf2_link::traj_path();
     let _ = std::fs::remove_file(&traj);
     let chc = ch.clone();
     ssf2_converter::abc_inject::patch_file_with(&src_swf, &dst_swf, |abc| {
@@ -973,7 +973,7 @@ fn cmd_stage(args: &[String]) -> Result<()> {
     let out_root = PathBuf::from(&out_dir);
     let (dir, fraytools) = ssf2_converter::emit_stage(&model, &out_root)?;
     println!("\nemitted FM stage package -> {}", dir.display());
-    println!("publish with: peptide export --project \"{}\"", fraytools.display());
+    println!("publish with: peptide pack --project \"{}\"", fraytools.display());
     Ok(())
 }
 
@@ -1011,15 +1011,15 @@ USAGE:
   peptide ssf2 launch
         Quickboot the standalone SSF2.app for manual observation.
 
-  ── runtime code-execution bridge (AVM2 injection; see docs/ssf2-runtime-bridge.md) ──
+  ── runtime code-execution link (AVM2 injection; see docs/ssf2-runtime-link.md) ──
   peptide ssf2 doctor
         Resolve every SSF2 engine symbol the injections need against the installed
         SSF2.swf and print a checklist (run after an SSF2 update; exits non-zero if a
         critical symbol moved).
   peptide ssf2 patch <in.swf> <out.swf>
-        Inject the debug bridge into an SSF2 SWF.
+        Inject the debug link into an SSF2 SWF.
   peptide ssf2 install [--heartbeat|--echo]
-        Build build/SSF2-patched.app with the bridge injected (ad-hoc resigned).
+        Build build/SSF2-patched.app with the link injected (ad-hoc resigned).
   peptide ssf2 selftest [--heartbeat|--echo]
         Install, boot, and verify LIVE: injected code runs (default), fires every
         frame (--heartbeat), or round-trips host commands (--echo).
@@ -1034,7 +1034,7 @@ docs/ssf2-scaling-validation.md.
 }
 
 /// The injection half of `peptide ssf2 doctor` — resolve every SSF2 engine symbol the
-/// runtime-bridge injections depend on against the installed SSF2.swf and print a grouped
+/// runtime-link injections depend on against the installed SSF2.swf and print a grouped
 /// checklist (the stage/parallax half is `cmd_doctor`). Exits non-zero if a critical
 /// symbol is missing.
 /// Decompile one class out of the installed SSF2 (or any swf given as `--swf <path>`).
@@ -1555,11 +1555,11 @@ pub fn run_cli(args: &[String]) -> Result<()> {
         // what a package is made of, as the converter's source model reads it
         "model" => cmd_model(rest),
         "tags" => cmd_tags(rest),
-        "session" => crate::ssf2_bridge::session(rest),
-        "tell" => crate::ssf2_bridge::tell(rest),
-        "log" => crate::ssf2_bridge::log(rest),
-        "send" => crate::ssf2_bridge::send(rest),
-        "jumpcapture" => crate::ssf2_bridge::jumpcapture(rest),
+        "session" => crate::ssf2_link::session(rest),
+        "tell" => crate::ssf2_link::tell(rest),
+        "log" => crate::ssf2_link::log(rest),
+        "send" => crate::ssf2_link::send(rest),
+        "jumpcapture" => crate::ssf2_link::jumpcapture(rest),
         "launch" | "boot" | "run" => cmd_launch(rest),
         "help" | "-h" | "--help" => { help(); Ok(()) }
         other => {

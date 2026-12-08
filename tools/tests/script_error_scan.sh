@@ -103,7 +103,7 @@ scan_one() {
   launched=$(grep -c 'LAUNCHED' "$log")
   # anchor on the crash REPORT, not the word: CRASH_BOUNCE / CRASH_GET_UP are states we
   # deliberately drive, and matching them read as 4 crashes on a clean run.
-  crash=$(grep -c 'Engine exception\|peptide-bridge: engine crashed\|\[crash\]' "$log")
+  crash=$(grep -c 'Engine exception\|peptide-link: engine crashed\|\[crash\]' "$log")
 
   {
     echo "# $c  launched=$launched crash=$crash errors=$(printf '%s' "$sig" | grep -c .)"

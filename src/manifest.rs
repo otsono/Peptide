@@ -28,7 +28,7 @@
 //! the canonical, in-repo map of the engine surface the harness actually touches.
 //! If you're trying to understand which engine functions / fields / types Peptide
 //! reaches into and why, read `MANIFEST` below top-to-bottom: it is grouped by
-//! subsystem (`socket-bridge`, `boot`, `content`, `hscript-eval`, `line-cmd`,
+//! subsystem (`socket-link`, `boot`, `content`, `hscript-eval`, `line-cmd`,
 //! `move-dispatch`, `telemetry`, `console`), and every entry carries a `why` string
 //! describing its role. The `connect_edit` patcher in `main.rs` consumes exactly
 //! these symbols (via the `find_fn` / `find_native` / `find_type` / `find_field`
@@ -144,25 +144,25 @@ pub const MANIFEST: &[Symbol] = &[
     sym!(type "haxe.io.Bytes",                   "screenshot", "encoded PNG bytes", true),
     sym!(field "tile" of "h2d.Bitmap",           "screenshot", "bitmap -> tile hop", true),
 
-    // ── Socket bridge ───────────────────────────────────────────────────────
+    // ── Socket link ───────────────────────────────────────────────────────
     // The TCP handshake + command loop. Without ANY of these Peptide cannot talk
     // to the engine at all, so every one is critical.
-    sym!(type "sys.net.Socket",                  "socket-bridge", "client socket to the harness", true),
-    sym!(type "sys.net.Host",                    "socket-bridge", "loopback host for connect()", true),
-    sym!(type "sys.net._Socket.SocketOutput",    "socket-bridge", "byte-level handshake output", true),
-    sym!(type "String",                          "socket-bridge", "string objects for every reply", true),
-    sym!(fn "connect" in "sys.net.Socket",       "socket-bridge", "open the bridge connection", true),
-    sym!(fn "init" in "sys.net.Socket",          "socket-bridge", "create __s + input + output", true),
-    sym!(fn "setBlocking" in "sys.net.Socket",   "socket-bridge", "non-blocking command poll", true),
-    sym!(fn "writeString" in "haxe.io.Output",   "socket-bridge", "encoding arg type source", true),
-    sym!(fn "writeByte" in "sys.net._Socket.SocketOutput", "socket-bridge", "byte-by-byte handshake", true),
-    sym!(fn "flush" in "haxe.io.Output",         "socket-bridge", "push replies to the wire", true),
-    sym!(field "output" of "sys.net.Socket",     "socket-bridge", "the write side of the socket", true),
-    sym!(field "ip" of "sys.net.Host",           "socket-bridge", "set 127.0.0.1 directly (skip resolve)", true),
-    sym!(field "__s" of "sys.net.Socket",        "socket-bridge", "raw handle for recv polling", true),
-    sym!(native "socket_init",                   "socket-bridge", "winsock/posix socket bring-up", true),
-    sym!(native "socket_recv_char",              "socket-bridge", "read a command byte", true),
-    sym!(fn "exit" in "hxd.$System",             "socket-bridge", "clean 'x' shutdown (else kill -9)", false),
+    sym!(type "sys.net.Socket",                  "socket-link", "client socket to the harness", true),
+    sym!(type "sys.net.Host",                    "socket-link", "loopback host for connect()", true),
+    sym!(type "sys.net._Socket.SocketOutput",    "socket-link", "byte-level handshake output", true),
+    sym!(type "String",                          "socket-link", "string objects for every reply", true),
+    sym!(fn "connect" in "sys.net.Socket",       "socket-link", "open the link connection", true),
+    sym!(fn "init" in "sys.net.Socket",          "socket-link", "create __s + input + output", true),
+    sym!(fn "setBlocking" in "sys.net.Socket",   "socket-link", "non-blocking command poll", true),
+    sym!(fn "writeString" in "haxe.io.Output",   "socket-link", "encoding arg type source", true),
+    sym!(fn "writeByte" in "sys.net._Socket.SocketOutput", "socket-link", "byte-by-byte handshake", true),
+    sym!(fn "flush" in "haxe.io.Output",         "socket-link", "push replies to the wire", true),
+    sym!(field "output" of "sys.net.Socket",     "socket-link", "the write side of the socket", true),
+    sym!(field "ip" of "sys.net.Host",           "socket-link", "set 127.0.0.1 directly (skip resolve)", true),
+    sym!(field "__s" of "sys.net.Socket",        "socket-link", "raw handle for recv polling", true),
+    sym!(native "socket_init",                   "socket-link", "winsock/posix socket bring-up", true),
+    sym!(native "socket_recv_char",              "socket-link", "read a command byte", true),
+    sym!(fn "exit" in "hxd.$System",             "socket-link", "clean 'x' shutdown (else kill -9)", false),
     sym!(fn "init" in "pxf.client.$ClientApi",   "offline-client", "boot without the storefront (else the engine needs it running)", false),
 
     // ── Boot / headless launch ──────────────────────────────────────────────

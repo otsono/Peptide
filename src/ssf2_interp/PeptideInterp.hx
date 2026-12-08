@@ -2,7 +2,7 @@
 // with, so a line typed at the debugger means the same thing on both engines.
 //
 // built by build.sh into peptide_interp.swf, which is checked in (a checkout needs no Haxe).
-// its code block is added to the patched game file, and the bridge's EV verb calls `eval`.
+// its code block is added to the patched game file, and the link's EV verb calls `eval`.
 // an interpreter whose objects can be taught names: a method, a readable or a writable member
 // a script declares for every object (`extend`, `extendGet`, `extendSet`). this is how the
 // game's own objects come to answer the names the other engine's objects have, in a script
@@ -85,7 +85,7 @@ class PeptideInterp {
         });
     }
 
-    // the bridge's protocol is one line: a line break travels as \x01, both ways
+    // the link's protocol is one line: a line break travels as \x01, both ways
     public static function eval(src:String):String {
         boot();
         var out:String;

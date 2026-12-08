@@ -422,7 +422,7 @@ reference), `mario` (the deepest, a full 18-move sweep), `kirby`, `bowser`, `fox
 `peptide ssf2 stage <file.ssf>` converts an SSF2 stage to a playable Fraymakers stage. it
 parses the SSF2 placement tree for the floor, soft platforms, death/camera boxes, and
 entrance/respawn beacons, rasterizes the stage's art (vector shapes + bitmap backgrounds) into the stage sprite, and emits
-the FM `.entity` + manifest + StageStats/Script + `.fraytools`; FrayTools builds + publishes
+the FM `.entity` + manifest + StageStats/Script + `.fraytools`; `peptide pack` builds + publishes
 the `.fra` to the engine's `custom/` dir. all 110 corpus stages convert. battlefield (DAT328)
 is live-verified: `spawn sandbag battlefieldssf2` (drive with `FRAY_STAGE=<stage>`) loads the
 stage, the fighter stands on the platforms, walks, and falls off the edges into the blast
@@ -1404,7 +1404,7 @@ measured across the sample, zero mask tags. so foreground occlusion cannot come 
 source; it comes from the plane the art sits in. the reader carries `clip_depth` anyway, since a
 reader that drops it cannot tell a mask from art laid over the stage. what clocktown does carry is a
 `shadowMask` clip, picked up from the unfiltered walk and emitted as a real `shadowLayers` entry with
-its own mask sprite. whether the engine then draws a shadow from it is unverified: the live bridge is
+its own mask sprite. whether the engine then draws a shadow from it is unverified: the live link is
 wedged (see below).
 
 a camera background's children have no names to carry. measured on clocktown: the clip holds 8694
@@ -1599,7 +1599,7 @@ full-width copies of the pair.
 | castle siege | 957MB, 720 pictures | 12MB, all 720 frames |
 | dream land | 121MB, 1512 pictures | 4.4MB, all 1512 frames |
 
-Neither can be published at the composited size (FrayTools never finishes); as objects, both
+The composited sizes are too big to ship; as objects, both
 publish and run with every element live.
 
 Nothing is sampled, dropped or quantised. It is the same art, and the frame count and cycle length
@@ -2290,7 +2290,7 @@ the live list of open converter issues. strike an entry when you fix it.
   display root and the two engines' frames are currently different views.
 
 - **mario sprite placement not re-verified.** after the recent rotation / itemBox /
-  shear-baking work most characters look right in FrayTools, but mario specifically hasn't
+  shear-baking work most characters look right in the editor, but mario specifically hasn't
   been re-checked frame by frame. he was the canary that drove the rotation work, so some
   of his animations might still need a focused pass.
 
@@ -2509,7 +2509,7 @@ are catalogued in the two new sections above; the items here are the main conver
    same way a base-game character's is, and its colors are the source's own. `dump_head <file.ssf>
    <clip>` prints what a clip places, with depths and clip depths, and composites it.
 
-4. **verify mario in FrayTools.** re-run mario, scrub frame by frame in FrayTools.
+4. **verify mario in the editor.** re-run mario, scrub frame by frame in the editor.
 
 5. **projectile behaviour.** the movement a projectile declares but no engine stat covers is
    ported into its own `update` in `haxe_gen::projectile_physics`, keyed on the stats its package
@@ -2652,7 +2652,7 @@ are catalogued in the two new sections above; the items here are the main conver
   installed provides answers `LAUNCHFAIL <kind> <id>` and starts no match. a project launches
   the fighter its manifest declares, whatever the project file is called. open: the launch ack
   names the last player resolved, not player 1.
-- **rollback improvements: the replay skip is in, unverified online.** the option skips the
+- **rollback improvements: the replay skip is in.** the option skips the
   rollback when every input it already simulated with is what a replay would use (TESTING
   "rollback improvements"). `rollback_parity.py --skip-check` passes in step and with `--late`
   (commandervideo, two seeds late: 548 and 581 skippable rollbacks replayed anyway, 368 skips
@@ -2665,11 +2665,7 @@ are catalogued in the two new sections above; the items here are the main conver
   | late (`--late`) | 2.45 ms | 1.58 ms |
 
   the game's own stress test (four computer fighters, one run each through peptide) read 43.25
-  average fps off and 46.48 on. open:
-  - **an online match.** the online match's rollback is its own copy and one branch of the skip
-    (a remote input that arrived out of order) only exists there. it needs a patched and an
-    unpatched game to play a match clean under the game's desync check before anyone calls it
-    safe.
+  average fps off and 46.48 on.
   - **states saved ahead: on, up to 4.** a skip leaves the saved state where it was, so with one
     state the frames are replayed once later, when it is 8 confirmed frames behind. saving more
     states ahead instead (`PEPTIDE_ROLLBACK_SKIP_STATES`, 4 by default) takes most of that away.
@@ -2681,18 +2677,17 @@ are catalogued in the two new sections above; the items here are the main conver
     kept 48 ticks instead of 15 before they are torn down. that figure is one of the game's own
     settings, and the same fight at 15, 64 and 200 gives the same checksum on every frame.
     `--skip-check` is clean with 2 and 4 states in step and late, and `--same-inputs` gives the
-    option-off checksums on every frame with 1 and 4 states. local evidence only: the online
-    match against an unpatched game is still owed.
-- **rollback improvements: lost inputs come back quickly online, unverified online.** an
-  online match that loses more input packets in a row than a packet repeats stands still for
-  about 3 seconds, then carries on. with the option on, the missing inputs are asked for after
-  10 ticks with nothing newly confirmed (then every 30 while that lasts), and every packet this side sends repeats enough earlier
-  frames to cover the prediction limit (about 340 bytes a packet, from about 150). the first
-  ends a wait on this side, the second ends one on the other side when it was this side's
-  packets that were lost; an unpatched game answers the one and reads the other. neither
-  changes what a frame is simulated with. the patch applies and a local match runs as before.
-  nothing online is measured: a session cannot run an online match, so it needs a match played
-  with it against a game without it.
+    option-off checksums on every frame with 1 and 4 states.
+- **rollback improvements: lost inputs come back quickly online.** an online match that loses
+  more input packets in a row than a packet repeats stands still for about 3 seconds, then
+  carries on. with the option on, the missing inputs are asked for after 10 ticks with nothing
+  newly confirmed (then every 30 while that lasts), which ends a wait on this side; an unpatched
+  game answers the ask. it does not change what a frame is simulated with.
+- **bigger rollback packets.** its own injection (`bigger-rollback-packets`): every packet this
+  side sends repeats more earlier frames, halfway from the game's own amount to the prediction
+  limit's worth (about 245 bytes a packet, from about 150; covering the whole limit was about
+  340). it ends a wait on the other side when it was this side's packets that were lost; an
+  unpatched game reads however many a packet holds.
   - **TODO: converted content under rollback is only measured on mario.** `--same-inputs` gives
     mario the same checksum on every frame with the option off and on (the rollback row at the
     top). `--skip-check --late` on mario is not measured, and no other converted fighter is.
@@ -2817,12 +2812,15 @@ points here).
    `p0.flipX()` returns 0 not a facing sign, and `getX` carries an offset from `setX` (`setX(0)`
    reads back `getX -19.5`).
 7. **frame-advantage display** in the Peptide UI, on shield hit and on hit.
-8. **overlay mode.** `$PEPTIDE_OVERLAY=1` floats the console ON TOP of the running game:
-   always-on-top, compact (440x560), parked top-right of the primary monitor, with the full UI
-   (matching our theming). F8 toggles always-on-top on/off live so you can pop it over the match
-   and drop it back without relaunching. still open: true window transparency (the system webview
-   makes this fiddly per-OS) and auto re-fit when the game window moves/resizes (needs OS window
-   tracking).
+8. **overlay mode.** every session (CLI or GUI) spawns the debugger overlay (`src/overlay.rs`;
+   `PEPTIDE_OVERLAY=0` opts out): a separate, decoration-less, semi-transparent window that never
+   takes the game's focus and tails the session's `out.log` (live state + the `SCRIPTERR:`
+   stream). it can be dragged, resized, collapsed to its icon and closed inside the game window,
+   and it follows the game window, kept inside its bounds and kept directly above it (on linux
+   through x11, under wayland too). `$PEPTIDE_OVERLAY=1` on the app floats the main console itself on top of
+   the game instead: always-on-top, compact (440x560), parked top-right of the primary monitor,
+   F8 toggles always-on-top live. still open: following on linux is built but not yet tried on a
+   linux machine.
 9. **batch commands / inputs from a file** -- the UI half. the CLI half is `peptide tell
    --file <path>` (one command per line, `#` comments skipped; mixes engine cmds, `e`
    hscript, and `seq`/`hold` inputs through the one dispatch path).

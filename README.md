@@ -1,10 +1,10 @@
 # 💉 Peptide
 
-### the mod development + debugging platform for Fraymakers -- and your bridge from Super Smash Flash 2. ⚔️
+### the mod development + debugging platform for Fraymakers -- and your way over from Super Smash Flash 2. ⚔️
 
 **Peptide is a master orchestrator for building Fraymakers mods.** It hooks into
-Fraymakers and FrayTools and makes them do what you want -- debug a live match,
-quick-launch into a sandbox, export a project hands-free -- and it ships a Super Smash
+Fraymakers and makes it do what you want -- debug a live match,
+quick-launch into a sandbox, publish a project hands-free -- and it ships a Super Smash
 Flash 2 converter that rebuilds SSF2 characters into a working Fraymakers starting
 point you can keep building on. one app, one binary. 🚀
 
@@ -42,14 +42,13 @@ clicking through menus. perfect for a tight test loop.
 
 ### 🛠️ publish -- hands-free
 Build a project's `.fra` straight into the game's custom folder from the editor (Export)
-or the console's status menu, in a fraction of a second, or
-hook your local FrayTools and let it publish. no manual clicking, no babysitting.
+or the console's status menu, in a fraction of a second. no manual clicking, no babysitting.
 
 ### 🔄 convert from SSF2 -- a whole character, one command
 Point Peptide at a single `.ssf` file and it rebuilds the fighter as a ready-to-open
-FrayTools project -- sprites, animations, collision boxes, costumes, sounds,
+Fraymakers project -- sprites, animations, collision boxes, costumes, sounds,
 projectiles, effects, menu art, and gameplay logic -- then you keep working on it with
-Peptide + FrayTools. (WIP, roughly 70% of the way there.)
+Peptide. (WIP, roughly 70% of the way there.)
 
 ```bash
 peptide convert mario.ssf      # → a Fraymakers character you can keep building 🎉
@@ -64,7 +63,7 @@ peptide convert mario.ssf      # → a Fraymakers character you can keep buildin
 
 - 🎨 **Pixel-faithful sprites** -- every frame extracted and re-placed (position,
   rotation, scale, flip), plus inline effects like trails, with shears Flash could
-  draw but FrayTools can't pre-baked so they still look right.
+  draw but Fraymakers can't pre-baked so they still look right.
 - 📐 **Sub-pixel collision** -- hit / hurt / touch / grab / ledge / reflect / absorb
   boxes, plus an auto-fitted body diamond, with rotated boxes un-broken via a bounding
   box. validated against the SSF2 source.
@@ -97,7 +96,7 @@ cargo build --release        # builds the single `peptide` binary
 ./build/release/peptide convert ../ssf2-ssfs/mario.ssf
 ```
 
-A conversion lands in `./characters/mario/` as a ready-to-open FrayTools project. ✅
+A conversion lands in `./characters/mario/` as a ready-to-open Fraymakers project. ✅
 
 > 💡 You bring the assets. Peptide is for personal mod development against SSF2 files
 > you already own -- test inputs aren't shipped in this repo.
@@ -129,7 +128,7 @@ Licensed under the **Apache License 2.0** -- see [`LICENSE`](LICENSE). Peptide's
 attribution notice is in [`NOTICE`](NOTICE) (keep it with any redistribution); dependency
 attribution is collected in [`NOTICE.md`](NOTICE.md).
 
-> Original SSF2 character data © McLeodGaming; Fraymakers / FrayTools © Team Fray.
+> Original SSF2 character data © McLeodGaming; Fraymakers © Team Fray.
 > Peptide is for personal mod development against assets you already own -- never
 > commit or publish their source, bytecode, or assets. See
 > [`NOTICE.md`](NOTICE.md) "Reverse-engineering & copyright boundary".

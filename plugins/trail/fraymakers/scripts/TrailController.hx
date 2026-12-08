@@ -4,7 +4,7 @@
 //         self.exports.trails = [ { move: "aerial_up", mode: "COMET_TRAIL", frontBox: CollisionBoxType.CUSTOMB },
 //             { move: "jab1", mode: "SWORD_TRAIL", frontBox: CollisionBoxType.CUSTOMB, backBox: CollisionBoxType.CUSTOMC, color: 0xFF7FB8 } ];
 //         match.createCustomApiObject(self.getResource().getContent("trail"), self);
-//  2. in FrayTools, put the custom box each move names as its frontBox on the frames that should draw (its backBox, if it names one,
+//  2. in the editor, put the custom box each move names as its frontBox on the frames that should draw (its backBox, if it names one,
 //     draws behind the fighters). every move names its own: a custom box no trail names is left alone, for whatever else uses it.
 //     a square one where the trail comes from, as wide as the trail; or a long one along a blade, turned with it, for a swing.
 //     Nothing showing? The game's log says why, on a line starting "Trail:". self.exports.trailsEnabled = false turns trails off.

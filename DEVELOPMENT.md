@@ -10,8 +10,8 @@
 >   (SSF2 `.ssf`/SWF internals and the Fraymakers `.entity` JSON schema). read it
 >   alongside this file.
 > - [`README.md`](README.md) -- short user-facing summary.
-> - [`TESTING.md`](TESTING.md) -- the two validation harnesses (FrayTools-side +
->   Fraymakers-engine-side), the end-to-end iteration loop, and in-engine
+> - [`TESTING.md`](TESTING.md) -- the live-engine harness, publishing with
+>   `peptide pack`, the end-to-end iteration loop, and in-engine
 >   validation status.
 > - [`CONTRIBUTING.md`](CONTRIBUTING.md) -- hot-file → doc-section map + the
 >   per-change checklist.
@@ -40,20 +40,18 @@
 ## 1. what this project is
 
 **Peptide** is a Fraymakers modding toolkit: one app and one binary (Rust) with three jobs.
-- **convert** -- turn a Super Smash Flash 2 (SSF2) character `.ssf` into a complete,
-  FrayTools-compatible Fraymakers character package (sprites, animations, collision boxes,
+- **convert** -- turn a Super Smash Flash 2 (SSF2) character `.ssf` into a complete
+  Fraymakers character package (sprites, animations, collision boxes,
   costumes, sounds, projectiles, effects, menu art, decompiled logic).
 - **test live** -- boot Fraymakers and drive a real match (spawn, run moves, read state, eval
   hscript) to validate a conversion in the engine. see [`TESTING.md`](TESTING.md) and
   [`docs/PEPTIDE_GUIDE.md`](docs/PEPTIDE_GUIDE.md).
-- **publish and drive FrayTools** -- build a project's `.fra` itself, or have your local
-  FrayTools publish it, render an entity, or report box geometry.
+- **publish** -- build a project's `.fra` itself (`peptide pack`, the editor's Publish).
 
 this doc is the developer guide for the **converter** side. both SSF2 and Fraymakers are indie
 platform-fighting games: SSF2 ships its characters as Flash content; Fraymakers characters are
-authored in **FrayTools** (the official modding editor) as a directory of JSON + Haxe + PNG
-assets. feed the converter an SSF2 `.ssf` file and it writes a complete FrayTools-compatible
-character folder.
+a project: a directory of JSON + Haxe + PNG assets. feed the converter an SSF2 `.ssf` file and
+it writes a complete Fraymakers character folder.
 
 it converts, per character:
 
@@ -101,20 +99,21 @@ peptide/  (repo root — Cargo workspace; the `peptide` binary is the product)
 ├── .gitignore                Ignores *.ssf, *.swf, /build, characters/ media, engine artifacts
 │
 ├── src/                       Peptide — engine harness, webview UI, bytecode patcher
-│   ├── main.rs                CLI dispatch (gui/tui/convert/export/render/harness/patcher) + allocator
+│   ├── main.rs                CLI dispatch (gui/tui/convert/pack/patcher) + allocator
 │   ├── convert.rs             `peptide convert` adapter → ssf2_converter::run_conversion
 │   ├── config.rs              persisted config + env-override resolvers
-│   ├── platform.rs            FrayTools/Fraymakers path discovery + publish-folder editing
+│   ├── platform.rs            Fraymakers/SSF2 path discovery + publish-folder editing
 │   ├── gui.rs                 webview glue (wry/tao): screen router IPC, boot flow
+│   ├── github.rs              a project on github: sign-in, its repository, syncing as it is saved
 │   ├── peptide_ui.html        the UI (home / setup / converter / frayhook / console / animation editor)
 │   ├── trail_view.rs          `peptide trail-view` + the animation editor's reader and saver (layers, keyframes, boxes, trails)
 │   ├── fray_api.rs            `peptide fray-api`: the published scripting api, fetched from the community reference and kept in `~/.peptide/cache`
 │   ├── trail_engine.rs        the editor's Live: the open animation played for real in a game kept in the background
-│   ├── trail_stage.rs         the stage Live plays on, written out as a FrayTools project
+│   ├── trail_stage.rs         the stage Live plays on, written out as a Fraymakers project
 │   ├── plugins.rs             the plugins built into peptide (`plugins/`), and putting the trail into an SSF2 package as it is published
-│   ├── ui.rs / bridge.rs      ratatui TUI + headless TCP runtime + the launcher
+│   ├── ui.rs / engine_link.rs ratatui TUI + headless TCP runtime + the launcher
 │   ├── manifest.rs            engine-symbol dependency table (doctor preflight)
-│   ├── fraytools.rs           FrayTools driver (export / render / harness)
+│   ├── pack.rs                `peptide pack`: reads a project's library, crates/fra-pack builds the .fra
 │   └── asm.rs / interpreter.rs  opcode helpers + the friendly-command vocabulary
 │
 ├── crates/ssf2-converter/     The SSF2 → Fraymakers converter, as a library crate
@@ -147,7 +146,7 @@ peptide/  (repo root — Cargo workspace; the `peptide` binary is the product)
 │   │   ├── haxe_gen.rs         Top-level output orchestrator — writes the whole package
 │   │   ├── fraytools_project.rs  Emits the `<name>.fraytools` project file
 │   │   ├── package_code.rs    adds compiled code and pictures to an SSF2 package, and a call to it from a class's method
-│   │   ├── fraytools_transform.rs  Shared FrayTools transform/coordinate helpers
+│   │   ├── entity_transform.rs  Shared `.entity` transform/coordinate helpers
 │   │   ├── project.rs         Shared project / manifest structs
 │   │   ├── uuid_gen.rs         Deterministic UUID v5 generation
 │   │   └── bin/               ~30 diagnostic binaries (dump_*/check_*/probe_*/find_*/audit_*; gated: --features dev-tools)
@@ -166,7 +165,6 @@ peptide/  (repo root — Cargo workspace; the `peptide` binary is the product)
 │                              as it is published). see `plugins/trail/README.md`
 │
 ├── crates/fra-pack/           package `fra_pack`: the .fra builder, from a library in memory
-│                              (the Lazy Town Exporter plugin builds the same crate for FrayTools)
 │
 ├── tools/                     Build + engine-harness orchestration (shell + Node)
 │   ├── make-app.sh             macOS: build peptide + wrap it in build/Peptide.app
@@ -176,15 +174,12 @@ peptide/  (repo root — Cargo workspace; the `peptide` binary is the product)
 │   │                          (engine binary, install folders, ending processes, following a log)
 │   ├── recipe.sh               Run a shareable .recipe (commands + #!char/#!gap directives)
 │   ├── rebuild-sandbag.sh      Quick: rebuild peptide + convert sandbag.ssf
-│   ├── tests/                  Test + parity harnesses and golden fixtures
-│   │   ├── ab_compare.sh        Capture/diff a golden behavior signature (regression gate)
-│   │   ├── batch_spawn_test.sh  Batch export + in-engine spawn-test a set of characters
-│   │   ├── parity_check.py      Static SSF2-source-vs-output hitbox-parity diff
-│   │   ├── translation_completeness.sh  Per-character untranslated-marker dashboard
-│   │   └── recipes/             .recipe scripts + .golden behavior signatures
-│   └── (FrayTools drive)       ported into the peptide binary: `peptide export|render|harness`;
-│                              `peptide pack` builds the .fra itself (src/pack.rs reads the
-│                              library, crates/fra-pack builds it), no FrayTools
+│   └── tests/                  Test + parity harnesses and golden fixtures
+│       ├── ab_compare.sh        Capture/diff a golden behavior signature (regression gate)
+│       ├── batch_spawn_test.sh  Batch pack + in-engine spawn-test a set of characters
+│       ├── parity_check.py      Static SSF2-source-vs-output hitbox-parity diff
+│       ├── translation_completeness.sh  Per-character untranslated-marker dashboard
+│       └── recipes/             .recipe scripts + .golden behavior signatures
 ├── characters/                Converter OUTPUT (`*.hx`, `*.json`, `*.entity` tracked; media ignored)
 └── build/                     Cargo build output (git-ignored; target-dir → build/release/peptide)
 ```
@@ -234,7 +229,7 @@ cargo build --release
 ```
 
 this produces `build/release/peptide` -- the single binary (engine harness +
-in-process converter + FrayTools driver). the converter is a **library**
+in-process converter + packer). the converter is a **library**
 (`crates/ssf2-converter`) with no binary of its own. the ~30 **diagnostic binaries**
 live in the converter crate behind the `dev-tools` feature (see
 [§5.7](#57-diagnostic-binaries-srcbin)); they're excluded from the default build.
@@ -286,7 +281,7 @@ examples:
 ```
 
 output for character `mario` lands in `./characters/mario/` -- a complete
-FrayTools character package (see [§9](#9-output-format-fraymakers-character-package)).
+Fraymakers character package (see [§9](#9-output-format-fraymakers-character-package)).
 
 ### 3.4 quick rebuild loop
 
@@ -306,7 +301,7 @@ re-convert `sandbag.ssf`, then print a sprite count.
 the graphical app **is** `peptide` -- running the binary with no arguments opens
 the system-webview window (wry/tao; WKWebView on macOS, WebView2 on Windows,
 WebKitGTK on Linux). the whole UI is `src/peptide_ui.html`. on first run a
-**Setup** screen captures where Fraymakers and FrayTools live and the current
+**Setup** screen captures where Fraymakers lives and the current
 character; after that a **Home** screen: the name over a wall of the projects' own art
 drifting in lanes (`homeWall`, built from the cards' pictures; still under reduced motion),
 the three ways in (Open Project…, Import from SSF2, Test Project), then the projects as
@@ -327,7 +322,7 @@ the home screen's corner, and the connection sits over the test page's side. the
   match's console beside them (`testDraw`).
   the console runs the whole command vocabulary on both games: a command Peptide runs itself
   (`info`, `hits`, `tick`, `await`, `move`, `record` and the rest) goes through
-  `bridge::run_host_side` on Fraymakers and `debug_target::run_command` on SSF2, the same as
+  `engine_link::run_host_side` on Fraymakers and `debug_target::run_command` on SSF2, the same as
   `peptide tell`. a right-click on a fighter's button gives its quick actions (damage, KO,
   reset, a hits watch; `fighterCmds`), and Cmd+K lists them too. the Hits panel under the
   animations runs a `hits` watch on the fighter picked and lists each hit taken from its
@@ -352,7 +347,9 @@ the home screen's corner, and the connection sits over the test page's side. the
   the game (`cover` in the view's `@@game:view:`) its window steps out to just under Peptide's
   at the same place and the page shows it as captured (windows: `PrintWindow` paced on the
   screen's composition; linux: the composite extension, paced on the game's own damage events),
-  at `peptidelens://cover/<n>`. off, the game keeps to its own window.
+  at `peptidelens://cover/<n>`. off, the game keeps to its own window. on macOS the game's own
+  window is made see-through and click-through while the view is on (`PEPTIDE_FRAMETAP_HIDE`),
+  so the game shows only inside Peptide.
   the editor's stage has a second way to show the open animation beside Draft (macOS):
   Live plays it for real in the editor's own game, over and over, the project as it is on
   disk with the game's physics on and a second fighter stood in front to be
@@ -384,7 +381,9 @@ the home screen's corner, and the connection sits over the test page's side. the
   the game reads a project's package once, so one saved since is forgotten by the game and read
   again by the next match (`forget`; `read.json` beside the session holds what it read): a save
   is in Live in a few seconds, with no restart.
-  no pause or frame step: the game offers none to a match started this way.
+  no pause or frame step: the game offers none to a match started this way. the game is held
+  still while Live is not showing (Draft, Game or another screen, `trail_engine::live_pause`)
+  and goes on when it shows again; keys and pads reach it while the stage has focus.
   the strip's first switch is which game plays it. SSF2 plays the fighter the project was
   converted from, the same move by the name the conversion recorded for it, on a stage of its
   own, with the loop, hand play, the second fighter and its starting damage
@@ -533,10 +532,8 @@ the home screen's corner, and the connection sits over the test page's side. the
   source and runs it beside the shipped one: the same outcome, the same public fields.
 - **Import from SSF2** -- run a conversion in-process (a worker thread
   calling `run_conversion`), with a progress bar and a result panel.
-- **the editor** -- what a project opens in. its menus hold what were screens of their own:
-  Export and Publish via FrayTools (File), Render via FrayTools on an entity, Box geometry
-  via FrayTools on the stage (the open animation and frame). a job's result comes up in a dialog
-  (`runPack`, `runFray`, `jobDone`). an animation of a stage entity (the entity whose type is
+- **the editor** -- what a project opens in. File holds Export and Publish (the packer); a job's
+  result comes up in a dialog (`runPack`, `jobDone`). an animation of a stage entity (the entity whose type is
   `STAGE`) is drawn with the stage's backgrounds: the `backgrounds` list of the StageStats the
   manifest gives the stage, each an animation of the content it names, drawn behind the stage's
   art (in front, when `foreground`), deepest `depth` first, at its `scaleMultiplier` and
@@ -558,8 +555,8 @@ the home screen's corner, and the connection sits over the test page's side. the
   that loops (`loopWidth`/`loopHeight` with `horizontalScroll`/`verticalScroll` on, or `BOUNDS`
   mode at its `originalBGWidth`/`Height`) repeats across the view (`stageBgs`, `stageBgDraw`). on a stage the picture pans at any zoom, by a drag
   on empty stage or the wheel, so the layers slide against each other as in the game.
-  open a `.fraytools` project and work on its animations the way
-  FrayTools does, on the project's own files. the stage sits in the middle and the panels dock
+  open a `.fraytools` project and work on its animations on the
+  project's own files. the stage sits in the middle and the panels dock
   round it: Library, Animations, Timeline, Properties, Script, Console, Palette. a panel's bar is
   a row of tabs, each with a small x to close it, and panels stack as tabs of one place
   (`s.stacks`, Library and Animations to begin with; `dkStack`, `dkUnstack`, `dkBarsDraw`). with
@@ -576,15 +573,86 @@ the home screen's corner, and the connection sits over the test page's side. the
   menu its keys; on windows and linux, where the app has no menu bar of its own, the editor's
   bar carries File and Edit beside View with the same choices (`appMenu`); `PEPTIDE_MENU_CHECK=1` prints what the menu holds and chooses an item, for a
   run with nobody at the mouse); each of those can put every panel back. where they are is
-  remembered. the timeline, the stage and the script each have a size of their own: Ctrl (or a
+  remembered. a small screen (narrower than 720 unless short and wider than tall, shorter than 520, or
+  narrower than 960 on a touch screen and 800 with a mouse: every phone, the iphone duo open or
+  closed, a window made small) gets the phone layout (`dkLayCompact`), built for picking up a
+  project started on a desktop and carrying on. it has no panel tabs:
+  - a project opens on the animation it was left at. back goes to the project's animations and
+    files, a list that fills the screen (`phList`); picking an animation goes back to it.
+  - the timeline is always along the bottom. held upright it has three heights (`DKC.detent`):
+    folded to its transport, half, and the whole screen; drag the grabber to any of them.
+  - what is tapped on the stage or the timeline gets its settings in a card (the inspector, `phSel`):
+    over the timeline held upright, which shrinks to a few rows under it, beside it held sideways.
+    nothing picked, no card; closed by hand, it stays down until something else is picked.
+  - the script, the palette and the console take the whole screen while used (`paneMax`, from the
+    toolbar's ⋯ menu); the console asked for while the script has it comes in under it.
+  - the toolbar folds its view switches and File into the ⋯ menu (`tbMore`), and where the
+    panels go on a big screen is kept for when there is room again.
+  - the keyboard up, what is on screen sits on it (`kbSync`, from `visualViewport`), and over it
+    the script gets a row of the keys code needs that a phone's keyboard hides and a row of
+    completions matched by prefix, initials or letters in order (`hxMatch`), with Run and Done
+    (`hxKeysMake`). the script's text is 16 px so the phone does not zoom into it (`phoneTouch`).
+  - the script opens for reading, keyboard down (`hxTyping`): its functions are chips to jump to
+    (`hxFnsDraw`), a tap on a number gives a slider, on true or false flips it, on a quoted id
+    offers the project's ids, else picks the line with move, copy, comment and delete
+    (`hxTapAt`); the move plays small in a corner (`phPipDraw`).
+  - a rail of the stage's tools floats beside it (`phRailSync`): undo, new layer, onion, grid,
+    script, and on a stage a platform tool (a drag draws a line segment, `edLineDraw`) and tilt to
+    look around (`phTilt`). held upright, a strip of the frames' own pictures sits over the
+    timeline with a bar per kind of box; a drag scrubs and a flick carries on (`phStripDraw`).
+    held sideways a stage starts with the timeline folded.
+  - the inspector puts what is picked first: a hit box's angle as a dial (`phDialHtml`), then its
+    place with a nudge pad and arrows (`phNudgeHtml`); a number dragged sideways steps it. a
+    handle dragged shows a loupe over the finger (`phLoupe`), and a finger reaches handles and
+    hit arrows from 20 px.
+  - a long press does what a right click does (`touchDown`). on the timeline a tap goes to that
+    frame or picks the keyframe, a drag scrolls, a press held still picks up a keyframe, a layer or
+    a sweep (and opens the menu if let go without moving), and the ruler scrubs at once
+    (`laneTouch`); frames and rows are finger sized. one finger on empty stage moves the view and
+    two fingers pinch and move it (`pinchDown`).
+  the phone layout follows apple's liquid glass guidance: the stage runs on under a toolbar that
+  floats over it (`stageClear` keeps that part clear), the timeline is inset with corners concentric
+  to the screen, a grabber, and turns solid when pulled up past most of it, words and icons never
+  share a group of the toolbar, menus give their common actions icons, rows are a finger tall,
+  and asking for more contrast or less transparency turns the glass solid.
+  the GitHub account is the app's: Settings' last section (`ghDrawApp`, `src/github.rs`) signs in
+  and out and holds the defaults, whether new repositories are private and whether saves are sent
+  as you work. each project's own settings are its Project Settings window (`psetOpen`), from its
+  card's right-click menu on the home screen or File > Project Settings… while it is open: "Back up
+  to GitHub" (a repository made for it under a name, private or public, then synced), then its
+  repository's link, private or public (made public only after asking), its own sync switch over the
+  default, its sync state with a sync now, and stop backing up (the repository stays on github). the
+  project open in the editor also gets its project file's and manifest's settings there. it is all
+  github's rest api over the system's `curl`, so git need not be installed:
+  - signing in is github's device flow: the browser opens github's page and the code Peptide shows
+    is pasted there. it needs the oauth app's client id (`CLIENT_ID`, or
+    `PEPTIDE_GITHUB_CLIENT_ID`) with device flow on; the token is kept in the config folder as
+    `github.json`, readable by this user alone.
+  - nothing is written into a project: the settings and which repository each project is kept in
+    (with its own sync switch) are the config folder's `github-projects.json`, and what was last sent its `github-sync/`.
+  - a save, a file change or a project opened sends the files whose git blob hash changed since the
+    last sync and drops the ones gone, as one commit on top of what the branch has now, so a change
+    made on github to other files is kept. a sync asked for while one runs is done once after it.
+    the project's `.gitignore` is read (plain patterns), and `.DS_Store`, `*.fra` and
+    `.peptide-trash/` are never sent. syncing only sends: changes made on github are not brought
+    back.
+  - each sync is a version. Project Settings' Versions lists them (`gh::history`); one opened shows its
+    files and, in each entity, which animations it added, removed or changed (`gh::animations` reads
+    each animation with its layers, keyframes and symbols written in, ids left out, so an id that
+    changes alone changes nothing). Restore puts back a whole version or one file of it
+    (`gh::restore`): what the project has now is sent first, files the version did not have go to
+    `.peptide-trash/`, and the restore is sent as a version of its own.
+  the script's full screen button (`codeMax`) gives the editor the whole window, on any screen;
+  Done, the button again or Esc gives it back.
+  the timeline, the stage and the script each have a size of their own: Ctrl (or a
   pinch) and the wheel over one changes it, and so does the small "- 100% +" beside it; the stage
-  and the palette zoom about the pointer (`stageZoomAt`), the buttons about the middle; zoomed
-  in, the wheel moves the stage's picture. the screen says nothing a hand does not need: no
+  and the palette zoom about the pointer (`stageZoomAt`), the buttons about the middle;
+  two fingers move the stage's picture at any zoom, and pinching while moving does both. the screen says nothing a hand does not need: no
   counts, paths or how-to lines, and the status line only says what is happening or wrong.
   the Console lists what the script check found and what the game reported; an
   error in the script opens it under the Script panel by itself, and it closes again when the
   script is clean, unless it was closed or opened by hand. a panel
-  popped out is a real window: the same page again in a second webview, showing that panel
+  popped out is a real window with no title bar, moved by its panel's name: the same page again in a second webview, showing that panel
   alone (`@@pane:open:` / `@@pane:close:` in `src/gui.rs`). every window holds the whole editor,
   so each tells the others what changed after anything is done in it (the animation, the
   frame, what is picked, the unsaved edits, what the check found) through `@@peer:`, which the
@@ -605,7 +673,7 @@ the home screen's corner, and the connection sits over the test page's side. the
   scripts its manifest content runs on under it, then the other entities by the `objectType` each
   declares (projectiles, custom game objects, then any other type), then sprites, sounds and
   palettes, each with its own folders under the folder its files share, then scripts no content
-  names. FrayTools finds a file by its guid (a picture) or id (a sound, a script), never by its
+  names. the format finds a file by its guid (a picture) or id (a sound, a script), never by its
   folder, so folders are free; the right-click menu switches to the plain disk tree. a file
   brought into the library as a whole goes to its kind's usual folder (`kind_folder`), and gets an
   id no other file has (`unique_id`: `sheik_jump` beside `jump`).
@@ -639,8 +707,8 @@ the home screen's corner, and the connection sits over the test page's side. the
   GIF's own timing or every n frames, asked in a popover only when there are several
   (`edPlaceAsk`, `edPlacePictures`); one picture goes on over the frames of the picture it lands
   on, else one frame. a folder holding several pictures of its own is a run of frames as a movie
-  clip is, and shows the same icon as the package's clips (`TRAIL_ICONS.clip`, `libPics`). FrayTools
-  plays a sound from a frame script, so each script layer has a Sounds row under it showing each
+  clip is, and shows the same icon as the package's clips (`TRAIL_ICONS.clip`, `libPics`).
+  Fraymakers plays a sound from a frame script, so each script layer has a Sounds row under it showing each
   `AudioClip.play` line of its keyframes as a clip as long as the sound (`sndClips`, `sndRowHtml`). the row
   has a mute (heard or not as the animation plays) and a lock (its clips stay put) in place of the eye
   and lock, kept on the page only, and goes with its layer when the layer is dragged. a sound dropped on
@@ -704,8 +772,7 @@ the home screen's corner, and the connection sits over the test page's side. the
   github.com/shifterbit/fraymakers-api-docs (the official type definitions and class pages at
   the versions that repository pins, plus its own notes) and keeps the result in
   `~/.peptide/cache/fray-api`, replacing it when the repository has changed. offline it uses
-  the kept copy, and with none, the Fraymakers API Types plugin in the user's FrayTools data
-  folder. `self` is
+  the kept copy. `self` is
   the class the script's own `.meta` names. a picture or a sound shows
   on the right; anything else opens as text to read. middle, the stage:
   one large picture of the frame the timeline is on, every layer's box and point drawn on
@@ -723,6 +790,11 @@ the home screen's corner, and the connection sits over the test page's side. the
   are dragged up and down and either hip anywhere between them, the other hip held and the two
   kept either side of the origin's line, and Properties lists its five numbers. only a format
   whose files carry a body edits one (`collisionBody` in `src/publish_features.jsonc`).
+  a stage's line segments (floors, walls, ceilings) are drawn in their own color, dashed where
+  they drop through, with a dot at a ledge end; a corner of the picked one dragged moves that
+  corner and snaps to another line's end in reach, the line dragged moves it all, and its
+  Properties set its kind, drop through, ledges and points (`edLineDown`). the layer menu adds one
+  on a stage, modelled on a line the project has (`edLineAdd`).
   a frame script that plays a sound outright (`AudioClip.play` of content named in quotes,
   outside any condition) is heard when playback reaches its keyframe, which shows a clay dot
   (`sndOf`, `sndAt`); the stage's menu can have the ones inside conditions heard too. its corner has
@@ -774,7 +846,7 @@ the home screen's corner, and the connection sits over the test page's side. the
   the reader is `src/trail_view.rs`: each animation's layers and keyframes, the trail list
   in the character's script, the modes, fallbacks and notes in the settings script, the
   costume colours in the palettes. what a file does not state shows as unread, and a project
-  with no trail list at all (any plain FrayTools project) opens the same, with no trails.
+  with no trail list at all (any plain Fraymakers project) opens the same, with no trails.
   an animation's menu in the Animations tab makes, duplicates, renames and deletes animations
   and the library's menu makes an entity (`animOp`, `entityNew`; `library_op`'s `animation`
   and `entity`: done in the file at once, a delete keeping the entity as it was in
@@ -808,7 +880,7 @@ the home screen's corner, and the connection sits over the test page's side. the
   pictures: one is picked and dragged on the stage like a box (where no box is over it), and
   a picture opened from the library goes onto the picture layer at the playhead with "Use
   on". the onion-skin switch by the grid draws the frames before and after, faint. an entity
-  picked in the library shows its own properties the way FrayTools does: its palette
+  picked in the library shows its own properties: its palette
   collection and which of that collection's maps it wears (greyed out on a stage, which wears
   none). the Palette panel (from there, from
   a right click on an entity that has a palette, or by opening a palette file) is that
@@ -834,12 +906,10 @@ the home screen's corner, and the connection sits over the test page's side. the
   next. a keyframe's tween (none, linear, or ease in / out / in-out of quad, cubic, quart,
   quint) is set in its properties or its menu and saved as `tweened` + `tweenType`. a publish
   writes a tween as one keyframe a frame, each eased toward the next keyframe's symbol (the
-  layer's first, after its last): FrayTools' own publish does and so does `fra_pack`. a tweened
+  layer's first, after its last), as `fra_pack` does. a tweened
   keyframe's "every" is how many frames each of those steps holds (`tweenStep`, 1 unless set),
-  kept on the keyframe under `pluginMetadata["com.peptide.PeptideMetadata"]`: FrayTools carries
-  a key it does not know through a save (checked on the official template), and nothing under
-  it reaches the package. only `fra_pack` honours the step; FrayTools' own publish moves every
-  frame. the reader and the page (`edSymAt`) work a tweened frame out with the packer's maths
+  kept on the keyframe under `pluginMetadata["com.peptide.PeptideMetadata"]`, and nothing under
+  it reaches the package. the reader and the page (`edSymAt`) work a tweened frame out with the packer's maths
   (`fra_pack::tween_frame`), which a packer test pins the page's numbers against.
   Draft is the page drawing the trail itself: it runs the project's own trail scripts (the
   TRAIL RUNNER block in `peptide_ui.html` turns their text into JavaScript and stands in for
@@ -940,7 +1010,8 @@ they follow the theme too. the rules:
 - **feedback**: something finished is a toast (`toast(text, kind)`), not a dialog; a dialog is for
   a failure the user has to read or copy. the editor's console stays shut until an error (the check's
   or the game's) and comes back for each new one. Cmd+K / Ctrl+K opens the command palette (`cmdkAll`
-  lists what it offers); a press held or a right click on undo / redo lists the steps (`histLabel`).
+  lists what it offers: places, project actions, panels, the stage's switches, every entity's
+  animations and the project's files); a press held or a right click on undo / redo lists the steps (`histLabel`).
 - **pop-up buttons**: a `<select>` opens the app's glass menu (`selOpen`), the chosen item ticked and laid over
   the button as macOS does; picking sends the select the usual `input` and `change` events, so write plain
   selects with an `onchange` and they get this for free.
@@ -1491,7 +1562,7 @@ SWF null bitmap id `65535`) + `shape_pivot`. `build_anim_frame_images` walks eac
 recording every placed image's world-space affine matrix (`FrameImageEntry`), with two-pass
 `_fla.` effect-sprite flattening. `ImageLocalMatrix` does the SWF matrix decomposition (scale,
 rotation via `atan2(b, a)`, flip as negative `sy`, `has_skew()`). `prerender_skewed_frames`
-bakes sheared placements (which FrayTools' IMAGE symbol can't express) into fresh PNGs and
+bakes sheared placements (which the `.entity` IMAGE symbol can't express) into fresh PNGs and
 rewrites them as plain translations. `discover_projectiles_and_head` finds projectile sprites
 (`attack_idle` FrameLabel + `stance` PlaceObject), effect sprites, and the menu head (prefers
 `*_head`, accepts `*_icon`, excludes `*_hud`).
@@ -1780,7 +1851,7 @@ unified places**:
 1. **Timeline lengths** -- `entity_gen::double_keyframe_lengths` doubles the
    `length` field of every keyframe (LABEL, FRAME_SCRIPT, COLLISION_BODY,
    COLLISION_BOX, POINT, IMAGE) right before the entity JSON is finalized.
-   FrayTools timelines are laid out purely by sequential keyframe length, so
+   Fraymakers timelines are laid out purely by sequential keyframe length, so
    doubling every length doubles every layer's span and every keyframe's start
    position in lockstep -- image, collision-box, frame-script and label layers
    can never fall out of sync.
@@ -1869,7 +1940,7 @@ summary of what the code assumes -- full detail in
 - SWF matrices use fixed-point components; translations are in **twips**
   (÷20 = pixels). both SSF2 and Fraymakers use **y-down** screen coordinates,
   so no vertical flip is needed.
-- both SWF (`atan2(b, a)`) and FrayTools use **CW-positive rotation** -- the
+- both SWF (`atan2(b, a)`) and Fraymakers use **CW-positive rotation** -- the
   converter does NOT negate; it normalizes to `[0, 360)`.
 - costume data is in `misc.ssf` → `Misc.as` → `getCostumeData()`: ~15
   costumes per character (Red / Green / Blue / Default + ~11 alts), each
@@ -1888,7 +1959,7 @@ for the single-character SSF `mario`:
 
 ```
 characters/mario/
-├── mario.fraytools                       FrayTools project file (project settings only)
+├── mario.fraytools                       Fraymakers project file (project settings only)
 ├── conversion_stats.json                 debug summary of the run
 ├── conversion_log.json                   unhandled / SSF2-only counts + ssf2_source + validation_warnings
 └── library/
@@ -1982,7 +2053,7 @@ no stats. scripts play them with
 
 ## 10. current status -- what works
 
-**the pipeline runs end to end and produces complete, FrayTools-shaped
+**the pipeline runs end to end and produces complete Fraymakers
 character packages.** evidence in the repo:
 
 - `characters/sandbag/` -- the smoke-test character (small, simple).

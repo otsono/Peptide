@@ -31,6 +31,7 @@ fn patcher() -> &'static str {
 /// is named `inject_*`, and every constant of the patcher they name, counts as the part.
 const PART_SOURCES: &[(&str, &[&str])] = &[
     (native_parts::ROLLBACK_IMPROVEMENTS, &["inject_rollback_improvements"]),
+    (native_parts::ROLLBACK_PACKET_HISTORY, &["inject_rollback_packet_history"]),
     (native_parts::DRAW_OBJECTS_BETWEEN_TICKS, &["inject_smooth_motion"]),
     (native_parts::FPS_LIMITER_FIX, &["inject_fps_limiter_fix"]),
     (native_parts::ENGINE_SLOWDOWN_FIXES, &["inject_engine_slowdown_fixes"]),

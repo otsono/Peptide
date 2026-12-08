@@ -175,7 +175,7 @@ fn prepend_code(body: &mut MethodBody, payload: &[u8]) {
 
 // ───────────────────────────── symbol manifest ─────────────────────────────
 // The SSF2 analogue of src/manifest.rs (the Fraymakers side): the single table of
-// every engine symbol the injected bridge + verbs depend on. Each is resolved BY NAME
+// every engine symbol the injected link + verbs depend on. Each is resolved BY NAME
 // against the loaded SSF2 ABC, so a recompile of SSF2 survives as long as the symbol
 // still exists. `verify_symbols` runs at the top of every patch (and `peptide ssf2
 // doctor`): if a class or member has moved, the patch ABORTS with the missing symbol
@@ -326,26 +326,26 @@ macro_rules! ssf2_sym {
     (@m) => { None };
 }
 
-/// Every SSF2 class/member the injected bridge + command verbs resolve at runtime.
+/// Every SSF2 class/member the injected link + command verbs resolve at runtime.
 /// Grouped by the feature that needs them; keep in step with the `inject_*` helpers
 /// and the host-side `Ssf2Target` verbs.
 pub const SSF2_MANIFEST: &[Ssf2Symbol] = &[
     // ── document + boot hooks (resolved by name at patch time too) ──
-    ssf2_sym!("Main",                              "boot", "document class: socket bridge + listeners attach to its ctor", true),
+    ssf2_sym!("Main",                              "boot", "document class: socket link + listeners attach to its ctor", true),
     ssf2_sym!("DisclaimerMenu"."checkDisclaimer",  "boot", "event-driven READY hook (boot-complete signal)", true),
     ssf2_sym!("MenuController"."showInitialMenu",  "boot", "quick-boot: rewritten to queue the match + skip menus", true),
-    // ── socket bridge / match launch ──
-    ssf2_sym!("GameController"."stageData",         "bridge", "the live match graph root (characters live under it)", true),
-    ssf2_sym!("GameController"."currentGame",       "bridge", "the Game the spawn verbs build + startMatch reads", true),
-    ssf2_sym!("GameController"."startMatch",        "bridge", "start the programmatically-built match", true),
-    ssf2_sym!("MenuController"."disposeAllMenus",   "bridge", "tear menus down after a programmatic startMatch", true),
-    ssf2_sym!("Game",                               "bridge", "constructed (N player slots) by the SPAWN verb", true),
-    ssf2_sym!("Mode",                               "bridge", "Mode.VERSUS for the built Game", true),
-    ssf2_sym!("ResourceManager"."queueResources",   "bridge", "queue stage + character resources to load", true),
-    ssf2_sym!("ResourceManager"."load",             "bridge", "drive the in-context async resource load", true),
-    ssf2_sym!("PlayerSetting"."character",          "bridge", "per-slot character id the match builds from", true),
-    ssf2_sym!("Stats"."getStats",                   "bridge", "CharacterData lookup (makePlayer/ctor read it)", true),
-    // ── live match graph (reflection bridge navigation) ──
+    // ── socket link / match launch ──
+    ssf2_sym!("GameController"."stageData",         "link", "the live match graph root (characters live under it)", true),
+    ssf2_sym!("GameController"."currentGame",       "link", "the Game the spawn verbs build + startMatch reads", true),
+    ssf2_sym!("GameController"."startMatch",        "link", "start the programmatically-built match", true),
+    ssf2_sym!("MenuController"."disposeAllMenus",   "link", "tear menus down after a programmatic startMatch", true),
+    ssf2_sym!("Game",                               "link", "constructed (N player slots) by the SPAWN verb", true),
+    ssf2_sym!("Mode",                               "link", "Mode.VERSUS for the built Game", true),
+    ssf2_sym!("ResourceManager"."queueResources",   "link", "queue stage + character resources to load", true),
+    ssf2_sym!("ResourceManager"."load",             "link", "drive the in-context async resource load", true),
+    ssf2_sym!("PlayerSetting"."character",          "link", "per-slot character id the match builds from", true),
+    ssf2_sym!("Stats"."getStats",                   "link", "CharacterData lookup (makePlayer/ctor read it)", true),
+    // ── live match graph (reflection link navigation) ──
     ssf2_sym!("StageData"."Characters",             "reflect", "per-player character nodes (p0..p3 resolve through it)", true),
     ssf2_sym!("Character"."getDamage",              "reflect", "matchStatus + dmg/info read the damage percent", false),
     // ── input injection (hold/seq/scenario) ──
@@ -570,7 +570,7 @@ pub fn inject_enterframe_heartbeat(blocks: &mut Blocks, doc_class_local: &str, n
     let n_event = abc.intern_string("Event"); let mn_event = abc.intern_qname(events_ns, n_event);
     let n_enterframe = abc.intern_string("ENTER_FRAME"); let mn_enterframe = abc.intern_qname(pub_ns, n_enterframe);
     let n_addel = abc.intern_string("addEventListener"); let mn_addel = abc.intern_qname(pub_ns, n_addel);
-    let n_tick = abc.intern_string("peptideBridgeTick"); let mn_tick = abc.intern_qname(pub_ns, n_tick);
+    let n_tick = abc.intern_string("peptideLinkTick"); let mn_tick = abc.intern_qname(pub_ns, n_tick);
     let s_path = abc.intern_string(native_path);
 
     // ── the handler method body (this=local0, event=local1, file=local2, fs=local3) ──
@@ -608,12 +608,12 @@ pub fn inject_enterframe_heartbeat(blocks: &mut Blocks, doc_class_local: &str, n
     abc.add_instance_method_trait(ci, mn_tick, handler_method);
 
     // ── install listener: prepend to the constructor ──
-    //   this.addEventListener(Event.ENTER_FRAME, this.peptideBridgeTick)
+    //   this.addEventListener(Event.ENTER_FRAME, this.peptideLinkTick)
     let mut c = Code::default();
     c.op(OP_GETLOCAL0); c.op(OP_PUSHSCOPE);
     c.op(OP_GETLOCAL0);                       // receiver = this
     c.op_u30(OP_GETLEX, mn_event); c.op_u30(OP_GETPROPERTY, mn_enterframe); // Event.ENTER_FRAME
-    c.op(OP_GETLOCAL0); c.op_u30(OP_GETPROPERTY, mn_tick);                  // this.peptideBridgeTick (bound)
+    c.op(OP_GETLOCAL0); c.op_u30(OP_GETPROPERTY, mn_tick);                  // this.peptideLinkTick (bound)
     c.op_u30_u30(OP_CALLPROPVOID, mn_addel, 2);
     c.op(OP_POPSCOPE);
     let payload = c.b;
@@ -656,8 +656,8 @@ pub fn inject_command_channel(blocks: &mut Blocks, doc_class_local: &str, cmd_pa
     let mn_event = q(abc, events_ns, "Event");
     let mn_enterframe = q(abc, pub_ns, "ENTER_FRAME");
     let mn_addel = q(abc, pub_ns, "addEventListener");
-    let mn_tick = q(abc, pub_ns, "peptideBridgeTick");
-    let n_tick = abc.intern_string("peptideBridgeTick");
+    let mn_tick = q(abc, pub_ns, "peptideLinkTick");
+    let n_tick = abc.intern_string("peptideLinkTick");
     let s_cmd = abc.intern_string(cmd_path);
     let s_resp = abc.intern_string(resp_path);
 
@@ -719,7 +719,7 @@ pub fn inject_command_channel(blocks: &mut Blocks, doc_class_local: &str, cmd_pa
 ///   READ            -> String(cur)
 /// Event-driven IO is the whole point: the handler runs ONLY when the host sends a
 /// command, so it never does per-frame blocking IO and therefore never starves
-/// SSF2's async resource loader (the flaw of the old per-frame FileStream bridge).
+/// SSF2's async resource loader (the flaw of the old per-frame FileStream link).
 /// That also removes the need for the execute-once guard. The engine dials into the
 /// host's loopback server at `host:port` from the document ctor.
 /// Find an existing `QName` multiname in the pool by local name, preferring one whose
@@ -740,7 +740,7 @@ fn find_qname_by_local_owned(abc: &Abc, local: &str, prefer_owner: &str) -> Opti
     fallback
 }
 
-pub fn inject_socket_bridge(blocks: &mut Blocks, doc_class_local: &str, host: &str, port: u16) -> anyhow::Result<()> {
+pub fn inject_socket_link(blocks: &mut Blocks, doc_class_local: &str, host: &str, port: u16) -> anyhow::Result<()> {
     let attack_data_ns = blocks.member_ns("Character", "AttackDataObj");
     let abc = blocks.holding(doc_class_local)?;
     let ci = abc.find_class_by_name(doc_class_local)
@@ -1017,7 +1017,7 @@ pub fn inject_socket_bridge(blocks: &mut Blocks, doc_class_local: &str, host: &s
 
     let l_done = c.new_label();
     // No execute-once guard: this is event-driven (one socketData = one command), so
-    // a side-effecting command runs exactly once, not 30×/sec like the file bridge.
+    // a side-effecting command runs exactly once, not 30×/sec like the file link.
     // dispatch chain
     let mut next = c.new_label();
     // PING
@@ -1988,7 +1988,7 @@ pub fn inject_socket_bridge(blocks: &mut Blocks, doc_class_local: &str, host: &s
 /// keyboard read untouched.
 ///
 /// State lives on the CONTROLLER itself (added here as instance slots; set by the
-/// socket bridge's HOLD/SEQ verbs via the public `Characters[idx].ControlSettings`
+/// socket link's HOLD/SEQ verbs via the public `Characters[idx].ControlSettings`
 /// chain), not the document — the applicator runs inside `Controller`, so reading off
 /// `this` needs no global anchor (the document singleton `Main.ROOT` is a non-public
 /// static the reflection seam can't reach), and only the targeted controller carries
@@ -2016,7 +2016,7 @@ pub fn inject_input_applicator(blocks: &mut Blocks, _doc_class_local: &str) -> a
     let pub_ns = { let s = abc.intern_string(""); abc.intern_namespace(NS_PACKAGE, s) };
     let q = |abc: &mut Abc, ns: u32, nm: &str| { let s = abc.intern_string(nm); abc.intern_qname(ns, s) };
     // per-controller injection-state slots (must match the public QNames the socket
-    // bridge sets on the target controller)
+    // link sets on the target controller)
     let mn_active = q(abc, pub_ns, "peptideActive");
     let mn_holdmask = q(abc, pub_ns, "peptideHoldMask");
     let mn_seqlist = q(abc, pub_ns, "peptideSeq");
@@ -2097,8 +2097,8 @@ pub fn inject_input_applicator(blocks: &mut Blocks, _doc_class_local: &str) -> a
 /// `peptideReadySent` flag + the `peptideSock.connected` guard make this robust against
 /// the loopback socket's async connect: READY fires on the FIRST frame the socket is
 /// connected (essentially the start of the disclaimer) and never again. `checkDisclaimer`
-/// is a `DisclaimerMenu` instance method, so it reaches the bridge socket (an instance
-/// slot on the document, set up by `inject_socket_bridge`) through the document singleton
+/// is a `DisclaimerMenu` instance method, so it reaches the link socket (an instance
+/// slot on the document, set up by `inject_socket_link`) through the document singleton
 /// `Main.ROOT`. The connected guard also prevents an unconnected write from throwing and
 /// aborting the boot.
 pub fn inject_ready_signal(blocks: &mut Blocks, doc_class_local: &str) -> anyhow::Result<()> {
@@ -2124,7 +2124,7 @@ pub fn inject_ready_signal(blocks: &mut Blocks, doc_class_local: &str) -> anyhow
     let doc_ns = { let s = abc.intern_string(pkg); abc.intern_namespace(NS_PACKAGE, s) };
     let mn_main = { let s = abc.intern_string(local); abc.intern_qname(doc_ns, s) };
     let mn_root = root.qname(abc); // the document's singleton of itself
-    let mn_sock = q(abc, pub_ns, "peptideSock");     // the bridge socket (instance slot)
+    let mn_sock = q(abc, pub_ns, "peptideSock");     // the link socket (instance slot)
     let mn_writeutf = q(abc, pub_ns, "writeUTFBytes");
     let mn_flush = q(abc, pub_ns, "flush");
     let mn_readysent = q(abc, pub_ns, "peptideReadySent"); // one-shot guard flag
@@ -2295,7 +2295,7 @@ pub fn inject_quickboot(blocks: &mut Blocks, char_id: &str, stage_id: &str, prim
 /// (GameController.stageData != null), append "<t>,<X>,<Y>,<YSpeed>\n" for the
 /// character at `char_index` to `traj_path` every frame. Null-guarded so it's
 /// silent at the menu. The host clears the traj file, triggers a jump (via the
-/// reflection bridge's SETP YSpeed), waits, and reads the trajectory.
+/// reflection link's SETP YSpeed), waits, and reads the trajectory.
 pub fn inject_jump_probe(blocks: &mut Blocks, doc_class_local: &str, traj_path: &str, char_index: u8) -> anyhow::Result<()> {
     let abc = blocks.holding(doc_class_local)?;
     let ci = abc.find_class_by_name(doc_class_local)
@@ -2383,11 +2383,11 @@ pub fn inject_jump_probe(blocks: &mut Blocks, doc_class_local: &str, traj_path: 
 }
 
 /// Per-frame ANIMATION RECORDER — the engine PUSHES its own frame-by-frame state over the
-/// bridge socket, exactly the way Fraymakers does.
+/// link socket, exactly the way Fraymakers does.
 ///
 /// This mirrors `main.rs::inject_anim_telemetry` on the Fraymakers side: there, a hook on
 /// `Character.toState` writes `ANIM:<state>` to the harness socket, the host's reader routes
-/// it by prefix, and nothing polls. SSF2's bridge was pure request/response with nothing
+/// it by prefix, and nothing polls. SSF2's link was pure request/response with nothing
 /// engine-initiated, so the host had to poll for the same information — and polling loses,
 /// for two reasons that are easy to mistake for each other:
 ///   * it races the move. A 7-frame attack is ~233ms and the round trip between "send input"
@@ -2627,7 +2627,7 @@ pub fn inject_frame_recorder(blocks: &mut Blocks, doc_class_local: &str, char_in
     Ok(())
 }
 
-/// Global UNCAUGHT-ERROR reporting: mirror every engine-side error onto the bridge socket
+/// Global UNCAUGHT-ERROR reporting: mirror every engine-side error onto the link socket
 /// as a `SCRIPTERR:` line, the same channel Fraymakers has.
 ///
 /// The asymmetry this closes is not cosmetic. Fraymakers mirrors every engine error to the
@@ -2745,7 +2745,7 @@ fn doc_class_qname(abc: &mut Abc, doc_class: &str) -> u32 {
 ///
 /// So both of the loader's error paths get a prologue that pushes the file name and the underlying
 /// error text before the game's own handling runs. Nothing is suppressed -- the original body still
-/// executes exactly as before, and the report is skipped whenever the bridge socket is not up, so
+/// executes exactly as before, and the report is skipped whenever the link socket is not up, so
 /// an unpatched or pre-connection load behaves as it always did.
 pub fn inject_load_error_reporter(blocks: &mut Blocks, doc_class: &str) -> anyhow::Result<()> {
     let root = blocks.doc_root(doc_class, SSF2_RESOURCE_CLASS)?;
@@ -4574,9 +4574,9 @@ mod tests {
     use super::*;
 
     /// The checked-in interpreter is a file with one code block that defines the class the
-    /// bridge's `EV` verb calls, so a rebuild that changed its shape is caught here.
+    /// link's `EV` verb calls, so a rebuild that changed its shape is caught here.
     #[test]
-    fn the_interpreter_file_has_the_class_the_bridge_calls() {
+    fn the_interpreter_file_has_the_class_the_link_calls() {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../src/ssf2_interp/peptide_interp.swf");
         let data = std::fs::read(&path).expect("src/ssf2_interp/peptide_interp.swf");
         let buf = swf::decompress_swf(&data[..]).expect("a flash file");
@@ -4620,17 +4620,17 @@ mod tests {
         p.exists().then_some(p)
     }
 
-    /// The bridge goes into the installed build however it lays its code out (one block, or a
+    /// The link goes into the installed build however it lays its code out (one block, or a
     /// block a class): every hook finds its class, the patched file reads back whole, and what
     /// the hooks in other classes reach the document through is declared on the document.
     #[test]
-    fn bridge_patches_the_installed_layout() {
+    fn link_patches_the_installed_layout() {
         let Some(inp) = live_swf() else { eprintln!("SSF2.swf missing; skip"); return };
         let doc = "com.mcleodgaming.ssf2.Main";
-        let outp = std::env::temp_dir().join("peptide-test-SSF2-bridge.swf");
+        let outp = std::env::temp_dir().join("peptide-test-SSF2-link.swf");
         patch_file_with(&inp, &outp, |b| {
             preflight(b)?;
-            inject_socket_bridge(b, doc, "127.0.0.1", 19999)?;
+            inject_socket_link(b, doc, "127.0.0.1", 19999)?;
             inject_input_applicator(b, doc)?;
             inject_ready_signal(b, doc)?;
             inject_error_reporter(b, doc)?;
@@ -4639,7 +4639,7 @@ mod tests {
         }).expect("patch");
         let (before, after) = (read_blocks(&inp).expect("read"), read_blocks(&outp).expect("re-read patched"));
         assert_eq!(before.len(), after.len(), "no block lost or added");
-        assert!(after.member_ns(doc, "peptideSock").is_some(), "the bridge socket is on the document");
+        assert!(after.member_ns(doc, "peptideSock").is_some(), "the link socket is on the document");
         assert!(after.member_ns("Controller", "getControlStatus").is_some());
         // a hook in another block reads the document through a public name of the document's
         if after.index_of(doc) != after.index_of("DisclaimerMenu") {

@@ -31,7 +31,7 @@ three folders and copy what is inside into the folder of the same name in your p
 | everything in `entities/` | `library/entities/` |
 | everything in `sprites/` | `library/sprites/` |
 
-Copy the `.meta` files too: they are how FrayTools knows the files. Copy the files, not the folders
+Copy the `.meta` files too: they are how the project knows the files. Copy the files, not the folders
 themselves (on a Mac, dropping a folder on one with the same name replaces it).
 
 **2. Add two entries to your manifest.** Open `library/manifest.json`, find the `"content": [` list, and
@@ -52,14 +52,14 @@ self.exports.trails = [
 match.createCustomApiObject(self.getResource().getContent("trail"), self);
 ```
 
-`move` is the animation's name as FrayTools shows it. `frontBox` is the custom box the trail draws
+`move` is the animation's name as the editor shows it. `frontBox` is the custom box the trail draws
 from, and every move needs one: the trail only ever reads the boxes its own line names, so a custom
 box you use for something else (an item box, say) is never mistaken for a trail's. One line per move,
 with a comma between lines.
 
-**4. Draw the box.** In FrayTools, open the move's animation, add a collision box layer, set its type
+**4. Draw the box.** In the editor, open the move's animation, add a collision box layer, set its type
 to the custom box the move names (**Custom Box B** above), and put a box on every frame that should
-have a trail. keep the name FrayTools gives the layer (`customboxb0` for Custom Box B): the game
+have a trail. keep the name the editor gives the layer (`customboxb0` for Custom Box B): the game
 only reads a custom box layer whose name starts that way.
 
 ![where the box goes](boxes.png)
@@ -88,7 +88,7 @@ show), on a line starting `Trail:`.
 
 | the log says | what to do |
 | --- | --- |
-| `no animation is called "..."` | the `move` name does not match an animation. copy the name from FrayTools exactly |
+| `no animation is called "..."` | the `move` name does not match an animation. copy the name from the editor exactly |
 | `"..." is not a mode` | check the mode's spelling against the table at the top |
 | `"..." is not a setting` | a setting is misspelled (`colour` for `color`, say). the lists below have every name |
 | `"..." names no frontBox` | the move's line needs `frontBox: CollisionBoxType.CUSTOMB` (or whichever custom box it uses). it draws nothing until it has one |
@@ -281,7 +281,7 @@ For moves the basics do not cover. All optional, per move.
 
 | setting | what it does |
 | --- | --- |
-| `frames` | `[first, last]`: draw only on these frames of the move, as FrayTools numbers them. several entries for one move, each with its own frames and colours, give one animation several different trails (a combo with a colour per hit) |
+| `frames` | `[first, last]`: draw only on these frames of the move, as the editor numbers them. several entries for one move, each with its own frames and colours, give one animation several different trails (a combo with a colour per hit) |
 | `tilt` | for a spin seen from the side (the weapon passing in front of the fighter and behind): how tall the spin's circle looks against its width, e.g. `0.3`. the trail is turned in the spin's own plane and squashed back, so it draws a clean flat ellipse and switches between in front and behind at the ellipse's ends. left out, a swing is taken face-on, except between a front box and a behind box: there the two boxes give the tilt themselves (the circle both their far ends lie on) |
 | `spin` | which way a swing turns between two boxes: `1` clockwise, `-1` the other way. left out, it turns the shorter way. set it when the drawn weapon jumps half a turn or more in one frame, where the shorter way is a guess |
 | `shortenWhenHeld` | `true`: the tail closes in by half a frame's worth on every frame the box holds still (for art that holds each pose two frames or more). left out, a held box changes nothing for one frame and then fades |

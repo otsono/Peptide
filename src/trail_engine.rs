@@ -710,6 +710,7 @@ fn game_up(g: &dyn LiveGame, project: &Path, project_dir: &Path, fighter: &str, 
 pub fn live_start(project: &Path, move_name: &str, game: &str, note: &mut dyn FnMut(&str), said: Box<dyn Fn(&str, &str) + Send>) -> Result<String, String> {
     use std::sync::atomic::Ordering;
     let g = live_game(game);
+    live_pause(false);
     let project = std::fs::canonicalize(project).map_err(|e| format!("{}: {e}", project.display()))?;
     let project_dir = project.parent().ok_or("the project has no folder")?.to_path_buf();
     let view = project_view(&project, &project_dir, move_name)?;
@@ -736,6 +737,7 @@ pub fn live_start(project: &Path, move_name: &str, game: &str, note: &mut dyn Fn
     LIVE.store(true, Ordering::SeqCst);
     let (tx, rx) = std::sync::mpsc::channel::<()>();
     if let Ok(mut wake) = LIVE_WAKE.lock() { *wake = Some(tx); }
+    LOOPING.store(true, Ordering::SeqCst);
     std::thread::spawn(move || {
         let alive = || LIVE.load(Ordering::SeqCst) && LIVE_RUN.load(Ordering::SeqCst) == run;
         let mut told = Told { hud: true, boxes: false, foe: 0, mask: 0 };
@@ -842,6 +844,10 @@ pub fn live_start(project: &Path, move_name: &str, game: &str, note: &mut dyn Fn
         if rec.on { let _ = g.end(&mut link); said("roll", "{}"); }
         let _ = g.hold(&mut link, 0);
         if LIVE_REC.load(Ordering::SeqCst) != 0 && LIVE_RUN.load(Ordering::SeqCst) == run { LIVE_REC.store(0, Ordering::SeqCst); }
+        if LIVE_RUN.load(Ordering::SeqCst) == run {
+            LOOPING.store(false, Ordering::SeqCst);
+            if PAUSE_WANT.swap(false, Ordering::SeqCst) { hold_games(true); }
+        }
     });
     Ok(format!("{}|{}", at.0, at.1))
 }
@@ -860,6 +866,30 @@ const LIVE_SCRIPT: &[&str] = &[
 
 /// the loop stops (the game is left as it is, for the next start to use).
 pub fn live_stop() -> bool { LIVE.swap(false, std::sync::atomic::Ordering::SeqCst) }
+
+/// the editor's games held still while nothing of the editor shows them (`true`), or let go on again. the whole
+/// process is stopped where it is, so a game of either engine stops alike, drawing and all, and goes on from the same
+/// frame; anything that is about to use one of them lets it go first.
+static PAUSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Live's loop is still talking to its game (it lets go of what it held as it ends): a hold asked for meanwhile waits for it
+static LOOPING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static PAUSE_WANT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub fn live_pause(on: bool) {
+    use std::sync::atomic::Ordering::SeqCst;
+    if on && LOOPING.load(SeqCst) {
+        PAUSE_WANT.store(true, SeqCst);
+        if LOOPING.load(SeqCst) || !PAUSE_WANT.swap(false, SeqCst) { return; }      // (the loop ended just now: it is held from here)
+    }
+    if !on { PAUSE_WANT.store(false, SeqCst); }
+    hold_games(on);
+}
+fn hold_games(on: bool) {
+    // (let go even when not held from here: a game left stopped by an app that ended mid-way goes on too)
+    if PAUSED.swap(on, std::sync::atomic::Ordering::SeqCst) && on { return; }
+    for dir in [session_dir(), ssf2_dir()] {
+        if let Some(pid) = crate::session::live_pairing(&dir).and_then(|p| p.engine_pid) { crate::platform::hold_process(pid, on); }
+    }
+}
 
 #[cfg(test)]
 mod tests {

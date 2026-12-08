@@ -1,4 +1,4 @@
-//! the stage the editor's Live plays a move on: a FrayTools stage project with one long floor, the
+//! the stage the editor's Live plays a move on: a Fraymakers stage project with one long floor, the
 //! editor's grid as its backdrop, no shadows and an empty script, the two fighters coming in side
 //! by side and the camera kept close on them. it is written out as a project (and packed like any
 //! other) instead of shipped built, so it is always in the form the installed game reads.

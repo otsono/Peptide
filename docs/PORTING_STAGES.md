@@ -319,8 +319,8 @@ publishes, boots and holds the running stage to the plan the converter wrote, by
 stage's own script reports it made. everything below is how to look closer when a gate fails.
 
 ```bash
-# the .fra the engine loads is built by FrayTools, NOT the CLI. always re-export:
-peptide export --project "$(pwd)/stages/<id>/<id>.fraytools"
+# the engine loads the published .fra, not the converter's output. always re-pack:
+peptide pack --project "$(pwd)/stages/<id>/<id>.fraytools"
 FRAY_STAGE=<id> peptide session --char mario,mario
 ```
 

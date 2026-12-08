@@ -41,7 +41,7 @@ trap cleanup EXIT INT TERM
 printf '1420350' > "$APPID"
 "$ROOT/build/release/peptide" "$BOOT" "$CONN" connect "$PORT" "$TOK" >/dev/null 2>&1
 
-# 3. Start the loopback bridge and queue the command.
+# 3. Start the loopback link and queue the command.
 ( printf '%s\n' "$CMD"; sleep "$SECS" ) | "$ROOT/build/release/peptide" serve --port "$PORT" --token "$TOK" &
 BR=$!
 sleep 0.7
