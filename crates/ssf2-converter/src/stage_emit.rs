@@ -10,7 +10,7 @@
 //!     scripts/stage/<id>Script.hx (+ .meta)
 //!     scripts/stage/<id>StageStats.hx (+ .meta)
 //! ```
-//! The `.entity` is the normalized FrayTools graph (symbols + keyframes + layers +
+//! The `.entity` is the normalized entity graph (symbols + keyframes + layers +
 //! one `stage` animation) reversed from the public `Fraymakers/stage-template`:
 //! COLLISION_BOX death/camera boxes, LINE_SEGMENT floor + soft platforms,
 //! ENTRANCE/RESPAWN points, and an IMAGE layer carrying the stage sprite (the SSF2
@@ -28,7 +28,7 @@ use crate::emit::stage_tables::{BootAt, BootCamBg, BootDraw, BootElement, BootFo
 use crate::uuid_gen::det_uuid;
 
 /// Emit the FM stage package for `model` under `out_root/<id>/`. Returns the
-/// project dir and the `.fraytools` path (for the FrayTools publish step).
+/// project dir and the `.fraytools` path (for the publish step).
 
 /// The one conversion for a per-frame SPEED, shared by everything that moves.
 ///
@@ -114,7 +114,7 @@ pub fn emit_stage(model: &StageModel, out_root: &Path) -> Result<(PathBuf, PathB
     let lib = dir.join("library");
     // the library is fully converter-generated: start clean so renamed content (a hazard id
     // derived from its class, an element id from its symbol) doesn't leave a stale generation
-    // behind that FrayTools would bundle alongside the new one.
+    // behind that the editor would bundle alongside the new one.
     if lib.exists() { std::fs::remove_dir_all(&lib).context("clean library")?; }
     std::fs::create_dir_all(lib.join("entities")).context("mkdir entities")?;
     std::fs::create_dir_all(lib.join("scripts").join("stage")).context("mkdir scripts/stage")?;
@@ -4380,7 +4380,7 @@ fn build_element_layers(
 ///
 /// A backdrop element is rasterised whole on every frame, so an element that is a large static
 /// picture with one small thing moving in it costs the full canvas per frame. Clocktown's town
-/// backdrop is 623 distinct 739x437 frames -- 160MB, and FrayTools could not publish it at all --
+/// backdrop is 623 distinct 739x437 frames -- 160MB, and it could not be published at all --
 /// while only a ~259x258 patch of it ever changes.
 ///
 /// So: frame 0 is emitted once as a full-canvas plate, and the animation is emitted cropped to the

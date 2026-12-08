@@ -534,7 +534,7 @@ pub fn await_live(
 ///
 /// Split out from [`await_animation`] because the two live drivers reach the engine
 /// differently: the `DebugTarget` path calls `char_anim` and gets the reply back
-/// inline, while `bridge::serve` hands its socket reader to a printing thread and has
+/// inline, while `engine_link::serve` hands its socket reader to a printing thread and has
 /// to pick replies off a channel. Only the sampling differs; the decision about when
 /// an animation is done must not.
 /// How long the clock may sit on the same frame before the watch calls it stalled.
@@ -595,7 +595,7 @@ pub fn watch_animation(
 
 /// Frames the Fraymakers engine has PUSHED since the last `record`.
 ///
-/// The exact counterpart of `ssf2_bridge::FRAMES`. Both engines now emit `FRAME:` per frame
+/// The exact counterpart of `ssf2_link::FRAMES`. Both engines now emit `FRAME:` per frame
 /// and the host buffers it, so `trace` reads the same shape from either one and a timing
 /// comparison isn't comparing two different measurements.
 static FM_FRAMES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
@@ -610,7 +610,7 @@ pub fn fm_frames_clear() { FM_FRAMES.lock().unwrap().clear(); }
 pub fn fm_frames_take() -> Vec<String> { FM_FRAMES.lock().unwrap().clone() }
 
 /// The ONE rendering of each host-computed result, shared by every driver and both
-/// engines. These strings previously existed in three files (bridge.rs's serve loop, the
+/// engines. These strings previously existed in three files (engine_link.rs's serve loop, the
 /// Fraymakers target, the SSF2 target) and could drift apart — which is exactly how `tree`
 /// ended up answering "SSF2-only" through one path and working through another.
 /// One object on a stage, as BOTH engines describe it.

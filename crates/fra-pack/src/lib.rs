@@ -1,7 +1,6 @@
-//! The package the engine loads, built from a project's library held in memory: what
-//! FrayTools' "Publish All" produces. The library comes from the files on disk (`peptide
-//! pack`) or from what FrayTools hands a publish plugin (the WebAssembly build), and the same
-//! code turns either into the same bytes.
+//! The package the engine loads, built from a project's library held in memory. The library
+//! comes from the files on disk (`peptide pack`), and the same library always turns into the
+//! same bytes.
 //!
 //! The package is one file: a big-endian length, a JSON header, then the binary blobs the
 //! header points at (spritesheets, audio) by offset from the end of the header. Scripts,

@@ -16,7 +16,7 @@ use std::time::Duration;
 
 use crate::debug_target::DebugTarget;
 use crate::interpreter::SpawnArgs;
-use crate::ssf2_bridge::request;
+use crate::ssf2_link::request;
 
 const T: Duration = Duration::from_secs(4);
 
@@ -34,19 +34,19 @@ impl Ssf2Target {
 
     /// Run script text in the interpreter inside the game (the same language the other engine
     /// runs), after giving it `commands.hsx` once per connection. A line break travels as
-    /// \x01 both ways: the bridge's protocol is one line.
+    /// \x01 both ways: the link's protocol is one line.
     fn script(&self, src: &str) -> Result<String> {
         use std::sync::atomic::Ordering;
         let send = |s: &str| -> Result<String> {
             Ok(self.op(&format!("EV\t{}", s.replace('\t', " ").replace('\n', "\u{1}")))?.replace('\u{1}', "\n"))
         };
-        if !crate::ssf2_bridge::SCRIPT_LOADED.load(Ordering::Relaxed) {
+        if !crate::ssf2_link::SCRIPT_LOADED.load(Ordering::Relaxed) {
             let r = send(&format!("ENGINE = \"ssf2\"; HOOKS = {};\n{}\n{}", crate::injections::hooks_on(), crate::read_asset("commands.hsx"),
                 crate::injections::wrappers::script("ssf2", &[])))?;
             if r.starts_with("ERR") {
                 return Err(anyhow!("commands.hsx did not load: {r}"));
             }
-            crate::ssf2_bridge::SCRIPT_LOADED.store(true, Ordering::Relaxed);
+            crate::ssf2_link::SCRIPT_LOADED.store(true, Ordering::Relaxed);
             for why in crate::injections::overrides_left_out().into_iter().chain(crate::injections::too_new()).chain(crate::injections::native_parts::unknown("ssf2")) {
                 let _ = send(&format!("__injectionError = {why:?};"));
             }
@@ -380,7 +380,7 @@ impl Ssf2Target {
     }
 }
 
-/// Set while a line the interpreter refused is being tried on the bridge's own walk.
+/// Set while a line the interpreter refused is being tried on the link's own walk.
 static WALKING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 impl DebugTarget for Ssf2Target {
@@ -406,8 +406,8 @@ impl DebugTarget for Ssf2Target {
 
         // a line is script, run by the interpreter inside the game: the same language and the
         // same names as the other engine (`commands.hsx`). what it cannot reach (a member
-        // outside the public names, a call the bridge has a verb for) falls through to the
-        // bridge's own walk below. `PEPTIDE_SSF2_WALK=1` skips the interpreter.
+        // outside the public names, a call the link has a verb for) falls through to the
+        // link's own walk below. `PEPTIDE_SSF2_WALK=1` skips the interpreter.
         if std::env::var_os("PEPTIDE_SSF2_WALK").is_none() && !WALKING.load(std::sync::atomic::Ordering::Relaxed)
             && !expr.contains(".updateHitboxStats(") {
             match self.script(expr) {
@@ -428,7 +428,7 @@ impl DebugTarget for Ssf2Target {
         }
 
         // Multi-statement line (`stmt; stmt; …`, e.g. the `reset` macro): SSF2's
-        // reflection bridge runs one navigation at a time, so drive each statement
+        // reflection link runs one navigation at a time, so drive each statement
         // separately and join the replies, instead of the `;`-joined hscript line FM
         // forwards whole. (A single statement has no top-level `;` and falls through.)
         let stmts = split_top_level(expr, ';');
@@ -606,7 +606,7 @@ impl DebugTarget for Ssf2Target {
         anyhow::bail!("ssf2 could not capture a frame: {}", reply.trim())
     }
 
-    /// SSF2's camera, driven through the reflection bridge's `CAM` root verb (the camera is
+    /// SSF2's camera, driven through the reflection link's `CAM` root verb (the camera is
     /// behind a static accessor, so it is not reachable by navigating the display list).
     ///
     /// The modes are the same three concepts Fraymakers has, so the command's names map onto
@@ -651,7 +651,7 @@ impl DebugTarget for Ssf2Target {
     /// a spare slot (exist=false, null character); this finds it, loads the dummy's stats
     /// (Stats.getStats, what the Character ctor reads), then the ADDCHAR verb fills the slot
     /// and constructs the Character live (self-registering into the match). Returns the
-    /// engine reply (ADDCHAR surfaces any engine-side error via the bridge).
+    /// engine reply (ADDCHAR surfaces any engine-side error via the link).
     fn add_character(&mut self) -> Result<String> {
         let ch = "sandbag";
         // find the first reserved/empty slot (character is null) in PlayerSettings
@@ -719,17 +719,17 @@ impl DebugTarget for Ssf2Target {
     /// damage, so the window is opened, the input played, and the frames read back whole.
     fn hit_trace(&mut self, idx: usize, frames: u32, masks: &[u32])
         -> Result<Option<Vec<crate::debug_target::HitState>>> {
-        crate::ssf2_bridge::frames_clear();
+        crate::ssf2_link::frames_clear();
         if !masks.is_empty() { let _ = self.seq(masks); }
         // wait on the engine's own clock: the stream itself says how far it has got
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
         loop {
             let _ = self.eval_quiet("match.characterCount()"); // pump the socket
-            let n = crate::ssf2_bridge::frames_take().len();
+            let n = crate::ssf2_link::frames_take().len();
             if n as u32 > frames || std::time::Instant::now() > deadline { break; }
             crate::session::frame_wait(1, std::time::Duration::from_millis(100));
         }
-        let pushed = crate::ssf2_bridge::frames_take();
+        let pushed = crate::ssf2_link::frames_take();
         if pushed.is_empty() { return Ok(None); } // no recorder in this build: fall back to polling
         // every line names the character it describes, so the window is that character's frames
         Ok(Some(pushed.iter().filter_map(|l| {
@@ -751,7 +751,7 @@ impl DebugTarget for Ssf2Target {
     }
 
     fn record(&mut self, on: bool) -> Result<String> {
-        if on { crate::ssf2_bridge::frames_clear(); }
+        if on { crate::ssf2_link::frames_clear(); }
         Ok(crate::debug_target::fmt_record(on))
     }
 
@@ -768,7 +768,7 @@ impl DebugTarget for Ssf2Target {
         let _ = self.eval_quiet("match.characterCount()");
         // the driven fighter's frames only: every fighter's recorder pushes on the same
         // socket, and two streams read together alternate a run for each of them every frame
-        let pushed: Vec<String> = crate::ssf2_bridge::frames_take().into_iter()
+        let pushed: Vec<String> = crate::ssf2_link::frames_take().into_iter()
             .filter(|l| all || l.split('|').nth(9).is_none_or(|t| t.trim() == "0"))
             .collect();
         if raw { return Ok(crate::debug_target::fmt_trace_raw(&pushed)); }
@@ -855,7 +855,7 @@ impl Ssf2Target {
     }
 
     /// tune on SSF2: `<player>` + the `updateHitboxStats(...)` arg text
-    /// `<move>, { stat: val, … })`. Navigates the bridge's `peptideCur` to the player's
+    /// `<move>, { stat: val, … })`. Navigates the link's `peptideCur` to the player's
     /// Character, then for each stat sends a TUNE verb that mutates stored attack box 0 of
     /// the named move (SSF2 addresses attacks by move name, not a flat hitbox index).
     fn eval_tune(&self, player: &str, args: &str) -> Result<String> {
@@ -1085,7 +1085,7 @@ impl Ssf2Target {
         // Fraymakers is already the only mode on SSF2. Same engine-subset parity as assists
         // being Fraymakers-only and stamina being SSF2-only. We accept it and ignore it.
         let _ = args.force_versus;
-        crate::ssf2_bridge::anim_reset();
+        crate::ssf2_link::anim_reset();
         // Stage: caller-supplied, else the configured SSF2 stage (parity with how
         // Fraymakers resolves its stage from config — names differ per engine).
         let stage = args.stage.clone()

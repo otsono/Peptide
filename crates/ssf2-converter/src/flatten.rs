@@ -49,7 +49,7 @@ pub type Pose = [f64; 8];
 /// where a tween puts a picture's corner part of the way (`t`) from one pose to the next: it turns
 /// about its pivot by the eased turn, and the pivot moves in a straight line between where it is
 /// on the two poses. the packer expands a tween by the same steps (`fra_pack::tweened_position`),
-/// as FrayTools previews it; worked in y-up space, angles counter-clockwise
+/// as the editor previews it; worked in y-up space, angles counter-clockwise
 pub fn tweened_corner(a: &Pose, b: &Pose, t: f64) -> (f64, f64) {
     let lerp = |p: f64, q: f64| p + (q - p) * t;
     let pivot_at = |o: (f64, f64), p: (f64, f64), deg: f64| -> (f64, f64) {

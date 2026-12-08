@@ -46,7 +46,7 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
-# Reap any killable stale engine/bridge from a prior run BEFORE launching a fresh one
+# Reap any killable stale engine/link from a prior run BEFORE launching a fresh one
 # (sequential runs only; wedged U-state orphans can't be reaped but consume nothing).
 end_matching "$ENGINE _conn.dat"
 end_matching 'peptide serve'

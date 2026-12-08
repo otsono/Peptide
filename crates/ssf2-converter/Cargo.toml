@@ -65,11 +65,6 @@ path = "src/bin/check_shape_bitmap.rs"
 required-features = ["dev-tools"]
 
 [[bin]]
-name = "compare_boxes"
-path = "src/bin/compare_boxes.rs"
-required-features = ["dev-tools"]
-
-[[bin]]
 name = "decompile_main_iinit"
 path = "src/bin/decompile_main_iinit.rs"
 required-features = ["dev-tools"]

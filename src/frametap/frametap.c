@@ -9,6 +9,8 @@
 #include <OpenGL/CGLIOSurface.h>
 #include <IOSurface/IOSurface.h>
 #include <CoreFoundation/CoreFoundation.h>
+#include <objc/runtime.h>
+#include <objc/message.h>
 #include <notify.h>
 #include <time.h>
 #include <sys/mman.h>
@@ -56,6 +58,24 @@ static int ensure(int w, int h) {
     return 1;
 }
 
+// with $PEPTIDE_FRAMETAP_HIDE set the game is seen only in Peptide: its windows are made see-through and let the
+// pointer through, and it keeps out of the Dock and the app switcher (it still runs and draws, and is driven from Peptide)
+typedef id (*msg_id)(id, SEL); typedef void (*msg_dbl)(id, SEL, double); typedef void (*msg_bool)(id, SEL, signed char);
+typedef void (*msg_long)(id, SEL, long); typedef id (*msg_at)(id, SEL, unsigned long); typedef unsigned long (*msg_ul)(id, SEL); typedef double (*msg_rd)(id, SEL);
+static void hide_windows(void) {
+    static int policy; if (!getenv("PEPTIDE_FRAMETAP_HIDE")) return;
+    id app = ((msg_id)objc_msgSend)((id)objc_getClass("NSApplication"), sel_registerName("sharedApplication")); if (!app) return;
+    if (!policy) { policy = 1; ((msg_long)objc_msgSend)(app, sel_registerName("setActivationPolicy:"), 1); }
+    id wins = ((msg_id)objc_msgSend)(app, sel_registerName("windows")); unsigned long n = wins ? ((msg_ul)objc_msgSend)(wins, sel_registerName("count")) : 0;
+    for (unsigned long i = 0; i < n; i++) {
+        id w = ((msg_at)objc_msgSend)(wins, sel_registerName("objectAtIndex:"), i);
+        if (((msg_rd)objc_msgSend)(w, sel_registerName("alphaValue")) == 0.0) continue;
+        ((msg_dbl)objc_msgSend)(w, sel_registerName("setAlphaValue:"), 0.0);
+        ((msg_bool)objc_msgSend)(w, sel_registerName("setIgnoresMouseEvents:"), 1);
+        ((msg_bool)objc_msgSend)(w, sel_registerName("setHasShadow:"), 0);
+    }
+}
+
 static void tap_swap(SDL_Window *win) {
     int w = 0, h = 0;
     if (CGLGetCurrentContext()) {
@@ -69,6 +89,7 @@ static void tap_swap(SDL_Window *win) {
                 glFlush();
                 info->frames++; info->copy_ns += now_ns() - t0; info->last_ns = now_ns();
                 notify_post("peptide.frametap");   // (Peptide wakes on this rather than looking at the file over and over)
+                if (info->frames % 30 == 1) hide_windows();   // (now and then: a window the game makes later is hidden too)
             }
             glBindFramebuffer(GL_READ_FRAMEBUFFER, rd); glBindFramebuffer(GL_DRAW_FRAMEBUFFER, dr); glBindTexture(GL_TEXTURE_RECTANGLE, tx);
         }
