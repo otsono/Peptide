@@ -820,7 +820,7 @@ fn send_told(payload: &str, proxy: &EventLoopProxy<Ev>) {
 fn injections_json() -> serde_json::Value {
     serde_json::Value::Array(crate::injections::installed().iter().map(|s| serde_json::json!({
         "id": s.id, "name": s.name, "version": s.version, "author": s.author, "category": s.category,
-        "description": s.description, "engines": s.engines, "changes_match": s.changes_match,
+        "description": s.description, "engines": s.engines, "online_safe": s.online_safe.json(),
         "built_in": s.built_in, "needs_newer": crate::injections::too_old_for(&s.needs_peptide).unwrap_or_default(),
         "needs_peptide": s.needs_peptide, "on_by_default": s.on_by_default, "adds": s.adds(),
         "files": s.file_names(), "native": s.native,
@@ -841,7 +841,7 @@ fn send_listed_injections(proxy: &EventLoopProxy<Ev>) {
         let (rows, error) = match crate::injections::fetch_index() {
             Ok(listed) => (listed.iter().map(|l| serde_json::json!({
                 "id": l.id, "name": l.name, "version": l.version, "author": l.author, "category": l.category,
-                "description": l.description, "engines": l.engines, "changes_match": l.changes_match,
+                "description": l.description, "engines": l.engines, "online_safe": l.online_safe.json(),
                 "needs_newer": crate::injections::too_old_for(&l.needs_peptide).unwrap_or_default(),
                 "needs_peptide": l.needs_peptide, "adds": l.adds, "files": l.file_names(),
             })).collect(), String::new()),
@@ -1093,7 +1093,7 @@ fn handle_screen_verb(verb: &str, proxy: &EventLoopProxy<Ev>) {
                 let call = match what { "rec" => "onTrailRec", "roll" => "onTrailRoll", _ => "onTrailNote" };
                 let _ = px2.send_event(Ev::Js(format!("window.{call} && {call}({})", js_str(m))));
             });
-            let said = crate::trail_engine::live_start(std::path::Path::new(project), name, req["game"].as_str().unwrap_or(""), &mut note, each);
+            let said = crate::trail_engine::live_start(std::path::Path::new(project), name, &mut note, each);
             let _ = px.send_event(Ev::Js(match said {
                 Ok(_) => format!("window.onTrailLive && onTrailLive(true, {})", js_str(name)),
                 Err(e) => format!("window.onTrailLive && onTrailLive(false, {})", js_str(&e)),

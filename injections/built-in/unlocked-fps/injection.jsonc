@@ -3,12 +3,12 @@
 {
   "id": "unlocked-fps",
   "name": "Unlocked FPS",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "author": "otsono",
   "category": "Display",
   "description": "Draws the game above 60 FPS on high refresh displays by interpolating motion between ticks. Adds about 17 ms of input delay (one tick).\n> [!WARNING] May cause motion sickness. Turn it off if you feel unwell.",
   "engines": ["fraymakers"],
-  "changes_match": false,
+  "online_safe": true,
   "scripts": ["main.hsx"],
   "native": ["draw-objects-between-ticks", "fps-limiter-fix"]
 }

@@ -3,6 +3,44 @@
 use std::path::{Path, PathBuf};
 
 
+/// whether an injection can be on in an online match against someone who does not have it
+/// (the manifest's `online_safe`)
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum OnlineSafe {
+    /// `true`: fine against anyone
+    Yes,
+    /// `"fallback"`: fine against anyone, and only does its work when every player has it
+    Fallback,
+    /// `false`: a match falls out of step unless every player has it, so matchmaking is off
+    No,
+}
+
+impl OnlineSafe {
+    /// `online_safe` as a manifest or the index gives it. a manifest that only has the older
+    /// `changes_match` reads as its opposite, and one with neither is not safe online.
+    pub fn of(v: &serde_json::Value) -> Result<Self, String> {
+        match v.get("online_safe") {
+            Some(serde_json::Value::Bool(true)) => Ok(Self::Yes),
+            Some(serde_json::Value::Bool(false)) => Ok(Self::No),
+            Some(serde_json::Value::String(s)) if s == "fallback" => Ok(Self::Fallback),
+            Some(other) => Err(format!("online_safe is {other}: it is true, false or \"fallback\"")),
+            None => Ok(match v.get("changes_match").and_then(|x| x.as_bool()) {
+                Some(false) => Self::Yes,
+                _ => Self::No,
+            }),
+        }
+    }
+
+    /// how a manifest writes it
+    pub fn json(self) -> serde_json::Value {
+        match self {
+            Self::Yes => true.into(),
+            Self::Fallback => "fallback".into(),
+            Self::No => false.into(),
+        }
+    }
+}
+
 pub struct Injection {
     pub id: String,
     pub name: String,
@@ -11,7 +49,7 @@ pub struct Injection {
     pub category: String,
     pub description: String,
     pub engines: Vec<String>,
-    pub changes_match: bool,
+    pub online_safe: OnlineSafe,
     pub scripts: Vec<(String, String)>,
     /// the pictures it draws with (`draw.image`): each a PNG file of its folder, by name, and
     /// where that file is
@@ -263,7 +301,7 @@ pub fn read(dir: &Path) -> Result<Injection, String> {
         category: if s("category").is_empty() { "Other".into() } else { s("category") },
         description: s("description"),
         engines,
-        changes_match: v.get("changes_match").and_then(|x| x.as_bool()).unwrap_or(false),
+        online_safe: OnlineSafe::of(&v)?,
         scripts,
         images,
         sounds,

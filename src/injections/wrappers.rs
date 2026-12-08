@@ -53,6 +53,8 @@ const FRAYMAKERS: &[Wrapper] = &[
         sets: false,
         always: None,
     },
+    // how wide the screen a script draws on is, in the units it draws in
+    Wrapper { name: "getScreenWidth", class: "pxf.util.Config", path: &[Get("app"), Get("nativeWidth")], sets: false, always: None },
 ];
 
 const SSF2_MAIN: &str = "com.mcleodgaming.ssf2.Main";

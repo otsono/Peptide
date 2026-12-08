@@ -1,80 +1,49 @@
 // a name tag and a marker over each fighter's head, and a line in the corner of the screen.
-//
-// `draw.text` and `draw.image` put something at a place in the world, so it moves with the
-// camera like a fighter does; `draw.screenText` puts it at a place on the screen, where it
-// stays. each gives back the thing drawn, which is moved by setting its x and y.
+// draw.text and draw.image draw in the world, so they move with the camera like a fighter
+// does. draw.screenText draws on the screen, where it stays.
 
-var TAG_COLOR = 0xFFFFFF;
 // how far above a fighter's feet things sit. the two games draw fighters at different sizes
 #if fraymakers
 var TAG_ABOVE_FEET = 120;
 var MARKER_ABOVE_FEET = 104;
 #else
-var TAG_ABOVE_FEET = 78;
-var MARKER_ABOVE_FEET = 62;
+var TAG_ABOVE_FEET = 102;
+var MARKER_ABOVE_FEET = 84;
 #end
-var TAG_LEFT_OF_CENTER = 12; // so the tag is roughly centered over the fighter
+var MARKER_WIDTH = 24;   // marker.png's own width
 
-var MARKER_PICTURE = "marker.png";   // a file of this injection (injection.jsonc, "images")
-var MARKER_HALF_WIDTH = 12;
+var tags = [];
+var markers = [];
+var corner = null;
 
-var CORNER_COLOR = 0xFFE066;
-var CORNER_X = 12;
-var CORNER_Y = 12;
-var CORNER_TEXT = "name tags on";
-
-var tags = [];       // one per fighter, in player order
-var markers = [];    // the same, for the marker under each tag
-var corner = null;   // the line in the corner of the screen
-
-function removeDrawings() {
-  var i = 0;
-  while (i < tags.length) {
-    draw.remove(tags[i]);
-    draw.remove(markers[i]);
-    i += 1;
-  }
+// a tag and a marker for each fighter, made again whenever the fighters change
+function remake(fighters) {
+  for (tag in tags) draw.remove(tag);
+  for (marker in markers) draw.remove(marker);
   draw.remove(corner);
   tags = [];
   markers = [];
-  corner = null;
-}
-
-function makeDrawings(fighters) {
-  var i = 0;
-  while (i < fighters.length) {
-    tags.push(draw.text(fighters[i].getX(), fighters[i].getY(), "P" + (i + 1), TAG_COLOR));
-    markers.push(draw.image(fighters[i].getX(), fighters[i].getY(), MARKER_PICTURE));
-    i += 1;
+  for (i in 0...fighters.length) {
+    tags.push(draw.text(0, 0, "P" + (i + 1), 0xFFFFFF));
+    markers.push(draw.image(0, 0, "marker.png"));
   }
-  corner = draw.screenText(CORNER_X, CORNER_Y, CORNER_TEXT, CORNER_COLOR);
+  corner = draw.screenText(12, 12, "name tags on", 0xFFE066);
 }
-
-function followFighters(fighters) {
-  var i = 0;
-  while (i < fighters.length) {
-    if (tags[i] != null) {
-      tags[i].x = fighters[i].getX() - TAG_LEFT_OF_CENTER;
-      tags[i].y = fighters[i].getY() - TAG_ABOVE_FEET;
-    }
-    if (markers[i] != null) {
-      markers[i].x = fighters[i].getX() - MARKER_HALF_WIDTH;
-      markers[i].y = fighters[i].getY() - MARKER_ABOVE_FEET;
-    }
-    i += 1;
-  }
-}
-
-// a new match starts clean
-Peptide.addEventListener(PeptideEvent.MATCH_STARTED, function(event) {
-  removeDrawings();
-});
 
 Peptide.addEventListener(PeptideEvent.TICK_START, function(event) {
   var fighters = getCharacters();
-  if (tags.length != fighters.length) {
-    removeDrawings();
-    makeDrawings(fighters);
+  if (tags.length != fighters.length) remake(fighters);
+  for (i in 0...fighters.length) {
+    var x = fighters[i].getX();
+    var y = fighters[i].getY();
+    tags[i].x = x - tags[i].textWidth / 2;
+    tags[i].y = y - TAG_ABOVE_FEET;
+    markers[i].x = x - MARKER_WIDTH / 2;
+    markers[i].y = y - MARKER_ABOVE_FEET;
   }
-  followFighters(fighters);
+});
+
+// a new match has cleared what was drawn
+Peptide.addEventListener(PeptideEvent.MATCH_STARTED, function(event) {
+  tags = [];
 });

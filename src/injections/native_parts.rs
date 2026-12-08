@@ -26,12 +26,24 @@ pub struct NativePart {
     off: Option<&'static str>,
 }
 
-/// a rollback whose inputs were guessed right is not replayed, and a sound a rollback replays
-/// carries on.
+/// a rollback whose inputs were guessed right is not replayed.
 pub const ROLLBACK_IMPROVEMENTS: &str = "rollback-improvements";
-/// every packet of an online match's inputs repeats more earlier frames, so lost packets are
-/// covered sooner on the other side.
-pub const ROLLBACK_PACKET_HISTORY: &str = "rollback-packet-history";
+/// a sound a rollback replays carries on from where it was instead of starting over. more than
+/// one injection may name it.
+pub const ROLLBACK_AUDIO: &str = "rollback-audio";
+/// an online match that has lost inputs asks for them after a few ticks, not after about three
+/// seconds. it is the game's own request, so a player without it answers.
+pub const ROLLBACK_RESEND: &str = "rollback-resend";
+
+/// every packet of inputs ends with the frame this side holds everyone's inputs up to, and once
+/// every other player sends that too, a packet carries every frame since the oldest of theirs
+/// (between the game's own amount and the prediction limit's worth). an unpatched game reads
+/// past the four bytes; with one in the match, packets are what they would be without this.
+pub const ROLLBACK_ACKS: &str = "rollback-acks";
+
+/// the match works out whether it is behind the other players on every tick, not only once it
+/// has stopped to wait for them, so a drift is caught up while it is small.
+pub const ROLLBACK_TIME_SYNC: &str = "rollback-time-sync";
 /// where every object stood on its last two ticks, drawn between them on each frame. hundreds
 /// of objects a tick is too many calls for a script, so this half of unlocked fps is here and
 /// the rest (the camera, the pace) is script.
@@ -48,14 +60,17 @@ pub const MORE_HSCRIPT_ERRORS: &str = "more-hscript-errors";
 pub const ENGINE_SLOWDOWN_FIXES: &str = "engine-slowdown-fixes";
 
 /// the game's online matchmaking is switched off: its entry in the online menu is greyed out
-/// and does nothing. Peptide asks for this itself whenever an injection that changes the match
+/// and does nothing. Peptide asks for this itself whenever an injection that is not safe online
 /// is on, so a match that would fall out of step with a stranger's cannot be started. a lobby
 /// with people you chose is left alone.
 pub const NO_MATCHMAKING: &str = "no-matchmaking";
 
 const NATIVE_PARTS: &[NativePart] = &[
     NativePart { name: ROLLBACK_IMPROVEMENTS, setting: "PEPTIDE_ROLLBACK_IMPROVEMENTS", on: Some("1"), off: None },
-    NativePart { name: ROLLBACK_PACKET_HISTORY, setting: "PEPTIDE_ROLLBACK_PACKET_HISTORY", on: Some("1"), off: None },
+    NativePart { name: ROLLBACK_AUDIO, setting: "PEPTIDE_ROLLBACK_AUDIO", on: Some("1"), off: None },
+    NativePart { name: ROLLBACK_RESEND, setting: "PEPTIDE_ROLLBACK_RESEND", on: Some("1"), off: None },
+    NativePart { name: ROLLBACK_ACKS, setting: "PEPTIDE_ROLLBACK_ACKS", on: Some("1"), off: None },
+    NativePart { name: ROLLBACK_TIME_SYNC, setting: "PEPTIDE_ROLLBACK_TIME_SYNC", on: Some("1"), off: None },
     NativePart { name: DRAW_OBJECTS_BETWEEN_TICKS, setting: "PEPTIDE_SMOOTH_OBJECTS", on: Some("1"), off: None },
     NativePart { name: FPS_LIMITER_FIX, setting: "PEPTIDE_FPS_LIMITER_FIX", on: Some("1"), off: None },
     NativePart { name: NO_MATCHMAKING, setting: "PEPTIDE_NO_MATCHMAKING", on: Some("1"), off: None },
@@ -74,10 +89,10 @@ fn names(injections: &[Injection], part: &str) -> bool {
     injections.iter().any(|injection| injection.native.iter().any(|asked| asked == part))
 }
 
-/// Whether an injection of this launch changes what a match computes: with one on, the game
-/// is kept out of matchmaking.
-pub fn changes_the_match(engine: &str) -> bool {
-    enabled(engine).iter().any(|injection| injection.changes_match)
+/// Whether an injection of this launch is not safe against an opponent who does not have it:
+/// with one on, the game is kept out of matchmaking.
+pub fn not_safe_online(engine: &str) -> bool {
+    enabled(engine).iter().any(|injection| injection.online_safe == super::manifest::OnlineSafe::No)
 }
 
 /// Set every part's setting from the injections that are on. `only_on` leaves a setting that
