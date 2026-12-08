@@ -208,7 +208,7 @@ fn historical_plan_docs_carry_status_banner() {
 }
 
 // ───────────────────────────────────────────────────────────────────────────
-// Compliance trip-wire: no Fraymakers/FrayTools engine-internal symbol names in
+// Compliance trip-wire: no Fraymakers engine-internal symbol names in
 // the tracked docs.
 //
 // At Team Fray's request, the tracked docs must not name specific
@@ -268,7 +268,7 @@ fn no_engine_internals_in_tracked_docs() {
 
     if !failures.is_empty() {
         panic!(
-            "\nCompliance trip-wire: {} tracked doc(s) name Fraymakers/FrayTools \
+            "\nCompliance trip-wire: {} tracked doc(s) name Fraymakers \
              engine internals:\n{}\n\n\
              At Team Fray's request the tracked docs must not name specific \
              non-hscript engine classes/functions/fields or document the engine symbol \

@@ -122,7 +122,6 @@ SAMPLE_CHARS = ["sandbag", "mario", "zelda", "link", "samus", "kirby", "pikachu"
 # ones (21MB).
 ASSET_BUDGET_IMAGES = 4000
 ASSET_BUDGET_BYTES = 250 * 1024 * 1024
-EXPORT_TIMEOUT_MS = int(os.environ.get("EXPORT_TIMEOUT", 2400000))
 CONVERT_TIMEOUT_S = 2400
 
 # the client's move vocabulary (src/interpreter.rs MOVES), minus the two that are not moves
@@ -2019,13 +2018,8 @@ def c_convert(ctx, r):
 
 
 def publish(project, r):
-    """the package, built in-process by `peptide pack` (FrayTools is not involved); `--fraytools`
-    drives FrayTools' own publish instead, for checking the two agree."""
-    if os.environ.get("PEPTIDE_PUBLISH") == "fraytools":
-        code, out, secs = run([BIN, "export", "--project", project, "--timeout", str(EXPORT_TIMEOUT_MS)],
-                              EXPORT_TIMEOUT_MS / 1000 + 120)
-    else:
-        code, out, secs = run([BIN, "pack", "--project", project], 300)
+    """the package, built in-process by `peptide pack`."""
+    code, out, secs = run([BIN, "pack", "--project", project], 300)
     r.evidence["seconds"] = round(secs, 1)
     if code != 0:
         r.fail(f"publish failed: {out.strip().splitlines()[-1][:140] if out.strip() else 'no output'}")

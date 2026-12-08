@@ -73,7 +73,7 @@ fn zelda_ssf_emits_one_merged_project() {
     assert!(!lib.join("costumes.palettes2").exists(),         "the old malformed .palettes2 name must NOT be emitted");
     // Palette previews are CHAR-PREFIXED (not palette_preview.png{N}) so the two
     // chars' previews don't collide on base filename in the shared sprites/ dir —
-    // FrayTools derives a sprite GUID from its path, so a shared base name collided.
+    // the editor derives a sprite GUID from its path, so a shared base name collided.
     let sprites = project.join("library/sprites");
     assert!(sprites.join("zelda_palette_preview.png").exists(), "zelda palette preview must exist");
     assert!(sprites.join("sheik_palette_preview.png").exists(), "sheik palette preview must exist");

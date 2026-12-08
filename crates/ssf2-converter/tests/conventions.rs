@@ -88,7 +88,7 @@ fn no_per_engine_branching_in_rust() {
 
 // ───────────────────────────────────────────────────────────────────────────
 // Compliance trip-wire #2: no engine-internal symbol names (or RE'd engine
-// code-line refs) in `.rs` COMMENTS, for either engine -- Fraymakers/FrayTools
+// code-line refs) in `.rs` COMMENTS, for either engine -- Fraymakers
 // (HashLink) and SSF2 (the AVM2 engine RE'd from SSF2.swf).
 //
 // This is the comment-side companion to `doc_freshness.rs ::
@@ -317,7 +317,7 @@ fn no_engine_internals_in_code_comments() {
 
     assert!(
         hits.is_empty(),
-        "\n{} code comment(s) name a Fraymakers/FrayTools engine internal or cite an \
+        "\n{} code comment(s) name a Fraymakers engine internal or cite an \
          engine code line:\n{}\n\n\
          Describe the behavior, not the engine symbol. The symbol map lives only in the \
          patcher source (src/manifest.rs, connect_edit in src/main.rs, src/bin/ RE tools); \

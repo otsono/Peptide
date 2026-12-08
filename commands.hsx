@@ -30,7 +30,7 @@
 //   extendGet / extendSet           the same for a member read or written
 //   raw(o, name) / rawSet(o, name, v)  a member by its own name
 //   __each                          called before every line: the live names are bound there
-// a line it cannot run (a member outside the public names) falls through to the bridge's own
+// a line it cannot run (a member outside the public names) falls through to the link's own
 // walk (src/ssf2_target.rs).
 
 if (ENGINE == "fraymakers") {

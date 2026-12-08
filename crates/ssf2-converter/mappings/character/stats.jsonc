@@ -71,7 +71,7 @@
   //   jumpStartup        -> (internal only — jump-squat frame count, not an FM stat)
   // No clean FM equivalent (left unmapped): max_jumpSpeed, groundToAirMultiplier,
   //   max_projectile, width, height (roll_speed and roll_decay feed the other rolls).
-  // The stats the engine actually has, from the api definitions FrayTools publishes, for
+  // The stats the engine actually has, from the published api definitions, for
   // a write made while the match is RUNNING. The engine refuses the whole write for one
   // name it does not know, so a source-only name takes every stat beside it with it and
   // the handler stops there. Stated as what the engine HAS: content nobody has written

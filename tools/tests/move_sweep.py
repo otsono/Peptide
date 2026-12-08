@@ -592,7 +592,7 @@ BOOT_READY = {"fm": "auto-launching|READY|CRASH", "ssf2": "auto-launching|never 
 
 
 def shutdown():
-    """Leave no engine running. Two at once fight over the bridge port."""
+    """Leave no engine running. Two at once fight over the link port."""
     for pat in ("peptide session", "peptide ssf2 session"):
         P.end(cmdline=pat)
     P.end(cmdline=P.SSF2, hard=True)
@@ -621,7 +621,7 @@ def boot(engine, timeout=300):
 def build_is_current():
     """Refuse to measure a character the engine did not load from what is on disk.
 
-    A .fra is built by FrayTools from the converted source, and nothing warns when the two
+    A .fra is built from the converted source, and nothing warns when the two
     drift apart -- the engine happily runs the last one that was published. Every number a
     sweep produces then describes a build nobody is looking at, which reads exactly like a
     conversion defect: a roll measured 5.91x here and the fix for it was already on disk,
@@ -650,7 +650,7 @@ def build_is_current():
         print(f"\n{CHAR}: the engine is running an older build of this character "
               f"(dodgeRollSpeed {live_v}, the source says {stat}).")
         print("re-export it before measuring, or every number below describes the wrong build:")
-        print(f"  peptide export --project {os.path.join(ROOT, 'characters', CHAR, CHAR + '.fraytools')}")
+        print(f"  peptide pack --project {os.path.join(ROOT, 'characters', CHAR, CHAR + '.fraytools')}")
         return False
     return True
 
