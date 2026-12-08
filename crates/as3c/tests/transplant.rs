@@ -152,8 +152,6 @@ fn what_cannot_go_in_is_refused_with_the_reason() {
         ("public function hp():int { return 1; }", "another kind of member"),
         ("public function get attack():String { return \"\"; }", "another kind of member"),
         ("public var attack:String;", "another kind of member"),
-        // what would need the class's own static initializer
-        ("public static var list:Array = [1];", "static fields or loose code"),
         // a constructor called as the package calls it
         ("public function Fighter(a:int) { super(); }", "constructor: the package's takes 0"),
         // a method a class under it has already

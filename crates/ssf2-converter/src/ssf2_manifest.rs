@@ -8,7 +8,7 @@
 //! `docs/SSF2_MANIFEST_INTERNALS.local.md`, which is deliberately untracked: detailed SSF2
 //! internals do not belong in the repository, the same rule that applies to Fraymakers.
 
-use anyhow::{anyhow, Context, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -218,4 +218,152 @@ fn embedded_asset_scan(data: &[u8]) -> Result<String> {
     if len > best.1 { best = (start, len); }
     if best.1 < 2000 { return Err(anyhow!("no embedded JSON asset found in mappings package")); }
     Ok(String::from_utf8_lossy(&data[best.0..best.0 + best.1]).to_string())
+}
+
+fn b64_encode(data: &[u8]) -> String {
+    const ABC: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
+    for chunk in data.chunks(3) {
+        let n = (chunk[0] as u32) << 16 | (*chunk.get(1).unwrap_or(&0) as u32) << 8 | *chunk.get(2).unwrap_or(&0) as u32;
+        for k in 0..4 {
+            if k <= chunk.len() { out.push(ABC[(n >> (18 - 6 * k) & 63) as usize] as char) } else { out.push('=') }
+        }
+    }
+    out
+}
+
+/// `decode_step` the other way: add the cycling key, then base64
+fn encode_step(text: &[u8], key: &str) -> String {
+    let kb: Vec<u8> = key.bytes().collect();
+    let n = kb.len();
+    let s: String = text.iter().enumerate().map(|(i, c)| {
+        let idx = if i % n == 0 { n - 1 } else { (i % n) - 1 };
+        char::from_u32(*c as u32 + kb[idx] as u32).unwrap_or('\0')
+    }).collect();
+    b64_encode(s.as_bytes())
+}
+
+/// `decode_asset` the other way
+fn encode_asset(json: &serde_json::Value, key: &str) -> Result<String> {
+    Ok(encode_step(b64_encode(&serde_json::to_vec(json)?).as_bytes(), key))
+}
+
+/// the mappings package as the game keeps it, and what it states (every fighter, stage and select
+/// screen), so a copy can be made with something added
+pub struct Mappings {
+    /// the file the game reads it from, in its data directory
+    pub file_pub: String,
+    /// what it states, as the game reads it
+    pub json: serde_json::Value,
+    /// the package as it is on disk
+    pub raw: Vec<u8>,
+    key: String,
+}
+
+/// the installed game's mappings package
+pub fn mappings(ssf2_swf: &Path, data_dir: &Path) -> Result<Mappings> {
+    let swf_bytes = std::fs::read(ssf2_swf).with_context(|| format!("reading {}", ssf2_swf.display()))?;
+    let boot = decode_with_any_key(&embedded_asset(&swf_bytes, "manifestJSON")?, &key_candidates(&crate::swf_parser::parse(&swf_bytes)?.abc_blocks))?;
+    let file_pub = boot.get("misc").and_then(|m| m.get("mappings")).and_then(|m| m.get("file_pub").or_else(|| m.get("file")))
+        .and_then(|f| f.as_str()).ok_or_else(|| anyhow!("boot manifest declares no misc.mappings package"))?.to_string();
+    let raw = std::fs::read(data_dir.join(&file_pub)).with_context(|| format!("reading mappings package {file_pub}"))?;
+    let swf = crate::ssf::decompress(&raw)?;
+    let mut keys = key_candidates(&crate::swf_parser::parse(&swf_bytes)?.abc_blocks);
+    keys.extend(key_candidates(&crate::swf_parser::parse(&swf)?.abc_blocks));
+    let text = blob(&swf)?.1;
+    let key = keys.iter().find(|k| decode_asset(&text, k).is_ok_and(|v| v.is_object())).cloned()
+        .ok_or_else(|| anyhow!("no key in the game's own constants decoded the mappings"))?;
+    let json = decode_asset(&text, &key)?;
+    Ok(Mappings { file_pub, json, raw, key })
+}
+
+/// the package's one embedded data tag: where it is (start, end of the whole tag) and its text
+fn blob(swf_bytes: &[u8]) -> Result<((usize, usize), String)> {
+    let buf = swf::decompress_swf(swf_bytes).map_err(|e| anyhow!("decompress: {e}"))?;
+    let data = &buf.data;
+    let mut found = None;
+    for (s, e) in crate::clip_write::tag_ranges(data)? {
+        let head = u16::from_le_bytes([data[s], data[s + 1]]);
+        if head >> 6 != 87 { continue }
+        if found.is_some() { bail!("the mappings package holds more than one embedded asset") }
+        let body = if head & 0x3f == 0x3f { s + 6 } else { s + 2 };
+        // (the character id, then four reserved bytes)
+        found = Some(((s, e), String::from_utf8_lossy(&data[body + 6..e]).to_string()));
+    }
+    found.ok_or_else(|| anyhow!("the mappings package holds no embedded asset"))
+}
+
+impl Mappings {
+    /// the package with `json` in place of what it stated, in the container the game reads
+    pub fn package(&self, json: &serde_json::Value) -> Result<Vec<u8>> {
+        let swf_bytes = crate::ssf::decompress(&self.raw)?;
+        let buf = swf::decompress_swf(&swf_bytes[..]).map_err(|e| anyhow!("decompress: {e}"))?;
+        let data = &buf.data;
+        let ((s, e), _) = blob(&swf_bytes)?;
+        let head = u16::from_le_bytes([data[s], data[s + 1]]);
+        let body = if head & 0x3f == 0x3f { s + 6 } else { s + 2 };
+        let mut tag_body = data[body..body + 6].to_vec();
+        tag_body.extend_from_slice(encode_asset(json, &self.key)?.as_bytes());
+        let mut tags = data[..s].to_vec();
+        tags.extend_from_slice(&(87u16 << 6 | 0x3f).to_le_bytes());
+        tags.extend_from_slice(&(tag_body.len() as u32).to_le_bytes());
+        tags.extend_from_slice(&tag_body);
+        tags.extend_from_slice(&data[e..]);
+        let h = &buf.header;
+        let header = swf::Header { compression: h.compression(), version: h.version(), stage_size: *h.stage_size(), frame_rate: h.frame_rate(), num_frames: h.num_frames() };
+        let mut out = Vec::new();
+        swf::write::write_swf_raw_tags(&header, &tags, &mut out).map_err(|e| anyhow!("writing the mappings: {e}"))?;
+        crate::ssf::rewrap_dat(&self.raw, &out).ok_or_else(|| anyhow!("the mappings package is not in the container the game reads"))
+    }
+}
+
+/// `json` (what the mappings state) with a fighter the game does not have: its entry as the game
+/// keeps one, a place on the select screen (at the end of its shortest row, before the random
+/// chip where that row holds it) and in the random pool. a fighter already there is left as it is.
+pub fn add_fighter(json: &mut serde_json::Value, id: &str, entry: serde_json::Value) {
+    let Some(all) = json.get_mut("character").and_then(|c| c.as_object_mut()) else { return };
+    if all.contains_key(id) { return }
+    let ids: Vec<String> = all.keys().cloned().collect();
+    all.insert(id.to_string(), entry);
+    if let Some(rows) = json.pointer_mut("/character_select_screen/rows").and_then(|r| r.as_array_mut()) {
+        // (a chip that is not a fighter, the random one, stays at the end of its row)
+        let is_fighter = |v: &serde_json::Value| v.as_str().is_some_and(|x| ids.iter().any(|i| i == x));
+        if let Some(row) = rows.iter_mut().filter_map(|r| r.as_array_mut()).rev().min_by_key(|r| r.len()) {
+            let at = row.iter().rposition(is_fighter).map_or(0, |i| i + 1);
+            row.insert(at, serde_json::Value::String(id.to_string()));
+        }
+    }
+    if let Some(pool) = json.pointer_mut("/random_characters/characters").and_then(|r| r.as_array_mut()) {
+        pool.push(serde_json::Value::String(id.to_string()));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_asset_encoded_decodes_to_what_it_was() {
+        let v = serde_json::json!({"character": {"x": {"file": "x.ssf", "name": "Éx"}}, "list": [1, 2, 3]});
+        let key = "0123abcd-ef01-2345-6789-abcdef012345";
+        assert_eq!(decode_asset(&encode_asset(&v, key).unwrap(), key).unwrap(), v);
+        assert_eq!(b64_decode(&b64_encode(b"ab")).unwrap(), b"ab");
+    }
+
+    #[test]
+    fn a_new_fighter_goes_on_the_shortest_row_before_the_random_chip() {
+        let mut j = serde_json::json!({
+            "character": {"a": {}, "b": {}, "c": {}},
+            "character_select_screen": {"rows": [["a", "b"], ["c", "random"]]},
+            "random_characters": {"characters": ["a", "b", "c"]},
+        });
+        add_fighter(&mut j, "n", serde_json::json!({"file": "n.ssf"}));
+        assert_eq!(j["character_select_screen"]["rows"], serde_json::json!([["a", "b"], ["c", "n", "random"]]));
+        assert_eq!(j["random_characters"]["characters"], serde_json::json!(["a", "b", "c", "n"]));
+        assert_eq!(j["character"]["n"]["file"], "n.ssf");
+        // (and one the game has is left alone)
+        let before = j.clone();
+        add_fighter(&mut j, "a", serde_json::json!({}));
+        assert_eq!(j, before);
+    }
 }

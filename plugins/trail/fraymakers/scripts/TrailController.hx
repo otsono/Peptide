@@ -1,9 +1,11 @@
 // TrailController.hx : the part of the trail you set up and tune. It reads the moves you list, checks them, and hands them to
 // Trail.hx, which draws them (no need to open that one). Setup (the README has it step by step, with pictures):
 //  1. in your character's Script.hx initialize(), list your moves and make the trail:
-//         self.exports.trails = [ { move: "aerial_up", mode: "COMET_TRAIL" }, { move: "jab1", mode: "SWORD_TRAIL", color: 0xFF7FB8 } ];
+//         self.exports.trails = [ { move: "aerial_up", mode: "COMET_TRAIL", frontBox: CollisionBoxType.CUSTOMB },
+//             { move: "jab1", mode: "SWORD_TRAIL", frontBox: CollisionBoxType.CUSTOMB, backBox: CollisionBoxType.CUSTOMC, color: 0xFF7FB8 } ];
 //         match.createCustomApiObject(self.getResource().getContent("trail"), self);
-//  2. in FrayTools, put a Custom Box B on the frames of each move that should draw (Custom Box A draws behind the fighters):
+//  2. in FrayTools, put the custom box each move names as its frontBox on the frames that should draw (its backBox, if it names one,
+//     draws behind the fighters). every move names its own: a custom box no trail names is left alone, for whatever else uses it.
 //     a square one where the trail comes from, as wide as the trail; or a long one along a blade, turned with it, for a swing.
 //     Nothing showing? The game's log says why, on a line starting "Trail:". self.exports.trailsEnabled = false turns trails off.
 // Each move takes its mode's look and changes only the settings it lists (all below). To set some for every move of your character at
@@ -16,8 +18,8 @@ function settingsFor(asked, mode) {     // (mode: what the move's mode changes, 
 		move: asked.move,                                                          // the animation that draws this trail
 		frames: asked.frames,                                                      // [first, last] frame of it to draw on (all, if left out)
 		shape: sword ? "sword" : "comet",                                           // set by the mode (CUSTOM_TRAIL: by you)
-		frontBox: pick(asked.frontBox, mode.frontBox, CollisionBoxType.CUSTOMB),    // the box that draws in front of the fighters
-		backBox: pick(asked.backBox, mode.backBox, CollisionBoxType.CUSTOMA),       // the box that draws behind them
+		frontBox: asked.frontBox,                                                   // the box that draws in front of the fighters (every move names its own)
+		backBox: asked.backBox,                                                     // the box that draws behind them (none, if left out)
 		length: pick(asked.length, mode.length, 12),                                // how many frames of movement the trail is long
 		overshoot: pick(asked.overshoot, mode.overshoot, 0),
 		overshootAhead: pick(asked.overshootAhead, mode.overshootAhead, pick(asked.overshoot, mode.overshoot, 0)),  // the same past the last box, if it differs
@@ -39,6 +41,7 @@ function settingsFor(asked, mode) {     // (mode: what the move's mode changes, 
 		shortenWhenHeld: pick(asked.shortenWhenHeld, mode.shortenWhenHeld, false),  // its tail closes in by half a frame's worth each frame the box holds still
 		maxLength: pick(asked.maxLength, mode.maxLength, 0),                        // the longest it runs along its path, in pixels (0: no limit)
 		size: pick(asked.size, mode.size, 1.0),                                     // its width (a sword: its reach), of the box
+		minSize: pick(asked.minSize, mode.minSize, 10),                             // the least it is drawn from, in pixels: a smaller square box counts as this big
 		reachFrom: pick(asked.reachFrom, mode.reachFrom, 0.0),                      // a long box is filled from this share of the way out along it
 		opacity: pick(asked.opacity, mode.opacity, 1.0),                            // how solid the whole trail is
 		momentum: pick(asked.momentum, mode.momentum, 0.5),                         // how much the fighter's movement stretches it: 0 rides along, 1 stays put
@@ -188,7 +191,7 @@ function initialize() {
 		var mode = pick(modeChanges(pick(asked.mode, all.mode, null)), null, {});
 		var settings = settingsFor(asked, settingsFor(all, mode));
 		checkEntry(asked, settings);
-		list.push(settings);
+		if (settings.frontBox != null) { list.push(settings); }
 	}
 	if (list.length > 0 && owner.exports.trailDefaults != null) { checkEntry(all, list[0]); }
 	owner.exports.trailSettings = list;
@@ -202,6 +205,8 @@ function checkEntry(asked, s) {
 	var where = " (on " + pick(asked.move, null, "trailDefaults") + ")"; if (!owner.hasAnimation(s.move)) { tell("no animation is called \"" + s.move + "\""); }
 	if (asked.mode == "STOMP_TRAIL" && s.sprite == null) { tell("STOMP_TRAIL" + where + " needs a sprite: the entity with the picture to smear"); }
 	if (asked.mode != null && modeChanges(asked.mode) == null) { tell("\"" + asked.mode + "\"" + where + " is not a mode"); }
+	if (asked.move != null && asked.frontBox == null) { tell("\"" + asked.move + "\" names no frontBox: give it the box it draws from, like frontBox: CollisionBoxType.CUSTOMB"); }
+	if (asked.move == null && (asked.frontBox != null || asked.backBox != null)) { tell("frontBox and backBox go on each move, not in trailDefaults"); }
 	var known = ("" + s).split("{").join(", ") + ", mode : ";      // (every setting's name, as text)
 	for (part in ("" + asked).split(" : ")) {
 		var name = part.split(", ").pop().split("{").pop(); var misspelt = part.indexOf("}") < 0 && known.indexOf(", " + name + " : ") < 0;

@@ -170,6 +170,7 @@ pub fn generate(output_dir: &Path, char_name: &str, char_pascal: &str, data: &Ch
 
     let mut palette_collection_guid: Option<String> = None;
     let mut palette_base_map_id: Option<String> = None;
+    let mut portrait_keys: Vec<(u32, u32)> = Vec::new();
     // ── Palette / costumes ──────────────────────────────────────────────────
     // For multi-char projects, characters share the project-level
     // costumes.palettes / palette_preview.png paths. The first character
@@ -202,6 +203,7 @@ pub fn generate(output_dir: &Path, char_name: &str, char_pascal: &str, data: &Ch
             fs::write(entities_dir.join(&char_entity_filename), entity_json)?;
             palette_collection_guid = Some(pal.collection_guid.clone());
             palette_base_map_id = Some(pal.base_map_id.clone());
+            portrait_keys = pal.portrait_keys.clone();
         }
         Err(e) => {
             log::warn!("palette_gen failed (sprites will have no palette): {}", e);
@@ -214,7 +216,26 @@ pub fn generate(output_dir: &Path, char_name: &str, char_pascal: &str, data: &Ch
             // Find the head image in our extracted images
             let head_image = img_result.images.values().find(|img| &img.symbol_name == img_sym);
             if let Some(head_img) = head_image {
-                let head_meta_guid = crate::uuid_gen::image_meta_guid(img_sym);
+                let mut head_meta_guid = crate::uuid_gen::image_meta_guid(img_sym);
+                // the portrait swaps from a list of its own: where its colours have slots of their
+                // own, the menus show a copy of it drawn in those slots' keys
+                if !portrait_keys.is_empty() {
+                    let from = char_dir.join(&head_img.png_path);
+                    if let Ok(img) = image::open(&from) {
+                        let mut img = img.to_rgba8();
+                        let keys: std::collections::HashMap<[u8; 3], [u8; 3]> = portrait_keys.iter()
+                            .map(|(c, k)| ([(c >> 16) as u8, (c >> 8) as u8, *c as u8], [(k >> 16) as u8, (k >> 8) as u8, *k as u8])).collect();
+                        for p in img.pixels_mut() {
+                            if let Some(k) = keys.get(&[p[0], p[1], p[2]]) { p[0] = k[0]; p[1] = k[1]; p[2] = k[2]; }
+                        }
+                        let name = format!("{img_sym}_portrait");
+                        let to = from.with_file_name(format!("{name}.png"));
+                        if img.save(&to).is_ok() {
+                            head_meta_guid = crate::uuid_gen::image_meta_guid(&name);
+                            fs::write(to.with_file_name(format!("{name}.png.meta")), entity_gen::generate_meta(&head_meta_guid))?;
+                        }
+                    }
+                }
                 let menu_info = entity_gen::MenuImageInfo {
                     head_symbol: img_sym.clone(),
                     head_width: head_img.width,

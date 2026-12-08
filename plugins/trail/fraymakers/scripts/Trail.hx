@@ -217,7 +217,7 @@ function setFade(trail, fade) {
 // ---- reading the box: its place (from the fighter), size, the way its length points, and its side. null with no box
 function readBox(trail) {
 	var s = trail.settings; var boxes = owner.getCollisionBoxes(s.frontBox); var behind = boxes == null || boxes.length == 0;
-	if (behind) { boxes = owner.getCollisionBoxes(s.backBox); } if (boxes == null || boxes.length == 0) { return null; } var box = boxes[0];
+	if (behind && s.backBox != null) { boxes = owner.getCollisionBoxes(s.backBox); } if (boxes == null || boxes.length == 0) { return null; } var box = boxes[0];
 	var cos = Math.cos(box.rotation / DEGREES); var sin = Math.sin(box.rotation / DEGREES);
 	var x = box.x + box.pivotX + (box.width / 2 - box.pivotX) * cos - (box.height / 2 - box.pivotY) * sin;
 	var y = box.y + box.pivotY + (box.width / 2 - box.pivotX) * sin + (box.height / 2 - box.pivotY) * cos; var wide = box.width >= box.height;
@@ -227,7 +227,7 @@ function readBox(trail) {
 	var outwards = (x + halfX) * (x + halfX) + (bodyY + halfY) * (bodyY + halfY) < (x - halfX) * (x - halfX) + (bodyY - halfY) * (bodyY - halfY) ? -1 : 1;
 	var facing = owner.isFacingRight() ? 1 : -1; alongX = alongX * outwards * facing; alongY = alongY * outwards;
 	// a long box is followed by its inner end and swung round it, so its far end sweeps a round arc (a square one: by its middle)
-	var size = length * ownerScale * s.size; var swings = length >= LONG_BOX * (wide ? box.height : box.width);
+	var swings = length >= LONG_BOX * (wide ? box.height : box.width); var size = (swings ? length * s.size : Math.max(length * s.size, s.minSize)) * ownerScale;
 	x = x * facing * ownerScale - (swings ? alongX * size / 2 : 0); y = y * ownerScale - (swings ? alongY * size / 2 : 0);
 	box = trail.boxes[trail.boxAt];        // one of three kept boxes: the two read before it may still be in use
 	box.fromOwnerX = x; box.fromOwnerY = y; box.size = size; box.angle = Math.atan2(alongY, alongX); box.behind = behind; box.swings = swings; return box;

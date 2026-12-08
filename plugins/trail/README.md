@@ -46,16 +46,21 @@ add these as its last entries (put a comma after the entry before them):
 
 ```haxe
 self.exports.trails = [
-    { move: "aerial_up", mode: "COMET_TRAIL" },
-    { move: "strong_forward_attack", mode: "SWORD_TRAIL" }
+    { move: "aerial_up", mode: "COMET_TRAIL", frontBox: CollisionBoxType.CUSTOMB },
+    { move: "strong_forward_attack", mode: "SWORD_TRAIL", frontBox: CollisionBoxType.CUSTOMB }
 ];
 match.createCustomApiObject(self.getResource().getContent("trail"), self);
 ```
 
-`move` is the animation's name as FrayTools shows it. One line per move, with a comma between lines.
+`move` is the animation's name as FrayTools shows it. `frontBox` is the custom box the trail draws
+from, and every move needs one: the trail only ever reads the boxes its own line names, so a custom
+box you use for something else (an item box, say) is never mistaken for a trail's. One line per move,
+with a comma between lines.
 
 **4. Draw the box.** In FrayTools, open the move's animation, add a collision box layer, set its type
-to **Custom Box B**, and put a box on every frame that should have a trail:
+to the custom box the move names (**Custom Box B** above), and put a box on every frame that should
+have a trail. keep the name FrayTools gives the layer (`customboxb0` for Custom Box B): the game
+only reads a custom box layer whose name starts that way.
 
 ![where the box goes](boxes.png)
 
@@ -87,14 +92,19 @@ show), on a line starting `Trail:`.
 | `no animation is called "..."` | the `move` name does not match an animation. copy the name from FrayTools exactly |
 | `"..." is not a mode` | check the mode's spelling against the table at the top |
 | `"..." is not a setting` | a setting is misspelled (`colour` for `color`, say). the lists below have every name |
-| `"..." played with no box on its frames` | the move has no Custom Box B (or A) on it. do step 4, and check the layer's type |
+| `"..." names no frontBox` | the move's line needs `frontBox: CollisionBoxType.CUSTOMB` (or whichever custom box it uses). it draws nothing until it has one |
+| `frontBox and backBox go on each move` | boxes in `trailDefaults` are not read: put them on each move's line |
+| `"..." played with no box on its frames` | the move has no box of the type its `frontBox` (or `backBox`) names. do step 4, and check the layer's type and name |
 | nothing at all | step 2 or step 3 was missed (both manifest entries are needed), or the scripts were not exported with the character |
 
 Other things that catch people out:
 
-- **The trail is on the wrong side of the fighter:** Custom Box B draws in front, Custom Box A behind.
-- **Your character already uses Custom Box A or B for something else:** give the move
-  `frontBox: CollisionBoxType.CUSTOMC` (or any free one), and `backBox` the same way.
+- **The trail is huge:** the box is too big. it sets the trail's size, so keep it the size of the limb's end.
+- **A comet or lunge draws nothing though the box is there:** the box never moves. key it along the
+  limb, at least one frame apart.
+- **The trail is on the wrong side of the fighter:** the `frontBox` draws in front, the `backBox` behind.
+- **Your character already uses a custom box for something else:** name a different one as the
+  move's `frontBox` (and `backBox`). a custom box no trail names is left alone.
 - **A sword trail is a flat ribbon, not an arc:** the box is too square. a box counts as long when it
   is at least twice as long as it is thick.
 - **A sword trail swings the wrong way round:** see `spin` below.
@@ -117,10 +127,13 @@ Copy a line, change the move's name.
 
 ## How the box shapes the trail
 
+- The box's size is the trail's size: its width, its pieces and its `lead` are all counted in boxes.
+  make it the size of the fist or foot it follows, not the whole hitbox.
 - Boxes can move, grow, shrink and turn from frame to frame; the trail blends smoothly between them.
 - Frames with no box draw nothing, and the trail fades out.
-- A box on **Custom Box B** draws in front of the fighters, on **Custom Box A** behind them. Switch
-  from one to the other partway through a move and the trail passes behind (or in front) there.
+- A box of the move's `frontBox` type draws in front of the fighters, of its `backBox` type behind
+  them (a move with no `backBox` only draws in front). Switch from one to the other partway through a
+  move and the trail passes behind (or in front) there.
 - A square box is followed by its middle. A long box is swung round its inner end, the one nearer the
   fighter's body, so its far end sweeps a round arc.
 - A sword look on a square box draws a flat ribbon along the box's path: use it for a sweep seen
@@ -169,7 +182,8 @@ size.
 | --- | --- |
 | `move` | the animation name the trail follows (needed) |
 | `mode` | which look it starts from |
-| `frontBox`, `backBox` | the boxes that draw it in front of and behind the fighters |
+| `frontBox` | the custom box that draws it in front of the fighters (needed, on every move) |
+| `backBox` | the custom box that draws it behind them (none if left out). on each move, not in `trailDefaults` |
 | `length` | how many frames of movement the trail is long |
 | `maxLength` | the longest it may run along its path, in pixels (0 for no limit) |
 | `holdStart` | extra frames it stays joined to where the box started, before its tail catches up (makes short swings sweep a fuller arc) |
@@ -186,8 +200,9 @@ size.
 | `fadeStages` | your own break-up, in place of a `fadeStyle`: for the glow, the band or drawing, the head, the strands and the drawing underneath, the share of the fade each starts going at and is gone by, like `[[0.2, 1], [0, 0.55], [0.1, 0.7], [0.45, 1], [0.5, 1]]`. on a sword look the second pair is its body and the fourth its streak lines, so a body can hold solid and then go while its lines linger |
 | `overshoot` | a swing reaches this share of its first turn back past its first box (`1.1` in `ATTACK_TRAIL_ARC`), so two box positions give a full crescent |
 | `overshootAhead` | the share of each turn it reaches on past the box it arrives at (`0.65` in `ATTACK_TRAIL_ARC`); left out, it equals `overshoot`. set both to `0` when boxes follow the limb over several frames |
-| `lead` | `[along, down]`, in boxes: a comet's first move counts as coming from that far off, level with where it lands and that much below, so a limb that snaps out in one frame leaves a streak that long. the streak stays whole while its box holds still (`[7.5, 1.5]` in `ATTACK_TRAIL_LUNGE`) |
+| `lead` | `[along, down]`, in boxes: a comet's first move counts as coming from that far off, level with where it lands and that much below, so a limb that snaps out in one frame leaves a streak that long. the streak stays whole while its box holds still (`[14, 1.0]` in `ATTACK_TRAIL_LUNGE`). a box that never moves gives it no way to go, so it draws nothing: key the box along the limb |
 | `size` | how big it is next to its box |
+| `minSize` | the least a square box counts as, in pixels, so a small box still draws a trail you can see (10). a long box keeps its own length |
 | `reachFrom` | on a long box: the trail fills it from this share of the way out to its far end. draw the box from the body out past the weapon's tip and set this so the trail starts around the tip |
 | `opacity` | how solid it is |
 | `hitstopPause` | freeze with the fighter during hitstop (on by default) |

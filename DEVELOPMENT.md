@@ -430,14 +430,19 @@ the home screen's corner, and the connection sits over the test page's side. the
   instruction it came from, and that instruction alone is given the new number (branches and
   handlers moved to match). the result is read back and has to match the project. it is kept in
   `build/ssf2` and made again only when the package or a stats file changes, so an unchanged
-  project costs nothing and a changed one about 25 ms. a value with no instruction of its own
-  (worked out from others, or new to the file) is reported, not written. the project's own
+  project costs nothing and a changed one about 25 ms. a value the package works out from others
+  (`gravity: 0.65 * 2`) is solved for: the instructions it reads are found by nudging them in
+  groups, and the one it moves with is given the number that makes the value come out right. a
+  stat new to the file goes in beside one of the same block, its object built one entry longer.
+  both are read back like the rest. the project's own
   ActionScript (`.as` files anywhere under `library/scripts`) is compiled in by `as3c::into_package`:
   a class the package has takes the members a file states (a method in place of its own, keeping
   its signature; a constant field's value; anything new added) and keeps the rest, its constructor
   too unless the file states one. so a file holds only what it changes. a new `override` takes
   the signature of what it overrides; a member a class under it already has (not as an override)
-  is refused, as the game would refuse it. a class the package hasn't is added. the classes the
+  is refused, as the game would refuse it. a file's static fields and loose code run after the
+  class's own static initializer (`declared_write::run_after`). a class the package hasn't is
+  added. the classes the
   import shows (`library/scripts/Source`, `.hx` files whose `.meta` says `as3`) count too: the
   import keeps each as it wrote it (`source/classes`), and an edited one is cut to the members
   that read differently (`as3c::changed_members`), so an untouched class leaves the package as it
@@ -478,14 +483,50 @@ the home screen's corner, and the connection sits over the test page's side. the
     untouched layer writes nothing, and two layers that go back to one placement on one frame have
     to agree.
 - **SSF2 colours** -- a project native to SSF2 keeps its palettes as imported (`source/palettes.json`).
-  a costume colour that differs is written into a copy of the game's costume table, the archive
-  the import read the costumes from (`ssf2_converter::costume_write`), the same way a stat is: every
-  number of the table's code tagged, the table read again as an import reads it, and each colour
-  given its new number on the instruction that pushed it, then read back. every other fighter's
-  costumes stay as they were. the copy goes beside the package under the game's own name for the
-  table (`export/`), and Live puts it in place of the game's (`ssf2::live_swap`).
+  what differs is written into a copy of the game's costume table, the archive the import read the
+  costumes from (`ssf2_converter::costume_write`), the same way a stat is: every number of the
+  table's code tagged, the table read again as an import reads it, each colour given its new number
+  on the instruction that pushed it, then read back.
+  - a costume's colour: its swap colour in that costume
+  - a base colour (the art's own): the colour every costume swaps from
+  - a portrait slot (the colours the HUD and menu portrait swap, kept as their own slots by
+    `palette_gen::take_portrait_slots`): the portrait's lists
+  - a costume taken out: its statement taken out of the code; a new costume: a copy of the
+    statement of one the fighter has, holding the new one's numbers
+  every other fighter's costumes have to read as they did. the copy goes beside the package under
+  the game's own name for the table (`export/`), and Live puts it in place of the game's
+  (`ssf2::live_swap`).
+- **SSF2 pictures and sounds** -- the import fingerprints every picture and sound it writes
+  (`source/media.json`: size, time and sha256 per file, and the package id a picture or sound came
+  from). publishing hashes only a file whose size or time moved, and writes what differs
+  (`ssf2_converter::media_write`):
+  - a picture the same size: its bitmap replaced in place, by id
+  - a sound: its sound replaced in place, as 16 bit pcm at the nearest rate the format has
+  - a new sound in the library: a new sound linked under its file name, with the class the package
+    links sounds by (compiled with the package's code), so frame code plays it by that name
+  - a picture of a new size, or a new picture an animation shows: a new bitmap and a shape that
+    paints it, which the animation's placements then show
+- **SSF2 animation pictures** -- the import keeps, for each image layer of each animation, the
+  placement each of its frames came from: the clip, the clip frame, the depth, the shape and its
+  matrix (`ssf2_converter::image_map`, in `source/images.json`), and the shape that paints each
+  bitmap. publishing compares each image keyframe with how it was imported and writes only what
+  differs, through `box_map::write`:
+  - a picture moved, turned or scaled: the change in editor space carried back through the
+    placement into the placement's matrix
+  - a frame showing a different picture: the placement swapped to the shape that paints it
+  - a picture taken off a frame, or put on one that had none, and a new image layer: the placement
+    taken off, or placed
+  a frame the package draws from a clip inside the animation, a picture the import merged from
+  several pieces (`flatten`), a frame held over from an earlier one, or one shared with another
+  animation set differently, is reported with its reason, not written (the import marks each
+  frame's `Drawn`; menu art, effects and projectiles the converter lays out itself have no
+  placement of their own).
 - **SSF2 Live on a project's package** -- the session is started with the package in the slot the
-  game's inventory names for that fighter, in the game's own container (`ssf2::live_swap`). the
+  game's inventory names for that fighter, in the game's own container (`ssf2::live_swap`). a
+  fighter the game has no slot for is listed instead in a copy of the game's mappings package (the
+  file the boot manifest names; `ssf2_manifest::mappings` reads it, `add_fighter` gives each
+  fighter the package registers its file, guid, name, series icon, a place on the select screen's
+  shortest row and in the random pool), and the package goes in beside it under a new file name. the
   game reads packages as it starts, and builds every match from what it read then: a kept game
   whose package has since changed only in attack box values gets them set on the fighters of each
   new match and read back (`declared_write::box_changes`); any other change starts a new game.
@@ -710,8 +751,9 @@ the home screen's corner, and the connection sits over the test page's side. the
   list, shown as a folder over the custom box layers it reads. one is added from the new layer
   menu where the project has the trail kit (`trailLayerAdd`), with a box layer for it to draw from.
   custom boxes are for anything (a converted fighter keeps its item boxes on them), so a new trail
-  takes a kind nothing else on the entity uses and names it as its `frontBox` (and `backBox` the
-  same, when no other kind is free), and only kinds nothing else uses go in a trail's folder
+  takes a kind nothing else on the entity uses and names it as its `frontBox`. a trail's boxes are
+  only the ones its entry names (the kit has no fallback and reads none from modes or
+  `trailDefaults`), so a custom box no entry names is never drawn as a trail's, and only kinds nothing else uses go in a trail's folder
   (`trailBoxesTaken`, from each animation's custom box kinds the reader lists, `customBoxes`). its
   menu adds a box behind, and deleting it takes its boxes with it and its entry out of the list on
   Save. picking it shows the trail's settings in place of the properties: every setting with its

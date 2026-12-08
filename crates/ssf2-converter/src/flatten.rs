@@ -114,6 +114,8 @@ fn blank(depth: u16) -> FrameImageEntry {
         world_tx: 0.0, world_ty: 0.0, world_sx: 1.0, world_sy: 1.0, world_rotation: 0.0,
         world_a: 1.0, world_b: 0.0, world_c: 0.0, world_d: 1.0, anim_origin_x: 0.0, anim_origin_y: 0.0,
         look: Default::default(),
+        src: None,
+        drawn: crate::image_extractor::Drawn::Placed,
     }
 }
 
@@ -213,6 +215,7 @@ pub fn flatten(
                 // its opacity, colour, blend and filters are in the picture now
                 e.alpha = 1.0;
                 e.look = Default::default();
+                e.drawn = crate::image_extractor::Drawn::Merged;
                 e.world_tx = x; e.world_ty = y;
                 e.world_a = k; e.world_b = 0.0; e.world_c = 0.0; e.world_d = k;
                 e.world_sx = k; e.world_sy = k; e.world_rotation = 0.0;

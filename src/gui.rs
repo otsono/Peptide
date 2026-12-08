@@ -1551,13 +1551,15 @@ fn edit_trail_view(json: &str, save: bool, proxy: &EventLoopProxy<Ev>) {
     let ssf2 = project.parent().is_some_and(|d| crate::native_project::native_of(d) == crate::native_project::Native::Ssf2);
     if req["export"].as_bool() == Some(true) && ssf2 {
         let said = match crate::native_project::export_ssf(&project) {
-            Ok((at, built)) => format!("exported {}{}{}{}{}{}{}{}", at.display(),
+            Ok((at, built)) => format!("exported {}{}{}{}{}{}{}{}{}{}", at.display(),
                 if built.played.is_empty() { String::new() } else { format!(", {} nested clip(s) set to play or blend as set", built.played.len()) },
                 if built.code.is_empty() { String::new() } else { format!(", its own code: {}", built.code.join(", ")) },
                 if built.boxes.is_empty() { String::new() } else { format!(", {} box(es) put back", built.boxes.len()) },
                 if built.boxes_not.is_empty() { String::new() } else { format!(" ({} box edit(s) the package has no place for: {})", built.boxes_not.len(), built.boxes_not.join(", ")) },
                 match &built.costumes { Some(t) => format!(", {} colour(s) put in the costume table beside it ({})", built.colours.len(), t.file_name().and_then(|n| n.to_str()).unwrap_or("")), None => String::new() },
                 if built.colours_not.is_empty() { String::new() } else { format!(" ({} colour edit(s) the costume table has no place for: {})", built.colours_not.len(), built.colours_not.join(", ")) },
+                if built.media.is_empty() { String::new() } else { format!(", {} picture(s) and sound(s) put in", built.media.len()) },
+                if built.media_not.is_empty() { String::new() } else { format!(" ({} not written: {})", built.media_not.len(), built.media_not.join(", ")) },
                 if built.written.not_written.is_empty() { String::new() } else { format!(" ({} change(s) the package has no value of its own for: {})", built.written.not_written.len(), built.written.not_written.join(", ")) }),
             Err(e) => return fail(format!("export: {e}")),
         };
