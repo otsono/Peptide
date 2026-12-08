@@ -247,7 +247,7 @@ pub struct DerivedFrom {
     pub source_method: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct CostumeData {
     pub name: String,
     /// Source ARGB color values — the base sprite palette (same across all costumes)
@@ -257,6 +257,12 @@ pub struct CostumeData {
     /// the entry says which team wears it (the costume's name is that team's)
     #[serde(default)]
     pub team: bool,
+    /// the same for the bigger art (the portrait the menus and the HUD show), which the costume
+    /// swaps from a list of its own; empty where it has none
+    #[serde(default)]
+    pub pa_colors: Vec<u32>,
+    #[serde(default)]
+    pub pa_replacements: Vec<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -2602,11 +2608,6 @@ pub(crate) enum StackVal {
 // is a thin wrapper that builds a visitor, calls `scan_method`, and
 // reads the visitor's accumulator. See the visitors immediately below.
 //
-// We did NOT consolidate `extract_ssf2_stats` — it's a fundamentally
-// different algorithm (a linear pushstring-followed-by-numeric-push scan
-// that doesn't model the stack at all). Folding it into the visitor
-// model would require either complicating the scanner or weakening the
-// extractor's recognition.
 
 /// What `AbcVisitor::on_newobject` wants the scanner to do with the
 /// freshly-built object literal.
@@ -2618,6 +2619,8 @@ pub(crate) enum NewObjectAction {
     /// Push some other StackVal (typically StackVal::Unknown) instead
     /// of the obj. Used by visitors that recorded the obj as a
     /// top-level extraction target and don't need its identity on the
+    /// stack.
+    Push(StackVal),
     /// Halt scanning entirely. Used by single-shot extractors that have
     /// already found what they came for (e.g. CharacterStats).
     Stop,
@@ -2757,6 +2760,7 @@ pub(crate) fn scan_method<V: AbcVisitor>(bytecode: &[u8], abc: &AbcFile, visitor
                     }
                     match visitor.on_newobject(obj, &current_char) {
                         NewObjectAction::PushObj(o)  => stack.push(StackVal::Obj(o)),
+                        NewObjectAction::Push(v)     => stack.push(v),
                         NewObjectAction::Stop        => return,
                     }
                 }
@@ -4578,97 +4582,31 @@ fn extract_stats_from_body(bytecode: &[u8], abc: &AbcFile) -> Option<CharStats> 
     v.found
 }
 
-/// Extract the largest object in the body that has the most numeric key-value pairs.
-/// Used as fallback for getOwnStats when the stat key heuristic doesn't match.
-/// Targeted extractor: scan bytecode for SSF2 stat key-value pairs.
-/// Looks for consecutive (pushstring key, push_num value) pairs where key is a known stat name.
+/// every object literal the bundle builds, each standing on the stack as a numbered marker, so
+/// which one holds which is known exactly
+struct BundleVisitor { objects: Vec<BTreeMap<String, StackVal>> }
+
+const BUNDLE_OBJECT: &str = "\u{1}object";
+
+impl AbcVisitor for BundleVisitor {
+    fn on_newobject(&mut self, obj: BTreeMap<String, StackVal>, _c: &Option<String>) -> NewObjectAction {
+        self.objects.push(obj);
+        NewObjectAction::Push(StackVal::Tag(format!("{BUNDLE_OBJECT}{}", self.objects.len() - 1)))
+    }
+}
+
+/// a fighter's stats as its bundle states them: every number of the object the bundle builds (the
+/// first one no other object holds), worked out the way the code works it out
 fn extract_ssf2_stats(bytecode: &[u8], abc: &AbcFile) -> Option<CharStats> {
-    const STAT_KEYS: &[&str] = &[
-        "gravity", "weight1", "norm_xSpeed", "max_xSpeed", "max_ySpeed",
-        "fastFallSpeed", "jumpSpeed", "jumpSpeedMidair", "shortHopSpeed",
-        "accel_rate", "accel_rate_air", "decel_rate", "decel_rate_air",
-        "accel_start", "accel_start_dash", "max_jump", "dodgeSpeed", "dodgeDecel",
-        "roll_speed", "roll_decay", "max_projectile", "width", "height",
-        "jumpStartup", "max_jumpSpeed", "groundToAirMultiplier",
-    ];
-
-    let mut values: BTreeMap<String, f64> = BTreeMap::new();
-    let mut i = 0;
-
-    while i < bytecode.len() {
-        let op = bytecode[i]; i += 1;
-        // Look for pushstring followed immediately by a numeric push
-        if op == OP_PUSHSTRING {
-            if let Some(str_idx) = read_u30_at(bytecode, &mut i) {
-                let key = abc.strings.get(str_idx as usize).map(|s| s.to_string()).unwrap_or_default();
-                if STAT_KEYS.contains(&key.as_str()) && i < bytecode.len() {
-                    // Next op should be a numeric push
-                    let next_op = bytecode[i]; i += 1;
-                    let val = match next_op {
-                        OP_PUSHBYTE => {
-                            if i < bytecode.len() { let v = bytecode[i] as i8 as f64; i += 1; Some(v) } else { None }
-                        }
-                        OP_PUSHSHORT => {
-                            read_u30_at(bytecode, &mut i).map(|v| v as i16 as f64)
-                        }
-                        OP_PUSHINT => {
-                            read_u30_at(bytecode, &mut i)
-                                .and_then(|idx| abc.ints.get(idx as usize).copied())
-                                .map(|v| v as f64)
-                        }
-                        OP_PUSHUINT => {
-                            read_u30_at(bytecode, &mut i)
-                                .and_then(|idx| abc.uints.get(idx as usize).copied())
-                                .map(|v| v as f64)
-                        }
-                        OP_PUSHDOUBLE => {
-                            read_u30_at(bytecode, &mut i)
-                                .and_then(|idx| abc.doubles.get(idx as usize).copied())
-                        }
-                        _ => {
-                            // Back up one byte since it wasn't a numeric push
-                            i -= 1;
-                            None
-                        }
-                    };
-                    if let Some(v) = val {
-                        // FIRST-WINS: the genuine top-level character stats object
-                        // appears first in the bundle method; later per-projectile
-                        // data objects re-use keys like "gravity"/"width"/"height"
-                        // (usually pushbyte 0), which last-wins would let clobber
-                        // the real value. Keep the first occurrence.
-                        values.entry(key).or_insert(v);
-                    }
-                }
-                // Continue; don't double-consume
-                continue;
-            }
-        }
-        // Skip operand bytes for other instructions to keep position correct
-        match op {
-            OP_PUSHDOUBLE | OP_PUSHSTRING | OP_PUSHINT | OP_PUSHUINT |
-            OP_COERCE | OP_GETLEX | OP_FINDPROPSTRICT | OP_FINDPROP |
-            OP_GETPROPERTY | OP_INITPROPERTY | OP_SETPROPERTY | OP_GETLOCAL | OP_SETLOCAL => {
-                read_u30_at(bytecode, &mut i);
-            }
-            OP_PUSHBYTE => { if i < bytecode.len() { i += 1; } }
-            OP_PUSHSHORT => { read_u30_at(bytecode, &mut i); }
-            OP_CALLPROPERTY | OP_CALLPROPVOID | OP_CONSTRUCTPROP => {
-                read_u30_at(bytecode, &mut i); read_u30_at(bytecode, &mut i);
-            }
-            OP_CONSTRUCT | OP_NEWARRAY | OP_NEWOBJECT => { read_u30_at(bytecode, &mut i); }
-            OP_JUMP | OP_IFTRUE | OP_IFFALSE | OP_IFEQ | OP_IFNE | OP_IFLT |
-            OP_IFLE | OP_IFGT | OP_IFGE | OP_IFSTRICTEQ | OP_IFSTRICTNE
-                if i + 3 <= bytecode.len() => { i += 3; }
-            _ => {}
-        }
-    }
-
-    if values.len() >= 3 {
-        Some(CharStats { values, names: BTreeMap::new() })
-    } else {
-        None
-    }
+    let mut v = BundleVisitor { objects: vec![] };
+    scan_method(bytecode, abc, &mut v);
+    let held: std::collections::HashSet<String> = v.objects.iter().flat_map(|o| o.values()).filter_map(|x| match x {
+        StackVal::Tag(t) if t.starts_with(BUNDLE_OBJECT) => Some(t.clone()),
+        _ => None,
+    }).collect();
+    let root = v.objects.iter().enumerate().find(|(i, _)| !held.contains(&format!("{BUNDLE_OBJECT}{i}")))?.1;
+    let values: BTreeMap<String, f64> = root.iter().filter_map(|(k, x)| if let StackVal::Num(n) = x { Some((k.clone(), *n)) } else { None }).collect();
+    (values.len() >= 3).then(|| CharStats { values, names: BTreeMap::new() })
 }
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
@@ -4784,7 +4722,7 @@ struct CostumeVisitor {
     per_char: BTreeMap<String, Vec<CostumeData>>,
     alt_counters: BTreeMap<String, usize>,
     /// each costume's colours and replacements as the code pushed them, beside `per_char`'s
-    numbers: BTreeMap<String, Vec<(Vec<f64>, Vec<f64>)>>,
+    numbers: BTreeMap<String, Vec<[Vec<f64>; 4]>>,
 }
 
 impl AbcVisitor for CostumeVisitor {
@@ -4822,9 +4760,16 @@ impl AbcVisitor for CostumeVisitor {
                     *alt_n += 1;
                     format!("Alt {}", alt_n)
                 };
-                self.numbers.entry(char_key.clone()).or_default().push((stackval_arr_to_f64(ps.get("colors")), stackval_arr_to_f64(ps.get("replacements"))));
+                // (and the bigger art's own swap, the portrait's, where it has one)
+                let pa = match obj.get("paletteSwapPA") { Some(StackVal::Obj(pa)) => [stackval_arr_to_f64(pa.get("colors")), stackval_arr_to_f64(pa.get("replacements"))], _ => [vec![], vec![]] };
+                let [pc, pr] = pa;
+                let (pa_colors, pa_replacements) = if pc.len() == pr.len() {
+                    (stackval_arr_to_u32(obj.get("paletteSwapPA").and_then(|p| if let StackVal::Obj(p) = p { p.get("colors") } else { None })),
+                     stackval_arr_to_u32(obj.get("paletteSwapPA").and_then(|p| if let StackVal::Obj(p) = p { p.get("replacements") } else { None })))
+                } else { (vec![], vec![]) };
+                self.numbers.entry(char_key.clone()).or_default().push([stackval_arr_to_f64(ps.get("colors")), stackval_arr_to_f64(ps.get("replacements")), pc, pr]);
                 self.per_char.entry(char_key).or_default()
-                    .push(CostumeData { name: costume_name, colors, replacements, team });
+                    .push(CostumeData { name: costume_name, colors, replacements, team, pa_colors, pa_replacements });
             }
         }
         // Pattern B — character-file style.
@@ -4836,9 +4781,9 @@ impl AbcVisitor for CostumeVisitor {
             }).collect();
             if colors.len() >= 4 {
                 let char_key = current_char.clone().unwrap_or_else(|| "unknown".to_string());
-                self.numbers.entry(char_key.clone()).or_default().push((vec![], vec![]));
+                self.numbers.entry(char_key.clone()).or_default().push(Default::default());
                 self.per_char.entry(char_key).or_default()
-                    .push(CostumeData { name: name.clone(), colors, replacements: vec![], team: false });
+                    .push(CostumeData { name: name.clone(), colors, replacements: vec![], team: false, pa_colors: vec![], pa_replacements: vec![] });
             }
         }
         NewObjectAction::PushObj(obj)
@@ -4874,7 +4819,16 @@ fn decode_costume_objects(code: &[u8], abc: &AbcFile) -> BTreeMap<String, Vec<Co
 
 /// a costume as `scan_all_costume_methods` reads it, and the numbers its colours and replacements
 /// were pushed as (before they are made colours of)
-pub type CostumeNumbers = (CostumeData, Vec<f64>, Vec<f64>);
+#[derive(Debug, Clone, PartialEq)]
+pub struct CostumeNumbers {
+    pub costume: CostumeData,
+    /// the in-match art's swap: the art's colours, and what the costume makes each
+    pub colors: Vec<f64>,
+    pub replacements: Vec<f64>,
+    /// the bigger art's swap (the portrait), the same way; empty where the costume has none
+    pub pa_colors: Vec<f64>,
+    pub pa_replacements: Vec<f64>,
+}
 
 /// every fighter's costumes as `scan_all_costume_methods` reads them, each with its numbers
 pub fn scan_costume_numbers(abc: &AbcFile) -> BTreeMap<String, Vec<CostumeNumbers>> {
@@ -4883,7 +4837,9 @@ pub fn scan_costume_numbers(abc: &AbcFile) -> BTreeMap<String, Vec<CostumeNumber
         let mut v = costume_visit(&body.bytecode, abc);
         for (k, list) in v.per_char {
             let nums = v.numbers.remove(&k).unwrap_or_default();
-            for (c, (cs, rs)) in list.into_iter().zip(nums) { out.entry(k.clone()).or_default().push((c, cs, rs)); }
+            for (costume, [colors, replacements, pa_colors, pa_replacements]) in list.into_iter().zip(nums) {
+                out.entry(k.clone()).or_default().push(CostumeNumbers { costume, colors, replacements, pa_colors, pa_replacements });
+            }
         }
     }
     out
