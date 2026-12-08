@@ -62,7 +62,7 @@ fn own_window(window: &tao::window::Window) -> Option<Window> {
 
 /// the folders the games run from: a window whose program was started from one of them is the game's.
 fn game_folders() -> Vec<String> {
-    let mut v = vec![crate::fraytools::default_fraymakers_root().display().to_string()];
+    let mut v = vec![crate::platform::fraymakers_root_or_default().display().to_string()];
     if let Some(ssf2) = crate::platform::default_ssf2_app() { v.push(ssf2.display().to_string()); }
     v.retain(|d| d.len() > 1);
     v

@@ -79,7 +79,7 @@ fn emitted_entity_has_the_fraymakers_stage_layer_stack() {
 }
 
 /// Every `"guid"` the emitter writes must be unique within the package. Duplicate GUIDs make
-/// FrayTools silently drop content, and the ids are derived from the stage id + role, so a
+/// the editor silently drops content, and the ids are derived from the stage id + role, so a
 /// scratch model exercises the same derivation a real one does.
 #[test]
 fn emitted_guids_are_unique() {

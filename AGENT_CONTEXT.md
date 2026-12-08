@@ -5,7 +5,7 @@ format and Fraymakers' entity format are largely undocumented, so everything her
 reverse-engineered from first principles during development.
 
 > **Copyright boundary -- do not paste, do not publish.** SSF2 (© McLeodGaming)
-> and Fraymakers / FrayTools (© Team Fray) are proprietary. everything here is
+> and Fraymakers (© Team Fray) are proprietary. everything here is
 > described **in our own words** for interoperability; the JSON shapes below are
 > **illustrative examples we authored**, not copied from any copyrighted file. never
 > add verbatim third-party source, bytecode, decompiled output, or assets to the
@@ -15,12 +15,12 @@ reverse-engineered from first principles during development.
 >
 > to **respect Team Fray's wishes** (and stay on the right side of the law), the
 > tracked docs don't explain *how to decompile or patch the Fraymakers
-> engine or the FrayTools editor bundle*, and don't document **specific non-hscript
+> engine*, and don't document **specific non-hscript
 > engine class / function / field names** or the engine's internal symbol map. to keep
 > it that way, please don't add the following to any tracked file, commit message, or
 > PR:
 > - the decompilation / RE *technique* -- how engine symbols are located in the
->   binary, the load-path internals, and the FrayTools bundle render internals.
+>   binary and the load-path internals.
 > - the engine's internal **symbol map** -- engine type names, field slots, function
 >   indices, the `CState` integer values, the live-match/character access path, and
 >   the named load / dispatch / telemetry functions.
@@ -35,7 +35,7 @@ reverse-engineered from first principles during development.
 > surface and is fine to use and show.
 >
 > **code comments, specifically.** the engine-symbol rule reaches into `.rs` comments,
-> not just docs: a comment must not name a Fraymakers/FrayTools engine class, function,
+> not just docs: a comment must not name a Fraymakers engine class, function,
 > or field, nor cite an engine code line (`name@12345`). this is the ONLY doc rule that
 > carries over to comments -- the lowercase / current-state-only / house-voice rules are
 > for docs, comment however you like. the one exception is the source that *is* the symbol
@@ -44,7 +44,7 @@ reverse-engineered from first principles during development.
 > everywhere else describe the behavior, not the engine symbol. enforced by
 > `no_engine_internals_in_code_comments` in `tests/conventions.rs`.
 >
-> scope: this is specifically the **Fraymakers engine and FrayTools**. the
+> scope: this is specifically the **Fraymakers engine**. the
 > SSF2 / SWF / AVM2-ABC format notes in this document (the converter's *input* side)
 > are unaffected and stay -- they describe McLeodGaming's Flash content the converter
 > legitimately reads, not the Fraymakers engine.
@@ -53,7 +53,7 @@ reverse-engineered from first principles during development.
 > the prose stays high-level on purpose; the precise engine surface is in the source,
 > which is canonical. to orient:
 > - **`src/manifest.rs` -- the `MANIFEST` table.** the in-repo map of every engine
->   symbol the patcher depends on, grouped by subsystem (`socket-bridge`, `boot`,
+>   symbol the patcher depends on, grouped by subsystem (`socket-link`, `boot`,
 >   `content`, `hscript-eval`, `line-cmd`, `move-dispatch`, `telemetry`, `console`).
 >   every entry has a `why` string explaining its role. reading it top to bottom is the
 >   fastest way to learn the engine functions/fields/types the harness touches and how
@@ -132,7 +132,7 @@ reverse-engineered from first principles during development.
 >   (`src/ssf2_interp`). the file's first part is per engine and only makes the names agree (on
 >   SSF2 it teaches the game's objects the names Fraymakers' have: `extend`, `extendGet`,
 >   `extendSet`); the rest is written once. a line SSF2's interpreter cannot run (a member
->   outside the public names) falls through to the bridge's own walk in `src/ssf2_target.rs`.
+>   outside the public names) falls through to the link's own walk in `src/ssf2_target.rs`.
 >   scripts are told what happens in a match through hooks: `hooks.jsonc` lists, per engine, a
 >   name and the function it fires at, Peptide puts the same one call at each, and a script
 >   listens the way it would on a Fraymakers object,
@@ -144,11 +144,11 @@ reverse-engineered from first principles during development.
 >   engine differences live. everything above them is shared.
 > - **passive host features (a stream the engine emits, or a display) are shared the same
 >   way.** the live debugger overlay (`src/overlay.rs`) is engine-agnostic: it tails the
->   session `out.log` and renders it, and BOTH the Fraymakers (`bridge`) and SSF2
->   (`ssf2_bridge`) sessions spawn it through the one `overlay::spawn_for_session`. anything
+>   session `out.log` and renders it, and BOTH the Fraymakers (`engine_link`) and SSF2
+>   (`ssf2_link`) sessions spawn it through the one `overlay::spawn_for_session`. anything
 >   the engine *surfaces into that log* is the per-engine half: surfacing trapped script
 >   errors as a `SCRIPTERR:` line is the FM engine's job (done by the bytecode patch); SSF2
->   surfaces its own errors through its bridge. the overlay just shows whichever arrives. so
+>   surfaces its own errors through its link. the overlay just shows whichever arrives. so
 >   the feature ("see errors + state over the game") is one host feature on both engines; only
 >   *how each engine produces the data* differs, and an engine that can't produce some of it is
 >   a capability gap (an empty field), not a special case in the host.
@@ -189,8 +189,8 @@ import sys, json; obj = json.load(sys.stdin)
 
 ## what this tool does
 
-converts Super Smash Flash 2 (SSF2) character `.ssf` files into Fraymakers character packages
-compatible with FrayTools. it extracts:
+converts Super Smash Flash 2 (SSF2) character `.ssf` files into Fraymakers character packages. it
+extracts:
 - bitmap images (PNG sprites per frame)
 - collision box data (hitboxes, hurtboxes, grab/ledge/reflect/absorb boxes) per animation frame
 - frame scripts and classes (read from ABC bytecode and written as plain Fraymakers code; see
@@ -200,7 +200,7 @@ compatible with FrayTools. it extracts:
 - projectile and effect sprites as standalone `.entity` files
 - a menu / portrait entity for the character-select screen
 
-output is a FrayTools character package directory (full layout in [`README.md`](README.md) and
+output is a Fraymakers character package directory (full layout in [`README.md`](README.md) and
 [`DEVELOPMENT.md`](DEVELOPMENT.md) §7).
 
 ---
@@ -278,9 +278,9 @@ let sy  = if det < 0.0 { -scale_y } else { scale_y };
 rotation_deg = atan2(b, a).to_degrees()
 ```
 
-### rotation convention -- both SWF and FrayTools are CW-positive
+### rotation convention -- both SWF and Fraymakers are CW-positive
 
-SWF's `atan2(b, a)` in y-down screen space and FrayTools' rotation field use the
+SWF's `atan2(b, a)` in y-down screen space and the `.entity` rotation field use the
 **same CW-positive convention**. **don't negate.** the converter emits rotation
 values normalized to the `[0, 360)` range:
 
@@ -293,7 +293,7 @@ this applies to **both** IMAGE symbols and COLLISION_BOX symbols. the
 
 ### skew handling
 
-FrayTools' IMAGE keyframe can express translation + rotation + scaleX + scaleY, but
+the `.entity` IMAGE keyframe can express translation + rotation + scaleX + scaleY, but
 **not shear**. when a SWF placement matrix has shear (non-perpendicular x/y column
 vectors, detected via `ImageLocalMatrix::has_skew()`), `image_extractor::prerender_skewed_frames`
 bakes the world-space linear part into a fresh PNG and rewrites the placement as a plain
@@ -337,7 +337,7 @@ the SSF2 instance name on the PlaceObject determines the FM box type. see
 | `ledgeBox` / `ledgegrabbox` / `hand` | `LEDGE_GRAB_BOX` | |
 | anything else `*box` | `HURT_BOX` | Fallback |
 
-a box that collides as something is named for its type the way FrayTools names it (`HIT_BOX` →
+a box that collides as something is named for its type the way the format names it (`HIT_BOX` →
 `hitbox<N>`, `REFLECT_BOX` → `reflectbox<N>`): the engine keys on the layer name too, and a reflect
 box named `reversebox0` reflected nothing. only a `NONE` box keeps its source name.
 
@@ -539,7 +539,7 @@ no real image content.
 
 ## Fraymakers entity format (.entity)
 
-the `.entity` file is a JSON document consumed by FrayTools, the core of a character
+the `.entity` file is a JSON document, the core of a character
 package. all GUIDs are deterministic -- seeded by `{char_id}::{context}` and run through
 UUID v5 (SHA-1 namespace) in `src/uuid_gen.rs`.
 
@@ -745,7 +745,7 @@ symbol; symbols are NOT shared across frames because the world matrix varies):
   "x": -54.0, "y": -35.0 }            // world-space, y-down
 ```
 
-the model FrayTools uses is: `world_pt = (x, y) + R(rot) · diag(sx, sy) · local_pt`.
+the model the format uses is: `world_pt = (x, y) + R(rot) · diag(sx, sy) · local_pt`.
 the converter mirrors this exactly -- `x` / `y` come from the SWF world matrix's
 translation plus a shape-pivot correction; rotation and scale from the matrix's linear
 part. sheared placements are pre-rendered to a baked bitmap (see "skew handling" above)
@@ -810,9 +810,9 @@ in `api_mappings.rs`.
 
 ---
 
-## how FrayTools renders what we emit
+## how Fraymakers renders what we emit
 
-> **not in this repo (compliance).** this repo doesn't carry a spec of how FrayTools
+> **not in this repo (compliance).** this repo doesn't carry a spec of how Fraymakers
 > interprets the `.entity` files we emit (the Y-negation, transform order, which box
 > types honor rotation, pivot/scale rules, keyframe-length timing, the manifest/`.meta`
 > binding, the palette shader). to respect Team Fray's wishes, we keep that
@@ -823,7 +823,7 @@ in `api_mappings.rs`.
 > this file: the `.entity` schema (every layer/symbol/keyframe shape), the CW-positive
 > `[0,360)` rotation convention the converter emits, the Y-down coordinate system, and
 > the `.meta`-sidecar / manifest id binding -- all properties of the files **we** author.
-> to re-derive FrayTools' render behaviour, do it locally against your own install and
+> to re-derive Fraymakers' render behaviour, do it locally against your own install and
 > keep the notes in the gitignored `docs/` scratch space -- never in a tracked file.
 
 ---
@@ -940,6 +940,6 @@ cargo run -p ssf2_converter --features dev-tools --bin dump_collision_box -- ../
 | `ssf.rs` | SSF wrapper → raw SWF |
 | `uuid_gen.rs` | Deterministic UUID v5 generation |
 | `fraytools_project.rs` | `<name>.fraytools` project descriptor |
-| `fraytools_transform.rs` | Shared FrayTools transform/coordinate helpers |
+| `entity_transform.rs` | Shared `.entity` transform/coordinate helpers |
 | `project.rs` | Shared project / manifest structs |
 | `lib.rs` | `pub mod` declarations + `run_conversion` re-export (so `src/bin/*` can `use ssf2_converter::*`) |

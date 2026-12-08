@@ -496,7 +496,7 @@ fn collect_fraytools_files(
     out
 }
 
-/// Two assets carrying one guid is a conflict FrayTools reports and the engine
+/// Two assets carrying one guid is a conflict the editor reports and the engine
 /// resolves arbitrarily: whichever the project loads second wins, and the other's
 /// references draw the wrong picture. Nothing downstream can tell them apart, so
 /// catch it here where the two files are still visible side by side.
@@ -525,7 +525,7 @@ fn lint_duplicate_guids(dir: &Path) -> Vec<String> {
         match seen.get(guid) {
             Some(first) => problems.push(format!(
                 "two assets claim the same identity {guid}: {} and {} — \
-                 FrayTools reports a guid conflict and one of them draws the other's picture",
+                 the editor reports a guid conflict and one of them draws the other's picture",
                 first.display(),
                 f.display()
             )),

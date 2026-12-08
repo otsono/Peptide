@@ -12,7 +12,7 @@ import procs as P
 
 
 def clear():
-    """no engine or session left up: two at once fight over the bridge port."""
+    """no engine or session left up: two at once fight over the link port."""
     P.end(cmdline="peptide session")
     P.end_and_wait(name=P.ENGINE)
 

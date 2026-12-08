@@ -1,7 +1,7 @@
-//! ssf2_bridge — the HOST side of the SSF2 runtime bridge, mirroring the Fraymakers
-//! `bridge.rs` (session / tell / log / send) but for the AVM2 engine over an ASYNC
+//! ssf2_link — the HOST side of the SSF2 runtime link, mirroring the Fraymakers
+//! `engine_link.rs` (session / tell / log / send) but for the AVM2 engine over an ASYNC
 //! TCP SOCKET. The patched SSF2 dials into our loopback server (the port is baked
-//! into the bridge at patch time) and answers on `socketData` events.
+//! into the link at patch time) and answers on `socketData` events.
 //!
 //! This replaced the old per-frame FileStream IPC: its synchronous reads ran every
 //! frame and starved SSF2's async resource loader (breaking spawns). Event-driven
@@ -35,7 +35,7 @@ use crate::arg_val;
 static FRAMES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
 /// Animation-label TRANSITIONS derived from the pushed frame stream. The session used to
-/// get this by polling the engine every 300ms, which existed only because the bridge was
+/// get this by polling the engine every 300ms, which existed only because the link was
 /// request/response with nothing engine-initiated. The engine pushes a label every frame
 /// now, so a change is simply the previous line's label differing from this one.
 static ANIM_CHANGES: Mutex<Vec<String>> = Mutex::new(Vec::new());
@@ -163,7 +163,7 @@ pub fn accept_engine(listener: &TcpListener, secs: u64) -> Result<()> {
                 stream.set_nonblocking(false)?;
                 let _ = stream.set_nodelay(true);
                 let writer = stream.try_clone()?;
-                // A DEDICATED READER THREAD, the same shape as `bridge.rs`'s Fraymakers
+                // A DEDICATED READER THREAD, the same shape as `engine_link.rs`'s Fraymakers
                 // pump. Without it the socket is only drained while a command is in
                 // flight, so engine-pushed telemetry would sit in the kernel buffer until
                 // someone happened to ask something — and the animation feed had to be a
@@ -207,7 +207,7 @@ pub fn disconnect() {
     *CONN.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
-/// Pick a loopback port for the SSF2 bridge (19000–20999), away from the Fraymakers
+/// Pick a loopback port for the SSF2 link (19000–20999), away from the Fraymakers
 /// range (18000–19999). Wall-clock seeded so successive boots vary.
 pub fn pick_port() -> u16 {
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -323,7 +323,7 @@ fn probe_responsive() -> bool {
 }
 
 /// Block until the patched engine emits its one-shot `READY` line — the SSF2 analogue of
-/// Fraymakers firing READY at boot complete. The bridge injects it at
+/// Fraymakers firing READY at boot complete. The link injects it at
 /// the boot's initial-menu entry point (boot complete; see `abc_inject::inject_ready_signal`),
 /// so this is a REAL boot-complete event, not the old PING-streak/flat-floor heuristic.
 /// Reads the persistent connection until a bare `READY` line arrives (accumulating across
@@ -367,7 +367,7 @@ pub fn send(args: &[String]) -> Result<()> {
     let control = dir.join("control");
     let logp = dir.join("out.log");
     if !control.exists() {
-        bail!("no SSF2 session running — start one with `peptide ssf2 session` (the socket bridge lives in that process)");
+        bail!("no SSF2 session running — start one with `peptide ssf2 session` (the socket link lives in that process)");
     }
     let before = std::fs::metadata(&logp).map(|m| m.len()).unwrap_or(0) as usize;
     {
@@ -533,8 +533,8 @@ pub fn session(args: &[String]) -> Result<()> {
     }
 
     // Quick boot (headless): just like the Fraymakers `session --char`, land straight in a
-    // match instead of parking the bridge at the boot screen. The match-launch (SPAWN +
-    // config + GO) is host-driven over the bridge. The decision + command come from the
+    // match instead of parking the link at the boot screen. The match-launch (SPAWN +
+    // config + GO) is host-driven over the link. The decision + command come from the
     // shared `fastboot` module (one home for CLI + GUI); `--full` opts out via BootOptions.
     if ready {
         let opts = crate::fastboot::BootOptions::from_cli(args);
@@ -552,7 +552,7 @@ pub fn session(args: &[String]) -> Result<()> {
     // ANIM state tracking, now genuinely the same shape as the Fraymakers session: the
     // engine PUSHES a label every frame and the reader thread routes it, so a transition is
     // just consecutive labels differing. This replaced a 300ms reflection poll that existed
-    // only because the bridge used to be request/response with nothing engine-initiated —
+    // only because the link used to be request/response with nothing engine-initiated —
     // the poll both cost a round trip and could miss a state that came and went between
     // samples.
     let anim_tick = move || {

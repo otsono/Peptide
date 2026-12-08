@@ -1,7 +1,7 @@
 //! fastboot — the SINGLE definition of "what a quick boot launches".
 //!
 //! A quick (fast / headless) boot lands the engine straight in a live match instead
-//! of parking the bridge at READY. The start-match is socket-driven on both engines
+//! of parking the link at READY. The start-match is socket-driven on both engines
 //! (Fraymakers `s`, SSF2 `SPAWN`+`GO`), so SOMETHING has to fire it once the engine is
 //! ready. That decision — *whether* to autostart, *which* character, and the exact
 //! launch command — used to live in four places (FM CLI, SSF2 CLI, FM GUI page-JS,
@@ -51,7 +51,7 @@ pub enum Engine {
 
 /// The inputs that decide a quick boot, independent of CLI-vs-GUI. `char_name` is the
 /// explicitly chosen character (CLI `--char`, GUI picked project); `None` falls back to
-/// the configured default. `full` = a bare bridge boot (CLI `--full`/`--attach`, GUI
+/// the configured default. `full` = a bare link boot (CLI `--full`/`--attach`, GUI
 /// "regular boot") that must NOT autostart — you drive it by hand.
 #[derive(Clone, Debug, Default)]
 pub struct BootOptions {
@@ -63,7 +63,7 @@ pub struct BootOptions {
 }
 
 impl BootOptions {
-    /// Build from CLI args. `--full`, `--no-boot`, and `--attach` all mean "bridge only,
+    /// Build from CLI args. `--full`, `--no-boot`, and `--attach` all mean "link only,
     /// no autostart"; `--char X` names the character and `--stage X` the stage (else the
     /// config defaults are used).
     pub fn from_cli(args: &[String]) -> Self {
@@ -75,7 +75,7 @@ impl BootOptions {
 }
 
 /// The canonical start-match command for a quick boot, or `None` to NOT autostart
-/// (a `--full`/bridge boot, or no character available). The ONE place this is decided.
+/// (a `--full`/link boot, or no character available). The ONE place this is decided.
 ///
 /// The character/stage/assist all come from the same source the bake uses (CLI `--char`
 /// or the config default + `Config::stage()`/`assist()`), so a fast boot launches exactly

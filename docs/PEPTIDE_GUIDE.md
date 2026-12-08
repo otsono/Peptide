@@ -42,7 +42,7 @@ you'll see the engine boot, then lines like:
 ```
 
 `ANIM:` lines stream as the character changes state; the `(...)` gloss is plain english.
-`tools/run.sh` builds the binary, patches the engine, launches it, bridges the command, and
+`tools/run.sh` builds the binary, patches the engine, launches it, sends the command over the link, and
 cleans up after. override the install path with `FRAY_DIR=...`.
 
 ## commands -- and the hscript model
@@ -114,7 +114,7 @@ notes on the SSF2 realizations:
   engine's own (`getDamage()` + `X`/`Y` on SSF2), so the record compared is the same one. SSF2's
   reflection round trips make a sample cover many frames, so its launch is per sample, not per
   frame; damage totals are unaffected because damage persists.
-- the bridge reports engine-side errors as `ERR:<exception>` (e.g. an unknown move name) instead
+- the link reports engine-side errors as `ERR:<exception>` (e.g. an unknown move name) instead
   of timing out silently.
 
 everything else is hscript. the engine already exposes the entire Fraymakers script API
@@ -157,7 +157,7 @@ when a converted character misbehaves:
 ./build/release/peptide convert ../ssf2-ssfs/<id>.ssf
 
 # 2. publish a FRESH .fra  (ALWAYS -- an old .fra silently lingers and lies)
-./build/release/peptide export \
+./build/release/peptide pack \
   --project "$PWD/characters/<id>/<id>.fraytools"
 
 # 3. drive it and observe
@@ -167,8 +167,8 @@ FRAY_CHAR=<id> ./tools/runseq.sh 3 "spawn <id>" \
   "match.getCharacters()[0].body.x"
 ```
 
-**the #1 gotcha:** the published `.fra` in `custom/<id>/` only gets rebuilt by the FrayTools
-publish step, not the converter. skip step 2 and you're testing stale output!
+**the #1 gotcha:** the published `.fra` in `custom/<id>/` only gets rebuilt by the publish
+step (`peptide pack`), not the converter. skip step 2 and you're testing stale output!
 
 ## identifying SSF2 assets (`peptide ssf2 identify`)
 
@@ -191,7 +191,7 @@ stage's source DAT (e.g. battlefield = `DAT328.ssf`).
 
 ## batch-testing, recipes, and regression checks
 
-- **`tools/tests/batch_spawn_test.sh <id> …`** regenerates, exports, and spawn-drives each
+- **`tools/tests/batch_spawn_test.sh <id> …`** regenerates, packs, and spawn-drives each
   character, recording PASS/FAIL (PASS = launched + reached STAND + moves dispatched + no
   crash). pass `FRAY_PORT=<n>` / `BATCH_RESULTS=<file>` to avoid collisions across concurrent
   runs.

@@ -1,6 +1,6 @@
 /// Fraymakers .entity file generator
 ///
-/// Generates the JSON entity file compatible with FrayTools.
+/// Generates the JSON entity file compatible with the editor.
 /// Format based on the official Fraymakers character template:
 /// https://github.com/Fraymakers/character-template
 ///
@@ -113,7 +113,7 @@ fn ssf2_box_name_to_fm(inst_name: &str) -> String {
 /// The engine knows a box by its layer's NAME as well as its type: a reflect box named after its
 /// source instance (`reversebox0`) was typed REFLECT_BOX and still reflected nothing, while the
 /// same box named `reflectbox0` turned the shot around. So a box that collides as something is
-/// named for what it collides as, the way FrayTools names it (`HIT_BOX` -> `hitbox`), and only a
+/// named for what it collides as, the way the editor names it (`HIT_BOX` -> `hitbox`), and only a
 /// box that collides as nothing keeps a name taken from its source. Several source names can
 /// land on one kind (a `hitBox` and a `hurtBox` are both hurt boxes); a name that already is its
 /// kind's keeps its slot, and the others, and every repeat of a name, take the next free one.
@@ -206,7 +206,7 @@ pub fn generate_meta(guid: &str) -> String {
 ///
 /// SSF2 plays at 30fps; Fraymakers runs at 60fps. To preserve each
 /// animation's real-time playback speed, every keyframe must be held for two
-/// Fraymakers frames instead of one. FrayTools timelines are laid out purely
+/// Fraymakers frames instead of one. entity timelines are laid out purely
 /// by sequential keyframe `length`, so doubling every keyframe's `length`
 /// doubles every layer's span and every keyframe's start position in
 /// lockstep — image, collision-box, collision-body/ECB, frame-script and
@@ -321,7 +321,7 @@ fn append_missing_template_animations(
 }
 
 /// Double every keyframe `length` for the SSF2 30fps -> Fraymakers 60fps move (one source frame =
-/// two FM frames). FrayTools timelines are laid out purely by sequential keyframe length, so
+/// two FM frames). entity timelines are laid out purely by sequential keyframe length, so
 /// doubling each keyframe doubles every layer span + keyframe start in lockstep. Shared by the
 /// stage emitter so stage/hazard animations get the SAME timing treatment as characters.
 /// SSF2 runs at 30fps and Fraymakers at 60, so every ported timeline is twice as long. Anything
@@ -492,7 +492,7 @@ pub fn generate_entity(
         let anim_id = uuid(char_id, &format!("anim_{}", anim_name));
         let mut anim_layer_ids: Vec<String> = Vec::new();
         // IMAGE layers are collected separately so they can be emitted FIRST in
-        // the final layer list. In FrayTools, lower index = drawn first = behind;
+        // the final layer list. In the editor, lower index = drawn first = behind;
         // putting image layers before the collision boxes (hurt/hit/body/item/etc.)
         // keeps the sprite behind the boxes so they stay visible when editing.
         let mut anim_image_layer_ids: Vec<String> = Vec::new();
@@ -628,7 +628,7 @@ pub fn generate_entity(
         {
             let layer_id = uuid(char_id, &format!("layer_body_{}", anim_name));
 
-            // FrayTools draws the COLLISION_BODY (ECB) as a 4-vertex diamond:
+            // the editor draws the COLLISION_BODY (ECB) as a 4-vertex diamond:
             //   foot vertex (0, -foot),  head vertex (0, -head),
             //   hip vertices (±hipWidth/2 + hipXOffset, -(head+foot)/2 + hipYOffset)
             // foot/head are heights measured UP from the character origin; the
@@ -702,7 +702,7 @@ pub fn generate_entity(
                 // |hipXOffset| < hipWidth/2. When the hurtbox union is far off-centre
                 // (e.g. zelda fall, centre ~-38 vs width ~38) the raw offset pushes both
                 // hips to one side and the shape collapses into an ARROW — which renders
-                // wrong and crashes FrayTools on edit. Clamp the offset to keep the hips
+                // wrong and crashes the editor on edit. Clamp the offset to keep the hips
                 // straddling the centre (a comfortable margin) so it's always a valid
                 // diamond.
                 let half_w = (body.2 / 2.0).max(0.0);
@@ -873,9 +873,9 @@ pub fn generate_entity(
                             "y": cy
                         }));
                     } else {
-                        // COLLISION_BOX symbol. FrayTools rotates a box around
+                        // COLLISION_BOX symbol. the editor rotates a box around
                         // (x + pivotX, y + pivotY) and HONORS off-center pivots
-                        // (verified: a 41x21 menu box round-trips through FrayTools
+                        // (verified: a 41x21 menu box round-trips through the editor
                         // keeping pivot (18,18), not the center (20.5,10.5)). So we
                         // place the pivot at the true SSF2 anchor:
                         //   - itemBox → bottom-center (the hand attachment point),
@@ -888,7 +888,7 @@ pub fn generate_entity(
                         } else {
                             (fb.width / 2.0, fb.height / 2.0)  // center
                         };
-                        // SWF `atan2(b, a)` in y-down is CW-positive; FrayTools uses
+                        // SWF `atan2(b, a)` in y-down is CW-positive; the editor uses
                         // the same convention (see f472a2dd for the IMAGE path), so
                         // emit the angle as-is, normalized to 0-360.
                         let theta = ((fb.rotation % 360.0) + 360.0) % 360.0;
@@ -896,8 +896,8 @@ pub fn generate_entity(
                         // ── itemBox anchor bake (measured, not guessed) ──
                         // The itemBox is the only box that carries rotation (all
                         // others are AABB-collapsed to 0 in sprite_parser).
-                        // FrayTools renders a COLLISION_BOX's registration anchor
-                        // at  s + R(-θ)·pivot  (docs/fraytools_internals.md §2) —
+                        // the editor renders a COLLISION_BOX's registration anchor
+                        // at  s + R(-θ)·pivot  (see entity_transform) —
                         // it MOVES with θ. Emitting the raw top-left lets the hand
                         // drift up to ~49px on rotated frames (measured by
                         // `probe_itembox`). anchor(x,y) is affine in (x,y), so to
@@ -905,9 +905,9 @@ pub fn generate_entity(
                         // At θ=0 this collapses to (fb.x, fb.y), so non-rotated
                         // boxes stay byte-identical.
                         let (box_x, box_y) = if box_type == crate::sprite_parser::BoxType::ItemBox {
-                            let hand = crate::fraytools_transform::intended_pivot_point(
+                            let hand = crate::entity_transform::intended_pivot_point(
                                 fb.x, fb.y, pivot_x, pivot_y);
-                            let off = crate::fraytools_transform::collision_box_anchor(
+                            let off = crate::entity_transform::collision_box_anchor(
                                 0.0, 0.0, pivot_x, pivot_y, theta);
                             (hand.0 - off.0, hand.1 - off.1)
                         } else {
@@ -1038,7 +1038,7 @@ pub fn generate_entity(
                     // Each frame's picture and where the entity places it: x, y, scale x and y,
                     // turn and opacity.
                     //
-                    // FrayTools IMAGE-symbol model:
+                    // the format's IMAGE-symbol model:
                     //   world(L) = (x, y) + R(rotation)·diag(sx,sy)·L
                     // The bitmap's local (0,0) is placed at (x, y) and the image rotates/scales
                     // around it. The SWF places the bitmap with world matrix
@@ -1053,7 +1053,7 @@ pub fn generate_entity(
                     // a high-res bitmap through a DefineShape whose fill matrix scales it (often
                     // far down), so without it the sprite renders 1/fill too big (zelda's shared
                     // magic particle at fill 0.078 came out ~13x oversized). Absent fill (vector
-                    // shapes, 1:1 bitmaps) it is (1,1). Negative scales are flips, which FrayTools
+                    // shapes, 1:1 bitmaps) it is (1,1). Negative scales are flips, which the editor
                     // supports.
                     let place = |f: u32| -> Option<(String, crate::flatten::Pose)> {
                         let entry = held[f as usize].as_ref()?;
@@ -1090,7 +1090,7 @@ pub fn generate_entity(
                         // FM's engine applies its OWN rotation during the TUMBLE state, about the
                         // entity position, so for tumble ONLY the authored rotation is stripped
                         // and the pose centred on the origin, so the engine's spin rotates it in
-                        // place. FrayTools places an IMAGE so its centre lands at
+                        // place. the editor places an IMAGE so its centre lands at
                         // (x + scaleX*w/2, y + scaleY*h/2) with SIGNED scales.
                         if anim_name == "tumble" {
                             fm_x = round2(-fm_sx * img.width as f64 / 2.0);
@@ -1111,7 +1111,7 @@ pub fn generate_entity(
                     let mut placed: Vec<Option<(String, crate::flatten::Pose)>> = (0..total).map(place).collect();
                     // each run of one picture on the layer takes the pivot its tweens fit best: the
                     // registration point (a turn about it) or the picture's corner (a scale about
-                    // it, as FrayTools keeps the corner's offset from the pivot at the start scale
+                    // it, as the editor keeps the corner's offset from the pivot at the start scale
                     // while nothing turns)
                     let mut i = 0usize;
                     while i < placed.len() {
@@ -1164,7 +1164,7 @@ pub fn generate_entity(
                                 "pivotY": v[7],
                                 "pluginMetadata": {},
                                 // SWF world_rot = atan2(b,a) in y-down coords, normalised to
-                                // FrayTools' 0-360 range (no negation)
+                                // the editor's 0-360 range (no negation)
                                 "rotation": v[4],
                                 "scaleX": v[2],
                                 "scaleY": v[3],
@@ -1238,7 +1238,7 @@ pub fn generate_entity(
     double_keyframe_lengths(&mut keyframes);
 
     // Drop animations whose image timeline is entirely blank (no IMAGE
-    // keyframe carries a symbol). Empty stubs clutter the FrayTools editor
+    // keyframe carries a symbol). Empty stubs clutter the editor
     // and confuse modders. KEEP_EMPTY allowlists empty animations that the
     // jab-chain boilerplate in Script.hx still references by name — those
     // would crash at runtime if dropped.
@@ -1463,7 +1463,7 @@ pub struct MenuImageInfo {
 
 /// The frames the engine shows a character's picture in: the damage counter's head window, the
 /// stock icon, and the small roster icon. Same numbers the entity's own visual-aid boxes carry,
-/// which is what a character is authored against in FrayTools.
+/// which is what a character is authored against in the editor.
 pub const HUD_BOX: f64 = 36.0;
 const STOCK_BOX: f64 = 24.0;
 const ICON_BOX: f64 = 21.0;
@@ -2081,9 +2081,9 @@ fn push_box_layers(keyframes: &mut Vec<Value>, layers: &mut Vec<Value>, symbols:
                 };
                 let theta = ((fb.rotation % 360.0) + 360.0) % 360.0;
                 let (box_x, box_y) = if box_type == crate::sprite_parser::BoxType::ItemBox {
-                    let hand = crate::fraytools_transform::intended_pivot_point(
+                    let hand = crate::entity_transform::intended_pivot_point(
                         fb.x, fb.y, pivot_x, pivot_y);
-                    let off = crate::fraytools_transform::collision_box_anchor(
+                    let off = crate::entity_transform::collision_box_anchor(
                         0.0, 0.0, pivot_x, pivot_y, theta);
                     (hand.0 - off.0, hand.1 - off.1)
                 } else {
@@ -2186,7 +2186,7 @@ pub fn ssf2_proj_label_to_fm_anim(label: &str) -> String {
     }
 }
 
-/// FrayTools IMAGE-symbol transform (scaleX, scaleY, rotation, x, y) from an
+/// the format's IMAGE-symbol transform (scaleX, scaleY, rotation, x, y) from an
 /// optional SSF2 local matrix. Projectiles/effects are standalone (no root MC to
 /// compose), so the local matrix applies directly. None → identity (the old default,
 /// which rendered large bitmaps at full native size — i.e. way too big).
@@ -2823,7 +2823,7 @@ pub fn generate_effect_entity(
     // 30fps → 60fps: hold every keyframe for two frames.
     double_keyframe_lengths(&mut keyframes);
 
-    // FrayTools requires every entity to carry the FraymakersMetadata plugin
+    // the editor requires every entity to carry the FraymakersMetadata plugin
     // with an objectType, and a non-null paletteMap. Without these, the entity
     // editor throws "Invalid MetadataFieldType for value: null" and
     // "Cannot read property 'paletteCollection' of null" → the whole effect

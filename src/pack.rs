@@ -1,6 +1,6 @@
 //! `peptide pack --project <.fraytools>`: build the package the engine loads straight from
 //! the project's library, in-process, and drop it into every publish folder the project
-//! names. What FrayTools' "Publish All" produces, without launching FrayTools.
+//! names.
 //!
 //! This reads the library off disk (the `.meta` beside each file carries its id, guid,
 //! language and export flag); `fra_pack` builds the package from it.
@@ -39,11 +39,11 @@ publish folder the project names (or only to the --out dirs when given, or only 
         let given: Vec<PathBuf> = args.windows(2).filter(|w| w[0] == "--out").map(|w| PathBuf::from(&w[1])).collect();
         if !given.is_empty() { given } else {
             // the game's own custom folder for this project is a publish folder whether or
-            // not the project lists it yet (the same wiring FrayTools' publish gets)
+            // not the project lists it yet
             let stem = project.file_name().and_then(|s| s.to_str()).unwrap_or("").trim_end_matches(".fraytools").to_string();
-            let root = arg_val(args, "--fraymakers-root").map(PathBuf::from).unwrap_or_else(crate::fraytools::default_fraymakers_root);
+            let root = arg_val(args, "--fraymakers-root").map(PathBuf::from).unwrap_or_else(crate::platform::fraymakers_root_or_default);
             let custom = root.join("custom").join(&stem);
-            crate::fraytools::ensure_publish_folder(&project, &project_dir, &custom);
+            ensure_publish_folder(&project, &project_dir, &custom);
             let proj: Value = serde_json::from_str(&std::fs::read_to_string(&project)?)?;
             proj["publishFolders"].as_array().map(|a| a.iter()
                 .filter_map(|f| f["path"].as_str().map(|p| project_dir.join(p))).collect()).unwrap_or_default()
@@ -129,6 +129,63 @@ pub fn read_library(lib: &Path) -> Result<Library> {
         manifest: read_json(&manifest)?, manifest_meta: meta_of(&manifest)?,
         palettes, audio,
     })
+}
+
+/// Ensure the project's `publishFolders` includes `folder` (e.g. the Fraymakers
+/// custom/<char> dir), stored RELATIVE to the project dir. a project's publishFolders[].path
+/// resolves relative to the project dir, so an absolute path would re-resolve into a bogus
+/// nested location. The converter rewrites publishFolders to just ./build, so this runs on
+/// every pack.
+fn ensure_publish_folder(project_file: &Path, project_dir: &Path, folder: &Path) {
+    let mut proj: Value = match std::fs::read_to_string(project_file).ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+    {
+        Some(v) => v,
+        None => { eprintln!("WARN: could not read project to set publishFolders"); return; }
+    };
+    let _ = std::fs::create_dir_all(folder);
+    let target = std::fs::canonicalize(folder).unwrap_or_else(|_| folder.to_path_buf());
+    let rel = pathdiff_relative(project_dir, folder);
+
+    let arr = proj.get_mut("publishFolders").and_then(|v| v.as_array_mut());
+    let mut folders = match arr {
+        Some(a) => a.clone(),
+        None => Vec::new(),
+    };
+    // existing entry pointing at the same resolved dir?
+    for f in folders.iter_mut() {
+        if let Some(p) = f.get("path").and_then(|v| v.as_str()) {
+            let resolved = std::fs::canonicalize(project_dir.join(p)).unwrap_or_else(|_| project_dir.join(p));
+            if resolved == target {
+                if p == rel { return; } // already correct
+                f["path"] = json!(rel); // self-heal a stale absolute/wrong entry
+                proj["publishFolders"] = Value::Array(folders);
+                let _ = std::fs::write(project_file, serde_json::to_string_pretty(&proj).unwrap_or_default());
+                eprintln!("normalized Fraymakers publish folder to relative: {rel}");
+                return;
+            }
+        }
+    }
+    folders.push(json!({ "id": "fraymakers0", "path": rel }));
+    proj["publishFolders"] = Value::Array(folders);
+    let _ = std::fs::write(project_file, serde_json::to_string_pretty(&proj).unwrap_or_default());
+    eprintln!("added Fraymakers publish folder: {rel}");
+}
+
+/// Path of `to` relative to `from` (both treated as dirs), using `..` as needed. Falls back
+/// to the absolute path string if they share no common base.
+fn pathdiff_relative(from: &Path, to: &Path) -> String {
+    let from = std::fs::canonicalize(from).unwrap_or_else(|_| from.to_path_buf());
+    let to = std::fs::canonicalize(to).unwrap_or_else(|_| to.to_path_buf());
+    let fc: Vec<_> = from.components().collect();
+    let tc: Vec<_> = to.components().collect();
+    let mut i = 0;
+    while i < fc.len() && i < tc.len() && fc[i] == tc[i] { i += 1; }
+    let mut rel = PathBuf::new();
+    for _ in i..fc.len() { rel.push(".."); }
+    for c in &tc[i..] { rel.push(c.as_os_str()); }
+    let s = rel.to_string_lossy().to_string();
+    if s.is_empty() { ".".into() } else { s }
 }
 
 #[cfg(test)]

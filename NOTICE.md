@@ -90,14 +90,14 @@ original Super Smash Flash 2 character data, sprites, sounds, and costumes are �
 this tool is meant for personal mod development against assets the user already owns; no SSF2
 game data ships in this repository (`.gitignore` excludes `*.ssf` / `misc.ssf`).
 
-the Fraymakers asset format and FrayTools editor are © Team Fray /
+the Fraymakers asset format is © Team Fray /
 [Fraymakers](https://fraymakers.com). the output this tool produces is meant for
-use with FrayTools to develop custom characters; no Fraymakers engine code or proprietary
+use with Fraymakers to develop custom characters; no Fraymakers engine code or proprietary
 tooling is included.
 
 ## reverse-engineering & copyright boundary -- NEVER PUBLISH
 
-SSF2 (© McLeodGaming), and Fraymakers / FrayTools (© Team Fray) are **proprietary,
+SSF2 (© McLeodGaming), and Fraymakers (© Team Fray) are **proprietary,
 copyrighted software**. this repository reverse-engineers their file formats and behaviour
 **for interoperability only**, and it does that by describing observations **in our own
 words**.
@@ -105,7 +105,7 @@ words**.
 the following must **never be committed, published, or redistributed** in this repo (or
 anywhere), because it's copyrighted third-party material:
 
-- **source code, bytecode, or disassembly** from FrayTools (`app.asar` / bundle JS), the
+- **source code, bytecode, or disassembly** from the
   Fraymakers engine (`hlboot-sdl.dat` / engine bytecode / Haxe source / `.hx:line` stack
   traces), or SSF2 (AS3 / ABC bytecode).
 - **decompiled output of their code** pasted verbatim (it's a derivative work of their
@@ -118,16 +118,15 @@ these are all git-ignored (`*.ssf`, `*.swf`, `characters/`, `tools/**/node_modul
 
 **engine internals -- kept out to respect Team Fray's wishes.** on top of the rule above
 (never publish their *material*), Team Fray has asked that the tracked docs not
-**explain how to decompile or patch** the Fraymakers engine binary or the FrayTools
-editor bundle, and not **name specific non-hscript engine classes, functions, or fields** or
+**explain how to decompile or patch** the Fraymakers engine binary, and not **name specific non-hscript engine classes, functions, or fields** or
 document the engine's internal symbol map (the named move-dispatch / telemetry / content-load
-functions, type/field layout, the `CState` integer values, the FrayTools render internals).
+functions, type/field layout, the `CState` integer values).
 to respect Team Fray's wishes, we haven't included that material in the tracked docs (please
 keep it that way); it lives only in the user's local, gitignored `docs/` scratch space for
 interoperability work. what's
 fine to document, and stays, is what Peptide does and how to work on it (the commands, the
 patcher architecture and workflow, resolve-by-name, the `doctor` preflight) plus the public
-hscript scripting API. this restriction is specific to the Fraymakers engine and FrayTools;
+hscript scripting API. this restriction is specific to the Fraymakers engine;
 the SSF2 / SWF / ABC *input*-format notes the converter relies on aren't affected. see
 [`AGENT_CONTEXT.md`](AGENT_CONTEXT.md) "engine-side knowledge is not in this repo".
 

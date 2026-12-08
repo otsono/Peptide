@@ -87,7 +87,7 @@ mod mac {
         let lib = home().join("frametap.dylib");
         if std::fs::create_dir_all(home()).is_err() { return Vec::new(); }
         if std::fs::read(&lib).ok().as_deref() != Some(TAP) && std::fs::write(&lib, TAP).is_err() { return Vec::new(); }
-        vec![("PEPTIDE_ENGINE_INSERT", lib.into_os_string()), ("PEPTIDE_FRAMETAP", file.as_os_str().to_os_string())]
+        vec![("PEPTIDE_ENGINE_INSERT", lib.into_os_string()), ("PEPTIDE_FRAMETAP", file.as_os_str().to_os_string()), ("PEPTIDE_FRAMETAP_HIDE", "1".into())]
     }
 
     /// the same for SSF2: its library, where to write, and its window drawn through the graphics
@@ -96,7 +96,7 @@ mod mac {
         let lib = home().join("airtap.dylib");
         if std::fs::create_dir_all(home()).is_err() { return Vec::new(); }
         if std::fs::read(&lib).ok().as_deref() != Some(AIR_TAP) && std::fs::write(&lib, AIR_TAP).is_err() { return Vec::new(); }
-        vec![("PEPTIDE_SSF2_INSERT", lib.into_os_string()), ("PEPTIDE_FRAMETAP", file.as_os_str().to_os_string()), ("PEPTIDE_SSF2_RENDER", "direct".into())]
+        vec![("PEPTIDE_SSF2_INSERT", lib.into_os_string()), ("PEPTIDE_FRAMETAP", file.as_os_str().to_os_string()), ("PEPTIDE_SSF2_RENDER", "direct".into()), ("PEPTIDE_FRAMETAP_HIDE", "1".into())]
     }
 
     /// what that file says now: `(surface, width, height, frames)`, once the game has shared a frame.
@@ -143,12 +143,14 @@ mod mac {
         if std::fs::read(&lib).ok().as_deref() != Some(TAP) { std::fs::write(&lib, TAP)?; }
         std::env::set_var("PEPTIDE_ENGINE_INSERT", &lib);
         std::env::set_var("PEPTIDE_FRAMETAP", info_path());
+        std::env::set_var("PEPTIDE_FRAMETAP_HIDE", "1");
         Ok(())
     }
     /// the next game starts as it always has.
     pub fn disarm() {
         std::env::remove_var("PEPTIDE_ENGINE_INSERT");
         std::env::remove_var("PEPTIDE_FRAMETAP");
+        std::env::remove_var("PEPTIDE_FRAMETAP_HIDE");
     }
 
     /// put the view at this place in the window (in the page's own units, from its top left), under
@@ -505,7 +507,7 @@ mod win {
     }
     /// the window of the game that is running, by where its program is: the game's folder as Peptide is set up with it.
     fn game_window() -> Option<HWND> {
-        let under = crate::fraytools::default_fraymakers_root().display().to_string().to_lowercase();
+        let under = crate::platform::fraymakers_root_or_default().display().to_string().to_lowercase();
         if under.is_empty() { return None; }
         let mut search = Search { under, found: null_mut() };
         // SAFETY: the callback only reads the windows it is handed and writes the one it finds into `search`.
