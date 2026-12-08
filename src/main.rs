@@ -66,21 +66,20 @@ pub(crate) fn arg_val(args: &[String], flag: &str) -> Option<String> {
 }
 
 // Shared friendly-command vocabulary. The patcher uses MOVES to generate the
-// move-dispatch jump table; the bridge uses it to translate move names. One table.
+// move-dispatch jump table; the link uses it to translate move names. One table.
 mod interpreter;
 mod vocab; // shared commands.hsx vocabulary + FM↔SSF2 reconciliation (interpreter level)
 mod manifest; // engine-symbol dependency table + doctor/preflight progress UI
 mod convert; // `peptide convert` — in-process SSF2 → Fraymakers conversion (folded-in converter)
-mod config; // persisted config (Fraymakers/FrayTools paths, current char) + env-override resolvers
-mod platform; // cross-platform path discovery + FrayTools publish-folder editing
-mod bridge; // headless TCP runtime (serve / send_once)
+mod config; // persisted config (game paths, current char) + env-override resolvers
+mod platform; // cross-platform path discovery + publish-folder editing
+mod engine_link; // headless TCP runtime (serve / send_once)
 mod fastboot; // single definition of the quick-boot autostart, shared by CLI + GUI
 mod session; // shared control-file tail loop for the CLI session loops (FM + SSF2)
 mod ui; // terminal console (ratatui) + cross-platform launcher
 mod gui; // the webview app window, the default
 mod overlay; // standalone transparent debugger HUD that floats over the game (CLI + GUI)
-mod fraytools; // drive FrayTools: export .fra / render / harness
-mod pack; // `peptide pack` — build the engine package from a project's library, no FrayTools
+mod pack; // `peptide pack` — build the engine package from a project's library
 mod trail_engine;
 mod trail_stage;
 mod game_view;
@@ -90,10 +89,11 @@ mod native_frames;
 mod native_project; // the running game's picture inside Peptide's own window (macOS, Windows)
 #[cfg(target_os = "macos")]
 mod app_menu; // the menu bar on macOS: Edit, and a View menu of the animation editor's panels
-mod fray_api; // the published scripting api, read from FrayTools' own type definitions, for the code editor
+mod fray_api; // the published scripting api, from the community reference, for the code editor
+mod github; // a project kept on github: signing in, a repository made for it, its changes sent as it is saved
 mod trail_view; // `peptide trail-view` + the GUI's trail viewer: a project's trails, boxes and settings as its files state them
 mod ssf2; // `peptide ssf2` — SSF2 engine model: physics ground-truth + scaling + quickboot
-mod ssf2_bridge; // host side of the SSF2 runtime bridge (session/tell/log/send over file-IPC)
+mod ssf2_link; // host side of the SSF2 runtime link (session/tell/log/send over file-IPC)
 mod debug_target; // OOP seam: one Command vocabulary, per-engine DebugTarget backends
 mod ssf2_target; // SSF2 DebugTarget backend (AVM2 reflection eval over file-IPC)
 mod injections; // injection folders: scripts and hook rows a launch runs inside the game
@@ -150,7 +150,7 @@ fn main() -> anyhow::Result<()> {
             return Ok(());
         }
         Some("headless") | Some("serve") => {
-            bridge::serve(bridge::parse_port(&args), bridge::parse_token(&args).as_deref());
+            engine_link::serve(engine_link::parse_port(&args), engine_link::parse_token(&args).as_deref());
             return Ok(());
         }
         Some("session") => {
@@ -159,7 +159,7 @@ fn main() -> anyhow::Result<()> {
             // mirroring engine output to a log (peptide log). The canonical
             // agent workflow for iterating on a character or a conversion fix —
             // send an eval, read the reply, decide the next eval, same match.
-            bridge::session(&args[2..]);
+            engine_link::session(&args[2..]);
             return Ok(());
         }
         Some("overlay") => {
@@ -171,12 +171,12 @@ fn main() -> anyhow::Result<()> {
         }
         Some("tell") => {
             // Queue one command for a running `peptide session`.
-            bridge::tell(&args[2..]);
+            engine_link::tell(&args[2..]);
             return Ok(());
         }
         Some("log") => {
             // Print (or --follow) a running session's mirrored engine output.
-            bridge::log(&args[2..]);
+            engine_link::log(&args[2..]);
             return Ok(());
         }
         Some("send") => {
@@ -194,7 +194,7 @@ fn main() -> anyhow::Result<()> {
                 eprintln!("usage: peptide send [--port N] [--token T] \"<command>\"");
                 std::process::exit(2);
             });
-            bridge::send_once(bridge::parse_port(&args), bridge::parse_token(&args).as_deref(), &cmd);
+            engine_link::send_once(engine_link::parse_port(&args), engine_link::parse_token(&args).as_deref(), &cmd);
             return Ok(());
         }
         Some("import") => {
@@ -258,24 +258,9 @@ fn main() -> anyhow::Result<()> {
             injections::cmd(&args[2..])?;
             return Ok(());
         }
-        Some("export") => {
-            // Drive FrayTools' Publish to build the game-ready .fra (was: node export-in-fraytools.js).
-            fraytools::export(&args)?;
-            return Ok(());
-        }
         Some("ssf2") => {
             // SSF2 engine integration: physics ground-truth, SSF2→FM scaling, quickboot.
             ssf2::run_cli(&args[2..])?;
-            return Ok(());
-        }
-        Some("render") => {
-            // Open an entity on the stage + capture the canvas PNG (was: node render-entity.js).
-            fraytools::render(&args)?;
-            return Ok(());
-        }
-        Some("harness") => {
-            // Navigate + extract box geometry + PNG + JSON report (was: node harness.js).
-            fraytools::harness(&args)?;
             return Ok(());
         }
         Some("help") | Some("-h") | Some("--help") => {
@@ -416,27 +401,22 @@ fn main() -> anyhow::Result<()> {
 
             // The engine holding a function of that name somewhere is a weaker
             // question than the one that matters: is it on the api a script is
-            // handed? FrayTools ships the public api definitions, so ask those.
-            // Skips when FrayTools isn't installed here.
-            let cfg = config::Config::load();
-            match cfg.fraymakers_api_types() {
-                Some(path) => match std::fs::read_to_string(&path) {
-                    Ok(defs) => {
-                        let mut absent: Vec<&String> = names.iter()
-                            .filter(|n| !defs.contains(n.as_str()))
-                            .collect();
-                        absent.sort();
-                        eprintln!("apicheck: {} of them are not in the public api", absent.len());
-                        for m in &absent { eprintln!("  NOT-IN-API  {m}"); }
-                        if !absent.is_empty() {
-                            eprintln!("a script may only call the api it is handed; a name the \
-                                engine has elsewhere still reads as null where the script runs");
-                        }
+            // handed? ask the published api (the community reference, or the copy
+            // kept from last time); skipped when neither can be had.
+            match fray_api::table_json() {
+                Ok(defs) => {
+                    let mut absent: Vec<&String> = names.iter()
+                        .filter(|n| !defs.contains(&format!("\"{}\"", n)))
+                        .collect();
+                    absent.sort();
+                    eprintln!("apicheck: {} of them are not in the public api", absent.len());
+                    for m in &absent { eprintln!("  NOT-IN-API  {m}"); }
+                    if !absent.is_empty() {
+                        eprintln!("a script may only call the api it is handed; a name the \
+                            engine has elsewhere still reads as null where the script runs");
                     }
-                    Err(e) => eprintln!("apicheck: could not read {}: {e}", path.display()),
-                },
-                None => eprintln!("apicheck: no FrayTools api definitions here, \
-                    skipping the public-api check (set PEPTIDE_FM_API_TYPES)"),
+                }
+                Err(e) => eprintln!("apicheck: skipping the public-api check: {e}"),
             }
             return Ok(());
         }
@@ -800,12 +780,12 @@ fn main() -> anyhow::Result<()> {
         }
         "connect" => {
             // peptide <in> <out> connect <port> <token> [<char> [<stage> [<assist>]]]
-            // The socket bridge + command dispatch (s/t/q/x/c/p) are ALWAYS installed.
+            // The socket link + command dispatch (s/t/q/x/c/p) are ALWAYS installed.
             // Providing a CHARACTER triggers HEADLESS fast-boot: skip the Title/menus
             // (no-op launchScreen) + filter the boot required-load to skip public:: base
             // content, and bake that char (+ optional stage/assist) as the launch default.
             // With NO character the game boots normally (title + full content load) and is
-            // just a TCP bridge — headless does not trigger unless a character is given.
+            // just a TCP link — headless does not trigger unless a character is given.
             let port: u16 = args.get(4).and_then(|s| s.parse().ok())
                 .ok_or_else(|| anyhow::anyhow!("connect mode needs <port>"))?;
             let token = args.get(5).cloned().unwrap_or_default();
@@ -1793,7 +1773,7 @@ fn connect_edit(
     eprintln!("matchRules: $MatchSettings global={ms_global} field={dmr_field} fieldtype={dmr_field_t}");
     let resource_str = add_string(code, "resource");
     // Mode-based launch: create a real TrainingMode (createMode@18338 builds a
-    // FraymakersMode whose hscript bridge + event wiring are set up), then call its
+    // FraymakersMode whose hscript link + event wiring are set up), then call its
     // startMatch@6227 with {characters, matchSettings, pauseMenu}. This runs the
     // engine's own offline-match flow (gates transition, menu suspend/restore) —
     // no menu hand-teardown, and the mode stays alive to restore menus on match end.
@@ -2335,7 +2315,7 @@ fn connect_edit(
     let m_ack_g = add_string_const(code, "M:JAB\n");
     let m_ok_g = add_string_const(code, "M:OK\n"); // generic move-dispatch ack (move-by-name)
     let m_nomatch_g = add_string_const(code, "M:NOMATCH\n");
-    // Move-by-name dispatch table. The client (bridge) sends `m <letter>` where the
+    // Move-by-name dispatch table. The client (link) sends `m <letter>` where the
     // selector byte = 'A' + ordinal (ordinal = index into interpreter::MOVES). We resolve
     // each move's CState field by NAME here (robust to findex/field drift), so the
     // engine-side jump table is GENERATED from the same shared table the client uses —
@@ -2443,7 +2423,7 @@ fn connect_edit(
     // The command implementations, in hscript (ported from bytecode). Loaded ONCE into
     // the interp after applyInterpreterGlobals; every friendly command calls into these.
     // commands.hsx holds the end-user-facing helpers; the host-owned matchStatus icon
-    // bridge (driven only by the GUI) lives in interpreter::UI_BRIDGE_HSX and is appended
+    // link (driven only by the GUI) lives in interpreter::UI_FEED_HSX and is appended
     // here so both parse into the same interp at boot.
     // what this build of the game has no place for, of all that injections can use. it is said
     // where a script's own errors are (`__injectionError`), once every patch has had its turn
@@ -2456,7 +2436,7 @@ fn connect_edit(
     let commands_g = add_string_const(
         code,
         &format!("ENGINE = \"fraymakers\"; HOOKS = {};\n{}\n{}\n{}", injections::hooks_on(), read_asset("commands.hsx"),
-            injections::wrappers::script("fraymakers", &broken_wrappers), interpreter::UI_BRIDGE_HSX),
+            injections::wrappers::script("fraymakers", &broken_wrappers), interpreter::UI_FEED_HSX),
     );
     // this launch's injections: each script is its own text, loaded after commands.hsx, so one that
     // does not parse leaves the rest standing
@@ -4010,7 +3990,7 @@ fn connect_edit(
     // startMatch's `if (loadingScreenFactory != null)` gate fails and no screen shows.
     // Set the factory to the engine's own createLoadingScreen so startMatch builds + shows
     // it (parity with SSF2's loadingMenu). Gated on `headless` so a manual `s` in a --full
-    // bridge boot doesn't force it.
+    // link boot doesn't force it.
     if headless {
         ops.push(Opcode::GetGlobal { dst: ls_mc_reg, global: RefGlobal(mc_g) });
         ops.push(Opcode::StaticClosure { dst: ls_fac_reg, fun: RefFun(create_loading_screen) });
@@ -4851,7 +4831,7 @@ fn connect_edit(
 
     // ---- 'm' command: drive a move BY NAME on the live player-0 Character ----
     // Wire form: `m <letter>` where letter = 'A' + ordinal (ordinal indexes
-    // interpreter::MOVES; the bridge does the name→letter mapping). Bare `m` (no
+    // interpreter::MOVES; the link does the name→letter mapping). Bare `m` (no
     // arg) = JAB. We walk MatchController.currentMatch -> Match.characters[0],
     // drain the rest of the line to read the selector byte, pick the CState via a
     // GENERATED jump table (one JEq arm per move, built from move_fields above),
@@ -6338,7 +6318,7 @@ fn connect_edit(
     // CHANGE, which can't answer "how many frames did that move actually take" — the
     // question the SSF2/Fraymakers timing comparison is built on. This emits
     // "FRAME:<state>" every frame for the driven player, exactly as SSF2's injected
-    // ENTER_FRAME handler pushes FRAME: over its bridge socket, so both engines report the
+    // ENTER_FRAME handler pushes FRAME: over its link socket, so both engines report the
     // same quantity by the same mechanism and the host run-length-encodes either one.
     inject_frame_telemetry(code, g_sock, out_field, write_str, flush,
         get_state_name, str_add, frame_prefix_g, nl_g, sock_t, out_t, str_t, enc_t,
@@ -6411,6 +6391,19 @@ fn connect_edit(
             Err(e) => {
                 eprintln!("inject_fps_limiter_fix: skipped ({e})");
                 left_out.push(format!("the fps limiter fix does not fit this build of the game ({e})"));
+            }
+        }
+    }
+    // every packet repeats more earlier frames
+    if native(injections::native_parts::ROLLBACK_PACKET_HISTORY) {
+        let (functions, ints) = (code.functions.clone(), code.ints.len());
+        match inject_rollback_packet_history(code) {
+            Ok(()) => eprintln!("connect_edit: every packet repeats more earlier frames"),
+            Err(e) => {
+                code.functions = functions;
+                code.ints.truncate(ints);
+                eprintln!("inject_rollback_packet_history: skipped ({e})");
+                left_out.push(format!("bigger rollback packets do not fit this build of the game ({e})"));
             }
         }
     }
@@ -6656,7 +6649,7 @@ fn inject_anim_telemetry(
 ///
 /// The Fraymakers half of the timing-parity pair. SSF2 gets the same treatment from
 /// `abc_inject::inject_frame_recorder` (an ENTER_FRAME handler pushing FRAME: over its
-/// bridge socket); this is the HashLink equivalent, so both engines report frames the same
+/// link socket); this is the HashLink equivalent, so both engines report frames the same
 /// way and the host can run-length-encode either stream into "<anim> xN".
 ///
 /// Why per-frame rather than reusing the `ANIM:` hook on `toState`: that one is
@@ -7111,9 +7104,10 @@ fn report_injection_fit(code: &Bytecode, game_file: &str) -> anyhow::Result<()> 
         scratch.globals.push(hlbc::types::RefType(ty::int()));
         inject_smooth_motion(scratch, scratch.globals.len() - 1, 0)
     };
-    let parts: [(&str, Part); 4] = [
+    let parts: [(&str, Part); 5] = [
         (injections::native_parts::NO_MATCHMAKING, inject_no_matchmaking),
         (injections::native_parts::ROLLBACK_IMPROVEMENTS, inject_rollback_improvements),
+        (injections::native_parts::ROLLBACK_PACKET_HISTORY, inject_rollback_packet_history),
         (injections::native_parts::DRAW_OBJECTS_BETWEEN_TICKS, objects),
         (injections::native_parts::FPS_LIMITER_FIX, inject_fps_limiter_fix),
     ];
@@ -7925,13 +7919,12 @@ fn insert_ops_at(f: &mut hlbc::types::Function, at: usize, ops: Vec<Opcode>) -> 
 ///   where it would be had it never stopped. Sound only: nothing the match computes reads it.
 ///
 /// - **a right guess is not replayed** (`inject_rollback_skip_replay`). This one changes WHEN
-///   the simulation runs. It is checked in a local match that rolls back, and NOT in an online
-///   one, whose rollback is a separate copy: do not call it safe against an unpatched game.
+///   the simulation runs; the online match's rollback is a separate copy of the local one's.
 /// - **injected controls are remembered per frame** (`inject_rollback_input_memory`), so a
 ///   session's own inputs replay as real ones do.
-/// - **lost inputs come back quickly online** (`inject_rollback_resend`). It changes when
-///   inputs are asked for and how many earlier frames a packet repeats, not what a frame is
-///   simulated with. Not checked in an online match either.
+/// - **lost inputs are asked for sooner online** (`inject_rollback_resend`). It changes when
+///   inputs are asked for, not what a frame is simulated with. Packets that repeat more frames
+///   are their own part (`inject_rollback_packet_history`).
 ///
 /// It applies to an online match and to the local one that rolls back the same way
 /// (`netcode = 3`). The engine-side detail is in docs/ENGINE_INTERNALS.local.md.
@@ -7969,7 +7962,7 @@ fn inject_rollback_improvements(code: &mut Bytecode) -> anyhow::Result<()> {
         let (functions, ints) = (code.functions.clone(), code.ints.len());
         let again = std::env::var("PEPTIDE_ROLLBACK_RESEND_AGAIN").ok().and_then(|v| v.parse().ok()).unwrap_or(RESEND_AGAIN_TICKS).max(ticks);
         match inject_rollback_resend(code, ticks, again) {
-            Ok(()) => eprintln!("connect_edit: rollback improvements: lost inputs are asked for after {ticks} ticks (again every {again}), and every packet repeats enough earlier frames to cover the prediction limit"),
+            Ok(()) => eprintln!("connect_edit: rollback improvements: lost inputs are asked for after {ticks} ticks (again every {again})"),
             Err(e) => {
                 code.functions = functions;
                 code.ints.truncate(ints);
@@ -8218,17 +8211,13 @@ const RESEND_AGAIN_TICKS: i32 = 30;
 /// Every packet of inputs repeats a few earlier frames, so one lost packet is covered by the
 /// next. Lose more in a row than a packet repeats and a frame is missing that no later packet
 /// carries: nothing past it can be confirmed, so both sides run to their prediction limit and
-/// stop, and the game only asks for the missing frame on a slow timer. Two changes, neither of
-/// which touches what the match computes (the same inputs reach the same frames, sooner):
+/// stop, and the game only asks for the missing frame on a slow timer. This changes when it
+/// asks, not what the match computes (the same inputs reach the same frames, sooner).
 ///
-/// - **the ask comes after `ticks` ticks** with nothing newly confirmed, and again every
-///   `again` ticks while that lasts. It is the game's own request, and an unpatched game
-///   answers it, so this ends a wait on this side.
-/// - **every packet repeats enough earlier frames to cover the prediction limit**, the amount
-///   the game itself warns is needed. An unpatched game reads however many a packet holds, so
-///   this ends a wait on the other side when it is this side's packets that were lost.
-///
-/// Not checked in an online match: there is no way to run one from a session.
+/// The ask comes after `ticks` ticks with nothing newly confirmed, and again every `again`
+/// ticks while that lasts. It is the game's own request, and an unpatched game answers it, so
+/// this ends a wait on this side. Making packets repeat more frames, which ends a wait on the
+/// other side, is its own part (`inject_rollback_packet_history`).
 fn inject_rollback_resend(code: &mut Bytecode, ticks: i32, again: i32) -> anyhow::Result<()> {
     use hlbc::types::RefInt;
     let class = "pxf.client.ALobbyClient";
@@ -8264,7 +8253,19 @@ fn inject_rollback_resend(code: &mut Bytecode, ticks: i32, again: i32) -> anyhow
     if let Opcode::GetThis { dst, .. } = f.ops[restart] {
         f.ops[restart] = Opcode::Int { dst, ptr: again_i };
     }
-    // the packet: at least the prediction limit's worth of earlier frames
+    Ok(())
+}
+
+/// Every packet of inputs repeats more earlier frames, so a run of lost packets is covered by
+/// a later one and the other side's wait ends sooner. The game picks how many a packet
+/// repeats, and warns that it should be enough to cover the prediction limit (the prediction
+/// limit plus the input delay). This takes it halfway from the game's own amount to that one:
+/// most of the cover, at about half the extra packet size. An unpatched game reads however
+/// many a packet holds, and what a frame is simulated with does not change.
+fn inject_rollback_packet_history(code: &mut Bytecode) -> anyhow::Result<()> {
+    let class = "pxf.client.ALobbyClient";
+    let one_i = hlbc::types::RefInt(add_int(code, 1));
+    // the packet: halfway from the game's own amount to the prediction limit's worth
     let surrounding = require_fn(code, "getSurroundingDataFrames", Some("pxf.net.PlayerDataSyncStream"))?;
     let fx = require_fn(code, "sendMyDataFrame", Some(class))?;
     let fidx = function_index_by_findex(code, fx).ok_or_else(|| anyhow::anyhow!("{class}.sendMyDataFrame has no body"))?;
@@ -8283,9 +8284,9 @@ fn inject_rollback_resend(code: &mut Bytecode, ticks: i32, again: i32) -> anyhow
         _ => None,
     }).ok_or_else(|| anyhow::anyhow!("the amount the game warns about is not worked out here"))?;
     let (c, config, n, net, most, l, lobby, delay) = need;
-    let types = [f.regs[c.0 as usize].0, f.regs[n.0 as usize].0, f.regs[l.0 as usize].0, ty::int(), ty::int()];
+    let types = [f.regs[c.0 as usize].0, f.regs[n.0 as usize].0, f.regs[l.0 as usize].0, ty::int(), ty::int(), ty::int()];
     let base = add_regs(f, &types);
-    let (c, n, l, m, d) = (Reg(base), Reg(base + 1), Reg(base + 2), Reg(base + 3), Reg(base + 4));
+    let (c, n, l, m, d, one) = (Reg(base), Reg(base + 1), Reg(base + 2), Reg(base + 3), Reg(base + 4), Reg(base + 5));
     insert_ops_at(f, at, vec![
         Opcode::GetGlobal { dst: c, global: config },
         Opcode::Field { dst: n, obj: c, field: net },
@@ -8294,8 +8295,13 @@ fn inject_rollback_resend(code: &mut Bytecode, ticks: i32, again: i32) -> anyhow
         Opcode::GetGlobal { dst: l, global: lobby },
         Opcode::Field { dst: d, obj: l, field: delay },
         Opcode::Add { dst: m, a: m, b: d },
-        Opcode::JSGte { a: limit, b: m, offset: 1 },
-        Opcode::Mov { dst: limit, src: m },
+        // (already enough: left as it is. short of it: half the shortfall, rounded up, is added)
+        Opcode::JSGte { a: limit, b: m, offset: 5 },
+        Opcode::Sub { dst: m, a: m, b: limit },
+        Opcode::Int { dst: one, ptr: one_i },
+        Opcode::Add { dst: m, a: m, b: one },
+        Opcode::SShr { dst: m, a: m, b: one },
+        Opcode::Add { dst: limit, a: limit, b: m },
     ])?;
     Ok(())
 }

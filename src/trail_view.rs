@@ -613,7 +613,7 @@ fn with_entry_removed(text: &str, old: &str) -> Option<String> {
 const BODY_FIELDS: &[&str] = &["head", "foot", "hipWidth", "hipXOffset", "hipYOffset"];
 
 /// the fields the editor may set, by the list they are in: only ones an entity file already
-/// holds for that kind of thing, so a saved file is one FrayTools reads as its own.
+/// holds for that kind of thing, so a saved file is one the editor reads as its own.
 fn settable(list: &str, key: &str, value: &Value) -> bool {
     match (list, key) {
         ("layers", "hidden" | "locked") => value.is_boolean(),
@@ -626,6 +626,9 @@ fn settable(list: &str, key: &str, value: &Value) -> bool {
         ("symbols", "imageAsset") => value.is_string(),
         ("symbols", "x" | "y" | "scaleX" | "scaleY" | "rotation" | "pivotX" | "pivotY" | "alpha") => value.is_number(),
         ("symbols", "head" | "foot" | "hipWidth" | "hipXOffset" | "hipYOffset") => value.is_number(),
+        // a line segment's corners, two numbers each, at least two of them
+        ("symbols", "points") => value.as_array().is_some_and(|a| a.len() >= 4 && a.len() % 2 == 0 && a.iter().all(Value::is_number)),
+        ("symbols", "pluginMetadata") => value.is_object(),
         _ => false,
     }
 }
@@ -921,7 +924,7 @@ pub fn library_op(fraytools: &Path, op: &Value) -> Result<String, String> {
                 let into = if whole { library_path(dir, kind_folder(src))? } else { library_path(dir, asked)? };
                 std::fs::create_dir_all(&into).map_err(io)?;
                 let ext = src.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
-                // a GIF is not a picture FrayTools can show: its frames come in as pictures of their own, in a folder named
+                // a GIF is not a picture the editor can show: its frames come in as pictures of their own, in a folder named
                 // after it, each saying how many of the game's frames it is shown for
                 if ext == "gif" {
                     let made = gif_frames(src, &into)?;
@@ -1406,6 +1409,10 @@ fn sync_shape(text: &mut String, shape: &Value) -> Result<(), String> {
                         .filter(|v| v["pluginMetadata"][meta]["collisionBoxType"] == kind).filter_map(|v| v["pluginMetadata"][meta]["index"].as_i64()).collect();
                     let index = (0..).find(|i| !used.contains(i)).unwrap_or(0);
                     made["pluginMetadata"] = json!({ meta: { "collisionBoxType": kind, "index": index } });
+                }
+                // a line segment layer the editor reads carries its segment type; a new one with none is a structure
+                if ty == "LINE_SEGMENT" && made["pluginMetadata"][meta]["lineSegmentType"].is_null() {
+                    made["pluginMetadata"] = json!({ meta: { "lineSegmentType": "LINE_SEGMENT_STRUCTURE" } });
                 }
                 new_layers.push(made);
             }
@@ -1904,7 +1911,7 @@ mod tests {
         let id = |p: &str| -> String { serde_json::from_str::<Value>(&std::fs::read_to_string(dir.join(format!("{p}.meta"))).unwrap()).unwrap()["id"].as_str().unwrap().to_string() };
         // each went to the folder of its kind, and the second jump has an id of its own
         assert_eq!(id("library/audio/jump.wav"), "audio_jump");
-        // (a picture is known by its guid, as FrayTools has it: its id stays blank)
+        // (a picture is known by its guid, as the editor has it: its id stays blank)
         assert_eq!(id("library/sprites/spark.png"), "");
         std::fs::remove_dir_all(&dir).ok();
     }
@@ -1960,6 +1967,8 @@ mod tests {
         assert!(settable("keyframes", "tweened", &json!(true)) && settable("keyframes", "tweenType", &json!("EASE_OUT_QUINT")) && settable("keyframes", "pluginMetadata", &json!({})));
         assert!(!settable("keyframes", "tweenType", &json!("BOUNCE")));
         assert!(BODY_FIELDS.iter().all(|f| settable("symbols", f, &json!(12.5))) && !settable("symbols", "head", &json!("tall")));
+        assert!(settable("symbols", "points", &json!([-50.0, 0.0, 50, 0])) && settable("symbols", "pluginMetadata", &json!({})));
+        assert!(!settable("symbols", "points", &json!([1, 2, 3])) && !settable("symbols", "points", &json!([1, 2])));
     }
 
     #[test]
@@ -2190,6 +2199,24 @@ mod tests {
         assert_eq!(again["symbols"], entity["symbols"]);
         assert_eq!(again["keyframes"].as_array().unwrap().len(), 1);
         assert!(before.contains("\"x\": 1.25") && text.contains("\"x\": 1.25"));
+    }
+
+    #[test]
+    fn a_new_line_segment_is_written_as_a_structure_with_its_points() {
+        let entity = json!({
+            "animations": [{ "$id": "a1", "layers": [], "name": "main", "pluginMetadata": {} }],
+            "keyframes": [], "layers": [], "symbols": [], "version": 14
+        });
+        let mut text = serde_json::to_string_pretty(&entity).unwrap();
+        let line = json!({ "$id": "s1", "alpha": 0.5, "color": "0xeeeeee", "points": [-60.0, -40.0, 60.0, -41.0], "type": "LINE_SEGMENT",
+            "pluginMetadata": { "com.fraymakers.FraymakersMetadata": { "dropThrough": true, "leftLedge": false, "rightLedge": false, "structureType": "FLOOR" } } });
+        let shape = json!({ "animation": "main", "layers": [
+            { "id": "l1", "name": "Line 0", "type": "LINE_SEGMENT", "hidden": false, "locked": false, "keyframes": [{ "id": "k1", "length": 1, "symbol": line }] }] });
+        sync_shape(&mut text, &shape).unwrap();
+        let after: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(after["layers"][0]["pluginMetadata"]["com.fraymakers.FraymakersMetadata"]["lineSegmentType"], "LINE_SEGMENT_STRUCTURE");
+        assert_eq!(after["symbols"][0]["points"], json!([-60.0, -40.0, 60.0, -41.0]));
+        assert_eq!(after["symbols"][0]["pluginMetadata"]["com.fraymakers.FraymakersMetadata"]["structureType"], "FLOOR");
     }
 
     const CONTROLLER: &str = r#"

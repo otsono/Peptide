@@ -43,6 +43,7 @@ enum Ev {
     PaneOpen(String),  // a panel of the editor gets a window of its own: {id, title, x, y, w, h}, measured from the main window's page
     PaneClose(String), // that panel's window goes
     Peer { from: String, json: String }, // one window's page to others': {to: "main" | "all" | a panel's id, msg}
+    PaneDrag { id: String, edge: String }, // a panel's window moved (edge "") or resized from an edge ("e", "sw" ...) by its page, as the system drags a title bar
     Quit, // the page agrees the app can close (it was asked, and nothing unsaved stands in the way)
 }
 
@@ -92,7 +93,7 @@ static OVERLAY: Mutex<Overlay> = Mutex::new(Overlay { log: None, child: None, ow
 const SHOW_OVERLAY: &str = "@@overlay:show"; // bring the overlay back after it was closed
 
 fn overlay_log_path() -> std::path::PathBuf {
-    crate::bridge::default_session_dir().join("gui-out.log")
+    crate::engine_link::default_session_dir().join("gui-out.log")
 }
 
 /// The window owner names of the game the console is attached to: the overlay follows those.
@@ -138,12 +139,12 @@ fn show_overlay(fresh: bool) {
         o.log = std::fs::OpenOptions::new().create(true).append(true).open(&path).ok();
     }
     // SSF2's state changes and script errors arrive unasked, and are written here as they do
-    crate::ssf2_bridge::set_push_log(path.clone());
+    crate::ssf2_link::set_push_log(path.clone());
     o.owners = owners;
     o.child = crate::overlay::spawn_for_session(&path, &[], owners);
 }
-// Screen-router verbs (Home / Setup / Converter / FrayTools Hook). Heavy work
-// (conversion, FrayTools, file dialogs) runs on a worker thread and posts
+// Screen-router verbs (Home / Setup / Converter / editor). Heavy work
+// (conversion, publishing, file dialogs) runs on a worker thread and posts
 // results back via Ev::Js — never block the tao event loop.
 const PICK_DIR_PREFIX: &str = "@@pick:dir:";       // @@pick:dir:<replyFn>
 const PICK_FILE_PREFIX: &str = "@@pick:file:";     // @@pick:file:<replyFn>[:<ext>]
@@ -153,7 +154,6 @@ const CONVERT_PREFIX: &str = "@@convert:start:";   // @@convert:start:<json>
 const PUBLISH_PREFIX: &str = "@@publish:add:";      // @@publish:add:<json {char, output}>
 const PROJECTS_LIST: &str = "@@projects:list";      // enumerate .fraytools projects (launch modal)
 const LAUNCH_CONTENT: &str = "@@launch:content";    // installed custom stages + assists (launch modal)
-const FRAY_PREFIX: &str = "@@fray:";                // @@fray:export|render|harness:<json>
 const STAGE_OPEN: &str = "@@stage:open";           // pick a stage .fraytools + recreate it for the parallax preview
 const TRAIL_OPEN: &str = "@@trail:open";           // pick a character .fraytools + read its trails for the trail viewer
 const TRAIL_RELOAD_PREFIX: &str = "@@trail:reload:"; // @@trail:reload:<json{project}> — read the open project again
@@ -167,6 +167,7 @@ const PANE_OPEN_PREFIX: &str = "@@pane:open:";     // @@pane:open:<json{id, titl
 const PANE_CLOSE_PREFIX: &str = "@@pane:close:";   // @@pane:close:<id>
 const PEER_PREFIX: &str = "@@peer:";               // @@peer:<json{to, msg}> — handed to the page(s) named, as onPeer(from, msg)
 const TRAIL_LIVE_PREFIX: &str = "@@trail:live:";    // @@trail:live:<json{id, animation, respawn}> — the running game session plays that animation (after a respawn, for an export)
+const GITHUB_PREFIX: &str = "@@github:";          // @@github:<json{op, project?, ...}> — signing in, the project's repository, syncing it (`github.rs`)
 const TRAIL_FILEOP_PREFIX: &str = "@@trail:fileop:"; // @@trail:fileop:<json{project, also, op}> — a library file made, renamed, brought in or trashed, then the project read again
 const TRAIL_PANELS_PREFIX: &str = "@@trail:panels:"; // @@trail:panels:<json[{id, name, on}]> — what the editor's panels are, for the app's View menu
 const TRAIL_ERRORS: &str = "@@trail:errors";      // the script errors the game has reported in this machine's sessions, for the code editor
@@ -196,7 +197,7 @@ pub fn launch() -> std::io::Result<()> {
     builder = if overlay {
         builder.with_inner_size(LogicalSize::new(440.0, 560.0))
     } else {
-        builder.with_inner_size(LogicalSize::new(940.0, 720.0)).with_min_inner_size(LogicalSize::new(520.0, 400.0))
+        builder.with_inner_size(LogicalSize::new(940.0, 720.0)).with_min_inner_size(LogicalSize::new(360.0, 400.0))
     };
     let window = builder.build(&event_loop).map_err(|e| io(&e.to_string()))?;
     // overlay starts parked top-right of the primary monitor.
@@ -234,7 +235,7 @@ pub fn launch() -> std::io::Result<()> {
                 // SSF2: first a cheap PING — this is BOTH the liveness check (so we
                 // notice when SSF2 is closed/crashes; there's no socket EOF like
                 // Fraymakers) and the gate for the heavier matchStatus read.
-                let alive = crate::ssf2_bridge::request("PING", Duration::from_millis(700))
+                let alive = crate::ssf2_link::request("PING", Duration::from_millis(700))
                     .map(|r| r == "pong").unwrap_or(false);
                 if !alive {
                     ssf2_misses += 1;
@@ -561,10 +562,14 @@ pub fn launch() -> std::io::Result<()> {
                     .with_window_icon(app_icon())
                     .with_inner_size(LogicalSize::new(num("w", 520.0).max(240.0), num("h", 420.0).max(160.0)))
                     .with_position(LogicalPosition::new(origin.x + num("x", 80.0), origin.y + num("y", 80.0)))
+                    // (no frame of the system's: the page draws the panel's own shape, and its name bar drags the window)
+                    .with_decorations(false)
+                    .with_transparent(true)
                     .build(_t);
                 let pane_window = match built { Ok(w) => w, Err(e) => { eprintln!("peptide: no window for the {id} panel: {e}"); return; } };
                 let (from, px) = (id.clone(), pane_proxy.clone());
                 let builder = WebViewBuilder::new()
+                    .with_transparent(true)
                     .with_html(&pane_html)
                     .with_initialization_script(format!("{pane_init};window.__PANE__={};", js_str(&id)))
                     .with_ipc_handler(move |req: Request<String>| {
@@ -573,6 +578,7 @@ pub fn launch() -> std::io::Result<()> {
                         gui_trace(&format!("ipc from the {from} panel"), body);
                         if let Some(text) = body.strip_prefix("@@log:") { eprintln!("[page:{from}] {text}"); }
                         if let Some(json) = body.strip_prefix(PEER_PREFIX) { let _ = px.send_event(Ev::Peer { from: from.clone(), json: json.to_string() }); }
+                        if let Some(edge) = body.strip_prefix("@@pane:drag:") { let _ = px.send_event(Ev::PaneDrag { id: from.clone(), edge: edge.to_string() }); }
                     });
                 #[cfg(not(target_os = "linux"))]
                 let made = builder.build(&pane_window);
@@ -588,6 +594,13 @@ pub fn launch() -> std::io::Result<()> {
                 match made { Ok(view) => { panes.insert(id, (pane_window, view)); } Err(e) => eprintln!("peptide: no page for the {id} panel: {e}") }
             }
             Event::UserEvent(Ev::PaneClose(id)) => { panes.remove(&id); }
+            Event::UserEvent(Ev::PaneDrag { id, edge }) => {
+                if let Some((w, _)) = panes.get(&id) {
+                    use tao::window::ResizeDirection as D;
+                    let dir = match edge.as_str() { "e" => Some(D::East), "w" => Some(D::West), "s" => Some(D::South), "n" => Some(D::North), "se" => Some(D::SouthEast), "sw" => Some(D::SouthWest), "ne" => Some(D::NorthEast), "nw" => Some(D::NorthWest), _ => None };
+                    let _ = match dir { Some(d) => w.drag_resize_window(d), None => w.drag_window() };
+                }
+            }
             Event::UserEvent(Ev::Peer { from, json }) => {
                 let req: serde_json::Value = serde_json::from_str(&json).unwrap_or(serde_json::Value::Null);
                 let to = req["to"].as_str().unwrap_or("");
@@ -687,6 +700,7 @@ pub fn launch() -> std::io::Result<()> {
                 // (a game window taken into this one goes back to the game before this one closes)
                 #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
                 crate::game_view::hide();
+                crate::trail_engine::live_pause(false);
                 panes.clear();
                 if let Some(mut c) = cleanup.lock().ok().and_then(|mut g| g.take()) {
                     c.dispose();
@@ -697,6 +711,7 @@ pub fn launch() -> std::io::Result<()> {
                 // (a game window taken into this one goes back to the game before this one closes)
                 #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
                 crate::game_view::hide();
+                crate::trail_engine::live_pause(false);
                 panes.clear();
                 if let Some(mut c) = cleanup.lock().ok().and_then(|mut g| g.take()) {
                     c.dispose();
@@ -728,19 +743,11 @@ fn config_json() -> String {
     let cfg = crate::config::Config::load();
     let s = |v: &str| js_str(v);
     let frayroot = cfg.fraymakers_root().map(|p| p.display().to_string()).unwrap_or_default();
-    let frayexe = cfg.fraytools_exe().map(|p| p.display().to_string()).unwrap_or_default();
-    // Autodetect for the wizard: did we find each tool on disk? And the path to
-    // pre-fill FrayTools with when the user hasn't set one yet.
+    // Autodetect for the wizard: did we find each game on disk?
     let fraymakers_detected = crate::platform::fraymakers_root().is_some();
-    let fraytools_detected = crate::platform::detected_fraytools_path().is_some();
-    let fraytools_val = if !cfg.fraytools_path.is_empty() {
-        cfg.fraytools_path.clone()
-    } else {
-        crate::platform::detected_fraytools_path().map(|p| p.display().to_string()).unwrap_or_default()
-    };
     // SSF2 — the second engine "Launch Peptide" can drive. Pre-fill with the
     // configured path, else the autodetected install; flag whether one was found
-    // so the wizard can show a "detected" badge like FrayTools/Fraymakers.
+    // so the wizard can show a "detected" badge like Fraymakers'.
     let ssf2_detected = crate::platform::detected_ssf2_path().is_some();
     let ssf2_val = if !cfg.ssf2_app.is_empty() {
         cfg.ssf2_app.clone()
@@ -752,8 +759,7 @@ fn config_json() -> String {
     format!(
         "{{\"configured\":{},\"setupComplete\":{},\"currentChar\":{},\"stage\":{},\"assist\":{},\
           \"fraymakersRoot\":{},\
-          \"fraymakersDetected\":{},\"fraytoolsPath\":{},\"fraytoolsDetected\":{},\
-          \"fraytoolsExe\":{},\
+          \"fraymakersDetected\":{},\
           \"ssf2App\":{},\"ssf2Detected\":{},\"ssf2Ready\":{},\
           \"outputDir\":{},\"miscSsf\":{}}}",
         cfg.configured,
@@ -763,9 +769,6 @@ fn config_json() -> String {
         s(&cfg.assist()),
         s(&frayroot),
         fraymakers_detected,
-        s(&fraytools_val),
-        fraytools_detected,
-        s(&frayexe),
         s(&ssf2_val),
         ssf2_detected,
         ssf2_ready,
@@ -775,7 +778,7 @@ fn config_json() -> String {
 }
 
 /// Dispatch a screen-router control message. Everything that blocks (file
-/// dialogs, conversion, FrayTools) runs on a worker thread that posts results
+/// dialogs, conversion, publishing) runs on a worker thread that posts results
 /// back via Ev::Js — the tao event loop must never block.
 /// Whether anything in the app wants what the game's scripts tell Peptide: a panel, or an
 /// injection's own Peptide-side code. With neither, the game is not asked.
@@ -1039,10 +1042,6 @@ fn handle_screen_verb(verb: &str, proxy: &EventLoopProxy<Ev>) {
     } else if let Some(json) = verb.strip_prefix(PACK_PREFIX) {
         let (json, px) = (json.to_string(), proxy.clone());
         thread::spawn(move || run_pack(&json, &px));
-    } else if let Some(rest) = verb.strip_prefix(FRAY_PREFIX) {
-        // export:<json> | render:<json> | harness:<json>
-        let (rest, px) = (rest.to_string(), proxy.clone());
-        thread::spawn(move || run_fraytools(&rest, &px));
     } else if let Some(path) = verb.strip_prefix(STAGE_LOAD_PREFIX) {
         // the stage preview of a project already open in the editor: no file to pick
         let (path, px) = (std::path::PathBuf::from(path), proxy.clone());
@@ -1060,7 +1059,9 @@ fn handle_screen_verb(verb: &str, proxy: &EventLoopProxy<Ev>) {
         let (json, px) = (json.to_string(), proxy.clone());
         thread::spawn(move || edit_trail_view(&json, false, &px));
     } else if verb == "@@trail:live-stop" {
+        // (Live left: its game stops where it is until Live, or Game, wants it again)
         crate::trail_engine::live_stop();
+        crate::trail_engine::live_pause(true);
     } else if let Some(json) = verb.strip_prefix("@@trail:live-opt:") {
         crate::trail_engine::live_options(&serde_json::from_str(json).unwrap_or(serde_json::Value::Null));
     } else if let Some(on) = verb.strip_prefix("@@trail:live-play:") {
@@ -1102,7 +1103,10 @@ fn handle_screen_verb(verb: &str, proxy: &EventLoopProxy<Ev>) {
         });
     } else if let Some(json) = verb.strip_prefix(TRAIL_FILEOP_PREFIX) {
         let (json, px) = (json.to_string(), proxy.clone());
-        thread::spawn(move || library_trail_view(&json, &px));
+        thread::spawn(move || { library_trail_view(&json, &px); github_after(&json, &px); });
+    } else if let Some(json) = verb.strip_prefix(GITHUB_PREFIX) {
+        let (json, px) = (json.to_string(), proxy.clone());
+        thread::spawn(move || github_op(&json, &px));
     } else if let Some(json) = verb.strip_prefix(PANE_OPEN_PREFIX) {
         let _ = proxy.send_event(Ev::PaneOpen(json.to_string()));
     } else if let Some(id) = verb.strip_prefix(PANE_CLOSE_PREFIX) {
@@ -1176,7 +1180,7 @@ fn handle_screen_verb(verb: &str, proxy: &EventLoopProxy<Ev>) {
         thread::spawn(move || edit_trail_view(&json, false, &px));
     } else if let Some(json) = verb.strip_prefix(TRAIL_SAVE_PREFIX) {
         let (json, px) = (json.to_string(), proxy.clone());
-        thread::spawn(move || edit_trail_view(&json, true, &px));
+        thread::spawn(move || { edit_trail_view(&json, true, &px); github_after(&json, &px); });
     } else if let Some(engine) = verb.strip_prefix(STAGE_ENGINE_PREFIX) {
         let (engine, px) = (engine.to_string(), proxy.clone());
         thread::spawn(move || {
@@ -1341,7 +1345,7 @@ fn prefs_path() -> std::path::PathBuf {
 /// in-GUI parallax preview. Reads the emitted package back (entity + StageStats + sprite PNGs),
 /// sends the layer list to the page as `onStagePreview(json)`.
 fn open_stage_preview(proxy: &EventLoopProxy<Ev>) {
-    let mut d = rfd::FileDialog::new().add_filter("FrayTools stage", &["fraytools"]);
+    let mut d = rfd::FileDialog::new().add_filter("Fraymakers stage", &["fraytools"]);
     if let Some(start) = resolved_project_dir() { d = d.set_directory(start); }
     let Some(path) = d.pick_file() else { return };
     match stage_preview_json(&path) {
@@ -1447,7 +1451,7 @@ fn fm_mode_constants(code: &hlbc::Bytecode, statics_name: &str) -> Vec<String> {
 /// the modes and fallbacks in its settings script, and each listed move's poses and boxes. sent to
 /// the page as `onTrailView(json)`.
 fn open_trail_view(proxy: &EventLoopProxy<Ev>) {
-    let mut d = rfd::FileDialog::new().add_filter("FrayTools project", &["fraytools"]);
+    let mut d = rfd::FileDialog::new().add_filter("Fraymakers project", &["fraytools"]);
     if let Some(start) = resolved_project_dir() { d = d.set_directory(start); }
     let Some(path) = d.pick_file() else { return };
     let js = match crate::trail_view::view_json(&path) {
@@ -1499,6 +1503,87 @@ fn library_trail_view(json: &str, proxy: &EventLoopProxy<Ev>) {
     }
 }
 
+/// what github says back to the page: `onGithub({ op, project, ... })`
+fn github_say(proxy: &EventLoopProxy<Ev>, op: &str, project: &str, more: serde_json::Value) {
+    let mut v = serde_json::json!({ "op": op, "project": project });
+    if let (Some(o), Some(m)) = (v.as_object_mut(), more.as_object()) { o.extend(m.clone()); }
+    let _ = proxy.send_event(Ev::Js(format!("window.onGithub && onGithub({v})")));
+}
+
+/// a save or a file change made: the project sent to github, where it is kept there with sync on
+fn github_after(json: &str, proxy: &EventLoopProxy<Ev>) {
+    let req: serde_json::Value = serde_json::from_str(json).unwrap_or_default();
+    let Some(project) = req["project"].as_str().map(str::to_string) else { return };
+    let Some(dir) = std::path::Path::new(&project).parent().map(std::path::Path::to_path_buf) else { return };
+    let px = proxy.clone();
+    crate::github::sync_soon(&dir, false, move |v| github_say(&px, "sync", &project, v));
+}
+
+/// the github settings: the account (signing in and out), how new repositories are made and whether saves
+/// are sent, and each project's repository: made, made public or private, synced now, let go of
+fn github_op(json: &str, proxy: &EventLoopProxy<Ev>) {
+    use crate::github as gh;
+    let req: serde_json::Value = serde_json::from_str(json).unwrap_or_default();
+    let project = req["project"].as_str().unwrap_or("").to_string();
+    let dir = std::path::Path::new(&project).parent().filter(|_| !project.is_empty()).map(std::path::Path::to_path_buf);
+    // (the projects the settings list: their folders, from the project files the page names)
+    let dirs: Vec<std::path::PathBuf> = req["projects"].as_array().into_iter().flatten().filter_map(|p| p.as_str()).filter_map(|p| std::path::Path::new(p).parent().map(std::path::Path::to_path_buf)).collect();
+    let remote = || gh::Curl { token: gh::signed_in().map(|(t, _)| t) };
+    let status = |px: &EventLoopProxy<Ev>| github_say(px, "status", &project, gh::status(&dirs));
+    let fail = |px: &EventLoopProxy<Ev>, e: String| github_say(px, "error", &project, serde_json::json!({ "message": e }));
+    let syncing = |d: &std::path::Path| { let (px, p) = (proxy.clone(), project.clone()); gh::sync_soon(d, true, move |v| github_say(&px, "sync", &p, v)); };
+    let opener = if cfg!(target_os = "macos") { "open" } else if cfg!(target_os = "windows") { "explorer" } else { "xdg-open" };
+    match req["op"].as_str().unwrap_or("") {
+        "status" => status(proxy),
+        "signin" => {
+            let (px, p) = (proxy.clone(), project.clone());
+            match gh::sign_in(move |code, page| {
+                github_say(&px, "code", &p, serde_json::json!({ "code": code, "page": page }));
+                let _ = std::process::Command::new(opener).arg(page).spawn();
+            }) { Ok(_) => status(proxy), Err(e) => { fail(proxy, e); status(proxy); } }
+        }
+        "signout" => { gh::sign_out(); status(proxy); }
+        // (github's sign-in page again, for the code: that page and no other)
+        "page" => if req["page"].as_str().is_some_and(|p| p.starts_with("https://github.com/")) { let _ = std::process::Command::new(opener).arg(req["page"].as_str().unwrap_or("")).spawn(); },
+        "prefs" => match gh::set_prefs(req["private"].as_bool(), req["sync"].as_bool()) { Ok(_) => status(proxy), Err(e) => fail(proxy, e) },
+        "create" => match &dir {
+            Some(d) => match gh::create(&remote(), d, req["name"].as_str().unwrap_or(""), req["private"].as_bool().unwrap_or(true)) {
+                Ok(_) => { status(proxy); syncing(d); }
+                Err(e) => { fail(proxy, e); status(proxy); }
+            },
+            None => fail(proxy, "no project was named".into()),
+        },
+        "private" => match dir.as_deref().map(|d| gh::set_private(&remote(), d, req["private"].as_bool().unwrap_or(true))) {
+            Some(Ok(_)) => status(proxy), Some(Err(e)) => { fail(proxy, e); status(proxy); } None => fail(proxy, "no project was named".into()),
+        },
+        "sync" => if let Some(d) = &dir { syncing(d); },
+        // (a project opened: what changed while it was shut goes up, where saves are sent)
+        "opened" => if let Some(d) = &dir { let (px, p) = (proxy.clone(), project.clone()); gh::sync_soon(d, false, move |v| github_say(&px, "sync", &p, v)); },
+        "psync" => { if let Some(d) = &dir { if let Err(e) = gh::set_sync(d, req["on"].as_bool()) { fail(proxy, e); } } status(proxy); }
+        "unlink" => { if let Some(d) = &dir { if let Err(e) = gh::unlink(d) { fail(proxy, e); } } status(proxy); }
+        // its versions: the list, what one changed, and the project (or one file of it) put back as one was
+        "history" => if let Some(d) = &dir { match gh::history(&remote(), d) {
+            Ok(v) => github_say(proxy, "history", &project, serde_json::json!({ "list": v })),
+            Err(e) => github_say(proxy, "history", &project, serde_json::json!({ "error": e })),
+        } },
+        "version" => if let (Some(d), Some(sha)) = (&dir, req["sha"].as_str()) { match gh::version(&remote(), d, sha) {
+            Ok(v) => github_say(proxy, "version", &project, v),
+            Err(e) => github_say(proxy, "version", &project, serde_json::json!({ "sha": sha, "error": e })),
+        } },
+        "restore" => if let (Some(d), Some(sha)) = (&dir, req["sha"].as_str()) {
+            match gh::restore(&remote(), d, sha, req["path"].as_str()) {
+                Ok(v) => github_say(proxy, "restored", &project, v),
+                Err(e) => github_say(proxy, "restored", &project, serde_json::json!({ "error": e })),
+            }
+            status(proxy);
+        },
+        "open" => if let Some(g) = dir.as_deref().and_then(gh::link) {
+            let _ = std::process::Command::new(opener).arg(format!("https://github.com/{}/{}", g["owner"].as_str().unwrap_or(""), g["repo"].as_str().unwrap_or(""))).spawn();
+        },
+        _ => {}
+    }
+}
+
 fn edit_trail_view(json: &str, save: bool, proxy: &EventLoopProxy<Ev>) {
     let fail = |e: String| { let _ = proxy.send_event(Ev::Js(format!("window.onTrailViewError && onTrailViewError({})", js_str(&e)))); };
     let Ok(req) = serde_json::from_str::<serde_json::Value>(json) else { return fail("the page sent an edit that could not be read".into()) };
@@ -1540,7 +1625,7 @@ fn edit_trail_view(json: &str, save: bool, proxy: &EventLoopProxy<Ev>) {
     }
 }
 
-/// Reconstruct a stage's preview layers from its emitted FrayTools package: each IMAGE layer's
+/// Reconstruct a stage's preview layers from its emitted Fraymakers project: each IMAGE layer's
 /// placement (x/y/scale) from the `.entity`, its sprite as a base64 data URL (matched by the
 /// `imageAsset` guid), and its parallax rate (`xPanMultiplier` from the StageStats camera
 /// backgrounds; fixed stage layers get rate 1). Returns the JSON the page renders.
@@ -1639,7 +1724,7 @@ fn json_str_field(json: &str, key: &str) -> Option<String> {
     serde_json::from_str::<serde_json::Value>(json).ok()?.get(key)?.as_str().map(str::to_string)
 }
 
-/// The configured FrayTools project folder (`output_dir`) as an absolute, existing
+/// The configured project folder (`output_dir`) as an absolute, existing
 /// directory — for defaulting file pickers there. `None` if it doesn't exist.
 fn resolved_project_dir() -> Option<std::path::PathBuf> {
     let d = crate::config::Config::load().output_dir();
@@ -1690,7 +1775,7 @@ fn pick_path(dir: bool, reply_fn: &str, ext: &str, start: &str, proxy: &EventLoo
         // converter reads. Empty = no filter (any file).
         let exts: Vec<&str> = ext.split(',').map(|s| s.trim()).filter(|s| !s.is_empty()).collect();
         if !exts.is_empty() { d = d.add_filter(exts.join("/"), &exts); }
-        // A `.fraytools` pick (launch / FrayTools Hook) opens in the configured
+        // A `.fraytools` pick (launch / the editor) opens in the configured
         // project folder by default, since that's where projects live.
         if ext == "fraytools" && from.is_none() {
             if let Some(start) = resolved_project_dir() {
@@ -1707,14 +1792,13 @@ fn pick_path(dir: bool, reply_fn: &str, ext: &str, start: &str, proxy: &EventLoo
     }
 }
 
-/// Persist the setup wizard form (`{fraymakersRoot, fraytoolsPath, outputDir,
+/// Persist the setup wizard form (`{fraymakersRoot, ssf2App, outputDir,
 /// miscSsf}`) and report back whether setup is now complete. Marks the config as
 /// `configured` so the first-run wizard doesn't reappear. The character is no
 /// longer a setup field — it's chosen at launch by picking a `.fraytools` project.
 fn save_setup(json: &str, proxy: &EventLoopProxy<Ev>) {
     let mut cfg = crate::config::Config::load();
     if let Some(v) = json_str_field(json, "fraymakersRoot") { cfg.fraymakers_root = v; }
-    if let Some(v) = json_str_field(json, "fraytoolsPath")  { cfg.fraytools_path = v; }
     if let Some(v) = json_str_field(json, "ssf2App")        { cfg.ssf2_app = v; }
     if let Some(v) = json_str_field(json, "outputDir")      { cfg.output_dir = v; }
     if let Some(v) = json_str_field(json, "miscSsf")        { cfg.misc_ssf = v; }
@@ -1930,7 +2014,7 @@ fn set_default_env_var(key:&str, value:&str, unset_if_empty:bool) {
 
 // Setting default environment variables to fix rendering issues on linux
 #[cfg(target_os = "linux")]
-fn apply_default_linux_env_vars() {
+pub(crate) fn apply_default_linux_env_vars() {
     // Using x11 by default
     set_default_env_var("GDK_BACKEND", "x11", true);
     // Hopefully should deal with rendering issues on nvidia gpus
@@ -1938,73 +2022,9 @@ fn apply_default_linux_env_vars() {
     set_default_env_var("WEBKIT_DISABLE_COMPOSITING_MODE", "1", true);
 }
 
-/// Drive the FrayTools harness for the Hook screen. `rest` is
-/// `export:<json>` | `render:<json>` | `harness:<json>` where json carries the
-/// flags (project / entity / animation / frame). Reuses the same fraytools::*
-/// entry points the CLI uses, by assembling an argv.
-fn run_fraytools(rest: &str, proxy: &EventLoopProxy<Ev>) {
-    let mut it = rest.splitn(2, ':');
-    let action = it.next().unwrap_or("");
-    let json = it.next().unwrap_or("{}");
-
-    // Build an argv: ["peptide", "<action>", "--project", P, "--entity", E, ...].
-    let mut argv: Vec<String> = vec!["peptide".into(), action.into()];
-    let mut push = |flag: &str, key: &str| {
-        if let Some(v) = json_str_field(json, key) {
-            if !v.is_empty() { argv.push(flag.into()); argv.push(v); }
-        }
-    };
-    push("--project", "project");
-    push("--entity", "entity");
-    push("--animation", "animation");
-    push("--frame", "frame");
-    push("--out", "out");
-    push("--fraytools", "fraytools");
-    // The page rarely sends explicit tool paths (the inline "Export Now" on the
-    // not-built modal sends only the project). Fall back to the Setup-configured
-    // locations so we honor a custom install instead of fraytools::export's
-    // hardcoded per-OS defaults (which ignore FRAY_DIR / the saved config). Only
-    // add each if the page didn't already supply one.
-    let cfg = crate::config::Config::load();
-    if json_str_field(json, "fraytools").filter(|s| !s.is_empty()).is_none() {
-        if let Some(exe) = cfg.fraytools_exe() {
-            argv.push("--fraytools".into());
-            argv.push(exe.display().to_string());
-        }
-    }
-    if json_str_field(json, "fraymakers-root").filter(|s| !s.is_empty()).is_none() {
-        if let Some(root) = cfg.fraymakers_root() {
-            argv.push("--fraymakers-root".into());
-            argv.push(root.display().to_string());
-        }
-    }
-
-    let _ = proxy.send_event(Ev::Js(format!(
-        "window.onFrayProgress && onFrayProgress({})",
-        js_str(&format!("Running FrayTools {action}…")))));
-
-    let res = match action {
-        "export" => crate::fraytools::export(&argv),
-        "render" => crate::fraytools::render(&argv),
-        "harness" => crate::fraytools::harness(&argv),
-        _ => Err(anyhow::anyhow!("unknown FrayTools action {action:?}")),
-    };
-    match res {
-        Ok(()) => {
-            let _ = proxy.send_event(Ev::Js(format!(
-                "window.onFrayResult && onFrayResult(true, {})",
-                js_str(&format!("FrayTools {action} finished")))));
-        }
-        Err(e) => {
-            let _ = proxy.send_event(Ev::Js(format!(
-                "window.onFrayResult && onFrayResult(false, {})", js_str(&e.to_string()))));
-        }
-    }
-}
-
 /// `@@pack:<json>`: the package built from the project's library, in-process, and written to
 /// every publish folder the project names (the game's custom folder among them). the same
-/// packer the verify gates publish with; FrayTools is not involved.
+/// packer the verify gates publish with.
 fn run_pack(json: &str, proxy: &EventLoopProxy<Ev>) {
     let Some(project) = json_str_field(json, "project").filter(|s| !s.is_empty()) else {
         let _ = proxy.send_event(Ev::Js("window.onPackResult && onPackResult(false, \"Pick a .fraytools project first.\")".into()));
@@ -2096,7 +2116,7 @@ fn boot_new(writer: SharedWriter, cleanup: SharedCleanup, conn: SharedConn,
     };
     // Quick boot = HEADLESS fast-boot (skip Title, bake the picked custom char); the page
     // sends `spawn <char>` on READY. Regular boot = full (non-headless) Title/UGC boot that
-    // is just a live TCP bridge with no auto-spawn. Both keep active TCP.
+    // is just a live TCP link with no auto-spawn. Both keep active TCP.
     let bake = if quick && !char_name.is_empty() { Some(char_name.as_str()) } else { None };
     match crate::ui::patch_and_launch_with_progress(Some(&on_progress), bake, None) {
         // 60s (was 30): a cold fast-boot can take longer than 30s to dial in, and a timeout
@@ -2169,12 +2189,12 @@ fn boot_ssf2(cleanup: SharedCleanup, proxy: EventLoopProxy<Ev>, char_name: Optio
 
     // Bind the loopback server BEFORE launch (the engine dials in from its ctor),
     // patch the app to connect to that port, then launch + accept.
-    let port = crate::ssf2_bridge::pick_port();
-    crate::ssf2_bridge::disconnect();
-    let listener = match crate::ssf2_bridge::bind(port) {
+    let port = crate::ssf2_link::pick_port();
+    crate::ssf2_link::disconnect();
+    let listener = match crate::ssf2_link::bind(port) {
         Ok(l) => l,
         Err(e) => { let _ = proxy.send_event(Ev::Js(format!(
-            "window.onSsf2BootFailed && onSsf2BootFailed({})", js_str(&format!("Couldn’t open the SSF2 bridge port: {e}"))))); return; }
+            "window.onSsf2BootFailed && onSsf2BootFailed({})", js_str(&format!("Couldn’t open the SSF2 link port: {e}"))))); return; }
     };
     // Quick boot: bake the chosen char + stage so SSF2 skips the disclaimer/menus and loads
     // straight toward the match (see inject_quickboot). No char chosen → a normal boot.
@@ -2196,7 +2216,7 @@ fn boot_ssf2(cleanup: SharedCleanup, proxy: EventLoopProxy<Ev>, char_name: Optio
             "window.onSsf2BootFailed && onSsf2BootFailed({})", js_str(&format!("Couldn’t launch SSF2: {e}"))))); return; }
     };
     // accept the engine's dial-in over TCP (bounded so a no-show can't hang the boot).
-    if let Err(e) = crate::ssf2_bridge::accept_engine(&listener, 30) {
+    if let Err(e) = crate::ssf2_link::accept_engine(&listener, 30) {
         let _ = proxy.send_event(Ev::Js(format!(
             "window.onSsf2BootFailed && onSsf2BootFailed({})", js_str(&format!("SSF2 didn’t connect: {e}"))))); return;
     }
@@ -2210,9 +2230,9 @@ fn boot_ssf2(cleanup: SharedCleanup, proxy: EventLoopProxy<Ev>, char_name: Optio
     // Quick boot skips the disclaimer (no event READY) → responsiveness heuristic; a normal
     // boot waits for the disclaimer READY. Generous timeout for a cold boot either way.
     let settled = if fastboot.is_some() {
-        crate::ssf2_bridge::wait_ready(10, Duration::from_secs(60))
+        crate::ssf2_link::wait_ready(10, Duration::from_secs(60))
     } else {
-        crate::ssf2_bridge::wait_ready_signal(Duration::from_secs(60))
+        crate::ssf2_link::wait_ready_signal(Duration::from_secs(60))
     };
     // SSF2 is already connected (accept_engine passed). The responsiveness probe can be
     // flakier under the GUI's event loop than in the CLI, so don't HARD-FAIL on it the way
@@ -2229,7 +2249,7 @@ fn boot_ssf2(cleanup: SharedCleanup, proxy: EventLoopProxy<Ev>, char_name: Optio
     // Auto-spawn (if a character was chosen) happens BEFORE flipping GUI_ENGINE to
     // SSF2 — otherwise the matchStatus poll (gated on GUI_ENGINE) would run during
     // the spawn's resource load and its per-frame file IO would contend with SSF2's
-    // async loader, making the spawn flaky. So: spawn with the bridge to ourselves,
+    // async loader, making the spawn flaky. So: spawn with the link to ourselves,
     // THEN turn the console (and its poll) on.
     if let Some(ch) = char_name.filter(|c| !c.is_empty()) {
         // Same shared fastboot policy as the CLI + the Fraymakers GUI — only the transport
@@ -2263,7 +2283,7 @@ fn boot_ssf2(cleanup: SharedCleanup, proxy: EventLoopProxy<Ev>, char_name: Optio
 /// and notifies the page WITHOUT triggering the auto-reconnect flow.
 fn disconnect_engine(writer: SharedWriter, cleanup: SharedCleanup, proxy: EventLoopProxy<Ev>) {
     if engine_is_ssf2() {
-        crate::ssf2_bridge::disconnect(); // drop the loopback socket
+        crate::ssf2_link::disconnect(); // drop the loopback socket
     } else if let Ok(mut g) = writer.lock() {
         if let Some(s) = g.as_mut() { let _ = s.write_all(b"x\n"); let _ = s.flush(); }
         *g = None;
@@ -2333,7 +2353,7 @@ fn crash_js(log: &str, resdiag: &[String]) -> String {
 /// Pump the Fraymakers engine's line stream to the webview. `autostart`, when set, is the
 /// shared fastboot command (`fastboot::command`) to fire ONCE the engine reports READY —
 /// the GUI's quick-boot match launch, driven host-side via the SAME policy as the CLI so
-/// the two never drift (the page no longer launches matches). `None` = a regular/bridge
+/// the two never drift (the page no longer launches matches). `None` = a regular/link
 /// boot or a reconnect to an already-live match: don't auto-launch.
 /// GUI sink for the shared Fraymakers stream router (`session::pump_fray_stream`): routes
 /// channel feeds to their widgets, captures RESDIAG breadcrumbs for the crash modal, drops
@@ -2432,7 +2452,7 @@ fn handle_command(text: &str, writer: &SharedWriter, proxy: &EventLoopProxy<Ev>)
 }
 
 // what the console is asked to run, run by one worker in the order it was asked: SSF2 answers
-// over a bridge that blocks, and a command Peptide runs itself (a watch, a wait on the frame
+// over a link that blocks, and a command Peptide runs itself (a watch, a wait on the frame
 // clock) takes as long as the game does, so they run off the window's thread, and a line typed
 // meanwhile, or a script, waits its turn instead of overtaking them
 enum Job { Lines(Vec<String>), Script(String) }
@@ -2506,7 +2526,7 @@ fn run_line(cmd: &str, writer: &SharedWriter, proxy: &EventLoopProxy<Ev>) {
         }
         return;
     }
-    if crate::bridge::is_host_side(cmd) {
+    if crate::engine_link::is_host_side(cmd) {
         let Some(mut stream) = writer.lock().ok().and_then(|g| g.as_ref().and_then(|s| s.try_clone().ok())) else {
             let _ = proxy.send_event(Ev::Line("SYS:ERR:no game is connected".into()));
             return;
@@ -2515,7 +2535,7 @@ fn run_line(cmd: &str, writer: &SharedWriter, proxy: &EventLoopProxy<Ev>) {
         eval_settle();
         let (tx, rx) = std::sync::mpsc::channel();
         if let Ok(mut g) = GUI_EVAL.lock() { *g = Some(tx); }
-        let said = crate::bridge::run_host_side(&mut stream, cmd, &rx);
+        let said = crate::engine_link::run_host_side(&mut stream, cmd, &rx);
         if let Ok(mut g) = GUI_EVAL.lock() { *g = None; }
         if let Some(lines) = said.filter(|l| !l.is_empty()) { let _ = proxy.send_event(Ev::Line(lines.join("\n"))); }
         return;

@@ -205,7 +205,7 @@ pub fn patch_and_launch_with_progress(
     on_progress: Option<&dyn Fn(usize, usize, &str)>,
     // A character to bake for HEADLESS fast-boot (skip the Title; a bare `spawn`
     // launches it) — used by the CLI/terminal. `None` = a FULL boot (Title + UGC
-    // load) that is just a live TCP bridge: the GUI uses this for BOTH Regular and
+    // load) that is just a live TCP link: the GUI uses this for BOTH Regular and
     // Quick boot, and Quick then sends an explicit `spawn <char>` from the page once
     // READY. (Full boot also avoids the headless filtered-load null-namespace crash.)
     bake_char: Option<&str>,
@@ -260,13 +260,13 @@ pub fn patch_and_launch_with_progress(
     let patcher = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("peptide"));
 
     // patch a throwaway _conn.dat. Passing a char triggers headless fast-boot; with
-    // none, the engine does a full Title/UGC boot and is just a TCP bridge.
+    // none, the engine does a full Title/UGC boot and is just a TCP link.
     std::fs::write(&appid, b"1420350")?;
     // Capture stderr so we can both (a) parse the preflight progress lines for the UI
     // bar and (b) surface the doctor checklist on a patch failure (a new Fraymakers
     // build that moved a critical symbol aborts here with a precise reason).
     // connect <port> <token> [char stage assist] — the char/stage/assist trio is
-    // included ONLY for a headless bake; omitted for a full-boot TCP bridge.
+    // included ONLY for a headless bake; omitted for a full-boot TCP link.
     let mut args: Vec<std::ffi::OsString> = vec![
         boot.as_os_str().to_os_string(), conn.as_os_str().to_os_string(),
         "connect".into(), port.to_string().into(), token.clone().into(),
