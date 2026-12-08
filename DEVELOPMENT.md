@@ -450,7 +450,7 @@ the home screen's corner, and the connection sits over the test page's side. the
   untouched project publishes byte for byte as it came. the editor checks a frame's ActionScript
   by compiling it into its clip the same way (`native_frames::check`, `@@trail:as3check`) and
   completes from the package's own classes (`native_frames::api_table`), `self` and the clip's
-  fields typed as the clip declares them. the script helpers, the sound drop and the sounds lane
+  fields typed as the clip declares them. the script helpers, the sound drop and the sounds rows
   read and write the calls the package's own frame code makes (`SHS` entries with `lang: "as3"`); a projectile named the package's way finds its entity by `contentNames`. the
   package's numbers are its art's own units (a fighter there is drawn at 1), so its handles sit where
   the game puts things: a fired projectile's x already turns with the fighter, an effect's does not.
@@ -640,8 +640,11 @@ the home screen's corner, and the connection sits over the test page's side. the
   (`edPlaceAsk`, `edPlacePictures`); one picture goes on over the frames of the picture it lands
   on, else one frame. a folder holding several pictures of its own is a run of frames as a movie
   clip is, and shows the same icon as the package's clips (`TRAIL_ICONS.clip`, `libPics`). FrayTools
-  plays a sound from a frame script, so the timeline's Sounds lane shows each `AudioClip.play` line
-  as a clip as long as the sound (`sndClips`); a sound dropped on it or on a script layer becomes
+  plays a sound from a frame script, so each script layer has a Sounds row under it showing each
+  `AudioClip.play` line of its keyframes as a clip as long as the sound (`sndClips`, `sndRowHtml`). the row
+  has a mute (heard or not as the animation plays) and a lock (its clips stay put) in place of the eye
+  and lock, kept on the page only, and goes with its layer when the layer is dragged. a sound dropped on
+  a row or on a script layer becomes
   such a line on that frame, in the plain api (`self.getResource().getContent`), and one dropped
   into the script being edited goes in as a line where it fell (`hxDropLine`, `hxSoundPut`). the
   stage does not take a sound: it plays from a script, so that is where it goes. a clip dragged
@@ -716,6 +719,10 @@ the home screen's corner, and the connection sits over the test page's side. the
   whose). the arrow's tip dragged sets the angle (alt by 15 degrees, shift sets the base
   knockback from its length too), and the hit box's Properties list every field the script
   gives it: a change is written into the script's text where it stands (`edHitWrite`).
+  a collision body (the ECB) is drawn as its diamond (`edBodyPts`). selected, its head and foot
+  are dragged up and down and either hip anywhere between them, the other hip held and the two
+  kept either side of the origin's line, and Properties lists its five numbers. only a format
+  whose files carry a body edits one (`collisionBody` in `src/publish_features.jsonc`).
   a frame script that plays a sound outright (`AudioClip.play` of content named in quotes,
   outside any condition) is heard when playback reaches its keyframe, which shows a clay dot
   (`sndOf`, `sndAt`); the stage's menu can have the ones inside conditions heard too. its corner has
@@ -896,7 +903,7 @@ they follow the theme too. the rules:
   together go as one stack of rows), the picked keyframes on every layer at once (carried as one along whole frames,
   `keysLift`; let go they take the place of what is on those frames and leave empty frames where they were,
   `edKeysShift`, `edLayOver`) and a file of the library (it goes on any frame of a layer that takes its kind, a picture
-  an image layer and a sound a script layer or the Sounds lane, `libTakes`; over a picture already there it takes its
+  an image layer and a sound a script layer or its Sounds row, `libTakes`; over a picture already there it takes its
   place and pose). the glass is as thick as the drop is big (`thk`), so a keyframe's is a thin sliver and a panel's
   a deep lens. the caller says where it may go (`aim`), what letting go
   there does (`drop`) and what has moved under it (`stale`); the drop, its springs (`lqDropStep`) and the places it

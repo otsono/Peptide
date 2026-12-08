@@ -609,6 +609,9 @@ fn with_entry_removed(text: &str, old: &str) -> Option<String> {
     Some(format!("{}{}", &text[..start], &text[end..]))
 }
 
+/// a collision body's own fields: where its head, foot and hips are
+const BODY_FIELDS: &[&str] = &["head", "foot", "hipWidth", "hipXOffset", "hipYOffset"];
+
 /// the fields the editor may set, by the list they are in: only ones an entity file already
 /// holds for that kind of thing, so a saved file is one FrayTools reads as its own.
 fn settable(list: &str, key: &str, value: &Value) -> bool {
@@ -622,6 +625,7 @@ fn settable(list: &str, key: &str, value: &Value) -> bool {
         ("keyframes", "pluginMetadata") => value.is_object(),
         ("symbols", "imageAsset") => value.is_string(),
         ("symbols", "x" | "y" | "scaleX" | "scaleY" | "rotation" | "pivotX" | "pivotY" | "alpha") => value.is_number(),
+        ("symbols", "head" | "foot" | "hipWidth" | "hipXOffset" | "hipYOffset") => value.is_number(),
         _ => false,
     }
 }
@@ -1477,6 +1481,7 @@ fn save_entity(fraytools: &Path, stem: &str, changes: &[&Value]) -> Result<Strin
         if !entity[list].as_array().is_some_and(|a| a.iter().any(|v| v["$id"].as_str() == Some(id))) { return Err(format!("{stem} has nothing in its {list} with the id {id}")); }
         for (key, value) in set {
             if !settable(list, key, value) { return Err(format!("{key} of {list} is not something the editor sets")); }
+            if list == "symbols" && BODY_FIELDS.contains(&key.as_str()) { crate::native_project::require(dir, "collisionBody").map_err(|e| e.to_string())?; }
             let (from, to) = object_span(&text, id).ok_or_else(|| format!("the {list} entry {id} was not found in the file's text"))?;
             let changed = with_field(&text[from..to], key, &serde_json::to_string(value).map_err(|e| e.to_string())?);
             text.replace_range(from..to, &changed);
@@ -1954,6 +1959,7 @@ mod tests {
         assert_eq!(x, vec![0.0, 0.0, 4.0, 4.0, 8.0], "moved on every second frame, then the keyframe it reaches");
         assert!(settable("keyframes", "tweened", &json!(true)) && settable("keyframes", "tweenType", &json!("EASE_OUT_QUINT")) && settable("keyframes", "pluginMetadata", &json!({})));
         assert!(!settable("keyframes", "tweenType", &json!("BOUNCE")));
+        assert!(BODY_FIELDS.iter().all(|f| settable("symbols", f, &json!(12.5))) && !settable("symbols", "head", &json!("tall")));
     }
 
     #[test]
