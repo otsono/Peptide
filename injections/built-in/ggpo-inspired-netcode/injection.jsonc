@@ -1,0 +1,14 @@
+// comes with Peptide. the netcode is Peptide's own, named under "native"; the script only says
+// when another player's game does not have it.
+{
+  "id": "ggpo-inspired-netcode",
+  "name": "GGPO-Inspired Rollback Netcode",
+  "version": "1.1.0",
+  "author": "otsono",
+  "category": "Netplay",
+  "description": "Changes what's sent between players to work the way GGPO and Slippi do. Requires both players to have this enabled, otherwise it falls back to the game's normal netcode (which Faster Local Rollbacks improves).\n\n* Each side says which frames it has, and every packet carries everything the other side is still missing\n* After a lag spike the match resumes on the first packet that gets through, with no waiting to ask\n* Sounds no longer stutter\n* FPS limiter bugs are fixed\n\n⚠️ For the best results, combine it with Faster Local Rollbacks.\n\nInspired by GGPO/Slippi, not affiliated or ported from it.",
+  "engines": ["fraymakers"],
+  "online_safe": "fallback",
+  "native": ["rollback-acks", "rollback-audio", "fps-limiter-fix"],
+  "scripts": ["main.hsx"]
+}

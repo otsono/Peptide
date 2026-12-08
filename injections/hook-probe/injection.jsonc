@@ -9,6 +9,6 @@
   "category": "Testing",
   "description": "listens at every hook and counts; changes nothing",
   "engines": ["fraymakers", "ssf2"],
-  "changes_match": false,
+  "online_safe": true,
   "scripts": ["main.hsx"]
 }
