@@ -1,4 +1,4 @@
-//! ssf2_objgraph — trace the SSF2 AVM2 object graph for the runtime debug bridge.
+//! ssf2_objgraph — trace the SSF2 AVM2 object graph for the runtime debug link.
 //!
 //! Unlike `engine_physics disasm` (which only prints `multiname.name`), this tool
 //! resolves FULLY-QUALIFIED multinames (namespace + local) on getlex/getproperty/

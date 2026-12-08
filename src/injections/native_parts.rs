@@ -29,6 +29,9 @@ pub struct NativePart {
 /// a rollback whose inputs were guessed right is not replayed, and a sound a rollback replays
 /// carries on.
 pub const ROLLBACK_IMPROVEMENTS: &str = "rollback-improvements";
+/// every packet of an online match's inputs repeats more earlier frames, so lost packets are
+/// covered sooner on the other side.
+pub const ROLLBACK_PACKET_HISTORY: &str = "rollback-packet-history";
 /// where every object stood on its last two ticks, drawn between them on each frame. hundreds
 /// of objects a tick is too many calls for a script, so this half of unlocked fps is here and
 /// the rest (the camera, the pace) is script.
@@ -52,6 +55,7 @@ pub const NO_MATCHMAKING: &str = "no-matchmaking";
 
 const NATIVE_PARTS: &[NativePart] = &[
     NativePart { name: ROLLBACK_IMPROVEMENTS, setting: "PEPTIDE_ROLLBACK_IMPROVEMENTS", on: Some("1"), off: None },
+    NativePart { name: ROLLBACK_PACKET_HISTORY, setting: "PEPTIDE_ROLLBACK_PACKET_HISTORY", on: Some("1"), off: None },
     NativePart { name: DRAW_OBJECTS_BETWEEN_TICKS, setting: "PEPTIDE_SMOOTH_OBJECTS", on: Some("1"), off: None },
     NativePart { name: FPS_LIMITER_FIX, setting: "PEPTIDE_FPS_LIMITER_FIX", on: Some("1"), off: None },
     NativePart { name: NO_MATCHMAKING, setting: "PEPTIDE_NO_MATCHMAKING", on: Some("1"), off: None },

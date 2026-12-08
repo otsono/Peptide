@@ -1,13 +1,8 @@
-//! Cross-platform host integration: locating the FrayTools executable, the
-//! Fraymakers install, and editing a converted character's FrayTools publish
-//! settings.
+//! Cross-platform host integration: locating the Fraymakers and SSF2 installs, and editing a
+//! converted character's publish settings.
 //!
-//! All paths are computed per-OS (Windows / macOS / Linux). FrayTools stores
-//! publish-folder paths with forward slashes (it's an Electron/Node app), so
-//! the relative path we emit always uses `/` regardless of host.
-//!
-//! Conversion is in-process and the FrayTools driver is `fraytools.rs`, so there is
-//! no converter binary and no `node` to locate.
+//! All paths are computed per-OS (Windows / macOS / Linux). A project stores publish-folder
+//! paths with forward slashes, so the relative path we emit always uses `/` regardless of host.
 
 // Some helpers (publish-folder editing, relative_path, find_project_file) are
 // wired into the UI's convert/frayhook screens in Phase 5; allow them to sit
@@ -15,54 +10,6 @@
 #![allow(dead_code)]
 
 use std::path::{Path, PathBuf};
-
-// ─── FrayTools executable ────────────────────────────────────────────────────────
-
-/// A sensible default path to the FrayTools executable for this OS, if present.
-/// The user can always override via the picker.
-/// The public Fraymakers API type definitions FrayTools ships as a plugin. This
-/// is the list of calls a script is actually allowed to make, which is narrower
-/// than "a function of that name exists in the engine somewhere".
-pub fn default_fraymakers_api_types() -> Option<PathBuf> {
-    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))?;
-    let p = Path::new(&home)
-        .join("FrayToolsData/plugins/FraymakersApiTypes/main.bundle.js");
-    p.is_file().then_some(p)
-}
-
-pub fn default_fraytools_exe() -> Option<PathBuf> {
-    #[cfg(target_os = "macos")]
-    {
-        let p = PathBuf::from("/Applications/FrayTools.app/Contents/MacOS/FrayTools");
-        if p.is_file() {
-            return Some(p);
-        }
-    }
-    #[cfg(target_os = "windows")]
-    {
-        if let Ok(la) = std::env::var("LOCALAPPDATA") {
-            let p = Path::new(&la).join("Programs").join("FrayTools").join("FrayTools.exe");
-            if p.is_file() {
-                return Some(p);
-            }
-        }
-    }
-    None
-}
-
-/// The user-facing FrayTools install path to display in Setup if one is found
-/// on disk: the `.app` bundle on macOS (what the user picks), the executable on
-/// Windows. Used to pre-fill + show a "detected" badge in the setup wizard.
-pub fn detected_fraytools_path() -> Option<PathBuf> {
-    #[cfg(target_os = "macos")]
-    {
-        let app = PathBuf::from("/Applications/FrayTools.app");
-        if app.exists() {
-            return Some(app);
-        }
-    }
-    default_fraytools_exe()
-}
 
 /// Default SSF2 install path if found on disk. SSF2 ships as a standalone
 /// Adobe AIR app. macOS: the `.app` bundle. Windows: the install directory
@@ -113,18 +60,6 @@ pub fn default_ssf2_app() -> Option<PathBuf> {
 /// The user-facing SSF2 install path to display/pre-fill in Setup if found.
 pub fn detected_ssf2_path() -> Option<PathBuf> {
     default_ssf2_app()
-}
-
-/// Resolve a user-picked FrayTools path to the actual executable. On macOS the
-/// user may pick the `.app` bundle; resolve to `Contents/MacOS/<name>`.
-/// On Windows/Linux they pick the executable directly.
-pub fn resolve_fraytools_exe(picked: &str) -> String {
-    if picked.ends_with(".app") {
-        let app = Path::new(picked);
-        let name = app.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "FrayTools".into());
-        return app.join("Contents").join("MacOS").join(name).to_string_lossy().to_string();
-    }
-    picked.to_string()
 }
 
 // ─── Fraymakers install ────────────────────────────────────────────────────────
@@ -231,6 +166,12 @@ pub fn fraymakers_root() -> Option<PathBuf> {
 /// The per-OS default Fraymakers install path, whether or not it exists yet.
 /// Used by `Config::fraymakers_root` as the last-resort default (the harness
 /// used to read this from `ui.rs::default_install_dir`).
+/// the Fraymakers install to use: `FRAY_DIR`, then the saved config, then this OS's usual place
+/// (empty when none of them is there)
+pub fn fraymakers_root_or_default() -> PathBuf {
+    crate::config::Config::load().fraymakers_root().or_else(default_fraymakers_root).unwrap_or_default()
+}
+
 pub fn default_fraymakers_root() -> Option<PathBuf> {
     fraymakers_root_raw()
 }
@@ -335,7 +276,7 @@ pub fn custom_packages(custom: &Path) -> Vec<(String, String, PathBuf)> {
     out
 }
 
-/// the fighter a FrayTools project builds: the character its library's manifest declares. a
+/// the fighter a project builds: the character its library's manifest declares. a
 /// project's file name says nothing about it (one started from the character template keeps the
 /// template's id until someone changes it), so a launch asks the manifest.
 pub fn project_fighter_id(project_file: &Path) -> Option<String> {
@@ -366,11 +307,11 @@ pub fn find_custom_package(custom: &Path, id: &str, kind: &str) -> Option<PathBu
     custom_packages(custom).into_iter().find(|(c, k, _)| c == id && k == kind).map(|(_, _, p)| p)
 }
 
-// ─── Relative path (forward-slash, for FrayTools publishFolders) ─────────────────
+// ─── Relative path (forward-slash, for a project's publishFolders) ─────────────────
 
 /// POSIX-style (`/`-separated) relative path from `base` to `target`, both
-/// absolute. FrayTools ignores absolute publishFolder paths and stores them
-/// relative to the project dir, so this is what we must emit.
+/// absolute. a project's publishFolder paths are relative to the project dir, so
+/// this is what we must emit.
 pub fn relative_path(base: &Path, target: &Path) -> String {
     let b: Vec<String> = base.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
     let t: Vec<String> = target.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
@@ -640,6 +581,16 @@ pub fn keep_behind(_pid: u32) {}
 
 /// End every process whose program path has `fragment` in it (the staged copy of a game is known
 /// by the folder it runs from, whoever started it).
+/// a process held where it is (stopped, as a debugger stops it) or let go on again. windows has no such hold for
+/// another process, so a game there is left running.
+#[cfg(unix)]
+pub fn hold_process(pid: u32, on: bool) {
+    // SAFETY: a signal to a process this app started.
+    unsafe { libc::kill(pid as libc::pid_t, if on { libc::SIGSTOP } else { libc::SIGCONT }); }
+}
+#[cfg(not(unix))]
+pub fn hold_process(_pid: u32, _on: bool) {}
+
 #[cfg(unix)]
 pub fn end_processes_matching(fragment: &str) {
     let _ = std::process::Command::new("pkill").args(["-f", fragment]).status();

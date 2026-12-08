@@ -1,11 +1,10 @@
-//! A from-spec re-implementation of the small slice of FrayTools' render
+//! A from-spec re-implementation of the small slice of the entity format's render
 //! transform that decides *where a collision box's registration anchor
 //! lands on screen* once rotation is applied.
 //!
-//! This is OUR OWN CODE, written to match the BEHAVIOUR documented in
-//! `docs/fraytools_internals.md` §1–§4 (observed by black-box RE for
-//! interoperability). No FrayTools source is copied. It exists so the
-//! `probe_itembox` binary can predict FrayTools' placement and prove
+//! This is OUR OWN CODE, written to match how a placed box is drawn
+//! (measured). No outside source is copied. It exists so the
+//! `probe_itembox` binary can predict where a box is placed and prove
 //! converter bugs by measurement instead of guessing — see the 5-commit
 //! itembox churn in `git log`.
 //!
@@ -13,7 +12,7 @@
 //!
 //! For a COLLISION_BOX keyframe with stored top-left `(x, y)`, pivot
 //! offset `(pivotX, pivotY)` (relative to top-left, in pixels — NOT
-//! scaled, unlike IMAGE), and `rotation` θ in degrees, FrayTools:
+//! scaled, unlike IMAGE), and `rotation` θ in degrees, the editor:
 //!
 //! 1. Negates the stored Y to get a render-space position `s = (x, −y)`
 //!    and a render-space pivot `c = (pivotX, −pivotY)`.   [§1]
@@ -29,14 +28,14 @@
 //! So a box whose pivot is the "hand" does NOT keep the hand fixed under
 //! rotation unless the converter compensates.
 
-/// `(magnitude, angle_radians)` → cartesian. Matches FrayTools' `polar`.
+/// `(magnitude, angle_radians)` → cartesian. Matches the editor's `polar`.
 fn polar(mag: f64, angle_rad: f64) -> (f64, f64) {
     (mag * angle_rad.cos(), mag * angle_rad.sin())
 }
 
-/// Pivot transform (matches FrayTools' bundle math): rotate the `pivot`
+/// Pivot transform (matches the format's math): rotate the `pivot`
 /// offset vector around the origin by `angle_deg` and add to `pos`.
-/// Exact-multiple-of-360 short-circuits to `pos + pivot` (FrayTools
+/// Exact-multiple-of-360 short-circuits to `pos + pivot` (the editor
 /// special-cases this; we mirror it so our output is bit-for-bit aligned
 /// with the no-rotation path).
 pub fn calculate_absolute_pivot_position(
@@ -53,7 +52,7 @@ pub fn calculate_absolute_pivot_position(
     (pos.0 + rx, pos.1 + ry)
 }
 
-/// Where FrayTools renders a COLLISION_BOX's registration anchor (the
+/// Where the editor renders a COLLISION_BOX's registration anchor (the
 /// pivot point), in STORED entity coordinates (Y-down, same space the
 /// `.entity` keyframe `x`/`y` live in).
 ///

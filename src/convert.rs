@@ -66,7 +66,7 @@ pub fn init_logger(verbose: bool) {
     });
 }
 
-/// A conversion writes a FrayTools PROJECT, which the game cannot load: it reads only a built
+/// A conversion writes a Fraymakers PROJECT, which the game cannot load: it reads only a built
 /// package sitting directly in `custom/<name>/`. A project written into that folder shows up in
 /// the game as content that holds nothing, so an output folder inside it is refused, with where
 /// the built package goes instead.
@@ -90,7 +90,7 @@ fn output_outside_custom(output: &std::path::Path, custom: &std::path::Path) -> 
         }
     };
     if real(output).starts_with(real(custom)) {
-        anyhow::bail!("{} is inside the game's custom folder. a conversion writes a FrayTools project, \
+        anyhow::bail!("{} is inside the game's custom folder. a conversion writes a Fraymakers project, \
             which the game cannot load from there (it would list it as content that holds nothing). \
             convert into a projects folder outside the game, then publish: that builds the package \
             and puts it in the game's custom folder itself", output.display());
