@@ -866,7 +866,7 @@
   .tv-lane .tv-ic.dim{opacity:.35;} .tv-lane:hover .tv-ic.dim{opacity:.8;}
   .tv-lane .tv-ic.set{color:var(--ink);opacity:1;}
   .tv-key{position:absolute;top:-1px;height:14px;border-radius:4px;box-shadow:inset 0 0 0 1px rgba(0,0,0,.35);cursor:pointer;}
-  .tv-key.blank{background:transparent !important;box-shadow:inset 0 0 0 1px var(--border);}
+  .tv-key.blank{background-color:transparent !important;box-shadow:inset 0 0 0 1px var(--border);}
   .tv-key.sel{box-shadow:inset 0 0 0 2px var(--ink);}
   .tv-scrub{display:none;}
   .tv-head{top:16px;left:calc(200px + (100% - 200px) * var(--at, 0));}
@@ -935,9 +935,11 @@
   .tv-track,.tv-ruler{width:calc(var(--cw) * var(--n));box-sizing:content-box;}
   .tv-track{border-radius:2px;background-image:repeating-linear-gradient(to right, transparent 0, transparent calc(var(--cw) * 4), rgba(128,128,128,.06) calc(var(--cw) * 4), rgba(128,128,128,.06) calc(var(--cw) * 5)),
     repeating-linear-gradient(to right, transparent 0, transparent calc(var(--cw) - 1px), rgba(128,128,128,.06) calc(var(--cw) - 1px), rgba(128,128,128,.06) var(--cw));}
-  .tv-key{top:0;border-radius:2px;box-shadow:inset 1px 0 0 rgba(0,0,0,.55);}
+  /* (a key's edge line is a gradient, not an inset shadow: an inset shadow on a rounded box is drawn the slow way, and the
+     timeline draws every key again each frame its panel is resized) */
+  .tv-key{top:0;border-radius:2px;box-shadow:none;--kl:rgba(0,0,0,.55);background-image:linear-gradient(90deg, var(--kl) 1px, transparent 1px);}
   .tv-key::before{content:"";position:absolute;left:calc(var(--cw) / 2);top:50%;width:var(--kd);height:var(--kd);transform:translate(-50%,-50%);border-radius:50%;background:rgba(0,0,0,.82);}
-  .tv-key.blank{box-shadow:inset 1px 0 0 var(--muted);} .tv-key.blank::before{background:transparent;box-shadow:inset 0 0 0 1px var(--muted);}
+  .tv-key.blank{box-shadow:none;--kl:var(--muted);} .tv-key.blank::before{background:transparent;box-shadow:inset 0 0 0 1px var(--muted);}
   .tv-key.tween::after{content:"";position:absolute;left:calc(var(--cw) / 2 + var(--kd));right:4px;top:50%;border-top:1px solid rgba(0,0,0,.82);}
   .tv-key.tween i{position:absolute;right:3px;top:50%;width:4px;height:4px;border-top:1px solid rgba(0,0,0,.82);border-right:1px solid rgba(0,0,0,.82);transform:translateY(-50%) rotate(45deg);}
   .tv-key.tween.one::after,.tv-key.tween.one i{display:none;}
@@ -990,7 +992,8 @@
   .dk-split.dk-sx,.dk-h>.dk-split{width:7px;margin:0 -3px;cursor:col-resize;}
   .dk-split.dk-sy,.dk-v>.dk-split{height:7px;margin:-3px 0;cursor:row-resize;}
   .dk-split:hover,.dk-split.on{background:var(--clay);}
-  .dk-pane{position:relative;display:flex;flex-direction:column;min-width:0;min-height:0;overflow:hidden;background:var(--surface);}
+  .dk-pane{position:relative;display:flex;flex-direction:column;min-width:0;min-height:0;overflow:hidden;background:var(--surface);
+    margin:var(--sq-t,0px) var(--sq-r,0px) var(--sq-b,0px) var(--sq-l,0px);}   /* (the squeeze a resize gives it: its edges really moved, so they stay sharp) */
   .dk-v>.dk-pane+.dk-split+.dk-pane{border-top:1px solid var(--border);} .dk-h>.dk-pane+.dk-split+.dk-pane{border-left:1px solid var(--border);}
   .dk-bar{flex:none;display:flex;align-items:center;gap:2px;height:28px;padding:0 5px 0 5px;background:var(--paper);border-bottom:1px solid var(--border);cursor:grab;user-select:none;-webkit-user-select:none;}
   .dk-bar .t{font-size:var(--fs-label);font-weight:var(--w-semibold);color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
@@ -1494,9 +1497,13 @@
     background:linear-gradient(155deg, var(--rim) 0%, var(--rim-lo) 22%, transparent 48%, transparent 70%, var(--rim-lo) 100%);
     -webkit-mask:linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);-webkit-mask-composite:xor;
     mask:linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);}
-  /* the sheen (and the pointer's light, from the motion layer) over the tint */
+  /* the sheen over the tint, and the pointer's light on the one it is over (`.lit`: a light drawn on every panel, even
+     where it shows nothing, is a gradient the size of each panel drawn again on every frame a panel is resized) */
   .ctx,.hx-pop,.modal,.ask .card,.dk-pane.float,.tv-corner,.tv-strip,.tb-group,.tb-seg,.app-acts,.home-go,.home-corner,
   :root[data-layout="detached"] .dk-zone>.dk-pane,.test-side,.inputrow,.mstat,#screen-convert .wrap,.mstat:hover{
+    background-image:linear-gradient(180deg, var(--sheen), transparent 38%);}
+  .ctx.lit,.hx-pop.lit,.modal.lit,.ask .card.lit,.dk-pane.float.lit,.tv-corner.lit,.tv-strip.lit,.tb-group.lit,.tb-seg.lit,.app-acts.lit,.home-go.lit,.home-corner.lit,:root[data-layout="detached"] .dk-zone>.dk-pane.lit,
+  .test-side.lit,.inputrow.lit,.mstat.lit,#screen-convert .wrap.lit,.mstat.lit:hover{
     background-image:radial-gradient(var(--lr,160px) circle at var(--mx,-999px) var(--my,-999px), rgba(255,255,255,var(--la,.025)), transparent 70%),
       linear-gradient(180deg, var(--sheen), transparent 38%);}
   /* the edge catches the pointer's light: a second ring, lit brightest at the part of the edge nearest the pointer
@@ -1537,7 +1544,7 @@
   body.fileview .ed-anim-only{display:none !important;}
 
   /* a file's lane on the timeline: one block as long as the file, its shape (or its picture) in it */
-  .file-key{background:color-mix(in srgb, var(--accent) 55%, transparent) !important;overflow:hidden;cursor:ew-resize;}
+  .file-key{background-color:color-mix(in srgb, var(--accent) 55%, transparent) !important;overflow:hidden;cursor:ew-resize;}
   .file-key::before{display:none;}
   .file-key canvas{position:absolute;top:0;height:100%;}
   .file-key img{height:100%;image-rendering:pixelated;display:block;}
@@ -2618,7 +2625,8 @@
     return s;
   }
   function dkAway(fn, args){ if(!PEER.pane) return false; if(!window.__peerQuiet) peerCall("main", fn, Array.prototype.slice.call(args)); return true; }
-  function dkKeep(){ if(PEER.pane) return; try{ prefSet("peptide.editor.dock", JSON.stringify(DK.st)); }catch(x){} }
+  // (kept once a resize is let go, not on each step of it, and only when it changed: each keep is written to disk by the app)
+  function dkKeep(){ if(PEER.pane||(DK.drag&&DK.drag.kind!=="pane")) return; try{ const j=JSON.stringify(DK.st); if(j===DK.kept) return; DK.kept=j; prefSet("peptide.editor.dock", j); }catch(x){} }
   function dkZoneOf(id){ const s=dkState(); return DK.zones.find(z=>s.zones[z].indexOf(id)>=0)||null; }
   // a stack: the panels sharing one place as tabs, named by its front one (the one shown, and the one the column or window holds)
   function dkTabs(f){ const s=DK.st||{}; return (s.stacks&&s.stacks[f])||[f]; }
@@ -2701,9 +2709,9 @@
   document.addEventListener("pointermove", e=>{ _litEv=e; if(!_litQ) _litQ=requestAnimationFrame(litRun); }, { passive:true });
   function litRun(){
     _litQ=0; const e=_litEv; if(!e) return; const g=e.target.closest?e.target.closest(GLASS_LIT):null;
-    if(_lit&&_lit!==g){ _lit.style.removeProperty("--mx"); _lit.style.removeProperty("--my"); }
+    if(_lit&&_lit!==g){ _lit.style.removeProperty("--mx"); _lit.style.removeProperty("--my"); _lit.classList.remove("lit"); }
     if(_lit&&_lit!==g){ const o=_lit.querySelector(":scope>.glint"); if(o) o.classList.remove("on"); }
-    _lit=g; if(!g) return; const r=g.getBoundingClientRect(), x=(e.clientX-r.left)+"px", y=(e.clientY-r.top)+"px"; g.style.setProperty("--mx", x); g.style.setProperty("--my", y);
+    _lit=g; if(!g) return; const r=g.getBoundingClientRect(), x=(e.clientX-r.left)+"px", y=(e.clientY-r.top)+"px"; g.style.setProperty("--mx", x); g.style.setProperty("--my", y); g.classList.add("lit");
     // the edge's glint: lit toward the pointer, reaching far enough round a big panel that its nearest edge always catches some
     let gl=g.querySelector(":scope>.glint"); if(!gl){ gl=document.createElement("i"); gl.className="glint"; gl.setAttribute("aria-hidden", "true"); g.appendChild(gl); }
     gl.style.setProperty("--mx", x); gl.style.setProperty("--my", y); gl.style.setProperty("--gr", Math.round(Math.max(120, Math.max(r.width, r.height)*0.55))+"px"); gl.classList.add("on");
@@ -2756,10 +2764,16 @@
       const gaps=DK.gaps.filter(g=>g.zone===z), all=s.zones[z].filter(p=>p!==DK.carry), seq=[];
       shown.forEach(id=>{ gaps.forEach(g=>{ if(!g.placed&&g.at<=all.indexOf(id)){ g.placed=true; seq.push(g.el); } }); seq.push(DK.els[id]); });
       gaps.forEach(g=>{ if(!g.placed) seq.push(g.el); g.placed=false; });
-      Array.from(zone.children).forEach(c=>{ if(c.classList.contains("dk-split")||(c.classList.contains("dk-gap")&&seq.indexOf(c)<0)) c.remove(); else if(c.classList.contains("dk-pane")&&shown.indexOf(c.dataset.pane)<0&&c.dataset.pane!==DK.carry) $("dk-hold").appendChild(c); });
-      seq.forEach((el,i)=>{ if(zone.children[i]!==el) zone.insertBefore(el, zone.children[i]||null); });
-      shown.forEach(id=>{ const el=DK.els[id]; el.classList.remove("float"); el.style.cssText="flex:"+(s.w[id]>0?s.w[id]:1)+" 1 0px;"; });
-      seq.forEach((el,i)=>{ if(!i) return; const sp=document.createElement("div"), a=seq[i-1].dataset.pane, b=el.dataset.pane; sp.className="dk-split";
+      // (the zone already holding these panels in this order, with a gap between each two, is left as it is: a resize lays
+      // the panels out on every step of the drag, and taking the gaps out and making them again each time is a layout of its own)
+      const same=!gaps.length&&zone.children.length===seq.length*2-1&&seq.every((el,i)=>{ if(zone.children[i*2]!==el) return false; if(!i) return true; const sp=zone.children[i*2-1];
+        return sp.classList.contains("dk-split")&&sp.dataset.a===seq[i-1].dataset.pane&&sp.dataset.b===el.dataset.pane; });
+      if(!same){
+        Array.from(zone.children).forEach(c=>{ if(c.classList.contains("dk-split")||(c.classList.contains("dk-gap")&&seq.indexOf(c)<0)) c.remove(); else if(c.classList.contains("dk-pane")&&shown.indexOf(c.dataset.pane)<0&&c.dataset.pane!==DK.carry) $("dk-hold").appendChild(c); });
+        seq.forEach((el,i)=>{ if(zone.children[i]!==el) zone.insertBefore(el, zone.children[i]||null); });
+      }
+      shown.forEach(id=>{ const el=DK.els[id]; el.classList.remove("float"); dkPlace(el, "flex:"+(s.w[id]>0?s.w[id]:1)+" 1 0px;"); });
+      if(!same) seq.forEach((el,i)=>{ if(!i) return; const sp=document.createElement("div"), a=seq[i-1].dataset.pane, b=el.dataset.pane; sp.className="dk-split";
         if(a&&b){ sp.dataset.a=a; sp.dataset.b=b; } else sp.classList.add("still"); zone.insertBefore(sp, el); });
       gaps.forEach(g=>{ const sp=g.el.previousElementSibling&&g.el.previousElementSibling.classList.contains("dk-split")?g.el.previousElementSibling:g.el.nextElementSibling;
         g.side=sp===g.el.previousElementSibling?"before":"after"; g.split=0;
@@ -2776,7 +2790,7 @@
       if(s.hidden[id]||(f&&f.os)||dkFrontOf(id)!==id){ if(el.parentNode!==$("dk-hold")) $("dk-hold").appendChild(el); return; } if(!f) return;
       if(f.os) return;
       dkFloatFit(f);
-      el.classList.add("float"); el.style.cssText="left:"+f.x+"px;top:"+f.y+"px;width:"+f.w+"px;height:"+f.h+"px;z-index:"+(f.z||20)+";"; if(el.parentNode!==$("dk-float")) $("dk-float").appendChild(el); });
+      el.classList.add("float"); dkPlace(el, "left:"+f.x+"px;top:"+f.y+"px;width:calc("+f.w+"px - var(--sq-l,0px) - var(--sq-r,0px));height:calc("+f.h+"px - var(--sq-t,0px) - var(--sq-b,0px));z-index:"+(f.z||20)+";"); if(el.parentNode!==$("dk-float")) $("dk-float").appendChild(el); });
     // a panel out in a window of its own: the app is asked for that window, and for it to go when the panel comes back
     const want={}; Object.keys(s.float).forEach(id=>{ if(s.float[id].os&&!s.hidden[id]) want[id]=1; });
     Object.keys(want).forEach(id=>{ if(PEER.win[id]) return; PEER.win[id]=1; const f=s.float[id]; ipcSend("@@pane:open:"+JSON.stringify({ id:id, title:DK.panes[id], x:f.x, y:f.y, w:f.w, h:f.h })); });
@@ -2785,11 +2799,20 @@
     TRAIL.codeOn=!s.hidden.script; trailSwitch("trail-code-btn", TRAIL.codeOn); dkKeep(); dkDrawn(); dkCuts(); trailSwitch("tb-side", !s.hidden.library&&!s.float.library);
     if(first) dkFlip(first);
   }
+  // a panel's place set anew, keeping its outline mask and the squeeze a resize is giving it: wiping the mask had every
+  // panel masked again on each step of a drag (half the frames late) and, while the next mask decoded, drawn with none
+  // (and a panel whose style nothing has touched since it was placed the same way is left alone: setting it again would have
+  // the page work out every panel's style afresh on each step of a resize)
+  function dkPlace(el, css){ if(el._placed===css&&el._placedText===el.style.cssText) return;
+    const keep=["--cut","--sq-t","--sq-r","--sq-b","--sq-l"].map(k=>[k, el.style.getPropertyValue(k)]);
+    el.style.cssText=css; keep.forEach(([k, v])=>{ if(v) el.style.setProperty(k, v); });
+    el._placed=css; el._placedText=el.style.cssText; }
   function dkFloatFit(f){ f.w=Math.max(240, Math.min(window.innerWidth-12, f.w)); f.h=Math.max(150, Math.min(window.innerHeight-12, f.h));
     f.x=Math.max(6-f.w+80, Math.min(window.innerWidth-80, f.x)); f.y=Math.max(4, Math.min(window.innerHeight-34, f.y)); }
   // (a panel moved from one place in the page to another keeps where each of its lists was scrolled to)
   function dkMoveKeep(el, move){ const kept=Array.from(el.querySelectorAll("*")).filter(n=>n.scrollTop||n.scrollLeft).map(n=>[n, n.scrollTop, n.scrollLeft]); move(); kept.forEach(k=>{ k[0].scrollTop=k[1]; k[0].scrollLeft=k[2]; }); }
-  function dkDrawn(){ if(TRAIL.data){ trailStage(); if(TRAIL.tiles) trailDraw(); } if(TRAIL.codeOn) hxPaint(); }   // (what sizes itself to its panel)
+  // (what sizes itself to its panel; and Live's picture follows the stage on the same step, not on its half-second check)
+  function dkDrawn(){ if(TRAIL.data){ trailStage(); if(TRAIL.tiles) trailDraw(); } if(TRAIL.codeOn) hxPaint(); if(TRAIL.liveOn&&GAMEVIEW.can) gameViewSync(); }
   function dkOpen(id){ if(dkAway("dkOpen", arguments)) return; DK.morph=true; const s=dkState(); delete s.hidden[id];
     // (back where it was: behind the panel it was a tab with if that is out, in its column otherwise)
     const placed=x=>DK.zones.some(z=>s.zones[z].indexOf(x)>=0)||!!s.float[x];
@@ -2861,7 +2884,15 @@
       DK.drag={ kind:"pane", id:out?tid:id, front:id, tab:tid, tabOut:out, tabEl:tab, x:e.clientX, y:e.clientY, dx:e.clientX-r.left, dy:e.clientY-r.top, moved:false, floating:!!s.float[id]&&!out }; }
   }
   function dkMove(e){
-    const g=DK.drag; if(!g) return; const s=dkState(), dx=e.clientX-g.x, dy=e.clientY-g.y;
+    const g=DK.drag; if(!g) return;
+    // (a resize is laid out once a frame, at the pointer's latest place: a pointer can move more than once a frame, and each
+    // layout is a whole frame's work)
+    if(g.kind!=="pane"){ g.ex=e.clientX; g.ey=e.clientY; if(!DK.sizeRaf) DK.sizeRaf=requestAnimationFrame(dkSized); return; }
+    dkMoved(g, e);
+  }
+  function dkSized(){ DK.sizeRaf=0; const g=DK.drag; if(g&&g.ex!==undefined) dkMoved(g, { clientX:g.ex, clientY:g.ey }); }
+  function dkMoved(g, e){
+    const s=dkState(), dx=e.clientX-g.x, dy=e.clientY-g.y;
     if(g.kind==="edge"){ s.size[g.zone]=g.from+(g.zone==="left"?dx:g.zone==="right"?-dx:-dy); dkLay(); return; }
     if(g.kind==="between"){ const d=g.across?dx:dy, a=Math.max(70, g.wa+d), b=Math.max(70, g.wb-d); if(a+b<=g.wa+g.wb+1){ s.w[g.a]=a; s.w[g.b]=b; DK.els[g.a].style.flex=a+" 1 0px"; DK.els[g.b].style.flex=b+" 1 0px"; dkDrawn(); } return; }
     if(g.kind==="size"){ const f=s.float[g.id], o=g.from;
@@ -3311,6 +3342,7 @@ void main(){
     sl.ready=()=>true; sl.commit=now=>hand(now, ()=>dkLay());
   }
   function dkUp(e){
+    if(DK.sizeRaf){ cancelAnimationFrame(DK.sizeRaf); dkSized(); }      // (the last place the pointer was moved to, not yet laid out)
     const g=DK.drag; if(!g) return; DK.drag=null; document.body.classList.remove("dk-busy", "dk-sizing"); dkBandsDraw(null); if(g.el) g.el.classList.remove("on");
     if(g.kind!=="pane") dkgLet();
     if(g.kind==="pane"){ DK.els[g.id].classList.remove("carried"); if(!g.moved){ if(g.tab) dkTabShow(g.tab); return; }
@@ -3340,10 +3372,11 @@ void main(){
     const mask="<svg xmlns='http://www.w3.org/2000/svg' width='"+w+"' height='"+h+"' viewBox='0 0 "+w+" "+h+"'><path d='"+whole+"' fill='#fff' fill-opacity='.55'/><path d='"+d+"' fill='#fff'/></svg>";
     if(!svg){ const id="dkc-"+el.dataset.pane; el.insertAdjacentHTML("beforeend", "<svg class='dk-cut' aria-hidden='true'><defs><linearGradient id='"+id+"' x1='0' y1='0' x2='.55' y2='1'>"
         +"<stop offset='0' style='stop-color:var(--rim)'/><stop offset='.22' style='stop-color:var(--rim-lo)'/><stop offset='.48' style='stop-color:transparent'/>"
-        +"<stop offset='.7' style='stop-color:transparent'/><stop offset='1' style='stop-color:var(--rim-lo)'/></linearGradient></defs><path fill='none' stroke='url(#"+id+")' stroke-width='2'/>"
-        +"<path class='slot' fill='none' stroke='url(#"+id+")' stroke-width='2'/></svg>");
+        +"<stop offset='.7' style='stop-color:transparent'/><stop offset='1' style='stop-color:var(--rim-lo)'/></linearGradient></defs><path fill='none' stroke='url(#"+id+")' stroke-width='2' vector-effect='non-scaling-stroke'/>"
+        +"<path class='slot' fill='none' stroke='url(#"+id+")' stroke-width='2' vector-effect='non-scaling-stroke'/></svg>");
       svg=el.querySelector(":scope>.dk-cut"); }
     const ps=svg.querySelectorAll("path"); ps[0].setAttribute("d", d); ps[1].setAttribute("d", slot);
+    svg.setAttribute("viewBox", "0 0 "+w+" "+h); svg.setAttribute("preserveAspectRatio", "none");      // (stretched with the mask, while a new size is drawn)
     // a mask not yet decoded counts as empty and hides the whole panel, so while a window is dragged bigger or smaller
     // the shape in place stays (stretched to fit) until the next one is ready, and only the latest is ever put on
     const url="data:image/svg+xml,"+encodeURIComponent(mask);
@@ -3371,7 +3404,7 @@ void main(){
   // a resize begins: the handle is held, and the panels it moves are the ones that give
   function dkgHold(g){
     DKG.held=true; DKG.gap=g.el||DKG.gap; DKG.lx=null; DKG.ly=null; const s=dkState(), sq=[];
-    const add=(id, axis, sign, end)=>{ const el=DK.els[id]; if(el) sq.push({ el:el, axis:axis, sign:sign, end:end, e:{ p:0, v:0 } }); };
+    const add=(id, axis, sign, end)=>{ const el=DK.els[id]; if(el) sq.push({ el:el, axis:axis, sign:sign, end:end, w:el.offsetWidth, h:el.offsetHeight, e:{ p:0, v:0 } }); };
     const shown=z=>s.zones[z].filter(id=>!s.hidden[id]&&dkFrontOf(id)===id);
     if(g.kind==="edge"){ const z=g.zone; shown(z).forEach(id=>add(id, z==="bottom"?"y":"x", z==="left"?1:-1, z==="left"?"0%":"100%")); }
     else if(g.kind==="between"){ const ax=g.across?"x":"y"; add(g.a, ax, 1, "0%"); add(g.b, ax, -1, "100%"); }
@@ -3400,13 +3433,19 @@ void main(){
     }
     busy=dkgSpring(DKG.op, r?1:0, 0.3, 0.55)||busy; DKG.el.style.opacity=Math.max(0, Math.min(1, DKG.op.p)); DKG.el.classList.toggle("held", DKG.held);
     // the panels: the edge trails the pointer by its speed across the gap, and springs back past its place and settles
+    const dpr=window.devicePixelRatio||1;
     DKG.sq=DKG.sq.filter(q=>{
       const v=q.axis==="x"?DKG.vx:DKG.vy, to=motion&&DKG.held&&!q.done?Math.max(-0.025, Math.min(0.025, -q.sign*v*0.002)):0;
       const moving=motion&&dkgSpring(q.e, to, 0.16, 0.8);
       const e=q.e.p, along=1+e, across=1-e*0.45;
-      if(!moving&&!DKG.held&&Math.abs(e)<0.0005){ q.el.style.transform=""; q.el.style.transformOrigin=""; return false; }
-      q.el.style.transformOrigin=q.axis==="x"?q.end+" 50%":"50% "+q.end;
-      q.el.style.transform=q.axis==="x"?"scale("+along+","+across+")":"scale("+across+","+along+")";
+      const sides=["--sq-t","--sq-r","--sq-b","--sq-l"];
+      if(!moving&&!DKG.held&&Math.abs(e)<0.0005){ sides.forEach(k=>q.el.style.removeProperty(k)); return false; }
+      // (the panel's own edges are moved, not the panel scaled: a scaled panel is its picture stretched, and comes out soft;
+      // the end held still is the one the origin names, the other gives, and the sides come in by half the give across)
+      const px=v=>Math.round(v*dpr)/dpr+"px", A=q.axis==="x"?q.w:q.h, C=q.axis==="x"?q.h:q.w, give=px(-(along-1)*A), side=px((1-across)*C/2);
+      const [s0, s1, c0, c1]=q.axis==="x"?["--sq-l","--sq-r","--sq-t","--sq-b"]:["--sq-t","--sq-b","--sq-l","--sq-r"];
+      q.el.style.setProperty(q.end==="0%"?s1:s0, give); q.el.style.setProperty(q.end==="0%"?s0:s1, "0px");
+      q.el.style.setProperty(c0, side); q.el.style.setProperty(c1, side);
       busy=true; return true;
     });
     if(busy||DKG.held) dkgRun();
@@ -5202,7 +5241,7 @@ void main(){
     const picked=edLaysPicked(now), layerRow=(l, child)=>{
       const hue=edHue(l), sel=ED.sel&&ED.sel.kind==="layer"&&ED.sel.id===l.id, also=picked.includes(l.id);
       const keys=l.keyframes.map((k, i)=>{ const blank=!k.symbol&&!k.name&&!k.code, on=sel&&f0>=k.start&&f0<k.start+k.length, tween=edTweens(l, i);
-        return "<div class='tv-key"+(blank?" blank":"")+(tween?" tween":"")+(k.length<2?" one":"")+(on?" sel":"")+(ED.keys&&ED.keys[k.id]?" picked":"")+(l.type==="FRAME_SCRIPT"&&sndOf(k.code, l).length?" snd":"")+"' data-ctx='key' data-key='"+esc(k.id)+"' style='left:"+at(k.start)+";width:"+at(k.length)+";"+(blank?"":"background:rgba("+hue+","+(l.hidden?0.25:0.75)+");")+"'>"+(tween?"<i></i>":"")+"</div>"; }).join("");
+        return "<div class='tv-key"+(blank?" blank":"")+(tween?" tween":"")+(k.length<2?" one":"")+(on?" sel":"")+(ED.keys&&ED.keys[k.id]?" picked":"")+(l.type==="FRAME_SCRIPT"&&sndOf(k.code, l).length?" snd":"")+"' data-ctx='key' data-key='"+esc(k.id)+"' style='left:"+at(k.start)+";width:"+at(k.length)+";"+(blank?"":"background-color:rgba("+hue+","+(l.hidden?0.25:0.75)+");")+"'>"+(tween?"<i></i>":"")+"</div>"; }).join("");
       return "<div class='tv-lane"+(child?" child":"")+(also?" sel":"")+"' data-ctx='layer' data-layer='"+esc(l.id)+"'><div class='hd'>"
         +ic(l.hidden?"eyeoff":"eye", "edSet('layers','"+esc(l.id)+"',{hidden:"+(!l.hidden)+"})", l.hidden?"Show this layer":"Hide this layer", l.hidden?"set":"dim")
         +ic("lock", "edSet('layers','"+esc(l.id)+"',{locked:"+(!l.locked)+"})", l.locked?"Unlock this layer":"Lock this layer", l.locked?"set":"dim")
@@ -7048,7 +7087,10 @@ void main(){
     if(t.textContent!==name) t.textContent=name; if(u.textContent!==ent) u.textContent=ent; }
   function trailStage(){
     const d=TRAIL.data, cv=$("trail-stage"), now=trailNow(); if(!cv) return; const ctx=cv.getContext("2d"), dpr=window.devicePixelRatio||1;
-    if(!cv._ro&&window.ResizeObserver){ cv._ro=new ResizeObserver(()=>{ cv._W=cv.clientWidth; cv._H=cv.clientHeight; }); cv._ro.observe(cv); }
+    // (its size is read after layout, so a draw made while panels or the window were resizing used the size before; when the
+    // box has changed it is drawn again here, after layout and before the frame is shown, so no frame shows it stretched)
+    if(!cv._ro&&window.ResizeObserver){ cv._ro=new ResizeObserver(es=>{ const r=es[es.length-1].contentRect, w=Math.round(r.width), h=Math.round(r.height);
+      if(w===cv._W&&h===cv._H) return; cv._W=w; cv._H=h; trailStage(); }); cv._ro.observe(cv); }
     if(cv._W===undefined){ cv._W=cv.clientWidth; cv._H=cv.clientHeight; }
     const W=cv._W||600, H=cv._H||400; if(cv.width!==Math.round(W*dpr)||cv.height!==Math.round(H*dpr)){ cv.width=Math.round(W*dpr); cv.height=Math.round(H*dpr); }
     ctx.setTransform(dpr,0,0,dpr,0,0); ctx.globalAlpha=1; ctx.globalCompositeOperation="source-over"; ctx.imageSmoothingEnabled=false;
