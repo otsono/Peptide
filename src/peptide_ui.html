@@ -5185,6 +5185,13 @@ void main(){
   function edSelect(sel){ ED.sel=sel; if(ED.laysFor!==(sel&&sel.id)) ED.lays=null; ED.laysFor=null; { const now=trailNow(), l=sel&&sel.kind==="layer"&&now&&now.move&&edLayerOf(now, sel.id); if(l&&l.type==="IMAGE") ED.picLayer=l.id; } if(sel&&sel.kind==="trail"&&sel.entry!==TRAIL.entry){ trailPick(sel.entry); return; } trailVars(); trailLanes(); trailStage(); }
   // the trails of the open animation, each with the box kinds it reads as its text now says
   function edTrails(now){ return trailsOn(now.name); }
+  // the box layers in a trail's group, by layer id to the trail's entry: of a kind a trail here reads that nothing else on the
+  // entity uses. only these are drawn as a trail's (with the path the box went); every other box is drawn as a box
+  function trailUnder(now){ const move=now&&now.move, under={}; if(!move) return under; const taken=trailBoxesTaken(move.entity), layers=move.layers||[];
+    edTrails(now).forEach(t=>layers.forEach(l=>{ if(l.type==="COLLISION_BOX"&&l.kind&&under[l.id]===undefined){ const key=trailBoxKey(l.kind); if(!taken[key]&&(key===t.live.front||key===t.live.back)) under[l.id]=t.i; } }));
+    return under; }
+  function trailGroupKinds(now){ const move=now&&now.move, under=trailUnder(now), kinds=[]; if(!move) return kinds;
+    (move.layers||[]).forEach(l=>{ if(under[l.id]===undefined) return; const k=trailBoxKey(l.kind); if(kinds.indexOf(k)<0&&move.boxes&&move.boxes[k]) kinds.push(k); }); return kinds; }
   function trailsOn(name){ const d=TRAIL.data; return (d.entries||[]).map((e,i)=>({ i:i, e:e })).filter(t=>t.e.move===name&&!entryGone(t.i)).map(t=>{
     const text=TRAIL.edits["entry:"+t.i]!==undefined?TRAIL.edits["entry:"+t.i]:t.e.text; return { i:t.i, e:t.e, text:text, live:trailBoxesOf(text) }; }); }
   function trailLanes(){
@@ -5198,8 +5205,7 @@ void main(){
     let h="<div class='tv-lane' style='height:16px;'><div class='hd'></div><div class='tv-ruler'>"+ticks+"</div></div>";
     h+=sndLaneHtml(now, at, esc);
     // which layers a trail reads: they go under its folder
-    const trails=edTrails(now), under={}, taken=trailBoxesTaken(move.entity);
-    trails.forEach(t=>layers.forEach(l=>{ if(l.type==="COLLISION_BOX"&&l.kind&&under[l.id]===undefined){ const key=trailBoxKey(l.kind); if(!taken[key]&&(key===t.live.front||key===t.live.back)) under[l.id]=t.i; } }));
+    const trails=edTrails(now), under=trailUnder(now);
     const picked=edLaysPicked(now), layerRow=(l, child)=>{
       const hue=edHue(l), sel=ED.sel&&ED.sel.kind==="layer"&&ED.sel.id===l.id, also=picked.includes(l.id);
       const keys=l.keyframes.map((k, i)=>{ const blank=!k.symbol&&!k.name&&!k.code, on=sel&&f0>=k.start&&f0<k.start+k.length, tween=edTweens(l, i);
@@ -6670,11 +6676,6 @@ void main(){
   window.trailShowRun = function(){ $("trail-scroll").scrollTop=TRAIL.runTop||0; };   // test hook: scrolls to the scripts' tiles
   window.trailSetGrid = function(on){ if(TRAIL.grid!==!!on) trailToggleGrid(); };   // test hook
   // the box types an entry draws from: the ones its settings name, or (unread) every custom box on the move
-  function trailKinds(entry, move){
-    const named=[entry.front, entry.back].filter((k,i,a)=>k && a.indexOf(k)===i);
-    const have=Object.keys((move&&move.boxes)||{});
-    return named.filter(k=>have.indexOf(k)>=0);
-  }
   function trailInfo(entry, move, kinds, sim){
     const d=TRAIL.data; let h="";
     (entry.notes||[]).concat(d.problems||[]).forEach(n=>{ h+="<div class='tv-warn'>"+trailEsc(n)+"</div>"; });
@@ -6725,12 +6726,11 @@ void main(){
     const d=TRAIL.data, cv=$("trail-canvas"); if(!d || !cv) return;
     const now=trailNow(); if(!now||!now.name){ $("trail-info").textContent="this project lists no trails"; return; }
     edFrameFollow();      // (another animation opened: its own script, or none)
-    // (a custom box is a trail's only where a listed trail reads it: the kinds its entry names, or the kit's defaults for
-    // them. every other custom box is the project's own, an item box say, and stays a box. an animation with no trail
-    // listed has none)
+    // (a custom box is a trail's only where it sits in a trail's group (`trailUnder`). every other custom box is the
+    // project's own, an item box say, and stays a box)
     let entry=now.entry||{ move:now.name, settings:[], notes:[], text:"", mode:null, front:null, back:null };
     if(now.entry){ const text=trailEntryText(), live=trailBoxesOf(text); entry=Object.assign({}, entry, { front:live.front, back:live.back, text:entry.text||text }); }
-    const move=now.move; const kinds=move&&now.entry?trailKinds(entry, move):[];
+    const move=now.move; const kinds=trailGroupKinds(now);
     const sim=TRAIL.run&&move&&now.entry?(TRAIL.sims[TRAIL.entry]||(TRAIL.sims[TRAIL.entry]=trailSim(d, TRAIL.entry))):null;
     trailVars(); trailLibrary();
     trailSaveShow();
@@ -7116,7 +7116,7 @@ void main(){
       trailPaint(ctx, ran.layers.front, B, 1, 0); trailPaint(ctx, ran.layers.screen, B, 1, 0); ctx.setTransform(dpr,0,0,dpr,0,0); ctx.globalAlpha=1;
     } else { trailOnion(ctx, move, f, Z, ox, oy, dpr); trailPose(ctx, move, f, Z, ox, oy, dpr, 1); }
     TRAIL.geo={ Z:Z, ox:ox, oy:oy }; if(!cv.onpointerdown){ cv.onpointerdown=edStageDown; cv.addEventListener("pointermove", edStageHover); }
-    if(!after) (TRAIL.kinds||[]).forEach((k,ki)=>{
+    if(!after) (TRAIL.kinds=trailGroupKinds(now)).forEach((k,ki)=>{
       if((move.layers||[]).some(l=>l.type==="COLLISION_BOX"&&l.kind&&trailBoxKey(l.kind)===k&&l.hidden)) return;
       const col=TRAIL_COLORS[ki%TRAIL_COLORS.length], list=move.boxes[k]||[], at=p=>[ox+p[0]*Z, oy+p[1]*Z]; let path=[];
       const poly=c=>{ ctx.beginPath(); c.forEach((p,i)=>{ const q=at(p); if(i) ctx.lineTo(q[0],q[1]); else ctx.moveTo(q[0],q[1]); }); ctx.closePath(); };
