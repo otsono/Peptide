@@ -753,8 +753,10 @@ the home screen's corner, and the connection sits over the test page's side. the
   custom boxes are for anything (a converted fighter keeps its item boxes on them), so a new trail
   takes a kind nothing else on the entity uses and names it as its `frontBox`. a trail's boxes are
   only the ones its entry names (the kit has no fallback and reads none from modes or
-  `trailDefaults`), so a custom box no entry names is never drawn as a trail's, and only kinds nothing else uses go in a trail's folder
-  (`trailBoxesTaken`, from each animation's custom box kinds the reader lists, `customBoxes`). its
+  `trailDefaults`), and only kinds nothing else uses go in a trail's folder (`trailBoxesTaken`, from
+  each animation's custom box kinds the reader lists, `customBoxes`). only a box in a trail's folder
+  is drawn as a trail's, with the path it went (`trailUnder`); every other custom box is drawn as a
+  box. its
   menu adds a box behind, and deleting it takes its boxes with it and its entry out of the list on
   Save. picking it shows the trail's settings in place of the properties: every setting with its
   value and where it comes from (the entry, the character's defaults, the mode, the settings

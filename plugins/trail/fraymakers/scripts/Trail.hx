@@ -104,8 +104,8 @@ function updateTrail(trail, animation, paused) {
 	if (!trail.running) {
 		trail.running = true; trail.lastBoxes[0] = box; trail.lastBoxes[1] = box; trail.boxAt = (trail.boxAt + 1) % 3;
 		trail.band = s.minWidth < 0 ? 1.0 : s.minWidth; layPoint(trail, box.x, box.y, box.size, box.angle, box.behind, box.swings, 1.0);
-	} else if (sameBox(box, from)) {
-		// a box held still lays nothing; held for more than a frame the trail fades out (crisp lines are cut back instead)
+	} else if (sameBox(box, from) || goesBack(trail, box, from)) {
+		// a box held still lays nothing (nor does a lunge's going back the way it came); held for more than a frame the trail fades out (crisp lines are cut back instead)
 		trail.framesHeld = trail.framesHeld + 1; trail.heldFade = Math.max(1 - (trail.framesHeld - 1) / s.fadeFrames, 0);
 		var same = trail.framesHeld == 1 && !s.shortenWhenHeld && trail.cameIn > s.fadeIn && match.getCamera().getZoomScaleX() == trail.pictures.zoom;
 		if (!same) { drawIn(trail); }   // (else nothing changed)
@@ -236,6 +236,10 @@ function readBox(trail) {
 function sameBox(a, b) {
 	return Math.abs(a.fromOwnerX - b.fromOwnerX) < 0.01 && Math.abs(a.fromOwnerY - b.fromOwnerY) < 0.01
 		&& Math.abs(a.size - b.size) < 0.01 && Math.abs(a.angle - b.angle) < 0.001 && a.behind == b.behind;
+}
+// a lunge (a trail with a `lead`) is laid along the way the limb went: its box going back that way (the limb pulled in) adds nothing
+function goesBack(trail, box, from) {
+	return trail.settings.lead != null && trail.hasHeading && (box.x - from.x) * trail.headingX + (box.y - from.y) * trail.headingY < 0;
 }
 // a box's turn and length in the plane of a swing squashed to `tilt` of its height
 function inPlane(box, tilt) { var x = Math.cos(box.angle); var y = Math.sin(box.angle) / tilt; return [Math.atan2(y, x), box.size * Math.sqrt(x * x + y * y)]; }
