@@ -14,10 +14,14 @@
     "nestedClips": false,
     // blending a picture with what is under it (multiply, screen...). the scripting api has no
     // blend modes, so a converter bakes them into the art
-    "blendModes": false
+    "blendModes": false,
+    // a collision body (the ECB) set per frame in an animation, over the one the stats give
+    "collisionBody": true
   },
   "ssf2": {
     "nestedClips": true,
-    "blendModes": true
+    "blendModes": true,
+    // a fighter's package holds no such body: the game works it out itself
+    "collisionBody": false
   }
 }
