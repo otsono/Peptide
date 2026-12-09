@@ -156,7 +156,7 @@ fn cache_dir() -> std::path::PathBuf {
 /// a url's bytes, by the system's `curl` (https only), given up on after a short while.
 pub fn fetch(url: &str) -> Result<Vec<u8>, String> {
     if !url.starts_with("https://") { return Err(format!("{url} is not an https address")); }
-    let out = std::process::Command::new("curl").args(["-fsSL", "--max-time", "20", "--proto", "=https", "-A", "peptide", url])
+    let out = crate::platform::no_console(std::process::Command::new("curl").args(["-fsSL", "--max-time", "20", "--proto", "=https", "-A", "peptide", url]))
         .output().map_err(|e| format!("curl did not run ({e})"))?;
     if !out.status.success() { return Err(format!("could not fetch {url}: {}", String::from_utf8_lossy(&out.stderr).trim())); }
     Ok(out.stdout)

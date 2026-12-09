@@ -284,8 +284,8 @@ pub fn patch_and_launch_with_progress(
         args.push(stage.clone().into());
         args.push(assist.clone().into());
     }
-    let mut child = Command::new(&patcher)
-        .args(&args)
+    let mut child = crate::platform::no_console(Command::new(&patcher)
+        .args(&args))
         .stdout(Stdio::null()).stderr(Stdio::piped())
         .spawn()
         .map_err(|e| io_err(&format!("failed to spawn the patcher {}: {e}", patcher.display())))?;
@@ -341,6 +341,7 @@ pub fn patch_and_launch_with_progress(
         None => (Stdio::null(), Stdio::null()),
     };
     cmd.arg("_conn.dat").current_dir(&fray_dir).stdout(out).stderr(err);
+    crate::platform::no_console(&mut cmd);
     if let Some(var) = lib_var {
         cmd.env(var, ".");
     }

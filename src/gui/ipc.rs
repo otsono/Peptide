@@ -165,10 +165,8 @@ pub(super) fn register_link_scheme() {
     let Ok(exe) = std::env::current_exe() else { return };
     #[cfg(target_os = "windows")]
     {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         let key = r"HKCU\Software\Classes\peptide";
-        let run = |args: &[&str]| { let _ = std::process::Command::new("reg").args(args).creation_flags(CREATE_NO_WINDOW).output(); };
+        let run = |args: &[&str]| { let _ = crate::platform::no_console(std::process::Command::new("reg").args(args)).output(); };
         run(&["add", key, "/ve", "/d", "URL:Peptide", "/f"]);
         run(&["add", key, "/v", "URL Protocol", "/d", "", "/f"]);
         run(&["add", &format!(r"{key}\shell\open\command"), "/ve", "/d", &format!("\"{}\" \"%1\"", exe.display()), "/f"]);
