@@ -63,6 +63,7 @@ windows-sys = { version = "0.59", features = [
     "Win32_Security_Credentials",
     "Win32_Storage_FileSystem",
     "Win32_System_Console",
+    "Win32_System_SystemInformation", # the game's view: how long ago the system said a window was made
     "Win32_System_Threading",  # whether a session's process is still there, and ending one
     "Win32_UI_WindowsAndMessaging", # the overlay: find the game's window and sit just above it
     "Win32_UI_Accessibility",  # the overlay: told when the game's window moves
