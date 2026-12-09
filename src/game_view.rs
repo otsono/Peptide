@@ -462,7 +462,7 @@ mod win {
     use windows_sys::Win32::System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         EnumWindows, GetClientRect, GetParent, GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsWindow,
-        IsWindowVisible, SetParent, SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE, GWL_STYLE, GW_OWNER, HWND_TOP, SWP_FRAMECHANGED,
+        IsWindowVisible, SetParent, SetWindowLongPtrW, SetWindowPos, ShowWindow, SW_HIDE, GWL_EXSTYLE, GWL_STYLE, GW_OWNER, HWND_TOP, SWP_FRAMECHANGED,
         SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW, WS_CAPTION, WS_CHILD, WS_EX_TOOLWINDOW, WS_MAXIMIZEBOX, WS_MINIMIZEBOX,
         WS_POPUP, WS_SYSMENU, WS_THICKFRAME, WS_VISIBLE,
     };
@@ -681,6 +681,18 @@ mod win {
     pub fn surround(_window: &tao::window::Window, _at: Option<(f64, f64, f64, f64)>) {}
 
     /// give the game its window back as it was: its own style, no parent, where it stood.
+    /// the editor's own game leaves the page and is not shown: its window is kept, hidden, until it is placed again
+    pub fn stow() {
+        CAPTURING.store(0, Ordering::SeqCst);
+        if let Ok(mut c) = CAPTURED.lock() { *c = None; }
+        TAKEN.with(|t| {
+            let t = t.borrow();
+            let Some(k) = t.as_ref() else { return };
+            // SAFETY: as in `place`; a game that has gone is left alone.
+            unsafe { if IsWindow(k.game as HWND) != 0 { ShowWindow(k.game as HWND, SW_HIDE); } }
+        });
+    }
+
     pub fn hide() {
         CAPTURING.store(0, Ordering::SeqCst);
         if let Ok(mut c) = CAPTURED.lock() { *c = None; }

@@ -39,7 +39,7 @@ static WIRE_QUEUE: std::sync::Mutex<Option<(u16, mpsc::Sender<Queued>)>> = std::
 /// of sixty frames lasted eighteen). What is sent after a timeline waits its turn behind it, so
 /// a change of speed lands when the last input has, and the session's own commands (`tick`,
 /// `trace`) run beside it as they always have.
-fn queue_wire(w: &TcpStream, wire: &str) -> bool {
+pub(crate) fn queue_wire(w: &TcpStream, wire: &str) -> bool {
     let key = w.local_addr().map(|a| a.port()).unwrap_or(0);
     let mut queue = WIRE_QUEUE.lock().unwrap_or_else(|e| e.into_inner());
     for _ in 0..2 {

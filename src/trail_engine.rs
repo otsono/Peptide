@@ -892,6 +892,14 @@ const LIVE_SCRIPT: &[&str] = &[
     "tvStep = function() { var r = tvHeld ? tvRoll() : \"\"; p0.match.pushState(); tvHeld = true; return r; }; tvEnd = function() { var r = tvHeld ? tvRoll() : \"\"; tvHeld = false; return r; }; 1",
 ];
 
+/// the games the editor started are ended: where one is a window of its own, it would be left on the desktop
+#[cfg(windows)]
+pub fn end_games() {
+    for dir in [session_dir(), ssf2_dir()] {
+        if let Some(p) = crate::session::live_pairing(&dir) { crate::session::end_pairing(&p); }
+    }
+}
+
 /// the loop stops (the game is left as it is, for the next start to use).
 pub fn live_stop() -> bool { LIVE.swap(false, std::sync::atomic::Ordering::SeqCst) }
 

@@ -1374,9 +1374,9 @@
   }
   window.onGameView=function(live){ GAMEVIEW.live=!!live; };
   if(GAMEVIEW.can){ window.addEventListener("resize", ()=>{ if(GAMEVIEW.rsz) return; GAMEVIEW.rsz=requestAnimationFrame(()=>{ GAMEVIEW.rsz=0; gameViewSync(); }); }); setTimeout(()=>{ if(gameViewOn()) ipcSend("@@game:tap:1"); }, 0); setInterval(()=>{ if(TRAIL.liveOn){ const n=trailNow(); if(n&&n.move&&n.name!==TRAIL.liveMove) trailLiveGo(); } if(gameViewOn()||TRAIL.liveOn||GAMEVIEW.sent&&GAMEVIEW.sent!=="off") gameViewSync(); }, 500); }
-  if(GAMEVIEW.mac) setTimeout(()=>{ const b=$("trail-src-live"); if(b) b.style.display=""; }, 0);
+  if(GAMEVIEW.can) setTimeout(()=>{ const b=$("trail-src-live"); if(b) b.style.display=""; }, 0);
   function testPlay(name){ const d=TRAIL.data, e=d&&(d.entities||[]).find(x=>x.file===TRAIL.home); if(!e) return; ipcSend("@@trail:live:"+JSON.stringify({ id:e.id, animation:name, respawn:false, quiet:false })); }
-  function testStart(){ appGuard(()=>{ const d=TRAIL.data; TEST.want=d?projectChar(d.path):null; openLaunchModal(); }); }
+  function testStart(){ appGuard(()=>{ const d=TRAIL.data; TEST.want=d?d.path:null; openLaunchModal(); }); }
   function libDelete(path){ const d=TRAIL.data; if(!d) return; TRAIL.refsFor=path; ipcSend("@@trail:fileop:"+JSON.stringify({ project:d.path, op:{ op:"refs", path:path } })); }
   window.onTrailRefs = function(path, n){ if(TRAIL.refsFor!==path) return; TRAIL.refsFor=null;
     appAsk("Delete "+path.split("/").pop()+"?", (n?"It is used in "+n+" place"+(n>1?"s":"")+" in this project. ":"")+"It moves to the project's .peptide-trash folder.", [{ label:"Cancel", quiet:true }, { label:"Delete", primary:true, act:()=>libOp({ op:"delete", path:path }) }]); };
@@ -1461,13 +1461,14 @@
   // who shows the open animation: this page (Draft), or the game playing it for real over and over with its physics on, a
   // second fighter stood in front to be hit (Live: the game's own picture, laid over the stage)
   function trailSource(mode){
-    if(mode==="live"){ if(!GAMEVIEW.mac||TRAIL.liveOn) return; appGuard(()=>{ TRAIL.liveOn=true; trailSegs(); trailStage(); trailLiveGo(); }); return; }
+    if(mode==="live"){ if(!GAMEVIEW.can||TRAIL.liveOn) return; appGuard(()=>{ TRAIL.liveOn=true; trailSegs(); trailStage(); trailLiveGo(); }); return; }
     if(TRAIL.liveOn){ TRAIL.liveOn=false; TRAIL.liveMove=null; liveFocus(false); ipcSend("@@trail:live-stop"); TRAIL.liveRec=0; trailStatus(""); gameViewSync(); }
     trailSegs(); trailStage();
   }
   function trailSegs(){ const on=(id, v)=>{ const el=$(id); if(el) el.classList.toggle("on", !!v); }; on("trail-src-live", TRAIL.liveOn); on("trail-src-draft", !TRAIL.liveOn); liveStrip(); }
   function trailLiveGo(){ const d=TRAIL.data, now=trailNow(); if(!d||!now||!now.move) return; TRAIL.liveMove=now.name; TRAIL.liveRec=0; TRAIL.liveRoll=null; liveStrip(); trailStatus("starting…"); TRAIL.livePlay=false; liveFocus(false); liveOptSend(); ipcSend("@@trail:live-play:0"); ipcSend("@@trail:live-start:"+JSON.stringify({ project:d.path, move:now.name })); gameViewSync(); }
-  window.onTrailLive=function(ok, msg){ if(ok){ trailStatus(""); if(TRAIL.retuned){ TRAIL.retuned=false; liveUpdated(); } return; } TRAIL.retuned=false; trailFail("error: "+msg); TRAIL.liveOn=false; TRAIL.liveMove=null; TRAIL.liveRec=0; trailSegs(); gameViewSync(); };
+  window.onTrailLive=function(ok, msg){ if(ok){ trailStatus(""); if(!GAMEVIEW.mac&&TRAIL.liveOn){ GAMEVIEW.sent=null; gameViewSync(); }      // (the game's window is up now: it is put on the stage)
+    if(TRAIL.retuned){ TRAIL.retuned=false; liveUpdated(); } return; } TRAIL.retuned=false; trailFail("error: "+msg); TRAIL.liveOn=false; TRAIL.liveMove=null; TRAIL.liveRec=0; trailSegs(); gameViewSync(); };
   // the game has the saved values: a ring runs out across the game and a capsule says so
   function liveUpdated(){
     const st=document.querySelector(".tv-stage"); if(!st) return; st.querySelectorAll(".live-pulse,.live-chip").forEach(x=>x.remove());
