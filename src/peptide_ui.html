@@ -3532,7 +3532,7 @@
   function dkMoveKeep(el, move){ const kept=Array.from(el.querySelectorAll("*")).filter(n=>n.scrollTop||n.scrollLeft).map(n=>[n, n.scrollTop, n.scrollLeft]); move(); kept.forEach(k=>{ k[0].scrollTop=k[1]; k[0].scrollLeft=k[2]; }); }
   // (what sizes itself to its panel; and Live's picture follows the stage on the same step, not on its half-second check)
   function dkDrawn(){ if(DK.recenter&&TRAIL.data&&trailNow()){ DK.recenter=false; DK.reOrigin=performance.now(); TRAIL.originWant=true; TRAIL.panX=TRAIL.panY=0; zoomSet("stage", 100); }      // (once the panels are where the new layout puts them)
-    if(TRAIL.data){ trailStage(); if(TRAIL.tiles) trailDraw(); } if(TRAIL.codeOn) hxPaint(); if(TRAIL.liveOn&&GAMEVIEW.can) gameViewSync(); }   // (what sizes itself to its panel)
+    if(TRAIL.data){ trailStage(); if(TRAIL.tiles) trailDraw(); } if(TRAIL.liveOn&&GAMEVIEW.can) gameViewSync(); }   // (what sizes itself to its panel)
   function dkOpen(id){ if(dkAway("dkOpen", arguments)) return; if(id==="console"&&PANEMAX.id&&PANEMAX.id!=="console"){ paneMax("console", true); return; } if(dkCompactMode()){ dkCompactOpen(id); return; } DK.morph=true; const s=dkState(); delete s.hidden[id];
     // (back where it was: behind the panel it was a tab with if that is out, in its column otherwise)
     const placed=x=>DK.zones.some(z=>s.zones[z].indexOf(x)>=0)||!!s.float[x];
@@ -7184,7 +7184,16 @@ void main(){
     if(s===undefined){ hxGoLine(line); return; } const el=hxEls(); el.ta.focus(); el.ta.setSelectionRange(s, Math.max(e, s)); el.ta.scrollTop=Math.max(0, (line-1)*HX.LH-el.ta.clientHeight/2); hxPaint();
   }
   function hxGoLine(n){ const el=hxEls(), s=HX.starts[n-1]||0, e=n<HX.starts.length?HX.starts[n]-1:HX.src.length; el.ta.focus(); el.ta.setSelectionRange(s, e); el.ta.scrollTop=Math.max(0, (n-1)*HX.LH-el.ta.clientHeight/2); hxPaint(); }
+  // the code painted again for a new size of its box, from the box's own resize watch (after layout: asking its size from a
+  // panel's resize step would have the page laid out an extra time, a long script's lines and all), and only once what it
+  // shows reaches past what was painted: a paint covers 20 lines either side of the view, so a box growing or shrinking a
+  // little needs none. lines that wrap follow the width, so there any new width paints
+  function hxSizeKey(ta){ return [ta.scrollTop, ta.scrollLeft, Math.floor(Math.ceil((ta.scrollTop+ta.clientHeight)/(HX.LH||1))/10), HX.wrap?ta.clientWidth:0].join(); }
+  function hxPaintSized(){ const ta=hxEls().ta; if(!ta||!TRAIL.codeOn) return;
+    if(HX.sized&&HX.sized.key===hxSizeKey(ta)&&HX.sized.src===(HX.src===undefined?ta.value:HX.src)) return; hxPaint(); }
   function hxPaint(){
+    { const ta=hxEls().ta; if(ta){ HX.sized={ key:hxSizeKey(ta), src:HX.src===undefined?ta.value:HX.src };
+      if(!ta._ro&&window.ResizeObserver){ ta._ro=new ResizeObserver(hxPaintSized); ta._ro.observe(ta); } } }
     const el=hxEls(); if(!el.ta||!el.hl) return; const src=HX.src===undefined?el.ta.value:HX.src, ta=el.ta, LH=HX.LH;
     const lines=HX.starts?HX.starts.length:1, first=HX.wrap?0:Math.max(0, Math.floor(ta.scrollTop/LH)-20), last=HX.wrap?lines-1:Math.min(lines-1, Math.ceil((ta.scrollTop+ta.clientHeight)/LH)+20);
     const a=HX.starts?HX.starts[first]:0, b=last+1<lines?HX.starts[last+1]:src.length;

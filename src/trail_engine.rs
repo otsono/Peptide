@@ -105,12 +105,19 @@ pub fn script_error(said: &str) -> Value {
     serde_json::json!({ "said": said, "message": message, "line": line, "origin": origin })
 }
 
+/// the name in an `ANIM:` line (the log can run the next reply or command straight on after it, unbroken)
+fn anim_named(said: &str) -> String { said[..said.len() - after_anim(said).len()].trim().to_string() }
+/// what runs on after the name in an `ANIM:` line: a reply (`<<`) or a command (`>>`), or nothing
+fn after_anim(said: &str) -> &str { said.find(['<', '>']).map_or("", |i| &said[i..]) }
+
 /// the session's two files: commands go in at the end of one, replies are read off the other.
 struct Link {
     control: PathBuf,
     log: PathBuf,
     seen: u64,
     pending: String,
+    /// the animation the game last said the fighter changed to (its `ANIM:` line), if it has said one
+    anim: Option<String>,
 }
 
 impl Link {
@@ -118,7 +125,7 @@ impl Link {
     fn new(dir: &Path, from_start: bool) -> Link {
         let log = dir.join("out.log");
         let seen = if from_start { 0 } else { std::fs::metadata(&log).map(|m| m.len()).unwrap_or(0) };
-        Link { control: dir.join("control"), log, seen, pending: String::new() }
+        Link { control: dir.join("control"), log, seen, pending: String::new(), anim: None }
     }
 
     /// the next line starting with `want`, less that start. the log is a file another process
@@ -137,7 +144,9 @@ impl Link {
             }
             while let Some(end) = self.pending.find('\n') {
                 let line: String = self.pending.drain(..=end).collect();
-                let line = line.trim_end();
+                let mut line = line.trim_end();
+                // (a change of animation is written as it happens, so a reply or a command can run on after it, unbroken)
+                if let Some(a) = line.strip_prefix("ANIM:") { self.anim = Some(anim_named(a)); line = after_anim(a); }
                 if let Some(rest) = line.strip_prefix(want) { return Ok(rest.to_string()); }
                 // a script that failed while something else was waited for is still a failure
                 if let Some(why) = line.strip_prefix("<< E:ERR") { return Err(format!("the game's script stopped{why}")); }
@@ -150,8 +159,17 @@ impl Link {
 
     fn tell(&mut self, cmd: &str, want: &str, secs: u64) -> Result<String, String> {
         // what the log already holds answers earlier commands (a reply can be written there more
-        // than once), so none of it is this command's: reading starts at the log's end
-        self.seen = std::fs::metadata(&self.log).map(|m| m.len()).unwrap_or(self.seen);
+        // than once), so none of it is this command's: reading starts at the log's end. what the fighter changed
+        // to meanwhile is still kept (a change comes as it happens, between replies as often as not)
+        let end = std::fs::metadata(&self.log).map(|m| m.len()).unwrap_or(self.seen);
+        if end > self.seen {
+            if let Ok(mut f) = std::fs::File::open(&self.log) {
+                let mut more = String::new();
+                if f.seek(SeekFrom::Start(self.seen)).is_ok() && f.take(end - self.seen).read_to_string(&mut more).is_ok() { self.pending.push_str(&more); }
+            }
+        }
+        if let Some(a) = self.pending.lines().filter_map(|l| l.trim_end().strip_prefix("ANIM:")).next_back() { self.anim = Some(anim_named(a)); }
+        self.seen = end;
         self.pending.clear();
         let mut f = std::fs::OpenOptions::new().append(true).open(&self.control).map_err(|e| format!("the session's command file: {e}"))?;
         writeln!(f, "{cmd}").map_err(|e| e.to_string())?;
@@ -619,8 +637,19 @@ impl LiveGame for Ssf2 {
         link.tell(&format!("dmg p1 {damage}"), "<< ", 10)?;
         link.ticks(6)
     }
-    fn begin(&self, link: &mut Link, name: &str, _at: (f64, f64)) -> Result<bool, String> {
-        Ok(link.tell(&format!("move {name}"), "<< MOVE:", 15)?.trim_end().ends_with("ok"))
+    fn begin(&self, link: &mut Link, name: &str, at: (f64, f64)) -> Result<bool, String> {
+        // started, and the game says the fighter changed to it
+        let started = |link: &mut Link| -> Result<bool, String> {
+            link.anim = None;
+            if !link.tell(&format!("move {name}"), "<< MOVE:", 15)?.trim_end().ends_with("ok") { return Ok(false); }
+            link.ticks(2)?;
+            Ok(link.anim.as_deref().is_some_and(|a| a.eq_ignore_ascii_case(name)))
+        };
+        if started(link)? { return Ok(true); }
+        // a move the ground will not start is tried from the air (an aerial started standing only lands)
+        self.ask(link, &format!("p0.Y = {}", at.1 - 150.0))?;
+        link.ticks(2)?;
+        started(link)
     }
     // (a move is started there as an attack: standing, walking and the like are its fighter's own, played from the controls)
     fn refused(&self, name: &str) -> String { format!("SSF2 won't start {name} on its own: play it by hand") }
@@ -741,7 +770,8 @@ pub fn live_start(project: &Path, move_name: &str, game: &str, note: &mut dyn Fn
     std::thread::spawn(move || {
         let alive = || LIVE.load(Ordering::SeqCst) && LIVE_RUN.load(Ordering::SeqCst) == run;
         let mut told = Told { hud: true, boxes: false, foe: 0, mask: 0 };
-        let mut refused = false;
+        // (a move is said to be refused only when two turns in a row are: the first turn of a match can fall in its countdown)
+        let (mut refused, mut refusals) = (false, 0);
         // a recording: what its rollbacks have come to so far
         struct Rec { on: bool, rolls: u64, frames: u64, differs: Value }
         let mut rec = Rec { on: false, rolls: 0, frames: 0, differs: json!([]) };
@@ -835,8 +865,8 @@ pub fn live_start(project: &Path, move_name: &str, game: &str, note: &mut dyn Fn
                 Ok(on)
             })();
             match turn {
-                Ok(true) => { if refused { refused = false; said("note", ""); } }
-                Ok(false) => { if !refused && alive() { refused = true; said("note", &g.refused(&shown)); } }
+                Ok(true) => { refusals = 0; if refused { refused = false; said("note", ""); } }
+                Ok(false) => { refusals += 1; if !refused && refusals >= 2 && alive() { refused = true; said("note", &g.refused(&shown)); } }
                 Err(_) => break,
             }
         }
@@ -894,6 +924,13 @@ fn hold_games(on: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_anim_line_ends_where_the_next_command_runs_on() {
+        assert_eq!(anim_named("A_AIR_BACKWARD>> tick 2"), "A_AIR_BACKWARD");
+        assert_eq!((anim_named("STAND<< TICK:2 frames"), after_anim("STAND<< TICK:2 frames")), ("STAND".to_string(), "<< TICK:2 frames"));
+        assert_eq!((anim_named("STAND"), after_anim("STAND")), ("STAND".to_string(), ""));
+    }
 
     #[test]
     fn a_reported_script_error_is_taken_apart() {
