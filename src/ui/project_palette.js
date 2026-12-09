@@ -1,0 +1,1556 @@
+  // ── SIZES. the timeline, the stage and the script each have a size of their own: Ctrl (or a pinch) and the wheel over
+  // one changes it, and so do the "- 100% +" beside it (the number puts it back). kept for next time
+  const ZOOM = { timeline:{ v:100, steps:[50,75,100,125,150,200,300,400] }, stage:{ v:100, steps:[25,50,75,100,150,200,300,400,600,800] }, script:{ v:100, steps:[60,70,80,90,100,115,130,150,175,200] }, palette:{ v:100, steps:[50,75,100,150,200,300,400,600,800,1200,1600] } };
+  try{ const kept=JSON.parse(prefGet("peptide.editor.zoom")||"{}"); Object.keys(ZOOM).forEach(n=>{ if(kept[n]>0) ZOOM[n].v=kept[n]; }); }catch(x){}
+  function phoneTouch(){ return !!document.documentElement.dataset.compact&&!!window.matchMedia&&matchMedia("(pointer:coarse)").matches; }
+  function zoomApply(name){
+    const z=ZOOM[name]; document.querySelectorAll('.zm[data-zoom="'+name+'"] .pct').forEach(b=>{ b.textContent=Math.round(z.v)+"%"; });
+    const ph=phoneTouch();      // (a finger: frames as wide as one, rows tall enough, code big enough that the phone does not zoom in on it)
+    if(name==="timeline"){ const el=$("trail-lanes"); if(el){ const side=ph&&document.documentElement.dataset.compact==="wide"; el.style.setProperty("--tz", (z.v/200*(side?1.5:ph?1.9:1)).toFixed(3)); el.style.setProperty("--cw", (z.v*0.08*(side?2:ph?3:1)).toFixed(2)+"px"); const h=$("trail-head"); if(h) delete h._cw; } }
+    if(name==="stage"){ if(TRAIL.data) trailStage(); }
+    if(name==="palette") palPaint();
+    if(name==="script"){ const k=z.v/100*(ph?1.3:1), ed=$("hx-ed"); HX.LH=Math.max(8, Math.round(18*k)); if(ed){ ed.style.setProperty("--hx-fs", (12.5*k).toFixed(2)+"px"); ed.style.setProperty("--hx-lh", HX.LH+"px"); } if(TRAIL.codeOn) hxPaint(); }
+  }
+  function zoomSet(name, v){ const z=ZOOM[name]; z.v=Math.max(z.steps[0], Math.min(z.steps[z.steps.length-1], v)); if(Math.abs(z.v-Math.round(z.v))<1e-6) z.v=Math.round(z.v); try{ const all={}; Object.keys(ZOOM).forEach(n=>{ all[n]=ZOOM[n].v; }); prefSet("peptide.editor.zoom", JSON.stringify(all)); }catch(x){} zoomApply(name); }
+  function zoomStep(name, d){
+    const z=ZOOM[name]; if(!d){ if(name==="stage"){ TRAIL.panX=0; TRAIL.panY=0; } if(name==="palette"){ PAL.panX=0; PAL.panY=0; } zoomSet(name, 100); return; }
+    const next=d>0?z.steps.find(v=>v>z.v+0.5):z.steps.slice().reverse().find(v=>v<z.v-0.5); if(next) zoomSet(name, next);
+  }
+  function zoomWheel(e){
+    const t=e.target; if(!t.closest) return; const over=t.closest("#hx-ed")?"script":t.closest(".tv-time-pane")?"timeline":t.closest(".tv-stage")?"stage":t.closest("#pal-view")?"palette":null; if(!over) return;
+    if(over==="palette"){                    // (the point under the pointer stays under it)
+      e.preventDefault(); const a=PAL.at, view=$("pal-view"); if(!a) return; if(!(e.ctrlKey||e.metaKey)){ PAL.panX-=e.deltaX; PAL.panY-=e.deltaY; palPaint(); return; }
+      const r=view.getBoundingClientRect(), cx=e.clientX-r.left, cy=e.clientY-r.top, u=(cx-a.x)/a.Z, v=(cy-a.y)/a.Z, was=ZOOM.palette.v; zoomSet("palette", was*Math.exp(-e.deltaY*0.004));
+      const Z=a.Z*ZOOM.palette.v/was; PAL.panX=cx-u*Z-(view.clientWidth-PAL.pre.w*Z)/2; PAL.panY=cy-v*Z-(view.clientHeight-PAL.pre.h*Z)/2; palPaint(); return; }
+    if(e.ctrlKey||e.metaKey){ e.preventDefault(); if(GEST.on) return; const was=ZOOM[over].v; zoomSet(over, was*Math.exp(-e.deltaY*0.004)); if(over==="stage") stageZoomAt(e, ZOOM.stage.v/was); return; }
+    if(over==="stage"){ e.preventDefault(); TRAIL.panX=(TRAIL.panX||0)-e.deltaX; TRAIL.panY=(TRAIL.panY||0)-e.deltaY; trailStage(); }     // (the wheel, or two fingers, move the picture at any zoom)
+  }
+  // the stage zoomed by k about the pointer: the point under it stays under it (the picture sits at the middle of the
+  // clear part of the stage, moved by the pan, its points that far from the middle times the zoom)
+  function stageZoomAt(e, k){
+    const cv=$("trail-stage"); if(!cv||k===1) return;
+    const r=cv.getBoundingClientRect(), c=stageClear(), mx=r.left+c.l+Math.max(80, r.width-c.l-c.r)/2, my=r.top+c.t+Math.max(60, r.height-c.t-c.b)/2;
+    const px=TRAIL.panX||0, py=TRAIL.panY||0; TRAIL.panX=px+(e.clientX-mx-px)*(1-k); TRAIL.panY=py+(e.clientY-my-py)*(1-k); trailStage();
+  }
+  // a pinch on a trackpad, as WebKit hands it over: the zoom follows the fingers' spread and the picture follows their middle,
+  // both in the one gesture (the wheel events a pinch also sends are left to it while it lasts)
+  const GEST={ on:false, s:1, x:0, y:0, over:null };
+  function gestStart(e){ const t=e.target&&e.target.closest?e.target:null, over=t&&(t.closest(".tv-stage")?"stage":t.closest("#pal-view")?"palette":t.closest("#hx-ed")?"script":t.closest(".tv-time-pane")?"timeline":null); if(!over) return; e.preventDefault(); Object.assign(GEST, { on:true, s:e.scale||1, x:e.clientX, y:e.clientY, over:over }); }
+  function gestChange(e){ if(!GEST.on) return; e.preventDefault(); const k=(e.scale||1)/GEST.s, dx=e.clientX-GEST.x, dy=e.clientY-GEST.y; GEST.s=e.scale||1; GEST.x=e.clientX; GEST.y=e.clientY;
+    if(GEST.over==="stage"){ TRAIL.panX=(TRAIL.panX||0)+dx; TRAIL.panY=(TRAIL.panY||0)+dy; const was=ZOOM.stage.v; zoomSet("stage", was*k); stageZoomAt(e, ZOOM.stage.v/was); trailStage(); return; }
+    if(GEST.over==="palette"){ PAL.panX+=dx; PAL.panY+=dy; zoomWheel({ target:e.target, ctrlKey:true, deltaY:-Math.log(k)/0.004, deltaX:0, clientX:e.clientX, clientY:e.clientY, preventDefault(){} }); return; }
+    zoomSet(GEST.over, ZOOM[GEST.over].v*k); }
+  function gestEnd(e){ if(GEST.on) e.preventDefault(); GEST.on=false; }
+  // a finger on the stage where nothing is moves the view, as the trackpad's two fingers do
+  function edTouchPan(e){ const cv=e.currentTarget, id=e.pointerId; let x=e.clientX, y=e.clientY; try{ cv.setPointerCapture(id); }catch(x_){}
+    cv.onpointermove=ev=>{ if(ev.pointerId!==id) return; TRAIL.panX=(TRAIL.panX||0)+ev.clientX-x; TRAIL.panY=(TRAIL.panY||0)+ev.clientY-y; x=ev.clientX; y=ev.clientY; trailStage(); };
+    cv.onpointerup=cv.onpointercancel=ev=>{ if(ev.pointerId!==id) return; cv.onpointermove=null; cv.onpointerup=cv.onpointercancel=null; }; }
+  // two fingers on a touch screen pinch and move, through the same steps as a trackpad's pinch (a webkit that sends its own
+  // gesture events does it with those): the first finger's own drag is called off as the second comes down
+  const PINCH={ pts:{}, d0:0, first:null };
+  function pinchPts(){ return Object.values(PINCH.pts); }
+  function pinchAt(){ const p=pinchPts(), cx=(p[0].x+p[1].x)/2, cy=(p[0].y+p[1].y)/2; return { cx:cx, cy:cy, d:Math.hypot(p[0].x-p[1].x, p[0].y-p[1].y)||1 }; }
+  function pinchDown(e){ if(e.pointerType!=="touch"||window.GestureEvent) return; PINCH.pts[e.pointerId]={ x:e.clientX, y:e.clientY, t:e.target };
+    const p=pinchPts(); if(p.length===1){ PINCH.first=e; return; } if(p.length!==2) return;
+    const f=PINCH.first; if(f&&f.target&&f.target.dispatchEvent) f.target.dispatchEvent(new PointerEvent("pointercancel", { pointerId:f.pointerId, pointerType:"touch", bubbles:true }));
+    const a=pinchAt(); gestStart({ target:p[0].t, scale:1, clientX:a.cx, clientY:a.cy, preventDefault(){} }); PINCH.d0=a.d; if(GEST.on){ e.preventDefault(); e.stopPropagation(); } }
+  function pinchMove(e){ if(!PINCH.pts[e.pointerId]) return; PINCH.pts[e.pointerId].x=e.clientX; PINCH.pts[e.pointerId].y=e.clientY;
+    if(pinchPts().length!==2||!GEST.on) return; e.stopPropagation(); const a=pinchAt(); gestChange({ target:pinchPts()[0].t, scale:a.d/PINCH.d0, clientX:a.cx, clientY:a.cy, preventDefault(){} }); }
+  // (a finger lifted; not the call-off sent to the first finger's drag)
+  function pinchUp(e){ if(!e.isTrusted||!PINCH.pts[e.pointerId]) return; delete PINCH.pts[e.pointerId]; if(GEST.on){ e.stopPropagation(); if(pinchPts().length<2) GEST.on=false; } if(!pinchPts().length) PINCH.first=null; }
+  function zoomStart(){ const sc=$("screen-trail"); sc.addEventListener("wheel", zoomWheel, { passive:false }); sc.addEventListener("gesturestart", gestStart, { passive:false }); sc.addEventListener("gesturechange", gestChange, { passive:false }); sc.addEventListener("gestureend", gestEnd, { passive:false });
+    sc.addEventListener("pointerdown", pinchDown, true); window.addEventListener("pointermove", pinchMove, true); window.addEventListener("pointerup", pinchUp, true); window.addEventListener("pointercancel", pinchUp, true); setTimeout(()=>Object.keys(ZOOM).forEach(zoomApply), 0); }
+  function trailViewItems(){
+    return [].concat(dkPanelItems(), [{ sep:1 }, { title:"Stage" }, { label:"Grid", ic:"grid", on:TRAIL.grid, act:()=>trailToggleGrid() }, { label:"Onion Skin", ic:"onion", on:!!TRAIL.onion, act:()=>trailToggleOnion() }].concat(stageOpen()?[{ label:"Rounded Camera Bounds", on:!!TRAIL.roundCam, act:()=>trailToggleRoundCam() }, { label:"Game Camera Limits", on:!!TRAIL.camLock, act:()=>trailToggleCamLock() }, { label:"Continue Backdrop", on:!!TRAIL.bgRun, act:()=>trailToggleBgRun() }]:[]));
+  }
+  function trailViewMenu(el){ const r=el.getBoundingClientRect(); setTimeout(()=>ctxOpen({ clientX:r.left, clientY:r.bottom+4 }, trailViewItems()), 0); }
+  dkStart();
+  // the library by kind: the main entity (with its scripts) first, then the project's other entities by the type each declares,
+  // then its sprites, sounds and palettes, each with its own folders under it as they are on disk. an entity's scripts are the
+  // ones the manifest gives its content; scripts no content names, and other files, come last
+  const LIB_KIND_NAMES={ PROJECTILE:"Projectiles", CUSTOM_GAME_OBJECT:"Custom game objects", CHARACTER:"Characters", VFX:"Effects", ASSIST:"Assists", STAGE:"Stages" };
+  const LIB_KIND_ORDER=["PROJECTILE", "CUSTOM_GAME_OBJECT"];
+  function libViewItem(){ return { label:TRAIL.treeDisk?"Show by Kind":"Show Folders", act:()=>{ TRAIL.treeDisk=!TRAIL.treeDisk; prefSet("peptide.library.disk", TRAIL.treeDisk?"1":""); trailTree(); } }; }
+  try{ if(prefGet("peptide.library.disk")) TRAIL.treeDisk=true; }catch(x){}
+  function libKindName(k){ return LIB_KIND_NAMES[k]||(k?String(k).toLowerCase().replace(/_/g, " ").replace(/^./, c=>c.toUpperCase())+"s":"Other entities"); }
+  function libOwned(d){                // which scripts each entity's content names in the manifest
+    let m=null; try{ m=JSON.parse(d.manifestText||"null"); }catch(x){} const own={}, byId={}; (d.entities||[]).forEach(e=>{ if(e.id) byId[e.id]=e.file; });
+    const content=(m&&m.content)||[], of=id=>content.find(c=>c.id===id), path=id=>id&&(d.scriptIds||{})[id];
+    content.forEach(c=>{ const stem=byId[c.id]; if(!stem) return; const ids=[c.scriptId, c.objectStatsId, c.animationStatsId, c.hitboxStatsId]; const ai=c.aiId&&of(c.aiId); if(ai) ids.push(ai.scriptId);
+      own[stem]=ids.map(path).filter(Boolean); });
+    return own;
+  }
+  // a folder holding several pictures of its own is a run of frames, as a movie clip is: it shows the clip's icon
+  function libPics(node){ return node?node.files.filter(f=>f.kind==="picture").length:0; }
+  function libClipTip(n){ return n>1?" title='"+n+" pictures'":""; }
+  function libByKind(d, file, esc){
+    const files=d.files||[], own=libOwned(d), owned={}, home=TRAIL.home, ents=d.entities||[], entFile=stem=>files.find(f=>f.kind==="entity"&&f.path.split("/").pop()===stem+".entity");
+    Object.keys(own).forEach(k=>own[k].forEach(p=>{ owned[p]=1; }));
+    const isOpen=(key, n)=>TRAIL.tree[key]===undefined?n<=40:!!TRAIL.tree[key];
+    const head=(key, label, n, path)=>"<button class='tv-node tv-folder tv-sec' data-sec='"+esc(key)+"' data-path=\""+esc(path||"library")+"\" onclick='trailFold(this.dataset.sec)'>"+TRAIL_ICONS[isOpen(key, n)?"down":"right"]+"<span class='nm'>"+trailEsc(label)+"</span><span class='n'>"+n+"</span></button>";
+    // an entity, and under it (folded) the scripts its content runs on
+    const entRow=(stem, depth, main)=>{ const f=entFile(stem); if(!f) return ""; const kids=(own[stem]||[]).map(p=>files.find(x=>x.path===p)).filter(Boolean), key="§e:"+stem, o=TRAIL.tree[key]===undefined?main:!!TRAIL.tree[key];
+      const fold=kids.length?"<span class='tv-fold' onclick=\"event.stopPropagation();trailFold('"+esc(key)+"')\">"+TRAIL_ICONS[o?"down":"right"]+"</span>":"<span class='tv-fold'></span>";
+      let h=file(f, depth, stem).replace("<button class='tv-node tv-file", "<button class='tv-node tv-file tv-ent"+(main?" main":"")).replace(TRAIL_ICONS.entity, fold+TRAIL_ICONS.entity);
+      if(o) kids.forEach(k=>{ h+=file(k, depth+1); }); return h; };
+    // files under the folder they share, with their own folders beneath it
+    // (a movie clip of the package not brought in yet is a folder like the others, and opening it or dropping it brings it in)
+    const tree=(list, key, clips)=>{ clips=clips||[]; const parts=list.map(f=>f.path.split("/").slice(0, -1)).concat(clips.map(c=>c.path.split("/").slice(0, -1))); let base=parts[0]||[]; parts.forEach(p=>{ let i=0; while(i<base.length&&i<p.length&&base[i]===p[i]) i++; base=base.slice(0, i); });
+      const root={ dirs:{}, files:[] }; list.forEach(f=>{ let at=root; f.path.split("/").slice(base.length, -1).forEach(q=>{ at=at.dirs[q]||(at.dirs[q]={ dirs:{}, files:[] }); }); at.files.push(f); });
+      clips.forEach(c=>{ let at=root; c.path.split("/").slice(base.length).forEach(q=>{ at=at.dirs[q]||(at.dirs[q]={ dirs:{}, files:[] }); }); at.clip=c; });
+      const walk=(node, path, depth)=>{ let h="";
+        Object.keys(node.dirs).sort((a, b)=>a.localeCompare(b, undefined, { numeric:true })).forEach(k=>{ const p=path+"/"+k, o=!!TRAIL.tree[p], c=node.dirs[k].clip;
+          if(c){ h+="<button class='tv-node tv-folder tv-clip' style='padding-left:"+(6+depth*14)+"px;' data-path=\""+esc(p)+"\" data-clip=\""+esc(c.name)+"\" title='"+c.frames+" frame"+(c.frames===1?"":"s")+" in the package' onclick='libClipOpen(this)'>"+TRAIL_ICONS.right+TRAIL_ICONS.clip+"<span class='nm'>"+trailEsc(k)+"</span></button>"; return; }
+          const cf=(d.clipFolders||{})[p], on=cf&&ED.sel&&ED.sel.kind==="clip"&&ED.sel.folder===p, pics=libPics(node.dirs[k]);
+          h+="<button class='tv-node tv-folder"+(cf?" tv-clip":"")+(on?" on":"")+"' style='padding-left:"+(6+depth*14)+"px;' data-path=\""+esc(p)+"\" onclick='"+(cf?"clipFolderClick(this.dataset.path)":"trailFold(this.dataset.path)")+"'"+libClipTip(pics)+">"+TRAIL_ICONS[o?"down":"right"]+(cf||pics>1?TRAIL_ICONS.clip:"")+"<span class='nm'>"+trailEsc(k)+"</span></button>";
+          if(o) h+=walk(node.dirs[k], p, depth+1); });
+        h+=node.files.slice(0, 300).map(f=>file(f, depth)).join("")+(node.files.length>300?"<div class='tv-sub' style='margin:2px 0 4px "+(22+depth*14)+"px;'>"+(node.files.length-300)+" more: use Find</div>":"");
+        return h; };
+      return { base:base.join("/")||"library", html:walk(root, base.join("/")||"library", 1) }; };
+    let h="";
+    if(home&&entFile(home)) h+=entRow(home, 0, true);
+    // the other entities, by the type each declares
+    const groups={}; ents.forEach(e=>{ if(e.file===home||!entFile(e.file)) return; const k=e.kind||""; (groups[k]=groups[k]||[]).push(e.file); });
+    const order=LIB_KIND_ORDER.filter(k=>groups[k]).concat(Object.keys(groups).filter(k=>k&&LIB_KIND_ORDER.indexOf(k)<0).sort()).concat(groups[""]?[""]:[]);
+    order.forEach(k=>{ const list=groups[k].sort(), key="§k:"+k; h+=head(key, libKindName(k), list.length, "library/entities"); if(isOpen(key, list.length)) list.forEach(stem=>{ h+=entRow(stem, 1, false); }); });
+    // the project's art, sounds and palettes, then what is left
+    [["picture", "Sprites"], ["sound", "Sounds"], ["palettes", "Palettes"]].forEach(([kind, label])=>{ const list=files.filter(f=>f.kind===kind), clips=kind==="picture"?(d.clips||[]):[]; if(!list.length&&!clips.length) return; const t=tree(list, null, clips), key="§f:"+kind;
+      h+=head(key, label, list.length+clips.length, t.base); if(isOpen(key, list.length)) h+=t.html; });
+    const loose=files.filter(f=>(f.kind==="script"&&!owned[f.path])||f.kind==="file");
+    if(loose.length){ const t=tree(loose), key="§f:other"; h+=head(key, "Other scripts and files", loose.length, t.base); if(isOpen(key, loose.length)) h+=t.html; }
+    return h;
+  }
+  function trailFold(path){ TRAIL.tree[path]=!TRAIL.tree[path]; trailTree(); }
+  // a movie clip of the package, opened: brought into the library as its frames, then shown open like any folder
+  function libClipOpen(el){ TRAIL.tree[el.dataset.path]=true; TRAIL.clipSel=el.dataset.path; libOp({ op:"clip", name:el.dataset.clip }); }
+  // whether the open project may have this built: its own format carries it (`publish_features.jsonc`). what a format does
+  // not carry is never offered in a project kept in it
+  function edCan(feature){ const c=(TRAIL.data||{}).can||{}; return c[feature]===true; }
+  // a clip brought in from the package: opening its folder also shows it in Properties, with which of its frames it draws. in a
+  // project whose format has nested clips (a package) the clips nested in it are there too, opened a level at a time (the trail
+  // of them on top, as Flash's edit bar has it) and each set to play as Flash lets a placed symbol play. a change draws the
+  // clip's pictures again
+  const CLIP={ info:null };
+  function clipFolderClick(path){ const was=ED.sel&&ED.sel.kind==="clip"&&ED.sel.folder===path; if(!was||TRAIL.tree[path]) TRAIL.tree[path]=!TRAIL.tree[path]||!was; clipSelect(path); }
+  function clipSelect(folder, sub){ ED.sel={ kind:"clip", folder:folder, sub:sub||[] }; CLIP.info=null; clipAsk(); if(dkState().hidden.props) dkOpen("props"); trailTree(); trailVars(); }
+  function clipAsk(){ const d=TRAIL.data; if(!d||!ED.sel||ED.sel.kind!=="clip"||!edCan("nestedClips")) return; ipcSend("@@trail:fileop:"+JSON.stringify({ project:d.path, op:{ op:"clipnested", folder:ED.sel.folder, sub:ED.sel.sub } })); }
+  window.onTrailClipNested=function(info){ if(!ED.sel||ED.sel.kind!=="clip"||info.folder!==ED.sel.folder||JSON.stringify(info.sub)!==JSON.stringify(ED.sel.sub)) return; CLIP.info=info; trailVars(); };
+  function clipDown(i){ const n=CLIP.info&&CLIP.info.nested[i]; if(!n) return; ED.sel.sub=ED.sel.sub.concat([[n.depth, n.clip]]); CLIP.info=null; clipAsk(); trailVars(); }
+  function clipUp(k){ ED.sel.sub=ED.sel.sub.slice(0, k); CLIP.info=null; clipAsk(); trailVars(); }
+  function clipLabel(n){ return n.name||(n.class?n.class.split(".").pop():"depth "+n.depth); }
+  function clipPlay(i, field, value){ const n=CLIP.info&&CLIP.info.nested[i]; if(!n) return; const p={ key:n.key, mode:n.play.mode, first:n.play.first, blend:n.play.blend||null };
+    if(field==="mode") p.mode=value; else if(field==="blend") p.blend=value||null; else p.first=Math.max(0, Math.min(n.frames-1, (parseInt(value, 10)||1)-1));
+    libOp({ op:"clip", folder:ED.sel.folder, play:p }); }
+  function clipRange(field, value){ const v=String(value).trim(), n=v===""?null:Math.max(0, (parseInt(v, 10)||1)-1); libOp({ op:"clip", folder:ED.sel.folder, [field]:n }); }
+  function clipBring(i){ const n=CLIP.info&&CLIP.info.nested[i]; if(!n) return; const label=clipLabel(n), into=ED.sel.folder+"/"+label.replace(/[^A-Za-z0-9_\-]/g, "_");
+    TRAIL.tree[ED.sel.folder]=true; TRAIL.tree[into]=true; TRAIL.clipSel=into; libOp({ op:"clip", from:ED.sel.folder, sub:ED.sel.sub.concat([[n.depth, n.clip]]), label:label }); }
+  function edClipProps(){
+    const d=TRAIL.data, sel=ED.sel, def=(d.clipFolders||{})[sel.folder], info=CLIP.info, nests=edCan("nestedClips"), esc=t=>trailEsc(String(t==null?"":t)).replace(/"/g, "&quot;"), row=(k, v)=>"<tr class='own'><td class='k'>"+k+"</td><td class='v'>"+v+"</td></tr>";
+    $("trail-info").style.display="none"; $("trail-ins-title").textContent="Movie clip";
+    if(!def){ $("trail-vars").innerHTML=""; return; }
+    // the trail of clips opened, as Flash's edit bar: each one goes back up to it
+    const names=[def.root.split(".").pop()].concat((def.path||[]).map(()=>null)).filter(x=>x).concat(sel.sub.map((s, k)=>(CLIP.trail||{})[sel.folder+"|"+JSON.stringify(sel.sub.slice(0, k+1))]||("depth "+s[0])));
+    if((def.path||[]).length) names[0]=sel.folder.split("/").pop();
+    let h="<div class='tv-h clip-trail'>"+names.map((n, k)=>k===names.length-1?"<span>"+trailEsc(n)+"</span>":"<button class='tv-link' onclick='clipUp("+k+")'>"+trailEsc(n)+"</button>").join("<span class='sep'>›</span>")+"</div>";
+    const all=info?info.frames:(!(def.path||[]).length&&(d.clipFrames||{})[def.root])||"";
+    if(!sel.sub.length) h+="<table class='tv-vars'>"+(all?row("frames", all):"")
+      +row("first frame", "<input type='number' min='1'"+(all?" max='"+all+"'":"")+" value='"+(def.first!=null?def.first+1:"")+"' placeholder='1' onchange=\"clipRange('first', this.value)\">")
+      +row("last frame", "<input type='number' min='1'"+(all?" max='"+all+"'":"")+" value='"+(def.last!=null?def.last+1:"")+"' placeholder='"+(all||"")+"' onchange=\"clipRange('last', this.value)\">")+"</table>";
+    if(nests&&info&&info.nested.length){
+      const modes=[["scripted", "As scripted"], ["loop", "Loop"], ["once", "Play once"], ["single", "Single frame"]], blends=edCan("blendModes");
+      // (Flash's blend modes, by the names it gives them; none keeps what the package has)
+      const BLENDS=[["", "Blend as is"], ["normal", "Normal"], ["layer", "Layer"], ["multiply", "Multiply"], ["screen", "Screen"], ["lighten", "Lighten"], ["darken", "Darken"], ["difference", "Difference"], ["add", "Add"], ["subtract", "Subtract"], ["invert", "Invert"], ["alpha", "Alpha"], ["erase", "Erase"], ["overlay", "Overlay"], ["hardlight", "Hard light"]];
+      h+="<div class='l-label'>Nested clips</div><table class='tv-vars clip-nest'>";
+      info.nested.forEach((n, i)=>{ CLIP.trail=CLIP.trail||{}; CLIP.trail[sel.folder+"|"+JSON.stringify(sel.sub.concat([[n.depth, n.clip]]))]=clipLabel(n);
+        h+="<tr class='own'><td class='k' title='"+esc((n.class||"")+" · depth "+n.depth+" · "+n.frames+" frame"+(n.frames===1?"":"s"))+"'>"+trailEsc(clipLabel(n))+"</td><td class='v'>"
+          +"<select onchange=\"clipPlay("+i+", 'mode', this.value)\">"+modes.map(m=>"<option value='"+m[0]+"'"+(m[0]===n.play.mode?" selected":"")+">"+m[1]+"</option>").join("")+"</select>"
+          +"<input type='number' class='clip-first' min='1' max='"+n.frames+"' value='"+(n.play.first+1)+"' title='First frame' onchange=\"clipPlay("+i+", 'first', this.value)\">"
+          +(blends?"<select class='clip-blend' title='Blend' onchange=\"clipPlay("+i+", 'blend', this.value)\">"+BLENDS.map(b=>"<option value='"+b[0]+"'"+(b[0]===(n.play.blend||"")?" selected":"")+">"+b[1]+"</option>").join("")+"</select>":"")
+          +"<button class='tv-ic' title='Import as Folder' onclick='clipBring("+i+")'>"+PAL_ICONS.add+"</button>"
+          +(n.nests?"<button class='tv-ic' title='Open' onclick='clipDown("+i+")'>"+TRAIL_ICONS.right+"</button>":"")+"</td></tr>"; });
+      h+="</table>"; }
+    $("trail-vars").innerHTML=h;
+  }
+
+
+  function trailOpenFile(path, kind){
+    const d=TRAIL.data; if(!d) return;
+    if(kind==="entity"){ fileClose(); TRAIL.entityOpen=path.split("/").pop().replace(/\.entity$/,""); TRAIL.fileSel=path; TRAIL.libShown=null; edOpenLast(TRAIL.entityOpen); ED.sel={ kind:"entity", file:TRAIL.entityOpen }; trailTree(); trailLibrary(); $("trail-lib").scrollTop=0; dkReveal("animations"); trailVars(); trailLanes(); return; }
+    TRAIL.fileSel=path; trailTree(); trailStatus("reading "+path.split("/").pop()+"…"); ipcSend("@@trail:file:"+JSON.stringify({ project:d.path, path:path }));
+  }
+  // a file that was asked for: text goes to the code editor (a script can be changed and saved; anything else
+  // is to read), a picture or a sound to the right-hand side
+  window.onTrailFile = function(f){
+    const d=TRAIL.data; if(!d) return; trailStatus("");
+    if(f.url&&ED.snd&&ED.snd[f.path]==="asked"){ ED.snd[f.path]=new Audio(f.play||f.url); if(SH.playWant===f.path){ SH.playWant=null; ED.snd[f.path].play(); } (ED.sndInfo=ED.sndInfo||{})[f.path]=f.sound||{ seconds:0, peaks:[] }; if(!TRAIL.view) trailLanes(); return; }
+    if(f.url){ fileOpen(f); return; }
+    if(f.text==null) return;
+    if(ED.statAsked&&ED.statAsked[f.path]===true){ ED.statAsked[f.path]=1; if(TRAIL.docs[f.path]===undefined) TRAIL.docs[f.path]=f.text; trailStage(); if(ED.sel&&ED.sel.kind==="layer") trailVars(); return; }
+    if(/\.palettes$/i.test(f.path)){ TRAIL.docs[f.path]=f.text; const asked=PAL.asked===f.path; PAL.asked=null; if(PAL.pending){ const q=PAL.pending; PAL.pending=null; palPreview(q.guid, q.url); return; } if(asked){ palDraw(); return; } palOpen(f.path); return; }
+    const mine=Object.keys((d.run||{}).paths||{}).find(id=>d.run.paths[id]===f.path);
+    TRAIL.docs[f.path]=f.text; TRAIL.code=mine?"obj:"+mine:"file:"+f.path; if(!TRAIL.codeOn) trailToggleCode(); else trailCodeFill();
+  };
+  // an entity's own properties, as its file has them: which palette collection it uses and which of that collection's
+  // maps it wears. the collection is edited as the palette file it is
+  function edEntityPalette(stem){ const d=TRAIL.data, e=(d.entities||[]).find(x=>x.file===stem)||{}, t=(ED.tops||{})[stem]; return t?{ collection:t.paletteCollection, map:t.paletteMap }:(e.palette||{}); }
+  function edIsStage(stem){ const e=((TRAIL.data||{}).entities||[]).find(x=>x.file===stem); return !!e&&String(e.kind||"").toUpperCase()==="STAGE"; }
+  // PROJECT SETTINGS, in Properties: the project file's frame rate and publish folders, and the manifest (the package's id and
+  // each thing it declares, with the scripts that are its code, stats and costumes). each is changed in its own file's text
+  const PROJ_MANIFEST="library/manifest.json", PROJ_LINKS=["scriptId","objectStatsId","animationStatsId","hitboxStatsId","costumesId","aiId"];
+  function projNow(path){ const k="file:"+path, text=TRAIL.edits[k]!==undefined?TRAIL.edits[k]:TRAIL.docs[path]; if(text==null) return null; try{ return JSON.parse(text); }catch(x){ return null; } }
+  function projChange(path, fn){ const v=projNow(path); if(!v||fn(v)===false) return; const out=JSON.stringify(v, null, 2); let same=false; try{ same=JSON.stringify(JSON.parse(TRAIL.docs[path]))===JSON.stringify(v); }catch(x){}
+    if(same) delete TRAIL.edits["file:"+path]; else TRAIL.edits["file:"+path]=out; trailVars(); trailSaveShow(); peerSoon(); }
+  function projOpen(){ if(!TRAIL.data) return; psetOpen(TRAIL.data.path); }
+  function projSet(key, value){ projChange(TRAIL.data.projectFile, v=>{ v[key]=value; }); }
+  function projFolder(i, path){ projChange(TRAIL.data.projectFile, v=>{ const a=v.publishFolders=v.publishFolders||[]; if(path===null) a.splice(i, 1); else if(i>=a.length){ let n=0; while(a.some(x=>x.id==="folder"+n)) n++; a.push({ id:"folder"+n, path:path }); } else a[i].path=path; }); }
+  function projManifest(fn){ projChange(PROJ_MANIFEST, fn); }
+  function projContent(i, key, value){ projManifest(v=>{ const c=(v.content||[])[i]; if(!c) return false; if(value===""&&key!=="id"&&key!=="type") delete c[key]; else c[key]=value; }); }
+  function projContentAdd(){ appPrompt("New content", "", "Add", id=>projManifest(v=>{ if((v.content=v.content||[]).some(c=>c.id===id)) return false; v.content.push({ id:id, type:"customApiObject" }); })); }
+  function projContentDrop(i){ projManifest(v=>{ if(!(v.content||[])[i]) return false; v.content.splice(i, 1); }); }
+  function edProjectProps(){ $("trail-info").style.display="none"; $("trail-ins-title").textContent="Project"; $("trail-vars").innerHTML=projPropsHtml(); }
+  function projPropsHtml(){         // the project file's and the manifest's settings, as rows (Properties, and Project Settings for the open project)
+    const d=TRAIL.data, P=projNow(d.projectFile), M=projNow(PROJ_MANIFEST), esc=t=>trailEsc(t==null?"":t).replace(/"/g, "&quot;"), row=(k, v)=>"<tr class='own'><td class='k'>"+k+"</td><td class='v'>"+v+"</td></tr>";
+    let h="<div class='tv-h'>"+trailEsc(String(d.projectFile||"").replace(/\.fraytools$/, ""))+"</div>";
+    if(P){ h+="<table class='tv-vars'>"+row("frame rate", "<input type='number' min='1' step='1' value='"+(+P.frame_rate||60)+"' onchange=\"projSet('frame_rate', Math.max(1, Math.round(+this.value||60)))\">")
+        +row("snap to pixel", "<select onchange=\"projSet('snapToPixel', this.value==='yes')\"><option"+(P.snapToPixel?" selected":"")+">yes</option><option"+(P.snapToPixel?"":" selected")+">no</option></select>")+"</table>";
+      h+="<div class='l-label'>Publish folders</div><table class='tv-vars'>"+(P.publishFolders||[]).map((f, i)=>"<tr class='own'><td class='v'><input value=\""+esc(f.path)+"\" onchange='projFolder("+i+", this.value)'></td><td style='width:26px'><button class='tv-ic' title='Remove' onclick='projFolder("+i+", null)'>"+PAL_ICONS.del+"</button></td></tr>").join("")
+        +"</table><div class='tv-row' style='margin:4px 0 0;'><button class='tv-ic' title='Add a publish folder' onclick=\"appPrompt('Publish folder', './build', 'Add', p=>projFolder(1e9, p))\">"+PAL_ICONS.add+"</button></div>"; }
+    if(M){ const ids=Object.keys(d.scriptIds||{}).sort(), pals=(d.palettes||[]).map(p=>p.id).filter(Boolean), types=["character","characterAi","projectile","assist","customApiObject","customGameObject","stage","music","matchRules"];
+      h+="<div class='l-label'>Package</div><table class='tv-vars'>"+row("resource id", "<input value=\""+esc(M.resourceId)+"\" onchange=\"projManifest(v=>{ v.resourceId=this.value.trim(); })\">")+"</table>";
+      (M.content||[]).forEach((c, i)=>{ const ty=types.indexOf(c.type)<0&&c.type?types.concat([c.type]):types, pick=(key, list)=>"<select onchange=\"projContent("+i+",'"+key+"',this.value)\"><option value=''></option>"+(list.indexOf(c[key])<0&&c[key]?list.concat([c[key]]):list).map(x=>"<option"+(x===c[key]?" selected":"")+">"+trailEsc(x)+"</option>").join("")+"</select>";
+        h+="<div class='l-label' style='display:flex;align-items:center;justify-content:space-between;'><span>"+trailEsc(c.id||"content")+"</span><button class='tv-ic' title='Remove this content' onclick='projContentDrop("+i+")'>"+PAL_ICONS.del+"</button></div><table class='tv-vars'>"
+          +row("id", "<input value=\""+esc(c.id)+"\" onchange=\"projContent("+i+",'id',this.value.trim())\">")+row("type", "<select onchange=\"projContent("+i+",'type',this.value)\">"+ty.map(x=>"<option"+(x===c.type?" selected":"")+">"+x+"</option>").join("")+"</select>")
+          +row("name", "<input value=\""+esc(c.name)+"\" onchange=\"projContent("+i+",'name',this.value)\">")+row("description", "<input value=\""+esc(c.description)+"\" onchange=\"projContent("+i+",'description',this.value)\">")
+          +PROJ_LINKS.map(k=>row(k.replace(/Id$/, "").replace(/([A-Z])/g, " $1").toLowerCase(), pick(k, k==="costumesId"?pals:k==="aiId"?(M.content||[]).map(x=>x.id).filter(x=>x&&x!==c.id):ids))).join("")+"</table>"; });
+      h+="<div class='tv-row' style='margin:8px 0 0;'><button class='tv-ic' title='Add content' onclick='projContentAdd()'>"+PAL_ICONS.add+"</button></div>"; }
+    return h;
+  }
+  // ── GITHUB, in Settings: the app's, not a project's. sign in with github, how new repositories are made
+  // (private or public) and whether saves are sent as they are made, and each project Peptide knows with its
+  // repository: backed up with a tap, made public only after asking, synced now (`github.rs`)
+  var GH={ st:null, busy:"", code:null, sync:{} };
+  function ghAsk(op, more, path){ ipcSend("@@github:"+JSON.stringify(Object.assign({ op:op, project:path||"", projects:PSET.path?[PSET.path]:[] }, more||{}))); }
+  window.onGithub=function(v){
+    if(v.op==="status"){ GH.st=v; GH.busy=""; GH.code=null; }
+    else if(v.op==="code") GH.code=v;
+    else if(v.op==="sync"){ GH.sync[v.project]=v; if(v.state==="synced"&&v.commit&&GH.st&&GH.st.projects){ const k=v.project.replace(/[\\/][^\\/]*$/, ""); if(GH.st.projects[k]) GH.st.projects[k].synced=v.commit.sha; }
+      if(v.state==="error") trailStatus("GitHub: "+v.message); }
+    else if(v.op==="error"){ GH.busy=""; GH.code=null; GH.err=v.message; }
+    else if(v.op==="history"||v.op==="version"||v.op==="restored"){ psetHistSaid(v); return; }
+    ghDraw();
+  };
+  function ghOpen(){ openSetupModal(); if(setupFirst){ setupStep=SETUP_STEPS.indexOf("github"); renderStep(); } const b=document.querySelector('#setup-modal .wiz-step[data-step="github"]'); if(b) b.scrollIntoView({ block:"start" }); }
+  function ghDo(op, more, path, busy){ GH.busy=busy||op; GH.err=""; ghAsk(op, more, path); ghDraw(); }
+  const GH_MARK='<svg viewBox="0 0 16 16" aria-hidden="true" class="gh-mark"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg>';
+  const GH_SYNC='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 0 1-14 5.3M4 12a8 8 0 0 1 14-5.3M18 3v4h-4M6 21v-4h4"/></svg>';
+  const ghEsc=t=>trailEsc(t==null?"":String(t)).replace(/"/g, "&quot;"), ghQ=t=>ghEsc(t).replace(/'/g, "\\'");
+  function ghScopes(on, a, b, actA, actB){ return "<div class='inj-scopes'><button class='inj-scope"+(on?" on":"")+"' onclick=\""+actA+"\">"+a+"</button><button class='inj-scope"+(on?"":" on")+"' onclick=\""+actB+"\">"+b+"</button></div>"; }
+  // signed out: the button, then the code to paste on github's page
+  function ghSignInHtml(st){
+    let h=""; if(GH.code) h+="<div class='gh-code-card'><div class='gh-code'>"+trailEsc(GH.code.code)+"</div><div class='inrow gh-code-acts'><button class='btn-sm' onclick=\"navigator.clipboard&&navigator.clipboard.writeText('"+ghQ(GH.code.code)+"'); this.textContent='Copied'\">Copy code</button><button class='btn-sm' onclick=\"ipcSend('@@github:'+JSON.stringify({ op:'page', page:'"+ghQ(GH.code.page)+"' }))\" title='"+ghEsc(GH.code.page)+"'>Open GitHub</button></div></div>";
+    else h+="<button class='gh-signin'"+(GH.busy==="signin"?" disabled":"")+" onclick=\"ghDo('signin')\">"+GH_MARK+"<span>"+(GH.busy==="signin"?"Signing in…":"Sign in with GitHub")+"</span></button>";
+    return h; }
+  function ghDraw(){ ghDrawApp(); psetDraw(); }
+  // Settings: the account, and how new repositories are made and whether saves are sent
+  function ghDrawApp(){
+    const box=$("gh-set"); if(!box) return; const st=GH.st; if(!st){ box.innerHTML="<div class='gh-wait'>…</div>"; return; }
+    let h=st.login?"<div class='gh-acct'>"+(st.avatar?"<img src=\""+ghEsc(st.avatar)+"&s=64\" alt=''>":GH_MARK)+"<div class='gh-who'><b>"+trailEsc(st.name||st.login)+"</b><span>"+trailEsc(st.login)+"</span></div><button class='btn-sm' onclick=\"ghDo('signout')\">Sign out</button></div>"
+      +"<div class='look-grid'><span class='l-label'>New repositories</span>"+ghScopes(st.prefs.private!==false, "Private", "Public", "ghDo('prefs', { private:true }, '', ' ')", "ghDo('prefs', { private:false }, '', ' ')")
+      +"<span class='l-label'>Sync as you work</span>"+ghScopes(st.prefs.sync!==false, "On", "Off", "ghDo('prefs', { sync:true }, '', ' ')", "ghDo('prefs', { sync:false }, '', ' ')")+"</div>":ghSignInHtml(st);
+    if(GH.err) h+="<div class='gh-err'>"+trailEsc(GH.err)+"</div>"; box.innerHTML=h;
+  }
+  // ── PROJECT SETTINGS: one project's own settings, from its card's menu or the File menu. its GitHub repository (made,
+  // private or public, synced as it is saved or not, synced now, let go of), and for the project open in the editor,
+  // its project file's and manifest's settings
+  var PSET={ path:"", name:"" };
+  function psetOpen(path, name){ PSET.path=path; PSET.hist=null; PSET.name=name||String(path).split(/[\\/]/).pop().replace(/\.fraytools$/i, ""); $("pset-title").textContent=PSET.name; psetShow(true); ghAsk("status"); psetDraw(); }
+  function psetShow(on){ $("pset-overlay").classList.toggle("show", !!on); if(!on) PSET.path=""; }
+  function psetDraw(){
+    const box=$("pset-body"); if(!box||!PSET.path) return; const st=GH.st, path=PSET.path, k=path.replace(/[\\/][^\\/]*$/, ""), p=st&&st.projects&&st.projects[k], g=p&&p.link, s=GH.sync[path];
+    let h="<div class='pset-sec'><div class='pset-h'>"+GH_MARK+"<span>GitHub</span></div>";
+    if(!st||!p) h+="<div class='gh-wait'>…</div>";
+    else if(!st.login) h+=ghSignInHtml(st);
+    else if(!g){ const priv=PSET.priv==null?st.prefs.private!==false:PSET.priv;
+      h+="<div class='look-grid'><span class='l-label'>Name</span><input id='pset-name' class='l-input' value=\""+ghEsc(p.name||PSET.name)+"\" spellcheck='false'>"
+        +"<span class='l-label'>Visibility</span>"+ghScopes(priv, "Private", "Public", "PSET.priv=true;psetDraw()", "PSET.priv=false;psetDraw()")+"</div>"
+        +"<div class='pset-acts'><button class='btn-primary'"+(GH.busy==="create"?" disabled":"")+" onclick=\"ghDo('create', { name:$('pset-name').value, private:"+priv+" }, '"+ghQ(path)+"')\">"+(GH.busy==="create"?"Backing up…":"Back up to GitHub")+"</button></div>"; }
+    else { const state=s&&s.state==="syncing"?"Syncing…":s&&s.state==="error"?"Not synced":p.synced?"Synced":"Not synced yet", own=g.sync==null?st.prefs.sync!==false:g.sync;
+      h+="<div class='look-grid'><span class='l-label'>Repository</span><button class='gh-link' title='Open on GitHub' onclick=\"ghAsk('open', null, '"+ghQ(path)+"')\">"+trailEsc(g.owner+"/"+g.repo)+"</button>"
+        +"<span class='l-label'>Visibility</span>"+ghScopes(g.private, "Private", "Public", "ghVis(true, '"+ghQ(path)+"', '"+ghQ(g.repo)+"')", "ghVis(false, '"+ghQ(path)+"', '"+ghQ(g.repo)+"')")
+        +"<span class='l-label'>Sync as you work</span>"+ghScopes(own, "On", "Off", "ghDo('psync', { on:true }, '"+ghQ(path)+"', ' ')", "ghDo('psync', { on:false }, '"+ghQ(path)+"', ' ')")
+        +"<span class='l-label'>State</span><div class='gh-row'><span class='gh-state"+(s&&s.state==="error"?" bad":"")+"' title=\""+ghEsc(s&&s.state==="error"?s.message:p.synced?String(p.synced).slice(0, 7):"")+"\">"+state+"</span>"
+        +"<button class='btn-sm'"+(s&&s.state==="syncing"?" disabled":"")+" onclick=\"ghAsk('sync', null, '"+ghQ(path)+"')\">"+GH_SYNC+"Sync now</button></div></div>"
+        +psetHistHtml(path)
+        +"<div class='pset-acts'><button class='btn-ghost' onclick=\"psetUnlink()\">Stop Backing Up</button></div>"; }
+    if(GH.err) h+="<div class='gh-err'>"+trailEsc(GH.err)+"</div>";
+    h+="</div>";
+    if(TRAIL.data&&TRAIL.data.path===path) h+="<div class='pset-sec pset-gen'>"+projPropsHtml()+"</div>";
+    box.innerHTML=h;
+  }
+  // ── ITS VERSIONS. each sync is a version on GitHub: the list, newest first; opened, what it changed (each file, and in
+  // an entity which animations); and the project, or one file of it, put back as it was there (what there is now is
+  // sent first, so it is a version too and nothing is lost)
+  function psetHistHtml(path){
+    const H=PSET.hist; let h="<span class='l-label' style='display:block;margin-top:16px;'>Versions</span>";
+    if(!H) return h+"<div class='pv-acts'><button class='btn-sm' onclick=\"psetHistLoad()\">Show versions</button></div>";
+    if(H.err) return h+"<div class='gh-err'>"+trailEsc(H.err)+"</div><div class='pv-acts'><button class='btn-sm' onclick=\"psetHistLoad()\">Try again</button></div>";
+    if(!H.list) return h+"<div class='gh-wait'>…</div>";
+    if(H.busy) h+="<div class='gh-wait'>"+trailEsc(H.busy)+"</div>";
+    h+="<div class='pv-list'>"+H.list.map((c, i)=>{ const on=H.open===c.sha;
+      return "<button class='pv-row"+(on?" on":"")+"' onclick=\"psetVer('"+ghQ(c.sha)+"')\" title=\""+ghEsc(String(c.sha).slice(0, 7))+"\"><span class='m'>"+trailEsc(c.message||String(c.sha).slice(0, 7))+"</span><span class='t'>"+trailEsc(psetWhen(c.date))+"</span></button>"
+        +(on?psetVerHtml(c, i===0):""); }).join("")+"</div>";
+    return h;
+  }
+  function psetWhen(iso){ const t=Date.parse(iso); if(!isFinite(t)) return ""; const s=Math.max(0, (Date.now()-t)/1000);
+    return s<60?"now":s<3600?Math.floor(s/60)+" min ago":s<86400?Math.floor(s/3600)+" h ago":s<86400*7?Math.floor(s/86400)+" d ago":new Date(t).toLocaleDateString(); }
+  function psetVerHtml(c, newest){
+    const v=(PSET.hist.ver||{})[c.sha]; let h="<div class='pv-ver'>";
+    if(!v) return h+"<div class='gh-wait'>…</div></div>";
+    if(v.error) return h+"<div class='gh-err'>"+trailEsc(v.error)+"</div></div>";
+    const st={ added:"added", removed:"removed", modified:"", renamed:"renamed" };
+    (v.files||[]).forEach(f=>{ const a=f.animations, list=(k, say)=>a&&a[k]&&a[k].length?"<span>"+say+" <b>"+a[k].map(trailEsc).join("</b>, <b>")+"</b></span>":"";
+      h+="<div class='pv-file'><span class='p' title=\""+ghEsc(f.path)+"\">"+trailEsc(String(f.path).split("/").pop())+"</span><span class='s'>"+(st[f.status]||"")+"</span>"
+        +(newest||f.status==="removed"?"":"<button class='tv-ic' title='Restore File' onclick=\"psetRestore('"+ghQ(c.sha)+"', '"+ghQ(f.path)+"')\">"+GH_SYNC+"</button>")+"</div>";
+      const said=[list("changed", "changed"), list("added", "added"), list("removed", "removed")].filter(Boolean).join(" · "); if(said) h+="<div class='pv-anims'>"+said+"</div>"; });
+    if(!newest) h+="<div class='pv-acts'><button class='btn-sm' onclick=\"psetRestore('"+ghQ(c.sha)+"')\">Restore this version</button></div>";
+    return h+"</div>";
+  }
+  function psetHistLoad(){ PSET.hist={ list:null, ver:{}, open:null }; ghAsk("history", null, PSET.path); psetDraw(); }
+  function psetVer(sha){ const H=PSET.hist; if(!H) return; H.open=H.open===sha?null:sha; if(H.open&&!H.ver[sha]) ghAsk("version", { sha:sha }, PSET.path); psetDraw(); }
+  function psetRestore(sha, file){ const H=PSET.hist, c=H&&H.list.find(x=>x.sha===sha), when=c?psetWhen(c.date):"", path=PSET.path;
+    const what=file?String(file).split("/").pop():PSET.name;
+    appAsk("Restore "+what+" as it was "+(/ago$|now/.test(when)?when:"on "+when)+"?", "The current version is backed up first.", [{ label:"Cancel", quiet:true }, { label:"Restore", primary:true, act:()=>{
+      // (the open project's unsaved changes are asked about first: it is read again from what is restored)
+      const go=()=>{ if(PSET.path!==path) return; PSET.hist.busy="Restoring…"; psetDraw(); ghAsk("restore", file?{ sha:sha, path:file }:{ sha:sha }, path); };
+      if(TRAIL.data&&TRAIL.data.path===path) appGuard(go); else go(); } }]);
+  }
+  function psetHistSaid(v){
+    const H=PSET.hist; if(!H||v.project!==PSET.path) return;
+    if(v.op==="history"){ if(v.error) H.err=v.error; else { H.list=v.list||[]; H.err=""; } }
+    else if(v.op==="version") H.ver[v.sha]=v;
+    else if(v.op==="restored"){ H.busy=""; if(v.error){ GH.err=v.error; }
+      else { trailStatus("restored "+v.files+" file"+(v.files===1?"":"s")+(v.trashed?", "+v.trashed+" moved to .peptide-trash":"")); if(TRAIL.data&&TRAIL.data.path===v.project) trailReload(); H.list=null; H.ver={}; H.open=null; ghAsk("history", null, v.project); } }
+    psetDraw();
+  }
+  function psetUnlink(){ const path=PSET.path; appAsk("Stop backing up "+PSET.name+"?", "Saves stop syncing. The repository stays on GitHub.", [{ label:"Cancel", quiet:true }, { label:"Stop Backing Up", primary:true, act:()=>ghDo("unlink", null, path, " ") }]); }
+  function ghVis(priv, path, repo){      // made public: anyone can see it, so that is asked first
+    if(priv){ ghDo("private", { private:true }, path, " "); return; }
+    appAsk("Make "+repo+" public?", "Anyone can see the project and its history.", [{ label:"Cancel", quiet:true }, { label:"Make Public", primary:true, act:()=>ghDo("private", { private:false }, path, " ") }]);
+  }
+  function edEntityProps(){
+    const d=TRAIL.data, stem=ED.sel.file, e=(d.entities||[]).find(x=>x.file===stem), esc=t=>trailEsc(t).replace(/"/g, "&quot;"); $("trail-info").style.display="none"; $("trail-ins-title").textContent="Entity";
+    if(!e){ $("trail-vars").innerHTML=""; return; } const stage=edIsStage(stem), off=stage?" disabled":"";      // (a stage wears no costume: its palette is not a thing to choose)
+    const now=edEntityPalette(stem), pals=d.palettes||[], pal=pals.find(p=>p.guid===now.collection), row=(k, v)=>"<tr class='own'><td class='k'>"+k+"</td><td class='v'>"+v+"</td></tr>";
+    let h="<div class='tv-h'>"+trailEsc(stem)+"</div><table class='tv-vars'>"+row("id", "<input value=\""+esc(e.id||"")+"\" readonly>")
+      +row("palette collection", "<select data-stem=\""+esc(stem)+"\" onchange='edEntityPick(this, true)'"+off+"><option value=''>None</option>"+pals.map(p=>"<option value=\""+esc(p.guid)+"\""+(p.guid===now.collection?" selected":"")+">"+trailEsc(p.id||p.path.split("/").pop())+"</option>").join("")+"</select>")
+      +row("palette map", "<select data-stem=\""+esc(stem)+"\" onchange='edEntityPick(this, false)'"+(pal&&!stage?"":" disabled")+">"+(pal?palNow(pal).maps.map(m=>"<option value=\""+esc(m.id)+"\""+(m.id===now.map?" selected":"")+">"+trailEsc(m.name||"")+"</option>").join(""):"")+"</select>")+"</table>";
+    if(pal&&!stage) h+="<div class='tv-row' style='margin:10px 0 0;'><button class='inj-act' data-path=\""+esc(pal.path)+"\" onclick=\"palOpenFor('"+esc(stem)+"')\">Edit palette</button></div>";
+    $("trail-vars").innerHTML=h;
+  }
+  function edEntityPick(el, collection){
+    const d=TRAIL.data, stem=el.dataset.stem, e=(d.entities||[]).find(x=>x.file===stem), now=edEntityPalette(stem); if(!e) return; if(!ED.tops) ED.tops={};
+    let next; if(collection){ const pal=(d.palettes||[]).find(p=>p.guid===el.value); next=pal?{ paletteCollection:pal.guid, paletteMap:(palNow(pal).maps[0]||{}).id||null }:null; } else next={ paletteCollection:now.collection, paletteMap:el.value };
+    const was=e.palette||{}, same=next?(next.paletteCollection===was.collection&&next.paletteMap===was.map):(!was.collection&&!was.map);
+    if(same) delete ED.tops[stem]; else ED.tops[stem]=next||{}; trailVars(); palRetint(); trailDraw(); peerSoon();
+  }
+  // ── COSTUMES. the art is stored in a palette's own colours; the page colours each picture for the map its entity wears, so a
+  // colour changed in the Palette panel shows on the stage as it is changed. the panel is a palette file's costumes, each
+  // colour a swatch: the one costume that is open is the one the stage wears while the panel is up
+  const PAL = { path:null, wear:null, cache:{}, sel:null, over:null, hot:null, panX:0, panY:0, edit:false };
+  const PAL_ICONS={ back:"<svg viewBox='0 0 24 24' aria-hidden='true'><path d='M15 5l-7 7 7 7'/></svg>", edit:"<svg viewBox='0 0 24 24' aria-hidden='true'><path d='M4 20h4L19 9l-4-4L4 16v4zM13 7l4 4'/></svg>",
+    copy:"<svg viewBox='0 0 24 24' aria-hidden='true'><rect x='9' y='9' width='11' height='11' rx='2'/><path d='M5 15V6a2 2 0 0 1 2-2h9'/></svg>", del:"<svg viewBox='0 0 24 24' aria-hidden='true'><path d='M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13'/></svg>",
+    add:"<svg viewBox='0 0 24 24' aria-hidden='true'><path d='M12 5v14M5 12h14'/></svg>", sort:"<svg viewBox='0 0 24 24' aria-hidden='true'><path d='M4 7h16M4 12h11M4 17h6'/></svg>" };
+  // the colours in an order that keeps like with like: the greys from dark to light, then each hue in turn from dark to light
+  function palSorted(now){
+    const key=c=>{ const v=parseInt(String(c[1]).slice(-6), 16), r=(v>>16)/255, g=((v>>8)&255)/255, b=(v&255)/255, mx=Math.max(r, g, b), mn=Math.min(r, g, b), l=(mx+mn)/2, d=mx-mn, s=d?d/(1-Math.abs(2*l-1)):0;
+      let h=0; if(d){ h=mx===r?((g-b)/d)%6:mx===g?(b-r)/d+2:(r-g)/d+4; h=(h*60+360)%360; } return s<0.12||l<0.06||l>0.96?[-1, l]:[Math.floor(((h+15)%360)/30), l]; };
+    return now.colors.map((c, i)=>({ id:c[0], k:key(c), i:i })).sort((a, b)=>a.k[0]-b.k[0]||a.k[1]-b.k[1]||a.i-b.i).map(x=>x.id);
+  }
+  function palSortFile(){ const p=((TRAIL.data||{}).palettes||[]).find(x=>x.path===PAL.path); if(!p) return; const order=palSorted(palNow(p)), at={}; order.forEach((id, i)=>{ at[id]=i; });
+    palChange(v=>{ const was=(v.colors||[]).map(c=>c.$id).join(); v.colors.sort((a, b)=>at[a.$id]-at[b.$id]); (v.maps||[]).forEach(m=>m.colors.sort((a, b)=>(at[a.paletteColorId]===undefined?1e9:at[a.paletteColorId])-(at[b.paletteColorId]===undefined?1e9:at[b.paletteColorId]))); if(was===v.colors.map(c=>c.$id).join()) return false; }); }
+  function edPaletteText(path){ const k="file:"+path; return TRAIL.edits[k]!==undefined?TRAIL.edits[k]:(TRAIL.docs[path]||""); }
+  function palNow(p){               // a palette file as it is now: with the colours changed here, if any
+    const text=TRAIL.edits["file:"+p.path]; if(text===undefined) return p; const c=PAL.cache[p.path]; if(c&&c.text===text) return c.data;
+    let v=null; try{ v=JSON.parse(text); }catch(x){ return p; }
+    const data={ path:p.path, guid:p.guid, id:p.id, image:v.imageAsset||null, colors:(v.colors||[]).map(q=>[q.$id, q.color, q.name]), maps:(v.maps||[]).map(m=>({ id:m.$id, name:m.name, colors:(m.colors||[]).map(q=>[q.paletteColorId, q.targetColor]) })) };
+    PAL.cache[p.path]={ text:text, data:data }; return data;
+  }
+  function palSwap(stem){           // what each stored colour becomes for the costume that entity wears: rgb -> rgb, or null for none
+    const d=TRAIL.data, e=edEntityPalette(stem), p=e.collection&&(d.palettes||[]).find(x=>x.guid===e.collection); if(!p) return null;
+    const showing=PAL.wear&&PAL.path===p.path&&!dkState().hidden.palette, now=palNow(p), m=now.maps.find(x=>x.id===(showing?PAL.wear:e.map)); if(!m) return null;
+    const base={}, hex=t=>parseInt(String(t).slice(-6), 16); now.colors.forEach(c=>{ base[c[0]]=hex(c[1]); }); const swap=new Map();
+    m.colors.forEach(c=>{ const from=base[c[0]], to=hex(c[1]); if(from!==undefined&&from!==to) swap.set(from, to); }); return swap.size?swap:null;
+  }
+  function palTint(guid){
+    STAGE_PICS++;      // (a picture loaded or recoloured: a kept backdrop is drawn again)
+    const raw=(TRAIL.raw||{})[guid]; if(!raw||!raw.naturalWidth||!TRAIL.data) return; const stem=(TRAIL.data.imageEntity||{})[guid], swap=stem?palSwap(stem):null;
+    if(!swap){ TRAIL.imgs[guid]=raw; return; }
+    TRAIL.imgs[guid]=palRecolor(raw, swap);
+  }
+  function palRecolor(raw, swap){   // a picture in a costume's colours (the picture itself when it can't be read)
+    if(!swap||!raw||!raw.naturalWidth) return raw;
+    const c=document.createElement("canvas"); c.width=raw.naturalWidth; c.height=raw.naturalHeight; const x=c.getContext("2d", { willReadFrequently:true }); x.drawImage(raw, 0, 0);
+    let px; try{ px=x.getImageData(0, 0, c.width, c.height); }catch(err){ return raw; } const b=px.data;
+    for(let i=0;i<b.length;i+=4){ if(!b[i+3]) continue; const to=swap.get((b[i]<<16)|(b[i+1]<<8)|b[i+2]); if(to!==undefined){ b[i]=to>>16; b[i+1]=(to>>8)&255; b[i+2]=to&255; } }
+    x.putImageData(px, 0, 0); c.naturalWidth=c.width; c.naturalHeight=c.height; return c;      // (drawn as a picture is, sizes and all)
+  }
+  // frames a game drew in the colours the art is stored in wear the costume the move's pictures wear
+  function gameTint(g){ if(!g||!g.stem) return; const swap=palSwap(g.stem); (g.frames||[]).forEach(fr=>{ fr.im=palRecolor(fr.raw, swap); }); }
+  function palRetint(){ if(!TRAIL.data||!TRAIL.raw) return; Object.keys(TRAIL.raw).forEach(palTint); Object.values(TRAIL.game||{}).forEach(gameTint); TRAIL.tints=null; trailStage(); if(TRAIL.tiles) trailDraw(); palPaint(); }
+  function palOpen(path, mapId, edit){    // the Palette panel on that file, with one costume open (the one named, else the first)
+    const d=TRAIL.data, p=d&&(d.palettes||[]).find(x=>x.path===path); if(!p) return; PAL.path=path; if(edit!==undefined) PAL.edit=!!edit; { const maps=palNow(p).maps; PAL.wear=mapId||(PAL.wear&&maps.some(m=>m.id===PAL.wear)?PAL.wear:(maps[0]||{}).id)||null; }
+    if(TRAIL.docs[path]===undefined&&!PAL.asked){ PAL.asked=path; ipcSend("@@trail:file:"+JSON.stringify({ project:d.path, path:path })); }
+    if(dkState().hidden.palette) dkOpen("palette"); else { palDraw(); palRetint(); }
+  }
+  function palOpenFor(stem){ const e=edEntityPalette(stem), p=(TRAIL.data.palettes||[]).find(x=>x.guid===e.collection); if(p) palOpen(p.path, e.map, true); }
+  function palDraw(){
+    const d=TRAIL.data, box=$("pal-box"); if(!box) return; const pals=(d&&d.palettes)||[], p=pals.find(x=>x.path===PAL.path)||pals[0]; if(!p){ box.innerHTML=""; return; } PAL.path=p.path;
+    const now=palNow(p), esc=t=>trailEsc(t).replace(/"/g, "&quot;"), names={}; now.colors.forEach(c=>{ names[c[0]]=c[2]||""; }); if(!now.maps.some(m=>m.id===PAL.wear)) PAL.wear=(now.maps[0]||{}).id||null;
+    const sw=t=>"#"+String(t||"0xFF000000").slice(-6).toLowerCase(), base={}; now.colors.forEach(c=>{ base[c[0]]=c[1]; }); const m=now.maps.find(x=>x.id===PAL.wear);
+    const files=pals.length>1?"<select class='tv-select' onchange='palOpen(this.value)'>"+pals.map(q=>"<option value=\""+esc(q.path)+"\""+(q.path===p.path?" selected":"")+">"+trailEsc(q.id||q.path.split("/").pop())+"</option>").join("")+"</select>":"";
+    let h="";
+    if(!PAL.edit||!m){               // the costumes to pick from: the one picked is the one the stage wears
+      if(files) h+="<div class='pal-top'>"+files+"</div>";
+      now.maps.forEach((q, i)=>{ const seen={}, strip=q.colors.map(c=>sw(c[1])).filter(c=>seen[c]?false:(seen[c]=true)).slice(0, 24).map(c=>"<i style='background:"+c+"'></i>").join("");
+        h+="<div class='pal-row"+(q.id===PAL.wear?" on":"")+"' data-map=\""+esc(q.id)+"\" onclick='palWear(this.dataset.map)' ondblclick='palEdit(this.dataset.map)'><span class='nm'>"+trailEsc(q.name||"costume "+(i+1))+"</span><span class='sw'>"+strip+"</span>"
+          +"<button class='tv-ic' title='Edit' onclick='event.stopPropagation();palEdit(this.parentNode.dataset.map)'>"+PAL_ICONS.edit+"</button>"
+          +"<button class='tv-ic' title='Duplicate' onclick='event.stopPropagation();palMapAdd(this.parentNode.dataset.map)'>"+PAL_ICONS.copy+"</button>"
+          +(palMapKept(now, q.id)?"":"<button class='tv-ic' title='Delete' onclick='event.stopPropagation();palMapDelete(this.parentNode.dataset.map)'>"+PAL_ICONS.del+"</button>")+"</div>"; });
+      h+="<div class='pal-top'><button class='tv-ic' title='New costume' onclick='palMapAdd(null)'>"+PAL_ICONS.add+"</button></div>";
+    } else {                         // one costume open: its name, and every colour as the stored colour beside what it becomes
+      h+="<div class='pal-top'><button class='tv-ic' title='Back to Costumes' onclick='palEdit(null)'>"+PAL_ICONS.back+"</button><input value=\""+esc(m.name||"")+"\" title='Costume Name' data-id=\""+esc(m.id)+"\" onchange='palName(this.dataset.id, this.value)'>"
+        +"<button class='tv-ic"+(PAL.sorted!==false?" set":"")+"' title='"+(PAL.sorted!==false?"Sorted by Color":"File Order")+"' onclick='PAL.sorted=PAL.sorted===false;palDraw()'>"+PAL_ICONS.sort+"</button></div>";
+      h+="<div class='pal-top pal' id='pal-crow' style='display:none'><input type='color' id='pal-cbase' title='Base Color' onchange='palBase(PAL.sel, this.value)'><input class='pal-name' id='pal-cname' title='Color Name' onchange='palName(this.dataset.id, this.value)'>"
+        +"<button class='tv-ic' title='Delete Color' onclick='palColorDelete(PAL.sel)'>"+PAL_ICONS.del+"</button></div>";
+      const shown=PAL.sorted!==false?palSorted(now).map(id=>m.colors.find(c=>c[0]===id)).filter(Boolean):m.colors;
+      h+="<div class='pal'>"+shown.map(c=>"<span class='pal-pair"+(c[0]===PAL.sel?" on":"")+"' data-color=\""+esc(c[0])+"\" title=\""+esc(names[c[0]]||"")+"\" onclick='palPick(this.dataset.color)'><i style='background:"+sw(base[c[0]])+"'></i>"
+        +"<input type='color' value='"+sw(c[1])+"' data-map=\""+esc(m.id)+"\" data-color=\""+esc(c[0])+"\" oninput='palSet(this)' onchange='palSet(this)'></span>").join("")+"<button class='tv-ic' title='Add Color' onclick='palColorAdd()'>"+PAL_ICONS.add+"</button></div>";
+    }
+    palStart(); setTimeout(palMark, 0);
+    const top=box.scrollTop; box.innerHTML=h; box.scrollTop=top;
+  }
+  function palWear(mapId){ PAL.wear=mapId; palDraw(); palRetint(); }
+  function palEdit(mapId){ PAL.edit=!!mapId; if(mapId) PAL.wear=mapId; PAL.sel=null; palDraw(); palRetint(); }
+  function palName(id, value){      // a costume's name, or a colour's: written in the file's own text, where the thing with that id states it
+    const path=PAL.path, text=edPaletteText(path), at=text.indexOf('"$id": "'+id+'"'); if(at<0) return; const next=text.indexOf('"$id": "', at+10), m=/"name":\s*"(?:[^"\\]|\\.)*"/.exec(text.slice(at, next<0?text.length:next)); if(!m) return;
+    const out=text.slice(0, at+m.index)+'"name": '+JSON.stringify(String(value))+text.slice(at+m.index+m[0].length);
+    if(out===(TRAIL.docs[path]||"")) delete TRAIL.edits["file:"+path]; else TRAIL.edits["file:"+path]=out; palDraw(); trailSaveShow(); peerSoon();
+  }
+  // the file's preview picture stands above the colours, wearing the open costume. every pixel is known by which of the
+  // palette's colours it is, so a click on the picture picks that colour below, and a colour pointed at below stands out above
+  function palPre(p, now){
+    const im=now.image&&(TRAIL.raw||{})[now.image]; if(!im||!im.naturalWidth) return null; const key=now.image+"|"+now.colors.map(c=>c[1]).join(","); if(PAL.pre&&PAL.pre.key===key) return PAL.pre;
+    const w=im.naturalWidth, h=im.naturalHeight, c=document.createElement("canvas"); c.width=w; c.height=h; const x=c.getContext("2d", { willReadFrequently:true }); x.drawImage(im, 0, 0);
+    let px; try{ px=x.getImageData(0, 0, w, h); }catch(err){ return null; }
+    const at=new Map(); now.colors.forEach((q, i)=>{ const v=parseInt(String(q[1]).slice(-6), 16); if(!at.has(v)) at.set(v, i); });
+    const src=new Uint8ClampedArray(px.data), idx=new Int16Array(w*h);
+    for(let i=0;i<idx.length;i++){ const o=i*4, k=src[o+3]?at.get((src[o]<<16)|(src[o+1]<<8)|src[o+2]):undefined; idx[i]=k===undefined?-1:k; }
+    return PAL.pre={ key:key, w:w, h:h, src:src, idx:idx, cv:c, cx:x, px:px };
+  }
+  function palPaint(){
+    const view=$("pal-view"), cv=$("pal-cv"); if(!view||!cv||dkState().hidden.palette) return; const d=TRAIL.data, p=d&&(d.palettes||[]).find(x=>x.path===PAL.path), now=p&&palNow(p), pre=now&&palPre(p, now);
+    const show=pre&&PAL.edit; view.style.display=show?"":"none"; if(!show){ PAL.at=null; return; }
+    const m=now.maps.find(x=>x.id===PAL.wear), to=new Int32Array(now.colors.length).fill(-1), ix={}; now.colors.forEach((c, i)=>{ ix[c[0]]=i; });
+    if(m) m.colors.forEach(c=>{ const i=ix[c[0]]; if(i!==undefined) to[i]=parseInt(String(c[1]).slice(-6), 16); });
+    const hot=PAL.hot!=null&&ix[PAL.hot]!==undefined?ix[PAL.hot]:-1, b=pre.px.data, s=pre.src, id=pre.idx;
+    for(let i=0;i<id.length;i++){ const o=i*4, k=id[i], t=k>=0?to[k]:-1; if(t>=0){ b[o]=t>>16; b[o+1]=(t>>8)&255; b[o+2]=t&255; } else { b[o]=s[o]; b[o+1]=s[o+1]; b[o+2]=s[o+2]; } b[o+3]=hot>=0&&k!==hot?s[o+3]>>3:s[o+3]; }
+    pre.cx.putImageData(pre.px, 0, 0);
+    const r=window.devicePixelRatio||1, W=view.clientWidth, H=view.clientHeight; if(!W||!H) return; if(cv.width!==Math.round(W*r)||cv.height!==Math.round(H*r)){ cv.width=Math.round(W*r); cv.height=Math.round(H*r); }
+    const g=cv.getContext("2d"); g.setTransform(r, 0, 0, r, 0, 0); g.clearRect(0, 0, W, H); g.imageSmoothingEnabled=false;
+    const Z=Math.min((W-16)/pre.w, (H-16)/pre.h)*(ZOOM.palette.v/100), x=(W-pre.w*Z)/2+PAL.panX, y=(H-pre.h*Z)/2+PAL.panY; PAL.at={ x:x, y:y, Z:Z }; g.drawImage(pre.cv, x, y, pre.w*Z, pre.h*Z);
+  }
+  function palPreview(guid, url){   // that picture becomes the palette file's preview: the file names it, and the panel shows it
+    const d=TRAIL.data, pals=(d&&d.palettes)||[], p=pals.find(x=>x.path===PAL.path)||pals[0]; if(!p||!guid) return; const text=edPaletteText(p.path);
+    if(!text){ PAL.pending={ guid:guid, url:url }; palOpen(p.path); return; }
+    const out=text.replace(/("imageAsset":\s*)(null|"[^"]*")/, (m, a)=>a+'"'+guid+'"'); if(out===(TRAIL.docs[p.path]||"")) delete TRAIL.edits["file:"+p.path]; else TRAIL.edits["file:"+p.path]=out;
+    const im=new Image(); im.onload=()=>{ (TRAIL.raw=TRAIL.raw||{})[guid]=im; if(!TRAIL.imgs[guid]) TRAIL.imgs[guid]=im; (d.images=d.images||{})[guid]=url; PAL.panX=0; PAL.panY=0; palOpen(p.path); trailSaveShow(); peerSoon(); }; im.src=url;
+  }
+  function palAt(e){                // which of the palette's colours is under the pointer, if any
+    const a=PAL.at, pre=PAL.pre; if(!a||!pre) return null; const r=$("pal-view").getBoundingClientRect(), u=Math.floor((e.clientX-r.left-a.x)/a.Z), v=Math.floor((e.clientY-r.top-a.y)/a.Z);
+    if(u<0||v<0||u>=pre.w||v>=pre.h) return null; const k=pre.idx[v*pre.w+u], p=k>=0&&(TRAIL.data.palettes||[]).find(x=>x.path===PAL.path); return p?palNow(p).colors[k][0]:null;
+  }
+  function palUnder(e){             // the picture's own colour under the pointer, as 0xFFRRGGBB, where it is drawn at all
+    const a=PAL.at, pre=PAL.pre; if(!a||!pre) return null; const r=$("pal-view").getBoundingClientRect(), u=Math.floor((e.clientX-r.left-a.x)/a.Z), v=Math.floor((e.clientY-r.top-a.y)/a.Z);
+    if(u<0||v<0||u>=pre.w||v>=pre.h) return null; const o=(v*pre.w+u)*4, s=pre.src; return s[o+3]?"0xFF"+((1<<24)|(s[o]<<16)|(s[o+1]<<8)|s[o+2]).toString(16).slice(1).toUpperCase():null;
+  }
+  // a change to what the palette file holds (a costume or a colour added, copied or taken out): the file is read, changed and written back as the editor writes it
+  function palChange(fn){
+    const path=PAL.path, text=edPaletteText(path); if(!text) return; let v; try{ v=JSON.parse(text); }catch(x){ return; } if(fn(v)===false) return;
+    const out=JSON.stringify(v, null, 2); if(out===(TRAIL.docs[path]||"")) delete TRAIL.edits["file:"+path]; else TRAIL.edits["file:"+path]=out; palDraw(); palRetint(); trailSaveShow(); peerSoon();
+  }
+  const PAL_FM="com.fraymakers.FraymakersMetadata";
+  function palMapKept(now, id){     // a costume that cannot go: the last one, or one an entity wears
+    return now.maps.length<2||((TRAIL.data||{}).entities||[]).some(e=>edEntityPalette(e.file).map===id);
+  }
+  function palMapAdd(from){         // a new costume: a copy of that one, or every colour as it is stored
+    const id=edUid(); palChange(v=>{ const src=from&&(v.maps||[]).find(m=>m.$id===from), names=(v.maps||[]).map(m=>m.name); let name=src?(src.name||"costume")+" copy":"New costume", n=2; const stem=name; while(names.indexOf(name)>=0) name=stem+" "+(n++);
+      const meta={}; meta[PAL_FM]={ isBase:false };
+      const made={ $id:id, colors:src?src.colors.map(c=>({ paletteColorId:c.paletteColorId, targetColor:c.targetColor })):(v.colors||[]).map(c=>({ paletteColorId:c.$id, targetColor:c.color })), name:name, pluginMetadata:meta };
+      (v.maps=v.maps||[]).splice(src?v.maps.indexOf(src)+1:v.maps.length, 0, made); PAL.wear=id; });
+  }
+  function palMapDelete(id){ palChange(v=>{ const i=(v.maps||[]).findIndex(m=>m.$id===id); if(i<0||v.maps.length<2) return false; v.maps.splice(i, 1); if(PAL.wear===id) PAL.wear=v.maps[Math.min(i, v.maps.length-1)].$id; }); }
+  function palColorAdd(hex){        // a new stored colour, which every costume leaves as it is until it says otherwise
+    const id=edUid(), color=hex||"0xFF000000"; palChange(v=>{ if((v.colors||[]).some(c=>c.color===color)&&hex) return false; const n=(v.colors||[]).length, pad=String(n).length<2?"0"+n:String(n);
+      (v.colors=v.colors||[]).push({ $id:id, color:color, name:"color_"+pad, pluginMetadata:{} }); (v.maps||[]).forEach(m=>m.colors.push({ paletteColorId:id, targetColor:color })); PAL.sel=id; });
+  }
+  function palColorDelete(id){ if(!id) return; palChange(v=>{ const i=(v.colors||[]).findIndex(c=>c.$id===id); if(i<0) return false; v.colors.splice(i, 1); (v.maps||[]).forEach(m=>{ m.colors=m.colors.filter(c=>c.paletteColorId!==id); }); PAL.sel=null; }); }
+  function palMove(what, id, dir){  // a costume or a colour changes places with the one beside it (a colour in every costume's list too)
+    palChange(v=>{ const swap=(a, at)=>{ const i=a.findIndex(at), j=i+dir; if(i<0||j<0||j>=a.length) return false; const x=a[i]; a[i]=a[j]; a[j]=x; return true; };
+      if(what==="map") return swap(v.maps||[], m=>m.$id===id); const other=(v.colors||[])[(v.colors||[]).findIndex(c=>c.$id===id)+dir]; if(!other||!swap(v.colors, c=>c.$id===id)) return false;
+      (v.maps||[]).forEach(m=>{ const i=m.colors.findIndex(c=>c.paletteColorId===id), j=m.colors.findIndex(c=>c.paletteColorId===other.$id); if(i>=0&&j>=0){ const x=m.colors[i]; m.colors[i]=m.colors[j]; m.colors[j]=x; } }); });
+  }
+  function palBase(id, value){      // a stored colour changed: the costumes that left it as it was still leave it as it is
+    const to="0xFF"+String(value).slice(1).toUpperCase(); palChange(v=>{ const c=(v.colors||[]).find(q=>q.$id===id); if(!c||c.color===to) return false; const was=c.color; c.color=to;
+      (v.maps||[]).forEach(m=>m.colors.forEach(q=>{ if(q.paletteColorId===id&&q.targetColor===was) q.targetColor=to; })); });
+  }
+  function palMark(){              // which colour is picked and which is pointed at, and the picked one's name to change
+    document.querySelectorAll("#pal-box .pal-pair").forEach(el=>{ el.classList.toggle("on", el.dataset.color===PAL.sel); el.classList.toggle("hot", el.dataset.color===PAL.over); });
+    const name=$("pal-cname"), p=name&&((TRAIL.data||{}).palettes||[]).find(x=>x.path===PAL.path), c=p&&palNow(p).colors.find(q=>q[0]===PAL.sel);
+    if(name){ $("pal-crow").style.display=c?"":"none"; if(c&&name.dataset.id!==c[0]){ name.dataset.id=c[0]; name.value=c[2]||""; } if(c) $("pal-cbase").value="#"+String(c[1]).slice(-6).toLowerCase(); }
+  }
+  function palPick(id, show){ PAL.sel=id; palMark(); const el=show&&document.querySelector("#pal-box .pal-pair.on"); if(el) el.scrollIntoView({ block:"nearest" }); }
+  function palStart(){
+    if(PAL.wired) return; const view=$("pal-view"), box=$("pal-box"); if(!view||!box) return; PAL.wired=true; let down=null;
+    view.addEventListener("pointerdown", e=>{ if(e.button||e.target.closest(".zm")) return; down={ x:e.clientX, y:e.clientY, px:PAL.panX, py:PAL.panY, moved:false }; view.setPointerCapture(e.pointerId); });
+    view.addEventListener("pointermove", e=>{
+      if(down){ const dx=e.clientX-down.x, dy=e.clientY-down.y; if(down.moved||Math.abs(dx)+Math.abs(dy)>3){ down.moved=true; PAL.panX=down.px+dx; PAL.panY=down.py+dy; palPaint(); } return; }
+      const id=palAt(e); if(id!==PAL.over){ PAL.over=id; palMark(); } view.style.cursor=id?"crosshair":"grab"; });
+    view.addEventListener("pointerup", e=>{ const was=down; down=null; if(was&&!was.moved){ const id=palAt(e); if(id) palPick(id, true); else if(e.shiftKey){ const hex=palUnder(e); if(hex) palColorAdd(hex); } } });
+    view.addEventListener("pointerleave", ()=>{ if(PAL.over){ PAL.over=null; palMark(); } });
+    box.addEventListener("mouseover", e=>{ const el=e.target.closest&&e.target.closest(".pal-pair"), id=el?el.dataset.color:null; if(id!==PAL.hot){ PAL.hot=id; palPaint(); } });
+    box.addEventListener("mouseleave", ()=>{ if(PAL.hot){ PAL.hot=null; palPaint(); } });
+    if(window.ResizeObserver) new ResizeObserver(()=>palPaint()).observe(view);
+  }
+  function palSet(el){              // a swatch changed: the color is changed in the file's own text, with JSON fallback
+    const path=PAL.path, text=edPaletteText(path); if(!text) return; const at=text.indexOf('"$id": "'+el.dataset.map+'"');
+    const c=at>=0?text.indexOf('"paletteColorId": "'+el.dataset.color+'"', at):-1, next=at>=0?text.indexOf('"$id": "', at+10):-1, t=c>=0&&(next<0||c<next)?text.indexOf('"targetColor": "', c):-1;
+    let out="";
+    if(t>=0){ const from=t+16, made=text.slice(from, from+4)+el.value.slice(1).toUpperCase(); out=text.slice(0, from)+made+text.slice(from+10); }
+    else { let v; try{ v=JSON.parse(text); }catch(x){ return; } const m=(v.maps||[]).find(x=>x.$id===el.dataset.map), q=m&&(m.colors||[]).find(x=>x.paletteColorId===el.dataset.color); if(!q) return; const hd=String(q.targetColor||"0xFF").slice(0, 4); q.targetColor=(hd.length===4?hd:"0xFF")+el.value.slice(1).toUpperCase(); out=JSON.stringify(v, null, 2); }
+    if(out===(TRAIL.docs[path]||"")) delete TRAIL.edits["file:"+path]; else TRAIL.edits["file:"+path]=out; palRetint(); trailSaveShow(); peerSoon();
+  }
+  function edFileProps(){
+    const f=ED.sel.file, name=f.path.split("/").pop(), esc=t=>trailEsc(t).replace(/"/g,"&quot;"), sound=f.url.indexOf("data:audio")===0, v=TRAIL.view;
+    const row=(k, val)=>"<tr><td class='k'>"+k+"</td><td class='v' style='font-variant-numeric:tabular-nums'>"+val+"</td></tr>";
+    const size=f.size>=1048576?(f.size/1048576).toFixed(1)+" MB":Math.max(1, Math.round(f.size/1024))+" KB";
+    let h="<div class='tv-h'>"+trailEsc(name)+"</div><div class='tv-sub'>"+trailEsc(f.path.split("/").slice(0, -1).join("/"))+"</div><table class='tv-vars'>";
+    if(sound){ const snd=f.sound; if(snd) h+=row("Length", fileClock(snd.seconds))+row("Rate", snd.rate+" Hz")+row("Channels", snd.channels===1?"Mono":snd.channels===2?"Stereo":snd.channels); }
+    else { const im=v&&v.img; if(im&&im.naturalWidth) h+=row("Size", im.naturalWidth+" × "+im.naturalHeight); }
+    h+=row("File", size); if(f.id) h+=row("Id", "<code>"+trailEsc(f.id)+"</code>"); h+="</table>";
+    { const now=trailNow(), l=!sound&&f.guid&&now&&now.move&&(edLayerOf(now, ED.picLayer)||now.move.layers.find(x=>x.type==="IMAGE"&&!x.locked)); ED.picFile=f;
+      if(l) h+="<div class='tv-row' style='margin:10px 0;'><button class='inj-act primary' onclick=\"edPictureUse('"+esc(l.id)+"')\">Use on "+trailEsc(l.name||"the picture layer")+"</button></div>";
+      if(!sound&&f.guid&&((TRAIL.data||{}).palettes||[]).length) h+="<div class='tv-row' style='margin:0 0 10px;'><button class='inj-act' onclick='palPreview(ED.picFile.guid, ED.picFile.url)'>Use as palette preview</button></div>"; }
+    $("trail-vars").innerHTML=h; $("trail-info").style.display="none"; $("trail-ins-title").textContent=sound?"Sound":"Picture";
+  }
+
+  // ── LIBRARY FILES ONTO THE TIMELINE. pictures become a new picture layer, a keyframe each, every one shown for the same number
+  // of frames or for the time a GIF gave it; a sound becomes a line in the frame script on the frame it starts on, which is how
+  // Fraymakers plays sounds, and shows on the Sounds lane as a clip as long as the sound
+  function edPlaceAsk(paths, frame, at, layer){
+    const d=TRAIL.data, now=trailNow(); if(!d||!now||!now.move||!paths.length) return; ED.placeAt=at||null; ED.placeLayer=layer||null;
+    trailStatus("…"); ipcSend("@@trail:place:"+JSON.stringify({ project:d.path, paths:paths, at:frame }));
+  }
+  // how many frames each picture gets is asked only of several (a folder of them, a GIF's frames): one picture goes on
+  // as it is, over the frames of the picture it lands on, else one frame (a GIF its own timing)
+  window.onTrailPlace=function(list, frame){ trailStatus(""); if(!list||!list.length) return; const f=Math.max(0, frame|0);
+    if(list.length===1) edPlacePictures(list, f, list[0].frames?"gif":"one", ED.placeLayer); else edPlacePop(list, f); };
+  function edPlacePop(list, frame){
+    document.querySelectorAll(".place-pop").forEach(x=>x.remove());
+    const timed=list.some(p=>p.frames), was=prefGet("peptide.place.each")||(timed?"gif":"2"); let each=was==="gif"&&!timed?"2":was;
+    const pop=document.createElement("div"); pop.className="ctx place-pop";
+    const draw=()=>{ const opt=(v, t)=>"<button class='inj-scope"+(String(each)===v?" on":"")+"' data-v='"+v+"'>"+t+"</button>";
+      pop.innerHTML="<div class='ttl'>"+list.length+" picture"+(list.length===1?"":"s")+"</div><div class='place-row'><span class='inj-scopes' data-place>"
+        +(timed?opt("gif", "GIF timing"):"")+["1","2","3","4"].map(v=>opt(v, v)).join("")+"</span><input class='l-input place-n' type='number' min='1' max='600' value='"+(each==="gif"?"":each)+"' placeholder='n' title='Frames each'></div>"
+        +"<div class='place-row end'><button class='inj-act quiet' data-act='no'>Cancel</button><button class='inj-act primary' data-act='go'>Place</button></div>";
+      pop.querySelectorAll("[data-place] button").forEach(b=>b.onclick=()=>{ each=b.dataset.v; draw(); });
+      const n=pop.querySelector(".place-n"); n.oninput=()=>{ const v=parseInt(n.value, 10); if(v>0){ each=String(v); pop.querySelectorAll("[data-place] button").forEach(b=>b.classList.toggle("on", b.dataset.v===each)); } };
+      n.onkeydown=e=>{ if(e.key==="Enter") go(); if(e.key==="Escape") pop.remove(); };
+      pop.querySelector("[data-act=no]").onclick=()=>pop.remove(); pop.querySelector("[data-act=go]").onclick=go; segSoon(); };
+    const go=()=>{ pop.remove(); prefSet("peptide.place.each", each); edPlacePictures(list, frame, each==="gif"?"gif":Math.max(1, parseInt(each, 10)||1), ED.placeLayer); };
+    draw(); document.body.appendChild(pop);
+    // (measured at its own size: it opens scaled, and a scaled box would let it run off the window)
+    const at=ED.placeAt, r={ width:pop.offsetWidth, height:pop.offsetHeight }, x=at?at.x:innerWidth/2-r.width/2, y=at?at.y:innerHeight/2-r.height/2;
+    pop.style.left=Math.max(8, Math.min(innerWidth-r.width-8, x))+"px"; pop.style.top=Math.max(8, Math.min(innerHeight-r.height-8, y))+"px";
+    const off=e=>{ if(!pop.isConnected){ document.removeEventListener("pointerdown", off, true); return; } if(!pop.contains(e.target)){ pop.remove(); document.removeEventListener("pointerdown", off, true); } };
+    setTimeout(()=>document.addEventListener("pointerdown", off, true), 0);
+  }
+  function edPlacePictures(list, start, each, layer){
+    const now=trailNow(), d=TRAIL.data; if(!now||!now.move||!d) return; const move=now.move, onto=layer?edLayer(move, layer):null;
+    // its name: the folder the pictures share (a GIF's frames are in one named after it), else the first picture's
+    const dirs=list.map(p=>p.path.split("/").slice(-2, -1)[0]), shared=dirs.every(x=>x===dirs[0])&&list.length>1?dirs[0]:list[0].path.split("/").pop().replace(/\.[^.]+$/, "");
+    // (onto a layer: placed as what it is showing there is, so new art drops in where the old was)
+    const there=onto&&edKeyAt(onto, start), like=(there&&there.symbol&&JSON.parse(JSON.stringify(there.symbol)))||edBoxLike({ type:"IMAGE", kind:null, keyframes:[] })||{ alpha:1, pivotX:0, pivotY:0, pluginMetadata:{}, rotation:0, scaleX:1, scaleY:1, type:"IMAGE" };
+    const keys=[]; if(start>0) keys.push({ id:edUid(), start:0, length:start, symbol:null, name:null, code:null, tweened:false });
+    const one=there&&there.symbol?there.start+there.length-start:1, len=p=>each==="gif"?(p.frames||1):each==="one"?one:each;
+    const syms=list.map(p=>{ const y=JSON.parse(JSON.stringify(like)); y.$id=edUid(); y.imageAsset=p.guid; y.x=0; y.y=0; keys.push({ id:edUid(), start:0, length:len(p), symbol:y, name:null, code:null, tweened:false }); return y; });
+    let left=list.length;
+    list.forEach((p, i)=>{ const im=new Image(); im.onload=im.onerror=()=>{
+        if(im.naturalWidth){ (TRAIL.raw=TRAIL.raw||{})[p.guid]=im; TRAIL.imgs[p.guid]=im; (d.images=d.images||{})[p.guid]=p.url; (d.imageEntity=d.imageEntity||{})[p.guid]=move.entity; palTint(p.guid);
+          const y=syms[i], sx=Math.abs(y.scaleX==null?1:y.scaleX), sy=Math.abs(y.scaleY==null?1:y.scaleY); if(!(there&&there.symbol)){ y.x=Math.round(-im.naturalWidth*sx/2*100)/100; y.y=Math.round(-im.naturalHeight*sy*100)/100; } }
+        if(--left) return;
+        if(onto){ edTouch(now); const ks=keys.filter(k=>k.symbol); edLayOver(onto, start, ks); ED.sel={ kind:"layer", id:onto.id }; ED.keys={}; ks.forEach(k=>{ ED.keys[k.id]=1; });
+          edShaped(now); trailSeek(start+1); trailVars(); trailLanes(); histMark(); return; }
+        edTouch(now); let name=shared, n=2; while(move.layers.some(l=>l.name===name)) name=shared+" "+(n++);
+        const l={ id:edUid(), name:name, type:"IMAGE", kind:null, hidden:false, locked:false, keyframes:keys }; move.layers.push(l);
+        ED.sel={ kind:"layer", id:l.id }; ED.keys={}; keys.forEach(k=>{ if(k.symbol) ED.keys[k.id]=1; });
+        edShaped(now); trailSeek(start+1); trailVars(); trailLanes(); histMark(); };
+      im.src=p.url; });
+  }
+  // the sounds an animation plays: each `AudioClip.play` of content named in quotes in a frame script, on the frame its keyframe starts.
+  // one inside a condition plays only when the code says, so it shows but is not moved from here
+  // a line that plays a sound, in each language a frame script can be in: Fraymakers' plain api, and an SSF2 package's
+  const SND={ hscript:{ word:"AudioClip.play", re:/AudioClip\.play\([^;\n]*?getContent\(\s*["']([^"']+)["']/g, line:id=>"AudioClip.play(self.getResource().getContent(\""+id+"\"));" },
+    as3:{ word:"playSound", re:/\bself\.playSound\(\s*["']([^"']+)["']/g, line:id=>"self.playSound(\""+id+"\");" } };
+  function sndLang(l){ return SND[(l&&l.language)||"hscript"]||SND.hscript; }
+  // the language a new frame script layer is written in: a project kept as an SSF2 package runs its clips' ActionScript
+  function edScriptLang(){ return TRAIL.data&&TRAIL.data.native==="ssf2"?"as3":null; }
+  function sndClips(move){
+    const out=[]; (move.layers||[]).forEach(l=>{ if(l.type!=="FRAME_SCRIPT") return; const S=sndLang(l); l.keyframes.forEach(k=>{ const code=String(k.code||""), plain=sndOf(code, l); let m; const re=new RegExp(S.re.source, "g");
+      const seen={}; while((m=re.exec(code.replace(/\/\/[^\n]*/g, "")))){ const id=m[1], n=(seen[id]=(seen[id]||0)+1); out.push({ id:id, layer:l, key:k, start:k.start, fixed:plain.filter(x=>x===id).length<n||l.locked, hidden:l.hidden }); } }); });
+    return out;
+  }
+  function sndInfo(id){ const p=sndPath(id); if(!p) return null; ED.sndInfo=ED.sndInfo||{}; if(ED.sndInfo[p]) return ED.sndInfo[p]; ED.snd=ED.snd||{};
+    if(ED.snd[p]!=="asked"){ ED.snd[p]="asked"; ipcSend("@@trail:file:"+JSON.stringify({ project:TRAIL.data.path, path:p })); } return null; }
+  // a line that plays it, in the plain Fraymakers api: the editor works on any project, so it assumes nothing the converter writes
+  function sndLine(now, id, l){ return sndLang(l||{ language:edScriptLang() }).line(id); }
+  function edKeyAtFrame(l, f){      // the keyframe on this lane that starts on frame f (0-based), cutting the one it falls in (and growing the lane to reach it)
+    const end=l.keyframes.reduce((t, k)=>t+k.length, 0); if(f>=end){ l.keyframes[l.keyframes.length-1].length+=f-end+1; }
+    let at=0; for(let i=0;i<l.keyframes.length;i++){ const k=l.keyframes[i]; k.start=at; if(f>=at&&f<at+k.length){ if(f===at) return k;
+        const made={ id:edUid(), start:f, length:at+k.length-f, symbol:null, name:l.type==="LABEL"?"":null, code:l.type==="FRAME_SCRIPT"?"":null, tweened:l.type==="FRAME_SCRIPT"||l.type==="LABEL"?null:false };
+        k.length=f-at; l.keyframes.splice(i+1, 0, made); return made; } at+=k.length; }
+    return l.keyframes[l.keyframes.length-1];
+  }
+  function edSoundAdd(id, f, quiet, layer){
+    const now=trailNow(); if(!now||!now.move||!id) return; edTouch(now); let l=(layer&&now.move.layers.find(x=>x.id===layer&&x.type==="FRAME_SCRIPT"&&!x.locked))||now.move.layers.find(x=>x.type==="FRAME_SCRIPT"&&!x.locked);
+    if(!l){ l={ id:edUid(), name:"Scripts", type:"FRAME_SCRIPT", kind:null, hidden:false, locked:false, language:edScriptLang(), keyframes:[{ id:edUid(), start:0, length:Math.max(1, now.move.total||1), symbol:null, name:null, code:"", tweened:null }] }; now.move.layers.push(l); }
+    const k=edKeyAtFrame(l, Math.max(0, f)), code=String(k.code||""); k.code=(code&&!/\n$/.test(code)?code+"\n":code)+sndLine(now, id, l)+"\n";
+    edShaped(now); sndInfo(id); if(!quiet){ trailLanes(); histMark(); }
+  }
+  function edSoundRemove(layerId, kfId, id, quiet){
+    const now=trailNow(), l=now&&now.move&&edLayerOf(now, layerId), k=l&&l.keyframes.find(q=>q.id===kfId); if(!k) return false; edTouch(now);
+    const lines=String(k.code||"").split("\n"), i=lines.findIndex(t=>t.indexOf(sndLang(l).word)>=0&&(t.indexOf("\""+id+"\"")>=0||t.indexOf("'"+id+"'")>=0)); if(i<0) return false; lines.splice(i, 1);
+    k.code=lines.join("\n"); const j=l.keyframes.indexOf(k); if(!k.code.trim()&&j>0){ l.keyframes[j-1].length+=k.length; l.keyframes.splice(j, 1); }
+    edShaped(now); if(!quiet){ trailLanes(); histMark(); } return true;
+  }
+  function edSoundMove(c, f){ if(c.fixed||f===c.start) return; if(edSoundRemove(c.layer.id, c.key.id, c.id, true)) edSoundAdd(c.id, f, true); trailLanes(); histMark(); }
+  function sndLaneHtml(now, at, esc){
+    const clips=sndClips(now.move), sel=ED.sndSel;
+    const blocks=clips.map((c, i)=>{ const inf=sndInfo(c.id), len=inf?Math.max(1, Math.ceil(inf.seconds*60)):4;
+      return "<div class='tv-key snd-clip"+(c.fixed?" fixed":"")+(c.hidden?" off":"")+(sel&&sel.key===c.key.id&&sel.id===c.id?" sel":"")+"' data-clip='"+i+"' style='left:"+at(c.start)+";width:"+at(len)+";' title='"+esc(c.id)+(c.fixed?" (played by its code)":"")+"'><canvas></canvas><span>"+trailEsc(c.id)+"</span></div>"; }).join("");
+    ED.clips=clips;
+    return "<div class='tv-lane snd-lane' data-sounds='1'><div class='hd'><span class='dot' style='background:var(--accent);border-radius:50%;'></span><span class='nm' title='Sounds the frame scripts play'>Sounds</span></div><div class='tv-track'>"+blocks+"</div></div>";
+  }
+  function sndLaneDraw(){ document.querySelectorAll("#trail-lanes .snd-clip").forEach(el=>{ const c=(ED.clips||[])[+el.dataset.clip], inf=c&&ED.sndInfo&&ED.sndInfo[sndPath(c.id)], cv=el.querySelector("canvas"); if(!inf||!cv) return;
+    const W=Math.max(2, Math.min(2048, el.clientWidth)), H=el.clientHeight||14, dpr=window.devicePixelRatio||1; cv.width=W*dpr; cv.height=H*dpr; cv.style.width=W+"px"; cv.style.height=H+"px";
+    const x=cv.getContext("2d"), p=inf.peaks, n=p.length/2; x.scale(dpr, dpr); x.fillStyle=tcA(.55);
+    for(let i=0;i<W;i++){ const i0=Math.floor(i/W*n), i1=Math.max(i0+1, Math.floor((i+1)/W*n)); let lo=0, hi=0; for(let j=i0;j<i1&&j<n;j++){ lo=Math.min(lo, p[j*2]); hi=Math.max(hi, p[j*2+1]); } x.fillRect(i, H/2-hi*(H/2-1), 1, Math.max(.5, (hi-lo)*(H/2-1))); } }); }
+  function sndClipDown(e, clipEl, box, N){       // a clip: pressed it is picked and the playhead goes to it; dragged it moves to another frame
+    const c=(ED.clips||[])[+clipEl.dataset.clip]; if(!c) return; ED.sndSel={ key:c.key.id, layer:c.layer.id, id:c.id }; ED.keys={}; trailSeek(c.start+1);
+    document.querySelectorAll("#trail-lanes .snd-clip").forEach(x=>x.classList.toggle("sel", x===clipEl)); if(c.fixed) return;
+    const track=clipEl.parentNode, r=track.getBoundingClientRect(), cw=r.width/N, x0=e.clientX, from=c.start; let to=from;
+    try{ box.setPointerCapture(e.pointerId); }catch(x){}
+    box.onpointermove=ev=>{ to=Math.max(0, from+Math.round((ev.clientX-x0)/cw)); clipEl.style.left="calc(var(--cw) * "+to+")"; };
+    box.onpointerup=box.onpointercancel=()=>{ box.onpointermove=box.onpointerup=box.onpointercancel=null; if(to!==from) edSoundMove(c, to); };
+  }
+  // dragging from the library: a picture, a folder of pictures (a GIF's frames), or a sound
+  function libDragPaths(node){
+    const d=TRAIL.data; if(!d||!node) return null; const path=node.dataset.path, kind=node.dataset.kind;
+    if(kind==="picture") return { kind:"picture", paths:[path] };
+    if(kind==="sound"){ const f=(d.files||[]).find(x=>x.path===path); return f&&f.id?{ kind:"sound", id:f.id }:null; }
+    if(node.dataset.clip) return { kind:"clip", name:node.dataset.clip, path:path };
+    if(node.classList.contains("tv-folder")){ const list=(d.files||[]).filter(f=>f.kind==="picture"&&f.path.indexOf(path+"/")===0&&f.path.indexOf("/", path.length+1)<0).map(f=>f.path).sort((a, b)=>a.localeCompare(b, undefined, { numeric:true }));
+      return list.length?{ kind:"picture", paths:list }:null; }
+    return null;
+  }
+  // where on the timeline a point falls (the frame, 0-based), or null when it is not over it
+  function laneFrameAt(x, y){
+    const box=$("trail-lanes"); if(!box) return null; const r=box.getBoundingClientRect(); if(x<r.left||x>r.right||y<r.top||y>r.bottom) return null;
+    const track=box.querySelector(".tv-lane .tv-track"); if(!track) return 0; const t=track.getBoundingClientRect(), N=Math.max(1, TRAIL.lanesN||1);
+    return Math.max(0, Math.floor((x-t.left)/(t.width/N)));
+  }
+  function dropOn(x, y){            // what a drop at this point lands on: the timeline at a frame, the stage (at the playhead), the library, or nothing
+    const f=laneFrameAt(x, y); if(f!=null) return { where:"timeline", frame:f };
+    const el=document.elementFromPoint(x, y); if(!el) return null;
+    if(el.closest("#trail-stage, .tv-stage")) return { where:"timeline", frame:Math.max(0, TRAIL.frame-1), stage:true };
+    const lib=el.closest("#trail-tree, .tv-lib"); if(lib){ const n=el.closest(".tv-folder, .tv-file"), p=n?(n.classList.contains("tv-file")?n.dataset.path.split("/").slice(0, -1).join("/"):n.dataset.path):"library"; return { where:"library", into:n&&!n.classList.contains("tv-sec")?p:"library" }; }
+    return null;
+  }
+  function dropMark(at){            // the line on the timeline where a drop would go
+    let m=$("drop-head"); const box=$("trail-lanes"); if(!at||at.where!=="timeline"||!box){ if(m) m.remove(); return; }
+    if(!m){ m=document.createElement("div"); m.id="drop-head"; m.className="tv-head drop-head"; box.appendChild(m); } m.style.setProperty("--at", at.frame);
+  }
+  // (onto a layer that takes it: on that layer from that frame, in place of what is there; elsewhere on the timeline or the
+  // stage, a picture gets a layer of its own; a sound elsewhere on the timeline goes in the first script layer)
+  function libDrop(data, at, pt, layer){
+    if(!at||at.where!=="timeline"||!data) return; const now=trailNow(); if(!now||!now.move||TRAIL.view) return;
+    if(data.kind==="sound") edSoundAdd(data.id, at.frame, false, layer); else if(data.kind==="picture") edPlaceAsk(data.paths, at.frame, pt, layer);
+    else if(data.kind==="clip"){ TRAIL.clipThen={ path:data.path, frame:at.frame, pt:pt, layer:layer }; libOp({ op:"clip", name:data.name }); }      // (placed once it is in)
+  }
+  // a file of the library dragged rides in a drop of glass: over the timeline the frame it would go on opens as a pool on
+  // the lane under it, over the stage it goes on at the playhead where it is let go; anywhere else it flows back
+  document.addEventListener("pointerdown", e=>{ const n=e.button===0&&e.target.closest&&e.target.closest("#trail-tree .tv-file, #trail-tree .tv-folder:not(.tv-sec)"), data=n&&libDragPaths(n); if(!data) return;
+    lqPress(e, ev=>lqLift(n, ev, { r:6, stale:()=>[],
+      aim:(x, y)=>{ const into=data.kind==="sound"?hxDropLine(x, y):null; if(into){ dropMark(null); return { rect:()=>into.rect, k:30, hx:into.line }; }
+        const at=dropOn(x, y), lane=at&&at.where==="timeline"?laneAt(y):null, layer=lane&&libTakes(data, lane);
+        // (a sound plays from a script: it goes in on the timeline's Sounds lane or a script layer, or into the script being edited)
+        if(!at||at.where!=="timeline"||(lane&&!layer)||(data.kind==="sound"&&at.stage)){ dropMark(null); return null; } dropMark(at); const c=lane?laneCell(x, y, at.frame):null;
+        return { rect:()=>c||{ left:x-22, top:y-12, width:44, height:24 }, k:c?30:0, at:at, pt:{ x:x, y:y }, layer:layer===true?null:layer }; },
+      drop:t=>{ dropMark(null); if(t.hx!=null) hxSoundPut(data.id, t.hx); else libDrop(data, t.at, t.pt, t.layer); }, back:()=>dropMark(null) })); });
+  // the line of the open script a drop at this point goes before, and where that is on the screen: only for a script a
+  // line of code can go in (a frame script or a script file, not a trail's entry or one in another language)
+  function hxDropLine(x, y){
+    const ed=$("hx-ed"), ta=hxEls().ta, key=TRAIL.data?trailCodeKeyOf():""; if(!TRAIL.codeOn||!peerOwns("script")||!ed||!ta||ed.style.display==="none"||!HX.on) return null;
+    if(!(key.indexOf("frame:")===0||key.indexOf("file:")===0)) return null; const r=ta.getBoundingClientRect(); if(x<r.left||x>r.right||y<r.top||y>r.bottom) return null;
+    const lines=(HX.starts||[0]).length, n=Math.max(0, Math.min(lines, Math.round((y-r.top-10+ta.scrollTop)/HX.LH))), top=r.top+10+n*HX.LH-ta.scrollTop;
+    return { line:n, rect:{ left:r.left+8, top:Math.max(r.top, Math.min(r.bottom-4, top-2)), width:Math.max(20, r.width-16), height:4 } };
+  }
+  function hxSoundPut(id, n){
+    const ta=hxEls().ta; if(!ta) return; const src=ta.value, starts=HX.starts||[0], at=n<starts.length?starts[n]:src.length;
+    const near=src.slice(starts[Math.min(n, starts.length-1)]||0).match(/^[ \t]*/)[0], before=at>0&&src[at-1]!=="\n"?"\n":"";
+    hxPut(ta, at, at, before+near+sndLine(trailNow(), id, { language:HX.lang })+(at<src.length?"\n":"")); sndInfo(id);
+  }
+  // the lane of the timeline at a height, if any
+  function laneAt(y){ const box=$("trail-lanes"); return box?Array.from(box.querySelectorAll(".tv-lane")).find(l=>{ const b=l.getBoundingClientRect(); return y>=b.top&&y<=b.bottom; })||null:null; }
+  // does this lane take this thing from the library: a picture (or a clip's pictures) an image layer, a sound the Sounds
+  // lane or a script layer (it plays from its frame's code). the layer's id when it does, true for the Sounds lane
+  function libTakes(data, lane){
+    if(lane.dataset.sounds) return data.kind==="sound"?true:null; const now=trailNow(), l=lane.dataset.layer&&now&&now.move&&edLayer(now.move, lane.dataset.layer); if(!l||l.locked) return null;
+    if(data.kind==="sound") return l.type==="FRAME_SCRIPT"?l.id:null; return l.type==="IMAGE"?l.id:null;
+  }
+  // the cell of the lane under a point, at a frame (where a thing dropped there would go)
+  function laneCell(x, y, f){ const box=$("trail-lanes"); if(!box) return null; const lane=Array.from(box.querySelectorAll(".tv-lane")).find(l=>{ const b=l.getBoundingClientRect(); return y>=b.top&&y<=b.bottom; }), tr=lane&&lane.querySelector(".tv-track"); if(!tr) return null;
+    const t=tr.getBoundingClientRect(), l=lane.getBoundingClientRect(), N=Math.max(1, TRAIL.lanesN||1), cw=t.width/N; return { left:t.left+f*cw, top:l.top+2, width:Math.max(cw, 8), height:Math.max(8, l.height-4) }; }
+  // files from the desktop: into the library (the folder they fell on, else each to its kind's), and when they fell on the
+  // timeline or the stage, onto it too once the library has them
+  function dropPoint(x, y){ const k=APP_MAC?1:1/(window.devicePixelRatio||1); return { x:x*k, y:y*k }; }
+  const convOn=()=>$("screen-convert").classList.contains("active");
+  window.onFilesOver=function(x, y){ const cd=$("c-drop"); if(cd) cd.classList.toggle("over", x!=null&&convOn()); if(x==null){ dropMark(null); return; } const p=dropPoint(x, y); dropMark(TRAIL.data?dropOn(p.x, p.y):null); };
+  window.onFilesDropped=function(paths, x, y){
+    if(convOn()){ const cd=$("c-drop"); cd.classList.remove("over"); if(paths&&paths.length){ $("c-input").value=paths[0]; convDropShow(); } return; }
+    if($("screen-console").classList.contains("active")){ if(paths&&paths.length) batchRun(paths[0]); return; }
+    dropMark(null); const d=TRAIL.data; if(!d||!paths||!paths.length||!$("screen-trail").classList.contains("active")) return; const p=dropPoint(x, y), at=dropOn(p.x, p.y)||{ where:"library", into:"library" };
+    if(at.where==="timeline"&&trailNow()&&trailNow().move&&!TRAIL.view) ED.dropWant={ paths:paths, frame:at.frame, pt:p, stage:!!at.stage, before:new Set((d.files||[]).map(f=>f.path)) };
+    libOp({ op:"import", into:at.where==="library"?at.into:"library", files:paths });
+  };
+  function dropWantNow(){           // after a drop on the timeline was brought in: the files it made go on at the frame it fell on
+    const w=ED.dropWant, d=TRAIL.data; if(!w||!d) return; ED.dropWant=null; const fresh=(d.files||[]).filter(f=>!w.before.has(f.path)); if(!fresh.length) return;
+    const pics=[], snds=[];
+    w.paths.forEach(src=>{ const name=src.split(/[\\/]/).pop(), stem=name.replace(/\.[^.]+$/, ""), ext=(name.split(".").pop()||"").toLowerCase();
+      if(ext==="gif") fresh.filter(f=>f.kind==="picture"&&f.path.split("/").slice(-2, -1)[0]===stem.replace(/[^A-Za-z0-9_-]/g, "")).map(f=>f.path).sort((a, b)=>a.localeCompare(b, undefined, { numeric:true })).forEach(q=>pics.push(q));
+      else { const f=fresh.find(q=>q.path.split("/").pop().replace(/\.[^.]+$/, "")===stem&&(q.kind==="picture"||q.kind==="sound")); if(f&&f.kind==="picture") pics.push(f.path); if(f&&f.kind==="sound"&&f.id) snds.push(f.id); } });
+    if(!w.stage) snds.forEach((id, i)=>edSoundAdd(id, w.frame, i<snds.length-1)); if(pics.length) edPlaceAsk(pics, w.frame, w.pt);
+  }
+  // the animations of the entity that is open in the library (the fighter's own, to begin with)
+  function trailLibrary(){
+    const d=TRAIL.data, box=$("trail-lib"); if(!d||!box) return; const want=($("trail-anim-find").value||"").trim().toLowerCase(), now=trailNow(), count={};
+    const stem=TRAIL.entityOpen||TRAIL.home, home=stem===TRAIL.home, entity=(d.entities||[]).find(e=>e.file===stem), key=n=>home?n:stem+"::"+n;
+    $("trail-lib-of").textContent=stem&&!home?stem:"";
+    if(home) (d.entries||[]).forEach((e, i)=>{ if(!entryGone(i)) count[e.move]=(count[e.move]||0)+1; });
+    const names=((entity&&entity.animations)||[]).slice(); Object.keys(count).forEach(n=>{ if(names.indexOf(n)<0) names.unshift(n); });
+    const show=names.filter(n=>!want||n.toLowerCase().indexOf(want)>=0), item=n=>
+      "<button class='tv-item"+(now&&now.name===key(n)?" on":"")+"' data-name=\""+trailEsc(n).replace(/"/g,"&quot;")+"\" onclick='edOpenAnim(TRAIL.entityOpen||TRAIL.home, this.dataset.name)'><span class='nm'>"+trailEsc(n)+"</span>"+"</button>";
+    // the ones with trails first, then all of them in the entity's own order
+    const withTrails=show.filter(n=>count[n]), was=box.scrollTop;
+    box.innerHTML=(withTrails.length?"<div class='l-label' style='margin:6px 4px;'>With trails</div>"+withTrails.map(item).join("")+"<div class='l-label' style='margin:14px 4px 6px;'>All animations</div>":"")+show.map(item).join("")
+      ||"<div class='tv-sub' style='margin:6px 8px;'>"+(names.length?"no animation by that name":"this entity has no animations")+"</div>";
+    box.scrollTop=was; if(TRAIL.libRose!==(TRAIL.data&&TRAIL.data.path)+"|"+stem){ TRAIL.libRose=(TRAIL.data&&TRAIL.data.path)+"|"+stem; stagger(box, ".tv-item"); }
+    // what is open stays in sight, but the list is not moved under a hand that is scrolling it
+    const on=box.querySelector(".tv-item.on"); if(on&&TRAIL.libShown!==(now&&now.name)){ TRAIL.libShown=now&&now.name; const r=on.getBoundingClientRect(), o=box.getBoundingClientRect(); if(r.top<o.top||r.bottom>o.bottom) on.scrollIntoView({ block:"nearest" }); }
+  }
+  // an animation of an entity: the fighter's own go by their plain names (a trail is listed under one); another
+  // entity's by `Entity::animation`. one not read yet is asked for, and opens when it comes
+  // the animation of each entity last looked at, kept per project: an entity opens at it (else at its first), at the
+  // stage's own zoom with its origin in the middle
+  function edAnimsKept(){ try{ return JSON.parse(prefGet("peptide.editor.lastAnim")||"{}")||{}; }catch(x){ return {}; } }
+  function edAnimKeep(stem, name){ const d=TRAIL.data; if(!d||!stem||!name) return; const k=d.path+"|"+stem; if(edAnimKeep.was===k+"|"+name) return; edAnimKeep.was=k+"|"+name; const m=edAnimsKept(); m[k]=name; prefSet("peptide.editor.lastAnim", JSON.stringify(m)); }
+  function edOpenLast(stem){
+    const d=TRAIL.data, e=d&&(d.entities||[]).find(x=>x.file===stem), list=(e&&e.animations)||[]; if(!list.length) return false;
+    const last=edAnimsKept()[d.path+"|"+stem]; TRAIL.originWant=true; TRAIL.panX=TRAIL.panY=0; zoomSet("stage", 100); edOpenAnim(stem, list.indexOf(last)>=0?last:list[0]); return true;
+  }
+  function edOpenAnim(stem, name){
+    if(dkCompactMode()){ PH.view="edit"; if(DKC.detent==="full") DKC.detent="half"; requestAnimationFrame(()=>dkLay()); }      // (a phone: the animation picked from the list opens, the timeline down to half)
+    fileClose();
+    const d=TRAIL.data; if(!d) return; const home=stem===TRAIL.home, key=home?name:stem+"::"+name;
+    if(home){ const i=(d.entries||[]).findIndex((e, j)=>e.move===name&&!entryGone(j)); if(i>=0){ trailPick(i); return; } }
+    TRAIL.anim=key; TRAIL.frame=1; ED.sel=null;
+    if(d.moves[key]){ trailDraw(); if(TRAIL.gameOn) trailGame(); return; }
+    const ask=stem+"::"+name; if(TRAIL.also.indexOf(ask)<0) TRAIL.also.push(ask);
+    trailStatus("reading "+name+"…"); ipcSend("@@trail:reload:"+JSON.stringify({ project:d.path, also:TRAIL.also }));
+  }
+  // ── trails added here: an entry on the end of the list that is only on this page until it is saved. it is an
+  // unsaved edit like any other, so it draws, takes settings and shows in the code panel like a listed one
+  function trailPutAdded(text){
+    const d=TRAIL.data, own=trailFields(text), get=k=>{ const p=own.find(x=>x[0]===k); return p?p[1].replace(/["']/g,""):null; }, i=d.entries.length;
+    d.entries.push({ index:i, text:"", move:get("move")||"", mode:get("mode"), modeText:(d.modeTexts||{})[get("mode")]||null, front:null, back:null, frames:null, settings:[], notes:[], added:true });
+    TRAIL.edits["entry:"+i]=text; return i;
+  }
+  function trailAddedNow(){ const d=TRAIL.data; return d?(d.entries||[]).map((e,i)=>e.added&&TRAIL.edits["entry:"+i]?{ move:e.move, text:TRAIL.edits["entry:"+i] }:null).filter(x=>x):[]; }
+  function trailAdd(front){
+    const d=TRAIL.data, now=trailNow(); if(!d||!now||!now.name||!now.move) return; const mode=(d.modes||[])[0];      // (the first mode; the list on the right changes it)
+    const from=typeof front==="string"&&front?", frontBox: CollisionBoxType."+front:"";      // (asked for on a box: the trail reads that kind)
+    const i=trailPutAdded("{ move: "+JSON.stringify(now.name)+(mode?", mode: "+JSON.stringify(mode):"")+from+" }");
+    TRAIL.anim=null; TRAIL.entry=i; TRAIL.frame=1; TRAIL.sims={}; trailFillPickers(); trailCodeFill(); trailDraw(); if(TRAIL.gameOn) trailGame();
+    trailStatus("");
+  }
+  // ── TRAIL LAYERS. a trail goes on an animation as a layer of its own: its entry in the project's trail list, shown as a
+  // folder holding the custom box layers it draws from. custom boxes are for anything (a converted fighter keeps its item
+  // boxes on them), so a new trail takes a kind nothing else on the entity uses, and only the kinds it reads go in it
+  const CUSTOM_KINDS=["CUSTOM_BOX_A","CUSTOM_BOX_B","CUSTOM_BOX_C"];
+  function trailKitWhyNot(){ const d=TRAIL.data; if(!d) return "no project"; if(!d.controller) return "this project has no trail kit"; if(!d.script) return "no script in this project lists trails";
+    const now=trailNow(); if(now&&now.name&&now.move&&now.move.entity!==TRAIL.home) return "trails go on the fighter's own animations"; return ""; }
+  function entryGone(i){ return TRAIL.edits["entry:"+i]===""; }        // (a listed trail taken out: Save takes it out of the list)
+  function trailBoxName(k){ const i=CUSTOM_KINDS.map(trailBoxKey).indexOf(k); return i<0?k:"Custom Box "+"ABC"[i]; }
+  // the custom box kinds something other than a trail uses on an entity, each with how many animations use it so: a kind
+  // a layer has on an animation where no trail reads it. an animation open here is taken as it is now, unsaved layers and all
+  function trailBoxesTaken(entity){
+    const d=TRAIL.data, ent=(d.entities||[]).find(e=>e.file===entity), use=Object.assign({}, (ent&&ent.customBoxes)||{}), taken={};
+    Object.keys(d.moves||{}).forEach(key=>{ const m=d.moves[key]; if(m&&m.entity===entity){ const name=key.split("::").pop(); if(!use[name]) use[name]=[]; } });
+    Object.keys(use).forEach(name=>{
+      const key=entity===TRAIL.home?name:entity+"::"+name, move=d.moves[key], reads={};
+      const kinds=move?(move.layers||[]).filter(l=>l.type==="COLLISION_BOX"&&l.kind&&l.kind.indexOf("CUSTOM")===0).map(l=>l.kind):use[name];
+      if(entity===TRAIL.home) trailsOn(name).forEach(t=>{ if(t.live.front) reads[t.live.front]=1; if(t.live.back) reads[t.live.back]=1; });
+      kinds.map(trailBoxKey).filter((k, i, a)=>a.indexOf(k)===i).forEach(k=>{ if(!reads[k]) taken[k]=(taken[k]||0)+1; }); });
+    return taken;
+  }
+  // a kind free for a trail on the open animation: nothing else on the entity uses it and no other trail here reads it
+  function trailBoxFree(now, but){ const taken=trailBoxesTaken(now.move.entity), mine={}; edTrails(now).forEach(t=>{ if(t.i===but) return; if(t.live.front) mine[t.live.front]=1; if(t.live.back) mine[t.live.back]=1; });
+    return k=>!!k&&!taken[k]&&!mine[k]; }
+  function trailBoxLayer(kind){ const now=trailNow(), l0=now.move.layers.length; edLayerAdd("COLLISION_BOX", CUSTOM_KINDS[CUSTOM_KINDS.map(trailBoxKey).indexOf(kind)]); const l=now.move.layers[l0]; return l||null; }
+  function trailLayerAdd(){
+    const why=trailKitWhyNot(), d=TRAIL.data, now=trailNow(); if(why){ trailStatus(why); return; } if(!now||!now.move) return;
+    const free=trailBoxFree(now), keys=CUSTOM_KINDS.map(trailBoxKey), mode=(d.modes||[])[0], base="{ move: "+JSON.stringify(now.name)+(mode?", mode: "+JSON.stringify(mode):""), def=trailBoxesOf(base+" }");
+    const front=free(def.front)?def.front:keys.find(free); if(!front){ trailStatus("every custom box is in use on this fighter: there is none left for a trail"); return; }
+    // (behind: its own kind when that one is free, else its front box again, so it never draws from a box that is something else's)
+    const back=def.back&&def.back!==front&&free(def.back)?def.back:front, more=[];
+    if(front!==def.front) more.push("frontBox: CollisionBoxType."+front); if(back!==def.back) more.push("backBox: CollisionBoxType."+back);
+    const layer=trailBoxLayer(front); if(layer) layer.name="trail box";
+    const i=trailPutAdded(base+(more.length?", "+more.join(", "):"")+" }"); ED.open[i]=true;
+    TRAIL.anim=null; TRAIL.entry=i; ED.sel={ kind:"trail", entry:i }; TRAIL.sims={}; trailFillPickers(); trailCodeFill(); trailDraw(); trailLanes(); if(TRAIL.gameOn) trailGame(); histMark(); trailStatus("");
+  }
+  function trailBehindFree(i){ const now=trailNow(); if(!now||!now.move||!TRAIL.data.entries[i]) return null; const t=edTrails(now).find(x=>x.i===i); if(!t) return null;
+    const has=k=>now.move.layers.some(l=>l.type==="COLLISION_BOX"&&l.kind&&trailBoxKey(l.kind)===k); if(t.live.back&&t.live.back!==t.live.front&&!has(t.live.back)) return t.live.back;
+    if(t.live.back&&t.live.back!==t.live.front) return null; const free=trailBoxFree(now, i); return CUSTOM_KINDS.map(trailBoxKey).find(k=>k!==t.live.front&&free(k))||null; }
+  function trailBehindAdd(i){ const k=trailBehindFree(i); if(!k) return; const now=trailNow(), t=edTrails(now).find(x=>x.i===i), layer=trailBoxLayer(k); if(layer) layer.name="trail box behind";
+    if(t.live.back!==k){ if(TRAIL.entry!==i){ TRAIL.anim=null; TRAIL.entry=i; } trailSetVar("backBox", "CollisionBoxType."+k); } ED.open[i]=true; ED.sel={ kind:"trail", entry:i }; trailVars(); trailLanes(); histMark(); }
+  // deleting the layer takes the trail out (a new one at once, a listed one from its list on Save) and the boxes in it with it
+  function trailLayerRemove(i){
+    const d=TRAIL.data, now=trailNow(), e=d&&d.entries[i]; if(!e||!now||!now.move) return; const t=edTrails(now).find(x=>x.i===i), taken=trailBoxesTaken(now.move.entity);
+    const others={}; edTrails(now).forEach(x=>{ if(x.i!==i){ others[x.live.front]=1; others[x.live.back]=1; } });
+    const mine=t?[t.live.front, t.live.back].filter(k=>k&&!taken[k]&&!others[k]):[]; const kids=now.move.layers.filter(l=>l.type==="COLLISION_BOX"&&l.kind&&mine.indexOf(trailBoxKey(l.kind))>=0);
+    if(kids.length){ edTouch(now); now.move.layers=now.move.layers.filter(l=>kids.indexOf(l)<0); edShaped(now); }
+    if(e.added){ TRAIL.entry=i; trailRemoveAdded(); } else { TRAIL.edits["entry:"+i]=""; TRAIL.sims={}; ED.sel=null; TRAIL.anim=e.move; trailFillPickers(); trailCodeFill(); trailDraw(); }
+    trailLanes(); trailSaveShow(); histMark();
+  }
+  function trailRemoveAdded(){
+    const d=TRAIL.data, e=d&&d.entries[TRAIL.entry]; if(!e||!e.added) return; const name=e.move;
+    // (it is the last thing on the list or among the last: the ones after it move up one)
+    for(let i=TRAIL.entry;i<d.entries.length-1;i++){ TRAIL.edits["entry:"+i]=TRAIL.edits["entry:"+(i+1)]; } delete TRAIL.edits["entry:"+(d.entries.length-1)];
+    d.entries.splice(TRAIL.entry,1); TRAIL.sims={}; TRAIL.entry=0; trailFillPickers(); trailPickAnim(name);
+  }
+  // the box types a trail draws from, worked out from its text as it is now (so a changed or new entry shows its own)
+  function trailBoxesOf(text){
+    const d=TRAIL.data, own=trailFields(text), defs=(d.defaults||[]).map(x=>[x.key, x.value]), find=(list,k)=>{ const p=list.find(x=>x[0]===k); return p?p[1]:undefined; };
+    const modeName=String(find(own,"mode")||find(defs,"mode")||"").replace(/["']/g,""), mode=trailFields((d.modeTexts||{})[modeName]||"{}"), falls=d.fallbacks||{};
+    const of=k=>{ const v=find(own,k)!==undefined?find(own,k):(find(defs,k)!==undefined?find(defs,k):(find(mode,k)!==undefined?find(mode,k):falls[k])); return v?trailBoxKey(v):null; };
+    return { front:of("frontBox"), back:of("backBox") };
+  }
+  // ── Save and Export: every change made here (settings typed, entries and scripts edited, trails added) goes into
+  // the project's own files in one go; Export then builds the character's package, as Publish does
+  // ── UNDO AND REDO. every change made here is one of two things: text that differs from a file's (a trail's entry, a
+  // script), or a field of a layer, keyframe or box set to something else. a step back is both of those as they were
+  // one change ago; the files are not touched until Save
+  const HIST = { stack:[], at:-1 };
+  function histNow(){ return JSON.stringify({ edits:TRAIL.edits||{}, ops:ED.ops||{}, shapes:edShapesNow(), tops:ED.tops||{} }); }
+  function histStart(){ HIST.stack=[histNow()]; HIST.at=0; histShow(); }
+  function histMark(){              // (after anything is done: if it changed something, that is a step)
+    if(!TRAIL.data||PEER.pane||HIST.at<0) return; const now=histNow(); if(now===HIST.stack[HIST.at]) return;
+    HIST.stack.length=HIST.at+1; HIST.stack.push(now); if(HIST.stack.length>300) HIST.stack.shift(); HIST.at=HIST.stack.length-1; histShow();
+  }
+  function histShow(){ const u=$("hist-undo"), r=$("hist-redo"); if(!u) return; u.disabled=HIST.at<=0; r.disabled=HIST.at>=HIST.stack.length-1; const k=APP_MAC?"⌘":"Ctrl+";
+    u.title="Undo"+(HIST.at>0?" "+histLabel(HIST.at):"")+" ("+k+"Z)"; r.title="Redo"+(HIST.at<HIST.stack.length-1?" "+histLabel(HIST.at+1):"")+" ("+(APP_MAC?"⇧⌘Z":"Ctrl+Y")+")"; }
+  // what a step did, in a few words: read off what changed between it and the step before
+  function histLabel(i){
+    if(i<=0) return "Opened"; let a, b; try{ a=JSON.parse(HIST.stack[i-1]); b=JSON.parse(HIST.stack[i]); }catch(x){ return "Change"; }
+    const d=TRAIL.data||{}, said=[], say=t=>{ if(said.indexOf(t)<0) said.push(t); }, diff=(x, y)=>Object.keys(Object.assign({}, x||{}, y||{})).filter(k=>JSON.stringify((x||{})[k])!==JSON.stringify((y||{})[k]));
+    diff(a.ops, b.ops).forEach(k=>{ const o=(b.ops||{})[k]||(a.ops||{})[k]; say((o.move?o.move+" ":"")+String(o.field||"").replace(/([a-z])([A-Z])/g, "$1 $2").toLowerCase()); });
+    diff(a.shapes, b.shapes).forEach(k=>say(String(k).split("|").pop()+" keyframes"));
+    diff(a.edits, b.edits).forEach(k=>{ if(k.indexOf("file:")===0) say(k.slice(5).split("/").pop()); else if(k.indexOf("entry:")===0){ const e=(d.entries||[])[+k.slice(6)]; say("trail"+(e&&e.move?" for "+e.move:"")); } else say(k); });
+    diff(a.tops, b.tops).forEach(k=>say(String(k).split("/").pop()));
+    return said.length?said.slice(0, 2).join(", ")+(said.length>2?" and "+(said.length-2)+" more":""):"Change";
+  }
+  function histMenu(el){             // every step, newest first: one picked goes back (or forward) to it
+    if(!el||HIST.stack.length<2) return; const r=el.getBoundingClientRect(), items=[{ title:"History" }];
+    for(let i=HIST.stack.length-1;i>=Math.max(0, HIST.stack.length-40);i--){ const to=i; items.push({ label:histLabel(i), on:i===HIST.at, act:()=>histGo(to-HIST.at) }); }
+    setTimeout(()=>ctxOpen({ clientX:r.left, clientY:r.bottom+4 }, items), 0);
+  }
+  function histGo(to){
+    if(PEER.pane){ if(!window.__peerQuiet) peerCall("main", to<0?"histUndo":"histRedo", []); return; }
+    const d=TRAIL.data, at=HIST.at+to; if(!d||at<0||at>=HIST.stack.length) return; HIST.at=at; const snap=JSON.parse(HIST.stack[at]), fl=flipTake($("trail-lanes"));
+    edTake(snap.ops); edShapesTake(snap.shapes||{}); ED.tops=snap.tops||{};
+    // (trails added here and not yet saved are entries past the files' own: they come and go with their text)
+    const own=d.entries.filter(e=>!e.added).length; d.entries.length=own; TRAIL.edits={};
+    Object.keys(snap.edits).forEach(k=>{ if(k.indexOf("entry:")!==0||+k.slice(6)<own) TRAIL.edits[k]=snap.edits[k]; });
+    for(let i=own;snap.edits["entry:"+i]!==undefined;i++) trailPutAdded(snap.edits["entry:"+i]);
+    if(TRAIL.entry>=d.entries.length){ TRAIL.entry=Math.max(0, d.entries.length-1); }
+    TRAIL.sims={}; TRAIL.js={}; trailFillPickers(); trailCodeFill(); palRetint(); palDraw(); trailDraw(); flipPlay(fl, $("trail-lanes")); if(TRAIL.gameOn) trailGame(); histShow(); peerSoon();
+  }
+  function histUndo(){ if(HIST.held){ HIST.held=0; return; } histGo(-1); } function histRedo(){ if(HIST.held){ HIST.held=0; return; } histGo(1); }
+  ["hist-undo","hist-redo"].forEach(id=>{ const b=$(id); if(!b) return; let timer=0;      // (a press held on either shows the history too, and is not also a click)
+    b.addEventListener("pointerdown", ()=>{ HIST.held=0; clearTimeout(timer); timer=setTimeout(()=>{ HIST.held=1; histMenu(b); }, 450); });
+    ["pointerup","pointerleave"].forEach(ev=>b.addEventListener(ev, ()=>clearTimeout(timer))); });
+  function histKey(redo){           // (in a box being typed in, the keys are the typing's own undo)
+    const a=document.activeElement, typing=a&&(a.tagName==="TEXTAREA"||(a.tagName==="INPUT"&&!/^(checkbox|radio|button|range)$/.test(a.type)));
+    if(typing){ try{ document.execCommand(redo?"redo":"undo"); }catch(x){} return; } histGo(redo?1:-1);
+  }
+  ["pointerup","keyup","change"].forEach(ev=>window.addEventListener(ev, ()=>setTimeout(histMark, 0), true));
+  window.addEventListener("keydown", e=>{
+    if(!(APP_MAC?e.metaKey:e.ctrlKey)||e.altKey||!$("screen-trail").classList.contains("active")) return; const k=String(e.key||"").toLowerCase(), redo=(k==="z"&&e.shiftKey)||(k==="y"&&!APP_MAC); if(k!=="z"&&!redo) return;
+    const a=document.activeElement; if(a&&(a.tagName==="TEXTAREA"||(a.tagName==="INPUT"&&!/^(checkbox|radio|button|range)$/.test(a.type)))) return;
+    e.preventDefault(); histGo(redo?1:-1); }, true);
+  // ── NOTHING IS LOST WITHOUT ASKING. opening another project, reading the files again or closing the app with changes
+  // not yet saved asks first: save them, drop them, or stay
+  function appDirty(){ return !!TRAIL.data&&((Object.keys(TRAIL.edits||{}).length+Object.keys(ED.ops||{}).length+Object.keys(ED.shapes||{}).length+Object.keys(ED.tops||{}).length)>0||trailCodeDirty()); }
+  function appDiscardEdits(){ TRAIL.edits={}; ED.ops={}; ED.tops={}; ED.shapes={}; ED.orig={}; if(TRAIL.data){ recClear(TRAIL.data.path); trailCodeFill(); } }
+  function REC_KEY(path){ return "peptide.recovery:"+path; }
+  function recSave(){
+    if(!TRAIL.data||!appDirty()) return;
+    try{
+      const codeEl=$("trail-code-text"), codeKey=trailCodeDirty()?trailCodeKeyOf():null;
+      const snap={ ts:Date.now(), edits:TRAIL.edits, ops:ED.ops, tops:ED.tops, unrun:codeKey&&codeEl?{ key:codeKey, text:codeEl.value }:null };
+      localStorage.setItem(REC_KEY(TRAIL.data.path), JSON.stringify(snap));
+    }catch(x){}
+  }
+  function recClear(path){ if(!path) return; try{ localStorage.removeItem(REC_KEY(path)); }catch(x){} }
+  function recRestore(path){
+    try{
+      const raw=localStorage.getItem(REC_KEY(path)); if(!raw||!TRAIL.data||TRAIL.data.path!==path) return;
+      const snap=JSON.parse(raw);
+      if(snap.edits) TRAIL.edits=snap.edits;
+      if(snap.ops) ED.ops=snap.ops;
+      if(snap.tops) ED.tops=snap.tops;
+      edReapply(TRAIL.data); trailFillPickers(); trailCodeFill();
+      if(snap.unrun&&snap.unrun.key&&TRAIL.code&&trailCodeKeyOf()===snap.unrun.key&&$("trail-code-text")){
+        $("trail-code-text").value=snap.unrun.text; trailCodeNote();
+      }
+      trailDraw(); trailSaveShow(); histMark(); toast("Recovered", "ok");
+    }catch(x){}
+  }
+  setInterval(recSave, 15000);
+  function appAsk(title, text, buttons, onCancel){
+    const old=$("ask"); if(old) old.remove(); const box=document.createElement("div"); box.id="ask"; box.className="ask";
+    box.innerHTML='<div class="card"><h3></h3><p></p><div class="row"></div></div>'; box.querySelector("h3").textContent=title; box.querySelector("p").textContent=text;
+    buttons.forEach(b=>{ const el=document.createElement("button"); el.className="inj-act"+(b.primary?" primary":b.quiet?" quiet":""); el.textContent=b.label; el.onclick=()=>{ box.remove(); if(b.cancel&&onCancel) onCancel(); if(b.act) b.act(); }; box.querySelector(".row").appendChild(el); });
+    box.addEventListener("keydown", e=>{ if(e.key==="Escape"){ e.preventDefault(); e.stopPropagation(); box.remove(); if(onCancel) onCancel(); } }); document.body.appendChild(box); const first=box.querySelector(".primary")||box.querySelector("button"); if(first) first.focus();
+  }
+  // the error dialog's symbol: line icons, the same weight as the toolbar's (red where something went wrong)
+  const DLG_ICONS = {
+    plug:'<path d="M9 2v5M15 2v5M6 7h12v4a6 6 0 0 1-12 0zM12 17v5"/>',
+    box:'<path d="M21 8l-9-5-9 5 9 5 9-5zM3 8v8l9 5 9-5V8M12 13v8"/>',
+    crash:'<path d="M8 3h8l5 5v8l-5 5H8l-5-5V8z"/><path d="M12 8v5M12 16.5v.01"/>',
+    warn:'<path d="M12 3l10 18H2z"/><path d="M12 10v4M12 17.5v.01"/>' };
+  function dlgIcon(k){ const el=$("m-icon"); if(!el) return; el.className="icon "+(k==="crash"||k==="warn"?"bad":"calm"); el.innerHTML='<svg viewBox="0 0 24 24">'+DLG_ICONS[k]+'</svg>'; }
+  // ── DIALOGS. every sheet: Esc cancels (where it can be left), Return presses its default button, Tab stays inside it,
+  // and focus goes back to where it was once it shuts. VoiceOver hears it as a dialog named by its heading
+  const DLG_CANCEL = { "setup-overlay":()=>{ if(!setupFirst) closeSetupModal(); }, "overlay":()=>{ const c=$("modal-close"); if(c&&c.offsetParent) dismissModal(); },
+    "live-overlay":()=>liveModal(false), "launch-overlay":()=>closeLaunchModal(), "injections-overlay":()=>closeInjectionsModal(),
+    "convperm-overlay":()=>cancelConvertPermission(), "char-overlay":()=>closeCharModal() };
+  const DLG_BACK = new Map();
+  function dlgTop(){ const ask=$("ask"); if(ask) return ask; const open=document.querySelectorAll(".overlay.show"); return open[open.length-1]||null; }
+  function dlgFocusable(box){ return Array.from(box.querySelectorAll('button,input,select,textarea,summary,a[href],[tabindex]:not([tabindex="-1"])')).filter(el=>!el.disabled&&el.type!=="hidden"&&el.offsetParent!==null); }
+  const dlgWatch = new MutationObserver(ms=>ms.forEach(m=>{ const o=m.target, on=o.classList.contains("show"), box=o.querySelector(".modal")||o;
+    if(on&&!DLG_BACK.has(o)){
+      DLG_BACK.set(o, document.activeElement);
+      box.setAttribute("role", o.id==="overlay"||o.id==="convperm-overlay"?"alertdialog":"dialog"); box.setAttribute("aria-modal", "true");
+      const h=box.querySelector("h2:not([hidden])"); if(h){ if(!h.id) h.id=o.id+"-title"; box.setAttribute("aria-labelledby", h.id); }
+      requestAnimationFrame(()=>{ if(o.contains(document.activeElement)) return; const f=dlgFocusable(box);
+        const pick=f.find(el=>el.matches('input:not([type=checkbox]):not([type=radio]),textarea'))||f.find(el=>el.matches(".btn-primary"))||f[0]; if(pick) pick.focus({ preventScroll:true }); });
+    } else if(!on&&DLG_BACK.has(o)){ const back=DLG_BACK.get(o); DLG_BACK.delete(o); if(back&&back.focus&&document.contains(back)&&!dlgTop()) back.focus({ preventScroll:true }); } }));
+  document.querySelectorAll(".overlay").forEach(o=>dlgWatch.observe(o, { attributes:true, attributeFilter:["class"] }));
+  window.addEventListener("keydown", e=>{
+    if(e.defaultPrevented) return; const top=dlgTop(); if(!top) return; const box=top.querySelector(".modal, .card")||top;
+    if(e.key==="Tab"){ const f=dlgFocusable(box); if(!f.length) return; const i=f.indexOf(document.activeElement);
+      if(i<0||(e.shiftKey&&i===0)||(!e.shiftKey&&i===f.length-1)){ e.preventDefault(); f[e.shiftKey?f.length-1:0].focus(); } return; }
+    if(top.id==="ask") return;                                         // (asks and prompts answer Esc and Return themselves)
+    if(e.key==="Escape"){ const c=DLG_CANCEL[top.id]; if(c){ e.preventDefault(); c(); } return; }
+    if(e.key==="Enter"&&!e.shiftKey&&!e.metaKey&&!e.ctrlKey&&!e.altKey&&top.id!=="char-overlay"){
+      const a=document.activeElement; if(a&&box.contains(a)&&(a.matches("button,select,textarea,summary,a,[contenteditable]")||(a.tagName==="INPUT"&&/^(checkbox|radio)$/.test(a.type)))) return;
+      const d=Array.from(box.querySelectorAll(".btn-primary,.inj-act.primary")).filter(b=>!b.disabled&&b.offsetParent!==null).pop(); if(d){ e.preventDefault(); d.click(); } }
+  });
+  // Ctrl+, opens Settings where there is no menu bar to (the Mac's app menu has Settings… on Cmd+,)
+  window.addEventListener("keydown", e=>{ if(!APP_MAC&&e.ctrlKey&&!e.shiftKey&&!e.altKey&&e.key===","){ e.preventDefault(); openSetupModal(); } });
+  // ── TOASTS. what just happened, said once at the foot of the window and gone by itself (a click sends it sooner)
+  function toast(text, kind){
+    text=String(text||"").trim(); if(!text) return; let box=$("toasts"); if(!box){ box=document.createElement("div"); box.id="toasts"; box.className="toasts"; box.setAttribute("aria-live", "polite"); document.body.appendChild(box); }
+    while(box.children.length>=3) box.firstChild.remove();
+    const t=document.createElement("div"); t.className="toast"+(kind?" "+kind:""); t.innerHTML="<i></i><span></span>"; t.querySelector("span").textContent=text; t.title=text; box.appendChild(t);
+    const go=()=>{ if(!t.isConnected||t.classList.contains("out")) return; t.classList.add("out"); setTimeout(()=>t.remove(), 220); };
+    t.onclick=go; setTimeout(go, kind==="error"?7000:3200);      // (a page timer: nothing here waits on a game)
+  }
+  // ── THE COMMAND PALETTE (Cmd+K, Ctrl+K elsewhere): every place and action in one list, narrowed by what is typed
+  const CMDK = { items:[], shown:[], sel:0 };
+  function cmdkCmds(){ try{ return JSON.parse(prefGet("peptide.commands")||"[]").filter(x=>typeof x==="string"); }catch(x){ return []; } }
+  function cmdkKeep(text){ try{ prefSet("peptide.commands", JSON.stringify([text].concat(cmdkCmds().filter(x=>x!==text)).slice(0, 20))); }catch(x){} }
+  function cmdkAll(){
+    const on=n=>$("screen-"+n).classList.contains("active"), d=TRAIL.data, k=APP_MAC?"⌘":"Ctrl+", out=[], add=(group, label, act, key, code)=>out.push({ group, label, act, key:key||"", code:!!code });
+    add("Go To", "Home", ()=>screenGo("home"));
+    if(d) add("Go To", "Editor", ()=>screenGo("trail"));
+    add("Go To", "Test Project", ()=>goConsole());
+    add("Go To", "Import from SSF2", ()=>screenGo("convert"));
+    add("Go To", "Stage Preview", ()=>{ screenGo("stage"); if(!STAGE.loaded) ipcSend("@@stage:open"); });
+    add("Project", "Open Project…", ()=>homeOpen());
+    add("Project", "New Project…", ()=>homeNew());
+    recentList().filter(x=>!d||x!==d.path).slice(0, 6).forEach(path=>add("Project", "Open "+String(path).split(/[\\/]/).pop().replace(/\.fraytools$/i, ""), ()=>homeRecent(path)));
+    if(d){
+      add("Project", "Save", ()=>appAct("save"), k+"S"); add("Project", "Export", ()=>appAct("export"), k+"E");
+      add("Project", "Publish", ()=>appGuard(()=>runPack(d.path))); add("Project", "Validate Project", ()=>projectValidate()); add("Project", "Reload", ()=>appGuard(trailReload)); add("Project", "Project Settings…", ()=>projOpen()); add("Project", "Versions…", ()=>{ projOpen(); psetHistLoad(); });
+      add("Edit", "Undo", ()=>histUndo(), k+"Z"); add("Edit", "Redo", ()=>histRedo(), APP_MAC?"⇧⌘Z":"Ctrl+Y");
+      if(ED.sel&&ED.sel.kind==="layer"){ add("Edit", "Duplicate Layer", ()=>edLayerDuplicate(ED.sel.id)); add("Edit", "Center on Origin", ()=>edCenterOrigin()); }
+      if(HIST.at>0) add("Edit", "Undo History", ()=>histMenu($("hist-undo")));
+      Object.keys(DK.panes).forEach(id=>add("Panels", (dkState().hidden[id]?"Show ":"Hide ")+DK.panes[id], ()=>{ showScreen("trail"); dkToggle(id); }));
+      add("Panels", "Reset Panels", ()=>{ showScreen("trail"); dkReset(); });
+      (d.animations||[]).forEach(a=>add("Animations", a, ()=>{ showScreen("trail"); trailPickAnim(a); }));
+      // (the stage's switches, as the View menu has them, each saying whether it is on)
+      const view=trailViewItems(), at=view.findIndex(x=>x&&x.title==="Stage"); view.slice(at<0?view.length:at).forEach(it=>{ if(it&&it.label&&it.act&&!it.off) add("View", it.label+(it.on!==undefined?(it.on?": on":": off"):""), ()=>{ showScreen("trail"); it.act(); }); });
+      // (every other entity's animations, named with the entity they belong to, and every file the project holds)
+      (d.entities||[]).forEach(e=>{ if(!e.file||e.file===TRAIL.home) return; (e.animations||[]).forEach(a=>add("Animations", e.file+" / "+a, ()=>{ showScreen("trail"); TRAIL.entityOpen=e.file; edOpenAnim(e.file, a); })); });
+      (d.files||[]).forEach(f=>add("Files", f.path, ()=>{ showScreen("trail"); trailOpenFile(f.path, f.kind); }));
+    }
+    add("Game", "Launch Game…", ()=>{ showScreen("console"); openLaunchModal(); });
+    add("Game", "Run Script…", ()=>{ showScreen("console"); batchPick(); });
+    if(connected){
+      add("Game", "Reset Fighters", ()=>send("reset")); add("Game", "Show Positions", ()=>send("info"));
+      slotIds.forEach((id, i)=>{ if(!id||id==="?") return; const p="p"+i;
+        add("Fighters", "Log Hits on "+id+" ("+p+")", ()=>{ goConsole(); hitsWatch(i); });
+        add("Fighters", "Set Damage for "+id+" ("+p+")…", ()=>appPrompt("Damage for "+id, "", "Set", v=>{ if(isFinite(parseFloat(v))) send("dmg "+p+" "+parseFloat(v)); }));
+        add("Fighters", "KO "+id+" ("+p+")", ()=>send("kill "+p)); });
+    }
+    if(on("console")) cmdkCmds().forEach(c=>add("Run Again", c, ()=>{ send(c); inputEl.focus(); }, "", true));
+    add("App", "Settings…", ()=>openSetupModal()); add("App", "Injections…", ()=>openInjectionsModal());
+    return out;
+  }
+  function cmdkScore(label, q){      // the letters typed, in order: earlier, together and at word starts scores higher
+    if(!q) return { s:0, at:[] }; const L=label.toLowerCase(); let i=0, s=0, last=-2; const at=[];
+    for(const ch of q){ const j=L.indexOf(ch, i); if(j<0) return null; s+=(j===last+1?3:0)+(j===0||/[\s_\-.\/]/.test(L[j-1])?4:0)-Math.min(3, j-i)*0.2; at.push(j); last=j; i=j+1; }
+    // (what was typed found whole outranks the same letters strewn about, more so at a word's start)
+    const run=L.indexOf(q); if(run>=0){ s+=20+(run===0||/[\s_\-.\/]/.test(L[run-1])?10:0); at.length=0; for(let j=0;j<q.length;j++) at.push(run+j); }
+    return { s:s-L.length*0.01, at };
+  }
+  function cmdkDraw(){
+    const q=$("cmdk-q").value.trim().toLowerCase(), list=$("cmdk-list"); let rows=CMDK.items.map(it=>({ it, m:cmdkScore(it.label, q) })).filter(r=>r.m);
+    if(q) rows.sort((a,b)=>b.m.s-a.m.s); else rows=rows.filter(r=>r.it.group!=="Animations"&&r.it.group!=="Files");
+    if(q&&$("screen-console").classList.contains("active")) rows.push({ it:{ group:"Run", label:$("cmdk-q").value.trim(), act:()=>{ send($("cmdk-q").value.trim()); }, code:true, run:true }, m:{ s:-1e9, at:[] } });
+    CMDK.shown=rows.slice(0, 80); CMDK.sel=Math.min(CMDK.sel, Math.max(0, CMDK.shown.length-1));
+    if(!CMDK.shown.length){ list.innerHTML="<div class='none'>Nothing matches</div>"; return; }
+    let h="", grp=null; CMDK.shown.forEach((r,i)=>{ const it=r.it; if(!q&&it.group!==grp){ grp=it.group; h+="<div class='grp'>"+trailEsc(grp)+"</div>"; }
+      let nm=""; const set={}; r.m.at.forEach(j=>{ set[j]=1; }); for(let j=0;j<it.label.length;j++) nm+=set[j]?"<b>"+trailEsc(it.label[j])+"</b>":trailEsc(it.label[j]);
+      h+="<button class='it"+(i===CMDK.sel?" on":"")+"' data-i='"+i+"'><span class='nm"+(it.code?" code":"")+"'>"+nm+"</span>"+(it.key?"<kbd>"+trailEsc(it.key)+"</kbd>":it.run?"<kbd>↵</kbd>":q?"<kbd>"+trailEsc(it.group)+"</kbd>":"")+"</button>"; });
+    list.innerHTML=h; const cur=list.querySelector(".it.on"); if(cur) cur.scrollIntoView({ block:"nearest" });
+  }
+  function cmdkRun(i){ const r=CMDK.shown[i]; cmdkShut(); if(r) setTimeout(()=>r.it.act(), 0); }
+  function cmdkShut(){ const b=$("cmdk"); if(b) b.remove(); }
+  function cmdkOpen(){
+    if($("cmdk")){ cmdkShut(); return; } CMDK.items=cmdkAll(); CMDK.sel=0;
+    const box=document.createElement("div"); box.id="cmdk"; box.className="cmdk"; box.innerHTML="<div class='card'><input id='cmdk-q' spellcheck='false' autocomplete='off' placeholder='Go to, do, or run…'><div class='list' id='cmdk-list'></div></div>";
+    document.body.appendChild(box); const q=$("cmdk-q");
+    box.addEventListener("mousedown", e=>{ if(e.target===box) cmdkShut(); });
+    box.querySelector(".list").addEventListener("click", e=>{ const b=e.target.closest(".it"); if(b) cmdkRun(+b.dataset.i); });
+    box.querySelector(".list").addEventListener("mousemove", e=>{ const b=e.target.closest(".it"); if(b&&+b.dataset.i!==CMDK.sel){ CMDK.sel=+b.dataset.i; box.querySelectorAll(".it").forEach(x=>x.classList.toggle("on", +x.dataset.i===CMDK.sel)); } });
+    q.addEventListener("input", ()=>{ CMDK.sel=0; cmdkDraw(); });
+    q.addEventListener("keydown", e=>{ const n=CMDK.shown.length;
+      if(e.key==="Escape"){ e.preventDefault(); cmdkShut(); } else if(e.key==="Enter"){ e.preventDefault(); cmdkRun(CMDK.sel); }
+      else if((e.key==="ArrowDown"||e.key==="ArrowUp")&&n){ e.preventDefault(); CMDK.sel=(CMDK.sel+(e.key==="ArrowDown"?1:n-1))%n; cmdkDraw(); } });
+    cmdkDraw(); q.focus();
+  }
+  window.addEventListener("keydown", e=>{
+    if(!(APP_MAC?e.metaKey:e.ctrlKey)||e.altKey||e.shiftKey||String(e.key||"").toLowerCase()!=="k"||(typeof LIVE!=="undefined"&&LIVE.focus)) return;
+    e.preventDefault(); e.stopPropagation(); cmdkOpen(); }, true);
+  // ── POP-UP BUTTONS. every <select> opens the app's own glass menu instead of the system's list: the chosen item ticked and
+  // laid over the button, arrows to move, Enter or Space to pick, letters to jump, Esc to leave. picking sets the select's
+  // value and sends it the same input and change events a native pick does, so every handler works as written
+  const SELM = { sel:null, el:null, opts:[], hi:-1, typed:"", typedAt:0 };
+  function selShut(){ if(SELM.el) SELM.el.remove(); if(SELM.sel) SELM.sel.classList.remove("open"); SELM.el=null; SELM.sel=null; SELM.opts=[]; }
+  function selHi(i, scroll){ SELM.hi=i; SELM.el.querySelectorAll("button").forEach((b,j)=>b.classList.toggle("hi", j===i)); const b=SELM.el.querySelectorAll("button")[i]; if(b&&scroll) b.scrollIntoView({ block:"nearest" }); }
+  function selStep(d){ const n=SELM.opts.length; if(!n) return; let i=SELM.hi; for(let k=0;k<n;k++){ i=i<0?(d>0?0:n-1):(i+d+n)%n; if(!SELM.opts[i].disabled){ selHi(i, true); return; } } }
+  function selPick(i){
+    const sel=SELM.sel, o=SELM.opts[i]; selShut(); if(!sel||!o||o.disabled) return; sel.focus({ preventScroll:true });
+    if(sel.selectedIndex===o.index) return; sel.selectedIndex=o.index;
+    sel.dispatchEvent(new Event("input", { bubbles:true })); sel.dispatchEvent(new Event("change", { bubbles:true }));
+  }
+  function selOpen(sel){
+    selShut(); ctxClose(); if(!sel.options.length) return; SELM.sel=sel; sel.classList.add("open");
+    const m=document.createElement("div"); m.className="ctx sel-menu"+(/mono|SF Mono|Menlo|monospace/i.test(getComputedStyle(sel).fontFamily)?" mono":""); m.setAttribute("role", "listbox"); SELM.el=m;
+    let at=-1; Array.from(sel.children).forEach(ch=>{
+      const add=(o, grp)=>{ const b=document.createElement("button"); b.type="button"; b.setAttribute("role", "option"); b.disabled=o.disabled||(grp&&grp.disabled);
+        const k=document.createElement("span"); k.className="tick"; k.textContent=o.selected?"✓":""; const t=document.createElement("span"); t.className="nm"; t.textContent=o.label||o.text; b.append(k, t);
+        const i=SELM.opts.length; SELM.opts.push({ index:o.index, disabled:b.disabled, text:(o.label||o.text).toLowerCase() }); if(o.selected) at=i;
+        b.addEventListener("mouseenter", ()=>{ if(!b.disabled) selHi(i); }); b.addEventListener("click", ()=>selPick(i)); m.appendChild(b); };
+      if(ch.tagName==="OPTGROUP"){ const t=document.createElement("div"); t.className="ttl"; t.textContent=ch.label; m.appendChild(t); Array.from(ch.children).forEach(o=>add(o, ch)); } else if(ch.tagName==="OPTION") add(ch); });
+    document.body.appendChild(m);
+    // (laid over the button: as wide as it at least, the chosen item's text where the button's text is, kept on screen)
+    const r=sel.getBoundingClientRect(), vh=window.innerHeight, vw=window.innerWidth; m.style.minWidth=Math.max(120, Math.round(r.width)+10)+"px";
+    // (layout sizes, not the box on screen: the menu is still scaling in as it opens)
+    m.style.maxHeight=(vh-12)+"px"; const mh=m.offsetHeight, mw=m.offsetWidth, btns=m.querySelectorAll("button"), cur=btns[Math.max(0, at)];
+    let top=r.top; if(cur) top=r.top+r.height/2-cur.offsetTop-cur.offsetHeight/2;
+    if(top<6){ m.scrollTop=Math.min(6-top, m.scrollHeight); top=6; } if(top+mh>vh-6) top=Math.max(6, vh-6-mh);
+    const pad=cur?cur.querySelector(".nm").offsetLeft:24, left=Math.max(6, Math.min(r.left+parseFloat(getComputedStyle(sel).paddingLeft||10)-pad, vw-mw-6));
+    m.style.left=Math.round(left)+"px"; m.style.top=Math.round(top)+"px"; m.style.setProperty("--so", Math.round(r.left-left+r.width/2)+"px "+Math.round(r.top-top+r.height/2)+"px");
+    selHi(at, true);
+  }
+  // (a press on a select opens the menu in place of the system's; the keys a select opens with do the same)
+  document.addEventListener("mousedown", e=>{ const sel=e.target.closest&&e.target.closest("select"); if(!sel||sel.multiple||sel.disabled||e.button!==0) return; e.preventDefault(); sel.focus({ preventScroll:true }); if(SELM.sel===sel) selShut(); else selOpen(sel); }, true);
+  document.addEventListener("pointerdown", e=>{ if(SELM.el&&!SELM.el.contains(e.target)&&!(e.target.closest&&e.target.closest("select")===SELM.sel)) selShut(); }, true);
+  document.addEventListener("keydown", e=>{
+    if(SELM.el){
+      const k=e.key; e.stopPropagation();
+      if(k==="ArrowDown"||k==="ArrowUp"){ e.preventDefault(); selStep(k==="ArrowDown"?1:-1); }
+      else if(k==="Home"||k==="End"){ e.preventDefault(); SELM.hi=k==="Home"?-1:0; selStep(k==="Home"?1:-1); }
+      else if(k==="Enter"||k===" "){ e.preventDefault(); if(k===" "&&SELM.typed&&Date.now()-SELM.typedAt<700){ SELM.typed+=" "; return; } selPick(SELM.hi); }
+      else if(k==="Escape"||k==="Tab"){ e.preventDefault(); const sel=SELM.sel; selShut(); if(sel) sel.focus({ preventScroll:true }); }
+      else if(k.length===1&&!e.metaKey&&!e.ctrlKey){ e.preventDefault(); const now=Date.now(); SELM.typed=(now-SELM.typedAt<700?SELM.typed:"")+k.toLowerCase(); SELM.typedAt=now;
+        const i=SELM.opts.findIndex(o=>!o.disabled&&o.text.indexOf(SELM.typed)===0); if(i>=0) selHi(i, true); }
+      return;
+    }
+    const sel=document.activeElement; if(!sel||sel.tagName!=="SELECT"||sel.multiple||sel.disabled||e.metaKey||e.ctrlKey) return;
+    if(e.key===" "||e.key==="Enter"||e.key==="ArrowDown"||e.key==="ArrowUp"){ e.preventDefault(); e.stopPropagation(); selOpen(sel); }
+  }, true);
+  ["resize","blur"].forEach(ev=>window.addEventListener(ev, selShut));
+  document.addEventListener("scroll", e=>{ if(SELM.el&&!SELM.el.contains(e.target)) selShut(); }, true);
+  function appPrompt(title, value, ok, then){   // a name asked for
+    const old=$("ask"); if(old) old.remove(); const box=document.createElement("div"); box.id="ask"; box.className="ask";
+    box.innerHTML='<div class="card"><h3></h3><input class="l-input" spellcheck="false" style="width:100%;margin:6px 0 16px;"><div class="row"><button class="inj-act quiet">Cancel</button><button class="inj-act primary"></button></div></div>';
+    box.querySelector("h3").textContent=title; const input=box.querySelector("input"), btn=box.querySelectorAll("button"); input.value=value||""; btn[1].textContent=ok;
+    const go=()=>{ const v=input.value.trim(); if(!v) return; box.remove(); then(v); }; btn[0].onclick=()=>box.remove(); btn[1].onclick=go;
+    input.addEventListener("keydown", e=>{ if(e.key==="Enter"){ e.preventDefault(); e.stopPropagation(); go(); } else if(e.key==="Escape"){ e.preventDefault(); e.stopPropagation(); box.remove(); } }); document.body.appendChild(box); input.focus(); const dot=input.value.lastIndexOf("."); input.setSelectionRange(0, dot>0?dot:input.value.length);
+  }
+  // ── the library's own files: made, renamed, brought in, deleted (changes not yet saved are asked about first, since the
+  // project is read again after)
+  function libOp(op){ const d=TRAIL.data; if(!d) return; appGuard(()=>{ trailStatus("…"); ipcSend("@@trail:fileop:"+JSON.stringify({ project:d.path, also:TRAIL.also, op:op })); }); }
+  function libNew(into, folder){ appPrompt(folder?"New folder":"New script", folder?"":"Script.hx", "Create", name=>{ if(!folder&&!/\.hx$/i.test(name)) name+=".hx"; TRAIL.tree[into]=true; libOp(folder?{ op:"new", path:into+"/"+name, folder:true }:{ op:"new", path:into+"/"+name }); }); }
+  function libRename(path){ const parts=path.split("/"), name=parts.pop(); appPrompt("Rename", name, "Rename", to=>{ if(to!==name) libOp({ op:"rename", from:path, to:parts.concat([to]).join("/") }); }); }
+  // an entity's animations, made, copied, renamed and deleted in its file (the one open in the Animations tab), and a new entity
+  function animOp(what, name){
+    const d=TRAIL.data; if(!d) return; const stem=TRAIL.entityOpen||TRAIL.home, key=n=>stem===TRAIL.home?n:stem+"::"+n;
+    const go=op=>{ if(name){ TRAIL.also=TRAIL.also.filter(a=>a!==stem+"::"+name&&a!==name); if(what!=="duplicate"&&TRAIL.anim===key(name)) TRAIL.anim=what==="rename"?key(op.to):null; if(what==="rename"&&TRAIL.also.indexOf(stem+"::"+op.to)<0) TRAIL.also.push(stem+"::"+op.to); }
+      TRAIL.libShown=null; libOp(Object.assign({ op:"animation", entity:stem, do:what }, op)); };
+    if(what==="delete"){ const used=(d.entries||[]).some(e=>e.move===name)&&stem===TRAIL.home;
+      appAsk("Delete "+name+"?", (used?"A trail is listed for it. ":"")+"Its layers and keyframes go with it. The entity as it is now is kept in the project's .peptide-trash folder.", [{ label:"Cancel", quiet:true }, { label:"Delete", primary:true, act:()=>go({ name:name }) }]); return; }
+    appPrompt(what==="new"?"New animation":what==="duplicate"?"Duplicate "+name:"Rename "+name, what==="new"?"":what==="duplicate"?name+"_copy":name, what==="new"?"Create":what==="duplicate"?"Duplicate":"Rename",
+      to=>{ if(what==="new") go({ name:to }); else if(to!==name) go({ name:name, to:to }); });
+  }
+  function entityNew(into, like){ appPrompt("New entity", "", "Create", name=>{ if(!/\.entity$/i.test(name)) name+=".entity"; const at=/^library\/entities(\/|$)/.test(into)?into:"library/entities"; TRAIL.tree[at]=true; libOp({ op:"entity", path:at+"/"+name, like:like||TRAIL.home }); }); }
+  function stageOpenFor(project){ STAGE.back="trail"; $("stage-back").title="Editor"; showScreen("stage"); ipcSend("@@stage:load:"+project); }
+  // HOME: the project open now, then the ones opened lately (kept on this machine)
+  function recentList(){ try{ return JSON.parse(prefGet("peptide.recent")||"[]").filter(x=>typeof x==="string"); }catch(x){ return []; } }
+  function recentAdd(path){ if(!path) return; try{ prefSet("peptide.recent", JSON.stringify([path].concat(recentList().filter(x=>x!==path)).slice(0, 8))); }catch(x){} }
+  function homeOpen(){ appGuard(()=>{ screenGo("trail"); ipcSend("@@trail:open"); }); }
+  function homeNew(){ appGuard(()=>appPrompt("New Project", "my_fighter", "Create", name=>{ if(!name.trim()) return; screenGo("trail"); ipcSend("@@trail:new:"+JSON.stringify({ name:name.trim() })); })); }
+  // a project opened from home: the screen changes once the editor has it to show, so the card grows into the editor as it
+  // will look, not into an empty one (a slow read goes there anyway, saying it is reading)
+  function homeRecent(path){ const d=TRAIL.data; if(d&&d.path===path){ screenGo("trail"); return; } appGuard(()=>{
+    const hero=SCREEN_HERO.el; if(hero) hero.classList.add("opening"); trailStatus("reading…"); TRAIL.goOnRead=path;
+    clearTimeout(TRAIL.goLate); TRAIL.goLate=setTimeout(()=>trailGoRead(true), 1500); ipcSend("@@trail:reload:"+JSON.stringify({ project:path })); }); }
+  function trailGoRead(late){
+    if(!TRAIL.goOnRead) return; const path=TRAIL.goOnRead; TRAIL.goOnRead=null; clearTimeout(TRAIL.goLate);
+    document.querySelectorAll(".home-card.opening,.opening").forEach(x=>x.classList.remove("opening")); if(late) SCREEN_HERO.el=null; if(late||(TRAIL.data&&TRAIL.data.path===path)) screenGo("trail");
+  }
+  const HOME={ data:null, find:"" }, HOME_ICONS={ open:"<svg viewBox='0 0 24 24' aria-hidden='true'><path d='M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v1H3zM3 10h18l-2 9H5z'/></svg>", bring:"<svg viewBox='0 0 24 24' aria-hidden='true'><path d='M12 3v11M7 10l5 5 5-5M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2'/></svg>" };
+  window.onHome=function(d){ const had=HOME.thumbs=HOME.thumbs||{}; (d.recent||[]).concat(d.found||[]).forEach(c=>{ if(!c.thumb&&had[c.path]) c.thumb=had[c.path]; else if(c.thumb) had[c.path]=c.thumb; }); HOME.data=d; homeDraw(); trailEmptyDraw(); };
+  window.onHomeThumb=function(path, url, wears){   // a card's picture, found after the cards were drawn: recoloured as its base costume wears it, then put on the cards already there
+    const put=u=>{ if((HOME.thumbs=HOME.thumbs||{})[path]===u) return; HOME.thumbs[path]=u; const d=HOME.data||{}; (d.recent||[]).concat(d.found||[]).forEach(c=>{ if(c.path===path) c.thumb=u; });
+      homeWall(); document.querySelectorAll(".home-card").forEach(el=>{ if(el.dataset.path!==path) return; const art=el.querySelector(".art"); art.querySelectorAll(".mono").forEach(x=>x.remove()); art.style.backgroundImage="url("+u+")"; art.dataset.art=u; homeArt(el.parentNode); }); };
+    if(!wears||!wears.length){ put(url); return; }
+    if((HOME.raw=HOME.raw||{})[path]===url) return; HOME.raw[path]=url;
+    const im=new Image(); im.onload=()=>{ try{ const c=document.createElement("canvas"); c.width=im.naturalWidth; c.height=im.naturalHeight; const x=c.getContext("2d"); x.drawImage(im, 0, 0); const px=x.getImageData(0, 0, c.width, c.height), b=px.data, swap=new Map(), hex=s=>parseInt(String(s).slice(-6), 16);
+        wears.forEach(w=>swap.set(hex(w[0]), hex(w[1]))); for(let i=0;i<b.length;i+=4){ if(!b[i+3]) continue; const to=swap.get((b[i]<<16)|(b[i+1]<<8)|b[i+2]); if(to!==undefined){ b[i]=to>>16; b[i+1]=(to>>8)&255; b[i+2]=to&255; } }
+        x.putImageData(px, 0, 0); put(c.toDataURL("image/png")); }catch(e){ put(url); } }; im.onerror=()=>put(url); im.src=url;
+  };
+  function homeAsk(){ const now=Date.now(); if(HOME.asked&&now-HOME.asked<4000) return; HOME.asked=now; ipcSend("@@home:list"); }      // (the app reads every library for the pictures: not again within a few seconds)
+  function homeCard(c, here){ const esc=s=>trailEsc(s).replace(/"/g, "&quot;"), name=c.name||String(c.path).split(/[\\/]/).pop().replace(/\.fraytools$/i, "");
+    return "<button class='home-card"+(c.path===here?" on":"")+"' data-path=\""+esc(c.path)+"\""+(c.kind?" data-kind=\""+esc(String(c.kind).toLowerCase())+"\"":"")+" title=\""+esc(c.path)+"\" onclick='screenHero(this);homeRecent(this.dataset.path)'><span class='art'"+(c.thumb?" data-art=\""+c.thumb+"\" style=\"background-image:url("+c.thumb+")\"":"")+">"+(c.thumb?"":homeMono(name))+"</span>"
+      +"<span class='meta'><span class='nm'>"+trailEsc(name)+"</span>"+(c.native?"<span class='kd "+(c.native==="ssf2"?"ssf2":"fm")+"'>"+(c.native==="ssf2"?"SSF2":"<span class='long'>Fraymakers</span><span class='short'>FM</span>")+"</span>":"")+"</span></button>"; }
+  function homeMono(name){            // no picture: the name's initials on a tile of its own colour (the same tiles the injections wear)
+    let h=0; for(const ch of String(name)) h=(h*31+ch.charCodeAt(0))>>>0; const hue=h%360;
+    return "<span class='mono' style='background:linear-gradient(135deg,hsl("+hue+",52%,52%),hsl("+((hue+40)%360)+",48%,34%))'>"+trailEsc(injectionInitials(name))+"</span>"; }
+  // A PROJECT'S FIGHTER, PLAYING BY ITSELF: one of its animations (`@@sprite:`, the one it stands in) drawn frame by frame at
+  // the game's sixty a second, in its base costume. one request per project; any number of canvases play what came back
+  const SPRITE={ got:{}, wait:{} };
+  function spriteGet(path, cb){
+    if(SPRITE.got[path]!==undefined){ cb(SPRITE.got[path]); return; }
+    const w=SPRITE.wait[path]=SPRITE.wait[path]||[]; w.push(cb); if(w.length===1) ipcSend("@@sprite:"+path);
+  }
+  window.onSprite=function(path, d){
+    const done=v=>{ SPRITE.got[path]=v; (SPRITE.wait[path]||[]).forEach(f=>{ try{ f(v); }catch(e){} }); delete SPRITE.wait[path]; };
+    if(!d||!d.move||!d.move.total){ done(null); return; }
+    const swap=new Map(), hex=t=>parseInt(String(t).slice(-6), 16); (d.wears||[]).forEach(w=>swap.set(hex(w[0]), hex(w[1])));
+    const ids=Object.keys(d.images||{}), imgs={}; let left=ids.length; if(!left){ done(null); return; }
+    const finish=()=>{
+      const b={ x0:1e9, y0:1e9, x1:-1e9, y1:-1e9 }, grow=(x,y)=>{ b.x0=Math.min(b.x0,x); b.y0=Math.min(b.y0,y); b.x1=Math.max(b.x1,x); b.y1=Math.max(b.y1,y); };
+      d.move.frames.forEach(fr=>(fr||[]).forEach(i=>{ const sy=d.move.syms[i], im=imgs[sy.img]; if(!im||!im.width) return; const r=sy.rot*Math.PI/180, w=im.width*sy.sx, h=im.height*sy.sy;
+        [[0,0],[w,0],[w,h],[0,h]].forEach(q=>grow(sy.x+q[0]*Math.cos(r)-q[1]*Math.sin(r), sy.y+q[0]*Math.sin(r)+q[1]*Math.cos(r))); }));
+      done(b.x0<b.x1?{ name:d.name, move:d.move, imgs:imgs, b:b, bgs:d.bgs||null, stats:d.stats||"" }:null);
+    };
+    ids.forEach(id=>{ const im=new Image(); im.onload=()=>{ imgs[id]=spriteTint(im, swap); if(--left===0) finish(); }; im.onerror=()=>{ if(--left===0) finish(); }; im.src=d.images[id]; });
+  };
+  function spriteTint(im, swap){
+    const c=document.createElement("canvas"); c.width=im.naturalWidth; c.height=im.naturalHeight; const x=c.getContext("2d", { willReadFrequently:true }); x.drawImage(im, 0, 0);
+    if(!swap.size) return c; try{ const px=x.getImageData(0, 0, c.width, c.height), b=px.data;
+      for(let i=0;i<b.length;i+=4){ if(!b[i+3]) continue; const to=swap.get((b[i]<<16)|(b[i+1]<<8)|b[i+2]); if(to!==undefined){ b[i]=to>>16; b[i+1]=(to>>8)&255; b[i+2]=to&255; } }
+      x.putImageData(px, 0, 0); }catch(e){} return c;
+  }
+  // plays on `cv` (sized by its box) until the canvas leaves the page or spriteStop; `still` (or motion turned down) draws its first frame only
+  function spritePlay(cv, sp, still){
+    spriteStop(cv); if(!cv||!sp) return; const dpr=window.devicePixelRatio||1, W=cv.clientWidth, H=cv.clientHeight; cv._still=!!still;
+    // (it plays at the size its box has, and again whenever that changes: a window not laid out yet has none)
+    if(!cv._fit&&window.ResizeObserver){ cv._fit=new ResizeObserver(()=>{ if(!cv.isConnected){ cv._fit.disconnect(); return; } if(cv.clientWidth!==cv._w||cv.clientHeight!==cv._h) spritePlay(cv, sp, cv._still); }); cv._fit.observe(cv); }
+    cv._w=W; cv._h=H; if(!W||!H) return;
+    cv.width=Math.round(W*dpr); cv.height=Math.round(H*dpr); const ctx=cv.getContext("2d");
+    const pose=(move, f, Z, ox, oy)=>(move.frames[f%Math.max(1, move.total)]||[]).forEach(i=>{ const s=move.syms[i], im=sp.imgs[s.img]; if(!im) return; const r=s.rot*Math.PI/180, sx=s.sx*Z*dpr, sy=s.sy*Z*dpr;
+      ctx.setTransform(sx*Math.cos(r), sx*Math.sin(r), -sy*Math.sin(r), sy*Math.cos(r), (ox+s.x*Z)*dpr, (oy+s.y*Z)*dpr); ctx.globalAlpha=s.alpha==null?1:s.alpha; ctx.drawImage(im, 0, 0); });
+    let draw;
+    if(sp.bgs){ const sc=spriteScene(sp, W, H); ctx.imageSmoothingEnabled=true; ctx.imageSmoothingQuality="high";
+      draw=f=>{ ctx.setTransform(1,0,0,1,0,0); ctx.clearRect(0, 0, cv.width, cv.height);
+        sc.back.forEach(b=>sceneBg(b, f)); pose(sp.move, f, sc.Z, sc.ox, sc.oy); sc.front.forEach(b=>sceneBg(b, f)); ctx.globalAlpha=1; };
+      // a background holds to the view: its origin at the view's centre (where the camera starts) and its offset, at the view's
+      // scale times its own, drawn again each loop across the view where it repeats
+      const sceneBg=(b, f)=>{ const z=sc.k*(b.scale||1), bx=W/2+b.dx*sc.k, by=H/2+b.dy*sc.k, lx=(b.loopX||(b.mode==="BOUNDS"&&b.w>0?b.w:0))*z, ly=(b.loopY||(b.mode==="BOUNDS"&&b.h>0?b.h:0))*z;
+        const span=(o, step, size)=>step>=4?[Math.floor((-o-step)/step), Math.ceil((size-o)/step)]:[0, 0], [i0, i1]=span(bx, lx, W), [j0, j1]=span(by, ly, H);
+        for(let i=i0;i<=i1;i++) for(let j=j0;j<=j1;j++) pose(b.move, f, z, bx+i*lx, by+j*ly); };
+    } else { const b=sp.b, bw=b.x1-b.x0, bh=b.y1-b.y0;
+      let Z=Math.min(W*0.9/bw, H*0.86/bh); if(Z>=2) Z=Math.floor(Z); ctx.imageSmoothingEnabled=Z<1;
+      const ox=(W-bw*Z)/2-b.x0*Z, oy=H-H*0.07-b.y1*Z;
+      draw=f=>{ ctx.setTransform(1,0,0,1,0,0); ctx.clearRect(0, 0, cv.width, cv.height); pose(sp.move, f, Z, ox, oy); ctx.globalAlpha=1; }; }
+    let last=-1; const t0=performance.now(), loop=Math.max(sp.move.total, ...Object.values(sp.bgs||{}).map(m=>m.total||1));
+    if(still||!MOTION_OK()){ draw(0); return; }
+    // (whether it is on screen comes from an observer: asking the canvas each frame lays the page out again, every frame)
+    if(!cv._io&&window.IntersectionObserver){ cv._vis=true; cv._io=new IntersectionObserver(es=>{ cv._vis=es[es.length-1].isIntersecting; }); cv._io.observe(cv); }
+    const tick=now=>{ if(!cv.isConnected){ cv._sp=0; if(cv._io){ cv._io.disconnect(); cv._io=null; } return; } if(cv._io&&!cv._vis){ cv._sp=requestAnimationFrame(tick); return; } const f=Math.floor((now-t0)*60/1000)%loop; if(f!==last){ last=f; draw(f); } cv._sp=requestAnimationFrame(tick); };
+    cv._sp=requestAnimationFrame(tick);
+  }
+  // a stage as the game opens on it, fitted to a W x H box: the game's view (640 x 360 at its closest) covering the box, centred where
+  // the camera starts (its camera box's centre, else the stats' start), zoomed out to take in the stage's art as far as the box lets the
+  // camera go; the backgrounds its stats list, behind and in front, each with its animation
+  function spriteScene(sp, W, H){
+    const text=sp.stats||"", num=(key, v)=>{ const m=new RegExp("\\b"+key+"\\s*:\\s*(-?[\\d.]+)").exec(text); return m?parseFloat(m[1]):v; };
+    const list=stageBgParse(text).map(b=>Object.assign({}, b, { move:sp.bgs[b.anim] })).filter(b=>b.move&&b.move.total);
+    const c=(sp.move.cam||[]).find(r=>r&&r.width&&r.height), vw=640, vh=360, s0=Math.max(0.01, num("minZoomHeight", vh)/vh);
+    const cx=c?c.x+c.width/2:num("startX", 0), cy=c?c.y+c.height/2:num("startY", 0), s1=c?Math.max(s0, Math.min(c.width/vw, c.height/vh)):4;
+    const b=sp.b, s=Math.min(s1, Math.max(s0, (b.x1-b.x0)*1.08/vw)), k=Math.max(W/vw, H/vh), Z=k/s;
+    return { k:k, Z:Z, ox:W/2-cx*Z, oy:H/2-cy*Z, back:list.filter(x=>!x.front), front:list.filter(x=>x.front) };
+  }
+  // THE APP WEARS THE PROJECT'S COLOURS: the two strongest hues in the pictures of its fighter (or stage scene) light the
+  // backdrops, and the glass takes a breath of the first. read from the pictures the card already plays, so any project has them
+  const TINT={ path:null, cols:null };
+  function tintFrom(path){ if(!path||TINT.path===path) return; TINT.path=path; spriteGet(path, sp=>{ if(TINT.path!==path) return; TINT.cols=sp?tintColours(sp):null; tintApply(); }); }
+  function tintColours(sp){
+    const bins=[]; for(let i=0;i<24;i++) bins.push({ w:0, r:0, g:0, b:0 });
+    Object.values(sp.imgs).forEach(im=>{ const iw=im.width||im.naturalWidth, ih=im.height||im.naturalHeight; if(!iw||!ih) return;
+      const w=Math.min(48, iw), h=Math.max(1, Math.round(ih*w/iw)), c=document.createElement("canvas"); c.width=w; c.height=h; const x=c.getContext("2d", { willReadFrequently:true }); x.drawImage(im, 0, 0, w, h);
+      let px; try{ px=x.getImageData(0, 0, w, h).data; }catch(e){ return; }
+      for(let i=0;i<px.length;i+=4){ if(px[i+3]<200) continue; const r=px[i]/255, g=px[i+1]/255, b=px[i+2]/255, mx=Math.max(r, g, b), mn=Math.min(r, g, b), l=(mx+mn)/2, d=mx-mn;
+        if(d<.12||l<.14||l>.9) continue; const sat=d/(1-Math.abs(2*l-1)); let hue=mx===r?((g-b)/d)%6:mx===g?(b-r)/d+2:(r-g)/d+4; hue=(hue*60+360)%360;
+        const bin=bins[Math.floor(hue/15)%24], wt=sat*sat; bin.w+=wt; bin.r+=px[i]*wt; bin.g+=px[i+1]*wt; bin.b+=px[i+2]*wt; } });
+    const order=bins.map((b, i)=>({ b:b, i:i })).filter(o=>o.b.w>0).sort((p, q)=>q.b.w-p.b.w); if(!order.length) return null;
+    const far=order.find(o=>Math.min(Math.abs(o.i-order[0].i), 24-Math.abs(o.i-order[0].i))>=4&&o.b.w>order[0].b.w*0.08)||order[1]||order[0];
+    const rgb=o=>[o.b.r/o.b.w, o.b.g/o.b.w, o.b.b/o.b.w].map(v=>Math.round(v)); return [rgb(order[0]), rgb(far)];
+  }
+  // (on a theme change too: the glass's own tint is the theme's, a tenth of the way to the project's first colour)
+  function tintApply(){
+    const r=document.documentElement, c=TINT.cols; if(!c){ r.style.removeProperty("--tint-a"); r.style.removeProperty("--tint-b"); return; }
+    r.style.setProperty("--tint-a", "rgb("+c[0].join(",")+")"); r.style.setProperty("--tint-b", "rgb("+c[1].join(",")+")");      // (the backdrop takes them; the glass keeps its own colour)
+  }
+  function spriteStop(cv){ if(cv&&cv._sp){ cancelAnimationFrame(cv._sp); cv._sp=0; } }
+  // a card's fighter comes alive: the newest one by itself, any other while the pointer is on it. a stage's card shows its scene
+  // standing still all along (`still`), and plays it while the pointer is on it
+  function cardLive(card, keep, still){
+    const art=card&&card.querySelector(".art"); if(!art) return; const had=art.querySelector("canvas.live");
+    if(had){ if(had._still&&!still) spriteGet(card.dataset.path, sp=>{ if(sp&&had.isConnected&&card.matches(":hover")) spritePlay(had, sp); }); return; }
+    spriteGet(card.dataset.path, sp=>{ if(!sp||!card.isConnected||(!keep&&!card.matches(":hover"))) return; if(art.querySelector("canvas.live")) return;
+      const cv=document.createElement("canvas"); cv.className="live"+(sp.bgs?" scene":""); art.appendChild(cv); art.classList.add("alive"); spritePlay(cv, sp, still); });
+  }
+  function cardRest(card){ const art=card&&card.querySelector(".art"), cv=art&&art.querySelector("canvas.live"); if(!cv||card.dataset.keep) return;
+    if(card.dataset.kind==="stage"){ spriteGet(card.dataset.path, sp=>{ if(sp&&cv.isConnected) spritePlay(cv, sp, true); }); return; }
+    spriteStop(cv); art.classList.remove("alive"); cv.remove(); }
+  function homeScenes(root){ (root||document).querySelectorAll(".home-card[data-kind=stage]").forEach(c=>{ if(!c.dataset.keep) cardLive(c, true, true); }); }
+  document.addEventListener("pointerover", e=>{ const c=e.target.closest&&e.target.closest(".home-card"); if(c&&!c.contains(e.relatedTarget)) cardLive(c, false); });
+  document.addEventListener("pointerout", e=>{ const c=e.target.closest&&e.target.closest(".home-card"); if(c&&!c.contains(e.relatedTarget)) cardRest(c); });
+  function homeArt(root){             // each card's picture at a size that suits it: one row of art fills the card's height, a taller sheet shows its first row larger
+    root.querySelectorAll(".home-card .art[data-art]").forEach(el=>{ const im=new Image(); im.onload=()=>{ const H=el.clientHeight||100, w=im.naturalWidth, h=im.naturalHeight, k=h<=150?H*0.84/h:Math.max(1, H*0.84/110);
+      el.style.backgroundSize=Math.round(w*k)+"px "+Math.round(h*k)+"px"; el.style.backgroundPosition=h<=150?"14px center":"12px 10px"; }; im.src=el.dataset.art; el.removeAttribute("data-art"); });
+  }
+  function homeCards(){               // the projects opened lately (as the app read them, or just their names until it has), and the ones in the projects folder
+    const d=HOME.data||{}, here=TRAIL.data&&TRAIL.data.path, known={}; (d.recent||[]).concat(d.found||[]).forEach(c=>{ known[c.path]=c; });
+    const order=(here?[here]:[]).concat(recentList().filter(x=>x!==here)), recent=order.map(p=>known[p]||(HOME.data&&p!==here?null:{ path:p })).filter(Boolean);
+    return { here:here, recent:recent, found:d.found||[] };
+  }
+  function homeDraw(){
+    const box=$("home-main"); if(!box) return; const c=homeCards(), want=HOME.find.trim().toLowerCase(), found=c.found.filter(x=>!want||String(x.name||"").toLowerCase().indexOf(want)>=0);
+    $("home-hero").classList.toggle("alone", !c.recent.length&&!c.found.length);
+    let h=""; if(c.recent.length) h+="<div class='home-head'><h2>Recent</h2></div><div class='home-cards'>"+c.recent.map(x=>homeCard(x, c.here)).join("")+"</div>";
+    if(c.found.length) h+="<div class='home-head'><h2>Projects</h2><input class='l-input home-find' id='home-find' placeholder='Search' spellcheck='false' value=\""+trailEsc(HOME.find).replace(/"/g, "&quot;")+"\" oninput='HOME.find=this.value;homeFound()'></div><div class='home-cards small' id='home-found'>"+found.map(x=>homeCard(x, c.here)).join("")+"</div>";
+    box.innerHTML=h; homeArt(box); homeWall(); homeScenes(box); homeStage(c); tintFrom(c.here||(c.recent[0]||c.found[0]||{}).path); { const first=c.recent.length&&box.querySelector(".home-cards .home-card"); if(first){ first.dataset.keep="1"; cardLive(first, true); } } if(!HOME.risen&&(c.recent.length||c.found.length)){ HOME.risen=true; stagger(box, ".home-card", 16); }
+  }
+  // the top of home: the newest stage in the library playing behind the name, the newest fighter idling large in front
+  // of it, and the project opened last a press away. a library with neither keeps the wall of pictures
+  function homeStage(c){
+    const hero=$("home-hero"); if(!hero) return; const all=c.recent.concat(c.found), kind=k=>x=>String(x.kind||"").toLowerCase()===k;
+    const fighter=all.find(kind("character")), stage=all.find(kind("stage")), last=c.recent[0];
+    let st=hero.querySelector(".hh-stage"), fi=hero.querySelector(".hh-fighter"), now=hero.querySelector(".hh-now");
+    if(!st){ st=document.createElement("div"); st.className="hh-stage"; st.setAttribute("aria-hidden", "true"); st.innerHTML="<canvas></canvas>"; hero.insertBefore(st, hero.firstChild);
+      fi=document.createElement("div"); fi.className="hh-fighter"; fi.setAttribute("aria-hidden", "true"); fi.innerHTML="<i class='sh'></i><canvas></canvas>"; hero.appendChild(fi);
+      now=document.createElement("div"); now.className="hh-now"; hero.querySelector(".home-title").appendChild(now);
+      hero.addEventListener("pointermove", e=>{ if(!MOTION_OK()) return; const r=hero.getBoundingClientRect(), u=(e.clientX-r.left)/r.width-.5, v=(e.clientY-r.top)/r.height-.5;      // (the stage drifts less than the fighter: depth)
+        st.style.translate=(u*-18).toFixed(1)+"px "+(v*-10).toFixed(1)+"px"; fi.style.translate=(u*-36).toFixed(1)+"px "+(v*-12).toFixed(1)+"px"; });
+      hero.addEventListener("pointerleave", ()=>{ st.style.translate=""; fi.style.translate=""; }); }
+    const show=(box, path, cls)=>{ if(box.dataset.path===(path||"")) return; box.dataset.path=path||""; hero.classList.remove(cls); if(!path) return;
+      spriteGet(path, sp=>{ if(!sp||box.dataset.path!==path) return; spritePlay(box.querySelector("canvas"), sp); hero.classList.add(cls); }); };
+    show(st, stage&&stage.path, "staged"); show(fi, fighter&&fighter.path, "fronted");
+    if(last&&last.path){ const nm=last.name||String(last.path).split(/[\\/]/).pop().replace(/\.fraytools$/i, "");
+      now.innerHTML="<span>Last opened <b></b></span><button class='home-pill primary'>Continue</button>"; now.querySelector("b").textContent=nm;
+      now.querySelector("button").onclick=()=>{ screenHero(fi.querySelector("canvas")); homeRecent(last.path); }; now.style.display=""; }
+    else now.style.display="none";
+  }
+  // the wall behind the name: the projects' own art in lanes that drift past each other. built once the pictures are in, and again only when there are more of them
+  function homeWall(){               // (up as soon as ten pictures are in, then once more when the rest have stopped arriving)
+    const n=Object.keys(HOME.thumbs||{}).length; if(!n) return; if(!HOME.walled&&n>=10) homeWallBuild(); clearTimeout(HOME.wallT); HOME.wallT=setTimeout(homeWallBuild, 700);
+  }
+  function homeWallBuild(){
+    const box=$("home-wall"); if(!box) return; const urls=Object.keys(HOME.thumbs||{}).sort().map(k=>HOME.thumbs[k]); if(!urls.length||HOME.walled===urls.length) return; HOME.walled=urls.length;
+    const lanes=6, rows=[]; for(let i=0;i<lanes;i++) rows.push([]); urls.forEach((u, i)=>rows[i%lanes].push(u));
+    box.innerHTML=rows.map((r, i)=>{ let list=r.length?r:urls.slice(0, 3); while(list.length<8) list=list.concat(list); const off=list.slice(i%list.length).concat(list.slice(0, i%list.length)), imgs=off.map(u=>"<img src=\""+u+"\" alt=''>").join(""); return "<div class='lane'>"+imgs+imgs+"</div>"; }).join("");
+    box.classList.add("on");
+  }
+  function homeFound(){ const box=$("home-found"); if(!box) return; const c=homeCards(), want=HOME.find.trim().toLowerCase(); box.innerHTML=c.found.filter(x=>!want||String(x.name||"").toLowerCase().indexOf(want)>=0).map(x=>homeCard(x, c.here)).join(""); homeArt(box); homeScenes(box); }
+  function trailEmptyDraw(){          // the editor with no project open says how to get one in
+    const box=$("trail-empty"); if(!box) return; const none=!TRAIL.data; box.classList.toggle("show", none); $("screen-trail").classList.toggle("no-proj", none); { const on=$("screen-trail").classList.contains("active"), acts=$("app-acts"), view=$("trail-view"); if(on&&acts) acts.style.display=none?"none":""; if(view) view.style.display=none?"none":""; } if(!none){ box.innerHTML=""; return; }
+    const c=homeCards(), list=(c.recent.length?c.recent:c.found).slice(0, 8);
+    box.innerHTML="<div class='inner'><div class='home-mark tv-empty-mark'>"+HOME_ICONS.open+"</div><div class='home-go'><button class='home-pill primary' onclick=\"appGuard(()=>ipcSend('@@trail:open'))\">"+HOME_ICONS.open+"Open Project…</button>"
+      +"<button class='home-pill' onclick=\"screenGo('convert')\">"+HOME_ICONS.bring+"Import from SSF2</button></div>"+(list.length?"<div class='home-head'><h2>Recent</h2></div><div class='home-cards small'>"+list.map(x=>homeCard(x, null)).join("")+"</div>":"")+"</div>"; homeArt(box);
+  }
+  // TEST PROJECT: the open project's fighter in a match. down the side, the project, the match and every animation of its
+  // own entity, one press to play it in the running game; beside it the match's console
+  const TEST={ find:"", want:null };
+  function testDraw(){
+    const box=$("test-side"); if(!box) return; const d=TRAIL.data, esc=s=>trailEsc(s).replace(/"/g, "&quot;");
+    if(!d){ box.innerHTML="<div class='row'><button class='inj-act primary' onclick='homeOpen()'>Open Project…</button></div>"; return; }
+    const e=(d.entities||[]).find(x=>x.file===TRAIL.home)||{ animations:[] }, want=TEST.find.trim().toLowerCase();
+    box.innerHTML="<div class='tv-h'>"+trailEsc(String(d.projectFile||"").replace(/\.fraytools$/i, ""))+"</div>"
+      +"<div class='row'><button class='inj-act primary' onclick='testStart()' title='Start Match'>Start Match…</button><button class='inj-act' onclick='trailSaveAll(true)' title='Export'>Export</button>"
+      +"<button class='inj-act quiet' onclick=\"screenGo('trail')\">Editor</button></div>"
+      +(GAMEVIEW.can?"<label class='launch-opt' title='"+(APP_MAC?"Show the game on this page (the next game started)":"Show the game on this page")+"'><input type='checkbox' "+(gameViewOn()?"checked ":"")+"onchange='gameViewSet(this.checked)'><span>Game on this page</span></label>":"")
+      +"<input class='l-input' id='test-find' placeholder='Find an animation' spellcheck='false' value=\""+esc(TEST.find)+"\" oninput='TEST.find=this.value;testList()'>"
+      +"<div class='list' id='test-list'></div>"; testList(); stagger($("test-list"), ".tv-item");
+  }
+  function testList(){
+    const box=$("test-list"), d=TRAIL.data; if(!box||!d) return; const e=(d.entities||[]).find(x=>x.file===TRAIL.home)||{ animations:[] }, want=TEST.find.trim().toLowerCase();
+    box.innerHTML=e.animations.filter(n=>!want||n.toLowerCase().indexOf(want)>=0).map(n=>"<button class='tv-item' data-name=\""+trailEsc(n).replace(/"/g, "&quot;")+"\" onclick='testPlay(this.dataset.name)'><span class='nm'>"+trailEsc(n)+"</span></button>").join("");
+  }
+  // the game's own picture on this page (macOS): the next game started shares its frames, and the app lays them over the
+  // place kept for them here, at the game's own rate. off, the game keeps to its own window as it always has
+  const GAMEVIEW={ can:/Mac|Win|Linux/.test(navigator.platform||navigator.userAgent||""), mac:/Mac/.test(navigator.platform||navigator.userAgent||""), live:false };
+  function gameViewOn(){ return GAMEVIEW.can&&prefGet("peptide.gameview")==="1"; }
+  function gameViewSet(on){ prefSet("peptide.gameview", on?"1":"0"); ipcSend("@@game:tap:"+(on?"1":"0")); testDraw(); gameViewSync(); }
+  function gameViewSync(){            // one view, for whichever asks: the test page's game, or the editor's own on its stage (where the view lies over the page, not while a dialog or a menu is up; on macOS it lies under, and the page is see-through there)
+    // (on Windows the game's own window lies over the page: while a menu, a dialog or glass lies over it, it is shown as captured instead)
+    const box=$("test-game"); if(!box) return; const cover=!GAMEVIEW.mac&&(GAMEVIEW.glass||!!document.querySelector(".overlay.show, #ask, #ctx"));
+    const test=gameViewOn()&&$("screen-console").classList.contains("active"); box.style.display=gameViewOn()&&$("screen-console").classList.contains("active")?"":"none";
+    let want=null; if(test){ const r=box.getBoundingClientRect(); if(r.width>=40) want={ x:Math.round(r.left), y:Math.round(r.top), w:Math.round(r.width), h:Math.round(r.height) }; }
+    else if(TRAIL.liveOn&&TRAIL.data&&$("screen-trail").classList.contains("active")) want=stageLiveRect();
+    if(want&&cover) want=Object.assign({}, want, { cover:true }); if(!want||!cover) gameCoverDraw(null);
+    document.body.classList.toggle("holed", GAMEVIEW.mac&&!!want); document.documentElement.classList.toggle("holed", GAMEVIEW.mac&&!!want&&!test); box.classList.toggle("hole", GAMEVIEW.mac&&!!want&&test);
+    const at=want?JSON.stringify(want):"off"; if(GAMEVIEW.sent===at) return; GAMEVIEW.sent=at; ipcSend("@@game:view:"+at);
+  }
+  window.onGameView=function(live){ GAMEVIEW.live=!!live; };
+  if(GAMEVIEW.can){ window.addEventListener("resize", ()=>{ if(GAMEVIEW.rsz) return; GAMEVIEW.rsz=requestAnimationFrame(()=>{ GAMEVIEW.rsz=0; gameViewSync(); }); }); setTimeout(()=>{ if(gameViewOn()) ipcSend("@@game:tap:1"); }, 0); setInterval(()=>{ if(TRAIL.liveOn){ const n=trailNow(); if(n&&n.move&&n.name!==TRAIL.liveMove) trailLiveGo(); } if(gameViewOn()||TRAIL.liveOn||GAMEVIEW.sent&&GAMEVIEW.sent!=="off") gameViewSync(); }, 500); }
+  if(GAMEVIEW.mac) setTimeout(()=>{ const b=$("trail-src-live"); if(b) b.style.display=""; }, 0);
+  function testPlay(name){ const d=TRAIL.data, e=d&&(d.entities||[]).find(x=>x.file===TRAIL.home); if(!e) return; ipcSend("@@trail:live:"+JSON.stringify({ id:e.id, animation:name, respawn:false, quiet:false })); }
+  function testStart(){ appGuard(()=>{ const d=TRAIL.data; TEST.want=d?projectChar(d.path):null; openLaunchModal(); }); }
+  function libDelete(path){ const d=TRAIL.data; if(!d) return; TRAIL.refsFor=path; ipcSend("@@trail:fileop:"+JSON.stringify({ project:d.path, op:{ op:"refs", path:path } })); }
+  window.onTrailRefs = function(path, n){ if(TRAIL.refsFor!==path) return; TRAIL.refsFor=null;
+    appAsk("Delete "+path.split("/").pop()+"?", (n?"It is used in "+n+" place"+(n>1?"s":"")+" in this project. ":"")+"It moves to the project's .peptide-trash folder.", [{ label:"Cancel", quiet:true }, { label:"Delete", primary:true, act:()=>libOp({ op:"delete", path:path }) }]); };
+  function appGuard(then, onCancel){
+    if(!appDirty()){ then(); return; }
+    appAsk("Save your changes?", "This project has changes that are not saved yet.", [{ label:"Cancel", quiet:true, cancel:true }, { label:"Don't Save", act:()=>{ appDiscardEdits(); then(); } }, { label:"Save", primary:true, act:()=>{ TRAIL.afterSave=then; trailSaveAll(false); } }], onCancel);
+  }
+  window.onAppClose = function(){ appGuard(()=>ipcSend("@@app:quit"), ()=>ipcSend("@@app:cancel-close")); };
+  // Save and Export have keys: Cmd+S and Cmd+E on a Mac, Ctrl+S and Ctrl+E elsewhere (on a Mac the app's File menu holds them too)
+  const APP_MAC=/Mac|iPhone|iPad/.test(navigator.platform||navigator.userAgent||"");
+  document.querySelectorAll(".app-key").forEach(k=>{ k.textContent=(APP_MAC?"⌘":"Ctrl+")+k.dataset.key; });
+  $("trail-save").title="Save ("+(APP_MAC?"⌘S":"Ctrl+S")+")";
+  $("trail-export").title="Export ("+(APP_MAC?"⌘E":"Ctrl+E")+")";
+  window.addEventListener("keydown", e=>{
+    if(!(APP_MAC?e.metaKey:e.ctrlKey)||e.altKey||e.shiftKey) return; const k=String(e.key||"").toLowerCase(); if(k!=="s"&&k!=="e"&&k!=="f") return;
+    if(!$("screen-trail").classList.contains("active")) return;
+    if(k==="f"){ if(!TRAIL.codeOn||!peerOwns("script")||$("hx-ed").style.display==="none") return; e.preventDefault(); hxFindOpen(); return; }
+    e.preventDefault(); appAct(k==="s"?"save":"export"); }, true);
+  // where the system gives the app no menu bar of its own, the editor's bar carries the same File and Edit menus
+  if(APP_MAC) document.querySelectorAll(".app-menu").forEach(b=>{ b.style.display="none"; });
+  function appMenu(el, which){ const r=el.getBoundingClientRect(), items=appMenuItems(which); setTimeout(()=>ctxOpen({ clientX:r.left, clientY:r.bottom+4 }, items), 0); }
+  function tbMore(el){ const r=el.getBoundingClientRect(), view=trailViewItems(), stage=dkCompactMode()?view.slice(view.findIndex(x=>x&&x.title==="Stage")):view;
+    const small=$("trail-save").offsetParent===null&&$("app-acts").offsetParent!==null&&!dkCompactMode(), edits=small?[{ label:"Redo", ic:"redo", off:$("hist-redo").disabled, act:()=>histRedo() }, { sep:1 }]:[];
+    const ph=dkCompactMode()?[{ label:"Undo", ic:"undo", off:$("hist-undo").disabled, act:()=>histUndo() }, { label:"Redo", ic:"redo", off:$("hist-redo").disabled, act:()=>histRedo() }, { sep:1 }, { label:"Animations and Files", ic:"list", act:()=>dkCompactOpen("animations") }, { label:"Properties", ic:"props", act:()=>dkCompactOpen("props") }, { label:"Script", ic:"code", act:()=>paneMax("script", true) },
+        { label:"Palette", ic:"palette", act:()=>paneMax("palette", true) }, { label:"Console", ic:"console", act:()=>paneMax("console", true) }, { sep:1 }]:[];
+    setTimeout(()=>ctxOpen({ clientX:r.right, clientY:r.bottom+4 }, edits.concat(ph, [{ title:"View" }, { label:"Every Frame", ic:"tiles", on:!!TRAIL.tiles, act:()=>trailToggleTiles() }, { sep:1 }].concat(stage, [{ sep:1 }, { title:"File" }], appMenuItems("file")))), 0); }
+  function appMenuItems(which){
+    const was=document.activeElement, back=fn=>()=>{ if(was&&was.focus&&was!==document.body) was.focus(); fn(); }, has=!!TRAIL.data;
+    const recents=recentList().filter(p=>!has||p!==TRAIL.data.path).slice(0, 5);
+    const openRecent=recents.length?[{ sep:1 }, { title:"Recent Projects" }].concat(recents.map(p=>({ label:String(p).split(/[\\/]/).pop().replace(/\.fraytools$/i, ""), act:()=>appGuard(()=>homeRecent(p)) }))):[];
+    return which==="file"?[{ label:"Open Project…", ic:"open", act:()=>appGuard(()=>ipcSend("@@trail:open")) }, { label:"New Project…", ic:"plus", act:()=>homeNew() }].concat(openRecent, [{ sep:1 }, { label:"Save", ic:"save", hint:"Ctrl+S", off:!has, act:()=>appAct("save") }, { label:"Export", ic:"export", hint:"Ctrl+E", off:!has, act:()=>appAct("export") },
+        { label:"Publish", ic:"publish", off:!has, act:()=>appGuard(()=>runPack(TRAIL.data.path)) }, { sep:1 }, { label:"Project Settings…", ic:"project", off:!has, act:()=>projOpen() }, { label:"Validate Project", off:!has, act:()=>projectValidate() }, { label:"Reload", ic:"reload", off:!has, act:()=>appGuard(trailReload) }, { sep:1 }, { label:"Injections…", ic:"inject", act:()=>openInjectionsModal() }, { label:"Settings…", ic:"settings", act:()=>openSetupModal() }])
+      :[{ label:"Undo", ic:"undo", hint:"Ctrl+Z", act:back(()=>histKey(false)) }, { label:"Redo", ic:"redo", hint:"Ctrl+Y", act:back(()=>histKey(true)) }];
+  }
+  function appAct(what){ if(!$("screen-trail").classList.contains("active")||!TRAIL.data) return; trailCodeFlush(); trailSaveAll(what==="export"); }
+  function trailLive(respawn, quiet){ const now=trailNow(); if(!now||!now.move) return; ipcSend("@@trail:live:"+JSON.stringify({ id:now.move.entityId, animation:now.move.name, respawn:!!respawn, quiet:!!quiet })); }
+  function trailSaveAll(andExport){
+    const d=TRAIL.data; if(!d||TRAIL.saving) return; trailCodeFlush(); const batch=[];
+    Object.keys(TRAIL.edits).forEach(k=>{
+      const text=TRAIL.edits[k];
+      if(k.indexOf("entry:")===0){ const e=d.entries[+k.slice(6)]; if(!e||(e.added&&text==="")) return; batch.push(e.added?{ add:text }:text===""?{ remove:e.text }:{ old:e.text, new:text }); }
+      else batch.push({ file:k.indexOf("file:")===0?k.slice(5):(d.run.paths||{})[k.slice(4)], text:text });
+    });
+    Object.keys(ED.tops||{}).forEach(stem=>{ batch.push({ entity:stem, top:{ paletteMap:ED.tops[stem] } }); });
+    Object.keys(ED.shapes).forEach(k=>{ const m=d.moves[ED.shapes[k]]; if(m) batch.push({ entity:m.entity, shape:{ animation:m.name, layers:m.layers } }); });
+    Object.keys(ED.ops).forEach(k=>{ const o=ED.ops[k], set={}, m=d.moves[o.move]; if(!m||!edFind(m, o.list, o.id).length) return; set[o.field]=o.value; batch.push({ entity:o.entity, list:o.list, id:o.id, set:set }); });
+    if(!batch.length&&!andExport){ TRAIL.afterSave=null; trailStatus("nothing to save"); return; }
+    TRAIL.saving="all"; TRAIL.liveAfter=!!andExport; trailStatus(andExport?"exporting…":"saving…");
+    const ask={ project:d.path, also:TRAIL.also, export:!!andExport }; if(batch.length) ask.batch=batch;
+    ipcSend((batch.length?"@@trail:save:":"@@trail:export:")+JSON.stringify(ask));
+  }
+  // what is being looked at: a listed trail (its entry and move), or an animation with no trail listed
+  function trailNow(){
+    const d=TRAIL.data; if(!d) return null; const e0=TRAIL.anim?null:(d.entries||[])[TRAIL.entry], entry=e0&&!entryGone(TRAIL.entry)?e0:null, name=TRAIL.anim||(e0&&e0.move)||null;
+    return { entry:entry, name:name, move:name?d.moves[name]:null };
+  }
+  function trailPick(i){ ED.sel={ kind:"trail", entry:i }; TRAIL.entry=i; TRAIL.anim=null; TRAIL.frame=1; trailCodeFill(); trailDraw(); if(TRAIL.gameOn) trailGame(); }
+  // any animation: one with a trail listed opens that trail; another is read from the project (once) and shown as it is
+  function trailPickAnim(name){ edOpenAnim(TRAIL.home, name); }
+  function trailSwitch(id, on){ const e=$(id); if(e) e.classList.toggle("on", !!on); }      // (a lit icon shows what is so, however it came to be)
+  function trailToggleTiles(){
+    TRAIL.tiles=!TRAIL.tiles; trailSwitch("trail-tiles", TRAIL.tiles); $("trail-scroll").style.display=TRAIL.tiles?"":"none";
+    $("trail-zoom-in").style.display=$("trail-zoom-out").style.display=TRAIL.tiles?"":"none"; trailDraw();
+  }
+  // an eye on a lane: a kind of box, or the trail itself, shown or not
+  function trailEye(what){ if(what==="trail"){ trailToggleRun(); return; } TRAIL.hidden[what]=!TRAIL.hidden[what]; trailLanes(); trailStage(); }
+  // who draws the trail: this page (the draft, at once) or the game
+  // who shows the open animation: this page (Draft), the game a frame at a time (Game), or the game playing it for real over
+  // and over with its physics on, a second fighter stood in front to be hit (Live: the game's own picture, laid over the stage)
+  function trailSource(mode){
+    const m=mode===true?"game":mode===false?"draft":mode;
+    if(m==="live"){ if(!GAMEVIEW.mac||TRAIL.liveOn) return; appGuard(()=>{ if(TRAIL.gameOn) trailToggleGame(); TRAIL.liveOn=true; trailSegs(); trailStage(); trailLiveGo(); }); return; }
+    if(TRAIL.liveOn){ TRAIL.liveOn=false; TRAIL.liveMove=null; liveFocus(false); ipcSend("@@trail:live-stop"); TRAIL.liveRec=0; trailStatus(""); gameViewSync(); }
+    if(m==="game"&&!trailGameCan()) return;
+    if((m==="game")!==TRAIL.gameOn) trailToggleGame(); trailSegs(); trailStage();
+  }
+  // Game is Fraymakers drawing the trail kit's trails a frame at a time: there is nothing for it to draw in a project
+  // without the kit, and a project native to SSF2 has no Fraymakers fighter until it is published
+  function trailGameWhyNot(){ const d=TRAIL.data; if(!d) return ""; if(d.native==="ssf2") return "";
+    return d.run&&d.run.start?"":"Game draws the project's trails in Fraymakers, and this project has no trail kit"; }
+  function trailGameCan(){ return !trailGameWhyNot(); }
+  function trailSegs(){ const on=(id, v)=>{ const el=$(id); if(el) el.classList.toggle("on", !!v); }; on("trail-src-live", TRAIL.liveOn);
+    const gb=$("trail-src-game"); if(gb){ const can=trailGameCan(); gb.disabled=!can; gb.title=trailGameWhyNot(); } on("trail-src-game", TRAIL.gameOn&&!TRAIL.liveOn); on("trail-src-draft", !TRAIL.gameOn&&!TRAIL.liveOn); liveStrip(); }
+  function trailLiveGo(){ const d=TRAIL.data, now=trailNow(); if(!d||!now||!now.move) return; TRAIL.liveMove=now.name; TRAIL.liveRec=0; TRAIL.liveRoll=null; liveStrip(); trailStatus("starting…"); TRAIL.livePlay=false; liveFocus(false); liveOptSend(); ipcSend("@@trail:live-play:0"); ipcSend("@@trail:live-start:"+JSON.stringify({ project:d.path, move:now.name })); gameViewSync(); }
+  window.onTrailLive=function(ok, msg){ if(ok){ trailStatus(""); if(TRAIL.retuned){ TRAIL.retuned=false; liveUpdated(); } return; } TRAIL.retuned=false; trailFail("error: "+msg); TRAIL.liveOn=false; TRAIL.liveMove=null; TRAIL.liveRec=0; trailSegs(); gameViewSync(); };
+  // the game has the saved values: a ring runs out across the game and a capsule says so
+  function liveUpdated(){
+    const st=document.querySelector(".tv-stage"); if(!st) return; st.querySelectorAll(".live-pulse,.live-chip").forEach(x=>x.remove());
+    const chip=document.createElement("div"); chip.className="live-chip"; chip.textContent="Updated"; st.appendChild(chip);
+    if(MOTION_OK()){ const ring=document.createElement("div"); ring.className="live-pulse"; st.appendChild(ring); ring.addEventListener("animationend", ()=>ring.remove()); }
+    chip.addEventListener("animationend", e=>{ if(e.animationName==="chip-out") chip.remove(); });
+  }
+  // the strip under the Live game: the damage counters shown or hidden, and a stretch recorded and then
+  // rolled back (the game is put back to where the recording began and plays it again in one step, as
+  // an online match does; what the strip then says is whether it came out as it did the first time)
+  // its options are kept between runs: the counters, the boxes, what the second fighter does and starts at, how a recording rolls back
+  function liveOpts(){ return { hud:prefGet("peptide.live.hud")!=="0", boxes:prefGet("peptide.live.boxes")==="1", foe:prefGet("peptide.live.foe")||"stand", damage:+(prefGet("peptide.live.damage")||0)||0, online:prefGet("peptide.live.online")==="1" }; }
+  function liveHudOn(){ return liveOpts().hud; }
+  function liveOptSend(){ ipcSend("@@trail:live-opt:"+JSON.stringify(liveOpts())); }
+  function liveOptSet(key, value){ prefSet("peptide.live."+key, typeof value==="boolean"?(value?"1":"0"):String(value)); liveOptSend(); liveStrip(); liveModalDraw(); }
+  function liveHud(){ liveOptSet("hud", !liveOpts().hud); }
+  function liveModal(on){ $("live-overlay").classList.toggle("show", !!on); if(on){ liveFocus(false); liveModalDraw(); } gameViewSync(); }
+  // which game plays it. SSF2 plays the fighter the project was converted from, the same move by its own name there
+  function liveModalDraw(){
+    const o=liveOpts(), box=$("live-foe"); if(!box||!$("live-overlay").classList.contains("show")) return; $("live-modal").classList.toggle("ssf2", TRAIL.liveGame==="ssf2");
+    const card=(key, value, name, sub)=>"<button class='pick-card"+(o[key]===value?" active":"")+"' onclick=\"liveOptSet('"+key+"', "+JSON.stringify(value).replace(/"/g, "&quot;")+")\"><span class='pc-name'>"+name+"</span>"+(sub?"<span class='pc-sub'>"+sub+"</span>":"")+"</button>";
+    box.innerHTML=card("foe", "stand", "Stands")+card("foe", "shield", "Shields")+card("foe", "jump", "Jumps")+card("foe", "crouch", "Crouches");
+    const on=$("live-online"); on.classList.add("two"); on.innerHTML=card("online", false, "Whole turn", "One rollback over everything recorded")+card("online", true, "Online style", "A few frames back, every few frames");
+    if(document.activeElement!==$("live-damage")) $("live-damage").value=o.damage;
+    $("live-keys").innerHTML=LIVE_KEYS.map(k=>"<tr><td class='k'>"+k[0]+"</td><td>"+k[1].map(x=>"<kbd>"+x+"</kbd>").join("")+"</td><td class='k'>"+k[2]+"</td></tr>").join("");
+  }
+  // THE FIGHTER PLAYED BY HAND. a click on the game takes the keyboard and the controller for it (nothing else in the
+  // app hears them) until a click anywhere else, or Escape; the move's loop stands aside until its button is pressed again
+  const LIVE={ focus:false, keys:{}, pad:0, sent:0 };
+  const LIVE_MAP={ ArrowUp:1, KeyW:1, ArrowDown:2, KeyS:2, ArrowLeft:4, KeyA:4, ArrowRight:8, KeyD:8, KeyJ:0x10, KeyZ:0x10, KeyK:0x20, KeyX:0x20, KeyH:0x40, KeyV:0x40, Space:0x80, KeyI:0x80, KeyL:0x100, KeyC:0x100, KeyU:0x400, KeyG:0x400, KeyT:0x800, ShiftLeft:0x20000 };
+  const LIVE_KEYS=[["move", ["arrows", "W A S D"], "stick, d-pad"], ["attack", ["J", "Z"], "A"], ["special", ["K", "X"], "B"], ["jump", ["space", "I"], "X, Y"], ["shield", ["L", "C"], "triggers"], ["grab", ["U", "G"], "RB"], ["strong", ["H", "V"], "LB"], ["dash", ["shift"], ""], ["taunt", ["T"], ""], ["let go", ["esc"], ""]];
+  function liveHeld(){ let m=LIVE.pad; Object.keys(LIVE.keys).forEach(k=>{ m|=LIVE_MAP[k]||0; }); return m; }
+  function liveSend(){ const m=LIVE.focus?liveHeld():0; if(m===LIVE.sent) return; LIVE.sent=m; ipcSend("@@trail:live-hold:"+m); }
+  function livePad(){               // the first controller's sticks and buttons, as the same controls
+    let m=0; const pads=navigator.getGamepads?navigator.getGamepads():[]; for(let i=0;i<pads.length;i++){ const p=pads[i]; if(!p||!p.connected) continue; const b=n=>!!(p.buttons[n]&&p.buttons[n].pressed), ax=n=>p.axes[n]||0;
+      if(ax(1)<-0.5||b(12)) m|=1; if(ax(1)>0.5||b(13)) m|=2; if(ax(0)<-0.5||b(14)) m|=4; if(ax(0)>0.5||b(15)) m|=8;
+      if(b(0)) m|=0x10; if(b(1)) m|=0x20; if(b(2)||b(3)) m|=0x80; if(b(6)||b(7)) m|=0x100; if(b(5)) m|=0x400; if(b(4)) m|=0x40; break; }
+    return m;
+  }
+  function livePadLoop(){ if(!LIVE.focus) return; LIVE.pad=livePad(); liveSend(); requestAnimationFrame(livePadLoop); }
+  function liveFocus(on){
+    on=!!on&&!!TRAIL.liveOn; if(on===LIVE.focus) return; LIVE.focus=on; LIVE.keys={}; LIVE.pad=0;
+    const st=$("trail-live-strip"); if(st) st.parentNode.classList.toggle("focus", on);
+    if(on){ if(document.activeElement&&document.activeElement.blur) document.activeElement.blur(); if(!TRAIL.livePlay){ TRAIL.livePlay=true; ipcSend("@@trail:live-play:1"); liveStrip(); } requestAnimationFrame(livePadLoop); }
+    liveSend();
+  }
+  function liveLoop(){ TRAIL.livePlay=!TRAIL.livePlay; if(!TRAIL.livePlay) liveFocus(false); ipcSend("@@trail:live-play:"+(TRAIL.livePlay?1:0)); liveStrip(); }
+  document.addEventListener("pointerdown", e=>{ if(!TRAIL.liveOn){ return; } if(e.target===$("trail-stage")&&e.button===0){ e.stopPropagation(); e.preventDefault(); liveFocus(true); } else if(LIVE.focus) liveFocus(false); }, true);
+  window.addEventListener("keydown", e=>{ if(!LIVE.focus) return; e.preventDefault(); e.stopImmediatePropagation(); if(e.code==="Escape"){ liveFocus(false); return; } if(LIVE_MAP[e.code]){ LIVE.keys[e.code]=1; liveSend(); } }, true);
+  window.addEventListener("keyup", e=>{ if(!LIVE.focus) return; e.preventDefault(); e.stopImmediatePropagation(); delete LIVE.keys[e.code]; liveSend(); }, true);
+  window.addEventListener("blur", ()=>liveFocus(false));
+  function liveRec(){
+    if(TRAIL.liveGame==="ssf2") return;      // (SSF2 cannot put a match back: there is nothing to roll back)
+    if(TRAIL.liveRec){ ipcSend("@@trail:live-rec:0"); if(TRAIL.liveRec===1) TRAIL.liveRec=0; }
+    else { TRAIL.liveRec=1; TRAIL.liveRoll=null; ipcSend("@@trail:live-rec:1"); }
+    liveStrip();
+  }
+  window.onTrailRec=function(m){ if(m==="on"&&TRAIL.liveOn){ TRAIL.liveRec=2; liveStrip(); } };
+  window.onTrailRoll=function(t){ let r={}; try{ r=JSON.parse(t); }catch(x){} TRAIL.liveRec=r.more&&TRAIL.liveRec?(TRAIL.livePlay?2:1):0; TRAIL.liveRoll=r.error||r.frames!=null?r:null; liveStrip(); };
+  function liveStrip(){
+    const s=$("trail-live-strip"); if(!s) return; s.parentNode.classList.toggle("live", !!TRAIL.liveOn); s.parentNode.classList.toggle("under", !!TRAIL.liveOn&&GAMEVIEW.mac); if(!TRAIL.liveOn){ trayNear(); return; }
+    const o=liveOpts(); $("live-hud").classList.toggle("on", o.hud); $("live-boxes").classList.toggle("on", o.boxes); $("live-loop").classList.toggle("on", !TRAIL.livePlay); s.classList.toggle("ssf2", TRAIL.liveGame==="ssf2"); $("live-game-fm").classList.toggle("on", TRAIL.liveGame!=="ssf2"); $("live-game-ssf2").classList.toggle("on", TRAIL.liveGame==="ssf2");
+    const b=$("live-rec"), on=TRAIL.liveRec||0; b.classList.toggle("rec", on>0); b.classList.toggle("wait", on===1&&!TRAIL.liveRoll);
+    b.title=TRAIL.liveGame==="ssf2"?"SSF2 cannot roll a match back":on?"Stop rolling back":"Record, rolling the game back as it goes, until stopped"; b.disabled=TRAIL.liveGame==="ssf2";
+    b.innerHTML=on?'<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="1.5" fill="currentColor" stroke="none"/></svg>':'<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="5.5" fill="#c0392b" stroke="none"/></svg>';
+    const out=$("live-roll"), r=TRAIL.liveRoll, bad=r&&(r.error||r.differs&&r.differs.length);
+    out.classList.toggle("bad", !!bad); out.classList.toggle("ok", !!r&&!bad); trayNear();
+    out.textContent=""; out.title=""; if(!r) out.classList.remove("open");
+    if(r&&!bad) out.textContent=(r.rolls>1?r.rolls+" rollbacks, ":"")+r.frames+" frames · same";
+    else if(r){        // what went wrong is one line; what was read of it sits under, shown when pointed at or clicked
+      const head=document.createElement("span"); head.className="ds"; head.textContent="DESYNC!"; out.appendChild(head);
+      out.appendChild(document.createTextNode(" This might not be a rollback safe character..."));
+      const dbg=document.createElement("div"); dbg.className="dbg"; dbg.textContent=r.error?r.error:(r.rolls>1?r.rolls+" rollbacks, ":"")+r.frames+" frames rolled back · "+r.differs.map(d=>(d.who?"P"+d.who+" ":"")+d.now+", was "+d.was).join(" · "); out.appendChild(dbg);
+    }
+  }
+  // the stage's trays (its corners of buttons, the strip in Live) grow solid as the mouse nears them; a strip
+  // that is recording or has a desync to show stays solid
+  const TRAY={ x:-1, y:-1 };
+  function trayFit(){               // a stage too narrow for both of its top trays side by side puts the right one under the left
+    const st=document.querySelector(".tv-stage"); if(!st) return; const c=Array.from(st.querySelectorAll(".tv-corner:not(.zmc)")); if(c.length<2) return; const [a, b]=c;
+    b.style.top=""; const ra=a.getBoundingClientRect(), rb=b.getBoundingClientRect(); if(ra.width&&rb.width&&ra.right+6>rb.left) b.style.top=Math.round(ra.bottom-st.getBoundingClientRect().top+6)+"px";
+  }
+  window.addEventListener("resize", ()=>trayFit());
+  function trayNear(moving){
+    if(!moving) trayFit();
+    document.querySelectorAll(".tv-stage .tv-corner, .tv-stage .tv-strip").forEach(el=>{
+      const r=el.getBoundingClientRect(); if(!r.width){ return; }
+      const dx=Math.max(r.left-TRAY.x, 0, TRAY.x-r.right), dy=Math.max(r.top-TRAY.y, 0, TRAY.y-r.bottom), far=TRAY.x<0?1e9:Math.hypot(dx, dy);
+      const held=el.classList.contains("tv-strip")&&(TRAIL.liveRec||el.querySelector(".roll.bad"));
+      el.style.setProperty("--near", held?1:Math.max(.3, Math.min(1, 1-(far-20)/130)).toFixed(2));
+    });
+  }
+  let _trayQ=0; window.addEventListener("pointermove", e=>{ TRAY.x=e.clientX; TRAY.y=e.clientY; if(DK.drag&&DK.drag.kind==="pane") return; if(!_trayQ) _trayQ=requestAnimationFrame(()=>{ _trayQ=0; trayNear(true); }); }, { passive:true });
+  document.addEventListener("pointerleave", ()=>{ TRAY.x=TRAY.y=-1; trayNear(); });
+  function stageLiveRect(){           // where the game's picture goes: the whole stage, between the stage's own row of controls and the strip under it
+    const cv=$("trail-stage"); if(!cv) return null; const r=cv.getBoundingClientRect(), top=GAMEVIEW.mac?0:46, strip=GAMEVIEW.mac?0:40;      // (under the page, the picture takes the whole stage and the controls float over it) if(r.width<80||r.height-top-strip<60) return null;
+    // (on macOS the picture is under the page, so it fills the stage and the glass panels float over it; elsewhere it sits on
+    // top of the page, so it keeps to the part of the stage the panels leave clear)
+    const c=stageClear(), w=Math.round(r.width-c.l-c.r), h=Math.round(r.height-top-strip-c.t-c.b);      // (a stage much narrower than the game's picture shows all of it; any other is filled)
+    const at={ x:Math.round(r.left+c.l), y:Math.round(r.top+top+c.t), w:w, h:h, source:TRAIL.liveGame==="ssf2"?"ssf2":"editor", whole:w/h<1.25 };
+    // (macOS draws the game under the page: the picture is sharp in the opening the panels leave, and a blurred, enlarged
+    // copy of it fills the whole stage behind them, so the glass has the game to show through it, as Apple's sidebars do)
+    if(GAMEVIEW.mac&&(c.l||c.r||c.b)) at.around={ x:Math.round(r.left), y:Math.round(r.top), w:Math.round(r.width), h:Math.round(r.height) };
+    return at;
+  }

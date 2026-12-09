@@ -58,6 +58,10 @@ pub fn await_engine(port: u16, token: Option<&str>) -> (BufReader<TcpStream>, Tc
 /// the wait after a boot, so the page can drive its reconnect modal instead of blocking.
 pub fn reawait(port: u16, token: &str, secs: u64) -> Option<(BufReader<TcpStream>, TcpStream)> {
     let listener = TcpListener::bind(("127.0.0.1", port)).ok()?;
+    reawait_listener(listener, token, secs)
+}
+
+pub fn reawait_listener(listener: TcpListener, token: &str, secs: u64) -> Option<(BufReader<TcpStream>, TcpStream)> {
     listener.set_nonblocking(true).ok()?;
     let deadline = Instant::now() + Duration::from_secs(secs);
     while Instant::now() < deadline {
@@ -168,9 +172,9 @@ impl Drop for Cleanup {
 /// hlboot-sdl.dat is never modified. Tested on macOS; Windows/Linux use cfg! defaults
 /// and honor FRAY_DIR / FRAY_ENGINE / FRAY_BOOT / FRAY_CHAR overrides.
 pub fn boot() -> std::io::Result<(BufReader<TcpStream>, TcpStream, u16, String, Cleanup)> {
-    let (port, token, guard) = patch_and_launch()?;
-    // bind + wait for the engine to dial in, then hand the live connection back.
-    match reawait(port, &token, 45) {
+    let (port, token, guard, listener) = patch_and_launch()?;
+    // wait on the pre-bound listener for the engine to dial in, then hand the live connection back.
+    match reawait_listener(listener, &token, 45) {
         Some((reader, writer)) => Ok((reader, writer, port, token, guard)),
         None => {
             // guard drops here -> the engine that never connected is killed + cleaned up
@@ -185,10 +189,10 @@ fn io_err(msg: &str) -> std::io::Error {
 
 /// Patch a throwaway engine copy and launch it, returning the chosen port + token and a
 /// Cleanup guard owning the process. Does NOT wait for the engine to connect — the caller
-/// drives that via `reawait`, so a GUI can show progress while the engine loads. Returns
+/// drives that via `reawait_listener`, so a GUI can show progress while the engine loads. Returns
 /// Err (instead of exiting) so callers can recover with a boot prompt. hlboot-sdl.dat is
 /// never modified.
-pub fn patch_and_launch() -> std::io::Result<(u16, String, Cleanup)> {
+pub fn patch_and_launch() -> std::io::Result<(u16, String, Cleanup, TcpListener)> {
     // Terminal/CLI keeps the headless fast-boot (bake the config char).
     let c = crate::config::Config::load().char_name();
     patch_and_launch_with_progress(None, Some(&c), None)
@@ -214,7 +218,7 @@ pub fn patch_and_launch_with_progress(
     // only ever loads when it's baked here — naming it at runtime in `spawn <char> <stage>`
     // leaves it unregistered and `setupStage` gets null. `None` = the configured stage.
     bake_stage: Option<&str>,
-) -> std::io::Result<(u16, String, Cleanup)> {
+) -> std::io::Result<(u16, String, Cleanup, TcpListener)> {
     // Read launch settings through the persisted config (env vars still win —
     // see Config's resolver methods — then the saved config, then defaults).
     let cfg = crate::config::Config::load();
@@ -252,7 +256,9 @@ pub fn patch_and_launch_with_progress(
     let assist = cfg.assist().split(',').next().unwrap_or("").trim().to_string();
 
     let seed = pseudo_seed();
-    let port: u16 = 18000 + (seed % 2000) as u16;
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .map_err(|e| io_err(&format!("failed to bind loopback port: {e}")))?;
+    let port: u16 = listener.local_addr()?.port();
     let token = format!("fray-{seed:x}");
 
     // the patcher is THIS same binary: `peptide <boot> <out> connect …` (arg1 is a path,
@@ -348,7 +354,7 @@ pub fn patch_and_launch_with_progress(
             return Err(io_err(&format!("failed to launch the engine ({})", engine_path.display())));
         }
     };
-    Ok((port, token, Cleanup { conn, appid, engine }))
+    Ok((port, token, Cleanup { conn, appid, engine }, listener))
 }
 
 /// Boot the engine + console UI (terminal). The GUI uses `boot()` directly.

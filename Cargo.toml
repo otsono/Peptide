@@ -60,6 +60,7 @@ core-foundation = "0.10"
 windows-sys = { version = "0.59", features = [
     "Win32_Foundation",
     "Win32_Security",          # SECURITY_ATTRIBUTES — required for the CreateFileW binding
+    "Win32_Security_Credentials",
     "Win32_Storage_FileSystem",
     "Win32_System_Console",
     "Win32_System_Threading",  # whether a session's process is still there, and ending one

@@ -106,16 +106,16 @@
 </head>
 <body>
   <div id="panel">
-    <div id="hdr"><span id="dot"></span><span>Peptide</span><span class="gap"></span><button id="collapse" title="Collapse to an icon"><svg viewBox="0 0 10 10" aria-hidden="true"><path d="M2 5h6"/></svg></button><button id="close" title="Close the overlay"><svg viewBox="0 0 10 10" aria-hidden="true"><path d="M2.5 2.5l5 5M7.5 2.5l-5 5"/></svg></button></div>
+    <div id="hdr"><span id="dot"></span><span>Peptide</span><span class="gap"></span><button id="collapse" title="Collapse"><svg viewBox="0 0 10 10" aria-hidden="true"><path d="M2 5h6"/></svg></button><button id="close" title="Close"><svg viewBox="0 0 10 10" aria-hidden="true"><path d="M2.5 2.5l5 5M7.5 2.5l-5 5"/></svg></button></div>
     <div id="state">State <b id="anim">–</b></div>
     <div id="errwrap">
       <div id="errhead"><span id="count">0</span> script errors</div>
-      <div id="flood" style="display:none" title="Each one is logged and drawn in the game's console. Fix what raises them, or relaunch with &quot;Surface script errors in-game&quot; unticked">Errors this many slow the game down</div>
+      <div id="flood" style="display:none" title="Script Error Flood">Errors this many slow the game down</div>
       <div id="errs"><div class="empty">No errors</div></div>
     </div>
-    <div id="grip" title="Drag to resize"></div>
+    <div id="grip" title="Resize"></div>
   </div>
-  <div id="icon" title="Peptide overlay: click to open, drag to move"><span class="pip"></span><span id="iconcount"></span></div>
+  <div id="icon" title="Peptide Overlay"><span class="pip"></span><span id="iconcount"></span></div>
 
 <script>
   var errCount = 0;
@@ -149,9 +149,8 @@
     });
     // the newest that fit the panel at the size it is now: the oldest give way first
     box.innerHTML = rows.join('');
-    while (rows.length > 1 && box.scrollHeight > box.clientHeight){
-      rows.shift();
-      box.innerHTML = rows.join('');
+    while (box.children.length > 1 && box.scrollHeight > box.clientHeight){
+      box.removeChild(box.firstElementChild);
     }
   }
   window.addEventListener('resize', drawSoon);

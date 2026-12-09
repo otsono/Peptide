@@ -91,8 +91,15 @@ impl Config {
     pub fn load() -> Config {
         if let Some(p) = config_path() {
             if let Ok(text) = std::fs::read_to_string(&p) {
-                if let Ok(cfg) = serde_json::from_str::<Config>(&text) {
-                    return cfg;
+                match serde_json::from_str::<Config>(&text) {
+                    Ok(cfg) => return cfg,
+                    Err(e) => {
+                        eprintln!("peptide: warning: could not parse {}: {e}", p.display());
+                        let backup = p.with_extension("json.corrupt");
+                        if !backup.exists() {
+                            let _ = std::fs::copy(&p, &backup);
+                        }
+                    }
                 }
             }
         }
@@ -105,7 +112,7 @@ impl Config {
                 let _ = std::fs::create_dir_all(parent);
             }
             if let Ok(text) = serde_json::to_string_pretty(self) {
-                let _ = std::fs::write(&p, text);
+                let _ = crate::platform::write_atomic(&p, text);
             }
         }
     }

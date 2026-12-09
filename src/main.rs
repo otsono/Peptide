@@ -1395,6 +1395,27 @@ pub(crate) fn asset_dir(rel: &str) -> Option<std::path::PathBuf> {
 }
 
 pub(crate) fn read_asset(rel: &str) -> String {
+    if rel == "peptide_ui.html" {
+        if let Some(ui_dir) = asset_dir("ui") {
+            let part = |name: &str| {
+                let p = ui_dir.join(name);
+                std::fs::read_to_string(&p)
+                    .unwrap_or_else(|e| panic!("peptide UI partial {} missing: {e}", p.display()))
+            };
+            eprintln!("peptide: loaded UI partials from {}", ui_dir.display());
+            return format!(
+                "{}<style>\n{}</style>\n</head>\n{}<script>\n{}{}{}{}{}</script>\n</body>\n</html>\n",
+                part("head.html"),
+                part("styles.css"),
+                part("body.html"),
+                part("dock_glass.js"),
+                part("project_palette.js"),
+                part("editor.js"),
+                part("script_editor.js"),
+                part("app.js"),
+            );
+        }
+    }
     let tried = asset_candidate_paths(rel);
     for path in &tried {
         if let Ok(text) = std::fs::read_to_string(path) {
@@ -1875,9 +1896,11 @@ fn connect_edit(
     let create_player_config = require_fn(code, "createPlayerConfig", Some("fraymakers.util.$FraymakersClassFactory"))?;
     let pxfres_t = require_type(code, "pxf.structs.PXFResource")?;
     let nulli32_t2 = {
-        let ci = function_index_by_findex(code, indexof_fn).unwrap();
+        let ci = function_index_by_findex(code, indexof_fn)
+            .ok_or_else(|| anyhow::anyhow!("indexOf function index {indexof_fn} missing"))?;
         code.types[code.functions[ci].t.0].get_type_fun()
-            .and_then(|tf| tf.args.get(2)).map(|a| a.0).unwrap()
+            .and_then(|tf| tf.args.get(2)).map(|a| a.0)
+            .ok_or_else(|| anyhow::anyhow!("indexOf missing 3rd arg type"))?
     };
     let colon2_g = add_string_const(code, "::");
     let dot_g = add_string_const(code, ".");
@@ -1959,8 +1982,10 @@ fn connect_edit(
     // file is there to load; without the file check the launch is left as baked
     let fs_exists = find_fn(code, "exists", Some("sys.$FileSystem")).or_else(|| find_fn(code, "exists", Some("sys.FileSystem")));
     let keysiter_t = {
-        let ki = function_index_by_findex(code, sm_keys).unwrap();
-        code.types[code.functions[ki].t.0].get_type_fun().map(|tf| tf.ret.0).unwrap()
+        let ki = function_index_by_findex(code, sm_keys)
+            .ok_or_else(|| anyhow::anyhow!("StringMap.keys function index {sm_keys} missing"))?;
+        code.types[code.functions[ki].t.0].get_type_fun().map(|tf| tf.ret.0)
+            .ok_or_else(|| anyhow::anyhow!("StringMap.keys return type missing"))?
     };
     let stringmap_t = require_type(code, "haxe.ds.StringMap")?;
     // per-content-type plain StringMap fields on PXFResource. There is no
@@ -10452,4 +10477,16 @@ fn probe_edit(code: &mut Bytecode, target_findex: usize) -> anyhow::Result<()> {
     insert_ops_front(f, inject);
     eprintln!("injected ops at front; now {} ops", f.ops.len());
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn read_asset_assembles_ui_partials() {
+        let html = super::read_asset("peptide_ui.html");
+        assert!(html.contains("<style>") && html.contains("</style>"));
+        assert!(html.contains("<script>") && html.contains("</script>"));
+        assert!(html.contains("function edBatchSet("));
+        assert!(html.contains("function projectValidate("));
+    }
 }

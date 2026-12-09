@@ -181,6 +181,7 @@ pub fn snap(webview: &wry::WebView, done: impl Fn(String) + 'static) {
     use windows::Win32::UI::Shell::SHCreateMemStream;
     use wry::WebViewExtWindows;
     let started = std::time::Instant::now();
+    let done = Arc::new(std::sync::Mutex::new(done));
     // SAFETY: plain WebView2 calls on the thread that owns the web view; the stream lives until the handler has read it.
     unsafe {
         let Ok(core) = webview.controller().CoreWebView2() else { return };
@@ -195,13 +196,19 @@ pub fn snap(webview: &wry::WebView, done: impl Fn(String) + 'static) {
             let mut read = 0u32;
             kept.Read(bytes.as_mut_ptr() as *mut std::ffi::c_void, bytes.len() as u32, Some(&mut read)).ok()?;
             bytes.truncate(read as usize);
-            let Ok(img) = image::load_from_memory_with_format(&bytes, image::ImageFormat::Png) else { return Ok(()) };
-            let img = img.to_rgba8();
-            let s = Shot { n: next_n(), w: img.width(), h: img.height(), rgba: Arc::new(img.into_raw()) };
-            if std::env::var_os("PEPTIDE_LENS_DEBUG").is_some() { eprintln!("lens: snapshot {}x{} in {:?}", s.w, s.h, started.elapsed()); }
-            let js = told_snap(&s);
-            keep_snap(s);
-            done(js);
+            let done = done.clone();
+            std::thread::spawn(move || {
+                let Ok(img) = image::load_from_memory_with_format(&bytes, image::ImageFormat::Png) else { return };
+                let mut img = img.to_rgba8();
+                if img.width() > 1920 {
+                    img = image::imageops::resize(&img, (img.width() / 2).max(1), (img.height() / 2).max(1), image::imageops::FilterType::Triangle);
+                }
+                let s = Shot { n: next_n(), w: img.width(), h: img.height(), rgba: Arc::new(img.into_raw()) };
+                if std::env::var_os("PEPTIDE_LENS_DEBUG").is_some() { eprintln!("lens: snapshot {}x{} in {:?}", s.w, s.h, started.elapsed()); }
+                let js = told_snap(&s);
+                keep_snap(s);
+                if let Ok(f) = done.lock() { f(js); }
+            });
             Ok(())
         }));
         let _ = core.CapturePreview(COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG, &stream, &handler);
@@ -215,28 +222,33 @@ pub fn snap(webview: &wry::WebView, done: impl Fn(String) + 'static) {
     use webkit2gtk::{SnapshotOptions, SnapshotRegion, WebViewExt};
     use wry::WebViewExtUnix;
     let started = std::time::Instant::now();
+    let done = Arc::new(std::sync::Mutex::new(done));
     webview.webview().snapshot(SnapshotRegion::Visible, SnapshotOptions::NONE, None::<&gtk::gio::Cancellable>, move |result| {
         let Ok(surface) = result else { return };
         let Ok(mut image) = gtk::cairo::ImageSurface::try_from(surface) else { return };
         image.flush();
         let (w, h, stride) = (image.width().max(0) as usize, image.height().max(0) as usize, image.stride().max(0) as usize);
         let Ok(data) = image.data() else { return };
-        // (cairo keeps four bytes a pixel, blue first on this byte order, alpha already multiplied in: as the lens takes it)
-        let mut rgba = vec![0u8; w * h * 4];
-        for y in 0..h {
-            for x in 0..w {
-                let (i, o) = (y * stride + x * 4, (y * w + x) * 4);
-                rgba[o] = data[i + 2];
-                rgba[o + 1] = data[i + 1];
-                rgba[o + 2] = data[i];
-                rgba[o + 3] = data[i + 3];
+        let raw = data.to_vec();
+        let done = done.clone();
+        std::thread::spawn(move || {
+            // (cairo keeps four bytes a pixel, blue first on this byte order, alpha already multiplied in: as the lens takes it)
+            let mut rgba = vec![0u8; w * h * 4];
+            for y in 0..h {
+                for x in 0..w {
+                    let (i, o) = (y * stride + x * 4, (y * w + x) * 4);
+                    rgba[o] = raw[i + 2];
+                    rgba[o + 1] = raw[i + 1];
+                    rgba[o + 2] = raw[i];
+                    rgba[o + 3] = raw[i + 3];
+                }
             }
-        }
-        let s = Shot { n: next_n(), w: w as u32, h: h as u32, rgba: Arc::new(rgba) };
-        if std::env::var_os("PEPTIDE_LENS_DEBUG").is_some() { eprintln!("lens: snapshot {}x{} in {:?}", s.w, s.h, started.elapsed()); }
-        let js = told_snap(&s);
-        keep_snap(s);
-        done(js);
+            let s = Shot { n: next_n(), w: w as u32, h: h as u32, rgba: Arc::new(rgba) };
+            if std::env::var_os("PEPTIDE_LENS_DEBUG").is_some() { eprintln!("lens: snapshot {}x{} in {:?}", s.w, s.h, started.elapsed()); }
+            let js = told_snap(&s);
+            keep_snap(s);
+            if let Ok(f) = done.lock() { f(js); }
+        });
     });
 }
 

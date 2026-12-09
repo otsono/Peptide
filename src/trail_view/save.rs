@@ -1,0 +1,562 @@
+use super::*;
+
+/// the text with every comment blanked out, byte for byte, so a place found in it is the same
+/// place in the text itself.
+fn blank_comments(text: &str) -> String {
+    let b = text.as_bytes();
+    let mut out = b.to_vec();
+    let mut i = 0;
+    while i < b.len() {
+        let c = b[i];
+        if c == b'"' || c == b'\'' {
+            i += 1;
+            while i < b.len() && b[i] != c { if b[i] == b'\\' { i += 1; } i += 1; }
+            i += 1;
+        } else if c == b'/' && b.get(i + 1) == Some(&b'/') {
+            while i < b.len() && b[i] != b'\n' { out[i] = b' '; i += 1; }
+        } else if c == b'/' && b.get(i + 1) == Some(&b'*') {
+            while i < b.len() && !(b[i] == b'*' && b.get(i + 1) == Some(&b'/')) { if b[i] != b'\n' { out[i] = b' '; } i += 1; }
+            for slot in out.iter_mut().take(i + 2).skip(i) { *slot = b' '; }
+            i += 2;
+        } else { i += 1; }
+    }
+    String::from_utf8(out).unwrap_or_else(|_| text.to_string())
+}
+
+/// the script with one more entry at the end of its trail list, set out like the entries
+/// already there. None when the list is not found.
+fn with_entry_added(text: &str, entry: &str) -> Option<String> {
+    let code = blank_comments(text);
+    let at = code.find("exports.trails")?;
+    let open = at + code[at..].find('[')?;
+    if !code[at + "exports.trails".len()..open].trim().starts_with('=') || code[at + "exports.trails".len()..open].trim() != "=" { return None; }
+    let close = open + bracketed(&code, open)?.len() - 1;
+    // after the last thing written in the list (an entry, or the bracket of an empty list)
+    let last = code[..close].rfind(|c: char| !c.is_whitespace())?;
+    let line = &text[text[..last].rfind('\n').map_or(0, |n| n + 1)..];
+    let indent: String = if last == open { "\t\t".into() } else { line.chars().take_while(|c| *c == ' ' || *c == '\t').collect() };
+    let lead = if last == open || code.as_bytes()[last] == b',' { "" } else { "," };
+    Some(format!("{}{lead}\n{indent}{entry}{}", &text[..=last], &text[last + 1..]))
+}
+
+/// the script with one entry of its trail list taken out, with the comma that parted it from the
+/// next one (or, for the last, the one before), and its line when nothing else is left on it.
+/// None unless the entry is written once.
+pub(super) fn with_entry_removed(text: &str, old: &str) -> Option<String> {
+    if old.is_empty() || text.matches(old).count() != 1 { return None; }
+    let b = text.as_bytes();
+    let (mut start, mut end) = (text.find(old)?, 0);
+    end += start + old.len();
+    let mut j = end;
+    while j < b.len() && (b[j] == b' ' || b[j] == b'\t') { j += 1; }
+    if j < b.len() && b[j] == b',' { end = j + 1; } else {
+        let mut k = start;
+        while k > 0 && b[k - 1].is_ascii_whitespace() { k -= 1; }
+        if k > 0 && b[k - 1] == b',' { start = k - 1; }
+    }
+    let from = text[..start].rfind('\n').map_or(0, |n| n + 1);
+    let to = text[end..].find('\n').map_or(text.len(), |n| end + n);
+    if text[from..start].trim().is_empty() && text[end..to].trim().is_empty() {
+        return Some(format!("{}{}", &text[..from], &text[(to + 1).min(text.len())..]));
+    }
+    Some(format!("{}{}", &text[..start], &text[end..]))
+}
+
+/// the fields the editor may set, by the list they are in: only ones an entity file already
+/// holds for that kind of thing, so a saved file is one the editor reads as its own.
+pub(super) fn settable(list: &str, key: &str, value: &Value) -> bool {
+    match (list, key) {
+        ("layers", "hidden" | "locked") => value.is_boolean(),
+        ("layers", "name") => value.is_string(),
+        ("keyframes", "length") => value.as_u64().is_some_and(|n| n >= 1),
+        ("keyframes", "code" | "name") => value.is_string(),
+        ("keyframes", "tweened") => value.is_boolean(),
+        ("keyframes", "tweenType") => value.as_str().is_some_and(|t| TWEENS.contains(&t)),
+        ("keyframes", "pluginMetadata") => value.is_object(),
+        ("symbols", "imageAsset") => value.is_string(),
+        ("symbols", "x" | "y" | "scaleX" | "scaleY" | "rotation" | "pivotX" | "pivotY" | "alpha" | "head" | "foot" | "hipWidth" | "hipXOffset" | "hipYOffset") => value.is_number(),
+        // a line segment's corners, two numbers each, at least two of them
+        ("symbols", "points") => value.as_array().is_some_and(|a| a.len() >= 4 && a.len() % 2 == 0 && a.iter().all(Value::is_number)),
+        ("symbols", "pluginMetadata") => value.is_object(),
+        _ => false,
+    }
+}
+
+/// where the object that holds `"$id": "<id>"` starts and ends in an entity's text.
+fn object_span(text: &str, id: &str) -> Option<(usize, usize)> {
+    let at = [format!("\"$id\": \"{id}\""), format!("\"$id\":\"{id}\"")].iter().find_map(|k| text.find(k.as_str()))?;
+    let b = text.as_bytes();
+    // the brace that opens it is the nearest one before the id that is still open at the id
+    let mut open = at;
+    for _ in 0..64 {
+        open = text[..open].rfind('{')?;
+        let (mut depth, mut i, mut at_id) = (0i32, open, -1i32);
+        while i < b.len() {
+            if i == at { at_id = depth; }
+            match b[i] {
+                b'"' => { i += 1; while i < b.len() && b[i] != b'"' { if b[i] == b'\\' { i += 1; } i += 1; } }
+                b'{' | b'[' => depth += 1,
+                b'}' | b']' => { depth -= 1; if depth == 0 { break; } }
+                _ => {}
+            }
+            i += 1;
+        }
+        if at_id == 1 && i < b.len() { return Some((open, i + 1)); }
+    }
+    None
+}
+
+/// an object's text with one of its own fields set to `value` (already written as JSON): the
+/// value is swapped where the field is, or the field is added at the object's end. everything
+/// else in the text stays as it is.
+pub(super) fn with_field(object: &str, key: &str, value: &str) -> String {
+    let b = object.as_bytes();
+    let (mut depth, mut i) = (0i32, 0usize);
+    let name = format!("\"{key}\"");
+    while i < b.len() {
+        match b[i] {
+            b'"' => {
+                let start = i;
+                i += 1;
+                while i < b.len() && b[i] != b'"' { if b[i] == b'\\' { i += 1; } i += 1; }
+                if depth == 1 && &object[start..=i.min(b.len() - 1)] == name.as_str() {
+                    let after = &object[i + 1..];
+                    if after.trim_start().starts_with(':') {
+                        // the value runs from after the colon to the comma or brace that ends the field
+                        let from = i + 1 + after.find(':').unwrap_or(0) + 1;
+                        let from = from + object[from..].len() - object[from..].trim_start().len();
+                        let (mut d, mut j) = (0i32, from);
+                        while j < b.len() {
+                            match b[j] {
+                                b'"' => { j += 1; while j < b.len() && b[j] != b'"' { if b[j] == b'\\' { j += 1; } j += 1; } }
+                                b'{' | b'[' => d += 1,
+                                b'}' | b']' if d == 0 => break,
+                                b'}' | b']' => d -= 1,
+                                b',' if d == 0 => break,
+                                _ => {}
+                            }
+                            j += 1;
+                        }
+                        let end = from + object[from..j].trim_end().len();
+                        return format!("{}{value}{}", &object[..from], &object[end..]);
+                    }
+                }
+            }
+            b'{' | b'[' => depth += 1,
+            b'}' | b']' => depth -= 1,
+            _ => {}
+        }
+        i += 1;
+    }
+    // not there: after the last field, set out as the others are
+    let close = object.rfind('}').unwrap_or(object.len());
+    let last = object[..close].trim_end().len();
+    let spaced = object.contains("\": ");
+    let indent: String = object.find('"').map(|q| object[..q].rsplit('\n').next().unwrap_or("").to_string()).filter(|w| w.chars().all(char::is_whitespace)).unwrap_or_default();
+    let lead = if object.contains('\n') { format!(",\n{indent}") } else { ",".to_string() };
+    format!("{}{lead}\"{key}\":{}{value}{}", &object[..last], if spaced { " " } else { "" }, &object[last..])
+}
+
+
+/// where the array a top-level field of an entity holds starts (its `[`) and ends (after its `]`).
+fn list_span(text: &str, key: &str) -> Option<(usize, usize)> {
+    let open = text.find(&format!("\n  \"{key}\": ["))? + key.len() + 7;
+    let b = text.as_bytes();
+    let (mut depth, mut i) = (0i32, open);
+    while i < b.len() {
+        match b[i] {
+            b'"' => { i += 1; while i < b.len() && b[i] != b'"' { if b[i] == b'\\' { i += 1; } i += 1; } }
+            b'{' | b'[' => depth += 1,
+            b'}' | b']' => { depth -= 1; if depth == 0 { return Some((open, i + 1)); } }
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
+/// an object as an entity writes one: two spaces a level, its fields in order of name, set in
+/// by `indent`.
+fn written(value: &Value, indent: &str) -> String {
+    let pretty = serde_json::to_string_pretty(value).unwrap_or_default();
+    pretty.lines().map(|l| format!("{indent}{l}")).collect::<Vec<_>>().join("\n")
+}
+
+/// one more object on the end of a top-level list of the entity.
+fn list_push(text: &mut String, key: &str, value: &Value) -> Result<(), String> {
+    let (open, end) = list_span(text, key).ok_or_else(|| format!("the entity has no list of {key}"))?;
+    let inner = text[open + 1..end - 1].trim_end().len();
+    let piece = written(value, "    ");
+    if text[open + 1..end - 1].trim().is_empty() { text.replace_range(open..end, &format!("[\n{piece}\n  ]")); }
+    else { text.insert_str(open + 1 + inner, &format!(",\n{piece}")); }
+    Ok(())
+}
+
+/// the object with this id out of the list it is in, with the comma that parted it from its neighbour.
+pub(super) fn list_drop(text: &mut String, id: &str) -> Result<(), String> {
+    let (from, to) = object_span(text, id).ok_or_else(|| format!("nothing with the id {id} to take out"))?;
+    let start = text[..from].rfind('\n').unwrap_or(from);       // (its own line's start: the line break before it goes too)
+    if text[to..].starts_with(',') { text.replace_range(start..to + 1, ""); }
+    else {
+        // the last of its list: the comma after the one before it has nothing to part now
+        let before = text[..start].trim_end();
+        let cut = if before.ends_with(',') { before.len() - 1 } else { start };
+        text.replace_range(cut..to, "");
+    }
+    Ok(())
+}
+
+/// a list of ids as an object of the entity writes it (`at`: how far in that object's fields are).
+fn id_list(ids: &[&str], at: &str) -> String {
+    if ids.is_empty() { return "[]".into(); }
+    format!("[\n{}\n{at}]", ids.iter().map(|i| format!("{at}  \"{i}\"")).collect::<Vec<_>>().join(",\n"))
+}
+
+pub(super) fn set_field(text: &mut String, id: &str, key: &str, value: &str) -> Result<(), String> {
+    let (from, to) = object_span(text, id).ok_or_else(|| format!("nothing with the id {id} to change"))?;
+    let changed = with_field(&text[from..to], key, value);
+    text.replace_range(from..to, &changed);
+    Ok(())
+}
+
+/// one animation's layers, keyframes and symbols made to be what `shape` says:
+/// `{ animation, layers: [{ id, name, type, kind, hidden, locked, keyframes: [{ id, length, name,
+/// code, tweened, symbol: { "$id", ... } | null }] }] }`. what the file has and the shape lacks is
+/// taken out; what the shape has and the file lacks is put in, each new layer and keyframe written
+/// as one of the same type already in the file is (so it carries every field its kind has), a new
+/// symbol as the shape gives it; the lists that name them are rewritten, and a keyframe's length
+/// or symbol where they differ. nothing else in the file's text changes.
+pub(super) fn sync_shape(text: &mut String, shape: &Value) -> Result<(), String> {
+    let entity: Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    let name = shape["animation"].as_str().ok_or("a shape needs its animation's name")?;
+    let anim = entity["animations"].as_array().into_iter().flatten().find(|a| a["name"] == name).ok_or_else(|| format!("no animation named {name}"))?;
+    let by_id = |list: &str| -> BTreeMap<String, &Value> { entity[list].as_array().into_iter().flatten().filter_map(|v| v["$id"].as_str().map(|i| (i.to_string(), v))).collect() };
+    let (layers, keys, syms) = (by_id("layers"), by_id("keyframes"), by_id("symbols"));
+    let ids = |v: &Value| -> Vec<String> { v.as_array().into_iter().flatten().filter_map(|x| x.as_str().map(str::to_string)).collect() };
+    let want: Vec<&Value> = shape["layers"].as_array().ok_or("a shape needs its layers")?.iter().collect();
+    let meta = "com.fraymakers.FraymakersMetadata";
+    let had_layers = ids(&anim["layers"]);
+    let want_layers: Vec<&str> = want.iter().filter_map(|l| l["id"].as_str()).collect();
+    if want_layers.len() != want.len() { return Err("every layer of a shape needs an id".into()); }
+
+    // what goes: layers the shape no longer has, the keyframes of those and of kept layers that it
+    // no longer has, and (below) the symbols nothing shows any more
+    let mut gone_keys: Vec<String> = Vec::new();
+    let mut gone_layers: Vec<String> = Vec::new();
+    for id in &had_layers { if !want_layers.contains(&id.as_str()) { gone_layers.push(id.clone()); if let Some(l) = layers.get(id) { gone_keys.extend(ids(&l["keyframes"])); } } }
+    let mut new_layers: Vec<Value> = Vec::new();
+    let mut new_keys: Vec<Value> = Vec::new();
+    let mut new_syms: Vec<Value> = Vec::new();
+    let mut sets: Vec<(String, &str, String)> = Vec::new();        // (id, field, value as written)
+    let mut shown: Vec<String> = Vec::new();                       // every symbol the shape shows
+    for l in &want {
+        let lid = l["id"].as_str().unwrap_or("");
+        let ty = l["type"].as_str().unwrap_or("");
+        let want_keys: Vec<&Value> = l["keyframes"].as_array().into_iter().flatten().collect();
+        let key_ids: Vec<&str> = want_keys.iter().filter_map(|k| k["id"].as_str()).collect();
+        if key_ids.len() != want_keys.len() { return Err("every keyframe of a shape needs an id".into()); }
+        match layers.get(lid) {
+            Some(have) => {
+                let had = ids(&have["keyframes"]);
+                for k in &had { if !key_ids.contains(&k.as_str()) { gone_keys.push(k.clone()); } }
+                if had.iter().map(String::as_str).ne(key_ids.iter().copied()) { sets.push((lid.to_string(), "keyframes", id_list(&key_ids, "      "))); }
+            }
+            None => {
+                // a layer of the same type (the same kind of box or point, if there is one) is what a new one is written as
+                let kind = l["kind"].as_str();
+                let of_kind = |v: &&Value| kind.is_some() && (v["pluginMetadata"][meta]["collisionBoxType"].as_str() == kind || v["pluginMetadata"][meta]["pointType"].as_str() == kind);
+                let like = entity["layers"].as_array().into_iter().flatten().filter(|v| v["type"] == ty);
+                let mut made = like.clone().find(of_kind).or_else(|| like.clone().next()).cloned()
+                    .unwrap_or_else(|| json!({ "hidden": false, "locked": false, "pluginMetadata": {}, "type": ty }));
+                made["$id"] = json!(lid); made["name"] = l["name"].clone(); made["hidden"] = json!(l["hidden"].as_bool().unwrap_or(false)); made["locked"] = json!(l["locked"].as_bool().unwrap_or(false));
+                made["keyframes"] = json!(key_ids);
+                // (a frame script layer is in the language the page says, else the one it was written as)
+                if let Some(lang) = l["language"].as_str() { made["language"] = json!(lang); }
+                if let (Some(kind), "COLLISION_BOX") = (kind, ty) {
+                    // its number among the boxes of its kind on this animation: the first one free
+                    let used: Vec<i64> = had_layers.iter().filter_map(|i| layers.get(i).copied()).chain(new_layers.iter())
+                        .filter(|v| v["pluginMetadata"][meta]["collisionBoxType"] == kind).filter_map(|v| v["pluginMetadata"][meta]["index"].as_i64()).collect();
+                    let index = (0..).find(|i| !used.contains(i)).unwrap_or(0);
+                    made["pluginMetadata"] = json!({ meta: { "collisionBoxType": kind, "index": index } });
+                }
+                // a line segment layer the editor reads carries its segment type; a new one with none is a structure
+                if ty == "LINE_SEGMENT" && made["pluginMetadata"][meta]["lineSegmentType"].is_null() {
+                    made["pluginMetadata"] = json!({ meta: { "lineSegmentType": "LINE_SEGMENT_STRUCTURE" } });
+                }
+                new_layers.push(made);
+            }
+        }
+        for k in want_keys {
+            let kid = k["id"].as_str().unwrap_or("");
+            let length = k["length"].as_u64().filter(|n| *n >= 1).ok_or("a keyframe is at least one frame long")?;
+            let sym = k["symbol"]["$id"].as_str();
+            if let Some(sid) = sym { shown.push(sid.to_string()); if !syms.contains_key(sid) && !new_syms.iter().any(|v| v["$id"] == sid) { new_syms.push(k["symbol"].clone()); } }
+            let sym_text = sym.map(|i| format!("\"{i}\"")).unwrap_or_else(|| "null".into());
+            match keys.get(kid) {
+                Some(have) => {
+                    if have["length"].as_u64() != Some(length) { sets.push((kid.to_string(), "length", length.to_string())); }
+                    if have.get("symbol").is_some() && have["symbol"].as_str() != sym { sets.push((kid.to_string(), "symbol", sym_text)); }
+                }
+                None => {
+                    let mut made = entity["keyframes"].as_array().into_iter().flatten().find(|v| v["type"] == ty).cloned().unwrap_or_else(|| json!({ "pluginMetadata": {}, "type": ty }));
+                    made["$id"] = json!(kid); made["length"] = json!(length);
+                    match ty {
+                        "FRAME_SCRIPT" => { made["code"] = json!(k["code"].as_str().unwrap_or("")); }
+                        "LABEL" => { made["name"] = json!(k["name"].as_str().unwrap_or("")); }
+                        _ => { made["symbol"] = sym.map(|i| json!(i)).unwrap_or(Value::Null); if made.get("tweened").is_some() { made["tweened"] = json!(k["tweened"].as_bool().unwrap_or(false)); } }
+                    }
+                    new_keys.push(made);
+                }
+            }
+        }
+    }
+    // a symbol goes when no keyframe left in the whole file shows it
+    let still: Vec<&str> = entity["keyframes"].as_array().into_iter().flatten().filter(|k| !k["$id"].as_str().is_some_and(|i| gone_keys.iter().any(|g| g == i) || want.iter().any(|l| l["keyframes"].as_array().into_iter().flatten().any(|w| w["id"] == i))))
+        .filter_map(|k| k["symbol"].as_str()).collect();
+    let mut gone_syms: Vec<String> = Vec::new();
+    let was_shown = want.iter().flat_map(|l| l["keyframes"].as_array().into_iter().flatten()).filter_map(|w| w["id"].as_str()).filter_map(|i| keys.get(i)).filter_map(|k| k["symbol"].as_str())
+        .chain(gone_keys.iter().filter_map(|i| keys.get(i)).filter_map(|k| k["symbol"].as_str()));
+    for sid in was_shown { if !shown.iter().any(|s| s == sid) && !still.contains(&sid) && !gone_syms.iter().any(|g| g == sid) { gone_syms.push(sid.to_string()); } }
+
+    for v in &new_syms { if v["type"].as_str().is_none() { return Err("a new symbol needs its type".into()); } list_push(text, "symbols", v)?; }
+    for v in &new_keys { list_push(text, "keyframes", v)?; }
+    for v in &new_layers { list_push(text, "layers", v)?; }
+    for (id, field, value) in &sets { set_field(text, id, field, value)?; }
+    if had_layers.iter().map(String::as_str).ne(want_layers.iter().copied()) {
+        let aid = anim["$id"].as_str().ok_or("the animation has no id")?;
+        set_field(text, aid, "layers", &id_list(&want_layers, "      "))?;
+    }
+    for id in gone_layers.iter().chain(gone_keys.iter()).chain(gone_syms.iter()) { list_drop(text, id)?; }
+    Ok(())
+}
+
+/// changes to one entity: each `{ list, id, set: { field: value } }` sets fields of the layer,
+/// keyframe or symbol with that id. the values are changed where they stand in the file's
+/// text, so not one other byte of it differs (an entity is megabytes of someone's work, and a
+/// file written out afresh would reorder its keys and reround its numbers).
+fn prepare_entity(fraytools: &Path, stem: &str, changes: &[&Value]) -> Result<(PathBuf, String, String), String> {
+    let dir = fraytools.parent().ok_or_else(|| "project path has no parent".to_string())?;
+    let mut files = Vec::new();
+    walk(&dir.join("library").join("entities"), "entity", &mut files);
+    let path = files.iter().find(|p| p.file_stem().and_then(|s| s.to_str()) == Some(stem)).ok_or_else(|| format!("no entity named {stem} in this project"))?;
+    let mut text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    // what the entity itself says first: which palette file and which of its costumes it wears (`{ top: { paletteMap: { paletteCollection, paletteMap } } }`)
+    for change in changes.iter().filter(|c| c["top"].is_object()) {
+        for (key, value) in change["top"].as_object().into_iter().flatten() {
+            let ok = key == "paletteMap" && value.as_object().is_some_and(|o| o.iter().all(|(k, v)| (k == "paletteCollection" || k == "paletteMap") && (v.is_string() || v.is_null())));
+            if !ok { return Err(format!("{key} of an entity is not something the editor sets")); }
+            let written = if value.as_object().is_some_and(|o| o.is_empty()) { "{}".to_string() } else { written(value, "  ").trim_start().to_string() };
+            text = with_field(&text, key, &written);
+        }
+    }
+    // an animation's shape next (layers, keyframes and boxes put in or taken out), then the fields
+    for change in changes.iter().filter(|c| c["shape"].is_object()) { sync_shape(&mut text, &change["shape"])?; }
+    let entity: Value = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+    for change in changes.iter().filter(|c| !c["shape"].is_object() && !c["top"].is_object()) {
+        let (Some(list), Some(id), Some(set)) = (change["list"].as_str(), change["id"].as_str(), change["set"].as_object()) else { return Err("an entity change needs a list, an id and what to set".into()) };
+        if !entity[list].as_array().is_some_and(|a| a.iter().any(|v| v["$id"].as_str() == Some(id))) { return Err(format!("{stem} has nothing in its {list} with the id {id}")); }
+        for (key, value) in set {
+            if !settable(list, key, value) { return Err(format!("{key} of {list} is not something the editor sets")); }
+            let (from, to) = object_span(&text, id).ok_or_else(|| format!("the {list} entry {id} was not found in the file's text"))?;
+            let changed = with_field(&text[from..to], key, &serde_json::to_string(value).map_err(|e| e.to_string())?);
+            text.replace_range(from..to, &changed);
+        }
+    }
+    // what is written must still be an entity, and whole: every layer, keyframe and symbol something names is there
+    let after: Value = serde_json::from_str(&text).map_err(|e| format!("the change would have broken {}: {e}", path.display()))?;
+    let have = |list: &str| -> std::collections::BTreeSet<&str> { after[list].as_array().into_iter().flatten().filter_map(|v| v["$id"].as_str()).collect() };
+    let (layers, keys, syms) = (have("layers"), have("keyframes"), have("symbols"));
+    let named = |list: &str, field: &str| -> Vec<&str> { after[list].as_array().into_iter().flatten().flat_map(|v| v[field].as_array().into_iter().flatten()).filter_map(|x| x.as_str()).collect() };
+    if let Some(lost) = named("animations", "layers").into_iter().find(|i| !layers.contains(i)) { return Err(format!("the change would leave an animation naming a layer that is not there ({lost})")); }
+    if let Some(lost) = named("layers", "keyframes").into_iter().find(|i| !keys.contains(i)) { return Err(format!("the change would leave a layer naming a keyframe that is not there ({lost})")); }
+    if let Some(lost) = after["keyframes"].as_array().into_iter().flatten().filter_map(|k| k["symbol"].as_str()).find(|i| !syms.contains(i)) { return Err(format!("the change would leave a keyframe showing a symbol that is not there ({lost})")); }
+    let rel = path.strip_prefix(dir).unwrap_or(path).display().to_string();
+    Ok((path.clone(), rel, text))
+}
+
+fn save_entity(fraytools: &Path, stem: &str, changes: &[&Value]) -> Result<String, String> {
+    let (path, rel, text) = prepare_entity(fraytools, stem, changes)?;
+    crate::platform::write_atomic(&path, text.as_bytes()).map_err(|e| format!("write {}: {e}", path.display()))?;
+    Ok(rel)
+}
+
+fn stage_non_entity_edit(fraytools: &Path, edit: &Value, staged: &mut BTreeMap<PathBuf, (String, String)>) -> Result<String, String> {
+    let dir = fraytools.parent().ok_or_else(|| "project path has no parent".to_string())?;
+    let (scripts, _, lister) = trail_scripts(&dir.join("library"));
+    if let (Some(file), Some(text)) = (edit["file"].as_str(), edit["text"].as_str()) {
+        // (the project's own file and its manifest are settings: each stays one object, and the manifest keeps its list of content)
+        if fraytools.file_name().and_then(|n| n.to_str()) == Some(file) || file == "library/manifest.json" {
+            let v: Value = serde_json::from_str(text).map_err(|e| format!("the change would have broken {file}: {e}"))?;
+            if !v.is_object() || (file == "library/manifest.json" && !v["content"].is_array()) { return Err(format!("the change would have broken {file}")); }
+            staged.insert(dir.join(file), (file.to_string(), text.to_string()));
+            return Ok(file.to_string());
+        }
+        // (a palette file is the project's too: its costumes' colours are edited as its text, which must stay what it is)
+        if file.ends_with(".palettes") {
+            let path = library_path(dir, file)?;
+            if !path.is_file() { return Err(format!("{file} is not one of this project's palette files")); }
+            serde_json::from_str::<Value>(text).map_err(|e| format!("the change would have broken {file}: {e}"))?;
+            staged.insert(path, (file.to_string(), text.to_string()));
+            return Ok(file.to_string());
+        }
+        let path = scripts.iter().find(|p| p.strip_prefix(dir).is_ok_and(|rel| rel == Path::new(file)))
+            .ok_or_else(|| format!("{file} is not one of this project's scripts"))?;
+        staged.insert(path.clone(), (file.to_string(), text.to_string()));
+        return Ok(file.to_string());
+    }
+    let (path, _) = lister.ok_or_else(|| "no script in this project lists trails".to_string())?;
+    let text = match staged.get(&path) {
+        Some((_, t)) => t.clone(),
+        None => std::fs::read_to_string(&path).map_err(|e| e.to_string())?,
+    };
+    let rel = path.strip_prefix(dir).unwrap_or(&path).display().to_string();
+    if let Some(entry) = edit["add"].as_str() {
+        let added = with_entry_added(&text, entry.trim()).ok_or_else(|| format!("the trail list was not found in {rel}, so the new entry was not written"))?;
+        staged.insert(path, (rel.clone(), added));
+        return Ok(rel);
+    }
+    if let Some(old) = edit["remove"].as_str() {
+        let left = with_entry_removed(&text, old).ok_or_else(|| format!("the entry is not written in {rel} exactly as shown (a comment inside it, or the same entry twice): take it out of that file itself"))?;
+        staged.insert(path, (rel.clone(), left));
+        return Ok(rel);
+    }
+    let (Some(old), Some(new)) = (edit["old"].as_str(), edit["new"].as_str()) else { return Err("nothing to save".into()) };
+    if text.matches(old).count() != 1 {
+        return Err(format!("the entry is not written in {rel} exactly as shown (a comment inside it, or the same entry twice): edit that file itself"));
+    }
+    staged.insert(path, (rel.clone(), text.replacen(old, new, 1)));
+    Ok(rel)
+}
+
+/// writes an edit from the viewer into the project. `{ file, text }` replaces one of the
+/// project's scripts whole; `{ old, new }` replaces one trail entry where the listing script
+/// writes it; `{ add }` puts one more entry at the end of its list; `{ batch: [...] }` does
+/// several of those, in order; `{ entity, list, id, set }` sets fields of a layer, keyframe or
+/// symbol in an entity. nothing outside the project's scripts and entities is ever written.
+/// Create a minimal valid blank FrayTools character project under `parent_dir/<id>/<id>.fraytools`.
+pub fn create_blank_project(parent_dir: &Path, name: &str) -> Result<PathBuf, String> {
+    let raw_id: String = name.trim().chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' { c.to_ascii_lowercase() } else { '_' }).collect();
+    let id = raw_id.trim_matches('_').to_string();
+    let id = if id.is_empty() { "fighter".to_string() } else { id };
+    let display = if name.trim().is_empty() { id.clone() } else { name.trim().to_string() };
+    let proj_dir = parent_dir.join(&id);
+    let fraytools = proj_dir.join(format!("{id}.fraytools"));
+    if fraytools.exists() {
+        return Err(format!("{} already exists", fraytools.display()));
+    }
+    let io_err = |e: std::io::Error| e.to_string();
+    let lib = proj_dir.join("library");
+    for sub in ["entities", "sprites", "audio"] {
+        std::fs::create_dir_all(lib.join(sub)).map_err(io_err)?;
+    }
+    let script_dir = lib.join("scripts").join(&id);
+    std::fs::create_dir_all(&script_dir).map_err(io_err)?;
+
+    let write_json = |p: &Path, v: &Value| -> Result<(), String> {
+        let s = serde_json::to_string_pretty(v).map_err(|e| e.to_string())?;
+        crate::platform::write_atomic(p, s).map_err(io_err)
+    };
+    write_json(&fraytools, &json!({
+        "frame_rate": 60,
+        "publishFolders": [],
+        "snapToPixel": true,
+        "version": 1
+    }))?;
+    let script_id = format!("{id}Script");
+    write_json(&lib.join("manifest.json"), &json!({
+        "resourceId": id,
+        "content": [{
+            "id": id,
+            "type": "character",
+            "name": display,
+            "scriptId": script_id
+        }]
+    }))?;
+    write_json(&lib.join("manifest.json.meta"), &json!({
+        "guid": fresh_guid(&format!("{id}/manifest")),
+        "id": "manifest",
+        "version": 1
+    }))?;
+    let script_path = script_dir.join("Script.hx");
+    crate::platform::write_atomic(&script_path, b"// Character script\n").map_err(io_err)?;
+    write_json(&script_dir.join("Script.hx.meta"), &json!({
+        "export": true,
+        "guid": fresh_guid(&format!("{id}/script")),
+        "id": script_id,
+        "language": "hscript",
+        "pluginMetadata": {},
+        "plugins": [],
+        "tags": [],
+        "version": 1
+    }))?;
+
+    let meta_key = "com.fraymakers.FraymakersMetadata";
+    let (a_idle, l_img, l_hurt, l_body) = (fresh_guid("a_idle"), fresh_guid("l_img"), fresh_guid("l_hurt"), fresh_guid("l_body"));
+    let (k_img, k_hurt, k_body) = (fresh_guid("k_img"), fresh_guid("k_hurt"), fresh_guid("k_body"));
+    let (s_hurt, s_body) = (fresh_guid("s_hurt"), fresh_guid("s_body"));
+    write_json(&lib.join("entities").join(format!("{id}.entity")), &json!({
+        "id": id,
+        "guid": fresh_guid(&format!("{id}/entity")),
+        "export": true,
+        "paletteMap": { "paletteCollection": null, "paletteMap": null },
+        "pluginMetadata": { meta_key: { "objectType": "CHARACTER", "version": "0.3.0" } },
+        "plugins": [meta_key],
+        "tags": [],
+        "terrains": [],
+        "tilesets": [],
+        "version": 14,
+        "animations": [{ "$id": a_idle, "name": "idle", "layers": [l_img, l_hurt, l_body] }],
+        "layers": [
+            { "$id": l_img, "name": "Image 0", "type": "IMAGE", "hidden": false, "locked": false, "pluginMetadata": {}, "keyframes": [k_img] },
+            { "$id": l_hurt, "name": "hurtbox0", "type": "COLLISION_BOX", "hidden": false, "locked": false, "pluginMetadata": { meta_key: { "collisionBoxType": "HURT_BOX", "index": 0 } }, "keyframes": [k_hurt] },
+            { "$id": l_body, "name": "Body", "type": "COLLISION_BODY", "hidden": false, "locked": false, "pluginMetadata": {}, "keyframes": [k_body] }
+        ],
+        "keyframes": [
+            { "$id": k_img, "type": "IMAGE", "length": 1, "symbol": null, "tweened": false, "pluginMetadata": {} },
+            { "$id": k_hurt, "type": "COLLISION_BOX", "length": 1, "symbol": s_hurt, "tweened": false, "pluginMetadata": {} },
+            { "$id": k_body, "type": "COLLISION_BODY", "length": 1, "symbol": s_body, "tweened": false, "pluginMetadata": {} }
+        ],
+        "symbols": [
+            { "$id": s_hurt, "type": "COLLISION_BOX", "x": -15.0, "y": -60.0, "scaleX": 30.0, "scaleY": 60.0, "pivotX": 15.0, "pivotY": 30.0, "rotation": 0.0, "alpha": 0.5, "color": "0xf0d66e", "pluginMetadata": {} },
+            { "$id": s_body, "type": "COLLISION_BODY", "head": 86.0, "foot": 0.0, "hipWidth": 40.0, "hipXOffset": 0.0, "hipYOffset": 0.0, "alpha": 0.5, "color": "0xffa53c", "pluginMetadata": {} }
+        ]
+    }))?;
+    Ok(fraytools)
+}
+
+pub fn save(fraytools: &Path, edit: &Value) -> Result<String, String> {
+    if let Some(batch) = edit["batch"].as_array() {
+        let mut files: Vec<String> = Vec::new();
+        let mut staged: BTreeMap<PathBuf, (String, String)> = BTreeMap::new();
+        // changes to an entity are made together, so its file is read and validated once;
+        // every file in the batch is validated before anything touches disk.
+        let mut by_entity: BTreeMap<String, Vec<&Value>> = BTreeMap::new();
+        for one in batch {
+            match one["entity"].as_str() {
+                Some(stem) => by_entity.entry(stem.to_string()).or_default().push(one),
+                None => {
+                    let f = stage_non_entity_edit(fraytools, one, &mut staged)?;
+                    if !files.contains(&f) { files.push(f); }
+                }
+            }
+        }
+        for (stem, changes) in by_entity {
+            let (path, rel, text) = prepare_entity(fraytools, &stem, &changes)?;
+            staged.insert(path, (rel.clone(), text));
+            if !files.contains(&rel) { files.push(rel); }
+        }
+        if files.is_empty() { return Err("nothing to save".into()); }
+        for (path, (_, text)) in &staged {
+            crate::platform::write_atomic(path, text.as_bytes()).map_err(|e| format!("write {}: {e}", path.display()))?;
+        }
+        return Ok(files.join(", "));
+    }
+    if let Some(stem) = edit["entity"].as_str() { return save_entity(fraytools, stem, &[edit]); }
+    let mut staged = BTreeMap::new();
+    let rel = stage_non_entity_edit(fraytools, edit, &mut staged)?;
+    for (path, (_, text)) in &staged {
+        crate::platform::write_atomic(path, text.as_bytes()).map_err(|e| format!("write {}: {e}", path.display()))?;
+    }
+    Ok(rel)
+}
+

@@ -371,12 +371,22 @@ pub fn run(args: &[String]) -> std::io::Result<()> {
     };
     #[cfg(target_os = "linux")]
     let _webview = {
+        use gtk::traits::{ContainerExt, WidgetExt};
         use tao::platform::unix::WindowExtUnix;
         use wry::WebViewBuilderExtUnix;
-        let vbox = window.default_vbox().unwrap();
-        page()
-            .build_gtk(vbox)
-            .map_err(|e| std::io::Error::other(e.to_string()))?
+        if let Some(vbox) = window.default_vbox() {
+            vbox.show_all();
+            page()
+                .build_gtk(vbox)
+                .map_err(|e| std::io::Error::other(e.to_string()))?
+        } else {
+            let vbox = gtk::Box::new(gtk::Orientation::Vertical, 0);
+            window.gtk_window().add(&vbox);
+            vbox.show_all();
+            page()
+                .build_gtk(&vbox)
+                .map_err(|e| std::io::Error::other(e.to_string()))?
+        }
     };
 
     // Tail the session log on a background thread; forward each line to the webview.

@@ -85,7 +85,7 @@ logged to `conversion_log.json`.
 ## 2. repository layout
 
 ```
-peptide/  (repo root — Cargo workspace; the `peptide` binary is the product)
+peptide/  (repo root, Cargo workspace; the `peptide` binary is the product)
 ├── Cargo.toml                Workspace + the `peptide` package
 ├── Cargo.lock
 ├── README.md                 Short user-facing readme
@@ -98,15 +98,15 @@ peptide/  (repo root — Cargo workspace; the `peptide` binary is the product)
 ├── NOTICE.md                 Dependency attribution (Ruffle swf crate, etc.)
 ├── .gitignore                Ignores *.ssf, *.swf, /build, characters/ media, engine artifacts
 │
-├── src/                       Peptide — engine harness, webview UI, bytecode patcher
+├── src/                       Peptide: engine harness, webview UI, bytecode patcher
 │   ├── main.rs                CLI dispatch (gui/tui/convert/pack/patcher) + allocator
 │   ├── convert.rs             `peptide convert` adapter → ssf2_converter::run_conversion
 │   ├── config.rs              persisted config + env-override resolvers
 │   ├── platform.rs            Fraymakers/SSF2 path discovery + publish-folder editing
-│   ├── gui.rs                 webview glue (wry/tao): screen router IPC, boot flow
-│   ├── github.rs              a project on github: sign-in, its repository, syncing as it is saved
-│   ├── peptide_ui.html        the UI (home / setup / converter / frayhook / console / animation editor)
-│   ├── trail_view.rs          `peptide trail-view` + the animation editor's reader and saver (layers, keyframes, boxes, trails)
+│   ├── gui/                   webview glue (wry/tao): screen router, IPC, previews, boot flow
+│   ├── github.rs              a project on github: sign-in, OS keychain auth, repository sync
+│   ├── ui/                    the UI partials (styles, body, dock/glass, palette, editor, script editor, app)
+│   ├── trail_view/            `peptide trail-view` + animation editor reader, library ops, atomic saver
 │   ├── fray_api.rs            `peptide fray-api`: the published scripting api, fetched from the community reference and kept in `~/.peptide/cache`
 │   ├── trail_engine.rs        `peptide trail-render`: the game draws a listed trail's move with its own display classes, frame by frame
 │   ├── trail_harness.hsx      what that render runs inside the game: a stand-in match and a picture-only fighter for the trail scripts
@@ -121,10 +121,10 @@ peptide/  (repo root — Cargo workspace; the `peptide` binary is the product)
 │   ├── Cargo.toml             package `ssf2_converter` (lib; dev bins gated by `dev-tools`)
 │   ├── src/
 │   │   ├── lib.rs             pub mod declarations + run_conversion re-export
-│   │   ├── convert.rs         run_conversion(ConvertOptions) — the in-process entry point
+│   │   ├── convert.rs         run_conversion(ConvertOptions): the in-process entry point
 │   │   ├── ssf.rs             .ssf → raw SWF decompression
 │   │   ├── swf_parser.rs      SWF tag parsing (thin wrapper over the Ruffle `swf` crate)
-│   │   ├── swf_timeline.rs    display list frame by frame — the ONE reader, shared by the
+│   │   ├── swf_timeline.rs    display list frame by frame: the ONE reader, shared by the
 │   │   │                      character and stage paths (matrix, ratio, blend, alpha, visibility)
 │   │   ├── abc_parser.rs      AVM2/ABC bytecode parser + semantic extractors (~2650 LOC)
 │   │   ├── decompiler.rs      ABC bytecode → Haxe-ish source, or ActionScript (`as_is`)
@@ -144,7 +144,7 @@ peptide/  (repo root — Cargo workspace; the `peptide` binary is the product)
 │   │   ├── entity_gen.rs       Fraymakers .entity JSON builder (~2300 LOC)
 │   │   ├── entity_compact.rs   post-pass on every finished entity: share identical symbols,
 │   │   │                       empty out invisible ones, fold runs of identical keyframes
-│   │   ├── haxe_gen.rs         Top-level output orchestrator — writes the whole package
+│   │   ├── haxe_gen.rs         Top-level output orchestrator: writes the whole package
 │   │   ├── fraytools_project.rs  Emits the `<name>.fraytools` project file
 │   │   ├── package_code.rs    adds compiled code and pictures to an SSF2 package, and a call to it from a class's method
 │   │   ├── entity_transform.rs  Shared `.entity` transform/coordinate helpers
@@ -967,12 +967,7 @@ they follow the theme too. the rules:
 - **connection**: losing the game never blocks the app: the not-connected capsule shows the reconnect with Stop, and
   only a failed reconnect opens a dialog. the game a session was on is the game it boots again (`engineName`):
   closing SSF2 offers Boot SSF2, never Fraymakers.
-- **motion**: three springs and one ease, as tokens (`--spring`, `--spring-soft`, `--spring-bouncy`, `--ease-out`, with
-  `--dur-*`): real damped springs sampled into `linear()`, beziers where an engine has none. script-run animations take the
-  same curves through `ease(name)` and `moveBy`. a fresh list comes in one after another (`stagger`). going between
-  screens from something the user pressed is `screenGo`: it slides the way it is going and a pressed card grows into the
-  screen it opens (view transitions); code that reads the screen right after switching it calls `showScreen`, which is
-  instant. everything checks `MOTION_OK()` or has a reduced-motion rule.
+- **motion**: three springs (`--spring`, `--spring-soft`, `--spring-bouncy`) and one ease (`--ease-out`, with `--dur-*`), sampled into `linear()` (beziers where an engine has none); script-run animations use the same curves via `ease(name)` and `moveBy`. menus and sheets grow out of where they open, segmented controls slide (`segSync`), presses squash and spring back, glass catches light under the pointer, panels that dock/float/open morph with FLIP (`dkFlip` when `DK.morph` is set, never during pointer drags or resizes), fresh lists stagger in (`stagger`), and `screenGo` transitions screens (while `showScreen` switches immediately for code that measures layout). everything checks `MOTION_OK()` or respects `prefers-reduced-motion`.
 - **fighters on their own**: `@@sprite:<project>` returns the main entity's `stand` (the animation Fraymakers plays while
   a fighter stands; else its first) with its pictures and base costume, and `spritePlay` draws it at sixty frames a second
   on any canvas. the newest home card plays it, any other card on hover, and a finished conversion shows its fighter.
@@ -982,11 +977,6 @@ they follow the theme too. the rules:
 - **canvases** draw in the theme's colours: `tcRead` reads the tokens into `TC` and `TRAIL_PAPER` / `TRAIL_INK` /
   `TRAIL_MUTED`, and runs again when the theme changes. draw with those (`tcA(alpha)` for the ink at an alpha), never a
   literal colour, so light mode follows. box hues (`ED_HUE`) stay as they are.
-- **motion** is a spring (`--spring`): menus and sheets grow out of where they open, a segmented
-  control's choice is one lozenge that slides (`segSync`), presses squash and spring back, glass
-  catches a light where the pointer is, and a panel that docks, floats, opens or makes room morphs
-  from where it was (`dkFlip`, on the operations that set `DK.morph`; not on drags and resizes).
-  reduced motion turns all of it off.
 - **appearance** is a pref (`peptide.look`, set in Settings > Appearance, `lookApply`): theme
   (dark, light, system), panels (detached: the stage fills the window and everything floats over it on
   glass, the toolbar, the side panes and the timeline between them (a pane's contents are see-through, so
@@ -1127,7 +1117,7 @@ process_character():
                                      source_method } (always present when
                                      `Main` exists); adds parent_normal_stats_id
                                      + note for transformations (Giga Bowser,
-                                     Wario Man — bundles whose cData.normalStats_id
+                                     Wario Man, bundles whose cData.normalStats_id
                                      mismatches the derived id),
                                    - validation_warnings (Tier 1 soft logs:
                                      empty stats/attacks, char_name not in
@@ -1927,7 +1917,7 @@ characters/mario/
     │   └── Projectile/
     │       └── <Pascal>{Script,Stats,HitboxStats,AnimationStats}.hx (+ .meta)
     └── audio/
-        ├── *.wav                           extracted sounds (PCM 16-bit) — flat for single-char
+        ├── *.wav                           extracted sounds (PCM 16-bit), flat for single-char
         └── *.wav.meta                      per-sound content sidecar
 ```
 

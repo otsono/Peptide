@@ -1,0 +1,615 @@
+<body>
+  <span id="subtitle" hidden></span>
+
+  <!-- ── HOME ───────────────────────────────────────────── -->
+  <section class="screen" id="screen-home">
+    <div class="home-hero" id="home-hero">
+      <div class="home-wall" id="home-wall" aria-hidden="true"></div>
+      <div class="home-veil" aria-hidden="true"></div>
+      <div class="home-corner"><button class="gear" id="injections-btn" style="display:none" onclick="openInjectionsModal()"
+            title="Injections"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 2l4 4M20 4l-9.5 9.5M14 8l-6.5 6.5a2.1 2.1 0 0 0 0 3l0 0a2.1 2.1 0 0 0 3 0L17 11M9.5 12.5l2 2M5.5 18.5L2 22"/></svg><span id="injections-count"></span></button><button class="gear" id="gear" style="display:none" title="Settings"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg></button></div>
+      <div class="home-title">
+        <div class="home-mark">P</div>
+        <h1 class="home-word">Peptide</h1>
+        <div class="home-go">
+          <button class="home-pill primary" onclick="homeOpen()" title="Open Project"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v1H3zM3 10h18l-2 9H5z"/></svg>Open Project…</button>
+          <button class="home-pill" onclick="homeNew()" title="New Project"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>New Project…</button>
+          <button class="home-pill" onclick="screenGo('convert')" title="Import from SSF2"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v11M7 10l5 5 5-5M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>Import from SSF2</button>
+          <button class="home-pill" onclick="goConsole()" title="Test Project"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4l13 8-13 8z"/></svg>Test Project</button>
+        </div>
+      </div>
+    </div>
+    <div class="home-main" id="home-main"></div>
+  </section>
+
+  <!-- ── STAGE PARALLAX PREVIEW (recreate a converted stage; mouse-driven parallax) ── -->
+  <section class="screen" id="screen-stage">
+    <div class="tv-bar">
+      <div class="tb-lead">
+        <div class="tb-group">
+          <button class="tv-ic" id="stage-back" onclick="screenGo(STAGE.back||'home')" title="Home"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg></button>
+          <button class="tv-ic" onclick="ipcSend('@@stage:open')" title="Open Stage"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg></button>
+        </div>
+        <div class="tb-title"><b id="stage-title"></b></div>
+      </div>
+      <div class="tb-seg" title="Camera">
+        <button id="stage-eng-ssf2" class="tv-seg on" onclick="stageSetEngine('ssf2')">SSF2</button>
+        <button id="stage-eng-fm" class="tv-seg" onclick="stageSetEngine('fraymakers')">Fraymakers</button>
+      </div>
+      <div class="tb-trail">
+        <span id="stage-status" class="tv-status"></span>
+        <div class="tb-group">
+          <button class="tv-ic" onclick="stageAddTarget()" title="Add Camera Target"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></svg></button>
+          <button class="tv-ic" onclick="stageClearTargets()" title="Clear Camera Targets"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+          <button class="tv-ic" id="stage-info-btn" onclick="stageInfoToggle()" title="Camera Values"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.01"/></svg></button>
+        </div>
+      </div>
+    </div>
+    <div class="stage-body">
+      <canvas id="stage-canvas"></canvas>
+      <div class="stage-empty" id="stage-empty"><button class="inj-act primary" onclick="ipcSend('@@stage:open')">Open Stage</button></div>
+      <pre id="stage-params" class="stage-params"></pre>
+    </div>
+  </section>
+
+  <!-- ── ANIMATION EDITOR (a project's animations: their layers and keyframes on a timeline, their boxes on the stage, their trails) ── -->
+  <section class="screen" id="screen-trail">
+    <div class="tv-bar">
+      <div class="tb-lead">
+        <div class="tb-group">
+          <button class="tv-ic" onclick="edBack()" title="Back"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg></button>
+          <button id="tb-side" class="tv-ic" onclick="dkToggle('library')" title="Library"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4.5" width="18" height="15" rx="3"/><path d="M9.5 4.5v15"/></svg></button>
+        </div>
+        <div class="tb-title"><b id="ed-title"></b><span id="ed-sub"></span></div>
+        <span id="trail-status" class="tv-status"></span>
+        <button class="btn-sm app-menu" onmousedown="event.preventDefault()" onclick="appMenu(this,'file')">File</button>
+        <button class="btn-sm app-menu" onmousedown="event.preventDefault()" onclick="appMenu(this,'edit')">Edit</button>
+      </div>
+      <div class="tb-seg" title="Draft or Game">
+              <button id="trail-src-draft" class="tv-seg on" onclick="trailSource(false)">Draft</button>
+              <button id="trail-src-game" class="tv-seg" onclick="trailSource(true)">Game</button>
+              <button id="trail-src-live" class="tv-seg" style="display:none" onclick="trailSource('live')" title="Play in Game">Live</button>
+      </div>
+      <div class="tb-trail">
+        <div class="tb-group">
+              <button id="trail-zoom-out" class="tv-ic" style="display:none;" onclick="trailZoom(-1)" title="Smaller Frames"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/></svg></button>
+              <button id="trail-zoom-in" class="tv-ic" style="display:none;" onclick="trailZoom(1)" title="Larger Frames"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
+              <button id="trail-tiles" class="tv-ic" onclick="trailToggleTiles()" title="Every Frame"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="7" height="7" rx="1.5"/><rect x="14" y="4" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="6" rx="1.5"/><rect x="14" y="14" width="7" height="6" rx="1.5"/></svg></button>
+              <button id="trail-onion" class="tv-ic" onclick="trailToggleOnion()" oncontextmenu="event.preventDefault(); onionMenu(this)" title="Onion Skin"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="12" r="6"/><circle cx="15" cy="12" r="6"/></svg></button>
+              <button id="trail-grid" class="tv-ic on" onclick="trailToggleGrid()" title="Grid"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h16v16H4zM4 9.33h16M4 14.67h16M9.33 4v16M14.67 4v16"/></svg></button>
+          <button id="trail-view" class="tv-ic" onclick="trailViewMenu(this)" title="Panels"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4.5" width="18" height="15" rx="3"/><path d="M14.5 4.5v15M3 14h11.5"/></svg></button>
+          <button class="tv-ic" onclick="appGuard(trailReload)" title="Reload"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/></svg></button>
+        </div>
+        <div id="app-acts" class="app-acts" style="display:none;">
+      <span class="tb-group acts-hist">
+      <button id="hist-undo" class="tv-ic" onclick="histUndo()" oncontextmenu="event.preventDefault(); histMenu(this)" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 7L4 12l5 5M4 12h10a6 6 0 0 1 0 12h-2" transform="translate(0,-4)"/></svg></button>
+      <button id="hist-redo" class="tv-ic" onclick="histRedo()" oncontextmenu="event.preventDefault(); histMenu(this)" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 7l5 5-5 5M20 12H10a6 6 0 0 0 0 12h2" transform="translate(0,-4)"/></svg></button>
+      </span>
+      <span class="tb-group acts-file">
+      <button id="trail-save" class="inj-act" onclick="appAct('save')"><span id="trail-save-t">Save</span><kbd class="app-key" data-key="S"></kbd></button>
+      <button id="trail-export" class="inj-act primary" onclick="appAct('export')">Export<kbd class="app-key" data-key="E"></kbd></button>
+      </span>
+    </div>
+        <button id="tb-more" class="tv-ic" onclick="tbMore(this)" title="More"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5.5" cy="12" r="1.3"/><circle cx="12" cy="12" r="1.3"/><circle cx="18.5" cy="12" r="1.3"/></svg></button>
+      </div>
+    </div>
+    <div id="ph-rail" class="ph-rail glass-float">
+      <button class="tv-ic" data-r="undo" onclick="histUndo()" title="Undo"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 7L4 12l5 5M4 12h10a6 6 0 0 1 0 12h-2" transform="translate(0,-4)"/></svg></button>
+      <button class="tv-ic" data-r="layer" onclick="const r=this.getBoundingClientRect(); edLayerMenu({ clientX:r.left, clientY:r.top })" title="New Layer"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="6" width="16" height="12" rx="2"/><path d="M12 9v6M9 12h6"/></svg></button>
+      <button class="tv-ic" data-r="onion" onclick="trailToggleOnion(); phRailSync()" title="Onion Skin"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="12" r="6"/><circle cx="15" cy="12" r="6"/></svg></button>
+      <button class="tv-ic" data-r="grid" onclick="trailToggleGrid(); phRailSync()" title="Grid"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h16v16H4zM4 9.33h16M4 14.67h16M9.33 4v16M14.67 4v16"/></svg></button>
+      <button class="tv-ic" data-r="line" data-st onclick="PH.line=!PH.line; phRailSync()" title="Draw a platform"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 15h16"/><circle cx="4" cy="15" r="2"/><circle cx="20" cy="15" r="2"/></svg></button>
+      <button class="tv-ic" data-r="tilt" data-st onclick="phTilt()" title="Tilt to look around"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="3" width="10" height="18" rx="2" transform="rotate(-15 12 12)"/></svg></button>
+      <button class="tv-ic" data-r="script" onclick="paneMax('script', true)" title="Script"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 7l-5 5 5 5M16 7l5 5-5 5"/></svg></button>
+    </div>
+    <div class="tv-body" id="dk-root">
+      <div class="tv-empty" id="trail-empty"></div>
+      <div id="dk-left" class="dk-zone dk-v"></div>
+      <div class="dk-split dk-sx" data-split="left"></div>
+      <div class="dk-mid">
+        <div class="tv-main">
+          <div class="tv-player">
+          <div class="tv-well tv-stage">
+            <canvas id="trail-stage" data-ctx="stage"></canvas>
+            <div class="tv-corner zmc"><span class="zm" data-zoom="stage"><button onclick="zoomStep('stage',-1)" title="Smaller (Ctrl + scroll)">−</button><button class="pct" onclick="zoomStep('stage',0)" title="Back to 100%">100%</button><button onclick="zoomStep('stage',1)" title="Larger (Ctrl + scroll)">+</button></span></div>
+            <div id="trail-live-strip" class="tv-strip">
+              <button id="live-loop" class="tv-ic on" onclick="liveLoop()" title="Loop"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M17 2l3 3-3 3M4 11V9a4 4 0 0 1 4-4h12M7 22l-3-3 3-3M20 13v2a4 4 0 0 1-4 4H4"/></svg></button>
+              <button id="live-rec" class="tv-ic fm-roll" onclick="liveRec()"></button>
+              <span class="sep"></span>
+              <button id="live-boxes" class="tv-ic fm-only" onclick="liveOptSet('boxes', !liveOpts().boxes)" title="Collision Boxes"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="9" width="10" height="11" rx="1"/><rect x="11" y="4" width="9" height="8" rx="1"/></svg></button>
+              <button id="live-hud" class="tv-ic on" onclick="liveOptSet('hud', !liveOpts().hud)" title="Damage Counters"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="14" width="18" height="6" rx="2"/><path d="M7 10V8M12 10V5M17 10V7"/></svg></button>
+              <button id="live-more" class="tv-ic" onclick="liveModal(true)" title="Live Options"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M5.6 18.4l2.1-2.1M16.3 7.7l2.1-2.1"/></svg></button>
+              <span id="live-roll" class="roll" onclick="this.classList.toggle('open')"></span>
+            </div>
+          </div>
+          </div>
+        <div id="trail-scroll" class="tv-tiles" style="display:none;"><canvas id="trail-canvas" style="display:block;"></canvas></div>
+        </div>
+        <div class="dk-split dk-sy" data-split="bottom"></div>
+        <div id="dk-bottom" class="dk-zone dk-h"></div>
+      </div>
+      <div class="dk-split dk-sx" data-split="right"></div>
+      <div id="dk-right" class="dk-zone dk-v"></div>
+    </div>
+    <div id="dk-float"></div>
+    <div id="dk-solo"></div>
+    <div id="dk-hold" style="display:none;">
+      <section class="dk-pane" data-pane="library" data-ctx="pane">
+        <header class="dk-bar" title="Drag to Dock">
+          <div class="dk-tabs"></div><span class="spacer"></span>
+          <button class="dk-b" data-act="pop" title="Pop Out"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4H5a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4M13 4h7v7M20 4l-9 9"/></svg></button>
+        </header>
+        <div class="dk-in tv-lib">
+        <input id="trail-lib-find" class="l-input" placeholder="Find a file" oninput="trailTree()">
+        <div id="trail-tree" class="tv-tree"></div>
+        </div>
+        <i class="dk-rs e"></i><i class="dk-rs w"></i><i class="dk-rs s"></i><i class="dk-rs se"></i><i class="dk-rs sw"></i>
+      </section>
+      <section class="dk-pane" data-pane="animations" data-ctx="pane">
+        <header class="dk-bar" title="Drag to Dock">
+          <div class="dk-tabs"></div><span class="spacer"></span>
+          <button class="dk-b" data-act="pop" title="Pop Out"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4H5a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4M13 4h7v7M20 4l-9 9"/></svg></button>
+        </header>
+        <div class="dk-in tv-lib">
+        <input id="trail-anim-find" class="l-input" placeholder="Find an animation" oninput="trailLibrary()">
+        <div id="trail-lib-of" class="tv-of"></div>
+        <div id="trail-lib" class="tv-list"></div>
+        </div>
+        <i class="dk-rs e"></i><i class="dk-rs w"></i><i class="dk-rs s"></i><i class="dk-rs se"></i><i class="dk-rs sw"></i>
+      </section>
+      <section class="dk-pane" data-pane="timeline" data-ctx="pane">
+        <header class="dk-bar" title="Drag to Dock">
+          <div class="dk-tabs"></div><span class="spacer"></span>
+          <button class="dk-b" data-act="pop" title="Pop Out"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4H5a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4M13 4h7v7M20 4l-9 9"/></svg></button>
+        </header>
+        <div class="dk-in tv-time-pane">
+          <div class="tv-row">
+            <button class="tv-ic" onclick="trailSeek(TRAIL.frame-1)" title="Previous Frame"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16 6l-8 6 8 6V6zM6 6v12"/></svg></button>
+            <button id="trail-play" class="tv-ic big" onclick="trailPlay()" title="Play"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5l11 7-11 7V5z" fill="currentColor"/></svg></button>
+            <button id="trail-loop" class="tv-ic on" onclick="trailToggleLoop()" title="Loop"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M17 2l3 3-3 3M4 11V9a4 4 0 0 1 4-4h12M7 22l-3-3 3-3M20 13v2a4 4 0 0 1-4 4H4"/></svg></button>
+            <button class="tv-ic" onclick="trailSeek(TRAIL.frame+1)" title="Next Frame"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6l8 6-8 6V6zM18 6v12"/></svg></button>
+            <span id="trail-time-label" class="tv-clock"></span>
+            <span class="spacer"></span>
+            <button class="tv-ic" onclick="const r=this.getBoundingClientRect(); edLayerMenu({ clientX:r.left, clientY:r.bottom+4 })" title="New Layer"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
+            <span class="zm" data-zoom="timeline"><button onclick="zoomStep('timeline',-1)" title="Smaller (Ctrl + scroll)">−</button><button class="pct" onclick="zoomStep('timeline',0)" title="Back to 100%">100%</button><button onclick="zoomStep('timeline',1)" title="Larger (Ctrl + scroll)">+</button></span>
+            <button id="trail-rate" class="tv-fps" onclick="trailRate()" title="Playback Speed">60 fps</button>
+          </div>
+          <div id="trail-lanes" class="tv-lanes"></div>
+        </div>
+        <i class="dk-rs e"></i><i class="dk-rs w"></i><i class="dk-rs s"></i><i class="dk-rs se"></i><i class="dk-rs sw"></i>
+      </section>
+      <section class="dk-pane" data-pane="props" data-ctx="pane">
+        <header class="dk-bar" title="Drag to Dock">
+          <div class="dk-tabs"></div><span class="spacer"></span>
+          <button class="dk-b" data-act="pop" title="Pop Out"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4H5a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4M13 4h7v7M20 4l-9 9"/></svg></button>
+        </header>
+        <div id="trail-ins" class="dk-in tv-ins">
+        <div class="tv-row" style="margin:8px 10px 0 16px;">
+          <span id="trail-ins-title" class="l-label" style="margin:0;">Properties</span><span class="spacer"></span>
+          <button id="trail-code-btn" class="tv-ic" onclick="trailToggleCode()" title="Edit Trail Script"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 7l-5 5 5 5M16 7l5 5-5 5M13.5 5l-3 14"/></svg></button>
+          <button id="ph-insp-x" class="tv-ic" onclick="dkCompactShut('props')" title="Close"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+        </div>
+        <div class="pane">
+          <div id="trail-vars"></div>
+          <div id="trail-info"></div>
+          <div id="trail-prev" class="ed-anim-only" style="display:none;"><div class="l-label">Preview</div>
+          <div class="tv-row" style="margin-top:0;" title="Draft Movement (x, y)">
+            <span class="tv-sub" style="flex:1;margin:0;">Fighter moves each frame</span>
+            <input id="trail-vx" class="tv-select tv-num" type="number" value="0" step="1" onchange="trailMove()">
+            <input id="trail-vy" class="tv-select tv-num" type="number" value="0" step="1" onchange="trailMove()">
+          </div></div>
+        </div>
+        </div>
+        <i class="dk-rs e"></i><i class="dk-rs w"></i><i class="dk-rs s"></i><i class="dk-rs se"></i><i class="dk-rs sw"></i>
+      </section>
+      <section class="dk-pane" data-pane="script" data-ctx="pane">
+        <header class="dk-bar" title="Drag to Dock">
+          <div class="dk-tabs"></div><span class="spacer"></span>
+          <button class="dk-b" data-act="pop" title="Pop Out"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4H5a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4M13 4h7v7M20 4l-9 9"/></svg></button>
+        </header>
+        <div class="dk-in">
+        <div id="trail-code" class="tv-code">
+          <div class="tv-row" style="margin-top:0;">
+            <select id="trail-code-pick" class="tv-select" style="flex:1;" onchange="trailCodePick(this.value)"></select>
+            <span id="fx-seg" class="fx-seg" style="display:none;"><button id="fx-seg-fields" class="tv-seg" onclick="fxView('fields')">Fields</button><button id="fx-seg-script" class="tv-seg" onclick="fxView('script')">Script</button></span>
+            <button id="trail-code-run" class="inj-act primary" onclick="trailCodeRun()" title="Preview (Ctrl/⌘ + Enter)">Run</button>
+            <button class="inj-act quiet" onclick="trailCodeRevert()" title="Revert">Revert</button>
+            <button id="trail-code-max" class="tv-ic" onclick="codeMax()" title="Full Screen (Esc)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button>
+            <span class="zm" data-zoom="script"><button onclick="zoomStep('script',-1)" title="Smaller (Ctrl + scroll)">−</button><button class="pct" onclick="zoomStep('script',0)" title="Back to 100%">100%</button><button onclick="zoomStep('script',1)" title="Larger (Ctrl + scroll)">+</button></span>
+          </div>
+          <div id="trail-code-note" class="tv-note"></div>
+          <div id="hx-find" class="hx-find" style="display:none;">
+            <input id="hx-find-q" placeholder="Find" spellcheck="false" oninput="hxFind(0)" onkeydown="hxFindKey(event)">
+            <span id="hx-find-n" class="n"></span>
+            <button class="tv-ic" onclick="hxFind(-1)" title="Previous (Shift + Enter)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 15l6-6 6 6"/></svg></button>
+            <button class="tv-ic" onclick="hxFind(1)" title="Next (Enter)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></button>
+            <input id="hx-find-r" placeholder="Replace" spellcheck="false" onkeydown="hxFindKey(event, true)">
+            <button class="inj-act quiet" onclick="hxReplace(false)">Replace</button><button class="inj-act quiet" onclick="hxReplace(true)">All</button>
+            <button class="tv-ic" onclick="hxFindShut()" title="Close (Esc)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+          </div>
+          <div id="fx-box" class="fx-box" style="display:none;"></div>
+          <div id="hx-ed" class="hx-ed"><div id="hx-gut" class="hx-gut"></div><div class="hx-box"><pre id="hx-hl" class="hx-hl" aria-hidden="true"></pre>
+            <textarea id="trail-code-text" spellcheck="false" autocapitalize="off" autocomplete="off" wrap="off" onkeydown="trailCodeKey(event)" oninput="trailCodeNote(); hxTyped()" onscroll="hxPaint(); if(HX.pop) hxPopDraw()"
+              onclick="if(event.metaKey||event.ctrlKey){ hxDefine(this.selectionStart); } hxMoved()" onkeyup="hxMoved()" onblur="hxPopShut(); hxTipShut()" onmousemove="hxHover(event)" onmouseleave="hxTipShut()"></textarea></div></div>
+          <div class="hx-foot"><div id="hx-sig" class="hx-sig"></div><button id="hx-sum" class="hx-sum" onclick="dkToggle('console')" title="Problems"></button></div>
+        </div>
+        </div>
+        <i class="dk-rs e"></i><i class="dk-rs w"></i><i class="dk-rs s"></i><i class="dk-rs se"></i><i class="dk-rs sw"></i>
+      </section>
+      <section class="dk-pane" data-pane="console" data-ctx="pane">
+        <header class="dk-bar" title="Drag to Dock">
+          <div class="dk-tabs"></div><span class="spacer"></span>
+          <button class="dk-b" data-act="pop" title="Pop Out"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4H5a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4M13 4h7v7M20 4l-9 9"/></svg></button>
+        </header>
+        <div class="dk-in">
+          <div id="hx-probs" class="hx-probs"></div>
+        </div>
+        <i class="dk-rs e"></i><i class="dk-rs w"></i><i class="dk-rs s"></i><i class="dk-rs se"></i><i class="dk-rs sw"></i>
+      </section>
+      <section class="dk-pane" data-pane="palette" data-ctx="pane">
+        <header class="dk-bar" title="Drag to Dock">
+          <div class="dk-tabs"></div><span class="spacer"></span>
+          <button class="dk-b" data-act="pop" title="Pop Out"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4H5a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4M13 4h7v7M20 4l-9 9"/></svg></button>
+        </header>
+        <div class="dk-in">
+          <div id="pal-view" class="pal-view"><canvas id="pal-cv"></canvas>
+            <div class="tv-corner zmc"><span class="zm" data-zoom="palette"><button onclick="zoomStep('palette',-1)" title="Smaller (Ctrl + scroll)">−</button><button class="pct" onclick="zoomStep('palette',0)" title="Fit">100%</button><button onclick="zoomStep('palette',1)" title="Larger (Ctrl + scroll)">+</button></span></div>
+          </div>
+          <div id="pal-box" class="pal-box"></div>
+        </div>
+        <i class="dk-rs e"></i><i class="dk-rs w"></i><i class="dk-rs s"></i><i class="dk-rs se"></i><i class="dk-rs sw"></i>
+      </section>
+    </div>
+  </section>
+
+  <!-- ── SETUP WIZARD (multi-step modal: welcome + one field per step) ────── -->
+  <div class="overlay" id="setup-overlay">
+    <div class="modal wizard" id="setup-modal">
+      <div class="wiz-dots" id="wiz-dots"></div>
+      <h2 class="set-title" id="set-title">Settings</h2>
+
+      <div class="wiz-step active" data-step="welcome">
+        <h2>Welcome to Peptide</h2>
+        <p>Detected folders are filled in.</p>
+      </div>
+
+      <div class="wiz-step" data-step="engines">
+        <h2>Game locations</h2>
+        <div class="wiz-field">
+          <label class="wiz-label" title="Fraymakers Folder">Fraymakers <span class="badge" id="b-fray">–</span></label>
+          <div class="inrow">
+            <input id="s-fraymakers" placeholder="…/Steam/steamapps/common/Fraymakers" />
+            <button class="btn-sm" onclick="pickDir('s-fraymakers')">Browse…</button>
+          </div>
+        </div>
+        <div class="wiz-field">
+          <label class="wiz-label" title="SSF2 App">SSF2 <span class="badge" id="b-ssf2">–</span> <span class="opt">optional</span></label>
+          <div class="inrow">
+            <input id="s-ssf2" placeholder="/Applications/SSF2.app (or the executable)" />
+            <button class="btn-sm" onclick="pickFile('s-ssf2')">Browse…</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="wiz-step" data-step="output">
+        <h2 title="Projects Folder">Project folder</h2>
+        <div class="inrow">
+          <input id="s-output" placeholder="./characters" />
+          <button class="btn-sm" onclick="pickDir('s-output')">Browse…</button>
+        </div>
+      </div>
+
+      <div class="wiz-step" data-step="appearance">
+        <h2>Appearance</h2>
+        <div class="look-grid">
+          <span class="l-label">Theme</span>
+          <div class="inj-scopes" data-look="theme"><button class="inj-scope" data-v="dark">Dark</button><button class="inj-scope" data-v="light">Light</button><button class="inj-scope" data-v="system">System</button></div>
+          <span class="l-label">Panels</span>
+          <div class="inj-scopes" data-look="layout"><button class="inj-scope" data-v="detached">Detached</button><button class="inj-scope" data-v="attached">Attached</button></div>
+          <span class="l-label">Transparency</span>
+          <div class="inj-scopes" data-look="glass"><button class="inj-scope" data-v="on">Glass</button><button class="inj-scope" data-v="off">Reduced</button></div>
+        </div>
+      </div>
+
+      <div class="wiz-step" data-step="github">
+        <h2>GitHub</h2>
+        <div id="gh-set"></div>
+      </div>
+
+      <div class="wiz-actions">
+        <button class="btn-ghost" id="wiz-reset" onclick="resetSetup()"
+                title="Reset Settings">Reset to Defaults</button>
+        <span class="wiz-spacer"></span>
+        <button class="btn-ghost" id="wiz-back" onclick="wizBack()">Back</button>
+        <button class="btn-primary" id="wiz-next" onclick="wizNext()">Next</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ── CONVERTER ──────────────────────────────────────── -->
+  <section class="screen" id="screen-convert">
+    <div class="crumb"><div class="tb-group"><button class="tv-ic" onclick="screenGo('home')" title="Home"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg></button></div></div>
+    <div class="wrap">
+      <h1>SSF2 → Fraymakers Converter</h1>
+      <input id="c-input" type="hidden" />
+      <button class="conv-drop" id="c-drop" onclick="pickFile('c-input','ssf,swf,dat')" title="SSF2 File">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/><path d="M12 17v-6M9 14l3-3 3 3"/></svg>
+        <span class="cd-name" id="c-drop-name">Choose or drop an SSF2 file</span>
+        <span class="cd-sub" id="c-drop-sub"></span>
+      </button>
+      <div class="field">
+        <label title="Script Language">Code</label>
+        <div class="pick-cards live-cards" id="c-native">
+          <button class="pick-card active" data-native="ssf2" onclick="convNative('ssf2')" title="Keep ActionScript"><span class="pc-name">SSF2's own</span></button>
+          <button class="pick-card" data-native="fraymakers" onclick="convNative('fraymakers')" title="Convert to hscript"><span class="pc-name">Fraymakers</span></button>
+        </div>
+      </div>
+      <div class="field">
+        <label>Project folder</label>
+        <div class="inrow">
+          <input id="c-output" placeholder="./characters" />
+          <button class="btn-sm" onclick="pickDir('c-output')">Browse…</button>
+        </div>
+      </div>
+      <details class="conv-more">
+        <summary>More</summary>
+        <div class="field">
+          <label title="Fighter">Fighter</label>
+          <input id="c-name" placeholder="auto-detect" title="Fighter" />
+        </div>
+        <div class="field">
+          <label title="Name and ID">Name and id</label>
+          <div class="inrow">
+            <input id="c-display" placeholder="the name it declares" title="Name" />
+            <input id="c-id" placeholder="auto" title="ID" />
+          </div>
+        </div>
+        <div class="field">
+          <label title="Auto-detected when empty">misc.ssf</label>
+          <div class="inrow">
+            <input id="c-misc" placeholder="auto-detect (…/misc.ssf)" title="Auto-detected when empty" />
+            <button class="btn-sm" onclick="pickFile('c-misc','ssf,swf,dat')">Browse…</button>
+          </div>
+        </div>
+        <div class="field">
+          <label title="Shared Assets">SSF2 game</label>
+          <div class="inrow">
+            <input id="c-game" placeholder="the SSF2 path in Setup" title="Shared Assets" />
+            <button class="btn-sm" onclick="pickFile('c-game')">Browse…</button>
+          </div>
+        </div>
+      </details>
+      <div class="form-actions">
+        <button class="btn-primary" id="c-run" onclick="runConvert()">Convert</button>
+      </div>
+      <div class="convbar" id="c-bar"><i></i></div>
+      <div class="result" id="c-result"></div>
+    </div>
+  </section>
+
+  <!-- ── PUBLISH ────────────────────────────────────────── -->
+
+
+  <!-- ── CONSOLE (Launch Peptide) ───────────────────────── -->
+  <section class="screen" id="screen-console">
+   <div class="test-wrap">
+    <aside class="test-side">
+      <div class="test-conn"><div class="tb-group"><button class="tv-ic" onclick="screenGo('home')" title="Home"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg></button></div><div class="connwrap">
+      <button class="pill" id="pill" style="display:none" onclick="toggleConnMenu(event)"
+              title="Connection"><span class="dot"></span><span id="pilltext">Disconnected</span><svg class="pill-caret" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 10l5 5 5-5"/></svg></button>
+
+    </div><button class="filepill" id="filepill" style="display:none" onclick="openLaunchModal()"
+            title="Switch Project"><svg class="filepill-ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/></svg><span id="filename">–</span></button></div>
+      <div class="test-body" id="test-side"></div>
+      <div class="hits" id="hits" hidden>
+        <div class="hits-h"><span class="tv-h">Hits</span><button class="tv-ic" id="hits-clear" title="Clear" onclick="hitsClear()"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
+        <div class="row"><select class="tv-select" id="hits-who" title="Fighter"></select><select class="tv-select" id="hits-len" title="How many frames to watch"><option value="120">120 f</option><option value="240" selected>240 f</option><option value="480">480 f</option></select></div>
+        <button class="inj-act" id="hits-go" onclick="hitsWatch()" title="Log Hits">Watch</button>
+        <div class="hits-list" id="hits-list"></div>
+      </div>
+    </aside>
+    <div class="test-main">
+    <div class="test-game" id="test-game" style="display:none"></div>
+    <div id="scroll"><div id="messages"></div></div>
+    <div class="disco-bar" id="disco-bar">
+      <span class="disco-msg"><span class="disco-dot"></span> <span id="disco-text">Not connected</span></span>
+      <button class="btn-sm disco-launch" id="disco-go" onclick="discoGo()">Connect…</button>
+    </div>
+    <div class="batch-bar" id="batch-bar" hidden><span class="batch-name" id="batch-name"></span><span class="batch-at" id="batch-at"></span><i class="batch-prog"><b id="batch-prog"></b></i><button class="btn-sm" onclick="batchStop()">Stop</button></div>
+    <div class="composer"><div class="inner">
+      <div class="inj-panels" id="inj-panels"></div>
+      <div class="match-status" id="match-status"></div>
+      <div class="inputrow">
+        <textarea id="input" rows="1" autocomplete="off" spellcheck="false"
+               placeholder="A command or hscript"></textarea>
+        <button id="send">Send</button>
+      </div>
+    </div></div>
+    </div>
+   </div>
+  </section>
+
+  <div class="overlay" id="overlay">
+    <div class="modal working" id="modal">
+      <button class="modal-close" id="modal-close" onclick="dismissModal()"
+              title="Stay Disconnected">×</button>
+      <div class="bigspin"></div>
+      <div class="icon" id="m-icon" aria-hidden="true"></div>
+      <h2 id="m-title">Reconnecting to Fraymakers…</h2>
+      <p id="m-msg"></p>
+      <div class="crashlog-tabs" id="crashlog-tabs">
+        <button class="cl-tab active" id="cl-tab-enhanced" onclick="setCrashView('enhanced')">Enhanced log</button>
+        <button class="cl-tab" id="cl-tab-raw" onclick="setCrashView('raw')">Engine log</button>
+      </div>
+      <pre class="crashlog" id="m-crashlog"></pre>
+      <div class="patchbar" id="patchbar">
+        <div class="patchbar-track"><div class="patchbar-fill" id="patchbar-fill"></div></div>
+        <div class="patchbar-label" id="patchbar-label"></div>
+      </div>
+      <div class="err" id="m-err"></div>
+      <div class="m-actions" id="m-actions"></div>
+    </div>
+  </div>
+
+  <!-- ── LAUNCH WIZARD (modal over Home) ─────────────────── -->
+  <div class="overlay" id="pset-overlay" onclick="if(event.target===this) psetShow(false)">
+    <div class="modal pset" id="pset-modal">
+      <button class="modal-close" onclick="psetShow(false)" title="Close">×</button>
+      <h2 id="pset-title">Project Settings</h2>
+      <div id="pset-body"></div>
+    </div>
+  </div>
+  <div class="overlay" id="live-overlay" onclick="if(event.target===this) liveModal(false)">
+    <div class="modal" id="live-modal" style="max-width:520px;">
+      <button class="modal-close" onclick="liveModal(false)" title="Close">×</button>
+      <h2>Live options</h2>
+      <div class="l-label">Second fighter</div>
+      <div class="pick-cards live-cards fm-only" id="live-foe"></div>
+      <label class="live-field"><span>Starting damage</span><input id="live-damage" class="l-input" type="number" min="0" max="999" step="10" onchange="liveOptSet('damage', Math.max(0, Math.min(999, Math.round(+this.value||0))))"></label>
+      <div class="l-label fm-roll">Rollback while recording</div>
+      <div class="pick-cards live-cards fm-roll" id="live-online"></div>
+      <div class="l-label">Controls</div>
+      <table class="tv-vars live-keys" id="live-keys"></table>
+    </div>
+  </div>
+  <div class="overlay" id="launch-overlay">
+    <div class="modal launch" id="launch-modal">
+      <button class="modal-close" onclick="closeLaunchModal()" title="Close">×</button>
+      <h2>Launch a game</h2>
+
+      <!-- 1: which game -->
+      <div class="l-label">Game</div>
+      <div class="pick-cards" id="engine-tabs">
+        <button class="pick-card etab active" data-eng="fraymakers" onclick="setLaunchEngine('fraymakers')">
+          <span class="pc-name">Fraymakers</span>
+          <span class="pc-sub">Test your characters and stages</span>
+        </button>
+        <button class="pick-card etab" data-eng="ssf2" id="etab-ssf2" onclick="setLaunchEngine('ssf2')">
+          <span class="pc-name">SSF2</span>
+          <span class="pc-sub" id="etab-ssf2-sub">Compare against the original</span>
+        </button>
+      </div>
+
+      <!-- 2: where it starts -->
+      <div class="l-label">Start in</div>
+      <div class="pick-cards" id="start-cards">
+        <button class="pick-card" data-mode="match" onclick="setLaunchMode('match')">
+          <span class="pc-name">A match</span>
+          <span class="pc-sub">Straight into a fight, no menus</span>
+        </button>
+        <button class="pick-card" data-mode="menus" onclick="setLaunchMode('menus')">
+          <span class="pc-name">The game's menus</span>
+          <span class="pc-sub">A normal start. Drive it from the console.</span>
+        </button>
+      </div>
+
+      <!-- 3: the match, for a launch that starts in one -->
+      <div id="launch-fray">
+        <div id="fray-match">
+          <div class="l-label">The match</div>
+          <div class="match-grid">
+            <div class="mg-head"></div><div class="mg-head">Fighter</div><div class="mg-head">Assist</div>
+            <div class="mg-label">Player 1</div>
+            <div class="mg-cell"><select id="pick-p1" onchange="pickChanged('p1')"></select><input id="pick-p1-other" placeholder="fighter id" style="display:none" /></div>
+            <div class="mg-cell"><select id="pick-a1" onchange="pickChanged('a1')"></select><input id="pick-a1-other" placeholder="assist id" style="display:none" /></div>
+            <div class="mg-label">Player 2</div>
+            <div class="mg-cell"><select id="pick-p2" onchange="pickChanged('p2')"></select><input id="pick-p2-other" placeholder="fighter id" style="display:none" /></div>
+            <div class="mg-cell"><select id="pick-a2" onchange="pickChanged('a2')"></select><input id="pick-a2-other" placeholder="assist id" style="display:none" /></div>
+            <div class="mg-label">Stage</div>
+            <div class="mg-cell mg-wide"><select id="pick-stage" onchange="pickChanged('stage')"></select><input id="pick-stage-other" placeholder="stage id" style="display:none" /></div>
+          </div>
+          <label class="launch-opt">
+            <input type="checkbox" id="opt-remember-picks">
+            <span>Remember this match for next time</span>
+          </label>
+        </div>
+      </div>
+      <div id="launch-ssf2" style="display:none">
+        <div id="ssf2-match">
+          <div class="l-label">Fighter</div>
+          <input id="ssf2-char" class="l-input" placeholder="Leave blank for SSF2's default fighter" />
+        </div>
+        <p class="hint" id="ssf2-hint"></p>
+      </div>
+
+      <!-- 4: what runs in it -->
+      <div class="l-label">Injections
+        <button class="l-link" onclick="openInjectionsModal()">Get more…</button>
+      </div>
+      <div class="inj-chips" id="launch-injections"></div>
+
+      <div class="m-actions-row launch-actions">
+        <button class="btn-ghost" onclick="closeLaunchModal()">Cancel</button>
+        <button class="btn-primary" id="launch-go" onclick="launchChosen()">Launch Fraymakers</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ── INJECTIONS (what a launch runs in the game: Peptide's own, installed ones, the registry's) ── -->
+  <div class="overlay" id="injections-overlay">
+    <div class="modal" id="injections-modal" style="max-width:980px;width:94%;text-align:left">
+      <button class="modal-close" onclick="closeInjectionsModal()">×</button>
+      <h2 style="text-align:left" title="Injections">Injections</h2>
+      <!-- a link from the marketplace asked for one: it is installed only if the person says so -->
+      <div class="inj-asked" id="inj-asked" style="display:none">
+        <span id="inj-asked-text"></span>
+        <span class="inj-asked-buttons">
+          <button class="inj-act" onclick="answerInstallLink(false)">Not now</button>
+          <button class="inj-act primary" id="inj-asked-yes" onclick="answerInstallLink(true)">Install</button>
+        </span>
+      </div>
+      <div class="inj-tools">
+        <input id="inj-search" class="l-input" type="search" placeholder="Search injections" oninput="drawInjections()" />
+        <div class="inj-scopes" id="inj-scopes">
+          <button class="inj-scope on" data-scope="all" onclick="setInjectionScope('all')">All</button>
+          <button class="inj-scope" data-scope="installed" onclick="setInjectionScope('installed')">Installed</button>
+          <button class="inj-scope" data-scope="updates" onclick="setInjectionScope('updates')">Updates<span id="inj-updates-count"></span></button>
+        </div>
+      </div>
+      <div class="inj-filters" id="inj-filters"></div>
+      <div class="inj-well">
+        <div id="inj-cards"></div>
+        <p class="inj-empty" id="inj-empty" style="display:none">Nothing here matches.</p>
+      </div>
+      <div class="inj-foot"><span id="inj-status"></span></div>
+      <div class="m-actions-row">
+        <button class="btn-ghost" onclick="ipcSend('@@injections:site')" title="Open in Browser">Open the marketplace</button>
+        <button class="btn-ghost" onclick="ipcSend('@@injections:open')">Open injections folder</button>
+        <button class="btn-ghost" onclick="refreshInjections()">Refresh</button>
+        <button class="btn-ghost" id="inj-update-all" style="display:none" onclick="updateAllInjections()">Update all</button>
+        <button class="btn-primary" onclick="closeInjectionsModal()">Done</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ── CONVERT PERMISSION CONFIRMATION (over Convert screen) ─────────── -->
+  <div class="overlay" id="convperm-overlay">
+    <div class="modal" id="convperm-modal" style="max-width:520px;text-align:left">
+      <h2>Before you convert</h2>
+      <p>Super Smash Flash 2 content is developed over months/years with a lot of
+         deliberate care and attention from an unpaid dev team.</p>
+      <p>Respecting the team's work and their wishes is paramount.<br>
+         If this is a character that is built into the engine, please only proceed
+         if you've received permission from their team to convert the character.</p>
+      <div class="m-actions-row">
+        <button class="btn-ghost" onclick="cancelConvertPermission()">Cancel</button>
+        <button class="btn-primary" onclick="confirmConvertPermission()">OK</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ── PER-CHARACTER CHAT (run hscript on one character) ─────────────── -->
+  <div class="overlay" id="char-overlay">
+    <div class="modal char-modal" id="char-modal">
+      <button class="modal-close" onclick="closeCharModal()">×</button>
+      <h2 id="char-modal-title">character</h2>
+      <p class="char-modal-sub">Runs inside this entity's own script, as <code id="char-modal-prefix">e@p0</code>: its locals, its <code>self</code>, its <code>match</code> (e.g. <code>self.toState(CState.JAB)</code>, <code>self.getX()</code>, or a variable the script declares).</p>
+      <div class="char-msgs" id="char-msgs"></div>
+      <div class="char-inputrow">
+        <input id="char-input" autocomplete="off" spellcheck="false"
+               placeholder="self.toState(CState.JAB)  ·  self.getX()  ·  a variable of the script" />
+        <button class="btn-primary" id="char-send" onclick="charSend()">Run</button>
+      </div>
+    </div>
+  </div>
+
