@@ -1013,9 +1013,6 @@ they follow the theme too. the rules:
   dialog named by its `h2`. a new dialog adds its cancel to `DLG_CANCEL` and needs nothing else. reopened, setup is
   Settings (Cmd+, from the app menu, Ctrl+, elsewhere): every section at once, Cancel and Save.
 - **focus**: keyboard focus is one accent ring on every control (`:focus-visible`); fields keep their own.
-- **connection**: losing the game never blocks the app: the not-connected capsule shows the reconnect with Stop, and
-  only a failed reconnect opens a dialog. the game a session was on is the game it boots again (`engineName`):
-  closing SSF2 offers Boot SSF2, never Fraymakers.
 - **motion**: three springs (`--spring`, `--spring-soft`, `--spring-bouncy`) and one ease (`--ease-out`, with `--dur-*`), sampled into `linear()` (beziers where an engine has none); script-run animations use the same curves via `ease(name)` and `moveBy`. menus and sheets grow out of where they open, segmented controls slide (`segSync`), presses squash and spring back, glass catches light under the pointer, panels that dock/float/open morph with FLIP (`dkFlip` when `DK.morph` is set, never during pointer drags or resizes), fresh lists stagger in (`stagger`), and `screenGo` transitions screens (while `showScreen` switches immediately for code that measures layout). everything checks `MOTION_OK()` or respects `prefers-reduced-motion`.
 - **fighters on their own**: `@@sprite:<project>` returns the main entity's `stand` (the animation Fraymakers plays while
   a fighter stands; else its first) with its pictures and base costume, and `spritePlay` draws it at sixty frames a second

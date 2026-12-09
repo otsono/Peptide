@@ -438,20 +438,11 @@ pub(super) fn edit_trail_view(json: &str, save: bool, proxy: &EventLoopProxy<Ev>
     }
 }
 
-pub(super) fn trail_live_gui_or_session(json: &str, writer: SharedWriter, proxy: EventLoopProxy<Ev>) {
+pub(super) fn trail_live_gui_or_session(json: &str, proxy: EventLoopProxy<Ev>) {
     let req: serde_json::Value = serde_json::from_str(json).unwrap_or(serde_json::Value::Null);
     let quiet = req["quiet"].as_bool() == Some(true);
     let said = match (req["id"].as_str(), req["animation"].as_str()) {
-        (Some(id), Some(animation)) => {
-            let respawn = req["respawn"].as_bool() == Some(true);
-            let stream = (!engine_is_ssf2())
-                .then(|| writer.lock().ok().and_then(|g| g.as_ref().and_then(|s| s.try_clone().ok())))
-                .flatten();
-            match stream {
-                Some(mut s) => live_play_over_socket(&mut s, id, animation, respawn),
-                None => crate::trail_engine::live_play(id, animation, respawn, None),
-            }
-        }
+        (Some(id), Some(animation)) => crate::trail_engine::live_play(id, animation, req["respawn"].as_bool() == Some(true), None),
         _ => Err("no animation was named".into()),
     };
     let text = match said {
@@ -462,88 +453,6 @@ pub(super) fn trail_live_gui_or_session(json: &str, writer: SharedWriter, proxy:
     let _ = proxy.send_event(Ev::Js(format!("window.onTrailNote && onTrailNote({})", js_str(&text))));
 }
 
-pub(super) fn live_play_over_socket(stream: &mut TcpStream, id: &str, animation: &str, respawn: bool) -> Result<String, String> {
-    let _one = GUI_HOST.lock();
-    eval_settle();
-    let (tx, rx) = std::sync::mpsc::channel::<String>();
-    if let Ok(mut g) = GUI_EVAL.lock() { *g = Some(tx); }
-    struct ResetEval;
-    impl Drop for ResetEval {
-        fn drop(&mut self) {
-            if let Ok(mut g) = GUI_EVAL.lock() { *g = None; }
-        }
-    }
-    let _reset = ResetEval;
-
-    let send_raw = |s: &mut TcpStream, line: &str| -> Result<(), String> {
-        writeln!(s, "{line}").and_then(|_| s.flush()).map_err(|_| "engine socket closed".to_string())
-    };
-    let eval_top = |s: &mut TcpStream, code: &str| -> Result<String, String> {
-        while rx.try_recv().is_ok() {}
-        send_raw(s, &format!("e {code}"))?;
-        let reply = rx.recv_timeout(Duration::from_secs(5)).map_err(|_| "the game did not reply".to_string())?;
-        if reply.starts_with("ERR") { Err(format!("the game refused `{code}`: {reply}")) } else { Ok(reply.trim().to_string()) }
-    };
-    let eval_p0 = |s: &mut TcpStream, code: &str| -> Result<String, String> {
-        if code.len() >= 430 { return Err("the line for the game is too long".into()); }
-        while rx.try_recv().is_ok() {}
-        send_raw(s, &format!("j0{code}"))?;
-        let mut reply = rx.recv_timeout(Duration::from_secs(5)).map_err(|_| "the game did not reply".to_string())?;
-        if reply.contains("script is compiled") {
-            let bound = crate::debug_target::bind_self("p0", code);
-            send_raw(s, &format!("e {bound}"))?;
-            reply = rx.recv_timeout(Duration::from_secs(5)).map_err(|_| "the game did not reply".to_string())?;
-        }
-        if reply.starts_with("ERR") { Err(format!("the game refused `{code}`: {reply}")) } else { Ok(reply.trim().to_string()) }
-    };
-
-    if respawn {
-        if let Translated::Wire(wire) = translate(&format!("spawn {id}")) {
-            if !wire.is_empty() {
-                send_raw(stream, &wire)?;
-            }
-        }
-        // (asked again each frame of the game's own clock, for up to 15 seconds of its frames)
-        let mut frames = 0;
-        loop {
-            match eval_top(stream, "match != null && match.getCharacters().length > 0 ? 1 : 0") {
-                Ok(v) if v == "1" => break,
-                _ if frames < 900 => {
-                    let ran = crate::session::frame_wait(1, Duration::from_secs(2));
-                    if ran == 0 { return Err("the game stopped while the fighter came back".into()); }
-                    frames += ran;
-                }
-                _ => return Err("timed out waiting for respawn".into()),
-            }
-        }
-    }
-
-    let (form, plain) = match animation.split_once("__") { Some((f, a)) => (Some(f), a), None => (None, animation) };
-    if let Some(form) = form {
-        eval_p0(stream, &format!("if (self.exports.__formSwitch != null) {{ self.exports.__formSwitch(\"{form}\", null, null); }} 1"))?;
-        crate::session::frame_wait(20, Duration::from_secs(5));
-    }
-    let upper = plain.to_uppercase();
-    let mut names = vec![upper.clone(), upper.trim_end_matches(|c: char| c.is_ascii_digit()).to_string()];
-    while let Some((head, _)) = names.last().cloned().unwrap_or_default().rsplit_once('_') { names.push(head.to_string()); }
-    let mut state = None;
-    for name in names.iter().filter(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')) {
-        match eval_p0(stream, &format!("CState.{name}")) {
-            Ok(r) if r.parse::<i64>().is_ok() => { state = Some(name.clone()); break; }
-            Ok(_) => {}
-            Err(e) if e.contains("refused") => {}
-            Err(e) => return Err(e),
-        }
-    }
-    let state = state.ok_or_else(|| format!("the game has no state that {plain} is played in"))?;
-    eval_p0(stream, &format!("self.toState(CState.{state}, \"{animation}\"); 1"))?;
-    Ok(format!("playing {animation} in the running game"))
-}
-
-/// Reconstruct a stage's preview layers from its emitted Fraymakers project: each IMAGE layer's
-/// placement (x/y/scale) from the `.entity`, its sprite as a base64 data URL (matched by the
-/// `imageAsset` guid), and its parallax rate (`xPanMultiplier` from the StageStats camera
-/// backgrounds; fixed stage layers get rate 1). Returns the JSON the page renders.
 pub(super) fn stage_preview_json(fraytools: &std::path::Path) -> Result<String, String> {
     use std::collections::HashMap;
     let err = |m: String| m;

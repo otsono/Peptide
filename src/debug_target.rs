@@ -16,14 +16,13 @@ use crate::interpreter::{self, Command, SpawnArgs};
 /// A debugger backend: executes the engine-agnostic [`Command`] set. Each method
 /// returns the engine's textual reply (or `()` for a fire-and-forget shutdown).
 ///
-/// FEATURE SURFACE: a host-facing feature (matchStatus, char icons, and anything
+/// FEATURE SURFACE: a host-facing feature (the animation feed, the hit feed, and anything
 /// added later) is modelled here as a trait method whose DEFAULT implementation
-/// just evaluates the engine helper of the same name (`matchStatus()`,
-/// `iconFeed(slot)`, …). Both backends implement `eval`, so a new feature
+/// just evaluates the engine helper of the same name (`animFeed(idx)`,
+/// `hitFeed(idx)`, …). Both backends implement `eval`, so a new feature
 /// automatically reaches BOTH engines the moment each one's `eval` knows the
 /// expression — Fraymakers via `commands.hsx`, SSF2 via `ssf2_target`'s evaluator.
-/// An engine that genuinely can't do a feature overrides the method to say so
-/// (e.g. SSF2 has no stock-icon pipeline → `char_icon` returns `None`).
+/// An engine that genuinely can't do a feature overrides the method to say so.
 pub trait DebugTarget {
     fn eval(&mut self, expr: &str) -> Result<String>;
     /// the script run inside one entity's own scope (`s` the stage, a digit a character slot).
@@ -50,20 +49,6 @@ pub trait DebugTarget {
     fn add_character(&mut self) -> Result<String>;
     fn exit(&mut self) -> Result<()>;
     fn load(&mut self) -> Result<String>;
-
-    /// The per-character status feed (`MATCHSTATUS:<id>|<dmg>|<anim>;…`) the host
-    /// polls into the matchStatus widget. Default: eval the engine's `matchStatus()`
-    /// helper. `None` when there's no live match (empty feed).
-    fn match_status(&mut self) -> Result<Option<String>> {
-        Ok(non_empty(strip_eval(self.eval("matchStatus()")?)))
-    }
-
-    /// A character's stock icon for match `slot` (`ICON:<slot>:<hex>;<palette>`),
-    /// host-requested on demand. Default: eval `iconFeed(slot)`. Engines without a
-    /// stock-icon pipeline override this to return `None` (the widget keeps a glyph).
-    fn char_icon(&mut self, slot: u32) -> Result<Option<String>> {
-        Ok(non_empty(strip_eval(self.eval(&format!("iconFeed({slot})"))?)))
-    }
 
     /// Drive the camera: set its mode, park it, zoom it, or report it.
     ///

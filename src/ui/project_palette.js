@@ -733,7 +733,6 @@
   window.onFilesOver=function(x, y){ const cd=$("c-drop"); if(cd) cd.classList.toggle("over", x!=null&&convOn()); if(x==null){ dropMark(null); return; } const p=dropPoint(x, y); dropMark(TRAIL.data?dropOn(p.x, p.y):null); };
   window.onFilesDropped=function(paths, x, y){
     if(convOn()){ const cd=$("c-drop"); cd.classList.remove("over"); if(paths&&paths.length){ $("c-input").value=paths[0]; convDropShow(); } return; }
-    if($("screen-console").classList.contains("active")){ if(paths&&paths.length) batchRun(paths[0]); return; }
     dropMark(null); const d=TRAIL.data; if(!d||!paths||!paths.length||!$("screen-trail").classList.contains("active")) return; const p=dropPoint(x, y), at=dropOn(p.x, p.y)||{ where:"library", into:"library" };
     if(at.where==="timeline"&&trailNow()&&trailNow().move&&!TRAIL.view) ED.dropWant={ paths:paths, frame:at.frame, pt:p, stage:!!at.stage, before:new Set((d.files||[]).map(f=>f.path)) };
     libOp({ op:"import", into:at.where==="library"?at.into:"library", files:paths });
@@ -966,12 +965,11 @@
     box:'<path d="M21 8l-9-5-9 5 9 5 9-5zM3 8v8l9 5 9-5V8M12 13v8"/>',
     crash:'<path d="M8 3h8l5 5v8l-5 5H8l-5-5V8z"/><path d="M12 8v5M12 16.5v.01"/>',
     warn:'<path d="M12 3l10 18H2z"/><path d="M12 10v4M12 17.5v.01"/>' };
-  function dlgIcon(k){ const el=$("m-icon"); if(!el) return; el.className="icon "+(k==="crash"||k==="warn"?"bad":"calm"); el.innerHTML='<svg viewBox="0 0 24 24">'+DLG_ICONS[k]+'</svg>'; }
   // ── DIALOGS. every sheet: Esc cancels (where it can be left), Return presses its default button, Tab stays inside it,
   // and focus goes back to where it was once it shuts. VoiceOver hears it as a dialog named by its heading
-  const DLG_CANCEL = { "setup-overlay":()=>{ if(!setupFirst) closeSetupModal(); }, "overlay":()=>{ const c=$("modal-close"); if(c&&c.offsetParent) dismissModal(); },
-    "live-overlay":()=>liveModal(false), "launch-overlay":()=>closeLaunchModal(), "injections-overlay":()=>closeInjectionsModal(),
-    "convperm-overlay":()=>cancelConvertPermission(), "char-overlay":()=>closeCharModal() };
+  const DLG_CANCEL = { "setup-overlay":()=>{ if(!setupFirst) closeSetupModal(); },
+    "live-overlay":()=>liveModal(false), "injections-overlay":()=>closeInjectionsModal(),
+    "convperm-overlay":()=>cancelConvertPermission() };
   const DLG_BACK = new Map();
   function dlgTop(){ const ask=$("ask"); if(ask) return ask; const open=document.querySelectorAll(".overlay.show"); return open[open.length-1]||null; }
   function dlgFocusable(box){ return Array.from(box.querySelectorAll('button,input,select,textarea,summary,a[href],[tabindex]:not([tabindex="-1"])')).filter(el=>!el.disabled&&el.type!=="hidden"&&el.offsetParent!==null); }
@@ -1006,8 +1004,6 @@
   }
   // ── THE COMMAND PALETTE (Cmd+K, Ctrl+K elsewhere): every place and action in one list, narrowed by what is typed
   const CMDK = { items:[], shown:[], sel:0 };
-  function cmdkCmds(){ try{ return JSON.parse(prefGet("peptide.commands")||"[]").filter(x=>typeof x==="string"); }catch(x){ return []; } }
-  function cmdkKeep(text){ try{ prefSet("peptide.commands", JSON.stringify([text].concat(cmdkCmds().filter(x=>x!==text)).slice(0, 20))); }catch(x){} }
   function cmdkAll(){
     const on=n=>$("screen-"+n).classList.contains("active"), d=TRAIL.data, k=APP_MAC?"⌘":"Ctrl+", out=[], add=(group, label, act, key, code)=>out.push({ group, label, act, key:key||"", code:!!code });
     add("Go To", "Home", ()=>screenGo("home"));
@@ -1033,12 +1029,6 @@
       (d.files||[]).forEach(f=>add("Files", f.path, ()=>{ showScreen("trail"); trailOpenFile(f.path, f.kind); }));
     }
     if(TRAIL.liveOn) add("Game", "Log Hits", ()=>{ dkOpen("console"); liveHits(); });
-    if(connected){
-      add("Game", "Reset Fighters", ()=>send("reset")); add("Game", "Show Positions", ()=>send("info"));
-      slotIds.forEach((id, i)=>{ if(!id||id==="?") return; const p="p"+i;
-        add("Fighters", "Set Damage for "+id+" ("+p+")…", ()=>appPrompt("Damage for "+id, "", "Set", v=>{ if(isFinite(parseFloat(v))) send("dmg "+p+" "+parseFloat(v)); }));
-        add("Fighters", "KO "+id+" ("+p+")", ()=>send("kill "+p)); });
-    }
     add("App", "Settings…", ()=>openSetupModal()); add("App", "Injections…", ()=>openInjectionsModal());
     return out;
   }
@@ -1052,7 +1042,6 @@
   function cmdkDraw(){
     const q=$("cmdk-q").value.trim().toLowerCase(), list=$("cmdk-list"); let rows=CMDK.items.map(it=>({ it, m:cmdkScore(it.label, q) })).filter(r=>r.m);
     if(q) rows.sort((a,b)=>b.m.s-a.m.s); else rows=rows.filter(r=>r.it.group!=="Animations"&&r.it.group!=="Files");
-    if(q&&$("screen-console").classList.contains("active")) rows.push({ it:{ group:"Run", label:$("cmdk-q").value.trim(), act:()=>{ send($("cmdk-q").value.trim()); }, code:true, run:true }, m:{ s:-1e9, at:[] } });
     CMDK.shown=rows.slice(0, 80); CMDK.sel=Math.min(CMDK.sel, Math.max(0, CMDK.shown.length-1));
     if(!CMDK.shown.length){ list.innerHTML="<div class='none'>Nothing matches</div>"; return; }
     let h="", grp=null; CMDK.shown.forEach((r,i)=>{ const it=r.it; if(!q&&it.group!==grp){ grp=it.group; h+="<div class='grp'>"+trailEsc(grp)+"</div>"; }

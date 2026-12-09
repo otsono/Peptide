@@ -1,9 +1,4 @@
   const $ = (id)=>document.getElementById(id);
-  const messages = $("messages"), scroll = $("scroll");
-  let spawned = false, charName = "", port = (window.__PORT__||0);  // no character is selected by default
-  let engineName = "Fraymakers";          // which engine the live console is attached to
-  let manualDisconnect = false;           // set when the user disconnects via the status menu
-  let launchEngine = "fraymakers";        // engine chosen in the Launch modal
   let CFG = {}; // last config snapshot from Rust (bootRoute / onSetupSaved)
 
   // ── screen router ───────────────────────────────────────
@@ -13,9 +8,9 @@
     console:"Test Project", trail:"Editor",
   };
   let consoleBooted = false; // the engine is launched lazily on first console visit
-  function appTitle(){              // the window's own title: the open project in the editor and on the test page, the app's name anywhere else
+  function appTitle(){              // the window's own title: the open project in the editor, the app's name anywhere else
     const on=(document.querySelector(".screen.active")||{}).id, d=typeof TRAIL!=="undefined"?TRAIL.data:null, name=d?String(d.projectFile||"").replace(/\.fraytools$/i, ""):"";
-    const title=(name&&(on==="screen-trail"||on==="screen-console"))?name+" - Peptide":"Peptide"; if(appTitle.was===title) return; appTitle.was=title; document.title=title; ipcSend("@@title:"+title);
+    const title=(name&&on==="screen-trail")?name+" - Peptide":"Peptide"; if(appTitle.was===title) return; appTitle.was=title; document.title=title; ipcSend("@@title:"+title);
   }
   // going between screens: forward slides left, back slides right, and a card that was pressed to get there grows into
   // the screen it opened (the browser's view transitions; a plain switch where there are none, or motion is turned down)
@@ -39,14 +34,8 @@
     else ipcSend("@@trail:panels:[]");
     appTitle(); if(name==="home"){ homeDraw(); homeAsk(); } if(name==="trail"){ trailEmptyDraw(); if(!TRAIL.data&&!HOME.data) homeAsk(); } if(typeof gameViewSync==="function") setTimeout(gameViewSync, 0);
     // header chrome: the live pill + gear only make sense on certain screens
-    $("pill").style.display = (name==="console") ? "" : "none";
-    $("filepill").style.display = (name==="console") ? "" : "none";
     $("gear").style.display = (name==="home") ? "" : "none";
     $("injections-btn").style.display = (name==="home") ? "" : "none";
-    // The connection modal belongs to the console screen; navigating elsewhere
-    // dismisses it (the engine keeps running in the background regardless).
-    if(name!=="console" && typeof hideModal==="function"){ hideModal(); }
-    if(name==="console" && typeof refreshUi==="function"){ refreshUi(); } // reflect connection state
     // Pre-fill path fields from the configured setup so every screen reflects the
     // same source of truth (Rust still falls back to the configured output dir if
     // these are left blank). Only fill an empty field so we never clobber the
@@ -141,18 +130,9 @@
       { label:on?"Turn Off":"Turn On", off:!card.dataset.installed, hint:card.dataset.installed?"":"not installed", act:()=>{ toggleInjection(inj, !on); drawInjections(); } },
       { label:card.classList.contains("open")?"Collapse":"Expand", act:()=>{ injOpen=card.classList.contains("open")?"":inj; drawInjections(); } }, { sep:1 }, { label:"Copy ID", act:()=>ctxCopy(inj) }]; }
     if(t.closest("#injections-modal")) return [{ label:"Close", act:()=>closeInjectionsModal() }];
-    if(t.closest("#launch-modal")) return [{ label:"Start", act:()=>launchChosen() }, { label:"Close", act:()=>closeLaunchModal() }];
     if(t.closest("#setup-modal")) return [{ label:"Close", act:()=>closeSetupModal() }];
     if(t.closest(".overlay.show")) return [];
     if(id==="screen-trail") return ctxEditor(t, e);
-    if(id==="screen-console"){
-      const msg=t.closest(".msg"), all=()=>Array.prototype.map.call(document.querySelectorAll("#messages .msg"), m=>m.textContent).join("\n");
-      const items=[]; if(msg){ items.push({ label:"Copy Message", act:()=>ctxCopy(msg.textContent) });
-        if(msg.classList.contains("you")) items.push({ label:"Resend", act:()=>send(msg.textContent) }, { label:"Edit Again", act:()=>{ const i=$("input"); i.value=msg.textContent; i.focus(); } }); }
-      items.push({ label:"Copy All", act:()=>ctxCopy(all()) }, { sep:1 }, { label:"Run Script…", off:!connected, act:()=>batchPick() }, { label:"Start Match…", act:()=>openLaunchModal() },
-        { label:engineName==="SSF2"&&!connected?"Boot SSF2…":"Reconnect", act:()=>startReconnect() }, { label:"Show Overlay", act:()=>ipcSend("@@overlay:show") }, { label:"Disconnect", danger:true, act:()=>connMenuDisconnect() }, { sep:1 });
-      return items.concat(ctxPlaces());
-    }
     if(id==="screen-stage"){
       return [{ label:"Open Stage…", act:()=>ipcSend("@@stage:open") }, { sep:1 }, { label:"Add Camera Target", act:()=>stageAddTarget() }, { label:"Clear Camera Targets", act:()=>stageClearTargets() }, { sep:1 },
         { label:"SSF2 Camera", on:$("stage-eng-ssf2").classList.contains("on"), act:()=>stageSetEngine("ssf2") },
@@ -329,7 +309,7 @@
     TRAIL.raw={};
     ids.forEach(id=>{ const im=new Image(); im.onload=im.onerror=()=>{ palTint(id); if(--pending===0) done(); }; im.src=data.images[id]; TRAIL.raw[id]=im; TRAIL.imgs[id]=im; });
   };
-  window.onTrailNote = function(text){ if($("screen-console").classList.contains("active")&&text) add("system", text); else trailStatus(text); };
+  window.onTrailNote = function(text){ trailStatus(text); };
   // the two pickers: the trails listed (and the ones added here), and every animation, the ones with a trail marked
   function trailFillPickers(){ trailTree(); trailLibrary(); }
   // the library: every animation of the fighter, the ones with trails counted. one click opens it
@@ -463,7 +443,7 @@
     .observe(document.body, { subtree:true, attributes:true, attributeFilter:["class"], childList:true });
   window.addEventListener("resize", segSoon); segSoon();
   document.addEventListener("pointerdown", e=>{ const b=e.target.closest&&e.target.closest(".has-thumb>.tv-seg.on,.has-thumb>.inj-scope.on,.has-thumb>.pick-card.active"); if(b){ const th=b.parentNode.querySelector(":scope>.seg-thumb"); if(th){ th.classList.add("held"); const up=()=>{ th.classList.remove("held"); window.removeEventListener("pointerup", up); }; window.addEventListener("pointerup", up); } } }, true);
-  const GLASS_LIT=".ctx,.hx-pop,.modal,.dk-pane,.tv-corner,.tv-strip,.home-go,.home-corner,.app-acts,.tb-group,.tb-seg,.ask .card,#screen-convert .wrap,.test-side,.inputrow,.mstat";
+  const GLASS_LIT=".ctx,.hx-pop,.modal,.dk-pane,.tv-corner,.tv-strip,.home-go,.home-corner,.app-acts,.tb-group,.tb-seg,.ask .card,#screen-convert .wrap";
   let _lit=null, _litRect=null, _litEv=null, _litQ=0;
   window.addEventListener("resize", ()=>{ _litRect=null; }, { passive:true });
   window.addEventListener("scroll", ()=>{ _litRect=null; }, { passive:true, capture:true });

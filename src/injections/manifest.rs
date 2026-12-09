@@ -117,7 +117,6 @@ pub struct AddedCommand {
 /// A panel an injection adds to the app: it shows the latest thing told on `listen`.
 #[derive(Clone)]
 pub struct Panel {
-    pub title: String,
     pub listen: String,
 }
 
@@ -369,7 +368,7 @@ fn peptide_script_of(manifest: &serde_json::Value, dir: &Path) -> Result<Option<
 
 fn panels_of(manifest: &serde_json::Value) -> Vec<Panel> {
     peptide_rows(manifest, "panels").iter()
-        .map(|row| Panel { title: text_of(row, "title"), listen: text_of(row, "listen") })
+        .map(|row| Panel { listen: text_of(row, "listen") })
         .filter(|panel| !panel.listen.is_empty())
         .collect()
 }
