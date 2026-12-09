@@ -1007,7 +1007,6 @@
     const on=n=>$("screen-"+n).classList.contains("active"), d=TRAIL.data, k=APP_MAC?"⌘":"Ctrl+", out=[], add=(group, label, act, key, code)=>out.push({ group, label, act, key:key||"", code:!!code });
     add("Go To", "Home", ()=>screenGo("home"));
     if(d) add("Go To", "Editor", ()=>screenGo("trail"));
-    add("Go To", "Test Project", ()=>goConsole());
     add("Go To", "Import from SSF2", ()=>screenGo("convert"));
     add("Go To", "Stage Preview", ()=>{ screenGo("stage"); if(!STAGE.loaded) ipcSend("@@stage:open"); });
     add("Project", "Open Project…", ()=>homeOpen());
@@ -1028,16 +1027,13 @@
       (d.entities||[]).forEach(e=>{ if(!e.file||e.file===TRAIL.home) return; (e.animations||[]).forEach(a=>add("Animations", e.file+" / "+a, ()=>{ showScreen("trail"); TRAIL.entityOpen=e.file; edOpenAnim(e.file, a); })); });
       (d.files||[]).forEach(f=>add("Files", f.path, ()=>{ showScreen("trail"); trailOpenFile(f.path, f.kind); }));
     }
-    add("Game", "Launch Game…", ()=>{ showScreen("console"); openLaunchModal(); });
-    add("Game", "Run Script…", ()=>{ showScreen("console"); batchPick(); });
+    if(TRAIL.liveOn) add("Game", "Log Hits", ()=>{ dkOpen("console"); liveHits(); });
     if(connected){
       add("Game", "Reset Fighters", ()=>send("reset")); add("Game", "Show Positions", ()=>send("info"));
       slotIds.forEach((id, i)=>{ if(!id||id==="?") return; const p="p"+i;
-        add("Fighters", "Log Hits on "+id+" ("+p+")", ()=>{ goConsole(); hitsWatch(i); });
         add("Fighters", "Set Damage for "+id+" ("+p+")…", ()=>appPrompt("Damage for "+id, "", "Set", v=>{ if(isFinite(parseFloat(v))) send("dmg "+p+" "+parseFloat(v)); }));
         add("Fighters", "KO "+id+" ("+p+")", ()=>send("kill "+p)); });
     }
-    if(on("console")) cmdkCmds().forEach(c=>add("Run Again", c, ()=>{ send(c); inputEl.focus(); }, "", true));
     add("App", "Settings…", ()=>openSetupModal()); add("App", "Injections…", ()=>openInjectionsModal());
     return out;
   }
@@ -1339,44 +1335,19 @@
     box.innerHTML="<div class='inner'><div class='home-mark tv-empty-mark'>"+HOME_ICONS.open+"</div><div class='home-go'><button class='home-pill primary' onclick=\"appGuard(()=>ipcSend('@@trail:open'))\">"+HOME_ICONS.open+"Open Project…</button>"
       +"<button class='home-pill' onclick=\"screenGo('convert')\">"+HOME_ICONS.bring+"Import from SSF2</button></div>"+(list.length?"<div class='home-head'><h2>Recent</h2></div><div class='home-cards small'>"+list.map(x=>homeCard(x, null)).join("")+"</div>":"")+"</div>"; homeArt(box);
   }
-  // TEST PROJECT: the open project's fighter in a match. down the side, the project, the match and every animation of its
-  // own entity, one press to play it in the running game; beside it the match's console
-  const TEST={ find:"", want:null };
-  function testDraw(){
-    const box=$("test-side"); if(!box) return; const d=TRAIL.data, esc=s=>trailEsc(s).replace(/"/g, "&quot;");
-    if(!d){ box.innerHTML="<div class='row'><button class='inj-act primary' onclick='homeOpen()'>Open Project…</button></div>"; return; }
-    const e=(d.entities||[]).find(x=>x.file===TRAIL.home)||{ animations:[] }, want=TEST.find.trim().toLowerCase();
-    box.innerHTML="<div class='tv-h'>"+trailEsc(String(d.projectFile||"").replace(/\.fraytools$/i, ""))+"</div>"
-      +"<div class='row'><button class='inj-act primary' onclick='testStart()' title='Start Match'>Start Match…</button><button class='inj-act' onclick='trailSaveAll(true)' title='Export'>Export</button>"
-      +"<button class='inj-act quiet' onclick=\"screenGo('trail')\">Editor</button></div>"
-      +(GAMEVIEW.can?"<label class='launch-opt' title='"+(APP_MAC?"Show the game on this page (the next game started)":"Show the game on this page")+"'><input type='checkbox' "+(gameViewOn()?"checked ":"")+"onchange='gameViewSet(this.checked)'><span>Game on this page</span></label>":"")
-      +"<input class='l-input' id='test-find' placeholder='Find an animation' spellcheck='false' value=\""+esc(TEST.find)+"\" oninput='TEST.find=this.value;testList()'>"
-      +"<div class='list' id='test-list'></div>"; testList(); stagger($("test-list"), ".tv-item");
-  }
-  function testList(){
-    const box=$("test-list"), d=TRAIL.data; if(!box||!d) return; const e=(d.entities||[]).find(x=>x.file===TRAIL.home)||{ animations:[] }, want=TEST.find.trim().toLowerCase();
-    box.innerHTML=e.animations.filter(n=>!want||n.toLowerCase().indexOf(want)>=0).map(n=>"<button class='tv-item' data-name=\""+trailEsc(n).replace(/"/g, "&quot;")+"\" onclick='testPlay(this.dataset.name)'><span class='nm'>"+trailEsc(n)+"</span></button>").join("");
-  }
-  // the game's own picture on this page (macOS): the next game started shares its frames, and the app lays them over the
-  // place kept for them here, at the game's own rate. off, the game keeps to its own window as it always has
+  // the game's own picture on the editor's stage: on macOS the game shares its frames and the app lays them under the page; on
+  // Windows the game's own window lies over the page, and is shown as captured while a menu, a dialog or glass lies over it
   const GAMEVIEW={ can:/Mac|Win|Linux/.test(navigator.platform||navigator.userAgent||""), mac:/Mac/.test(navigator.platform||navigator.userAgent||""), live:false };
-  function gameViewOn(){ return GAMEVIEW.can&&prefGet("peptide.gameview")==="1"; }
-  function gameViewSet(on){ prefSet("peptide.gameview", on?"1":"0"); ipcSend("@@game:tap:"+(on?"1":"0")); testDraw(); gameViewSync(); }
-  function gameViewSync(){            // one view, for whichever asks: the test page's game, or the editor's own on its stage (where the view lies over the page, not while a dialog or a menu is up; on macOS it lies under, and the page is see-through there)
-    // (on Windows the game's own window lies over the page: while a menu, a dialog or glass lies over it, it is shown as captured instead)
-    const box=$("test-game"); if(!box) return; const cover=!GAMEVIEW.mac&&(GAMEVIEW.glass||!!document.querySelector(".overlay.show, #ask, #ctx"));
-    const test=gameViewOn()&&$("screen-console").classList.contains("active"); box.style.display=gameViewOn()&&$("screen-console").classList.contains("active")?"":"none";
-    let want=null; if(test){ const r=box.getBoundingClientRect(); if(r.width>=40) want={ x:Math.round(r.left), y:Math.round(r.top), w:Math.round(r.width), h:Math.round(r.height) }; }
-    else if(TRAIL.liveOn&&TRAIL.data&&$("screen-trail").classList.contains("active")) want=stageLiveRect();
+  function gameViewSync(){
+    const cover=!GAMEVIEW.mac&&(GAMEVIEW.glass||!!document.querySelector(".overlay.show, #ask, #ctx"));
+    let want=null; if(TRAIL.liveOn&&TRAIL.data&&$("screen-trail").classList.contains("active")) want=stageLiveRect();
     if(want&&cover) want=Object.assign({}, want, { cover:true }); if(!want||!cover) gameCoverDraw(null);
-    document.body.classList.toggle("holed", GAMEVIEW.mac&&!!want); document.documentElement.classList.toggle("holed", GAMEVIEW.mac&&!!want&&!test); box.classList.toggle("hole", GAMEVIEW.mac&&!!want&&test);
+    document.body.classList.toggle("holed", GAMEVIEW.mac&&!!want); document.documentElement.classList.toggle("holed", GAMEVIEW.mac&&!!want);
     const at=want?JSON.stringify(want):"off"; if(GAMEVIEW.sent===at) return; GAMEVIEW.sent=at; ipcSend("@@game:view:"+at);
   }
   window.onGameView=function(live){ GAMEVIEW.live=!!live; };
-  if(GAMEVIEW.can){ window.addEventListener("resize", ()=>{ if(GAMEVIEW.rsz) return; GAMEVIEW.rsz=requestAnimationFrame(()=>{ GAMEVIEW.rsz=0; gameViewSync(); }); }); setTimeout(()=>{ if(gameViewOn()) ipcSend("@@game:tap:1"); }, 0); setInterval(()=>{ if(TRAIL.liveOn){ const n=trailNow(); if(n&&n.move&&n.name!==TRAIL.liveMove) trailLiveGo(); } if(gameViewOn()||TRAIL.liveOn||GAMEVIEW.sent&&GAMEVIEW.sent!=="off") gameViewSync(); }, 500); }
+  if(GAMEVIEW.can){ window.addEventListener("resize", ()=>{ if(GAMEVIEW.rsz) return; GAMEVIEW.rsz=requestAnimationFrame(()=>{ GAMEVIEW.rsz=0; gameViewSync(); }); }); setInterval(()=>{ if(TRAIL.liveOn){ const n=trailNow(); if(n&&n.move&&n.name!==TRAIL.liveMove) trailLiveGo(); } if(TRAIL.liveOn||GAMEVIEW.sent&&GAMEVIEW.sent!=="off") gameViewSync(); }, 500); }
   if(GAMEVIEW.can) setTimeout(()=>{ const b=$("trail-src-live"); if(b) b.style.display=""; }, 0);
-  function testPlay(name){ const d=TRAIL.data, e=d&&(d.entities||[]).find(x=>x.file===TRAIL.home); if(!e) return; ipcSend("@@trail:live:"+JSON.stringify({ id:e.id, animation:name, respawn:false, quiet:false })); }
-  function testStart(){ appGuard(()=>{ const d=TRAIL.data; TEST.want=d?d.path:null; openLaunchModal(); }); }
   function libDelete(path){ const d=TRAIL.data; if(!d) return; TRAIL.refsFor=path; ipcSend("@@trail:fileop:"+JSON.stringify({ project:d.path, op:{ op:"refs", path:path } })); }
   window.onTrailRefs = function(path, n){ if(TRAIL.refsFor!==path) return; TRAIL.refsFor=null;
     appAsk("Delete "+path.split("/").pop()+"?", (n?"It is used in "+n+" place"+(n>1?"s":"")+" in this project. ":"")+"It moves to the project's .peptide-trash folder.", [{ label:"Cancel", quiet:true }, { label:"Delete", primary:true, act:()=>libOp({ op:"delete", path:path }) }]); };
@@ -1515,6 +1486,31 @@
     if(on){ if(document.activeElement&&document.activeElement.blur) document.activeElement.blur(); if(!TRAIL.livePlay){ TRAIL.livePlay=true; ipcSend("@@trail:live-play:1"); liveStrip(); } requestAnimationFrame(livePadLoop); }
     liveSend();
   }
+  // GAME MODE'S CONSOLE: a line typed here is run in the game Live plays in, between the loop's own, and what the game
+  // answered is shown under it. the hits watch is such a line, run as the next turn's move begins
+  const LIVECON={ past:[], at:0 };
+  function liveConSync(){ const b=$("live-con"); if(!b) return; const on=!!TRAIL.liveOn; if(b.hidden===!on) return; b.hidden=!on; if(on) dkOpen("console"); else liveHitsDone(); }
+  function liveConAdd(cls, text){ const o=$("live-out"), d=document.createElement("div"); d.className="ln "+cls; d.textContent=text; o.appendChild(d); while(o.children.length>400) o.removeChild(o.firstChild); o.scrollTop=o.scrollHeight; return d; }
+  function liveConClear(){ $("live-out").innerHTML=""; }
+  function liveAsk(line, withMove){ line=String(line||"").trim(); if(!line||!TRAIL.liveOn) return; liveConAdd("you", line); ipcSend("@@trail:live-ask:"+JSON.stringify({ line:line, move:!!withMove })); }
+  function liveConKey(e){ const el=e.target; e.stopPropagation();
+    if(e.key==="Enter"){ const v=el.value.trim(); if(!v) return; LIVECON.past=LIVECON.past.filter(x=>x!==v).concat([v]).slice(-50); LIVECON.at=LIVECON.past.length; el.value=""; liveAsk(v, false); }
+    else if(e.key==="ArrowUp"||e.key==="ArrowDown"){ const n=LIVECON.at+(e.key==="ArrowUp"?-1:1); if(n<0||n>LIVECON.past.length) return; LIVECON.at=n; el.value=LIVECON.past[n]||""; e.preventDefault(); } }
+  function liveHits(){ const go=$("live-hits-go"); if(!TRAIL.liveOn||go.disabled) return; go.disabled=true; go.textContent="Watching…"; liveAsk("hits p"+$("live-hits-who").value+" "+$("live-hits-len").value, !TRAIL.livePlay); }
+  function liveHitsDone(){ const go=$("live-hits-go"); if(go){ go.disabled=false; go.textContent="Watch"; } }
+  function liveHitsShow(r){
+    const o=$("live-out"), run=document.createElement("div"); run.className="hits-run"; run.innerHTML="<span>"+trailEsc($("live-hits-who").options[r.p===0?1:0].textContent)+"</span><span>"+(r.total?r.hits.length+" hit"+(r.hits.length===1?"":"s")+" · "+r.total.dmg.toFixed(1)+"%":"")+"</span>"; o.appendChild(run);
+    if(!r.hits.length){ const n=document.createElement("div"); n.className="hits-none"; n.textContent=/^none/.test(r.head)?"No hits taken":r.head.replace(/\s*\(.*$/, ""); o.appendChild(n); }
+    r.hits.forEach((x, i)=>{ const b=document.createElement("button"); b.className="hits-row"; b.title="Frame "+x.at;
+      const kb=x.kb!==undefined?x.kb.toFixed(2)+" at "+x.kbDeg+"°":x.launch.toFixed(2)+" at "+x.deg+"°";
+      b.innerHTML="<b>+"+x.dmg.toFixed(1)+"%</b><span class='kb'>"+kb+"</span>"+hitDial(x.kbDeg!==undefined?x.kbDeg:x.deg)+"<span class='st'>"+trailEsc(x.state)+"</span>";
+      b.onclick=()=>{ ctxCopy(x.text); toast("Copied"); }; if(MOTION_OK()){ b.style.setProperty("--i", i); b.classList.add("rise"); } o.appendChild(b); });
+    o.scrollTop=o.scrollHeight;
+  }
+  window.onTrailLine=function(json){ let r=null; try{ r=JSON.parse(json); }catch(x){ return; }
+    const ev=/^e(@|\s)/.test(r.ask), out=(r.out||[]).filter(l=>!/^(I:OK|U:OK)/.test(l)&&(ev||!/^E:/.test(l))&&l.trim()), text=out.join("\n"), at=text.indexOf("HITS:");
+    if(/^hits\b/.test(r.ask)){ liveHitsDone(); const h=at>=0?hitsParse(text.slice(at)):null; if(h){ liveHitsShow(h); return; } }
+    liveConAdd(/(^|\n)(E:ERR|ERR:|SCRIPTERR)/.test(text)?"err":"game", text||"No answer"); };
   function liveLoop(){ TRAIL.livePlay=!TRAIL.livePlay; if(!TRAIL.livePlay) liveFocus(false); ipcSend("@@trail:live-play:"+(TRAIL.livePlay?1:0)); liveStrip(); }
   document.addEventListener("pointerdown", e=>{ if(!TRAIL.liveOn){ return; } if(e.target===$("trail-stage")&&e.button===0){ e.stopPropagation(); e.preventDefault(); liveFocus(true); } else if(LIVE.focus) liveFocus(false); }, true);
   window.addEventListener("keydown", e=>{ if(!LIVE.focus) return; e.preventDefault(); e.stopImmediatePropagation(); if(e.code==="Escape"){ liveFocus(false); return; } if(LIVE_MAP[e.code]){ LIVE.keys[e.code]=1; liveSend(); } }, true);
@@ -1529,6 +1525,7 @@
   window.onTrailRec=function(m){ if(m==="on"&&TRAIL.liveOn){ TRAIL.liveRec=2; liveStrip(); } };
   window.onTrailRoll=function(t){ let r={}; try{ r=JSON.parse(t); }catch(x){} TRAIL.liveRec=r.more&&TRAIL.liveRec?(TRAIL.livePlay?2:1):0; TRAIL.liveRoll=r.error||r.frames!=null?r:null; liveStrip(); };
   function liveStrip(){
+    liveConSync();
     const s=$("trail-live-strip"); if(!s) return; s.parentNode.classList.toggle("live", !!TRAIL.liveOn); s.parentNode.classList.toggle("under", !!TRAIL.liveOn&&GAMEVIEW.mac); if(!TRAIL.liveOn){ trayNear(); return; }
     const o=liveOpts(); $("live-hud").classList.toggle("on", o.hud); $("live-boxes").classList.toggle("on", o.boxes); $("live-loop").classList.toggle("on", !TRAIL.livePlay); s.classList.toggle("ssf2", TRAIL.liveGame==="ssf2");
     const b=$("live-rec"), on=TRAIL.liveRec||0; b.classList.toggle("rec", on>0); b.classList.toggle("wait", on===1&&!TRAIL.liveRoll);

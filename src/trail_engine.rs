@@ -186,6 +186,42 @@ impl Link {
     }
 
     fn ticks(&mut self, frames: usize) -> Result<(), String> { self.tell(&format!("tick {frames}"), "<< TICK:", 30).map(|_| ()) }
+
+    /// a line the user typed, run as a session's own line is, and everything the game said to it: the line goes in with
+    /// a mark behind it, and what the log holds up to the mark's answer is the line's
+    fn ask(&mut self, cmd: &str) -> Result<Vec<String>, String> { self.ask_after(None, cmd) }
+
+    /// the same, with a line of the loop's own run just before it and nothing between them (a move begun, then watched)
+    fn ask_after(&mut self, first: Option<&str>, cmd: &str) -> Result<Vec<String>, String> {
+        static ASKED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let mark = format!("tvAsked{}", ASKED.fetch_add(1, std::sync::atomic::Ordering::SeqCst));
+        self.seen = std::fs::metadata(&self.log).map(|m| m.len()).unwrap_or(self.seen);
+        self.pending.clear();
+        let mut f = std::fs::OpenOptions::new().append(true).open(&self.control).map_err(|e| format!("the session's command file: {e}"))?;
+        if let Some(first) = first { writeln!(f, "{first}").map_err(|e| e.to_string())?; }
+        writeln!(f, "{}\ne \"{mark}\"", cmd.replace(['\n', '\r'], " ")).map_err(|e| e.to_string())?;
+        let (until, end, mut out) = (Instant::now() + Duration::from_secs(120), format!("<< E:{mark}"), Vec::new());
+        loop {
+            if let Ok(mut f) = std::fs::File::open(&self.log) {
+                if f.seek(SeekFrom::Start(self.seen)).is_ok() {
+                    let mut more = String::new();
+                    let _ = f.read_to_string(&mut more);
+                    self.seen += more.len() as u64;
+                    self.pending.push_str(&more);
+                }
+            }
+            while let Some(at) = self.pending.find('\n') {
+                let line: String = self.pending.drain(..=at).collect();
+                let line = line.trim_end();
+                if line.starts_with(&end) { return Ok(out); }
+                if line.contains("engine gone") || line.contains("the game ended") { return Err("the game stopped".into()); }
+                if let Some(a) = line.strip_prefix("ANIM:") { self.anim = Some(anim_named(a)); }
+                if let Some(said) = line.strip_prefix("<< ") { if !said.starts_with("FRAME") { out.push(said.to_string()); } }
+            }
+            if Instant::now() > until { out.push("no answer in 120 seconds".into()); return Ok(out); }
+            std::thread::sleep(Duration::from_millis(4));
+        }
+    }
 }
 
 /// the newest change to what the game holds of a project once a match has started (its pictures,
@@ -330,6 +366,17 @@ pub fn live_options(o: &Value) {
     if let Some(v) = o["online"].as_bool() { LIVE_ONLINE.store(v, SeqCst); }
     if let Some(v) = o["damage"].as_u64() { LIVE_FOE_DAMAGE.store(v.min(999) as u32, SeqCst); }
     if let Some(v) = o["foe"].as_str() { LIVE_FOE.store(match v { "shield" => 1, "jump" => 2, "crouch" => 3, _ => 0 }, SeqCst); }
+    live_wake();
+}
+
+/// the lines the page asked the Live game to run, each with whether it runs as the next turn's move begins (a watch
+/// of what the move does) or as soon as the loop can
+static LIVE_ASKED: std::sync::Mutex<Vec<(String, bool)>> = std::sync::Mutex::new(Vec::new());
+
+/// a line for the Live game, as one typed to a session: the loop runs it between its own and says what the game answered.
+pub fn live_ask(line: &str, with_move: bool) {
+    if line.trim().is_empty() { return; }
+    if let Ok(mut q) = LIVE_ASKED.lock() { q.push((line.trim().to_string(), with_move)); }
     live_wake();
 }
 
@@ -782,6 +829,15 @@ pub fn live_start(project: &Path, move_name: &str, note: &mut dyn FnMut(&str), s
             else if rec.differs.as_array().is_some_and(|d| d.is_empty()) && r["differs"].as_array().is_some_and(|d| !d.is_empty()) { rec.differs = r["differs"].clone(); }
         };
         let tell = |rec: &Rec, more: bool| json!({ "frames": rec.frames, "rolls": rec.rolls, "differs": rec.differs, "more": more }).to_string();
+        // what the page asked to be run: now (`with_move` false), or with the move just begun; by hand, all of it
+        let asked = |link: &mut Link, with_move: Option<bool>| -> Result<(), String> {
+            loop {
+                let next = LIVE_ASKED.lock().ok().and_then(|mut q| q.iter().position(|(_, m)| with_move.is_none_or(|w| w == *m)).map(|i| q.remove(i)));
+                let Some((line, _)) = next else { return Ok(()) };
+                let out = link.ask(&line)?;
+                said("line", &json!({ "ask": line, "out": out }).to_string());
+            }
+        };
         // a recording asked for begins (or, in a game that cannot put a match back, is answered at once)
         let begin = |link: &mut Link, rec: &mut Rec| -> Result<bool, String> {
             if LIVE_REC.load(Ordering::SeqCst) != 1 { return Ok(false); }
@@ -804,6 +860,7 @@ pub fn live_start(project: &Path, move_name: &str, note: &mut dyn FnMut(&str), s
                     let mut since = 0;
                     while alive() && LIVE_PLAY.load(Ordering::SeqCst) {
                         g.show(&mut link, &mut told)?;
+                        asked(&mut link, None)?;
                         let mask = LIVE_MASK.load(Ordering::SeqCst);
                         if mask != told.mask { g.hold(&mut link, mask)?; told.mask = mask; }
                         if begin(&mut link, &mut rec)? { since = 0; }
@@ -832,17 +889,28 @@ pub fn live_start(project: &Path, move_name: &str, note: &mut dyn FnMut(&str), s
                     if told.mask != 0 { g.hold(&mut link, 0)?; told.mask = 0; }
                     return Ok(true);
                 }
+                asked(&mut link, Some(false))?;
                 g.place(&mut link, at, LIVE_FOE_DAMAGE.load(Ordering::SeqCst))?;
-                let on = g.begin(&mut link, &name, at)?;
+                // a watch asked for goes in right behind the move, so that the move plays inside what is watched: the turn is the watch
+                let watch = LIVE_ASKED.lock().ok().and_then(|mut q| q.iter().position(|(_, m)| *m).map(|i| q.remove(i)));
+                let (on, watched) = match watch {
+                    Some((line, _)) => {
+                        let out = link.ask_after(Some(&format!("move {name}")), &line)?;
+                        said("line", &json!({ "ask": line, "out": out }).to_string());
+                        (true, true)
+                    }
+                    None => (g.begin(&mut link, &name, at)?, false),
+                };
                 // a recording begins with the move: nothing but the game touches the match until it ends
                 begin(&mut link, &mut rec)?;
                 // the rest of the turn, a few frames at a time, so the page is answered at once
-                let mut left = g.frames(total);
+                let mut left = if watched { 0 } else { g.frames(total) };
                 while left > 0 && alive() && !LIVE_PLAY.load(Ordering::SeqCst) {
                     let run = left.min(g.stride());
                     link.ticks(run)?;
                     left -= run;
                     g.show(&mut link, &mut told)?;
+                    asked(&mut link, Some(false))?;
                     if rec.on && LIVE_ONLINE.load(Ordering::SeqCst) { let answer = g.step(&mut link)?; take(&mut rec, &answer); }
                     match LIVE_REC.load(Ordering::SeqCst) {
                         1 if !rec.on => break,

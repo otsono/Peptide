@@ -2579,6 +2579,9 @@ are catalogued in the two new sections above; the items here are the main conver
   - unlocked fps is a script (`injections/built-in/unlocked-fps`): the camera and the pace of
     drawing. tracking every object from script took about twice the CPU and the frame rate did
     not rise, so that half is a native part its manifest names.
+  - the test page is gone from the app (its console and hits watch are Live's, in the Console pane). what only it
+    used is still in `src/ui/app.js` and `src/gui/` with nothing leading to it: the launch dialog, the
+    connection, the match console, scripts run from a file, `@@game:tap:`. to do: take it out.
   - the stage's Live (Windows): a ground move of a converted fighter loops in the editor's game
     and shows on the stage, the same with unlocked-fps on and off. the game's window is a window
     of its own while the game starts (about 20 seconds), and Draft, glass over the stage and
@@ -2593,7 +2596,7 @@ are catalogued in the two new sections above; the items here are the main conver
     a render reads the project once and keeps it until a file changes (it was a second or two
     of every render); of the rest of a 36 frame render, setting up the draw is about 1.9 s and
     the frames 25 to 75 ms each, measured on a busy machine.
-  - the game on the test page (macOS, off until switched on): the game's frames reach another
+  - the game's picture in Peptide's window (macOS): the game's frames reach another
     process at the rate it presents them (59 of 59 a second seen, 0.15 ms a frame to copy at
     1280x720) and show in Peptide's window. not there yet: keys pressed on the page do not reach
     the game (it is played from its own window, which still shows), and the rate the layer
