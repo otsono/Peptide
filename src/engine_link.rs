@@ -646,6 +646,8 @@ fn process_cmd(
     match translate(raw) {
         Translated::Client(text) => slog(log, &format!(">> (client) {}", text.trim_end())),
         Translated::Wire(wire) => {
+            // (a hitbox's stats are set through the fighter the content api hands out)
+            let wire = wire.strip_prefix("e ").and_then(crate::debug_target::fm_tune_expr).map(|e| format!("e {e}")).unwrap_or(wire);
             slog(log, &format!(">> SENT {wire:?}  (from {:?})", raw.trim()));
             if !send_wire(writer, &wire) { slog(log, ">> write failed (engine gone?)"); }
         }

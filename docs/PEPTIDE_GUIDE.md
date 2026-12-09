@@ -59,7 +59,7 @@ script API. run `./build/release/peptide help` for the live list.
 | `gvar <player> <name> [value]` | read or set a value a fighter keeps by name between its moves, on either engine (a stored charge: `gvar p0 NarutoNSpecCharge 30`), so a move that carries state is measured from a known one |
 | `gvar <player> __peptideHits` | which box landed each hit the fighter dealt, in order (`attackBox,attackBox2,…`), on either engine; `gvar <player> __peptideHits 0` starts it afresh. two boxes of one move that state the same numbers can only be told apart this way |
 | `info` | one-shot readout of both players: `[x, state, damage, team]` for p0 and p1 |
-| `reset` | reset both players to neutral with zero momentum (clean slate between tests) |
+| `reset` | reset every player to neutral with zero momentum (clean slate between tests) |
 | `kill <player>` | fling a player into the bottom blast zone to force a KO (e.g. `kill p1`) for respawn / stock testing |
 | `hold <control[+control…]>` | hold control inputs (e.g. `hold down+special`); feeds the engine's input→action mapping (both Fraymakers and SSF2) |
 | `speed <1..8>` | run N engine frames per tick (1 = the engine's own rate). every measurement paces on the frame count, so a test arrives sooner and reads the same; SSF2 answers that it runs at its own rate |

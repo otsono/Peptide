@@ -46,6 +46,16 @@ fn file(dir: &Path, fighter: &str) -> PathBuf {
     dir.join(format!("{name}.json"))
 }
 
+/// a reading of ANOTHER package (one a fighter borrows a clip from) made while this is in force:
+/// what that package declares is its own, so it is neither written into this project's files nor
+/// taken from them.
+pub(crate) fn outside<T>(read: impl FnOnce() -> T) -> T {
+    let held = MODE.lock().ok().and_then(|mut m| m.take());
+    let out = read();
+    if let (Some(mode), Ok(mut m)) = (held, MODE.lock()) { *m = Some(mode); }
+    out
+}
+
 /// called as a fighter's declared values have been read out of its package.
 pub(crate) fn apply(fighter: &str, attacks: &mut BTreeMap<String, AttackData>, projectiles: &mut BTreeMap<String, ProjectileData>, stats: &mut Option<CharStats>) {
     let Ok(mode) = MODE.lock() else { return };
