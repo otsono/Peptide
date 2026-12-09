@@ -203,7 +203,23 @@ pub fn launch() -> std::io::Result<()> {
     } else {
         builder.with_inner_size(LogicalSize::new(940.0, 720.0)).with_min_inner_size(LogicalSize::new(360.0, 400.0))
     };
+    // the window opens where it was and as large, or (the first time) roomy and inside the screen
+    let kept_place = if overlay { None } else { window_place::kept() };
+    if !overlay {
+        let (w, h) = match kept_place {
+            Some(p) => (p.w, p.h),
+            None => window_place::first_size(event_loop.primary_monitor().map(|m| { let s = m.size().to_logical::<f64>(m.scale_factor()); (s.width, s.height) })),
+        };
+        builder = builder.with_inner_size(LogicalSize::new(w, h));
+    }
     let window = builder.build(&event_loop).map_err(|e| io(&e.to_string()))?;
+    if let Some(p) = kept_place {
+        let screens: Vec<(i32, i32, i32, i32)> = window.available_monitors().map(|m| (m.position().x, m.position().y, m.size().width as i32, m.size().height as i32)).collect();
+        if window_place::on_a_screen(p, &screens) { window.set_outer_position(tao::dpi::PhysicalPosition::new(p.x, p.y)); }
+        if p.max { window.set_maximized(true); }
+    }
+    // (where the window is while it is neither maximized nor minimized: what is kept as it closes)
+    let mut place_now = kept_place.or_else(|| if overlay { None } else { window_place::of(&window) });
     // overlay starts parked top-right of the primary monitor.
     if overlay {
         if let Some(mon) = window.current_monitor() {
@@ -617,6 +633,14 @@ pub fn launch() -> std::io::Result<()> {
             }
             // a panel's own window: closing it puts the panel back in the main window; where it is dragged to is the main
             // page's to know, so a panel let go of over a place it can dock snaps in there
+            Event::WindowEvent { window_id, event: WindowEvent::Resized(_) | WindowEvent::Moved(_), .. } if window_id == window.id() && !overlay => {
+                match window_place::shape(&window) {
+                    // (out of sight for now: what it was stays)
+                    (_, true) => {}
+                    (true, _) => if let Some(p) = place_now.as_mut() { p.max = true; },
+                    _ => if let Some(p) = window_place::of(&window) { place_now = Some(p); },
+                }
+            }
             Event::WindowEvent { window_id, event: WindowEvent::CloseRequested, .. } if window_id != window.id() => {
                 if let Some(id) = panes.iter().find(|(_, (w, _))| w.id() == window_id).map(|(id, _)| id.clone()) {
                     panes.remove(&id);
@@ -716,8 +740,12 @@ pub fn launch() -> std::io::Result<()> {
                 let _ = webview.evaluate_script("if (window.onAppClose) { onAppClose(); } else { window.ipc.postMessage('@@app:quit'); }");
             }
             Event::WindowEvent { window_id, event: WindowEvent::CloseRequested, .. } if window_id == window.id() => {
-                // (a game window taken into this one goes back to the game before this one closes)
-                #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+                if let Some(p) = place_now { window_place::keep(p); }
+                // (a game window taken into this one goes back to the game before this one closes; the editor's own game is
+                // ended with the app on Windows, so its window stays out of sight until then)
+                #[cfg(windows)]
+                if EDITOR_VIEW.load(Ordering::SeqCst) { crate::game_view::stow(); } else { crate::game_view::hide(); }
+                #[cfg(any(target_os = "macos", target_os = "linux"))]
                 crate::game_view::hide();
                 crate::trail_engine::live_pause(false);
                 crate::trail_engine::live_stop();
@@ -731,8 +759,12 @@ pub fn launch() -> std::io::Result<()> {
                 *control_flow = ControlFlow::Exit;
             }
             Event::UserEvent(Ev::Quit) => {
-                // (a game window taken into this one goes back to the game before this one closes)
-                #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+                if let Some(p) = place_now { window_place::keep(p); }
+                // (a game window taken into this one goes back to the game before this one closes; the editor's own game is
+                // ended with the app on Windows, so its window stays out of sight until then)
+                #[cfg(windows)]
+                if EDITOR_VIEW.load(Ordering::SeqCst) { crate::game_view::stow(); } else { crate::game_view::hide(); }
+                #[cfg(any(target_os = "macos", target_os = "linux"))]
                 crate::game_view::hide();
                 crate::trail_engine::live_pause(false);
                 crate::trail_engine::live_stop();
@@ -755,6 +787,7 @@ mod about;
 mod boot;
 mod ipc;
 mod preview;
+mod window_place;
 
 use boot::*;
 use ipc::*;
