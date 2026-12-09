@@ -339,15 +339,16 @@ pub(super) fn handle_screen_verb(verb: &str, proxy: &EventLoopProxy<Ev>) {
         let px = proxy.clone();
         thread::spawn(move || open_trail_view(&px));
     } else if let Some(json) = verb.strip_prefix("@@trail:new:") {
+        // a new project: the official template of the kind asked for, made where the user picks
         let (json, px) = (json.to_string(), proxy.clone());
         thread::spawn(move || {
             let req: serde_json::Value = serde_json::from_str(&json).unwrap_or_default();
-            let name = req["name"].as_str().unwrap_or("fighter");
-            let out = crate::config::Config::load().output_dir();
-            let parent = if out.is_absolute() { out } else { std::env::current_dir().unwrap_or_default().join(out) };
-            let js = match crate::trail_view::create_blank_project(&parent, name)
-                .and_then(|p| crate::trail_view::view_json(&p))
-            {
+            let (kind, name) = (req["kind"].as_str().unwrap_or("character").to_string(), req["name"].as_str().unwrap_or("").to_string());
+            let Some(parent) = rfd::FileDialog::new().set_title("New Project").pick_folder() else {
+                let _ = px.send_event(Ev::Js("window.onTrailNewCancel && onTrailNewCancel()".into()));
+                return;
+            };
+            let js = match crate::new_project::create(&kind, &name, &parent).and_then(|p| crate::trail_view::view_json(&p)) {
                 Ok(view) => format!("window.onTrailView && onTrailView({view})"),
                 Err(e) => format!("window.onTrailViewError && onTrailViewError({})", js_str(&e)),
             };
