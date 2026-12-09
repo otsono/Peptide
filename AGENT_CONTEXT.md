@@ -627,7 +627,9 @@ wrapper). blank frames use `"code": ""`:
 #### COLLISION_BODY layer (ECB / body diamond)
 
 the ECB is a 4-vertex diamond: foot (bottom), head (top), and two hip vertices at the
-sides at the foot/head midpoint. `entity_gen.rs` fits the head and hips per frame to the
+sides at the foot/head midpoint. head and foot are heights above the origin; the hips sit at
+`hipXOffset +- hipWidth / 2`, halfway between head and foot and moved down by `hipYOffset`
+(measured in game). `entity_gen.rs` fits the head and hips per frame to the
 axis-aligned bounding box of that frame's HURTBOX-typed collision boxes, so the body
 auto-fits the pose; the foot stays at the fighter's own point (0), where SSF2 tests the floor
 in every state (a foot at a curled-up hurt pose's lowest box landed fighters on platforms their

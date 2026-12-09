@@ -19,6 +19,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <objc/runtime.h>
+#include <objc/message.h>
 
 typedef struct SDL_Window SDL_Window;
 extern void SDL_GL_SwapWindow(SDL_Window *);

@@ -1244,15 +1244,18 @@ fn cmd_model(args: &[String]) -> Result<()> {
 
 /// what a session started for a project native to SSF2 puts in place of the game's own data, as
 /// `PEPTIDE_SSF2_DATA` takes it (`DAT357.ssf=/path;...`): the project's package, in the container
-/// the game's copy comes in, in the slot the game reads that fighter from. written into `dir`, and
+/// the game's copy comes in, in the slot the game reads that fighter from, and the costume table with
+/// the project's colours in place of the game's own where there is one. written into `dir`, and
 /// done again only when the package changes.
-pub fn live_swap(package: &Path, fighters: &[String], dir: &Path) -> Result<String> {
+pub fn live_swap(package: &Path, costumes: Option<&Path>, fighters: &[String], dir: &Path) -> Result<String> {
     let app = ssf2_app();
     let swf = ssf2_swf_path(&app);
     let data = swf.parent().map(|p| p.join("data")).unwrap_or_default();
     let inv = ssf2_converter::ssf2_manifest::read(&swf, &data)?;
-    let slot = fighters.iter().find_map(|f| inv.character.get(f.as_str()).map(|e| e.file_pub.clone()))
-        .ok_or_else(|| anyhow!("SSF2 has no fighter {} to play the project in place of: Live in SSF2 plays fighters the game ships", fighters.join(" or ")))?;
+    let table = costumes.and_then(|c| Some(format!(";{}={}", c.file_name()?.to_str()?, c.display()))).unwrap_or_default();
+    let Some(slot) = fighters.iter().find_map(|f| inv.character.get(f.as_str()).map(|e| e.file_pub.clone())) else {
+        return Ok(format!("{}{table}", new_fighter(package, &swf, &data, dir)?));
+    };
     if slot.contains('/') || slot.contains("..") { bail!("the game names {slot} as the fighter's file"); }
     let out = dir.join("data").join(&slot);
     let stamp = format!("{}:{}", package.display(), package.metadata().and_then(|m| m.modified()).ok().and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_millis()));
@@ -1265,7 +1268,37 @@ pub fn live_swap(package: &Path, fighters: &[String], dir: &Path) -> Result<Stri
         std::fs::write(&out, packed)?;
         std::fs::write(&stamp_file, &stamp)?;
     }
-    Ok(format!("{slot}={}", out.display()))
+    Ok(format!("{slot}={}{table}", out.display()))
+}
+
+/// a package whose fighters the game does not have: put in under a file of its own, and the
+/// game's list of fighters (its mappings package) given each one the package registers, the way
+/// the game lists its own: the package's file, its guid, the name and series icon its bundle states,
+/// a place on the select screen and in the random pool. gives the files to put in (`name=path;...`).
+fn new_fighter(package: &Path, swf: &Path, data: &Path, dir: &Path) -> Result<String> {
+    let ours = ssf2_converter::ssf::decompress(&std::fs::read(package)?)?;
+    let parsed = ssf2_converter::swf_parser::parse(&ours)?;
+    let (abc, meta) = parsed.abc_blocks.iter().filter_map(|b| ssf2_converter::abc_parser::parse(b).ok())
+        .find_map(|abc| { let m = ssf2_converter::abc_parser::extract_main_package_metadata(&abc)?; Some((abc, m)) })
+        .ok_or_else(|| anyhow!("the package registers no fighter of its own"))?;
+    if meta.characters.is_empty() { bail!("the package registers no fighter of its own") }
+    let own = meta.id.clone().unwrap_or_else(|| meta.characters[0].0.clone());
+    if own.contains('/') || own.contains("..") { bail!("the package names itself {own}") }
+    let mut mappings = ssf2_converter::ssf2_manifest::mappings(swf, data)?;
+    let file_pub = format!("peptide_{own}.ssf");
+    let stated = |id: &str, key: &str| ssf2_converter::abc_parser::find_bundle_method(&abc, id).and_then(|(body, _)| ssf2_converter::abc_parser::extract_string_stat(body, &abc, key));
+    for (id, _) in &meta.characters {
+        let mut entry = serde_json::json!({ "file": format!("{own}.ssf"), "file_pub": file_pub, "guid": meta.guid.clone().unwrap_or_default(), "name": stated(id, "displayName").unwrap_or_else(|| id.clone()) });
+        if let Some(icon) = stated(id, "seriesIcon") { entry["seriesIcon"] = serde_json::Value::String(icon); }
+        ssf2_converter::ssf2_manifest::add_fighter(&mut mappings.json, id, entry);
+    }
+    std::fs::create_dir_all(dir.join("data"))?;
+    let listed = dir.join("data").join(&mappings.file_pub);
+    let at = dir.join("data").join(&file_pub);
+    std::fs::write(&listed, mappings.package(&mappings.json)?)?;
+    let packed = ssf2_converter::ssf::rewrap_dat(&mappings.raw, &ours).ok_or_else(|| anyhow!("the game's packages are not in the container it reads"))?;
+    std::fs::write(&at, packed)?;
+    Ok(format!("{}={};{file_pub}={}", mappings.file_pub, listed.display(), at.display()))
 }
 
 /// `peptide ssf2 export <project.fraytools> [-o <out.ssf>]`: the project's package with what its
@@ -1282,6 +1315,18 @@ fn cmd_export(args: &[String]) -> Result<()> {
     }
     for path in &built.written.not_written { eprintln!("not written (the package states no single value for it): {path}"); }
     for clip in &built.played { eprintln!("clip set to play as the project sets it: {clip}"); }
+    for b in &built.boxes { eprintln!("box put back: {b}"); }
+    for b in &built.boxes_not { eprintln!("box not written: {b}"); }
+    for c in &built.colours { eprintln!("colour put back: {c}"); }
+    for c in &built.colours_not { eprintln!("colour not written: {c}"); }
+    for m in &built.media { eprintln!("put in: {m}"); }
+    for m in &built.media_not { eprintln!("not written: {m}"); }
+    // (the costume table beside the package, under the game's own name for it)
+    if let Some(table) = &built.costumes {
+        let to = at.parent().unwrap_or(Path::new(".")).join(table.file_name().unwrap_or_default());
+        if to != *table { std::fs::copy(table, &to)?; }
+        eprintln!("costume table: {} (put it in place of the game's own)", to.display());
+    }
     for change in &built.code { eprintln!("own code: {change}"); }
     for plugin in &built.plugins { eprintln!("plugin put in: {plugin}"); }
     println!("{} ({} value(s) changed, {} not written, {} in {} ms)", at.display(), built.written.changed.len(), built.written.not_written.len(),
