@@ -200,7 +200,7 @@ impl Link {
         let mut f = std::fs::OpenOptions::new().append(true).open(&self.control).map_err(|e| format!("the session's command file: {e}"))?;
         if let Some(first) = first { writeln!(f, "{first}").map_err(|e| e.to_string())?; }
         writeln!(f, "{}\ne \"{mark}\"", cmd.replace(['\n', '\r'], " ")).map_err(|e| e.to_string())?;
-        let (until, end, mut out) = (Instant::now() + Duration::from_secs(120), format!("<< E:{mark}"), Vec::new());
+        let (until, mut out) = (Instant::now() + Duration::from_secs(120), Vec::new());
         loop {
             if let Ok(mut f) = std::fs::File::open(&self.log) {
                 if f.seek(SeekFrom::Start(self.seen)).is_ok() {
@@ -213,7 +213,8 @@ impl Link {
             while let Some(at) = self.pending.find('\n') {
                 let line: String = self.pending.drain(..=at).collect();
                 let line = line.trim_end();
-                if line.starts_with(&end) { return Ok(out); }
+                // (the mark's answer, however the game words an answer)
+                if line.starts_with("<< ") && line.ends_with(&mark) { return Ok(out); }
                 if line.contains("engine gone") || line.contains("the game ended") { return Err("the game stopped".into()); }
                 if let Some(a) = line.strip_prefix("ANIM:") { self.anim = Some(anim_named(a)); }
                 if let Some(said) = line.strip_prefix("<< ") { if !said.starts_with("FRAME") { out.push(said.to_string()); } }
