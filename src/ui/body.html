@@ -400,63 +400,7 @@
 
 
   <!-- ── CONSOLE (Launch Peptide) ───────────────────────── -->
-  <section class="screen" id="screen-console">
-   <div class="test-wrap">
-    <aside class="test-side">
-      <div class="test-conn"><div class="tb-group"><button class="tv-ic" onclick="screenGo('home')" title="Home"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg></button></div><div class="connwrap">
-      <button class="pill" id="pill" style="display:none" onclick="toggleConnMenu(event)"
-              title="Connection"><span class="dot"></span><span id="pilltext">Disconnected</span><svg class="pill-caret" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 10l5 5 5-5"/></svg></button>
 
-    </div><button class="filepill" id="filepill" style="display:none" onclick="openLaunchModal()"
-            title="Switch Project"><svg class="filepill-ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/></svg><span id="filename">–</span></button></div>
-      <div class="hits" id="hits" hidden>
-        <div class="hits-h"><span class="tv-h">Hits</span><button class="tv-ic" id="hits-clear" title="Clear" onclick="hitsClear()"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
-        <div class="row"><select class="tv-select" id="hits-who" title="Fighter"></select><select class="tv-select" id="hits-len" title="How many frames to watch"><option value="120">120 f</option><option value="240" selected>240 f</option><option value="480">480 f</option></select></div>
-        <button class="inj-act" id="hits-go" onclick="hitsWatch()" title="Log Hits">Watch</button>
-        <div class="hits-list" id="hits-list"></div>
-      </div>
-    </aside>
-    <div class="test-main">
-    <div id="scroll"><div id="messages"></div></div>
-    <div class="disco-bar" id="disco-bar">
-      <span class="disco-msg"><span class="disco-dot"></span> <span id="disco-text">Not connected</span></span>
-      <button class="btn-sm disco-launch" id="disco-go" onclick="discoGo()">Connect…</button>
-    </div>
-    <div class="batch-bar" id="batch-bar" hidden><span class="batch-name" id="batch-name"></span><span class="batch-at" id="batch-at"></span><i class="batch-prog"><b id="batch-prog"></b></i><button class="btn-sm" onclick="batchStop()">Stop</button></div>
-    <div class="composer"><div class="inner">
-      <div class="inj-panels" id="inj-panels"></div>
-      <div class="match-status" id="match-status"></div>
-      <div class="inputrow">
-        <textarea id="input" rows="1" autocomplete="off" spellcheck="false"
-               placeholder="A command or hscript"></textarea>
-        <button id="send">Send</button>
-      </div>
-    </div></div>
-    </div>
-   </div>
-  </section>
-
-  <div class="overlay" id="overlay">
-    <div class="modal working" id="modal">
-      <button class="modal-close" id="modal-close" onclick="dismissModal()"
-              title="Stay Disconnected">×</button>
-      <div class="bigspin"></div>
-      <div class="icon" id="m-icon" aria-hidden="true"></div>
-      <h2 id="m-title">Reconnecting to Fraymakers…</h2>
-      <p id="m-msg"></p>
-      <div class="crashlog-tabs" id="crashlog-tabs">
-        <button class="cl-tab active" id="cl-tab-enhanced" onclick="setCrashView('enhanced')">Enhanced log</button>
-        <button class="cl-tab" id="cl-tab-raw" onclick="setCrashView('raw')">Engine log</button>
-      </div>
-      <pre class="crashlog" id="m-crashlog"></pre>
-      <div class="patchbar" id="patchbar">
-        <div class="patchbar-track"><div class="patchbar-fill" id="patchbar-fill"></div></div>
-        <div class="patchbar-label" id="patchbar-label"></div>
-      </div>
-      <div class="err" id="m-err"></div>
-      <div class="m-actions" id="m-actions"></div>
-    </div>
-  </div>
 
   <!-- ── LAUNCH WIZARD (modal over Home) ─────────────────── -->
   <div class="overlay" id="pset-overlay" onclick="if(event.target===this) psetShow(false)">
@@ -477,78 +421,6 @@
       <div class="pick-cards live-cards fm-roll" id="live-online"></div>
       <div class="l-label">Controls</div>
       <table class="tv-vars live-keys" id="live-keys"></table>
-    </div>
-  </div>
-  <div class="overlay" id="launch-overlay">
-    <div class="modal launch" id="launch-modal">
-      <button class="modal-close" onclick="closeLaunchModal()" title="Close">×</button>
-      <h2>Launch a game</h2>
-
-      <!-- 1: which game -->
-      <div class="l-label">Game</div>
-      <div class="pick-cards" id="engine-tabs">
-        <button class="pick-card etab active" data-eng="fraymakers" onclick="setLaunchEngine('fraymakers')">
-          <span class="pc-name">Fraymakers</span>
-          <span class="pc-sub">Test your characters and stages</span>
-        </button>
-        <button class="pick-card etab" data-eng="ssf2" id="etab-ssf2" onclick="setLaunchEngine('ssf2')">
-          <span class="pc-name">SSF2</span>
-          <span class="pc-sub" id="etab-ssf2-sub">Compare against the original</span>
-        </button>
-      </div>
-
-      <!-- 2: where it starts -->
-      <div class="l-label">Start in</div>
-      <div class="pick-cards" id="start-cards">
-        <button class="pick-card" data-mode="match" onclick="setLaunchMode('match')">
-          <span class="pc-name">A match</span>
-          <span class="pc-sub">Straight into a fight, no menus</span>
-        </button>
-        <button class="pick-card" data-mode="menus" onclick="setLaunchMode('menus')">
-          <span class="pc-name">The game's menus</span>
-          <span class="pc-sub">A normal start. Drive it from the console.</span>
-        </button>
-      </div>
-
-      <!-- 3: the match, for a launch that starts in one -->
-      <div id="launch-fray">
-        <div id="fray-match">
-          <div class="l-label">The match</div>
-          <div class="match-grid">
-            <div class="mg-head"></div><div class="mg-head">Fighter</div><div class="mg-head">Assist</div>
-            <div class="mg-label">Player 1</div>
-            <div class="mg-cell"><select id="pick-p1" onchange="pickChanged('p1')"></select><input id="pick-p1-other" placeholder="fighter id" style="display:none" /></div>
-            <div class="mg-cell"><select id="pick-a1" onchange="pickChanged('a1')"></select><input id="pick-a1-other" placeholder="assist id" style="display:none" /></div>
-            <div class="mg-label">Player 2</div>
-            <div class="mg-cell"><select id="pick-p2" onchange="pickChanged('p2')"></select><input id="pick-p2-other" placeholder="fighter id" style="display:none" /></div>
-            <div class="mg-cell"><select id="pick-a2" onchange="pickChanged('a2')"></select><input id="pick-a2-other" placeholder="assist id" style="display:none" /></div>
-            <div class="mg-label">Stage</div>
-            <div class="mg-cell mg-wide"><select id="pick-stage" onchange="pickChanged('stage')"></select><input id="pick-stage-other" placeholder="stage id" style="display:none" /></div>
-          </div>
-          <label class="launch-opt">
-            <input type="checkbox" id="opt-remember-picks">
-            <span>Remember this match for next time</span>
-          </label>
-        </div>
-      </div>
-      <div id="launch-ssf2" style="display:none">
-        <div id="ssf2-match">
-          <div class="l-label">Fighter</div>
-          <input id="ssf2-char" class="l-input" placeholder="Leave blank for SSF2's default fighter" />
-        </div>
-        <p class="hint" id="ssf2-hint"></p>
-      </div>
-
-      <!-- 4: what runs in it -->
-      <div class="l-label">Injections
-        <button class="l-link" onclick="openInjectionsModal()">Get more…</button>
-      </div>
-      <div class="inj-chips" id="launch-injections"></div>
-
-      <div class="m-actions-row launch-actions">
-        <button class="btn-ghost" onclick="closeLaunchModal()">Cancel</button>
-        <button class="btn-primary" id="launch-go" onclick="launchChosen()">Launch Fraymakers</button>
-      </div>
     </div>
   </div>
 
@@ -606,17 +478,4 @@
   </div>
 
   <!-- ── PER-CHARACTER CHAT (run hscript on one character) ─────────────── -->
-  <div class="overlay" id="char-overlay">
-    <div class="modal char-modal" id="char-modal">
-      <button class="modal-close" onclick="closeCharModal()">×</button>
-      <h2 id="char-modal-title">character</h2>
-      <p class="char-modal-sub">Runs inside this entity's own script, as <code id="char-modal-prefix">e@p0</code>: its locals, its <code>self</code>, its <code>match</code> (e.g. <code>self.toState(CState.JAB)</code>, <code>self.getX()</code>, or a variable the script declares).</p>
-      <div class="char-msgs" id="char-msgs"></div>
-      <div class="char-inputrow">
-        <input id="char-input" autocomplete="off" spellcheck="false"
-               placeholder="self.toState(CState.JAB)  ·  self.getX()  ·  a variable of the script" />
-        <button class="btn-primary" id="char-send" onclick="charSend()">Run</button>
-      </div>
-    </div>
-  </div>
 
