@@ -2582,10 +2582,13 @@ are catalogued in the two new sections above; the items here are the main conver
   - the test page is gone from the app (its console and hits watch are Live's, in the Console pane). what only it
     used is still in `src/ui/app.js` and `src/gui/` with nothing leading to it: the launch dialog, the
     connection, the match console, scripts run from a file, `@@game:tap:`. to do: take it out.
-  - the stage's Live (Windows): a ground move of a converted fighter loops in the editor's game
-    and shows on the stage, the same with unlocked-fps on and off. the game's window is a window
-    of its own while the game starts (about 20 seconds), and Draft, glass over the stage and
-    SSF2 projects are not checked there.
+  - the stage's Live (Windows): a ground move loops in the editor's game and shows on the stage,
+    for a Fraymakers project and an SSF2 one, the same with unlocked-fps on and off; the console
+    answers on both. while the game starts its window is never on a screen as a window of its own
+    (watched every few milliseconds over a whole run, start to close), and no console window opens.
+    not checked: glass or a menu over the stage on an SSF2 project, the hits watch on SSF2, a
+    display scaled above 100%. the system's Game Bar and Steam can show notices of their own as
+    the game starts.
   - the stage's Live (macOS): a ground move and an aerial of a converted fighter both loop in
     the editor's game and show on the stage. a move of the fighter's other form does not start
     (the game is asked for it by name from standing and from the air, and it takes neither);
@@ -2604,7 +2607,7 @@ are catalogued in the two new sections above; the items here are the main conver
     the frame handed to the layer) is 0.15 ms median, 1.5 to 3 ms at the 95th percentile,
     measured against a stand-in game; what the screen adds after that is unmeasured. on
     windows and linux the game's own window is taken into Peptide's instead, and captured while
-    the page lies over it: both halves build and type-check and have never been run.
+    the page lies over it: the linux half builds and type-checks and has never been run.
   - `fix-engine-slowdowns` (built in, ssf2) runs in a match and changes nothing a match
     computes: four costumed marios on battlefield, one frame-locked input timeline (walks,
     jumps onto the platforms, landings, three attacks), and the driven fighter's per-frame
