@@ -1525,7 +1525,7 @@
   window.onTrailLine=function(json){ let r=null; try{ r=JSON.parse(json); }catch(x){ return; }
     const ev=/^e(@|\s)/.test(r.ask), out=(r.out||[]).filter(l=>!/^(I:OK|U:OK)/.test(l)&&(ev||!/^E:/.test(l))&&l.trim()), text=out.join("\n"), at=text.indexOf("HITS:");
     if(/^hits\b/.test(r.ask)){ liveHitsDone(); const h=at>=0?hitsParse(text.slice(at)):null; if(h){ liveHitsShow(h); return; } }
-    liveConAdd(/(^|\n)(E:ERR|ERR:|SCRIPTERR)/.test(text)?"err":"game", text||"No answer"); };
+    liveConAdd(/(^|\n)(E:ERR|ERR:|SCRIPTERR)/.test(text)?"err":"game", text.replace(/^E:/gm, "")||"No answer"); };
   function liveLoop(){ TRAIL.livePlay=!TRAIL.livePlay; if(!TRAIL.livePlay) liveFocus(false); ipcSend("@@trail:live-play:"+(TRAIL.livePlay?1:0)); liveStrip(); }
   document.addEventListener("pointerdown", e=>{ if(!TRAIL.liveOn){ return; } if(e.target===$("trail-stage")&&e.button===0){ e.stopPropagation(); e.preventDefault(); liveFocus(true); } else if(LIVE.focus) liveFocus(false); }, true);
   window.addEventListener("keydown", e=>{ if(!LIVE.focus) return; e.preventDefault(); e.stopImmediatePropagation(); if(e.code==="Escape"){ liveFocus(false); return; } if(LIVE_MAP[e.code]){ LIVE.keys[e.code]=1; liveSend(); } }, true);
