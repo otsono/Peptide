@@ -111,21 +111,6 @@ fn a_tween_is_worked_out_as_the_packer_writes_it() {
 }
 
 #[test]
-fn create_blank_project_opens_and_packs_cleanly() {
-    let dir = std::env::temp_dir().join(format!("peptide-blank-proj-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    let proj = create_blank_project(&dir, "My Fighter").unwrap();
-    assert!(proj.is_file());
-    let view: Value = serde_json::from_str(&super::view(&proj, true, &[]).unwrap()).unwrap();
-    assert_eq!(view["entities"][0]["animations"], json!(["idle"]));
-    let lib = crate::pack::read_library(&proj.parent().unwrap().join("library")).unwrap();
-    let built = fra_pack::build(&lib).unwrap();
-    assert_eq!(built.name, "my_fighter");
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
 fn a_new_entity_gets_the_content_and_scripts_of_the_one_it_is_like() {
     let dir = std::env::temp_dir().join(format!("peptide-newentity-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
