@@ -822,8 +822,8 @@ mod win {
             let moved = SetWinEventHook(EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE, null_mut(), Some(window_event), pid, 0, WINEVENT_OUTOFCONTEXT);
             let front = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, null_mut(), Some(window_event), 0, 0, WINEVENT_OUTOFCONTEXT);
             // no event says a window was closed or put behind another without a change of the
-            // front window: those are read a few times a second
-            let timer = SetTimer(null_mut(), 0, 250, None);
+            // front window: those are read ten times a second
+            let timer = SetTimer(null_mut(), 0, 100, None);
             let mut there = report(game, proxy);
             let mut msg: MSG = std::mem::zeroed();
             // (the events above arrive inside GetMessageW, on this thread)

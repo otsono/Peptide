@@ -704,20 +704,24 @@ pub fn for_ssf2(project: &Path) -> Result<Ssf2Package> {
     let raw = std::fs::read(&source)?;
     let mut swf = ssf2_converter::ssf::decompress(&raw)?;
     let mut written = ssf2_converter::declared_write::Written::default();
+    // (what changed, fighter by fighter: each is read back out of its own fighter)
+    let mut changed_of: Vec<Vec<String>> = Vec::new();
     for (file, fighter) in stats.iter().zip(&fighters) {
         let want: ssf2_converter::declared::Declared = serde_json::from_str(&std::fs::read_to_string(file)?).with_context(|| format!("reading {}", file.display()))?;
         let (next, w) = ssf2_converter::declared_write::write_into(&swf, fighter, &want)?;
         if !w.changed.is_empty() { swf = next; }
+        changed_of.push(w.changed.clone());
         written.changed.extend(w.changed);
         written.not_written.extend(w.not_written);
     }
     // (what was written is read back the way an import reads it: a value that did not take is an error, not a quiet miss)
     if !written.changed.is_empty() {
-        for (file, fighter) in stats.iter().zip(&fighters) {
+        for ((file, fighter), changed) in stats.iter().zip(&fighters).zip(&changed_of) {
+            if changed.is_empty() { continue; }
             let want: ssf2_converter::declared::Declared = serde_json::from_str(&std::fs::read_to_string(file)?)?;
             let got = ssf2_converter::declared_write::read_from(&swf, fighter)?;
             let (want, got) = (serde_json::to_value(&want)?, serde_json::to_value(&got)?);
-            for path in written.changed.iter() {
+            for path in changed.iter() {
                 let at = |v: &Value| path.split('.').try_fold(v, |v, k| v.get(k).or_else(|| k.parse::<usize>().ok().and_then(|i| v.get(i)))).cloned();
                 let w = at(&want).or_else(|| at(&want.get("stats").cloned().map(|s| json!({ "stats": s["values"].clone() })).unwrap_or(Value::Null)));
                 let g = at(&got).or_else(|| at(&got.get("stats").cloned().map(|s| json!({ "stats": s["values"].clone() })).unwrap_or(Value::Null)));

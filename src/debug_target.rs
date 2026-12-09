@@ -957,6 +957,15 @@ pub fn bind_self(target: &str, expr: &str) -> String {
     bound
 }
 
+/// `tune` names its fighter as `pN`, the same on both engines. here `pN` is the fighter as
+/// the engine holds it, and a hitbox's stats are set through the fighter the content api hands
+/// out, so the line is put to that one.
+pub(crate) fn fm_tune_expr(expr: &str) -> Option<String> {
+    let (player, rest) = expr.trim().split_once(".updateHitboxStats(")?;
+    let n: usize = player.strip_prefix('p')?.parse().ok()?;
+    Some(format!("match.getCharacters()[{n}].updateHitboxStats({rest}"))
+}
+
 impl DebugTarget for FraymakersTarget {
 
     /// The port keeps a fighter's named values on its runtime object, reached inside the
@@ -983,7 +992,7 @@ impl DebugTarget for FraymakersTarget {
         Ok(fmt_trace(frames.len(), &runs, &[]))
     }
 
-    fn eval(&mut self, expr: &str) -> Result<String> { self.run(&Command::Eval(expr.to_string())) }
+    fn eval(&mut self, expr: &str) -> Result<String> { self.run(&Command::Eval(fm_tune_expr(expr).unwrap_or_else(|| expr.to_string()))) }
     /// this engine keeps an interpreter per hscript script, so the script really runs in the
     /// entity's own. a built-in fighter's script is compiled into the engine and has no
     /// interpreter to enter (and no script locals to reach), so it gets what the other engine
@@ -1049,6 +1058,13 @@ pub fn fm_var_expr(name: &str, value: Option<f64>) -> String {
 #[cfg(test)]
 mod hit_tests {
     use super::*;
+
+    #[test]
+    fn tune_is_put_to_the_fighter_the_content_api_hands_out() {
+        assert_eq!(fm_tune_expr("p1.updateHitboxStats(0, { damage: 15 })").as_deref(), Some("match.getCharacters()[1].updateHitboxStats(0, { damage: 15 })"));
+        assert_eq!(fm_tune_expr("p0.getX()"), None);
+        assert_eq!(fm_tune_expr("self.updateHitboxStats(0, { damage: 1 })"), None);
+    }
 
     fn s(damage: f64, x: f64, y: f64) -> HitState {
         HitState { damage, x, y, state: "HURT".into(), vel: None }
