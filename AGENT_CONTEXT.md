@@ -125,7 +125,7 @@ reverse-engineered from first principles during development.
 >   name reconciliation. new command syntax is defined **here, once**, never per-engine.
 > - **`src/debug_target.rs` -- the `DebugTarget` trait (the feature surface).** every
 >   host-facing feature is a trait method. give it a DEFAULT that just evaluates the engine
->   helper of the same name (`match_status()` → `eval("matchStatus()")`, etc.). both backends
+>   helper of the same name (`char_hit(idx)` → `eval("hitFeed(idx)")`, etc.). both backends
 >   implement `eval`, so a new feature reaches **both** engines the moment each engine's eval
 >   knows the expression, and both read it from one file, `commands.hsx`. both engines run
 >   the same script language: SSF2 has none of its own, so Peptide adds one to the patched game
@@ -138,8 +138,7 @@ reverse-engineered from first principles during development.
 >   listens the way it would on a Fraymakers object,
 >   `Peptide.addEventListener(PeptideEvent.HIT_RECEIVED, function(event) { ... })` (in
 >   `commands.hsx`). a new hook is a row in that file. an
->   engine that genuinely can't do a feature *overrides the method to say so* (e.g. SSF2
->   `char_icon` → `None`); it doesn't get silently special-cased in the caller.
+>   engine that genuinely can't do a feature *overrides the method to say so*; it doesn't get silently special-cased in the caller.
 > - **backends (`FraymakersTarget`, `Ssf2Target`) + the transport** are the ONLY place
 >   engine differences live. everything above them is shared.
 > - **passive host features (a stream the engine emits, or a display) are shared the same

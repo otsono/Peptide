@@ -4,15 +4,6 @@ pub(super) fn io(msg: &str) -> std::io::Error {
     std::io::Error::other(msg.to_string())
 }
 
-/// Parse the optional `:<char>` suffix off a boot verb (`@@boot:quick:mario` ->
-/// `Some("mario")`, `@@boot:quick` -> `None`).
-pub(super) fn boot_char(verb: &str, prefix: &str) -> Option<String> {
-    verb.strip_prefix(prefix)
-        .and_then(|r| r.strip_prefix(':'))
-        .map(|s| s.to_string())
-        .filter(|s| !s.is_empty())
-}
-
 /// A small JSON blob describing the current config + setup state, passed to the
 /// page's `bootRoute` so it can open the Setup wizard (first run / incomplete) or
 /// Home. Carries autodetect results so the wizard can pre-fill + badge the paths.
@@ -22,7 +13,7 @@ pub(super) fn config_json() -> String {
     let frayroot = cfg.fraymakers_root().map(|p| p.display().to_string()).unwrap_or_default();
     // Autodetect for the wizard: did we find each game on disk?
     let fraymakers_detected = crate::platform::fraymakers_root().is_some();
-    // SSF2 — the second engine "Launch Peptide" can drive. Pre-fill with the
+    // SSF2, the second engine. Pre-fill with the
     // configured path, else the autodetected install; flag whether one was found
     // so the wizard can show a "detected" badge like Fraymakers'.
     let ssf2_detected = crate::platform::detected_ssf2_path().is_some();
@@ -52,43 +43,6 @@ pub(super) fn config_json() -> String {
         s(&cfg.output_dir().display().to_string()),
         s(&cfg.misc_ssf),
     )
-}
-
-/// Dispatch a screen-router control message. Everything that blocks (file
-/// dialogs, conversion, publishing) runs on a worker thread that posts results
-/// back via Ev::Js — the tao event loop must never block.
-/// Whether anything in the app wants what the game's scripts tell Peptide: a panel, or an
-/// injection's own Peptide-side code. With neither, the game is not asked.
-pub(super) fn injections_listen() -> bool {
-    !crate::injections::panels().is_empty() || !crate::injections::peptide_scripts().is_empty()
-}
-
-/// The panels this launch's injections add to the app, as the page draws them.
-pub(super) fn panels_json() -> serde_json::Value {
-    serde_json::Value::Array(crate::injections::panels().iter()
-        .map(|panel| serde_json::json!({ "title": panel.title, "listen": panel.listen })).collect())
-}
-
-/// The code this launch's injections run in the app itself, as the page loads it.
-pub(super) fn peptide_scripts_json() -> serde_json::Value {
-    serde_json::Value::Array(crate::injections::peptide_scripts().iter()
-        .map(|(id, code)| serde_json::json!({ "id": id, "code": code })).collect())
-}
-
-/// The game's answer to script an injection's Peptide-side code asked it to run
-/// (`<request number>|<answer>`): back to the page, which hands it to the code that asked.
-pub(super) fn send_ran(payload: &str, proxy: &EventLoopProxy<Ev>) {
-    let (request, answer) = payload.split_once('|').unwrap_or((payload, ""));
-    let _ = proxy.send_event(Ev::Js(format!("window.onInjectionRan && onInjectionRan({}, {})", js_str(request), js_str(answer))));
-}
-
-/// What injections told Peptide since the last poll (`<channel>|<text>`, tab-separated): each
-/// goes to the page, which shows it in the panel listening on that channel.
-pub(super) fn send_told(payload: &str, proxy: &EventLoopProxy<Ev>) {
-    for told in payload.split('\t').filter(|t| !t.is_empty()) {
-        let (channel, text) = told.split_once('|').unwrap_or((told, ""));
-        let _ = proxy.send_event(Ev::Js(format!("window.onTold && onTold({}, {})", js_str(channel), js_str(text))));
-    }
 }
 
 /// The installed injections as the page's table lists them: what each says about itself.
@@ -310,12 +264,6 @@ pub(super) fn handle_screen_verb(verb: &str, proxy: &EventLoopProxy<Ev>) {
     } else if verb == SETUP_RESET {
         let px = proxy.clone();
         thread::spawn(move || reset_setup(&px));
-    } else if verb == LAUNCH_CONTENT {
-        let px = proxy.clone();
-        thread::spawn(move || list_launch_content(&px));
-    } else if verb == PROJECTS_LIST {
-        let px = proxy.clone();
-        thread::spawn(move || list_projects(&px));
     } else if let Some(json) = verb.strip_prefix(CONVERT_PREFIX) {
         let (json, px) = (json.to_string(), proxy.clone());
         thread::spawn(move || run_convert(&json, &px));
