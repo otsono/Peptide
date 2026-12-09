@@ -73,49 +73,74 @@
   // one menu for the whole app: a right click asks what is under it (`ctxFor`) and shows that thing's own
   // actions, every one of them something a button or a key already does. text being typed keeps the
   // system's own menu (cut, copy, paste).
-  function ctxClose(){ const m=document.getElementById("ctx"); if(m){ ctxClose.from=m.dataset.from||""; ctxClose.at=Date.now(); m.remove(); } }
+  function ctxClose(){ ctxSubClose(); const m=document.getElementById("ctx"); if(m){ ctxClose.from=m.dataset.from||""; ctxClose.at=Date.now(); m.remove(); } }
   // the icons a menu gives its common actions, so they can be found at a glance
   const MENU_IC={ list:"M9 6h11M9 12h11M9 18h11M4.5 6h.01M4.5 12h.01M4.5 18h.01", props:"M4 7h9M17 7h3M4 17h3M11 17h9M15 5v4M9 15v4", code:"M8 7l-5 5 5 5M16 7l5 5-5 5", palette:"M12 3a9 9 0 1 0 0 18c1 0 1.5-.8 1.5-1.6 0-1.2-1-1.5-1-2.6 0-.9.7-1.4 1.6-1.4H17a4 4 0 0 0 4-4c0-4.6-4-8.4-9-8.4zM7.5 11.5h.01M10 7.5h.01M15 7.5h.01", console:"M4 6l5 6-5 6M12 18h8", undo:"M9 14L4 9l5-5M4 9h11a5 5 0 0 1 0 10h-3", redo:"M15 14l5-5-5-5M20 9H9a5 5 0 0 0 0 10h3", save:"M12 4v11M7 10l5 5 5-5M5 20h14",
     export:"M12 15V4M7 9l5-5 5 5M5 14v5h14v-5", open:"M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z", reload:"M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7",
     publish:"M4 12l16-8-6 16-2-6z", project:"M4 6h16M4 12h16M4 18h10", github:"M20 12a8 8 0 0 1-14 5.3M4 12a8 8 0 0 1 14-5.3M18 3v4h-4M6 21v-4h4", settings:"M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M5.6 18.4l2.1-2.1M16.3 7.7l2.1-2.1",
     grid:"M4 4h16v16H4zM4 9.33h16M4 14.67h16M9.33 4v16M14.67 4v16", onion:"M15 12a6 6 0 1 1-12 0 6 6 0 0 1 12 0zM21 12a6 6 0 1 1-12 0 6 6 0 0 1 12 0z", tiles:"M3 4h7v7H3zM14 4h7v7h-7zM3 13h7v7H3zM14 13h7v7h-7z",
     inject:"M14 4l6 6M17 7l-9 9-4 1 1-4 9-9" };
-  function ctxOpen(e, items){
-    ctxClose(); const m=document.createElement("div"); m.id="ctx"; m.className="ctx";
+  // an item with `sub` opens a menu of its own beside it (one level deep): pointed at, clicked, or with → or Enter
+  function ctxBuild(items, root){
+    const m=document.createElement("div"); m.className="ctx";
     items.forEach(it=>{
       if(!it) return;
       if(it.sep){ if(m.lastChild&&m.lastChild.tagName!=="HR"&&m.children.length) m.appendChild(document.createElement("hr")); return; }
       if(it.title){ const t=document.createElement("div"); t.className="ttl"; t.textContent=it.title; m.appendChild(t); return; }
-      const b=document.createElement("button"); if(it.off) b.disabled=true; if(it.danger) b.className="danger";
+      const sub=it.sub?it.sub.filter(Boolean):null;
+      const b=document.createElement("button"); if(it.off||(sub&&!sub.some(x=>x.label&&!x.off))) b.disabled=true; if(it.danger) b.className="danger";
       if(it.on!==undefined){ const k=document.createElement("span"); k.className="tick"; k.textContent=it.on?"✓":""; b.appendChild(k); }
       if(it.ic&&MENU_IC[it.ic]){ b.insertAdjacentHTML("beforeend", '<svg class="mi" viewBox="0 0 24 24" aria-hidden="true"><path d="'+MENU_IC[it.ic]+'"/></svg>'); }
       b.appendChild(document.createTextNode(it.label));
       if(it.hint){ const h=document.createElement("span"); h.className="hint"; h.textContent=it.hint; b.appendChild(h); }
-      b.onclick=()=>{ ctxClose(); if(it.act) it.act(); }; b.addEventListener("mouseenter", ()=>ctxHi(b)); m.appendChild(b);
+      if(sub){ b.classList.add("has-sub"); b._sub=sub; const r=document.createElement("span"); r.className="arr"; r.setAttribute("aria-hidden", "true"); r.textContent="›"; b.appendChild(r);
+        b.onclick=()=>ctxSubOpen(b, true); b.addEventListener("mouseenter", ()=>{ ctxHi(b); ctxSubOpen(b, false); }); }
+      else { b.onclick=()=>{ ctxClose(); if(it.act) it.act(); }; b.addEventListener("mouseenter", ()=>{ ctxHi(b); if(root) ctxSubClose(); }); }
+      m.appendChild(b);
     });
     while(m.lastChild&&m.lastChild.tagName==="HR") m.removeChild(m.lastChild);
+    return m;
+  }
+  function ctxOpen(e, items){
+    ctxClose(); const m=ctxBuild(items, true); m.id="ctx";
     if(!m.children.length) return;
     document.body.appendChild(m);
     const r={ width:m.offsetWidth, height:m.offsetHeight };      // (its laid-out size: the opening spring scales what the box reads)
     const x=Math.max(6, Math.min(e.clientX, window.innerWidth-r.width-6)), y=Math.max(6, Math.min(e.clientY, window.innerHeight-r.height-6));
     m.style.left=x+"px"; m.style.top=y+"px"; m.style.transformOrigin=(e.clientX-x)+"px "+(e.clientY-y)+"px";      // (it opens out of where it was asked for)
   }
-  window.addEventListener("pointerdown", e=>{ if(!e.target.closest||!e.target.closest("#ctx")) ctxClose(); }, true);
+  // the submenu sits beside its item, on the right where it fits and on the left where it does not
+  function ctxSubOpen(b, kb){
+    const was=document.getElementById("ctx-sub");
+    if(!(was&&was._from===b)){
+      ctxSubClose(); const s=ctxBuild(b._sub, false); s.id="ctx-sub"; s._from=b; if(!s.children.length) return; document.body.appendChild(s); b.classList.add("open");
+      const br=b.getBoundingClientRect(), pr=b.closest(".ctx").getBoundingClientRect(), w=s.offsetWidth, h=s.offsetHeight, right=pr.right-3+w<=window.innerWidth-6;
+      const x=right?pr.right-3:Math.max(6, pr.left+3-w), y=Math.max(6, Math.min(br.top-6, window.innerHeight-h-6));
+      s.style.left=x+"px"; s.style.top=y+"px"; s.style.transformOrigin=(right?"left ":"right ")+(br.top-y+br.height/2)+"px";
+    }
+    if(kb){ CTXK.sub=true; const f=document.querySelector("#ctx-sub button:not([disabled])"); if(f) ctxHi(f, true); }
+  }
+  function ctxSubClose(){ const s=document.getElementById("ctx-sub"); if(s){ if(s._from) s._from.classList.remove("open"); s.remove(); } if(CTXK) CTXK.sub=false; }
+  window.addEventListener("pointerdown", e=>{ if(!e.target.closest||!e.target.closest("#ctx, #ctx-sub")) ctxClose(); }, true);
   // (the keys: arrows move, Home and End jump, Enter or Space picks, letters jump to an item, Esc or Tab leave)
-  const CTXK = { typed:"", at:0 };
-  function ctxHi(b, kb){ const m=document.getElementById("ctx"); if(!m) return; m.classList.toggle("kb", !!kb); m.querySelectorAll("button.hi").forEach(x=>x.classList.remove("hi")); if(b){ b.classList.add("hi"); if(kb) b.scrollIntoView({ block:"nearest" }); } }
+  var CTXK = { typed:"", at:0, sub:false };      // (var: closing a menu reads it, and a menu can close before this line has run)
+  function ctxHi(b, kb){ const m=b?b.closest(".ctx"):document.getElementById("ctx"); if(!m) return; m.classList.toggle("kb", !!kb); m.querySelectorAll("button.hi").forEach(x=>x.classList.remove("hi")); if(b){ b.classList.add("hi"); if(kb) b.scrollIntoView({ block:"nearest" }); } }
   window.addEventListener("keydown", e=>{
-    const m=document.getElementById("ctx"); if(!m) return; const k=e.key, bs=Array.from(m.querySelectorAll("button:not([disabled])")), at=bs.indexOf(m.querySelector("button.hi"));
+    const root=document.getElementById("ctx"); if(!root) return; const sub=document.getElementById("ctx-sub"), m=CTXK.sub&&sub?sub:root;
+    const k=e.key, bs=Array.from(m.querySelectorAll("button:not([disabled])")), at=bs.indexOf(m.querySelector("button.hi")), hi=at>=0?bs[at]:null;
     e.stopPropagation();
-    if(k==="Escape"||k==="Tab"){ e.preventDefault(); ctxClose(); }
-    else if(k==="ArrowDown"||k==="ArrowUp"){ e.preventDefault(); if(bs.length) ctxHi(bs[at<0?(k==="ArrowDown"?0:bs.length-1):(at+(k==="ArrowDown"?1:bs.length-1))%bs.length], true); }
+    if(m===sub&&(k==="ArrowLeft"||k==="Escape")){ e.preventDefault(); const from=sub._from; ctxSubClose(); if(from) ctxHi(from, true); }
+    else if(k==="ArrowRight"||((k==="Enter"||k===" ")&&hi&&hi._sub)){ e.preventDefault(); if(hi&&hi._sub) ctxSubOpen(hi, true); }
+    else if(k==="ArrowLeft"){ e.preventDefault(); }
+    else if(k==="Escape"||k==="Tab"){ e.preventDefault(); ctxClose(); }
+    else if(k==="ArrowDown"||k==="ArrowUp"){ e.preventDefault(); if(m===root) ctxSubClose(); if(bs.length) ctxHi(bs[at<0?(k==="ArrowDown"?0:bs.length-1):(at+(k==="ArrowDown"?1:bs.length-1))%bs.length], true); }
     else if(k==="Home"||k==="End"){ e.preventDefault(); if(bs.length) ctxHi(bs[k==="Home"?0:bs.length-1], true); }
     else if(k==="Enter"||(k===" "&&!(CTXK.typed&&Date.now()-CTXK.at<700))){ e.preventDefault(); if(at>=0) bs[at].click(); }
     else if(k.length===1&&!e.metaKey&&!e.ctrlKey&&!e.altKey){ e.preventDefault(); const now=Date.now(); CTXK.typed=(now-CTXK.at<700?CTXK.typed:"")+k.toLowerCase(); CTXK.at=now;
       const nm=b=>Array.from(b.childNodes).filter(n=>n.nodeType===3).map(n=>n.textContent).join("").trim().toLowerCase(), hit=bs.find(b=>nm(b).indexOf(CTXK.typed)===0); if(hit) ctxHi(hit, true); }
     else if(k!=="Shift"&&k!=="Meta"&&k!=="Control"&&k!=="Alt") ctxClose();
   }, true);
-  window.addEventListener("mousemove", e=>{ const m=document.getElementById("ctx"); if(m&&m.classList.contains("kb")) ctxHi(e.target.closest&&e.target.closest("#ctx button:not([disabled])")); }, { passive:true });
+  window.addEventListener("mousemove", e=>{ const m=e.target.closest&&e.target.closest("#ctx, #ctx-sub"); if(m&&m.classList.contains("kb")){ if(m.id==="ctx") CTXK.sub=false; ctxHi(e.target.closest("button:not([disabled])")); } }, { passive:true });
   window.addEventListener("blur", ctxClose); window.addEventListener("resize", ctxClose); window.addEventListener("wheel", ctxClose, { passive:true });
   window.addEventListener("contextmenu", e=>{
     const t=e.target; if(!t||!t.closest) return;
@@ -177,33 +202,36 @@
     if(!d) return [{ label:"Open Project…", act:()=>appGuard(()=>ipcSend("@@trail:open")) }, { sep:1 }].concat(ctxPlaces());
     const K=APP_MAC?"⌘":"Ctrl+", KS=APP_MAC?"⇧⌘":"Ctrl+Shift+", KA=APP_MAC?"⌥":"Alt+";
     const redraw=fn=>()=>{ fn(); trailVars(); trailLanes(); };
-    const layerItems=l=>{
+    const layerItems=(l, inner)=>{
       const trails=edTrails(now), mine=l.type==="COLLISION_BOX"&&l.kind?trails.find(x=>{ const k=trailBoxKey(l.kind); return k===x.live.front||k===x.live.back; }):null, custom=l.type==="COLLISION_BOX"&&l.kind&&l.kind.indexOf("CUSTOM")===0&&!trailKitWhyNot()&&!trailBoxesTaken(move.entity)[trailBoxKey(l.kind)];
-      return [{ title:l.name||l.type }, { label:"Properties", act:()=>edSelect({ kind:"layer", id:l.id }) },
-        mine?{ label:"Trail Settings", act:()=>edSelect({ kind:"trail", entry:mine.i }) }:(custom?{ label:"Make Trail Layer", act:()=>{ trailAdd(trailBoxKey(l.kind)); ED.open[TRAIL.entry]=true; ED.sel={ kind:"trail", entry:TRAIL.entry }; trailVars(); trailLanes(); histMark(); } }:null), { sep:1 },
+      return [inner?null:{ title:l.name||l.type }, inner?null:{ label:"Properties", act:()=>edSelect({ kind:"layer", id:l.id }) },
+        inner?null:mine?{ label:"Trail Settings", act:()=>edSelect({ kind:"trail", entry:mine.i }) }:(custom?{ label:"Make Trail Layer", act:()=>{ trailAdd(trailBoxKey(l.kind)); ED.open[TRAIL.entry]=true; ED.sel={ kind:"trail", entry:TRAIL.entry }; trailVars(); trailLanes(); histMark(); } }:null), { sep:1 },
         { label:"Hidden", on:!!l.hidden, act:()=>edSet("layers", l.id, { hidden:!l.hidden }) }, { label:"Locked", on:!!l.locked, act:()=>edSet("layers", l.id, { locked:!l.locked }) }, { sep:1 },
         { label:"Rename", act:()=>{ edSelect({ kind:"layer", id:l.id }); const i=document.querySelector("#trail-vars input"); if(i){ i.focus(); i.select(); } } }, { label:"Select All Keyframes", act:()=>{ ED.keys={}; (l.keyframes||[]).forEach(k=>{ ED.keys[k.id]=1; }); ED.sel={ kind:"layer", id:l.id }; trailVars(); trailLanes(); } }, { label:"Duplicate Layer", act:()=>edLayerDuplicate(l.id) }, { label:"Copy Name", act:()=>ctxCopy(l.name||"") }, { sep:1 },
         { label:"New Layer…", act:()=>setTimeout(()=>edLayerMenu(e), 0) }, { label:"Delete Layer", danger:true, act:()=>edLayerRemove(l.id) }];
     };
     const boxy=l=>l.type==="COLLISION_BOX"||l.type==="POINT"||l.type==="LINE_SEGMENT";
     // a frame of a layer: what goes in on that frame, and the keyframe it falls in (with others picked, what is done to them all)
-    const frameItems=(l, f)=>{
+    const frameItems=(l, f, part)=>{
       const k=edKeyAt(l, f), lock=!!l.locked, at=k&&k.start===f, many=k&&ED.keys&&ED.keys[k.id]&&Object.keys(ED.keys).length>1, clip=!!(ED.clip&&ED.clip.length), i=k?l.keyframes.indexOf(k):-1;
       const pick=fn=>()=>{ if(k&&!(ED.keys&&ED.keys[k.id])){ ED.keys={}; ED.keys[k.id]=1; } fn(); };
       const sym=k&&k.symbol, plain=l.type==="FRAME_SCRIPT"||l.type==="LABEL";
-      return [{ title:"Frame "+(f+1) },
+      const timing=[{ label:"Insert Frame", hint:"F5", off:lock||!k, act:redraw(()=>edSet("keyframes", k.id, { length:k.length+1 })) }, { label:"Remove Frame", hint:"⇧F5", off:lock||!k||k.length<=1, act:redraw(()=>edSet("keyframes", k.id, { length:k.length-1 })) },
+        { label:"Move Earlier", hint:KA+"←", off:lock||i<1, act:redraw(pick(()=>edKeyMove(-1))) }, { label:"Move Later", hint:KA+"→", off:lock||i<0||i>=l.keyframes.length-1, act:redraw(pick(()=>edKeyMove(1))) }];
+      const drawn=[boxy(l)?(sym?{ label:l.type==="POINT"?"Remove Point":l.type==="LINE_SEGMENT"?"Remove Line":"Remove Box", off:lock, act:redraw(()=>edBoxRemove(l.id, k.id)) }:{ label:l.type==="POINT"?"Add Point":l.type==="LINE_SEGMENT"?"Add Line":"Add Box", off:lock||!k, act:redraw(()=>edBoxAdd(l.id, k.id)) }):null,
+        sym&&(l.type==="IMAGE"||l.type==="COLLISION_BOX"||l.type==="POINT")?{ label:"Center on Origin", off:lock, act:redraw(()=>edCenterOrigin()) }:null,
+        sym&&typeof sym.x==="number"?{ label:"Copy Position", hint:Math.round(sym.x)+", "+Math.round(sym.y), act:()=>ctxCopy(Math.round(sym.x*100)/100+", "+Math.round(sym.y*100)/100) }:null];
+      if(part==="drawn") return drawn;
+      const key=[
         { label:"Add Keyframe", hint:"F6", off:lock||at, act:redraw(()=>edKeyInsert(l.id, f, false)) }, { label:"Add Blank Keyframe", hint:"F7", off:lock||at, act:redraw(()=>edKeyInsert(l.id, f, true)) },
         { label:many?"Delete Keyframes":"Delete Keyframe", off:lock||!k||l.keyframes.length<2, act:redraw(many?()=>edKeysRemove():()=>edKeyRemove(l.id, k.id)) }, { sep:1 },
         { label:"Cut", hint:K+"X", off:lock||!k, act:redraw(pick(edKeyCut)) }, { label:"Copy", hint:K+"C", off:!k, act:redraw(pick(edKeyCopy)) },
         { label:"Paste", hint:K+"V", off:lock||!clip, act:redraw(()=>{ ED.sel={ kind:"layer", id:l.id }; edKeyPaste(); }) },
-        { label:"Paste Over", hint:KS+"V", off:lock||!clip, act:redraw(()=>{ ED.sel={ kind:"layer", id:l.id }; edKeyPaste(true); }) }, { sep:1 },
-        { label:"Insert Frame", hint:"F5", off:lock||!k, act:redraw(()=>edSet("keyframes", k.id, { length:k.length+1 })) }, { label:"Remove Frame", hint:"⇧F5", off:lock||!k||k.length<=1, act:redraw(()=>edSet("keyframes", k.id, { length:k.length-1 })) },
-        { label:"Move Earlier", hint:KA+"←", off:lock||i<1, act:redraw(pick(()=>edKeyMove(-1))) }, { label:"Move Later", hint:KA+"→", off:lock||i<0||i>=l.keyframes.length-1, act:redraw(pick(()=>edKeyMove(1))) },
+        { label:"Paste Over", hint:KS+"V", off:lock||!clip, act:redraw(()=>{ ED.sel={ kind:"layer", id:l.id }; edKeyPaste(true); }) }, { sep:1 }].concat(part==="key"?timing:[{ label:"Frames", sub:timing }], [
         !plain?{ label:"Tween", on:!!(k&&k.tweened), off:lock||!sym, act:()=>edTweenSet(k.id, k.tweened?"":(k.tweenType||"LINEAR")) }:null,
-        l.type==="FRAME_SCRIPT"?{ sep:1 }:null, l.type==="FRAME_SCRIPT"?{ label:"Edit Script", off:!k, act:()=>edOpenFrame(l.id, k.id) }:null,
-        boxy(l)?{ sep:1 }:null, boxy(l)?(sym?{ label:l.type==="POINT"?"Remove Point":l.type==="LINE_SEGMENT"?"Remove Line":"Remove Box", off:lock, act:redraw(()=>edBoxRemove(l.id, k.id)) }:{ label:l.type==="POINT"?"Add Point":l.type==="LINE_SEGMENT"?"Add Line":"Add Box", off:lock||!k, act:redraw(()=>edBoxAdd(l.id, k.id)) }):null,
-        sym&&(l.type==="IMAGE"||l.type==="COLLISION_BOX"||l.type==="POINT")?{ label:"Center on Origin", off:lock, act:redraw(()=>edCenterOrigin()) }:null,
-        sym&&typeof sym.x==="number"?{ label:"Copy Position", hint:sym.x+", "+sym.y, act:()=>ctxCopy(sym.x+", "+sym.y) }:null];
+        l.type==="FRAME_SCRIPT"?{ sep:1 }:null, l.type==="FRAME_SCRIPT"?{ label:"Edit Script", off:!k, act:()=>edOpenFrame(l.id, k.id) }:null]);
+      if(part==="key") return key;
+      return [{ title:"Frame "+(f+1) }].concat(key, [{ sep:1 }], drawn);
     };
     const trailItems=i=>{ const e2=d.entries[i], text=TRAIL.edits["entry:"+i]!==undefined?TRAIL.edits["entry:"+i]:e2.text;
       return [{ title:String(e2.mode||"trail").replace(/_/g," ").toLowerCase() }, { label:"Trail Settings", act:()=>edSelect({ kind:"trail", entry:i }) },
@@ -231,12 +259,17 @@
       return frameItems(l, f); } }
     if(t.closest("#trail-lanes")&&move) return [{ label:"New Layer…", act:()=>setTimeout(()=>edLayerMenu(e), 0) }, d.controller?{ label:"New Trail Layer", off:!!trailKitWhyNot(), act:()=>trailLayerAdd() }:null, { sep:1 }, { label:TRAIL.playing?"Pause":"Play", act:()=>trailPlay() }];
     if(t.id==="trail-stage"&&move){
-      const hit=edStageHit(e), items=[], f0=Math.min(TRAIL.frame, move.total||1)-1; if(hit&&hit.layer){ items.push.apply(items, frameItems(hit.layer, f0).concat([{ sep:1 }], layerItems(hit.layer))); items.push({ sep:1 }); }
+      const hit=edStageHit(e), items=[], f0=Math.min(TRAIL.frame, move.total||1)-1, l=hit&&hit.layer;
+      if(l){ const lk=l.type==="COLLISION_BOX"&&l.kind?edTrails(now).find(x=>{ const k=trailBoxKey(l.kind); return k===x.live.front||k===x.live.back; }):null;
+        items.push({ title:l.name||l.type }, { label:"Properties", act:()=>edSelect({ kind:"layer", id:l.id }) }, lk?{ label:"Trail Settings", act:()=>edSelect({ kind:"trail", entry:lk.i }) }:null);
+        items.push.apply(items, frameItems(l, f0, "drawn"));
+        items.push({ sep:1 }, { label:"Keyframe", sub:frameItems(l, f0, "key") }, { label:"Layer", sub:layerItems(l, true) }, { sep:1 }); }
       else if(now.entry) items.push({ label:"Trail Settings", act:()=>edSelect({ kind:"trail", entry:TRAIL.entry }) }, { sep:1 });
-      items.push({ label:"Play in Game", act:()=>trailLive(false, false) }, { sep:1 });
-      items.push({ title:"Stage" }, { label:"Grid", on:TRAIL.grid, act:()=>trailToggleGrid() }, stageOpen()?{ label:"Rounded Camera Bounds", on:!!TRAIL.roundCam, act:()=>trailToggleRoundCam() }:null, stageOpen()?{ label:"Game Camera Limits", on:!!TRAIL.camLock, act:()=>trailToggleCamLock() }:null, stageOpen()?{ label:"Continue Backdrop", on:!!TRAIL.bgRun, act:()=>trailToggleBgRun() }:null,
-        { label:"Every Frame", on:TRAIL.tiles, act:()=>trailToggleTiles() }, { sep:1 }, { label:TRAIL.playing?"Pause":"Play", act:()=>trailPlay() }, { label:"Sounds", on:!TRAIL.mute, act:()=>{ TRAIL.mute=!TRAIL.mute; } }, { label:"Conditional Sounds", on:!!TRAIL.sndAll, off:!!TRAIL.mute, act:()=>{ TRAIL.sndAll=!TRAIL.sndAll; trailLanes(); if(TRAIL.playing) sndReady(); } },
-        hit?{ label:"Copy Position", hint:Math.round(hit.at[0])+", "+Math.round(hit.at[1]), act:()=>ctxCopy(Math.round(hit.at[0]*100)/100+", "+Math.round(hit.at[1]*100)/100) }:null);
+      items.push({ label:"Play in Game", act:()=>trailLive(false, false) }, { label:TRAIL.playing?"Pause":"Play", act:()=>trailPlay() }, { sep:1 });
+      items.push({ label:"View", sub:[{ label:"Grid", on:TRAIL.grid, act:()=>trailToggleGrid() }, { label:"Every Frame", on:TRAIL.tiles, act:()=>trailToggleTiles() },
+          stageOpen()?{ sep:1 }:null, stageOpen()?{ label:"Rounded Camera Bounds", on:!!TRAIL.roundCam, act:()=>trailToggleRoundCam() }:null, stageOpen()?{ label:"Game Camera Limits", on:!!TRAIL.camLock, act:()=>trailToggleCamLock() }:null, stageOpen()?{ label:"Continue Backdrop", on:!!TRAIL.bgRun, act:()=>trailToggleBgRun() }:null] },
+        { label:"Sound", sub:[{ label:"Sounds", on:!TRAIL.mute, act:()=>{ TRAIL.mute=!TRAIL.mute; } }, { label:"Conditional Sounds", on:!!TRAIL.sndAll, off:!!TRAIL.mute, act:()=>{ TRAIL.sndAll=!TRAIL.sndAll; trailLanes(); if(TRAIL.playing) sndReady(); } }] },
+        hit?{ label:"Copy Stage Point", hint:Math.round(hit.at[0])+", "+Math.round(hit.at[1]), act:()=>ctxCopy(Math.round(hit.at[0]*100)/100+", "+Math.round(hit.at[1]*100)/100) }:null);
       return items;
     }
     const prow=t.closest(".pal-row"), ppair=t.closest(".pal-pair");
@@ -255,7 +288,7 @@
     if(t.closest("#trail-tree")&&d) return [{ label:"New Script…", act:()=>libNew("library/scripts", false) }, { label:"New Entity…", act:()=>entityNew("library/entities", null) }, { label:"New Folder…", act:()=>libNew("library", true) }, { label:"Import…", act:()=>libOp({ op:"import", into:"library" }) }, { sep:1 }, libViewItem()];
     const item=t.closest(".tv-item");
     if(item){ const name=item.dataset.name, has=(d.entries||[]).some(x=>x.move===name);
-      return [{ title:name }, { label:"Open", act:()=>edOpenAnim(TRAIL.entityOpen||TRAIL.home, name) }, d.controller&&!trailKitWhyNot()?{ label:has?"Add another trail layer":"Add a trail layer", act:()=>{ trailPickAnim(name); const wait=()=>{ const n=trailNow(); if(n&&n.name===name&&n.move) trailLayerAdd(); else setTimeout(wait, 120); }; wait(); } }:null, { sep:1 },
+      return [{ title:name }, { label:"Open", act:()=>edOpenAnim(TRAIL.entityOpen||TRAIL.home, name) }, d.controller&&!trailKitWhyNot()?{ label:has?"Add Another Trail Layer":"Add Trail Layer", act:()=>{ trailPickAnim(name); const wait=()=>{ const n=trailNow(); if(n&&n.name===name&&n.move) trailLayerAdd(); else setTimeout(wait, 120); }; wait(); } }:null, { sep:1 },
         { label:"New Animation…", act:()=>animOp("new") }, { label:"Duplicate…", act:()=>animOp("duplicate", name) }, { label:"Rename…", act:()=>animOp("rename", name) }, { label:"Delete…", danger:true, act:()=>animOp("delete", name) }, { sep:1 }, { label:"Copy Name", act:()=>ctxCopy(name) }]; }
     if(t.closest("#trail-lib")&&d) return [{ label:"New Animation…", act:()=>animOp("new") }];
     const row=t.closest("#trail-vars tr[data-name]");
@@ -1616,6 +1649,9 @@ void main(){
       &&(el.classList.contains("float")||el.parentNode.classList.contains("dk-zone"));
     let svg=el.querySelector(":scope>.dk-cut");
     if(!on){ if(el.classList.contains("cut")){ el.classList.remove("cut"); el.style.removeProperty("mask-image"); el.style.removeProperty("-webkit-mask-image"); el._cut=null; } el._maskWant=null; if(svg) svg.remove(); return; }
+    // (while a resize is held or its panels spring back, the mask on stretches with the panel: a new one each frame was
+    // drawn as no panel at all until it decoded, so the panels blinked out for the whole drag. it is drawn anew once they settle)
+    if(DK.squeeze&&el.classList.contains("cut")) return;
     const w=el.offsetWidth, h=el.offsetHeight, b=bar.offsetHeight, R=parseFloat(getComputedStyle(el).borderTopLeftRadius)||12, f=7; let t=0;
     Array.from(bar.children).forEach(c=>{ if(!c.classList.contains("spacer")&&c.offsetWidth) t=Math.max(t, c.offsetLeft+c.offsetWidth); });
     t=Math.ceil(t+6);
@@ -1661,7 +1697,7 @@ void main(){
   }
   // a resize begins: the handle is held, and the panels it moves are the ones that give
   function dkgHold(g){
-    DKG.held=true; DKG.gap=g.el||DKG.gap; DKG.lx=null; DKG.ly=null; const s=dkState(), sq=[];
+    DKG.held=true; DK.squeeze=true; DKG.gap=g.el||DKG.gap; DKG.lx=null; DKG.ly=null; const s=dkState(), sq=[];
     const add=(id, axis, sign, end)=>{ const el=DK.els[id]; if(el) sq.push({ el:el, axis:axis, sign:sign, end:end, w:el.offsetWidth, h:el.offsetHeight, e:{ p:0, v:0 } }); };
     const shown=z=>s.zones[z].filter(id=>!s.hidden[id]&&dkFrontOf(id)===id);
     if(g.kind==="edge"){ const z=g.zone; shown(z).forEach(id=>add(id, z==="bottom"?"y":"x", z==="left"?1:-1, z==="left"?"0%":"100%")); }
@@ -1706,6 +1742,7 @@ void main(){
       q.el.style.setProperty(c0, side); q.el.style.setProperty(c1, side);
       busy=true; return true;
     });
+    const was=DK.squeeze; DK.squeeze=DKG.held||DKG.sq.length>0; if(was&&!DK.squeeze) dkCuts();
     if(busy||DKG.held) dkgRun();
   }
   function dkStart(){               // (once: take hold of the panels, then lay them out)
@@ -1762,7 +1799,7 @@ void main(){
   }
   window.onPeer = function(from, msg){
     if(!msg) return;
-    if(msg.ipc&&!PEER.pane){ ipcSend(msg.ipc); return; }                       // (a panel's window wants the app asked something)
+    if(msg.ipc&&!PEER.pane){ if(String(msg.ipc).indexOf("@@game:view:")!==0) ipcSend(msg.ipc); return; }                       // (a panel's window wants the app asked something)
     if(msg.hello&&!PEER.pane){ PEER.out[from]=true;                           // (a panel's window is up: everything the editor holds goes to it)
       if(TRAIL.data){ peerCall(from, "onTrailView", [TRAIL.data, null]); peerSend(from, { docs:TRAIL.docs||{}, home:1 }); peerTell(from); }
       if(HX.api) peerCall(from, "onTrailApi", [HX.api]); if(HX.game) peerCall(from, "onTrailErrors", [HX.game]); return; }
