@@ -460,7 +460,9 @@ mod win {
     };
     use windows_sys::Win32::Storage::Xps::PrintWindow;
     use windows_sys::Win32::System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION};
+    use windows_sys::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
+        EVENT_OBJECT_SHOW, OBJID_WINDOW, WINEVENT_OUTOFCONTEXT,
         EnumWindows, GetClientRect, GetParent, GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsWindow,
         IsWindowVisible, SetParent, SetWindowLongPtrW, SetWindowPos, ShowWindow, SW_HIDE, GWL_EXSTYLE, GWL_STYLE, GW_OWNER, HWND_TOP, SWP_FRAMECHANGED,
         SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW, WS_CAPTION, WS_CHILD, WS_EX_TOOLWINDOW, WS_MAXIMIZEBOX, WS_MINIMIZEBOX,
@@ -530,6 +532,52 @@ mod win {
         (if child { s | WS_CHILD } else { s | WS_POPUP | WS_VISIBLE }) as isize
     }
 
+    /// the game's window becomes Peptide's child, its frame taken off, and what it was is kept
+    unsafe fn take(game: HWND, me: HWND, place: (f64, f64, f64, f64)) -> Taken {
+        let mut at = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+        GetWindowRect(game, &mut at);
+        let style = GetWindowLongPtrW(game, GWL_STYLE);
+        let ex = GetWindowLongPtrW(game, GWL_EXSTYLE);
+        SetWindowLongPtrW(game, GWL_STYLE, bare(style, true));
+        SetParent(game, me);
+        Taken { game: game as isize, style, ex, at, place, covered: false }
+    }
+
+    // a game that is still starting: Peptide's window and the system's word of windows being shown, until its window is
+    thread_local! { static WAITING: RefCell<Option<(isize, HWINEVENTHOOK)>> = const { RefCell::new(None) }; }
+
+    /// The editor's own game is on its way up: the moment its window is shown it is taken into Peptide's and hidden, so
+    /// that it is never a window of its own on the desktop. `place` shows it, once the match is up.
+    pub fn wait_for_game(window: &tao::window::Window) {
+        let me = window.hwnd();
+        WAITING.with(|w| {
+            let mut w = w.borrow_mut();
+            if w.is_some() || TAKEN.with(|t| t.borrow().is_some()) { return; }
+            // SAFETY: the hook calls `shown` on this thread (the one that owns Peptide's window and runs its messages).
+            let hook = unsafe { SetWinEventHook(EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW, null_mut(), Some(shown), 0, 0, WINEVENT_OUTOFCONTEXT) };
+            if !hook.is_null() { *w = Some((me, hook)); }
+        });
+    }
+    fn wait_end() {
+        WAITING.with(|w| { if let Some((_, hook)) = w.borrow_mut().take() { unsafe { UnhookWinEvent(hook); } } });
+    }
+    unsafe extern "system" fn shown(_hook: HWINEVENTHOOK, _event: u32, hwnd: HWND, object: i32, child: i32, _thread: u32, _time: u32) {
+        if object != OBJID_WINDOW || child != 0 || hwnd.is_null() { return; }
+        let Some(me) = WAITING.with(|w| w.borrow().as_ref().map(|w| w.0)) else { return };
+        // a main window (shown, owned by no other, in no other) of a program that runs from the game's folder
+        if IsWindowVisible(hwnd) == 0 || !GetWindow(hwnd, GW_OWNER).is_null() || !GetParent(hwnd).is_null() { return; }
+        let under = crate::platform::fraymakers_root_or_default().display().to_string().to_lowercase();
+        if under.is_empty() || !program_of(hwnd).is_some_and(|p| p.starts_with(&under)) { return; }
+        let place = PLACE.lock().map(|p| *p).unwrap_or((0.0, 0.0, 0.0, 0.0));
+        TAKEN.with(|t| {
+            let mut t = t.borrow_mut();
+            if t.is_some() { return; }
+            ShowWindow(hwnd, SW_HIDE);
+            *t = Some(take(hwnd, me as HWND, place));
+        });
+        wait_end();
+    }
+
     /// put the game's window at this place in Peptide's (in the page's own units, from its top left). called again, it
     /// moves. true once the game's window is there.
     ///
@@ -548,13 +596,8 @@ mod win {
                 if t.as_ref().is_some_and(|k| IsWindow(k.game as HWND) == 0) { *t = None; CAPTURING.store(0, Ordering::SeqCst); }       // (the game went: nothing to give back)
                 if t.is_none() {
                     let Some(game) = game_window() else { return false };
-                    let mut at = RECT { left: 0, top: 0, right: 0, bottom: 0 };
-                    GetWindowRect(game, &mut at);
-                    let style = GetWindowLongPtrW(game, GWL_STYLE);
-                    let ex = GetWindowLongPtrW(game, GWL_EXSTYLE);
-                    SetWindowLongPtrW(game, GWL_STYLE, bare(style, true));
-                    SetParent(game, me);
-                    *t = Some(Taken { game: game as isize, style, ex, at, place: (x, y, w, h), covered: false });
+                    *t = Some(take(game, me, (x, y, w, h)));
+                    wait_end();
                 }
                 let Some(k) = t.as_mut() else { return false };
                 k.place = (x, y, w, h);
@@ -684,6 +727,7 @@ mod win {
     /// the editor's own game leaves the page and is not shown: its window is kept, hidden, until it is placed again
     pub fn stow() {
         CAPTURING.store(0, Ordering::SeqCst);
+        wait_end();
         if let Ok(mut c) = CAPTURED.lock() { *c = None; }
         TAKEN.with(|t| {
             let t = t.borrow();
@@ -695,6 +739,7 @@ mod win {
 
     pub fn hide() {
         CAPTURING.store(0, Ordering::SeqCst);
+        wait_end();
         if let Ok(mut c) = CAPTURED.lock() { *c = None; }
         TAKEN.with(|t| {
             let Some(k) = t.borrow_mut().take() else { return };
