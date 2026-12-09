@@ -459,10 +459,12 @@ mod win {
         BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS,
     };
     use windows_sys::Win32::Storage::Xps::PrintWindow;
-    use windows_sys::Win32::System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION};
+    use windows_sys::Win32::System::SystemInformation::GetTickCount;
+    use windows_sys::Win32::System::Threading::{GetCurrentThreadId, OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION};
     use windows_sys::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
+    use std::sync::atomic::AtomicU32;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        EVENT_OBJECT_SHOW, OBJID_WINDOW, WINEVENT_OUTOFCONTEXT,
+        EVENT_OBJECT_CREATE, EVENT_OBJECT_SHOW, OBJID_WINDOW, WINEVENT_OUTOFCONTEXT, SWP_NOSIZE, DispatchMessageW, GetForegroundWindow, GetMessageW, GW_HWNDPREV, PostThreadMessageW, MSG, SW_SHOWNOACTIVATE, WM_QUIT,
         EnumWindows, GetClientRect, GetParent, GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsWindow,
         IsWindowVisible, SetParent, SetWindowLongPtrW, SetWindowPos, ShowWindow, SW_HIDE, GWL_EXSTYLE, GWL_STYLE, GW_OWNER, HWND_TOP, SWP_FRAMECHANGED,
         SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW, WS_CAPTION, WS_CHILD, WS_EX_TOOLWINDOW, WS_MAXIMIZEBOX, WS_MINIMIZEBOX,
@@ -543,39 +545,98 @@ mod win {
         Taken { game: game as isize, style, ex, at, place, covered: false }
     }
 
-    // a game that is still starting: Peptide's window and the system's word of windows being shown, until its window is
-    thread_local! { static WAITING: RefCell<Option<(isize, HWINEVENTHOOK)>> = const { RefCell::new(None) }; }
+    // a game that is still starting is waited for on a thread of its own, which does nothing else: the system's word of a
+    // window being made or shown is acted on within a millisecond or so, where Peptide's own thread (busy with the page)
+    // would let the window stand on the desktop until it got to it.
+    /// the waiting thread (0 for none)
+    static WAITING: AtomicU32 = AtomicU32::new(0);
+    /// the windows of the game met as they were made, each with what it was (extended style, place)
+    static MADE: Mutex<Vec<(isize, isize, RECT)>> = Mutex::new(Vec::new());
+    /// the window the game showed, hidden as it was, for `place` to take (0 for none)
+    static FOUND: AtomicIsize = AtomicIsize::new(0);
+    /// Peptide's own window, for the waiting thread
+    static ME: AtomicIsize = AtomicIsize::new(0);
+    /// far off every screen: where a window of the starting game is kept until it is taken
+    const AWAY: i32 = -32000;
+    fn debug() -> bool { std::env::var_os("PEPTIDE_GAME_VIEW_DEBUG").is_some() }
 
-    /// The editor's own game is on its way up: the moment its window is shown it is taken into Peptide's and hidden, so
-    /// that it is never a window of its own on the desktop. `place` shows it, once the match is up.
+    /// The editor's own game is on its way up: each window it makes is put off the screen and off the taskbar as it is
+    /// made, and the one it shows is hidden at once, so that it is never a window of its own on the desktop. `place`
+    /// takes it into Peptide's and shows it, once the match is up.
     pub fn wait_for_game(window: &tao::window::Window) {
-        let me = window.hwnd();
-        WAITING.with(|w| {
-            let mut w = w.borrow_mut();
-            if w.is_some() || TAKEN.with(|t| t.borrow().is_some()) { return; }
-            // SAFETY: the hook calls `shown` on this thread (the one that owns Peptide's window and runs its messages).
-            let hook = unsafe { SetWinEventHook(EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW, null_mut(), Some(shown), 0, 0, WINEVENT_OUTOFCONTEXT) };
-            if !hook.is_null() { *w = Some((me, hook)); }
+        if WAITING.load(Ordering::SeqCst) != 0 || FOUND.load(Ordering::SeqCst) != 0 || TAKEN.with(|t| t.borrow().is_some()) { return; }
+        ME.store(window.hwnd(), Ordering::SeqCst);
+        let (said, hear) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            // SAFETY: the hook calls `met` on this thread, which runs its messages until it is told to stop.
+            unsafe {
+                let hook = SetWinEventHook(EVENT_OBJECT_CREATE, EVENT_OBJECT_SHOW, null_mut(), Some(met), 0, 0, WINEVENT_OUTOFCONTEXT);
+                let _ = said.send(if hook.is_null() { 0 } else { GetCurrentThreadId() });
+                if hook.is_null() { return; }
+                let mut msg: MSG = std::mem::zeroed();
+                while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 { DispatchMessageW(&msg); }
+                UnhookWinEvent(hook);
+            }
         });
+        if let Ok(thread) = hear.recv() { WAITING.store(thread, Ordering::SeqCst); }
     }
     fn wait_end() {
-        WAITING.with(|w| { if let Some((_, hook)) = w.borrow_mut().take() { unsafe { UnhookWinEvent(hook); } } });
+        let thread = WAITING.swap(0, Ordering::SeqCst);
+        // SAFETY: a message posted to a thread by its id; one that has gone is not there to take it.
+        if thread != 0 { unsafe { PostThreadMessageW(thread, WM_QUIT, 0, 0); } }
     }
-    unsafe extern "system" fn shown(_hook: HWINEVENTHOOK, _event: u32, hwnd: HWND, object: i32, child: i32, _thread: u32, _time: u32) {
-        if object != OBJID_WINDOW || child != 0 || hwnd.is_null() { return; }
-        let Some(me) = WAITING.with(|w| w.borrow().as_ref().map(|w| w.0)) else { return };
-        // a main window (shown, owned by no other, in no other) of a program that runs from the game's folder
-        if IsWindowVisible(hwnd) == 0 || !GetWindow(hwnd, GW_OWNER).is_null() || !GetParent(hwnd).is_null() { return; }
+    fn made(hwnd: HWND) -> Option<(isize, isize, RECT)> { MADE.lock().ok()?.iter().find(|k| k.0 == hwnd as isize).copied() }
+    /// the windows met as they were made go back to what they were (all but `kept`, the one taken), and are forgotten
+    unsafe fn made_end(kept: HWND) {
+        let all = MADE.lock().map(|mut m| std::mem::take(&mut *m)).unwrap_or_default();
+        for (hwnd, ex, at) in all {
+            let hwnd = hwnd as HWND;
+            if hwnd == kept || IsWindow(hwnd) == 0 { continue; }
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex);
+            SetWindowPos(hwnd, null_mut(), at.left, at.top, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+    }
+    unsafe extern "system" fn met(_hook: HWINEVENTHOOK, event: u32, hwnd: HWND, object: i32, child: i32, _thread: u32, time: u32) {
+        if object != OBJID_WINDOW || child != 0 || hwnd.is_null() || (event != EVENT_OBJECT_CREATE && event != EVENT_OBJECT_SHOW) { return; }
+        if FOUND.load(Ordering::SeqCst) != 0 { return; }
+        // a window of its own (owned by no other, in no other) of a program that runs from the game's folder
+        if !GetWindow(hwnd, GW_OWNER).is_null() || !GetParent(hwnd).is_null() { return; }
         let under = crate::platform::fraymakers_root_or_default().display().to_string().to_lowercase();
         if under.is_empty() || !program_of(hwnd).is_some_and(|p| p.starts_with(&under)) { return; }
-        let place = PLACE.lock().map(|p| *p).unwrap_or((0.0, 0.0, 0.0, 0.0));
-        TAKEN.with(|t| {
-            let mut t = t.borrow_mut();
-            if t.is_some() { return; }
-            ShowWindow(hwnd, SW_HIDE);
-            *t = Some(take(hwnd, me as HWND, place));
+        if debug() { eprintln!("game view: window {:x} {} {} ms ago, visible: {}", hwnd as usize, if event == EVENT_OBJECT_CREATE { "made" } else { "shown" }, GetTickCount().wrapping_sub(time), IsWindowVisible(hwnd) != 0); }
+        // (a change to a window is made by the thread that owns it, and a game starting up may not get to it for a while:
+        // each is asked for from a thread of its own, so this one is free to hear of the next window)
+        let mut at = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+        GetWindowRect(hwnd, &mut at);
+        // (the small windows a game keeps to itself are left alone)
+        if at.right - at.left < 200 || at.bottom - at.top < 150 { return; }
+        let window = hwnd as isize;
+        if made(hwnd).is_none() {
+            let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+            if let Ok(mut m) = MADE.lock() { m.push((window, ex, at)); }
+            std::thread::spawn(move || {
+                SetWindowPos(window as HWND, null_mut(), AWAY, AWAY, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+                SetWindowLongPtrW(window as HWND, GWL_EXSTYLE, ex | WS_EX_TOOLWINDOW as isize);
+                if debug() { eprintln!("game view: window {window:x} put away, {} ms after it was made", GetTickCount().wrapping_sub(time)); }
+            });
+        }
+        if IsWindowVisible(hwnd) == 0 { return; }
+        if debug() {
+            let me = ME.load(Ordering::SeqCst) as HWND;
+            let mut over = false; let mut w = GetWindow(me, GW_HWNDPREV); while !w.is_null() { if w == hwnd { over = true; } w = GetWindow(w, GW_HWNDPREV); }
+            eprintln!("game view: window {window:x} shown at {},{} {}x{}, in front: {}, over Peptide: {over}", at.left, at.top, at.right - at.left, at.bottom - at.top, GetForegroundWindow() == hwnd);
+        }
+        FOUND.store(window, Ordering::SeqCst);
+        std::thread::spawn(move || {
+            ShowWindow(window as HWND, SW_HIDE);
+            if debug() { eprintln!("game view: window {window:x} hidden, {} ms after it was shown", GetTickCount().wrapping_sub(time)); }
         });
         wait_end();
+    }
+    /// the game's window to take: the one it showed while it was waited for, else the one it has up now
+    unsafe fn game_to_take() -> Option<HWND> {
+        let found = FOUND.swap(0, Ordering::SeqCst) as HWND;
+        if !found.is_null() && IsWindow(found) != 0 { Some(found) } else { game_window() }
     }
 
     /// put the game's window at this place in Peptide's (in the page's own units, from its top left). called again, it
@@ -595,9 +656,14 @@ mod win {
             unsafe {
                 if t.as_ref().is_some_and(|k| IsWindow(k.game as HWND) == 0) { *t = None; CAPTURING.store(0, Ordering::SeqCst); }       // (the game went: nothing to give back)
                 if t.is_none() {
-                    let Some(game) = game_window() else { return false };
-                    *t = Some(take(game, me, (x, y, w, h)));
+                    let Some(game) = game_to_take() else { return false };
+                    let mut k = take(game, me, (x, y, w, h));
+                    // (what it was before it was put away)
+                    if let Some(was) = made(game) { k.ex = was.1; k.at = was.2; SetWindowLongPtrW(game, GWL_EXSTYLE, was.1); }
+                    *t = Some(k);
+                    made_end(game);
                     wait_end();
+                    if debug() { eprintln!("game view: window {:x} taken, Peptide in front: {}", game as usize, GetForegroundWindow() == me); }
                 }
                 let Some(k) = t.as_mut() else { return false };
                 k.place = (x, y, w, h);
@@ -727,7 +793,7 @@ mod win {
     /// the editor's own game leaves the page and is not shown: its window is kept, hidden, until it is placed again
     pub fn stow() {
         CAPTURING.store(0, Ordering::SeqCst);
-        wait_end();
+        // (a game still starting is still waited for: its window is taken and kept hidden when it comes)
         if let Ok(mut c) = CAPTURED.lock() { *c = None; }
         TAKEN.with(|t| {
             let t = t.borrow();
@@ -740,6 +806,13 @@ mod win {
     pub fn hide() {
         CAPTURING.store(0, Ordering::SeqCst);
         wait_end();
+        // SAFETY: as in `place`.
+        unsafe {
+            made_end(null_mut());
+            // (a window hidden as it came up and never taken is the game's own again)
+            let found = FOUND.swap(0, Ordering::SeqCst) as HWND;
+            if !found.is_null() && IsWindow(found) != 0 { ShowWindow(found, SW_SHOWNOACTIVATE); }
+        }
         if let Ok(mut c) = CAPTURED.lock() { *c = None; }
         TAKEN.with(|t| {
             let Some(k) = t.borrow_mut().take() else { return };
