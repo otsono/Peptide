@@ -350,7 +350,7 @@ the home screen's corner, and the connection sits over the test page's side. the
   at `peptidelens://cover/<n>`. off, the game keeps to its own window. on macOS the game's own
   window is made see-through and click-through while the view is on (`PEPTIDE_FRAMETAP_HIDE`),
   so the game shows only inside Peptide.
-  the editor's stage has a second way to show the open animation beside Draft (macOS):
+  the editor's stage has a second way to show the open animation beside Draft (macOS and Windows):
   Live plays it for real in the editor's own game, over and over, the project as it is on
   disk with the game's physics on and a second fighter stood in front to be
   hit, and the game's picture takes the stage over (`trail_engine::live_start`, the same
@@ -358,6 +358,8 @@ the home screen's corner, and the connection sits over the test page's side. the
   one long floor with the editor's grid as its backdrop, the two fighters coming in side by
   side and the camera kept close on them. a move the ground will not start is tried from the
   air, and one the game starts neither way is said so.
+  on Windows the game's own window is laid over the stage once it is up, is hidden when the stage
+  goes back to Draft, and the game is ended when Peptide closes.
   on macOS the game's picture lies under the page (the page is see-through there, the window's own
   colour behind the rest), so it takes the whole stage and the stage's trays float over it. the
   trays are faint until the mouse nears them.

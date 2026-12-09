@@ -988,9 +988,20 @@
     $("opt-remember-picks").checked=!!c.remember;
     fillPicks();
     showQuickSummary();
+    testWant();
   };
+  // Start Match from an open project: that project is player 1 (the listed one that is the same file, else itself as
+  // one browsed for), whichever of the two answers that fill the picks comes last
+  let launchProjectsRead=false;
+  function testWant(){
+    const want=TEST.want; if(!want||!launchProjectsRead) return;
+    const tail=x=>String(x).replace(/\\/g, "/").split("/").slice(-2).join("/"), all=launchProjects.concat(browsedProjects);
+    const is=all.find(x=>x.project===want)||all.find(x=>tail(x.project)===tail(want));
+    if(!is) browsedProjects.push({char:projectChar(want), project:want});
+    fillPicks(Object.assign(currentPicks(), {p1:is?is.project:want})); showQuickSummary();
+  }
   window.onProjects=function(list){ launchProjects=(list||[]).map(p=>({char:p.char, project:p.project||p.path})); fillPicks(currentPicks()); showQuickSummary();
-    if(TEST.want){ const sel=$("pick-p1"), want=TEST.want; TEST.want=null; if(sel&&[].some.call(sel.options, o=>o.value===want)){ sel.value=want; pickChanged("p1"); } } };
+    launchProjectsRead=true; testWant(); };
 
   // start the picked match: the console takes over while Fraymakers boots into it
   function startMatch(){
@@ -1624,7 +1635,7 @@
     setStatus(false);
     setTimeout(()=>{ const i=$("input"); if(i) i.focus(); }, 50);
   }
-  function closeLaunchModal(){ launchOverlay.classList.remove("show"); }
+  function closeLaunchModal(){ launchOverlay.classList.remove("show"); TEST.want=null; }
   launchOverlay.addEventListener("click",(e)=>{ if(e.target===launchOverlay) closeLaunchModal(); });
 
 
