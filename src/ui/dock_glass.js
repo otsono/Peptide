@@ -288,7 +288,7 @@
   // what went wrong is said where it cannot be missed, as well as in the bar
   function trailFail(t){ trailStatus(t); toast(t, "err"); }
   function trailEsc(t){ return String(t==null?"":t).replace(/[&<>]/g, c=>({"&":"&amp;","<":"&lt;",">":"&gt;"}[c])); }
-  window.onTrailViewError = function(msg){ TRAIL.afterSave=null; TRAIL.saving=null; TRAIL.liveAfter=false; TRAIL.clipThen=null; TRAIL.clipSel=null; trailFail("error: "+msg); };
+  window.onTrailViewError = function(msg){ TRAIL.newWait=false; TRAIL.afterSave=null; TRAIL.saving=null; TRAIL.liveAfter=false; TRAIL.clipThen=null; TRAIL.clipSel=null; trailFail("error: "+msg); };
   window.onTrailView = function(data, how){
     const keep=how&&how.keep&&TRAIL.data&&TRAIL.data.path===data.path, n=(data.entries||[]).length;
     const pending0=keep&&!how.saved?trailAddedNow():[];      // (trails added here, still unsaved, go back on the end of what was read)
@@ -317,7 +317,8 @@
       trailCodeFill(); trailDraw();
       if(!keep||(how&&how.saved)) histStart(); else histMark();
       if(!keep){ const now=trailNow(); if(!now||!now.name) edOpenLast(TRAIL.home); else { TRAIL.originWant=true; TRAIL.panX=TRAIL.panY=0; zoomSet("stage", 100); } }
-      { const now=trailNow(); if(!now||!now.name||now.move) trailGoRead(false); }      // (the editor goes on screen once the animation it opens at is read too)
+      { const now=trailNow(); if(!now||!now.name||now.move) trailGoRead(false); }
+      if(TRAIL.newWait&&!keep){ TRAIL.newWait=false; screenGo("trail"); }      // (the editor goes on screen once the animation it opens at is read too)
       if(!keep){ try{ if(recHas(data.path)) appAsk("Recover Unsaved Changes?", "Unsaved edits from an earlier session were found.", [{ label:"Discard", quiet:true, act:()=>recClear(data.path) }, { label:"Recover", primary:true, act:()=>recRestore(data.path) }]); }catch(x){} }
       if(TRAIL.liveAfter){ TRAIL.liveAfter=false; trailLive(true, true); }      // (an export: if a game session is running, it plays this animation from the new package)
       else if(how&&how.saved&&TRAIL.liveOn){ TRAIL.retuned=true; trailLiveGo(); }      // (saved while Live: the game reads the project again and plays the move as it now is)

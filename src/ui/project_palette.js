@@ -891,7 +891,11 @@
   }
   function histGo(to){
     if(PEER.pane){ if(!window.__peerQuiet) peerCall("main", to<0?"histUndo":"histRedo", []); return; }
-    const d=TRAIL.data, at=HIST.at+to; if(!d||at<0||at>=HIST.stack.length) return; HIST.at=at; const snap=JSON.parse(HIST.stack[at]), fl=flipTake($("trail-lanes"));
+    const d=TRAIL.data, at=HIST.at+to; if(!d||at<0||at>=HIST.stack.length) return; HIST.at=at; histApply(JSON.parse(HIST.stack[at]));
+  }
+  // the project as one step of the history has it: the files' own values with that step's changes over them
+  function histApply(snap){
+    const d=TRAIL.data, fl=flipTake($("trail-lanes"));
     edTake(snap.ops); edShapesTake(snap.shapes||{}); ED.tops=snap.tops||{};
     // (trails added here and not yet saved are entries past the files' own: they come and go with their text)
     const own=d.entries.filter(e=>!e.added).length; d.entries.length=own; TRAIL.edits={};
@@ -916,7 +920,8 @@
   // ── NOTHING IS LOST WITHOUT ASKING. opening another project, reading the files again or closing the app with changes
   // not yet saved asks first: save them, drop them, or stay
   function appDirty(){ return !!TRAIL.data&&((Object.keys(TRAIL.edits||{}).length+Object.keys(ED.ops||{}).length+Object.keys(ED.shapes||{}).length+Object.keys(ED.tops||{}).length)>0||trailCodeDirty()); }
-  function appDiscardEdits(){ TRAIL.edits={}; ED.ops={}; ED.tops={}; ED.shapes={}; ED.orig={}; if(TRAIL.data){ recClear(TRAIL.data.path); trailCodeFill(); } }
+  function appDiscardEdits(){      // (what is on screen goes back to what the files hold, so nothing dropped is still shown)
+    if(!TRAIL.data) return; histApply({ edits:{}, ops:{}, shapes:{}, tops:{} }); ED.orig={}; recClear(TRAIL.data.path); histStart(); }
   // (kept with the app's other preferences, on disk: the page has no storage of its own)
   function REC_KEY(path){ return "peptide.recovery:"+path; }
   function recHas(path){ const v=prefGet(REC_KEY(path)); return !!v&&v!=="null"; }
@@ -1010,7 +1015,7 @@
     add("Go To", "Import from SSF2", ()=>screenGo("convert"));
     add("Go To", "Stage Preview", ()=>{ screenGo("stage"); if(!STAGE.loaded) ipcSend("@@stage:open"); });
     add("Project", "Open Project…", ()=>homeOpen());
-    add("Project", "New Project…", ()=>homeNew());
+    NEW_KINDS.forEach(k=>add("Project", "New "+k[1]+"…", ()=>homeNewKind(k[0])));
     recentList().filter(x=>!d||x!==d.path).slice(0, 6).forEach(path=>add("Project", "Open "+String(path).split(/[\\/]/).pop().replace(/\.fraytools$/i, ""), ()=>homeRecent(path)));
     if(d){
       add("Project", "Save", ()=>appAct("save"), k+"S"); add("Project", "Export", ()=>appAct("export"), k+"E");
@@ -1152,7 +1157,17 @@
   function recentList(){ try{ return JSON.parse(prefGet("peptide.recent")||"[]").filter(x=>typeof x==="string"); }catch(x){ return []; } }
   function recentAdd(path){ if(!path) return; try{ prefSet("peptide.recent", JSON.stringify([path].concat(recentList().filter(x=>x!==path)).slice(0, 8))); }catch(x){} }
   function homeOpen(){ appGuard(()=>{ screenGo("trail"); ipcSend("@@trail:open"); }); }
-  function homeNew(){ appGuard(()=>appPrompt("New Project", "my_fighter", "Create", name=>{ if(!name.trim()) return; screenGo("trail"); ipcSend("@@trail:new:"+JSON.stringify({ name:name.trim() })); })); }
+  // a new project is one of the official templates, named and put where the user picks (the window opens on it once it is read)
+  const NEW_KINDS=[["character","Character","my_fighter"], ["stage","Stage","my_stage"], ["assist","Assist","my_assist"], ["music","Music","my_music"]];
+  function homeNew(at){
+    const r=at&&at.getBoundingClientRect?at.getBoundingClientRect():null, where=r?{ clientX:r.left, clientY:r.bottom+4 }:{ clientX:window.innerWidth/2-95, clientY:window.innerHeight/3 };
+    setTimeout(()=>ctxOpen(where, [{ title:"New Project" }].concat(NEW_KINDS.map(k=>({ label:k[1]+"…", act:()=>homeNewKind(k[0]) })))), 0);
+  }
+  function homeNewKind(kind){
+    const k=NEW_KINDS.find(x=>x[0]===kind)||NEW_KINDS[0];
+    appGuard(()=>appPrompt("New "+k[1], k[2], "Create", name=>{ if(!name.trim()) return; TRAIL.newWait=true; ipcSend("@@trail:new:"+JSON.stringify({ kind:k[0], name:name.trim() })); }));
+  }
+  window.onTrailNewCancel = function(){ TRAIL.newWait=false; };
   // a project opened from home: the screen changes once the editor has it to show, so the card grows into the editor as it
   // will look, not into an empty one (a slow read goes there anyway, saying it is reading)
   function homeRecent(path){ const d=TRAIL.data; if(d&&d.path===path){ screenGo("trail"); return; } appGuard(()=>{
