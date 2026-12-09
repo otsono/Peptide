@@ -173,7 +173,7 @@ pub(super) fn engine_params_json(engine: &str) -> Result<String, String> {
     let cfg = crate::config::Config::load();
     match engine {
         "ssf2" => {
-            let app = cfg.ssf2_app().ok_or_else(|| "SSF2 app not configured (Setup → SSF2 path)".to_string())?;
+            let app = cfg.ssf2_app().ok_or_else(|| "SSF2 wasn't found. Set the SSF2 path in Settings.".to_string())?;
             let swf = [app.join("Contents/Resources/SSF2.swf"), app.join("SSF2.swf"), app.clone()]
                 .into_iter().find(|p| p.is_file())
                 .ok_or_else(|| format!("SSF2.swf not found under {}", app.display()))?;
@@ -190,7 +190,7 @@ pub(super) fn engine_params_json(engine: &str) -> Result<String, String> {
             }).to_string())
         }
         "fraymakers" => {
-            let root = cfg.fraymakers_root().ok_or_else(|| "Fraymakers not configured (Setup → Fraymakers path)".to_string())?;
+            let root = cfg.fraymakers_root().ok_or_else(|| "Fraymakers wasn't found. Set the Fraymakers folder in Settings.".to_string())?;
             let hlboot = crate::config::Config::load().boot_file(&root);
             let fm = fm_engine(&hlboot)
                 .ok_or_else(|| format!("could not read parallax params from {}", hlboot.display()))?;
