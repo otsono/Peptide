@@ -1241,7 +1241,7 @@
         for(let i=i0;i<=i1;i++) for(let j=j0;j<=j1;j++) pose(b.move, f, z, bx+i*lx, by+j*ly); };
     } else { const b=sp.b, bw=b.x1-b.x0, bh=b.y1-b.y0;
       let Z=Math.min(W*0.9/bw, H*0.86/bh); if(Z>=2) Z=Math.floor(Z); ctx.imageSmoothingEnabled=Z<1;
-      const ox=(W-bw*Z)/2-b.x0*Z, oy=H-H*0.07-b.y1*Z;
+      const snap=n=>Math.round(n*dpr)/dpr, ox=snap((W-bw*Z)/2-b.x0*Z), oy=snap(H-H*0.07-b.y1*Z);
       draw=f=>{ ctx.setTransform(1,0,0,1,0,0); ctx.clearRect(0, 0, cv.width, cv.height); pose(sp.move, f, Z, ox, oy); ctx.globalAlpha=1; }; }
     let last=-1; const t0=performance.now(), loop=Math.max(sp.move.total, ...Object.values(sp.bgs||{}).map(m=>m.total||1));
     if(still||!MOTION_OK()){ draw(0); return; }
@@ -1323,7 +1323,8 @@
       fi=document.createElement("div"); fi.className="hh-fighter"; fi.setAttribute("aria-hidden", "true"); fi.innerHTML="<i class='sh'></i><canvas></canvas>"; hero.appendChild(fi);
       now=document.createElement("div"); now.className="hh-now"; hero.querySelector(".home-title").appendChild(now);
       hero.addEventListener("pointermove", e=>{ if(!MOTION_OK()) return; const r=hero.getBoundingClientRect(), u=(e.clientX-r.left)/r.width-.5, v=(e.clientY-r.top)/r.height-.5;      // (the stage drifts less than the fighter: depth)
-        st.style.translate=(u*-18).toFixed(1)+"px "+(v*-10).toFixed(1)+"px"; fi.style.translate=(u*-36).toFixed(1)+"px "+(v*-12).toFixed(1)+"px"; });
+        const px=n=>Math.round(n*devicePixelRatio)/devicePixelRatio+"px";      // (whole device pixels: the fighter is pixel art)
+        st.style.translate=px(u*-18)+" "+px(v*-10); fi.style.translate=px(u*-36)+" "+px(v*-12); });
       hero.addEventListener("pointerleave", ()=>{ st.style.translate=""; fi.style.translate=""; }); }
     const show=(box, path, cls)=>{ if(box.dataset.path===(path||"")) return; box.dataset.path=path||""; hero.classList.remove(cls); if(!path) return;
       spriteGet(path, sp=>{ if(!sp||box.dataset.path!==path) return; spritePlay(box.querySelector("canvas"), sp); hero.classList.add(cls); }); };
@@ -1525,7 +1526,7 @@
   window.onTrailLine=function(json){ let r=null; try{ r=JSON.parse(json); }catch(x){ return; }
     const ev=/^e(@|\s)/.test(r.ask), out=(r.out||[]).filter(l=>!/^(I:OK|U:OK)/.test(l)&&(ev||!/^E:/.test(l))&&l.trim()), text=out.join("\n"), at=text.indexOf("HITS:");
     if(/^hits\b/.test(r.ask)){ liveHitsDone(); const h=at>=0?hitsParse(text.slice(at)):null; if(h){ liveHitsShow(h); return; } }
-    liveConAdd(/(^|\n)(E:ERR|ERR:|SCRIPTERR)/.test(text)?"err":"game", text||"No answer"); };
+    liveConAdd(/(^|\n)(E:ERR|ERR:|SCRIPTERR)/.test(text)?"err":"game", text.replace(/^E:/gm, "")||"No answer"); };
   function liveLoop(){ TRAIL.livePlay=!TRAIL.livePlay; if(!TRAIL.livePlay) liveFocus(false); ipcSend("@@trail:live-play:"+(TRAIL.livePlay?1:0)); liveStrip(); }
   document.addEventListener("pointerdown", e=>{ if(!TRAIL.liveOn){ return; } if(e.target===$("trail-stage")&&e.button===0){ e.stopPropagation(); e.preventDefault(); liveFocus(true); } else if(LIVE.focus) liveFocus(false); }, true);
   window.addEventListener("keydown", e=>{ if(!LIVE.focus) return; e.preventDefault(); e.stopImmediatePropagation(); if(e.code==="Escape"){ liveFocus(false); return; } if(LIVE_MAP[e.code]){ LIVE.keys[e.code]=1; liveSend(); } }, true);

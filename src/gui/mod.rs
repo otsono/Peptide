@@ -756,6 +756,9 @@ mod ipc;
 mod preview;
 
 use boot::*;
+// (the overlay sets the same Linux environment before its own window opens)
+#[cfg(target_os = "linux")]
+pub(crate) use boot::apply_default_linux_env_vars;
 use ipc::*;
 use preview::*;
 pub use ipc::{open_link_at_start, LINK_SCHEME};
