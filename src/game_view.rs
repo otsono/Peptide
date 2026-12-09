@@ -455,16 +455,17 @@ mod win {
     use windows_sys::Win32::Foundation::{CloseHandle, BOOL, HWND, LPARAM, POINT, RECT};
     use windows_sys::Win32::Graphics::Dwm::DwmFlush;
     use windows_sys::Win32::Graphics::Gdi::{
-        ClientToScreen, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, ReleaseDC, SelectObject, BITMAPINFO,
+        ClientToScreen, CombineRgn, CreateRectRgn, SetWindowRgn, RGN_DIFF, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, ReleaseDC, SelectObject, BITMAPINFO,
         BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS,
     };
     use windows_sys::Win32::Storage::Xps::PrintWindow;
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS};
     use windows_sys::Win32::System::SystemInformation::GetTickCount;
     use windows_sys::Win32::System::Threading::{GetCurrentThreadId, OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION};
     use windows_sys::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
     use std::sync::atomic::AtomicU32;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        EVENT_OBJECT_CREATE, EVENT_OBJECT_SHOW, OBJID_WINDOW, WINEVENT_OUTOFCONTEXT, SWP_NOSIZE, DispatchMessageW, GetForegroundWindow, GetMessageW, GW_HWNDPREV, PostThreadMessageW, MSG, SW_SHOWNOACTIVATE, WM_QUIT,
+        EVENT_OBJECT_CREATE, EVENT_OBJECT_SHOW, OBJID_WINDOW, WINEVENT_OUTOFCONTEXT, SWP_NOSIZE, DispatchMessageW, GetForegroundWindow, GetMessageW, GW_HWNDPREV, GW_CHILD, GW_HWNDNEXT, PostThreadMessageW, MSG, SW_SHOWNOACTIVATE, WM_QUIT,
         EnumWindows, GetClientRect, GetParent, GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsWindow,
         IsWindowVisible, SetParent, SetWindowLongPtrW, SetWindowPos, ShowWindow, SW_HIDE, GWL_EXSTYLE, GWL_STYLE, GW_OWNER, HWND_TOP, SWP_FRAMECHANGED,
         SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW, WS_CAPTION, WS_CHILD, WS_EX_TOOLWINDOW, WS_MAXIMIZEBOX, WS_MINIMIZEBOX,
@@ -500,20 +501,60 @@ mod win {
         (ok != 0).then(|| String::from_utf16_lossy(&buf[..len as usize]).to_lowercase())
     }
 
-    struct Search { under: String, found: HWND }
+    /// the games Peptide itself started, by process: each program started by one of Peptide's own sessions (a process of
+    /// this same program that this one started). whichever game it is, and wherever it runs from.
+    fn started_here() -> Vec<u32> {
+        let me = std::process::id();
+        let mine = std::env::current_exe().ok().and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_lowercase())).unwrap_or_default();
+        // every process: its id, the one that started it, and its program's name
+        let mut all: Vec<(u32, u32, String)> = Vec::new();
+        // SAFETY: a snapshot of the process list, read entry by entry and closed.
+        unsafe {
+            let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+            if snap as isize == -1 { return Vec::new(); }
+            let mut e: PROCESSENTRY32W = std::mem::zeroed();
+            e.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+            let mut ok = Process32FirstW(snap, &mut e);
+            while ok != 0 {
+                let len = e.szExeFile.iter().position(|&c| c == 0).unwrap_or(e.szExeFile.len());
+                all.push((e.th32ProcessID, e.th32ParentProcessID, String::from_utf16_lossy(&e.szExeFile[..len]).to_lowercase()));
+                ok = Process32NextW(snap, &mut e);
+            }
+            CloseHandle(snap);
+        }
+        let sessions: Vec<u32> = all.iter().filter(|p| p.1 == me && p.2 == mine).map(|p| p.0).collect();
+        // (a game may start itself again through a launcher of its own: anything under a session counts)
+        let mut games: Vec<u32> = Vec::new();
+        let mut from = sessions.clone();
+        for _ in 0..6 {
+            let next: Vec<u32> = all.iter().filter(|p| from.contains(&p.1) && p.2 != mine && !games.contains(&p.0) && !sessions.contains(&p.0)).map(|p| p.0).collect();
+            if next.is_empty() { break; }
+            games.extend(&next);
+            from = next;
+        }
+        games
+    }
+    /// whether a window is a game's: its program runs from the game's folder as Peptide is set up with it, or is one
+    /// Peptide started.
+    unsafe fn of_a_game(hwnd: HWND, under: &str, started: &[u32]) -> bool {
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, &mut pid);
+        started.contains(&pid) || (!under.is_empty() && program_of(hwnd).is_some_and(|p| p.starts_with(under)))
+    }
+
+    struct Search { under: String, started: Vec<u32>, found: HWND }
     unsafe extern "system" fn each_window(hwnd: HWND, search: LPARAM) -> BOOL {
         let search = &mut *(search as *mut Search);
-        // a main window (shown, owned by no other) of a program that runs from the game's folder
+        // a main window (shown, owned by no other) of a game
         if IsWindowVisible(hwnd) == 0 || !GetWindow(hwnd, GW_OWNER).is_null() { return 1; }
-        if !program_of(hwnd).is_some_and(|p| p.starts_with(&search.under)) { return 1; }
+        if !of_a_game(hwnd, &search.under, &search.started) { return 1; }
         search.found = hwnd;
         0
     }
-    /// the window of the game that is running, by where its program is: the game's folder as Peptide is set up with it.
+    /// the window of the game that is running.
     fn game_window() -> Option<HWND> {
         let under = crate::platform::fraymakers_root_or_default().display().to_string().to_lowercase();
-        if under.is_empty() { return None; }
-        let mut search = Search { under, found: null_mut() };
+        let mut search = Search { under, started: started_here(), found: null_mut() };
         // SAFETY: the callback only reads the windows it is handed and writes the one it finds into `search`.
         unsafe { EnumWindows(Some(each_window), &mut search as *mut Search as LPARAM) };
         (!search.found.is_null()).then_some(search.found)
@@ -599,17 +640,17 @@ mod win {
     unsafe extern "system" fn met(_hook: HWINEVENTHOOK, event: u32, hwnd: HWND, object: i32, child: i32, _thread: u32, time: u32) {
         if object != OBJID_WINDOW || child != 0 || hwnd.is_null() || (event != EVENT_OBJECT_CREATE && event != EVENT_OBJECT_SHOW) { return; }
         if FOUND.load(Ordering::SeqCst) != 0 { return; }
-        // a window of its own (owned by no other, in no other) of a program that runs from the game's folder
+        // a window of its own (owned by no other, in no other) of a game
         if !GetWindow(hwnd, GW_OWNER).is_null() || !GetParent(hwnd).is_null() { return; }
+        // (the small windows a game keeps to itself are left alone, as is every small window of any other program)
+        let mut at = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+        GetWindowRect(hwnd, &mut at);
+        if at.right - at.left < 200 || at.bottom - at.top < 150 { return; }
         let under = crate::platform::fraymakers_root_or_default().display().to_string().to_lowercase();
-        if under.is_empty() || !program_of(hwnd).is_some_and(|p| p.starts_with(&under)) { return; }
+        if !of_a_game(hwnd, &under, &started_here()) { return; }
         if debug() { eprintln!("game view: window {:x} {} {} ms ago, visible: {}", hwnd as usize, if event == EVENT_OBJECT_CREATE { "made" } else { "shown" }, GetTickCount().wrapping_sub(time), IsWindowVisible(hwnd) != 0); }
         // (a change to a window is made by the thread that owns it, and a game starting up may not get to it for a while:
         // each is asked for from a thread of its own, so this one is free to hear of the next window)
-        let mut at = RECT { left: 0, top: 0, right: 0, bottom: 0 };
-        GetWindowRect(hwnd, &mut at);
-        // (the small windows a game keeps to itself are left alone)
-        if at.right - at.left < 200 || at.bottom - at.top < 150 { return; }
         let window = hwnd as isize;
         if made(hwnd).is_none() {
             let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
@@ -650,11 +691,12 @@ mod win {
         let scale = window.scale_factor();
         let px = |v: f64| (v * scale).round() as i32;
         if let Ok(mut p) = PLACE.lock() { *p = (x, y, w, h); }
+        ME.store(me as isize, Ordering::SeqCst);
         TAKEN.with(|t| {
             let mut t = t.borrow_mut();
             // SAFETY: plain window calls on handles checked to still name windows; done on the thread that owns Peptide's.
             unsafe {
-                if t.as_ref().is_some_and(|k| IsWindow(k.game as HWND) == 0) { *t = None; CAPTURING.store(0, Ordering::SeqCst); }       // (the game went: nothing to give back)
+                if t.as_ref().is_some_and(|k| IsWindow(k.game as HWND) == 0) { *t = None; CAPTURING.store(0, Ordering::SeqCst); hole(me, null_mut(), None); }       // (the game went: nothing to give back)
                 if t.is_none() {
                     let Some(game) = game_to_take() else { return false };
                     let mut k = take(game, me, (x, y, w, h));
@@ -683,9 +725,41 @@ mod win {
             let mut at = POINT { x: px(x), y: px(y) };
             ClientToScreen(me, &mut at);
             SetWindowPos(k.game as HWND, me, at.x, at.y, px(w), px(h), SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            hole(me, k.game as HWND, None);
         } else {
             SetWindowPos(k.game as HWND, HWND_TOP, px(x), px(y), px(w), px(h), SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            hole(me, k.game as HWND, Some((px(x), px(y), px(x + w), px(y + h))));
         }
+    }
+
+    /// The page's own window is cut away where the game's lies (`at`, in Peptide's window, in pixels), or made whole
+    /// again (none). The page is composed over whatever a window beside it draws in the plain way, so a game that draws
+    /// so would be there and never seen: with the page's window gone from that place, any game shows.
+    unsafe fn hole(me: HWND, game: HWND, at: Option<(i32, i32, i32, i32)>) {
+        let mut c = GetWindow(me, GW_CHILD);
+        while !c.is_null() {
+            if c != game {
+                match at {
+                    Some((l, t, r, b)) => {
+                        let mut rc = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+                        GetClientRect(c, &mut rc);
+                        let all = CreateRectRgn(0, 0, rc.right, rc.bottom);
+                        let cut = CreateRectRgn(l, t, r, b);
+                        CombineRgn(all, all, cut, RGN_DIFF);
+                        DeleteObject(cut);
+                        // (the window owns the region from here)
+                        SetWindowRgn(c, all, 1);
+                    }
+                    None => { SetWindowRgn(c, null_mut(), 1); }
+                }
+            }
+            c = GetWindow(c, GW_HWNDNEXT);
+        }
+    }
+    /// the page's window made whole again, from wherever: Peptide's window is the one the game was last placed in
+    unsafe fn hole_end() {
+        let me = ME.load(Ordering::SeqCst) as HWND;
+        if !me.is_null() && IsWindow(me) != 0 { hole(me, null_mut(), None); }
     }
 
     /// whether something of the page lies over the game: then its window leaves Peptide's (a child is always over the page)
@@ -801,6 +875,8 @@ mod win {
             // SAFETY: as in `place`; a game that has gone is left alone.
             unsafe { if IsWindow(k.game as HWND) != 0 { ShowWindow(k.game as HWND, SW_HIDE); } }
         });
+        // SAFETY: as in `place`.
+        unsafe { hole_end(); }
     }
 
     pub fn hide() {
@@ -808,6 +884,7 @@ mod win {
         wait_end();
         // SAFETY: as in `place`.
         unsafe {
+            hole_end();
             made_end(null_mut());
             // (a window hidden as it came up and never taken is the game's own again)
             let found = FOUND.swap(0, Ordering::SeqCst) as HWND;
