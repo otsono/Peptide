@@ -1001,6 +1001,10 @@
   .ctx button .mi{flex:none;width:16px;height:16px;margin-left:-2px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;opacity:.8;}
   .ctx button .hint{margin-left:auto;padding-left:14px;color:var(--muted);font-size:var(--fs-callout);}
   .ctx hr{border:none;border-top:1px solid var(--border);margin:4px 6px;}
+  .ctx{max-height:calc(100vh - 12px);overflow-y:auto;overscroll-behavior:contain;}      /* (a menu taller than the window scrolls) */
+  .ctx button .arr{margin-left:auto;padding-left:14px;color:var(--muted);font-size:var(--fs-callout);line-height:1;}
+  .ctx button .hint+.arr{padding-left:8px;}
+  .ctx button.has-sub.open:not(.hi):not(:hover){background:var(--chip-hover);}
   .ctx .ttl{padding:4px 10px 5px;color:var(--muted);font-size:var(--fs-label);font-weight:var(--w-semibold);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
   /* Save and Export, at the top right of the app while the editor is up, each with its key */
   .app-acts{display:flex;align-items:center;gap:8px;margin-right:6px;}
@@ -1156,6 +1160,7 @@
   .ctx button{padding:3px 9px;min-height:24px;border-radius:var(--r-small);font-size:var(--fs-body);}
   .ctx:not(.kb) button:hover:not([disabled]),.ctx button.hi:not([disabled]){background:var(--accent);color:var(--on-accent);}
   .ctx:not(.kb) button:hover:not([disabled]) .hint,.ctx:not(.kb) button:hover:not([disabled]) .tick,.ctx button.hi:not([disabled]) .hint,.ctx button.hi:not([disabled]) .tick{color:rgba(255,255,255,.75);}
+  .ctx:not(.kb) button:hover:not([disabled]) .arr,.ctx button.hi:not([disabled]) .arr{color:rgba(255,255,255,.75);}
   .ctx hr{border-top:.5px solid var(--sep-strong);margin:5px 8px;}
   .hx-list button.on{background:var(--accent-fill);box-shadow:none;}
 
