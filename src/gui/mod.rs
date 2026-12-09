@@ -649,6 +649,9 @@ pub fn launch() -> std::io::Result<()> {
                         EDITOR_VIEW.store(r["source"].is_string(), Ordering::SeqCst);
                         crate::game_view::awake(true);
                         let live = crate::game_view::place(&window, n("x"), n("y"), n("w"), n("h"), r["whole"] == true);
+                        // (the editor's own game not up yet: its window is taken the moment it is shown)
+                        #[cfg(windows)]
+                        if !live && r["source"].is_string() { crate::game_view::wait_for_game(&window); }
                         if std::env::var_os("PEPTIDE_GAME_VIEW_DEBUG").is_some() { eprintln!("game view: placed at {json}, showing a frame: {live}"); }
                         // (and behind it, filling the whole stage, the same picture blurred for the glass over it)
                         let around = &r["around"];
