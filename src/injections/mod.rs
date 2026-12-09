@@ -85,6 +85,9 @@ mod tests {
     use super::*;
     use std::path::Path;
 
+    /// the tests that set which injections are on take turns: the variables are the whole process's
+    static CHOSEN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     fn injection_in(dir: &Path, manifest: &str, script: &str) {
         std::fs::create_dir_all(dir).unwrap();
         std::fs::write(dir.join("injection.jsonc"), manifest).unwrap();
@@ -102,6 +105,7 @@ mod tests {
 
     #[test]
     fn the_injections_that_come_with_peptide_are_listed_first_and_name_native_parts() {
+        let _turn = CHOSEN.lock().unwrap_or_else(|e| e.into_inner());
         let all = installed();
         assert!(all.len() >= 4 && all[..4].iter().all(|s| s.built_in));
         for own in all.iter().filter(|s| s.built_in) {
@@ -120,6 +124,7 @@ mod tests {
 
     #[test]
     fn an_injection_adds_a_command_and_a_panel_to_peptide() {
+        let _turn = CHOSEN.lock().unwrap_or_else(|e| e.into_inner());
         let base = std::env::temp_dir().join(format!("peptide-injection-test3-{}", std::process::id()));
         let manifest = r#"{ "id": "counter", "engines": ["ssf2"], "scripts": ["main.hsx"],
             "peptide": { "commands": [ { "name": "count", "run": "counter($1, '$*')" } ],
