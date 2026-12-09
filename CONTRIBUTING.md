@@ -114,7 +114,7 @@ webview UI, engine driver) is the root `src/`.
 | `crates/ssf2-converter/src/haxe_gen.rs` (output orchestrator + transformation banner) | DEVELOPMENT §5.6 |
 | `crates/ssf2-converter/src/palette_gen.rs` | DEVELOPMENT §5.6 |
 | `crates/ssf2-converter/src/uuid_gen.rs` | DEVELOPMENT §5.6; AGENT_CONTEXT §"Top-Level Structure" if GUID seeding changes |
-| Peptide root `src/` (gui.rs, peptide_ui.html, config.rs, platform.rs, manifest.rs, pack.rs) | docs/PEPTIDE_DESIGN.md; docs/PEPTIDE_GUIDE.md; TESTING.md |
+| Peptide root `src/` (gui/, ui/, config.rs, platform.rs, manifest.rs, pack.rs) | docs/PEPTIDE_DESIGN.md; docs/PEPTIDE_GUIDE.md; TESTING.md |
 | `crates/ssf2-converter/mappings/commands.jsonc` | DEVELOPMENT §6.1 |
 | `crates/ssf2-converter/mappings/character/*.jsonc` | DEVELOPMENT §6.2–§6.4 |
 | `src/bin/*` | DEVELOPMENT §5.7 (add a row to the table) |

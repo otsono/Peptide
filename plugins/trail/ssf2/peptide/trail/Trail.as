@@ -122,8 +122,8 @@ package peptide.trail {
 			if (!trail.running) {
 				trail.running = true; trail.lastBoxes[0] = box; trail.lastBoxes[1] = box; trail.boxAt = (trail.boxAt + 1) % 3;
 				trail.band = s.minWidth < 0 ? 1.0 : s.minWidth; layPoint(trail, box.x, box.y, box.size, box.angle, box.behind, box.swings, 1.0);
-			} else if (sameBox(box, from)) {
-				// a box held still lays nothing; held for more than a frame the trail fades out (crisp lines are cut back instead)
+			} else if (sameBox(box, from) || goesBack(trail, box, from)) {
+				// a box held still lays nothing (nor does a lunge's going back the way it came); held for more than a frame the trail fades out (crisp lines are cut back instead)
 				trail.framesHeld = trail.framesHeld + 1; trail.heldFade = Math.max(1 - (trail.framesHeld - 1) / s.fadeFrames, 0);
 				var same:Boolean = trail.framesHeld == 1 && !s.shortenWhenHeld && trail.cameIn > s.fadeIn && camera.getZoomScaleX() == trail.pictures.zoom;
 				if (!same) { drawIn(trail); }   // (else nothing changed)
@@ -235,18 +235,21 @@ package peptide.trail {
 		// ---- reading the box: its place (from the fighter), size, the way its length points, and its side. null with no box
 		public function readBox(trail:*):* {
 			var s:* = trail.settings; var boxes:* = owner.getCollisionBoxes(s.frontBox); var behind:Boolean = boxes == null || boxes.length == 0;
-			if (behind) { boxes = owner.getCollisionBoxes(s.backBox); } if (boxes == null || boxes.length == 0) { return null; } var box:* = boxes[0];
+			if (behind && s.backBox != null) { boxes = owner.getCollisionBoxes(s.backBox); } if (boxes == null || boxes.length == 0) { return null; } var box:* = boxes[0];
 			var cos:Number = Math.cos(box.rotation / DEGREES); var sin:Number = Math.sin(box.rotation / DEGREES);
 			var x:Number = box.x + box.pivotX + (box.width / 2 - box.pivotX) * cos - (box.height / 2 - box.pivotY) * sin;
 			var y:Number = box.y + box.pivotY + (box.width / 2 - box.pivotX) * sin + (box.height / 2 - box.pivotY) * cos; var wide:Boolean = box.width >= box.height;
-			var length:Number = wide ? box.width : box.height; var alongX:Number = wide ? cos : -sin; var alongY:Number = wide ? sin : cos;
+			var length:Number = wide ? box.width : box.height; var thick:Number = wide ? box.height : box.width; var alongX:Number = wide ? cos : -sin; var alongY:Number = wide ? sin : cos;
 			// its length points away from the middle of the fighter's body
 			var bodyY:Number = y - owner.getEcbHeadY() / 2; var halfX:Number = alongX * length / 2; var halfY:Number = alongY * length / 2;
 			var outwards:Number = (x + halfX) * (x + halfX) + (bodyY + halfY) * (bodyY + halfY) < (x - halfX) * (x - halfX) + (bodyY - halfY) * (bodyY - halfY) ? -1 : 1;
 			var facing:Number = owner.isFacingRight() ? 1 : -1; alongX = alongX * outwards * facing; alongY = alongY * outwards;
-			// a long box is followed by its inner end and swung round it, so its far end sweeps a round arc (a square one: by its middle)
-			var size:Number = length * ownerScale * s.size; var swings:Boolean = length >= LONG_BOX * (wide ? box.height : box.width);
-			x = x * facing * ownerScale - (swings ? alongX * size / 2 : 0); y = y * ownerScale - (swings ? alongY * size / 2 : 0);
+			// a limb is swung round its inner end, so its far end sweeps a round arc. a tip (or a box too short to swing) is followed at its outer
+			// end, as wide as the box is thick: a square box's outer end is its middle
+			var swings:Boolean = s.follows == "limb" && length >= LONG_BOX * thick; var size:Number = (swings ? length * s.size : Math.max(thick * s.size, s.minSize)) * ownerScale;
+			var toTip:Number = (length - thick) / 2;
+			x = swings ? x * facing * ownerScale - alongX * size / 2 : (x * facing + alongX * toTip) * ownerScale;
+			y = swings ? y * ownerScale - alongY * size / 2 : (y + alongY * toTip) * ownerScale;
 			box = trail.boxes[trail.boxAt];        // one of three kept boxes: the two read before it may still be in use
 			box.fromOwnerX = x; box.fromOwnerY = y; box.size = size; box.angle = Math.atan2(alongY, alongX); box.behind = behind; box.swings = swings; return box;
 		}
@@ -254,6 +257,10 @@ package peptide.trail {
 		public static function sameBox(a:*, b:*):Boolean {
 			return Math.abs(a.fromOwnerX - b.fromOwnerX) < 0.01 && Math.abs(a.fromOwnerY - b.fromOwnerY) < 0.01
 				&& Math.abs(a.size - b.size) < 0.01 && Math.abs(a.angle - b.angle) < 0.001 && a.behind == b.behind;
+		}
+		// a lunge (a trail with a `lead`) is laid along the way the limb went: its box going back that way (the limb pulled in) adds nothing
+		public static function goesBack(trail:*, box:*, from:*):Boolean {
+			return trail.settings.lead != null && trail.hasHeading && (box.x - from.x) * trail.headingX + (box.y - from.y) * trail.headingY < 0;
 		}
 		// a box's turn and length in the plane of a swing squashed to `tilt` of its height
 		public static function inPlane(box:*, tilt:Number):Array { var x:Number = Math.cos(box.angle); var y:Number = Math.sin(box.angle) / tilt; return [Math.atan2(y, x), box.size * Math.sqrt(x * x + y * y)]; }

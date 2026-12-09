@@ -57,9 +57,8 @@
     if(name==="stage"){ if(typeof stageStartLoop==="function") stageStartLoop(); if(typeof STAGE!=="undefined" && !STAGE.loaded) stageStatus(""); }
     else if(name!=="stage" && typeof stageStopLoop==="function"){ stageStopLoop(); }
     if(name==="trail"){ if(TRAIL.data) trailDraw(); else trailStatus(""); if(TRAIL.liveOn&&TRAIL.livePaused){ TRAIL.livePaused=false; trailLiveGo(); } }
-    // leaving the trail screen ends the game it kept in the background (there is no button for that to forget), and
-    // holds Live's game still where it is until the editor is back
-    else { try { if(TRAIL.gameOn){ trailToggleGame(); ipcSend("@@trail:engine:stop"); } if(TRAIL.liveOn&&!TRAIL.livePaused){ TRAIL.livePaused=true; liveFocus(false); ipcSend("@@trail:live-stop"); } } catch(e){} }
+    // leaving the trail screen holds Live's game still where it is until the editor is back
+    else { try { if(TRAIL.liveOn&&!TRAIL.livePaused){ TRAIL.livePaused=true; liveFocus(false); ipcSend("@@trail:live-stop"); } } catch(e){} }
   }
   // what is kept between runs (the panels' places, the zooms, the projects opened lately): the app keeps it in a file,
   // since a page shown from its own text has no storage; a browser showing the page keeps it itself
@@ -235,7 +234,7 @@
       const hit=edStageHit(e), items=[], f0=Math.min(TRAIL.frame, move.total||1)-1; if(hit&&hit.layer){ items.push.apply(items, frameItems(hit.layer, f0).concat([{ sep:1 }], layerItems(hit.layer))); items.push({ sep:1 }); }
       else if(now.entry) items.push({ label:"Trail Settings", act:()=>edSelect({ kind:"trail", entry:TRAIL.entry }) }, { sep:1 });
       items.push({ label:"Play in Game", act:()=>trailLive(false, false) }, { sep:1 });
-      items.push({ title:"Stage" }, { label:"Grid", on:TRAIL.grid, act:()=>trailToggleGrid() }, stageOpen()?{ label:"Rounded Camera Bounds", on:!!TRAIL.roundCam, act:()=>trailToggleRoundCam() }:null, stageOpen()?{ label:"Game Camera Limits", on:!!TRAIL.camLock, act:()=>trailToggleCamLock() }:null, stageOpen()?{ label:"Continue Backdrop", on:!!TRAIL.bgRun, act:()=>trailToggleBgRun() }:null, { label:"Draft", on:!TRAIL.gameOn, act:()=>trailSource(false) }, { label:"Game", on:TRAIL.gameOn, act:()=>trailSource(true) },
+      items.push({ title:"Stage" }, { label:"Grid", on:TRAIL.grid, act:()=>trailToggleGrid() }, stageOpen()?{ label:"Rounded Camera Bounds", on:!!TRAIL.roundCam, act:()=>trailToggleRoundCam() }:null, stageOpen()?{ label:"Game Camera Limits", on:!!TRAIL.camLock, act:()=>trailToggleCamLock() }:null, stageOpen()?{ label:"Continue Backdrop", on:!!TRAIL.bgRun, act:()=>trailToggleBgRun() }:null,
         { label:"Every Frame", on:TRAIL.tiles, act:()=>trailToggleTiles() }, { sep:1 }, { label:TRAIL.playing?"Pause":"Play", act:()=>trailPlay() }, { label:"Sounds", on:!TRAIL.mute, act:()=>{ TRAIL.mute=!TRAIL.mute; } }, { label:"Conditional Sounds", on:!!TRAIL.sndAll, off:!!TRAIL.mute, act:()=>{ TRAIL.sndAll=!TRAIL.sndAll; trailLanes(); if(TRAIL.playing) sndReady(); } },
         hit?{ label:"Copy Position", hint:Math.round(hit.at[0])+", "+Math.round(hit.at[1]), act:()=>ctxCopy(Math.round(hit.at[0]*100)/100+", "+Math.round(hit.at[1]*100)/100) }:null);
       return items;
@@ -272,9 +271,9 @@
   // and boxes from the entity. Nothing here knows a mode or a box type by name: what the
   // files did not state is shown as unread. Each tile is one frame: its pose, the boxes on
   // it, the boxes of the frames before (fading) and the path of their middles.
-  const TRAIL = { data:null, entry:0, grid:true, run:true, zoom:0, imgs:{}, back:6, sims:{}, vx:0, vy:0, edits:{}, code:"", saving:null, game:{}, range:null,
+  const TRAIL = { data:null, entry:0, grid:true, run:true, zoom:0, imgs:{}, back:6, sims:{}, vx:0, vy:0, edits:{}, code:"", saving:null, range:null,
     tree:{ "library":true, "library/entities":true }, entityOpen:null, home:null, docs:{}, fileSel:null,
-    frame:1, playing:false, loop:true, onionRange:2, rate:60, boxes:true, tiles:false, most:1, hidden:{}, anim:null, also:[], gameOn:false, find:"", bounds:null, wide:null };
+    frame:1, playing:false, loop:true, onionRange:2, rate:60, boxes:true, tiles:false, most:1, hidden:{}, anim:null, also:[], find:"", bounds:null, wide:null };
   // the pictures' own colours, from the page's: the ground a tile is on, its labels, quieter labels, a heading
   let TRAIL_PAPER="#181817", TRAIL_INK="rgba(242,240,232,.92)", TRAIL_MUTED="rgba(242,240,232,.58)";
   const TC={ ink:"242,240,232", red:"#FF6961" };      // the canvases' colours, read from the theme's tokens (tcRead runs again when the theme changes)
@@ -283,7 +282,7 @@
     TC.ink=v("--ink-rgb")||TC.ink; TC.red=v("--red")||TC.red; TRAIL_PAPER=v("--well")||TRAIL_PAPER; TRAIL_INK=tcA(.92); TRAIL_MUTED=tcA(.58);
     if(typeof ED_HUE!=="undefined") ED_HUE.POINT=TC.ink; }
   const TRAIL_FONT=getComputedStyle(document.documentElement).getPropertyValue("--font").trim()||"system-ui,sans-serif";      // (the canvas draws in the app's own font)
-  const TRAIL_ICONS = {"refresh": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7\"/></svg>", "back": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M16 6l-8 6 8 6V6zM6 6v12\"/></svg>", "on": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M8 6l8 6-8 6V6zM18 6v12\"/></svg>", "play": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M8 5l11 7-11 7V5z\" fill=\"currentColor\"/></svg>", "pause": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M8 5v14M16 5v14\"/></svg>", "eye": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z\"/><circle cx=\"12\" cy=\"12\" r=\"3\"/></svg>", "eyeoff": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M3 3l18 18M10.6 5.2A10.6 10.6 0 0 1 12 5c6.4 0 10 7 10 7a17 17 0 0 1-3.2 4M6.2 6.8A17 17 0 0 0 2 12s3.6 7 10 7a10 10 0 0 0 4-.8M9.9 9.9a3 3 0 0 0 4.2 4.2\"/></svg>", "grid": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M4 4h16v16H4zM4 9.33h16M4 14.67h16M9.33 4v16M14.67 4v16\"/></svg>", "sheet": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><rect x=\"3\" y=\"4\" width=\"7\" height=\"7\" rx=\"1.5\"/><rect x=\"14\" y=\"4\" width=\"7\" height=\"7\" rx=\"1.5\"/><rect x=\"3\" y=\"14\" width=\"7\" height=\"6\" rx=\"1.5\"/><rect x=\"14\" y=\"14\" width=\"7\" height=\"6\" rx=\"1.5\"/></svg>", "code": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M8 7l-5 5 5 5M16 7l5 5-5 5M13.5 5l-3 14\"/></svg>", "plus": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M12 5v14M5 12h14\"/></svg>", "minus": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M5 12h14\"/></svg>", "lock": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><rect x=\"5\" y=\"11\" width=\"14\" height=\"9\" rx=\"2\"/><path d=\"M8 11V8a4 4 0 0 1 8 0v3\"/></svg>", "down": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M6 9l6 6 6-6\"/></svg>", "right": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M9 6l6 6-6 6\"/></svg>", "entity": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M4 8l8-4 8 4v8l-8 4-8-4V8zM4 8l8 4 8-4M12 12v8\"/></svg>", "script": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M8 7l-5 5 5 5M16 7l5 5-5 5M13.5 5l-3 14\"/></svg>", "picture": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><rect x=\"3\" y=\"5\" width=\"18\" height=\"14\" rx=\"2\"/><path d=\"M3 16l5-5 4 4 3-3 6 6\"/><circle cx=\"9\" cy=\"9.5\" r=\"1.4\"/></svg>", "sound": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M4 10v4h4l5 4V6L8 10H4zM16.5 9a4 4 0 0 1 0 6\"/></svg>", "palettes": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><circle cx=\"12\" cy=\"12\" r=\"8\"/><circle cx=\"9\" cy=\"10\" r=\"1\"/><circle cx=\"14\" cy=\"9\" r=\"1\"/><circle cx=\"15.5\" cy=\"13.5\" r=\"1\"/></svg>", "file": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M7 3h7l4 4v14H7V3zM14 3v4h4\"/></svg>", "folder": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M3 7h6l2 2h10v10H3V7z\"/></svg>", "clip": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><rect x=\"3\" y=\"5\" width=\"18\" height=\"14\" rx=\"2\"/><path d=\"M7.5 5v14M16.5 5v14M3 9.5h4.5M3 14.5h4.5M16.5 9.5H21M16.5 14.5H21\"/></svg>"};
+  const TRAIL_ICONS = {"refresh": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7\"/></svg>", "back": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M16 6l-8 6 8 6V6zM6 6v12\"/></svg>", "on": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M8 6l8 6-8 6V6zM18 6v12\"/></svg>", "play": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M8 5l11 7-11 7V5z\" fill=\"currentColor\"/></svg>", "pause": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M8 5v14M16 5v14\"/></svg>", "eye": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z\"/><circle cx=\"12\" cy=\"12\" r=\"3\"/></svg>", "eyeoff": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M3 3l18 18M10.6 5.2A10.6 10.6 0 0 1 12 5c6.4 0 10 7 10 7a17 17 0 0 1-3.2 4M6.2 6.8A17 17 0 0 0 2 12s3.6 7 10 7a10 10 0 0 0 4-.8M9.9 9.9a3 3 0 0 0 4.2 4.2\"/></svg>", "grid": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M4 4h16v16H4zM4 9.33h16M4 14.67h16M9.33 4v16M14.67 4v16\"/></svg>", "sheet": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><rect x=\"3\" y=\"4\" width=\"7\" height=\"7\" rx=\"1.5\"/><rect x=\"14\" y=\"4\" width=\"7\" height=\"7\" rx=\"1.5\"/><rect x=\"3\" y=\"14\" width=\"7\" height=\"6\" rx=\"1.5\"/><rect x=\"14\" y=\"14\" width=\"7\" height=\"6\" rx=\"1.5\"/></svg>", "code": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M8 7l-5 5 5 5M16 7l5 5-5 5M13.5 5l-3 14\"/></svg>", "plus": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M12 5v14M5 12h14\"/></svg>", "minus": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M5 12h14\"/></svg>", "lock": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><rect x=\"5\" y=\"11\" width=\"14\" height=\"9\" rx=\"2\"/><path d=\"M8 11V8a4 4 0 0 1 8 0v3\"/></svg>", "down": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M6 9l6 6 6-6\"/></svg>", "right": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M9 6l6 6-6 6\"/></svg>", "entity": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M4 8l8-4 8 4v8l-8 4-8-4V8zM4 8l8 4 8-4M12 12v8\"/></svg>", "script": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M8 7l-5 5 5 5M16 7l5 5-5 5M13.5 5l-3 14\"/></svg>", "picture": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><rect x=\"3\" y=\"5\" width=\"18\" height=\"14\" rx=\"2\"/><path d=\"M3 16l5-5 4 4 3-3 6 6\"/><circle cx=\"9\" cy=\"9.5\" r=\"1.4\"/></svg>", "sound": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M4 10v4h4l5 4V6L8 10H4zM16.5 9a4 4 0 0 1 0 6\"/></svg>", "soundoff": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M4 10v4h4l5 4V6L8 10H4zM16 9.5l5 5M21 9.5l-5 5\"/></svg>", "palettes": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><circle cx=\"12\" cy=\"12\" r=\"8\"/><circle cx=\"9\" cy=\"10\" r=\"1\"/><circle cx=\"14\" cy=\"9\" r=\"1\"/><circle cx=\"15.5\" cy=\"13.5\" r=\"1\"/></svg>", "file": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M7 3h7l4 4v14H7V3zM14 3v4h4\"/></svg>", "folder": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M3 7h6l2 2h10v10H3V7z\"/></svg>", "clip": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><rect x=\"3\" y=\"5\" width=\"18\" height=\"14\" rx=\"2\"/><path d=\"M7.5 5v14M16.5 5v14M3 9.5h4.5M3 14.5h4.5M16.5 9.5H21M16.5 14.5H21\"/></svg>"};
   const TRAIL_COLORS = ["90,150,255", "255,160,60", "120,220,150", "230,120,220", "240,220,110"];
   function trailStatus(t){ const e=$("trail-status"); if(e){ e.textContent=t; e.title=t||""; } }
   // what went wrong is said where it cannot be missed, as well as in the bar
@@ -299,25 +298,27 @@
     edReapply(data);
     if(!keep||how.saved){ } else Object.keys(TRAIL.edits).forEach(k=>{ if(k.indexOf("entry:")===0&&+k.slice(6)>=n) delete TRAIL.edits[k]; });
     if(!keep){ TRAIL.code=""; ghAsk("opened", null, data.path); } TRAIL.saving=null;
-    TRAIL.game={};       // (what the game drew is of the files as they were)
     TRAIL.liveGame=data.native==="ssf2"?"ssf2":"fm";      // (Live plays the game the project is native to)
     { const x=$("trail-export"); if(x) x.title=data.native==="ssf2"?"Save, then build the .ssf package into the project's export folder":"Save, then build the package into its publish folders"; }      // (Live starts in the game the project is native to)
     TRAIL.home=trailHomeOf(data); recentAdd(data.path); tintFrom(data.path); setTimeout(()=>{ homeDraw(); testDraw(); trailEmptyDraw(); appTitle(); dropWantNow(); }, 0); if(!keep){ TRAIL.entityOpen=null; TRAIL.fileSel=null; TRAIL.docs={}; } if(data.projectFile&&data.projectText!=null) TRAIL.docs[data.projectFile]=data.projectText; if(data.manifestText!=null) TRAIL.docs["library/manifest.json"]=data.manifestText;
     if(keep) TRAIL.also.forEach(a=>{ const p=a.split("::"); if(p.length===2&&p[0]===TRAIL.home&&!data.moves[p[1]]&&data.moves[a]) data.moves[p[1]]=data.moves[a]; });
     if(!keep){ TRAIL.anim=null; TRAIL.also=[]; TRAIL.frame=1; } else if(TRAIL.anim&&!data.moves[TRAIL.anim]) TRAIL.anim=null;
     TRAIL.data=data; TRAIL.imgs={}; TRAIL.sims={}; TRAIL.js={}; TRAIL.tints=null; edShapesTake(shapes0);
-    if(TRAIL.gameOn&&!trailGameCan()) trailToggleGame(); trailSegs();
+    trailSegs();
     pending0.forEach(a=>{ if(data.moves[a.move]) trailPutAdded(a.text); });
     TRAIL.entry=keep?Math.min(TRAIL.entry, Math.max(data.entries.length-1,0)):0;
     const ids=Object.keys(data.images||{}); let pending=ids.length;
     trailStatus("loading…");
     trailFillPickers();
     const done=()=>{ trailStatus(""); if(how&&how.saved) recClear(data.path);
-      if(how&&how.exported) toast(how.exported, "ok"); else if(how&&how.saved) toast("Saved", "ok"); trailCodeFill(); trailDraw(); if(TRAIL.gameOn) trailGame();
+      if(how&&how.exported) toast(how.exported, "ok"); else if(how&&how.saved) toast("Saved", "ok");
+      // (a project just opened shows its entity's first animation)
+      if(!keep){ const ent=(data.entities||[]).find(e=>e.file===TRAIL.home), first=ent&&(ent.animations||[])[0]; if(first){ edOpenAnim(TRAIL.home, first); trailFillPickers(); } }
+      trailCodeFill(); trailDraw();
       if(!keep||(how&&how.saved)) histStart(); else histMark();
       if(!keep){ const now=trailNow(); if(!now||!now.name) edOpenLast(TRAIL.home); else { TRAIL.originWant=true; TRAIL.panX=TRAIL.panY=0; zoomSet("stage", 100); } }
       { const now=trailNow(); if(!now||!now.name||now.move) trailGoRead(false); }      // (the editor goes on screen once the animation it opens at is read too)
-      if(!keep){ try{ if(localStorage.getItem(REC_KEY(data.path))) appAsk("Recover Unsaved Changes?", "Unsaved edits from an earlier session were found.", [{ label:"Discard", quiet:true, act:()=>recClear(data.path) }, { label:"Recover", primary:true, act:()=>recRestore(data.path) }]); }catch(x){} }
+      if(!keep){ try{ if(recHas(data.path)) appAsk("Recover Unsaved Changes?", "Unsaved edits from an earlier session were found.", [{ label:"Discard", quiet:true, act:()=>recClear(data.path) }, { label:"Recover", primary:true, act:()=>recRestore(data.path) }]); }catch(x){} }
       if(TRAIL.liveAfter){ TRAIL.liveAfter=false; trailLive(true, true); }      // (an export: if a game session is running, it plays this animation from the new package)
       else if(how&&how.saved&&TRAIL.liveOn){ TRAIL.retuned=true; trailLiveGo(); }      // (saved while Live: the game reads the project again and plays the move as it now is)
       if(how&&how.saved&&TRAIL.afterSave){ const then=TRAIL.afterSave; TRAIL.afterSave=null; then(); }
@@ -358,12 +359,12 @@
   // of its own. a title bar drags a panel: onto one of the lines that light up to dock it there, anywhere else to
   // float it. the edges between things drag to resize. where everything is, and how big, is kept for next time
   const DK = { panes:{ library:"Library", animations:"Animations", timeline:"Timeline", props:"Properties", script:"Script", console:"Console", palette:"Palette" }, zones:["left","right","bottom"], els:{}, st:null, drag:null, top:20 };
-  function dkDefault(){ return { zones:{ left:["library"], right:["props","palette","script","console"], bottom:["timeline"] }, stacks:{ library:["library", "animations"] }, size:{ left:272, right:400, bottom:300 }, w:{}, float:{}, hidden:{ script:true, console:true, palette:true }, last:{} }; }
+  function dkDefault(){ return { zones:{ left:["library"], right:["props","palette","script","console"], bottom:["timeline"] }, stacks:{ library:["library", "animations"] }, size:{ left:272, right:400, bottom:300 }, w:{}, float:{}, hidden:{ script:true, console:true, palette:true }, last:{}, tuck:{} }; }
   function dkState(){
     if(DK.st) return DK.st; DK.st=dkDefault();
     try{ const kept=JSON.parse(prefGet("peptide.editor.dock")||"null"); if(kept&&kept.zones&&kept.size) DK.st=kept; }catch(x){}
     const s=DK.st, seen={}, first=dkDefault(); s.float=s.float||{}; s.hidden=s.hidden||{}; if(!PEER.pane) s.hidden.console=true;      // (the console comes up when something is wrong, never by itself at start)
-    s.w=s.w||{}; s.last=s.last||{}; s.stacks=s.stacks||{};
+    s.w=s.w||{}; s.last=s.last||{}; s.stacks=s.stacks||{}; s.tuck=s.tuck||{};
     // (every panel is somewhere, once: in a column, in a window, or behind the front one of a stack)
     const behind={}; Object.keys(s.stacks).forEach(f=>(s.stacks[f]||[]).forEach(id=>{ if(id!==f) behind[id]=1; }));
     DK.zones.forEach(z=>{ s.zones[z]=(s.zones[z]||[]).filter(id=>DK.panes[id]&&!seen[id]&&!s.float[id]&&!behind[id]&&(seen[id]=1)); if(!(s.size[z]>0)) s.size[z]=first.size[z]; });
@@ -380,7 +381,8 @@
   function dkOnce(){ const s=DK.st; if(!s) return; const behind={}, seen={}; Object.keys(s.stacks||{}).forEach(f=>(s.stacks[f]||[]).forEach(id=>{ if(id!==f) behind[id]=1; }));
     DK.zones.forEach(z=>{ s.zones[z]=(s.zones[z]||[]).filter(id=>!behind[id]&&!s.float[id]&&!seen[id]&&(seen[id]=1)); }); }
   function dkAway(fn, args){ if(!PEER.pane) return false; if(!window.__peerQuiet) peerCall("main", fn, Array.prototype.slice.call(args)); return true; }
-  function dkKeep(){ if(PEER.pane) return; try{ prefSet("peptide.editor.dock", JSON.stringify(DK.st)); }catch(x){} }
+  // (kept once a resize is let go, not on each step of it, and only when it changed: each keep is written to disk by the app)
+  function dkKeep(){ if(PEER.pane||(DK.drag&&DK.drag.kind!=="pane")) return; try{ const j=JSON.stringify(DK.st); if(j===DK.kept) return; DK.kept=j; prefSet("peptide.editor.dock", j); }catch(x){} }
   function dkZoneOf(id){ const s=dkState(); return DK.zones.find(z=>s.zones[z].indexOf(id)>=0)||null; }
   // a stack: the panels sharing one place as tabs, named by its front one (the one shown, and the one the column or window holds)
   function dkTabs(f){ const s=DK.st||{}; return (s.stacks&&s.stacks[f])||[f]; }
@@ -468,10 +470,10 @@
   function litRun(){
     _litQ=0; if(document.documentElement.dataset.glass==="off"||document.body.classList.contains("dk-busy")) return;
     const e=_litEv; if(!e) return; const g=e.target.closest?e.target.closest(GLASS_LIT):null;
-    if(_lit&&_lit!==g){ _lit.style.removeProperty("--mx"); _lit.style.removeProperty("--my"); _litRect=null; }
+    if(_lit&&_lit!==g){ _lit.style.removeProperty("--mx"); _lit.style.removeProperty("--my"); _lit.classList.remove("lit"); _litRect=null; }
     if(_lit&&_lit!==g){ const o=_lit.querySelector(":scope>.glint"); if(o) o.classList.remove("on"); }
     if(_lit!==g){ _lit=g; _litRect=null; } if(!g) return;
-    const r=_litRect||(_litRect=g.getBoundingClientRect()), x=(e.clientX-r.left)+"px", y=(e.clientY-r.top)+"px"; g.style.setProperty("--mx", x); g.style.setProperty("--my", y);
+    const r=_litRect||(_litRect=g.getBoundingClientRect()), x=(e.clientX-r.left)+"px", y=(e.clientY-r.top)+"px"; g.style.setProperty("--mx", x); g.style.setProperty("--my", y); g.classList.add("lit");
     // the edge's glint: lit toward the pointer, reaching far enough round a big panel that its nearest edge always catches some
     let gl=g.querySelector(":scope>.glint"); if(!gl){ gl=document.createElement("i"); gl.className="glint"; gl.setAttribute("aria-hidden", "true"); g.appendChild(gl); }
     gl.style.setProperty("--mx", x); gl.style.setProperty("--my", y); gl.style.setProperty("--gr", Math.round(Math.max(120, Math.max(r.width, r.height)*0.55))+"px"); gl.classList.add("on");
@@ -490,6 +492,22 @@
         { offset:.55, filter:"blur(0px)", opacity:1 }, { transformOrigin:"0 0", transform:"none", filter:"blur(0px)", opacity:1 }], { duration:480, easing:ease("spring-soft") });
     });
     DK.from=null;
+  }
+  // ── the timeline's ends. it runs the full width under the side columns; its end dragged in past half a column tucks
+  // that side (the column runs the full height and the timeline stops beside it), dragged back out it runs under again.
+  // the end follows the hand up to the halfway point and the column follows the state, both easing when let go
+  function dkTuckShow(){ const s=dkState(), root=$("dk-root"); if(!root) return;
+    ["left", "right"].forEach(z=>{ const k=z==="left"?"l":"r", on=s.tuck[z]?1:0; root.style.setProperty("--dk-sk"+k, on); if(!DK.tuck||DK.tuck.z!==z) root.style.setProperty("--dk-tk"+k, on); }); }
+  function dkTuckDown(e){
+    if(e.button!==0) return; const z=e.currentTarget.dataset.side, root=$("dk-root"), w=(parseFloat(getComputedStyle(root).getPropertyValue(z==="left"?"--dk-lw":"--dk-rw"))||-8)+8; if(w<40) return;
+    e.preventDefault(); e.stopPropagation(); try{ e.currentTarget.setPointerCapture(e.pointerId); }catch(x){} root.classList.add("tucking");
+    DK.tuck={ z:z, w:w, R:root.getBoundingClientRect() };
+    const move=ev=>{ const t=DK.tuck; if(!t) return; const d=z==="left"?ev.clientX-t.R.left-8:t.R.right-8-ev.clientX, f=Math.max(0, Math.min(1, d/t.w)), s=dkState(), on=f>=0.5;
+      if(!!s.tuck[z]!==on){ s.tuck[z]=on; dkTuckShow(); }
+      root.style.setProperty("--dk-tk"+(z==="left"?"l":"r"), on?1:f); };
+    const up=ev=>{ e.target.removeEventListener("pointermove", move); e.target.removeEventListener("pointerup", up); e.target.removeEventListener("pointercancel", up);
+      root.classList.remove("tucking"); DK.tuck=null; dkTuckShow(); dkKeep(); };
+    e.target.addEventListener("pointermove", move); e.target.addEventListener("pointerup", up); e.target.addEventListener("pointercancel", up);
   }
   function dkLay(){                 // put every panel where the state says it is
     dkFlowVarsDone(); dkOnce();
@@ -516,10 +534,16 @@
       const gaps=DK.gaps.filter(g=>g.zone===z), all=s.zones[z].filter(p=>p!==DK.carry), seq=[];
       shown.forEach(id=>{ gaps.forEach(g=>{ if(!g.placed&&g.at<=all.indexOf(id)){ g.placed=true; seq.push(g.el); } }); seq.push(DK.els[id]); });
       gaps.forEach(g=>{ if(!g.placed) seq.push(g.el); g.placed=false; });
-      Array.from(zone.children).forEach(c=>{ if(c.classList.contains("dk-split")||(c.classList.contains("dk-gap")&&seq.indexOf(c)<0)) c.remove(); else if(c.classList.contains("dk-pane")&&shown.indexOf(c.dataset.pane)<0&&c.dataset.pane!==DK.carry) $("dk-hold").appendChild(c); });
-      seq.forEach((el,i)=>{ if(zone.children[i]!==el) zone.insertBefore(el, zone.children[i]||null); });
-      shown.forEach(id=>{ const el=DK.els[id]; el.classList.remove("float"); el.style.cssText="flex:"+(s.w[id]>0?s.w[id]:1)+" 1 0px;"; });
-      seq.forEach((el,i)=>{ if(!i) return; const sp=document.createElement("div"), a=seq[i-1].dataset.pane, b=el.dataset.pane; sp.className="dk-split";
+      // (the zone already holding these panels in this order, with a gap between each two, is left as it is: a resize lays
+      // the panels out on every step of the drag, and taking the gaps out and making them again each time is a layout of its own)
+      const same=!gaps.length&&zone.children.length===seq.length*2-1&&seq.every((el,i)=>{ if(zone.children[i*2]!==el) return false; if(!i) return true; const sp=zone.children[i*2-1];
+        return sp.classList.contains("dk-split")&&sp.dataset.a===seq[i-1].dataset.pane&&sp.dataset.b===el.dataset.pane; });
+      if(!same){
+        Array.from(zone.children).forEach(c=>{ if(c.classList.contains("dk-split")||(c.classList.contains("dk-gap")&&seq.indexOf(c)<0)) c.remove(); else if(c.classList.contains("dk-pane")&&shown.indexOf(c.dataset.pane)<0&&c.dataset.pane!==DK.carry) $("dk-hold").appendChild(c); });
+        seq.forEach((el,i)=>{ if(zone.children[i]!==el) zone.insertBefore(el, zone.children[i]||null); });
+      }
+      shown.forEach(id=>{ const el=DK.els[id]; el.classList.remove("float"); dkPlace(el, "flex:"+(s.w[id]>0?s.w[id]:1)+" 1 0px;"); });
+      if(!same) seq.forEach((el,i)=>{ if(!i) return; const sp=document.createElement("div"), a=seq[i-1].dataset.pane, b=el.dataset.pane; sp.className="dk-split";
         if(a&&b){ sp.dataset.a=a; sp.dataset.b=b; } else sp.classList.add("still"); zone.insertBefore(sp, el); });
       gaps.forEach(g=>{ const sp=g.el.previousElementSibling&&g.el.previousElementSibling.classList.contains("dk-split")?g.el.previousElementSibling:g.el.nextElementSibling;
         g.side=sp===g.el.previousElementSibling?"before":"after"; g.split=0;
@@ -529,14 +553,14 @@
       root.style.setProperty(across?"--dk-bh":z==="left"?"--dk-lw":"--dk-rw", (lit?size:-8)+"px");      // (detached: what the stage keeps clear; an empty side leaves its 8 of gap)
       const edge=root.querySelector('.dk-split[data-split="'+z+'"]'); if(edge) edge.style.display=lit?"":"none";
     });
-    dkFlowApply(); dkBarsDraw();
+    dkTuckShow(); dkFlowApply(); dkBarsDraw();
     Object.keys(DK.panes).forEach(id=>{
       const el=DK.els[id], f=s.float[id];
       if(id===DK.carry){ if(f&&!f.os) dkFloatFit(f); const c=$("dk-carrier"); if(c&&el.parentNode!==c) dkMoveKeep(el, ()=>c.appendChild(el)); el.classList.remove("float"); return; }
       if(s.hidden[id]||(f&&f.os)||dkFrontOf(id)!==id){ if(el.parentNode!==$("dk-hold")) $("dk-hold").appendChild(el); return; } if(!f) return;
       if(f.os) return;
       dkFloatFit(f);
-      el.classList.add("float"); el.style.cssText="left:"+f.x+"px;top:"+f.y+"px;width:"+f.w+"px;height:"+f.h+"px;z-index:"+(f.z||20)+";"; if(el.parentNode!==$("dk-float")) $("dk-float").appendChild(el); });
+      el.classList.add("float"); dkPlace(el, "left:"+f.x+"px;top:"+f.y+"px;width:calc("+f.w+"px - var(--sq-l,0px) - var(--sq-r,0px));height:calc("+f.h+"px - var(--sq-t,0px) - var(--sq-b,0px));z-index:"+(f.z||20)+";"); if(el.parentNode!==$("dk-float")) $("dk-float").appendChild(el); });
     // a panel out in a window of its own: the app is asked for that window, and for it to go when the panel comes back
     const want={}; Object.keys(s.float).forEach(id=>{ if(s.float[id].os&&!s.hidden[id]) want[id]=1; });
     Object.keys(want).forEach(id=>{ if(PEER.win[id]) return; PEER.win[id]=1; const f=s.float[id]; ipcSend("@@pane:open:"+JSON.stringify({ id:id, title:DK.panes[id], x:f.x, y:f.y, w:f.w, h:f.h })); });
@@ -545,6 +569,14 @@
     TRAIL.codeOn=!s.hidden.script; trailSwitch("trail-code-btn", TRAIL.codeOn); dkKeep(); dkDrawn(); dkCuts(); trailSwitch("tb-side", !s.hidden.library&&!s.float.library);
     if(first) dkFlip(first);
   }
+  // a panel's place set anew, keeping its outline mask and the squeeze a resize is giving it: wiping the mask had every
+  // panel masked again on each step of a drag (half the frames late) and, while the next mask decoded, drawn with none
+  // (and a panel whose style nothing has touched since it was placed the same way is left alone: setting it again would have
+  // the page work out every panel's style afresh on each step of a resize)
+  function dkPlace(el, css){ if(el._placed===css&&el._placedText===el.style.cssText) return;
+    const keep=["mask-image","-webkit-mask-image","--sq-t","--sq-r","--sq-b","--sq-l"].map(k=>[k, el.style.getPropertyValue(k)]);
+    el.style.cssText=css; keep.forEach(([k, v])=>{ if(v) el.style.setProperty(k, v); });
+    el._placed=css; el._placedText=el.style.cssText; }
   // ── A SMALL SCREEN (a phone, the open or closed iphone duo, a window made small): the stage keeps the room and one
   // panel at a time shows in a sheet, under the stage when the screen is tall and beside it when it is wide, picked from
   // a row of tabs. tapping the open tab folds the sheet down to the tabs (when it is under the stage). where the panels
@@ -817,7 +849,7 @@
     const x0=e.clientX, y0=e.clientY, was=[s.x||0, s.y||0]; let moved=false, at=was.join(); try{ pad.setPointerCapture(e.pointerId); }catch(x){} pad.classList.add("on");
     pad.onpointermove=ev=>{ const x=Math.round(was[0]+(ev.clientX-x0)/4/g.Z), y=Math.round(was[1]+(ev.clientY-y0)/4/g.Z), k=x+","+y; if(k===at) return; at=k; moved=true;
       if(navigator.vibrate) navigator.vibrate(3); edSet("symbols", id, { x:x, y:y }, true); };
-    pad.onpointerup=pad.onpointercancel=()=>{ pad.onpointermove=null; pad.classList.remove("on"); if(moved){ TRAIL.sims={}; trailDraw(); if(TRAIL.gameOn) trailGame(); } };
+    pad.onpointerup=pad.onpointercancel=()=>{ pad.onpointermove=null; pad.classList.remove("on"); if(moved){ TRAIL.sims={}; trailDraw(); } };
   });
   // a number in the inspector dragged sideways: its step at a time, and the stage keeps up. a tap alone does nothing, two
   // bring up the keyboard
@@ -987,8 +1019,9 @@
     f.x=Math.max(6-f.w+80, Math.min(window.innerWidth-80, f.x)); f.y=Math.max(4, Math.min(window.innerHeight-34, f.y)); }
   // (a panel moved from one place in the page to another keeps where each of its lists was scrolled to)
   function dkMoveKeep(el, move){ const kept=Array.from(el.querySelectorAll("*")).filter(n=>n.scrollTop||n.scrollLeft).map(n=>[n, n.scrollTop, n.scrollLeft]); move(); kept.forEach(k=>{ k[0].scrollTop=k[1]; k[0].scrollLeft=k[2]; }); }
+  // (what sizes itself to its panel; and Live's picture follows the stage on the same step, not on its half-second check)
   function dkDrawn(){ if(DK.recenter&&TRAIL.data&&trailNow()){ DK.recenter=false; DK.reOrigin=performance.now(); TRAIL.originWant=true; TRAIL.panX=TRAIL.panY=0; zoomSet("stage", 100); }      // (once the panels are where the new layout puts them)
-    if(TRAIL.data){ trailStage(); if(TRAIL.tiles) trailDraw(); } if(TRAIL.codeOn) hxPaint(); }   // (what sizes itself to its panel)
+    if(TRAIL.data){ trailStage(); if(TRAIL.tiles) trailDraw(); } if(TRAIL.liveOn&&GAMEVIEW.can) gameViewSync(); }   // (what sizes itself to its panel)
   function dkOpen(id){ if(dkAway("dkOpen", arguments)) return; if(id==="console"&&PANEMAX.id&&PANEMAX.id!=="console"){ paneMax("console", true); return; } if(dkCompactMode()){ dkCompactOpen(id); return; } DK.morph=true; const s=dkState(); delete s.hidden[id];
     // (back where it was: behind the panel it was a tab with if that is out, in its column otherwise)
     const placed=x=>DK.zones.some(z=>s.zones[z].indexOf(x)>=0)||!!s.float[x];
@@ -1070,7 +1103,15 @@
       DK.drag={ kind:"pane", id:out?tid:id, front:id, tab:tid, tabOut:out, tabEl:tab, x:e.clientX, y:e.clientY, dx:e.clientX-r.left, dy:e.clientY-r.top, moved:false, floating:!!s.float[id]&&!out }; }
   }
   function dkMove(e){
-    const g=DK.drag; if(!g) return; const s=dkState(), dx=e.clientX-g.x, dy=e.clientY-g.y;
+    const g=DK.drag; if(!g) return;
+    // (a resize is laid out once a frame, at the pointer's latest place: a pointer can move more than once a frame, and each
+    // layout is a whole frame's work)
+    if(g.kind!=="pane"){ g.ex=e.clientX; g.ey=e.clientY; if(!DK.sizeRaf) DK.sizeRaf=requestAnimationFrame(dkSized); return; }
+    dkMoved(g, e);
+  }
+  function dkSized(){ DK.sizeRaf=0; const g=DK.drag; if(g&&g.ex!==undefined) dkMoved(g, { clientX:g.ex, clientY:g.ey }); }
+  function dkMoved(g, e){
+    const s=dkState(), dx=e.clientX-g.x, dy=e.clientY-g.y;
     if(g.kind==="edge"){ (g.store?(s.csize=s.csize||{}):s.size)[g.zone]=Math.min(g.max, g.from+(g.zone==="left"?dx:g.zone==="right"?-dx:-dy)); dkLay(); return; }
     if(g.kind==="between"){ const d=g.across?dx:dy, a=Math.max(70, g.wa+d), b=Math.max(70, g.wb-d); if(a+b<=g.wa+g.wb+1){ s.w[g.a]=a; s.w[g.b]=b; DK.els[g.a].style.flex=a+" 1 0px"; DK.els[g.b].style.flex=b+" 1 0px"; dkDrawn(); } return; }
     if(g.kind==="size"){ const f=s.float[g.id], o=g.from;
@@ -1557,6 +1598,7 @@ void main(){
     sl.ready=()=>true; sl.commit=now=>hand(now, ()=>dkLay());
   }
   function dkUp(e){
+    if(DK.sizeRaf){ cancelAnimationFrame(DK.sizeRaf); dkSized(); }      // (the last place the pointer was moved to, not yet laid out)
     const g=DK.drag; if(!g) return; DK.drag=null; document.body.classList.remove("dk-busy", "dk-sizing"); dkBandsDraw(null); if(g.el) g.el.classList.remove("on");
     if(g.kind!=="pane") dkgLet();
     if(g.kind==="pane"){ DK.els[g.id].classList.remove("carried"); if(!g.moved){ if(g.tab) dkTabShow(g.tab); return; }
@@ -1585,13 +1627,14 @@ void main(){
     if(el._cut===d+w+","+h&&(el._maskWant||el.style.getPropertyValue("mask-image")||el.style.getPropertyValue("-webkit-mask-image"))) return; el._cut=d+w+","+h;
     // (the slot's own edge, from the tab's top to where the body's corner begins: drawn faint, as the mask leaves it)
     const slot=stepped?"M"+(t-R)+" 0H"+(w-R)+"A"+R+" "+R+" 0 0 1 "+w+" "+R+"V"+(b+R):"";
-    const mask="<svg xmlns='http://www.w3.org/2000/svg' width='"+w+"' height='"+h+"' viewBox='0 0 "+w+" "+h+"'><path d='"+whole+"' fill='#fff' fill-opacity='.3'/><path d='"+d+"' fill='#fff'/></svg>";
+    const mask="<svg xmlns='http://www.w3.org/2000/svg' width='"+w+"' height='"+h+"' viewBox='0 0 "+w+" "+h+"'><path d='"+whole+"' fill='#fff' fill-opacity='.55'/><path d='"+d+"' fill='#fff'/></svg>";
     if(!svg){ const id="dkc-"+el.dataset.pane; el.insertAdjacentHTML("beforeend", "<svg class='dk-cut' aria-hidden='true'><defs><linearGradient id='"+id+"' x1='0' y1='0' x2='.55' y2='1'>"
         +"<stop offset='0' style='stop-color:var(--rim)'/><stop offset='.22' style='stop-color:var(--rim-lo)'/><stop offset='.48' style='stop-color:transparent'/>"
-        +"<stop offset='.7' style='stop-color:transparent'/><stop offset='1' style='stop-color:var(--rim-lo)'/></linearGradient></defs><path fill='none' stroke='url(#"+id+")' stroke-width='2'/>"
-        +"<path class='slot' fill='none' stroke='url(#"+id+")' stroke-width='2'/></svg>");
+        +"<stop offset='.7' style='stop-color:transparent'/><stop offset='1' style='stop-color:var(--rim-lo)'/></linearGradient></defs><path fill='none' stroke='url(#"+id+")' stroke-width='2' vector-effect='non-scaling-stroke'/>"
+        +"<path class='slot' fill='none' stroke='url(#"+id+")' stroke-width='2' vector-effect='non-scaling-stroke'/></svg>");
       svg=el.querySelector(":scope>.dk-cut"); }
     const ps=svg.querySelectorAll("path"); ps[0].setAttribute("d", d); ps[1].setAttribute("d", slot);
+    svg.setAttribute("viewBox", "0 0 "+w+" "+h); svg.setAttribute("preserveAspectRatio", "none");      // (stretched with the mask, while a new size is drawn)
     // (the mask is set as itself, not through a variable: a variable is inherited, and changed it restyles all the panel holds.
     // a mask picture is decoded apart from the page, and one not decoded yet masks the whole panel away: so the new one goes
     // on only once it is decoded, and until then the one before stays, stretched to the new size for those few frames)
@@ -1618,7 +1661,7 @@ void main(){
   // a resize begins: the handle is held, and the panels it moves are the ones that give
   function dkgHold(g){
     DKG.held=true; DKG.gap=g.el||DKG.gap; DKG.lx=null; DKG.ly=null; const s=dkState(), sq=[];
-    const add=(id, axis, sign, end)=>{ const el=DK.els[id]; if(el) sq.push({ el:el, axis:axis, sign:sign, end:end, e:{ p:0, v:0 } }); };
+    const add=(id, axis, sign, end)=>{ const el=DK.els[id]; if(el) sq.push({ el:el, axis:axis, sign:sign, end:end, w:el.offsetWidth, h:el.offsetHeight, e:{ p:0, v:0 } }); };
     const shown=z=>s.zones[z].filter(id=>!s.hidden[id]&&dkFrontOf(id)===id);
     if(g.kind==="edge"){ const z=g.zone; shown(z).forEach(id=>add(id, z==="bottom"?"y":"x", z==="left"?1:-1, z==="left"?"0%":"100%")); }
     else if(g.kind==="between"){ const ax=g.across?"x":"y"; add(g.a, ax, 1, "0%"); add(g.b, ax, -1, "100%"); }
@@ -1647,13 +1690,19 @@ void main(){
     }
     busy=dkgSpring(DKG.op, r?1:0, 0.3, 0.55)||busy; DKG.el.style.opacity=Math.max(0, Math.min(1, DKG.op.p)); DKG.el.classList.toggle("held", DKG.held);
     // the panels: the edge trails the pointer by its speed across the gap, and springs back past its place and settles
+    const dpr=window.devicePixelRatio||1;
     DKG.sq=DKG.sq.filter(q=>{
       const v=q.axis==="x"?DKG.vx:DKG.vy, to=motion&&DKG.held&&!q.done?Math.max(-0.025, Math.min(0.025, -q.sign*v*0.002)):0;
       const moving=motion&&dkgSpring(q.e, to, 0.16, 0.8);
       const e=q.e.p, along=1+e, across=1-e*0.45;
-      if(!moving&&!DKG.held&&Math.abs(e)<0.0005){ q.el.style.transform=""; q.el.style.transformOrigin=""; return false; }
-      q.el.style.transformOrigin=q.axis==="x"?q.end+" 50%":"50% "+q.end;
-      q.el.style.transform=q.axis==="x"?"scale("+along+","+across+")":"scale("+across+","+along+")";
+      const sides=["--sq-t","--sq-r","--sq-b","--sq-l"];
+      if(!moving&&!DKG.held&&Math.abs(e)<0.0005){ sides.forEach(k=>q.el.style.removeProperty(k)); return false; }
+      // (the panel's own edges are moved, not the panel scaled: a scaled panel is its picture stretched, and comes out soft;
+      // the end held still is the one the origin names, the other gives, and the sides come in by half the give across)
+      const px=v=>Math.round(v*dpr)/dpr+"px", A=q.axis==="x"?q.w:q.h, C=q.axis==="x"?q.h:q.w, give=px(-(along-1)*A), side=px((1-across)*C/2);
+      const [s0, s1, c0, c1]=q.axis==="x"?["--sq-l","--sq-r","--sq-t","--sq-b"]:["--sq-t","--sq-b","--sq-l","--sq-r"];
+      q.el.style.setProperty(q.end==="0%"?s1:s0, give); q.el.style.setProperty(q.end==="0%"?s0:s1, "0px");
+      q.el.style.setProperty(c0, side); q.el.style.setProperty(c1, side);
       busy=true; return true;
     });
     if(busy||DKG.held) dkgRun();
@@ -1663,6 +1712,7 @@ void main(){
     if(window.ResizeObserver){ const ro=new ResizeObserver(es=>es.forEach(e=>{ const p=e.target.closest(".dk-pane"); if(p) dkCut(p); }));
       Object.values(DK.els).forEach(el=>{ ro.observe(el); const tabs=el.querySelector(":scope>.dk-bar>.dk-tabs"); if(tabs) ro.observe(tabs); }); }
     window.addEventListener("pointermove", dkgOver, { passive:true });
+    document.querySelectorAll(".dk-tuck").forEach(g=>g.addEventListener("pointerdown", dkTuckDown));
     const root=$("screen-trail"); root.addEventListener("pointerdown", dkDown); window.addEventListener("pointermove", dkMove); window.addEventListener("pointerup", dkUp); window.addEventListener("pointercancel", dkUp);
     root.addEventListener("dblclick", e=>{ const bar=e.target.closest&&e.target.closest(".dk-bar"); if(!bar||e.target.closest(".dk-b")) return; const id=bar.parentNode.dataset.pane; if(dkState().float[id]) dkDock(id); else dkFloat(id); });
     setTimeout(dkLay, 0); zoomStart();

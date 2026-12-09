@@ -23,51 +23,14 @@
   // (a window resizing, or zooming to fill the screen, sends many sizes a frame: the panels are laid out once per frame drawn)
   window.addEventListener("resize", ()=>{ if(DK.layRaf) return; DK.layRaf=requestAnimationFrame(()=>{ DK.layRaf=0; dkLay(); }); });
   function trailZoom(d){ TRAIL.zoom=Math.max(-3, Math.min(6, TRAIL.zoom+d)); trailDraw(); }
-  // ── the game's own drawing: Rust has the game run the trail scripts with its own display classes
-  // against a stand-in match and a fighter that is only a picture, and sends each frame back as a
-  // picture (onTrailEngine). nothing of the game is redone on this page for it.
-  // the Game switch: on, the game draws what is open and draws it again on every change; off, its frames are put away
-  function trailToggleGame(){
-    TRAIL.gameOn=!TRAIL.gameOn; trailSegs();
-    if(TRAIL.gameOn) trailGame(); else { TRAIL.game={}; trailDraw(); }
-  }
-  function trailGame(){
-    const d=TRAIL.data, now=trailNow(); if(!d||!now||!now.move) return; const move=now.move, was=TRAIL.game[now.name];
-    if(was&&was.busy){ was.again=true; return; }        // (one at a time: the change is drawn when this one is back)
-    // (a game that draws in stored colours leaves the costume to the page: the one the move's own pictures wear)
-    const stem=d.native==="ssf2"?(move.entity||(move.syms||[]).map(q=>(d.imageEntity||{})[q.img]).find(Boolean)||null):null;
-    TRAIL.game[now.name]={ busy:true, frames:was?was.frames:[], notes:[], error:null, stem:stem }; trailDraw();
-    // text not yet saved goes along: the game runs it in place of the file's
-    const edits={ entries:{}, objects:{}, added:trailAddedNow() };
-    if(move.changed){ edits.raw=move.raw; edits.hurtTop=move.hurtTop; edits.total=move.total; }      // (boxes moved here and not yet saved)
-    Object.keys(TRAIL.edits).forEach(k=>{ if(k.indexOf("entry:")===0){ if(!(d.entries[+k.slice(6)]||{}).added) edits.entries[k.slice(6)]=TRAIL.edits[k]; } else if(k.indexOf("obj:")===0) edits.objects[k.slice(4)]=TRAIL.edits[k]; });
-    edits.listed=now.name.indexOf("::")<0;      // (the fighter's own animation: the trails listed under its name are its)
-    ipcSend("@@trail:engine:"+JSON.stringify({ project:d.path, move:move.entity&&move.name?move.entity+"::"+move.name:now.name, as:now.name, first:1, last:move.total, after:10, edits:edits }));
-  }
-  window.onTrailEngineNote = function(entry, text){ trailStatus("game: "+text); };
-  window.onTrailEngineError = function(name, msg){ TRAIL.game[name]={ busy:false, frames:[], notes:[], error:msg }; trailFail("game: "+msg); trailDraw(); };
-  window.onTrailEngine = function(res){
-    ipcSend("@@trail:errors");       // (the game just ran the scripts: read what it reported)
-    const was=TRAIL.game[res.move]||{}, again=was.again, g={ busy:false, frames:[], notes:res.notes||[], error:null, stem:was.stem||null }; let left=(res.frames||[]).length;
-    const done=()=>{ gameTint(g); TRAIL.game[res.move]=g; trailStatus(""); trailDraw(); if(again&&TRAIL.gameOn) trailGame(); };
-    if(!left) done();
-    (res.frames||[]).forEach(f=>{ const im=new Image(); im.onload=im.onerror=()=>{ if(--left===0) done(); }; im.src=f.png; g.frames.push({ frame:f.frame, im:im, raw:im, foot:f.foot }); });
-  };
   function trailToggleRun(){ TRAIL.run=!TRAIL.run; trailDraw(); }
   function trailMove(){ TRAIL.vx=+$("trail-vx").value||0; TRAIL.vy=+$("trail-vy").value||0; TRAIL.sims={}; trailDraw(); }
   window.trailShowRun = function(){ $("trail-scroll").scrollTop=TRAIL.runTop||0; };   // test hook: scrolls to the scripts' tiles
   window.trailSetGrid = function(on){ if(TRAIL.grid!==!!on) trailToggleGrid(); };   // test hook
   // the box types an entry draws from: the ones its settings name, or (unread) every custom box on the move
-  function trailKinds(entry, move){
-    const named=[entry.front, entry.back].filter((k,i,a)=>k && a.indexOf(k)===i);
-    const have=Object.keys((move&&move.boxes)||{});
-    return entry.front ? named.filter(k=>have.indexOf(k)>=0) : have.filter(k=>k.indexOf("CUSTOM")===0);
-  }
   function trailInfo(entry, move, kinds, sim){
     const d=TRAIL.data; let h="";
     (entry.notes||[]).concat(d.problems||[]).forEach(n=>{ h+="<div class='tv-warn'>"+trailEsc(n)+"</div>"; });
-    const game=TRAIL.game[entry.move];
-    if(game&&game.error) h+="<div class='tv-warn'>"+trailEsc(game.error)+"</div>";
     if(sim&&sim.error) h+="<div class='tv-warn'>"+trailEsc(sim.error)+"</div>";
     if(sim&&sim.logs.length){ h+="<div class='l-label'>Log</div>"; sim.logs.forEach(l=>{ h+="<div class='tv-edit'>"+trailEsc(l)+"</div>"; }); }
     $("trail-info").innerHTML=h;
@@ -113,10 +76,12 @@
     const d=TRAIL.data, cv=$("trail-canvas"); if(!d || !cv) return;
     const now=trailNow(); if(!now||!now.name){ $("trail-info").textContent=""; return; }
     if(now.move) edAnimKeep(now.move.entity, now.name.split("::").pop());
-    // (an animation with no trail listed is looked at as an entry that sets nothing: every custom box on it shows)
+    edFrameFollow();      // (another animation opened: its own script, or none)
+    // (a custom box is a trail's only where it sits in a trail's group (`trailUnder`). every other custom box is the
+    // project's own, an item box say, and stays a box)
     let entry=now.entry||{ move:now.name, settings:[], notes:[], text:"", mode:null, front:null, back:null };
-    if(now.entry&&TRAIL.edits["entry:"+TRAIL.entry]!==undefined){ const live=trailBoxesOf(TRAIL.edits["entry:"+TRAIL.entry]); entry=Object.assign({}, entry, { front:live.front, back:live.back, text:entry.text||TRAIL.edits["entry:"+TRAIL.entry] }); }
-    const move=now.move; const kinds=move?trailKinds(entry, move):[];
+    if(now.entry){ const text=trailEntryText(), live=trailBoxesOf(text); entry=Object.assign({}, entry, { front:live.front, back:live.back, text:entry.text||text }); }
+    const move=now.move; const kinds=trailGroupKinds(now);
     const sim=TRAIL.run&&move&&now.entry?(TRAIL.sims[TRAIL.entry]||(TRAIL.sims[TRAIL.entry]=trailSim(d, TRAIL.entry))):null;
     trailVars(); trailLibrary();
     trailSaveShow();
@@ -152,14 +117,9 @@
       bt.x0=Math.floor(bt.x0/10)*10; bt.y0=Math.floor(bt.y0/10)*10; bt.x1=Math.ceil(bt.x1/10)*10; bt.y1=Math.ceil(bt.y1/10)*10;
     }
     const Wt=Math.round((bt.x1-bt.x0)*Z), Ht=Math.round((bt.y1-bt.y0)*Z), colsT=Math.max(1, Math.floor(avail/(Wt+gap))), rowsT=Math.ceil(run.length/colsT);
-    // the game's own frames, when asked for: each a cut of its screen around the fighter, one game pixel a world unit
     TRAIL.bounds=b; TRAIL.wide=run.length?bt:null; TRAIL.kinds=kinds;
-    // (the game draws the whole animation; the tiles show the frames around the boxes, and on to the end of the fade)
-    const game=TRAIL.game[now.name], drawn=((game&&game.frames)||[]).filter(fr=>fr.frame>shown[0]&&(fr.frame<=shown[shown.length-1]+12||fr.frame>move.total)), size=((d.run||{}).stats||{}).baseScaleX||1;
-    const sample=drawn.find(f=>f.im.naturalWidth), Wg=sample?Math.round(sample.im.naturalWidth*Z/size):W, Hg=sample?Math.round(sample.im.naturalHeight*Z/size):H;
-    const colsG=Math.max(1, Math.floor(avail/(Wg+gap))), rowsG=Math.ceil(drawn.length/colsG), topG=rows*(H+gap)+gap+(run.length?22+rowsT*(Ht+gap):0)+22;
-    const cw=Math.max(cols*(W+gap), run.length?Math.min(colsT, run.length)*(Wt+gap):0, drawn.length?Math.min(colsG, drawn.length)*(Wg+gap):0, 420)+gap,
-      ch=topG-22+(game?22+rowsG*(Hg+gap):0);
+    const cw=Math.max(cols*(W+gap), run.length?Math.min(colsT, run.length)*(Wt+gap):0, 420)+gap,
+      ch=rows*(H+gap)+gap+(run.length?22+rowsT*(Ht+gap):0);
     cv.width=cw*dpr; cv.height=ch*dpr; cv.style.width=cw+"px"; cv.style.height=ch+"px";
     ctx.setTransform(dpr,0,0,dpr,0,0); ctx.imageSmoothingEnabled=false; ctx.clearRect(0,0,cw,ch);
     const at=(p,x,y)=>[x+(p[0]-b.x0)*Z, y+(p[1]-b.y0)*Z];
@@ -200,15 +160,6 @@
       label("every frame's box, numbered", x+8, y+H-8, TRAIL_MUTED);
     });
     TRAIL.runTop=run.length?top-22:0; trailStage(); trailLanes();
-    if(game){
-      label(game.busy?"the game is drawing…":(game.error?"the game drew nothing":"drawn by the game"), gap+2, topG-7, TRAIL_MUTED);
-      drawn.forEach((fr,n)=>{
-        if(!fr.im.naturalWidth) return; const x=gap+(n%colsG)*(Wg+gap), y=topG+Math.floor(n/colsG)*(Hg+gap);
-        const bg={ x0:-fr.foot[0]/size, y0:-fr.foot[1]/size, x1:(fr.im.naturalWidth-fr.foot[0])/size, y1:(fr.im.naturalHeight-fr.foot[1])/size };
-        ctx.save(); ctx.beginPath(); ctx.rect(x,y,Wg,Hg); ctx.clip(); ctx.fillStyle=TRAIL_PAPER; ctx.fillRect(x,y,Wg,Hg); ctx.drawImage(fr.im, x, y, Wg, Hg);
-        if(TRAIL.grid) trailGrid(ctx, bg, Z, x, y, Wg, Hg); label(fr.frame>move.total?"+"+(fr.frame-move.total)+" after":"frame "+fr.frame, x+8, y+Hg-8, fr.frame>move.total?TRAIL_MUTED:TRAIL_INK); ctx.restore();
-      });
-    }
     if(!run.length) return;
     label("what the project's trail scripts draw", gap+2, top-7, TRAIL_MUTED);
     const off=TRAIL.tile||(TRAIL.tile=document.createElement("canvas")); off.width=Wt*dpr; off.height=Ht*dpr;
@@ -452,24 +403,25 @@
     if(t.textContent!==name) t.textContent=name; if(u.textContent!==ent) u.textContent=ent; }
   function trailStage(){
     const d=TRAIL.data, cv=$("trail-stage"), now=trailNow(); if(!cv) return; const ctx=cv.getContext("2d"), dpr=window.devicePixelRatio||1; phStripSoon();
-    // (the stage's size as it is laid out: a change is drawn at once, and one just after the layout changed shape puts the view
-    // round the origin again, since that was worked out on the size before)
-    if(!cv._ro&&window.ResizeObserver){ cv._ro=new ResizeObserver(()=>{ if(cv._W===cv.clientWidth&&cv._H===cv.clientHeight) return; cv._W=cv.clientWidth; cv._H=cv.clientHeight;
+    // (its size is read after layout, so a draw made while panels or the window were resizing used the size before; when the
+    // box has changed it is drawn again here, after layout and before the frame is shown, so no frame shows it stretched. one
+    // just after the layout changed shape puts the view round the origin again, since that was worked out on the size before)
+    if(!cv._ro&&window.ResizeObserver){ cv._ro=new ResizeObserver(es=>{ const r=es[es.length-1].contentRect, w=Math.round(r.width), h=Math.round(r.height);
+      if(w===cv._W&&h===cv._H) return; cv._W=w; cv._H=h;
       if(DK.reOrigin&&performance.now()-DK.reOrigin<600&&trailNow()){ TRAIL.originWant=true; TRAIL.panX=TRAIL.panY=0; zoomSet("stage", 100); }
-      if(!cv._rd) cv._rd=requestAnimationFrame(()=>{ cv._rd=0; trailStage(); }); }); cv._ro.observe(cv); }
+      trailStage(); }); cv._ro.observe(cv); }
     if(cv._W===undefined){ cv._W=cv.clientWidth; cv._H=cv.clientHeight; }
     const W=cv._W||600, H=cv._H||400; if(cv.width!==Math.round(W*dpr)||cv.height!==Math.round(H*dpr)){ cv.width=Math.round(W*dpr); cv.height=Math.round(H*dpr); }
     ctx.setTransform(dpr,0,0,dpr,0,0); ctx.globalAlpha=1; ctx.globalCompositeOperation="source-over"; ctx.imageSmoothingEnabled=false;
     ctx.fillStyle=TRAIL_PAPER; ctx.fillRect(0,0,W,H); if(TRAIL.view){ fileStage(ctx, W, H); return; } edTitle(now); if(!d||!now||!now.move){ $("trail-time-label").textContent=""; return; }
     if(TRAIL.liveOn){ if(GAMEVIEW.mac) ctx.clearRect(0,0,W,H); return; }        // (the game's own picture is the stage while it plays the move: nothing of the page's is drawn over it)
-    const move=now.move, size=((d.run||{}).stats||{}).baseScaleX||1, game=TRAIL.game[now.name], sim=now.entry&&TRAIL.run?TRAIL.sims[TRAIL.entry]:null;
-    // how long the timeline is: the animation, and the frames after it that either drawing has
-    const most=Math.max(move.total, game?game.frames.reduce((m,f)=>Math.max(m,f.frame), 0):0, sim?sim.frames.length:0);
+    const move=now.move, sim=now.entry&&TRAIL.run?TRAIL.sims[TRAIL.entry]:null;
+    // how long the timeline is: the animation, and the frames after it that the trails draw
+    const most=Math.max(move.total, sim?sim.frames.length:0);
     TRAIL.most=most; if(TRAIL.frame>most) TRAIL.frame=most; if(TRAIL.lanesN!==most) trailLanes();
     const n=TRAIL.frame, after=Math.max(0, n-move.total), f=Math.min(n, move.total)-1;
-    const drawn=game&&game.frames.find(x=>x.frame===n&&x.im.naturalWidth), ran=sim&&sim.frames[n-1];
-    // (a frame the game drew is framed as Draft frames the move, put by where its origin is: it stays where Draft has it)
-    const cam=drawn?null:stageCamera(move, f), b=cam&&cam.box?cam.box:(TRAIL.wide||TRAIL.bounds||{ x0:-80, y0:-120, x1:80, y1:40 });
+    const ran=sim&&sim.frames[n-1];
+    const cam=stageCamera(move, f), b=cam&&cam.box?cam.box:(TRAIL.wide||TRAIL.bounds||{ x0:-80, y0:-120, x1:80, y1:40 });
     const clear=stageClear(), CW=Math.max(80, W-clear.l-clear.r);      // (detached: the panels float over the stage's sides)
     const CH=Math.max(60, H-clear.t-clear.b), fitB=Math.min(CW/(b.x1-b.x0), CH/(b.y1-b.y0)); let Z=fitB*(ZOOM.stage.v/100);
     // held to the game's camera: zoomed only as far in and out as it goes, its view (fitted to the stage) only where it can be
@@ -487,7 +439,7 @@
       TRAIL.panX=(TRAIL.panX||0)+(cx-nx)*Z; TRAIL.panY=(TRAIL.panY||0)+(cy-ny)*Z; x+=(cx-nx)*Z; y+=(cy-ny)*Z; ox=x-b.x0*Z; oy=y-b.y0*Z;
       edge={ l:near(nx, bx.x0+hx), r:near(nx, bx.x1-hx), t:near(ny, bx.y0+hy), b:near(ny, bx.y1-hy) }; }      // (a side it has stopped against)
     if(TRAIL.grid) trailGridKept(ctx, { x0:-ox/Z, y0:-oy/Z, x1:(W-ox)/Z, y1:(H-oy)/Z }, Z, 0, 0, W, H);      // (the grid runs the whole stage, under the floating panels too)
-    const bgs=drawn?null:stageBgs(), view=cam&&(bgs||cam.box)?{ sx:clear.l+CW/2, sy:clear.t+CH/2, c0x:cam.x, c0y:cam.y }:null;
+    const bgs=stageBgs(), view=cam&&(bgs||cam.box)?{ sx:clear.l+CW/2, sy:clear.t+CH/2, c0x:cam.x, c0y:cam.y }:null;
     if(view){ const s=cam.s||1, r=cam.box?{ x0:cam.box.x0+cam.vw*s/2, x1:cam.box.x1-cam.vw*s/2, y0:cam.box.y0+cam.vh*s/2, y1:cam.box.y1-cam.vh*s/2 }:null;
       if(r){ if(r.x0>r.x1) r.x0=r.x1=(cam.box.x0+cam.box.x1)/2; if(r.y0>r.y1) r.y0=r.y1=(cam.box.y0+cam.box.y1)/2; }
       view.cx=(view.sx-ox)/Z; view.cy=(view.sy-oy)/Z;      // (the backgrounds go where the game's camera would be: held inside its reach at that zoom)
@@ -505,15 +457,14 @@
       if(c.fill){ ctx.imageSmoothingEnabled=true; ctx.imageSmoothingQuality="high"; ctx.drawImage(c.fill.img, c.fill.x, c.fill.y, c.fill.w, c.fill.h); }
       ctx.setTransform(1,0,0,1,0,0); ctx.imageSmoothingEnabled=false; ctx.drawImage(c.lay, 0, 0); ctx.restore(); }
     else back.forEach(b=>stageBgDraw(ctx, b, n, Zb, ox, oy, dpr, view));
-    ctx.save(); if(!bgs&&!drawn){ ctx.beginPath(); ctx.rect(x,y,w,h); ctx.clip(); }
-    if(drawn) ctx.drawImage(drawn.im, ox-drawn.foot[0]/size*Z, oy-drawn.foot[1]/size*Z, drawn.im.naturalWidth/size*Z, drawn.im.naturalHeight/size*Z);
-    else if(ran){
+    ctx.save(); if(!bgs){ ctx.beginPath(); ctx.rect(x,y,w,h); ctx.clip(); }
+    if(ran){
       const per=Z*dpr/(sim.scale||1), B=[per, ox*dpr-ran.x*per, oy*dpr-ran.y*per];
       trailPaint(ctx, ran.layers.back, B, 1, 0); if(!after) trailOnion(ctx, move, f, Z, ox, oy, dpr); trailPose(ctx, move, f, Z, ox, oy, dpr, after?0.4:1);
       trailPaint(ctx, ran.layers.front, B, 1, 0); trailPaint(ctx, ran.layers.screen, B, 1, 0); ctx.setTransform(dpr,0,0,dpr,0,0); ctx.globalAlpha=1;
     } else { trailOnion(ctx, move, f, Z, ox, oy, dpr); trailPose(ctx, move, f, Z, ox, oy, dpr, 1); }
     TRAIL.geo={ Z:Z, ox:ox, oy:oy }; if(!cv.onpointerdown){ cv.onpointerdown=edStageDown; cv.addEventListener("pointermove", edStageHover); }
-    if(!after) (TRAIL.kinds||[]).forEach((k,ki)=>{
+    if(!after) (TRAIL.kinds=trailGroupKinds(now)).forEach((k,ki)=>{
       if((move.layers||[]).some(l=>l.type==="COLLISION_BOX"&&l.kind&&trailBoxKey(l.kind)===k&&l.hidden)) return;
       const col=TRAIL_COLORS[ki%TRAIL_COLORS.length], list=move.boxes[k]||[], at=p=>[ox+p[0]*Z, oy+p[1]*Z]; let path=[];
       const poly=c=>{ ctx.beginPath(); c.forEach((p,i)=>{ const q=at(p); if(i) ctx.lineTo(q[0],q[1]); else ctx.moveTo(q[0],q[1]); }); ctx.closePath(); };
@@ -529,7 +480,7 @@
     ctx.restore(); if(bgs) bgs.filter(b=>b.front).forEach(b=>stageBgDraw(ctx, b, n, Zb, ox, oy, dpr, view));
     shStageDraw(ctx, move, f, Z, ox, oy);      // (a script helper's handle and what it makes, wherever on the stage it is put)
     if(cam&&cam.box) stageReach(ctx, cam, view, Z, ox, oy, W, H);
-    $("trail-time-label").textContent=(after?"+"+after+" after":n+" / "+move.total)+(game&&game.busy?"  ·  the game is drawing…":"");
+    $("trail-time-label").textContent=(after?"+"+after+" after":n+" / "+move.total);
     trailHead();
   }
 

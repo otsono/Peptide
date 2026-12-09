@@ -65,9 +65,8 @@
         <button class="btn-sm app-menu" onmousedown="event.preventDefault()" onclick="appMenu(this,'file')">File</button>
         <button class="btn-sm app-menu" onmousedown="event.preventDefault()" onclick="appMenu(this,'edit')">Edit</button>
       </div>
-      <div class="tb-seg" title="Draft or Game">
+      <div class="tb-seg" title="Draft or Live">
               <button id="trail-src-draft" class="tv-seg on" onclick="trailSource(false)">Draft</button>
-              <button id="trail-src-game" class="tv-seg" onclick="trailSource(true)">Game</button>
               <button id="trail-src-live" class="tv-seg" style="display:none" onclick="trailSource('live')" title="Play in Game">Live</button>
       </div>
       <div class="tb-trail">
@@ -127,6 +126,7 @@
         </div>
         <div class="dk-split dk-sy" data-split="bottom"></div>
         <div id="dk-bottom" class="dk-zone dk-h"></div>
+        <div class="dk-tuck" data-side="left"></div><div class="dk-tuck" data-side="right"></div>
       </div>
       <div class="dk-split dk-sx" data-split="right"></div>
       <div id="dk-right" class="dk-zone dk-v"></div>

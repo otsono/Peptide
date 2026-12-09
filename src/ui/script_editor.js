@@ -57,8 +57,8 @@
       if(!seen.mode) out.unshift({ n:"mode", value:JSON.stringify((d.modes||[])[0]||""), d:"" }); return out; }
     return hxMembers(kind.type).filter(m=>m.k==="v").map(m=>({ n:m.n, value:/^(number|Int|Float)$/.test(m.t)?"0":/^(boolean|Bool)$/.test(m.t)?"false":/^(string|String)$/.test(m.t)?'""':"null", d:m.d||m.t }));
   }
-  function fxDraw(box, key){        // the fields of the script under `key`, into `box`. false if the script is not one object
-    const d=TRAIL.data, text=fxText(key), root=fxParse(text); if(!box) return !!root; if(!root){ box.innerHTML=""; return false; }
+  function fxDraw(box, key, at){    // the fields of the script under `key` (from the object at path `at` in it), into `box`. false if there is no such object
+    at=at||[]; const d=TRAIL.data, text=fxText(key), root=fxAt(fxParse(text), at); if(!box) return !!root; if(!root){ box.innerHTML=""; return false; }
     const esc=t=>trailEsc(t).replace(/"/g, "&quot;").replace(/'/g, "&#39;"), dk=esc(key);
     const walk=(o, path)=>{ const avail=fxAvail(key, path), about={}; avail.forEach(a=>{ about[a.n]=a.d; }); let h="";
       o.fields.forEach(f=>{ const here=path.concat([f.key]), pj=esc(JSON.stringify(here)), tip=about[f.key]?' title="'+esc(about[f.key])+'"':"";
@@ -73,7 +73,7 @@
       const left=avail.filter(a=>!o.fields.some(f=>f.key===a.n)), lid="fx-dl-"+Math.abs(hxHash(key+"|"+path.join("/")));
       h+='<div class="fx-new" data-doc="'+dk+'" data-path="'+esc(JSON.stringify(path))+'"><input placeholder="Add…" list="'+lid+'" spellcheck="false" onchange="fxAdd(this)" onkeydown="if(event.key===\'Enter\'){ event.preventDefault(); fxAdd(this); }"><datalist id="'+lid+'">'+left.map(a=>'<option value="'+esc(a.n)+'">').join("")+'</datalist></div>';
       return h; };
-    const top=box.scrollTop; box.innerHTML='<div class="fx">'+walk(root, [])+'</div>'; box.scrollTop=top; return true;
+    const top=box.scrollTop; box.innerHTML='<div class="fx">'+walk(root, at)+'</div>'; box.scrollTop=top; return true;
   }
   function hxHash(t){ let h=0; for(let i=0;i<t.length;i++) h=(h*31+t.charCodeAt(i))|0; return h; }
   function fxRowOf(el){ const row=el.closest("[data-doc]"); return { key:row.dataset.doc, path:JSON.parse(row.dataset.path) }; }
@@ -81,7 +81,7 @@
     const entry=key.indexOf("entry:")===0?TRAIL.data.entries[+key.slice(6)]:null;
     if(text===trailCodeOnDisk(key)&&!(entry&&entry.added)) delete TRAIL.edits[key]; else TRAIL.edits[key]=text;
     TRAIL.sims={}; TRAIL.js={}; if(trailCodeKeyOf()===key&&$("trail-code-text")){ $("trail-code-text").value=text; hxInput(true); trailCodeNote(); }
-    fxShow(); trailDraw(); if(TRAIL.gameOn) trailGame(); peerSoon();
+    fxShow(); trailDraw(); peerSoon();
   }
   function fxEdit(el, quoted){ const r=fxRowOf(el), v=quoted?JSON.stringify(el.value):el.value.trim(); if(v==="") return fxRemove(el.closest("[data-doc]")); fxCommit(r.key, fxSetText(fxText(r.key), r.path, v)); }
   function fxRemove(row){ const r=fxRowOf(row); fxCommit(r.key, fxRemoveText(fxText(r.key), r.path)); }
@@ -103,6 +103,7 @@
     box.style.display=fields?"":"none"; ed.style.display=fields?"none":""; $("trail-code-run").style.display=fields||$("trail-code-text").readOnly?"none":""; document.querySelector('.zm[data-zoom="script"]').style.display=fields?"none":"";
     if(fields) fxDraw(box, key); else if(TRAIL.codeOn) hxPaint();
     const props=$("trail-fx"); if(props&&props.dataset.doc) fxDraw(props, props.dataset.doc);
+    if($("trail-anim-fx")) edAnimStatsFill();
   }
   function fxView(which){ const key=trailCodeKeyOf(), ta=$("trail-code-text"); if(which==="fields"&&ta.value!==fxText(key)) trailCodeRun(); FX.view[key]=which; fxShow(); if(which==="script") hxInput(true); }
   // ── THE SCRIPT EDITOR: colours a script as it is typed, checks it the way the game's script reader
@@ -434,7 +435,16 @@
     if(s===undefined){ hxGoLine(line); return; } const el=hxEls(); el.ta.focus(); el.ta.setSelectionRange(s, Math.max(e, s)); el.ta.scrollTop=Math.max(0, (line-1)*HX.LH-el.ta.clientHeight/2); hxPaint();
   }
   function hxGoLine(n){ const el=hxEls(), s=HX.starts[n-1]||0, e=n<HX.starts.length?HX.starts[n]-1:HX.src.length; el.ta.focus(); el.ta.setSelectionRange(s, e); el.ta.scrollTop=Math.max(0, (n-1)*HX.LH-el.ta.clientHeight/2); hxPaint(); }
+  // the code painted again for a new size of its box, from the box's own resize watch (after layout: asking its size from a
+  // panel's resize step would have the page laid out an extra time, a long script's lines and all), and only once what it
+  // shows reaches past what was painted: a paint covers 20 lines either side of the view, so a box growing or shrinking a
+  // little needs none. lines that wrap follow the width, so there any new width paints
+  function hxSizeKey(ta){ return [ta.scrollTop, ta.scrollLeft, Math.floor(Math.ceil((ta.scrollTop+ta.clientHeight)/(HX.LH||1))/10), HX.wrap?ta.clientWidth:0].join(); }
+  function hxPaintSized(){ const ta=hxEls().ta; if(!ta||!TRAIL.codeOn) return;
+    if(HX.sized&&HX.sized.key===hxSizeKey(ta)&&HX.sized.src===(HX.src===undefined?ta.value:HX.src)) return; hxPaint(); }
   function hxPaint(){
+    { const ta=hxEls().ta; if(ta){ HX.sized={ key:hxSizeKey(ta), src:HX.src===undefined?ta.value:HX.src };
+      if(!ta._ro&&window.ResizeObserver){ ta._ro=new ResizeObserver(hxPaintSized); ta._ro.observe(ta); } } }
     const el=hxEls(); if(!el.ta||!el.hl) return; const src=HX.src===undefined?el.ta.value:HX.src, ta=el.ta, LH=HX.LH;
     const lines=HX.starts?HX.starts.length:1, first=HX.wrap?0:Math.max(0, Math.floor(ta.scrollTop/LH)-20), last=HX.wrap?lines-1:Math.min(lines-1, Math.ceil((ta.scrollTop+ta.clientHeight)/LH)+20);
     const a=HX.starts?HX.starts[first]:0, b=last+1<lines?HX.starts[last+1]:src.length;

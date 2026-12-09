@@ -96,8 +96,12 @@ pub fn view(fraytools: &Path, pictures: bool, also: &[String]) -> Result<String,
         for k in ["frontBox", "backBox", "shape"] {
             if !keys.iter().any(|x| x == k) { keys.push(k.to_string()); }
         }
+        // (a trail's boxes are its entry's own: the kit reads them nowhere else)
+        let own_only = |key: &str| key == "frontBox" || key == "backBox";
         let resolve = |key: &str| -> Option<(String, &'static str)> {
-            own.iter().find(|(k, _)| k == key).map(|(_, v)| (v.clone(), "entry"))
+            let own_value = own.iter().find(|(k, _)| k == key).map(|(_, v)| (v.clone(), "entry"));
+            if own_only(key) { return own_value; }
+            own_value
                 .or_else(|| defaults.iter().find(|(k, _)| k == key).map(|(_, v)| (v.clone(), "defaults")))
                 .or_else(|| mode_fields.iter().find(|(k, _)| k == key).map(|(_, v)| (v.clone(), "mode")))
                 .or_else(|| fallbacks.get(key).map(|v| (v.clone(), "fallback")))
@@ -108,7 +112,7 @@ pub fn view(fraytools: &Path, pictures: bool, also: &[String]) -> Result<String,
         }).collect();
         let front = resolve("frontBox").map(|(v, _)| v);
         let back = resolve("backBox").map(|(v, _)| v);
-        if front.is_none() { notes.push("which box draws in front is unread: every custom box on the move is shown".into()); }
+        if front.is_none() { notes.push("it names no frontBox, so it draws nothing: give it the custom box it draws from".into()); }
 
         if !move_name.is_empty() && !moves.contains_key(&move_name) {
             match move_data(&parsed, &move_name) {
@@ -118,6 +122,16 @@ pub fn view(fraytools: &Path, pictures: bool, also: &[String]) -> Result<String,
                     moves.insert(move_name.clone(), data);
                 }
                 None => notes.push(format!("no entity in this project has an animation named {move_name}")),
+            }
+        }
+        // a box layer of the trail's kind that the game will not read, for its name
+        if let Some(layers) = moves.get(&move_name).and_then(|m| m["layers"].as_array()) {
+            for asked in [&front, &back].into_iter().flatten() {
+                let ofs: Vec<&Value> = layers.iter().filter(|l| l["kind"].as_str().is_some_and(|k| box_key(k) == box_key(asked))).collect();
+                if let Some(l) = ofs.iter().find(|l| !game_reads(l["kind"].as_str().unwrap_or(""), l["name"].as_str().unwrap_or(""))) {
+                    let kind = l["kind"].as_str().unwrap_or("");
+                    notes.push(format!("the game reads no boxes from the layer \"{}\": a {} layer's name starts with {}", l["name"].as_str().unwrap_or(""), kind, kind.to_lowercase().replace('_', "")));
+                }
             }
         }
         entries.push(json!({
@@ -238,7 +252,7 @@ pub fn view(fraytools: &Path, pictures: bool, also: &[String]) -> Result<String,
         "project": fraytools.file_name().and_then(|n| n.to_str()).unwrap_or(""), "path": fraytools.display().to_string(),
         "script": lister_path.as_deref().map(rel), "controller": controller_path.as_deref().map(rel),
         "defaults": defaults.iter().map(|(k, v)| json!({ "key": k, "value": v })).collect::<Vec<_>>(),
-        "modes": modes.keys().collect::<Vec<_>>(), "modeTexts": modes, "fallbacks": fallbacks, "notes": notes, "animations": animations, "entities": listing, "palettes": palettes, "files": files, "contentScripts": scripts_of["scripts"].clone(), "scriptRoles": scripts_of["roles"].clone(), "scriptNames": scripts_of["names"].clone(), "hitboxStats": scripts_of["hitboxStats"].clone(), "scriptIds": scripts_of["ids"].clone(),
+        "modes": modes.keys().collect::<Vec<_>>(), "modeTexts": modes, "fallbacks": fallbacks, "notes": notes, "animations": animations, "entities": listing, "palettes": palettes, "files": files, "contentScripts": scripts_of["scripts"].clone(), "scriptRoles": scripts_of["roles"].clone(), "scriptNames": scripts_of["names"].clone(), "hitboxStats": scripts_of["hitboxStats"].clone(), "animationStats": scripts_of["animationStats"].clone(), "scriptIds": scripts_of["ids"].clone(),
         "native": crate::native_project::native_of(dir).name(), "clips": package_clips(dir), "clipFolders": crate::native_project::clip_defs(dir), "clipFrames": clip_frames(dir),
         "can": crate::native_project::can(dir), "format": crate::native_project::format_of(dir),
         "contentNames": crate::native_project::content_names(dir),
@@ -430,14 +444,15 @@ fn parse_fallbacks(code: &str) -> BTreeMap<String, String> {
 }
 
 /// the note beside each setting in the settings script: the comment on the line that reads
-/// the setting (`name: pick(asked.name, ...),   // what it is for`), or on the lines under it.
+/// the setting (`name: pick(asked.name, ...),   // what it is for`, or `name: asked.name,` for one
+/// each move must give itself), or on the lines under it.
 fn setting_notes(text: &str) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
     let lines: Vec<&str> = text.lines().collect();
     for (i, line) in lines.iter().enumerate() {
         let t = line.trim_start();
         let Some((key, rest)) = t.split_once(':') else { continue };
-        if key.is_empty() || !key.chars().all(|c| c.is_alphanumeric() || c == '_') || !rest.trim_start().starts_with("pick(asked.") { continue; }
+        if key.is_empty() || !key.chars().all(|c| c.is_alphanumeric() || c == '_') || !(rest.trim_start().starts_with("pick(asked.") || rest.trim_start().starts_with("asked.")) { continue; }
         let mut note = rest.split_once("//").map(|(_, n)| n.trim().to_string()).unwrap_or_default();
         if note.is_empty() {
             let under: Vec<&str> = lines[i + 1..].iter().map(|l| l.trim()).take_while(|l| l.starts_with("//")).map(|l| l.trim_start_matches('/').trim()).collect();
@@ -656,6 +671,8 @@ fn animation_data(entity: &Value, anim: &Value) -> Option<(Value, Vec<String>)> 
                             if hurt_top.len() <= f { hurt_top.resize(f + 1, None); }
                             hurt_top[f] = Some(hurt_top[f].map_or(top, |was| was.min(top)));
                         }
+                        // (the game reads a box only from a layer named for its kind, so the stand-in fighter does too)
+                        if !game_reads(t, layer["name"].as_str().unwrap_or("")) { continue; }
                         let list = raw.entry(box_key(t)).or_default();
                         if list.len() <= f { list.resize(f + 1, Value::Null); }
                         list[f] = json!({ "x": num(s, "x", 0.0), "y": num(s, "y", 0.0), "width": num(s, "scaleX", 0.0), "height": num(s, "scaleY", 0.0),
@@ -698,11 +715,14 @@ fn content_scripts(lib: &Path, project: &Path) -> Value {
     let manifest = read(&lib.join("manifest.json")).unwrap_or(Value::Null);
     let (mut out, mut roles, mut hits, mut anim_stats) = (serde_json::Map::new(), serde_json::Map::new(), serde_json::Map::new(), serde_json::Map::new());
     for c in manifest["content"].as_array().into_iter().flatten() {
-        // whose hit boxes a hitbox stats script is for: the entity its content's stats name as their sprite, else the one of its own id
-        if let Some(path) = c["hitboxStatsId"].as_str().and_then(|s| by_id.get(s)) {
+        // whose animations a hitbox or animation stats script is for: the entity its content's stats name as their sprite, else the one of its own id
+        let (hit, anim) = (c["hitboxStatsId"].as_str().and_then(|s| by_id.get(s)), c["animationStatsId"].as_str().and_then(|s| by_id.get(s)));
+        if hit.is_some() || anim.is_some() {
             let named = c["objectStatsId"].as_str().and_then(|s| by_id.get(s)).and_then(|p| std::fs::read_to_string(project.join(p)).ok()).and_then(|t| sprite_named(&t));
-            if let Some(id) = named.clone().or_else(|| c["id"].as_str().map(str::to_string)) { hits.entry(id).or_insert(json!(path)); }
-            if let (Some(id), Some(stats)) = (named.or_else(|| c["id"].as_str().map(str::to_string)), c["animationStatsId"].as_str().and_then(|s| by_id.get(s))) { anim_stats.entry(id).or_insert(json!(stats)); }
+            if let Some(id) = named.or_else(|| c["id"].as_str().map(str::to_string)) {
+                if let Some(path) = hit { hits.entry(id.clone()).or_insert(json!(path)); }
+                if let Some(path) = anim { anim_stats.entry(id).or_insert(json!(path)); }
+            }
         }
         if let (Some(id), Some(path)) = (c["id"].as_str(), c["scriptId"].as_str().and_then(|s| by_id.get(s))) { out.insert(id.to_string(), json!(path)); }
         for (key, value) in c.as_object().into_iter().flatten() {
@@ -796,6 +816,12 @@ fn run_data(lib: &Path, scripts: &[PathBuf], controller: Option<&Path>, lister: 
     // the fighter whose script lists the trails, by the id the game knows it by
     let fighter = lister.and_then(content_of).and_then(|c| c["id"].as_str());
     (json!({ "objects": objects, "paths": paths, "start": start, "fighter": fighter, "stats": stats, "sprites": sprites }), images, problems)
+}
+
+/// whether the game reads a box layer of this kind under this name: it takes the boxes of a layer
+/// whose name starts with the kind as FrayTools names it (`customboxb0` for CUSTOM_BOX_B), no other.
+pub fn game_reads(kind: &str, name: &str) -> bool {
+    name.starts_with(&kind.to_lowercase().replace('_', ""))
 }
 
 /// the custom box kinds each animation of an entity has a layer of, by the animation's name:

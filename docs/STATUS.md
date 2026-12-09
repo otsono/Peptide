@@ -1847,14 +1847,6 @@ chase them or count them as open.
 | a rise a move's code starts slows by each engine's own gravity, with the move's `air_ease` read here as a fall cap | peach's side special lands a frame and a half later and runs 79 engine frames on C6 where the source's runs 76 |
 | a speed a move's code sets is slowed by the source before it moves on it and by this engine after, and the hit's freeze slows it to 1 there and 1.95 here | fox's side special (`verify.py sample --ssf2` C6: 48 engine frames where the source's 32 want 64): the low frame-20 friction (0.0325) lets fox slide past the edge after the dash and grab the ledge. read live with `move_trace.py fox "right:8 right+special" --at=250`. the move starts where the source's does (47.1 against 47.45) |
 
-**butterbuilding gets slower the longer it runs.** its stage class's update costs about 5 ms a
-frame and climbs by roughly a second of cpu every 2400 frames (the engine with its segment
-objects holds at about 8 ms, the script's upkeep at about 7 ms; a built-in stage takes under
-1). turning its update's scroll-and-camera branch off holds the cost flat, and its hazard
-platform loop is flat either way; memory, rollback and the script's own lists don't grow. one
-cause was the camera's timed points (every one the stage asked for was kept); the rest is still
-inside that branch. measure with `ps -o time=` over `tick 2400` at `speed 8`.
-
 **a clip nobody named that runs its own clock under a sectioned one plays its owner's sections.**
 the walk gives it its own clip and marks its owner (`Instance::clock`), and `clock_segments` cuts
 its art by the owner's labels, so the stage drives it as it drives the owner; a section the owner
@@ -2941,29 +2933,6 @@ the engine's 20-second DESTROYING warning is NOT evidence of a conversion
 defect. a stock fighter produces it too, about its own stock projectile, in a
 match with no converted content in it. the sweep filters it out.
 
-## the engine's own scripts complain when a converted fighter dies
-
-two `Invalid function null` errors from `CharacterScriptCommon` and
-`GameObjectScriptCommon`, once per death. it is universal to converted fighters
-and it is ours: driven the same way, twice each, a stock fighter dies clean and
-every converted one does not.
-
-ruled out by testing rather than argument:
-
-- a missing `ko` animation. no converted fighter has one, and giving mario one
-  changed nothing.
-- a listener registered on a handler that does not exist. mario has none.
-- the fighter not handling its own knock-out. a listener added for it never
-  fires at all, so nothing is dispatched on this path.
-
-the error lands BEFORE the ko animation, so it is the moment of death rather
-than the revival. the fighter revives and the match carries on, so nothing is
-visibly wrong yet.
-
-worth knowing for whoever picks this up: a single forced death is not enough to
-see it. checking too soon after one shows nothing and reads as a clean fighter,
-which is what made this look per-character for a while.
-
 ## two emitters, one filename
 
 a clip a character fires can also be emitted as art that stands on its own. the
@@ -3032,19 +3001,25 @@ code.
 a project native to SSF2 exports as its own package with its stats written in (DEVELOPMENT "SSF2
 export"), and SSF2 Live plays that package. what is still missing:
 
-- edits to the structure (animations, boxes, art, sounds, colours) are not written back: only
-  `library/stats`. a package read into its tags and written out again holds the same tags
-  (`tests/swf_round_trip.rs`), so the writing side is there.
-- the `Source` classes are written out to read, not compiled: an edit to one does nothing. code
-  changes go in `.as` files (a `Source` class copied whole into one compiles back). a file can't
-  yet put static code or a computed static field into a class the package has.
+- art and animation edits are written where the package has a placement for them (DEVELOPMENT
+  "SSF2 animation pictures"). a frame drawn by a clip inside the animation (mario's intro flip), a
+  picture the import merged from several pieces (mario's dizzy ring), one held over from an earlier
+  frame, or one two animations share and set differently is reported, not written, each with its
+  own reason. menu
+  art, charge loops the converter builds, KO effects and projectile entities have no placement of
+  their own, so their picture edits are reported too.
+- box edits with no place in the package are reported, not written: a box frame past the end of the
+  clip it shows, a box layer on an animation with no box of the package, one the converter added
+  for Fraymakers (the item box's custom boxes) edited (DEVELOPMENT "SSF2 boxes").
+- a picture edit changes the picture everywhere the package shows it: the package keeps one bitmap
+  per picture, shared by every clip that places it.
 - the written source names locals `localN` and untyped parameters `argN` (packages carry no
   names for them), and marks a value the decompiler can't read `(/* ? */ null)`. a field the
   class gets from outside the package (a clip's `x`) keeps its `this.`.
-- a stat new to the file, or one the package works out from others, is reported and skipped.
-- SSF2 Live plays fighters the game ships, in that fighter's slot. a fighter the game does not
-  have cannot play there yet.
-- a Fraymakers-native project's scripts do not run in SSF2.
+- SSF2 Live plays a fighter the game ships in that fighter's slot, and lists one it does not have
+  in a copy of the game's fighter list. the game loads such a package; picking it on the select
+  screen and playing a match with it is not checked yet, and it has no chip or portrait art of
+  its own there.
 
 ## where SSF2's frame time goes
 

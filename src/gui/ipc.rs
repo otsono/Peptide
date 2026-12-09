@@ -231,7 +231,7 @@ pub(super) fn handle_screen_verb(verb: &str, proxy: &EventLoopProxy<Ev>) {
                 let mut all = std::fs::read_to_string(&path).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()).filter(|v| v.is_object()).unwrap_or_else(|| serde_json::json!({}));
                 if one["v"].is_null() { if let Some(o) = all.as_object_mut() { o.remove(key); } } else { all[key] = one["v"].clone(); }
                 if let Some(dir) = path.parent() { let _ = std::fs::create_dir_all(dir); }
-                let _ = std::fs::write(&path, all.to_string());
+                let _ = crate::platform::write_atomic(&path, all.to_string());
             }
         }
         return;
@@ -353,15 +353,6 @@ pub(super) fn handle_screen_verb(verb: &str, proxy: &EventLoopProxy<Ev>) {
             };
             let _ = px.send_event(Ev::Js(js));
         });
-    } else if verb == TRAIL_ENGINE_STOP {
-        let px = proxy.clone();
-        thread::spawn(move || {
-            let said = if crate::trail_engine::stop() { "the game kept for trails is stopped" } else { "no game is kept for trails" };
-            let _ = px.send_event(Ev::Js(format!("window.onTrailEngineNote && onTrailEngineNote(-1, {})", js_str(said))));
-        });
-    } else if let Some(json) = verb.strip_prefix(TRAIL_ENGINE_PREFIX) {
-        let (json, px) = (json.to_string(), proxy.clone());
-        thread::spawn(move || engine_trail_view(&json, &px));
     } else if let Some(json) = verb.strip_prefix(TRAIL_RELOAD_PREFIX) {
         let (json, px) = (json.to_string(), proxy.clone());
         thread::spawn(move || edit_trail_view(&json, false, &px));
