@@ -205,7 +205,7 @@
   function projFolder(i, path){ projChange(TRAIL.data.projectFile, v=>{ const a=v.publishFolders=v.publishFolders||[]; if(path===null) a.splice(i, 1); else if(i>=a.length){ let n=0; while(a.some(x=>x.id==="folder"+n)) n++; a.push({ id:"folder"+n, path:path }); } else a[i].path=path; }); }
   function projManifest(fn){ projChange(PROJ_MANIFEST, fn); }
   function projContent(i, key, value){ projManifest(v=>{ const c=(v.content||[])[i]; if(!c) return false; if(value===""&&key!=="id"&&key!=="type") delete c[key]; else c[key]=value; }); }
-  function projContentAdd(){ appPrompt("New content", "", "Add", id=>projManifest(v=>{ if((v.content=v.content||[]).some(c=>c.id===id)) return false; v.content.push({ id:id, type:"customApiObject" }); })); }
+  function projContentAdd(){ appPrompt("New Content", "", "Add", id=>projManifest(v=>{ if((v.content=v.content||[]).some(c=>c.id===id)) return false; v.content.push({ id:id, type:"customApiObject" }); })); }
   function projContentDrop(i){ projManifest(v=>{ if(!(v.content||[])[i]) return false; v.content.splice(i, 1); }); }
   function edProjectProps(){ $("trail-info").style.display="none"; $("trail-ins-title").textContent="Project"; $("trail-vars").innerHTML=projPropsHtml(); }
   function projPropsHtml(){         // the project file's and the manifest's settings, as rows (Properties, and Project Settings for the open project)
@@ -1139,7 +1139,7 @@
   // ── the library's own files: made, renamed, brought in, deleted (changes not yet saved are asked about first, since the
   // project is read again after)
   function libOp(op){ const d=TRAIL.data; if(!d) return; appGuard(()=>{ trailStatus("…"); ipcSend("@@trail:fileop:"+JSON.stringify({ project:d.path, also:TRAIL.also, op:op })); }); }
-  function libNew(into, folder){ appPrompt(folder?"New folder":"New script", folder?"":"Script.hx", "Create", name=>{ if(!folder&&!/\.hx$/i.test(name)) name+=".hx"; TRAIL.tree[into]=true; libOp(folder?{ op:"new", path:into+"/"+name, folder:true }:{ op:"new", path:into+"/"+name }); }); }
+  function libNew(into, folder){ appPrompt(folder?"New Folder":"New Script", folder?"":"Script.hx", "Create", name=>{ if(!folder&&!/\.hx$/i.test(name)) name+=".hx"; TRAIL.tree[into]=true; libOp(folder?{ op:"new", path:into+"/"+name, folder:true }:{ op:"new", path:into+"/"+name }); }); }
   function libRename(path){ const parts=path.split("/"), name=parts.pop(); appPrompt("Rename", name, "Rename", to=>{ if(to!==name) libOp({ op:"rename", from:path, to:parts.concat([to]).join("/") }); }); }
   // an entity's animations, made, copied, renamed and deleted in its file (the one open in the Animations tab), and a new entity
   function animOp(what, name){
@@ -1151,7 +1151,7 @@
     appPrompt(what==="new"?"New animation":what==="duplicate"?"Duplicate "+name:"Rename "+name, what==="new"?"":what==="duplicate"?name+"_copy":name, what==="new"?"Create":what==="duplicate"?"Duplicate":"Rename",
       to=>{ if(what==="new") go({ name:to }); else if(to!==name) go({ name:name, to:to }); });
   }
-  function entityNew(into, like){ appPrompt("New entity", "", "Create", name=>{ if(!/\.entity$/i.test(name)) name+=".entity"; const at=/^library\/entities(\/|$)/.test(into)?into:"library/entities"; TRAIL.tree[at]=true; libOp({ op:"entity", path:at+"/"+name, like:like||TRAIL.home }); }); }
+  function entityNew(into, like){ appPrompt("New Entity", "", "Create", name=>{ if(!/\.entity$/i.test(name)) name+=".entity"; const at=/^library\/entities(\/|$)/.test(into)?into:"library/entities"; TRAIL.tree[at]=true; libOp({ op:"entity", path:at+"/"+name, like:like||TRAIL.home }); }); }
   function stageOpenFor(project){ STAGE.back="trail"; $("stage-back").title="Editor"; showScreen("stage"); ipcSend("@@stage:load:"+project); }
   // HOME: the project open now, then the ones opened lately (kept on this machine)
   function recentList(){ try{ return JSON.parse(prefGet("peptide.recent")||"[]").filter(x=>typeof x==="string"); }catch(x){ return []; } }
