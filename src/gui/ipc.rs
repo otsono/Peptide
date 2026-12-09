@@ -1,0 +1,497 @@
+use super::*;
+
+pub(super) fn io(msg: &str) -> std::io::Error {
+    std::io::Error::other(msg.to_string())
+}
+
+/// Parse the optional `:<char>` suffix off a boot verb (`@@boot:quick:mario` ->
+/// `Some("mario")`, `@@boot:quick` -> `None`).
+pub(super) fn boot_char(verb: &str, prefix: &str) -> Option<String> {
+    verb.strip_prefix(prefix)
+        .and_then(|r| r.strip_prefix(':'))
+        .map(|s| s.to_string())
+        .filter(|s| !s.is_empty())
+}
+
+/// A small JSON blob describing the current config + setup state, passed to the
+/// page's `bootRoute` so it can open the Setup wizard (first run / incomplete) or
+/// Home. Carries autodetect results so the wizard can pre-fill + badge the paths.
+pub(super) fn config_json() -> String {
+    let cfg = crate::config::Config::load();
+    let s = |v: &str| js_str(v);
+    let frayroot = cfg.fraymakers_root().map(|p| p.display().to_string()).unwrap_or_default();
+    // Autodetect for the wizard: did we find each game on disk?
+    let fraymakers_detected = crate::platform::fraymakers_root().is_some();
+    // SSF2 — the second engine "Launch Peptide" can drive. Pre-fill with the
+    // configured path, else the autodetected install; flag whether one was found
+    // so the wizard can show a "detected" badge like Fraymakers'.
+    let ssf2_detected = crate::platform::detected_ssf2_path().is_some();
+    let ssf2_val = if !cfg.ssf2_app.is_empty() {
+        cfg.ssf2_app.clone()
+    } else {
+        crate::platform::detected_ssf2_path().map(|p| p.display().to_string()).unwrap_or_default()
+    };
+    // SSF2 is usable for Launch if the resolved path exists on disk.
+    let ssf2_ready = cfg.ssf2_app().map(|p| p.exists()).unwrap_or(false);
+    format!(
+        "{{\"configured\":{},\"setupComplete\":{},\"currentChar\":{},\"stage\":{},\"assist\":{},\
+          \"fraymakersRoot\":{},\
+          \"fraymakersDetected\":{},\
+          \"ssf2App\":{},\"ssf2Detected\":{},\"ssf2Ready\":{},\
+          \"outputDir\":{},\"miscSsf\":{}}}",
+        cfg.configured,
+        cfg.setup_complete(),
+        s(&cfg.char_name()),
+        s(&cfg.stage()),
+        s(&cfg.assist()),
+        s(&frayroot),
+        fraymakers_detected,
+        s(&ssf2_val),
+        ssf2_detected,
+        ssf2_ready,
+        s(&cfg.output_dir().display().to_string()),
+        s(&cfg.misc_ssf),
+    )
+}
+
+/// Dispatch a screen-router control message. Everything that blocks (file
+/// dialogs, conversion, publishing) runs on a worker thread that posts results
+/// back via Ev::Js — the tao event loop must never block.
+/// Whether anything in the app wants what the game's scripts tell Peptide: a panel, or an
+/// injection's own Peptide-side code. With neither, the game is not asked.
+pub(super) fn injections_listen() -> bool {
+    !crate::injections::panels().is_empty() || !crate::injections::peptide_scripts().is_empty()
+}
+
+/// The panels this launch's injections add to the app, as the page draws them.
+pub(super) fn panels_json() -> serde_json::Value {
+    serde_json::Value::Array(crate::injections::panels().iter()
+        .map(|panel| serde_json::json!({ "title": panel.title, "listen": panel.listen })).collect())
+}
+
+/// The code this launch's injections run in the app itself, as the page loads it.
+pub(super) fn peptide_scripts_json() -> serde_json::Value {
+    serde_json::Value::Array(crate::injections::peptide_scripts().iter()
+        .map(|(id, code)| serde_json::json!({ "id": id, "code": code })).collect())
+}
+
+/// The game's answer to script an injection's Peptide-side code asked it to run
+/// (`<request number>|<answer>`): back to the page, which hands it to the code that asked.
+pub(super) fn send_ran(payload: &str, proxy: &EventLoopProxy<Ev>) {
+    let (request, answer) = payload.split_once('|').unwrap_or((payload, ""));
+    let _ = proxy.send_event(Ev::Js(format!("window.onInjectionRan && onInjectionRan({}, {})", js_str(request), js_str(answer))));
+}
+
+/// What injections told Peptide since the last poll (`<channel>|<text>`, tab-separated): each
+/// goes to the page, which shows it in the panel listening on that channel.
+pub(super) fn send_told(payload: &str, proxy: &EventLoopProxy<Ev>) {
+    for told in payload.split('\t').filter(|t| !t.is_empty()) {
+        let (channel, text) = told.split_once('|').unwrap_or((told, ""));
+        let _ = proxy.send_event(Ev::Js(format!("window.onTold && onTold({}, {})", js_str(channel), js_str(text))));
+    }
+}
+
+/// The installed injections as the page's table lists them: what each says about itself.
+pub(super) fn injections_json() -> serde_json::Value {
+    serde_json::Value::Array(crate::injections::installed().iter().map(|s| serde_json::json!({
+        "id": s.id, "name": s.name, "version": s.version, "author": s.author, "category": s.category,
+        "description": s.description, "engines": s.engines, "online_safe": s.online_safe.json(),
+        "built_in": s.built_in, "needs_newer": crate::injections::too_old_for(&s.needs_peptide).unwrap_or_default(),
+        "needs_peptide": s.needs_peptide, "on_by_default": s.on_by_default, "adds": s.adds(),
+        "files": s.file_names(), "native": s.native,
+    })).collect())
+}
+
+/// Tell the page what is installed now.
+pub(super) fn send_installed_injections(proxy: &EventLoopProxy<Ev>) {
+    let dir = crate::injections::injections_dir().display().to_string();
+    let _ = proxy.send_event(Ev::Js(format!("window.onInjections && onInjections({}, {})", injections_json(), js_str(&dir))));
+}
+
+/// Tell the page what the registry lists, or why it could not be read. Off the message thread:
+/// this waits on the network.
+pub(super) fn send_listed_injections(proxy: &EventLoopProxy<Ev>) {
+    let proxy = proxy.clone();
+    thread::spawn(move || {
+        let (rows, error) = match crate::injections::fetch_index() {
+            Ok(listed) => (listed.iter().map(|l| serde_json::json!({
+                "id": l.id, "name": l.name, "version": l.version, "author": l.author, "category": l.category,
+                "description": l.description, "engines": l.engines, "online_safe": l.online_safe.json(),
+                "needs_newer": crate::injections::too_old_for(&l.needs_peptide).unwrap_or_default(),
+                "needs_peptide": l.needs_peptide, "adds": l.adds, "files": l.file_names(),
+            })).collect(), String::new()),
+            Err(why) => (Vec::new(), why),
+        };
+        let _ = proxy.send_event(Ev::Js(format!("window.onInjectionsListed && onInjectionsListed({}, {})",
+            serde_json::Value::Array(rows), js_str(&error))));
+    });
+}
+
+/// The Injections menu's messages. True when `verb` was one of them.
+// ---- peptide:// links ----
+// the marketplace's Install button is a link, `peptide://install/<id>`. the system hands it to
+// Peptide (running already, or started for it), and the Injections menu opens asking whether
+// to install that one. a link never installs anything by itself: the person says yes in the app.
+
+/// how a link to Peptide starts
+pub const LINK_SCHEME: &str = "peptide://";
+
+/// the injection a link asked for, kept until the page is there to be told
+pub(super) static LINK_ASKED: Mutex<Option<String>> = Mutex::new(None);
+
+/// The injection id a link asks to install, if the link is one of ours and the id is one.
+pub(super) fn install_asked_by(link: &str) -> Option<String> {
+    let id = link.strip_prefix(LINK_SCHEME)?.strip_prefix("install/")?.trim_end_matches('/');
+    let plain = !id.is_empty() && id.len() <= 64 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    plain.then(|| id.to_string())
+}
+
+/// A link Peptide was started with: remembered for the page to ask about once it has loaded.
+pub fn open_link_at_start(link: &str) {
+    if let Some(id) = install_asked_by(link) {
+        *LINK_ASKED.lock().unwrap() = Some(id);
+    }
+}
+
+/// What the page is told when a link asks for an injection.
+pub(super) fn install_link_js(id: &str) -> String {
+    format!("window.onInstallLink && onInstallLink({})", js_str(id))
+}
+
+/// Make this copy of Peptide the one the system opens for peptide:// links. macOS reads it
+/// from the app bundle; Windows and Linux are told here, each time the app starts, so a copy
+/// that was moved still works.
+pub(super) fn register_link_scheme() {
+    let Ok(exe) = std::env::current_exe() else { return };
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let key = r"HKCU\Software\Classes\peptide";
+        let run = |args: &[&str]| { let _ = std::process::Command::new("reg").args(args).creation_flags(CREATE_NO_WINDOW).output(); };
+        run(&["add", key, "/ve", "/d", "URL:Peptide", "/f"]);
+        run(&["add", key, "/v", "URL Protocol", "/d", "", "/f"]);
+        run(&["add", &format!(r"{key}\shell\open\command"), "/ve", "/d", &format!("\"{}\" \"%1\"", exe.display()), "/f"]);
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let Some(apps) = dirs::data_dir().map(|d| d.join("applications")) else { return };
+        let entry = format!("[Desktop Entry]\nType=Application\nName=Peptide\nExec=\"{}\" %u\nNoDisplay=true\nMimeType=x-scheme-handler/peptide;\n", exe.display());
+        if std::fs::create_dir_all(&apps).is_ok() && std::fs::write(apps.join("peptide-link.desktop"), entry).is_ok() {
+            let _ = std::process::Command::new("xdg-mime").args(["default", "peptide-link.desktop", "x-scheme-handler/peptide"]).output();
+        }
+    }
+    let _ = exe;
+}
+
+pub(super) fn handle_injections_verb(verb: &str, proxy: &EventLoopProxy<Ev>) -> bool {
+    let Some(what) = verb.strip_prefix("@@injections:") else { return false };
+    if what == "link" {
+        // the page has loaded: tell it the link Peptide was started with, if there was one
+        if let Some(id) = LINK_ASKED.lock().unwrap().take() {
+            eprintln!("peptide: started by a link asking to install {id}");
+            let _ = proxy.send_event(Ev::Js(install_link_js(&id)));
+        }
+    } else if what == "list" {
+        // the menu opened, or Refresh: what is installed at once, what the registry has when it answers
+        send_installed_injections(proxy);
+        send_listed_injections(proxy);
+    } else if what == "site" {
+        // the same list on the web, in the person's own browser
+        let opener = if cfg!(target_os = "macos") { "open" } else if cfg!(target_os = "windows") { "explorer" } else { "xdg-open" };
+        let _ = std::process::Command::new(opener).arg(crate::injections::MARKETPLACE_URL).spawn();
+    } else if what == "open" {
+        // show the injections folder in the system's file browser, making it if it is not there
+        let dir = crate::injections::injections_dir();
+        let _ = std::fs::create_dir_all(&dir);
+        let opener = if cfg!(target_os = "macos") { "open" } else if cfg!(target_os = "windows") { "explorer" } else { "xdg-open" };
+        let _ = std::process::Command::new(opener).arg(&dir).spawn();
+    } else if let Some(id) = what.strip_prefix("install:") {
+        // a download: off the message thread, and the page hears how it went
+        let (id, proxy) = (id.to_string(), proxy.clone());
+        thread::spawn(move || {
+            let error = crate::injections::install_listed(&id).err().unwrap_or_default();
+            send_installed_injections(&proxy);
+            let _ = proxy.send_event(Ev::Js(format!("window.onInjectionChanged && onInjectionChanged({}, {})", js_str(&id), js_str(&error))));
+        });
+    } else if let Some(id) = what.strip_prefix("remove:") {
+        let error = crate::injections::remove(id).err().unwrap_or_default();
+        send_installed_injections(proxy);
+        let _ = proxy.send_event(Ev::Js(format!("window.onInjectionChanged && onInjectionChanged({}, {})", js_str(id), js_str(&error))));
+    }
+    true
+}
+
+pub(super) fn handle_screen_verb(verb: &str, proxy: &EventLoopProxy<Ev>) {
+    if let Some(json) = verb.strip_prefix("@@prefs:") {
+        // one thing the page wants kept: `{ k, v }` (v null forgets it)
+        if let Ok(one) = serde_json::from_str::<serde_json::Value>(json) {
+            if let Some(key) = one["k"].as_str() {
+                let path = prefs_path();
+                let mut all = std::fs::read_to_string(&path).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()).filter(|v| v.is_object()).unwrap_or_else(|| serde_json::json!({}));
+                if one["v"].is_null() { if let Some(o) = all.as_object_mut() { o.remove(key); } } else { all[key] = one["v"].clone(); }
+                if let Some(dir) = path.parent() { let _ = std::fs::create_dir_all(dir); }
+                let _ = std::fs::write(&path, all.to_string());
+            }
+        }
+        return;
+    }
+    if verb == "@@lens:snap" { let _ = proxy.send_event(Ev::LensSnap); return; }
+    if let Some(at) = verb.strip_prefix("@@lens:game:") { crate::lens::want_game(at); let _ = proxy.send_event(Ev::LensGame); return; }
+    if let Some(rest) = verb.strip_prefix("@@game:view:") { let _ = proxy.send_event(Ev::GameView(rest.to_string())); return; }
+    if let Some(on) = verb.strip_prefix("@@game:tap:") {
+        // whether the next game started loads the library that shares its frames (macOS)
+        #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+        { if on == "1" { if let Err(e) = crate::game_view::arm() { eprintln!("peptide: the game view's library could not be written: {e}"); } } else { crate::game_view::disarm(); } }
+        let _ = on;
+        return;
+    }
+    if let Some(title) = verb.strip_prefix("@@title:") { let _ = proxy.send_event(Ev::Title(title.chars().take(120).collect())); return; }
+    if verb == "@@home:list" {
+        let px = proxy.clone();
+        thread::spawn(move || {
+            // the cards at once, then each one's picture as it is found (reading a library for it takes a moment)
+            let cards = home_cards();
+            let _ = px.send_event(Ev::Js(format!("window.onHome && onHome({cards})")));
+            let mut seen: Vec<String> = Vec::new();
+            for c in cards["recent"].as_array().into_iter().flatten().chain(cards["found"].as_array().into_iter().flatten()) {
+                let Some(path) = c["path"].as_str() else { continue };
+                if seen.iter().any(|s| s == path) { continue; }
+                seen.push(path.to_string());
+                if let Some((thumb, wears)) = home_thumb(std::path::Path::new(path)) {
+                    let _ = px.send_event(Ev::Js(format!("window.onHomeThumb && onHomeThumb({}, {}, {wears})", js_str(path), js_str(&thumb))));
+                }
+            }
+        });
+        return;
+    }
+    // @@sprite:<.fraytools>: one animation of the project to play on its own (a card, a conversion's result)
+    if let Some(path) = verb.strip_prefix("@@sprite:") {
+        let (path, px) = (path.to_string(), proxy.clone());
+        thread::spawn(move || {
+            let json = sprite_json(std::path::Path::new(&path)).unwrap_or_else(|| "null".into());
+            let _ = px.send_event(Ev::Js(format!("window.onSprite && onSprite({}, {json})", js_str(&path))));
+        });
+        return;
+    }
+    if verb == "@@app:quit" {
+        let _ = proxy.send_event(Ev::Quit);
+        return;
+    }
+    if verb == "@@app:cancel-close" {
+        let _ = proxy.send_event(Ev::CancelClose);
+        return;
+    }
+    if let Some(text) = verb.strip_prefix("@@log:") {
+        eprintln!("[page] {text}");
+        return;
+    }
+    if handle_injections_verb(verb, proxy) {
+        return;
+    }
+    if let Some(rest) = verb.strip_prefix(PICK_DIR_PREFIX) {
+        // <replyFn>[:<start>] (the start path last: it can hold a drive colon)
+        let mut it = rest.splitn(2, ':');
+        let reply = it.next().unwrap_or("").to_string();
+        let start = it.next().unwrap_or("").to_string();
+        let px = proxy.clone();
+        thread::spawn(move || pick_path(true, &reply, "", &start, &px));
+    } else if let Some(rest) = verb.strip_prefix(PICK_FILE_PREFIX) {
+        // <replyFn>[:<ext>[:<start>]]
+        let mut it = rest.splitn(3, ':');
+        let reply = it.next().unwrap_or("").to_string();
+        let ext = it.next().unwrap_or("").to_string();
+        let start = it.next().unwrap_or("").to_string();
+        let px = proxy.clone();
+        thread::spawn(move || pick_path(false, &reply, &ext, &start, &px));
+    } else if let Some(json) = verb.strip_prefix(SETUP_SAVE_PREFIX) {
+        let (json, px) = (json.to_string(), proxy.clone());
+        thread::spawn(move || save_setup(&json, &px));
+    } else if verb == SETUP_RESET {
+        let px = proxy.clone();
+        thread::spawn(move || reset_setup(&px));
+    } else if verb == LAUNCH_CONTENT {
+        let px = proxy.clone();
+        thread::spawn(move || list_launch_content(&px));
+    } else if verb == PROJECTS_LIST {
+        let px = proxy.clone();
+        thread::spawn(move || list_projects(&px));
+    } else if let Some(json) = verb.strip_prefix(CONVERT_PREFIX) {
+        let (json, px) = (json.to_string(), proxy.clone());
+        thread::spawn(move || run_convert(&json, &px));
+    } else if let Some(json) = verb.strip_prefix(PUBLISH_PREFIX) {
+        let (json, px) = (json.to_string(), proxy.clone());
+        thread::spawn(move || add_publish_folder(&json, &px));
+    } else if let Some(json) = verb.strip_prefix(PACK_PREFIX) {
+        let (json, px) = (json.to_string(), proxy.clone());
+        thread::spawn(move || run_pack(&json, &px));
+    } else if let Some(path) = verb.strip_prefix(STAGE_LOAD_PREFIX) {
+        // the stage preview of a project already open in the editor: no file to pick
+        let (path, px) = (std::path::PathBuf::from(path), proxy.clone());
+        thread::spawn(move || match stage_preview_json(&path) {
+            Ok(json) => { let _ = px.send_event(Ev::Js(format!("window.onStagePreview && onStagePreview({json})"))); }
+            Err(e) => { let _ = px.send_event(Ev::Js(format!("window.onStagePreviewError && onStagePreviewError({})", js_str(&e)))); }
+        });
+    } else if verb == STAGE_OPEN {
+        let px = proxy.clone();
+        thread::spawn(move || open_stage_preview(&px));
+    } else if verb == TRAIL_OPEN {
+        let px = proxy.clone();
+        thread::spawn(move || open_trail_view(&px));
+    } else if let Some(json) = verb.strip_prefix("@@trail:new:") {
+        let (json, px) = (json.to_string(), proxy.clone());
+        thread::spawn(move || {
+            let req: serde_json::Value = serde_json::from_str(&json).unwrap_or_default();
+            let name = req["name"].as_str().unwrap_or("fighter");
+            let out = crate::config::Config::load().output_dir();
+            let parent = if out.is_absolute() { out } else { std::env::current_dir().unwrap_or_default().join(out) };
+            let js = match crate::trail_view::create_blank_project(&parent, name)
+                .and_then(|p| crate::trail_view::view_json(&p))
+            {
+                Ok(view) => format!("window.onTrailView && onTrailView({view})"),
+                Err(e) => format!("window.onTrailViewError && onTrailViewError({})", js_str(&e)),
+            };
+            let _ = px.send_event(Ev::Js(js));
+        });
+    } else if verb == TRAIL_ENGINE_STOP {
+        let px = proxy.clone();
+        thread::spawn(move || {
+            let said = if crate::trail_engine::stop() { "the game kept for trails is stopped" } else { "no game is kept for trails" };
+            let _ = px.send_event(Ev::Js(format!("window.onTrailEngineNote && onTrailEngineNote(-1, {})", js_str(said))));
+        });
+    } else if let Some(json) = verb.strip_prefix(TRAIL_ENGINE_PREFIX) {
+        let (json, px) = (json.to_string(), proxy.clone());
+        thread::spawn(move || engine_trail_view(&json, &px));
+    } else if let Some(json) = verb.strip_prefix(TRAIL_RELOAD_PREFIX) {
+        let (json, px) = (json.to_string(), proxy.clone());
+        thread::spawn(move || edit_trail_view(&json, false, &px));
+    } else if verb == "@@trail:live-stop" {
+        // (Live left: its game stops where it is until Live, or Game, wants it again)
+        crate::trail_engine::live_stop();
+        crate::trail_engine::live_pause(true);
+    } else if let Some(json) = verb.strip_prefix("@@trail:live-opt:") {
+        crate::trail_engine::live_options(&serde_json::from_str(json).unwrap_or(serde_json::Value::Null));
+    } else if let Some(on) = verb.strip_prefix("@@trail:live-play:") {
+        crate::trail_engine::live_by_hand(on == "1");
+    } else if let Some(mask) = verb.strip_prefix("@@trail:live-hold:") {
+        crate::trail_engine::live_hold(mask.parse().unwrap_or(0));
+    } else if let Some(on) = verb.strip_prefix("@@trail:live-rec:") {
+        crate::trail_engine::live_record(on == "1");
+    } else if let Some(json) = verb.strip_prefix("@@trail:live-start:") {
+        // the open animation played for real in the editor's own game, over and over (the stage's Live)
+        let (json, px) = (json.to_string(), proxy.clone());
+        thread::spawn(move || {
+            let req: serde_json::Value = serde_json::from_str(&json).unwrap_or(serde_json::Value::Null);
+            let (project, name) = (req["project"].as_str().unwrap_or(""), req["move"].as_str().unwrap_or(""));
+            let mut note = |m: &str| { let _ = px.send_event(Ev::Js(format!("window.onTrailNote && onTrailNote({})", js_str(m)))); };
+            let px2 = px.clone();
+            let each = Box::new(move |what: &str, m: &str| {
+                if what == "dead" {
+                    let _ = px2.send_event(Ev::Js(format!("window.onTrailLive && onTrailLive(false, {})", js_str(m))));
+                    return;
+                }
+                let call = match what { "rec" => "onTrailRec", "roll" => "onTrailRoll", _ => "onTrailNote" };
+                let _ = px2.send_event(Ev::Js(format!("window.{call} && {call}({})", js_str(m))));
+            });
+            let said = crate::trail_engine::live_start(std::path::Path::new(project), name, &mut note, each);
+            let _ = px.send_event(Ev::Js(match said {
+                Ok(_) => format!("window.onTrailLive && onTrailLive(true, {})", js_str(name)),
+                Err(e) => format!("window.onTrailLive && onTrailLive(false, {})", js_str(&e)),
+            }));
+        });
+    } else if let Some(json) = verb.strip_prefix(TRAIL_FILEOP_PREFIX) {
+        let (json, px) = (json.to_string(), proxy.clone());
+        thread::spawn(move || { library_trail_view(&json, &px); github_after(&json, &px); });
+    } else if let Some(json) = verb.strip_prefix(GITHUB_PREFIX) {
+        let (json, px) = (json.to_string(), proxy.clone());
+        thread::spawn(move || github_op(&json, &px));
+    } else if let Some(json) = verb.strip_prefix(PANE_OPEN_PREFIX) {
+        let _ = proxy.send_event(Ev::PaneOpen(json.to_string()));
+    } else if let Some(id) = verb.strip_prefix(PANE_CLOSE_PREFIX) {
+        let _ = proxy.send_event(Ev::PaneClose(id.to_string()));
+    } else if let Some(json) = verb.strip_prefix(PEER_PREFIX) {
+        let _ = proxy.send_event(Ev::Peer { from: "main".into(), json: json.to_string() });
+    } else if let Some(json) = verb.strip_prefix(TRAIL_PANELS_PREFIX) {
+        let _ = proxy.send_event(Ev::Panels(json.to_string()));
+    } else if verb == TRAIL_ERRORS {
+        let px = proxy.clone();
+        thread::spawn(move || {
+            let js = format!("window.onTrailErrors && onTrailErrors({})", crate::trail_engine::script_errors());
+            let _ = px.send_event(Ev::Js(js));
+        });
+    } else if let Some(json) = verb.strip_prefix(TRAIL_AS3_API_PREFIX) {
+        let px = proxy.clone();
+        let want: serde_json::Value = serde_json::from_str(json).unwrap_or_default();
+        thread::spawn(move || {
+            let dir = std::path::Path::new(want["project"].as_str().unwrap_or("")).parent().map(std::path::Path::to_path_buf).unwrap_or_default();
+            let js = match crate::native_frames::api_table(&dir) {
+                Ok(table) => format!("window.onTrailAs3Api && onTrailAs3Api({table})"),
+                Err(e) => format!("window.onTrailAs3Api && onTrailAs3Api(null, {})", js_str(&format!("{e:#}"))),
+            };
+            let _ = px.send_event(Ev::Js(js));
+        });
+    } else if let Some(json) = verb.strip_prefix(TRAIL_AS3_CHECK_PREFIX) {
+        let px = proxy.clone();
+        let want: serde_json::Value = serde_json::from_str(json).unwrap_or_default();
+        thread::spawn(move || {
+            let dir = std::path::Path::new(want["project"].as_str().unwrap_or("")).parent().map(std::path::Path::to_path_buf).unwrap_or_default();
+            let said = crate::native_frames::check(&dir, want["entity"].as_str().unwrap_or(""), want["anim"].as_str().unwrap_or(""), want["start"].as_u64().unwrap_or(0), want["code"].as_str().unwrap_or(""));
+            let out = match said { Ok(p) => serde_json::json!({ "probs": p }), Err(e) => serde_json::json!({ "error": format!("{e:#}") }) };
+            let js = format!("window.onTrailAs3Check && onTrailAs3Check({}, {})", want["code"], out);
+            let _ = px.send_event(Ev::Js(js));
+        });
+    } else if verb == TRAIL_API {
+        let px = proxy.clone();
+        thread::spawn(move || {
+            let js = match crate::fray_api::table_json() {
+                Ok(table) => format!("window.onTrailApi && onTrailApi({table})"),
+                Err(e) => format!("window.onTrailApi && onTrailApi(null, {})", js_str(&e)),
+            };
+            let _ = px.send_event(Ev::Js(js));
+        });
+    } else if let Some(json) = verb.strip_prefix(TRAIL_PLACE_PREFIX) {
+        let (json, px) = (json.to_string(), proxy.clone());
+        thread::spawn(move || {
+            let req: serde_json::Value = serde_json::from_str(&json).unwrap_or(serde_json::Value::Null);
+            let paths: Vec<String> = req["paths"].as_array().into_iter().flatten().filter_map(|p| p.as_str().map(str::to_string)).collect();
+            let js = match req["project"].as_str() {
+                Some(project) => match crate::trail_view::place_json(std::path::Path::new(project), &paths) {
+                    Ok(list) => format!("window.onTrailPlace && onTrailPlace({list}, {})", req["at"]),
+                    Err(e) => format!("window.onTrailViewError && onTrailViewError({})", js_str(&e)),
+                },
+                None => "window.onTrailViewError && onTrailViewError(\"no project was named\")".to_string(),
+            };
+            let _ = px.send_event(Ev::Js(js));
+        });
+    } else if let Some(json) = verb.strip_prefix(TRAIL_FILE_PREFIX) {
+        let (json, px) = (json.to_string(), proxy.clone());
+        thread::spawn(move || {
+            let req: serde_json::Value = serde_json::from_str(&json).unwrap_or(serde_json::Value::Null);
+            let js = match (req["project"].as_str(), req["path"].as_str()) {
+                (Some(project), Some(path)) => match crate::trail_view::file_json(std::path::Path::new(project), path) {
+                    Ok(file) => format!("window.onTrailFile && onTrailFile({file})"),
+                    Err(e) => format!("window.onTrailViewError && onTrailViewError({})", js_str(&e)),
+                },
+                _ => "window.onTrailViewError && onTrailViewError(\"no file was named\")".to_string(),
+            };
+            let _ = px.send_event(Ev::Js(js));
+        });
+    } else if let Some(json) = verb.strip_prefix(TRAIL_EXPORT_PREFIX) {
+        let (json, px) = (json.to_string(), proxy.clone());
+        thread::spawn(move || edit_trail_view(&json, false, &px));
+    } else if let Some(json) = verb.strip_prefix(TRAIL_SAVE_PREFIX) {
+        let (json, px) = (json.to_string(), proxy.clone());
+        thread::spawn(move || { edit_trail_view(&json, true, &px); github_after(&json, &px); });
+    } else if let Some(engine) = verb.strip_prefix(STAGE_ENGINE_PREFIX) {
+        let (engine, px) = (engine.to_string(), proxy.clone());
+        thread::spawn(move || {
+            let js = match engine_params_json(&engine) {
+                Ok(j) => format!("window.onEngineParams && onEngineParams({j})"),
+                Err(e) => format!("window.onEngineParams && onEngineParams({})",
+                    serde_json::json!({ "engine": engine, "error": e })),
+            };
+            let _ = px.send_event(Ev::Js(js));
+        });
+    }
+    // Unknown @@verbs are ignored (forward-compat with the page).
+}

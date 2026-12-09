@@ -61,10 +61,10 @@ script API. run `./build/release/peptide help` for the live list.
 | `info` | one-shot readout of both players: `[x, state, damage, team]` for p0 and p1 |
 | `reset` | reset both players to neutral with zero momentum (clean slate between tests) |
 | `kill <player>` | fling a player into the bottom blast zone to force a KO (e.g. `kill p1`) for respawn / stock testing |
-| `hold <control[+control…]>` | hold control inputs (e.g. `hold down+special`); feeds the engine's input→action mapping, not a synthetic keypress. *Fraymakers; SSF2 input injection is pending.* |
+| `hold <control[+control…]>` | hold control inputs (e.g. `hold down+special`); feeds the engine's input→action mapping (both Fraymakers and SSF2) |
 | `speed <1..8>` | run N engine frames per tick (1 = the engine's own rate). every measurement paces on the frame count, so a test arrives sooner and reads the same; SSF2 answers that it runs at its own rate |
-| `release` | release all injected controls. *Fraymakers; SSF2 input injection is pending.* |
-| `seq <controls:frames> …` | play a frame-accurate input timeline (e.g. `seq down+special:2 right:12`), one input per frame, auto-releases at the end. *Fraymakers; SSF2 input injection is pending.* |
+| `release` | release all injected controls (both Fraymakers and SSF2) |
+| `seq <controls:frames> …` | play a frame-accurate input timeline (e.g. `seq down+special:2 right:12`), one input per frame, auto-releases at the end (both Fraymakers and SSF2) |
 | `load` | synchronous custom-`.fra` load probe (diagnostic; `spawn` does this itself) |
 | `console` | run the engine's debug-console `help`. *Fraymakers only; SSF2 has no debug console.* |
 | `exit` | cleanly shut the engine down |
@@ -209,13 +209,14 @@ hitbox values; `tools/tests/parity_check.py <id>` diffs them against the generat
 move *momentum*, drive the move and sample `match.getCharacters()[0].body` / velocity over
 successive frames (use `seq` for frame-accurate input). see [`STATUS.md`](STATUS.md).
 
-## the console UI (recommended for interactive use)
+## the console TUI (for terminal debugging)
 
 ```
-./build/release/peptide        # boots Fraymakers + opens the console
+./build/release/peptide        # launches the desktop app
+./build/release/peptide tui    # boots Fraymakers + opens the terminal console
 ```
 
-`peptide` patches a throwaway copy of the engine, boots it, and opens a full-screen console
+`peptide tui` patches a throwaway copy of the engine, boots it, and opens a full-screen console
 (ratatui). override the install path with `FRAY_DIR` if Steam isn't in the default location.
 type a command, press Enter, replies stream into the color-coded scrollback:
 

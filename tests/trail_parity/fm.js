@@ -1,6 +1,6 @@
 // the Fraymakers half of the trail, run the way the editor runs it (its own hscript-to-JS), on the
 // scripted fighter Probe.as drives the SSF2 half with: one line of numbers per frame per mode
-// usage: node fm.js <peptide_ui.html> <TrailController.hx> <Trail.hx>
+// usage: node fm.js <src/ui/app.js> <TrailController.hx> <Trail.hx>
 const fs=require('fs');
 const [,, html, ctlPath, drawPath]=process.argv;
 const page=fs.readFileSync(html,'utf8');

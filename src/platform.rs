@@ -9,7 +9,34 @@
 // unused until then rather than churn the warning surface.
 #![allow(dead_code)]
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// Write `bytes` to `path` via a unique sibling temp file and atomic rename so a crash or
+/// disk-full error never leaves a truncated user file behind.
+pub fn write_atomic(path: &Path, bytes: impl AsRef<[u8]>) -> std::io::Result<()> {
+    let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = parent.join(format!(".peptide.tmp.{}.{}", std::process::id(), seq));
+    let write_res = (|| -> std::io::Result<()> {
+        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+        f.write_all(bytes.as_ref())?;
+        let _ = f.sync_all();
+        Ok(())
+    })();
+    if let Err(e) = write_res {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    if let Err(e) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    Ok(())
+}
 
 /// Default SSF2 install path if found on disk. SSF2 ships as a standalone
 /// Adobe AIR app. macOS: the `.app` bundle. Windows: the install directory
@@ -176,10 +203,15 @@ pub fn default_fraymakers_root() -> Option<PathBuf> {
     fraymakers_root_raw()
 }
 
+/// Per-user Peptide home folder (`~/.peptide`, falling back to temp dir if home is unknown).
+pub fn peptide_home_dir() -> PathBuf {
+    dirs::home_dir().unwrap_or_else(std::env::temp_dir).join(".peptide")
+}
+
 /// `custom/<CharacterName>` under the Fraymakers install (not necessarily
 /// existing yet).
 pub fn fraymakers_custom_dir(char_name: &str) -> Option<PathBuf> {
-    fraymakers_root().map(|r| r.join("custom").join(char_name))
+    crate::config::Config::load().fraymakers_root().map(|r| r.join("custom").join(char_name))
 }
 
 // ─── Installed packages ──────────────────────────────────────────────────────────
@@ -194,11 +226,17 @@ pub fn fra_content(path: &Path) -> Vec<(String, String)> {
     struct Head { #[serde(default)] scripts: Vec<Script> }
     #[derive(serde::Deserialize)]
     struct Script { #[serde(default)] id: String, #[serde(default)] value: serde_json::Value }
+    const MAX_HEADER_BYTES: u64 = 64 * 1024 * 1024;
     let read = || -> Option<Vec<(String, String)>> {
         let mut f = std::fs::File::open(path).ok()?;
+        let file_len = f.metadata().ok()?.len();
         let mut len = [0u8; 4];
         f.read_exact(&mut len).ok()?;
-        let mut head = vec![0u8; u32::from_be_bytes(len) as usize];
+        let header_len = u32::from_be_bytes(len) as u64;
+        if header_len == 0 || header_len > MAX_HEADER_BYTES || header_len > file_len.saturating_sub(4) {
+            return None;
+        }
+        let mut head = vec![0u8; header_len as usize];
         f.read_exact(&mut head).ok()?;
         let h: Head = serde_json::from_slice(&head).ok().or_else(|| {
             use base64::Engine;
@@ -319,6 +357,9 @@ pub fn relative_path(base: &Path, target: &Path) -> String {
     while i < b.len() && i < t.len() && b[i] == t[i] {
         i += 1;
     }
+    if i == 0 {
+        return target.to_string_lossy().replace('\\', "/");
+    }
     let mut comps: Vec<String> = std::iter::repeat_n("..".to_string(), b.len() - i).collect();
     comps.extend(t[i..].iter().cloned());
     if comps.is_empty() { ".".into() } else { comps.join("/") }
@@ -377,7 +418,7 @@ pub fn ensure_fraymakers_publish_folder(char_name: &str, char_output_path: &Path
     folders.push(serde_json::json!({ "id": "fraymakers", "path": rel }));
 
     let out = serde_json::to_string_pretty(&obj).map_err(|e| format!("serialize: {e}"))?;
-    std::fs::write(&proj, out).map_err(|e| format!("write {}: {e}", proj.display()))?;
+    write_atomic(&proj, out).map_err(|e| format!("write {}: {e}", proj.display()))?;
     Ok(rel)
 }
 
@@ -718,5 +759,41 @@ mod tests {
         assert_eq!(relative_path(Path::new("/a/b/proj"), Path::new("/a/b/proj/build")), "build");
         assert_eq!(relative_path(Path::new("/a/b/c"), Path::new("/a/b/c")), ".");
         assert_eq!(relative_path(Path::new("/a/b/c"), Path::new("/a/x/y")), "../../x/y");
+    }
+
+    #[test]
+    fn write_atomic_creates_overwrites_and_leaves_no_temp_files() {
+        let dir = std::env::temp_dir().join(format!("peptide_atomic_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("sample.json");
+
+        write_atomic(&target, b"first").unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"first");
+
+        write_atomic(&target, b"second-longer").unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"second-longer");
+
+        let entries: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok().map(|x| x.file_name().to_string_lossy().into_owned()))
+            .collect();
+        assert_eq!(entries, vec!["sample.json"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fra_content_rejects_corrupt_or_oversized_headers() {
+        let dir = std::env::temp_dir().join(format!("peptide_fra_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let bad = dir.join("corrupt.fra");
+        // ZIP header `PK\x03\x04` = 0x504B0304 (~1.35 GB) in a 16-byte file must not allocate/OOM.
+        std::fs::write(&bad, b"PK\x03\x04rest-of-bytes").unwrap();
+        assert!(fra_content(&bad).is_empty());
+        let zero = dir.join("zero.fra");
+        std::fs::write(&zero, b"\x00\x00\x00\x00{}").unwrap();
+        assert!(fra_content(&zero).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
