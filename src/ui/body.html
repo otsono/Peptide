@@ -403,6 +403,15 @@
 
 
   <!-- ── LAUNCH WIZARD (modal over Home) ─────────────────── -->
+  <div class="overlay" id="about-overlay" onclick="if(event.target===this) aboutShow(false)">
+    <div class="modal about" id="about-modal">
+      <button class="modal-close" onclick="aboutShow(false)" title="Close">×</button>
+      <h2>Peptide</h2>
+      <p class="about-ver" id="about-ver"></p>
+      <div class="l-label">Open Source</div>
+      <div class="about-list" id="about-list"></div>
+    </div>
+  </div>
   <div class="overlay" id="pset-overlay" onclick="if(event.target===this) psetShow(false)">
     <div class="modal pset" id="pset-modal">
       <button class="modal-close" onclick="psetShow(false)" title="Close">×</button>

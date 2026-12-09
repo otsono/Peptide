@@ -264,6 +264,11 @@
   // its project file's and manifest's settings
   var PSET={ path:"", name:"" };
   function psetOpen(path, name){ PSET.path=path; PSET.hist=null; PSET.name=name||String(path).split(/[\\/]/).pop().replace(/\.fraytools$/i, ""); $("pset-title").textContent=PSET.name; psetShow(true); ghAsk("status"); psetDraw(); }
+  // ABOUT: this build, and the open source it is built on (the app reads the list from the project's notice file)
+  const ABOUT={ data:null };
+  function aboutShow(on){ $("about-overlay").classList.toggle("show", !!on); if(on&&!ABOUT.data) ipcSend("@@about"); }
+  window.onAbout=function(d){ ABOUT.data=d; $("about-ver").textContent="Version "+d.version+" · "+d.licence; const box=$("about-list"); box.textContent="";
+    (d.credits||[]).forEach(c=>{ const b=document.createElement("button"); b.className="about-row"; b.innerHTML="<b>"+trailEsc(c.name)+"</b><span>"+trailEsc(c.version)+"</span><span class='lic'>"+trailEsc(c.licence)+"</span>"; b.onclick=()=>ipcSend("@@about:open:"+c.url); box.appendChild(b); }); };
   function psetShow(on){ $("pset-overlay").classList.toggle("show", !!on); if(!on) PSET.path=""; }
   function psetDraw(){
     const box=$("pset-body"); if(!box||!PSET.path) return; const st=GH.st, path=PSET.path, k=path.replace(/[\\/][^\\/]*$/, ""), p=st&&st.projects&&st.projects[k], g=p&&p.link, s=GH.sync[path];
@@ -968,7 +973,7 @@
   // ── DIALOGS. every sheet: Esc cancels (where it can be left), Return presses its default button, Tab stays inside it,
   // and focus goes back to where it was once it shuts. VoiceOver hears it as a dialog named by its heading
   const DLG_CANCEL = { "setup-overlay":()=>{ if(!setupFirst) closeSetupModal(); },
-    "live-overlay":()=>liveModal(false), "injections-overlay":()=>closeInjectionsModal(),
+    "live-overlay":()=>liveModal(false), "about-overlay":()=>aboutShow(false), "injections-overlay":()=>closeInjectionsModal(),
     "convperm-overlay":()=>cancelConvertPermission() };
   const DLG_BACK = new Map();
   function dlgTop(){ const ask=$("ask"); if(ask) return ask; const open=document.querySelectorAll(".overlay.show"); return open[open.length-1]||null; }
@@ -1029,7 +1034,7 @@
       (d.files||[]).forEach(f=>add("Files", f.path, ()=>{ showScreen("trail"); trailOpenFile(f.path, f.kind); }));
     }
     if(TRAIL.liveOn) add("Game", "Log Hits", ()=>{ dkOpen("console"); liveHits(); });
-    add("App", "Settings…", ()=>openSetupModal()); add("App", "Injections…", ()=>openInjectionsModal());
+    add("App", "Settings…", ()=>openSetupModal()); add("App", "Injections…", ()=>openInjectionsModal()); add("App", "About Peptide", ()=>aboutShow(true));
     return out;
   }
   function cmdkScore(label, q){      // the letters typed, in order: earlier, together and at word starts scores higher
@@ -1383,7 +1388,7 @@
     const recents=recentList().filter(p=>!has||p!==TRAIL.data.path).slice(0, 5);
     const openRecent=recents.length?[{ sep:1 }, { title:"Recent Projects" }].concat(recents.map(p=>({ label:String(p).split(/[\\/]/).pop().replace(/\.fraytools$/i, ""), act:()=>appGuard(()=>homeRecent(p)) }))):[];
     return which==="file"?[{ label:"Open Project…", ic:"open", act:()=>appGuard(()=>ipcSend("@@trail:open")) }, { label:"New Project…", ic:"plus", act:()=>homeNew() }].concat(openRecent, [{ sep:1 }, { label:"Save", ic:"save", hint:"Ctrl+S", off:!has, act:()=>appAct("save") }, { label:"Export", ic:"export", hint:"Ctrl+E", off:!has, act:()=>appAct("export") },
-        { label:"Publish", ic:"publish", off:!has, act:()=>appGuard(()=>runPack(TRAIL.data.path)) }, { sep:1 }, { label:"Project Settings…", ic:"project", off:!has, act:()=>projOpen() }, { label:"Validate Project", off:!has, act:()=>projectValidate() }, { label:"Reload", ic:"reload", off:!has, act:()=>appGuard(trailReload) }, { sep:1 }, { label:"Injections…", ic:"inject", act:()=>openInjectionsModal() }, { label:"Settings…", ic:"settings", act:()=>openSetupModal() }])
+        { label:"Publish", ic:"publish", off:!has, act:()=>appGuard(()=>runPack(TRAIL.data.path)) }, { sep:1 }, { label:"Project Settings…", ic:"project", off:!has, act:()=>projOpen() }, { label:"Validate Project", off:!has, act:()=>projectValidate() }, { label:"Reload", ic:"reload", off:!has, act:()=>appGuard(trailReload) }, { sep:1 }, { label:"Injections…", ic:"inject", act:()=>openInjectionsModal() }, { label:"Settings…", ic:"settings", act:()=>openSetupModal() }, { label:"About Peptide", act:()=>aboutShow(true) }])
       :[{ label:"Undo", ic:"undo", hint:"Ctrl+Z", act:back(()=>histKey(false)) }, { label:"Redo", ic:"redo", hint:"Ctrl+Y", act:back(()=>histKey(true)) }];
   }
   function appAct(what){ if(!$("screen-trail").classList.contains("active")||!TRAIL.data) return; trailCodeFlush(); trailSaveAll(what==="export"); }
