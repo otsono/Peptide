@@ -2579,9 +2579,9 @@ are catalogued in the two new sections above; the items here are the main conver
   - unlocked fps is a script (`injections/built-in/unlocked-fps`): the camera and the pace of
     drawing. tracking every object from script took about twice the CPU and the frame rate did
     not rise, so that half is a native part its manifest names.
-  - the app holds no game of its own: the only game it runs is Live's. so nothing in the app starts a match with
-    picked fighters and a stage, runs a file of commands (`peptide tell --file` does), or runs an injection's
-    Peptide-side script and panels. to do: run those in Live's game. `@@game:tap:` has no sender.
+  - the test page is gone from the app (its console and hits watch are Live's, in the Console pane). what only it
+    used is still in `src/ui/app.js` and `src/gui/` with nothing leading to it: the launch dialog, the
+    connection, the match console, scripts run from a file, `@@game:tap:`. to do: take it out.
   - the stage's Live (Windows): a ground move of a converted fighter loops in the editor's game
     and shows on the stage, the same with unlocked-fps on and off. the game's window is a window
     of its own while the game starts (about 20 seconds), and Draft, glass over the stage and
@@ -2638,7 +2638,7 @@ are catalogued in the two new sections above; the items here are the main conver
     once per object per tick; per object per drawn frame it is a real share of the frame. not
     measured on ssf2.
   - the registry is `otsono/Peptide-Injections`, with a page that lists it; the app's Injections
-    menu has only been looked at in a page preview, not in the app's own window.
+    menu and launch dialog have only been looked at in a page preview, not in the app's own window.
   - `matchEnd` has not been seen firing (no match was ended in a test). ssf2 has no `input` hook:
     the function it would sit on was not found.
   - `injections/obs-scoreboard` has not been run against a live OBS, and Peptide-side code has
@@ -2877,9 +2877,11 @@ points here).
    takes the game's focus and tails the session's `out.log` (live state + the `SCRIPTERR:`
    stream). it can be dragged, resized, collapsed to its icon and closed inside the game window,
    and it follows the game window, kept inside its bounds and kept directly above it (on linux
-   through x11, under wayland too). still open: following on linux is built but not yet tried on a
+   through x11, under wayland too). `$PEPTIDE_OVERLAY=1` on the app floats the main console itself on top of
+   the game instead: always-on-top, compact (440x560), parked top-right of the primary monitor,
+   F8 toggles always-on-top live. still open: following on linux is built but not yet tried on a
    linux machine.
-9. **batch commands / inputs from a file** -- `peptide tell
+9. **batch commands / inputs from a file** -- the UI half. the CLI half is `peptide tell
    --file <path>` (one command per line, `#` comments skipped; mixes engine cmds, `e`
    hscript, and `seq`/`hold` inputs through the one dispatch path).
 10. **way more hscript commands.** convenience commands wrap common eval patterns through the

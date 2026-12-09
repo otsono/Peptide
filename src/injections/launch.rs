@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use super::manifest::{built_in_dir, find, images_script, sounds_script, too_old_for, valid_id, wrapped};
 use super::native_parts;
 use super::overrides::{translate, Override};
-use super::{injections_dir, read, read_jsonc, AddedCommand, Injection};
+use super::{injections_dir, read, read_jsonc, AddedCommand, Injection, Panel};
 
 /// every injection there is: the ones that come with Peptide, then the injections folder's, by
 /// id. one that does not read cleanly is said so and left out.
@@ -222,4 +222,14 @@ pub fn expand_command(word: &str, typed_after: &[&str]) -> Option<String> {
 /// Every command this launch's injections add, for `help`.
 pub fn added_commands() -> Vec<AddedCommand> {
     running().into_iter().flat_map(|injection| injection.commands).collect()
+}
+
+/// The code this launch's injections run in Peptide itself: (injection id, script).
+pub fn peptide_scripts() -> Vec<(String, String)> {
+    running().into_iter().filter_map(|injection| Some((injection.id, injection.peptide_script?))).collect()
+}
+
+/// Every panel this launch's injections add to the app.
+pub fn panels() -> Vec<Panel> {
+    running().into_iter().flat_map(|injection| injection.panels).collect()
 }

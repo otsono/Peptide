@@ -500,7 +500,7 @@ launch that names it, and can add to Peptide too:
 |---|---|
 | install from a folder | `peptide injection install <folder>` (into `peptide injection dir`; `PEPTIDE_INJECTIONS_DIR` moves it) |
 | install from the registry | in the app, the Injections menu lists, installs, updates and removes them (search, Installed and Updates views, Update all). the same list is a web page, https://otsono.github.io/Peptide-Injections/. its Install button is a `peptide://install/<id>` link: the system hands it to Peptide (the Mac bundle declares the link type; on Windows and Linux Peptide registers itself each time the app starts), and the Injections menu opens and asks before installing. from a terminal: `peptide injection browse`, then `peptide injection get <id>`. every file is checked against the index's checksum. `PEPTIDE_INJECTIONS_INDEX` names another index (a `file://` one while working on the registry) |
-| run on a launch | `peptide session --inject a,b` (the same on `peptide ssf2 session`). in the app, the Injections menu (the home screen's button, or the app's menu) holds which are on and keeps it between runs |
+| run on a launch | `peptide session --inject a,b` (the same on `peptide ssf2 session`). in the app, the Injections menu (the header's button, or Change… in the launch dialog) holds which are on and keeps it between runs |
 | scripts and hooks | its scripts load after `commands.hsx`, its hook rows join `hooks.jsonc`'s. one that fails to load leaves the rest standing and is kept in `e __injectionError` |
 | overriding a function of the game | a class in a script: `class Mine extends <the game's class> { override function name(args) { ... } }`. the body runs in the function's place, with `self` for the object, and `super.name(args)` runs the game's own. it names as many arguments as the game's function takes (Peptide says so at launch when it does not). `#if fraymakers` / `#if ssf2` / `#else` / `#end` keep lines for one engine, since a class of one game is not a class of the other. an override changes the match, so the injection says `"online_safe": false`. an override Peptide cannot place is said in `e __injectionError`. none of the injections here needs one (a wrapper or an event is the first thing to reach for); how a class is read: `src/injections/overrides.rs` |
 | things inside the game, by a plain name | `Peptide.getFrameRate()`, `Peptide.sinceTick()`, `Peptide.getCameraView()` and the rest of "the game's loop" in `injections/API.md` are wrappers: the path to each inside the game is a row in `src/injections/wrappers.rs`, so a script names none of the game's classes. add a row there before reaching for an `import` |
@@ -776,8 +776,10 @@ arrives. same ONE-vocabulary-TWO-engines seam as everything else (see AGENT_CONT
 
 ### driving + observing the GUI from code
 
-the GUI can be driven from a terminal:
+the GUI can be driven headlessly for reproducible boot testing:
 
+- `PEPTIDE_GUI_AUTOBOOT=<verb>` fires one boot IPC after the page loads -- `<verb>` is the part
+  after `@@boot:`, e.g. `quick:mario`, `regular`, `ssf2:mario`. same as clicking that button.
 - `PEPTIDE_GUI_TRACE=1` echoes every incoming IPC message and page-bound event to stderr, so a
   run can be captured + read back (pair it with `screencapture` to see the result).
 - `PEPTIDE_GUI_EVAL=<file.js>` runs that script in the main window's page once it has loaded, so
@@ -786,6 +788,14 @@ the GUI can be driven from a terminal:
   (`[page:<panel>]` from a panel's own window). the page has hooks for it: `peerProbe(tag)` has
   a panel's window say what it holds, `peerDo(fn, args)` does something there as if by hand.
 - `PEPTIDE_MENU_CHECK=1` (macOS) prints what the View menu holds and chooses one of its items.
+- `PEPTIDE_NO_POLL=1` disables the per-200ms `matchStatus` poll (isolation knob when you suspect
+  the host poll is perturbing a fragile match-start).
+
+example: `PEPTIDE_GUI_TRACE=1 PEPTIDE_GUI_AUTOBOOT=quick:mario peptide gui` boots the GUI, quick-
+boots mario, and traces the whole boot flow to stderr. note the freeze class some converted
+chars hit on match frame 1 is NOT visible to `peptide tell`/eval (the frame loop is hung), so
+confirm those visually (a screenshot), not over the socket.
+
 ### no storefront needed
 
 the patched engine boots without Steam running: the client init's "restart through Steam" exit
