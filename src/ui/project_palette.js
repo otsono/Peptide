@@ -185,7 +185,7 @@
     if(f.url&&ED.snd&&ED.snd[f.path]==="asked"){ ED.snd[f.path]=new Audio(f.play||f.url); if(SH.playWant===f.path){ SH.playWant=null; ED.snd[f.path].play(); } (ED.sndInfo=ED.sndInfo||{})[f.path]=f.sound||{ seconds:0, peaks:[] }; if(!TRAIL.view) trailLanes(); return; }
     if(f.url){ fileOpen(f); return; }
     if(f.text==null) return;
-    if(ED.statAsked&&ED.statAsked[f.path]===true){ ED.statAsked[f.path]=1; if(TRAIL.docs[f.path]===undefined) TRAIL.docs[f.path]=f.text; trailStage(); if(ED.sel&&ED.sel.kind==="layer") trailVars(); return; }
+    if(ED.statAsked&&ED.statAsked[f.path]===true){ ED.statAsked[f.path]=1; if(TRAIL.docs[f.path]===undefined) TRAIL.docs[f.path]=f.text; trailStage(); if(!ED.sel||ED.sel.kind==="layer"||ED.sel.kind==="trail") trailVars(); return; }
     if(/\.palettes$/i.test(f.path)){ TRAIL.docs[f.path]=f.text; const asked=PAL.asked===f.path; PAL.asked=null; if(PAL.pending){ const q=PAL.pending; PAL.pending=null; palPreview(q.guid, q.url); return; } if(asked){ palDraw(); return; } palOpen(f.path); return; }
     const mine=Object.keys((d.run||{}).paths||{}).find(id=>d.run.paths[id]===f.path);
     TRAIL.docs[f.path]=f.text; TRAIL.code=mine?"obj:"+mine:"file:"+f.path; if(!TRAIL.codeOn) trailToggleCode(); else trailCodeFill();
@@ -395,8 +395,7 @@
     x.putImageData(px, 0, 0); c.naturalWidth=c.width; c.naturalHeight=c.height; return c;      // (drawn as a picture is, sizes and all)
   }
   // frames a game drew in the colours the art is stored in wear the costume the move's pictures wear
-  function gameTint(g){ if(!g||!g.stem) return; const swap=palSwap(g.stem); (g.frames||[]).forEach(fr=>{ fr.im=palRecolor(fr.raw, swap); }); }
-  function palRetint(){ if(!TRAIL.data||!TRAIL.raw) return; Object.keys(TRAIL.raw).forEach(palTint); Object.values(TRAIL.game||{}).forEach(gameTint); TRAIL.tints=null; trailStage(); if(TRAIL.tiles) trailDraw(); palPaint(); }
+  function palRetint(){ if(!TRAIL.data||!TRAIL.raw) return; Object.keys(TRAIL.raw).forEach(palTint); TRAIL.tints=null; trailStage(); if(TRAIL.tiles) trailDraw(); palPaint(); }
   function palOpen(path, mapId, edit){    // the Palette panel on that file, with one costume open (the one named, else the first)
     const d=TRAIL.data, p=d&&(d.palettes||[]).find(x=>x.path===path); if(!p) return; PAL.path=path; if(edit!==undefined) PAL.edit=!!edit; { const maps=palNow(p).maps; PAL.wear=mapId||(PAL.wear&&maps.some(m=>m.id===PAL.wear)?PAL.wear:(maps[0]||{}).id)||null; }
     if(TRAIL.docs[path]===undefined&&!PAL.asked){ PAL.asked=path; ipcSend("@@trail:file:"+JSON.stringify({ project:d.path, path:path })); }
@@ -606,7 +605,7 @@
   function edScriptLang(){ return TRAIL.data&&TRAIL.data.native==="ssf2"?"as3":null; }
   function sndClips(move){
     const out=[]; (move.layers||[]).forEach(l=>{ if(l.type!=="FRAME_SCRIPT") return; const S=sndLang(l); l.keyframes.forEach(k=>{ const code=String(k.code||""), plain=sndOf(code, l); let m; const re=new RegExp(S.re.source, "g");
-      const seen={}; while((m=re.exec(code.replace(/\/\/[^\n]*/g, "")))){ const id=m[1], n=(seen[id]=(seen[id]||0)+1); out.push({ id:id, layer:l, key:k, start:k.start, fixed:plain.filter(x=>x===id).length<n||l.locked, hidden:l.hidden }); } }); });
+      const seen={}; while((m=re.exec(code.replace(/\/\/[^\n]*/g, "")))){ const id=m[1], n=(seen[id]=(seen[id]||0)+1); out.push({ id:id, layer:l, key:k, start:k.start, fixed:plain.filter(x=>x===id).length<n||l.locked||sndLocked(l.id), hidden:l.hidden||sndMuted(l.id) }); } }); });
     return out;
   }
   function sndInfo(id){ const p=sndPath(id); if(!p) return null; ED.sndInfo=ED.sndInfo||{}; if(ED.sndInfo[p]) return ED.sndInfo[p]; ED.snd=ED.snd||{};
@@ -632,13 +631,20 @@
     k.code=lines.join("\n"); const j=l.keyframes.indexOf(k); if(!k.code.trim()&&j>0){ l.keyframes[j-1].length+=k.length; l.keyframes.splice(j, 1); }
     edShaped(now); if(!quiet){ trailLanes(); histMark(); } return true;
   }
-  function edSoundMove(c, f){ if(c.fixed||f===c.start) return; if(edSoundRemove(c.layer.id, c.key.id, c.id, true)) edSoundAdd(c.id, f, true); trailLanes(); histMark(); }
-  function sndLaneHtml(now, at, esc){
-    const clips=sndClips(now.move), sel=ED.sndSel;
-    const blocks=clips.map((c, i)=>{ const inf=sndInfo(c.id), len=inf?Math.max(1, Math.ceil(inf.seconds*60)):4;
+  function edSoundMove(c, f){ if(c.fixed||f===c.start) return; if(edSoundRemove(c.layer.id, c.key.id, c.id, true)) edSoundAdd(c.id, f, true, c.layer.id); trailLanes(); histMark(); }
+  // a script layer's sounds: a row under it, muted and locked on this page only (the file has no such row: its sounds are its code's)
+  function sndMuted(id){ return !!(ED.sndMute&&ED.sndMute[id]); }
+  function sndLocked(id){ return !!(ED.sndLock&&ED.sndLock[id]); }
+  function sndToggle(which, id){ const m=which==="mute"?(ED.sndMute=ED.sndMute||{}):(ED.sndLock=ED.sndLock||{}); if(m[id]) delete m[id]; else m[id]=true; trailLanes(); }
+  function sndRowHtml(l, at, esc, ic){
+    const sel=ED.sndSel, mine=(ED.clips||[]).map((c, i)=>[c, i]).filter(q=>q[0].layer===l); if(!mine.length) return "";
+    const muted=sndMuted(l.id), locked=sndLocked(l.id);
+    const blocks=mine.map(([c, i])=>{ const inf=sndInfo(c.id), len=inf?Math.max(1, Math.ceil(inf.seconds*60)):4;
       return "<div class='tv-key snd-clip"+(c.fixed?" fixed":"")+(c.hidden?" off":"")+(sel&&sel.key===c.key.id&&sel.id===c.id?" sel":"")+"' data-clip='"+i+"' style='left:"+at(c.start)+";width:"+at(len)+";' title='"+esc(c.id)+(c.fixed?" (played by its code)":"")+"'><canvas></canvas><span>"+trailEsc(c.id)+"</span></div>"; }).join("");
-    ED.clips=clips;
-    return "<div class='tv-lane snd-lane' data-sounds='1'><div class='hd'><span class='dot' style='background:var(--accent);border-radius:50%;'></span><span class='nm' title='Sounds the frame scripts play'>Sounds</span></div><div class='tv-track'>"+blocks+"</div></div>";
+    return "<div class='tv-lane child snd-lane' data-snd-of='"+esc(l.id)+"'><div class='hd'>"
+      +ic(muted?"soundoff":"sound", "sndToggle('mute','"+esc(l.id)+"')", muted?"Hear these sounds":"Mute these sounds", muted?"set":"dim")
+      +ic("lock", "sndToggle('lock','"+esc(l.id)+"')", locked?"Unlock these sounds":"Lock these sounds", locked?"set":"dim")
+      +"<span class='dot' style='background:var(--accent);border-radius:50%;'></span><span class='nm' title='Sounds this script layer plays'>Sounds</span></div><div class='tv-track'>"+blocks+"</div></div>";
   }
   function sndLaneDraw(){ document.querySelectorAll("#trail-lanes .snd-clip").forEach(el=>{ const c=(ED.clips||[])[+el.dataset.clip], inf=c&&ED.sndInfo&&ED.sndInfo[sndPath(c.id)], cv=el.querySelector("canvas"); if(!inf||!cv) return;
     const W=Math.max(2, Math.min(2048, el.clientWidth)), H=el.clientHeight||14, dpr=window.devicePixelRatio||1; cv.width=W*dpr; cv.height=H*dpr; cv.style.width=W+"px"; cv.style.height=H+"px";
@@ -692,7 +698,7 @@
     lqPress(e, ev=>lqLift(n, ev, { r:6, stale:()=>[],
       aim:(x, y)=>{ const into=data.kind==="sound"?hxDropLine(x, y):null; if(into){ dropMark(null); return { rect:()=>into.rect, k:30, hx:into.line }; }
         const at=dropOn(x, y), lane=at&&at.where==="timeline"?laneAt(y):null, layer=lane&&libTakes(data, lane);
-        // (a sound plays from a script: it goes in on the timeline's Sounds lane or a script layer, or into the script being edited)
+        // (a sound plays from a script: it goes in on a script layer or its sounds row, or into the script being edited)
         if(!at||at.where!=="timeline"||(lane&&!layer)||(data.kind==="sound"&&at.stage)){ dropMark(null); return null; } dropMark(at); const c=lane?laneCell(x, y, at.frame):null;
         return { rect:()=>c||{ left:x-22, top:y-12, width:44, height:24 }, k:c?30:0, at:at, pt:{ x:x, y:y }, layer:layer===true?null:layer }; },
       drop:t=>{ dropMark(null); if(t.hx!=null) hxSoundPut(data.id, t.hx); else libDrop(data, t.at, t.pt, t.layer); }, back:()=>dropMark(null) })); });
@@ -711,10 +717,10 @@
   }
   // the lane of the timeline at a height, if any
   function laneAt(y){ const box=$("trail-lanes"); return box?Array.from(box.querySelectorAll(".tv-lane")).find(l=>{ const b=l.getBoundingClientRect(); return y>=b.top&&y<=b.bottom; })||null:null; }
-  // does this lane take this thing from the library: a picture (or a clip's pictures) an image layer, a sound the Sounds
-  // lane or a script layer (it plays from its frame's code). the layer's id when it does, true for the Sounds lane
+  // does this lane take this thing from the library: a picture (or a clip's pictures) an image layer, a sound a script
+  // layer or the sounds row under one (it plays from its frame's code). the layer's id when it does
   function libTakes(data, lane){
-    if(lane.dataset.sounds) return data.kind==="sound"?true:null; const now=trailNow(), l=lane.dataset.layer&&now&&now.move&&edLayer(now.move, lane.dataset.layer); if(!l||l.locked) return null;
+    const now=trailNow(); if(lane.dataset.sndOf){ const s=data.kind==="sound"&&now&&now.move&&edLayer(now.move, lane.dataset.sndOf); return s&&!s.locked&&!sndLocked(s.id)?s.id:null; } const l=lane.dataset.layer&&now&&now.move&&edLayer(now.move, lane.dataset.layer); if(!l||l.locked) return null;
     if(data.kind==="sound") return l.type==="FRAME_SCRIPT"?l.id:null; return l.type==="IMAGE"?l.id:null;
   }
   // the cell of the lane under a point, at a frame (where a thing dropped there would go)
@@ -773,7 +779,7 @@
     const d=TRAIL.data; if(!d) return; const home=stem===TRAIL.home, key=home?name:stem+"::"+name;
     if(home){ const i=(d.entries||[]).findIndex((e, j)=>e.move===name&&!entryGone(j)); if(i>=0){ trailPick(i); return; } }
     TRAIL.anim=key; TRAIL.frame=1; ED.sel=null;
-    if(d.moves[key]){ trailDraw(); if(TRAIL.gameOn) trailGame(); return; }
+    if(d.moves[key]){ trailDraw(); return; }
     const ask=stem+"::"+name; if(TRAIL.also.indexOf(ask)<0) TRAIL.also.push(ask);
     trailStatus("reading "+name+"…"); ipcSend("@@trail:reload:"+JSON.stringify({ project:d.path, also:TRAIL.also }));
   }
@@ -787,9 +793,12 @@
   function trailAddedNow(){ const d=TRAIL.data; return d?(d.entries||[]).map((e,i)=>e.added&&TRAIL.edits["entry:"+i]?{ move:e.move, text:TRAIL.edits["entry:"+i] }:null).filter(x=>x):[]; }
   function trailAdd(front){
     const d=TRAIL.data, now=trailNow(); if(!d||!now||!now.name||!now.move) return; const mode=(d.modes||[])[0];      // (the first mode; the list on the right changes it)
-    const from=typeof front==="string"&&front?", frontBox: CollisionBoxType."+front:"";      // (asked for on a box: the trail reads that kind)
+    // (every trail names the box it draws from: the kind it was asked for on, else one nothing else on the fighter uses)
+    if(!(typeof front==="string"&&front)) front=CUSTOM_KINDS.map(trailBoxKey).find(trailBoxFree(now));
+    if(!front){ trailStatus("every custom box is in use on this fighter: there is none left for a trail"); return; }
+    const from=", frontBox: CollisionBoxType."+front;
     const i=trailPutAdded("{ move: "+JSON.stringify(now.name)+(mode?", mode: "+JSON.stringify(mode):"")+from+" }");
-    TRAIL.anim=null; TRAIL.entry=i; TRAIL.frame=1; TRAIL.sims={}; trailFillPickers(); trailCodeFill(); trailDraw(); if(TRAIL.gameOn) trailGame();
+    TRAIL.anim=null; TRAIL.entry=i; TRAIL.frame=1; TRAIL.sims={}; trailFillPickers(); trailCodeFill(); trailDraw();
     trailStatus("");
   }
   // ── TRAIL LAYERS. a trail goes on an animation as a layer of its own: its entry in the project's trail list, shown as a
@@ -818,19 +827,17 @@
   function trailBoxLayer(kind){ const now=trailNow(), l0=now.move.layers.length; edLayerAdd("COLLISION_BOX", CUSTOM_KINDS[CUSTOM_KINDS.map(trailBoxKey).indexOf(kind)]); const l=now.move.layers[l0]; return l||null; }
   function trailLayerAdd(){
     const why=trailKitWhyNot(), d=TRAIL.data, now=trailNow(); if(why){ trailStatus(why); return; } if(!now||!now.move) return;
-    const free=trailBoxFree(now), keys=CUSTOM_KINDS.map(trailBoxKey), mode=(d.modes||[])[0], base="{ move: "+JSON.stringify(now.name)+(mode?", mode: "+JSON.stringify(mode):""), def=trailBoxesOf(base+" }");
-    const front=free(def.front)?def.front:keys.find(free); if(!front){ trailStatus("every custom box is in use on this fighter: there is none left for a trail"); return; }
-    // (behind: its own kind when that one is free, else its front box again, so it never draws from a box that is something else's)
-    const back=def.back&&def.back!==front&&free(def.back)?def.back:front, more=[];
-    if(front!==def.front) more.push("frontBox: CollisionBoxType."+front); if(back!==def.back) more.push("backBox: CollisionBoxType."+back);
-    const layer=trailBoxLayer(front); if(layer) layer.name="trail box";
-    const i=trailPutAdded(base+(more.length?", "+more.join(", "):"")+" }"); ED.open[i]=true;
-    TRAIL.anim=null; TRAIL.entry=i; ED.sel={ kind:"trail", entry:i }; TRAIL.sims={}; trailFillPickers(); trailCodeFill(); trailDraw(); trailLanes(); if(TRAIL.gameOn) trailGame(); histMark(); trailStatus("");
+    // (it names the box it draws from, a kind nothing else on the fighter uses; a box behind is added on the trail when wanted)
+    const free=trailBoxFree(now), mode=(d.modes||[])[0], base="{ move: "+JSON.stringify(now.name)+(mode?", mode: "+JSON.stringify(mode):"");
+    const front=CUSTOM_KINDS.map(trailBoxKey).find(free); if(!front){ trailStatus("every custom box is in use on this fighter: there is none left for a trail"); return; }
+    trailBoxLayer(front);
+    const i=trailPutAdded(base+", frontBox: CollisionBoxType."+front+" }"); ED.open[i]=true;
+    TRAIL.anim=null; TRAIL.entry=i; ED.sel={ kind:"trail", entry:i }; TRAIL.sims={}; trailFillPickers(); trailCodeFill(); trailDraw(); trailLanes(); histMark(); trailStatus("");
   }
   function trailBehindFree(i){ const now=trailNow(); if(!now||!now.move||!TRAIL.data.entries[i]) return null; const t=edTrails(now).find(x=>x.i===i); if(!t) return null;
     const has=k=>now.move.layers.some(l=>l.type==="COLLISION_BOX"&&l.kind&&trailBoxKey(l.kind)===k); if(t.live.back&&t.live.back!==t.live.front&&!has(t.live.back)) return t.live.back;
     if(t.live.back&&t.live.back!==t.live.front) return null; const free=trailBoxFree(now, i); return CUSTOM_KINDS.map(trailBoxKey).find(k=>k!==t.live.front&&free(k))||null; }
-  function trailBehindAdd(i){ const k=trailBehindFree(i); if(!k) return; const now=trailNow(), t=edTrails(now).find(x=>x.i===i), layer=trailBoxLayer(k); if(layer) layer.name="trail box behind";
+  function trailBehindAdd(i){ const k=trailBehindFree(i); if(!k) return; const now=trailNow(), t=edTrails(now).find(x=>x.i===i), layer=trailBoxLayer(k);
     if(t.live.back!==k){ if(TRAIL.entry!==i){ TRAIL.anim=null; TRAIL.entry=i; } trailSetVar("backBox", "CollisionBoxType."+k); } ED.open[i]=true; ED.sel={ kind:"trail", entry:i }; trailVars(); trailLanes(); histMark(); }
   // deleting the layer takes the trail out (a new one at once, a listed one from its list on Save) and the boxes in it with it
   function trailLayerRemove(i){
@@ -849,9 +856,8 @@
   }
   // the box types a trail draws from, worked out from its text as it is now (so a changed or new entry shows its own)
   function trailBoxesOf(text){
-    const d=TRAIL.data, own=trailFields(text), defs=(d.defaults||[]).map(x=>[x.key, x.value]), find=(list,k)=>{ const p=list.find(x=>x[0]===k); return p?p[1]:undefined; };
-    const modeName=String(find(own,"mode")||find(defs,"mode")||"").replace(/["']/g,""), mode=trailFields((d.modeTexts||{})[modeName]||"{}"), falls=d.fallbacks||{};
-    const of=k=>{ const v=find(own,k)!==undefined?find(own,k):(find(defs,k)!==undefined?find(defs,k):(find(mode,k)!==undefined?find(mode,k):falls[k])); return v?trailBoxKey(v):null; };
+    // (a trail's boxes are its entry's own: the kit reads them nowhere else, so a custom box no entry names is never a trail's)
+    const own=trailFields(text), of=k=>{ const p=own.find(x=>x[0]===k); return p&&p[1]?trailBoxKey(p[1]):null; };
     return { front:of("frontBox"), back:of("backBox") };
   }
   // ── Save and Export: every change made here (settings typed, entries and scripts edited, trails added) goes into
@@ -892,7 +898,7 @@
     Object.keys(snap.edits).forEach(k=>{ if(k.indexOf("entry:")!==0||+k.slice(6)<own) TRAIL.edits[k]=snap.edits[k]; });
     for(let i=own;snap.edits["entry:"+i]!==undefined;i++) trailPutAdded(snap.edits["entry:"+i]);
     if(TRAIL.entry>=d.entries.length){ TRAIL.entry=Math.max(0, d.entries.length-1); }
-    TRAIL.sims={}; TRAIL.js={}; trailFillPickers(); trailCodeFill(); palRetint(); palDraw(); trailDraw(); flipPlay(fl, $("trail-lanes")); if(TRAIL.gameOn) trailGame(); histShow(); peerSoon();
+    TRAIL.sims={}; TRAIL.js={}; trailFillPickers(); trailCodeFill(); palRetint(); palDraw(); trailDraw(); flipPlay(fl, $("trail-lanes")); histShow(); peerSoon();
   }
   function histUndo(){ if(HIST.held){ HIST.held=0; return; } histGo(-1); } function histRedo(){ if(HIST.held){ HIST.held=0; return; } histGo(1); }
   ["hist-undo","hist-redo"].forEach(id=>{ const b=$(id); if(!b) return; let timer=0;      // (a press held on either shows the history too, and is not also a click)
@@ -911,23 +917,29 @@
   // not yet saved asks first: save them, drop them, or stay
   function appDirty(){ return !!TRAIL.data&&((Object.keys(TRAIL.edits||{}).length+Object.keys(ED.ops||{}).length+Object.keys(ED.shapes||{}).length+Object.keys(ED.tops||{}).length)>0||trailCodeDirty()); }
   function appDiscardEdits(){ TRAIL.edits={}; ED.ops={}; ED.tops={}; ED.shapes={}; ED.orig={}; if(TRAIL.data){ recClear(TRAIL.data.path); trailCodeFill(); } }
+  // (kept with the app's other preferences, on disk: the page has no storage of its own)
   function REC_KEY(path){ return "peptide.recovery:"+path; }
+  function recHas(path){ const v=prefGet(REC_KEY(path)); return !!v&&v!=="null"; }
+  let REC_LAST="";
   function recSave(){
     if(!TRAIL.data||!appDirty()) return;
     try{
       const codeEl=$("trail-code-text"), codeKey=trailCodeDirty()?trailCodeKeyOf():null;
-      const snap={ ts:Date.now(), edits:TRAIL.edits, ops:ED.ops, tops:ED.tops, unrun:codeKey&&codeEl?{ key:codeKey, text:codeEl.value }:null };
-      localStorage.setItem(REC_KEY(TRAIL.data.path), JSON.stringify(snap));
+      const snap={ ts:Date.now(), edits:TRAIL.edits, ops:ED.ops, tops:ED.tops, shapes:edShapesNow(), unrun:codeKey&&codeEl?{ key:codeKey, text:codeEl.value }:null };
+      const text=JSON.stringify(Object.assign({}, snap, { ts:0 })); if(text===REC_LAST) return; REC_LAST=text;
+      prefSet(REC_KEY(TRAIL.data.path), JSON.stringify(snap));
     }catch(x){}
   }
-  function recClear(path){ if(!path) return; try{ localStorage.removeItem(REC_KEY(path)); }catch(x){} }
+  function recClear(path){ if(!path||!recHas(path)) return; REC_LAST=""; if(window.__PREFS__) delete window.__PREFS__[REC_KEY(path)];
+    ipcSend("@@prefs:"+JSON.stringify({ k:REC_KEY(path), v:null })); }
   function recRestore(path){
     try{
-      const raw=localStorage.getItem(REC_KEY(path)); if(!raw||!TRAIL.data||TRAIL.data.path!==path) return;
+      const raw=recHas(path)&&prefGet(REC_KEY(path)); if(!raw||!TRAIL.data||TRAIL.data.path!==path) return;
       const snap=JSON.parse(raw);
       if(snap.edits) TRAIL.edits=snap.edits;
       if(snap.ops) ED.ops=snap.ops;
       if(snap.tops) ED.tops=snap.tops;
+      if(snap.shapes) edShapesTake(snap.shapes);
       edReapply(TRAIL.data); trailFillPickers(); trailCodeFill();
       if(snap.unrun&&snap.unrun.key&&TRAIL.code&&trailCodeKeyOf()===snap.unrun.key&&$("trail-code-text")){
         $("trail-code-text").value=snap.unrun.text; trailCodeNote();
@@ -1400,6 +1412,23 @@
   }
   function appAct(what){ if(!$("screen-trail").classList.contains("active")||!TRAIL.data) return; trailCodeFlush(); trailSaveAll(what==="export"); }
   function trailLive(respawn, quiet){ const now=trailNow(); if(!now||!now.move) return; ipcSend("@@trail:live:"+JSON.stringify({ id:now.move.entityId, animation:now.move.name, respawn:!!respawn, quiet:!!quiet })); }
+  // the entities' unsaved changes, as Save writes them: colours, layers made, moved or taken off, and fields set
+  function edEntityBatch(){
+    const d=TRAIL.data, batch=[]; if(!d) return batch;
+    Object.keys(ED.tops||{}).forEach(stem=>{ batch.push({ entity:stem, top:{ paletteMap:ED.tops[stem] } }); });
+    Object.keys(ED.shapes).forEach(k=>{ const m=d.moves[ED.shapes[k]]; if(m) batch.push({ entity:m.entity, shape:{ animation:m.name, layers:m.layers } }); });
+    Object.keys(ED.ops).forEach(k=>{ const o=ED.ops[k], set={}, m=d.moves[o.move]; if(!m||!edFind(m, o.list, o.id).length) return; set[o.field]=o.value; batch.push({ entity:o.entity, list:o.list, id:o.id, set:set }); });
+    return batch;
+  }
+  // does an unsaved change reach past the boxes (which go to the game as they are) into what the game draws?
+  function edUnsavedDraws(){
+    const d=TRAIL.data; if(!d) return false;
+    if(Object.keys(ED.tops||{}).length) return true;
+    const art=layers=>JSON.stringify((layers||[]).filter(l=>l.type!=="COLLISION_BOX"));
+    if(Object.keys(ED.shapes).some(k=>{ const m=d.moves[ED.shapes[k]]; return m&&art(m.layers)!==art(JSON.parse(ED.orig[k]||"[]")); })) return true;
+    return Object.keys(ED.ops).some(k=>{ const o=ED.ops[k], m=d.moves[o.move]; if(!m) return false;
+      return !(m.layers||[]).some(l=>l.type==="COLLISION_BOX"&&(l.id===o.id||l.keyframes.some(q=>q.id===o.id||(q.symbol&&q.symbol.$id===o.id)))); });
+  }
   function trailSaveAll(andExport){
     const d=TRAIL.data; if(!d||TRAIL.saving) return; trailCodeFlush(); const batch=[];
     Object.keys(TRAIL.edits).forEach(k=>{
@@ -1407,9 +1436,7 @@
       if(k.indexOf("entry:")===0){ const e=d.entries[+k.slice(6)]; if(!e||(e.added&&text==="")) return; batch.push(e.added?{ add:text }:text===""?{ remove:e.text }:{ old:e.text, new:text }); }
       else batch.push({ file:k.indexOf("file:")===0?k.slice(5):(d.run.paths||{})[k.slice(4)], text:text });
     });
-    Object.keys(ED.tops||{}).forEach(stem=>{ batch.push({ entity:stem, top:{ paletteMap:ED.tops[stem] } }); });
-    Object.keys(ED.shapes).forEach(k=>{ const m=d.moves[ED.shapes[k]]; if(m) batch.push({ entity:m.entity, shape:{ animation:m.name, layers:m.layers } }); });
-    Object.keys(ED.ops).forEach(k=>{ const o=ED.ops[k], set={}, m=d.moves[o.move]; if(!m||!edFind(m, o.list, o.id).length) return; set[o.field]=o.value; batch.push({ entity:o.entity, list:o.list, id:o.id, set:set }); });
+    edEntityBatch().forEach(b=>batch.push(b));
     if(!batch.length&&!andExport){ TRAIL.afterSave=null; trailStatus("nothing to save"); return; }
     TRAIL.saving="all"; TRAIL.liveAfter=!!andExport; trailStatus(andExport?"exporting…":"saving…");
     const ask={ project:d.path, also:TRAIL.also, export:!!andExport }; if(batch.length) ask.batch=batch;
@@ -1420,7 +1447,7 @@
     const d=TRAIL.data; if(!d) return null; const e0=TRAIL.anim?null:(d.entries||[])[TRAIL.entry], entry=e0&&!entryGone(TRAIL.entry)?e0:null, name=TRAIL.anim||(e0&&e0.move)||null;
     return { entry:entry, name:name, move:name?d.moves[name]:null };
   }
-  function trailPick(i){ ED.sel={ kind:"trail", entry:i }; TRAIL.entry=i; TRAIL.anim=null; TRAIL.frame=1; trailCodeFill(); trailDraw(); if(TRAIL.gameOn) trailGame(); }
+  function trailPick(i){ ED.sel={ kind:"trail", entry:i }; TRAIL.entry=i; TRAIL.anim=null; TRAIL.frame=1; trailCodeFill(); trailDraw(); }
   // any animation: one with a trail listed opens that trail; another is read from the project (once) and shown as it is
   function trailPickAnim(name){ edOpenAnim(TRAIL.home, name); }
   function trailSwitch(id, on){ const e=$(id); if(e) e.classList.toggle("on", !!on); }      // (a lit icon shows what is so, however it came to be)
@@ -1430,23 +1457,14 @@
   }
   // an eye on a lane: a kind of box, or the trail itself, shown or not
   function trailEye(what){ if(what==="trail"){ trailToggleRun(); return; } TRAIL.hidden[what]=!TRAIL.hidden[what]; trailLanes(); trailStage(); }
-  // who draws the trail: this page (the draft, at once) or the game
-  // who shows the open animation: this page (Draft), the game a frame at a time (Game), or the game playing it for real over
-  // and over with its physics on, a second fighter stood in front to be hit (Live: the game's own picture, laid over the stage)
+  // who shows the open animation: this page (Draft), or the game playing it for real over and over with its physics on, a
+  // second fighter stood in front to be hit (Live: the game's own picture, laid over the stage)
   function trailSource(mode){
-    const m=mode===true?"game":mode===false?"draft":mode;
-    if(m==="live"){ if(!GAMEVIEW.mac||TRAIL.liveOn) return; appGuard(()=>{ if(TRAIL.gameOn) trailToggleGame(); TRAIL.liveOn=true; trailSegs(); trailStage(); trailLiveGo(); }); return; }
+    if(mode==="live"){ if(!GAMEVIEW.mac||TRAIL.liveOn) return; appGuard(()=>{ TRAIL.liveOn=true; trailSegs(); trailStage(); trailLiveGo(); }); return; }
     if(TRAIL.liveOn){ TRAIL.liveOn=false; TRAIL.liveMove=null; liveFocus(false); ipcSend("@@trail:live-stop"); TRAIL.liveRec=0; trailStatus(""); gameViewSync(); }
-    if(m==="game"&&!trailGameCan()) return;
-    if((m==="game")!==TRAIL.gameOn) trailToggleGame(); trailSegs(); trailStage();
+    trailSegs(); trailStage();
   }
-  // Game is Fraymakers drawing the trail kit's trails a frame at a time: there is nothing for it to draw in a project
-  // without the kit, and a project native to SSF2 has no Fraymakers fighter until it is published
-  function trailGameWhyNot(){ const d=TRAIL.data; if(!d) return ""; if(d.native==="ssf2") return "";
-    return d.run&&d.run.start?"":"Game draws the project's trails in Fraymakers, and this project has no trail kit"; }
-  function trailGameCan(){ return !trailGameWhyNot(); }
-  function trailSegs(){ const on=(id, v)=>{ const el=$(id); if(el) el.classList.toggle("on", !!v); }; on("trail-src-live", TRAIL.liveOn);
-    const gb=$("trail-src-game"); if(gb){ const can=trailGameCan(); gb.disabled=!can; gb.title=trailGameWhyNot(); } on("trail-src-game", TRAIL.gameOn&&!TRAIL.liveOn); on("trail-src-draft", !TRAIL.gameOn&&!TRAIL.liveOn); liveStrip(); }
+  function trailSegs(){ const on=(id, v)=>{ const el=$(id); if(el) el.classList.toggle("on", !!v); }; on("trail-src-live", TRAIL.liveOn); on("trail-src-draft", !TRAIL.liveOn); liveStrip(); }
   function trailLiveGo(){ const d=TRAIL.data, now=trailNow(); if(!d||!now||!now.move) return; TRAIL.liveMove=now.name; TRAIL.liveRec=0; TRAIL.liveRoll=null; liveStrip(); trailStatus("starting…"); TRAIL.livePlay=false; liveFocus(false); liveOptSend(); ipcSend("@@trail:live-play:0"); ipcSend("@@trail:live-start:"+JSON.stringify({ project:d.path, move:now.name })); gameViewSync(); }
   window.onTrailLive=function(ok, msg){ if(ok){ trailStatus(""); if(TRAIL.retuned){ TRAIL.retuned=false; liveUpdated(); } return; } TRAIL.retuned=false; trailFail("error: "+msg); TRAIL.liveOn=false; TRAIL.liveMove=null; TRAIL.liveRec=0; trailSegs(); gameViewSync(); };
   // the game has the saved values: a ring runs out across the game and a capsule says so
@@ -1510,7 +1528,7 @@
   window.onTrailRoll=function(t){ let r={}; try{ r=JSON.parse(t); }catch(x){} TRAIL.liveRec=r.more&&TRAIL.liveRec?(TRAIL.livePlay?2:1):0; TRAIL.liveRoll=r.error||r.frames!=null?r:null; liveStrip(); };
   function liveStrip(){
     const s=$("trail-live-strip"); if(!s) return; s.parentNode.classList.toggle("live", !!TRAIL.liveOn); s.parentNode.classList.toggle("under", !!TRAIL.liveOn&&GAMEVIEW.mac); if(!TRAIL.liveOn){ trayNear(); return; }
-    const o=liveOpts(); $("live-hud").classList.toggle("on", o.hud); $("live-boxes").classList.toggle("on", o.boxes); $("live-loop").classList.toggle("on", !TRAIL.livePlay); s.classList.toggle("ssf2", TRAIL.liveGame==="ssf2"); $("live-game-fm").classList.toggle("on", TRAIL.liveGame!=="ssf2"); $("live-game-ssf2").classList.toggle("on", TRAIL.liveGame==="ssf2");
+    const o=liveOpts(); $("live-hud").classList.toggle("on", o.hud); $("live-boxes").classList.toggle("on", o.boxes); $("live-loop").classList.toggle("on", !TRAIL.livePlay); s.classList.toggle("ssf2", TRAIL.liveGame==="ssf2");
     const b=$("live-rec"), on=TRAIL.liveRec||0; b.classList.toggle("rec", on>0); b.classList.toggle("wait", on===1&&!TRAIL.liveRoll);
     b.title=TRAIL.liveGame==="ssf2"?"SSF2 cannot roll a match back":on?"Stop rolling back":"Record, rolling the game back as it goes, until stopped"; b.disabled=TRAIL.liveGame==="ssf2";
     b.innerHTML=on?'<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="1.5" fill="currentColor" stroke="none"/></svg>':'<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="5.5" fill="#c0392b" stroke="none"/></svg>';

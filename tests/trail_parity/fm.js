@@ -31,7 +31,7 @@ const modes=["COMET_TRAIL","ATTACK_TRAIL_SWOOSH","ATTACK_TRAIL_LUNGE","ATTACK_TR
 let out="";
 for(const mode of modes){
   frame=0; logged=[]; listeners={};
-  const owner={ exports:{ trails:[{move:"swing", mode}] }, getGameObjectStat:()=>1, getAnimation:()=>"swing", getHitstop:()=>0,
+  const owner={ exports:{ trails:[{move:"swing", mode, frontBox:"CUSTOMB"}] }, getGameObjectStat:()=>1, getAnimation:()=>"swing", getHitstop:()=>0,
     getCurrentFrame:()=>frame, getTotalFrames:()=>30, hasAnimation:a=>a==="swing",
     getCollisionBoxes:t=>(t!=="CUSTOMB"||!moving)?[]:[{x:10+frame*1.7,y:-40-frame*0.9,width:70,height:12,rotation:-60+frame*17.3,pivotX:0,pivotY:6}],
     getEcbHeadY:()=>-80, isFacingRight:()=>frame<6, getX:()=>frame*3, getY:()=>0 };

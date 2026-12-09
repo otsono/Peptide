@@ -164,6 +164,9 @@ pub struct FrameBox {
     pub height: f64,
     /// Rotation in degrees (always 0 for hit/hurtboxes; itemBox can rotate)
     pub rotation: f64,
+    /// the placement this box was read from, so an edit to it can be put back there
+    #[serde(skip)]
+    pub src: Option<crate::box_map::BoxSrc>,
 }
 
 /// All collision boxes for one animation, indexed by frame number (0-based).
@@ -184,6 +187,9 @@ pub struct AnimationBoxData {
     pub clip_frames: u16,
     /// Frame labels within this animation: (label_name, frame_index relative to sub-anim start)
     pub frame_labels: Vec<(String, u16)>,
+    /// the clip the boxes were read from and where it is placed (`box_map`)
+    #[serde(skip)]
+    pub clip: Option<(u16, crate::box_map::Affine)>,
     /// Frames where the displayed CONTENT changes (a Place/Replace/Remove altered the display
     /// set since the previous frame) — matrix-only Modify ticks don't count. Lets the splitter
     /// find phase boundaries in label-less clips (SSF2's falling: the hurt-image sequence
@@ -731,6 +737,7 @@ pub fn parse_sprite_boxes_from_swf(
                     sprite_frame_offset: 0,
                     clip_frames: sprite.num_frames,
                     frame_labels: frame_labels.clone(),
+                    clip: Some((sprite.id, crate::box_map::affine_of_xform(&xform))),
                     content_switches,
                 });
             } else {
@@ -759,6 +766,7 @@ pub fn parse_sprite_boxes_from_swf(
                         sprite_frame_offset: start_frame,
                         clip_frames: sprite.num_frames,
                         frame_labels: sliced_labels,
+                        clip: Some((sprite.id, crate::box_map::affine_of_xform(&xform))),
                         content_switches: content_switches.iter()
                             .filter(|&&f| f >= start_frame && f < end_frame)
                             .map(|f| f - start_frame).collect(),
@@ -1243,6 +1251,7 @@ pub fn extract_boxes_for_sprite_id_placed(
                 sprite_frame_offset: 0,
                 clip_frames: sprite.num_frames,
                 frame_labels: vec![],
+                clip: Some((sprite.id, crate::box_map::affine_of_xform(&placed))),
                 content_switches: extract_content_switch_frames(sprite),
             }));
         }
@@ -1274,7 +1283,17 @@ fn extract_frame_boxes(
         .map(|(id, _)| *id)
         .collect();
 
+    // (where a box on the current frame was placed, so an edit to it can go back there)
+    let clip_at = [root_xform.a, root_xform.b, root_xform.c, root_xform.d, root_xform.tx, root_xform.ty];
     for tag in &sprite.tags {
+        let src_of = |item: &DisplayItem| crate::box_map::BoxSrc {
+            clip: sprite.id,
+            depth: item.depth,
+            frame: current_frame,
+            shape: item.char_id,
+            placed: crate::box_map::affine_of(&item.matrix),
+            clip_at,
+        };
         match tag {
             swf::Tag::ShowFrame => {
                 // Snapshot collision boxes active this frame
@@ -1308,6 +1327,7 @@ fn extract_frame_boxes(
                                 width: ww,
                                 height: wh,
                                 rotation: rot,
+                                src: Some(src_of(item)),
                             });
                         }
 
@@ -1348,6 +1368,7 @@ fn extract_frame_boxes(
                             width: world_w,
                             height: world_h,
                             rotation: fin_rot,
+                            src: Some(src_of(item)),
                         })
                     })
                     .collect();
@@ -1382,6 +1403,7 @@ fn extract_frame_boxes(
                             || BoxType::from_instance_name(&inst_name).is_some();
                         if is_box || !inst_name.is_empty() {
                             display_list.insert(po.depth, DisplayItem {
+                                depth: po.depth,
                                 char_id: *char_id,
                                 instance_name: inst_name,
                                 matrix: po.matrix.unwrap_or(swf::Matrix::IDENTITY),
@@ -1393,6 +1415,7 @@ fn extract_frame_boxes(
                             || BoxType::from_instance_name(&inst_name).is_some();
                         if is_box || !inst_name.is_empty() {
                             let entry = display_list.entry(po.depth).or_insert(DisplayItem {
+                                depth: po.depth,
                                 char_id: *char_id,
                                 instance_name: inst_name.clone(),
                                 matrix: swf::Matrix::IDENTITY,
@@ -1426,6 +1449,7 @@ fn extract_frame_boxes(
 }
 
 struct DisplayItem {
+    depth: u16,
     char_id: u16,
     instance_name: String,
     matrix: swf::Matrix,

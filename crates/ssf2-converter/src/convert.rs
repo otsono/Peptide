@@ -698,7 +698,7 @@ fn hscript_structural_problem(src: &str) -> Option<String> {
 /// methods (the installed game keeps it in a numbered DAT archive). Found by what the archive
 /// holds, never by its number, and remembered per directory so a roster of conversions scans
 /// once.
-fn costume_source_near(dir: &Path) -> Option<PathBuf> {
+pub fn costume_source_near(dir: &Path) -> Option<PathBuf> {
     let named = dir.join("misc.ssf");
     if named.exists() { return Some(named) }
     let key = {
@@ -745,15 +745,16 @@ fn fill_team_costumes(all: &mut std::collections::BTreeMap<String, Vec<abc_parse
     for costumes in all.values_mut() {
         let Some(first) = costumes.first() else { continue };
         // what the fighter wears by default: its default costume, or its art's own colours
-        let (colors, worn) = match costumes.iter().find(|c| c.name == "Default") {
-            Some(d) => (d.colors.clone(), d.replacements.clone()),
-            None => (first.colors.clone(), first.colors.clone()),
+        let (colors, worn, pa_colors, pa_worn) = match costumes.iter().find(|c| c.name == "Default") {
+            Some(d) => (d.colors.clone(), d.replacements.clone(), d.pa_colors.clone(), d.pa_replacements.clone()),
+            None => (first.colors.clone(), first.colors.clone(), first.pa_colors.clone(), first.pa_colors.clone()),
         };
         let mut end = costumes.iter().rposition(|c| c.team).map_or(0, |i| i + 1);
         for (team, &(hue, sat)) in teams.iter().zip(&tints) {
             if costumes.iter().any(|c| c.team && &c.name == team) { continue }
             let replacements = worn.iter().map(|&c| crate::palette_gen::tint(c, hue, sat)).collect();
-            costumes.insert(end, abc_parser::CostumeData { name: team.clone(), colors: colors.clone(), replacements, team: true });
+            let pa_replacements = pa_worn.iter().map(|&c| crate::palette_gen::tint(c, hue, sat)).collect();
+            costumes.insert(end, abc_parser::CostumeData { name: team.clone(), colors: colors.clone(), replacements, team: true, pa_colors: pa_colors.clone(), pa_replacements });
             end += 1;
         }
     }
@@ -824,6 +825,8 @@ fn extract_costumes_to_temp(misc_ssf: &Path) -> Result<PathBuf> {
             "colors":       c.colors,
             "replacements": c.replacements,
             "team":         c.team,
+            "pa_colors":    c.pa_colors,
+            "pa_replacements": c.pa_replacements,
         })).collect::<Vec<_>>().into();
         (char_name.clone(), arr)
     }).collect::<serde_json::Map<_, _>>().into();
@@ -1881,14 +1884,14 @@ mod team_costume_tests {
     use crate::abc_parser::CostumeData;
 
     fn c(name: &str, team: bool, to: u32) -> CostumeData {
-        CostumeData { name: name.into(), colors: vec![1, 2, 3, 4], replacements: vec![to; 4], team }
+        CostumeData { name: name.into(), colors: vec![1, 2, 3, 4], replacements: vec![to; 4], team, pa_colors: vec![], pa_replacements: vec![] }
     }
 
     #[test]
     fn a_fighter_missing_a_team_costume_wears_its_default_tinted_that_teams_colour() {
         // every team costume shares a skin tone; red and green differ in the cloth
         let (skin, red, green, grey): (u32, u32, u32, u32) = (0xFFE0A070, 0xFFE02020, 0xFF20C030, 0xFF808080);
-        let team = |name: &str, cloth: u32| CostumeData { name: name.into(), colors: vec![1, 2], replacements: vec![skin, cloth], team: true };
+        let team = |name: &str, cloth: u32| CostumeData { name: name.into(), colors: vec![1, 2], replacements: vec![skin, cloth], team: true, pa_colors: vec![], pa_replacements: vec![] };
         let mut all = std::collections::BTreeMap::new();
         all.insert("full".to_string(), vec![team("Red", red), team("Green", green), c("Default", false, 9), c("Alt 1", false, 12)]);
         all.insert("short".to_string(), vec![team("Green", green), c("Default", false, grey), c("Alt 1", false, 22)]);

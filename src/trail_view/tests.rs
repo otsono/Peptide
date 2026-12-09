@@ -91,7 +91,7 @@ fn a_sound_in_the_library_comes_with_its_shape_and_length() {
 fn a_tween_is_worked_out_as_the_packer_writes_it() {
     let entity = json!({
         "animations": [{ "name": "a", "layers": ["L"] }],
-        "layers": [{ "$id": "L", "name": "box", "type": "COLLISION_BOX", "keyframes": ["k1", "k2"], "pluginMetadata": { "x": { "collisionBoxType": "HIT_BOX" } } }],
+        "layers": [{ "$id": "L", "name": "hitbox0", "type": "COLLISION_BOX", "keyframes": ["k1", "k2"], "pluginMetadata": { "x": { "collisionBoxType": "HIT_BOX" } } }],
         "keyframes": [
             { "$id": "k1", "length": 4, "symbol": "s1", "tweened": true, "tweenType": "LINEAR", "pluginMetadata": { fra_pack::PEPTIDE_META: { "tweenStep": 2 } } },
             { "$id": "k2", "length": 1, "symbol": "s2", "tweened": false, "tweenType": "LINEAR" },
@@ -104,6 +104,7 @@ fn a_tween_is_worked_out_as_the_packer_writes_it() {
     assert!(settable("keyframes", "tweened", &json!(true)) && settable("keyframes", "tweenType", &json!("EASE_OUT_QUINT")) && settable("keyframes", "pluginMetadata", &json!({})));
     assert!(settable("keyframes", "name", &json!("loop")));
     assert!(!settable("keyframes", "tweenType", &json!("BOUNCE")));
+    assert!(BODY_FIELDS.iter().all(|f| settable("symbols", f, &json!(12.5))) && !settable("symbols", "head", &json!("tall")));
     assert!(settable("symbols", "points", &json!([-50.0, 0.0, 50, 0])) && settable("symbols", "pluginMetadata", &json!({})));
     assert!(settable("symbols", "head", &json!(86)) && settable("symbols", "hipWidth", &json!(40)) && settable("symbols", "foot", &json!(0)));
     assert!(!settable("symbols", "points", &json!([1, 2, 3])) && !settable("symbols", "points", &json!([1, 2])));
@@ -376,8 +377,8 @@ const CONTROLLER: &str = r#"
 // self.exports.trails = [ { move: "in_a_comment" } ];
 function settingsFor(asked, mode) {
 return {
-    frontBox: pick(asked.frontBox, mode.frontBox, CollisionBoxType.CUSTOMB),    // in front
-    backBox: pick(asked.backBox, mode.backBox, CollisionBoxType.CUSTOMA),
+    frontBox: asked.frontBox,    // in front
+    backBox: asked.backBox,
     length: pick(asked.length, mode.length, 12),
     ahead: pick(asked.ahead, mode.ahead, pick(asked.length, mode.length, 0)),
 };
@@ -393,9 +394,9 @@ return null;
 "#;
 const SCRIPT: &str = r#"
     function initialize() {
-    self.exports.trailDefaults = { backBox: CollisionBoxType.CUSTOMC };
+    self.exports.trailDefaults = { backBox: CollisionBoxType.CUSTOMA, length: 7 };
     self.exports.trails = [
-        { move: "swing", mode: "SWING", length: 5, colors: [0xFF, 0x00] },   // a note, with a comma
+        { move: "swing", mode: "SWING", frontBox: CollisionBoxType.CUSTOMB, backBox: CollisionBoxType.CUSTOMC, length: 5, colors: [0xFF, 0x00] },   // a note, with a comma
         { move: "missing", mode: "NOPE" }
     ];
     }
@@ -408,7 +409,7 @@ fn reads_modes_and_fallbacks_from_the_settings_script() {
     assert_eq!(modes.keys().collect::<Vec<_>>(), ["PLAIN", "SWING"]);
     assert_eq!(fields(&modes["SWING"]), [("shape".into(), "\"sword\"".into()), ("length".into(), "3".into()), ("fade".into(), "[[0, 1], [1, 0]]".into())]);
     let fallbacks = parse_fallbacks(&code);
-    assert_eq!(fallbacks["frontBox"], "CollisionBoxType.CUSTOMB");
+    assert!(!fallbacks.contains_key("frontBox"), "a trail's boxes have no fallback: every move names its own");
     assert_eq!(fallbacks["length"], "12");
     assert_eq!(fallbacks["ahead"], "pick(asked.length, mode.length, 0)");
 }
@@ -418,7 +419,7 @@ fn reads_the_list_and_ignores_comments() {
     assert!(list_after(&strip_comments(CONTROLLER), "exports.trails").is_none());
     let list = list_after(&strip_comments(SCRIPT), "exports.trails").unwrap();
     assert_eq!(list.len(), 2);
-    assert_eq!(fields(&list[0])[3], ("colors".to_string(), "[0xFF, 0x00]".to_string()));
+    assert_eq!(fields(&list[0])[5], ("colors".to_string(), "[0xFF, 0x00]".to_string()));
 }
 
 #[test]
@@ -445,11 +446,13 @@ fn a_project_reads_end_to_end() {
     ] }).to_string()).unwrap();
     let meta = |t: &str| json!({ "com.fraymakers.FraymakersMetadata": { "collisionBoxType": t, "index": 0 } });
     let entity = json!({
-        "animations": [{ "name": "swing", "layers": ["art", "front", "back"] }],
+        "animations": [{ "name": "swing", "layers": ["art", "front", "back", "misnamed"] }],
         "layers": [
             { "$id": "art", "type": "IMAGE", "keyframes": ["a1"] },
-            { "$id": "front", "type": "COLLISION_BOX", "pluginMetadata": meta("CUSTOM_BOX_B"), "keyframes": ["gap", "b1"] },
-            { "$id": "back", "type": "COLLISION_BOX", "pluginMetadata": meta("CUSTOM_BOX_C"), "keyframes": ["c1"] },
+            { "$id": "front", "name": "customboxb0", "type": "COLLISION_BOX", "pluginMetadata": meta("CUSTOM_BOX_B"), "keyframes": ["gap", "b1"] },
+            { "$id": "back", "name": "customboxc0", "type": "COLLISION_BOX", "pluginMetadata": meta("CUSTOM_BOX_C"), "keyframes": ["c1"] },
+            // (named as the game will not read it: its boxes reach no trail)
+            { "$id": "misnamed", "name": "trail box", "type": "COLLISION_BOX", "pluginMetadata": meta("CUSTOM_BOX_D"), "keyframes": ["c1"] },
         ],
         "keyframes": [
             { "$id": "a1", "length": 3, "symbol": "pic" }, { "$id": "gap", "length": 1, "symbol": null },
@@ -515,7 +518,7 @@ fn a_project_reads_end_to_end() {
     assert!(kinds.iter().all(|(p, _)| !p.ends_with(".meta")));
     assert_eq!(again["moves"]["swing"]["name"], "swing");
     let layers = again["moves"]["swing"]["layers"].as_array().unwrap();
-    assert_eq!(layers.iter().map(|l| l["name"].clone()).collect::<Vec<_>>().len(), 3);
+    assert_eq!(layers.iter().map(|l| l["name"].clone()).collect::<Vec<_>>().len(), 4);
     assert_eq!((layers[1]["kind"].as_str(), layers[1]["hidden"].as_bool()), (Some("CUSTOM_BOX_B"), Some(true)));
     assert_eq!((layers[1]["keyframes"][1]["start"].as_u64(), layers[1]["keyframes"][1]["symbol"]["x"].as_f64()), (Some(1), Some(12.5)));
     assert_eq!(again["fallbacks"]["length"], "12");
@@ -525,7 +528,10 @@ fn a_project_reads_end_to_end() {
     assert_eq!(view["entries"].as_array().unwrap().len(), 2);
     let swing = &view["entries"][0];
     assert_eq!(swing["front"], "CUSTOMB");
-    assert_eq!(swing["back"], "CUSTOMC", "the character's defaults come before the settings script's fallback");
+    assert_eq!(swing["back"], "CUSTOMC", "a trail's boxes are its entry's own");
+    let missing = &view["entries"][1];
+    assert!(missing["front"].is_null() && missing["back"].is_null(), "boxes in trailDefaults are not read: {missing}");
+    assert!(missing["notes"].as_array().unwrap().iter().any(|n| n.as_str().unwrap().contains("names no frontBox")));
     let length = swing["settings"].as_array().unwrap().iter().find(|s| s["key"] == "length").unwrap();
     assert_eq!((length["value"].as_str(), length["from"].as_str()), (Some("5"), Some("entry")));
     let data = &view["moves"]["swing"];
@@ -539,8 +545,9 @@ fn a_project_reads_end_to_end() {
     assert_eq!(view["run"]["start"], "trail");
     assert!(view["run"]["objects"]["trail"].as_str().unwrap().contains("in_a_comment"), "the script is handed over whole");
     assert_eq!(view["run"]["stats"], json!({ "baseScaleX": 1.5 }));
+    assert!(data["raw"]["CUSTOMD"].is_null() && !data["boxes"]["CUSTOMD"].is_null(), "a layer the game will not read is drawn but feeds no trail");
     assert_eq!(data["raw"]["CUSTOMB"][1], json!({ "x": 10.0, "y": 0.0, "width": 20.0, "height": 4.0, "pivotX": 10.0, "pivotY": 2.0, "rotation": 90.0 }));
     assert!(view["problems"].as_array().unwrap().is_empty());
     let missing = &view["entries"][1];
-    assert_eq!(missing["notes"].as_array().unwrap().len(), 2, "an unknown mode and a move no entity has are both said");
+    assert_eq!(missing["notes"].as_array().unwrap().len(), 3, "an unknown mode, a move no entity has and no frontBox are all said");
 }

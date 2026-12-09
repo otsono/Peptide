@@ -54,7 +54,6 @@ fn own_ns(abc: &Abc, traits: &[&Trait], kind: u8) -> Option<u32> {
 
 fn merge(abc: &mut Abc, m: Merge, had: (usize, usize, usize), changed: &mut Changed) -> Result<()> {
     let name = m.name.clone();
-    if m.static_code { bail!("{name}: the package has this class already, and its static fields or loose code can't be put into it: make them constants, or set them from a method"); }
     if m.field_code && !m.constructor { bail!("{name}: a field that starts with a computed value needs the constructor in this file (which then runs in place of the class's own)"); }
     // the class's own namespaces: a member the source names privately must be the class's own
     // private member, not one of a namespace the source made for itself
@@ -102,7 +101,24 @@ fn merge(abc: &mut Abc, m: Merge, had: (usize, usize, usize), changed: &mut Chan
     let mut own = std::mem::take(&mut abc.classes[m.into].traits);
     let r = members(abc, &name, None, &mut own, m.class.traits, changed);
     abc.classes[m.into].traits = own;
-    r.map(|_| ())
+    r?;
+    if m.static_code { static_code(abc, &name, m.into, m.class.cinit, changed)?; }
+    Ok(())
+}
+
+/// the source's static fields and loose code run as the class is made: after the class's own
+/// initializer, so what the source sets is what the class holds, and the statics it leaves out
+/// keep what the class gave them
+fn static_code(abc: &mut Abc, name: &str, class: usize, source: u32, changed: &mut Changed) -> Result<()> {
+    let own = abc.classes[class].cinit;
+    let body = |abc: &Abc, m: u32| abc.bodies.iter().position(|b| b.method == m);
+    let (Some(a), Some(b)) = (body(abc, own), body(abc, source)) else { bail!("{name}: the class or the source has no initializer body") };
+    let Some(joined) = ssf2_converter::declared_write::run_after(&abc.bodies[a], &abc.bodies[b]) else {
+        bail!("{name}: the class's own static initializer does not end in a way the source's static fields or loose code can follow: make them constants, or set them from a method")
+    };
+    abc.bodies[a] = joined;
+    changed.replaced.push(format!("{name}.static"));
+    Ok(())
 }
 
 /// the source's members into the class's own list: a method in place of the one of its name and
