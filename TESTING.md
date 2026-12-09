@@ -781,12 +781,18 @@ the GUI can be driven headlessly for reproducible boot testing:
 - `PEPTIDE_GUI_AUTOBOOT=<verb>` fires one boot IPC after the page loads -- `<verb>` is the part
   after `@@boot:`, e.g. `quick:mario`, `regular`, `ssf2:mario`. same as clicking that button.
 - `PEPTIDE_GUI_TRACE=1` echoes every incoming IPC message and page-bound event to stderr, so a
-  run can be captured + read back (pair it with `screencapture` to see the result).
+  run can be captured + read back (pair it with `probeShot` below to see the result).
 - `PEPTIDE_GUI_EVAL=<file.js>` runs that script in the main window's page once it has loaded, so
   a run from a terminal can drive the page itself (open the editor, pop a panel out, type). the
   script reports back with `window.ipc.postMessage("@@log:" + text)`, printed as `[page] text`
   (`[page:<panel>]` from a panel's own window). the page has hooks for it: `peerProbe(tag)` has
   a panel's window say what it holds, `peerDo(fn, args)` does something there as if by hand.
+  `probeShot(path, then)` writes a png of the window (the page, with Live's game frame under it)
+  and calls `then(ok)` once it is written. it needs no screen: a covered window or a locked screen
+  shoots the same (macOS). pace a probe with `probeFrames(n, then)`, not `requestAnimationFrame`:
+  a covered window keeps its frames in a run like this, but a locked screen stops them, and there
+  it waits on the page's own work instead. what moves by frames (playback, springs) stands still
+  while locked.
 - `PEPTIDE_MENU_CHECK=1` (macOS) prints what the View menu holds and chooses one of its items.
 - `PEPTIDE_NO_POLL=1` disables the per-200ms `matchStatus` poll (isolation knob when you suspect
   the host poll is perturbing a fragile match-start).
