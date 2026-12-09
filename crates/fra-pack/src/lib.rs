@@ -95,6 +95,27 @@ fn exported(meta: &Value) -> bool {
     meta.get("export").and_then(Value::as_bool).unwrap_or(true)
 }
 
+/// each thing the manifest's content names by id (its `...Id` fields) that the package will not hold: the game
+/// finds nothing there when it loads the content. a name in another package (`pkg::id`) is that package's to hold
+fn manifest_gaps(lib: &Library, entities: &[&Value]) -> Vec<String> {
+    let mut ids: std::collections::BTreeSet<&str> = entities.iter().filter_map(|e| e["id"].as_str()).collect();
+    ids.extend(lib.scripts.iter().filter(|s| exported(&s.meta)).filter_map(|s| s.meta["id"].as_str()));
+    ids.extend(lib.palettes.iter().filter(|(_, m)| exported(m)).filter_map(|(p, _)| p["id"].as_str()));
+    // (and the manifest's own content: one entry can name another, as a character names its ai)
+    ids.extend(lib.manifest["content"].as_array().into_iter().flatten().filter_map(|c| c["id"].as_str()));
+    let mut out = Vec::new();
+    for c in lib.manifest["content"].as_array().into_iter().flatten() {
+        let Some(fields) = c.as_object() else { continue };
+        let name = c["id"].as_str().unwrap_or("?");
+        for (k, v) in fields {
+            let Some(want) = v.as_str() else { continue };
+            if k == "id" || !k.ends_with("Id") || want.is_empty() || want.contains("::") || ids.contains(want) { continue; }
+            out.push(format!("manifest: {name}'s {k} names {want:?}, which is not in the library"));
+        }
+    }
+    out
+}
+
 fn group_of(e: &Value) -> String {
     fm_meta(e).get("spritesheetGroup").and_then(Value::as_str).unwrap_or("default").to_string()
 }
@@ -158,10 +179,11 @@ pub fn build_timed(lib: &Library, opts: Options, clock: &dyn Fn() -> f64) -> Res
     }
 
     // an image symbol whose picture is not in the library is packed anyway, as the editor packs it
-    let warnings: Vec<String> = usage.iter()
+    let mut warnings: Vec<String> = usage.iter()
         .filter(|(g, _)| !g.is_empty() && !lib.images.contains_key(*g))
         .map(|(g, groups)| format!("image {g} (in {}) is not in library/sprites: drawn as the editor's placeholder", groups.keys().cloned().collect::<Vec<_>>().join(", ")))
         .collect();
+    warnings.extend(manifest_gaps(lib, &entities));
 
     // ---- every picture decoded and trimmed to its opaque bounds, side by side ----
     // only each picture's trimmed size, offset and fingerprint are kept: the pixels are decoded
@@ -862,6 +884,19 @@ mod tests {
         let (fast, max) = (encode_png(&img, PNG_LEVEL), encode_png(&img, PNG_LEVEL_MAX));
         assert_eq!(image::load_from_memory(&max).expect("decodes").to_rgba8(), img);
         assert!(max.len() <= fast.len());
+    }
+
+    #[test]
+    fn a_manifest_naming_what_the_package_lacks_is_warned_of() {
+        let lib = Library {
+            manifest: json!({ "resourceId": "r", "content": [
+                { "id": "c", "aiId": "cAi", "costumesId": "other::pal", "scriptId": "gone", "name": "Not An Id" },
+                { "id": "cAi", "scriptId": "" },
+            ] }),
+            manifest_meta: json!({ "guid": "m", "id": "manifest" }),
+            ..Default::default()
+        };
+        assert_eq!(manifest_gaps(&lib, &[]), vec![r#"manifest: c's scriptId names "gone", which is not in the library"#.to_string()]);
     }
 
     #[test]
