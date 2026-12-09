@@ -12,8 +12,9 @@
 //!   "category": "Training",        // one word or two, how the menu groups it
 //!   "description": "counts the hits each fighter lands",
 //!   "engines": ["fraymakers", "ssf2"],
-//!   "changes_match": false,         // true: it alters what a match computes, so two players
-//!                                   // only stay in step if both run it
+//!   "online_safe": true,            // true: fine against anyone. "fallback": fine against
+//!                                   // anyone, works only when every player has it. false:
+//!                                   // every player needs it (also write "changes_match": true)
 //!   "scripts": ["main.hsx"],        // loaded after commands.hsx, in this order
 //!   "hooks": { "fraymakers": [], "ssf2": [] },  // more rows of the hooks.jsonc kind
 //!   "peptide": {                    // what it adds to Peptide itself
@@ -80,7 +81,7 @@ pub use registry::{fetch_index, index_url, install_listed, remove, MARKETPLACE_U
 
 #[cfg(test)]
 mod tests {
-    use super::manifest::wrapped;
+    use super::manifest::{wrapped, OnlineSafe};
     use super::*;
     use std::path::Path;
 
@@ -111,6 +112,7 @@ mod tests {
         assert!(!hooks_on(), "one that is only native parts listens at no hook");
         assert!(native_parts::on("fraymakers", native_parts::ROLLBACK_IMPROVEMENTS));
         assert!(native_parts::on("fraymakers", native_parts::FPS_LIMITER_FIX), "better rollback brings the limiter fix");
+        assert!(native_parts::on("fraymakers", native_parts::ROLLBACK_AUDIO), "better rollback brings the sound fix");
         assert!(native_parts::unknown("fraymakers").is_empty());
         std::env::remove_var("PEPTIDE_INJECTIONS");
         assert!(!native_parts::on("fraymakers", native_parts::ROLLBACK_IMPROVEMENTS));
@@ -140,14 +142,28 @@ mod tests {
     }
 
     #[test]
+    fn online_safe_reads_three_ways_and_the_older_field() {
+        let of = |text: &str| OnlineSafe::of(&serde_json::from_str(text).unwrap());
+        assert_eq!(of(r#"{"online_safe": true}"#), Ok(OnlineSafe::Yes));
+        assert_eq!(of(r#"{"online_safe": "fallback"}"#), Ok(OnlineSafe::Fallback));
+        assert_eq!(of(r#"{"online_safe": false, "changes_match": true}"#), Ok(OnlineSafe::No));
+        assert!(of(r#"{"online_safe": "yes"}"#).is_err());
+        // a manifest written before online_safe
+        assert_eq!(of(r#"{"changes_match": false}"#), Ok(OnlineSafe::Yes));
+        assert_eq!(of(r#"{"changes_match": true}"#), Ok(OnlineSafe::No));
+        // one that says nothing is not safe online
+        assert_eq!(of("{}"), Ok(OnlineSafe::No));
+    }
+
+    #[test]
     fn an_injection_reads_and_wraps() {
         let dir = std::env::temp_dir().join(format!("peptide-injection-test-{}", std::process::id())).join("counter");
         let manifest = r#"// a comment
-            { "id": "counter", "engines": ["ssf2"], "scripts": ["main.hsx"],
+            { "id": "counter", "engines": ["ssf2"], "scripts": ["main.hsx"], "online_safe": true,
               "hooks": { "ssf2": [ { "name": "x" } ] } }"#;
         injection_in(&dir, manifest, "var n = 0;");
         let s = read(&dir).unwrap();
-        assert_eq!((s.id.as_str(), s.name.as_str(), s.changes_match), ("counter", "counter", false));
+        assert_eq!((s.id.as_str(), s.name.as_str(), s.online_safe), ("counter", "counter", OnlineSafe::Yes));
         let w = wrapped(&s, &s.scripts[0].1);
         assert!(w.starts_with("INJECTION = \"counter\";") && w.contains("var n = 0;"));
         std::fs::remove_dir_all(dir.parent().unwrap()).unwrap();

@@ -27,7 +27,7 @@ pub struct Listed {
     pub category: String,
     pub description: String,
     pub engines: Vec<String>,
-    pub changes_match: bool,
+    pub online_safe: super::manifest::OnlineSafe,
     /// the oldest Peptide it runs on, if it says
     pub needs_peptide: String,
     /// what it brings, a few words each, as the index says
@@ -72,7 +72,7 @@ pub fn fetch_index() -> Result<Vec<Listed>, String> {
             category: if s("category").is_empty() { "Other".into() } else { s("category") },
             description: s("description"),
             engines: engines_of(&row),
-            changes_match: row.get("changes_match").and_then(|x| x.as_bool()).unwrap_or(false),
+            online_safe: super::manifest::OnlineSafe::of(&row).unwrap_or(super::manifest::OnlineSafe::No),
             needs_peptide: s("needs_peptide"),
             adds: row.get("adds").and_then(|x| x.as_array())
                 .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default(),

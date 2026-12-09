@@ -31,7 +31,10 @@ fn patcher() -> &'static str {
 /// is named `inject_*`, and every constant of the patcher they name, counts as the part.
 const PART_SOURCES: &[(&str, &[&str])] = &[
     (native_parts::ROLLBACK_IMPROVEMENTS, &["inject_rollback_improvements"]),
-    (native_parts::ROLLBACK_PACKET_HISTORY, &["inject_rollback_packet_history"]),
+    (native_parts::ROLLBACK_AUDIO, &["inject_rollback_audio"]),
+    (native_parts::ROLLBACK_RESEND, &["inject_rollback_resend_part"]),
+    (native_parts::ROLLBACK_ACKS, &["inject_rollback_acks"]),
+    (native_parts::ROLLBACK_TIME_SYNC, &["inject_rollback_time_sync"]),
     (native_parts::DRAW_OBJECTS_BETWEEN_TICKS, &["inject_smooth_motion"]),
     (native_parts::FPS_LIMITER_FIX, &["inject_fps_limiter_fix"]),
     (native_parts::ENGINE_SLOWDOWN_FIXES, &["inject_engine_slowdown_fixes"]),
@@ -213,7 +216,7 @@ fn built_in_injections_are_the_injections_repository_s() {
 
 #[test]
 fn a_change_to_a_part_changes_its_fingerprint_and_a_comment_does_not() {
-    let code = part_source(&["inject_rollback_improvements"]);
+    let code = part_source(&["inject_rollback_resend_part"]);
     assert!(code.contains("fn inject_rollback_resend(") && code.contains("const RESEND_TICKS:"), "a part is its functions, the ones they call and their constants");
     let commented = code.replace("\nfn inject_rollback_resend(", "\n// a note\n\nfn inject_rollback_resend(");
     assert_eq!(code_only(&code), code_only(&commented));

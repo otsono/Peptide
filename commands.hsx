@@ -298,8 +298,9 @@ __injectionError = null;
 // adding one changes nothing a game without Peptide would compute.
 //
 // the game only has hook points in a launch that asks for them (an injection, or --hooks): any
-// other launch leaves the game's own functions alone. `__emit` is what the game calls, and it
-// is only there while somebody is listening, so an event nobody listens to costs nothing.
+// other launch leaves the game's own functions alone. `__emit` is what the game calls, and a
+// hook point calls it only while somebody listens to that hook (`__listening`), so an event
+// nobody listens to costs nothing.
 PeptideEvent = {
   TICK_START: "TICK_START",        // data.match
   TICK_END: "TICK_END",            // data.match
@@ -310,8 +311,13 @@ PeptideEvent = {
   KNOCK_OUT: "KNOCK_OUT",          // data.self (the fighter that lost a stock)
   INPUT_UPDATED: "INPUT_UPDATED",  // data.self
   FRAME_START: "FRAME_START",      // data.elapsed (seconds since the frame before): a drawn frame begins
-  FRAME_END: "FRAME_END"           // data.elapsed: the game has run, the frame is about to be shown
+  FRAME_END: "FRAME_END",          // data.elapsed: the game has run, the frame is about to be shown
+  // told by Peptide's own netcode (the ggpo-inspired one), not by a hook point: data is how many
+  // of the other players online send no acknowledgements, so the match falls back for them
+  PLAYERS_WITHOUT_ACKS: "PLAYERS_WITHOUT_ACKS"
 };
+// the events Peptide's own patches tell, with no hook point: they need no --hooks
+__toldByPeptide = ["PLAYERS_WITHOUT_ACKS"];
 
 // what the game hands over at a hook, as the event's data. a hook an injection adds itself has
 // no names of its own: data.self is the object, data.args what came after it
@@ -329,7 +335,8 @@ __hookErrors = [];
 hookErrors = function() { var s = __hookErrors.join("; "); __hookErrors = []; return s; };
 __listenerTypes = [];
 __listeners = [];
-__emit = null;
+// the hooks somebody listens to, as "|NAME|NAME|": each hook point looks for its own name here
+__listening = null;
 // an engine whose own function hands things over in another order says so here, so an event
 // means the same on both
 __adapt = null;
@@ -341,11 +348,13 @@ __dispatch = function(type, data) {
   var event = null;
   var i = 0;
   while (i < __listenerTypes.length) {
+    var listener = __listeners[i];
     if (__listenerTypes[i] == type) {
       if (event == null) event = { type: type, data: data };
-      __listeners[i](event);
+      listener(event);
     }
-    i += 1;
+    // a listener that took itself away left the next one where it was
+    if (__listeners[i] == listener) i += 1;
   }
   return null;
 };
@@ -363,14 +372,69 @@ __fromGame = function(type, a, b, c) {
   if (__derive != null) __derive(type, a, b, c);
   return null;
 };
+__emit = __fromGame;
+
+// says which hooks to run, after a listener comes or goes
+__listen = function() {
+  if (__listenerTypes.length == 0) {
+    __listening = null;
+    return;
+  }
+  var names = [];
+  for (type in __listenerTypes) names.push(type);
+  // what was drawn belongs to the match it was drawn in, so a new match clears it
+  names.push("MATCH_STARTED");
+  // fraymakers tells KNOCK_OUT from STATE_CHANGE
+  if (__derive != null && names.indexOf("KNOCK_OUT") >= 0) names.push("STATE_CHANGE");
+  __listening = "|" + names.join("|") + "|";
+};
+
+// ---- Peptide.addTimer(interval, repeats, func): func every `interval` ticks, `repeats` times ----
+// (0 repeats is for ever.) ticks are listened to only while a timer runs, so none costs nothing
+__timers = [];
+__timerCount = 0;
+__countDown = function(event) {
+  var due = [];
+  var still = [];
+  for (t in __timers) {
+    t.left -= 1;
+    if (t.left <= 0) {
+      due.push(t.func);
+      t.left = t.interval;
+      t.runs += 1;
+    }
+    if (t.repeats == 0 || t.runs < t.repeats) still.push(t);
+  }
+  __timers = still;
+  if (still.length == 0) Peptide.removeEventListener(PeptideEvent.TICK_END, __countDown);
+  for (func in due) func();
+};
+__addTimer = function(interval, repeats, func) {
+  if (__timers.length == 0) {
+    var added = Peptide.addEventListener(PeptideEvent.TICK_END, __countDown);
+    if (added != __countDown) return added;
+  }
+  __timerCount += 1;
+  __timers.push({ id: __timerCount, interval: interval, left: interval, repeats: repeats, runs: 0, func: func });
+  return __timerCount;
+};
+__removeTimer = function(id) {
+  var still = [];
+  for (t in __timers) {
+    if (t.id != id) still.push(t);
+  }
+  __timers = still;
+  if (still.length == 0) Peptide.removeEventListener(PeptideEvent.TICK_END, __countDown);
+  return null;
+};
 
 Peptide = {
   addEventListener: function(type, func) {
     // without hook points in the game nothing would ever call this, so say so
-    if (HOOKS != true) return "events are off for this launch: start it with --hooks, or with an injection";
+    if (HOOKS != true && __toldByPeptide.indexOf(type) < 0) return "events are off for this launch: start it with --hooks, or with an injection";
     __listenerTypes.push(type);
     __listeners.push(func);
-    __emit = __fromGame;
+    __listen();
     return func;
   },
   // every listener of the type when no function is named
@@ -383,7 +447,7 @@ Peptide = {
       }
       i -= 1;
     }
-    if (__listenerTypes.length == 0) __emit = null;
+    __listen();
     return __listenerTypes.length;
   },
   hasEventListener: function(type, func) {
@@ -396,6 +460,9 @@ Peptide = {
   },
   // one script telling the others: an event of its own, with whatever data it likes
   dispatchEvent: function(type, data) { return __dispatch(type, data); },
+  // func every `interval` ticks, `repeats` times (0 for ever). gives back an id for removeTimer
+  addTimer: function(interval, repeats, func) { return __addTimer(interval, repeats, func); },
+  removeTimer: function(id) { return __removeTimer(id); },
   // to Peptide itself: see "messages" below
   send: function(channel, text) { return __send(channel, text); },
   // one of the injection's sounds (its manifest's "sounds"), by file name. volume is 0 to 1
@@ -414,7 +481,7 @@ Peptide = {
 // function. nothing here takes part: the game calls the script's function directly, which is
 // what keeps an override cheap.
 //
-// an override changes what the match computes, so an injection that has one changes the match.
+// an override changes what the match computes, so an injection that has one is not safe online.
 
 // ---- drawing: draw.box(x, y, w, h, color, alpha), draw.text(x, y, text, color), draw.image(x, y, "file.png") ----
 // puts a box or a line of text over the game, at a place in the world (a fighter's own

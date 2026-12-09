@@ -384,13 +384,13 @@ the home screen's corner, and the connection sits over the test page's side. the
   no pause or frame step: the game offers none to a match started this way. the game is held
   still while Live is not showing (Draft, Game or another screen, `trail_engine::live_pause`)
   and goes on when it shows again; keys and pads reach it while the stage has focus.
-  the strip's first switch is which game plays it. SSF2 plays the fighter the project was
-  converted from, the same move by the name the conversion recorded for it, on a stage of its
-  own, with the loop, hand play, the second fighter and its starting damage
-  (`trail_engine::live_start_ssf2`, a kept `peptide ssf2 session` beside the Fraymakers one). its
-  picture is shared the same way by a second library (`src/frametap/airtap.m`), with the patched
-  copy told to draw through the graphics card. SSF2 cannot save a match and put it back, so
-  nothing is recorded there; its boxes and the second fighter's behaviour have no switch.
+  Live plays the game the project is native to (`peptide.json`), and only that one. a project
+  native to SSF2 is built into its package and played in SSF2 on a stage of its own, with the
+  loop, hand play, the second fighter and its starting damage (a kept `peptide ssf2 session`
+  beside the Fraymakers one). its picture is shared the same way by a second library
+  (`src/frametap/airtap.m`), with the patched copy told to draw through the graphics card. SSF2
+  cannot save a match and put it back, so nothing is recorded there; its boxes and the second
+  fighter's behaviour have no switch.
 - **native projects** -- a project is always in the one format the editor works on; what
   differs is its code, and `peptide.json` in its folder says which game it is native to
   (`src/native_project.rs`). `peptide import <file.ssf>` (the import screen's first choice) makes
