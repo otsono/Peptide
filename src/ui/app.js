@@ -842,6 +842,36 @@
   };
   $("gear").onclick = ()=>openSetupModal();
 
+  // [Launch Peptide] → go STRAIGHT into the debugger console, disconnected. The
+  // user connects an engine from there (the disconnected bar or the status button),
+  // so the debugger is usable/visible without committing to an engine first.
+  function goConsole(){
+    screenGo("console");
+    flowState = "idle";
+    if(!connected){ openLaunchModal(); return; }
+    setTimeout(()=>{ const i=$("input"); if(i) i.focus(); }, 50);
+  }
+  // Character id from a picked `.fraytools` path: the file stem (the conversion
+  // writes `<char>/<char>.fraytools`), e.g. "…/mario/mario.fraytools" → "mario".
+  function projectChar(path){
+    return (path.split(/[\\/]/).pop()||"").replace(/\.fraytools$/i,"");
+  }
+  // ── launch wizard modal ─────────────────────────────────
+  const launchOverlay=$("launch-overlay");
+  function openLaunchModal(){
+    // SSF2 tab is only enabled once an SSF2 app path resolves (Setup → SSF2 app).
+    const sf = $("etab-ssf2");
+    if(sf){
+      sf.disabled = !CFG.ssf2Ready;
+      sf.title = CFG.ssf2Ready ? "" : "Set SSF2 path in Settings";
+    }
+    const note = $("etab-ssf2-sub");
+    if(note) note.textContent = CFG.ssf2Ready ? "Compare against the original" : "Set SSF2 app in Settings first";
+    setLaunchEngine(CFG.ssf2Ready ? launchEngine : "fraymakers");
+    launchOverlay.classList.add("show");
+    ipcSend("@@projects:list");          // Rust → onProjects([...])
+    ipcSend("@@launch:content");         // Rust → onLaunchContent({...})
+  }
   // ── path hints per OS ──────────────────────────────────
   // the markup's placeholders are macOS paths; Windows and Linux get their own install
   // locations and separators (the same ones platform.rs looks in)
@@ -867,6 +897,143 @@
   };
   for(const [id, hint] of Object.entries(PATH_HINTS[HOST_OS])){ const el=$(id); if(el) el.placeholder=hint; }
 
+  // where each game's launch starts: in a match, or at the game's own menus
+  const launchMode = { fraymakers: "match", ssf2: "match" };
+  function setLaunchMode(mode){ launchMode[launchEngine] = mode; drawLaunch(); }
+  // show what the choices so far need: the match's picks, and a button that says what it does
+  function drawLaunch(){
+    const mode = launchMode[launchEngine], inMatch = mode === "match";
+    document.querySelectorAll("#start-cards .pick-card").forEach(b=>b.classList.toggle("active", b.dataset.mode===mode));
+    $("fray-match").style.display = inMatch ? "" : "none";
+    $("ssf2-match").style.display = inMatch ? "" : "none";
+    const game = launchEngine==="ssf2" ? "SSF2" : "Fraymakers";
+    $("launch-go").textContent = inMatch ? "Start a match in " + game : "Launch " + game;
+    drawLaunchInjections();
+  }
+  // the dialog's one button
+  function launchChosen(){
+    const inMatch = launchMode[launchEngine] === "match";
+    if(launchEngine === "ssf2"){
+      if(!inMatch){ $("ssf2-char").value = ""; launchSsf2(); }
+      else if(($("ssf2-char").value||"").trim()) launchSsf2();
+      else launchSsf2Default();
+    } else if(inMatch){
+      startMatch();
+    } else {
+      launchFrayNoChar();
+    }
+  }
+  function showLaunchStart(){ drawLaunch(); }
+  function showQuickSummary(){}
+
+  // ── the match picks ────────────────────────────────────
+  // fighters: the default, the converted projects, a project
+  // browsed for, or an id typed by hand. assists and the stage: the default, every custom one
+  // installed in the game's custom folder, or a typed id (the game's own can't be listed)
+  const OTHER="\u0000other", BROWSE="\u0000browse";
+  let launchContent=null, launchProjects=[], browsedProjects=[], lastMatch=null;
+  function fillSelect(sel, first, groups, chosen, browse){
+    sel.innerHTML="";
+    const opt=(parent,value,label)=>{ const o=document.createElement("option"); o.value=value; o.textContent=label; parent.appendChild(o); };
+    opt(sel, "", first);
+    for(const [label, items] of groups){
+      if(!items.length) continue;
+      const g=document.createElement("optgroup"); g.label=label;
+      for(const [value, text] of items) opt(g, value, text);
+      sel.appendChild(g);
+    }
+    if(browse) opt(sel, BROWSE, "Browse for a project…");
+    opt(sel, OTHER, "Other (type an id)…");
+    const known=[...sel.options].some(o=>o.value===chosen);
+    const other=$(sel.id+"-other");
+    if(chosen && !known){ sel.value=OTHER; other.value=chosen; } else { sel.value=chosen||""; }
+    other.style.display = sel.value===OTHER ? "" : "none";
+  }
+  function fighterGroups(){
+    const proj=launchProjects.concat(browsedProjects.filter(b=>!launchProjects.some(p=>p.project===b.project)));
+    return [["Your projects", proj.map(p=>[p.project, p.char])]];
+  }
+  function fillPicks(keep){
+    const c=launchContent||{}, cur=keep||{};
+    const def=c.defaultFighter||"default";
+    fillSelect($("pick-p1"), "Default ("+def+")", fighterGroups(), cur.p1??c.p1??"", true);
+    fillSelect($("pick-p2"), "Default ("+def+")", fighterGroups(), cur.p2??c.p2??"", true);
+    const assists=[["Installed assists", (c.assists||[]).map(a=>[a,a])]];
+    fillSelect($("pick-a1"), "Default ("+(c.defaultAssist||"")+")", assists, cur.a1??c.a1??"", false);
+    fillSelect($("pick-a2"), "Default ("+(c.defaultAssist||"")+")", assists, cur.a2??c.a2??"", false);
+    fillSelect($("pick-stage"), "Default ("+(c.defaultStage||"")+")", [["Installed stages", (c.stages||[]).map(st=>[st,st])]], cur.stage??c.stage??"", false);
+  }
+  function currentPicks(){
+    const v=(k)=>{ const sel=$("pick-"+k); if(!sel) return ""; return sel.value===OTHER ? ($("pick-"+k+"-other").value||"").trim() : (sel.value===BROWSE ? "" : sel.value); };
+    return {p1:v("p1"), p2:v("p2"), a1:v("a1"), a2:v("a2"), stage:v("stage")};
+  }
+  function pickChanged(k){
+    const sel=$("pick-"+k), other=$("pick-"+k+"-other");
+    if(sel.value===BROWSE){
+      const keep=currentPicks();
+      pickFileCb("fraytools",(path)=>{
+        if(path){ browsedProjects.push({char:projectChar(path), project:path}); keep[k]=path; }
+        fillPicks(keep);
+      });
+      return;
+    }
+    other.style.display = sel.value===OTHER ? "" : "none";
+    if(other.style.display===""){ other.focus(); }
+  }
+  window.onLaunchContent=function(c){
+    launchContent=c;
+    // a remembered project is a project even when the list doesn't hold it (one browsed for)
+    for(const p of [c.p1, c.p2]) if(p && /\.fraytools$/i.test(p) && !browsedProjects.some(b=>b.project===p))
+      browsedProjects.push({char:projectChar(p), project:p});
+    $("opt-remember-picks").checked=!!c.remember;
+    fillPicks();
+    showQuickSummary();
+  };
+  window.onProjects=function(list){ launchProjects=(list||[]).map(p=>({char:p.char, project:p.project||p.path})); fillPicks(currentPicks()); showQuickSummary(); };
+
+  // start the picked match: the console takes over while Fraymakers boots into it
+  function startMatch(){
+    const m=Object.assign(currentPicks(), {remember:$("opt-remember-picks").checked});
+    lastMatch=m;
+    const name=(id)=>{ const p=launchProjects.concat(browsedProjects).find(x=>x.project===id); return p?p.char:(id||""); };
+    closeLaunchModal(); engineName="Fraymakers";
+    charName=name(m.p1)||(launchContent&&launchContent.defaultFighter)||"";
+    showScreen("console");
+    consoleBooted=true;
+    flowState="booting";
+    modalWorking("Connecting to Fraymakers…","Booting "+(charName||"a match")+"…");
+    syncEngineLogging();
+    ipcSend("@@boot:match:"+JSON.stringify(m));
+    setStatus(false);
+    setTimeout(()=>{ const i=$("input"); if(i) i.focus(); }, 50);
+  }
+  // Toggle the Launch modal between the Fraymakers project picker and the SSF2
+  // character spawner. Same console drives whichever engine is launched.
+  function setLaunchEngine(e){
+    if(e==="ssf2" && !CFG.ssf2Ready) e="fraymakers";
+    launchEngine = e;
+    document.querySelectorAll("#engine-tabs .etab").forEach(b=>b.classList.toggle("active", b.dataset.eng===e));
+    $("launch-fray").style.display = e==="fraymakers" ? "" : "none";
+    $("launch-ssf2").style.display = e==="ssf2" ? "" : "none";
+    const hint = $("ssf2-hint"); if(hint) hint.textContent = CFG.ssf2App ? ("SSF2: "+CFG.ssf2App) : "";
+    drawLaunch();
+  }
+  // Launch SSF2: boot the patched app. With a character → fast-boot (auto-spawn);
+  // blank → a normal boot to the SSF2 menu. Either way the console routes commands
+  // through the SSF2 backend (identical syntax).
+  function launchSsf2(){
+    const ch = ($("ssf2-char").value||"").trim();
+    closeLaunchModal(); engineName = "SSF2";
+    charName = ch;
+    showScreen("console");
+    consoleBooted = true;
+    flowState = "booting";
+    modalWorking("Connecting to SSF2…", ch ? ("Booting "+ch+"…") : "Booting SSF2…");
+    syncEngineLogging();
+    ipcSend(ch ? ("@@boot:ssf2:"+ch) : "@@boot:ssf2");
+    setStatus(false);
+    setTimeout(()=>{ const i=$("input"); if(i) i.focus(); }, 50);
+  }
   // ── Injections ──────────────────────────────────────────────────────────────────────
   // The menu is cards of three kinds: the injections built into Peptide, the ones
   // installed in the injections folder, and the ones the registry lists that are not installed
@@ -1218,7 +1385,30 @@
   function showInjectionsSummary(){
     var count=$("injections-count"), on=injectionsOn().length;
     if(count){ count.textContent=String(on); count.style.display = on ? "inline-block" : "none"; }
+    drawLaunchInjections();
   }
+  // every installed injection that runs on the game about to be launched, as a chip to switch
+  function drawLaunchInjections(){
+    var box=$("launch-injections"); if(!box) return;
+    box.textContent="";
+    var on=injectionsOn();
+    var forGame=injInstalled.filter(function(s){ return (s.engines||[]).indexOf(launchEngine) >= 0; });
+    forGame.forEach(function(s){
+      var chip=document.createElement("button");
+      var isOn = on.indexOf(s.id) >= 0;
+      chip.className="inj-chip" + (isOn ? " on" : "");
+      chip.textContent=s.name;
+      chip.title=(isOn ? "On: " : "Off: ") + (s.description||"");
+      chip.onclick=function(){ toggleInjection(s.id, !isOn); };
+      box.appendChild(chip);
+    });
+    if(!forGame.length){
+      var none=document.createElement("span"); none.className="none";
+      none.textContent="None installed for this game yet.";
+      box.appendChild(none);
+    }
+  }
+
   function changeInjection(what, id){
     injBusy=id; $("inj-status").textContent=""; drawInjections();
     ipcSend("@@injections:" + what + ":" + id);
@@ -1285,11 +1475,157 @@
     if(injUpdateQueue.length) changeInjection("install", injUpdateQueue.shift());
   };
 
+  // ---- panels: what this launch's injections add to the debugger screen ----
+  // each shows the latest thing its injection's script told Peptide on the panel's channel
+  // (tell("channel", text) in the game, from a hook or anywhere else)
+  var injPanels = [];      // { title, listen } from the host, for the chosen injections
+  var injTold = {};        // channel -> the latest text told on it
+  function drawInjectionPanels(){
+    var host=$("inj-panels"); if(!host) return;
+    host.textContent="";
+    injPanels.forEach(function(panel){
+      var box=document.createElement("div"); box.className="inj-panel";
+      var title=document.createElement("div"); title.className="inj-panel-title"; title.textContent=panel.title||panel.listen;
+      var text=document.createElement("div"); text.className="inj-panel-text";
+      text.textContent = injTold[panel.listen] === undefined ? "–" : injTold[panel.listen];
+      box.appendChild(title); box.appendChild(text); host.appendChild(box);
+    });
+  }
+  window.onInjectionPanels = function(panels){ injPanels = panels || []; drawInjectionPanels(); };
+  window.onTold = function(channel, text){
+    injTold[channel] = text; drawInjectionPanels();
+    // and to every injection's own code, which listens by channel
+    Object.keys(injFrames).forEach(function(id){
+      injFrames[id].contentWindow.postMessage({ kind: "told", channel: channel, text: text }, "*");
+    });
+  };
+
+  // ---- Peptide-side code: what an injection runs in the app itself ----
+  // Each injection's script runs in a frame of its own, sandboxed: it cannot touch this page.
+  // What it gets is `Peptide` (src/peptide_side/frame.js), shaped like the game side's: it hears
+  // what the game's scripts sent, runs script in the game, and connects to other programs.
+  var injFrames = {};      // injection id -> its frame
+  var injAsked = {};       // request number -> the frame that asked the game something
+  var injNextRequest = 1;
+
+  // text as a script of a frame's page
+  function inFrame(code){ return "<script>" + code.replace(/<\/script/gi, "<\\/script") + "<\/script>"; }
+  function startInjectionScripts(scripts){
+    Object.keys(injSockets).forEach(closeInjectionSocket);
+    Object.keys(injFrames).forEach(function(id){ injFrames[id].remove(); });
+    injFrames = {};
+    (scripts || []).forEach(function(s){
+      var frame=document.createElement("iframe");
+      frame.setAttribute("sandbox", "allow-scripts");
+      frame.style.display="none";
+      frame.srcdoc = inFrame(window.__SIDE_FRAME__ || "") + inFrame(window.__SIDE_INTERPRETER__ || "")
+        + inFrame("var wrong = PeptideSide.run(" + JSON.stringify(s.code) + "); if (wrong) Peptide.log('error: ' + wrong);");
+      document.body.appendChild(frame);
+      injFrames[s.id] = frame;
+    });
+  }
+  function injectionOfFrame(source){
+    return Object.keys(injFrames).filter(function(id){ return injFrames[id].contentWindow === source; })[0];
+  }
+  // what a frame asks of this page
+  window.addEventListener("message", function(e){
+    var id = injectionOfFrame(e.source); if(!id) return;
+    var m = e.data || {};
+    if(m.kind === "run"){
+      var n = injNextRequest++;
+      injAsked[n] = { frame: e.source, request: m.request };
+      ipcSend("@@injections:run:" + n + ":" + m.script);
+    } else if(m.kind === "show"){
+      injTold["@" + id] = m.text;
+      if(!injPanels.some(function(p){ return p.listen === "@" + id; })) injPanels.push({ title: id, listen: "@" + id });
+      drawInjectionPanels();
+    } else if(m.kind === "connect"){
+      openInjectionSocket(id, e.source, m.connection, m.address);
+    } else if(m.kind === "send"){
+      var held = injSockets[id + ":" + m.connection];
+      if(held && held.socket && held.socket.readyState === 1) held.socket.send(m.text);
+    } else if(m.kind === "disconnect"){
+      closeInjectionSocket(id + ":" + m.connection);
+    }
+  });
+
+  // ---- an injection's connections out (Peptide.connect) ----
+  // The page holds each socket for the frame that asked, keeps trying until the other end is
+  // there, and tries again whenever it goes away. The frame is told OPEN, MESSAGE and CLOSE.
+  var INJECTION_RECONNECT_MS = 3000;
+  var injSockets = {};     // "injection id:connection number" -> { socket, closed, timer }
+  function openInjectionSocket(id, frame, number, address){
+    if(!/^wss?:\/\//.test(address)) return;
+    var held = injSockets[id + ":" + number] = { socket: null, closed: false, timer: 0 };
+    var saidClosed = false;  // CLOSE is told once per drop, not once per failed try
+    function tell(event, text){ frame.postMessage({ kind: "connection", connection: number, event: event, text: text }, "*"); }
+    function attempt(){
+      if(held.closed) return;
+      var socket = held.socket = new WebSocket(address);
+      socket.onopen = function(){ saidClosed = false; tell("OPEN"); };
+      socket.onmessage = function(e){ tell("MESSAGE", String(e.data)); };
+      socket.onclose = function(){
+        if(!saidClosed && !held.closed){ saidClosed = true; tell("CLOSE"); }
+        held.timer = setTimeout(attempt, INJECTION_RECONNECT_MS);
+      };
+    }
+    attempt();
+  }
+  function closeInjectionSocket(key){
+    var held = injSockets[key]; if(!held) return;
+    held.closed = true;
+    clearTimeout(held.timer);
+    if(held.socket) held.socket.close();
+    delete injSockets[key];
+  }
+  window.onInjectionScripts = startInjectionScripts;
+  window.onInjectionRan = function(n, answer){
+    var asked = injAsked[n]; if(!asked) return;
+    delete injAsked[n];
+    asked.frame.postMessage({ kind: "ran", request: asked.request, answer: answer }, "*");
+  };
+
   var injectionsOverlay=$("injections-overlay");
   function openInjectionsModal(){ drawInjections(); injectionsOverlay.classList.add("show"); refreshInjections(); }
   function closeInjectionsModal(){ injectionsOverlay.classList.remove("show"); }
   injectionsOverlay.addEventListener("click",function(e){ if(e.target===injectionsOverlay) closeInjectionsModal(); });
   showInjectionsSummary();
+
+  // sent before every launch as well as on a change, so the patcher the launch spawns next
+  // finds the choice in place (the name is from when this sent a single option)
+  function syncEngineLogging(){
+    setInjectionsOn(injectionsOn());
+  }
+
+  // Boot Fraymakers with NO character selected → a normal (non-headless) boot, not
+  // a fast-boot. No auto-spawn; the user drives it from the console.
+  function launchFrayNoChar(){
+    closeLaunchModal(); engineName = "Fraymakers";
+    charName = "";
+    showScreen("console");
+    consoleBooted = true;
+    flowState = "booting";
+    modalWorking("Launching Fraymakers…","Booting Fraymakers (no character)…");
+    syncEngineLogging();
+    ipcSend("@@boot:regular");
+    setStatus(false);
+    setTimeout(()=>{ const i=$("input"); if(i) i.focus(); }, 50);
+  }
+  function launchSsf2Default(){
+    closeLaunchModal(); engineName = "SSF2";
+    charName = "";
+    showScreen("console");
+    consoleBooted = true;
+    flowState = "booting";
+    modalWorking("Connecting to SSF2…","Booting a default match…");
+    syncEngineLogging();
+    ipcSend("@@boot:ssf2quick");
+    setStatus(false);
+    setTimeout(()=>{ const i=$("input"); if(i) i.focus(); }, 50);
+  }
+  function closeLaunchModal(){ launchOverlay.classList.remove("show"); }
+  launchOverlay.addEventListener("click",(e)=>{ if(e.target===launchOverlay) closeLaunchModal(); });
+
 
   // ── native pickers (rfd, via Rust) ──────────────────────
   // Rust calls back a generated reply fn with the chosen path.
@@ -1306,9 +1642,115 @@
   function pickFile(id, ext){ pickInto(id, false, ext||""); }
   // Callback variant: open a file picker and hand the chosen path (or "" if
   // cancelled) to `cb`, instead of writing it into an input field.
-  // text as a script of a frame's page
-  function inFrame(code){ return "<script>" + code.replace(/<\/script/gi, "<\\/script") + "<\/script>"; }
-  // a `hits` watch's reply read back into rows, and the dial a row draws its angle on
+  function pickFileCb(ext, cb){
+    const fn = "__pick"+(_pickSeq++);
+    window[fn] = (p)=>{ try{ cb(p||""); } finally { delete window[fn]; } };
+    ipcSend("@@pick:file:"+fn+(ext?(":"+ext):""));
+  }
+
+  // Explicit-target hscript (the slimmed command model — no auto-player-0 sugar).
+  // ── matchStatus indicators (replace the old quick-command chips) ──────────
+  // One rounded button per active character, fed by the matchStatus TCP channel
+  // (Rust routes "MATCHSTATUS:<id|dmg|anim;…>" here; it never hits the chat). Robust
+  // to no live match — an empty payload just clears the row.
+  let lastStatus = null;
+  // Stock icons are ripped from the engine (PNG -> base64 data URL) and cached BY CHARACTER ID
+  // for the duration of ONE engine session (they're cleared on disconnect — a different
+  // Fraymakers session can have a different roster, or a character re-converted with a new
+  // icon). iconReq tracks which ids we've already asked for, so the 200ms status tick doesn't
+  // re-ask every frame. Both are reset in refreshUi() when the connection drops.
+  let iconById = {}, slotIds = [], iconReq = {};
+  let stageName = "";   // the stage of the live match, from the LAUNCHED line
+  window.onMatchStatus = function(payload){
+    if(payload === lastStatus) return;       // skip needless re-renders
+    lastStatus = payload;
+    renderMatchStatus(payload);
+  };
+  // Engine -> here: a ripped icon for the character currently in match slot `slot`.
+  window.onIcon = function(slot, url){
+    const id = slotIds[parseInt(slot,10)];
+    if(!id || !url) return;
+    iconById[id] = url;
+    renderMatchStatus(lastStatus);           // re-render so the new icon appears
+  };
+  function renderMatchStatus(payload){
+    const host = $("match-status"); if(!host) return;
+    const recs = (payload||"").split(";").map(s=>s.trim()).filter(s=>s.length);
+    // the same fighters as last time: their numbers change where they are, so a hit can be seen landing
+    const key=recs.map(r=>{ const id=r.split("|")[0]||"?"; return id+(iconById[id]?"*":""); }).join(",")+"|"+(stageName||"");
+    if(host.dataset.key===key&&host.children.length>=recs.length){
+      recs.forEach((r, i)=>{ const p=r.split("|"), dmg=Math.round(parseFloat(p[1]))||0, b=host.children[i]; if(!b) return;
+        const num=b.querySelector(".mstat-meta b"), an=b.querySelector(".mstat-meta .an"), was=b._dmg||0; b._dmg=dmg;
+        if(an) an.textContent=" · "+(p[2]||"?");
+        if(dmg>was){ mstatHit(b, dmg-was); rollNum(num, was, dmg); } else if(dmg!==was){ rollNum(num, dmg, dmg); } });
+      hitsSync(); return;
+    }
+    host.dataset.key=key; host.innerHTML = "";
+    slotIds = [];
+    for(let i=0;i<recs.length;i++){
+      const p = recs[i].split("|");
+      const id = p[0]||"?", dmg = (Math.round(parseFloat(p[1]))||0), anim = p[2]||"?";
+      // Only fetch/cache icons for a known id — "?" is a transient/unknown character (a null
+      // id from the engine) and would otherwise collide in the by-id cache.
+      const known = !!id && id !== "?";
+      slotIds[i] = id;
+      const b = document.createElement("button");
+      b.className = "mstat"; b.title = "Click to run hscript, right-click for quick actions";
+      const icon = known ? iconById[id] : null;
+      const pic = icon
+        ? '<img class="mstat-pic" src="'+icon+'" alt="">'
+        : '<span class="mstat-pic">'+MSTAT_ICO.fighter+'</span>';
+      b.innerHTML = pic
+        + '<span class="mstat-body"><span class="mstat-id">'+escapeHtml(id)+'</span>'
+        + '<span class="mstat-meta"><b>'+dmg+'%</b><span class="an"> · '+escapeHtml(anim)+'</span></span></span>';
+      const slot=i, cid=id; b._dmg=dmg;
+      b.onclick=()=>openCharModal(slot, cid);
+      b.oncontextmenu=e=>{ e.preventDefault(); e.stopPropagation(); fighterMenu(e, slot, cid); };
+      host.appendChild(b);
+      // Kick an immediate request the first time we see this id (fast first paint).
+      if(known && !icon && !iconReq[id]){ iconReq[id]=true; ipcSend("@@icon:"+i); }
+    }
+    // the stage, beside the fighters: its script has an interpreter of its own too
+    if(recs.length && stageName){
+      const b = document.createElement("button");
+      b.className = "mstat"; b.title = "Run hscript inside the stage's own script";
+      b.innerHTML = '<span class="mstat-pic">'+MSTAT_ICO.stage+'</span>'
+        + '<span class="mstat-body"><span class="mstat-id">'+escapeHtml(stageName)+'</span>'
+        + '<span class="mstat-meta">stage</span></span>';
+      b.onclick=()=>openCharModal("stage", stageName);
+      host.appendChild(b);
+    }
+    hitsSync();
+  }
+  const MSTAT_ICO={
+    fighter:'<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><circle cx="8" cy="5.5" r="2.6"/><path d="M3 14c.6-2.8 2.6-4.3 5-4.3s4.4 1.5 5 4.3"/></svg>',
+    stage:'<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M2 11.5h12M4 11.5v2.5M12 11.5v2.5M5 7.5h6"/></svg>',
+  };
+  // the quick actions a fighter button carries: the same commands the console takes, sent as typed
+  function fighterCmds(slot, id){
+    const p="p"+slot, out=[];
+    out.push({ label:"Run hscript…", act:()=>openCharModal(slot, id) }, { sep:1 });
+    [0, 50, 100, 150].forEach(v=>out.push({ label:"Damage "+v+"%", act:()=>send("dmg "+p+" "+v) }));
+    out.push({ label:"Set Damage…", act:()=>appPrompt("Damage for "+id, "", "Set", v=>{ if(isFinite(parseFloat(v))) send("dmg "+p+" "+parseFloat(v)); else toast("Damage is a number", "err"); }) }, { sep:1 });
+    out.push({ label:"Log Hits on "+id, act:()=>hitsWatch(slot) }, { label:"Show Positions", act:()=>send("info") }, { label:"Reset Fighters", act:()=>send("reset") }, { sep:1 });
+    out.push({ label:"KO "+id, danger:true, act:()=>{ mstatKo(slot); send("kill "+p); } });
+    return out;
+  }
+  // the hits panel: a bounded `hits` watch, its reply read back into rows (the console still shows it whole)
+  var HITS={ busy:null };
+  function hitsSync(){
+    const box=$("hits"); if(!box) return; box.hidden=!connected||!slotIds.length;
+    const sel=$("hits-who"), want=sel.value; let html="";
+    const nm=id=>id&&id!=="?"?id:"Fighter";      // (the slot only where two share a name)
+    slotIds.forEach((id, i)=>{ const twin=slotIds.filter(x=>nm(x)===nm(id)).length>1; html+="<option value='"+i+"'>"+escapeHtml(nm(id))+(twin?" (p"+i+")":"")+"</option>"; });
+    if(sel.dataset.html!==html){ sel.innerHTML=html; sel.dataset.html=html; sel.value=want||(slotIds.length>1?"1":"0"); }
+    const go=$("hits-go"); go.disabled=HITS.busy!==null; go.textContent=HITS.busy!==null?"Watching…":"Watch";
+  }
+  function hitsWatch(slot){
+    if(!connected) return; if(!$("screen-console").classList.contains("active")) goConsole();
+    if(slot!==undefined){ hitsSync(); $("hits-who").value=String(slot); }
+    const p=$("hits-who").value||"0", n=$("hits-len").value||"240"; HITS.busy=+p; hitsSync(); send("hits p"+p+" "+n);
+  }
   function hitsParse(text){
     const lines=text.split("\n"), h=lines[0].match(/^HITS:p(\d+)\s+(.*)$/); if(!h) return null;
     const out={ p:+h[1], head:h[2], hits:[], total:null }; let cur=null;
@@ -1320,10 +1762,283 @@
     });
     return out;
   }
+  function hitsGot(text){
+    const r=hitsParse(text); if(!r) return; if(HITS.busy===r.p) HITS.busy=null; hitsSync();
+    const list=$("hits-list"); if(!list) return; const run=document.createElement("div"), who=slotIds[r.p]&&slotIds[r.p]!=="?"?slotIds[r.p]:"p"+r.p;
+    run.className="hits-run"; run.innerHTML="<span>"+escapeHtml(who)+"</span><span>"+(r.total?r.hits.length+" hit"+(r.hits.length===1?"":"s")+" · "+r.total.dmg.toFixed(1)+"%":"")+"</span>";
+    const frag=document.createDocumentFragment(); frag.appendChild(run);
+    if(!r.hits.length){ const n=document.createElement("div"); n.className="hits-none"; n.textContent=/^none/.test(r.head)?"No hits taken":r.head.replace(/\s*\(.*$/, ""); frag.appendChild(n); }
+    r.hits.forEach(x=>{
+      const b=document.createElement("button"); b.className="hits-row"; b.title="Frame "+x.at+". Click to copy";
+      const kb=x.kb!==undefined?x.kb.toFixed(2)+" at "+x.kbDeg+"°":x.launch.toFixed(2)+" at "+x.deg+"°";
+      b.innerHTML="<b>+"+x.dmg.toFixed(1)+"%</b><span class='kb' title='"+(x.kb!==undefined?"Knockback per frame, as the engine set it":"Distance moved per frame after the hit")+"'>"+kb+"</span>"+hitDial(x.kbDeg!==undefined?x.kbDeg:x.deg)+"<span class='st'>"+escapeHtml(x.state)+"</span>";
+      b.onclick=()=>{ ctxCopy(x.text); toast("Copied"); }; frag.appendChild(b);
+    });
+    const fresh=Array.prototype.slice.call(frag.children); list.insertBefore(frag, list.firstChild);
+    if(MOTION_OK()) fresh.forEach((el, i)=>{ el.style.setProperty("--i", i); el.classList.add("rise"); });
+  }
+  // a script: a file of commands, one a line, run in order through the same path a typed line takes
+  const BATCH={ name:"" };
+  function batchPick(){ pickFileCb("", p=>{ if(p) batchRun(p); }); }
+  function batchRun(path){
+    if(!connected){ toast("Connect to a game first", "err"); return; }
+    if(!$("batch-bar").hidden){ toast("A script is already running", "err"); return; }
+    BATCH.name=String(path).split(/[\\/]/).pop(); $("batch-name").textContent=BATCH.name; $("batch-at").textContent=""; $("batch-prog").style.width="0";
+    $("batch-bar").hidden=false; add("system", "Running "+BATCH.name); ipcSend("@@batch:run:"+path);
+  }
+  function batchStop(){ ipcSend("@@batch:stop"); }
+  window.onBatchLine=function(i, n, text){
+    $("batch-at").textContent=(i+1)+" of "+n; $("batch-prog").style.width=Math.round((i+1)/Math.max(1, n)*100)+"%";
+    add("you", text); cmdkKeep(text);
+  };
+  window.onBatchDone=function(ran, total, stopped, err){
+    $("batch-bar").hidden=true;
+    if(err){ add("engine", "Couldn't run the script: "+err, { error:true }); return; }
+    if(!total){ toast(BATCH.name+" has no commands"); return; }
+    add("system", stopped?"Stopped "+BATCH.name+" after "+ran+" of "+total:"Ran "+BATCH.name+" ("+total+" command"+(total===1?"":"s")+")");
+  };
+  function hitsClear(){ $("hits-list").innerHTML=""; }
+  // a hit landing on a fighter: its number counts up to the new damage, and its button shakes as hard as the hit was
+  function rollNum(el, from, to){
+    if(!el) return; if(el._roll) cancelAnimationFrame(el._roll); if(!MOTION_OK()||from===to){ el.textContent=to+"%"; return; }
+    const t0=performance.now(), dur=Math.min(700, 320+Math.abs(to-from)*12);
+    const tick=now=>{ const k=Math.min(1, (now-t0)/dur), e=1-Math.pow(1-k, 3); el.textContent=Math.round(from+(to-from)*e)+"%"; el._roll=k<1?requestAnimationFrame(tick):0; };
+    el._roll=requestAnimationFrame(tick);
+  }
+  // a hit lands: sparks burst from the fighter's chip, as many and as far as the damage was big, and the damage rises off it
+  function fxHit(b, d){
+    if(!MOTION_OK()||!b||!b.isConnected) return; const r=b.getBoundingClientRect(), cx=r.left+r.width/2, cy=r.top+r.height/2, layer=document.createElement("div");
+    layer.className="fx-layer"; document.body.appendChild(layer); const n=Math.round(9+Math.min(14, d/2.5)), reach=30+Math.min(60, d*2), cols=["var(--accent)", "var(--yellow)", "#fff", "var(--orange)"];
+    // (a ripple the chip's own shape, spreading out from its edge; the sparks leave from the edge too)
+    const ring=document.createElement("i"), grow=6+Math.min(22, d*.8); ring.className="fx-ring"; Object.assign(ring.style, { left:r.left+"px", top:r.top+"px", width:r.width+"px", height:r.height+"px" }); layer.appendChild(ring);
+    ring.animate([{ transform:"scale(1)", opacity:.95 }, { transform:"scale("+((r.width+grow*2)/r.width).toFixed(3)+","+((r.height+grow*2)/r.height).toFixed(3)+")", opacity:0 }], { duration:520, easing:"cubic-bezier(.1,.75,.3,1)" });
+    for(let i=0;i<n;i++){ const p=document.createElement("i"), a=(i/n)*Math.PI*2+Math.random()*0.6, dist=reach*(0.55+Math.random()*0.6), sz=2+Math.random()*3+Math.min(3, d/15);
+      // a streak pointing the way it flies, that shrinks to a dot as it slows
+      const rot="rotate("+(a*180/Math.PI).toFixed(1)+"deg)", dx=(Math.cos(a)*dist).toFixed(1), dy=(Math.sin(a)*dist+8).toFixed(1), ex=cx+Math.cos(a)*r.width/2, ey=cy+Math.sin(a)*r.height/2;
+      p.className="fx-spark"; p.style.left=ex+"px"; p.style.top=ey+"px"; p.style.width=(sz*3.2)+"px"; p.style.height=sz+"px"; p.style.color=p.style.background=cols[i%cols.length]; layer.appendChild(p);
+      p.animate([{ transform:"translate(-50%,-50%) "+rot+" scaleX(1.4)", opacity:1 }, { transform:"translate(calc(-50% + "+(dx*.7)+"px), calc(-50% + "+(dy*.7)+"px)) "+rot+" scaleX(.9)", opacity:1, offset:.45 },
+        { transform:"translate(calc(-50% + "+dx+"px), calc(-50% + "+dy+"px)) "+rot+" scale(.3)", opacity:0 }], { duration:560+Math.random()*320, easing:"cubic-bezier(.1,.75,.3,1)" }); }
+    const pop=document.createElement("b"); pop.className="fx-pop"; pop.textContent="+"+d+"%"; pop.style.left=(r.left+r.width/2)+"px"; pop.style.top=r.top+"px"; pop.style.fontSize=Math.round(13+Math.min(9, d/5))+"px"; layer.appendChild(pop);
+    pop.animate([{ transform:"translate(-50%,0) scale(.5)", opacity:0 }, { transform:"translate(-50%,-22px) scale(1.08)", opacity:1, offset:.28 }, { transform:"translate(-50%,-30px) scale(1)", opacity:1, offset:.6 }, { transform:"translate(-50%,-42px) scale(.96)", opacity:0 }],
+      { duration:900, easing:"ease-out" });
+    Promise.all(layer.getAnimations({ subtree:true }).map(a=>a.finished)).then(()=>layer.remove(), ()=>layer.remove());
+  }
+  function mstatHit(b, d){
+    fxHit(b, d);
+    const amp=Math.min(7, 1.6+d/5);
+    moveBy(b, [{ transform:"none" }, { transform:"translateX("+(-amp)+"px) rotate(-1.2deg)" }, { transform:"translateX("+(amp*.8)+"px) rotate(.9deg)" },
+      { transform:"translateX("+(-amp*.45)+"px)" }, { transform:"translateX("+(amp*.2)+"px)" }, { transform:"none" }], { duration:Math.min(560, 360+d*8), easing:"ease-out" });
+    b.classList.remove("hit"); void b.offsetWidth; b.classList.add("hit");
+  }
+  function mstatKo(slot){
+    const b=($("match-status")||{ children:[] }).children[slot]; if(!b) return;
+    // the whole console takes the blow
+    moveBy(document.querySelector("#screen-console .test-wrap"), [{ transform:"none" }, { transform:"translate(-7px,3px) rotate(-.25deg)" }, { transform:"translate(6px,-3px) rotate(.2deg)" },
+      { transform:"translate(-4px,2px)" }, { transform:"translate(3px,-1px)" }, { transform:"translate(-1px,0)" }, { transform:"none" }], { duration:460, easing:"ease-out" });
+    moveBy(b, [{ transform:"none", opacity:1 }, { transform:"translateY(-8px) rotate(-6deg) scale(1.06)", offset:.28 }, { transform:"translateY(4px) rotate(2deg) scale(.94)", opacity:.55, offset:.62 }, { transform:"none", opacity:1 }],
+      { duration:620, easing:ease("spring-bouncy") });
+  }
   function hitDial(deg){
     const r=deg*Math.PI/180, x=13+9*Math.cos(r), y=13-9*Math.sin(r);
     return "<svg class='dial' viewBox='0 0 26 26' aria-hidden='true'><circle cx='13' cy='13' r='11'/><path d='M13 13L"+x.toFixed(1)+" "+y.toFixed(1)+"'/><circle class='tip' cx='"+x.toFixed(1)+"' cy='"+y.toFixed(1)+"' r='2'/></svg>";
   }
+  function fighterMenu(e, slot, id){ ctxOpen(e, [{ title:id }].concat(fighterCmds(slot, id))); }
+
+  // Retry sweep: the very first request can land before the HUD texture is uploaded
+  // (iconRaw -> ERR:notex -> empty), so re-ask every few seconds for any visible character
+  // still missing an icon. Stops requesting an id as soon as it's cached.
+  setInterval(function(){
+    if(!connected) return;
+    for(let i=0;i<slotIds.length;i++){
+      const id=slotIds[i];
+      if(id && id!=="?" && !iconById[id]) ipcSend("@@icon:"+i);
+    }
+  }, 2500);
+
+  // ── per-character chat modal — run hscript on match.getCharacters()[slot] ──
+  let charSlot = null;
+  function openCharModal(slot, id){
+    charSlot = slot;
+    $("char-modal-title").textContent = (slot==="stage") ? (id + "  ·  stage") : (id + "  ·  slot " + slot);
+    $("char-modal-prefix").textContent = (slot==="stage") ? "e@stage" : ("e@p"+slot);
+    $("char-input").value = "";
+    $("char-overlay").classList.add("show");
+    setTimeout(()=>{ const i=$("char-input"); if(i) i.focus(); }, 30);
+  }
+  function closeCharModal(){ charSlot=null; $("char-overlay").classList.remove("show"); }
+  function charSend(){
+    if(charSlot===null) return;
+    let v = $("char-input").value.trim(); if(!v) return;
+    $("char-input").value="";
+    // the script runs in the entity's OWN interpreter (`e@<target>`): the old dotted form
+    // (`.getX()`) is still taken, read as a call on self
+    const expr = (v.charAt(0)==="." || v.charAt(0)==="[") ? ("self"+v) : v;
+    send("e@"+(charSlot==="stage" ? "stage" : ("p"+charSlot))+" "+expr);  // echoes to chat + mirrors into the modal
+  }
+  function charAdd(role, text){
+    const m=$("char-msgs"); if(!m) return;
+    const el=document.createElement("div"); el.className="char-msg "+role; el.textContent=text;
+    m.appendChild(el); m.scrollTop=m.scrollHeight;
+  }
+
+  function atBottom(){ return scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 60; }
+  function bump(){ scroll.scrollTop = scroll.scrollHeight; }
+
+  let lastSender = null;
+  function add(role, text, opts={}){
+    const stick = atBottom();
+    const sender = role==="you" ? "you" : (role==="system" ? "system" : "engine");
+    if(sender==="engine"){
+      if(lastSender!=="engine"){
+        const who=document.createElement("div"); who.className="who"; who.textContent="engine";
+        messages.appendChild(who);
+      }
+      const el=document.createElement("div");
+      el.className="msg engine"+(opts.error?" err":"");
+      if(opts.code){ const c=document.createElement("div"); c.className="code"; c.textContent=text; el.appendChild(c); }
+      else { el.textContent=text; }
+      messages.appendChild(el);
+    } else if(sender==="you"){
+      const el=document.createElement("div");
+      el.className="msg you"+(text.indexOf("\n")>=0?" multiline":""); // pre-wrap + mono for code
+      el.textContent=text; messages.appendChild(el);
+    } else {
+      const el=document.createElement("div"); el.className="msg system"; el.textContent=text; messages.appendChild(el);
+    }
+    lastSender=sender;
+    if(stick) bump();
+    // While the per-character modal is open, mirror the conversation into it.
+    if(charSlot!==null && (sender==="engine"||sender==="you")) charAdd(sender, text);
+  }
+
+  // connection state: `connected` = the engine socket is live; `modalUp` = an error/launch
+  // modal is covering the console. The chat is usable ONLY when connected with no modal.
+  let connected=false, modalUp=false;
+  function refreshUi(){
+    const dis = modalUp || !connected;
+    $("input").disabled=dis; $("send").disabled=dis;
+    document.querySelectorAll("#match-status button").forEach(b=>b.disabled=dis);
+    // No live engine -> no live match: clear the status indicators (+ the char modal).
+    if(!connected){ const ms=$("match-status"); if(ms&&ms.children.length){ ms.innerHTML=""; lastStatus=null; } iconById={}; iconReq={}; slotIds=[]; closeCharModal(); HITS.busy=null; }
+    hitsSync();
+    document.body.classList.toggle("blocked", modalUp);
+    // Show the "not connected — launch the game" bar when disconnected and no modal is up.
+    $("disco-bar").classList.toggle("show", !connected && !modalUp);
+    { const pill=$("pill"), was=pill.classList.contains("live"); pill.classList.toggle("live", connected); pill.classList.toggle("busy", !connected&&modalUp);
+      if(connected&&!was){ pill.classList.remove("clicked"); void pill.offsetWidth; pill.classList.add("clicked"); } }
+    $("pilltext").textContent = connected ? ("Connected ("+engineName+")") : (modalUp ? "Connecting…" : "Disconnected");
+    $("filename").textContent = charName || "–";
+  }
+  function setStatus(live){ connected=live; refreshUi(); }
+
+  // ── connection menu (status-pill button): switch engine or disconnect ──────
+  function toggleConnMenu(e){              // (the app's menu, under the pill; a second press on the pill shuts it)
+    if(e) e.stopPropagation(); if(ctxClose.from==="pill"&&Date.now()-(ctxClose.at||0)<400) return;
+    const r=$("pill").getBoundingClientRect();
+    ctxOpen({ clientX:r.left, clientY:r.bottom+6 }, [
+      { label:"Switch Game…", act:()=>openLaunchModal() },
+      { label:"Publish…", act:()=>publishPick() },
+      connected?{ label:"Show Overlay", act:()=>ipcSend("@@overlay:show") }:null,
+      connected?{ sep:true }:null,
+      connected?{ label:"Disconnect", danger:true, act:()=>connMenuDisconnect() }:null ]);
+    const m=document.getElementById("ctx"); if(m) m.dataset.from="pill";
+  }
+  function connMenuDisconnect(){
+    if(!connected) return;
+    manualDisconnect = true;        // suppress the auto-reconnect flow on the socket drop
+    setStatus(false);
+    add("system","Disconnecting…");
+    ipcSend("@@disconnect");
+  }
+  // Rust → manual disconnect finished tearing the engine down.
+  window.onManualDisconnect=function(){
+    flowState="idle"; hideModal(); setStatus(false);
+    add("system","Disconnected.");
+  };
+  // Rust → SSF2 stopped answering (window closed / crashed). Unlike Fraymakers there's
+  // no reconnect path, so just drop to disconnected and say so.
+  window.onSsf2Closed=function(){
+    if(!connected && engineName!=="SSF2") return; // already handled / not on SSF2
+    flowState="idle"; hideModal(); setStatus(false);
+    add("system","SSF2 closed");
+    if(manualDisconnect){ manualDisconnect=false; return; }
+    // (the engine stays SSF2: the prompt that follows offers to boot SSF2 again, never Fraymakers)
+    if($("screen-console").classList.contains("active")){ flowState="prompt"; modalPrompt(); }
+  };
+
+  // engine → here (called by Rust via evaluate_script). RESDIAG diagnostics never reach the
+  // page — Rust captures them for the Enhanced log and keeps them out of the engine chat.
+  window.onLine = function(line){
+    if(line.startsWith("PORT:")){ port = line.slice(5).trim(); return; }
+    if(line.startsWith("HITS:")) hitsGot(line);
+    if(line.startsWith("SYS:ERR:")){ if(HITS.busy!==null&&/hits/i.test(line)){ HITS.busy=null; hitsSync(); } add("engine", line.slice(8), {code:true,error:true}); return; }
+    if(line.startsWith("SYS:OUT:")){ if(HITS.busy!==null&&/^SYS:OUT:hits/.test(line)){ HITS.busy=null; hitsSync(); } add("engine", line.slice(8), {code:true}); return; }
+    if(line.startsWith("SYS:")){ add("system", line.slice(4)); return; }
+    if(line.indexOf("HELLO_FROM_FRAYMAKERS")>=0) return;
+    if(line.indexOf("READY")>=0){
+      setStatus(true);
+      // NOTE: the quick-boot match launch is fired HOST-SIDE now (Rust `fastboot::command`,
+      // shared by the CLI and the GUI), so the page no longer launches a match here — it
+      // just reflects the connection status. The "launching…" + LAUNCHED lines arrive over
+      // the normal engine stream.
+      return;
+    }
+    // a launch naming a fighter, stage or assist nothing installed provides: no match was started
+    if(line.startsWith("LAUNCHFAIL")){
+      const toks=line.slice(10).trim().split(/\s+/);
+      const kind=toks[0]||"content", tok=toks[1]||"";
+      const id=(tok.split("::").pop()||tok).split(".")[0];
+      add("engine","Couldn't start the match: no installed "+kind+" is called "+id+". Publish it, or pick another.", {error:true});
+      if(window.onBootFailed) onBootFailed("No installed "+kind+" is called “"+id+"”, so the match didn't start. Publish it into the game's custom folder, or pick another "+kind+".");
+      return;
+    }
+    if(line.startsWith("LAUNCHED")){
+      const toks=line.slice(8).trim().split(/\s+/);
+      const tok=(toks[0]||"");
+      const id=(tok.split("::").pop()||tok).split(".")[0];
+      if(id){ charName=id; setStatus(true); }
+      // the second token is the stage (`private::castlesiegessf2.castlesiegessf2`)
+      const st=(toks[1]||""); stageName=(st.split("::").pop()||st).split(".")[0]||"";
+      add("engine","Match launched · "+charName);
+      return;
+    }
+    const error = line.indexOf("ERR")>=0;
+    let body = line;
+    if(body.startsWith("E:")) body=body.slice(2);
+    if(body.startsWith("ERR: ")) body=body.slice(5);
+    const code = error || /^(P:|T:|A:|M:|E:)/.test(line) || line.startsWith("E:");
+    add("engine", body, {code, error});
+  };
+
+  function send(text){
+    text=(text||"").trim(); if(!text) return;
+    add("you", text); cmdkKeep(text);
+    if(window.ipc && window.ipc.postMessage) window.ipc.postMessage(text);
+  }
+
+  // Composer: a growing textarea. Enter sends; Shift+Enter inserts a newline, so
+  // multi-line hscript can be typed or pasted and sent as one message. (The wire is
+  // newline-delimited; Rust folds the snippet onto one line — see collapse_multiline.)
+  // This composer also subsumes the earlier Enter-key fix (a duplicate handler that
+  // cleared the field before reading it, so Enter sent an empty string).
+  const inputEl = $("input");
+  function autogrow(){
+    inputEl.style.height = "auto";
+    inputEl.style.height = Math.min(inputEl.scrollHeight, 200) + "px";
+    inputEl.classList.toggle("multiline", inputEl.value.indexOf("\n") >= 0);
+  }
+  function submit(){
+    const v = inputEl.value; inputEl.value = ""; autogrow(); send(v); inputEl.focus();
+  }
+  $("send").onclick = submit;
+  inputEl.addEventListener("input", autogrow);
+  inputEl.addEventListener("keydown",(e)=>{
+    if(e.key === "Enter" && !e.shiftKey){ e.preventDefault(); submit(); }
+    // Shift+Enter falls through to the textarea's native newline insertion.
+  });
+  // per-character modal (matchStatus widget): Enter runs, backdrop click closes
+  $("char-input").onkeydown=(e)=>{ if(e.key==="Enter") charSend(); };
+  $("char-overlay").addEventListener("click",(e)=>{ if(e.target===$("char-overlay")) closeCharModal(); });
 
   // ── setup wizard (multi-step modal) ─────────────────────
   // One step per field, preceded by a welcome step. Back/Next walk the steps;
@@ -1545,12 +2260,32 @@
 
   // ── jobs on a project (the packer's publish): run from the editor's
   // menus for the open project, or for one picked; what a job says while it runs shows where the user is, its result in a dialog
-  function jobSay(msg){ if($("screen-trail").classList.contains("active")) trailStatus(msg||"working…"); }
+  function jobSay(msg){ if($("screen-trail").classList.contains("active")) trailStatus(msg||"working…"); else if($("screen-console").classList.contains("active")&&msg) add("system", msg); }
   function jobDone(ok, msg){ trailStatus(""); if(ok&&String(msg||"").split("\n").length<=2&&String(msg||"").length<=160){ toast(msg||"Done", "ok"); return; } appAsk(ok?"Done":"Failed", String(msg||""), [{ label:"Copy", quiet:true, act:()=>ctxCopy(msg||"") }, { label:"Close", primary:true }]); }
   function runPack(project){ if(!project) return; jobSay("publishing…"); ipcSend("@@pack:"+JSON.stringify({ project:project })); }
-  // the built-in packer's progress and result
-  window.onPackProgress = function(msg){ jobSay(msg||"publishing…"); };
-  window.onPackResult = function(ok, msg){ jobDone(ok, msg); };
+  function publishPick(){ pickFileCb("fraytools", path=>{ if(path) runPack(path); }); }
+  // the not-built prompt's publish finished: on success the boot picks back up (READY spawns
+  // into the chat); on failure the prompt comes back so they can retry or cancel
+  function buildBootDone(ok, msg){
+    pendingBuildBoot=false;
+    if(ok){
+      add("system","Published “"+_buildChar+"”. Launching…");
+      charName=_buildChar;
+      startBoot(true);
+    } else {
+      modalNotBuilt(_buildChar, _buildProject, "Publish failed: "+(msg||"unknown error"));
+    }
+  }
+  // the built-in packer's progress and result: on the Publish screen, or, when the not-built
+  // prompt asked for it, straight on into the boot
+  window.onPackProgress = function(msg){
+    if(pendingBuildBoot){ if(msg) mMsg.textContent=msg; return; }
+    jobSay(msg||"publishing…");
+  };
+  window.onPackResult = function(ok, msg){
+    if(pendingBuildBoot){ buildBootDone(ok, msg); return; }
+    jobDone(ok, msg);
+  };
 
   function showResult(id, text, kind){
     const el=$(id); if(!el) return;
@@ -1558,10 +2293,237 @@
   }
   function escapeHtml(s){ return (s||"").replace(/[&<>]/g, c=>({"&":"&amp;","<":"&lt;",">":"&gt;"}[c])); }
 
+  // ── connection flow: on a drop, a blocking modal greys the whole UI and walks through
+  //    reconnect → one more try → "open it?" (Quick / Regular Boot) → connecting.
+  const overlay=$("overlay"), modal=$("modal"), mTitle=$("m-title"), mMsg=$("m-msg"),
+        mErr=$("m-err"), actions=$("m-actions"), mIcon=$("m-icon"), mCrash=$("m-crashlog"),
+        patchbar=$("patchbar"), patchFill=$("patchbar-fill"), patchLabel=$("patchbar-label");
+  let flowState="idle"; // idle | re1 | re2 | prompt | booting | crashed
+
+  function resetPatchbar(){
+    patchbar.classList.remove("show"); patchFill.style.width="0"; patchLabel.textContent="";
+    mCrash.classList.remove("show"); mCrash.textContent=""; dlgIcon("plug");
+    $("crashlog-tabs").classList.remove("show");
+  }
+
+  function blockUi(on){ modalUp=on; refreshUi(); }
+  // Dismiss an error/launch modal but STAY in the debugger. Leaves the game disconnected,
+  // so the chat greys out and the "Launch game" bar appears.
+  function dismissModal(){ flowState="idle"; pendingBuildBoot=false; hideModal(); }
+  // The disconnected-bar "Launch game" button — offer Quick / Regular boot.
+  function launchGame(){ flowState="prompt"; modalPrompt(); }
+  function modalWorking(title, msg){
+    modal.classList.add("working"); modal.classList.remove("prompt");
+    mTitle.textContent=title; mMsg.textContent=msg||""; mErr.textContent=""; actions.innerHTML="";
+    resetPatchbar();
+    overlay.classList.add("show"); blockUi(true);
+  }
+  function modalPrompt(err){
+    modal.classList.remove("working"); modal.classList.add("prompt");
+    resetPatchbar();
+    // a launch that failed before the engine ran (no install, a missing file, a failed patch)
+    // is a setup problem, not a closed game: say so and offer Setup alongside a retry
+    const setupIssue=!!err && !/didn.t connect/i.test(err), game=engineName==="SSF2"?"SSF2":"Fraymakers";
+    mTitle.textContent=setupIssue ? game+" couldn’t start" : game+" doesn’t seem to be open";
+    mMsg.textContent=setupIssue ? "" : "Do you want to open it?"; mErr.textContent=err||""; actions.innerHTML="";
+    if(setupIssue){
+      const st=document.createElement("button");
+      st.className="btn-primary"; st.textContent="Open Setup";
+      st.onclick=()=>{ dismissModal(); setStatus(false); openSetupModal(); };
+      actions.appendChild(st);
+    }
+    // Quick (fast) boot only applies WITH a character to bake; otherwise just a normal boot.
+    if(charName){
+      const quick=document.createElement("button");
+      quick.className=setupIssue?"btn-ghost":"btn-primary"; quick.textContent="Quick Boot"; quick.onclick=()=>startBoot(true);
+      actions.appendChild(quick);
+    }
+    const reg=document.createElement("button");
+    reg.className=(charName||setupIssue)?"btn-ghost":"btn-primary"; reg.textContent=charName?"Regular Boot":(setupIssue?"Try again":"Boot "+game);
+    reg.onclick=()=>startBoot(false);
+    actions.appendChild(reg);
+    overlay.classList.add("show"); blockUi(true);
+  }
+  // The picked character has never been published to a `.fra`. Instead of the
+  // misleading "Fraymakers isn't open" prompt, offer to publish it right here:
+  // [Publish Now] builds the package in-process, then continues the boot into the chat
+  // once the `.fra` exists. [Cancel] backs out to the disconnected bar.
+  let _buildChar="", _buildProject="", pendingBuildBoot=false;
+  function modalNotBuilt(ch, project, err){
+    flowState="notbuilt";
+    _buildChar=ch||charName; _buildProject=project||"";
+    modal.classList.remove("working"); modal.classList.add("prompt");
+    resetPatchbar();
+    dlgIcon("box");
+    mTitle.textContent="“"+_buildChar+"” isn’t built yet";
+    mMsg.textContent="It needs to be published to a .fra before it can launch. "
+                    +"Publish it now and Peptide will continue into the chat automatically.";
+    mErr.textContent=err||"";
+    actions.innerHTML="";
+    const exportBtn=document.createElement("button");
+    exportBtn.className="btn-primary"; exportBtn.textContent="Publish Now";
+    exportBtn.onclick=()=>exportThenBoot();
+    const cancel=document.createElement("button");
+    cancel.className="btn-ghost"; cancel.textContent="Cancel"; cancel.onclick=()=>dismissModal();
+    actions.appendChild(exportBtn); actions.appendChild(cancel);
+    overlay.classList.add("show"); blockUi(true);
+  }
+  // Publish _buildProject with the built-in packer (the same @@pack the Publish screen uses),
+  // showing the working spinner; onPackResult routes back here while pendingBuildBoot is set.
+  function exportThenBoot(){
+    if(!_buildProject){ modalNotBuilt(_buildChar, "", "No .fraytools project found to publish."); return; }
+    const startPack=()=>{
+      flowState="building"; pendingBuildBoot=true;
+      modalWorking("Publishing “"+_buildChar+"”…","Building its package.");
+      ipcSend("@@pack:"+JSON.stringify({project:_buildProject}));
+    };
+    if(TRAIL.data&&TRAIL.data.path===_buildProject&&appDirty()){
+      TRAIL.afterSave=startPack;
+      trailSaveAll(false);
+      return;
+    }
+    startPack();
+  }
+  function hideModal(){ overlay.classList.remove("show"); blockUi(false); resetPatchbar(); }
+  // boot hit a never-published character → the dedicated "isn't built yet" modal.
+  window.onNotBuilt=function(ch, project){
+    if(!$("screen-console").classList.contains("active")) return;
+    setStatus(false);
+    _buildChar=ch||charName; _buildProject=project||"";
+    modalNotBuilt(ch, project, "");
+  };
+  // The engine crashed — show its log (Enhanced = the patched-engine RESDIAG diagnostics,
+  // default; Raw = the engine's error.log from Rust) with a toggle, and offer to relaunch.
+  let _crashRaw="", _crashEnhanced="";
+  function setCrashView(mode){
+    $("cl-tab-enhanced").classList.toggle("active", mode==="enhanced");
+    $("cl-tab-raw").classList.toggle("active", mode==="raw");
+    mCrash.textContent = (mode==="raw") ? _crashRaw : _crashEnhanced;
+  }
+  function modalCrash(raw, interp){
+    flowState="crashed";
+    modal.classList.remove("working"); modal.classList.add("prompt");
+    resetPatchbar();
+    dlgIcon("crash");
+    mTitle.textContent="Fraymakers crashed";
+    mMsg.textContent="The engine stopped unexpectedly. You can relaunch it:";
+    mErr.textContent="";
+    // Engine log = the intact error.log. Enhanced = Peptide's host-side diagnosis
+    // (interpreter::interpret_crash): plain-English translation + abridged exception.
+    _crashRaw = raw || "(no engine crash log captured)";
+    _crashEnhanced = interp || "No enhanced diagnosis was available for this crash.";
+    $("crashlog-tabs").classList.add("show");
+    mCrash.classList.add("show");
+    setCrashView("enhanced");   // default to the enhanced log
+    actions.innerHTML="";
+    const quick=document.createElement("button");
+    quick.className="btn-primary"; quick.textContent="Quick Boot"; quick.onclick=()=>startBoot(true);
+    const reg=document.createElement("button");
+    reg.className="btn-ghost"; reg.textContent="Regular Boot"; reg.onclick=()=>startBoot(false);
+    actions.appendChild(quick); actions.appendChild(reg);
+    overlay.classList.add("show"); blockUi(true);
+  }
+  window.onCrash=function(raw, interp){
+    if(!$("screen-console").classList.contains("active")) return;
+    setStatus(false);
+    spawned=false;             // re-arm the auto-spawn for the next Quick Boot
+    modalCrash(raw||"", interp||"");
+  };
   function ipcSend(m){
     if(window.__PANE__&&String(m).indexOf("@@peer:")!==0){ if(!window.__peerQuiet) ipcSend("@@peer:"+JSON.stringify({ to:"main", msg:{ ipc:String(m) } })); return; }
     if(window.ipc && window.ipc.postMessage) window.ipc.postMessage(m);
   }
+
+  // The patcher streams its bytecode-symbol preflight here (done/total + the symbol
+  // it's resolving). Shown as a real progress bar inside the boot modal so a patch
+  // (incl. a slow one on a new Fraymakers build) is visible, not a frozen spinner.
+  window.onPatchProgress=function(done, total, label){
+    if(flowState!=="booting") return;
+    patchbar.classList.add("show");
+    const pct = total>0 ? Math.round(done*100/total) : 0;
+    patchFill.style.width = pct+"%";
+    patchLabel.textContent = "Verifying engine "+done+"/"+total+(label?("  ·  "+label):"");
+    if(done>=total && total>0){ mMsg.textContent="Engine verified. Launching…"; }
+  };
+
+  // reconnecting doesn't block the app: the not-connected capsule says so while it tries, with Stop
+  function reconnShow(text){ const b=$("disco-bar"); b.classList.add("busy"); $("disco-text").textContent=text; $("disco-go").textContent="Stop"; hideModal(); }
+  function reconnDone(){ const b=$("disco-bar"); b.classList.remove("busy"); $("disco-text").textContent="Not connected"; $("disco-go").textContent="Connect…"; }
+  function discoGo(){ if($("disco-bar").classList.contains("busy")){ flowState="idle"; reconnDone(); } else openLaunchModal(); }
+  function startReconnect(){
+    if(engineName==="SSF2"){ flowState="prompt"; modalPrompt(); return; }      // (SSF2 has no session to find again: offer to boot it)
+    flowState="re1";
+    reconnShow("Reconnecting to Fraymakers…");
+    ipcSend("@@reconnect");
+  }
+  function startBoot(quick){
+    if(engineName==="SSF2"){                                   // SSF2's boots: with the fighter (quick), or to its menus
+      if(quick&&charName){ $("ssf2-char").value=charName; launchSsf2(); } else { $("ssf2-char").value=""; launchSsf2(); } return; }
+    flowState="booting";
+    // Quick (fast) boot only makes sense WITH a character to bake; with none, fall
+    // back to a normal boot regardless of which button was pressed.
+    const useQuick = quick && (!!charName || !!lastMatch);
+    modalWorking("Connecting to Fraymakers…", useQuick?("Booting "+(charName||"a match")+"…"):"Launching Fraymakers…");
+    syncEngineLogging();
+    // a quick boot after the launch screen's match restarts that match, both players and all
+    if(useQuick && lastMatch) ipcSend("@@boot:match:"+JSON.stringify(lastMatch));
+    else ipcSend(useQuick ? ("@@boot:quick:"+charName) : "@@boot:regular");
+  }
+
+  window.onDisconnected=function(){
+    setStatus(false);
+    // A user-initiated disconnect (status menu) must NOT trigger the auto-reconnect
+    // flow — the socket EOF that follows the kill is expected. onManualDisconnect
+    // already set the disconnected state; just consume the drop and stop.
+    if(manualDisconnect){ manualDisconnect=false; flowState="idle"; hideModal(); reconnDone(); return; }
+    // Only chase a dropped engine while the user is on the console screen — a drop
+    // is irrelevant on Home / Convert / the editor, and we never auto-booted there.
+    if(!$("screen-console").classList.contains("active")) return;
+    if(flowState!=="idle") return; // already walking the flow
+    startReconnect();
+  };
+  // a reconnect attempt found no session: first failure -> try once more; second -> the prompt
+  window.onReconnectFailed=function(reason){
+    if(flowState==="re1"){
+      flowState="re2";
+      reconnShow("Trying once more…");
+      ipcSend("@@reconnect");
+    } else if(flowState==="re2"){
+      reconnDone(); flowState="prompt"; modalPrompt();
+    }                                                  // (stopped meanwhile: nothing more to say)
+  };
+  // boot launch failed / Fraymakers not found -> straight to "doesn't seem to be open"
+  window.onBootFailed=function(msg){ flowState="prompt"; modalPrompt(msg||""); };
+  // SSF2 boot failed — a dedicated, correctly-branded modal (NOT the Fraymakers
+  // "doesn't seem to be open" / crash prompt). Just an explanation + Close.
+  window.onSsf2BootFailed=function(msg){
+    flowState="idle";
+    modal.classList.remove("working"); modal.classList.add("prompt");
+    resetPatchbar();
+    $("crashlog-tabs").classList.remove("show"); mCrash.classList.remove("show");
+    dlgIcon("warn");
+    mTitle.textContent="SSF2 couldn’t start";
+    mMsg.textContent=msg||"The SSF2 app could not be patched or launched.";
+    mErr.textContent="";
+    actions.innerHTML="";
+    const ok=document.createElement("button");
+    ok.className="btn-ghost"; ok.textContent="Close";
+    ok.onclick=()=>{ dismissModal(); setStatus(false); };
+    const again=document.createElement("button");
+    again.className="btn-primary"; again.textContent="Try again";
+    again.onclick=()=>{ engineName="SSF2"; startBoot(!!charName); };
+    actions.append(ok, again);
+    overlay.classList.add("show"); blockUi(true);
+  };
+  window.onReconnected=function(p, ch, autospawn, eng){
+    if(p) port=p; if(ch) charName=ch;
+    engineName = eng || "Fraymakers";
+    manualDisconnect = false;   // a fresh connection clears any pending manual-disconnect guard
+    flowState="idle"; hideModal(); reconnDone(); setStatus(true);
+    spawned = !autospawn; // quick boot re-arms auto-spawn; reconnect/regular leaves the match as-is
+    add("system","Connected to "+engineName+(charName?(" · "+charName):"")+".");
+    if(!$("screen-console").classList.contains("active")) toast("Connected to "+engineName, "ok");
+  };
 
   // the page is ready: was Peptide started by a link from the marketplace?
   ipcSend("@@injections:link");

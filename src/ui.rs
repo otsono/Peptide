@@ -52,6 +52,15 @@ pub fn await_engine(port: u16, token: Option<&str>) -> (BufReader<TcpStream>, Tc
     }
 }
 
+/// Like `await_engine`, but bounded: bind `port` and wait at most `secs` for an engine to
+/// dial in (authenticating with `token`). Returns the live connection, or None on timeout
+/// — without killing anything. Used by the GUI to "TCP back into" a session and to bound
+/// the wait after a boot, so the page can drive its reconnect modal instead of blocking.
+pub fn reawait(port: u16, token: &str, secs: u64) -> Option<(BufReader<TcpStream>, TcpStream)> {
+    let listener = TcpListener::bind(("127.0.0.1", port)).ok()?;
+    reawait_listener(listener, token, secs)
+}
+
 pub fn reawait_listener(listener: TcpListener, token: &str, secs: u64) -> Option<(BufReader<TcpStream>, TcpStream)> {
     listener.set_nonblocking(true).ok()?;
     let deadline = Instant::now() + Duration::from_secs(secs);
@@ -118,6 +127,10 @@ impl Cleanup {
     /// The game this guard owns, so a session can record which process it is paired with
     /// (and the next session knows what to stand down).
     pub fn engine_pid(&self) -> Option<u32> { self.engine.as_ref().map(|c| c.id()) }
+
+    pub fn for_engine(engine: Child) -> Cleanup {
+        Cleanup { conn: PathBuf::new(), appid: PathBuf::new(), engine: Some(engine) }
+    }
 
     /// How the game ended, once it has: its exit code, or the signal that took it. `None` while
     /// it still runs or when no game is owned. A game that leaves no crash dump still says

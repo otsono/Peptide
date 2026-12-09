@@ -200,6 +200,10 @@ const TITLE: &str = "Peptide Overlay";
 /// Kills the spawned overlay process when the owning session drops.
 pub(crate) struct OverlayGuard(std::process::Child);
 impl OverlayGuard {
+    /// Whether the overlay is still up (it closes itself from its own button, and with its game).
+    pub(crate) fn running(&mut self) -> bool {
+        matches!(self.0.try_wait(), Ok(None))
+    }
 }
 impl Drop for OverlayGuard {
     fn drop(&mut self) {

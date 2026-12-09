@@ -73,10 +73,10 @@ pub mod wrappers;
 pub use cli::cmd;
 pub use launch::{
     added_commands, choose, chosen, enabled, expand_command, hook_rows, hooks_on, imports, installed, launch_also, launch_with, override_left_out, overrides, too_new,
-    overrides_left_out, scripts_for,
+    overrides_left_out, panels, peptide_scripts, scripts_for,
 };
 pub use overrides::{short_name, Override, MOST_ARGS};
-pub use manifest::{engine_name, injections_dir, read, read_jsonc, too_old_for, AddedCommand, Injection};
+pub use manifest::{engine_name, injections_dir, read, read_jsonc, too_old_for, AddedCommand, Injection, Panel};
 pub use registry::{fetch_index, index_url, install_listed, remove, MARKETPLACE_URL};
 
 #[cfg(test)]
