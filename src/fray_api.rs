@@ -154,7 +154,7 @@ fn cache_dir() -> std::path::PathBuf {
 }
 
 /// a url's bytes, by the system's `curl` (https only), given up on after a short while.
-fn fetch(url: &str) -> Result<Vec<u8>, String> {
+pub fn fetch(url: &str) -> Result<Vec<u8>, String> {
     if !url.starts_with("https://") { return Err(format!("{url} is not an https address")); }
     let out = std::process::Command::new("curl").args(["-fsSL", "--max-time", "20", "--proto", "=https", "-A", "peptide", url])
         .output().map_err(|e| format!("curl did not run ({e})"))?;
@@ -164,6 +164,11 @@ fn fetch(url: &str) -> Result<Vec<u8>, String> {
 
 /// the files of a gzipped tar archive whose path holds `under`, as (path, text).
 pub fn archive_files(bytes: &[u8], under: &str) -> Result<Vec<(String, String)>, String> {
+    Ok(archive_bytes(bytes, under)?.into_iter().map(|(p, b)| (p, String::from_utf8_lossy(&b).replace("\r\n", "\n"))).collect())
+}
+
+/// the files of a gzipped tar archive whose path holds `under`, as (path, bytes).
+pub fn archive_bytes(bytes: &[u8], under: &str) -> Result<Vec<(String, Vec<u8>)>, String> {
     use std::io::Read;
     let mut tar = Vec::new();
     flate2::read::GzDecoder::new(bytes).read_to_end(&mut tar).map_err(|e| format!("not a gzip archive ({e})"))?;
@@ -177,7 +182,7 @@ pub fn archive_files(bytes: &[u8], under: &str) -> Result<Vec<(String, String)>,
         let path = if prefix.is_empty() { name } else { format!("{prefix}/{name}") };
         let body = at + 512;
         if matches!(head[156], b'0' | 0) && path.contains(under) && body + size <= tar.len() {
-            out.push((path, String::from_utf8_lossy(&tar[body..body + size]).replace("\r\n", "\n")));
+            out.push((path, tar[body..body + size].to_vec()));
         }
         at = body + size.div_ceil(512) * 512;
     }
