@@ -1012,6 +1012,9 @@ they follow the theme too. the rules:
   left, Return presses the visible primary button, Tab stays inside, focus goes back after, and VoiceOver hears a
   dialog named by its `h2`. a new dialog adds its cancel to `DLG_CANCEL` and needs nothing else. reopened, setup is
   Settings (Cmd+, from the app menu, Ctrl+, elsewhere): every section at once, Cancel and Save.
+- **about**: About Peptide (the app's menu, Cmd+K, a right-click on Home) shows the version and the open source Peptide is
+  built on, each row a link. the list is read from `NOTICE.md` (`gui/about.rs`, `@@about`, `onAbout`), so a
+  dependency is credited by adding it there.
 - **focus**: keyboard focus is one accent ring on every control (`:focus-visible`); fields keep their own.
 - **motion**: three springs (`--spring`, `--spring-soft`, `--spring-bouncy`) and one ease (`--ease-out`, with `--dur-*`), sampled into `linear()` (beziers where an engine has none); script-run animations use the same curves via `ease(name)` and `moveBy`. menus and sheets grow out of where they open, segmented controls slide (`segSync`), presses squash and spring back, glass catches light under the pointer, panels that dock/float/open morph with FLIP (`dkFlip` when `DK.morph` is set, never during pointer drags or resizes), fresh lists stagger in (`stagger`), and `screenGo` transitions screens (while `showScreen` switches immediately for code that measures layout). everything checks `MOTION_OK()` or respects `prefers-reduced-motion`.
 - **fighters on their own**: `@@sprite:<project>` returns the main entity's `stand` (the animation Fraymakers plays while

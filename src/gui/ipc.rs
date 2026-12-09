@@ -201,6 +201,8 @@ pub(super) fn handle_screen_verb(verb: &str, proxy: &EventLoopProxy<Ev>) {
         return;
     }
     if let Some(title) = verb.strip_prefix("@@title:") { let _ = proxy.send_event(Ev::Title(title.chars().take(120).collect())); return; }
+    if verb == "@@about" { let _ = proxy.send_event(Ev::Js(format!("window.onAbout && onAbout({})", about::about_json()))); return; }
+    if let Some(url) = verb.strip_prefix("@@about:open:") { about::open(url); return; }
     if verb == "@@home:list" {
         let px = proxy.clone();
         thread::spawn(move || {

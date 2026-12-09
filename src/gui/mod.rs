@@ -451,6 +451,7 @@ pub fn launch() -> std::io::Result<()> {
 }
 
 
+mod about;
 mod boot;
 mod ipc;
 mod preview;
