@@ -41,9 +41,10 @@ _conn.dat
 hlboot*
 eng.log
 # Peptide render/harness PNG dumps (converter sprite PNGs live under characters/,
-# already ignored above). the app icon's PNGs are the only ones tracked.
+# already ignored above). the app icon's and the plugins' pictures are the only ones tracked.
 *.png
 !assets/icon/*.png
+!plugins/**/*.png
 
 # engine RE notes (compliance: never tracked)
 docs/*.local.md

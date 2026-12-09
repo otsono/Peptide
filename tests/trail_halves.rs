@@ -20,8 +20,7 @@ fn settings_part(text: &str) -> Vec<String> {
 }
 
 fn plain(line: &str) -> String {
-    let l = line.replace("public static function ", "function ")
-        .replace("FRONT_BOX", "CollisionBoxType.CUSTOMB").replace("BACK_BOX", "CollisionBoxType.CUSTOMA");
+    let l = line.replace("public static function ", "function ");
     // a type after a name (`var sword:Boolean`, `(asked:*, mode:*):Object`)
     let mut out = String::with_capacity(l.len());
     let b: Vec<char> = l.chars().collect();

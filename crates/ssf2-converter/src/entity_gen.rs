@@ -804,6 +804,15 @@ pub fn generate_entity(
                     }
                 }
                 active_frames.sort_by_key(|(f, _)| *f);
+                // (where each frame of it shows and was read from, so an edit to it can go back there)
+                if !is_point_type(box_type) && crate::box_map::recording() {
+                    let at: Vec<Option<(u16, crate::box_map::Affine, u16)>> = (0..frame_count).map(|f| {
+                        let (bd, key) = if own_boxes && f < base_len { (sprite_boxes.get(anim_name.as_str()), f as u16) } else { (sprite_boxes.get(source_anim.as_str()), src_frame(f)) };
+                        bd.and_then(|bd| bd.clip.map(|(clip, clip_at)| (clip, clip_at, bd.sprite_frame_offset + key)))
+                    }).collect();
+                    let placed: BTreeMap<u16, &crate::sprite_parser::FrameBox> = active_frames.iter().map(|(f, b)| (*f, *b)).collect();
+                    record_layer(&layer_id, inst_name, occurrence, [box_shift.0, box_shift.1], &at, &|f| placed.get(&(f as u16)).copied());
+                }
 
                 if active_frames.is_empty() { continue; }
 
@@ -1012,6 +1021,14 @@ pub fn generate_entity(
                 .map(|a| a.max_depth_slots.max(1))
                 .unwrap_or(1);
 
+            // (and, when recording, the shape that paints each picture, for a picture swapped in on publish)
+            if crate::image_map::recording() {
+                for (shape, bitmap) in &img_result.shape_to_bitmap {
+                    let fill = img_result.shape_fill_scale.get(shape).copied().unwrap_or([1.0, 0.0, 0.0, 1.0]);
+                    let pivot = img_result.shape_pivot.get(shape).copied().unwrap_or((0.0, 0.0));
+                    crate::image_map::seen_painter(*bitmap, (*shape, crate::image_map::fill_of(fill, pivot)));
+                }
+            }
             for slot in 0..num_slots {
                 let img_layer_id = uuid(char_id, &format!("layer_image_{}_{}", anim_name, slot));
                 let mut img_kf_ids: Vec<String> = Vec::new();
@@ -1109,6 +1126,19 @@ pub fn generate_entity(
                         Some((meta_guid, [fm_x, fm_y, fm_sx, fm_sy, round2(rot), round2(entry.alpha), pivot_x, pivot_y]))
                     };
                     let mut placed: Vec<Option<(String, crate::flatten::Pose)>> = (0..total).map(place).collect();
+                    // (when recording: each frame's placement in the package, where it is one of the clip's own)
+                    if crate::image_map::recording() {
+                        let frames = (0..total as usize).map(|f| {
+                            let e = held[f].as_ref()?;
+                            let s = e.src.filter(|s| s.shape == e.shape_id)?;
+                            let fill = img_result.shape_fill_scale.get(&e.shape_id).copied().unwrap_or([1.0, 0.0, 0.0, 1.0]);
+                            let pivot = img_result.shape_pivot.get(&e.shape_id).copied().unwrap_or((0.0, 0.0));
+                            Some(crate::image_map::Src { clip: s.clip, frame: s.frame, depth: s.depth, shape: s.shape, matrix: s.matrix, fill: crate::image_map::fill_of(fill, pivot) })
+                        }).collect();
+                        let drawn = |how| (0..total as usize).filter(|&f| held[f].as_ref().is_some_and(|e| e.drawn == how)).collect();
+                        let (merged, held) = (drawn(crate::image_extractor::Drawn::Merged), drawn(crate::image_extractor::Drawn::Held));
+                        crate::image_map::seen(crate::image_map::LayerRead { layer: img_layer_id.clone(), frames, held, merged });
+                    }
                     // each run of one picture on the layer takes the pivot its tweens fit best: the
                     // registration point (a turn about it) or the picture's corner (a scale about
                     // it, as the editor keeps the corner's offset from the pivot at the start scale
@@ -1361,6 +1391,8 @@ pub fn draw_turned(json_str: &str, anims: &std::collections::BTreeSet<String>) -
             .collect()
     };
     let mine = layer_ids(&entity, &|n| anims.contains(n));
+    // (their boxes are mirrored here, which putting an edit back has to undo)
+    crate::box_map::seen_flipped(mine.iter().cloned());
     let others = layer_ids(&entity, &|n| !anims.contains(n));
     let kf_ids = |e: &serde_json::Value, ls: &std::collections::BTreeSet<String>| -> std::collections::BTreeSet<String> {
         e["layers"].as_array().into_iter().flatten()
@@ -1962,6 +1994,7 @@ fn cut_windows(keyframes: &mut Vec<Value>, layers: &mut Vec<Value>, char_id: &st
             let nlid = uuid(char_id, &format!("proj_{}_seg_{}_layer_{}", key, name, lid));
             nl["$id"] = json!(nlid);
             nl["keyframes"] = json!(ids);
+            crate::box_map::seen_cut(&lid, &nlid, *start, *end);
             new_layers.push(nl);
             layer_ids.push(nlid);
         }
@@ -1974,6 +2007,29 @@ fn cut_windows(keyframes: &mut Vec<Value>, layers: &mut Vec<Value>, char_id: &st
 
 /// a clip's collision boxes as layers, one per box it names, over `total_frames` source frames
 /// (`key` seeds their ids)
+fn is_point_type(t: BoxType) -> bool { t == BoxType::GrabHoldBox }
+
+/// a box layer for `box_map`: on each of its frames, the clip frame it shows and the placement of
+/// its box there. not recorded when its frames show more than one clip, or a box from another.
+fn record_layer<'b>(layer: &str, name: &str, occurrence: usize, shift: [f64; 2], at: &[Option<(u16, crate::box_map::Affine, u16)>],
+                box_on: &dyn Fn(u32) -> Option<&'b crate::sprite_parser::FrameBox>) {
+    let Some(Some((clip, clip_at, _))) = at.iter().find(|a| a.is_some()).copied() else { return };
+    let mut frames = Vec::with_capacity(at.len());
+    for (f, a) in at.iter().enumerate() {
+        let Some((c, _, frame)) = a else { return };
+        if *c != clip { return }
+        let placed = match box_on(f as u32) {
+            Some(b) => match b.src {
+                Some(src) if src.clip == clip && src.frame == *frame => Some(crate::box_map::Placed { depth: src.depth, shape: src.shape, matrix: src.placed }),
+                _ => return,
+            },
+            None => None,
+        };
+        frames.push(crate::box_map::FrameRead { frame: *frame, placed });
+    }
+    crate::box_map::seen(crate::box_map::LayerRead { layer: layer.to_string(), name: name.to_string(), occurrence, clip, clip_at, shift, frames });
+}
+
 fn push_box_layers(keyframes: &mut Vec<Value>, layers: &mut Vec<Value>, symbols: &mut Vec<Value>, char_id: &str, key: &str,
                    boxes: &AnimationBoxData, total_frames: u32) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
@@ -2138,6 +2194,12 @@ fn push_box_layers(keyframes: &mut Vec<Value>, layers: &mut Vec<Value>, symbols:
         if box_kf_ids.is_empty() { continue; }
 
         let layer_id = uuid(char_id, &format!("proj_{}_box_layer_{}{}", key, inst_name, occ_key));
+        if !is_point && crate::box_map::recording() {
+            let at: Vec<Option<(u16, crate::box_map::Affine, u16)>> = (0..total_frames)
+                .map(|f| boxes.clip.map(|(clip, clip_at)| (clip, clip_at, boxes.sprite_frame_offset + f as u16))).collect();
+            let placed: BTreeMap<usize, &crate::sprite_parser::FrameBox> = active_frames.iter().map(|(f, b)| (*f, *b)).collect();
+            record_layer(&layer_id, inst_name, occurrence, [0.0, 0.0], &at, &|f| placed.get(&(f as usize)).copied());
+        }
         if is_point {
             layers.push(json!({
                 "$id": layer_id,

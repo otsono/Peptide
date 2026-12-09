@@ -47,6 +47,7 @@ const EDIT: &str = r#"package game {
 }
 "#;
 
+#[cfg(target_os = "macos")]
 const CASE: &str = r#"package {
     import game.*;
     public class Case {
@@ -68,16 +69,20 @@ fn a_class_the_block_has_takes_the_members_the_source_states() {
     assert_eq!(changed.replaced, vec!["game.Fighter.attack", "game.Fighter.NAME"]);
     assert_eq!(changed.added, vec!["game.Fighter.twice", "game.Fighter.made"]);
 
-    let Some(ran) = as3c::air::run_built(&["Case".to_string()], |harness| {
-        let (abc, _) = compile_into(abc, &[src("Case.as", CASE), harness]).map_err(|e| e.join("\n"))?;
-        Ok(ssf2_converter::abc_codec::write(&abc))
-    }) else {
-        eprintln!("skipped: no SSF2 app to run it in");
-        return;
-    };
-    let got = ran.expect("the movie ran").remove(0).expect("the case did not throw");
-    // (the constructor is still the package's: hp starts at 12; the static constant reads the new value)
-    assert_eq!(got, "attack 10 20|fighter base|new 2|made|heavy attack 10 20");
+    // the game's runtime only runs on macos; elsewhere the compile is checked and the run skipped
+    #[cfg(target_os = "macos")]
+    {
+        let Some(ran) = as3c::air::run_built(&["Case".to_string()], |harness| {
+            let (abc, _) = compile_into(abc, &[src("Case.as", CASE), harness]).map_err(|e| e.join("\n"))?;
+            Ok(ssf2_converter::abc_codec::write(&abc))
+        }) else {
+            eprintln!("skipped: no SSF2 app to run it in");
+            return;
+        };
+        let got = ran.expect("the movie ran").remove(0).expect("the case did not throw");
+        // (the constructor is still the package's: hp starts at 12; the static constant reads the new value)
+        assert_eq!(got, "attack 10 20|fighter base|new 2|made|heavy attack 10 20");
+    }
 }
 
 #[test]
@@ -152,8 +157,6 @@ fn what_cannot_go_in_is_refused_with_the_reason() {
         ("public function hp():int { return 1; }", "another kind of member"),
         ("public function get attack():String { return \"\"; }", "another kind of member"),
         ("public var attack:String;", "another kind of member"),
-        // what would need the class's own static initializer
-        ("public static var list:Array = [1];", "static fields or loose code"),
         // a constructor called as the package calls it
         ("public function Fighter(a:int) { super(); }", "constructor: the package's takes 0"),
         // a method a class under it has already

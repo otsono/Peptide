@@ -1,6 +1,7 @@
 //! every kind of member and every shape of code a file can put into a class a package already has,
 //! run on SSF2's own runtime. the package is compiled first, the edits into it, and then the code
 //! that uses them, as the game's own code would.
+#![cfg(target_os = "macos")]
 
 use as3c::{compile, compile_into, Source};
 
@@ -24,6 +25,7 @@ const SHIPPED: &[(&str, &str)] = &[
         private var _set:int = 0;
         public static const NAME:String = "old";
         private static var count:int = 0;
+        public static var table:Array = [1, 2];
         public function Fighter() { super("f"); hp = 12; }
         public static function make():Fighter { count++; return new Fighter(); }
         private function hit(n:int):void { hp -= n; }
@@ -64,6 +66,7 @@ const EDITS: &[(&str, &str)] = &[
     ("Fighter.as", r#"package game {
     public class Fighter extends Base {
         public static const NAME:String = "new";
+        public static var more:String = NAME + table.length;
         public var added:String;
         public function attack():String {
             hit(2);
@@ -136,6 +139,7 @@ const CASE: &str = r#"package {
             var b:Built = new Built(3);
             out.push(b.a + " " + b.b + " " + b.c.length);
             out.push(Helper.go());
+            out.push(Fighter.more + " " + Fighter.table);
             return out.join("|");
         }
     }
@@ -150,10 +154,10 @@ fn every_kind_of_member_goes_in_and_runs() {
     let mut replaced = changed.replaced.clone();
     replaced.sort();
     assert_eq!(replaced, ["Top.show", "game.Built.constructor", "game.Fighter.NAME", "game.Fighter.attack", "game.Fighter.hello",
-        "game.Fighter.hpSet", "game.Fighter.hpText", "game.Fighter.later", "game.Fighter.make", "game.Fighter.withOpts"]);
+        "game.Fighter.hpSet", "game.Fighter.hpText", "game.Fighter.later", "game.Fighter.make", "game.Fighter.static", "game.Fighter.withOpts"]);
     let mut added = changed.added.clone();
     added.sort();
-    assert_eq!(added, ["Top.more", "game.Built.c", "game.Fighter.added", "game.Fighter.extra", "game.Fighter.level", "game.Fighter.twice"]);
+    assert_eq!(added, ["Top.more", "game.Built.c", "game.Fighter.added", "game.Fighter.extra", "game.Fighter.level", "game.Fighter.more", "game.Fighter.twice"]);
     let mut classes = changed.classes.clone();
     classes.sort();
     assert_eq!(classes, ["TopFriend", "game.Helper"]);
@@ -168,7 +172,7 @@ fn every_kind_of_member_goes_in_and_runs() {
     let got = ran.expect("the movie ran").remove(0).expect("the case did not throw");
     let want = [
         "attack 10 10+20 11 boom 20", "new base prot:f 9 t", "new 2 t", "HP=10", "30", "new 3,7,0", "new 1,2,2", "new later 10",
-        "extra 5 new", "x", "heavy attack 10 10+20 11 boom 20", "4", "through heavy 9", "new s more", "friend new s more", "1 new5 2", "extra 5 new/new s more",
+        "extra 5 new", "x", "heavy attack 10 10+20 11 boom 20", "4", "through heavy 9", "new s more", "friend new s more", "1 new5 2", "extra 5 new/new s more", "new2 1,2",
     ];
     let got: Vec<&str> = got.split('|').collect();
     for (i, (g, w)) in got.iter().zip(want.iter()).enumerate() { assert_eq!(g, w, "part {i}"); }

@@ -37,10 +37,10 @@ const TAG_BASE: f64 = 1_099_511_627_776.0;
 
 /// where a number came from: block, body, the instruction's address, whether it pushed a bool
 #[derive(Clone, Copy, Debug)]
-struct Origin { body: usize, at: usize, boolean: bool }
+pub(crate) struct Origin { pub(crate) body: usize, pub(crate) at: usize, pub(crate) boolean: bool }
 
 /// each instruction of a body: (address, length)
-fn instructions(bc: &[u8]) -> Vec<(usize, usize)> {
+pub(crate) fn instructions(bc: &[u8]) -> Vec<(usize, usize)> {
     let mut out = Vec::new();
     let mut at = 0usize;
     while at < bc.len() {
@@ -66,7 +66,7 @@ fn instructions(bc: &[u8]) -> Vec<(usize, usize)> {
 }
 
 /// the block with every number its code pushes swapped for a tag, and where each tag came from
-fn tagged(abc: &AbcFile) -> (AbcFile, Vec<Origin>) {
+pub(crate) fn tagged(abc: &AbcFile) -> (AbcFile, Vec<Origin>) {
     let mut t = abc.clone();
     let mut origins = Vec::new();
     for (bi, body) in abc.method_bodies.iter().enumerate() {
@@ -89,7 +89,7 @@ fn tagged(abc: &AbcFile) -> (AbcFile, Vec<Origin>) {
     (t, origins)
 }
 
-fn write_u30(out: &mut Vec<u8>, mut v: u32) {
+pub(crate) fn write_u30(out: &mut Vec<u8>, mut v: u32) {
     loop {
         let b = (v & 0x7F) as u8;
         v >>= 7;
@@ -99,7 +99,7 @@ fn write_u30(out: &mut Vec<u8>, mut v: u32) {
 }
 
 /// the origin a read value carries, and whether the reader negated it on the way
-fn origin_of(v: f64, origins: &[Origin]) -> Option<(Origin, bool)> {
+pub(crate) fn origin_of(v: f64, origins: &[Origin]) -> Option<(Origin, bool)> {
     let (k, negated) = if v >= TAG_BASE { (v - TAG_BASE, false) } else if v <= -TAG_BASE { (-v - TAG_BASE, true) } else { return None };
     (k.fract() == 0.0).then(|| origins.get(k as usize).map(|o| (*o, negated))).flatten()
 }
@@ -126,8 +126,156 @@ fn read(abc: &AbcFile, fighter: &str) -> Declared {
     Declared { stats, attacks, projectiles }
 }
 
+const OP_NEWOBJECT: u8 = 0x55;
+const OP_PUSHSTRING: u8 = 0x2C;
+
+/// a stat put into the object the package states its stats in
+struct Added {
+    body: usize,
+    /// the stat it goes after (the instruction pushing that stat's number) and the object made
+    /// with it (the instruction making it, and how many pairs it was made with)
+    beside: usize,
+    made: usize,
+    pairs: u32,
+    key: String,
+    value: f64,
+}
+
+impl Added {
+    /// the two instructions as they become in `abc`: the stat's number, then the new stat's name
+    /// and number; the object made with one more pair
+    fn code(&self, abc: &mut crate::abc_codec::Abc) -> (Vec<u8>, Vec<u8>) {
+        let code = &abc.bodies[self.body].code;
+        let len = instructions(code).into_iter().find(|(a, _)| *a == self.beside).map(|x| x.1).unwrap_or(0);
+        let mut beside = code[self.beside..self.beside + len].to_vec();
+        let name = abc.intern_string(&self.key);
+        beside.push(OP_PUSHSTRING);
+        write_u30(&mut beside, name);
+        beside.extend(encode(self.value, false, &mut abc.doubles));
+        let mut made = vec![OP_NEWOBJECT];
+        write_u30(&mut made, self.pairs + 1);
+        (beside, made)
+    }
+}
+
+/// a stat the package does not state, put into the object its stats are stated in: the stat's
+/// name and number pushed after one of its stats stated as a plain number, and the object made with
+/// one more pair. which object that is, is asked of the reader: each one made after that stat is
+/// tried until the new stat reads as `v` and nothing else moved.
+#[allow(clippy::too_many_arguments)]
+fn added(block: &crate::abc_codec::Abc, fighter: &str, path: &str, v: f64, now: &BTreeMap<String, f64>, tags: &BTreeMap<String, f64>, origins: &[Origin], taken: &[(usize, usize)]) -> Option<Added> {
+    const TRIES: usize = 8;
+    let key = path.strip_prefix("stats.")?;
+    let beside = now.keys().filter(|p| p.starts_with("stats.")).find_map(|p| {
+        let (o, negated) = origin_of(*tags.get(p)?, origins)?;
+        (!negated && !o.boolean && !taken.contains(&(o.body, o.at))).then_some(o)
+    })?;
+    let code = &block.bodies.get(beside.body)?.code;
+    for (at, _) in instructions(code).into_iter().filter(|(a, _)| *a > beside.at && code[*a] == OP_NEWOBJECT).take(TRIES) {
+        if taken.contains(&(beside.body, at)) { continue; }
+        let mut p = at + 1;
+        let pairs = disasm::u30(code, &mut p);
+        let a = Added { body: beside.body, beside: beside.at, made: at, pairs, key: key.to_string(), value: v };
+        let mut t = block.clone();
+        let (b, m) = a.code(&mut t);
+        let body = &mut t.bodies[a.body];
+        body.code = rewrite(&body.code, &mut body.exceptions, &BTreeMap::from([(a.beside, b), (a.made, m)]));
+        body.max_stack += 2;
+        let Ok(lossy) = abc_parser::parse(&crate::abc_codec::write(&t)) else { continue };
+        let got = numbers(&read(&lossy, fighter));
+        let right = got.get(path).is_some_and(|g| g.to_bits() == v.to_bits())
+            && got.len() == now.len() + 1
+            && now.iter().all(|(p, x)| got.get(p).is_some_and(|g| g.to_bits() == x.to_bits()));
+        if right { return Some(a); }
+    }
+    None
+}
+
+/// the number the instruction at `o` pushes
+fn pushed(abc: &AbcFile, o: &Origin) -> Option<f64> {
+    let bc = &abc.method_bodies.get(o.body)?.bytecode;
+    let mut p = o.at + 1;
+    Some(match *bc.get(o.at)? {
+        OP_PUSHBYTE => *bc.get(p)? as i8 as f64,
+        OP_PUSHSHORT => disasm::u30(bc, &mut p) as u16 as i16 as f64,
+        OP_PUSHINT => *abc.ints.get(disasm::u30(bc, &mut p) as usize)? as f64,
+        OP_PUSHUINT => *abc.uints.get(disasm::u30(bc, &mut p) as usize)? as f64,
+        OP_PUSHDOUBLE => *abc.doubles.get(disasm::u30(bc, &mut p) as usize)?,
+        _ => return None,
+    })
+}
+
+/// the block with the instructions at `set` pushing other numbers
+fn probed(abc: &AbcFile, set: &BTreeMap<usize, f64>, origins: &[Origin]) -> AbcFile {
+    let mut t = abc.clone();
+    let mut by_body: BTreeMap<usize, BTreeMap<usize, f64>> = BTreeMap::new();
+    for (k, v) in set { by_body.entry(origins[*k].body).or_default().insert(origins[*k].at, *v); }
+    for (bi, at) in by_body {
+        let bc = &abc.method_bodies[bi].bytecode;
+        let mut out = Vec::with_capacity(bc.len() + 16);
+        for (a, len) in instructions(bc) {
+            match at.get(&a) {
+                Some(v) => { out.push(OP_PUSHDOUBLE); write_u30(&mut out, t.doubles.len() as u32); t.doubles.push(*v); }
+                None => out.extend_from_slice(&bc[a..a + len]),
+            }
+        }
+        t.method_bodies[bi].bytecode = out;
+    }
+    t
+}
+
+/// a number near `v` that is not `v`
+fn nudged(v: f64) -> f64 { v * 1.375 + 0.6875 }
+
+/// the one instruction a value the package works out from others can be set through, and the
+/// number it has to push for the value to read as `want`: the reader is asked which numbers move
+/// the value (halving the set each time), and one that moves it and nothing else is solved for.
+/// none when no single number does that, or none reads back as `want`.
+fn solve(abc: &AbcFile, fighter: &str, path: &str, want: f64, now: &BTreeMap<String, f64>, origins: &[Origin]) -> Option<(usize, f64)> {
+    const MOST: usize = 8;
+    let was = *now.get(path)?;
+    let base: Vec<Option<f64>> = origins.iter().map(|o| if o.boolean { None } else { pushed(abc, o) }).collect();
+    let read_with = |set: &BTreeMap<usize, f64>| numbers(&read(&probed(abc, set, origins), fighter));
+    let moves = |ks: &[usize]| {
+        let set: BTreeMap<usize, f64> = ks.iter().filter_map(|k| base[*k].map(|b| (*k, nudged(b)))).collect();
+        read_with(&set).get(path).is_none_or(|v| v.to_bits() != was.to_bits())
+    };
+    let all: Vec<usize> = (0..origins.len()).filter(|k| base[*k].is_some()).collect();
+    let mut found = vec![];
+    let mut work = vec![all];
+    while let Some(ks) = work.pop() {
+        if found.len() >= MOST || ks.is_empty() || !moves(&ks) { continue; }
+        if ks.len() == 1 { found.push(ks[0]); continue; }
+        let (a, b) = ks.split_at(ks.len() / 2);
+        work.push(b.to_vec());
+        work.push(a.to_vec());
+    }
+    for k in found {
+        let x0 = base[k]?;
+        let at = |x: f64| read_with(&BTreeMap::from([(k, x)]));
+        let x1 = nudged(x0);
+        let first = at(x1);
+        // (it has to move this value and leave every other one as it was)
+        if first.iter().any(|(p, v)| p != path && now.get(p).is_none_or(|n| n.to_bits() != v.to_bits())) { continue; }
+        let (mut a, mut fa, mut b) = (x0, was, x1);
+        let Some(mut fb) = first.get(path).copied() else { continue };
+        for _ in 0..6 {
+            if fb == fa || !fb.is_finite() { break; }
+            let x = b + (want - fb) * (b - a) / (fb - fa);
+            let got = at(x);
+            let Some(fx) = got.get(path).copied() else { break };
+            if fx.to_bits() == want.to_bits() || (fx - want).abs() <= want.abs() * 1e-12 {
+                if got.iter().all(|(p, v)| p == path || now.get(p).is_some_and(|n| n.to_bits() == v.to_bits())) { return Some((k, x)); }
+                break;
+            }
+            (a, fa, b, fb) = (b, fb, x, fx);
+        }
+    }
+    None
+}
+
 /// the instruction that pushes `v`
-fn encode(v: f64, boolean: bool, doubles: &mut Vec<f64>) -> Vec<u8> {
+pub(crate) fn encode(v: f64, boolean: bool, doubles: &mut Vec<f64>) -> Vec<u8> {
     if boolean { return vec![if v != 0.0 { OP_PUSHTRUE } else { OP_PUSHFALSE }]; }
     if v.fract() == 0.0 && (-128.0..=127.0).contains(&v) && !(v == 0.0 && v.is_sign_negative()) {
         return vec![OP_PUSHBYTE, v as i8 as u8];
@@ -143,7 +291,7 @@ fn encode(v: f64, boolean: bool, doubles: &mut Vec<f64>) -> Vec<u8> {
 }
 
 /// a body's code with some instructions replaced, its branches and handlers moved to match
-fn rewrite(code: &[u8], exceptions: &mut [crate::abc_codec::Exception], edits: &BTreeMap<usize, Vec<u8>>) -> Vec<u8> {
+pub(crate) fn rewrite(code: &[u8], exceptions: &mut [crate::abc_codec::Exception], edits: &BTreeMap<usize, Vec<u8>>) -> Vec<u8> {
     let list = instructions(code);
     // where each old address lands
     let mut shift: Vec<(usize, i64)> = Vec::new();
@@ -209,23 +357,51 @@ pub fn write_into(swf: &[u8], fighter: &str, want: &Declared) -> anyhow::Result<
             let (t, origins) = tagged(&lossy);
             let tags = numbers(&read(&t, fighter));
             let mut edits: BTreeMap<usize, BTreeMap<usize, (f64, bool)>> = BTreeMap::new();
+            let mut new_stats: Vec<Added> = vec![];
+            let block = blocks.block(bi).clone();
             for (path, v) in differ {
+                // (a stat the package does not state: put into its stats beside one it states)
+                if !now.contains_key(path) && path.starts_with("stats.") {
+                    let taken: Vec<(usize, usize)> = edits.iter().flat_map(|(b, m)| m.keys().map(|a| (*b, *a)))
+                        .chain(new_stats.iter().flat_map(|a| [(a.body, a.beside), (a.body, a.made)])).collect();
+                    match added(&block, fighter, path, v, &now, &tags, &origins, &taken) {
+                        Some(a) => { new_stats.push(a); written.changed.push(path.clone()); }
+                        None => written.not_written.push(path.clone()),
+                    }
+                    continue;
+                }
                 // (a flag the reader keeps as a flag is a number once tagged)
                 let tag = tags.get(path).or_else(|| tags.get(&path.replacen(".flags.", ".stats.", 1)));
                 match tag.and_then(|t| origin_of(*t, &origins)) {
                     Some((o, negated)) => { edits.entry(o.body).or_default().insert(o.at, (if negated { -v } else { v }, o.boolean)); written.changed.push(path.clone()); }
-                    None => written.not_written.push(path.clone()),
+                    // (one the package works out from others: set through the number it comes from)
+                    None => match solve(&lossy, fighter, path, v, &now, &origins) {
+                        Some((k, x)) if !edits.get(&origins[k].body).is_some_and(|e| e.contains_key(&origins[k].at)) => {
+                            edits.entry(origins[k].body).or_default().insert(origins[k].at, (x, false));
+                            written.changed.push(path.clone());
+                        }
+                        _ => written.not_written.push(path.clone()),
+                    },
                 }
             }
-            if edits.is_empty() { break; }
+            if edits.is_empty() && new_stats.is_empty() { break; }
             let abc = blocks.block_mut(bi);
-            for (body, at) in edits {
+            let bodies: std::collections::BTreeSet<usize> = edits.keys().copied().chain(new_stats.iter().map(|a| a.body)).collect();
+            for body in bodies {
                 let mut doubles = std::mem::take(&mut abc.doubles);
-                let code: BTreeMap<usize, Vec<u8>> = at.into_iter().map(|(a, (v, b))| (a, encode(v, b, &mut doubles))).collect();
+                let mut code: BTreeMap<usize, Vec<u8>> = edits.remove(&body).unwrap_or_default().into_iter().map(|(a, (v, b))| (a, encode(v, b, &mut doubles))).collect();
                 abc.doubles = doubles;
+                let mut more = 0;
+                for a in new_stats.iter().filter(|a| a.body == body) {
+                    let (beside, made) = a.code(abc);
+                    code.insert(a.beside, beside);
+                    code.insert(a.made, made);
+                    more += 2;
+                }
                 let b = &mut abc.bodies[body];
                 let new = rewrite(&b.code, &mut b.exceptions, &code);
                 b.code = new;
+                b.max_stack += more;
             }
             break;
         }
@@ -280,6 +456,96 @@ pub fn box_changes(old: &[u8], new: &[u8], fighter: &str) -> anyhow::Result<Opti
         out.push(BoxChange { attacks: names.clone(), box_key: if n == 0 { "attackBox".to_string() } else { format!("attackBox{}", n + 1) }, field: field.to_string(), was, now: *now });
     }
     Ok(Some(out))
+}
+
+const OP_JUMP: u8 = 0x10;
+const OP_PUSHWITH: u8 = 0x1C;
+const OP_POPSCOPE: u8 = 0x1D;
+const OP_PUSHSCOPE: u8 = 0x30;
+const OP_GETLOCAL0: u8 = 0xD0;
+const OP_RETURNVOID: u8 = 0x47;
+const OP_RETURNVALUE: u8 = 0x48;
+const OP_THROW: u8 = 0x03;
+
+/// how many scopes `body` has pushed of its own at each instruction it reaches, by address
+fn scope_depths(code: &[u8], exceptions: &[crate::abc_codec::Exception]) -> Option<BTreeMap<usize, u32>> {
+    let list: BTreeMap<usize, usize> = instructions(code).into_iter().collect();
+    let mut depth: BTreeMap<usize, u32> = BTreeMap::new();
+    let mut work: Vec<(usize, u32)> = vec![(0, 0)];
+    // (a handler starts with none of the body's own)
+    work.extend(exceptions.iter().map(|e| (e.target as usize, 0)));
+    while let Some((at, d)) = work.pop() {
+        let Some(&len) = list.get(&at) else { continue };
+        match depth.get(&at) {
+            Some(&had) if had == d => continue,
+            Some(_) => return None,
+            None => { depth.insert(at, d); }
+        }
+        let code_op = code[at];
+        let after = match code_op {
+            OP_PUSHSCOPE | OP_PUSHWITH => d + 1,
+            OP_POPSCOPE => d.checked_sub(1)?,
+            _ => d,
+        };
+        let next = at + len;
+        match disasm::op(code_op).map(|o| o.1) {
+            Some(Ops::Branch) => {
+                let mut p = at + 1;
+                let off = disasm::s24(code, &mut p) as i64;
+                work.push(((next as i64 + off) as usize, after));
+                if code_op != OP_JUMP { work.push((next, after)); }
+            }
+            Some(Ops::Switch) => {
+                let mut p = at + 1;
+                work.push(((at as i64 + disasm::s24(code, &mut p) as i64) as usize, after));
+                let n = disasm::u30(code, &mut p);
+                for _ in 0..=n { work.push(((at as i64 + disasm::s24(code, &mut p) as i64) as usize, after)); }
+            }
+            _ if matches!(code_op, OP_RETURNVOID | OP_RETURNVALUE | OP_THROW) => {}
+            _ => work.push((next, after)),
+        }
+    }
+    Some(depth)
+}
+
+/// one body that runs `first` and then `then`, both of one method (a class's own initializer and
+/// one compiled for it): every return of `first` goes on to `then`, which takes the scope `first`
+/// pushed in place of its own. none when `first` does not return the way `then` starts: with its
+/// one own scope, the method's receiver.
+pub fn run_after(first: &crate::abc_codec::MethodBody, then: &crate::abc_codec::MethodBody) -> Option<crate::abc_codec::MethodBody> {
+    let opens = [OP_GETLOCAL0, OP_PUSHSCOPE];
+    if !first.code.starts_with(&opens) || !then.code.starts_with(&opens) { return None; }
+    let depths = scope_depths(&first.code, &first.exceptions)?;
+    let list = instructions(&first.code);
+    let returns: Vec<usize> = list.iter().filter(|(at, _)| first.code[*at] == OP_RETURNVOID && depths.contains_key(at)).map(|x| x.0).collect();
+    if returns.iter().any(|at| depths[at] != 1) { return None; }
+    // a return grows from one byte to a jump's four: where each lands, and where `then` starts
+    let grown = 3;
+    let end = first.code.len() + grown * returns.len();
+    let mut edits: BTreeMap<usize, Vec<u8>> = BTreeMap::new();
+    for (k, at) in returns.iter().enumerate() {
+        let lands = at + grown * k;
+        let off = end as i64 - (lands + 4) as i64;
+        let v = off as i32;
+        edits.insert(*at, vec![OP_JUMP, (v & 0xFF) as u8, ((v >> 8) & 0xFF) as u8, ((v >> 16) & 0xFF) as u8]);
+    }
+    let mut exceptions = first.exceptions.clone();
+    let mut code = rewrite(&first.code, &mut exceptions, &edits);
+    debug_assert_eq!(code.len(), end);
+    let tail = &then.code[opens.len()..];
+    let base = (end - opens.len()) as u32;
+    code.extend_from_slice(tail);
+    exceptions.extend(then.exceptions.iter().map(|e| crate::abc_codec::Exception { from: e.from + base, to: e.to + base, target: e.target + base, ..e.clone() }));
+    Some(crate::abc_codec::MethodBody {
+        method: first.method,
+        max_stack: first.max_stack.max(then.max_stack),
+        local_count: first.local_count.max(then.local_count),
+        init_scope_depth: first.init_scope_depth,
+        max_scope_depth: first.max_scope_depth.max(first.init_scope_depth + (then.max_scope_depth - then.init_scope_depth)),
+        code,
+        exceptions,
+        traits: first.traits.clone(),
+    })
 }
 
 #[cfg(test)]
