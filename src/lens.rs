@@ -206,6 +206,7 @@ mod mac {
 
 /// a probe's picture of the window: the game's frame where it lies under the page, the page over it, on the window's
 /// own colour where neither paints, written to `path` as a PNG. `game` is a crop as `game_view::crop` gives it.
+#[cfg(target_os = "macos")]
 pub fn probe_png(path: &std::path::Path, w: u32, h: u32, page: &[u8], game: Option<(u32, u32, Vec<u8>, (f64, f64, f64, f64))>) -> std::io::Result<()> {
     const BACK: [u8; 3] = [38, 38, 36];
     let mut out = vec![0u8; (w * h * 4) as usize];
