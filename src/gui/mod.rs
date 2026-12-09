@@ -721,8 +721,9 @@ pub fn launch() -> std::io::Result<()> {
                 crate::game_view::hide();
                 crate::trail_engine::live_pause(false);
                 crate::trail_engine::live_stop();
-                // (a game left running here would be a window on the desktop)
-                #[cfg(windows)]
+                // (Live's games end with the app: left running they would play on unseen, sound and all. the window goes
+                // first, since a game takes a moment to end)
+                window.set_visible(false);
                 crate::trail_engine::end_games();
                 panes.clear();
                 if let Some(mut c) = cleanup.lock().ok().and_then(|mut g| g.take()) {
@@ -736,8 +737,9 @@ pub fn launch() -> std::io::Result<()> {
                 crate::game_view::hide();
                 crate::trail_engine::live_pause(false);
                 crate::trail_engine::live_stop();
-                // (a game left running here would be a window on the desktop)
-                #[cfg(windows)]
+                // (Live's games end with the app: left running they would play on unseen, sound and all. the window goes
+                // first, since a game takes a moment to end)
+                window.set_visible(false);
                 crate::trail_engine::end_games();
                 panes.clear();
                 if let Some(mut c) = cleanup.lock().ok().and_then(|mut g| g.take()) {
