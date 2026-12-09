@@ -31,6 +31,10 @@ const REDO: isize = 1004;
 const PROJECT: isize = 1005;
 const SETUP: isize = 1006;
 const INJECTIONS: isize = 1007;
+const OPEN: isize = 1008;
+const NEW: isize = 1009;
+const PUBLISH: isize = 1010;
+const RELOAD: isize = 1011;
 
 define_class!(
     // SAFETY: NSObject has no subclassing requirements, and Target does not implement Drop.
@@ -44,7 +48,7 @@ define_class!(
         fn pick(&self, sender: &NSMenuItem) {
             let tag = sender.tag();
             let id = if tag == RESET { Some("reset".to_string()) } else if tag == SAVE { Some("save".to_string()) } else if tag == EXPORT { Some("export".to_string()) }
-                else if tag == PROJECT { Some("project".to_string()) } else if tag == SETUP { Some("setup".to_string()) } else if tag == INJECTIONS { Some("injections".to_string()) } else if tag == UNDO { Some("undo".to_string()) } else if tag == REDO { Some("redo".to_string()) } else { VIEW.with(|v| v.borrow().as_ref().and_then(|(_, _, ids)| ids.get(tag as usize).cloned())) };
+                else if tag == PROJECT { Some("project".to_string()) } else if tag == SETUP { Some("setup".to_string()) } else if tag == INJECTIONS { Some("injections".to_string()) } else if tag == OPEN { Some("open".to_string()) } else if tag == NEW { Some("new".to_string()) } else if tag == PUBLISH { Some("publish".to_string()) } else if tag == RELOAD { Some("reload".to_string()) } else if tag == UNDO { Some("undo".to_string()) } else if tag == REDO { Some("redo".to_string()) } else { VIEW.with(|v| v.borrow().as_ref().and_then(|(_, _, ids)| ids.get(tag as usize).cloned())) };
             if let Some(id) = id { SEND.with(|s| { if let Some(send) = s.borrow().as_ref() { send(id); } }); }
         }
     }
@@ -88,7 +92,23 @@ pub fn install(send: impl Fn(String) + 'static) {
     app.addItem(&NSMenuItem::separatorItem(mtm));
     app.addItem(&item(mtm, "Hide Peptide", Some(sel!(hide:)), "h"));
     let file = submenu(mtm, &bar, "File");
-    for (title, key, tag) in [("Save", "s", SAVE), ("Export", "e", EXPORT), ("Project Settings", "", PROJECT)] {
+    for (title, key, tag) in [("New Project…", "n", NEW), ("Open Project…", "o", OPEN)] {
+        let it = item(mtm, title, Some(sel!(pick:)), key);
+        // SAFETY: the target is kept alive in VIEW below and answers `pick:`.
+        unsafe { it.setTarget(Some(target_obj)) };
+        it.setTag(tag);
+        file.addItem(&it);
+    }
+    file.addItem(&NSMenuItem::separatorItem(mtm));
+    for (title, key, tag) in [("Save", "s", SAVE), ("Export", "e", EXPORT), ("Publish", "", PUBLISH)] {
+        let it = item(mtm, title, Some(sel!(pick:)), key);
+        // SAFETY: the target is kept alive in VIEW below and answers `pick:`.
+        unsafe { it.setTarget(Some(target_obj)) };
+        it.setTag(tag);
+        file.addItem(&it);
+    }
+    file.addItem(&NSMenuItem::separatorItem(mtm));
+    for (title, key, tag) in [("Reload", "", RELOAD), ("Project Settings", "", PROJECT)] {
         let it = item(mtm, title, Some(sel!(pick:)), key);
         // SAFETY: the target is kept alive in VIEW below and answers `pick:`.
         unsafe { it.setTarget(Some(target_obj)) };

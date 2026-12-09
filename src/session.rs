@@ -315,7 +315,10 @@ pub fn adopt_pairing(p: &Pairing, spawn: Option<&str>, args: &[String], tell: &s
 pub fn end_pairing(p: &Pairing) {
     // (a game held still is let go first: a stopped process answers nothing, not even being asked to end)
     if let Some(e) = p.engine_pid { crate::platform::hold_process(e, false); }
-    let _ = std::fs::write(p.dir.join("control"), b"exit\n");
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(p.dir.join("control")) {
+        use std::io::Write;
+        let _ = f.write_all(b"exit\n");
+    }
     for _ in 0..40 {
         if !pid_alive(p.pid) { break; }
         std::thread::sleep(std::time::Duration::from_millis(100));

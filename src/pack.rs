@@ -41,22 +41,32 @@ publish folder the project names (or only to the --out dirs when given, or only 
             // the game's own custom folder for this project is a publish folder whether or
             // not the project lists it yet
             let stem = project.file_name().and_then(|s| s.to_str()).unwrap_or("").trim_end_matches(".fraytools").to_string();
-            let root = arg_val(args, "--fraymakers-root").map(PathBuf::from).unwrap_or_else(crate::platform::fraymakers_root_or_default);
-            let custom = root.join("custom").join(&stem);
-            ensure_publish_folder(&project, &project_dir, &custom);
+            let root = arg_val(args, "--fraymakers-root")
+                .map(PathBuf::from)
+                .or_else(|| crate::config::Config::load().fraymakers_root())
+                .filter(|p| p.is_dir());
+            if let Some(root) = root {
+                let custom = root.join("custom").join(&stem);
+                ensure_publish_folder(&project, &project_dir, &custom);
+            }
             let proj: Value = serde_json::from_str(&std::fs::read_to_string(&project)?)?;
             proj["publishFolders"].as_array().map(|a| a.iter()
                 .filter_map(|f| f["path"].as_str().map(|p| project_dir.join(p))).collect()).unwrap_or_default()
         }
     };
-    if outs.is_empty() && test_root.is_none() { bail!("pack: the project names no publish folder and no --out was given"); }
+    if outs.is_empty() && test_root.is_none() {
+        bail!("pack: no publish folder configured and Fraymakers install not found (set Fraymakers path in Settings)");
+    }
 
     let built = fra_pack::build(&read_library(&lib)?)?;
+    if built.name.is_empty() || built.name.contains('/') || built.name.contains('\\') || built.name.contains("..") {
+        bail!("pack: invalid resourceId {:?}", built.name);
+    }
     let outs = match &test_root { Some(root) => vec![root.join(&built.name)], None => outs };
     for dir in outs {
         std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
         let path = dir.join(format!("{}.fra", built.name));
-        std::fs::write(&path, &built.bytes).with_context(|| format!("writing {}", path.display()))?;
+        crate::platform::write_atomic(&path, &built.bytes).with_context(|| format!("writing {}", path.display()))?;
         println!("{}", path.display());
     }
     for w in &built.warnings { eprintln!("pack: warning: {w}"); }
@@ -160,7 +170,9 @@ fn ensure_publish_folder(project_file: &Path, project_dir: &Path, folder: &Path)
                 if p == rel { return; } // already correct
                 f["path"] = json!(rel); // self-heal a stale absolute/wrong entry
                 proj["publishFolders"] = Value::Array(folders);
-                let _ = std::fs::write(project_file, serde_json::to_string_pretty(&proj).unwrap_or_default());
+                if let Ok(s) = serde_json::to_string_pretty(&proj) {
+                    let _ = crate::platform::write_atomic(project_file, s);
+                }
                 eprintln!("normalized Fraymakers publish folder to relative: {rel}");
                 return;
             }
@@ -168,7 +180,9 @@ fn ensure_publish_folder(project_file: &Path, project_dir: &Path, folder: &Path)
     }
     folders.push(json!({ "id": "fraymakers0", "path": rel }));
     proj["publishFolders"] = Value::Array(folders);
-    let _ = std::fs::write(project_file, serde_json::to_string_pretty(&proj).unwrap_or_default());
+    if let Ok(s) = serde_json::to_string_pretty(&proj) {
+        let _ = crate::platform::write_atomic(project_file, s);
+    }
     eprintln!("added Fraymakers publish folder: {rel}");
 }
 
@@ -181,10 +195,13 @@ fn pathdiff_relative(from: &Path, to: &Path) -> String {
     let tc: Vec<_> = to.components().collect();
     let mut i = 0;
     while i < fc.len() && i < tc.len() && fc[i] == tc[i] { i += 1; }
+    if i == 0 {
+        return to.to_string_lossy().replace('\\', "/");
+    }
     let mut rel = PathBuf::new();
     for _ in i..fc.len() { rel.push(".."); }
     for c in &tc[i..] { rel.push(c.as_os_str()); }
-    let s = rel.to_string_lossy().to_string();
+    let s = rel.to_string_lossy().replace('\\', "/");
     if s.is_empty() { ".".into() } else { s }
 }
 
@@ -254,5 +271,13 @@ mod tests {
         let x = |h: &Value| h["entities"][0]["animations"][0]["layers"][0]["keyframes"][0]["symbol"]["data"][0].as_f64().unwrap();
         assert_eq!((script(&first), x(&first), first_px), ("// first".to_string(), 3.0, [0, 0, 255, 255]));
         assert_eq!((script(&second), x(&second), second_px), ("// edited".to_string(), 30.0, [255, 0, 0, 255]));
+    }
+
+    #[test]
+    fn pathdiff_relative_handles_normal_and_disjoint_roots() {
+        assert_eq!(pathdiff_relative(Path::new("/a/b/proj"), Path::new("/a/b/proj/build")), "build");
+        assert_eq!(pathdiff_relative(Path::new("/a/b/c"), Path::new("/a/x/y")), "../../x/y");
+        // No common prefix (e.g. disjoint drives on Windows or disjoint uncanonicalized roots)
+        assert_eq!(pathdiff_relative(Path::new("no_such_a/proj"), Path::new("no_such_b/custom/mario")), "no_such_b/custom/mario");
     }
 }

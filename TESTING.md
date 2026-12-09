@@ -260,7 +260,7 @@ $EDITOR src/<...>.rs
 # 2. Rebuild + regenerate the target character
 cargo build --release
 ./build/release/peptide convert ../ssf2-ssfs/<id>.ssf
-#    → ./characters/<id>/   (⚠ verify it is FRESH — see §6 stale-output trap)
+#    → ./characters/<id>/   (⚠ verify it is FRESH -- see §6 stale-output trap)
 
 # 3. Publish to .fra → lands in Fraymakers' custom/<id>/ (built in-process)
 ./build/release/peptide pack \

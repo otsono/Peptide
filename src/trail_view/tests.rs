@@ -1,0 +1,546 @@
+use super::*;
+use super::library::*;
+use super::save::*;
+
+
+#[test]
+fn a_gif_comes_in_as_its_frames_each_with_how_long_it_shows() {
+    use image::{Delay, Frame, RgbaImage};
+    let dir = std::env::temp_dir().join(format!("peptide-gif-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("library")).unwrap();
+    std::fs::write(dir.join("p.fraytools"), "{}").unwrap();
+    // three frames of 4 by 2: shown 100 ms, 50 ms and 200 ms
+    let gif = dir.join("spark.gif");
+    {
+        let mut enc = image::codecs::gif::GifEncoder::new(std::fs::File::create(&gif).unwrap());
+        for (i, ms) in [100u32, 50, 200].iter().enumerate() {
+            let img = RgbaImage::from_pixel(4, 2, image::Rgba([i as u8 * 80, 0, 0, 255]));
+            enc.encode_frame(Frame::from_parts(img, 0, 0, Delay::from_numer_denom_ms(*ms, 1))).unwrap();
+        }
+    }
+    let said = library_op(&dir.join("p.fraytools"), &json!({ "op": "import", "into": "library", "files": [gif.display().to_string()] })).unwrap();
+    assert!(said.contains('3'), "{said}");
+    let rel: Vec<String> = (0..3).map(|i| format!("library/sprites/spark/spark_{i:02}.png")).collect();
+    for r in &rel { assert!(dir.join(r).is_file(), "{r}"); }
+    let placed: Value = serde_json::from_str(&place_json(&dir.join("p.fraytools"), &rel).unwrap()).unwrap();
+    let frames: Vec<u64> = placed.as_array().unwrap().iter().map(|p| p["frames"].as_u64().unwrap()).collect();
+    // 100 ms is 6 of the game's frames, 50 is 3, 200 is 12; each has a guid of its own
+    assert_eq!(frames, vec![6, 3, 12]);
+    let guids: std::collections::HashSet<&str> = placed.as_array().unwrap().iter().map(|p| p["guid"].as_str().unwrap()).collect();
+    assert_eq!(guids.len(), 3);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn files_brought_into_the_library_go_by_kind_with_ids_of_their_own() {
+    let dir = std::env::temp_dir().join(format!("peptide-import-{}", std::process::id()));
+    let out = dir.join("outside");
+    std::fs::create_dir_all(dir.join("library").join("audio").join("zelda")).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    std::fs::write(dir.join("p.fraytools"), "{}").unwrap();
+    // a sound already there, with the id "jump"
+    std::fs::write(dir.join("library/audio/zelda/jump.wav"), b"RIFF").unwrap();
+    std::fs::write(dir.join("library/audio/zelda/jump.wav.meta"), r#"{"id":"jump","guid":"g1"}"#).unwrap();
+    std::fs::write(out.join("jump.wav"), b"RIFF").unwrap();
+    std::fs::write(out.join("spark.png"), b"PNG").unwrap();
+    let files = json!([out.join("jump.wav").display().to_string(), out.join("spark.png").display().to_string()]);
+    library_op(&dir.join("p.fraytools"), &json!({ "op": "import", "into": "library", "files": files })).unwrap();
+    let id = |p: &str| -> String { serde_json::from_str::<Value>(&std::fs::read_to_string(dir.join(format!("{p}.meta"))).unwrap()).unwrap()["id"].as_str().unwrap().to_string() };
+    // each went to the folder of its kind, and the second jump has an id of its own
+    assert_eq!(id("library/audio/jump.wav"), "audio_jump");
+    // (a picture is known by its guid, as the editor has it: its id stays blank)
+    assert_eq!(id("library/sprites/spark.png"), "");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_sound_in_the_library_comes_with_its_shape_and_length() {
+    // a project holding a half-second 1 kHz tone at 22050 Hz, mono
+    let dir = std::env::temp_dir().join(format!("peptide-sound-{}", std::process::id()));
+    let audio = dir.join("library").join("audio");
+    std::fs::create_dir_all(&audio).unwrap();
+    std::fs::write(dir.join("p.fraytools"), "{}").unwrap();
+    let rate = 22050u32;
+    let samples: Vec<i16> = (0..rate / 2).map(|i| ((i as f32 * 2.0 * std::f32::consts::PI * 1000.0 / rate as f32).sin() * 16000.0) as i16).collect();
+    let data = samples.len() * 2;
+    let mut w = Vec::new();
+    w.extend_from_slice(b"RIFF"); w.extend_from_slice(&((36 + data) as u32).to_le_bytes()); w.extend_from_slice(b"WAVEfmt ");
+    w.extend_from_slice(&16u32.to_le_bytes()); w.extend_from_slice(&1u16.to_le_bytes()); w.extend_from_slice(&1u16.to_le_bytes());
+    w.extend_from_slice(&rate.to_le_bytes()); w.extend_from_slice(&(rate * 2).to_le_bytes()); w.extend_from_slice(&2u16.to_le_bytes()); w.extend_from_slice(&16u16.to_le_bytes());
+    w.extend_from_slice(b"data"); w.extend_from_slice(&(data as u32).to_le_bytes());
+    for s in &samples { w.extend_from_slice(&s.to_le_bytes()); }
+    std::fs::write(audio.join("tone.wav"), &w).unwrap();
+    let out: Value = serde_json::from_str(&file_json(&dir.join("p.fraytools"), "library/audio/tone.wav").unwrap()).unwrap();
+    std::fs::remove_dir_all(&dir).ok();
+    let sound = &out["sound"];
+    assert!((sound["seconds"].as_f64().unwrap() - 0.5).abs() < 0.01, "{sound}");
+    assert_eq!(sound["rate"], 22050);
+    assert_eq!(sound["channels"], 1);
+    let peaks = sound["peaks"].as_array().unwrap();
+    assert_eq!(peaks.len(), SOUND_PEAKS * 2);
+    // a steady tone at about half of full scale: that is its loudest and quietest, and no column is flat
+    let v: Vec<f64> = peaks.iter().map(|p| p.as_f64().unwrap()).collect();
+    let (lo, hi) = (v.iter().cloned().fold(1.0, f64::min), v.iter().cloned().fold(-1.0, f64::max));
+    assert!((hi - 0.488).abs() < 0.02 && (lo + 0.488).abs() < 0.02, "{lo} {hi}");
+    assert!(v.chunks(2).all(|p| p[1] - p[0] > 0.1));
+    // a WAV plays as it is: no plain copy is made of it
+    assert!(out["play"].is_null() && out["url"].as_str().unwrap().starts_with("data:audio/wav"));
+}
+
+#[test]
+fn a_tween_is_worked_out_as_the_packer_writes_it() {
+    let entity = json!({
+        "animations": [{ "name": "a", "layers": ["L"] }],
+        "layers": [{ "$id": "L", "name": "box", "type": "COLLISION_BOX", "keyframes": ["k1", "k2"], "pluginMetadata": { "x": { "collisionBoxType": "HIT_BOX" } } }],
+        "keyframes": [
+            { "$id": "k1", "length": 4, "symbol": "s1", "tweened": true, "tweenType": "LINEAR", "pluginMetadata": { fra_pack::PEPTIDE_META: { "tweenStep": 2 } } },
+            { "$id": "k2", "length": 1, "symbol": "s2", "tweened": false, "tweenType": "LINEAR" },
+        ],
+        "symbols": [{ "$id": "s1", "x": 0.0, "y": 0.0, "scaleX": 10.0, "scaleY": 10.0, "rotation": 0.0 }, { "$id": "s2", "x": 8.0, "y": 0.0, "scaleX": 10.0, "scaleY": 10.0, "rotation": 0.0 }],
+    });
+    let (data, _) = animation_data(&entity, &entity["animations"][0]).unwrap();
+    let x: Vec<f64> = data["raw"]["HIT"].as_array().unwrap().iter().map(|r| r["x"].as_f64().unwrap()).collect();
+    assert_eq!(x, vec![0.0, 0.0, 4.0, 4.0, 8.0], "moved on every second frame, then the keyframe it reaches");
+    assert!(settable("keyframes", "tweened", &json!(true)) && settable("keyframes", "tweenType", &json!("EASE_OUT_QUINT")) && settable("keyframes", "pluginMetadata", &json!({})));
+    assert!(settable("keyframes", "name", &json!("loop")));
+    assert!(!settable("keyframes", "tweenType", &json!("BOUNCE")));
+    assert!(settable("symbols", "points", &json!([-50.0, 0.0, 50, 0])) && settable("symbols", "pluginMetadata", &json!({})));
+    assert!(settable("symbols", "head", &json!(86)) && settable("symbols", "hipWidth", &json!(40)) && settable("symbols", "foot", &json!(0)));
+    assert!(!settable("symbols", "points", &json!([1, 2, 3])) && !settable("symbols", "points", &json!([1, 2])));
+}
+
+#[test]
+fn create_blank_project_opens_and_packs_cleanly() {
+    let dir = std::env::temp_dir().join(format!("peptide-blank-proj-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let proj = create_blank_project(&dir, "My Fighter").unwrap();
+    assert!(proj.is_file());
+    let view: Value = serde_json::from_str(&super::view(&proj, true, &[]).unwrap()).unwrap();
+    assert_eq!(view["entities"][0]["animations"], json!(["idle"]));
+    let lib = crate::pack::read_library(&proj.parent().unwrap().join("library")).unwrap();
+    let built = fra_pack::build(&lib).unwrap();
+    assert_eq!(built.name, "my_fighter");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_new_entity_gets_the_content_and_scripts_of_the_one_it_is_like() {
+    let dir = std::env::temp_dir().join(format!("peptide-newentity-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("library/scripts/Shot")).unwrap();
+    std::fs::create_dir_all(dir.join("library/entities")).unwrap();
+    for (file, id, text) in [("Stats", "heroShotStats", "{ spriteContent: self.getResource().getContent(\"shotSprite\"), gravity: 1 }"), ("HitboxStats", "heroShotHitboxStats", "{ fly: { hitbox0: { damage: 4 } } }"), ("Script", "heroShotScript", "var a = 1;")] {
+        std::fs::write(dir.join(format!("library/scripts/Shot/{file}.hx")), text).unwrap();
+        std::fs::write(dir.join(format!("library/scripts/Shot/{file}.hx.meta")), format!(r#"{{"guid":"g-{file}","id":"{id}","language":"hscript"}}"#)).unwrap();
+    }
+    std::fs::write(dir.join("library/manifest.json"), r#"{"resourceId":"hero","content":[{"id":"heroShot","type":"projectile","name":"Shot","scriptId":"heroShotScript","objectStatsId":"heroShotStats","hitboxStatsId":"heroShotHitboxStats","costumesId":"heroCostumes","aiId":"x"}]}"#).unwrap();
+    std::fs::write(dir.join("library/entities/Shot.entity"), r#"{"id":"shotSprite","animations":[{"$id":"a","name":"fly","layers":[]}],"layers":[],"keyframes":[],"symbols":[],"pluginMetadata":{"p":{"objectType":"PROJECTILE"}}}"#).unwrap();
+    std::fs::write(dir.join("library/entities/Art.entity"), r#"{"id":"art","animations":[],"layers":[],"keyframes":[],"symbols":[]}"#).unwrap();
+    let project = dir.join("hero.fraytools");
+    std::fs::write(&project, "{}").unwrap();
+    let said = library_op(&project, &json!({ "op": "entity", "path": "library/entities/Bolt.entity", "like": "Shot" })).unwrap();
+    assert!(said.contains("3 scripts"), "{said}");
+    let made: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("library/entities/Bolt.entity")).unwrap()).unwrap();
+    assert!(made["id"] == "Bolt" && made["animations"] == json!([]) && made["pluginMetadata"]["p"]["objectType"] == "PROJECTILE");
+    let manifest: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("library/manifest.json")).unwrap()).unwrap();
+    assert_eq!(manifest["content"][1], json!({ "id": "Bolt", "type": "projectile", "scriptId": "BoltScript", "objectStatsId": "BoltStats", "hitboxStatsId": "BoltHitboxStats", "costumesId": "heroCostumes" }));
+    assert_eq!(std::fs::read_to_string(dir.join("library/scripts/Bolt/Stats.hx")).unwrap(), "{ spriteContent: self.getResource().getContent(\"Bolt\"), gravity: 1 }");
+    assert_eq!((std::fs::read_to_string(dir.join("library/scripts/Bolt/HitboxStats.hx")).unwrap().as_str(), std::fs::read_to_string(dir.join("library/scripts/Bolt/Script.hx")).unwrap().as_str()), ("{\n}\n", ""));
+    let meta: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("library/scripts/Bolt/Stats.hx.meta")).unwrap()).unwrap();
+    assert!(meta["id"] == "BoltStats" && meta["guid"] != "g-Stats" && meta["language"] == "hscript");
+    // the reader now knows whose hit boxes the new stats are
+    let data: Value = serde_json::from_str(&view(&project, false, &[]).unwrap()).unwrap();
+    assert_eq!(data["hitboxStats"]["Bolt"], "library/scripts/Bolt/HitboxStats.hx");
+    // one like art that belongs to no content is only the entity
+    let plain = library_op(&project, &json!({ "op": "entity", "path": "library/entities/Glow.entity", "like": "Art" })).unwrap();
+    assert!(!plain.contains("script") && !dir.join("library/scripts/Glow").exists());
+    // and an animation renamed takes its stats with it
+    library_op(&project, &json!({ "op": "animation", "entity": "Shot", "do": "rename", "name": "fly", "to": "soar" })).unwrap();
+    assert_eq!(std::fs::read_to_string(dir.join("library/scripts/Shot/HitboxStats.hx")).unwrap(), "{ soar: { hitbox0: { damage: 4 } } }");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn what_is_kept_by_an_animations_name_follows_it() {
+    let stats = "// stats\n{\n\t// a jab {\n\tjab1: {\n\t\thitbox0: { damage: 2, limb: \"a,b}\" }\n\t},\n\tjab2: { hitbox0: { damage: 3 } },\n\t\"dash\": { }\n}\n";
+    assert_eq!(keyed_field(stats, "rename", "jab1", "poke").unwrap(), stats.replace("jab1:", "poke:"));
+    assert_eq!(keyed_field(stats, "rename", "dash", "run").unwrap(), stats.replace("\"dash\"", "\"run\""));
+    assert!(keyed_field(stats, "rename", "hitbox0", "x").is_none() && keyed_field(stats, "rename", "damage", "x").is_none());
+    let copied = keyed_field(stats, "duplicate", "jab2", "jab3").unwrap();
+    assert!(copied.contains("\tjab2: { hitbox0: { damage: 3 } },\n\tjab3: { hitbox0: { damage: 3 } },\n\t\"dash\""));
+    let last = keyed_field(stats, "duplicate", "dash", "roll").unwrap();
+    assert!(last.contains("\t\"dash\": { },\n\t\"roll\": { }\n}"));
+    assert_eq!(keyed_field(stats, "delete", "jab2", "").unwrap(), stats.replace("\n\tjab2: { hitbox0: { damage: 3 } },", ""));
+    assert_eq!(keyed_field(stats, "delete", "dash", "").unwrap(), stats.replace(",\n\t\"dash\": { }", ""));
+    let list = "exports.trails = [ { move: \"jab1\", mode: A }, { move:'jab1' }, { move: \"jab12\" }, { remove: \"jab1\" } ];";
+    assert_eq!(trail_moves_renamed(list, "jab1", "poke"), "exports.trails = [ { move: \"poke\", mode: A }, { move:'poke' }, { move: \"jab12\" }, { remove: \"jab1\" } ];");
+}
+
+#[test]
+fn animations_are_made_copied_renamed_and_deleted() {
+    let mut e = json!({ "animations": [{ "$id": "a", "name": "idle", "layers": ["l"], "pluginMetadata": {} }], "layers": [{ "$id": "l", "keyframes": ["k"], "name": "Image", "type": "IMAGE" }],
+        "keyframes": [{ "$id": "k", "length": 4, "symbol": "s" }], "symbols": [{ "$id": "s", "x": 3 }] });
+    animation_op(&mut e, &json!({ "do": "duplicate", "name": "idle", "to": "walk" })).unwrap();
+    assert_eq!((e["animations"].as_array().unwrap().len(), e["layers"].as_array().unwrap().len(), e["keyframes"].as_array().unwrap().len(), e["symbols"].as_array().unwrap().len()), (2, 2, 2, 2));
+    let copy = &e["animations"][1];
+    assert!(copy["name"] == "walk" && copy["$id"] != "a" && copy["layers"][0] != "l");
+    // the copy names layers, keyframes and symbols of its own
+    let layer = e["layers"].as_array().unwrap().iter().find(|l| l["$id"] == copy["layers"][0]).unwrap();
+    let key = e["keyframes"].as_array().unwrap().iter().find(|k| k["$id"] == layer["keyframes"][0]).unwrap();
+    assert!(key["$id"] != "k" && key["symbol"] != "s" && key["length"] == 4);
+    assert_eq!(e["symbols"].as_array().unwrap().iter().find(|s| s["$id"] == key["symbol"]).unwrap()["x"], 3);
+    assert!(animation_op(&mut e, &json!({ "do": "rename", "name": "walk", "to": "idle" })).is_err());
+    animation_op(&mut e, &json!({ "do": "rename", "name": "walk", "to": "run" })).unwrap();
+    animation_op(&mut e, &json!({ "do": "new", "name": "jump" })).unwrap();
+    assert!(e["animations"][2]["name"] == "jump" && e["animations"][2]["layers"] == json!([]));
+    animation_op(&mut e, &json!({ "do": "delete", "name": "run" })).unwrap();
+    // the first one's own layer, keyframe and symbol are all that is left
+    assert_eq!((e["layers"].clone(), e["keyframes"][0]["$id"].clone(), e["symbols"][0]["$id"].clone(), e["symbols"].as_array().unwrap().len()), (json!([{ "$id": "l", "keyframes": ["k"], "name": "Image", "type": "IMAGE" }]), json!("k"), json!("s"), 1));
+    assert!(animation_op(&mut e, &json!({ "do": "delete", "name": "run" })).is_err());
+}
+
+#[test]
+fn a_project_that_lists_no_trails_still_opens() {
+    let dir = std::env::temp_dir().join(format!("peptide-notrails-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("library/scripts/Hero")).unwrap();
+    std::fs::create_dir_all(dir.join("library/entities")).unwrap();
+    std::fs::write(dir.join("library/scripts/Hero/Script.hx"), "var a = 1;").unwrap();
+    std::fs::write(dir.join("library/scripts/Hero/Script.hx.meta"), r#"{"guid":"g-script","id":"heroScript"}"#).unwrap();
+    std::fs::write(dir.join("library/scripts/Hero/Stats.hx"), "{ spriteContent: self.getResource().getContent(\"heroSprite\") }").unwrap();
+    std::fs::write(dir.join("library/scripts/Hero/Stats.hx.meta"), r#"{"guid":"g-stats","id":"heroStats"}"#).unwrap();
+    std::fs::write(dir.join("library/scripts/Hero/HitboxStats.hx"), "{}").unwrap();
+    std::fs::write(dir.join("library/scripts/Hero/HitboxStats.hx.meta"), r#"{"guid":"g-hit","id":"heroHitboxStats"}"#).unwrap();
+    std::fs::write(dir.join("library/manifest.json"), r#"{"content":[{"id":"hero","type":"character","scriptId":"heroScript","objectStatsId":"heroStats","hitboxStatsId":"heroHitboxStats"}]}"#).unwrap();
+    std::fs::write(dir.join("library/entities/Hero.entity"), r#"{"id":"heroSprite","animations":[{"$id":"a","name":"idle","layers":[]}],"layers":[],"keyframes":[],"symbols":[],"paletteMap":{}}"#).unwrap();
+    let project = dir.join("hero.fraytools");
+    std::fs::write(&project, "{}").unwrap();
+    let data: Value = serde_json::from_str(&view(&project, false, &["idle".to_string()]).unwrap()).unwrap();
+    assert!(data["script"].is_null() && data["entries"].as_array().unwrap().is_empty() && data["problems"].as_array().unwrap().is_empty());
+    assert_eq!(data["entities"][0]["animations"], json!(["idle"]));
+    assert!(data["moves"]["idle"].is_object());
+    // the hit boxes' stats are found by the entity the content's stats name as their sprite
+    assert_eq!(data["hitboxStats"]["heroSprite"], "library/scripts/Hero/HitboxStats.hx");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_fraymakers_project_is_refused_what_its_files_cannot_carry() {
+    let dir = std::env::temp_dir().join(format!("peptide-nest-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("library")).unwrap();
+    let project = dir.join("p.fraytools");
+    std::fs::write(&project, "{}").unwrap();
+    for op in [json!({ "op": "clip", "from": "library/sprites/clips/a", "sub": [[1, 2]], "label": "b" }),
+               json!({ "op": "clip", "folder": "library/sprites/clips/a", "play": { "key": "1:2", "mode": "loop" } })] {
+        let said = library_op(&project, &op).unwrap_err();
+        assert!(said.contains("nestedClips") || said.contains("not a clip"), "{said}");
+    }
+    let said = library_op(&project, &json!({ "op": "clip", "from": "library/sprites/clips/a", "sub": [[1, 2]] })).unwrap_err();
+    assert!(said.contains("cannot have nestedClips"), "{said}");
+    assert!(clip_nested(&project, "library/sprites/clips/a", &[]).is_err());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_project_native_to_ssf2_shows_its_declared_hit_stats_and_its_own_language() {
+    let dir = std::env::temp_dir().join(format!("peptide-ssf2native-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("library/scripts/Source")).unwrap();
+    std::fs::create_dir_all(dir.join("library/entities")).unwrap();
+    std::fs::create_dir_all(dir.join("library/stats")).unwrap();
+    std::fs::write(dir.join("peptide.json"), r#"{"native":"ssf2"}"#).unwrap();
+    std::fs::write(dir.join("library/scripts/Source/Hero.hx"), "package { public class Hero {} }").unwrap();
+    std::fs::write(dir.join("library/scripts/Source/Hero.hx.meta"), r#"{"guid":"g-src","id":"Hero","language":"as3"}"#).unwrap();
+    std::fs::write(dir.join("library/stats/hero.json"), r#"{"attacks":{"idle":{"hitboxes":[{"__box":0,"damage":3}],"stats":{}}}}"#).unwrap();
+    std::fs::write(dir.join("library/manifest.json"), r#"{"content":[{"id":"hero","type":"character","hitboxStatsId":"heroHitboxStats"}]}"#).unwrap();
+    std::fs::write(dir.join("library/entities/Hero.entity"), r#"{"id":"hero","animations":[{"$id":"a","name":"idle","layers":[]}],"layers":[],"keyframes":[],"symbols":[],"paletteMap":{}}"#).unwrap();
+    let project = dir.join("hero.fraytools");
+    std::fs::write(&project, "{}").unwrap();
+    let data: Value = serde_json::from_str(&view(&project, false, &["idle".to_string()]).unwrap()).unwrap();
+    assert_eq!(data["native"], "ssf2");
+    assert_eq!(data["hitboxStats"]["hero"], "library/stats/hero.json");
+    let source = data["files"].as_array().unwrap().iter().find(|f| f["path"] == "library/scripts/Source/Hero.hx").unwrap();
+    assert_eq!(source["language"], "as3");
+    // (the same files in a project not native to SSF2 are only files)
+    std::fs::remove_file(dir.join("peptide.json")).unwrap();
+    let data: Value = serde_json::from_str(&view(&project, false, &["idle".to_string()]).unwrap()).unwrap();
+    assert!(data["hitboxStats"]["hero"].is_null());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_librarys_files_are_made_renamed_brought_in_and_trashed() {
+    let dir = std::env::temp_dir().join(format!("peptide-libop-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("library/scripts/Hero")).unwrap();
+    std::fs::create_dir_all(dir.join("library/sprites")).unwrap();
+    std::fs::write(dir.join("library/scripts/Hero/Script.hx"), "var a = 1;").unwrap();
+    std::fs::write(dir.join("library/scripts/Hero/Script.hx.meta"), r#"{"export":true,"guid":"g-script","id":"heroScript","language":"hscript","pluginMetadata":{"p":{"objectType":"CHARACTER","version":"0.3.0"}},"plugins":["p"],"tags":[],"version":1}"#).unwrap();
+    std::fs::write(dir.join("library/manifest.json"), r#"{"content":[{"id":"hero","scriptId":"heroScript"}]}"#).unwrap();
+    let project = dir.join("hero.fraytools");
+    std::fs::write(&project, "{}").unwrap();
+    // a new script is written as the one beside it is, with a guid and an id of its own and no kind yet
+    library_op(&project, &json!({ "op": "new", "path": "library/scripts/Hero/Helper.hx" })).unwrap();
+    let meta: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("library/scripts/Hero/Helper.hx.meta")).unwrap()).unwrap();
+    assert_eq!((meta["id"].as_str(), meta["language"].as_str()), (Some("Helper"), Some("hscript")));
+    assert!(meta["guid"].as_str().unwrap() != "g-script" && meta["guid"].as_str().unwrap().len() == 36);
+    assert!(meta["pluginMetadata"]["p"].get("objectType").is_none() && meta["pluginMetadata"]["p"]["version"] == "0.3.0");
+    assert!(library_op(&project, &json!({ "op": "new", "path": "library/scripts/Hero/Helper.hx" })).is_err());
+    assert!(library_op(&project, &json!({ "op": "new", "path": "library/../outside.hx" })).is_err());
+    // a rename takes the bookkeeping along; the manifest names the script by id, so nothing else changes
+    library_op(&project, &json!({ "op": "rename", "from": "library/scripts/Hero/Script.hx", "to": "library/scripts/Hero/Main.hx" })).unwrap();
+    assert!(dir.join("library/scripts/Hero/Main.hx.meta").exists() && !dir.join("library/scripts/Hero/Script.hx").exists());
+    assert_eq!(file_references(&project, "library/scripts/Hero/Main.hx").unwrap(), 1);
+    // a file from outside comes in with bookkeeping made for it
+    let outside = dir.join("pic.png");
+    std::fs::write(&outside, [0u8; 4]).unwrap();
+    library_op(&project, &json!({ "op": "import", "into": "library/sprites", "files": [outside.display().to_string()] })).unwrap();
+    assert!(dir.join("library/sprites/pic.png").exists() && dir.join("library/sprites/pic.png.meta").exists());
+    // a delete moves it out of the library, where it can be had back
+    library_op(&project, &json!({ "op": "delete", "path": "library/scripts/Hero/Helper.hx" })).unwrap();
+    assert!(!dir.join("library/scripts/Hero/Helper.hx").exists() && !dir.join("library/scripts/Hero/Helper.hx.meta").exists());
+    let mut trashed = Vec::new();
+    every_file(&dir.join(".peptide-trash"), &mut trashed);
+    assert_eq!(trashed.len(), 2);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn an_animations_shape_is_written_into_the_entity() {
+    let entity = json!({
+        "animations": [{ "$id": "a1", "layers": ["l1", "l2"], "name": "jab", "pluginMetadata": {} }],
+        "keyframes": [
+            { "$id": "k1", "length": 4, "pluginMetadata": {}, "symbol": "s1", "tweenType": "LINEAR", "tweened": false, "type": "COLLISION_BOX" },
+            { "$id": "k2", "length": 4, "pluginMetadata": {}, "symbol": null, "tweenType": "LINEAR", "tweened": false, "type": "IMAGE" }
+        ],
+        "layers": [
+            { "$id": "l1", "defaultColor": "0xff0000", "hidden": false, "keyframes": ["k1"], "locked": false, "name": "hitbox0",
+              "pluginMetadata": { "com.fraymakers.FraymakersMetadata": { "collisionBoxType": "HIT_BOX", "index": 0 } }, "type": "COLLISION_BOX" },
+            { "$id": "l2", "hidden": false, "keyframes": ["k2"], "locked": false, "name": "Image 0", "pluginMetadata": {}, "type": "IMAGE" }
+        ],
+        "symbols": [{ "$id": "s1", "alpha": 0.5, "color": "0xff0000", "pluginMetadata": {}, "scaleX": 10.5, "scaleY": 20.0, "type": "COLLISION_BOX", "x": 1.25, "y": -3.0 }],
+        "version": 14
+    });
+    let mut text = serde_json::to_string_pretty(&entity).unwrap();
+    let before = text.clone();
+    // the hitbox's keyframe is split in two (the second half a box of its own), a second hitbox layer is added, the picture layer goes
+    let shape = json!({ "animation": "jab", "layers": [
+        { "id": "l1", "name": "hitbox0", "type": "COLLISION_BOX", "kind": "HIT_BOX", "hidden": false, "locked": false, "keyframes": [
+            { "id": "k1", "length": 1, "symbol": { "$id": "s1" } },
+            { "id": "k3", "length": 3, "tweened": false, "symbol": { "$id": "s2", "alpha": 0.5, "color": "0xff0000", "pluginMetadata": {}, "scaleX": 4.0, "scaleY": 4.0, "type": "COLLISION_BOX", "x": 9.0, "y": 9.0 } }] },
+        { "id": "l3", "name": "hitbox1", "type": "COLLISION_BOX", "kind": "HIT_BOX", "hidden": false, "locked": false, "keyframes": [{ "id": "k4", "length": 4, "symbol": null }] }
+    ] });
+    sync_shape(&mut text, &shape).unwrap();
+    let after: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(after["animations"][0]["layers"], json!(["l1", "l3"]));
+    let by = |list: &str, id: &str| after[list].as_array().unwrap().iter().find(|v| v["$id"] == id).cloned();
+    assert!(by("layers", "l2").is_none() && by("keyframes", "k2").is_none());
+    assert_eq!(by("layers", "l1").unwrap()["keyframes"], json!(["k1", "k3"]));
+    assert_eq!(by("keyframes", "k1").unwrap()["length"], 1);
+    assert_eq!(by("keyframes", "k3").unwrap(), json!({ "$id": "k3", "length": 3, "pluginMetadata": {}, "symbol": "s2", "tweenType": "LINEAR", "tweened": false, "type": "COLLISION_BOX" }));
+    assert_eq!(by("symbols", "s2").unwrap()["x"], 9.0);
+    let made = by("layers", "l3").unwrap();
+    assert_eq!(made["pluginMetadata"]["com.fraymakers.FraymakersMetadata"], json!({ "collisionBoxType": "HIT_BOX", "index": 1 }));
+    assert_eq!((made["defaultColor"].as_str(), made["name"].as_str()), (Some("0xff0000"), Some("hitbox1")));      // (written as the hitbox layer already there is)
+    assert_eq!(by("keyframes", "k4").unwrap()["symbol"], Value::Null);
+    // and the shape as it was puts the file's own text back, but for what it never had
+    let back = json!({ "animation": "jab", "layers": [
+        { "id": "l1", "name": "hitbox0", "type": "COLLISION_BOX", "kind": "HIT_BOX", "keyframes": [{ "id": "k1", "length": 4, "symbol": { "$id": "s1" } }] }] });
+    sync_shape(&mut text, &back).unwrap();
+    let again: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(again["symbols"], entity["symbols"]);
+    assert_eq!(again["keyframes"].as_array().unwrap().len(), 1);
+    assert!(before.contains("\"x\": 1.25") && text.contains("\"x\": 1.25"));
+}
+
+#[test]
+fn a_new_line_segment_is_written_as_a_structure_with_its_points() {
+    let entity = json!({
+        "animations": [{ "$id": "a1", "layers": [], "name": "main", "pluginMetadata": {} }],
+        "keyframes": [], "layers": [], "symbols": [], "version": 14
+    });
+    let mut text = serde_json::to_string_pretty(&entity).unwrap();
+    let line = json!({ "$id": "s1", "alpha": 0.5, "color": "0xeeeeee", "points": [-60.0, -40.0, 60.0, -41.0], "type": "LINE_SEGMENT",
+        "pluginMetadata": { "com.fraymakers.FraymakersMetadata": { "dropThrough": true, "leftLedge": false, "rightLedge": false, "structureType": "FLOOR" } } });
+    let shape = json!({ "animation": "main", "layers": [
+        { "id": "l1", "name": "Line 0", "type": "LINE_SEGMENT", "hidden": false, "locked": false, "keyframes": [{ "id": "k1", "length": 1, "symbol": line }] }] });
+    sync_shape(&mut text, &shape).unwrap();
+    let after: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(after["layers"][0]["pluginMetadata"]["com.fraymakers.FraymakersMetadata"]["lineSegmentType"], "LINE_SEGMENT_STRUCTURE");
+    assert_eq!(after["symbols"][0]["points"], json!([-60.0, -40.0, 60.0, -41.0]));
+    assert_eq!(after["symbols"][0]["pluginMetadata"]["com.fraymakers.FraymakersMetadata"]["structureType"], "FLOOR");
+}
+
+const CONTROLLER: &str = r#"
+// self.exports.trails = [ { move: "in_a_comment" } ];
+function settingsFor(asked, mode) {
+return {
+    frontBox: pick(asked.frontBox, mode.frontBox, CollisionBoxType.CUSTOMB),    // in front
+    backBox: pick(asked.backBox, mode.backBox, CollisionBoxType.CUSTOMA),
+    length: pick(asked.length, mode.length, 12),
+    ahead: pick(asked.ahead, mode.ahead, pick(asked.length, mode.length, 0)),
+};
+}
+function modeChanges(mode) {
+switch (mode) {
+    case "PLAIN": return {};
+    case "SWING": return { shape: "sword", length: 3,
+        fade: [[0, 1], [1, 0]] };
+}
+return null;
+}
+"#;
+const SCRIPT: &str = r#"
+    function initialize() {
+    self.exports.trailDefaults = { backBox: CollisionBoxType.CUSTOMC };
+    self.exports.trails = [
+        { move: "swing", mode: "SWING", length: 5, colors: [0xFF, 0x00] },   // a note, with a comma
+        { move: "missing", mode: "NOPE" }
+    ];
+    }
+    "#;
+
+#[test]
+fn reads_modes_and_fallbacks_from_the_settings_script() {
+    let code = strip_comments(CONTROLLER);
+    let modes = parse_modes(&code);
+    assert_eq!(modes.keys().collect::<Vec<_>>(), ["PLAIN", "SWING"]);
+    assert_eq!(fields(&modes["SWING"]), [("shape".into(), "\"sword\"".into()), ("length".into(), "3".into()), ("fade".into(), "[[0, 1], [1, 0]]".into())]);
+    let fallbacks = parse_fallbacks(&code);
+    assert_eq!(fallbacks["frontBox"], "CollisionBoxType.CUSTOMB");
+    assert_eq!(fallbacks["length"], "12");
+    assert_eq!(fallbacks["ahead"], "pick(asked.length, mode.length, 0)");
+}
+
+#[test]
+fn reads_the_list_and_ignores_comments() {
+    assert!(list_after(&strip_comments(CONTROLLER), "exports.trails").is_none());
+    let list = list_after(&strip_comments(SCRIPT), "exports.trails").unwrap();
+    assert_eq!(list.len(), 2);
+    assert_eq!(fields(&list[0])[3], ("colors".to_string(), "[0xFF, 0x00]".to_string()));
+}
+
+#[test]
+fn box_types_match_across_the_two_spellings() {
+    assert_eq!(box_key("CollisionBoxType.CUSTOMB"), box_key("CUSTOM_BOX_B"));
+    assert_ne!(box_key("CollisionBoxType.CUSTOMA"), box_key("CUSTOM_BOX_B"));
+}
+
+#[test]
+fn a_project_reads_end_to_end() {
+    let root = std::env::temp_dir().join(format!("peptide_trail_view_{}", std::process::id()));
+    let lib = root.join("library");
+    for d in ["scripts/Trail", "scripts/Hero", "entities", "sprites"] { std::fs::create_dir_all(lib.join(d)).unwrap(); }
+    std::fs::write(lib.join("scripts/Trail/TrailController.hx"), CONTROLLER).unwrap();
+    std::fs::write(lib.join("scripts/Hero/Script.hx"), SCRIPT).unwrap();
+    // the manifest ties a scripted object to the settings script, and the fighter to its stats
+    std::fs::write(lib.join("scripts/Trail/TrailController.hx.meta"), json!({ "id": "settingsScript" }).to_string()).unwrap();
+    std::fs::write(lib.join("scripts/Hero/Script.hx.meta"), json!({ "id": "heroScript" }).to_string()).unwrap();
+    std::fs::write(lib.join("scripts/Hero/Stats.hx"), "{\n\tbaseScaleX: 1.5,   // drawn bigger\n\tname: \"hero\",\n}").unwrap();
+    std::fs::write(lib.join("scripts/Hero/Stats.hx.meta"), json!({ "id": "heroStats" }).to_string()).unwrap();
+    std::fs::write(lib.join("manifest.json"), json!({ "content": [
+        { "id": "hero", "type": "character", "scriptId": "heroScript", "objectStatsId": "heroStats" },
+        { "id": "trail", "type": "customApiObject", "scriptId": "settingsScript" },
+    ] }).to_string()).unwrap();
+    let meta = |t: &str| json!({ "com.fraymakers.FraymakersMetadata": { "collisionBoxType": t, "index": 0 } });
+    let entity = json!({
+        "animations": [{ "name": "swing", "layers": ["art", "front", "back"] }],
+        "layers": [
+            { "$id": "art", "type": "IMAGE", "keyframes": ["a1"] },
+            { "$id": "front", "type": "COLLISION_BOX", "pluginMetadata": meta("CUSTOM_BOX_B"), "keyframes": ["gap", "b1"] },
+            { "$id": "back", "type": "COLLISION_BOX", "pluginMetadata": meta("CUSTOM_BOX_C"), "keyframes": ["c1"] },
+        ],
+        "keyframes": [
+            { "$id": "a1", "length": 3, "symbol": "pic" }, { "$id": "gap", "length": 1, "symbol": null },
+            { "$id": "b1", "length": 2, "symbol": "box" }, { "$id": "c1", "length": 3, "symbol": "box" },
+        ],
+        "symbols": [
+            { "$id": "pic", "imageAsset": "guid-1", "x": -4, "y": -8, "scaleX": 1, "scaleY": 1, "rotation": 0 },
+            { "$id": "box", "x": 10, "y": 0, "scaleX": 20, "scaleY": 4, "pivotX": 10, "pivotY": 2, "rotation": 90 },
+        ],
+    });
+    std::fs::write(lib.join("entities/Hero.entity"), entity.to_string()).unwrap();
+    std::fs::write(lib.join("sprites/hero.png"), b"png").unwrap();
+    std::fs::write(lib.join("sprites/hero.png.meta"), json!({ "guid": "guid-1" }).to_string()).unwrap();
+
+    let view: Value = serde_json::from_str(&view_json(&root.join("hero.fraytools")).unwrap()).unwrap();
+    // an edited entry is written where the listing script has it; a script is replaced whole;
+    // a file that is not one of the project's scripts is refused
+    let project = root.join("hero.fraytools");
+    let entry = view["entries"][0]["text"].as_str().unwrap();
+    assert_eq!(save(&project, &json!({ "old": entry, "new": entry.replace("length: 5", "length: 9") })).unwrap(), "library/scripts/Hero/Script.hx");
+    save(&project, &json!({ "file": "library/scripts/Trail/TrailController.hx", "text": CONTROLLER.replace("length: 3", "length: 4") })).unwrap();
+    assert!(save(&project, &json!({ "file": "library/entities/Hero.entity", "text": "x" })).is_err());
+    assert!(save(&project, &json!({ "old": "not there", "new": "x" })).is_err());
+    // an entity's own fields: a layer hidden, a box moved; anything else is refused and the file keeps its shape
+    save(&project, &json!({ "batch": [{ "entity": "Hero", "list": "layers", "id": "front", "set": { "hidden": true } },
+        { "entity": "Hero", "list": "symbols", "id": "box", "set": { "x": 12.5 } }] })).unwrap();
+    assert!(save(&project, &json!({ "entity": "Hero", "list": "symbols", "id": "box", "set": { "type": "x" } })).is_err());
+    let hero: Value = serde_json::from_str(&std::fs::read_to_string(lib.join("entities/Hero.entity")).unwrap()).unwrap();
+    assert_eq!(hero["layers"][1]["hidden"], true);
+    assert_eq!(hero["symbols"][1]["x"], 12.5);
+    assert_eq!(hero["symbols"][1]["scaleX"], 20);
+    // set in place: a field swapped where it stands, a missing one added at the end, the rest untouched
+    assert_eq!(with_field("{\n  \"$id\": \"a\",\n  \"x\": 1.50,\n  \"y\": [1, {\"x\": 9}]\n}", "x", "2"), "{\n  \"$id\": \"a\",\n  \"x\": 2,\n  \"y\": [1, {\"x\": 9}]\n}");
+    assert_eq!(with_field("{\n  \"$id\": \"a\"\n}", "hidden", "true"), "{\n  \"$id\": \"a\",\n  \"hidden\": true\n}");
+    assert_eq!(with_field("{\"$id\":\"a\",\"x\":1}", "x", "-3.25"), "{\"$id\":\"a\",\"x\":-3.25}");
+    // a new entry goes at the end of the list, after the last one, past the comment on its line
+    save(&project, &json!({ "batch": [{ "add": "{ move: \"swing\", mode: \"PLAIN\" }" }] })).unwrap();
+    let written = std::fs::read_to_string(lib.join("scripts/Hero/Script.hx")).unwrap();
+    assert!(written.contains("{ move: \"missing\", mode: \"NOPE\" },\n        { move: \"swing\", mode: \"PLAIN\" }\n    ];"), "{written}");
+    assert!(written.contains("// a note, with a comma"), "the script's own comments stay");
+    // a listed entry taken out goes with its comma and its line; the last one takes the comma before it
+    assert_eq!(with_entry_removed("[\n  { a },\n  { b },\n  { c }\n]", "{ b }").unwrap(), "[\n  { a },\n  { c }\n]");
+    assert_eq!(with_entry_removed("[\n  { a },\n  { c }\n]", "{ c }").unwrap(), "[\n  { a }\n]");
+    assert_eq!(with_entry_removed("[{ a }, { b }]", "{ a }").unwrap(), "[ { b }]");
+    assert!(with_entry_removed("[{ a }, { a }]", "{ a }").is_none());
+    let again: Value = serde_json::from_str(&super::view(&project, true, &["missing".to_string()]).unwrap()).unwrap();
+    // one file for the editor to show: a script as text, and nothing from outside the library
+    let script: Value = serde_json::from_str(&file_json(&project, "library/scripts/Hero/Script.hx").unwrap()).unwrap();
+    assert!(script["text"].as_str().unwrap().contains("exports.trails"));
+    assert!(file_json(&project, "hero.fraytools").is_err() && file_json(&project, "library/../../x").is_err());
+    std::fs::remove_dir_all(&root).ok();
+    let length = again["entries"][0]["settings"].as_array().unwrap().iter().find(|s| s["key"] == "length").unwrap();
+    assert_eq!(length["value"], "9");
+    assert_eq!(again["entries"].as_array().unwrap().len(), 3);
+    assert_eq!(again["entries"][2]["mode"], "PLAIN");
+    assert!(again["entries"][0]["modeText"].as_str().unwrap().contains("length: 4"));
+    assert_eq!(again["run"]["paths"]["trail"], "library/scripts/Trail/TrailController.hx");
+    // what the page lists: every animation of the move's entity, each setting's fallback and note, each mode as written
+    assert_eq!(again["animations"], json!(["swing"]));
+    assert_eq!(again["entities"][0]["file"], "Hero");
+    let kinds: Vec<(String, String)> = again["files"].as_array().unwrap().iter().map(|f| (f["path"].as_str().unwrap().to_string(), f["kind"].as_str().unwrap().to_string())).collect();
+    assert!(kinds.contains(&("library/entities/Hero.entity".into(), "entity".into())) && kinds.contains(&("library/sprites/hero.png".into(), "picture".into())), "{kinds:?}");
+    assert!(kinds.iter().all(|(p, _)| !p.ends_with(".meta")));
+    assert_eq!(again["moves"]["swing"]["name"], "swing");
+    let layers = again["moves"]["swing"]["layers"].as_array().unwrap();
+    assert_eq!(layers.iter().map(|l| l["name"].clone()).collect::<Vec<_>>().len(), 3);
+    assert_eq!((layers[1]["kind"].as_str(), layers[1]["hidden"].as_bool()), (Some("CUSTOM_BOX_B"), Some(true)));
+    assert_eq!((layers[1]["keyframes"][1]["start"].as_u64(), layers[1]["keyframes"][1]["symbol"]["x"].as_f64()), (Some(1), Some(12.5)));
+    assert_eq!(again["fallbacks"]["length"], "12");
+    assert_eq!(again["notes"]["frontBox"], "in front");
+    assert!(again["modeTexts"]["SWING"].as_str().unwrap().contains("shape: \"sword\""));
+    assert!(again["problems"].as_array().unwrap().iter().any(|p| p.as_str().unwrap().contains("named missing")), "an animation asked for that is not there is said");
+    assert_eq!(view["entries"].as_array().unwrap().len(), 2);
+    let swing = &view["entries"][0];
+    assert_eq!(swing["front"], "CUSTOMB");
+    assert_eq!(swing["back"], "CUSTOMC", "the character's defaults come before the settings script's fallback");
+    let length = swing["settings"].as_array().unwrap().iter().find(|s| s["key"] == "length").unwrap();
+    assert_eq!((length["value"].as_str(), length["from"].as_str()), (Some("5"), Some("entry")));
+    let data = &view["moves"]["swing"];
+    assert_eq!(data["total"], 3);
+    assert!(data["boxes"]["CUSTOMB"][0].is_null());
+    // a 20 by 4 box turned a quarter turn about its middle stands upright
+    assert_eq!(data["boxes"]["CUSTOMB"][1], json!([[22.0, -8.0], [22.0, 12.0], [18.0, 12.0], [18.0, -8.0]]));
+    assert!(view["images"]["guid-1"].as_str().unwrap().starts_with("data:image/png;base64,"));
+    // what the page runs: the settings script as written, under the id the manifest gives it,
+    // the box as the entity states it, and the fighter's own numbers
+    assert_eq!(view["run"]["start"], "trail");
+    assert!(view["run"]["objects"]["trail"].as_str().unwrap().contains("in_a_comment"), "the script is handed over whole");
+    assert_eq!(view["run"]["stats"], json!({ "baseScaleX": 1.5 }));
+    assert_eq!(data["raw"]["CUSTOMB"][1], json!({ "x": 10.0, "y": 0.0, "width": 20.0, "height": 4.0, "pivotX": 10.0, "pivotY": 2.0, "rotation": 90.0 }));
+    assert!(view["problems"].as_array().unwrap().is_empty());
+    let missing = &view["entries"][1];
+    assert_eq!(missing["notes"].as_array().unwrap().len(), 2, "an unknown mode and a move no entity has are both said");
+}

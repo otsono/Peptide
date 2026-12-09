@@ -274,7 +274,7 @@ short name.
 both name the game's own classes, so **an injection that uses either cannot be listed in the
 injections repository**. you can make one for yourself. to share it, open an issue on Peptide
 saying what you need to hear about or reach, so it can be given an event or a helper with a
-name of Peptide's own. see [the rule about the games' internals](CONTRIBUTING.md#the-rule-about-the-games-internals).
+name of Peptide's own. see [the copyright boundary](../CONTRIBUTING.md#copyright-boundary-read-first).
 
 ## trying one
 

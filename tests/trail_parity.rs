@@ -55,7 +55,7 @@ fn compare(fm: &str, ssf2: &str) -> Vec<String> {
 fn both_halves_draw_the_same() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let plugin = root.join("plugins/trail");
-    let Ok(fm) = Command::new("node").arg(root.join("tests/trail_parity/fm.js")).arg(root.join("src/peptide_ui.html"))
+    let Ok(fm) = Command::new("node").arg(root.join("tests/trail_parity/fm.js")).arg(root.join("src/ui/app.js"))
         .arg(plugin.join("fraymakers/scripts/TrailController.hx")).arg(plugin.join("fraymakers/scripts/Trail.hx")).output() else {
         eprintln!("skipped: no node to run the Fraymakers half in");
         return;

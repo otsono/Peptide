@@ -40,30 +40,33 @@ find them -- [TESTING.md](TESTING.md) says how to add one. 🧑‍🔧
 Boot directly into a sandbox-mode match from the command line, about 10x faster than
 clicking through menus. perfect for a tight test loop.
 
-### 🛠️ publish -- hands-free
-Build a project's `.fra` straight into the game's custom folder from the editor (Export)
-or the console's status menu, in a fraction of a second. no manual clicking, no babysitting.
+### 🛠️ edit & publish -- visual workspace + hands-free build
+Edit animations, layers, keyframes, collision boxes, palettes, and Haxe/hscript files
+directly inside Peptide's built-in editor (with API autocomplete, live error checks,
+and in-game preview), then build a project's `.fra` straight into Fraymakers' custom
+folder with **Export** or **Publish**.
 
-### 🔄 convert from SSF2 -- a whole character, one command
-Point Peptide at a single `.ssf` file and it rebuilds the fighter as a ready-to-open
-Fraymakers project -- sprites, animations, collision boxes, costumes, sounds,
-projectiles, effects, menu art, and gameplay logic -- then you keep working on it with
-Peptide. (WIP, roughly 70% of the way there.)
+### 🔄 convert from SSF2 -- characters and stages
+Point Peptide at a single `.ssf` file and it rebuilds the fighter or stage as a
+ready-to-open Fraymakers project -- sprites, animations, collision boxes, costumes,
+sounds, projectiles, effects, menu art, and gameplay logic -- then you keep working on
+it in Peptide.
 
 ```bash
 peptide convert mario.ssf      # → a Fraymakers character you can keep building 🎉
 ```
 
-> 💡 Peptide reads the Flash files itself and translates their code, so even logic it
-> doesn't fully convert still lands as human-readable hscript in the entity scripts. nothing's a black box.
+> 💡 Peptide reads the `.ssf` files itself and translates their bytecode and timelines,
+> so even logic that needs manual adjustment lands as readable hscript in the entity
+> scripts. nothing is a black box.
 
 ---
 
 ## 🌟 what the converter brings over
 
 - 🎨 **Pixel-faithful sprites** -- every frame extracted and re-placed (position,
-  rotation, scale, flip), plus inline effects like trails, with shears Flash could
-  draw but Fraymakers can't pre-baked so they still look right.
+  rotation, scale, flip), plus inline effects like trails, with shears the source
+  engine could draw pre-baked so they still look right in Fraymakers.
 - 📐 **Sub-pixel collision** -- hit / hurt / touch / grab / ledge / reflect / absorb
   boxes, plus an auto-fitted body diamond, with rotated boxes un-broken via a bounding
   box. validated against the SSF2 source.
@@ -79,10 +82,9 @@ peptide convert mario.ssf      # → a Fraymakers character you can keep buildin
 - 👥 **Two-in-one fighters** -- SSFs that ship a pair (Zelda + Sheik, Bowser + Giga
   Bowser, Wario + Wario Man) convert into a single shared project.
 
-> 🚧 the converter is a work in progress -- stat scaling still needs tuning, menu art
-> comes over but isn't wired up, transforming characters and items aren't implemented
-> yet, and it's characters-only for now (stages later!). see
-> [`docs/STATUS.md`](docs/STATUS.md) for the live list.
+> 🚧 the converter is still under active refinement -- stat tuning, menu wiring, and
+> edge-case item/transform behaviors continue to improve. see
+> [`docs/STATUS.md`](docs/STATUS.md) for current character and stage parity status.
 
 ---
 

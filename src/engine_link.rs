@@ -394,8 +394,7 @@ pub(crate) fn default_session_dir() -> PathBuf {
     if let Ok(d) = std::env::var("PEPTIDE_SESSION_DIR") {
         if !d.trim().is_empty() { return PathBuf::from(d); }
     }
-    let base = std::env::var("HOME").map(PathBuf::from).unwrap_or_else(|_| std::env::temp_dir());
-    base.join(".peptide").join("session")
+    crate::platform::peptide_home_dir().join("session")
 }
 
 /// `--attach` asks to drive the session that is already running rather than start another.
@@ -783,11 +782,11 @@ Drive it with `peptide tell \"<cmd>\"`, watch it with `peptide log`.");
         // makes a converted stage loadable at all (see patch_and_launch_with_progress).
         let bake_stage = arg_val(args, "--stage");
         match crate::ui::patch_and_launch_with_progress(None, bake.as_deref(), bake_stage.as_deref()) {
-            Ok((port, token, guard)) => {
+            Ok((port, token, guard, listener)) => {
                 // a session runs behind whatever the user is doing
                 if let Some(pid) = guard.engine_pid() { crate::platform::keep_behind(pid); }
                 eprintln!("peptide session: engine launched on :{port}; waiting for it to dial in…");
-                match crate::ui::reawait(port, &token, 45) {
+                match crate::ui::reawait_listener(listener, &token, 45) {
                     Some((r, w)) => (r, w, port, token, Some(guard)),
                     None => { eprintln!("peptide session: engine did not connect within 45s"); return; }
                 }

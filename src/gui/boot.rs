@@ -1,0 +1,632 @@
+use super::*;
+
+/// The configured project folder (`output_dir`) as an absolute, existing
+/// directory — for defaulting file pickers there. `None` if it doesn't exist.
+pub(super) fn resolved_project_dir() -> Option<std::path::PathBuf> {
+    let d = crate::config::Config::load().output_dir();
+    let abs = if d.is_absolute() { d } else { std::env::current_dir().ok()?.join(d) };
+    abs.is_dir().then_some(abs)
+}
+
+/// Resolve the `.fraytools` project FILE for a converted character, so the
+/// "isn't built yet" modal can publish it inline. Looks for the conversion's
+/// `<output>/<char>/<char>.fraytools`, then a top-level `<output>/<char>.fraytools`.
+/// `None` when no project exists (then we fall back to the generic boot-failed prompt).
+pub(super) fn project_file_for(char_name: &str) -> Option<String> {
+    crate::platform::find_project_for(&crate::config::Config::load().output_dir(), char_name)
+        .map(|p| p.display().to_string())
+}
+
+/// what a boot names: a project's path (from the launch list or Browse) launches the fighter that
+/// project's manifest declares, and a bare id launches that fighter. returns the fighter id and the
+/// project that builds it, when one is known.
+pub(super) fn launch_target(chosen: &str) -> (String, Option<String>) {
+    let p = std::path::Path::new(chosen);
+    if p.extension().is_some_and(|x| x == "fraytools") {
+        let id = crate::platform::project_fighter_id(p)
+            .unwrap_or_else(|| p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default());
+        return (id, Some(chosen.to_string()));
+    }
+    (chosen.to_string(), project_file_for(chosen))
+}
+
+/// Open a native folder/file picker (rfd) and call back the named JS function with
+/// the chosen path (or empty string if cancelled).
+/// `start` is what the field already holds: the dialog opens on it (or the nearest folder of
+/// it that exists), so Browse continues from the entered location.
+pub(super) fn pick_path(dir: bool, reply_fn: &str, ext: &str, start: &str, proxy: &EventLoopProxy<Ev>) {
+    let start = start.trim().trim_matches(|c| c == '"' || c == '\'');
+    let from = (!start.is_empty())
+        .then(|| crate::platform::nearest_existing_dir(std::path::Path::new(start)))
+        .flatten();
+    let chosen = if dir {
+        let mut d = rfd::FileDialog::new();
+        if let Some(f) = &from { d = d.set_directory(f); }
+        d.pick_folder()
+    } else {
+        let mut d = rfd::FileDialog::new();
+        if let Some(f) = &from { d = d.set_directory(f); }
+        // `ext` may be a comma-separated list (e.g. "ssf,swf,dat") so a single
+        // picker can accept every supported input type, matching what the
+        // converter reads. Empty = no filter (any file).
+        let exts: Vec<&str> = ext.split(',').map(|s| s.trim()).filter(|s| !s.is_empty()).collect();
+        if !exts.is_empty() { d = d.add_filter(exts.join("/"), &exts); }
+        // A `.fraytools` pick (launch / the editor) opens in the configured
+        // project folder by default, since that's where projects live.
+        if ext == "fraytools" && from.is_none() {
+            if let Some(start) = resolved_project_dir() {
+                d = d.set_directory(start);
+            }
+        }
+        d.pick_file()
+    };
+    let path = chosen.map(|p| p.display().to_string()).unwrap_or_default();
+    // Guard the reply-fn name to a safe identifier so we never inject arbitrary JS.
+    if reply_fn.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') && !reply_fn.is_empty() {
+        let _ = proxy.send_event(Ev::Js(format!(
+            "window.{f} && {f}({p})", f = reply_fn, p = js_str(&path))));
+    }
+}
+
+/// Persist the setup wizard form (`{fraymakersRoot, ssf2App, outputDir,
+/// miscSsf}`) and report back whether setup is now complete. Marks the config as
+/// `configured` so the first-run wizard doesn't reappear. The character is no
+/// longer a setup field — it's chosen at launch by picking a `.fraytools` project.
+pub(super) fn save_setup(json: &str, proxy: &EventLoopProxy<Ev>) {
+    let mut cfg = crate::config::Config::load();
+    if let Some(v) = json_str_field(json, "fraymakersRoot") { cfg.fraymakers_root = v; }
+    if let Some(v) = json_str_field(json, "ssf2App")        { cfg.ssf2_app = v; }
+    if let Some(v) = json_str_field(json, "outputDir")      { cfg.output_dir = v; }
+    if let Some(v) = json_str_field(json, "miscSsf")        { cfg.misc_ssf = v; }
+    cfg.configured = true;
+    cfg.save();
+    let _ = proxy.send_event(Ev::Js(format!(
+        "window.onSetupSaved && onSetupSaved({})", config_json())));
+}
+
+/// Clear the persisted config and re-route the page to the first-run wizard with
+/// freshly autodetected defaults (the Setup screen's "Reset to defaults" button).
+pub(super) fn reset_setup(proxy: &EventLoopProxy<Ev>) {
+    crate::config::Config::reset();
+    let _ = proxy.send_event(Ev::Js(format!(
+        "window.bootRoute && bootRoute({})", config_json())));
+}
+
+pub(super) fn fra_is_stale(project_file: &std::path::Path, fra_path: &std::path::Path) -> bool {
+    let Ok(fra_mtime) = std::fs::metadata(fra_path).and_then(|m| m.modified()) else { return true };
+    if std::fs::metadata(project_file).and_then(|m| m.modified()).is_ok_and(|t| t > fra_mtime) {
+        return true;
+    }
+    let Some(dir) = project_file.parent() else { return false };
+    fn newer_in(dir: &std::path::Path, since: std::time::SystemTime) -> bool {
+        let Ok(rd) = std::fs::read_dir(dir) else { return false };
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                if newer_in(&p, since) { return true; }
+            } else if e.metadata().and_then(|m| m.modified()).is_ok_and(|t| t > since) {
+                return true;
+            }
+        }
+        false
+    }
+    newer_in(&dir.join("library"), fra_mtime)
+}
+
+/// The launch screen's match: player 1 and 2 (a fighter id, a `.fraytools` path, or empty for
+/// the default fighter), each player's assist, the stage, and whether to remember
+/// them. Resolves each fighter, offers to publish a picked project that isn't built, sets the
+/// stage and assists for this boot (FRAY_STAGE / FRAY_ASSIST), and quick-boots the two of them.
+pub(super) fn boot_match(json: &str, w: SharedWriter, cl: SharedCleanup, cn: SharedConn, px: EventLoopProxy<Ev>) {
+    let pick = |k: &str| json_str_field(json, k).unwrap_or_default().trim().to_string();
+    let (p1, p2, a1, a2, stage) = (pick("p1"), pick("p2"), pick("a1"), pick("a2"), pick("stage"));
+    let remember = serde_json::from_str::<serde_json::Value>(json).ok()
+        .and_then(|v| v["remember"].as_bool()).unwrap_or(false);
+    let mut cfg = crate::config::Config::load();
+    // a player with no pick plays the default fighter
+    let pick_fighter = |p: &str| if p.is_empty() { (crate::config::DEFAULT_FIGHTER.to_string(), None) } else { launch_target(p) };
+    let ((id1, proj1), (id2, proj2)) = (pick_fighter(&p1), pick_fighter(&p2));
+    if let Some(root) = cfg.fraymakers_root() {
+        for (id, proj) in [(&id1, &proj1), (&id2, &proj2)] {
+            let Some(project) = proj else { continue };
+            let missing_or_stale = match crate::platform::find_custom_package(&root.join("custom"), id, "character") {
+                Some(fra) => fra_is_stale(std::path::Path::new(project), &fra),
+                None => true,
+            };
+            if missing_or_stale {
+                let _ = px.send_event(Ev::Js(format!(
+                    "window.onNotBuilt && onNotBuilt({}, {})", js_str(id), js_str(project))));
+                return;
+            }
+        }
+    }
+    let or_default = |a: &str| if a.is_empty() { crate::config::DEFAULT_ASSIST.to_string() } else { a.to_string() };
+    let assists = if a1.is_empty() && a2.is_empty() { String::new() } else { format!("{},{}", or_default(&a1), or_default(&a2)) };
+    for (var, val) in [("FRAY_STAGE", &stage), ("FRAY_ASSIST", &assists)] {
+        if val.is_empty() { std::env::remove_var(var); } else { std::env::set_var(var, val); }
+    }
+    cfg.remember_launch = remember;
+    let keep = |v: &str| if remember { v.to_string() } else { String::new() };
+    (cfg.launch_p1, cfg.launch_p2, cfg.launch_a1, cfg.launch_a2) = (keep(&p1), keep(&p2), keep(&a1), keep(&a2));
+    (cfg.stage, cfg.assist) = (keep(&stage), keep(&assists));
+    cfg.save();
+    boot_new(w, cl, cn, px, format!("{id1},{id2}"), true);
+}
+
+/// The launch screen's stage and assist choices: every custom stage and assist installed in the
+/// game's custom folder (found by what each package declares), the defaults, and the remembered
+/// picks. Posts `onLaunchContent({...})` back to the page.
+pub(super) fn list_launch_content(proxy: &EventLoopProxy<Ev>) {
+    let cfg = crate::config::Config::load();
+    let installed = cfg.fraymakers_root()
+        .map(|r| crate::platform::custom_packages(&r.join("custom"))).unwrap_or_default();
+    let ids = |kind: &str| -> Vec<String> {
+        let mut v: Vec<String> = installed.iter().filter(|(_, k, _)| k == kind).map(|(id, _, _)| id.clone()).collect();
+        v.sort(); v.dedup(); v
+    };
+    let list = |v: Vec<String>| format!("[{}]", v.iter().map(|s| js_str(s)).collect::<Vec<_>>().join(","));
+    let json = format!(
+        "{{\"stages\":{},\"assists\":{},\"defaultStage\":{},\"defaultAssist\":{},\"defaultFighter\":{},\"stage\":{},\"p1\":{},\"p2\":{},\"a1\":{},\"a2\":{},\"remember\":{}}}",
+        list(ids("stage")), list(ids("assist")),
+        js_str(crate::config::DEFAULT_STAGE), js_str(crate::config::DEFAULT_ASSIST), js_str(crate::config::DEFAULT_FIGHTER),
+        js_str(if cfg.remember_launch { &cfg.stage } else { "" }),
+        js_str(if cfg.remember_launch { &cfg.launch_p1 } else { "" }),
+        js_str(if cfg.remember_launch { &cfg.launch_p2 } else { "" }),
+        js_str(if cfg.remember_launch { &cfg.launch_a1 } else { "" }),
+        js_str(if cfg.remember_launch { &cfg.launch_a2 } else { "" }),
+        cfg.remember_launch);
+    let _ = proxy.send_event(Ev::Js(format!("window.onLaunchContent && onLaunchContent({json})")));
+}
+
+/// Enumerate the converted `.fraytools` projects in the output dir for the launch
+/// modal: each `<output>/<char>/<char>.fraytools` (and any top-level `.fraytools`).
+/// Posts `onProjects([{char, path}, …])` back to the page.
+pub(super) fn list_projects(proxy: &EventLoopProxy<Ev>) {
+    let dir = crate::config::Config::load().output_dir();
+    let mut items: Vec<(String, String, String)> = Vec::new();
+    if let Ok(rd) = std::fs::read_dir(&dir) {
+        for entry in rd.flatten() {
+            let p = entry.path();
+            let proj = if p.is_dir() {
+                crate::platform::find_project_file(&p)
+            } else if p.extension().map(|x| x == "fraytools").unwrap_or(false) {
+                Some(p.clone())
+            } else {
+                None
+            };
+            if let Some(proj) = proj {
+                if let Some(stem) = proj.file_stem().map(|s| s.to_string_lossy().into_owned()) {
+                    // Show the folder that holds the .fraytools, relative as configured
+                    // (e.g. "./characters/mario"), not the full path to the file.
+                    let folder = proj.parent().unwrap_or(&proj).display().to_string();
+                    if !stem.is_empty() { items.push((stem, folder, proj.display().to_string())); }
+                }
+            }
+        }
+    }
+    items.sort();
+    items.dedup();
+    let mut json = String::from("[");
+    for (i, (c, path, project)) in items.iter().enumerate() {
+        if i > 0 { json.push(','); }
+        json.push_str(&format!("{{\"char\":{},\"path\":{},\"project\":{}}}", js_str(c), js_str(path), js_str(project)));
+    }
+    json.push(']');
+    let _ = proxy.send_event(Ev::Js(format!("window.onProjects && onProjects({json})")));
+}
+
+/// Run an in-process conversion (`{input, output?, name?, miscSsf?, game?}`) on this
+/// worker thread, reporting progress + the result back to the convert screen.
+pub(super) fn run_convert(json: &str, proxy: &EventLoopProxy<Ev>) {
+    use ssf2_converter::{run_conversion, ConvertOptions};
+    let Some(input) = json_str_field(json, "input").filter(|s| !s.is_empty()) else {
+        let _ = proxy.send_event(Ev::Js(
+            "window.onConvertError && onConvertError(\"no input file selected\")".into()));
+        return;
+    };
+    let cfg = crate::config::Config::load();
+    let mut opts = ConvertOptions::new(&input);
+    opts.output = json_str_field(json, "output").filter(|s| !s.is_empty())
+        .map(std::path::PathBuf::from).unwrap_or_else(|| cfg.output_dir());
+    opts.name = json_str_field(json, "name").filter(|s| !s.is_empty());
+    opts.id = json_str_field(json, "id").filter(|s| !s.is_empty());
+    opts.display_name = json_str_field(json, "displayName").filter(|s| !s.is_empty());
+    opts.misc_ssf = json_str_field(json, "miscSsf").filter(|s| !s.is_empty())
+        .map(std::path::PathBuf::from)
+        .or_else(|| if cfg.misc_ssf.is_empty() { None } else { Some(std::path::PathBuf::from(&cfg.misc_ssf)) });
+    // the installed game, whose shared packages hold the items, sounds and effects a fighter
+    // borrows: the convert screen's own field, else the SSF2 path the settings keep
+    opts.game = json_str_field(json, "game").filter(|s| !s.is_empty())
+        .map(std::path::PathBuf::from).or_else(|| cfg.ssf2_app());
+
+    if let Err(e) = crate::convert::refuse_output_in_game(&opts.output) {
+        let _ = proxy.send_event(Ev::Js(format!(
+            "window.onConvertError && onConvertError({})", js_str(&e.to_string()))));
+        return;
+    }
+
+    let _ = proxy.send_event(Ev::Js(format!(
+        "window.onConvertProgress && onConvertProgress({})",
+        js_str(&format!("Converting {}…", input)))));
+
+    // (an import keeps the package's own code; a conversion translates it now)
+    let (native, from) = (json_str_field(json, "native").as_deref() != Some("fraymakers"), opts.input.clone());
+    let ran = if native { crate::native_project::import(opts) } else { run_conversion(opts).inspect(|s| crate::native_project::mark_fraymakers(&crate::native_project::project_folder(s), &from)) };
+    match ran {
+        Ok(summary) => {
+            // Build a JSON result: project dir, chars, .fraytools files, warnings.
+            let files: Vec<String> = summary.fraytools_files.iter()
+                .map(|p| p.display().to_string()).collect();
+            let result = format!(
+                "{{\"projectDir\":{},\"characters\":{},\"files\":{},\"warnings\":{}}}",
+                js_str(&summary.project_dir.display().to_string()),
+                js_array(&summary.characters),
+                js_array(&files),
+                js_array(&summary.warnings),
+            );
+            let _ = proxy.send_event(Ev::Js(format!(
+                "window.onConvertDone && onConvertDone({result})")));
+        }
+        Err(e) => {
+            let _ = proxy.send_event(Ev::Js(format!(
+                "window.onConvertError && onConvertError({})", js_str(&e.to_string()))));
+        }
+    }
+}
+
+/// Add the Fraymakers `custom/<Char>` folder to a converted character's
+/// `.fraytools` publishFolders (`{char, output}`), reporting the result.
+pub(super) fn add_publish_folder(json: &str, proxy: &EventLoopProxy<Ev>) {
+    let cfg = crate::config::Config::load();
+    let char_name = json_str_field(json, "char").filter(|s| !s.is_empty())
+        .unwrap_or_else(|| cfg.char_name());
+    let output = json_str_field(json, "output").filter(|s| !s.is_empty())
+        .map(std::path::PathBuf::from).unwrap_or_else(|| cfg.output_dir());
+    let char_dir = output.join(&char_name);
+    match crate::platform::ensure_fraymakers_publish_folder(&char_name, &char_dir) {
+        Ok(rel) => {
+            let _ = proxy.send_event(Ev::Js(format!(
+                "window.onPublishResult && onPublishResult(true, {})",
+                js_str(&format!("Added publish folder: {rel}")))));
+        }
+        Err(e) => {
+            let _ = proxy.send_event(Ev::Js(format!(
+                "window.onPublishResult && onPublishResult(false, {})", js_str(&e))));
+        }
+    }
+}
+
+// Sets an environment variable to a given value if unset
+//
+// * `key` - The environment variable key 
+// * `value` - The value to be set to the environment variable
+// * `unset_if_empty` - When true, the environment variable is unset if the value is empty
+#[cfg(target_os = "linux")]
+pub(super) fn set_default_env_var(key:&str, value:&str, unset_if_empty:bool) {
+    let env_var = std::env::var_os(key);
+    if env_var.is_none() {
+        std::env::set_var(key, value);
+    } else if let Some(v) = env_var {
+        if unset_if_empty && v.is_empty() {
+            std::env::remove_var(key);
+        }
+    }
+}
+
+// Setting default environment variables to fix rendering issues on linux
+#[cfg(target_os = "linux")]
+pub(crate) fn apply_default_linux_env_vars() {
+    // Using x11 by default
+    set_default_env_var("GDK_BACKEND", "x11", true);
+    // Hopefully should deal with rendering issues on nvidia gpus
+    set_default_env_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1", true);
+    set_default_env_var("WEBKIT_DISABLE_COMPOSITING_MODE", "1", true);
+}
+
+/// `@@pack:<json>`: the package built from the project's library, in-process, and written to
+/// every publish folder the project names (the game's custom folder among them). the same
+/// packer the verify gates publish with.
+pub(super) fn run_pack(json: &str, proxy: &EventLoopProxy<Ev>) {
+    let Some(project) = json_str_field(json, "project").filter(|s| !s.is_empty()) else {
+        let _ = proxy.send_event(Ev::Js("window.onPackResult && onPackResult(false, \"Pick a .fraytools project first.\")".into()));
+        return;
+    };
+    let _ = proxy.send_event(Ev::Js(format!(
+        "window.onPackProgress && onPackProgress({})", js_str(&format!("Publishing {project}…")))));
+    // an absolute path, whatever the page was handed: the packer resolves the library beside it
+    let project = std::fs::canonicalize(&project).map(|p| p.display().to_string()).unwrap_or(project);
+    let argv = vec!["--project".to_string(), project.clone()];
+    let js = match crate::pack::pack(&argv) {
+        Ok(warnings) => {
+            let mut msg = format!("Published {project} to its publish folders");
+            for w in &warnings { msg.push_str(&format!("\nWarning: {w}")); }
+            format!("window.onPackResult && onPackResult(true, {})", js_str(&msg))
+        }
+        Err(e) => format!("window.onPackResult && onPackResult(false, {})", js_str(&e.to_string())),
+    };
+    let _ = proxy.send_event(Ev::Js(js));
+}
+
+/// JSON array of strings for evaluate_script payloads.
+pub(super) fn js_array(items: &[String]) -> String {
+    let mut s = String::from("[");
+    for (i, it) in items.iter().enumerate() {
+        if i > 0 { s.push(','); }
+        s.push_str(&js_str(it));
+    }
+    s.push(']');
+    s
+}
+
+/// Try to TCP back into the running session: re-bind the last port + token and wait a few
+/// seconds for the engine to dial in again (no relaunch). Succeeds only if a Fraymakers is
+/// alive and reconnects; otherwise the page advances its reconnect flow.
+pub(super) fn reconnect_existing(writer: SharedWriter, conn: SharedConn, proxy: EventLoopProxy<Ev>, char_name: String) {
+    let (port, token) = conn.lock().ok().map(|g| g.clone()).unwrap_or((0, String::new()));
+    if port == 0 {
+        let _ = proxy.send_event(Ev::Js("window.onReconnectFailed && onReconnectFailed(\"no_session\")".into()));
+        return;
+    }
+    match crate::ui::reawait(port, &token, 4) {
+        Some((reader, w)) => {
+            if let Ok(mut g) = writer.lock() { *g = Some(w); }
+            // reconnecting to a live match -> don't auto-spawn (the character already exists)
+            spawn_reader(reader, proxy.clone(), writer.clone(), None);
+            let _ = proxy.send_event(Ev::Js(format!(
+                "window.onReconnected && onReconnected({}, {}, false)", port, js_str(&char_name))));
+            let _ = proxy.send_event(Ev::Overlay(true));
+        }
+        None => {
+            let _ = proxy.send_event(Ev::Js("window.onReconnectFailed && onReconnectFailed(\"no_session\")".into()));
+        }
+    }
+}
+
+pub(super) static BOOTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub(super) struct BootGuard;
+impl Drop for BootGuard {
+    fn drop(&mut self) { BOOTING.store(false, Ordering::SeqCst); }
+}
+
+/// Launch a fresh patched engine and wait (bounded) for it to connect. `quick` auto-spawns
+/// the test character on the page; regular boots clean for normal play. On failure the page
+/// returns to the "Fraymakers doesn't seem to be open" prompt.
+pub(super) fn boot_new(writer: SharedWriter, cleanup: SharedCleanup, conn: SharedConn,
+            proxy: EventLoopProxy<Ev>, chosen: String, quick: bool) {
+    if BOOTING.swap(true, Ordering::SeqCst) { return; }
+    let _boot_guard = BootGuard;
+    let (char_name, project) = launch_target(&chosen);
+    // a project that was never published has nothing for the game to load: offer to publish it
+    // rather than boot into a match that crashes as it spawns the fighter
+    if quick && !char_name.is_empty() {
+        if let (Some(project), Some(root)) = (&project, crate::config::Config::load().fraymakers_root()) {
+            let missing_or_stale = match crate::platform::find_custom_package(&root.join("custom"), &char_name, "character") {
+                Some(fra) => fra_is_stale(std::path::Path::new(project), &fra),
+                None => true,
+            };
+            if missing_or_stale {
+                let _ = proxy.send_event(Ev::Js(format!(
+                    "window.onNotBuilt && onNotBuilt({}, {})", js_str(&char_name), js_str(project))));
+                return;
+            }
+        }
+    }
+    // switching (back) to Fraymakers: flip the console engine (the SSF2 poll branch
+    // is gated on GUI_ENGINE, so this also stops it).
+    GUI_ENGINE.store(0, Ordering::Relaxed);
+    // tear down whatever was there (dead engine + temp files), then patch + launch anew.
+    if let Some(mut c) = cleanup.lock().ok().and_then(|mut g| g.take()) {
+        c.dispose();
+    }
+    if let Ok(mut g) = writer.lock() { *g = None; }
+
+    // Stream the bytecode preflight progress into the boot modal as a real bar.
+    let pp = proxy.clone();
+    let on_progress = move |done: usize, total: usize, label: &str| {
+        let _ = pp.send_event(Ev::Js(format!(
+            "window.onPatchProgress && onPatchProgress({}, {}, {})",
+            done, total, js_str(label))));
+    };
+    // Quick boot = HEADLESS fast-boot (skip Title, bake the picked custom char); the page
+    // sends `spawn <char>` on READY. Regular boot = full (non-headless) Title/UGC boot that
+    // is just a live TCP link with no auto-spawn. Both keep active TCP.
+    let bake = if quick && !char_name.is_empty() { Some(char_name.as_str()) } else { None };
+    match crate::ui::patch_and_launch_with_progress(Some(&on_progress), bake, None) {
+        // 60s (was 30): a cold fast-boot can take longer than 30s to dial in, and a timeout
+        // here disposes the guard — which KILLS the just-launched engine (looks like a crash).
+        // The CLI session uses 45s; give the GUI even more headroom.
+        Ok((port, token, guard, listener)) => {
+            if let Ok(mut g) = cleanup.lock() { *g = Some(guard); }
+            match crate::ui::reawait_listener(listener, &token, 60) {
+                Some((reader, w)) => {
+                    if let Ok(mut g) = writer.lock() { *g = Some(w); }
+                    if let Ok(mut g) = conn.lock() { *g = (port, token); }
+                    // Quick boot fires the shared fastboot launch on READY (host-side, same
+                    // policy as the CLI); a regular boot doesn't auto-launch.
+                    let autostart = if quick {
+                        crate::fastboot::command(crate::fastboot::Engine::Fraymakers,
+                            &crate::fastboot::BootOptions { char_name: Some(char_name.clone()), stage_name: None, full: false })
+                    } else { None };
+                    spawn_reader(reader, proxy.clone(), writer.clone(), autostart);
+                    let _ = proxy.send_event(Ev::Js(format!(
+                        "window.onReconnected && onReconnected({}, {}, {})",
+                        port, js_str(&char_name), if quick { "true" } else { "false" })));
+                    let _ = proxy.send_event(Ev::Overlay(true));
+                }
+                None => {
+                    if let Some(mut c) = cleanup.lock().ok().and_then(|mut g| g.take()) { c.dispose(); }
+                    // It may have crashed during boot — show the crash modal if it left a log.
+                    thread::sleep(Duration::from_millis(450));
+                    match read_crash_log() {
+                        Some(log) => { let _ = proxy.send_event(Ev::Js(crash_js(&log, &[]))); }
+                        None => { let _ = proxy.send_event(Ev::Js(
+                            "window.onBootFailed && onBootFailed(\"Fraymakers didn’t connect.\")".into())); }
+                    }
+                }
+            }
+        }
+        Err(e) => {
+            let msg = e.to_string();
+            // The character has never been published — its `.fra` doesn't exist yet.
+            // This isn't a "Fraymakers isn't open" situation, so route it to a dedicated
+            // modal that can publish the project inline (Export Now) and then re-boot,
+            // but only when we can locate the `.fraytools` to publish.
+            match (msg.contains("isn't built yet"), project.or_else(|| project_file_for(&char_name))) {
+                (true, Some(project)) => {
+                    let _ = proxy.send_event(Ev::Js(format!(
+                        "window.onNotBuilt && onNotBuilt({}, {})",
+                        js_str(&char_name), js_str(&project))));
+                }
+                _ => {
+                    let _ = proxy.send_event(Ev::Js(format!(
+                        "window.onBootFailed && onBootFailed({})", js_str(&msg))));
+                }
+            }
+        }
+    }
+}
+
+/// Boot the patched SSF2 app and attach the live console to it — the SSF2 analogue
+/// of `boot_new`. Patches + launches SSF2, waits for the reflection handler, flips
+/// the console to SSF2 mode, then auto-spawns the chosen character so the user lands
+/// in a live match exactly like the Fraymakers quick-boot. Commands, replies and the
+/// matchStatus widget then route through the SSF2 backend (same Command vocabulary).
+pub(super) fn boot_ssf2(cleanup: SharedCleanup, proxy: EventLoopProxy<Ev>, char_name: Option<String>) {
+    if BOOTING.swap(true, Ordering::SeqCst) { return; }
+    let _boot_guard = BootGuard;
+    // tear down whatever engine was running (Fraymakers or a prior SSF2).
+    if let Some(mut c) = cleanup.lock().ok().and_then(|mut g| g.take()) { c.dispose(); }
+
+    let pp = proxy.clone();
+    let progress = move |done: usize, total: usize, label: &str| {
+        let _ = pp.send_event(Ev::Js(format!(
+            "window.onPatchProgress && onPatchProgress({}, {}, {})", done, total, js_str(label))));
+    };
+    progress(1, 4, "patching SSF2…");
+
+    // Bind the loopback server BEFORE launch (the engine dials in from its ctor),
+    // patch the app to connect to that port, then launch + accept.
+    let port = crate::ssf2_link::pick_port();
+    crate::ssf2_link::disconnect();
+    let listener = match crate::ssf2_link::bind(port) {
+        Ok(l) => l,
+        Err(e) => { let _ = proxy.send_event(Ev::Js(format!(
+            "window.onSsf2BootFailed && onSsf2BootFailed({})", js_str(&format!("Couldn’t open the SSF2 link port: {e}"))))); return; }
+    };
+    // Quick boot: bake the chosen char + stage so SSF2 skips the disclaimer/menus and loads
+    // straight toward the match (see inject_quickboot). No char chosen → a normal boot.
+    let fastboot: Option<(String, String)> = char_name.clone()
+        .filter(|c| !c.is_empty())
+        .map(|c| (c, crate::config::Config::load().ssf2_stage()));
+    let app = match crate::ssf2::install_patched(
+        port, fastboot.as_ref().map(|(c, s)| (c.as_str(), s.as_str()))) {
+        Ok(a) => a,
+        Err(e) => { let _ = proxy.send_event(Ev::Js(format!(
+            "window.onSsf2BootFailed && onSsf2BootFailed({})", js_str(&format!("Couldn’t patch SSF2: {e}"))))); return; }
+    };
+    progress(2, 4, "launching SSF2…");
+    let exe = crate::ssf2::ssf2_exe_path(&app);
+    let child = match std::process::Command::new(&exe)
+        .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn() {
+        Ok(c) => c,
+        Err(e) => { let _ = proxy.send_event(Ev::Js(format!(
+            "window.onSsf2BootFailed && onSsf2BootFailed({})", js_str(&format!("Couldn’t launch SSF2: {e}"))))); return; }
+    };
+    // register the process immediately so a timeout or app quit kills the spawned SSF2.
+    if let Ok(mut g) = cleanup.lock() { *g = Some(crate::ui::Cleanup::for_engine(child)); }
+    // accept the engine's dial-in over TCP (bounded so a no-show can't hang the boot).
+    if let Err(e) = crate::ssf2_link::accept_engine(&listener, 30) {
+        if let Some(mut c) = cleanup.lock().ok().and_then(|mut g| g.take()) { c.dispose(); }
+        let _ = proxy.send_event(Ev::Js(format!(
+            "window.onSsf2BootFailed && onSsf2BootFailed({})", js_str(&format!("SSF2 didn’t connect: {e}"))))); return;
+    }
+
+    // Wait for SSF2's event-driven READY (injected at the boot disclaimer — see
+    // inject_ready_signal) before the quick-boot spawn, so it isn't fired into the loading
+    // hook (which crashes). Falls back to the responsiveness settle if READY never comes.
+    progress(3, 4, "waiting for SSF2 to finish loading…");
+    // Quick boot skips the disclaimer (no event READY) → responsiveness heuristic; a normal
+    // boot waits for the disclaimer READY. Generous timeout for a cold boot either way.
+    let settled = if fastboot.is_some() {
+        crate::ssf2_link::wait_ready(10, Duration::from_secs(60))
+    } else {
+        crate::ssf2_link::wait_ready_signal(Duration::from_secs(60))
+    };
+    // SSF2 is already connected (accept_engine passed). The responsiveness probe can be
+    // flakier under the GUI's event loop than in the CLI, so don't HARD-FAIL on it the way
+    // we used to (that's the "stuck then fails at 3/4" report) — match the CLI session, which
+    // proceeds and accepts commands anyway. A genuinely-not-ready engine surfaces at spawn.
+    if !settled {
+        let _ = proxy.send_event(Ev::Js(
+            "window.onLine && onLine(\"SYS:SSF2 connected but slow to settle — continuing…\")".into()));
+    }
+    progress(4, 4, "ready");
+
+    let label = char_name.clone().unwrap_or_default();
+
+    // Auto-spawn (if a character was chosen) happens BEFORE flipping GUI_ENGINE to
+    // SSF2 — otherwise the matchStatus poll (gated on GUI_ENGINE) would run during
+    // the spawn's resource load and its per-frame file IO would contend with SSF2's
+    // async loader, making the spawn flaky. So: spawn with the link to ourselves,
+    // THEN turn the console (and its poll) on.
+    if let Some(ch) = char_name.filter(|c| !c.is_empty()) {
+        // Same shared fastboot policy as the CLI + the Fraymakers GUI — only the transport
+        // differs (SSF2 is synchronous RPC, so we fire it inline here rather than on a
+        // READY line). `wait_ready` above is the SSF2 analogue of Fraymakers' READY.
+        let opts = crate::fastboot::BootOptions { char_name: Some(ch.clone()), stage_name: None, full: false };
+        if let Some(cmd) = crate::fastboot::command(crate::fastboot::Engine::Ssf2, &opts) {
+            let _ = proxy.send_event(Ev::Line(format!("SYS:Engine ready — spawning {ch}…")));
+            let mut target = crate::ssf2_target::Ssf2Target::new();
+            match crate::debug_target::run_command(&mut target, &cmd) {
+                Ok(Some(reply)) => { let _ = proxy.send_event(Ev::Line(reply)); }
+                Ok(None) => {}
+                Err(e) => { let _ = proxy.send_event(Ev::Line(format!("SYS:ERR:{e}"))); }
+            }
+        }
+    } else {
+        let _ = proxy.send_event(Ev::Line("SYS:SSF2 ready — type `spawn <char>` to start a match.".into()));
+    }
+
+    // Now flip the console to SSF2 and drop the page into it. autospawn=false: the
+    // spawn already happened here, so the page must not fire a READY auto-spawn.
+    GUI_ENGINE.store(1, Ordering::Relaxed);
+    let _ = proxy.send_event(Ev::Js(format!(
+        "window.onReconnected && onReconnected(0, {}, false, \"SSF2\")", js_str(&label))));
+    let _ = proxy.send_event(Ev::Overlay(true));
+}
+
+/// Tear down the live engine on request (the status-button "Disconnect"). Fraymakers
+/// gets a clean `x` exit (closes the socket) before the process is killed; SSF2's
+/// process is killed via its Cleanup. Resets the console to Fraymakers/disconnected
+/// and notifies the page WITHOUT triggering the auto-reconnect flow.
+pub(super) fn disconnect_engine(writer: SharedWriter, cleanup: SharedCleanup, proxy: EventLoopProxy<Ev>) {
+    if engine_is_ssf2() {
+        crate::ssf2_link::disconnect(); // drop the loopback socket
+    } else if let Ok(mut g) = writer.lock() {
+        if let Some(s) = g.as_mut() { let _ = s.write_all(b"x\n"); let _ = s.flush(); }
+        *g = None;
+    }
+    if let Some(mut c) = cleanup.lock().ok().and_then(|mut g| g.take()) { c.dispose(); }
+    tee_overlay("[engine stream ended]"); // the overlay closes with the engine it was over
+    GUI_ENGINE.store(0, Ordering::Relaxed);
+    let _ = proxy.send_event(Ev::Js("window.onManualDisconnect && onManualDisconnect()".into()));
+}
+
+/// Route one SSF2 reply line to the page the same way `spawn_reader` routes the
+/// Fraymakers socket: matchStatus → the status widget, everything else → the chat.
+/// (SSF2 has no charIcon feed.)
+pub(super) fn route_ssf2_line(line: &str, proxy: &EventLoopProxy<Ev>) {
+    if let Some((ch, payload)) = crate::interpreter::channel_payload(line) {
+        if ch == "matchStatus" {
+            let _ = proxy.send_event(Ev::Js(format!(
+                "window.onMatchStatus && onMatchStatus({})", js_str(payload))));
+        } else if ch == "told" {
+            send_told(payload, proxy);
+        } else if ch == "ran" {
+            send_ran(payload, proxy);
+        }
+        return; // other channels (charIcon) don't exist on SSF2
+    }
+    let _ = proxy.send_event(Ev::Line(line.to_string()));
+}
+

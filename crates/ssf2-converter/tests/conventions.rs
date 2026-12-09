@@ -441,7 +441,21 @@ fn no_shared_code_in_the_writers_strings() {
 /// Case. text built at runtime (a name, a count) is not checked.
 #[test]
 fn editor_text_names_its_commands() {
-    let page = std::fs::read_to_string(repo_root().join("src/peptide_ui.html")).unwrap();
+    let ui_dir = repo_root().join("src/ui");
+    let page = if ui_dir.is_dir() {
+        let mut combined = String::new();
+        let mut entries: Vec<_> = std::fs::read_dir(&ui_dir).unwrap().flatten().map(|e| e.path()).collect();
+        entries.sort();
+        for p in entries {
+            if p.is_file() {
+                combined.push_str(&std::fs::read_to_string(&p).unwrap());
+                combined.push('\n');
+            }
+        }
+        combined
+    } else {
+        std::fs::read_to_string(repo_root().join("src/peptide_ui.html")).unwrap()
+    };
     let small = ["a", "an", "and", "as", "at", "by", "for", "from", "in", "into", "of", "on", "or", "per", "the", "to", "with", "hscript"];
     let mut bad = Vec::new();
     let tip = regex::Regex::new(r#"\btitle=(?:"([^"]*)"|'([^']*)')"#).unwrap();

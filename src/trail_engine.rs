@@ -33,7 +33,7 @@ const AROUND: (i64, i64, i64, i64) = (170, 170, 200, 80);
 
 /// the session this render keeps for itself, apart from one a person is driving.
 pub fn session_dir() -> PathBuf {
-    std::env::var("HOME").map(PathBuf::from).unwrap_or_else(|_| std::env::temp_dir()).join(".peptide").join("trail-session")
+    crate::platform::peptide_home_dir().join("trail-session")
 }
 
 /// where the editor's game reads the project it tests: packed here, never into the project's
@@ -54,7 +54,7 @@ fn test_env() -> Vec<(&'static str, std::ffi::OsString)> { vec![("PEPTIDE_TEST_P
 /// into `animation`, so an edit is seen in play at once. the state it plays in is the one the
 /// animation's own name leads to: the longest start of it the game has a state called.
 pub fn live_play(id: &str, animation: &str, respawn: bool, session: Option<&Path>) -> Result<String, String> {
-    let dir = session.map(Path::to_path_buf).unwrap_or_else(|| std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")).map(PathBuf::from).unwrap_or_else(|_| std::env::temp_dir()).join(".peptide").join("session"));
+    let dir = session.map(Path::to_path_buf).unwrap_or_else(|| crate::platform::peptide_home_dir().join("session"));
     let meta = std::fs::read_to_string(dir.join("meta")).map_err(|_| "no game session is running".to_string())?;
     let field = |k: &str| meta.lines().find_map(|l| l.strip_prefix(&format!("{k}=")).map(str::to_string));
     if !field("pid").and_then(|p| p.parse::<u32>().ok()).is_some_and(crate::session::pid_alive) { return Err("no game session is running".into()); }
@@ -96,7 +96,7 @@ pub fn live_play(id: &str, animation: &str, respawn: bool, session: Option<&Path
 /// session's log): what it said, the line it gave, and the content it named, each distinct one once
 /// with how often it came. the newest session logs are read, the last stretch of each.
 pub fn script_errors() -> Value {
-    let home = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")).map(PathBuf::from).unwrap_or_else(|_| std::env::temp_dir()).join(".peptide");
+    let home = crate::platform::peptide_home_dir();
     let mut seen: Vec<(String, usize, &str)> = Vec::new();
     for (folder, from) in [("session", "your game session"), ("trail-session", "the editor's Game view")] {
         let Ok(bytes) = std::fs::read(home.join(folder).join("out.log")) else { continue };
@@ -312,7 +312,11 @@ fn forget(link: &mut Link, project_dir: &Path) -> Result<(), String> {
 /// the frames of one animation, drawn by the game with whatever trails are listed for it:
 /// `first..=last` of it (counting from 1), then `after` more with it over, as a trail fades.
 /// `edits` holds text not yet saved: `{ entries: { "<index>": text }, added: [{ move, text }], objects: { "<content id>": code } }`.
+static ENGINE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 pub fn render(project: &Path, move_name: &str, first: usize, last: usize, after: usize, edits: &Value, note: &mut dyn FnMut(&str)) -> Result<Render, String> {
+    live_stop();
+    let _eng = ENGINE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let project = std::fs::canonicalize(project).map_err(|e| format!("{}: {e}", project.display()))?;
     let project_dir = project.parent().ok_or("the project has no folder")?.to_path_buf();
     let move_name = move_name.to_string();
@@ -354,6 +358,9 @@ pub fn render(project: &Path, move_name: &str, first: usize, last: usize, after:
                 link
             }
             None => {
+                if crate::config::Config::load().fraymakers_root().is_none() {
+                    return Err("Fraymakers install not found (set it in Settings)".into());
+                }
                 note("starting the game (about 20 seconds, the first time only)");
                 let _ = std::fs::remove_file(dir.join("out.log"));
                 let exe = std::env::current_exe().map_err(|e| e.to_string())?;
@@ -699,6 +706,9 @@ impl LiveGame for Fraymakers {
     fn launched(&self) -> &'static str { "<< LAUNCHED" }
     fn starting(&self) -> &'static str { "starting the game (about 20 seconds, the first time only)" }
     fn prepare(&self, project: &Path, dir: &Path, note: &mut dyn FnMut(&str)) -> Result<String, String> {
+        if crate::config::Config::load().fraymakers_root().is_none() {
+            return Err("Fraymakers install not found (set it in Settings)".into());
+        }
         let pack = |p: &Path| crate::pack::pack(&["--project".to_string(), p.display().to_string()]).map(|_| ()).map_err(|e| format!("packing {}: {e}", p.display()));
         note("packing the project");
         pack_for_test(project)?;
@@ -1080,7 +1090,7 @@ pub fn live_start(project: &Path, move_name: &str, note: &mut dyn FnMut(&str), s
             match turn {
                 Ok(true) => { if refused { refused = false; said("note", ""); } }
                 Ok(false) => { if !refused && alive() { refused = true; said("note", &g.refused(&shown)); } }
-                Err(_) => break,
+                Err(_) => { if alive() { said("dead", "the game stopped"); } break; }
             }
         }
         // a recording the loop was stopped under leaves nothing saved behind it, and nothing is left held

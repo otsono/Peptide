@@ -39,7 +39,7 @@ pub struct Curl { pub token: Option<String> }
 
 impl Remote for Curl {
     fn call(&self, method: &str, url: &str, body: Option<&Value>) -> Result<(u16, Value), String> {
-        let q = |s: &str| format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""));
+        let q = |s: &str| format!("\"{}\"", s.replace(['\r', '\n'], " ").replace('\\', "\\\\").replace('"', "\\\""));
         let mut cfg = format!("url = {}\nrequest = {}\nsilent\nshow-error\nproto = \"=https\"\nmax-time = 120\nuser-agent = \"peptide\"\n\
             header = \"Accept: application/vnd.github+json\"\nheader = \"X-GitHub-Api-Version: 2022-11-28\"\nwrite-out = \"\\n%{{http_code}}\"\n", q(url), q(method));
         if let Some(t) = &self.token { cfg += &format!("header = {}\n", q(&format!("Authorization: Bearer {t}"))); }
@@ -80,8 +80,9 @@ fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
     #[cfg(unix)]
     {
         use std::io::Write;
-        use std::os::unix::fs::OpenOptionsExt;
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
         let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(path).map_err(|e| e.to_string())?;
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
         f.write_all(bytes).map_err(|e| e.to_string())
     }
     #[cfg(not(unix))]
@@ -103,25 +104,229 @@ fn ok(r: Result<(u16, Value), String>) -> Result<Value, String> {
     let (code, body) = r?; if (200..300).contains(&code) { Ok(body) } else { Err(why(code, &body)) }
 }
 
+// ── OS keychain storage for GitHub OAuth tokens ──
+
+mod keychain {
+    const SERVICE: &str = "dev.peptide.github";
+    const ACCOUNT: &str = "oauth-token";
+
+    fn disabled() -> bool {
+        cfg!(test) || std::env::var_os("PEPTIDE_NO_KEYCHAIN").is_some()
+    }
+
+    pub fn store(token: &str) -> Result<(), String> {
+        if disabled() { return Err("keychain disabled".into()); }
+        let clean: String = token.chars().filter(|c| !c.is_control()).collect();
+        if clean.is_empty() { return Err("empty token".into()); }
+        store_os(&clean)
+    }
+
+    pub fn load() -> Result<String, String> {
+        if disabled() { return Err("keychain disabled".into()); }
+        load_os()
+    }
+
+    pub fn delete() {
+        if disabled() { return; }
+        delete_os();
+    }
+
+    #[cfg(target_os = "macos")]
+    fn store_os(token: &str) -> Result<(), String> {
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+        let mut child = Command::new("/usr/bin/security")
+            .arg("-i")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        let escaped = token.replace('\\', "\\\\").replace('"', "\\\"");
+        if let Some(mut stdin) = child.stdin.take() {
+            let line = format!("add-generic-password -U -s \"{SERVICE}\" -a \"{ACCOUNT}\" -w \"{escaped}\"\n");
+            stdin.write_all(line.as_bytes()).map_err(|e| e.to_string())?;
+        }
+        let out = child.wait_with_output().map_err(|e| e.to_string())?;
+        if out.status.success() { Ok(()) }
+        else { Err(String::from_utf8_lossy(&out.stderr).trim().to_string()) }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn load_os() -> Result<String, String> {
+        let out = std::process::Command::new("/usr/bin/security")
+            .args(["find-generic-password", "-s", SERVICE, "-a", ACCOUNT, "-w"])
+            .output()
+            .map_err(|e| e.to_string())?;
+        if !out.status.success() { return Err("not found in keychain".into()); }
+        let tok = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if tok.is_empty() { Err("empty keychain entry".into()) } else { Ok(tok) }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn delete_os() {
+        let _ = std::process::Command::new("/usr/bin/security")
+            .args(["delete-generic-password", "-s", SERVICE, "-a", ACCOUNT])
+            .output();
+    }
+
+    #[cfg(target_os = "linux")]
+    fn store_os(token: &str) -> Result<(), String> {
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+        let mut child = Command::new("secret-tool")
+            .args(["store", "--label=Peptide GitHub", "service", SERVICE, "account", ACCOUNT])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        if let Some(mut stdin) = child.stdin.take() {
+            stdin.write_all(token.as_bytes()).map_err(|e| e.to_string())?;
+        }
+        let out = child.wait_with_output().map_err(|e| e.to_string())?;
+        if out.status.success() { Ok(()) }
+        else { Err(String::from_utf8_lossy(&out.stderr).trim().to_string()) }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn load_os() -> Result<String, String> {
+        let out = std::process::Command::new("secret-tool")
+            .args(["lookup", "service", SERVICE, "account", ACCOUNT])
+            .output()
+            .map_err(|e| e.to_string())?;
+        if !out.status.success() { return Err("not found in keychain".into()); }
+        let tok = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if tok.is_empty() { Err("empty keychain entry".into()) } else { Ok(tok) }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn delete_os() {
+        let _ = std::process::Command::new("secret-tool")
+            .args(["clear", "service", SERVICE, "account", ACCOUNT])
+            .output();
+    }
+
+    #[cfg(windows)]
+    fn target_wide() -> Vec<u16> {
+        format!("{SERVICE}/{ACCOUNT}").encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    #[cfg(windows)]
+    fn store_os(token: &str) -> Result<(), String> {
+        use windows_sys::Win32::Security::Credentials::{CREDENTIALW, CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC, CredWriteW};
+        let mut target = target_wide();
+        let mut user: Vec<u16> = ACCOUNT.encode_utf16().chain(std::iter::once(0)).collect();
+        let bytes = token.as_bytes();
+        let cred = CREDENTIALW {
+            Flags: 0,
+            Type: CRED_TYPE_GENERIC,
+            TargetName: target.as_mut_ptr(),
+            Comment: std::ptr::null_mut(),
+            LastWritten: Default::default(),
+            CredentialBlobSize: bytes.len() as u32,
+            CredentialBlob: bytes.as_ptr() as *mut u8,
+            Persist: CRED_PERSIST_LOCAL_MACHINE,
+            AttributeCount: 0,
+            Attributes: std::ptr::null_mut(),
+            TargetAlias: std::ptr::null_mut(),
+            UserName: user.as_mut_ptr(),
+        };
+        if unsafe { CredWriteW(&cred, 0) } != 0 { Ok(()) } else { Err("CredWriteW failed".into()) }
+    }
+
+    #[cfg(windows)]
+    fn load_os() -> Result<String, String> {
+        use windows_sys::Win32::Security::Credentials::{CREDENTIALW, CRED_TYPE_GENERIC, CredFree, CredReadW};
+        let target = target_wide();
+        let mut ptr: *mut CREDENTIALW = std::ptr::null_mut();
+        if unsafe { CredReadW(target.as_ptr(), CRED_TYPE_GENERIC, 0, &mut ptr) } == 0 || ptr.is_null() {
+            return Err("not found in credential store".into());
+        }
+        let tok = unsafe {
+            let slice = std::slice::from_raw_parts((*ptr).CredentialBlob, (*ptr).CredentialBlobSize as usize);
+            String::from_utf8_lossy(slice).trim().to_string()
+        };
+        unsafe { CredFree(ptr as *const _); }
+        if tok.is_empty() { Err("empty credential entry".into()) } else { Ok(tok) }
+    }
+
+    #[cfg(windows)]
+    fn delete_os() {
+        use windows_sys::Win32::Security::Credentials::{CRED_TYPE_GENERIC, CredDeleteW};
+        let target = target_wide();
+        unsafe { CredDeleteW(target.as_ptr(), CRED_TYPE_GENERIC, 0); }
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+    fn store_os(_token: &str) -> Result<(), String> { Err("unsupported platform".into()) }
+    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+    fn load_os() -> Result<String, String> { Err("unsupported platform".into()) }
+    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+    fn delete_os() {}
+}
+
 // ── signing in ──
 
 fn peptide_dir() -> Option<PathBuf> { dirs::config_dir().map(|d| d.join("peptide")) }
 fn auth_path() -> Option<PathBuf> { peptide_dir().map(|d| d.join("github.json")) }
 
+fn persist_account_with(path: &Path, meta: &Value, token: &str, store_fn: impl Fn(&str) -> Result<(), String>) -> Result<(), String> {
+    let mut doc = meta.clone();
+    if let Some(obj) = doc.as_object_mut() {
+        obj.remove("token");
+        if store_fn(token).is_ok() {
+            obj.insert("keychain".into(), json!(true));
+        } else {
+            obj.remove("keychain");
+            obj.insert("token".into(), json!(token));
+        }
+    }
+    write_private(path, doc.to_string().as_bytes())
+}
+
+fn resolve_token_with(path: &Path, store_fn: impl Fn(&str) -> Result<(), String>, load_fn: impl Fn() -> Result<String, String>) -> Option<(String, String)> {
+    let mut v: Value = serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()?;
+    let login = v["login"].as_str().unwrap_or("").to_string();
+    if let Some(tok) = v["token"].as_str().map(str::to_string).filter(|s| !s.is_empty()) {
+        // migrate legacy plaintext tokens into the OS keychain when available
+        if store_fn(&tok).is_ok() {
+            if let Some(obj) = v.as_object_mut() {
+                obj.remove("token");
+                obj.insert("keychain".into(), json!(true));
+                let _ = write_private(path, v.to_string().as_bytes());
+            }
+        }
+        return Some((tok, login));
+    }
+    if v["keychain"].as_bool() == Some(true) {
+        return load_fn().ok().map(|tok| (tok, login));
+    }
+    None
+}
+
 /// the token and the account it is for, where this user has signed in
 pub fn signed_in() -> Option<(String, String)> {
-    let v = account()?; Some((v["token"].as_str()?.to_string(), v["login"].as_str().unwrap_or("").to_string()))
+    resolve_token_with(&auth_path()?, keychain::store, keychain::load)
 }
-fn account() -> Option<Value> { serde_json::from_str(&std::fs::read_to_string(auth_path()?).ok()?).ok().filter(|v: &Value| v["token"].is_string()) }
+fn account() -> Option<Value> {
+    let p = auth_path()?;
+    let v: Value = serde_json::from_str(&std::fs::read_to_string(p).ok()?).ok()?;
+    (v["token"].is_string() || v["keychain"].as_bool() == Some(true)).then_some(v)
+}
 
 fn keep_token(token: &str) -> Result<String, String> {
     let me = ok(Curl { token: Some(token.to_string()) }.call("GET", &format!("{API}/user"), None))?;
     let login = me["login"].as_str().ok_or("github did not say who signed in")?.to_string();
-    write_private(&auth_path().ok_or("no config folder")?, json!({ "token": token, "login": login, "name": me["name"], "avatar": me["avatar_url"] }).to_string().as_bytes())?;
+    let meta = json!({ "login": login, "name": me["name"], "avatar": me["avatar_url"] });
+    persist_account_with(&auth_path().ok_or("no config folder")?, &meta, token, keychain::store)?;
     Ok(login)
 }
 
-pub fn sign_out() { if let Some(p) = auth_path() { let _ = std::fs::remove_file(p); } }
+pub fn sign_out() {
+    keychain::delete();
+    if let Some(p) = auth_path() { let _ = std::fs::remove_file(p); }
+}
 
 fn client_id() -> String { std::env::var("PEPTIDE_GITHUB_CLIENT_ID").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| CLIENT_ID.to_string()) }
 
@@ -463,21 +668,27 @@ pub fn restore(r: &dyn Remote, dir: &Path, sha: &str, only: Option<&str>) -> Res
         .collect();
     let have = files(dir);
     // (a path that would leave the project is not one of its files)
-    let inside = |p: &str| !p.is_empty() && !Path::new(p).is_absolute() && !p.split('/').any(|c| c == ".." || c.is_empty());
+    let inside = |p: &str| !p.contains('\\') && !p.is_empty() && !Path::new(p).is_absolute() && !p.split('/').any(|c| c == ".." || c.is_empty());
     let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     let trash = |p: &str, at: &Path| -> Result<(), String> {
         let to = dir.join(".peptide-trash").join(stamp.to_string()).join(p);
         if let Some(up) = to.parent() { std::fs::create_dir_all(up).map_err(|e| e.to_string())?; }
         std::fs::rename(at, &to).map_err(|e| format!("{p}: {e}"))
     };
-    let (mut put, mut moved) = (0, 0);
+    // Download every needed blob before touching disk so a mid-restore network failure never
+    // leaves the project half-restored.
+    let mut fetched: Vec<(&String, Vec<u8>)> = Vec::new();
     for (p, s) in &want {
         if !inside(p) { continue }
         if have.get(p).map(|h| &h.0) == Some(s) { continue }
         let bytes = blob(r, &base, s)?;
+        fetched.push((p, bytes));
+    }
+    let (mut put, mut moved) = (0, 0);
+    for (p, bytes) in fetched {
         let to = dir.join(p);
         if let Some(up) = to.parent() { std::fs::create_dir_all(up).map_err(|e| e.to_string())?; }
-        std::fs::write(&to, bytes).map_err(|e| format!("{p}: {e}"))?;
+        crate::platform::write_atomic(&to, &bytes).map_err(|e| format!("{p}: {e}"))?;
         put += 1;
     }
     for (p, (_, at)) in &have {
@@ -689,6 +900,7 @@ mod tests {
             { "path": "library/mario.entity", "type": "blob", "sha": blob_sha(&was) },
             { "path": "library/old.hx", "type": "blob", "sha": blob_sha(&gone) },
             { "path": "../outside.txt", "type": "blob", "sha": blob_sha(&gone) },
+            { "path": "foo\\..\\..\\outside_win.txt", "type": "blob", "sha": blob_sha(&gone) },
         ]);
         // one file alone: only it comes back, and nothing else is touched
         let one = restore(&gh, &dir, "abcdef123", Some("library/old.hx")).unwrap();
@@ -707,9 +919,52 @@ mod tests {
         let bin = std::fs::read_dir(dir.join(".peptide-trash")).unwrap().flatten().next().unwrap().path();
         assert_eq!(std::fs::read_to_string(bin.join("library/scripts/new.hx")).unwrap(), "added since");
         assert!(!dir.parent().unwrap().join("outside.txt").exists());
+        assert!(!dir.parent().unwrap().join("outside_win.txt").exists());
+        assert!(!dir.join("foo").exists());
         let _ = std::fs::remove_file(state_path(&dir));
         set_link(&dir, None).unwrap();
         assert_eq!(store()["projects"], had["projects"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn oauth_token_uses_keychain_and_migrates_legacy_plaintext_when_available() {
+        let dir = std::env::temp_dir().join(format!("peptide-gh-keychain-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let auth = dir.join("github.json");
+        let meta = json!({ "login": "octocat", "name": "The Octocat", "avatar": "https://example.com/a.png" });
+        let vault = std::cell::RefCell::new(None::<String>);
+
+        // when keychain works, github.json omits plaintext token
+        persist_account_with(&auth, &meta, "gho_secret_token", |t| {
+            *vault.borrow_mut() = Some(t.to_string());
+            Ok(())
+        }).unwrap();
+        let stored_text = std::fs::read_to_string(&auth).unwrap();
+        assert!(!stored_text.contains("gho_secret_token"), "token must not be on disk when keychain stores it");
+        let stored: Value = serde_json::from_str(&stored_text).unwrap();
+        assert_eq!(stored["keychain"], json!(true));
+        let got = resolve_token_with(&auth, |_| Ok(()), || vault.borrow().clone().ok_or_else(|| "missing".into()));
+        assert_eq!(got, Some(("gho_secret_token".to_string(), "octocat".to_string())));
+
+        // legacy plaintext token migrates cleanly once keychain is available
+        std::fs::write(&auth, json!({ "token": "gho_legacy", "login": "octocat" }).to_string()).unwrap();
+        *vault.borrow_mut() = None;
+        let migrated = resolve_token_with(
+            &auth,
+            |t| { *vault.borrow_mut() = Some(t.to_string()); Ok(()) },
+            || Err("should not read before returning legacy token".into()),
+        );
+        assert_eq!(migrated, Some(("gho_legacy".to_string(), "octocat".to_string())));
+        assert_eq!(vault.borrow().as_deref(), Some("gho_legacy"));
+        let post = std::fs::read_to_string(&auth).unwrap();
+        assert!(!post.contains("gho_legacy"));
+
+        // when keychain fails, falls back to private github.json storage
+        persist_account_with(&auth, &meta, "gho_fallback", |_| Err("unavailable".into())).unwrap();
+        let fb = resolve_token_with(&auth, |_| Err("unavailable".into()), || Err("unavailable".into()));
+        assert_eq!(fb, Some(("gho_fallback".to_string(), "octocat".to_string())));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
