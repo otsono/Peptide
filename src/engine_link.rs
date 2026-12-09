@@ -23,6 +23,53 @@ fn send_wire(w: &mut TcpStream, wire: &str) -> bool {
     line.push('\n');
     w.write_all(line.as_bytes()).is_ok() && w.flush().is_ok()
 }
+/// whether a wire is an input timeline (`seq`): several input lines, one for each frame
+fn is_timeline(wire: &str) -> bool {
+    wire.lines().count() > 1 && wire.lines().all(|l| l.starts_with("i "))
+}
+
+/// the session's commands on their way to the game, in the order they were given: (line, whether
+/// a frame is waited for after it, whether one is waited for before it)
+type Queued = (String, bool, bool);
+static WIRE_QUEUE: std::sync::Mutex<Option<(u16, mpsc::Sender<Queued>)>> = std::sync::Mutex::new(None);
+
+/// Queue a command for the game behind the ones before it. An input timeline goes out one line
+/// an ENGINE FRAME, on the frames the engine pushes: written in one piece, the game takes a line
+/// each time it draws, and a display faster than the match draws several times a frame (a walk
+/// of sixty frames lasted eighteen). What is sent after a timeline waits its turn behind it, so
+/// a change of speed lands when the last input has, and the session's own commands (`tick`,
+/// `trace`) run beside it as they always have.
+fn queue_wire(w: &TcpStream, wire: &str) -> bool {
+    let key = w.local_addr().map(|a| a.port()).unwrap_or(0);
+    let mut queue = WIRE_QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+    for _ in 0..2 {
+        if queue.as_ref().map(|q| q.0) != Some(key) {
+            let Ok(mut out) = w.try_clone() else { return false };
+            let (tx, rx) = mpsc::channel::<Queued>();
+            thread::spawn(move || {
+                let frame = || { crate::session::frame_wait(1, Duration::from_millis(400)); };
+                for (line, after, before) in rx {
+                    // (a timeline begins just after a frame, so its first line is in before the next)
+                    if before { frame(); }
+                    if !send_wire(&mut out, &line) { break; }
+                    if after { frame(); }
+                }
+            });
+            *queue = Some((key, tx));
+        }
+        let Some((_, tx)) = queue.as_ref() else { return false };
+        let sent = if is_timeline(wire) {
+            wire.lines().enumerate().all(|(k, l)| tx.send((l.to_string(), true, k == 0)).is_ok())
+        } else {
+            tx.send((wire.to_string(), false, false)).is_ok()
+        };
+        if sent { return true; }
+        // (the game this queue wrote to has gone: one more try on the connection given)
+        *queue = None;
+    }
+    false
+}
+
 pub fn parse_port(args: &[String]) -> u16 {
     args.iter()
         .position(|a| a == "--port")
@@ -649,7 +696,7 @@ fn process_cmd(
             // (a hitbox's stats are set through the fighter the content api hands out)
             let wire = wire.strip_prefix("e ").and_then(crate::debug_target::fm_tune_expr).map(|e| format!("e {e}")).unwrap_or(wire);
             slog(log, &format!(">> SENT {wire:?}  (from {:?})", raw.trim()));
-            if !send_wire(writer, &wire) { slog(log, ">> write failed (engine gone?)"); }
+            if !queue_wire(writer, &wire) { slog(log, ">> write failed (engine gone?)"); }
         }
     }
 }
