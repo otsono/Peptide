@@ -1190,10 +1190,12 @@ impl Ssf2Target {
         let deadline = std::time::Instant::now() + Duration::from_millis(400 * (40 + 15 * (n as u64 - 1)).max(40));
         while std::time::Instant::now() < deadline {
             crate::session::frame_wait(1, Duration::from_millis(400));
-            if self.op(&format!("CALLS\tgetLibraryMC\tstage_{stage}")).is_ok()
+            // (cur is put on the resource pool before each ask: the rules above left it on the
+            // game, and a READ of that says "[object" whether or not the stage has loaded.
+            // CALLS sets cur, READ reads it)
+            if self.op("RM").is_ok()
+                && self.op(&format!("CALLS\tgetLibraryMC\tstage_{stage}")).is_ok()
                 && self.op("READ").map(|r| r.contains("[object")).unwrap_or(false) { ready = true; break; }
-            // (re-navigating cur each poll; CALLS sets cur, READ reads it)
-            let _ = self.op("RM");
         }
         // the match starts at the game's own rate
         if let Some(r) = rate { self.set_stage_rate(r); }

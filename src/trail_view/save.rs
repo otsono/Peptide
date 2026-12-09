@@ -374,7 +374,7 @@ fn prepare_entity(fraytools: &Path, stem: &str, changes: &[&Value]) -> Result<(P
     if let Some(lost) = named("animations", "layers").into_iter().find(|i| !layers.contains(i)) { return Err(format!("the change would leave an animation naming a layer that is not there ({lost})")); }
     if let Some(lost) = named("layers", "keyframes").into_iter().find(|i| !keys.contains(i)) { return Err(format!("the change would leave a layer naming a keyframe that is not there ({lost})")); }
     if let Some(lost) = after["keyframes"].as_array().into_iter().flatten().filter_map(|k| k["symbol"].as_str()).find(|i| !syms.contains(i)) { return Err(format!("the change would leave a keyframe showing a symbol that is not there ({lost})")); }
-    let rel = path.strip_prefix(dir).unwrap_or(path).display().to_string();
+    let rel = path.strip_prefix(dir).unwrap_or(path).display().to_string().replace('\\', "/");
     Ok((path.clone(), rel, text))
 }
 
@@ -413,7 +413,7 @@ fn stage_non_entity_edit(fraytools: &Path, edit: &Value, staged: &mut BTreeMap<P
         Some((_, t)) => t.clone(),
         None => std::fs::read_to_string(&path).map_err(|e| e.to_string())?,
     };
-    let rel = path.strip_prefix(dir).unwrap_or(&path).display().to_string();
+    let rel = path.strip_prefix(dir).unwrap_or(&path).display().to_string().replace('\\', "/");
     if let Some(entry) = edit["add"].as_str() {
         let added = with_entry_added(&text, entry.trim()).ok_or_else(|| format!("the trail list was not found in {rel}, so the new entry was not written"))?;
         staged.insert(path, (rel.clone(), added));

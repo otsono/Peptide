@@ -246,7 +246,7 @@ pub fn view(fraytools: &Path, pictures: bool, also: &[String]) -> Result<String,
         }
     }
 
-    let rel = |p: &Path| p.strip_prefix(dir).unwrap_or(p).display().to_string();
+    let rel = |p: &Path| p.strip_prefix(dir).unwrap_or(p).display().to_string().replace('\\', "/");
     let scripts_of = content_scripts(&lib, dir);
     Ok(json!({
         "project": fraytools.file_name().and_then(|n| n.to_str()).unwrap_or(""), "path": fraytools.display().to_string(),
@@ -774,7 +774,7 @@ fn run_data(lib: &Path, scripts: &[PathBuf], controller: Option<&Path>, lister: 
         let (Some(id), Some(path)) = (c["id"].as_str(), c["scriptId"].as_str().and_then(script_of)) else { continue };
         if let Ok(code) = std::fs::read_to_string(path) {
             objects.insert(id.to_string(), json!(code));
-            paths.insert(id.to_string(), json!(path.strip_prefix(project).unwrap_or(path).display().to_string()));
+            paths.insert(id.to_string(), json!(path.strip_prefix(project).unwrap_or(path).display().to_string().replace('\\', "/")));
         }
     }
     let content_of = |path: &Path| meta_id(path).and_then(|sid| content.iter().find(|c| c["scriptId"].as_str() == Some(sid.as_str())).copied());
