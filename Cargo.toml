@@ -65,6 +65,7 @@ windows-sys = { version = "0.59", features = [
     "Win32_System_Console",
     "Win32_System_Threading",  # whether a session's process is still there, and ending one
     "Win32_UI_WindowsAndMessaging", # the overlay: find the game's window and sit just above it
+    "Win32_UI_Accessibility",  # the overlay: told when the game's window moves
     "Win32_Graphics_Gdi",      # ClientToScreen, for where the game's client area is on screen
     "Win32_Graphics_Dwm",      # the game's view: capturing it paced on the screen's own composition
     "Win32_Storage_Xps",       # the game's view: PrintWindow, how its window is captured while the page lies over it
