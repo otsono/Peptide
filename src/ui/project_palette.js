@@ -931,6 +931,7 @@
     }catch(x){}
   }
   function recClear(path){ if(!path||!recHas(path)) return; REC_LAST=""; if(window.__PREFS__) delete window.__PREFS__[REC_KEY(path)];
+    try{ localStorage.removeItem(REC_KEY(path)); }catch(x){}
     ipcSend("@@prefs:"+JSON.stringify({ k:REC_KEY(path), v:null })); }
   function recRestore(path){
     try{
