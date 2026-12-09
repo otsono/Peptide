@@ -116,7 +116,7 @@ pub const COMMANDS: &[Cmd] = &[
           help: "one-shot readout of both players: [p0 x, state, dmg, team, p1 x, state, dmg, team]" },
     Cmd { name: "reset",   aliases: &["neutral"], wire: 'e',
           args: "",
-          help: "reset both players to neutral STAND with zero momentum (clean slate between tests)" },
+          help: "reset every player to neutral STAND with zero momentum (clean slate between tests)" },
     Cmd { name: "kill",    aliases: &["ko", "blast"], wire: 'e',
           args: "<player>",
           help: "fling a player into the bottom blast zone to force a KO (e.g. kill p1) — for respawn / stock testing" },
@@ -581,8 +581,8 @@ pub fn parse(line: &str) -> Command {
             "info" => return Command::Info,
             "reset" => {
                 return Command::Eval(
-                    "p0.setXSpeed(0); p0.setYSpeed(0); p1.setXSpeed(0); p1.setYSpeed(0); \
-                     p0.toState(CState.STAND); p1.toState(CState.STAND)".into());
+                    // (every fighter the match has: a match of one has no p1 to ask)
+                    "for (p in [p0, p1, p2, p3]) if (p != null) { p.setXSpeed(0); p.setYSpeed(0); p.toState(CState.STAND); }".into());
             }
             "kill" => {
                 let player = match rest.first() {
@@ -1488,7 +1488,7 @@ mod tests {
 
     #[test]
     fn reset_and_kill_are_eval_wrappers() {
-        assert!(wire("reset").contains("p0.toState(CState.STAND)") && wire("reset").contains("setXSpeed(0)"));
+        assert!(wire("reset").contains("p.toState(CState.STAND)") && wire("reset").contains("setXSpeed(0)") && wire("reset").contains("p != null"));
         assert_eq!(wire("kill p1"), "e p1.setY(p1.getY() + 3000)");
         assert!(matches!(translate("kill"), Translated::Client(_)));        // missing player
         assert!(matches!(translate("kill p1;evil"), Translated::Client(_))); // injection guard

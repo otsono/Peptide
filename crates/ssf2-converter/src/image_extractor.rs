@@ -3389,8 +3389,8 @@ pub fn pull_shared_projectiles(
         // its file is called, which for a folder of source files are usually the same
         for abc in &abcs {
             for scope in &scopes {
-                if let Ok(ex) = crate::abc_parser::extract_character_with_timeline(
-                    abc, scope, &Default::default(), &Default::default(), &Default::default()) {
+                if let Ok(ex) = crate::declared::outside(|| crate::abc_parser::extract_character_with_timeline(
+                    abc, scope, &Default::default(), &Default::default(), &Default::default())) {
                     for (k, v) in ex.projectiles { table.entry(k).or_insert(v); }
                 }
             }

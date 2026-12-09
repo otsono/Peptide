@@ -229,8 +229,12 @@ fn seq_base() -> u64 {
     (nanos % 1_000_000_000) * 1000
 }
 
+/// Where an SSF2 session keeps its control file and log: `--dir`, else
+/// `PEPTIDE_SSF2_SESSION_DIR`, else one well-known folder. (not the Fraymakers session's
+/// `PEPTIDE_SESSION_DIR`: the two run side by side, and one folder is one pairing)
 fn session_dir(args: &[String]) -> PathBuf {
     arg_val(args, "--dir")
+        .or_else(|| std::env::var("PEPTIDE_SSF2_SESSION_DIR").ok().filter(|d| !d.trim().is_empty()))
         .map(PathBuf::from)
         .unwrap_or_else(|| dirs::home_dir().unwrap_or_default().join(".peptide/ssf2-session"))
 }
@@ -414,6 +418,23 @@ fn engine_command(app: &std::path::Path, dir: &std::path::Path) -> std::process:
 /// `peptide ssf2 session` — boot the patched app (echo handler for now) and run
 /// the control-file command loop, mirroring each result to out.log.
 pub fn session(args: &[String]) -> Result<()> {
+    if args.iter().any(|a| a == "--help" || a == "-h") {
+        println!("peptide ssf2 session — boot SSF2 with the link in and hold it
+
+  --char <a[,b…]>   fighter(s) to start the match with
+  --stage <id>      stage to start it on
+  --project <.fraytools>  play a project native to SSF2 as its own package
+  --attach          drive the session already running instead of starting another
+  --full            boot to the menus with the link only (no match)
+  --inject <a[,b…]>  run these installed injections in the game (see `peptide injection`)
+  --hooks           put the hook points in with no injection
+  --dir <path>      session directory (default ~/.peptide/ssf2-session, or $PEPTIDE_SSF2_SESSION_DIR)
+
+A session and the game it drives are ONE pairing: starting another replaces it.
+
+Drive it with `peptide ssf2 tell \"<cmd>\"`, watch it with `peptide ssf2 log`.");
+        return Ok(());
+    }
     // read by the patch this launch makes and by the script loading after it
     if args.iter().any(|a| a == "--hooks") { std::env::set_var("PEPTIDE_HOOKS", "1"); }
     if let Some(ids) = arg_val(args, "--inject") {
@@ -491,7 +512,9 @@ pub fn session(args: &[String]) -> Result<()> {
     };
     set_push_log(logp.clone());
     slog(&format!("[ssf2-session] booted {} (pid {}) on :{port}; waiting for connection…", app.display(), child.id()));
+    let mut connected = true;
     if let Err(e) = accept_engine(&listener, 30) {
+        connected = false;
         slog(&format!("[ssf2-session] {e}"));
         // A LAUNCH THAT NEVER DIALS IN is usually parked on the runtime's own startup lock: a
         // named semaphore an earlier instance took and, killed outright, never gave back. The
@@ -507,10 +530,20 @@ pub fn session(args: &[String]) -> Result<()> {
             crate::platform::keep_behind(child.id());
             crate::session::write_pairing(&dir, "ssf2", port, "", Some(child.id()));
             slog(&format!("[ssf2-session] booted {} again (pid {}); waiting for connection…", app.display(), child.id()));
-            if let Err(e) = accept_engine(&listener, 30) {
-                slog(&format!("[ssf2-session] {e}"));
+            match accept_engine(&listener, 30) {
+                Ok(()) => connected = true,
+                Err(e) => slog(&format!("[ssf2-session] {e}")),
             }
         }
+    }
+    // a game that never dialled in has nothing to drive: it is closed and the session ends,
+    // not left holding the folder for commands nothing will answer
+    if !connected {
+        let _ = child.kill();
+        let _ = child.wait();
+        let _ = std::fs::remove_file(&metap);
+        slog("[ssf2-session] the game never connected; session ended");
+        anyhow::bail!("the game never connected");
     }
 
     // Readiness. Quick boot SKIPS the disclaimer, so there's no event-driven READY — use the

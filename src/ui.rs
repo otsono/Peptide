@@ -242,7 +242,9 @@ pub fn patch_and_launch_with_progress(
     for c in bake_char.into_iter().flat_map(|r| r.split(',')) {
         // Informational only: the patcher (connect_edit) finds the package itself, so there's no
         // flag to pass. we just say so when no package under custom/ declares this fighter.
-        if crate::platform::find_custom_package(&fray_dir.join("custom"), c, "character").is_none() {
+        // (a package built to test with sits outside custom/, where the launch looks first)
+        let test_built = std::env::var_os("PEPTIDE_TEST_PACKAGES").map(PathBuf::from).is_some_and(|t| t.join(c).join(format!("{c}.fra")).is_file());
+        if !test_built && crate::platform::find_custom_package(&fray_dir.join("custom"), c, "character").is_none() {
             // a fighter converted here but never published has nothing for the game to load, and
             // launching it as a built-in crashes the match as it spawns. say so instead
             if crate::platform::find_project_for(&cfg.output_dir(), c).is_some() {
