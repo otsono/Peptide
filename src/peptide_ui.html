@@ -901,7 +901,7 @@
   .tv-lane .tv-ic.dim{opacity:.35;} .tv-lane:hover .tv-ic.dim{opacity:.8;}
   .tv-lane .tv-ic.set{color:var(--ink);opacity:1;}
   .tv-key{position:absolute;top:-1px;height:14px;border-radius:4px;box-shadow:inset 0 0 0 1px rgba(0,0,0,.35);cursor:pointer;}
-  .tv-key.blank{background:transparent !important;box-shadow:inset 0 0 0 1px var(--border);}
+  .tv-key.blank{background-color:transparent !important;box-shadow:inset 0 0 0 1px var(--border);}
   .tv-key.sel{box-shadow:inset 0 0 0 2px var(--ink);}
   .tv-scrub{display:none;}
   .tv-head{top:16px;left:calc(200px + (100% - 200px) * var(--at, 0));}
@@ -973,9 +973,11 @@
   .tv-track,.tv-ruler{width:calc(var(--cw) * var(--n));box-sizing:content-box;}
   .tv-track{border-radius:2px;background-image:repeating-linear-gradient(to right, transparent 0, transparent calc(var(--cw) * 4), rgba(128,128,128,.06) calc(var(--cw) * 4), rgba(128,128,128,.06) calc(var(--cw) * 5)),
     repeating-linear-gradient(to right, transparent 0, transparent calc(var(--cw) - 1px), rgba(128,128,128,.06) calc(var(--cw) - 1px), rgba(128,128,128,.06) var(--cw));}
-  .tv-key{top:0;border-radius:2px;box-shadow:inset 1px 0 0 rgba(0,0,0,.55);}
+  /* (a key's edge line is a gradient, not an inset shadow: an inset shadow on a rounded box is drawn the slow way, and the
+     timeline draws every key again each frame its panel is resized) */
+  .tv-key{top:0;border-radius:2px;box-shadow:none;--kl:rgba(0,0,0,.55);background-image:linear-gradient(90deg, var(--kl) 1px, transparent 1px);}
   .tv-key::before{content:"";position:absolute;left:calc(var(--cw) / 2);top:50%;width:var(--kd);height:var(--kd);transform:translate(-50%,-50%);border-radius:50%;background:rgba(0,0,0,.82);}
-  .tv-key.blank{box-shadow:inset 1px 0 0 var(--muted);} .tv-key.blank::before{background:transparent;box-shadow:inset 0 0 0 1px var(--muted);}
+  .tv-key.blank{box-shadow:none;--kl:var(--muted);} .tv-key.blank::before{background:transparent;box-shadow:inset 0 0 0 1px var(--muted);}
   .tv-key.tween::after{content:"";position:absolute;left:calc(var(--cw) / 2 + var(--kd));right:4px;top:50%;border-top:1px solid rgba(0,0,0,.82);}
   .tv-key.tween i{position:absolute;right:3px;top:50%;width:4px;height:4px;border-top:1px solid rgba(0,0,0,.82);border-right:1px solid rgba(0,0,0,.82);transform:translateY(-50%) rotate(45deg);}
   .tv-key.tween.one::after,.tv-key.tween.one i{display:none;}
@@ -1029,7 +1031,8 @@
   .dk-split.dk-sx,.dk-h>.dk-split{width:7px;margin:0 -3px;cursor:col-resize;}
   .dk-split.dk-sy,.dk-v>.dk-split{height:7px;margin:-3px 0;cursor:row-resize;}
   .dk-split:hover,.dk-split.on{background:var(--clay);}
-  .dk-pane{position:relative;display:flex;flex-direction:column;min-width:0;min-height:0;overflow:hidden;background:var(--surface);}
+  .dk-pane{position:relative;display:flex;flex-direction:column;min-width:0;min-height:0;overflow:hidden;background:var(--surface);
+    margin:var(--sq-t,0px) var(--sq-r,0px) var(--sq-b,0px) var(--sq-l,0px);}   /* (the squeeze a resize gives it: its edges really moved, so they stay sharp) */
   .dk-v>.dk-pane+.dk-split+.dk-pane{border-top:1px solid var(--border);} .dk-h>.dk-pane+.dk-split+.dk-pane{border-left:1px solid var(--border);}
   .dk-bar{flex:none;display:flex;align-items:center;gap:2px;height:28px;padding:0 5px 0 5px;background:var(--paper);border-bottom:1px solid var(--border);cursor:grab;user-select:none;-webkit-user-select:none;}
   .dk-bar .t{font-size:var(--fs-label);font-weight:var(--w-semibold);color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
@@ -1276,7 +1279,7 @@
   :root[data-layout="detached"] .tv-bar{background:var(--bg);border-bottom:none;}
   :root[data-layout="detached"] .dk-zone{background:transparent;border:none !important;}
   :root[data-layout="detached"] .dk-zone>.dk-pane,:root[data-layout="detached"] .dk-mid>.dk-zone>.dk-pane{
-    border-radius:var(--r-panel);background:var(--glass-panel);-webkit-backdrop-filter:var(--glass-blur);backdrop-filter:var(--glass-blur);
+    border-radius:var(--r-panel);background-color:var(--glass-panel);-webkit-backdrop-filter:var(--glass-blur);backdrop-filter:var(--glass-blur);
     box-shadow:0 1px 3px rgba(0,0,0,.18), inset 0 0 0 .5px var(--glass-edge), inset 0 1px 0 var(--glass-hi);border:none !important;}
   :root[data-layout="detached"] .dk-pane .hx-probs,:root[data-layout="detached"] .dk-pane .hx-phead,:root[data-layout="detached"] .tv-lane .hd{background:transparent;}
   :root[data-layout="detached"] .tv-lane .hd{background:var(--raised);}
@@ -1323,7 +1326,7 @@
   .tb-group,.tb-seg,.app-acts{display:inline-flex;align-items:center;gap:2px;padding:3px;border-radius:var(--r-pill);flex:none;
     background:var(--glass);-webkit-backdrop-filter:var(--glass-blur);backdrop-filter:var(--glass-blur);
     box-shadow:0 1px 3px rgba(0,0,0,.16), inset 0 0 0 .5px var(--glass-edge), inset 0 1px 0 var(--glass-hi);
-    background-image:radial-gradient(140px circle at var(--mx,-999px) var(--my,-999px), rgba(255,255,255,var(--la,.09)), transparent 70%);}
+    background-image:radial-gradient(140px circle at var(--mx,-999px) var(--my,-999px), rgba(255,255,255,var(--la,.025)), transparent 70%);}
   .tb-group .tv-ic,.app-acts .tv-ic{border-radius:var(--r-pill);}
   .app-acts{margin:0;}
   /* (what is done with icons and what is said in words sit on glass of their own: undo and redo, then save and export) */
@@ -1339,11 +1342,23 @@
   :root[data-layout="detached"] #dk-root{position:relative;display:block;padding:0;}
   :root[data-layout="detached"] #dk-root>.dk-mid{position:absolute;inset:0;min-width:0;}
   :root[data-layout="detached"] #dk-left,:root[data-layout="detached"] #dk-right{position:absolute;top:8px;bottom:8px;z-index:5;height:auto !important;}
-  :root[data-layout="detached"] #dk-left{left:8px;} :root[data-layout="detached"] #dk-right{right:8px;}
-  :root[data-layout="detached"] #dk-root>.dk-split[data-split="left"]{position:absolute;top:8px;bottom:8px;left:calc(8px + var(--dk-lw,0px));z-index:6;}
-  :root[data-layout="detached"] #dk-root>.dk-split[data-split="right"]{position:absolute;top:8px;bottom:8px;right:calc(8px + var(--dk-rw,0px));z-index:6;}
-  :root[data-layout="detached"] #dk-bottom{position:absolute;z-index:5;left:calc(16px + var(--dk-lw,0px));right:calc(16px + var(--dk-rw,0px));bottom:8px;}
-  :root[data-layout="detached"] .dk-mid>.dk-split[data-split="bottom"]{position:absolute;z-index:6;left:calc(16px + var(--dk-lw,0px));right:calc(16px + var(--dk-rw,0px));bottom:calc(8px + var(--dk-bh,0px));}
+  :root[data-layout="detached"] #dk-left{left:8px;bottom:var(--dk-lb);} :root[data-layout="detached"] #dk-right{right:8px;bottom:var(--dk-rb);}
+  /* the timeline runs the full width, under the side columns. a side tucked (--dk-skl / --dk-skr at 1) runs its column the
+     full height and the timeline stops beside it. --dk-tkl / --dk-tkr is where the timeline's edge is drawn: it follows the
+     hand while the edge is dragged and eases to the side's state when let go */
+  @property --dk-skl{ syntax:'<number>'; inherits:true; initial-value:0; } @property --dk-skr{ syntax:'<number>'; inherits:true; initial-value:0; }
+  @property --dk-tkl{ syntax:'<number>'; inherits:true; initial-value:0; } @property --dk-tkr{ syntax:'<number>'; inherits:true; initial-value:0; }
+  :root[data-layout="detached"] #dk-root{transition:--dk-skl .36s cubic-bezier(.2,.8,.2,1), --dk-skr .36s cubic-bezier(.2,.8,.2,1), --dk-tkl .36s cubic-bezier(.2,.8,.2,1), --dk-tkr .36s cubic-bezier(.2,.8,.2,1);
+    --dk-tl:calc(8px + var(--dk-tkl) * (var(--dk-lw,-8px) + 8px)); --dk-tr:calc(8px + var(--dk-tkr) * (var(--dk-rw,-8px) + 8px));
+    --dk-lb:calc(8px + (1 - var(--dk-skl)) * (var(--dk-bh,-8px) + 8px)); --dk-rb:calc(8px + (1 - var(--dk-skr)) * (var(--dk-bh,-8px) + 8px));}
+  :root[data-layout="detached"] #dk-root.tucking{transition:--dk-skl .36s cubic-bezier(.2,.8,.2,1), --dk-skr .36s cubic-bezier(.2,.8,.2,1);}
+  .dk-tuck{display:none;}
+  :root[data-layout="detached"] .dk-tuck{display:block;position:absolute;z-index:7;bottom:8px;height:var(--dk-bh,0px);width:10px;cursor:col-resize;}
+  :root[data-layout="detached"] .dk-tuck[data-side="left"]{left:calc(var(--dk-tl) - 5px);} :root[data-layout="detached"] .dk-tuck[data-side="right"]{right:calc(var(--dk-tr) - 5px);}
+  :root[data-layout="detached"] #dk-root>.dk-split[data-split="left"]{position:absolute;top:8px;bottom:var(--dk-lb);left:calc(8px + var(--dk-lw,0px));z-index:6;}
+  :root[data-layout="detached"] #dk-root>.dk-split[data-split="right"]{position:absolute;top:8px;bottom:var(--dk-rb);right:calc(8px + var(--dk-rw,0px));z-index:6;}
+  :root[data-layout="detached"] #dk-bottom{position:absolute;z-index:5;left:var(--dk-tl);right:var(--dk-tr);bottom:8px;}
+  :root[data-layout="detached"] .dk-mid>.dk-split[data-split="bottom"]{position:absolute;z-index:6;left:var(--dk-tl);right:var(--dk-tr);bottom:calc(8px + var(--dk-bh,0px));}
   :root[data-layout="detached"] .dk-mid>.tv-main{position:absolute;inset:0;}
   :root[data-layout="detached"] .dk-mid .tv-player{padding:0;}
   :root[data-layout="detached"] .dk-mid .tv-well{border-radius:0;box-shadow:none;}
@@ -1584,9 +1599,9 @@
   /* light on glass, where the pointer is */
   .ctx,.hx-pop,.modal,.dk-pane.float,.tv-corner,.tv-strip,.home-pill,.home-corner .gear,.app-acts,.ask .card,
   :root[data-layout="detached"] .dk-zone>.dk-pane{
-    background-image:radial-gradient(var(--lr,160px) circle at var(--mx,-999px) var(--my,-999px), rgba(255,255,255,var(--la,.09)), transparent 70%);}
-  :root[data-theme="light"]{--la:.55;}
-  .modal,.dk-pane{--lr:280px;} .dk-pane{--la:.05;}
+    background-image:radial-gradient(var(--lr,160px) circle at var(--mx,-999px) var(--my,-999px), rgba(255,255,255,var(--la,.025)), transparent 70%);}
+  :root[data-theme="light"]{--la:.14;}
+  .modal,.dk-pane{--lr:280px;} .dk-pane{--la:.015;} :root[data-theme="light"] .dk-pane{--la:.08;}
   @media (prefers-reduced-motion: reduce){
     .ctx,.hx-pop,.modal,.ask .card,.overlay.show,.ask,.tv-stage.live .tv-strip{animation:none;}
     .seg-thumb{transition:none;} *{transition-duration:0s !important;}
@@ -1608,7 +1623,7 @@
   :root[data-theme="light"] #screen-home h1.home-word{background:none;color:var(--label);}
   .home-go{gap:4px;margin-top:18px;padding:5px;border-radius:var(--r-pill);background:var(--glass);-webkit-backdrop-filter:var(--glass-blur);backdrop-filter:var(--glass-blur);
     box-shadow:var(--glass-shadow), inset 0 0 0 .5px var(--glass-edge), inset 0 1px 0 var(--glass-hi);animation:sheet-in .6s .1s var(--spring) both;
-    background-image:radial-gradient(180px circle at var(--mx,-999px) var(--my,-999px), rgba(255,255,255,var(--la,.09)), transparent 70%);}
+    background-image:radial-gradient(180px circle at var(--mx,-999px) var(--my,-999px), rgba(255,255,255,var(--la,.025)), transparent 70%);}
   .home-go .home-pill{background:transparent;box-shadow:none;-webkit-backdrop-filter:none;backdrop-filter:none;height:38px;padding:0 18px;font-weight:var(--w-semibold);}
   .home-go .home-pill:hover{background:var(--fill-2);transform:none;}
   .home-go .home-pill.primary{background:var(--accent);color:var(--on-accent);box-shadow:inset 0 1px 0 rgba(255,255,255,.22);}
@@ -1634,8 +1649,8 @@
   #screen-convert .wrap,.test-side,.inputrow,.mstat{
     background-color:var(--glass-panel);-webkit-backdrop-filter:var(--glass-blur);backdrop-filter:var(--glass-blur);border:none;
     box-shadow:var(--glass-shadow), inset 0 0 0 .5px var(--glass-edge), inset 0 1px 0 var(--glass-hi);
-    background-image:radial-gradient(var(--lr,160px) circle at var(--mx,-999px) var(--my,-999px), rgba(255,255,255,var(--la,.09)), transparent 70%);}
-  #screen-convert .wrap{max-width:640px;margin:52px auto 40px;padding:22px 26px 28px;border-radius:calc(var(--r-panel) + 8px);--lr:340px;--la:.06;
+    background-image:radial-gradient(var(--lr,160px) circle at var(--mx,-999px) var(--my,-999px), rgba(255,255,255,var(--la,.025)), transparent 70%);}
+  #screen-convert .wrap{max-width:640px;margin:52px auto 40px;padding:22px 26px 28px;border-radius:calc(var(--r-panel) + 8px);--lr:340px;--la:.02;
     animation:sheet-in var(--dur-soft) var(--spring) both;}
   #screen-convert h1{margin:0 0 6px;}
   #screen-convert .conv-drop{border-radius:var(--r-panel);background:var(--fill-3);transition:background .15s, border-color .15s, transform .45s var(--spring);}
@@ -1643,7 +1658,7 @@
   #screen-convert .conv-drop.over{transform:scale(1.015);}
   #screen-convert .result,#screen-convert .conv-hero{background:var(--fill-3);box-shadow:inset 0 0 0 .5px var(--sep);border:none;}
   .test-wrap{padding:8px;gap:8px;}
-  .test-side{border-right:none;border-radius:var(--r-panel);background-color:var(--glass-panel);--lr:260px;--la:.05;animation:sheet-in var(--dur-soft) var(--spring) both;}
+  .test-side{border-right:none;border-radius:var(--r-panel);background-color:var(--glass-panel);--lr:260px;--la:.015;animation:sheet-in var(--dur-soft) var(--spring) both;}
   .test-side .hits{border-top-color:var(--sep);}
   .test-game{border:none;border-radius:var(--r-panel);box-shadow:var(--glass-shadow);}
   #scroll::-webkit-scrollbar-thumb{border-color:transparent;background-clip:padding-box;}
@@ -1653,7 +1668,7 @@
   #send{height:34px;padding:0 18px;border-radius:var(--r-pill);background:var(--accent);color:var(--on-accent);box-shadow:inset 0 1px 0 rgba(255,255,255,.22);}
   #send:hover{background:var(--accent-press);}
   .mstat{border-radius:var(--r-pill);background-color:var(--glass);color:var(--label);transition:background-color .15s, box-shadow .2s, transform .45s var(--spring);}
-  .mstat:hover{background-color:var(--glass-thick);background-image:radial-gradient(var(--lr,160px) circle at var(--mx,-999px) var(--my,-999px), rgba(255,255,255,var(--la,.09)), transparent 70%);border:none;box-shadow:var(--glass-shadow), inset 0 0 0 1px color-mix(in srgb, var(--accent) 60%, transparent), inset 0 1px 0 var(--glass-hi);}
+  .mstat:hover{background-color:var(--glass-thick);background-image:radial-gradient(var(--lr,160px) circle at var(--mx,-999px) var(--my,-999px), rgba(255,255,255,var(--la,.025)), transparent 70%);border:none;box-shadow:var(--glass-shadow), inset 0 0 0 1px color-mix(in srgb, var(--accent) 60%, transparent), inset 0 1px 0 var(--glass-hi);}
   .home-corner #injections-btn{position:relative;}
   #injections-count{position:absolute;top:-3px;right:-3px;margin:0;min-width:16px;height:16px;padding:0 4px;border-radius:var(--r-pill);background:var(--accent);color:#fff;font-size:var(--fs-caption);font-weight:var(--w-semibold);line-height:16px;text-align:center;}
   .home-main{max-width:1180px;padding:8px 32px 56px;}
@@ -1701,10 +1716,14 @@
     background:linear-gradient(155deg, var(--rim) 0%, var(--rim-lo) 22%, transparent 48%, transparent 70%, var(--rim-lo) 100%);
     -webkit-mask:linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);-webkit-mask-composite:xor;
     mask:linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);}
-  /* the sheen (and the pointer's light, from the motion layer) over the tint */
+  /* the sheen over the tint, and the pointer's light on the one it is over (`.lit`: a light drawn on every panel, even
+     where it shows nothing, is a gradient the size of each panel drawn again on every frame a panel is resized) */
   .ctx,.hx-pop,.modal,.ask .card,.dk-pane.float,.tv-corner,.tv-strip,.tb-group,.tb-seg,.app-acts,.home-go,.home-corner,
   :root[data-layout="detached"] .dk-zone>.dk-pane,.test-side,.inputrow,.mstat,#screen-convert .wrap,.mstat:hover{
-    background-image:radial-gradient(var(--lr,160px) circle at var(--mx,-999px) var(--my,-999px), rgba(255,255,255,var(--la,.09)), transparent 70%),
+    background-image:linear-gradient(180deg, var(--sheen), transparent 38%);}
+  .ctx.lit,.hx-pop.lit,.modal.lit,.ask .card.lit,.dk-pane.float.lit,.tv-corner.lit,.tv-strip.lit,.tb-group.lit,.tb-seg.lit,.app-acts.lit,.home-go.lit,.home-corner.lit,:root[data-layout="detached"] .dk-zone>.dk-pane.lit,
+  .test-side.lit,.inputrow.lit,.mstat.lit,#screen-convert .wrap.lit,.mstat.lit:hover{
+    background-image:radial-gradient(var(--lr,160px) circle at var(--mx,-999px) var(--my,-999px), rgba(255,255,255,var(--la,.025)), transparent 70%),
       linear-gradient(180deg, var(--sheen), transparent 38%);}
   /* the edge catches the pointer's light: a second ring, lit brightest at the part of the edge nearest the pointer
      (a child of the glass, `.glint`, made the first time the pointer crosses it: the pointer's place is its own) */
@@ -1744,7 +1763,7 @@
   body.fileview .ed-anim-only{display:none !important;}
 
   /* a file's lane on the timeline: one block as long as the file, its shape (or its picture) in it */
-  .file-key{background:color-mix(in srgb, var(--accent) 55%, transparent) !important;overflow:hidden;cursor:ew-resize;}
+  .file-key{background-color:color-mix(in srgb, var(--accent) 55%, transparent) !important;overflow:hidden;cursor:ew-resize;}
   .file-key::before{display:none;}
   .file-key canvas{position:absolute;top:0;height:100%;}
   .file-key img{height:100%;image-rendering:pixelated;display:block;}
@@ -1948,9 +1967,8 @@
         <button class="btn-sm app-menu" onmousedown="event.preventDefault()" onclick="appMenu(this,'file')">File</button>
         <button class="btn-sm app-menu" onmousedown="event.preventDefault()" onclick="appMenu(this,'edit')">Edit</button>
       </div>
-      <div class="tb-seg" title="Draft or Game">
+      <div class="tb-seg" title="Draft or Live">
               <button id="trail-src-draft" class="tv-seg on" onclick="trailSource(false)">Draft</button>
-              <button id="trail-src-game" class="tv-seg" onclick="trailSource(true)">Game</button>
               <button id="trail-src-live" class="tv-seg" style="display:none" onclick="trailSource('live')" title="Play in Game">Live</button>
       </div>
       <div class="tb-trail">
@@ -2010,6 +2028,7 @@
         </div>
         <div class="dk-split dk-sy" data-split="bottom"></div>
         <div id="dk-bottom" class="dk-zone dk-h"></div>
+        <div class="dk-tuck" data-side="left"></div><div class="dk-tuck" data-side="right"></div>
       </div>
       <div class="dk-split dk-sx" data-split="right"></div>
       <div id="dk-right" class="dk-zone dk-v"></div>
@@ -2555,9 +2574,8 @@
     if(name==="stage"){ if(typeof stageStartLoop==="function") stageStartLoop(); if(typeof STAGE!=="undefined" && !STAGE.loaded) stageStatus(""); }
     else if(name!=="stage" && typeof stageStopLoop==="function"){ stageStopLoop(); }
     if(name==="trail"){ if(TRAIL.data) trailDraw(); else trailStatus(""); if(TRAIL.liveOn&&TRAIL.livePaused){ TRAIL.livePaused=false; trailLiveGo(); } }
-    // leaving the trail screen ends the game it kept in the background (there is no button for that to forget), and
-    // holds Live's game still where it is until the editor is back
-    else { try { if(TRAIL.gameOn){ trailToggleGame(); ipcSend("@@trail:engine:stop"); } if(TRAIL.liveOn&&!TRAIL.livePaused){ TRAIL.livePaused=true; liveFocus(false); ipcSend("@@trail:live-stop"); } } catch(e){} }
+    // leaving the trail screen holds Live's game still where it is until the editor is back
+    else { try { if(TRAIL.liveOn&&!TRAIL.livePaused){ TRAIL.livePaused=true; liveFocus(false); ipcSend("@@trail:live-stop"); } } catch(e){} }
   }
   // what is kept between runs (the panels' places, the zooms, the projects opened lately): the app keeps it in a file,
   // since a page shown from its own text has no storage; a browser showing the page keeps it itself
@@ -2732,7 +2750,7 @@
       const hit=edStageHit(e), items=[], f0=Math.min(TRAIL.frame, move.total||1)-1; if(hit&&hit.layer){ items.push.apply(items, frameItems(hit.layer, f0).concat([{ sep:1 }], layerItems(hit.layer))); items.push({ sep:1 }); }
       else if(now.entry) items.push({ label:"Trail Settings", act:()=>edSelect({ kind:"trail", entry:TRAIL.entry }) }, { sep:1 });
       items.push({ label:"Play in Game", act:()=>trailLive(false, false) }, { sep:1 });
-      items.push({ title:"Stage" }, { label:"Grid", on:TRAIL.grid, act:()=>trailToggleGrid() }, stageOpen()?{ label:"Rounded Camera Bounds", on:!!TRAIL.roundCam, act:()=>trailToggleRoundCam() }:null, stageOpen()?{ label:"Game Camera Limits", on:!!TRAIL.camLock, act:()=>trailToggleCamLock() }:null, stageOpen()?{ label:"Continue Backdrop", on:!!TRAIL.bgRun, act:()=>trailToggleBgRun() }:null, { label:"Draft", on:!TRAIL.gameOn, act:()=>trailSource(false) }, { label:"Game", on:TRAIL.gameOn, act:()=>trailSource(true) },
+      items.push({ title:"Stage" }, { label:"Grid", on:TRAIL.grid, act:()=>trailToggleGrid() }, stageOpen()?{ label:"Rounded Camera Bounds", on:!!TRAIL.roundCam, act:()=>trailToggleRoundCam() }:null, stageOpen()?{ label:"Game Camera Limits", on:!!TRAIL.camLock, act:()=>trailToggleCamLock() }:null, stageOpen()?{ label:"Continue Backdrop", on:!!TRAIL.bgRun, act:()=>trailToggleBgRun() }:null,
         { label:"Every Frame", on:TRAIL.tiles, act:()=>trailToggleTiles() }, { sep:1 }, { label:TRAIL.playing?"Pause":"Play", act:()=>trailPlay() }, { label:"Sounds", on:!TRAIL.mute, act:()=>{ TRAIL.mute=!TRAIL.mute; } }, { label:"Conditional Sounds", on:!!TRAIL.sndAll, off:!!TRAIL.mute, act:()=>{ TRAIL.sndAll=!TRAIL.sndAll; trailLanes(); if(TRAIL.playing) sndReady(); } },
         hit?{ label:"Copy Position", hint:Math.round(hit.at[0])+", "+Math.round(hit.at[1]), act:()=>ctxCopy(Math.round(hit.at[0]*100)/100+", "+Math.round(hit.at[1]*100)/100) }:null);
       return items;
@@ -2769,9 +2787,9 @@
   // and boxes from the entity. Nothing here knows a mode or a box type by name: what the
   // files did not state is shown as unread. Each tile is one frame: its pose, the boxes on
   // it, the boxes of the frames before (fading) and the path of their middles.
-  const TRAIL = { data:null, entry:0, grid:true, run:true, zoom:0, imgs:{}, back:6, sims:{}, vx:0, vy:0, edits:{}, code:"", saving:null, game:{}, range:null,
+  const TRAIL = { data:null, entry:0, grid:true, run:true, zoom:0, imgs:{}, back:6, sims:{}, vx:0, vy:0, edits:{}, code:"", saving:null, range:null,
     tree:{ "library":true, "library/entities":true }, entityOpen:null, home:null, docs:{}, fileSel:null,
-    frame:1, playing:false, rate:60, boxes:true, tiles:false, most:1, hidden:{}, anim:null, also:[], gameOn:false, find:"", bounds:null, wide:null };
+    frame:1, playing:false, rate:60, boxes:true, tiles:false, most:1, hidden:{}, anim:null, also:[], find:"", bounds:null, wide:null };
   // the pictures' own colours, from the page's: the ground a tile is on, its labels, quieter labels, a heading
   let TRAIL_PAPER="#181817", TRAIL_INK="rgba(242,240,232,.92)", TRAIL_MUTED="rgba(242,240,232,.58)";
   const TC={ ink:"242,240,232", red:"#FF6961" };      // the canvases' colours, read from the theme's tokens (tcRead runs again when the theme changes)
@@ -2780,7 +2798,7 @@
     TC.ink=v("--ink-rgb")||TC.ink; TC.red=v("--red")||TC.red; TRAIL_PAPER=v("--well")||TRAIL_PAPER; TRAIL_INK=tcA(.92); TRAIL_MUTED=tcA(.58);
     if(typeof ED_HUE!=="undefined") ED_HUE.POINT=TC.ink; }
   const TRAIL_FONT=getComputedStyle(document.documentElement).getPropertyValue("--font").trim()||"system-ui,sans-serif";      // (the canvas draws in the app's own font)
-  const TRAIL_ICONS = {"refresh": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7\"/></svg>", "back": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M16 6l-8 6 8 6V6zM6 6v12\"/></svg>", "on": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M8 6l8 6-8 6V6zM18 6v12\"/></svg>", "play": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M8 5l11 7-11 7V5z\" fill=\"currentColor\"/></svg>", "pause": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M8 5v14M16 5v14\"/></svg>", "eye": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z\"/><circle cx=\"12\" cy=\"12\" r=\"3\"/></svg>", "eyeoff": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M3 3l18 18M10.6 5.2A10.6 10.6 0 0 1 12 5c6.4 0 10 7 10 7a17 17 0 0 1-3.2 4M6.2 6.8A17 17 0 0 0 2 12s3.6 7 10 7a10 10 0 0 0 4-.8M9.9 9.9a3 3 0 0 0 4.2 4.2\"/></svg>", "grid": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M4 4h16v16H4zM4 9.33h16M4 14.67h16M9.33 4v16M14.67 4v16\"/></svg>", "sheet": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><rect x=\"3\" y=\"4\" width=\"7\" height=\"7\" rx=\"1.5\"/><rect x=\"14\" y=\"4\" width=\"7\" height=\"7\" rx=\"1.5\"/><rect x=\"3\" y=\"14\" width=\"7\" height=\"6\" rx=\"1.5\"/><rect x=\"14\" y=\"14\" width=\"7\" height=\"6\" rx=\"1.5\"/></svg>", "code": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M8 7l-5 5 5 5M16 7l5 5-5 5M13.5 5l-3 14\"/></svg>", "plus": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M12 5v14M5 12h14\"/></svg>", "minus": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M5 12h14\"/></svg>", "lock": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><rect x=\"5\" y=\"11\" width=\"14\" height=\"9\" rx=\"2\"/><path d=\"M8 11V8a4 4 0 0 1 8 0v3\"/></svg>", "down": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M6 9l6 6 6-6\"/></svg>", "right": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M9 6l6 6-6 6\"/></svg>", "entity": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M4 8l8-4 8 4v8l-8 4-8-4V8zM4 8l8 4 8-4M12 12v8\"/></svg>", "script": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M8 7l-5 5 5 5M16 7l5 5-5 5M13.5 5l-3 14\"/></svg>", "picture": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><rect x=\"3\" y=\"5\" width=\"18\" height=\"14\" rx=\"2\"/><path d=\"M3 16l5-5 4 4 3-3 6 6\"/><circle cx=\"9\" cy=\"9.5\" r=\"1.4\"/></svg>", "sound": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M4 10v4h4l5 4V6L8 10H4zM16.5 9a4 4 0 0 1 0 6\"/></svg>", "palettes": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><circle cx=\"12\" cy=\"12\" r=\"8\"/><circle cx=\"9\" cy=\"10\" r=\"1\"/><circle cx=\"14\" cy=\"9\" r=\"1\"/><circle cx=\"15.5\" cy=\"13.5\" r=\"1\"/></svg>", "file": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M7 3h7l4 4v14H7V3zM14 3v4h4\"/></svg>", "folder": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M3 7h6l2 2h10v10H3V7z\"/></svg>", "clip": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><rect x=\"3\" y=\"5\" width=\"18\" height=\"14\" rx=\"2\"/><path d=\"M7.5 5v14M16.5 5v14M3 9.5h4.5M3 14.5h4.5M16.5 9.5H21M16.5 14.5H21\"/></svg>"};
+  const TRAIL_ICONS = {"refresh": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7\"/></svg>", "back": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M16 6l-8 6 8 6V6zM6 6v12\"/></svg>", "on": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M8 6l8 6-8 6V6zM18 6v12\"/></svg>", "play": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M8 5l11 7-11 7V5z\" fill=\"currentColor\"/></svg>", "pause": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M8 5v14M16 5v14\"/></svg>", "eye": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z\"/><circle cx=\"12\" cy=\"12\" r=\"3\"/></svg>", "eyeoff": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M3 3l18 18M10.6 5.2A10.6 10.6 0 0 1 12 5c6.4 0 10 7 10 7a17 17 0 0 1-3.2 4M6.2 6.8A17 17 0 0 0 2 12s3.6 7 10 7a10 10 0 0 0 4-.8M9.9 9.9a3 3 0 0 0 4.2 4.2\"/></svg>", "grid": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M4 4h16v16H4zM4 9.33h16M4 14.67h16M9.33 4v16M14.67 4v16\"/></svg>", "sheet": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><rect x=\"3\" y=\"4\" width=\"7\" height=\"7\" rx=\"1.5\"/><rect x=\"14\" y=\"4\" width=\"7\" height=\"7\" rx=\"1.5\"/><rect x=\"3\" y=\"14\" width=\"7\" height=\"6\" rx=\"1.5\"/><rect x=\"14\" y=\"14\" width=\"7\" height=\"6\" rx=\"1.5\"/></svg>", "code": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M8 7l-5 5 5 5M16 7l5 5-5 5M13.5 5l-3 14\"/></svg>", "plus": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M12 5v14M5 12h14\"/></svg>", "minus": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M5 12h14\"/></svg>", "lock": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><rect x=\"5\" y=\"11\" width=\"14\" height=\"9\" rx=\"2\"/><path d=\"M8 11V8a4 4 0 0 1 8 0v3\"/></svg>", "down": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M6 9l6 6 6-6\"/></svg>", "right": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M9 6l6 6-6 6\"/></svg>", "entity": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M4 8l8-4 8 4v8l-8 4-8-4V8zM4 8l8 4 8-4M12 12v8\"/></svg>", "script": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M8 7l-5 5 5 5M16 7l5 5-5 5M13.5 5l-3 14\"/></svg>", "picture": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><rect x=\"3\" y=\"5\" width=\"18\" height=\"14\" rx=\"2\"/><path d=\"M3 16l5-5 4 4 3-3 6 6\"/><circle cx=\"9\" cy=\"9.5\" r=\"1.4\"/></svg>", "sound": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M4 10v4h4l5 4V6L8 10H4zM16.5 9a4 4 0 0 1 0 6\"/></svg>", "soundoff": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M4 10v4h4l5 4V6L8 10H4zM16 9.5l5 5M21 9.5l-5 5\"/></svg>", "palettes": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><circle cx=\"12\" cy=\"12\" r=\"8\"/><circle cx=\"9\" cy=\"10\" r=\"1\"/><circle cx=\"14\" cy=\"9\" r=\"1\"/><circle cx=\"15.5\" cy=\"13.5\" r=\"1\"/></svg>", "file": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M7 3h7l4 4v14H7V3zM14 3v4h4\"/></svg>", "folder": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M3 7h6l2 2h10v10H3V7z\"/></svg>", "clip": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><rect x=\"3\" y=\"5\" width=\"18\" height=\"14\" rx=\"2\"/><path d=\"M7.5 5v14M16.5 5v14M3 9.5h4.5M3 14.5h4.5M16.5 9.5H21M16.5 14.5H21\"/></svg>"};
   const TRAIL_COLORS = ["90,150,255", "255,160,60", "120,220,150", "230,120,220", "240,220,110"];
   function trailStatus(t){ const e=$("trail-status"); if(e){ e.textContent=t; e.title=t||""; } }
   // what went wrong is said where it cannot be missed, as well as in the bar
@@ -2796,20 +2814,22 @@
     edReapply(data);
     if(!keep||how.saved){ } else Object.keys(TRAIL.edits).forEach(k=>{ if(k.indexOf("entry:")===0&&+k.slice(6)>=n) delete TRAIL.edits[k]; });
     if(!keep){ TRAIL.code=""; ghAsk("opened", null, data.path); } TRAIL.saving=null;
-    TRAIL.game={};       // (what the game drew is of the files as they were)
     TRAIL.liveGame=data.native==="ssf2"?"ssf2":"fm";      // (Live plays the game the project is native to)
     { const x=$("trail-export"); if(x) x.title=data.native==="ssf2"?"Save, then build the .ssf package into the project's export folder":"Save, then build the package into its publish folders"; }      // (Live starts in the game the project is native to)
     TRAIL.home=trailHomeOf(data); recentAdd(data.path); tintFrom(data.path); setTimeout(()=>{ homeDraw(); testDraw(); trailEmptyDraw(); appTitle(); dropWantNow(); }, 0); if(!keep){ TRAIL.entityOpen=null; TRAIL.fileSel=null; TRAIL.docs={}; } if(data.projectFile&&data.projectText!=null) TRAIL.docs[data.projectFile]=data.projectText; if(data.manifestText!=null) TRAIL.docs["library/manifest.json"]=data.manifestText;
     if(keep) TRAIL.also.forEach(a=>{ const p=a.split("::"); if(p.length===2&&p[0]===TRAIL.home&&!data.moves[p[1]]&&data.moves[a]) data.moves[p[1]]=data.moves[a]; });
     if(!keep){ TRAIL.anim=null; TRAIL.also=[]; TRAIL.frame=1; } else if(TRAIL.anim&&!data.moves[TRAIL.anim]) TRAIL.anim=null;
     TRAIL.data=data; TRAIL.imgs={}; TRAIL.sims={}; TRAIL.js={}; TRAIL.tints=null; edShapesTake(shapes0);
-    if(TRAIL.gameOn&&!trailGameCan()) trailToggleGame(); trailSegs();
+    trailSegs();
     pending0.forEach(a=>{ if(data.moves[a.move]) trailPutAdded(a.text); });
     TRAIL.entry=keep?Math.min(TRAIL.entry, Math.max(data.entries.length-1,0)):0;
     const ids=Object.keys(data.images||{}); let pending=ids.length;
     trailStatus("loading…");
     trailFillPickers();
-    const done=()=>{ trailStatus(""); if(how&&how.saved) toast("Saved", "ok"); trailCodeFill(); trailDraw(); if(TRAIL.gameOn) trailGame();
+    const done=()=>{ trailStatus(""); if(how&&how.saved) toast("Saved", "ok");
+      // (a project just opened shows its entity's first animation)
+      if(!keep){ const ent=(data.entities||[]).find(e=>e.file===TRAIL.home), first=ent&&(ent.animations||[])[0]; if(first){ edOpenAnim(TRAIL.home, first); trailFillPickers(); } }
+      trailCodeFill(); trailDraw();
       if(!keep||(how&&how.saved)) histStart(); else histMark();
       if(!keep){ const now=trailNow(); if(!now||!now.name) edOpenLast(TRAIL.home); else { TRAIL.originWant=true; TRAIL.panX=TRAIL.panY=0; zoomSet("stage", 100); } }
       { const now=trailNow(); if(!now||!now.name||now.move) trailGoRead(false); }      // (the editor goes on screen once the animation it opens at is read too)
@@ -2853,12 +2873,12 @@
   // of its own. a title bar drags a panel: onto one of the lines that light up to dock it there, anywhere else to
   // float it. the edges between things drag to resize. where everything is, and how big, is kept for next time
   const DK = { panes:{ library:"Library", animations:"Animations", timeline:"Timeline", props:"Properties", script:"Script", console:"Console", palette:"Palette" }, zones:["left","right","bottom"], els:{}, st:null, drag:null, top:20 };
-  function dkDefault(){ return { zones:{ left:["library"], right:["props","palette","script","console"], bottom:["timeline"] }, stacks:{ library:["library", "animations"] }, size:{ left:272, right:400, bottom:300 }, w:{}, float:{}, hidden:{ script:true, console:true, palette:true }, last:{} }; }
+  function dkDefault(){ return { zones:{ left:["library"], right:["props","palette","script","console"], bottom:["timeline"] }, stacks:{ library:["library", "animations"] }, size:{ left:272, right:400, bottom:300 }, w:{}, float:{}, hidden:{ script:true, console:true, palette:true }, last:{}, tuck:{} }; }
   function dkState(){
     if(DK.st) return DK.st; DK.st=dkDefault();
     try{ const kept=JSON.parse(prefGet("peptide.editor.dock")||"null"); if(kept&&kept.zones&&kept.size) DK.st=kept; }catch(x){}
     const s=DK.st, seen={}, first=dkDefault(); s.float=s.float||{}; s.hidden=s.hidden||{}; if(!PEER.pane) s.hidden.console=true;      // (the console comes up when something is wrong, never by itself at start)
-    s.w=s.w||{}; s.last=s.last||{}; s.stacks=s.stacks||{};
+    s.w=s.w||{}; s.last=s.last||{}; s.stacks=s.stacks||{}; s.tuck=s.tuck||{};
     // (every panel is somewhere, once: in a column, in a window, or behind the front one of a stack)
     const behind={}; Object.keys(s.stacks).forEach(f=>(s.stacks[f]||[]).forEach(id=>{ if(id!==f) behind[id]=1; }));
     DK.zones.forEach(z=>{ s.zones[z]=(s.zones[z]||[]).filter(id=>DK.panes[id]&&!seen[id]&&!s.float[id]&&!behind[id]&&(seen[id]=1)); if(!(s.size[z]>0)) s.size[z]=first.size[z]; });
@@ -2875,7 +2895,8 @@
   function dkOnce(){ const s=DK.st; if(!s) return; const behind={}, seen={}; Object.keys(s.stacks||{}).forEach(f=>(s.stacks[f]||[]).forEach(id=>{ if(id!==f) behind[id]=1; }));
     DK.zones.forEach(z=>{ s.zones[z]=(s.zones[z]||[]).filter(id=>!behind[id]&&!s.float[id]&&!seen[id]&&(seen[id]=1)); }); }
   function dkAway(fn, args){ if(!PEER.pane) return false; if(!window.__peerQuiet) peerCall("main", fn, Array.prototype.slice.call(args)); return true; }
-  function dkKeep(){ if(PEER.pane) return; try{ prefSet("peptide.editor.dock", JSON.stringify(DK.st)); }catch(x){} }
+  // (kept once a resize is let go, not on each step of it, and only when it changed: each keep is written to disk by the app)
+  function dkKeep(){ if(PEER.pane||(DK.drag&&DK.drag.kind!=="pane")) return; try{ const j=JSON.stringify(DK.st); if(j===DK.kept) return; DK.kept=j; prefSet("peptide.editor.dock", j); }catch(x){} }
   function dkZoneOf(id){ const s=dkState(); return DK.zones.find(z=>s.zones[z].indexOf(id)>=0)||null; }
   // a stack: the panels sharing one place as tabs, named by its front one (the one shown, and the one the column or window holds)
   function dkTabs(f){ const s=DK.st||{}; return (s.stacks&&s.stacks[f])||[f]; }
@@ -2960,9 +2981,9 @@
   document.addEventListener("pointermove", e=>{ _litEv=e; if(!_litQ) _litQ=requestAnimationFrame(litRun); }, { passive:true });
   function litRun(){
     _litQ=0; const e=_litEv; if(!e) return; const g=e.target.closest?e.target.closest(GLASS_LIT):null;
-    if(_lit&&_lit!==g){ _lit.style.removeProperty("--mx"); _lit.style.removeProperty("--my"); }
+    if(_lit&&_lit!==g){ _lit.style.removeProperty("--mx"); _lit.style.removeProperty("--my"); _lit.classList.remove("lit"); }
     if(_lit&&_lit!==g){ const o=_lit.querySelector(":scope>.glint"); if(o) o.classList.remove("on"); }
-    _lit=g; if(!g) return; const r=g.getBoundingClientRect(), x=(e.clientX-r.left)+"px", y=(e.clientY-r.top)+"px"; g.style.setProperty("--mx", x); g.style.setProperty("--my", y);
+    _lit=g; if(!g) return; const r=g.getBoundingClientRect(), x=(e.clientX-r.left)+"px", y=(e.clientY-r.top)+"px"; g.style.setProperty("--mx", x); g.style.setProperty("--my", y); g.classList.add("lit");
     // the edge's glint: lit toward the pointer, reaching far enough round a big panel that its nearest edge always catches some
     let gl=g.querySelector(":scope>.glint"); if(!gl){ gl=document.createElement("i"); gl.className="glint"; gl.setAttribute("aria-hidden", "true"); g.appendChild(gl); }
     gl.style.setProperty("--mx", x); gl.style.setProperty("--my", y); gl.style.setProperty("--gr", Math.round(Math.max(120, Math.max(r.width, r.height)*0.55))+"px"); gl.classList.add("on");
@@ -2981,6 +3002,22 @@
         { offset:.55, filter:"blur(0px)", opacity:1 }, { transformOrigin:"0 0", transform:"none", filter:"blur(0px)", opacity:1 }], { duration:480, easing:ease("spring-soft") });
     });
     DK.from=null;
+  }
+  // ── the timeline's ends. it runs the full width under the side columns; its end dragged in past half a column tucks
+  // that side (the column runs the full height and the timeline stops beside it), dragged back out it runs under again.
+  // the end follows the hand up to the halfway point and the column follows the state, both easing when let go
+  function dkTuckShow(){ const s=dkState(), root=$("dk-root"); if(!root) return;
+    ["left", "right"].forEach(z=>{ const k=z==="left"?"l":"r", on=s.tuck[z]?1:0; root.style.setProperty("--dk-sk"+k, on); if(!DK.tuck||DK.tuck.z!==z) root.style.setProperty("--dk-tk"+k, on); }); }
+  function dkTuckDown(e){
+    if(e.button!==0) return; const z=e.currentTarget.dataset.side, root=$("dk-root"), w=(parseFloat(getComputedStyle(root).getPropertyValue(z==="left"?"--dk-lw":"--dk-rw"))||-8)+8; if(w<40) return;
+    e.preventDefault(); e.stopPropagation(); try{ e.currentTarget.setPointerCapture(e.pointerId); }catch(x){} root.classList.add("tucking");
+    DK.tuck={ z:z, w:w, R:root.getBoundingClientRect() };
+    const move=ev=>{ const t=DK.tuck; if(!t) return; const d=z==="left"?ev.clientX-t.R.left-8:t.R.right-8-ev.clientX, f=Math.max(0, Math.min(1, d/t.w)), s=dkState(), on=f>=0.5;
+      if(!!s.tuck[z]!==on){ s.tuck[z]=on; dkTuckShow(); }
+      root.style.setProperty("--dk-tk"+(z==="left"?"l":"r"), on?1:f); };
+    const up=ev=>{ e.target.removeEventListener("pointermove", move); e.target.removeEventListener("pointerup", up); e.target.removeEventListener("pointercancel", up);
+      root.classList.remove("tucking"); DK.tuck=null; dkTuckShow(); dkKeep(); };
+    e.target.addEventListener("pointermove", move); e.target.addEventListener("pointerup", up); e.target.addEventListener("pointercancel", up);
   }
   function dkLay(){                 // put every panel where the state says it is
     dkFlowVarsDone(); dkOnce();
@@ -3007,10 +3044,16 @@
       const gaps=DK.gaps.filter(g=>g.zone===z), all=s.zones[z].filter(p=>p!==DK.carry), seq=[];
       shown.forEach(id=>{ gaps.forEach(g=>{ if(!g.placed&&g.at<=all.indexOf(id)){ g.placed=true; seq.push(g.el); } }); seq.push(DK.els[id]); });
       gaps.forEach(g=>{ if(!g.placed) seq.push(g.el); g.placed=false; });
-      Array.from(zone.children).forEach(c=>{ if(c.classList.contains("dk-split")||(c.classList.contains("dk-gap")&&seq.indexOf(c)<0)) c.remove(); else if(c.classList.contains("dk-pane")&&shown.indexOf(c.dataset.pane)<0&&c.dataset.pane!==DK.carry) $("dk-hold").appendChild(c); });
-      seq.forEach((el,i)=>{ if(zone.children[i]!==el) zone.insertBefore(el, zone.children[i]||null); });
-      shown.forEach(id=>{ const el=DK.els[id]; el.classList.remove("float"); el.style.cssText="flex:"+(s.w[id]>0?s.w[id]:1)+" 1 0px;"; });
-      seq.forEach((el,i)=>{ if(!i) return; const sp=document.createElement("div"), a=seq[i-1].dataset.pane, b=el.dataset.pane; sp.className="dk-split";
+      // (the zone already holding these panels in this order, with a gap between each two, is left as it is: a resize lays
+      // the panels out on every step of the drag, and taking the gaps out and making them again each time is a layout of its own)
+      const same=!gaps.length&&zone.children.length===seq.length*2-1&&seq.every((el,i)=>{ if(zone.children[i*2]!==el) return false; if(!i) return true; const sp=zone.children[i*2-1];
+        return sp.classList.contains("dk-split")&&sp.dataset.a===seq[i-1].dataset.pane&&sp.dataset.b===el.dataset.pane; });
+      if(!same){
+        Array.from(zone.children).forEach(c=>{ if(c.classList.contains("dk-split")||(c.classList.contains("dk-gap")&&seq.indexOf(c)<0)) c.remove(); else if(c.classList.contains("dk-pane")&&shown.indexOf(c.dataset.pane)<0&&c.dataset.pane!==DK.carry) $("dk-hold").appendChild(c); });
+        seq.forEach((el,i)=>{ if(zone.children[i]!==el) zone.insertBefore(el, zone.children[i]||null); });
+      }
+      shown.forEach(id=>{ const el=DK.els[id]; el.classList.remove("float"); dkPlace(el, "flex:"+(s.w[id]>0?s.w[id]:1)+" 1 0px;"); });
+      if(!same) seq.forEach((el,i)=>{ if(!i) return; const sp=document.createElement("div"), a=seq[i-1].dataset.pane, b=el.dataset.pane; sp.className="dk-split";
         if(a&&b){ sp.dataset.a=a; sp.dataset.b=b; } else sp.classList.add("still"); zone.insertBefore(sp, el); });
       gaps.forEach(g=>{ const sp=g.el.previousElementSibling&&g.el.previousElementSibling.classList.contains("dk-split")?g.el.previousElementSibling:g.el.nextElementSibling;
         g.side=sp===g.el.previousElementSibling?"before":"after"; g.split=0;
@@ -3020,14 +3063,14 @@
       root.style.setProperty(across?"--dk-bh":z==="left"?"--dk-lw":"--dk-rw", (lit?size:-8)+"px");      // (detached: what the stage keeps clear; an empty side leaves its 8 of gap)
       const edge=root.querySelector('.dk-split[data-split="'+z+'"]'); if(edge) edge.style.display=lit?"":"none";
     });
-    dkFlowApply(); dkBarsDraw();
+    dkTuckShow(); dkFlowApply(); dkBarsDraw();
     Object.keys(DK.panes).forEach(id=>{
       const el=DK.els[id], f=s.float[id];
       if(id===DK.carry){ if(f&&!f.os) dkFloatFit(f); const c=$("dk-carrier"); if(c&&el.parentNode!==c) dkMoveKeep(el, ()=>c.appendChild(el)); el.classList.remove("float"); return; }
       if(s.hidden[id]||(f&&f.os)||dkFrontOf(id)!==id){ if(el.parentNode!==$("dk-hold")) $("dk-hold").appendChild(el); return; } if(!f) return;
       if(f.os) return;
       dkFloatFit(f);
-      el.classList.add("float"); el.style.cssText="left:"+f.x+"px;top:"+f.y+"px;width:"+f.w+"px;height:"+f.h+"px;z-index:"+(f.z||20)+";"; if(el.parentNode!==$("dk-float")) $("dk-float").appendChild(el); });
+      el.classList.add("float"); dkPlace(el, "left:"+f.x+"px;top:"+f.y+"px;width:calc("+f.w+"px - var(--sq-l,0px) - var(--sq-r,0px));height:calc("+f.h+"px - var(--sq-t,0px) - var(--sq-b,0px));z-index:"+(f.z||20)+";"); if(el.parentNode!==$("dk-float")) $("dk-float").appendChild(el); });
     // a panel out in a window of its own: the app is asked for that window, and for it to go when the panel comes back
     const want={}; Object.keys(s.float).forEach(id=>{ if(s.float[id].os&&!s.hidden[id]) want[id]=1; });
     Object.keys(want).forEach(id=>{ if(PEER.win[id]) return; PEER.win[id]=1; const f=s.float[id]; ipcSend("@@pane:open:"+JSON.stringify({ id:id, title:DK.panes[id], x:f.x, y:f.y, w:f.w, h:f.h })); });
@@ -3036,6 +3079,14 @@
     TRAIL.codeOn=!s.hidden.script; trailSwitch("trail-code-btn", TRAIL.codeOn); dkKeep(); dkDrawn(); dkCuts(); trailSwitch("tb-side", !s.hidden.library&&!s.float.library);
     if(first) dkFlip(first);
   }
+  // a panel's place set anew, keeping its outline mask and the squeeze a resize is giving it: wiping the mask had every
+  // panel masked again on each step of a drag (half the frames late) and, while the next mask decoded, drawn with none
+  // (and a panel whose style nothing has touched since it was placed the same way is left alone: setting it again would have
+  // the page work out every panel's style afresh on each step of a resize)
+  function dkPlace(el, css){ if(el._placed===css&&el._placedText===el.style.cssText) return;
+    const keep=["mask-image","-webkit-mask-image","--sq-t","--sq-r","--sq-b","--sq-l"].map(k=>[k, el.style.getPropertyValue(k)]);
+    el.style.cssText=css; keep.forEach(([k, v])=>{ if(v) el.style.setProperty(k, v); });
+    el._placed=css; el._placedText=el.style.cssText; }
   // ── A SMALL SCREEN (a phone, the open or closed iphone duo, a window made small): the stage keeps the room and one
   // panel at a time shows in a sheet, under the stage when the screen is tall and beside it when it is wide, picked from
   // a row of tabs. tapping the open tab folds the sheet down to the tabs (when it is under the stage). where the panels
@@ -3308,7 +3359,7 @@
     const x0=e.clientX, y0=e.clientY, was=[s.x||0, s.y||0]; let moved=false, at=was.join(); try{ pad.setPointerCapture(e.pointerId); }catch(x){} pad.classList.add("on");
     pad.onpointermove=ev=>{ const x=Math.round(was[0]+(ev.clientX-x0)/4/g.Z), y=Math.round(was[1]+(ev.clientY-y0)/4/g.Z), k=x+","+y; if(k===at) return; at=k; moved=true;
       if(navigator.vibrate) navigator.vibrate(3); edSet("symbols", id, { x:x, y:y }, true); };
-    pad.onpointerup=pad.onpointercancel=()=>{ pad.onpointermove=null; pad.classList.remove("on"); if(moved){ TRAIL.sims={}; trailDraw(); if(TRAIL.gameOn) trailGame(); } };
+    pad.onpointerup=pad.onpointercancel=()=>{ pad.onpointermove=null; pad.classList.remove("on"); if(moved){ TRAIL.sims={}; trailDraw(); } };
   });
   // a number in the inspector dragged sideways: its step at a time, and the stage keeps up. a tap alone does nothing, two
   // bring up the keyboard
@@ -3478,8 +3529,9 @@
     f.x=Math.max(6-f.w+80, Math.min(window.innerWidth-80, f.x)); f.y=Math.max(4, Math.min(window.innerHeight-34, f.y)); }
   // (a panel moved from one place in the page to another keeps where each of its lists was scrolled to)
   function dkMoveKeep(el, move){ const kept=Array.from(el.querySelectorAll("*")).filter(n=>n.scrollTop||n.scrollLeft).map(n=>[n, n.scrollTop, n.scrollLeft]); move(); kept.forEach(k=>{ k[0].scrollTop=k[1]; k[0].scrollLeft=k[2]; }); }
+  // (what sizes itself to its panel; and Live's picture follows the stage on the same step, not on its half-second check)
   function dkDrawn(){ if(DK.recenter&&TRAIL.data&&trailNow()){ DK.recenter=false; DK.reOrigin=performance.now(); TRAIL.originWant=true; TRAIL.panX=TRAIL.panY=0; zoomSet("stage", 100); }      // (once the panels are where the new layout puts them)
-    if(TRAIL.data){ trailStage(); if(TRAIL.tiles) trailDraw(); } if(TRAIL.codeOn) hxPaint(); }   // (what sizes itself to its panel)
+    if(TRAIL.data){ trailStage(); if(TRAIL.tiles) trailDraw(); } if(TRAIL.liveOn&&GAMEVIEW.can) gameViewSync(); }   // (what sizes itself to its panel)
   function dkOpen(id){ if(dkAway("dkOpen", arguments)) return; if(id==="console"&&PANEMAX.id&&PANEMAX.id!=="console"){ paneMax("console", true); return; } if(dkCompactMode()){ dkCompactOpen(id); return; } DK.morph=true; const s=dkState(); delete s.hidden[id];
     // (back where it was: behind the panel it was a tab with if that is out, in its column otherwise)
     const placed=x=>DK.zones.some(z=>s.zones[z].indexOf(x)>=0)||!!s.float[x];
@@ -3561,7 +3613,15 @@
       DK.drag={ kind:"pane", id:out?tid:id, front:id, tab:tid, tabOut:out, tabEl:tab, x:e.clientX, y:e.clientY, dx:e.clientX-r.left, dy:e.clientY-r.top, moved:false, floating:!!s.float[id]&&!out }; }
   }
   function dkMove(e){
-    const g=DK.drag; if(!g) return; const s=dkState(), dx=e.clientX-g.x, dy=e.clientY-g.y;
+    const g=DK.drag; if(!g) return;
+    // (a resize is laid out once a frame, at the pointer's latest place: a pointer can move more than once a frame, and each
+    // layout is a whole frame's work)
+    if(g.kind!=="pane"){ g.ex=e.clientX; g.ey=e.clientY; if(!DK.sizeRaf) DK.sizeRaf=requestAnimationFrame(dkSized); return; }
+    dkMoved(g, e);
+  }
+  function dkSized(){ DK.sizeRaf=0; const g=DK.drag; if(g&&g.ex!==undefined) dkMoved(g, { clientX:g.ex, clientY:g.ey }); }
+  function dkMoved(g, e){
+    const s=dkState(), dx=e.clientX-g.x, dy=e.clientY-g.y;
     if(g.kind==="edge"){ (g.store?(s.csize=s.csize||{}):s.size)[g.zone]=Math.min(g.max, g.from+(g.zone==="left"?dx:g.zone==="right"?-dx:-dy)); dkLay(); return; }
     if(g.kind==="between"){ const d=g.across?dx:dy, a=Math.max(70, g.wa+d), b=Math.max(70, g.wb-d); if(a+b<=g.wa+g.wb+1){ s.w[g.a]=a; s.w[g.b]=b; DK.els[g.a].style.flex=a+" 1 0px"; DK.els[g.b].style.flex=b+" 1 0px"; dkDrawn(); } return; }
     if(g.kind==="size"){ const f=s.float[g.id], o=g.from;
@@ -4037,6 +4097,7 @@ void main(){
     sl.ready=()=>true; sl.commit=now=>hand(now, ()=>dkLay());
   }
   function dkUp(e){
+    if(DK.sizeRaf){ cancelAnimationFrame(DK.sizeRaf); dkSized(); }      // (the last place the pointer was moved to, not yet laid out)
     const g=DK.drag; if(!g) return; DK.drag=null; document.body.classList.remove("dk-busy", "dk-sizing"); dkBandsDraw(null); if(g.el) g.el.classList.remove("on");
     if(g.kind!=="pane") dkgLet();
     if(g.kind==="pane"){ DK.els[g.id].classList.remove("carried"); if(!g.moved){ if(g.tab) dkTabShow(g.tab); return; }
@@ -4065,13 +4126,14 @@ void main(){
     if(el._cut===d+w+","+h&&(el._maskWant||el.style.getPropertyValue("mask-image")||el.style.getPropertyValue("-webkit-mask-image"))) return; el._cut=d+w+","+h;
     // (the slot's own edge, from the tab's top to where the body's corner begins: drawn faint, as the mask leaves it)
     const slot=stepped?"M"+(t-R)+" 0H"+(w-R)+"A"+R+" "+R+" 0 0 1 "+w+" "+R+"V"+(b+R):"";
-    const mask="<svg xmlns='http://www.w3.org/2000/svg' width='"+w+"' height='"+h+"' viewBox='0 0 "+w+" "+h+"'><path d='"+whole+"' fill='#fff' fill-opacity='.3'/><path d='"+d+"' fill='#fff'/></svg>";
+    const mask="<svg xmlns='http://www.w3.org/2000/svg' width='"+w+"' height='"+h+"' viewBox='0 0 "+w+" "+h+"'><path d='"+whole+"' fill='#fff' fill-opacity='.55'/><path d='"+d+"' fill='#fff'/></svg>";
     if(!svg){ const id="dkc-"+el.dataset.pane; el.insertAdjacentHTML("beforeend", "<svg class='dk-cut' aria-hidden='true'><defs><linearGradient id='"+id+"' x1='0' y1='0' x2='.55' y2='1'>"
         +"<stop offset='0' style='stop-color:var(--rim)'/><stop offset='.22' style='stop-color:var(--rim-lo)'/><stop offset='.48' style='stop-color:transparent'/>"
-        +"<stop offset='.7' style='stop-color:transparent'/><stop offset='1' style='stop-color:var(--rim-lo)'/></linearGradient></defs><path fill='none' stroke='url(#"+id+")' stroke-width='2'/>"
-        +"<path class='slot' fill='none' stroke='url(#"+id+")' stroke-width='2'/></svg>");
+        +"<stop offset='.7' style='stop-color:transparent'/><stop offset='1' style='stop-color:var(--rim-lo)'/></linearGradient></defs><path fill='none' stroke='url(#"+id+")' stroke-width='2' vector-effect='non-scaling-stroke'/>"
+        +"<path class='slot' fill='none' stroke='url(#"+id+")' stroke-width='2' vector-effect='non-scaling-stroke'/></svg>");
       svg=el.querySelector(":scope>.dk-cut"); }
     const ps=svg.querySelectorAll("path"); ps[0].setAttribute("d", d); ps[1].setAttribute("d", slot);
+    svg.setAttribute("viewBox", "0 0 "+w+" "+h); svg.setAttribute("preserveAspectRatio", "none");      // (stretched with the mask, while a new size is drawn)
     // (the mask is set as itself, not through a variable: a variable is inherited, and changed it restyles all the panel holds.
     // a mask picture is decoded apart from the page, and one not decoded yet masks the whole panel away: so the new one goes
     // on only once it is decoded, and until then the one before stays, stretched to the new size for those few frames)
@@ -4098,7 +4160,7 @@ void main(){
   // a resize begins: the handle is held, and the panels it moves are the ones that give
   function dkgHold(g){
     DKG.held=true; DKG.gap=g.el||DKG.gap; DKG.lx=null; DKG.ly=null; const s=dkState(), sq=[];
-    const add=(id, axis, sign, end)=>{ const el=DK.els[id]; if(el) sq.push({ el:el, axis:axis, sign:sign, end:end, e:{ p:0, v:0 } }); };
+    const add=(id, axis, sign, end)=>{ const el=DK.els[id]; if(el) sq.push({ el:el, axis:axis, sign:sign, end:end, w:el.offsetWidth, h:el.offsetHeight, e:{ p:0, v:0 } }); };
     const shown=z=>s.zones[z].filter(id=>!s.hidden[id]&&dkFrontOf(id)===id);
     if(g.kind==="edge"){ const z=g.zone; shown(z).forEach(id=>add(id, z==="bottom"?"y":"x", z==="left"?1:-1, z==="left"?"0%":"100%")); }
     else if(g.kind==="between"){ const ax=g.across?"x":"y"; add(g.a, ax, 1, "0%"); add(g.b, ax, -1, "100%"); }
@@ -4127,13 +4189,19 @@ void main(){
     }
     busy=dkgSpring(DKG.op, r?1:0, 0.3, 0.55)||busy; DKG.el.style.opacity=Math.max(0, Math.min(1, DKG.op.p)); DKG.el.classList.toggle("held", DKG.held);
     // the panels: the edge trails the pointer by its speed across the gap, and springs back past its place and settles
+    const dpr=window.devicePixelRatio||1;
     DKG.sq=DKG.sq.filter(q=>{
       const v=q.axis==="x"?DKG.vx:DKG.vy, to=motion&&DKG.held&&!q.done?Math.max(-0.025, Math.min(0.025, -q.sign*v*0.002)):0;
       const moving=motion&&dkgSpring(q.e, to, 0.16, 0.8);
       const e=q.e.p, along=1+e, across=1-e*0.45;
-      if(!moving&&!DKG.held&&Math.abs(e)<0.0005){ q.el.style.transform=""; q.el.style.transformOrigin=""; return false; }
-      q.el.style.transformOrigin=q.axis==="x"?q.end+" 50%":"50% "+q.end;
-      q.el.style.transform=q.axis==="x"?"scale("+along+","+across+")":"scale("+across+","+along+")";
+      const sides=["--sq-t","--sq-r","--sq-b","--sq-l"];
+      if(!moving&&!DKG.held&&Math.abs(e)<0.0005){ sides.forEach(k=>q.el.style.removeProperty(k)); return false; }
+      // (the panel's own edges are moved, not the panel scaled: a scaled panel is its picture stretched, and comes out soft;
+      // the end held still is the one the origin names, the other gives, and the sides come in by half the give across)
+      const px=v=>Math.round(v*dpr)/dpr+"px", A=q.axis==="x"?q.w:q.h, C=q.axis==="x"?q.h:q.w, give=px(-(along-1)*A), side=px((1-across)*C/2);
+      const [s0, s1, c0, c1]=q.axis==="x"?["--sq-l","--sq-r","--sq-t","--sq-b"]:["--sq-t","--sq-b","--sq-l","--sq-r"];
+      q.el.style.setProperty(q.end==="0%"?s1:s0, give); q.el.style.setProperty(q.end==="0%"?s0:s1, "0px");
+      q.el.style.setProperty(c0, side); q.el.style.setProperty(c1, side);
       busy=true; return true;
     });
     if(busy||DKG.held) dkgRun();
@@ -4143,6 +4211,7 @@ void main(){
     if(window.ResizeObserver){ const ro=new ResizeObserver(es=>es.forEach(e=>{ const p=e.target.closest(".dk-pane"); if(p) dkCut(p); }));
       Object.values(DK.els).forEach(el=>{ ro.observe(el); const tabs=el.querySelector(":scope>.dk-bar>.dk-tabs"); if(tabs) ro.observe(tabs); }); }
     window.addEventListener("pointermove", dkgOver, { passive:true });
+    document.querySelectorAll(".dk-tuck").forEach(g=>g.addEventListener("pointerdown", dkTuckDown));
     const root=$("screen-trail"); root.addEventListener("pointerdown", dkDown); window.addEventListener("pointermove", dkMove); window.addEventListener("pointerup", dkUp); window.addEventListener("pointercancel", dkUp);
     root.addEventListener("dblclick", e=>{ const bar=e.target.closest&&e.target.closest(".dk-bar"); if(!bar||e.target.closest(".dk-b")) return; const id=bar.parentNode.dataset.pane; if(dkState().float[id]) dkDock(id); else dkFloat(id); });
     setTimeout(dkLay, 0); zoomStart();
@@ -4420,7 +4489,7 @@ void main(){
     if(f.url&&ED.snd&&ED.snd[f.path]==="asked"){ ED.snd[f.path]=new Audio(f.play||f.url); if(SH.playWant===f.path){ SH.playWant=null; ED.snd[f.path].play(); } (ED.sndInfo=ED.sndInfo||{})[f.path]=f.sound||{ seconds:0, peaks:[] }; if(!TRAIL.view) trailLanes(); return; }
     if(f.url){ fileOpen(f); return; }
     if(f.text==null) return;
-    if(ED.statAsked&&ED.statAsked[f.path]===true){ ED.statAsked[f.path]=1; if(TRAIL.docs[f.path]===undefined) TRAIL.docs[f.path]=f.text; trailStage(); if(ED.sel&&ED.sel.kind==="layer") trailVars(); return; }
+    if(ED.statAsked&&ED.statAsked[f.path]===true){ ED.statAsked[f.path]=1; if(TRAIL.docs[f.path]===undefined) TRAIL.docs[f.path]=f.text; trailStage(); if(!ED.sel||ED.sel.kind==="layer"||ED.sel.kind==="trail") trailVars(); return; }
     if(/\.palettes$/i.test(f.path)){ TRAIL.docs[f.path]=f.text; const asked=PAL.asked===f.path; PAL.asked=null; if(PAL.pending){ const q=PAL.pending; PAL.pending=null; palPreview(q.guid, q.url); return; } if(asked){ palDraw(); return; } palOpen(f.path); return; }
     const mine=Object.keys((d.run||{}).paths||{}).find(id=>d.run.paths[id]===f.path);
     TRAIL.docs[f.path]=f.text; TRAIL.code=mine?"obj:"+mine:"file:"+f.path; if(!TRAIL.codeOn) trailToggleCode(); else trailCodeFill();
@@ -4630,8 +4699,7 @@ void main(){
     x.putImageData(px, 0, 0); c.naturalWidth=c.width; c.naturalHeight=c.height; return c;      // (drawn as a picture is, sizes and all)
   }
   // frames a game drew in the colours the art is stored in wear the costume the move's pictures wear
-  function gameTint(g){ if(!g||!g.stem) return; const swap=palSwap(g.stem); (g.frames||[]).forEach(fr=>{ fr.im=palRecolor(fr.raw, swap); }); }
-  function palRetint(){ if(!TRAIL.data||!TRAIL.raw) return; Object.keys(TRAIL.raw).forEach(palTint); Object.values(TRAIL.game||{}).forEach(gameTint); TRAIL.tints=null; trailStage(); if(TRAIL.tiles) trailDraw(); palPaint(); }
+  function palRetint(){ if(!TRAIL.data||!TRAIL.raw) return; Object.keys(TRAIL.raw).forEach(palTint); TRAIL.tints=null; trailStage(); if(TRAIL.tiles) trailDraw(); palPaint(); }
   function palOpen(path, mapId, edit){    // the Palette panel on that file, with one costume open (the one named, else the first)
     const d=TRAIL.data, p=d&&(d.palettes||[]).find(x=>x.path===path); if(!p) return; PAL.path=path; if(edit!==undefined) PAL.edit=!!edit; { const maps=palNow(p).maps; PAL.wear=mapId||(PAL.wear&&maps.some(m=>m.id===PAL.wear)?PAL.wear:(maps[0]||{}).id)||null; }
     if(TRAIL.docs[path]===undefined&&!PAL.asked){ PAL.asked=path; ipcSend("@@trail:file:"+JSON.stringify({ project:d.path, path:path })); }
@@ -4839,7 +4907,7 @@ void main(){
   function edScriptLang(){ return TRAIL.data&&TRAIL.data.native==="ssf2"?"as3":null; }
   function sndClips(move){
     const out=[]; (move.layers||[]).forEach(l=>{ if(l.type!=="FRAME_SCRIPT") return; const S=sndLang(l); l.keyframes.forEach(k=>{ const code=String(k.code||""), plain=sndOf(code, l); let m; const re=new RegExp(S.re.source, "g");
-      const seen={}; while((m=re.exec(code.replace(/\/\/[^\n]*/g, "")))){ const id=m[1], n=(seen[id]=(seen[id]||0)+1); out.push({ id:id, layer:l, key:k, start:k.start, fixed:plain.filter(x=>x===id).length<n||l.locked, hidden:l.hidden }); } }); });
+      const seen={}; while((m=re.exec(code.replace(/\/\/[^\n]*/g, "")))){ const id=m[1], n=(seen[id]=(seen[id]||0)+1); out.push({ id:id, layer:l, key:k, start:k.start, fixed:plain.filter(x=>x===id).length<n||l.locked||sndLocked(l.id), hidden:l.hidden||sndMuted(l.id) }); } }); });
     return out;
   }
   function sndInfo(id){ const p=sndPath(id); if(!p) return null; ED.sndInfo=ED.sndInfo||{}; if(ED.sndInfo[p]) return ED.sndInfo[p]; ED.snd=ED.snd||{};
@@ -4865,13 +4933,20 @@ void main(){
     k.code=lines.join("\n"); const j=l.keyframes.indexOf(k); if(!k.code.trim()&&j>0){ l.keyframes[j-1].length+=k.length; l.keyframes.splice(j, 1); }
     edShaped(now); if(!quiet){ trailLanes(); histMark(); } return true;
   }
-  function edSoundMove(c, f){ if(c.fixed||f===c.start) return; if(edSoundRemove(c.layer.id, c.key.id, c.id, true)) edSoundAdd(c.id, f, true); trailLanes(); histMark(); }
-  function sndLaneHtml(now, at, esc){
-    const clips=sndClips(now.move), sel=ED.sndSel;
-    const blocks=clips.map((c, i)=>{ const inf=sndInfo(c.id), len=inf?Math.max(1, Math.ceil(inf.seconds*60)):4;
+  function edSoundMove(c, f){ if(c.fixed||f===c.start) return; if(edSoundRemove(c.layer.id, c.key.id, c.id, true)) edSoundAdd(c.id, f, true, c.layer.id); trailLanes(); histMark(); }
+  // a script layer's sounds: a row under it, muted and locked on this page only (the file has no such row: its sounds are its code's)
+  function sndMuted(id){ return !!(ED.sndMute&&ED.sndMute[id]); }
+  function sndLocked(id){ return !!(ED.sndLock&&ED.sndLock[id]); }
+  function sndToggle(which, id){ const m=which==="mute"?(ED.sndMute=ED.sndMute||{}):(ED.sndLock=ED.sndLock||{}); if(m[id]) delete m[id]; else m[id]=true; trailLanes(); }
+  function sndRowHtml(l, at, esc, ic){
+    const sel=ED.sndSel, mine=(ED.clips||[]).map((c, i)=>[c, i]).filter(q=>q[0].layer===l); if(!mine.length) return "";
+    const muted=sndMuted(l.id), locked=sndLocked(l.id);
+    const blocks=mine.map(([c, i])=>{ const inf=sndInfo(c.id), len=inf?Math.max(1, Math.ceil(inf.seconds*60)):4;
       return "<div class='tv-key snd-clip"+(c.fixed?" fixed":"")+(c.hidden?" off":"")+(sel&&sel.key===c.key.id&&sel.id===c.id?" sel":"")+"' data-clip='"+i+"' style='left:"+at(c.start)+";width:"+at(len)+";' title='"+esc(c.id)+(c.fixed?" (played by its code)":"")+"'><canvas></canvas><span>"+trailEsc(c.id)+"</span></div>"; }).join("");
-    ED.clips=clips;
-    return "<div class='tv-lane snd-lane' data-sounds='1'><div class='hd'><span class='dot' style='background:var(--accent);border-radius:50%;'></span><span class='nm' title='Sounds the frame scripts play'>Sounds</span></div><div class='tv-track'>"+blocks+"</div></div>";
+    return "<div class='tv-lane child snd-lane' data-snd-of='"+esc(l.id)+"'><div class='hd'>"
+      +ic(muted?"soundoff":"sound", "sndToggle('mute','"+esc(l.id)+"')", muted?"Hear these sounds":"Mute these sounds", muted?"set":"dim")
+      +ic("lock", "sndToggle('lock','"+esc(l.id)+"')", locked?"Unlock these sounds":"Lock these sounds", locked?"set":"dim")
+      +"<span class='dot' style='background:var(--accent);border-radius:50%;'></span><span class='nm' title='Sounds this script layer plays'>Sounds</span></div><div class='tv-track'>"+blocks+"</div></div>";
   }
   function sndLaneDraw(){ document.querySelectorAll("#trail-lanes .snd-clip").forEach(el=>{ const c=(ED.clips||[])[+el.dataset.clip], inf=c&&ED.sndInfo&&ED.sndInfo[sndPath(c.id)], cv=el.querySelector("canvas"); if(!inf||!cv) return;
     const W=Math.max(2, Math.min(2048, el.clientWidth)), H=el.clientHeight||14, dpr=window.devicePixelRatio||1; cv.width=W*dpr; cv.height=H*dpr; cv.style.width=W+"px"; cv.style.height=H+"px";
@@ -4925,7 +5000,7 @@ void main(){
     lqPress(e, ev=>lqLift(n, ev, { r:6, stale:()=>[],
       aim:(x, y)=>{ const into=data.kind==="sound"?hxDropLine(x, y):null; if(into){ dropMark(null); return { rect:()=>into.rect, k:30, hx:into.line }; }
         const at=dropOn(x, y), lane=at&&at.where==="timeline"?laneAt(y):null, layer=lane&&libTakes(data, lane);
-        // (a sound plays from a script: it goes in on the timeline's Sounds lane or a script layer, or into the script being edited)
+        // (a sound plays from a script: it goes in on a script layer or its sounds row, or into the script being edited)
         if(!at||at.where!=="timeline"||(lane&&!layer)||(data.kind==="sound"&&at.stage)){ dropMark(null); return null; } dropMark(at); const c=lane?laneCell(x, y, at.frame):null;
         return { rect:()=>c||{ left:x-22, top:y-12, width:44, height:24 }, k:c?30:0, at:at, pt:{ x:x, y:y }, layer:layer===true?null:layer }; },
       drop:t=>{ dropMark(null); if(t.hx!=null) hxSoundPut(data.id, t.hx); else libDrop(data, t.at, t.pt, t.layer); }, back:()=>dropMark(null) })); });
@@ -4944,10 +5019,10 @@ void main(){
   }
   // the lane of the timeline at a height, if any
   function laneAt(y){ const box=$("trail-lanes"); return box?Array.from(box.querySelectorAll(".tv-lane")).find(l=>{ const b=l.getBoundingClientRect(); return y>=b.top&&y<=b.bottom; })||null:null; }
-  // does this lane take this thing from the library: a picture (or a clip's pictures) an image layer, a sound the Sounds
-  // lane or a script layer (it plays from its frame's code). the layer's id when it does, true for the Sounds lane
+  // does this lane take this thing from the library: a picture (or a clip's pictures) an image layer, a sound a script
+  // layer or the sounds row under one (it plays from its frame's code). the layer's id when it does
   function libTakes(data, lane){
-    if(lane.dataset.sounds) return data.kind==="sound"?true:null; const now=trailNow(), l=lane.dataset.layer&&now&&now.move&&edLayer(now.move, lane.dataset.layer); if(!l||l.locked) return null;
+    const now=trailNow(); if(lane.dataset.sndOf){ const s=data.kind==="sound"&&now&&now.move&&edLayer(now.move, lane.dataset.sndOf); return s&&!s.locked&&!sndLocked(s.id)?s.id:null; } const l=lane.dataset.layer&&now&&now.move&&edLayer(now.move, lane.dataset.layer); if(!l||l.locked) return null;
     if(data.kind==="sound") return l.type==="FRAME_SCRIPT"?l.id:null; return l.type==="IMAGE"?l.id:null;
   }
   // the cell of the lane under a point, at a frame (where a thing dropped there would go)
@@ -5006,7 +5081,7 @@ void main(){
     const d=TRAIL.data; if(!d) return; const home=stem===TRAIL.home, key=home?name:stem+"::"+name;
     if(home){ const i=(d.entries||[]).findIndex((e, j)=>e.move===name&&!entryGone(j)); if(i>=0){ trailPick(i); return; } }
     TRAIL.anim=key; TRAIL.frame=1; ED.sel=null;
-    if(d.moves[key]){ trailDraw(); if(TRAIL.gameOn) trailGame(); return; }
+    if(d.moves[key]){ trailDraw(); return; }
     const ask=stem+"::"+name; if(TRAIL.also.indexOf(ask)<0) TRAIL.also.push(ask);
     trailStatus("reading "+name+"…"); ipcSend("@@trail:reload:"+JSON.stringify({ project:d.path, also:TRAIL.also }));
   }
@@ -5020,9 +5095,12 @@ void main(){
   function trailAddedNow(){ const d=TRAIL.data; return d?(d.entries||[]).map((e,i)=>e.added&&TRAIL.edits["entry:"+i]?{ move:e.move, text:TRAIL.edits["entry:"+i] }:null).filter(x=>x):[]; }
   function trailAdd(front){
     const d=TRAIL.data, now=trailNow(); if(!d||!now||!now.name||!now.move) return; const mode=(d.modes||[])[0];      // (the first mode; the list on the right changes it)
-    const from=typeof front==="string"&&front?", frontBox: CollisionBoxType."+front:"";      // (asked for on a box: the trail reads that kind)
+    // (every trail names the box it draws from: the kind it was asked for on, else one nothing else on the fighter uses)
+    if(!(typeof front==="string"&&front)) front=CUSTOM_KINDS.map(trailBoxKey).find(trailBoxFree(now));
+    if(!front){ trailStatus("every custom box is in use on this fighter: there is none left for a trail"); return; }
+    const from=", frontBox: CollisionBoxType."+front;
     const i=trailPutAdded("{ move: "+JSON.stringify(now.name)+(mode?", mode: "+JSON.stringify(mode):"")+from+" }");
-    TRAIL.anim=null; TRAIL.entry=i; TRAIL.frame=1; TRAIL.sims={}; trailFillPickers(); trailCodeFill(); trailDraw(); if(TRAIL.gameOn) trailGame();
+    TRAIL.anim=null; TRAIL.entry=i; TRAIL.frame=1; TRAIL.sims={}; trailFillPickers(); trailCodeFill(); trailDraw();
     trailStatus("");
   }
   // ── TRAIL LAYERS. a trail goes on an animation as a layer of its own: its entry in the project's trail list, shown as a
@@ -5051,19 +5129,17 @@ void main(){
   function trailBoxLayer(kind){ const now=trailNow(), l0=now.move.layers.length; edLayerAdd("COLLISION_BOX", CUSTOM_KINDS[CUSTOM_KINDS.map(trailBoxKey).indexOf(kind)]); const l=now.move.layers[l0]; return l||null; }
   function trailLayerAdd(){
     const why=trailKitWhyNot(), d=TRAIL.data, now=trailNow(); if(why){ trailStatus(why); return; } if(!now||!now.move) return;
-    const free=trailBoxFree(now), keys=CUSTOM_KINDS.map(trailBoxKey), mode=(d.modes||[])[0], base="{ move: "+JSON.stringify(now.name)+(mode?", mode: "+JSON.stringify(mode):""), def=trailBoxesOf(base+" }");
-    const front=free(def.front)?def.front:keys.find(free); if(!front){ trailStatus("every custom box is in use on this fighter: there is none left for a trail"); return; }
-    // (behind: its own kind when that one is free, else its front box again, so it never draws from a box that is something else's)
-    const back=def.back&&def.back!==front&&free(def.back)?def.back:front, more=[];
-    if(front!==def.front) more.push("frontBox: CollisionBoxType."+front); if(back!==def.back) more.push("backBox: CollisionBoxType."+back);
-    const layer=trailBoxLayer(front); if(layer) layer.name="trail box";
-    const i=trailPutAdded(base+(more.length?", "+more.join(", "):"")+" }"); ED.open[i]=true;
-    TRAIL.anim=null; TRAIL.entry=i; ED.sel={ kind:"trail", entry:i }; TRAIL.sims={}; trailFillPickers(); trailCodeFill(); trailDraw(); trailLanes(); if(TRAIL.gameOn) trailGame(); histMark(); trailStatus("");
+    // (it names the box it draws from, a kind nothing else on the fighter uses; a box behind is added on the trail when wanted)
+    const free=trailBoxFree(now), mode=(d.modes||[])[0], base="{ move: "+JSON.stringify(now.name)+(mode?", mode: "+JSON.stringify(mode):"");
+    const front=CUSTOM_KINDS.map(trailBoxKey).find(free); if(!front){ trailStatus("every custom box is in use on this fighter: there is none left for a trail"); return; }
+    trailBoxLayer(front);
+    const i=trailPutAdded(base+", frontBox: CollisionBoxType."+front+" }"); ED.open[i]=true;
+    TRAIL.anim=null; TRAIL.entry=i; ED.sel={ kind:"trail", entry:i }; TRAIL.sims={}; trailFillPickers(); trailCodeFill(); trailDraw(); trailLanes(); histMark(); trailStatus("");
   }
   function trailBehindFree(i){ const now=trailNow(); if(!now||!now.move||!TRAIL.data.entries[i]) return null; const t=edTrails(now).find(x=>x.i===i); if(!t) return null;
     const has=k=>now.move.layers.some(l=>l.type==="COLLISION_BOX"&&l.kind&&trailBoxKey(l.kind)===k); if(t.live.back&&t.live.back!==t.live.front&&!has(t.live.back)) return t.live.back;
     if(t.live.back&&t.live.back!==t.live.front) return null; const free=trailBoxFree(now, i); return CUSTOM_KINDS.map(trailBoxKey).find(k=>k!==t.live.front&&free(k))||null; }
-  function trailBehindAdd(i){ const k=trailBehindFree(i); if(!k) return; const now=trailNow(), t=edTrails(now).find(x=>x.i===i), layer=trailBoxLayer(k); if(layer) layer.name="trail box behind";
+  function trailBehindAdd(i){ const k=trailBehindFree(i); if(!k) return; const now=trailNow(), t=edTrails(now).find(x=>x.i===i), layer=trailBoxLayer(k);
     if(t.live.back!==k){ if(TRAIL.entry!==i){ TRAIL.anim=null; TRAIL.entry=i; } trailSetVar("backBox", "CollisionBoxType."+k); } ED.open[i]=true; ED.sel={ kind:"trail", entry:i }; trailVars(); trailLanes(); histMark(); }
   // deleting the layer takes the trail out (a new one at once, a listed one from its list on Save) and the boxes in it with it
   function trailLayerRemove(i){
@@ -5082,9 +5158,8 @@ void main(){
   }
   // the box types a trail draws from, worked out from its text as it is now (so a changed or new entry shows its own)
   function trailBoxesOf(text){
-    const d=TRAIL.data, own=trailFields(text), defs=(d.defaults||[]).map(x=>[x.key, x.value]), find=(list,k)=>{ const p=list.find(x=>x[0]===k); return p?p[1]:undefined; };
-    const modeName=String(find(own,"mode")||find(defs,"mode")||"").replace(/["']/g,""), mode=trailFields((d.modeTexts||{})[modeName]||"{}"), falls=d.fallbacks||{};
-    const of=k=>{ const v=find(own,k)!==undefined?find(own,k):(find(defs,k)!==undefined?find(defs,k):(find(mode,k)!==undefined?find(mode,k):falls[k])); return v?trailBoxKey(v):null; };
+    // (a trail's boxes are its entry's own: the kit reads them nowhere else, so a custom box no entry names is never a trail's)
+    const own=trailFields(text), of=k=>{ const p=own.find(x=>x[0]===k); return p&&p[1]?trailBoxKey(p[1]):null; };
     return { front:of("frontBox"), back:of("backBox") };
   }
   // ── Save and Export: every change made here (settings typed, entries and scripts edited, trails added) goes into
@@ -5125,7 +5200,7 @@ void main(){
     Object.keys(snap.edits).forEach(k=>{ if(k.indexOf("entry:")!==0||+k.slice(6)<own) TRAIL.edits[k]=snap.edits[k]; });
     for(let i=own;snap.edits["entry:"+i]!==undefined;i++) trailPutAdded(snap.edits["entry:"+i]);
     if(TRAIL.entry>=d.entries.length){ TRAIL.entry=Math.max(0, d.entries.length-1); }
-    TRAIL.sims={}; TRAIL.js={}; trailFillPickers(); trailCodeFill(); palRetint(); palDraw(); trailDraw(); flipPlay(fl, $("trail-lanes")); if(TRAIL.gameOn) trailGame(); histShow(); peerSoon();
+    TRAIL.sims={}; TRAIL.js={}; trailFillPickers(); trailCodeFill(); palRetint(); palDraw(); trailDraw(); flipPlay(fl, $("trail-lanes")); histShow(); peerSoon();
   }
   function histUndo(){ if(HIST.held){ HIST.held=0; return; } histGo(-1); } function histRedo(){ if(HIST.held){ HIST.held=0; return; } histGo(1); }
   ["hist-undo","hist-redo"].forEach(id=>{ const b=$(id); if(!b) return; let timer=0;      // (a press held on either shows the history too, and is not also a click)
@@ -5603,6 +5678,23 @@ void main(){
   function appAct(what){ if(!$("screen-trail").classList.contains("active")||!TRAIL.data) return; if(TRAIL.codeOn&&$("trail-code-text")&&trailCodeKeyOf&&$("trail-code-text").value!==(TRAIL.edits[trailCodeKeyOf()]!==undefined?TRAIL.edits[trailCodeKeyOf()]:trailCodeOnDisk(trailCodeKeyOf()))) trailCodeRun();   // (what is typed in the Script panel is part of the save)
     trailSaveAll(what==="export"); }
   function trailLive(respawn, quiet){ const now=trailNow(); if(!now||!now.move) return; ipcSend("@@trail:live:"+JSON.stringify({ id:now.move.entityId, animation:now.move.name, respawn:!!respawn, quiet:!!quiet })); }
+  // the entities' unsaved changes, as Save writes them: colours, layers made, moved or taken off, and fields set
+  function edEntityBatch(){
+    const d=TRAIL.data, batch=[]; if(!d) return batch;
+    Object.keys(ED.tops||{}).forEach(stem=>{ batch.push({ entity:stem, top:{ paletteMap:ED.tops[stem] } }); });
+    Object.keys(ED.shapes).forEach(k=>{ const m=d.moves[ED.shapes[k]]; if(m) batch.push({ entity:m.entity, shape:{ animation:m.name, layers:m.layers } }); });
+    Object.keys(ED.ops).forEach(k=>{ const o=ED.ops[k], set={}, m=d.moves[o.move]; if(!m||!edFind(m, o.list, o.id).length) return; set[o.field]=o.value; batch.push({ entity:o.entity, list:o.list, id:o.id, set:set }); });
+    return batch;
+  }
+  // does an unsaved change reach past the boxes (which go to the game as they are) into what the game draws?
+  function edUnsavedDraws(){
+    const d=TRAIL.data; if(!d) return false;
+    if(Object.keys(ED.tops||{}).length) return true;
+    const art=layers=>JSON.stringify((layers||[]).filter(l=>l.type!=="COLLISION_BOX"));
+    if(Object.keys(ED.shapes).some(k=>{ const m=d.moves[ED.shapes[k]]; return m&&art(m.layers)!==art(JSON.parse(ED.orig[k]||"[]")); })) return true;
+    return Object.keys(ED.ops).some(k=>{ const o=ED.ops[k], m=d.moves[o.move]; if(!m) return false;
+      return !(m.layers||[]).some(l=>l.type==="COLLISION_BOX"&&(l.id===o.id||l.keyframes.some(q=>q.id===o.id||(q.symbol&&q.symbol.$id===o.id)))); });
+  }
   function trailSaveAll(andExport){
     const d=TRAIL.data; if(!d) return; const batch=[];
     Object.keys(TRAIL.edits).forEach(k=>{
@@ -5610,9 +5702,7 @@ void main(){
       if(k.indexOf("entry:")===0){ const e=d.entries[+k.slice(6)]; if(!e||(e.added&&text==="")) return; batch.push(e.added?{ add:text }:text===""?{ remove:e.text }:{ old:e.text, new:text }); }
       else batch.push({ file:k.indexOf("file:")===0?k.slice(5):(d.run.paths||{})[k.slice(4)], text:text });
     });
-    Object.keys(ED.tops||{}).forEach(stem=>{ batch.push({ entity:stem, top:{ paletteMap:ED.tops[stem] } }); });
-    Object.keys(ED.shapes).forEach(k=>{ const m=d.moves[ED.shapes[k]]; if(m) batch.push({ entity:m.entity, shape:{ animation:m.name, layers:m.layers } }); });
-    Object.keys(ED.ops).forEach(k=>{ const o=ED.ops[k], set={}, m=d.moves[o.move]; if(!m||!edFind(m, o.list, o.id).length) return; set[o.field]=o.value; batch.push({ entity:o.entity, list:o.list, id:o.id, set:set }); });
+    edEntityBatch().forEach(b=>batch.push(b));
     if(!batch.length&&!andExport){ trailStatus("nothing to save"); return; }
     TRAIL.saving="all"; TRAIL.liveAfter=!!andExport; trailStatus(andExport?"exporting…":"saving…");
     const ask={ project:d.path, also:TRAIL.also, export:!!andExport }; if(batch.length) ask.batch=batch;
@@ -5623,7 +5713,7 @@ void main(){
     const d=TRAIL.data; if(!d) return null; const e0=TRAIL.anim?null:(d.entries||[])[TRAIL.entry], entry=e0&&!entryGone(TRAIL.entry)?e0:null, name=TRAIL.anim||(e0&&e0.move)||null;
     return { entry:entry, name:name, move:name?d.moves[name]:null };
   }
-  function trailPick(i){ ED.sel={ kind:"trail", entry:i }; TRAIL.entry=i; TRAIL.anim=null; TRAIL.frame=1; trailCodeFill(); trailDraw(); if(TRAIL.gameOn) trailGame(); }
+  function trailPick(i){ ED.sel={ kind:"trail", entry:i }; TRAIL.entry=i; TRAIL.anim=null; TRAIL.frame=1; trailCodeFill(); trailDraw(); }
   // any animation: one with a trail listed opens that trail; another is read from the project (once) and shown as it is
   function trailPickAnim(name){ edOpenAnim(TRAIL.home, name); }
   function trailSwitch(id, on){ const e=$(id); if(e) e.classList.toggle("on", !!on); }      // (a lit icon shows what is so, however it came to be)
@@ -5633,23 +5723,14 @@ void main(){
   }
   // an eye on a lane: a kind of box, or the trail itself, shown or not
   function trailEye(what){ if(what==="trail"){ trailToggleRun(); return; } TRAIL.hidden[what]=!TRAIL.hidden[what]; trailLanes(); trailStage(); }
-  // who draws the trail: this page (the draft, at once) or the game
-  // who shows the open animation: this page (Draft), the game a frame at a time (Game), or the game playing it for real over
-  // and over with its physics on, a second fighter stood in front to be hit (Live: the game's own picture, laid over the stage)
+  // who shows the open animation: this page (Draft), or the game playing it for real over and over with its physics on, a
+  // second fighter stood in front to be hit (Live: the game's own picture, laid over the stage)
   function trailSource(mode){
-    const m=mode===true?"game":mode===false?"draft":mode;
-    if(m==="live"){ if(!GAMEVIEW.mac||TRAIL.liveOn) return; appGuard(()=>{ if(TRAIL.gameOn) trailToggleGame(); TRAIL.liveOn=true; trailSegs(); trailStage(); trailLiveGo(); }); return; }
+    if(mode==="live"){ if(!GAMEVIEW.mac||TRAIL.liveOn) return; appGuard(()=>{ TRAIL.liveOn=true; trailSegs(); trailStage(); trailLiveGo(); }); return; }
     if(TRAIL.liveOn){ TRAIL.liveOn=false; TRAIL.liveMove=null; liveFocus(false); ipcSend("@@trail:live-stop"); TRAIL.liveRec=0; trailStatus(""); gameViewSync(); }
-    if(m==="game"&&!trailGameCan()) return;
-    if((m==="game")!==TRAIL.gameOn) trailToggleGame(); trailSegs(); trailStage();
+    trailSegs(); trailStage();
   }
-  // Game is Fraymakers drawing the trail kit's trails a frame at a time: there is nothing for it to draw in a project
-  // without the kit, and a project native to SSF2 has no Fraymakers fighter until it is published
-  function trailGameWhyNot(){ const d=TRAIL.data; if(!d) return ""; if(d.native==="ssf2") return "";
-    return d.run&&d.run.start?"":"Game draws the project's trails in Fraymakers, and this project has no trail kit"; }
-  function trailGameCan(){ return !trailGameWhyNot(); }
-  function trailSegs(){ const on=(id, v)=>{ const el=$(id); if(el) el.classList.toggle("on", !!v); }; on("trail-src-live", TRAIL.liveOn);
-    const gb=$("trail-src-game"); if(gb){ const can=trailGameCan(); gb.disabled=!can; gb.title=trailGameWhyNot(); } on("trail-src-game", TRAIL.gameOn&&!TRAIL.liveOn); on("trail-src-draft", !TRAIL.gameOn&&!TRAIL.liveOn); liveStrip(); }
+  function trailSegs(){ const on=(id, v)=>{ const el=$(id); if(el) el.classList.toggle("on", !!v); }; on("trail-src-live", TRAIL.liveOn); on("trail-src-draft", !TRAIL.liveOn); liveStrip(); }
   function trailLiveGo(){ const d=TRAIL.data, now=trailNow(); if(!d||!now||!now.move) return; TRAIL.liveMove=now.name; TRAIL.liveRec=0; TRAIL.liveRoll=null; liveStrip(); trailStatus("starting…"); TRAIL.livePlay=false; liveFocus(false); liveOptSend(); ipcSend("@@trail:live-play:0"); ipcSend("@@trail:live-start:"+JSON.stringify({ project:d.path, move:now.name })); gameViewSync(); }
   window.onTrailLive=function(ok, msg){ if(ok){ trailStatus(""); if(TRAIL.retuned){ TRAIL.retuned=false; liveUpdated(); } return; } TRAIL.retuned=false; trailFail("error: "+msg); TRAIL.liveOn=false; TRAIL.liveMove=null; TRAIL.liveRec=0; trailSegs(); gameViewSync(); };
   // the game has the saved values: a ring runs out across the game and a capsule says so
@@ -5713,7 +5794,7 @@ void main(){
   window.onTrailRoll=function(t){ let r={}; try{ r=JSON.parse(t); }catch(x){} TRAIL.liveRec=r.more&&TRAIL.liveRec?(TRAIL.livePlay?2:1):0; TRAIL.liveRoll=r.error||r.frames!=null?r:null; liveStrip(); };
   function liveStrip(){
     const s=$("trail-live-strip"); if(!s) return; s.parentNode.classList.toggle("live", !!TRAIL.liveOn); s.parentNode.classList.toggle("under", !!TRAIL.liveOn&&GAMEVIEW.mac); if(!TRAIL.liveOn){ trayNear(); return; }
-    const o=liveOpts(); $("live-hud").classList.toggle("on", o.hud); $("live-boxes").classList.toggle("on", o.boxes); $("live-loop").classList.toggle("on", !TRAIL.livePlay); s.classList.toggle("ssf2", TRAIL.liveGame==="ssf2"); $("live-game-fm").classList.toggle("on", TRAIL.liveGame!=="ssf2"); $("live-game-ssf2").classList.toggle("on", TRAIL.liveGame==="ssf2");
+    const o=liveOpts(); $("live-hud").classList.toggle("on", o.hud); $("live-boxes").classList.toggle("on", o.boxes); $("live-loop").classList.toggle("on", !TRAIL.livePlay); s.classList.toggle("ssf2", TRAIL.liveGame==="ssf2");
     const b=$("live-rec"), on=TRAIL.liveRec||0; b.classList.toggle("rec", on>0); b.classList.toggle("wait", on===1&&!TRAIL.liveRoll);
     b.title=TRAIL.liveGame==="ssf2"?"SSF2 cannot roll a match back":on?"Stop rolling back":"Record, rolling the game back as it goes, until stopped"; b.disabled=TRAIL.liveGame==="ssf2";
     b.innerHTML=on?'<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="1.5" fill="currentColor" stroke="none"/></svg>':'<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="5.5" fill="#c0392b" stroke="none"/></svg>';
@@ -5759,7 +5840,7 @@ void main(){
   }
   function trailRate(){ const all=[60,30,12,4]; TRAIL.rate=all[(all.indexOf(TRAIL.rate)+1)%all.length]; $("trail-rate").textContent=TRAIL.rate+" fps"; }
   // ── the timeline: one frame at a time on the large picture, by the slider, the step buttons or Play
-  function trailSeek(n){ TRAIL.frame=Math.max(1, Math.min(TRAIL.most||1, n)); const v=TRAIL.view; if(v&&v.audio&&!fileSeeking) v.audio.currentTime=(TRAIL.frame-1)/FILE_FPS; if(v){ trailHead(); fileTrayTime(); } trailStage(); peerSoon(); }
+  function trailSeek(n){ TRAIL.frame=Math.max(1, Math.min(TRAIL.most||1, n)); const v=TRAIL.view; if(v&&v.audio&&!fileSeeking) v.audio.currentTime=(TRAIL.frame-1)/FILE_FPS; if(v){ trailHead(); fileTrayTime(); } trailStage(); edFrameFollow(); peerSoon(); }
   function trailPlay(){
     if(TRAIL.view){ filePlay(); return; }
     TRAIL.playing=!TRAIL.playing; $("trail-play").innerHTML=TRAIL_ICONS[TRAIL.playing?"pause":"play"]; $("trail-play").title=TRAIL.playing?"Pause":"Play";
@@ -5776,7 +5857,7 @@ void main(){
   }
   function sndAt(frame){            // the sounds of the keyframes that start on this frame
     const now=trailNow(); if(!now||!now.move||TRAIL.mute||!ED.snd) return 0; let n=0;
-    (now.move.layers||[]).forEach(l=>{ if(l.type!=="FRAME_SCRIPT"||l.hidden) return; const k=l.keyframes.find(q=>q.start===frame-1); if(k) sndOf(k.code, l).forEach(id=>{ const a=ED.snd[sndPath(id)]; if(a&&a!=="asked"){ n++; try{ const one=a.cloneNode(); const p=one.play(); if(p&&p.catch) p.catch(()=>{}); }catch(x){} } }); });
+    (now.move.layers||[]).forEach(l=>{ if(l.type!=="FRAME_SCRIPT"||l.hidden||sndMuted(l.id)) return; const k=l.keyframes.find(q=>q.start===frame-1); if(k) sndOf(k.code, l).forEach(id=>{ const a=ED.snd[sndPath(id)]; if(a&&a!=="asked"){ n++; try{ const one=a.cloneNode(); const p=one.play(); if(p&&p.catch) p.catch(()=>{}); }catch(x){} } }); });
     return n;
   }
   function trailTick(t){
@@ -5810,7 +5891,7 @@ void main(){
       else { move.layers=JSON.parse(ED.orig[k]); delete ED.shapes[k]; Object.keys(ED.ops).forEach(q=>{ const o=ED.ops[q]; if(o.move===keys[k]) edFind(move, o.list, o.id).forEach(x=>{ x[o.field]=o.value; }); }); }
       edRebuild(move); });
   }
-  function edShaped(now){ edRebuild(now.move); TRAIL.sims={}; trailDraw(); if(TRAIL.gameOn) trailGame(); peerSoon(); }
+  function edShaped(now){ edRebuild(now.move); TRAIL.sims={}; trailDraw(); peerSoon(); }
   function edLayerOf(now, id){ return (now.move.layers||[]).find(l=>l.id===id); }
   function edLayerAdd(type, kind){
     const now=trailNow(); if(!now||!now.move) return; edTouch(now); const n=now.move.layers.filter(l=>l.type===type&&(l.kind||null)===(kind||null)).length, flat=t=>String(t).toLowerCase().replace(/_/g, "");
@@ -5935,7 +6016,7 @@ void main(){
     else if(cmd&&!e.shiftKey&&!e.altKey&&k==="x"){ if(edKeyCut()) e.preventDefault(); }
     else if(cmd&&!e.altKey&&k==="v"){ if(edKeyPaste(e.shiftKey)) e.preventDefault(); }
     else if(e.altKey&&!cmd&&(k==="arrowleft"||k==="arrowright")){ e.preventDefault(); edKeyMove(k==="arrowleft"?-1:1); }
-    else if(!cmd&&!e.altKey&&(k==="delete"||k==="backspace")&&ED.sndSel){ e.preventDefault(); const q=ED.sndSel; ED.sndSel=null; edSoundRemove(q.layer, q.key, q.id); }
+    else if(!cmd&&!e.altKey&&(k==="delete"||k==="backspace")&&ED.sndSel){ e.preventDefault(); const q=ED.sndSel, c=(ED.clips||[]).find(x=>x.key.id===q.key&&x.id===q.id); ED.sndSel=null; if(!c||!c.fixed) edSoundRemove(q.layer, q.key, q.id); }
     else if(!cmd&&!e.altKey&&(k==="delete"||k==="backspace")&&ED.keys&&Object.keys(ED.keys).length){ e.preventDefault(); edKeysRemove(); }
   });
   function edBoxLike(l){            // a box or point to model a new one on: this layer's nearest, else one of the same kind anywhere read, else a plain one
@@ -5969,7 +6050,7 @@ void main(){
   const ED_HUE = { HURT_BOX:"240,214,110", HIT_BOX:"235,96,96", GRAB_BOX:"190,120,235", LEDGE_GRAB_BOX:"120,210,160", REFLECT_BOX:"110,200,230", NONE:"156,151,139",
     IMAGE:"110,110,104", LABEL:"156,151,139", FRAME_SCRIPT:"95,176,122", COLLISION_BODY:"255,165,60", POINT:"242,240,232" };      // (POINT is the theme's ink: tcRead keeps it so)
   function edHue(layer){
-    if(layer.type==="COLLISION_BOX"&&layer.kind&&layer.kind.indexOf("CUSTOM")===0){ const i=(TRAIL.kinds||[]).indexOf(trailBoxKey(layer.kind)); return TRAIL_COLORS[(i<0?0:i)%TRAIL_COLORS.length]; }
+    if(layer.type==="COLLISION_BOX"&&layer.kind&&layer.kind.indexOf("CUSTOM")===0){ const k=trailBoxKey(layer.kind), i=(TRAIL.kinds||[]).indexOf(k), own=CUSTOM_KINDS.map(trailBoxKey).indexOf(k); return TRAIL_COLORS[(i<0?Math.max(0, own):i)%TRAIL_COLORS.length]; }
     return ED_HUE[layer.kind]||ED_HUE[layer.type]||"156,151,139";
   }
   function edLayer(move, id){ return ((move&&move.layers)||[]).find(l=>l.id===id)||null; }
@@ -6044,15 +6125,19 @@ void main(){
     return out;
   }
   // a change: made on the page at once, kept as an unsaved edit, and written into the entity on Save
+  // the game reads a box layer by its name as well as its kind (a custom box B layer is one named customboxb...), so a box layer keeps that start
+  function edBoxPrefix(l){ return l&&l.type==="COLLISION_BOX"&&l.kind?String(l.kind).toLowerCase().replace(/_/g, ""):""; }
+  function edBoxName(l, name){ const p=edBoxPrefix(l); return !p||name.indexOf(p)===0?name:p+" "+name; }
   function edSet(list, id, fields, quiet, at){
     const now=at||trailNow(); if(!now||!now.move) return; const move=now.move, hit=edFind(move, list, id); if(!hit.length) return;
+    if(list==="layers"&&typeof fields.name==="string") fields=Object.assign({}, fields, { name:edBoxName(hit[0], fields.name) });
     Object.keys(fields).forEach(field=>{
       const key=move.entity+"|"+list+"|"+id+"|"+field, was=ED.ops[key]?ED.ops[key].was:hit[0][field], value=fields[field];
       hit.forEach(o=>{ o[field]=value; });
       if(value===was) delete ED.ops[key]; else ED.ops[key]={ entity:move.entity, list:list, id:id, field:field, value:value, was:was, move:now.name };
     });
     edRebuild(move); if(quiet){ trailStage(); return; }
-    TRAIL.sims={}; trailDraw(); if(TRAIL.gameOn) trailGame();
+    TRAIL.sims={}; trailDraw();
   }
   // unsaved changes go back onto what was just read (a reload, or an animation opened for the first time)
   function edReapply(data){
@@ -6062,6 +6147,13 @@ void main(){
   function edSelect(sel){ ED.sel=sel; if(ED.laysFor!==(sel&&sel.id)) ED.lays=null; ED.laysFor=null; { const now=trailNow(), l=sel&&sel.kind==="layer"&&now&&now.move&&edLayerOf(now, sel.id); if(l&&l.type==="IMAGE") ED.picLayer=l.id; } if(sel&&sel.kind==="trail"&&sel.entry!==TRAIL.entry){ trailPick(sel.entry); return; } trailVars(); trailLanes(); trailStage(); }
   // the trails of the open animation, each with the box kinds it reads as its text now says
   function edTrails(now){ return trailsOn(now.name); }
+  // the box layers in a trail's group, by layer id to the trail's entry: of a kind a trail here reads that nothing else on the
+  // entity uses. only these are drawn as a trail's (with the path the box went); every other box is drawn as a box
+  function trailUnder(now){ const move=now&&now.move, under={}; if(!move) return under; const taken=trailBoxesTaken(move.entity), layers=move.layers||[];
+    edTrails(now).forEach(t=>layers.forEach(l=>{ if(l.type==="COLLISION_BOX"&&l.kind&&under[l.id]===undefined){ const key=trailBoxKey(l.kind); if(!taken[key]&&(key===t.live.front||key===t.live.back)) under[l.id]=t.i; } }));
+    return under; }
+  function trailGroupKinds(now){ const move=now&&now.move, under=trailUnder(now), kinds=[]; if(!move) return kinds;
+    (move.layers||[]).forEach(l=>{ if(under[l.id]===undefined) return; const k=trailBoxKey(l.kind); if(kinds.indexOf(k)<0&&move.boxes&&move.boxes[k]) kinds.push(k); }); return kinds; }
   function trailsOn(name){ const d=TRAIL.data; return (d.entries||[]).map((e,i)=>({ i:i, e:e })).filter(t=>t.e.move===name&&!entryGone(t.i)).map(t=>{
     const text=TRAIL.edits["entry:"+t.i]!==undefined?TRAIL.edits["entry:"+t.i]:t.e.text; return { i:t.i, e:t.e, text:text, live:trailBoxesOf(text) }; }); }
   function trailLanes(){
@@ -6073,18 +6165,18 @@ void main(){
     const ic=(name, act, title, cls)=>"<button class='tv-ic "+(cls||"")+"' onclick=\""+act+"\" title=\""+title+"\">"+TRAIL_ICONS[name]+"</button>";
     let ticks=""; for(let f=1;f<=N;f++){ if(f===1||f%5===0) ticks+="<span style='left:"+at(f-0.5)+";'>"+f+"</span>"; }
     let h="<div class='tv-lane' style='height:16px;'><div class='hd'></div><div class='tv-ruler'>"+ticks+"</div></div>";
-    h+=sndLaneHtml(now, at, esc);
+    ED.clips=sndClips(move);
     // which layers a trail reads: they go under its folder
-    const trails=edTrails(now), under={}, taken=trailBoxesTaken(move.entity);
-    trails.forEach(t=>layers.forEach(l=>{ if(l.type==="COLLISION_BOX"&&l.kind&&under[l.id]===undefined){ const key=trailBoxKey(l.kind); if(!taken[key]&&(key===t.live.front||key===t.live.back)) under[l.id]=t.i; } }));
+    const trails=edTrails(now), under=trailUnder(now);
     const picked=edLaysPicked(now), layerRow=(l, child)=>{
       const hue=edHue(l), sel=ED.sel&&ED.sel.kind==="layer"&&ED.sel.id===l.id, also=picked.includes(l.id);
       const keys=l.keyframes.map((k, i)=>{ const blank=!k.symbol&&!k.name&&!k.code, on=sel&&f0>=k.start&&f0<k.start+k.length, tween=edTweens(l, i);
-        return "<div class='tv-key"+(blank?" blank":"")+(tween?" tween":"")+(k.length<2?" one":"")+(on?" sel":"")+(ED.keys&&ED.keys[k.id]?" picked":"")+(l.type==="FRAME_SCRIPT"&&sndOf(k.code, l).length?" snd":"")+"' data-ctx='key' data-key='"+esc(k.id)+"' style='left:"+at(k.start)+";width:"+at(k.length)+";"+(blank?"":"background:rgba("+hue+","+(l.hidden?0.25:0.75)+");")+"'>"+(tween?"<i></i>":"")+"</div>"; }).join("");
+        return "<div class='tv-key"+(blank?" blank":"")+(tween?" tween":"")+(k.length<2?" one":"")+(on?" sel":"")+(ED.keys&&ED.keys[k.id]?" picked":"")+(l.type==="FRAME_SCRIPT"&&sndOf(k.code, l).length?" snd":"")+"' data-ctx='key' data-key='"+esc(k.id)+"' style='left:"+at(k.start)+";width:"+at(k.length)+";"+(blank?"":"background-color:rgba("+hue+","+(l.hidden?0.25:0.75)+");")+"'>"+(tween?"<i></i>":"")+"</div>"; }).join("");
       return "<div class='tv-lane"+(child?" child":"")+(also?" sel":"")+"' data-ctx='layer' data-layer='"+esc(l.id)+"'><div class='hd'>"
         +ic(l.hidden?"eyeoff":"eye", "edSet('layers','"+esc(l.id)+"',{hidden:"+(!l.hidden)+"})", l.hidden?"Show this layer":"Hide this layer", l.hidden?"set":"dim")
         +ic("lock", "edSet('layers','"+esc(l.id)+"',{locked:"+(!l.locked)+"})", l.locked?"Unlock this layer":"Lock this layer", l.locked?"set":"dim")
-        +"<span class='dot' style='background:rgb("+hue+");'></span><span class='nm' title='"+esc(l.type+(l.kind?" · "+l.kind:""))+"'>"+trailEsc(l.name||l.type)+"</span></div><div class='tv-track'>"+keys+"</div></div>";
+        +"<span class='dot' style='background:rgb("+hue+");'></span><span class='nm' title='"+esc(l.type+(l.kind?" · "+l.kind:""))+"'>"+trailEsc(l.name||l.type)+"</span></div><div class='tv-track'>"+keys+"</div></div>"
+        +(l.type==="FRAME_SCRIPT"?sndRowHtml(l, at, esc, ic):"");
     };
     trails.forEach(t=>{
       const kids=layers.filter(l=>under[l.id]===t.i), open=!!ED.open[t.i], own=trailFields(t.text), get=k=>{ const p=own.find(x=>x[0]===k); return p?p[1]:null; };
@@ -6104,14 +6196,14 @@ void main(){
     box.onpointerdown=laneTouch(box, e=>{
       if(e.button!==0) return; const clip=e.target.closest(".snd-clip"); if(clip){ sndClipDown(e, clip, box, N); return; } ED.sndSel=null;
       const lane=e.target.closest(".tv-lane"), track=lane&&lane.querySelector(".tv-track, .tv-ruler"); if(!track) return;
-      const live=$("trail-lanes"), rows=()=>Array.from(live.querySelectorAll(".tv-lane[data-layer]")), rowAt=y=>{ const R=rows(); let best=R[0]||null; R.forEach(r=>{ if(y>=r.getBoundingClientRect().top) best=r; }); return best; };
+      const live=$("trail-lanes"), rows=()=>Array.from(live.querySelectorAll(".tv-lane[data-layer]")), att=r=>{ const n=r&&r.nextElementSibling; return n&&n.dataset.sndOf===r.dataset.layer?n:null; }, rowAt=y=>{ const R=rows(); let best=R[0]||null; R.forEach(r=>{ if(y>=r.getBoundingClientRect().top) best=r; }); return best; };
       if(e.target.closest(".hd")){      // a layer's name: a press picks the layer and its keyframes; dragged up or down, the layer goes there
         if(!lane.dataset.layer||e.target.closest(".tv-ic")) return; const id=lane.dataset.layer, add=e.metaKey||e.ctrlKey, range=e.shiftKey; let lifted=false;
         // (dragged, the layer rides in a drop of glass and the others part to make room where it would go. a layer picked
         // with others takes them along, in their order, as one block)
-        const R0=rows(), me=R0.find(r=>r.dataset.layer===id), at0=R0.map(r=>{ const b=r.getBoundingClientRect(); return { id:r.dataset.layer, top:b.top, h:b.height }; }), sc0=live.scrollTop;
+        const R0=rows(), me=R0.find(r=>r.dataset.layer===id), at0=R0.map(r=>{ const b=r.getBoundingClientRect(), a=att(r); return { id:r.dataset.layer, top:b.top, h:b.height+(a?a.getBoundingClientRect().height:0) }; }), sc0=live.scrollTop;
         const was=edLaysPicked(trailNow()), pick=!add&&!range&&was.includes(id)?was:[id], grp=at0.filter(t=>pick.includes(t.id)), H=grp.reduce((s, t)=>s+t.h, 0);
-        const part=pl=>{ R0.forEach(r=>{ const t=at0.find(q=>q.id===r.dataset.layer); r.style.transform=pl&&!pick.includes(t.id)?"translateY("+(pl[t.id]-t.top)+"px)":""; }); };
+        const part=pl=>{ R0.forEach(r=>{ const t=at0.find(q=>q.id===r.dataset.layer), a=att(r); r.style.transform=pl&&!pick.includes(t.id)?"translateY("+(pl[t.id]-t.top)+"px)":""; if(a) a.style.transform=r.style.transform; }); };
         window.addEventListener("pointerup", ev=>{ if(!lifted) edLayerPick(id, add||ev.metaKey||ev.ctrlKey, range||ev.shiftKey); }, { once:true });
         lqPress(e, ev=>{ if(!me||!grp.length) return null; lifted=true; live.classList.add("lq-parting");
           // (the whole layer goes, its name and its frames: a picture of each row as much of it as shows, its name kept at the
@@ -6122,9 +6214,12 @@ void main(){
           pic.style.cssText="position:absolute;overflow:hidden;padding:0;margin:0;width:"+view.width+"px;height:"+view.height+"px;--tz:"+lc.getPropertyValue("--tz")+";--cw:"+lc.getPropertyValue("--cw")+";";
           let y0=0; grp.forEach(t=>{ const src=R0.find(r=>r.dataset.layer===t.id), row=src.cloneNode(true);
             row.classList.remove("lq-lifted"); row.style.cssText="position:absolute;top:"+y0+"px;margin:0;transform:none;left:"+(rr.left-view.left)+"px;width:"+rr.width+"px;";
-            const hd=row.querySelector(".hd"), hd0=src.querySelector(".hd"); if(hd) hd.style.cssText+="position:relative;left:"+(view.left-rr.left)+"px;background:"+getComputedStyle(hd0).backgroundColor+";"; pic.appendChild(row); y0+=t.h; });
+            const hd=row.querySelector(".hd"), hd0=src.querySelector(".hd"); if(hd) hd.style.cssText+="position:relative;left:"+(view.left-rr.left)+"px;background:"+getComputedStyle(hd0).backgroundColor+";"; pic.appendChild(row);
+            const a=att(src); if(a){ const ar=a.cloneNode(true), ahd=ar.querySelector(".hd"); ar.style.cssText="position:absolute;top:"+(y0+src.getBoundingClientRect().height)+"px;margin:0;transform:none;left:"+(rr.left-view.left)+"px;width:"+rr.width+"px;";
+              if(ahd) ahd.style.cssText+="position:relative;left:"+(view.left-rr.left)+"px;background:"+getComputedStyle(a.querySelector(".hd")).backgroundColor+";"; pic.appendChild(ar); }
+            y0+=t.h; });
           return lqLift(me, ev, { ghost:pic, rect:view, r:6,
-            find:()=>rows().filter(r=>pick.includes(r.dataset.layer)),
+            find:()=>{ const out=[]; rows().filter(r=>pick.includes(r.dataset.layer)).forEach(r=>{ out.push(r); const a=att(r); if(a) out.push(a); }); return out; },
             stale:()=>[live.getBoundingClientRect()],
             aim:(x, y, L)=>{ const b=live.getBoundingClientRect(), dy=live.scrollTop-sc0; if(x<b.left-60||x>b.right+60||y<b.top-40||y>b.bottom+40){ part(null); return null; }
               const others=at0.filter(t=>!pick.includes(t.id)); let i=others.findIndex(t=>y+dy<t.top+t.h/2); if(i<0) i=others.length;
@@ -6149,7 +6244,11 @@ void main(){
       if(lane.dataset.layer) ED.sel={ kind:"layer", id:lane.dataset.layer }; else if(lane.dataset.trail!==undefined) ED.sel={ kind:"trail", entry:+lane.dataset.trail };
       if(ED.sel&&ED.sel.kind==="trail"&&ED.sel.entry!==TRAIL.entry){ const keep=TRAIL.frame; trailPick(ED.sel.entry); trailSeek(keep); } else { trailVars(); trailLanes(); trailStage(); }
       let swept=false, keyLift=null;
-      try{ live.setPointerCapture(e.pointerId); }catch(x){} live.onpointermove=ev=>{ const n=to(ev);
+      // (scrubbing goes by how far the pointer has moved, a frame for every few frames' width, so it steps with intent; read
+      // off the moving lanes it would run away to the end as they scroll to keep the playhead in sight)
+      const scrub=!lid0&&!dragKey, cw=parseFloat(getComputedStyle(live).getPropertyValue("--cw"))||8, per=Math.max(20, cw*2.5);
+      if(scrub) TRAIL.scrubbing=true;
+      try{ live.setPointerCapture(e.pointerId); }catch(x){} live.onpointermove=ev=>{ const n=scrub?Math.max(1, Math.min(TRAIL.most||N, n0+Math.round((ev.clientX-e.clientX)/per))):to(ev);
         if(dragKey&&!keyLift&&Math.abs(ev.clientX-e.clientX)>4) keyLift=keysLift(live, e, N);
         if(keyLift){ lqLiftMove(keyLift, ev.clientX, ev.clientY); return; }
         if(dragKey) return;
@@ -6159,7 +6258,7 @@ void main(){
           for(let i=Math.min(a, b);i<=Math.max(a, b);i++){ const l=edLayer(move, R[i].dataset.layer); if(l) l.keyframes.forEach(k=>{ if(k.start<=f2&&k.start+k.length-1>=f1) ED.keys[k.id]=1; }); }
           live.querySelectorAll(".tv-key").forEach(el=>el.classList.toggle("picked", !!ED.keys[el.dataset.key])); return; }
         if(n!==TRAIL.frame){ trailSeek(n); if(ED.sel&&ED.sel.kind==="layer") trailVars(); } };
-      live.onpointerup=live.onpointercancel=ev=>{ live.onpointermove=null; if(keyLift){ if(ev.type!=="pointerup") keyLift.target=null; lqLiftLet(keyLift); } else trailLanes(); };
+      live.onpointerup=live.onpointercancel=ev=>{ live.onpointermove=null; TRAIL.scrubbing=false; if(keyLift){ if(ev.type!=="pointerup") keyLift.target=null; lqLiftLet(keyLift); } else trailLanes(); };
     });
     TRAIL.lanesN=N; trailHead();
   }
@@ -6184,10 +6283,30 @@ void main(){
     // (nothing here reads the page back after the playhead moves, which would have it laid out again every frame of Play:
     // a frame's width, the lanes' width and their scroll are read once and kept, the scroll from its own event)
     if(head._cw===undefined){ head._cw=parseFloat(getComputedStyle(box).getPropertyValue("--cw"))||0; head._w=box.clientWidth; box._sl=box.scrollLeft;
+      head._max=Math.max(0, box.scrollWidth-box.clientWidth);
       if(!box._slOn){ box._slOn=true; box.addEventListener("scroll", ()=>{ box._sl=box.scrollLeft; }, { passive:true }); } }
     const x=head._cw?200+head._cw*(TRAIL.frame-0.5):head.offsetLeft, sl=box._sl||0, left=sl+200, right=sl+head._w;
-    const to=x<left+2?Math.max(0, x-220):x>right-2?x-head._w+40:null; if(to!==null){ box.scrollLeft=to; box._sl=to; }
+    if(TRAIL.playing||TRAIL.scrubbing){
+      // playing: once the playhead is most of the way across, the lanes slide under it at its own pace, and going
+      // back to the start (a loop) eases there, so the view never jumps. scrubbing: the lanes ease along to keep it in sight
+      const at=box._goal!=null?box._goal:sl, hold=TRAIL.playing?200+(head._w-200)*0.6:head._w-60;
+      const to=x>at+hold?x-hold:x<at+(TRAIL.playing?202:260)?Math.max(0, x-(TRAIL.playing?220:260)):null;
+      if(to!==null){ box._goal=Math.min(head._max, Math.max(0, to)); trailGlide(box); }
+    } else {
+      if(box._raf){ cancelAnimationFrame(box._raf); box._raf=0; box._goal=null; }
+      const to=x<left+2?Math.max(0, x-220):x>right-2?x-head._w+40:null; if(to!==null){ box.scrollLeft=to; box._sl=to; }
+    }
     head.style.setProperty("--at", TRAIL.frame-0.5);
+  }
+  // the lanes' scroll eased toward where it is going, a little of the way each frame
+  function trailGlide(box){
+    if(box._raf) return;
+    const step=()=>{
+      const g=box._goal, s=box._sl||0;
+      if(g==null||Math.abs(g-s)<0.5||box._was===s){ if(g!=null){ box.scrollLeft=g; box._sl=g; } box._goal=null; box._raf=0; box._was=undefined; return; }
+      box._was=s; const n=s+(g-s)*0.22; box.scrollLeft=n; box._sl=n; box._raf=requestAnimationFrame(step);
+    };
+    box._raf=requestAnimationFrame(step);
   }
   window.addEventListener("resize", ()=>{ const h=$("trail-head"); if(h) delete h._cw; });
   // the properties of what is selected, as the file states them, each a field that can be changed
@@ -6206,7 +6325,14 @@ void main(){
         +row("length", "<input type='number' min='1' step='1' value='"+k.length+"' onchange=\"edSet('keyframes','"+esc(k.id)+"',{length:Math.max(1,Math.round(+this.value||1))})\">", "How many frames it holds. The keyframes after it on this layer move with it")
         +(y?row("tween", "<select onchange=\"edTweenSet('"+esc(k.id)+"',this.value)\"><option value=''>none</option>"+ED_TWEENS.map(t=>"<option value='"+t+"'"+(k.tweened&&(k.tweenType||"LINEAR")===t?" selected":"")+">"+t.replace(/^EASE_/, "").replace(/_/g, " ").toLowerCase()+"</option>").join("")+"</select>", "Moves it toward what the next keyframe shows")
           +(k.tweened?row("every", "<input type='number' min='1' step='1' value='"+edTweenStep(k)+"' onchange=\"edTweenStepSet('"+esc(k.id)+"',this.value)\">", "How many frames each step of the tween holds. 1 moves it every frame, as a tween is published"):""):"")+"</table>";
-      const at1=h.length; if(y){
+      const at1=h.length; if(y&&l.type==="COLLISION_BODY"){
+        const own=!l.locked&&edCan("collisionBody"), tips={ head:"How far above the origin the head is", foot:"How far above the origin the foot is", hipWidth:"How far apart the hips are",
+          hipXOffset:"Moves both hips sideways", hipYOffset:"Moves both hips down from halfway between the head and the foot" }, names={ hipWidth:"hip width", hipXOffset:"hip x", hipYOffset:"hip y" };
+        h+="<div class='l-label'>Body</div><table class='tv-vars'>";
+        ["head","foot","hipWidth","hipXOffset","hipYOffset"].forEach(n=>{ h+=row(names[n]||n, "<input type='number' step='0.5' value='"+(Math.round((typeof y[n]==="number"?y[n]:0)*1000)/1000)+"' "+(own?"":"disabled ")+"onchange=\"edSet('symbols','"+esc(y.$id)+"',{"+n+":+this.value||0})\">", tips[n]); });
+        h+="</table>";
+      }
+      else if(y){
         const names=l.type==="COLLISION_BOX"?{ scaleX:"width", scaleY:"height" }:{};
         h+="<div class='l-label'>"+(l.type==="IMAGE"?"Picture":l.type==="POINT"?"Point":l.type==="LINE_SEGMENT"?"Line":"Shape")+"</div><table class='tv-vars'>";
         if(l.type==="LINE_SEGMENT"){ const m=(y.pluginMetadata||{})["com.fraymakers.FraymakersMetadata"]||{}, off=l.locked?" disabled":"", pts=y.points||[], yn=(key)=>"<select"+off+" onchange=\"edLineMeta('"+esc(y.$id)+"','"+key+"',this.value==='yes')\"><option"+(m[key]?" selected":"")+">yes</option><option"+(m[key]?"":" selected")+">no</option></select>";
@@ -6235,6 +6361,30 @@ void main(){
     if(ph) h+=lay; box.innerHTML=h; $("trail-info").style.display="none"; $("trail-ins-title").textContent="Properties";
   }
   // ── the stage, by hand: a press picks the box, point or picture under it; dragging one moves it
+  // a collision body (the ECB): head and foot are heights above the origin on the line through it, the hips either side of it,
+  // halfway between head and foot and moved down by hipYOffset (as the game places them)
+  function edBodyPts(s){ const n=k=>typeof s[k]==="number"?Math.abs(s[k]):0, head=-n("head"), foot=-n("foot"), w=n("hipWidth"), hx=typeof s.hipXOffset==="number"?s.hipXOffset:0, hy=(head+foot)/2+(typeof s.hipYOffset==="number"?s.hipYOffset:0);
+    return { head:[0, head], foot:[0, foot], l:[hx-w/2, hy], r:[hx+w/2, hy] }; }
+  function edBodyOwn(l, k, f){ return l&&l.type==="COLLISION_BODY"&&!l.hidden&&!l.locked&&edCan("collisionBody")&&k&&k.symbol&&edSymAt(l, f)===k.symbol; }
+  // the handle of the selected body under the pointer: its head, foot, or a hip
+  function edBodyHandleAt(e){
+    const g=TRAIL.geo, now=trailNow(), sel=ED.sel; if(!g||!now||!now.move||!sel||sel.kind!=="layer") return null; const l=edLayer(now.move, sel.id), f=Math.min(TRAIL.frame, now.move.total)-1, k=l&&edKeyAt(l, f);
+    if(!edBodyOwn(l, k, f)) return null; const r=$("trail-stage").getBoundingClientRect(), P=edBodyPts(k.symbol);
+    for(const which of ["head", "foot", "l", "r"]){ const q=P[which], x=r.left+g.ox+q[0]*g.Z, y=r.top+g.oy+q[1]*g.Z; if(Math.abs(e.clientX-x)<=7&&Math.abs(e.clientY-y)<=7) return { which:which, layer:l, key:k }; }
+    return null;
+  }
+  // a handle dragged: the head and foot go up and down, a hip goes anywhere between them with the other hip held, and the hips
+  // always keep either side of the line through the origin (a body with both on one side is not one FrayTools takes)
+  function edBodyDown(e){
+    const hit=edBodyHandleAt(e); if(!hit) return false; const s=hit.key.symbol, cv=$("trail-stage"), r=cv.getBoundingClientRect(), g=TRAIL.geo, rnd=v=>Math.round(v*100)/100; let moved=false; cv.setPointerCapture(e.pointerId);
+    cv.onpointermove=ev=>{ const x=(ev.clientX-r.left-g.ox)/g.Z, y=(ev.clientY-r.top-g.oy)/g.Z, P=edBodyPts(s), up=-y; moved=true;
+      if(hit.which==="head") edSet("symbols", s.$id, { head:rnd(Math.max(up, -P.foot[1]+1)) }, true);
+      else if(hit.which==="foot") edSet("symbols", s.$id, { foot:rnd(Math.max(0, Math.min(up, -P.head[1]-1))) }, true);
+      else { const left=hit.which==="l"?Math.min(x, -1):P.l[0], right=hit.which==="r"?Math.max(x, 1):P.r[0], hy=Math.max(P.head[1]+1, Math.min(P.foot[1]-1, y));
+        edSet("symbols", s.$id, { hipWidth:rnd(right-left), hipXOffset:rnd((left+right)/2), hipYOffset:rnd(hy-(P.head[1]+P.foot[1])/2) }, true); } };
+    cv.onpointerup=cv.onpointercancel=()=>{ cv.onpointermove=null; if(moved){ TRAIL.sims={}; trailDraw(); trailVars(); } };
+    return true;
+  }
   function edStageHit(e){
     const g=TRAIL.geo, now=trailNow(); if(!g||!now||!now.move) return null; const r=$("trail-stage").getBoundingClientRect();
     const x=(e.clientX-r.left-g.ox)/g.Z, y=(e.clientY-r.top-g.oy)/g.Z, move=now.move, f=Math.min(TRAIL.frame, move.total)-1, layers=move.layers||[];
@@ -6243,6 +6393,7 @@ void main(){
     layers.forEach(l=>{ if(l.hidden) return; const k=edKeyAt(l, f), s=k&&k.symbol&&edSymAt(l, f); if(!s) return;
       if(l.type==="LINE_SEGMENT"){ if(edLineNear(s.points, x, y)<(e.pointerType==="touch"?20:6)/g.Z){ best={ layer:l, key:k, at:[x,y] }; area=-1; } return; }      // (a line is thin: near it wins over any box it lies in)
       if(l.type==="COLLISION_BOX"){ const c=edCorners(s), a=Math.abs((s.scaleX||0)*(s.scaleY||0)); if(inside(c)&&a<area){ best={ layer:l, key:k, at:[x,y] }; area=a; } }
+      else if(l.type==="COLLISION_BODY"){ const P=edBodyPts(s), c=[P.head, P.r, P.foot, P.l], a=(P.r[0]-P.l[0])*(P.foot[1]-P.head[1])/2; if(inside(c)&&a<area){ best={ layer:l, key:k, at:[x,y] }; area=a; } }
       else if(l.type==="POINT"&&Math.abs((s.x||0)-x)<6/g.Z+2&&Math.abs((s.y||0)-y)<6/g.Z+2){ best={ layer:l, key:k, at:[x,y] }; area=0; }
       else if(l.type==="IMAGE"&&!best){ const pc=edPicCorners(s);   // (a picture is picked only where no box is, and where it is drawn: turned and flipped as it is)
         if(pc&&inside(pc)) best={ layer:l, key:k, at:[x,y], picture:true }; } });
@@ -6301,11 +6452,12 @@ void main(){
         if(Math.abs(sx)<0.01||Math.abs(sy)<0.01) return; const ox=a-uo*sx, oy=b-vo*sy;
         edSet("symbols", s.$id, { x:rnd(was.x+ox*c-oy*n), y:rnd(was.y+ox*n+oy*c), scaleX:rnd(sx, 1000), scaleY:rnd(sy, 1000) }, true);
       } };
-    cv.onpointerup=cv.onpointercancel=()=>{ cv.onpointermove=null; if(moved){ TRAIL.sims={}; trailDraw(); trailVars(); if(TRAIL.gameOn) trailGame(); } };
+    cv.onpointerup=cv.onpointercancel=()=>{ cv.onpointermove=null; if(moved){ TRAIL.sims={}; trailDraw(); trailVars(); } };
     return true;
   }
   function edStageHover(e){         // the pointer says what a press there would do
     if(e.buttons) return; const cv=$("trail-stage"), hit=edHandleAt(e), k=hit&&hit.h.kind; let cur=""; { const tip=TRAIL.hitTip, r=cv.getBoundingClientRect(); if(tip&&Math.abs(e.clientX-r.left-tip.tip[0])<=7&&Math.abs(e.clientY-r.top-tip.tip[1])<=7) cur="crosshair"; }
+    const body=!cur&&edBodyHandleAt(e); if(body) cur=body.which==="head"||body.which==="foot"?"ns-resize":"move";
     if(cur){} else if(k==="turn") cur="grab"; else if(k==="pivot") cur="move"; else if(k==="corner"){ const c=hit.grips.corners, m=[(c[0][0]+c[2][0])/2, (c[0][1]+c[2][1])/2], p=hit.h.p; cur=(p[0]-m[0])*(p[1]-m[1])>0?"nwse-resize":"nesw-resize"; }
     if(cv.style.cursor!==cur) cv.style.cursor=cur;
   }
@@ -6360,7 +6512,7 @@ void main(){
     return true;
   }
   function edStageDown(e){
-    if(e.button!==0) return; if(TRAIL.view){ fileDown(e); return; } if(shStageDown(e)||edLineDraw(e)||edLineDown(e)||edHitDown(e)||edGripDown(e)) return; const hit=edStageHit(e); if(!hit){ if(stageOpen()) stagePan(e); else if(e.pointerType==="touch") edTouchPan(e); return; }
+    if(e.button!==0) return; if(TRAIL.view){ fileDown(e); return; } if(shStageDown(e)||edLineDraw(e)||edLineDown(e)||edHitDown(e)||edBodyDown(e)||edGripDown(e)) return; const hit=edStageHit(e); if(!hit){ if(stageOpen()) stagePan(e); else if(e.pointerType==="touch") edTouchPan(e); return; }
     if(!hit.layer&&e.pointerType==="touch") edTouchPan(e);
     if(!hit.layer){ if(ED.sel&&ED.sel.kind==="layer"){ const now=trailNow(); ED.sel=now&&now.entry?{ kind:"trail", entry:TRAIL.entry }:null; trailVars(); trailLanes(); trailStage(); } return; }
     ED.sel={ kind:"layer", id:hit.layer.id }; if(hit.layer.type==="IMAGE") ED.picLayer=hit.layer.id; trailVars(); trailLanes(); trailStage();
@@ -6368,7 +6520,7 @@ void main(){
     const cv=$("trail-stage"), from=[e.clientX, e.clientY], was=[s.x, s.y], Z=TRAIL.geo.Z; let moved=false; cv.setPointerCapture(e.pointerId);
     cv.onpointermove=ev=>{ const dx=(ev.clientX-from[0])/Z, dy=(ev.clientY-from[1])/Z; if(!moved&&Math.abs(dx)+Math.abs(dy)<0.5) return; moved=true;
       edSet("symbols", s.$id, { x:Math.round((was[0]+dx)*100)/100, y:Math.round((was[1]+dy)*100)/100 }, true); };
-    cv.onpointerup=cv.onpointercancel=()=>{ cv.onpointermove=null; if(moved){ TRAIL.sims={}; trailDraw(); if(TRAIL.gameOn) trailGame(); } };
+    cv.onpointerup=cv.onpointercancel=()=>{ cv.onpointermove=null; if(moved){ TRAIL.sims={}; trailDraw(); } };
   }
   // ── LINE SEGMENTS: a stage's floors, walls and ceilings. a press near one picks it; on the picked one a corner dragged
   // moves that corner (it snaps to another line's end in reach) and the line dragged moves it all. on a phone the rail's
@@ -6448,6 +6600,10 @@ void main(){
       } else if(l.type==="IMAGE"){
         const pc=sel&&edSymAt(l, f)===k.symbol&&edPicCorners(s); if(pc){ const c=pc.map(at); ctx.beginPath(); c.forEach((p,i)=>{ if(i) ctx.lineTo(p[0],p[1]); else ctx.moveTo(p[0],p[1]); }); ctx.closePath(); ctx.strokeStyle=tcA(.7); ctx.lineWidth=1; ctx.stroke();
           if(!l.locked){ c.forEach(p=>{ ctx.fillStyle=tcA(1); ctx.fillRect(p[0]-3, p[1]-3, 6, 6); }); more(l, k, pc); } }
+      } else if(l.type==="COLLISION_BODY"){
+        const P=edBodyPts(s), c=[P.head, P.r, P.foot, P.l].map(at); ctx.beginPath(); c.forEach((p,i)=>{ if(i) ctx.lineTo(p[0],p[1]); else ctx.moveTo(p[0],p[1]); }); ctx.closePath();
+        ctx.fillStyle="rgba("+hue+","+(sel?0.24:0.08)+")"; ctx.fill(); ctx.strokeStyle=sel?tcA(1):"rgba("+hue+",.8)"; ctx.lineWidth=sel?2:1; ctx.stroke();
+        if(sel&&edBodyOwn(l, k, f)) c.forEach(p=>{ ctx.fillStyle=tcA(1); ctx.fillRect(p[0]-3, p[1]-3, 6, 6); });
       } else if(l.type==="LINE_SEGMENT"){
         const pts=s.points||[], m=(s.pluginMetadata||{})["com.fraymakers.FraymakersMetadata"]||{}, c=/^0x[0-9a-f]{6}$/i.test(s.color||"")?"#"+s.color.slice(2):"#eeeeee", ps=[]; for(let i=0;i+1<pts.length;i+=2) ps.push(at([pts[i], pts[i+1]])); if(ps.length<2) return;
         ctx.strokeStyle=c; ctx.globalAlpha=sel?1:Math.max(0.45, s.alpha==null?1:s.alpha); ctx.lineWidth=sel?3:2; if(m.dropThrough) ctx.setLineDash([8, 5]);
@@ -6489,13 +6645,29 @@ void main(){
     if(ED.sel&&ED.sel.kind==="clip") return edClipProps();
     if(ED.sel&&ED.sel.kind==="layer"&&now&&now.move) return edProps();
     $("trail-info").style.display=""; $("trail-ins-title").textContent=now&&now.entry?"Trail":"Animation";
-    if(!now||!now.entry){ box.innerHTML=now&&now.name?"<div class='tv-h'>"+trailEsc(now.name)+"</div>":""; return; }
+    if(!now||!now.entry){ box.innerHTML=now&&now.name?"<div class='tv-h'>"+trailEsc(String(now.name).split("::").pop())+"</div>"+edAnimStatsHtml(now):""; edAnimStatsFill(); return; }
     const key="entry:"+TRAIL.entry;
     const live=trailBoxesOf(trailEntryText()), taken=now.move?trailBoxesTaken(now.move.entity):{}, shared=[live.front, live.back].filter((k, i, a)=>k&&taken[k]&&a.indexOf(k)===i);
     box.innerHTML="<div class='tv-h'>"+trailEsc(now.name)+"</div>"+shared.map(k=>"<div class='tv-warn' title='"+taken[k]+" other animation"+(taken[k]===1?"":"s")+" use it with no trail'>"+trailEsc(trailBoxName(k))+" is used for something else too</div>").join("")
-      +"<div id='trail-fx' class='fx-in' data-doc=\""+key+"\"></div>";
-    fxDraw($("trail-fx"), key);
+      +"<div id='trail-fx' class='fx-in' data-doc=\""+key+"\"></div>"+edAnimStatsHtml(now);
+    fxDraw($("trail-fx"), key); edAnimStatsFill();
   }
+  // an animation's own stats: its entry in the animation stats script its entity's content names in the manifest, edited
+  // in place there. an animation the script has no entry for gets one when asked for
+  function edAnimStatsAt(now){
+    const d=TRAIL.data, move=now&&now.move, e=move&&(d.entities||[]).find(x=>x.file===move.entity), path=e&&(d.animationStats||{})[e.id]; if(!path) return null;
+    const text=TRAIL.edits["file:"+path]!==undefined?TRAIL.edits["file:"+path]:TRAIL.docs[path];
+    if(text===undefined){ ED.statAsked=ED.statAsked||{}; if(ED.statAsked[path]!==true&&ED.statAsked[path]!==1){ ED.statAsked[path]=true; ipcSend("@@trail:file:"+JSON.stringify({ project:d.path, path:path })); } }
+    return { path:path, key:"file:"+path, name:String(now.name).split("::").pop(), text:text };
+  }
+  function edAnimStatsHtml(now){ return edAnimStatsAt(now)?"<div class='l-label'>Animation stats</div><div id='trail-anim-fx' class='fx-in'></div>":""; }
+  function edAnimStatsFill(){
+    const box=$("trail-anim-fx"), at=edAnimStatsAt(trailNow()); if(!box||!at) return; if(at.text===undefined){ box.innerHTML=""; return; }
+    const root=fxParse(at.text); if(!root){ box.innerHTML=""; return; }
+    if(fxDraw(box, at.key, [at.name])) return;
+    box.innerHTML="<div class='tv-row' style='margin:0 0 8px;'><button class='inj-act' onclick='edAnimStatsAdd()'>Add its stats</button></div>";
+  }
+  function edAnimStatsAdd(){ const at=edAnimStatsAt(trailNow()); if(!at||at.text===undefined) return; const root=fxParse(at.text); if(!root||fxAt(root, [at.name])) return; fxCommit(at.key, fxAddText(at.text, [], at.name, "{}")); trailSaveShow(); }
   function trailVarsFind(text){
     TRAIL.find=text; const want=text.trim().toLowerCase(), table=$("trail-vars-table"); if(!table) return;
     Array.prototype.forEach.call(table.rows, r=>{ r.style.display=!want||r.dataset.name.indexOf(want)>=0?"":"none"; });
@@ -6506,7 +6678,7 @@ void main(){
     const text="{ "+own.map(p=>p[0]+": "+p[1]).join(", ")+" }", k="entry:"+TRAIL.entry;
     if(text===d.entries[TRAIL.entry].text) delete TRAIL.edits[k]; else TRAIL.edits[k]=text;
     if(d.entries[TRAIL.entry].added&&key==="mode"){ d.entries[TRAIL.entry].mode=value.replace(/["']/g,""); trailFillPickers(); }
-    TRAIL.sims={}; TRAIL.js={}; trailCodeFill(); trailDraw(); if(TRAIL.gameOn) trailGame();
+    TRAIL.sims={}; TRAIL.js={}; trailCodeFill(); trailDraw();
   }
   // ── the code panel: the open trail's entry or one of the project's trail scripts, edited here.
   // Run redraws the preview from the edited text and writes nothing; Save writes it into the
@@ -6519,6 +6691,16 @@ void main(){
     const layer=(move.layers||[]).find(l=>l.id===p[1]), kf=layer&&layer.keyframes.find(k=>k.id===p[2]); return kf?{ name:p[0], move:move, layer:layer, kf:kf }:null;
   }
   function edOpenFrame(layerId, kfId){ const now=trailNow(); if(!now||!now.move) return; TRAIL.code="frame:"+now.name+"|"+layerId+"|"+kfId; if(dkState().hidden.script) dkOpen("script"); else trailCodeFill(); }
+  // a frame script on show follows the frame the timeline is on: the keyframe of its layer (or the animation's first
+  // script layer) that holds that frame, or nothing where there is none (a key naming no keyframe)
+  function edFrameFollow(){
+    if(String(TRAIL.code).indexOf("frame:")!==0) return; const now=trailNow(); if(!now||!now.move) return;
+    const was=TRAIL.code.slice(6).split("|"), layers=now.move.layers||[], f=TRAIL.frame-1;
+    const l=layers.find(x=>x.id===was[1]&&x.type==="FRAME_SCRIPT")||layers.find(x=>x.type==="FRAME_SCRIPT");
+    const k=l&&l.keyframes.find(q=>f>=q.start&&f<q.start+q.length);
+    const key="frame:"+now.name+"|"+(l?l.id:"")+"|"+(k?k.id:"@");
+    if(key!==TRAIL.code){ TRAIL.code=key; trailCodeFill(); }
+  }
   function trailCodeOnDisk(key){ const d=TRAIL.data; if(!d) return ""; if(key.indexOf("file:")===0) return TRAIL.docs[key.slice(5)]||"";
     if(key.indexOf("frame:")===0){ const f=frameDoc(key); return f?(f.kf.code||""):""; }
     return key.indexOf("entry:")===0?((d.entries[+key.slice(6)]||{}).text||""):(((d.run||{}).objects||{})[key.slice(4)]||""); }
@@ -6526,13 +6708,14 @@ void main(){
     const d=TRAIL.data, pick=$("trail-code-pick"); if(!d||!pick) return;
     const ids=Object.keys((d.run||{}).objects||{}), docs=Object.keys(TRAIL.docs).filter(p=>!ids.some(id=>d.run.paths[id]===p));
     const frame=frameDoc(TRAIL.code);
+    const none=!frame&&/^frame:.*\|@$/.test(TRAIL.code);      // (a frame with no script: the panel is empty)
     // (nothing picked, or what was is gone: the first script there is. a trail's entry is only here once its menu asks for it)
-    if(TRAIL.code!=="entry"&&!frame&&!(TRAIL.code.indexOf("file:")===0?TRAIL.docs[TRAIL.code.slice(5)]!==undefined:ids.indexOf(TRAIL.code.slice(4))>=0)) TRAIL.code=ids.length?"obj:"+ids[0]:docs.length?"file:"+docs[0]:"";
+    if(TRAIL.code!=="entry"&&!frame&&!none&&!(TRAIL.code.indexOf("file:")===0?TRAIL.docs[TRAIL.code.slice(5)]!==undefined:ids.indexOf(TRAIL.code.slice(4))>=0)) TRAIL.code=ids.length?"obj:"+ids[0]:docs.length?"file:"+docs[0]:"";
     pick.innerHTML=""; const add=(v,t)=>{ const o=document.createElement("option"); o.value=v; o.textContent=t; pick.appendChild(o); };
     if(TRAIL.code==="entry") add("entry", "entry "+(TRAIL.entry+1)); ids.forEach(id=>add("obj:"+id, ((d.run.paths||{})[id]||id).split("/").pop())); docs.forEach(p=>add("file:"+p, p.split("/").pop()));
-    if(frame) add(TRAIL.code, frame.name+", frame "+(frame.kf.start+1)); pick.value=TRAIL.code;
+    if(frame) add(TRAIL.code, frame.name+", frame "+(frame.kf.start+1)); if(none) add(TRAIL.code, TRAIL.code.slice(6).split("|")[0]+", frame "+TRAIL.frame+": no script"); pick.value=TRAIL.code;
     // (an entry is one long line; a file that is not a script is there to read)
-    const key=trailCodeKeyOf(); $("trail-code-text").wrap=TRAIL.code==="entry"?"soft":"off"; const still=!TRAIL.code||TRAIL.code.indexOf("file:")===0&&!/\.hx$/.test(TRAIL.code); $("trail-code-text").readOnly=still; hxKeysMake(); { const k=$("hx-keys"); if(k) k.style.display=still?"none":""; } $("trail-code-run").style.display=still?"none":"";      // (a file that is not a script is there to read: nothing to run)
+    const key=trailCodeKeyOf(); $("trail-code-text").wrap=TRAIL.code==="entry"?"soft":"off"; const still=none||!TRAIL.code||TRAIL.code.indexOf("file:")===0&&!/\.hx$/.test(TRAIL.code); $("trail-code-text").readOnly=still; hxKeysMake(); { const k=$("hx-keys"); if(k) k.style.display=still?"none":""; } $("trail-code-run").style.display=still?"none":"";      // (a file that is not a script is there to read: nothing to run)
     $("trail-code-text").value=TRAIL.edits[key]!==undefined?TRAIL.edits[key]:trailCodeOnDisk(key); trailCodeNote(); hxOpen();
   }
   function trailCodeNote(){
@@ -6548,10 +6731,9 @@ void main(){
     if(added&&!text.trim()){ trailStatus("a new trail's entry cannot be empty: remove the trail instead"); return; }
     if(text===trailCodeOnDisk(key)&&!added) delete TRAIL.edits[key]; else TRAIL.edits[key]=text;
     TRAIL.sims={}; TRAIL.js={}; trailCodeNote(); trailDraw();
-    if(TRAIL.gameOn) trailGame();      // (the game's drawing follows the edit too)
   }
   function trailCodeRevert(){ const frame=frameDoc(trailCodeKeyOf()); if(frame){ const op=ED.ops[frame.move.entity+"|keyframes|"+frame.kf.id+"|code"]; if(op) edSet("keyframes", frame.kf.id, { code:op.was }, false, frame); trailCodeFill(); return; }
-    delete TRAIL.edits[trailCodeKeyOf()]; TRAIL.sims={}; TRAIL.js={}; trailCodeFill(); trailDraw(); if(TRAIL.gameOn) trailGame(); }
+    delete TRAIL.edits[trailCodeKeyOf()]; TRAIL.sims={}; TRAIL.js={}; trailCodeFill(); trailDraw(); }
   function trailCodeSave(){ trailCodeRun(); trailSaveAll(false); }
   function trailCodeKey(e){
     if(hxKey(e)) return;
@@ -6620,8 +6802,8 @@ void main(){
       if(!seen.mode) out.unshift({ n:"mode", value:JSON.stringify((d.modes||[])[0]||""), d:"" }); return out; }
     return hxMembers(kind.type).filter(m=>m.k==="v").map(m=>({ n:m.n, value:/^(number|Int|Float)$/.test(m.t)?"0":/^(boolean|Bool)$/.test(m.t)?"false":/^(string|String)$/.test(m.t)?'""':"null", d:m.d||m.t }));
   }
-  function fxDraw(box, key){        // the fields of the script under `key`, into `box`. false if the script is not one object
-    const d=TRAIL.data, text=fxText(key), root=fxParse(text); if(!box) return !!root; if(!root){ box.innerHTML=""; return false; }
+  function fxDraw(box, key, at){    // the fields of the script under `key` (from the object at path `at` in it), into `box`. false if there is no such object
+    at=at||[]; const d=TRAIL.data, text=fxText(key), root=fxAt(fxParse(text), at); if(!box) return !!root; if(!root){ box.innerHTML=""; return false; }
     const esc=t=>trailEsc(t).replace(/"/g, "&quot;").replace(/'/g, "&#39;"), dk=esc(key);
     const walk=(o, path)=>{ const avail=fxAvail(key, path), about={}; avail.forEach(a=>{ about[a.n]=a.d; }); let h="";
       o.fields.forEach(f=>{ const here=path.concat([f.key]), pj=esc(JSON.stringify(here)), tip=about[f.key]?' title="'+esc(about[f.key])+'"':"";
@@ -6636,7 +6818,7 @@ void main(){
       const left=avail.filter(a=>!o.fields.some(f=>f.key===a.n)), lid="fx-dl-"+Math.abs(hxHash(key+"|"+path.join("/")));
       h+='<div class="fx-new" data-doc="'+dk+'" data-path="'+esc(JSON.stringify(path))+'"><input placeholder="Add…" list="'+lid+'" spellcheck="false" onchange="fxAdd(this)" onkeydown="if(event.key===\'Enter\'){ event.preventDefault(); fxAdd(this); }"><datalist id="'+lid+'">'+left.map(a=>'<option value="'+esc(a.n)+'">').join("")+'</datalist></div>';
       return h; };
-    const top=box.scrollTop; box.innerHTML='<div class="fx">'+walk(root, [])+'</div>'; box.scrollTop=top; return true;
+    const top=box.scrollTop; box.innerHTML='<div class="fx">'+walk(root, at)+'</div>'; box.scrollTop=top; return true;
   }
   function hxHash(t){ let h=0; for(let i=0;i<t.length;i++) h=(h*31+t.charCodeAt(i))|0; return h; }
   function fxRowOf(el){ const row=el.closest("[data-doc]"); return { key:row.dataset.doc, path:JSON.parse(row.dataset.path) }; }
@@ -6644,7 +6826,7 @@ void main(){
     const entry=key.indexOf("entry:")===0?TRAIL.data.entries[+key.slice(6)]:null;
     if(text===trailCodeOnDisk(key)&&!(entry&&entry.added)) delete TRAIL.edits[key]; else TRAIL.edits[key]=text;
     TRAIL.sims={}; TRAIL.js={}; if(trailCodeKeyOf()===key&&$("trail-code-text")){ $("trail-code-text").value=text; hxInput(true); trailCodeNote(); }
-    fxShow(); trailDraw(); if(TRAIL.gameOn) trailGame(); peerSoon();
+    fxShow(); trailDraw(); peerSoon();
   }
   function fxEdit(el, quoted){ const r=fxRowOf(el), v=quoted?JSON.stringify(el.value):el.value.trim(); if(v==="") return fxRemove(el.closest("[data-doc]")); fxCommit(r.key, fxSetText(fxText(r.key), r.path, v)); }
   function fxRemove(row){ const r=fxRowOf(row); fxCommit(r.key, fxRemoveText(fxText(r.key), r.path)); }
@@ -6666,6 +6848,7 @@ void main(){
     box.style.display=fields?"":"none"; ed.style.display=fields?"none":""; $("trail-code-run").style.display=fields||$("trail-code-text").readOnly?"none":""; document.querySelector('.zm[data-zoom="script"]').style.display=fields?"none":"";
     if(fields) fxDraw(box, key); else if(TRAIL.codeOn) hxPaint();
     const props=$("trail-fx"); if(props&&props.dataset.doc) fxDraw(props, props.dataset.doc);
+    if($("trail-anim-fx")) edAnimStatsFill();
   }
   function fxView(which){ const key=trailCodeKeyOf(), ta=$("trail-code-text"); if(which==="fields"&&ta.value!==fxText(key)) trailCodeRun(); FX.view[key]=which; fxShow(); if(which==="script") hxInput(true); }
   // ── THE SCRIPT EDITOR: colours a script as it is typed, checks it the way the game's script reader
@@ -6997,7 +7180,16 @@ void main(){
     if(s===undefined){ hxGoLine(line); return; } const el=hxEls(); el.ta.focus(); el.ta.setSelectionRange(s, Math.max(e, s)); el.ta.scrollTop=Math.max(0, (line-1)*HX.LH-el.ta.clientHeight/2); hxPaint();
   }
   function hxGoLine(n){ const el=hxEls(), s=HX.starts[n-1]||0, e=n<HX.starts.length?HX.starts[n]-1:HX.src.length; el.ta.focus(); el.ta.setSelectionRange(s, e); el.ta.scrollTop=Math.max(0, (n-1)*HX.LH-el.ta.clientHeight/2); hxPaint(); }
+  // the code painted again for a new size of its box, from the box's own resize watch (after layout: asking its size from a
+  // panel's resize step would have the page laid out an extra time, a long script's lines and all), and only once what it
+  // shows reaches past what was painted: a paint covers 20 lines either side of the view, so a box growing or shrinking a
+  // little needs none. lines that wrap follow the width, so there any new width paints
+  function hxSizeKey(ta){ return [ta.scrollTop, ta.scrollLeft, Math.floor(Math.ceil((ta.scrollTop+ta.clientHeight)/(HX.LH||1))/10), HX.wrap?ta.clientWidth:0].join(); }
+  function hxPaintSized(){ const ta=hxEls().ta; if(!ta||!TRAIL.codeOn) return;
+    if(HX.sized&&HX.sized.key===hxSizeKey(ta)&&HX.sized.src===(HX.src===undefined?ta.value:HX.src)) return; hxPaint(); }
   function hxPaint(){
+    { const ta=hxEls().ta; if(ta){ HX.sized={ key:hxSizeKey(ta), src:HX.src===undefined?ta.value:HX.src };
+      if(!ta._ro&&window.ResizeObserver){ ta._ro=new ResizeObserver(hxPaintSized); ta._ro.observe(ta); } } }
     const el=hxEls(); if(!el.ta||!el.hl) return; const src=HX.src===undefined?el.ta.value:HX.src, ta=el.ta, LH=HX.LH;
     const lines=HX.starts?HX.starts.length:1, first=HX.wrap?0:Math.max(0, Math.floor(ta.scrollTop/LH)-20), last=HX.wrap?lines-1:Math.min(lines-1, Math.ceil((ta.scrollTop+ta.clientHeight)/LH)+20);
     const a=HX.starts?HX.starts[first]:0, b=last+1<lines?HX.starts[last+1]:src.length;
@@ -7535,51 +7727,14 @@ void main(){
   // (a window resizing, or zooming to fill the screen, sends many sizes a frame: the panels are laid out once per frame drawn)
   window.addEventListener("resize", ()=>{ if(DK.layRaf) return; DK.layRaf=requestAnimationFrame(()=>{ DK.layRaf=0; dkLay(); }); });
   function trailZoom(d){ TRAIL.zoom=Math.max(-3, Math.min(6, TRAIL.zoom+d)); trailDraw(); }
-  // ── the game's own drawing: Rust has the game run the trail scripts with its own display classes
-  // against a stand-in match and a fighter that is only a picture, and sends each frame back as a
-  // picture (onTrailEngine). nothing of the game is redone on this page for it.
-  // the Game switch: on, the game draws what is open and draws it again on every change; off, its frames are put away
-  function trailToggleGame(){
-    TRAIL.gameOn=!TRAIL.gameOn; trailSegs();
-    if(TRAIL.gameOn) trailGame(); else { TRAIL.game={}; trailDraw(); }
-  }
-  function trailGame(){
-    const d=TRAIL.data, now=trailNow(); if(!d||!now||!now.move) return; const move=now.move, was=TRAIL.game[now.name];
-    if(was&&was.busy){ was.again=true; return; }        // (one at a time: the change is drawn when this one is back)
-    // (a game that draws in stored colours leaves the costume to the page: the one the move's own pictures wear)
-    const stem=d.native==="ssf2"?(move.entity||(move.syms||[]).map(q=>(d.imageEntity||{})[q.img]).find(Boolean)||null):null;
-    TRAIL.game[now.name]={ busy:true, frames:was?was.frames:[], notes:[], error:null, stem:stem }; trailDraw();
-    // text not yet saved goes along: the game runs it in place of the file's
-    const edits={ entries:{}, objects:{}, added:trailAddedNow() };
-    if(move.changed){ edits.raw=move.raw; edits.hurtTop=move.hurtTop; edits.total=move.total; }      // (boxes moved here and not yet saved)
-    Object.keys(TRAIL.edits).forEach(k=>{ if(k.indexOf("entry:")===0){ if(!(d.entries[+k.slice(6)]||{}).added) edits.entries[k.slice(6)]=TRAIL.edits[k]; } else if(k.indexOf("obj:")===0) edits.objects[k.slice(4)]=TRAIL.edits[k]; });
-    edits.listed=now.name.indexOf("::")<0;      // (the fighter's own animation: the trails listed under its name are its)
-    ipcSend("@@trail:engine:"+JSON.stringify({ project:d.path, move:move.entity&&move.name?move.entity+"::"+move.name:now.name, as:now.name, first:1, last:move.total, after:10, edits:edits }));
-  }
-  window.onTrailEngineNote = function(entry, text){ trailStatus("game: "+text); };
-  window.onTrailEngineError = function(name, msg){ TRAIL.game[name]={ busy:false, frames:[], notes:[], error:msg }; trailFail("game: "+msg); trailDraw(); };
-  window.onTrailEngine = function(res){
-    ipcSend("@@trail:errors");       // (the game just ran the scripts: read what it reported)
-    const was=TRAIL.game[res.move]||{}, again=was.again, g={ busy:false, frames:[], notes:res.notes||[], error:null, stem:was.stem||null }; let left=(res.frames||[]).length;
-    const done=()=>{ gameTint(g); TRAIL.game[res.move]=g; trailStatus(""); trailDraw(); if(again&&TRAIL.gameOn) trailGame(); };
-    if(!left) done();
-    (res.frames||[]).forEach(f=>{ const im=new Image(); im.onload=im.onerror=()=>{ if(--left===0) done(); }; im.src=f.png; g.frames.push({ frame:f.frame, im:im, raw:im, foot:f.foot }); });
-  };
   function trailToggleRun(){ TRAIL.run=!TRAIL.run; trailDraw(); }
   function trailMove(){ TRAIL.vx=+$("trail-vx").value||0; TRAIL.vy=+$("trail-vy").value||0; TRAIL.sims={}; trailDraw(); }
   window.trailShowRun = function(){ $("trail-scroll").scrollTop=TRAIL.runTop||0; };   // test hook: scrolls to the scripts' tiles
   window.trailSetGrid = function(on){ if(TRAIL.grid!==!!on) trailToggleGrid(); };   // test hook
   // the box types an entry draws from: the ones its settings name, or (unread) every custom box on the move
-  function trailKinds(entry, move){
-    const named=[entry.front, entry.back].filter((k,i,a)=>k && a.indexOf(k)===i);
-    const have=Object.keys((move&&move.boxes)||{});
-    return entry.front ? named.filter(k=>have.indexOf(k)>=0) : have.filter(k=>k.indexOf("CUSTOM")===0);
-  }
   function trailInfo(entry, move, kinds, sim){
     const d=TRAIL.data; let h="";
     (entry.notes||[]).concat(d.problems||[]).forEach(n=>{ h+="<div class='tv-warn'>"+trailEsc(n)+"</div>"; });
-    const game=TRAIL.game[entry.move];
-    if(game&&game.error) h+="<div class='tv-warn'>"+trailEsc(game.error)+"</div>";
     if(sim&&sim.error) h+="<div class='tv-warn'>"+trailEsc(sim.error)+"</div>";
     if(sim&&sim.logs.length){ h+="<div class='l-label'>Log</div>"; sim.logs.forEach(l=>{ h+="<div class='tv-edit'>"+trailEsc(l)+"</div>"; }); }
     $("trail-info").innerHTML=h;
@@ -7625,10 +7780,12 @@ void main(){
     const d=TRAIL.data, cv=$("trail-canvas"); if(!d || !cv) return;
     const now=trailNow(); if(!now||!now.name){ $("trail-info").textContent=""; return; }
     if(now.move) edAnimKeep(now.move.entity, now.name.split("::").pop());
-    // (an animation with no trail listed is looked at as an entry that sets nothing: every custom box on it shows)
+    edFrameFollow();      // (another animation opened: its own script, or none)
+    // (a custom box is a trail's only where it sits in a trail's group (`trailUnder`). every other custom box is the
+    // project's own, an item box say, and stays a box)
     let entry=now.entry||{ move:now.name, settings:[], notes:[], text:"", mode:null, front:null, back:null };
-    if(now.entry&&TRAIL.edits["entry:"+TRAIL.entry]!==undefined){ const live=trailBoxesOf(TRAIL.edits["entry:"+TRAIL.entry]); entry=Object.assign({}, entry, { front:live.front, back:live.back, text:entry.text||TRAIL.edits["entry:"+TRAIL.entry] }); }
-    const move=now.move; const kinds=move?trailKinds(entry, move):[];
+    if(now.entry){ const text=trailEntryText(), live=trailBoxesOf(text); entry=Object.assign({}, entry, { front:live.front, back:live.back, text:entry.text||text }); }
+    const move=now.move; const kinds=trailGroupKinds(now);
     const sim=TRAIL.run&&move&&now.entry?(TRAIL.sims[TRAIL.entry]||(TRAIL.sims[TRAIL.entry]=trailSim(d, TRAIL.entry))):null;
     trailVars(); trailLibrary();
     trailSaveShow();
@@ -7664,14 +7821,9 @@ void main(){
       bt.x0=Math.floor(bt.x0/10)*10; bt.y0=Math.floor(bt.y0/10)*10; bt.x1=Math.ceil(bt.x1/10)*10; bt.y1=Math.ceil(bt.y1/10)*10;
     }
     const Wt=Math.round((bt.x1-bt.x0)*Z), Ht=Math.round((bt.y1-bt.y0)*Z), colsT=Math.max(1, Math.floor(avail/(Wt+gap))), rowsT=Math.ceil(run.length/colsT);
-    // the game's own frames, when asked for: each a cut of its screen around the fighter, one game pixel a world unit
     TRAIL.bounds=b; TRAIL.wide=run.length?bt:null; TRAIL.kinds=kinds;
-    // (the game draws the whole animation; the tiles show the frames around the boxes, and on to the end of the fade)
-    const game=TRAIL.game[now.name], drawn=((game&&game.frames)||[]).filter(fr=>fr.frame>shown[0]&&(fr.frame<=shown[shown.length-1]+12||fr.frame>move.total)), size=((d.run||{}).stats||{}).baseScaleX||1;
-    const sample=drawn.find(f=>f.im.naturalWidth), Wg=sample?Math.round(sample.im.naturalWidth*Z/size):W, Hg=sample?Math.round(sample.im.naturalHeight*Z/size):H;
-    const colsG=Math.max(1, Math.floor(avail/(Wg+gap))), rowsG=Math.ceil(drawn.length/colsG), topG=rows*(H+gap)+gap+(run.length?22+rowsT*(Ht+gap):0)+22;
-    const cw=Math.max(cols*(W+gap), run.length?Math.min(colsT, run.length)*(Wt+gap):0, drawn.length?Math.min(colsG, drawn.length)*(Wg+gap):0, 420)+gap,
-      ch=topG-22+(game?22+rowsG*(Hg+gap):0);
+    const cw=Math.max(cols*(W+gap), run.length?Math.min(colsT, run.length)*(Wt+gap):0, 420)+gap,
+      ch=rows*(H+gap)+gap+(run.length?22+rowsT*(Ht+gap):0);
     cv.width=cw*dpr; cv.height=ch*dpr; cv.style.width=cw+"px"; cv.style.height=ch+"px";
     ctx.setTransform(dpr,0,0,dpr,0,0); ctx.imageSmoothingEnabled=false; ctx.clearRect(0,0,cw,ch);
     const at=(p,x,y)=>[x+(p[0]-b.x0)*Z, y+(p[1]-b.y0)*Z];
@@ -7712,15 +7864,6 @@ void main(){
       label("every frame's box, numbered", x+8, y+H-8, TRAIL_MUTED);
     });
     TRAIL.runTop=run.length?top-22:0; trailStage(); trailLanes();
-    if(game){
-      label(game.busy?"the game is drawing…":(game.error?"the game drew nothing":"drawn by the game"), gap+2, topG-7, TRAIL_MUTED);
-      drawn.forEach((fr,n)=>{
-        if(!fr.im.naturalWidth) return; const x=gap+(n%colsG)*(Wg+gap), y=topG+Math.floor(n/colsG)*(Hg+gap);
-        const bg={ x0:-fr.foot[0]/size, y0:-fr.foot[1]/size, x1:(fr.im.naturalWidth-fr.foot[0])/size, y1:(fr.im.naturalHeight-fr.foot[1])/size };
-        ctx.save(); ctx.beginPath(); ctx.rect(x,y,Wg,Hg); ctx.clip(); ctx.fillStyle=TRAIL_PAPER; ctx.fillRect(x,y,Wg,Hg); ctx.drawImage(fr.im, x, y, Wg, Hg);
-        if(TRAIL.grid) trailGrid(ctx, bg, Z, x, y, Wg, Hg); label(fr.frame>move.total?"+"+(fr.frame-move.total)+" after":"frame "+fr.frame, x+8, y+Hg-8, fr.frame>move.total?TRAIL_MUTED:TRAIL_INK); ctx.restore();
-      });
-    }
     if(!run.length) return;
     label("what the project's trail scripts draw", gap+2, top-7, TRAIL_MUTED);
     const off=TRAIL.tile||(TRAIL.tile=document.createElement("canvas")); off.width=Wt*dpr; off.height=Ht*dpr;
@@ -7964,24 +8107,25 @@ void main(){
     if(t.textContent!==name) t.textContent=name; if(u.textContent!==ent) u.textContent=ent; }
   function trailStage(){
     const d=TRAIL.data, cv=$("trail-stage"), now=trailNow(); if(!cv) return; const ctx=cv.getContext("2d"), dpr=window.devicePixelRatio||1; phStripSoon();
-    // (the stage's size as it is laid out: a change is drawn at once, and one just after the layout changed shape puts the view
-    // round the origin again, since that was worked out on the size before)
-    if(!cv._ro&&window.ResizeObserver){ cv._ro=new ResizeObserver(()=>{ if(cv._W===cv.clientWidth&&cv._H===cv.clientHeight) return; cv._W=cv.clientWidth; cv._H=cv.clientHeight;
+    // (its size is read after layout, so a draw made while panels or the window were resizing used the size before; when the
+    // box has changed it is drawn again here, after layout and before the frame is shown, so no frame shows it stretched. one
+    // just after the layout changed shape puts the view round the origin again, since that was worked out on the size before)
+    if(!cv._ro&&window.ResizeObserver){ cv._ro=new ResizeObserver(es=>{ const r=es[es.length-1].contentRect, w=Math.round(r.width), h=Math.round(r.height);
+      if(w===cv._W&&h===cv._H) return; cv._W=w; cv._H=h;
       if(DK.reOrigin&&performance.now()-DK.reOrigin<600&&trailNow()){ TRAIL.originWant=true; TRAIL.panX=TRAIL.panY=0; zoomSet("stage", 100); }
-      if(!cv._rd) cv._rd=requestAnimationFrame(()=>{ cv._rd=0; trailStage(); }); }); cv._ro.observe(cv); }
+      trailStage(); }); cv._ro.observe(cv); }
     if(cv._W===undefined){ cv._W=cv.clientWidth; cv._H=cv.clientHeight; }
     const W=cv._W||600, H=cv._H||400; if(cv.width!==Math.round(W*dpr)||cv.height!==Math.round(H*dpr)){ cv.width=Math.round(W*dpr); cv.height=Math.round(H*dpr); }
     ctx.setTransform(dpr,0,0,dpr,0,0); ctx.globalAlpha=1; ctx.globalCompositeOperation="source-over"; ctx.imageSmoothingEnabled=false;
     ctx.fillStyle=TRAIL_PAPER; ctx.fillRect(0,0,W,H); if(TRAIL.view){ fileStage(ctx, W, H); return; } edTitle(now); if(!d||!now||!now.move){ $("trail-time-label").textContent=""; return; }
     if(TRAIL.liveOn){ if(GAMEVIEW.mac) ctx.clearRect(0,0,W,H); return; }        // (the game's own picture is the stage while it plays the move: nothing of the page's is drawn over it)
-    const move=now.move, size=((d.run||{}).stats||{}).baseScaleX||1, game=TRAIL.game[now.name], sim=now.entry&&TRAIL.run?TRAIL.sims[TRAIL.entry]:null;
-    // how long the timeline is: the animation, and the frames after it that either drawing has
-    const most=Math.max(move.total, game?game.frames.reduce((m,f)=>Math.max(m,f.frame), 0):0, sim?sim.frames.length:0);
+    const move=now.move, sim=now.entry&&TRAIL.run?TRAIL.sims[TRAIL.entry]:null;
+    // how long the timeline is: the animation, and the frames after it that the trails draw
+    const most=Math.max(move.total, sim?sim.frames.length:0);
     TRAIL.most=most; if(TRAIL.frame>most) TRAIL.frame=most; if(TRAIL.lanesN!==most) trailLanes();
     const n=TRAIL.frame, after=Math.max(0, n-move.total), f=Math.min(n, move.total)-1;
-    const drawn=game&&game.frames.find(x=>x.frame===n&&x.im.naturalWidth), ran=sim&&sim.frames[n-1];
-    // (a frame the game drew is framed as Draft frames the move, put by where its origin is: it stays where Draft has it)
-    const cam=drawn?null:stageCamera(move, f), b=cam&&cam.box?cam.box:(TRAIL.wide||TRAIL.bounds||{ x0:-80, y0:-120, x1:80, y1:40 });
+    const ran=sim&&sim.frames[n-1];
+    const cam=stageCamera(move, f), b=cam&&cam.box?cam.box:(TRAIL.wide||TRAIL.bounds||{ x0:-80, y0:-120, x1:80, y1:40 });
     const clear=stageClear(), CW=Math.max(80, W-clear.l-clear.r);      // (detached: the panels float over the stage's sides)
     const CH=Math.max(60, H-clear.t-clear.b), fitB=Math.min(CW/(b.x1-b.x0), CH/(b.y1-b.y0)); let Z=fitB*(ZOOM.stage.v/100);
     // held to the game's camera: zoomed only as far in and out as it goes, its view (fitted to the stage) only where it can be
@@ -7999,7 +8143,7 @@ void main(){
       TRAIL.panX=(TRAIL.panX||0)+(cx-nx)*Z; TRAIL.panY=(TRAIL.panY||0)+(cy-ny)*Z; x+=(cx-nx)*Z; y+=(cy-ny)*Z; ox=x-b.x0*Z; oy=y-b.y0*Z;
       edge={ l:near(nx, bx.x0+hx), r:near(nx, bx.x1-hx), t:near(ny, bx.y0+hy), b:near(ny, bx.y1-hy) }; }      // (a side it has stopped against)
     if(TRAIL.grid) trailGridKept(ctx, { x0:-ox/Z, y0:-oy/Z, x1:(W-ox)/Z, y1:(H-oy)/Z }, Z, 0, 0, W, H);      // (the grid runs the whole stage, under the floating panels too)
-    const bgs=drawn?null:stageBgs(), view=cam&&(bgs||cam.box)?{ sx:clear.l+CW/2, sy:clear.t+CH/2, c0x:cam.x, c0y:cam.y }:null;
+    const bgs=stageBgs(), view=cam&&(bgs||cam.box)?{ sx:clear.l+CW/2, sy:clear.t+CH/2, c0x:cam.x, c0y:cam.y }:null;
     if(view){ const s=cam.s||1, r=cam.box?{ x0:cam.box.x0+cam.vw*s/2, x1:cam.box.x1-cam.vw*s/2, y0:cam.box.y0+cam.vh*s/2, y1:cam.box.y1-cam.vh*s/2 }:null;
       if(r){ if(r.x0>r.x1) r.x0=r.x1=(cam.box.x0+cam.box.x1)/2; if(r.y0>r.y1) r.y0=r.y1=(cam.box.y0+cam.box.y1)/2; }
       view.cx=(view.sx-ox)/Z; view.cy=(view.sy-oy)/Z;      // (the backgrounds go where the game's camera would be: held inside its reach at that zoom)
@@ -8017,15 +8161,14 @@ void main(){
       if(c.fill){ ctx.imageSmoothingEnabled=true; ctx.imageSmoothingQuality="high"; ctx.drawImage(c.fill.img, c.fill.x, c.fill.y, c.fill.w, c.fill.h); }
       ctx.setTransform(1,0,0,1,0,0); ctx.imageSmoothingEnabled=false; ctx.drawImage(c.lay, 0, 0); ctx.restore(); }
     else back.forEach(b=>stageBgDraw(ctx, b, n, Zb, ox, oy, dpr, view));
-    ctx.save(); if(!bgs&&!drawn){ ctx.beginPath(); ctx.rect(x,y,w,h); ctx.clip(); }
-    if(drawn) ctx.drawImage(drawn.im, ox-drawn.foot[0]/size*Z, oy-drawn.foot[1]/size*Z, drawn.im.naturalWidth/size*Z, drawn.im.naturalHeight/size*Z);
-    else if(ran){
+    ctx.save(); if(!bgs){ ctx.beginPath(); ctx.rect(x,y,w,h); ctx.clip(); }
+    if(ran){
       const per=Z*dpr/(sim.scale||1), B=[per, ox*dpr-ran.x*per, oy*dpr-ran.y*per];
       trailPaint(ctx, ran.layers.back, B, 1, 0); if(!after) trailOnion(ctx, move, f, Z, ox, oy, dpr); trailPose(ctx, move, f, Z, ox, oy, dpr, after?0.4:1);
       trailPaint(ctx, ran.layers.front, B, 1, 0); trailPaint(ctx, ran.layers.screen, B, 1, 0); ctx.setTransform(dpr,0,0,dpr,0,0); ctx.globalAlpha=1;
     } else { trailOnion(ctx, move, f, Z, ox, oy, dpr); trailPose(ctx, move, f, Z, ox, oy, dpr, 1); }
     TRAIL.geo={ Z:Z, ox:ox, oy:oy }; if(!cv.onpointerdown){ cv.onpointerdown=edStageDown; cv.addEventListener("pointermove", edStageHover); }
-    if(!after) (TRAIL.kinds||[]).forEach((k,ki)=>{
+    if(!after) (TRAIL.kinds=trailGroupKinds(now)).forEach((k,ki)=>{
       if((move.layers||[]).some(l=>l.type==="COLLISION_BOX"&&l.kind&&trailBoxKey(l.kind)===k&&l.hidden)) return;
       const col=TRAIL_COLORS[ki%TRAIL_COLORS.length], list=move.boxes[k]||[], at=p=>[ox+p[0]*Z, oy+p[1]*Z]; let path=[];
       const poly=c=>{ ctx.beginPath(); c.forEach((p,i)=>{ const q=at(p); if(i) ctx.lineTo(q[0],q[1]); else ctx.moveTo(q[0],q[1]); }); ctx.closePath(); };
@@ -8041,7 +8184,7 @@ void main(){
     ctx.restore(); if(bgs) bgs.filter(b=>b.front).forEach(b=>stageBgDraw(ctx, b, n, Zb, ox, oy, dpr, view));
     shStageDraw(ctx, move, f, Z, ox, oy);      // (a script helper's handle and what it makes, wherever on the stage it is put)
     if(cam&&cam.box) stageReach(ctx, cam, view, Z, ox, oy, W, H);
-    $("trail-time-label").textContent=(after?"+"+after+" after":n+" / "+move.total)+(game&&game.busy?"  ·  the game is drawing…":"");
+    $("trail-time-label").textContent=(after?"+"+after+" after":n+" / "+move.total);
     trailHead();
   }
 

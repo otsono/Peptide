@@ -12,6 +12,26 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 
+/// while recording: each picture file written straight from one of the package's pictures (its
+/// path within the project), and that picture's id
+static PICTURES: std::sync::Mutex<Option<BTreeMap<String, u16>>> = std::sync::Mutex::new(None);
+
+/// recording which package picture each picture file is, until dropped
+pub struct PicturesGuard;
+impl Drop for PicturesGuard {
+    fn drop(&mut self) { if let Ok(mut s) = PICTURES.lock() { *s = None; } }
+}
+pub fn record_pictures() -> PicturesGuard {
+    if let Ok(mut s) = PICTURES.lock() { *s = Some(BTreeMap::new()); }
+    PicturesGuard
+}
+pub fn take_pictures() -> BTreeMap<String, u16> {
+    PICTURES.lock().ok().and_then(|mut s| s.as_mut().map(std::mem::take)).unwrap_or_default()
+}
+fn picture_from(path: &str, id: u16) {
+    if let Ok(mut s) = PICTURES.lock() { if let Some(m) = s.as_mut() { m.insert(path.to_string(), id); } }
+}
+
 #[derive(Debug, Clone)]
 pub struct ExtractedImage {
     pub bitmap_id: u16,
@@ -166,6 +186,33 @@ pub struct FrameImageEntry {
     /// colour transform, blend mode and filters. A piece with any of them is drawn into a
     /// flattened picture with them applied (`flatten`).
     pub look: Look,
+    /// the placement this is, where it is one placement of the animation's own clip on the frame
+    /// it shows (not a frame held over from before, nor a piece of a clip placed inside it)
+    pub src: Option<ImageSrc>,
+    /// where the picture came from when it is not one placement of the animation's own clip
+    pub drawn: Drawn,
+}
+
+/// where a frame's picture came from
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub enum Drawn {
+    /// one placement of the animation's own clip, or a piece of a clip placed inside it
+    #[default]
+    Placed,
+    /// a frame the clip places nothing new on, holding what the frame before showed
+    Held,
+    /// several pieces, or a piece with a look a picture has no field for, drawn into one picture
+    Merged,
+}
+
+/// one placement of a clip: the clip, its frame (0-based), the depth, what it places and its matrix
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ImageSrc {
+    pub clip: u16,
+    pub frame: u16,
+    pub depth: u16,
+    pub shape: u16,
+    pub matrix: [f64; 6],
 }
 
 /// A placement's colour transform (RGB multiply then add), blend mode and filters, each only when
@@ -403,6 +450,7 @@ pub fn extract_images_from_swf_only(
                         let png_path = sprites_dir.join(&filename);
                         pngs.push(png_path.clone(), w, h, rgba_data)?;
 
+                        picture_from(&format!("library/sprites/{}", filename), id);
                         images.insert(id, ExtractedImage {
                             bitmap_id: id,
                             symbol_name: sym,
@@ -431,6 +479,7 @@ pub fn extract_images_from_swf_only(
                         let png_path = sprites_dir.join(&filename);
                         pngs.push(png_path.clone(), w, h, rgba_data)?;
 
+                        picture_from(&format!("library/sprites/{}", filename), id);
                         images.insert(id, ExtractedImage {
                             bitmap_id: id,
                             symbol_name: sym,
@@ -1172,6 +1221,8 @@ fn build_anim_frame_images(
                             let (world_tx, world_ty, world_sx, world_sy) = (w.tx, w.ty, w.sx, w.sy);
                             let (wa, wb, wc, wd) = (w.a, w.b, w.c, w.d);
                             entries.push(FrameImageEntry {
+                                src: Some(ImageSrc { clip: sprite.id, frame: current_frame, depth, shape: *id, matrix: [mat.a, mat.b, mat.c, mat.d, mat.tx, mat.ty] }),
+                                drawn: Drawn::Placed,
                                 depth,
                                 shape_id: *id,
                                 symbol_name: sym.clone(),
@@ -1217,6 +1268,8 @@ fn build_anim_frame_images(
                                     let (wa, wb, wc, wd) = (w.a, w.b, w.c, w.d);
                                     let effect_depth = depth + 1000;
                                     entries.push(FrameImageEntry {
+                                        src: None,
+                                        drawn: Drawn::Placed,
                                         depth: effect_depth,
                                         shape_id: *inner_id,
                                         symbol_name: inner_sym.clone(),
@@ -1358,7 +1411,8 @@ fn build_anim_frame_images(
                     if let Some(entry) = frames.get(&f) {
                         last_entry = Some(entry.clone());
                     } else if let Some(ref entry) = last_entry {
-                        frames.insert(f, entry.clone());
+                        // (held over: the clip places nothing new here)
+                        frames.insert(f, entry.iter().map(|e| FrameImageEntry { src: None, drawn: Drawn::Held, ..e.clone() }).collect());
                     }
                 }
                 // Compute max depth slots across all frames
@@ -1542,6 +1596,16 @@ pub(crate) fn decode_jpeg_bytes(data: &[u8]) -> Result<(u32, u32, Vec<u8>)> {
     let img = ImageReader::new(Cursor::new(data)).with_guessed_format()?.decode()?;
     let rgba = img.to_rgba8();
     Ok((rgba.width(), rgba.height(), rgba.into_raw()))
+}
+
+/// the size of each of the package's pictures, by its id
+pub fn picture_sizes(swf: &swf::Swf) -> std::collections::HashMap<u16, (u32, u32)> {
+    swf.tags.iter().filter_map(|t| match t {
+        swf::Tag::DefineBitsLossless(b) => Some((b.id, (b.width as u32, b.height as u32))),
+        swf::Tag::DefineBitsJpeg3(j) => image::ImageReader::new(std::io::Cursor::new(&j.data)).with_guessed_format().ok()
+            .and_then(|r| r.into_dimensions().ok()).map(|d| (j.id, d)),
+        _ => None,
+    }).collect()
 }
 
 pub(crate) fn decode_jpeg3(jpeg: &swf::DefineBitsJpeg3) -> Result<(u32, u32, Vec<u8>)> {
