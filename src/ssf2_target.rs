@@ -787,6 +787,17 @@ impl DebugTarget for Ssf2Target {
         Ok(crate::debug_target::fmt_trace(pushed.len(), &runs, &ends))
     }
 
+    fn match_status(&mut self) -> Result<Option<String>> {
+        if !self.match_live() { return Ok(None); }
+        let feed = self.compose_match_status()?;
+        // "MATCHSTATUS:" with no records → treat as empty (no widget rows).
+        Ok(if feed.trim_end() == "MATCHSTATUS:" { None } else { Some(feed) })
+    }
+
+    /// SSF2 has no stock-icon ripping pipeline yet, so there's no icon to supply —
+    /// the matchStatus widget shows a glyph. (A genuine capability gap, declared
+    /// explicitly rather than silently skipped in the GUI.)
+    fn char_icon(&mut self, _slot: u32) -> Result<Option<String>> { Ok(None) }
 }
 
 impl Ssf2Target {

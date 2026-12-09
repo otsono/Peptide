@@ -544,6 +544,16 @@ fn info_over_socket(writer: &mut TcpStream, eval_rx: &mpsc::Receiver<String>) ->
     out
 }
 
+/// True for a command Peptide runs itself, reading the game's replies as it goes (a watch, a
+/// wait on the frame clock, a read of every player), rather than one line sent to the game.
+pub(crate) fn is_host_side(raw: &str) -> bool {
+    use crate::interpreter::Command;
+    matches!(crate::interpreter::parse(raw),
+        Command::Tick { .. } | Command::Clock | Command::Record { .. } | Command::Trace { .. } | Command::Hits { .. }
+        | Command::Catch { .. } | Command::Var { .. } | Command::Move { .. } | Command::Await { .. }
+        | Command::AwaitMatch { .. } | Command::Info)
+}
+
 pub(crate) fn run_host_side(
     writer: &mut TcpStream, raw: &str, eval_rx: &mpsc::Receiver<String>,
 ) -> Option<Vec<String>> {
