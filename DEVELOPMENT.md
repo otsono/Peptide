@@ -333,7 +333,11 @@ the home screen's corner. playing the project:
   layer). on windows and linux (X11, `src/game_view_x11.rs`) Live takes the
   game's own window into Peptide's, as a child laid over that place, and gives it back as it was
   when the view goes or Peptide closes: it is still the game's window, so it takes keys as it
-  always does. a child always lies over the page, so while glass, a menu or a dialog lies over
+  always does. on windows the game is known by Peptide having started it (a program under one of
+  its own sessions), whichever game it is. while it starts, each window it makes is moved off the
+  screen and off the taskbar before the game shows it, so it is never a window on the desktop, and
+  the page's own window is cut away where the game lies, since the page is composed over a game
+  that draws in the plain way. a child always lies over the page, so while glass, a menu or a dialog lies over
   the game (`cover` in the view's `@@game:view:`) its window steps out to just under Peptide's
   at the same place and the page shows it as captured (windows: `PrintWindow` paced on the
   screen's composition; linux: the composite extension, paced on the game's own damage events),
@@ -1012,6 +1016,11 @@ they follow the theme too. the rules:
   left, Return presses the visible primary button, Tab stays inside, focus goes back after, and VoiceOver hears a
   dialog named by its `h2`. a new dialog adds its cancel to `DLG_CANCEL` and needs nothing else. reopened, setup is
   Settings (Cmd+, from the app menu, Ctrl+, elsewhere): every section at once, Cancel and Save.
+- **window**: the app's window opens where it was, as large, and maximized if it was
+  (`gui/window_place.rs`, kept as `peptide.window` beside the page's own preferences); a first window is
+  1280 by 820 or what the screen has room for. a place on a screen that is gone is not used.
+- **programs**: a program the app starts (the game, `curl`, a session) goes through `platform::no_console`:
+  on windows one started without it opens a terminal window in front of the app.
 - **about**: About Peptide (the app's menu, Cmd+K, a right-click on Home) shows the version and the open source Peptide is
   built on, each row a link. the list is read from `NOTICE.md` (`gui/about.rs`, `@@about`, `onAbout`), so a
   dependency is credited by adding it there.
