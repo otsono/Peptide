@@ -1355,6 +1355,7 @@
   // Windows the game's own window lies over the page, and is shown as captured while a menu, a dialog or glass lies over it
   const GAMEVIEW={ can:/Mac|Win|Linux/.test(navigator.platform||navigator.userAgent||""), mac:/Mac/.test(navigator.platform||navigator.userAgent||""), live:false };
   function gameViewSync(){
+    if(PEER.pane) return;      // (a panel in its own window holds no stage: only the main window places the game)
     const cover=!GAMEVIEW.mac&&(GAMEVIEW.glass||!!document.querySelector(".overlay.show, #ask, #ctx"));
     let want=null; if(TRAIL.liveOn&&TRAIL.data&&$("screen-trail").classList.contains("active")) want=stageLiveRect();
     if(want&&cover) want=Object.assign({}, want, { cover:true }); if(!want||!cover) gameCoverDraw(null);

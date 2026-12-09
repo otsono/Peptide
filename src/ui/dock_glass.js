@@ -1616,6 +1616,9 @@ void main(){
       &&(el.classList.contains("float")||el.parentNode.classList.contains("dk-zone"));
     let svg=el.querySelector(":scope>.dk-cut");
     if(!on){ if(el.classList.contains("cut")){ el.classList.remove("cut"); el.style.removeProperty("mask-image"); el.style.removeProperty("-webkit-mask-image"); el._cut=null; } el._maskWant=null; if(svg) svg.remove(); return; }
+    // (while a resize is held or its panels spring back, the mask on stretches with the panel: a new one each frame was
+    // drawn as no panel at all until it decoded, so the panels blinked out for the whole drag. it is drawn anew once they settle)
+    if(DK.squeeze&&el.classList.contains("cut")) return;
     const w=el.offsetWidth, h=el.offsetHeight, b=bar.offsetHeight, R=parseFloat(getComputedStyle(el).borderTopLeftRadius)||12, f=7; let t=0;
     Array.from(bar.children).forEach(c=>{ if(!c.classList.contains("spacer")&&c.offsetWidth) t=Math.max(t, c.offsetLeft+c.offsetWidth); });
     t=Math.ceil(t+6);
@@ -1661,7 +1664,7 @@ void main(){
   }
   // a resize begins: the handle is held, and the panels it moves are the ones that give
   function dkgHold(g){
-    DKG.held=true; DKG.gap=g.el||DKG.gap; DKG.lx=null; DKG.ly=null; const s=dkState(), sq=[];
+    DKG.held=true; DK.squeeze=true; DKG.gap=g.el||DKG.gap; DKG.lx=null; DKG.ly=null; const s=dkState(), sq=[];
     const add=(id, axis, sign, end)=>{ const el=DK.els[id]; if(el) sq.push({ el:el, axis:axis, sign:sign, end:end, w:el.offsetWidth, h:el.offsetHeight, e:{ p:0, v:0 } }); };
     const shown=z=>s.zones[z].filter(id=>!s.hidden[id]&&dkFrontOf(id)===id);
     if(g.kind==="edge"){ const z=g.zone; shown(z).forEach(id=>add(id, z==="bottom"?"y":"x", z==="left"?1:-1, z==="left"?"0%":"100%")); }
@@ -1706,6 +1709,7 @@ void main(){
       q.el.style.setProperty(c0, side); q.el.style.setProperty(c1, side);
       busy=true; return true;
     });
+    const was=DK.squeeze; DK.squeeze=DKG.held||DKG.sq.length>0; if(was&&!DK.squeeze) dkCuts();
     if(busy||DKG.held) dkgRun();
   }
   function dkStart(){               // (once: take hold of the panels, then lay them out)
@@ -1762,7 +1766,7 @@ void main(){
   }
   window.onPeer = function(from, msg){
     if(!msg) return;
-    if(msg.ipc&&!PEER.pane){ ipcSend(msg.ipc); return; }                       // (a panel's window wants the app asked something)
+    if(msg.ipc&&!PEER.pane){ if(String(msg.ipc).indexOf("@@game:view:")!==0) ipcSend(msg.ipc); return; }                       // (a panel's window wants the app asked something)
     if(msg.hello&&!PEER.pane){ PEER.out[from]=true;                           // (a panel's window is up: everything the editor holds goes to it)
       if(TRAIL.data){ peerCall(from, "onTrailView", [TRAIL.data, null]); peerSend(from, { docs:TRAIL.docs||{}, home:1 }); peerTell(from); }
       if(HX.api) peerCall(from, "onTrailApi", [HX.api]); if(HX.game) peerCall(from, "onTrailErrors", [HX.game]); return; }
