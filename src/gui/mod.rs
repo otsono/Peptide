@@ -37,6 +37,8 @@ enum Ev {
     LensSnap,         // glass has appeared over the page: take a picture of the page for it to bend
     ProbeShot(String),          // a probe run asks for a picture of the window, written to this path
     ProbeFrame,                 // ...or for one frame of the page drawn now (a locked screen draws none by itself)
+    // (only the mac takes this picture: elsewhere the probe is answered at once and nothing sends this)
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     ProbeShotTaken(String, u32, u32, Vec<u8>),      // ...the page's part of it, to have the game laid under on the main thread
     LensGame,         // glass moved over the game's picture: hand it the part under it now
     #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
