@@ -15,7 +15,6 @@
           <button class="home-pill primary" onclick="homeOpen()" title="Open Project"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v1H3zM3 10h18l-2 9H5z"/></svg>Open Project…</button>
           <button class="home-pill" onclick="homeNew()" title="New Project"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>New Project…</button>
           <button class="home-pill" onclick="screenGo('convert')" title="Import from SSF2"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v11M7 10l5 5 5-5M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>Import from SSF2</button>
-          <button class="home-pill" onclick="goConsole()" title="Test Project"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4l13 8-13 8z"/></svg>Test Project</button>
         </div>
       </div>
     </div>
@@ -243,6 +242,16 @@
         </header>
         <div class="dk-in">
           <div id="hx-probs" class="hx-probs"></div>
+          <div id="live-con" class="live-con" hidden>
+            <div class="live-con-h"><span class="tv-h">Game</span><span class="spacer"></span>
+              <select class="tv-select" id="live-hits-who" title="Fighter"><option value="1">Opponent</option><option value="0">Fighter</option></select>
+              <select class="tv-select" id="live-hits-len" title="Frames"><option value="120">120 f</option><option value="240" selected>240 f</option><option value="480">480 f</option></select>
+              <button class="inj-act" id="live-hits-go" onclick="liveHits()" title="Log Hits">Watch</button>
+              <button class="tv-ic" title="Clear" onclick="liveConClear()"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+            </div>
+            <div id="live-out" class="live-out"></div>
+            <input class="l-input" id="live-in" placeholder="Command" spellcheck="false" autocomplete="off" onkeydown="liveConKey(event)">
+          </div>
         </div>
         <i class="dk-rs e"></i><i class="dk-rs w"></i><i class="dk-rs s"></i><i class="dk-rs se"></i><i class="dk-rs sw"></i>
       </section>
@@ -400,7 +409,6 @@
 
     </div><button class="filepill" id="filepill" style="display:none" onclick="openLaunchModal()"
             title="Switch Project"><svg class="filepill-ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/></svg><span id="filename">–</span></button></div>
-      <div class="test-body" id="test-side"></div>
       <div class="hits" id="hits" hidden>
         <div class="hits-h"><span class="tv-h">Hits</span><button class="tv-ic" id="hits-clear" title="Clear" onclick="hitsClear()"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
         <div class="row"><select class="tv-select" id="hits-who" title="Fighter"></select><select class="tv-select" id="hits-len" title="How many frames to watch"><option value="120">120 f</option><option value="240" selected>240 f</option><option value="480">480 f</option></select></div>
@@ -409,7 +417,6 @@
       </div>
     </aside>
     <div class="test-main">
-    <div class="test-game" id="test-game" style="display:none"></div>
     <div id="scroll"><div id="messages"></div></div>
     <div class="disco-bar" id="disco-bar">
       <span class="disco-msg"><span class="disco-dot"></span> <span id="disco-text">Not connected</span></span>

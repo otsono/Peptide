@@ -37,7 +37,7 @@
     $("app-acts").style.display = (name==="trail") ? "" : "none";       // (Save and Export are the editor's, kept at the top right of the app)
     if(name==="trail") setTimeout(()=>{ dkLay(); dkTold(); }, 0);      // (its panels size themselves once the screen shows; the app's View menu lists them)
     else ipcSend("@@trail:panels:[]");
-    appTitle(); if(name==="home"){ homeDraw(); homeAsk(); } if(name==="trail"){ trailEmptyDraw(); if(!TRAIL.data&&!HOME.data) homeAsk(); } if(name==="console") testDraw(); if(typeof gameViewSync==="function") setTimeout(gameViewSync, 0);
+    appTitle(); if(name==="home"){ homeDraw(); homeAsk(); } if(name==="trail"){ trailEmptyDraw(); if(!TRAIL.data&&!HOME.data) homeAsk(); } if(typeof gameViewSync==="function") setTimeout(gameViewSync, 0);
     // header chrome: the live pill + gear only make sense on certain screens
     $("pill").style.display = (name==="console") ? "" : "none";
     $("filepill").style.display = (name==="console") ? "" : "none";
@@ -130,7 +130,7 @@
   // where to go from anywhere
   function ctxPlaces(){
     const here=(document.querySelector(".screen.active")||{}).id||"", go=(name, label, act)=>({ label:label, on:here==="screen-"+name, act:act||(()=>screenGo(name)) });
-    return [{ title:"Peptide" }, go("home","Home"), go("trail","Editor"), go("console","Test Project", ()=>goConsole()), go("convert","Import from SSF2"), { sep:1 },
+    return [{ title:"Peptide" }, go("home","Home"), go("trail","Editor"), go("convert","Import from SSF2"), { sep:1 },
       { label:"Injections…", act:()=>openInjectionsModal() }, { label:"Settings…", act:()=>openSetupModal() }];
   }
   function ctxFor(t, e){
@@ -300,7 +300,7 @@
     if(!keep){ TRAIL.code=""; ghAsk("opened", null, data.path); } TRAIL.saving=null;
     TRAIL.liveGame=data.native==="ssf2"?"ssf2":"fm";      // (Live plays the game the project is native to)
     { const x=$("trail-export"); if(x) x.title=data.native==="ssf2"?"Save, then build the .ssf package into the project's export folder":"Save, then build the package into its publish folders"; }      // (Live starts in the game the project is native to)
-    TRAIL.home=trailHomeOf(data); recentAdd(data.path); tintFrom(data.path); setTimeout(()=>{ homeDraw(); testDraw(); trailEmptyDraw(); appTitle(); dropWantNow(); }, 0); if(!keep){ TRAIL.entityOpen=null; TRAIL.fileSel=null; TRAIL.docs={}; } if(data.projectFile&&data.projectText!=null) TRAIL.docs[data.projectFile]=data.projectText; if(data.manifestText!=null) TRAIL.docs["library/manifest.json"]=data.manifestText;
+    TRAIL.home=trailHomeOf(data); recentAdd(data.path); tintFrom(data.path); setTimeout(()=>{ homeDraw(); trailEmptyDraw(); appTitle(); dropWantNow(); }, 0); if(!keep){ TRAIL.entityOpen=null; TRAIL.fileSel=null; TRAIL.docs={}; } if(data.projectFile&&data.projectText!=null) TRAIL.docs[data.projectFile]=data.projectText; if(data.manifestText!=null) TRAIL.docs["library/manifest.json"]=data.manifestText;
     if(keep) TRAIL.also.forEach(a=>{ const p=a.split("::"); if(p.length===2&&p[0]===TRAIL.home&&!data.moves[p[1]]&&data.moves[a]) data.moves[p[1]]=data.moves[a]; });
     if(!keep){ TRAIL.anim=null; TRAIL.also=[]; TRAIL.frame=1; } else if(TRAIL.anim&&!data.moves[TRAIL.anim]) TRAIL.anim=null;
     TRAIL.data=data; TRAIL.imgs={}; TRAIL.sims={}; TRAIL.js={}; TRAIL.tints=null; edShapesTake(shapes0);
@@ -1161,7 +1161,7 @@
   };
   function gameCoverDraw(f){
     let cv=$("game-cover"); if(!f){ if(cv) cv.remove(); return; }
-    const host=$("screen-console").classList.contains("active")?$("test-game"):$("trail-stage")&&$("trail-stage").parentNode; if(!host) return;
+    const host=$("trail-stage")&&$("trail-stage").parentNode; if(!host) return;
     if(!cv||cv.parentNode!==host){ if(cv) cv.remove(); cv=document.createElement("canvas"); cv.id="game-cover"; host.appendChild(cv); }
     const hr=host.getBoundingClientRect(); Object.assign(cv.style, { left:(f.x-hr.left)+"px", top:(f.y-hr.top)+"px", width:f.pw+"px", height:f.ph+"px" });
     if(cv.width!==f.w||cv.height!==f.h){ cv.width=f.w; cv.height=f.h; }

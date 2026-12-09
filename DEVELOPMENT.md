@@ -304,7 +304,7 @@ WebKitGTK on Linux). the whole UI is one page, put together from the partials in
 **Setup** screen captures where Fraymakers lives and the current
 character; after that a **Home** screen: the name over a wall of the projects' own art
 drifting in lanes (`homeWall`, built from the cards' pictures; still under reduced motion),
-the three ways in (Open Project…, Import from SSF2, Test Project), then the projects as
+the ways in (Open Project…, New Project…, Import from SSF2), then the projects as
 cards, the ones opened lately first, then every project in the projects folder and beside
 those. a card shows the project's
 palette preview and what its manifest says it is; the app sends the cards at once and each
@@ -315,39 +315,29 @@ editor with no project open shows the same two ways in and the latest cards over
 (`trailEmptyDraw`). there is no bar across the top of the app: the window's title is the
 open project's name (`appTitle`, `@@title:`), Save and Export sit in the editor's own bar,
 Settings and Injections are in the app's menu (the File menu where there is no menu bar) and
-the home screen's corner, and the connection sits over the test page's side. the ways in:
+the home screen's corner. playing the project:
 
-- **Test Project** -- the open project in a match: its animations down the side, each played
-  in the running game on a press, Start match… with its fighter picked, Export, and the
-  match's console beside them (`testDraw`).
-  the console runs the whole command vocabulary on both games: a command Peptide runs itself
-  (`info`, `hits`, `tick`, `await`, `move`, `record` and the rest) goes through
-  `engine_link::run_host_side` on Fraymakers and `debug_target::run_command` on SSF2, the same as
-  `peptide tell`. a right-click on a fighter's button gives its quick actions (damage, KO,
-  reset, a hits watch; `fighterCmds`), and Cmd+K lists them too. the Hits panel under the
-  animations runs a `hits` watch on the fighter picked and lists each hit taken from its
-  reply (damage, the knockback the engine set, the state); it is a watch of so many frames,
-  not a feed that is always on. Run a script… (Cmd+K, the console's menu, or a file dropped on
-  the console) runs a file of commands one a line, `#` lines skipped, through the same path a
-  typed line takes (`gui::run_batch`, `@@batch:run:`, Stop is `@@batch:stop`).
-  everything the console is asked runs on one worker in the order asked (`gui::queue_job`), and
-  an eval's answer always reaches the console: a command Peptide runs itself first waits for
-  the answers still owed (`EVAL_OWED`), so it never reads an earlier line's.
-  on macOS "Game on this page" shows the running game's own picture there, at the game's own
-  rate: the next game started loads a small library (`src/frametap/`, built by its
+- **Live** -- the editor's stage plays the open animation in the editor's own game (below), and the Console
+  pane holds that game's console while it does. a line typed there is run as a session's own line is, the whole
+  command vocabulary on both games, between the loop's own lines, and what the game answered is shown under it
+  (`@@trail:live-ask:`, `trail_engine::live_ask`, `Link::ask`, `onTrailLine`). Watch runs a `hits` watch on the
+  fighter picked: it goes in right behind the turn's move, so the move plays inside what is watched, and each hit
+  taken is listed from its reply (damage, the knockback the engine set, the state). Cmd+K has Log Hits too.
+  on macOS the game's own picture is shown on the stage, at the game's own
+  rate: the game loads a small library (`src/frametap/`, built by its
   `build.sh` into the `frametap.dylib` kept beside it) that copies each frame the game
   presents into a surface on the graphics card, and a native layer over the page shows that
-  surface (`src/game_view.rs`, `@@game:tap:`, `@@game:view:`). nothing of the game is patched
+  surface (`src/game_view.rs`, `@@game:view:`). nothing of the game is patched
   for it. the library posts `peptide.frametap` as each frame is copied and Peptide wakes on it
   (`PEPTIDE_GAME_VIEW_LATENCY=1` prints how long after the game presents a frame it reaches the
-  layer). on windows and linux (X11, `src/game_view_x11.rs`) the same switch takes the running
+  layer). on windows and linux (X11, `src/game_view_x11.rs`) Live takes the
   game's own window into Peptide's, as a child laid over that place, and gives it back as it was
   when the view goes or Peptide closes: it is still the game's window, so it takes keys as it
   always does. a child always lies over the page, so while glass, a menu or a dialog lies over
   the game (`cover` in the view's `@@game:view:`) its window steps out to just under Peptide's
   at the same place and the page shows it as captured (windows: `PrintWindow` paced on the
   screen's composition; linux: the composite extension, paced on the game's own damage events),
-  at `peptidelens://cover/<n>`. off, the game keeps to its own window. on macOS the game's own
+  at `peptidelens://cover/<n>`. on macOS the game's own
   window is made see-through and click-through while the view is on (`PEPTIDE_FRAMETAP_HIDE`),
   so the game shows only inside Peptide.
   the editor's stage has a second way to show the open animation beside Draft (macOS and Windows):
@@ -956,9 +946,9 @@ they follow the theme too. the rules:
   with a hairline and an accent focus ring; switches and slider knobs turn to glass while held.
 - **the editor's toolbar** has three groups: back and the library toggle with the animation's name
   (`edTitle`) leading, Draft / Live in the middle, the view toggles and Save / Export trailing.
-  the stage preview, the test page and the converter use the same back button and groups.
-- **pages without a stage** (the converter, the test page) sit on `--ambient`, a lit backdrop for their glass to
-  lift: the converter's form is one glass sheet, the test page's side a floating panel, what is typed a capsule.
+  the stage preview and the converter use the same back button and groups.
+- **pages without a stage** (the converter) sit on `--ambient`, a lit backdrop for their glass to
+  lift: the converter's form is one glass sheet.
 - **glass moves like a liquid**: a segmented choice (and a row of name-only `.pick-card`s) is one lozenge that
   stretches as it slides (`segSync`); a menu grows out of the point it was asked from; a control on glass swells and
   lights when pressed, where a solid one squashes. a panel dragged rides in a drop of glass (`dkCarry`, `dkLiquid`):
