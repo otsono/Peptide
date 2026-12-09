@@ -698,8 +698,7 @@ pub fn session(args: &[String]) {
 \x20                   shows the match one tick late). may cause motion sickness: the game\n\
 \x20                   moves its camera a lot. --smooth is the same\n\
 \x20 --rollback        rollback improvements (off by default): sounds carry on through a\n\
-\x20                   rollback, and a rollback whose inputs were guessed right is not taken.\n\
-\x20                   checked in a local match only\n\
+\x20                   rollback, and a rollback whose inputs were guessed right is not taken\n\
 \x20 --inject <a[,b…]>  run these installed injections in the game (see `peptide injection`)\n\
 \x20 --hooks           put the hook points in with no injection, to listen with `Peptide.addEventListener` from the debugger\n\
 \x20 --dir <path>      session directory (default ~/.peptide/session)\n\n\

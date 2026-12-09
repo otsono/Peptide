@@ -1,12 +1,12 @@
 // comes with Peptide. the work is Peptide's own, named under "native": nothing here is script.
 {
   "id": "better-rollback",
-  "name": "Better Rollback",
+  "name": "Faster Local Rollbacks",
   "version": "1.2.0",
   "author": "otsono",
   "category": "Netplay",
-  "description": "Skips re-simulating frames the game already predicted right, keeps extra saved states so a wrong prediction replays less, and stops sounds restarting on rollback. Online, a burst of lost packets freezes the match for 3 seconds before the game asks for what's missing: this asks after about 10 frames. Also fixes the FPS cap running slow with vsync off (the FPS Limiter Fix).",
+  "description": "Increases performance on your side while playing rollback. This is online-safe; it doesn't touch what's sent between players.\n\n* Fixes a bug causing 3-second freezes after a lag spike (now about 10 frames)\n* Skips re-simulating frames the game already guessed right\n* Keeps your game in step with your opponent's so drift doesn't build into freezes\n* Sounds no longer stutter\n* FPS limiter bugs are fixed\n\n⚠️ For the best results, combine it with GGPO-Inspired Rollback Netcode.",
   "engines": ["fraymakers"],
-  "changes_match": false,
-  "native": ["rollback-improvements", "fps-limiter-fix"]
+  "online_safe": true,
+  "native": ["rollback-improvements", "rollback-resend", "rollback-time-sync", "rollback-audio", "fps-limiter-fix"]
 }
