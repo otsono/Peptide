@@ -32,6 +32,30 @@ pub struct PaletteResult {
     pub preview_meta_json:  String,
     pub collection_guid:    String,
     pub base_map_id:        String,
+    /// the colours of the bigger art (the portrait) that swap apart from the in-match art's, each
+    /// with the key colour its slot is given: `(its colour, the key)`, RGB. the portrait is drawn
+    /// in the keys so the one palette swaps both as the game does
+    pub portrait_keys:      Vec<(u32, u32)>,
+    /// how many of the palette's slots are the in-match art's (the portrait keys come after)
+    pub art_slots:          usize,
+}
+
+/// the portrait slots of the palettes made while recording: each slot's id, and the colour of the
+/// portrait it stands for (RGB). `native_project` keeps them to write an edit back to the right list.
+use std::collections::BTreeMap;
+static PORTRAIT_SLOTS: std::sync::Mutex<Option<BTreeMap<String, u32>>> = std::sync::Mutex::new(None);
+
+/// recording portrait slots until dropped
+pub struct PortraitGuard;
+impl Drop for PortraitGuard {
+    fn drop(&mut self) { if let Ok(mut s) = PORTRAIT_SLOTS.lock() { *s = None; } }
+}
+pub fn record_portrait_slots() -> PortraitGuard {
+    if let Ok(mut s) = PORTRAIT_SLOTS.lock() { *s = Some(BTreeMap::new()); }
+    PortraitGuard
+}
+pub fn take_portrait_slots() -> BTreeMap<String, u32> {
+    PORTRAIT_SLOTS.lock().ok().and_then(|mut s| s.as_mut().map(std::mem::take)).unwrap_or_default()
 }
 
 // ─── SSF2 costume data (from extract_costumes binary output) ────────────────
@@ -41,32 +65,22 @@ pub struct PaletteResult {
 // defining a parallel struct here.
 pub use crate::abc_parser::CostumeData as Ssf2Costume;
 
+/// the fighter a costume table files `char_name`'s costumes under: the name as it is, lower-cased
+/// or without spaces, else the first that starts the other
+pub fn costume_key<'a>(keys: impl Iterator<Item = &'a String> + Clone, char_name: &str) -> Option<String> {
+    let lower = char_name.to_lowercase();
+    let candidates = [lower.clone(), char_name.to_string(), char_name.replace(' ', "").to_lowercase()];
+    candidates.iter().find(|c| keys.clone().any(|k| k == *c)).cloned()
+        .or_else(|| keys.clone().find(|k| { let kl = k.to_lowercase(); kl.starts_with(&lower) || lower.starts_with(&kl) }).cloned())
+}
+
 /// Load costume data for a character from ssf2_costumes.json.
 /// Returns None if the file doesn't exist or the character isn't found.
 pub fn load_ssf2_costumes(json_path: &Path, char_name: &str) -> Option<Vec<Ssf2Costume>> {
     let raw = fs::read_to_string(json_path).ok()?;
     let v: serde_json::Value = serde_json::from_str(&raw).ok()?;
-
-    // Try exact name and common variations (mario, Mario, mario_bro, etc.)
-    let lower = char_name.to_lowercase();
-    let candidates = [
-        lower.clone(),
-        char_name.to_string(),
-        char_name.replace(' ', "").to_lowercase(),
-    ];
-
-    let arr = candidates.iter().find_map(|k| v.get(k).and_then(|x| x.as_array()))
-        // Fuzzy fallback: find any key that starts with or contains char_name
-        .or_else(|| {
-            v.as_object()?.iter().find_map(|(k, val)| {
-                let kl = k.to_lowercase();
-                if kl.starts_with(&lower) || lower.starts_with(&kl) {
-                    val.as_array()
-                } else {
-                    None
-                }
-            })
-        })?;
+    let key = costume_key(v.as_object()?.keys(), char_name)?;
+    let arr = v.get(&key)?.as_array()?;
 
     let costumes = arr.iter().filter_map(|entry| {
         let name = entry.get("name").and_then(|n| n.as_str())?.to_string();
@@ -76,7 +90,10 @@ pub fn load_ssf2_costumes(json_path: &Path, char_name: &str) -> Option<Vec<Ssf2C
             .iter().filter_map(|c| c.as_u64().map(|n| n as u32)).collect();
         if colors.len() != replacements.len() || colors.is_empty() { return None; }
         let team = entry.get("team").and_then(|t| t.as_bool()).unwrap_or(false);
-        Some(Ssf2Costume { name, colors, replacements, team })
+        let list = |k: &str| -> Vec<u32> { entry.get(k).and_then(|a| a.as_array()).map(|a| a.iter().filter_map(|c| c.as_u64().map(|n| n as u32)).collect()).unwrap_or_default() };
+        let (pa_colors, pa_replacements) = (list("pa_colors"), list("pa_replacements"));
+        let (pa_colors, pa_replacements) = if pa_colors.len() == pa_replacements.len() { (pa_colors, pa_replacements) } else { (vec![], vec![]) };
+        Some(Ssf2Costume { name, colors, replacements, team, pa_colors, pa_replacements })
     }).collect::<Vec<_>>();
 
     if costumes.is_empty() { None } else { Some(costumes) }
@@ -109,7 +126,7 @@ fn build_from_ssf2(
     log::info!("palette_gen (ssf2): {} color slots, {} costumes", slot_count, costumes.len());
 
     // Color slot declarations
-    let color_slots: Vec<Value> = base.colors.iter().enumerate().map(|(i, &argb)| {
+    let mut color_slots: Vec<Value> = base.colors.iter().enumerate().map(|(i, &argb)| {
         let slot_id = det_uuid(&format!("{}::palette_color_{}", char_id, i));
         json!({
             "$id": slot_id,
@@ -128,6 +145,29 @@ fn build_from_ssf2(
     let mut maps: Vec<Value> = Vec::new();
     let base_map_id = det_uuid(&format!("{}::palette_map_base", char_id));
 
+    // the portrait's colours that the in-match slots cannot stand for: one the in-match art does
+    // not have, or one some costume swaps differently in the portrait than in the match. each gets
+    // a slot of its own, keyed by a colour a shade off that no slot has.
+    let rgb = |c: u32| c & 0xFF_FFFF;
+    let worn = |c: &Ssf2Costume, art: u32| -> Option<u32> { c.colors.iter().position(|x| rgb(*x) == art).and_then(|i| c.replacements.get(i).copied()) };
+    let pa_worn = |c: &Ssf2Costume, k: usize| -> u32 { c.pa_replacements.get(k).copied().unwrap_or(base.pa_colors[k]) };
+    let mut taken: std::collections::BTreeSet<u32> = base.colors.iter().chain(&base.pa_colors).map(|c| rgb(*c)).collect();
+    let mut portrait: Vec<(usize, u32, u32)> = Vec::new(); // (index in the portrait list, its colour, key)
+    for (k, &pc) in base.pa_colors.iter().enumerate() {
+        let pc = rgb(pc);
+        let apart = !base.colors.iter().any(|c| rgb(*c) == pc)
+            || costumes.iter().any(|c| worn(c, pc).map(rgb) != Some(rgb(pa_worn(c, k))));
+        if !apart || portrait.iter().any(|p| p.1 == pc) { continue }
+        let key = (1..=255u32).flat_map(|d| [pc ^ d, pc ^ (d << 8)]).find(|c| !taken.contains(c)).unwrap_or(pc);
+        taken.insert(key);
+        portrait.push((k, pc, key));
+    }
+    for (n, (_, _, key)) in portrait.iter().enumerate() {
+        let slot_id = det_uuid(&format!("{}::palette_portrait_color_{}", char_id, n));
+        if let Ok(mut s) = PORTRAIT_SLOTS.lock() { if let Some(m) = s.as_mut() { m.insert(slot_id.clone(), portrait[n].1); } }
+        color_slots.push(json!({ "$id": slot_id, "color": argb_to_fm_hex(*key), "name": format!("portrait_{:02}", n), "pluginMetadata": {} }));
+    }
+
     for (ci, costume) in ordered.iter().enumerate() {
         let is_base = costume.name == "Default" || (ci == 0 && ordered.iter().all(|c| c.name != "Default"));
         let map_id = if is_base {
@@ -144,7 +184,10 @@ fn build_from_ssf2(
                 .copied()
                 .unwrap_or(base.colors[i]);
             json!({ "paletteColorId": slot_id, "targetColor": argb_to_fm_hex(target) })
-        }).collect();
+        }).chain(portrait.iter().enumerate().map(|(n, (k, _, _))| {
+            let slot_id = det_uuid(&format!("{}::palette_portrait_color_{}", char_id, n));
+            json!({ "paletteColorId": slot_id, "targetColor": argb_to_fm_hex(pa_worn(costume, *k)) })
+        })).collect();
 
         maps.push(json!({
             "$id": map_id,
@@ -167,7 +210,10 @@ fn build_from_ssf2(
     let mut preview_png = Vec::new();
     preview_img.write_to(&mut std::io::Cursor::new(&mut preview_png), image::ImageFormat::Png)?;
 
-    build_output(char_id, char_name, color_slots, maps, preview_png, &base_map_id)
+    let mut out = build_output(char_id, char_name, color_slots, maps, preview_png, &base_map_id)?;
+    out.portrait_keys = portrait.iter().map(|(_, c, k)| (*c, *k)).collect();
+    out.art_slots = slot_count;
+    Ok(out)
 }
 
 // ─── K-means fallback path ────────────────────────────────────────────────────
@@ -388,7 +434,7 @@ fn build_output(
 
     Ok(PaletteResult {
         palettes_json, palettes_meta_json, preview_png, preview_meta_json,
-        collection_guid, base_map_id: base_map_id.to_string(),
+        collection_guid, base_map_id: base_map_id.to_string(), portrait_keys: Vec::new(), art_slots: usize::MAX,
     })
 }
 
@@ -432,7 +478,7 @@ pub fn generate_palettes_and_remap(
         match serde_json::from_str::<Value>(&result.palettes_json) {
             Ok(v) => {
                 let colors: Vec<u32> = v.get("colors").and_then(|c| c.as_array()).map(|arr| {
-                    arr.iter().filter_map(|e| e.get("color").and_then(|s| s.as_str()))
+                    arr.iter().take(result.art_slots).filter_map(|e| e.get("color").and_then(|s| s.as_str()))
                         .filter_map(&parse_hex).collect()
                 }).unwrap_or_default();
                 let mut chg_count = vec![0usize; colors.len()];

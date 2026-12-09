@@ -1303,17 +1303,50 @@ function musicNow(fallback) {
 
 // ---- camPoint
 // a point the camera keeps in its shot for a while (`addTimedTargetPoint`, the source's units and
-// frames), and the same point let go: the engine's own point for each the source's code gives it
+// frames), and the same point let go. every point given to the engine's camera costs it a little
+// for the rest of the match, so code that asks for a point on every frame carries one on: a point
+// asked for again by the next of the source's frames is the one given before, moved, and kept
+// longer. the engine is given a point for up to CAM_HOLD frames at a time; this keeps the time the
+// source asked for and lets the point go when it runs out
+var CAM_HOLD = 600;
 var camPoints = [];
+var camPointsKept = false;
 function camPoint(c, p, n) {
 	if (c == null || p == null) return;
 	var now = match.getElapsedFrames();
+	camPointsUpkeep();
+	var r = null;
+	for (k in camPoints) if (r == null && k.c == c && k.asked < now && k.asked >= now - 2) r = k;
+	if (r == null) {
+		r = { c: c, p: p, q: Point.create(p.x * SIZE, p.y * SIZE), asked: now, until: now + n * 2, held: 0 };
+		camPoints.push(r);
+	}
+	r.p = p;
+	r.q.x = p.x * SIZE;
+	r.q.y = p.y * SIZE;
+	r.asked = now;
+	r.until = now + n * 2;
+	// (given to the engine again only once its time with it is nearly up)
+	if (r.held <= r.until) {
+		if (r.held > now) c.deleteTimedTargetPoint(r.q);
+		var hold = Std.int(Math.max(CAM_HOLD, n * 2));
+		c.addTimedTargetPoint(r.q, hold);
+		r.held = now + hold;
+	}
+	if (!camPointsKept) {
+		camPointsKept = true;
+		self.addTimer(1, -1, camPointsUpkeep, { persistent: true });
+	}
+}
+// the points whose time is up, let go
+function camPointsUpkeep() {
+	var now = match.getElapsedFrames();
 	var live = [];
-	for (r in camPoints) if (r.until > now) live.push(r);
+	for (r in camPoints) {
+		if (r.until > now) live.push(r);
+		else if (r.held > now) r.c.deleteTimedTargetPoint(r.q);
+	}
 	camPoints = live;
-	var q = Point.create(p.x * SIZE, p.y * SIZE);
-	camPoints.push({ p: p, q: q, until: now + n * 2 });
-	c.addTimedTargetPoint(q, n * 2);
 }
 function camPointGone(c, p) {
 	for (r in camPoints) if (r.p == p) { c.deleteTimedTargetPoint(r.q); camPoints.remove(r); break; }
@@ -1705,8 +1738,12 @@ function argb(c) {
 // a final smash cutscene (`triggerFSCutscene`): its clip, an object of the fighter's, holds itself
 // over the screen at its bottom centre (`__screenPinned`, its own update) until it ends itself or is
 // ended. which one plays is kept on the fighter, so any of its objects can start it, ask after it or
-// end it
-function fsFighter() { var o = self.getRootOwner(); return o != null ? o : self; }
+// end it. a stage has no owner and keeps it on itself
+function fsFighter() {
+	if (self == stage) return self;
+	var o = self.getRootOwner();
+	return o != null ? o : self;
+}
 function fsCutsceneStart(e) {
 	if (e == null) return;
 	// (it plays until its own code ends it, not for an object's usual life)

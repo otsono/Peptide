@@ -158,8 +158,6 @@ const LAUNCH_CONTENT: &str = "@@launch:content";    // installed custom stages +
 const STAGE_OPEN: &str = "@@stage:open";           // pick a stage .fraytools + recreate it for the parallax preview
 const TRAIL_OPEN: &str = "@@trail:open";           // pick a character .fraytools + read its trails for the trail viewer
 const TRAIL_RELOAD_PREFIX: &str = "@@trail:reload:"; // @@trail:reload:<json{project}> — read the open project again
-const TRAIL_ENGINE_STOP: &str = "@@trail:engine:stop"; // end the game kept for the trail viewer's renders
-const TRAIL_ENGINE_PREFIX: &str = "@@trail:engine:"; // @@trail:engine:<json{project, entry, first, last}> — the game draws that trail's move
 const TRAIL_SAVE_PREFIX: &str = "@@trail:save:";   // @@trail:save:<json{project, batch|file,text|old,new|add, export?}> — write edits (and pack, for an export), then read again
 const TRAIL_PLACE_PREFIX: &str = "@@trail:place:"; // @@trail:place:<json{project, paths, at}> — pictures of the library to put on the timeline
 const TRAIL_FILE_PREFIX: &str = "@@trail:file:";   // @@trail:file:<json{project, path}> — one file of the library, to show
@@ -710,7 +708,7 @@ pub fn launch() -> std::io::Result<()> {
                 #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
                 crate::game_view::hide();
                 crate::trail_engine::live_pause(false);
-                crate::trail_engine::stop();
+                crate::trail_engine::live_stop();
                 panes.clear();
                 if let Some(mut c) = cleanup.lock().ok().and_then(|mut g| g.take()) {
                     c.dispose();
@@ -722,7 +720,7 @@ pub fn launch() -> std::io::Result<()> {
                 #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
                 crate::game_view::hide();
                 crate::trail_engine::live_pause(false);
-                crate::trail_engine::stop();
+                crate::trail_engine::live_stop();
                 panes.clear();
                 if let Some(mut c) = cleanup.lock().ok().and_then(|mut g| g.take()) {
                     c.dispose();

@@ -19,7 +19,7 @@ package {
 			}
 			for each (var mode:String in modes) {
 				self.frame = 0;
-				var exports:Object = { trails: [{ move: "swing", mode: mode }] };
+				var exports:Object = { trails: [{ move: "swing", mode: mode, frontBox: "CUSTOMB" }] };
 				var logged:Array = [];
 				exports.trailSettings = TrailController.settingsList(exports, function(a:String):Boolean { return a == "swing"; }, function(l:String):void { logged.push(l); });
 				var owner:Object = {
@@ -28,7 +28,7 @@ package {
 					getAnimation: function():String { return "swing"; }, getHitstop: function():int { return 0; },
 					getCurrentFrame: function():int { return self.frame; }, getTotalFrames: function():int { return 30; },
 					getCollisionBoxes: function(t:String):Array {
-						if (t != TrailController.FRONT_BOX || !self.moving) { return []; }
+						if (t != "CUSTOMB" || !self.moving) { return []; }
 						return [{ x: 10 + self.frame * 1.7, y: -40 - self.frame * 0.9, width: 70, height: 12, rotation: -60 + self.frame * 17.3, pivotX: 0, pivotY: 6 }];
 					},
 					getEcbHeadY: function():Number { return -80; }, isFacingRight: function():Boolean { return self.frame < 6; },

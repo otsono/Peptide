@@ -267,35 +267,6 @@ pub(super) fn open_trail_view(proxy: &EventLoopProxy<Ev>) {
     let _ = proxy.send_event(Ev::Js(js));
 }
 
-/// The trail viewer's Game button: the game draws one listed move frame by frame on a blank
-/// stage (`trail_engine`) and the frames go to the page as pictures. One at a time: a second
-/// ask while one runs is turned away, since both would drive the same game.
-pub(super) fn engine_trail_view(json: &str, proxy: &EventLoopProxy<Ev>) {
-    use base64::Engine;
-    static BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    let req: serde_json::Value = serde_json::from_str(json).unwrap_or(serde_json::Value::Null);
-    let name = req["move"].as_str().unwrap_or("").to_string();
-    let filed = req["as"].as_str().unwrap_or(&name).to_string();        // (what the page files the frames under: the name it knows the animation by)
-    let entry = js_str(&filed);
-    let fail = |e: String| { let _ = proxy.send_event(Ev::Js(format!("window.onTrailEngineError && onTrailEngineError({entry}, {})", js_str(&e)))); };
-    let Some(project) = req["project"].as_str().map(std::path::PathBuf::from) else { return fail("no project is open".into()) };
-    if BUSY.swap(true, std::sync::atomic::Ordering::SeqCst) { return fail("the game is still drawing the last one asked for".into()); }
-    let (first, last) = (req["first"].as_u64().unwrap_or(1) as usize, req["last"].as_u64().unwrap_or(u64::MAX) as usize);
-    let mut note = |n: &str| { let _ = proxy.send_event(Ev::Js(format!("window.onTrailEngineNote && onTrailEngineNote({entry}, {})", js_str(n)))); };
-    let after = req["after"].as_u64().unwrap_or(0) as usize;
-    let result = crate::trail_engine::render(&project, &name, first, last, after, &req["edits"], &mut note);
-    BUSY.store(false, std::sync::atomic::Ordering::SeqCst);
-    match result {
-        Ok(r) => {
-            let frames: Vec<serde_json::Value> = r.frames.iter().map(|f| serde_json::json!({ "frame": f.frame, "foot": [f.foot.0, f.foot.1],
-                "png": format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(&f.png)) })).collect();
-            let js = serde_json::json!({ "move": filed, "frames": frames, "notes": r.notes }).to_string();
-            let _ = proxy.send_event(Ev::Js(format!("window.onTrailEngine && onTrailEngine({js})")));
-        }
-        Err(e) => fail(e),
-    }
-}
-
 /// The trail viewer's Save and Reload: write the edit the page sent into the open project (Save
 /// only), then read the project again so the page shows what the files now say.
 /// A change to the library's own files from the editor (`trail_view::library_op`), then the
@@ -436,9 +407,15 @@ pub(super) fn edit_trail_view(json: &str, save: bool, proxy: &EventLoopProxy<Ev>
     let mut exported = "null".to_string();
     if req["export"].as_bool() == Some(true) && ssf2 {
         let said = match crate::native_project::export_ssf(&project) {
-            Ok((at, built)) => format!("exported {}{}{}{}", at.display(),
+            Ok((at, built)) => format!("exported {}{}{}{}{}{}{}{}{}{}", at.display(),
                 if built.played.is_empty() { String::new() } else { format!(", {} nested clip(s) set to play or blend as set", built.played.len()) },
                 if built.code.is_empty() { String::new() } else { format!(", its own code: {}", built.code.join(", ")) },
+                if built.boxes.is_empty() { String::new() } else { format!(", {} box(es) put back", built.boxes.len()) },
+                if built.boxes_not.is_empty() { String::new() } else { format!(" ({} box edit(s) the package has no place for: {})", built.boxes_not.len(), built.boxes_not.join(", ")) },
+                match &built.costumes { Some(t) => format!(", {} colour(s) put in the costume table beside it ({})", built.colours.len(), t.file_name().and_then(|n| n.to_str()).unwrap_or("")), None => String::new() },
+                if built.colours_not.is_empty() { String::new() } else { format!(" ({} colour edit(s) the costume table has no place for: {})", built.colours_not.len(), built.colours_not.join(", ")) },
+                if built.media.is_empty() { String::new() } else { format!(", {} picture(s) and sound(s) put in", built.media.len()) },
+                if built.media_not.is_empty() { String::new() } else { format!(" ({} not written: {})", built.media_not.len(), built.media_not.join(", ")) },
                 if built.written.not_written.is_empty() { String::new() } else { format!(" ({} change(s) the package has no value of its own for: {})", built.written.not_written.len(), built.written.not_written.join(", ")) }),
             Err(e) => return fail(format!("export: {e}")),
         };
@@ -526,12 +503,16 @@ pub(super) fn live_play_over_socket(stream: &mut TcpStream, id: &str, animation:
                 send_raw(stream, &wire)?;
             }
         }
-        thread::sleep(Duration::from_millis(150));
-        let deadline = std::time::Instant::now() + Duration::from_secs(15);
+        // (asked again each frame of the game's own clock, for up to 15 seconds of its frames)
+        let mut frames = 0;
         loop {
             match eval_top(stream, "match != null && match.getCharacters().length > 0 ? 1 : 0") {
                 Ok(v) if v == "1" => break,
-                _ if std::time::Instant::now() < deadline => thread::sleep(Duration::from_millis(80)),
+                _ if frames < 900 => {
+                    let ran = crate::session::frame_wait(1, Duration::from_secs(2));
+                    if ran == 0 { return Err("the game stopped while the fighter came back".into()); }
+                    frames += ran;
+                }
                 _ => return Err("timed out waiting for respawn".into()),
             }
         }
@@ -540,7 +521,7 @@ pub(super) fn live_play_over_socket(stream: &mut TcpStream, id: &str, animation:
     let (form, plain) = match animation.split_once("__") { Some((f, a)) => (Some(f), a), None => (None, animation) };
     if let Some(form) = form {
         eval_p0(stream, &format!("if (self.exports.__formSwitch != null) {{ self.exports.__formSwitch(\"{form}\", null, null); }} 1"))?;
-        thread::sleep(Duration::from_millis(350));
+        crate::session::frame_wait(20, Duration::from_secs(5));
     }
     let upper = plain.to_uppercase();
     let mut names = vec![upper.clone(), upper.trim_end_matches(|c: char| c.is_ascii_digit()).to_string()];

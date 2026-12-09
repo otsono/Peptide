@@ -30,7 +30,7 @@ their packages itself. see [`README.md`](README.md) for the pitch.
 
 - **the editor is a general-purpose Fraymakers project editor, not a converter viewer.** it opens any
   `.fraytools` project: hand-made ones, other tools' ones, ones started from scratch. so editor
-  code (`peptide_ui.html`, `trail_view.rs`, `native_project.rs`) never assumes a project carries
+  code (`src/ui/`, `src/trail_view/`, `native_project.rs`) never assumes a project carries
   what the converter writes: no `ownResource` or other helpers from converted scripts, no
   converter prefixes or naming, no converter tags or `.meta` fields, no SSF2 ids. a feature built
   on something only some projects have (the trail kit) shows where the project has it and is

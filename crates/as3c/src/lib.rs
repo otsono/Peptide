@@ -11,9 +11,11 @@ mod code;
 mod gen;
 mod pool;
 mod transplant;
+mod narrow;
 
 pub use gen::Source;
 pub use transplant::{compile_into, into_package, Changed};
+pub use narrow::{changed_members, Narrowed};
 
 /// compiles the sources into one ABC block. the errors name file, line and column.
 pub fn compile(sources: &[Source]) -> Result<ssf2_converter::abc_codec::Abc, Vec<String>> {
