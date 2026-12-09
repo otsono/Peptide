@@ -450,8 +450,8 @@ struct Fraymakers;
 struct Ssf2;
 
 /// the game a name from the page stands for.
-fn live_game(name: &str) -> Box<dyn LiveGame> {
-    match name { "ssf2" => Box::new(Ssf2), _ => Box::new(Fraymakers) }
+fn live_game(native: crate::native_project::Native) -> Box<dyn LiveGame> {
+    match native { crate::native_project::Native::Ssf2 => Box::new(Ssf2), crate::native_project::Native::Fraymakers => Box::new(Fraymakers) }
 }
 
 impl LiveGame for Fraymakers {
@@ -574,20 +574,15 @@ impl LiveGame for Ssf2 {
     fn cast(&self, home: &str, full: &str) -> (String, String) {
         match full.split_once("__") { Some((form, rest)) if !form.is_empty() => (form.to_string(), rest.to_string()), _ => (home.to_string(), full.to_string()) }
     }
-    // a project native to SSF2 plays as its own package, in the slot of the game's copy of that fighter
+    // the project plays as its own package, in the slot of the game's copy of that fighter
     fn prepare(&self, project: &Path, dir: &Path, note: &mut dyn FnMut(&str)) -> Result<String, String> {
         let project_dir = project.parent().ok_or("the project has no folder")?;
-        let swap = dir.join("swap");
-        if crate::native_project::native_of(project_dir) == crate::native_project::Native::Ssf2 {
-            note("building the package");
-            let built = crate::native_project::for_ssf2(project).map_err(|e| format!("building the package: {e:#}"))?;
-            let fighters = crate::native_project::fighters_of(project_dir);
-            let said = crate::ssf2::live_swap(&built.path, built.costumes.as_deref(), &fighters, dir).map_err(|e| format!("{e:#}"))?;
-            std::fs::write(&swap, said).map_err(|e| e.to_string())?;
-            std::fs::write(dir.join("fighters"), fighters.join("\n")).map_err(|e| e.to_string())?;
-        } else {
-            let _ = std::fs::remove_file(&swap);
-        }
+        note("building the package");
+        let built = crate::native_project::for_ssf2(project).map_err(|e| format!("building the package: {e:#}"))?;
+        let fighters = crate::native_project::fighters_of(project_dir);
+        let said = crate::ssf2::live_swap(&built.path, built.costumes.as_deref(), &fighters, dir).map_err(|e| format!("{e:#}"))?;
+        std::fs::write(dir.join("swap"), said).map_err(|e| e.to_string())?;
+        std::fs::write(dir.join("fighters"), fighters.join("\n")).map_err(|e| e.to_string())?;
         Ok("finaldestination".to_string())
     }
     fn env(&self, dir: &Path) -> Vec<(&'static str, std::ffi::OsString)> {
@@ -732,16 +727,16 @@ fn game_up(g: &dyn LiveGame, project: &Path, project_dir: &Path, fighter: &str, 
     Ok(link)
 }
 
-/// the open animation played for real, over and over, in one of the two games: the project as it
-/// is on disk (in SSF2, the fighter it was converted from), with the game's physics on a stage of
+/// the open animation played for real, over and over, in the game the project is native to: the
+/// project as it is on disk, with the game's physics on a stage of
 /// its own and a second fighter stood in front to be hit. the game is left running the loop until
 /// `live_stop` (or another `live_start`).
-pub fn live_start(project: &Path, move_name: &str, game: &str, note: &mut dyn FnMut(&str), said: Box<dyn Fn(&str, &str) + Send>) -> Result<String, String> {
+pub fn live_start(project: &Path, move_name: &str, note: &mut dyn FnMut(&str), said: Box<dyn Fn(&str, &str) + Send>) -> Result<String, String> {
     use std::sync::atomic::Ordering;
-    let g = live_game(game);
     live_pause(false);
     let project = std::fs::canonicalize(project).map_err(|e| format!("{}: {e}", project.display()))?;
     let project_dir = project.parent().ok_or("the project has no folder")?.to_path_buf();
+    let g = live_game(crate::native_project::native_of(&project_dir));
     let view = project_view(&project, &project_dir, move_name)?;
     let full = view["moves"][move_name]["name"].as_str().unwrap_or(move_name).to_string();
     let total = view["moves"][move_name]["total"].as_u64().unwrap_or(0) as usize;

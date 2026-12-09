@@ -10,7 +10,7 @@
   "description": "counts the hits each fighter takes",
   "needs_peptide": "0.10.0",
   "engines": ["fraymakers", "ssf2"],
-  "changes_match": false,
+  "online_safe": true,
   "scripts": ["main.hsx"],
   // what it adds to Peptide itself: `hitcount` typed at the debugger, and a panel in the app
   // that shows the count every time a hit lands

@@ -21,7 +21,7 @@ subset of Haxe), and the same script runs on Fraymakers and on SSF2.
   "category": "Training",
   "description": "counts the hits each fighter takes",
   "engines": ["fraymakers", "ssf2"],
-  "changes_match": false,
+  "online_safe": true,
   "scripts": ["main.hsx"],
   "images": ["marker.png"],
   "sounds": ["blip.wav"],
@@ -40,7 +40,7 @@ subset of Haxe), and the same script runs on Fraymakers and on SSF2.
 | markdown in `description` | `**bold**`, `*italic*`, `` `code` ``, `\n` for a new line, and a line that starts `> [!WARNING]` is drawn in red on a line of its own. nothing else is read as markdown |
 | `version` | three numbers, like `1.2.0`. Peptide offers an update when the listed one is newer |
 | `engines` | the games it runs on: `"fraymakers"`, `"ssf2"` or both |
-| `changes_match` | `true` if it changes what a match computes. while one is on, Peptide switches Fraymakers' online matchmaking off (its entry in the online menu is greyed out and does nothing), because a match it changed would fall out of step with a stranger's. lobbies are left alone: everyone in one needs the same injection |
+| `online_safe` | whether it can be on in an online match against someone who does not have it. `true`: yes. `"fallback"`: yes, and it only does its work when every player has it (it falls back to the plain game otherwise). `false`: no, it changes what a match computes, so every player needs it: while one is on, Peptide switches Fraymakers' online matchmaking off (its entry in the online menu is greyed out and does nothing). lobbies are left alone. a `false` one also sets `changes_match` to `true`, the older field Peptide 0.11.0 and before read. left out, it counts as `false` |
 | `needs_peptide` | the oldest Peptide it runs on, like `"0.10.0"`, if it uses something newer than its first version. an older Peptide says so instead of installing it. leave it out if unsure |
 | `scripts` | the files that run in the game, in order |
 | `images` | PNG files of the folder that the scripts draw (see [pictures](#pictures)) |
@@ -89,6 +89,8 @@ Peptide.addEventListener(PeptideEvent.HIT_RECEIVED, function(event) {
 | `Peptide.removeEventListener(type, func)` | stop. with `null` for `func`, every listener of that type |
 | `Peptide.hasEventListener(type, func)` | whether one is listening. `func` may be `null` |
 | `Peptide.dispatchEvent(type, data)` | tell other scripts something of your own. `type` is any text |
+| `Peptide.addTimer(interval, repeats, func)` | call `func()` every `interval` ticks, `repeats` times, `0` for ever. gives back an id |
+| `Peptide.removeTimer(id)` | stop one |
 
 an event has a `type` and a `data`:
 
@@ -104,6 +106,10 @@ an event has a `type` and a `data`:
 | `INPUT_UPDATED` | a fighter's controls are read | `self` | both |
 | `FRAME_START` | a drawn frame begins, before the game runs | `elapsed` (seconds since the frame before; Fraymakers only) | both |
 | `FRAME_END` | the game has run and the frame is about to be shown | `elapsed` (Fraymakers only) | both |
+| `PLAYERS_WITHOUT_ACKS` | another player online turns out to send no acks, so the ggpo-inspired netcode falls back for them. once per player | how many such players | Fraymakers |
+
+the game runs a hook only while some script listens to its event, so listen to a per-tick event
+only while it is needed. a timer (`Peptide.addTimer`) listens to ticks only while it runs.
 
 these are Peptide's own listeners, not the match's. one that only reads changes nothing the
 match computes, so it is safe online. a listener that throws is reported and does not stop the game.
@@ -126,7 +132,7 @@ these calls work on a fighter on both games:
 | `getTeam()` | its team |
 
 on Fraymakers a fighter also answers the rest of the public Fraymakers scripting API. on SSF2
-only the names above are sure to be there. setting anything changes the match: say so in the manifest.
+only the names above are sure to be there. setting anything makes it not safe online: say so in the manifest (`"online_safe": false`).
 
 ## the game's loop
 
@@ -141,6 +147,7 @@ and `Peptide.sinceTick()` is always 1.
 | `Peptide.getTickCount()` | ticks the match has run, or `null` with no match |
 | `Peptide.sinceTick()` | how far the clock is from the latest tick toward the next, 0 to 1 |
 | `Peptide.getCameraView()` | what the camera moves: it has `x`, `y`, `scaleX` and `scaleY`. `null` with no match |
+| `Peptide.getScreenWidth()` | how wide the screen `draw.screen...` draws on is |
 
 moving the camera's view, or anything else on screen, between ticks is drawing, not playing:
 put it back at `FRAME_START`, before the game reads it again.
@@ -258,7 +265,7 @@ class Mine extends some.game.Thing {
 - a class of one game is not a class of the other, so an override goes inside `#if`.
 - an override costs a few microseconds a call. fine for a function called a few times a tick,
   too slow for one called for every object.
-- one that only calls `super` changes nothing. one that does more changes the match: say so in
+- one that only calls `super` changes nothing. one that does more is not safe online: say so in
   the manifest.
 
 `import some.game.Thing;` at the top of a script gives it one of the game's classes under its

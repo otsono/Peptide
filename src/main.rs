@@ -222,17 +222,16 @@ fn main() -> anyhow::Result<()> {
             return Ok(());
         }
         Some("trail-live-start") => {
-            // `peptide trail-live-start <project.fraytools> <animation> [--game ssf2]`: the editor's Live, started as the
-            // app starts it (the project built and put in the kept game); the game stays up for `trail-live` and `tell`
+            // `peptide trail-live-start <project.fraytools> <animation>`: the editor's Live, started as the app starts it
+            // (the project built and put in the kept game of the one it is native to); the game stays up for `trail-live` and `tell`
             match (args.get(2), args.get(3)) {
                 (Some(project), Some(animation)) => {
-                    let game = args.iter().position(|a| a == "--game").and_then(|i| args.get(i + 1)).map_or("fraymakers", |g| g.as_str());
-                    match trail_engine::live_start(std::path::Path::new(project), animation, game, &mut |n| eprintln!("trail-live-start: {n}"), Box::new(|_, _| {})) {
+                    match trail_engine::live_start(std::path::Path::new(project), animation, &mut |n| eprintln!("trail-live-start: {n}"), Box::new(|_, _| {})) {
                         Ok(at) => { trail_engine::live_stop(); println!("live at {at}") }
                         Err(e) => eprintln!("trail-live-start: {e}"),
                     }
                 }
-                _ => eprintln!("usage: peptide trail-live-start <project.fraytools> <animation> [--game ssf2]"),
+                _ => eprintln!("usage: peptide trail-live-start <project.fraytools> <animation>"),
             }
             return Ok(());
         }
@@ -6373,11 +6372,11 @@ fn connect_edit(
             left_out.push(format!("drawing between ticks does not fit this build of the game ({e})"));
         }
     }
-    // an injection that changes the match keeps the game out of matchmaking: a match it had
+    // an injection that is not safe online keeps the game out of matchmaking: a match it had
     // changed would fall out of step with a stranger's, who does not have it
-    if native(injections::native_parts::NO_MATCHMAKING) || injections::native_parts::changes_the_match("fraymakers") {
+    if native(injections::native_parts::NO_MATCHMAKING) || injections::native_parts::not_safe_online("fraymakers") {
         match inject_no_matchmaking(code) {
-            Ok(()) => eprintln!("connect_edit: matchmaking is switched off (an injection changes the match)"),
+            Ok(()) => eprintln!("connect_edit: matchmaking is switched off (an injection is not safe online)"),
             Err(e) => {
                 eprintln!("inject_no_matchmaking: skipped ({e})");
                 left_out.push(format!("matchmaking could not be switched off on this build of the game ({e})"));
@@ -6394,16 +6393,54 @@ fn connect_edit(
             }
         }
     }
-    // every packet repeats more earlier frames
-    if native(injections::native_parts::ROLLBACK_PACKET_HISTORY) {
+    // lost inputs are asked for sooner
+    if native(injections::native_parts::ROLLBACK_RESEND) {
         let (functions, ints) = (code.functions.clone(), code.ints.len());
-        match inject_rollback_packet_history(code) {
-            Ok(()) => eprintln!("connect_edit: every packet repeats more earlier frames"),
+        match inject_rollback_resend_part(code) {
+            Ok((ticks, again)) => eprintln!("connect_edit: lost inputs are asked for after {ticks} ticks (again every {again})"),
             Err(e) => {
                 code.functions = functions;
                 code.ints.truncate(ints);
-                eprintln!("inject_rollback_packet_history: skipped ({e})");
-                left_out.push(format!("bigger rollback packets do not fit this build of the game ({e})"));
+                eprintln!("inject_rollback_resend: skipped ({e})");
+                left_out.push(format!("asking sooner for lost inputs does not fit this build of the game ({e})"));
+            }
+        }
+    }
+    // packets sized by what the other players say they have
+    if native(injections::native_parts::ROLLBACK_ACKS) {
+        let (functions, ints, strings, types) = (code.functions.clone(), code.ints.len(), code.strings.len(), code.types.clone());
+        match inject_rollback_acks(code, Some(g_interp)) {
+            Ok(()) => eprintln!("connect_edit: packets are sized by what the other players say they have"),
+            Err(e) => {
+                code.functions = functions;
+                code.ints.truncate(ints);
+                code.strings.truncate(strings);
+                code.types = types;
+                eprintln!("inject_rollback_acks: skipped ({e})");
+                left_out.push(format!("acknowledged packets do not fit this build of the game ({e})"));
+            }
+        }
+    }
+    // the match keeps in step on every tick
+    if native(injections::native_parts::ROLLBACK_TIME_SYNC) {
+        match inject_rollback_time_sync(code) {
+            Ok(()) => eprintln!("connect_edit: the match keeps in step on every tick"),
+            Err(e) => {
+                eprintln!("inject_rollback_time_sync: skipped ({e})");
+                left_out.push(format!("keeping in step does not fit this build of the game ({e})"));
+            }
+        }
+    }
+    // sounds carry on through a rollback
+    if native(injections::native_parts::ROLLBACK_AUDIO) {
+        let (functions, globals) = (code.functions.clone(), code.globals.len());
+        match inject_rollback_audio(code) {
+            Ok(()) => eprintln!("connect_edit: sounds carry on through a rollback"),
+            Err(e) => {
+                code.functions = functions;
+                code.globals.truncate(globals);
+                eprintln!("inject_rollback_audio: skipped ({e})");
+                left_out.push(format!("sounds carrying on through a rollback does not fit this build of the game ({e})"));
             }
         }
     }
@@ -6895,18 +6932,26 @@ fn insert_blocks(f: &mut hlbc::types::Function, mut blocks: Vec<(usize, Vec<Opco
 }
 
 /// The hook points `hooks.jsonc` lists for this engine: at each, one call hands the hook's name,
-/// the object and the function's first arguments to the script function `__emit`, which
-/// commands.hsx sets only while some script is listening (`on`). With no interpreter yet, or
-/// nobody listening, a hook point is a few reads and a jump. A script that throws is caught
+/// the object and the function's first arguments to the script function `__emit`. A hook point
+/// only calls it while some script listens to that hook: commands.hsx keeps the names listened
+/// to in `__listening`, as `|NAME|NAME|`. With no interpreter yet, or nobody listening to this
+/// hook, a hook point is a lookup, a search of that short text and a jump. A script that throws is caught
 /// here, so a listener cannot take the game down with it.
 fn inject_hooks(code: &mut Bytecode, g_interp: usize) -> anyhow::Result<(usize, Vec<String>)> {
     use crate::asm::Asm;
-    use hlbc::types::{RefField, RefFun, RefGlobal};
+    use hlbc::types::{RefField, RefFun, RefGlobal, RefInt};
     let rows = injections::hook_rows("fraymakers").map_err(|e| anyhow::anyhow!("{e}"))?;
     let (t_dyn, t_interp) = (ty::dynamic(), ty::interp());
     let (vars_f, vars_t) = field_and_type(code, "hscript.Interp", "variables")?;
     let vars_get = require_fn(code, "get", Some("haxe.ds.StringMap"))?;
     let emit_name = RefGlobal(add_string_const(code, "__emit"));
+    let listening_name = RefGlobal(add_string_const(code, "__listening"));
+    let index_of = require_fn(code, "indexOf", Some("String"))?;
+    // indexOf's last argument, where to start, is an Int that may be null
+    let maybe_int = function_index_by_findex(code, index_of)
+        .and_then(|fi| code.types[code.functions[fi].t.0].get_type_fun().and_then(|tf| tf.args.get(2)).map(|a| a.0))
+        .ok_or_else(|| anyhow::anyhow!("String.indexOf has no start argument"))?;
+    let zero_i = add_int(code, 0);
     let mut placed = 0;
     let mut missing = Vec::new();
     for row in &rows {
@@ -6921,6 +6966,7 @@ fn inject_hooks(code: &mut Bytecode, g_interp: usize) -> anyhow::Result<(usize, 
         };
         let have = fn_sig(code, fx).map(|s| s.args.len()).unwrap_or(1);
         let hook_name = RefGlobal(add_string_const(code, name));
+        let hook_needle = RefGlobal(add_string_const(code, &format!("|{name}|")));
         let plain: Vec<bool> = code.functions[fi].regs.iter().take(3).map(|r| {
             use hlbc::types::Type;
             matches!(code.types[r.0], Type::UI8 | Type::UI16 | Type::I32 | Type::I64 | Type::F32 | Type::F64 | Type::Bool)
@@ -6947,11 +6993,22 @@ fn inject_hooks(code: &mut Bytecode, g_interp: usize) -> anyhow::Result<(usize, 
             let (interp, vars, key, emit, exc, out) = (a.reg(t_interp), a.reg(vars_t), a.reg(ty::string()), a.reg(t_dyn),
                 a.reg(t_dyn), a.reg(t_dyn));
             let args: Vec<Reg> = (0..3).map(|_| a.reg(t_dyn)).collect();
+            let (listening, from, at, zero) = (a.reg(ty::string()), a.reg(maybe_int), a.reg(ty::int()), a.reg(ty::int()));
             let (skip, caught) = (a.label(), a.label());
             a.op(Opcode::GetGlobal { dst: interp, global: RefGlobal(g_interp) });
             a.jnull(interp, skip);
             a.op(Opcode::Field { dst: vars, obj: interp, field: RefField(vars_f) });
             a.jnull(vars, skip);
+            // is anyone listening to this hook: "|NAME|" in __listening
+            a.op(Opcode::GetGlobal { dst: key, global: listening_name });
+            a.op(Opcode::Call2 { dst: emit, fun: RefFun(vars_get), arg0: vars, arg1: key });
+            a.jnull(emit, skip);
+            a.op(Opcode::SafeCast { dst: listening, src: emit });
+            a.op(Opcode::GetGlobal { dst: key, global: hook_needle });
+            a.op(Opcode::Null { dst: from });
+            a.op(Opcode::Call3 { dst: at, fun: RefFun(index_of), arg0: listening, arg1: key, arg2: from });
+            a.op(Opcode::Int { dst: zero, ptr: RefInt(zero_i) });
+            a.jslt(at, zero, skip);
             a.op(Opcode::GetGlobal { dst: key, global: emit_name });
             a.op(Opcode::Call2 { dst: emit, fun: RefFun(vars_get), arg0: vars, arg1: key });
             a.jnull(emit, skip);
@@ -7104,10 +7161,13 @@ fn report_injection_fit(code: &Bytecode, game_file: &str) -> anyhow::Result<()> 
         scratch.globals.push(hlbc::types::RefType(ty::int()));
         inject_smooth_motion(scratch, scratch.globals.len() - 1, 0)
     };
-    let parts: [(&str, Part); 5] = [
+    let parts: [(&str, Part); 8] = [
         (injections::native_parts::NO_MATCHMAKING, inject_no_matchmaking),
+        (injections::native_parts::ROLLBACK_AUDIO, inject_rollback_audio),
         (injections::native_parts::ROLLBACK_IMPROVEMENTS, inject_rollback_improvements),
-        (injections::native_parts::ROLLBACK_PACKET_HISTORY, inject_rollback_packet_history),
+        (injections::native_parts::ROLLBACK_RESEND, |scratch| inject_rollback_resend_part(scratch).map(|_| ())),
+        (injections::native_parts::ROLLBACK_ACKS, |scratch| inject_rollback_acks(scratch, None)),
+        (injections::native_parts::ROLLBACK_TIME_SYNC, inject_rollback_time_sync),
         (injections::native_parts::DRAW_OBJECTS_BETWEEN_TICKS, objects),
         (injections::native_parts::FPS_LIMITER_FIX, inject_fps_limiter_fix),
     ];
@@ -7906,29 +7966,13 @@ fn insert_ops_at(f: &mut hlbc::types::Function, at: usize, ops: Vec<Opcode>) -> 
     Ok(())
 }
 
-/// Rollback improvements: changes to how a match that rolls back behaves on THIS machine.
-/// Opt-in (`PEPTIDE_ROLLBACK_IMPROVEMENTS=1` at patch time, which `peptide session --rollback`
-/// and the launch screen's checkbox set). Off, the patch is byte for byte what it was.
-///
-/// Everything in here has to leave the simulation alone: the same inputs must give the same
-/// state as an unpatched game, or a match against one desyncs. What is in it today:
-///
-/// - **sounds carry on through a rollback.** A sound that began on a frame the match has to
-///   replay is stopped and begun again by the replay. Unpatched, it begins again from its start,
-///   so one sound can be heard starting over several times. Patched, the replayed sound is put
-///   where it would be had it never stopped. Sound only: nothing the match computes reads it.
-///
-/// - **a right guess is not replayed** (`inject_rollback_skip_replay`). This one changes WHEN
-///   the simulation runs; the online match's rollback is a separate copy of the local one's.
-/// - **injected controls are remembered per frame** (`inject_rollback_input_memory`), so a
-///   session's own inputs replay as real ones do.
-/// - **lost inputs are asked for sooner online** (`inject_rollback_resend`). It changes when
-///   inputs are asked for, not what a frame is simulated with. Packets that repeat more frames
-///   are their own part (`inject_rollback_packet_history`).
-///
-/// It applies to an online match and to the local one that rolls back the same way
-/// (`netcode = 3`). The engine-side detail is in docs/ENGINE_INTERNALS.local.md.
-fn inject_rollback_improvements(code: &mut Bytecode) -> anyhow::Result<()> {
+/// Sounds carry on through a rollback. A sound that began on a frame the match has to replay is
+/// stopped and begun again by the replay. Unpatched, it begins again from its start, so one
+/// sound can be heard starting over several times. Patched, the replayed sound is put where it
+/// would be had it never stopped. Sound only: nothing the match computes reads it, so it is
+/// safe against a player without it. Applies to the online match and the local one that rolls
+/// back the same way.
+fn inject_rollback_audio(code: &mut Bytecode) -> anyhow::Result<()> {
     // two maps for every match class: when each sound started, and the sounds a rollback stopped
     let map_t = require_type(code, "haxe.ds.StringMap")?;
     code.globals.push(hlbc::types::RefType(map_t));
@@ -7938,13 +7982,30 @@ fn inject_rollback_improvements(code: &mut Bytecode) -> anyhow::Result<()> {
     for class in ["pxf.core.RollbackNetworkMatch", "pxf.core.SimulatedRollbackNetworkMatch"] {
         match inject_rollback_audio_resume(code, class, g_start, g_stopped) {
             Ok(()) => done += 1,
-            Err(e) => eprintln!("inject_rollback_improvements: audio resume skipped for {class} ({e})"),
+            Err(e) => eprintln!("inject_rollback_audio: skipped for {class} ({e})"),
         }
     }
     if done == 0 {
         anyhow::bail!("nothing could be patched");
     }
-    eprintln!("connect_edit: rollback improvements on (sounds carry on through a rollback)");
+    Ok(())
+}
+
+/// Rollback improvements: changes to how a match that rolls back behaves on THIS machine.
+/// Opt-in (`PEPTIDE_ROLLBACK_IMPROVEMENTS=1` at patch time, which `peptide session --rollback`
+/// and the launch screen's checkbox set). Off, the patch is byte for byte what it was.
+///
+/// Everything in here has to leave the simulation alone: the same inputs must give the same
+/// state as an unpatched game, or a match against one desyncs. What is in it today:
+///
+/// - **a right guess is not replayed** (`inject_rollback_skip_replay`). This one changes WHEN
+///   the simulation runs; the online match's rollback is a separate copy of the local one's.
+/// - **injected controls are remembered per frame** (`inject_rollback_input_memory`), so a
+///   session's own inputs replay as real ones do.
+///
+/// It applies to an online match and to the local one that rolls back the same way
+/// (`netcode = 3`). The engine-side detail is in docs/ENGINE_INTERNALS.local.md.
+fn inject_rollback_improvements(code: &mut Bytecode) -> anyhow::Result<()> {
     // a table of what each frame was simulated with, shared by the changes below
     let tab_t = require_type(code, "haxe.ds.IntMap")?;
     code.globals.push(hlbc::types::RefType(tab_t));
@@ -7954,20 +8015,6 @@ fn inject_rollback_improvements(code: &mut Bytecode) -> anyhow::Result<()> {
         if let Err(e) = inject_rollback_input_memory(code, g_tab) {
             code.functions = functions;
             eprintln!("inject_rollback_improvements: injected inputs are not remembered per frame ({e})");
-        }
-    }
-    // lost inputs are asked for sooner and sent more often: on unless PEPTIDE_ROLLBACK_RESEND=0
-    if std::env::var("PEPTIDE_ROLLBACK_RESEND").map(|v| v != "0").unwrap_or(true) {
-        let ticks = std::env::var("PEPTIDE_ROLLBACK_RESEND_TICKS").ok().and_then(|v| v.parse().ok()).unwrap_or(RESEND_TICKS).max(1);
-        let (functions, ints) = (code.functions.clone(), code.ints.len());
-        let again = std::env::var("PEPTIDE_ROLLBACK_RESEND_AGAIN").ok().and_then(|v| v.parse().ok()).unwrap_or(RESEND_AGAIN_TICKS).max(ticks);
-        match inject_rollback_resend(code, ticks, again) {
-            Ok(()) => eprintln!("connect_edit: rollback improvements: lost inputs are asked for after {ticks} ticks (again every {again})"),
-            Err(e) => {
-                code.functions = functions;
-                code.ints.truncate(ints);
-                eprintln!("inject_rollback_improvements: lost inputs are still waited out ({e})");
-            }
         }
     }
     if std::env::var("PEPTIDE_ROLLBACK_SIM_STALL").map(|v| v == "1").unwrap_or(false) {
@@ -8205,6 +8252,15 @@ const RESEND_TICKS: i32 = 10;
 /// lost, so it comes less often and a long wait sends less.
 const RESEND_AGAIN_TICKS: i32 = 30;
 
+/// The `rollback-resend` part: `inject_rollback_resend` at the usual wait and repeat, either
+/// overridable for a test (`PEPTIDE_ROLLBACK_RESEND_TICKS`, `PEPTIDE_ROLLBACK_RESEND_AGAIN`).
+fn inject_rollback_resend_part(code: &mut Bytecode) -> anyhow::Result<(i32, i32)> {
+    let ticks = std::env::var("PEPTIDE_ROLLBACK_RESEND_TICKS").ok().and_then(|v| v.parse().ok()).unwrap_or(RESEND_TICKS).max(1);
+    let again = std::env::var("PEPTIDE_ROLLBACK_RESEND_AGAIN").ok().and_then(|v| v.parse().ok()).unwrap_or(RESEND_AGAIN_TICKS).max(ticks);
+    inject_rollback_resend(code, ticks, again)?;
+    Ok((ticks, again))
+}
+
 /// An online match that has lost inputs gets them back quickly, where unpatched it stands still
 /// for about three seconds.
 ///
@@ -8216,8 +8272,7 @@ const RESEND_AGAIN_TICKS: i32 = 30;
 ///
 /// The ask comes after `ticks` ticks with nothing newly confirmed, and again every `again`
 /// ticks while that lasts. It is the game's own request, and an unpatched game answers it, so
-/// this ends a wait on this side. Making packets repeat more frames, which ends a wait on the
-/// other side, is its own part (`inject_rollback_packet_history`).
+/// this ends a wait on this side.
 fn inject_rollback_resend(code: &mut Bytecode, ticks: i32, again: i32) -> anyhow::Result<()> {
     use hlbc::types::RefInt;
     let class = "pxf.client.ALobbyClient";
@@ -8256,53 +8311,356 @@ fn inject_rollback_resend(code: &mut Bytecode, ticks: i32, again: i32) -> anyhow
     Ok(())
 }
 
-/// Every packet of inputs repeats more earlier frames, so a run of lost packets is covered by
-/// a later one and the other side's wait ends sooner. The game picks how many a packet
-/// repeats, and warns that it should be enough to cover the prediction limit (the prediction
-/// limit plus the input delay). This takes it halfway from the game's own amount to that one:
-/// most of the cover, at about half the extra packet size. An unpatched game reads however
-/// many a packet holds, and what a frame is simulated with does not change.
-fn inject_rollback_packet_history(code: &mut Bytecode) -> anyhow::Result<()> {
-    let class = "pxf.client.ALobbyClient";
-    let one_i = hlbc::types::RefInt(add_int(code, 1));
-    // the packet: halfway from the game's own amount to the prediction limit's worth
+/// The most frames one acknowledged packet carries: about 1 KB, inside one datagram.
+const ROLLBACK_ACK_MOST_FRAMES: i32 = 32;
+/// The event scripts hear when another player's packets carry no acknowledgement.
+const ROLLBACK_ACK_EVENT: &str = "PLAYERS_WITHOUT_ACKS";
+
+/// Packets sized by what the other players say they have, the way GGPO and Slippi do it.
+///
+/// Every packet of inputs this side sends ends with four more bytes: the first frame it does
+/// not yet hold everyone's inputs for. An unpatched game reads only the frames a packet's header
+/// counts, so it never looks at them. A patched game keeps the latest of those numbers for each
+/// player, and once every other player has sent one, a packet carries every frame since the
+/// oldest of them, up to `ROLLBACK_ACK_MOST_FRAMES`. The game's own packets stop at the
+/// prediction limit's worth, so a burst lost for longer than that leaves a frame no later packet
+/// carries until it is asked for again; here the next packet that gets through carries it. While
+/// nothing is lost a packet carries only what is still unconfirmed, which is less than the
+/// game's own. With anyone in the match who sends no number, packets are what they would be
+/// without this. What a frame is simulated with does not change.
+/// `interp`: the global Peptide keeps its script interpreter in, to tell scripts
+/// (`PLAYERS_WITHOUT_ACKS`) when another player sends none; `None` tells nobody.
+fn inject_rollback_acks(code: &mut Bytecode, interp: Option<usize>) -> anyhow::Result<()> {
+    use hlbc::types::{ObjField, RefField, RefFun, RefInt, RefString, RefType};
+    let client = "pxf.client.ALobbyClient";
+    let peer = "pxf.net.PlayerConnectionInfo";
+    let peer_t = require_type(code, peer)?;
+    // a field of the peer's record holds what it said last; a class something else builds on
+    // would have its own fields moved by it
+    if code.types.iter().any(|t| t.get_type_obj().and_then(|o| o.super_).map(|s| s.0) == Some(peer_t)) {
+        anyhow::bail!("{peer} has subclasses in this build");
+    }
+    let (held_f, held_t) = require_field_typed(code, client, "m_firstUnconfirmedFrame")?;
+    if held_t != ty::int() { anyhow::bail!("{client}.m_firstUnconfirmedFrame is not an Int"); }
+    let peer_master_f = require_field(code, peer, "masterFrame")?;
+    let peer_uid_f = require_field(code, peer, "clientUid")?;
+    let (len_f, arr_f) = (require_field(code, "hl.types.ArrayObj", "length")?, require_field(code, "hl.types.ArrayObj", "array")?);
+    let bytes_len_f = require_field(code, "haxe.io.Bytes", "length")?;
+    let get_i32 = require_fn(code, "getInt32", Some("haxe.io.Bytes"))?;
+    let set_i32 = require_fn(code, "setInt32", Some("haxe.io.Bytes"))?;
+    let alloc = require_fn(code, "alloc", Some("haxe.io.$Bytes"))?;
+    let players = require_fn(code, "get_Players", Some(client))?;
+    let my_uid = require_fn(code, "get_ClientUid", Some(client))?;
+    let dropped = require_fn(code, "shouldDropReceivePacket", Some(client))?;
     let surrounding = require_fn(code, "getSurroundingDataFrames", Some("pxf.net.PlayerDataSyncStream"))?;
-    let fx = require_fn(code, "sendMyDataFrame", Some(class))?;
-    let fidx = function_index_by_findex(code, fx).ok_or_else(|| anyhow::anyhow!("{class}.sendMyDataFrame has no body"))?;
+    let stream_t = require_type(code, "pxf.net.PlayerDataSyncStream")?;
+    let group_t = require_type(code, "pxf.net.DataFrameGroup")?;
+    let get_group = require_fn(code, "getDataFrameGroup", Some("pxf.net.PlayerDataSyncStream"))?;
+    let confirmed = require_fn(code, "get_Confirmed", Some("pxf.net.DataFrameGroup"))?;
+    let (stream_f, stream_ft) = require_field_typed(code, client, "m_playerSyncStream")?;
+    if stream_ft != stream_t { anyhow::bail!("{client}.m_playerSyncStream is not a stream of inputs"); }
+    let (four_i, one_i, zero_i) = (RefInt(add_int(code, 4)), RefInt(add_int(code, 1)), RefInt(add_int(code, 0)));
+    // (a packet carries the frame it is sent for and this many before it)
+    let most_i = RefInt(add_int(code, ROLLBACK_ACK_MOST_FRAMES - 1));
+    let name_i = add_string(code, "__peptideHeld");
+    let held_by = {
+        let obj = code.types[peer_t].get_type_obj_mut().ok_or_else(|| anyhow::anyhow!("{peer} is not a class"))?;
+        let f = ObjField { name: RefString(name_i), t: RefType(ty::int()) };
+        obj.own_fields.push(f.clone());
+        obj.fields.push(f);
+        RefField(obj.fields.len() - 1)
+    };
+    // whether this player has been counted as sending none, and how many have
+    let warned_i = add_string(code, "__peptideWarned");
+    let warned_by = {
+        let obj = code.types[peer_t].get_type_obj_mut().ok_or_else(|| anyhow::anyhow!("{peer} is not a class"))?;
+        let f = ObjField { name: RefString(warned_i), t: RefType(ty::int()) };
+        obj.own_fields.push(f.clone());
+        obj.fields.push(f);
+        RefField(obj.fields.len() - 1)
+    };
+    let statics_t = require_type(code, &statics_name(client))?;
+    let statics_g = code.globals.iter().position(|g| g.0 == statics_t).ok_or_else(|| anyhow::anyhow!("{client} keeps nothing of its own"))?;
+    let without_i = add_string(code, "__peptidePlayersWithoutAcks");
+    // what tells the scripts: their dispatcher, looked up by name in the interpreter's variables
+    let tell = match interp {
+        Some(g) => {
+            let (vars_f, vars_t) = field_and_type(code, "hscript.Interp", "variables")?;
+            let vars_get = require_fn(code, "get", Some("haxe.ds.StringMap"))?;
+            Some((g, vars_f, vars_t, vars_get, add_string_const(code, "__dispatch"), add_string_const(code, ROLLBACK_ACK_EVENT)))
+        }
+        None => None,
+    };
+    let without_by = {
+        let obj = code.types[statics_t].get_type_obj_mut().ok_or_else(|| anyhow::anyhow!("{client} is not a class"))?;
+        let f = ObjField { name: RefString(without_i), t: RefType(ty::int()) };
+        obj.own_fields.push(f.clone());
+        obj.fields.push(f);
+        RefField(obj.fields.len() - 1)
+    };
+    // how far back a packet's frames reach from the frame it is sent for, besides the amount asked
+    let back = {
+        let fidx = function_index_by_findex(code, surrounding).ok_or_else(|| anyhow::anyhow!("getSurroundingDataFrames has no body"))?;
+        code.functions[fidx].ops.windows(2).find_map(|w| match w {
+            [Opcode::Int { dst, ptr }, Opcode::Sub { a, b, .. }] if a.0 == 1 && b == dst => Some(*ptr),
+            _ => None,
+        }).ok_or_else(|| anyhow::anyhow!("getSurroundingDataFrames does not start where it did"))?
+    };
+
+    // writing: four more bytes on a packet of inputs, the frame this side holds everyone's to
+    {
+        let fx = require_fn(code, "writeBinaryPacket", Some(client))?;
+        let fidx = function_index_by_findex(code, fx).ok_or_else(|| anyhow::anyhow!("{client}.writeBinaryPacket has no body"))?;
+        let f = &mut code.functions[fidx];
+        let (at, size, bytes) = f.ops.iter().enumerate().find_map(|(i, op)| match op {
+            Opcode::Call1 { fun, arg0, dst } if fun.0 == alloc => Some((i, *arg0, *dst)),
+            _ => None,
+        }).ok_or_else(|| anyhow::anyhow!("the packet of inputs is not made here"))?;
+        let ret = f.ops.iter().enumerate().skip(at).find_map(|(i, op)| matches!(op, Opcode::Ret { ret } if *ret == bytes).then_some(i))
+            .ok_or_else(|| anyhow::anyhow!("the packet of inputs is not handed back here"))?;
+        let mut a = Asm::new(f.regs.len() as u32);
+        let (n, len, pos, held, void) = (a.reg(ty::int()), a.reg(ty::int()), a.reg(ty::int()), a.reg(ty::int()), a.reg(ty::void()));
+        let (st, grp, ok) = (a.reg(stream_t), a.reg(group_t), a.reg(ty::boolean()));
+        let (more, said) = (a.label(), a.label());
+        a.op(Opcode::NullCheck { reg: bytes });
+        a.op(Opcode::Field { dst: len, obj: bytes, field: RefField(bytes_len_f) });
+        a.op(Opcode::Int { dst: n, ptr: four_i });
+        a.op(Opcode::Sub { dst: pos, a: len, b: n });
+        // counted on past every frame this side holds whole (see docs/ENGINE_INTERNALS.local.md)
+        a.op(Opcode::GetThis { dst: held, field: RefField(held_f) });
+        a.op(Opcode::GetThis { dst: st, field: RefField(stream_f) });
+        a.jnull(st, said);
+        a.place_loop(more);
+        a.op(Opcode::Call2 { dst: grp, fun: RefFun(get_group), arg0: st, arg1: held });
+        a.jnull(grp, said);
+        a.op(Opcode::Call1 { dst: ok, fun: RefFun(confirmed), arg0: grp });
+        a.jfalse(ok, said);
+        a.op(Opcode::Incr { dst: held });
+        a.jalways(more);
+        a.place(said);
+        a.op(Opcode::Call3 { dst: void, fun: RefFun(set_i32), arg0: bytes, arg1: pos, arg2: held });
+        let (ops, regs) = a.finish();
+        add_regs(f, &regs);
+        // the end first, so the size change does not move it
+        insert_ops_at(f, ret, ops)?;
+        insert_ops_at(f, at, vec![
+            Opcode::Int { dst: n, ptr: four_i },
+            Opcode::Add { dst: size, a: size, b: n },
+        ])?;
+    }
+
+    // reading: those four bytes, when a packet has them, go on the message (one more, so a
+    // packet without them reads as none)
+    let msg_t;
+    {
+        let fx = require_fn(code, "readBinaryPacket", Some(client))?;
+        let fidx = function_index_by_findex(code, fx).ok_or_else(|| anyhow::anyhow!("{client}.readBinaryPacket has no body"))?;
+        let f = &code.functions[fidx];
+        let (at, cur, msg) = f.ops.windows(4).enumerate().find_map(|(i, w)| match w {
+            [Opcode::Add { dst: t, a: cur, .. }, Opcode::Mov { dst: c2, src: t2 }, Opcode::JAlways { offset }, Opcode::Ret { ret }]
+                if t == t2 && cur == c2 && *offset < 0 => Some((i + 3, *cur, *ret)),
+            _ => None,
+        }).ok_or_else(|| anyhow::anyhow!("the frames of a packet are not read here"))?;
+        msg_t = f.regs[msg.0 as usize].0;
+        let ack_vf = match code.types.get(msg_t) {
+            Some(hlbc::types::Type::Virtual { fields }) => fields.iter().position(|x| s(code, x.name) == "ack"),
+            _ => None,
+        }.ok_or_else(|| anyhow::anyhow!("a message has no ack field in this build"))?;
+        let dyn_t = virtual_field_type(code, msg_t, "ack")?;
+        let f = &mut code.functions[fidx];
+        let bytes = Reg(1);
+        let mut a = Asm::new(f.regs.len() as u32);
+        let (n, len, end, got, d) = (a.reg(ty::int()), a.reg(ty::int()), a.reg(ty::int()), a.reg(ty::int()), a.reg(dyn_t));
+        let none = a.label();
+        a.op(Opcode::NullCheck { reg: bytes });
+        a.op(Opcode::Field { dst: len, obj: bytes, field: RefField(bytes_len_f) });
+        a.op(Opcode::Int { dst: n, ptr: four_i });
+        a.op(Opcode::Add { dst: end, a: cur, b: n });
+        a.jslt(len, end, none);
+        a.op(Opcode::Call2 { dst: got, fun: RefFun(get_i32), arg0: bytes, arg1: cur });
+        a.op(Opcode::Int { dst: n, ptr: one_i });
+        a.op(Opcode::Add { dst: got, a: got, b: n });
+        a.op(Opcode::ToDyn { dst: d, src: got });
+        a.op(Opcode::SetField { obj: msg, field: RefField(ack_vf), src: d });
+        a.place(none);
+        let (ops, regs) = a.finish();
+        add_regs(f, &regs);
+        insert_ops_at(f, at, ops)?;
+    }
+
+    // receiving: kept on the sender's record, beside the frame it is on
+    {
+        let fx = require_fn(code, "receiveMessage", Some(client))?;
+        let fidx = function_index_by_findex(code, fx).ok_or_else(|| anyhow::anyhow!("{client}.receiveMessage has no body"))?;
+        let f = &code.functions[fidx];
+        let ack_vf = match code.types.get(msg_t) {
+            Some(hlbc::types::Type::Virtual { fields }) => fields.iter().position(|x| s(code, x.name) == "ack"),
+            _ => None,
+        }.ok_or_else(|| anyhow::anyhow!("a message has no ack field in this build"))?;
+        let dyn_t = virtual_field_type(code, msg_t, "ack")?;
+        let found: Vec<(usize, Reg, Reg)> = f.ops.windows(3).enumerate().filter_map(|(i, w)| match w {
+            [Opcode::Field { dst: x, obj: m, .. }, Opcode::SafeCast { dst: y, src: x2 }, Opcode::SetField { obj: p, field, src: y2 }]
+                if x == x2 && y == y2 && field.0 == peer_master_f
+                    && f.ops[i.saturating_sub(10)..i].iter().any(|op| matches!(op, Opcode::Call1 { fun, .. } if fun.0 == dropped))
+                    && f.regs[m.0 as usize].0 == msg_t => Some((i + 3, *m, *p)),
+            _ => None,
+        }).collect();
+        let [(at, msg, p)] = found[..] else { anyhow::bail!("a packet of inputs is not kept where it was ({} places)", found.len()) };
+        let f = &mut code.functions[fidx];
+        let mut a = Asm::new(f.regs.len() as u32);
+        let (d, held) = (a.reg(dyn_t), a.reg(ty::int()));
+        a.op(Opcode::Field { dst: d, obj: msg, field: RefField(ack_vf) });
+        a.op(Opcode::SafeCast { dst: held, src: d });
+        a.op(Opcode::SetField { obj: p, field: held_by, src: held });
+        // a packet of inputs with none: this player plays the game's own way, counted once
+        let (zero, seen, count, statics) = (a.reg(ty::int()), a.reg(ty::int()), a.reg(ty::int()), a.reg(statics_t));
+        let skip = a.label();
+        a.op(Opcode::Int { dst: zero, ptr: zero_i });
+        a.jnoteq(held, zero, skip);
+        a.op(Opcode::Field { dst: seen, obj: p, field: warned_by });
+        a.jnoteq(seen, zero, skip);
+        a.op(Opcode::Int { dst: seen, ptr: one_i });
+        a.op(Opcode::SetField { obj: p, field: warned_by, src: seen });
+        a.op(Opcode::GetGlobal { dst: statics, global: hlbc::types::RefGlobal(statics_g) });
+        a.op(Opcode::Field { dst: count, obj: statics, field: without_by });
+        a.op(Opcode::Add { dst: count, a: count, b: seen });
+        a.op(Opcode::SetField { obj: statics, field: without_by, src: count });
+        // and the scripts are told, once for each such player: nothing runs for them otherwise
+        if let Some((g, vars_f, vars_t, vars_get, dispatch_g, event_g)) = tell {
+            let (interp, vars, key, dispatch, data, exc, out) = (a.reg(ty::interp()), a.reg(vars_t), a.reg(ty::string()),
+                a.reg(ty::dynamic()), a.reg(ty::dynamic()), a.reg(ty::dynamic()), a.reg(ty::dynamic()));
+            let caught = a.label();
+            a.op(Opcode::GetGlobal { dst: interp, global: hlbc::types::RefGlobal(g) });
+            a.jnull(interp, skip);
+            a.op(Opcode::Field { dst: vars, obj: interp, field: RefField(vars_f) });
+            a.jnull(vars, skip);
+            a.op(Opcode::GetGlobal { dst: key, global: hlbc::types::RefGlobal(dispatch_g) });
+            a.op(Opcode::Call2 { dst: dispatch, fun: RefFun(vars_get), arg0: vars, arg1: key });
+            a.jnull(dispatch, skip);
+            a.op(Opcode::GetGlobal { dst: key, global: hlbc::types::RefGlobal(event_g) });
+            a.op(Opcode::ToDyn { dst: data, src: count });
+            a.trap(exc, caught);
+            a.op(Opcode::CallClosure { dst: out, fun: dispatch, args: vec![key, data] });
+            a.op(Opcode::EndTrap { exc });
+            a.place(caught);
+        }
+        a.place(skip);
+        let (ops, regs) = a.finish();
+        add_regs(f, &regs);
+        insert_ops_at(f, at, ops)?;
+    }
+
+    // sending: from the oldest frame another player is still missing
+    {
+        let fx = require_fn(code, "sendMyDataFrame", Some(client))?;
+        let fidx = function_index_by_findex(code, fx).ok_or_else(|| anyhow::anyhow!("{client}.sendMyDataFrame has no body"))?;
+        let f = &code.functions[fidx];
+        let (at, frame, limit) = f.ops.iter().enumerate().find_map(|(i, op)| match op {
+            Opcode::Call4 { fun, arg1, arg2, .. } if fun.0 == surrounding => Some((i, *arg1, *arg2)),
+            _ => None,
+        }).ok_or_else(|| anyhow::anyhow!("the packet's earlier frames are not gathered here"))?;
+        let need = f.ops.windows(7).find_map(|w| match w {
+            [Opcode::GetGlobal { dst: c, global: config }, Opcode::Field { dst: n, obj: c2, field: net }, Opcode::NullCheck { reg: n2 },
+             Opcode::Field { dst: m, obj: n3, field: most }, Opcode::GetGlobal { dst: l, global: lobby }, Opcode::Field { dst: d, obj: l2, field: delay },
+             Opcode::Add { a, b, .. }]
+                if c == c2 && n == n2 && n == n3 && l == l2 && a == m && b == d =>
+                Some((f.regs[c.0 as usize].0, *config, f.regs[n.0 as usize].0, *net, *most, f.regs[l.0 as usize].0, *lobby, *delay)),
+            _ => None,
+        }).ok_or_else(|| anyhow::anyhow!("the prediction limit's worth is not worked out here"))?;
+        let (c_t, config, n_t, net, most, l_t, lobby, delay) = need;
+        if f.regs[0].0 != require_type(code, client)? { anyhow::bail!("sendMyDataFrame is not the client's own"); }
+        let f = &mut code.functions[fidx];
+        let i32 = ty::int();
+        let mut a = Asm::new(f.regs.len() as u32);
+        let (list, me, i, len) = (a.reg(ty::array_obj()), a.reg(ty::string()), a.reg(i32), a.reg(i32));
+        let (raw, el, p, uid) = (a.reg(ty::array()), a.reg(ty::dynamic()), a.reg(peer_t), a.reg(ty::string()));
+        let (held, oldest, any, zero, one) = (a.reg(i32), a.reg(i32), a.reg(i32), a.reg(i32), a.reg(i32));
+        let (want, low, high, k) = (a.reg(i32), a.reg(i32), a.reg(i32), a.reg(i32));
+        let (c, n, l) = (a.reg(c_t), a.reg(n_t), a.reg(l_t));
+        let (next, take, seen, above, below, done) = (a.label(), a.label(), a.label(), a.label(), a.label(), a.label());
+        let capped = a.label();
+        let this = Reg(0);
+        a.op(Opcode::Call1 { dst: list, fun: RefFun(players), arg0: this });
+        a.op(Opcode::Call1 { dst: me, fun: RefFun(my_uid), arg0: this });
+        a.op(Opcode::Int { dst: zero, ptr: zero_i });
+        a.op(Opcode::Int { dst: one, ptr: one_i });
+        a.op(Opcode::Mov { dst: i, src: zero });
+        a.op(Opcode::Mov { dst: any, src: zero });
+        a.op(Opcode::Mov { dst: oldest, src: zero });
+        a.place_loop(next);
+        a.op(Opcode::NullCheck { reg: list });
+        a.op(Opcode::Field { dst: len, obj: list, field: RefField(len_f) });
+        a.jsgte(i, len, seen);
+        a.op(Opcode::Field { dst: raw, obj: list, field: RefField(arr_f) });
+        a.op(Opcode::GetArray { dst: el, array: raw, index: i });
+        a.op(Opcode::Incr { dst: i });
+        a.op(Opcode::UnsafeCast { dst: p, src: el });
+        a.jnull(p, next);
+        a.op(Opcode::Field { dst: uid, obj: p, field: RefField(peer_uid_f) });
+        a.jeq(uid, me, next);
+        a.op(Opcode::Field { dst: held, obj: p, field: held_by });
+        // someone who says nothing: the packet stays what it would be
+        a.jeq(held, zero, done);
+        a.jeq(any, zero, take);
+        a.jsgte(held, oldest, next);
+        a.place(take);
+        a.op(Opcode::Mov { dst: oldest, src: held });
+        a.op(Opcode::Mov { dst: any, src: one });
+        a.jalways(next);
+        a.place(seen);
+        a.jeq(any, zero, done);
+        // (kept one more than said) the frames from it to this one, it included
+        a.op(Opcode::Sub { dst: oldest, a: oldest, b: one });
+        a.op(Opcode::Int { dst: k, ptr: back });
+        a.op(Opcode::Sub { dst: want, a: frame, b: k });
+        a.op(Opcode::Sub { dst: want, a: want, b: oldest });
+        a.op(Opcode::Add { dst: want, a: want, b: one });
+        // at least the frames the input delay leaves unconfirmed, at most ROLLBACK_ACK_MOST_FRAMES
+        // (or the prediction limit's worth, if that is more)
+        a.op(Opcode::GetGlobal { dst: c, global: config });
+        a.op(Opcode::Field { dst: n, obj: c, field: net });
+        a.op(Opcode::NullCheck { reg: n });
+        a.op(Opcode::Field { dst: high, obj: n, field: most });
+        a.op(Opcode::GetGlobal { dst: l, global: lobby });
+        a.op(Opcode::Field { dst: low, obj: l, field: delay });
+        a.op(Opcode::Add { dst: high, a: high, b: low });
+        a.op(Opcode::Int { dst: k, ptr: most_i });
+        a.jsgte(high, k, capped);
+        a.op(Opcode::Mov { dst: high, src: k });
+        a.place(capped);
+        a.op(Opcode::Add { dst: low, a: low, b: one });
+        a.jsgte(want, low, above);
+        a.op(Opcode::Mov { dst: want, src: low });
+        a.place(above);
+        a.jsgte(high, want, below);
+        a.op(Opcode::Mov { dst: want, src: high });
+        a.place(below);
+        a.op(Opcode::Mov { dst: limit, src: want });
+        a.place(done);
+        let (ops, regs) = a.finish();
+        add_regs(f, &regs);
+        insert_ops_at(f, at, ops)?;
+    }
+    Ok(())
+}
+
+/// The match keeps in step with the other players all the time. The game works out how far
+/// behind them this side is, and catches up, only once it has stopped to wait for them; this
+/// works it out on every tick, so a drift is caught up while it is small (the game's own nudge
+/// to the frame rate) instead of at the prediction limit. The game paces how often it acts on
+/// it. Only when this side runs, not what a frame computes, changes.
+fn inject_rollback_time_sync(code: &mut Bytecode) -> anyhow::Result<()> {
+    let class = "pxf.core.RollbackNetworkMatch";
+    let sync = require_fn(code, "peerTimeSync", Some("pxf.core.NetworkMatch"))?;
+    let fx = require_fn(code, "rollbackInputChecks", Some(class))?;
+    let fidx = function_index_by_findex(code, fx).ok_or_else(|| anyhow::anyhow!("{class}.rollbackInputChecks has no body"))?;
     let f = &mut code.functions[fidx];
-    let (at, limit) = f.ops.iter().enumerate().find_map(|(i, op)| match op {
-        Opcode::Call4 { fun, arg2, .. } if fun.0 == surrounding => Some((i, *arg2)),
+    // called as the game calls it when it waits
+    let dst = f.ops.iter().find_map(|op| match op {
+        Opcode::Call1 { dst, fun, arg0 } if fun.0 == sync && arg0.0 == 0 => Some(*dst),
         _ => None,
-    }).ok_or_else(|| anyhow::anyhow!("the packet's earlier frames are not gathered here"))?;
-    // the game works out the amount it warns about in this same function: read it the same way
-    let need = f.ops.windows(8).find_map(|w| match w {
-        [Opcode::GetGlobal { dst: c, global: config }, Opcode::Field { dst: n, obj: c2, field: net }, Opcode::NullCheck { reg: n2 },
-         Opcode::Field { dst: m, obj: n3, field: most }, Opcode::GetGlobal { dst: l, global: lobby }, Opcode::Field { dst: d, obj: l2, field: delay },
-         Opcode::Add { dst: sum, a, b }, Opcode::JSGte { a: have, b: sum2, .. }]
-            if c == c2 && n == n2 && n == n3 && l == l2 && a == m && b == d && sum == sum2 && *have == limit =>
-            Some((*c, *config, *n, *net, *most, *l, *lobby, *delay)),
-        _ => None,
-    }).ok_or_else(|| anyhow::anyhow!("the amount the game warns about is not worked out here"))?;
-    let (c, config, n, net, most, l, lobby, delay) = need;
-    let types = [f.regs[c.0 as usize].0, f.regs[n.0 as usize].0, f.regs[l.0 as usize].0, ty::int(), ty::int(), ty::int()];
-    let base = add_regs(f, &types);
-    let (c, n, l, m, d, one) = (Reg(base), Reg(base + 1), Reg(base + 2), Reg(base + 3), Reg(base + 4), Reg(base + 5));
-    insert_ops_at(f, at, vec![
-        Opcode::GetGlobal { dst: c, global: config },
-        Opcode::Field { dst: n, obj: c, field: net },
-        Opcode::NullCheck { reg: n },
-        Opcode::Field { dst: m, obj: n, field: most },
-        Opcode::GetGlobal { dst: l, global: lobby },
-        Opcode::Field { dst: d, obj: l, field: delay },
-        Opcode::Add { dst: m, a: m, b: d },
-        // (already enough: left as it is. short of it: half the shortfall, rounded up, is added)
-        Opcode::JSGte { a: limit, b: m, offset: 5 },
-        Opcode::Sub { dst: m, a: m, b: limit },
-        Opcode::Int { dst: one, ptr: one_i },
-        Opcode::Add { dst: m, a: m, b: one },
-        Opcode::SShr { dst: m, a: m, b: one },
-        Opcode::Add { dst: limit, a: limit, b: m },
-    ])?;
+    }).ok_or_else(|| anyhow::anyhow!("the match does not keep in step here"))?;
+    insert_ops_at(f, 0, vec![Opcode::Call1 { dst, fun: hlbc::types::RefFun(sync), arg0: Reg(0) }])?;
     Ok(())
 }
 

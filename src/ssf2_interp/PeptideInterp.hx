@@ -100,9 +100,11 @@ class PeptideInterp {
     }
 
     // what a hook point in the game calls (hooks.jsonc): `__emit` is the script's own function,
-    // there only while some script is listening
+    // called only while some script listens to this hook (`__listening` holds "|NAME|" for it)
     public static function hook(name:String, self:Dynamic, a:Dynamic, b:Dynamic):Void {
         if (interp == null) return;
+        var listening:String = interp.variables.get("__listening");
+        if (listening == null || listening.indexOf("|" + name + "|") < 0) return;
         var emit = interp.variables.get("__emit");
         if (emit == null) return;
         try {
