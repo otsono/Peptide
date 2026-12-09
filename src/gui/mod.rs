@@ -37,6 +37,7 @@ enum Ev {
     LensSnap,         // glass has appeared over the page: take a picture of the page for it to bend
     ProbeShot(String),          // a probe run asks for a picture of the window, written to this path
     ProbeFrame,                 // ...or for one frame of the page drawn now (a locked screen draws none by itself)
+    #[cfg(target_os = "macos")]
     ProbeShotTaken(String, u32, u32, Vec<u8>),      // ...the page's part of it, to have the game laid under on the main thread
     LensGame,         // glass moved over the game's picture: hand it the part under it now
     #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
@@ -581,11 +582,9 @@ pub fn launch() -> std::io::Result<()> {
                 #[cfg(not(target_os = "macos"))]
                 { let _ = webview.evaluate_script("window.onProbeFrame && onProbeFrame()"); }
             }
+            #[cfg(target_os = "macos")]
             Event::UserEvent(Ev::ProbeShotTaken(path, w, h, rgba)) => {
-                #[cfg(target_os = "macos")]
                 let game = crate::game_view::crop((0.0, 0.0, w as f64, h as f64), 4096);
-                #[cfg(not(target_os = "macos"))]
-                let game = None;
                 let px = lens_proxy.clone();
                 std::thread::spawn(move || {
                     let ok = crate::lens::probe_png(std::path::Path::new(&path), w, h, &rgba, game);
