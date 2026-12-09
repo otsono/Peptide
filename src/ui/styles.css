@@ -648,6 +648,9 @@
   .result .rfile{font-family:var(--mono);font-size:var(--fs-callout);color:var(--code-ink);}
   .result .rwarn{color:var(--err-ink);}
   .result .rok{color:var(--ok);}
+  .result .conv-err{margin-top:8px;}
+  .result .conv-err summary{cursor:pointer;color:var(--muted);}
+  .result .conv-err pre{margin:6px 0 0;font-family:var(--mono);font-size:var(--fs-callout);color:var(--code-ink);white-space:pre-wrap;user-select:text;}
   .convbar{height:7px;border-radius:6px;background:var(--border);overflow:hidden;margin:14px 0 6px;display:none;}
   .convbar.show{display:block;}
   .convbar > i{display:block;height:100%;width:40%;background:var(--clay);border-radius:6px;

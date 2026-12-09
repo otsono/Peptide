@@ -36,7 +36,7 @@ pub(super) fn config_json() -> String {
     format!(
         "{{\"configured\":{},\"setupComplete\":{},\"currentChar\":{},\"stage\":{},\"assist\":{},\
           \"fraymakersRoot\":{},\
-          \"fraymakersDetected\":{},\
+          \"fraymakersDetected\":{},\"fraymakersFound\":{},\
           \"ssf2App\":{},\"ssf2Detected\":{},\"ssf2Ready\":{},\
           \"outputDir\":{},\"miscSsf\":{}}}",
         cfg.configured,
@@ -46,6 +46,8 @@ pub(super) fn config_json() -> String {
         s(&cfg.assist()),
         s(&frayroot),
         fraymakers_detected,
+        // (the folder really holds the game, not just a guessed default path)
+        cfg.fraymakers_found(),
         s(&ssf2_val),
         ssf2_detected,
         ssf2_ready,
@@ -310,6 +312,10 @@ pub(super) fn handle_screen_verb(verb: &str, proxy: &EventLoopProxy<Ev>) {
     } else if let Some(json) = verb.strip_prefix(SETUP_SAVE_PREFIX) {
         let (json, px) = (json.to_string(), proxy.clone());
         thread::spawn(move || save_setup(&json, &px));
+    } else if let Some(path) = verb.strip_prefix("@@setup:check:") {
+        // whether a Fraymakers folder typed in Settings holds the game, for its badge
+        let found = crate::config::Config::load().holds_fraymakers(path);
+        let _ = proxy.send_event(Ev::Js(format!("window.onSetupChecked && onSetupChecked({}, {found})", js_str(path))));
     } else if verb == SETUP_RESET {
         let px = proxy.clone();
         thread::spawn(move || reset_setup(&px));
@@ -347,7 +353,12 @@ pub(super) fn handle_screen_verb(verb: &str, proxy: &EventLoopProxy<Ev>) {
         thread::spawn(move || {
             let req: serde_json::Value = serde_json::from_str(&json).unwrap_or_default();
             let (kind, name) = (req["kind"].as_str().unwrap_or("character").to_string(), req["name"].as_str().unwrap_or("").to_string());
-            let Some(parent) = rfd::FileDialog::new().set_title("New Project").pick_folder() else {
+            // (the picker starts in the projects folder, made if it isn't there yet)
+            let projects = crate::config::Config::load().output_dir();
+            let _ = std::fs::create_dir_all(&projects);
+            let mut dialog = rfd::FileDialog::new().set_title("New Project");
+            if projects.is_dir() { dialog = dialog.set_directory(&projects); }
+            let Some(parent) = dialog.pick_folder() else {
                 let _ = px.send_event(Ev::Js("window.onTrailNewCancel && onTrailNewCancel()".into()));
                 return;
             };
