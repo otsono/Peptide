@@ -223,7 +223,7 @@ mod keychain {
             Type: CRED_TYPE_GENERIC,
             TargetName: target.as_mut_ptr(),
             Comment: std::ptr::null_mut(),
-            LastWritten: Default::default(),
+            LastWritten: windows_sys::Win32::Foundation::FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 },
             CredentialBlobSize: bytes.len() as u32,
             CredentialBlob: bytes.as_ptr() as *mut u8,
             Persist: CRED_PERSIST_LOCAL_MACHINE,

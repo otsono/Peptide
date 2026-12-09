@@ -174,7 +174,7 @@ mod mac {
 /// take a picture of the page as it is on screen now (WebView2 hands it over as a PNG); `done` gets the JS that tells
 /// the page, once it is kept.
 #[cfg(windows)]
-pub fn snap(webview: &wry::WebView, done: impl Fn(String) + 'static) {
+pub fn snap(webview: &wry::WebView, done: impl Fn(String) + Send + 'static) {
     use webview2_com::Microsoft::Web::WebView2::Win32::COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG;
     use webview2_com::CapturePreviewCompletedHandler;
     use windows::Win32::System::Com::{IStream, STATFLAG_NONAME, STATSTG, STREAM_SEEK_SET};
@@ -218,7 +218,7 @@ pub fn snap(webview: &wry::WebView, done: impl Fn(String) + 'static) {
 /// take a picture of the page as it is on screen now (WebKitGTK hands it over as a cairo surface); `done` gets the JS
 /// that tells the page, once it is kept.
 #[cfg(target_os = "linux")]
-pub fn snap(webview: &wry::WebView, done: impl Fn(String) + 'static) {
+pub fn snap(webview: &wry::WebView, done: impl Fn(String) + Send + 'static) {
     use webkit2gtk::{SnapshotOptions, SnapshotRegion, WebViewExt};
     use wry::WebViewExtUnix;
     let started = std::time::Instant::now();
@@ -253,4 +253,4 @@ pub fn snap(webview: &wry::WebView, done: impl Fn(String) + 'static) {
 }
 
 #[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
-pub fn snap(_webview: &wry::WebView, _done: impl Fn(String) + 'static) {}
+pub fn snap(_webview: &wry::WebView, _done: impl Fn(String) + Send + 'static) {}
