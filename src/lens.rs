@@ -136,10 +136,23 @@ mod mac {
 
     /// take a picture of the page as it is on screen now; `done` gets the JS that tells the page, once it is kept.
     pub fn snap(webview: &wry::WebView, done: impl Fn(String) + Send + 'static) {
-        use wry::WebViewExtMacOS;
-        let done = Arc::new(std::sync::Mutex::new(done));
-        let wv = webview.webview();
         let started = std::time::Instant::now();
+        page_rgba(webview, move |w, h, rgba| {
+            let s = Shot { n: next_n(), w, h, rgba: Arc::new(rgba) };
+            if std::env::var_os("PEPTIDE_LENS_DEBUG").is_some() { eprintln!("lens: snapshot {}x{} in {:?}", w, h, started.elapsed()); }
+            let js = told_snap(&s);
+            keep_snap(s);
+            done(js);
+        });
+    }
+
+    /// a picture of the page as it is now, at the page's own size, as RGBA rows top first (alpha premultiplied: the page
+    /// is see-through where it paints nothing). WebKit draws it apart from the screen, so a covered window or a locked
+    /// screen gives it all the same. `done` runs off the main thread.
+    pub fn page_rgba(webview: &wry::WebView, done: impl FnOnce(u32, u32, Vec<u8>) + Send + 'static) {
+        use wry::WebViewExtMacOS;
+        let done = Arc::new(std::sync::Mutex::new(Some(done)));
+        let wv = webview.webview();
         let block = block2::RcBlock::new(move |image: *mut AnyObject, _err: *mut AnyObject| {
             if image.is_null() { return; }
             // SAFETY: WebKit hands a live NSImage to its completion handler; its CGImage is retained here so it outlives
@@ -159,16 +172,62 @@ mod mac {
                 // SAFETY: `cg` was retained above and is released once read; CGImage is safe to read from any thread.
                 let shot = unsafe { let r = rgba_of(cg as *const c_void, shrink); CFRelease(cg as *const c_void); r };
                 let Some((w, h, rgba)) = shot else { return };
-                let s = Shot { n: next_n(), w, h, rgba: Arc::new(rgba) };
-                if std::env::var_os("PEPTIDE_LENS_DEBUG").is_some() { eprintln!("lens: snapshot {}x{} in {:?}", w, h, started.elapsed()); }
-                let js = told_snap(&s);
-                keep_snap(s);
-                if let Ok(f) = done.lock() { f(js); }
+                if let Some(f) = done.lock().ok().and_then(|mut f| f.take()) { f(w, h, rgba); }
             });
         });
         // SAFETY: a plain WebKit call on the main thread; a nil configuration takes the whole visible page.
         unsafe { let _: () = msg_send![&*wv, takeSnapshotWithConfiguration: std::ptr::null_mut::<AnyObject>(), completionHandler: &*block]; }
     }
+
+    /// one frame of the page drawn now, asked for rather than waited on: a page whose screen is locked draws none by
+    /// itself, and a picture taken of it draws one (its frame callbacks and all). `done` runs once it is drawn
+    pub fn draw_once(webview: &wry::WebView, done: impl FnOnce() + 'static) {
+        use wry::WebViewExtMacOS;
+        let wv = webview.webview();
+        let done = std::cell::RefCell::new(Some(done));
+        let block = block2::RcBlock::new(move |_image: *mut AnyObject, _err: *mut AnyObject| { if let Some(f) = done.borrow_mut().take() { f(); } });
+        // SAFETY: a plain WebKit call on the main thread; the picture itself is let go of unread.
+        unsafe { let _: () = msg_send![&*wv, takeSnapshotWithConfiguration: std::ptr::null_mut::<AnyObject>(), completionHandler: &*block]; }
+    }
+
+    /// a run driven from a terminal (`PEPTIDE_GUI_EVAL`) keeps the page's frames coming while its window is covered or
+    /// the screen is locked: WebKit otherwise stops a hidden page's frames, and a probe paced on them waits forever
+    pub fn keep_frames_when_hidden(webview: &wry::WebView) {
+        use wry::WebViewExtMacOS;
+        let wv = webview.webview();
+        let sel = objc2::sel!(_setWindowOcclusionDetectionEnabled:);
+        // SAFETY: a WebKit call on the main thread, made only where this WebKit answers to it.
+        unsafe {
+            let can: bool = msg_send![&*wv, respondsToSelector: sel];
+            if can { let _: () = msg_send![&*wv, _setWindowOcclusionDetectionEnabled: false]; }
+        }
+    }
+}
+
+/// a probe's picture of the window: the game's frame where it lies under the page, the page over it, on the window's
+/// own colour where neither paints, written to `path` as a PNG. `game` is a crop as `game_view::crop` gives it.
+pub fn probe_png(path: &std::path::Path, w: u32, h: u32, page: &[u8], game: Option<(u32, u32, Vec<u8>, (f64, f64, f64, f64))>) -> std::io::Result<()> {
+    const BACK: [u8; 3] = [38, 38, 36];
+    let mut out = vec![0u8; (w * h * 4) as usize];
+    for px in out.as_chunks_mut::<4>().0 { px[..3].copy_from_slice(&BACK); px[3] = 255; }
+    if let Some((gw, gh, g, (gx, gy, gwp, ghp))) = game {
+        let (x0, y0) = (gx.max(0.0) as u32, gy.max(0.0) as u32);
+        let (x1, y1) = (((gx + gwp).ceil() as u32).min(w), ((gy + ghp).ceil() as u32).min(h));
+        for y in y0..y1 { for x in x0..x1 {
+            let sx = (((x as f64 + 0.5 - gx) / gwp * gw as f64) as u32).min(gw - 1);
+            let sy = (((y as f64 + 0.5 - gy) / ghp * gh as f64) as u32).min(gh - 1);
+            let (s, o) = (((sy * gw + sx) * 4) as usize, ((y * w + x) * 4) as usize);
+            out[o..o + 3].copy_from_slice(&g[s..s + 3]);
+        } }
+    }
+    // (the page's alpha is premultiplied: what it paints, plus what lies under it as much as it lets through)
+    for (o, p) in out.as_chunks_mut::<4>().0.iter_mut().zip(page.as_chunks::<4>().0) {
+        let through = 255 - p[3] as u32;
+        for c in 0..3 { o[c] = (p[c] as u32 + o[c] as u32 * through / 255).min(255) as u8; }
+    }
+    image::RgbaImage::from_raw(w, h, out)
+        .ok_or_else(|| std::io::Error::other("picture size"))?
+        .save(path).map_err(std::io::Error::other)
 }
 
 /// take a picture of the page as it is on screen now (WebView2 hands it over as a PNG); `done` gets the JS that tells
