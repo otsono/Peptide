@@ -559,6 +559,18 @@ pub fn keep_behind(pid: u32) {
     });
 }
 
+/// A program Peptide starts gets no console window of its own. Peptide's app has no console, and on Windows a
+/// program that reads or writes text (the game, `curl`) started from it would open one, in front of everything.
+pub fn no_console(cmd: &mut std::process::Command) -> &mut std::process::Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
+}
+
 /// The same on Windows: the window that was in front when the game was launched is brought back
 /// each time a window of the game's process takes its place.
 #[cfg(windows)]

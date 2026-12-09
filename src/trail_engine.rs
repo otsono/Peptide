@@ -757,6 +757,7 @@ fn game_up(g: &dyn LiveGame, project: &Path, project_dir: &Path, fighter: &str, 
             start.args(g.session()).args(["--char", &roster, "--stage", &stage, "--dir"]).arg(&dir).envs(tap).envs(g.env(&dir))
                 .stdin(std::process::Stdio::null()).stdout(quiet()).stderr(quiet());
             if let Some(root) = g.root(project_dir) { start.current_dir(root); }
+            crate::platform::no_console(&mut start);
             start.spawn().map_err(|e| format!("starting the session: {e}"))?;
             g.started(&dir);
             let mut link = Link::new(&dir, true);

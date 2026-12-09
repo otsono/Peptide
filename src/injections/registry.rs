@@ -147,8 +147,8 @@ fn fetch(url: &str) -> Result<Vec<u8>, String> {
     if !local && !url.starts_with("https://") {
         return Err(format!("{url} is not an https address"));
     }
-    let out = std::process::Command::new("curl")
-        .args(["-fsSL", "--max-time", "15", "--proto", if local { "=file" } else { "=https" }, url])
+    let out = crate::platform::no_console(std::process::Command::new("curl")
+        .args(["-fsSL", "--max-time", "15", "--proto", if local { "=file" } else { "=https" }, url]))
         .output().map_err(|e| format!("curl did not run ({e})"))?;
     if !out.status.success() {
         return Err(format!("could not fetch {url}: {}", String::from_utf8_lossy(&out.stderr).trim()));
