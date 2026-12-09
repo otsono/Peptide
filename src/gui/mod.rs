@@ -70,6 +70,9 @@ const DISCONNECT: &str = "@@disconnect";   // tear down the current engine (stat
 /// the matchStatus poll, replies — routes by this so "Launch Peptide" drives
 /// Fraymakers OR SSF2 through the identical UI. 0 = Fraymakers, 1 = SSF2.
 static GUI_ENGINE: AtomicU8 = AtomicU8::new(0);
+/// whether the game shown on the page is the editor's own (Windows: put away when it leaves the page, not given back)
+#[cfg(windows)]
+static EDITOR_VIEW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 fn engine_is_ssf2() -> bool { GUI_ENGINE.load(Ordering::Relaxed) == 1 }
 
@@ -642,6 +645,8 @@ pub fn launch() -> std::io::Result<()> {
                         // (which game: the editor's own for its stage, else the one started for testing)
                         #[cfg(target_os = "macos")]
                         crate::game_view::set_source(r["source"].as_str().and_then(crate::trail_engine::tap_of).unwrap_or_else(crate::game_view::info_path));
+                        #[cfg(windows)]
+                        EDITOR_VIEW.store(r["source"].is_string(), Ordering::SeqCst);
                         crate::game_view::awake(true);
                         let live = crate::game_view::place(&window, n("x"), n("y"), n("w"), n("h"), r["whole"] == true);
                         if std::env::var_os("PEPTIDE_GAME_VIEW_DEBUG").is_some() { eprintln!("game view: placed at {json}, showing a frame: {live}"); }
@@ -659,6 +664,10 @@ pub fn launch() -> std::io::Result<()> {
                     None => {
                         if std::env::var_os("PEPTIDE_GAME_VIEW_DEBUG").is_some() { eprintln!("game view: taken away ({json})"); }
                         crate::game_view::awake(false);
+                        // (the editor's own game is put away, to be shown again; any other goes back to being a window of its own)
+                        #[cfg(windows)]
+                        if EDITOR_VIEW.load(Ordering::SeqCst) { crate::game_view::stow(); } else { crate::game_view::hide(); }
+                        #[cfg(not(windows))]
                         crate::game_view::hide();
                     }
                 }
@@ -709,6 +718,9 @@ pub fn launch() -> std::io::Result<()> {
                 crate::game_view::hide();
                 crate::trail_engine::live_pause(false);
                 crate::trail_engine::live_stop();
+                // (a game left running here would be a window on the desktop)
+                #[cfg(windows)]
+                crate::trail_engine::end_games();
                 panes.clear();
                 if let Some(mut c) = cleanup.lock().ok().and_then(|mut g| g.take()) {
                     c.dispose();
@@ -721,6 +733,9 @@ pub fn launch() -> std::io::Result<()> {
                 crate::game_view::hide();
                 crate::trail_engine::live_pause(false);
                 crate::trail_engine::live_stop();
+                // (a game left running here would be a window on the desktop)
+                #[cfg(windows)]
+                crate::trail_engine::end_games();
                 panes.clear();
                 if let Some(mut c) = cleanup.lock().ok().and_then(|mut g| g.take()) {
                     c.dispose();
@@ -921,8 +936,8 @@ fn write_wire(s: &mut TcpStream, w: &str) {
     let evals = w.lines().filter(|l| is_eval_line(l.trim_start())).count() as u32;
     // counted before it goes, so the answer can never arrive first
     if evals > 0 { if let Ok(mut n) = EVAL_OWED.0.lock() { *n += evals; } }
-    let _ = s.write_all(format!("{w}\n").as_bytes());
-    let _ = s.flush();
+    // (down the one ordered way to the game a session uses: an input timeline goes a line an engine frame)
+    crate::engine_link::queue_wire(s, w);
 }
 /// An eval answer came in: true when it was one the console is owed.
 fn eval_answered() -> bool {

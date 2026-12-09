@@ -2579,6 +2579,10 @@ are catalogued in the two new sections above; the items here are the main conver
   - unlocked fps is a script (`injections/built-in/unlocked-fps`): the camera and the pace of
     drawing. tracking every object from script took about twice the CPU and the frame rate did
     not rise, so that half is a native part its manifest names.
+  - the stage's Live (Windows): a ground move of a converted fighter loops in the editor's game
+    and shows on the stage, the same with unlocked-fps on and off. the game's window is a window
+    of its own while the game starts (about 20 seconds), and Draft, glass over the stage and
+    SSF2 projects are not checked there.
   - the stage's Live (macOS): a ground move and an aerial of a converted fighter both loop in
     the editor's game and show on the stage. a move of the fighter's other form does not start
     (the game is asked for it by name from standing and from the air, and it takes neither);
