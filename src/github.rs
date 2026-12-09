@@ -64,7 +64,7 @@ impl Remote for Curl {
 
 fn run_curl(cfg: &str) -> Result<String, String> {
     use std::io::Write;
-    let mut child = std::process::Command::new("curl").args(["-K", "-"]).stdin(std::process::Stdio::piped())
+    let mut child = crate::platform::no_console(std::process::Command::new("curl").args(["-K", "-"])).stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().map_err(|e| format!("curl did not run ({e})"))?;
     child.stdin.take().ok_or("curl took no input")?.write_all(cfg.as_bytes()).map_err(|e| e.to_string())?;
     let out = child.wait_with_output().map_err(|e| e.to_string())?;
