@@ -120,7 +120,7 @@
   function ctxPlaces(){
     const here=(document.querySelector(".screen.active")||{}).id||"", go=(name, label, act)=>({ label:label, on:here==="screen-"+name, act:act||(()=>screenGo(name)) });
     return [{ title:"Peptide" }, go("home","Home"), go("trail","Editor"), go("convert","Import from SSF2"), { sep:1 },
-      { label:"Injections…", act:()=>openInjectionsModal() }, { label:"Settings…", act:()=>openSetupModal() }];
+      { label:"Injections…", act:()=>openInjectionsModal() }, { label:"Settings…", act:()=>openSetupModal() }, { label:"About Peptide", act:()=>aboutShow(true) }];
   }
   function ctxFor(t, e){
     const screen=t.closest(".screen"), id=screen?screen.id:"";
@@ -130,6 +130,7 @@
       { label:on?"Turn Off":"Turn On", off:!card.dataset.installed, hint:card.dataset.installed?"":"not installed", act:()=>{ toggleInjection(inj, !on); drawInjections(); } },
       { label:card.classList.contains("open")?"Collapse":"Expand", act:()=>{ injOpen=card.classList.contains("open")?"":inj; drawInjections(); } }, { sep:1 }, { label:"Copy ID", act:()=>ctxCopy(inj) }]; }
     if(t.closest("#injections-modal")) return [{ label:"Close", act:()=>closeInjectionsModal() }];
+    if(t.closest("#about-modal")) return [{ label:"Close", act:()=>aboutShow(false) }];
     if(t.closest("#setup-modal")) return [{ label:"Close", act:()=>closeSetupModal() }];
     if(t.closest(".overlay.show")) return [];
     if(id==="screen-trail") return ctxEditor(t, e);

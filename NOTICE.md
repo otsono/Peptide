@@ -58,7 +58,7 @@ the crates the shipped `peptide` binary links, across the `peptide`, `ssf2_conve
 | libc            | 0.2     | MIT OR Apache-2.0 |
 | libm            | 0.2     | MIT |
 | log             | 0.4     | MIT OR Apache-2.0 |
-| nellymoser-rs   | 0.1     | MIT (Ruffle; from its git repository) -- Nellymoser decoding |
+| nellymoser-rs   | 0.1     | MIT ([Ruffle](https://github.com/ruffle-rs/nellymoser), from its git repository) -- Nellymoser decoding |
 | objc2           | 0.6     | MIT (macOS only) |
 | objc2-app-kit   | 0.3     | Zlib OR Apache-2.0 OR MIT (macOS only) |
 | ratatui         | 0.30    | MIT |
@@ -68,6 +68,7 @@ the crates the shipped `peptide` binary links, across the `peptide`, `ssf2_conve
 | serde           | 1.0     | MIT OR Apache-2.0 |
 | serde_json      | 1.0     | MIT OR Apache-2.0 |
 | sha1            | 0.10    | MIT OR Apache-2.0 |
+| sha2            | 0.10    | MIT OR Apache-2.0 |
 | **swf**         | 0.4 (git) | MIT OR Apache-2.0 (Ruffle) |
 | **symphonia**   | 0.5     | **MPL-2.0** -- MP3, WAV and Ogg Vorbis decoding; used unmodified |
 | tao             | 0.35    | Apache-2.0 |
@@ -75,6 +76,8 @@ the crates the shipped `peptide` binary links, across the `peptide`, `ssf2_conve
 | toml            | 0.8     | MIT OR Apache-2.0 |
 | tungstenite     | 0.21    | MIT OR Apache-2.0 |
 | **vorbis_rs**   | 0.5     | **BSD-3-Clause** -- Ogg Vorbis encoding; builds in libogg and libvorbis with the aoTuV and Lancer patches (BSD-3-Clause, Xiph.Org Foundation and contributors) |
+| webview2-com    | 0.38    | MIT (Windows only) |
+| windows         | 0.61    | MIT OR Apache-2.0 (Windows only) |
 | windows-sys     | 0.61    | MIT OR Apache-2.0 (Windows only) |
 | wry             | 0.55    | Apache-2.0 OR MIT |
 
