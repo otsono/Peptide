@@ -584,7 +584,7 @@ pub fn launch() -> std::io::Result<()> {
                 for path in urls.iter().filter_map(|url| url.to_file_path().ok()).filter(|p| opens_file(p)) {
                     eprintln!("peptide: asked to open {}", path.display());
                     *FILE_ASKED.lock().unwrap() = Some(path.clone());
-                    let _ = webview.evaluate_script(&open_file_js(&path));
+                    ask_open(path, lens_proxy.clone());
                     window.set_focus();
                 }
                 for id in urls.iter().filter_map(|url| install_asked_by(url.as_str())) {
