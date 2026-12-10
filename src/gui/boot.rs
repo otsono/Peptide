@@ -250,6 +250,13 @@ pub(super) fn run_convert(json: &str, proxy: &EventLoopProxy<Ev>) {
     let native = json_str_field(json, "native").as_deref() != Some("fraymakers");
     let replace = json.contains("\"replace\":true");
     let project = opts.input.extension().is_some_and(|e| e.eq_ignore_ascii_case("fraytools"));
+    if !project {
+        if let Err(why) = ssf2_converter::classify::check_package(&opts.input) {
+            let name = opts.input.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            send_convert_error(&anyhow::anyhow!("{name} isn't an SSF2 file: {why}"), proxy);
+            return;
+        }
+    }
     let ran = if project { crate::native_project::convert_project(&opts.input.clone(), &opts.output, replace) } else { crate::native_project::convert_new(opts, native, replace) };
     match ran {
         Ok(summary) => {

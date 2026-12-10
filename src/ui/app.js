@@ -2176,6 +2176,10 @@
   // ── OPENING AN SSF2 FILE. it is edited as a FrayTools project that keeps its own code: asked first, converted, then
   // opened. the converter screen itself always makes Fraymakers code
   let CONV_OPEN=null;
+  window.onOpenRefused=function(path, why){
+    const name=String(path).split(/[\\/]/).pop(), say=String(why||"");
+    appAsk("Can't Open "+name, say.charAt(0).toUpperCase()+say.slice(1)+".", [{ label:"OK", primary:true }]);
+  };
   window.onOpenFile=function(path){
     const name=String(path).split(/[\\/]/).pop();
     if(/\.fraytools$/i.test(name)){ appGuard(()=>{ showScreen("trail"); ipcSend("@@trail:reload:"+JSON.stringify({ project:path })); }); return; }
