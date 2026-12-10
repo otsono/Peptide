@@ -35,6 +35,10 @@ enum Ev {
     Overlay(bool),// engage/disengage overlay (float-on-top) — fired when a session connects
     GameView(String), // where on the page the game's own picture goes (`{x,y,w,h}`), or "off"
     LensSnap,         // glass has appeared over the page: take a picture of the page for it to bend
+    ProbeShot(String),          // a probe run asks for a picture of the window, written to this path
+    ProbeFrame,                 // ...or for one frame of the page drawn now (a locked screen draws none by itself)
+    #[cfg(target_os = "macos")]
+    ProbeShotTaken(String, u32, u32, Vec<u8>),      // ...the page's part of it, to have the game laid under on the main thread
     LensGame,         // glass moved over the game's picture: hand it the part under it now
     #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
     GameFrame,      // the game has presented another frame: the view shows it (where the app shows the game's picture)
@@ -377,8 +381,20 @@ pub fn launch() -> std::io::Result<()> {
     let pane_init = init.clone();
     // PEPTIDE_GUI_EVAL=<file.js>: that script runs in the main window's page once it has loaded, so a run from a
     // terminal can drive the page (it reports back with ipc `@@log:<text>`, printed here)
+    // (`probeShot(path, then)` writes a picture of the window to path and calls `then(ok)` once it is there.
+    // `probeFrames(n, then)` waits n of the page's frames; a hidden page (a locked screen) draws none by itself, so
+    // there each one is asked of the app, which has the page draw it. a hidden page holds its css animations at their
+    // start, so while hidden they end at once: a picture shows where things come to rest)
+    const PROBE_SHOT: &str = "window.probeShot=function(path, then){ (window.__shots=window.__shots||{})[path]=then||function(){}; window.ipc.postMessage('@@probe:shot:'+path); };\
+        window.onProbeShot=function(path, ok){ var f=window.__shots&&window.__shots[path]; if(f){ delete window.__shots[path]; f(ok); } };\
+        window.probeFrames=function(n, then){ if(n<=0){ then(); return; } var next=function(){ probeFrames(n-1, then); };\
+        if(!document.hidden){ requestAnimationFrame(next); return; } window.__frameNext=next; window.ipc.postMessage('@@probe:frame'); };\
+        window.onProbeFrame=function(){ var f=window.__frameNext; window.__frameNext=null; if(f) f(); };\
+        document.addEventListener('DOMContentLoaded', function(){ var s=document.createElement('style');\
+        s.textContent='html[data-probe-hidden] *,html[data-probe-hidden] *::before,html[data-probe-hidden] *::after{animation-duration:0s!important;animation-delay:0s!important;transition-duration:0s!important;transition-delay:0s!important}';\
+        document.head.appendChild(s); var vis=function(){ document.documentElement.toggleAttribute('data-probe-hidden', document.hidden); }; vis(); document.addEventListener('visibilitychange', vis); });";
     let init = match std::env::var("PEPTIDE_GUI_EVAL").ok().and_then(|f| std::fs::read_to_string(f).ok()) {
-        Some(js) => format!("{init};window.addEventListener('load', function(){{ {js}\n }});"),
+        Some(js) => format!("{init};{PROBE_SHOT}window.addEventListener('load', function(){{ {js}\n }});"),
         None => init,
     };
     let pane_proxy = event_loop.create_proxy();
@@ -521,6 +537,9 @@ pub fn launch() -> std::io::Result<()> {
                 .map_err(|e| io(&e.to_string()))?
         }
     };
+    // (a run driven from a terminal keeps its page's frames coming when the window is covered or the screen locked)
+    #[cfg(target_os = "macos")]
+    if std::env::var_os("PEPTIDE_GUI_EVAL").is_some() { crate::lens::keep_frames_when_hidden(&webview); }
 
 
 
@@ -559,6 +578,36 @@ pub fn launch() -> std::io::Result<()> {
                 }
             }
             Event::UserEvent(Ev::LensGame) => { if let Some(js) = crate::lens::game_shot() { let _ = webview.evaluate_script(&js); } }
+            // a probe's picture: the page as WebKit draws it apart from the screen, the game's frame laid under its hole.
+            // the page is told once the file is written, so the probe goes on from the picture it asked for
+            Event::UserEvent(Ev::ProbeShot(path)) => {
+                #[cfg(target_os = "macos")]
+                {
+                    let px = lens_proxy.clone();
+                    crate::lens::page_rgba(&webview, move |w, h, rgba| { let _ = px.send_event(Ev::ProbeShotTaken(path, w, h, rgba)); });
+                }
+                #[cfg(not(target_os = "macos"))]
+                { let _ = webview.evaluate_script(&format!("window.onProbeShot && onProbeShot({}, false)", serde_json::Value::String(path))); }
+            }
+            Event::UserEvent(Ev::ProbeFrame) => {
+                #[cfg(target_os = "macos")]
+                {
+                    let px = lens_proxy.clone();
+                    crate::lens::draw_once(&webview, move || { let _ = px.send_event(Ev::Js("window.onProbeFrame && onProbeFrame()".into())); });
+                }
+                #[cfg(not(target_os = "macos"))]
+                { let _ = webview.evaluate_script("window.onProbeFrame && onProbeFrame()"); }
+            }
+            #[cfg(target_os = "macos")]
+            Event::UserEvent(Ev::ProbeShotTaken(path, w, h, rgba)) => {
+                let game = crate::game_view::crop((0.0, 0.0, w as f64, h as f64), 4096);
+                let px = lens_proxy.clone();
+                std::thread::spawn(move || {
+                    let ok = crate::lens::probe_png(std::path::Path::new(&path), w, h, &rgba, game);
+                    if let Err(e) = &ok { eprintln!("probe shot {path}: {e}"); }
+                    let _ = px.send_event(Ev::Js(format!("window.onProbeShot && onProbeShot({}, {})", serde_json::Value::String(path), ok.is_ok())));
+                });
+            }
             Event::UserEvent(Ev::LensSnap) => {
                 let px = lens_proxy.clone();
                 crate::lens::snap(&webview, move |js| { let _ = px.send_event(Ev::Js(js)); });
@@ -749,8 +798,9 @@ pub fn launch() -> std::io::Result<()> {
                 crate::game_view::hide();
                 crate::trail_engine::live_pause(false);
                 crate::trail_engine::live_stop();
-                // (a game left running here would be a window on the desktop)
-                #[cfg(windows)]
+                // (Live's games end with the app: left running they would play on unseen, sound and all. the window goes
+                // first, since a game takes a moment to end)
+                window.set_visible(false);
                 crate::trail_engine::end_games();
                 panes.clear();
                 if let Some(mut c) = cleanup.lock().ok().and_then(|mut g| g.take()) {
@@ -768,8 +818,9 @@ pub fn launch() -> std::io::Result<()> {
                 crate::game_view::hide();
                 crate::trail_engine::live_pause(false);
                 crate::trail_engine::live_stop();
-                // (a game left running here would be a window on the desktop)
-                #[cfg(windows)]
+                // (Live's games end with the app: left running they would play on unseen, sound and all. the window goes
+                // first, since a game takes a moment to end)
+                window.set_visible(false);
                 crate::trail_engine::end_games();
                 panes.clear();
                 if let Some(mut c) = cleanup.lock().ok().and_then(|mut g| g.take()) {
@@ -790,6 +841,9 @@ mod preview;
 mod window_place;
 
 use boot::*;
+// (the overlay sets the same Linux environment before its own window opens)
+#[cfg(target_os = "linux")]
+pub(crate) use boot::apply_default_linux_env_vars;
 use ipc::*;
 use preview::*;
 pub use ipc::{open_link_at_start, LINK_SCHEME};

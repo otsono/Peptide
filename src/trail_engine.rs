@@ -962,12 +962,14 @@ const LIVE_SCRIPT: &[&str] = &[
     "tvStep = function() { var r = tvHeld ? tvRoll() : \"\"; p0.match.pushState(); tvHeld = true; return r; }; tvEnd = function() { var r = tvHeld ? tvRoll() : \"\"; tvHeld = false; return r; }; 1",
 ];
 
-/// the games the editor started are ended: where one is a window of its own, it would be left on the desktop
-#[cfg(windows)]
+/// the games the editor started are ended, as the app closes
 pub fn end_games() {
-    for dir in [session_dir(), ssf2_dir()] {
-        if let Some(p) = crate::session::live_pairing(&dir) { crate::session::end_pairing(&p); }
-    }
+    // (both at once: each waits on its own game to end)
+    let ends: Vec<_> = [session_dir(), ssf2_dir()].into_iter()
+        .filter_map(|dir| crate::session::live_pairing(&dir))
+        .map(|p| std::thread::spawn(move || crate::session::end_pairing(&p)))
+        .collect();
+    for e in ends { let _ = e.join(); }
 }
 
 /// the loop stops (the game is left as it is, for the next start to use).

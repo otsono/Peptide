@@ -2427,6 +2427,7 @@ pub fn inject_frame_recorder(blocks: &mut Blocks, doc_class_local: &str, char_in
     let mn_sock = q(abc, pub_ns, "peptideSock");
     let mn_writeutf = q(abc, pub_ns, "writeUTFBytes");
     let mn_flush = q(abc, pub_ns, "flush");
+    let mn_connected = q(abc, pub_ns, "connected");
     let mn_loadlog = q(abc, pub_ns, PEPTIDE_LOAD_LOG);
     // speed and damage per frame, so a launch reads as the number the engine calculated rather
     // than as the distance the victim had covered by the next sample
@@ -2459,8 +2460,12 @@ pub fn inject_frame_recorder(blocks: &mut Blocks, doc_class_local: &str, char_in
     let mut c = Code::default();
     let l_skip = c.new_label();
     c.op(OP_GETLOCAL0); c.op(OP_PUSHSCOPE);
-    // if (this.peptideSock == null) return;  — not connected yet, nobody to push to
+    // if (this.peptideSock == null) return;  — no socket yet, nobody to push to
     c.op(OP_GETLOCAL0); c.op_u30(OP_GETPROPERTY, mn_sock); c.op(OP_PUSHNULL); c.branch(OP_IFSTRICTEQ, l_skip);
+    // if (!this.peptideSock.connected) return;  -- the socket exists from the moment the link is
+    // asked for, a frame or more before it is up, and a write in between throws
+    c.op(OP_GETLOCAL0); c.op_u30(OP_GETPROPERTY, mn_sock); c.op_u30(OP_GETPROPERTY, mn_connected);
+    c.branch(OP_IFFALSE, l_skip);
 
     // Before anything else: flush whatever the error reporters buffered. They cannot write when
     // they fire, because the failures worth reading happen during the boot while the link is

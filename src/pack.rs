@@ -62,17 +62,34 @@ publish folder the project names (or only to the --out dirs when given, or only 
     if built.name.is_empty() || built.name.contains('/') || built.name.contains('\\') || built.name.contains("..") {
         bail!("pack: invalid resourceId {:?}", built.name);
     }
+    // (the project's own publish folders, as against a folder asked for by --out or a test build's)
+    let listed = test_root.is_none() && !args.iter().any(|a| a == "--out");
     let outs = match &test_root { Some(root) => vec![root.join(&built.name)], None => outs };
+    let mut warnings = built.warnings.clone();
+    let (mut wrote, mut failed) = (0, None);
     for dir in outs {
-        std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
+        // a publish folder the project lists is resolved beside it: one that points nowhere on this machine (the
+        // project was moved, or made on another one) is skipped, never built up folder by folder wherever it lands
+        if listed && !dir.is_dir() && !dir.parent().is_some_and(Path::is_dir) {
+            warnings.push(format!("publish folder not found, skipped: {}", dir.display()));
+            continue;
+        }
         let path = dir.join(format!("{}.fra", built.name));
-        crate::platform::write_atomic(&path, &built.bytes).with_context(|| format!("writing {}", path.display()))?;
-        println!("{}", path.display());
+        let put = std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))
+            .and_then(|_| crate::platform::write_atomic(&path, &built.bytes).with_context(|| format!("writing {}", path.display())));
+        match put {
+            Ok(()) => { wrote += 1; println!("{}", path.display()); }
+            // (a folder that cannot be written to leaves the others written)
+            Err(e) => { warnings.push(format!("{e:#}")); failed = Some(e); }
+        }
     }
-    for w in &built.warnings { eprintln!("pack: warning: {w}"); }
+    if wrote == 0 {
+        return Err(failed.unwrap_or_else(|| anyhow!("pack: none of the project's publish folders exists on this machine")));
+    }
+    for w in &warnings { eprintln!("pack: warning: {w}"); }
     eprintln!("pack: {} entities, {} scripts, {} audio, {} sheet(s), {} bytes",
         built.entities, built.scripts, built.audio, built.sheets, built.bytes.len());
-    Ok(built.warnings)
+    Ok(warnings)
 }
 
 fn read_json(p: &Path) -> Result<Value> {
@@ -271,6 +288,31 @@ mod tests {
         let x = |h: &Value| h["entities"][0]["animations"][0]["layers"][0]["keyframes"][0]["symbol"]["data"][0].as_f64().unwrap();
         assert_eq!((script(&first), x(&first), first_px), ("// first".to_string(), 3.0, [0, 0, 255, 255]));
         assert_eq!((script(&second), x(&second), second_px), ("// edited".to_string(), 30.0, [255, 0, 0, 255]));
+    }
+
+    /// a project moved, or made on another machine, still lists the publish folders it had there: pack writes
+    /// where it can, skips one that points nowhere (making none of its folders), and fails only with nowhere left
+    #[test]
+    fn a_publish_folder_that_points_nowhere_is_skipped() {
+        let dir = std::env::temp_dir().join(format!("peptide-stale-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let proj = dir.join("proj");
+        let lib = proj.join("library");
+        write(&proj.join("test.fraytools"), r#"{"publishFolders":[{"id":"a","path":"build"},{"id":"b","path":"../gone/deep/custom/test"}]}"#);
+        write(&lib.join("manifest.json"), r#"{"resourceId":"test","content":[]}"#);
+        write(&lib.join("manifest.json.meta"), r#"{"guid":"m","id":"manifest"}"#);
+        let args = |project: &Path| -> Vec<String> { ["--project", project.to_str().unwrap(), "--fraymakers-root", dir.join("no-game").to_str().unwrap()]
+            .iter().map(|s| s.to_string()).collect() };
+
+        let warned = pack(&args(&proj.join("test.fraytools"))).unwrap();
+        assert!(proj.join("build/test.fra").is_file());
+        assert!(!dir.join("gone").exists());
+        assert!(warned.iter().any(|w| w.starts_with("publish folder not found, skipped:")));
+
+        write(&proj.join("test.fraytools"), r#"{"publishFolders":[{"id":"b","path":"../gone/deep/custom/test"}]}"#);
+        let none = pack(&args(&proj.join("test.fraytools")));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(none.is_err());
     }
 
     #[test]
