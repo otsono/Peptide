@@ -49,6 +49,8 @@ enum Ev {
     Peer { from: String, json: String }, // one window's page to others': {to: "main" | "all" | a panel's id, msg}
     PaneDrag { id: String, edge: String }, // a panel's window moved (edge "") or resized from an edge ("e", "sw" ...) by its page, as the system drags a title bar
     CancelClose, // the user chose Cancel in the unsaved-changes close prompt
+    #[cfg(target_os = "macos")]
+    AskQuit,     // Quit was chosen (its key, the Dock, a logout): the page is asked, as closing the window asks it
     Quit, // the page agrees the app can close (it was asked, and nothing unsaved stands in the way)
 }
 
@@ -550,12 +552,21 @@ pub fn launch() -> std::io::Result<()> {
         let menu_proxy = event_loop.create_proxy();
         crate::app_menu::install(move |id| {
             if std::env::var("PEPTIDE_MENU_CHECK").ok().as_deref() == Some("1") { eprintln!("menu check: chose {id}"); }
+            if id == "quit" { let _ = menu_proxy.send_event(Ev::AskQuit); return; }
+            if id == "show-log" { crate::crash_log::reveal(); return; }
             let _ = menu_proxy.send_event(Ev::Js(format!("window.dkMenu && dkMenu({})", js_str(&id))));
         });
         crate::app_menu::check();
     }
     #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
     let game_proxy = event_loop.create_proxy();
+    // (a crash on another thread is told to the page, which says so and offers the log)
+    {
+        let crash_proxy = std::sync::Mutex::new(event_loop.create_proxy());
+        crate::crash_log::on_crash(move |said| {
+            if let Ok(px) = crash_proxy.lock() { let _ = px.send_event(Ev::Js(format!("window.onCrash && onCrash({})", js_str(&said)))); }
+        });
+    }
     event_loop.run(move |event, _t, control_flow| {
         *control_flow = ControlFlow::Wait;
         match event {
@@ -781,6 +792,15 @@ pub fn launch() -> std::io::Result<()> {
             Event::UserEvent(Ev::CancelClose) => {
                 close_asked = false;
             }
+            // Quit (its key, the Dock's, a logout): the page is asked, as closing the window asks it. asked again while
+            // it is still deciding, nothing more happens (a quit key pressed twice drops nothing)
+            #[cfg(target_os = "macos")]
+            Event::UserEvent(Ev::AskQuit) => {
+                if !close_asked {
+                    close_asked = true;
+                    let _ = webview.evaluate_script("if (window.onAppClose) { onAppClose(); } else { window.ipc.postMessage('@@app:quit'); }");
+                }
+            }
             // closing the app: the page is asked first, so changes not yet saved can be saved or dropped by choice. it
             // answers with `@@app:quit`. asked a second time the app closes whatever the page says, so a page that has
             // stopped answering cannot hold the window open
@@ -806,6 +826,8 @@ pub fn launch() -> std::io::Result<()> {
                 if let Some(mut c) = cleanup.lock().ok().and_then(|mut g| g.take()) {
                     c.dispose();
                 }
+                #[cfg(target_os = "macos")]
+                crate::app_menu::QUITTING.store(true, std::sync::atomic::Ordering::SeqCst);
                 *control_flow = ControlFlow::Exit;
             }
             Event::UserEvent(Ev::Quit) => {
@@ -826,6 +848,8 @@ pub fn launch() -> std::io::Result<()> {
                 if let Some(mut c) = cleanup.lock().ok().and_then(|mut g| g.take()) {
                     c.dispose();
                 }
+                #[cfg(target_os = "macos")]
+                crate::app_menu::QUITTING.store(true, std::sync::atomic::Ordering::SeqCst);
                 *control_flow = ControlFlow::Exit;
             }
             _ => {}

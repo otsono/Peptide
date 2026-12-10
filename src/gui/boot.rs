@@ -4,8 +4,7 @@ use super::*;
 /// directory — for defaulting file pickers there. `None` if it doesn't exist.
 pub(super) fn resolved_project_dir() -> Option<std::path::PathBuf> {
     let d = crate::config::Config::load().output_dir();
-    let abs = if d.is_absolute() { d } else { std::env::current_dir().ok()?.join(d) };
-    abs.is_dir().then_some(abs)
+    d.is_dir().then_some(d)
 }
 
 /// Resolve the `.fraytools` project FILE for a converted character, so the
@@ -196,8 +195,7 @@ pub(super) fn list_projects(proxy: &EventLoopProxy<Ev>) {
             };
             if let Some(proj) = proj {
                 if let Some(stem) = proj.file_stem().map(|s| s.to_string_lossy().into_owned()) {
-                    // Show the folder that holds the .fraytools, relative as configured
-                    // (e.g. "./characters/mario"), not the full path to the file.
+                    // Show the folder that holds the .fraytools, not the full path to the file.
                     let folder = proj.parent().unwrap_or(&proj).display().to_string();
                     if !stem.is_empty() { items.push((stem, folder, proj.display().to_string())); }
                 }
@@ -240,8 +238,7 @@ pub(super) fn run_convert(json: &str, proxy: &EventLoopProxy<Ev>) {
         .map(std::path::PathBuf::from).or_else(|| cfg.ssf2_app());
 
     if let Err(e) = crate::convert::refuse_output_in_game(&opts.output) {
-        let _ = proxy.send_event(Ev::Js(format!(
-            "window.onConvertError && onConvertError({})", js_str(&e.to_string()))));
+        send_convert_error(&e, proxy);
         return;
     }
 
@@ -267,11 +264,19 @@ pub(super) fn run_convert(json: &str, proxy: &EventLoopProxy<Ev>) {
             let _ = proxy.send_event(Ev::Js(format!(
                 "window.onConvertDone && onConvertDone({result})")));
         }
-        Err(e) => {
-            let _ = proxy.send_event(Ev::Js(format!(
-                "window.onConvertError && onConvertError({})", js_str(&e.to_string()))));
-        }
+        Err(e) => send_convert_error(&e, proxy),
     }
+}
+
+/// a failed conversion to the page: the first line of the error on its own, and the whole chain
+/// (every cause) as its details.
+fn send_convert_error(e: &anyhow::Error, proxy: &EventLoopProxy<Ev>) {
+    let top = e.to_string();
+    let first = top.lines().next().unwrap_or("").trim().to_string();
+    let detail = format!("{e:?}");
+    eprintln!("peptide: convert: {e:#}");
+    let _ = proxy.send_event(Ev::Js(format!(
+        "window.onConvertError && onConvertError({}, {})", js_str(&first), js_str(&detail))));
 }
 
 /// Add the Fraymakers `custom/<Char>` folder to a converted character's
@@ -526,8 +531,8 @@ pub(super) fn boot_ssf2(cleanup: SharedCleanup, proxy: EventLoopProxy<Ev>, char_
     };
     progress(2, 4, "launching SSF2…");
     let exe = crate::ssf2::ssf2_exe_path(&app);
-    let child = match std::process::Command::new(&exe)
-        .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn() {
+    let child = match crate::platform::spawn_tied(std::process::Command::new(&exe)
+        .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null())) {
         Ok(c) => c,
         Err(e) => { let _ = proxy.send_event(Ev::Js(format!(
             "window.onSsf2BootFailed && onSsf2BootFailed({})", js_str(&format!("Couldn’t launch SSF2: {e}"))))); return; }

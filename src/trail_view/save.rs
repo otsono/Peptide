@@ -195,6 +195,42 @@ fn list_push(text: &mut String, key: &str, value: &Value) -> Result<(), String> 
     Ok(())
 }
 
+/// one more object in a top-level list of the entity, just after the object with the id `after`.
+fn list_insert_after(text: &mut String, after: &str, value: &Value) -> Result<(), String> {
+    let (from, to) = object_span(text, after).ok_or_else(|| format!("nothing with the id {after} to put something after"))?;
+    let indent: String = text[..from].rsplit('\n').next().unwrap_or("").chars().take_while(|c| c.is_whitespace()).collect();
+    text.insert_str(to, &format!(",\n{}", written(value, &indent)));
+    Ok(())
+}
+
+/// an entity's text made to hold `after` where it held `before`, by changing only what differs where it stands: objects
+/// taken out of its lists, new ones put in (an animation after the one before it, the rest on the end), fields of the
+/// others set. None when that cannot be done in place or does not come out as `after`, so the caller writes it afresh.
+pub(super) fn entity_text_changed(text: &str, before: &Value, after: &Value) -> Option<String> {
+    let mut out = text.to_string();
+    let ids = |v: &Value, list: &str| -> Vec<String> { v[list].as_array().into_iter().flatten().filter_map(|o| o["$id"].as_str().map(str::to_string)).collect() };
+    for list in ["animations", "layers", "keyframes", "symbols"] {
+        let (was, now) = (ids(before, list), ids(after, list));
+        for gone in was.iter().filter(|i| !now.contains(i)) { list_drop(&mut out, gone).ok()?; }
+        let objects = after[list].as_array()?;
+        for (n, o) in objects.iter().enumerate() {
+            let id = o["$id"].as_str()?;
+            match before[list].as_array().and_then(|a| a.iter().find(|x| x["$id"] == id)) {
+                Some(old) if old == o => {}
+                Some(old) => {
+                    for (key, value) in o.as_object()? {
+                        if old.get(key) != Some(value) { set_field(&mut out, id, key, &written(value, "").trim_start().replace('\n', "\n      ")).ok()?; }
+                    }
+                    if old.as_object()?.keys().any(|k| o.get(k).is_none()) { return None; }
+                }
+                None if list == "animations" && n > 0 => list_insert_after(&mut out, objects[n - 1]["$id"].as_str()?, o).ok()?,
+                None => list_push(&mut out, list, o).ok()?,
+            }
+        }
+    }
+    (serde_json::from_str::<Value>(&out).ok()? == *after).then_some(out)
+}
+
 /// the object with this id out of the list it is in, with the comma that parted it from its neighbour.
 pub(super) fn list_drop(text: &mut String, id: &str) -> Result<(), String> {
     let (from, to) = object_span(text, id).ok_or_else(|| format!("nothing with the id {id} to take out"))?;
@@ -339,9 +375,8 @@ pub(super) fn sync_shape(text: &mut String, shape: &Value) -> Result<(), String>
 /// file written out afresh would reorder its keys and reround its numbers).
 fn prepare_entity(fraytools: &Path, stem: &str, changes: &[&Value]) -> Result<(PathBuf, String, String), String> {
     let dir = fraytools.parent().ok_or_else(|| "project path has no parent".to_string())?;
-    let mut files = Vec::new();
-    walk(&dir.join("library").join("entities"), "entity", &mut files);
-    let path = files.iter().find(|p| p.file_stem().and_then(|s| s.to_str()) == Some(stem)).ok_or_else(|| format!("no entity named {stem} in this project"))?;
+    let found = find_entity(&dir.join("library"), stem).ok_or_else(|| format!("no entity named {stem} in this project"))?;
+    let path = &found;
     let mut text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
     // what the entity itself says first: which palette file and which of its costumes it wears (`{ top: { paletteMap: { paletteCollection, paletteMap } } }`)
     for change in changes.iter().filter(|c| c["top"].is_object()) {
@@ -438,6 +473,27 @@ fn stage_non_entity_edit(fraytools: &Path, edit: &Value, staged: &mut BTreeMap<P
 /// several of those, in order; `{ entity, list, id, set }` sets fields of a layer, keyframe or
 /// symbol in an entity. nothing outside the project's scripts and entities is ever written.
 pub fn save(fraytools: &Path, edit: &Value) -> Result<String, String> {
+    let wrote = save_staged(fraytools, edit)?;
+    Ok(wrote)
+}
+
+/// the prefix of the error a save gives when a file it would write was changed on disk since the project was read
+pub const CHANGED_ON_DISK: &str = "changed on disk: ";
+
+/// a file changed by something else (FrayTools, a text editor) since the page read the project is not written over
+/// unasked: `since` is when the page read it (ms since 1970), and `force` writes regardless
+fn unchanged_since(edit: &Value, staged: &BTreeMap<PathBuf, (String, String)>) -> Result<(), String> {
+    if edit["force"].as_bool() == Some(true) { return Ok(()); }
+    let Some(since) = edit["since"].as_f64() else { return Ok(()) };
+    let changed: Vec<&str> = staged.iter().filter(|(path, _)| {
+        std::fs::metadata(path).and_then(|m| m.modified()).ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .is_some_and(|t| t.as_secs_f64() * 1000.0 > since)
+    }).map(|(_, (rel, _))| rel.as_str()).collect();
+    if changed.is_empty() { Ok(()) } else { Err(format!("{CHANGED_ON_DISK}{}", changed.join(", "))) }
+}
+
+fn save_staged(fraytools: &Path, edit: &Value) -> Result<String, String> {
     if let Some(batch) = edit["batch"].as_array() {
         let mut files: Vec<String> = Vec::new();
         let mut staged: BTreeMap<PathBuf, (String, String)> = BTreeMap::new();
@@ -459,17 +515,48 @@ pub fn save(fraytools: &Path, edit: &Value) -> Result<String, String> {
             if !files.contains(&rel) { files.push(rel); }
         }
         if files.is_empty() { return Err("nothing to save".into()); }
+        unchanged_since(edit, &staged)?;
         for (path, (_, text)) in &staged {
             crate::platform::write_atomic(path, text.as_bytes()).map_err(|e| format!("write {}: {e}", path.display()))?;
         }
         return Ok(files.join(", "));
     }
-    if let Some(stem) = edit["entity"].as_str() { return save_entity(fraytools, stem, &[edit]); }
+    if let Some(stem) = edit["entity"].as_str() {
+        let (path, rel, text) = prepare_entity(fraytools, stem, &[edit])?;
+        unchanged_since(edit, &BTreeMap::from([(path, (rel, text))]))?;
+        return save_entity(fraytools, stem, &[edit]);
+    }
     let mut staged = BTreeMap::new();
     let rel = stage_non_entity_edit(fraytools, edit, &mut staged)?;
+    unchanged_since(edit, &staged)?;
     for (path, (_, text)) in &staged {
         crate::platform::write_atomic(path, text.as_bytes()).map_err(|e| format!("write {}: {e}", path.display()))?;
     }
     Ok(rel)
+}
+
+#[cfg(test)]
+mod disk_change {
+    use super::*;
+
+    #[test]
+    fn a_file_changed_after_it_was_read_is_not_written_over_unasked() {
+        let dir = std::env::temp_dir().join(format!("peptide-disk-change-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("Script.hx");
+        std::fs::write(&path, "old").unwrap();
+        let staged = BTreeMap::from([(path.clone(), ("library/scripts/Script.hx".to_string(), "new".to_string()))]);
+        let ms = |t: std::time::SystemTime| t.duration_since(std::time::UNIX_EPOCH).unwrap().as_secs_f64() * 1000.0;
+        let written = ms(std::fs::metadata(&path).unwrap().modified().unwrap());
+        // read after it was last written: fine
+        assert!(unchanged_since(&serde_json::json!({ "since": written + 1000.0 }), &staged).is_ok());
+        // read before it was written: refused, naming the file
+        let e = unchanged_since(&serde_json::json!({ "since": written - 1000.0 }), &staged).unwrap_err();
+        assert_eq!(e, format!("{CHANGED_ON_DISK}library/scripts/Script.hx"));
+        // asked to write over it, or given no read time: fine
+        assert!(unchanged_since(&serde_json::json!({ "since": written - 1000.0, "force": true }), &staged).is_ok());
+        assert!(unchanged_since(&serde_json::json!({}), &staged).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 

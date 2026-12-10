@@ -283,7 +283,7 @@
       </div>
 
       <div class="wiz-step" data-step="engines">
-        <h2>Game locations</h2>
+        <h2>Game Locations</h2>
         <div class="wiz-field">
           <label class="wiz-label" title="Fraymakers Folder">Fraymakers <span class="badge" id="b-fray">–</span></label>
           <div class="inrow">
@@ -292,7 +292,7 @@
           </div>
         </div>
         <div class="wiz-field">
-          <label class="wiz-label" title="SSF2 App">SSF2 <span class="badge" id="b-ssf2">–</span> <span class="opt">optional</span></label>
+          <label class="wiz-label" title="SSF2 App">SSF2 <span class="badge" id="b-ssf2">–</span> <span class="opt">Optional</span></label>
           <div class="inrow">
             <input id="s-ssf2" placeholder="/Applications/SSF2.app (or the executable)" />
             <button class="btn-sm" onclick="pickFile('s-ssf2')">Browse…</button>
@@ -301,9 +301,9 @@
       </div>
 
       <div class="wiz-step" data-step="output">
-        <h2 title="Projects Folder">Project folder</h2>
+        <h2 title="Projects Folder">Project Folder</h2>
         <div class="inrow">
-          <input id="s-output" placeholder="./characters" />
+          <input id="s-output" placeholder="~/Documents/Peptide" />
           <button class="btn-sm" onclick="pickDir('s-output')">Browse…</button>
         </div>
       </div>
@@ -321,7 +321,7 @@
       </div>
 
       <div class="wiz-step" data-step="github">
-        <h2>GitHub</h2>
+        <h2>GitHub <span class="opt">Optional</span></h2>
         <div id="gh-set"></div>
       </div>
 
@@ -354,9 +354,9 @@
         </div>
       </div>
       <div class="field">
-        <label>Project folder</label>
+        <label>Project Folder</label>
         <div class="inrow">
-          <input id="c-output" placeholder="./characters" />
+          <input id="c-output" placeholder="~/Documents/Peptide" />
           <button class="btn-sm" onclick="pickDir('c-output')">Browse…</button>
         </div>
       </div>
@@ -367,23 +367,23 @@
           <input id="c-name" placeholder="auto-detect" title="Fighter" />
         </div>
         <div class="field">
-          <label title="Name and ID">Name and id</label>
+          <label title="Name and ID">Name and ID</label>
           <div class="inrow">
             <input id="c-display" placeholder="the name it declares" title="Name" />
             <input id="c-id" placeholder="auto" title="ID" />
           </div>
         </div>
         <div class="field">
-          <label title="Auto-detected when empty">misc.ssf</label>
+          <label title="Shared Misc File">misc.ssf</label>
           <div class="inrow">
-            <input id="c-misc" placeholder="auto-detect (…/misc.ssf)" title="Auto-detected when empty" />
+            <input id="c-misc" placeholder="auto-detect (…/misc.ssf)" title="Shared Misc File" />
             <button class="btn-sm" onclick="pickFile('c-misc','ssf,swf,dat')">Browse…</button>
           </div>
         </div>
         <div class="field">
-          <label title="Shared Assets">SSF2 game</label>
+          <label title="Shared Assets">SSF2 Game</label>
           <div class="inrow">
-            <input id="c-game" placeholder="the SSF2 path in Setup" title="Shared Assets" />
+            <input id="c-game" placeholder="the SSF2 path in Settings" title="Shared Assets" />
             <button class="btn-sm" onclick="pickFile('c-game')">Browse…</button>
           </div>
         </div>
@@ -411,7 +411,7 @@
             title="Switch Project"><svg class="filepill-ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/></svg><span id="filename">–</span></button></div>
       <div class="hits" id="hits" hidden>
         <div class="hits-h"><span class="tv-h">Hits</span><button class="tv-ic" id="hits-clear" title="Clear" onclick="hitsClear()"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
-        <div class="row"><select class="tv-select" id="hits-who" title="Fighter"></select><select class="tv-select" id="hits-len" title="How many frames to watch"><option value="120">120 f</option><option value="240" selected>240 f</option><option value="480">480 f</option></select></div>
+        <div class="row"><select class="tv-select" id="hits-who" title="Fighter"></select><select class="tv-select" id="hits-len" title="Frames"><option value="120">120 f</option><option value="240" selected>240 f</option><option value="480">480 f</option></select></div>
         <button class="inj-act" id="hits-go" onclick="hitsWatch()" title="Log Hits">Watch</button>
         <div class="hits-list" id="hits-list"></div>
       </div>

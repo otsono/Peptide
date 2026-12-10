@@ -71,6 +71,7 @@ windows-sys = { version = "0.59", features = [
     "Win32_Graphics_Dwm",      # the game's view: capturing it paced on the screen's own composition
     "Win32_Storage_Xps",       # the game's view: PrintWindow, how its window is captured while the page lies over it
     "Win32_System_Diagnostics_ToolHelp", # the running processes, to end a game by where it runs from
+    "Win32_System_JobObjects", # a game started here ends with this process, crash included
 ] }
 # the page snapshot the glass lens bends: WebView2's own capture (the same versions wry is built on)
 webview2-com = "0.38"
