@@ -83,6 +83,12 @@ pub const DEFAULT_STAGE: &str = "thespire";
 pub const DEFAULT_FIGHTER: &str = "commandervideo";
 pub const DEFAULT_ASSIST: &str = "commandervideoassist";
 
+/// where projects go when none is set: `~/Documents/Peptide` (the home folder when there is no
+/// documents folder).
+pub fn default_output_dir() -> PathBuf {
+    dirs::document_dir().or_else(dirs::home_dir).unwrap_or_else(std::env::temp_dir).join("Peptide")
+}
+
 fn config_path() -> Option<PathBuf> {
     dirs::config_dir().map(|d| d.join("peptide").join("config.json"))
 }
@@ -139,6 +145,17 @@ impl Config {
             return Some(platform::game_folder(&self.fraymakers_root, "Fraymakers"));
         }
         platform::default_fraymakers_root()
+    }
+
+    /// whether the resolved Fraymakers folder holds the game (its boot file), not just a path
+    /// that was guessed or typed.
+    pub fn fraymakers_found(&self) -> bool {
+        self.fraymakers_root().is_some_and(|d| self.boot_file(&d).is_file())
+    }
+
+    /// whether a folder entered in Settings holds the game, forgiving what `game_folder` forgives.
+    pub fn holds_fraymakers(&self, entered: &str) -> bool {
+        !entered.trim().is_empty() && self.boot_file(&platform::game_folder(entered, "Fraymakers")).is_file()
     }
 
     /// SSF2 application path. `PEPTIDE_SSF2_APP` env → config → autodetect.
@@ -256,12 +273,17 @@ impl Config {
         if cfg!(target_os = "windows") { "Fraymakers.exe".to_string() } else { "hl".to_string() }
     }
 
-    /// Output directory for conversions. config → "./characters".
+    /// output directory for conversions and new projects: config, else `~/Documents/Peptide`.
+    /// always absolute, since an app opened from Finder runs from `/`: a relative saved value
+    /// (older configs held `./characters`) is taken under the default's parent folder.
     pub fn output_dir(&self) -> PathBuf {
-        if !self.output_dir.is_empty() {
-            return PathBuf::from(&self.output_dir);
-        }
-        PathBuf::from("./characters")
+        let saved = self.output_dir.trim();
+        if saved.is_empty() { return default_output_dir(); }
+        let p = PathBuf::from(saved);
+        if p.is_absolute() { return p; }
+        if let (Some(rest), Some(home)) = (saved.strip_prefix("~/"), dirs::home_dir()) { return home.join(rest); }
+        let base = default_output_dir().parent().map(PathBuf::from).unwrap_or_else(default_output_dir);
+        base.join(p.components().filter(|c| !matches!(c, std::path::Component::CurDir)).collect::<PathBuf>())
     }
 
     /// True when the required setup path resolves to something usable: the Fraymakers root
@@ -329,11 +351,16 @@ mod tests {
     }
 
     #[test]
-    fn output_dir_falls_back_to_characters() {
+    fn output_dir_is_always_absolute() {
         let cfg = Config::default();
-        assert_eq!(cfg.output_dir(), PathBuf::from("./characters"));
+        assert_eq!(cfg.output_dir(), default_output_dir());
+        assert!(cfg.output_dir().is_absolute());
         let cfg = Config { output_dir: "/x/y".into(), ..Default::default() };
         assert_eq!(cfg.output_dir(), PathBuf::from("/x/y"));
+        // an older relative value is kept, under the default's parent, never the process's cwd
+        let cfg = Config { output_dir: "./characters".into(), ..Default::default() };
+        assert!(cfg.output_dir().is_absolute() && cfg.output_dir().ends_with("characters"));
+        assert_eq!(cfg.output_dir().parent(), default_output_dir().parent());
     }
 
     #[test]

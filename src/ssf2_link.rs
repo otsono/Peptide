@@ -499,7 +499,7 @@ Drive it with `peptide ssf2 tell \"<cmd>\"`, watch it with `peptide ssf2 log`.")
     };
     let app = crate::ssf2::install_patched(
         port, fastboot.as_ref().map(|(c, s)| (c.as_str(), s.as_str())))?;
-    let mut child = engine_command(&app, &dir).spawn()?;
+    let mut child = crate::platform::spawn_tied(&mut engine_command(&app, &dir))?;
     crate::platform::keep_behind(child.id());
     let _ = &metap;
     crate::session::write_pairing(&dir, "ssf2", port, "", Some(child.id()));
@@ -526,7 +526,7 @@ Drive it with `peptide ssf2 tell \"<cmd>\"`, watch it with `peptide ssf2 log`.")
             let _ = child.kill();
             let _ = child.wait();
             unlink_named_semaphore(&name);
-            child = engine_command(&app, &dir).spawn()?;
+            child = crate::platform::spawn_tied(&mut engine_command(&app, &dir))?;
             crate::platform::keep_behind(child.id());
             crate::session::write_pairing(&dir, "ssf2", port, "", Some(child.id()));
             slog(&format!("[ssf2-session] booted {} again (pid {}); waiting for connection…", app.display(), child.id()));

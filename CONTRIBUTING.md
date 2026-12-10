@@ -14,17 +14,14 @@ paraphrase, never paste. full policy is in [`NOTICE.md`](NOTICE.md) "Reverse-eng
 copyright boundary". the git-ignored `docs/` scratch folder is still subject to all of
 this, it's just not where durable notes belong (see "the `docs/` folder" below).
 
-**special case -- the Fraymakers engine.** to respect Team Fray's wishes, two
-things stay out of the tracked repo: (1) how to **decompile or patch** the
-Fraymakers engine, and (2) **specific non-hscript engine class /
-function / field names** or the engine's internal symbol map. that's the one category of
-RE notes that never gets promoted into a durable doc. it stays local-only in the gitignored
-`docs/` scratch space. it's totally **fine** to document what Peptide does and how to
-contribute to it (the patcher architecture, resolve-by-name, the `doctor` workflow, where
-handlers go) and to use the public hscript scripting API. the SSF2 / SWF / ABC input-side
-format notes aren't affected. this also reaches **code comments**: a `.rs` comment must not
-name an engine class/function/field or cite an engine code line (`name@12345`) -- the symbol
-map lives only in the patcher source (`manifest.rs`, `connect_edit`, the RE bins). details:
+**special case -- engine internals, both games.** for Fraymakers and SSF2 alike, two things
+stay out of every tracked file (docs, code comments, commit messages): (1) how to **decompile
+or patch** the engine, and (2) **specific engine class / function / field names**, the
+engine's internal symbol map, or engine code lines (`name@12345`). that detail lives only in
+the gitignored `docs/*.local.md` notes. it's **fine** to document what Peptide does and how to
+contribute to it (resolve-by-name, the `doctor` workflow, where handlers go), to use the
+public Fraymakers hscript API, and to describe the SSF2 / SWF / ABC *input* format the
+converter reads. no tracked file is exempt, the patcher source included. details:
 [`AGENT_CONTEXT.md`](AGENT_CONTEXT.md) "engine-side knowledge is not in this repo".
 
 ## injections
@@ -148,12 +145,14 @@ we don't gate on docs. we do have two light checks:
   etc.); add a pattern whenever you remove something user-visible.
   `no_engine_internals_in_tracked_docs` is the **compliance trip-wire**, and it fails if any
   tracked doc names a Fraymakers engine-internal symbol (see the "special case"
-  above). keep those names in the gitignored `docs/` scratch space only. both run in
+  above; its list is Fraymakers-side only, so SSF2 names are on review). keep those names in the gitignored `docs/` scratch space only. both run in
   `cargo test`.
 - **`tests/conventions.rs :: no_engine_internals_in_code_comments`** -- the same compliance
   trip-wire for `.rs` comments: it fails if a comment names a Fraymakers engine
-  symbol or cites an engine code line (`name@12345`), outside the patcher source that is the
-  symbol map's home (`manifest.rs`, `connect_edit` in `main.rs`, the `src/bin/` RE tools).
+  symbol or cites an engine code line (`name@12345`). it skips a few files that still carry
+  names (`manifest.rs`, `connect_edit` in `main.rs`, the `src/bin/` tools); that exemption
+  is a gap to close, not a license. its needle list is Fraymakers-side only, so SSF2 names
+  are on review.
 - **`tests/constructor_walk_detection.rs :: corpus_constructor_walk_matches_path2_enumeration`**
   -- guards the detection invariant (constructor walk and the fallback enumeration agree
   across the corpus). don't bypass this; fix the underlying divergence.

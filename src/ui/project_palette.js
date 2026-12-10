@@ -84,7 +84,7 @@
   function libPics(node){ return node?node.files.filter(f=>f.kind==="picture").length:0; }
   function libClipTip(n){ return n>1?" title='"+n+" pictures'":""; }
   function libByKind(d, file, esc){
-    const files=d.files||[], own=libOwned(d), owned={}, home=TRAIL.home, ents=d.entities||[], entFile=stem=>files.find(f=>f.kind==="entity"&&f.path.split("/").pop()===stem+".entity");
+    const files=d.files||[], own=libOwned(d), owned={}, home=TRAIL.home, ents=d.entities||[], entFile=stem=>{ const p=edEntPath(stem); return p&&files.find(f=>f.kind==="entity"&&f.path===p); };
     Object.keys(own).forEach(k=>own[k].forEach(p=>{ owned[p]=1; }));
     const isOpen=(key, n)=>TRAIL.tree[key]===undefined?n<=40:!!TRAIL.tree[key];
     const head=(key, label, n, path)=>"<button class='tv-node tv-folder tv-sec' data-sec='"+esc(key)+"' data-path=\""+esc(path||"library")+"\" onclick='trailFold(this.dataset.sec)'>"+TRAIL_ICONS[isOpen(key, n)?"down":"right"]+"<span class='nm'>"+trailEsc(label)+"</span><span class='n'>"+n+"</span></button>";
@@ -175,7 +175,7 @@
 
   function trailOpenFile(path, kind){
     const d=TRAIL.data; if(!d) return;
-    if(kind==="entity"){ fileClose(); TRAIL.entityOpen=path.split("/").pop().replace(/\.entity$/,""); TRAIL.fileSel=path; TRAIL.libShown=null; edOpenLast(TRAIL.entityOpen); ED.sel={ kind:"entity", file:TRAIL.entityOpen }; trailTree(); trailLibrary(); $("trail-lib").scrollTop=0; dkReveal("animations"); trailVars(); trailLanes(); return; }
+    if(kind==="entity"){ fileClose(); TRAIL.entityOpen=edEntKey(path); TRAIL.fileSel=path; TRAIL.libShown=null; edOpenLast(TRAIL.entityOpen); ED.sel={ kind:"entity", file:TRAIL.entityOpen }; trailTree(); trailLibrary(); $("trail-lib").scrollTop=0; dkReveal("animations"); trailVars(); trailLanes(); return; }
     TRAIL.fileSel=path; trailTree(); trailStatus("reading "+path.split("/").pop()+"…"); ipcSend("@@trail:file:"+JSON.stringify({ project:d.path, path:path }));
   }
   // a file that was asked for: text goes to the code editor (a script can be changed and saved; anything else
@@ -193,6 +193,11 @@
   // an entity's own properties, as its file has them: which palette collection it uses and which of that collection's
   // maps it wears. the collection is edited as the palette file it is
   function edEntityPalette(stem){ const d=TRAIL.data, e=(d.entities||[]).find(x=>x.file===stem)||{}, t=(ED.tops||{})[stem]; return t?{ collection:t.paletteCollection, map:t.paletteMap }:(e.palette||{}); }
+  // an entity's key (the name the host gives it: its file's name, or its path in the library where two share a name) from
+  // its file's path, and back
+  function edEntOf(path){ return ((TRAIL.data||{}).entities||[]).find(e=>e.path===path)||null; }
+  function edEntKey(path){ const e=edEntOf(path); return e?e.file:path.split("/").pop().replace(/\.entity$/, ""); }
+  function edEntPath(key){ const e=((TRAIL.data||{}).entities||[]).find(x=>x.file===key); return e?e.path:null; }
   function edIsStage(stem){ const e=((TRAIL.data||{}).entities||[]).find(x=>x.file===stem); return !!e&&String(e.kind||"").toUpperCase()==="STAGE"; }
   // PROJECT SETTINGS, in Properties: the project file's frame rate and publish folders, and the manifest (the package's id and
   // each thing it declares, with the scripts that are its code, stats and costumes). each is changed in its own file's text
@@ -344,7 +349,10 @@
   }
   function edEntityProps(){
     const d=TRAIL.data, stem=ED.sel.file, e=(d.entities||[]).find(x=>x.file===stem), esc=t=>trailEsc(t).replace(/"/g, "&quot;"); $("trail-info").style.display="none"; $("trail-ins-title").textContent="Entity";
-    if(!e){ $("trail-vars").innerHTML=""; return; } const stage=edIsStage(stem), off=stage?" disabled":"";      // (a stage wears no costume: its palette is not a thing to choose)
+    if(!e){ $("trail-vars").innerHTML=""; return; }
+    // (one whose file does not read shows why, and nothing to set)
+    if(e.broken){ $("trail-vars").innerHTML="<div class='tv-h'>"+trailEsc(stem)+"</div><div class='tv-sub ed-broken'>"+trailEsc(e.broken)+"</div>"; return; }
+    const stage=edIsStage(stem), off=stage?" disabled":"";      // (a stage wears no costume: its palette is not a thing to choose)
     const now=edEntityPalette(stem), pals=d.palettes||[], pal=pals.find(p=>p.guid===now.collection), row=(k, v)=>"<tr class='own'><td class='k'>"+k+"</td><td class='v'>"+v+"</td></tr>";
     let h="<div class='tv-h'>"+trailEsc(stem)+"</div><table class='tv-vars'>"+row("id", "<input value=\""+esc(e.id||"")+"\" readonly>")
       +row("palette collection", "<select data-stem=\""+esc(stem)+"\" onchange='edEntityPick(this, true)'"+off+"><option value=''>None</option>"+pals.map(p=>"<option value=\""+esc(p.guid)+"\""+(p.guid===now.collection?" selected":"")+">"+trailEsc(p.id||p.path.split("/").pop())+"</option>").join("")+"</select>")
@@ -785,8 +793,34 @@
     if(home){ const i=(d.entries||[]).findIndex((e, j)=>e.move===name&&!entryGone(j)); if(i>=0){ trailPick(i); return; } }
     TRAIL.anim=key; TRAIL.frame=1; ED.sel=null;
     if(d.moves[key]){ trailDraw(); return; }
-    const ask=stem+"::"+name; if(TRAIL.also.indexOf(ask)<0) TRAIL.also.push(ask);
-    trailStatus("reading "+name+"…"); ipcSend("@@trail:reload:"+JSON.stringify({ project:d.path, also:TRAIL.also }));
+    // (that animation alone is read, with only the pictures not held here already)
+    const ask=stem+"::"+name; if(TRAIL.animAsked===d.path+"|"+ask) return; TRAIL.animAsked=d.path+"|"+ask;
+    trailStatus("reading "+name+"…"); ipcSend("@@trail:anim:"+JSON.stringify({ project:d.path, key:ask, have:picHave() }));
+  }
+  window.onTrailAnim=function(r){
+    const d=TRAIL.data; if(!d||!r||!r.move) return; TRAIL.animAsked=null; const p=r.key.split("::"), stem=p[0], name=p.slice(1).join("::");
+    if(TRAIL.also.indexOf(r.key)<0) TRAIL.also.push(r.key);
+    d.moves[r.key]=r.move; if(stem===TRAIL.home&&!d.moves[name]) d.moves[name]=r.move;
+    d.imageEntity=d.imageEntity||{}; Object.keys(r.imageEntity||{}).forEach(g=>{ if(!d.imageEntity[g]) d.imageEntity[g]=r.imageEntity[g]; });
+    d.imageStamps=Object.assign(d.imageStamps||{}, r.imageStamps||{}); picTake(r); d.images=d.images||{};
+    const ids=Object.keys(r.images||{}); let left=ids.length;
+    const done=()=>{ edReapply({ moves:{ [r.key]:r.move } }); trailStatus(""); trailFillPickers(); trailDraw(); };
+    if(!left){ done(); return; }
+    ids.forEach(id=>{ d.images[id]=r.images[id]; picLoad(id, r.images[id], (r.imageStamps||{})[id], ()=>{ if(--left===0) done(); }); });
+  };
+  window.onTrailAnimError=function(key, msg){ TRAIL.animAsked=null; trailFail(msg); };
+  // ── PICTURES HELD. a picture the host sent is kept here by its guid with the stamp it came with (when it last changed,
+  // its size); a read of the project names the stamps it would send and leaves out the pictures held as they are
+  const PIC={};
+  function picHave(){ const out={}; Object.keys(PIC).forEach(g=>{ if(PIC[g].stamp) out[g]=PIC[g].stamp; }); return out; }
+  // (what a read left out because it is held here goes back in, so everything after reads it as before)
+  function picTake(data){ const st=data.imageStamps||{}; data.images=data.images||{};
+    Object.keys(st).forEach(g=>{ if(!data.images[g]&&PIC[g]&&PIC[g].stamp===st[g]) data.images[g]=PIC[g].src; }); }
+  // the picture for `src`, the one held if it is the same, else read; `then` once it can be drawn
+  function picLoad(id, src, stamp, then){
+    const c=PIC[id];
+    if(c&&c.src===src&&c.im.complete){ (TRAIL.raw=TRAIL.raw||{})[id]=c.im; TRAIL.imgs[id]=c.im; if(stamp) c.stamp=stamp; palTint(id); then(); return; }
+    const im=new Image(); im.onload=im.onerror=()=>{ palTint(id); then(); }; im.src=src; (TRAIL.raw=TRAIL.raw||{})[id]=im; TRAIL.imgs[id]=im; PIC[id]={ src:src, im:im, stamp:stamp||null };
   }
   // ── trails added here: an entry on the end of the list that is only on this page until it is saved. it is an
   // unsaved edit like any other, so it draws, takes settings and shows in the code panel like a listed one
@@ -872,11 +906,51 @@
   // one change ago; the files are not touched until Save
   const HIST = { stack:[], at:-1 };
   function histNow(){ return JSON.stringify({ edits:TRAIL.edits||{}, ops:ED.ops||{}, shapes:edShapesNow(), tops:ED.tops||{} }); }
+  // (a step is skipped at once when nothing it is made of was touched since the last one: the same edit texts, the same
+  // ops and tops, and no animation rebuilt. the history is kept under a total size as well as a count)
+  const HIST_BYTES=48<<20;
+  function histSig(){ const e=TRAIL.edits||{}, k=Object.keys(e); return [ED.gen||0, k.length, JSON.stringify(ED.ops||{}), JSON.stringify(ED.tops||{})].join("|")+"|"+k.join("\u0001"); }
+  function histSame(){ const e=TRAIL.edits||{}, sig=histSig(), was=HIST.sig, texts=HIST.texts||{}; if(sig!==was) return false; return Object.keys(e).every(k=>texts[k]===e[k]); }
+  function histSeen(){ HIST.sig=histSig(); HIST.texts=Object.assign({}, TRAIL.edits||{}); }
   function histStart(){ HIST.stack=[histNow()]; HIST.at=0; histShow(); }
-  function histMark(){              // (after anything is done: if it changed something, that is a step)
-    if(!TRAIL.data||PEER.pane||HIST.at<0) return; const now=histNow(); if(now===HIST.stack[HIST.at]) return;
-    HIST.stack.length=HIST.at+1; HIST.stack.push(now); if(HIST.stack.length>300) HIST.stack.shift(); HIST.at=HIST.stack.length-1; histShow();
+  // a save keeps the history. each step is held as edits over what the files hold, so once the files hold the saved
+  // edits every step is written again over them: what the save wrote, a step without it puts back as it was. `before`
+  // is what was unsaved as the save went (its edits, field changes, changed shapes and those shapes as the files had
+  // them, and the scripts' text as read). a step this cannot say over the new files (a trail entry or a costume
+  // choice) starts the history afresh, as before
+  function histRebase(before){
+    if(!before||HIST.at<0||!HIST.stack.length) return false;
+    if(Object.keys(before.edits).some(k=>k.indexOf("file:")!==0||before.docs[k.slice(5)]===undefined)) return false;
+    const steps=[]; try{ HIST.stack.forEach(t=>steps.push(JSON.parse(t))); }catch(x){ return false; }
+    const json=v=>JSON.stringify(v===undefined?null:v);
+    if(steps.some(s=>json(s.tops||{})!==json(before.tops||{}))) return false;
+    if(steps.some(s=>Object.keys(s.edits||{}).some(k=>k.indexOf("file:")!==0))) return false;
+    const out=steps.map(s=>{
+      const ops=JSON.parse(JSON.stringify(s.ops||{})), shapes=JSON.parse(JSON.stringify(s.shapes||{})), edits=Object.assign({}, s.edits||{});
+      // (a shape the save wrote: a step without it held the file's shape, with that step's own field changes on it)
+      Object.keys(before.shapes).forEach(k=>{ if(shapes[k]) return; const name=before.shapes[k].move, was=before.orig[k]; if(was===undefined) return;
+        const layers=JSON.parse(was);
+        Object.keys(s.ops||{}).forEach(q=>{ const o=s.ops[q]; if(o.move!==name) return; layers.forEach(l=>{ if(o.list==="layers"&&l.id===o.id) l[o.field]=o.value;
+          (l.keyframes||[]).forEach(f=>{ if(o.list==="keyframes"&&f.id===o.id) f[o.field]=o.value; if(o.list==="symbols"&&f.symbol&&f.symbol.$id===o.id) f.symbol[o.field]=o.value; }); }); });
+        shapes[k]={ move:name, layers:JSON.stringify(layers) }; });
+      // (a field the save wrote: the files now hold its saved value; a step that had it otherwise, or not at all, changes it back)
+      Object.keys(before.ops).forEach(k=>{ const saved=before.ops[k];
+        if(ops[k]){ ops[k].was=saved.value; if(json(ops[k].value)===json(saved.value)) delete ops[k]; }
+        else ops[k]=Object.assign({}, saved, { value:saved.was, was:saved.value }); });
+      // (a script the save wrote: a step without it held the text as read)
+      Object.keys(before.edits).forEach(k=>{ if(edits[k]===undefined) edits[k]=before.docs[k.slice(5)]; else if(edits[k]===before.edits[k]) delete edits[k]; });
+      return JSON.stringify({ edits:edits, ops:ops, shapes:shapes, tops:s.tops||{} });
+    });
+    out[HIST.at]=histNow(); HIST.stack=out; histShow(); return true;
   }
+  function histMark(){              // (after anything is done: if it changed something, that is a step)
+    if(!TRAIL.data||PEER.pane||HIST.at<0) return; if(HIST.sig!=null&&histSame()) return; const now=histNow(); histSeen(); if(now===HIST.stack[HIST.at]) return;
+    HIST.stack.length=HIST.at+1; HIST.stack.push(now);
+    let bytes=HIST.stack.reduce((t, s)=>t+s.length, 0); while(HIST.stack.length>2&&(HIST.stack.length>300||bytes>HIST_BYTES)){ bytes-=HIST.stack.shift().length; }
+    HIST.at=HIST.stack.length-1; histShow();
+  }
+  let HIST_SOON=0;      // (one look a tick, however many events end in it)
+  function histSoon(){ if(HIST_SOON) return; HIST_SOON=setTimeout(()=>{ HIST_SOON=0; histMark(); }, 0); }
   function histShow(){ const u=$("hist-undo"), r=$("hist-redo"); if(!u) return; u.disabled=HIST.at<=0; r.disabled=HIST.at>=HIST.stack.length-1; const k=APP_MAC?"⌘":"Ctrl+";
     u.title="Undo"+(HIST.at>0?" "+histLabel(HIST.at):"")+" ("+k+"Z)"; r.title="Redo"+(HIST.at<HIST.stack.length-1?" "+histLabel(HIST.at+1):"")+" ("+(APP_MAC?"⇧⌘Z":"Ctrl+Y")+")"; }
   // what a step did, in a few words: read off what changed between it and the step before
@@ -917,7 +991,7 @@
     const a=document.activeElement, typing=a&&(a.tagName==="TEXTAREA"||(a.tagName==="INPUT"&&!/^(checkbox|radio|button|range)$/.test(a.type)));
     if(typing){ try{ document.execCommand(redo?"redo":"undo"); }catch(x){} return; } histGo(redo?1:-1);
   }
-  ["pointerup","keyup","change"].forEach(ev=>window.addEventListener(ev, ()=>setTimeout(histMark, 0), true));
+  ["pointerup","keyup","change"].forEach(ev=>window.addEventListener(ev, histSoon, true));
   window.addEventListener("keydown", e=>{
     if(!(APP_MAC?e.metaKey:e.ctrlKey)||e.altKey||!$("screen-trail").classList.contains("active")) return; const k=String(e.key||"").toLowerCase(), redo=(k==="z"&&e.shiftKey)||(k==="y"&&!APP_MAC); if(k!=="z"&&!redo) return;
     const a=document.activeElement; if(a&&(a.tagName==="TEXTAREA"||(a.tagName==="INPUT"&&!/^(checkbox|radio|button|range)$/.test(a.type)))) return;
@@ -927,9 +1001,15 @@
   function appDirty(){ return !!TRAIL.data&&((Object.keys(TRAIL.edits||{}).length+Object.keys(ED.ops||{}).length+Object.keys(ED.shapes||{}).length+Object.keys(ED.tops||{}).length)>0||trailCodeDirty()); }
   function appDiscardEdits(){      // (what is on screen goes back to what the files hold, so nothing dropped is still shown)
     if(!TRAIL.data) return; histApply({ edits:{}, ops:{}, shapes:{}, tops:{} }); ED.orig={}; recClear(TRAIL.data.path); histStart(); }
-  // (kept with the app's other preferences, on disk: the page has no storage of its own)
+  // (kept by the app on disk, a file for each project: the page has no storage of its own)
   function REC_KEY(path){ return "peptide.recovery:"+path; }
-  function recHas(path){ const v=prefGet(REC_KEY(path)); return !!v&&v!=="null"; }
+  const REC={ kept:{} };
+  function recHas(path){ return !!REC.kept[path]; }
+  // what is kept for a project is asked for as it opens; the question of whether to recover it comes with the answer
+  function recAsk(path){ REC.ask=path; ipcSend("@@recovery:"+JSON.stringify({ do:"get", path:path })); }
+  window.onRecovery=function(path, snap){ if(snap) REC.kept[path]=snap; else delete REC.kept[path];
+    if(!snap||REC.ask!==path||!TRAIL.data||TRAIL.data.path!==path) return; REC.ask=null;
+    appAsk("Recover Unsaved Changes?", "Unsaved edits from an earlier session were found.", [{ label:"Discard", quiet:true, act:()=>recClear(path) }, { label:"Recover", primary:true, act:()=>recRestore(path) }]); };
   let REC_LAST="";
   function recSave(){
     if(!TRAIL.data||!appDirty()) return;
@@ -937,15 +1017,15 @@
       const codeEl=$("trail-code-text"), codeKey=trailCodeDirty()?trailCodeKeyOf():null;
       const snap={ ts:Date.now(), edits:TRAIL.edits, ops:ED.ops, tops:ED.tops, shapes:edShapesNow(), unrun:codeKey&&codeEl?{ key:codeKey, text:codeEl.value }:null };
       const text=JSON.stringify(Object.assign({}, snap, { ts:0 })); if(text===REC_LAST) return; REC_LAST=text;
-      prefSet(REC_KEY(TRAIL.data.path), JSON.stringify(snap));
+      ipcSend("@@recovery:"+JSON.stringify({ do:"save", path:TRAIL.data.path, snap:JSON.stringify(snap) })); REC.kept[TRAIL.data.path]=JSON.stringify(snap);
     }catch(x){}
   }
-  function recClear(path){ if(!path||!recHas(path)) return; REC_LAST=""; if(window.__PREFS__) delete window.__PREFS__[REC_KEY(path)];
+  function recClear(path){ if(!path) return; const had=recHas(path)||REC_LAST; REC_LAST=""; delete REC.kept[path]; if(window.__PREFS__) delete window.__PREFS__[REC_KEY(path)];
     try{ localStorage.removeItem(REC_KEY(path)); }catch(x){}
-    ipcSend("@@prefs:"+JSON.stringify({ k:REC_KEY(path), v:null })); }
+    if(had) ipcSend("@@recovery:"+JSON.stringify({ do:"clear", path:path })); }
   function recRestore(path){
     try{
-      const raw=recHas(path)&&prefGet(REC_KEY(path)); if(!raw||!TRAIL.data||TRAIL.data.path!==path) return;
+      const raw=REC.kept[path]; if(!raw||!TRAIL.data||TRAIL.data.path!==path) return;
       const snap=JSON.parse(raw);
       if(snap.edits) TRAIL.edits=snap.edits;
       if(snap.ops) ED.ops=snap.ops;
@@ -1143,7 +1223,16 @@
   }
   // ── the library's own files: made, renamed, brought in, deleted (changes not yet saved are asked about first, since the
   // project is read again after)
-  function libOp(op){ const d=TRAIL.data; if(!d) return; appGuard(()=>{ trailStatus("…"); ipcSend("@@trail:fileop:"+JSON.stringify({ project:d.path, also:TRAIL.also, op:op })); }); }
+  function libOp(op){ const d=TRAIL.data; if(!d) return; appGuard(()=>{ trailStatus("…"); ipcSend("@@trail:fileop:"+JSON.stringify({ project:d.path, also:TRAIL.also, op:op, have:picHave() })); }); }
+  // ── LIBRARY CHANGES AND THE TRASH. each change to the library's files is kept in the project's trash with what it
+  // replaced: the latest can be undone, and a deleted file put back. the list is asked for when a menu wants it
+  function trashOpen(e, deletes){ const d=TRAIL.data; if(!d) return; TRAIL.trashWant={ x:e.clientX, y:e.clientY, deletes:!!deletes }; ipcSend("@@trail:fileop:"+JSON.stringify({ project:d.path, op:{ op:"trash" } })); }
+  window.onTrailTrash=function(list){
+    const w=TRAIL.trashWant; TRAIL.trashWant=null; if(!w) return; const open=(list||[]).filter(t=>!t.undone&&(!w.deletes||(t.deleted||[]).length)).slice(0, 20);
+    const when=t=>{ const s=Math.max(0, Date.now()/1000-t.time); return s<60?"now":s<3600?Math.round(s/60)+" min":s<86400?Math.round(s/3600)+" h":Math.round(s/86400)+" d"; };
+    const items=[{ title:w.deletes?"Trash":"Library Changes" }].concat(open.length?open.map(t=>({ label:(w.deletes?"Restore ":"Undo ")+t.label, hint:when(t), act:()=>libOp({ op:"undo", stamp:t.stamp }) })):[{ label:w.deletes?"Trash Is Empty":"No Changes", off:true }]);
+    ctxOpen({ clientX:w.x, clientY:w.y }, items);
+  };
   function libNew(into, folder){ appPrompt(folder?"New Folder":"New Script", folder?"":"Script.hx", "Create", name=>{ if(!folder&&!/\.hx$/i.test(name)) name+=".hx"; TRAIL.tree[into]=true; libOp(folder?{ op:"new", path:into+"/"+name, folder:true }:{ op:"new", path:into+"/"+name }); }); }
   function libRename(path){ const parts=path.split("/"), name=parts.pop(); appPrompt("Rename", name, "Rename", to=>{ if(to!==name) libOp({ op:"rename", from:path, to:parts.concat([to]).join("/") }); }); }
   // an entity's animations, made, copied, renamed and deleted in its file (the one open in the Animations tab), and a new entity
@@ -1375,8 +1464,11 @@
     appAsk("Delete "+path.split("/").pop()+"?", (n?"It is used in "+n+" place"+(n>1?"s":"")+" in this project. ":"")+"It moves to the project's .peptide-trash folder.", [{ label:"Cancel", quiet:true }, { label:"Delete", primary:true, act:()=>libOp({ op:"delete", path:path }) }]); };
   function appGuard(then, onCancel){
     if(!appDirty()){ then(); return; }
-    appAsk("Save your changes?", "This project has changes that are not saved yet.", [{ label:"Cancel", quiet:true, cancel:true }, { label:"Don't Save", act:()=>{ appDiscardEdits(); then(); } }, { label:"Save", primary:true, act:()=>{ TRAIL.afterSave=then; trailSaveAll(false); } }], onCancel);
+    appAsk("Save your changes?", "This project has changes that are not saved yet.", [{ label:"Cancel", quiet:true, cancel:true }, { label:"Don't Save", act:()=>{ appDiscardEdits(); then(); } }, { label:"Save", primary:true, act:()=>{ TRAIL.afterSave=then; TRAIL.afterSaveFail=onCancel||null; trailSaveAll(false); } }], onCancel);
   }
+  // part of the app crashed: said once, with the log a step away (what it was doing will not finish)
+  window.onCrash = function(said){ if(window.__crashSaid) return; window.__crashSaid=true;
+    appAsk("Something Went Wrong", "Part of Peptide stopped working. Save your work and restart.", [{ label:"Show Log", quiet:true, act:()=>ipcSend("@@app:show-log") }, { label:"OK", primary:true }]); };
   window.onAppClose = function(){ appGuard(()=>ipcSend("@@app:quit"), ()=>ipcSend("@@app:cancel-close")); };
   // Save and Export have keys: Cmd+S and Cmd+E on a Mac, Ctrl+S and Ctrl+E elsewhere (on a Mac the app's File menu holds them too)
   const APP_MAC=/Mac|iPhone|iPad/.test(navigator.platform||navigator.userAgent||"");
@@ -1401,7 +1493,7 @@
     const recents=recentList().filter(p=>!has||p!==TRAIL.data.path).slice(0, 5);
     const openRecent=recents.length?[{ sep:1 }, { title:"Recent Projects" }].concat(recents.map(p=>({ label:String(p).split(/[\\/]/).pop().replace(/\.fraytools$/i, ""), act:()=>appGuard(()=>homeRecent(p)) }))):[];
     return which==="file"?[{ label:"Open Project…", ic:"open", act:()=>appGuard(()=>ipcSend("@@trail:open")) }, { label:"New Project…", ic:"plus", act:()=>homeNew() }].concat(openRecent, [{ sep:1 }, { label:"Save", ic:"save", hint:"Ctrl+S", off:!has, act:()=>appAct("save") }, { label:"Export", ic:"export", hint:"Ctrl+E", off:!has, act:()=>appAct("export") },
-        { label:"Publish", ic:"publish", off:!has, act:()=>appGuard(()=>runPack(TRAIL.data.path)) }, { sep:1 }, { label:"Project Settings…", ic:"project", off:!has, act:()=>projOpen() }, { label:"Validate Project", off:!has, act:()=>projectValidate() }, { label:"Reload", ic:"reload", off:!has, act:()=>appGuard(trailReload) }, { sep:1 }, { label:"Injections…", ic:"inject", act:()=>openInjectionsModal() }, { label:"Settings…", ic:"settings", act:()=>openSetupModal() }, { label:"About Peptide", act:()=>aboutShow(true) }])
+        { label:"Publish", ic:"publish", off:!has, act:()=>appGuard(()=>runPack(TRAIL.data.path)) }, { sep:1 }, { label:"Project Settings…", ic:"project", off:!has, act:()=>projOpen() }, { label:"Validate Project", off:!has, act:()=>projectValidate() }, { label:"Reload", ic:"reload", off:!has, act:()=>appGuard(trailReload) }, { sep:1 }, { label:"Injections…", ic:"inject", act:()=>openInjectionsModal() }, { label:"Settings…", ic:"settings", act:()=>openSetupModal() }, { label:"Show Log", act:()=>ipcSend("@@app:show-log") }, { label:"About Peptide", act:()=>aboutShow(true) }])
       :[{ label:"Undo", ic:"undo", hint:"Ctrl+Z", act:back(()=>histKey(false)) }, { label:"Redo", ic:"redo", hint:"Ctrl+Y", act:back(()=>histKey(true)) }];
   }
   function appAct(what){ if(!$("screen-trail").classList.contains("active")||!TRAIL.data) return; trailCodeFlush(); trailSaveAll(what==="export"); }
@@ -1431,9 +1523,9 @@
       else batch.push({ file:k.indexOf("file:")===0?k.slice(5):(d.run.paths||{})[k.slice(4)], text:text });
     });
     edEntityBatch().forEach(b=>batch.push(b));
-    if(!batch.length&&!andExport){ TRAIL.afterSave=null; trailStatus("nothing to save"); return; }
+    if(!batch.length&&!andExport){ const then=TRAIL.afterSave; TRAIL.afterSave=TRAIL.afterSaveFail=null; trailStatus("nothing to save"); if(then) then(); return; }      // (nothing to write: what waited on the save goes on)
     TRAIL.saving="all"; TRAIL.liveAfter=!!andExport; trailStatus(andExport?"exporting…":"saving…");
-    const ask={ project:d.path, also:TRAIL.also, export:!!andExport }; if(batch.length) ask.batch=batch;
+    const ask={ project:d.path, also:TRAIL.also, export:!!andExport, since:TRAIL.readAt||0, force:!!TRAIL.forceSave, have:picHave() }; if(batch.length) ask.batch=batch; TRAIL.forceSave=false;
     ipcSend((batch.length?"@@trail:save:":"@@trail:export:")+JSON.stringify(ask));
   }
   // what is being looked at: a listed trail (its entry and move), or an animation with no trail listed
