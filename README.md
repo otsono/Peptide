@@ -76,6 +76,10 @@ it in Peptide.
 peptide convert mario.ssf      # → a Fraymakers character you can keep building 🎉
 ```
 
+opening an `.ssf` or `.swf` in the app instead makes a FrayTools project that keeps
+SSF2's own code and publishes back to SSF2. run the converter on that project later to get
+a Fraymakers copy of it, your edits included.
+
 > 💡 Peptide reads the `.ssf` files itself and translates their bytecode and timelines,
 > so even logic that needs manual adjustment lands as readable hscript in the entity
 > scripts. nothing is a black box.
