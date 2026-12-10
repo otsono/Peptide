@@ -581,6 +581,12 @@ pub fn launch() -> std::io::Result<()> {
             // the system handed over a link while Peptide is running (macOS does this for a
             // link that started it, too)
             Event::Opened { urls } => {
+                for path in urls.iter().filter_map(|url| url.to_file_path().ok()).filter(|p| opens_file(p)) {
+                    eprintln!("peptide: asked to open {}", path.display());
+                    *FILE_ASKED.lock().unwrap() = Some(path.clone());
+                    ask_open(path, lens_proxy.clone());
+                    window.set_focus();
+                }
                 for id in urls.iter().filter_map(|url| install_asked_by(url.as_str())) {
                     eprintln!("peptide: a link asks to install {id}");
                     *LINK_ASKED.lock().unwrap() = Some(id.clone());
@@ -870,7 +876,7 @@ use boot::*;
 pub(crate) use boot::apply_default_linux_env_vars;
 use ipc::*;
 use preview::*;
-pub use ipc::{open_link_at_start, LINK_SCHEME};
+pub use ipc::{open_file_at_start, open_link_at_start, opens_file, LINK_SCHEME};
 
 /// Read the engine crash log (`<fraymakers>/error.log`) if the engine left one. The boot
 /// path deletes it before launch, so its presence after a drop means a real crash. Trimmed

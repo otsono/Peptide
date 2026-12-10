@@ -141,6 +141,35 @@ pub const LINK_SCHEME: &str = "peptide://";
 /// the injection a link asked for, kept until the page is there to be told
 pub(super) static LINK_ASKED: Mutex<Option<String>> = Mutex::new(None);
 
+/// an SSF2 file or a project Peptide was asked to open, kept until the page is there to be told
+pub(super) static FILE_ASKED: Mutex<Option<std::path::PathBuf>> = Mutex::new(None);
+
+/// a file Peptide opens: an SSF2 package (asked to be converted first) or a project
+pub fn opens_file(path: &std::path::Path) -> bool {
+    path.is_file() && path.extension().and_then(|e| e.to_str()).is_some_and(|e| ["ssf", "swf", "fraytools"].contains(&e.to_ascii_lowercase().as_str()))
+}
+
+/// A file Peptide was started with: remembered for the page to open once it has loaded.
+pub fn open_file_at_start(path: &std::path::Path) { *FILE_ASKED.lock().unwrap() = Some(path.to_path_buf()); }
+
+/// What the page is told when it is asked to open a file.
+pub(super) fn open_file_js(path: &std::path::Path) -> String {
+    format!("window.onOpenFile && onOpenFile({})", js_str(&path.display().to_string()))
+}
+
+/// a file Peptide is asked to open, told to the page: a project as it is, an SSF2 file once it is
+/// checked to be one (the page then asks to convert it), anything else turned away with what it is
+pub(super) fn ask_open(path: std::path::PathBuf, proxy: EventLoopProxy<Ev>) {
+    thread::spawn(move || {
+        let project = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("fraytools"));
+        let js = match if project { Ok(()) } else { ssf2_converter::classify::check_package(&path) } {
+            Ok(()) => open_file_js(&path),
+            Err(why) => format!("window.onOpenRefused && onOpenRefused({}, {})", js_str(&path.display().to_string()), js_str(&why)),
+        };
+        let _ = proxy.send_event(Ev::Js(js));
+    });
+}
+
 /// The injection id a link asks to install, if the link is one of ours and the id is one.
 pub(super) fn install_asked_by(link: &str) -> Option<String> {
     let id = link.strip_prefix(LINK_SCHEME)?.strip_prefix("install/")?.trim_end_matches('/');
@@ -191,6 +220,10 @@ pub(super) fn handle_injections_verb(verb: &str, proxy: &EventLoopProxy<Ev>) -> 
         if let Some(id) = LINK_ASKED.lock().unwrap().take() {
             eprintln!("peptide: started by a link asking to install {id}");
             let _ = proxy.send_event(Ev::Js(install_link_js(&id)));
+        }
+        if let Some(path) = FILE_ASKED.lock().unwrap().take() {
+            eprintln!("peptide: started on {}", path.display());
+            ask_open(path, proxy.clone());
         }
     } else if what == "list" {
         // the menu opened, or Refresh: what is installed at once, what the registry has when it answers
@@ -301,6 +334,7 @@ pub(super) fn handle_screen_verb(verb: &str, proxy: &EventLoopProxy<Ev>) {
         return;
     }
     if verb == "@@app:show-log" { crate::crash_log::reveal(); return; }
+    if let Some(path) = verb.strip_prefix("@@app:open:") { ask_open(std::path::PathBuf::from(path), proxy.clone()); return; }
     if verb == "@@app:cancel-close" {
         let _ = proxy.send_event(Ev::CancelClose);
         return;
