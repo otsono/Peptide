@@ -195,6 +195,42 @@ fn list_push(text: &mut String, key: &str, value: &Value) -> Result<(), String> 
     Ok(())
 }
 
+/// one more object in a top-level list of the entity, just after the object with the id `after`.
+fn list_insert_after(text: &mut String, after: &str, value: &Value) -> Result<(), String> {
+    let (from, to) = object_span(text, after).ok_or_else(|| format!("nothing with the id {after} to put something after"))?;
+    let indent: String = text[..from].rsplit('\n').next().unwrap_or("").chars().take_while(|c| c.is_whitespace()).collect();
+    text.insert_str(to, &format!(",\n{}", written(value, &indent)));
+    Ok(())
+}
+
+/// an entity's text made to hold `after` where it held `before`, by changing only what differs where it stands: objects
+/// taken out of its lists, new ones put in (an animation after the one before it, the rest on the end), fields of the
+/// others set. None when that cannot be done in place or does not come out as `after`, so the caller writes it afresh.
+pub(super) fn entity_text_changed(text: &str, before: &Value, after: &Value) -> Option<String> {
+    let mut out = text.to_string();
+    let ids = |v: &Value, list: &str| -> Vec<String> { v[list].as_array().into_iter().flatten().filter_map(|o| o["$id"].as_str().map(str::to_string)).collect() };
+    for list in ["animations", "layers", "keyframes", "symbols"] {
+        let (was, now) = (ids(before, list), ids(after, list));
+        for gone in was.iter().filter(|i| !now.contains(i)) { list_drop(&mut out, gone).ok()?; }
+        let objects = after[list].as_array()?;
+        for (n, o) in objects.iter().enumerate() {
+            let id = o["$id"].as_str()?;
+            match before[list].as_array().and_then(|a| a.iter().find(|x| x["$id"] == id)) {
+                Some(old) if old == o => {}
+                Some(old) => {
+                    for (key, value) in o.as_object()? {
+                        if old.get(key) != Some(value) { set_field(&mut out, id, key, &written(value, "").trim_start().replace('\n', "\n      ")).ok()?; }
+                    }
+                    if old.as_object()?.keys().any(|k| o.get(k).is_none()) { return None; }
+                }
+                None if list == "animations" && n > 0 => list_insert_after(&mut out, objects[n - 1]["$id"].as_str()?, o).ok()?,
+                None => list_push(&mut out, list, o).ok()?,
+            }
+        }
+    }
+    (serde_json::from_str::<Value>(&out).ok()? == *after).then_some(out)
+}
+
 /// the object with this id out of the list it is in, with the comma that parted it from its neighbour.
 pub(super) fn list_drop(text: &mut String, id: &str) -> Result<(), String> {
     let (from, to) = object_span(text, id).ok_or_else(|| format!("nothing with the id {id} to take out"))?;
@@ -339,9 +375,8 @@ pub(super) fn sync_shape(text: &mut String, shape: &Value) -> Result<(), String>
 /// file written out afresh would reorder its keys and reround its numbers).
 fn prepare_entity(fraytools: &Path, stem: &str, changes: &[&Value]) -> Result<(PathBuf, String, String), String> {
     let dir = fraytools.parent().ok_or_else(|| "project path has no parent".to_string())?;
-    let mut files = Vec::new();
-    walk(&dir.join("library").join("entities"), "entity", &mut files);
-    let path = files.iter().find(|p| p.file_stem().and_then(|s| s.to_str()) == Some(stem)).ok_or_else(|| format!("no entity named {stem} in this project"))?;
+    let found = find_entity(&dir.join("library"), stem).ok_or_else(|| format!("no entity named {stem} in this project"))?;
+    let path = &found;
     let mut text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
     // what the entity itself says first: which palette file and which of its costumes it wears (`{ top: { paletteMap: { paletteCollection, paletteMap } } }`)
     for change in changes.iter().filter(|c| c["top"].is_object()) {

@@ -593,13 +593,13 @@ pub fn clip_defs(dir: &Path) -> std::collections::BTreeMap<String, ssf2_converte
     serde_json::from_value(tag(dir)["clips"].clone()).unwrap_or_default()
 }
 
-/// keep how the clip in `folder` is drawn.
-pub fn set_clip_def(dir: &Path, folder: &str, def: &ssf2_converter::clip_frames::ClipDef) -> Result<()> {
+/// how the clip in `folder` is drawn, kept: the project's tag file with the clip brought in as `folder` set to play as `def`: where it is and its text, to be
+/// written with the rest of a change
+pub fn clip_def_text(dir: &Path, folder: &str, def: &ssf2_converter::clip_frames::ClipDef) -> Result<(PathBuf, String)> {
     let mut t = tag(dir);
     if !t.is_object() { bail!("{TAG} did not read"); }
     t["clips"][folder] = serde_json::to_value(def)?;
-    std::fs::write(dir.join(TAG), serde_json::to_string_pretty(&t)?)?;
-    Ok(())
+    Ok((dir.join(TAG), serde_json::to_string_pretty(&t)?))
 }
 
 /// whether a script is ActionScript: its `.meta` says so (FrayTools keeps every script as `.hx`)
