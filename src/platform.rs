@@ -981,7 +981,7 @@ mod tests {
         // (a process whose arguments name the fragment but whose program does not is left alone)
         let fragment = format!("peptide-not-a-program-{}", std::process::id());
         let mut bystander = std::process::Command::new("/bin/sh")
-            .args(["-c", "read _", &fragment]).stdin(std::process::Stdio::piped()).spawn().unwrap();
+            .args(["-c", "read _; true", &fragment]).stdin(std::process::Stdio::piped()).spawn().unwrap();
         end_processes_matching(&fragment);
         assert!(process_programs().iter().any(|(pid, _)| *pid == bystander.id()), "the bystander is listed with its program");
         drop(bystander.stdin.take());
