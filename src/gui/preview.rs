@@ -257,9 +257,13 @@ pub(super) fn fm_mode_constants(code: &hlbc::Bytecode, statics_name: &str) -> Ve
 /// the modes and fallbacks in its settings script, and each listed move's poses and boxes. sent to
 /// the page as `onTrailView(json)`.
 pub(super) fn open_trail_view(proxy: &EventLoopProxy<Ev>) {
-    let mut d = rfd::FileDialog::new().add_filter("Fraymakers project", &["fraytools"]);
+    let mut d = rfd::FileDialog::new().add_filter("Project or SSF2 File", &["fraytools", "ssf", "swf"]);
     if let Some(start) = resolved_project_dir() { d = d.set_directory(start); }
     let Some(path) = d.pick_file() else { return };
+    if !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("fraytools")) {
+        let _ = proxy.send_event(Ev::Js(open_file_js(&path)));
+        return;
+    }
     let js = match crate::trail_view::view_json(&path) {
         Ok(json) => format!("window.onTrailView && onTrailView({json})"),
         Err(e) => format!("window.onTrailViewError && onTrailViewError({})", js_str(&e)),
