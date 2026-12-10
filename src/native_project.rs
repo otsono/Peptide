@@ -396,10 +396,45 @@ pub fn project_folder(summary: &ConversionSummary) -> PathBuf {
     match parents.as_slice() { [one] => one.clone(), _ => summary.project_dir.clone() }
 }
 
+/// the start of the error a conversion stops with when a project of the same name is already
+/// where it goes and it was not told to replace it; the names follow, comma-separated
+pub const PROJECT_EXISTS: &str = "already in this folder: ";
+
+/// a conversion as the app runs it: the new project is made to one side and put in place only if
+/// no project of that name is there, or `replace` says to replace it (the old one goes whole)
+pub fn convert_new(mut opts: ConvertOptions, native: bool, replace: bool) -> Result<ConversionSummary> {
+    if native { return import_into(opts, Some(replace)); }
+    let (from, output) = (opts.input.clone(), opts.output.clone());
+    let staging = output.join(format!(".convert-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&staging);
+    opts.output = staging.clone();
+    let done = (|| -> Result<ConversionSummary> {
+        let mut summary = run_conversion(opts)?;
+        let made: Vec<PathBuf> = std::fs::read_dir(&staging)?.filter_map(|e| e.ok()).map(|e| e.path())
+            .filter(|p| p.is_dir() && !p.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.'))).collect();
+        if made.is_empty() { bail!("the conversion made no project"); }
+        let name = |p: &PathBuf| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let there: Vec<String> = made.iter().filter(|p| output.join(name(p)).exists()).map(name).collect();
+        if !there.is_empty() && !replace { bail!("{PROJECT_EXISTS}{}", there.join(", ")); }
+        for p in &made { mark_fraymakers(p, &from); }
+        for p in &made { swap_in(p, &output.join(name(p)))?; }
+        let moved = |f: &PathBuf| f.strip_prefix(&staging).map(|r| output.join(r)).unwrap_or_else(|_| f.clone());
+        summary.fraytools_files = summary.fraytools_files.iter().map(moved).collect();
+        summary.project_dir = match made.as_slice() { [one] => output.join(name(one)), _ => moved(&summary.project_dir) };
+        Ok(summary)
+    })();
+    let _ = std::fs::remove_dir_all(&staging);
+    done
+}
+
 /// import an SSF2 package as a project native to SSF2: the structure in the editor's format, the
 /// package's own code in place of scripts, the package kept in `source/`. the options are a
 /// conversion's. a Fraymakers-native project already at the destination is left alone.
-pub fn import(mut opts: ConvertOptions) -> Result<ConversionSummary> {
+pub fn import(opts: ConvertOptions) -> Result<ConversionSummary> { import_into(opts, None) }
+
+/// `import`, or with `replace` given, the app's way: a project already at the destination, of
+/// either kind, is replaced only when `replace` says so
+fn import_into(mut opts: ConvertOptions, replace: Option<bool>) -> Result<ConversionSummary> {
     let (input, output) = (opts.input.clone(), opts.output.clone());
     let staging = output.join(format!(".import-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&staging);
@@ -422,7 +457,8 @@ pub fn import(mut opts: ConvertOptions) -> Result<ConversionSummary> {
         let rel = made.strip_prefix(&staging).map_err(|_| anyhow!("the conversion wrote outside its folder"))?.to_path_buf();
         if rel.as_os_str().is_empty() { bail!("import: this package converts into several projects; import one fighter of it with --name"); }
         let dest = output.join(&rel);
-        if dest.exists() && native_of(&dest) != Native::Ssf2 {
+        if replace == Some(false) && dest.exists() { bail!("{PROJECT_EXISTS}{}", rel.display()); }
+        if replace.is_none() && dest.exists() && native_of(&dest) != Native::Ssf2 {
             bail!("import: {} already holds a project native to Fraymakers. import under another id (--id), or move that project", dest.display());
         }
         // the stats, as the package states them
