@@ -1706,6 +1706,14 @@ void main(){
   function dkgSpring(m, to, k, c){ m.v=(m.v+(to-m.p)*k)*c; m.p+=m.v; return Math.abs(m.v)>0.002||Math.abs(to-m.p)>0.002; }
   // (the gaps a handle runs in: between the panels and the stage, between two panels, and a floating panel's sides)
   function dkgGapAt(t){ const g=t&&t.closest?t.closest(".dk-split, .dk-pane.float>.dk-rs.e, .dk-pane.float>.dk-rs.w, .dk-pane.float>.dk-rs.s"):null; return g; }
+  // which way into a panel the pill sits from the gap: -1 before it, 1 after it, 0 between two panels (a floating panel's
+  // own handle is inside it already, so its side says the way in)
+  function dkgSide(gap, r, up){
+    if(gap.classList.contains("dk-rs")) return gap.classList.contains("w")?1:-1;
+    const pane=(x, y)=>{ const el=document.elementFromPoint(x, y); return !!(el&&el.closest&&el.closest(".dk-pane")); };
+    const a=up?pane(r.left-3, DKG.py):pane(DKG.px, r.top-3), b=up?pane(r.right+3, DKG.py):pane(DKG.px, r.bottom+3);
+    return a===b?0:a?-1:1;
+  }
   function dkgOver(e){
     DKG.px=e.clientX; DKG.py=e.clientY;
     if(DK.drag&&DK.drag.kind==="pane"){ DKG.gap=null; dkgRun(); return; }
@@ -1739,7 +1747,10 @@ void main(){
       busy=dkgSpring(DKG.at, to, motion?0.3:1, motion?0.62:0)||busy;
       busy=dkgSpring(DKG.len, (DKG.held?46:34)+Math.min(44, speed*1.6), motion?0.22:1, motion?0.6:0)||busy;
       busy=dkgSpring(DKG.thick, DKG.held?7-Math.min(2, speed*0.08):5, motion?0.25:1, motion?0.6:0)||busy;
-      const cx=up?r.left+r.width/2:DKG.at.p, cy=up?DKG.at.p:r.top+r.height/2, w=up?DKG.thick.p:DKG.len.p, h=up?DKG.len.p:DKG.thick.p;
+      if(DKG.sideOf!==gap){ DKG.sideOf=gap; DKG.side=dkgSide(gap, r, up); }
+      const lo2=up?r.left:r.top, hi2=up?r.right:r.bottom, own=gap.classList.contains("dk-rs"), s=DKG.side;
+      const across=!s?(lo2+hi2)/2:(own?(s<0?hi2:lo2):(s<0?lo2:hi2))+s*7;
+      const cx=up?across:DKG.at.p, cy=up?DKG.at.p:across, w=up?DKG.thick.p:DKG.len.p, h=up?DKG.len.p:DKG.thick.p;
       DKG.el.style.width=w+"px"; DKG.el.style.height=h+"px"; DKG.el.style.transform="translate("+(cx-w/2)+"px,"+(cy-h/2)+"px)";
     }
     busy=dkgSpring(DKG.op, r?1:0, 0.3, 0.55)||busy; DKG.el.style.opacity=Math.max(0, Math.min(1, DKG.op.p)); DKG.el.classList.toggle("held", DKG.held);
