@@ -1300,10 +1300,7 @@
   window.onSprite=function(path, d){
     const done=v=>{ SPRITE.got[path]=v; (SPRITE.wait[path]||[]).forEach(f=>{ try{ f(v); }catch(e){} }); delete SPRITE.wait[path]; };
     if(!d||!d.move||!d.move.total){ done(null); return; }
-    const hex=t=>parseInt(String(t).slice(-6), 16);
-    const swapFor=wears=>{ const m=new Map(); (wears||[]).forEach(w=>m.set(hex(w[0]), hex(w[1]))); return m; };
-    const baseIdx=typeof d.baseCostume==="number"?d.baseCostume:0, costumes=Array.isArray(d.costumes)?d.costumes:[];
-    const swap=swapFor(d.wears);
+    const swap=spriteSwap(d.wears), baseIdx=typeof d.baseCostume==="number"?d.baseCostume:0, costumes=Array.isArray(d.costumes)?d.costumes:[];
     const ids=Object.keys(d.images||{}), imgs={}, rawImgs={}; let left=ids.length; if(!left){ done(null); return; }
     const finish=()=>{
       const b={ x0:1e9, y0:1e9, x1:-1e9, y1:-1e9 }, grow=(x,y)=>{ b.x0=Math.min(b.x0,x); b.y0=Math.min(b.y0,y); b.x1=Math.max(b.x1,x); b.y1=Math.max(b.y1,y); };
@@ -1314,6 +1311,8 @@
     };
     ids.forEach(id=>{ const im=new Image(); im.onload=()=>{ rawImgs[id]=im; imgs[id]=spriteTint(im, swap); if(--left===0) finish(); }; im.onerror=()=>{ if(--left===0) finish(); }; im.src=d.images[id]; });
   };
+  // what a costume turns each stored colour into, as numbers (`[[from, to], ...]` from the project's palette)
+  function spriteSwap(wears){ const hex=t=>parseInt(String(t).slice(-6), 16), m=new Map(); (wears||[]).forEach(w=>m.set(hex(w[0]), hex(w[1]))); return m; }
   function spriteTint(im, swap){
     const c=document.createElement("canvas"); c.width=im.naturalWidth; c.height=im.naturalHeight; const x=c.getContext("2d", { willReadFrequently:true }); x.drawImage(im, 0, 0);
     if(!swap.size) return c; try{ const px=x.getImageData(0, 0, c.width, c.height), b=px.data;
@@ -1392,17 +1391,12 @@
     spriteGet(path, sp=>{
       if(!sp||!sp.costumes||!sp.costumes[idx]) return;
       sp.cur=idx;
-      if(!sp.tinted[idx]){
-        const swap=new Map(), hex=t=>parseInt(String(t).slice(-6), 16);
-        (sp.costumes[idx].wears||[]).forEach(w=>swap.set(hex(w[0]), hex(w[1])));
-        const next={}; Object.keys(sp.rawImgs||{}).forEach(id=>{ next[id]=spriteTint(sp.rawImgs[id], swap); });
-        sp.tinted[idx]=next;
-      }
+      if(!sp.tinted[idx]){ const swap=spriteSwap(sp.costumes[idx].wears), next={}; Object.keys(sp.rawImgs||{}).forEach(id=>{ next[id]=spriteTint(sp.rawImgs[id], swap); }); sp.tinted[idx]=next; }      // (each costume tinted once)
       sp.imgs=sp.tinted[idx];
       cardSpot(card, sp);
       TINT.path=path; TINT.cols=tintColours(sp); tintApply();
       cardCostumes(card, sp);
-      cardLive(card, true, card.dataset.kind==="stage"&&!card.matches(":hover")&&!card.dataset.keep);
+      cardLive(card, true);
     });
   }
   function cardCostumes(card, sp){
@@ -1410,7 +1404,7 @@
     let box=art.querySelector(".home-dots");
     if(!box){ box=document.createElement("span"); box.className="home-dots"; art.appendChild(box); }
     const esc=t=>trailEsc(t).replace(/"/g, "&quot;");
-    box.innerHTML=sp.costumes.slice(0, 6).map((c, i)=>"<span class='home-dot"+(i===sp.cur?" on":"")+"' role='button' tabindex='0' title=\""+esc(c.name||"Alt "+(i+1))+"\" style='background:"+esc(c.swatch||"#888")+"' data-i='"+i+"'></span>").join("");
+    box.innerHTML=sp.costumes.slice(0, 8).map((c, i)=>"<span class='home-dot"+(i===sp.cur?" on":"")+"' role='button' tabindex='0' title=\""+esc(c.name||"Alt "+(i+1))+"\" style='background:"+esc(c.swatch||"#888")+"' data-i='"+i+"'></span>").join("");
     box.querySelectorAll(".home-dot").forEach(dot=>{
       const pick=ev=>{ ev.stopPropagation(); ev.preventDefault(); cardPickCostume(card, card.dataset.path, +dot.dataset.i); };
       dot.onclick=pick;

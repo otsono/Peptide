@@ -439,7 +439,7 @@
       TRAIL.panX=(TRAIL.panX||0)+(cx-nx)*Z; TRAIL.panY=(TRAIL.panY||0)+(cy-ny)*Z; x+=(cx-nx)*Z; y+=(cy-ny)*Z; ox=x-b.x0*Z; oy=y-b.y0*Z;
       edge={ l:near(nx, bx.x0+hx), r:near(nx, bx.x1-hx), t:near(ny, bx.y0+hy), b:near(ny, bx.y1-hy) }; }      // (a side it has stopped against)
     if(TRAIL.grid) trailGridKept(ctx, { x0:-ox/Z, y0:-oy/Z, x1:(W-ox)/Z, y1:(H-oy)/Z }, Z, 0, 0, W, H);      // (the grid runs the whole stage, under the floating panels too)
-    if(ED.snapGuide){
+    if(ED.snapGuide){      // (the origin's line a dragged piece has snapped to)
       ctx.save(); ctx.strokeStyle="rgba(224,122,95,0.95)"; ctx.lineWidth=2;
       if(ED.snapGuide.x){ const gx=Math.round(ox)+0.5; ctx.beginPath(); ctx.moveTo(gx, 0); ctx.lineTo(gx, H); ctx.stroke(); }
       if(ED.snapGuide.y){ const gy=Math.round(oy)+0.5; ctx.beginPath(); ctx.moveTo(0, gy); ctx.lineTo(W, gy); ctx.stroke(); }
@@ -464,7 +464,7 @@
       ctx.setTransform(1,0,0,1,0,0); ctx.imageSmoothingEnabled=false; ctx.drawImage(c.lay, 0, 0); ctx.restore(); }
     else back.forEach(b=>stageBgDraw(ctx, b, n, Zb, ox, oy, dpr, view));
     ctx.save(); if(!bgs){ ctx.beginPath(); ctx.rect(x,y,w,h); ctx.clip(); }
-    if(!bgs&&!stageOpen()){
+    if(!bgs&&!stageOpen()){      // (a fighter's shadow on the ground under it, smaller and fainter the higher it is)
       let minX=1e9, maxX=-1e9, maxY=-1e9;
       (move.frames[f]||[]).forEach(i=>{
         const sy=move.syms[i], im=sy&&TRAIL.imgs[sy.img]; if(!im||!im.width) return;
