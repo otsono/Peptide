@@ -1300,15 +1300,19 @@
   window.onSprite=function(path, d){
     const done=v=>{ SPRITE.got[path]=v; (SPRITE.wait[path]||[]).forEach(f=>{ try{ f(v); }catch(e){} }); delete SPRITE.wait[path]; };
     if(!d||!d.move||!d.move.total){ done(null); return; }
-    const swap=new Map(), hex=t=>parseInt(String(t).slice(-6), 16); (d.wears||[]).forEach(w=>swap.set(hex(w[0]), hex(w[1])));
-    const ids=Object.keys(d.images||{}), imgs={}; let left=ids.length; if(!left){ done(null); return; }
+    const hex=t=>parseInt(String(t).slice(-6), 16);
+    const swapFor=wears=>{ const m=new Map(); (wears||[]).forEach(w=>m.set(hex(w[0]), hex(w[1]))); return m; };
+    const baseIdx=typeof d.baseCostume==="number"?d.baseCostume:0, costumes=Array.isArray(d.costumes)?d.costumes:[];
+    const swap=swapFor(d.wears);
+    const ids=Object.keys(d.images||{}), imgs={}, rawImgs={}; let left=ids.length; if(!left){ done(null); return; }
     const finish=()=>{
       const b={ x0:1e9, y0:1e9, x1:-1e9, y1:-1e9 }, grow=(x,y)=>{ b.x0=Math.min(b.x0,x); b.y0=Math.min(b.y0,y); b.x1=Math.max(b.x1,x); b.y1=Math.max(b.y1,y); };
       d.move.frames.forEach(fr=>(fr||[]).forEach(i=>{ const sy=d.move.syms[i], im=imgs[sy.img]; if(!im||!im.width) return; const r=sy.rot*Math.PI/180, w=im.width*sy.sx, h=im.height*sy.sy;
         [[0,0],[w,0],[w,h],[0,h]].forEach(q=>grow(sy.x+q[0]*Math.cos(r)-q[1]*Math.sin(r), sy.y+q[0]*Math.sin(r)+q[1]*Math.cos(r))); }));
-      done(b.x0<b.x1?{ name:d.name, move:d.move, imgs:imgs, b:b, bgs:d.bgs||null, stats:d.stats||"" }:null);
+      const tinted={}; tinted[baseIdx]=imgs;
+      done(b.x0<b.x1?{ name:d.name, move:d.move, imgs:imgs, rawImgs:rawImgs, tinted:tinted, costumes:costumes, cur:baseIdx, b:b, bgs:d.bgs||null, stats:d.stats||"" }:null);
     };
-    ids.forEach(id=>{ const im=new Image(); im.onload=()=>{ imgs[id]=spriteTint(im, swap); if(--left===0) finish(); }; im.onerror=()=>{ if(--left===0) finish(); }; im.src=d.images[id]; });
+    ids.forEach(id=>{ const im=new Image(); im.onload=()=>{ rawImgs[id]=im; imgs[id]=spriteTint(im, swap); if(--left===0) finish(); }; im.onerror=()=>{ if(--left===0) finish(); }; im.src=d.images[id]; });
   };
   function spriteTint(im, swap){
     const c=document.createElement("canvas"); c.width=im.naturalWidth; c.height=im.naturalHeight; const x=c.getContext("2d", { willReadFrequently:true }); x.drawImage(im, 0, 0);
@@ -1378,18 +1382,54 @@
     r.style.setProperty("--tint-a", "rgb("+c[0].join(",")+")"); r.style.setProperty("--tint-b", "rgb("+c[1].join(",")+")");      // (the backdrop takes them; the glass keeps its own colour)
   }
   function spriteStop(cv){ if(cv&&cv._sp){ cancelAnimationFrame(cv._sp); cv._sp=0; } }
+  function cardSpot(card, sp){
+    const art=card&&card.querySelector(".art"); if(!art||!sp) return;
+    const cols=tintColours(sp);
+    if(cols&&cols[0]) art.style.setProperty("--card-spot", "rgba("+cols[0].join(",")+",0.22)");
+    else art.style.removeProperty("--card-spot");
+  }
+  function cardPickCostume(card, path, idx){
+    spriteGet(path, sp=>{
+      if(!sp||!sp.costumes||!sp.costumes[idx]) return;
+      sp.cur=idx;
+      if(!sp.tinted[idx]){
+        const swap=new Map(), hex=t=>parseInt(String(t).slice(-6), 16);
+        (sp.costumes[idx].wears||[]).forEach(w=>swap.set(hex(w[0]), hex(w[1])));
+        const next={}; Object.keys(sp.rawImgs||{}).forEach(id=>{ next[id]=spriteTint(sp.rawImgs[id], swap); });
+        sp.tinted[idx]=next;
+      }
+      sp.imgs=sp.tinted[idx];
+      cardSpot(card, sp);
+      TINT.path=path; TINT.cols=tintColours(sp); tintApply();
+      cardCostumes(card, sp);
+      cardLive(card, true, card.dataset.kind==="stage"&&!card.matches(":hover")&&!card.dataset.keep);
+    });
+  }
+  function cardCostumes(card, sp){
+    const art=card&&card.querySelector(".art"); if(!art||!sp||!sp.costumes||sp.costumes.length<2) return;
+    let box=art.querySelector(".home-dots");
+    if(!box){ box=document.createElement("span"); box.className="home-dots"; art.appendChild(box); }
+    const esc=t=>trailEsc(t).replace(/"/g, "&quot;");
+    box.innerHTML=sp.costumes.slice(0, 6).map((c, i)=>"<span class='home-dot"+(i===sp.cur?" on":"")+"' role='button' tabindex='0' title=\""+esc(c.name||"Alt "+(i+1))+"\" style='background:"+esc(c.swatch||"#888")+"' data-i='"+i+"'></span>").join("");
+    box.querySelectorAll(".home-dot").forEach(dot=>{
+      const pick=ev=>{ ev.stopPropagation(); ev.preventDefault(); cardPickCostume(card, card.dataset.path, +dot.dataset.i); };
+      dot.onclick=pick;
+      dot.onkeydown=ev=>{ if(ev.key==="Enter"||ev.key===" "){ pick(ev); } };
+    });
+  }
   // a card's fighter comes alive: the newest one by itself, any other while the pointer is on it. a stage's card shows its scene
   // standing still all along (`still`), and plays it while the pointer is on it
   function cardLive(card, keep, still){
     const art=card&&card.querySelector(".art"); if(!art) return; const had=art.querySelector("canvas.live");
-    if(had){ if(had._still&&!still) spriteGet(card.dataset.path, sp=>{ if(sp&&had.isConnected&&card.matches(":hover")) spritePlay(had, sp); }); return; }
-    spriteGet(card.dataset.path, sp=>{ if(!sp||!card.isConnected||(!keep&&!card.matches(":hover"))) return; if(art.querySelector("canvas.live")) return;
-      const cv=document.createElement("canvas"); cv.className="live"+(sp.bgs?" scene":""); art.appendChild(cv); art.classList.add("alive"); spritePlay(cv, sp, still); });
+    if(had){ spriteGet(card.dataset.path, sp=>{ if(!sp||!had.isConnected) return; cardSpot(card, sp); cardCostumes(card, sp); if((had._still&&!still&&card.matches(":hover"))||sp.cur!==had._cur){ had._cur=sp.cur; spritePlay(had, sp, still); } }); return; }
+    spriteGet(card.dataset.path, sp=>{ if(!sp||!card.isConnected) return; cardSpot(card, sp); cardCostumes(card, sp); if(!keep&&!card.matches(":hover")) return; if(art.querySelector("canvas.live")) return;
+      const cv=document.createElement("canvas"); cv.className="live"+(sp.bgs?" scene":""); cv._cur=sp.cur; art.appendChild(cv); art.classList.add("alive"); spritePlay(cv, sp, still); });
   }
   function cardRest(card){ const art=card&&card.querySelector(".art"), cv=art&&art.querySelector("canvas.live"); if(!cv||card.dataset.keep) return;
     if(card.dataset.kind==="stage"){ spriteGet(card.dataset.path, sp=>{ if(sp&&cv.isConnected) spritePlay(cv, sp, true); }); return; }
     spriteStop(cv); art.classList.remove("alive"); cv.remove(); }
   function homeScenes(root){ (root||document).querySelectorAll(".home-card[data-kind=stage]").forEach(c=>{ if(!c.dataset.keep) cardLive(c, true, true); }); }
+  function homeCostumes(root){ (root||document).querySelectorAll(".home-cards:not(.small) .home-card:not([data-kind=stage])").forEach(c=>{ spriteGet(c.dataset.path, sp=>{ if(sp&&c.isConnected){ cardSpot(c, sp); cardCostumes(c, sp); } }); }); }
   document.addEventListener("pointerover", e=>{ const c=e.target.closest&&e.target.closest(".home-card"); if(c&&!c.contains(e.relatedTarget)) cardLive(c, false); });
   document.addEventListener("pointerout", e=>{ const c=e.target.closest&&e.target.closest(".home-card"); if(c&&!c.contains(e.relatedTarget)) cardRest(c); });
   function homeArt(root){             // each card's picture at a size that suits it: one row of art fills the card's height, a taller sheet shows its first row larger
@@ -1406,7 +1446,7 @@
     $("home-hero").classList.toggle("alone", !c.recent.length&&!c.found.length);
     let h=""; if(c.recent.length) h+="<div class='home-head'><h2>Recent</h2></div><div class='home-cards'>"+c.recent.map(x=>homeCard(x, c.here)).join("")+"</div>";
     if(c.found.length) h+="<div class='home-head'><h2>Projects</h2><input class='l-input home-find' id='home-find' placeholder='Search' spellcheck='false' value=\""+trailEsc(HOME.find).replace(/"/g, "&quot;")+"\" oninput='HOME.find=this.value;homeFound()'></div><div class='home-cards small' id='home-found'>"+found.map(x=>homeCard(x, c.here)).join("")+"</div>";
-    box.innerHTML=h; homeArt(box); homeWall(); homeScenes(box); homeStage(c); tintFrom(c.here||(c.recent[0]||c.found[0]||{}).path); { const first=c.recent.length&&box.querySelector(".home-cards .home-card"); if(first){ first.dataset.keep="1"; cardLive(first, true); } } if(!HOME.risen&&(c.recent.length||c.found.length)){ HOME.risen=true; stagger(box, ".home-card", 16); }
+    box.innerHTML=h; homeArt(box); homeWall(); homeScenes(box); homeCostumes(box); homeStage(c); tintFrom(c.here||(c.recent[0]||c.found[0]||{}).path); { const first=c.recent.length&&box.querySelector(".home-cards .home-card"); if(first){ first.dataset.keep="1"; cardLive(first, true); } } if(!HOME.risen&&(c.recent.length||c.found.length)){ HOME.risen=true; stagger(box, ".home-card", 16); }
   }
   // the top of home: the newest stage in the library playing behind the name, the newest fighter idling large in front
   // of it, and the project opened last a press away. a library with neither keeps the wall of pictures
