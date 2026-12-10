@@ -36,7 +36,7 @@ pub(super) fn config_json() -> String {
     format!(
         "{{\"configured\":{},\"setupComplete\":{},\"currentChar\":{},\"stage\":{},\"assist\":{},\
           \"fraymakersRoot\":{},\
-          \"fraymakersDetected\":{},\
+          \"fraymakersDetected\":{},\"fraymakersFound\":{},\
           \"ssf2App\":{},\"ssf2Detected\":{},\"ssf2Ready\":{},\
           \"outputDir\":{},\"miscSsf\":{}}}",
         cfg.configured,
@@ -46,6 +46,8 @@ pub(super) fn config_json() -> String {
         s(&cfg.assist()),
         s(&frayroot),
         fraymakers_detected,
+        // (the folder really holds the game, not just a guessed default path)
+        cfg.fraymakers_found(),
         s(&ssf2_val),
         ssf2_detected,
         ssf2_ready,
@@ -234,6 +236,23 @@ pub(super) fn handle_screen_verb(verb: &str, proxy: &EventLoopProxy<Ev>) {
         }
         return;
     }
+    if let Some(json) = verb.strip_prefix("@@recovery:") {
+        // a project's unsaved edits, kept in a file of their own: `{ do: "save", path, snap }`, `{ do: "clear", path }`,
+        // `{ do: "get", path }` (answered as `onRecovery(path, snap or null)`)
+        let req: serde_json::Value = serde_json::from_str(json).unwrap_or_default();
+        let path = req["path"].as_str().unwrap_or("");
+        if path.is_empty() { return; }
+        match req["do"].as_str().unwrap_or("") {
+            "save" => { let _ = recovery_save(path, req["snap"].as_str().unwrap_or("")); }
+            "clear" => recovery_clear(path),
+            "get" => {
+                let snap = recovery_get(path);
+                let _ = proxy.send_event(Ev::Js(format!("window.onRecovery && onRecovery({}, {})", js_str(path), snap.as_deref().map(js_str).unwrap_or_else(|| "null".into()))));
+            }
+            _ => {}
+        }
+        return;
+    }
     if verb == "@@lens:snap" { let _ = proxy.send_event(Ev::LensSnap); return; }
     // (only a run driven from a terminal: a picture written to any path asked for is for probes, not for the page at large)
     if verb == "@@probe:frame" { if std::env::var_os("PEPTIDE_GUI_EVAL").is_some() { let _ = proxy.send_event(Ev::ProbeFrame); } return; }
@@ -281,6 +300,7 @@ pub(super) fn handle_screen_verb(verb: &str, proxy: &EventLoopProxy<Ev>) {
         let _ = proxy.send_event(Ev::Quit);
         return;
     }
+    if verb == "@@app:show-log" { crate::crash_log::reveal(); return; }
     if verb == "@@app:cancel-close" {
         let _ = proxy.send_event(Ev::CancelClose);
         return;
@@ -310,6 +330,10 @@ pub(super) fn handle_screen_verb(verb: &str, proxy: &EventLoopProxy<Ev>) {
     } else if let Some(json) = verb.strip_prefix(SETUP_SAVE_PREFIX) {
         let (json, px) = (json.to_string(), proxy.clone());
         thread::spawn(move || save_setup(&json, &px));
+    } else if let Some(path) = verb.strip_prefix("@@setup:check:") {
+        // whether a Fraymakers folder typed in Settings holds the game, for its badge
+        let found = crate::config::Config::load().holds_fraymakers(path);
+        let _ = proxy.send_event(Ev::Js(format!("window.onSetupChecked && onSetupChecked({}, {found})", js_str(path))));
     } else if verb == SETUP_RESET {
         let px = proxy.clone();
         thread::spawn(move || reset_setup(&px));
@@ -347,7 +371,12 @@ pub(super) fn handle_screen_verb(verb: &str, proxy: &EventLoopProxy<Ev>) {
         thread::spawn(move || {
             let req: serde_json::Value = serde_json::from_str(&json).unwrap_or_default();
             let (kind, name) = (req["kind"].as_str().unwrap_or("character").to_string(), req["name"].as_str().unwrap_or("").to_string());
-            let Some(parent) = rfd::FileDialog::new().set_title("New Project").pick_folder() else {
+            // (the picker starts in the projects folder, made if it isn't there yet)
+            let projects = crate::config::Config::load().output_dir();
+            let _ = std::fs::create_dir_all(&projects);
+            let mut dialog = rfd::FileDialog::new().set_title("New Project");
+            if projects.is_dir() { dialog = dialog.set_directory(&projects); }
+            let Some(parent) = dialog.pick_folder() else {
                 let _ = px.send_event(Ev::Js("window.onTrailNewCancel && onTrailNewCancel()".into()));
                 return;
             };
@@ -357,6 +386,9 @@ pub(super) fn handle_screen_verb(verb: &str, proxy: &EventLoopProxy<Ev>) {
             };
             let _ = px.send_event(Ev::Js(js));
         });
+    } else if let Some(json) = verb.strip_prefix("@@trail:anim:") {
+        let (json, px) = (json.to_string(), proxy.clone());
+        thread::spawn(move || anim_trail_view(&json, &px));
     } else if let Some(json) = verb.strip_prefix(TRAIL_RELOAD_PREFIX) {
         let (json, px) = (json.to_string(), proxy.clone());
         thread::spawn(move || edit_trail_view(&json, false, &px));
@@ -493,4 +525,43 @@ pub(super) fn handle_screen_verb(verb: &str, proxy: &EventLoopProxy<Ev>) {
         });
     }
     // Unknown @@verbs are ignored (forward-compat with the page).
+}
+
+/// where a project's unsaved edits are kept: one file a project, named for its path, under `~/.peptide/recovery`
+fn recovery_file(project: &str) -> std::path::PathBuf {
+    use sha2::Digest;
+    let name: String = sha2::Sha256::digest(project.as_bytes()).iter().take(12).map(|b| format!("{b:02x}")).collect();
+    prefs_path().with_file_name("recovery").join(format!("{name}.json"))
+}
+
+/// the key a project's unsaved edits were kept under among the preferences, before they had files of their own
+fn recovery_pref(project: &str) -> String { format!("peptide.recovery:{project}") }
+
+fn recovery_save(project: &str, snap: &str) -> std::io::Result<()> {
+    let file = recovery_file(project);
+    if let Some(dir) = file.parent() { std::fs::create_dir_all(dir)?; }
+    crate::platform::write_atomic(&file, serde_json::json!({ "path": project, "snap": snap }).to_string())
+}
+
+fn recovery_clear(project: &str) {
+    let _ = std::fs::remove_file(recovery_file(project));
+    recovery_unpref(project);
+}
+
+/// a project's unsaved edits, if any are kept. ones still among the preferences move to their own file as they are read
+fn recovery_get(project: &str) -> Option<String> {
+    let kept = std::fs::read_to_string(recovery_file(project)).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        .filter(|v| v["path"] == project).and_then(|v| v["snap"].as_str().map(str::to_string));
+    if kept.is_some() { return kept; }
+    let prefs: serde_json::Value = std::fs::read_to_string(prefs_path()).ok().and_then(|t| serde_json::from_str(&t).ok())?;
+    let old = prefs[recovery_pref(project)].as_str().filter(|s| !s.is_empty() && *s != "null")?.to_string();
+    if recovery_save(project, &old).is_ok() { recovery_unpref(project); }
+    Some(old)
+}
+
+/// the preferences without a project's old unsaved edits in them
+fn recovery_unpref(project: &str) {
+    let path = prefs_path();
+    let Some(mut all) = std::fs::read_to_string(&path).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()) else { return };
+    if all.as_object_mut().and_then(|o| o.remove(&recovery_pref(project))).is_some() { let _ = crate::platform::write_atomic(&path, all.to_string()); }
 }

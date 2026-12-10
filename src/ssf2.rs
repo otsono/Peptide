@@ -41,8 +41,11 @@ fn ssf2_app() -> PathBuf {
             // "SSF2.swf not found" error names the expected layout.
             if cfg!(target_os = "macos") {
                 PathBuf::from("/Applications/SSF2.app")
-            } else {
+            } else if cfg!(windows) {
                 PathBuf::from("C:\\Program Files (x86)\\Super Smash Flash 2 Beta 1.4")
+            } else {
+                // (linux: where the linux build is looked for first, never a windows path)
+                dirs::data_dir().unwrap_or_else(|| PathBuf::from("~/.local/share")).join("SSF2")
             }
         })
 }
@@ -90,12 +93,14 @@ pub fn ssf2_swf_path(app: &Path) -> PathBuf {
 }
 
 /// Path to the SSF2 executable inside the install. macOS: inside the .app bundle.
-/// Windows/Linux: SSF2.exe at the root.
+/// Windows: SSF2.exe at the root. Linux: the linux build's own `SSF2` at the root.
 pub fn ssf2_exe_path(app: &Path) -> PathBuf {
     #[cfg(target_os = "macos")]
     return app.join("Contents/MacOS/SSF2");
-    #[cfg(not(target_os = "macos"))]
-    app.join("SSF2.exe")
+    #[cfg(windows)]
+    return app.join("SSF2.exe");
+    #[cfg(not(any(target_os = "macos", windows)))]
+    app.join("SSF2")
 }
 
 /// Stem name for the staged patched copy (keeps `.app` on macOS for Finder/AIR).
@@ -578,9 +583,8 @@ fn cmd_selftest(args: &[String]) -> Result<()> {
     let _ = std::fs::remove_file(marker);
     let exe = ssf2_exe_path(&dst_app);
     println!("booting patched SSF2…");
-    let mut child = std::process::Command::new(&exe)
-        .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null())
-        .spawn()?;
+    let mut child = crate::platform::spawn_tied(std::process::Command::new(&exe)
+        .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()))?;
     crate::platform::keep_behind(child.id());
 
     if echo {
@@ -645,7 +649,7 @@ fn cmd_loadtest(args: &[String]) -> Result<()> {
     macos_resign(&dst_app);
     let exe = ssf2_exe_path(&dst_app);
     println!("booting timer-driven load test (char={ch}, no per-frame link)…");
-    let mut child = std::process::Command::new(&exe).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn()?;
+    let mut child = crate::platform::spawn_tied(std::process::Command::new(&exe).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()))?;
     crate::platform::keep_behind(child.id());
     let mp = Path::new(&marker);
     for i in 0..30 {
@@ -684,7 +688,7 @@ fn cmd_autojump(args: &[String]) -> Result<()> {
     macos_resign(&dst_app);
     let exe = ssf2_exe_path(&dst_app);
     println!("booting timer-driven autospawn ({ch} on battlefield) — load→startMatch→jump, capturing…");
-    let mut child = std::process::Command::new(&exe).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn()?;
+    let mut child = crate::platform::spawn_tied(std::process::Command::new(&exe).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()))?;
     crate::platform::keep_behind(child.id());
     let mut last_lines = 0;
     for i in 0..30 {

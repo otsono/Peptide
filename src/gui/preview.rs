@@ -173,7 +173,7 @@ pub(super) fn engine_params_json(engine: &str) -> Result<String, String> {
     let cfg = crate::config::Config::load();
     match engine {
         "ssf2" => {
-            let app = cfg.ssf2_app().ok_or_else(|| "SSF2 app not configured (Setup → SSF2 path)".to_string())?;
+            let app = cfg.ssf2_app().ok_or_else(|| "SSF2 wasn't found. Set the SSF2 path in Settings.".to_string())?;
             let swf = [app.join("Contents/Resources/SSF2.swf"), app.join("SSF2.swf"), app.clone()]
                 .into_iter().find(|p| p.is_file())
                 .ok_or_else(|| format!("SSF2.swf not found under {}", app.display()))?;
@@ -190,7 +190,7 @@ pub(super) fn engine_params_json(engine: &str) -> Result<String, String> {
             }).to_string())
         }
         "fraymakers" => {
-            let root = cfg.fraymakers_root().ok_or_else(|| "Fraymakers not configured (Setup → Fraymakers path)".to_string())?;
+            let root = cfg.fraymakers_root().ok_or_else(|| "Fraymakers wasn't found. Set the Fraymakers folder in Settings.".to_string())?;
             let hlboot = crate::config::Config::load().boot_file(&root);
             let fm = fm_engine(&hlboot)
                 .ok_or_else(|| format!("could not read parallax params from {}", hlboot.display()))?;
@@ -285,6 +285,11 @@ pub(super) fn library_trail_view(json: &str, proxy: &EventLoopProxy<Ev>) {
         }
         return;
     }
+    if op["op"] == "trash" {
+        let list = crate::trail_view::trash_list(project.parent().unwrap_or(std::path::Path::new(".")));
+        let _ = proxy.send_event(Ev::Js(format!("window.onTrailTrash && onTrailTrash({list})")));
+        return;
+    }
     if op["op"] == "clipnested" {
         let sub: Vec<(u16, u16)> = op["sub"].as_array().into_iter().flatten().filter_map(|v| Some((v[0].as_u64()? as u16, v[1].as_u64()? as u16))).collect();
         match crate::trail_view::clip_nested(&project, op["folder"].as_str().unwrap_or(""), &sub) {
@@ -301,13 +306,31 @@ pub(super) fn library_trail_view(json: &str, proxy: &EventLoopProxy<Ev>) {
     match crate::trail_view::library_op(&project, &op) {
         Ok(said) => {
             let also: Vec<String> = req["also"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_string)).collect();
-            match crate::trail_view::view(&project, true, &also) {
+            match crate::trail_view::view_have(&project, true, &also, &have_of(&req)) {
                 Ok(view) => { let _ = proxy.send_event(Ev::Js(format!("window.onTrailView && onTrailView({view}, {{ keep: true }}); window.onTrailNote && onTrailNote({})", js_str(&said)))); }
                 Err(e) => fail(e),
             }
         }
         Err(e) => fail(e),
     }
+}
+
+/// the pictures the page already holds, by guid, each with the stamp it was sent with (`have` in a request): those are
+/// not sent again while they are as they were
+pub(super) fn have_of(req: &serde_json::Value) -> std::collections::HashMap<String, String> {
+    req["have"].as_object().map(|o| o.iter().filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string()))).collect()).unwrap_or_default()
+}
+
+/// one animation not read yet, read alone with its pictures (`@@trail:anim:<json{project, key, have}>`): sent to the page as
+/// `onTrailAnim(json)`
+pub(super) fn anim_trail_view(json: &str, proxy: &EventLoopProxy<Ev>) {
+    let req: serde_json::Value = serde_json::from_str(json).unwrap_or_default();
+    let (project, key) = (req["project"].as_str().unwrap_or(""), req["key"].as_str().unwrap_or(""));
+    let js = match crate::trail_view::anim_json(std::path::Path::new(project), key, &have_of(&req)) {
+        Ok(one) => format!("window.onTrailAnim && onTrailAnim({one})"),
+        Err(e) => format!("window.onTrailAnimError && onTrailAnimError({}, {})", js_str(key), js_str(&e)),
+    };
+    let _ = proxy.send_event(Ev::Js(js));
 }
 
 /// what github says back to the page: `onGithub({ op, project, ... })`
@@ -432,7 +455,7 @@ pub(super) fn edit_trail_view(json: &str, save: bool, proxy: &EventLoopProxy<Ev>
     }
     // the animations being looked at beside the listed ones come back too
     let also: Vec<String> = req["also"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_string)).collect();
-    match crate::trail_view::view(&project, true, &also) {
+    match crate::trail_view::view_have(&project, true, &also, &have_of(&req)) {
         Ok(view) => { let _ = proxy.send_event(Ev::Js(format!("window.onTrailView && onTrailView({view}, {{ keep: true, saved: {saved}, exported: {exported} }})"))); }
         Err(e) => fail(e),
     }
@@ -540,97 +563,119 @@ pub(super) fn live_play_over_socket(stream: &mut TcpStream, id: &str, animation:
     Ok(format!("playing {animation} in the running game"))
 }
 
-/// Reconstruct a stage's preview layers from its emitted Fraymakers project: each IMAGE layer's
-/// placement (x/y/scale) from the `.entity`, its sprite as a base64 data URL (matched by the
-/// `imageAsset` guid), and its parallax rate (`xPanMultiplier` from the StageStats camera
-/// backgrounds; fixed stage layers get rate 1). Returns the JSON the page renders.
+/// a stage's preview layers, read from its Fraymakers project as the format declares it: the manifest's stage content, the
+/// stats script it names (its `objectStatsId`), the entity those stats name as their sprite, and the camera backgrounds the
+/// stats list, each an animation of an entity panning at its own `xPanMultiplier`. every IMAGE layer gives its first
+/// keyframe's placement and picture (found by guid anywhere in the library). what cannot be found is left out and said in
+/// `problems`, and the rest still shows. returns the JSON the page renders.
 pub(super) fn stage_preview_json(fraytools: &std::path::Path) -> Result<String, String> {
     use std::collections::HashMap;
-    let err = |m: String| m;
+    use serde_json::{json, Value};
     let dir = fraytools.parent().ok_or_else(|| "stage path has no parent".to_string())?;
     let lib = dir.join("library");
-    // the single .entity under library/entities/
-    let ent_dir = lib.join("entities");
-    let entity_path = std::fs::read_dir(&ent_dir).map_err(|e| err(format!("read {}: {e}", ent_dir.display())))?
-        .filter_map(|e| e.ok()).map(|e| e.path())
-        .find(|p| p.extension().and_then(|x| x.to_str()) == Some("entity"))
-        .ok_or_else(|| "no .entity in the project's library/entities".to_string())?;
-    let id = entity_path.file_stem().and_then(|s| s.to_str()).unwrap_or("stage").to_string();
-    let entity: serde_json::Value = serde_json::from_str(
-        &std::fs::read_to_string(&entity_path).map_err(|e| err(e.to_string()))?
-    ).map_err(|e| err(format!("parse entity: {e}")))?;
-
-    // guid -> data URL, from the sprite .meta (guid) + sibling .png.
-    let sprites = lib.join("sprites").join("Stage");
-    let mut guid_url: HashMap<String, String> = HashMap::new();
-    if let Ok(rd) = std::fs::read_dir(&sprites) {
-        for e in rd.filter_map(|e| e.ok()) {
-            let p = e.path();
-            if p.extension().and_then(|x| x.to_str()) != Some("meta") { continue; }
-            let Ok(meta) = serde_json::from_str::<serde_json::Value>(&std::fs::read_to_string(&p).unwrap_or_default()) else { continue };
-            let Some(guid) = meta["guid"].as_str() else { continue };
-            let png = p.with_extension(""); // strip ".meta" -> "<name>.png"
-            if let Ok(bytes) = std::fs::read(&png) {
-                guid_url.insert(guid.to_string(), format!("data:image/png;base64,{}", base64_encode(&bytes)));
-            }
-        }
+    let mut problems: Vec<String> = Vec::new();
+    let read = |p: &std::path::Path| std::fs::read_to_string(p).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok());
+    // every entity, read once, by the id it declares
+    let mut entities: Vec<(String, Value)> = Vec::new();
+    for (key, path) in crate::trail_view::library_entities(&lib) {
+        match read(&path) { Some(v) => entities.push((key, v)), None => problems.push(format!("{} did not read", crate::trail_view::rel_of(dir, &path))) }
     }
-
-    // parallax rates: scan the StageStats for each `animationId: "parallaxN" … xPanMultiplier: v`.
-    let stats = std::fs::read_to_string(lib.join("scripts").join("stage").join(format!("{id}StageStats.hx"))).unwrap_or_default();
-    let rates = parse_parallax_rates(&stats);
-
-    // index the entity pools.
-    let arr = |v: &serde_json::Value, k: &str| v[k].as_array().cloned().unwrap_or_default();
-    let id_of = |v: &serde_json::Value| v["$id"].as_str().unwrap_or("").to_string();
-    let layers_by_id: HashMap<String, serde_json::Value> = arr(&entity, "layers").into_iter().map(|l| (id_of(&l), l)).collect();
-    let kf_sym: HashMap<String, String> = arr(&entity, "keyframes").into_iter()
-        .map(|k| (id_of(&k), k["symbol"].as_str().unwrap_or("").to_string())).collect();
-    let sym_by_id: HashMap<String, serde_json::Value> = arr(&entity, "symbols").into_iter().map(|s| (id_of(&s), s)).collect();
-
-    // collect IMAGE layers, parallax animations first (drawn farthest-back), then the stage
-    // animation (the fixed backdrop / stage art / foreground, in order).
-    let anims = arr(&entity, "animations");
-    let ordered: Vec<&serde_json::Value> = anims.iter().filter(|a| a["name"].as_str().unwrap_or("").starts_with("parallax"))
-        .chain(anims.iter().filter(|a| a["name"].as_str() == Some("stage"))).collect();
-    let mut out: Vec<serde_json::Value> = Vec::new();
-    for a in ordered {
-        let aname = a["name"].as_str().unwrap_or("");
-        let parallax = aname.starts_with("parallax");
-        let rate = if parallax { rates.get(aname).copied().unwrap_or(0.5) } else { 1.0 };
+    if entities.is_empty() { return Err("the project's library has no entity that reads".into()); }
+    let by_id = |id: &str| entities.iter().find(|(_, e)| e["id"].as_str() == Some(id));
+    // the stage content the manifest declares, and its stats script
+    let manifest = read(&lib.join("manifest.json")).unwrap_or(Value::Null);
+    let stage = manifest["content"].as_array().and_then(|a| a.iter().find(|c| c["type"] == "stage").or_else(|| a.first())).cloned().unwrap_or(Value::Null);
+    let scripts = crate::trail_view::content_scripts(&lib, dir);
+    let stats = stage["objectStatsId"].as_str().and_then(|s| scripts["ids"][s].as_str()).and_then(|rel| std::fs::read_to_string(dir.join(rel)).ok());
+    if stats.is_none() { problems.push("the stage's stats script was not found, so its camera backgrounds are unread".into()); }
+    let stats = stats.unwrap_or_default();
+    let declared = stage_sprites(&stats);
+    // the stage's own entity: the one its stats name, else the one its content's id or listing names, else the first
+    let main = declared.first().and_then(|(sprite, _, _)| sprite.as_deref()).and_then(by_id)
+        .or_else(|| stage["metadata"]["ui"]["entityId"].as_str().and_then(by_id))
+        .or_else(|| stage["id"].as_str().and_then(by_id))
+        .unwrap_or(&entities[0]);
+    let id = main.0.clone();
+    let (index, _) = crate::trail_view::picture_index(&lib);
+    let mut urls: HashMap<String, Option<String>> = HashMap::new();
+    let mut url_of = |guid: &str| -> Option<String> {
+        urls.entry(guid.to_string()).or_insert_with(|| index.get(guid).and_then(|p| std::fs::read(p).ok()).map(|b| format!("data:image/png;base64,{}", base64_encode(&b)))).clone()
+    };
+    // the backgrounds first (drawn farthest back), in the order the stats list them, then the stage itself
+    let main_anim = declared.first().and_then(|(_, a, _)| a.clone())
+        .or_else(|| stage["metadata"]["ui"]["render"]["animation"].as_str().map(str::to_string))
+        .or_else(|| main.1["animations"].as_array().and_then(|a| a.first()).and_then(|a| a["name"].as_str()).map(str::to_string));
+    let mut order: Vec<(&Value, String, f64, bool)> = Vec::new();
+    for (sprite, anim, rate) in declared.iter().skip(1) {
+        let Some(anim) = anim else { continue };
+        let owner = sprite.as_deref().and_then(by_id).unwrap_or(main);
+        order.push((&owner.1, anim.clone(), rate.unwrap_or(0.5), true));
+    }
+    match main_anim { Some(a) => order.push((&main.1, a, 1.0, false)), None => problems.push(format!("{id} has no animation to show")) }
+    let mut out: Vec<Value> = Vec::new();
+    for (entity, aname, rate, parallax) in order {
+        let arr = |k: &str| entity[k].as_array().cloned().unwrap_or_default();
+        let id_of = |v: &Value| v["$id"].as_str().unwrap_or("").to_string();
+        let layers: HashMap<String, Value> = arr("layers").into_iter().map(|l| (id_of(&l), l)).collect();
+        let kf_sym: HashMap<String, String> = arr("keyframes").into_iter().map(|k| (id_of(&k), k["symbol"].as_str().unwrap_or("").to_string())).collect();
+        let syms: HashMap<String, Value> = arr("symbols").into_iter().map(|s| (id_of(&s), s)).collect();
+        let Some(a) = arr("animations").into_iter().find(|a| a["name"].as_str() == Some(aname.as_str())) else {
+            problems.push(format!("{} has no animation named {aname}", entity["id"].as_str().unwrap_or("the stage"))); continue
+        };
         for lid in a["layers"].as_array().cloned().unwrap_or_default() {
-            let Some(layer) = layers_by_id.get(lid.as_str().unwrap_or("")) else { continue };
+            let Some(layer) = layers.get(lid.as_str().unwrap_or("")) else { continue };
             if layer["type"].as_str() != Some("IMAGE") { continue; }
             let Some(kf) = layer["keyframes"].as_array().and_then(|k| k.first()).and_then(|k| k.as_str()) else { continue };
-            let Some(sym) = kf_sym.get(kf).and_then(|s| sym_by_id.get(s)) else { continue };
-            let Some(url) = sym["imageAsset"].as_str().and_then(|g| guid_url.get(g)) else { continue };
-            out.push(serde_json::json!({
-                "name": layer["name"], "url": url,
-                "x": sym["x"], "y": sym["y"], "scale": sym["scaleX"],
-                "rate": rate, "parallax": parallax,
-            }));
+            let Some(sym) = kf_sym.get(kf).and_then(|s| syms.get(s)) else { continue };
+            let Some(guid) = sym["imageAsset"].as_str() else { continue };
+            let Some(url) = url_of(guid) else { problems.push(format!("the picture {guid} of {aname} is not in the library")); continue };
+            out.push(json!({ "name": layer["name"], "url": url, "x": sym["x"], "y": sym["y"], "scale": sym["scaleX"], "rate": rate, "parallax": parallax }));
         }
     }
-    Ok(serde_json::json!({ "id": id, "layers": out }).to_string())
+    Ok(json!({ "id": id, "layers": out, "problems": problems }).to_string())
 }
 
-/// Map each `parallaxN` camera background to its `xPanMultiplier`, scanned from the StageStats.
-pub(super) fn parse_parallax_rates(stats: &str) -> std::collections::HashMap<String, f64> {
-    let mut out = std::collections::HashMap::new();
-    let mut cur: Option<String> = None;
-    for line in stats.lines() {
-        let t = line.trim();
-        if let Some(rest) = t.strip_prefix("animationId:") {
-            let name = rest.trim().trim_matches([' ', '"', ',']).to_string();
-            cur = name.starts_with("parallax").then_some(name);
-        } else if let Some(rest) = t.strip_prefix("xPanMultiplier:") {
-            if let Some(a) = &cur {
-                if let Ok(v) = rest.trim().trim_end_matches(',').trim().parse::<f64>() {
-                    out.insert(a.clone(), v);
+/// what a stage's stats script shows, in the order it says it: each object in it that names an `animationId`, with the
+/// entity its `spriteContent` names (`getContent("id")`) and its `xPanMultiplier`. the first is the stats' own (the stage
+/// itself), the rest its camera backgrounds.
+pub(super) fn stage_sprites(stats: &str) -> Vec<(Option<String>, Option<String>, Option<f64>)> {
+    let b = stats.as_bytes();
+    let mut out = Vec::new();
+    // each object's own fields: what is written at its own depth, not inside objects nested in it
+    let mut stack: Vec<(Option<String>, Option<String>, Option<f64>)> = Vec::new();
+    let quoted = |rest: &str| -> Option<String> {
+        let rest = rest.trim_start();
+        let q = rest.chars().next().filter(|c| *c == '"' || *c == '\'')?;
+        rest[1..].find(q).map(|e| rest[1..1 + e].to_string())
+    };
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'/' if b.get(i + 1) == Some(&b'/') => { while i < b.len() && b[i] != b'\n' { i += 1; } continue; }
+            b'"' | b'\'' => { let q = b[i]; i += 1; while i < b.len() && b[i] != q { if b[i] == b'\\' { i += 1; } i += 1; } }
+            b'{' => stack.push((None, None, None)),
+            b'}' => { if let Some(o) = stack.pop() { if o.1.is_some() { out.push(o); } } }
+            c if c.is_ascii_alphabetic() && (i == 0 || !(b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'_' || b[i - 1] == b'.')) => {
+                let start = i;
+                while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_') { i += 1; }
+                let word = &stats[start..i];
+                let rest = stats[i..].trim_start();
+                let Some(value) = rest.strip_prefix(':') else { continue };
+                let Some(top) = stack.last_mut() else { continue };
+                match word {
+                    "animationId" => top.1 = quoted(value),
+                    "spriteContent" => { let line = value.split('\n').next().unwrap_or(""); top.0 = line.find("getContent(").and_then(|at| quoted(&line[at + 11..])); }
+                    "xPanMultiplier" => top.2 = value.trim_start().split(|c: char| !(c.is_ascii_digit() || c == '.' || c == '-')).next().and_then(|n| n.parse().ok()),
+                    _ => {}
                 }
+                continue;
             }
+            _ => {}
         }
+        i += 1;
     }
+    // (an object closes after the ones inside it: the stage's own comes last, and goes first)
+    if let Some(own) = out.pop() { out.insert(0, own); }
     out
 }
 
@@ -639,3 +684,15 @@ pub(super) fn json_str_field(json: &str, key: &str) -> Option<String> {
     serde_json::from_str::<serde_json::Value>(json).ok()?.get(key)?.as_str().map(str::to_string)
 }
 
+
+#[cfg(test)]
+mod stage_tests {
+    use super::*;
+
+#[test]
+    fn a_stage_stats_names_its_sprite_and_backgrounds() {
+        let stats = "{\n\tspriteContent: self.getResource().getContent(\"bf\"),\n\tanimationId: \"stage\",\n\tcamera: {\n\t\tbackgrounds: [{\n\t\t\tspriteContent: self.getResource().getContent(\"sky\"),\n\t\t\tanimationId: \"far\",\n\t\t\txPanMultiplier: 0.25\n\t\t}]\n\t}\n}";
+        let found = stage_sprites(stats);
+        assert_eq!(found, vec![(Some("bf".into()), Some("stage".into()), None), (Some("sky".into()), Some("far".into()), Some(0.25))]);
+    }
+}

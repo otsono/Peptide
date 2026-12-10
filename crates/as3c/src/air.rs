@@ -123,6 +123,15 @@ pub fn run_built(classes: &[String], build: impl FnOnce(crate::Source) -> Result
 /// itself; one that hasn't within `limit` is stopped and reported as hung.
 pub fn run_movie(main: &str, limit: Duration, build: impl FnOnce(&Path) -> Result<Vec<u8>, String>) -> Option<Result<String, String>> {
     let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    // (and one at a time across processes too: every test run on this machine, from any checkout, shares the one test
+    // app, its movie and the file it writes back, so two at once read each other's answers)
+    let _all = std::env::var_os("HOME").map(PathBuf::from).and_then(|h| {
+        let dir = h.join("Library/Caches/peptide-as3c");
+        std::fs::create_dir_all(&dir).ok()?;
+        let f = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(dir.join("run.lock")).ok()?;
+        f.lock().ok()?;
+        Some(f)
+    });
     let app = runner()?;
     let out = app.parent()?.join("out.txt");
     let _ = std::fs::remove_file(&out);

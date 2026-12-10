@@ -39,7 +39,7 @@ pub fn live_play(id: &str, animation: &str, respawn: bool, session: Option<&Path
     let dir = session.map(Path::to_path_buf).unwrap_or_else(|| crate::platform::peptide_home_dir().join("session"));
     let meta = std::fs::read_to_string(dir.join("meta")).map_err(|_| "no game session is running".to_string())?;
     let field = |k: &str| meta.lines().find_map(|l| l.strip_prefix(&format!("{k}=")).map(str::to_string));
-    if !field("pid").and_then(|p| p.parse::<u32>().ok()).is_some_and(crate::session::pid_alive) { return Err("no game session is running".into()); }
+    if crate::session::live_pairing(&dir).is_none() { return Err("no game session is running".into()); }
     if field("engine").as_deref() != Some("fraymakers") { return Err("the running session is not Fraymakers".into()); }
     let mut link = Link::new(&dir, false);
     if respawn {

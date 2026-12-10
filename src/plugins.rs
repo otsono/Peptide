@@ -5,7 +5,7 @@
 use anyhow::{anyhow, bail, Context, Result};
 use serde_json::Value;
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 include!(concat!(env!("OUT_DIR"), "/plugins.rs"));
 
@@ -39,10 +39,8 @@ pub fn trail_into_ssf2(project_dir: &Path, swf: &[u8]) -> Result<Option<(Vec<u8>
     let defaults = crate::trail_view::object_after(&code, "exports.trailDefaults");
 
     // the boxes each listed move places, per frame
-    let mut entities = Vec::new();
-    crate::trail_view::walk(&lib.join("entities"), "entity", &mut entities);
-    let parsed: Vec<(PathBuf, Value)> = entities.into_iter()
-        .filter_map(|p| std::fs::read_to_string(&p).ok().and_then(|t| serde_json::from_str(&t).ok()).map(|v| (p, v))).collect();
+    let parsed: Vec<(String, Value)> = crate::trail_view::library_entities(&lib).into_iter()
+        .filter_map(|(k, p)| std::fs::read_to_string(&p).ok().and_then(|t| serde_json::from_str(&t).ok()).map(|v| (k, v))).collect();
     let mut boxes = String::new();
     let mut moves: Vec<String> = Vec::new();
     for e in &entries {
