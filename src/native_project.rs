@@ -427,6 +427,33 @@ pub fn convert_new(mut opts: ConvertOptions, native: bool, replace: bool) -> Res
     done
 }
 
+/// a project kept in SSF2's code made into a new project in Fraymakers code: the project as it
+/// stands, edits included, with its code translated, put in `output` under its own name with
+/// `-fraymakers` after it. the project itself is left as it is
+pub fn convert_project(project: &Path, output: &Path, replace: bool) -> Result<ConversionSummary> {
+    let dir = project.parent().ok_or_else(|| anyhow!("the project has no folder"))?;
+    let folder = dir.file_name().map(|n| n.to_string_lossy().into_owned()).ok_or_else(|| anyhow!("the project has no folder name"))?;
+    if native_of(dir) != Native::Ssf2 { bail!("{folder} is in Fraymakers code already"); }
+    let built = for_fraymakers(project)?;
+    let from = built.parent().ok_or_else(|| anyhow!("the translation has no folder"))?;
+    let name = format!("{folder}-fraymakers");
+    let dest = output.join(&name);
+    if dest.exists() && !replace { bail!("{PROJECT_EXISTS}{name}"); }
+    let staging = output.join(format!(".convert-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&staging);
+    let done = (|| -> Result<ConversionSummary> {
+        let made = staging.join(&name);
+        copy_tree(from, &made, &|_| false)?;
+        mark_fraymakers(&made, &source_package(dir)?);
+        swap_in(&made, &dest)?;
+        let file = dest.join(built.file_name().ok_or_else(|| anyhow!("the translation has no project file"))?);
+        Ok(ConversionSummary { project_dir: dest, characters: fighters_of(dir), multi_char: false, project_id: None,
+            fraytools_files: vec![file], log_blocks: Vec::new(), warnings: Vec::new() })
+    })();
+    let _ = std::fs::remove_dir_all(&staging);
+    done
+}
+
 /// import an SSF2 package as a project native to SSF2: the structure in the editor's format, the
 /// package's own code in place of scripts, the package kept in `source/`. the options are a
 /// conversion's. a Fraymakers-native project already at the destination is left alone.
