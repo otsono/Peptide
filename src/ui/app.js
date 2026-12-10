@@ -55,7 +55,7 @@
   function trailGrid(ctx, b, Z, x, y, W, H){
     // (its spacing follows the zoom: lines no closer than 8 pixels, labels no closer than 56, both at round numbers)
     const nice=min=>{ for(const m of [1, 2, 5]) for(let p=1; p<=1e6; p*=10){ if(m*p>=min) return m*p; } return 1e6; };
-    const step=Math.max(10, nice(8/Z)), major=nice(Math.max(step*2, 56/Z)), line=u=>u===0?"rgba(209,124,94,.95)":(u%major===0?tcA(.16):tcA(.06));
+    const step=nice(8/Z), major=nice(Math.max(step*2, 56/Z)), line=u=>u===0?"rgba(209,124,94,.95)":(u%major===0?tcA(.16):tcA(.06));
     ctx.font="10px "+TRAIL_FONT; ctx.lineWidth=1;
     for(let u=Math.ceil(b.x0/step)*step; u<b.x1; u+=step){
       const px=Math.round(x+(u-b.x0)*Z)+0.5; ctx.strokeStyle=line(u);
@@ -439,6 +439,12 @@
       TRAIL.panX=(TRAIL.panX||0)+(cx-nx)*Z; TRAIL.panY=(TRAIL.panY||0)+(cy-ny)*Z; x+=(cx-nx)*Z; y+=(cy-ny)*Z; ox=x-b.x0*Z; oy=y-b.y0*Z;
       edge={ l:near(nx, bx.x0+hx), r:near(nx, bx.x1-hx), t:near(ny, bx.y0+hy), b:near(ny, bx.y1-hy) }; }      // (a side it has stopped against)
     if(TRAIL.grid) trailGridKept(ctx, { x0:-ox/Z, y0:-oy/Z, x1:(W-ox)/Z, y1:(H-oy)/Z }, Z, 0, 0, W, H);      // (the grid runs the whole stage, under the floating panels too)
+    if(ED.snapGuide){
+      ctx.save(); ctx.strokeStyle="rgba(224,122,95,0.95)"; ctx.lineWidth=2;
+      if(ED.snapGuide.x){ const gx=Math.round(ox)+0.5; ctx.beginPath(); ctx.moveTo(gx, 0); ctx.lineTo(gx, H); ctx.stroke(); }
+      if(ED.snapGuide.y){ const gy=Math.round(oy)+0.5; ctx.beginPath(); ctx.moveTo(0, gy); ctx.lineTo(W, gy); ctx.stroke(); }
+      ctx.restore();
+    }
     const bgs=stageBgs(), view=cam&&(bgs||cam.box)?{ sx:clear.l+CW/2, sy:clear.t+CH/2, c0x:cam.x, c0y:cam.y }:null;
     if(view){ const s=cam.s||1, r=cam.box?{ x0:cam.box.x0+cam.vw*s/2, x1:cam.box.x1-cam.vw*s/2, y0:cam.box.y0+cam.vh*s/2, y1:cam.box.y1-cam.vh*s/2 }:null;
       if(r){ if(r.x0>r.x1) r.x0=r.x1=(cam.box.x0+cam.box.x1)/2; if(r.y0>r.y1) r.y0=r.y1=(cam.box.y0+cam.box.y1)/2; }
@@ -458,6 +464,19 @@
       ctx.setTransform(1,0,0,1,0,0); ctx.imageSmoothingEnabled=false; ctx.drawImage(c.lay, 0, 0); ctx.restore(); }
     else back.forEach(b=>stageBgDraw(ctx, b, n, Zb, ox, oy, dpr, view));
     ctx.save(); if(!bgs){ ctx.beginPath(); ctx.rect(x,y,w,h); ctx.clip(); }
+    if(!bgs&&!stageOpen()){
+      let minX=1e9, maxX=-1e9, maxY=-1e9;
+      (move.frames[f]||[]).forEach(i=>{
+        const sy=move.syms[i], im=sy&&TRAIL.imgs[sy.img]; if(!im||!im.width) return;
+        const r=(sy.rot||0)*Math.PI/180, c=Math.cos(r), sn=Math.sin(r), sw=im.width*(sy.sx==null?1:sy.sx), sh=im.height*(sy.sy==null?1:sy.sy);
+        [[0,0],[sw,0],[sw,sh],[0,sh]].forEach(q=>{ const wx=sy.x+q[0]*c-q[1]*sn, wy=sy.y+q[0]*sn+q[1]*c; minX=Math.min(minX, wx); maxX=Math.max(maxX, wx); maxY=Math.max(maxY, wy); });
+      });
+      if(minX<maxX){
+        const cx=(minX+maxX)/2, span=Math.max(12, (maxX-minX)*0.42), elev=Math.max(0, -maxY), s=Math.max(0.35, 1-elev/180), a=Math.max(0.08, 0.28*s);
+        ctx.save(); ctx.fillStyle="rgba(0,0,0,"+a.toFixed(2)+")";
+        ctx.beginPath(); ctx.ellipse(ox+cx*Z, oy+2, span*Z*s, Math.max(2.5, span*0.16*Z*s), 0, 0, Math.PI*2); ctx.fill(); ctx.restore();
+      }
+    }
     if(ran){
       const per=Z*dpr/(sim.scale||1), B=[per, ox*dpr-ran.x*per, oy*dpr-ran.y*per];
       trailPaint(ctx, ran.layers.back, B, 1, 0); if(!after) trailOnion(ctx, move, f, Z, ox, oy, dpr); trailPose(ctx, move, f, Z, ox, oy, dpr, after?0.4:1);

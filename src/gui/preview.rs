@@ -16,10 +16,12 @@ pub(super) fn home_thumb(project: &std::path::Path) -> Option<(String, serde_jso
     Some((format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)), serde_json::json!(wears)))
 }
 
-/// the project's first palette file: every file of its library, the picture the palette is for, and what its base costume
-/// turns each stored colour into (`[[from, to], ...]`)
+/// the project's first palette file: every file of its library, the picture the palette is for,
+/// the base costume index, and up to 8 costumes (`{ name, swatch, wears }`).
+pub(super) type AllCostumes = (Vec<std::path::PathBuf>, String, usize, Vec<serde_json::Value>);
 pub(super) type Costume = (Vec<std::path::PathBuf>, String, Vec<serde_json::Value>);
-pub(super) fn base_costume(project: &std::path::Path) -> Option<Costume> {
+
+pub(super) fn all_costumes(project: &std::path::Path) -> Option<AllCostumes> {
     let lib = project.parent()?.join("library");
     let read = |p: &std::path::Path| std::fs::read_to_string(p).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok());
     fn walk(d: &std::path::Path, out: &mut Vec<std::path::PathBuf>) { for e in std::fs::read_dir(d).into_iter().flatten().flatten() { let p = e.path(); if p.is_dir() { walk(&p, out); } else { out.push(p); } } }
@@ -28,14 +30,48 @@ pub(super) fn base_costume(project: &std::path::Path) -> Option<Costume> {
     all.sort();
     let palette = all.iter().filter(|p| p.extension().is_some_and(|e| e == "palettes")).find_map(|p| read(p).filter(|v| v["imageAsset"].is_string()))?;
     let guid = palette["imageAsset"].as_str()?.to_string();
-    // the costume marked as the base one (the first, where none is)
     let maps: Vec<&serde_json::Value> = palette["maps"].as_array().into_iter().flatten().collect();
-    let base = maps.iter().find(|m| m["pluginMetadata"].as_object().is_some_and(|o| o.values().any(|v| v["isBase"] == true))).or(maps.first());
-    let wears: Vec<serde_json::Value> = base.into_iter().flat_map(|m| m["colors"].as_array().into_iter().flatten()).filter_map(|c| {
-        let from = palette["colors"].as_array()?.iter().find(|x| x["$id"] == c["paletteColorId"])?["color"].as_str()?;
-        let to = c["targetColor"].as_str()?;
-        (from != to).then(|| serde_json::json!([from, to]))
-    }).collect();
+    let base_idx = maps.iter().position(|m| m["pluginMetadata"].as_object().is_some_and(|o| o.values().any(|v| v["isBase"] == true))).unwrap_or(0);
+    let palette_colors = palette["colors"].as_array()?;
+    let hex_of = |s: &str| -> Option<(String, u16)> {
+        let h = s.trim_start_matches("0x").trim_start_matches('#');
+        let rgb = if h.len() == 8 { &h[2..] } else if h.len() == 6 { h } else { return None; };
+        let r = u8::from_str_radix(&rgb[0..2], 16).ok()? as u16;
+        let g = u8::from_str_radix(&rgb[2..4], 16).ok()? as u16;
+        let b = u8::from_str_radix(&rgb[4..6], 16).ok()? as u16;
+        let sat = r.max(g).max(b) - r.min(g).min(b);
+        Some((format!("#{}", rgb.to_ascii_lowercase()), sat))
+    };
+    let mut costumes = Vec::new();
+    for (idx, m) in maps.iter().take(8).enumerate() {
+        let mut wears = Vec::new();
+        let mut best_swatch: Option<(String, u16)> = None;
+        for c in m["colors"].as_array().into_iter().flatten() {
+            let Some(from) = palette_colors.iter().find(|x| x["$id"] == c["paletteColorId"]).and_then(|x| x["color"].as_str()) else { continue };
+            let Some(to) = c["targetColor"].as_str() else { continue };
+            if let Some((sw, sat)) = hex_of(to) {
+                if from != to && best_swatch.as_ref().is_none_or(|(_, s)| sat > *s) {
+                    best_swatch = Some((sw, sat));
+                }
+            }
+            if from != to { wears.push(serde_json::json!([from, to])); }
+        }
+        if best_swatch.is_none() {
+            best_swatch = m["colors"].as_array().into_iter().flatten()
+                .filter_map(|c| c["targetColor"].as_str().and_then(hex_of))
+                .max_by_key(|(_, sat)| *sat);
+        }
+        let swatch = best_swatch.map(|(sw, _)| sw).unwrap_or_else(|| "#888888".to_string());
+        let name = m["name"].as_str().filter(|s| !s.is_empty()).map(str::to_string).unwrap_or_else(|| format!("Alt {}", idx + 1));
+        costumes.push(serde_json::json!({ "name": name, "swatch": swatch, "wears": wears }));
+    }
+    let clamped_base = if base_idx < costumes.len() { base_idx } else { 0 };
+    Some((all, guid, clamped_base, costumes))
+}
+
+pub(super) fn base_costume(project: &std::path::Path) -> Option<Costume> {
+    let (all, guid, base_idx, costumes) = all_costumes(project)?;
+    let wears = costumes.get(base_idx).and_then(|c| c["wears"].as_array()).cloned().unwrap_or_default();
     Some((all, guid, wears))
 }
 
@@ -66,8 +102,17 @@ pub(super) fn sprite_json(project: &std::path::Path) -> Option<String> {
         images.insert(g.to_string(), serde_json::json!(url));
     }
     if images.is_empty() || size > 8_000_000 { return None; }
-    let wears = base_costume(project).map(|c| serde_json::json!(c.2)).unwrap_or_else(|| serde_json::json!([]));
-    Some(serde_json::json!({ "name": anim, "move": { "total": mv["total"], "syms": mv["syms"], "frames": mv["frames"] }, "images": images, "wears": wears }).to_string())
+    let (base_costume, costumes, wears) = match all_costumes(project) {
+        Some((_, _, base_idx, list)) => {
+            let w = list.get(base_idx).and_then(|c| c["wears"].as_array()).cloned().unwrap_or_default();
+            (base_idx, list, w)
+        }
+        None => (0, Vec::new(), Vec::new()),
+    };
+    Some(serde_json::json!({
+        "name": anim, "move": { "total": mv["total"], "syms": mv["syms"], "frames": mv["frames"] },
+        "images": images, "wears": wears, "costumes": costumes, "baseCostume": base_costume
+    }).to_string())
 }
 
 /// a stage project's picture, as the game opens on it: the animation its manifest shows the stage by (its content's
@@ -698,5 +743,54 @@ mod stage_tests {
         let stats = "{\n\tspriteContent: self.getResource().getContent(\"bf\"),\n\tanimationId: \"stage\",\n\tcamera: {\n\t\tbackgrounds: [{\n\t\t\tspriteContent: self.getResource().getContent(\"sky\"),\n\t\t\tanimationId: \"far\",\n\t\t\txPanMultiplier: 0.25\n\t\t}]\n\t}\n}";
         let found = stage_sprites(stats);
         assert_eq!(found, vec![(Some("bf".into()), Some("stage".into()), None), (Some("sky".into()), Some("far".into()), Some(0.25))]);
+    }
+}
+
+#[cfg(test)]
+mod costume_tests {
+    use super::*;
+
+    #[test]
+    fn all_costumes_extracts_multiple_swatches_and_base() {
+        let dir = std::env::temp_dir().join(format!("peptide-costumes-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let pal_dir = dir.join("library/palettes");
+        std::fs::create_dir_all(&pal_dir).unwrap();
+        let pal = serde_json::json!({
+            "imageAsset": "guid-hero",
+            "colors": [
+                { "$id": "c1", "color": "0xFFE07A5F" },
+                { "$id": "c2", "color": "0xFF222222" }
+            ],
+            "maps": [
+                {
+                    "name": "Red",
+                    "pluginMetadata": { "fm": { "isBase": false } },
+                    "colors": [
+                        { "paletteColorId": "c1", "targetColor": "0xFFCC3344" },
+                        { "paletteColorId": "c2", "targetColor": "0xFF222222" }
+                    ]
+                },
+                {
+                    "name": "Cobalt",
+                    "pluginMetadata": { "fm": { "isBase": true } },
+                    "colors": [
+                        { "paletteColorId": "c1", "targetColor": "0xFF38BDF8" },
+                        { "paletteColorId": "c2", "targetColor": "0xFF222222" }
+                    ]
+                }
+            ]
+        });
+        std::fs::write(pal_dir.join("Hero.palettes"), pal.to_string()).unwrap();
+        let proj = dir.join("hero.fraytools");
+        std::fs::write(&proj, "{}").unwrap();
+        let (_, guid, base_idx, list) = all_costumes(&proj).unwrap();
+        assert_eq!(guid, "guid-hero");
+        assert_eq!(base_idx, 1);
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0]["swatch"], "#cc3344");
+        assert_eq!(list[1]["swatch"], "#38bdf8");
+        assert_eq!(list[1]["wears"].as_array().unwrap().len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
