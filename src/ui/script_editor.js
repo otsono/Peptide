@@ -357,7 +357,7 @@
   // the clip a frame's ActionScript runs in (a project kept as an SSF2 package says which clip each animation shows)
   function hxClipOf(key){
     const fr=frameDoc(key), d=TRAIL.data; if(!fr||!d) return null;
-    const c=(d.frameClasses||[]).find(x=>x.anim===fr.name.split("::").pop()&&String(x.entity).split("/").pop().replace(/\.entity$/, "")===fr.move.entity);
+    const c=(d.frameClasses||[]).find(x=>x.anim===fr.name.split("::").pop()&&edEntKey(String(x.entity))===fr.move.entity);
     return c?{ entity:c.entity, anim:c.anim, cls:c["class"], short:String(c["class"]).split(".").pop(), start:fr.kf.start }:null;
   }
   function hxOpen(){                // (the code view shows another text)
@@ -753,7 +753,7 @@
   function shArt(hit){
     const d=TRAIL.data, a=hit.art; if(!a||!a.content) return null; const e=(d.entities||[]).find(x=>x.id===a.content); if(!e||!(e.animations||[]).length) return null;
     const anim=a.anim&&e.animations.indexOf(a.anim)>=0?a.anim:e.animations[0], m=stageMove(e.file, anim); if(m){ m.artScale=hit.h.id==="proj"?shScaleOf(e):1; return m; }
-    const k=e.file+"::"+anim; if(TRAIL.also.indexOf(k)<0){ TRAIL.also.push(k); ipcSend("@@trail:reload:"+JSON.stringify({ project:d.path, also:TRAIL.also })); } return null;
+    const k=e.file+"::"+anim; if(TRAIL.also.indexOf(k)<0&&TRAIL.animAsked!==d.path+"|"+k){ TRAIL.animAsked=d.path+"|"+k; ipcSend("@@trail:anim:"+JSON.stringify({ project:d.path, key:k, have:picHave() })); } return null;
   }
   function shStageDraw(ctx, move, f, Z, ox, oy){
     const m=shStageMarks(move, f); if(!m) return;

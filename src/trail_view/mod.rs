@@ -39,7 +39,11 @@ pub fn view_json(fraytools: &Path) -> Result<String, String> { view(fraytools, t
 /// the same, with or without the pictures (reading and recolouring them is most of the work,
 /// and a reader that only wants the moves and scripts does not need them), and with the poses
 /// and boxes of `also`: animations to look at that no trail is listed for.
-pub fn view(fraytools: &Path, pictures: bool, also: &[String]) -> Result<String, String> {
+pub fn view(fraytools: &Path, pictures: bool, also: &[String]) -> Result<String, String> { view_have(fraytools, pictures, also, &Default::default()) }
+
+/// the same, less the pictures the page already holds as they are on disk (`have`: guid -> the stamp it was sent with).
+/// every picture shown is still named in `imageStamps`, so the page knows which of its own to keep.
+pub fn view_have(fraytools: &Path, pictures: bool, also: &[String], have: &HashMap<String, String>) -> Result<String, String> {
     let dir = fraytools.parent().ok_or_else(|| "project path has no parent".to_string())?;
     let lib = dir.join("library");
     let mut problems: Vec<String> = Vec::new();
@@ -58,15 +62,17 @@ pub fn view(fraytools: &Path, pictures: bool, also: &[String]) -> Result<String,
     let defaults = object_after(&lister_code, "exports.trailDefaults").map(|t| fields(&t)).unwrap_or_default();
     let listed = list_after(&lister_code, "exports.trails").unwrap_or_default();
 
-    let mut entities = Vec::new();
-    walk(&lib.join("entities"), "entity", &mut entities);
-    let mut parsed: Vec<(PathBuf, Value)> = Vec::new();
-    for path in entities {
+    // every entity of the library, wherever it is kept, by the key the page and the saves name it by
+    let mut parsed: Vec<(String, Value)> = Vec::new();
+    let mut ent_paths: HashMap<String, PathBuf> = HashMap::new();
+    // (one that does not read is still listed, marked with why, so it does not just vanish)
+    let mut broken: Vec<(String, PathBuf, String)> = Vec::new();
+    for (key, path) in library_entities(&lib) {
         match std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|t| serde_json::from_str::<Value>(&t).map_err(|e| e.to_string())) {
-            Ok(v) => parsed.push((path, v)),
+            Ok(v) => { ent_paths.insert(key.clone(), path); parsed.push((key, v)); }
             Err(e) => {
-                let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("entity");
-                problems.push(format!("{name}: {e}"));
+                problems.push(format!("{}: {e}", rel_of(dir, &path)));
+                broken.push((key, path, e));
             }
         }
     }
@@ -147,15 +153,7 @@ pub fn view(fraytools: &Path, pictures: bool, also: &[String]) -> Result<String,
         if moves.contains_key(name) { continue; }
         // `Entity::animation` is that entity's own animation (two entities can share a name)
         let found = match name.split_once("::") {
-            Some((stem, anim)) => parsed.iter().find(|(p, _)| p.file_stem().and_then(|s| s.to_str()) == Some(stem)).and_then(|(path, entity)| {
-                let a = entity["animations"].as_array()?.iter().find(|a| a["name"].as_str() == Some(anim))?;
-                let (mut data, images) = animation_data(entity, a)?;
-                data["entity"] = json!(path.file_stem().and_then(|s| s.to_str()).unwrap_or(""));
-                data["entityId"] = entity["id"].clone();
-                data["name"] = json!(anim);
-                let costume = entity["paletteMap"]["paletteCollection"].as_str().zip(entity["paletteMap"]["paletteMap"].as_str()).map(|(c, m)| (c.to_string(), m.to_string()));
-                Some((data, images, costume))
-            }),
+            Some((stem, anim)) => parsed.iter().find(|(k, _)| k == stem).and_then(|(key, entity)| one_animation(key, entity, anim)),
             None => move_data(&parsed, name),
         };
         match found {
@@ -174,13 +172,17 @@ pub fn view(fraytools: &Path, pictures: bool, also: &[String]) -> Result<String,
         if names.iter().any(|n| moves.contains_key(*n)) { for n in names { if !animations.contains(&n) { animations.push(n); } } }
     }
     // every entity of the project and its animations, as a library to open them from
-    let mut listing: Vec<Value> = parsed.iter().map(|(path, e)| json!({
-        "file": path.file_stem().and_then(|s| s.to_str()).unwrap_or(""), "id": e["id"],
+    let mut listing: Vec<Value> = parsed.iter().map(|(key, e)| json!({
+        "file": key, "name": ent_paths.get(key).and_then(|p| p.file_stem()).and_then(|s| s.to_str()), "path": ent_paths.get(key).map(|p| rel_of(dir, p)), "id": e["id"],
         "kind": e["pluginMetadata"].as_object().and_then(|m| m.values().find_map(|v| v["objectType"].as_str())),
         "palette": { "collection": e["paletteMap"]["paletteCollection"], "map": e["paletteMap"]["paletteMap"] },
         "animations": e["animations"].as_array().into_iter().flatten().filter_map(|a| a["name"].as_str()).collect::<Vec<_>>(),
         "customBoxes": custom_kinds(e),
     })).collect();
+    for (key, path, e) in &broken {
+        listing.push(json!({ "file": key, "name": path.file_stem().and_then(|s| s.to_str()), "path": rel_of(dir, path), "id": null, "kind": null,
+            "palette": {}, "animations": [], "customBoxes": {}, "broken": e }));
+    }
     listing.sort_by(|a, b| a["file"].as_str().cmp(&b["file"].as_str()));
     // the library itself: every file the project keeps, by its path from the project's folder
     // (the .meta beside each is its own bookkeeping, not a thing to open)
@@ -222,8 +224,11 @@ pub fn view(fraytools: &Path, pictures: bool, also: &[String]) -> Result<String,
     walk(&lib, "palettes", &mut palette_files);
     let mut palettes: Vec<Value> = Vec::new();
     for path in palette_files {
-        let Ok(v) = std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|t| serde_json::from_str::<Value>(&t).map_err(|e| e.to_string())) else { continue };
-        let Some(collection) = v["guid"].as_str() else { continue };
+        let v = match std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|t| serde_json::from_str::<Value>(&t).map_err(|e| e.to_string())) {
+            Ok(v) => v,
+            Err(e) => { problems.push(format!("{}: {e}", rel_of(dir, &path))); continue }
+        };
+        let Some(collection) = v["guid"].as_str() else { problems.push(format!("{}: it has no guid, so no entity can wear it", rel_of(dir, &path))); continue };
         // the picture the file names as its preview goes with the rest, so the panel can show a costume on it
         if let Some(g) = v["imageAsset"].as_str() { if !used_images.iter().any(|(u, _)| u == g) { used_images.push((g.to_string(), None)); } }
         palettes.push(json!({ "path": path.strip_prefix(dir).unwrap_or(&path).display().to_string().replace('\\', "/"), "guid": collection, "id": v["id"], "image": v["imageAsset"],
@@ -232,18 +237,13 @@ pub fn view(fraytools: &Path, pictures: bool, also: &[String]) -> Result<String,
                 "colors": m["colors"].as_array().into_iter().flatten().map(|c| json!([c["paletteColorId"], c["targetColor"]])).collect::<Vec<_>>() })).collect::<Vec<_>>() }));
     }
 
-    // the pictures the listed moves show, by asset id
-    let mut metas = Vec::new();
-    if pictures { walk(&lib.join("sprites"), "meta", &mut metas); }
-    let mut images = serde_json::Map::new();
-    for meta in metas {
-        let Ok(v) = std::fs::read_to_string(&meta).map_err(|e| e.to_string()).and_then(|t| serde_json::from_str::<Value>(&t).map_err(|e| e.to_string())) else { continue };
-        let Some(guid) = v["guid"].as_str() else { continue };
-        if !used_images.iter().any(|(g, _)| g == guid) { continue; }
-        if let Ok(bytes) = std::fs::read(meta.with_extension("")) {
-            use base64::Engine;
-            images.insert(guid.to_string(), json!(format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes))));
-        }
+    // the pictures the listed moves show, by asset id, wherever in the library they are kept
+    let (index, bad_metas) = picture_index(&lib);
+    for (path, e) in &bad_metas { problems.push(format!("{}: {e}", rel_of(dir, path))); }
+    let (mut images, mut stamps) = (serde_json::Map::new(), serde_json::Map::new());
+    if pictures {
+        let used: Vec<&str> = used_images.iter().map(|(g, _)| g.as_str()).collect();
+        pictures_json(&index, &used, have, &mut images, &mut stamps);
     }
 
     let rel = |p: &Path| p.strip_prefix(dir).unwrap_or(p).display().to_string().replace('\\', "/");
@@ -258,7 +258,7 @@ pub fn view(fraytools: &Path, pictures: bool, also: &[String]) -> Result<String,
         "contentNames": crate::native_project::content_names(dir),
         "frameClasses": crate::native_project::frame_scripts(dir).iter().map(|s| json!({ "entity": s.entity, "anim": s.anim, "class": s.class })).collect::<Vec<_>>(),
         "projectFile": fraytools.file_name().and_then(|n| n.to_str()), "projectText": std::fs::read_to_string(fraytools).ok(), "manifestText": std::fs::read_to_string(lib.join("manifest.json")).ok(),
-        "entries": entries, "moves": moves, "images": images, "imageEntity": image_entity, "run": run, "problems": problems,
+        "entries": entries, "moves": moves, "images": images, "imageStamps": stamps, "imageEntity": image_entity, "run": run, "problems": problems,
     }).to_string())
 }
 
@@ -287,14 +287,127 @@ fn package_clips(dir: &Path) -> Vec<Value> {
     }).collect()
 }
 
-/// every file under `dir` with that extension, sorted so a read is the same every time.
+/// every file under `dir` with that extension, sorted so a read is the same every time. hidden files and folders
+/// (a name starting with a dot) are not the project's.
 pub(crate) fn walk(dir: &Path, ext: &str, out: &mut Vec<PathBuf>) {
     let Ok(rd) = std::fs::read_dir(dir) else { return };
-    let mut paths: Vec<PathBuf> = rd.filter_map(|e| e.ok()).map(|e| e.path()).collect();
+    let mut paths: Vec<PathBuf> = rd.filter_map(|e| e.ok()).map(|e| e.path())
+        .filter(|p| !p.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.'))).collect();
     paths.sort();
     for p in paths {
         if p.is_dir() { walk(&p, ext, out); } else if p.extension().and_then(|x| x.to_str()) == Some(ext) { out.push(p); }
     }
+}
+
+/// a path by its name from `base`, with forward slashes.
+pub(crate) fn rel_of(base: &Path, p: &Path) -> String { p.strip_prefix(base).unwrap_or(p).display().to_string().replace('\\', "/") }
+
+/// every entity of the library, wherever in it the file is kept, with the key the page, the saves and the library's
+/// changes all name it by: its file's name less `.entity`, or, where two files share that name, its path from the
+/// library less `.entity` (`characters/Main`, `effects/Main`). sorted by path.
+pub(crate) fn library_entities(lib: &Path) -> Vec<(String, PathBuf)> {
+    let mut files = Vec::new();
+    walk(lib, "entity", &mut files);
+    let stem = |p: &Path| p.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+    let mut count: HashMap<String, usize> = HashMap::new();
+    for p in &files { *count.entry(stem(p)).or_default() += 1; }
+    files.into_iter().map(|p| {
+        let s = stem(&p);
+        let key = if count.get(&s).copied().unwrap_or(0) > 1 { rel_of(lib, &p).trim_end_matches(".entity").to_string() } else { s };
+        (key, p)
+    }).collect()
+}
+
+/// the entity file the key names (as `library_entities` keys it).
+pub(crate) fn find_entity(lib: &Path, key: &str) -> Option<PathBuf> {
+    library_entities(lib).into_iter().find(|(k, _)| k == key).map(|(_, p)| p)
+}
+
+/// what each picture `.meta` of the library said when last read: its stamp (when it changed, its size) and its guid or
+/// why it did not read. a reload reads again only the ones that changed since
+type MetaSeen = HashMap<PathBuf, ((std::time::SystemTime, u64), Result<Option<String>, String>)>;
+static META_SEEN: std::sync::Mutex<Option<MetaSeen>> = std::sync::Mutex::new(None);
+
+const PICTURE_EXTS: [&str; 3] = ["png", "jpg", "jpeg"];
+
+/// every picture of the library by the guid its `.meta` gives it, wherever it is kept, and the picture metas that did
+/// not read (each with why).
+pub(crate) fn picture_index(lib: &Path) -> (HashMap<String, PathBuf>, Vec<(PathBuf, String)>) {
+    let mut metas = Vec::new();
+    walk(lib, "meta", &mut metas);
+    let mut seen = META_SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    let seen = seen.get_or_insert_with(HashMap::new);
+    let (mut index, mut bad) = (HashMap::new(), Vec::new());
+    for meta in metas {
+        let picture = meta.with_extension("");
+        if !picture.extension().and_then(|x| x.to_str()).is_some_and(|x| PICTURE_EXTS.contains(&x.to_lowercase().as_str())) { continue; }
+        let Ok(m) = std::fs::metadata(&meta) else { continue };
+        let stamp = (m.modified().unwrap_or(std::time::UNIX_EPOCH), m.len());
+        if seen.get(&meta).is_none_or(|(s, _)| *s != stamp) {
+            let read = std::fs::read_to_string(&meta).map_err(|e| e.to_string()).and_then(|t| serde_json::from_str::<Value>(&t).map_err(|e| e.to_string()))
+                .map(|v| v["guid"].as_str().map(str::to_string));
+            seen.insert(meta.clone(), (stamp, read));
+        }
+        match &seen[&meta].1 {
+            Ok(Some(guid)) => { index.entry(guid.clone()).or_insert(picture); }
+            Ok(None) => bad.push((meta.clone(), "it has no guid, so nothing can show the picture".to_string())),
+            Err(e) => bad.push((meta.clone(), e.clone())),
+        }
+    }
+    (index, bad)
+}
+
+/// a picture's stamp: when it last changed and how big it is. the page keeps a picture it was sent while the stamp holds
+fn picture_stamp(p: &Path) -> Option<String> {
+    let m = std::fs::metadata(p).ok()?;
+    let t = m.modified().ok()?.duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    Some(format!("{t}-{}", m.len()))
+}
+
+/// the pictures `used` names, as data URLs (`images`) unless the page already has them as they are (`have`), and every
+/// one's stamp (`stamps`).
+fn pictures_json(index: &HashMap<String, PathBuf>, used: &[&str], have: &HashMap<String, String>, images: &mut serde_json::Map<String, Value>, stamps: &mut serde_json::Map<String, Value>) {
+    use base64::Engine;
+    for guid in used {
+        let Some(path) = index.get(*guid) else { continue };
+        let Some(stamp) = picture_stamp(path) else { continue };
+        if have.get(*guid) != Some(&stamp) {
+            let Ok(bytes) = std::fs::read(path) else { continue };
+            let kind = if path.extension().is_some_and(|x| x.eq_ignore_ascii_case("png")) { "png" } else { "jpeg" };
+            images.insert(guid.to_string(), json!(format!("data:image/{kind};base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes))));
+        }
+        stamps.insert(guid.to_string(), json!(stamp));
+    }
+}
+
+/// one animation of one entity, read alone: what opening an animation not read yet asks for, so browsing a project's
+/// animations reads one entity file and that animation's pictures each time, not the whole project. `key` is
+/// `Entity::animation` with the entity's key; `have` as `view_have` takes it.
+pub fn anim_json(fraytools: &Path, key: &str, have: &HashMap<String, String>) -> Result<String, String> {
+    let dir = fraytools.parent().ok_or_else(|| "project path has no parent".to_string())?;
+    let lib = dir.join("library");
+    let (stem, anim) = key.split_once("::").ok_or_else(|| format!("{key} does not name an entity's animation"))?;
+    let path = find_entity(&lib, stem).ok_or_else(|| format!("no entity named {stem} in this project"))?;
+    let entity: Value = std::fs::read_to_string(&path).map_err(|e| e.to_string())
+        .and_then(|t| serde_json::from_str(&t).map_err(|e| format!("{}: {e}", rel_of(dir, &path))))?;
+    let (data, images, _) = one_animation(stem, &entity, anim).ok_or_else(|| format!("{stem} has no animation named {anim}"))?;
+    let (index, _) = picture_index(&lib);
+    let (mut urls, mut stamps) = (serde_json::Map::new(), serde_json::Map::new());
+    let used: Vec<&str> = images.iter().map(String::as_str).collect();
+    pictures_json(&index, &used, have, &mut urls, &mut stamps);
+    let owners: serde_json::Map<String, Value> = images.iter().map(|g| (g.clone(), json!(stem))).collect();
+    Ok(json!({ "key": key, "move": data, "images": urls, "imageStamps": stamps, "imageEntity": owners }).to_string())
+}
+
+/// one animation of an entity as the page draws it, with the pictures it shows and the costume the entity wears.
+fn one_animation(key: &str, entity: &Value, anim: &str) -> Option<(Value, Vec<String>, Option<(String, String)>)> {
+    let a = entity["animations"].as_array()?.iter().find(|a| a["name"].as_str() == Some(anim))?;
+    let (mut data, images) = animation_data(entity, a)?;
+    data["entity"] = json!(key);
+    data["entityId"] = entity["id"].clone();
+    data["name"] = json!(anim);
+    let costume = entity["paletteMap"]["paletteCollection"].as_str().zip(entity["paletteMap"]["paletteMap"].as_str()).map(|(c, m)| (c.to_string(), m.to_string()));
+    Some((data, images, costume))
 }
 
 /// a script with its `//` and `/* */` comments blanked, strings left alone.
@@ -537,7 +650,7 @@ fn sound_json(pcm: &ssf2_converter::sound_extractor::Pcm, plain: bool, out: &mut
 pub(crate) type Found = Option<(PathBuf, String)>;
 pub(crate) fn trail_scripts(lib: &Path) -> (Vec<PathBuf>, Found, Found) {
     let mut scripts = Vec::new();
-    walk(&lib.join("scripts"), "hx", &mut scripts);
+    walk(lib, "hx", &mut scripts);
     let (mut controller, mut lister): (Found, Found) = (None, None);
     for path in &scripts {
         let Ok(text) = std::fs::read_to_string(path) else { continue };
@@ -582,19 +695,12 @@ fn box_key(name: &str) -> String {
 
 /// a listed move as the entity holds it: per frame, the pictures shown and every collision
 /// box, by box type. also the asset ids of the pictures it shows.
-pub(crate) fn move_data(entities: &[(PathBuf, Value)], name: &str) -> Option<(Value, Vec<String>, Option<(String, String)>)> {
+pub(crate) fn move_data(entities: &[(String, Value)], name: &str) -> Option<(Value, Vec<String>, Option<(String, String)>)> {
     // the entity whose animation of this name places custom boxes, else the first with the name
     let has = |e: &Value| e["animations"].as_array().is_some_and(|a| a.iter().any(|x| x["name"].as_str() == Some(name)));
-    let (path, entity) = entities.iter().filter(|(_, e)| has(e))
+    let (key, entity) = entities.iter().filter(|(_, e)| has(e))
         .max_by_key(|(_, e)| custom_boxes(e, name))?;
-    let anim = entity["animations"].as_array()?.iter().find(|a| a["name"].as_str() == Some(name))?;
-    let (mut data, images) = animation_data(entity, anim)?;
-    data["entity"] = json!(path.file_stem().and_then(|s| s.to_str()).unwrap_or(""));
-    data["entityId"] = entity["id"].clone();
-    data["name"] = json!(name);
-    let costume = entity["paletteMap"]["paletteCollection"].as_str().zip(entity["paletteMap"]["paletteMap"].as_str())
-        .map(|(c, m)| (c.to_string(), m.to_string()));
-    Some((data, images, costume))
+    one_animation(key, entity, name)
 }
 
 /// one animation of an entity. per frame: the pictures shown (`frames`, indexing `syms`), each
@@ -699,7 +805,7 @@ fn animation_data(entity: &Value, anim: &Value) -> Option<(Value, Vec<String>)> 
 /// names the content it happened in). `roles`: what each script is to its content, path ->
 /// `{ type, role }`, the role being the manifest's own key for it without its "Id" (script,
 /// objectStats, animationStats, hitboxStats ...), which says what the fields of a stats script are.
-fn content_scripts(lib: &Path, project: &Path) -> Value {
+pub(crate) fn content_scripts(lib: &Path, project: &Path) -> Value {
     let read = |p: &Path| std::fs::read_to_string(p).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok());
     let mut by_id: BTreeMap<String, String> = BTreeMap::new();
     fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -759,7 +865,7 @@ fn content_scripts(lib: &Path, project: &Path) -> Value {
 }
 
 fn run_data(lib: &Path, scripts: &[PathBuf], controller: Option<&Path>, lister: Option<&Path>, listed: &[String], moves: &BTreeMap<String, Value>,
-            entities: &[(PathBuf, Value)]) -> (Value, Vec<String>, Vec<String>) {
+            entities: &[(String, Value)]) -> (Value, Vec<String>, Vec<String>) {
     let mut problems: Vec<String> = Vec::new();
     let read = |p: &Path| std::fs::read_to_string(p).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok());
     let meta_id = |p: &Path| read(&PathBuf::from(format!("{}.meta", p.display()))).and_then(|m| m["id"].as_str().map(str::to_string));
@@ -870,9 +976,11 @@ fn box_corners(s: &Value) -> Value {
 
 pub mod library;
 pub mod save;
+pub mod staged;
 #[cfg(test)]
 mod tests;
 
 use library::sprite_named;
 pub use library::{file_references, library_op, place_json};
 pub use save::save;
+pub use staged::trash_list;

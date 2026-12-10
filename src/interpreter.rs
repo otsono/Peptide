@@ -1,29 +1,17 @@
-//! Peptide command interpreter — the host-side front end that takes our
-//! human-readable commands and translates them into the wire protocol read by
-//! the **bytecode command interpreter we patched into the game** (the dispatch
-//! chain injected by `connect_edit` in `main.rs`, which runs inside the engine's
-//! `update()` loop).
+//! Peptide command interpreter: the host-side front end that turns the commands a person (or
+//! the GUI) types into the terse wire lines the engine link reads.
 //!
-//! Design split (see TESTING.md "Engine RE map"):
-//!   - The ENGINE-SIDE interpreter speaks a terse single-byte wire protocol: one
-//!     byte selects a handler in the patched-in bytecode (`s` = spawn/launch,
-//!     `x` = exit, `l` = load, `c` = console, `e` = run an hscript string). Only
-//!     `s` and `e` read a trailing argument line. That dispatch is hand-written
-//!     HashLink bytecode and is deliberately kept minimal.
-//!   - HUMANS (and the GUI) type full lines. THIS module is where the two meet:
-//!     `translate()` turns what you type into the wire line the patched engine
-//!     understands. A recognized command maps to its wire byte ("spawn sandbag"
-//!     -> "s sandbag", "exit" -> "x"); ANYTHING ELSE is treated as an hscript
-//!     expression and forwarded to the engine's `e` handler ("match.getCharacters()
-//!     [0].toState(CState.JAB)" -> "e match.getCharacters()[0].toState(CState.JAB)").
-//!     So this file is the vocabulary/routing layer ONLY — it never runs game
-//!     logic itself; the engine's bytecode interpreter (and the hscript it then
-//!     runs, see commands.hsx) does that on the other side of the socket.
+//!   - the engine side speaks a single-byte protocol: one byte picks a handler (`s` =
+//!     spawn/launch, `x` = exit, `l` = load, `c` = console, `e` = run an hscript string), and
+//!     only `s` and `e` read a trailing argument line. it is kept as small as possible.
+//!   - `translate()` maps what you type onto that: a recognized command becomes its wire byte
+//!     ("spawn sandbag" -> "s sandbag", "exit" -> "x"); anything else is hscript and goes to
+//!     `e` ("match.getCharacters()[0].toState(CState.JAB)" -> "e match.getCharacters()…").
+//!     this file is the vocabulary and routing layer only: it never runs game logic, the
+//!     hscript in commands.hsx does that on the other side of the socket.
 //!
-//! Both `peptide` (the patcher, which generates the move-dispatch jump table from
-//! `MOVES` for the still-present `m` bytecode handler) and `peptide-link` (the
-//! client that calls `translate()`) include this file, so the host-side command
-//! surface and the patched-in protocol can never drift apart.
+//! both the engine setup and the link client include this file, so the command surface and
+//! the protocol can never drift apart.
 
 /// One human-facing command: the friendly name, its aliases, the single wire
 /// byte the engine dispatches on, a one-line argument summary, and a help blurb.
@@ -39,16 +27,13 @@ pub struct Cmd {
 }
 
 /// The friendly command set. Deliberately TINY: the real interface is `eval`
-/// (`e`) — every non-command line is run as hscript through the engine's own
-/// interpreter, which already exposes the full Fraymakers script API (CState,
-/// HitboxStats, Assist, MatchModifier, Announcer, …) plus live character access
-/// via `match.getCharacters()`. So instead of a per-feature command, you write
+/// (`e`): every non-command line is run as hscript, with the full Fraymakers script
+/// API (CState, HitboxStats, Assist, MatchModifier, Announcer, …) plus live character
+/// access via `match.getCharacters()`. So instead of a per-feature command, you write
 /// the hscript directly:
 ///     match.getCharacters()[0].getStateName()
 ///     match.getCharacters()[0].toState(CState.SPECIAL_NEUTRAL)
-///     match.getCharacters()[0].damage._damage
-/// The earlier round of auto-player-0 sugar (state/move/physics/anim/…) was
-/// dropped in favour of this explicit, no-hidden-target model.
+///     match.getCharacters()[0].getDamage()
 pub const COMMANDS: &[Cmd] = &[
     Cmd { name: "help",    aliases: &["h", "?"],            wire: '\0',
           args: "",                              help: "list these commands + the hscript model (client-side; sends nothing)" },
@@ -82,7 +67,7 @@ pub const COMMANDS: &[Cmd] = &[
     Cmd { name: "clock",   aliases: &["frame"],                 wire: '\0',
           args: "",                              help: "HOW MANY ENGINE FRAMES the session has seen so far (`CLOCK:N frames`), off the same pushed frame clock `tick` waits on: the match's own moment, read the same way on both engines, so two engines can be brought to the same frame rather than to a wall-clock guess. host-side" },
     Cmd { name: "record",  aliases: &["rec"],                   wire: '\0',
-          args: "[off]",                         help: "arm the engine's OWN per-frame recorder and clear its buffer (`record off` disarms). on SSF2 this is an injected ENTER_FRAME handler — the only way to observe it accurately, since polling samples slower than the animations run" },
+          args: "[off]",                         help: "arm the engine's OWN per-frame recorder and clear its buffer (`record off` disarms). on SSF2 it records every frame inside the game, since polling samples slower than the animations run" },
     Cmd { name: "trace",   aliases: &["frames"],                wire: '\0',
           args: "[raw [all]]",                   help: "read back the recorded frame history (`trace raw` dumps one line per frame with position, for measuring per-frame displacement/speed; `trace raw all` every fighter's, each line naming its fighter) (`<label>|<frame>|<x>|<y>;` per frame) in ONE round trip and stop recording" },
     Cmd { name: "awaitmatch", aliases: &["ready", "awaitspawn"], wire: '\0',
@@ -90,14 +75,14 @@ pub const COMMANDS: &[Cmd] = &[
     Cmd { name: "addCharacter", aliases: &["addchar", "add"], wire: 'n',
           args: "",                              help: "drop one more fighter into the LIVE match on demand (re-spawns the last roster char via the deferred-spawn path) — no relaunch (peptide todo #3)" },
     Cmd { name: "exit",    aliases: &["quit", "stop", "x"], wire: 'x',
-          args: "",                              help: "cleanly shut the engine down (hxd.System.exit — no kill-9 orphan)" },
+          args: "",                              help: "cleanly shut the engine down (no orphaned process)" },
     Cmd { name: "speed",   aliases: &["turbo", "rate"], wire: 'u',
           args: "<frames-per-tick>",             help: "run N engine frames per tick (1 = the engine's own rate, up to 8). every measurement paces on the frame count, so a test arrives sooner and reads the same" },
     Cmd { name: "hold",    aliases: &["press", "keys", "input"], wire: 'i',
           args: "<control[+control…]>",          help: "hold control inputs (e.g. hold down+special) — feeds the engine's input→action mapping, not a synthetic keypress" },
     Cmd { name: "release", aliases: &["unpress"], wire: 'i',
           args: "",                              help: "release all injected controls (sends mask 0)" },
-    Cmd { name: "seq",     aliases: &["play", "inputs"], wire: 'i',
+    Cmd { name: "seq",     aliases: &["inputs"], wire: 'i',
           args: "<controls:frames> …",           help: "play a frame-accurate input timeline (e.g. seq down+special:2 right:12) — one input per engine frame, auto-releases at the end" },
     Cmd { name: "scenario", aliases: &["scene", "replay"], wire: 'e',
           args: "<p0 x,y[,vx,vy]> <p1 x,y[,vx,vy]> [<ctrl:frames>…]",
@@ -122,11 +107,9 @@ pub const COMMANDS: &[Cmd] = &[
           help: "fling a player into the bottom blast zone to force a KO (e.g. kill p1) — for respawn / stock testing" },
 ];
 
-/// Control name → button bit (matches pxf.input.ControlsObject's bitmask, field
-/// `buttons`). The `i` command sends the OR of the named bits as a decimal mask;
-/// the engine ORs it into m_heldControls every frame and derives the pressed edge.
-/// Directional + the core action buttons are bits 0–7; the rest follow the engine's
-/// own ControlsObject layout. `shield` aliases SHIELD1.
+/// Control name → button bit. The `i` command sends the OR of the named bits as a decimal
+/// mask, which the engine side holds every frame until the next one. Directional + the core
+/// action buttons are bits 0–7. `shield` aliases SHIELD1.
 pub const CONTROLS: &[(&str, u32)] = &[
     ("up", 0x1), ("down", 0x2), ("left", 0x4), ("right", 0x8),
     ("attack", 0x10), ("special", 0x20), ("action", 0x40), ("jump", 0x80),
@@ -205,11 +188,9 @@ pub fn controls_mask(tokens: &[&str]) -> Result<u32, String> {
     Ok(mask)
 }
 
-/// Move name → CState field NAME, in the order the engine's generated jump table
-/// expects. The client sends the table INDEX (the ordinal) as the `m` argument;
-/// the engine resolves each CState field by NAME at patch time (robust to function
-/// indexes moving between builds) and emits one comparison arm per entry, in this exact order. Keep the
-/// two in lockstep by sharing this one table.
+/// Move name → CState name, in a fixed order: the client sends the table INDEX (the
+/// ordinal) as the `m` argument and the engine side resolves each CState by name, in this
+/// exact order. Keep the two in lockstep by sharing this one table.
 ///
 /// Friendly names mirror the Fraymakers animation vocabulary so a modder can
 /// guess them (`tilt_down`, `aerial_forward`, `special_neutral`, …).
@@ -281,14 +262,12 @@ impl SpawnArgs {
 // so a `spawn` produces the same match on Fraymakers and SSF2. The *data* lives in
 // `match_settings.conf` (the source of truth); this is just the parser/loader,
 // living at the interpreter (highest-abstraction) level so every backend reads the
-// one file through the one path. Fraymakers bakes lives+time into its start-match
-// bytecode; SSF2 applies all three to the versus `Game`.
+// one file through the one path. each engine applies the settings it has.
 
 /// Parsed `match_settings.conf` — the full match-rule set, with universal defaults
 /// (a never-ending 1-on-stage debug match). `damage_ratio` is the multiplier on
 /// INCOMING damage when a hit lands (not a starting/current damage value). Each
-/// backend maps these onto its engine: SSF2 → GameSettings/PlayerSetting fields,
-/// Fraymakers → the start-match config.
+/// backend maps these onto its engine's own match settings.
 #[derive(Debug, Clone, Copy)]
 pub struct MatchSettings {
     pub lives: i32,          // stock count (999 ≈ infinite)
@@ -448,9 +427,8 @@ pub enum Command {
     /// Read back the recorded frame history and stop recording.
     ///
     /// The two engines answer this from opposite directions, which is the whole reason
-    /// it's a trait method rather than an eval: SSF2 has no script interpreter, so an
-    /// injected ENTER_FRAME handler accumulates `<label>|<frame>|<x>|<y>;` in memory and
-    /// this reads the lot in ONE round trip. Fraymakers already PUSHES per-frame `ANIM:`
+    /// it's a trait method rather than an eval: on SSF2 a per-frame recorder inside the game
+    /// accumulates `<label>|<frame>|<x>|<y>;` in memory and this reads the lot in ONE round trip. Fraymakers already PUSHES per-frame `ANIM:`
     /// telemetry over its socket and its eval is fast enough to poll, so it says so
     /// rather than pretending to have a buffer.
     Trace { raw: bool, all: bool },
@@ -1065,7 +1043,7 @@ pub fn gloss(reply: &str) -> Option<String> {
     let r = r.strip_prefix("E:").unwrap_or(r);
     let body = |s: &str| s.to_string();
     // ANIM:/LAUNCHED come from the engine bootstrap + telemetry; the others gloss the
-    // replies of the still-present bytecode handlers (q/p/t/m) if a raw byte is sent.
+    // replies of the older wire handlers (q/p/t/m) if a raw byte is sent.
     if let Some(s) = r.strip_prefix("ANIM:") { return Some(format!("animation: {}", body(s))); }
     if let Some(s) = r.strip_prefix("LAUNCHED ") { return Some(format!("match launched: {}", body(s))); }
     if let Some(s) = r.strip_prefix("T:") { return Some(format!("state: {}", body(s))); }
@@ -1081,8 +1059,8 @@ pub fn gloss(reply: &str) -> Option<String> {
 
 /// Build the crash modal's "Enhanced log" from the engine's `error.log` and the `RESDIAG:`
 /// breadcrumbs the patched engine emitted (the one fact `error.log` lacks — the failing
-/// resource id). HOST-SIDE — no engine bytecode (see AGENT_CONTEXT.md "keep logic OUT of
-/// bytecode"). Top = a plain-English translation; bottom = the abridged engine exception.
+/// resource id). Host-side. Top = a plain-English translation; bottom = the abridged engine
+/// exception.
 /// Returns None when there's nothing to interpret.
 pub fn interpret_crash(error_log: &str, resdiag: &[String]) -> Option<String> {
     let log = error_log.trim();
@@ -1092,7 +1070,7 @@ pub fn interpret_crash(error_log: &str, resdiag: &[String]) -> Option<String> {
     let id = resdiag.iter().rev()
         .find_map(|l| l.split("resource id:").nth(1))
         .map(|s| s.trim().to_string());
-    // Abridged exception + the deepest meaningful app frame (skip std/haxe/hxd plumbing).
+    // Abridged exception + the deepest meaningful app frame (skip library plumbing).
     let exc = log.lines().find(|l| l.contains("Exception:"))
         .and_then(|l| l.split_once("Exception:").map(|x| x.1)).map(str::trim);
     let frame = log.lines()
@@ -1102,9 +1080,9 @@ pub fn interpret_crash(error_log: &str, resdiag: &[String]) -> Option<String> {
 
     let is_stage = log.contains("setupStage") || log.contains("stagePxfContentMap")
         || resdiag.iter().any(|l| l.contains("stage failed"));
-    // Null assist: the HUD's DamageCounter renders each player's assist icon, so a player with a
-    // null/unresolved assist null-derefs `.namespace` in getContentIdentifierString. Common when
-    // an extra player (multi-player `s a,b`) didn't inherit a valid assist.
+    // Null assist: the HUD draws each player's assist icon, so a player with an unresolved
+    // assist crashes it. Common when an extra player (multi-player `s a,b`) didn't inherit a
+    // valid assist.
     let is_assist = log.contains("generateAssistSprite") || log.contains("DamageCounter")
         || resdiag.iter().any(|l| l.contains("assist did not resolve"));
 
@@ -1144,7 +1122,7 @@ pub fn interpret_crash(error_log: &str, resdiag: &[String]) -> Option<String> {
 
 /// The `help` listing.
 pub fn help_text() -> String {
-    let mut out = String::from("Peptide commands (friendly name [aliases] <args> — description):\n");
+    let mut out = String::from("Peptide commands (name [aliases] <args>: description):\n");
     for c in COMMANDS {
         let al = if c.aliases.is_empty() { String::new() } else { format!(" [{}]", c.aliases.join(", ")) };
         out.push_str(&format!("  {:<8}{:<22} {:<26} {}\n", c.name, al, c.args, c.help));
@@ -1163,8 +1141,8 @@ pub fn help_text() -> String {
     out.push_str("  match.getCharacters().length                how many\n");
     out.push_str("  match.getCharacters()[0].getStateName()     a character's current state\n");
     out.push_str("  match.getCharacters()[0].toState(CState.SPECIAL_NEUTRAL)   drive a move\n");
-    out.push_str("  match.getCharacters()[0].body.x             read a field\n");
-    out.push_str("  match.getCharacters()[0].damage._damage     damage %\n");
+    out.push_str("  match.getCharacters()[0].getX()             read a position\n");
+    out.push_str("  match.getCharacters()[0].getDamage()        damage %\n");
     out.push_str("\nThe full Fraymakers script API is in scope (same as character/mode scripts):\n");
     out.push_str("  CState  CStateGroup  HitboxStats  StatusEffectType  EntityHitCondition\n");
     out.push_str("  Assist  AssistEvent  MatchModifier  Announcer  GameMenus  Css  GlobalVfx\n");
@@ -1177,11 +1155,22 @@ pub fn help_text() -> String {
     out.push_str("  CState.JAB                    inspect an API enum value\n");
     out.push_str("  exit                          shut the engine down\n");
     out.push_str("\nCLI modes (run as `peptide <mode> …`, not engine commands):\n");
-    out.push_str("  (no args) | gui               open the Peptide window (default)\n");
+    out.push_str("  (no args) | gui | ui          open the Peptide window (default)\n");
     out.push_str("  tui                           terminal console\n");
+    out.push_str("  overlay                       debugger HUD that floats over the game\n");
     out.push_str("  convert <file.ssf> [opts]     SSF2 → Fraymakers conversion (peptide convert --help)\n");
-    out.push_str("  pack    --project <.fraytools>   build the .fra from the project's library\n");
-    out.push_str("  headless | send \"<cmd>\"        engine link runtime / one-shot command\n");
+    out.push_str("  import <file.ssf> [opts]      an SSF2 package as a project kept in SSF2's format\n");
+    out.push_str("  pack --project <.fraytools>   build the .fra from the project's library\n");
+    out.push_str("  headless | serve              engine link runtime\n");
+    out.push_str("  send \"<cmd>\"                  one-shot command to a running engine link\n");
+    out.push_str("  injection <sub>               injections: dir, list, show, install, remove, browse, get\n");
+    out.push_str("  ssf2 <sub>                    SSF2 side: identify, launch, session/tell/log/send, doctor … (peptide ssf2 help)\n");
+    out.push_str("  fray-api [out.json]           the scripting api table the code editor completes from\n");
+    out.push_str("  trail-view <.fraytools> [out.json]        a project's trails, boxes and settings as json\n");
+    out.push_str("  trail-save <.fraytools> <edit.json>       write an edit the way the editor's Save does\n");
+    out.push_str("  trail-live-start <.fraytools> <animation> start the editor's Live from the command line\n");
+    out.push_str("  trail-live <content id> <animation>       play an animation in the running Live session\n");
+    out.push_str("  help | -h | --help            this listing\n");
     out.push_str("\nPersistent session (iterate on a char/fix; the engine keeps streaming back):\n");
     out.push_str("  session [--char C | --full]   boot + hold a live engine, read commands from a control file\n");
     out.push_str("  tell \"<command>\"              queue a command for the running session (e.g. tell \"spawn sandbag\")\n");
@@ -1190,20 +1179,16 @@ pub fn help_text() -> String {
     out
 }
 
-/// Host-owned **UI feed** hscript — the matchStatus stock-icon feed.
+/// Host-owned **UI feed** hscript: the matchStatus stock-icon feed.
 ///
-/// These helpers must *execute* in-engine (they reflect over live engine objects:
-/// the DamageCounter, the SpriteApi, the h2d.TileGroup texture, the PaletteSwapShader),
-/// so they can't be Rust. But their only consumer is the host GUI's icon pipeline
-/// (`gui.rs::icon_data_url` decodes the hex + replays the palette), NOT the end user.
-/// So the *source* lives here, next to the host code that drives it, instead of in
-/// `commands.hsx` (which is reserved for end-user-facing script helpers). The patcher
-/// concatenates this onto `commands.hsx` so both are parsed into the same interp at boot
-/// (see `main.rs` where `commands.hsx` is read); behaviour is identical to before.
+/// It must run in-engine (it reads each fighter's stock icon and palette off the live match),
+/// but its only consumer is the host GUI's icon pipeline (`gui.rs::icon_data_url` decodes the
+/// hex + replays the palette), not the end user. So the source lives here, next to the host
+/// code that drives it, instead of in `commands.hsx` (reserved for end-user script helpers);
+/// it is appended to `commands.hsx` so both are parsed into the same interpreter at boot.
 ///
 /// Requested by the GUI via `@@icon:<slot>` → `e iconFeed(<slot>)` → the `charIcon`
-/// channel. Emits PNG **hex** (an instance method — reflection-safe; a static Base64
-/// closure call crashes the engine) plus the palette-swap map; the host recolors.
+/// channel. Emits PNG **hex** plus the palette-swap map; the host recolors.
 pub const UI_FEED_HSX: &str = r#"
 // ─── peptide UI feed (host-owned; see interpreter.rs::UI_FEED_HSX) ───
 // matchStatus stock-icon feed. Defined in-engine but driven only by the host GUI.

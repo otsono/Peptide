@@ -648,6 +648,9 @@
   .result .rfile{font-family:var(--mono);font-size:var(--fs-callout);color:var(--code-ink);}
   .result .rwarn{color:var(--err-ink);}
   .result .rok{color:var(--ok);}
+  .result .conv-err{margin-top:8px;}
+  .result .conv-err summary{cursor:pointer;color:var(--muted);}
+  .result .conv-err pre{margin:6px 0 0;font-family:var(--mono);font-size:var(--fs-callout);color:var(--code-ink);white-space:pre-wrap;user-select:text;}
   .convbar{height:7px;border-radius:6px;background:var(--border);overflow:hidden;margin:14px 0 6px;display:none;}
   .convbar.show{display:block;}
   .convbar > i{display:block;height:100%;width:40%;background:var(--clay);border-radius:6px;
@@ -1907,3 +1910,7 @@
   .cmdk .it kbd{flex:none;font:var(--fs-label) var(--font);color:var(--label-3);}
   .cmdk .none{padding:14px 12px;color:var(--label-3);font-size:var(--fs-body);}
   @media (prefers-reduced-motion: reduce){ .toast,.cmdk .card{animation:none;} }
+
+/* an entity whose file does not read: listed, marked, its error on hover and in Properties */
+.tv-node.tv-broken .nm{ color:var(--red); text-decoration:line-through; }
+.tv-sub.ed-broken{ color:var(--red); white-space:pre-wrap; margin:6px 0; }
