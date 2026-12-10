@@ -235,6 +235,9 @@ pub(super) fn handle_screen_verb(verb: &str, proxy: &EventLoopProxy<Ev>) {
         return;
     }
     if verb == "@@lens:snap" { let _ = proxy.send_event(Ev::LensSnap); return; }
+    // (only a run driven from a terminal: a picture written to any path asked for is for probes, not for the page at large)
+    if verb == "@@probe:frame" { if std::env::var_os("PEPTIDE_GUI_EVAL").is_some() { let _ = proxy.send_event(Ev::ProbeFrame); } return; }
+    if let Some(path) = verb.strip_prefix("@@probe:shot:") { if std::env::var_os("PEPTIDE_GUI_EVAL").is_some() { let _ = proxy.send_event(Ev::ProbeShot(path.to_string())); } return; }
     if let Some(at) = verb.strip_prefix("@@lens:game:") { crate::lens::want_game(at); let _ = proxy.send_event(Ev::LensGame); return; }
     if let Some(rest) = verb.strip_prefix("@@game:view:") { let _ = proxy.send_event(Ev::GameView(rest.to_string())); return; }
     if let Some(on) = verb.strip_prefix("@@game:tap:") {

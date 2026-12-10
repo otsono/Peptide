@@ -18,12 +18,18 @@ static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 /// Write `bytes` to `path` via a unique sibling temp file and atomic rename so a crash or
 /// disk-full error never leaves a truncated user file behind.
 pub fn write_atomic(path: &Path, bytes: impl AsRef<[u8]>) -> std::io::Result<()> {
+    // a link is written through to the file it names (the link stays a link), and the file keeps its permissions
+    let linked = std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink());
+    let real = if linked { std::fs::canonicalize(path)? } else { path.to_path_buf() };
+    let path = real.as_path();
+    let perms = std::fs::metadata(path).ok().map(|m| m.permissions());
     let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
     let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let tmp = parent.join(format!(".peptide.tmp.{}.{}", std::process::id(), seq));
     let write_res = (|| -> std::io::Result<()> {
         let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
         f.write_all(bytes.as_ref())?;
+        if let Some(p) = &perms { f.set_permissions(p.clone())?; }
         let _ = f.sync_all();
         Ok(())
     })();
@@ -791,6 +797,26 @@ mod tests {
             .filter_map(|e| e.ok().map(|x| x.file_name().to_string_lossy().into_owned()))
             .collect();
         assert_eq!(entries, vec!["sample.json"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_atomic_writes_through_a_link_and_keeps_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("peptide_atomic_link_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("real")).unwrap();
+        let file = dir.join("real/a.json");
+        std::fs::write(&file, b"old").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o640)).unwrap();
+        let link = dir.join("a.json");
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+
+        write_atomic(&link, b"new").unwrap();
+        assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+        assert_eq!(std::fs::read(&file).unwrap(), b"new");
+        assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o640);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
