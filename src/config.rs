@@ -355,8 +355,10 @@ mod tests {
         let cfg = Config::default();
         assert_eq!(cfg.output_dir(), default_output_dir());
         assert!(cfg.output_dir().is_absolute());
-        let cfg = Config { output_dir: "/x/y".into(), ..Default::default() };
-        assert_eq!(cfg.output_dir(), PathBuf::from("/x/y"));
+        // (a path that is absolute on this system: one from the root has no drive on Windows)
+        let kept = if cfg!(windows) { r"C:\x\y" } else { "/x/y" };
+        let cfg = Config { output_dir: kept.into(), ..Default::default() };
+        assert_eq!(cfg.output_dir(), PathBuf::from(kept));
         // an older relative value is kept, under the default's parent, never the process's cwd
         let cfg = Config { output_dir: "./characters".into(), ..Default::default() };
         assert!(cfg.output_dir().is_absolute() && cfg.output_dir().ends_with("characters"));
