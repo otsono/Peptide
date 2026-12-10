@@ -67,6 +67,9 @@
     const l={ id:edUid(), name:name, type:type, kind:kind||null, hidden:false, locked:false, language:type==="FRAME_SCRIPT"?edScriptLang():undefined, keyframes:[{ id:edUid(), start:0, length:Math.max(1, now.move.total||1), symbol:null, name:type==="LABEL"?"":null, code:type==="FRAME_SCRIPT"?"":null, tweened:plain?null:false }] };
     now.move.layers.push(l); ED.sel={ kind:"layer", id:l.id }; edShaped(now);
   }
+  // a layer deleted from its menu or with Delete: asked first, as the layer goes with every keyframe on it
+  function edLayerDeleteAsk(id){ const now=trailNow(), l=now&&now.move&&edLayerOf(now, id); if(!l) return;
+    appAsk("Delete "+(l.name||"Layer")+"?", "The layer and its keyframes are removed.", [{ label:"Cancel", quiet:true }, { label:"Delete", primary:true, act:()=>{ edLayerRemove(id); trailVars(); trailLanes(); histMark(); } }]); }
   function edLayerRemove(id){ const now=trailNow(); if(!now||!now.move||!edLayerOf(now, id)) return; edTouch(now); now.move.layers=now.move.layers.filter(l=>l.id!==id); if(ED.sel&&ED.sel.id===id) ED.sel=null; edShaped(now); }
   function edLayerDuplicate(id){
     const now=trailNow(), src=now&&now.move&&edLayerOf(now, id); if(!src) return;
@@ -255,6 +258,12 @@
     }
     else if(!cmd&&!e.altKey&&(k==="delete"||k==="backspace")&&ED.sndSel){ e.preventDefault(); const q=ED.sndSel, c=(ED.clips||[]).find(x=>x.key.id===q.key&&x.id===q.id); ED.sndSel=null; if(!c||!c.fixed) edSoundRemove(q.layer, q.key, q.id); }
     else if(!cmd&&!e.altKey&&(k==="delete"||k==="backspace")&&ED.keys&&Object.keys(ED.keys).length){ e.preventDefault(); edKeysRemove(); }
+    else if(!cmd&&!e.altKey&&(k==="delete"||k==="backspace")&&ED.sel&&ED.sel.kind==="layer"){
+      // a symbol picked on the stage is cleared from its keyframe; a layer picked in the timeline is deleted, asked first
+      const now=trailNow(), l=now&&now.move&&edLayerOf(now, ED.sel.id); if(!l||l.locked) return; e.preventDefault();
+      if(ED.sel.sym){ const f=Math.min(TRAIL.frame, now.move.total)-1, kf=edKeyAt(l, f); if(kf&&kf.symbol){ edTouch(now); kf.symbol=null; edShaped(now); trailVars(); trailLanes(); histMark(); } return; }
+      edLayerDeleteAsk(l.id);
+    }
   });
   function edBoxLike(l){            // a box or point to model a new one on: this layer's nearest, else one of the same kind anywhere read, else a plain one
     const d=TRAIL.data; let found=null; l.keyframes.forEach(q=>{ if(q.symbol&&!found) found=q.symbol; });
@@ -337,7 +346,7 @@
   function edTweenSet(id, kind){ edSet("keyframes", id, kind?{ tweened:true, tweenType:kind }:{ tweened:false }); trailVars(); trailLanes(); }
   // after a change: what the rest of the page reads of an animation (its pictures per frame, its boxes by kind)
   // is worked out again from its layers, the way the reader works it out from the file
-  function edRebuild(move){
+  function edRebuild(move){ ED.gen=(ED.gen||0)+1;      // (anything that changes an animation rebuilds it: the history looks for a change only after one)
     if(PHS) PHS.gen++;      // (the strip's pictures of the frames are drawn again)
     let total=0; move.layers.forEach(l=>{ let at=0; l.keyframes.forEach(k=>{ k.start=at; at+=k.length; }); total=Math.max(total, at); });
     const syms=[], frames=[], boxes={}, raw={}, top=[]; for(let f=0;f<total;f++){ frames.push([]); top.push(null); }
@@ -795,7 +804,7 @@
     if(e.button!==0) return; if(TRAIL.view){ fileDown(e); return; } if(shStageDown(e)||edLineDraw(e)||edLineDown(e)||edHitDown(e)||edBodyDown(e)||edGripDown(e)) return; const hit=edStageHit(e); if(!hit){ if(stageOpen()) stagePan(e); else if(e.pointerType==="touch") edTouchPan(e); return; }
     if(!hit.layer&&e.pointerType==="touch") edTouchPan(e);
     if(!hit.layer){ if(ED.sel&&ED.sel.kind==="layer"){ const now=trailNow(); ED.sel=now&&now.entry?{ kind:"trail", entry:TRAIL.entry }:null; trailVars(); trailLanes(); trailStage(); } return; }
-    ED.sel={ kind:"layer", id:hit.layer.id }; if(hit.layer.type==="IMAGE") ED.picLayer=hit.layer.id; trailVars(); trailLanes(); trailStage();
+    ED.sel={ kind:"layer", id:hit.layer.id, sym:true }; if(hit.layer.type==="IMAGE") ED.picLayer=hit.layer.id; trailVars(); trailLanes(); trailStage();
     const s=hit.key.symbol; if(hit.layer.type==="LINE_SEGMENT"){ edLineDown(e); return; } if(hit.layer.locked||typeof s.x!=="number"||edSymAt(hit.layer, Math.min(TRAIL.frame, trailNow().move.total)-1)!==s) return;      // (part of the way through a tween there is nothing of the file's to drag)
     const cv=$("trail-stage"), from=[e.clientX, e.clientY], was=[s.x, s.y], Z=TRAIL.geo.Z, rnd=v=>edSnapOn()?Math.round(v):Math.round(v*100)/100; let moved=false; cv.setPointerCapture(e.pointerId);
     cv.onpointermove=ev=>{ const dx=(ev.clientX-from[0])/Z, dy=(ev.clientY-from[1])/Z; if(!moved&&Math.abs(dx)+Math.abs(dy)<0.5) return; moved=true;
