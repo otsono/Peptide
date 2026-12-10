@@ -807,6 +807,7 @@
     ED.sel={ kind:"layer", id:hit.layer.id, sym:true }; if(hit.layer.type==="IMAGE") ED.picLayer=hit.layer.id; trailVars(); trailLanes(); trailStage();
     const s=hit.key.symbol; if(hit.layer.type==="LINE_SEGMENT"){ edLineDown(e); return; } if(hit.layer.locked||typeof s.x!=="number"||edSymAt(hit.layer, Math.min(TRAIL.frame, trailNow().move.total)-1)!==s) return;      // (part of the way through a tween there is nothing of the file's to drag)
     const cv=$("trail-stage"), from=[e.clientX, e.clientY], was=[s.x, s.y], Z=TRAIL.geo.Z, rnd=v=>edSnapOn()?Math.round(v):Math.round(v*100)/100; let moved=false; cv.setPointerCapture(e.pointerId);
+    // (its sides and middle are drawn to the origin's lines when dragged close to them; Option drags freely)
     const snapAxes=()=>{
       const o=Object.assign({}, s, { x:0, y:0 }), c=hit.layer.type==="COLLISION_BOX"?edCorners(o):hit.layer.type==="IMAGE"?edPicCorners(o):null;
       if(!c) return { x:[0], y:[0] };
@@ -823,7 +824,7 @@
       }
       ED.snapGuide=(sx||sy)?{ x:sx, y:sy }:null;
       edSet("symbols", s.$id, { x:rnd(nx), y:rnd(ny) }, true); };
-    cv.onpointerup=cv.onpointercancel=()=>{ cv.onpointermove=null; ED.snapGuide=null; if(moved){ TRAIL.sims={}; trailDraw(); } else trailStage(); };
+    cv.onpointerup=cv.onpointercancel=()=>{ cv.onpointermove=null; ED.snapGuide=null; if(moved){ TRAIL.sims={}; trailDraw(); } };
   }
   // ── LINE SEGMENTS: a stage's floors, walls and ceilings. a press near one picks it; on the picked one a corner dragged
   // moves that corner (it snaps to another line's end in reach) and the line dragged moves it all. on a phone the rail's
