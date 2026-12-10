@@ -1,4 +1,4 @@
-  function trailReload(){ if(TRAIL.data) ipcSend("@@trail:reload:"+JSON.stringify({ project:TRAIL.data.path, also:TRAIL.also })); }
+  function trailReload(){ if(TRAIL.data) ipcSend("@@trail:reload:"+JSON.stringify({ project:TRAIL.data.path, also:TRAIL.also, have:picHave() })); }
   function trailToggleOnion(){ TRAIL.onion=!TRAIL.onion; trailSwitch("trail-onion", TRAIL.onion); try{ prefSet("peptide.editor.onion", TRAIL.onion?"1":""); }catch(x){} trailStage(); }
   // a stage's camera box (the backdrop's bounds) with rounded corners (off: square)
   function trailToggleRoundCam(){ TRAIL.roundCam=!TRAIL.roundCam; try{ prefSet("peptide.editor.roundCam", TRAIL.roundCam?"":"off"); }catch(x){} trailStage(); }
@@ -701,7 +701,7 @@
   }
   window.onEngineParams = function(p){
     STAGE.params = p;
-    if(p && p.error){ stageParamsPanel("engine "+(p.engine||"")+": "+p.error+"\n(set the path in Setup)"); return; }
+    if(p && p.error){ stageParamsPanel("engine "+(p.engine||"")+": "+p.error+"\n(set the path in Settings)"); return; }
     stageParamsPanel(stageParamsText(p));
   };
   function clamp01h(v){ return Math.max(0, Math.min(0.5, v)); }
@@ -833,12 +833,13 @@
 
   // Rust calls this once at startup (and after a reset) with the config snapshot.
   // Home is always the backdrop; on first run (config never saved) the setup wizard
-  // modal opens over it so the user can confirm the autodetected paths.
+  // modal opens over it so the user can confirm the autodetected paths. once saved it
+  // never opens by itself again, even with no Fraymakers found: converting doesn't need
+  // the game, and Live / Publish say so when they do.
   window.bootRoute = function(cfg){
     CFG = cfg || {};
     showScreen("home");
-    const ready = CFG.configured && CFG.setupComplete;
-    if(ready) closeSetupModal(); else openSetupModal();
+    if(CFG.configured) closeSetupModal(); else openSetupModal();
   };
   $("gear").onclick = ()=>openSetupModal();
 
@@ -863,7 +864,7 @@
     const sf = $("etab-ssf2");
     if(sf){
       sf.disabled = !CFG.ssf2Ready;
-      sf.title = CFG.ssf2Ready ? "" : "Set SSF2 path in Settings";
+      sf.title = CFG.ssf2Ready ? "" : "Set SSF2 Path";
     }
     const note = $("etab-ssf2-sub");
     if(note) note.textContent = CFG.ssf2Ready ? "Compare against the original" : "Set SSF2 app in Settings first";
@@ -881,18 +882,18 @@
     windows: {
       "s-fraymakers": "C:\\Program Files (x86)\\Steam\\steamapps\\common\\Fraymakers",
       "s-ssf2": "C:\\Program Files (x86)\\Super Smash Flash 2 Beta (or SSF2.exe)",
-      "s-output": ".\\characters", "c-output": ".\\characters",
+      "s-output": "Documents\\Peptide", "c-output": "Documents\\Peptide",
       "c-input": "…\\mario.ssf", "c-misc": "auto-detect (…\\misc.ssf)",
-      "c-game": "the SSF2 path in Setup (C:\\Program Files (x86)\\Super Smash Flash 2 Beta)",
+      "c-game": "the SSF2 path in Settings (C:\\Program Files (x86)\\Super Smash Flash 2 Beta)",
     },
     linux: {
       "s-fraymakers": "~/.local/share/Steam/steamapps/common/Fraymakers",
       "s-ssf2": "~/SSF2 (the folder holding SSF2.swf, or the SSF2 executable)",
-      "c-game": "the SSF2 path in Setup (~/SSF2)",
+      "c-game": "the SSF2 path in Settings (~/SSF2)",
     },
     macos: {
       "s-fraymakers": "~/Library/Application Support/Steam/steamapps/common/Fraymakers",
-      "c-game": "the SSF2 path in Setup (/Applications/SSF2.app)",
+      "c-game": "the SSF2 path in Settings (/Applications/SSF2.app)",
     },
   };
   for(const [id, hint] of Object.entries(PATH_HINTS[HOST_OS])){ const el=$(id); if(el) el.placeholder=hint; }
@@ -1244,7 +1245,7 @@
     var label=document.createElement("label"); label.className="inj-switch";
     var box=document.createElement("input"); box.type="checkbox";
     box.checked = injectionsOn().indexOf(s.id) >= 0;
-    box.title = box.checked ? "Runs on next launch" : "Off";
+    box.title = box.checked ? "Turn Off" : "Turn On";
     box.onchange=function(){ toggleInjection(s.id, box.checked); drawInjections(); };
     label.appendChild(box);
     label.appendChild(document.createElement("span"));
@@ -1305,7 +1306,7 @@
     var isOpen = injOpen===s.id;
     var card=document.createElement("div");
     card.className="inj-card" + (isOn ? " on" : (row.installed ? " off" : "")) + (isOpen ? " open" : "");
-    card.title = isOpen ? "" : "Click for everything about it";
+    card.title = isOpen ? "" : "Details";
     card.dataset.inj = s.id; card.dataset.installed = row.installed ? "1" : "";
     // a click anywhere but a control opens the card out. opened, its head closes it again
     card.onclick=function(e){
@@ -1695,7 +1696,7 @@
       const known = !!id && id !== "?";
       slotIds[i] = id;
       const b = document.createElement("button");
-      b.className = "mstat"; b.title = "Click to run hscript, right-click for quick actions";
+      b.className = "mstat"; b.title = "Run Script";
       const icon = known ? iconById[id] : null;
       const pic = icon
         ? '<img class="mstat-pic" src="'+icon+'" alt="">'
@@ -1713,7 +1714,7 @@
     // the stage, beside the fighters: its script has an interpreter of its own too
     if(recs.length && stageName){
       const b = document.createElement("button");
-      b.className = "mstat"; b.title = "Run hscript inside the stage's own script";
+      b.className = "mstat"; b.title = "Run Stage Script";
       b.innerHTML = '<span class="mstat-pic">'+MSTAT_ICO.stage+'</span>'
         + '<span class="mstat-body"><span class="mstat-id">'+escapeHtml(stageName)+'</span>'
         + '<span class="mstat-meta">stage</span></span>';
@@ -2098,7 +2099,7 @@
     const back=$("wiz-back");
     if(setupStep===0){ back.textContent="Cancel"; back.style.display = setupFirst ? "none" : ""; }
     else { back.textContent="Back"; back.style.display=""; }
-    $("wiz-next").textContent = last ? (setupFirst ? "Get started" : "Save") : "Next";
+    $("wiz-next").textContent = last ? (setupFirst ? "Get Started" : "Save") : "Next";
     // Reset only makes sense on a reopen, on the welcome step.
     $("wiz-reset").style.display = (!setupFirst && setupStep===0) ? "" : "none";
     revalidateSetup();
@@ -2118,21 +2119,27 @@
 
   // reset asks first, in the app's own dialog
   function resetSetup(){
-    appAsk("Reset settings?", "Folders and appearance reset, and setup starts over.",
+    appAsk("Reset Settings?", "Folders and appearance reset, and setup starts over.",
       [{ label:"Cancel", quiet:true }, { label:"Reset", primary:true, act:()=>{ prefSet("peptide.look", "{}"); lookApply(); ipcSend("@@setup:reset"); } }]);   // (Rust clears the config and opens setup again)
   }
   function badge(id, ok, txt){
     const b=$(id); if(!b) return;
-    b.className="badge "+(ok?"ok":"no"); b.textContent = ok ? (txt||"✓ found") : "not found";
+    b.className="badge "+(ok?"ok":"no"); b.textContent = ok ? (txt||"✓ Found") : "Not Found";
   }
-  // Local heuristic validation; the authoritative check is Rust's setup_complete.
-  // "detected" when autodetect filled the field; "✓ set" once the user edits.
+  // the Fraymakers badge says whether the folder really holds the game: the saved value's answer
+  // came with the config, an edited one is asked of Rust (onSetupChecked). SSF2 is optional and
+  // only says whether a path is filled in.
   function revalidateSetup(){
     const fr = $("s-fraymakers").value.trim();
     const sf = $("s-ssf2").value.trim();
-    badge("b-fray", !!fr, CFG.fraymakersDetected ? "✓ detected" : "✓ set");
-    badge("b-ssf2", !!sf, CFG.ssf2Detected ? "✓ detected" : "✓ set");
+    if(fr && fr===(CFG.fraymakersRoot||"")) badge("b-fray", !!CFG.fraymakersFound, "✓ Found");
+    else if(fr) ipcSend("@@setup:check:"+fr);
+    else badge("b-fray", false);
+    badge("b-ssf2", !!sf, CFG.ssf2Detected ? "✓ Detected" : "✓ Set");
   }
+  window.onSetupChecked = function(path, found){
+    if(path===$("s-fraymakers").value.trim()) badge("b-fray", !!found, "✓ Found");
+  };
   ["s-fraymakers","s-ssf2"].forEach(id=>{
     const el=$(id); if(el) el.addEventListener("input", revalidateSetup);
   });
@@ -2183,9 +2190,18 @@
     ipcSend("@@convert:start:"+payload);
   }
   window.onConvertProgress = function(msg){ showResult("c-result", msg||"Converting…"); };
-  window.onConvertError = function(msg){
+  // the error's first line plainly, the whole chain of causes behind Details
+  window.onConvertError = function(msg, detail){
     $("c-run").disabled = false; $("c-bar").classList.remove("show");
-    showResult("c-result", "Conversion failed: "+msg, "warn");
+    const first = String(msg||"").split("\n")[0];
+    showResult("c-result", "Conversion failed: "+first, "warn");
+    const more = String(detail||msg||"").trim();
+    if(more && more!==first){
+      const d=document.createElement("details"); d.className="conv-err";
+      const s=document.createElement("summary"); s.textContent="Details";
+      const pre=document.createElement("pre"); pre.textContent=more;
+      d.appendChild(s); d.appendChild(pre); $("c-result").appendChild(d);
+    }
   };
   window.onConvertDone = function(res){
     $("c-run").disabled = false; $("c-bar").classList.remove("show");
@@ -2204,7 +2220,7 @@
       html += "\n";
       $("c-result").innerHTML = html;
       const btn=document.createElement("button"); btn.className="btn-sm"; btn.style.marginTop="6px";
-      btn.textContent="Add Fraymakers publish folder";
+      btn.textContent="Add Publish Folder";
       btn.onclick=()=>{ btn.disabled=true; ipcSend("@@publish:add:"+JSON.stringify({char:c, output:$("c-output").value.trim()})); };
       $("c-result").appendChild(btn);
       return;
@@ -2215,7 +2231,7 @@
   function convHero(res){
     const old=$("conv-hero"); if(old) old.remove(); const proj=(res.files||[])[0]; if(!proj) return;
     const box=document.createElement("div"); box.className="conv-hero"; box.id="conv-hero"; box.dataset.path=proj;
-    box.innerHTML="<canvas></canvas><div class='who'><span class='nm'></span><button class='btn-primary'>Open in the editor</button></div>";
+    box.innerHTML="<canvas></canvas><div class='who'><span class='nm'></span><button class='btn-primary'>Open in Editor</button></div>";
     box.querySelector(".nm").textContent=(res.characters||[])[0]||proj.split(/[\\/]/).pop().replace(/\.fraytools$/i, "");
     box.querySelector("button").onclick=()=>{ screenHero(box); homeRecent(proj); };
     $("c-result").parentNode.insertBefore(box, $("c-result")); box.querySelector("canvas").style.visibility="hidden"; delete SPRITE.got[proj];
@@ -2328,7 +2344,7 @@
     mMsg.textContent=setupIssue ? "" : "Do you want to open it?"; mErr.textContent=err||""; actions.innerHTML="";
     if(setupIssue){
       const st=document.createElement("button");
-      st.className="btn-primary"; st.textContent="Open Setup";
+      st.className="btn-primary"; st.textContent="Open Settings";
       st.onclick=()=>{ dismissModal(); setStatus(false); openSetupModal(); };
       actions.appendChild(st);
     }

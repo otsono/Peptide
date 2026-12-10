@@ -14,12 +14,33 @@ pub const KINDS: [&str; 4] = ["character", "stage", "assist", "music"];
 pub fn create(kind: &str, name: &str, parent: &Path) -> Result<PathBuf, String> {
     if !KINDS.contains(&kind) { return Err(format!("there is no {kind} template")); }
     let repo = format!("Fraymakers/{kind}-template");
-    let latest: Value = serde_json::from_slice(&crate::fray_api::fetch(&format!("https://api.github.com/repos/{repo}/releases/latest"))?)
+    let latest: Value = serde_json::from_slice(&download(&format!("https://api.github.com/repos/{repo}/releases/latest"))?)
         .map_err(|e| format!("the {kind} template's latest release could not be read ({e})"))?;
     let tag = latest["tag_name"].as_str().filter(|t| t.chars().all(|c| c.is_ascii_alphanumeric() || ".-_".contains(c)))
         .ok_or_else(|| format!("the {kind} template names no release"))?;
-    let archive = crate::fray_api::fetch(&format!("https://codeload.github.com/{repo}/tar.gz/refs/tags/{tag}"))?;
+    let archive = download(&format!("https://codeload.github.com/{repo}/tar.gz/refs/tags/{tag}"))?;
     from_archive(&archive, kind, name, parent)
+}
+
+/// a fetch whose failure reads plainly: the full detail goes to the log, the message names the cause.
+fn download(url: &str) -> Result<Vec<u8>, String> {
+    crate::fray_api::fetch(url).map_err(|detail| {
+        eprintln!("peptide: new project: {detail}");
+        format!("Couldn't Download Template: {}", fetch_failure(&detail))
+    })
+}
+
+/// the cause of a failed fetch in a few words, from curl's own exit code in its message.
+fn fetch_failure(detail: &str) -> &'static str {
+    let code = detail.split("curl: (").nth(1).and_then(|r| r.split(')').next()).and_then(|c| c.trim().parse::<u32>().ok());
+    match code {
+        Some(5..=7) => "no internet connection",
+        Some(28) => "the connection timed out",
+        Some(22) => "GitHub refused the request, try again later",
+        Some(35 | 51 | 58 | 60) => "the secure connection failed",
+        _ if detail.starts_with("curl did not run") => "curl isn't installed",
+        _ => "the download failed",
+    }
 }
 
 /// a resource id from a name: lowercase letters, digits and underscores.
@@ -139,6 +160,15 @@ mod tests {
     fn a_name_becomes_a_resource_id() {
         assert_eq!(resource_id("  Mega Man X! "), "mega_man_x");
         assert_eq!(resource_id("***"), "project");
+    }
+
+    #[test]
+    fn a_failed_download_names_its_cause() {
+        assert_eq!(fetch_failure("could not fetch https://x: curl: (6) Could not resolve host: x"), "no internet connection");
+        assert_eq!(fetch_failure("could not fetch https://x: curl: (22) The requested URL returned error: 403"),
+            "GitHub refused the request, try again later");
+        assert_eq!(fetch_failure("curl did not run (not found)"), "curl isn't installed");
+        assert_eq!(fetch_failure("something else"), "the download failed");
     }
 }
 

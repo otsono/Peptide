@@ -8,6 +8,26 @@ quick-launch into a sandbox, publish a project hands-free -- and it ships a Supe
 Flash 2 converter that rebuilds SSF2 characters into a working Fraymakers starting
 point you can keep building on. one app, one binary. 🚀
 
+Peptide is an unofficial fan tool, not affiliated with or endorsed by McLeodGaming or Team Fray.
+
+---
+
+## ⬇️ download and run
+
+grab the zip for your system from [releases](https://github.com/otsono/Peptide/releases).
+
+- **macOS**: unzip and move `Peptide.app` to Applications. the app isn't notarized, so the
+  first time, right-click it and pick Open (or try to open it, then go to System Settings >
+  Privacy & Security and click Open Anyway).
+- **Windows**: unzip and run `peptide.exe`, keeping the `data` folder next to it. if
+  SmartScreen stops it, click More info > Run anyway. it needs the WebView2 runtime, which
+  Windows 11 already has.
+- **Linux**: needs WebKitGTK (`libwebkit2gtk-4.1`, e.g. `sudo apt install libwebkit2gtk-4.1-0`).
+  unzip, keep `peptide` and `data/` together, and run `./peptide` (`chmod +x peptide` if
+  the zip lost the bit).
+
+bugs and requests: [github.com/otsono/Peptide/issues](https://github.com/otsono/Peptide/issues).
+
 ---
 
 ## ✨ what it does
@@ -37,8 +57,8 @@ the typo. a bug you can see beats a game that vanished. more guards get added as
 find them -- [TESTING.md](TESTING.md) says how to add one. 🧑‍🔧
 
 ### ⚡ quick-launch -- straight into a match
-Boot directly into a sandbox-mode match from the command line, about 10x faster than
-clicking through menus. perfect for a tight test loop.
+Boot directly into a sandbox-mode match from the command line, skipping the menus.
+perfect for a tight test loop.
 
 ### 🛠️ edit & publish -- visual workspace + hands-free build
 Edit animations, layers, keyframes, collision boxes, palettes, and Haxe/hscript files
@@ -88,7 +108,9 @@ peptide convert mario.ssf      # → a Fraymakers character you can keep buildin
 
 ---
 
-## 🚀 quick start
+## 🚀 building from source
+
+the fallback if there's no release for your system, or you want to hack on it.
 
 ```bash
 cargo build --release        # builds the single `peptide` binary
@@ -112,7 +134,7 @@ A conversion lands in `./characters/mario/` as a ready-to-open Fraymakers projec
 | 📘 [`DEVELOPMENT.md`](DEVELOPMENT.md) | The developer guide -- build, the conversion pipeline, every module, the mapping config, and output layout. **Start here to hack on it.** |
 | 🧭 [`AGENT_CONTEXT.md`](AGENT_CONTEXT.md) | The authoritative SSF2 / Fraymakers **format** reference (the `.ssf` internals and the `.entity` schema). |
 | 🧪 [`TESTING.md`](TESTING.md) | The two validation harnesses, the end-to-end iteration loop, and in-engine validation status. |
-| 🎮 [`docs/PEPTIDE_GUIDE.md`](docs/PEPTIDE_GUIDE.md) | Driving the live engine from the command line -- commands, the iteration loop, recipes. |
+| 🎮 [`docs/PEPTIDE_GUIDE.md`](docs/PEPTIDE_GUIDE.md) | The user guide: the app in brief, then driving the live engine from the command line -- commands, the iteration loop, recipes. |
 | 🏗️ [`docs/PEPTIDE_DESIGN.md`](docs/PEPTIDE_DESIGN.md) | Harness internals -- layering, version-resilience, and the roadmap. |
 | 📊 [`docs/STATUS.md`](docs/STATUS.md) | Converter coverage and parity status -- plus the live **known-issues list and prioritized TODOs**. |
 | 🤝 [`CONTRIBUTING.md`](CONTRIBUTING.md) | The per-change checklist + hot-file → doc-section map. |
@@ -121,8 +143,11 @@ A conversion lands in `./characters/mario/` as a ready-to-open Fraymakers projec
 
 ## 📦 requirements
 
-- **Rust** (stable) to build.
-- nothing else: sound and stage music are decoded and encoded by Peptide itself.
+- **Fraymakers** (Steam) for Live, quick launch and publishing.
+- **SSF2** (optional): an install and its `.ssf` files, for converting and for driving SSF2 live.
+- FrayTools isn't needed: Peptide opens, edits and builds `.fraytools` projects itself.
+- **Rust** (stable), only to build from source. sound and stage music are decoded and
+  encoded by Peptide itself, so there's nothing else to install.
 
 ## 📄 licence + disclaimers
 
@@ -130,15 +155,13 @@ Licensed under the **Apache License 2.0** -- see [`LICENSE`](LICENSE). Peptide's
 attribution notice is in [`NOTICE`](NOTICE) (keep it with any redistribution); dependency
 attribution is collected in [`NOTICE.md`](NOTICE.md).
 
-> Original SSF2 character data © McLeodGaming; Fraymakers © Team Fray.
+> Original SSF2 character data © McLeodGaming; Fraymakers © Team Fray. Peptide is
+> unofficial and not affiliated with or endorsed by McLeodGaming or Team Fray.
 > Peptide is for personal mod development against assets you already own -- never
 > commit or publish their source, bytecode, or assets. See
 > [`NOTICE.md`](NOTICE.md) "Reverse-engineering & copyright boundary".
 
-> 🤖 most of Peptide's code was written with Claude Code (AI) -- but the app itself
-> uses **no AI when you run it locally**. AI has no place in creative work; it's fine
-> for the dumb, labor-intensive plumbing a nonprofit tool like this needs. keep using
-> your brain and your imagination -- that's the part no machine can do. 🙂
+> 🤖 most of Peptide's code was written with Claude Code (AI); the app itself uses no AI.
 
 > 🛡️ Peptide contains **no copyrighted code** from Fraymakers or Adobe. SWF
 > files are parsed with [Ruffle](https://ruffle.rs)'s `swf` crate.
