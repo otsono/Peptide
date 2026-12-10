@@ -118,6 +118,9 @@ fn pseudo_seed() -> u32 {
 pub struct Cleanup {
     conn: PathBuf,
     appid: PathBuf,
+    /// what the engine printed, beside the game: kept only when the engine ended on its own
+    /// without success, where it is the one record of why
+    engine_log: PathBuf,
     engine: Option<Child>,
 }
 impl Cleanup {
@@ -129,7 +132,7 @@ impl Cleanup {
     pub fn engine_pid(&self) -> Option<u32> { self.engine.as_ref().map(|c| c.id()) }
 
     pub fn for_engine(engine: Child) -> Cleanup {
-        Cleanup { conn: PathBuf::new(), appid: PathBuf::new(), engine: Some(engine) }
+        Cleanup { conn: PathBuf::new(), appid: PathBuf::new(), engine_log: PathBuf::new(), engine: Some(engine) }
     }
 
     /// How the game ended, once it has: its exit code, or the signal that took it. `None` while
@@ -153,12 +156,16 @@ impl Cleanup {
     /// Kill the engine + remove the throwaway files. Idempotent. The GUI calls this on
     /// window-close because its event loop exits the process (skipping Drop).
     pub fn dispose(&mut self) {
+        // (an engine that already ended by itself, and not cleanly, crashed: its log is kept)
+        let mut crashed = false;
         if let Some(mut c) = self.engine.take() {
+            crashed = matches!(c.try_wait(), Ok(Some(st)) if !st.success());
             let _ = c.kill();
             let _ = c.wait();
         }
         let _ = std::fs::remove_file(&self.conn);
         let _ = std::fs::remove_file(&self.appid);
+        if !crashed && !self.engine_log.as_os_str().is_empty() { let _ = std::fs::remove_file(&self.engine_log); }
     }
 }
 impl Drop for Cleanup {
@@ -317,7 +324,10 @@ pub fn patch_and_launch_with_progress(
             .unwrap_or_else(|| format!("is {} present?", patcher.display()));
         return Err(io_err(&format!("failed to patch the engine — {why}")));
     }
-    let _ = std::fs::remove_file(fray_dir.join("error.log"));
+    // the game's own error.log is moved aside, never deleted: one there after this boot is then
+    // this boot's crash, and the one from before stays readable as error.previous.log
+    let game_log = fray_dir.join("error.log");
+    if game_log.is_file() { let _ = std::fs::rename(&game_log, fray_dir.join("error.previous.log")); }
 
     // boot the patched engine.
     let engine_bin = cfg.engine_name();
@@ -335,7 +345,8 @@ pub fn patch_and_launch_with_progress(
     };
     // what the engine itself prints (a native abort names its reason there, and a crash without
     // a dump leaves nothing else) goes to a file beside the game, fresh for each boot
-    let engine_log = std::fs::File::create(fray_dir.join("peptide-engine.log")).ok();
+    let engine_log_path = fray_dir.join("peptide-engine.log");
+    let engine_log = std::fs::File::create(&engine_log_path).ok();
     let (out, err) = match engine_log {
         Some(f) => (f.try_clone().map(Stdio::from).unwrap_or_else(|_| Stdio::null()), Stdio::from(f)),
         None => (Stdio::null(), Stdio::null()),
@@ -348,15 +359,16 @@ pub fn patch_and_launch_with_progress(
     // is handed over here and not left in the environment both would read
     #[cfg(target_os = "macos")]
     if let Some(lib) = std::env::var_os("PEPTIDE_ENGINE_INSERT") { cmd.env("DYLD_INSERT_LIBRARIES", lib); }
-    let engine = match cmd.spawn() {
+    let engine = match crate::platform::spawn_tied(&mut cmd) {
         Ok(child) => Some(child),
         Err(_) => {
+            let _ = std::fs::remove_file(&engine_log_path);
             let _ = std::fs::remove_file(&conn);
             let _ = std::fs::remove_file(&appid);
             return Err(io_err(&format!("failed to launch the engine ({})", engine_path.display())));
         }
     };
-    Ok((port, token, Cleanup { conn, appid, engine }, listener))
+    Ok((port, token, Cleanup { conn, appid, engine_log: engine_log_path, engine }, listener))
 }
 
 /// Boot the engine + console UI (terminal). The GUI uses `boot()` directly.
