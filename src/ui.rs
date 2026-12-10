@@ -223,15 +223,15 @@ pub fn patch_and_launch_with_progress(
     // see Config's resolver methods — then the saved config, then defaults).
     let cfg = crate::config::Config::load();
     let fray_dir: PathBuf = cfg.fraymakers_root()
-        .ok_or_else(|| io_err("could not determine the Fraymakers install path (set it in Setup or FRAY_DIR)"))?;
+        .ok_or_else(|| io_err("Fraymakers wasn't found. Set the Fraymakers folder in Settings (or FRAY_DIR)."))?;
     let boot = cfg.boot_file(&fray_dir);
     let conn = fray_dir.join("_conn.dat");
     let appid = fray_dir.join("steam_appid.txt");
     if !boot.exists() {
         return Err(io_err(&if fray_dir.is_dir() {
-            format!("{} has no hlboot-sdl.dat or hlboot.dat. Point Setup at the Fraymakers game folder (the one with the game's executable in it).", fray_dir.display())
+            format!("{} has no hlboot-sdl.dat or hlboot.dat. Set the Fraymakers folder in Settings to the one holding the game.", fray_dir.display())
         } else {
-            format!("{} doesn't exist. Set the Fraymakers install in Setup.", fray_dir.display())
+            format!("Fraymakers wasn't found at {}. Set the Fraymakers folder in Settings.", fray_dir.display())
         }));
     }
 
