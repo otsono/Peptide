@@ -746,6 +746,7 @@
   window.onFilesOver=function(x, y){ const cd=$("c-drop"); if(cd) cd.classList.toggle("over", x!=null&&convOn()); if(x==null){ dropMark(null); return; } const p=dropPoint(x, y); dropMark(TRAIL.data?dropOn(p.x, p.y):null); };
   window.onFilesDropped=function(paths, x, y){
     if(convOn()){ const cd=$("c-drop"); cd.classList.remove("over"); if(paths&&paths.length){ $("c-input").value=paths[0]; convDropShow(); } return; }
+    if(paths&&paths.length===1&&/\.(ssf|swf|fraytools)$/i.test(paths[0])){ dropMark(null); onOpenFile(paths[0]); return; }
     if($("screen-console").classList.contains("active")){ if(paths&&paths.length) batchRun(paths[0]); return; }
     dropMark(null); const d=TRAIL.data; if(!d||!paths||!paths.length||!$("screen-trail").classList.contains("active")) return; const p=dropPoint(x, y), at=dropOn(p.x, p.y)||{ where:"library", into:"library" };
     if(at.where==="timeline"&&trailNow()&&trailNow().move&&!TRAIL.view) ED.dropWant={ paths:paths, frame:at.frame, pt:p, stage:!!at.stage, before:new Set((d.files||[]).map(f=>f.path)) };

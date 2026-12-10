@@ -2164,16 +2164,24 @@
     // Gate on the permission confirmation before doing any work.
     $("convperm-overlay").classList.add("show");
   }
-  function cancelConvertPermission(){ $("convperm-overlay").classList.remove("show"); }
+  function cancelConvertPermission(){ $("convperm-overlay").classList.remove("show"); CONV_OPEN=null; }
   function confirmConvertPermission(){
     $("convperm-overlay").classList.remove("show");
     doConvert();
   }
   // the file to convert: chosen, or dropped on the screen
   function convDropShow(){ const v=$("c-input").value.trim(), parts=v.split(/[\\/]/), name=parts.pop(); $("c-drop").classList.toggle("set", !!v);
-    $("c-drop-name").textContent=v?name:"Choose or drop an SSF2 file"; $("c-drop-sub").textContent=v?(parts.length>3?"…/"+parts.slice(-3).join("/"):parts.join("/")):""; $("c-drop").title=v||"SSF2 File"; }
+    $("c-drop-name").textContent=v?name:"Choose or drop an SSF2 file or project"; $("c-drop-sub").textContent=v?(parts.length>3?"…/"+parts.slice(-3).join("/"):parts.join("/")):""; $("c-drop").title=v||"SSF2 File or Project"; }
   document.addEventListener("input", e=>{ if(e.target&&e.target.id==="c-input") convDropShow(); });
-  function convNative(n){ document.querySelectorAll("#c-native .pick-card").forEach(b=>b.classList.toggle("active", b.dataset.native===n)); }
+  // ── OPENING AN SSF2 FILE. it is edited as a FrayTools project that keeps its own code: asked first, converted, then
+  // opened. the converter screen itself always makes Fraymakers code
+  let CONV_OPEN=null;
+  window.onOpenFile=function(path){
+    const name=String(path).split(/[\\/]/).pop();
+    if(/\.fraytools$/i.test(name)){ appGuard(()=>{ showScreen("trail"); ipcSend("@@trail:reload:"+JSON.stringify({ project:path })); }); return; }
+    appAsk("Convert "+name+"?", "To edit it, Peptide converts it to a FrayTools project.", [{ label:"Cancel", quiet:true }, { label:"Convert", primary:true, act:()=>appGuard(()=>{
+      CONV_OPEN={ path:path }; showScreen("convert"); $("c-input").value=path; convDropShow(); runConvert(); }) }]);
+  };
   function doConvert(replace){
     const input = $("c-input").value.trim();
     if(!input){ showResult("c-result", "Pick an SSF2 file first.", "warn"); return; }
@@ -2185,7 +2193,7 @@
       id: $("c-id").value.trim(), displayName: $("c-display").value.trim(),
       miscSsf: $("c-misc").value.trim(),
       game: $("c-game").value.trim(),
-      native: (document.querySelector("#c-native .pick-card.active")||{ dataset:{} }).dataset.native||"ssf2",
+      native: CONV_OPEN?"ssf2":"fraymakers",
       replace: replace===true,
     });
     ipcSend("@@convert:start:"+payload);
@@ -2200,9 +2208,10 @@
       const names=String(msg).slice(EXISTS.length).split("\n")[0], one=names.indexOf(", ")<0;
       showResult("c-result", "");
       appAsk("Replace "+(one?names:"Projects")+"?", "Replacing deletes "+(one?"the "+names+" project":names)+" already in this folder.",
-        [{ label:"Cancel", quiet:true }, { label:"Replace", primary:true, act:()=>doConvert(true) }]);
+        [{ label:"Cancel", quiet:true, act:()=>{ CONV_OPEN=null; } }, { label:"Replace", primary:true, act:()=>doConvert(true) }]);
       return;
     }
+    CONV_OPEN=null;
     const first = String(msg||"").split("\n")[0];
     showResult("c-result", "Conversion failed: "+first, "warn");
     const more = String(detail||msg||"").trim();
@@ -2216,6 +2225,9 @@
   window.onConvertDone = function(res){
     $("c-run").disabled = false; $("c-bar").classList.remove("show");
     res = res || {};
+    // (an SSF2 file opened: its new project opens in the editor)
+    const opening=CONV_OPEN; CONV_OPEN=null; const made=(res.files||[])[0];
+    if(opening&&made){ showScreen("trail"); ipcSend("@@trail:reload:"+JSON.stringify({ project:made })); }
     convHero(res);
     let html = "<span class='rok'>Converted "+(res.characters||[]).join(", ")+"</span>\n";
     html += "into "+escapeHtml(res.projectDir||"")+"\n";

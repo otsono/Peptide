@@ -341,18 +341,11 @@
     <div class="wrap">
       <h1>SSF2 → Fraymakers Converter</h1>
       <input id="c-input" type="hidden" />
-      <button class="conv-drop" id="c-drop" onclick="pickFile('c-input','ssf,swf,dat')" title="SSF2 File">
+      <button class="conv-drop" id="c-drop" onclick="pickFile('c-input','ssf,swf,dat,fraytools')" title="SSF2 File or Project">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/><path d="M12 17v-6M9 14l3-3 3 3"/></svg>
-        <span class="cd-name" id="c-drop-name">Choose or drop an SSF2 file</span>
+        <span class="cd-name" id="c-drop-name">Choose or drop an SSF2 file or project</span>
         <span class="cd-sub" id="c-drop-sub"></span>
       </button>
-      <div class="field">
-        <label title="Script Language">Code</label>
-        <div class="pick-cards live-cards" id="c-native">
-          <button class="pick-card active" data-native="ssf2" onclick="convNative('ssf2')" title="Keep ActionScript"><span class="pc-name">SSF2's own</span></button>
-          <button class="pick-card" data-native="fraymakers" onclick="convNative('fraymakers')" title="Convert to hscript"><span class="pc-name">Fraymakers</span></button>
-        </div>
-      </div>
       <div class="field">
         <label>Project Folder</label>
         <div class="inrow">
