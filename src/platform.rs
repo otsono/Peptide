@@ -87,6 +87,29 @@ pub fn default_ssf2_app() -> Option<PathBuf> {
             }
         }
     }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        // the linux build is a folder with the game's own program (`SSF2`) and SSF2.swf at its root,
+        // unpacked wherever the user put it: the usual places, then any SSF2* folder in Downloads
+        let mut candidates: Vec<PathBuf> = Vec::new();
+        if let Some(data) = dirs::data_dir() {
+            candidates.extend(["SSF2", "Super Smash Flash 2"].map(|n| data.join(n)));
+        }
+        if let Some(home) = dirs::home_dir() {
+            candidates.extend(["SSF2", "Games/SSF2", "Games/Super Smash Flash 2", "Applications/SSF2"].map(|n| home.join(n)));
+            if let Ok(rd) = std::fs::read_dir(home.join("Downloads")) {
+                let mut found: Vec<PathBuf> = rd.flatten()
+                    .filter(|e| e.file_name().to_string_lossy().starts_with("SSF2"))
+                    .map(|e| e.path()).collect();
+                found.sort();
+                candidates.extend(found);
+            }
+        }
+        candidates.push(PathBuf::from("/opt/SSF2"));
+        if let Some(d) = candidates.into_iter().find(|d| d.join("SSF2").is_file() && d.join("SSF2.swf").is_file()) {
+            return Some(d);
+        }
+    }
     None
 }
 
@@ -357,10 +380,16 @@ pub fn find_custom_package(custom: &Path, id: &str, kind: &str) -> Option<PathBu
 /// absolute. a project's publishFolder paths are relative to the project dir, so
 /// this is what we must emit.
 pub fn relative_path(base: &Path, target: &Path) -> String {
+    // (windows paths name the same folder whatever their case: `C:\Users` is `c:\users`)
+    relative_path_folding(base, target, cfg!(windows))
+}
+
+fn relative_path_folding(base: &Path, target: &Path, fold_case: bool) -> String {
     let b: Vec<String> = base.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
     let t: Vec<String> = target.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
+    let same = |x: &str, y: &str| if fold_case { x.to_lowercase() == y.to_lowercase() } else { x == y };
     let mut i = 0;
-    while i < b.len() && i < t.len() && b[i] == t[i] {
+    while i < b.len() && i < t.len() && same(&b[i], &t[i]) {
         i += 1;
     }
     if i == 0 {
@@ -624,23 +653,183 @@ pub fn keep_behind_watch(pid: u32, at_most: std::time::Duration) -> Option<impl 
 #[cfg(not(any(target_os = "macos", windows)))]
 pub fn keep_behind(_pid: u32) {}
 
-// ─── Ending a game by where it runs from ───────────────────────────────────────────
+// ─── Holding a game still ──────────────────────────────────────────────────────────
 
-/// End every process whose program path has `fragment` in it (the staged copy of a game is known
-/// by the folder it runs from, whoever started it).
-/// a process held where it is (stopped, as a debugger stops it) or let go on again. windows has no such hold for
-/// another process, so a game there is left running.
+/// a process held where it is (stopped, as a debugger stops it) or let go on again.
 #[cfg(unix)]
 pub fn hold_process(pid: u32, on: bool) {
     // SAFETY: a signal to a process this app started.
     unsafe { libc::kill(pid as libc::pid_t, if on { libc::SIGSTOP } else { libc::SIGCONT }); }
 }
-#[cfg(not(unix))]
+#[cfg(windows)]
+pub fn hold_process(pid: u32, on: bool) {
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_SUSPEND_RESUME};
+    // (every thread of the process at once, the way a debugger holds it)
+    #[link(name = "ntdll", kind = "raw-dylib")]
+    extern "system" {
+        fn NtSuspendProcess(process: HANDLE) -> i32;
+        fn NtResumeProcess(process: HANDLE) -> i32;
+    }
+    // SAFETY: a handle opened here and closed here; the calls only take the handle.
+    unsafe {
+        let process = OpenProcess(PROCESS_SUSPEND_RESUME, 0, pid);
+        if process.is_null() { return; }
+        if on { NtSuspendProcess(process); } else { NtResumeProcess(process); }
+        CloseHandle(process);
+    }
+}
+#[cfg(not(any(unix, windows)))]
 pub fn hold_process(_pid: u32, _on: bool) {}
 
+// ─── Telling a process from another that later got its number ─────────────────────
+
+/// when the process `pid` started, as a number only compared with itself: a pid written down
+/// earlier is the same process now only if this still matches. `None` when there is no such
+/// process (or it can't be asked).
+#[cfg(target_os = "macos")]
+pub fn process_start_time(pid: u32) -> Option<u64> {
+    if pid == 0 { return None; }
+    let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
+    // SAFETY: the kernel fills at most `size` bytes of a zeroed struct of that size.
+    unsafe {
+        let mut info: libc::proc_bsdinfo = std::mem::zeroed();
+        let got = libc::proc_pidinfo(pid as libc::c_int, libc::PROC_PIDTBSDINFO, 0, (&mut info as *mut libc::proc_bsdinfo).cast(), size);
+        (got == size).then(|| info.pbi_start_tvsec.wrapping_mul(1_000_000).wrapping_add(info.pbi_start_tvusec))
+    }
+}
+#[cfg(all(unix, not(target_os = "macos")))]
+pub fn process_start_time(pid: u32) -> Option<u64> {
+    if pid == 0 { return None; }
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // field 22 is the start time; the name (field 2) is in parentheses and may hold spaces, so
+    // the count starts after it, at field 3
+    stat.rsplit_once(')')?.1.split_whitespace().nth(22 - 3)?.parse().ok()
+}
+#[cfg(windows)]
+pub fn process_start_time(pid: u32) -> Option<u64> {
+    use windows_sys::Win32::Foundation::{CloseHandle, FILETIME};
+    use windows_sys::Win32::System::Threading::{GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+    if pid == 0 { return None; }
+    // SAFETY: a handle opened here and closed here; the times are written into locals.
+    unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if process.is_null() { return None; }
+        let zero = FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
+        let (mut created, mut exited, mut kernel, mut user) = (zero, zero, zero, zero);
+        let asked = GetProcessTimes(process, &mut created, &mut exited, &mut kernel, &mut user);
+        CloseHandle(process);
+        (asked != 0).then_some(((created.dwHighDateTime as u64) << 32) | created.dwLowDateTime as u64)
+    }
+}
+#[cfg(not(any(unix, windows)))]
+pub fn process_start_time(_pid: u32) -> Option<u64> { None }
+
+// ─── A game that ends with the process that started it ─────────────────────────────
+
+/// start `cmd` so the game it runs ends when this process does, crash included, where the system
+/// can do that: windows puts it in a job that ends with this process, linux has it signalled when
+/// its parent goes. macos has no such tie, so a game there outlives a crash of what started it.
+pub fn spawn_tied(cmd: &mut std::process::Command) -> std::io::Result<std::process::Child> {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::process::CommandExt;
+        // SAFETY: plain calls that ask the kernel for ids.
+        let (main, parent) = unsafe { (libc::gettid() == libc::getpid(), libc::getpid()) };
+        // the signal comes when the THREAD that started the child ends, not the process: a game
+        // started from a worker thread would end with that thread, so only the main thread ties
+        if main {
+            // SAFETY: between fork and exec only async-signal-safe calls are made, and nothing allocates.
+            unsafe {
+                cmd.pre_exec(move || {
+                    if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM as libc::c_ulong) != 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    // (the parent went before the tie was made: the signal will never come)
+                    if libc::getppid() != parent { return Err(std::io::Error::from_raw_os_error(libc::ESRCH)); }
+                    Ok(())
+                });
+            }
+        }
+    }
+    let child = cmd.spawn()?;
+    #[cfg(windows)]
+    end_with_this_process(&child);
+    Ok(child)
+}
+
+/// the child put in a job that is ended when the last handle to it closes: this process holds
+/// the only one and never closes it, so the job (and the game) ends when this process does.
+#[cfg(windows)]
+fn end_with_this_process(child: &std::process::Child) {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation, SetInformationJobObject,
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    };
+    static JOB: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    // SAFETY: the job's handle is made once and kept for the life of the process; the limits are a
+    // zeroed struct of the size passed.
+    let job = *JOB.get_or_init(|| unsafe {
+        let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+        if job.is_null() { return 0; }
+        let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        let size = std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32;
+        if SetInformationJobObject(job, JobObjectExtendedLimitInformation, (&limits as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(), size) == 0 {
+            CloseHandle(job);
+            return 0;
+        }
+        job as usize
+    });
+    if job == 0 { return; }
+    // SAFETY: both handles are live: the job's is never closed, the child's is held by `child`.
+    unsafe { AssignProcessToJobObject(job as HANDLE, child.as_raw_handle() as HANDLE); }
+}
+
+// ─── Ending a game by where it runs from ───────────────────────────────────────────
+
+/// every running process and the program it runs, as a full path
+#[cfg(target_os = "macos")]
+fn process_programs() -> Vec<(u32, PathBuf)> {
+    use std::os::unix::ffi::OsStrExt;
+    // SAFETY: a null buffer asks only for the count.
+    let count = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
+    if count <= 0 { return Vec::new(); }
+    // (room for processes started between the two calls)
+    let mut pids: Vec<libc::pid_t> = vec![0; count as usize + 64];
+    let bytes = (pids.len() * std::mem::size_of::<libc::pid_t>()) as libc::c_int;
+    // SAFETY: the kernel fills at most `bytes` bytes, the buffer's size.
+    let got = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), bytes) };
+    pids.truncate(got.max(0) as usize);
+    pids.into_iter().filter(|&p| p > 0).filter_map(|p| {
+        let mut buf = [0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+        // SAFETY: the kernel writes at most `buf.len()` bytes.
+        let len = unsafe { libc::proc_pidpath(p, buf.as_mut_ptr().cast(), buf.len() as u32) };
+        (len > 0).then(|| (p as u32, PathBuf::from(std::ffi::OsStr::from_bytes(&buf[..len as usize]))))
+    }).collect()
+}
+#[cfg(all(unix, not(target_os = "macos")))]
+fn process_programs() -> Vec<(u32, PathBuf)> {
+    let Ok(rd) = std::fs::read_dir("/proc") else { return Vec::new() };
+    rd.flatten().filter_map(|e| {
+        let pid: u32 = e.file_name().to_str()?.parse().ok()?;
+        Some((pid, std::fs::read_link(e.path().join("exe")).ok()?))
+    }).collect()
+}
+
+/// End every process whose program path has `fragment` in it (the staged copy of a game is known
+/// by the folder it runs from, whoever started it). only the program's own path counts, never its
+/// arguments, so an editor or a shell that merely names the folder is left alone.
 #[cfg(unix)]
 pub fn end_processes_matching(fragment: &str) {
-    let _ = std::process::Command::new("pkill").args(["-f", fragment]).status();
+    let me = std::process::id();
+    for (pid, program) in process_programs() {
+        if pid == me || !program.to_string_lossy().contains(fragment) { continue; }
+        // SAFETY: a signal to a process running the program named.
+        unsafe { libc::kill(pid as libc::pid_t, libc::SIGTERM); }
+    }
 }
 
 #[cfg(windows)]
@@ -765,6 +954,39 @@ mod tests {
         assert_eq!(relative_path(Path::new("/a/b/proj"), Path::new("/a/b/proj/build")), "build");
         assert_eq!(relative_path(Path::new("/a/b/c"), Path::new("/a/b/c")), ".");
         assert_eq!(relative_path(Path::new("/a/b/c"), Path::new("/a/x/y")), "../../x/y");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn relative_path_folds_case_where_the_system_does() {
+        let (base, target) = (Path::new("/Users/Me/Proj"), Path::new("/users/me/proj/build"));
+        assert_eq!(relative_path_folding(base, target, true), "build");
+        assert_eq!(relative_path_folding(base, target, false), "../../../users/me/proj/build");
+    }
+
+    #[test]
+    fn a_process_start_time_is_its_own_and_steady() {
+        let me = std::process::id();
+        let first = process_start_time(me);
+        if cfg!(any(target_os = "macos", target_os = "linux", windows)) {
+            assert!(first.is_some(), "this process can be asked when it started");
+        }
+        assert_eq!(first, process_start_time(me));
+        assert_eq!(process_start_time(0), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_process_is_ended_by_its_program_path_not_its_arguments() {
+        // (a process whose arguments name the fragment but whose program does not is left alone)
+        let fragment = format!("peptide-not-a-program-{}", std::process::id());
+        let mut bystander = std::process::Command::new("/bin/sh")
+            .args(["-c", "read _", &fragment]).stdin(std::process::Stdio::piped()).spawn().unwrap();
+        end_processes_matching(&fragment);
+        assert!(process_programs().iter().any(|(pid, _)| *pid == bystander.id()), "the bystander is listed with its program");
+        drop(bystander.stdin.take());
+        // (a signalled process ends without success; one let go ends on its own, with it)
+        assert!(bystander.wait().unwrap().success(), "a process that only names the fragment keeps running");
     }
 
     #[test]

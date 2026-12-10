@@ -526,8 +526,8 @@ pub(super) fn boot_ssf2(cleanup: SharedCleanup, proxy: EventLoopProxy<Ev>, char_
     };
     progress(2, 4, "launching SSF2…");
     let exe = crate::ssf2::ssf2_exe_path(&app);
-    let child = match std::process::Command::new(&exe)
-        .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn() {
+    let child = match crate::platform::spawn_tied(std::process::Command::new(&exe)
+        .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null())) {
         Ok(c) => c,
         Err(e) => { let _ = proxy.send_event(Ev::Js(format!(
             "window.onSsf2BootFailed && onSsf2BootFailed({})", js_str(&format!("Couldn’t launch SSF2: {e}"))))); return; }
