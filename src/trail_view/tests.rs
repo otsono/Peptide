@@ -288,7 +288,7 @@ fn the_librarys_files_are_made_renamed_brought_in_and_trashed() {
     assert!(!dir.join("library/scripts/Hero/Helper.hx").exists() && !dir.join("library/scripts/Hero/Helper.hx.meta").exists());
     let mut trashed = Vec::new();
     every_file(&dir.join(".peptide-trash"), &mut trashed);
-    assert_eq!(trashed.len(), 2);
+    assert_eq!(trashed.iter().filter(|p| p.to_string_lossy().contains("Helper.hx") && !p.to_string_lossy().contains("/before/")).count(), 2);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -536,3 +536,112 @@ fn a_project_reads_end_to_end() {
     let missing = &view["entries"][1];
     assert_eq!(missing["notes"].as_array().unwrap().len(), 3, "an unknown mode, a move no entity has and no frontBox are all said");
 }
+
+fn scratch_project(name: &str) -> (PathBuf, PathBuf) {
+    let dir = std::env::temp_dir().join(format!("peptide-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("library")).unwrap();
+    std::fs::write(dir.join("p.fraytools"), "{}").unwrap();
+    (dir.clone(), dir.join("p.fraytools"))
+}
+
+fn tiny_entity(id: &str, anim: &str) -> String {
+    serde_json::to_string_pretty(&json!({ "animations": [{ "$id": format!("a-{id}"), "layers": [], "name": anim, "pluginMetadata": {} }],
+        "id": id, "keyframes": [], "layers": [], "symbols": [], "paletteMap": {} })).unwrap()
+}
+
+#[test]
+fn entities_are_found_anywhere_in_the_library_and_same_names_are_told_apart() {
+    let (dir, project) = scratch_project("walk");
+    for (rel, id) in [("library/characters/hero/Main.entity", "hero"), ("library/effects/deep/er/Main.entity", "fx"), ("library/Lone.entity", "lone")] {
+        let p = dir.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, tiny_entity(id, &format!("{id}_idle"))).unwrap();
+    }
+    // a hidden folder is not the project's
+    std::fs::create_dir_all(dir.join("library/.cache")).unwrap();
+    std::fs::write(dir.join("library/.cache/Ghost.entity"), "{}").unwrap();
+    let keys: Vec<String> = library_entities(&dir.join("library")).into_iter().map(|(k, _)| k).collect();
+    assert_eq!(keys, vec!["Lone", "characters/hero/Main", "effects/deep/er/Main"]);
+    assert_eq!(find_entity(&dir.join("library"), "effects/deep/er/Main").unwrap(), dir.join("library/effects/deep/er/Main.entity"));
+    // the page is handed the same keys, and each opens its own animation
+    let v: Value = serde_json::from_str(&view_with_also(&project, &["effects/deep/er/Main::fx_idle".into()])).unwrap();
+    let files: Vec<&str> = v["entities"].as_array().unwrap().iter().map(|e| e["file"].as_str().unwrap()).collect();
+    assert_eq!(files, vec!["Lone", "characters/hero/Main", "effects/deep/er/Main"]);
+    assert_eq!(v["moves"]["effects/deep/er/Main::fx_idle"]["entityId"], "fx");
+    let one: Value = serde_json::from_str(&anim_json(&project, "characters/hero/Main::hero_idle", &Default::default()).unwrap()).unwrap();
+    assert_eq!(one["move"]["entity"], "characters/hero/Main");
+    // a library change finds the file the loader did
+    library_op(&project, &json!({ "op": "animation", "entity": "effects/deep/er/Main", "do": "new", "name": "spin" })).unwrap();
+    let fx: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("library/effects/deep/er/Main.entity")).unwrap()).unwrap();
+    let hero: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("library/characters/hero/Main.entity")).unwrap()).unwrap();
+    assert_eq!(fx["animations"].as_array().unwrap().len(), 2);
+    assert_eq!(hero["animations"].as_array().unwrap().len(), 1);
+    // one that does not read is listed as broken, with why
+    std::fs::write(dir.join("library/Bad.entity"), "{ not json").unwrap();
+    let v: Value = serde_json::from_str(&view_with_also(&project, &[])).unwrap();
+    let bad = v["entities"].as_array().unwrap().iter().find(|e| e["file"] == "Bad").unwrap();
+    assert!(bad["broken"].as_str().is_some_and(|e| !e.is_empty()));
+    assert!(v["problems"].as_array().unwrap().iter().any(|p| p.as_str().unwrap().contains("Bad.entity")));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn view_with_also(project: &Path, also: &[String]) -> String { view(project, true, also).unwrap() }
+
+#[test]
+fn a_library_change_is_written_whole_and_can_be_undone() {
+    let (dir, project) = scratch_project("staged");
+    let a = dir.join("library/a.hx");
+    std::fs::write(&a, "old").unwrap();
+    // a plan that fails part way leaves every file as it was
+    let mut plan = super::staged::Plan::default();
+    plan.write(&a, "new");
+    plan.write(dir.join("library/b.hx"), "made");
+    plan.rename(dir.join("library/missing.hx"), dir.join("library/c.hx"));
+    assert!(plan.commit(&dir, "Broken").is_err());
+    assert_eq!(std::fs::read_to_string(&a).unwrap(), "old");
+    assert!(!dir.join("library/b.hx").exists());
+    // one that works writes it all, notes it, and goes back on undo
+    let mut plan = super::staged::Plan::default();
+    plan.write(&a, "new");
+    plan.write(dir.join("library/sub/b.hx"), "made");
+    plan.commit(&dir, "Edit").unwrap();
+    assert_eq!(std::fs::read_to_string(&a).unwrap(), "new");
+    let list = trash_list(&dir);
+    assert_eq!(list[0]["label"], "Edit");
+    let stamp = list[0]["stamp"].as_str().unwrap().to_string();
+    library_op(&project, &json!({ "op": "undo", "stamp": stamp })).unwrap();
+    assert_eq!(std::fs::read_to_string(&a).unwrap(), "old");
+    assert!(!dir.join("library/sub/b.hx").exists());
+    assert!(library_op(&project, &json!({ "op": "undo", "stamp": stamp })).is_err());
+    // a delete restored from the trash; refused once the file it wrote has changed since
+    library_op(&project, &json!({ "op": "delete", "path": "library/a.hx" })).unwrap();
+    assert!(!a.exists());
+    let stamp = trash_list(&dir)[0]["stamp"].as_str().unwrap().to_string();
+    library_op(&project, &json!({ "op": "undo", "stamp": stamp })).unwrap();
+    assert_eq!(std::fs::read_to_string(&a).unwrap(), "old");
+    let mut plan = super::staged::Plan::default();
+    plan.write(&a, "again");
+    plan.commit(&dir, "Again").unwrap();
+    std::fs::write(&a, "by hand").unwrap();
+    let stamp = trash_list(&dir)[0]["stamp"].as_str().unwrap().to_string();
+    assert!(library_op(&project, &json!({ "op": "undo", "stamp": stamp })).is_err());
+    assert_eq!(std::fs::read_to_string(&a).unwrap(), "by hand");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn an_animation_change_keeps_the_rest_of_the_entity_text() {
+    let text = "{\n  \"animations\": [\n    {\n      \"$id\": \"a1\",\n      \"layers\": [],\n      \"name\": \"jab\",\n      \"pluginMetadata\": {}\n    }\n  ],\n  \"id\": \"hero\",\n  \"keyframes\": [],\n  \"layers\": [],\n  \"odd\": 1.50,\n  \"symbols\": []\n}";
+    let before: Value = serde_json::from_str(text).unwrap();
+    let mut after = before.clone();
+    animation_op(&mut after, &json!({ "do": "rename", "name": "jab", "to": "poke" })).unwrap();
+    let out = save::entity_text_changed(text, &before, &after).unwrap();
+    assert!(out.contains("\"odd\": 1.50") && out.contains("\"poke\""));
+    let mut dup = after.clone();
+    animation_op(&mut dup, &json!({ "do": "duplicate", "name": "poke", "to": "poke2" })).unwrap();
+    let out2 = save::entity_text_changed(&out, &after, &dup).unwrap();
+    assert_eq!(serde_json::from_str::<Value>(&out2).unwrap(), dup);
+    assert!(out2.contains("\"odd\": 1.50"));
+}
+

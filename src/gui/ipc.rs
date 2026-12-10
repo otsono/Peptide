@@ -238,6 +238,23 @@ pub(super) fn handle_screen_verb(verb: &str, proxy: &EventLoopProxy<Ev>) {
         }
         return;
     }
+    if let Some(json) = verb.strip_prefix("@@recovery:") {
+        // a project's unsaved edits, kept in a file of their own: `{ do: "save", path, snap }`, `{ do: "clear", path }`,
+        // `{ do: "get", path }` (answered as `onRecovery(path, snap or null)`)
+        let req: serde_json::Value = serde_json::from_str(json).unwrap_or_default();
+        let path = req["path"].as_str().unwrap_or("");
+        if path.is_empty() { return; }
+        match req["do"].as_str().unwrap_or("") {
+            "save" => { let _ = recovery_save(path, req["snap"].as_str().unwrap_or("")); }
+            "clear" => recovery_clear(path),
+            "get" => {
+                let snap = recovery_get(path);
+                let _ = proxy.send_event(Ev::Js(format!("window.onRecovery && onRecovery({}, {})", js_str(path), snap.as_deref().map(js_str).unwrap_or_else(|| "null".into()))));
+            }
+            _ => {}
+        }
+        return;
+    }
     if verb == "@@lens:snap" { let _ = proxy.send_event(Ev::LensSnap); return; }
     // (only a run driven from a terminal: a picture written to any path asked for is for probes, not for the page at large)
     if verb == "@@probe:frame" { if std::env::var_os("PEPTIDE_GUI_EVAL").is_some() { let _ = proxy.send_event(Ev::ProbeFrame); } return; }
@@ -369,6 +386,9 @@ pub(super) fn handle_screen_verb(verb: &str, proxy: &EventLoopProxy<Ev>) {
             };
             let _ = px.send_event(Ev::Js(js));
         });
+    } else if let Some(json) = verb.strip_prefix("@@trail:anim:") {
+        let (json, px) = (json.to_string(), proxy.clone());
+        thread::spawn(move || anim_trail_view(&json, &px));
     } else if let Some(json) = verb.strip_prefix(TRAIL_RELOAD_PREFIX) {
         let (json, px) = (json.to_string(), proxy.clone());
         thread::spawn(move || edit_trail_view(&json, false, &px));
@@ -505,4 +525,43 @@ pub(super) fn handle_screen_verb(verb: &str, proxy: &EventLoopProxy<Ev>) {
         });
     }
     // Unknown @@verbs are ignored (forward-compat with the page).
+}
+
+/// where a project's unsaved edits are kept: one file a project, named for its path, under `~/.peptide/recovery`
+fn recovery_file(project: &str) -> std::path::PathBuf {
+    use sha2::Digest;
+    let name: String = sha2::Sha256::digest(project.as_bytes()).iter().take(12).map(|b| format!("{b:02x}")).collect();
+    prefs_path().with_file_name("recovery").join(format!("{name}.json"))
+}
+
+/// the key a project's unsaved edits were kept under among the preferences, before they had files of their own
+fn recovery_pref(project: &str) -> String { format!("peptide.recovery:{project}") }
+
+fn recovery_save(project: &str, snap: &str) -> std::io::Result<()> {
+    let file = recovery_file(project);
+    if let Some(dir) = file.parent() { std::fs::create_dir_all(dir)?; }
+    crate::platform::write_atomic(&file, serde_json::json!({ "path": project, "snap": snap }).to_string())
+}
+
+fn recovery_clear(project: &str) {
+    let _ = std::fs::remove_file(recovery_file(project));
+    recovery_unpref(project);
+}
+
+/// a project's unsaved edits, if any are kept. ones still among the preferences move to their own file as they are read
+fn recovery_get(project: &str) -> Option<String> {
+    let kept = std::fs::read_to_string(recovery_file(project)).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        .filter(|v| v["path"] == project).and_then(|v| v["snap"].as_str().map(str::to_string));
+    if kept.is_some() { return kept; }
+    let prefs: serde_json::Value = std::fs::read_to_string(prefs_path()).ok().and_then(|t| serde_json::from_str(&t).ok())?;
+    let old = prefs[recovery_pref(project)].as_str().filter(|s| !s.is_empty() && *s != "null")?.to_string();
+    if recovery_save(project, &old).is_ok() { recovery_unpref(project); }
+    Some(old)
+}
+
+/// the preferences without a project's old unsaved edits in them
+fn recovery_unpref(project: &str) {
+    let path = prefs_path();
+    let Some(mut all) = std::fs::read_to_string(&path).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()) else { return };
+    if all.as_object_mut().and_then(|o| o.remove(&recovery_pref(project))).is_some() { let _ = crate::platform::write_atomic(&path, all.to_string()); }
 }

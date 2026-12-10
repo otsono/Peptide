@@ -1,4 +1,5 @@
 use super::*;
+use super::staged::Plan;
 
 /// any in the library), with a guid of its own and the id given.
 fn meta_for(lib: &Path, path: &Path, id: &str) -> Value {
@@ -50,41 +51,76 @@ fn kind_folder(file: &Path) -> &'static str {
     }
 }
 
+/// a picture as the bytes of a PNG file
+fn png_bytes(img: &image::RgbaImage) -> Result<Vec<u8>, String> {
+    let mut out = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut out, image::ImageFormat::Png).map_err(|e| e.to_string())?;
+    Ok(out.into_inner())
+}
+
+/// the name a folder of frames made from `src` gets: its own, less what a file name should not hold
+fn frames_stem(src: &Path, fallback: &str) -> String {
+    src.file_stem().map(|s| s.to_string_lossy().chars().filter(|c| c.is_alphanumeric() || *c == '_' || *c == '-').collect()).filter(|s: &String| !s.is_empty()).unwrap_or_else(|| fallback.into())
+}
+
+/// a picture made from part of another, as it will be written: where, the PNG's bytes, and how many of the game's frames it
+/// is shown for when that is known
+type Frame = (PathBuf, Vec<u8>, Option<u32>);
+
 /// a GIF's frames as PNGs in a folder named after it inside `into` (`spark/spark_00.png`, ...): each the whole picture as it
 /// shows at that frame, and for each how many of the game's frames (60 a second) it is shown for
-fn gif_frames(src: &Path, into: &Path) -> Result<(Vec<PathBuf>, Vec<u32>), String> {
+fn gif_frames(src: &Path, into: &Path) -> Result<Vec<Frame>, String> {
     use image::AnimationDecoder;
-    let stem: String = src.file_stem().map(|s| s.to_string_lossy().chars().filter(|c| c.is_alphanumeric() || *c == '_' || *c == '-').collect()).unwrap_or_else(|| "gif".into());
+    let stem = frames_stem(src, "gif");
     let folder = into.join(&stem);
     if folder.exists() { return Err(format!("{stem} is already there")); }
     let file = std::io::BufReader::new(std::fs::File::open(src).map_err(|e| e.to_string())?);
     let frames = image::codecs::gif::GifDecoder::new(file).map_err(|e| format!("{stem}: {e}"))?.into_frames().collect_frames().map_err(|e| format!("{stem}: {e}"))?;
     if frames.is_empty() { return Err(format!("{stem} has no frames")); }
-    std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
     let width = frames.len().to_string().len().max(2);
-    let (mut out, mut shown) = (Vec::new(), Vec::new());
+    let mut out = Vec::new();
     for (i, f) in frames.into_iter().enumerate() {
         let (num, den) = f.delay().numer_denom_ms();
         let ms = if den == 0 { 100.0 } else { num as f64 / den as f64 };
         // (a GIF frame with no delay is shown for a tenth of a second, as browsers show it)
         let ms = if ms <= 10.0 { 100.0 } else { ms };
-        shown.push(((ms * 60.0 / 1000.0).round() as u32).max(1));
-        let png = folder.join(format!("{stem}_{:0width$}.png", i));
-        f.into_buffer().save(&png).map_err(|e| e.to_string())?;
-        out.push(png);
+        let shown = ((ms * 60.0 / 1000.0).round() as u32).max(1);
+        out.push((folder.join(format!("{stem}_{:0width$}.png", i)), png_bytes(&f.into_buffer())?, Some(shown)));
     }
-    Ok((out, shown))
+    Ok(out)
+}
+
+/// a sprite sheet cut along a grid of `cols` by `rows` cells, each cell a picture of its own in a folder named after the
+/// sheet, in reading order (`sheet/sheet_00.png`, ...). a cell with nothing drawn in it is left out. each is shown for
+/// `frames` of the game's frames when that is given
+fn grid_frames(src: &Path, into: &Path, cols: u32, rows: u32, frames: Option<u32>) -> Result<Vec<Frame>, String> {
+    let stem = frames_stem(src, "sheet");
+    if cols == 0 || rows == 0 { return Err("a grid needs at least one column and one row".into()); }
+    let folder = into.join(&stem);
+    if folder.exists() { return Err(format!("{stem} is already there")); }
+    let sheet = image::open(src).map_err(|e| format!("{stem}: {e}"))?.to_rgba8();
+    let (w, h) = (sheet.width() / cols, sheet.height() / rows);
+    if w == 0 || h == 0 { return Err(format!("{stem} is smaller than a {cols} by {rows} grid")); }
+    let width = (cols * rows).to_string().len().max(2);
+    let mut out = Vec::new();
+    for r in 0..rows {
+        for c in 0..cols {
+            let cell = image::imageops::crop_imm(&sheet, c * w, r * h, w, h).to_image();
+            if cell.pixels().all(|p| p[3] == 0) { continue; }
+            out.push((folder.join(format!("{stem}_{:0width$}.png", out.len())), png_bytes(&cell)?, frames));
+        }
+    }
+    if out.is_empty() { return Err(format!("{stem} has nothing drawn in it")); }
+    Ok(out)
 }
 
 /// a picture's own bookkeeping notes how many of the game's frames it is shown for (`frames:4` among its tags), which
 /// is what placing it on the timeline goes by
-fn tag_frames(meta: &Path, frames: u32) -> Result<(), String> {
-    let mut m: Value = std::fs::read_to_string(meta).ok().and_then(|t| serde_json::from_str(&t).ok()).ok_or("its bookkeeping did not read")?;
-    let mut tags: Vec<Value> = m["tags"].as_array().cloned().unwrap_or_default();
+fn tag_frames(meta: &mut Value, frames: u32) {
+    let mut tags: Vec<Value> = meta["tags"].as_array().cloned().unwrap_or_default();
     tags.retain(|t| !t.as_str().is_some_and(|s| s.starts_with("frames:")));
     tags.push(json!(format!("frames:{frames}")));
-    m["tags"] = json!(tags);
-    std::fs::write(meta, serde_json::to_string_pretty(&m).map_err(|e| e.to_string())?).map_err(|e| e.to_string())
+    meta["tags"] = json!(tags);
 }
 
 /// pictures of the library as the page places them on the timeline: each one's guid, the picture itself, and how many
@@ -131,99 +167,111 @@ fn unique_id(base: &str, path: &Path, ids: &std::collections::HashSet<String>) -
 }
 
 /// one change to the library's files: `{ op: "new", path }` (a script, or with `folder: true` a
-/// folder), `{ op: "rename", from, to }`, `{ op: "delete", path }`, `{ op: "import", into, files }`
-/// (files from anywhere, copied in). says what it did.
+/// folder), `{ op: "rename", from, to }`, `{ op: "delete", path }`, `{ op: "import", into, files, grid? }`
+/// (files from anywhere, copied in; a picture with `grid: { cols, rows, frames? }` comes in cut into its cells),
+/// `{ op: "undo", stamp }` (a change kept in the trash taken back). every file a change writes is prepared before any is
+/// written, and what it replaces is kept in the trash so the change can be undone. says what it did.
 pub fn library_op(fraytools: &Path, op: &Value) -> Result<String, String> {
     let dir = fraytools.parent().ok_or("project path has no parent")?;
+    if op["op"] == "undo" { return super::staged::undo(dir, op["stamp"].as_str().unwrap_or("")); }
+    let mut plan = Plan::default();
+    let (said, label) = plan_op(dir, op, &mut plan)?;
+    plan.commit(dir, &label)?;
+    Ok(said)
+}
+
+fn name_of(p: &Path) -> String { p.file_name().unwrap_or_default().to_string_lossy().to_string() }
+
+/// what a library change writes, put in `plan`; what to say it did and what to call it in the trash
+fn plan_op(dir: &Path, op: &Value, plan: &mut Plan) -> Result<(String, String), String> {
     let lib = dir.join("library");
-    let io = |e: std::io::Error| e.to_string();
     let meta_of = |p: &Path| PathBuf::from(format!("{}.meta", p.display()));
     let plain_id = |p: &Path| -> String { p.file_stem().map(|s| s.to_string_lossy().chars().filter(|c| c.is_alphanumeric() || *c == '_').collect()).unwrap_or_default() };
-    let write_meta = |p: &Path, id: &str| -> Result<(), String> {
-        let text = serde_json::to_string_pretty(&meta_for(&lib, p, id)).map_err(|e| e.to_string())?;
-        std::fs::write(meta_of(p), text).map_err(io)
-    };
+    let read_json = |p: &Path| std::fs::read_to_string(p).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok());
     match op["op"].as_str().unwrap_or("") {
         "new" => {
             let path = library_path(dir, op["path"].as_str().ok_or("a new file needs its path")?)?;
-            if path.exists() { return Err(format!("{} is already there", path.file_name().unwrap_or_default().to_string_lossy())); }
-            if op["folder"].as_bool() == Some(true) { std::fs::create_dir_all(&path).map_err(io)?; return Ok("made the folder".into()); }
+            let name = name_of(&path);
+            if path.exists() { return Err(format!("{name} is already there")); }
+            if op["folder"].as_bool() == Some(true) { plan.folder(&path); return Ok(("made the folder".into(), format!("New Folder {name}"))); }
             if path.extension().is_none_or(|e| e != "hx") { return Err("a new file here is a script: its name ends in .hx".into()); }
-            if let Some(parent) = path.parent() { std::fs::create_dir_all(parent).map_err(io)?; }
-            std::fs::write(&path, "").map_err(io)?;
-            write_meta(&path, &plain_id(&path))?;
-            Ok(format!("made {}", path.file_name().unwrap_or_default().to_string_lossy()))
+            plan.write(&path, Vec::new());
+            plan.write_json(meta_of(&path), &meta_for(&lib, &path, &plain_id(&path)))?;
+            Ok((format!("made {name}"), format!("New {name}")))
         }
         "rename" => {
             let from = library_path(dir, op["from"].as_str().ok_or("a rename needs what to rename")?)?;
             let to = library_path(dir, op["to"].as_str().ok_or("a rename needs the new name")?)?;
             if !from.exists() { return Err("that file is not there any more".into()); }
-            if to.exists() { return Err(format!("{} is already there", to.file_name().unwrap_or_default().to_string_lossy())); }
+            if to.exists() { return Err(format!("{} is already there", name_of(&to))); }
             if from == lib { return Err("the library itself keeps its name".into()); }
-            if let Some(parent) = to.parent() { std::fs::create_dir_all(parent).map_err(io)?; }
-            std::fs::rename(&from, &to).map_err(io)?;
-            if meta_of(&from).exists() { std::fs::rename(meta_of(&from), meta_of(&to)).map_err(io)?; }
-            Ok(format!("renamed to {}", to.file_name().unwrap_or_default().to_string_lossy()))
+            plan.rename(&from, &to);
+            if meta_of(&from).exists() { plan.rename(meta_of(&from), meta_of(&to)); }
+            Ok((format!("renamed to {}", name_of(&to)), format!("Rename {}", name_of(&from))))
         }
         "delete" => {
             let path = library_path(dir, op["path"].as_str().ok_or("a delete needs what to delete")?)?;
             if !path.exists() || path == lib { return Err("that file is not there".into()); }
-            let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-            let bin = dir.join(".peptide-trash").join(stamp.to_string());
-            let rel = path.strip_prefix(dir).map_err(|e| e.to_string())?;
-            let to = bin.join(rel);
-            if let Some(parent) = to.parent() { std::fs::create_dir_all(parent).map_err(io)?; }
-            std::fs::rename(&path, &to).map_err(io)?;
-            if meta_of(&path).exists() { std::fs::rename(meta_of(&path), meta_of(&to)).map_err(io)?; }
-            Ok(format!("moved {} to .peptide-trash", rel.display()))
+            let rel = path.strip_prefix(dir).map_err(|e| e.to_string())?.display().to_string().replace('\\', "/");
+            plan.trash(&path);
+            if meta_of(&path).exists() { plan.trash(meta_of(&path)); }
+            Ok((format!("moved {rel} to {}", super::staged::TRASH), format!("Delete {}", name_of(&path))))
         }
         "import" => {
             let asked = op["into"].as_str().ok_or("an import needs where to put the files")?;
             // (brought into the library as a whole, each file goes to the folder its kind usually lives in; into a folder, it goes there)
             let whole = asked.trim_matches('/') == "library";
             let (mut ids, mut guids) = library_ids(&lib);
+            let grid = op["grid"].is_object().then(|| (op["grid"]["cols"].as_u64().unwrap_or(1) as u32, op["grid"]["rows"].as_u64().unwrap_or(1) as u32, op["grid"]["frames"].as_u64().map(|n| n as u32)));
             let mut count = 0;
             for file in op["files"].as_array().into_iter().flatten().filter_map(|f| f.as_str()) {
                 let src = Path::new(file);
                 let Some(name) = src.file_name() else { continue };
                 if !src.is_file() || name.to_string_lossy().ends_with(".meta") { continue; }
                 let into = if whole { library_path(dir, kind_folder(src))? } else { library_path(dir, asked)? };
-                std::fs::create_dir_all(&into).map_err(io)?;
                 let ext = src.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
                 // a GIF is not a picture the editor can show: its frames come in as pictures of their own, in a folder named
-                // after it, each saying how many of the game's frames it is shown for
-                if ext == "gif" {
-                    let made = gif_frames(src, &into)?;
-                    for png in &made.0 { write_meta(png, "")?; }
-                    for (png, frames) in made.0.iter().zip(made.1.iter()) { tag_frames(&meta_of(png), *frames)?; }
-                    count += made.0.len();
+                // after it, each saying how many of the game's frames it is shown for. a sheet cut along a grid comes in the same way
+                let cut = match (ext.as_str(), grid) {
+                    ("gif", _) => Some(gif_frames(src, &into)?),
+                    ("png" | "jpg" | "jpeg", Some((cols, rows, frames))) => Some(grid_frames(src, &into, cols, rows, frames)?),
+                    _ => None,
+                };
+                if let Some(made) = cut {
+                    for (png, bytes, frames) in made {
+                        if plan.will_exist(&png) { return Err(format!("{} is already there", name_of(&png))); }
+                        let mut meta = meta_for(&lib, &png, "");
+                        if let Some(n) = frames { tag_frames(&mut meta, n); }
+                        plan.write(&png, bytes);
+                        plan.write_json(meta_of(&png), &meta)?;
+                        count += 1;
+                    }
                     continue;
                 }
                 // an MP3 comes in as Ogg Vorbis, which the game plays
-                let (name, ogg) = if ext == "mp3" { (std::ffi::OsString::from(format!("{}.ogg", src.file_stem().unwrap_or_default().to_string_lossy())), true) } else { (name.to_os_string(), false) };
-                let name = name.as_os_str();
-                let to = into.join(name);
-                if to.exists() { return Err(format!("{} is already there", name.to_string_lossy())); }
-                if ogg {
-                    let pcm = ssf2_converter::sound_extractor::decode_file(src).map_err(|e| e.to_string())?;
-                    ssf2_converter::sound_extractor::write_ogg(&pcm, &name.to_string_lossy(), &to).map_err(|e| e.to_string())?;
-                } else { std::fs::copy(src, &to).map_err(io)?; }
+                let ogg = ext == "mp3";
+                let name = if ogg { std::ffi::OsString::from(format!("{}.ogg", src.file_stem().unwrap_or_default().to_string_lossy())) } else { name.to_os_string() };
+                let to = into.join(&name);
+                if plan.will_exist(&to) { return Err(format!("{} is already there", name.to_string_lossy())); }
+                let bytes = if ogg { ogg_bytes(src, &name.to_string_lossy())? } else { std::fs::read(src).map_err(|e| format!("{}: {e}", src.display()))? };
+                plan.write(&to, bytes);
                 // it brings its own bookkeeping if it has any beside it and that names nothing already here; otherwise it gets some,
                 // with an id no other file of the library has (a script asks for a sound or a picture by its id, folders or not)
-                let theirs: Option<Value> = std::fs::read_to_string(meta_of(src)).ok().and_then(|t| serde_json::from_str(&t).ok());
+                let theirs: Option<Value> = read_json(&meta_of(src));
                 let clash = theirs.as_ref().is_some_and(|m| m["id"].as_str().is_some_and(|i| ids.contains(i)) || m["guid"].as_str().is_some_and(|g| guids.contains(g)));
                 match theirs {
                     Some(m) if !clash => {
-                        std::fs::copy(meta_of(src), meta_of(&to)).map_err(io)?;
+                        plan.write(meta_of(&to), std::fs::read(meta_of(src)).map_err(|e| e.to_string())?);
                         if let Some(i) = m["id"].as_str() { ids.insert(i.to_string()); }
                         if let Some(g) = m["guid"].as_str() { guids.insert(g.to_string()); }
                     }
-                    _ => { let id = unique_id(&plain_id(&to), &to, &ids); write_meta(&to, &id)?; ids.insert(id); }
+                    _ => { let id = unique_id(&plain_id(&to), &to, &ids); plan.write_json(meta_of(&to), &meta_for(&lib, &to, &id))?; ids.insert(id); }
                 }
                 count += 1;
             }
             if count == 0 { return Err("no file was brought in".into()); }
-            Ok(format!("brought in {count} file{}", if count == 1 { "" } else { "s" }))
+            let s = if count == 1 { "" } else { "s" };
+            Ok((format!("brought in {count} file{s}"), format!("Import {count} File{s}")))
         }
         // a movie clip of the project's source package (one native to SSF2), brought in the way a GIF is: its frames as pictures
         // in a folder named after it, each saying how many of the game's frames it is shown for. `{ name }` brings in a clip the
@@ -266,40 +314,40 @@ pub fn library_op(fraytools: &Path, op: &Value) -> Result<String, String> {
             if let Some(f) = frame("first") { def.first = f; }
             if let Some(l) = frame("last") { def.last = l; }
             let shown = crate::native_project::package_clip(dir, &def).map_err(|e| e.to_string())?;
-            std::fs::create_dir_all(&at).map_err(io)?;
-            let stem = at.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+            plan.folder(&at);
+            let stem = name_of(&at);
             let named = |i: usize| at.join(format!("{stem}_{i:02}.png"));
             for (i, (picture, frames)) in shown.iter().enumerate() {
                 let png = named(i);
-                picture.save(&png).map_err(|e| e.to_string())?;
                 // (a picture drawn again keeps its bookkeeping: the animations placing it name it by its guid)
-                if !meta_of(&png).exists() { write_meta(&png, "")?; }
-                tag_frames(&meta_of(&png), *frames)?;
+                let mut meta = read_json(&meta_of(&png)).unwrap_or_else(|| meta_for(&lib, &png, ""));
+                tag_frames(&mut meta, *frames);
+                plan.write(&png, png_bytes(picture)?);
+                plan.write_json(meta_of(&png), &meta)?;
             }
             // pictures past the new end go where a deleted file goes
-            let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
             let mut gone = 0;
             for i in shown.len().. {
                 let png = named(i);
                 if !png.exists() { break; }
-                let to = dir.join(".peptide-trash").join(stamp.to_string()).join(png.strip_prefix(dir).map_err(|e| e.to_string())?);
-                if let Some(parent) = to.parent() { std::fs::create_dir_all(parent).map_err(io)?; }
-                std::fs::rename(&png, &to).map_err(io)?;
-                if meta_of(&png).exists() { std::fs::rename(meta_of(&png), meta_of(&to)).map_err(io)?; }
+                plan.trash(&png);
+                if meta_of(&png).exists() { plan.trash(meta_of(&png)); }
                 gone += 1;
             }
-            crate::native_project::set_clip_def(dir, &folder, &def).map_err(|e| e.to_string())?;
+            let (tag, text) = crate::native_project::clip_def_text(dir, &folder, &def).map_err(|e| e.to_string())?;
+            plan.write(tag, text);
             let n = shown.len();
-            Ok(format!("{} {stem}: {n} picture{}{}", if fresh { "brought in" } else { "drew" }, if n == 1 { "" } else { "s" },
-                if gone > 0 { format!(", {gone} no longer drawn moved to .peptide-trash") } else { String::new() }))
+            Ok((format!("{} {stem}: {n} picture{}{}", if fresh { "brought in" } else { "drew" }, if n == 1 { "" } else { "s" },
+                if gone > 0 { format!(", {gone} no longer drawn moved to {}", super::staged::TRASH) } else { String::new() }),
+                format!("{} {stem}", if fresh { "Import" } else { "Draw" })))
         }
-        // an entity's animations: `{ op: "animation", entity: <stem>, do: "new" | "duplicate" | "rename" | "delete", name, to }`
+        // an entity's animations: `{ op: "animation", entity: <key>, do: "new" | "duplicate" | "rename" | "delete", name, to }`
         "animation" => {
-            let stem = op["entity"].as_str().ok_or("an animation change needs its entity")?;
-            let mut files = Vec::new();
-            walk(&lib.join("entities"), "entity", &mut files);
-            let path = files.iter().find(|p| p.file_stem().and_then(|s| s.to_str()) == Some(stem)).ok_or_else(|| format!("no entity named {stem} in this project"))?;
-            let mut entity: Value = serde_json::from_str(&std::fs::read_to_string(path).map_err(io)?).map_err(|e| e.to_string())?;
+            let key = op["entity"].as_str().ok_or("an animation change needs its entity")?;
+            let path = find_entity(&lib, key).ok_or_else(|| format!("no entity named {key} in this project"))?;
+            let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+            let before: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+            let mut entity = before.clone();
             let said = animation_op(&mut entity, op)?;
             // what is kept by the animation's name goes with it: its entries in the entity's stats scripts, and the trails listed for it
             let (what, name, to) = (op["do"].as_str().unwrap_or(""), op["name"].as_str().unwrap_or("").trim(), op["to"].as_str().unwrap_or("").trim());
@@ -308,56 +356,60 @@ pub fn library_op(fraytools: &Path, op: &Value) -> Result<String, String> {
             follow.dedup();
             for script in follow {
                 let Ok(text) = std::fs::read_to_string(&script) else { continue };
-                if let Some(changed) = keyed_field(&text, what, name, to) { std::fs::write(&script, changed).map_err(io)?; }
+                if let Some(changed) = keyed_field(&text, what, name, to) { plan.write(&script, changed); }
             }
             if what == "rename" {
                 if let Some((lister, text)) = trail_scripts(&lib).2 {
+                    // (the comments are not in what was read: the file is changed as it stands)
+                    let text = std::fs::read_to_string(&lister).unwrap_or(text);
                     let changed = trail_moves_renamed(&text, name, to);
-                    if changed != text { std::fs::write(&lister, changed).map_err(io)?; }
+                    if changed != text { plan.write(&lister, changed); }
                 }
             }
-            if op["do"] == "delete" {
-                // (the entity as it was goes to the trash first: an animation taken out is not in any other file)
-                let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-                let to = dir.join(".peptide-trash").join(stamp.to_string()).join(path.strip_prefix(dir).map_err(|e| e.to_string())?);
-                if let Some(parent) = to.parent() { std::fs::create_dir_all(parent).map_err(io)?; }
-                std::fs::copy(path, &to).map_err(io)?;
-            }
-            std::fs::write(path, serde_json::to_string_pretty(&entity).map_err(|e| e.to_string())?).map_err(io)?;
-            Ok(said)
+            // the entity changed where it stands in its text, so nothing else in the file moves (else written afresh)
+            let after = super::save::entity_text_changed(&text, &before, &entity).map_or_else(|| serde_json::to_string_pretty(&entity).map_err(|e| e.to_string()), Ok)?;
+            plan.write(&path, after);
+            let verb = match what { "new" => "New", "duplicate" => "Duplicate", "rename" => "Rename", _ => "Delete" };
+            Ok((said, format!("{verb} Animation {name}")))
         }
-        // a new entity: `{ op: "entity", path, like }`, empty, of the kind the entity at `like` is (or the project's first)
+        // a new entity: `{ op: "entity", path, like }`, empty, of the kind the entity `like` (its key) is (or the project's first)
         "entity" => {
             let path = library_path(dir, op["path"].as_str().ok_or("a new entity needs its path")?)?;
             if path.extension().is_none_or(|e| e != "entity") { return Err("an entity's name ends in .entity".into()); }
-            if path.exists() { return Err(format!("{} is already there", path.file_name().unwrap_or_default().to_string_lossy())); }
-            let mut files = Vec::new();
-            walk(&lib.join("entities"), "entity", &mut files);
-            files.sort();
-            let like = op["like"].as_str().and_then(|s| files.iter().find(|p| p.file_stem().and_then(|x| x.to_str()) == Some(s))).or(files.first());
-            let mut entity = like.and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| serde_json::from_str::<Value>(&t).ok())
+            if path.exists() { return Err(format!("{} is already there", name_of(&path))); }
+            let all = library_entities(&lib);
+            let like = op["like"].as_str().and_then(|s| all.iter().find(|(k, _)| k == s)).or(all.first()).map(|(_, p)| p.clone());
+            let like_entity = like.as_deref().and_then(read_json);
+            let mut entity = like_entity.clone()
                 .unwrap_or_else(|| json!({ "export": true, "paletteMap": { "paletteCollection": null, "paletteMap": null }, "pluginMetadata": {}, "plugins": [], "tags": [], "terrains": [], "tilesets": [], "version": 14 }));
             for list in ["animations", "keyframes", "layers", "symbols", "terrains", "tilesets"] { entity[list] = json!([]); }
             entity["guid"] = json!(fresh_guid(&path.display().to_string()));
             entity["id"] = json!(plain_id(&path));
-            if let Some(parent) = path.parent() { std::fs::create_dir_all(parent).map_err(io)?; }
-            let like_id = like.and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| serde_json::from_str::<Value>(&t).ok()).and_then(|e| e["id"].as_str().map(str::to_string));
-            let plan = like_id.as_deref().map(|l| content_like(&lib, dir, l, &plain_id(&path), &path)).transpose()?.flatten();
-            std::fs::write(&path, serde_json::to_string_pretty(&entity).map_err(|e| e.to_string())?).map_err(io)?;
-            let mut said = format!("made {}", path.file_name().unwrap_or_default().to_string_lossy());
-            if let Some((manifest, files)) = plan {
+            let like_id = like_entity.and_then(|e| e["id"].as_str().map(str::to_string));
+            let made = like_id.as_deref().map(|l| content_like(&lib, dir, l, &plain_id(&path), &path)).transpose()?.flatten();
+            plan.write_json(&path, &entity)?;
+            let mut said = format!("made {}", name_of(&path));
+            if let Some((manifest, files)) = made {
                 for (file, text, meta) in &files {
-                    if let Some(parent) = file.parent() { std::fs::create_dir_all(parent).map_err(io)?; }
-                    std::fs::write(file, text).map_err(io)?;
-                    std::fs::write(meta_of(file), serde_json::to_string_pretty(meta).map_err(|e| e.to_string())?).map_err(io)?;
+                    plan.write(file, text.clone());
+                    plan.write_json(meta_of(file), meta)?;
                 }
-                std::fs::write(lib.join("manifest.json"), serde_json::to_string_pretty(&manifest).map_err(|e| e.to_string())?).map_err(io)?;
+                plan.write_json(lib.join("manifest.json"), &manifest)?;
                 said.push_str(&format!(", its content and {} script{}", files.len(), if files.len() == 1 { "" } else { "s" }));
             }
-            Ok(said)
+            Ok((said, format!("New Entity {}", name_of(&path))))
         }
         other => Err(format!("\"{other}\" is not something done to the library")),
     }
+}
+
+/// a sound as Ogg Vorbis, by way of a file of its own outside the project (the encoder writes to a file)
+fn ogg_bytes(src: &Path, name: &str) -> Result<Vec<u8>, String> {
+    let pcm = ssf2_converter::sound_extractor::decode_file(src).map_err(|e| e.to_string())?;
+    let tmp = std::env::temp_dir().join(format!("peptide-{}-{}", std::process::id(), fresh_guid(name)));
+    let made = ssf2_converter::sound_extractor::write_ogg(&pcm, name, &tmp).map_err(|e| e.to_string()).and_then(|_| std::fs::read(&tmp).map_err(|e| e.to_string()));
+    let _ = std::fs::remove_file(&tmp);
+    made
 }
 
 /// what a new entity needs to be something the game can make, modelled on the content the entity it is like belongs to: the
@@ -373,14 +425,18 @@ fn content_like(lib: &Path, project: &Path, like_id: &str, new_id: &str, entity_
     let Some(model) = manifest["content"].as_array().and_then(|a| a.iter().find(|c| c["objectStatsId"].is_string() && sprite(c).as_deref() == Some(like_id)).cloned()) else { return Ok(None) };
     if manifest["content"].as_array().is_some_and(|a| a.iter().any(|c| c["id"] == new_id)) { return Err(format!("the manifest already has content with the id {new_id}")); }
     let model_id = model["id"].as_str().unwrap_or("");
-    let folder = lib.join("scripts").join(entity_path.file_stem().unwrap_or_default());
+    // (the new scripts go in a folder of their own beside the folder the model's scripts are in)
+    let model_dir = manifest["content"].as_array().and_then(|a| a.iter().find(|c| c["id"] == model_id))
+        .and_then(|c| c["objectStatsId"].as_str()).and_then(by_id).and_then(|p| p.parent().map(Path::to_path_buf));
+    let folder = model_dir.and_then(|d| d.parent().filter(|g| g.starts_with(lib)).map(Path::to_path_buf)).unwrap_or_else(|| lib.join("scripts"))
+        .join(entity_path.file_stem().unwrap_or_default());
     let mut entry = json!({ "id": new_id, "type": model["type"] });
     let mut files: Vec<NewScript> = Vec::new();
     for (key, value) in model.as_object().into_iter().flatten() {
         let (Some(role), Some(old)) = (key.strip_suffix("Id"), value.as_str()) else { continue };
         if role == "ai" { continue; }                                       // (an ai is content of its own: the new thing has none yet)
         let Some(source) = by_id(old) else { entry[key] = value.clone(); continue };   // (costumes: the palette file is shared)
-        let id = if !model_id.is_empty() && old.to_lowercase().starts_with(&model_id.to_lowercase()) { format!("{new_id}{}", &old[model_id.len()..]) }
+        let id = if let Some(rest) = old.get(..model_id.len()).filter(|h| !model_id.is_empty() && h.eq_ignore_ascii_case(model_id)).and_then(|_| old.get(model_id.len()..)) { format!("{new_id}{rest}") }
             else { format!("{new_id}{}{}", role[..1].to_uppercase(), &role[1..]) };
         let file = folder.join(source.file_name().unwrap_or_default());
         if file.exists() { return Err(format!("{} is already there", file.strip_prefix(project).unwrap_or(&file).display())); }
