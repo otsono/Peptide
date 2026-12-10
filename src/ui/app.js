@@ -1,4 +1,4 @@
-  function trailReload(){ if(TRAIL.data) ipcSend("@@trail:reload:"+JSON.stringify({ project:TRAIL.data.path, also:TRAIL.also })); }
+  function trailReload(){ if(TRAIL.data) ipcSend("@@trail:reload:"+JSON.stringify({ project:TRAIL.data.path, also:TRAIL.also, have:picHave() })); }
   function trailToggleOnion(){ TRAIL.onion=!TRAIL.onion; trailSwitch("trail-onion", TRAIL.onion); try{ prefSet("peptide.editor.onion", TRAIL.onion?"1":""); }catch(x){} trailStage(); }
   // a stage's camera box (the backdrop's bounds) with rounded corners (off: square)
   function trailToggleRoundCam(){ TRAIL.roundCam=!TRAIL.roundCam; try{ prefSet("peptide.editor.roundCam", TRAIL.roundCam?"":"off"); }catch(x){} trailStage(); }

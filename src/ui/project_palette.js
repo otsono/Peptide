@@ -1520,7 +1520,7 @@
     edEntityBatch().forEach(b=>batch.push(b));
     if(!batch.length&&!andExport){ const then=TRAIL.afterSave; TRAIL.afterSave=TRAIL.afterSaveFail=null; trailStatus("nothing to save"); if(then) then(); return; }      // (nothing to write: what waited on the save goes on)
     TRAIL.saving="all"; TRAIL.liveAfter=!!andExport; trailStatus(andExport?"exporting…":"saving…");
-    const ask={ project:d.path, also:TRAIL.also, export:!!andExport, since:TRAIL.readAt||0, force:!!TRAIL.forceSave }; if(batch.length) ask.batch=batch; TRAIL.forceSave=false;
+    const ask={ project:d.path, also:TRAIL.also, export:!!andExport, since:TRAIL.readAt||0, force:!!TRAIL.forceSave, have:picHave() }; if(batch.length) ask.batch=batch; TRAIL.forceSave=false;
     ipcSend((batch.length?"@@trail:save:":"@@trail:export:")+JSON.stringify(ask));
   }
   // what is being looked at: a listed trail (its entry and move), or an animation with no trail listed
