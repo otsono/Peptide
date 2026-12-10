@@ -207,7 +207,7 @@ fn costumes_into(dir: &Path, fighters: &[String], out_dir: &Path) -> Result<(Opt
     if !any { return Ok((None, said)) }
     let out = out_dir.join(table.file_name().ok_or_else(|| anyhow!("the costume table has no file name"))?);
     std::fs::create_dir_all(out_dir)?;
-    std::fs::write(&out, bytes)?;
+    crate::platform::write_atomic(&out, bytes)?;
     Ok((Some(out), said))
 }
 
@@ -480,15 +480,33 @@ pub fn import(mut opts: ConvertOptions) -> Result<ConversionSummary> {
         std::fs::write(made.join(TAG), serde_json::to_string_pretty(&json!({
             "native": Native::Ssf2.name(), "source": format!("source/{}", file.to_string_lossy()), "from": std::fs::canonicalize(&input).unwrap_or(input.clone()).display().to_string(), "classes": classes, "frameScripts": shown }))?)?;
         let _ = std::fs::remove_dir_all(made.join("build"));
-        if dest.exists() { std::fs::remove_dir_all(&dest)?; }
         if let Some(parent) = dest.parent() { std::fs::create_dir_all(parent)?; }
-        std::fs::rename(&made, &dest)?;
+        swap_in(&made, &dest)?;
         summary.fraytools_files = summary.fraytools_files.iter().map(|f| f.strip_prefix(&staging).map(|r| output.join(r)).unwrap_or_else(|_| f.clone())).collect();
         summary.project_dir = dest;
         Ok(summary)
     })();
     let _ = std::fs::remove_dir_all(&staging);
     done
+}
+
+/// `made` put where `dest` is. the project already there is moved aside first and only deleted
+/// once the new one is in place, so a rename that fails leaves the old project where it was.
+fn swap_in(made: &Path, dest: &Path) -> Result<()> {
+    if !dest.exists() { return Ok(std::fs::rename(made, dest)?); }
+    let mut aside = dest.as_os_str().to_os_string();
+    aside.push(".old");
+    let aside = PathBuf::from(aside);
+    // (one left over from a swap cut short is the older of the two, so it goes)
+    if aside.exists() { std::fs::remove_dir_all(&aside)?; }
+    std::fs::rename(dest, &aside)?;
+    if let Err(e) = std::fs::rename(made, dest) {
+        // (put the old one back: the import failed, the project did not)
+        let _ = std::fs::rename(&aside, dest);
+        return Err(e.into());
+    }
+    let _ = std::fs::remove_dir_all(&aside);
+    Ok(())
 }
 
 /// the project to pack for Fraymakers. one native to Fraymakers is itself. one native to SSF2 is
@@ -785,7 +803,7 @@ pub fn for_ssf2(project: &Path) -> Result<Ssf2Package> {
     // (nothing changed: the package as it came, byte for byte)
     let bytes = if written.changed.is_empty() && media.changed.is_empty() && boxes.is_empty() && played.is_empty() && code.is_empty() && trail.is_none() { raw } else { ssf2_converter::ssf::rewrap(&raw, &swf) };
     std::fs::create_dir_all(&out_dir)?;
-    std::fs::write(&out, bytes)?;
+    crate::platform::write_atomic(&out, bytes)?;
     // its colours, in a copy of the game's costume table (which every fighter shares, so it is not the package's)
     let (costumes, colours) = costumes_into(dir, &fighters, &out_dir)?;
     if costumes.is_none() {
@@ -804,8 +822,9 @@ pub fn for_ssf2(project: &Path) -> Result<Ssf2Package> {
     said["colours_not"] = json!(colours.not_written);
     said["media"] = json!(media.changed);
     said["media_not"] = json!(media.not_written);
-    std::fs::write(&report, serde_json::to_string_pretty(&said)?)?;
-    std::fs::write(out_dir.join("stamp"), &stamp)?;
+    crate::platform::write_atomic(&report, serde_json::to_string_pretty(&said)?)?;
+    // (the stamp goes last: a build cut short leaves the old stamp, so the next one builds again)
+    crate::platform::write_atomic(&out_dir.join("stamp"), &stamp)?;
     Ok(Ssf2Package { path: out, written, played, code, plugins, boxes, boxes_not, costumes, colours: colours.changed, colours_not: colours.not_written, media: media.changed, media_not: media.not_written, made: true })
 }
 
@@ -890,6 +909,24 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn a_reimport_replaces_the_project_and_a_failed_one_keeps_the_old() {
+        let root = std::env::temp_dir().join(format!("peptide-swap-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (made, dest) = (root.join("made"), root.join("dest"));
+        std::fs::create_dir_all(&made).unwrap();
+        std::fs::create_dir_all(&dest).unwrap();
+        std::fs::write(made.join("new"), "").unwrap();
+        std::fs::write(dest.join("old"), "").unwrap();
+        swap_in(&made, &dest).unwrap();
+        assert!(dest.join("new").exists() && !dest.join("old").exists() && !made.exists());
+        assert!(!root.join("dest.old").exists(), "the old project is deleted once the new one is in");
+        // (nothing to move in: the rename fails, and the project there stays)
+        assert!(swap_in(&made, &dest).is_err());
+        assert!(dest.join("new").exists() && !root.join("dest.old").exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn a_project_says_which_game_it_is_native_to_and_only_translated_code_counts_as_code() {
