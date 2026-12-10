@@ -2174,7 +2174,7 @@
     $("c-drop-name").textContent=v?name:"Choose or drop an SSF2 file"; $("c-drop-sub").textContent=v?(parts.length>3?"…/"+parts.slice(-3).join("/"):parts.join("/")):""; $("c-drop").title=v||"SSF2 File"; }
   document.addEventListener("input", e=>{ if(e.target&&e.target.id==="c-input") convDropShow(); });
   function convNative(n){ document.querySelectorAll("#c-native .pick-card").forEach(b=>b.classList.toggle("active", b.dataset.native===n)); }
-  function doConvert(){
+  function doConvert(replace){
     const input = $("c-input").value.trim();
     if(!input){ showResult("c-result", "Pick an SSF2 file first.", "warn"); return; }
     $("c-run").disabled = true;
@@ -2186,6 +2186,7 @@
       miscSsf: $("c-misc").value.trim(),
       game: $("c-game").value.trim(),
       native: (document.querySelector("#c-native .pick-card.active")||{ dataset:{} }).dataset.native||"ssf2",
+      replace: replace===true,
     });
     ipcSend("@@convert:start:"+payload);
   }
@@ -2193,6 +2194,15 @@
   // the error's first line plainly, the whole chain of causes behind Details
   window.onConvertError = function(msg, detail){
     $("c-run").disabled = false; $("c-bar").classList.remove("show");
+    // a project of that name is already in the folder: replaced only when asked
+    const EXISTS="already in this folder: ";
+    if(String(msg||"").indexOf(EXISTS)===0){
+      const names=String(msg).slice(EXISTS.length).split("\n")[0], one=names.indexOf(", ")<0;
+      showResult("c-result", "");
+      appAsk("Replace "+(one?names:"Projects")+"?", "Replacing deletes "+(one?"the "+names+" project":names)+" already in this folder.",
+        [{ label:"Cancel", quiet:true }, { label:"Replace", primary:true, act:()=>doConvert(true) }]);
+      return;
+    }
     const first = String(msg||"").split("\n")[0];
     showResult("c-result", "Conversion failed: "+first, "warn");
     const more = String(detail||msg||"").trim();
