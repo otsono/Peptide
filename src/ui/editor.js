@@ -801,8 +801,8 @@
     return true;
   }
   function edStageDown(e){
-    if(e.button!==0) return; if(TRAIL.view){ fileDown(e); return; } if(shStageDown(e)||edLineDraw(e)||edLineDown(e)||edHitDown(e)||edBodyDown(e)||edGripDown(e)) return; const hit=edStageHit(e); if(!hit){ if(stageOpen()) stagePan(e); else if(e.pointerType==="touch") edTouchPan(e); return; }
-    if(!hit.layer&&e.pointerType==="touch") edTouchPan(e);
+    if(e.button!==0) return; if(TRAIL.view){ fileDown(e); return; } if(shStageDown(e)||edLineDraw(e)||edLineDown(e)||edHitDown(e)||edBodyDown(e)||edGripDown(e)) return; const hit=edStageHit(e); if(!hit){ if(stageOpen()) stagePan(e); else edTouchPan(e); return; }
+    if(!hit.layer) edTouchPan(e);
     if(!hit.layer){ if(ED.sel&&ED.sel.kind==="layer"){ const now=trailNow(); ED.sel=now&&now.entry?{ kind:"trail", entry:TRAIL.entry }:null; trailVars(); trailLanes(); trailStage(); } return; }
     ED.sel={ kind:"layer", id:hit.layer.id, sym:true }; if(hit.layer.type==="IMAGE") ED.picLayer=hit.layer.id; trailVars(); trailLanes(); trailStage();
     const s=hit.key.symbol; if(hit.layer.type==="LINE_SEGMENT"){ edLineDown(e); return; } if(hit.layer.locked||typeof s.x!=="number"||edSymAt(hit.layer, Math.min(TRAIL.frame, trailNow().move.total)-1)!==s) return;      // (part of the way through a tween there is nothing of the file's to drag)

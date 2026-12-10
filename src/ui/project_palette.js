@@ -43,8 +43,8 @@
   function gestEnd(e){ if(GEST.on) e.preventDefault(); GEST.on=false; }
   // a finger on the stage where nothing is moves the view, as the trackpad's two fingers do
   function edTouchPan(e){ const cv=e.currentTarget, id=e.pointerId; let x=e.clientX, y=e.clientY; try{ cv.setPointerCapture(id); }catch(x_){}
-    cv.onpointermove=ev=>{ if(ev.pointerId!==id) return; TRAIL.panX=(TRAIL.panX||0)+ev.clientX-x; TRAIL.panY=(TRAIL.panY||0)+ev.clientY-y; x=ev.clientX; y=ev.clientY; trailStage(); };
-    cv.onpointerup=cv.onpointercancel=ev=>{ if(ev.pointerId!==id) return; cv.onpointermove=null; cv.onpointerup=cv.onpointercancel=null; }; }
+    cv.onpointermove=ev=>{ if(ev.pointerId!==id) return; if(ev.pointerType!=="touch") cv.style.cursor="grabbing"; TRAIL.panX=(TRAIL.panX||0)+ev.clientX-x; TRAIL.panY=(TRAIL.panY||0)+ev.clientY-y; x=ev.clientX; y=ev.clientY; trailStage(); };
+    cv.onpointerup=cv.onpointercancel=ev=>{ if(ev.pointerId!==id) return; cv.style.cursor=""; cv.onpointermove=null; cv.onpointerup=cv.onpointercancel=null; }; }
   // two fingers on a touch screen pinch and move, through the same steps as a trackpad's pinch (a webkit that sends its own
   // gesture events does it with those): the first finger's own drag is called off as the second comes down
   const PINCH={ pts:{}, d0:0, first:null };
