@@ -807,9 +807,24 @@
     ED.sel={ kind:"layer", id:hit.layer.id, sym:true }; if(hit.layer.type==="IMAGE") ED.picLayer=hit.layer.id; trailVars(); trailLanes(); trailStage();
     const s=hit.key.symbol; if(hit.layer.type==="LINE_SEGMENT"){ edLineDown(e); return; } if(hit.layer.locked||typeof s.x!=="number"||edSymAt(hit.layer, Math.min(TRAIL.frame, trailNow().move.total)-1)!==s) return;      // (part of the way through a tween there is nothing of the file's to drag)
     const cv=$("trail-stage"), from=[e.clientX, e.clientY], was=[s.x, s.y], Z=TRAIL.geo.Z, rnd=v=>edSnapOn()?Math.round(v):Math.round(v*100)/100; let moved=false; cv.setPointerCapture(e.pointerId);
+    // (its sides and middle are drawn to the origin's lines when dragged close to them; Option drags freely)
+    const snapAxes=()=>{
+      const o=Object.assign({}, s, { x:0, y:0 }), c=hit.layer.type==="COLLISION_BOX"?edCorners(o):hit.layer.type==="IMAGE"?edPicCorners(o):null;
+      if(!c) return { x:[0], y:[0] };
+      const xs=c.map(p=>p[0]), ys=c.map(p=>p[1]), x0=Math.min(...xs), x1=Math.max(...xs), y0=Math.min(...ys), y1=Math.max(...ys);
+      return { x:[x0, (x0+x1)/2, x1], y:[y0, (y0+y1)/2, y1] };
+    };
+    const axes=snapAxes(), reach=6/Z;
     cv.onpointermove=ev=>{ const dx=(ev.clientX-from[0])/Z, dy=(ev.clientY-from[1])/Z; if(!moved&&Math.abs(dx)+Math.abs(dy)<0.5) return; moved=true;
-      edSet("symbols", s.$id, { x:rnd(was[0]+dx), y:rnd(was[1]+dy) }, true); };
-    cv.onpointerup=cv.onpointercancel=()=>{ cv.onpointermove=null; if(moved){ TRAIL.sims={}; trailDraw(); } };
+      let nx=was[0]+dx, ny=was[1]+dy, sx=false, sy=false;
+      if(!ev.altKey){
+        let bx=reach, by=reach;
+        axes.x.forEach(off=>{ const d=Math.abs(nx+off); if(d<bx){ bx=d; nx=-off; sx=true; } });
+        axes.y.forEach(off=>{ const d=Math.abs(ny+off); if(d<by){ by=d; ny=-off; sy=true; } });
+      }
+      ED.snapGuide=(sx||sy)?{ x:sx, y:sy }:null;
+      edSet("symbols", s.$id, { x:rnd(nx), y:rnd(ny) }, true); };
+    cv.onpointerup=cv.onpointercancel=()=>{ cv.onpointermove=null; ED.snapGuide=null; if(moved){ TRAIL.sims={}; trailDraw(); } };
   }
   // ── LINE SEGMENTS: a stage's floors, walls and ceilings. a press near one picks it; on the picked one a corner dragged
   // moves that corner (it snaps to another line's end in reach) and the line dragged moves it all. on a phone the rail's
