@@ -216,7 +216,7 @@ pub(super) fn list_projects(proxy: &EventLoopProxy<Ev>) {
 /// Run an in-process conversion (`{input, output?, name?, miscSsf?, game?}`) on this
 /// worker thread, reporting progress + the result back to the convert screen.
 pub(super) fn run_convert(json: &str, proxy: &EventLoopProxy<Ev>) {
-    use ssf2_converter::{run_conversion, ConvertOptions};
+    use ssf2_converter::ConvertOptions;
     let Some(input) = json_str_field(json, "input").filter(|s| !s.is_empty()) else {
         let _ = proxy.send_event(Ev::Js(
             "window.onConvertError && onConvertError(\"no input file selected\")".into()));
@@ -247,8 +247,9 @@ pub(super) fn run_convert(json: &str, proxy: &EventLoopProxy<Ev>) {
         js_str(&format!("Converting {}…", input)))));
 
     // (an import keeps the package's own code; a conversion translates it now)
-    let (native, from) = (json_str_field(json, "native").as_deref() != Some("fraymakers"), opts.input.clone());
-    let ran = if native { crate::native_project::import(opts) } else { run_conversion(opts).inspect(|s| crate::native_project::mark_fraymakers(&crate::native_project::project_folder(s), &from)) };
+    let native = json_str_field(json, "native").as_deref() != Some("fraymakers");
+    let replace = json.contains("\"replace\":true");
+    let ran = crate::native_project::convert_new(opts, native, replace);
     match ran {
         Ok(summary) => {
             // Build a JSON result: project dir, chars, .fraytools files, warnings.
