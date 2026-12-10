@@ -281,6 +281,7 @@ pub(super) fn handle_screen_verb(verb: &str, proxy: &EventLoopProxy<Ev>) {
         let _ = proxy.send_event(Ev::Quit);
         return;
     }
+    if verb == "@@app:show-log" { crate::crash_log::reveal(); return; }
     if verb == "@@app:cancel-close" {
         let _ = proxy.send_event(Ev::CancelClose);
         return;
