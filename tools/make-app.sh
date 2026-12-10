@@ -63,6 +63,12 @@ cat > "$APP/Contents/Info.plist" <<PLIST
       <key>CFBundleTypeExtensions</key><array><string>ssf</string></array>
       <key>CFBundleTypeRole</key><string>Viewer</string>
     </dict>
+    <dict>
+      <key>CFBundleTypeName</key><string>SSF2 Package</string>
+      <key>CFBundleTypeExtensions</key><array><string>swf</string></array>
+      <key>CFBundleTypeRole</key><string>Viewer</string>
+      <key>LSHandlerRank</key><string>Alternate</string>
+    </dict>
   </array>
 </dict>
 </plist>

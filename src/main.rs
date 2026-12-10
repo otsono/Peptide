@@ -149,6 +149,13 @@ fn main() -> anyhow::Result<()> {
             if let Err(e) = gui::launch() { crash_log::fail_dialog(&format!("{e:#}")); return Err(e.into()); }
             return Ok(());
         }
+        // a file the system started Peptide on: the app, opened on it
+        Some(file) if args.len() == 2 && gui::opens_file(std::path::Path::new(file)) => {
+            crash_log::start();
+            gui::open_file_at_start(std::path::Path::new(file));
+            if let Err(e) = gui::launch() { crash_log::fail_dialog(&format!("{e:#}")); return Err(e.into()); }
+            return Ok(());
+        }
         Some("tui") => {
             ui::launch()?; // terminal console (ratatui)
             return Ok(());

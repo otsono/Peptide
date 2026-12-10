@@ -249,7 +249,8 @@ pub(super) fn run_convert(json: &str, proxy: &EventLoopProxy<Ev>) {
     // (an import keeps the package's own code; a conversion translates it now)
     let native = json_str_field(json, "native").as_deref() != Some("fraymakers");
     let replace = json.contains("\"replace\":true");
-    let ran = crate::native_project::convert_new(opts, native, replace);
+    let project = opts.input.extension().is_some_and(|e| e.eq_ignore_ascii_case("fraytools"));
+    let ran = if project { crate::native_project::convert_project(&opts.input.clone(), &opts.output, replace) } else { crate::native_project::convert_new(opts, native, replace) };
     match ran {
         Ok(summary) => {
             // Build a JSON result: project dir, chars, .fraytools files, warnings.
