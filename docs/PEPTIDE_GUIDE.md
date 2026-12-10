@@ -1,31 +1,42 @@
-# Peptide -- a modder's guide
+# Peptide -- user guide
 
-Peptide drives a running Fraymakers from the command line: spawn a character, make it do any
-move, and read back what happens. it's built for testing converted SSF2 characters, but it's
-handy for any Fraymakers mod work.
+Peptide is a desktop app for Fraymakers modding with a command line beside it. this guide covers
+the app in brief, then the command line: spawn a character, make it do any move, and read back
+what happens.
 
-> Peptide drives your *local* install over a loopback socket by booting a throwaway patched
-> copy of the engine. it never touches your real install (beyond the `custom/<id>/` mod
-> folder the publish step writes) and contains **no Fraymakers code, assets, bytecode, or
-> strings**. the engine files, patched copy, and `.fra` packages stay on your machine. see
+> Peptide drives your *local* install over a loopback socket by booting a throwaway copy of
+> the engine. it never touches your real install (beyond the `custom/<id>/` mod folder the
+> publish step writes) and contains **no Fraymakers code, assets, bytecode, or strings**. the
+> engine files, the throwaway copy, and `.fra` packages stay on your machine. see
 > [`NOTICE.md`](../NOTICE.md).
+
+## the app
+
+run `peptide` with no arguments (or open the app). the first run walks you through Setup
+(where your games are installed).
+
+- **home screen**: Open Project… (any `.fraytools` project), New Project… (from an official
+  Fraymakers template), Import from SSF2 (convert a `.ssf` into a project).
+- **the editor**: animations, layers, keyframes, collision boxes, palettes and scripts, with
+  api completion and error checks in the code editor.
+- **Live**: plays the animation you're editing in the running game, next to the draft view.
+- **Export / Publish**: Export (⌘/Ctrl+E) builds the project's `.fra` into the game's custom
+  folder; Publish… in the status menu does the same for any project and launches it.
+
+everything below is the command line.
 
 ## how it works
 
-`peptide` parses your local Fraymakers engine's bytecode, injects a small per-frame block, and
-writes a patched **throwaway copy**. on launch the patched engine:
+`peptide` boots a throwaway copy of your local Fraymakers set up to talk back to it. once
+running, the engine:
 
 1. waits for content load (the title screen's "press any button" state),
 2. dials a loopback TCP socket back to Peptide (auth handshake first), and
-3. on `spawn <char> <stage> <assist>`, runs the engine's **own** offline match-start flow, so
-   the match renders exactly like it would from the menus.
+3. on `spawn <char> <stage> <assist>`, starts an offline match the same way the menus do, so
+   it renders exactly like a match started from the menus.
 
 content ids accept short names: a bare `commandervideo` resolves against the engine's loaded
 content, or pass a full `namespace::package.id`.
-
-(the engine's internal symbol map stays out of the tracked repo at Team Fray's
-request. see [`AGENT_CONTEXT.md`](../AGENT_CONTEXT.md) "engine-side knowledge is not in this
-repo".)
 
 ## 30-second start
 
@@ -42,39 +53,53 @@ you'll see the engine boot, then lines like:
 ```
 
 `ANIM:` lines stream as the character changes state; the `(...)` gloss is plain english.
-`tools/run.sh` builds the binary, patches the engine, launches it, sends the command over the link, and
-cleans up after. override the install path with `FRAY_DIR=...`.
+`tools/run.sh` builds the binary, prepares the engine copy, launches it, sends the command over
+the link, and cleans up after. override the install path with `FRAY_DIR=...`.
 
 ## commands -- and the hscript model
 
-the command set is deliberately **tiny**. the real interface is **hscript**: any line Peptide
+the command set is deliberately **small**. the real interface is **hscript**: any line Peptide
 doesn't recognize as a command below runs as an hscript expression against the full Fraymakers
-script API. run `./build/release/peptide help` for the live list.
+script API. run `peptide help` for the live list (it also lists every CLI mode).
 
-| Command | What it does |
+| command [aliases] | what it does |
 |---|---|
-| `spawn <char[,…]> [stage] [assist] [--versus]` | start a 1-4 player match (loads your custom `.fra`s); comma-separate the roster (e.g. `spawn sandbag,sandbag` mirror, `spawn sandbag,mario,sandbag,mario` 4-player); 3-4 players auto-engage versus mode, `--versus` forces it for 1-2; stage/assist default to thespire / commandervideoassist |
-| `eval <hscript>` | run an hscript expression and print `E:<result>`. **also the default for any unrecognized line** |
-| `dmg <player> <value>` | set a player's damage percent (e.g. `dmg p1 80`) for knockback / KO-threshold testing |
-| `gvar <player> <name> [value]` | read or set a value a fighter keeps by name between its moves, on either engine (a stored charge: `gvar p0 NarutoNSpecCharge 30`), so a move that carries state is measured from a known one |
-| `gvar <player> __peptideHits` | which box landed each hit the fighter dealt, in order (`attackBox,attackBox2,…`), on either engine; `gvar <player> __peptideHits 0` starts it afresh. two boxes of one move that state the same numbers can only be told apart this way |
-| `info` | one-shot readout of both players: `[x, state, damage, team]` for p0 and p1 |
-| `reset` | reset every player to neutral with zero momentum (clean slate between tests) |
-| `kill <player>` | fling a player into the bottom blast zone to force a KO (e.g. `kill p1`) for respawn / stock testing |
-| `hold <control[+control…]>` | hold control inputs (e.g. `hold down+special`); feeds the engine's input→action mapping (both Fraymakers and SSF2) |
-| `speed <1..8>` | run N engine frames per tick (1 = the engine's own rate). every measurement paces on the frame count, so a test arrives sooner and reads the same; SSF2 answers that it runs at its own rate |
-| `release` | release all injected controls (both Fraymakers and SSF2) |
-| `seq <controls:frames> …` | play a frame-accurate input timeline (e.g. `seq down+special:2 right:12`), one input per frame, auto-releases at the end (both Fraymakers and SSF2) |
-| `load` | synchronous custom-`.fra` load probe (diagnostic; `spawn` does this itself) |
-| `console` | run the engine's debug-console `help`. *Fraymakers only; SSF2 has no debug console.* |
-| `exit` | cleanly shut the engine down |
-| `help` | list these + the hscript model (sends nothing) |
+| `startMatch` [`spawn`, `start`, `launch`, `s`] `<char[,…]> [stage] [assist] [--versus]` | start a 1-4 player match (loads custom content if needed). comma-separate the roster (`spawn sandbag,mario`); 3-4 players auto-engage versus, `--versus` forces it for 1-2. stage/assist default to thespire / commandervideoassist; the assist can be one per player (`a1,a2`) |
+| `eval` [`e`] `<hscript>` | run hscript and print `E:<result>`. **also the default for any unrecognized line** |
+| `eval@` [`e@`] `<p0..p3\|stage> <hscript>` | run hscript inside one entity's own script: its locals, its `self` |
+| `addCharacter` [`addchar`, `add`] | drop one more fighter into the live match, no relaunch |
+| `move` [`play`] `<name> [pN]` | play a named move, whatever input reaches it. the same word on both engines |
+| `hold` [`press`, `keys`, `input`] `<control[+control…]>` | hold control inputs (`hold down+special`) |
+| `release` [`unpress`] | release all held controls |
+| `seq` [`inputs`] `<controls:frames> …` | a frame-accurate input timeline (`seq down+special:2 right:12`), auto-releases at the end |
+| `scenario` [`scene`, `replay`] `<p0 x,y[,vx,vy]> <p1 x,y[,vx,vy]> [ctrl:frames…]` | place both players, reset them to STAND, play a timeline on p0. re-run to replay |
+| `speed` [`turbo`, `rate`] `<1..8>` | run N engine frames per tick. measurements pace on the frame count, so a test arrives sooner and reads the same |
+| `tick` [`after`] `<frames>` | wait N engine frames on the engine's own clock (`TICK:N frames`). the pacing primitive |
+| `clock` [`frame`] | how many engine frames the session has seen (`CLOCK:N frames`) |
+| `await` [`settle`, `playout`] `[pN] [budgetFrames]` | let the current animation play out; reports how it ended, frames seen, end position. default budget 240 |
+| `awaitmatch` [`ready`, `awaitspawn`] `[pN] [tries]` | block until a character is readable (the match is really up). use it after `spawn` |
+| `catch` [`until`] `<label> [budgetFrames]` | run forward and report the first frame the fighter reaches animation `<label>` |
+| `record` [`rec`] `[off]` | arm the per-frame recorder and clear its buffer |
+| `trace` [`frames`] `[raw [all]]` | read back the recorded frames and stop recording (`raw`: one line per frame with position) |
+| `hits` [`hitwatch`] `[pN] [frames] [raw] [ctrl:frames…]` | measure each hit taken: damage, knockback speed and angle |
+| `tune` [`movestat`] `<player> <hitbox\|move> <stat>=<value> …` | hot-reload a move's hitbox stats into the running match |
+| `dmg` [`damage`, `percent`] `<player> <value>` | set a player's damage percent (`dmg p1 80`) |
+| `gvar` [`globalvar`] `<player> <name> [value]` | read or set a value a fighter keeps by name between moves; `gvar pN __peptideHits` lists which box landed each hit |
+| `info` [`status`, `players`] | one-shot readout of the players: x, state, damage, team |
+| `reset` [`neutral`] | every player to neutral STAND, zero momentum |
+| `kill` [`ko`, `blast`] `<player>` | force a KO through the bottom blast zone |
+| `cam` [`camera`] `[stage\|free\|normal\|<x> <y>] [zoom]` | report or drive the camera, the same on both engines |
+| `shot` [`screenshot`, `png`] `[path]` | screenshot the live frame to a PNG (the whole display, not the camera view) |
+| `tree` [`dump`] `[depth]` | dump the live object tree (name/class/position/size/frame per node). default depth 6 |
+| `load` [`l`] | custom-`.fra` load probe (diagnostic; `spawn` does this itself) |
+| `console` [`c`] | run the engine's debug-console `help`. *Fraymakers only* |
+| `exit` [`quit`, `stop`, `x`] | cleanly shut the engine down |
+| `help` [`h`, `?`] | list the commands, the hscript model and the CLI modes (sends nothing) |
 
 the roster is comma-separated and accepted everywhere a character is (the `spawn` command,
 `--char a,b,c,d`, and the `FRAY_ROSTER` env / config `roster` for a fast boot). 1-4 players work on
 **both** Fraymakers and SSF2; each live fighter binds to `p0`/`p1`/`p2`/`p3` for driving (e.g.
 `p3.getStateName()`), and `match.getCharacters().length` reports the real count on either engine.
-distinct characters in one roster work (e.g. `sandbag,mario`).
 
 mode differs by engine, and that is deliberate (each applies the subset it has):
 - **Fraymakers**: 1-2 players launch in training mode (the parity-harness "fighter + dummy" path),
@@ -85,47 +110,44 @@ mode differs by engine, and that is deliberate (each applies the subset it has):
 
 ### engine parity
 
-one command vocabulary, two engines, through the same `DebugTarget` seam. SSF2 reaches its live
-match over AVM2 reflection plus a per-frame input applicator injected into the engine's controller
-read, so the same lines drive both:
+one command vocabulary, two engines, through the same `DebugTarget` seam, so the same lines
+drive both:
 
 | command | fraymakers | ssf2 |
 |---|---|---|
 | `spawn` / `eval` / `load` / `console` | yes | yes |
-| `eval@<p0..p3|stage>` (run inside an entity's own script) | yes. a converted fighter or stage: that script's own interpreter, its locals and its `self`. a built-in fighter, whose script is compiled: an interpreter made for it on the spot, with `self` the same character api a scripted fighter gets, `match` live, `script` the compiled object (its state is fields: `script.beamTime.get()`), `exports` its exports; kept beside the entity, so what one line declares the next still has, and a new match gets fresh ones | yes (`self` bound to that entity; no per-script interpreter to enter) |
-| `hold` / `release` / `seq` / `scenario` | yes | yes (input applicator) |
-| `addCharacter` | yes (live deferred-spawn) | yes (live add into a reserved slot) |
+| `eval@<p0..p3\|stage>` | yes. a scripted entity: its own interpreter, locals and `self`. a built-in fighter: an interpreter made for it on the spot, with `self` the character api, `match` live and `script` its compiled object; kept beside the entity, so what one line declares the next still has | yes (`self` bound to that entity) |
+| `hold` / `release` / `seq` / `scenario` | yes | yes |
+| `addCharacter` | yes | yes (into a slot `spawn` reserves) |
 | `tune` | yes (`tune p0 <hitboxIndex> …`) | yes (`tune p0 <moveName> …`) |
 | `hits` (hit measurement) | yes (about one sample per frame) | yes (one sample covers many frames) |
-| `status` (matchStatus feed) | yes | partial (not 100% yet) |
+| `matchStatus()` feed (the app's match panel) | yes | partial |
 
-notes on the SSF2 realizations:
-- `hold`/`seq` control masks are translated to SSF2's control-bit layout host-side; `scenario`'s
-  setup lowers `setX`/`setY`/`setXVelocity`/`toState(CState.STAND)` to SSF2 field writes and `setState`.
-- `addCharacter` adds a real, drivable fighter live. SSF2's per-match player containers are
-  fixed-size at match start, so `spawn` reserves one spare slot and `addCharacter` fills it
-  (drops in `sandbag`). the added fighter may bind to a different `pN` slot than expected.
-- `tune` addresses by MOVE NAME on SSF2 (its attacks are move-name keyed, not a flat hitbox
-  index): `tune p0 a damage=15 angle=45` mutates the `a` move's stored box. move keys are the
-  raw SSF2 attack names (`a`, `a_forward_tilt`, `special`, …). it maps damage/baseKnockback/
-  knockbackGrowth/angle to the SSF2 box's Damage/KBConstant/Power/Direction.
+notes on SSF2:
+- `addCharacter` adds a real, drivable fighter live. SSF2 fixes its player count at match
+  start, so `spawn` reserves one spare slot and `addCharacter` fills it (drops in `sandbag`).
+  the added fighter may bind to a different `pN` slot than expected.
+- `tune` addresses by MOVE NAME on SSF2 (its attacks are keyed by move, not a flat hitbox
+  index): `tune p0 a damage=15 angle=45` changes the `a` move's box. move keys are the raw
+  SSF2 attack names (`a`, `a_forward_tilt`, `special`, …); damage, baseKnockback,
+  knockbackGrowth and angle map onto that box's equivalents.
 - `hits [pN] [frames] [raw]` samples damage + position and reports each hit as damage dealt plus
-  the launch it gave (distance per sample, angle 0 = right, counter-clockwise). the reads are each
-  engine's own (`getDamage()` + `X`/`Y` on SSF2), so the record compared is the same one. SSF2's
-  reflection round trips make a sample cover many frames, so its launch is per sample, not per
-  frame; damage totals are unaffected because damage persists.
+  the launch it gave (distance per sample, angle 0 = right, counter-clockwise). each engine is
+  read through its own damage and position, so the record compared is the same one. an SSF2
+  sample covers many frames, so its launch is per sample, not per frame; damage totals are
+  unaffected because damage persists.
 - the link reports engine-side errors as `ERR:<exception>` (e.g. an unknown move name) instead
   of timing out silently.
 
-everything else is hscript. the engine already exposes the entire Fraymakers script API
-(`CState`, `HitboxStats`, `Assist`, `MatchModifier`, `Announcer`, …) plus live character
-access, so you write the script directly:
+everything else is hscript. the full Fraymakers script API (`CState`, `HitboxStats`, `Assist`,
+`MatchModifier`, `Announcer`, …) plus live character access is in scope, so you write the
+script directly:
 
 ```
 match.getCharacters()[0].getStateName()                  # current state
 match.getCharacters()[0].toState(CState.SPECIAL_NEUTRAL) # drive a move
-match.getCharacters()[0].damage._damage                  # read damage %
-match.getCharacters()[0].body.x                          # read position
+match.getCharacters()[0].getDamage()                     # read damage %
+match.getCharacters()[0].getX()                          # read position
 log("hi")                                                # write to the in-game console
 ```
 
@@ -139,14 +161,19 @@ reach) live in [`commands.hsx`](../commands.hsx): `match.getCharacters()`, `matc
 
 a match doesn't survive a reboot, so to drive several commands against the *same* match use
 `tools/runseq.sh <gap_seconds> "cmd1" "cmd2" …`. it boots once, fires the first command at
-engine-ready, paces the rest by `gap_seconds`, and shuts down cleanly at the end:
+engine-ready and shuts down cleanly at the end. pass a gap of `0` and pace on the engine
+instead: `awaitmatch` after `spawn`, `await` after a move, and the next line waits for them:
 
 ```
-./tools/runseq.sh 3 "spawn mario" \
+./tools/runseq.sh 0 "spawn mario" awaitmatch \
   "match.getCharacters()[0].getStateName()" \
-  "match.getCharacters()[0].toState(CState.SPECIAL_NEUTRAL)" \
-  "match.getCharacters()[0].body.x"
+  "match.getCharacters()[0].toState(CState.SPECIAL_NEUTRAL)" await \
+  "match.getCharacters()[0].getX()"
 ```
+
+for frame counts (`tick N`, `catch`, `record`/`trace`), hold the engine with `peptide session`
+and send lines with `peptide tell "<command>"`; there every command waits on the engine's own
+frames.
 
 ## the iteration loop (converted character → fix → re-test)
 
@@ -161,10 +188,10 @@ when a converted character misbehaves:
   --project "$PWD/characters/<id>/<id>.fraytools"
 
 # 3. drive it and observe
-FRAY_CHAR=<id> ./tools/runseq.sh 3 "spawn <id>" \
-  "match.getCharacters()[0].toState(CState.JAB)" \
-  "match.getCharacters()[0].toState(CState.SPECIAL_NEUTRAL)" \
-  "match.getCharacters()[0].body.x"
+FRAY_CHAR=<id> ./tools/runseq.sh 0 "spawn <id>" awaitmatch \
+  "match.getCharacters()[0].toState(CState.JAB)" await \
+  "match.getCharacters()[0].toState(CState.SPECIAL_NEUTRAL)" await \
+  "match.getCharacters()[0].getX()"
 ```
 
 **the #1 gotcha:** the published `.fra` in `custom/<id>/` only gets rebuilt by the publish
@@ -185,7 +212,7 @@ with no type field. to find what a `.ssf` actually is without converting it:
 ```
 
 it prints `file / id / kind / detail` per `.ssf`: **character** (declares a `characters[]`
-roster), **stage** (carries the boundary instances `deathBoundary`/`camBoundary`/`smashBallBoundary`),
+roster), **stage** (carries the stage's death, camera and smash-ball boundaries),
 or **other** (audio `bgm_*`, items, ui). this is the front end for stage porting -- it locates a
 stage's source DAT (e.g. battlefield = `DAT328.ssf`).
 
@@ -206,8 +233,8 @@ stage's source DAT (e.g. battlefield = `DAT328.ssf`).
 `DUMP_PARITY=1 ./build/release/peptide convert ../ssf2-ssfs/<id>.ssf` dumps the raw SSF2
 hitbox values; `tools/tests/parity_check.py <id>` diffs them against the generated
 `HitboxStats.hx` (damage/angle/knockback/hit-freeze) and reports hitbox frame-coverage. for
-move *momentum*, drive the move and sample `match.getCharacters()[0].body` / velocity over
-successive frames (use `seq` for frame-accurate input). see [`STATUS.md`](STATUS.md).
+move *momentum*, drive the move and `record` / `trace raw` its frames (use `seq` for
+frame-accurate input). see [`STATUS.md`](STATUS.md).
 
 ## the console TUI (for terminal debugging)
 
@@ -216,7 +243,7 @@ successive frames (use `seq` for frame-accurate input). see [`STATUS.md`](STATUS
 ./build/release/peptide tui    # boots Fraymakers + opens the terminal console
 ```
 
-`peptide tui` patches a throwaway copy of the engine, boots it, and opens a full-screen console
+`peptide tui` prepares a throwaway copy of the engine, boots it, and opens a full-screen console
 (ratatui). override the install path with `FRAY_DIR` if Steam isn't in the default location.
 type a command, press Enter, replies stream into the color-coded scrollback:
 
@@ -240,7 +267,7 @@ lives = 999   # stock count per player
 time  = 0     # match timer in seconds (0 = unlimited)
 ```
 
-it's read at patch time, so an edit takes effect next run with no rebuild. resolution order:
+it's read when the engine copy is prepared, so an edit takes effect next run with no rebuild. resolution order:
 `$PEPTIDE_MATCH_SETTINGS` → `match_settings.conf` next to the binary → the repo's copy →
 `./match_settings.conf` → the built-in default.
 
