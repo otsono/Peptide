@@ -73,6 +73,7 @@ mod manifest; // engine-symbol dependency table + doctor/preflight progress UI
 mod convert; // `peptide convert` — in-process SSF2 → Fraymakers conversion (folded-in converter)
 mod config; // persisted config (game paths, current char) + env-override resolvers
 mod platform; // cross-platform path discovery + publish-folder editing
+mod crash_log; // the app's log file, and what a crash or a failed start says
 mod engine_link; // headless TCP runtime (serve / send_once)
 mod fastboot; // single definition of the quick-boot autostart, shared by CLI + GUI
 mod session; // shared control-file tail loop for the CLI session loops (FM + SSF2)
@@ -136,14 +137,16 @@ fn main() -> anyhow::Result<()> {
     // not a mode word — so `peptide` with no args opens the UI.
     match args.get(1).map(|s| s.as_str()) {
         None | Some("ui") | Some("gui") => {
-            gui::launch()?; // graphical chat window (default)
+            crash_log::start();
+            if let Err(e) = gui::launch() { crash_log::fail_dialog(&format!("{e:#}")); return Err(e.into()); }
             return Ok(());
         }
         // a peptide:// link the system handed over (the marketplace's Install button): the app,
         // opened on what the link asks for
         Some(link) if link.starts_with(gui::LINK_SCHEME) => {
+            crash_log::start();
             gui::open_link_at_start(link);
-            gui::launch()?;
+            if let Err(e) = gui::launch() { crash_log::fail_dialog(&format!("{e:#}")); return Err(e.into()); }
             return Ok(());
         }
         Some("tui") => {
