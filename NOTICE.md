@@ -84,7 +84,21 @@ licence text to travel with redistributions. each licence text is reproduced in 
 that crate's published source repository; for a binary distribution, this `NOTICE.md` file
 together with the named source URLs satisfies the attribution requirement.
 
+## bundled templates and fetched references
+
+* **[Fraymakers character template](https://github.com/Fraymakers/character-template)**
+  (`vendor/character-template/`, imported at commit `b23f663`, see its `PROVENANCE.txt`).
+  only its scripts (`.hx`) and their `.meta` files are vendored. the template's code is MIT
+  licensed, Source Copyright (c) 2022 Team Fray. its creative elements (Fraynkie, visuals,
+  sounds) are CC BY-NC-SA 4.0 per its `CREDITS.txt` and aren't included here.
+* **[fraymakers-api-docs](https://github.com/shifterbit/fraymakers-api-docs)**, copyright
+  2025 shifterbit, MIT. the code editor's api completion and checks are built from it. it
+  isn't bundled: Peptide fetches it when the editor opens and keeps a copy in its own folder.
+
 ## asset and game data
+
+Peptide is an unofficial fan tool. it is not affiliated with or endorsed by McLeodGaming or
+Team Fray.
 
 original Super Smash Flash 2 character data, sprites, sounds, and costumes are © McLeodGaming.
 this tool is meant for personal mod development against assets the user already owns; no SSF2
@@ -116,22 +130,18 @@ anywhere), because it's copyrighted third-party material:
 these are all git-ignored (`*.ssf`, `*.swf`, `characters/`, `tools/**/node_modules`, the
 `docs/` scratch folder, etc.) and stay only on the user's machine.
 
-**engine internals -- kept out to respect Team Fray's wishes.** on top of the rule above
-(never publish their *material*), Team Fray has asked that the tracked docs not
-**explain how to decompile or patch** the Fraymakers engine binary, and not **name specific non-hscript engine classes, functions, or fields** or
-document the engine's internal symbol map (the named move-dispatch / telemetry / content-load
-functions, type/field layout, the `CState` integer values).
-to respect Team Fray's wishes, we haven't included that material in the tracked docs (please
-keep it that way); it lives only in the user's local, gitignored `docs/` scratch space for
-interoperability work. what's
-fine to document, and stays, is what Peptide does and how to work on it (the commands, the
-patcher architecture and workflow, resolve-by-name, the `doctor` preflight) plus the public
-hscript scripting API. this restriction is specific to the Fraymakers engine;
-the SSF2 / SWF / ABC *input*-format notes the converter relies on aren't affected. see
-[`AGENT_CONTEXT.md`](AGENT_CONTEXT.md) "engine-side knowledge is not in this repo".
+**engine internals -- kept out, for both games.** on top of the rule above (never publish
+their *material*), tracked files don't **explain how to decompile or patch** either engine
+and don't **name specific engine classes, functions, or fields** or document an engine's
+internal symbol map. Team Fray asked for this for Fraymakers, and the same goes for SSF2.
+that material lives only in the user's local, gitignored `docs/*.local.md` notes. what's
+fine to document is what Peptide does and how to work on it (the commands, resolve-by-name,
+the `doctor` preflight), the public Fraymakers hscript scripting API, and the SSF2 / SWF /
+ABC *input* format the converter reads. see [`AGENT_CONTEXT.md`](AGENT_CONTEXT.md)
+"engine-side knowledge is not in this repo".
 
 what this repo **may** contain: our own Rust/JS/docs, format descriptions and RE notes written
-in our own words, symbol *names* cited as facts for interop, and **illustrative** schema
+in our own words, the public scripting API, and **illustrative** schema
 examples we authored (e.g. the `.entity` JSON shapes in `AGENT_CONTEXT.md`), never copied from
 a specific copyrighted file. if you add RE notes, paraphrase, don't paste.
 
