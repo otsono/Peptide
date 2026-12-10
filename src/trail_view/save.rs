@@ -438,6 +438,27 @@ fn stage_non_entity_edit(fraytools: &Path, edit: &Value, staged: &mut BTreeMap<P
 /// several of those, in order; `{ entity, list, id, set }` sets fields of a layer, keyframe or
 /// symbol in an entity. nothing outside the project's scripts and entities is ever written.
 pub fn save(fraytools: &Path, edit: &Value) -> Result<String, String> {
+    let wrote = save_staged(fraytools, edit)?;
+    Ok(wrote)
+}
+
+/// the prefix of the error a save gives when a file it would write was changed on disk since the project was read
+pub const CHANGED_ON_DISK: &str = "changed on disk: ";
+
+/// a file changed by something else (FrayTools, a text editor) since the page read the project is not written over
+/// unasked: `since` is when the page read it (ms since 1970), and `force` writes regardless
+fn unchanged_since(edit: &Value, staged: &BTreeMap<PathBuf, (String, String)>) -> Result<(), String> {
+    if edit["force"].as_bool() == Some(true) { return Ok(()); }
+    let Some(since) = edit["since"].as_f64() else { return Ok(()) };
+    let changed: Vec<&str> = staged.iter().filter(|(path, _)| {
+        std::fs::metadata(path).and_then(|m| m.modified()).ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .is_some_and(|t| t.as_secs_f64() * 1000.0 > since)
+    }).map(|(_, (rel, _))| rel.as_str()).collect();
+    if changed.is_empty() { Ok(()) } else { Err(format!("{CHANGED_ON_DISK}{}", changed.join(", "))) }
+}
+
+fn save_staged(fraytools: &Path, edit: &Value) -> Result<String, String> {
     if let Some(batch) = edit["batch"].as_array() {
         let mut files: Vec<String> = Vec::new();
         let mut staged: BTreeMap<PathBuf, (String, String)> = BTreeMap::new();
@@ -459,17 +480,48 @@ pub fn save(fraytools: &Path, edit: &Value) -> Result<String, String> {
             if !files.contains(&rel) { files.push(rel); }
         }
         if files.is_empty() { return Err("nothing to save".into()); }
+        unchanged_since(edit, &staged)?;
         for (path, (_, text)) in &staged {
             crate::platform::write_atomic(path, text.as_bytes()).map_err(|e| format!("write {}: {e}", path.display()))?;
         }
         return Ok(files.join(", "));
     }
-    if let Some(stem) = edit["entity"].as_str() { return save_entity(fraytools, stem, &[edit]); }
+    if let Some(stem) = edit["entity"].as_str() {
+        let (path, rel, text) = prepare_entity(fraytools, stem, &[edit])?;
+        unchanged_since(edit, &BTreeMap::from([(path, (rel, text))]))?;
+        return save_entity(fraytools, stem, &[edit]);
+    }
     let mut staged = BTreeMap::new();
     let rel = stage_non_entity_edit(fraytools, edit, &mut staged)?;
+    unchanged_since(edit, &staged)?;
     for (path, (_, text)) in &staged {
         crate::platform::write_atomic(path, text.as_bytes()).map_err(|e| format!("write {}: {e}", path.display()))?;
     }
     Ok(rel)
+}
+
+#[cfg(test)]
+mod disk_change {
+    use super::*;
+
+    #[test]
+    fn a_file_changed_after_it_was_read_is_not_written_over_unasked() {
+        let dir = std::env::temp_dir().join(format!("peptide-disk-change-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("Script.hx");
+        std::fs::write(&path, "old").unwrap();
+        let staged = BTreeMap::from([(path.clone(), ("library/scripts/Script.hx".to_string(), "new".to_string()))]);
+        let ms = |t: std::time::SystemTime| t.duration_since(std::time::UNIX_EPOCH).unwrap().as_secs_f64() * 1000.0;
+        let written = ms(std::fs::metadata(&path).unwrap().modified().unwrap());
+        // read after it was last written: fine
+        assert!(unchanged_since(&serde_json::json!({ "since": written + 1000.0 }), &staged).is_ok());
+        // read before it was written: refused, naming the file
+        let e = unchanged_since(&serde_json::json!({ "since": written - 1000.0 }), &staged).unwrap_err();
+        assert_eq!(e, format!("{CHANGED_ON_DISK}library/scripts/Script.hx"));
+        // asked to write over it, or given no read time: fine
+        assert!(unchanged_since(&serde_json::json!({ "since": written - 1000.0, "force": true }), &staged).is_ok());
+        assert!(unchanged_since(&serde_json::json!({}), &staged).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
