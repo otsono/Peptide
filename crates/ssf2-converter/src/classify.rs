@@ -59,6 +59,20 @@ pub struct SsfClassification {
 /// rather than on the SWF root.
 const STAGE_MARKER_SUBSTR: &str = "boundary";
 
+/// Whether the file at `path` is a Super Smash Flash 2 package. it has to open as one (SSF2's
+/// archive, or a SWF) and its code has to carry SSF2's modding api: every package is built against
+/// it and has its classes compiled in, characters, stages and shared data alike, where a Flash
+/// file made for anything else has neither. the error says what the file is instead.
+pub fn check_package(path: &Path) -> std::result::Result<(), String> {
+    let raw = std::fs::read(path).map_err(|_| "it couldn't be read".to_string())?;
+    let not_flash = |_| "it isn't a Flash file".to_string();
+    let swf_data = ssf::decompress(&raw).map_err(not_flash)?;
+    let swf = swf_parser::parse(&swf_data).map_err(not_flash)?;
+    let api = swf.abc_blocks.iter().filter_map(|b| abc_parser::parse(b).ok())
+        .any(|abc| abc.classes.iter().any(|c| c.name == "SSF2API" || c.super_name == "SSF2Asset"));
+    if api { Ok(()) } else { Err("it's a Flash file, but not one made for SSF2".into()) }
+}
+
 /// Classify the `.ssf` at `path` (decompress + parse; read-only).
 pub fn classify_ssf(path: &Path) -> Result<SsfClassification> {
     let raw = std::fs::read(path).with_context(|| format!("read {}", path.display()))?;

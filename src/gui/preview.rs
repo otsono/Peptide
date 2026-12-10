@@ -261,7 +261,7 @@ pub(super) fn open_trail_view(proxy: &EventLoopProxy<Ev>) {
     if let Some(start) = resolved_project_dir() { d = d.set_directory(start); }
     let Some(path) = d.pick_file() else { return };
     if !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("fraytools")) {
-        let _ = proxy.send_event(Ev::Js(open_file_js(&path)));
+        ask_open(path, proxy.clone());
         return;
     }
     let js = match crate::trail_view::view_json(&path) {
