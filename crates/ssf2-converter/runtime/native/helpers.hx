@@ -370,6 +370,22 @@ function NAME(a) {
 	self.playAnimation(a);
 }
 
+// ---- play_start_fighter
+// a fighter's `play_start`: the first frame of animation `a`, one already on it staying there.
+// a jump into the animation one of this engine's movement states plays puts the fighter in that state
+// as well (a dash's clip running on into its run): the animation alone leaves it in the state it was
+// in, and that state's way out with it, so a run reached that way never stops
+function NAME(a) {
+	if (self.getAnimation() == a && self.getCurrentFrame() <= 2) return;
+	var s = switch (a) {
+		case "dash": CState.DASH; case "run": CState.RUN; case "run_turn": CState.RUN_TURN; case "skid": CState.SKID;
+		case "walk_in": CState.WALK_IN; case "walk_loop": CState.WALK_LOOP; case "walk_out": CState.WALK_OUT;
+		default: null;
+	};
+	if (s != null && !self.inState(s)) { self.toState(s, a); return; }
+	self.playAnimation(a);
+}
+
 // ---- landing_lag
 //: CONTINUE its listener that goes on from `continue`
 // its landing: on touching down, the attack goes on from `continue` (`on`), or the engine lands it

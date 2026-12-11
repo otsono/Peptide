@@ -1,0 +1,17 @@
+// members of the scripting api that the official templates use and the community reference does
+// not list yet, by class, in the reference's own notes format. added to the table wherever the
+// reference still lacks them, so a project made from a template checks clean. a row stops mattering
+// once the reference has the member.
+{
+  "Common": {
+    "instanceFunctions": {
+      "startJabComboCheck": "lets the attack button be mashed, as well as held, to go on to the next jab",
+      "playFrameIfTrue": ""
+    }
+  },
+  "SpecialAngle": {
+    "staticVariables": {
+      "AUTOLINK_STRONG": ""
+    }
+  }
+}

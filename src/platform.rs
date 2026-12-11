@@ -651,27 +651,22 @@ pub fn attach_parent_console() {
 /// game starts up, so a window the user brings forward later is theirs. A launch from Peptide's own
 /// window stays in front and does not call this.
 ///
-/// Uses LaunchServices (`lsappinfo`, `open`) and nothing that needs an automation permission: a
+/// Uses LaunchServices (`lsappinfo`) and AppKit, and nothing that needs an automation permission: a
 /// pending permission prompt freezes a booting engine.
 #[cfg(target_os = "macos")]
 pub fn keep_behind(pid: u32) {
     use std::process::Command;
     use std::time::{Duration, Instant};
-    fn front() -> Option<(u32, String)> {
+    fn front() -> Option<u32> {
         let asn = Command::new("lsappinfo").arg("front").output().ok()?;
         let asn = String::from_utf8_lossy(&asn.stdout).trim().to_string();
         if asn.is_empty() { return None }
-        let info = Command::new("lsappinfo").args(["info", "-only", "pid", "-only", "bundlepath", &asn]).output().ok()?;
+        let info = Command::new("lsappinfo").args(["info", "-only", "pid", &asn]).output().ok()?;
         let text = String::from_utf8_lossy(&info.stdout).to_string();
-        let pid = text.split("\"pid\"=").nth(1)?.split_whitespace().next()?.trim().parse().ok()?;
-        let path = text.split("\"LSBundlePath\"=\"").nth(1).and_then(|r| r.split('"').next()).unwrap_or("").to_string();
-        Some((pid, path))
+        text.split("\"pid\"=").nth(1)?.split_whitespace().next()?.trim().parse().ok()
     }
-    let Some((was_pid, was_path)) = front() else { return };
-    // only an app bundle is put back: `open` on a bare executable (this binary, when one of its own
-    // windows was in front) runs it in a new terminal window instead
-    let own = std::env::current_exe().ok().map(|p| p.display().to_string()).unwrap_or_default();
-    if was_pid == pid || !was_path.ends_with(".app") || was_path == own { return }
+    let Some(was_pid) = front() else { return };
+    if was_pid == pid { return }
     std::thread::spawn(move || {
         let start = Instant::now();
         let mut put_back: Option<Instant> = None;
@@ -679,9 +674,15 @@ pub fn keep_behind(pid: u32) {
         // then its match), so it is watched a little past the first time it is put back
         while start.elapsed() < Duration::from_secs(90) {
             if put_back.is_some_and(|t| t.elapsed() > Duration::from_secs(8)) { break }
-            if let Some((now, _)) = front() {
+            if let Some(now) = front() {
                 if now == pid {
-                    let _ = Command::new("open").arg(&was_path).status();
+                    // the running app itself, by its process: `open` on its bundle starts a second copy
+                    // of an app that was started without LaunchServices (a game a session started), and
+                    // that copy takes the first one's place
+                    #[allow(deprecated)]
+                    if let Some(app) = objc2_app_kit::NSRunningApplication::runningApplicationWithProcessIdentifier(was_pid as i32) {
+                        app.activateWithOptions(objc2_app_kit::NSApplicationActivationOptions::empty());
+                    }
                     put_back.get_or_insert(Instant::now());
                 }
             }
@@ -836,9 +837,9 @@ pub fn process_start_time(_pid: u32) -> Option<u64> { None }
 
 // ─── A game that ends with the process that started it ─────────────────────────────
 
-/// start `cmd` so the game it runs ends when this process does, crash included, where the system
-/// can do that: windows puts it in a job that ends with this process, linux has it signalled when
-/// its parent goes. macos has no such tie, so a game there outlives a crash of what started it.
+/// start `cmd` so the game it runs ends when this process does, crash included: windows puts it in
+/// a job that ends with this process, linux has it signalled when its parent goes, and macos, which
+/// has no such tie, has a small guard process watch the two and end the game when this one goes.
 pub fn spawn_tied(cmd: &mut std::process::Command) -> std::io::Result<std::process::Child> {
     #[cfg(target_os = "linux")]
     {
@@ -864,7 +865,48 @@ pub fn spawn_tied(cmd: &mut std::process::Command) -> std::io::Result<std::proce
     let child = cmd.spawn()?;
     #[cfg(windows)]
     end_with_this_process(&child);
+    #[cfg(target_os = "macos")]
+    guard_child(child.id());
     Ok(child)
+}
+
+/// the argument a guard process is started with (`peptide <GUARD_ARG> <starter pid> <game pid>`)
+pub const GUARD_ARG: &str = "__guard";
+
+/// a guard for the game just started: this program again, watching this process and the game
+#[cfg(target_os = "macos")]
+fn guard_child(game: u32) {
+    let Ok(exe) = std::env::current_exe() else { return };
+    let _ = std::process::Command::new(exe).arg(GUARD_ARG).arg(std::process::id().to_string()).arg(game.to_string())
+        .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn()
+        // (waited on, so a guard that has finished leaves nothing behind)
+        .map(|mut g| std::thread::spawn(move || { let _ = g.wait(); }));
+}
+
+/// the guard itself: it waits in the kernel until the starter or the game exits. the game going first
+/// ends the guard; the starter going first ends the game, asked to stop and, if it is still there
+/// two seconds on, made to
+#[cfg(target_os = "macos")]
+pub fn guard(starter: u32, game: u32) {
+    // SAFETY: kqueue and kevent over plain structs this function owns; the pids are only watched and signalled.
+    unsafe {
+        let kq = libc::kqueue();
+        if kq < 0 { return; }
+        let watch = |pid: u32| libc::kevent { ident: pid as usize, filter: libc::EVFILT_PROC, flags: libc::EV_ADD | libc::EV_ONESHOT,
+            fflags: libc::NOTE_EXIT, data: 0, udata: std::ptr::null_mut() };
+        let changes = [watch(starter), watch(game)];
+        // (a pid already gone cannot be watched: that one has ended, which is the answer)
+        let mut out: [libc::kevent; 2] = std::mem::zeroed();
+        let n = libc::kevent(kq, changes.as_ptr(), 2, out.as_mut_ptr(), 2, std::ptr::null());
+        let ended = |pid: u32| (0..n.max(0) as usize).any(|i| out[i].ident == pid as usize && (out[i].flags & libc::EV_ERROR == 0 || out[i].data == libc::ESRCH as isize));
+        if n < 0 || ended(game) || !ended(starter) { libc::close(kq); return; }
+        libc::kill(game as libc::pid_t, libc::SIGTERM);
+        let grace = libc::timespec { tv_sec: 2, tv_nsec: 0 };
+        let again = [watch(game)];
+        let gone = libc::kevent(kq, again.as_ptr(), 1, out.as_mut_ptr(), 1, &grace);
+        if gone == 0 { libc::kill(game as libc::pid_t, libc::SIGKILL); }
+        libc::close(kq);
+    }
 }
 
 /// the child put in a job that is ended when the last handle to it closes: this process holds

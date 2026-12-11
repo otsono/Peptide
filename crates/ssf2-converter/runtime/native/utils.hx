@@ -250,11 +250,12 @@ function colorFilters(t, o) {
 	colorFiltersOn.get().set(key, on);
 }
 
-// ---- declaredOf
+// ---- getMetadataSafely
 // what another object declares (`getItemStat`, `getEnemyStat`, `getProjectileStat` on it): its
-// stats' metadata, which holds its declaration (read by the stat's own name: `declaredOf(o).damage`).
-// a disposed object still reads its own; an object that declares nothing (a stock fighter) reads null
-function declaredOf(o) {
+// stats' metadata, which holds its declaration, read by the stat's own name
+// (`getMetadataSafely(o).damage`). a disposed object still reads its own; a missing object, or one
+// that declares nothing (a stock fighter), reads an empty one, so each of its stats reads null
+function getMetadataSafely(o) {
 	var d = o == null ? null : o.getGameObjectStatsMetadata();
 	return d == null ? {} : d;
 }
@@ -332,7 +333,7 @@ function boundsOf(a) {
 // fired or made under, and the fighter whose it is
 function exportedStats(o) {
 	if (o == null || o.exports == null) return null;
-	var name = o.exports.__itemName != null ? o.exports.__itemName : declaredOf(o).linkage_id;
+	var name = o.exports.__itemName != null ? o.exports.__itemName : getMetadataSafely(o).linkage_id;
 	return { linkage_id: name, name: o.exports.__shotName, nme: o.exports.__itemName, chr: o.getOwner() };
 }
 
@@ -1469,7 +1470,6 @@ function clipStep(r, d) {
 	if (r == null || r.totalFrames == null) return;
 	clipGo(r, r.currentFrame + d, true);
 }
-function clipPlay(r, on) { if (r != null) r.playing = on; }
 
 // ---- clipAdd
 // a clip put in another (its code's `addChild`), and taken out
@@ -1981,21 +1981,10 @@ function standings(win) {
 	return out;
 }
 
-// ---- otherTimer
-// a timer of another object's, kept by the function it runs so its code can take it off by that
-// function (`removeTimer`), where this engine takes one off by its id
-function otherTimer(o, n, t, h) {
-	if (o == null) return null;
-	var id = o.addTimer(n, t, h, { persistent: true });
-	if (match.globals.__timers == null) match.globals.__timers = [];
-	match.globals.__timers.push({ o: o, h: h, id: id });
-	return id;
-}
-function otherUntimer(o, h) {
-	var ts = match.globals.__timers;
-	if (ts == null || o == null) return;
-	for (t in ts.copy()) if (t.o == o && t.h == h) { if (!o.isDisposed()) o.removeTimer(t.id); ts.remove(t); }
-}
+// ---- otherTimers
+// the timers this object put on other objects: each object, the id it gave and the name of the
+// function it runs, as its code takes one off by that function where this engine takes one off by id
+var otherTimers = self.makeObject([]);
 
 // ---- screenClip
 //: needs clipRecord clipRun clipAdd
@@ -2090,19 +2079,6 @@ function screenUpkeep() {
 			sp.currentFrame = Std.int((f - a[1]) * sp.totalFrames / a[2]) + 1;
 		}
 	}
-}
-
-// ---- hitBoxMeta
-// what the box an event's hit was made with declares of the source's that this engine has no stat
-// for: its attacker's animation's metadata, by the box's number (`boxes`); none reads as nothing
-function hitBoxMeta(e) {
-	var f = e == null || e.data == null ? null : e.data.foe;
-	var hb = e == null || e.data == null ? null : e.data.hitboxStats;
-	if (f == null || hb == null || f.isDisposed()) return { none: true };
-	var m = f.getAnimationStatsMetadata();
-	var b = m == null ? null : m.boxes;
-	if (b == null || hb.index == null || hb.index < 0 || hb.index >= b.length || b[hb.index] == null) return { none: true };
-	return b[hb.index];
 }
 
 // ---- projPart
@@ -2386,13 +2362,13 @@ function ejectFoes(c) {
 }
 
 // ---- costumeOfName
-//: needs declaredOf
+//: needs getMetadataSafely
 // a costume's colours by the fighter's name (`getCostumeData(name, team, costume)`): those the
 // fighter of that name in the match is drawn in, its costume shader's map as the source's palette
 // record (`colors`, `replacements`); none in the match, nothing
 function costumeOfName(name, ?team, ?costume) {
 	for (c in match.getCharacters()) {
-		if (c == null || declaredOf(c).statsName != name) continue;
+		if (c == null || getMetadataSafely(c).statsName != name) continue;
 		var sh = c.getCostumeShader();
 		var m = sh == null ? null : sh.paletteMap;
 		if (m == null) return null;

@@ -352,7 +352,7 @@
     { const x=$("trail-export"); if(x) x.title=data.native==="ssf2"?"Save, then build the .ssf package into the project's export folder":"Save, then build the package into its publish folders"; }      // (Live starts in the game the project is native to)
     TRAIL.home=trailHomeOf(data); recentAdd(data.path); tintFrom(data.path); setTimeout(()=>{ homeDraw(); trailEmptyDraw(); appTitle(); dropWantNow(); }, 0); if(!keep){ TRAIL.entityOpen=null; TRAIL.fileSel=null; TRAIL.docs={}; ED.statAsked={}; } if(data.projectFile&&data.projectText!=null) TRAIL.docs[data.projectFile]=data.projectText; if(data.manifestText!=null) TRAIL.docs["library/manifest.json"]=data.manifestText; TRAIL.docs["peptide.json"]=data.peptideText!=null?data.peptideText:"{}";
     if(keep) TRAIL.also.forEach(a=>{ const p=a.split("::"); if(p.length===2&&p[0]===TRAIL.home&&!data.moves[p[1]]&&data.moves[a]) data.moves[p[1]]=data.moves[a]; });
-    if(!keep){ TRAIL.anim=null; TRAIL.also=[]; TRAIL.frame=1; } else if(TRAIL.anim&&!data.moves[TRAIL.anim]) TRAIL.anim=null;
+    if(!keep){ TRAIL.anim=null; TRAIL.also=[]; TRAIL.seq=[]; TRAIL.frame=1; } else if(TRAIL.anim&&!data.moves[TRAIL.anim]) TRAIL.anim=null;
     TRAIL.data=data; TRAIL.imgs={}; TRAIL.sims={}; TRAIL.js={}; TRAIL.tints=null; edShapesTake(shapes0);
     trailSegs();
     pending0.forEach(a=>{ if(data.moves[a.move]) trailPutAdded(a.text); });
@@ -391,15 +391,23 @@
   function trailFillPickers(){ trailTree(); trailLibrary(); }
   // the library: every animation of the fighter, the ones with trails counted. one click opens it
   // the fighter's own entity: the one the listed trails' animations are in (its animations go by their plain names)
-  function trailHomeOf(d){ const e=(d.entries||[])[0], m=e&&d.moves[e.move]; if(m&&m.entity) return m.entity; const c=(d.entities||[]).find(x=>x.kind==="CHARACTER")||(d.entities||[])[0]; return c?c.file:null; }
+  function trailHomeOf(d){ const e=(d.entries||[])[0], m=e&&d.moves[e.move]; if(m&&m.entity) return m.entity;
+    // (else the fighter, else the entity of the kind the manifest's content is first declared as, a stage's own before its menu art, else the first)
+    let first=null; try{ const c=(JSON.parse(d.manifestText||"null")||{}).content; first=c&&c[0]&&String(c[0].type||"").toUpperCase(); }catch(x){}
+    const ents=d.entities||[], c=ents.find(x=>x.kind==="CHARACTER")||(first&&ents.find(x=>x.kind===first))||ents.find(x=>x.kind)||ents[0]; return c?c.file:null; }
   // the library: the project's files as they are on disk, folders folded. an entity opens as its animations
   // (below); a script opens in the code editor; a picture or a sound shows on the right
   function trailTree(){
+    // (the row that had the keyboard keeps it through the redraw)
+    const box=$("trail-tree"), a=document.activeElement, key=box&&a&&box.contains(a)&&a.dataset&&(a.dataset.sec||a.dataset.path); trailTreeDraw();
+    const n=key&&[...box.querySelectorAll(".tv-node")].find(x=>(x.dataset.sec||x.dataset.path)===key); if(n) n.focus({ preventScroll:true });
+  }
+  function trailTreeDraw(){
     const d=TRAIL.data, box=$("trail-tree"); if(!d||!box) return; const want=($("trail-lib-find").value||"").trim().toLowerCase(), files=d.files||[];
     const esc=t=>trailEsc(t).replace(/"/g,"&quot;"), open=TRAIL.entityOpen||TRAIL.home;
     const file=(f, depth, label, extra)=>{ const name=f.path.split("/").pop(), on=f.kind==="entity"?edEntKey(f.path)===open:TRAIL.fileSel===f.path, bad=f.kind==="entity"&&(edEntOf(f.path)||{}).broken;
       return "<button class='tv-node tv-file"+(on?" on":"")+(bad?" tv-broken":"")+"'"+" style='padding-left:"+(6+depth*14)+"px;' data-path=\""+esc(f.path)+"\" data-kind='"+f.kind+"' onclick='trailOpenFile(this.dataset.path, this.dataset.kind)' title=\""+esc(bad?f.path+": "+bad:f.path)+"\">"+TRAIL_ICONS[f.kind]+"<span class='nm'>"+trailEsc(label||name)+"</span>"+(extra||"")+"</button>"; };
-    if(want){ const hits=files.filter(f=>f.path.toLowerCase().indexOf(want)>=0); box.innerHTML=hits.slice(0,200).map(f=>file(f,0)).join("")+(hits.length>200?"<div class='tv-sub' style='margin:4px 8px;'>"+(hits.length-200)+" more</div>":"")||"<div class='tv-sub' style='margin:4px 8px;'>no file by that name</div>"; return; }
+    if(want){ const hits=files.filter(f=>f.path.toLowerCase().indexOf(want)>=0); box.innerHTML=hits.map(f=>file(f,0)).join("")||"<div class='tv-sub' style='margin:4px 8px;'>no file by that name</div>"; return; }
     if(!TRAIL.treeDisk){ const was=box.scrollTop; box.innerHTML=libByKind(d, file, esc); box.scrollTop=was; return; }
     // folders from the paths
     const root={ dirs:{}, files:[] }; files.forEach(f=>{ const parts=f.path.split("/"); let at=root; parts.slice(0,-1).forEach(p=>{ at=at.dirs[p]||(at.dirs[p]={ dirs:{}, files:[] }); }); at.files.push(f); });
@@ -408,20 +416,41 @@
       Object.keys(node.dirs).sort().forEach(k=>{ const p=path?path+"/"+k:k, isOpen=!!TRAIL.tree[p];
         const pics=libPics(node.dirs[k]); h+="<button class='tv-node tv-folder' style='padding-left:"+(6+depth*14)+"px;' data-path=\""+esc(p)+"\" onclick='trailFold(this.dataset.path)'"+libClipTip(pics)+">"+TRAIL_ICONS[isOpen?"down":"right"]+(pics>1?TRAIL_ICONS.clip:"")+"<span class='nm'>"+trailEsc(k)+"</span></button>";
         if(isOpen) h+=walk(node.dirs[k], p, depth+1); });
-      h+=node.files.slice(0,300).map(f=>file(f, depth)).join("")+(node.files.length>300?"<div class='tv-sub' style='margin:2px 0 4px "+(22+depth*14)+"px;'>"+(node.files.length-300)+" more: use Find</div>":"");
+      h+=node.files.map(f=>file(f, depth)).join("");
       return h; };
     const was=box.scrollTop; box.innerHTML=walk(root, "", 0); box.scrollTop=was;
   }
+  // the library by keyboard: up and down move between rows, right opens a folder (or steps into it), left closes it (or
+  // steps out to the folder it is in), return or space opens the row as a click does
+  function libDepth(n){ const p=parseFloat(n.style.paddingLeft); return isNaN(p)?0:Math.round((p-6)/14); }
+  function libFold(n, open){
+    if(n.dataset.clip){ if(open) libClipOpen(n); return; }
+    const ent=n.querySelector(".tv-fold[onclick]"); TRAIL.tree[n.dataset.sec||(ent?"§e:"+edEntKey(n.dataset.path):n.dataset.path)]=open; trailTree();
+  }
+  document.addEventListener("pointerdown", e=>{ const n=e.target.closest&&e.target.closest("#trail-tree .tv-node"); if(n) n.focus({ preventScroll:true }); }, true);
+  document.addEventListener("keydown", e=>{
+    const n=e.target.closest&&e.target.closest("#trail-tree .tv-node"); if(!n||e.metaKey||e.ctrlKey||e.altKey) return;
+    const rows=[...$("trail-tree").querySelectorAll(".tv-node")], i=rows.indexOf(n), d=libDepth(n), next=rows[i+1], kids=!!next&&libDepth(next)>d, k=e.key;
+    const folder=n.classList.contains("tv-folder")||!!n.querySelector(".tv-fold[onclick]"), go=r=>{ if(r){ r.focus({ preventScroll:true }); r.scrollIntoView({ block:"nearest" }); } };
+    if(k==="ArrowDown") go(rows[i+1]); else if(k==="ArrowUp") go(rows[i-1]); else if(k==="Home") go(rows[0]); else if(k==="End") go(rows[rows.length-1]);
+    else if(k==="ArrowRight"){ if(kids) go(next); else if(folder) libFold(n, true); }
+    else if(k==="ArrowLeft"){ if(folder&&kids) libFold(n, false); else go(rows.slice(0, i).reverse().find(r=>libDepth(r)<d)); }
+    else if(k==="Enter"||k===" ") n.click();
+    else return;
+    e.preventDefault(); e.stopPropagation();
+  });
   // the left column's tabs. which are open and which one shows is kept for next time
   // ── THE EDITOR'S PANELS. each sits in a zone at an edge of the stage (left, right, bottom), or floats in a window
   // of its own. a title bar drags a panel: onto one of the lines that light up to dock it there, anywhere else to
   // float it. the edges between things drag to resize. where everything is, and how big, is kept for next time
+  const DK_STAGE_KEEP=240;      // (the least of the stage the side columns leave)
   const DK = { panes:{ library:"Library", animations:"Animations", timeline:"Timeline", props:"Properties", script:"Script", console:"Console", palette:"Palette" }, zones:["left","right","bottom"], els:{}, st:null, drag:null, top:20 };
-  function dkDefault(){ return { zones:{ left:["library"], right:["props","palette","script","console"], bottom:["timeline"] }, stacks:{ library:["library", "animations"] }, size:{ left:272, right:400, bottom:300 }, w:{}, float:{}, hidden:{ script:true, console:true, palette:true }, last:{}, tuck:{} }; }
+  // (v: a layout kept from before the panels' defaults last changed is put back to them once)
+  function dkDefault(){ return { v:2, zones:{ left:["library"], right:["script","palette"], bottom:["timeline"] }, stacks:{ library:["library", "animations"], script:["script", "props", "console"] }, size:{ left:272, right:600, bottom:300 }, w:{}, float:{}, hidden:{ palette:true }, last:{}, tuck:{} }; }
   function dkState(){
     if(DK.st) return DK.st; DK.st=dkDefault();
-    try{ const kept=JSON.parse(prefGet("peptide.editor.dock")||"null"); if(kept&&kept.zones&&kept.size) DK.st=kept; }catch(x){}
-    const s=DK.st, seen={}, first=dkDefault(); s.float=s.float||{}; s.hidden=s.hidden||{}; if(!PEER.pane) s.hidden.console=true;      // (the console comes up when something is wrong, never by itself at start)
+    try{ const kept=JSON.parse(prefGet("peptide.editor.dock")||"null"); if(kept&&kept.zones&&kept.size&&kept.v===DK.st.v) DK.st=kept; }catch(x){}
+    const s=DK.st, seen={}, first=dkDefault(); s.float=s.float||{}; s.hidden=s.hidden||{};
     s.w=s.w||{}; s.last=s.last||{}; s.stacks=s.stacks||{}; s.tuck=s.tuck||{};
     // (every panel is somewhere, once: in a column, in a window, or behind the front one of a stack)
     const behind={}; Object.keys(s.stacks).forEach(f=>(s.stacks[f]||[]).forEach(id=>{ if(id!==f) behind[id]=1; }));
@@ -582,7 +611,7 @@
     const had=document.activeElement, hadIn=had&&had.closest&&had.closest(".dk-pane")?{ el:had, a:had.selectionStart, b:had.selectionEnd, top:had.scrollTop, left:had.scrollLeft }:null;
     // a narrow window: the side columns give way (each in proportion, never under 120) so the stage keeps some room;
     // their sizes as set are kept for when there is room again, until one is resized (see dkDown)
-    const on=z=>s.zones[z].some(id=>!s.hidden[id]), keep=360, cap=v=>Math.min(Math.max(160, R.width*0.7), v), sides=(on("left")?cap(s.size.left):0)+(on("right")?cap(s.size.right):0), give=sides>0?Math.min(1, Math.max(0, R.width-keep)/sides):1;
+    const on=z=>s.zones[z].some(id=>!s.hidden[id]), keep=DK_STAGE_KEEP, cap=v=>Math.min(Math.max(160, R.width*0.7), v), sides=(on("left")?cap(s.size.left):0)+(on("right")?cap(s.size.right):0), give=sides>0?Math.min(1, Math.max(0, R.width-keep)/sides):1;
     const bottomGive=on("bottom")&&s.size.bottom>0?Math.min(1, Math.max(0, R.height-200)/s.size.bottom):1;
     DK.zones.forEach(z=>{
       const zone=$("dk-"+z), shown=s.zones[z].filter(id=>!s.hidden[id]&&id!==DK.carry), across=z==="bottom", most=Math.max(160, (across?R.height:R.width)*0.7);
@@ -675,7 +704,10 @@
     if(PH.laid) return; const sig=phSelSig(); if(sig===PH.inspSig) return; PH.inspSig=sig;
     const want=!!sig&&sig!==PH.shutSig; if(want!==PH.insp){ PH.insp=want; requestAnimationFrame(()=>dkLay()); }
   }
-  function edBack(){ if(dkCompactMode()&&!phListing()){ dkCompactOpen("animations"); return; } screenGo("home"); }
+  function edBack(){ if(dkCompactMode()&&!phListing()){ dkCompactOpen("animations"); return; }
+    // (a picture or sound open, or another entity than the project's own: back to the project's own entity first)
+    if(TRAIL.data&&(TRAIL.view||(TRAIL.entityOpen&&TRAIL.entityOpen!==TRAIL.home))){ fileClose(); TRAIL.entityOpen=null; TRAIL.fileSel=null; TRAIL.libShown=null; if(TRAIL.home){ edOpenLast(TRAIL.home); ED.sel={ kind:"entity", file:TRAIL.home }; } trailTree(); trailLibrary(); trailVars(); trailLanes(); return; }
+    screenGo("home"); }
   // the project's animations and files, the whole screen: back to home, or on to the animation open
   function phList(on){
     let host=$("ph-list");
@@ -1078,7 +1110,7 @@
   // (a panel moved from one place in the page to another keeps where each of its lists was scrolled to)
   function dkMoveKeep(el, move){ const kept=Array.from(el.querySelectorAll("*")).filter(n=>n.scrollTop||n.scrollLeft).map(n=>[n, n.scrollTop, n.scrollLeft]); move(); kept.forEach(k=>{ k[0].scrollTop=k[1]; k[0].scrollLeft=k[2]; }); }
   // (what sizes itself to its panel; and Live's picture follows the stage on the same step, not on its half-second check)
-  function dkDrawn(){ if(DK.recenter&&TRAIL.data&&trailNow()){ DK.recenter=false; DK.reOrigin=performance.now(); TRAIL.originWant=true; TRAIL.panX=TRAIL.panY=0; zoomSet("stage", 100); }      // (once the panels are where the new layout puts them)
+  function dkDrawn(){ { const lc=document.querySelector(".stage-load-card.over"); if(lc) liveLoadPlace(); } if(DK.recenter&&TRAIL.data&&trailNow()){ DK.recenter=false; DK.reOrigin=performance.now(); TRAIL.originWant=true; TRAIL.panX=TRAIL.panY=0; zoomSet("stage", 100); }      // (once the panels are where the new layout puts them)
     if(TRAIL.data){ trailStage(); if(TRAIL.tiles) trailDraw(); } if(TRAIL.liveOn&&GAMEVIEW.can) gameViewSync(); }   // (what sizes itself to its panel)
   function dkOpen(id){ if(dkAway("dkOpen", arguments)) return; if(id==="console"&&PANEMAX.id&&PANEMAX.id!=="console"){ paneMax("console", true); return; } if(dkCompactMode()){ dkCompactOpen(id); return; } DK.morph=true; const s=dkState(); delete s.hidden[id];
     // (back where it was: behind the panel it was a tab with if that is out, in its column otherwise)
@@ -1103,7 +1135,7 @@
   function dkPanelItems(){ return [{ title:"Panels" }].concat(Object.keys(DK.panes).map(id=>({ label:DK.panes[id], on:!dkState().hidden[id], act:()=>dkToggle(id) })), [{ label:"Reset Panels", act:()=>dkReset() }]); }
   function dkTold(){ if(PEER.pane) return; const s=dkState(); ipcSend("@@trail:panels:"+JSON.stringify(Object.keys(DK.panes).map(id=>({ id:id, name:DK.panes[id], on:!s.hidden[id] })))); }   // (the app's own View menu shows the same ticks)
   window.dkMenu = function(id){ if(id==="undo"||id==="redo") histKey(id==="redo"); else if(id==="save"||id==="export") appAct(id); else if(id==="open") appGuard(()=>ipcSend("@@trail:open")); else if(id==="new") homeNew(); else if(id==="publish"){ if(TRAIL.data) appGuard(()=>runPack(TRAIL.data.path)); } else if(id==="reload"){ if(TRAIL.data) appGuard(trailReload); } else if(id==="project") projOpen(); else if(id==="setup") openSetupModal(); else if(id==="injections") openInjectionsModal(); else if(id==="reset") dkReset(); else if(DK.panes[id]){ showScreen("trail"); dkToggle(id); } };
-  function dkReset(){ if(dkAway("dkReset", arguments)) return; DK.morph=true; DK.st=dkDefault(); DK.st.hidden={ console:true, palette:true }; dkLay(); trailCodeFill(); dkTold(); if(TRAIL.data) trailDraw(); }
+  function dkReset(){ if(dkAway("dkReset", arguments)) return; DK.morph=true; DK.st=dkDefault(); dkLay(); trailCodeFill(); dkTold(); if(TRAIL.data) trailDraw(); }
   function dkTake(id){ const s=dkState(); DK.zones.forEach(z=>{ const i=s.zones[z].indexOf(id); if(i>=0){ s.last[id]={ zone:z, at:i }; s.zones[z].splice(i, 1); } }); }
   function dkFloat(id, x, y){       // out into a window of its own, at (x, y) or over the middle of the stage
     if(dkAway("dkFloat", arguments)) return; DK.morph=true; const os=!!(window.ipc&&window.ipc.postMessage)&&!window.__NO_PANE_WINDOWS__&&dkTabs(id).length<2;      // (a real window where the app can make one; inside this one otherwise)
@@ -1137,7 +1169,7 @@
   function dkDown(e){
     if(e.button!==0) return; const t=e.target; if(!t.closest) return; const pane=t.closest(".dk-pane"), id=pane&&pane.dataset.pane, s=dkState();
     if(pane&&s.float[id]&&(s.float[id].z||0)<DK.top){ s.float[id].z=++DK.top; pane.style.zIndex=s.float[id].z; dkKeep(); }      // (a window clicked comes to the front)
-    const btn=t.closest(".dk-b"); if(btn&&pane){ e.preventDefault(); if(btn.dataset.act==="shut") dkShut(btn.dataset.tab||id); else if(s.float[id]) dkDock(id); else dkFloat(id); return; }
+    const btn=t.closest(".dk-b"); if(btn&&pane){ e.preventDefault(); if(btn.dataset.act==="shut") dkShut(btn.dataset.tab||id); else if(btn.dataset.act==="max") paneMax(id, PANEMAX.id!==id); else if(s.float[id]) dkDock(id); else dkFloat(id); return; }
     const split=t.closest(".dk-split"), grip=t.closest(".dk-rs"), bar=t.closest(".dk-bar");
     if(split){ e.preventDefault(); const z=split.dataset.split;
       if(z&&dkCompactMode()){ const R=$("dk-root").getBoundingClientRect(), r=$("dk-"+z).getBoundingClientRect(), tall=z==="bottom"&&dkCompactMode()==="tall";
@@ -1147,8 +1179,9 @@
         // (a narrow window draws the columns narrower than set: what is drawn becomes what is set, so the edge moves from where
         // it is, and the drag stops where the stage would run out of room, so the other column never gives way for it)
         DK.zones.forEach(q=>{ const v=drawn(q); if(v>0) s.size[q]=v; });
-        const other=z==="left"?"right":z==="right"?"left":null, max=z==="bottom"?R.height-200:R.width-360-(other?drawn(other):0);
-        DK.drag={ kind:"edge", zone:z, x:e.clientX, y:e.clientY, from:s.size[z], max:Math.max(s.size[z], max), el:split }; }
+        // (past that, the other column gives way down to its least, then the drag stops)
+        const other=z==="left"?"right":z==="right"?"left":null, ow=other?drawn(other):0, max=z==="bottom"?R.height-200:R.width-DK_STAGE_KEEP-(ow>0?Math.min(ow, 140):0);
+        DK.drag={ kind:"edge", zone:z, x:e.clientX, y:e.clientY, from:s.size[z], max:Math.max(s.size[z], max), el:split, other:ow>0?other:null, otherFrom:ow, room:R.width-DK_STAGE_KEEP }; }
       else { const zone=split.parentNode, across=zone.id==="dk-bottom", ids=Array.from(zone.children).filter(c=>c.classList.contains("dk-pane")).map(c=>c.dataset.pane);
         ids.forEach(p=>{ const r=DK.els[p].getBoundingClientRect(); s.w[p]=Math.max(1, across?r.width:r.height); });
         DK.drag={ kind:"between", a:split.dataset.a, b:split.dataset.b, across:across, x:e.clientX, y:e.clientY, wa:s.w[split.dataset.a], wb:s.w[split.dataset.b], el:split }; }
@@ -1170,7 +1203,8 @@
   function dkSized(){ DK.sizeRaf=0; const g=DK.drag; if(g&&g.ex!==undefined) dkMoved(g, { clientX:g.ex, clientY:g.ey }); }
   function dkMoved(g, e){
     const s=dkState(), dx=e.clientX-g.x, dy=e.clientY-g.y;
-    if(g.kind==="edge"){ (g.store?(s.csize=s.csize||{}):s.size)[g.zone]=Math.min(g.max, g.from+(g.zone==="left"?dx:g.zone==="right"?-dx:-dy)); dkLay(); return; }
+    if(g.kind==="edge"){ const v=Math.min(g.max, g.from+(g.zone==="left"?dx:g.zone==="right"?-dx:-dy)); (g.store?(s.csize=s.csize||{}):s.size)[g.zone]=v;
+      if(g.other&&!g.store) s.size[g.other]=Math.max(Math.min(140, g.otherFrom), Math.min(g.otherFrom, g.room-v)); dkLay(); return; }
     if(g.kind==="between"){ const d=g.across?dx:dy, a=Math.max(70, g.wa+d), b=Math.max(70, g.wb-d); if(a+b<=g.wa+g.wb+1){ s.w[g.a]=a; s.w[g.b]=b; DK.els[g.a].style.flex=a+" 1 0px"; DK.els[g.b].style.flex=b+" 1 0px"; dkDrawn(); } return; }
     if(g.kind==="size"){ const f=s.float[g.id], o=g.from;
       if(g.how.indexOf("e")>=0) f.w=o.w+dx; if(g.how.indexOf("s")>=0) f.h=o.h+dy; if(g.how.indexOf("w")>=0){ const w=Math.max(240, o.w-dx); f.x=o.x+o.w-w; f.w=w; }
@@ -1532,7 +1566,9 @@ void main(){
     const jn=g.join&&!g.join.closing?g.join:null;
     if(sl.mode==="carry"&&jn&&jn.el.isConnected){ const b=jn.el.getBoundingClientRect(), open=jn.f.cur;
       // (drawn up under the tab opening for it, and flattened a little against the bar)
-      tx+=(b.left+b.width/2-(tx+tw/2))*.35*open; ty+=(b.bottom+10-ty)*.3*open; th*=1-.08*open; }
+      tx+=(b.left+b.width/2-(tx+tw/2))*.35*open; ty+=(b.bottom+10-ty)*.3*open; th*=1-.08*open;
+      // (and kept under the bar, so the tabs it joins stay in sight)
+      { const below=jn.bar.getBoundingClientRect().bottom+6; if(ty<below) ty+=(below-ty)*Math.min(1, open*1.5); } }
     if(sl.mode==="carry"){ tx=Math.max(6, Math.min(window.innerWidth-tw-6, tx)); ty=Math.max(6, Math.min(window.innerHeight-th-6, ty)); }
     if(sl.mode==="land"){ const b=sl.to(); if(b){ tx=b.left; ty=b.top; tw=b.width; th=b.height; tr=sl.toTab?7:12; if(b.width>40&&!sl.toTab){ sl.pw=b.width; sl.ph=b.height; } } }
     const drop=lqDropStep(sl, tx, ty, tw, th, tr, dt, still, sl.mode==="land"?17:34, sl.mode==="land"?17:20), dw=drop.w, dh=drop.h;

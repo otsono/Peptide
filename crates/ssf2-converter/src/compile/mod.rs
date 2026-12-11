@@ -9,10 +9,10 @@
 
 pub mod attack_stats;
 pub mod projectile_stats;
-pub mod autolink;
 pub mod engine_anims;
 pub mod events;
 pub mod native;
+pub mod prune;
 pub mod runtime;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -143,9 +143,6 @@ pub struct ClipJumps {
     pub anims: Vec<String>,
     /// label -> (the animation that shows it, whether it is that animation's first frame)
     pub labels: BTreeMap<String, (String, bool)>,
-    /// the code its calls that turn the source's autolink on and off become, over `{fm}` (the
-    /// fighter's engine handle), when the conversion made the autolink the engine's own
-    pub autolink: Option<(String, String)>,
     /// the stats the attack the clip shows declares (one every attack it shows agrees on), for a
     /// write its code makes to read alongside its own
     pub declared: BTreeMap<String, f64>,

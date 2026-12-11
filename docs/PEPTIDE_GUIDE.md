@@ -96,6 +96,8 @@ script API. run `peptide help` for the live list (it also lists every CLI mode).
 | `exit` [`quit`, `stop`, `x`] | cleanly shut the engine down |
 | `help` [`h`, `?`] | list the commands, the hscript model and the CLI modes (sends nothing) |
 
+controls for `hold` / `seq`: `up` `down` `left` `right` `attack` `special` `jump` `shield` `grab` `taunt` `dash` `shorthop` `strong`. a smash is `right+strong` (held with `attack` to charge: `hold right+strong+attack`); `right+attack` is a tilt on Fraymakers, which reads a smash off a flicked stick, and `strong` is `attack` on SSF2.
+
 the roster is comma-separated and accepted everywhere a character is (the `spawn` command,
 `--char a,b,c,d`, and the `FRAY_ROSTER` env / config `roster` for a fast boot). 1-4 players work on
 **both** Fraymakers and SSF2; each live fighter binds to `p0`/`p1`/`p2`/`p3` for driving (e.g.
