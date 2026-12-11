@@ -1469,7 +1469,6 @@ function clipStep(r, d) {
 	if (r == null || r.totalFrames == null) return;
 	clipGo(r, r.currentFrame + d, true);
 }
-function clipPlay(r, on) { if (r != null) r.playing = on; }
 
 // ---- clipAdd
 // a clip put in another (its code's `addChild`), and taken out
@@ -1979,22 +1978,6 @@ function standings(win) {
 	var out = [];
 	for (c in cs) if ((c.getLives() * 100000 + c.getDamageCounterScore() == best) == win) out.push(c);
 	return out;
-}
-
-// ---- otherTimer
-// a timer of another object's, kept by the function it runs so its code can take it off by that
-// function (`removeTimer`), where this engine takes one off by its id
-function otherTimer(o, n, t, h) {
-	if (o == null) return null;
-	var id = o.addTimer(n, t, h, { persistent: true });
-	if (match.globals.__timers == null) match.globals.__timers = [];
-	match.globals.__timers.push({ o: o, h: h, id: id });
-	return id;
-}
-function otherUntimer(o, h) {
-	var ts = match.globals.__timers;
-	if (ts == null || o == null) return;
-	for (t in ts.copy()) if (t.o == o && t.h == h) { if (!o.isDisposed()) o.removeTimer(t.id); ts.remove(t); }
 }
 
 // ---- screenClip

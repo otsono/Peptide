@@ -1385,7 +1385,9 @@ installed, `tests/native_fighters.rs` checks sample fighters leave no statement 
 #### `emit/` (each object's script)
 `haxe_gen::generate` writes a fighter's art, entities (every frame, no code in them), stats and
 sounds, then `emit::fighter` writes the fighter's script and one for each projectile and item it
-declares, each its skeleton filled in. `port_report.json` beside the project lists what each
+declares, each its skeleton filled in. once the whole project is written, `compile/prune.rs` takes
+out of each script every runtime function and plain value nothing it keeps names (its own code, its
+engine hooks and every entity's frame code are where that starts). `port_report.json` beside the project lists what each
 leaves out: `gaps` (the fighter's own), `projectile_gaps` (by entity), `items_without_own_code`,
 `unplaced` (an animation no source frame shows or a source frame no animation shows),
 `projectiles` and `box_writes`. a stage's is `gaps`, `objects` (each `{gaps}`), `projectiles`

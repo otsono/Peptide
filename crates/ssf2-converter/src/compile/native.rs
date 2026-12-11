@@ -1937,7 +1937,7 @@ impl<'o, 'a> Writer<'o, 'a> {
                             return Ok(match (m.as_str(), args.first()) {
                                 ("gotoAndStop" | "gotoAndPlay", Some(a)) => { let (a, _) = self.expr(a)?; format!("clipGo({r}, {a}, {hold});") }
                                 ("nextFrame" | "prevFrame", _) => format!("clipStep({r}, {});", if m == "nextFrame" { 1 } else { -1 }),
-                                _ => format!("clipPlay({r}, {});", !hold),
+                                _ => format!("{{ var pt = {r}; if (pt != null) pt.playing = {}; }}", !hold),
                             });
                         }
                     }
@@ -4299,8 +4299,8 @@ impl<'o, 'a> Writer<'o, 'a> {
                 ("gotoAndPlay", Some(a)) => format!("clipGo({r}, {a}, false)"),
                 ("nextFrame", _) => format!("clipStep({r}, 1)"),
                 ("prevFrame", _) => format!("clipStep({r}, -1)"),
-                ("play", _) => format!("clipPlay({r}, true)"),
-                ("stop", _) => format!("clipPlay({r}, false)"),
+                ("play", _) => format!("{{ var pt = {r}; if (pt != null) pt.playing = true; }}"),
+                ("stop", _) => format!("{{ var pt = {r}; if (pt != null) pt.playing = false; }}"),
                 _ => return Err(format!("calls {m} on a clip with nothing to go to")),
             }, Ty::Any));
         }
@@ -4865,7 +4865,7 @@ impl<'o, 'a> Writer<'o, 'a> {
                         let hold = matches!(m.as_str(), "gotoAndStop" | "stop");
                         return Ok((match (m.as_str(), args.first()) {
                             ("gotoAndStop" | "gotoAndPlay", Some(a)) => { let (a, _) = self.expr(a)?; format!("clipGo({r}, {a}, {hold})") }
-                            _ => format!("clipPlay({r}, {})", !hold),
+                            _ => format!("{{ var pt = {r}; if (pt != null) pt.playing = {}; }}", !hold),
                         }, Ty::Any));
                     }
                 }
@@ -4904,7 +4904,7 @@ impl<'o, 'a> Writer<'o, 'a> {
                         let hold = matches!(m.as_str(), "gotoAndStop" | "stop");
                         return Ok((match (m.as_str(), args.first()) {
                             ("gotoAndStop" | "gotoAndPlay", Some(t)) => { let (t, _) = self.expr(t)?; format!("{{ var pt = {r}; if (pt != null) clipGo(pt, {t}, {hold}); }}") }
-                            _ => format!("{{ var pt = {r}; if (pt != null) clipPlay(pt, {}); }}", !hold),
+                            _ => format!("{{ var pt = {r}; if (pt != null) pt.playing = {}; }}", !hold),
                         }, Ty::Any));
                     }
                 }
@@ -5478,14 +5478,13 @@ impl<'o, 'a> Writer<'o, 'a> {
                 let (n, _) = self.expr(frames)?;
                 let (t, _) = self.expr(repeat)?;
                 let h = match f { Expr::Member(x, g) if matches!(**x, Expr::This) && self.record.is_some() && self.method(g).is_some() => self.expr(f)?.0, _ => self.handler(f)? };
-                self.util("otherTimer")?;
-                return Ok((format!("otherTimer({who}, Std.int(2 * Math.max(1, {})), ({t} <= 0 ? -1 : {t}), {h})", paren(&n)), Ty::Num));
+                return Ok((format!("{who}.addTimer(Std.int(2 * Math.max(1, {})), ({t} <= 0 ? -1 : {t}), {h}, {{ persistent: true }})", paren(&n)), Ty::Num));
             }
-            // (one of another object's, taken off by the function it runs: as `otherTimer` kept it)
-            ("removeTimer", [f]) if !mine && !who.starts_with("planePart(") => {
-                let h = match f { Expr::Member(x, g) if matches!(**x, Expr::This) && self.record.is_some() && self.method(g).is_some() => self.expr(f)?.0, _ => self.handler(f)? };
-                self.util("otherTimer")?;
-                return Ok((format!("otherUntimer({who}, {h})"), Ty::Any));
+            // (one of another object's taken off by the function it runs: this engine takes a timer off
+            // by the id it gave when it was added, which that object's code kept, not this one's)
+            ("removeTimer", [_]) if !mine && !who.starts_with("planePart(") => {
+                self.gaps.insert("takes another object's timer off by its function".into());
+                return Ok(("null".into(), Ty::Any));
             }
             // (fired through its owner's call: from the owner, the same way, as the source's runs it)
             // (one made again from a record its stats were exported to)
@@ -6286,7 +6285,7 @@ self.playFrameLabel({})", quote(f))); }
                 block(self, "attack"); block(self, "last_used");
                 let (n, _) = self.expr(n)?;
                 let (v, _) = self.expr(v)?;
-                Ok((format!("setLastUsed({n}, {v})"), Ty::Any))
+                Ok((format!("keptSet(usedBefore, {n}, frames.get() / 2 - {})", paren(&v)), Ty::Any))
             }
             // its stats its code writes: kept for it to read back, and the engine's own moved by the
             // same share the source's declared one moves (the conversion worked the engine's out from it)
