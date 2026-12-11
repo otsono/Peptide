@@ -109,6 +109,16 @@
           <div class="tv-player">
           <div class="tv-well tv-stage">
             <canvas id="trail-stage" data-ctx="stage"></canvas>
+            <div id="trail-live-load" class="stage-load" aria-live="polite" hidden>
+              <div class="stage-load-card">
+                <span class="stage-spin" aria-hidden="true"></span>
+                <div class="stage-load-text">
+                  <b id="trail-live-load-title">Starting Live…</b>
+                  <span id="trail-live-load-sub">Preparing game session…</span>
+                </div>
+                <button class="btn-sm" type="button" onclick="trailSource(false)">Cancel</button>
+              </div>
+            </div>
             <div class="tv-corner zmc"><span class="zm" data-zoom="stage"><button onclick="zoomStep('stage',-1)" title="Smaller (Ctrl + scroll)">−</button><button class="pct" onclick="zoomStep('stage',0)" title="Back to 100%">100%</button><button onclick="zoomStep('stage',1)" title="Larger (Ctrl + scroll)">+</button></span></div>
             <div id="trail-live-strip" class="tv-strip">
               <button id="live-loop" class="tv-ic on" onclick="liveLoop()" title="Loop"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M17 2l3 3-3 3M4 11V9a4 4 0 0 1 4-4h12M7 22l-3-3 3-3M20 13v2a4 4 0 0 1-4 4H4"/></svg></button>
@@ -526,6 +536,8 @@
             <div class="mg-cell"><select id="pick-a2" onchange="pickChanged('a2')"></select><input id="pick-a2-other" placeholder="assist id" style="display:none" /></div>
             <div class="mg-label">Stage</div>
             <div class="mg-cell mg-wide"><select id="pick-stage" onchange="pickChanged('stage')"></select><input id="pick-stage-other" placeholder="stage id" style="display:none" /></div>
+            <div class="mg-label">Music</div>
+            <div class="mg-cell mg-wide"><select id="pick-music" onchange="pickChanged('music')"></select></div>
           </div>
           <label class="launch-opt">
             <input type="checkbox" id="opt-remember-picks">

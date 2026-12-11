@@ -58,7 +58,7 @@
     else if(name!=="stage" && typeof stageStopLoop==="function"){ stageStopLoop(); }
     if(name==="trail"){ if(TRAIL.data) trailDraw(); else trailStatus(""); if(TRAIL.liveOn&&TRAIL.livePaused){ TRAIL.livePaused=false; trailLiveGo(); } }
     // leaving the trail screen holds Live's game still where it is until the editor is back
-    else { try { if(TRAIL.liveOn&&!TRAIL.livePaused){ TRAIL.livePaused=true; liveFocus(false); ipcSend("@@trail:live-stop"); } } catch(e){} }
+    else { try { if(TRAIL.liveOn&&!TRAIL.livePaused){ TRAIL.livePaused=true; TRAIL.liveState="loading"; if(typeof liveLoadShow==="function") liveLoadShow(false); liveFocus(false); ipcSend("@@trail:live-stop"); } } catch(e){} }
   }
   // what is kept between runs (the panels' places, the zooms, the projects opened lately): the app keeps it in a file,
   // since a page shown from its own text has no storage; a browser showing the page keeps it itself
@@ -379,7 +379,14 @@
     TRAIL.raw={};
     ids.forEach(id=>picLoad(id, data.images[id], (data.imageStamps||{})[id], ()=>{ if(--pending===0) done(); }));
   };
-  window.onTrailNote = function(text){ if($("screen-console").classList.contains("active")&&text) add("system", text); else trailStatus(text); };
+  window.onTrailNote = function(text){
+    if($("screen-console").classList.contains("active")&&text){ add("system", text); return; }
+    trailStatus(text);
+    if(TRAIL.liveOn&&TRAIL.liveState==="loading"&&text){
+      const sub=$("trail-live-load-sub");
+      if(sub) sub.textContent=text.charAt(0).toUpperCase()+text.slice(1);
+    }
+  };
   // the two pickers: the trails listed (and the ones added here), and every animation, the ones with a trail marked
   function trailFillPickers(){ trailTree(); trailLibrary(); }
   // the library: every animation of the fighter, the ones with trails counted. one click opens it
