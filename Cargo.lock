@@ -1513,7 +1513,7 @@ dependencies = [
 
 [[package]]
 name = "fra_pack"
-version = "0.11.0"
+version = "1.0.0-beta.1"
 dependencies = [
  "anyhow",
  "crc32fast",
@@ -3164,7 +3164,7 @@ checksum = "35fb2e5f958ec131621fdd531e9fc186ed768cbe395337403ae56c17a74c68ec"
 
 [[package]]
 name = "peptide"
-version = "0.11.0"
+version = "1.0.0-beta.1"
 dependencies = [
  "anyhow",
  "as3c",
@@ -4241,7 +4241,7 @@ dependencies = [
 
 [[package]]
 name = "ssf2_converter"
-version = "0.11.0"
+version = "1.0.0-beta.1"
 dependencies = [
  "anyhow",
  "byteorder",
