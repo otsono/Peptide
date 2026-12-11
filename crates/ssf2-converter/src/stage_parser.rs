@@ -82,6 +82,16 @@ impl Mat {
 /// An axis-aligned box in FM stage coordinates (x/y = top-left, w/h = size).
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
 pub struct Rect { pub x: f64, pub y: f64, pub w: f64, pub h: f64 }
+
+/// one placement on the way down to a shape: the clip it is in (0 for the document), its depth
+/// there, what it places, and where that clip is in the world (`a b c d tx ty`, source px)
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Site { pub clip: u16, pub depth: u16, pub id: u16, pub parent: [f64; 6] }
+
+/// a shape the stage places, in Fraymakers px (its bounds and its placement point) with the
+/// placements it sits under, outermost first
+#[derive(Clone, Debug, Default)]
+pub struct Placed { pub aabb: Rect, pub at: (f64, f64), pub sites: Vec<Site> }
 impl Rect {
     pub fn left(&self) -> f64 { self.x }
     pub fn top(&self) -> f64 { self.y }
@@ -488,6 +498,9 @@ pub struct StageModel {
     /// Ported stage code carries the source's own screen coordinates, so anything it states as a
     /// constant has to come through here to land where the art did.
     pub origin: (f64, f64),
+    /// Every shape the stage places, with the placements it sits under: where each piece of its
+    /// layout is placed in the package.
+    pub placed: Vec<Placed>,
     /// The terrain clip's registration relative to the stage clip. The stage's own AS3 states a
     /// spawn in TERRAIN-local coordinates, so this is what lines those up with everything measured
     /// off the art -- see `stage_emit::entity_origin`.
@@ -776,6 +789,8 @@ struct Instance {
     /// are ONE shape being moved or turned is emitted as that shape once plus these per frame,
     /// instead of a fresh raster per angle.
     place: crate::fm_placement::WorldPlacement,
+    /// The placements this leaf sits under, outermost first, its own last.
+    sites: Vec<Site>,
     /// This leaf's OWN placement depth inside its owning clip. Sibling shapes in one clip share
     /// `inst_path` (they belong to the same clip), so this is what tells them apart -- the static
     /// backdrop plate from the clock hands animating over it.
@@ -1099,7 +1114,7 @@ pub fn parse_stage_opts(path: &Path, render_art_flag: bool) -> Result<StageModel
     let walk_abcs: Vec<crate::abc_parser::AbcFile> = crate::swf_parser::parse(&swf_data)
         .map(|sw| sw.abc_blocks.iter().filter_map(|b| crate::abc_parser::parse(b).ok()).collect())
         .unwrap_or_default();
-    walk(&swf.tags, root_mat(&swf.tags, &sym_names), &sym_names, &shape_bounds, &sprites, &planes, &clip_roles, 0, None, None, false, false, None, None, &mut instances, &mut anchors, false, None, None, None, &hidden_clips, usize::MAX, &walk_abcs);
+    walk(&swf.tags, root_mat(&swf.tags, &sym_names), &sym_names, &shape_bounds, &sprites, &planes, &clip_roles, 0, None, None, false, false, None, None, &mut instances, &mut anchors, false, None, None, None, &hidden_clips, usize::MAX, &walk_abcs, 0, &[]);
     if std::env::var("PEPTIDE_STAGE_DEBUG").is_ok() {
         eprintln!("[hidden-clips] {hidden_clips:?}");
     }
@@ -2403,7 +2418,8 @@ pub fn parse_stage_opts(path: &Path, render_art_flag: bool) -> Result<StageModel
         let first = drawn(0);
         (1..frames.len()).any(|g| drawn(g) != first)
     });
-    let mut model = StageModel { library_bitmaps: BTreeMap::new(), source: path.to_path_buf(), origin: (ox, oy), terrain_off, terrain_labels, terrain_frames, terrain_art_moves, deferred, id, display_name, series, ssf2_music, fm_music, platforms, death_box, camera_box, entrances, respawns, ledges, hazards, sink_columns, art, warnings, scale, weathers, hazard_gate, stage_script, symbol_names: sym_names.values().cloned().collect(), hidden_clips, named_boxes, named_regs, named_turns, named_parents, named_twice, clip_regs, clip_boxes, clip_twice, clip_bounds, sprite_bounds,
+    let placed: Vec<Placed> = instances.iter().map(|i| Placed { aabb: to_fm(&i.aabb), at: ((i.cx - ox) * scale, (i.cy - oy) * scale), sites: i.sites.clone() }).collect();
+    let mut model = StageModel { library_bitmaps: BTreeMap::new(), source: path.to_path_buf(), origin: (ox, oy), placed, terrain_off, terrain_labels, terrain_frames, terrain_art_moves, deferred, id, display_name, series, ssf2_music, fm_music, platforms, death_box, camera_box, entrances, respawns, ledges, hazards, sink_columns, art, warnings, scale, weathers, hazard_gate, stage_script, symbol_names: sym_names.values().cloned().collect(), hidden_clips, named_boxes, named_regs, named_turns, named_parents, named_twice, clip_regs, clip_boxes, clip_twice, clip_bounds, sprite_bounds,
         cam_backgrounds: cam_backgrounds.iter().map(|b| b.linkage_id.clone()).collect(), clip_frame_scripts };
     // the library pictures its own code names (`new rttf_lavabub()`): each one as a picture
     if let Some(script) = model.stage_script.clone() {
@@ -3203,6 +3219,7 @@ fn walk_frame(
                 alpha: alpha * palpha,
                 tint: ptint.under(&ptint_parent),
                 filters: chain(filters, pfilters),
+                sites: Vec::new(),
                 named_path: named.to_vec(),
                 clock,
             });
@@ -6198,6 +6215,7 @@ fn walk<'a>(
     carried_sync: Option<&str>,
     carried_friction: Option<(f64, f64)>,
     hidden_syms: &std::collections::BTreeSet<String>, frame: usize, abcs: &[crate::abc_parser::AbcFile],
+    clip: u16, chain: &[Site],
 ) {
     if rec > 8 { return; }
     // the display list at the frame this clip holds on (the root: its final state)
@@ -6214,6 +6232,8 @@ fn walk<'a>(
             tx: m.tx.get() as f64 / 20.0, ty: m.ty.get() as f64 / 20.0,
         }).unwrap_or(Mat::id());
         let world = parent.mul(&local);
+        let mut sites = chain.to_vec();
+        sites.push(Site { clip, depth: po.depth, id, parent: [parent.a, parent.b, parent.c, parent.d, parent.tx, parent.ty] });
         let inst_name = po.name.clone();
         let sym = sym_names.get(&id).cloned().unwrap_or_default();
         let my_plane = plane_tag(inst_name.as_deref(), &sym, planes).or(plane);
@@ -6295,6 +6315,7 @@ fn walk<'a>(
                 tint: crate::swf_timeline::Tint::ID, // geometry walk: collision, never drawn
                 named_path: Vec::new(), clock: None,
                 filters: Vec::new(),
+                sites: sites.clone(),
             });
         }
         if let Some(child) = sprites.get(&id) {
@@ -6306,7 +6327,7 @@ fn walk<'a>(
                 if cp.name.as_ref().map(|n| n.to_str_lossy(encoding_rs::WINDOWS_1252)).as_deref() == Some("ground")));
             let child_owner = if child_has_ground { inst_name.as_deref() } else { owner };
             let child_frame = hold_frame_of(child, sym_names.get(&id).map(|x| x.rsplit('.').next().unwrap_or(x)), abcs).unwrap_or(0);
-            walk(child, world, sym_names, shape_bounds, sprites, planes, roles, rec + 1, next.as_deref(), my_kind, my_no_drop, child_has_ground, child_owner, my_plane, out, anchors, here_hidden, my_push, my_sync.as_deref(), my_friction, hidden_syms, child_frame, abcs);
+            walk(child, world, sym_names, shape_bounds, sprites, planes, roles, rec + 1, next.as_deref(), my_kind, my_no_drop, child_has_ground, child_owner, my_plane, out, anchors, here_hidden, my_push, my_sync.as_deref(), my_friction, hidden_syms, child_frame, abcs, id, &sites);
         }
     }
 }
