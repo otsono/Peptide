@@ -265,6 +265,10 @@ pub struct AnimFrameImages {
     pub total_frames: u16,
     /// Number of distinct depth slots used across all frames (= number of IMAGE layers to create)
     pub max_depth_slots: usize,
+    /// the colour transform (RGB multiply, then add) every piece of a frame is placed under, taken
+    /// off the pieces so the fighter's own pictures keep the costume's colours, and put on the
+    /// whole fighter as that frame shows (`flatten`)
+    pub tints: BTreeMap<u16, [f64; 6]>,
 }
 
 /// Result of image extraction
@@ -659,7 +663,7 @@ pub fn extract_images_from_swf_only(
     //    keyframes can't express shear, so the shear is baked into a new
     //    bitmap and the frame becomes a plain translation.
     let skew_count = prerender_skewed_frames(
-        &mut anim_images, &mut images, &shape_to_bitmap, &sprites_dir, char_name,
+        &mut anim_images, &mut images, &shape_to_bitmap, &shape_pivot, &shape_fill_scale, &sprites_dir, char_name,
     );
     if skew_count > 0 {
         log::info!("Pre-rendered {} sheared frame placement(s) as baked bitmaps", skew_count);
@@ -699,6 +703,8 @@ fn prerender_skewed_frames(
     anim_images: &mut BTreeMap<String, AnimFrameImages>,
     images: &mut BTreeMap<u16, ExtractedImage>,
     shape_to_bitmap: &ShapeToBitmapMap,
+    shape_pivot: &BTreeMap<u16, (f64, f64)>,
+    shape_fill_scale: &BTreeMap<u16, FillLinear>,
     sprites_dir: &std::path::Path,
     char_name: &str,
 ) -> usize {
@@ -709,17 +715,11 @@ fn prerender_skewed_frames(
     for (anim_name, anim_data) in anim_images.iter() {
         for (frame, entries) in &anim_data.frames {
             for (idx, e) in entries.iter().enumerate() {
-                // Only bake direct-bitmap placements. When a DefineShape wraps a
-                // bitmap fill (e.g. sandbag's trail sprites), the entry's world
-                // matrix is in shape-coordinate space, not bitmap-pixel space —
-                // baking the bitmap by that matrix would mis-place it. Those
-                // stay on the faithful scale+rotation path.
-                if shape_to_bitmap.contains_key(&e.shape_id) {
-                    continue;
-                }
-                let wm = ImageLocalMatrix::from_abcd(
-                    e.world_a, e.world_b, e.world_c, e.world_d, e.world_tx, e.world_ty);
-                if wm.has_skew() {
+                // (a shape that wraps a bitmap fill is placed in the shape's space: its
+                // picture is baked through the fill, `compose_fill`, so it lands where the
+                // shape draws it)
+                let [a, b, c, d, tx, ty] = picture_matrix(e, shape_to_bitmap, shape_pivot, shape_fill_scale);
+                if ImageLocalMatrix::from_abcd(a, b, c, d, tx, ty).has_skew() {
                     work.push((anim_name.clone(), *frame, idx));
                 }
             }
@@ -740,8 +740,8 @@ fn prerender_skewed_frames(
         // Snapshot the fields we need (immutable borrow ends here).
         let (wa, wb, wc, wd, wtx, wty, shape_id, symbol_name) = {
             let e = &anim_images[anim_name].frames[frame][*entry_idx];
-            (e.world_a, e.world_b, e.world_c, e.world_d, e.world_tx, e.world_ty,
-             e.shape_id, e.symbol_name.clone())
+            let [a, b, c, d, tx, ty] = picture_matrix(e, shape_to_bitmap, shape_pivot, shape_fill_scale);
+            (a, b, c, d, tx, ty, e.shape_id, e.symbol_name.clone())
         };
 
         // Resolve the source bitmap: shape_id → bitmap, else by symbol name.
@@ -1017,6 +1017,15 @@ fn prerender_skewed_frames(
     }
 
     count
+}
+
+/// where an entry's picture's pixels land: its world matrix, carried through the bitmap fill of
+/// the shape it is when it is one
+fn picture_matrix(e: &FrameImageEntry, shape_to_bitmap: &ShapeToBitmapMap,
+                  shape_pivot: &BTreeMap<u16, (f64, f64)>, shape_fill_scale: &BTreeMap<u16, FillLinear>) -> [f64; 6] {
+    let m = [e.world_a, e.world_b, e.world_c, e.world_d, e.world_tx, e.world_ty];
+    if !shape_to_bitmap.contains_key(&e.shape_id) { return m }
+    compose_fill(m, shape_pivot.get(&e.shape_id).copied(), shape_fill_scale.get(&e.shape_id).copied())
 }
 
 /// Find the symbol name for a bitmap by looking up which shape references it
@@ -1357,6 +1366,15 @@ fn build_anim_frame_images(
                                 m.tx.get() as f64 / 20.0, m.ty.get() as f64 / 20.0)
                         }).unwrap_or_default();
 
+                        // (a REPLACE that does not restate the matrix swaps the picture and keeps
+                        // where the depth had it: ganondorf's aerial down special turns its streak once
+                        // and swaps its frames under that turn)
+                        let local_mat = match (&po.action, po.matrix) {
+                            (swf::PlaceObjectAction::Replace(_), None) => display_list.get(&depth).map(|e| e.2)
+                                .or_else(|| sub_sprite_placements.get(&depth).map(|e| e.2))
+                                .unwrap_or(local_mat),
+                            _ => local_mat,
+                        };
                         match &po.action {
                             swf::PlaceObjectAction::Place(char_id)
                             | swf::PlaceObjectAction::Replace(char_id) => {
@@ -1459,6 +1477,7 @@ fn build_anim_frame_images(
                         frames,
                         total_frames: total,
                         max_depth_slots,
+                        tints: BTreeMap::new(),
                     });
                     }
                 } else {
@@ -1475,6 +1494,7 @@ fn build_anim_frame_images(
                             frames: sliced,
                             total_frames: slice_len,
                             max_depth_slots: sub_max,
+                            tints: BTreeMap::new(),
                         });
                     }
                 }

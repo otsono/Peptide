@@ -57,10 +57,20 @@
       if(!seen.mode) out.unshift({ n:"mode", value:JSON.stringify((d.modes||[])[0]||""), d:"" }); return out; }
     return hxMembers(kind.type).filter(m=>m.k==="v").map(m=>({ n:m.n, value:/^(number|Int|Float)$/.test(m.t)?"0":/^(boolean|Bool)$/.test(m.t)?"false":/^(string|String)$/.test(m.t)?'""':"null", d:m.d||m.t }));
   }
+  // the api's enum a stat's value is one of: the one its value names (`AttackLimb.FOOT`), else the
+  // one the field is named for (`landType` LandType, `limb` AttackLimb), where just one is
+  function fxEnum(name, v){
+    const types=HX.api&&HX.api.types; if(!types) return null;
+    const vals=t=>types[t]?(types[t].m||[]).filter(m=>m.k==="v"&&(m.st||/^[A-Z][A-Z0-9_]*$/.test(m.n))).map(m=>m.n):[];
+    const named=/^([A-Z]\w*)\.\w+$/.exec(v); if(named&&vals(named[1]).length) return named[1];
+    const p=name.charAt(0).toUpperCase()+name.slice(1), one=p.replace(/s$/, "");
+    const hits=Object.keys(types).filter(t=>vals(t).length&&[p, one].some(q=>t===q||t.endsWith(q)));
+    return hits.length===1?hits[0]:null;
+  }
   function fxDraw(box, key, at){    // the fields of the script under `key` (from the object at path `at` in it), into `box`. false if there is no such object
     at=at||[]; const d=TRAIL.data, text=fxText(key), root=fxAt(fxParse(text), at); if(!box) return !!root; if(!root){ box.innerHTML=""; return false; }
     const esc=t=>trailEsc(t).replace(/"/g, "&quot;").replace(/'/g, "&#39;"), dk=esc(key);
-    const walk=(o, path)=>{ const avail=fxAvail(key, path), about={}; avail.forEach(a=>{ about[a.n]=a.d; }); let h="";
+    const walk=(o, path)=>{ const avail=fxAvail(key, path), about={}, kind=fxKind(key, path), stats=!!kind&&!kind.trail; avail.forEach(a=>{ about[a.n]=a.d; }); let h="";
       o.fields.forEach(f=>{ const here=path.concat([f.key]), pj=esc(JSON.stringify(here)), tip=about[f.key]?' title="'+esc(about[f.key])+'"':"";
         if(f.obj){ const id=key+"|"+here.join("/"), open=!!FX.fold[id];
           h+='<div class="fx-grp" data-doc="'+dk+'" data-path="'+pj+'" onclick="fxFold(this)"'+tip+'>'+TRAIL_ICONS[open?"down":"right"]+'<span class="nm">'+trailEsc(f.key)+'</span><button class="fx-x" title="Remove" onclick="event.stopPropagation(); fxRemove(this.parentNode)">×</button></div>';
@@ -68,7 +78,9 @@
         const v=text.slice(f.vs, f.ve), pick=kindOf=>kindOf;
         const field=(v==="true"||v==="false")?'<select onchange="fxEdit(this)"><option'+(v==="true"?" selected":"")+'>true</option><option'+(v==="false"?" selected":"")+'>false</option></select>'
           :(key.indexOf("entry:")===0&&f.key==="mode"&&!path.length)?'<select onchange="fxEdit(this, true)">'+(d.modes||[]).map(m=>'<option'+(JSON.stringify(m)===v.replace(/'/g, '"')?" selected":"")+'>'+trailEsc(m)+'</option>').join("")+'</select>'
-          :'<input value="'+esc(v)+'" spellcheck="false" onchange="fxEdit(this)">';
+          :(()=>{ const en=stats?fxEnum(f.key, v):null; if(!en) return '<input value="'+esc(v)+'" spellcheck="false" onchange="fxEdit(this)">';
+            const lid="fx-en-"+Math.abs(hxHash(key+"|"+here.join("/"))), opts=HX.api.types[en].m.filter(m=>m.k==="v"&&(m.st||/^[A-Z][A-Z0-9_]*$/.test(m.n))).map(m=>'<option value="'+esc(en+"."+m.n)+'">').join("");
+            return '<input value="'+esc(v)+'" list="'+lid+'" spellcheck="false" onchange="fxEdit(this)"><datalist id="'+lid+'">'+opts+'</datalist>'; })();
         h+='<div class="fx-row" data-doc="'+dk+'" data-path="'+pj+'"'+tip+'><span class="k">'+trailEsc(f.key)+'</span>'+field+'<button class="fx-x" title="Remove" onclick="fxRemove(this.parentNode)">×</button></div>'; });
       const left=avail.filter(a=>!o.fields.some(f=>f.key===a.n)), lid="fx-dl-"+Math.abs(hxHash(key+"|"+path.join("/")));
       h+='<div class="fx-new" data-doc="'+dk+'" data-path="'+esc(JSON.stringify(path))+'"><input placeholder="Add…" list="'+lid+'" spellcheck="false" onchange="fxAdd(this)" onkeydown="if(event.key===\'Enter\'){ event.preventDefault(); fxAdd(this); }"><datalist id="'+lid+'">'+left.map(a=>'<option value="'+esc(a.n)+'">').join("")+'</datalist></div>';
@@ -351,6 +363,7 @@
   // the language a script is in: a frame script's layer says, a file's .meta says, else it is the game's script
   function hxLangOf(key){
     const fr=frameDoc(key); if(fr) return fr.layer.language||"hscript";
+    if(key.indexOf("file:")===0&&/\.(json|fraytools|entity|meta|palettes)$/i.test(key)) return "json";      // (the format's own files are json)
     const path=key.indexOf("file:")===0?key.slice(5):hxDocPath(), f=((TRAIL.data||{}).files||[]).find(x=>x.path===path);
     return (f&&f.language)||"hscript";
   }
@@ -366,18 +379,19 @@
     HX.lang = hxLangOf(key); HX.on = (key.indexOf("file:")!==0 || /\.hx$/.test(key)) && (HX.lang==="hscript" || (HX.lang==="as3" && key.indexOf("frame:")===0));
     HX.api = HX.lang==="as3" ? HX.apiAs3 : HX.apiFm; HX.as3probs=null; HX.as3for=null;
     if(HX.lang==="as3"&&!HX.apiAs3&&HX.as3asked!==(TRAIL.data||{}).path&&TRAIL.data){ HX.as3asked=TRAIL.data.path; ipcSend("@@trail:as3api:"+JSON.stringify({ project:TRAIL.data.path })); } HX.wrap = TRAIL.code==="entry"; HX.probs=[]; HX.probsFor=null; hxPopShut();
-    el.box.classList.toggle("plain", !HX.on); el.box.classList.toggle("wrap", HX.wrap);
+    HX.json=HX.lang==="json"; el.box.classList.toggle("plain", !HX.on&&!HX.json); el.box.classList.toggle("wrap", HX.wrap);
     if(!HX.apiFm&&!HX.asked){ HX.asked=true; ipcSend("@@trail:api"); }
     ipcSend("@@trail:errors");
     el.ta.scrollTop=0; el.ta.scrollLeft=0; hxInput(true); hxGoPending();
   }
   function hxInput(now){
-    const el=hxEls(); HX.src=el.ta.value; HX.lex=HX.on?hxLex(HX.src):{ toks:[], errs:[] };
+    const el=hxEls(); HX.src=el.ta.value; HX.lex=HX.on?hxLex(HX.src):HX.json?jsonLex(HX.src):{ toks:[], errs:[] };
     HX.starts=[0]; for(let i=0;i<HX.src.length;i++) if(HX.src.charCodeAt(i)===10) HX.starts.push(i+1);
     hxPaint(); if(SH.open&&$("sh-pop")) shDraw(); clearTimeout(HX.timer); if(now) hxCheck(); else HX.timer=setTimeout(hxCheck, 220); hxFnsSoon();
   }
   function hxCheck(){
     const el=hxEls(); if(!el.ta) return;
+    if(HX.json){ HX.probs=jsonCheck(HX.src, HX.lex||jsonLex(HX.src)); HX.probsFor=HX.src; HX.vars={}; HX.decl={}; hxPaint(); hxProblems(); return; }
     if(!HX.on){ HX.probs=[]; el.probs.innerHTML=""; el.sig.textContent=""; return; }
     HX.selfTy=hxSelfOf(); HX.anims=null; HX.shared=null;
     { const fr=frameDoc(trailCodeKeyOf()); if(fr&&TRAIL.data){ const path=(TRAIL.data.contentScripts||{})[fr.move.entityId]; HX.shared=(TRAIL.data.scriptNames||{})[path]||null; HX.anims={}; ((TRAIL.data.entities||[]).find(x=>x.file===fr.move.entity)||{ animations:[] }).animations.forEach(a=>{ HX.anims[a]=1; }); } }
@@ -387,6 +401,40 @@
     if(HX.lang==="as3"){ out.probs=((HX.lex&&HX.lex.errs)||[]).concat(HX.as3for===HX.src?(HX.as3probs||[]):[]); hxAs3Ask(); }
     const caret=el.ta.selectionStart;        // (a name still being typed is not yet a name to remark on)
     HX.probs=out.probs.filter(x=>!(x.lv==="hint"&&x.e===caret&&document.activeElement===el.ta)).sort((a,b)=>a.s-b.s); HX.probsFor=HX.src; HX.vars=out.vars; HX.decl=out.decl; hxPaint(); hxProblems();
+  }
+  // ── JSON (a project's .fraytools, its manifest, an entity): its words as the highlighter paints them (a key as a type, a
+  // string, a number, true/false/null as a keyword), and what is wrong with it: where it stops being json, and a key given twice
+  function jsonLex(src){
+    const toks=[], n=src.length; let i=0;
+    while(i<n){ const c=src[i];
+      if(c===" "||c==="\t"||c==="\n"||c==="\r"){ i++; continue; }
+      if(c==="/"&&src[i+1]==="/"){ let j=src.indexOf("\n", i); if(j<0) j=n; toks.push({ t:"com", s:i, e:j }); i=j; continue; }
+      if(c==="/"&&src[i+1]==="*"){ let j=src.indexOf("*/", i+2); j=j<0?n:j+2; toks.push({ t:"com", s:i, e:j }); i=j; continue; }
+      if(c==='"'){ let j=i+1; while(j<n&&src[j]!=='"'&&src[j]!=="\n"){ if(src[j]==="\\") j++; j++; } const ok=src[j]==='"'; toks.push({ t:ok?"str":"bad", s:i, e:ok?j+1:j, v:src.slice(i, ok?j+1:j) }); i=ok?j+1:j; continue; }
+      const num=/^-?(0|[1-9]\d*)(\.\d+)?([eE][+-]?\d+)?/.exec(src.slice(i, i+64)); if(num&&num[0]&&num[0]!=="-"){ toks.push({ t:"num", s:i, e:i+num[0].length, v:num[0] }); i+=num[0].length; continue; }
+      const w=/^[A-Za-z_$][\w$]*/.exec(src.slice(i, i+64)); if(w){ toks.push({ t:/^(true|false|null)$/.test(w[0])?"kw":"id", s:i, e:i+w[0].length, v:w[0] }); i+=w[0].length; continue; }
+      toks.push({ t:"p", s:i, e:i+1, v:c }); i++; }
+    // (a string before a colon is a key: painted as a name, not as text)
+    const code=toks.filter(t=>t.t!=="com"); for(let k=0;k<code.length-1;k++) if(code[k].t==="str"&&code[k+1].v===":") code[k].key=true;
+    toks.forEach(t=>{ if(t.key) t.t="id"; }); return { toks:toks, errs:[] };
+  }
+  function jsonCheck(src, lex){
+    const toks=lex.toks.filter(t=>t.t!=="com"), probs=[]; let i=0;
+    const err=(t, m)=>{ throw { s:t?t.s:src.length, e:t?t.e:src.length, m:m, lv:"error" }; }, peek=()=>toks[i], next=()=>toks[i++];
+    const value=()=>{ const t=next(); if(!t) err(null, "the file ends where a value should be");
+      if(t.v==="{"){ const seen={}; if(peek()&&peek().v==="}"){ i++; return; }
+        for(;;){ const k=next(); if(!k||!(k.key||k.t==="str")) err(k, k&&k.t==="bad"?"a string that is never closed":"a key (a string in double quotes) should be here");
+          const name=k.v.slice(1, -1); if(seen[name]) probs.push({ s:k.s, e:k.e, m:"\""+name+"\" is given twice: the last one wins", lv:"warn" }); seen[name]=1;
+          const c=next(); if(!c||c.v!==":") err(c||k, "a colon should follow the key"); value();
+          const d=next(); if(d&&d.v==="}") return; if(!d||d.v!==",") err(d, "a comma or } should be here"); if(peek()&&peek().v==="}") err(d, "a comma before } is not json"); } }
+      if(t.v==="["){ if(peek()&&peek().v==="]"){ i++; return; }
+        for(;;){ value(); const d=next(); if(d&&d.v==="]") return; if(!d||d.v!==",") err(d, "a comma or ] should be here"); if(peek()&&peek().v==="]") err(d, "a comma before ] is not json"); } }
+      if(t.t==="str"||t.t==="num"||t.t==="kw") return; if(t.t==="bad") err(t, "a string that is never closed");
+      err(t, t.t==="id"?"\""+t.v+"\" is not a json value (a string needs double quotes)":"\""+t.v+"\" should not be here"); };
+    try{ if(!toks.length) return []; value(); if(i<toks.length) err(toks[i], "more after the end of the json"); }catch(x){ if(x&&x.m) probs.push(x); else throw x; }
+    // (json allows no comments, though some tools write them)
+    lex.toks.filter(t=>t.t==="com").forEach(t=>probs.push({ s:t.s, e:t.e, m:"a comment is not json", lv:"warn" }));
+    return probs.sort((a, b)=>a.s-b.s);
   }
   function hxAs3Ask(){
     const c=hxClipOf(trailCodeKeyOf()); if(!c||!TRAIL.data||HX.as3sent===HX.src) return; HX.as3sent=HX.src;
@@ -456,7 +504,7 @@
     for(let i=lo;i<toks.length&&toks[i].s<b;i++){
       const t=toks[i], s=Math.max(t.s,a), e=Math.min(t.e,b); plain(at, s);
       let cls=t.t==="kw"?"hx-k":t.t==="str"?"hx-s":t.t==="num"?"hx-n":t.t==="com"?"hx-c":t.t==="bad"?"hx-e":"";
-      if(t.t==="id"){ const nx=toks[i+1]; cls=(t.v==="self"||HX_GLOBALS[t.v])?"hx-g":(HX.api&&HX.api.types[t.v]&&!(HX.decl||{})[t.v])?"hx-t":(nx&&nx.v==="("&&nx.s===t.e)?"hx-f":""; }
+      if(t.t==="id"&&HX.json) cls="hx-t"; else if(t.t==="id"){ const nx=toks[i+1]; cls=(t.v==="self"||HX_GLOBALS[t.v])?"hx-g":(HX.api&&HX.api.types[t.v]&&!(HX.decl||{})[t.v])?"hx-t":(nx&&nx.v==="("&&nx.s===t.e)?"hx-f":""; }
       const m=marks.find(x=>x.s<t.e&&x.e>t.s); if(m) cls+=(cls?" ":"")+(m.lv==="error"?"hx-e":m.lv==="warn"?"hx-w":"hx-h");
       if(caret===s) html+='<i id="hx-caret"></i>';
       text(s, e, cls); at=e;
@@ -465,10 +513,10 @@
     el.hl.innerHTML=html+"\n";
     el.hl.style.transform="translate("+(-ta.scrollLeft)+"px,"+(first*LH-ta.scrollTop)+"px)"; el.hl.style.width=HX.wrap?(ta.clientWidth)+"px":"";
     // the gutter: line numbers for what shows, a mark on a line with something to say
-    if(HX.wrap||!HX.on){ el.gut.innerHTML=""; return; }
+    if(HX.wrap||(!HX.on&&!HX.json)){ el.gut.innerHTML=""; return; }
     const bad={}; fresh.forEach(x=>{ if(x.lv==="hint"||x.s<a||x.s>=b) return; const l=hxLineOf(src, x.s)-1; if(bad[l]!=="error") bad[l]=x.lv; });
     hxGame().forEach(x=>{ if(x.here&&!bad[x.line-1]) bad[x.line-1]="game"; });
-    const bolts=shScan(src); let g=""; for(let l=first;l<=last;l++) g+='<div'+(bad[l]?' class="'+bad[l]+'"':'')+'>'+(bolts[l]?'<b class="hx-bolt'+(SH.open&&SH.open.line===l?' on':'')+'" data-l="'+l+'" title="'+bolts[l].map(id=>SHS.find(h=>h.id===id).name).join(", ")+'">'+shBolt()+'</b>':'')+(l+1)+'</div>';
+    const bolts=HX.json?{}:shScan(src); let g=""; for(let l=first;l<=last;l++) g+='<div'+(bad[l]?' class="'+bad[l]+'"':'')+'>'+(bolts[l]?'<b class="hx-bolt'+(SH.open&&SH.open.line===l?' on':'')+'" data-l="'+l+'" title="'+bolts[l].map(id=>SHS.find(h=>h.id===id).name).join(", ")+'">'+shBolt()+'</b>':'')+(l+1)+'</div>';
     el.gut.innerHTML='<div style="transform:translateY('+(first*LH-ta.scrollTop)+'px)">'+g+'</div>';
   }
   // ── SCRIPT HELPERS. a line of a script the editor knows the shape of (a projectile fired, a sound played, a hitbox's

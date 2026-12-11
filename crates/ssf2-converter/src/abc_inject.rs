@@ -347,6 +347,7 @@ pub const SSF2_MANIFEST: &[Ssf2Symbol] = &[
     ssf2_sym!("Stats"."getStats",                   "link", "CharacterData lookup (makePlayer/ctor read it)", true),
     // ── live match graph (reflection link navigation) ──
     ssf2_sym!("StageData"."Characters",             "reflect", "per-player character nodes (p0..p3 resolve through it)", true),
+    ssf2_sym!("StageData"."Players",                "reflect", "the fighters by player number: p0 is player 1, as on fraymakers", true),
     ssf2_sym!("Character"."getDamage",              "reflect", "matchStatus + dmg/info read the damage percent", false),
     // ── input injection (hold/seq/scenario) ──
     ssf2_sym!("Controller"."getControlStatus",      "input", "per-frame input read we prepend the applicator to", true),
@@ -935,9 +936,9 @@ pub fn inject_socket_link(blocks: &mut Blocks, doc_class_local: &str, host: &str
     let mn_seqlist = q(abc, pub_ns, "peptideSeq");         // Array of per-frame masks, or null
     let mn_seqidx = q(abc, pub_ns, "peptideSeqIdx");       // next index into peptideSeq
     let mn_active = q(abc, pub_ns, "peptideActive");       // injection on for this controller
-    // nav to the target controller: GameController.stageData.Characters[idx].ControlSettings
+    // nav to the target controller: GameController.stageData.Players[idx].ControlSettings
     let mn_stagedata2 = q(abc, pub_ns, "stageData");
-    let mn_characters2 = q(abc, pub_ns, "Characters");
+    let mn_characters2 = q(abc, pub_ns, "Players");
     let mn_controlsettings = q(abc, pub_ns, "ControlSettings");
     // ADDCHAR <char>: live add-player into the running match (build PlayerSetting, push,
     // StageData.makePlayer). makePlayer lives in StageData's protected namespace, so reuse
@@ -2414,7 +2415,7 @@ pub fn inject_frame_recorder(blocks: &mut Blocks, doc_class_local: &str, char_in
 
     let mn_gc = q(abc, ctrl_ns, "GameController");
     let mn_stagedata = q(abc, pub_ns, "stageData");
-    let mn_characters = q(abc, pub_ns, "Characters");
+    let mn_characters = q(abc, pub_ns, "Players");
     let mn_len = q(abc, pub_ns, "length");
     let mn_mc = q(abc, pub_ns, "MC");
     let mn_curlabel = q(abc, pub_ns, "currentLabel");
@@ -2491,13 +2492,13 @@ pub fn inject_frame_recorder(blocks: &mut Blocks, doc_class_local: &str, char_in
     // sd = GameController.stageData; if (sd == null) return;
     c.op_u30(OP_GETLEX, mn_gc); c.op_u30(OP_GETPROPERTY, mn_stagedata); c.op_u30(OP_SETLOCAL, l_sd);
     c.op_u30(OP_GETLOCAL, l_sd); c.op(OP_PUSHNULL); c.branch(OP_IFSTRICTEQ, l_skip);
-    // if (char_index >= sd.Characters.length) return; -- a vector refuses an index past its end
+    // if (char_index >= sd.Players.length) return; -- a vector refuses an index past its end
     // (RangeError #1125) rather than answering null, and the second recorder asks for a second
     // fighter on every frame of a one-fighter match
     c.op(OP_PUSHBYTE); c.op(char_index);
     c.op_u30(OP_GETLOCAL, l_sd); c.op_u30(OP_GETPROPERTY, mn_characters); c.op_u30(OP_GETPROPERTY, mn_len);
     c.branch(OP_IFGE, l_skip);
-    // c0 = sd.Characters[char_index]; if (c0 == null) return;
+    // c0 = sd.Players[char_index]; if (c0 == null) return;
     c.op_u30(OP_GETLOCAL, l_sd); c.op_u30(OP_GETPROPERTY, mn_characters);
     c.op(OP_PUSHBYTE); c.op(char_index); c.op_u30(OP_GETPROPERTY, mnl); c.op_u30(OP_SETLOCAL, l_c0);
     c.op_u30(OP_GETLOCAL, l_c0); c.op(OP_PUSHNULL); c.branch(OP_IFSTRICTEQ, l_skip);

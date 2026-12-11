@@ -27,8 +27,12 @@
     if(t-TRAIL.clock>=step-1){
       TRAIL.clock+=step;
       if(TRAIL.frame>=TRAIL.most){
-        if(!TRAIL.loop){ trailPlay(); return; }
-        trailSeek(1);
+        // (animations played together: on to the next, and after the last back to the first)
+        const nx=seqNext();
+        if(nx) seqOpen(nx, 1);
+        else if(!TRAIL.loop){ trailPlay(); return; }
+        else if(nx===false) seqOpen(seqList()[0], 1);
+        else trailSeek(1);
       } else trailSeek(TRAIL.frame+1);
       sndAt(TRAIL.frame);
     }
@@ -291,7 +295,7 @@
   function edLayerMenu(at){         // the kinds of layer an animation can have
     const say=k=>k.toLowerCase().replace(/_/g, " ").replace(/\b./g, c=>c.toUpperCase());
     const d=TRAIL.data, why=trailKitWhyNot(), trail=d&&d.controller?[{ label:"Trail", off:!!why, hint:why?"not here":"", act:()=>trailLayerAdd() }]:[];
-    const boxes=stageOpen()?ED_BOXES.concat(["CAMERA_BOX","BLAST_ZONE"]):ED_BOXES;
+    const boxes=stageOpen()?ED_BOXES.concat(["CAMERA_BOX","DEATH_BOX"]):ED_BOXES;
     ctxOpen(at, [{ title:"New Layer" }, { label:"Picture", act:()=>edLayerAdd("IMAGE") }, { label:"Frame Script", act:()=>edLayerAdd("FRAME_SCRIPT") }, { label:"Label", act:()=>edLayerAdd("LABEL") }, { label:"Point", act:()=>edLayerAdd("POINT") }].concat(edCan("collisionBody")?[{ label:"Collision Body", act:()=>edLayerAdd("COLLISION_BODY") }]:[]).concat(stageOpen()?[{ label:"Line Segment", act:()=>edLineAdd() }]:[]).concat(trail, [{ sep:1 }, { title:"Collision Box" }])
       .concat(boxes.map(k=>({ label:say(k), act:()=>edLayerAdd("COLLISION_BOX", k) }))));
   }
@@ -405,14 +409,18 @@
   function trailsOn(name){ const d=TRAIL.data; return (d.entries||[]).map((e,i)=>({ i:i, e:e })).filter(t=>t.e.move===name&&!entryGone(t.i)).map(t=>{
     const text=TRAIL.edits["entry:"+t.i]!==undefined?TRAIL.edits["entry:"+t.i]:t.e.text; return { i:t.i, e:t.e, text:text, live:trailBoxesOf(text) }; }); }
   function trailLanes(){
-    const d=TRAIL.data, box=$("trail-lanes"), now=trailNow(); if(!box) return; if(TRAIL.view){ fileLanes(box); return; } if(!d||!now||!now.move){ box.innerHTML=""; return; }
+    const d=TRAIL.data, box=$("trail-lanes"), now=trailNow(); if(!box) return; if(TRAIL.view){ TRAIL.seqOff=0; fileLanes(box); return; } if(!d||!now||!now.move){ box.innerHTML=""; return; }
     const move=now.move, layers=move.layers||[], N=Math.max(TRAIL.most, move.total, 1), at=f=>"calc(var(--cw) * "+f+")", f0=Math.min(TRAIL.frame, move.total)-1; box.style.setProperty("--n", N);
     const esc=t=>trailEsc(t).replace(/"/g,"&quot;").replace(/'/g,"&#39;");
     const runs=on=>{ const out=[]; let from=-1; for(let f=0;f<=N;f++){ const is=f<N&&on(f); if(is&&from<0) from=f; if(!is&&from>=0){ out.push([from, f-from]); from=-1; } } return out; };
     const blocks=(list, color, alpha)=>list.map(r=>"<div class='tv-blk' style='left:"+at(r[0])+";width:"+at(r[1])+";background:"+color+";opacity:"+alpha+";'></div>").join("");
     const ic=(name, act, title, cls)=>"<button class='tv-ic "+(cls||"")+"' onclick=\""+act+"\" title=\""+title+"\">"+TRAIL_ICONS[name]+"</button>";
     let ticks=""; for(let f=1;f<=N;f++){ if(f===1||f%5===0) ticks+="<span style='left:"+at(f-0.5)+";'>"+f+"</span>"; }
-    let h="<div class='tv-lane' style='height:16px;'><div class='hd'></div><div class='tv-ruler'>"+ticks+"</div></div>";
+    // (animations picked together sit side by side, each under its tab: the one the playhead is in shows its layers, at its place)
+    const seq=seqList(), si=seq.indexOf(now.name), inSeq=seq.length>1&&si>=0, lens=seq.map(k=>k===now.name?N:seqLen(k)), off=inSeq?lens.slice(0, si).reduce((a, b)=>a+b, 0):0;
+    TRAIL.seqOff=off; if(inSeq) box.style.setProperty("--n", lens.reduce((a, b)=>a+b, 0));
+    let h=inSeq?seqTabsHtml(seq, lens, now.name, at, esc):"";
+    h+="<div class='tv-lane' style='height:16px;'><div class='hd'></div><div class='tv-ruler'>"+ticks+"</div></div>";
     ED.clips=sndClips(move);
     // which layers a trail reads: they go under its folder
     const trails=edTrails(now), under=trailUnder(now);
@@ -439,7 +447,9 @@
       if(open) kids.forEach(l=>{ h+=layerRow(l, true); });
     });
     layers.forEach(l=>{ if(under[l.id]===undefined) h+=layerRow(l, false); });
-    box.innerHTML=h+"<div id='trail-head' class='tv-head'></div>"; sndLaneDraw();
+    if(inSeq) h=h.replace(/class='tv-(track|ruler)'/g, "class='tv-$1' style='margin-left:"+at(off)+";width:"+at(N)+";'");
+    // (the rebuild keeps where the lanes were scrolled: emptied for a moment, the box would go back to its top)
+    const sy=box.scrollTop, sx=box.scrollLeft; box.innerHTML=h+"<div id='trail-head' class='tv-head'></div>"; box.scrollTop=sy; box.scrollLeft=sx; sndLaneDraw(); if(inSeq) seqTabsWire(box);
     // a press on a lane's frames goes to that frame and picks what is there; dragging on scrubs
     box.onpointerdown=laneTouch(box, e=>{
       if(e.button!==0) return; const clip=e.target.closest(".snd-clip"); if(clip){ sndClipDown(e, clip, box, N); return; } ED.sndSel=null;
@@ -492,11 +502,10 @@
       if(lane.dataset.layer) ED.sel={ kind:"layer", id:lane.dataset.layer }; else if(lane.dataset.trail!==undefined) ED.sel={ kind:"trail", entry:+lane.dataset.trail };
       if(ED.sel&&ED.sel.kind==="trail"&&ED.sel.entry!==TRAIL.entry){ const keep=TRAIL.frame; trailPick(ED.sel.entry); trailSeek(keep); } else { trailVars(); trailLanes(); trailStage(); }
       let swept=false, keyLift=null;
-      // (scrubbing goes by how far the pointer has moved, a frame for every few frames' width, so it steps with intent; read
-      // off the moving lanes it would run away to the end as they scroll to keep the playhead in sight)
-      const scrub=!lid0&&!dragKey, cw=parseFloat(getComputedStyle(live).getPropertyValue("--cw"))||8, per=Math.max(20, cw*2.5);
+      // (scrubbing puts the playhead on the frame under the pointer; the lanes only scroll once it reaches their edge)
+      const scrub=!lid0&&!dragKey;
       if(scrub) TRAIL.scrubbing=true;
-      try{ live.setPointerCapture(e.pointerId); }catch(x){} live.onpointermove=ev=>{ const n=scrub?Math.max(1, Math.min(TRAIL.most||N, n0+Math.round((ev.clientX-e.clientX)/per))):to(ev);
+      try{ live.setPointerCapture(e.pointerId); }catch(x){} live.onpointermove=ev=>{ const n=scrub?Math.max(1, Math.min(TRAIL.most||N, to(ev))):to(ev);
         if(dragKey&&!keyLift&&Math.abs(ev.clientX-e.clientX)>4) keyLift=keysLift(live, e, N);
         if(keyLift){ lqLiftMove(keyLift, ev.clientX, ev.clientY); return; }
         if(dragKey) return;
@@ -533,18 +542,18 @@
     if(head._cw===undefined){ head._cw=parseFloat(getComputedStyle(box).getPropertyValue("--cw"))||0; head._w=box.clientWidth; box._sl=box.scrollLeft;
       head._max=Math.max(0, box.scrollWidth-box.clientWidth);
       if(!box._slOn){ box._slOn=true; box.addEventListener("scroll", ()=>{ box._sl=box.scrollLeft; }, { passive:true }); } }
-    const x=head._cw?200+head._cw*(TRAIL.frame-0.5):head.offsetLeft, sl=box._sl||0, left=sl+200, right=sl+head._w;
+    const at0=(TRAIL.seqOff||0)+TRAIL.frame-0.5, x=head._cw?200+head._cw*at0:head.offsetLeft, sl=box._sl||0, left=sl+200, right=sl+head._w;
     if(TRAIL.playing||TRAIL.scrubbing){
       // playing: once the playhead is most of the way across, the lanes slide under it at its own pace, and going
       // back to the start (a loop) eases there, so the view never jumps. scrubbing: the lanes ease along to keep it in sight
-      const at=box._goal!=null?box._goal:sl, hold=TRAIL.playing?200+(head._w-200)*0.6:head._w-60;
-      const to=x>at+hold?x-hold:x<at+(TRAIL.playing?202:260)?Math.max(0, x-(TRAIL.playing?220:260)):null;
+      const at=box._goal!=null?box._goal:sl, hold=TRAIL.playing?200+(head._w-200)*0.6:head._w-24;
+      const to=x>at+hold?x-hold:x<at+(TRAIL.playing?202:204)?Math.max(0, x-(TRAIL.playing?220:204)):null;
       if(to!==null){ box._goal=Math.min(head._max, Math.max(0, to)); trailGlide(box); }
     } else {
       if(box._raf){ cancelAnimationFrame(box._raf); box._raf=0; box._goal=null; }
       const to=x<left+2?Math.max(0, x-220):x>right-2?x-head._w+40:null; if(to!==null){ box.scrollLeft=to; box._sl=to; }
     }
-    head.style.setProperty("--at", TRAIL.frame-0.5);
+    head.style.setProperty("--at", at0);
   }
   // the lanes' scroll eased toward where it is going, a little of the way each frame
   function trailGlide(box){
@@ -557,6 +566,47 @@
     box._raf=requestAnimationFrame(step);
   }
   window.addEventListener("resize", ()=>{ const h=$("trail-head"); if(h) delete h._cw; });
+  // ── ANIMATIONS TOGETHER. cmd- or shift-clicked in the list, animations join a sequence: side by side on the timeline, each
+  // under a tab (dragged to reorder, x to take it out), played one after another. each stays its own animation: the one the
+  // playhead is in is the one open, so every edit is made to it alone, exactly as when it is open by itself
+  function seqList(){ const d=TRAIL.data; if(!d) return []; TRAIL.seq=(TRAIL.seq||[]).filter(k=>d.moves[k]||TRAIL.animAsked); return TRAIL.seq; }
+  function seqLen(k){ const m=TRAIL.data&&TRAIL.data.moves[k]; return Math.max(1, m?m.total:1); }
+  function seqName(k){ return String(k).split("::").pop(); }
+  // a list item cmd- or shift-clicked: added to the sequence (the open animation first, when one starts), or taken out
+  function seqToggle(stem, name){
+    const d=TRAIL.data, now=trailNow(); if(!d) return; const key=stem===TRAIL.home?name:stem+"::"+name; let seq=(TRAIL.seq||[]).slice();
+    if(!seq.length&&now&&now.name&&now.move) seq=[now.name];
+    const i=seq.indexOf(key);
+    if(i>=0){ seq.splice(i, 1); TRAIL.seq=seq.length>1?seq:[]; if(now&&now.name===key&&seq.length){ seqOpen(seq[Math.min(i, seq.length-1)], 1); return; } trailLibrary(); trailLanes(); trailHead(); return; }
+    seq.push(key); TRAIL.seq=seq; edOpenAnim(stem, name); trailLibrary();
+  }
+  // the animation of the sequence to show, at its frame
+  function seqOpen(key, frame){
+    const p=String(key).split("::"), stem=p.length>1?p[0]:TRAIL.home, name=p.length>1?p.slice(1).join("::"):key;
+    if(trailNow().name!==key) edOpenAnim(stem, name); TRAIL.frame=Math.max(1, frame||1); trailDraw(); trailLibrary(); trailLanes(); trailSeek(TRAIL.frame);
+  }
+  // the next one when the playhead runs off the end of one: false past the last
+  function seqNext(){ const seq=seqList(), i=seq.indexOf(trailNow().name); if(seq.length<2||i<0) return null; return i+1<seq.length?seq[i+1]:false; }
+  function seqTabsHtml(seq, lens, on, at, esc){
+    let x=0; const tabs=seq.map((k, i)=>{ const left=x; x+=lens[i]; return "<div class='tv-seqtab"+(k===on?" on":"")+"' data-seq='"+esc(k)+"' style='left:"+at(left)+";width:"+at(lens[i])+";' title='"+esc(seqName(k))+"'><span class='nm'>"+trailEsc(seqName(k))+"</span>"
+      +"<button class='dk-b dk-x' data-seqx='"+esc(k)+"' title='Remove'><svg viewBox='0 0 24 24' aria-hidden='true'><path d='M5 5l14 14M19 5L5 19'/></svg></button></div>"; }).join("");
+    return "<div class='tv-lane tv-seqrow'><div class='hd'><span class='nm'>"+seq.length+" Animations</span></div><div class='tv-seqbar' style='width:"+at(x)+";'>"+tabs+"</div></div>";
+  }
+  // a tab pressed: its animation opens; dragged along, the tabs make room and it goes where it is let go; its x takes it out
+  function seqTabsWire(box){
+    const bar=box.querySelector(".tv-seqbar"); if(!bar) return;
+    bar.onpointerdown=e=>{
+      if(e.button!==0) return; e.stopPropagation(); const x=e.target.closest("[data-seqx]"); if(x){ e.preventDefault(); const k=x.dataset.seqx, p=k.split("::"); seqToggle(p.length>1?p[0]:TRAIL.home, p.length>1?p.slice(1).join("::"):k); return; }
+      const tab=e.target.closest(".tv-seqtab"); if(!tab) return; e.preventDefault(); const key=tab.dataset.seq, tabs=Array.from(bar.querySelectorAll(".tv-seqtab")), rs=tabs.map(t=>t.getBoundingClientRect()), me=tabs.indexOf(tab);
+      let moved=false, to=me; try{ bar.setPointerCapture(e.pointerId); }catch(q){}
+      bar.onpointermove=ev=>{ const dx=ev.clientX-e.clientX; if(!moved&&Math.abs(dx)<5) return; moved=true; tab.classList.add("lift"); tab.style.transform="translateX("+dx+"px)";
+        const mid=rs[me].left+rs[me].width/2+dx; to=0; rs.forEach((r, i)=>{ if(i!==me&&mid>r.left+r.width/2) to++; });
+        tabs.forEach((t, i)=>{ if(i===me) return; const shift=me<to&&i>me&&i<=to?-rs[me].width:me>to&&i<me&&i>=to?rs[me].width:0; t.style.transform=shift?"translateX("+shift+"px)":""; }); };
+      bar.onpointerup=bar.onpointercancel=ev=>{ bar.onpointermove=bar.onpointerup=bar.onpointercancel=null;
+        if(!moved){ const r=rs[me], f=1+Math.floor(Math.max(0, Math.min(0.9999, (ev.clientX-r.left)/r.width))*seqLen(key)); seqOpen(key, f); return; }
+        const seq=TRAIL.seq.slice(); seq.splice(me, 1); seq.splice(to, 0, key); TRAIL.seq=seq; trailLibrary(); trailLanes(); trailHead(); };
+    };
+  }
   // batch edit across all unlocked selected keyframes; accepts exact numbers or += / -= offsets
   function edBatchSet(list, field, raw){
     const s=String(raw==null?"":raw).trim(); if(!s) return;
@@ -998,6 +1048,10 @@
   // a frame script on show follows the frame the timeline is on: the keyframe of its layer (or the animation's first
   // script layer) that holds that frame, or nothing where there is none (a key naming no keyframe)
   function edFrameFollow(){
+    if(TRAIL.codeAuto&&TRAIL.code===TRAIL.codeAuto){ trailCodeFill(); return; }
+    // (a stats script on show follows the animation: to its block, or, for another entity's animation, to the frame script)
+    if(String(TRAIL.code).indexOf("file:")===0&&TRAIL.codeOn){ const now=trailNow(), st=codeStats(now); if(now&&now.move&&TRAIL.codeAt&&TRAIL.codeAt.split("|")[0]===TRAIL.code){
+      if(st.some(s=>s[0]===TRAIL.code)) codeStatsAt(now, st); else { TRAIL.code=codeFrameKey(now); trailCodeFill(); } } return; }
     if(String(TRAIL.code).indexOf("frame:")!==0) return; const now=trailNow(); if(!now||!now.move) return;
     const was=TRAIL.code.slice(6).split("|"), layers=now.move.layers||[], f=TRAIL.frame-1;
     const l=layers.find(x=>x.id===was[1]&&x.type==="FRAME_SCRIPT")||layers.find(x=>x.type==="FRAME_SCRIPT");
@@ -1011,16 +1065,42 @@
   function trailCodeFill(){
     const d=TRAIL.data, pick=$("trail-code-pick"); if(!d||!pick) return;
     const ids=Object.keys((d.run||{}).objects||{}), docs=Object.keys(TRAIL.docs).filter(p=>!ids.some(id=>d.run.paths[id]===p));
-    const frame=frameDoc(TRAIL.code);
-    const none=!frame&&/^frame:.*\|@$/.test(TRAIL.code);      // (a frame with no script: the panel is empty)
-    // (nothing picked, or what was is gone: the first script there is. a trail's entry is only here once its menu asks for it)
-    if(TRAIL.code!=="entry"&&!frame&&!none&&!(TRAIL.code.indexOf("file:")===0?TRAIL.docs[TRAIL.code.slice(5)]!==undefined:ids.indexOf(TRAIL.code.slice(4))>=0)) TRAIL.code=ids.length?"obj:"+ids[0]:docs.length?"file:"+docs[0]:"";
-    pick.innerHTML=""; const add=(v,t)=>{ const o=document.createElement("option"); o.value=v; o.textContent=t; pick.appendChild(o); };
-    if(TRAIL.code==="entry") add("entry", "entry "+(TRAIL.entry+1)); ids.forEach(id=>add("obj:"+id, ((d.run.paths||{})[id]||id).split("/").pop())); docs.forEach(p=>add("file:"+p, p.split("/").pop()));
-    if(frame) add(TRAIL.code, frame.name+", frame "+(frame.kf.start+1)); if(none) add(TRAIL.code, TRAIL.code.slice(6).split("|")[0]+", frame "+TRAIL.frame+": no script"); pick.value=TRAIL.code;
+    // (the picks: the animation's frame script at the frame on, and its entity's AnimationStats and HitboxStats where it has them;
+    // a script opened from the library, or a trail's entry, is one more)
+    const now=trailNow(), frameNow=codeFrameKey(now), stats=codeStats(now), known=k=>k.indexOf("file:")===0?TRAIL.docs[k.slice(5)]!==undefined||stats.some(s=>s[0]===k):k.indexOf("obj:")===0?ids.indexOf(k.slice(4))>=0:k==="entry"||k.indexOf("frame:")===0;
+    // (nothing picked, or what was is gone: the frame script, else the first script there is)
+    // (a fallback taken before an animation was open gives way to its frame script once there is one)
+    if(!TRAIL.code||!known(TRAIL.code)||(TRAIL.code===TRAIL.codeAuto&&frameNow)){ TRAIL.code=frameNow||(ids.length?"obj:"+ids[0]:docs.length?"file:"+docs[0]:""); TRAIL.codeAuto=frameNow?null:TRAIL.code; }
+    const frame=frameDoc(TRAIL.code), none=!frame&&/^frame:.*\|@$/.test(TRAIL.code);      // (a frame with no script: the panel is empty)
+    if(TRAIL.code.indexOf("file:")===0&&TRAIL.docs[TRAIL.code.slice(5)]===undefined){ const p=TRAIL.code.slice(5); ED.statAsked=ED.statAsked||{}; if(ED.statAsked[p]!==true){ ED.statAsked[p]=true; ipcSend("@@trail:file:"+JSON.stringify({ project:d.path, path:p })); } }
+    pick.innerHTML=""; const add=(v,t)=>{ if(Array.prototype.some.call(pick.options, o=>o.value===v)) return; const o=document.createElement("option"); o.value=v; o.textContent=t; pick.appendChild(o); };
+    const fv=TRAIL.code.indexOf("frame:")===0?TRAIL.code:frameNow;
+    if(fv){ const fd=frameDoc(fv); add(fv, fd?"Frame Script, Frame "+(fd.kf.start+1):"Frame Script, None at Frame "+TRAIL.frame); }
+    stats.forEach(s=>add(s[0], s[1]));
+    if(TRAIL.code==="entry") add("entry", "Entry "+(TRAIL.entry+1)); else if(TRAIL.code.indexOf("obj:")===0) add(TRAIL.code, ((d.run.paths||{})[TRAIL.code.slice(4)]||TRAIL.code.slice(4)).split("/").pop()); else if(TRAIL.code.indexOf("file:")===0) add(TRAIL.code, TRAIL.code.slice(5).split("/").pop());
+    pick.value=TRAIL.code;
     // (an entry is one long line; a file that is not a script is there to read)
-    const key=trailCodeKeyOf(); $("trail-code-text").wrap=TRAIL.code==="entry"?"soft":"off"; const still=none||!TRAIL.code||TRAIL.code.indexOf("file:")===0&&!/\.hx$/.test(TRAIL.code); $("trail-code-text").readOnly=still; hxKeysMake(); { const k=$("hx-keys"); if(k) k.style.display=still?"none":""; } $("trail-code-run").style.display=still?"none":"";      // (a file that is not a script is there to read: nothing to run)
+    const key=trailCodeKeyOf(); $("trail-code-text").wrap=TRAIL.code==="entry"?"soft":"off"; const still=none||!TRAIL.code||TRAIL.code.indexOf("file:")===0&&!/\.(hx|json|fraytools)$/i.test(TRAIL.code); $("trail-code-text").readOnly=still; hxKeysMake(); { const k=$("hx-keys"); if(k) k.style.display=still?"none":""; } $("trail-code-run").style.display=still?"none":"";      // (a file that is not a script is there to read: nothing to run)
     $("trail-code-text").value=TRAIL.edits[key]!==undefined?TRAIL.edits[key]:trailCodeOnDisk(key); trailCodeNote(); hxOpen();
+    codeStatsAt(now, stats);
+  }
+  // the frame script of the animation on, at the frame on: the keyframe of its first frame script layer holding that frame
+  function codeFrameKey(now){
+    if(!now||!now.move) return null; const layers=now.move.layers||[], f=TRAIL.frame-1, l=layers.find(x=>x.type==="FRAME_SCRIPT"), k=l&&l.keyframes.find(q=>f>=q.start&&f<q.start+q.length);
+    return "frame:"+now.name+"|"+(l?l.id:"")+"|"+(k?k.id:"@");
+  }
+  // the stats scripts of the entity the animation on belongs to, as the manifest names them: [[key, name]]
+  function codeStats(now){
+    const d=TRAIL.data, e=now&&now.move&&d&&(d.entities||[]).find(x=>x.file===now.move.entity); if(!e) return [];
+    const out=[], a=(d.animationStats||{})[e.id], h=(d.hitboxStats||{})[e.id]; if(a) out.push(["file:"+a, "AnimationStats"]); if(h) out.push(["file:"+h, "HitboxStats"]); return out;
+  }
+  // a stats script on show is put at the animation on's own block, once for each animation it is shown for
+  function codeStatsAt(now, stats){
+    const ta=$("trail-code-text"); if(!ta||!now||!stats.some(s=>s[0]===TRAIL.code)) return; const name=String(now.name).split("::").pop(), at=TRAIL.code+"|"+name;
+    if(TRAIL.codeAt===at||!ta.value) return; TRAIL.codeAt=at;
+    const m=new RegExp("(^|[\\s{,])[\"']?"+name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")+"[\"']?\\s*:").exec(ta.value); if(!m) return;
+    const i=m.index+m[1].length, line=ta.value.slice(0, i).split("\n").length-1; ta.setSelectionRange(i, i);
+    ta.scrollTop=Math.max(0, line*(HX.LH||17)-ta.clientHeight/3); hxPaint();
   }
   function trailCodeDirty(){
     if(!TRAIL.data) return false;

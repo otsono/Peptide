@@ -52,8 +52,9 @@ pub fn resource_id(name: &str) -> String {
 
 /// unpacks a template's source archive (one top folder holding the project) into a new project
 /// folder, renamed: its `.fraytools` file, its own id (the manifest's `resourceId`, which the
-/// template also gives its main content and entity and names in its scripts, always as that exact
-/// quoted string), and the display name of the content of its kind.
+/// template also gives its main content and entity, and starts every other id, script and file
+/// name of its own with, in any case), and the display name of the content of its kind, whose
+/// description is the template's and is left empty.
 pub fn from_archive(archive: &[u8], kind: &str, name: &str, parent: &Path) -> Result<PathBuf, String> {
     let id = resource_id(name);
     let display = if name.trim().is_empty() { id.clone() } else { name.trim().to_string() };
@@ -64,6 +65,8 @@ pub fn from_archive(archive: &[u8], kind: &str, name: &str, parent: &Path) -> Re
         // (the top folder is the archive's own name; a path that would leave the project is not one of its files)
         let Some((_, rel)) = path.split_once('/') else { continue };
         if rel.is_empty() || rel.contains('\\') || rel.split('/').any(|c| c.is_empty() || c == "..") { continue }
+        // (the template's own published package is not the new project's)
+        if rel.starts_with("build/") { continue }
         files.push((rel.to_string(), bytes));
     }
     let project = files.iter().find(|(p, _)| !p.contains('/') && p.ends_with(".fraytools")).map(|(p, _)| p.clone())
@@ -72,12 +75,11 @@ pub fn from_archive(archive: &[u8], kind: &str, name: &str, parent: &Path) -> Re
     let template_id = files.iter().find(|(p, _)| p == "library/manifest.json")
         .and_then(|(_, b)| serde_json::from_slice::<Value>(b).ok()).and_then(|m| m["resourceId"].as_str().map(str::to_string))
         .ok_or("the template's manifest names no resourceId")?;
-    let (was, now) = (format!("\"{template_id}\""), format!("\"{id}\""));
     let fraytools = dir.join(format!("{id}.fraytools"));
     for (rel, bytes) in files {
         let text_file = [".hx", ".entity", ".json", ".meta", ".palettes"].iter().any(|e| rel.ends_with(e));
         let mut bytes = match String::from_utf8(bytes) {
-            Ok(t) if text_file => t.replace(&was, &now).into_bytes(),
+            Ok(t) if text_file => repair(&rename_ids(&t, &template_id, &id)).into_bytes(),
             Ok(t) => t.into_bytes(),
             Err(e) => e.into_bytes(),
         };
@@ -89,15 +91,52 @@ pub fn from_archive(archive: &[u8], kind: &str, name: &str, parent: &Path) -> Re
         } else if rel == "library/manifest.json" {
             let mut v: Value = serde_json::from_slice(&bytes).map_err(|e| format!("{rel}: {e}"))?;
             for c in v["content"].as_array_mut().into_iter().flatten() {
-                if c["type"] == kind && c.get("name").is_some() { c["name"] = Value::from(display.clone()); }
+                if c["type"] != kind { continue }
+                if c.get("name").is_some() { c["name"] = Value::from(display.clone()); }
+                if c.get("description").is_some() { c["description"] = Value::from(""); }
+                if let Some(d) = c.pointer_mut("/metadata/ui/css/info/description") { *d = Value::from(""); }
             }
             bytes = serde_json::to_vec_pretty(&v).map_err(|e| e.to_string())?;
         }
-        let to = if rel == project { fraytools.clone() } else { dir.join(&rel) };
+        let to = if rel == project { fraytools.clone() } else { dir.join(rename_ids(&rel, &template_id, &id)) };
         if let Some(up) = to.parent() { std::fs::create_dir_all(up).map_err(|e| format!("{}: {e}", up.display()))?; }
         crate::platform::write_atomic(&to, &bytes).map_err(|e| format!("{}: {e}", to.display()))?;
     }
     Ok(fraytools)
+}
+
+/// `text` with every id that is the template's own id or starts with it (as a whole word, in any
+/// case: the character template writes `characterTemplateNspecProjectile` for its
+/// `charactertemplate`) made to start with `id` instead.
+fn rename_ids(text: &str, template_id: &str, id: &str) -> String {
+    let word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    let (bytes, want) = (text.as_bytes(), template_id.as_bytes());
+    let mut out = String::with_capacity(text.len());
+    let (mut i, mut from) = (0, 0);
+    while !want.is_empty() && i + want.len() <= bytes.len() {
+        if (i == 0 || !word(bytes[i - 1])) && bytes[i..i + want.len()].eq_ignore_ascii_case(want) {
+            out.push_str(&text[from..i]);
+            out.push_str(id);
+            i += want.len();
+            from = i;
+        } else {
+            i += 1;
+        }
+    }
+    out.push_str(&text[from..]);
+    out
+}
+
+/// mistakes in the official templates, each matched on its exact text so it stops applying once
+/// the template itself is fixed.
+const REPAIRS: [(&str, &str); 1] = [
+    // the stage template's moving platform disposes of a `sprite` it never declares, a script
+    // error when a match on the stage ends
+    ("function onTeardown(){\n\tsprite.get().dispose();\n\tsprite.set(null);\n}", "function onTeardown(){\n}"),
+];
+
+fn repair(text: &str) -> String {
+    REPAIRS.iter().fold(text.to_string(), |t, (was, now)| t.replace(was, now))
 }
 
 #[cfg(test)]
@@ -131,14 +170,21 @@ mod tests {
         let parent = std::env::temp_dir().join(format!("peptide-newproject-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&parent);
         let manifest = json!({ "resourceId": "charactertemplate", "content": [
-            { "id": "charactertemplate", "type": "character", "name": "Fraynkie", "scriptId": "charactertemplateScript" },
+            { "id": "charactertemplate", "type": "character", "name": "Fraynkie", "description": "Just a sweet little baby",
+              "scriptId": "charactertemplateScript", "metadata": { "stage": { "hazardVariation": "local::charactertemplate.charactertemplatehazards" },
+              "ui": { "css": { "info": { "game": "Fraymakers", "description": "Just a sweet little baby." } } } } },
             { "id": "charactertemplateAi", "type": "characterAi", "scriptId": "charactertemplateAiScript" } ] }).to_string();
-        let stats: &[u8] = b"{\n\tspriteContent: self.getResource().getContent(\"charactertemplate\"),\n\tai: \"charactertemplateAi\"\n}";
+        let stats: &[u8] = b"{\n\tspriteContent: self.getResource().getContent(\"charactertemplate\"),\n\tai: \"charactertemplateAi\",\n\
+            \tshot: \"characterTemplateNspecProjectile\", other: \"mycharactertemplate\"\n}";
+        let teardown: &[u8] = b"var x = 0;\nfunction onTeardown(){\n\tsprite.get().dispose();\n\tsprite.set(null);\n}\n";
         let tgz = archive("character-template-0.3.0", &[
             ("charactertemplate.fraytools", br#"{ "version": 12, "templateName": "Fraymakers Character Template", "publishFolders": [] }"#),
             ("library/manifest.json", manifest.as_bytes()),
             ("library/scripts/Character/CharacterStats.hx", stats),
+            ("library/scripts/charactertemplateScript.hx", teardown),
+            ("library/scripts/charactertemplateScript.hx.meta", br#"{ "id": "charactertemplateScript" }"#),
             ("library/sprites/a.png", &[0x89, b'P', b'N', b'G', 0, 1, 2]),
+            ("build/charactertemplate.fra", b"old"),
             ("../outside.txt", b"no"),
         ]);
         let made = from_archive(&tgz, "character", "My Fighter", &parent).unwrap();
@@ -147,9 +193,18 @@ mod tests {
         assert!(project.get("templateName").is_none() && project["version"] == 12);
         let m: Value = serde_json::from_slice(&std::fs::read(parent.join("my_fighter/library/manifest.json")).unwrap()).unwrap();
         assert_eq!((m["resourceId"].as_str(), m["content"][0]["name"].as_str(), m["content"][0]["id"].as_str(), m["content"][1]["id"].as_str()),
-            (Some("my_fighter"), Some("My Fighter"), Some("my_fighter"), Some("charactertemplateAi")), "the template's own id is renamed, and nothing that only starts with it");
+            (Some("my_fighter"), Some("My Fighter"), Some("my_fighter"), Some("my_fighterAi")), "the template's own id is renamed, and every id it starts");
+        assert_eq!((m["content"][1]["scriptId"].as_str(), m["content"][0]["metadata"]["stage"]["hazardVariation"].as_str()),
+            (Some("my_fighterAiScript"), Some("local::my_fighter.my_fighterhazards")), "inside a reference too");
+        assert_eq!((m["content"][0]["description"].as_str(), m["content"][0]["metadata"]["ui"]["css"]["info"]["description"].as_str()),
+            (Some(""), Some("")), "the template's description is not the project's");
         assert_eq!(std::fs::read_to_string(parent.join("my_fighter/library/scripts/Character/CharacterStats.hx")).unwrap(),
-            "{\n\tspriteContent: self.getResource().getContent(\"my_fighter\"),\n\tai: \"charactertemplateAi\"\n}");
+            "{\n\tspriteContent: self.getResource().getContent(\"my_fighter\"),\n\tai: \"my_fighterAi\",\n\
+            \tshot: \"my_fighterNspecProjectile\", other: \"mycharactertemplate\"\n}", "in any case, and only as the start of an id");
+        assert_eq!(std::fs::read_to_string(parent.join("my_fighter/library/scripts/my_fighterScript.hx.meta")).unwrap(), r#"{ "id": "my_fighterScript" }"#);
+        assert_eq!(std::fs::read_to_string(parent.join("my_fighter/library/scripts/my_fighterScript.hx")).unwrap(),
+            "var x = 0;\nfunction onTeardown(){\n}\n", "the stage template's undeclared sprite is repaired");
+        assert!(!parent.join("my_fighter/library/scripts/charactertemplateScript.hx").exists() && !parent.join("my_fighter/build").exists());
         assert_eq!(std::fs::read(parent.join("my_fighter/library/sprites/a.png")).unwrap(), vec![0x89, b'P', b'N', b'G', 0, 1, 2], "binary files come over as they are");
         assert!(!parent.join("outside.txt").exists() && !parent.join("my_fighter/charactertemplate.fraytools").exists());
         assert!(from_archive(&tgz, "character", "My Fighter", &parent).is_err(), "a folder already holding files is not written over");
@@ -183,6 +238,18 @@ mod live {
             let made = super::create(kind, &format!("Peptide Test {kind}"), &parent).unwrap();
             let lib = crate::pack::read_library(&made.parent().unwrap().join("library")).unwrap();
             assert_eq!(fra_pack::build(&lib).unwrap().name, format!("peptide_test_{kind}"));
+            let template_id = format!("{kind}template");
+            let (mut dirs, mut left) = (vec![made.parent().unwrap().to_path_buf()], Vec::new());
+            while let Some(d) = dirs.pop() {
+                for p in std::fs::read_dir(&d).unwrap().flatten().map(|e| e.path()) {
+                    if p.is_dir() { dirs.push(p); continue }
+                    // (the readme and credits describe the template, they name nothing the project uses)
+                    if !["hx", "entity", "json", "meta", "palettes", "fraytools"].iter().any(|x| p.extension().is_some_and(|e| e == *x)) { continue }
+                    let text = std::fs::read_to_string(&p).unwrap_or_default().to_ascii_lowercase();
+                    if p.to_string_lossy().to_ascii_lowercase().contains(&template_id) || text.contains(&template_id) { left.push(p); }
+                }
+            }
+            assert!(left.is_empty(), "the {kind} template's id is left in {left:?}");
         }
     }
 }

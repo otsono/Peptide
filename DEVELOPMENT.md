@@ -1372,7 +1372,7 @@ needs to be.
 | `native_calls.jsonc` | each API call as the engine's code, what its value is, the `utils.hx` block it calls (`helper`) and the gap it leaves (`gap`) |
 | `api_names.jsonc` | SSF2's API and SDK names against the ones output uses (`playFrame`, `GROUND_TOUCH`; a verb takes Fraymakers' name where Fraymakers has one). a package is read through it (`Runtime::read_package` renames the model first); the rename reports an entry that would merge two of content's names |
 | `api_constants.jsonc`, `native_classes.jsonc`, `inert.jsonc` | the API's constants; Flash's classes the engine has its own version of; drawing calls this engine does nothing for |
-| `attack_stats.jsonc`, `autolink.jsonc`, `engine_animations.jsonc`, `events.jsonc`, `projectile_stats.jsonc`, `states.jsonc` | what declared stats, autolinks, the source engine's own states, events, projectile stats and fighter states become |
+| `attack_stats.jsonc`, `engine_animations.jsonc`, `events.jsonc`, `projectile_stats.jsonc`, `states.jsonc` | what declared stats, the source engine's own states, events, projectile stats and fighter states become |
 | `engine.names` | the engine's own script globals; content's field, method or class by one of those names is written under another name |
 | `native/*.hx` | the skeletons (`fighter.hx`, `projectile.hx`, `item.hx`, `object.hx`, `stage.hx`) and the blocks they take only where an object's code needs them (`fighter_rules.hx`, `fighter_tables.hx`, `object_rules.hx`, `stage_boot.hx`, `helpers.hx`, `utils.hx`, `classes.hx`, `floor.hx`, `touch.hx`, `refresh.hx`, `parts.hx`) |
 
@@ -1385,7 +1385,9 @@ installed, `tests/native_fighters.rs` checks sample fighters leave no statement 
 #### `emit/` (each object's script)
 `haxe_gen::generate` writes a fighter's art, entities (every frame, no code in them), stats and
 sounds, then `emit::fighter` writes the fighter's script and one for each projectile and item it
-declares, each its skeleton filled in. `port_report.json` beside the project lists what each
+declares, each its skeleton filled in. once the whole project is written, `compile/prune.rs` takes
+out of each script every runtime function and plain value nothing it keeps names (its own code, its
+engine hooks and every entity's frame code are where that starts). `port_report.json` beside the project lists what each
 leaves out: `gaps` (the fighter's own), `projectile_gaps` (by entity), `items_without_own_code`,
 `unplaced` (an animation no source frame shows or a source frame no animation shows),
 `projectiles` and `box_writes`. a stage's is `gaps`, `objects` (each `{gaps}`), `projectiles`
@@ -1475,7 +1477,7 @@ an item whose own code has no plain form carries the handler alone, and `port_re
 handler publishes (`__inItemState`), and `setColorFilters` is `colorFilters`.
 what an item, a projectile or an enemy declares is its stats' metadata (`metadata` in its
 `Stats.hx`, `emit::declare_in_stats`): another object's code reads a stat named outright as
-`declaredOf(o).k` (`getGameObjectStatsMetadata()`), and its own reads resolve at conversion. one
+`getMetadataSafely(o).k` (`getGameObjectStatsMetadata()`), and its own reads resolve at conversion. one
 fired under a declaration its entity isn't written from takes that one on as it's fired
 (`updateGameObjectStatsMetadata`). a stat its own code writes that the engine has no field for is
 a variable of its own, so another object reads the declared value.

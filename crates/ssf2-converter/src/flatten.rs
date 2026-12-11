@@ -150,6 +150,18 @@ pub fn flatten(
         // with anything: it is its own unit on every frame, and splits the art in front of it from
         // the art behind
         let own = |e: &FrameImageEntry| images.get(&art.bitmap_of(e)).is_some_and(|i| i.linked);
+        // a frame of the fighter whose every piece is placed under one colour transform, and
+        // nothing else a picture cannot say, shows it on the whole fighter: the transform comes off
+        // the pieces and is kept as the frame's, so the fighter's own pictures keep the colours a
+        // costume maps (baked in, they are colours no costume knows)
+        for (f, entries) in anim.frames.iter_mut() {
+            let shown: Vec<&FrameImageEntry> = entries.iter().filter(|e| !is_blank(e)).collect();
+            let Some(t) = shown.first().and_then(|e| e.look.tint) else { continue };
+            let alike = shown.iter().all(|e| e.look.tint == Some(t) && e.look.blend.is_none() && e.look.filters.is_empty());
+            if !alike || !shown.iter().any(|e| own(e)) { continue }
+            for e in entries.iter_mut() { e.look.tint = None; }
+            anim.tints.insert(*f, t);
+        }
         // each frame as its units, bottom to top: a run of effect art, a piece of the fighter, the
         // next run and so on (an empty run where two pieces of the fighter meet). the layers are the
         // units' places, so the art behind the fighter, the fighter and the art in front of it each

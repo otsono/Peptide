@@ -686,6 +686,10 @@ pub fn jumpcapture(args: &[String]) -> Result<()> {
 
 /// `peptide ssf2 tell "<cmd>"` — append a command to a running session's control file.
 pub fn tell(args: &[String]) -> Result<()> {
+    if args.iter().any(|a| a == "--help" || a == "-h") {
+        println!("usage: peptide ssf2 tell \"<command>\"");
+        return Ok(());
+    }
     let dir = session_dir(args);
     let cmd = args.iter().rev().find(|a| !a.starts_with("--"))
         .ok_or_else(|| anyhow::anyhow!("usage: peptide ssf2 tell \"<command>\""))?;

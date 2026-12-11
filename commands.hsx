@@ -144,7 +144,7 @@ if (ENGINE == "ssf2") {
 
   __each = function() {
     match = (__game != null) ? __game.stageData : null;
-    var cs = (match != null) ? match.Characters : null;
+    var cs = (match != null) ? match.Players : null;
     var n = (cs != null) ? cs.length : 0;
     p0 = (n > 0) ? cs[0] : null;
     p1 = (n > 1) ? cs[1] : null;
