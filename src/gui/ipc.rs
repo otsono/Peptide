@@ -399,6 +399,14 @@ pub(super) fn handle_screen_verb(verb: &str, proxy: &EventLoopProxy<Ev>) {
     } else if verb == TRAIL_OPEN {
         let px = proxy.clone();
         thread::spawn(move || open_trail_view(&px));
+    } else if verb == "@@trail:new-ssf2" {
+        // a new project kept in SSF2's code starts from an SSF2 file: the one picked, checked and converted keeping its code
+        let px = proxy.clone();
+        thread::spawn(move || {
+            let mut d = rfd::FileDialog::new().set_title("Choose SSF2 File").add_filter("SSF2 File", &["ssf", "swf"]);
+            if let Some(start) = resolved_project_dir() { d = d.set_directory(start); }
+            if let Some(path) = d.pick_file() { ask_open(path, px); }
+        });
     } else if let Some(json) = verb.strip_prefix("@@trail:new:") {
         // a new project: the official template of the kind asked for, made where the user picks
         let (json, px) = (json.to_string(), proxy.clone());
