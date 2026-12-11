@@ -424,7 +424,8 @@ fn stage_non_entity_edit(fraytools: &Path, edit: &Value, staged: &mut BTreeMap<P
     let (scripts, _, lister) = trail_scripts(&dir.join("library"));
     if let (Some(file), Some(text)) = (edit["file"].as_str(), edit["text"].as_str()) {
         // (the project's own file and its manifest are settings: each stays one object, and the manifest keeps its list of content)
-        if fraytools.file_name().and_then(|n| n.to_str()) == Some(file) || file == "library/manifest.json" {
+        // (and so is `peptide.json`, how Peptide itself keeps the project: made where the project has none)
+        if fraytools.file_name().and_then(|n| n.to_str()) == Some(file) || file == "library/manifest.json" || file == "peptide.json" {
             let v: Value = serde_json::from_str(text).map_err(|e| format!("the change would have broken {file}: {e}"))?;
             if !v.is_object() || (file == "library/manifest.json" && !v["content"].is_array()) { return Err(format!("the change would have broken {file}")); }
             staged.insert(dir.join(file), (file.to_string(), text.to_string()));
