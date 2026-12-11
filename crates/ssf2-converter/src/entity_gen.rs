@@ -369,6 +369,17 @@ fn finish_entity(mut entity: Value) -> String {
 }
 
 thread_local! {
+    /// the colour each frame of a fighter's animations puts on the whole fighter, by its emitted
+    /// frames (`AnimFrameImages::tints`), where any frame has one
+    static FRAME_TINTS: std::cell::RefCell<BTreeMap<String, Vec<Option<[f64; 6]>>>> = Default::default();
+}
+/// The colour each frame of the fighter's animations puts on the whole fighter, as its entity was
+/// written.
+pub fn take_frame_tints() -> BTreeMap<String, Vec<Option<[f64; 6]>>> {
+    FRAME_TINTS.with(|c| std::mem::take(&mut *c.borrow_mut()))
+}
+
+thread_local! {
     static PROJECTILE_PIECES: std::cell::RefCell<BTreeMap<String, Vec<crate::emit::Piece>>> = Default::default();
 }
 /// Which source frames each projectile entity's animations show, by the entity's id, as the
@@ -1020,6 +1031,13 @@ pub fn generate_entity(
             let num_slots = img_result.anim_images.get(image_key)
                 .map(|a| a.max_depth_slots.max(1))
                 .unwrap_or(1);
+            // (the colour each frame puts on the whole fighter, looped as its pictures are)
+            if let Some(anim_imgs) = img_result.anim_images.get(image_key).filter(|a| !a.tints.is_empty()) {
+                let img_len = anim_imgs.frames.keys().max().map(|m| *m as u32 + 1).unwrap_or(1).max(1);
+                let tints: Vec<Option<[f64; 6]>> = (0..frame_count)
+                    .map(|f| anim_imgs.tints.get(&((image_frame(f) as u32 % img_len) as u16)).copied()).collect();
+                if tints.iter().any(Option::is_some) { FRAME_TINTS.with(|c| c.borrow_mut().insert(anim_name.clone(), tints)); }
+            }
 
             // (and, when recording, the shape that paints each picture, for a picture swapped in on publish)
             if crate::image_map::recording() {
