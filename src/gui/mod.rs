@@ -52,6 +52,7 @@ enum Ev {
     #[cfg(target_os = "macos")]
     AskQuit,     // Quit was chosen (its key, the Dock, a logout): the page is asked, as closing the window asks it
     Quit, // the page agrees the app can close (it was asked, and nothing unsaved stands in the way)
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     RecordTick, // capture one composited frame for PEPTIDE_RECORD_MP4
     RecordStop, // flush and close the active PEPTIDE_RECORD_MP4 recording
 }
