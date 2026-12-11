@@ -17,6 +17,8 @@ pub struct EngineAnims {
     pub functions: BTreeMap<String, Vec<String>>,
     /// layer name -> (x, y, the animations that carry it)
     pub points: BTreeMap<String, (f64, f64, Vec<String>)>,
+    /// animation -> the degrees its art is turned (clockwise) about the fighter's origin
+    pub turns: BTreeMap<String, f64>,
 }
 
 pub fn table() -> &'static EngineAnims {
@@ -52,6 +54,7 @@ pub fn table() -> &'static EngineAnims {
         }
         let functions = json["functions"].as_object().map(|o| o.iter().map(|(k, v)| (k.clone(),
             v.as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default())).collect()).unwrap_or_default();
-        EngineAnims { stats: strings(&json["stats"]), code, functions, points }
+        let turns = json["turns"].as_object().map(|o| o.iter().filter_map(|(k, v)| Some((k.clone(), v.as_f64()?))).collect()).unwrap_or_default();
+        EngineAnims { stats: strings(&json["stats"]), code, functions, points, turns }
     })
 }
