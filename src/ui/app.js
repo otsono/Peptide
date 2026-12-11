@@ -415,8 +415,9 @@
     if(cv._W===undefined){ cv._W=cv.clientWidth; cv._H=cv.clientHeight; }
     const W=cv._W||600, H=cv._H||400; if(cv.width!==Math.round(W*dpr)||cv.height!==Math.round(H*dpr)){ cv.width=Math.round(W*dpr); cv.height=Math.round(H*dpr); }
     ctx.setTransform(dpr,0,0,dpr,0,0); ctx.globalAlpha=1; ctx.globalCompositeOperation="source-over"; ctx.imageSmoothingEnabled=false;
-    ctx.fillStyle=TRAIL_PAPER; ctx.fillRect(0,0,W,H); if(TRAIL.view){ fileStage(ctx, W, H); return; } edTitle(now); if(!d||!now||!now.move){ $("trail-time-label").textContent=""; return; }
-    if(TRAIL.liveOn){ if(GAMEVIEW.mac) ctx.clearRect(0,0,W,H); return; }        // (the game's own picture is the stage while it plays the move: nothing of the page's is drawn over it)
+    if(!TRAIL.view) edTitle(now);
+    if(TRAIL.liveOn&&(TRAIL.liveState==="ready"||TRAIL.retuned)){ if(GAMEVIEW.mac) ctx.clearRect(0,0,W,H); return; }        // (the game's own picture is the stage while it plays the move: nothing of the page's is drawn over it)
+    ctx.fillStyle=TRAIL_PAPER; ctx.fillRect(0,0,W,H); if(TRAIL.view){ fileStage(ctx, W, H); return; } if(!d||!now||!now.move){ $("trail-time-label").textContent=""; return; }
     const move=now.move, sim=now.entry&&TRAIL.run?TRAIL.sims[TRAIL.entry]:null;
     // how long the timeline is: the animation, and the frames after it that the trails draw
     const most=Math.max(move.total, sim?sim.frames.length:0);
@@ -956,7 +957,10 @@
   // installed in the game's custom folder, or a typed id (the game's own can't be listed)
   const OTHER="\u0000other", BROWSE="\u0000browse";
   let launchContent=null, launchProjects=[], browsedProjects=[], lastMatch=null;
+  // (the kind of project each pick takes: a project of another kind is not offered there)
+  const PICK_KIND={ p1:"character", p2:"character", a1:"assist", a2:"assist", stage:"stage", music:"music" };
   function fillSelect(sel, first, groups, chosen, browse){
+    if(!sel) return;
     sel.innerHTML="";
     const opt=(parent,value,label)=>{ const o=document.createElement("option"); o.value=value; o.textContent=label; parent.appendChild(o); };
     opt(sel, "", first);
@@ -966,41 +970,48 @@
       for(const [value, text] of items) opt(g, value, text);
       sel.appendChild(g);
     }
-    if(browse) opt(sel, BROWSE, "Browse for a project…");
-    opt(sel, OTHER, "Other (type an id)…");
-    const known=[...sel.options].some(o=>o.value===chosen);
     const other=$(sel.id+"-other");
-    if(chosen && !known){ sel.value=OTHER; other.value=chosen; } else { sel.value=chosen||""; }
-    other.style.display = sel.value===OTHER ? "" : "none";
+    if(browse) opt(sel, BROWSE, "Browse for a project…");
+    if(other) opt(sel, OTHER, "Other (type an id)…");
+    const known=[...sel.options].some(o=>o.value===chosen);
+    if(other){
+      if(chosen && !known){ sel.value=OTHER; other.value=chosen; } else { sel.value=chosen||""; }
+      other.style.display = sel.value===OTHER ? "" : "none";
+    } else sel.value = known ? chosen : "";
   }
-  function fighterGroups(){
+  // the projects of a kind (and what else of that kind there is to pick)
+  function projectGroups(kind, more){
     const proj=launchProjects.concat(browsedProjects.filter(b=>!launchProjects.some(p=>p.project===b.project)));
-    return [["Your projects", proj.map(p=>[p.project, p.char])]];
+    const groups=[["Your projects", proj.filter(p=>(p.kind||"character")===kind).map(p=>[p.project, p.char])]];
+    if(more) groups.push(more);
+    return groups;
   }
   function fillPicks(keep){
     const c=launchContent||{}, cur=keep||{};
     const def=c.defaultFighter||"default";
-    fillSelect($("pick-p1"), "Default ("+def+")", fighterGroups(), cur.p1??c.p1??"", true);
-    fillSelect($("pick-p2"), "Default ("+def+")", fighterGroups(), cur.p2??c.p2??"", true);
-    const assists=[["Installed assists", (c.assists||[]).map(a=>[a,a])]];
-    fillSelect($("pick-a1"), "Default ("+(c.defaultAssist||"")+")", assists, cur.a1??c.a1??"", false);
-    fillSelect($("pick-a2"), "Default ("+(c.defaultAssist||"")+")", assists, cur.a2??c.a2??"", false);
-    fillSelect($("pick-stage"), "Default ("+(c.defaultStage||"")+")", [["Installed stages", (c.stages||[]).map(st=>[st,st])]], cur.stage??c.stage??"", false);
+    fillSelect($("pick-p1"), "Default ("+def+")", projectGroups("character"), cur.p1??c.p1??"", true);
+    fillSelect($("pick-p2"), "Default ("+def+")", projectGroups("character"), cur.p2??c.p2??"", true);
+    const assists=["Installed assists", (c.assists||[]).map(a=>[a,a])];
+    fillSelect($("pick-a1"), "Default ("+(c.defaultAssist||"")+")", projectGroups("assist", assists), cur.a1??c.a1??"", true);
+    fillSelect($("pick-a2"), "Default ("+(c.defaultAssist||"")+")", projectGroups("assist", assists), cur.a2??c.a2??"", true);
+    fillSelect($("pick-stage"), "Default ("+(c.defaultStage||"")+")", projectGroups("stage", ["Installed stages", (c.stages||[]).map(st=>[st,st])]), cur.stage??c.stage??"", true);
+    fillSelect($("pick-music"), "Stage Default", projectGroups("music"), cur.music??"", true);
   }
   function currentPicks(){
-    const v=(k)=>{ const sel=$("pick-"+k); if(!sel) return ""; return sel.value===OTHER ? ($("pick-"+k+"-other").value||"").trim() : (sel.value===BROWSE ? "" : sel.value); };
-    return {p1:v("p1"), p2:v("p2"), a1:v("a1"), a2:v("a2"), stage:v("stage")};
+    const v=(k)=>{ const sel=$("pick-"+k), other=$("pick-"+k+"-other"); if(!sel) return ""; return sel.value===OTHER&&other ? (other.value||"").trim() : (sel.value===BROWSE ? "" : sel.value); };
+    return {p1:v("p1"), p2:v("p2"), a1:v("a1"), a2:v("a2"), stage:v("stage"), music:v("music")};
   }
   function pickChanged(k){
     const sel=$("pick-"+k), other=$("pick-"+k+"-other");
     if(sel.value===BROWSE){
       const keep=currentPicks();
       pickFileCb("fraytools",(path)=>{
-        if(path){ browsedProjects.push({char:projectChar(path), project:path}); keep[k]=path; }
+        if(path){ browsedProjects.push({char:projectChar(path), kind:PICK_KIND[k]||"character", project:path}); keep[k]=path; }
         fillPicks(keep);
       });
       return;
     }
+    if(!other) return;
     other.style.display = sel.value===OTHER ? "" : "none";
     if(other.style.display===""){ other.focus(); }
   }
@@ -1008,12 +1019,12 @@
     launchContent=c;
     // a remembered project is a project even when the list doesn't hold it (one browsed for)
     for(const p of [c.p1, c.p2]) if(p && /\.fraytools$/i.test(p) && !browsedProjects.some(b=>b.project===p))
-      browsedProjects.push({char:projectChar(p), project:p});
+      browsedProjects.push({char:projectChar(p), kind:"character", project:p});
     $("opt-remember-picks").checked=!!c.remember;
     fillPicks();
     showQuickSummary();
   };
-  window.onProjects=function(list){ launchProjects=(list||[]).map(p=>({char:p.char, project:p.project||p.path})); fillPicks(currentPicks()); showQuickSummary(); };
+  window.onProjects=function(list){ launchProjects=(list||[]).map(p=>({char:p.char, kind:p.kind||"character", project:p.project||p.path})); fillPicks(currentPicks()); showQuickSummary(); };
 
   // start the picked match: the console takes over while Fraymakers boots into it
   function startMatch(){
