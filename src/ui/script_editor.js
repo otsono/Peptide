@@ -57,10 +57,20 @@
       if(!seen.mode) out.unshift({ n:"mode", value:JSON.stringify((d.modes||[])[0]||""), d:"" }); return out; }
     return hxMembers(kind.type).filter(m=>m.k==="v").map(m=>({ n:m.n, value:/^(number|Int|Float)$/.test(m.t)?"0":/^(boolean|Bool)$/.test(m.t)?"false":/^(string|String)$/.test(m.t)?'""':"null", d:m.d||m.t }));
   }
+  // the api's enum a stat's value is one of: the one its value names (`AttackLimb.FOOT`), else the
+  // one the field is named for (`landType` LandType, `limb` AttackLimb), where just one is
+  function fxEnum(name, v){
+    const types=HX.api&&HX.api.types; if(!types) return null;
+    const vals=t=>types[t]?(types[t].m||[]).filter(m=>m.k==="v"&&(m.st||/^[A-Z][A-Z0-9_]*$/.test(m.n))).map(m=>m.n):[];
+    const named=/^([A-Z]\w*)\.\w+$/.exec(v); if(named&&vals(named[1]).length) return named[1];
+    const p=name.charAt(0).toUpperCase()+name.slice(1), one=p.replace(/s$/, "");
+    const hits=Object.keys(types).filter(t=>vals(t).length&&[p, one].some(q=>t===q||t.endsWith(q)));
+    return hits.length===1?hits[0]:null;
+  }
   function fxDraw(box, key, at){    // the fields of the script under `key` (from the object at path `at` in it), into `box`. false if there is no such object
     at=at||[]; const d=TRAIL.data, text=fxText(key), root=fxAt(fxParse(text), at); if(!box) return !!root; if(!root){ box.innerHTML=""; return false; }
     const esc=t=>trailEsc(t).replace(/"/g, "&quot;").replace(/'/g, "&#39;"), dk=esc(key);
-    const walk=(o, path)=>{ const avail=fxAvail(key, path), about={}; avail.forEach(a=>{ about[a.n]=a.d; }); let h="";
+    const walk=(o, path)=>{ const avail=fxAvail(key, path), about={}, kind=fxKind(key, path), stats=!!kind&&!kind.trail; avail.forEach(a=>{ about[a.n]=a.d; }); let h="";
       o.fields.forEach(f=>{ const here=path.concat([f.key]), pj=esc(JSON.stringify(here)), tip=about[f.key]?' title="'+esc(about[f.key])+'"':"";
         if(f.obj){ const id=key+"|"+here.join("/"), open=!!FX.fold[id];
           h+='<div class="fx-grp" data-doc="'+dk+'" data-path="'+pj+'" onclick="fxFold(this)"'+tip+'>'+TRAIL_ICONS[open?"down":"right"]+'<span class="nm">'+trailEsc(f.key)+'</span><button class="fx-x" title="Remove" onclick="event.stopPropagation(); fxRemove(this.parentNode)">×</button></div>';
@@ -68,7 +78,9 @@
         const v=text.slice(f.vs, f.ve), pick=kindOf=>kindOf;
         const field=(v==="true"||v==="false")?'<select onchange="fxEdit(this)"><option'+(v==="true"?" selected":"")+'>true</option><option'+(v==="false"?" selected":"")+'>false</option></select>'
           :(key.indexOf("entry:")===0&&f.key==="mode"&&!path.length)?'<select onchange="fxEdit(this, true)">'+(d.modes||[]).map(m=>'<option'+(JSON.stringify(m)===v.replace(/'/g, '"')?" selected":"")+'>'+trailEsc(m)+'</option>').join("")+'</select>'
-          :'<input value="'+esc(v)+'" spellcheck="false" onchange="fxEdit(this)">';
+          :(()=>{ const en=stats?fxEnum(f.key, v):null; if(!en) return '<input value="'+esc(v)+'" spellcheck="false" onchange="fxEdit(this)">';
+            const lid="fx-en-"+Math.abs(hxHash(key+"|"+here.join("/"))), opts=HX.api.types[en].m.filter(m=>m.k==="v"&&(m.st||/^[A-Z][A-Z0-9_]*$/.test(m.n))).map(m=>'<option value="'+esc(en+"."+m.n)+'">').join("");
+            return '<input value="'+esc(v)+'" list="'+lid+'" spellcheck="false" onchange="fxEdit(this)"><datalist id="'+lid+'">'+opts+'</datalist>'; })();
         h+='<div class="fx-row" data-doc="'+dk+'" data-path="'+pj+'"'+tip+'><span class="k">'+trailEsc(f.key)+'</span>'+field+'<button class="fx-x" title="Remove" onclick="fxRemove(this.parentNode)">×</button></div>'; });
       const left=avail.filter(a=>!o.fields.some(f=>f.key===a.n)), lid="fx-dl-"+Math.abs(hxHash(key+"|"+path.join("/")));
       h+='<div class="fx-new" data-doc="'+dk+'" data-path="'+esc(JSON.stringify(path))+'"><input placeholder="Add…" list="'+lid+'" spellcheck="false" onchange="fxAdd(this)" onkeydown="if(event.key===\'Enter\'){ event.preventDefault(); fxAdd(this); }"><datalist id="'+lid+'">'+left.map(a=>'<option value="'+esc(a.n)+'">').join("")+'</datalist></div>';
