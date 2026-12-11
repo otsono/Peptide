@@ -52,6 +52,7 @@ pub mod test_fixture;
 pub mod declared;
 pub mod frame_map;
 pub mod box_map;
+pub mod layout_write;
 pub mod image_map;
 pub mod declared_write;
 pub mod costume_write;
