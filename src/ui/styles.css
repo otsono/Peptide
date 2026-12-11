@@ -553,7 +553,7 @@
   .test-side{width:250px;flex:none;border-right:1px solid var(--border);padding:12px;display:flex;flex-direction:column;gap:8px;min-height:0;}
   /* (a phone held upright: the side goes over the conversation, as short as it can be) */
   @media (max-width:719px){ .test-wrap{flex-direction:column;} .test-side{width:auto;max-height:38vh;overflow:auto;} }
-  .test-game{flex:none;margin:10px 18px 0;aspect-ratio:16/9;max-height:62%;align-self:center;width:min(100% - 36px, 110vh);background:#000;border-radius:8px;border:1px solid var(--border);}
+  .test-game{position:relative;overflow:hidden;flex:none;margin:10px 18px 0;aspect-ratio:16/9;max-height:62%;align-self:center;width:min(100% - 36px, 110vh);background:#000;border-radius:8px;border:1px solid var(--border);}
   .test-conn{display:flex;align-items:center;gap:8px;flex-wrap:wrap;} .test-conn:empty{display:none;}
   .test-body{flex:1;min-height:0;display:flex;flex-direction:column;gap:8px;}
   .hits{flex:none;display:flex;flex-direction:column;gap:6px;border-top:1px solid var(--sep);padding-top:10px;max-height:46%;min-height:0;}
@@ -855,9 +855,22 @@
   @keyframes chip-out{to{opacity:0;transform:translate(-50%,-6px) scale(.96);}}
   @media (prefers-reduced-motion: reduce){ .live-chip{animation:chip-out .3s 1.6s ease-in forwards;} }
   .tv-strip{display:none;position:absolute;left:0;right:0;bottom:0;height:40px;align-items:center;gap:4px;padding:0 10px;border-top:1px solid var(--border);background:var(--surface);}
-  .tv-stage.live .tv-strip{display:flex;} .tv-stage.live .zmc{display:none;}
+  .tv-stage.live .tv-strip{display:flex;} .tv-stage.live .zmc,.tv-stage.live-loading .zmc{display:none;}
+  .tv-stage.live-loading .tv-strip{display:none !important;}
+  .stage-load{position:absolute;inset:0;z-index:5;display:flex;align-items:center;justify-content:center;padding:16px;background:rgba(20,20,19,.46);-webkit-backdrop-filter:blur(4px);backdrop-filter:blur(4px);pointer-events:auto;}
+  .stage-load[hidden]{display:none;}
+  .stage-load-card{display:flex;align-items:center;gap:12px;max-width:min(420px,90%);padding:12px 16px;border-radius:var(--r-panel,14px);background:var(--glass-panel);border:1px solid var(--glass-edge,var(--border));box-shadow:var(--glass-shadow);color:var(--label,var(--ink));}
+  .stage-spin{width:18px;height:18px;flex:none;border-radius:50%;border:2px solid var(--fill-2,rgba(255,255,255,.15));border-top-color:var(--accent,var(--clay));animation:stage-spin .75s linear infinite;}
+  @keyframes stage-spin{to{transform:rotate(360deg);}}
+  @media (prefers-reduced-motion: reduce){ .stage-spin{animation:none;border-color:var(--accent,var(--clay));opacity:.7;} }
+  .stage-load-text{display:flex;flex-direction:column;gap:2px;min-width:0;flex:1;}
+  .stage-load-text b{font-size:var(--fs-callout,13px);font-weight:var(--w-semibold,600);color:var(--label,var(--ink));overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+  .stage-load-text span{font-size:var(--fs-label,12px);color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+  .stage-load-bar{margin-top:6px;height:4px;border-radius:2px;background:var(--fill-2,rgba(255,255,255,.12));overflow:hidden;}
+  .stage-load-bar[hidden]{display:none;}
+  .stage-load-bar i{display:block;height:100%;width:0;background:var(--accent,var(--clay));transition:width .15s ease;}
   /* where the game's picture lies under the page (macOS), the page is see-through there and the stage's controls float over the picture */
-  body.holed{background:transparent;} #test-game.hole{background:transparent;}
+  body.holed{background:transparent;} #test-game.hole{background:transparent;} body.holed #screen-console{background:transparent !important;}
   /* (on macOS the game lies under the page: everything between it and the stage lets it through) */
   :root.holed, :root.holed #screen-trail, :root.holed #dk-root{background:transparent !important;}
   .tv-stage.live.under{background:transparent;box-shadow:none;}
@@ -1780,6 +1793,7 @@
   :root[data-layout="detached"] .live-chip{top:64px;left:calc(var(--dk-lw,0px) + 8px + (100% - var(--dk-lw,0px) - var(--dk-rw,0px) - 16px) / 2);}
   .file-time{font:var(--fs-callout) var(--mono);font-variant-numeric:tabular-nums;color:var(--label-2);padding:0 8px;min-width:116px;text-align:center;}
   .tv-stage.fileview .tv-corner.zmc{display:flex;} .tv-stage.fileview .file-tray{display:flex;}
+  .tv-stage.live .file-tray{display:none !important;}
   body.fileview .ed-anim-only{display:none !important;}
 
   /* a file's lane on the timeline: one block as long as the file, its shape (or its picture) in it */

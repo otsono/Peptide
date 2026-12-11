@@ -29,29 +29,101 @@ fn grid() -> (image::RgbaImage, f64, f64) {
     (img, left as f64, top as f64)
 }
 
+/// Optional custom music project to embed into `peptide_live` so stage music plays it live.
+pub struct MusicOverlay<'a> {
+    pub project_dir: &'a Path,
+    pub preferred_track_id: Option<&'a str>,
+}
+
+fn copy_dir_all(src: &Path, dst: &Path) -> std::io::Result<()> {
+    if !src.is_dir() { return Ok(()); }
+    std::fs::create_dir_all(dst)?;
+    for entry in std::fs::read_dir(src)? {
+        let entry = entry?;
+        let from = entry.path();
+        let to = dst.join(entry.file_name());
+        if from.is_dir() {
+            copy_dir_all(&from, &to)?;
+        } else {
+            std::fs::copy(&from, &to)?;
+        }
+    }
+    Ok(())
+}
+
 /// writes the stage's project under `root` and returns its `.fraytools` path.
 pub fn write(root: &Path) -> std::io::Result<PathBuf> {
+    write_with_music(root, None)
+}
+
+/// writes `peptide_live` under `root`, optionally embedding a Music project's audio & manifest
+/// entries so Fraymakers' stage-music system loads and plays the custom track directly.
+pub fn write_with_music(root: &Path, music: Option<MusicOverlay<'_>>) -> std::io::Result<PathBuf> {
     let id = ID;
     let guid = |name: &str| guid_of(id, name);
     let dir = root.join(id);
     let lib = dir.join("library");
-    for d in ["entities", "scripts/stage", "sprites", "audio"] { std::fs::create_dir_all(lib.join(d))?; }
+    for d in ["entities", "scripts/stage", "sprites"] { std::fs::create_dir_all(lib.join(d))?; }
+    let audio_dir = lib.join("audio");
+    let _ = std::fs::remove_dir_all(&audio_dir);
+    std::fs::create_dir_all(&audio_dir)?;
     let put = |rel: &str, text: String| std::fs::write(lib.join(rel), text);
     let meta = |id: &str, language: &str, stage: bool| {
         let plugin = if stage { json!({ "com.fraymakers.FraymakersMetadata": { "objectType": "STAGE", "version": "0.4.0" } }) } else { json!({}) };
         json!({ "export": true, "guid": guid(&format!("meta:{id}")), "id": id, "language": language, "pluginMetadata": plugin,
             "plugins": if stage { json!(["com.fraymakers.FraymakersMetadata"]) } else { json!([]) }, "tags": [], "version": 1 }).to_string()
     };
-    put("manifest.json", json!({ "resourceId": id, "content": [{
+    let mut stage_entry = json!({
         "id": id, "name": "Peptide Live", "description": "the stage the editor's Live plays a move on", "type": "stage",
         "objectStatsId": format!("{id}StageStats"), "scriptId": format!("{id}Script"),
         "metadata": { "ui": { "entityId": id, "render": { "animation": "stage" } } },
-    }] }).to_string())?;
+    });
+    let mut content = Vec::new();
+    let mut extra_music = Vec::new();
+    let mut stage_script = "// an empty stage: nothing happens on it\nfunction initialize() { }\nfunction update() { }\nfunction onTeardown() { }\n".to_string();
+    if let Some(overlay) = music {
+        let m_path = overlay.project_dir.join("library/manifest.json");
+        if let Ok(text) = std::fs::read_to_string(&m_path) {
+            if let Ok(v) = serde_json::from_str::<Value>(&text) {
+                let tracks: Vec<Value> = v["content"].as_array().into_iter().flatten()
+                    .filter(|c| c["type"] == "music" && c["id"].as_str().is_some_and(|s| !s.is_empty()))
+                    .cloned().collect();
+                let picked = overlay.preferred_track_id.and_then(|want| {
+                    tracks.iter().find(|t| {
+                        t["id"].as_str().is_some_and(|s| s.eq_ignore_ascii_case(want))
+                            || t["audioId"].as_str().is_some_and(|s| s.eq_ignore_ascii_case(want))
+                    })
+                }).or_else(|| tracks.first());
+                if let Some(entry) = picked {
+                    if let Some(track) = entry["id"].as_str() {
+                        let audio_id = entry["audioId"].as_str().filter(|s| !s.is_empty()).unwrap_or(track);
+                        let loop_sec = entry["loopPoint"].as_f64().unwrap_or(0.0) / 1000.0;
+                        copy_dir_all(&overlay.project_dir.join("library/audio"), &audio_dir)?;
+                        stage_entry["music"] = json!([{ "namespace": "local", "resourceId": id, "contentId": track }]);
+                        extra_music = tracks.clone();
+                        stage_script = format!(
+                            "var _bgm = null;\n\
+                             function initialize() {{\n\
+                             \t_bgm = AudioClip.play(\"private::{id}.{audio_id}\", {{ loop: true, loopStart: {loop_sec}, category: \"music\", channel: \"music\" }});\n\
+                             }}\n\
+                             function update() {{ }}\n\
+                             function onTeardown() {{\n\
+                             \tif (_bgm != null) {{ _bgm.stop(); _bgm = null; }}\n\
+                             }}\n"
+                        );
+                    }
+                }
+            }
+        }
+    }
+    content.push(stage_entry);
+    content.extend(extra_music);
+    put("manifest.json", json!({ "resourceId": id, "content": content }).to_string())?;
     put("manifest.json.meta", meta("manifest", "json", false))?;
     put(&format!("entities/{id}.entity"), entity(id).to_string())?;
     put(&format!("scripts/stage/{id}StageStats.hx"), format!("{{\n\tspriteContent: self.getResource().getContent(\"{id}\"),\n\tanimationId: \"stage\",\n\tshadowLayers: [],\n\tcamera: {{\n\t\tstartX: 0,\n\t\tstartY: 0,\n\t\tzoomX: 0,\n\t\tzoomY: 0,\n\t\tcamEaseRate: 1 / 11,\n\t\tcamZoomRate: 1 / 15,\n\t\tminZoomHeight: 170,\n\t\tinitialHeight: 170,\n\t\tinitialWidth: 302,\n\t\tbackgrounds: []\n\t}}\n}}\n"))?;
     put(&format!("scripts/stage/{id}StageStats.hx.meta"), meta(&format!("{id}StageStats"), "hscript", false))?;
-    put(&format!("scripts/stage/{id}Script.hx"), "// an empty stage: nothing happens on it\nfunction initialize() { }\nfunction update() { }\nfunction onTeardown() { }\n".into())?;
+    put(&format!("scripts/stage/{id}Script.hx"), stage_script)?;
     put(&format!("scripts/stage/{id}Script.hx.meta"), meta(&format!("{id}Script"), "", true))?;
     let mut png = std::io::Cursor::new(Vec::new());
     image::DynamicImage::ImageRgba8(grid().0).write_to(&mut png, image::ImageFormat::Png).map_err(std::io::Error::other)?;
@@ -146,5 +218,49 @@ mod tests {
         assert_eq!(manifest["content"][0]["scriptId"], format!("{ID}Script"));
         assert_eq!(guid_of(ID, "a"), guid_of(ID, "a"));
         assert_ne!(guid_of(ID, "a"), guid_of(ID, "b"));
+    }
+
+    #[test]
+    fn write_with_music_embeds_audio_and_clears_when_reset() {
+        let pid = std::process::id();
+        let root = std::env::temp_dir().join(format!("peptide_live_music_{pid}"));
+        let src = std::env::temp_dir().join(format!("peptide_src_music_{pid}"));
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&src);
+        std::fs::create_dir_all(src.join("library/audio")).unwrap();
+        std::fs::write(src.join("library/manifest.json"), json!({
+            "resourceId": "neon_pulse",
+            "content": [
+                { "id": "neon_pulse_theme", "type": "music", "audioId": "neon_pulse_theme", "loopPoint": 2500 },
+                { "id": "neon_pulse_menu", "type": "music", "audioId": "neon_pulse_menu", "loopPoint": 500 }
+            ]
+        }).to_string()).unwrap();
+        std::fs::write(src.join("library/audio/neon_pulse_menu.ogg"), b"OggS").unwrap();
+        std::fs::write(src.join("library/audio/neon_pulse_menu.ogg.meta"), r#"{"id":"neon_pulse_menu","export":true}"#).unwrap();
+
+        let proj = write_with_music(&root, Some(MusicOverlay { project_dir: &src, preferred_track_id: Some("neon_pulse_menu") })).unwrap();
+        let lib = proj.parent().unwrap().join("library");
+        let manifest: Value = serde_json::from_str(&std::fs::read_to_string(lib.join("manifest.json")).unwrap()).unwrap();
+        assert_eq!(manifest["content"][0]["music"][0]["contentId"], "neon_pulse_menu");
+        assert_eq!(manifest["content"][0]["music"][0]["namespace"], "local");
+        assert_eq!(manifest["content"][0]["music"][0]["resourceId"], ID);
+        assert_eq!(manifest["content"].as_array().unwrap().len(), 3);
+        assert!(lib.join("audio/neon_pulse_menu.ogg").is_file());
+        assert!(lib.join("audio/neon_pulse_menu.ogg.meta").is_file());
+        let script = std::fs::read_to_string(lib.join(format!("scripts/stage/{ID}Script.hx"))).unwrap();
+        assert!(script.contains(&format!("AudioClip.play(\"private::{ID}.neon_pulse_menu\"")), "expected AudioClip.play in {script}");
+        assert!(script.contains("loopStart: 0.5"));
+
+        // Calling `write` (no overlay) clears stale audio & removes stage music entries.
+        write(&root).unwrap();
+        let plain: Value = serde_json::from_str(&std::fs::read_to_string(lib.join("manifest.json")).unwrap()).unwrap();
+        assert!(plain["content"][0].get("music").is_none());
+        assert_eq!(plain["content"].as_array().unwrap().len(), 1);
+        assert!(!lib.join("audio/neon_pulse_menu.ogg").exists());
+        let plain_script = std::fs::read_to_string(lib.join(format!("scripts/stage/{ID}Script.hx"))).unwrap();
+        assert!(!plain_script.contains("AudioClip.play"));
+
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&src);
     }
 }

@@ -447,7 +447,11 @@ pub(super) fn handle_screen_verb(verb: &str, proxy: &EventLoopProxy<Ev>) {
         let (json, px) = (json.to_string(), proxy.clone());
         thread::spawn(move || {
             let req: serde_json::Value = serde_json::from_str(&json).unwrap_or(serde_json::Value::Null);
-            let (project, name) = (req["project"].as_str().unwrap_or(""), req["move"].as_str().unwrap_or(""));
+            let (project, name, file) = (
+                req["project"].as_str().unwrap_or(""),
+                req["move"].as_str().unwrap_or(""),
+                req["file"].as_str().unwrap_or(""),
+            );
             let mut note = |m: &str| { let _ = px.send_event(Ev::Js(format!("window.onTrailNote && onTrailNote({})", js_str(m)))); };
             let px2 = px.clone();
             let each = Box::new(move |what: &str, m: &str| {
@@ -458,11 +462,11 @@ pub(super) fn handle_screen_verb(verb: &str, proxy: &EventLoopProxy<Ev>) {
                 let call = match what { "rec" => "onTrailRec", "roll" => "onTrailRoll", "line" => "onTrailLine", "hand" => "onTrailHand", _ => "onTrailNote" };
                 let _ = px2.send_event(Ev::Js(format!("window.{call} && {call}({})", js_str(m))));
             });
-            let said = crate::trail_engine::live_start(std::path::Path::new(project), name, &mut note, each);
-            let _ = px.send_event(Ev::Js(match said {
-                Ok(_) => format!("window.onTrailLive && onTrailLive(true, {})", js_str(name)),
-                Err(e) => format!("window.onTrailLive && onTrailLive(false, {})", js_str(&e)),
-            }));
+            match crate::trail_engine::live_start(std::path::Path::new(project), name, file, &mut note, each) {
+                Ok(Some(_)) => { let _ = px.send_event(Ev::Js(format!("window.onTrailLive && onTrailLive(true, {})", js_str(name)))); }
+                Ok(None) => {} // cancelled or superseded before activation
+                Err(e) => { let _ = px.send_event(Ev::Js(format!("window.onTrailLive && onTrailLive(false, {})", js_str(&e)))); }
+            }
         });
     } else if let Some(json) = verb.strip_prefix(TRAIL_FILEOP_PREFIX) {
         let (json, px) = (json.to_string(), proxy.clone());
