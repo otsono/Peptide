@@ -958,8 +958,13 @@ function showTint(ct) {
 // when a frame has none or the animation it was set in is left
 var frameTintShown = self.makeObject(null);
 var frameTintIn = self.makeObject(null);
+// a smash charging shows the engine's own glow, which stands in for the source's charge flash
+function smashCharging() {
+	return self.inState(CState.STRONG_FORWARD_CHARGE) || self.inState(CState.STRONG_UP_CHARGE) || self.inState(CState.STRONG_DOWN_CHARGE);
+}
 function frameTint(t) {
 	var sh = frameTintShown.get();
+	if (smashCharging()) t = null;
 	if (t == null) {
 		if (sh != null) self.removeShader(sh);
 		frameTintShown.set(null);
