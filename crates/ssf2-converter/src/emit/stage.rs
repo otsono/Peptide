@@ -1000,7 +1000,7 @@ fn native_object(src: &SourceModel, runtime: &Runtime, dir: &Path, row: &ObjectR
         starting_animation(&lib, &row.id, &first.fm_name).map_err(|e| one(e.to_string()))?;
     }
     std::fs::write(&script, &out).map_err(|e| one(e.to_string()))?;
-    super::native_projectile::keyframes_with(&entity, &row.id, src, &pieces, &w.frames, true, &BTreeMap::new()).map_err(|e| one(e.to_string()))?;
+    super::native_projectile::keyframes_with(&entity, &row.id, src, &pieces, &w.frames, true, &BTreeMap::new(), &BTreeMap::new()).map_err(|e| one(e.to_string()))?;
     let anim_stats = lib.join("scripts").join("hazard").join(format!("{}AnimationStats.hx", row.id));
     super::native_projectile::plays_on(&anim_stats, src, &pieces).map_err(|e| one(e.to_string()))?;
     gaps.extend(w.gaps.iter().cloned());

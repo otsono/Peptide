@@ -21,11 +21,27 @@ use super::{ident, quote, short, ClipJumps};
 
 // ---- the call table ---------------------------------------------------------------------------
 
+/// the names the runtime tables' code declares (a line of code in a `runtime/*.jsonc` that opens
+/// with `var` or `function`)
+fn table_names() -> &'static BTreeSet<String> {
+    static T: std::sync::OnceLock<BTreeSet<String>> = std::sync::OnceLock::new();
+    T.get_or_init(|| {
+        let declared = crate::re!(r#""(?:\\t)*(?:function|var) ([A-Za-z_]\w*)"#);
+        let Some(dir) = super::runtime::Runtime::locate() else { return BTreeSet::new() };
+        std::fs::read_dir(dir).into_iter().flatten().flatten()
+            .filter(|e| e.path().extension().is_some_and(|x| x == "jsonc"))
+            .filter_map(|e| std::fs::read_to_string(e.path()).ok())
+            .flat_map(|t| declared.captures_iter(&t).map(|c| c[1].to_string()).collect::<Vec<_>>())
+            .collect()
+    })
+}
+
 /// a row of `native_calls.jsonc`: the engine's code for a call, and what its value is
 #[derive(Debug, Clone, Default)]
 /// a row: the call's code, what its value is, and the block of `runtime/native/utils.hx` its code
-/// calls, where it calls one
-struct Row { code: String, returns: Ty, helper: Option<String>, gap: Option<String> }
+/// calls, where it calls one (`rules`: of `runtime/native/fighter_rules.hx`, a fighter's), and
+/// which of its arguments are functions it hands a record (`handed`)
+struct Row { code: String, returns: Ty, helper: Option<String>, rules: Option<String>, gap: Option<String>, records: Vec<usize> }
 
 #[derive(Debug, Default)]
 struct Calls {
@@ -75,11 +91,13 @@ fn calls() -> &'static Calls {
                 continue;
             }
             let row = match v {
-                serde_json::Value::String(s) => Row { code: s.clone(), returns: Ty::Any, helper: None, gap: None },
+                serde_json::Value::String(s) => Row { code: s.clone(), returns: Ty::Any, helper: None, rules: None, gap: None, records: Vec::new() },
                 serde_json::Value::Object(o) => Row {
                     code: o.get("code").and_then(|c| c.as_str()).unwrap_or_default().to_string(),
                     returns: Ty::named(o.get("returns").and_then(|r| r.as_str()).unwrap_or("")),
                     helper: o.get("helper").and_then(|h| h.as_str()).map(String::from),
+                    rules: o.get("rules").and_then(|h| h.as_str()).map(String::from),
+                    records: o.get("handed").and_then(|r| r.as_array()).map(|a| a.iter().filter_map(|i| i.as_u64().map(|i| i as usize)).collect()).unwrap_or_default(),
                     gap: o.get("gap").and_then(|h| h.as_str()).map(String::from),
                 },
                 _ => continue,
@@ -305,6 +323,9 @@ pub struct Written {
     pub blocks: BTreeSet<String>,
     /// the stats of its attacks its code reads by name (a fighter's `declared` answers them)
     pub stat_keys: BTreeSet<String>,
+    /// the boxes' metadata its code changes, by (class, the source's box number, key): its
+    /// animations put back what their attack declares as they start
+    pub box_meta: BTreeSet<(String, u32, String)>,
     /// the container each class's field is kept in, by (class, field), for the fields its code uses
     pub field_ids: BTreeMap<(String, String), String>,
     /// a clip's fields its frames keep as their own variables, by class: each one's declaration as
@@ -513,6 +534,7 @@ struct Writer<'o, 'a> {
     blocks: BTreeSet<String>,
     /// the attack stats its code reads by name
     stat_keys: BTreeSet<String>,
+    box_meta: BTreeSet<(String, u32, String)>,
     /// the helper that jumps its clip to a frame by number, written once a jump by number asks for it
     jump_by_number: Option<String>,
     /// the object an effect being written is made on (`self`, or one it keeps)
@@ -572,7 +594,7 @@ struct Writer<'o, 'a> {
 impl<'o, 'a> Writer<'o, 'a> {
     fn new(o: &'o Object<'a>) -> Result<Self, String> {
         let mut w = Writer { o, flat: BTreeMap::new(), flat_used: BTreeMap::new(), pkg: Vec::new(), pkg_ids: BTreeMap::new(), recs: Vec::new(), rec_lists: BTreeMap::new(), rec_fields: BTreeMap::new(), rt_lists: BTreeMap::new(), lit_rt: BTreeMap::new(), rt_fields: BTreeMap::new(), foreign_handlers: BTreeSet::new(), primed: false, clip_recs: BTreeSet::new(), max_args: BTreeMap::new(), part_params: BTreeMap::new(), nested_recs: BTreeMap::new(), part_lists: BTreeMap::new(), part_locals: BTreeSet::new(), part_written: BTreeSet::new(), record: None, rec_locals: BTreeMap::new(), stage_locals: BTreeSet::new(), empty_locals: BTreeSet::new(), self_locals: BTreeMap::new(), local_src: BTreeMap::new(), game_ticks: BTreeMap::new(), every_frame_extra: BTreeSet::new(), given: None, fields: BTreeMap::new(), methods: BTreeMap::new(), class: String::new(),
-                             locals: BTreeMap::new(), helpers: BTreeMap::new(), gaps: BTreeSet::new(), mid_targets: BTreeSet::new(), kept: BTreeMap::new(), read: BTreeSet::new(), clip_fields: BTreeSet::new(), top: false, effects: 0, own_stats: BTreeSet::new(), floor: BTreeMap::new(), floor_speed: false, ends: BTreeMap::new(), release: BTreeSet::new(), statics: BTreeSet::new(), body: Vec::new(), touches: BTreeMap::new(), owners: ["self.getOwner()".to_string()].into(), blocks: BTreeSet::new(), stat_keys: BTreeSet::new(), jump_by_number: None, effect_on: "self".into(), testing: false, in_frame: false, listen_kept: false, captured: BTreeSet::new(), captured_ty: BTreeMap::new(), learning: false, seen: BTreeMap::new(), learned: false, plain: BTreeSet::new(), globals: BTreeSet::new(), inline: false, frame_top: false, nparams: 0, current_fn: String::new(), returns: BTreeMap::new(), method_ty: BTreeMap::new(), param_ty: BTreeMap::new(), param_elem: BTreeMap::new(), part_fields: BTreeMap::new(), drawn: BTreeMap::new(), drawn_locals: BTreeSet::new(), local_elem: BTreeMap::new(), temp_ty: BTreeMap::new(), list_elem: BTreeMap::new(), defaults: Vec::new(), strict: false, arming: false };
+                             locals: BTreeMap::new(), helpers: BTreeMap::new(), gaps: BTreeSet::new(), mid_targets: BTreeSet::new(), kept: BTreeMap::new(), read: BTreeSet::new(), clip_fields: BTreeSet::new(), top: false, effects: 0, own_stats: BTreeSet::new(), floor: BTreeMap::new(), floor_speed: false, ends: BTreeMap::new(), release: BTreeSet::new(), statics: BTreeSet::new(), body: Vec::new(), touches: BTreeMap::new(), owners: ["self.getOwner()".to_string()].into(), blocks: BTreeSet::new(), stat_keys: BTreeSet::new(), box_meta: BTreeSet::new(), jump_by_number: None, effect_on: "self".into(), testing: false, in_frame: false, listen_kept: false, captured: BTreeSet::new(), captured_ty: BTreeMap::new(), learning: false, seen: BTreeMap::new(), learned: false, plain: BTreeSet::new(), globals: BTreeSet::new(), inline: false, frame_top: false, nparams: 0, current_fn: String::new(), returns: BTreeMap::new(), method_ty: BTreeMap::new(), param_ty: BTreeMap::new(), param_elem: BTreeMap::new(), part_fields: BTreeMap::new(), drawn: BTreeMap::new(), drawn_locals: BTreeSet::new(), local_elem: BTreeMap::new(), temp_ty: BTreeMap::new(), list_elem: BTreeMap::new(), defaults: Vec::new(), strict: false, arming: false };
         // every class's names, each kept as it is unless two classes share one
         let mut taken: BTreeSet<String> = ["self", "match", "stage", "characters", "initialize", "update", "onTeardown", "onKill", "onDestroy", "life", "age", "started", "freshHit"]
             .into_iter().map(String::from).collect();
@@ -583,6 +605,9 @@ impl<'o, 'a> Writer<'o, 'a> {
         for text in o.runtime.native_files.values() {
             for c in defined.captures_iter(text) { taken.insert(c[1].to_string()); }
         }
+        // (and every name the tables' own code declares, `runtime/*.jsonc`: what an animation's or
+        // an attack's first frame runs)
+        taken.extend(table_names().iter().cloned());
         // (and every variable its functions declare: a field kept under one of their names is
         // lost to the script once such a function returns, so it takes another)
         for c in o.itself.into_iter().chain(o.classes.iter().copied()) {
@@ -950,13 +975,17 @@ impl<'o, 'a> Writer<'o, 'a> {
             f.max_args = self.max_args.clone();
             f.part_params = self.part_params.clone();
             f.nested_recs = self.nested_recs.clone();
-            // (a hurt its code answers first is handed a record: `setHurtInterrupt(checkHurt)`)
+            // (a function of its own a call hands a record is handed one: `handed` in its row, as a
+            // hurt its code answers first, `setHurtInterrupt(checkHurt)`)
             for c in self.o.itself.into_iter().chain(self.o.classes.iter().copied()) {
                 for m in &c.methods {
                     crate::model::ast::walk_exprs(&m.function.body, &mut |e| if let Expr::Call(g, a) = e {
-                        if !matches!(&**g, Expr::Member(_, n) | Expr::Name(n) if n == "setHurtInterrupt") { return }
-                        let named = match a.first() { Some(Expr::Member(t, n)) if matches!(**t, Expr::This) => Some(n.clone()), Some(Expr::Name(n)) => Some(n.clone()), _ => None };
-                        if let Some(id) = named.and_then(|n| f.methods.get(&member_key(&c.name, &n)).cloned()) { f.param_ty.insert((id, 0), Ty::Rect); }
+                        let (Expr::Member(_, n) | Expr::Name(n)) = &**g else { return };
+                        let Some(row) = calls().rows.get(n.as_str()) else { return };
+                        for &i in &row.records {
+                            let named = match a.get(i) { Some(Expr::Member(t, n)) if matches!(**t, Expr::This) => Some(n.clone()), Some(Expr::Name(n)) => Some(n.clone()), _ => None };
+                            if let Some(id) = named.and_then(|n| f.methods.get(&member_key(&c.name, &n)).cloned()) { f.param_ty.insert((id, 0), Ty::Rect); }
+                        }
                     });
                 }
             }
@@ -1355,6 +1384,7 @@ impl<'o, 'a> Writer<'o, 'a> {
         out.gaps = self.gaps.clone();
         out.mid_targets = self.mid_targets.clone();
         out.stat_keys = self.stat_keys.clone();
+        out.box_meta = self.box_meta.clone();
         self.write_flat(&mut out);
         self.write_parts(&mut out)?;
         out.every_frame.extend(self.every_frame_extra.iter().cloned());
@@ -3010,11 +3040,9 @@ impl<'o, 'a> Writer<'o, 'a> {
                 // (whether it hits with an effect: whether it makes the one it hits flinch, as the box is written)
                 if k == "hasEffect" { return Ok((format!("({arg}.data.hitboxStats.flinch != false)"), Ty::Bool)) }
                 // (one this engine keeps none of: nothing, as the box has none here)
-                // (one this engine has no stat for: what the box declares, from its attacker's
-                // animation's metadata, `hitBoxMeta`)
+                // (one this engine has no stat for: what the box's metadata carries)
                 if crate::mappings::character_hitbox_stats().no_counterpart.iter().any(|x| x == k) {
-                    self.util("hitBoxMeta")?;
-                    return Ok((format!("hitBoxMeta({arg}).{k}"), Ty::Any));
+                    return Ok((format!("({arg}.data.hitboxStats.metadata == null ? null : {arg}.data.hitboxStats.metadata.{k})"), Ty::Any));
                 }
                 let (f, scale) = hitbox_field(k)?;
                 let v = format!("{arg}.data.hitboxStats.{f}");
@@ -4531,16 +4559,6 @@ impl<'o, 'a> Writer<'o, 'a> {
                 }
             }
         }
-        // the source's autolink, where the conversion made it the engine's own for the clip: turning
-        // it on or off sets the angle of the animation's hitboxes, toward the animation's own point
-        if let Expr::Member(_, m) = f {
-            if self.o.fighter && matches!(m.as_str(), "startAutolink" | "stopAutolink" | "setAutolinkPoint" | "setAutolinkRule") {
-                if let Some((on, off)) = self.o.jumps.get(&self.class).and_then(|j| j.autolink.clone()) {
-                    let code = match m.as_str() { "startAutolink" => on, "stopAutolink" => off, _ => String::new() };
-                    return Ok((code.replace("{fm}", "self"), Ty::Any));
-                }
-            }
-        }
         let Expr::Member(recv, m) = f else {
             // AS3's conversions, called as functions
             if let (Expr::Name(n), [x]) = (f, args) {
@@ -4969,7 +4987,7 @@ impl<'o, 'a> Writer<'o, 'a> {
             };
             // (a copy of one is a record too, as is a point it answers)
             if m == "localToGlobal" { self.util("clipRecord")?; self.util("clipAdd")?; }
-            return self.fill(&Row { code: row, returns: match m.as_str() { "clone" | "localToGlobal" => Ty::Rect, "intersects" => Ty::Bool, _ => Ty::Any }, helper: None, gap: None }, &who, args, m);
+            return self.fill(&Row { code: row, returns: match m.as_str() { "clone" | "localToGlobal" => Ty::Rect, "intersects" => Ty::Bool, _ => Ty::Any }, helper: None, rules: None, gap: None, records: Vec::new() }, &who, args, m);
         }
         // one of its own declaration methods: the record it declares
         if who == "self" && args.is_empty() {
@@ -5362,6 +5380,8 @@ impl<'o, 'a> Writer<'o, 'a> {
         if self.o.item && who == "self" && m == "toIdle" && args.is_empty() { return Ok(("itemTo(0)".into(), Ty::Any)) }
         // (an item's attack its own code starts anew: its boxes hit whatever state it is in)
         if self.o.item && who == "self" && m == "refreshAttackID" && args.is_empty() { return Ok(("armHits()".into(), Ty::Any)) }
+        // (a fighter's: its boxes hit again, the one it has just thrown too, `fighter_rules.hx`)
+        if self.o.fighter && who == "self" && m == "refreshAttackID" && args.is_empty() { return Ok(("refreshAttack()".into(), Ty::Any)) }
         // (an item's box stats its own code writes: its attack set up, so its boxes hit too)
         if self.o.item && who == "self" && m == "updateHitboxStats" && !self.arming {
             self.arming = true;
@@ -5701,22 +5721,20 @@ impl<'o, 'a> Writer<'o, 'a> {
             }
             // (its own box's, or one of an object it made: an item it holds)
             // (one this engine keeps none of reads as nothing, as its writes land on nothing)
-            // (a fighter's own box's: what the box declares, which its attack's metadata carries,
-            // `boxMeta`; a box declaring none reads as nothing)
+            // (a fighter's own box's: what the box's metadata carries; a box declaring none reads as nothing)
             ("getHitboxStat", [i, Expr::Str(k)]) if mine && self.o.fighter && crate::mappings::character_hitbox_stats().no_counterpart.iter().any(|x| x == k) => {
                 let i = self.box_ix(i)?;
-                self.blocks.insert("hits".into());
-                return Ok((format!("boxMeta({} + 1).{k}", paren(&i)), Ty::Any));
+                return Ok((format!("(self.getHitboxStats({i}) == null || self.getHitboxStats({i}).metadata == null ? null : self.getHitboxStats({i}).metadata.{k})"), Ty::Any));
             }
             // (an object's own box's, by its number: what the box declares)
             ("getHitboxStat", [i, Expr::Str(k)]) if mine && !self.o.fighter && crate::mappings::character_hitbox_stats().no_counterpart.iter().any(|x| x == k)
                 && box_index(i).is_ok() && (self.o.declared)(&format!("attackBoxes.attackBox{}.{k}", box_name_suffix(i))).is_some() => {
                 return Ok(((self.o.declared)(&format!("attackBoxes.attackBox{}.{k}", box_name_suffix(i))).unwrap_or_else(|| "null".into()), Ty::Any));
             }
-            // (another fighter's box's: what the attack it is in declares, from its animation's metadata)
+            // (another fighter's box's: what its box's metadata carries)
             ("getHitboxStat", [i, Expr::Str(k)]) if !mine && self.o.fighter && crate::mappings::character_hitbox_stats().no_counterpart.iter().any(|x| x == k) => {
                 let n = self.box_ix(i)?;
-                return Ok((format!("({who} == null || {who}.getAnimationStatsMetadata() == null || {who}.getAnimationStatsMetadata().boxes == null || {who}.getAnimationStatsMetadata().boxes[{n}] == null ? null : {who}.getAnimationStatsMetadata().boxes[{n}].{k})"), Ty::Any));
+                return Ok((format!("({who} == null || {who}.getHitboxStats({n}) == null || {who}.getHitboxStats({n}).metadata == null ? null : {who}.getHitboxStats({n}).metadata.{k})"), Ty::Any));
             }
             ("getHitboxStat", [_, Expr::Str(k)]) if (mine || self.o.fighter) && crate::mappings::character_hitbox_stats().no_counterpart.iter().any(|x| x == k) => {
                 self.gaps.insert(format!("reads its box's {k}, which this engine keeps none of"));
@@ -5911,8 +5929,17 @@ impl<'o, 'a> Writer<'o, 'a> {
                     set.push(format!("{base}: ({} > 0 ? {fixed} : {})", paren(&w), sc(pw.clone(), bs)));
                     set.push(format!("{growth}: ({} > 0 ? 0 : {})", paren(&w), sc(kbc.clone(), gs)));
                 }
+                // (what the box's metadata carries, a flag the fighter's rules judge a hit by, goes
+                // into it: the engine merges it there, and the attack's animations put it back)
+                let mut meta = Vec::new();
                 for (k, v) in pairs {
                     let Expr::Str(k) = k else { return Err("writes a box stat by a name worked out as it runs".into()) };
+                    if self.o.fighter && who == "self" && crate::emit::native_fighter::box_meta_keys().contains(k) {
+                        let (v, _) = self.expr(v)?;
+                        meta.push(format!("{k}: {v}"));
+                        if let Ok(n) = i.parse::<u32>() { self.box_meta.insert((self.class.clone(), n + 1, k.clone())); }
+                        continue;
+                    }
                     if live_fixed && matches!(k.as_str(), "weightKB" | "kbConstant" | "power") { continue }
                     // a fixed launch: worked out from the fields written with it, as a declared one is
                     if k == "weightKB" {
@@ -5955,8 +5982,11 @@ impl<'o, 'a> Writer<'o, 'a> {
                     }
                 }
                 // (one that writes nothing this engine keeps writes nothing)
-                if set.is_empty() { return Ok(("// (the source writes box stats here that this engine keeps none of)".into(), Ty::Any)) }
-                return Ok((format!("{who}.updateHitboxStats({i}, {{ {} }})", set.join(", ")), Ty::Any));
+                let mut out = Vec::new();
+                if !meta.is_empty() { out.push(format!("if ({who}.getHitboxStats({i}) != null) {who}.getHitboxStats({i}).updateMetadata({{ {} }})", meta.join(", "))); }
+                if !set.is_empty() { out.push(format!("{who}.updateHitboxStats({i}, {{ {} }})", set.join(", "))); }
+                if out.is_empty() { return Ok(("// (the source writes box stats here that this engine keeps none of)".into(), Ty::Any)) }
+                return Ok((out.join("; "), Ty::Any));
             }
             // another object's attack stat the engine keeps natively, read back from its own field
             // a stat its owner states: what its code set it to since, else what it declares
@@ -6492,6 +6522,10 @@ self.playFrameLabel({})", quote(f))); }
         if let Some(h) = &row.helper {
             if h == "cameraParameter" { self.util(h)?; }
             self.util(h)?;
+        }
+        if let Some(r) = &row.rules {
+            if !self.o.fighter { return Err(format!("calls {m}, which only a fighter has")) }
+            self.blocks.insert(r.clone());
         }
         // (an origin of nothing adds and takes nothing: the row is the plain one)
         let mut code = row.code.clone();

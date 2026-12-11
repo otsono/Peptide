@@ -70,8 +70,6 @@ pub struct Fighting<'a> {
     pub entity_keys: &'a BTreeSet<String>,
     /// the animations the engine links at the same frame, each way (`frame_links`)
     pub frame_links: &'a BTreeSet<(String, String)>,
-    /// the code its clips' autolink calls become, by class (`autolink_calls`)
-    pub autolink: &'a BTreeMap<String, (String, String)>,
     /// its parts' frames and where each animation places them (`convert`'s fighter parts)
     pub parts: &'a [crate::entity_gen::ProjectilePartData],
     pub part_placements: &'a [crate::entity_gen::PartPlacement],
@@ -209,7 +207,6 @@ fn written<'a>(f: &Fighting<'a>, all: bool) -> Result<(native::Written, Parts<'a
         if attacks.is_empty() { continue }
         j.freeze_unstated = (attacks.iter().all(|a| unstated(a, "hitStun")), attacks.iter().all(|a| unstated(a, "selfHitStun")));
     }
-    for (c, code) in f.autolink { jumps.entry(c.clone()).or_default().autolink = Some(code.clone()); }
     let labels = stance_labels(f.model, f.pieces);
     let frames_of = clip_frames_of(f.model, f.pieces);
     let declares = |k: &str| -> Option<String> { f.fighter.stats.get(k).and_then(plain) };
@@ -283,7 +280,7 @@ pub fn census(f: &Fighting) -> Vec<String> {
 /// The fighter's script, written as Fraymakers code, with its entity's keyframes calling its
 /// frames; or every reason it cannot be written.
 pub fn write(char_dir: &Path, char_pascal: &str, title: &str, f: &Fighting, first_frame: &BTreeMap<String, String>, stat_code: &[String])
-    -> Result<(String, BTreeSet<String>, BTreeMap<String, String>), Vec<String>> {
+    -> Result<(String, BTreeSet<String>, BTreeMap<String, String>, BoxMeta), Vec<String>> {
     let (w, parts) = written(f, false)?;
     let rt = f.runtime;
     let skeleton = rt.native_files.get("fighter").ok_or_else(|| vec!["runtime/native/fighter.hx is missing".to_string()])?;
@@ -314,7 +311,7 @@ pub fn write(char_dir: &Path, char_pascal: &str, title: &str, f: &Fighting, firs
     let rocket = rocketing.first().map(|l| compile::quote(l));
     if rocket.is_some() { blocks.insert("rocket".into()); }
     let mut functions = w.functions.clone();
-    let order = ["attack", "sounds", "refresh", "hits", "walk_hold", "asked", "rocket", "jump_in_attack", "air_cancel", "controls", "start_attack", "floor_hold", "effects", "items", "actions", "place_effect", "tint", "tick_end", "mid_jump", "last_used", "char_stats", "ledges", "home", "own_floor", "nearest", "ground_test", "recover", "copy_power"];
+    let order = ["attack", "sounds", "refresh", "hits", "walk_hold", "asked", "rocket", "jump_in_attack", "air_cancel", "controls", "start_attack", "floor_hold", "effects", "items", "actions", "place_effect", "tint", "tick_end", "mid_jump", "last_used", "char_stats", "ledges", "home", "own_floor", "nearest", "ground_test", "recover", "copy_power", "autolink"];
     for b in order.iter().filter(|b| blocks.contains(**b)) {
         let words: Vec<(&str, String)> = match *b {
             "items" => {
@@ -338,6 +335,7 @@ pub fn write(char_dir: &Path, char_pascal: &str, title: &str, f: &Fighting, firs
                         .map(|(n, ps)| format!("[{}, {}, {}]", compile::quote(&n.to_lowercase()), compile::quote(n), compile::quote(&ps[0].fm_name))).collect::<Vec<_>>().join(", ")))]
             }
             "home" => vec![("SPEED", num(f.units.speed))],
+            "autolink" => vec![("SIZE", num(f.units.size)), ("SPEED", num(f.units.speed)), ("ACCEL", num(f.units.accel))],
             "rocket" => vec![("ATTACK", rocket.clone().unwrap_or_else(|| "null".into())), ("SPEED", num(f.units.speed)),
                 ("BLOCKED", native::state_tests(rt, "self", &[10, 13, 14, 15, 19, 20])), ("ATTACKING", native::state_tests(rt, "self", &[9])),
                 ("STOPS", native::state_tests(rt, "self", &[22, 16, 18]))],
@@ -360,9 +358,7 @@ pub fn write(char_dir: &Path, char_pascal: &str, title: &str, f: &Fighting, firs
     if blocks.contains("air_cancel") { for k in cancel_keys { keys.insert(k.into()); } }
     // (and what a box declares that this engine keeps no field for, which its code may read back)
     // (with every box stat this engine has no field for, `hitbox_stats.jsonc` `no_counterpart`)
-    let mut box_keys: Vec<String> = ["hitLag", "bypassGrabbed", "bypassNonGrabbed", "hasEffect", "reverse_character", "poison", "poisonInterval", "poisonLength", "onlyAffectsAir", "onlyAffectsGround"]
-        .iter().map(|k| k.to_string()).collect();
-    for k in &crate::mappings::character_hitbox_stats().no_counterpart { if !box_keys.contains(k) { box_keys.push(k.clone()); } }
+    let box_keys = box_meta_keys();
     // (each animation carries what the source says of it as its metadata: the label it shows, the
     // class of its clip, the labels inside it; an attack's, the attack, what it declares that this
     // engine has no stat for, and its boxes' by the source's box number)
@@ -379,6 +375,7 @@ pub fn write(char_dir: &Path, char_pascal: &str, title: &str, f: &Fighting, firs
         fields_of.insert(p.fm_name.clone(), fs);
     }
     let mut meta: BTreeMap<String, String> = BTreeMap::new();
+    let mut boxes = BoxMeta::default();
     for (label, a) in attacks.entries() {
         let Some(anims) = cases.get(label) else { continue };
         // (a sound numbered as it runs reads any of the attack's numbered ones)
@@ -388,15 +385,25 @@ pub fn write(char_dir: &Path, char_pascal: &str, title: &str, f: &Fighting, firs
         }
         let mut fields = vec![format!("attack: {}", compile::quote(label))];
         fields.extend(ks.iter().filter(|k| compile::ident(k) == **k).filter_map(|k| a.get(k).and_then(plain).filter(|v| v != "null").map(|v| format!("{k}: {v}"))));
+        // (each box's own metadata: what it declares that this engine has no stat for, and a key its
+        // attack's code changes, which the engine merges there and its animations put back as they start)
         let mut per: BTreeMap<u32, String> = BTreeMap::new();
+        let mut back: Vec<String> = Vec::new();
         for (bn, b) in a.get("attackBoxes").map(|b| b.entries().to_vec()).unwrap_or_default() {
             let i = if bn == "attackBox" { 1 } else { match bn.strip_prefix("attackBox").and_then(|n| n.parse::<u32>().ok()) { Some(n) => n, None => continue } };
-            let st: Vec<String> = box_keys.iter().filter_map(|k| b.get(k).and_then(plain).filter(|v| v != "null").map(|v| format!("{k}: {v}"))).collect();
-            if !st.is_empty() { per.insert(i, format!("{{ {} }}", st.join(", "))); }
+            let declared = |k: &String| b.get(k).and_then(plain).filter(|v| v != "null");
+            let st: Vec<String> = box_keys.iter().filter_map(|k| declared(k).map(|v| format!("{k}: {v}"))).collect();
+            let changed: BTreeSet<&String> = w.box_meta.iter().filter(|(_, n, _)| *n == i).map(|(_, _, k)| k).collect();
+            let put: Vec<String> = changed.iter().map(|k| format!("{k}: {}", declared(k).unwrap_or_else(|| "null".into()))).collect();
+            let mut all = st.clone();
+            all.extend(put.iter().filter(|p| !st.contains(p)).cloned());
+            if !all.is_empty() { per.insert(i, format!("{{ {} }}", all.join(", "))); }
+            if !put.is_empty() { back.push(format!("if (self.getHitboxStats({}) != null) self.getHitboxStats({}).updateMetadata({{ {} }});", i - 1, i - 1, put.join(", "))); }
         }
-        if let Some(last) = per.keys().max().copied() {
-            let list: Vec<String> = (1..=last).map(|i| per.get(&i).cloned().unwrap_or_else(|| "null".into())).collect();
-            fields.push(format!("boxes: [{}]", list.join(", ")));
+        for anim in anims {
+            let anim = anim.trim_matches('"').to_string();
+            if !per.is_empty() { boxes.metadata.insert(anim.clone(), per.clone()); }
+            if !back.is_empty() { boxes.reset.insert(anim, back.join("\n")); }
         }
         for anim in anims {
             let own = fields_of.remove(anim.trim_matches('"')).unwrap_or_default();
@@ -619,7 +626,8 @@ pub fn write(char_dir: &Path, char_pascal: &str, title: &str, f: &Fighting, firs
     };
     for code in frames.values_mut() { *code = own_files(code); }
     for code in extra.values_mut() { *code = own_files(code); }
-    super::native_projectile::keyframes_with(&entity, title, f.model, f.pieces, &frames, false, &extra).map_err(|e| vec![e.to_string()])?;
+    let reset: BTreeMap<(String, u32), String> = boxes.reset.iter().map(|(a, c)| ((a.clone(), 0), c.clone())).collect();
+    super::native_projectile::keyframes_with(&entity, title, f.model, f.pieces, &frames, false, &extra, &reset).map_err(|e| vec![e.to_string()])?;
     if blocks.contains("items") { item_box_layers(&entity, title, f.pieces, f.units.size).map_err(|e| vec![e.to_string()])?; }
     let act_as = native::helper(rt, "fighter_rules", "act_as", "", &[], &move_code(&entity)).map_err(one)?;
     let script = own_files(&script);
@@ -630,7 +638,37 @@ pub fn write(char_dir: &Path, char_pascal: &str, title: &str, f: &Fighting, firs
     // (one that only reads the power it holds, writing none anywhere, never takes one: it reads none,
     // as the source's does)
     if blocks.contains("copy_power") && copy_move(f).is_none() && writes_power(f.model, f.runtime) { gaps.insert("takes powers, but no clip of its says where it swallows (its code writes no KirbyPower in a frame)".into()); }
-    Ok((script, gaps, meta))
+    Ok((script, gaps, meta, boxes))
+}
+
+/// its attacks' boxes' metadata, as `write` works it out
+#[derive(Default)]
+pub struct BoxMeta {
+    /// each animation's boxes' metadata, by the source's box number (1 its `attackBox`)
+    pub metadata: BTreeMap<String, BTreeMap<u32, String>>,
+    /// what each animation puts back of its boxes' metadata as it starts
+    reset: BTreeMap<String, String>,
+}
+
+/// its attacks' boxes with their metadata set: each animation's `hitboxN` (the source's box N + 1)
+pub fn write_box_meta(stats: &std::path::Path, boxes: &BoxMeta) -> anyhow::Result<()> {
+    if boxes.metadata.is_empty() { return Ok(()) }
+    let Ok(text) = std::fs::read_to_string(stats) else { return Ok(()) };
+    let mut anim: Option<&BTreeMap<u32, String>> = None;
+    let out: Vec<String> = text.lines().map(|l| {
+        if l.starts_with('\t') && !l.starts_with("\t\t") {
+            anim = boxes.metadata.get(l.trim_start().split(':').next().unwrap_or("").trim());
+            return l.to_string();
+        }
+        let t = l.trim_start();
+        let Some(m) = anim.and_then(|per| t.strip_prefix("hitbox").and_then(|r| r.split(':').next()).and_then(|n| n.parse::<u32>().ok()).and_then(|n| per.get(&(n + 1)))) else { return l.to_string() };
+        let Some(c) = l.find('{') else { return l.to_string() };
+        let rest = l[c + 1..].trim_start();
+        let sep = if rest.starts_with('}') { " " } else { ", " };
+        format!("{} metadata: {m}{sep}{rest}", &l[..=c])
+    }).collect();
+    std::fs::write(stats, out.join("\n") + "\n")?;
+    Ok(())
 }
 
 /// the label its clip is on (the last one at or before the frame it shows), as the source reads it
@@ -979,4 +1017,14 @@ fn turn_by_frame(d: &serde_json::Value, anim: &serde_json::Value, layer: &str, l
         for _ in 0..lens.get(k).copied().unwrap_or(1) { out.push(deg); }
     }
     out
+}
+
+/// what a fighter's box metadata carries: what a box declares that this engine keeps no field for,
+/// which the fighter's rules and its own code read back
+/// (with every box stat this engine has no field for, `hitbox_stats.jsonc` `no_counterpart`)
+pub(crate) fn box_meta_keys() -> Vec<String> {
+    let mut box_keys: Vec<String> = ["hitLag", "bypassGrabbed", "bypassNonGrabbed", "hasEffect", "reverse_character", "poison", "poisonInterval", "poisonLength", "onlyAffectsAir", "onlyAffectsGround"]
+        .iter().map(|k| k.to_string()).collect();
+    for k in &crate::mappings::character_hitbox_stats().no_counterpart { if !box_keys.contains(k) { box_keys.push(k.clone()); } }
+    box_keys
 }
