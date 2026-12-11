@@ -18,6 +18,10 @@ const DEFINE_BITS_LOSSLESS2: u16 = 36;
 const DEFINE_SOUND: u16 = 14;
 const SYMBOL_CLASS: u16 = 76;
 const DEFINE_SPRITE: u16 = 39;
+const DEFINE_SHAPE: u16 = 2;
+const DEFINE_SHAPE2: u16 = 22;
+const DEFINE_SHAPE3: u16 = 32;
+const DEFINE_SHAPE4: u16 = 83;
 /// a lossless picture's pixels as 32-bit ARGB
 const LOSSLESS_ARGB: u8 = 5;
 /// a sound kept as plain samples, little-endian
@@ -36,12 +40,15 @@ pub struct Media {
     pub new_sounds: BTreeMap<String, Pcm>,
     /// new pictures, by what the caller calls them
     pub new_pictures: BTreeMap<String, image::RgbaImage>,
+    /// shapes drawn again as pictures, by the shape's id: the picture, and where in the shape its
+    /// top-left corner goes, in pixels
+    pub repaint: BTreeMap<u16, (image::RgbaImage, (f64, f64))>,
 }
 
 /// the package's SWF with `media` in it, and the shape that paints each new picture
 pub fn write(swf_bytes: &[u8], media: &Media) -> Result<(Vec<u8>, BTreeMap<String, u16>)> {
     let mut shapes = BTreeMap::new();
-    if media.pictures.is_empty() && media.sounds.is_empty() && media.new_sounds.is_empty() && media.new_pictures.is_empty() { return Ok((swf_bytes.to_vec(), shapes)) }
+    if media.pictures.is_empty() && media.sounds.is_empty() && media.new_sounds.is_empty() && media.new_pictures.is_empty() && media.repaint.is_empty() { return Ok((swf_bytes.to_vec(), shapes)) }
     let buf = swf::decompress_swf(swf_bytes)?;
     let data = &buf.data;
     let ranges = tag_ranges(data)?;
@@ -78,6 +85,14 @@ pub fn write(swf_bytes: &[u8], media: &Media) -> Result<(Vec<u8>, BTreeMap<Strin
                 out.extend(tag(DEFINE_BITS_LOSSLESS2, &picture_body(id, &media.pictures[&id])?));
                 found += 1;
             }
+            // (a shape drawn again: its picture just before it, under a new id, and the shape, under its own, painting it)
+            (DEFINE_SHAPE | DEFINE_SHAPE2 | DEFINE_SHAPE3 | DEFINE_SHAPE4, Some(id)) if media.repaint.contains_key(&id) => {
+                let (img, origin) = &media.repaint[&id];
+                let bitmap = fresh()?;
+                out.extend(tag(DEFINE_BITS_LOSSLESS2, &picture_body(bitmap, img)?));
+                swf::write::write_tag(&swf::Tag::DefineShape(Box::new(painting_at(id, bitmap, img.width(), img.height(), *origin))), buf.header.version(), &mut out).map_err(|e| anyhow!("writing a shape: {e}"))?;
+                found += 1;
+            }
             (DEFINE_SOUND, Some(id)) if media.sounds.contains_key(&id) => {
                 out.extend(tag(DEFINE_SOUND, &sound_body(id, &media.sounds[&id])?));
                 found += 1;
@@ -99,7 +114,8 @@ pub fn write(swf_bytes: &[u8], media: &Media) -> Result<(Vec<u8>, BTreeMap<Strin
             _ => out.extend_from_slice(&data[a..b]),
         }
     }
-    if found != media.pictures.len() + media.sounds.len() { bail!("the package holds {} of the {} pictures and sounds to replace", found, media.pictures.len() + media.sounds.len()) }
+    let wanted = media.pictures.len() + media.sounds.len() + media.repaint.len();
+    if found != wanted { bail!("the package holds {found} of the {wanted} pictures, shapes and sounds to replace") }
     if !links.is_empty() && !linked { bail!("the package links no classes, so a new sound has nothing to be played by") }
     if !drawn.is_empty() { bail!("the package has no clip to place a new picture on") }
     out.extend_from_slice(&[0, 0]);         // (End)
@@ -111,20 +127,27 @@ pub fn write(swf_bytes: &[u8], media: &Media) -> Result<(Vec<u8>, BTreeMap<Strin
 }
 
 /// a shape painting picture `bitmap` (`w` by `h`) at its own size, its top-left at the origin
-fn painting(id: u16, bitmap: u16, w: u32, h: u32) -> swf::Shape {
+fn painting(id: u16, bitmap: u16, w: u32, h: u32) -> swf::Shape { painting_at(id, bitmap, w, h, (0.0, 0.0)) }
+
+/// a shape painting picture `bitmap` (`w` by `h`) at its own size, its top-left at `at` (pixels)
+fn painting_at(id: u16, bitmap: u16, w: u32, h: u32, at: (f64, f64)) -> swf::Shape {
     use swf::{PointDelta, ShapeRecord, Twips};
     let (tw, th) = (Twips::from_pixels(w as f64), Twips::from_pixels(h as f64));
-    let bounds = swf::Rectangle { x_min: Twips::ZERO, x_max: tw, y_min: Twips::ZERO, y_max: th };
+    let (x0, y0) = (Twips::from_pixels(at.0), Twips::from_pixels(at.1));
+    let bounds = swf::Rectangle { x_min: x0, x_max: x0 + tw, y_min: y0, y_max: y0 + th };
     let edge = |dx, dy| ShapeRecord::StraightEdge { delta: PointDelta::new(dx, dy) };
+    let mut fill = swf::Matrix::scale(swf::Fixed16::from_f64(20.0), swf::Fixed16::from_f64(20.0));
+    fill.tx = x0;
+    fill.ty = y0;
     swf::Shape {
         version: 1, id, shape_bounds: bounds, edge_bounds: bounds, flags: swf::ShapeFlag::empty(),
         styles: swf::ShapeStyles {
             // (a picture's pixel is 20 of the shape's units)
-            fill_styles: vec![swf::FillStyle::Bitmap { id: bitmap, matrix: swf::Matrix::scale(swf::Fixed16::from_f64(20.0), swf::Fixed16::from_f64(20.0)), is_smoothed: false, is_repeating: false }],
+            fill_styles: vec![swf::FillStyle::Bitmap { id: bitmap, matrix: fill, is_smoothed: false, is_repeating: false }],
             line_styles: Vec::new(),
         },
         shape: vec![
-            ShapeRecord::StyleChange(Box::new(swf::StyleChangeData { move_to: Some(swf::Point::new(Twips::ZERO, Twips::ZERO)), fill_style_0: None, fill_style_1: Some(1), line_style: None, new_styles: None })),
+            ShapeRecord::StyleChange(Box::new(swf::StyleChangeData { move_to: Some(swf::Point::new(x0, y0)), fill_style_0: None, fill_style_1: Some(1), line_style: None, new_styles: None })),
             edge(tw, Twips::ZERO), edge(Twips::ZERO, th), edge(-tw, Twips::ZERO), edge(Twips::ZERO, -th),
         ],
     }
@@ -231,5 +254,36 @@ mod tests {
         let shape = parsed.tags.iter().find_map(|t| match t { swf::Tag::DefineShape(s) => Some(s), _ => None }).unwrap();
         assert_eq!(Some(&shape.id), shapes.get("mine"));
         assert_eq!(shape.shape_bounds.x_max.to_pixels(), 3.0);
+    }
+
+    #[test]
+    fn a_shape_is_drawn_again_as_its_edited_picture_under_its_own_id() {
+        // (a package with one vector shape, id 7, placed by a clip)
+        let vector = swf::Shape { version: 1, id: 7, shape_bounds: swf::Rectangle { x_min: swf::Twips::from_pixels(-5.0), x_max: swf::Twips::from_pixels(5.0), y_min: swf::Twips::from_pixels(-2.0), y_max: swf::Twips::from_pixels(2.0) },
+            edge_bounds: Default::default(), flags: swf::ShapeFlag::empty(), styles: swf::ShapeStyles { fill_styles: Vec::new(), line_styles: Vec::new() }, shape: Vec::new() };
+        let mut tags = Vec::new();
+        swf::write::write_tag(&swf::Tag::DefineShape(Box::new(vector)), 10, &mut tags).unwrap();
+        tags.extend(crate::clip_write::sprite_tag(8, 1, &[0x40, 0x00]));
+        tags.extend_from_slice(&[0, 0]);
+        let header = swf::Header { compression: swf::Compression::None, version: 10, stage_size: Default::default(), frame_rate: swf::Fixed8::ONE, num_frames: 1 };
+        let mut package = Vec::new();
+        swf::write::write_swf_raw_tags(&header, &tags, &mut package).unwrap();
+        let mut media = Media::default();
+        media.repaint.insert(7, (image::RgbaImage::from_pixel(10, 4, image::Rgba([0, 255, 0, 255])), (-5.0, -2.0)));
+        let (out, _) = write(&package, &media).unwrap();
+        let buf = swf::decompress_swf(&out[..]).unwrap();
+        let parsed = swf::parse_swf(&buf).unwrap();
+        let picture = parsed.tags.iter().find_map(|t| match t { swf::Tag::DefineBitsLossless(b) => Some(b), _ => None }).unwrap();
+        assert_eq!((picture.width, picture.height), (10, 4));
+        let shapes: Vec<_> = parsed.tags.iter().filter_map(|t| match t { swf::Tag::DefineShape(s) => Some(s), _ => None }).collect();
+        assert_eq!(shapes.len(), 1, "the shape is replaced, not added to");
+        let shape = shapes[0];
+        assert_eq!(shape.id, 7);
+        assert_eq!((shape.shape_bounds.x_min.to_pixels(), shape.shape_bounds.y_min.to_pixels(), shape.shape_bounds.x_max.to_pixels()), (-5.0, -2.0, 5.0));
+        let swf::FillStyle::Bitmap { id, matrix, .. } = &shape.styles.fill_styles[0] else { panic!("painted with its picture") };
+        assert_eq!((*id, matrix.tx.to_pixels(), matrix.ty.to_pixels()), (picture.id, -5.0, -2.0));
+        // (the picture is defined before the shape that paints it)
+        let at = |want: u16| parsed.tags.iter().position(|t| matches!(t, swf::Tag::DefineBitsLossless(b) if b.id == want) || matches!(t, swf::Tag::DefineShape(s) if s.id == want)).unwrap();
+        assert!(at(picture.id) < at(7));
     }
 }

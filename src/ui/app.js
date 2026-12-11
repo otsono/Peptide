@@ -318,7 +318,9 @@
   // where the game's camera works: the stage's camera box (the box of that type in its animation) and its centre, else the
   // camera's start as its stats give it
   function stageCamera(move, f){
-    if(!stageOpen()) return null; const r=move.raw&&move.raw[trailBoxKey("CAMERA_BOX")], c=r&&(r[f]||r.find(Boolean));
+    // (the camera box is whichever layer has that type, whatever it is named: read from the box's corners)
+    if(!stageOpen()) return null; const r=move.boxes&&move.boxes[trailBoxKey("CAMERA_BOX")], k=r&&(r[f]||r.find(Boolean)), xs=k?k.map(p=>p[0]):[], ys=k?k.map(p=>p[1]):[];
+    const c=k&&k.length?{ x:Math.min.apply(null, xs), y:Math.min.apply(null, ys), width:Math.max.apply(null, xs)-Math.min.apply(null, xs), height:Math.max.apply(null, ys)-Math.min.apply(null, ys) }:null;
     const text=Object.keys(TRAIL.docs||{}).filter(p=>/stats/i.test(p)).map(p=>TRAIL.docs[p]).find(t=>/\bbackgrounds\s*:/.test(t||"")), num=(k, v)=>{ const m=new RegExp("\\b"+k+"\\s*:\\s*(-?[\\d.]+)").exec(text||""); return m?parseFloat(m[1]):v; };
     const vw=640, vh=360;      // (the game's view at zoom 1: the closest the camera gets)
     if(c&&c.width&&c.height){ const x0=c.x, y0=c.y, x1=x0+c.width, y1=y0+c.height;      // (a box's x and y are its corner; its pivot is only what it turns about)
@@ -426,8 +428,10 @@
     const CH=Math.max(60, H-clear.t-clear.b), fitB=Math.min(CW/(b.x1-b.x0), CH/(b.y1-b.y0)); let Z=fitB*(ZOOM.stage.v/100);
     // held to the game's camera: zoomed only as far in and out as it goes, its view (fitted to the stage) only where it can be
     // free, the backgrounds are drawn as the game would at the nearest zoom it can have (the canvas taken as its screen)
+    // (a stage just opened: held to the game's camera, at its widest, round the middle of its camera box)
+    const fresh=!!(TRAIL.stageFresh&&cam&&cam.box); TRAIL.stageFresh=false; if(fresh){ TRAIL.camLock=true; TRAIL.originWant=false; TRAIL.panX=TRAIL.panY=0; }
     const held=!!(TRAIL.camLock&&cam&&cam.box), fit1=cam&&cam.box?Math.min(CW/cam.vw, CH/cam.vh):1;
-    if(cam&&cam.box) cam.s=Math.max(cam.s0, Math.min(cam.s1, fit1/Z));
+    if(cam&&cam.box) cam.s=fresh?cam.s1:Math.max(cam.s0, Math.min(cam.s1, fit1/Z));
     if(held){ cam.held=true; Z=fit1/cam.s; ZOOM.stage.v=Z/fitB*100;
       document.querySelectorAll('.zm[data-zoom="stage"] .pct').forEach(e=>{ e.textContent=Math.round(ZOOM.stage.v)+"%"; }); }
     if(TRAIL.originWant&&!held){ TRAIL.originWant=false;      // (an entity just opened: its origin at the middle, zoomed out as far as it takes for all of it to show round that)
@@ -464,7 +468,7 @@
       ctx.setTransform(1,0,0,1,0,0); ctx.imageSmoothingEnabled=false; ctx.drawImage(c.lay, 0, 0); ctx.restore(); }
     else back.forEach(b=>stageBgDraw(ctx, b, n, Zb, ox, oy, dpr, view));
     ctx.save(); if(!bgs){ ctx.beginPath(); ctx.rect(x,y,w,h); ctx.clip(); }
-    if(!bgs&&!stageOpen()){      // (a fighter's shadow on the ground under it, smaller and fainter the higher it is)
+    if(!bgs&&!stageOpen()&&((TRAIL.data.entities||[]).find(e=>e.file===move.entity)||{}).kind==="CHARACTER"){      // (a fighter's shadow on the ground under it, smaller and fainter the higher it is)
       let minX=1e9, maxX=-1e9, maxY=-1e9;
       (move.frames[f]||[]).forEach(i=>{
         const sy=move.syms[i], im=sy&&TRAIL.imgs[sy.img]; if(!im||!im.width) return;

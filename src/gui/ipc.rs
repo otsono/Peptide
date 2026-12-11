@@ -455,7 +455,7 @@ pub(super) fn handle_screen_verb(verb: &str, proxy: &EventLoopProxy<Ev>) {
                     let _ = px2.send_event(Ev::Js(format!("window.onTrailLive && onTrailLive(false, {})", js_str(m))));
                     return;
                 }
-                let call = match what { "rec" => "onTrailRec", "roll" => "onTrailRoll", "line" => "onTrailLine", _ => "onTrailNote" };
+                let call = match what { "rec" => "onTrailRec", "roll" => "onTrailRoll", "line" => "onTrailLine", "hand" => "onTrailHand", _ => "onTrailNote" };
                 let _ = px2.send_event(Ev::Js(format!("window.{call} && {call}({})", js_str(m))));
             });
             let said = crate::trail_engine::live_start(std::path::Path::new(project), name, &mut note, each);
