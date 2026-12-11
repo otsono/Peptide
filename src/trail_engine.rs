@@ -456,6 +456,8 @@ trait LiveGame: Send {
     fn session(&self) -> Vec<&'static str>;
     fn launched(&self) -> &'static str;
     fn starting(&self) -> &'static str;
+    /// the fighter a project of none is tested with, where the project sets none
+    fn fighter(&self) -> String;
     /// who plays there and what the move is called: `(fighter, move)`
     fn cast(&self, home: &str, full: &str) -> (String, String) { (home.to_string(), full.to_string()) }
     /// what has to be on disk before a match (its packages), and the stage it plays on
@@ -503,6 +505,7 @@ fn live_game(native: crate::native_project::Native) -> Box<dyn LiveGame> {
 }
 
 impl LiveGame for Fraymakers {
+    fn fighter(&self) -> String { crate::config::Config::load().char_name() }
     fn dir(&self) -> PathBuf { session_dir() }
     fn tap(&self) -> Vec<(&'static str, std::ffi::OsString)> { crate::game_view::tap_env(&tap_file()) }
     fn session(&self) -> Vec<&'static str> { vec!["session", "--no-overlay"] }
@@ -616,6 +619,7 @@ impl Ssf2 {
 }
 
 impl LiveGame for Ssf2 {
+    fn fighter(&self) -> String { crate::config::Config::load().ssf2_char() }
     fn dir(&self) -> PathBuf { ssf2_dir() }
     fn tap(&self) -> Vec<(&'static str, std::ffi::OsString)> { crate::game_view::tap_env_ssf2(&ssf2_tap_file()) }
     fn session(&self) -> Vec<&'static str> { vec!["ssf2", "session", "--no-overlay"] }
@@ -729,6 +733,8 @@ fn game_up(g: &dyn LiveGame, project: &Path, project_dir: &Path, fighter: &str, 
     let dir = g.dir();
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let stage = g.prepare(project, &dir, note)?;
+    // (or the one the project is tested on, where it sets one)
+    let stage = crate::native_project::test_setup(project_dir).1.unwrap_or(stage);
     // a game kept from before that does not share its frames is ended, so the one started here does
     let tap = g.tap();
     if !tap.is_empty() && !dir.join("tapped").exists() { if let Some(p) = crate::session::live_pairing(&dir) { crate::session::end_pairing(&p); } }
@@ -793,11 +799,16 @@ pub fn live_start(project: &Path, move_name: &str, note: &mut dyn FnMut(&str), s
     let full = view["moves"][move_name]["name"].as_str().unwrap_or(move_name).to_string();
     let total = view["moves"][move_name]["total"].as_u64().unwrap_or(0) as usize;
     if total == 0 { return Err(format!("no animation named {move_name} was read")); }
-    let home = fighter_of(&view, &project_dir).ok_or("the manifest declares no fighter to play it")?;
-    let (fighter, name) = g.cast(&home, &full);
+    // (a project of no fighter, its effects and the like, is tested in a match of the one it sets, else the game's
+    // default, played by hand: it has no move of its own to start)
+    let own = fighter_of(&view, &project_dir);
+    let by_hand = own.is_none();
+    let home = own.or_else(|| crate::native_project::test_setup(&project_dir).0).unwrap_or_else(|| g.fighter());
+    let (fighter, name) = if by_hand { (home, full.clone()) } else { g.cast(&home, &full) };
     let (shown, name) = (move_name.to_string(), g.spell(&project_dir, &name));
     let plain = |t: &str| !t.is_empty() && t.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
-    if !plain(&fighter) || !plain(&name) { return Err(format!("{full} is not a name the game can be asked for")); }
+    if !plain(&fighter) || (!by_hand && !plain(&name)) { return Err(format!("{full} is not a name the game can be asked for")); }
+    if by_hand { live_by_hand(true); said("hand", "1"); }
     let dir = g.dir();
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     LIVE.store(false, Ordering::SeqCst);

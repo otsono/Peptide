@@ -387,6 +387,11 @@ the home screen's corner. playing the project:
   (`src/frametap/airtap.m`), with the patched copy told to draw through the graphics card. SSF2
   cannot save a match and put it back, so nothing is recorded there; its boxes and the second
   fighter's behaviour have no switch.
+  a project that declares no fighter (shared effects like SSF2's `misc`) is played by hand, in a
+  match of the game's default fighter. Project Settings' Testing rows set the fighter and stage
+  instead (`peptide.json`'s `test`); the stage applies to every project. converting a project
+  kept in SSF2 code carries both over under their converted ids, leaving out any whose conversion
+  isn't installed in Fraymakers (said in the conversion's warnings).
 - **native projects** -- a project is always in the one format the editor works on; what
   differs is its code, and `peptide.json` in its folder says which game it is native to
   (`src/native_project.rs`). `peptide import <file.ssf>` (the import screen's first choice) makes
