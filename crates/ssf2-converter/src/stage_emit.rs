@@ -899,6 +899,8 @@ pub fn emit_stage(model: &StageModel, out_root: &Path) -> Result<(PathBuf, PathB
     write_script(&scripts.join(format!("{id}StageStats.hx")), &stage_stats_hx(id, &art.parallax, &shadow_layers))?;
     write_meta(&scripts.join(format!("{id}StageStats.hx.meta")), id, &format!("{id}StageStats"), "hscript", None, None)?;
 
+    // (each script keeps only the runtime it reaches, read once everything it reaches is written)
+    crate::compile::prune::prune_unreached(&lib, &crate::compile::Runtime::locate().map(|d| crate::compile::Runtime::load(&d)).unwrap_or_default());
     crate::content_audit::audit_and_log(&lib, id);
 
     // WHICH SSF2 OBJECT EACH EMITTED ELEMENT CAME FROM. Written beside the project rather than

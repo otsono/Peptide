@@ -1091,11 +1091,15 @@ fn process_character(
                 let key = if nested && parent != first { format!("{parent}_{}", child.name) } else { child.name.clone() };
                 // reached as the fighter's own field, or as the stance clip's (`getStanceMC().waftloc`)
                 // or turned by its name inside a clip the stance places (`stance.aura1.cspark.gotoAndStop(n)`)
-                let re = crate::dyn_re(&format!(r"(self\.|getStanceMC\(\)\.){0}\b|\.{0}\.(?:gotoAndStop|gotoAndPlay|play|stop|nextFrame|prevFrame)\(", regex::escape(&orig)));
+                let re = crate::dyn_re(&format!(r"(self\.|getStanceMC\(\)\.){0}\b(\.\w+)?|\.{0}\.(?:gotoAndStop|gotoAndPlay|play|stop|nextFrame|prevFrame)\(", regex::escape(&orig)));
+                // (a clip the code only passes through to a child it names, `tint.glow.visible`, is
+                // not turned itself: the child is the part, and the clip stays in the art)
+                let kids: Vec<&str> = found.iter().filter(|(p, _)| *p == orig).map(|(_, c)| c.name.as_str()).collect();
+                let turned = re.captures_iter(&code).any(|c| c.get(2).is_none_or(|m| !kids.contains(&&m.as_str()[1..])));
                 // (or a clip its stance places that the code reaches by its place, walking the
                 // stance's children: game & watch's judge shows the card it drew and hides the rest)
                 let by_place = walks_children && parent.is_empty() && sprite_parser::BoxType::from_instance_name(&orig).is_none();
-                if !re.is_match(&code) && !by_place { continue }
+                if !turned && !by_place { continue }
                 if out.iter().any(|(n, a, _)| *n == key && *a == fm) { continue }
                 out.push((key, fm.clone(), child));
             }
@@ -1651,6 +1655,8 @@ fn process_character(
     // Ask what the engine would ask: does every content id these scripts name actually exist?
     // Asked LAST, with everything written: asked any earlier it reads a half-built package next
     // to whatever the run before left behind, and answers about neither.
+    // (each script keeps only the runtime it reaches, read once everything it reaches is written)
+    crate::compile::prune::prune_unreached(&char_output_dir.join("library"), &crate::compile::Runtime::locate().map(|d| crate::compile::Runtime::load(&d)).unwrap_or_default());
     crate::content_audit::audit_and_log(&char_output_dir.join("library"), char_name);
 
     if multi_char_slot.is_none() {

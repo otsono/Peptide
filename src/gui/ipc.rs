@@ -399,6 +399,14 @@ pub(super) fn handle_screen_verb(verb: &str, proxy: &EventLoopProxy<Ev>) {
     } else if verb == TRAIL_OPEN {
         let px = proxy.clone();
         thread::spawn(move || open_trail_view(&px));
+    } else if verb == "@@trail:new-ssf2" {
+        // a new project kept in SSF2's code starts from an SSF2 file: the one picked, checked and converted keeping its code
+        let px = proxy.clone();
+        thread::spawn(move || {
+            let mut d = rfd::FileDialog::new().set_title("Choose SSF2 File").add_filter("SSF2 File", &["ssf", "swf"]);
+            if let Some(start) = resolved_project_dir() { d = d.set_directory(start); }
+            if let Some(path) = d.pick_file() { ask_open(path, px); }
+        });
     } else if let Some(json) = verb.strip_prefix("@@trail:new:") {
         // a new project: the official template of the kind asked for, made where the user picks
         let (json, px) = (json.to_string(), proxy.clone());
@@ -408,7 +416,7 @@ pub(super) fn handle_screen_verb(verb: &str, proxy: &EventLoopProxy<Ev>) {
             // (the picker starts in the projects folder, made if it isn't there yet)
             let projects = crate::config::Config::load().output_dir();
             let _ = std::fs::create_dir_all(&projects);
-            let mut dialog = rfd::FileDialog::new().set_title("New Project");
+            let mut dialog = rfd::FileDialog::new().set_title("Choose Location");
             if projects.is_dir() { dialog = dialog.set_directory(&projects); }
             let Some(parent) = dialog.pick_folder() else {
                 let _ = px.send_event(Ev::Js("window.onTrailNewCancel && onTrailNewCancel()".into()));
@@ -436,6 +444,11 @@ pub(super) fn handle_screen_verb(verb: &str, proxy: &EventLoopProxy<Ev>) {
         crate::trail_engine::live_by_hand(on == "1");
     } else if let Some(mask) = verb.strip_prefix("@@trail:live-hold:") {
         crate::trail_engine::live_hold(mask.parse().unwrap_or(0));
+    } else if let Some(key) = verb.strip_prefix("@@trail:live-key:") {
+        // "<1 down | 0 up>:<key code>:<location>"
+        let mut f = key.split(':').map(|t| t.parse::<u32>().unwrap_or(0));
+        let (down, code, location) = (f.next().unwrap_or(0) == 1, f.next().unwrap_or(0), f.next().unwrap_or(0));
+        if code != 0 { crate::trail_engine::live_key(code, location, down); }
     } else if let Some(json) = verb.strip_prefix("@@trail:live-ask:") {
         // a line typed in the editor's console (or its hits watch) for the game Live plays in
         let req: serde_json::Value = serde_json::from_str(json).unwrap_or(serde_json::Value::Null);

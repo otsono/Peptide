@@ -1,6 +1,7 @@
 //! the published Fraymakers scripting api, for the code editor's completion and its checks. nothing
 //! is carried here: it is fetched from the community reference each time the editor opens and kept
-//! in Peptide's own folder (see "the community reference" below).
+//! in Peptide's own folder (see "the community reference" below), save the few members the official
+//! templates use that the reference does not list yet (`fray_api_missing.jsonc`).
 //!
 //! `parse` turns type definitions' declarations into a table:
 //! `{ types: { Name: { ext: [names], m: [{ n, k: "f" | "v", st, s, t, a: [least, most], d }] } }, vars: { name: type } }`
@@ -311,14 +312,32 @@ fn refresh() -> Result<String, String> {
 /// the table as json text: the community reference as it is now, else the copy kept from last time,
 /// else why there is none.
 pub fn table_json() -> Result<String, String> {
-    let why = match refresh() { Ok(table) => return Ok(table), Err(e) => e };
+    let why = match refresh() { Ok(table) => return Ok(with_missing(&table, false)), Err(e) => e };
     if let Ok(text) = std::fs::read_to_string(cache_dir().join("table.json")) {
-        if let Ok(mut v) = serde_json::from_str::<Value>(&text) {
-            v["from"] = json!(format!("{} (kept copy: the repository could not be reached)", v["from"].as_str().unwrap_or("")));
-            return Ok(v.to_string());
-        }
+        if serde_json::from_str::<Value>(&text).is_ok() { return Ok(with_missing(&text, true)); }
     }
     Err(format!("no api to complete from: {why}"))
+}
+
+/// a table with the members of `fray_api_missing.jsonc` its reference does not have yet (on a class
+/// it has), and, for a kept copy, saying so.
+fn with_missing(table: &str, kept: bool) -> String {
+    let Ok(mut v) = serde_json::from_str::<Value>(table) else { return table.to_string() };
+    if kept { v["from"] = json!(format!("{} (kept copy: the repository could not be reached)", v["from"].as_str().unwrap_or(""))); }
+    let missing: Value = serde_json::from_str(&ssf2_converter::mappings::strip_jsonc(include_str!("fray_api_missing.jsonc"))).unwrap_or_default();
+    if let Some(types) = v["types"].as_object_mut() {
+        for (class, groups) in missing.as_object().into_iter().flatten() {
+            if !types.contains_key(class) { continue }
+            let mut notes = json!({});
+            for (group, members) in groups.as_object().into_iter().flatten() {
+                for (name, text) in members.as_object().into_iter().flatten() {
+                    if known(types, class, name, 0).is_none() { notes[group][name] = text.clone(); }
+                }
+            }
+            add_notes(types, class, &notes);
+        }
+    }
+    v.to_string()
 }
 
 /// `peptide fray-api [out.json]`: the table, to a file or the terminal.
@@ -333,6 +352,19 @@ pub fn cli(args: &[String]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn members_the_reference_lacks_are_added_once() {
+        let table = json!({ "from": "x", "vars": {}, "types": {
+            "Common": { "ext": [], "m": [{ "n": "playFrameIfTrue", "k": "f", "st": false, "s": "playFrameIfTrue(frame:number):void", "t": "void", "a": [1, 1], "d": "its own" }] },
+            "SpecialAngle": { "ext": [], "m": [] } } }).to_string();
+        let v: Value = serde_json::from_str(&with_missing(&table, true)).unwrap();
+        let member = |c: &str, n: &str| v["types"][c]["m"].as_array().unwrap().iter().find(|m| m["n"] == n).cloned();
+        assert_eq!(member("Common", "startJabComboCheck").map(|m| (m["k"].clone(), m["st"].clone())), Some((json!("f"), json!(false))));
+        assert_eq!(member("SpecialAngle", "AUTOLINK_STRONG").map(|m| (m["k"].clone(), m["st"].clone())), Some((json!("v"), json!(true))));
+        assert_eq!(member("Common", "playFrameIfTrue").unwrap()["d"], "its own", "a member the reference has is left as it says");
+        assert!(v["from"].as_str().unwrap().contains("kept copy"));
+    }
 
     const SAMPLE: &str = "declare type Int = number;\n\
         /** a thing */\ndeclare class Thing extends Base {\n\tprotected constructor();\n\t/**\n\t * Moves it.\n\t * @param x how far\n\t */\n\

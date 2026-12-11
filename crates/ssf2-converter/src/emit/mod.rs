@@ -50,7 +50,7 @@ pub struct Piece {
 /// makes, which play its clip (or the stance its clip places) by label
 pub fn own_jumps(model: &SourceModel, pieces: &[Piece], root: Option<u16>) -> crate::compile::ClipJumps {
     let own: Vec<&Piece> = pieces.iter().filter(|p| !p.borrowed && p.head == 0).collect();
-    let mut j = crate::compile::ClipJumps { anims: own.iter().map(|p| p.fm_name.clone()).collect(), labels: BTreeMap::new(), autolink: None, declared: BTreeMap::new(), sounds: BTreeMap::new(), freeze_unstated: (false, false) };
+    let mut j = crate::compile::ClipJumps { anims: own.iter().map(|p| p.fm_name.clone()).collect(), labels: BTreeMap::new(), declared: BTreeMap::new(), sounds: BTreeMap::new(), freeze_unstated: (false, false) };
     // (its clip's own labels first: each one plays the stance it places there from its start, or the
     // clip itself from the label)
     if let Some(sp) = root.and_then(|r| model.sprites.get(&r)) {
@@ -121,7 +121,7 @@ pub fn label_jumps(model: &SourceModel, pieces: &[Piece]) -> BTreeMap<String, cr
         let Some(c) = model.class_of(sym) else { continue };
         let Some(sprite) = model.sprites.get(&sym) else { continue };
         let own: Vec<&Piece> = pieces.iter().filter(|p| p.sym == sym && !p.borrowed && p.head == 0).collect();
-        let mut j = crate::compile::ClipJumps { anims: own.iter().map(|p| p.fm_name.clone()).collect(), labels: BTreeMap::new(), autolink: None, declared: BTreeMap::new(), sounds: BTreeMap::new(), freeze_unstated: (false, false) };
+        let mut j = crate::compile::ClipJumps { anims: own.iter().map(|p| p.fm_name.clone()).collect(), labels: BTreeMap::new(), declared: BTreeMap::new(), sounds: BTreeMap::new(), freeze_unstated: (false, false) };
         for (f0, label) in &sprite.labels {
             let f = *f0 as u32 + 1;
             let hits: Vec<&&Piece> = own.iter().filter(|p| f >= p.from && f < p.from + p.frames).collect();
@@ -400,15 +400,6 @@ pub fn fighter(char_dir: &std::path::Path, char_name: &str, char_pascal: &str,
     let effect_inners = crate::entity_gen::take_effect_inners();
     let dir = char_dir.join(format!("library/scripts/{char_pascal}"));
     let entity_path = char_dir.join(format!("library/entities/{char_pascal}.entity"));
-    // the source's autolink as the engine's own (runtime/autolink.jsonc)
-    let links = autolink_plan(&model, &pieces);
-    let calls = {
-        let json: serde_json::Value = std::fs::read(&entity_path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-        let fields: Vec<String> = compile::autolink::table().box_fields.iter().map(|(k, _)| k.clone()).collect();
-        let stated = stated_fields(&std::fs::read_to_string(dir.join("HitboxStats.hx")).unwrap_or_default(), &fields);
-        autolink_calls(&links, &entity_hitboxes(&json), &stated)
-    };
-    for l in &links { unplaced.extend(l.dropped.iter().map(|d| format!("{} autolink, {d}: the engine's autolink has no such setting", l.anim))); }
     let mut native_cancels = attack_cancels(data, &model, &pieces, units, true);
     // what each attack's declared stats have its animations run on their first frame
     // (`code` in runtime/attack_stats.jsonc)
@@ -461,10 +452,11 @@ pub fn fighter(char_dir: &std::path::Path, char_name: &str, char_pascal: &str,
     // (the links its animation stats give the engine, as written)
     let stats = std::fs::read_to_string(char_dir.join(format!("library/scripts/{char_pascal}/AnimationStats.hx"))).unwrap_or_default();
     let frame_links = native_fighter::frame_links(&stats);
-    let fighting = native_fighter::Fighting { model: &model, runtime: &runtime, fighter, pieces: &pieces, units, effects: &effects, entities: &entities, anim_of: &anim_of, entity_keys: &entity_keys, frame_links: &frame_links, autolink: &calls, parts: &data.parts, part_placements: &data.part_placements, content: char_name,
-        palette: std::fs::read_to_string(char_dir.join("library/costumes.palettes")).ok().and_then(|t| native_fighter::palette_of(&t)), effect_inners: &effect_inners };
+    let frame_tints = crate::entity_gen::take_frame_tints();
+    let fighting = native_fighter::Fighting { model: &model, runtime: &runtime, fighter, pieces: &pieces, units, effects: &effects, entities: &entities, anim_of: &anim_of, entity_keys: &entity_keys, frame_links: &frame_links, parts: &data.parts, part_placements: &data.part_placements, content: char_name,
+        palette: std::fs::read_to_string(char_dir.join("library/costumes.palettes")).ok().and_then(|t| native_fighter::palette_of(&t)), effect_inners: &effect_inners, tints: &frame_tints };
     let stat_lines = native_stat_code;
-    let (script, fighter_gaps, meta) = native_fighter::write(char_dir, char_pascal, char_name, &fighting, &native_cancels, &stat_lines)
+    let (script, fighter_gaps, meta, box_meta) = native_fighter::write(char_dir, char_pascal, char_name, &fighting, &native_cancels, &stat_lines)
         .map_err(|why| anyhow::anyhow!("{}", why.join("; ")))?;
     std::fs::write(dir.join("Script.hx"), &script)?;
     // what a clip's frame writes of its boxes as it starts an animation is that animation's own
@@ -472,9 +464,9 @@ pub fn fighter(char_dir: &std::path::Path, char_name: &str, char_pascal: &str,
     let jumps = label_jumps(&model, &pieces);
     landing_stats(&dir, &box_writes, &jumps)?;
     jump_stats(&dir.join("AnimationStats.hx"), &jump_stat_writes(&script, &jumps))?;
-    autolink_entity(&entity_path, &dir.join("HitboxStats.hx"), char_name, &links, units.size)?;
     engine_animations(&entity_path, &dir.join("AnimationStats.hx"), char_name)?;
     native_fighter::write_attack_meta(&dir.join("AnimationStats.hx"), &meta)?;
+    native_fighter::write_box_meta(&dir.join("HitboxStats.hx"), &box_meta)?;
     // each projectile and item the fighter declares, and each object it makes by class
     let owner = native_projectile::Owner { attacks: &fighter.attacks, stats: &fighter.stats, anims: pieces.iter().map(|p| (p.fm_name.clone(), p.label.clone())).collect(), native: true, origin: (0.0, 0.0) };
     let mut item_gaps: Vec<(String, String)> = Vec::new();
@@ -1072,7 +1064,7 @@ mod landing_stats_tests {
     fn a_write_before_a_jump_is_the_animation_s_it_starts() {
         let script = "{\n\tself.updateAnimationStats({ allowMovement: false, leaveGroundType: LeaveGroundType.NONE });\n\tstanceJump(\"continue\");\n}\n\n{\n\tif (x) {\n\t\tself.updateAnimationStats({ friction: 2 });\n\t}\n\tstanceJump(\"loop\");\n}\n";
         let clip = |anims: &[&str], label: &str, at: &str, start: bool| crate::compile::ClipJumps { anims: anims.iter().map(|a| a.to_string()).collect(),
-            labels: [(label.to_string(), (at.to_string(), start))].into(), autolink: None, declared: BTreeMap::new(), sounds: BTreeMap::new(), freeze_unstated: (false, false) };
+            labels: [(label.to_string(), (at.to_string(), start))].into(), declared: BTreeMap::new(), sounds: BTreeMap::new(), freeze_unstated: (false, false) };
         let mut jumps = BTreeMap::new();
         jumps.insert("Air".to_string(), clip(&["aerial_up", "aerial_up_land"], "continue", "aerial_up_land", true));
         // (a label inside an animation, and one that starts its clip's first: neither takes it)
@@ -1116,7 +1108,7 @@ mod landing_stats_tests {
             boxes: vec![(1, vec![("damage".into(), 9.0)])],
         };
         let mut jumps = BTreeMap::new();
-        jumps.insert("Clip".to_string(), crate::compile::ClipJumps { anims: vec!["aerial_up".into(), "aerial_up_land".into()], labels: BTreeMap::new(), autolink: None , declared: BTreeMap::new(), sounds: BTreeMap::new(), freeze_unstated: (false, false) });
+        jumps.insert("Clip".to_string(), crate::compile::ClipJumps { anims: vec!["aerial_up".into(), "aerial_up_land".into()], labels: BTreeMap::new(), declared: BTreeMap::new(), sounds: BTreeMap::new(), freeze_unstated: (false, false) });
         landing_stats(&dir, &[(landing, vec!["aerial_up_land".into()])], &jumps).unwrap();
         let anim = std::fs::read_to_string(dir.join("AnimationStats.hx")).unwrap();
         let hit = std::fs::read_to_string(dir.join("HitboxStats.hx")).unwrap();
@@ -1129,202 +1121,72 @@ mod landing_stats_tests {
     }
 }
 
-/// An animation whose clip's code runs the source's autolink: where it is on at the animation's
-/// start, and each engine frame its code turns it on (toward a point), moves the point, or turns
-/// it off.
-#[derive(Clone, Debug)]
-pub struct AnimLink {
-    pub anim: String,
-    pub class: String,
-    /// (engine frame, the point while on), in frame order
-    pub marks: Vec<(u32, Option<(f64, f64)>)>,
-    pub dropped: Vec<String>,
-}
-
-/// each animation whose clip's code runs the autolink, from the clip's own frames (a move made of
-/// several animations has it in the one whose frames start it)
-fn autolink_plan(model: &SourceModel, pieces: &[Piece]) -> Vec<AnimLink> {
-    use crate::compile::autolink::Step;
-    let mut out = Vec::new();
-    for p in pieces.iter() {
-        let Some(c) = model.class_of(p.sym) else { continue };
-        let Some(al) = compile::autolink::of_class(c) else { continue };
-        let inside = |f: u32| f >= p.from && f < p.from + p.frames;
-        let turn = |on: Option<(f64, f64)>, step: &Step| match step {
-            Step::Start(x, y) => Some((*x, *y)),
-            Step::Point(x, y) => on.map(|_| (*x, *y)),
-            Step::Stop => None,
-        };
-        // a move the conversion cut into several animations (a charge, then its attack) has the
-        // autolink its clip's earlier frames left on
-        let mut on: Option<(f64, f64)> = al.steps.iter().filter(|(f, _)| *f < p.from).fold(None, |on, (_, s)| turn(on, s));
-        if on.is_none() && !al.steps.iter().any(|(f, s)| inside(*f) && matches!(s, Step::Start(..))) { continue }
-        let mut marks = vec![(0, on)];
-        for (f, step) in al.steps.iter().filter(|(f, _)| inside(*f)) {
-            on = turn(on, step);
-            let at = 2 * (f - p.from);
-            marks.retain(|(i, _)| *i != at);
-            marks.push((at, on));
-        }
-        out.push(AnimLink { anim: p.fm_name.clone(), class: c.name.clone(), marks, dropped: al.dropped.clone() });
-    }
-    out
-}
-
-/// the hitboxes (by number) each animation of an entity has
-fn entity_hitboxes(json: &serde_json::Value) -> BTreeMap<String, Vec<u32>> {
-    let names: BTreeMap<&str, &str> = json["layers"].as_array().map(|a| a.iter()
-        .filter_map(|l| Some((l["$id"].as_str()?, l["name"].as_str()?))).collect()).unwrap_or_default();
-    json["animations"].as_array().map(|a| a.iter().filter_map(|anim| {
-        let mut boxes: Vec<u32> = anim["layers"].as_array()?.iter()
-            .filter_map(|l| names.get(l.as_str()?)?.strip_prefix("hitbox")?.parse().ok()).collect();
-        boxes.sort();
-        boxes.dedup();
-        Some((anim["name"].as_str()?.to_string(), boxes))
-    }).collect()).unwrap_or_default()
-}
-
-/// what each hitbox states of the given fields in the stats file, per animation and box
-fn stated_fields(text: &str, fields: &[String]) -> BTreeMap<(String, u32), Vec<(String, String)>> {
-    let mut out = BTreeMap::new();
-    let mut anim: Option<String> = None;
-    for line in text.lines() {
-        if line.starts_with('\t') && !line.starts_with("\t\t") {
-            anim = line.trim().strip_suffix('{').map(|h| h.trim().trim_end_matches(':').trim().to_string());
-            continue;
-        }
-        let (Some(a), t) = (&anim, line.trim_start()) else { continue };
-        let Some(n) = t.strip_prefix("hitbox").and_then(|r| r.split(':').next()).and_then(|n| n.parse::<u32>().ok()) else { continue };
-        let (Some(o), Some(c)) = (t.find('{'), t.rfind('}')) else { continue };
-        let got: Vec<(String, String)> = t[o + 1..c].split(',').filter_map(|p| {
-            let (k, v) = p.split_once(':')?;
-            fields.iter().any(|f| f == k.trim()).then(|| (k.trim().to_string(), v.trim().to_string()))
-        }).collect();
-        out.insert((a.clone(), n), got);
-    }
-    out
-}
-
-/// the code the clip's own calls become, by class: turning the autolink on sets every hitbox of
-/// the animation playing to what an autolinked box states (`runtime/autolink.jsonc`), turning it
-/// off puts back what each box states of those fields; moving the point is the animation's autolink point, and so nothing (`{fm}`: the
-/// fighter's engine handle)
-fn autolink_calls(links: &[AnimLink], boxes: &BTreeMap<String, Vec<u32>>, stated: &BTreeMap<(String, u32), Vec<(String, String)>>) -> BTreeMap<String, (String, String)> {
-    let fields = &compile::autolink::table().box_fields;
-    let set: String = fields.iter().map(|(k, v)| format!("{k}: {v}")).collect::<Vec<_>>().join(", ");
-    let mut by_class: BTreeMap<String, (Vec<String>, Vec<String>)> = BTreeMap::new();
-    for l in links {
-        let Some(bs) = boxes.get(&l.anim).filter(|b| !b.is_empty()) else { continue };
-        let on: Vec<String> = bs.iter().map(|b| format!("{{fm}}.updateHitboxStats({b}, {{ {set} }});")).collect();
-        let off: Vec<String> = bs.iter().filter_map(|b| stated.get(&(l.anim.clone(), *b)).filter(|f| !f.is_empty()).map(|f|
-            format!("{{fm}}.updateHitboxStats({b}, {{ {} }});", f.iter().map(|(k, v)| format!("{k}: {v}")).collect::<Vec<_>>().join(", ")))).collect();
-        let e = by_class.entry(l.class.clone()).or_default();
-        e.0.push(format!("case {}: {{ {} }}", compile::quote(&l.anim), on.join(" ")));
-        e.1.push(format!("case {}: {{ {} }}", compile::quote(&l.anim), off.join(" ")));
-    }
-    by_class.into_iter().map(|(c, (on, off))| (c, (
-        format!("switch ({{fm}}.getAnimation()) {{ {} default: null; }}", on.join(" ")),
-        format!("switch ({{fm}}.getAnimation()) {{ {} default: null; }}", off.join(" ")),
-    ))).collect()
-}
-
-/// the autolink as the animations' own: each hitbox of an animation whose code has it on from its
-/// first frame states what an autolinked box does, and each such animation carries the point as an
-/// autolink point for every hitbox, from each frame its code names one (none while it is off)
-fn autolink_entity(entity: &std::path::Path, stats: &std::path::Path, key: &str, links: &[AnimLink], scale: f64) -> anyhow::Result<()> {
-    if links.is_empty() { return Ok(()) }
-    let Ok(bytes) = std::fs::read(entity) else { return Ok(()) };
-    let mut json: serde_json::Value = serde_json::from_slice(&bytes)?;
-    let boxes = entity_hitboxes(&json);
-    let t = compile::autolink::table();
-    let k = if t.point_scaled { scale } else { 1.0 };
-    let kfs: BTreeMap<String, u64> = json["keyframes"].as_array().map(|a| a.iter().filter_map(|x|
-        Some((x["$id"].as_str()?.to_string(), x["length"].as_u64().unwrap_or(1)))).collect()).unwrap_or_default();
-    let lens: BTreeMap<String, u64> = json["layers"].as_array().map(|a| a.iter().filter_map(|l| {
-        let n: u64 = l["keyframes"].as_array()?.iter().filter_map(|x| kfs.get(x.as_str()?)).sum();
-        Some((l["$id"].as_str()?.to_string(), n))
-    }).collect()).unwrap_or_default();
-    let (mut new_kfs, mut new_syms, mut new_layers) = (Vec::new(), Vec::new(), Vec::new());
-    let mut layers_of: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    let mut from_start: BTreeSet<String> = BTreeSet::new();
-    for l in links {
-        let Some(bs) = boxes.get(&l.anim).filter(|b| !b.is_empty()) else { continue };
-        let Some(anim) = json["animations"].as_array().and_then(|a| a.iter().find(|x| x["name"] == l.anim.as_str())) else { continue };
-        let total = anim["layers"].as_array().map(|ls| ls.iter().filter_map(|x| lens.get(x.as_str()?)).copied().max().unwrap_or(0)).unwrap_or(0) as u32;
-        if total == 0 { continue }
-        if l.marks.first().is_some_and(|(i, on)| *i == 0 && on.is_some()) { from_start.insert(l.anim.clone()); }
-        let mut runs: Vec<(u32, Option<(f64, f64)>)> = vec![(0, None)];
-        for (i, on) in l.marks.iter().filter(|(i, _)| *i < total) {
-            if runs.last().is_some_and(|(j, _)| j == i) { runs.pop(); }
-            runs.push((*i, *on));
-        }
-        for b in bs {
-            let tag = format!("{key}::{}::autolink{b}", l.anim);
-            let mut ids = Vec::new();
-            for (n, (at, on)) in runs.iter().enumerate() {
-                let next = runs.get(n + 1).map(|(i, _)| *i).unwrap_or(total);
-                if next <= *at { continue }
-                let id = crate::uuid_gen::det_uuid(&format!("{tag}::{at}"));
-                let sym = on.filter(|(x, _)| !x.is_nan()).map(|(x, y)| {
-                    let s = crate::uuid_gen::det_uuid(&format!("{tag}::{at}::point"));
-                    new_syms.push(serde_json::json!({ "$id": s, "type": "POINT", "x": (x * k * 100.0).round() / 100.0, "y": (y * k * 100.0).round() / 100.0,
-                        "rotation": 0, "alpha": 1, "color": "0xff0000", "pluginMetadata": {} }));
-                    s
-                });
-                new_kfs.push(serde_json::json!({ "$id": id, "type": "POINT", "length": next - at, "symbol": sym,
-                    "tweened": false, "tweenType": "LINEAR", "pluginMetadata": {} }));
-                ids.push(id);
-            }
-            let layer = crate::uuid_gen::det_uuid(&format!("{tag}::layer"));
-            new_layers.push(serde_json::json!({ "$id": layer, "name": format!("autolinkpoint{b}"), "type": "POINT",
-                "keyframes": ids, "hidden": false, "locked": false, "pluginMetadata": {} }));
-            layers_of.entry(l.anim.clone()).or_default().push(layer);
-        }
-    }
-    if layers_of.is_empty() { return Ok(()) }
-    // a conversion run again replaces the layers it wrote before
-    let mine: BTreeSet<String> = new_layers.iter().filter_map(|l| l["$id"].as_str().map(String::from)).collect();
-    if let Some(a) = json["layers"].as_array_mut() { a.retain(|l| !mine.contains(l["$id"].as_str().unwrap_or(""))); a.extend(new_layers); }
-    let kf_ids: BTreeSet<String> = new_kfs.iter().filter_map(|x| x["$id"].as_str().map(String::from)).collect();
-    if let Some(a) = json["keyframes"].as_array_mut() { a.retain(|x| !kf_ids.contains(x["$id"].as_str().unwrap_or(""))); a.extend(new_kfs); }
-    let sym_ids: BTreeSet<String> = new_syms.iter().filter_map(|x| x["$id"].as_str().map(String::from)).collect();
-    if let Some(a) = json["symbols"].as_array_mut() { a.retain(|x| !sym_ids.contains(x["$id"].as_str().unwrap_or(""))); a.extend(new_syms); }
-    if let Some(a) = json["animations"].as_array_mut() {
-        for anim in a.iter_mut() {
-            let Some(ls) = layers_of.get(anim["name"].as_str().unwrap_or("")) else { continue };
-            if let Some(arr) = anim["layers"].as_array_mut() {
-                arr.retain(|x| !mine.contains(x.as_str().unwrap_or("")));
-                arr.extend(ls.iter().map(|x| serde_json::Value::String(x.clone())));
-            }
-        }
-    }
-    std::fs::write(entity, serde_json::to_string_pretty(&json)?)?;
-    // the hitboxes of an animation whose code has the autolink on from its start state its angle
-    if let Ok(text) = std::fs::read_to_string(stats) {
-        let mut anim: Option<String> = None;
-        let out: Vec<String> = text.lines().map(|line| {
-            if line.starts_with('\t') && !line.starts_with("\t\t") {
-                anim = line.trim().strip_suffix('{').map(|h| h.trim().trim_end_matches(':').trim().to_string());
-                return line.to_string();
-            }
-            let Some(a) = anim.as_ref().filter(|a| from_start.contains(*a)) else { return line.to_string() };
-            let tt = line.trim_start();
-            let Some(n) = tt.strip_prefix("hitbox").and_then(|r| r.split(':').next()).and_then(|n| n.parse::<u32>().ok()) else { return line.to_string() };
-            if !boxes.get(a).is_some_and(|b| b.contains(&n)) { return line.to_string() }
-            let (Some(o), Some(c)) = (line.find('{'), line.rfind('}')) else { return line.to_string() };
-            let mut props: Vec<String> = line[o + 1..c].split(',').map(|p| p.trim().to_string())
-                .filter(|p| !p.is_empty() && !t.box_fields.iter().any(|(k, _)| p.split(':').next().map(str::trim) == Some(k.as_str()))).collect();
-            props.extend(t.box_fields.iter().map(|(k, v)| format!("{k}: {v}")));
-            format!("{}{{ {} }}{}", &line[..o], props.join(", "), &line[c + 1..])
-        }).collect();
-        std::fs::write(stats, out.join("\n") + "\n")?;
-    }
-    Ok(())
-}
-
 /// the stats and points the source's engine gives the animations of its own states
 /// (runtime/engine_animations.jsonc): each stat on its animation's line in the stats file, and
 /// each point as a layer the whole length of every animation named for it
+/// an animation's art turned `deg` degrees clockwise about the fighter's origin: a picture or a point
+/// about it whole, a box (which stays square to the axes) by its middle, its sides swapped on a
+/// quarter turn. a symbol another animation shows too is copied first, so that one keeps its own
+fn turn_art(json: &mut serde_json::Value, anim: &str, deg: f64, key: &str) -> bool {
+    let Some(layers) = json["animations"].as_array().and_then(|a| a.iter().find(|a| a["name"] == anim))
+        .and_then(|a| a["layers"].as_array()).map(|ls| ls.iter().filter_map(|l| l.as_str().map(String::from)).collect::<Vec<_>>()) else { return false };
+    let kf_ids: Vec<String> = json["layers"].as_array().into_iter().flatten().filter(|l| l["$id"].as_str().is_some_and(|id| layers.iter().any(|x| x == id)))
+        .flat_map(|l| l["keyframes"].as_array().into_iter().flatten().filter_map(|k| k.as_str().map(String::from)).collect::<Vec<_>>()).collect();
+    // how many keyframes show each symbol, here and in all
+    let mut uses: BTreeMap<String, usize> = BTreeMap::new();
+    for k in json["keyframes"].as_array().into_iter().flatten() { if let Some(s) = k["symbol"].as_str() { *uses.entry(s.to_string()).or_default() += 1; } }
+    let mut here: BTreeMap<String, usize> = BTreeMap::new();
+    for k in json["keyframes"].as_array().into_iter().flatten().filter(|k| k["$id"].as_str().is_some_and(|id| kf_ids.contains(&id.to_string()))) {
+        if let Some(s) = k["symbol"].as_str() { *here.entry(s.to_string()).or_default() += 1; }
+    }
+    let shared: Vec<String> = here.iter().filter(|(s, n)| uses.get(*s).copied().unwrap_or(0) > **n).map(|(s, _)| s.clone()).collect();
+    let syms: BTreeMap<String, serde_json::Value> = json["symbols"].as_array().into_iter().flatten().filter_map(|s| Some((s["$id"].as_str()?.to_string(), s.clone()))).collect();
+    let mut copies = Vec::new();
+    if let Some(kfs) = json["keyframes"].as_array_mut() {
+        for k in kfs.iter_mut().filter(|k| k["$id"].as_str().is_some_and(|id| kf_ids.contains(&id.to_string()))) {
+            let Some(s) = k["symbol"].as_str().map(String::from) else { continue };
+            if !shared.contains(&s) { continue }
+            let id = crate::uuid_gen::det_uuid(&format!("{key}::{anim}::turned::{s}"));
+            if !copies.iter().any(|c: &serde_json::Value| c["$id"] == id.as_str()) {
+                let mut c = syms.get(&s).cloned().unwrap_or_default(); c["$id"] = serde_json::Value::String(id.clone()); copies.push(c);
+            }
+            k["symbol"] = serde_json::Value::String(id);
+        }
+    }
+    let mine: Vec<String> = here.keys().filter(|s| !shared.contains(s)).cloned().chain(copies.iter().filter_map(|c| c["$id"].as_str().map(String::from))).collect();
+    if let Some(a) = json["symbols"].as_array_mut() { a.extend(copies); }
+    let (c, s) = (deg.to_radians().cos(), deg.to_radians().sin());
+    let turn = |x: f64, y: f64| (x * c - y * s, x * s + y * c);
+    let n = |v: &serde_json::Value, k: &str, d: f64| v[k].as_f64().unwrap_or(d);
+    let mut any = false;
+    for sym in json["symbols"].as_array_mut().into_iter().flatten().filter(|s| s["$id"].as_str().is_some_and(|id| mine.iter().any(|m| m == id))) {
+        match sym["type"].as_str().unwrap_or("") {
+            "IMAGE" => {
+                let (sx, sy, px, py) = (n(sym, "scaleX", 1.0), n(sym, "scaleY", 1.0), n(sym, "pivotX", 0.0), n(sym, "pivotY", 0.0));
+                let (ax, ay) = turn(n(sym, "x", 0.0) + px * sx, n(sym, "y", 0.0) + py * sy);
+                sym["x"] = serde_json::json!(ax - px * sx); sym["y"] = serde_json::json!(ay - py * sy);
+                sym["rotation"] = serde_json::json!(n(sym, "rotation", 0.0) + deg);
+            }
+            "COLLISION_BOX" => {
+                let (w, h) = (n(sym, "scaleX", 0.0), n(sym, "scaleY", 0.0));
+                let (mx, my) = turn(n(sym, "x", 0.0) + w / 2.0, n(sym, "y", 0.0) + h / 2.0);
+                let quarter = ((deg / 90.0).round() as i64).rem_euclid(2) == 1;
+                let (w, h) = if quarter { (h, w) } else { (w, h) };
+                sym["scaleX"] = serde_json::json!(w); sym["scaleY"] = serde_json::json!(h);
+                sym["x"] = serde_json::json!(mx - w / 2.0); sym["y"] = serde_json::json!(my - h / 2.0);
+            }
+            "POINT" => {
+                let (ax, ay) = turn(n(sym, "x", 0.0), n(sym, "y", 0.0));
+                sym["x"] = serde_json::json!(ax); sym["y"] = serde_json::json!(ay);
+                sym["rotation"] = serde_json::json!(n(sym, "rotation", 0.0) + deg);
+            }
+            _ => continue,
+        }
+        any = true;
+    }
+    any
+}
+
 fn engine_animations(entity: &std::path::Path, stats: &std::path::Path, key: &str) -> anyhow::Result<()> {
     let t = compile::engine_anims::table();
     if let Ok(text) = std::fs::read_to_string(stats) {
@@ -1341,6 +1203,14 @@ fn engine_animations(entity: &std::path::Path, stats: &std::path::Path, key: &st
             format!("{}{{{}}}{}", &line[..o], props.join(", "), &line[c + 1..])
         }).collect();
         std::fs::write(stats, out.join("\n") + "\n")?;
+    }
+    if !t.turns.is_empty() {
+        if let Ok(bytes) = std::fs::read(entity) {
+            let mut json: serde_json::Value = serde_json::from_slice(&bytes)?;
+            let mut turned = false;
+            for (anim, deg) in &t.turns { turned |= turn_art(&mut json, anim, *deg, key); }
+            if turned { std::fs::write(entity, serde_json::to_string_pretty(&json)?)?; }
+        }
     }
     if t.points.is_empty() { return Ok(()) }
     let Ok(bytes) = std::fs::read(entity) else { return Ok(()) };
