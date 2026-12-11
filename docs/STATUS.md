@@ -78,6 +78,7 @@ length and go the wrong way. what it has settled:
   engine's `TOUCH` landing into the move's landing animation (mario's forward air lands and stands
   on the source's frames), and a declared `cancel` is generated into the move (kirby's stone
   leaves its hold on the source's frame).
+- a colour an animation's frames put on the fighter is a colour shader set as each frame changes it, except while a smash charges: Fraymakers puts its own charge glow on the fighter then, and it stands in for the source's charge flash (ganondorf's flash, stacked on it, turned him solid yellow).
 - steering is the move's `allowMovement`, with no ground acceleration where the move turns ground
   steering off. a listener for an event the engine raises is the engine's own
   (`runtime/events.jsonc`).
