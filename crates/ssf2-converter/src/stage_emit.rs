@@ -657,6 +657,7 @@ pub fn emit_stage(model: &StageModel, out_root: &Path) -> Result<(PathBuf, PathB
         bail!("emitted {id}.entity is missing required Fraymakers stage layers: {}", missing.join(", "));
     }
     write_json(&lib.join("entities").join(format!("{id}.entity")), &entity)?;
+    crate::layout_write::seen(model, &entity);
 
     // hazards (custom game objects) the stage spawns, if any are declared for this stage.
     let hazard_entries = emit_hazards(model, &lib)?;

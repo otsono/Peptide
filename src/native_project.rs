@@ -614,7 +614,12 @@ fn import_into(mut opts: ConvertOptions, replace: Option<bool>) -> Result<Conver
         copy_tree(&declared, &stats_dir(&made), &|_| false)?;
         if other { drop_made_up_fighter(&made, &mut summary)?; }
         // (a stage: what the stage conversion makes of it, so it opens as the stage it is)
-        let stage_view = if stage { view_into(&staging.join(".stage"), &made, |at| stage_new(&stage_opts, at).map(Some))? } else { None };
+        // (and where the package places each piece of its layout, so an export can move it)
+        let stage_view = if stage {
+            let _layout = ssf2_converter::layout_write::record();
+            view_into(&staging.join(".stage"), &made, |at| stage_new(&stage_opts, at).map(Some))?
+                .map(|mut v| { v["layout"] = json!(ssf2_converter::layout_write::take()); v })
+        } else { None };
         // (a package of music: its track and a `music` content of it, so it opens as music)
         let music_view = if other && !stage {
             view_into(&staging.join(".music"), &made, |at| Ok(ssf2_converter::stage_emit::emit_music(&stage_opts.input, at)?.map(|(dir, file)| ConversionSummary {
@@ -720,6 +725,9 @@ fn view_into(scratch: &Path, made: &Path, make: impl FnOnce(&Path) -> Result<Opt
         std::fs::copy(f, &to)?;
         if f.extension().is_some_and(|x| x == "entity") {
             entities.insert(format!("library/{}", rel.to_string_lossy().replace('\\', "/")), json!(digest_of(&to)));
+            let kept = made.join("source/view").join(rel);
+            if let Some(parent) = kept.parent() { std::fs::create_dir_all(parent)?; }
+            std::fs::copy(f, kept)?;
         }
     }
     let manifest_file = made.join("library/manifest.json");
@@ -1041,10 +1049,22 @@ pub fn for_ssf2(project: &Path) -> Result<Ssf2Package> {
         .filter(|g| !painters.contains_key(g)).filter_map(|g| Some((g.clone(), dir.join(by_guid.get(&g)?)))).collect();
     let (swf, mut media, sound_classes, shapes) = media_into(dir, swf, &new_pictures).context("putting the pictures and sounds in the package")?;
     media.not_written.extend(named_not);
-    // (a stage's layout as the editor shows it is drawn from the package, not kept in it: an edit there is said, not written)
+    // (a stage's layout: each piece the package places moved where the view moved it, any other edit said)
+    let layout: ssf2_converter::layout_write::Layout = serde_json::from_value(tag(dir)["stage"]["layout"].clone()).unwrap_or_default();
+    let mut moves = Vec::new();
     for (path, was) in &view {
-        if was.as_str() != Some(digest_of(&dir.join(path)).as_str()) { media.not_written.push(format!("{path}: the stage's layout is not written back to its package")); }
+        if was.as_str() == Some(digest_of(&dir.join(path)).as_str()) { continue }
+        let read = |f: PathBuf| -> Option<Value> { serde_json::from_str(&std::fs::read_to_string(f).ok()?).ok() };
+        let (Some(before), Some(now)) = (read(dir.join("source/view").join(path.trim_start_matches("library/"))), read(dir.join(path))) else {
+            media.not_written.push(format!("{path}: the stage's layout is not written back to its package"));
+            continue
+        };
+        let plan = ssf2_converter::layout_write::plan(&layout, &before, &now);
+        moves.extend(plan.moves);
+        media.changed.extend(plan.written.iter().map(|l| format!("{l}: moved")));
+        media.not_written.extend(plan.not_written);
     }
+    let swf = ssf2_converter::layout_write::write(&swf, &moves).context("moving the stage's layout in the package")?;
     painters.extend(shapes.into_iter().map(|(g, s)| (g, (s, [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]))));
     // its boxes and its animations' pictures, put back where the package places them (before the
     // clips are set to play, which can make new ones)
@@ -1284,21 +1304,52 @@ mod tests {
                 let mut scripts = Vec::new();
                 super::files_under(&fm_dir.join("library/scripts"), &mut scripts);
                 assert!(scripts.iter().any(|f| f.extension().is_some_and(|x| x == "hx") && !f.starts_with(fm_dir.join("library/scripts/Source"))), "the stage's code translated: {stage}");
-                // (its layout edited: said, and the package left as it came)
-                let view = super::tag(&dir)["stage"]["entities"].as_object().cloned().unwrap();
-                let (rel, _) = view.iter().next().expect("the stage's entities");
-                let f = dir.join(rel);
-                let text = std::fs::read_to_string(&f).unwrap();
-                std::fs::write(&f, format!("{text}\n")).unwrap();
+                // (its layout edited: the death box, a spawn point and a platform moved in the view
+                // are moved in the package, and the package reads back as a stage with them moved)
+                let was = ssf2_converter::stage_parser::parse_stage_opts(&ssf, false).unwrap();
+                let layout = super::tag(&dir)["stage"]["layout"].clone();
+                let named = |n: &str| layout["layers"].get(n).is_some();
+                assert!(named("Death Box") && named("Entrance 0"), "{layout}");
+                let id = super::tag(&dir)["stage"]["id"].as_str().unwrap().to_string();
+                let f = dir.join(format!("library/entities/{id}.entity"));
+                let mut e: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&f).unwrap()).unwrap();
+                let sym_of = |e: &serde_json::Value, layer: &str| -> String {
+                    let l = e["layers"].as_array().unwrap().iter().find(|l| l["name"] == layer).unwrap();
+                    let k = l["keyframes"][0].as_str().unwrap();
+                    let k = e["keyframes"].as_array().unwrap().iter().find(|x| x["$id"] == k).unwrap();
+                    k["symbol"].as_str().unwrap().to_string()
+                };
+                let (death, entrance) = (sym_of(&e, "Death Box"), sym_of(&e, "Entrance 0"));
+                for sym in e["symbols"].as_array_mut().unwrap() {
+                    if sym["$id"] == death.as_str() { sym["x"] = (sym["x"].as_f64().unwrap() + 26.0).into(); }
+                    if sym["$id"] == entrance.as_str() { sym["x"] = (sym["x"].as_f64().unwrap() + 13.0).into(); sym["y"] = (sym["y"].as_f64().unwrap() - 6.5).into(); }
+                }
+                std::fs::write(&f, serde_json::to_string_pretty(&e).unwrap()).unwrap();
                 let built = super::for_ssf2(&project).unwrap();
-                assert!(built.media_not.iter().any(|m| m.contains(rel.as_str())), "{:?}", built.media_not);
-                assert_eq!(std::fs::read(&built.path).unwrap(), std::fs::read(&ssf).unwrap());
+                assert!(built.media.iter().any(|m| m.starts_with("Death Box")) && built.media.iter().any(|m| m.starts_with("Entrance 0")), "{:?} {:?}", built.media, built.media_not);
+                let again = ssf2_converter::stage_parser::parse_stage_opts(&built.path, false).unwrap();
+                let (a, b) = (was.death_box.unwrap(), again.death_box.unwrap());
+                assert!((b.x - a.x - 26.0).abs() < 0.2 && (b.y - a.y).abs() < 0.2 && (b.w - a.w).abs() < 0.2, "{a:?} {b:?}");
+                let (a, b) = (was.entrances.iter().find(|s| s.index == 0).unwrap(), again.entrances.iter().find(|s| s.index == 0).unwrap());
+                assert!((b.x - a.x - 13.0).abs() < 0.2 && (b.y - a.y + 6.5).abs() < 0.2, "{} {} -> {} {}", a.x, a.y, b.x, b.y);
+                assert_eq!(was.camera_box, again.camera_box);
+                // (and an edit to art it draws from many shapes: said, not written)
+                if let Some(l) = e["layers"].as_array_mut().unwrap().iter_mut().find(|l| l["type"] == "IMAGE") {
+                    let name = l["name"].as_str().unwrap().to_string();
+                    let k = l["keyframes"][0].as_str().unwrap().to_string();
+                    let sym = e["keyframes"].as_array().unwrap().iter().find(|x| x["$id"] == k.as_str()).unwrap()["symbol"].as_str().unwrap().to_string();
+                    for s in e["symbols"].as_array_mut().unwrap() { if s["$id"] == sym.as_str() { s["x"] = (s["x"].as_f64().unwrap() + 5.0).into(); } }
+                    std::fs::write(&f, serde_json::to_string_pretty(&e).unwrap()).unwrap();
+                    let built = super::for_ssf2(&project).unwrap();
+                    assert!(built.media_not.iter().any(|m| m.starts_with(&name)), "{:?}", built.media_not);
+                }
                 // (its content renamed: the game names a stage, so that is said, not written)
+                let before = std::fs::read(&super::for_ssf2(&project).unwrap().path).unwrap();
                 let m = dir.join("library/manifest.json");
                 std::fs::write(&m, std::fs::read_to_string(&m).unwrap().replacen("Battlefield", "Battlefield Two", 1)).unwrap();
                 let built = super::for_ssf2(&project).unwrap();
                 assert!(built.media_not.iter().any(|n| n.contains("SSF2 ")), "{:?}", built.media_not);
-                assert_eq!(std::fs::read(&built.path).unwrap(), std::fs::read(&ssf).unwrap());
+                assert_eq!(std::fs::read(&built.path).unwrap(), before);
             }
             let _ = std::fs::remove_dir_all(&out);
         }
