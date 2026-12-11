@@ -3025,6 +3025,12 @@ export"), and SSF2 Live plays that package. what is still missing:
 - the written source names locals `localN` and untyped parameters `argN` (packages carry no
   names for them), and marks a value the decompiler can't read `(/* ? */ null)`. a field the
   class gets from outside the package (a clip's `x`) keeps its `this.`.
+- a stage's layout (its platforms, camera and the art placed on it) and a project's content names
+  and descriptions are reported on export, not written: a stage's layout is its code and clips, and
+  a name is text in the package's code, where the writer only changes numbers.
+- there is no blank SSF2 project: New SSF2 Project starts from an SSF2 file.
+- SSF2 has no assists, and SSF2 Live plays a music project as one of no fighter: a stage picks its
+  own music.
 - SSF2 Live plays a fighter the game ships in that fighter's slot, and lists one it does not have
   in a copy of the game's fighter list. the game loads such a package; picking it on the select
   screen and playing a match with it is not checked yet, and it has no chip or portrait art of

@@ -391,8 +391,10 @@ the home screen's corner. playing the project:
   match of the game's default fighter. in Fraymakers a stage project is played by hand on that
   stage, a music project by hand on Live's own stage with the track open in the editor playing
   (else the first the manifest declares, `trail_stage::write_with_music`), and an assist project
-  has its assist called, full, every turn of the loop (`resolve_live_target`); SSF2 tests these as
-  it tests a project of no fighter. Project Settings' Testing rows set the fighter and stage
+  has its assist called, full, every turn of the loop (`resolve_live_target`). SSF2 plays a stage
+  project by hand on that stage, the game's own stage of the package's file name
+  (`ssf2::stage_known_as`), and tests an assist or music project as it tests a project of no fighter
+  (it has no assists, and a stage picks its own music). Project Settings' Testing rows set the fighter and stage
   instead (`peptide.json`'s `test`); the stage applies to every project but a stage or music one.
   each window keeps its own Live games, tested packages and frames: the first in `~/.peptide`, one
   open beside it in `~/.peptide/instances/<n>` (`trail_engine::instance_root`). converting a project
@@ -419,6 +421,15 @@ the home screen's corner. playing the project:
   kept game where it can. on macOS the game lies under the page, which turns see-through over it
   (`holed`, on the page's root, `#screen-trail` and `#dk-root` too). a session whose game has
   exited is not kept: `pid_alive` counts a game its session has not reaped as gone.
+- **SSF2 stage projects** -- a stage opened in the app keeping its code is imported as a package
+  of no fighter is (its code, pictures, sounds and clips, kept and exported the same way), with the
+  stage conversion's own view of it beside (`stage_view_into`: its entities, art and music, so it
+  opens as a stage). the tag lists those entities with their digests: export leaves them out, and
+  says which were edited, as the stage's layout is the package's code and clips. for Fraymakers it
+  is translated by the stage converter (`for_fraymakers`).
+- **SSF2 music** -- a package whose code registers a loop point or the song's details converts to a
+  Fraymakers music project (`stage_emit::emit_music`): its track as Ogg Vorbis and a `music`
+  content of it. kept in its code, it is a package of no fighter.
 - **SSF2 export** -- a project native to SSF2 publishes as its own package: `peptide ssf2 export
   <project.fraytools> [-o out.ssf]`, the editor's Export (into the project's `export/`), and SSF2
   Live all go through `native_project::for_ssf2`. only what differs from what the package

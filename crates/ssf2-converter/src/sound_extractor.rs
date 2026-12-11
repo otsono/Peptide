@@ -557,21 +557,29 @@ pub struct MusicTrack {
 /// in: the longest sound there, and what the package registers of it (`musicLoop`, `id3`).
 pub fn music_track(id: &str) -> Option<MusicTrack> {
     let (entry, movie) = crate::shared_packages::music_package(id)?;
-    let buf = swf::decompress_swf(&movie[..]).ok()?;
+    music_track_in(&movie, if entry.name.is_empty() { id } else { &entry.name }).map(|(t, _)| t)
+}
+
+/// the track a package of music carries (`movie`, decompressed), and whether its code says it is
+/// one: it registers a loop point or the song's details. `title` where it names none
+pub fn music_track_in(movie: &[u8], title: &str) -> Option<(MusicTrack, bool)> {
+    let buf = swf::decompress_swf(movie).ok()?;
     let parsed = swf::parse_swf(&buf).ok()?;
     let sound = parse_sounds(&parsed).into_iter().max_by(|a, b| a.duration_secs().total_cmp(&b.duration_secs()))?;
     // (what its own code registers, read off its methods as they decompile)
     let mut code = String::new();
-    if let Ok(sp) = crate::swf_parser::parse(&movie) {
+    if let Ok(sp) = crate::swf_parser::parse(movie) {
         for b in &sp.abc_blocks {
             let Ok(abc) = crate::abc_parser::parse(b) else { continue };
             for body in &abc.method_bodies { code.push_str(&crate::decompiler::decompile_method(body, &abc, "m", &[])); }
         }
     }
-    let loop_ms = crate::re!(r#"register\("musicLoop",\s*(-?[\d.]+)\)"#).captures(&code).and_then(|c| c[1].parse().ok()).unwrap_or(0.0);
+    let looped = crate::re!(r#"register\("musicLoop",\s*(-?[\d.]+)\)"#).captures(&code).and_then(|c| c[1].parse::<f64>().ok());
     let field = |k: &str| crate::dyn_re(&format!(r#"{k}:\s*"([^"]*)""#)).captures(&code).map(|c| c[1].to_string());
-    let title = field("songName").filter(|s| !s.is_empty()).or_else(|| (!entry.name.is_empty()).then(|| entry.name.clone())).unwrap_or_else(|| id.to_string());
-    Some(MusicTrack { sound, title, artist: field("artist").unwrap_or_default(), loop_ms })
+    let song = field("songName").filter(|s| !s.is_empty());
+    let music = looped.is_some() || song.is_some();
+    let title = song.unwrap_or_else(|| title.to_string());
+    Some((MusicTrack { sound, title, artist: field("artist").unwrap_or_default(), loop_ms: looped.unwrap_or(0.0) }, music))
 }
 
 /// A sound written as Ogg Vorbis (a track is minutes long: as wav it would be tens of megabytes),
