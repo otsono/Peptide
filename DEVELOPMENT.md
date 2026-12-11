@@ -388,8 +388,14 @@ the home screen's corner. playing the project:
   cannot save a match and put it back, so nothing is recorded there; its boxes and the second
   fighter's behaviour have no switch.
   a project that declares no fighter (shared effects like SSF2's `misc`) is played by hand, in a
-  match of the game's default fighter. Project Settings' Testing rows set the fighter and stage
-  instead (`peptide.json`'s `test`); the stage applies to every project. converting a project
+  match of the game's default fighter. in Fraymakers a stage project is played by hand on that
+  stage, a music project by hand on Live's own stage with the track open in the editor playing
+  (else the first the manifest declares, `trail_stage::write_with_music`), and an assist project
+  has its assist called, full, every turn of the loop (`resolve_live_target`); SSF2 tests these as
+  it tests a project of no fighter. Project Settings' Testing rows set the fighter and stage
+  instead (`peptide.json`'s `test`); the stage applies to every project but a stage or music one.
+  each window keeps its own Live games, tested packages and frames: the first in `~/.peptide`, one
+  open beside it in `~/.peptide/instances/<n>` (`trail_engine::instance_root`). converting a project
   kept in SSF2 code carries both over under their converted ids, leaving out any whose conversion
   isn't installed in Fraymakers (said in the conversion's warnings).
 - **native projects** -- a project is always in the one format the editor works on; what

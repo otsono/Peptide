@@ -738,6 +738,7 @@ pub fn session(args: &[String]) {
         println!("peptide session — boot (or adopt) a Fraymakers engine and hold the link\n\n\
 \x20 --char <a[,b…]>   character(s) to bake for the fast boot\n\
 \x20 --stage <id>      stage to bake alongside them\n\
+\x20 --assist <id>     assist to bake alongside them\n\
 \x20 --attach          drive the session already running instead of starting another\n\
 \x20 --full            boot to the title with the link only (no baked match)\n\
 \x20 --no-boot         launch nothing; wait for an engine to dial in on --port\n\
@@ -830,6 +831,9 @@ Drive it with `peptide tell \"<cmd>\"`, watch it with `peptide log`.");
         // `--stage` bakes a stage the same way `--char` bakes a character, which is what
         // makes a converted stage loadable at all (see patch_and_launch_with_progress).
         let bake_stage = arg_val(args, "--stage");
+        if let Some(a) = arg_val(args, "--assist").filter(|s| !s.is_empty()) {
+            std::env::set_var("FRAY_ASSIST", &a);
+        }
         match crate::ui::patch_and_launch_with_progress(None, bake.as_deref(), bake_stage.as_deref()) {
             Ok((port, token, guard, listener)) => {
                 // a session runs behind whatever the user is doing

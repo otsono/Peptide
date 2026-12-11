@@ -74,9 +74,26 @@ mod mac {
     fn home() -> PathBuf {
         std::env::var("HOME").map(PathBuf::from).unwrap_or_else(|_| std::env::temp_dir()).join(".peptide")
     }
+    static INSTALLED: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+    fn write_if_changed(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+        if path.exists() && INSTALLED.lock().ok().is_some_and(|g| g.iter().any(|p| p == path)) {
+            return Ok(());
+        }
+        if std::fs::read(path).ok().as_deref() != Some(bytes) {
+            let tmp = path.with_extension(format!("dylib.{}", std::process::id()));
+            std::fs::write(&tmp, bytes)?;
+            std::fs::rename(&tmp, path)?;
+        }
+        if let Ok(mut g) = INSTALLED.lock() {
+            let p = path.to_path_buf();
+            if !g.iter().any(|x| x == &p) { g.push(p); }
+        }
+        Ok(())
+    }
+
     /// the file the game's library writes: which surface, its size, how many frames. (the game started for testing
     /// writes this one; a game kept for the editor writes one of its own, in its session's folder)
-    pub fn info_path() -> PathBuf { home().join("frametap.bin") }
+    pub fn info_path() -> PathBuf { crate::trail_engine::instance_root().join("frametap.bin") }
     static SOURCE: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
     /// which game's frames the view shows: the file that game's library writes.
     pub fn set_source(file: PathBuf) { if let Ok(mut s) = SOURCE.lock() { *s = Some(file); } }
@@ -86,7 +103,7 @@ mod mac {
     pub fn tap_env(file: &std::path::Path) -> Vec<(&'static str, std::ffi::OsString)> {
         let lib = home().join("frametap.dylib");
         if std::fs::create_dir_all(home()).is_err() { return Vec::new(); }
-        if std::fs::read(&lib).ok().as_deref() != Some(TAP) && std::fs::write(&lib, TAP).is_err() { return Vec::new(); }
+        if write_if_changed(&lib, TAP).is_err() { return Vec::new(); }
         vec![("PEPTIDE_ENGINE_INSERT", lib.into_os_string()), ("PEPTIDE_FRAMETAP", file.as_os_str().to_os_string()), ("PEPTIDE_FRAMETAP_HIDE", "1".into())]
     }
 
@@ -95,7 +112,7 @@ mod mac {
     pub fn tap_env_ssf2(file: &std::path::Path) -> Vec<(&'static str, std::ffi::OsString)> {
         let lib = home().join("airtap.dylib");
         if std::fs::create_dir_all(home()).is_err() { return Vec::new(); }
-        if std::fs::read(&lib).ok().as_deref() != Some(AIR_TAP) && std::fs::write(&lib, AIR_TAP).is_err() { return Vec::new(); }
+        if write_if_changed(&lib, AIR_TAP).is_err() { return Vec::new(); }
         vec![("PEPTIDE_SSF2_INSERT", lib.into_os_string()), ("PEPTIDE_FRAMETAP", file.as_os_str().to_os_string()), ("PEPTIDE_SSF2_RENDER", "direct".into()), ("PEPTIDE_FRAMETAP_HIDE", "1".into())]
     }
 
@@ -140,9 +157,11 @@ mod mac {
     pub fn arm() -> std::io::Result<()> {
         let lib = home().join("frametap.dylib");
         std::fs::create_dir_all(home())?;
-        if std::fs::read(&lib).ok().as_deref() != Some(TAP) { std::fs::write(&lib, TAP)?; }
+        let tap = info_path();
+        if let Some(dir) = tap.parent() { std::fs::create_dir_all(dir)?; }
+        write_if_changed(&lib, TAP)?;
         std::env::set_var("PEPTIDE_ENGINE_INSERT", &lib);
-        std::env::set_var("PEPTIDE_FRAMETAP", info_path());
+        std::env::set_var("PEPTIDE_FRAMETAP", tap);
         std::env::set_var("PEPTIDE_FRAMETAP_HIDE", "1");
         Ok(())
     }
