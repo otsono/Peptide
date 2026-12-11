@@ -26,7 +26,9 @@ use super::{ident, quote, short, ClipJumps};
 fn table_names() -> &'static BTreeSet<String> {
     static T: std::sync::OnceLock<BTreeSet<String>> = std::sync::OnceLock::new();
     T.get_or_init(|| {
-        let declared = crate::re!(r#""(?:\\t)*(?:function|var) ([A-Za-z_]\w*)"#);
+        // (a table's own top-level names: a name declared inside one of its functions is that
+        // function's own, and clashes with nothing)
+        let declared = crate::re!(r#""(?:function|var) ([A-Za-z_]\w*)"#);
         let Some(dir) = super::runtime::Runtime::locate() else { return BTreeSet::new() };
         std::fs::read_dir(dir).into_iter().flatten().flatten()
             .filter(|e| e.path().extension().is_some_and(|x| x == "jsonc"))
@@ -6479,7 +6481,9 @@ self.playFrameLabel({})", quote(f))); }
     /// a jump to an animation's first frame (one already on it stays there)
     fn play_start(&mut self, anim: &str) -> Result<String, String> {
         if !self.helpers.contains_key("playStart") {
-            let def = helper(self.o.runtime, "helpers", "play_start", "playStart", &[], &[])?;
+            // (only a fighter has the engine's movement states to be put in)
+            let block = if self.o.fighter { "play_start_fighter" } else { "play_start" };
+            let def = helper(self.o.runtime, "helpers", block, "playStart", &[], &[])?;
             self.helpers.insert("playStart".into(), def);
         }
         Ok(format!("playStart({})", quote(anim)))
