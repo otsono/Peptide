@@ -5722,7 +5722,7 @@ impl<'o, 'a> Writer<'o, 'a> {
                     self.gaps.insert(format!("{m}: reads another object's stat by a name worked out as it runs"));
                     return Ok(("null".into(), Ty::Any));
                 };
-                let d = self.util("declaredOf")?;
+                let d = self.util("getMetadataSafely")?;
                 if m == "getGameObjectStat" {
                     let g = self.util("gameObjectStat")?;
                     return Ok((format!("{g}({who}, {}, {d}({who}).{k})", quote(&k)), Ty::Any));
@@ -6098,7 +6098,7 @@ impl<'o, 'a> Writer<'o, 'a> {
             // declares (its stats' metadata), as the source's object keeps its attack in its declaration
             ("getAnimationStat", [Expr::Str(k)]) if mine && !self.o.fighter => {
                 if self.own_stats.contains(k) { return Ok((format!("{}.get()", self.own_stat(k)), Ty::Any)) }
-                let d = self.util("declaredOf")?;
+                let d = self.util("getMetadataSafely")?;
                 return Ok((format!("{d}(self).{}", ident(k)), Ty::Any));
             }
             ("getAnimationStat", [Expr::Str(k)]) if !mine && super::attack_stats::table().read(k).is_some() => {
@@ -7502,7 +7502,7 @@ self.playFrameLabel({})", quote(f))); }
     /// declared stat has it do each frame
     fn projectile_stats(&mut self, pairs: &[(Expr, Expr)]) -> Result<(String, Ty), String> {
         let mut out = Vec::new();
-        // (what it writes goes on its stats' metadata too, where the others read it: `declaredOf`)
+        // (what it writes goes on its stats' metadata too, where the others read it: `getMetadataSafely`)
         let mut shown = Vec::new();
         let named = crate::re!(r"^[A-Za-z_]\w*$");
         for (k, v) in pairs {

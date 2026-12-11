@@ -1477,7 +1477,7 @@ an item whose own code has no plain form carries the handler alone, and `port_re
 handler publishes (`__inItemState`), and `setColorFilters` is `colorFilters`.
 what an item, a projectile or an enemy declares is its stats' metadata (`metadata` in its
 `Stats.hx`, `emit::declare_in_stats`): another object's code reads a stat named outright as
-`declaredOf(o).k` (`getGameObjectStatsMetadata()`), and its own reads resolve at conversion. one
+`getMetadataSafely(o).k` (`getGameObjectStatsMetadata()`), and its own reads resolve at conversion. one
 fired under a declaration its entity isn't written from takes that one on as it's fired
 (`updateGameObjectStatsMetadata`). a stat its own code writes that the engine has no field for is
 a variable of its own, so another object reads the declared value.
