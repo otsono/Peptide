@@ -233,16 +233,19 @@ fn main() -> anyhow::Result<()> {
             return Ok(());
         }
         Some("trail-live-start") => {
-            // `peptide trail-live-start <project.fraytools> <animation>`: the editor's Live, started as the app starts it
+            // `peptide trail-live-start <project.fraytools> [animation] [file]`: the editor's Live, started as the app starts it
             // (the project built and put in the kept game of the one it is native to); the game stays up for `trail-live` and `tell`
-            match (args.get(2), args.get(3)) {
-                (Some(project), Some(animation)) => {
-                    match trail_engine::live_start(std::path::Path::new(project), animation, &mut |n| eprintln!("trail-live-start: {n}"), Box::new(|_, _| {})) {
-                        Ok(at) => { trail_engine::live_stop(); println!("live at {at}") }
+            match args.get(2) {
+                Some(project) => {
+                    let animation = args.get(3).map(String::as_str).unwrap_or("");
+                    let file = args.get(4).map(String::as_str).unwrap_or("");
+                    match trail_engine::live_start(std::path::Path::new(project), animation, file, &mut |n| eprintln!("trail-live-start: {n}"), Box::new(|_, _| {})) {
+                        Ok(Some(at)) => { trail_engine::live_stop(); println!("live at {at}") }
+                        Ok(None) => eprintln!("trail-live-start: cancelled"),
                         Err(e) => eprintln!("trail-live-start: {e}"),
                     }
                 }
-                _ => eprintln!("usage: peptide trail-live-start <project.fraytools> <animation>"),
+                None => eprintln!("usage: peptide trail-live-start <project.fraytools> [animation] [file]"),
             }
             return Ok(());
         }
@@ -1685,10 +1688,13 @@ fn connect_edit(
     // launch finds a fighter, stage or assist by the content it declares. the ones that don't sit
     // at <id>/<id>.fra are baked in as tables the loads read when that path is missing
     let custom_root = std::path::Path::new(install_dir).join("custom");
-    let installed = crate::platform::custom_packages(&custom_root);
     // packages built to test with (the editor's game view) sit outside custom/, so a test never
     // writes over what was published: a launch looks there first
     let test_root = std::env::var_os("PEPTIDE_TEST_PACKAGES").map(std::path::PathBuf::from).filter(|p| p.is_dir());
+    let mut installed = test_root.as_deref()
+        .map(crate::platform::custom_packages)
+        .unwrap_or_default();
+    installed.extend(crate::platform::custom_packages(&custom_root));
     let package_of = |c: &str| test_root.as_ref().map(|t| t.join(c).join(format!("{c}.fra"))).filter(|p| p.is_file())
         .or_else(|| crate::platform::find_custom_package(&custom_root, c, "character"));
     let is_custom = |c: &str| package_of(c).is_some();

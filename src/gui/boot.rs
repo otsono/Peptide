@@ -19,14 +19,19 @@ pub(super) fn project_file_for(char_name: &str) -> Option<String> {
 /// what a boot names: a project's path (from the launch list or Browse) launches the fighter that
 /// project's manifest declares, and a bare id launches that fighter. returns the fighter id and the
 /// project that builds it, when one is known.
-pub(super) fn launch_target(chosen: &str) -> (String, Option<String>) {
+pub(super) fn launch_target_for(chosen: &str, kind: &str) -> (String, Option<String>) {
     let p = std::path::Path::new(chosen);
     if p.extension().is_some_and(|x| x == "fraytools") {
-        let id = crate::platform::project_fighter_id(p)
+        let id = crate::platform::project_content_id(p, kind)
+            .or_else(|| crate::platform::project_content(p).map(|c| c.primary_id().to_string()))
             .unwrap_or_else(|| p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default());
         return (id, Some(chosen.to_string()));
     }
-    (chosen.to_string(), project_file_for(chosen))
+    (chosen.to_string(), (kind == "character").then(|| project_file_for(chosen)).flatten())
+}
+
+pub(super) fn launch_target(chosen: &str) -> (String, Option<String>) {
+    launch_target_for(chosen, "character")
 }
 
 /// Open a native folder/file picker (rfd) and call back the named JS function with
@@ -117,18 +122,36 @@ pub(super) fn fra_is_stale(project_file: &std::path::Path, fra_path: &std::path:
 /// them. Resolves each fighter, offers to publish a picked project that isn't built, sets the
 /// stage and assists for this boot (FRAY_STAGE / FRAY_ASSIST), and quick-boots the two of them.
 pub(super) fn boot_match(json: &str, w: SharedWriter, cl: SharedCleanup, cn: SharedConn, px: EventLoopProxy<Ev>) {
+    static TEST_MUSIC_OWNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     let pick = |k: &str| json_str_field(json, k).unwrap_or_default().trim().to_string();
-    let (p1, p2, a1, a2, stage) = (pick("p1"), pick("p2"), pick("a1"), pick("a2"), pick("stage"));
+    let (p1, p2, a1, a2, stage, music) = (pick("p1"), pick("p2"), pick("a1"), pick("a2"), pick("stage"), pick("music"));
     let remember = serde_json::from_str::<serde_json::Value>(json).ok()
         .and_then(|v| v["remember"].as_bool()).unwrap_or(false);
     let mut cfg = crate::config::Config::load();
-    // a player with no pick plays the default fighter
-    let pick_fighter = |p: &str| if p.is_empty() { (crate::config::DEFAULT_FIGHTER.to_string(), None) } else { launch_target(p) };
-    let ((id1, proj1), (id2, proj2)) = (pick_fighter(&p1), pick_fighter(&p2));
+    let pick_slot = |v: &str, kind: &str, def: &str| -> (String, Option<String>) {
+        if v.is_empty() { (def.to_string(), None) } else { launch_target_for(v, kind) }
+    };
+    let ((id1, proj1), (id2, proj2)) = (
+        pick_slot(&p1, "character", crate::config::DEFAULT_FIGHTER),
+        pick_slot(&p2, "character", crate::config::DEFAULT_FIGHTER),
+    );
+    let (a1_id, proj_a1) = pick_slot(&a1, "assist", crate::config::DEFAULT_ASSIST);
+    let (a2_id, proj_a2) = pick_slot(&a2, "assist", crate::config::DEFAULT_ASSIST);
+    let (mut stage_id, proj_stage) = if stage.is_empty() {
+        (String::new(), None)
+    } else {
+        launch_target_for(&stage, "stage")
+    };
     if let Some(root) = cfg.fraymakers_root() {
-        for (id, proj) in [(&id1, &proj1), (&id2, &proj2)] {
+        for (id, proj, kind) in [
+            (&id1, &proj1, "character"),
+            (&id2, &proj2, "character"),
+            (&stage_id, &proj_stage, "stage"),
+            (&a1_id, &proj_a1, "assist"),
+            (&a2_id, &proj_a2, "assist"),
+        ] {
             let Some(project) = proj else { continue };
-            let missing_or_stale = match crate::platform::find_custom_package(&root.join("custom"), id, "character") {
+            let missing_or_stale = match crate::platform::find_custom_package(&root.join("custom"), id, kind) {
                 Some(fra) => fra_is_stale(std::path::Path::new(project), &fra),
                 None => true,
             };
@@ -139,9 +162,22 @@ pub(super) fn boot_match(json: &str, w: SharedWriter, cl: SharedCleanup, cn: Sha
             }
         }
     }
-    let or_default = |a: &str| if a.is_empty() { crate::config::DEFAULT_ASSIST.to_string() } else { a.to_string() };
-    let assists = if a1.is_empty() && a2.is_empty() { String::new() } else { format!("{},{}", or_default(&a1), or_default(&a2)) };
-    for (var, val) in [("FRAY_STAGE", &stage), ("FRAY_ASSIST", &assists)] {
+    if !music.is_empty() && std::path::Path::new(&music).extension().is_some_and(|x| x == "fraytools") {
+        match crate::trail_engine::pack_music_for_test(std::path::Path::new(&music), &mut stage_id) {
+            Ok(pkg_dir) => {
+                std::env::set_var("PEPTIDE_TEST_PACKAGES", pkg_dir);
+                TEST_MUSIC_OWNED.store(true, Ordering::SeqCst);
+            }
+            Err(e) => {
+                let _ = px.send_event(Ev::Js(format!("window.onBootFailed && onBootFailed({})", js_str(&e))));
+                return;
+            }
+        }
+    } else if TEST_MUSIC_OWNED.swap(false, Ordering::SeqCst) {
+        std::env::remove_var("PEPTIDE_TEST_PACKAGES");
+    }
+    let assists = if a1.is_empty() && a2.is_empty() { String::new() } else { format!("{a1_id},{a2_id}") };
+    for (var, val) in [("FRAY_STAGE", &stage_id), ("FRAY_ASSIST", &assists)] {
         if val.is_empty() { std::env::remove_var(var); } else { std::env::set_var(var, val); }
     }
     cfg.remember_launch = remember;
@@ -182,7 +218,7 @@ pub(super) fn list_launch_content(proxy: &EventLoopProxy<Ev>) {
 /// Posts `onProjects([{char, path}, …])` back to the page.
 pub(super) fn list_projects(proxy: &EventLoopProxy<Ev>) {
     let dir = crate::config::Config::load().output_dir();
-    let mut items: Vec<(String, String, String)> = Vec::new();
+    let mut items: Vec<(String, String, &'static str, String, String)> = Vec::new();
     if let Ok(rd) = std::fs::read_dir(&dir) {
         for entry in rd.flatten() {
             let p = entry.path();
@@ -197,7 +233,11 @@ pub(super) fn list_projects(proxy: &EventLoopProxy<Ev>) {
                 if let Some(stem) = proj.file_stem().map(|s| s.to_string_lossy().into_owned()) {
                     // Show the folder that holds the .fraytools, not the full path to the file.
                     let folder = proj.parent().unwrap_or(&proj).display().to_string();
-                    if !stem.is_empty() { items.push((stem, folder, proj.display().to_string())); }
+                    let (id, kind) = match crate::platform::project_content(&proj) {
+                        Some(c) => (c.primary_id().to_string(), c.kind_str()),
+                        None => (stem.clone(), "character"),
+                    };
+                    if !stem.is_empty() { items.push((stem, id, kind, folder, proj.display().to_string())); }
                 }
             }
         }
@@ -205,9 +245,12 @@ pub(super) fn list_projects(proxy: &EventLoopProxy<Ev>) {
     items.sort();
     items.dedup();
     let mut json = String::from("[");
-    for (i, (c, path, project)) in items.iter().enumerate() {
+    for (i, (c, id, kind, path, project)) in items.iter().enumerate() {
         if i > 0 { json.push(','); }
-        json.push_str(&format!("{{\"char\":{},\"path\":{},\"project\":{}}}", js_str(c), js_str(path), js_str(project)));
+        json.push_str(&format!(
+            "{{\"char\":{},\"id\":{},\"kind\":{},\"path\":{},\"project\":{}}}",
+            js_str(c), js_str(id), js_str(kind), js_str(path), js_str(project)
+        ));
     }
     json.push(']');
     let _ = proxy.send_event(Ev::Js(format!("window.onProjects && onProjects({json})")));
@@ -459,7 +502,7 @@ pub(super) fn boot_new(writer: SharedWriter, cleanup: SharedCleanup, conn: Share
                     // policy as the CLI); a regular boot doesn't auto-launch.
                     let autostart = if quick {
                         crate::fastboot::command(crate::fastboot::Engine::Fraymakers,
-                            &crate::fastboot::BootOptions { char_name: Some(char_name.clone()), stage_name: None, full: false })
+                            &crate::fastboot::BootOptions { char_name: Some(char_name.clone()), ..Default::default() })
                     } else { None };
                     spawn_reader(reader, proxy.clone(), writer.clone(), autostart);
                     let _ = proxy.send_event(Ev::Js(format!(
@@ -587,7 +630,7 @@ pub(super) fn boot_ssf2(cleanup: SharedCleanup, proxy: EventLoopProxy<Ev>, char_
         // Same shared fastboot policy as the CLI + the Fraymakers GUI — only the transport
         // differs (SSF2 is synchronous RPC, so we fire it inline here rather than on a
         // READY line). `wait_ready` above is the SSF2 analogue of Fraymakers' READY.
-        let opts = crate::fastboot::BootOptions { char_name: Some(ch.clone()), stage_name: None, full: false };
+        let opts = crate::fastboot::BootOptions { char_name: Some(ch.clone()), ..Default::default() };
         if let Some(cmd) = crate::fastboot::command(crate::fastboot::Engine::Ssf2, &opts) {
             let _ = proxy.send_event(Ev::Line(format!("SYS:Engine ready — spawning {ch}…")));
             let mut target = crate::ssf2_target::Ssf2Target::new();
