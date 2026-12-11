@@ -123,11 +123,13 @@ function playSoundOf(id, voice) {
 
 // ---- refresh
 //: the attack hits again every `refreshRate` of the source's frames while it lasts, counted from
-//: its first landed hit, only on frames the fighter is free (its own freeze pauses the count)
+//: its first landed hit, on every frame (its own freeze after a hit does not pause the count)
 var refreshTimer = self.makeInt(-1);
 var refreshRate = self.makeInt(0);
 
 function attackRefreshes(r) { return r != null && r > 0 && r < 999; }
+// (a refresh needs a free frame after the last one: a rate of 1 refreshes every second frame)
+function refreshEvery(n) { return n > 1 ? n : 2; }
 
 function attackLanded() {
 	if (attackIn.get() == null || refreshTimer.get() >= 0) return;
@@ -137,13 +139,14 @@ function attackLanded() {
 	// (at a rate of 1 the source refreshes in the frame after its first hit, inside the freeze)
 	if (n == 1) self.reactivateHitboxes();
 	refreshRate.set(n);
-	refreshTimer.set(self.addTimer(2 * (n > 1 ? n - 1 : 1), 1, refreshFirst, { persistent: true, pauseCondition: frozen }));
+	// (a rate of 1: the refreshed box connects the frame after, the source's third frame from the hit)
+	refreshTimer.set(self.addTimer(n > 1 ? 2 * (n - 1) : 5, 1, refreshFirst, { persistent: true }));
 }
 function frozen() { return self.getHitstop() > 0; }
 function refreshFirst() {
 	if (refreshTimer.get() < 0) return;
 	self.reactivateHitboxes();
-	refreshTimer.set(self.addTimer(2 * refreshRate.get(), -1, refreshAgain, { persistent: true, pauseCondition: frozen }));
+	refreshTimer.set(self.addTimer(2 * refreshEvery(refreshRate.get()), -1, refreshAgain, { persistent: true }));
 }
 function refreshAgain() {
 	if (refreshTimer.get() >= 0) self.reactivateHitboxes();
@@ -158,7 +161,7 @@ function attackSetRefresh(r) {
 	attackStopRefresh();
 	if (attackRefreshes(r) && attackIn.get() != null) {
 		refreshRate.set(Std.int(r));
-		refreshTimer.set(self.addTimer(2 * Std.int(r), -1, refreshAgain, { persistent: true, pauseCondition: frozen }));
+		refreshTimer.set(self.addTimer(2 * refreshEvery(Std.int(r)), -1, refreshAgain, { persistent: true }));
 	}
 }
 
