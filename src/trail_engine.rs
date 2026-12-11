@@ -533,12 +533,23 @@ pub fn live_ask(line: &str, with_move: bool) {
 /// the fighter is played by hand from here on (or goes back to its loop).
 pub fn live_by_hand(on: bool) {
     LIVE_PLAY.store(on, std::sync::atomic::Ordering::SeqCst);
+    if !on { if let Ok(mut q) = LIVE_KEYS.lock() { q.clear(); } }
     if !on { LIVE_MASK.store(0, std::sync::atomic::Ordering::SeqCst); }
     live_wake();
 }
 
-/// the controls held for the fighter played by hand, as the session's own mask of them.
+/// the controls held for the fighter played by hand, as the session's own mask of them (a controller's).
 pub fn live_hold(mask: u32) { LIVE_MASK.store(mask, std::sync::atomic::Ordering::SeqCst); live_wake(); }
+
+/// the keys pressed and let go on the game played by hand, in order: (key code, which of a pair it is, down).
+/// each goes to the game's own keyboard, so its controls and the player's bindings make of it what they would
+static LIVE_KEYS: std::sync::Mutex<Vec<(u32, u32, bool)>> = std::sync::Mutex::new(Vec::new());
+
+/// a key pressed or let go on the game played by hand: its code, and 1 or 2 for the left or right one of a pair.
+pub fn live_key(code: u32, location: u32, down: bool) {
+    if let Ok(mut q) = LIVE_KEYS.lock() { q.push((code, location, down)); }
+    live_wake();
+}
 
 /// a recording is asked for or ended. while one runs, every turn of the loop is saved as its move
 /// begins and, as it ends (or at once when the recording is ended), the match is put back there
@@ -636,6 +647,8 @@ trait LiveGame: Send {
     fn spell(&self, _project_dir: &Path, name: &str) -> String { name.to_string() }
     /// the controls held for the fighter played by hand
     fn hold(&self, link: &mut Link, mask: u32) -> Result<(), String>;
+    /// a key pressed or let go, given to the game's own keyboard
+    fn key(&self, link: &mut Link, code: u32, location: u32, down: bool) -> Result<(), String>;
     /// the page's options, where the game has them
     fn show(&self, _link: &mut Link, _told: &mut Told) -> Result<(), String> { Ok(()) }
     /// a match can be saved and put back (so a recording can roll back): the state saved (and
@@ -725,6 +738,7 @@ impl LiveGame for Fraymakers {
         playing(link)
     }
     fn hold(&self, link: &mut Link, mask: u32) -> Result<(), String> { link.say(&format!("tvMe = {mask}; 1")).map(|_| ()) }
+    fn key(&self, link: &mut Link, code: u32, location: u32, down: bool) -> Result<(), String> { link.say(&format!("tvKey({code}, {location}, {down})")).map(|_| ()) }
     fn show(&self, link: &mut Link, told: &mut Told) -> Result<(), String> {
         use std::sync::atomic::Ordering;
         let (hud, boxes, foe) = (LIVE_HUD.load(Ordering::SeqCst), LIVE_BOXES.load(Ordering::SeqCst), LIVE_FOE.load(Ordering::SeqCst));
@@ -844,6 +858,7 @@ impl LiveGame for Ssf2 {
     }
     fn settle(&self, link: &mut Link) -> Result<(), String> { link.ticks(45) }
     fn ask(&self, link: &mut Link, code: &str) -> Result<String, String> { link.tell(&format!("e {code}"), "<< ", 20).map(|t| t.trim().to_string()) }
+    fn learn(&self, link: &mut Link) -> Result<(), String> { for code in LIVE_SCRIPT_SSF2 { self.ask(link, code)?; } Ok(()) }
     fn place_now(&self, link: &mut Link) -> Result<(f64, f64), String> {
         let mut read = |code: &str| -> Result<f64, String> { let t = self.ask(link, code)?; t.parse::<f64>().map_err(|_| format!("the game answered {t}")) };
         Ok((read("p0.X")?, read("p0.Y")?))
@@ -875,8 +890,13 @@ impl LiveGame for Ssf2 {
     }
     // (its grab is the control the session calls action)
     fn hold(&self, link: &mut Link, mask: u32) -> Result<(), String> {
+        // (nothing held hands the fighter back to its own controller, and so to the keyboard)
+        if mask == 0 { return self.ask(link, "if (p0 != null) p0.ControlSettings.peptideActive = false; 1").map(|_| ()); }
         let mask = if mask & 0x400 != 0 { (mask & !0x400) | 0x40 } else { mask };
         link.tell(&format!("hold {mask}"), "<< hold", 10).map(|_| ())
+    }
+    fn key(&self, link: &mut Link, code: u32, location: u32, down: bool) -> Result<(), String> {
+        self.ask(link, &format!("tvKey({code}, {location}, {down})")).map(|_| ())
     }
     fn show(&self, link: &mut Link, told: &mut Told) -> Result<(), String> {
         use std::sync::atomic::Ordering;
@@ -1064,6 +1084,8 @@ pub fn live_start(project: &Path, move_name: &str, selected_file: &str, note: &m
                     while alive() && LIVE_PLAY.load(Ordering::SeqCst) {
                         g.show(&mut link, &mut told)?;
                         asked(&mut link, None)?;
+                        let keys: Vec<(u32, u32, bool)> = LIVE_KEYS.lock().map(|mut q| q.drain(..).collect()).unwrap_or_default();
+                        for (code, location, down) in keys { g.key(&mut link, code, location, down)?; }
                         let mask = LIVE_MASK.load(Ordering::SeqCst);
                         if mask != told.mask {
                             // (an assist project's assist is always there to call)
@@ -1185,9 +1207,16 @@ pub fn live_start(project: &Path, move_name: &str, selected_file: &str, note: &m
 const LIVE_SCRIPT: &[&str] = &[
     "tvSum = function() { var s = \"\"; for (c in match.getCharacters()) s += c.getAnimation() + \",\" + c.getCurrentFrame() + \",\" + Math.round(c.getX() * 100) / 100 + \",\" + Math.round(c.getY() * 100) / 100 + \",\" + c.getDamage() + \";\"; return s + match.getProjectiles().length; }; 1",
     "tvIn = new haxe.ds.IntMap(); tvMe = 0; tvFoeM = 0; tvRe = false; tvHeld = false; tvPut = function(c, w) { var f = c.inputFeed; f._pressedControls.buttons = w & (-1 - c.m_heldControls.buttons); f._heldControls.buttons = w; }; 1",
-    "match.addEventListener(MatchEvent.TICK_START, function(e) { var F = p0.match.elapsedFrames; var w = tvMe; if (tvRe) { w = tvIn.get(F); if (w == null) w = 0; } else tvIn.set(F, w); tvPut(p0, w); var q = tvFoeM; if (q == 128 && F % 50 > 1) q = 0; if (p1 != null && p1 != p0) tvPut(p1, q); }, { persistent: true }); 1",
+    "tvKey = function(k, l, down) { var w = __Window.getInstance(); var kind = __Type.createEnum(__EventKind, down ? \"EKeyDown\" : \"EKeyUp\", null); if (l == 1 || l == 2) { var a = new __Event(kind); a.keyCode = k | (l == 1 ? 256 : 512); w.event(a); } var e = new __Event(kind); e.keyCode = k; w.event(e); return 1; }; 1",
+    "match.addEventListener(MatchEvent.TICK_START, function(e) { var F = p0.match.elapsedFrames; var w = 0; if (tvRe) { w = tvIn.get(F); if (w == null) w = 0; tvPut(p0, w); } else { w = p0.inputFeed._heldControls.buttons; if (tvMe != 0) { w = w | tvMe; tvPut(p0, w); } tvIn.set(F, w); } var q = tvFoeM; if (q == 128 && F % 50 > 1) q = 0; if (p1 != null && p1 != p0) tvPut(p1, q); }, { persistent: true }); 1",
     "tvRoll = function() { var m = p0.match; var a = tvSum(); var to = m.elapsedFrames; m.popState(); tvRe = true; var k = 0; while (m.elapsedFrames < to && k < 3000) { m.processTick(); k++; } tvRe = false; return a + \"/\" + k + \"/\" + tvSum(); }; 1",
     "tvStep = function() { var r = tvHeld ? tvRoll() : \"\"; p0.match.pushState(); tvHeld = true; return r; }; tvEnd = function() { var r = tvHeld ? tvRoll() : \"\"; tvHeld = false; return r; }; 1",
+];
+
+/// what the Live loop has SSF2 learn: a key goes to the stage as the player's keyboard would send it, the game
+/// told first that its window is the one in front (it reads no keys while it isn't)
+const LIVE_SCRIPT_SSF2: &[&str] = &[
+    "tvKey = function(k, l, down) { if (p0 == null) return 0; var s = p0.MC.stage; if (down) s.dispatchEvent(new flash.events.Event(\"activate\")); var t = (s.focus != null) ? s.focus : s; t.dispatchEvent(new flash.events.KeyboardEvent(down ? \"keyDown\" : \"keyUp\", true, false, 0, k, l)); return 1; }; 1",
 ];
 
 /// the games the editor started are ended, as the app closes

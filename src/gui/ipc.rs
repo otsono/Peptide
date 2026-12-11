@@ -444,6 +444,11 @@ pub(super) fn handle_screen_verb(verb: &str, proxy: &EventLoopProxy<Ev>) {
         crate::trail_engine::live_by_hand(on == "1");
     } else if let Some(mask) = verb.strip_prefix("@@trail:live-hold:") {
         crate::trail_engine::live_hold(mask.parse().unwrap_or(0));
+    } else if let Some(key) = verb.strip_prefix("@@trail:live-key:") {
+        // "<1 down | 0 up>:<key code>:<location>"
+        let mut f = key.split(':').map(|t| t.parse::<u32>().unwrap_or(0));
+        let (down, code, location) = (f.next().unwrap_or(0) == 1, f.next().unwrap_or(0), f.next().unwrap_or(0));
+        if code != 0 { crate::trail_engine::live_key(code, location, down); }
     } else if let Some(json) = verb.strip_prefix("@@trail:live-ask:") {
         // a line typed in the editor's console (or its hits watch) for the game Live plays in
         let req: serde_json::Value = serde_json::from_str(json).unwrap_or(serde_json::Value::Null);
