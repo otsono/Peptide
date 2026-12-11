@@ -622,7 +622,7 @@ trait LiveGame: Send {
     fn cast(&self, home: &str, full: &str) -> (String, String) { (home.to_string(), full.to_string()) }
     /// a project's own stage, assist or music can be what a match is made of (else such a project is
     /// tested as one of no fighter is: in a match of the one it is tested with, played by hand)
-    fn plays_content(&self) -> bool { false }
+    fn plays_content(&self, _target: &LiveTarget) -> bool { false }
     /// what has to be on disk before a match (its packages), and the match it runs
     fn prepare(&self, project: &Path, project_dir: &Path, target: &LiveTarget, dir: &Path, note: &mut dyn FnMut(&str)) -> Result<LiveMatchSpec, String>;
     /// the folder its session is started in, when that matters
@@ -681,7 +681,7 @@ impl LiveGame for Fraymakers {
     fn started(&self, dir: &Path) { let _ = std::fs::write(dir.join("tested"), ""); }
     fn launched(&self) -> &'static str { "<< LAUNCHED" }
     fn starting(&self) -> &'static str { "starting the game (about 20 seconds, the first time only)" }
-    fn plays_content(&self) -> bool { true }
+    fn plays_content(&self, _target: &LiveTarget) -> bool { true }
     fn prepare(&self, project: &Path, project_dir: &Path, target: &LiveTarget, dir: &Path, note: &mut dyn FnMut(&str)) -> Result<LiveMatchSpec, String> {
         if crate::config::Config::load().fraymakers_root().is_none() {
             return Err("Fraymakers install not found (set it in Settings)".into());
@@ -818,8 +818,16 @@ impl LiveGame for Ssf2 {
         let said = crate::ssf2::live_swap(&built.path, built.costumes.as_deref(), &fighters, dir).map_err(|e| format!("{e:#}"))?;
         std::fs::write(dir.join("swap"), said).map_err(|e| e.to_string())?;
         std::fs::write(dir.join("fighters"), fighters.join("\n")).map_err(|e| e.to_string())?;
-        Ok(LiveMatchSpec { roster: format!("{fighter},{fighter}"), stage: "finaldestination".to_string(), assist: String::new(), cache_key: target.cache_key() })
+        // (a stage project is played on itself: the game's stage its package goes in for)
+        let stage = match target {
+            LiveTarget::Stage { .. } => crate::ssf2::stage_known_as(&built.path).ok_or("the game has no stage of this package's name to play it on")?,
+            _ => "finaldestination".to_string(),
+        };
+        Ok(LiveMatchSpec { roster: format!("{fighter},{fighter}"), stage, assist: String::new(), cache_key: target.cache_key() })
     }
+    // (its stages are its packages: a stage project plays on its own. it has no assists, and its
+    // music is chosen by the stage, so those are played by hand)
+    fn plays_content(&self, target: &LiveTarget) -> bool { matches!(target, LiveTarget::Stage { .. }) }
     fn env(&self, dir: &Path) -> Vec<(&'static str, std::ffi::OsString)> {
         std::fs::read_to_string(dir.join("swap")).ok().map(|s| vec![("PEPTIDE_SSF2_DATA", s.into())]).unwrap_or_default()
     }
@@ -996,7 +1004,7 @@ pub fn live_start(project: &Path, move_name: &str, selected_file: &str, note: &m
     let tester = crate::native_project::test_setup(&project_dir).0.unwrap_or_else(|| g.fighter());
     let mut target = resolve_live_target(&project, &project_dir, move_name, selected_file, &tester, None)?;
     // (a game that cannot be asked for a project's own stage, assist or music tests it as it tests a project of no fighter)
-    if !g.plays_content() && !matches!(target, LiveTarget::Character { .. }) { target = LiveTarget::ByHand { fighter: tester }; }
+    if !g.plays_content(&target) && !matches!(target, LiveTarget::Character { .. }) { target = LiveTarget::ByHand { fighter: tester }; }
     /// what each turn of the loop does: a move played, an assist called, or nothing but what the hands do
     enum LoopMode { Move { shown: String, name: String, total: usize }, Assist, Hand }
     let plain = |t: &str| !t.is_empty() && t.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
