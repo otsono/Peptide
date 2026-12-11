@@ -1304,7 +1304,7 @@
   };
   function homeAsk(){ const now=Date.now(); if(HOME.asked&&now-HOME.asked<4000) return; HOME.asked=now; ipcSend("@@home:list"); }      // (the app reads every library for the pictures: not again within a few seconds)
   function homeCard(c, here){ const esc=s=>trailEsc(s).replace(/"/g, "&quot;"), name=c.name||String(c.path).split(/[\\/]/).pop().replace(/\.fraytools$/i, "");
-    return "<button class='home-card"+(c.path===here?" on":"")+"' data-path=\""+esc(c.path)+"\""+(c.kind?" data-kind=\""+esc(String(c.kind).toLowerCase())+"\"":"")+" title=\""+esc(c.path)+"\" onclick='screenHero(this);homeRecent(this.dataset.path)'><span class='art"+(String(c.kind||"").toLowerCase()==="character"&&c.thumb?" posed":"")+"'"+(c.thumb?" data-art=\""+c.thumb+"\" style=\"background-image:url("+c.thumb+")\"":"")+">"+(c.thumb?"":homeMono(name))+"</span>"
+    return "<button class='home-card"+(c.path===here?" on":"")+"' data-path=\""+esc(c.path)+"\""+(c.kind?" data-kind=\""+esc(String(c.kind).toLowerCase())+"\"":"")+" title=\""+esc(c.path)+"\" onclick='screenHero(this);homeRecent(this.dataset.path)'><span class='art wait"+(String(c.kind||"").toLowerCase()==="character"&&c.thumb?" posed":"")+"'"+(c.thumb?" data-art=\""+c.thumb+"\" style=\"background-image:url("+c.thumb+")\"":"")+">"+(c.thumb?"":homeMono(name))+"</span>"
       +"<span class='meta'><span class='nm'>"+trailEsc(name)+"</span>"+(c.native?"<span class='kd "+(c.native==="ssf2"?"ssf2":"fm")+"'>"+(c.native==="ssf2"?"SSF2":"<span class='long'>Fraymakers</span><span class='short'>FM</span>")+"</span>":"")+"</span></button>"; }
   function homeMono(name){            // no picture: the name's initials on a tile of its own colour (the same tiles the injections wear)
     let h=0; for(const ch of String(name)) h=(h*31+ch.charCodeAt(0))>>>0; const hue=h%360;
@@ -1442,15 +1442,15 @@
   function cardLive(card, keep, still){
     const art=card&&card.querySelector(".art"); if(!art) return; const had=art.querySelector("canvas.live");
     if(had){ spriteGet(card.dataset.path, sp=>{ if(!sp||!had.isConnected) return; cardSpot(card, sp); cardCostumes(card, sp); if((had._still&&!still&&card.matches(":hover"))||sp.cur!==had._cur){ had._cur=sp.cur; spritePlay(had, sp, still); } }); return; }
-    spriteGet(card.dataset.path, sp=>{ if(!sp||!card.isConnected) return; cardSpot(card, sp); cardCostumes(card, sp); if(!keep&&!card.matches(":hover")) return; if(art.querySelector("canvas.live")) return;
-      const cv=document.createElement("canvas"); cv.className="live"+(sp.bgs?" scene":""); cv._cur=sp.cur; art.appendChild(cv); art.classList.add("alive"); spritePlay(cv, sp, still); });
+    spriteGet(card.dataset.path, sp=>{ if(!sp){ art.classList.remove("wait"); return; } if(!card.isConnected) return; cardSpot(card, sp); cardCostumes(card, sp); if(!keep&&!card.matches(":hover")) return; if(art.querySelector("canvas.live")) return;
+      const cv=document.createElement("canvas"); cv.className="live"+(sp.bgs?" scene":""); cv._cur=sp.cur; art.appendChild(cv); art.classList.add("alive"); spritePlay(cv, sp, still); art.classList.remove("wait"); });
   }
   function cardRest(card){ const art=card&&card.querySelector(".art"), cv=art&&art.querySelector("canvas.live"); if(!cv||card.dataset.keep) return;
     if(card.dataset.kind==="stage"||card.dataset.still){ spriteGet(card.dataset.path, sp=>{ if(sp&&cv.isConnected) spritePlay(cv, sp, true); }); return; }
     spriteStop(cv); art.classList.remove("alive"); cv.remove(); }
   function homeScenes(root){ (root||document).querySelectorAll(".home-card[data-kind=stage]").forEach(c=>{ if(!c.dataset.keep) cardLive(c, true, true); }); }
   // a fighter's card: the first frame of the animation it stands in, with a shadow under it, on the colour opposite its own
-  function homeCostumes(root){ (root||document).querySelectorAll(".home-cards .home-card:not([data-kind=stage])").forEach(c=>{ spriteGet(c.dataset.path, sp=>{ if(!sp){ const art=c.querySelector(".art"); if(art) art.classList.remove("posed"); return; } if(c.isConnected){ const small=!!c.closest(".home-cards.small"); cardSpot(c, sp); if(!small) cardCostumes(c, sp); cardBack(c, sp); c.dataset.still="1";
+  function homeCostumes(root){ (root||document).querySelectorAll(".home-cards .home-card:not([data-kind=stage])").forEach(c=>{ spriteGet(c.dataset.path, sp=>{ if(!sp){ const art=c.querySelector(".art"); if(art) art.classList.remove("posed", "wait"); return; } if(c.isConnected){ const small=!!c.closest(".home-cards.small"); cardSpot(c, sp); if(!small) cardCostumes(c, sp); cardBack(c, sp); c.dataset.still="1";
     if(sp.cur!==sp.base){ c.dataset.keep="1"; cardLive(c, true); } else cardLive(c, true, true); } }); }); }
   function cardBack(card, sp){
     const art=card&&card.querySelector(".art"), cols=spriteCols(sp); if(!art) return; art.classList.add("posed"); if(!cols||!cols[0]){ art.style.removeProperty("--card-back"); return; }
@@ -1530,7 +1530,7 @@
     const box=$("trail-empty"); if(!box) return; const none=!TRAIL.data; box.classList.toggle("show", none); $("screen-trail").classList.toggle("no-proj", none); { const on=$("screen-trail").classList.contains("active"), acts=$("app-acts"), view=$("trail-view"); if(on&&acts) acts.style.display=none?"none":""; if(view) view.style.display=none?"none":""; } if(!none){ box.innerHTML=""; return; }
     const c=homeCards(), list=(c.recent.length?c.recent:c.found).slice(0, 8);
     box.innerHTML="<div class='inner'><div class='home-mark tv-empty-mark'>"+HOME_ICONS.open+"</div><div class='home-go'><button class='home-pill primary' onclick=\"appGuard(()=>ipcSend('@@trail:open'))\">"+HOME_ICONS.open+"Open Project…</button>"
-      +"<button class='home-pill' onclick=\"screenGo('convert')\">"+HOME_ICONS.bring+"Import from SSF2</button></div>"+(list.length?"<div class='home-head'><h2>Recent</h2></div><div class='home-cards small'>"+list.map(x=>homeCard(x, null)).join("")+"</div>":"")+"</div>"; homeArt(box);
+      +"<button class='home-pill' onclick=\"screenGo('convert')\">"+HOME_ICONS.bring+"Import from SSF2</button></div>"+(list.length?"<div class='home-head'><h2>Recent</h2></div><div class='home-cards small'>"+list.map(x=>homeCard(x, null)).join("")+"</div>":"")+"</div>"; homeArt(box); homeScenes(box); homeCostumes(box);
   }
   // the game's own picture on the editor's stage: on macOS the game shares its frames and the app lays them under the page; on
   // Windows the game's own window lies over the page, and is shown as captured while a menu, a dialog or glass lies over it
