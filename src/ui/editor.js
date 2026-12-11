@@ -448,7 +448,8 @@
     });
     layers.forEach(l=>{ if(under[l.id]===undefined) h+=layerRow(l, false); });
     if(inSeq) h=h.replace(/class='tv-(track|ruler)'/g, "class='tv-$1' style='margin-left:"+at(off)+";width:"+at(N)+";'");
-    box.innerHTML=h+"<div id='trail-head' class='tv-head'></div>"; sndLaneDraw(); if(inSeq) seqTabsWire(box);
+    // (the rebuild keeps where the lanes were scrolled: emptied for a moment, the box would go back to its top)
+    const sy=box.scrollTop, sx=box.scrollLeft; box.innerHTML=h+"<div id='trail-head' class='tv-head'></div>"; box.scrollTop=sy; box.scrollLeft=sx; sndLaneDraw(); if(inSeq) seqTabsWire(box);
     // a press on a lane's frames goes to that frame and picks what is there; dragging on scrubs
     box.onpointerdown=laneTouch(box, e=>{
       if(e.button!==0) return; const clip=e.target.closest(".snd-clip"); if(clip){ sndClipDown(e, clip, box, N); return; } ED.sndSel=null;
