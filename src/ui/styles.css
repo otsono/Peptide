@@ -1938,3 +1938,36 @@
 /* an entity whose file does not read: listed, marked, its error on hover and in Properties */
 .tv-node.tv-broken .nm{ color:var(--red); text-decoration:line-through; }
 .tv-sub.ed-broken{ color:var(--red); white-space:pre-wrap; margin:6px 0; }
+/* the console's log: what was saved, exported, copied or went wrong, one line each */
+.app-log{ flex:none; max-height:34%; overflow-y:auto; display:flex; flex-direction:column; gap:1px; padding:4px 8px; border-bottom:1px solid var(--sep); }
+.app-log:empty{ display:none; }
+.app-log .ln{ display:flex; gap:8px; font-family:var(--mono); font-size:var(--fs-label); color:var(--label); white-space:pre-wrap; word-break:break-word; user-select:text; }
+.app-log .ln .at{ flex:none; color:var(--label-3); } .app-log .ln.err .tx{ color:var(--danger, #e5534b); } .app-log .ln.ok .tx{ color:var(--green, #57ab5a); }
+/* the Live loading card, over the panels in the middle of what shows of the stage */
+.stage-load-card.over{ position:fixed; z-index:650; transform:translate(-50%,-50%); }
+/* a card's picture fills the card's width, whatever its button lays its content out as */
+.home-card>.art, .home-card>.meta{ align-self:stretch; }
+/* the home hero with a fighter and no stage: the fighter on the draft grid */
+.home-hero.gridded .hh-stage{ opacity:1; }
+.home-hero.gridded .hh-stage canvas{ filter:none; }
+/* a panel expanded over the window: its menus, dialogs and the command palette still come up over it */
+:root.code-max-on .overlay, :root.code-max-on .ask, :root.code-max-on .cmdk{ z-index:1000; }
+:root.code-max-on .ctx, :root.code-max-on .hx-pop, :root.code-max-on .hx-tip{ z-index:1010; }
+/* a drag selects text only in what holds text to edit or read out */
+body{ -webkit-user-select:none; user-select:none; }
+input, textarea, select, [contenteditable], [contenteditable] *, .live-out, .live-out *, .app-log, .app-log *{ -webkit-user-select:text; user-select:text; }
+/* a fighter card: its standing pose on the hue opposite its own colour, a shadow under it */
+.home-card .art.posed{background-image:none!important;background-color:hsl(var(--card-back, 220) 32% 24%);}
+:root[data-theme="light"] .home-card .art.posed{background-color:hsl(var(--card-back, 220) 45% 80%);}
+.home-card .art.posed::before{background:radial-gradient(ellipse at 50% 85%, rgba(0,0,0,.18), transparent 70%);}
+.home-card .art.posed canvas.live{filter:drop-shadow(0 4px 5px rgba(0,0,0,.45));}
+.home-card .art.posed>.mono{opacity:0;}
+/* animations open together: a tab over each one's frames, the open one lit; in the list, their order */
+.tv-seqrow{height:24px;} .tv-seqrow .hd .nm{font-size:var(--fs-caption);color:var(--muted);}
+.tv-seqbar{position:relative;height:20px;box-sizing:content-box;}
+.tv-seqtab{position:absolute;top:1px;height:18px;box-sizing:border-box;display:flex;align-items:center;gap:2px;padding:0 2px 0 7px;border:1px solid var(--border);border-bottom:none;border-radius:6px 6px 0 0;background:var(--code-bg);color:var(--muted);font-size:var(--fs-caption);cursor:grab;overflow:hidden;transition:transform .18s var(--spring, ease);}
+.tv-seqtab .nm{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.tv-seqtab.on{background:color-mix(in srgb, var(--accent) 22%, var(--code-bg));color:var(--ink);border-color:color-mix(in srgb, var(--accent) 55%, var(--border));}
+.tv-seqtab.lift{z-index:3;transition:none;cursor:grabbing;box-shadow:0 2px 8px rgba(0,0,0,.35);}
+.tv-seqtab .dk-x{width:16px;height:16px;opacity:.5;} .tv-seqtab:hover .dk-x{opacity:1;}
+.tv-item.in-seq{background:color-mix(in srgb, var(--accent) 12%, transparent);} .tv-item .seq-n{margin-left:auto;padding:0 6px;border-radius:8px;font-size:var(--fs-caption);background:color-mix(in srgb, var(--accent) 30%, transparent);color:var(--ink);}

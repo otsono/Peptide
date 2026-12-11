@@ -146,7 +146,7 @@
       <section class="dk-pane" data-pane="library" data-ctx="pane">
         <header class="dk-bar" title="Drag to Dock">
           <div class="dk-tabs"></div><span class="spacer"></span>
-          <button class="dk-b" data-act="pop" title="Pop Out"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4H5a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4M13 4h7v7M20 4l-9 9"/></svg></button>
+          <button class="dk-b" data-act="max" title="Expand (Esc)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button>
         </header>
         <div class="dk-in tv-lib">
         <input id="trail-lib-find" class="l-input" placeholder="Find a file" oninput="trailTree()">
@@ -157,7 +157,7 @@
       <section class="dk-pane" data-pane="animations" data-ctx="pane">
         <header class="dk-bar" title="Drag to Dock">
           <div class="dk-tabs"></div><span class="spacer"></span>
-          <button class="dk-b" data-act="pop" title="Pop Out"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4H5a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4M13 4h7v7M20 4l-9 9"/></svg></button>
+          <button class="dk-b" data-act="max" title="Expand (Esc)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button>
         </header>
         <div class="dk-in tv-lib">
         <input id="trail-anim-find" class="l-input" placeholder="Find an animation" oninput="trailLibrary()">
@@ -169,7 +169,7 @@
       <section class="dk-pane" data-pane="timeline" data-ctx="pane">
         <header class="dk-bar" title="Drag to Dock">
           <div class="dk-tabs"></div><span class="spacer"></span>
-          <button class="dk-b" data-act="pop" title="Pop Out"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4H5a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4M13 4h7v7M20 4l-9 9"/></svg></button>
+          <button class="dk-b" data-act="max" title="Expand (Esc)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button>
         </header>
         <div class="dk-in tv-time-pane">
           <div class="tv-row">
@@ -190,7 +190,7 @@
       <section class="dk-pane" data-pane="props" data-ctx="pane">
         <header class="dk-bar" title="Drag to Dock">
           <div class="dk-tabs"></div><span class="spacer"></span>
-          <button class="dk-b" data-act="pop" title="Pop Out"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4H5a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4M13 4h7v7M20 4l-9 9"/></svg></button>
+          <button class="dk-b" data-act="max" title="Expand (Esc)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button>
         </header>
         <div id="trail-ins" class="dk-in tv-ins">
         <div class="tv-row" style="margin:8px 10px 0 16px;">
@@ -214,7 +214,7 @@
       <section class="dk-pane" data-pane="script" data-ctx="pane">
         <header class="dk-bar" title="Drag to Dock">
           <div class="dk-tabs"></div><span class="spacer"></span>
-          <button class="dk-b" data-act="pop" title="Pop Out"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4H5a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4M13 4h7v7M20 4l-9 9"/></svg></button>
+          <button class="dk-b" data-act="max" title="Expand (Esc)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button>
         </header>
         <div class="dk-in">
         <div id="trail-code" class="tv-code">
@@ -223,7 +223,6 @@
             <span id="fx-seg" class="fx-seg" style="display:none;"><button id="fx-seg-fields" class="tv-seg" onclick="fxView('fields')">Fields</button><button id="fx-seg-script" class="tv-seg" onclick="fxView('script')">Script</button></span>
             <button id="trail-code-run" class="inj-act primary" onclick="trailCodeRun()" title="Preview (Ctrl/⌘ + Enter)">Run</button>
             <button class="inj-act quiet" onclick="trailCodeRevert()" title="Revert">Revert</button>
-            <button id="trail-code-max" class="tv-ic" onclick="codeMax()" title="Full Screen (Esc)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button>
             <span class="zm" data-zoom="script"><button onclick="zoomStep('script',-1)" title="Smaller (Ctrl + scroll)">−</button><button class="pct" onclick="zoomStep('script',0)" title="Back to 100%">100%</button><button onclick="zoomStep('script',1)" title="Larger (Ctrl + scroll)">+</button></span>
           </div>
           <div id="trail-code-note" class="tv-note"></div>
@@ -248,9 +247,10 @@
       <section class="dk-pane" data-pane="console" data-ctx="pane">
         <header class="dk-bar" title="Drag to Dock">
           <div class="dk-tabs"></div><span class="spacer"></span>
-          <button class="dk-b" data-act="pop" title="Pop Out"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4H5a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4M13 4h7v7M20 4l-9 9"/></svg></button>
+          <button class="dk-b" data-act="max" title="Expand (Esc)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button>
         </header>
         <div class="dk-in">
+          <div id="app-log" class="app-log" aria-live="polite"></div>
           <div id="hx-probs" class="hx-probs"></div>
           <div id="live-con" class="live-con" hidden>
             <div class="live-con-h"><span class="tv-h">Game</span><span class="spacer"></span>
@@ -268,7 +268,7 @@
       <section class="dk-pane" data-pane="palette" data-ctx="pane">
         <header class="dk-bar" title="Drag to Dock">
           <div class="dk-tabs"></div><span class="spacer"></span>
-          <button class="dk-b" data-act="pop" title="Pop Out"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4H5a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4M13 4h7v7M20 4l-9 9"/></svg></button>
+          <button class="dk-b" data-act="max" title="Expand (Esc)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button>
         </header>
         <div class="dk-in">
           <div id="pal-view" class="pal-view"><canvas id="pal-cv"></canvas>

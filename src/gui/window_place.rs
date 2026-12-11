@@ -63,9 +63,9 @@ pub(super) fn of(window: &tao::window::Window) -> Option<Place> {
 /// the size a first window opens at, on a screen this large (in the page's units): wide enough for a column either
 /// side of the stage to be widened, and never more than the screen has.
 pub(super) fn first_size(screen: Option<(f64, f64)>) -> (f64, f64) {
-    let want: (f64, f64) = (1280.0, 820.0);
+    // (most of the screen, short of filling it)
     match screen {
-        Some((sw, sh)) if sw > 0.0 && sh > 0.0 => (want.0.min(sw * 0.92).max(LEAST.0), want.1.min(sh * 0.86).max(LEAST.1)),
+        Some((sw, sh)) if sw > 0.0 && sh > 0.0 => ((sw * 0.9).round().max(LEAST.0), (sh * 0.88).round().max(LEAST.1)),
         _ => (940.0, 720.0),
     }
 }
@@ -83,7 +83,7 @@ mod tests {
 
     #[test]
     fn a_first_window_fits_the_screen_it_opens_on() {
-        assert_eq!(first_size(Some((1920.0, 1080.0))), (1280.0, 820.0));
+        assert_eq!(first_size(Some((1920.0, 1080.0))), (1728.0, 950.0));
         let (w, h) = first_size(Some((1366.0, 768.0)));
         assert!(w < 1366.0 && w > 1200.0 && h < 768.0 && h > 600.0, "{w}x{h}");
         assert_eq!(first_size(None), (940.0, 720.0));
