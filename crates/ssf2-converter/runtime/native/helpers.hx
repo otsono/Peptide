@@ -365,8 +365,17 @@ function NAME() {
 // ---- play_start
 // the first frame of animation `a`. one already on it stays: the source's jump to the frame it is
 // on runs that frame's code no second time, and playing it again here would, from inside it
+// a jump into the animation one of this engine's movement states plays puts the fighter in that state
+// as well (a dash's clip running on into its run): the animation alone leaves it in the state it was
+// in, and that state's way out with it, so a run reached that way never stops
 function NAME(a) {
 	if (self.getAnimation() == a && self.getCurrentFrame() <= 2) return;
+	var s = switch (a) {
+		case "dash": CState.DASH; case "run": CState.RUN; case "run_turn": CState.RUN_TURN; case "skid": CState.SKID;
+		case "walk_in": CState.WALK_IN; case "walk_loop": CState.WALK_LOOP; case "walk_out": CState.WALK_OUT;
+		default: null;
+	};
+	if (s != null && !self.inState(s)) { self.toState(s, a); return; }
 	self.playAnimation(a);
 }
 
