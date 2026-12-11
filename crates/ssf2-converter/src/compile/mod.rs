@@ -12,6 +12,7 @@ pub mod projectile_stats;
 pub mod engine_anims;
 pub mod events;
 pub mod native;
+pub mod prune;
 pub mod runtime;
 
 use std::collections::{BTreeMap, BTreeSet};

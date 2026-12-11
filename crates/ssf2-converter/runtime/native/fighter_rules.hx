@@ -25,10 +25,6 @@ var attackDoneKept = self.makeObject([]);
 var lastSound = self.makeObject(null);
 var lastVoice = self.makeObject(null);
 
-function throwing() {
-	return self.inState(CState.THROW_UP) || self.inState(CState.THROW_DOWN) || self.inState(CState.THROW_FORWARD) || self.inState(CState.THROW_BACK);
-}
-
 // what the animation it is in declares of the source's
 function animMeta() {
 	var m = self.getAnimationStatsMetadata();
@@ -88,7 +84,8 @@ function fallOffFrame() {
 function attackFrame() {
 	// (what runs as one ends reads that one's stats: it is still the attack it is in)
 	if (attackTurning) return;
-	var label = (self.inStateGroup(CStateGroup.ATTACK) || throwing()) ? animMeta().attack : null;
+	var throwing = self.inState(CState.THROW_UP) || self.inState(CState.THROW_DOWN) || self.inState(CState.THROW_FORWARD) || self.inState(CState.THROW_BACK);
+	var label = (self.inStateGroup(CStateGroup.ATTACK) || throwing) ? animMeta().attack : null;
 	if (label == attackIn.get()) return;
 	attackTurning = true;
 	attackEnded();
@@ -135,15 +132,12 @@ var refreshCount = self.makeInt(0);
 var refreshLastFree = self.makeBool(true);
 var refreshLastDid = self.makeBool(false);
 
-function attackRefreshes(r) { return r != null && r > 0 && r < 999; }
-
 function attackLanded() {
 	if (attackIn.get() == null || refreshTimer.get() >= 0) return;
 	var r = attackStat("refreshRate", attackMeta().refreshRate);
-	if (!attackRefreshes(r)) return;
+	if (r == null || r <= 0 || r >= 999) return;
 	refreshStart(Std.int(r));
 }
-function frozen() { return self.getHitstop() > 0; }
 // the count starts on this frame, which counts as its first and is free (a hit lands on a free frame)
 function refreshStart(n) {
 	refreshRate.set(n);
@@ -158,7 +152,7 @@ function refreshTick() {
 	if (refreshTimer.get() < 0) return;
 	refreshTicks.set(refreshTicks.get() + 1);
 	if (refreshTicks.get() % 2 != 0) return;
-	var free = !frozen();
+	var free = self.getHitstop() <= 0;
 	if (free) refreshCount.set(refreshCount.get() + 1);
 	var did = refreshCount.get() >= refreshRate.get() && refreshLastFree.get() && !refreshLastDid.get();
 	if (did) {
@@ -176,7 +170,7 @@ function attackStopRefresh() {
 function attackSetRefresh(r) {
 	attackWrite("refreshRate", r);
 	attackStopRefresh();
-	if (attackRefreshes(r) && attackIn.get() != null) refreshStart(Std.int(r));
+	if (r != null && r > 0 && r < 999 && attackIn.get() != null) refreshStart(Std.int(r));
 }
 
 // ---- hits
@@ -642,9 +636,6 @@ function actionsOf(anims) {
 // listeners of one turned back on, by that name)
 var labelsOff = self.makeObject([]);
 var attackEnabledHeard = self.makeObject([]);
-function attackEnabledTell(label) {
-	for (h in attackEnabledHeard.get().copy()) h({ data: { attackData: { name: label } } });
-}
 function allowAttack(on, attack, ?frames) {
 	if (!on && frames != null && frames > 0) self.addTimer(Std.int(frames * 2), 1, function() { allowAttack(true, attack, null); }, { persistent: true });
 	var anims = attack.anims;
@@ -654,7 +645,7 @@ function allowAttack(on, attack, ?frames) {
 	if (!on && labels.indexOf(attack.label) < 0) labels.push(attack.label);
 	if (on && labels.indexOf(attack.label) >= 0) { labels.remove(attack.label); told = true; }
 	labelsOff.set(labels);
-	if (told) attackEnabledTell(attack.label);
+	if (told) for (h in attackEnabledHeard.get().copy()) h({ data: { attackData: { name: attack.label } } });
 	var off = actionsOff.get().copy();
 	var effects = actionEffects.get().copy();
 	for (a in actionsOf(anims)) {
@@ -686,7 +677,7 @@ function actionsBack(?e) {
 	actionEffects.set([]);
 	var labels = labelsOff.get().copy();
 	labelsOff.set([]);
-	for (l in labels) attackEnabledTell(l);
+	for (l in labels) for (h in attackEnabledHeard.get().copy()) h({ data: { attackData: { name: l } } });
 }
 
 // ---- place_effect
@@ -739,7 +730,6 @@ function lastUsed(?n) {
 	if (label == cur && usedLabel.get() != cur && usedAt.get().exists(label)) at = usedAt.get().get(label);
 	return frames.get() / 2 - at;
 }
-function setLastUsed(n, v) { keptSet(usedBefore, n, frames.get() / 2 - v); }
 
 // ---- char_stats
 // the engine's own value of a stat before its code first changed it (a write moves it by the share
@@ -1357,8 +1347,26 @@ function powerFrame() {
 		if (xf == null || xf.get() != SUCKING) return;
 		fullNext.set(null);
 		if (asked == "swallow") {
+			// (the power it gives: the record it publishes, if it publishes one, and in any case its
+			// neutral special as it plays it itself, `rehearse`, so a fighter this one has no art for,
+			// made anywhere, still lends it its move)
 			var f = fieldOf("stance", POWER_FIELD);
-			if (f != null) f.set(powerOf(foe));
+			if (f != null) {
+				var p = foe.exports == null ? null : foe.exports.__kirbyPower;
+				var rec = { id: null, fire: null, effect: null, inner: null, item: null, body: null, pose: null };
+				if (p != null) { rec.id = p.id; rec.fire = p.fire; rec.effect = p.effect; rec.inner = p.inner; rec.item = p.item; rec.pose = p.pose; }
+				if (rec.id == null) rec.id = foe.getGameObjectStat("spriteContent");
+				var ground = rehearse(foe, "special_neutral");
+				var air = rehearse(foe, "special_neutral_air");
+				// (its frame code too, where it lets another fighter run it: `__moveCode(me, anim, frame)`)
+				var code = foe.exports == null ? null : foe.exports.__moveCode;
+				// (or the whole move as one call, `start(me)`, which ends it itself, with art of its own to hold)
+				var start = p == null ? null : p.start;
+				var art = null;
+				if (p != null && p.art != null && p.art.content != null) art = { content: foe.getResource().getContent(p.art.content), animation: p.art.animation, frame: p.art.frame == null ? 1 : p.art.frame };
+				if (ground != null || air != null || start != null) rec.body = { ground: ground, air: air, code: code, start: start, art: art };
+				f.set(rec);
+			}
 			foe.addDamage(6);
 			stanceJump(SWALLOW);
 		} else {
@@ -1378,26 +1386,6 @@ function powerFrame() {
 	else if (mine.SPECIAL || mine.DOWN) { fullNext.set("swallow"); forceAttackAsked(COPY_MOVES[0]); }
 }
 
-// the power a swallowed fighter gives: the record it publishes, if it publishes one, and in any case
-// its neutral special as it plays it itself (`rehearse`), so a fighter this one has no art for, made
-// anywhere, still lends it its move
-function powerOf(foe) {
-	var p = foe.exports == null ? null : foe.exports.__kirbyPower;
-	var rec = { id: null, fire: null, effect: null, inner: null, item: null, body: null, pose: null };
-	if (p != null) { rec.id = p.id; rec.fire = p.fire; rec.effect = p.effect; rec.inner = p.inner; rec.item = p.item; rec.pose = p.pose; }
-	if (rec.id == null) rec.id = foe.getGameObjectStat("spriteContent");
-	var ground = rehearse(foe, "special_neutral");
-	var air = rehearse(foe, "special_neutral_air");
-	// (its frame code too, where it lets another fighter run it: `__moveCode(me, anim, frame)`)
-	var code = foe.exports == null ? null : foe.exports.__moveCode;
-	// (or the whole move as one call, `start(me)`, which ends it itself, with art of its own to hold)
-	var start = p == null ? null : p.start;
-	var art = null;
-	if (p != null && p.art != null && p.art.content != null) art = { content: foe.getResource().getContent(p.art.content), animation: p.art.animation, frame: p.art.frame == null ? 1 : p.art.frame };
-	if (ground != null || air != null || start != null) rec.body = { ground: ground, air: air, code: code, start: start, art: art };
-	return rec;
-}
-
 // one of its moves played through by the fighter itself, unseen while it is held, and written down
 // frame by frame: the frame it shows, the hitboxes on it (and their stats), the projectiles its own
 // code makes there (taken away again) and the speed it gives itself. it stops where its code ends the
@@ -1411,14 +1399,34 @@ function rehearse(foe, anim) {
 	foe.setXSpeed(0);
 	foe.setYSpeed(0);
 	foe.playAnimation(anim);
-	var mid = bodyMiddle(foe);
+	// (how high the middle of its body is over its feet)
+	var mid = (foe.getEcbHeadY() + foe.getEcbFootY()) / 2;
 	var frames = [];
 	var seen = [];
 	while (frames.length < 300) {
 		var at = foe.getAnimation() + "#" + foe.getCurrentFrame();
 		if (seen.indexOf(at) >= 0) break;
 		seen.push(at);
-		frames.push({ anim: foe.getAnimation(), frame: foe.getCurrentFrame(), hits: rehearsedHits(foe), shots: rehearsedShots(foe, known), xs: foe.getXSpeed(), ys: foe.getYSpeed() });
+		// (the hitboxes it shows now, each with its number and stats: its boxes tested against
+		// themselves are the one way to learn which hitbox each is)
+		var hits = [];
+		var found = foe.hitTestEntity(foe, CollisionBoxType.HIT, CollisionBoxType.HIT);
+		var ids = [];
+		if (found != null) for (c in found) {
+			var b = c.boxA;
+			if (ids.indexOf(b.index) >= 0) continue;
+			ids.push(b.index);
+			hits.push({ id: b.index, x: b.x, y: b.y, w: b.width, h: b.height, stats: foe.getHitboxStats(b.index, foe.getAnimation()) });
+		}
+		// (the projectiles its code made this frame, where they are and how they move from it; each
+		// is taken away at once, as it is a rehearsal)
+		var shots = [];
+		for (sh in match.getProjectiles()) {
+			if (known.indexOf(sh) >= 0) continue;
+			shots.push({ content: sh.getGameObjectStat("spriteContent"), x: sh.getX() - foe.getX(), y: sh.getY() - foe.getY(), xs: sh.getXSpeed(), ys: sh.getYSpeed() });
+			sh.kill();
+		}
+		frames.push({ anim: foe.getAnimation(), frame: foe.getCurrentFrame(), hits: hits, shots: shots, xs: foe.getXSpeed(), ys: foe.getYSpeed() });
 		if (foe.getState() != CState.SPECIAL_NEUTRAL) break;
 		if (foe.getCurrentFrame() >= foe.getTotalFrames()) break;
 		foe.setXSpeed(0);
@@ -1431,41 +1439,6 @@ function rehearse(foe, anim) {
 	if (was.right) foe.faceRight(); else foe.faceLeft();
 	return frames.length == 0 ? null : { frames: frames, mid: mid };
 }
-// how high the middle of its body is over its feet, from its hurtboxes
-function bodyMiddle(foe) {
-	var hurt = foe.getCollisionBoxes(CollisionBoxType.HURT);
-	if (hurt == null || hurt.length == 0) return 0;
-	var top = 0.0; var bottom = 0.0;
-	for (o in hurt) { top = Math.min(top, o.y); bottom = Math.max(bottom, o.y + o.height); }
-	return (top + bottom) / 2;
-}
-// the hitboxes it shows now, each with its number and stats (its boxes tested against themselves
-// are the one way to learn which hitbox each is)
-function rehearsedHits(foe) {
-	var out = [];
-	var found = foe.hitTestEntity(foe, CollisionBoxType.HIT, CollisionBoxType.HIT);
-	if (found == null) return out;
-	var ids = [];
-	for (c in found) {
-		var b = c.boxA;
-		if (ids.indexOf(b.index) >= 0) continue;
-		ids.push(b.index);
-		out.push({ id: b.index, x: b.x, y: b.y, w: b.width, h: b.height, stats: foe.getHitboxStats(b.index, foe.getAnimation()) });
-	}
-	return out;
-}
-// the projectiles its code made this frame, where they are and how they move from it; each is
-// taken away at once (it is a rehearsal)
-function rehearsedShots(foe, known) {
-	var out = [];
-	for (p in match.getProjectiles()) {
-		if (known.indexOf(p) >= 0) continue;
-		out.push({ content: p.getGameObjectStat("spriteContent"), x: p.getX() - foe.getX(), y: p.getY() - foe.getY(), xs: p.getXSpeed(), ys: p.getYSpeed() });
-		p.kill();
-	}
-	return out;
-}
-
 // a move it asked for and has no animation for, while it holds a power that came with a move: that
 // power's move, its hitboxes, projectiles and speeds as the fighter it came from played them, done in
 // this fighter's own art. it stays in its neutral special on its own body (standing or falling, so it
@@ -1501,33 +1474,36 @@ function borrowedMove(label) {
 	var frames = move == null ? [] : move.frames;
 	var lands = -1;
 	for (i in 0...frames.length) if (lands < 0 && (frames[i].hits.length > 0 || frames[i].shots.length > 0)) lands = i;
-	borrowed.set({ frames: frames, pose: move == null ? null : borrowedPose(move, floor, p.pose), lands: lands, code: p.body.code, start: start, art: p.body.art });
+	// (the pose of its own that fits the move: what the move does, read off its recording, looked up
+	// in its row of POWER_POSES, or the power's own row first, where its record scripts one)
+	var pose = null;
+	if (move != null) {
+		var shoots = false;
+		var dx = 0.0;
+		var dy = 0.0;
+		var n = 0;
+		for (f in move.frames) {
+			if (f.shots.length > 0) shoots = true;
+			for (h in f.hits) { dx += h.x + h.w / 2; dy += h.y + h.h / 2 - move.mid; n++; }
+		}
+		var row = null;
+		if (shoots) row = POWER_POSES.shoot;
+		else if (n > 0) {
+			dx /= n;
+			dy /= n;
+			row = dy < -Math.abs(dx) ? POWER_POSES.up : (dy > Math.abs(dx) ? POWER_POSES.down : POWER_POSES.forward);
+		}
+		var mine = p.pose == null ? null : (floor ? p.pose.floor : p.pose.air);
+		var fits = row == null ? null : (floor ? row.floor : row.air);
+		pose = mine != null && hasPose(self, mine) ? mine : (hasPose(self, fits) ? fits : null);
+	}
+	borrowed.set({ frames: frames, pose: pose, lands: lands, code: p.body.code, start: start, art: p.body.art });
 	borrowedAt.set(0);
 	borrowedHit.set([]);
 	self.toState(CState.SPECIAL_NEUTRAL, floor ? "stand" : "fall_loop");
 	// (a move that is one call runs it now: it holds one frame until that call's own code ends it)
 	if (start != null) { start(self); borrowedDraw(borrowed.get(), 0); }
 	return true;
-}
-// the pose of its own that fits the move: what the move does, read off its recording, looked up in
-// its row of POWER_POSES (or the power's own row, `own`)
-function borrowedPose(move, floor, own) {
-	var shoots = false; var dx = 0.0; var dy = 0.0; var n = 0;
-	for (f in move.frames) {
-		if (f.shots.length > 0) shoots = true;
-		for (h in f.hits) { dx += h.x + h.w / 2; dy += h.y + h.h / 2 - move.mid; n++; }
-	}
-	var row = null;
-	if (shoots) row = POWER_POSES.shoot;
-	else if (n > 0) {
-		dx /= n; dy /= n;
-		row = dy < -Math.abs(dx) ? POWER_POSES.up : (dy > Math.abs(dx) ? POWER_POSES.down : POWER_POSES.forward);
-	}
-	var pose = row == null ? null : (floor ? row.floor : row.air);
-	// (the power's own pose first, where its record scripts one)
-	var mine = own == null ? null : (floor ? own.floor : own.air);
-	if (mine != null && hasPose(self, mine)) return mine;
-	return hasPose(self, pose) ? pose : null;
 }
 function borrowedFrame() {
 	var b = borrowed.get();

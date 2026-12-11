@@ -1655,6 +1655,8 @@ fn process_character(
     // Ask what the engine would ask: does every content id these scripts name actually exist?
     // Asked LAST, with everything written: asked any earlier it reads a half-built package next
     // to whatever the run before left behind, and answers about neither.
+    // (each script keeps only the runtime it reaches, read once everything it reaches is written)
+    crate::compile::prune::prune_unreached(&char_output_dir.join("library"), &crate::compile::Runtime::locate().map(|d| crate::compile::Runtime::load(&d)).unwrap_or_default());
     crate::content_audit::audit_and_log(&char_output_dir.join("library"), char_name);
 
     if multi_char_slot.is_none() {
