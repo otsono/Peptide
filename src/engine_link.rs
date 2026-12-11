@@ -934,6 +934,7 @@ Drive it with `peptide tell \"<cmd>\"`, watch it with `peptide log`.");
             process_cmd(&mut writer, &cmd, &log, &eval_rx);
         }
     }
+    let mut asked_exit = false;
     // Shared control-file tail loop (see `session::tail_control`). Stop when the engine
     // stream ends (the reader thread set `done`); each line is sent to the engine.
     crate::session::tail_control(
@@ -956,11 +957,17 @@ Drive it with `peptide tell \"<cmd>\"`, watch it with `peptide log`.");
             }
         },
         |raw| {
+            if matches!(crate::interpreter::parse(raw), crate::interpreter::Command::Exit) { asked_exit = true; }
             process_cmd(&mut writer, raw, &log, &eval_rx);
             true
         },
     );
 
+    // (a game told to exit closes the link from its side: that ending is not a crash, whatever its log holds)
+    if asked_exit {
+        slog(&log, "[session] the game exited as asked");
+        return;
+    }
     // Crash triage: the engine vanished. Gather the diagnostics needed to find
     // the failing resource — the engine's error.log + the RESDIAG breadcrumbs
     // (the resource id error.log lacks) — interpret them, and write a dedicated
@@ -1005,8 +1012,15 @@ fn write_crash_log(dir: &std::path::Path, port: u16, resdiag: &Arc<Mutex<Vec<Str
     }
 }
 
+const TELL_USAGE: &str = "usage: peptide tell [--dir D] \"<command>\"  |  peptide tell --file <path>\n\
+    queues a command for the running `peptide session` (`exit` shuts the game down); read the replies with `peptide log`";
+
 /// `peptide tell [--dir D] "<command>"` — queue one command for a running session.
 pub fn tell(args: &[String]) {
+    if matches!(tell_command(args).trim(), "--help" | "-h") {
+        println!("{TELL_USAGE}");
+        return;
+    }
     let dir = session_dir(args);
     let control = dir.join("control");
     if !control.exists() {
@@ -1051,7 +1065,7 @@ pub fn tell(args: &[String]) {
     // control name and dropped the whole line.
     let cmd = tell_command(args);
     if cmd.trim().is_empty() {
-        eprintln!("usage: peptide tell [--dir D] \"<command>\"  |  peptide tell --file <path>");
+        eprintln!("{TELL_USAGE}");
         std::process::exit(2);
     }
     match std::fs::OpenOptions::new().append(true).open(&control) {
@@ -1118,5 +1132,18 @@ mod tell_tests {
         assert_eq!(tell_command(&v(&["seq right:20", "--dir", "/x"])), "seq right:20");
         assert_eq!(tell_command(&v(&["spawn", "sandbag"])), "spawn sandbag");
         assert_eq!(tell_command(&v(&["--dir", "/x"])), "");
+    }
+    #[test]
+    fn help_is_printed_not_sent() {
+        let dir = std::env::temp_dir().join(format!("peptide-tell-help-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("control"), "").unwrap();
+        let d = dir.display().to_string();
+        super::tell(&v(&["--help", "--dir", &d]));
+        super::tell(&v(&["--dir", &d, "-h"]));
+        assert_eq!(std::fs::read_to_string(dir.join("control")).unwrap(), "");
+        super::tell(&v(&["--dir", &d, "help"]));
+        assert_eq!(std::fs::read_to_string(dir.join("control")).unwrap(), "help\n", "a command that is not the flag is queued");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
