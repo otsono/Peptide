@@ -938,6 +938,36 @@ function showTint(ct) {
 	sh.alphaOffset = ct.alphaOffset;
 }
 
+// ---- frame_tint
+// a colour its animation's frames put on the whole fighter (the source places every piece of the
+// frame under one colour transform): one colour shader, set as each frame changes it and taken off
+// when a frame has none or the animation it was set in is left
+var frameTintShown = self.makeObject(null);
+var frameTintIn = self.makeObject(null);
+function frameTint(t) {
+	var sh = frameTintShown.get();
+	if (t == null) {
+		if (sh != null) self.removeShader(sh);
+		frameTintShown.set(null);
+		return;
+	}
+	if (sh == null) {
+		sh = new RgbaColorShader();
+		self.addShader(sh);
+		frameTintShown.set(sh);
+	}
+	sh.redMultiplier = t[0];
+	sh.greenMultiplier = t[1];
+	sh.blueMultiplier = t[2];
+	sh.redOffset = t[3];
+	sh.greenOffset = t[4];
+	sh.blueOffset = t[5];
+	frameTintIn.set(self.getAnimation());
+}
+function frameTintEnd() {
+	if (frameTintShown.get() != null && self.getAnimation() != frameTintIn.get()) frameTint(null);
+}
+
 // ---- frame_links
 // a listener a clip's code adds lives one animation, as the engine has it, and the clip goes on
 // when the engine links its animation to another at the same frame (the fighter lands or leaves
