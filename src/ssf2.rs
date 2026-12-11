@@ -911,8 +911,7 @@ fn cmd_stage(args: &[String]) -> Result<()> {
     let mut model = ssf2_converter::parse_stage(&target)?;
     // suffix the content id (`<id>ssf2`) so a converted stage can't shadow a built-in FM
     // stage; the display name stays the clean SSF2 name. `--id` overrides outright.
-    if let Some(id) = id_override { model.id = id; }
-    else if !model.id.ends_with("ssf2") { model.id = format!("{}ssf2", model.id); }
+    stage_id(&mut model, id_override);
 
     // print the parsed model (the phase-2 exit criteria: platforms + bounds + spawns).
     println!("stage '{}' \"{}\" (from {})", model.id, model.display_name, target.display());
@@ -979,6 +978,17 @@ fn cmd_stage(args: &[String]) -> Result<()> {
     println!("\nemitted FM stage package -> {}", dir.display());
     println!("publish with: peptide pack --project \"{}\"", fraytools.display());
     Ok(())
+}
+
+/// the content id a converted stage is filed under: the one asked for, else its own with `ssf2` after it
+pub(crate) fn stage_id(model: &mut ssf2_converter::StageModel, id: Option<String>) {
+    if let Some(id) = id { model.id = id; }
+    else { model.id = converted_stage(&model.id); }
+}
+
+/// the id an SSF2 stage of this id is filed under once converted
+pub(crate) fn converted_stage(id: &str) -> String {
+    if id.ends_with("ssf2") { id.to_string() } else { format!("{id}ssf2") }
 }
 
 /// Sort key that orders `DAT2.ssf` before `DAT10.ssf` (numeric run aware).
@@ -1257,7 +1267,10 @@ pub fn live_swap(package: &Path, costumes: Option<&Path>, fighters: &[String], d
     let data = swf.parent().map(|p| p.join("data")).unwrap_or_default();
     let inv = ssf2_converter::ssf2_manifest::read(&swf, &data)?;
     let table = costumes.and_then(|c| Some(format!(";{}={}", c.file_name()?.to_str()?, c.display()))).unwrap_or_default();
-    let Some(slot) = fighters.iter().find_map(|f| inv.character.get(f.as_str()).map(|e| e.file_pub.clone())) else {
+    // (a package of no fighter, the game's shared data among them, goes in for the game's package of its own name)
+    let named = || package.file_name().and_then(|n| n.to_str()).and_then(|n| [&inv.misc, &inv.extra, &inv.modes, &inv.menu, &inv.stage, &inv.music].into_iter()
+        .flat_map(|m| m.values()).find(|e| e.file.eq_ignore_ascii_case(n)).map(|e| e.file_pub.clone()));
+    let Some(slot) = fighters.iter().find_map(|f| inv.character.get(f.as_str()).map(|e| e.file_pub.clone())).or_else(|| fighters.is_empty().then(named).flatten()) else {
         return Ok(format!("{}{table}", new_fighter(package, &swf, &data, dir)?));
     };
     if slot.contains('/') || slot.contains("..") { bail!("the game names {slot} as the fighter's file"); }
