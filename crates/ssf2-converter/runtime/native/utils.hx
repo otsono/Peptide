@@ -250,11 +250,12 @@ function colorFilters(t, o) {
 	colorFiltersOn.get().set(key, on);
 }
 
-// ---- declaredOf
+// ---- getMetadataSafely
 // what another object declares (`getItemStat`, `getEnemyStat`, `getProjectileStat` on it): its
-// stats' metadata, which holds its declaration (read by the stat's own name: `declaredOf(o).damage`).
-// a disposed object still reads its own; an object that declares nothing (a stock fighter) reads null
-function declaredOf(o) {
+// stats' metadata, which holds its declaration, read by the stat's own name
+// (`getMetadataSafely(o).damage`). a disposed object still reads its own; a missing object, or one
+// that declares nothing (a stock fighter), reads an empty one, so each of its stats reads null
+function getMetadataSafely(o) {
 	var d = o == null ? null : o.getGameObjectStatsMetadata();
 	return d == null ? {} : d;
 }
@@ -332,7 +333,7 @@ function boundsOf(a) {
 // fired or made under, and the fighter whose it is
 function exportedStats(o) {
 	if (o == null || o.exports == null) return null;
-	var name = o.exports.__itemName != null ? o.exports.__itemName : declaredOf(o).linkage_id;
+	var name = o.exports.__itemName != null ? o.exports.__itemName : getMetadataSafely(o).linkage_id;
 	return { linkage_id: name, name: o.exports.__shotName, nme: o.exports.__itemName, chr: o.getOwner() };
 }
 
@@ -2361,13 +2362,13 @@ function ejectFoes(c) {
 }
 
 // ---- costumeOfName
-//: needs declaredOf
+//: needs getMetadataSafely
 // a costume's colours by the fighter's name (`getCostumeData(name, team, costume)`): those the
 // fighter of that name in the match is drawn in, its costume shader's map as the source's palette
 // record (`colors`, `replacements`); none in the match, nothing
 function costumeOfName(name, ?team, ?costume) {
 	for (c in match.getCharacters()) {
-		if (c == null || declaredOf(c).statsName != name) continue;
+		if (c == null || getMetadataSafely(c).statsName != name) continue;
 		var sh = c.getCostumeShader();
 		var m = sh == null ? null : sh.paletteMap;
 		if (m == null) return null;
