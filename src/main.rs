@@ -116,6 +116,14 @@ fn main() -> anyhow::Result<()> {
 
     let args: Vec<String> = std::env::args().collect();
 
+    // a guard for a game this program started (platform::spawn_tied): nothing else runs in it
+    #[cfg(target_os = "macos")]
+    if args.get(1).map(String::as_str) == Some(platform::GUARD_ARG) {
+        let pid = |i: usize| args.get(i).and_then(|a| a.parse::<u32>().ok()).unwrap_or(0);
+        if pid(2) != 0 && pid(3) != 0 { platform::guard(pid(2), pid(3)); }
+        return Ok(());
+    }
+
     // Windows: the .exe is linked as a GUI app (no console on launch), so CLI
     // subcommands have no stdout/stderr until we re-attach to the terminal that
     // launched us. The graphical UI modes (no arg / `ui` / `gui`) want no
@@ -2504,7 +2512,9 @@ fn connect_edit(
         // (the game's own store of what it has loaded: a package dropped from it is read again by the next match that uses it)
         ("__Loaded", "pxf.io.ResourceManager"),
         // (the game's own switches for what it draws over a match: its collision boxes, by kind)
-        ("__Drawn", "pxf.core.plugins.DebugUIPlugin")]
+        ("__Drawn", "pxf.core.plugins.DebugUIPlugin"),
+        // (the framework's window and its events: a key handed to the window goes through the game's own controls)
+        ("__Window", "hxd.Window"), ("__Event", "hxd.Event"), ("__EventKind", "hxd.EventKind"), ("__Type", "Type")]
         .iter().map(|(name, class)| (name.to_string(), class.to_string())).collect();
     // the classes Peptide's own wrappers start from (injections/wrappers.rs)
     named_classes.extend(injections::wrappers::classes("fraymakers"));

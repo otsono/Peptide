@@ -29,10 +29,10 @@ pub struct Root {
 /// that reaches the same live object (the per-player character node in the live match, …).
 pub const ROOTS: &[Root] = &[
     Root { names: &["match"],                  ssf2: &["GC", "GET\tstageData"] },
-    Root { names: &["p0", "self"],             ssf2: &["GC", "GET\tstageData", "GET\tCharacters", "IDX\t0"] },
-    Root { names: &["p1"],                     ssf2: &["GC", "GET\tstageData", "GET\tCharacters", "IDX\t1"] },
-    Root { names: &["p2"],                     ssf2: &["GC", "GET\tstageData", "GET\tCharacters", "IDX\t2"] },
-    Root { names: &["p3"],                     ssf2: &["GC", "GET\tstageData", "GET\tCharacters", "IDX\t3"] },
+    Root { names: &["p0", "self"],             ssf2: &["GC", "GET\tstageData", "GET\tPlayers", "IDX\t0"] },
+    Root { names: &["p1"],                     ssf2: &["GC", "GET\tstageData", "GET\tPlayers", "IDX\t1"] },
+    Root { names: &["p2"],                     ssf2: &["GC", "GET\tstageData", "GET\tPlayers", "IDX\t2"] },
+    Root { names: &["p3"],                     ssf2: &["GC", "GET\tstageData", "GET\tPlayers", "IDX\t3"] },
     Root { names: &["gamecontroller", "gc"],   ssf2: &["GC"] },
     Root { names: &["resourcemanager", "rm"],  ssf2: &["RM"] },
     Root { names: &["menucontroller", "mc"],   ssf2: &["MC"] },
@@ -57,7 +57,7 @@ pub const MEMBER_ALIASES: &[(&str, &str)] = &[
 
 /// How a `commands.hsx` method call lowers to SSF2 reflection verbs.
 pub enum CallLowering {
-    /// A fixed verb sequence, ignoring args (e.g. `getCharacters()` → `GET Characters`).
+    /// A fixed verb sequence, ignoring args (e.g. `getCharacters()` → `GET Players`).
     Ops(&'static [&'static str]),
     /// The verbs, then an `IDX <n>` from the first numeric arg (e.g. `getCharacter(0)`).
     OpsThenIndex(&'static [&'static str]),
@@ -74,8 +74,8 @@ pub struct CallSpec {
 /// `characterCount()` has no SSF2 `LEN` verb but AVM2 arrays expose `.length`, so
 /// it lowers to `GET Characters` then `GET length`.
 pub const CALLS: &[CallSpec] = &[
-    CallSpec { names: &["getCharacters"],            lowering: CallLowering::Ops(&["GET\tCharacters"]) },
-    CallSpec { names: &["getCharacter", "getPlayer"], lowering: CallLowering::OpsThenIndex(&["GET\tCharacters"]) },
+    CallSpec { names: &["getCharacters"],            lowering: CallLowering::Ops(&["GET\tPlayers"]) },
+    CallSpec { names: &["getCharacter", "getPlayer"], lowering: CallLowering::OpsThenIndex(&["GET\tPlayers"]) },
     CallSpec { names: &["getStateName", "getState"],  lowering: CallLowering::Ops(&["GET\tState"]) },
     CallSpec { names: &["characterCount"],            lowering: CallLowering::Ops(&["GET\tCharacters", "GET\tlength"]) },
     // Read getters the debug macros (info/kill) call. FM spells these as methods

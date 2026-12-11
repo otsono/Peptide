@@ -104,7 +104,7 @@
           const cf=(d.clipFolders||{})[p], on=cf&&ED.sel&&ED.sel.kind==="clip"&&ED.sel.folder===p, pics=libPics(node.dirs[k]);
           h+="<button class='tv-node tv-folder"+(cf?" tv-clip":"")+(on?" on":"")+"' style='padding-left:"+(6+depth*14)+"px;' data-path=\""+esc(p)+"\" onclick='"+(cf?"clipFolderClick(this.dataset.path)":"trailFold(this.dataset.path)")+"'"+libClipTip(pics)+">"+TRAIL_ICONS[o?"down":"right"]+(cf||pics>1?TRAIL_ICONS.clip:"")+"<span class='nm'>"+trailEsc(k)+"</span></button>";
           if(o) h+=walk(node.dirs[k], p, depth+1); });
-        h+=node.files.slice(0, 300).map(f=>file(f, depth)).join("")+(node.files.length>300?"<div class='tv-sub' style='margin:2px 0 4px "+(22+depth*14)+"px;'>"+(node.files.length-300)+" more: use Find</div>":"");
+        h+=node.files.map(f=>file(f, depth)).join("");
         return h; };
       return { base:base.join("/")||"library", html:walk(root, base.join("/")||"library", 1) }; };
     let h="";
@@ -189,6 +189,7 @@
     if(/\.palettes$/i.test(f.path)){ TRAIL.docs[f.path]=f.text; const asked=PAL.asked===f.path; PAL.asked=null; if(PAL.pending){ const q=PAL.pending; PAL.pending=null; palPreview(q.guid, q.url); return; } if(asked){ palDraw(); return; } palOpen(f.path); return; }
     const mine=Object.keys((d.run||{}).paths||{}).find(id=>d.run.paths[id]===f.path);
     TRAIL.docs[f.path]=f.text; TRAIL.code=mine?"obj:"+mine:"file:"+f.path; if(!TRAIL.codeOn) trailToggleCode(); else trailCodeFill();
+    ED.sel={ kind:"file", file:{ path:f.path } }; trailVars();
   };
   // an entity's own properties, as its file has them: which palette collection it uses and which of that collection's
   // maps it wears. the collection is edited as the palette file it is
@@ -547,6 +548,7 @@
     if(out===(TRAIL.docs[path]||"")) delete TRAIL.edits["file:"+path]; else TRAIL.edits["file:"+path]=out; palRetint(); trailSaveShow(); peerSoon();
   }
   function edFileProps(){
+    if(!ED.sel.file.url) return edTextProps();
     const f=ED.sel.file, name=f.path.split("/").pop(), esc=t=>trailEsc(t).replace(/"/g,"&quot;"), sound=f.url.indexOf("data:audio")===0, v=TRAIL.view;
     const row=(k, val)=>"<tr><td class='k'>"+k+"</td><td class='v' style='font-variant-numeric:tabular-nums'>"+val+"</td></tr>";
     const size=f.size>=1048576?(f.size/1048576).toFixed(1)+" MB":Math.max(1, Math.round(f.size/1024))+" KB";
@@ -558,6 +560,17 @@
       if(l) h+="<div class='tv-row' style='margin:10px 0;'><button class='inj-act primary' onclick=\"edPictureUse('"+esc(l.id)+"')\">Use on "+trailEsc(l.name||"the picture layer")+"</button></div>";
       if(!sound&&f.guid&&((TRAIL.data||{}).palettes||[]).length) h+="<div class='tv-row' style='margin:0 0 10px;'><button class='inj-act' onclick='palPreview(ED.picFile.guid, ED.picFile.url)'>Use as palette preview</button></div>"; }
     $("trail-vars").innerHTML=h; $("trail-info").style.display="none"; $("trail-ins-title").textContent=sound?"Sound":"Picture";
+  }
+
+  // a text file of the library: the manifest and the project file are the project's settings; any other shows what it is
+  function edTextProps(){
+    const d=TRAIL.data, path=ED.sel.file.path; if(path===PROJ_MANIFEST||path===d.projectFile) return edProjectProps();
+    const name=path.split("/").pop(), k="file:"+path, text=TRAIL.edits[k]!==undefined?TRAIL.edits[k]:(TRAIL.docs[path]||""), ext=(name.match(/\.([^.]+)$/)||["", ""])[1];
+    const bytes=new Blob([text]).size, size=bytes>=1048576?(bytes/1048576).toFixed(1)+" MB":bytes>=1024?Math.round(bytes/1024)+" KB":bytes+" B";
+    const row=(k, val)=>"<tr><td class='k'>"+k+"</td><td class='v' style='font-variant-numeric:tabular-nums'>"+val+"</td></tr>";
+    $("trail-vars").innerHTML="<div class='tv-h'>"+trailEsc(name)+"</div><div class='tv-sub'>"+trailEsc(path.split("/").slice(0, -1).join("/"))+"</div><table class='tv-vars'>"
+      +(ext?row("Type", trailEsc(ext.toUpperCase())):"")+row("Lines", text?text.split("\n").length:0)+row("File", size)+(TRAIL.edits[k]!==undefined?row("Changes", "Unsaved"):"")+"</table>";
+    $("trail-info").style.display="none"; $("trail-ins-title").textContent="File";
   }
 
   // ── LIBRARY FILES ONTO THE TIMELINE. pictures become a new picture layer, a keyframe each, every one shown for the same number
@@ -1692,10 +1705,13 @@
   }
   // THE FIGHTER PLAYED BY HAND. a click on the game takes the keyboard and the controller for it (nothing else in the
   // app hears them) until a click anywhere else, or Escape; the move's loop stands aside until its button is pressed again
+  // (a key goes to the game's own keyboard as it is pressed and let go, so the game's controls and the player's bindings
+  // in it decide what it does; a controller is read here, as the same controls)
   const LIVE={ focus:false, keys:{}, pad:0, sent:0 };
-  const LIVE_MAP={ ArrowUp:1, KeyW:1, ArrowDown:2, KeyS:2, ArrowLeft:4, KeyA:4, ArrowRight:8, KeyD:8, KeyJ:0x10, KeyZ:0x10, KeyK:0x20, KeyX:0x20, KeyH:0x40, KeyV:0x40, Space:0x80, KeyI:0x80, KeyL:0x100, KeyC:0x100, KeyU:0x400, KeyG:0x400, KeyT:0x800, ShiftLeft:0x20000 };
-  const LIVE_KEYS=[["move", ["arrows", "W A S D"], "stick, d-pad"], ["attack", ["J", "Z"], "A"], ["special", ["K", "X"], "B"], ["jump", ["space", "I"], "X, Y"], ["shield", ["L", "C"], "triggers"], ["grab", ["U", "G"], "RB"], ["strong", ["H", "V"], "LB"], ["dash", ["shift"], ""], ["taunt", ["T"], ""], ["let go", ["esc"], ""]];
-  function liveHeld(){ let m=LIVE.pad; Object.keys(LIVE.keys).forEach(k=>{ m|=LIVE_MAP[k]||0; }); return m; }
+  const LIVE_KEYS=[["keyboard", ["Game Controls"], ""], ["move", [], "stick, d-pad"], ["attack", [], "A"], ["special", [], "B"], ["jump", [], "X, Y"], ["shield", [], "triggers"], ["grab", [], "RB"], ["strong", [], "LB"], ["let go", ["esc"], ""]];
+  function liveHeld(){ return LIVE.pad; }
+  function liveKey(code, down){ const k=LIVE.keys[code]; if(!k) return; ipcSend("@@trail:live-key:"+(down?1:0)+":"+k.k+":"+k.l); }
+  function liveKeysUp(){ Object.keys(LIVE.keys).forEach(c=>liveKey(c, false)); LIVE.keys={}; }
   function liveSend(){ const m=LIVE.focus?liveHeld():0; if(m===LIVE.sent) return; LIVE.sent=m; ipcSend("@@trail:live-hold:"+m); }
   function livePad(){               // the first controller's sticks and buttons, as the same controls
     let m=0; const pads=navigator.getGamepads?navigator.getGamepads():[]; for(let i=0;i<pads.length;i++){ const p=pads[i]; if(!p||!p.connected) continue; const b=n=>!!(p.buttons[n]&&p.buttons[n].pressed), ax=n=>p.axes[n]||0;
@@ -1705,7 +1721,7 @@
   }
   function livePadLoop(){ if(!LIVE.focus) return; LIVE.pad=livePad(); liveSend(); requestAnimationFrame(livePadLoop); }
   function liveFocus(on){
-    on=!!on&&!!TRAIL.liveOn&&TRAIL.liveState==="ready"; if(on===LIVE.focus) return; LIVE.focus=on; LIVE.keys={}; LIVE.pad=0;
+    on=!!on&&!!TRAIL.liveOn&&TRAIL.liveState==="ready"; if(on===LIVE.focus) return; liveKeysUp(); LIVE.focus=on; LIVE.pad=0;
     const st=$("trail-live-strip"); if(st) st.parentNode.classList.toggle("focus", on);
     if(on){ if(document.activeElement&&document.activeElement.blur) document.activeElement.blur(); if(!TRAIL.livePlay){ TRAIL.livePlay=true; ipcSend("@@trail:live-play:1"); liveStrip(); } requestAnimationFrame(livePadLoop); }
     liveSend();
@@ -1738,9 +1754,9 @@
   // (a project of no fighter has no move to loop: its match is only played by hand)
   window.onTrailHand=function(){ TRAIL.liveHandOnly=true; TRAIL.livePlay=true; liveStrip(); };
   function liveLoop(){ if(TRAIL.liveHandOnly) return; TRAIL.livePlay=!TRAIL.livePlay; if(!TRAIL.livePlay) liveFocus(false); ipcSend("@@trail:live-play:"+(TRAIL.livePlay?1:0)); liveStrip(); }
-  document.addEventListener("pointerdown", e=>{ if(!TRAIL.liveOn){ return; } if(e.target===$("trail-stage")&&e.button===0){ e.stopPropagation(); e.preventDefault(); liveFocus(true); } else if(LIVE.focus) liveFocus(false); }, true);
-  window.addEventListener("keydown", e=>{ if(!LIVE.focus) return; e.preventDefault(); e.stopImmediatePropagation(); if(e.code==="Escape"){ liveFocus(false); return; } if(LIVE_MAP[e.code]){ LIVE.keys[e.code]=1; liveSend(); } }, true);
-  window.addEventListener("keyup", e=>{ if(!LIVE.focus) return; e.preventDefault(); e.stopImmediatePropagation(); delete LIVE.keys[e.code]; liveSend(); }, true);
+  document.addEventListener("pointerdown", e=>{ if(!TRAIL.liveOn){ return; } if(e.target===$("trail-stage")&&e.button===0){ e.stopPropagation(); e.preventDefault(); liveFocus(true); } else if(LIVE.focus&&!(e.target.closest&&e.target.closest("#trail-live-strip, #trail-stage .tv-corner"))) liveFocus(false); }, true);
+  window.addEventListener("keydown", e=>{ if(!LIVE.focus) return; e.preventDefault(); e.stopImmediatePropagation(); if(e.code==="Escape"){ liveFocus(false); return; } if(e.repeat||LIVE.keys[e.code]||!e.keyCode) return; LIVE.keys[e.code]={ k:e.keyCode, l:e.location }; liveKey(e.code, true); }, true);
+  window.addEventListener("keyup", e=>{ if(!LIVE.focus) return; e.preventDefault(); e.stopImmediatePropagation(); liveKey(e.code, false); delete LIVE.keys[e.code]; }, true);
   window.addEventListener("blur", ()=>liveFocus(false));
   function liveRec(){
     if(TRAIL.liveGame==="ssf2") return;      // (SSF2 cannot put a match back: there is nothing to roll back)
