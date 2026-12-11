@@ -32,6 +32,26 @@ fn picture_from(path: &str, id: u16) {
     if let Ok(mut s) = PICTURES.lock() { if let Some(m) = s.as_mut() { m.insert(path.to_string(), id); } }
 }
 
+/// while recording: each picture file drawn from one of the package's shapes (its path within the
+/// project), that shape's id, and where in the shape the picture's top-left corner is, in pixels
+static SHAPES: std::sync::Mutex<Option<BTreeMap<String, (u16, (f64, f64))>>> = std::sync::Mutex::new(None);
+
+/// recording which package shape each picture file was drawn from, until dropped
+pub struct ShapesGuard;
+impl Drop for ShapesGuard {
+    fn drop(&mut self) { if let Ok(mut s) = SHAPES.lock() { *s = None; } }
+}
+pub fn record_shapes() -> ShapesGuard {
+    if let Ok(mut s) = SHAPES.lock() { *s = Some(BTreeMap::new()); }
+    ShapesGuard
+}
+pub fn take_shapes() -> BTreeMap<String, (u16, (f64, f64))> {
+    SHAPES.lock().ok().and_then(|mut s| s.as_mut().map(std::mem::take)).unwrap_or_default()
+}
+fn shape_from(path: &str, id: u16, origin: (f64, f64)) {
+    if let Ok(mut s) = SHAPES.lock() { if let Some(m) = s.as_mut() { m.insert(path.to_string(), (id, origin)); } }
+}
+
 #[derive(Debug, Clone)]
 pub struct ExtractedImage {
     pub bitmap_id: u16,
@@ -593,6 +613,7 @@ pub fn extract_images_from_swf_only(
                     });
                     shape_to_bitmap.insert(shape.id, shape.id);
                     shape_pivot.insert(shape.id, r.origin_px);
+                    shape_from(&format!("library/sprites/{}", filename), shape.id, r.origin_px);
                     vec_count += 1;
                 }
             }

@@ -209,6 +209,8 @@
   function projSet(key, value){ projChange(TRAIL.data.projectFile, v=>{ v[key]=value; }); }
   function projFolder(i, path){ projChange(TRAIL.data.projectFile, v=>{ const a=v.publishFolders=v.publishFolders||[]; if(path===null) a.splice(i, 1); else if(i>=a.length){ let n=0; while(a.some(x=>x.id==="folder"+n)) n++; a.push({ id:"folder"+n, path:path }); } else a[i].path=path; }); }
   function projManifest(fn){ projChange(PROJ_MANIFEST, fn); }
+  // what the project is tested with in the game (peptide.json's test): a fighter for a project of none, and a stage
+  function projTest(key, value){ projChange("peptide.json", v=>{ const t=v.test=v.test||{}; if(value) t[key]=value; else delete t[key]; if(!Object.keys(t).length) delete v.test; }); }
   function projContent(i, key, value){ projManifest(v=>{ const c=(v.content||[])[i]; if(!c) return false; if(value===""&&key!=="id"&&key!=="type") delete c[key]; else c[key]=value; }); }
   function projContentAdd(){ appPrompt("New Content", "", "Add", id=>projManifest(v=>{ if((v.content=v.content||[]).some(c=>c.id===id)) return false; v.content.push({ id:id, type:"customApiObject" }); })); }
   function projContentDrop(i){ projManifest(v=>{ if(!(v.content||[])[i]) return false; v.content.splice(i, 1); }); }
@@ -220,6 +222,9 @@
         +row("snap to pixel", "<select onchange=\"projSet('snapToPixel', this.value==='yes')\"><option"+(P.snapToPixel?" selected":"")+">yes</option><option"+(P.snapToPixel?"":" selected")+">no</option></select>")+"</table>";
       h+="<div class='l-label'>Publish folders</div><table class='tv-vars'>"+(P.publishFolders||[]).map((f, i)=>"<tr class='own'><td class='v'><input value=\""+esc(f.path)+"\" onchange='projFolder("+i+", this.value)'></td><td style='width:26px'><button class='tv-ic' title='Remove' onclick='projFolder("+i+", null)'>"+PAL_ICONS.del+"</button></td></tr>").join("")
         +"</table><div class='tv-row' style='margin:4px 0 0;'><button class='tv-ic' title='Add a publish folder' onclick=\"appPrompt('Publish folder', './build', 'Add', p=>projFolder(1e9, p))\">"+PAL_ICONS.add+"</button></div>"; }
+    const T=(projNow("peptide.json")||{}).test||{};
+    h+="<div class='l-label'>Testing</div><table class='tv-vars'>"+row("fighter", "<input value=\""+esc(T.fighter)+"\" placeholder='Default' spellcheck='false' onchange=\"projTest('fighter', this.value.trim())\">")
+      +row("stage", "<input value=\""+esc(T.stage)+"\" placeholder='Default' spellcheck='false' onchange=\"projTest('stage', this.value.trim())\">")+"</table>";
     if(M){ const ids=Object.keys(d.scriptIds||{}).sort(), pals=(d.palettes||[]).map(p=>p.id).filter(Boolean), types=["character","characterAi","projectile","assist","customApiObject","customGameObject","stage","music","matchRules"];
       h+="<div class='l-label'>Package</div><table class='tv-vars'>"+row("resource id", "<input value=\""+esc(M.resourceId)+"\" onchange=\"projManifest(v=>{ v.resourceId=this.value.trim(); })\">")+"</table>";
       (M.content||[]).forEach((c, i)=>{ const ty=types.indexOf(c.type)<0&&c.type?types.concat([c.type]):types, pick=(key, list)=>"<select onchange=\"projContent("+i+",'"+key+"',this.value)\"><option value=''></option>"+(list.indexOf(c[key])<0&&c[key]?list.concat([c[key]]):list).map(x=>"<option"+(x===c[key]?" selected":"")+">"+trailEsc(x)+"</option>").join("")+"</select>";
@@ -785,7 +790,7 @@
   function edAnimKeep(stem, name){ const d=TRAIL.data; if(!d||!stem||!name) return; const k=d.path+"|"+stem; if(edAnimKeep.was===k+"|"+name) return; edAnimKeep.was=k+"|"+name; const m=edAnimsKept(); m[k]=name; prefSet("peptide.editor.lastAnim", JSON.stringify(m)); }
   function edOpenLast(stem){
     const d=TRAIL.data, e=d&&(d.entities||[]).find(x=>x.file===stem), list=(e&&e.animations)||[]; if(!list.length) return false;
-    const last=edAnimsKept()[d.path+"|"+stem]; TRAIL.originWant=true; TRAIL.panX=TRAIL.panY=0; zoomSet("stage", 100); edOpenAnim(stem, list.indexOf(last)>=0?last:list[0]); return true;
+    const last=edAnimsKept()[d.path+"|"+stem]; TRAIL.originWant=true; TRAIL.stageFresh=true; TRAIL.panX=TRAIL.panY=0; zoomSet("stage", 100); edOpenAnim(stem, list.indexOf(last)>=0?last:list[0]); return true;
   }
   function edOpenAnim(stem, name){
     if(dkCompactMode()){ PH.view="edit"; if(DKC.detent==="full") DKC.detent="half"; requestAnimationFrame(()=>dkLay()); }      // (a phone: the animation picked from the list opens, the timeline down to half)
@@ -1307,7 +1312,7 @@
       d.move.frames.forEach(fr=>(fr||[]).forEach(i=>{ const sy=d.move.syms[i], im=imgs[sy.img]; if(!im||!im.width) return; const r=sy.rot*Math.PI/180, w=im.width*sy.sx, h=im.height*sy.sy;
         [[0,0],[w,0],[w,h],[0,h]].forEach(q=>grow(sy.x+q[0]*Math.cos(r)-q[1]*Math.sin(r), sy.y+q[0]*Math.sin(r)+q[1]*Math.cos(r))); }));
       const tinted={}; tinted[baseIdx]=imgs;
-      done(b.x0<b.x1?{ name:d.name, move:d.move, imgs:imgs, rawImgs:rawImgs, tinted:tinted, costumes:costumes, cur:baseIdx, b:b, bgs:d.bgs||null, stats:d.stats||"" }:null);
+      done(b.x0<b.x1?{ name:d.name, move:d.move, imgs:imgs, rawImgs:rawImgs, tinted:tinted, costumes:costumes, cur:baseIdx, base:baseIdx, spots:{}, b:b, bgs:d.bgs||null, stats:d.stats||"" }:null);
     };
     ids.forEach(id=>{ const im=new Image(); im.onload=()=>{ rawImgs[id]=im; imgs[id]=spriteTint(im, swap); if(--left===0) finish(); }; im.onerror=()=>{ if(--left===0) finish(); }; im.src=d.images[id]; });
   };
@@ -1381,9 +1386,11 @@
     r.style.setProperty("--tint-a", "rgb("+c[0].join(",")+")"); r.style.setProperty("--tint-b", "rgb("+c[1].join(",")+")");      // (the backdrop takes them; the glass keeps its own colour)
   }
   function spriteStop(cv){ if(cv&&cv._sp){ cancelAnimationFrame(cv._sp); cv._sp=0; } }
+  // (a costume's colours, read off its pictures once)
+  function spriteCols(sp){ sp.spots=sp.spots||{}; if(!(sp.cur in sp.spots)) sp.spots[sp.cur]=tintColours(sp); return sp.spots[sp.cur]; }
   function cardSpot(card, sp){
     const art=card&&card.querySelector(".art"); if(!art||!sp) return;
-    const cols=tintColours(sp);
+    const cols=spriteCols(sp);
     if(cols&&cols[0]) art.style.setProperty("--card-spot", "rgba("+cols[0].join(",")+",0.22)");
     else art.style.removeProperty("--card-spot");
   }
@@ -1394,17 +1401,19 @@
       if(!sp.tinted[idx]){ const swap=spriteSwap(sp.costumes[idx].wears), next={}; Object.keys(sp.rawImgs||{}).forEach(id=>{ next[id]=spriteTint(sp.rawImgs[id], swap); }); sp.tinted[idx]=next; }      // (each costume tinted once)
       sp.imgs=sp.tinted[idx];
       cardSpot(card, sp);
-      TINT.path=path; TINT.cols=tintColours(sp); tintApply();
+      TINT.path=path; TINT.cols=spriteCols(sp); tintApply();
       cardCostumes(card, sp);
-      cardLive(card, true);
+      card.dataset.keep="1"; cardLive(card, true);      // (the card's still picture wears the base costume, so a picked one stays playing)
     });
   }
   function cardCostumes(card, sp){
     const art=card&&card.querySelector(".art"); if(!art||!sp||!sp.costumes||sp.costumes.length<2) return;
     let box=art.querySelector(".home-dots");
+    if(box&&box.dataset.cur===String(sp.cur)) return;
     if(!box){ box=document.createElement("span"); box.className="home-dots"; art.appendChild(box); }
+    box.dataset.cur=String(sp.cur);
     const esc=t=>trailEsc(t).replace(/"/g, "&quot;");
-    box.innerHTML=sp.costumes.slice(0, 8).map((c, i)=>"<span class='home-dot"+(i===sp.cur?" on":"")+"' role='button' tabindex='0' title=\""+esc(c.name||"Alt "+(i+1))+"\" style='background:"+esc(c.swatch||"#888")+"' data-i='"+i+"'></span>").join("");
+    box.innerHTML=sp.costumes.map((c, i)=>"<span class='home-dot"+(i===sp.cur?" on":"")+"' role='button' tabindex='0' title=\""+esc(c.name||"Alt "+(i+1))+"\" style='background:"+esc(c.swatch||"#888")+"' data-i='"+i+"'></span>").join("");
     box.querySelectorAll(".home-dot").forEach(dot=>{
       const pick=ev=>{ ev.stopPropagation(); ev.preventDefault(); cardPickCostume(card, card.dataset.path, +dot.dataset.i); };
       dot.onclick=pick;
@@ -1423,7 +1432,7 @@
     if(card.dataset.kind==="stage"){ spriteGet(card.dataset.path, sp=>{ if(sp&&cv.isConnected) spritePlay(cv, sp, true); }); return; }
     spriteStop(cv); art.classList.remove("alive"); cv.remove(); }
   function homeScenes(root){ (root||document).querySelectorAll(".home-card[data-kind=stage]").forEach(c=>{ if(!c.dataset.keep) cardLive(c, true, true); }); }
-  function homeCostumes(root){ (root||document).querySelectorAll(".home-cards:not(.small) .home-card:not([data-kind=stage])").forEach(c=>{ spriteGet(c.dataset.path, sp=>{ if(sp&&c.isConnected){ cardSpot(c, sp); cardCostumes(c, sp); } }); }); }
+  function homeCostumes(root){ (root||document).querySelectorAll(".home-cards:not(.small) .home-card:not([data-kind=stage])").forEach(c=>{ spriteGet(c.dataset.path, sp=>{ if(sp&&c.isConnected){ cardSpot(c, sp); cardCostumes(c, sp); if(sp.cur!==sp.base){ c.dataset.keep="1"; cardLive(c, true); } } }); }); }
   document.addEventListener("pointerover", e=>{ const c=e.target.closest&&e.target.closest(".home-card"); if(c&&!c.contains(e.relatedTarget)) cardLive(c, false); });
   document.addEventListener("pointerout", e=>{ const c=e.target.closest&&e.target.closest(".home-card"); if(c&&!c.contains(e.relatedTarget)) cardRest(c); });
   function homeArt(root){             // each card's picture at a size that suits it: one row of art fills the card's height, a taller sheet shows its first row larger
@@ -1586,7 +1595,7 @@
     trailSegs(); trailStage();
   }
   function trailSegs(){ const on=(id, v)=>{ const el=$(id); if(el) el.classList.toggle("on", !!v); }; on("trail-src-live", TRAIL.liveOn); on("trail-src-draft", !TRAIL.liveOn); liveStrip(); }
-  function trailLiveGo(){ const d=TRAIL.data, now=trailNow(); if(!d||!now||!now.move) return; TRAIL.liveMove=now.name; TRAIL.liveRec=0; TRAIL.liveRoll=null; liveStrip(); trailStatus("starting…"); TRAIL.livePlay=false; liveFocus(false); liveOptSend(); ipcSend("@@trail:live-play:0"); ipcSend("@@trail:live-start:"+JSON.stringify({ project:d.path, move:now.name })); gameViewSync(); }
+  function trailLiveGo(){ const d=TRAIL.data, now=trailNow(); if(!d||!now||!now.move) return; TRAIL.liveMove=now.name; TRAIL.liveRec=0; TRAIL.liveRoll=null; liveStrip(); trailStatus("starting…"); TRAIL.livePlay=false; TRAIL.liveHandOnly=false; liveFocus(false); liveOptSend(); ipcSend("@@trail:live-play:0"); ipcSend("@@trail:live-start:"+JSON.stringify({ project:d.path, move:now.name })); gameViewSync(); }
   window.onTrailLive=function(ok, msg){ if(ok){ trailStatus(""); if(!GAMEVIEW.mac&&TRAIL.liveOn){ GAMEVIEW.sent=null; gameViewSync(); }      // (the game's window is up now: it is put on the stage)
     if(TRAIL.retuned){ TRAIL.retuned=false; liveUpdated(); } return; } TRAIL.retuned=false; trailFail("error: "+msg); TRAIL.liveOn=false; TRAIL.liveMove=null; TRAIL.liveRec=0; trailSegs(); gameViewSync(); };
   // the game has the saved values: a ring runs out across the game and a capsule says so
@@ -1660,7 +1669,9 @@
     const ev=/^e(@|\s)/.test(r.ask), out=(r.out||[]).filter(l=>!/^(I:OK|U:OK)/.test(l)&&(ev||!/^E:/.test(l))&&l.trim()), text=out.join("\n"), at=text.indexOf("HITS:");
     if(/^hits\b/.test(r.ask)){ liveHitsDone(); const h=at>=0?hitsParse(text.slice(at)):null; if(h){ liveHitsShow(h); return; } }
     liveConAdd(/(^|\n)(E:ERR|ERR:|SCRIPTERR)/.test(text)?"err":"game", text.replace(/^E:/gm, "")||"No answer"); };
-  function liveLoop(){ TRAIL.livePlay=!TRAIL.livePlay; if(!TRAIL.livePlay) liveFocus(false); ipcSend("@@trail:live-play:"+(TRAIL.livePlay?1:0)); liveStrip(); }
+  // (a project of no fighter has no move to loop: its match is only played by hand)
+  window.onTrailHand=function(){ TRAIL.liveHandOnly=true; TRAIL.livePlay=true; liveStrip(); };
+  function liveLoop(){ if(TRAIL.liveHandOnly) return; TRAIL.livePlay=!TRAIL.livePlay; if(!TRAIL.livePlay) liveFocus(false); ipcSend("@@trail:live-play:"+(TRAIL.livePlay?1:0)); liveStrip(); }
   document.addEventListener("pointerdown", e=>{ if(!TRAIL.liveOn){ return; } if(e.target===$("trail-stage")&&e.button===0){ e.stopPropagation(); e.preventDefault(); liveFocus(true); } else if(LIVE.focus) liveFocus(false); }, true);
   window.addEventListener("keydown", e=>{ if(!LIVE.focus) return; e.preventDefault(); e.stopImmediatePropagation(); if(e.code==="Escape"){ liveFocus(false); return; } if(LIVE_MAP[e.code]){ LIVE.keys[e.code]=1; liveSend(); } }, true);
   window.addEventListener("keyup", e=>{ if(!LIVE.focus) return; e.preventDefault(); e.stopImmediatePropagation(); delete LIVE.keys[e.code]; liveSend(); }, true);
@@ -1676,7 +1687,7 @@
   function liveStrip(){
     liveConSync();
     const s=$("trail-live-strip"); if(!s) return; s.parentNode.classList.toggle("live", !!TRAIL.liveOn); s.parentNode.classList.toggle("under", !!TRAIL.liveOn&&GAMEVIEW.mac); if(!TRAIL.liveOn){ trayNear(); return; }
-    const o=liveOpts(); $("live-hud").classList.toggle("on", o.hud); $("live-boxes").classList.toggle("on", o.boxes); $("live-loop").classList.toggle("on", !TRAIL.livePlay); s.classList.toggle("ssf2", TRAIL.liveGame==="ssf2");
+    const o=liveOpts(); $("live-hud").classList.toggle("on", o.hud); $("live-boxes").classList.toggle("on", o.boxes); $("live-loop").classList.toggle("on", !TRAIL.livePlay); $("live-loop").disabled=!!TRAIL.liveHandOnly; s.classList.toggle("ssf2", TRAIL.liveGame==="ssf2");
     const b=$("live-rec"), on=TRAIL.liveRec||0; b.classList.toggle("rec", on>0); b.classList.toggle("wait", on===1&&!TRAIL.liveRoll);
     b.title=TRAIL.liveGame==="ssf2"?"SSF2 cannot roll a match back":on?"Stop rolling back":"Record, rolling the game back as it goes, until stopped"; b.disabled=TRAIL.liveGame==="ssf2";
     b.innerHTML=on?'<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="1.5" fill="currentColor" stroke="none"/></svg>':'<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="5.5" fill="#c0392b" stroke="none"/></svg>';
