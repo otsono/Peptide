@@ -8,9 +8,11 @@ use std::path::PathBuf;
 use tao::event_loop::EventLoopProxy;
 
 /// Backdrop color matching `crate::game_view::backdrop` `(38, 38, 36)` in RGB.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 const BACKDROP: [u8; 4] = [38, 38, 36, 255];
 
 /// Composite optional `game_view` crop underneath a premultiplied-alpha webview RGBA frame.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) fn composite_frame(
     w: usize,
     h: usize,
