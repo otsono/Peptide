@@ -5478,13 +5478,22 @@ impl<'o, 'a> Writer<'o, 'a> {
                 let (n, _) = self.expr(frames)?;
                 let (t, _) = self.expr(repeat)?;
                 let h = match f { Expr::Member(x, g) if matches!(**x, Expr::This) && self.record.is_some() && self.method(g).is_some() => self.expr(f)?.0, _ => self.handler(f)? };
-                return Ok((format!("{who}.addTimer(Std.int(2 * Math.max(1, {})), ({t} <= 0 ? -1 : {t}), {h}, {{ persistent: true }})", paren(&n)), Ty::Num));
+                // (kept with the id it gave and the name of the function it runs, by which its code
+                // takes it off: `otherTimers`)
+                let key = match f { Expr::Member(x, g) if matches!(**x, Expr::This) => g.clone(), Expr::Name(g) => g.clone(), _ => h.clone() };
+                let kept = self.util("otherTimers")?;
+                return Ok((format!("{{ var o = {who}; if (o != null) {kept}.set({kept}.get().concat([{{ o: o, k: {}, id: o.addTimer(Std.int(2 * Math.max(1, {})), ({t} <= 0 ? -1 : {t}), {h}, {{ persistent: true }}) }}])); }}", quote(&key), paren(&n)), Ty::Any));
             }
-            // (one of another object's taken off by the function it runs: this engine takes a timer off
-            // by the id it gave when it was added, which that object's code kept, not this one's)
-            ("removeTimer", [_]) if !mine && !who.starts_with("planePart(") => {
-                self.gaps.insert("takes another object's timer off by its function".into());
-                return Ok(("null".into(), Ty::Any));
+            // (one of another object's, taken off by the function it runs: by the id kept with that
+            // function's name as it was added)
+            ("removeTimer", [f]) if !mine && !who.starts_with("planePart(") => {
+                let key = match f {
+                    Expr::Member(x, g) if matches!(**x, Expr::This) => g.clone(),
+                    Expr::Name(g) => g.clone(),
+                    _ => self.handler(f)?,
+                };
+                let kept = self.util("otherTimers")?;
+                return Ok((format!("{{ var o = {who}; var k = {}; for (t in {kept}.get()) if (t.o == o && t.k == k) {{ if (!o.isDisposed()) o.removeTimer(t.id); {kept}.set({kept}.get().filter(function(x) {{ return x != t; }})); }} }}", quote(&key)), Ty::Any));
             }
             // (fired through its owner's call: from the owner, the same way, as the source's runs it)
             // (one made again from a record its stats were exported to)
