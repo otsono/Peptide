@@ -153,6 +153,8 @@ const HOST_TO_SSF2_BITS: &[(u32, u32)] = &[
     // comparing a roll against a walk.
     (0x100, 1 << 1), // shield → DEFEND
     (0x800, 1 << 2), // taunt  → TAUNT
+    // strong: SSF2 has no such button and smashes on a direction pressed with attack
+    (0x400000, 1 << 5), // strong → BUTTON2 (SSF2's A)
 ];
 
 // SSF2 has no dash BUTTON: it dashes on a double-tap of the direction, where Fraymakers has a
@@ -161,7 +163,7 @@ const HOST_TO_SSF2_BITS: &[(u32, u32)] = &[
 
 /// Translate a host control mask ([`crate::interpreter::controls_mask`] output) to
 /// the SSF2 `ControlsObject.controls` bitmask the engine-side input applicator
-/// writes each frame. Unknown high bits are dropped (only the 8 mapped controls
+/// writes each frame. Unknown high bits are dropped (only the mapped controls
 /// cross the seam).
 pub fn fm_mask_to_ssf2(mask: u32) -> u32 {
     HOST_TO_SSF2_BITS.iter().fold(0, |acc, (host, ssf2)| {
