@@ -1980,6 +1980,11 @@ function standings(win) {
 	return out;
 }
 
+// ---- otherTimers
+// the timers this object put on other objects: each object, the id it gave and the name of the
+// function it runs, as its code takes one off by that function where this engine takes one off by id
+var otherTimers = self.makeObject([]);
+
 // ---- screenClip
 //: needs clipRecord clipRun clipAdd
 // the HUD's layers (`getHUDBackgroundMC`, `getHUDForegroundMC`): the screen, its middle the
