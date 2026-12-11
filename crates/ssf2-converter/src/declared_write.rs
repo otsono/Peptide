@@ -548,6 +548,43 @@ pub fn run_after(first: &crate::abc_codec::MethodBody, then: &crate::abc_codec::
     })
 }
 
+/// the package's SWF with one text its code states given anew: the one push of `was` that `read`
+/// (reading the package the way an import does) gets the text from now pushes `now`. which push that
+/// is is found as numbers are: every push of `was` is given a tag of its own and the package read
+/// again. none when what `read` finds is no one push of the code (worked out, or not there).
+pub fn write_text(swf: &[u8], was: &str, now: &str, read: impl Fn(&[u8]) -> Option<String>) -> anyhow::Result<Option<Vec<u8>>> {
+    const OP_PUSHSTRING: u8 = 0x2C;
+    let mut sites: Vec<(usize, usize, usize)> = Vec::new();
+    let pushes = |abc: &crate::abc_codec::Abc, k: u32| -> Vec<(usize, usize)> {
+        abc.bodies.iter().enumerate().flat_map(|(b, body)| instructions(&body.code).into_iter().filter(move |(at, _)| {
+            let mut p = at + 1;
+            body.code[*at] == OP_PUSHSTRING && disasm::u30(&body.code, &mut p) == k
+        }).map(move |(at, _)| (b, at))).collect()
+    };
+    let swap = |abc: &mut crate::abc_codec::Abc, body: usize, at: usize, text: &str| {
+        let mut op = vec![OP_PUSHSTRING];
+        write_u30(&mut op, abc.intern_string(text));
+        let b = &mut abc.bodies[body];
+        b.code = rewrite(&b.code, &mut b.exceptions, &BTreeMap::from([(at, op)]));
+    };
+    let tagged = crate::abc_inject::patch_bytes_with(swf, |blocks| {
+        for bi in 0..blocks.len() {
+            let Some(k) = blocks.block(bi).strings_raw.iter().position(|s| s == was.as_bytes()) else { continue };
+            let found = pushes(blocks.block(bi), k as u32 + 1);
+            // (later pushes first, so each address still names its instruction)
+            for (body, at) in found.into_iter().rev() {
+                swap(blocks.block_mut(bi), body, at, &format!("\u{1}peptide{}", sites.len()));
+                sites.push((bi, body, at));
+            }
+        }
+        Ok(())
+    })?;
+    if sites.is_empty() { return Ok(None) }
+    let Some((bi, body, at)) = read(&tagged).and_then(|t| t.strip_prefix("\u{1}peptide")?.parse::<usize>().ok()).and_then(|n| sites.get(n).copied()) else { return Ok(None) };
+    let out = crate::abc_inject::patch_bytes_with(swf, |blocks| { swap(blocks.block_mut(bi), body, at, now); Ok(()) })?;
+    Ok(Some(out))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

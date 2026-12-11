@@ -5363,15 +5363,18 @@ pub fn emit_music(input: &Path, out: &Path) -> Result<Option<(PathBuf, PathBuf)>
     let lib = dir.join("library");
     let audio = lib.join("audio");
     std::fs::create_dir_all(&audio)?;
-    crate::sound_extractor::convert_to_ogg(&t.sound, &audio.join(format!("{id}.ogg")))?;
-    write_json(&audio.join(format!("{id}.ogg.meta")), &json!({
-        "export": true, "guid": det_uuid(&format!("music::{id}")), "id": id,
+    // (named by the sound it is in the package)
+    let track: String = t.sound.name.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' }).collect();
+    let track = if track.is_empty() { id.clone() } else { track };
+    crate::sound_extractor::convert_to_ogg(&t.sound, &audio.join(format!("{track}.ogg")))?;
+    write_json(&audio.join(format!("{track}.ogg.meta")), &json!({
+        "export": true, "guid": det_uuid(&format!("music::{id}")), "id": track,
         "pluginMetadata": {}, "plugins": [], "tags": [], "version": 1
     }))?;
     write_json(&lib.join("manifest.json"), &json!({ "resourceId": id, "content": [{
         "id": id, "name": t.title, "title": t.title, "artist": t.artist,
         "description": format!("{} from Super Smash Flash 2", t.title),
-        "type": "music", "audioId": id, "loopPoint": t.loop_ms.round() as i64
+        "type": "music", "audioId": track, "loopPoint": t.loop_ms.round() as i64
     }] }))?;
     write_meta(&lib.join("manifest.json.meta"), &id, "manifest", "json", None, None)?;
     let fraytools = dir.join(format!("{id}.fraytools"));

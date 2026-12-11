@@ -614,7 +614,12 @@ fn import_into(mut opts: ConvertOptions, replace: Option<bool>) -> Result<Conver
         copy_tree(&declared, &stats_dir(&made), &|_| false)?;
         if other { drop_made_up_fighter(&made, &mut summary)?; }
         // (a stage: what the stage conversion makes of it, so it opens as the stage it is)
-        let stage_view = if stage { Some(stage_view_into(&stage_opts, &staging.join(".stage"), &made)?) } else { None };
+        let stage_view = if stage { view_into(&staging.join(".stage"), &made, |at| stage_new(&stage_opts, at).map(Some))? } else { None };
+        // (a package of music: its track and a `music` content of it, so it opens as music)
+        let music_view = if other && !stage {
+            view_into(&staging.join(".music"), &made, |at| Ok(ssf2_converter::stage_emit::emit_music(&stage_opts.input, at)?.map(|(dir, file)| ConversionSummary {
+                project_dir: dir, characters: Vec::new(), multi_char: false, project_id: None, fraytools_files: vec![file], log_blocks: Vec::new(), warnings: Vec::new() })))?
+        } else { None };
         // the code: every script translated for Fraymakers goes, and the package's own classes come in its place
         let scripts = made.join("library/scripts");
         let mut all = Vec::new();
@@ -668,8 +673,11 @@ fn import_into(mut opts: ConvertOptions, replace: Option<bool>) -> Result<Conver
         let mut said = json!({
             "native": Native::Ssf2.name(), "source": format!("source/{}", file.to_string_lossy()), "from": std::fs::canonicalize(&input).unwrap_or(input.clone()).display().to_string(), "classes": classes, "frameScripts": shown });
         if let Some(view) = stage_view { said["stage"] = view; }
-        // (and its content as imported: names and descriptions are text in the package's code, which an export does not write)
-        said["manifest"] = json!(digest_of(&made.join("library/manifest.json")));
+        if let Some(view) = music_view { said["music"] = view; }
+        // (and its content as imported: what each is called, so an export can tell a renamed one)
+        said["named"] = std::fs::read_to_string(made.join("library/manifest.json")).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok())
+            .map(|m| json!(m["content"].as_array().into_iter().flatten().map(|c| json!({ "id": c["id"], "type": c["type"], "name": c["name"], "title": c["title"], "artist": c["artist"], "description": c["description"] })).collect::<Vec<_>>()))
+            .unwrap_or_default();
         std::fs::write(made.join(TAG), serde_json::to_string_pretty(&said)?)?;
         let _ = std::fs::remove_dir_all(made.join("build"));
         if let Some(parent) = dest.parent() { std::fs::create_dir_all(parent)?; }
@@ -688,10 +696,10 @@ fn import_into(mut opts: ConvertOptions, replace: Option<bool>) -> Result<Conver
 /// returns goes in the project's tag: the stage's id and each of its entities with its digest as made,
 /// for export to leave them out (the package's stage is its code and clips, not these) and say which
 /// were edited
-fn stage_view_into(opts: &ConvertOptions, scratch: &Path, made: &Path) -> Result<Value> {
+fn view_into(scratch: &Path, made: &Path, make: impl FnOnce(&Path) -> Result<Option<ConversionSummary>>) -> Result<Option<Value>> {
     let _ = std::fs::remove_dir_all(scratch);
     std::fs::create_dir_all(scratch)?;
-    let summary = stage_new(opts, scratch)?;
+    let Some(summary) = make(scratch)? else { let _ = std::fs::remove_dir_all(scratch); return Ok(None) };
     let from = summary.project_dir.join("library");
     let mut files = Vec::new();
     files_under(&from, &mut files);
@@ -701,6 +709,13 @@ fn stage_view_into(opts: &ConvertOptions, scratch: &Path, made: &Path) -> Result
         if rel == Path::new("manifest.json") || rel == Path::new("manifest.json.meta") { continue; }
         let to = made.join("library").join(rel);
         if to.exists() { continue; }
+        // (a sound the view gives a file of its own: that file in place of the import's)
+        if let Some(stem) = to.file_stem().filter(|_| to.extension().is_some_and(|x| x == "ogg")) {
+            for ext in ["wav", "mp3"] {
+                let other = to.with_file_name(format!("{}.{ext}", stem.to_string_lossy()));
+                if other.exists() { let _ = std::fs::remove_file(&other); let _ = std::fs::remove_file(format!("{}.meta", other.display())); }
+            }
+        }
         if let Some(parent) = to.parent() { std::fs::create_dir_all(parent)?; }
         std::fs::copy(f, &to)?;
         if f.extension().is_some_and(|x| x == "entity") {
@@ -715,7 +730,7 @@ fn stage_view_into(opts: &ConvertOptions, scratch: &Path, made: &Path) -> Result
     }
     std::fs::write(&manifest_file, serde_json::to_string_pretty(&manifest)?)?;
     let _ = std::fs::remove_dir_all(scratch);
-    Ok(json!({ "id": summary.project_id, "entities": entities }))
+    Ok(Some(json!({ "id": summary.project_id, "entities": entities })))
 }
 
 /// `made` put where `dest` is. the project already there is moved aside first and only deleted
@@ -980,6 +995,38 @@ pub fn for_ssf2(project: &Path) -> Result<Ssf2Package> {
             }
         }
     }
+    // what its content is called, where the project renames it: the one push of the old text in the
+    // package's code that the import read it from, found by reading the package as the import does
+    let now_named: Vec<Value> = std::fs::read_to_string(dir.join("library/manifest.json")).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .and_then(|m| m["content"].as_array().cloned()).unwrap_or_default();
+    let mut named_not = Vec::new();
+    for was in tag(dir)["named"].as_array().cloned().unwrap_or_default() {
+        let Some(now) = now_named.iter().find(|c| c["id"] == was["id"]) else { continue };
+        let id = was["id"].as_str().unwrap_or_default();
+        let text = |v: &Value, k: &str| v[k].as_str().unwrap_or_default().to_string();
+        let kind = was["type"].as_str().unwrap_or_default();
+        // (a track's title is its name and its title: whichever was edited)
+        let title = |v: &Value| if kind == "music" && text(now, "title") != text(&was, "title") { text(v, "title") } else { text(v, "name") };
+        for (field, old, new) in [("name", title(&was), title(now)), ("artist", text(&was, "artist"), text(now, "artist")), ("description", text(&was, "description"), text(now, "description"))] {
+            if old == new { continue }
+            let fighter = ssf2_converter::model::SourceModel::read(&swf).ok().and_then(|m| m.fighters().iter()
+                .position(|f| f.stats.get("displayName").and_then(|v| v.str()) == Some(old.as_str())));
+            let read = |s: &[u8]| -> Option<String> {
+                match (kind, field) {
+                    ("character", "name") => ssf2_converter::model::SourceModel::read(s).ok()?.fighters().get(fighter?)?.stats.get("displayName")?.str().map(str::to_string),
+                    ("music", "name") => ssf2_converter::sound_extractor::music_track_in(s, "").filter(|t| t.1).map(|t| t.0.title),
+                    ("music", "artist") => ssf2_converter::sound_extractor::music_track_in(s, "").filter(|t| t.1).map(|t| t.0.artist),
+                    _ => None,
+                }
+            };
+            match ssf2_converter::declared_write::write_text(&swf, &old, &new, read)? {
+                Some(next) => { swf = next; written.changed.push(format!("{id}.{field}")); }
+                None if field == "description" => named_not.push(format!("{id}: SSF2 shows no description")),
+                None if kind == "stage" => named_not.push(format!("{id}: SSF2 takes a stage's {field} from the game, not its package")),
+                None => named_not.push(format!("{id}: its {field} is not one text of its package's code")),
+            }
+        }
+    }
     // its pictures and sounds, where they differ from the import's (and pictures its animations show
     // that the package has none of, put in for them)
     let view = tag(dir)["stage"]["entities"].as_object().cloned().unwrap_or_default();
@@ -993,9 +1040,7 @@ pub fn for_ssf2(project: &Path) -> Result<Ssf2Package> {
     let new_pictures: std::collections::BTreeMap<String, PathBuf> = ssf2_converter::image_map::pictures_edited_in(&kept_images, &entities).into_iter()
         .filter(|g| !painters.contains_key(g)).filter_map(|g| Some((g.clone(), dir.join(by_guid.get(&g)?)))).collect();
     let (swf, mut media, sound_classes, shapes) = media_into(dir, swf, &new_pictures).context("putting the pictures and sounds in the package")?;
-    if tag(dir)["manifest"].as_str().is_some_and(|was| was != digest_of(&dir.join("library/manifest.json"))) {
-        media.not_written.push("library/manifest.json: its content's names and descriptions are not written into the package".into());
-    }
+    media.not_written.extend(named_not);
     // (a stage's layout as the editor shows it is drawn from the package, not kept in it: an edit there is said, not written)
     for (path, was) in &view {
         if was.as_str() != Some(digest_of(&dir.join(path)).as_str()) { media.not_written.push(format!("{path}: the stage's layout is not written back to its package")); }
@@ -1103,6 +1148,8 @@ pub fn for_fraymakers(project: &Path) -> Result<PathBuf> {
         if t["stage"].is_object() {
             std::fs::create_dir_all(&translated)?;
             stage_new(&opts, &translated).context("translating the stage for Fraymakers")?;
+        } else if t["music"].is_object() {
+            ssf2_converter::stage_emit::emit_music(&source, &translated).context("translating the music for Fraymakers")?;
         } else {
             let _from = ssf2_converter::declared::read_from(&stats_dir(dir));
             run_conversion(opts).context("translating the project's code and stats for Fraymakers")?;
@@ -1246,18 +1293,47 @@ mod tests {
                 let built = super::for_ssf2(&project).unwrap();
                 assert!(built.media_not.iter().any(|m| m.contains(rel.as_str())), "{:?}", built.media_not);
                 assert_eq!(std::fs::read(&built.path).unwrap(), std::fs::read(&ssf).unwrap());
-                // (its content renamed: said, not written)
+                // (its content renamed: the game names a stage, so that is said, not written)
                 let m = dir.join("library/manifest.json");
                 std::fs::write(&m, std::fs::read_to_string(&m).unwrap().replacen("Battlefield", "Battlefield Two", 1)).unwrap();
                 let built = super::for_ssf2(&project).unwrap();
-                assert!(built.media_not.iter().any(|n| n.contains("manifest.json")), "{:?}", built.media_not);
+                assert!(built.media_not.iter().any(|n| n.contains("SSF2 ")), "{:?}", built.media_not);
+                assert_eq!(std::fs::read(&built.path).unwrap(), std::fs::read(&ssf).unwrap());
             }
             let _ = std::fs::remove_dir_all(&out);
         }
     }
 
+    /// a fighter renamed in a project kept in SSF2 code is renamed in its package: the package reads
+    /// back, as an import reads it, with the new name. skips without the corpus.
+    #[test]
+    fn a_renamed_fighter_is_renamed_in_its_package() {
+        let corpus = std::env::var("SSF2_SSFS_DIR").map(std::path::PathBuf::from).unwrap_or_else(|_| std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../ssf2-ssfs"));
+        let ssf = corpus.join("sandbag.ssf");
+        if !ssf.is_file() { return; }
+        let out = std::env::temp_dir().join(format!("peptide-rename-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&out);
+        let mut opts = ssf2_converter::ConvertOptions::new(&ssf);
+        opts.output = out.clone();
+        let summary = super::convert_new(opts, true, false).unwrap();
+        let (dir, project) = (summary.project_dir.clone(), summary.fraytools_files[0].clone());
+        let m = dir.join("library/manifest.json");
+        let mut manifest: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&m).unwrap()).unwrap();
+        let fighter = manifest["content"].as_array_mut().unwrap().iter_mut().find(|c| c["type"] == "character").expect("the fighter");
+        let was = fighter["name"].as_str().unwrap().to_string();
+        fighter["name"] = format!("{was} Two").into();
+        std::fs::write(&m, manifest.to_string()).unwrap();
+        let built = super::for_ssf2(&project).unwrap();
+        assert!(built.written.changed.iter().any(|c| c.ends_with(".name")), "{:?} {:?}", built.written, built.media_not);
+        let read = ssf2_converter::model::SourceModel::read(&std::fs::read(&built.path).unwrap()).unwrap();
+        let names: Vec<String> = read.fighters().iter().filter_map(|f| f.stats.get("displayName").and_then(|v| v.str()).map(str::to_string)).collect();
+        assert_eq!(names, vec![format!("{was} Two")]);
+        let _ = std::fs::remove_dir_all(&out);
+    }
+
     /// a package of SSF2 music opened in the app is a music project: its track, and a `music` content
-    /// of it. the track is one of the installed game's; skips without the game.
+    /// of it. kept in its code, it exports as it came, and a renamed track is renamed in its package.
+    /// the track is one of the installed game's; skips without the game.
     #[test]
     fn music_opened_is_a_music_project() {
         let Some(app) = crate::config::Config::load().ssf2_app() else { return };
@@ -1270,15 +1346,35 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         let ssf = root.join(&entry.file);
         std::fs::copy(data.join(&entry.file_pub), &ssf).unwrap();
-        let mut opts = ssf2_converter::ConvertOptions::new(&ssf);
-        opts.output = root.join("out");
-        let summary = super::convert_new(opts, false, false).unwrap();
-        let manifest: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(summary.project_dir.join("library/manifest.json")).unwrap()).unwrap();
-        let content = manifest["content"].as_array().unwrap();
-        assert!(content.len() == 1 && content[0]["type"] == "music", "{manifest}");
-        let audio = content[0]["audioId"].as_str().unwrap();
-        assert!(summary.project_dir.join(format!("library/audio/{audio}.ogg")).is_file());
-        assert!(summary.fraytools_files[0].is_file());
+        for native in [false, true] {
+            let mut opts = ssf2_converter::ConvertOptions::new(&ssf);
+            opts.output = root.join(format!("out-{native}"));
+            let summary = super::convert_new(opts, native, false).unwrap();
+            let m = summary.project_dir.join("library/manifest.json");
+            let mut manifest: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&m).unwrap()).unwrap();
+            let content = manifest["content"].as_array().unwrap();
+            assert!(content.len() == 1 && content[0]["type"] == "music", "native={native}: {manifest}");
+            let audio = content[0]["audioId"].as_str().unwrap();
+            assert!(summary.project_dir.join(format!("library/audio/{audio}.ogg")).is_file());
+            let project = summary.fraytools_files[0].clone();
+            assert!(project.is_file());
+            if !native { continue }
+            // (untouched, it exports as it came)
+            let built = super::for_ssf2(&project).unwrap();
+            assert_eq!(std::fs::read(&built.path).unwrap(), std::fs::read(&ssf).unwrap(), "{:?} {:?}", built.media, built.media_not);
+            // (renamed: the package's own registration of the song names it anew)
+            let title = format!("{} Two", content[0]["name"].as_str().unwrap());
+            manifest["content"][0]["name"] = title.clone().into();
+            std::fs::write(&m, manifest.to_string()).unwrap();
+            let built = super::for_ssf2(&project).unwrap();
+            let swf = ssf2_converter::ssf::decompress(&std::fs::read(&built.path).unwrap()).unwrap();
+            let (track, music) = ssf2_converter::sound_extractor::music_track_in(&swf, "").unwrap();
+            assert!(music && track.title == title, "{} {:?} {:?}", track.title, built.written, built.media_not);
+            // (and for Fraymakers, music again)
+            let fm = super::for_fraymakers(&project).unwrap();
+            let m: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(fm.parent().unwrap().join("library/manifest.json")).unwrap()).unwrap();
+            assert_eq!(m["content"][0]["type"], "music", "{m}");
+        }
         let _ = std::fs::remove_dir_all(&root);
     }
 
