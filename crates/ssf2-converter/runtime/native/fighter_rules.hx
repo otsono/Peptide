@@ -123,33 +123,50 @@ function playSoundOf(id, voice) {
 
 // ---- refresh
 //: the attack hits again every `refreshRate` of the source's frames while it lasts, counted from
-//: its first landed hit, on every frame (its own freeze after a hit does not pause the count)
+//: its first landed hit (that frame the first) on each frame the attacker is free. a refresh comes
+//: once the count is reached, on a frame after one the attacker was free on and did not refresh on:
+//: at a rate of 1 that is every second frame, and every third while each refresh lands and freezes it
 var refreshTimer = self.makeInt(-1);
 var refreshRate = self.makeInt(0);
+// engine frames since the count began, source frames counted since the last refresh, and whether
+// the last source frame was free and whether it refreshed
+var refreshTicks = self.makeInt(0);
+var refreshCount = self.makeInt(0);
+var refreshLastFree = self.makeBool(true);
+var refreshLastDid = self.makeBool(false);
 
 function attackRefreshes(r) { return r != null && r > 0 && r < 999; }
-// (a refresh needs a free frame after the last one: a rate of 1 refreshes every second frame)
-function refreshEvery(n) { return n > 1 ? n : 2; }
 
 function attackLanded() {
 	if (attackIn.get() == null || refreshTimer.get() >= 0) return;
 	var r = attackStat("refreshRate", attackMeta().refreshRate);
 	if (!attackRefreshes(r)) return;
-	var n = Std.int(r);
-	// (at a rate of 1 the source refreshes in the frame after its first hit, inside the freeze)
-	if (n == 1) self.reactivateHitboxes();
-	refreshRate.set(n);
-	// (a rate of 1: the refreshed box connects the frame after, the source's third frame from the hit)
-	refreshTimer.set(self.addTimer(n > 1 ? 2 * (n - 1) : 5, 1, refreshFirst, { persistent: true }));
+	refreshStart(Std.int(r));
 }
 function frozen() { return self.getHitstop() > 0; }
-function refreshFirst() {
-	if (refreshTimer.get() < 0) return;
-	self.reactivateHitboxes();
-	refreshTimer.set(self.addTimer(2 * refreshEvery(refreshRate.get()), -1, refreshAgain, { persistent: true }));
+// the count starts on this frame, which counts as its first and is free (a hit lands on a free frame)
+function refreshStart(n) {
+	refreshRate.set(n);
+	refreshTicks.set(0);
+	refreshCount.set(1);
+	refreshLastFree.set(true);
+	refreshLastDid.set(false);
+	refreshTimer.set(self.addTimer(1, -1, refreshTick, { persistent: true }));
 }
-function refreshAgain() {
-	if (refreshTimer.get() >= 0) self.reactivateHitboxes();
+// each engine frame; a source frame is two, and each starts on an even one
+function refreshTick() {
+	if (refreshTimer.get() < 0) return;
+	refreshTicks.set(refreshTicks.get() + 1);
+	if (refreshTicks.get() % 2 != 0) return;
+	var free = !frozen();
+	if (free) refreshCount.set(refreshCount.get() + 1);
+	var did = refreshCount.get() >= refreshRate.get() && refreshLastFree.get() && !refreshLastDid.get();
+	if (did) {
+		self.reactivateHitboxes();
+		refreshCount.set(0);
+	}
+	refreshLastDid.set(did);
+	refreshLastFree.set(free);
 }
 function attackStopRefresh() {
 	if (refreshTimer.get() >= 0) self.removeTimer(refreshTimer.get());
@@ -159,10 +176,7 @@ function attackStopRefresh() {
 function attackSetRefresh(r) {
 	attackWrite("refreshRate", r);
 	attackStopRefresh();
-	if (attackRefreshes(r) && attackIn.get() != null) {
-		refreshRate.set(Std.int(r));
-		refreshTimer.set(self.addTimer(2 * refreshEvery(Std.int(r)), -1, refreshAgain, { persistent: true }));
-	}
+	if (attackRefreshes(r) && attackIn.get() != null) refreshStart(Std.int(r));
 }
 
 // ---- hits
