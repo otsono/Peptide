@@ -539,7 +539,11 @@ pub fn write(char_dir: &Path, char_pascal: &str, title: &str, f: &Fighting, firs
         update.push("linkFrame();".into());
     }
     update.extend(w.every_frame.iter().cloned());
-    if blocks.contains("frame_tint") { update.push("frameTintEnd();".into()); }
+    if blocks.contains("frame_tint") {
+        if let Some(st) = slots.get_mut("start") {
+            st.push("self.addEventListener(EntityEvent.STATE_CHANGE, function(e) { if (frameTintShown.get() != null && self.getAnimation() != frameTintIn.get()) { self.removeShader(frameTintShown.get()); frameTintShown.set(null); } }, { persistent: true });".into());
+        }
+    }
     if tick_end { update.push("tickEndFrame();".into()); }
     slots.insert("update", update);
     slots.insert("own_tick", w.tick.clone());
@@ -590,13 +594,16 @@ pub fn write(char_dir: &Path, char_pascal: &str, title: &str, f: &Fighting, firs
     // the colour its frames put on the whole fighter, set on each frame it changes on (two engine
     // frames to each of the source's)
     for (anim, tints) in f.tints {
+        // (a smash charging shows Fraymakers' own glow, which stands in for the source's charge flash)
+        if crate::re!(r"(^|__)strong_(forward|up|down)_charge$").is_match(anim) { continue }
         let mut last = None;
         for (k, t) in tints.iter().enumerate() {
             if *t == last { continue }
             last = *t;
             let code = match t {
-                Some(t) => format!("frameTint([{}]);", t.iter().map(|v| num(*v)).collect::<Vec<_>>().join(", ")),
-                None => "frameTint(null);".into(),
+                Some(t) => format!("if (frameTintShown.get() != null) self.removeShader(frameTintShown.get());\nframeTintShown.set(new RgbaColorShader({}, {}, {}, 1, {}, {}, {}, 0));\nself.addShader(frameTintShown.get());\nframeTintIn.set(self.getAnimation());",
+                    num(t[0]), num(t[1]), num(t[2]), num(t[3]), num(t[4]), num(t[5])),
+                None => "if (frameTintShown.get() != null) self.removeShader(frameTintShown.get());\nframeTintShown.set(null);".into(),
             };
             let at = extra.entry((anim.clone(), 2 * k as u32)).or_default();
             *at = if at.is_empty() { code } else { format!("{code}\n{at}") };

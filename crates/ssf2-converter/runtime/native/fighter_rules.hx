@@ -954,35 +954,12 @@ function showTint(ct) {
 
 // ---- frame_tint
 // a colour its animation's frames put on the whole fighter (the source places every piece of the
-// frame under one colour transform): one colour shader, set as each frame changes it and taken off
-// when a frame has none or the animation it was set in is left
+// frame under one colour transform): the frame code of each frame that changes it puts a colour
+// shader of its own on in place of the last, a frame with none takes it off, and so does a change
+// of state into another animation than the one that put it on (a shader stays on through any
+// animation, and the change is told after the new animation's first frame code has run)
 var frameTintShown = self.makeObject(null);
 var frameTintIn = self.makeObject(null);
-function frameTint(t) {
-	var sh = frameTintShown.get();
-	// a smash charging shows the engine's own glow, which stands in for the source's charge flash
-	if (self.inState(CState.STRONG_FORWARD_CHARGE) || self.inState(CState.STRONG_UP_CHARGE) || self.inState(CState.STRONG_DOWN_CHARGE)) t = null;
-	if (t == null) {
-		if (sh != null) self.removeShader(sh);
-		frameTintShown.set(null);
-		return;
-	}
-	if (sh == null) {
-		sh = new RgbaColorShader();
-		self.addShader(sh);
-		frameTintShown.set(sh);
-	}
-	sh.redMultiplier = t[0];
-	sh.greenMultiplier = t[1];
-	sh.blueMultiplier = t[2];
-	sh.redOffset = t[3];
-	sh.greenOffset = t[4];
-	sh.blueOffset = t[5];
-	frameTintIn.set(self.getAnimation());
-}
-function frameTintEnd() {
-	if (frameTintShown.get() != null && self.getAnimation() != frameTintIn.get()) frameTint(null);
-}
 
 // ---- frame_links
 // a listener a clip's code adds lives one animation, as the engine has it, and the clip goes on
