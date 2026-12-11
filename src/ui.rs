@@ -4,7 +4,7 @@
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
@@ -114,6 +114,44 @@ fn pseudo_seed() -> u32 {
     n ^ (std::process::id().wrapping_mul(2654435761))
 }
 
+fn parse_pid_from_temp_name(name: &str) -> Option<u32> {
+    let rest = name.strip_prefix("_conn-").or_else(|| name.strip_prefix("engine-"))?;
+    let (pid_str, _) = rest.split_once('-')?;
+    pid_str.parse::<u32>().ok()
+}
+
+fn other_live_conn_exists(dir: &Path, ignore: &Path) -> bool {
+    let Ok(rd) = std::fs::read_dir(dir) else { return false };
+    for e in rd.flatten() {
+        let p = e.path();
+        if p == ignore { continue; }
+        let Some(name) = p.file_name().and_then(|s| s.to_str()) else { continue };
+        if name.starts_with("_conn-") && name.ends_with(".dat")
+            && parse_pid_from_temp_name(name).is_some_and(crate::session::pid_alive)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Remove leftover `_conn-<pid>-*.dat` and `engine-<pid>-*.log` files under `.peptide-tmp`
+/// belonging to processes that are no longer alive, then remove `.peptide-tmp` if empty.
+pub fn sweep_stale_engine_files(fray_dir: &Path) {
+    let tmp = fray_dir.join(".peptide-tmp");
+    let Ok(rd) = std::fs::read_dir(&tmp) else { return };
+    for e in rd.flatten() {
+        let p = e.path();
+        let Some(name) = p.file_name().and_then(|s| s.to_str()) else { continue };
+        if let Some(pid) = parse_pid_from_temp_name(name) {
+            if pid != std::process::id() && !crate::session::pid_alive(pid) {
+                let _ = std::fs::remove_file(&p);
+            }
+        }
+    }
+    let _ = std::fs::remove_dir(&tmp);
+}
+
 /// Removes the throwaway files + kills the engine when the UI exits (including panic).
 pub struct Cleanup {
     conn: PathBuf,
@@ -163,9 +201,17 @@ impl Cleanup {
             let _ = c.kill();
             let _ = c.wait();
         }
-        let _ = std::fs::remove_file(&self.conn);
-        let _ = std::fs::remove_file(&self.appid);
+        if !self.conn.as_os_str().is_empty() { let _ = std::fs::remove_file(&self.conn); }
         if !crashed && !self.engine_log.as_os_str().is_empty() { let _ = std::fs::remove_file(&self.engine_log); }
+        // (the game's id file stays while another session's engine still runs from the same folder)
+        let tmp_has_other = self.conn.parent().is_some_and(|d| other_live_conn_exists(d, &self.conn));
+        let legacy_conn = self.appid.parent().is_some_and(|p| p.join("_conn.dat").exists());
+        if !self.appid.as_os_str().is_empty() && !tmp_has_other && !legacy_conn {
+            let _ = std::fs::remove_file(&self.appid);
+        }
+        if let Some(tmp_dir) = self.conn.parent().filter(|p| !p.as_os_str().is_empty()) {
+            let _ = std::fs::remove_dir(tmp_dir);
+        }
     }
 }
 impl Drop for Cleanup {
@@ -232,7 +278,6 @@ pub fn patch_and_launch_with_progress(
     let fray_dir: PathBuf = cfg.fraymakers_root()
         .ok_or_else(|| io_err("Fraymakers wasn't found. Set the Fraymakers folder in Settings (or FRAY_DIR)."))?;
     let boot = cfg.boot_file(&fray_dir);
-    let conn = fray_dir.join("_conn.dat");
     let appid = fray_dir.join("steam_appid.txt");
     if !boot.exists() {
         return Err(io_err(&if fray_dir.is_dir() {
@@ -242,6 +287,8 @@ pub fn patch_and_launch_with_progress(
         }));
     }
 
+    sweep_stale_engine_files(&fray_dir);
+
     // A baked (headless) char should be published to a `.fra` IF it's a custom char. A base/built-in
     // char (e.g. commandervideo) has no custom/<c>.fra — the engine already has it, and the `s`
     // handler's base-char skip resolves it via public::. So only error if it looks custom but is
@@ -250,8 +297,10 @@ pub fn patch_and_launch_with_progress(
         // Informational only: the patcher (connect_edit) finds the package itself, so there's no
         // flag to pass. we just say so when no package under custom/ declares this fighter.
         // (a package built to test with sits outside custom/, where the launch looks first)
-        let test_built = std::env::var_os("PEPTIDE_TEST_PACKAGES").map(PathBuf::from).is_some_and(|t| t.join(c).join(format!("{c}.fra")).is_file());
-        if !test_built && crate::platform::find_custom_package(&fray_dir.join("custom"), c, "character").is_none() {
+        let in_test_pkgs = std::env::var_os("PEPTIDE_TEST_PACKAGES")
+            .map(PathBuf::from)
+            .is_some_and(|t| crate::platform::find_custom_package(&t, c, "character").is_some());
+        if !in_test_pkgs && crate::platform::find_custom_package(&fray_dir.join("custom"), c, "character").is_none() {
             // a fighter converted here but never published has nothing for the game to load, and
             // launching it as a built-in crashes the match as it spawns. say so instead
             if crate::platform::find_project_for(&cfg.output_dir(), c).is_some() {
@@ -270,13 +319,21 @@ pub fn patch_and_launch_with_progress(
     let port: u16 = listener.local_addr()?.port();
     let token = format!("fray-{seed:x}");
 
+    let tmp_dir = fray_dir.join(".peptide-tmp");
+    std::fs::create_dir_all(&tmp_dir)?;
+    let pid = std::process::id();
+    let conn_name = format!("_conn-{pid}-{port}.dat");
+    let conn = tmp_dir.join(&conn_name);
+
     // the patcher is THIS same binary: `peptide <boot> <out> connect …` (arg1 is a path,
     // so it routes to the bytecode patcher, not back to a runtime mode).
     let patcher = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("peptide"));
 
-    // patch a throwaway _conn.dat. Passing a char triggers headless fast-boot; with
+    // patch a throwaway .dat. Passing a char triggers headless fast-boot; with
     // none, the engine does a full Title/UGC boot and is just a TCP link.
-    std::fs::write(&appid, b"1420350")?;
+    if std::fs::read(&appid).ok().as_deref() != Some(b"1420350") {
+        std::fs::write(&appid, b"1420350")?;
+    }
     // Capture stderr so we can both (a) parse the preflight progress lines for the UI
     // bar and (b) surface the doctor checklist on a patch failure (a new Fraymakers
     // build that moved a critical symbol aborts here with a precise reason).
@@ -318,7 +375,11 @@ pub fn patch_and_launch_with_progress(
     }
     let patch_ok = child.wait().map(|s| s.success()).unwrap_or(false);
     if !patch_ok {
-        let _ = std::fs::remove_file(&appid);
+        let _ = std::fs::remove_file(&conn);
+        if !other_live_conn_exists(&tmp_dir, &conn) && !fray_dir.join("_conn.dat").exists() {
+            let _ = std::fs::remove_file(&appid);
+        }
+        let _ = std::fs::remove_dir(&tmp_dir);
         let why = tail.iter().rev().find(|l| l.contains("preflight") || l.contains("MISSING") || l.contains("Error"))
             .cloned()
             .unwrap_or_else(|| format!("is {} present?", patcher.display()));
@@ -351,7 +412,8 @@ pub fn patch_and_launch_with_progress(
         Some(f) => (f.try_clone().map(Stdio::from).unwrap_or_else(|_| Stdio::null()), Stdio::from(f)),
         None => (Stdio::null(), Stdio::null()),
     };
-    cmd.arg("_conn.dat").current_dir(&fray_dir).stdout(out).stderr(err);
+    cmd.arg(std::path::Path::new(".peptide-tmp").join(&conn_name))
+        .current_dir(&fray_dir).stdout(out).stderr(err);
     crate::platform::no_console(&mut cmd);
     if let Some(var) = lib_var {
         cmd.env(var, ".");
@@ -365,7 +427,10 @@ pub fn patch_and_launch_with_progress(
         Err(_) => {
             let _ = std::fs::remove_file(&engine_log_path);
             let _ = std::fs::remove_file(&conn);
-            let _ = std::fs::remove_file(&appid);
+            if !other_live_conn_exists(&tmp_dir, &conn) && !fray_dir.join("_conn.dat").exists() {
+                let _ = std::fs::remove_file(&appid);
+            }
+            let _ = std::fs::remove_dir(&tmp_dir);
             return Err(io_err(&format!("failed to launch the engine ({})", engine_path.display())));
         }
     };
@@ -884,6 +949,58 @@ mod demo {
         h.ready = true; h.show_help = true;
         term.draw(|f| draw(f, &h)).unwrap();
         println!("\n===== F1: HELP =====\n{}", dump(term.backend().buffer()));
+    }
+
+    #[test]
+    fn parse_pid_temp_names() {
+        assert_eq!(parse_pid_from_temp_name("_conn-1234-5555.dat"), Some(1234));
+        assert_eq!(parse_pid_from_temp_name("engine-99-123.log"), Some(99));
+        assert_eq!(parse_pid_from_temp_name("_conn.dat"), None);
+        assert_eq!(parse_pid_from_temp_name("other.txt"), None);
+    }
+
+    #[test]
+    fn sweep_and_cleanup_refcount_multi_session() {
+        let base = std::env::temp_dir().join(format!("peptide_ui_cleanup_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let tmp = base.join(".peptide-tmp");
+        std::fs::create_dir_all(&tmp).unwrap();
+
+        let cur_pid = std::process::id();
+        let dead_conn = tmp.join("_conn-999999-1111.dat");
+        let dead_log = tmp.join("engine-999999-1111.log");
+        let live_conn1 = tmp.join(format!("_conn-{cur_pid}-20001.dat"));
+        let live_log1 = tmp.join(format!("engine-{cur_pid}-20001.log"));
+        let live_conn2 = tmp.join(format!("_conn-{cur_pid}-20002.dat"));
+        let live_log2 = tmp.join(format!("engine-{cur_pid}-20002.log"));
+        let appid = base.join("steam_appid.txt");
+
+        for f in [&dead_conn, &dead_log, &live_conn1, &live_log1, &live_conn2, &live_log2] {
+            std::fs::write(f, b"x").unwrap();
+        }
+        std::fs::write(&appid, b"1420350").unwrap();
+
+        sweep_stale_engine_files(&base);
+        assert!(!dead_conn.exists());
+        assert!(!dead_log.exists());
+        assert!(live_conn1.exists());
+        assert!(live_conn2.exists());
+
+        let mut c1 = Cleanup { conn: live_conn1.clone(), engine_log: live_log1.clone(), appid: appid.clone(), engine: None };
+        c1.dispose();
+        assert!(!live_conn1.exists());
+        assert!(!live_log1.exists());
+        assert!(appid.exists(), "steam_appid.txt must stay while sibling live session exists");
+        assert!(tmp.exists());
+
+        let mut c2 = Cleanup { conn: live_conn2.clone(), engine_log: live_log2.clone(), appid: appid.clone(), engine: None };
+        c2.dispose();
+        assert!(!live_conn2.exists());
+        assert!(!live_log2.exists());
+        assert!(!appid.exists(), "steam_appid.txt must be cleaned once last session closes");
+        assert!(!tmp.exists(), ".peptide-tmp must be removed once empty");
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
 

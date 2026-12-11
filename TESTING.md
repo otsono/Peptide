@@ -459,7 +459,7 @@ a session beats one-shots because it keeps the engine alive, so you send → obs
 send again against the SAME match while the game streams TCP back. the one-shot `tools/run.sh`
 and `tools/runseq.sh` reboot per run: fine for scripted batches, wrong for iteration.
 
-**wedge discipline:** a crashed engine can leave an uninterruptible (UE) `hl _conn.dat` orphan
+**wedge discipline:** a crashed engine can leave an uninterruptible (UE) `hl .peptide-tmp/_conn-<pid>-<port>.dat` orphan
 that `kill -9` can't reap (GPU/Metal wedge). batch your checks into ONE session; if orphans
 pile up, the box needs a reboot before more boots behave. see
 `memory/project_peptide-env-wedge-lesson.md`.
@@ -921,7 +921,7 @@ function that does nothing while the slot is empty. nothing is neutralized with 
   fails loudly if one is missing. the how-to for re-resolving is compliance-sensitive and lives
   only in local notes, see [`AGENT_CONTEXT.md`](AGENT_CONTEXT.md) "engine-side knowledge is not
   in this repo".
-- **wedged `hl` processes.** orphaned `hl _conn.dat` procs from earlier boots occasionally
+- **wedged `hl` processes.** orphaned `hl .peptide-tmp/_conn-<pid>-<port>.dat` procs from earlier boots occasionally
   wedge into uninterruptible sleep (`ps` STAT contains `U`, e.g. `UNE`); `kill -9` can't reap
   them and they only clear on a full reboot. a wedged orphan does **not** block a new engine
   from launching, so the "kill prior instance" step gets a hard ~2-second budget, then move on.

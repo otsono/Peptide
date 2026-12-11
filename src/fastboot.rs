@@ -59,18 +59,22 @@ pub struct BootOptions {
     /// CLI `--stage`. Overrides the configured stage for BOTH the patch-time bake and the
     /// autostart command, so the stage that gets loaded is the stage that gets launched.
     pub stage_name: Option<String>,
+    /// CLI `--assist`. Overrides the configured assist for BOTH the patch-time bake and the
+    /// autostart command.
+    pub assist_name: Option<String>,
     pub full: bool,
 }
 
 impl BootOptions {
     /// Build from CLI args. `--full`, `--no-boot`, and `--attach` all mean "link only,
-    /// no autostart"; `--char X` names the character and `--stage X` the stage (else the
-    /// config defaults are used).
+    /// no autostart"; `--char X`, `--stage X`, and `--assist X` set the match content
+    /// (else the config defaults are used).
     pub fn from_cli(args: &[String]) -> Self {
         let full = args.iter().any(|a| a == "--full" || a == "--no-boot" || a == "--attach");
         let char_name = arg_val(args, "--char");
         let stage_name = arg_val(args, "--stage");
-        BootOptions { char_name, stage_name, full }
+        let assist_name = arg_val(args, "--assist");
+        BootOptions { char_name, stage_name, assist_name, full }
     }
 }
 
@@ -109,7 +113,8 @@ pub fn command(engine: Engine, opts: &BootOptions) -> Option<String> {
         Engine::Fraymakers => {
             let roster = if ch.contains(',') { ch.to_string() } else { format!("{ch},{ch}") };
             let stage = opts.stage_name.clone().unwrap_or_else(|| cfg.stage());
-            format!("spawn {roster} {stage} {}", cfg.assist())
+            let assist = opts.assist_name.clone().unwrap_or_else(|| cfg.assist());
+            format!("spawn {roster} {stage} {assist}")
         }
         // SSF2 also supports the full roster (Ssf2Target::spawn builds an N-slot versus Game),
         // so pass the comma roster through unchanged. A `--stage` is passed on when given, the
@@ -162,15 +167,23 @@ mod tests {
     }
 
     #[test]
+    fn assist_arg_drives_the_autostart_assist() {
+        let opts = BootOptions::from_cli(&argv(&["--char", "commandervideo", "--stage", "peptide_live", "--assist", "spark_drone"]));
+        assert_eq!(opts.assist_name.as_deref(), Some("spark_drone"));
+        let cmd = command(Engine::Fraymakers, &opts).expect("should autostart");
+        assert_eq!(cmd, "spawn commandervideo,commandervideo peptide_live spark_drone");
+    }
+
+    #[test]
     fn full_boot_never_autostarts() {
-        let opts = BootOptions { char_name: Some("mario".into()), stage_name: None, full: true };
+        let opts = BootOptions { char_name: Some("mario".into()), full: true, ..Default::default() };
         assert_eq!(command(Engine::Fraymakers, &opts), None);
         assert_eq!(command(Engine::Ssf2, &opts), None);
     }
 
     #[test]
     fn empty_char_never_autostarts() {
-        let opts = BootOptions { char_name: Some("   ".into()), stage_name: None, full: false };
+        let opts = BootOptions { char_name: Some("   ".into()), full: false, ..Default::default() };
         assert_eq!(command(Engine::Fraymakers, &opts), None);
         assert_eq!(command(Engine::Ssf2, &opts), None);
     }
@@ -179,7 +192,7 @@ mod tests {
     fn ssf2_quick_boot_is_char_only() {
         // SSF2 resolves stage/assist inside its own spawn, so the command is char-only
         // and config-independent.
-        let opts = BootOptions { char_name: Some("mario".into()), stage_name: None, full: false };
+        let opts = BootOptions { char_name: Some("mario".into()), ..Default::default() };
         assert_eq!(command(Engine::Ssf2, &opts).as_deref(), Some("spawn mario"));
     }
 
@@ -189,7 +202,7 @@ mod tests {
         // explicit stage + assist, AND an explicit player-2 roster (a single char lets the
         // engine fall back to a native default p2 that freezes the match). 4 tokens: spawn,
         // <char>,<char>, stage, assist.
-        let opts = BootOptions { char_name: Some("mario".into()), stage_name: None, full: false };
+        let opts = BootOptions { char_name: Some("mario".into()), ..Default::default() };
         let cmd = command(Engine::Fraymakers, &opts).expect("a char + non-full boot autostarts");
         assert!(cmd.starts_with("spawn mario,mario "), "got: {cmd}");
         assert_eq!(cmd.split_whitespace().count(), 4, "spawn + roster + stage + assist; got: {cmd}");
@@ -197,7 +210,7 @@ mod tests {
 
     #[test]
     fn fraymakers_quick_boot_keeps_an_explicit_roster() {
-        let opts = BootOptions { char_name: Some("mario,zelda".into()), stage_name: None, full: false };
+        let opts = BootOptions { char_name: Some("mario,zelda".into()), ..Default::default() };
         let cmd = command(Engine::Fraymakers, &opts).expect("autostarts");
         assert!(cmd.starts_with("spawn mario,zelda "), "an explicit roster is passed through: {cmd}");
     }
@@ -206,7 +219,7 @@ mod tests {
     fn fraymakers_quick_boot_passes_a_full_four_player_roster() {
         // A 4-char roster is passed through verbatim (no mirroring); stage+assist still
         // get appended so the engine `s` handler keeps the extra players at parts[4+].
-        let opts = BootOptions { char_name: Some("sandbag,mario,sandbag,mario".into()), stage_name: None, full: false };
+        let opts = BootOptions { char_name: Some("sandbag,mario,sandbag,mario".into()), ..Default::default() };
         let cmd = command(Engine::Fraymakers, &opts).expect("autostarts");
         assert!(cmd.starts_with("spawn sandbag,mario,sandbag,mario "), "got: {cmd}");
         assert_eq!(cmd.split_whitespace().count(), 4, "spawn + roster + stage + assist; got: {cmd}");
@@ -216,7 +229,7 @@ mod tests {
     fn ssf2_quick_boot_passes_the_full_roster() {
         // SSF2's backend builds an N-slot versus Game, so a multi-char roster boots the whole
         // match (no stage/assist tokens — SSF2 resolves the stage from config in its own spawn).
-        let opts = BootOptions { char_name: Some("mario,zelda,kirby".into()), stage_name: None, full: false };
+        let opts = BootOptions { char_name: Some("mario,zelda,kirby".into()), ..Default::default() };
         assert_eq!(command(Engine::Ssf2, &opts).as_deref(), Some("spawn mario,zelda,kirby"));
     }
 }

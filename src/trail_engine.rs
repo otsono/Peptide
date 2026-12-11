@@ -10,19 +10,62 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+/// the folder this app's own sessions, tested packages and frames are kept in: Peptide's own for
+/// the command line and the first window, and one of `instances/<n>` for each window open beside
+/// it, so two windows never share a game. a window takes the first folder no other one holds.
+pub fn instance_root() -> PathBuf {
+    INSTANCE.get().map(|(dir, _)| dir.clone()).unwrap_or_else(crate::platform::peptide_home_dir)
+}
+static INSTANCE: std::sync::OnceLock<(PathBuf, Option<std::fs::File>)> = std::sync::OnceLock::new();
+
+/// a window takes its folder (see `instance_root`), held until the app ends
+pub fn claim_instance() {
+    let _ = INSTANCE.get_or_init(|| claim_in(&crate::platform::peptide_home_dir()));
+}
+
+fn claim_in(home: &Path) -> (PathBuf, Option<std::fs::File>) {
+    let locks = home.join("instances");
+    if std::fs::create_dir_all(&locks).is_err() { return (home.to_path_buf(), None); }
+    for n in 0..64u32 {
+        let Ok(lock) = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(locks.join(format!("{n}.lock"))) else { continue };
+        // (a window that ended, crash or not, lets go of its folder with it)
+        if lock.try_lock().is_ok() {
+            return (if n == 0 { home.to_path_buf() } else { locks.join(n.to_string()) }, Some(lock));
+        }
+    }
+    (home.to_path_buf(), None)
+}
+
 /// the session Live keeps for itself, apart from one a person is driving.
 pub fn session_dir() -> PathBuf {
-    crate::platform::peptide_home_dir().join("trail-session")
+    instance_root().join("trail-session")
 }
 
 /// where the editor's game reads the project it tests: packed here, never into the project's
 /// publish folders, so testing leaves what was exported as it was
-pub fn test_packages() -> PathBuf { session_dir().with_file_name("test-packages") }
+pub fn test_packages() -> PathBuf { instance_root().join("test-packages") }
 
 /// a project packed to test with, into `test_packages`
 fn pack_for_test(project: &Path) -> Result<(), String> {
     crate::pack::pack(&["--project".to_string(), project.display().to_string(), "--test-root".to_string(), test_packages().display().to_string()])
         .map(|_| ()).map_err(|e| format!("packing {}: {e}", project.display()))
+}
+
+/// Pack a music `.fraytools` project into `test_packages()` and, if `stage_id` is empty, generate
+/// + pack `peptide_live` carrying its tracks so Test Project plays the music in-match.
+pub fn pack_music_for_test(project: &Path, stage_id: &mut String) -> Result<PathBuf, String> {
+    let project = std::fs::canonicalize(project).map_err(|e| format!("{}: {e}", project.display()))?;
+    let project_dir = project.parent().ok_or("the project has no folder")?;
+    pack_for_test(&project)?;
+    if stage_id.is_empty() {
+        let stage_proj = crate::trail_stage::write_with_music(
+            &session_dir(),
+            Some(crate::trail_stage::MusicOverlay { project_dir, preferred_track_id: None }),
+        ).map_err(|e| e.to_string())?;
+        pack_for_test(&stage_proj)?;
+        *stage_id = crate::trail_stage::ID.to_string();
+    }
+    Ok(test_packages())
 }
 
 /// and its own window kept out of sight: the editor shows the game's frames itself (see src/frametap)
@@ -80,8 +123,8 @@ pub fn live_play(id: &str, animation: &str, respawn: bool, session: Option<&Path
 pub fn script_errors() -> Value {
     let home = crate::platform::peptide_home_dir();
     let mut seen: Vec<(String, usize, &str)> = Vec::new();
-    for (folder, from) in [("session", "your game session"), ("trail-session", "the editor's Live view")] {
-        let Ok(bytes) = std::fs::read(home.join(folder).join("out.log")) else { continue };
+    for (dir, from) in [(home.join("session"), "your game session"), (session_dir(), "the editor's Live view")] {
+        let Ok(bytes) = std::fs::read(dir.join("out.log")) else { continue };
         let text = String::from_utf8_lossy(&bytes[bytes.len().saturating_sub(400_000)..]).to_string();
         for line in text.lines() {
             let Some(at) = line.find("SCRIPTERR: ") else { continue };
@@ -242,12 +285,16 @@ fn package_stamp(project_dir: &Path) -> u64 {
 
 /// the package whose pictures the running game holds. a package read again after being forgotten
 /// brings its new scripts and stats but not its pictures (the game keeps the ones it first loaded
-/// under the fighter's id), so a game holding another package than this one's is started afresh.
-fn holding(project: &Path, project_dir: &Path) -> String { format!("{}\n{}", project.display(), package_stamp(project_dir)) }
-fn holds(dir: &Path, project: &Path, project_dir: &Path) -> bool {
-    std::fs::read_to_string(dir.join("holding")).is_ok_and(|h| h == holding(project, project_dir))
+/// under the fighter's id), so a game holding another package (or music track) than this one is started afresh.
+fn holding(project: &Path, project_dir: &Path, cache_key: &str) -> String {
+    format!("{}\n{}\n{}", project.display(), cache_key, package_stamp(project_dir))
 }
-fn now_holds(dir: &Path, project: &Path, project_dir: &Path) { let _ = std::fs::write(dir.join("holding"), holding(project, project_dir)); }
+fn holds(dir: &Path, project: &Path, project_dir: &Path, cache_key: &str) -> bool {
+    std::fs::read_to_string(dir.join("holding")).is_ok_and(|h| h == holding(project, project_dir, cache_key))
+}
+fn now_holds(dir: &Path, project: &Path, project_dir: &Path, cache_key: &str) {
+    let _ = std::fs::write(dir.join("holding"), holding(project, project_dir, cache_key));
+}
 
 /// what the running game has read of each project. it reads a package once, when a match first
 /// uses it, so one that has changed since has to be forgotten (`forget`) before the next match
@@ -299,13 +346,115 @@ fn forget(link: &mut Link, project_dir: &Path) -> Result<(), String> {
 /// the kept game is set up by one Live start at a time (one asked for while another runs waits for it)
 static GAME: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-/// the fighter a project is played as: the one whose script lists the trails, else the
-/// first character the manifest declares.
-fn fighter_of(view: &Value, project_dir: &Path) -> Option<String> {
-    view["run"]["fighter"].as_str().map(str::to_string).or_else(|| {
-        let m: Value = std::fs::read_to_string(project_dir.join("library/manifest.json")).ok().and_then(|t| serde_json::from_str(&t).ok())?;
-        m["content"].as_array()?.iter().find(|c| c["type"] == "character").and_then(|c| c["id"].as_str().map(str::to_string))
-    })
+/// what a match is made of: who plays, where, with which assist, and what of the project it holds
+struct LiveMatchSpec {
+    roster: String,
+    stage: String,
+    assist: String,
+    cache_key: String,
+}
+
+/// what Live plays for the open project: a fighter's move, or the project's stage, assist or music
+/// in a match of the fighter it is tested with (played by hand, as is a project of no fighter)
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum LiveTarget {
+    Character { fighter: String, move_name: String, total: usize },
+    ByHand { fighter: String },
+    Stage { stage_id: String, fighter: String },
+    Assist { assist_id: String, fighter: String },
+    Music { resource_id: String, track_id: String, fighter: String },
+}
+
+impl LiveTarget {
+    fn kind_str(&self) -> &'static str {
+        match self {
+            LiveTarget::Character { .. } | LiveTarget::ByHand { .. } => "character",
+            LiveTarget::Stage { .. } => "stage",
+            LiveTarget::Assist { .. } => "assist",
+            LiveTarget::Music { .. } => "music",
+        }
+    }
+
+    fn fighter(&self) -> &str {
+        match self {
+            LiveTarget::Character { fighter, .. } | LiveTarget::ByHand { fighter } | LiveTarget::Stage { fighter, .. }
+            | LiveTarget::Assist { fighter, .. } | LiveTarget::Music { fighter, .. } => fighter,
+        }
+    }
+
+    fn cache_key(&self) -> String {
+        match self {
+            LiveTarget::Character { fighter, .. } => format!("character:{fighter}"),
+            LiveTarget::ByHand { fighter } => format!("hand:{fighter}"),
+            LiveTarget::Stage { stage_id, .. } => format!("stage:{stage_id}"),
+            LiveTarget::Assist { assist_id, .. } => format!("assist:{assist_id}"),
+            LiveTarget::Music { resource_id, track_id, .. } => format!("music:{resource_id}:{track_id}"),
+        }
+    }
+}
+
+fn is_safe_id(t: &str) -> bool {
+    !t.is_empty() && t.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+}
+
+/// what Live plays for `project`, by the content its manifest declares. `tester`: who plays a
+/// project that is not a fighter (the one it is tested with, else the game's default).
+fn resolve_live_target(
+    project: &Path,
+    project_dir: &Path,
+    move_name: &str,
+    selected_file: &str,
+    tester: &str,
+    view: Option<&Value>,
+) -> Result<LiveTarget, String> {
+    let fighter = tester.to_string();
+    match crate::platform::project_content(project) {
+        Some(crate::platform::ProjectContent::Stage(stage_id)) => {
+            if !is_safe_id(&stage_id) { return Err(format!("{stage_id} is not a stage id the game can be asked for")); }
+            Ok(LiveTarget::Stage { stage_id, fighter })
+        }
+        Some(crate::platform::ProjectContent::Assist(assist_id)) => {
+            if !is_safe_id(&assist_id) { return Err(format!("{assist_id} is not an assist id the game can be asked for")); }
+            Ok(LiveTarget::Assist { assist_id, fighter })
+        }
+        Some(crate::platform::ProjectContent::Music { resource_id, tracks }) => {
+            // the track open in the editor, else the first the manifest declares
+            let open = Path::new(selected_file);
+            let stem = open.extension().and_then(|e| e.to_str())
+                .filter(|e| ["ogg", "wav", "mp3"].iter().any(|x| e.eq_ignore_ascii_case(x)))
+                .and_then(|_| open.file_stem()).and_then(|s| s.to_str());
+            let track_id = stem
+                .and_then(|st| tracks.iter().find(|t| t.id.eq_ignore_ascii_case(st) || t.audio_id.eq_ignore_ascii_case(st)))
+                .or_else(|| tracks.first())
+                .map(|t| t.id.clone())
+                .ok_or_else(|| "the manifest declares no music".to_string())?;
+            if !is_safe_id(&resource_id) || !is_safe_id(&track_id) { return Err(format!("{track_id} is not a track id the game can be asked for")); }
+            Ok(LiveTarget::Music { resource_id, track_id, fighter })
+        }
+        char_or_none => {
+            let view_owned;
+            let v = match view {
+                Some(v) => v,
+                None => { view_owned = project_view(project, project_dir, move_name)?; &view_owned }
+            };
+            // the fighter whose script lists the trails, else the character the manifest declares
+            let own = v["run"]["fighter"].as_str().map(str::to_string)
+                .or(match char_or_none { Some(crate::platform::ProjectContent::Character(id)) => Some(id), _ => None });
+            // (a project of no fighter, its effects and the like, is tested in a match of the one it sets, else the game's
+            // default, played by hand: it has no move of its own to start)
+            let Some(own) = own else { return Ok(LiveTarget::ByHand { fighter }) };
+            let move_of = |m: &Value| (m["name"].as_str().unwrap_or(move_name).to_string(), m["total"].as_u64().unwrap_or(0) as usize);
+            let (full, total) = if move_name.is_empty() {
+                // (no animation open: the fighter stands, or does the first thing it has)
+                let moves = v["moves"].as_object();
+                moves.and_then(|m| m.get("stand").filter(|x| x["total"].as_u64().unwrap_or(0) > 0))
+                    .or_else(|| moves.and_then(|m| m.values().find(|x| x["total"].as_u64().unwrap_or(0) > 0)))
+                    .map(move_of).unwrap_or_default()
+            } else { move_of(&v["moves"][move_name]) };
+            if total == 0 { return Err(format!("no animation named {move_name} was read")); }
+            Ok(LiveTarget::Character { fighter: own, move_name: full, total })
+        }
+    }
 }
 
 /// what was read of the project for a move, kept until something in its library changes: Live
@@ -460,8 +609,11 @@ trait LiveGame: Send {
     fn fighter(&self) -> String;
     /// who plays there and what the move is called: `(fighter, move)`
     fn cast(&self, home: &str, full: &str) -> (String, String) { (home.to_string(), full.to_string()) }
-    /// what has to be on disk before a match (its packages), and the stage it plays on
-    fn prepare(&self, project: &Path, dir: &Path, note: &mut dyn FnMut(&str)) -> Result<String, String>;
+    /// a project's own stage, assist or music can be what a match is made of (else such a project is
+    /// tested as one of no fighter is: in a match of the one it is tested with, played by hand)
+    fn plays_content(&self) -> bool { false }
+    /// what has to be on disk before a match (its packages), and the match it runs
+    fn prepare(&self, project: &Path, project_dir: &Path, target: &LiveTarget, dir: &Path, note: &mut dyn FnMut(&str)) -> Result<LiveMatchSpec, String>;
     /// the folder its session is started in, when that matters
     fn root(&self, _project_dir: &Path) -> Option<PathBuf> { None }
     /// the game holds an older reading of the project; it is made to read it again; it has read it
@@ -516,15 +668,29 @@ impl LiveGame for Fraymakers {
     fn started(&self, dir: &Path) { let _ = std::fs::write(dir.join("tested"), ""); }
     fn launched(&self) -> &'static str { "<< LAUNCHED" }
     fn starting(&self) -> &'static str { "starting the game (about 20 seconds, the first time only)" }
-    fn prepare(&self, project: &Path, dir: &Path, note: &mut dyn FnMut(&str)) -> Result<String, String> {
+    fn plays_content(&self) -> bool { true }
+    fn prepare(&self, project: &Path, project_dir: &Path, target: &LiveTarget, dir: &Path, note: &mut dyn FnMut(&str)) -> Result<LiveMatchSpec, String> {
         if crate::config::Config::load().fraymakers_root().is_none() {
             return Err("Fraymakers install not found (set it in Settings)".into());
         }
-        let pack = |p: &Path| crate::pack::pack(&["--project".to_string(), p.display().to_string()]).map(|_| ()).map_err(|e| format!("packing {}: {e}", p.display()));
         note("packing the project");
         pack_for_test(project)?;
-        pack(&crate::trail_stage::write(dir).map_err(|e| e.to_string())?)?;
-        Ok(crate::trail_stage::ID.to_string())
+        // the stage of its own a match is played on, and what plays on it: a music project's music, else nothing
+        let live_stage = || -> Result<String, String> {
+            let made = match target {
+                LiveTarget::Music { track_id, .. } => crate::trail_stage::write_with_music(dir, Some(crate::trail_stage::MusicOverlay { project_dir, preferred_track_id: Some(track_id) })),
+                _ => crate::trail_stage::write(dir),
+            };
+            pack_for_test(&made.map_err(|e| e.to_string())?)?;
+            Ok(crate::trail_stage::ID.to_string())
+        };
+        let (stage, assist) = match target {
+            LiveTarget::Stage { stage_id, .. } => (stage_id.clone(), String::new()),
+            LiveTarget::Assist { assist_id, .. } => (live_stage()?, assist_id.clone()),
+            _ => (live_stage()?, String::new()),
+        };
+        let fighter = target.fighter();
+        Ok(LiveMatchSpec { roster: format!("{fighter},{fighter}"), stage, assist, cache_key: target.cache_key() })
     }
     fn behind(&self, dir: &Path, project: &Path, project_dir: &Path) -> bool { game_is_behind(dir, project, project_dir) }
     fn forget(&self, link: &mut Link, project_dir: &Path) -> Result<(), String> { forget(link, project_dir) }
@@ -630,15 +796,15 @@ impl LiveGame for Ssf2 {
         match full.split_once("__") { Some((form, rest)) if !form.is_empty() => (form.to_string(), rest.to_string()), _ => (home.to_string(), full.to_string()) }
     }
     // the project plays as its own package, in the slot of the game's copy of that fighter
-    fn prepare(&self, project: &Path, dir: &Path, note: &mut dyn FnMut(&str)) -> Result<String, String> {
-        let project_dir = project.parent().ok_or("the project has no folder")?;
+    fn prepare(&self, project: &Path, project_dir: &Path, target: &LiveTarget, dir: &Path, note: &mut dyn FnMut(&str)) -> Result<LiveMatchSpec, String> {
+        let fighter = target.fighter();
         note("building the package");
         let built = crate::native_project::for_ssf2(project).map_err(|e| format!("building the package: {e:#}"))?;
         let fighters = crate::native_project::fighters_of(project_dir);
         let said = crate::ssf2::live_swap(&built.path, built.costumes.as_deref(), &fighters, dir).map_err(|e| format!("{e:#}"))?;
         std::fs::write(dir.join("swap"), said).map_err(|e| e.to_string())?;
         std::fs::write(dir.join("fighters"), fighters.join("\n")).map_err(|e| e.to_string())?;
-        Ok("finaldestination".to_string())
+        Ok(LiveMatchSpec { roster: format!("{fighter},{fighter}"), stage: "finaldestination".to_string(), assist: String::new(), cache_key: target.cache_key() })
     }
     fn env(&self, dir: &Path) -> Vec<(&'static str, std::ffi::OsString)> {
         std::fs::read_to_string(dir.join("swap")).ok().map(|s| vec![("PEPTIDE_SSF2_DATA", s.into())]).unwrap_or_default()
@@ -726,15 +892,17 @@ impl LiveGame for Ssf2 {
     fn stride(&self) -> usize { 3 }
 }
 
-/// one of the two games up on the project, with a match of its fighter against itself: a game kept
+/// one of the two games up on the project, with a match configured for `target`: a game kept
 /// from before is used where it can be (given what changed in place, or told to read the project
 /// again), else one is started. `again`: a new match even when the one up is of this project as it is.
-fn game_up(g: &dyn LiveGame, project: &Path, project_dir: &Path, fighter: &str, again: bool, note: &mut dyn FnMut(&str)) -> Result<Link, String> {
+fn game_up(g: &dyn LiveGame, project: &Path, project_dir: &Path, target: &LiveTarget, again: bool, note: &mut dyn FnMut(&str)) -> Result<Link, String> {
     let dir = g.dir();
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let stage = g.prepare(project, &dir, note)?;
-    // (or the one the project is tested on, where it sets one)
-    let stage = crate::native_project::test_setup(project_dir).1.unwrap_or(stage);
+    let mut spec = g.prepare(project, project_dir, target, &dir, note)?;
+    // (or the one the project is tested on, where it sets one and is not a stage, or music played on Live's own)
+    if !matches!(target, LiveTarget::Stage { .. } | LiveTarget::Music { .. }) {
+        if let Some(stage) = crate::native_project::test_setup(project_dir).1 { spec.stage = stage; }
+    }
     // a game kept from before that does not share its frames is ended, so the one started here does
     let tap = g.tap();
     if !tap.is_empty() && !dir.join("tapped").exists() { if let Some(p) = crate::session::live_pairing(&dir) { crate::session::end_pairing(&p); } }
@@ -742,18 +910,22 @@ fn game_up(g: &dyn LiveGame, project: &Path, project_dir: &Path, fighter: &str, 
     if g.stale(&dir) {
         if let Some(p) = crate::session::live_pairing(&dir) { if p.engine_pid.is_none() || !g.refreshable(&dir) { crate::session::end_pairing(&p); } }
     }
-    if g.keeps_pictures() && !holds(&dir, project, project_dir) { if let Some(p) = crate::session::live_pairing(&dir) { crate::session::end_pairing(&p); } }
+    if g.keeps_pictures() && !holds(&dir, project, project_dir, &spec.cache_key) { if let Some(p) = crate::session::live_pairing(&dir) { crate::session::end_pairing(&p); } }
     let kept = crate::session::live_pairing(&dir).filter(|p| p.engine_pid.is_some());
     let fresh = kept.is_none();
     // one that read the project before it was last saved is made to read it again
     let behind = kept.is_some() && g.behind(&dir, project, project_dir);
-    let roster = format!("{fighter},{fighter}");
     // (what the match up holds: a new one is spawned when it is of something else)
-    let holds = format!("{roster}\n{}\n{}", project.display(), swap_said(&dir.join("swap")));
-    let same = !again && !behind && std::fs::read_to_string(dir.join("match")).is_ok_and(|was| was == holds);
+    let match_key = format!("{}\n{}\n{}\n{}\n{}\n{}", spec.roster, spec.stage, spec.assist, spec.cache_key, project.display(), swap_said(&dir.join("swap")));
+    let same = !again && !behind && std::fs::read_to_string(dir.join("match")).is_ok_and(|was| was == match_key);
     let mut link = match kept {
         Some(_) if same => Link::new(&dir, false),
-        Some(_) => { let mut link = Link::new(&dir, false); if behind { g.forget(&mut link, project_dir)?; } link.tell(&format!("spawn {roster} {stage}"), g.launched(), 60)?; link }
+        Some(_) => {
+            let mut link = Link::new(&dir, false);
+            if behind { g.forget(&mut link, project_dir)?; }
+            link.tell(format!("spawn {} {} {}", spec.roster, spec.stage, spec.assist).trim_end(), g.launched(), 60)?;
+            link
+        }
         None => {
             note(g.starting());
             let _ = std::fs::remove_file(dir.join("out.log"));
@@ -761,7 +933,9 @@ fn game_up(g: &dyn LiveGame, project: &Path, project_dir: &Path, fighter: &str, 
             let quiet = || std::fs::File::create(dir.join("session.out")).map(std::process::Stdio::from).unwrap_or_else(|_| std::process::Stdio::null());
             let _ = if tap.is_empty() { std::fs::remove_file(dir.join("tapped")) } else { std::fs::write(dir.join("tapped"), "") };
             let mut start = std::process::Command::new(exe);
-            start.args(g.session()).args(["--char", &roster, "--stage", &stage, "--dir"]).arg(&dir).envs(tap).envs(g.env(&dir))
+            start.args(g.session()).args(["--char", &spec.roster, "--stage", &spec.stage]);
+            if !spec.assist.is_empty() { start.args(["--assist", &spec.assist]); }
+            start.arg("--dir").arg(&dir).envs(tap).envs(g.env(&dir))
                 .stdin(std::process::Stdio::null()).stdout(quiet()).stderr(quiet());
             if let Some(root) = g.root(project_dir) { start.current_dir(root); }
             crate::platform::no_console(&mut start);
@@ -780,47 +954,63 @@ fn game_up(g: &dyn LiveGame, project: &Path, project_dir: &Path, fighter: &str, 
         Err(e) => { if let Some(p) = crate::session::live_pairing(&dir) { crate::session::end_pairing(&p); } return Err(format!("{e}: trying again starts the game on the new package")) }
     }
     g.read(&dir, project, project_dir, fresh, behind);
-    if g.keeps_pictures() { now_holds(&dir, project, project_dir); }
-    let _ = std::fs::write(dir.join("match"), holds);
+    if g.keeps_pictures() { now_holds(&dir, project, project_dir, &spec.cache_key); }
+    let _ = std::fs::write(dir.join("match"), match_key);
     Ok(link)
 }
 
-/// the open animation played for real, over and over, in the game the project is native to: the
-/// project as it is on disk, with the game's physics on a stage of
-/// its own and a second fighter stood in front to be hit. the game is left running the loop until
-/// `live_stop` (or another `live_start`).
-pub fn live_start(project: &Path, move_name: &str, note: &mut dyn FnMut(&str), said: Box<dyn Fn(&str, &str) + Send>) -> Result<String, String> {
+/// Start Editor Live for `project` (character move, stage, assist, or music track).
+/// Runs until `live_stop` or another `live_start` supersedes it.
+pub fn live_start(project: &Path, move_name: &str, selected_file: &str, note: &mut dyn FnMut(&str), said: Box<dyn Fn(&str, &str) + Send>) -> Result<Option<String>, String> {
     use std::sync::atomic::Ordering;
-    live_pause(false);
+    let want = LIVE_WANT.fetch_add(1, Ordering::SeqCst) + 1;
+    let cancelled = || LIVE_WANT.load(Ordering::SeqCst) != want;
+    let mut emit = |m: &str| {
+        if !cancelled() { note(m); }
+    };
+    if cancelled() { return Ok(None); }
     let project = std::fs::canonicalize(project).map_err(|e| format!("{}: {e}", project.display()))?;
     let project_dir = project.parent().ok_or("the project has no folder")?.to_path_buf();
     let g = live_game(crate::native_project::native_of(&project_dir));
-    let view = project_view(&project, &project_dir, move_name)?;
-    let full = view["moves"][move_name]["name"].as_str().unwrap_or(move_name).to_string();
-    let total = view["moves"][move_name]["total"].as_u64().unwrap_or(0) as usize;
-    if total == 0 { return Err(format!("no animation named {move_name} was read")); }
-    // (a project of no fighter, its effects and the like, is tested in a match of the one it sets, else the game's
-    // default, played by hand: it has no move of its own to start)
-    let own = fighter_of(&view, &project_dir);
-    let by_hand = own.is_none();
-    let home = own.or_else(|| crate::native_project::test_setup(&project_dir).0).unwrap_or_else(|| g.fighter());
-    let (fighter, name) = if by_hand { (home, full.clone()) } else { g.cast(&home, &full) };
-    let (shown, name) = (move_name.to_string(), g.spell(&project_dir, &name));
+    // (a project that is not a fighter is played by the one it is tested with, else the game's default)
+    let tester = crate::native_project::test_setup(&project_dir).0.unwrap_or_else(|| g.fighter());
+    let mut target = resolve_live_target(&project, &project_dir, move_name, selected_file, &tester, None)?;
+    // (a game that cannot be asked for a project's own stage, assist or music tests it as it tests a project of no fighter)
+    if !g.plays_content() && !matches!(target, LiveTarget::Character { .. }) { target = LiveTarget::ByHand { fighter: tester }; }
+    /// what each turn of the loop does: a move played, an assist called, or nothing but what the hands do
+    enum LoopMode { Move { shown: String, name: String, total: usize }, Assist, Hand }
     let plain = |t: &str| !t.is_empty() && t.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
-    if !plain(&fighter) || (!by_hand && !plain(&name)) { return Err(format!("{full} is not a name the game can be asked for")); }
-    if by_hand { live_by_hand(true); said("hand", "1"); }
+    let (target, loop_mode) = match target {
+        LiveTarget::Character { fighter: home, move_name: full, total } => {
+            let (fighter, name) = g.cast(&home, &full);
+            let shown = if move_name.is_empty() { full.clone() } else { move_name.to_string() };
+            let name = g.spell(&project_dir, &name);
+            if !plain(&fighter) || !plain(&name) { return Err(format!("{full} is not a name the game can be asked for")); }
+            (LiveTarget::Character { fighter, move_name: full, total }, LoopMode::Move { shown, name, total })
+        }
+        t @ LiveTarget::Assist { .. } => (t, LoopMode::Assist),
+        t => (t, LoopMode::Hand),
+    };
+    if !plain(target.fighter()) { return Err(format!("{} is not a name the game can be asked for", target.fighter())); }
+    let target_kind = target.kind_str();
+    if matches!(loop_mode, LoopMode::Hand) { live_by_hand(true); said("hand", "1"); }
     let dir = g.dir();
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    if cancelled() { return Ok(None); }
     LIVE.store(false, Ordering::SeqCst);
     LIVE_REC.store(0, Ordering::SeqCst);
     let run = LIVE_RUN.fetch_add(1, Ordering::SeqCst) + 1;
     let one = GAME.lock().unwrap_or_else(|e| e.into_inner());
-    let mut link = game_up(g.as_ref(), &project, &project_dir, &fighter, true, note)?;
+    if cancelled() { return Ok(None); }
+    live_pause(false);
+    let mut link = game_up(g.as_ref(), &project, &project_dir, &target, true, &mut emit)?;
+    if cancelled() { return Ok(None); }
     // where the two stand at the start of every turn: the second a little in front of the first
     let at = g.place_now(&mut link)?;
     g.learn(&mut link)?;
     drop(one);
-    note("playing");
+    if cancelled() { return Ok(None); }
+    emit("playing");
     LIVE.store(true, Ordering::SeqCst);
     let (tx, rx) = std::sync::mpsc::channel::<()>();
     if let Ok(mut wake) = LIVE_WAKE.lock() { *wake = Some(tx); }
@@ -875,7 +1065,12 @@ pub fn live_start(project: &Path, move_name: &str, note: &mut dyn FnMut(&str), s
                         g.show(&mut link, &mut told)?;
                         asked(&mut link, None)?;
                         let mask = LIVE_MASK.load(Ordering::SeqCst);
-                        if mask != told.mask { g.hold(&mut link, mask)?; told.mask = mask; }
+                        if mask != told.mask {
+                            // (an assist project's assist is always there to call)
+                            if matches!(loop_mode, LoopMode::Assist) && mask & ASSIST_BUTTON != 0 { g.ask(&mut link, "p0.setAssistCharge(1); 1")?; }
+                            g.hold(&mut link, mask)?;
+                            told.mask = mask;
+                        }
                         if begin(&mut link, &mut rec)? { since = 0; }
                         if rec.on && LIVE_REC.load(Ordering::SeqCst) == 3 {
                             let answer = g.end(&mut link)?;
@@ -904,20 +1099,34 @@ pub fn live_start(project: &Path, move_name: &str, note: &mut dyn FnMut(&str), s
                 }
                 asked(&mut link, Some(false))?;
                 g.place(&mut link, at, LIVE_FOE_DAMAGE.load(Ordering::SeqCst))?;
-                // a watch asked for goes in right behind the move, so that the move plays inside what is watched: the turn is the watch
-                let watch = LIVE_ASKED.lock().ok().and_then(|mut q| q.iter().position(|(_, m)| *m).map(|i| q.remove(i)));
-                let (on, watched) = match watch {
-                    Some((line, _)) => {
-                        let out = link.ask_after(Some(&format!("move {name}")), &line)?;
-                        said("line", &json!({ "ask": line, "out": out }).to_string());
-                        (true, true)
+                let (on, watched, frames) = match &loop_mode {
+                    LoopMode::Move { name, total, .. } => {
+                        // a watch asked for goes in right behind the move, so that the move plays inside what is watched: the turn is the watch
+                        let watch = LIVE_ASKED.lock().ok().and_then(|mut q| q.iter().position(|(_, m)| *m).map(|i| q.remove(i)));
+                        match watch {
+                            Some((line, _)) => {
+                                let out = link.ask_after(Some(&format!("move {name}")), &line)?;
+                                said("line", &json!({ "ask": line, "out": out }).to_string());
+                                (true, true, 0)
+                            }
+                            None => (g.begin(&mut link, name, at)?, false, g.frames(*total)),
+                        }
                     }
-                    None => (g.begin(&mut link, &name, at)?, false),
+                    // the assist called, full, and three seconds of what it does
+                    LoopMode::Assist => {
+                        g.ask(&mut link, "p0.setAssistCharge(1); 1")?;
+                        g.hold(&mut link, ASSIST_BUTTON)?;
+                        link.ticks(6)?;
+                        g.hold(&mut link, 0)?;
+                        link.ticks(2)?;
+                        (true, false, 180)
+                    }
+                    LoopMode::Hand => (true, false, 60),
                 };
                 // a recording begins with the move: nothing but the game touches the match until it ends
                 begin(&mut link, &mut rec)?;
                 // the rest of the turn, a few frames at a time, so the page is answered at once
-                let mut left = if watched { 0 } else { g.frames(total) };
+                let mut left = if watched { 0 } else { frames };
                 while left > 0 && alive() && !LIVE_PLAY.load(Ordering::SeqCst) {
                     let run = left.min(g.stride());
                     link.ticks(run)?;
@@ -945,7 +1154,15 @@ pub fn live_start(project: &Path, move_name: &str, note: &mut dyn FnMut(&str), s
             })();
             match turn {
                 Ok(true) => { refusals = 0; if refused { refused = false; said("note", ""); } }
-                Ok(false) => { refusals += 1; if !refused && refusals >= 2 && alive() { refused = true; said("note", &g.refused(&shown)); } }
+                Ok(false) => {
+                    refusals += 1;
+                    if !refused && refusals >= 2 && alive() {
+                        if let LoopMode::Move { ref shown, .. } = loop_mode {
+                            refused = true;
+                            said("note", &g.refused(shown));
+                        }
+                    }
+                }
                 Err(_) => { if alive() { said("dead", "the game stopped"); } break; }
             }
         }
@@ -958,7 +1175,7 @@ pub fn live_start(project: &Path, move_name: &str, note: &mut dyn FnMut(&str), s
             if PAUSE_WANT.swap(false, Ordering::SeqCst) { hold_games(true); }
         }
     });
-    Ok(format!("{}|{}", at.0, at.1))
+    Ok(Some(format!("{}|{}|{target_kind}", at.0, at.1)))
 }
 
 /// what the Live loop has the game learn as a match starts. the match's state in a line; the
@@ -983,8 +1200,17 @@ pub fn end_games() {
     for e in ends { let _ = e.join(); }
 }
 
+/// each Live start asked for, counted: one still setting up when another is asked for (or Live is
+/// left) gives up without starting its loop
+static LIVE_WANT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// the controls bit that calls the assist, in the session's mask of them
+const ASSIST_BUTTON: u32 = 0x40;
+
 /// the loop stops (the game is left as it is, for the next start to use).
-pub fn live_stop() -> bool { LIVE.swap(false, std::sync::atomic::Ordering::SeqCst) }
+pub fn live_stop() -> bool {
+    LIVE_WANT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    LIVE.swap(false, std::sync::atomic::Ordering::SeqCst)
+}
 
 /// the editor's games held still while nothing of the editor shows them (`true`), or let go on again. the whole
 /// process is stopped where it is, so a game of either engine stops alike, drawing and all, and goes on from the same
@@ -1044,6 +1270,100 @@ mod tests {
         assert_eq!((d[0]["who"].as_u64(), d[0]["was"].as_str(), d[0]["now"].as_str()), (Some(1), Some("stand 15"), Some("side 29")));
         assert_eq!(d[2]["who"], Value::Null);
         assert!(rolled("an error the game gave").get("error").is_some());
+    }
+
+    #[test]
+    fn windows_open_at_once_each_take_a_folder_and_one_that_ends_lets_go_of_it() {
+        assert!(session_dir().starts_with(instance_root()));
+        assert!(test_packages().starts_with(instance_root()));
+        assert!(ssf2_dir().starts_with(instance_root()));
+
+        let home = std::env::temp_dir().join(format!("peptide_instances_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        // the first window keeps Peptide's own folder, as the command line does; one beside it gets one of its own
+        let first = claim_in(&home);
+        let second = claim_in(&home);
+        assert_eq!(first.0, home);
+        assert_eq!(second.0, home.join("instances").join("1"));
+        // a window that ended lets go of its folder: the next takes it again
+        drop(second);
+        assert_eq!(claim_in(&home).0, home.join("instances").join("1"));
+        drop(first);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn live_stop_bumps_cancellation_epoch() {
+        let before = LIVE_WANT.load(std::sync::atomic::Ordering::SeqCst);
+        live_stop();
+        let after = LIVE_WANT.load(std::sync::atomic::Ordering::SeqCst);
+        assert!(after > before, "live_stop must invalidate in-flight live_start calls");
+    }
+
+    #[test]
+    fn live_plays_what_the_manifest_declares_a_project_is() {
+        let root = std::env::temp_dir().join(format!("peptide_live_target_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mk = |name: &str, manifest: &str| -> (PathBuf, PathBuf) {
+            let d = root.join(name);
+            std::fs::create_dir_all(d.join("library")).unwrap();
+            let p = d.join(format!("{name}.fraytools"));
+            std::fs::write(&p, "{}").unwrap();
+            std::fs::write(d.join("library/manifest.json"), manifest).unwrap();
+            (p, d)
+        };
+        let t = "sandbag";
+
+        let (ch_p, ch_d) = mk("volt", r#"{"resourceId":"volt","content":[{"id":"volt_knight","type":"character"}]}"#);
+        let view = json!({
+            "run": { "fighter": "volt_knight" },
+            "moves": { "jab1": { "name": "jab1", "total": 18 }, "stand": { "name": "stand", "total": 24 } }
+        });
+        assert_eq!(
+            resolve_live_target(&ch_p, &ch_d, "jab1", "", t, Some(&view)).unwrap(),
+            LiveTarget::Character { fighter: "volt_knight".into(), move_name: "jab1".into(), total: 18 }
+        );
+        // no animation open: the fighter stands
+        assert_eq!(
+            resolve_live_target(&ch_p, &ch_d, "", "library/scripts/Hero.hx", t, Some(&view)).unwrap(),
+            LiveTarget::Character { fighter: "volt_knight".into(), move_name: "stand".into(), total: 24 }
+        );
+        // one open that was not read is said, not stood in for
+        assert!(resolve_live_target(&ch_p, &ch_d, "nair", "", t, Some(&view)).is_err());
+
+        // a project of no fighter is played by hand, by the one it is tested with
+        let (fx_p, fx_d) = mk("fx", r#"{"resourceId":"fx","content":[]}"#);
+        let fx_view = json!({ "moves": { "spark": { "name": "spark", "total": 12 } } });
+        assert_eq!(resolve_live_target(&fx_p, &fx_d, "spark", "", t, Some(&fx_view)).unwrap(), LiveTarget::ByHand { fighter: t.into() });
+
+        // a stage that brings its own music is a stage
+        let (st_p, st_d) = mk("sky", r#"{"resourceId":"sky_forge","content":[{"id":"sky_bgm","type":"music"},{"id":"sky_forge","type":"stage"}]}"#);
+        assert_eq!(
+            resolve_live_target(&st_p, &st_d, "stage", "", t, None).unwrap(),
+            LiveTarget::Stage { stage_id: "sky_forge".into(), fighter: t.into() }
+        );
+
+        let (as_p, as_d) = mk("drone", r#"{"resourceId":"spark_drone","content":[{"id":"spark_drone","type":"assist"}]}"#);
+        assert_eq!(
+            resolve_live_target(&as_p, &as_d, "spawn", "", t, None).unwrap(),
+            LiveTarget::Assist { assist_id: "spark_drone".into(), fighter: t.into() }
+        );
+
+        // music: the track open in the editor, else the first
+        let (mu_p, mu_d) = mk("neon", r#"{"resourceId":"neon_pulse","content":[
+            {"id":"neon_pulse_theme","type":"music","audioId":"neon_pulse_theme"},
+            {"id":"neon_pulse_menu","type":"music","audioId":"neon_pulse_menu"}
+        ]}"#);
+        assert_eq!(
+            resolve_live_target(&mu_p, &mu_d, "", "", t, None).unwrap(),
+            LiveTarget::Music { resource_id: "neon_pulse".into(), track_id: "neon_pulse_theme".into(), fighter: t.into() }
+        );
+        assert_eq!(
+            resolve_live_target(&mu_p, &mu_d, "", "library/audio/neon_pulse_menu.ogg", t, None).unwrap(),
+            LiveTarget::Music { resource_id: "neon_pulse".into(), track_id: "neon_pulse_menu".into(), fighter: t.into() }
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 
 }
