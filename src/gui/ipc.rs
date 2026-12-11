@@ -408,7 +408,7 @@ pub(super) fn handle_screen_verb(verb: &str, proxy: &EventLoopProxy<Ev>) {
             // (the picker starts in the projects folder, made if it isn't there yet)
             let projects = crate::config::Config::load().output_dir();
             let _ = std::fs::create_dir_all(&projects);
-            let mut dialog = rfd::FileDialog::new().set_title("New Project");
+            let mut dialog = rfd::FileDialog::new().set_title("Choose Location");
             if projects.is_dir() { dialog = dialog.set_directory(&projects); }
             let Some(parent) = dialog.pick_folder() else {
                 let _ = px.send_event(Ev::Js("window.onTrailNewCancel && onTrailNewCancel()".into()));
