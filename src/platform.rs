@@ -651,27 +651,22 @@ pub fn attach_parent_console() {
 /// game starts up, so a window the user brings forward later is theirs. A launch from Peptide's own
 /// window stays in front and does not call this.
 ///
-/// Uses LaunchServices (`lsappinfo`, `open`) and nothing that needs an automation permission: a
+/// Uses LaunchServices (`lsappinfo`) and AppKit, and nothing that needs an automation permission: a
 /// pending permission prompt freezes a booting engine.
 #[cfg(target_os = "macos")]
 pub fn keep_behind(pid: u32) {
     use std::process::Command;
     use std::time::{Duration, Instant};
-    fn front() -> Option<(u32, String)> {
+    fn front() -> Option<u32> {
         let asn = Command::new("lsappinfo").arg("front").output().ok()?;
         let asn = String::from_utf8_lossy(&asn.stdout).trim().to_string();
         if asn.is_empty() { return None }
-        let info = Command::new("lsappinfo").args(["info", "-only", "pid", "-only", "bundlepath", &asn]).output().ok()?;
+        let info = Command::new("lsappinfo").args(["info", "-only", "pid", &asn]).output().ok()?;
         let text = String::from_utf8_lossy(&info.stdout).to_string();
-        let pid = text.split("\"pid\"=").nth(1)?.split_whitespace().next()?.trim().parse().ok()?;
-        let path = text.split("\"LSBundlePath\"=\"").nth(1).and_then(|r| r.split('"').next()).unwrap_or("").to_string();
-        Some((pid, path))
+        text.split("\"pid\"=").nth(1)?.split_whitespace().next()?.trim().parse().ok()
     }
-    let Some((was_pid, was_path)) = front() else { return };
-    // only an app bundle is put back: `open` on a bare executable (this binary, when one of its own
-    // windows was in front) runs it in a new terminal window instead
-    let own = std::env::current_exe().ok().map(|p| p.display().to_string()).unwrap_or_default();
-    if was_pid == pid || !was_path.ends_with(".app") || was_path == own { return }
+    let Some(was_pid) = front() else { return };
+    if was_pid == pid { return }
     std::thread::spawn(move || {
         let start = Instant::now();
         let mut put_back: Option<Instant> = None;
@@ -679,9 +674,15 @@ pub fn keep_behind(pid: u32) {
         // then its match), so it is watched a little past the first time it is put back
         while start.elapsed() < Duration::from_secs(90) {
             if put_back.is_some_and(|t| t.elapsed() > Duration::from_secs(8)) { break }
-            if let Some((now, _)) = front() {
+            if let Some(now) = front() {
                 if now == pid {
-                    let _ = Command::new("open").arg(&was_path).status();
+                    // the running app itself, by its process: `open` on its bundle starts a second copy
+                    // of an app that was started without LaunchServices (a game a session started), and
+                    // that copy takes the first one's place
+                    #[allow(deprecated)]
+                    if let Some(app) = objc2_app_kit::NSRunningApplication::runningApplicationWithProcessIdentifier(was_pid as i32) {
+                        app.activateWithOptions(objc2_app_kit::NSApplicationActivationOptions::empty());
+                    }
                     put_back.get_or_insert(Instant::now());
                 }
             }
