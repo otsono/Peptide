@@ -1971,3 +1971,7 @@ input, textarea, select, [contenteditable], [contenteditable] *, .live-out, .liv
 .tv-seqtab.lift{z-index:3;transition:none;cursor:grabbing;box-shadow:0 2px 8px rgba(0,0,0,.35);}
 .tv-seqtab .dk-x{width:16px;height:16px;opacity:.5;} .tv-seqtab:hover .dk-x{opacity:1;}
 .tv-item.in-seq{background:color-mix(in srgb, var(--accent) 12%, transparent);} .tv-item .seq-n{margin-left:auto;padding:0 6px;border-radius:8px;font-size:var(--fs-caption);background:color-mix(in srgb, var(--accent) 30%, transparent);color:var(--ink);}
+/* a card waits black until its picture is ready, then fades into its colour and its pose */
+.home-card .art{transition:background-color .4s ease;} .home-card .art>*{transition:opacity .4s ease;}
+.home-card .art.wait{background-color:#000!important;background-image:none!important;} .home-card .art.wait>*{opacity:0!important;} .home-card .art.wait::before{opacity:0;}
+.home-card .art::before{transition:opacity .4s ease;}
