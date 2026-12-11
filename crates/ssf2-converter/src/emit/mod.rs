@@ -452,8 +452,9 @@ pub fn fighter(char_dir: &std::path::Path, char_name: &str, char_pascal: &str,
     // (the links its animation stats give the engine, as written)
     let stats = std::fs::read_to_string(char_dir.join(format!("library/scripts/{char_pascal}/AnimationStats.hx"))).unwrap_or_default();
     let frame_links = native_fighter::frame_links(&stats);
+    let frame_tints = crate::entity_gen::take_frame_tints();
     let fighting = native_fighter::Fighting { model: &model, runtime: &runtime, fighter, pieces: &pieces, units, effects: &effects, entities: &entities, anim_of: &anim_of, entity_keys: &entity_keys, frame_links: &frame_links, parts: &data.parts, part_placements: &data.part_placements, content: char_name,
-        palette: std::fs::read_to_string(char_dir.join("library/costumes.palettes")).ok().and_then(|t| native_fighter::palette_of(&t)), effect_inners: &effect_inners };
+        palette: std::fs::read_to_string(char_dir.join("library/costumes.palettes")).ok().and_then(|t| native_fighter::palette_of(&t)), effect_inners: &effect_inners, tints: &frame_tints };
     let stat_lines = native_stat_code;
     let (script, fighter_gaps, meta, box_meta) = native_fighter::write(char_dir, char_pascal, char_name, &fighting, &native_cancels, &stat_lines)
         .map_err(|why| anyhow::anyhow!("{}", why.join("; ")))?;

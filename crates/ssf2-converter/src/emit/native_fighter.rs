@@ -79,6 +79,8 @@ pub struct Fighting<'a> {
     pub palette: Option<(Vec<u32>, Vec<Vec<u32>>)>,
     /// the clips each effect places that its code turns
     pub effect_inners: &'a BTreeMap<String, Vec<crate::entity_gen::InnerClip>>,
+    /// the colour each frame of an animation puts on the whole fighter (`entity_gen::take_frame_tints`)
+    pub tints: &'a BTreeMap<String, Vec<Option<[f64; 6]>>>,
 }
 
 /// the animations the engine links at the same frame, each way: what its animation stats give a
@@ -300,6 +302,7 @@ pub fn write(char_dir: &Path, char_pascal: &str, title: &str, f: &Fighting, firs
     let writes_cancel = w.functions.iter().chain(w.frames.values()).chain(w.start.iter()).any(|t| cancel_keys.iter().any(|k| t.contains(&format!("attackWrite(\"{k}\""))));
     if declares_cancel || writes_cancel { blocks.insert("air_cancel".into()); blocks.insert("actions".into()); }
     for b in ["attack", "sounds", "refresh", "hits", "asked", "start_attack"] { blocks.insert(b.into()); }
+    if !f.tints.is_empty() { blocks.insert("frame_tint".into()); }
     // the attack a rocket rides in: the one whose clip has a `rocket` frame to start it at (its air
     // one where it has two)
     // (by the animations that show it: the attack is the one its label table says the animation
@@ -311,7 +314,7 @@ pub fn write(char_dir: &Path, char_pascal: &str, title: &str, f: &Fighting, firs
     let rocket = rocketing.first().map(|l| compile::quote(l));
     if rocket.is_some() { blocks.insert("rocket".into()); }
     let mut functions = w.functions.clone();
-    let order = ["attack", "sounds", "refresh", "hits", "walk_hold", "asked", "rocket", "jump_in_attack", "air_cancel", "controls", "start_attack", "floor_hold", "effects", "items", "actions", "place_effect", "tint", "tick_end", "mid_jump", "last_used", "char_stats", "ledges", "home", "own_floor", "nearest", "ground_test", "recover", "copy_power", "autolink"];
+    let order = ["attack", "sounds", "refresh", "hits", "walk_hold", "asked", "rocket", "jump_in_attack", "air_cancel", "controls", "start_attack", "floor_hold", "effects", "items", "actions", "place_effect", "tint", "frame_tint", "tick_end", "mid_jump", "last_used", "char_stats", "ledges", "home", "own_floor", "nearest", "ground_test", "recover", "copy_power", "autolink"];
     for b in order.iter().filter(|b| blocks.contains(**b)) {
         let words: Vec<(&str, String)> = match *b {
             "items" => {
@@ -536,6 +539,7 @@ pub fn write(char_dir: &Path, char_pascal: &str, title: &str, f: &Fighting, firs
         update.push("linkFrame();".into());
     }
     update.extend(w.every_frame.iter().cloned());
+    if blocks.contains("frame_tint") { update.push("frameTintEnd();".into()); }
     if tick_end { update.push("tickEndFrame();".into()); }
     slots.insert("update", update);
     slots.insert("own_tick", w.tick.clone());
@@ -582,6 +586,21 @@ pub fn write(char_dir: &Path, char_pascal: &str, title: &str, f: &Fighting, firs
         let class = f.pieces.iter().find(|p| &p.fm_name == anim).and_then(|p| f.model.class_of(p.sym)).map(|c| c.name.clone()).unwrap_or_default();
         let code = field_ref.replace_all(code, |c: &regex::Captures| w.field_ids.get(&(class.clone(), c[1].to_string())).cloned().unwrap_or_else(|| "null".into())).to_string();
         extra.insert((anim.clone(), 0), code);
+    }
+    // the colour its frames put on the whole fighter, set on each frame it changes on (two engine
+    // frames to each of the source's)
+    for (anim, tints) in f.tints {
+        let mut last = None;
+        for (k, t) in tints.iter().enumerate() {
+            if *t == last { continue }
+            last = *t;
+            let code = match t {
+                Some(t) => format!("frameTint([{}]);", t.iter().map(|v| num(*v)).collect::<Vec<_>>().join(", ")),
+                None => "frameTint(null);".into(),
+            };
+            let at = extra.entry((anim.clone(), 2 * k as u32)).or_default();
+            *at = if at.is_empty() { code } else { format!("{code}\n{at}") };
+        }
     }
     // (its content is found in its own files even while its code acts as another fighter: `act_as`)
     // (a sound named outright is the engine's play, unless an attack of its stops its sounds as it
