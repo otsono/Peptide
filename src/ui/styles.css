@@ -1264,6 +1264,7 @@
   .tv-item:hover,.tv-node:hover,.pal-row:hover{background:var(--fill-3);}
   .tv-item.on,.tv-node.on,.pal-row.on{background:var(--accent-fill);box-shadow:none;color:var(--label);}
   .tv-node svg{color:var(--accent);}
+  #trail-tree .tv-node:focus{outline:none;box-shadow:inset 0 0 0 1.5px var(--accent);}
   .tv-count,.inj-badge,.inj-flag{background:var(--fill);color:var(--label-2);}
   
   .tv-item.on .tv-count{background:var(--accent);color:var(--on-accent);}

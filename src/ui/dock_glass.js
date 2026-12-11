@@ -398,11 +398,16 @@
   // the library: the project's files as they are on disk, folders folded. an entity opens as its animations
   // (below); a script opens in the code editor; a picture or a sound shows on the right
   function trailTree(){
+    // (the row that had the keyboard keeps it through the redraw)
+    const box=$("trail-tree"), a=document.activeElement, key=box&&a&&box.contains(a)&&a.dataset&&(a.dataset.sec||a.dataset.path); trailTreeDraw();
+    const n=key&&[...box.querySelectorAll(".tv-node")].find(x=>(x.dataset.sec||x.dataset.path)===key); if(n) n.focus({ preventScroll:true });
+  }
+  function trailTreeDraw(){
     const d=TRAIL.data, box=$("trail-tree"); if(!d||!box) return; const want=($("trail-lib-find").value||"").trim().toLowerCase(), files=d.files||[];
     const esc=t=>trailEsc(t).replace(/"/g,"&quot;"), open=TRAIL.entityOpen||TRAIL.home;
     const file=(f, depth, label, extra)=>{ const name=f.path.split("/").pop(), on=f.kind==="entity"?edEntKey(f.path)===open:TRAIL.fileSel===f.path, bad=f.kind==="entity"&&(edEntOf(f.path)||{}).broken;
       return "<button class='tv-node tv-file"+(on?" on":"")+(bad?" tv-broken":"")+"'"+" style='padding-left:"+(6+depth*14)+"px;' data-path=\""+esc(f.path)+"\" data-kind='"+f.kind+"' onclick='trailOpenFile(this.dataset.path, this.dataset.kind)' title=\""+esc(bad?f.path+": "+bad:f.path)+"\">"+TRAIL_ICONS[f.kind]+"<span class='nm'>"+trailEsc(label||name)+"</span>"+(extra||"")+"</button>"; };
-    if(want){ const hits=files.filter(f=>f.path.toLowerCase().indexOf(want)>=0); box.innerHTML=hits.slice(0,200).map(f=>file(f,0)).join("")+(hits.length>200?"<div class='tv-sub' style='margin:4px 8px;'>"+(hits.length-200)+" more</div>":"")||"<div class='tv-sub' style='margin:4px 8px;'>no file by that name</div>"; return; }
+    if(want){ const hits=files.filter(f=>f.path.toLowerCase().indexOf(want)>=0); box.innerHTML=hits.map(f=>file(f,0)).join("")||"<div class='tv-sub' style='margin:4px 8px;'>no file by that name</div>"; return; }
     if(!TRAIL.treeDisk){ const was=box.scrollTop; box.innerHTML=libByKind(d, file, esc); box.scrollTop=was; return; }
     // folders from the paths
     const root={ dirs:{}, files:[] }; files.forEach(f=>{ const parts=f.path.split("/"); let at=root; parts.slice(0,-1).forEach(p=>{ at=at.dirs[p]||(at.dirs[p]={ dirs:{}, files:[] }); }); at.files.push(f); });
@@ -411,10 +416,29 @@
       Object.keys(node.dirs).sort().forEach(k=>{ const p=path?path+"/"+k:k, isOpen=!!TRAIL.tree[p];
         const pics=libPics(node.dirs[k]); h+="<button class='tv-node tv-folder' style='padding-left:"+(6+depth*14)+"px;' data-path=\""+esc(p)+"\" onclick='trailFold(this.dataset.path)'"+libClipTip(pics)+">"+TRAIL_ICONS[isOpen?"down":"right"]+(pics>1?TRAIL_ICONS.clip:"")+"<span class='nm'>"+trailEsc(k)+"</span></button>";
         if(isOpen) h+=walk(node.dirs[k], p, depth+1); });
-      h+=node.files.slice(0,300).map(f=>file(f, depth)).join("")+(node.files.length>300?"<div class='tv-sub' style='margin:2px 0 4px "+(22+depth*14)+"px;'>"+(node.files.length-300)+" more: use Find</div>":"");
+      h+=node.files.map(f=>file(f, depth)).join("");
       return h; };
     const was=box.scrollTop; box.innerHTML=walk(root, "", 0); box.scrollTop=was;
   }
+  // the library by keyboard: up and down move between rows, right opens a folder (or steps into it), left closes it (or
+  // steps out to the folder it is in), return or space opens the row as a click does
+  function libDepth(n){ const p=parseFloat(n.style.paddingLeft); return isNaN(p)?0:Math.round((p-6)/14); }
+  function libFold(n, open){
+    if(n.dataset.clip){ if(open) libClipOpen(n); return; }
+    const ent=n.querySelector(".tv-fold[onclick]"); TRAIL.tree[n.dataset.sec||(ent?"§e:"+edEntKey(n.dataset.path):n.dataset.path)]=open; trailTree();
+  }
+  document.addEventListener("pointerdown", e=>{ const n=e.target.closest&&e.target.closest("#trail-tree .tv-node"); if(n) n.focus({ preventScroll:true }); }, true);
+  document.addEventListener("keydown", e=>{
+    const n=e.target.closest&&e.target.closest("#trail-tree .tv-node"); if(!n||e.metaKey||e.ctrlKey||e.altKey) return;
+    const rows=[...$("trail-tree").querySelectorAll(".tv-node")], i=rows.indexOf(n), d=libDepth(n), next=rows[i+1], kids=!!next&&libDepth(next)>d, k=e.key;
+    const folder=n.classList.contains("tv-folder")||!!n.querySelector(".tv-fold[onclick]"), go=r=>{ if(r){ r.focus({ preventScroll:true }); r.scrollIntoView({ block:"nearest" }); } };
+    if(k==="ArrowDown") go(rows[i+1]); else if(k==="ArrowUp") go(rows[i-1]); else if(k==="Home") go(rows[0]); else if(k==="End") go(rows[rows.length-1]);
+    else if(k==="ArrowRight"){ if(kids) go(next); else if(folder) libFold(n, true); }
+    else if(k==="ArrowLeft"){ if(folder&&kids) libFold(n, false); else go(rows.slice(0, i).reverse().find(r=>libDepth(r)<d)); }
+    else if(k==="Enter"||k===" ") n.click();
+    else return;
+    e.preventDefault(); e.stopPropagation();
+  });
   // the left column's tabs. which are open and which one shows is kept for next time
   // ── THE EDITOR'S PANELS. each sits in a zone at an edge of the stage (left, right, bottom), or floats in a window
   // of its own. a title bar drags a panel: onto one of the lines that light up to dock it there, anywhere else to

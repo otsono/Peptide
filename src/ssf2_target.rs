@@ -559,7 +559,7 @@ impl DebugTarget for Ssf2Target {
     }
     fn hold(&mut self, mask: u32) -> Result<String> {
         // Translate the host control mask to SSF2's ControlsObject bit layout and set
-        // it as the persistent held mask for the controlled player (p0 → Characters[0]).
+        // it as the persistent held mask for the controlled player (p0 → Players[0], player 1).
         // The per-frame applicator (inject_input_applicator) drives it; release = mask 0.
         let ssf2 = crate::vocab::fm_mask_to_ssf2(mask);
         self.op(&format!("HOLD\t0\t{ssf2}"))?;
