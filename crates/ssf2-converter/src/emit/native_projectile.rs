@@ -446,7 +446,7 @@ pub fn write(char_dir: &Path, model: &SourceModel, runtime: &Runtime, spec: &Obj
             }
         }
     }
-    keyframes_with(&entity_path, entity_key, model, pieces, &frames_all, true, &BTreeMap::new()).map_err(|e| e.to_string())?;
+    keyframes_with(&entity_path, entity_key, model, pieces, &frames_all, true, &BTreeMap::new(), &BTreeMap::new()).map_err(|e| e.to_string())?;
     let anim_stats = char_dir.join(format!("library/scripts/Projectile/{}AnimationStats.hx", crate::haxe_gen::snake_to_pascal(entity_key)));
     plays_on(&anim_stats, model, pieces).map_err(|e| e.to_string())?;
     gaps.extend(written.gaps.iter().cloned());
@@ -539,7 +539,7 @@ fn clip_frame(p: &Piece, k: u32) -> u32 {
     if k >= p.frames { 1 + (k - p.frames) } else { p.from + k }
 }
 
-/// the entity's keyframes: a "Source frames" layer on each animation, whose keyframe on each
+/// the entity's keyframes: a "Frame Script" layer on each animation, whose keyframe on each
 /// source frame with code calls that frame's function, and a "Source labels" layer with the
 /// clip's labels inside it (a jump to one plays the animation at the label)
 /// (`born`: its first frame runs once its maker is done, as a projectile's does; `extra`: more code
@@ -551,7 +551,7 @@ pub fn opens_with_paren(code: &str) -> bool {
 }
 
 pub fn keyframes_with(path: &Path, key: &str, model: &SourceModel, pieces: &[Piece], frames: &BTreeMap<(u16, u32), String>,
-                      born: bool, extra: &BTreeMap<(String, u32), String>) -> anyhow::Result<()> {
+                      born: bool, extra: &BTreeMap<(String, u32), String>, before: &BTreeMap<(String, u32), String>) -> anyhow::Result<()> {
     let Ok(bytes) = std::fs::read(path) else { return Ok(()) };
     let mut json: serde_json::Value = serde_json::from_slice(&bytes)?;
     let lens: BTreeMap<String, u64> = {
@@ -579,8 +579,9 @@ pub fn keyframes_with(path: &Path, key: &str, model: &SourceModel, pieces: &[Pie
         for k in 0..(p.frames + p.head) {
             let f = clip_frame(p, k);
             let more = extra.get(&(p.fm_name.clone(), 2 * k));
+            let first = before.get(&(p.fm_name.clone(), 2 * k));
             let call = frames.get(&(p.sym, f));
-            if call.is_none() && more.is_none() { continue }
+            if call.is_none() && more.is_none() && first.is_none() { continue }
             // the first frame as the object is made runs once its maker is done (`update`)
             let mut code = match call { Some(c) if born && k == 0 && f == 1 => format!("if (started.get()) {c}"), Some(c) => c.clone(), None => String::new() };
             if let Some(m) = more {
@@ -589,6 +590,7 @@ pub fn keyframes_with(path: &Path, key: &str, model: &SourceModel, pieces: &[Pie
                 if !code.is_empty() { code.push('\n'); }
                 code.push_str(m);
             }
+            if let Some(m) = first { code = if code.is_empty() { m.clone() } else { format!("{m}{}\n{code}", if m.trim_end().ends_with([';', '}']) { "" } else { ";" }) }; }
             if 2 * k < total { at.push((2 * k, code)); }
         }
         let tag = format!("{key}::{}::native", p.fm_name);
@@ -612,7 +614,7 @@ pub fn keyframes_with(path: &Path, key: &str, model: &SourceModel, pieces: &[Pie
                 ids.push(t);
             }
             let layer = id(format!("{tag}::layer"));
-            new_layers.push(serde_json::json!({ "$id": layer, "name": "Source frames", "type": "FRAME_SCRIPT", "keyframes": ids, "hidden": false, "locked": false, "pluginMetadata": {} }));
+            new_layers.push(serde_json::json!({ "$id": layer, "name": "Frame Script", "type": "FRAME_SCRIPT", "keyframes": ids, "hidden": false, "locked": false, "pluginMetadata": {} }));
             layers_of.entry(p.fm_name.clone()).or_default().push(layer);
         }
         // the clip's labels inside the animation
@@ -639,7 +641,7 @@ pub fn keyframes_with(path: &Path, key: &str, model: &SourceModel, pieces: &[Pie
     }
     // a conversion run again replaces what it wrote before
     let old: BTreeSet<String> = json["layers"].as_array().map(|a| a.iter()
-        .filter(|l| l["name"] == "Source frames" || l["name"] == "Source labels" || (!born && l["type"] == "FRAME_SCRIPT")).filter_map(|l| l["$id"].as_str().map(String::from)).collect()).unwrap_or_default();
+        .filter(|l| l["name"] == "Frame Script" || l["name"] == "Source frames" || l["name"] == "Source labels" || (!born && l["type"] == "FRAME_SCRIPT")).filter_map(|l| l["$id"].as_str().map(String::from)).collect()).unwrap_or_default();
     let old_kfs: BTreeSet<String> = json["layers"].as_array().map(|a| a.iter()
         .filter(|l| old.contains(l["$id"].as_str().unwrap_or("")))
         .flat_map(|l| l["keyframes"].as_array().cloned().unwrap_or_default())

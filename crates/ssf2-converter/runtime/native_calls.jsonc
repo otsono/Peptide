@@ -6,7 +6,9 @@
 // written after a comma where it passes one), `{size}` `{speed}` `{accel}` the
 // units the source's numbers are scaled by. a row is a string, or an object with the `code` and
 // what its value is (`returns`: bool, number, string, object, or record for one whose fields its
-// code reads plainly, a rectangle or a palette), which a test of it needs to know. an API call
+// code reads plainly, a rectangle or a palette), which a test of it needs to know, and the block
+// its code calls (`helper` of `native/utils.hx`, `rules` of `native/fighter_rules.hx`) and the
+// arguments that are functions it hands a record (`handed`, by number). an API call
 // keyed `PeptideAPI.<call>#name` is the row for that call asked by a name written out.
 //
 // a call with no row here, and none of the few the writer settles itself (listeners, a jump by
@@ -286,7 +288,7 @@
   "getExecTime": { "code": "Std.int(({self}.getCurrentFrame() + 1) / 2)", "returns": "number" },
   // a check its code makes of each hit its own boxes land, before the hit lands: one it answers
   // true is not landed (dedede's attacks pass through his own gordo, a popped balloon hurts no one)
-  "setHurtInterrupt": { "code": "hurtInterrupt({self}, {0})", "helper": "hurtInterrupt" },
+  "setHurtInterrupt": { "code": "hurtInterrupt({self}, {0})", "helper": "hurtInterrupt", "handed": [0] },
   // the match's winners and losers, which this engine tells no fighter while it plays
   // the match's winners and losers as it stands (`standings`)
   "PeptideAPI.getWinners": { "code": "standings(true)", "helper": "standings", "returns": "object" },
@@ -660,6 +662,11 @@
   "toFinalForm": {"code": "finalForm({self})", "helper": "finalForm", "returns": "object"},
   "flipX": "{self}.flipX({0})",
   "resetKnockback": "{self}.setXKnockback(0); {self}.setYKnockback(0)",
+  // the character kit's pull toward a point beside the fighter (`fighter_rules.hx` `autolink`)
+  "startAutolink": { "code": "startAutolink({0}{,1}{,2})", "rules": "autolink", "handed": [1] },
+  "stopAutolink": { "code": "stopAutolink()", "rules": "autolink" },
+  "setAutolinkPoint": { "code": "setAutolinkPoint({0})", "rules": "autolink" },
+  "setAutolinkRule": { "code": "setAutolinkRule({0})", "rules": "autolink", "handed": [0] },
   "resetMovement": "{self}.setXSpeed(0); {self}.setYSpeed(0)",
   "removeFromCamera": "{self}.getType() == EntityType.CHARACTER ? null : match.getCamera().deleteTarget({self})",
   "setPosition": "{self}.setX({0} * {size}); {self}.setY({1} * {size})",

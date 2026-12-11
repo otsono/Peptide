@@ -1372,7 +1372,7 @@ needs to be.
 | `native_calls.jsonc` | each API call as the engine's code, what its value is, the `utils.hx` block it calls (`helper`) and the gap it leaves (`gap`) |
 | `api_names.jsonc` | SSF2's API and SDK names against the ones output uses (`playFrame`, `GROUND_TOUCH`; a verb takes Fraymakers' name where Fraymakers has one). a package is read through it (`Runtime::read_package` renames the model first); the rename reports an entry that would merge two of content's names |
 | `api_constants.jsonc`, `native_classes.jsonc`, `inert.jsonc` | the API's constants; Flash's classes the engine has its own version of; drawing calls this engine does nothing for |
-| `attack_stats.jsonc`, `autolink.jsonc`, `engine_animations.jsonc`, `events.jsonc`, `projectile_stats.jsonc`, `states.jsonc` | what declared stats, autolinks, the source engine's own states, events, projectile stats and fighter states become |
+| `attack_stats.jsonc`, `engine_animations.jsonc`, `events.jsonc`, `projectile_stats.jsonc`, `states.jsonc` | what declared stats, the source engine's own states, events, projectile stats and fighter states become |
 | `engine.names` | the engine's own script globals; content's field, method or class by one of those names is written under another name |
 | `native/*.hx` | the skeletons (`fighter.hx`, `projectile.hx`, `item.hx`, `object.hx`, `stage.hx`) and the blocks they take only where an object's code needs them (`fighter_rules.hx`, `fighter_tables.hx`, `object_rules.hx`, `stage_boot.hx`, `helpers.hx`, `utils.hx`, `classes.hx`, `floor.hx`, `touch.hx`, `refresh.hx`, `parts.hx`) |
 
