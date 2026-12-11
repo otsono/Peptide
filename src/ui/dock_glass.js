@@ -384,7 +384,10 @@
   function trailFillPickers(){ trailTree(); trailLibrary(); }
   // the library: every animation of the fighter, the ones with trails counted. one click opens it
   // the fighter's own entity: the one the listed trails' animations are in (its animations go by their plain names)
-  function trailHomeOf(d){ const e=(d.entries||[])[0], m=e&&d.moves[e.move]; if(m&&m.entity) return m.entity; const c=(d.entities||[]).find(x=>x.kind==="CHARACTER")||(d.entities||[])[0]; return c?c.file:null; }
+  function trailHomeOf(d){ const e=(d.entries||[])[0], m=e&&d.moves[e.move]; if(m&&m.entity) return m.entity;
+    // (else the fighter, else the entity of the kind the manifest's content is first declared as, a stage's own before its menu art, else the first)
+    let first=null; try{ const c=(JSON.parse(d.manifestText||"null")||{}).content; first=c&&c[0]&&String(c[0].type||"").toUpperCase(); }catch(x){}
+    const ents=d.entities||[], c=ents.find(x=>x.kind==="CHARACTER")||(first&&ents.find(x=>x.kind===first))||ents.find(x=>x.kind)||ents[0]; return c?c.file:null; }
   // the library: the project's files as they are on disk, folders folded. an entity opens as its animations
   // (below); a script opens in the code editor; a picture or a sound shows on the right
   function trailTree(){
