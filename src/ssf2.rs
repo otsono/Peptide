@@ -1256,6 +1256,15 @@ fn cmd_model(args: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// the id the game knows a stage package by: its own stage of that package's file name, where it has one
+pub fn stage_known_as(package: &Path) -> Option<String> {
+    let swf = ssf2_swf_path(&ssf2_app());
+    let data = swf.parent().map(|p| p.join("data")).unwrap_or_default();
+    let inv = ssf2_converter::ssf2_manifest::read(&swf, &data).ok()?;
+    let name = package.file_name()?.to_str()?;
+    inv.stage.iter().find(|(_, e)| e.file.eq_ignore_ascii_case(name)).map(|(id, _)| id.clone())
+}
+
 /// what a session started for a project native to SSF2 puts in place of the game's own data, as
 /// `PEPTIDE_SSF2_DATA` takes it (`DAT357.ssf=/path;...`): the project's package, in the container
 /// the game's copy comes in, in the slot the game reads that fighter from, and the costume table with
