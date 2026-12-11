@@ -365,6 +365,13 @@ function NAME() {
 // ---- play_start
 // the first frame of animation `a`. one already on it stays: the source's jump to the frame it is
 // on runs that frame's code no second time, and playing it again here would, from inside it
+function NAME(a) {
+	if (self.getAnimation() == a && self.getCurrentFrame() <= 2) return;
+	self.playAnimation(a);
+}
+
+// ---- play_start_fighter
+// a fighter's `play_start`: the first frame of animation `a`, one already on it staying there.
 // a jump into the animation one of this engine's movement states plays puts the fighter in that state
 // as well (a dash's clip running on into its run): the animation alone leaves it in the state it was
 // in, and that state's way out with it, so a run reached that way never stops
