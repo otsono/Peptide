@@ -1325,6 +1325,69 @@ fn autolink_entity(entity: &std::path::Path, stats: &std::path::Path, key: &str,
 /// the stats and points the source's engine gives the animations of its own states
 /// (runtime/engine_animations.jsonc): each stat on its animation's line in the stats file, and
 /// each point as a layer the whole length of every animation named for it
+/// an animation's art turned `deg` degrees clockwise about the fighter's origin: a picture or a point
+/// about it whole, a box (which stays square to the axes) by its middle, its sides swapped on a
+/// quarter turn. a symbol another animation shows too is copied first, so that one keeps its own
+fn turn_art(json: &mut serde_json::Value, anim: &str, deg: f64, key: &str) -> bool {
+    let Some(layers) = json["animations"].as_array().and_then(|a| a.iter().find(|a| a["name"] == anim))
+        .and_then(|a| a["layers"].as_array()).map(|ls| ls.iter().filter_map(|l| l.as_str().map(String::from)).collect::<Vec<_>>()) else { return false };
+    let kf_ids: Vec<String> = json["layers"].as_array().into_iter().flatten().filter(|l| l["$id"].as_str().is_some_and(|id| layers.iter().any(|x| x == id)))
+        .flat_map(|l| l["keyframes"].as_array().into_iter().flatten().filter_map(|k| k.as_str().map(String::from)).collect::<Vec<_>>()).collect();
+    // how many keyframes show each symbol, here and in all
+    let mut uses: BTreeMap<String, usize> = BTreeMap::new();
+    for k in json["keyframes"].as_array().into_iter().flatten() { if let Some(s) = k["symbol"].as_str() { *uses.entry(s.to_string()).or_default() += 1; } }
+    let mut here: BTreeMap<String, usize> = BTreeMap::new();
+    for k in json["keyframes"].as_array().into_iter().flatten().filter(|k| k["$id"].as_str().is_some_and(|id| kf_ids.contains(&id.to_string()))) {
+        if let Some(s) = k["symbol"].as_str() { *here.entry(s.to_string()).or_default() += 1; }
+    }
+    let shared: Vec<String> = here.iter().filter(|(s, n)| uses.get(*s).copied().unwrap_or(0) > **n).map(|(s, _)| s.clone()).collect();
+    let syms: BTreeMap<String, serde_json::Value> = json["symbols"].as_array().into_iter().flatten().filter_map(|s| Some((s["$id"].as_str()?.to_string(), s.clone()))).collect();
+    let mut copies = Vec::new();
+    if let Some(kfs) = json["keyframes"].as_array_mut() {
+        for k in kfs.iter_mut().filter(|k| k["$id"].as_str().is_some_and(|id| kf_ids.contains(&id.to_string()))) {
+            let Some(s) = k["symbol"].as_str().map(String::from) else { continue };
+            if !shared.contains(&s) { continue }
+            let id = crate::uuid_gen::det_uuid(&format!("{key}::{anim}::turned::{s}"));
+            if !copies.iter().any(|c: &serde_json::Value| c["$id"] == id.as_str()) {
+                let mut c = syms.get(&s).cloned().unwrap_or_default(); c["$id"] = serde_json::Value::String(id.clone()); copies.push(c);
+            }
+            k["symbol"] = serde_json::Value::String(id);
+        }
+    }
+    let mine: Vec<String> = here.keys().filter(|s| !shared.contains(s)).cloned().chain(copies.iter().filter_map(|c| c["$id"].as_str().map(String::from))).collect();
+    if let Some(a) = json["symbols"].as_array_mut() { a.extend(copies); }
+    let (c, s) = (deg.to_radians().cos(), deg.to_radians().sin());
+    let turn = |x: f64, y: f64| (x * c - y * s, x * s + y * c);
+    let n = |v: &serde_json::Value, k: &str, d: f64| v[k].as_f64().unwrap_or(d);
+    let mut any = false;
+    for sym in json["symbols"].as_array_mut().into_iter().flatten().filter(|s| s["$id"].as_str().is_some_and(|id| mine.iter().any(|m| m == id))) {
+        match sym["type"].as_str().unwrap_or("") {
+            "IMAGE" => {
+                let (sx, sy, px, py) = (n(sym, "scaleX", 1.0), n(sym, "scaleY", 1.0), n(sym, "pivotX", 0.0), n(sym, "pivotY", 0.0));
+                let (ax, ay) = turn(n(sym, "x", 0.0) + px * sx, n(sym, "y", 0.0) + py * sy);
+                sym["x"] = serde_json::json!(ax - px * sx); sym["y"] = serde_json::json!(ay - py * sy);
+                sym["rotation"] = serde_json::json!(n(sym, "rotation", 0.0) + deg);
+            }
+            "COLLISION_BOX" => {
+                let (w, h) = (n(sym, "scaleX", 0.0), n(sym, "scaleY", 0.0));
+                let (mx, my) = turn(n(sym, "x", 0.0) + w / 2.0, n(sym, "y", 0.0) + h / 2.0);
+                let quarter = ((deg / 90.0).round() as i64).rem_euclid(2) == 1;
+                let (w, h) = if quarter { (h, w) } else { (w, h) };
+                sym["scaleX"] = serde_json::json!(w); sym["scaleY"] = serde_json::json!(h);
+                sym["x"] = serde_json::json!(mx - w / 2.0); sym["y"] = serde_json::json!(my - h / 2.0);
+            }
+            "POINT" => {
+                let (ax, ay) = turn(n(sym, "x", 0.0), n(sym, "y", 0.0));
+                sym["x"] = serde_json::json!(ax); sym["y"] = serde_json::json!(ay);
+                sym["rotation"] = serde_json::json!(n(sym, "rotation", 0.0) + deg);
+            }
+            _ => continue,
+        }
+        any = true;
+    }
+    any
+}
+
 fn engine_animations(entity: &std::path::Path, stats: &std::path::Path, key: &str) -> anyhow::Result<()> {
     let t = compile::engine_anims::table();
     if let Ok(text) = std::fs::read_to_string(stats) {
@@ -1341,6 +1404,14 @@ fn engine_animations(entity: &std::path::Path, stats: &std::path::Path, key: &st
             format!("{}{{{}}}{}", &line[..o], props.join(", "), &line[c + 1..])
         }).collect();
         std::fs::write(stats, out.join("\n") + "\n")?;
+    }
+    if !t.turns.is_empty() {
+        if let Ok(bytes) = std::fs::read(entity) {
+            let mut json: serde_json::Value = serde_json::from_slice(&bytes)?;
+            let mut turned = false;
+            for (anim, deg) in &t.turns { turned |= turn_art(&mut json, anim, *deg, key); }
+            if turned { std::fs::write(entity, serde_json::to_string_pretty(&json)?)?; }
+        }
     }
     if t.points.is_empty() { return Ok(()) }
     let Ok(bytes) = std::fs::read(entity) else { return Ok(()) };

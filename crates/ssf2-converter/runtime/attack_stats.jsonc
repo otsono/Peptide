@@ -76,6 +76,14 @@
   // another stat the attack declares (0 when none, `{name|d}` d). `self` is the fighter, and
   // `{field:name}` a field of the attack's own clip
   "code": {
+    // the source steers a move on the floor only when `allowControlGround` allows it too, and this
+    // engine's steering is one switch for both: a move that steers in the air and not on the floor
+    // turns it off as it lands (the listener goes with the animation)
+    "allowControlGround": { "when": "false",
+      "call": "self.addEventListener(GameObjectEvent.LAND, steerOffOnLand, { persistent: false });",
+      "code": [
+        "function steerOffOnLand(?e) { self.updateAnimationStats({ allowMovement: false }); }"
+      ] },
     "chargetime_max": { "unless": "useChargeBar",
       "call": [
         "engineChargeMost.set({v});",

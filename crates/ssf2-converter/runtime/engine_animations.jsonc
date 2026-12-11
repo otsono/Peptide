@@ -10,6 +10,13 @@
     // the source holds a revived fighter where it appears (the code below lets it go)
     "revival": "gravityMultiplier: 0"
   },
+  // the degrees an animation's art is turned (clockwise, about the fighter's origin) where the two
+  // engines turn the fighter differently as it plays: a fighter sent flying is turned along its
+  // flight by both, this engine 90 degrees short of the source in the art's own frame (measured on
+  // both, facing either way)
+  "turns": {
+    "hurt_heavy": 90
+  },
   // `code` is the lines an animation's first frame runs; `functions` are written into the
   // fighter's script for the ones that code names
   "code": {
