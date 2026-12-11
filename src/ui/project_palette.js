@@ -1304,7 +1304,7 @@
   };
   function homeAsk(){ const now=Date.now(); if(HOME.asked&&now-HOME.asked<4000) return; HOME.asked=now; ipcSend("@@home:list"); }      // (the app reads every library for the pictures: not again within a few seconds)
   function homeCard(c, here){ const esc=s=>trailEsc(s).replace(/"/g, "&quot;"), name=c.name||String(c.path).split(/[\\/]/).pop().replace(/\.fraytools$/i, "");
-    return "<button class='home-card"+(c.path===here?" on":"")+"' data-path=\""+esc(c.path)+"\""+(c.kind?" data-kind=\""+esc(String(c.kind).toLowerCase())+"\"":"")+" title=\""+esc(c.path)+"\" onclick='screenHero(this);homeRecent(this.dataset.path)'><span class='art'"+(c.thumb?" data-art=\""+c.thumb+"\" style=\"background-image:url("+c.thumb+")\"":"")+">"+(c.thumb?"":homeMono(name))+"</span>"
+    return "<button class='home-card"+(c.path===here?" on":"")+"' data-path=\""+esc(c.path)+"\""+(c.kind?" data-kind=\""+esc(String(c.kind).toLowerCase())+"\"":"")+" title=\""+esc(c.path)+"\" onclick='screenHero(this);homeRecent(this.dataset.path)'><span class='art"+(String(c.kind||"").toLowerCase()==="character"&&c.thumb?" posed":"")+"'"+(c.thumb?" data-art=\""+c.thumb+"\" style=\"background-image:url("+c.thumb+")\"":"")+">"+(c.thumb?"":homeMono(name))+"</span>"
       +"<span class='meta'><span class='nm'>"+trailEsc(name)+"</span>"+(c.native?"<span class='kd "+(c.native==="ssf2"?"ssf2":"fm")+"'>"+(c.native==="ssf2"?"SSF2":"<span class='long'>Fraymakers</span><span class='short'>FM</span>")+"</span>":"")+"</span></button>"; }
   function homeMono(name){            // no picture: the name's initials on a tile of its own colour (the same tiles the injections wear)
     let h=0; for(const ch of String(name)) h=(h*31+ch.charCodeAt(0))>>>0; const hue=h%360;
@@ -1450,7 +1450,7 @@
     spriteStop(cv); art.classList.remove("alive"); cv.remove(); }
   function homeScenes(root){ (root||document).querySelectorAll(".home-card[data-kind=stage]").forEach(c=>{ if(!c.dataset.keep) cardLive(c, true, true); }); }
   // a fighter's card: the first frame of the animation it stands in, with a shadow under it, on the colour opposite its own
-  function homeCostumes(root){ (root||document).querySelectorAll(".home-cards:not(.small) .home-card:not([data-kind=stage])").forEach(c=>{ spriteGet(c.dataset.path, sp=>{ if(sp&&c.isConnected){ cardSpot(c, sp); cardCostumes(c, sp); cardBack(c, sp); c.dataset.still="1";
+  function homeCostumes(root){ (root||document).querySelectorAll(".home-cards .home-card:not([data-kind=stage])").forEach(c=>{ spriteGet(c.dataset.path, sp=>{ if(!sp){ const art=c.querySelector(".art"); if(art) art.classList.remove("posed"); return; } if(c.isConnected){ const small=!!c.closest(".home-cards.small"); cardSpot(c, sp); if(!small) cardCostumes(c, sp); cardBack(c, sp); c.dataset.still="1";
     if(sp.cur!==sp.base){ c.dataset.keep="1"; cardLive(c, true); } else cardLive(c, true, true); } }); }); }
   function cardBack(card, sp){
     const art=card&&card.querySelector(".art"), cols=spriteCols(sp); if(!art) return; art.classList.add("posed"); if(!cols||!cols[0]){ art.style.removeProperty("--card-back"); return; }
@@ -1525,7 +1525,7 @@
     box.innerHTML=rows.map((r, i)=>{ let list=r.length?r:urls.slice(0, 3); while(list.length<8) list=list.concat(list); const off=list.slice(i%list.length).concat(list.slice(0, i%list.length)), imgs=off.map(u=>"<img src=\""+u+"\" alt=''>").join(""); return "<div class='lane'>"+imgs+imgs+"</div>"; }).join("");
     box.classList.add("on");
   }
-  function homeFound(){ const box=$("home-found"); if(!box) return; const c=homeCards(), want=HOME.find.trim().toLowerCase(); box.innerHTML=c.found.filter(x=>!want||String(x.name||"").toLowerCase().indexOf(want)>=0).map(x=>homeCard(x, c.here)).join(""); homeArt(box); homeScenes(box); }
+  function homeFound(){ const box=$("home-found"); if(!box) return; const c=homeCards(), want=HOME.find.trim().toLowerCase(); box.innerHTML=c.found.filter(x=>!want||String(x.name||"").toLowerCase().indexOf(want)>=0).map(x=>homeCard(x, c.here)).join(""); homeArt(box); homeScenes(box); homeCostumes(box); }
   function trailEmptyDraw(){          // the editor with no project open says how to get one in
     const box=$("trail-empty"); if(!box) return; const none=!TRAIL.data; box.classList.toggle("show", none); $("screen-trail").classList.toggle("no-proj", none); { const on=$("screen-trail").classList.contains("active"), acts=$("app-acts"), view=$("trail-view"); if(on&&acts) acts.style.display=none?"none":""; if(view) view.style.display=none?"none":""; } if(!none){ box.innerHTML=""; return; }
     const c=homeCards(), list=(c.recent.length?c.recent:c.found).slice(0, 8);
