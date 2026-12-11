@@ -179,6 +179,8 @@ pub fn run_cli_as(args: &[String], native: bool) -> anyhow::Result<()> {
             summary.characters.len(),
             summary.project_dir.display()
         );
+    } else if summary.characters.is_empty() {
+        println!("Converted {} into {}", from.display(), summary.project_dir.display());
     } else {
         println!(
             "Converted {} into {}",

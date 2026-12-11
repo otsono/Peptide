@@ -39,14 +39,23 @@ pub(super) fn all_costumes(project: &std::path::Path) -> Option<AllCostumes> {
         let c: Vec<u8> = (0..3).map(|i| u8::from_str_radix(rgb.get(i * 2..i * 2 + 2)?, 16).ok()).collect::<Option<_>>()?;
         Some((format!("#{}", rgb.to_ascii_lowercase()), c.iter().max()? - c.iter().min()?))
     };
-    let best = |list: Vec<&str>| list.into_iter().filter_map(swatch_of).max_by_key(|s| s.1).map(|s| s.0);
+    // (the palette colour the costumes disagree on most, then the one the most costumes repaint, then the most
+    // colourful: each costume's own version of it is the swatch that tells the costumes apart)
+    fn target<'a>(m: &'a serde_json::Value, id: &serde_json::Value) -> Option<&'a str> { m["colors"].as_array().into_iter().flatten().find(|c| c["paletteColorId"] == *id).and_then(|c| c["targetColor"].as_str()) }
+    let key = palette["colors"].as_array().into_iter().flatten().filter_map(|c| {
+        let (id, own) = (&c["$id"], c["color"].as_str()?);
+        let wears: std::collections::BTreeSet<String> = maps.iter().filter_map(|m| swatch_of(target(m, id).unwrap_or(own))).map(|s| s.0).collect();
+        let repainted = maps.iter().filter(|m| target(m, id).is_some_and(|t| t != own)).count();
+        let colourful: u32 = maps.iter().filter_map(|m| swatch_of(target(m, id).unwrap_or(own))).map(|s| s.1 as u32).sum();
+        Some(((wears.len(), repainted, colourful), id, own))
+    }).max_by_key(|k| k.0);
     let costumes = maps.iter().enumerate().map(|(i, m)| {
         let pairs: Vec<(&str, &str)> = m["colors"].as_array().into_iter().flatten().filter_map(|c| {
             let from = palette["colors"].as_array()?.iter().find(|x| x["$id"] == c["paletteColorId"])?["color"].as_str()?;
             Some((from, c["targetColor"].as_str()?))
         }).collect();
         let changed: Vec<(&str, &str)> = pairs.iter().copied().filter(|(from, to)| from != to).collect();
-        let swatch = best(changed.iter().map(|p| p.1).collect()).or_else(|| best(pairs.iter().map(|p| p.1).collect())).unwrap_or_else(|| "#888888".into());
+        let swatch = key.and_then(|k| swatch_of(target(m, k.1).unwrap_or(k.2))).map(|s| s.0).unwrap_or_else(|| "#888888".into());
         let name = m["name"].as_str().filter(|s| !s.is_empty()).map(str::to_string).unwrap_or_else(|| format!("Alt {}", i + 1));
         serde_json::json!({ "name": name, "swatch": swatch, "wears": changed.iter().map(|(from, to)| serde_json::json!([from, to])).collect::<Vec<_>>() })
     }).collect();
@@ -133,7 +142,14 @@ pub(super) fn stage_scene(project: &std::path::Path, bare: &serde_json::Value, s
             size += url.len();
             images.insert(g.to_string(), serde_json::json!(url));
         }
-        serde_json::json!({ "total": mv["total"], "syms": mv["syms"], "frames": mv["frames"], "cam": mv["raw"]["CAMERA"] })
+        // (the camera box is whichever layer has that type, whatever it is named: its corners' bounds, frame by frame)
+        let cam: Vec<serde_json::Value> = mv["boxes"]["CAMERA"].as_array().into_iter().flatten().map(|k| {
+            let at = |i: usize| k.as_array().into_iter().flatten().filter_map(move |p| p[i].as_f64());
+            let (Some(x0), Some(y0)) = (at(0).reduce(f64::min), at(1).reduce(f64::min)) else { return serde_json::Value::Null };
+            let (x1, y1) = (at(0).fold(x0, f64::max), at(1).fold(y0, f64::max));
+            serde_json::json!({ "x": x0, "y": y0, "width": x1 - x0, "height": y1 - y0 })
+        }).collect();
+        serde_json::json!({ "total": mv["total"], "syms": mv["syms"], "frames": mv["frames"], "cam": cam })
     };
     let main = take(full["moves"].get(&keys[0])?);
     for k in &keys[1..] { if let Some(mv) = full["moves"].get(k) { bgs.insert(k.rsplit("::").next().unwrap_or(k).to_string(), take(mv)); } }
@@ -773,6 +789,23 @@ mod costume_tests {
         assert_eq!(list[0]["swatch"], "#cc3344");
         assert_eq!(list[1]["swatch"], "#38bdf8");
         assert_eq!(list[1]["wears"].as_array().unwrap().len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_swatch_is_the_colour_the_costumes_differ_on_not_one_they_share() {
+        let dir = std::env::temp_dir().join(format!("peptide-costumes-apart-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("library")).unwrap();
+        // every costume turns c1 the same bright blue; only c2 (a duller colour) changes from costume to costume
+        let map = |hat: &str| serde_json::json!({ "colors": [
+            { "paletteColorId": "c1", "targetColor": "0xFF0073FF" }, { "paletteColorId": "c2", "targetColor": hat } ] });
+        let pal = serde_json::json!({ "imageAsset": "g", "colors": [{ "$id": "c1", "color": "0xFF00FF00" }, { "$id": "c2", "color": "0xFF808080" }],
+            "maps": [map("0xFFC04040"), map("0xFF40A040"), map("0xFFEDEDED")] });
+        std::fs::write(dir.join("library/Hero.palettes"), pal.to_string()).unwrap();
+        let (_, _, _, list) = all_costumes(&dir.join("hero.fraytools")).unwrap();
+        let swatches: Vec<&str> = list.iter().map(|c| c["swatch"].as_str().unwrap()).collect();
+        assert_eq!(swatches, ["#c04040", "#40a040", "#ededed"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

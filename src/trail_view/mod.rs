@@ -257,7 +257,7 @@ pub fn view_have(fraytools: &Path, pictures: bool, also: &[String], have: &HashM
         "can": crate::native_project::can(dir), "format": crate::native_project::format_of(dir),
         "contentNames": crate::native_project::content_names(dir),
         "frameClasses": crate::native_project::frame_scripts(dir).iter().map(|s| json!({ "entity": s.entity, "anim": s.anim, "class": s.class })).collect::<Vec<_>>(),
-        "projectFile": fraytools.file_name().and_then(|n| n.to_str()), "projectText": std::fs::read_to_string(fraytools).ok(), "manifestText": std::fs::read_to_string(lib.join("manifest.json")).ok(),
+        "projectFile": fraytools.file_name().and_then(|n| n.to_str()), "projectText": std::fs::read_to_string(fraytools).ok(), "manifestText": std::fs::read_to_string(lib.join("manifest.json")).ok(), "peptideText": std::fs::read_to_string(dir.join("peptide.json")).ok(),
         "entries": entries, "moves": moves, "images": images, "imageStamps": stamps, "imageEntity": image_entity, "run": run, "problems": problems,
     }).to_string())
 }
