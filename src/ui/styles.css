@@ -1026,6 +1026,7 @@
   .ask .card{width:min(420px,calc(100vw - 40px));padding:20px 22px 16px;border-radius:12px;border:1px solid var(--border);background:var(--surface);box-shadow:var(--shadow-pop);}
   .ask h3{margin:0 0 6px;font-size:var(--fs-body);font-weight:var(--w-semibold);} .ask p{margin:0 0 16px;color:var(--muted);font-size:var(--fs-body);line-height:1.45;}
   .ask .row{display:flex;justify-content:flex-end;gap:8px;}
+  .ask .note{margin:-10px 0 16px;color:var(--muted);font-size:var(--fs-callout);font-variant-numeric:tabular-nums;}
   .app-key{margin-left:8px;font:inherit;font-size:var(--fs-label);opacity:.6;letter-spacing:.02em;}
   /* the left column's panels are tabs: one shows at a time, each closes on its x and comes back from the View menu */
   .tv-tabs{display:flex;align-items:stretch;gap:2px;padding:8px 8px 0;border-bottom:1px solid var(--border);}

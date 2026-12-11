@@ -1220,10 +1220,12 @@
   }, true);
   ["resize","blur"].forEach(ev=>window.addEventListener(ev, selShut));
   document.addEventListener("scroll", e=>{ if(SELM.el&&!SELM.el.contains(e.target)) selShut(); }, true);
-  function appPrompt(title, value, ok, then){   // a name asked for
+  function appPrompt(title, value, ok, then, note){   // a name asked for
     const old=$("ask"); if(old) old.remove(); const box=document.createElement("div"); box.id="ask"; box.className="ask";
     box.innerHTML='<div class="card"><h3></h3><input class="l-input" spellcheck="false" style="width:100%;margin:6px 0 16px;"><div class="row"><button class="inj-act quiet">Cancel</button><button class="inj-act primary"></button></div></div>';
     box.querySelector("h3").textContent=title; const input=box.querySelector("input"), btn=box.querySelectorAll("button"); input.value=value||""; btn[1].textContent=ok;
+    // (a note under the field follows what is typed, e.g. the id a name becomes)
+    if(note){ const n=document.createElement("div"); n.className="note"; input.after(n); const show=()=>{ n.textContent=note(input.value); }; input.addEventListener("input", show); show(); }
     const go=()=>{ const v=input.value.trim(); if(!v) return; box.remove(); then(v); }; btn[0].onclick=()=>box.remove(); btn[1].onclick=go;
     input.addEventListener("keydown", e=>{ if(e.key==="Enter"){ e.preventDefault(); e.stopPropagation(); go(); } else if(e.key==="Escape"){ e.preventDefault(); e.stopPropagation(); box.remove(); } }); document.body.appendChild(box); input.focus(); const dot=input.value.lastIndexOf("."); input.setSelectionRange(0, dot>0?dot:input.value.length);
   }
@@ -1265,7 +1267,13 @@
   }
   function homeNewKind(kind){
     const k=NEW_KINDS.find(x=>x[0]===kind)||NEW_KINDS[0];
-    appGuard(()=>appPrompt("New "+k[1], k[2], "Create", name=>{ if(!name.trim()) return; TRAIL.newWait=true; ipcSend("@@trail:new:"+JSON.stringify({ kind:k[0], name:name.trim() })); }));
+    appGuard(()=>appPrompt("New "+k[1], k[2], "Create", name=>{ if(!name.trim()) return; TRAIL.newWait=true; ipcSend("@@trail:new:"+JSON.stringify({ kind:k[0], name:name.trim() })); },
+      name=>"ID: "+resourceId(name)));
+  }
+  // the id a new project's name becomes, as new_project::resource_id makes it: lowercase letters, digits and underscores
+  function resourceId(name){
+    const id=Array.from(name.trim(), c=>/^[A-Za-z0-9]$/.test(c)?c.toLowerCase():"_").join("").replace(/^_+|_+$/g, "");
+    return id||"project";
   }
   window.onTrailNewCancel = function(){ TRAIL.newWait=false; };
   // a project opened from home: the screen changes once the editor has it to show, so the card grows into the editor as it
