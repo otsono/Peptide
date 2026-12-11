@@ -2092,19 +2092,6 @@ function screenUpkeep() {
 	}
 }
 
-// ---- hitBoxMeta
-// what the box an event's hit was made with declares of the source's that this engine has no stat
-// for: its attacker's animation's metadata, by the box's number (`boxes`); none reads as nothing
-function hitBoxMeta(e) {
-	var f = e == null || e.data == null ? null : e.data.foe;
-	var hb = e == null || e.data == null ? null : e.data.hitboxStats;
-	if (f == null || hb == null || f.isDisposed()) return { none: true };
-	var m = f.getAnimationStatsMetadata();
-	var b = m == null ? null : m.boxes;
-	if (b == null || hb.index == null || hb.index < 0 || hb.index >= b.length || b[hb.index] == null) return { none: true };
-	return b[hb.index];
-}
-
 // ---- projPart
 //: needs clipRecord clipRun
 // a named child of its clip its code turns (a part): its art drawn apart, a vfx of the part's own

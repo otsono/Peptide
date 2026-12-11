@@ -163,13 +163,6 @@ function attackSetRefresh(r) {
 }
 
 // ---- hits
-// what a box of the attack it is in declares of the source's, by the source's box number (1 its `attackBox`)
-function boxMeta(i) {
-	var b = attackIn.get() == null ? null : attackMeta().boxes;
-	if (b == null || i < 1 || i > b.length || b[i - 1] == null) return { none: true };
-	return b[i - 1];
-}
-
 // the attack hits a fighter at most once a source frame (a source frame is two of the animation's
 // own frames), the last nine attacks that hit stale what it deals, and a box says whether it hits
 // the fighter held (`bypassGrabbed` passes over it, `bypassNonGrabbed` hits it alone)
@@ -196,29 +189,34 @@ function freshness(key) {
 	return fresh.get();
 }
 
+// the attack starts anew (the source's refresh): its boxes hit every fighter again, the one it has
+// just thrown too
+function refreshAttack() {
+	self.reactivateHitboxes();
+	thrownFoe.set(null);
+}
+
 function onBoxConnected(e) {
 	var hs = e.data.hitboxStats;
 	if (hs == null || hs.index == null || hs.index < 0) return;
 	var foe = e.data.foe;
-	var box = hs.index + 1;
 	var held = self.getAllGrabbedFoes();
 	var isHeld = held != null && held.indexOf(foe) >= 0 && foe != releasedFoe.get();
-	if (isHeld && boxMeta(box).bypassGrabbed == true) { hs.disabled = true; return; }
-	if (!isHeld && foe == thrownFoe.get() && boxMeta(box).bypassGrabbed == true) { hs.disabled = true; return; }
+	var m = hs.metadata == null ? {} : hs.metadata;
+	if (isHeld && m.bypassGrabbed == true) { hs.disabled = true; return; }
+	if (!isHeld && foe == thrownFoe.get() && m.bypassGrabbed == true) { hs.disabled = true; return; }
 	if (isHeld) thrownFoe.set(foe);
-	if (!isHeld && boxMeta(box).bypassNonGrabbed == true) { hs.disabled = true; return; }
+	if (!isHeld && m.bypassNonGrabbed == true) { hs.disabled = true; return; }
 	// a box that hits only fighters off the floor, or only on it (`onlyAffectsAir`,
 	// `onlyAffectsGround`): one that does not fit the foe hands the hit to the attack's next box
 	// that does, its stats taken on, as the source tries each box on its own; none, no hit
 	var air = foe.isOnFloor() != true;
-	var fits = function(m) { return (m.onlyAffectsAir != true || air) && (m.onlyAffectsGround != true || !air); };
-	if (!fits(boxMeta(box))) {
-		var other = -1;
-		var bs = attackMeta().boxes;
-		var n = bs == null ? 0 : bs.length;
-		for (i in 1...(n + 1)) if (i != box && other < 0 && fits(boxMeta(i)) && self.getHitboxStats(i - 1) != null) other = i;
-		if (other < 0) { hs.disabled = true; return; }
-		var o = self.getHitboxStats(other - 1);
+	var fits = function(b) { return b == null || ((b.onlyAffectsAir != true || air) && (b.onlyAffectsGround != true || !air)); };
+	if (!fits(hs.metadata)) {
+		var o = null;
+		var i = 0;
+		while (o == null && self.getHitboxStats(i) != null) { if (i != hs.index && fits(self.getHitboxStats(i).metadata)) o = self.getHitboxStats(i); i++; }
+		if (o == null) { hs.disabled = true; return; }
 		if (o.damage != null) hs.damage = o.damage;
 		if (o.angle != null) hs.angle = o.angle;
 		if (o.baseKnockback != null) hs.baseKnockback = o.baseKnockback;
@@ -230,7 +228,7 @@ function onBoxConnected(e) {
 		if (o.shieldable != null) hs.shieldable = o.shieldable;
 		if (o.tumbleType != null) hs.tumbleType = o.tumbleType;
 		if (o.reversibleAngle != null) hs.reversibleAngle = o.reversibleAngle;
-		box = other;
+		m = o.metadata == null ? {} : o.metadata;
 	}
 	// a box that turns its launch for a fighter behind the attacker judges where the attacker
 	// stood before this frame's move
@@ -249,14 +247,12 @@ function onBoxConnected(e) {
 	hitAt.set(kept);
 	hs.damage = hs.damage * freshness(attackIn.get());
 	// poison: its damage every interval for its length, one at a time on a fighter
-	var p = boxMeta(box).poison;
-	if (p != null && p > 0) poison(foe, p, boxMeta(box).poisonInterval, boxMeta(box).poisonLength);
+	if (m.poison != null && m.poison > 0) poison(foe, m.poison, m.poisonInterval, m.poisonLength);
 	// a box with no effect hits the one held and keeps hold of it, launching no one
-	var effect = boxMeta(box).hasEffect;
-	if (isHeld && (effect == null || effect != false)) releasedFoe.set(foe);
+	if (isHeld && m.hasEffect != false) releasedFoe.set(foe);
 	else if (isHeld) { hs.baseKnockback = 0; hs.knockbackGrowth = 0; }
 	// a box that reverses the one it hits turns it around, and its launch with it
-	if (boxMeta(box).reverse_character == true) {
+	if (m.reverse_character == true) {
 		if (foe.isFacingRight()) foe.faceLeft(); else foe.faceRight();
 		hs.angle = 180 - hs.angle;
 	}
@@ -291,7 +287,7 @@ function onHitDealt(e) {
 	}
 	var them = foe == null || foe.exports == null ? null : foe.exports.__source;
 	if (them != null) {
-		them.__vars.set("__stunLag", boxMeta(hs.index + 1).hitLag);
+		them.__vars.set("__stunLag", hs.metadata == null ? null : hs.metadata.hitLag);
 		if (them.__vars.get("__stunWant") != null && them.__vars.get("__stunLaunch") != null) them.__vars.set("__stunWant", stunWant(them.__vars.get("__stunLaunch"), them.__vars.get("__stunLag")));
 	}
 	// which box landed each hit, by the source's name for it, for the harness (`gvar pN __peptideHits`)
@@ -1149,6 +1145,51 @@ function moveCode(me, anim, frame) {
 	actAs(me, function() {
 		// {cases}
 	});
+}
+
+// ---- autolink
+// the character kit's pull: while the animation it was started in shows, each hit launches the one
+// struck toward a point beside the fighter (in the source's units, turned with the fighter's
+// facing, led by the fighter's speed), as hard as the point is far, and holds it in the box's
+// hitstun. a fighter it pulls only once the hit has launched it: an armoured one is not pulled
+var autolinkAt = self.makeObject(null);
+function startAutolink(p, ?rule, ?most) {
+	stopAutolink();
+	autolinkAt.set({ label: rootLabel(), x: p.x, y: p.y, rule: rule, most: most == null ? 60 : most });
+	self.addEventListener(GameObjectEvent.HIT_DEALT, autolinkHit, { persistent: true });
+}
+function stopAutolink() {
+	self.removeEventListener(GameObjectEvent.HIT_DEALT, autolinkHit);
+}
+function setAutolinkPoint(p) {
+	var a = autolinkAt.get();
+	if (a != null && rootLabel() == a.label) { a.x = p.x; a.y = p.y; }
+}
+function setAutolinkRule(rule) {
+	var a = autolinkAt.get();
+	if (a != null && rootLabel() == a.label) a.rule = rule;
+}
+function autolinkHit(e) {
+	var a = autolinkAt.get();
+	if (a == null || rootLabel() != a.label) { stopAutolink(); return; }
+	var foe = e.data.foe;
+	var hs = e.data.hitboxStats;
+	if (foe == null || hs == null) return;
+	if (foe.getType() == EntityType.CHARACTER && foe.getXKnockback() == 0 && foe.getYKnockback() == 0) return;
+	var x = (self.getX() - foe.getX()) / SIZE + self.flipX(a.x) + self.getXSpeed() / SPEED * 2;
+	var y = (self.getY() - foe.getY()) / SIZE + self.getYSpeed() / SPEED * 2 + a.y;
+	y = -y * foe.getGameObjectStat("gravity") / ACCEL;
+	var d = Math.sqrt(x * x + y * y);
+	if (a.rule != null) d = a.rule({ receiver: foe, distance: d, attackBoxData: hs }).distance;
+	// (its launch is all power, no growth: the power itself)
+	var power = Math.min(30 + d * 0.8, a.most);
+	var angle = Math.atan2(y, x);
+	var kx = Math.cos(angle) * power * 0.213725 * SPEED;
+	var ky = -Math.sin(angle) * power * 0.213725 * SPEED;
+	foe.setXKnockback(kx);
+	foe.setYKnockback(ky);
+	if (foe.exports != null && foe.exports.__source != null) foe.exports.__source.__vars.set("__relaunch", [kx, ky]);
+	if (hs.hitstun != null && hs.hitstun > 0) foe.forceStartHitstun(hs.hitstun);
 }
 
 // ---- copy_power

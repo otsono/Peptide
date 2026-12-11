@@ -81,10 +81,11 @@ length and go the wrong way. what it has settled:
 - steering is the move's `allowMovement`, with no ground acceleration where the move turns ground
   steering off. a listener for an event the engine raises is the engine's own
   (`runtime/events.jsonc`).
-- an autolink is the engine's: the move's hitboxes take the autolink angle and all their launch
-  from the engine's pull, and the animation carries the point (sonic's up tilt launches 0.64 of
-  the source's against the 0.63 a speed converts by, at 127 degrees against 106; tails' 0.57 at
-  170 against 159; the engine measures the victim from elsewhere than the source does).
+- an autolink is the character kit's own pull, ported in `fighter_rules.hx` `autolink`: none of the
+  engine's autolink angles is close (they follow the attacker's speed, the source's follows the
+  distance to the point). ganondorf's down smash in front: 159 degrees against 160, the pull carrying
+  the foe into the second kick as the source's does, at 0.66 of the source's launch against the
+  0.73 its plain hits land at (the `applyKnockback` row's conversion).
 - the source engine's own states are their animations' (`runtime/engine_animations.jsonc`):
   mario's back jump plays its backflip and falls from the top, his back double jump falls instead
   of holding its last frame, a revived fighter waits in the air until a control or five seconds,
@@ -1787,7 +1788,6 @@ under, and an object's held timeline.
 | getScale | 62 | 9 | reads the character's uniform scale | FM splits the axes: `getScaleX()` / `getScaleY()`, no uniform accessor |
 | applyPalette | 22 | 4 | runtime palette swap | FM: `setCostumeShader()` |
 | getOwnStats | 15 | 2 | the actor's own stat block | no FM equivalent; SSF2 hazard/actor idiom |
-| setupAutolinkAngle / stopAutolinkAngle / updateAutolinkTarget | 10 / 12 / 4 | 4 | SSF2 autolink (an attack steering itself toward the target it hit) | no FM equivalent; needs a Script.hx hook on HIT_DEALT |
 | addToDamageMeter / removeFromDamageMeter / updateBar / throbDamageCounter | 9 / 9 / 9 / 8 | 9 | SSF2 HUD damage-meter drawing | no FM equivalent; FM owns its own HUD |
 | takeDamage | 8 | 7 | deal damage to another object | no FM equivalent by that name; `updateHitboxStats` / a real hitbox is the FM route |
 
@@ -2529,11 +2529,9 @@ are catalogued in the two new sections above; the items here are the main conver
    a. `forceGrabbedHurtFrame` (130 calls, 32 chars) -- investigate whether the FM grabbed
       state already drives the correct frame; if yes, comment these out as no-ops. the
       biggest entry that isn't the item system.
-   b. the SSF2 autolink group (`setupAutolinkAngle` / `stopAutolinkAngle` /
-      `updateAutolinkTarget`, 4 chars) -- one Script.hx hook on HIT_DEALT covers all three.
-   c. `getScale` (62 calls, 9 chars) -- FM splits the axes; decide whether to emit
+   b. `getScale` (62 calls, 9 chars) -- FM splits the axes; decide whether to emit
       `getScaleX()` or carry a helper that asserts the two match.
-   d. the HUD damage-meter group (`addToDamageMeter` / `removeFromDamageMeter` /
+   c. the HUD damage-meter group (`addToDamageMeter` / `removeFromDamageMeter` /
       `updateBar` / `throbDamageCounter`, 9 chars) -- FM owns its own HUD, so these are
       probably `ssf2_only` no_equivalent rather than a port.
 
