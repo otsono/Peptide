@@ -343,15 +343,112 @@ pub fn custom_packages(custom: &Path) -> Vec<(String, String, PathBuf)> {
     out
 }
 
+/// Metadata for a music entry declared in `library/manifest.json`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MusicTrackInfo {
+    pub id: String,
+    pub audio_id: String,
+    pub title: String,
+    pub artist: String,
+    pub loop_point: i64,
+}
+
+/// Primary content type declared by a `.fraytools` project's `library/manifest.json`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ProjectContent {
+    Character(String),
+    Stage(String),
+    Assist(String),
+    Music { resource_id: String, tracks: Vec<MusicTrackInfo> },
+}
+
+impl ProjectContent {
+    pub fn kind_str(&self) -> &'static str {
+        match self {
+            ProjectContent::Character(_) => "character",
+            ProjectContent::Stage(_) => "stage",
+            ProjectContent::Assist(_) => "assist",
+            ProjectContent::Music { .. } => "music",
+        }
+    }
+
+    pub fn primary_id(&self) -> &str {
+        match self {
+            ProjectContent::Character(id)
+            | ProjectContent::Stage(id)
+            | ProjectContent::Assist(id) => id,
+            ProjectContent::Music { resource_id, tracks } => {
+                tracks.first().map(|t| t.id.as_str()).unwrap_or(resource_id)
+            }
+        }
+    }
+}
+
+fn read_project_manifest(project_file: &Path) -> Option<serde_json::Value> {
+    let manifest = project_file.parent()?.join("library").join("manifest.json");
+    serde_json::from_str(&std::fs::read_to_string(manifest).ok()?).ok()
+}
+
+/// First declared `content[].id` in `library/manifest.json` matching `kind`.
+pub fn project_content_id(project_file: &Path, kind: &str) -> Option<String> {
+    let m = read_project_manifest(project_file)?;
+    m["content"].as_array()?.iter()
+        .find(|c| c["type"] == kind)
+        .and_then(|c| c["id"].as_str())
+        .map(str::to_string)
+}
+
+/// Classify a `.fraytools` project by its `library/manifest.json` content declarations.
+/// Priority: `character` > `stage` > `assist` > `music` (stages often bundle music tracks).
+pub fn project_content(project_file: &Path) -> Option<ProjectContent> {
+    let m = read_project_manifest(project_file)?;
+    let content = m["content"].as_array()?;
+    let first_of = |kind: &str| -> Option<String> {
+        content.iter()
+            .find(|c| c["type"] == kind)
+            .and_then(|c| c["id"].as_str())
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    };
+    if let Some(id) = first_of("character") {
+        return Some(ProjectContent::Character(id));
+    }
+    if let Some(id) = first_of("stage") {
+        return Some(ProjectContent::Stage(id));
+    }
+    if let Some(id) = first_of("assist") {
+        return Some(ProjectContent::Assist(id));
+    }
+    let tracks: Vec<MusicTrackInfo> = content.iter()
+        .filter(|c| c["type"] == "music")
+        .filter_map(|c| {
+            let id = c["id"].as_str().filter(|s| !s.is_empty())?.to_string();
+            let audio_id = c["audioId"].as_str().filter(|s| !s.is_empty()).unwrap_or(&id).to_string();
+            let title = c["title"].as_str()
+                .or_else(|| c["name"].as_str())
+                .filter(|s| !s.is_empty())
+                .unwrap_or(&id)
+                .to_string();
+            let artist = c["artist"].as_str().unwrap_or("").to_string();
+            let loop_point = c["loopPoint"].as_i64().unwrap_or(0);
+            Some(MusicTrackInfo { id, audio_id, title, artist, loop_point })
+        })
+        .collect();
+    if !tracks.is_empty() {
+        let resource_id = m["resourceId"].as_str()
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| tracks[0].id.clone());
+        return Some(ProjectContent::Music { resource_id, tracks });
+    }
+    None
+}
+
 /// the fighter a project builds: the character its library's manifest declares. a
 /// project's file name says nothing about it (one started from the character template keeps the
 /// template's id until someone changes it), so a launch asks the manifest.
 pub fn project_fighter_id(project_file: &Path) -> Option<String> {
-    let manifest = project_file.parent()?.join("library").join("manifest.json");
-    let m: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(manifest).ok()?).ok()?;
-    m["content"].as_array()?.iter()
-        .find(|c| c["type"] == "character")
-        .and_then(|c| c["id"].as_str()).map(str::to_string)
+    project_content_id(project_file, "character")
 }
 
 /// the project under `out` that builds the fighter `id`: `<out>/<id>/<id>.fraytools` or
@@ -1055,5 +1152,52 @@ mod tests {
         std::fs::write(&zero, b"\x00\x00\x00\x00{}").unwrap();
         assert!(fra_content(&zero).is_empty());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn project_content_classifies_all_four_types_with_stage_priority_over_music() {
+        let root = std::env::temp_dir().join(format!("peptide_content_cls_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let write_proj = |name: &str, manifest: &str| -> PathBuf {
+            let p = root.join(name);
+            std::fs::create_dir_all(p.join("library")).unwrap();
+            let f = p.join(format!("{name}.fraytools"));
+            std::fs::write(&f, "{}").unwrap();
+            std::fs::write(p.join("library").join("manifest.json"), manifest).unwrap();
+            f
+        };
+
+        let ch = write_proj("hero", r#"{"resourceId":"hero","content":[{"id":"hero","type":"character"}]}"#);
+        assert_eq!(project_content(&ch), Some(ProjectContent::Character("hero".into())));
+        assert_eq!(project_content(&ch).unwrap().kind_str(), "character");
+
+        // A stage that bundles its own stage music must still classify as Stage.
+        let st = write_proj("sky", r#"{"resourceId":"sky","content":[{"id":"sky_bgm","type":"music"},{"id":"sky_forge","type":"stage"}]}"#);
+        let cls_st = project_content(&st).unwrap();
+        assert_eq!(cls_st, ProjectContent::Stage("sky_forge".into()));
+        assert_eq!(cls_st.kind_str(), "stage");
+        assert_eq!(cls_st.primary_id(), "sky_forge");
+
+        let ast = write_proj("drone", r#"{"resourceId":"drone","content":[{"id":"spark_drone","type":"assist"}]}"#);
+        assert_eq!(project_content(&ast), Some(ProjectContent::Assist("spark_drone".into())));
+
+        let mus = write_proj("neon", r#"{"resourceId":"neon_pulse","content":[
+            {"id":"track_a","name":"Track A","artist":"A","type":"music","audioId":"track_a_audio","loopPoint":1200},
+            {"id":"track_b","title":"Track B","type":"music"}
+        ]}"#);
+        let cls_mus = project_content(&mus).unwrap();
+        assert_eq!(cls_mus.kind_str(), "music");
+        assert_eq!(cls_mus.primary_id(), "track_a");
+        assert_eq!(cls_mus, ProjectContent::Music {
+            resource_id: "neon_pulse".into(),
+            tracks: vec![
+                MusicTrackInfo { id: "track_a".into(), audio_id: "track_a_audio".into(), title: "Track A".into(), artist: "A".into(), loop_point: 1200 },
+                MusicTrackInfo { id: "track_b".into(), audio_id: "track_b".into(), title: "Track B".into(), artist: String::new(), loop_point: 0 },
+            ],
+        });
+
+        let empty = write_proj("empty", r#"{"resourceId":"empty","content":[]}"#);
+        assert_eq!(project_content(&empty), None);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

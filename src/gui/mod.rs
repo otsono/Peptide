@@ -52,6 +52,9 @@ enum Ev {
     #[cfg(target_os = "macos")]
     AskQuit,     // Quit was chosen (its key, the Dock, a logout): the page is asked, as closing the window asks it
     Quit, // the page agrees the app can close (it was asked, and nothing unsaved stands in the way)
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    RecordTick, // capture one composited frame for PEPTIDE_RECORD_MP4
+    RecordStop, // flush and close the active PEPTIDE_RECORD_MP4 recording
 }
 
 type SharedWriter = Arc<Mutex<Option<TcpStream>>>;
@@ -103,7 +106,9 @@ static OVERLAY: Mutex<Overlay> = Mutex::new(Overlay { log: None, child: None, ow
 const SHOW_OVERLAY: &str = "@@overlay:show"; // bring the overlay back after it was closed
 
 fn overlay_log_path() -> std::path::PathBuf {
-    crate::engine_link::default_session_dir().join("gui-out.log")
+    // (a window open beside the first keeps its own, in its own folder)
+    let own = crate::trail_engine::instance_root();
+    if own == crate::platform::peptide_home_dir() { crate::engine_link::default_session_dir() } else { own }.join("gui-out.log")
 }
 
 /// The window owner names of the game the console is attached to: the overlay follows those.
@@ -191,6 +196,7 @@ const STAGE_ENGINE_PREFIX: &str = "@@stage:engine:"; // @@stage:engine:<ssf2|fra
 pub fn launch() -> std::io::Result<()> {
     #[cfg(target_os = "linux")]
     apply_default_linux_env_vars();
+    crate::trail_engine::claim_instance();
     thread::spawn(register_link_scheme);
     
     let event_loop = EventLoopBuilder::<Ev>::with_user_event().build();
@@ -502,6 +508,8 @@ pub fn launch() -> std::io::Result<()> {
                 queue_job(Job::Script(path.to_string()), &w, &px);
             } else if b == "@@batch:stop" {
                 BATCH_STOP.store(true, Ordering::SeqCst);
+            } else if b == "@@record:stop" {
+                let _ = px.send_event(Ev::RecordStop);
             } else if let Some(json) = b.strip_prefix(TRAIL_LIVE_PREFIX) {
                 let json = json.to_string();
                 thread::spawn(move || trail_live_gui_or_session(&json, w, px));
@@ -567,6 +575,15 @@ pub fn launch() -> std::io::Result<()> {
             if let Ok(px) = crash_proxy.lock() { let _ = px.send_event(Ev::Js(format!("window.onCrash && onCrash({})", js_str(&said)))); }
         });
     }
+    let mut recorder = std::env::var_os("PEPTIDE_RECORD_MP4")
+        .filter(|s| !s.is_empty())
+        .and_then(|out| {
+            let fps = std::env::var("PEPTIDE_RECORD_FPS")
+                .ok()
+                .and_then(|v| v.parse::<u32>().ok())
+                .unwrap_or(12);
+            record::Recorder::start(std::path::PathBuf::from(out), fps, event_loop.create_proxy())
+        });
     event_loop.run(move |event, _t, control_flow| {
         *control_flow = ControlFlow::Wait;
         match event {
@@ -815,6 +832,7 @@ pub fn launch() -> std::io::Result<()> {
                 let _ = webview.evaluate_script("if (window.onAppClose) { onAppClose(); } else { window.ipc.postMessage('@@app:quit'); }");
             }
             Event::WindowEvent { window_id, event: WindowEvent::CloseRequested, .. } if window_id == window.id() => {
+                if let Some(mut rec) = recorder.take() { rec.finish(); }
                 if let Some(p) = place_now { window_place::keep(p); }
                 // (a game window taken into this one goes back to the game before this one closes; the editor's own game is
                 // ended with the app on Windows, so its window stays out of sight until then)
@@ -836,7 +854,18 @@ pub fn launch() -> std::io::Result<()> {
                 crate::app_menu::QUITTING.store(true, std::sync::atomic::Ordering::SeqCst);
                 *control_flow = ControlFlow::Exit;
             }
+            Event::UserEvent(Ev::RecordTick) => {
+                if let Some(rec) = recorder.as_ref() {
+                    rec.capture_frame(&webview);
+                }
+            }
+            Event::UserEvent(Ev::RecordStop) => {
+                if let Some(mut rec) = recorder.take() {
+                    rec.finish();
+                }
+            }
             Event::UserEvent(Ev::Quit) => {
+                if let Some(mut rec) = recorder.take() { rec.finish(); }
                 if let Some(p) = place_now { window_place::keep(p); }
                 // (a game window taken into this one goes back to the game before this one closes; the editor's own game is
                 // ended with the app on Windows, so its window stays out of sight until then)
@@ -868,6 +897,7 @@ mod about;
 mod boot;
 mod ipc;
 mod preview;
+mod record;
 mod window_place;
 
 use boot::*;
