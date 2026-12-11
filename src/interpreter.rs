@@ -121,6 +121,11 @@ pub const CONTROLS: &[(&str, u32)] = &[
     // names it. SSF2 has no such bit and short-hops a tapped `jump` on its own; the SSF2 remap
     // drops it.
     ("shorthop", 0x80000),
+    // the strong (smash) button. Fraymakers reads a smash off a stick flicked from neutral, which
+    // an injected digital direction is not (with `attack` it starts a tilt), so `right+strong` is
+    // a forward smash, held to charge. SSF2 smashes on a direction pressed with attack, and the
+    // SSF2 remap sends this as attack.
+    ("strong", 0x400000),
 ];
 
 /// Expand a `seq` token list into the per-frame control masks (engine-agnostic).
