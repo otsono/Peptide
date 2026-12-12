@@ -578,7 +578,7 @@
         slots.y=one("Y")||{ v:0, at:stop, add:y=>"\n"+ind+v+".setY(self.getY() "+(y<0?"-":"+")+" "+shFmt(Math.abs(y))+");" };
         return { slots:slots, label:what?what[1]:v, art:what?{ content:what[1] }:null };
       },
-      ui:()=>[{ t:"num", key:"x", label:"X", tip:"Across from the fighter, the way it faces" }, { t:"num", key:"y", label:"Y", tip:"Down from the fighter's feet (up is less than 0)" }] },
+      ui:()=>[{ t:"num", key:"x", label:"X", tip:"Forward from Fighter" }, { t:"num", key:"y", label:"Y", tip:"Down from Feet" }] },
 
     { id:"vfx", name:"Effect", test:/\bcreateVfx\s*\(/, stage:"point",
       match(src, L){
@@ -588,7 +588,7 @@
         return { slots:{ x:shObjNum(src, o, "x", 0), y:shObjNum(src, o, "y", 0), scaleX:shObjNum(src, o, "scaleX", 1), scaleY:shObjNum(src, o, "scaleY", 1), rotation:shObjNum(src, o, "rotation", 0), timeout:shObjNum(src, o, "timeout", -1) },
           label:anim?anim[1]:"effect", art:sprite?{ content:sprite[1], anim:anim?anim[1]:null }:null };
       },
-      ui:()=>[{ t:"num", key:"x", label:"X", tip:"Across from the fighter, the way it faces" }, { t:"num", key:"y", label:"Y", tip:"Down from the fighter's feet" }, { t:"num", key:"scaleX", label:"Scale X", step:0.1 }, { t:"num", key:"scaleY", label:"Scale Y", step:0.1 }, { t:"num", key:"rotation", label:"Turn", tip:"Degrees" }, { t:"num", key:"timeout", label:"Frames", tip:"How long it stays (-1: until its animation ends)" }] },
+      ui:()=>[{ t:"num", key:"x", label:"X", tip:"Forward from Fighter" }, { t:"num", key:"y", label:"Y", tip:"Down from Feet" }, { t:"num", key:"scaleX", label:"Scale X", step:0.1 }, { t:"num", key:"scaleY", label:"Scale Y", step:0.1 }, { t:"num", key:"rotation", label:"Turn", tip:"Degrees" }, { t:"num", key:"timeout", label:"Frames", tip:"-1: Whole Animation" }] },
 
     { id:"speed", name:"Speed", lang:"*", test:/\bself\.set[XY]Speed\(\s*(?:-?\d+(?:\.\d+)?|self\.flipX\(\s*-?\d+(?:\.\d+)?\s*\))\s*\)/, stage:"arrow",
       match(src, L){
@@ -598,14 +598,14 @@
           slots[axis.toLowerCase()]={ s:s, e:e, v:+(flip?m[2]:m[1]), put:v=>flip?"self.flipX("+shFmt(v)+")":shFmt(v) }; });
         return Object.keys(slots).length?{ slots:slots }:null;
       },
-      ui:h=>["x","y"].filter(k=>h.slots[k]).map(k=>({ t:"num", key:k, label:k==="x"?"Across":"Down", step:0.5, tip:k==="x"?"Pixels a frame, the way it faces":"Pixels a frame (up is less than 0)" })) },
+      ui:h=>["x","y"].filter(k=>h.slots[k]).map(k=>({ t:"num", key:k, label:k==="x"?"Across":"Down", step:0.5, tip:k==="x"?"Pixels per Frame":"Pixels per Frame" })) },
 
     { id:"hit", name:"Hitbox", test:/\bupdateHitboxStats\(\s*\d+\s*,\s*\{/, stage:"angle",
       match(src, L){
         const call=src.indexOf("updateHitboxStats", L.s), m=/updateHitboxStats\(\s*(\d+)\s*,/.exec(src.slice(call, call+60)); if(!m) return null; const open=src.indexOf("{", call), o=shObj(src, open); if(!o) return null;
         return { index:+m[1], slots:{ damage:shObjNum(src, o, "damage", 0), angle:shObjNum(src, o, "angle", 0), baseKnockback:shObjNum(src, o, "baseKnockback", 0), knockbackGrowth:shObjNum(src, o, "knockbackGrowth", 0), hitstop:shObjNum(src, o, "hitstop", -1) } };
       },
-      ui:()=>[{ t:"num", key:"damage", label:"Damage" }, { t:"num", key:"angle", label:"Angle", tip:"Degrees, 0 the way it faces, 90 up" }, { t:"num", key:"baseKnockback", label:"Base Knockback" }, { t:"num", key:"knockbackGrowth", label:"Growth" }, { t:"num", key:"hitstop", label:"Hitstop", tip:"Frames (-1: worked out from the damage)" }] },
+      ui:()=>[{ t:"num", key:"damage", label:"Damage" }, { t:"num", key:"angle", label:"Angle", tip:"Degrees (0 Forward, 90 Up)" }, { t:"num", key:"baseKnockback", label:"Base Knockback" }, { t:"num", key:"knockbackGrowth", label:"Growth" }, { t:"num", key:"hitstop", label:"Hitstop", tip:"-1: From Damage" }] },
 
     { id:"shake", name:"Camera shake", test:/\b(?:getCamera\(\)|camera)\.(?:shake|horizontalShake|verticalShake)\s*\(/,
       match(src, L){
@@ -660,7 +660,7 @@
         const id=what&&(((TRAIL.data||{}).contentNames||{})[what[1].replace(/_/g, "").toLowerCase()]||what[1]);
         return { slots:slots, label:what?what[1]:"projectile", art:id?{ content:id }:null };
       },
-      ui:()=>[{ t:"num", key:"x", label:"X", tip:"Across from the fighter, the way it faces" }, { t:"num", key:"y", label:"Y", tip:"Down from the fighter's feet (up is less than 0)" }] },
+      ui:()=>[{ t:"num", key:"x", label:"X", tip:"Forward from Fighter" }, { t:"num", key:"y", label:"Y", tip:"Down from Feet" }] },
 
     { id:"vfx", lang:"as3", name:"Effect", test:/\battachEffect\(\s*["']/, stage:"point",
       match(src, L){
@@ -676,7 +676,7 @@
           slots={}; keys.forEach(k=>{ slots[k]={ v:k.indexOf("scale")===0?1:0, at:at, add:(v, all)=>add(k, v, all) }; }); }
         return { slots:slots, label:what?what[1]:"effect", art:what?{ content:what[1] }:null };
       },
-      ui:()=>[{ t:"num", key:"x", label:"X", tip:"Across from the fighter, the way it faces" }, { t:"num", key:"y", label:"Y", tip:"Down from the fighter's feet" }, { t:"num", key:"scaleX", label:"Scale X", step:0.1 }, { t:"num", key:"scaleY", label:"Scale Y", step:0.1 }] },
+      ui:()=>[{ t:"num", key:"x", label:"X", tip:"Forward from Fighter" }, { t:"num", key:"y", label:"Y", tip:"Down from Feet" }, { t:"num", key:"scaleX", label:"Scale X", step:0.1 }, { t:"num", key:"scaleY", label:"Scale Y", step:0.1 }] },
 
     { id:"hit", lang:"as3", name:"Hitbox", test:/\bupdateAttackBoxStats\(\s*\d+\s*,\s*\{/, stage:"angle",
       match(src, L){
@@ -684,7 +684,7 @@
         // (its boxes count from 1)
         return { index:+m[1]-1, slots:{ damage:shObjNum(src, o, "damage", 0), angle:shObjNum(src, o, "direction", 0), baseKnockback:shObjNum(src, o, "kbConstant", 0), knockbackGrowth:shObjNum(src, o, "power", 0), hitstop:shObjNum(src, o, "hitLag", 0) } };
       },
-      ui:()=>[{ t:"num", key:"damage", label:"Damage" }, { t:"num", key:"angle", label:"Angle", tip:"Degrees, 0 the way it faces, 90 up" }, { t:"num", key:"baseKnockback", label:"Base Knockback" }, { t:"num", key:"knockbackGrowth", label:"Growth" }, { t:"num", key:"hitstop", label:"Hitstop" }] },
+      ui:()=>[{ t:"num", key:"damage", label:"Damage" }, { t:"num", key:"angle", label:"Angle", tip:"Degrees (0 Forward, 90 Up)" }, { t:"num", key:"baseKnockback", label:"Base Knockback" }, { t:"num", key:"knockbackGrowth", label:"Growth" }, { t:"num", key:"hitstop", label:"Hitstop" }] },
 
     { id:"shake", lang:"as3", name:"Camera shake", test:/\bgetCamera\(\)\.shake\s*\(/,
       match(src, L){

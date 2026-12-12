@@ -600,6 +600,7 @@ pub fn convert_project(project: &Path, output: &Path, replace: bool, packages: &
             .and_then(|m| serde_json::from_str::<Value>(&m).ok()).map(|m| ssf2_converter::Missing {
                 costumes: m["costumes"].as_bool().unwrap_or(false),
                 borrowed: m["borrowed"].as_array().into_iter().flatten().filter_map(|b| b.as_str().map(str::to_string)).collect(),
+                searched_game: m["searched_game"].as_bool().unwrap_or(false),
             }).unwrap_or_default();
         Ok(ConversionSummary { project_dir: dest, characters: fighters_of(dir), multi_char: false, project_id: None,
             fraytools_files: vec![file], log_blocks: Vec::new(), warnings, missing })

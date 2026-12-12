@@ -440,8 +440,8 @@
       const draws=runs(f=>f+1>=from&&f+1<=to&&[t.live.front, t.live.back].some(k=>k&&move.boxes[k]&&move.boxes[k][f])), last=draws.length?draws[draws.length-1]:null;
       const fade=last?[[last[0]+last[1], Math.min(6, N-last[0]-last[1])]]:[], sel=ED.sel&&ED.sel.kind==="trail"&&now.entry&&t.i===TRAIL.entry;
       h+="<div class='tv-lane pick"+(sel?" sel":"")+"' data-ctx='trail' data-trail='"+t.i+"'><div class='hd'>"
-        +ic(open?"down":"right", "ED.open["+t.i+"]=!ED.open["+t.i+"];trailLanes()", open?"Fold its boxes away":"Show the boxes it reads", kids.length?"":"dim")
-        +ic(TRAIL.run?"eye":"eyeoff", "trailEye('trail')", "Show or hide the trail in the draft", TRAIL.run?"dim":"set")
+        +ic(open?"down":"right", "ED.open["+t.i+"]=!ED.open["+t.i+"];trailLanes()", open?"Hide Boxes":"Show Boxes", kids.length?"":"dim")
+        +ic(TRAIL.run?"eye":"eyeoff", "trailEye('trail')", "Toggle Trail", TRAIL.run?"dim":"set")
         +"<span class='dot' style='background:var(--clay);border-radius:50%;'></span><span class='nm' onclick=\"edSelect({kind:'trail',entry:"+t.i+"})\" title='Trail Layer'>"
         +"Trail · "+trailEsc(String(t.e.mode||"trail").replace(/_/g," ").toLowerCase())+"</span></div><div class='tv-track'>"+blocks(draws, "var(--clay)", 1)+blocks(fade, "var(--clay)", 0.35)+"</div></div>";
       if(open) kids.forEach(l=>{ h+=layerRow(l, true); });
@@ -662,14 +662,13 @@
     if(!k){ h+="<div class='l-label'>Keyframe</div><div class='tv-sub'>None on this frame</div>"; }
     else {
       const at0=h.length; h+="<div class='l-label'>Keyframe</div><table class='tv-vars'>"+row("frames", "<input value='"+(k.start+1)+" to "+(k.start+k.length)+"' disabled>")
-        +row("length", "<input type='number' min='1' step='1' value='"+k.length+"' onchange=\"edSet('keyframes','"+esc(k.id)+"',{length:Math.max(1,Math.round(+this.value||1))})\">", "How many frames it holds. The keyframes after it on this layer move with it")
-        +(y?row("tween", "<select onchange=\"edTweenSet('"+esc(k.id)+"',this.value)\"><option value=''>none</option>"+ED_TWEENS.map(t=>"<option value='"+t+"'"+(k.tweened&&(k.tweenType||"LINEAR")===t?" selected":"")+">"+t.replace(/^EASE_/, "").replace(/_/g, " ").toLowerCase()+"</option>").join("")+"</select>", "Moves it toward what the next keyframe shows")
-          +(k.tweened?row("every", "<input type='number' min='1' step='1' value='"+edTweenStep(k)+"' onchange=\"edTweenStepSet('"+esc(k.id)+"',this.value)\">", "How many frames each step of the tween holds. 1 moves it every frame, as a tween is published"):""):"")+"</table>";
+        +row("length", "<input type='number' min='1' step='1' value='"+k.length+"' onchange=\"edSet('keyframes','"+esc(k.id)+"',{length:Math.max(1,Math.round(+this.value||1))})\">")
+        +(y?row("tween", "<select onchange=\"edTweenSet('"+esc(k.id)+"',this.value)\"><option value=''>none</option>"+ED_TWEENS.map(t=>"<option value='"+t+"'"+(k.tweened&&(k.tweenType||"LINEAR")===t?" selected":"")+">"+t.replace(/^EASE_/, "").replace(/_/g, " ").toLowerCase()+"</option>").join("")+"</select>")
+          +(k.tweened?row("every", "<input type='number' min='1' step='1' value='"+edTweenStep(k)+"' onchange=\"edTweenStepSet('"+esc(k.id)+"',this.value)\">"):""):"")+"</table>";
       const at1=h.length; if(y&&l.type==="COLLISION_BODY"){
-        const own=!l.locked&&edCan("collisionBody"), tips={ head:"How far above the origin the head is", foot:"How far above the origin the foot is", hipWidth:"How far apart the hips are",
-          hipXOffset:"Moves both hips sideways", hipYOffset:"Moves both hips down from halfway between the head and the foot" }, names={ hipWidth:"hip width", hipXOffset:"hip x", hipYOffset:"hip y" };
+        const own=!l.locked&&edCan("collisionBody"), names={ hipWidth:"hip width", hipXOffset:"hip x", hipYOffset:"hip y" };
         h+="<div class='l-label'>Body</div><table class='tv-vars'>";
-        ["head","foot","hipWidth","hipXOffset","hipYOffset"].forEach(n=>{ h+=row(names[n]||n, "<input type='number' step='0.5' value='"+(Math.round((typeof y[n]==="number"?y[n]:0)*1000)/1000)+"' "+(own?"":"disabled ")+"onchange=\"edSet('symbols','"+esc(y.$id)+"',{"+n+":+this.value||0})\">", tips[n]); });
+        ["head","foot","hipWidth","hipXOffset","hipYOffset"].forEach(n=>{ h+=row(names[n]||n, "<input type='number' step='0.5' value='"+(Math.round((typeof y[n]==="number"?y[n]:0)*1000)/1000)+"' "+(own?"":"disabled ")+"onchange=\"edSet('symbols','"+esc(y.$id)+"',{"+n+":+this.value||0})\">"); });
         h+="</table>";
       }
       else if(y){

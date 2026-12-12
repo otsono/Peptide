@@ -422,7 +422,8 @@ the home screen's corner. playing the project:
   that label in the package (`clip_write::rename_labels`, from the `labels` the import keeps in
   `peptide.json`), and its frame code follows it. what a conversion looked for in other packages
   and found nowhere (no costume table; a sound, projectile or clip borrowed by name) comes back as
-  `ConversionSummary::missing`, and the app names it and asks for the files; the ones picked go in
+  `ConversionSummary::missing`, and the app names it and asks for the files (only names it when the
+  linked game was searched too, `missing.searched_game`); the ones picked go in
   as `ConvertOptions::packages`, searched first, and a project native to SSF2 keeps them in
   `peptide.json`'s `packages` for its conversions to Fraymakers. `peptide convert` makes one native to Fraymakers, its code
   translated at once, to be edited as Fraymakers scripts. Live in a project native to SSF2 plays

@@ -60,6 +60,7 @@
           <button id="tb-side" class="tv-ic" onclick="dkToggle('library')" title="Library"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4.5" width="18" height="15" rx="3"/><path d="M9.5 4.5v15"/></svg></button>
         </div>
         <div class="tb-title"><b id="ed-title"></b><span id="ed-sub"></span></div>
+        <span id="ed-kind" class="ed-kind"></span>
         <span id="trail-status" class="tv-status"></span>
         <button class="btn-sm app-menu" onmousedown="event.preventDefault()" onclick="appMenu(this,'file')">File</button>
         <button class="btn-sm app-menu" onmousedown="event.preventDefault()" onclick="appMenu(this,'edit')">Edit</button>
@@ -289,7 +290,6 @@
 
       <div class="wiz-step active" data-step="welcome">
         <h2>Welcome to Peptide</h2>
-        <p>Detected folders are filled in.</p>
       </div>
 
       <div class="wiz-step" data-step="engines">
@@ -493,18 +493,16 @@
   <div class="overlay" id="launch-overlay">
     <div class="modal launch" id="launch-modal">
       <button class="modal-close" onclick="closeLaunchModal()" title="Close">×</button>
-      <h2>Launch a game</h2>
+      <h2>Launch Game</h2>
 
       <!-- 1: which game -->
       <div class="l-label">Game</div>
       <div class="pick-cards" id="engine-tabs">
         <button class="pick-card etab active" data-eng="fraymakers" onclick="setLaunchEngine('fraymakers')">
           <span class="pc-name">Fraymakers</span>
-          <span class="pc-sub">Test your characters and stages</span>
         </button>
         <button class="pick-card etab" data-eng="ssf2" id="etab-ssf2" onclick="setLaunchEngine('ssf2')">
           <span class="pc-name">SSF2</span>
-          <span class="pc-sub" id="etab-ssf2-sub">Compare against the original</span>
         </button>
       </div>
 
@@ -512,19 +510,17 @@
       <div class="l-label">Start in</div>
       <div class="pick-cards" id="start-cards">
         <button class="pick-card" data-mode="match" onclick="setLaunchMode('match')">
-          <span class="pc-name">A match</span>
-          <span class="pc-sub">Straight into a fight, no menus</span>
+          <span class="pc-name">Match</span>
         </button>
         <button class="pick-card" data-mode="menus" onclick="setLaunchMode('menus')">
-          <span class="pc-name">The game's menus</span>
-          <span class="pc-sub">A normal start. Drive it from the console.</span>
+          <span class="pc-name">Menus</span>
         </button>
       </div>
 
       <!-- 3: the match, for a launch that starts in one -->
       <div id="launch-fray">
         <div id="fray-match">
-          <div class="l-label">The match</div>
+          <div class="l-label">Match</div>
           <div class="match-grid">
             <div class="mg-head"></div><div class="mg-head">Fighter</div><div class="mg-head">Assist</div>
             <div class="mg-label">Player 1</div>
@@ -540,14 +536,14 @@
           </div>
           <label class="launch-opt">
             <input type="checkbox" id="opt-remember-picks">
-            <span>Remember this match for next time</span>
+            <span>Remember Match</span>
           </label>
         </div>
       </div>
       <div id="launch-ssf2" style="display:none">
         <div id="ssf2-match">
           <div class="l-label">Fighter</div>
-          <input id="ssf2-char" class="l-input" placeholder="Leave blank for SSF2's default fighter" />
+          <input id="ssf2-char" class="l-input" placeholder="Default" />
         </div>
         <p class="hint" id="ssf2-hint"></p>
       </div>
@@ -612,7 +608,7 @@
   </div>
   <div class="overlay" id="convperm-overlay">
     <div class="modal" id="convperm-modal" style="max-width:520px;text-align:left">
-      <h2>Before you convert</h2>
+      <h2>Before You Convert</h2>
       <p>Super Smash Flash 2 content is developed over months/years with a lot of
          deliberate care and attention from an unpaid dev team.</p>
       <p>Respecting the team's work and their wishes is paramount.<br>
@@ -630,11 +626,11 @@
     <div class="modal char-modal" id="char-modal">
       <button class="modal-close" onclick="closeCharModal()">×</button>
       <h2 id="char-modal-title">character</h2>
-      <p class="char-modal-sub">Runs inside this entity's own script, as <code id="char-modal-prefix">e@p0</code>: its locals, its <code>self</code>, its <code>match</code> (e.g. <code>self.toState(CState.JAB)</code>, <code>self.getX()</code>, or a variable the script declares).</p>
+      <p class="char-modal-sub"><code id="char-modal-prefix">e@p0</code></p>
       <div class="char-msgs" id="char-msgs"></div>
       <div class="char-inputrow">
         <input id="char-input" autocomplete="off" spellcheck="false"
-               placeholder="self.toState(CState.JAB)  ·  self.getX()  ·  a variable of the script" />
+               placeholder="self.getX()" />
         <button class="btn-primary" id="char-send" onclick="charSend()">Run</button>
       </div>
     </div>

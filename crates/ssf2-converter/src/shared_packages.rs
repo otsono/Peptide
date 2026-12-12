@@ -65,7 +65,7 @@ pub fn picked() -> Vec<(String, Vec<u8>)> {
 }
 
 /// What the conversion looked for and found nowhere.
-static MISSING: std::sync::Mutex<crate::convert::Missing> = std::sync::Mutex::new(crate::convert::Missing { costumes: false, borrowed: Vec::new() });
+static MISSING: std::sync::Mutex<crate::convert::Missing> = std::sync::Mutex::new(crate::convert::Missing { costumes: false, borrowed: Vec::new(), searched_game: false });
 
 /// Note something no package carries: a borrowed name, or `None` for the costume table.
 pub fn note_missing(what: Option<&str>) {
@@ -78,7 +78,9 @@ pub fn note_missing(what: Option<&str>) {
 
 /// What the conversion found missing, emptying the list.
 pub fn take_missing() -> crate::convert::Missing {
-    MISSING.lock().map(|mut g| std::mem::take(&mut *g)).unwrap_or_default()
+    let mut m = MISSING.lock().map(|mut g| std::mem::take(&mut *g)).unwrap_or_default();
+    m.searched_game = data_dir().is_some();
+    m
 }
 
 /// The installed game the conversion was told about (`ConvertOptions::game`).
