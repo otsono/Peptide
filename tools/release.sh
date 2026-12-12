@@ -98,9 +98,7 @@ fi
 if [ -n "$(git status --porcelain Cargo.toml crates/ssf2-converter/Cargo.toml crates/fra-pack/Cargo.toml Cargo.lock injections/API.md injections/built-in)" ]; then
   echo "==> Committing version bump…"
   git add Cargo.toml crates/ssf2-converter/Cargo.toml crates/fra-pack/Cargo.toml Cargo.lock injections/API.md injections/built-in
-  git commit -m "peptide: release $TAG
-
-Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
+  git commit -m "peptide: release $TAG"
 else
   echo "==> Version already at $CARGO_VERSION; no bump commit needed."
 fi
