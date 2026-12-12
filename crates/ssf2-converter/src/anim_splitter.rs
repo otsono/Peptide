@@ -96,6 +96,14 @@ pub fn split_animations(
     // taunt's own (lucario's neutral section is in one clip and his side one in another, and the
     // side one, reached first, played for the taunt button: 46 frames where the source plays 39)
     let mut side_emotes: Vec<(String, u16)> = Vec::new();
+    // (kept in SSF2's format: each animation whole, as the package plays it)
+    if crate::kept::on() {
+        for anim_name in source_anims.keys() {
+            let sb = sprite_boxes.get(anim_name);
+            push_full(&mut out, anim_name, sb.map(|s| s.total_frames).unwrap_or(1), &sb.map(|s| s.frame_labels.clone()).unwrap_or_default());
+        }
+        return out;
+    }
 
     for anim_name in source_anims.keys() {
         let sb = sprite_boxes.get(anim_name);

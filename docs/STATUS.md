@@ -3028,7 +3028,12 @@ export"), and SSF2 Live plays that package. what is still missing:
 - a stage's layout (its platforms, camera and the art placed on it) and a project's content names
   and descriptions are reported on export, not written: a stage's layout is its code and clips, and
   a name is text in the package's code, where the writer only changes numbers.
-- there is no blank SSF2 project: New SSF2 Project starts from an SSF2 file.
+- a new SSF2 fighter's moves end as the port says, which is not yet checked in a match: its
+  landings, skids and the like end with the move's end, and its projectile does not break on the
+  ground as the template's does.
+- a frame label is written back when its animation is renamed. a label or animation added in the
+  editor has no frames of the fighter's timeline to go on and is not written yet, and code that
+  sends the fighter to a renamed label by its old name is left as it is.
 - SSF2 has no assists, and SSF2 Live plays a music project as one of no fighter: a stage picks its
   own music.
 - SSF2 Live plays a fighter the game ships in that fighter's slot, and lists one it does not have

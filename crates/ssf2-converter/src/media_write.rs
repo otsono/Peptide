@@ -127,7 +127,7 @@ pub fn write(swf_bytes: &[u8], media: &Media) -> Result<(Vec<u8>, BTreeMap<Strin
 }
 
 /// a shape painting picture `bitmap` (`w` by `h`) at its own size, its top-left at the origin
-fn painting(id: u16, bitmap: u16, w: u32, h: u32) -> swf::Shape { painting_at(id, bitmap, w, h, (0.0, 0.0)) }
+pub(crate) fn painting(id: u16, bitmap: u16, w: u32, h: u32) -> swf::Shape { painting_at(id, bitmap, w, h, (0.0, 0.0)) }
 
 /// a shape painting picture `bitmap` (`w` by `h`) at its own size, its top-left at `at` (pixels)
 fn painting_at(id: u16, bitmap: u16, w: u32, h: u32, at: (f64, f64)) -> swf::Shape {
@@ -154,7 +154,7 @@ fn painting_at(id: u16, bitmap: u16, w: u32, h: u32, at: (f64, f64)) -> swf::Sha
 }
 
 /// a tag, long-form header and all
-fn tag(code: u16, body: &[u8]) -> Vec<u8> {
+pub(crate) fn tag(code: u16, body: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(body.len() + 6);
     out.extend_from_slice(&((code << 6) | 0x3f).to_le_bytes());
     out.extend_from_slice(&(body.len() as u32).to_le_bytes());
@@ -163,7 +163,7 @@ fn tag(code: u16, body: &[u8]) -> Vec<u8> {
 }
 
 /// a lossless picture with alpha: its pixels premultiplied, as the format keeps them
-fn picture_body(id: u16, img: &image::RgbaImage) -> Result<Vec<u8>> {
+pub(crate) fn picture_body(id: u16, img: &image::RgbaImage) -> Result<Vec<u8>> {
     use std::io::Write;
     let (w, h) = (u16::try_from(img.width()), u16::try_from(img.height()));
     let (Ok(w), Ok(h)) = (w, h) else { bail!("a picture of {}x{} is larger than a package holds", img.width(), img.height()) };
@@ -186,7 +186,7 @@ fn picture_body(id: u16, img: &image::RgbaImage) -> Result<Vec<u8>> {
 
 /// a sound as plain 16-bit samples, at the nearest rate a package keeps (stretched to it if it is
 /// at another), mono or stereo (a sound of more channels keeps its first two)
-fn sound_body(id: u16, pcm: &Pcm) -> Result<Vec<u8>> {
+pub(crate) fn sound_body(id: u16, pcm: &Pcm) -> Result<Vec<u8>> {
     let channels = pcm.channels.max(1) as usize;
     let kept = channels.min(2);
     let frames = pcm.samples.len() / channels;

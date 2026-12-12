@@ -3,7 +3,7 @@
 //!
 //! Usage:
 //!   peptide convert <file.ssf> [--output DIR] [--name NAME]
-//!                              [--misc-ssf FILE] [--per-character-projects] [-v]
+//!                              [--misc-ssf FILE] [--with FILE]... [--per-character-projects] [-v]
 //!
 //! The converter is a library now ([`ssf2_converter::run_conversion`]); this is a
 //! thin argument adapter + human-readable summary. The Peptide GUI calls the same
@@ -110,6 +110,7 @@ pub fn run_cli_as(args: &[String], native: bool) -> anyhow::Result<()> {
     let mut display_name: Option<String> = None;
     let mut misc_ssf: Option<PathBuf> = None;
     let mut game: Option<PathBuf> = None;
+    let mut packages: Vec<PathBuf> = Vec::new();
     let mut per_character_projects = false;
     let mut verbose = false;
     let mut assume_yes = false;
@@ -123,6 +124,7 @@ pub fn run_cli_as(args: &[String], native: bool) -> anyhow::Result<()> {
             "--display-name" => { display_name = args.get(i + 1).cloned(); i += 2; }
             "--misc-ssf" => { misc_ssf = args.get(i + 1).map(PathBuf::from); i += 2; }
             "--game" => { game = args.get(i + 1).map(PathBuf::from); i += 2; }
+            "--with" => { packages.extend(args.get(i + 1).map(PathBuf::from)); i += 2; }
             "--per-character-projects" => { per_character_projects = true; i += 1; }
             "-y" | "--yes" => { assume_yes = true; i += 1; }
             "-v" | "--verbose" => { verbose = true; i += 1; }
@@ -164,6 +166,7 @@ pub fn run_cli_as(args: &[String], native: bool) -> anyhow::Result<()> {
     opts.display_name = display_name;
     opts.misc_ssf = misc_ssf;
     opts.game = game.or_else(|| crate::config::Config::load().ssf2_app());
+    opts.packages = packages;
     opts.per_character_projects = per_character_projects;
     refuse_output_in_game(&opts.output)?;
 
@@ -197,6 +200,14 @@ pub fn run_cli_as(args: &[String], native: bool) -> anyhow::Result<()> {
             println!("    - {w}");
         }
     }
+    // (what it borrows from files it was not given, and how to give them)
+    if summary.missing.costumes {
+        println!("  no costume table: pass misc.ssf with --misc-ssf");
+    }
+    if !summary.missing.borrowed.is_empty() {
+        println!("  found in no file given: {}", summary.missing.borrowed.join(", "));
+        println!("  pass the fighter files that carry them with --with <FILE>");
+    }
     Ok(())
 }
 
@@ -228,6 +239,9 @@ OPTIONS:
                               packages hold the items, sounds and effects a
                               fighter uses without carrying them [default: the
                               configured SSF2 path]
+      --with <FILE>           another SSF2 file to search for what the fighter
+                              borrows (another fighter's projectile or sound);
+                              repeat for more
       --per-character-projects  Emit each character of a multi-character .ssf as
                               its own project (the pre-Stage-B layout)
   -y, --yes                   Acknowledge the conversion-permission notice and

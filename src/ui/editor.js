@@ -420,7 +420,7 @@
     const seq=seqList(), si=seq.indexOf(now.name), inSeq=seq.length>1&&si>=0, lens=seq.map(k=>k===now.name?N:seqLen(k)), off=inSeq?lens.slice(0, si).reduce((a, b)=>a+b, 0):0;
     TRAIL.seqOff=off; if(inSeq) box.style.setProperty("--n", lens.reduce((a, b)=>a+b, 0));
     let h=inSeq?seqTabsHtml(seq, lens, now.name, at, esc):"";
-    h+="<div class='tv-lane' style='height:16px;'><div class='hd'></div><div class='tv-ruler'>"+ticks+"</div></div>";
+    h+="<div class='tv-lane tv-rule' style='height:16px;'><div class='hd'></div><div class='tv-ruler'>"+ticks+"</div></div>";
     ED.clips=sndClips(move);
     // which layers a trail reads: they go under its folder
     const trails=edTrails(now), under=trailUnder(now);
@@ -491,7 +491,7 @@
       }
       const to=ev=>{ const r=(box.querySelector(".tv-track")||track).getBoundingClientRect(); return 1+Math.floor(Math.max(0, Math.min(0.9999, (ev.clientX-r.left)/r.width))*N); };
       TRAIL.frame=Math.max(1, Math.min(TRAIL.most||1, to(e)));
-      let dragKey=null; const n0=TRAIL.frame, lid0=lane.dataset.layer||null, adding=e.metaKey||e.ctrlKey||e.shiftKey;
+      let dragKey=null; const n0=to(e), lid0=lane.dataset.layer||null, adding=e.metaKey||e.ctrlKey||e.shiftKey;
       { const key=e.target.closest(".tv-key"), id=key&&lane.dataset.layer?key.dataset.key:null, lid=lane.dataset.layer, was=!!(id&&ED.keys&&ED.keys[id]), anchor=ED.keyAnchor; ED.keys=ED.keys||{};
         // which keyframes are picked: this one; with cmd held this one too (or no longer); with shift held every one from the last picked on this lane to this one. a press on one already picked keeps them, to drag
         if(id&&e.shiftKey&&anchor&&anchor.layer===lid){ const K=(edLayer(trailNow().move, lid)||{ keyframes:[] }).keyframes, a=K.findIndex(q=>q.id===anchor.id), b=K.findIndex(q=>q.id===id); if(a>=0&&b>=0){ ED.keys={}; for(let i=Math.min(a, b);i<=Math.max(a, b);i++) ED.keys[K[i].id]=1; } }
@@ -501,6 +501,9 @@
       const base=Object.assign({}, ED.keys);
       if(lane.dataset.layer) ED.sel={ kind:"layer", id:lane.dataset.layer }; else if(lane.dataset.trail!==undefined) ED.sel={ kind:"trail", entry:+lane.dataset.trail };
       if(ED.sel&&ED.sel.kind==="trail"&&ED.sel.entry!==TRAIL.entry){ const keep=TRAIL.frame; trailPick(ED.sel.entry); trailSeek(keep); } else { trailVars(); trailLanes(); trailStage(); }
+      // (a press on a layer's frames goes to that frame; on a frame script layer, the script shown is that layer's there)
+      if(lid0&&!adding){ const now=trailNow(), l=edLayer(now.move, lid0), n=to(e), k=l&&l.type==="FRAME_SCRIPT"&&l.keyframes.find(q=>n-1>=q.start&&n-1<q.start+q.length);
+        if(k){ TRAIL.code="frame:"+now.name+"|"+l.id+"|"+k.id; TRAIL.codeAuto=null; trailCodeFill(); } if(n!==TRAIL.frame) trailSeek(Math.min(n, TRAIL.most||n)); }
       let swept=false, keyLift=null;
       // (scrubbing puts the playhead on the frame under the pointer; the lanes only scroll once it reaches their edge)
       const scrub=!lid0&&!dragKey;

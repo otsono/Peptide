@@ -477,7 +477,8 @@ pub(super) fn edit_trail_view(json: &str, save: bool, proxy: &EventLoopProxy<Ev>
     let mut exported = "null".to_string();
     if req["export"].as_bool() == Some(true) && ssf2 {
         let said = match crate::native_project::export_ssf(&project) {
-            Ok((at, built)) => format!("exported {}{}{}{}{}{}{}{}{}{}", at.display(),
+            Ok((at, built)) => format!("exported {}{}{}{}{}{}{}{}{}{}{}", at.display(),
+                if built.labels.is_empty() { String::new() } else { format!(", label(s) renamed: {}", built.labels.join(", ")) },
                 if built.played.is_empty() { String::new() } else { format!(", {} nested clip(s) set to play or blend as set", built.played.len()) },
                 if built.code.is_empty() { String::new() } else { format!(", its own code: {}", built.code.join(", ")) },
                 if built.boxes.is_empty() { String::new() } else { format!(", {} box(es) put back", built.boxes.len()) },
