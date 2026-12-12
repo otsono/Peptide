@@ -1266,7 +1266,7 @@
     const go=op=>{ if(name){ TRAIL.also=TRAIL.also.filter(a=>a!==stem+"::"+name&&a!==name); if(what!=="duplicate"&&TRAIL.anim===key(name)) TRAIL.anim=what==="rename"?key(op.to):null; if(what==="rename"&&TRAIL.also.indexOf(stem+"::"+op.to)<0) TRAIL.also.push(stem+"::"+op.to); }
       TRAIL.libShown=null; libOp(Object.assign({ op:"animation", entity:stem, do:what }, op)); };
     if(what==="delete"){ const used=(d.entries||[]).some(e=>e.move===name)&&stem===TRAIL.home;
-      appAsk("Delete "+name+"?", (used?"A trail is listed for it. ":"")+"Its layers and keyframes go with it. The entity as it is now is kept in the project's .peptide-trash folder.", [{ label:"Cancel", quiet:true }, { label:"Delete", primary:true, act:()=>go({ name:name }) }]); return; }
+      appAsk("Delete "+name+"?", (used?"A trail uses it. ":"")+"It moves to the project's .peptide-trash folder.", [{ label:"Cancel", quiet:true }, { label:"Delete", primary:true, act:()=>go({ name:name }) }]); return; }
     appPrompt(what==="new"?"New animation":what==="duplicate"?"Duplicate "+name:"Rename "+name, what==="new"?"":what==="duplicate"?name+"_copy":name, what==="new"?"Create":what==="duplicate"?"Duplicate":"Rename",
       to=>{ if(what==="new") go({ name:to }); else if(to!==name) go({ name:name, to:to }); });
   }
@@ -1702,7 +1702,7 @@
     const o=liveOpts(), box=$("live-foe"); if(!box||!$("live-overlay").classList.contains("show")) return; $("live-modal").classList.toggle("ssf2", TRAIL.liveGame==="ssf2");
     const card=(key, value, name, sub)=>"<button class='pick-card"+(o[key]===value?" active":"")+"' onclick=\"liveOptSet('"+key+"', "+JSON.stringify(value).replace(/"/g, "&quot;")+")\"><span class='pc-name'>"+name+"</span>"+(sub?"<span class='pc-sub'>"+sub+"</span>":"")+"</button>";
     box.innerHTML=card("foe", "stand", "Stands")+card("foe", "shield", "Shields")+card("foe", "jump", "Jumps")+card("foe", "crouch", "Crouches");
-    const on=$("live-online"); on.classList.add("two"); on.innerHTML=card("online", false, "Whole turn", "One rollback over everything recorded")+card("online", true, "Online style", "A few frames back, every few frames");
+    const on=$("live-online"); on.classList.add("two"); on.innerHTML=card("online", false, "Whole Turn")+card("online", true, "Online Style");
     if(document.activeElement!==$("live-damage")) $("live-damage").value=o.damage;
     $("live-keys").innerHTML=LIVE_KEYS.map(k=>"<tr><td class='k'>"+k[0]+"</td><td>"+k[1].map(x=>"<kbd>"+x+"</kbd>").join("")+"</td><td class='k'>"+k[2]+"</td></tr>").join("");
   }
@@ -1774,7 +1774,7 @@
     const s=$("trail-live-strip"); if(!s) return; s.parentNode.classList.toggle("live", !!TRAIL.liveOn); s.parentNode.classList.toggle("under", !!TRAIL.liveOn&&GAMEVIEW.mac); if(!TRAIL.liveOn){ trayNear(); return; }
     const o=liveOpts(); $("live-hud").classList.toggle("on", o.hud); $("live-boxes").classList.toggle("on", o.boxes); $("live-loop").classList.toggle("on", !TRAIL.livePlay); $("live-loop").disabled=!!TRAIL.liveHandOnly; s.classList.toggle("ssf2", TRAIL.liveGame==="ssf2");
     const b=$("live-rec"), on=TRAIL.liveRec||0; b.classList.toggle("rec", on>0); b.classList.toggle("wait", on===1&&!TRAIL.liveRoll);
-    b.title=TRAIL.liveGame==="ssf2"?"SSF2 cannot roll a match back":on?"Stop rolling back":"Record, rolling the game back as it goes, until stopped"; b.disabled=TRAIL.liveGame==="ssf2";
+    b.title=TRAIL.liveGame==="ssf2"?"No Rollback in SSF2":on?"Stop Rollback":"Record Rollback"; b.disabled=TRAIL.liveGame==="ssf2";
     b.innerHTML=on?'<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="1.5" fill="currentColor" stroke="none"/></svg>':'<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="5.5" fill="#c0392b" stroke="none"/></svg>';
     const out=$("live-roll"), r=TRAIL.liveRoll, bad=r&&(r.error||r.differs&&r.differs.length);
     out.classList.toggle("bad", !!bad); out.classList.toggle("ok", !!r&&!bad); trayNear();
@@ -1782,7 +1782,7 @@
     if(r&&!bad) out.textContent=(r.rolls>1?r.rolls+" rollbacks, ":"")+r.frames+" frames · same";
     else if(r){        // what went wrong is one line; what was read of it sits under, shown when pointed at or clicked
       const head=document.createElement("span"); head.className="ds"; head.textContent="DESYNC!"; out.appendChild(head);
-      out.appendChild(document.createTextNode(" This might not be a rollback safe character..."));
+      out.appendChild(document.createTextNode(" May not be rollback safe."));
       const dbg=document.createElement("div"); dbg.className="dbg"; dbg.textContent=r.error?r.error:(r.rolls>1?r.rolls+" rollbacks, ":"")+r.frames+" frames rolled back · "+r.differs.map(d=>(d.who?"P"+d.who+" ":"")+d.now+", was "+d.was).join(" · "); out.appendChild(dbg);
     }
   }

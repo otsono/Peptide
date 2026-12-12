@@ -106,6 +106,8 @@ pub struct Missing {
     pub costumes: bool,
     /// the sounds, projectiles and clips it borrows by name that no package carries
     pub borrowed: Vec<String>,
+    /// the linked game's own files were searched too, so picking files is unlikely to help
+    pub searched_game: bool,
 }
 
 /// Convert one `.ssf` into a Fraymakers character package (or a unified
