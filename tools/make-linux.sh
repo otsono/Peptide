@@ -40,6 +40,7 @@ chmod +x "$OUT/$BIN"
 # app and the converter check a `data/` subfolder next to the binary first, so
 # stage everything into $OUT/data/.
 DATA="$OUT/data"
+rm -rf "$DATA"
 mkdir -p "$DATA/mappings" "$DATA/runtime"
 cp commands.hsx hooks.jsonc match_settings.conf src/peptide_overlay.html "$DATA/"
 cp -R src/ui "$DATA/ui"
