@@ -241,6 +241,11 @@ const TEMPLATE_ANIM_ORDER: &[&str] = &[
 /// Reorder the entity's animations to match the character template, with all non-template,
 /// non-variant animations grouped under a "---UNUSED ANIMATIONS BELOW---" separator.
 fn reorder_animations(animations: &mut Vec<Value>, layers: &mut Vec<Value>, keyframes: &mut Vec<Value>, char_id: &str) {
+    // (kept in SSF2's format: in the order the fighter's timeline has its labels)
+    if crate::kept::on() {
+        animations.sort_by_key(|a| crate::kept::place(a["name"].as_str().unwrap_or("")));
+        return;
+    }
     let idx = |name: &str| TEMPLATE_ANIM_ORDER.iter().position(|t| *t == name);
     let mut used: Vec<(usize, u8, Value)> = Vec::new();
     let mut unused: Vec<Value> = Vec::new();
@@ -287,6 +292,7 @@ fn reorder_animations(animations: &mut Vec<Value>, layers: &mut Vec<Value>, keyf
 fn append_missing_template_animations(
     animations: &mut Vec<Value>, layers: &mut Vec<Value>, keyframes: &mut Vec<Value>, char_id: &str,
 ) {
+    if crate::kept::on() { return }
     let present: std::collections::BTreeSet<String> = animations.iter()
         .filter_map(|a| a.get("name").and_then(Value::as_str).map(String::from))
         .collect();
@@ -614,7 +620,7 @@ pub fn generate_entity(
         // re-centres per-frame because it also strips rotation; hurt_heavy
         // translates by this exact shift, keeping art-box registration intact).
         // Every other animation keeps its placement and boxes verbatim.
-        let box_shift: (f64, f64) = if anim_name == "tumble" || anim_name == "hurt_heavy" {
+        let box_shift: (f64, f64) = if !crate::kept::on() && (anim_name == "tumble" || anim_name == "hurt_heavy") {
             let mut aabb: Option<(f64, f64, f64, f64)> = None; // left,right,top,bottom
             {
                 for lf in 0..frame_count {
@@ -1127,7 +1133,7 @@ pub fn generate_entity(
                         // and the pose centred on the origin, so the engine's spin rotates it in
                         // place. the editor places an IMAGE so its centre lands at
                         // (x + scaleX*w/2, y + scaleY*h/2) with SIGNED scales.
-                        if anim_name == "tumble" {
+                        if anim_name == "tumble" && !crate::kept::on() {
                             fm_x = round2(-fm_sx * img.width as f64 / 2.0);
                             fm_y = round2(-fm_sy * img.height as f64 / 2.0);
                             rot = 0.0;
@@ -1277,10 +1283,13 @@ pub fn generate_entity(
     }
 
     // the named children of its clips that its code addresses, each a part riding it
+    // (a fighter's parts and platforms are animations of their own only in Fraymakers, which has no nested clips)
+    if !crate::kept::on() {
     push_part_animations(&mut keyframes, &mut layers, &mut symbols, char_id, "part", &data.parts, &mut animations);
     // the platforms it gives itself, each a line a structure content rides on
     let plats: Vec<(f64, f64)> = data.platforms.iter().map(|(_, _, w, h)| (*w, *h)).collect();
     push_platform_animations(&mut keyframes, &mut layers, &mut symbols, &mut animations, char_id, "self", &plats);
+    }
 
     // 30fps → 60fps: hold every keyframe for two frames (see fn docs).
     double_keyframe_lengths(&mut keyframes);
@@ -1323,7 +1332,8 @@ pub fn generate_entity(
         let mut dropped_names: Vec<String> = Vec::new();
         animations.retain(|a| {
             let name = match a["name"].as_str() { Some(n) => n, None => return true };
-            if keep_empty.contains(&name) { return true; }
+            // (kept in SSF2's format: a label is the package's frame whether or not it draws)
+            if keep_empty.contains(&name) || crate::kept::on() { return true; }
             // a platform line carries no picture and is whole as it is
             if name.starts_with("platformSprite") { return true; }
             let lids = match a["layers"].as_array() { Some(v) => v, None => return true };

@@ -279,6 +279,10 @@ pub(super) fn run_convert(json: &str, proxy: &EventLoopProxy<Ev>) {
     // borrows: the convert screen's own field, else the SSF2 path the settings keep
     opts.game = json_str_field(json, "game").filter(|s| !s.is_empty())
         .map(std::path::PathBuf::from).or_else(|| cfg.ssf2_app());
+    // (the files picked for what an earlier run found missing)
+    opts.packages = serde_json::from_str::<serde_json::Value>(json).ok()
+        .and_then(|j| j["packages"].as_array().map(|a| a.iter().filter_map(|p| p.as_str().map(std::path::PathBuf::from)).collect()))
+        .unwrap_or_default();
 
     if let Err(e) = crate::convert::refuse_output_in_game(&opts.output) {
         send_convert_error(&e, proxy);
@@ -287,7 +291,7 @@ pub(super) fn run_convert(json: &str, proxy: &EventLoopProxy<Ev>) {
 
     let _ = proxy.send_event(Ev::Js(format!(
         "window.onConvertProgress && onConvertProgress({})",
-        js_str(&format!("Converting {}…", input)))));
+        js_str(&format!("Reading {}…", std::path::Path::new(&input).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())))));
 
     // (an import keeps the package's own code; a conversion translates it now)
     let native = json_str_field(json, "native").as_deref() != Some("fraymakers");
@@ -300,18 +304,23 @@ pub(super) fn run_convert(json: &str, proxy: &EventLoopProxy<Ev>) {
             return;
         }
     }
-    let ran = if project { crate::native_project::convert_project(&opts.input.clone(), &opts.output, replace) } else { crate::native_project::convert_new(opts, native, replace) };
+    // (the loader hears how far it has got and what it is on)
+    let tell = proxy.clone();
+    let _watch = ssf2_converter::progress::watch(move |at, what| { let _ = tell.send_event(Ev::Js(format!(
+        "window.onConvertProgress && onConvertProgress({}, {at:.4})", js_str(what)))); });
+    let ran = if project { crate::native_project::convert_project(&opts.input.clone(), &opts.output, replace, &opts.packages) } else { crate::native_project::convert_new(opts, native, replace) };
     match ran {
         Ok(summary) => {
             // Build a JSON result: project dir, chars, .fraytools files, warnings.
             let files: Vec<String> = summary.fraytools_files.iter()
                 .map(|p| p.display().to_string()).collect();
             let result = format!(
-                "{{\"projectDir\":{},\"characters\":{},\"files\":{},\"warnings\":{}}}",
+                "{{\"projectDir\":{},\"characters\":{},\"files\":{},\"warnings\":{},\"missing\":{}}}",
                 js_str(&summary.project_dir.display().to_string()),
                 js_array(&summary.characters),
                 js_array(&files),
                 js_array(&summary.warnings),
+                serde_json::to_string(&summary.missing).unwrap_or_else(|_| "{}".into()),
             );
             let _ = proxy.send_event(Ev::Js(format!(
                 "window.onConvertDone && onConvertDone({result})")));

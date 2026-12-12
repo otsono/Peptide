@@ -114,6 +114,45 @@ pub fn write_plays(swf_bytes: &[u8], defs: &[ClipDef]) -> Result<(Vec<u8>, Vec<S
     Ok((swf_out, said))
 }
 
+/// the package with frame labels of clip `clip` renamed (old name to new), every other tag kept byte
+/// for byte. says each label renamed.
+pub fn rename_labels(swf_bytes: &[u8], clip: u16, renames: &BTreeMap<String, String>) -> Result<(Vec<u8>, Vec<String>)> {
+    if renames.is_empty() { return Ok((swf_bytes.to_vec(), Vec::new())); }
+    let buf = swf::decompress_swf(swf_bytes)?;
+    let parsed = swf::parse_swf(&buf)?;
+    let ranges = tag_ranges(&buf.data)?;
+    if ranges.len() != parsed.tags.len() { bail!("the package's tags read as {} and {}", ranges.len(), parsed.tags.len()); }
+    let at = parsed.tags.iter().position(|t| matches!(t, swf::Tag::DefineSprite(s) if s.id == clip)).ok_or_else(|| anyhow!("clip {clip} is not a clip"))?;
+    let swf::Tag::DefineSprite(sprite) = &parsed.tags[at] else { unreachable!() };
+    let (a, b) = ranges[at];
+    let head = u16::from_le_bytes([buf.data[a], buf.data[a + 1]]);
+    let body = if head & 0x3f == 0x3f { a + 6 } else { a + 2 };
+    let raw = &buf.data[body + 4..b];
+    let inner = tag_ranges(raw)?;
+    let tags: Vec<&swf::Tag> = sprite.tags.iter().filter(|t| !matches!(t, swf::Tag::End)).collect();
+    if inner.len() != tags.len() { bail!("clip {clip}'s tags read as {} and {}", inner.len(), tags.len()); }
+    let version = buf.header.version();
+    let (mut bytes, mut said) = (Vec::with_capacity(raw.len() + 64), Vec::new());
+    for (t, &(s, e)) in tags.iter().zip(&inner) {
+        let swf::Tag::FrameLabel(l) = t else { bytes.extend_from_slice(&raw[s..e]); continue };
+        let was = l.label.to_str_lossy(encoding_rs::WINDOWS_1252);
+        let Some(now) = renames.get(was.as_ref()) else { bytes.extend_from_slice(&raw[s..e]); continue };
+        let label = swf::SwfStr::from_utf8_str(now);
+        swf::write::write_tag(&swf::Tag::FrameLabel(swf::FrameLabel { label, is_anchor: l.is_anchor }), version, &mut bytes).map_err(|e| anyhow!("writing a label: {e}"))?;
+        said.push(format!("{was} to {now}"));
+    }
+    let mut out = Vec::with_capacity(buf.data.len() + 64);
+    for (i, &(s, e)) in ranges.iter().enumerate() {
+        if i == at { out.extend(sprite_tag(clip, sprite.num_frames, &bytes)) } else { out.extend_from_slice(&buf.data[s..e]) }
+    }
+    out.extend_from_slice(&[0, 0]);
+    let h = &buf.header;
+    let header = swf::Header { compression: h.compression(), version: h.version(), stage_size: *h.stage_size(), frame_rate: h.frame_rate(), num_frames: h.num_frames() };
+    let mut swf_out = Vec::new();
+    swf::write::write_swf_raw_tags(&header, &out, &mut swf_out).map_err(|e| anyhow!("writing the package: {e}"))?;
+    Ok((swf_out, said))
+}
+
 /// a DefineSprite tag from its own tags' bytes (an End is put after them)
 pub(crate) fn sprite_tag(id: u16, frames: u16, inner: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(inner.len() + 12);

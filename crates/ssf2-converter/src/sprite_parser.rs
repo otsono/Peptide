@@ -690,10 +690,15 @@ pub fn parse_sprite_boxes_from_swf(
     // Shared, timeline-derived sprite→animation map (the SAME one the image
     // extractor uses — never derived from the sprite's symbol name).
     let anim_by_sprite = build_anim_sprite_map(swf, &sym_names, &char_lower, ssf2_to_fm);
+    // the clips the timeline places as a label's `stance`: each owns its animation, and a part
+    // drawn inside one (a box's clip, an effect) never takes its place, whichever is read last
+    let stances = build_xframe_sprite_map_with(swf, &sym_names, &char_lower, false);
+    let mut owned: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
 
     for tag in &swf.tags {
         if let swf::Tag::DefineSprite(sprite) = tag {
             let sym = sym_names.get(&sprite.id).cloned().unwrap_or_default();
+            let own = stances.contains_key(&sprite.id);
 
             // (ssf2 name, fm name) for this sprite, or skip if it's not a timeline animation.
             let (ssf2_name, fm_name) = match anim_by_sprite.get(&sprite.id) {
@@ -729,6 +734,8 @@ pub fn parse_sprite_boxes_from_swf(
 
             if sub_splits.is_empty() {
                 // Single animation, as-is: a clip is its animation whether or not it carries boxes
+                if !own && owned.contains(&fm_name) { continue; }
+                if own { owned.insert(fm_name.clone()); }
                 result.insert(fm_name.clone(), AnimationBoxData {
                     ssf2_name,
                     fm_name,
@@ -757,6 +764,8 @@ pub fn parse_sprite_boxes_from_swf(
 
                     log::debug!("  sub-anim '{}': frames {}..{} ({} frames with boxes, {} labels)",
                         sub_fm_name, start_frame, end_frame, sliced_frames.len(), sliced_labels.len());
+                    if !own && owned.contains(&sub_fm_name) { continue; }
+                    if own { owned.insert(sub_fm_name.clone()); }
 
                     result.insert(sub_fm_name.clone(), AnimationBoxData {
                         ssf2_name: ssf2_name.clone(),
@@ -892,6 +901,7 @@ fn sub_anim_splits(
     frame_labels: &[(String, u16)],
     total_frames: u16,
 ) -> Vec<(String, u16, u16)> {
+    if crate::kept::on() { return vec![] }
     match fm_name {
         "jab" => split_jab(frame_labels, total_frames),
         "taunt" => split_taunt(frame_labels, total_frames),
@@ -1055,6 +1065,7 @@ pub(crate) const ANIM_FALLBACKS: &[(&str, &str)] = &[
 ];
 
 fn apply_fallbacks(result: &mut BTreeMap<String, AnimationBoxData>) {
+    if crate::kept::on() { return }
     let mut to_insert: Vec<AnimationBoxData> = Vec::new();
 
     for (missing, donor) in ANIM_FALLBACKS {

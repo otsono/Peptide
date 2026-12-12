@@ -353,6 +353,19 @@ pub(super) fn handle_screen_verb(verb: &str, proxy: &EventLoopProxy<Ev>) {
         let start = it.next().unwrap_or("").to_string();
         let px = proxy.clone();
         thread::spawn(move || pick_path(true, &reply, "", &start, &px));
+    } else if let Some(rest) = verb.strip_prefix("@@pick:files:") {
+        // <replyFn>:<ext,ext>: several files at once, answered as a list
+        let (reply, ext) = rest.split_once(':').unwrap_or((rest, ""));
+        let (reply, ext, px) = (reply.to_string(), ext.to_string(), proxy.clone());
+        thread::spawn(move || {
+            let exts: Vec<&str> = ext.split(',').filter(|e| !e.is_empty()).collect();
+            let mut d = rfd::FileDialog::new();
+            if !exts.is_empty() { d = d.add_filter(exts.join("/"), &exts); }
+            let paths: Vec<String> = d.pick_files().unwrap_or_default().iter().map(|p| p.display().to_string()).collect();
+            if reply.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') && !reply.is_empty() {
+                let _ = px.send_event(Ev::Js(format!("window.{reply} && {reply}({})", serde_json::to_string(&paths).unwrap_or_else(|_| "[]".into()))));
+            }
+        });
     } else if let Some(rest) = verb.strip_prefix(PICK_FILE_PREFIX) {
         // <replyFn>[:<ext>[:<start>]]
         let mut it = rest.splitn(3, ':');
@@ -413,6 +426,8 @@ pub(super) fn handle_screen_verb(verb: &str, proxy: &EventLoopProxy<Ev>) {
         thread::spawn(move || {
             let req: serde_json::Value = serde_json::from_str(&json).unwrap_or_default();
             let (kind, name) = (req["kind"].as_str().unwrap_or("character").to_string(), req["name"].as_str().unwrap_or("").to_string());
+            // (the format the project is kept in, as `peptide.json` spells it)
+            let in_ssf2 = req["native"].as_str() == Some(crate::native_project::Native::Ssf2.name());
             // (the picker starts in the projects folder, made if it isn't there yet)
             let projects = crate::config::Config::load().output_dir();
             let _ = std::fs::create_dir_all(&projects);
@@ -422,7 +437,9 @@ pub(super) fn handle_screen_verb(verb: &str, proxy: &EventLoopProxy<Ev>) {
                 let _ = px.send_event(Ev::Js("window.onTrailNewCancel && onTrailNewCancel()".into()));
                 return;
             };
-            let js = match crate::new_project::create(&kind, &name, &parent).and_then(|p| crate::trail_view::view_json(&p)) {
+            // (one for SSF2: the template written as an SSF2 package and opened keeping its code)
+            let made = if in_ssf2 { crate::ssf2_new::create(&kind, &name, &parent) } else { crate::new_project::create(&kind, &name, &parent) };
+            let js = match made.and_then(|p| crate::trail_view::view_json(&p)) {
                 Ok(view) => format!("window.onTrailView && onTrailView({view})"),
                 Err(e) => format!("window.onTrailViewError && onTrailViewError({})", js_str(&e)),
             };

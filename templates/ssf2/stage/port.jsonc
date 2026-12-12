@@ -1,0 +1,41 @@
+// the stage template, ported by hand: where each piece of its stage goes in an SSF2 stage, in the
+// template's own units (Fraymakers pixels and frames), read off `stagetemplate.entity` and its
+// scripts. pictures are named by their path in the template's library, `{{id}}` the id the template was given.
+{
+  // the stage animation, hazards off (its first frame)
+  "background": [{ "picture": "sprites/Stage/{{id}}_main.png", "x": -361, "y": -38 }],
+  "foreground": [{ "picture": "sprites/Stage/{{id}}_foreground.png", "x": -361, "y": -38 }],
+  // Floor, Left Wall, Right Wall and Ceiling close one solid piece: left, top, right, bottom
+  "terrain": [[-275, 123, 238, 350]],
+  // Left and Right Platform Floor: left, y, right
+  "platforms": [[-212, -26, -69], [33, -26, 176]],
+  // the solid piece's top corners
+  "ledges": { "left": [-275, 123], "right": [238, 123] },
+  // Entrance 0 to 3, Respawn 0 to 3
+  "starts": [[-239, 60], [211, 60], [-98, 60], [61, 60]],
+  "spawns": [[-18.5, 70], [-18.5, 70], [-18.5, 70], [-18.5, 70]],
+  "light": [441, -917],
+  // Death Box and Camera Box: x, y, width, height, and the height each takes with hazards on
+  "death": [-988, -589, 1950, 1250, 1350],
+  "camera": [-839, -439, 1650, 950, 1050],
+  // stagetemplateStageStats camera.startX, startY
+  "cameraStart": [0, 43],
+
+  // the camera's backgrounds: the sky, and two cloud layers that drift (stagetemplateScript)
+  "sky": { "picture": "sprites/Parallax/{{id}}_parallax0.png", "x": -385, "y": -217 },
+  "clouds": [
+    { "picture": "sprites/Parallax/{{id}}_parralax1.png", "x": -773, "y": -187, "speed": 0.075 },
+    { "picture": "sprites/Parallax/{{id}}_parralax2.png", "x": -773, "y": -187, "speed": 0.05 }
+  ],
+  "cloudWidth": 1542,
+
+  // stagetemplateMovingPlatform: its picture (platformSprite), what stands on it, where it starts,
+  // how far it goes and how fast (pixels a frame)
+  "platform": {
+    "picture": "sprites/Platforms/platform.png", "x": -41, "y": -19,
+    "ground": [0, 0, 216.857],
+    "start": [-550, 500],
+    "distance": 863,
+    "speed": 1
+  }
+}
