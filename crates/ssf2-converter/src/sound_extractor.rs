@@ -552,8 +552,22 @@ pub fn pull_shared_sounds(
             got.extend(mine);
         }
     };
-    // (the files the user picked for it first, then the packages the game keeps loaded)
+    // (the files the user picked for it first, then the files beside the one being converted, then
+    // the packages the game keeps loaded)
+    // (a fighter in the game's own data has the game's packages for neighbours, searched below)
+    let mut beside: Vec<std::path::PathBuf> = crate::shared_packages::input_dir()
+        .filter(|d| !crate::shared_packages::is_data_dir(d))
+        .map(|d| std::fs::read_dir(d).into_iter().flatten().flatten().map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|e| e == "ssf" || e == "swf")).collect())
+        .unwrap_or_default();
+    beside.sort();
+    // (each read only once the search reaches it)
+    let beside = beside.into_iter().filter_map(|f| {
+        let raw = std::fs::read(&f).ok()?;
+        Some((f.file_name()?.to_string_lossy().into_owned(), crate::ssf::decompress(&raw).unwrap_or(raw), "neighbouring"))
+    });
     for (id, swf, from) in crate::shared_packages::picked().into_iter().map(|(n, s)| (n, s, "picked"))
+        .chain(beside)
         .chain(crate::shared_packages::every_package().into_iter().map(|(n, s)| (n, s, "shared"))) {
         if want.is_empty() { break }
         let Ok(buf) = swf::decompress_swf(&swf[..]) else { continue };
