@@ -1978,3 +1978,7 @@ input, textarea, select, [contenteditable], [contenteditable] *, .live-out, .liv
 .home-card .art{transition:background-color .4s ease;} .home-card .art>*{transition:opacity .4s ease;}
 .home-card .art.wait{background-color:#000!important;background-image:none!important;} .home-card .art.wait>*{opacity:0!important;} .home-card .art.wait::before{opacity:0;}
 .home-card .art::before{transition:opacity .4s ease;}
+
+.ed-kind{flex:none;align-self:center;font-size:var(--fs-caption, 11px);font-weight:var(--w-semibold);letter-spacing:.01em;padding:2px 8px;border-radius:var(--r-pill);line-height:1.4;}
+.ed-kind.fm{color:var(--accent);background:color-mix(in srgb, var(--accent) 15%, transparent);} .ed-kind.ssf2{color:var(--blue);background:color-mix(in srgb, var(--blue) 15%, transparent);}
+.ed-kind:empty,#screen-trail.no-proj .ed-kind{display:none;}

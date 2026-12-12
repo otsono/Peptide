@@ -157,11 +157,11 @@
           if(lastAt && Math.abs(m[0]-lastAt[0])+Math.abs(m[1]-lastAt[1])<10) return;     // (a box that has not moved is numbered once)
           ctx.font="590 11px "+TRAIL_FONT; ctx.fillStyle=tcA(1); ctx.fillText(g+1, m[0]-4, m[1]+4); lastAt=m; });
       });
-      label("every frame's box, numbered", x+8, y+H-8, TRAIL_MUTED);
+      label("Boxes", x+8, y+H-8, TRAIL_MUTED);
     });
     TRAIL.runTop=run.length?top-22:0; trailStage(); trailLanes();
     if(!run.length) return;
-    label("what the project's trail scripts draw", gap+2, top-7, TRAIL_MUTED);
+    label("Trail Scripts", gap+2, top-7, TRAIL_MUTED);
     const off=TRAIL.tile||(TRAIL.tile=document.createElement("canvas")); off.width=Wt*dpr; off.height=Ht*dpr;
     const o=off.getContext("2d"), per=Z*dpr/(sim.scale||1);
     run.forEach((fr,n)=>{
@@ -890,8 +890,6 @@
       sf.disabled = !CFG.ssf2Ready;
       sf.title = CFG.ssf2Ready ? "" : "Set SSF2 Path";
     }
-    const note = $("etab-ssf2-sub");
-    if(note) note.textContent = CFG.ssf2Ready ? "Compare against the original" : "Set SSF2 app in Settings first";
     setLaunchEngine(CFG.ssf2Ready ? launchEngine : "fraymakers");
     launchOverlay.classList.add("show");
     ipcSend("@@projects:list");          // Rust → onProjects([...])
@@ -1322,7 +1320,7 @@
     var flags=[];
     flags.push(s.online_safe===true ? injectionFlag("\u2713 safe online", "good")
       : s.online_safe==="fallback" ? injectionFlag("\u2713 safe online, works when every player has it", "good")
-      : injectionFlag("not safe online: matchmaking is off while it is on", "bad"));
+      : injectionFlag("Disables Matchmaking", "bad"));
     if(s.built_in) flags.push(injectionFlag("built into Peptide"));
     if(s.on_by_default) flags.push(injectionFlag("on by default"));
     if(row.update) flags.push(injectionFlag("update to " + row.newer + " waiting"));
@@ -1374,7 +1372,7 @@
     card.appendChild(isOpen ? mdBlock(s.description) : mdShort(s.description));
     if(s.online_safe===false && !isOpen){
       var warn=document.createElement("div"); warn.className="inj-warn";
-      warn.textContent="Not safe online: while it is on, online matchmaking is switched off.";
+      warn.textContent="Turns off online matchmaking.";
       card.appendChild(warn);
     }
     if(isOpen) card.appendChild(injectionDetail(row));
@@ -1471,7 +1469,7 @@
       text.textContent = listed.name + " " + listed.needs_newer + ".";
       yes.style.display="none";
     } else if(have && !isNewerVersion(listed.version, have.version)){
-      text.textContent = listed.name + " is already installed. Tick it below to use it.";
+      text.textContent = listed.name + " is already installed.";
       yes.style.display="none";
     } else {
       text.textContent = "Install " + listed.name + " " + listed.version + " by " + (listed.author||"nobody named") + "?";
@@ -2024,7 +2022,7 @@
       const kind=toks[0]||"content", tok=toks[1]||"";
       const id=(tok.split("::").pop()||tok).split(".")[0];
       add("engine","Couldn't start the match: no installed "+kind+" is called "+id+". Publish it, or pick another.", {error:true});
-      if(window.onBootFailed) onBootFailed("No installed "+kind+" is called “"+id+"”, so the match didn't start. Publish it into the game's custom folder, or pick another "+kind+".");
+      if(window.onBootFailed) onBootFailed("No installed "+kind+" is called “"+id+"”. Publish it or pick another.");
       return;
     }
     if(line.startsWith("LAUNCHED")){
@@ -2219,7 +2217,7 @@
   window.onOpenFile=function(path){
     const name=String(path).split(/[\\/]/).pop();
     if(/\.fraytools$/i.test(name)){ appGuard(()=>{ showScreen("trail"); ipcSend("@@trail:reload:"+JSON.stringify({ project:path })); }); return; }
-    appAsk("Open "+name+"?", "Peptide makes it a FrayTools project kept in SSF2's code.", [{ label:"Cancel", quiet:true }, { label:"Open", primary:true, act:()=>appGuard(()=>{
+    appAsk("Open "+name+"?", "It is converted to a FrayTools project.", [{ label:"Cancel", quiet:true }, { label:"Open", primary:true, act:()=>appGuard(()=>{
       CONV_OPEN={ path:path, name:name }; $("convperm-overlay").classList.add("show"); }) }]);
   };
   function doConvert(replace){
@@ -2275,11 +2273,12 @@
     $("c-run").disabled = false; $("load-overlay").classList.remove("show");
     res = res || {};
     const opening=CONV_OPEN; CONV_OPEN=null;
-    // what it uses from other SSF2 files it wasn't given: named, and the files asked for (once: a run with files picked goes on)
+    // what it uses from other SSF2 files it wasn't given: named, and the files asked for (once: a run with files picked
+    // goes on; and not when the linked game was searched too, since what it lacks is rarely in a file at hand)
     const miss=res.missing||{}, borrowed=miss.borrowed||[], picked=CONV_PICKS.length>0; CONV_PICKS=[];
     if((miss.costumes||borrowed.length) && CONV_LAST){
       const who=(res.characters||[])[0]||(opening&&opening.name)||"This file", items=(miss.costumes?["misc.ssf (costumes)"]:[]).concat(borrowed);
-      if(picked){ toast("Still missing: "+items.join(", "), "warn"); convFinish(res, opening); return; }
+      if(picked||miss.searched_game){ toast((picked?"Still missing: ":"Not found: ")+items.join(", "), "warn"); convFinish(res, opening); return; }
       const last=CONV_LAST;
       appAsk("Files Missing", who+" uses things kept in other SSF2 files. Choose the files that have them:",
         [{ label:"Continue", quiet:true, act:()=>convFinish(res, opening) },
@@ -2440,7 +2439,7 @@
     // a launch that failed before the engine ran (no install, a missing file, a failed patch)
     // is a setup problem, not a closed game: say so and offer Setup alongside a retry
     const setupIssue=!!err && !/didn.t connect/i.test(err), game=engineName==="SSF2"?"SSF2":"Fraymakers";
-    mTitle.textContent=setupIssue ? game+" couldn’t start" : game+" doesn’t seem to be open";
+    mTitle.textContent=setupIssue ? game+" Couldn’t Start" : game+" Isn’t Open";
     mMsg.textContent=setupIssue ? "" : "Do you want to open it?"; mErr.textContent=err||""; actions.innerHTML="";
     if(setupIssue){
       const st=document.createElement("button");
@@ -2471,9 +2470,8 @@
     modal.classList.remove("working"); modal.classList.add("prompt");
     resetPatchbar();
     dlgIcon("box");
-    mTitle.textContent="“"+_buildChar+"” isn’t built yet";
-    mMsg.textContent="It needs to be published to a .fra before it can launch. "
-                    +"Publish it now and Peptide will continue into the chat automatically.";
+    mTitle.textContent="“"+_buildChar+"” Isn’t Published";
+    mMsg.textContent="Publish it to launch it.";
     mErr.textContent=err||"";
     actions.innerHTML="";
     const exportBtn=document.createElement("button");
@@ -2487,7 +2485,7 @@
   // Publish _buildProject with the built-in packer (the same @@pack the Publish screen uses),
   // showing the working spinner; onPackResult routes back here while pendingBuildBoot is set.
   function exportThenBoot(){
-    if(!_buildProject){ modalNotBuilt(_buildChar, "", "No .fraytools project found to publish."); return; }
+    if(!_buildProject){ modalNotBuilt(_buildChar, "", "No project to publish."); return; }
     const startPack=()=>{
       flowState="building"; pendingBuildBoot=true;
       modalWorking("Publishing “"+_buildChar+"”…","Building its package.");
@@ -2522,12 +2520,12 @@
     resetPatchbar();
     dlgIcon("crash");
     mTitle.textContent="Fraymakers crashed";
-    mMsg.textContent="The engine stopped unexpectedly. You can relaunch it:";
+    mMsg.textContent="The engine stopped unexpectedly.";
     mErr.textContent="";
     // Engine log = the intact error.log. Enhanced = Peptide's host-side diagnosis
     // (interpreter::interpret_crash): plain-English translation + abridged exception.
-    _crashRaw = raw || "(no engine crash log captured)";
-    _crashEnhanced = interp || "No enhanced diagnosis was available for this crash.";
+    _crashRaw = raw || "No crash log.";
+    _crashEnhanced = interp || "No diagnosis.";
     $("crashlog-tabs").classList.add("show");
     mCrash.classList.add("show");
     setCrashView("enhanced");   // default to the enhanced log
