@@ -1256,53 +1256,85 @@ fn cmd_model(args: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// the id the game knows a stage package by: its own stage of that package's file name, where it has one
+pub fn stage_known_as(package: &Path) -> Option<String> {
+    let swf = ssf2_swf_path(&ssf2_app());
+    let data = swf.parent().map(|p| p.join("data")).unwrap_or_default();
+    let inv = ssf2_converter::ssf2_manifest::read(&swf, &data).ok()?;
+    let name = package.file_name()?.to_str()?;
+    inv.stage.iter().find(|(_, e)| e.file.eq_ignore_ascii_case(name)).map(|(id, _)| id.clone())
+}
+
 /// what a session started for a project native to SSF2 puts in place of the game's own data, as
 /// `PEPTIDE_SSF2_DATA` takes it (`DAT357.ssf=/path;...`): the project's package, in the container
-/// the game's copy comes in, in the slot the game reads that fighter from, and the costume table with
-/// the project's colours in place of the game's own where there is one. written into `dir`, and
-/// done again only when the package changes.
-pub fn live_swap(package: &Path, costumes: Option<&Path>, fighters: &[String], dir: &Path) -> Result<String> {
+/// the game's copy comes in, in the slot the game reads it from, and the costume table with the
+/// project's colours in place of the game's own where there is one. music goes in for each track
+/// the stage `play_on` lists, so a match there plays it. written into `dir`, and done again only
+/// when the package changes. also gives the stage the package is, when the game lists it afresh.
+/// the stage a Live match is played on when the project is not a stage
+pub const LIVE_STAGE: &str = "finaldestination";
+
+pub fn live_swap(package: &Path, costumes: Option<&Path>, fighters: &[String], play_on: &str, dir: &Path) -> Result<(String, Option<String>)> {
     let app = ssf2_app();
     let swf = ssf2_swf_path(&app);
     let data = swf.parent().map(|p| p.join("data")).unwrap_or_default();
     let inv = ssf2_converter::ssf2_manifest::read(&swf, &data)?;
     let table = costumes.and_then(|c| Some(format!(";{}={}", c.file_name()?.to_str()?, c.display()))).unwrap_or_default();
+    let ours = ssf2_converter::ssf::decompress(&std::fs::read(package)?)?;
+    let stamp = format!("{}:{}", package.display(), package.metadata().and_then(|m| m.modified()).ok().and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_millis()));
+    // (the package in the container the game's copy in `slot` comes in, written once a change)
+    let put = |slot: &str| -> Result<String> {
+        if slot.contains('/') || slot.contains("..") { bail!("the game names {slot} as a package's file"); }
+        let out = dir.join("data").join(slot);
+        let stamp_file = dir.join("data").join(format!("{slot}.from"));
+        if !out.exists() || std::fs::read_to_string(&stamp_file).ok().as_deref() != Some(stamp.as_str()) {
+            let theirs = std::fs::read(data.join(slot)).with_context(|| format!("reading the game's {slot}"))?;
+            let packed = ssf2_converter::ssf::rewrap_dat(&theirs, &ours).ok_or_else(|| anyhow!("the game's {slot} is not in the container it reads"))?;
+            std::fs::create_dir_all(dir.join("data"))?;
+            std::fs::write(&out, packed)?;
+            std::fs::write(&stamp_file, &stamp)?;
+        }
+        Ok(format!("{slot}={}", out.display()))
+    };
+    if fighters.is_empty() && ssf2_converter::sound_extractor::music_track_in(&ours, "").is_some_and(|(_, music)| music) {
+        let stage = inv.stage.get(play_on).ok_or_else(|| anyhow!("the game has no stage {play_on} to play the music on"))?;
+        let stage_swf = ssf2_converter::ssf::decompress(&std::fs::read(data.join(&stage.file_pub))?)?;
+        let tracks = ssf2_converter::swf_parser::parse(&stage_swf)?.abc_blocks.iter().filter_map(|b| ssf2_converter::abc_parser::parse(b).ok())
+            .find_map(|abc| ssf2_converter::abc_parser::extract_main_package_metadata(&abc)).map(|m| m.music).unwrap_or_default();
+        let slots: Vec<String> = tracks.iter().filter_map(|t| inv.music.get(t)).map(|e| e.file_pub.clone()).collect();
+        if slots.is_empty() { bail!("the stage {play_on} lists no music of the game's to play this in place of") }
+        return Ok((slots.iter().map(|s| put(s)).collect::<Result<Vec<_>>>()?.join(";"), None));
+    }
     // (a package of no fighter, the game's shared data among them, goes in for the game's package of its own name)
     let named = || package.file_name().and_then(|n| n.to_str()).and_then(|n| [&inv.misc, &inv.extra, &inv.modes, &inv.menu, &inv.stage, &inv.music].into_iter()
         .flat_map(|m| m.values()).find(|e| e.file.eq_ignore_ascii_case(n)).map(|e| e.file_pub.clone()));
     let Some(slot) = fighters.iter().find_map(|f| inv.character.get(f.as_str()).map(|e| e.file_pub.clone())).or_else(|| fighters.is_empty().then(named).flatten()) else {
-        return Ok(format!("{}{table}", new_fighter(package, &swf, &data, dir)?));
+        let (said, stage) = new_content(&ours, &swf, &data, dir)?;
+        return Ok((format!("{said}{table}"), stage));
     };
-    if slot.contains('/') || slot.contains("..") { bail!("the game names {slot} as the fighter's file"); }
-    let out = dir.join("data").join(&slot);
-    let stamp = format!("{}:{}", package.display(), package.metadata().and_then(|m| m.modified()).ok().and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_millis()));
-    let stamp_file = dir.join("data").join(format!("{slot}.from"));
-    if !out.exists() || std::fs::read_to_string(&stamp_file).ok().as_deref() != Some(stamp.as_str()) {
-        let theirs = std::fs::read(data.join(&slot)).with_context(|| format!("reading the game's {slot}"))?;
-        let ours = ssf2_converter::ssf::decompress(&std::fs::read(package)?)?;
-        let packed = ssf2_converter::ssf::rewrap_dat(&theirs, &ours).ok_or_else(|| anyhow!("the game's {slot} is not in the container it reads"))?;
-        std::fs::create_dir_all(dir.join("data"))?;
-        std::fs::write(&out, packed)?;
-        std::fs::write(&stamp_file, &stamp)?;
-    }
-    Ok(format!("{slot}={}{table}", out.display()))
+    Ok((format!("{}{table}", put(&slot)?), None))
 }
 
-/// a package whose fighters the game does not have: put in under a file of its own, and the
-/// game's list of fighters (its mappings package) given each one the package registers, the way
-/// the game lists its own: the package's file, its guid, the name and series icon its bundle states,
-/// a place on the select screen and in the random pool. gives the files to put in (`name=path;...`).
-fn new_fighter(package: &Path, swf: &Path, data: &Path, dir: &Path) -> Result<String> {
-    let ours = ssf2_converter::ssf::decompress(&std::fs::read(package)?)?;
-    let parsed = ssf2_converter::swf_parser::parse(&ours)?;
+/// a package the game does not have: put in under a file of its own, and the game's list of
+/// content (its mappings package) given what the package registers, the way the game lists its
+/// own: a fighter by the package's file, its guid, the name and series icon its bundle states, a
+/// place on the select screen and in the random pool; a stage (what registers a camera) by its
+/// file and guid. gives the files to put in (`name=path;...`), and the stage when it is one.
+fn new_content(ours: &[u8], swf: &Path, data: &Path, dir: &Path) -> Result<(String, Option<String>)> {
+    let parsed = ssf2_converter::swf_parser::parse(ours)?;
     let (abc, meta) = parsed.abc_blocks.iter().filter_map(|b| ssf2_converter::abc_parser::parse(b).ok())
         .find_map(|abc| { let m = ssf2_converter::abc_parser::extract_main_package_metadata(&abc)?; Some((abc, m)) })
-        .ok_or_else(|| anyhow!("the package registers no fighter of its own"))?;
-    if meta.characters.is_empty() { bail!("the package registers no fighter of its own") }
-    let own = meta.id.clone().unwrap_or_else(|| meta.characters[0].0.clone());
+        .ok_or_else(|| anyhow!("the package registers nothing of its own"))?;
+    let stage = meta.characters.is_empty() && !meta.camera_backgrounds.is_empty();
+    if meta.characters.is_empty() && !stage { bail!("the package registers no fighter or stage of its own") }
+    let own = meta.id.clone().or_else(|| meta.characters.first().map(|c| c.0.clone())).ok_or_else(|| anyhow!("the package registers no id"))?;
     if own.contains('/') || own.contains("..") { bail!("the package names itself {own}") }
     let mut mappings = ssf2_converter::ssf2_manifest::mappings(swf, data)?;
     let file_pub = format!("peptide_{own}.ssf");
+    if stage {
+        let entry = serde_json::json!({ "file": format!("{own}.ssf"), "file_pub": file_pub, "guid": meta.guid.clone().unwrap_or_default(), "name": own });
+        if let Some(all) = mappings.json.get_mut("stage").and_then(|c| c.as_object_mut()) { all.entry(own.clone()).or_insert(entry); }
+    }
     let stated = |id: &str, key: &str| ssf2_converter::abc_parser::find_bundle_method(&abc, id).and_then(|(body, _)| ssf2_converter::abc_parser::extract_string_stat(body, &abc, key));
     for (id, _) in &meta.characters {
         let mut entry = serde_json::json!({ "file": format!("{own}.ssf"), "file_pub": file_pub, "guid": meta.guid.clone().unwrap_or_default(), "name": stated(id, "displayName").unwrap_or_else(|| id.clone()) });
@@ -1313,9 +1345,9 @@ fn new_fighter(package: &Path, swf: &Path, data: &Path, dir: &Path) -> Result<St
     let listed = dir.join("data").join(&mappings.file_pub);
     let at = dir.join("data").join(&file_pub);
     std::fs::write(&listed, mappings.package(&mappings.json)?)?;
-    let packed = ssf2_converter::ssf::rewrap_dat(&mappings.raw, &ours).ok_or_else(|| anyhow!("the game's packages are not in the container it reads"))?;
+    let packed = ssf2_converter::ssf::rewrap_dat(&mappings.raw, ours).ok_or_else(|| anyhow!("the game's packages are not in the container it reads"))?;
     std::fs::write(&at, packed)?;
-    Ok(format!("{}={};{file_pub}={}", mappings.file_pub, listed.display(), at.display()))
+    Ok((format!("{}={};{file_pub}={}", mappings.file_pub, listed.display(), at.display()), stage.then_some(own)))
 }
 
 /// `peptide ssf2 export <project.fraytools> [-o <out.ssf>]`: the project's package with what its
@@ -1338,6 +1370,7 @@ fn cmd_export(args: &[String]) -> Result<()> {
     for c in &built.colours_not { eprintln!("colour not written: {c}"); }
     for m in &built.media { eprintln!("put in: {m}"); }
     for m in &built.media_not { eprintln!("not written: {m}"); }
+    for l in &built.labels { eprintln!("label renamed: {l}"); }
     // (the costume table beside the package, under the game's own name for it)
     if let Some(table) = &built.costumes {
         let to = at.parent().unwrap_or(Path::new(".")).join(table.file_name().unwrap_or_default());

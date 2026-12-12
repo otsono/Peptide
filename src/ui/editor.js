@@ -420,7 +420,7 @@
     const seq=seqList(), si=seq.indexOf(now.name), inSeq=seq.length>1&&si>=0, lens=seq.map(k=>k===now.name?N:seqLen(k)), off=inSeq?lens.slice(0, si).reduce((a, b)=>a+b, 0):0;
     TRAIL.seqOff=off; if(inSeq) box.style.setProperty("--n", lens.reduce((a, b)=>a+b, 0));
     let h=inSeq?seqTabsHtml(seq, lens, now.name, at, esc):"";
-    h+="<div class='tv-lane' style='height:16px;'><div class='hd'></div><div class='tv-ruler'>"+ticks+"</div></div>";
+    h+="<div class='tv-lane tv-rule' style='height:16px;'><div class='hd'></div><div class='tv-ruler'>"+ticks+"</div></div>";
     ED.clips=sndClips(move);
     // which layers a trail reads: they go under its folder
     const trails=edTrails(now), under=trailUnder(now);
@@ -440,8 +440,8 @@
       const draws=runs(f=>f+1>=from&&f+1<=to&&[t.live.front, t.live.back].some(k=>k&&move.boxes[k]&&move.boxes[k][f])), last=draws.length?draws[draws.length-1]:null;
       const fade=last?[[last[0]+last[1], Math.min(6, N-last[0]-last[1])]]:[], sel=ED.sel&&ED.sel.kind==="trail"&&now.entry&&t.i===TRAIL.entry;
       h+="<div class='tv-lane pick"+(sel?" sel":"")+"' data-ctx='trail' data-trail='"+t.i+"'><div class='hd'>"
-        +ic(open?"down":"right", "ED.open["+t.i+"]=!ED.open["+t.i+"];trailLanes()", open?"Fold its boxes away":"Show the boxes it reads", kids.length?"":"dim")
-        +ic(TRAIL.run?"eye":"eyeoff", "trailEye('trail')", "Show or hide the trail in the draft", TRAIL.run?"dim":"set")
+        +ic(open?"down":"right", "ED.open["+t.i+"]=!ED.open["+t.i+"];trailLanes()", open?"Hide Boxes":"Show Boxes", kids.length?"":"dim")
+        +ic(TRAIL.run?"eye":"eyeoff", "trailEye('trail')", "Toggle Trail", TRAIL.run?"dim":"set")
         +"<span class='dot' style='background:var(--clay);border-radius:50%;'></span><span class='nm' onclick=\"edSelect({kind:'trail',entry:"+t.i+"})\" title='Trail Layer'>"
         +"Trail · "+trailEsc(String(t.e.mode||"trail").replace(/_/g," ").toLowerCase())+"</span></div><div class='tv-track'>"+blocks(draws, "var(--clay)", 1)+blocks(fade, "var(--clay)", 0.35)+"</div></div>";
       if(open) kids.forEach(l=>{ h+=layerRow(l, true); });
@@ -491,7 +491,7 @@
       }
       const to=ev=>{ const r=(box.querySelector(".tv-track")||track).getBoundingClientRect(); return 1+Math.floor(Math.max(0, Math.min(0.9999, (ev.clientX-r.left)/r.width))*N); };
       TRAIL.frame=Math.max(1, Math.min(TRAIL.most||1, to(e)));
-      let dragKey=null; const n0=TRAIL.frame, lid0=lane.dataset.layer||null, adding=e.metaKey||e.ctrlKey||e.shiftKey;
+      let dragKey=null; const n0=to(e), lid0=lane.dataset.layer||null, adding=e.metaKey||e.ctrlKey||e.shiftKey;
       { const key=e.target.closest(".tv-key"), id=key&&lane.dataset.layer?key.dataset.key:null, lid=lane.dataset.layer, was=!!(id&&ED.keys&&ED.keys[id]), anchor=ED.keyAnchor; ED.keys=ED.keys||{};
         // which keyframes are picked: this one; with cmd held this one too (or no longer); with shift held every one from the last picked on this lane to this one. a press on one already picked keeps them, to drag
         if(id&&e.shiftKey&&anchor&&anchor.layer===lid){ const K=(edLayer(trailNow().move, lid)||{ keyframes:[] }).keyframes, a=K.findIndex(q=>q.id===anchor.id), b=K.findIndex(q=>q.id===id); if(a>=0&&b>=0){ ED.keys={}; for(let i=Math.min(a, b);i<=Math.max(a, b);i++) ED.keys[K[i].id]=1; } }
@@ -501,6 +501,9 @@
       const base=Object.assign({}, ED.keys);
       if(lane.dataset.layer) ED.sel={ kind:"layer", id:lane.dataset.layer }; else if(lane.dataset.trail!==undefined) ED.sel={ kind:"trail", entry:+lane.dataset.trail };
       if(ED.sel&&ED.sel.kind==="trail"&&ED.sel.entry!==TRAIL.entry){ const keep=TRAIL.frame; trailPick(ED.sel.entry); trailSeek(keep); } else { trailVars(); trailLanes(); trailStage(); }
+      // (a press on a layer's frames goes to that frame; on a frame script layer, the script shown is that layer's there)
+      if(lid0&&!adding){ const now=trailNow(), l=edLayer(now.move, lid0), n=to(e), k=l&&l.type==="FRAME_SCRIPT"&&l.keyframes.find(q=>n-1>=q.start&&n-1<q.start+q.length);
+        if(k){ TRAIL.code="frame:"+now.name+"|"+l.id+"|"+k.id; TRAIL.codeAuto=null; trailCodeFill(); } if(n!==TRAIL.frame) trailSeek(Math.min(n, TRAIL.most||n)); }
       let swept=false, keyLift=null;
       // (scrubbing puts the playhead on the frame under the pointer; the lanes only scroll once it reaches their edge)
       const scrub=!lid0&&!dragKey;
@@ -659,14 +662,13 @@
     if(!k){ h+="<div class='l-label'>Keyframe</div><div class='tv-sub'>None on this frame</div>"; }
     else {
       const at0=h.length; h+="<div class='l-label'>Keyframe</div><table class='tv-vars'>"+row("frames", "<input value='"+(k.start+1)+" to "+(k.start+k.length)+"' disabled>")
-        +row("length", "<input type='number' min='1' step='1' value='"+k.length+"' onchange=\"edSet('keyframes','"+esc(k.id)+"',{length:Math.max(1,Math.round(+this.value||1))})\">", "How many frames it holds. The keyframes after it on this layer move with it")
-        +(y?row("tween", "<select onchange=\"edTweenSet('"+esc(k.id)+"',this.value)\"><option value=''>none</option>"+ED_TWEENS.map(t=>"<option value='"+t+"'"+(k.tweened&&(k.tweenType||"LINEAR")===t?" selected":"")+">"+t.replace(/^EASE_/, "").replace(/_/g, " ").toLowerCase()+"</option>").join("")+"</select>", "Moves it toward what the next keyframe shows")
-          +(k.tweened?row("every", "<input type='number' min='1' step='1' value='"+edTweenStep(k)+"' onchange=\"edTweenStepSet('"+esc(k.id)+"',this.value)\">", "How many frames each step of the tween holds. 1 moves it every frame, as a tween is published"):""):"")+"</table>";
+        +row("length", "<input type='number' min='1' step='1' value='"+k.length+"' onchange=\"edSet('keyframes','"+esc(k.id)+"',{length:Math.max(1,Math.round(+this.value||1))})\">")
+        +(y?row("tween", "<select onchange=\"edTweenSet('"+esc(k.id)+"',this.value)\"><option value=''>none</option>"+ED_TWEENS.map(t=>"<option value='"+t+"'"+(k.tweened&&(k.tweenType||"LINEAR")===t?" selected":"")+">"+t.replace(/^EASE_/, "").replace(/_/g, " ").toLowerCase()+"</option>").join("")+"</select>")
+          +(k.tweened?row("every", "<input type='number' min='1' step='1' value='"+edTweenStep(k)+"' onchange=\"edTweenStepSet('"+esc(k.id)+"',this.value)\">"):""):"")+"</table>";
       const at1=h.length; if(y&&l.type==="COLLISION_BODY"){
-        const own=!l.locked&&edCan("collisionBody"), tips={ head:"How far above the origin the head is", foot:"How far above the origin the foot is", hipWidth:"How far apart the hips are",
-          hipXOffset:"Moves both hips sideways", hipYOffset:"Moves both hips down from halfway between the head and the foot" }, names={ hipWidth:"hip width", hipXOffset:"hip x", hipYOffset:"hip y" };
+        const own=!l.locked&&edCan("collisionBody"), names={ hipWidth:"hip width", hipXOffset:"hip x", hipYOffset:"hip y" };
         h+="<div class='l-label'>Body</div><table class='tv-vars'>";
-        ["head","foot","hipWidth","hipXOffset","hipYOffset"].forEach(n=>{ h+=row(names[n]||n, "<input type='number' step='0.5' value='"+(Math.round((typeof y[n]==="number"?y[n]:0)*1000)/1000)+"' "+(own?"":"disabled ")+"onchange=\"edSet('symbols','"+esc(y.$id)+"',{"+n+":+this.value||0})\">", tips[n]); });
+        ["head","foot","hipWidth","hipXOffset","hipYOffset"].forEach(n=>{ h+=row(names[n]||n, "<input type='number' step='0.5' value='"+(Math.round((typeof y[n]==="number"?y[n]:0)*1000)/1000)+"' "+(own?"":"disabled ")+"onchange=\"edSet('symbols','"+esc(y.$id)+"',{"+n+":+this.value||0})\">"); });
         h+="</table>";
       }
       else if(y){

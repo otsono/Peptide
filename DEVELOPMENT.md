@@ -258,6 +258,8 @@ Options:
                          hold the items, sounds and effects a fighter uses without
                          carrying them. Defaults to the configured SSF2 path; the
                          GUI's convert screen has the same field.
+      --with <FILE>      Another SSF2 file to search first for what the fighter borrows
+                         (and for the costume table). Repeat for more.
   -v, --verbose          Debug-level logging
 ```
 
@@ -304,7 +306,7 @@ WebKitGTK on Linux). the whole UI is one page, put together from the partials in
 **Setup** screen captures where Fraymakers lives and the current
 character; after that a **Home** screen: the name over a wall of the projects' own art
 drifting in lanes (`homeWall`, built from the cards' pictures; still under reduced motion),
-the ways in (Open Project…, New Project…, Import from SSF2), then the projects as
+the ways in (Open Project…, New Project…, Convert SSF2 → FM), then the projects as
 cards, the ones opened lately first, then every project in the projects folder and beside
 those. a card shows the project's
 palette preview and what its manifest says it is; the app sends the cards at once and each
@@ -391,8 +393,10 @@ the home screen's corner. playing the project:
   match of the game's default fighter. in Fraymakers a stage project is played by hand on that
   stage, a music project by hand on Live's own stage with the track open in the editor playing
   (else the first the manifest declares, `trail_stage::write_with_music`), and an assist project
-  has its assist called, full, every turn of the loop (`resolve_live_target`); SSF2 tests these as
-  it tests a project of no fighter. Project Settings' Testing rows set the fighter and stage
+  has its assist called, full, every turn of the loop (`resolve_live_target`). SSF2 plays a stage
+  project by hand on that stage, the game's own stage of the package's file name
+  (`ssf2::stage_known_as`), and tests an assist or music project as it tests a project of no fighter
+  (it has no assists, and a stage picks its own music). Project Settings' Testing rows set the fighter and stage
   instead (`peptide.json`'s `test`); the stage applies to every project but a stage or music one.
   each window keeps its own Live games, tested packages and frames: the first in `~/.peptide`, one
   open beside it in `~/.peptide/instances/<n>` (`trail_engine::instance_root`). converting a project
@@ -401,16 +405,27 @@ the home screen's corner. playing the project:
 - **native projects** -- a project is always in the one format the editor works on; what
   differs is its code, and `peptide.json` in its folder says which game it is native to
   (`src/native_project.rs`). `peptide import <file.ssf>` (the import screen's first choice) makes
-  one native to SSF2: the structure converted, the package's own classes as its scripts
+  one native to SSF2: the structure converted the way the package has it (`ssf2_converter::kept`:
+  one animation for each frame label of the fighter's own timeline, named as the label, in its
+  order, a label that places no clip of its own showing the one still there; nothing split, added
+  or turned as a Fraymakers fighter needs), the package's own classes as its scripts
   (`library/scripts/Source`, each class written out whole as ActionScript by
   `ssf2_converter::as3_source`: package, imports, typed fields with their starting values,
   signatures, bodies; for reading, and a start for a `.as` file, see SSF2 export), what the package declares as numbers
   (`library/stats/<fighter>.json`: its stats, each attack's boxes, each projectile's, in the
   package's own names and units, written by `ssf2_converter::declared`), and the package kept in
-  `source/`. code and stats are translated only when the project is published for Fraymakers:
-  `pack` builds `build/fraymakers` from the project as it stands plus the translation (the code
-  from the kept package, the stats from the project's files; kept in `build/translated` and done
-  again when either changes), and packs that. `peptide convert` makes one native to Fraymakers, its code
+  `source/`. it is made a Fraymakers project only by publishing its package (SSF2 export) and
+  converting that (`for_fraymakers`, kept in `build/translated` and done again when the project
+  changes), so an untouched one converts to exactly what `peptide convert` makes of the file.
+  `pack` publishes that for Fraymakers, and the File menu's Convert to Fraymakers writes it beside
+  the project as a project of its own (`convert_project`). renaming one of its animations renames
+  that label in the package (`clip_write::rename_labels`, from the `labels` the import keeps in
+  `peptide.json`), and its frame code follows it. what a conversion looked for in other packages
+  and found nowhere (no costume table; a sound, projectile or clip borrowed by name) comes back as
+  `ConversionSummary::missing`, and the app names it and asks for the files (only names it when the
+  linked game was searched too, `missing.searched_game`); the ones picked go in
+  as `ConvertOptions::packages`, searched first, and a project native to SSF2 keeps them in
+  `peptide.json`'s `packages` for its conversions to Fraymakers. `peptide convert` makes one native to Fraymakers, its code
   translated at once, to be edited as Fraymakers scripts. Live in a project native to SSF2 plays
   in SSF2 only; one native to Fraymakers starts in Fraymakers. there SSF2 is asked for a move by
   the name it had in the package, read from the `conversion_stats.json` beside the project
@@ -419,6 +434,22 @@ the home screen's corner. playing the project:
   kept game where it can. on macOS the game lies under the page, which turns see-through over it
   (`holed`, on the page's root, `#screen-trail` and `#dk-root` too). a session whose game has
   exited is not kept: `pid_alive` counts a game its session has not reaped as gone.
+- **SSF2 stage projects** -- a stage opened in the app keeping its code is imported as a package
+  of no fighter is (its code, pictures, sounds and clips, kept and exported the same way), with the
+  stage conversion's own view of it beside (`stage_view_into`: its entities, art and music, so it
+  opens as a stage). the tag lists those entities with their digests: export leaves them out, and
+  says which were edited, as the stage's layout is the package's code and clips. for Fraymakers it
+  is translated by the stage converter (`for_fraymakers`).
+- **SSF2 music** -- a package whose code registers a loop point or the song's details converts to a
+  Fraymakers music project (`stage_emit::emit_music`): its track as Ogg Vorbis and a `music`
+  content of it. kept in its code, it is a package of no fighter.
+- **new SSF2 projects** -- New Project's SSF2 choice starts a fighter, stage or music project from
+  the official Fraymakers template of that kind, written as an SSF2 package and opened as any
+  package is (`src/ssf2_new.rs`). the template's code is ported by hand in `templates/ssf2/<kind>/`:
+  `port.jsonc` says which template animations make each fighter frame label, the frame scripts,
+  stats, attacks and projectile in SSF2's names and units, and the `.as` files are the classes it
+  is written with. the api layer a package is built on is read out of the installed game as the
+  project is made. From SSF2 File starts from a package instead.
 - **SSF2 export** -- a project native to SSF2 publishes as its own package: `peptide ssf2 export
   <project.fraytools> [-o out.ssf]`, the editor's Export (into the project's `export/`), and SSF2
   Live all go through `native_project::for_ssf2`. only what differs from what the package
@@ -537,8 +568,10 @@ the home screen's corner. playing the project:
   `crates/as3c/tests/written_source.rs` holds every class the game ships to parsing, and
   `transplant_packages.rs` compiles each fighter's and stage's main class back from its written
   source and runs it beside the shipped one: the same outcome, the same public fields.
-- **Import from SSF2** -- run a conversion in-process (a worker thread
-  calling `run_conversion`), with a progress bar and a result panel.
+- **Convert SSF2 → FM** -- run a conversion to Fraymakers code in-process (a worker thread
+  calling `run_conversion`), with a progress bar and a result panel. opening an SSF2 file
+  (File > Open, or the file handed to the app) skips this screen: the file becomes a project kept
+  in SSF2's code in the background and opens in the editor.
 - **the editor** -- what a project opens in. File holds Export and Publish (the packer); a job's
   result comes up in a dialog (`runPack`, `jobDone`). an animation of a stage entity (the entity whose type is
   `STAGE`) is drawn with the stage's backgrounds: the `backgrounds` list of the StageStats the

@@ -93,6 +93,7 @@ mod app_menu; // the menu bar on macOS: Edit, and a View menu of the animation e
 mod fray_api; // the published scripting api, from the community reference, for the code editor
 mod github; // a project kept on github: signing in, a repository made for it, its changes sent as it is saved
 mod new_project; // a new project from one of the official Fraymakers templates
+mod ssf2_new; // a new project kept in SSF2 code: a template written as an SSF2 package
 mod trail_view; // `peptide trail-view` + the GUI's trail viewer: a project's trails, boxes and settings as its files state them
 mod ssf2; // `peptide ssf2` — SSF2 engine model: physics ground-truth + scaling + quickboot
 mod ssf2_link; // host side of the SSF2 runtime link (session/tell/log/send over file-IPC)

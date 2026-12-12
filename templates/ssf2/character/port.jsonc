@@ -1,0 +1,254 @@
+// the character template, ported by hand: which of its animations make each of an SSF2 fighter's
+// frames, and its frame scripts in SSF2's code. animations are named as `character.entity` names
+// them, frames counted the template's way (from 0, at its 60 a second); each script is placed on
+// the SSF2 frame that template frame falls in. speeds and distances are already in SSF2's units
+// (a Fraymakers speed over 0.65, a distance over 1.3), sounds and effects are the game's own.
+//
+// a frame: `anims` play one after another; `loop` names the one to go back to at the end (with
+// `while`, only while that holds); `charge` names the one a smash holds on while it charges;
+// `end` is what runs on the last frame when it does not loop (the default ends the move).
+// pictures and boxes are drawn at the size SSF2 draws a fighter (the template's over 1.3).
+{
+  // the template's CharacterStats in SSF2's names and units: a speed over 0.65, an acceleration
+  // over 0.325, a launch speed with a step and a half of gravity put back, a size over 1.3
+  "stats": {
+    "width": 22.31, "height": 66.15,
+    "weight1": 100, "gravity": 2.46, "max_ySpeed": 14.23, "fastFallSpeed": 21.15,
+    "jumpSpeed": 24.92, "shortHopSpeed": 14.54, "jumpSpeedMidair": 25.69, "max_jump": 2, "jumpStartup": 3,
+    "norm_xSpeed": 5, "max_xSpeed": 14.62, "max_jumpSpeed": 10,
+    "accel_start": 1.54, "accel_start_dash": 7.31, "accel_rate": 0.92, "accel_rate_air": 1.38,
+    "decel_rate": -1.75, "decel_rate_air": -0.68,
+    "roll_speed": 20, "roll_decay": 0.8, "getup_roll_delay": 5,
+    "grabDamage": 1, "hurtFrames": 2, "max_projectile": 1, "holdJump": false, "tetherGrab": false
+  },
+  // its sounds: what the game plays for it, by the template's own sound files
+  "sounds": { "jump": "{{id}}_jump1", "jump_midair": "{{id}}_jump2", "hurt": "{{id}}_hurt1", "hurt2": "{{id}}_hurt2",
+              "hurtBad": "{{id}}_hurt3", "hurtBad2": "{{id}}_hurt4", "dead": "{{id}}_hurt5", "dead2": "{{id}}_hurt6",
+              "screenko": "{{id}}_hurt7", "starko": "{{id}}_hurt5" },
+  // the voices an attack picks from
+  "voices": ["{{id}}_attack1", "{{id}}_attack2", "{{id}}_attack3", "{{id}}_attack4"],
+  // how long a smash charges (SSF2 frames)
+  "chargeFrames": 30,
+  // the template's HitboxStats, by animation and box, in SSF2's attack box stats
+  "attacks": {
+    "jab1": {"hitbox0": {"damage": 2, "direction": 80, "power": 23.8, "kbConstant": 6.0, "priority": 1, "effect_id": "effect_hit1", "effectSound": "brawl_punch_m"}},
+    "jab2": {"hitbox0": {"damage": 3, "direction": 80, "power": 23.8, "kbConstant": 6.0, "priority": 1, "effect_id": "effect_hit1", "effectSound": "brawl_punch_m"}},
+    "jab3": {"hitbox0": {"damage": 1, "direction": 85, "power": 20.2, "kbConstant": 0.0, "priority": 1, "effect_id": "effect_hit1", "effectSound": "brawl_kick_m"}},
+    "dash_attack": {"hitbox0": {"damage": 11, "direction": 45, "power": 65.5, "kbConstant": 95.2, "priority": 1, "effect_id": "effect_hit1", "effectSound": "brawl_kick_m"}},
+    "tilt_forward": {"hitbox0": {"damage": 9, "direction": 35, "power": 77.4, "kbConstant": 77.4, "priority": 1, "effect_id": "effect_hit1", "effectSound": "brawl_punch_m"}},
+    "tilt_up": {"hitbox0": {"damage": 8, "direction": 90, "power": 65.5, "kbConstant": 65.5, "priority": 1, "effect_id": "effect_hit1", "effectSound": "brawl_punch_m"}},
+    "tilt_down": {"hitbox0": {"damage": 7, "direction": 65, "power": 77.4, "kbConstant": 77.4, "priority": 1, "effect_id": "effect_hit1", "effectSound": "brawl_kick_m"}, "hitbox1": {"damage": 7, "direction": 65, "power": 77.4, "kbConstant": 77.4, "priority": 1, "effect_id": "effect_hit1", "effectSound": "brawl_kick_m"}},
+    "strong_forward_attack": {"hitbox0": {"damage": 13, "direction": 40, "power": 81.0, "kbConstant": 89.3, "priority": 1, "effect_id": "effect_hit1", "effectSound": "brawl_kick_m"}},
+    "strong_up_attack": {"hitbox0": {"damage": 10, "direction": 80, "power": 71.4, "kbConstant": 83.3, "priority": 1, "effect_id": "effect_hit1", "effectSound": "brawl_punch_m"}, "hitbox1": {"damage": 10, "direction": 80, "power": 71.4, "kbConstant": 83.3, "priority": 1, "effect_id": "effect_hit1", "effectSound": "brawl_punch_m"}, "hitbox2": {"damage": 12, "direction": 90, "power": 77.4, "kbConstant": 95.2, "priority": 1, "effect_id": "effect_hit1", "effectSound": "brawl_punch_m"}},
+    "strong_down_attack": {"hitbox0": {"damage": 7, "direction": 270, "power": 77.4, "kbConstant": 95.2, "priority": 1, "effect_id": "effect_hit1", "effectSound": "brawl_punch_m"}},
+    "aerial_neutral": {"hitbox0": {"damage": 10, "direction": 361, "power": 47.6, "kbConstant": 77.4, "priority": 1, "effect_id": "effect_hit1", "effectSound": "brawl_kick_m"}, "hitbox1": {"damage": 10, "direction": 361, "power": 47.6, "kbConstant": 77.4, "priority": 1, "effect_id": "effect_hit1", "effectSound": "brawl_kick_m"}},
+    "aerial_forward": {"hitbox0": {"damage": 7, "direction": 361, "power": 65.5, "kbConstant": 65.5, "priority": 1, "effect_id": "effect_hit1", "effectSound": "brawl_kick_m"}, "hitbox1": {"damage": 12, "direction": 361, "power": 77.4, "kbConstant": 83.3, "priority": 1, "effect_id": "effect_hit1", "effectSound": "brawl_kick_m"}},
+    "aerial_back": {"hitbox0": {"damage": 8, "direction": 361, "power": 65.5, "kbConstant": 65.5, "priority": 1, "effect_id": "effect_hit1", "effectSound": "brawl_kick_m"}, "hitbox1": {"damage": 14, "direction": 361, "power": 83.3, "kbConstant": 83.3, "priority": 1, "effect_id": "effect_hit1", "effectSound": "brawl_kick_m"}},
+    "aerial_up": {"hitbox0": {"damage": 1, "direction": 90, "power": 83.3, "kbConstant": 0.0, "priority": 1, "effect_id": "effect_hit1", "effectSound": "brawl_punch_m"}},
+    "aerial_down": {"hitbox0": {"damage": 9, "direction": 280, "power": 53.6, "kbConstant": 47.6, "priority": 1, "effect_id": "effect_hit1", "effectSound": "brawl_kick_m"}, "hitbox1": {"damage": 7, "direction": 361, "power": 59.5, "kbConstant": 53.6, "priority": 1, "effect_id": "effect_hit1", "effectSound": "brawl_kick_m"}},
+    "special_neutral": {"hitbox0": {"priority": 1, "effect_id": "effect_hit1", "effectSound": "brawl_punch_m"}},
+    "special_neutral_air": {"hitbox0": {"priority": 1, "effect_id": "effect_hit1", "effectSound": "brawl_punch_m"}},
+    "special_side": {"hitbox0": {"damage": 1, "direction": 90, "power": 95.2, "kbConstant": 0.0, "priority": 1, "effect_id": "effect_hit1", "effectSound": "brawl_punch_m"}, "hitbox1": {"damage": 1, "direction": 90, "power": 95.2, "kbConstant": 0.0, "priority": 1, "effect_id": "effect_hit1", "effectSound": "brawl_punch_m"}},
+    "special_side_air": {"hitbox0": {"damage": 1, "direction": 90, "power": 95.2, "kbConstant": 59.5, "priority": 1, "effect_id": "effect_hit1", "effectSound": "brawl_punch_m"}, "hitbox1": {"damage": 1, "direction": 90, "power": 95.2, "kbConstant": 59.5, "priority": 1, "effect_id": "effect_hit1", "effectSound": "brawl_punch_m"}},
+    "special_up": {"hitbox0": {"damage": 2, "direction": 90, "power": 166.7, "kbConstant": 119.0, "priority": 1, "effect_id": "effect_hit1", "effectSound": "brawl_punch_m"}},
+    "special_up_air": {"hitbox0": {"damage": 2, "direction": 90, "power": 166.7, "kbConstant": 119.0, "priority": 1, "effect_id": "effect_hit1", "effectSound": "brawl_punch_m"}},
+    "special_down": {"hitbox0": {"damage": 4, "direction": 90, "power": 101.2, "kbConstant": 35.7, "priority": 1, "effect_id": "effect_hit1", "effectSound": "brawl_punch_m"}},
+    "special_down_air": {"hitbox0": {"damage": 4, "direction": 90, "power": 101.2, "kbConstant": 35.7, "priority": 1, "effect_id": "effect_hit1", "effectSound": "brawl_punch_m"}},
+    "throw_down": {"hitbox0": {"damage": 7, "direction": 45, "power": 65.5, "kbConstant": 77.4, "priority": 1, "effect_id": "effect_hit1", "effectSound": "brawl_punch_m"}},
+    "throw_up": {"hitbox0": {"damage": 8, "direction": 95, "power": 65.5, "kbConstant": 77.4, "priority": 1, "effect_id": "effect_hit1", "effectSound": "brawl_punch_m"}},
+    "throw_forward": {"hitbox0": {"damage": 8, "direction": 45, "power": 65.5, "kbConstant": 53.6, "priority": 1, "effect_id": "effect_hit1", "effectSound": "brawl_punch_m"}},
+    "throw_back": {"hitbox0": {"damage": 8, "direction": 145, "power": 65.5, "kbConstant": 53.6, "priority": 1, "effect_id": "effect_hit1", "effectSound": "brawl_punch_m"}},
+    "ledge_attack": {"hitbox0": {"damage": 9, "direction": 361, "power": 47.6, "kbConstant": 71.4, "priority": 1, "effect_id": "effect_hit1", "effectSound": "brawl_kick_m"}, "hitbox1": {"damage": 9, "direction": 361, "power": 47.6, "kbConstant": 71.4, "priority": 1, "effect_id": "effect_hit1", "effectSound": "brawl_kick_m"}},
+    "crash_attack": {"hitbox0": {"damage": 6, "direction": 35, "power": 83.3, "kbConstant": 29.8, "priority": 1, "effect_id": "effect_hit1", "effectSound": "brawl_kick_m"}},
+    "emote": {"hitbox0": {"priority": 1, "effect_id": "effect_hit1", "effectSound": "brawl_punch_m"}}
+  },
+  "boxes": { "hitbox0": "attackBox", "hitbox1": "attackBox2", "hitbox2": "attackBox3", "hurtbox0": "hitBox", "hurtbox1": "hitBox2", "grabbox0": "grabBox" },
+  "frames": [
+    { "xframe": "stand", "anims": ["stand"], "loop": "stand" },
+    { "xframe": "win", "anims": ["emote"], "loop": "emote" },
+    { "xframe": "lose", "anims": ["stand"], "loop": "stand" },
+    { "xframe": "jump", "anims": ["jump_in", "jump_loop", "jump_out", "fall_in", "fall_loop"], "loop": "fall_loop" },
+    { "xframe": "fall", "anims": ["fall_in", "fall_loop"], "loop": "fall_loop" },
+    { "xframe": "land", "anims": ["land_light"] },
+    { "xframe": "heavyland", "anims": ["land_heavy"] },
+    { "xframe": "hurt", "anims": ["hurt_light_middle"], "end": "stop();" },
+    { "xframe": "flying", "anims": ["hurt_heavy"], "loop": "hurt_heavy" },
+    { "xframe": "falling", "anims": ["tumble"], "loop": "tumble" },
+    { "xframe": "stunned", "anims": ["hurt_light_high"], "end": "stop();" },
+    { "xframe": "dizzy", "anims": ["stand"], "loop": "stand" },
+    { "xframe": "sleep", "anims": ["crash_loop"], "loop": "crash_loop" },
+    { "xframe": "crash", "anims": ["crash_bounce", "crash_loop"], "loop": "crash_loop" },
+    { "xframe": "edgelean", "anims": ["stand"], "loop": "stand" },
+    { "xframe": "starko", "anims": ["hurt_heavy"], "loop": "hurt_heavy" },
+    { "xframe": "screenko", "anims": ["hurt_heavy"], "loop": "hurt_heavy" },
+    { "xframe": "crouch", "anims": ["crouch_in", "crouch_loop"], "loop": "crouch_loop" },
+    { "xframe": "entrance", "anims": ["intro"] },
+    { "xframe": "revival", "anims": ["revival"], "loop": "revival" },
+    { "xframe": "walk", "anims": ["walk_loop"], "loop": "walk_loop" },
+    { "xframe": "run", "anims": ["run"], "loop": "run" },
+    { "xframe": "jump_midair", "anims": ["jump_midair", "fall_loop"], "loop": "fall_loop" },
+    { "xframe": "skid", "anims": ["skid"] },
+    { "xframe": "a", "anims": ["jab1", "jab2", "jab3"] },
+    { "xframe": "a_forward", "anims": ["dash_attack"] },
+    { "xframe": "a_forward_tilt", "anims": ["tilt_forward"] },
+    { "xframe": "a_forwardsmash", "anims": ["strong_forward_in", "strong_forward_charge", "strong_forward_attack"], "charge": "strong_forward_charge" },
+    { "xframe": "a_up", "anims": ["strong_up_in", "strong_up_charge", "strong_up_attack"], "charge": "strong_up_charge" },
+    { "xframe": "a_up_tilt", "anims": ["tilt_up"] },
+    { "xframe": "a_down", "anims": ["strong_down_in", "strong_down_charge", "strong_down_attack"], "charge": "strong_down_charge" },
+    { "xframe": "b", "anims": ["special_neutral"] },
+    { "xframe": "b_air", "anims": ["special_neutral_air"] },
+    { "xframe": "b_up", "anims": ["special_up"], "end": "self.toHelpless();" },
+    { "xframe": "b_up_air", "anims": ["special_up_air"], "end": "self.toHelpless();" },
+    { "xframe": "b_forward", "anims": ["special_side"] },
+    { "xframe": "b_forward_air", "anims": ["special_side_air"] },
+    { "xframe": "b_down", "anims": ["special_down", "special_down_loop", "special_down_endlag"], "loop": "special_down_loop", "while": "self.getControls().BUTTON2" },
+    { "xframe": "b_down_air", "anims": ["special_down_air", "special_down_air_loop", "special_down_air_endlag"], "loop": "special_down_air_loop", "while": "self.getControls().BUTTON2" },
+    { "xframe": "a_air", "anims": ["aerial_neutral"] },
+    { "xframe": "a_air_up", "anims": ["aerial_up"] },
+    { "xframe": "a_air_forward", "anims": ["aerial_forward"] },
+    { "xframe": "a_air_backward", "anims": ["aerial_back"] },
+    { "xframe": "a_air_down", "anims": ["aerial_down"] },
+    { "xframe": "throw_up", "anims": ["throw_up"] },
+    { "xframe": "throw_forward", "anims": ["throw_forward"] },
+    { "xframe": "throw_down", "anims": ["throw_down"] },
+    { "xframe": "throw_back", "anims": ["throw_back"] },
+    { "xframe": "crouch_attack", "anims": ["tilt_down"] },
+    { "xframe": "grab", "anims": ["grab", "grab_hold"], "loop": "grab_hold" },
+    { "xframe": "dodgeroll", "anims": ["roll"] },
+    { "xframe": "airdodge", "anims": ["airdash_forward"] },
+    { "xframe": "sidestep", "anims": ["spot_dodge"] },
+    { "xframe": "hang", "anims": ["ledge_in", "ledge_loop"], "loop": "ledge_loop" },
+    { "xframe": "climbup", "anims": ["ledge_climb_in", "ledge_climb"] },
+    { "xframe": "rollup", "anims": ["ledge_roll_in", "ledge_roll"] },
+    { "xframe": "ledge_attack", "anims": ["ledge_attack_in", "ledge_attack"] },
+    { "xframe": "defend", "anims": ["shield_in", "shield_loop"], "loop": "shield_loop" },
+    { "xframe": "roll", "anims": ["crash_roll"] },
+    { "xframe": "getup_attack", "anims": ["crash_attack"] },
+    { "xframe": "pitfall", "anims": ["crash_loop"], "loop": "crash_loop" },
+    { "xframe": "carry", "anims": ["stand"], "loop": "stand" },
+    { "xframe": "egg", "anims": ["crash_loop"], "loop": "crash_loop" },
+    { "xframe": "star", "anims": ["tumble"], "loop": "tumble" },
+    { "xframe": "swim", "anims": ["fall_loop"], "loop": "fall_loop" },
+    { "xframe": "ladder", "anims": ["fall_loop"], "loop": "fall_loop" },
+    { "xframe": "wallstick", "anims": ["wall_jump_in"], "end": "stop();" },
+    { "xframe": "taunt", "anims": ["emote"] },
+    { "xframe": "special", "anims": ["special_side"] },
+    { "xframe": "tech_ground", "anims": ["tech"] },
+    { "xframe": "tech_roll", "anims": ["tech_roll"] },
+    { "xframe": "item_pickup", "anims": ["crouch_in"] },
+    { "xframe": "item_jab", "anims": ["jab1"] },
+    { "xframe": "item_dash", "anims": ["dash_attack"] },
+    { "xframe": "item_tilt", "anims": ["tilt_forward"] },
+    { "xframe": "item_smash", "anims": ["strong_forward_attack"] },
+    { "xframe": "item_homerun", "anims": ["strong_forward_attack"] },
+    { "xframe": "item_fan", "anims": ["jab1"] },
+    { "xframe": "item_shoot", "anims": ["tilt_forward"] },
+    { "xframe": "item_heavyshoot", "anims": ["tilt_forward"] },
+    { "xframe": "item_raise", "anims": ["emote"] },
+    { "xframe": "item_screw", "anims": ["jump_midair"] },
+    { "xframe": "item_firedash", "anims": ["dash_attack"] },
+    { "xframe": "item_bubblebounce", "anims": ["aerial_down"] },
+    { "xframe": "toss", "anims": ["throw_forward"] },
+    { "xframe": "toss_air", "anims": ["aerial_forward"] }
+  ],
+
+  // the template's frame scripts, by animation and template frame
+  "scripts": {
+    "stand": { "69": "if (SSF2API.random() >= 0.2) gotoAndPlay(\"stand\");", "140": "if (SSF2API.random() >= 0.25) gotoAndPlay(\"stand\");" },
+    "dash": { "3": "self.attachEffect(\"global_dust_light\");" },
+    "land_light": { "0": "self.playSound(\"itemland2\");" },
+    "land_heavy": { "0": "self.playSound(\"itemland2\");" },
+    "jump_midair": { "0": "self.playSound(\"{{id}}_jump1\");" },
+    "ledge_climb": { "0": "self.setIntangibility(true);", "10": "self.setIntangibility(false);" },
+    "ledge_roll": { "0": "self.setIntangibility(true);", "14": "self.setIntangibility(false);" },
+    "ledge_attack": {
+      "0": "self.setIntangibility(true);", "5": "self.playSound(\"brawl_swing_l\");", "6": "self.attachEffect(\"global_dust_light\");",
+      "7": "self.setXSpeed(15.38);", "15": "self.setXSpeed(self.getXSpeed() * 0.75);", "20": "self.setXSpeed(self.getXSpeed() * 0.75);", "22": "self.setXSpeed(self.getXSpeed() * 0.5);"
+    },
+    "roll": { "0": "self.setIntangibility(true);", "3": "self.attachEffect(\"global_dust_heavy\");", "19": "self.setIntangibility(false);", "27": "self.setXSpeed(0);" },
+    "spot_dodge": { "1": "self.setIntangibility(true);", "16": "self.setIntangibility(false);" },
+    "tech": { "0": "self.setIntangibility(true); self.playSound(\"itemland2\");", "20": "self.setIntangibility(false);" },
+    "tech_roll": { "0": "self.setIntangibility(true); self.playSound(\"itemland2\");", "20": "self.setIntangibility(false);" },
+    "crash_bounce": { "0": "self.playSound(\"itemland2\");" },
+    "crash_get_up": { "0": "self.setIntangibility(true);", "22": "self.setIntangibility(false);" },
+    "crash_roll": { "0": "self.setIntangibility(true);", "19": "self.setIntangibility(false);" },
+    "crash_attack": { "0": "self.setIntangibility(true);", "9": "self.playVoiceSound();", "16": "self.attachEffect(\"global_dust_light\");", "26": "self.setIntangibility(false);" },
+
+    "jab1": { "1": "self.attachEffect(\"global_dust_light\"); self.playSound(\"brawl_swing_s\");" },
+    "jab2": { "2": "self.attachEffect(\"global_dust_light\"); self.playSound(\"brawl_swing_s\");" },
+    "jab3": {
+      "1": "self.playSound(\"brawl_swing_s\");", "3": "self.refreshAttackID();", "5": "self.playSound(\"brawl_swing_s\");", "7": "self.refreshAttackID();",
+      "9": "self.playSound(\"brawl_swing_s\");", "11": "self.refreshAttackID();",
+      "14": "if (self.getControls().BUTTON1) gotoAndPlay(\"jab3\");",
+      "15": "self.updateAttackBoxStats(1, { damage: 4, direction: 37, power: 59.5, kbConstant: 71.4 }); self.refreshAttackID();",
+      "16": "self.playVoiceSound();", "20": "self.playSound(\"brawl_swing_l\"); self.attachEffect(\"global_dust_heavy\");", "51": "self.setIASA(true);"
+    },
+    "dash_attack": { "0": "self.setXSpeed(18.46);", "11": "self.playSound(\"brawl_swing_m\"); self.playVoiceSound();", "15": "self.safeMove(self.isFacingRight() ? 30.77 : -30.77, 0);", "51": "self.setIASA(true);" },
+    "tilt_forward": { "2": "self.playVoiceSound();", "5": "self.playSound(\"brawl_swing_m\"); self.attachEffect(\"global_dust_light\");", "23": "self.setIASA(true);" },
+    "tilt_up": { "3": "self.playVoiceSound();", "7": "self.playSound(\"brawl_swing_m\");", "23": "self.attachEffect(\"global_dust_cloud\");", "29": "self.setIASA(true);" },
+    "tilt_down": {
+      "2": "self.playVoiceSound();", "5": "self.playSound(\"brawl_swing_l\");", "6": "self.attachEffect(\"global_dust_light\");", "7": "self.setXSpeed(15.38);",
+      "15": "self.setXSpeed(self.getXSpeed() * 0.75);", "20": "self.setXSpeed(self.getXSpeed() * 0.75);", "22": "self.setXSpeed(self.getXSpeed() * 0.5);", "27": "self.setIASA(true);"
+    },
+    "strong_forward_attack": {
+      "1": "if (SSF2API.random() >= 0.5) self.playSound(\"{{id}}_heavyattack1\");", "2": "self.setXSpeed(13.08);", "11": "self.attachEffect(\"global_dust_heavy\");",
+      "12": "self.playSound(\"brawl_swing_l\");", "13": "self.setXSpeed(10);", "27": "self.setXSpeed(0);", "59": "self.setIASA(true);"
+    },
+    "strong_up_attack": { "0": "self.playVoiceSound();", "6": "self.playSound(\"brawl_swing_m\"); self.attachEffect(\"global_dust_cloud\");", "40": "self.setIASA(true);" },
+    "strong_down_attack": { "0": "self.playSound(\"brawl_swing_s\");", "6": "self.playVoiceSound();", "13": "self.playSound(\"brawl_swing_l\");", "16": "self.attachEffect(\"global_dust_cloud\");", "44": "self.setIASA(true);" },
+    "aerial_neutral": { "0": "self.playVoiceSound();", "3": "self.playSound(\"brawl_swing_s\");", "7": "self.updateAttackBoxStats(1, { damage: 7, power: 29.8 }); self.updateAttackBoxStats(2, { damage: 7, power: 29.8 });", "43": "self.setIASA(true);" },
+    "aerial_forward": { "0": "self.playVoiceSound();", "43": "self.setIASA(true);" },
+    "aerial_back": { "3": "self.playVoiceSound();", "48": "self.setIASA(true);" },
+    "aerial_down": { "5": "self.playVoiceSound();", "8": "self.playSound(\"brawl_swing_l\");", "34": "self.setIASA(true);" },
+    "aerial_up": {
+      "0": "self.playVoiceSound();", "3": "self.playSound(\"brawl_swing_s\");", "6": "self.playSound(\"brawl_swing_s\"); self.refreshAttackID();",
+      "9": "self.playSound(\"brawl_swing_s\"); self.refreshAttackID();", "12": "self.playSound(\"brawl_swing_s\"); self.refreshAttackID();",
+      "15": "self.playSound(\"brawl_swing_s\"); self.refreshAttackID();",
+      "18": "self.playSound(\"brawl_swing_s\"); self.updateAttackBoxStats(1, { damage: 5, direction: 80, power: 65.5, kbConstant: 89.3 }); self.refreshAttackID();",
+      "35": "self.setIASA(true);"
+    },
+    "special_neutral": { "6": "self.playVoiceSound();", "13": "self.playSound(\"brawl_swing_l\");", "14": "self.fireProjectile(\"{{id}}_projectile\", 30.77, -38.46); self.attachEffect(\"global_dust_light\");", "33": "self.setIASA(true);" },
+    "special_neutral_air": { "6": "self.playVoiceSound();", "13": "self.playSound(\"brawl_swing_l\");", "14": "self.fireProjectile(\"{{id}}_projectile\", 30.77, -38.46); self.attachEffect(\"global_dust_light\");", "33": "self.setIASA(true);" },
+    "special_up": {
+      "0": "self.playVoiceSound();", "5": "self.resetMovement(); self.setXSpeed(7.69); self.setYSpeed(-32.31); self.playSound(\"brawl_swing_l\");",
+      "8": "self.refreshAttackID(); self.updateAttackBoxStats(1, { power: 119 });", "11": "self.refreshAttackID();",
+      "14": "self.updateAttackBoxStats(1, { damage: 10, direction: 75, power: 89.3, kbConstant: 53.6 }); self.refreshAttackID();"
+    },
+    "special_up_air": {
+      "0": "self.playVoiceSound();", "5": "self.resetMovement(); self.setXSpeed(7.69); self.setYSpeed(-32.31); self.playSound(\"brawl_swing_l\");",
+      "8": "self.refreshAttackID(); self.updateAttackBoxStats(1, { power: 119 });", "11": "self.refreshAttackID();",
+      "14": "self.updateAttackBoxStats(1, { damage: 10, direction: 75, power: 89.3, kbConstant: 53.6 }); self.refreshAttackID();"
+    },
+    "special_side": {
+      "4": "self.playVoiceSound();", "9": "self.setXSpeed(12.31); self.setYSpeed(-23.08);", "10": "self.playSound(\"brawl_swing_s\");",
+      "13": "self.refreshAttackID();", "14": "self.setXSpeed(12.31); self.playSound(\"brawl_swing_s\");", "17": "self.refreshAttackID();",
+      "18": "self.setXSpeed(12.31); self.playSound(\"brawl_swing_s\");", "21": "self.refreshAttackID();", "22": "self.setXSpeed(12.31); self.playSound(\"brawl_swing_s\");",
+      "25": "self.refreshAttackID();", "26": "self.setXSpeed(12.31); self.playSound(\"brawl_swing_s\");",
+      "29": "self.updateAttackBoxStats(1, { damage: 10, direction: 55, power: 71.4, kbConstant: 71.4 }); self.updateAttackBoxStats(2, { damage: 10, direction: 55, power: 71.4, kbConstant: 71.4 }); self.refreshAttackID();",
+      "30": "self.playSound(\"brawl_swing_l\");"
+    },
+    "special_side_air": {
+      "4": "self.playVoiceSound();", "9": "self.setXSpeed(12.31); self.setYSpeed(-23.08);", "10": "self.playSound(\"brawl_swing_s\");",
+      "13": "self.refreshAttackID();", "14": "self.setXSpeed(12.31); self.playSound(\"brawl_swing_s\");", "17": "self.refreshAttackID();",
+      "18": "self.setXSpeed(12.31); self.playSound(\"brawl_swing_s\");", "21": "self.refreshAttackID();", "22": "self.setXSpeed(12.31); self.playSound(\"brawl_swing_s\");",
+      "25": "self.refreshAttackID();", "26": "self.setXSpeed(12.31); self.playSound(\"brawl_swing_s\");",
+      "29": "self.updateAttackBoxStats(1, { damage: 10, direction: 55, power: 71.4, kbConstant: 71.4 }); self.updateAttackBoxStats(2, { damage: 10, direction: 55, power: 71.4, kbConstant: 71.4 }); self.refreshAttackID();",
+      "30": "self.playSound(\"brawl_swing_l\");"
+    },
+    "special_down": { "0": "self.playSound(\"{{id}}_downspecial\");" },
+    "special_down_air": { "0": "self.playSound(\"{{id}}_downspecial\");" },
+    "special_down_loop": { "0": "self.attachEffect(\"global_dust_light\");" },
+    "special_down_air_loop": { "0": "self.attachEffect(\"global_dust_light\");" },
+    "grab": { "2": "self.attachEffect(\"global_dust_light\");", "8": "self.playSound(\"grab_swing4\");" },
+    "throw_forward": { "16": "self.playSound(\"brawl_swing_l\");" },
+    "throw_back": { "16": "self.playSound(\"brawl_swing_l\");" },
+    "throw_up": { "16": "self.playSound(\"brawl_swing_l\");" },
+    "throw_down": { "16": "self.playSound(\"brawl_swing_l\");" }
+  },
+
+  // the projectile its neutral special fires: its animation and box names
+  "projectile": { "anim": "projectileIdle", "boxes": { "hitbox0": "attackBox", "hurtbox0": "hitBox" },
+    // its ProjectileStats and script's launch and lifetime, in SSF2's units
+    "stats": { "width": 12.31, "height": 11.54, "time_max": 150, "xspeed": 10.77, "yspeed": -10.77, "gravity": 2.15, "maxgravity": 30.77 },
+    "attack": { "attackBox": { "damage": 6, "direction": 80, "power": 77.4, "kbConstant": 35.7, "priority": 1, "effect_id": "effect_hit1", "effectSound": "brawl_punch_m" } } }
+}

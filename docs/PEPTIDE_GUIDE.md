@@ -15,8 +15,9 @@ what happens.
 run `peptide` with no arguments (or open the app). the first run walks you through Setup
 (where your games are installed).
 
-- **home screen**: Open Project… (any `.fraytools` project), New Project… (from an official
-  Fraymakers template), Import from SSF2 (convert a `.ssf` into a project).
+- **home screen**: Open Project… (any `.fraytools` project, or a `.ssf`/`.swf`, opened as a
+  project kept in SSF2's code), New Project… (from an official Fraymakers template), Convert
+  SSF2 → FM (convert a `.ssf` into a Fraymakers project).
 - **the editor**: animations, layers, keyframes, collision boxes, palettes and scripts, with
   api completion and error checks in the code editor.
 - **Live**: plays the animation you're editing in the running game, next to the draft view.

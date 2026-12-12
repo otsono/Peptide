@@ -17,7 +17,7 @@ pub fn decompress(data: &[u8]) -> Result<Vec<u8>> {
     match [data[0], data[1], data[2]] {
         [b'F', b'W', b'S'] | [b'C', b'W', b'S'] | [b'Z', b'W', b'S'] => {
             log::debug!("File is already a raw SWF, skipping SSF decompression");
-            return Ok(data.to_vec());
+            return Ok(as_flash_reads(data.to_vec()));
         }
         _ => {}
     }
@@ -38,7 +38,7 @@ pub fn decompress(data: &[u8]) -> Result<Vec<u8>> {
             "SSF2 DAT archive detected — extracted embedded SWF ({} bytes)",
             inner_swf.len()
         );
-        return Ok(inner_swf);
+        return Ok(as_flash_reads(inner_swf));
     }
 
     if data.len() < 8 {
@@ -96,7 +96,60 @@ pub fn decompress(data: &[u8]) -> Result<Vec<u8>> {
         other => return Err(anyhow!("Invalid SWF magic bytes: {:?}", other)),
     }
 
-    Ok(swf)
+    Ok(as_flash_reads(swf))
+}
+
+/// a SWF as Flash Player reads it. a `PlaceObject3` can carry the has-image flag without the
+/// has-class-name flag (some tools leave it on a tag that only moves its object). the player reads
+/// a class name only where the tag says it has one; the SWF reader also reads one for an image
+/// placed with no character id, and runs off the end of such a tag. the image flag is cleared
+/// there (in sprites too), so every reader reads the tag as the player does. a zlib-compressed SWF
+/// comes back uncompressed; anything that isn't a whole SWF comes back as it was.
+pub fn as_flash_reads(swf: Vec<u8>) -> Vec<u8> {
+    let mut swf = match swf.get(..3) {
+        Some(b"CWS") if swf.len() > 8 => {
+            let mut body = Vec::new();
+            if ZlibDecoder::new(&swf[8..]).read_to_end(&mut body).is_err() { return swf; }
+            let mut out = Vec::with_capacity(body.len() + 8);
+            out.extend_from_slice(b"FWS");
+            out.push(swf[3]);
+            out.extend_from_slice(&((body.len() + 8) as u32).to_le_bytes());
+            out.extend_from_slice(&body);
+            out
+        }
+        Some(b"FWS") if swf.len() > 9 => swf,
+        _ => return swf,
+    };
+    // (past the frame size, a rectangle of 5-bit-counted fields, and the frame rate and count)
+    let bits = (swf[8] >> 3) as usize;
+    let start = 8 + (5 + 4 * bits).div_ceil(8) + 4;
+    let mut open = vec![swf.len()];
+    let mut at = start;
+    while let Some(&end) = open.last() {
+        if at + 2 > end { open.pop(); at = end; continue; }
+        let head = u16::from_le_bytes([swf[at], swf[at + 1]]);
+        let (code, mut len, mut body) = (head >> 6, (head & 0x3f) as usize, at + 2);
+        if len == 0x3f {
+            if body + 4 > end { open.pop(); at = end; continue; }
+            len = u32::from_le_bytes([swf[body], swf[body + 1], swf[body + 2], swf[body + 3]]) as usize;
+            body += 4;
+        }
+        let next = body.saturating_add(len).min(end);
+        match code {
+            // a sprite's own tags, after its id and frame count
+            39 if body + 4 <= next => { open.push(next); at = body + 4; continue; }
+            // has image (0x10) without has class name (0x08)
+            70 if body + 2 <= next => {
+                let more = swf[body + 1];
+                if more & 0x10 != 0 && more & 0x08 == 0 { swf[body + 1] = more & !0x10; }
+            }
+            0 => { open.pop(); at = end; continue; }
+            _ => {}
+        }
+        at = next;
+        if at >= end { open.pop(); }
+    }
+    swf
 }
 
 /// Upper bound on the DAT index-entry count. Real archives top out around a
@@ -265,5 +318,33 @@ mod tests {
         let dat = make_dat(&swf, &[1, 2]);
         // Lopping bytes off the compressed stream must not panic, just decline.
         assert!(try_extract_dat(&dat[..dat.len() / 2]).is_none());
+    }
+}
+
+
+#[cfg(test)]
+mod flash_reads_tests {
+    /// a tag that only moves its object, with the image flag and no class name: the flag is
+    /// cleared, inside a sprite as at the top, and nothing else moves
+    #[test]
+    fn an_image_flag_with_no_class_name_is_read_as_flash_reads_it() {
+        let place = |flags2: u8| -> Vec<u8> { let body = [0x01u8, flags2, 1, 0, 7, 0]; let mut t = ((70u16 << 6) | body.len() as u16).to_le_bytes().to_vec(); t.extend_from_slice(&body); t };
+        let mut sprite_body = vec![5u8, 0, 1, 0];
+        sprite_body.extend(place(0x10));
+        sprite_body.extend_from_slice(&[0, 0]);
+        let mut tags = ((39u16 << 6) | 0x3f).to_le_bytes().to_vec();
+        tags.extend_from_slice(&(sprite_body.len() as u32).to_le_bytes());
+        tags.extend(sprite_body);
+        tags.extend(place(0x18));
+        tags.extend_from_slice(&[0, 0]);
+        // (a frame size of 0-bit fields: one byte, then the rate and count)
+        let mut swf = b"FWS\x0f".to_vec();
+        let body: Vec<u8> = [vec![0u8], vec![0, 30, 1, 0], tags].concat();
+        swf.extend_from_slice(&((body.len() + 8) as u32).to_le_bytes());
+        swf.extend(body);
+        let out = super::as_flash_reads(swf.clone());
+        assert_eq!(out.len(), swf.len());
+        let flags: Vec<u8> = out.windows(4).filter(|w| w[0] == 0x01 && w[2] == 1 && w[3] == 0).map(|w| w[1]).collect();
+        assert_eq!(flags, vec![0x00, 0x18], "the sprite's tag loses the image flag, the one with a class name keeps it");
     }
 }
