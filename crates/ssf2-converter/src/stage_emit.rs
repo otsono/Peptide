@@ -657,6 +657,7 @@ pub fn emit_stage(model: &StageModel, out_root: &Path) -> Result<(PathBuf, PathB
         bail!("emitted {id}.entity is missing required Fraymakers stage layers: {}", missing.join(", "));
     }
     write_json(&lib.join("entities").join(format!("{id}.entity")), &entity)?;
+    crate::layout_write::seen(model, &entity);
 
     // hazards (custom game objects) the stage spawns, if any are declared for this stage.
     let hazard_entries = emit_hazards(model, &lib)?;
@@ -5347,6 +5348,39 @@ fn build_manifest(model: &StageModel, hazard_entries: &[Value], structure_entrie
     content.extend(structure_entries.iter().cloned());
     content.extend(tracks.iter().cloned());
     json!({ "resourceId": id, "content": content })
+}
+
+/// a package of SSF2 music (`input`) as a Fraymakers music project in `out/<id>`: its track as Ogg
+/// Vorbis in its audio and a `music` content of it (song, artist, loop point), the way a stage's own
+/// tracks are written. none when its code does not say it is music. gives the project's folder and file
+pub fn emit_music(input: &Path, out: &Path) -> Result<Option<(PathBuf, PathBuf)>> {
+    let raw = std::fs::read(input)?;
+    let movie = crate::ssf::decompress(&raw)?;
+    let stem = input.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let id = crate::classify::classify_ssf(input).ok().and_then(|c| c.id).filter(|i| !i.is_empty()).unwrap_or(stem);
+    let id: String = id.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' }).collect();
+    let Some((t, true)) = crate::sound_extractor::music_track_in(&movie, &id) else { return Ok(None) };
+    let dir = out.join(&id);
+    let lib = dir.join("library");
+    let audio = lib.join("audio");
+    std::fs::create_dir_all(&audio)?;
+    // (named by the sound it is in the package)
+    let track: String = t.sound.name.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' }).collect();
+    let track = if track.is_empty() { id.clone() } else { track };
+    crate::sound_extractor::convert_to_ogg(&t.sound, &audio.join(format!("{track}.ogg")))?;
+    write_json(&audio.join(format!("{track}.ogg.meta")), &json!({
+        "export": true, "guid": det_uuid(&format!("music::{id}")), "id": track,
+        "pluginMetadata": {}, "plugins": [], "tags": [], "version": 1
+    }))?;
+    write_json(&lib.join("manifest.json"), &json!({ "resourceId": id, "content": [{
+        "id": id, "name": t.title, "title": t.title, "artist": t.artist,
+        "description": format!("{} from Super Smash Flash 2", t.title),
+        "type": "music", "audioId": track, "loopPoint": t.loop_ms.round() as i64
+    }] }))?;
+    write_meta(&lib.join("manifest.json.meta"), &id, "manifest", "json", None, None)?;
+    let fraytools = dir.join(format!("{id}.fraytools"));
+    write_json(&fraytools, &build_fraytools())?;
+    Ok(Some((dir, fraytools)))
 }
 
 fn build_fraytools() -> Value {

@@ -43,6 +43,46 @@ pub fn note_input_dir(dir: &Path) {
     if let Ok(mut g) = INPUT_DIR.lock() { *g = Some(dir.to_path_buf()); }
 }
 
+/// Where the content being converted came from, as noted.
+pub fn input_dir() -> Option<PathBuf> { INPUT_DIR.lock().ok()?.clone() }
+
+/// The package files the conversion was handed to search first (`ConvertOptions::packages`).
+static PICKED: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+/// Note the package files to search first, and start a fresh list of what is missing.
+pub fn note_packages(files: &[PathBuf]) {
+    if let Ok(mut g) = PICKED.lock() { *g = files.to_vec(); }
+    if let Ok(mut g) = MISSING.lock() { *g = crate::convert::Missing::default(); }
+}
+
+/// The package files handed to the conversion, each by its file name and decompressed.
+pub fn picked() -> Vec<(String, Vec<u8>)> {
+    PICKED.lock().map(|g| g.clone()).unwrap_or_default().into_iter().filter_map(|f| {
+        let raw = std::fs::read(&f).ok()?;
+        let name = f.file_name()?.to_string_lossy().into_owned();
+        Some((name, crate::ssf::decompress(&raw).unwrap_or(raw)))
+    }).collect()
+}
+
+/// What the conversion looked for and found nowhere.
+static MISSING: std::sync::Mutex<crate::convert::Missing> = std::sync::Mutex::new(crate::convert::Missing { costumes: false, borrowed: Vec::new(), searched_game: false });
+
+/// Note something no package carries: a borrowed name, or `None` for the costume table.
+pub fn note_missing(what: Option<&str>) {
+    let Ok(mut g) = MISSING.lock() else { return };
+    match what {
+        None => g.costumes = true,
+        Some(w) => if !g.borrowed.iter().any(|b| b == w) { g.borrowed.push(w.to_string()) },
+    }
+}
+
+/// What the conversion found missing, emptying the list.
+pub fn take_missing() -> crate::convert::Missing {
+    let mut m = MISSING.lock().map(|mut g| std::mem::take(&mut *g)).unwrap_or_default();
+    m.searched_game = data_dir().is_some();
+    m
+}
+
 /// The installed game the conversion was told about (`ConvertOptions::game`).
 static GAME: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
 
@@ -60,7 +100,7 @@ fn data_of(path: &Path) -> Option<PathBuf> {
 
 /// The game's data directory: told to us, worked out from the app path, or the directory the
 /// input came from when the game's own movie sits one level above it.
-fn data_dir() -> Option<PathBuf> {
+pub(crate) fn data_dir() -> Option<PathBuf> {
     if let Some(d) = GAME.lock().ok().and_then(|g| g.clone()).and_then(|g| data_of(&g)) { return Some(d); }
     if let Ok(d) = std::env::var("PEPTIDE_SSF2_DATA") {
         let p = PathBuf::from(d);

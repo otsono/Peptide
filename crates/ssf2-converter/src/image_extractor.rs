@@ -1062,6 +1062,9 @@ fn build_anim_frame_images(
     // instance), never from the sprite's symbol name. THE SAME shared map the box
     // extractor uses — images, boxes and transforms name the SAME animation per sprite.
     let anim_by_sprite = crate::sprite_parser::build_anim_sprite_map(swf, symbols, &char_lower, ssf2_to_fm);
+    // the clips the timeline places as a label's `stance`: each owns its animation (`sprite_parser` keeps the same rule)
+    let stances = crate::sprite_parser::build_xframe_sprite_map_with(swf, symbols, &char_lower, false);
+    let mut owned: BTreeSet<String> = BTreeSet::new();
     let mut result = BTreeMap::new();
 
     // Pre-build a lookup of all DefineSprite tags by id (including unnamed ones)
@@ -1472,7 +1475,9 @@ fn build_anim_frame_images(
                     let existing_has_image = result.get(&fm_name)
                         .map(|p: &AnimFrameImages| p.frames.values().any(|v| v.iter().any(|e| !e.symbol_name.is_empty())))
                         .unwrap_or(false);
-                    if new_has_image || !existing_has_image {
+                    let own = stances.contains_key(&sprite.id);
+                    if (own || !owned.contains(&fm_name)) && (new_has_image || !existing_has_image) {
+                    if own { owned.insert(fm_name.clone()); }
                     result.insert(fm_name, AnimFrameImages {
                         frames,
                         total_frames: total,
@@ -1490,6 +1495,9 @@ fn build_anim_frame_images(
                         let sub_max = sliced.values().map(|v| v.len()).max().unwrap_or(1);
                         log::debug!("image_extractor: sub-anim '{}': frames {}..{} ({} img frames, {} depth slots)",
                             sub_fm_name, start_frame, end_frame, sliced.len(), sub_max);
+                        let own = stances.contains_key(&sprite.id);
+                        if !own && owned.contains(&sub_fm_name) { continue; }
+                        if own { owned.insert(sub_fm_name.clone()); }
                         result.insert(sub_fm_name, AnimFrameImages {
                             frames: sliced,
                             total_frames: slice_len,
@@ -1507,6 +1515,7 @@ fn build_anim_frame_images(
 
 /// Apply image fallbacks for procedural/synthetic animations.
 fn apply_image_fallbacks(result: &mut BTreeMap<String, AnimFrameImages>) {
+    if crate::kept::on() { return }
     let mut to_insert: Vec<(String, AnimFrameImages)> = Vec::new();
     for (missing, donor) in crate::sprite_parser::ANIM_FALLBACKS {
         // Override if missing entirely OR if present but has no actual image frames
@@ -3470,6 +3479,11 @@ pub fn pull_shared_projectiles(
     // fires it. A folder of source files is one file per fighter, clips and table together, and
     // that is what answers a copy ability. The two are not the same set either -- a fighter the
     // game has and the folder does not is still reachable below.
+    // (the files the user picked for it come first: they were picked for what is wanted)
+    for (name, swf) in crate::shared_packages::picked() {
+        if want.is_empty() { break }
+        take(&swf, &format!("the '{name}' package picked for it"), &name, want, &mut got);
+    }
     if let Some(dir) = beside {
         let mut files: Vec<std::path::PathBuf> = std::fs::read_dir(dir).into_iter().flatten()
             .filter_map(|e| e.ok().map(|e| e.path()))

@@ -51,7 +51,11 @@ pub mod ssf;
 pub mod test_fixture;
 pub mod declared;
 pub mod frame_map;
+pub mod kept;
 pub mod box_map;
+pub mod layout_write;
+pub mod package_build;
+pub mod progress;
 pub mod image_map;
 pub mod declared_write;
 pub mod costume_write;
@@ -98,7 +102,7 @@ pub mod abc_inject;
 
 // In-process conversion entry point (was the `ssf2_converter` binary's main()).
 pub mod convert;
-pub use convert::{run_conversion, ConversionSummary, ConvertOptions};
+pub use convert::{run_conversion, ConversionSummary, ConvertOptions, Missing};
 
 // Asset classification (identify which `.ssf` is a character / stage / other).
 pub mod classify;

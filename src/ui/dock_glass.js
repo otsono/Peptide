@@ -155,7 +155,7 @@
   // where to go from anywhere
   function ctxPlaces(){
     const here=(document.querySelector(".screen.active")||{}).id||"", go=(name, label, act)=>({ label:label, on:here==="screen-"+name, act:act||(()=>screenGo(name)) });
-    return [{ title:"Peptide" }, go("home","Home"), go("trail","Editor"), go("convert","Import from SSF2"), { sep:1 },
+    return [{ title:"Peptide" }, go("home","Home"), go("trail","Editor"), go("convert","Convert SSF2 → FM"), { sep:1 },
       { label:"Injections…", act:()=>openInjectionsModal() }, { label:"Settings…", act:()=>openSetupModal() }, { label:"About Peptide", act:()=>aboutShow(true) }];
   }
   function ctxFor(t, e){
@@ -349,7 +349,7 @@
     if(!keep||how.saved){ } else Object.keys(TRAIL.edits).forEach(k=>{ if(k.indexOf("entry:")===0&&+k.slice(6)>=n) delete TRAIL.edits[k]; });
     if(!keep){ TRAIL.code=""; ghAsk("opened", null, data.path); } TRAIL.saving=null;
     TRAIL.liveGame=data.native==="ssf2"?"ssf2":"fm";      // (Live plays the game the project is native to)
-    { const x=$("trail-export"); if(x) x.title=data.native==="ssf2"?"Save, then build the .ssf package into the project's export folder":"Save, then build the package into its publish folders"; }      // (Live starts in the game the project is native to)
+    { const k=$("ed-kind"); if(k){ k.textContent=data.native==="ssf2"?"SSF2":"Fraymakers"; k.className="ed-kind "+TRAIL.liveGame; } }
     TRAIL.home=trailHomeOf(data); recentAdd(data.path); tintFrom(data.path); setTimeout(()=>{ homeDraw(); trailEmptyDraw(); appTitle(); dropWantNow(); }, 0); if(!keep){ TRAIL.entityOpen=null; TRAIL.fileSel=null; TRAIL.docs={}; ED.statAsked={}; } if(data.projectFile&&data.projectText!=null) TRAIL.docs[data.projectFile]=data.projectText; if(data.manifestText!=null) TRAIL.docs["library/manifest.json"]=data.manifestText; TRAIL.docs["peptide.json"]=data.peptideText!=null?data.peptideText:"{}";
     if(keep) TRAIL.also.forEach(a=>{ const p=a.split("::"); if(p.length===2&&p[0]===TRAIL.home&&!data.moves[p[1]]&&data.moves[a]) data.moves[p[1]]=data.moves[a]; });
     if(!keep){ TRAIL.anim=null; TRAIL.also=[]; TRAIL.seq=[]; TRAIL.frame=1; } else if(TRAIL.anim&&!data.moves[TRAIL.anim]) TRAIL.anim=null;

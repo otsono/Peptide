@@ -147,7 +147,7 @@ pub fn generate(output_dir: &Path, char_name: &str, char_pascal: &str, data: &Ch
     let _ = entity_gen::take_dropped_animations();
     let char_entity_json = entity_gen::draw_turned(
         &entity_gen::generate_entity(data, &char_id, sprite_boxes, img_result, populated_jabs),
-        &entity_gen::turned_throws(data));
+        &if crate::kept::on() { Default::default() } else { entity_gen::turned_throws(data) });
     fs::write(entities_dir.join(&char_entity_filename), &char_entity_json)?;
     let _ = entity_gen::take_dropped_animations();
 
