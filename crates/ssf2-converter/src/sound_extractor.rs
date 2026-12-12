@@ -393,6 +393,49 @@ fn decode_adpcm(entry: &SoundEntry) -> Result<Pcm> {
     Ok(Pcm { sample_rate: entry.sample_rate, channels: channels as u16, samples })
 }
 
+/// Samples (interleaved, `channels` of them) as Flash's ADPCM with 4-bit codes, the way
+/// `decode_adpcm` reads it back: each code the one of the sixteen that lands nearest the sample.
+pub(crate) fn encode_adpcm(samples: &[i16], channels: usize) -> Vec<u8> {
+    const BITS: usize = 4;
+    let moves = ADPCM_INDEX_MOVES[BITS - 2];
+    let sign = 1i32 << (BITS - 1);
+    let mut out: Vec<u8> = Vec::with_capacity(samples.len() / 2 + 16);
+    let mut acc: u64 = 0;
+    let mut held = 0usize;
+    let mut put = |v: u32, n: usize, out: &mut Vec<u8>| {
+        acc = (acc << n) | (v as u64 & ((1u64 << n) - 1));
+        held += n;
+        while held >= 8 { out.push((acc >> (held - 8)) as u8); held -= 8; }
+    };
+    put((BITS - 2) as u32, 2, &mut out);
+    let frames = samples.len() / channels.max(1);
+    let mut value = [0i32; 2];
+    let mut index = [0i32; 2];
+    for f in 0..frames {
+        for c in 0..channels {
+            let want = samples[f * channels + c] as i32;
+            if f % ADPCM_BLOCK_SAMPLES == 0 {
+                value[c] = want;
+                put(want as u16 as u32, 16, &mut out);
+                put(index[c] as u32, 6, &mut out);
+                continue;
+            }
+            let step = ADPCM_STEPS[index[c] as usize];
+            let change = |m: i32| { let mut ch = step >> (BITS - 1); for bit in 0..BITS - 1 { if m & (1 << bit) != 0 { ch += step >> (BITS - 2 - bit); } } ch };
+            let (code, next) = (0..sign * 2).map(|code| {
+                let ch = change(code & !sign);
+                let v = (value[c] + if code & sign != 0 { -ch } else { ch }).clamp(i16::MIN as i32, i16::MAX as i32);
+                (code, v)
+            }).min_by_key(|(_, v)| (v - want).abs()).unwrap_or((0, value[c]));
+            value[c] = next;
+            index[c] = (index[c] + moves[(code & !sign) as usize]).clamp(0, ADPCM_STEPS.len() as i32 - 1);
+            put(code as u32, BITS, &mut out);
+        }
+    }
+    if held > 0 { out.push((acc << (8 - held)) as u8); }
+    out
+}
+
 // ─── Bulk extract all sounds from a character ────────────────────────────────
 
 pub fn extract_all_sounds(swf: &swf::Swf, out_dir: &Path, char_id: &str) -> Result<Vec<SoundEntry>> {
@@ -509,13 +552,15 @@ pub fn pull_shared_sounds(
             got.extend(mine);
         }
     };
-    for (id, swf) in crate::shared_packages::every_package() {
+    // (the files the user picked for it first, then the packages the game keeps loaded)
+    for (id, swf, from) in crate::shared_packages::picked().into_iter().map(|(n, s)| (n, s, "picked"))
+        .chain(crate::shared_packages::every_package().into_iter().map(|(n, s)| (n, s, "shared"))) {
         if want.is_empty() { break }
         let Ok(buf) = swf::decompress_swf(&swf[..]) else { continue };
         let Ok(parsed) = swf::parse_swf(&buf) else { continue };
         let found: Vec<_> = parse_sounds(&parsed).into_iter().filter(|e| want.contains(&e.name)).collect();
         if found.is_empty() { continue }
-        take(found, &format!("the shared '{id}' package"), want);
+        take(found, &format!("the {from} '{id}' package"), want);
     }
     // then every package beside the game, named by the manifest or not: a shared sound bank need
     // not be one of the packages the game keeps loaded
@@ -650,6 +695,23 @@ pub fn ensure_project_sounds(project: &Path, ids: &[String], content_id: &str) -
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn adpcm_written_reads_back_near_what_it_was() {
+        // (two channels, a sweep and a quieter tone, across more than one block)
+        let frames = super::ADPCM_BLOCK_SAMPLES * 2 + 100;
+        let mut pcm = Vec::with_capacity(frames * 2);
+        for i in 0..frames {
+            let t = i as f64 / 22050.0;
+            pcm.push((12000.0 * (t * 440.0 * std::f64::consts::TAU * (1.0 + t)).sin()) as i16);
+            pcm.push((3000.0 * (t * 220.0 * std::f64::consts::TAU).sin()) as i16);
+        }
+        let entry = super::SoundEntry { char_id: 1, name: "t".into(), fmt: super::FMT_ADPCM, sample_rate: 22050, bits16: true, stereo: true, sample_count: frames as u32, data: super::encode_adpcm(&pcm, 2) };
+        let back = super::decode_adpcm(&entry).unwrap();
+        assert_eq!(back.samples.len(), pcm.len());
+        let err: f64 = pcm.iter().zip(&back.samples).map(|(a, b)| ((*a as f64) - (*b as f64)).powi(2)).sum::<f64>() / pcm.len() as f64;
+        assert!(err.sqrt() < 600.0, "rms error {}", err.sqrt());
+    }
+
     use super::*;
 
     fn sound(fmt: u8, stereo: bool, bits16: bool, sample_count: u32, data: Vec<u8>) -> SoundEntry {

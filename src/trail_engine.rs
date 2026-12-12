@@ -815,19 +815,20 @@ impl LiveGame for Ssf2 {
         note("building the package");
         let built = crate::native_project::for_ssf2(project).map_err(|e| format!("building the package: {e:#}"))?;
         let fighters = crate::native_project::fighters_of(project_dir);
-        let said = crate::ssf2::live_swap(&built.path, built.costumes.as_deref(), &fighters, dir).map_err(|e| format!("{e:#}"))?;
+        let (said, own_stage) = crate::ssf2::live_swap(&built.path, built.costumes.as_deref(), &fighters, crate::ssf2::LIVE_STAGE, dir).map_err(|e| format!("{e:#}"))?;
         std::fs::write(dir.join("swap"), said).map_err(|e| e.to_string())?;
         std::fs::write(dir.join("fighters"), fighters.join("\n")).map_err(|e| e.to_string())?;
-        // (a stage project is played on itself: the game's stage its package goes in for)
+        // (a stage project is played on itself: the game's stage its package goes in for, or the
+        // stage it is when the game lists it afresh)
         let stage = match target {
-            LiveTarget::Stage { .. } => crate::ssf2::stage_known_as(&built.path).ok_or("the game has no stage of this package's name to play it on")?,
-            _ => "finaldestination".to_string(),
+            LiveTarget::Stage { .. } => own_stage.or_else(|| crate::ssf2::stage_known_as(&built.path)).ok_or("the game has no stage of this package's name to play it on")?,
+            _ => crate::ssf2::LIVE_STAGE.to_string(),
         };
         Ok(LiveMatchSpec { roster: format!("{fighter},{fighter}"), stage, assist: String::new(), cache_key: target.cache_key() })
     }
-    // (its stages are its packages: a stage project plays on its own. it has no assists, and its
-    // music is chosen by the stage, so those are played by hand)
-    fn plays_content(&self, target: &LiveTarget) -> bool { matches!(target, LiveTarget::Stage { .. }) }
+    // (its stages are its packages: a stage project plays on its own, and music in place of the
+    // tracks the match's stage plays. it has no assists, so those are played by hand)
+    fn plays_content(&self, target: &LiveTarget) -> bool { matches!(target, LiveTarget::Stage { .. } | LiveTarget::Music { .. }) }
     fn env(&self, dir: &Path) -> Vec<(&'static str, std::ffi::OsString)> {
         std::fs::read_to_string(dir.join("swap")).ok().map(|s| vec![("PEPTIDE_SSF2_DATA", s.into())]).unwrap_or_default()
     }

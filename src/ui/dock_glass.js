@@ -155,7 +155,7 @@
   // where to go from anywhere
   function ctxPlaces(){
     const here=(document.querySelector(".screen.active")||{}).id||"", go=(name, label, act)=>({ label:label, on:here==="screen-"+name, act:act||(()=>screenGo(name)) });
-    return [{ title:"Peptide" }, go("home","Home"), go("trail","Editor"), go("convert","Import from SSF2"), { sep:1 },
+    return [{ title:"Peptide" }, go("home","Home"), go("trail","Editor"), go("convert","Convert SSF2 → FM"), { sep:1 },
       { label:"Injections…", act:()=>openInjectionsModal() }, { label:"Settings…", act:()=>openSetupModal() }, { label:"About Peptide", act:()=>aboutShow(true) }];
   }
   function ctxFor(t, e){

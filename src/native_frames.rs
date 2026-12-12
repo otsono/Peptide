@@ -48,7 +48,7 @@ pub fn frame_list(text: &str) -> BTreeMap<u32, String> {
 
 /// where a method's text is: the start of its `function` line and the end past its closing brace,
 /// and the body between the braces
-fn method_span(text: &str, name: &str) -> Option<(usize, usize, std::ops::Range<usize>)> {
+pub fn method_span(text: &str, name: &str) -> Option<(usize, usize, std::ops::Range<usize>)> {
     let needle = format!("function {name}(");
     let at = text.find(&needle)?;
     let line = text[..at].rfind('\n').map_or(0, |i| i + 1);

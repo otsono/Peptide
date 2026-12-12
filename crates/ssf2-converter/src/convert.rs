@@ -46,6 +46,13 @@ pub struct ConvertOptions {
     /// code makes or plays by name without carrying it (an item it pulls out, a sound it shares).
     /// `None` reads `$PEPTIDE_SSF2_APP`/`$PEPTIDE_SSF2_DATA`, else the input's own folder.
     pub game: Option<PathBuf>,
+    /// The folder the packages beside the input are in (what a fighter borrows from another, a
+    /// costume table). `None` is the input's own folder.
+    pub beside: Option<PathBuf>,
+    /// Package files to search first for what the fighter borrows, and for the costume table
+    /// when there is none beside it: the ones a user picked after a conversion said what it
+    /// could not find.
+    pub packages: Vec<PathBuf>,
     /// Rollback flag: emit each character of a multi-character `.ssf` as its own
     /// project (the pre-Stage-B layout) instead of one unified project.
     pub per_character_projects: bool,
@@ -62,6 +69,8 @@ impl ConvertOptions {
             display_name: None,
             misc_ssf: None,
             game: None,
+            beside: None,
+            packages: Vec::new(),
             per_character_projects: false,
         }
     }
@@ -86,6 +95,17 @@ pub struct ConversionSummary {
     pub log_blocks: Vec<serde_json::Value>,
     /// Tier-1 validation warnings collected across all characters (also logged).
     pub warnings: Vec<String>,
+    /// What the content uses that no package given to the conversion carries.
+    pub missing: Missing,
+}
+
+/// What a conversion looked for in other packages and did not find.
+#[derive(Debug, Clone, Default, serde::Serialize)]
+pub struct Missing {
+    /// no costume table was found (the game keeps it in `misc.ssf`)
+    pub costumes: bool,
+    /// the sounds, projectiles and clips it borrows by name that no package carries
+    pub borrowed: Vec<String>,
 }
 
 /// Convert one `.ssf` into a Fraymakers character package (or a unified
@@ -101,9 +121,11 @@ pub fn run_conversion(opts: ConvertOptions) -> Result<ConversionSummary> {
 
     // what it borrows (shared sounds, shared classes) is looked for beside it, when beside it is
     // the game's own data
-    if let Some(dir) = opts.input.parent() { crate::shared_packages::note_input_dir(dir); }
+    if let Some(dir) = opts.beside.as_deref().or(opts.input.parent()) { crate::shared_packages::note_input_dir(dir); }
     if let Some(game) = &opts.game { crate::shared_packages::note_game(game); }
-    // Read + decompress SSF
+    crate::shared_packages::note_packages(&opts.packages);
+    let name = opts.input.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    crate::progress::step(0.0, &format!("Reading {name}"));
     let ssf_data = fs::read(&opts.input).with_context(|| format!("read {}", opts.input.display()))?;
     log::info!("Loaded {} bytes", ssf_data.len());
     let swf_data = ssf::decompress(&ssf_data)?;
@@ -120,6 +142,7 @@ pub fn run_conversion(opts: ConvertOptions) -> Result<ConversionSummary> {
     let parsed_swf = swf::parse_swf(&parsed_swf_buf)
         .map_err(|e| anyhow::anyhow!("parse SWF: {}", e))?;
 
+    crate::progress::step(0.04, "Reading costumes");
     // ── Palette extraction from misc.ssf ──────────────────────────────────────
     // Explicit --misc-ssf, else misc.ssf next to the input. Extract all costume
     // data in-process to a temp JSON cache, deleted when done.
@@ -137,7 +160,10 @@ pub fn run_conversion(opts: ConvertOptions) -> Result<ConversionSummary> {
         // archives. Without it every costume here is invented, and the default one shows the
         // art's BASE colours, which the source always recolours (mario's cap is green in the
         // raw art and red only through his default costume).
-        let Some(misc_ssf) = costume_source_near(opts.input.parent()?) else {
+        let Some(misc_ssf) = opts.beside.as_deref().or(opts.input.parent()).and_then(costume_source_near)
+            .or_else(|| costume_table_in(opts.packages.clone()))
+            .or_else(|| crate::shared_packages::data_dir().as_deref().and_then(costume_source_near)) else {
+            crate::shared_packages::note_missing(None);
             log::warn!("no costume table found beside the input -- costumes will be invented, and the default one will show the art's base colours");
             return None;
         };
@@ -255,6 +281,8 @@ pub fn run_conversion(opts: ConvertOptions) -> Result<ConversionSummary> {
 
     for (slot_idx, char_name) in char_names.iter().enumerate() {
         log::info!("─── Processing: {} ───", char_name);
+        let n = char_names.len() as f64;
+        let _part = crate::progress::part(0.08 + 0.88 * slot_idx as f64 / n, 0.08 + 0.88 * (slot_idx + 1) as f64 / n);
         let slot = if multi_char_mode {
             Some(MultiCharSlot {
                 project_dir: project_dir.clone(),
@@ -345,6 +373,7 @@ pub fn run_conversion(opts: ConvertOptions) -> Result<ConversionSummary> {
         }
     }
 
+    crate::progress::step(0.96, "Checking the project");
     // Clean up temp costumes file if we created it
     if costumes_is_temp {
         if let Some(ref p) = costumes_path {
@@ -396,6 +425,7 @@ pub fn run_conversion(opts: ConvertOptions) -> Result<ConversionSummary> {
         fraytools_files,
         log_blocks: accumulated_logs,
         warnings: all_warnings,
+        missing: crate::shared_packages::take_missing(),
     })
 }
 
@@ -712,14 +742,21 @@ pub fn costume_source_near(dir: &Path) -> Option<PathBuf> {
         let p = PathBuf::from(p.trim());
         if p.exists() { return Some(p) }
     }
-    let mut files: Vec<PathBuf> = fs::read_dir(dir).ok()?.flatten().map(|e| e.path())
+    let files: Vec<PathBuf> = fs::read_dir(dir).ok()?.flatten().map(|e| e.path())
         .filter(|p| p.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("ssf")))
         .collect();
+    let found = costume_table_in(files)?;
+    let _ = fs::write(&memo, found.display().to_string());
+    Some(found)
+}
+
+/// Which of `files` is the costume table: the archive holding the most costumes.
+pub fn costume_table_in(mut files: Vec<PathBuf>) -> Option<PathBuf> {
     files.sort();
     // the archive holding the most costumes is the table: a fighter with one costume is a fighter
     // with costumes, so no count is too few, and a file with a stray palette of its own is not
     // mistaken for the table that holds everyone's
-    let found = files.into_iter().filter_map(|p| {
+    files.into_iter().filter_map(|p| {
         let raw = fs::read(&p).ok()?;
         let swf_data = ssf::decompress(&raw).ok()?;
         let swf = swf_parser::parse(&swf_data).ok()?;
@@ -728,9 +765,7 @@ pub fn costume_source_near(dir: &Path) -> Option<PathBuf> {
                 .filter(|(k, _)| k.as_str() != "unknown").map(|(_, v)| v.len()).sum::<usize>())
             .sum();
         (n > 0).then_some((n, p))
-    }).max_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1))).map(|(_, p)| p)?;
-    let _ = fs::write(&memo, found.display().to_string());
-    Some(found)
+    }).max_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1))).map(|(_, p)| p)
 }
 
 /// Every fighter gets every team costume the table has. The teams are the ones the table itself
@@ -933,7 +968,27 @@ fn process_character(
         }
         crate::api_mappings::set_source_state_names(states);
     }
+    crate::progress::step(0.0, &format!("{char_name}: reading moves and scripts"));
     let mut char_data = extractor::extract(swf, char_name, &class_anim, &foreign_clips, &own_clips)?;
+    // (kept in SSF2's format: the animations are the timeline's own frame labels, each its own name)
+    if crate::kept::on() {
+        let mut labels: Vec<String> = Vec::new();
+        let root = sprite_parser::find_root_sprite_id(parsed_swf, &swf.symbols, &char_name.to_lowercase());
+        for tag in &parsed_swf.tags {
+            let swf::Tag::DefineSprite(s) = tag else { continue };
+            if Some(s.id) != root { continue; }
+            for t in &s.tags {
+                if let swf::Tag::FrameLabel(l) = t {
+                    let l = l.label.to_str_lossy(encoding_rs::WINDOWS_1252).to_string();
+                    if !labels.contains(&l) { labels.push(l); }
+                }
+            }
+        }
+        let names: Vec<String> = char_data.ssf2_to_fm_anim.keys().cloned().chain(labels.iter().cloned()).collect();
+        char_data.ssf2_to_fm_anim = names.into_iter().map(|n| (n.clone(), n)).collect();
+        char_data.animations = labels.iter().map(|l| (l.clone(), extractor::AnimationInfo { name: l.clone(), frames: 0, speed: 1.0 })).collect();
+        crate::kept::set_root(root); crate::kept::set_order(labels);
+    }
     log::info!("Extracted: {} attacks, {} animations, {} ssf2→fm mappings",
         char_data.attacks.len(), char_data.animations.len(), char_data.ssf2_to_fm_anim.len());
 
@@ -992,7 +1047,8 @@ fn process_character(
         }
     }
     // Per-frame collision box geometry.
-    let sprite_boxes = sprite_parser::parse_sprite_boxes_from_swf(
+    crate::progress::step(0.08, &format!("{char_name}: reading boxes"));
+    let mut sprite_boxes = sprite_parser::parse_sprite_boxes_from_swf(
         parsed_swf, char_name, &char_data.ssf2_to_fm_anim, &xform_map,
     ).unwrap_or_else(|e| {
         log::warn!("sprite_parser failed: {}", e);
@@ -1111,6 +1167,7 @@ fn process_character(
         let mut v: Vec<String> = fighter_part_children.iter().map(|(_, _, c)| c.name.clone()).collect();
         v.sort(); v.dedup(); v
     };
+    crate::progress::step(0.15, &format!("{char_name}: extracting pictures"));
     let mut img_result = image_extractor::extract_images_from_swf_skipping(
         parsed_swf, &char_output_dir, char_name, &char_data.ssf2_to_fm_anim, &xform_map, &fighter_part_names,
     ).unwrap_or_else(|e| {
@@ -1125,12 +1182,46 @@ fn process_character(
     });
     log::info!("Extracted {} sprite images, {} anim image maps",
         img_result.images.len(), img_result.anim_images.len());
+    // (kept in SSF2's format: a label that places no clip of its own shows the one already on its
+    // timeline there, as the package plays it)
+    if crate::kept::on() {
+        let root = sprite_parser::find_root_sprite_id(parsed_swf, &swf.symbols, &char_name.to_lowercase());
+        let mut borrows: Vec<(String, String)> = Vec::new();
+        for tag in &parsed_swf.tags {
+            let swf::Tag::DefineSprite(sprite) = tag else { continue };
+            if Some(sprite.id) != root { continue; }
+            // (the label on, whether its first frame is shown yet, and the label whose clip is on
+            // the timeline, at its depth)
+            let (mut label, mut shown, mut there): (Option<String>, bool, Option<(String, u16)>) = (None, true, None);
+            for t in &sprite.tags {
+                match t {
+                    swf::Tag::FrameLabel(l) => { label = Some(l.label.to_str_lossy(encoding_rs::WINDOWS_1252).to_string()); shown = false; }
+                    swf::Tag::PlaceObject(po) if po.name.as_ref().is_some_and(|n| n.to_str_lossy(encoding_rs::WINDOWS_1252) == "stance")
+                        && matches!(po.action, swf::PlaceObjectAction::Place(_) | swf::PlaceObjectAction::Replace(_)) => {
+                        there = label.clone().map(|l| (l, po.depth));
+                    }
+                    swf::Tag::RemoveObject(r) if there.as_ref().is_some_and(|t| t.1 == r.depth) => there = None,
+                    swf::Tag::ShowFrame if !shown => {
+                        shown = true;
+                        if let (Some(l), Some((owner, _))) = (&label, &there) { if l != owner { borrows.push((l.clone(), owner.clone())); } }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        for (label, owner) in borrows {
+            if sprite_boxes.contains_key(&label) { continue; }
+            if let Some(b) = sprite_boxes.get(&owner).cloned() { sprite_boxes.insert(label.clone(), sprite_parser::AnimationBoxData { fm_name: label.clone(), ..b }); }
+            if let Some(i) = img_result.anim_images.get(&owner).cloned() { img_result.anim_images.insert(label, i); }
+        }
+    }
 
     // Sounds: flat library/audio/*.wav (single) or library/audio/<char>/*.wav (multi).
     let sounds_dir = match multi_char_slot {
         Some(_) => char_output_dir.join(format!("library/audio/{}", char_name)),
         None    => char_output_dir.join("library/audio"),
     };
+    crate::progress::step(0.55, &format!("{char_name}: extracting sounds"));
     let mut sounds = match sound_extractor::extract_all_sounds(parsed_swf, &sounds_dir, char_name) {
         Ok(s) => s,
         Err(e) => { log::warn!("sound_extractor failed: {}", e); vec![] }
@@ -1152,6 +1243,7 @@ fn process_character(
             log::info!("{} of {asked} sounds the character names came from a shared package",
                 extra.len());
             if !want.is_empty() {
+                want.iter().for_each(|w| crate::shared_packages::note_missing(Some(w)));
                 log::warn!("sounds {char_name} asks for that no package carries: {}",
                     want.iter().cloned().collect::<Vec<_>>().join(", "));
             }
@@ -1159,6 +1251,7 @@ fn process_character(
         }
     }
     // Discover projectiles, effects, head sprite.
+    crate::progress::step(0.62, &format!("{char_name}: finding projectiles and effects"));
     let (mut projectiles, mut effects, head_sprite) = image_extractor::discover_projectiles_and_head_from_swf(
         parsed_swf, char_name, char_data.thumbnail.as_deref(),
     ).unwrap_or_else(|e| {
@@ -1279,10 +1372,11 @@ fn process_character(
             .collect();
         if !want.is_empty() {
             let asked = want.len();
-            let extra = image_extractor::pull_shared_projectiles(&mut want, input_path.parent());
+            let extra = image_extractor::pull_shared_projectiles(&mut want, crate::shared_packages::input_dir().as_deref());
             log::info!("{} of {asked} projectile(s) the character spawns came from a shared package",
                 extra.len());
             if !want.is_empty() {
+                want.iter().for_each(|w| crate::shared_packages::note_missing(Some(w)));
                 log::warn!("projectiles {char_name} spawns that no package carries: {}",
                     want.iter().cloned().collect::<Vec<_>>().join(", "));
             }
@@ -1422,9 +1516,10 @@ fn process_character(
                 .filter(|id| !projectiles.iter().any(|q| cid(&q.name) == *id))
                 .collect();
             if !want.is_empty() {
-                let extra = image_extractor::pull_shared_projectiles(&mut want, input_path.parent());
+                let extra = image_extractor::pull_shared_projectiles(&mut want, crate::shared_packages::input_dir().as_deref());
                 if !extra.is_empty() { added = true; projectiles.extend(extra); }
                 if !want.is_empty() {
+                    want.iter().for_each(|w| crate::shared_packages::note_missing(Some(w)));
                     log::warn!("projectile(s) a projectile spawns that no package carries: {}",
                         want.iter().cloned().collect::<Vec<_>>().join(", "));
                 }
@@ -1608,6 +1703,7 @@ fn process_character(
     // `x.blendMode = BlendMode.SCREEN`), written again as that blend draws it
     // (and the projectiles it fires that way, `x = ....fireProjectile("name")`, its own code's or
     // the code of what it borrows: written again once their entities are, below)
+    crate::progress::step(0.75, &format!("{char_name}: writing animations and scripts"));
     let screen_shots: std::collections::BTreeSet<String> = {
         let code: Vec<&str> = char_data.scripts.iter().map(|sc| sc.code.as_str()).chain(lent_code.iter().map(String::as_str)).collect();
         let blended: std::collections::BTreeSet<String> = code.iter()

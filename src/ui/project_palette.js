@@ -1120,10 +1120,10 @@
     const on=n=>$("screen-"+n).classList.contains("active"), d=TRAIL.data, k=APP_MAC?"⌘":"Ctrl+", out=[], add=(group, label, act, key, code)=>out.push({ group, label, act, key:key||"", code:!!code });
     add("Go To", "Home", ()=>screenGo("home"));
     if(d) add("Go To", "Editor", ()=>screenGo("trail"));
-    add("Go To", "Import from SSF2", ()=>screenGo("convert"));
+    add("Go To", "Convert SSF2 → FM", ()=>screenGo("convert"));
     add("Go To", "Stage Preview", ()=>{ screenGo("stage"); if(!STAGE.loaded) ipcSend("@@stage:open"); });
     add("Project", "Open Project…", ()=>homeOpen());
-    NEW_KINDS.forEach(k=>add("Project", "New "+k[1]+"…", ()=>homeNewKind(k[0]))); add("Project", "New SSF2 Project…", ()=>appGuard(()=>ipcSend("@@trail:new-ssf2")));
+    NEW_KINDS.forEach(k=>add("Project", "New "+k[1]+"…", ()=>homeNewKind(k[0]))); SSF2_KINDS.forEach(k=>add("Project", "New SSF2 "+k[1]+"…", ()=>homeNewKind(k[0], "ssf2"))); add("Project", "New SSF2 Project from File…", ()=>appGuard(()=>ipcSend("@@trail:new-ssf2")));
     recentList().filter(x=>!d||x!==d.path).slice(0, 6).forEach(path=>add("Project", "Open "+String(path).split(/[\\/]/).pop().replace(/\.fraytools$/i, ""), ()=>homeRecent(path)));
     if(d){
       add("Project", "Save", ()=>appAct("save"), k+"S"); add("Project", "Export", ()=>appAct("export"), k+"E");
@@ -1280,13 +1280,15 @@
   const NEW_KINDS=[["character","Character","my_fighter"], ["stage","Stage","my_stage"], ["assist","Assist","my_assist"], ["music","Music","my_music"]];
   function homeNew(at){
     const r=at&&at.getBoundingClientRect?at.getBoundingClientRect():null, where=r?{ clientX:r.left, clientY:r.bottom+4 }:{ clientX:window.innerWidth/2-95, clientY:window.innerHeight/3 };
-    // (which game it is for, first: a Fraymakers project starts from the official template of its kind, an SSF2 one from an SSF2 file)
-    appAsk("New Project", "Choose the game the project is for.", [{ label:"Cancel", quiet:true }, { label:"SSF2", act:()=>appGuard(()=>ipcSend("@@trail:new-ssf2")) },
+    // (which game it is for, first: either starts from the official template of its kind, an SSF2 one ported to SSF2's code, or from an SSF2 file)
+    appAsk("New Project", "Choose the game the project is for.", [{ label:"Cancel", quiet:true }, { label:"SSF2", act:()=>setTimeout(()=>ctxOpen(where, [{ title:"New SSF2 Project" }].concat(SSF2_KINDS.map(k=>({ label:k[1]+"…", act:()=>homeNewKind(k[0], "ssf2") })), [{ sep:1 }, { label:"From SSF2 File…", act:()=>appGuard(()=>ipcSend("@@trail:new-ssf2")) }])), 0) },
       { label:"Fraymakers", primary:true, act:()=>setTimeout(()=>ctxOpen(where, [{ title:"New Fraymakers Project" }].concat(NEW_KINDS.map(k=>({ label:k[1]+"…", act:()=>homeNewKind(k[0]) })))), 0) }]);
   }
-  function homeNewKind(kind){
+  // (SSF2 has no assists)
+  const SSF2_KINDS=NEW_KINDS.filter(k=>k[0]!=="assist");
+  function homeNewKind(kind, game){
     const k=NEW_KINDS.find(x=>x[0]===kind)||NEW_KINDS[0];
-    appGuard(()=>appPrompt("New "+k[1], k[2], "Create", name=>{ if(!name.trim()) return; TRAIL.newWait=true; ipcSend("@@trail:new:"+JSON.stringify({ kind:k[0], name:name.trim() })); },
+    appGuard(()=>appPrompt(game==="ssf2"?"New SSF2 "+k[1]:"New "+k[1], k[2], "Create", name=>{ if(!name.trim()) return; TRAIL.newWait=true; ipcSend("@@trail:new:"+JSON.stringify({ kind:k[0], name:name.trim(), native:game||"fraymakers" })); },
       name=>"ID: "+resourceId(name)));
   }
   // the id a new project's name becomes, as new_project::resource_id makes it: lowercase letters, digits and underscores
@@ -1543,7 +1545,7 @@
     const box=$("trail-empty"); if(!box) return; const none=!TRAIL.data; box.classList.toggle("show", none); $("screen-trail").classList.toggle("no-proj", none); { const on=$("screen-trail").classList.contains("active"), acts=$("app-acts"), view=$("trail-view"); if(on&&acts) acts.style.display=none?"none":""; if(view) view.style.display=none?"none":""; } if(!none){ box.innerHTML=""; return; }
     const c=homeCards(), list=(c.recent.length?c.recent:c.found).slice(0, 8);
     box.innerHTML="<div class='inner'><div class='home-mark tv-empty-mark'>"+HOME_ICONS.open+"</div><div class='home-go'><button class='home-pill primary' onclick=\"appGuard(()=>ipcSend('@@trail:open'))\">"+HOME_ICONS.open+"Open Project…</button>"
-      +"<button class='home-pill' onclick=\"screenGo('convert')\">"+HOME_ICONS.bring+"Import from SSF2</button></div>"+(list.length?"<div class='home-head'><h2>Recent</h2></div><div class='home-cards small'>"+list.map(x=>homeCard(x, null)).join("")+"</div>":"")+"</div>"; homeArt(box); homeScenes(box); homeCostumes(box);
+      +"<button class='home-pill' onclick=\"screenGo('convert')\">"+HOME_ICONS.bring+"Convert SSF2 → FM</button></div>"+(list.length?"<div class='home-head'><h2>Recent</h2></div><div class='home-cards small'>"+list.map(x=>homeCard(x, null)).join("")+"</div>":"")+"</div>"; homeArt(box); homeScenes(box); homeCostumes(box);
   }
   // the game's own picture on the editor's stage: on macOS the game shares its frames and the app lays them under the page; on
   // Windows the game's own window lies over the page, and is shown as captured while a menu, a dialog or glass lies over it
@@ -1593,7 +1595,8 @@
     const recents=recentList().filter(p=>!has||p!==TRAIL.data.path).slice(0, 5);
     const openRecent=recents.length?[{ sep:1 }, { title:"Recent Projects" }].concat(recents.map(p=>({ label:String(p).split(/[\\/]/).pop().replace(/\.fraytools$/i, ""), act:()=>appGuard(()=>homeRecent(p)) }))):[];
     return which==="file"?[{ label:"Open Project…", ic:"open", act:()=>appGuard(()=>ipcSend("@@trail:open")) }, { label:"New Project…", ic:"plus", act:()=>homeNew() }].concat(openRecent, [{ sep:1 }, { label:"Save", ic:"save", hint:"Ctrl+S", off:!has, act:()=>appAct("save") }, { label:"Export", ic:"export", hint:"Ctrl+E", off:!has, act:()=>appAct("export") },
-        { label:"Publish", ic:"publish", off:!has, act:()=>appGuard(()=>runPack(TRAIL.data.path)) }, { sep:1 }, { label:"Project Settings…", ic:"project", off:!has, act:()=>projOpen() }, { label:"Validate Project", off:!has, act:()=>projectValidate() }, { label:"Reload", ic:"reload", off:!has, act:()=>appGuard(trailReload) }, { sep:1 }, { label:"Injections…", ic:"inject", act:()=>openInjectionsModal() }, { label:"Settings…", ic:"settings", act:()=>openSetupModal() }, { label:"Show Log", act:()=>ipcSend("@@app:show-log") }, { label:"About Peptide", act:()=>aboutShow(true) }])
+        { label:"Publish", ic:"publish", off:!has, act:()=>appGuard(()=>runPack(TRAIL.data.path)) }, ].concat(has&&TRAIL.data.native==="ssf2"?[{ label:"Convert to Fraymakers", act:()=>appGuard(()=>{ const p=TRAIL.data.path, name=String(p).split(/[\\/]/).pop().replace(/\.fraytools$/i, "");
+          CONV_OPEN={ path:p, name:name, output:String(p).replace(/[\\/][^\\/]+[\\/][^\\/]+$/, "") }; doConvert(false); }) }]:[], [{ sep:1 }, { label:"Project Settings…", ic:"project", off:!has, act:()=>projOpen() }, { label:"Validate Project", off:!has, act:()=>projectValidate() }, { label:"Reload", ic:"reload", off:!has, act:()=>appGuard(trailReload) }, { sep:1 }, { label:"Injections…", ic:"inject", act:()=>openInjectionsModal() }, { label:"Settings…", ic:"settings", act:()=>openSetupModal() }, { label:"Show Log", act:()=>ipcSend("@@app:show-log") }, { label:"About Peptide", act:()=>aboutShow(true) }]))
       :[{ label:"Undo", ic:"undo", hint:"Ctrl+Z", act:back(()=>histKey(false)) }, { label:"Redo", ic:"redo", hint:"Ctrl+Y", act:back(()=>histKey(true)) }];
   }
   function appAct(what){ if(!$("screen-trail").classList.contains("active")||!TRAIL.data) return; trailCodeFlush(); trailSaveAll(what==="export"); }
