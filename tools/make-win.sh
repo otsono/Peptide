@@ -65,6 +65,7 @@ fi
 # ---- runtime asset files (NOT embedded — peptide.exe reads them from disk). Both
 # the app and the converter check a `data/` subfolder next to the .exe first, so
 # stage everything into $OUT/data/.
+rm -rf "$OUT/data"
 mkdir -p "$OUT/data/mappings" "$OUT/data/runtime"
 cp commands.hsx hooks.jsonc match_settings.conf src/peptide_overlay.html "$OUT/data/"
 cp -R src/ui "$OUT/data/ui"
