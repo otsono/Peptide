@@ -12,6 +12,11 @@ license = "Apache-2.0"
 name = "peptide"
 path = "src/main.rs"
 
+[features]
+# the build people download (tools/make-*.sh): the command line keeps only what a person making
+# a mod uses, and the commands Peptide runs itself
+release = []
+
 [dependencies]
 regex = "1"
 # ── Engine harness (bytecode patcher + webview UI) ──

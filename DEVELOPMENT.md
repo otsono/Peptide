@@ -234,6 +234,13 @@ in-process converter + packer). the converter is a **library**
 live in the converter crate behind the `dev-tools` feature (see
 [§5.7](#57-diagnostic-binaries-srcbin)); they're excluded from the default build.
 
+the builds people download (`tools/make-app.sh`, `make-win.sh`, `make-linux.sh`) turn on the
+`release` feature: the command line then answers only what a person making a mod uses (the
+list `peptide help` prints) and the commands the app runs itself (`overlay`, `session`, the
+patcher's `connect`). everything else (the patcher's inspection modes, the `trail-*` and
+`ssf2` dev commands, `fray-api`, `headless`) is in every other build. a command meant for
+modders goes in `RELEASE_COMMANDS` (or `RELEASE_SSF2`) and `CLI_HELP` in `src/main.rs`.
+
 ### 3.3 run the converter (CLI)
 
 conversion is a Peptide subcommand:
