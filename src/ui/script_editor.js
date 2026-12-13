@@ -454,14 +454,14 @@
           HX.probs.filter(x=>hxLineOf(HX.src, x.s)===g.line).forEach(x=>hint.push(x.m));
           const text=HX.src.slice(HX.starts[g.line-1]||0, g.line<HX.starts.length?HX.starts[g.line]-1:HX.src.length).replace(/\/\/.*$/, "");
           const calls=(text.match(/[A-Za-z_][\w.]*(?=\s*\()/g)||[]).filter(c=>!/^(if|for|while|switch|function|return|catch|new|trace)$/.test(c));
-          if(/^Invalid function/i.test(m)&&calls.length) hint.push("the line calls "+calls.map(c=>"`"+c+"()`").join(", ")+": one of them is null, or a name is misspelt");
+          if(/^Invalid function/i.test(m)&&calls.length) hint.push("This line calls "+calls.map(c=>"`"+c+"()`").join(", ")+". One of them is null or misspelt.");
         }
         if(!hint.length){
-          if(/^Invalid function/i.test(m)) hint.push("a call on something that is null: a misspelt function name, or the object before the `.` is null");
-          else if(/^Invalid access to field/i.test(m)) hint.push("a field read on something that is null, or that has no field of that name");
-          else if(/^Unknown variable/i.test(m)) hint.push("nothing in the script makes that name, and the game does not have it");
-          else if(/^Invalid iterator/i.test(m)) hint.push("a `for` loop over something that is not a list or a range");
-          else if(/^Unexpected/i.test(m)) hint.push("the script does not parse there: look for a missing `;`, `)` or `}` just before it");
+          if(/^Invalid function/i.test(m)) hint.push("Something being called here is null. Usually a misspelt name, or the thing before the `.` is null.");
+          else if(/^Invalid access to field/i.test(m)) hint.push("This reads a field from something that's null, or that doesn't have that field.");
+          else if(/^Unknown variable/i.test(m)) hint.push("Nothing in the script defines this name, and the game doesn't have one either.");
+          else if(/^Invalid iterator/i.test(m)) hint.push("This `for` loop is going over something that isn't a list or a range.");
+          else if(/^Unexpected/i.test(m)) hint.push("The script stops making sense here. Check for a missing `;`, `)` or `}` just before it.");
         }
         return { here:g.here, frame:g.frame, line:g.line, message:m, hint:hint.join("; "), count:g.e.count, where:g.where }; }) };
     hxRowsDraw(HX.rows); if(!PEER.pane) hxConsoleAuto(hxErrSig(HX.probs.filter(x=>x.lv==="error").map(x=>x.m+"@"+hxLineOf(HX.src, x.s)), HX.rows.game)); peerSoon();
