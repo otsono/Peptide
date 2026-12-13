@@ -269,10 +269,9 @@ fn fmt_num(n: f64) -> String {
     if n.fract() == 0.0 && n.abs() < 1e15 { format!("{}", n as i64) } else { format!("{n}") }
 }
 
-/// Map a Fraymakers hitbox stat name to the SSF2 `[engine]` public setter that tune
-/// drives, or `None` for a stat with no SSF2 analogue (skipped best-effort). The stored
-/// `[engine]["attackBox"]` is an [engine] (sealed) with public accessors
-/// Damage/[engine]/Power/Direction/[engine]; mutating it persists (re-read each hit).
+/// Map a Fraymakers hitbox stat name to the SSF2 attack-box setter that tune drives, or
+/// `None` for a stat with no SSF2 analogue (skipped best-effort). Mutating the move's stored
+/// first attack box persists (it is re-read each hit).
 fn tune_accessor(fm: &str) -> Option<&'static str> {
     Some(match fm {
         "damage" => "Damage",
@@ -457,7 +456,7 @@ impl DebugTarget for Ssf2Target {
         // hitbox by index; SSF2 addresses by MOVE NAME (its attacks are move-name + per-box
         // data), so on SSF2 the index slot carries a move name. We navigate cur to the
         // player, then mutate stored attack box 0 of that move via the TUNE verb (which
-        // sets the [engine] public setters Damage/[engine]/Direction/Power).
+        // sets the box's damage, knockback, direction and power).
         if let Some(rest) = expr.split_once(".updateHitboxStats(") {
             return self.eval_tune(rest.0, rest.1);
         }
@@ -649,12 +648,12 @@ impl DebugTarget for Ssf2Target {
 
     /// Live add-player: drop the `sandbag` dummy into a RESERVED match slot. spawn reserves
     /// a spare slot (exist=false, null character); this finds it, loads the dummy's stats
-    /// (Stats.getStats, what the Character ctor reads), then the ADDCHAR verb fills the slot
-    /// and constructs the Character live (self-registering into the match). Returns the
+    /// (what a new fighter reads), then the ADDCHAR verb fills the slot
+    /// and constructs the fighter live (self-registering into the match). Returns the
     /// engine reply (ADDCHAR surfaces any engine-side error via the link).
     fn add_character(&mut self) -> Result<String> {
         let ch = "sandbag";
-        // find the first reserved/empty slot (character is null) in [engine]
+        // find the first reserved/empty slot (character is null) in the player settings
         let slot = (0..4).find(|i| {
             let _ = self.op("GC"); let _ = self.op("GET\tcurrentGame"); let _ = self.op("GET\tPlayerSettings"); let _ = self.op(&format!("IDX\t{i}"));
             matches!(self.op("GET\tcharacter").and_then(|_| self.op("READ")),
@@ -826,7 +825,7 @@ impl Ssf2Target {
         // where it was when a property doesn't exist, so `p0.nonexistent` READs back as
         // `[object Character]` — the receiver — and reads exactly like a real value. That
         // silently produced wrong answers repeatedly: an injected slot that reported NaN,
-        // `[engine].currentFrame` echoing `[object [engine]]`, and `info`
+        // an animation's frame echoing the animation object back, and `info`
         // rendering a missing p1 as four `[object Character]` fields.
         //
         // Detect it precisely rather than by guessing at the shape of the reply: READ once
@@ -867,7 +866,7 @@ impl Ssf2Target {
         let obj = obj.trim().trim_start_matches('{').trim_end_matches('}');
         // navigate cur → the target Character (p0/p1/…)
         for op in self.emit_root(player)? { self.op(&op)?; }
-        // apply each stat that maps to an SSF2 [engine] setter
+        // apply each stat that maps to an SSF2 attack-box setter
         let mut applied: Vec<String> = Vec::new();
         let mut skipped: Vec<String> = Vec::new();
         for pair in obj.split(',') {
@@ -949,15 +948,14 @@ impl Ssf2Target {
         for i in 0..count {
             if i > 0 { out.push(';'); }
             let base = format!("match.getCharacter({i})");
-            // SSF2 accessors verified live against the engine Character (which
-            // extends [engine]). The Fraymakers analogue is in
-            // commands.hsx::matchStatus ([engine].id | damage._damage |
-            // animation.currentAnimation). Each read falls back to the same
+            // SSF2 accessors verified live against the engine's fighter. The
+            // Fraymakers analogue is in commands.hsx::matchStatus (content id |
+            // damage | current animation). Each read falls back to the same
             // null-guard sentinel commands.hsx uses on any reflection error.
             let sane = |s: String| if s == "null" || s == "undefined" || s.is_empty() { None } else { Some(s) };
             let id   = self.eval_quiet(&format!("{base}.getLinkageID()")).ok().and_then(sane).unwrap_or_else(|| "?".into());
             let dmg  = self.eval_quiet(&format!("{base}.getDamage()")).ok().and_then(sane).unwrap_or_else(|| "0".into());
-            // The FRAME LABEL is the animation name. `[engine].Name` is the
+            // The FRAME LABEL is the animation name. the current animation's name is the
             // MovieClip symbol ("mario_stand"), which is a Flash symbol name and must never
             // be surfaced as an animation identity (AGENT_CONTEXT: refer to SSF2 animations
             // by xframe/label only). It also disagrees with Fraymakers, which reports the
@@ -977,7 +975,7 @@ impl Ssf2Target {
     /// cross-engine frame comparison actually compares the same thing:
     ///
     /// * **identity** — `currentLabel` is the timeline label ("stand"), which is what
-    ///   Fraymakers reports as `currentAnimation`. `[engine].Name` is the
+    ///   Fraymakers reports as `currentAnimation`. the current animation's name is the
     ///   hitbox-animation name ("mario_stand") and would never match.
     /// * **origin** — SSF2 MovieClip frames are 1-based, Fraymakers' are 0-based.
     /// * **total** — SSF2's `totalFrames` is the length of the character's WHOLE
@@ -1101,8 +1099,8 @@ impl Ssf2Target {
         let n = chars.len().max(1);
         // Reserve one spare slot (capped at SSF2's 4-player max) so `addCharacter` has a
         // pre-allocated slot to fill live — the match's player containers are fixed-size
-        // at [engine], so a slot can't be grown afterward. The spare is marked
-        // exist=false + null character below, so [engine] skips it (no ghost fighter).
+        // once the match starts, so a slot can't be grown afterward. The spare is marked
+        // as not taking part, with no character, below, so the start skips it (no ghost fighter).
         let slots = (n + 1).min(4);
 
         // a match already running is ended first: the engine's own start ignores a new game
@@ -1145,18 +1143,18 @@ impl Ssf2Target {
         }
         if n > 1 { let _ = self.op("MLOAD"); }
 
-        // Mark reserved spare slots [n..slots) as non-participating (exist=false, null
-        // character) so [engine]'s [engine] loop skips them and the match doesn't count
+        // Mark reserved spare slots [n..slots) as non-participating (not taking part, no
+        // character) so the match start skips them and the match doesn't count
         // them as fighters. addCharacter later flips exist=true and fills one.
         for i in n..slots {
             let _ = self.op("GC"); let _ = self.op("GET\tcurrentGame"); let _ = self.op("GET\tPlayerSettings"); let _ = self.op(&format!("IDX\t{i}"));
-            let _ = self.op("SETP\texist\t0"); // character stays null from [engine].init() → [engine] skips it
+            let _ = self.op("SETP\texist\t0"); // the slot's character stays null, so the match start skips it
         }
 
         // Apply the FULL match config on the REAL config objects BEFORE startMatch reads
-        // them. Global rules live on Game.[engine] ([engine], lowercase slots); the
-        // per-player STOCK COUNT lives on each [engine].lives (the source startMatch
-        // inits from — Game.Lives is only a display mirror). Best-effort; never fail the
+        // them. Global rules and the per-player stock count each live
+        // on the game's own config objects (which ones: docs/SSF2_CHARACTER_API.local.md);
+        // the stock count is set where the match start reads it, not on its display copy. Best-effort; never fail the
         // spawn over a single setting. cur stays put across the SETPs.
         let ut = if ms.time > 0 { 1 } else { 0 };
         let team = if ms.team_damage { 1 } else { 0 };

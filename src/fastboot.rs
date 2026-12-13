@@ -159,7 +159,7 @@ mod tests {
     fn stage_arg_drives_the_autostart_stage() {
         // `--stage` has to reach BOTH the bake and the launch: the patcher's custom-stage
         // self-bootstrap keys off the baked name, so a stage that's baked but not launched
-        // (or launched but not baked) leaves [engine] with a null resource.
+        // (or launched but not baked) leaves the stage setup with a null resource.
         let opts = BootOptions::from_cli(&argv(&["--char", "mario", "--stage", "bowserscastlessf2"]));
         assert_eq!(opts.stage_name.as_deref(), Some("bowserscastlessf2"));
         let cmd = command(Engine::Fraymakers, &opts).expect("should autostart");

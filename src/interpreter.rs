@@ -1201,7 +1201,7 @@ pub const UI_FEED_HSX: &str = r#"
 // iconRaw(c) — pull the character's STOCK icon straight out of the ENGINE as PNG hex. Works for
 // ANY character in the match, including ones with no Fraymakers project on disk. The chain is pure
 // reflection over engine objects — ZERO bytecode: the character's DamageCounter
-// (get_fraymakersDamageCounter) -> getStockIconSprites().icons[0] (a pxf SpriteApi — note
+// (get_fraymakersDamageCounter) -> getStockIconSprites().icons[0] (a sprite api object; note
 // getStockIconSprites lives on the API, not the entity, so we go through the DamageCounter exactly
 // as the engine does) -> __sprite__ -> _tileLayers[0].tile (the live texture; _bitmaps tiles are
 // sized-but-textureless) -> h3d.mat.Texture -> capturePixels -> crop -> toPNG -> toHex. (Hex, not

@@ -896,8 +896,8 @@ fn generate_character_stats(data: &CharacterData, char_id: &str) -> String {
         (c_num("aerialSpeedAcceleration"), "")
     };
     // Initial walk/dash speeds: accel_start / accel_start_dash are MULTIPLIERS on
-    // the respective speed cap ([engine]: xSpeed = [engine]*norm_xSpeed, dash
-    // = [engine]*max_xSpeed). Convert the resulting absolute kick, then
+    // the respective speed cap (walk: xSpeed = accel_start*norm_xSpeed, dash
+    // = accel_start_dash*max_xSpeed). Convert the resulting absolute kick, then
     // clamp into a sane [0, cap] band (SSF2 re-clamps to the cap next frame; some
     // dummies carry a degenerate >cap kick value).
     // this engine starts a walk a frame later than the source and moves before it accelerates,
