@@ -91,35 +91,23 @@
     else if(l.type==="IMAGE"){ const c=edPicCorners(s); if(c){ const cx=(c[0][0]+c[2][0])/2, cy=(c[0][1]+c[2][1])/2; patch={ x:Math.round(((s.x||0)-cx)*100)/100, y:Math.round(((s.y||0)-cy)*100)/100 }; } }
     if(!patch) return; edSet("symbols", s.$id, patch); TRAIL.sims={}; trailDraw(); trailVars(); histMark();
   }
-  function projectValidate(){
+  // what is wrong with the project as its files stand (the host's check of its manifest, ids, .meta and entities), with
+  // what this page found reading it. a row with a file opens it, at its line where it has one
+  function projectValidate(quiet){
     const d=TRAIL.data; if(!d) return; const issues=[];
-    (d.problems||[]).forEach(p=>issues.push({ msg:String(p) }));
-    (d.entries||[]).forEach(e=>(e.notes||[]).forEach(n=>issues.push({ msg:(e.move?e.move+": ":"")+n, anim:d.moves&&d.moves[e.move]?e.move:null })));
-    if(d.manifestText){
-      let m=null; try{ m=JSON.parse(d.manifestText); }catch(x){ issues.push({ msg:"manifest.json is not valid JSON" }); }
-      if(m&&Array.isArray(m.content)){
-        const ids=d.scriptIds||{};
-        m.content.forEach(c=>["scriptId","objectStatsId","animationStatsId","hitboxStatsId"].forEach(k=>{ if(c[k]&&!ids[c[k]]) issues.push({ msg:(c.id||"content")+": missing "+k+" ("+c[k]+")" }); }));
-      }
-    }
-    (d.entities||[]).forEach(e=>{
-      const p=e.palette; if(p&&p.collection&&!(d.palettes||[]).some(q=>q.guid===p.collection)) issues.push({ msg:e.file+": missing palette collection "+p.collection });
-    });
-    Object.keys(d.moves||{}).forEach(name=>{
-      const mv=d.moves[name];
-      (mv.layers||[]).forEach(l=>(l.keyframes||[]).forEach(k=>{
-        if(l.type==="IMAGE"&&k.symbol&&k.symbol.imageAsset&&!(d.images||{})[k.symbol.imageAsset]) issues.push({ msg:name+": missing sprite "+k.symbol.imageAsset, anim:name });
-      }));
-    });
-    if(!issues.length){ toast("No issues found"); return; }
-    const box=$("hx-probs"), sum=$("hx-sum");
-    if(box){
-      box.innerHTML='<div class="hx-phead bad">Validate Project<span>'+issues.length+' issue'+(issues.length===1?"":"s")+'</span></div>'
-        +issues.map(it=>'<button class="hx-prob error"'+(it.anim?' onclick="trailPickAnim('+JSON.stringify(it.anim)+')"':'')+'><b>!</b>'+trailEsc(it.msg)+'</button>').join("");
-    }
-    if(sum){ sum.textContent=issues.length+" issue"+(issues.length===1?"":"s"); sum.className="hx-sum bad"; }
-    dkOpen("console");
+    (d.check||[]).forEach(p=>issues.push({ msg:p.file+(p.line?":"+p.line:"")+": "+p.message, level:p.level, file:p.file, line:p.line||0, fix:p.fix||null }));
+    (d.problems||[]).forEach(p=>issues.push({ msg:String(p), level:"warning" }));
+    (d.entries||[]).forEach(e=>(e.notes||[]).forEach(n=>issues.push({ msg:(e.move?e.move+": ":"")+n, level:"warning", anim:d.moves&&d.moves[e.move]?e.move:null })));
+    TRAIL.issues=issues; hxRowsDraw(HX.on?HX.rows:null);
+    if(!issues.length){ if(!quiet) toast("No issues found"); return; }
+    if(!quiet||issues.some(it=>it.level==="error")) dkOpen("console");
   }
+  window.projectIssueOpen=function(i){
+    const it=(TRAIL.issues||[])[i]; if(!it) return;
+    if(it.anim){ trailPickAnim(it.anim); return; }
+    if(/\.entity$/i.test(it.file)){ trailOpenFile(it.file, "entity"); return; }
+    TRAIL.goLine=it.line?{ path:it.file, line:it.line }:null; trailOpenFile(it.file);
+  };
   // a keyframe starts on frame f (0-based): the one it falls in is cut in two there, the new half showing a copy of what the
   // first shows, or nothing when blank. past the lane's end, the lane grows to reach it
   function edKeyInsert(layerId, f, blank){

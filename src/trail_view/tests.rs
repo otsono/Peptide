@@ -54,6 +54,25 @@ fn files_brought_into_the_library_go_by_kind_with_ids_of_their_own() {
 }
 
 #[test]
+fn a_file_put_in_the_library_by_hand_can_be_given_its_meta() {
+    let dir = std::env::temp_dir().join(format!("peptide-meta-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("library/audio")).unwrap();
+    std::fs::write(dir.join("p.fraytools"), "{}").unwrap();
+    std::fs::write(dir.join("library/audio/jump.wav"), b"RIFF").unwrap();
+    std::fs::write(dir.join("library/audio/jump.wav.meta"), r#"{"id":"jump","guid":"g1","export":true}"#).unwrap();
+    std::fs::write(dir.join("library/audio/hop.wav"), b"RIFF").unwrap();
+    let project = dir.join("p.fraytools");
+    assert!(crate::project_check::check(&project).iter().any(|p| p.file == "library/audio/hop.wav" && p.fix.is_some()));
+    library_op(&project, &json!({ "op": "meta", "path": "library/audio/hop.wav" })).unwrap();
+    let meta: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("library/audio/hop.wav.meta")).unwrap()).unwrap();
+    // shaped like its neighbour's, with an id and a guid of its own
+    assert_eq!((meta["id"].as_str(), meta["export"].as_bool()), (Some("hop"), Some(true)));
+    assert!(meta["guid"].as_str().is_some_and(|g| g != "g1"));
+    assert!(library_op(&project, &json!({ "op": "meta", "path": "library/audio/hop.wav" })).is_err());
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn a_sound_in_the_library_comes_with_its_shape_and_length() {
     // a project holding a half-second 1 kHz tone at 22050 Hz, mono
     let dir = std::env::temp_dir().join(format!("peptide-sound-{}", std::process::id()));

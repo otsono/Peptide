@@ -779,7 +779,7 @@
   .hx-prob:hover{background:var(--chip);}
   .hx-prob b{flex:none;min-width:34px;text-align:right;font-weight:var(--w-semibold);font-variant-numeric:tabular-nums;color:var(--muted);}
   .hx-prob.error b{color:var(--err-ink);} .hx-prob.warn b{color:var(--clay);} .hx-prob.game b{color:var(--hx-glob);}
-  .hx-prob.game:not([onclick]){cursor:default;} .hx-prob i{font-style:normal;color:var(--muted);} .hx-prob em{display:block;font-style:normal;color:var(--muted);font-size:var(--fs-label);}
+  .hx-prob.game:not([onclick]){cursor:default;} .hx-prob i{font-style:normal;color:var(--muted);} .hx-prob i.hx-fix{margin-left:6px;padding:1px 7px;border-radius:6px;background:var(--chip);color:var(--code-ink);cursor:pointer;} .hx-prob i.hx-fix:hover{background:var(--accent);color:#fff;} .hx-prob em{display:block;font-style:normal;color:var(--muted);font-size:var(--fs-label);}
   .hx-phead.game{color:var(--hx-glob);border-top:1px solid var(--border);cursor:pointer;position:static;}
   .hx-gut div .game{opacity:1;color:var(--hx-glob);}
   .hx-pop{position:fixed;z-index:80;display:flex;align-items:flex-start;gap:0;border-radius:8px;border:1px solid var(--border);background:var(--surface);box-shadow:var(--shadow-pop);overflow:hidden;font-size:var(--fs-callout);}

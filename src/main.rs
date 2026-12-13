@@ -94,6 +94,7 @@ mod fray_api; // the published scripting api, from the community reference, for 
 mod github; // a project kept on github: signing in, a repository made for it, its changes sent as it is saved
 mod new_project; // a new project from one of the official Fraymakers templates
 mod ssf2_new; // a new project kept in SSF2 code: a template written as an SSF2 package
+mod project_check; // what is wrong with a project before the game finds out: its manifest, ids, .meta and entities
 mod trail_view; // `peptide trail-view` + the GUI's trail viewer: a project's trails, boxes and settings as its files state them
 mod ssf2; // `peptide ssf2` — SSF2 engine model: physics ground-truth + scaling + quickboot
 mod ssf2_link; // host side of the SSF2 runtime link (session/tell/log/send over file-IPC)
@@ -270,6 +271,14 @@ fn main() -> anyhow::Result<()> {
         Some("fray-api") => {
             // `peptide fray-api [out.json]`: the api table the code editor completes from
             if let Err(e) = fray_api::cli(&args[2..]) { eprintln!("fray-api: {e}"); }
+            return Ok(());
+        }
+        Some("check") => {
+            // `peptide check <project.fraytools>`: what is wrong with a project, one problem a line; exits 1 on an error
+            let Some(path) = args.get(2) else { eprintln!("usage: peptide check <project.fraytools>"); std::process::exit(2) };
+            let problems = project_check::check(std::path::Path::new(path));
+            for p in &problems { println!("{}{}: {}: {}", p.file, p.line.map(|l| format!(":{l}")).unwrap_or_default(), p.level, p.message); }
+            if problems.iter().any(|p| p.level == "error") { std::process::exit(1); }
             return Ok(());
         }
         Some("trail-view") => {

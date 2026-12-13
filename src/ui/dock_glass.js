@@ -370,6 +370,8 @@
       { const now=trailNow(); if(!now||!now.name||now.move) trailGoRead(false); }
       if(TRAIL.newWait&&!keep){ TRAIL.newWait=false; screenGo("trail"); }      // (the editor goes on screen once the animation it opens at is read too)
       if(!keep) recAsk(data.path);
+      // (a project the game would not load says why as it opens; a list shown is brought up to date as the files change)
+      if(!keep) TRAIL.issues=null; if((data.check||[]).some(p=>p.level==="error")||TRAIL.issues) projectValidate(true);
       if(TRAIL.liveAfter){ TRAIL.liveAfter=false; trailLive(true, true); }      // (an export: if a game session is running, it plays this animation from the new package)
       else if(how&&how.saved&&TRAIL.liveOn){ TRAIL.retuned=true; trailLiveGo(); }      // (saved while Live: the game reads the project again and plays the move as it now is)
       if(how&&how.saved&&TRAIL.afterSave){ const then=TRAIL.afterSave; TRAIL.afterSave=TRAIL.afterSaveFail=null; then(); }

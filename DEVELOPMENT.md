@@ -114,6 +114,7 @@ peptide/  (repo root, Cargo workspace; the `peptide` binary is the product)
 │   ├── ui.rs / engine_link.rs ratatui TUI + headless TCP runtime + the launcher
 │   ├── manifest.rs            engine-symbol dependency table (doctor preflight)
 │   ├── pack.rs                `peptide pack`: reads a project's library, crates/fra-pack builds the .fra
+│   ├── project_check.rs       `peptide check`: what would stop the game loading a project (manifest ids, `.meta`, entities), by file and line
 │   └── asm.rs / interpreter.rs  opcode helpers + the friendly-command vocabulary
 │
 ├── crates/ssf2-converter/     The SSF2 → Fraymakers converter, as a library crate
@@ -915,6 +916,7 @@ the home screen's corner. playing the project:
   brought in from anywhere, a delete (`trail_view::library_op`). a new or imported file gets a
   `.meta` written as a file of its kind already there has it, with a guid of its own; a rename
   takes the `.meta` along (everything names a file by its guid or id, so nothing else changes);
+  a file put in the library by hand gets the same `.meta` from the project check's Add .meta;
   a delete says how many places use the file and moves it to `.peptide-trash` beside the
   project.
   pictures: one is picked and dragged on the stage like a box (where no box is over it), and
@@ -962,6 +964,8 @@ the home screen's corner. playing the project:
   arrow in the top bar reads files changed elsewhere. the boxes and the inspector's text
   always show the saved files.
   `peptide trail-view <project.fraytools> [out.json]` prints the same data as JSON.
+  Validate Project lists what `project_check` finds, and a project opens or saves with that list
+  shown when the game would not load it. Publish stops on those errors.
 
 the webview glue lives in `src/gui.rs` (see [`docs/PEPTIDE_DESIGN.md`](docs/PEPTIDE_DESIGN.md)
 for the harness internals); there's no separate GUI crate anymore.

@@ -446,7 +446,24 @@
     const say=(n, word)=>n?[n+" "+word+(n>1?"s":"")]:[];
     HX.rows={ doc:hxDocPath().split("/").pop()||"", head:HX.probs.length?say(errs, "error").concat(say(warns, "warning"), say(notes, "note")).join(", "):"no problems found", errs:errs, warns:warns,
       api:HX.apiNote||(HX.asked?"reading the api…":""), list:HX.probs.slice(0, 60).map(x=>({ lv:x.lv, m:x.m, line:hxLineOf(HX.src, x.s), s:x.s, e:x.e })),
-      game:hxGame().slice(0, 40).map(g=>({ here:g.here, frame:g.frame, line:g.line, message:g.e.message, count:g.e.count, where:g.where })) };
+      game:hxGame().slice(0, 40).map(g=>{
+        // what the game said, with what can be told about it here: the check's own findings on that line of the open script, the
+        // calls the line makes (where the game names no function), and what the script language's usual messages mean
+        const m=String(g.e.message||""), hint=[];
+        if(g.here){
+          HX.probs.filter(x=>hxLineOf(HX.src, x.s)===g.line).forEach(x=>hint.push(x.m));
+          const text=HX.src.slice(HX.starts[g.line-1]||0, g.line<HX.starts.length?HX.starts[g.line]-1:HX.src.length).replace(/\/\/.*$/, "");
+          const calls=(text.match(/[A-Za-z_][\w.]*(?=\s*\()/g)||[]).filter(c=>!/^(if|for|while|switch|function|return|catch|new|trace)$/.test(c));
+          if(/^Invalid function/i.test(m)&&calls.length) hint.push("This line calls "+calls.map(c=>"`"+c+"()`").join(", ")+". One of them is null or misspelt.");
+        }
+        if(!hint.length){
+          if(/^Invalid function/i.test(m)) hint.push("Something being called here is null. Usually a misspelt name, or the thing before the `.` is null.");
+          else if(/^Invalid access to field/i.test(m)) hint.push("This reads a field from something that's null, or that doesn't have that field.");
+          else if(/^Unknown variable/i.test(m)) hint.push("Nothing in the script defines this name, and the game doesn't have one either.");
+          else if(/^Invalid iterator/i.test(m)) hint.push("This `for` loop is going over something that isn't a list or a range.");
+          else if(/^Unexpected/i.test(m)) hint.push("The script stops making sense here. Check for a missing `;`, `)` or `}` just before it.");
+        }
+        return { here:g.here, frame:g.frame, line:g.line, message:m, hint:hint.join("; "), count:g.e.count, where:g.where }; }) };
     hxRowsDraw(HX.rows); if(!PEER.pane) hxConsoleAuto(hxErrSig(HX.probs.filter(x=>x.lv==="error").map(x=>x.m+"@"+hxLineOf(HX.src, x.s)), HX.rows.game)); peerSoon();
   }
   // the console stays away until something is wrong: an error (the check's, or the game's) brings it up under the code. closed
@@ -460,14 +477,19 @@
     if(s.hidden.script) dkOpen("console"); else dkUnder("console", "script"); HX.conAuto=true;
   }
   function hxRowsDraw(r){
-    const box=$("hx-probs"), sum=$("hx-sum"); if(!r){ if(box) box.innerHTML=""; if(sum) sum.textContent=""; return; }
+    // (the project's own problems, when Validate Project or opening it found some, head the list whatever script is open)
+    const iss=TRAIL.issues||[], ierr=iss.filter(it=>it.level==="error").length;
+    const proj=iss.length?'<div class="hx-phead'+(ierr?" bad":" soso")+'">Project<span>'+iss.length+'</span></div>'
+      +iss.map((it, i)=>'<button class="hx-prob '+(it.level==="error"?"error":"warn")+'"'+(it.anim||it.file?' onclick="projectIssueOpen('+i+')"':'')+'><b>'+(it.level==="error"?"!":"?")+'</b><span>'+trailEsc(it.msg)+(it.fix?' <i class="hx-fix" onclick="event.stopPropagation(); libOp(TRAIL.issues['+i+'].fix)">Add .meta</i>':'')+'</span></button>').join(""):"";
+    const box=$("hx-probs"), sum=$("hx-sum");
+    if(!r){ if(box) box.innerHTML=proj; if(sum){ sum.textContent=iss.length?iss.length+" issue"+(iss.length===1?"":"s"):""; sum.className="hx-sum"+(ierr?" bad":""); } return; }
     if(sum){ sum.textContent=r.list.length?r.head:"no problems"; sum.className="hx-sum"+(r.errs?" bad":r.warns?" soso":""); }
     if(!box) return;
     let h='<div class="hx-phead'+(r.errs?" bad":r.warns?" soso":"")+'">'+trailEsc(r.doc)+" · "+r.head+'<span>'+trailEsc(/^(api: |reading the api)/.test(r.api)?"":r.api)+'</span></div>'
       +r.list.map(x=>'<button class="hx-prob '+x.lv+'" onclick="hxRowGo('+x.line+','+x.s+','+x.e+')"><b>'+x.line+'</b>'+trailEsc(x.m)+'</button>').join("");
     if(r.game.length) h+='<div class="hx-phead game" title="Game Script Errors" onclick="ipcSend(\'@@trail:errors\')">From the game<span>'+r.game.length+'</span></div>'
-      +r.game.map((g,i)=>'<button class="hx-prob game" '+(g.here?'onclick="hxRowGo('+g.line+')"':g.frame?'onclick="hxRowFrame('+i+')"':'')+'><b>'+(g.here?g.line:"·")+'</b><span>'+trailEsc(g.message)+(g.count>1?' <i>×'+g.count+'</i>':'')+(g.where?'<em>'+trailEsc(g.where)+'</em>':'')+'</span></button>').join("");
-    box.innerHTML=h;
+      +r.game.map((g,i)=>'<button class="hx-prob game" '+(g.here?'onclick="hxRowGo('+g.line+')"':g.frame?'onclick="hxRowFrame('+i+')"':'')+'><b>'+(g.here?g.line:"·")+'</b><span>'+trailEsc(g.message)+(g.count>1?' <i>×'+g.count+'</i>':'')+(g.hint?'<em>'+trailEsc(g.hint)+'</em>':'')+(g.where?'<em>'+trailEsc(g.where)+'</em>':'')+'</span></button>').join("");
+    box.innerHTML=proj+h;
   }
   function hxRowFrame(i){           // (an error the game reported in a frame script: open that script at its line)
     const r=peerOwns("script")?HX.rows:HX.rowsPeer, g=r&&r.game[i]; if(!g||!g.frame) return;
