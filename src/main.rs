@@ -6413,6 +6413,10 @@ fn connect_edit(
         ) {
             eprintln!("inject_animation_guard: skipped ({e})");
         }
+        // "Invalid function null" names nothing; the method the script asked for by name is said instead.
+        if let Err(e) = inject_named_call_error(code, str_add) {
+            eprintln!("inject_named_call_error: skipped ({e})");
+        }
     }
     // Smooth motion is opt-in: off, the patch is byte for byte what it was. An injection can ask
     // for its per-object half alone (injections/native_parts.rs) and do the rest in script.
@@ -10186,6 +10190,81 @@ fn inject_console_display_override(code: &mut Bytecode) -> anyhow::Result<()> {
         "inject_console_display_override: production gate -> false in Tildebugger.log@{log_fn} ({} site); errors now render in the in-game console",
         targets.len()
     );
+    Ok(())
+}
+
+/// A script that calls a method by a name the object does not have stops with that name in the
+/// message: "Invalid function: `getFoo` is null here". Unpatched, the lookup's empty answer is
+/// called anyway and the message says only that the function was null, which names nothing to
+/// look for. The method call is a lookup by name and then a call on what it found; the check goes
+/// between them and leaves every call that finds its method as it was.
+fn inject_named_call_error(code: &mut Bytecode, str_add: usize) -> anyhow::Result<()> {
+    use hlbc::types::{RefEnumConstruct, RefFun, RefGlobal};
+    let fx = require_fn(code, "fcall", Some("hscript.Interp"))?;
+    let fi = function_index_by_findex(code, fx).ok_or_else(|| anyhow::anyhow!("no method call"))?;
+    let (Some(Opcode::Call3 { dst: found, arg2: name, .. }), Some(Opcode::Call4 { arg2: called, .. })) =
+        (code.functions[fi].ops.first().cloned(), code.functions[fi].ops.get(1).cloned())
+        else { anyhow::bail!("the method call is not a lookup and then a call") };
+    if called != found { anyhow::bail!("the method call does not call what it looked up"); }
+    // the error is made the way the interpreter makes its own, so it carries the script, line and
+    // place every other error does: copied from where it reports a name it cannot find
+    let rx = require_fn(code, "resolve", Some("hscript.Interp"))?;
+    let ri = function_index_by_findex(code, rx).ok_or_else(|| anyhow::anyhow!("no name lookup"))?;
+    let made = {
+        let r = &code.functions[ri];
+        let at = r.ops.iter().position(|op| matches!(op, Opcode::MakeEnum { .. }))
+            .ok_or_else(|| anyhow::anyhow!("the name lookup makes no error"))?;
+        let ops = &r.ops[at.saturating_sub(1)..];
+        let end = ops.iter().position(|op| matches!(op, Opcode::Throw { .. })).ok_or_else(|| anyhow::anyhow!("the name lookup throws nothing"))?;
+        let ops = ops[..=end].to_vec();
+        let reg_t = |reg: &Reg| r.regs[reg.0 as usize].0;
+        let (Opcode::New { dst: err }, Opcode::MakeEnum { dst: kind, .. }) = (&ops[0], &ops[1])
+            else { anyhow::bail!("the name lookup's error is not made where expected") };
+        let fields: Vec<(usize, usize, usize)> = ops.iter().filter_map(|op| match op {
+            Opcode::Field { dst, obj, field } => Some((field.0, reg_t(dst), reg_t(obj))),
+            _ => None,
+        }).collect();
+        let cur = ops.iter().find_map(|op| match op { Opcode::GetThis { field, .. } => Some(field.0), _ => None })
+            .ok_or_else(|| anyhow::anyhow!("the name lookup's error reads no position"))?;
+        let ctor = ops.iter().find_map(|op| match op { Opcode::CallN { fun, .. } => Some(fun.0), _ => None })
+            .ok_or_else(|| anyhow::anyhow!("the name lookup's error is not constructed"))?;
+        if fields.len() != 4 { anyhow::bail!("the error's position is not four fields"); }
+        (reg_t(err), reg_t(kind), fields, cur, ctor)
+    };
+    let (err_t, kind_t, fields, cur_f, ctor) = made;
+    let custom = match &code.types[kind_t] {
+        hlbc::types::Type::Enum { constructs, .. } => constructs.iter().position(|c| s(code, c.name) == "ECustom"),
+        _ => None,
+    }.ok_or_else(|| anyhow::anyhow!("the errors have no custom kind"))?;
+    let (head, tail) = (add_string_const(code, "Invalid function: `"), add_string_const(code, "` is null here (a misspelt name, or not on this object)"));
+    let f = &mut code.functions[fi];
+    let mut types = vec![ty::string(), ty::string(), err_t, kind_t, fields[0].2, ty::void()];
+    types.extend(fields.iter().map(|x| x.1));
+    let base = add_regs(f, &types);
+    let (said, part, err, kind, cur, void) = (Reg(base), Reg(base + 1), Reg(base + 2), Reg(base + 3), Reg(base + 4), Reg(base + 5));
+    let pos: Vec<Reg> = (0..fields.len()).map(|k| Reg(base + 6 + k as u32)).collect();
+    let mut ops = vec![
+        Opcode::JNotNull { reg: found, offset: 0 },
+        Opcode::GetGlobal { dst: said, global: RefGlobal(head) },
+        Opcode::Call2 { dst: said, fun: RefFun(str_add), arg0: said, arg1: name },
+        Opcode::GetGlobal { dst: part, global: RefGlobal(tail) },
+        Opcode::Call2 { dst: said, fun: RefFun(str_add), arg0: said, arg1: part },
+        Opcode::New { dst: err },
+        Opcode::MakeEnum { dst: kind, construct: RefEnumConstruct(custom), args: vec![said] },
+    ];
+    for (k, (field, _, _)) in fields.iter().enumerate() {
+        ops.push(Opcode::GetThis { dst: cur, field: hlbc::types::RefField(cur_f) });
+        ops.push(Opcode::NullCheck { reg: cur });
+        ops.push(Opcode::Field { dst: pos[k], obj: cur, field: hlbc::types::RefField(*field) });
+    }
+    let mut args = vec![err, kind];
+    args.extend(pos.iter().copied());
+    ops.push(Opcode::CallN { dst: void, fun: RefFun(ctor), args });
+    ops.push(Opcode::Throw { exc: err });
+    let skip = ops.len() as i32 - 1;
+    if let Opcode::JNotNull { offset, .. } = &mut ops[0] { *offset = skip; }
+    insert_ops_at(f, 1, ops)?;
+    eprintln!("inject_named_call_error: a call to a missing method names the method");
     Ok(())
 }
 
