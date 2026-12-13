@@ -999,6 +999,17 @@ fn natural_key(s: &str) -> (String, u64) {
 }
 
 fn help() {
+    if cfg!(feature = "release") {
+        print!("\
+peptide ssf2 doctor              what Peptide needs from the installed SSF2, checked
+peptide ssf2 session [--char C] [--stage S] [--project P] [--inject ids]
+                                 a match to drive from the terminal (--help for the rest)
+peptide ssf2 tell \"<command>\"    a debugger command to the running session
+peptide ssf2 log [-n N]          the last lines the running session's game printed
+peptide ssf2 send \"<command>\"    a debugger command, waiting for its reply
+");
+        return;
+    }
     print!("\
 peptide ssf2 — SSF2 engine integration (physics model + scaling + quickboot)
 

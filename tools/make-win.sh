@@ -49,9 +49,9 @@ if [ "$MODE" = "xwin" ]; then
   # (clang-cl reads extra flags from CL, as the compiler it stands in for does; cargo-xwin
   # writes the CFLAGS variables itself)
   export CL="-Wno-incompatible-pointer-types${CL:+ $CL}"
-  cargo xwin build --release --target "$TARGET" -p peptide --bin peptide >&2
+  cargo xwin build --release --target "$TARGET" -p peptide --bin peptide --features release >&2
 else
-  cargo build --release --target "$TARGET" -p peptide --bin peptide >&2
+  cargo build --release --target "$TARGET" -p peptide --bin peptide --features release >&2
 fi
 
 echo "==> Staging .exe into $OUT…"
