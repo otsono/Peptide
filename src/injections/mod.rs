@@ -147,6 +147,49 @@ mod tests {
     }
 
     #[test]
+    fn the_registry_offers_the_newest_version_this_peptide_runs() {
+        use sha2::Digest;
+        let _turn = CHOSEN.lock().unwrap_or_else(|e| e.into_inner());
+        let base = std::env::temp_dir().join(format!("peptide-injection-test4-{}", std::process::id()));
+        let manifest = |version: &str| format!(r#"{{ "id": "counter", "version": "{version}", "engines": ["ssf2"], "scripts": ["main.hsx"] }}"#);
+        // the files of each version, kept apart the way the registry keeps them at their own commit
+        let mut files = |dir: &str, version: &str| {
+            injection_in(&base.join(dir).join("counter"), &manifest(version), "");
+            let sum = |name: &str| sha2::Sha256::digest(std::fs::read(base.join(dir).join("counter").join(name)).unwrap())
+                .iter().map(|b| format!("{b:02x}")).collect::<String>();
+            serde_json::json!([{ "path": "injection.jsonc", "sha256": sum("injection.jsonc") }, { "path": "main.hsx", "sha256": sum("main.hsx") }])
+        };
+        let (new, middle, old) = (files("new", "3.0.0"), files("middle", "2.0.0"), files("old", "1.0.0"));
+        let url = |dir: &str| format!("file://{}", base.join(dir).display());
+        let index = serde_json::json!({ "base": "new", "injections": [
+            { "id": "counter", "version": "3.0.0", "description": "newest", "needs_peptide": "999.0.0", "engines": ["ssf2"],
+              "online_safe": true, "files": new, "older": [
+                { "version": "2.0.0", "description": "middle", "needs_peptide": "998.0.0", "files": middle, "base": url("middle") },
+                { "version": "1.0.0", "description": "oldest", "needs_peptide": "0.1.0", "files": old, "base": url("old") } ] },
+            { "id": "unreachable", "version": "1.0.0", "needs_peptide": "999.0.0", "engines": ["ssf2"], "files": new } ] });
+        std::fs::write(base.join("index.json"), index.to_string()).unwrap();
+        std::env::set_var("PEPTIDE_INJECTIONS_INDEX", url("index.json"));
+        std::env::set_var("PEPTIDE_INJECTIONS_DIR", base.join("installed"));
+
+        let listed = fetch_index().unwrap();
+        // the newest this Peptide runs, saying what it is held back from, and the row's own word where the version says nothing
+        let counter = listed.iter().find(|l| l.id == "counter").unwrap();
+        assert_eq!((counter.version.as_str(), counter.description.as_str()), ("1.0.0", "oldest"));
+        assert_eq!(counter.held_back, Some(("3.0.0".into(), "999.0.0".into())));
+        assert!(matches!(counter.online_safe, manifest::OnlineSafe::Yes) && counter.engines == ["ssf2"]);
+        // one it runs no version of is offered as it is, to say what it needs
+        let unreachable = listed.iter().find(|l| l.id == "unreachable").unwrap();
+        assert!(unreachable.held_back.is_none() && too_old_for(&unreachable.needs_peptide).is_some());
+        // installing takes that version's own files, checked against its own checksums
+        assert_eq!(install_listed("counter").unwrap().version, "1.0.0");
+        assert!(install_listed("unreachable").err().is_some_and(|why| why.contains("needs Peptide 999.0.0")));
+
+        std::env::remove_var("PEPTIDE_INJECTIONS_DIR");
+        std::env::remove_var("PEPTIDE_INJECTIONS_INDEX");
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
     fn online_safe_reads_three_ways_and_the_older_field() {
         let of = |text: &str| OnlineSafe::of(&serde_json::from_str(text).unwrap());
         assert_eq!(of(r#"{"online_safe": true}"#), Ok(OnlineSafe::Yes));

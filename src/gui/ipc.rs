@@ -121,6 +121,7 @@ pub(super) fn send_listed_injections(proxy: &EventLoopProxy<Ev>) {
                 "description": l.description, "engines": l.engines, "online_safe": l.online_safe.json(),
                 "needs_newer": crate::injections::too_old_for(&l.needs_peptide).unwrap_or_default(),
                 "needs_peptide": l.needs_peptide, "adds": l.adds, "files": l.file_names(),
+                "newest": l.held_back.as_ref().map(|h| &h.0), "newest_needs": l.held_back.as_ref().map(|h| &h.1),
             })).collect(), String::new()),
             Err(why) => (Vec::new(), why),
         };
