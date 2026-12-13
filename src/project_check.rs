@@ -16,6 +16,9 @@ pub struct Problem {
     pub file: String,
     pub line: Option<usize>,
     pub message: String,
+    /// the library change that fixes it, where one does (as the editor's library takes it)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fix: Option<Value>,
 }
 
 /// a file of the library the manifest can name: by its `.meta` id, or an entity by its own id
@@ -25,8 +28,8 @@ struct Named { id: String, file: String, ext: String }
 pub fn check(fraytools: &Path) -> Vec<Problem> {
     let dir = fraytools.parent().unwrap_or(Path::new("."));
     let rel = |p: &Path| p.strip_prefix(dir).unwrap_or(p).display().to_string().replace('\\', "/");
-    let mut out = Vec::new();
-    let mut say = |level, file: String, line, message: String| out.push(Problem { level, file, line, message });
+    let out = std::cell::RefCell::new(Vec::new());
+    let mut say = |level, file: String, line, message: String| out.borrow_mut().push(Problem { level, file, line, message, fix: None });
 
     if let Err((line, e)) = read_json(fraytools) {
         say("error", rel(fraytools), line, format!("{e}, so FrayTools can't open it."));
@@ -34,7 +37,7 @@ pub fn check(fraytools: &Path) -> Vec<Problem> {
     let lib = dir.join("library");
     if !lib.is_dir() {
         say("error", rel(fraytools), None, "There's no library folder next to this, so the project is empty.".into());
-        return out;
+        return out.into_inner();
     }
 
     // every file, and the id and guid it goes by: an entity or a palette file states them inside itself, anything else in its .meta
@@ -50,7 +53,8 @@ pub fn check(fraytools: &Path) -> Vec<Problem> {
         if is_meta == own(&asset) {
             if is_meta { continue; }
             if !PathBuf::from(format!("{}.meta", file.display())).exists() {
-                say("warning", rel(file), None, "No .meta next to this, so FrayTools and the game won't see it. Adding it through FrayTools makes one.".into());
+                say("warning", rel(file), None, "No .meta next to this, so the game won't see it.".into());
+                if let Some(p) = out.borrow_mut().last_mut() { p.fix = Some(serde_json::json!({ "op": "meta", "path": rel(file) })); }
             }
             continue;
         }
@@ -126,12 +130,12 @@ pub fn check(fraytools: &Path) -> Vec<Problem> {
         Err((line, e)) => {
             let why = if manifest.exists() { format!("{e}, so nothing in the project loads.") } else { "No manifest.json, so there's nothing for the game to load.".into() };
             say("error", rel(&manifest), line, why);
-            return out;
+            return out.into_inner();
         }
     };
     let Some(content) = m["content"].as_array() else {
         say("error", rel(&manifest), None, "No \"content\" list, so nothing gets loaded.".into());
-        return out;
+        return out.into_inner();
     };
     let mf = rel(&manifest);
     let content_ids: Vec<String> = content.iter().filter_map(|c| c["id"].as_str().map(str::to_string)).collect();
@@ -185,7 +189,7 @@ pub fn check(fraytools: &Path) -> Vec<Problem> {
             _ => { seen.insert(&n.id, &n.file); }
         }
     }
-    out
+    out.into_inner()
 }
 
 /// the animation names a content's `metadata.ui` gives (keys starting `animation`), checked
