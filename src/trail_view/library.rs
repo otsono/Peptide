@@ -167,7 +167,8 @@ fn unique_id(base: &str, path: &Path, ids: &std::collections::HashSet<String>) -
 }
 
 /// one change to the library's files: `{ op: "new", path }` (a script, or with `folder: true` a
-/// folder), `{ op: "rename", from, to }`, `{ op: "delete", path }`, `{ op: "import", into, files, grid? }`
+/// folder), `{ op: "rename", from, to }`, `{ op: "delete", path }`, `{ op: "meta", path }` (a file already in the library
+/// given the `.meta` an import would give it), `{ op: "import", into, files, grid? }`
 /// (files from anywhere, copied in; a picture with `grid: { cols, rows, frames? }` comes in cut into its cells),
 /// `{ op: "undo", stamp }` (a change kept in the trash taken back). every file a change writes is prepared before any is
 /// written, and what it replaces is kept in the trash so the change can be undone. says what it did.
@@ -198,6 +199,14 @@ fn plan_op(dir: &Path, op: &Value, plan: &mut Plan) -> Result<(String, String), 
             plan.write(&path, Vec::new());
             plan.write_json(meta_of(&path), &meta_for(&lib, &path, &plain_id(&path)))?;
             Ok((format!("made {name}"), format!("New {name}")))
+        }
+        "meta" => {
+            let path = library_path(dir, op["path"].as_str().ok_or("which file needs a .meta?")?)?;
+            if !path.is_file() { return Err("that file is not there any more".into()); }
+            if meta_of(&path).exists() { return Err(format!("{} already has a .meta", name_of(&path))); }
+            let id = unique_id(&plain_id(&path), &path, &library_ids(&lib).0);
+            plan.write_json(meta_of(&path), &meta_for(&lib, &path, &id))?;
+            Ok((format!("gave {} a .meta", name_of(&path)), format!("Add .meta to {}", name_of(&path))))
         }
         "rename" => {
             let from = library_path(dir, op["from"].as_str().ok_or("a rename needs what to rename")?)?;
