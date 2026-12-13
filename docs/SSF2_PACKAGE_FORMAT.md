@@ -15,7 +15,7 @@ don't guess. the patched engine reports a failing package by file and line, with
 where peptide knows one:
 
 ```
-SCRIPTERR: [engine].as:409 <ctor>: TypeError: Error #1034
+SCRIPTERR: <the game's stage setup>: TypeError: Error #1034
       a boundary is a CLIP, not a shape. wrap deathBoundary/camBoundary in their own sprites
 ```
 

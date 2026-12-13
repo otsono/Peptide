@@ -65,6 +65,44 @@ pub const ENGINE_SYMBOL_NEEDLES: &[&str] = &[
     "currentMatch",
 ];
 
+/// whether `needle` is in `text` as a whole name (not inside a longer identifier)
+pub fn contains_word(text: &str, needle: &str) -> bool {
+    let ident = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '$';
+    text.match_indices(needle).any(|(at, _)| {
+        !text[..at].chars().next_back().is_some_and(ident) && !text[at + needle.len()..].chars().next().is_some_and(ident)
+    })
+}
+
+/// The engine classes the patcher itself resolves by qualified name (its `"pxf.…"` /
+/// `"fraymakers.…"` string literals), read from the patcher source at test time so no new
+/// name is written down here. Only compound names (two capitalised humps) that the engine's
+/// script scope does not already expose (`runtime/engine.names`) count: `Character` or
+/// `Match` are the scripting api, `MatchController` is not.
+pub fn patcher_class_names() -> Vec<String> {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).map(|p| p.to_path_buf()).unwrap_or_default();
+    let public: Vec<String> = std::fs::read_to_string(root.join("crates/ssf2-converter/runtime/engine.names"))
+        .unwrap_or_default().lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).map(String::from).collect();
+    // classes the published scripting api hands to scripts too (or, `ControlsObject`, that
+    // SSF2's content api names the same), so naming them is naming the api
+    let public: Vec<String> = public.into_iter()
+        .chain(["ParallaxMode", "DisplayObject", "ContainerApi", "ControlsObject"].map(String::from)).collect();
+    let mut names: Vec<String> = Vec::new();
+    for file in ["src/main.rs", "src/manifest.rs"] {
+        let body = std::fs::read_to_string(root.join(file)).unwrap_or_default();
+        for lit in body.split('"').skip(1).step_by(2) {
+            if !(lit.starts_with("pxf.") || lit.starts_with("fraymakers.")) || lit.contains(char::is_whitespace) { continue; }
+            let class = lit.rsplit('.').next().unwrap_or("").trim_start_matches('$');
+            let humps = class.chars().filter(char::is_ascii_uppercase).count();
+            let compound = class.chars().next().is_some_and(|c| c.is_ascii_uppercase())
+                && class.chars().nth(1).is_some_and(|c| c.is_ascii_lowercase()) && humps >= 2;
+            if compound && !public.iter().any(|p| p == class) && !names.iter().any(|n| n == class) {
+                names.push(class.to_string());
+            }
+        }
+    }
+    names
+}
+
 /// Directory holding the `.ssf` corpus (see module docs for resolution order).
 pub fn ssfs_dir() -> PathBuf {
     if let Ok(dir) = std::env::var("SSF2_SSFS_DIR") {

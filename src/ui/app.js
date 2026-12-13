@@ -734,7 +734,7 @@
     if(!l.parallax) return {x:1,y:1};
     const p=STAGE.params;
     if(!p || !p.view_w) return {x:(l.rate==null?0.5:l.rate), y:(l.rate==null?0.5:l.rate)};
-    // SSF2's [engine] auto-derives this from the layer size vs the engine view; Fraymakers has no
+    // SSF2's camera auto-derives this from the layer size vs the engine view; Fraymakers has no
     // auto-pan but inherits the same value (the converter wrote it via this formula), so both
     // engines yield the same rate — the switch confirms the conversion is 1:1.
     const d=p.divisor||2, w=l.w||1, h=l.h||1;

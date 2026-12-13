@@ -2810,7 +2810,7 @@ points here).
    `getCharacters()` 2/2/2/3/4, zero crashes, `p3.getStateName()` drivable. `spawn --versus a,b` forces
    versus mode for a 1-2 player roster (wire byte `S`). SSF2 input injection is live too:
    `hold`/`release`/`seq` drive the controlled player via a per-frame applicator injected into
-   `Controller.[engine]` (host control masks translated to SSF2's control-bit layout),
+   the game's per-frame control read (host control masks translated to SSF2's control-bit layout),
    verified live (`hold right` walks: XSpeed 0 -> 4 -> 0 on release; `seq jump:…` leaves the
    ground). still open: they don't yet take hits in a verified way. prerequisite for #6. (impl note:
    extras are built as UNROLLED straight-line blocks -- emitting the
@@ -2818,12 +2818,10 @@ points here).
    extras is its own guarded block.)
 3. **`addCharacter`** -- drop one more fighter into the LIVE match on the fly, **working on both
    engines**. Fraymakers (`addCharacter`, aliases `addchar`/`add`, wire `n`) re-arms the per-frame
-   deferred-spawn. SSF2 does a real live add: its per-match player containers are fixed-size at
-   `[engine].[engine]`, so `spawn` reserves one spare slot (exist=false, null character, capped at
-   4) and `addCharacter` fills it -- set the slot's [engine], [engine] the stats, then
-   construct the Character directly (its ctor self-registers via `[engine]`/`addCharacter`),
-   bracketed by de/[engine] like [engine], skipping [engine]'s start-game-only
-   [engine]. verified live: `addCharacter` on a 1-char match adds a real drivable `sandbag`
+   deferred-spawn. SSF2 does a real live add: its per-match player containers are fixed-size when
+   the match starts, so `spawn` reserves one spare slot (no character, capped at 4) and
+   `addCharacter` fills it the way the game adds a player at the start of a match, minus the
+   start-of-match-only steps. verified live: `addCharacter` on a 1-char match adds a real drivable `sandbag`
    (count 1->2, walks under input, match stable). note: the added fighter can bind to a different
    `pN` slot than expected. open on FM: the deferred add hasn't been re-verified against a
    versus-mode match for slots past the initial roster.
@@ -2840,10 +2838,8 @@ points here).
    move's hitbox stats into the running match with no relaunch, **working on both engines**.
    Fraymakers addresses a hitbox by INDEX (`tune p0 0 damage=15 baseKnockback=50 angle=45`) via the
    engine's `updateHitboxStats`. SSF2 addresses by MOVE NAME (its attacks are move-name keyed):
-   `tune p0 a damage=15 angle=45` mutates the `a` move's stored `[engine]["attackBox"]` (an
-   [engine] with public setters) via the TUNE verb -- `[engine]()` (protected getter,
-   reused QName) -> `[engine](move)` -> the box -> set Damage/[engine]/Power/Direction, read back
-   as confirmation. mutating the stored box persists (it's re-imported each hit). move keys are the
+   `tune p0 a damage=15 angle=45` mutates the `a` move's stored first attack box via the TUNE verb
+   (damage, knockback, power and direction set, then read back as confirmation). mutating the stored box persists (it's re-imported each hit). move keys are the
    raw SSF2 attack names (`a`, `a_forward_tilt`, `special`, …). verified live: `tune p0 a damage=77`
    -> box0 Damage=77; `tune p0 a_forward_tilt damage=33 angle=200` -> Damage=33, Direction=200.
    still open: the UI surface, tweaking move *code* (not just stats) on the fly, persisting tweaks

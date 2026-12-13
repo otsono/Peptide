@@ -251,10 +251,12 @@ fn no_engine_internals_in_tracked_docs() {
             Err(_) => continue, // doc may not exist in every checkout
         };
 
-        for needle in common::ENGINE_SYMBOL_NEEDLES {
-            if !body.contains(needle) { continue; }
+        let derived = common::patcher_class_names();
+        let needles = common::ENGINE_SYMBOL_NEEDLES.iter().copied().chain(derived.iter().map(String::as_str));
+        for needle in needles {
+            if !common::contains_word(&body, needle) { continue; }
             let hits: Vec<(usize, &str)> = body.lines().enumerate()
-                .filter(|(_, l)| l.contains(needle))
+                .filter(|(_, l)| common::contains_word(l, needle))
                 .map(|(n, l)| (n + 1, l))
                 .collect();
             let mut msg = format!(

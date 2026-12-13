@@ -288,7 +288,7 @@ pub struct CharStats {
 /// Each value combines:
 ///   - flat-scalar physics fields (gravity, xSpeed, ySpeed, friction, …)
 ///   - a nested `attackBoxes` object with the projectile's hitboxes
-/// Hitbox shape mirrors `[engine].hitboxes` so it can share the
+/// Hitbox shape mirrors the game's own per-attack hitbox list so it can share the
 /// `hitbox_stats.jsonc` SSF2→FM field-name canon.
 /// The key a declared box carries its index under (`attackBox` 0, `attackBox2` 1, …), so its stats
 /// land on the box the entity draws under that name.
