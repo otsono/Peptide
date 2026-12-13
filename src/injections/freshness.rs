@@ -38,7 +38,7 @@ const PART_SOURCES: &[(&str, &[&str])] = &[
     (native_parts::DRAW_OBJECTS_BETWEEN_TICKS, &["inject_smooth_motion"]),
     (native_parts::FPS_LIMITER_FIX, &["inject_fps_limiter_fix"]),
     (native_parts::ENGINE_SLOWDOWN_FIXES, &["inject_engine_slowdown_fixes"]),
-    (native_parts::MORE_HSCRIPT_ERRORS, &["inject_logging_override", "inject_console_display_override"]),
+    (native_parts::MORE_HSCRIPT_ERRORS, &["inject_logging_override", "inject_console_display_override", "inject_console_batched_layout", "inject_named_call_error"]),
 ];
 
 fn repo() -> PathBuf {
