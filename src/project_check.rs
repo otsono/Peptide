@@ -29,11 +29,11 @@ pub fn check(fraytools: &Path) -> Vec<Problem> {
     let mut say = |level, file: String, line, message: String| out.push(Problem { level, file, line, message });
 
     if let Err((line, e)) = read_json(fraytools) {
-        say("error", rel(fraytools), line, format!("FrayTools cannot open it: {e}"));
+        say("error", rel(fraytools), line, format!("{e}, so FrayTools can't open it."));
     }
     let lib = dir.join("library");
     if !lib.is_dir() {
-        say("error", rel(fraytools), None, "there is no library folder next to it, so the project has no content".into());
+        say("error", rel(fraytools), None, "There's no library folder next to this, so the project is empty.".into());
         return out;
     }
 
@@ -50,19 +50,19 @@ pub fn check(fraytools: &Path) -> Vec<Problem> {
         if is_meta == own(&asset) {
             if is_meta { continue; }
             if !PathBuf::from(format!("{}.meta", file.display())).exists() {
-                say("warning", rel(file), None, "it has no .meta next to it, so FrayTools and the game do not see it (FrayTools makes one when the file is added through it)".into());
+                say("warning", rel(file), None, "No .meta next to this, so FrayTools and the game won't see it. Adding it through FrayTools makes one.".into());
             }
             continue;
         }
         if is_meta && !asset.exists() {
-            say("warning", rel(file), None, format!("{} is gone, so this .meta describes nothing", file_name(&asset)));
+            say("warning", rel(file), None, format!("{} is gone, so this .meta can go too.", file_name(&asset)));
             continue;
         }
         let v = match read_json(file) {
             Ok(v) => v,
             Err((line, e)) => {
-                let what = if is_meta { format!("FrayTools and the game cannot read {}", file_name(&asset)) } else { "the game cannot load it".into() };
-                say("error", rel(file), line, format!("it is not valid JSON ({e}), so {what}"));
+                let what = if is_meta { format!("{} won't show up", file_name(&asset)) } else { "this won't load".into() };
+                say("error", rel(file), line, format!("{e}, so {what}."));
                 continue
             }
         };
@@ -74,14 +74,14 @@ pub fn check(fraytools: &Path) -> Vec<Problem> {
                 guids.entry(g.to_string()).or_default().push(rel(&asset));
                 if ext_of(&asset) == "palettes" { palettes.push(g.to_string()); }
             }
-            None if !asset.is_dir() => say("warning", rel(file), None, format!("it has no guid, so nothing can refer to {}", file_name(&asset))),
+            None if !asset.is_dir() => say("warning", rel(file), None, format!("No guid, so nothing can use {}.", file_name(&asset))),
             None => {}
         }
         if ext_of(&asset) == "entity" { entities.push((asset, v)); }
     }
-    for (guid, holders) in &guids {
+    for holders in guids.values() {
         if holders.len() > 1 {
-            say("warning", holders[1].clone(), None, format!("it has the same guid as {} ({guid}): give one of them a new guid", holders[0]));
+            say("warning", holders[1].clone(), None, format!("Same guid as {}. Give one of them a new one.", short(&holders[0])));
         }
     }
 
@@ -93,7 +93,7 @@ pub fn check(fraytools: &Path) -> Vec<Problem> {
         if let Some(id) = e["id"].as_str() { animations.insert(id.to_string(), names); }
         if let Some(c) = e["paletteMap"]["paletteCollection"].as_str() {
             if !palettes.iter().any(|g| g == c) {
-                say("warning", rel(entity), line_of(&std::fs::read_to_string(entity).unwrap_or_default(), c), format!("its palette collection {c} is not the guid of any .palettes file in the library"));
+                say("warning", rel(entity), line_of(&std::fs::read_to_string(entity).unwrap_or_default(), c), format!("Uses palette collection {c}, but no .palettes file has that guid."));
             }
         }
         // which animation a symbol shows in: animation -> layers -> keyframes -> symbol
@@ -109,7 +109,7 @@ pub fn check(fraytools: &Path) -> Vec<Problem> {
                     if let Some(a) = asset.filter(|a| !pictures.iter().any(|g| g == a)) {
                         if !told.contains(&(aname.to_string(), a.to_string())) {
                             told.push((aname.to_string(), a.to_string()));
-                            say("warning", rel(entity), None, format!("animation {aname}, layer {}, frame {frame}: it shows the picture {a}, and no picture in the library has that guid", layer["name"].as_str().unwrap_or("?")));
+                            say("warning", rel(entity), None, format!("{aname}, frame {frame} ({}): uses picture {a}, which isn't in the library.", layer["name"].as_str().unwrap_or("?")));
                         }
                     }
                     frame += key["length"].as_u64().unwrap_or(1) as usize;
@@ -124,24 +124,24 @@ pub fn check(fraytools: &Path) -> Vec<Problem> {
     let m = match read_json(&manifest) {
         Ok(v) => v,
         Err((line, e)) => {
-            let why = if manifest.exists() { format!("it is not valid JSON ({e}), so the game loads none of the project") } else { "there is no manifest, so the game loads none of the project".into() };
+            let why = if manifest.exists() { format!("{e}, so nothing in the project loads.") } else { "No manifest.json, so there's nothing for the game to load.".into() };
             say("error", rel(&manifest), line, why);
             return out;
         }
     };
     let Some(content) = m["content"].as_array() else {
-        say("error", rel(&manifest), None, "it has no \"content\" list, so the project declares nothing for the game to load".into());
+        say("error", rel(&manifest), None, "No \"content\" list, so nothing gets loaded.".into());
         return out;
     };
     let mf = rel(&manifest);
     let content_ids: Vec<String> = content.iter().filter_map(|c| c["id"].as_str().map(str::to_string)).collect();
     for (i, c) in content.iter().enumerate() {
         let Some(id) = c["id"].as_str() else {
-            say("error", mf.clone(), None, format!("content entry {} has no id, so the game cannot load it", i + 1));
+            say("error", mf.clone(), None, format!("Entry {} has no id, so the game skips it.", i + 1));
             continue;
         };
         if content_ids.iter().filter(|x| *x == id).count() > 1 && content_ids.iter().position(|x| x == id) != Some(i) {
-            say("error", mf.clone(), line_of(&text, &format!("\"{id}\"")), format!("two content entries have the id {id}: the game keeps one of them"));
+            say("error", mf.clone(), line_of(&text, &format!("\"{id}\"")), format!("Two entries are both called {id}. Only one of them will load."));
         }
         for (key, value) in c.as_object().into_iter().flatten() {
             let Some(wanted) = value.as_str() else { continue };
@@ -150,29 +150,29 @@ pub fn check(fraytools: &Path) -> Vec<Problem> {
             let kind = expected_kind(key);
             if let Some(n) = named.iter().find(|n| n.id == wanted) {
                 if let Some((ext, what)) = kind {
-                    if n.ext != ext { say("error", mf.clone(), line, format!("{id}: {key} \"{wanted}\" is {}, which is not {what}", n.file)); }
+                    if n.ext != ext { say("error", mf.clone(), line, format!("{id}'s {key} points at {}, but it needs {what}.", short(&n.file))); }
                 }
                 continue;
             }
             if content_ids.iter().any(|x| x == wanted) { continue; }
             let pool: Vec<&str> = named.iter().filter(|n| kind.is_none_or(|(ext, _)| n.ext == ext)).map(|n| n.id.as_str())
                 .chain(content_ids.iter().map(String::as_str).filter(|_| kind.is_none())).collect();
-            let what = kind.map_or("any file or content entry", |(_, what)| what);
+            let what = kind.map_or("anything in the project", |(_, what)| what);
             let hint = closest(wanted, &pool).map(|near| {
-                let at = named.iter().find(|n| n.id == near).map(|n| format!(" ({})", n.file)).unwrap_or_default();
+                let at = named.iter().find(|n| n.id == near).map(|n| format!(" ({})", short(&n.file))).unwrap_or_default();
                 format!(" Did you mean \"{near}\"{at}?")
             }).unwrap_or_default();
-            say(if kind.is_some() { "error" } else { "warning" }, mf.clone(), line, format!("{id}: {key} \"{wanted}\" is not the id of {what} in the library, so the game cannot load {id}.{hint}"));
+            say(if kind.is_some() { "error" } else { "warning" }, mf.clone(), line, format!("{id}'s {key} \"{wanted}\" doesn't match {what}.{hint}"));
         }
         // the menus and the hud show animations of the entity the content's ui names
         if let Some(ui) = c["metadata"]["ui"].as_object() {
-            ui_animations(&Value::Object(ui.clone()), None, "metadata.ui", id, &animations, &text, &mf, &mut say);
+            ui_animations(&Value::Object(ui.clone()), None, "metadata.ui", &animations, &text, &mf, &mut say);
         }
         for track in c["music"].as_array().into_iter().flatten() {
             let Some(cid) = track["contentId"].as_str() else { continue };
             let own = track["namespace"].as_str().is_none_or(|n| n == "local");
             if own && !named.iter().any(|n| n.id == cid) {
-                say("warning", mf.clone(), line_of_pair(&text, "contentId", cid), format!("{id}: the music \"{cid}\" is not the id of any file in the library"));
+                say("warning", mf.clone(), line_of_pair(&text, "contentId", cid), format!("Can't find the music \"{cid}\" in the library."));
             }
         }
     }
@@ -181,7 +181,7 @@ pub fn check(fraytools: &Path) -> Vec<Problem> {
     let mut seen: BTreeMap<&str, &str> = BTreeMap::new();
     for n in &named {
         match seen.get(n.id.as_str()) {
-            Some(first) if *first != n.file => say("warning", n.file.clone(), None, format!("it has the same id as {first} ({}): the game finds only one of them", n.id)),
+            Some(first) if *first != n.file => say("warning", n.file.clone(), None, format!("Same id as {} ({}). The game will only find one of them.", short(first), n.id)),
             _ => { seen.insert(&n.id, &n.file); }
         }
     }
@@ -191,7 +191,7 @@ pub fn check(fraytools: &Path) -> Vec<Problem> {
 /// the animation names a content's `metadata.ui` gives (keys starting `animation`), checked
 /// against the entity its `entityId` names, at whatever depth that is given
 #[allow(clippy::too_many_arguments)]
-fn ui_animations(v: &Value, entity: Option<&str>, at: &str, content: &str, animations: &BTreeMap<String, Vec<String>>, text: &str, mf: &str,
+fn ui_animations(v: &Value, entity: Option<&str>, at: &str, animations: &BTreeMap<String, Vec<String>>, text: &str, mf: &str,
                  say: &mut impl FnMut(&'static str, String, Option<usize>, String)) {
     let Some(map) = v.as_object() else { return };
     let entity = map.get("entityId").and_then(Value::as_str).or(entity);
@@ -199,7 +199,7 @@ fn ui_animations(v: &Value, entity: Option<&str>, at: &str, content: &str, anima
         if !animations.contains_key(e) {
             let pool: Vec<&str> = animations.keys().map(String::as_str).collect();
             let hint = closest(e, &pool).map(|n| format!(" Did you mean \"{n}\"?")).unwrap_or_default();
-            say("warning", mf.to_string(), line_of_pair(text, "entityId", e), format!("{content}: {at}.entityId \"{e}\" is not the id of any entity in the library.{hint}"));
+            say("warning", mf.to_string(), line_of_pair(text, "entityId", e), format!("{at}.entityId \"{e}\" doesn't match any entity.{hint}"));
         }
     }
     for (key, value) in map {
@@ -209,26 +209,37 @@ fn ui_animations(v: &Value, entity: Option<&str>, at: &str, content: &str, anima
                 if !names.iter().any(|n| n == name) {
                     let pool: Vec<&str> = names.iter().map(String::as_str).collect();
                     let hint = closest(name, &pool).map(|n| format!(" Did you mean \"{n}\"?")).unwrap_or_default();
-                    say("warning", mf.to_string(), line_of_pair(text, key, name), format!("{content}: {here} \"{name}\" is not an animation of the entity {e}.{hint}"));
+                    say("warning", mf.to_string(), line_of_pair(text, key, name), format!("{here} \"{name}\" isn't an animation on {e}.{hint}"));
                 }
             }
         }
-        if value.is_object() { ui_animations(value, entity, &here, content, animations, text, mf, say); }
+        if value.is_object() { ui_animations(value, entity, &here, animations, text, mf, say); }
     }
 }
 
 /// what a manifest field must name, where the format says: the file's extension and how to say it
 fn expected_kind(key: &str) -> Option<(&'static str, &'static str)> {
-    if key == "scriptId" || key.ends_with("StatsId") { Some(("hx", "a script (.hx)")) }
-    else if key == "costumesId" { Some(("palettes", "a palette file (.palettes)")) }
-    else if key == "entityId" { Some(("entity", "an entity (.entity)")) }
+    if key == "scriptId" || key.ends_with("StatsId") { Some(("hx", "a script")) }
+    else if key == "costumesId" { Some(("palettes", "a palette file")) }
+    else if key == "entityId" { Some(("entity", "an entity")) }
     else { None }
 }
 
 /// the file as JSON, or the line it stops being JSON on and why
 fn read_json(p: &Path) -> Result<Value, (Option<usize>, String)> {
     let text = std::fs::read_to_string(p).map_err(|e| (None, e.to_string()))?;
-    serde_json::from_str(&text).map_err(|e| (Some(e.line()), e.to_string().split(" at line").next().unwrap_or("").to_string()))
+    serde_json::from_str(&text).map_err(|e| {
+        let said = e.to_string();
+        let said = said.split(" at line").next().unwrap_or("");
+        let plain = match said {
+            s if s.starts_with("EOF") => "The file ends too soon (a missing } or ]?)".to_string(),
+            "trailing comma" => "There's an extra comma here".to_string(),
+            "key must be a string" => "A key here isn't in quotes (or there's a stray comma)".to_string(),
+            "expected value" => "Something's missing or misplaced here".to_string(),
+            s => format!("This isn't valid JSON ({s})"),
+        };
+        (Some(e.line()), plain)
+    })
 }
 
 /// the nearest of `pool` to `wanted` by edits, if it is near enough to be a slip
@@ -265,6 +276,8 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
+/// a library file as people know it: its path inside the library
+fn short(f: &str) -> &str { f.strip_prefix("library/").unwrap_or(f) }
 fn file_name(p: &Path) -> String { p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default() }
 fn ext_of(p: &Path) -> String { p.extension().map(|x| x.to_string_lossy().to_lowercase()).unwrap_or_default() }
 fn is_picture(f: &str) -> bool { let f = f.to_lowercase(); f.ends_with(".png") || f.ends_with(".jpg") || f.ends_with(".jpeg") }
@@ -323,7 +336,7 @@ mod tests {
         assert_eq!(p.len(), 1, "{p:#?}");
         assert_eq!((p[0].level, p[0].file.as_str()), ("error", "library/manifest.json"));
         assert!(p[0].line.is_some());
-        assert!(p[0].message.contains("scriptId \"heroScrpt\"") && p[0].message.contains("Did you mean \"heroScript\" (library/scripts/Script.hx)?"), "{}", p[0].message);
+        assert!(p[0].message.contains("scriptId \"heroScrpt\"") && p[0].message.contains("Did you mean \"heroScript\" (scripts/Script.hx)?"), "{}", p[0].message);
     }
 
     #[test]
@@ -332,7 +345,7 @@ mod tests {
         files[0].1["content"][0]["objectStatsId"] = json!("hero");
         let (_t, f) = project(&files);
         let p = check(&f);
-        assert!(p.iter().any(|p| p.message.contains("objectStatsId \"hero\" is library/entities/hero.entity, which is not a script")), "{p:#?}");
+        assert!(p.iter().any(|p| p.message.contains("objectStatsId points at entities/hero.entity, but it needs a script")), "{p:#?}");
     }
 
     #[test]
@@ -341,7 +354,7 @@ mod tests {
         files[0].1["content"][0]["metadata"]["ui"]["render"]["animation"] = json!("idel");
         let (_t, f) = project(&files);
         let p = check(&f);
-        assert!(p.iter().any(|p| p.message.contains("metadata.ui.render.animation \"idel\" is not an animation of the entity hero. Did you mean \"idle\"?")), "{p:#?}");
+        assert!(p.iter().any(|p| p.message.contains("metadata.ui.render.animation \"idel\" isn't an animation on hero. Did you mean \"idle\"?")), "{p:#?}");
     }
 
     #[test]
@@ -360,8 +373,8 @@ mod tests {
         files.push(("library/scripts/Copy.hx.meta", meta("heroScript", "g9")));
         let (_t, f) = project(&files);
         let p = check(&f);
-        assert!(p.iter().any(|p| p.file == "library/scripts/Extra.hx" && p.message.contains("no .meta")), "{p:#?}");
-        assert!(p.iter().any(|p| p.level == "warning" && p.message.contains("same id as") && p.message.contains("heroScript")), "{p:#?}");
+        assert!(p.iter().any(|p| p.file == "library/scripts/Extra.hx" && p.message.contains("No .meta")), "{p:#?}");
+        assert!(p.iter().any(|p| p.level == "warning" && p.message.contains("Same id as") && p.message.contains("heroScript")), "{p:#?}");
     }
 
     #[test]
@@ -373,6 +386,6 @@ mod tests {
             "symbols": [{ "$id": "s", "type": "IMAGE", "imageAsset": "nope" }] });
         let (_t, f) = project(&files);
         let p = check(&f);
-        assert!(p.iter().any(|p| p.message.contains("animation idle, layer Image 0, frame 4: it shows the picture nope")), "{p:#?}");
+        assert!(p.iter().any(|p| p.message.contains("idle, frame 4 (Image 0): uses picture nope")), "{p:#?}");
     }
 }
