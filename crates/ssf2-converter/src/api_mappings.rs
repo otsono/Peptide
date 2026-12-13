@@ -2196,7 +2196,7 @@ pub fn rewrite_play_label_calls(code: &str) -> String {
                 let name = &caps[1];
                 // ONLY when it names something the entity actually has. Asked for an animation it
                 // does not carry, the engine leaves the object with no animation at all and dies
-                // on the next frame it draws it ([engine], null access) -- sandbag's crouch exit
+                // on the next frame it draws it (the camera, null access) -- sandbag's crouch exit
                 // is emitted as `crouch_out` and the label is `uncrouch`, so the call went out
                 // naming nothing and the match ended the moment he stood up. A name that resolves
                 // to nothing is left as it was, for the pass that strikes out what has no

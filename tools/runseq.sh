@@ -77,7 +77,7 @@ NCMD=$#
 GAP_CEIL=$(awk -v g="$GAP" 'BEGIN{c=int(g); if(c<g)c++; if(c<1)c=1; print c}')
 TOTAL=$(( READY_BUDGET + ((NCMD + 1) * GAP_CEIL) + TAIL + 2 ))
 
-# Feeder: dump ALL user commands, then an 'x' to cleanly exit the engine ([engine].exit)
+# Feeder: dump ALL user commands, then an 'x' to cleanly exit the engine
 # so it shuts itself down — no kill -9, no wedged orphan. peptide holds them until READY,
 # fires cmd1 at READY, then paces the rest (incl. 'x' last) by FRAY_CMD_GAP.
 feeder() {
@@ -94,7 +94,7 @@ rm -f "$FRAY_DIR/error.log"
 ENGINE_OUT="${FRAY_ENGINE_LOG:-/dev/null}"
 ( cd "$FRAY_DIR" && run_engine _conn.dat ) >"$ENGINE_OUT" 2>&1 &
 ENG=$!
-# Wait for the engine to cleanly exit itself (the 'x' command -> [engine].exit), capped
+# Wait for the engine to cleanly exit itself (the 'x' command), capped
 # at TOTAL. Breaking early as soon as it dies makes iterations fast AND avoids killing it
 # mid-render (the cleanup trap's SIGKILL is just a fallback if 'x' never landed).
 waited=0; cap=$(( TOTAL * 4 ))

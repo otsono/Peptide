@@ -897,7 +897,7 @@
     // SSF2 sets these as fields on a display object (`effect.scaleX = -effect.scaleX`).
     // The FM objects those receivers map to (Vfx, and anything else extending Entity)
     // expose accessors instead, so the field write is a runtime error the engine traps
-    // ("[engine] does not have field scaleX") and the rest of that frame script
+    // (the effect's api object "does not have field scaleX") and the rest of that frame script
     // dies with it. This is what makes converted effects sit at the wrong scale/angle.
     //
     // ASSIGNMENTS FIRST, then reads: the Rust regex crate has no lookahead, so the only
@@ -1795,7 +1795,7 @@
     // A timeline stop holds the pose it is on. `pause` reads like the counterpart -- it sits among
     // getAnimation/playFrame/getCurrentFrame -- but pausing a CHARACTER takes it out of whatever
     // the camera reads to bound its targets, and the engine dies on the next frame it draws
-    // ([engine], null access). Mario's own jump does this on its 38th frame, so every jump ended
+    // (the camera, null access). Mario's own jump does this on its 38th frame, so every jump ended
     // the match. There is no way to hold a frame from a script, so a stop has no counterpart.
     { "category": "no_equivalent", "name": "stop", "note": "timeline hold; pausing an entity crashes the camera, and nothing else holds a frame" },
     // (the stage itself is the global `stage` from any script here; see `the_stage_from_outside`)
