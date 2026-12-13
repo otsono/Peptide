@@ -6392,6 +6392,10 @@ fn connect_edit(
         if let Err(e) = inject_console_display_override(code) {
             eprintln!("inject_console_display_override: skipped ({e})");
         }
+        // A long log that grows every frame is laid out every few frames, not once a line.
+        if let Err(e) = inject_console_batched_layout(code) {
+            eprintln!("inject_console_batched_layout: skipped ({e})");
+        }
         // The socket leg: prepend to the Tildebugger.error chokepoint so every script error
         // (frame scripts, per-frame fns, lifecycle runners, one-shot eval) hits the TCP stream.
         if let Err(e) = inject_error_socket_mirror(
@@ -10190,6 +10194,92 @@ fn inject_console_display_override(code: &mut Bytecode) -> anyhow::Result<()> {
         "inject_console_display_override: production gate -> false in Tildebugger.log@{log_fn} ({} site); errors now render in the in-game console",
         targets.len()
     );
+    Ok(())
+}
+
+/// A long log in the in-game console costs one layout every few frames, however many lines
+/// arrive. Unpatched, every line hands the whole log to the text again and the text lays all of
+/// it out, so a script that warns every frame halves the frame rate with one line a frame and
+/// takes it to a tenth with four. Patched, a line only changes what the log holds; the console
+/// hands it to the text when it is drawn, at most once every `CONSOLE_LOG_EVERY` frames (a line
+/// after a quiet spell shows at once), and holds a view scrolled up in place by the height the
+/// lines added. (which reads: docs/ENGINE_INTERNALS.local.md)
+const CONSOLE_LOG_EVERY: i32 = 6;
+fn inject_console_batched_layout(code: &mut Bytecode) -> anyhow::Result<()> {
+    use hlbc::types::{ObjField, RefField, RefFun, RefInt, RefString, RefType};
+    let console = "pxf.core.ImprovedConsole";
+    let log_fn = require_fn(code, "log", Some(console))?;
+    let sync_fn = require_fn(code, "sync", Some(console))?;
+    let set_text = require_fn(code, "set_text", Some("h2d.HtmlText"))?;
+    let height = require_fn(code, "get_textHeight", Some("h2d.Text"))?;
+    let console_t = require_type(code, console)?;
+    let html_t = require_type(code, "h2d.HtmlText")?;
+    let field = |code: &Bytecode, t: usize, name: &str| find_field(code, t, name).ok_or_else(|| anyhow::anyhow!("no field {name}"));
+    let (log_txt, dy) = (field(code, console_t, "logTxt")?, field(code, console_t, "logDY")?);
+    let (text, shown, visible) = (field(code, html_t, "text")?, field(code, html_t, "currentText")?, field(code, html_t, "visible")?);
+
+    // a line: what the log holds changes, and nothing is told
+    let li = function_index_by_findex(code, log_fn).ok_or_else(|| anyhow::anyhow!("console log@{log_fn} has no body"))?;
+    let lf = &mut code.functions[li];
+    let sets: Vec<usize> = lf.ops.iter().enumerate().filter_map(|(i, op)| matches!(op, Opcode::Call2 { fun, .. } if fun.0 == set_text).then_some(i)).collect();
+    if sets.len() != 2 { anyhow::bail!("console log@{log_fn}: {} text sets, not the 2 expected", sets.len()); }
+    // (the zero the scroll is compared with, borrowed for the draw)
+    let zero = lf.ops.iter().find_map(|op| match op { Opcode::Float { ptr, .. } if code.floats[ptr.0] == 0.0 => Some(*ptr), _ => None })
+        .ok_or_else(|| anyhow::anyhow!("console log@{log_fn}: no zero to compare the scroll with"))?;
+    for &i in &sets {
+        let Opcode::Call2 { arg0, arg1, .. } = lf.ops[i] else { unreachable!() };
+        lf.ops[i] = Opcode::SetField { obj: arg0, field: RefField(text), src: arg1 };
+    }
+    // the frames since the log was last handed to the text
+    let since_name = add_string(code, "__peptideLogSince");
+    let since = {
+        let obj = code.types[console_t].get_type_obj_mut().ok_or_else(|| anyhow::anyhow!("the console is not a class"))?;
+        let f = ObjField { name: RefString(since_name), t: RefType(ty::int()) };
+        obj.own_fields.push(f.clone());
+        obj.fields.push(f);
+        obj.fields.len() - 1
+    };
+    let (every, none) = (RefInt(add_int(code, CONSOLE_LOG_EVERY)), RefInt(add_int(code, 0)));
+    // the draw: what the log holds, handed to the text
+    let si = function_index_by_findex(code, sync_fn).ok_or_else(|| anyhow::anyhow!("console sync@{sync_fn} has no body"))?;
+    let sf = &mut code.functions[si];
+    let reg = |sf: &mut hlbc::types::Function, t: usize| { sf.regs.push(RefType(t)); Reg(sf.regs.len() as u32 - 1) };
+    let (t_html, t_str, t_bool, t_f64) = (html_t, ty::string(), ty::boolean(), ty::float());
+    let txt = reg(sf, t_html);
+    let (now, was, said) = (reg(sf, t_str), reg(sf, t_str), reg(sf, t_str));
+    let vis = reg(sf, t_bool);
+    let (h0, h1, d, z) = (reg(sf, t_f64), reg(sf, t_f64), reg(sf, t_f64), reg(sf, t_f64));
+    let (n, lim) = (reg(sf, ty::int()), reg(sf, ty::int()));
+    let ops = vec![
+        Opcode::GetThis { dst: n, field: RefField(since) },
+        Opcode::Incr { dst: n },
+        Opcode::SetThis { field: RefField(since), src: n },
+        Opcode::GetThis { dst: txt, field: RefField(log_txt) },
+        Opcode::JNull { reg: txt, offset: 19 },
+        Opcode::Field { dst: vis, obj: txt, field: RefField(visible) },
+        Opcode::JFalse { cond: vis, offset: 17 },
+        Opcode::Field { dst: now, obj: txt, field: RefField(text) },
+        Opcode::Field { dst: was, obj: txt, field: RefField(shown) },
+        Opcode::JEq { a: now, b: was, offset: 14 },
+        Opcode::Int { dst: lim, ptr: every },
+        Opcode::JSLt { a: n, b: lim, offset: 12 },
+        Opcode::Int { dst: n, ptr: none },
+        Opcode::SetThis { field: RefField(since), src: n },
+        Opcode::Call1 { dst: h0, fun: RefFun(height), arg0: txt },
+        // (the setter does nothing for the text it already holds)
+        Opcode::SetField { obj: txt, field: RefField(text), src: was },
+        Opcode::Call2 { dst: said, fun: RefFun(set_text), arg0: txt, arg1: now },
+        Opcode::GetThis { dst: d, field: RefField(dy) },
+        Opcode::Float { dst: z, ptr: zero },
+        Opcode::JEq { a: d, b: z, offset: 4 },
+        Opcode::Call1 { dst: h1, fun: RefFun(height), arg0: txt },
+        Opcode::Sub { dst: h1, a: h1, b: h0 },
+        Opcode::Add { dst: d, a: d, b: h1 },
+        Opcode::SetThis { field: RefField(dy), src: d },
+        Opcode::Label,
+    ];
+    insert_ops_front(sf, ops);
+    eprintln!("inject_console_batched_layout: the console log is laid out at most every {CONSOLE_LOG_EVERY} frames (log@{log_fn}, sync@{sync_fn})");
     Ok(())
 }
 
