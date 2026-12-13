@@ -1,0 +1,378 @@
+//! what is wrong with a project before the game finds out. the game says little when a project
+//! will not load (a missing id is a fighter that never shows up), so each problem here names the
+//! file, the line where it can, and what to change. it reads only what the FrayTools format
+//! defines (the manifest, `.meta`, `.entity`, `.palettes`), so it holds for any project.
+
+use serde::Serialize;
+use serde_json::Value;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct Problem {
+    /// "error": the game will not load it as it is, and publishing stops. "warning": it loads, but not as meant.
+    pub level: &'static str,
+    /// from the project's folder
+    pub file: String,
+    pub line: Option<usize>,
+    pub message: String,
+}
+
+/// a file of the library the manifest can name: by its `.meta` id, or an entity by its own id
+struct Named { id: String, file: String, ext: String }
+
+/// everything wrong with the project `fraytools` is the project file of
+pub fn check(fraytools: &Path) -> Vec<Problem> {
+    let dir = fraytools.parent().unwrap_or(Path::new("."));
+    let rel = |p: &Path| p.strip_prefix(dir).unwrap_or(p).display().to_string().replace('\\', "/");
+    let mut out = Vec::new();
+    let mut say = |level, file: String, line, message: String| out.push(Problem { level, file, line, message });
+
+    if let Err((line, e)) = read_json(fraytools) {
+        say("error", rel(fraytools), line, format!("FrayTools cannot open it: {e}"));
+    }
+    let lib = dir.join("library");
+    if !lib.is_dir() {
+        say("error", rel(fraytools), None, "there is no library folder next to it, so the project has no content".into());
+        return out;
+    }
+
+    // every file, and the id and guid it goes by: an entity or a palette file states them inside itself, anything else in its .meta
+    let mut files = Vec::new();
+    walk(&lib, &mut files);
+    let own = |p: &Path| p.extension().is_some_and(|x| x == "entity" || x == "palettes");
+    let (mut named, mut guids): (Vec<Named>, BTreeMap<String, Vec<String>>) = (Vec::new(), BTreeMap::new());
+    let mut entities: Vec<(PathBuf, Value)> = Vec::new();
+    let mut palettes: Vec<String> = Vec::new();
+    for file in files.iter().filter(|p| !file_name(p).starts_with('.')) {
+        let is_meta = file.extension().is_some_and(|x| x == "meta");
+        let asset = if is_meta { file.with_extension("") } else { file.clone() };
+        if is_meta == own(&asset) {
+            if is_meta { continue; }
+            if !PathBuf::from(format!("{}.meta", file.display())).exists() {
+                say("warning", rel(file), None, "it has no .meta next to it, so FrayTools and the game do not see it (FrayTools makes one when the file is added through it)".into());
+            }
+            continue;
+        }
+        if is_meta && !asset.exists() {
+            say("warning", rel(file), None, format!("{} is gone, so this .meta describes nothing", file_name(&asset)));
+            continue;
+        }
+        let v = match read_json(file) {
+            Ok(v) => v,
+            Err((line, e)) => {
+                let what = if is_meta { format!("FrayTools and the game cannot read {}", file_name(&asset)) } else { "the game cannot load it".into() };
+                say("error", rel(file), line, format!("it is not valid JSON ({e}), so {what}"));
+                continue
+            }
+        };
+        if let Some(id) = v["id"].as_str().filter(|s| !s.is_empty()) {
+            named.push(Named { id: id.to_string(), file: rel(&asset), ext: if asset.is_dir() { String::new() } else { ext_of(&asset) } });
+        }
+        match v["guid"].as_str().filter(|s| !s.is_empty()) {
+            Some(g) => {
+                guids.entry(g.to_string()).or_default().push(rel(&asset));
+                if ext_of(&asset) == "palettes" { palettes.push(g.to_string()); }
+            }
+            None if !asset.is_dir() => say("warning", rel(file), None, format!("it has no guid, so nothing can refer to {}", file_name(&asset))),
+            None => {}
+        }
+        if ext_of(&asset) == "entity" { entities.push((asset, v)); }
+    }
+    for (guid, holders) in &guids {
+        if holders.len() > 1 {
+            say("warning", holders[1].clone(), None, format!("it has the same guid as {} ({guid}): give one of them a new guid", holders[0]));
+        }
+    }
+
+    // entities: their animations, and the pictures and palettes they use
+    let pictures: Vec<String> = guids.iter().filter(|(_, h)| h.iter().any(|f| is_picture(f))).map(|(g, _)| g.clone()).collect();
+    let mut animations: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for (entity, e) in &entities {
+        let names: Vec<String> = e["animations"].as_array().into_iter().flatten().filter_map(|a| a["name"].as_str().map(str::to_string)).collect();
+        if let Some(id) = e["id"].as_str() { animations.insert(id.to_string(), names); }
+        if let Some(c) = e["paletteMap"]["paletteCollection"].as_str() {
+            if !palettes.iter().any(|g| g == c) {
+                say("warning", rel(entity), line_of(&std::fs::read_to_string(entity).unwrap_or_default(), c), format!("its palette collection {c} is not the guid of any .palettes file in the library"));
+            }
+        }
+        // which animation a symbol shows in: animation -> layers -> keyframes -> symbol
+        let by_id = |list: &str| -> BTreeMap<String, Value> { e[list].as_array().into_iter().flatten().filter_map(|x| x["$id"].as_str().map(|i| (i.to_string(), x.clone()))).collect() };
+        let (layers, keys, symbols) = (by_id("layers"), by_id("keyframes"), by_id("symbols"));
+        let mut told = Vec::new();
+        for anim in e["animations"].as_array().into_iter().flatten() {
+            let aname = anim["name"].as_str().unwrap_or("?");
+            for layer in anim["layers"].as_array().into_iter().flatten().filter_map(|l| l.as_str().and_then(|l| layers.get(l))) {
+                let mut frame = 1;
+                for key in layer["keyframes"].as_array().into_iter().flatten().filter_map(|k| k.as_str().and_then(|k| keys.get(k))) {
+                    let asset = key["symbol"].as_str().and_then(|s| symbols.get(s)).and_then(|s| s["imageAsset"].as_str());
+                    if let Some(a) = asset.filter(|a| !pictures.iter().any(|g| g == a)) {
+                        if !told.contains(&(aname.to_string(), a.to_string())) {
+                            told.push((aname.to_string(), a.to_string()));
+                            say("warning", rel(entity), None, format!("animation {aname}, layer {}, frame {frame}: it shows the picture {a}, and no picture in the library has that guid", layer["name"].as_str().unwrap_or("?")));
+                        }
+                    }
+                    frame += key["length"].as_u64().unwrap_or(1) as usize;
+                }
+            }
+        }
+    }
+
+    // the manifest: every content entry, and every id it names
+    let manifest = lib.join("manifest.json");
+    let text = std::fs::read_to_string(&manifest).unwrap_or_default();
+    let m = match read_json(&manifest) {
+        Ok(v) => v,
+        Err((line, e)) => {
+            let why = if manifest.exists() { format!("it is not valid JSON ({e}), so the game loads none of the project") } else { "there is no manifest, so the game loads none of the project".into() };
+            say("error", rel(&manifest), line, why);
+            return out;
+        }
+    };
+    let Some(content) = m["content"].as_array() else {
+        say("error", rel(&manifest), None, "it has no \"content\" list, so the project declares nothing for the game to load".into());
+        return out;
+    };
+    let mf = rel(&manifest);
+    let content_ids: Vec<String> = content.iter().filter_map(|c| c["id"].as_str().map(str::to_string)).collect();
+    for (i, c) in content.iter().enumerate() {
+        let Some(id) = c["id"].as_str() else {
+            say("error", mf.clone(), None, format!("content entry {} has no id, so the game cannot load it", i + 1));
+            continue;
+        };
+        if content_ids.iter().filter(|x| *x == id).count() > 1 && content_ids.iter().position(|x| x == id) != Some(i) {
+            say("error", mf.clone(), line_of(&text, &format!("\"{id}\"")), format!("two content entries have the id {id}: the game keeps one of them"));
+        }
+        for (key, value) in c.as_object().into_iter().flatten() {
+            let Some(wanted) = value.as_str() else { continue };
+            if key == "id" || key == "resourceId" || !key.ends_with("Id") { continue; }
+            let line = line_of_pair(&text, key, wanted);
+            let kind = expected_kind(key);
+            if let Some(n) = named.iter().find(|n| n.id == wanted) {
+                if let Some((ext, what)) = kind {
+                    if n.ext != ext { say("error", mf.clone(), line, format!("{id}: {key} \"{wanted}\" is {}, which is not {what}", n.file)); }
+                }
+                continue;
+            }
+            if content_ids.iter().any(|x| x == wanted) { continue; }
+            let pool: Vec<&str> = named.iter().filter(|n| kind.is_none_or(|(ext, _)| n.ext == ext)).map(|n| n.id.as_str())
+                .chain(content_ids.iter().map(String::as_str).filter(|_| kind.is_none())).collect();
+            let what = kind.map_or("any file or content entry", |(_, what)| what);
+            let hint = closest(wanted, &pool).map(|near| {
+                let at = named.iter().find(|n| n.id == near).map(|n| format!(" ({})", n.file)).unwrap_or_default();
+                format!(" Did you mean \"{near}\"{at}?")
+            }).unwrap_or_default();
+            say(if kind.is_some() { "error" } else { "warning" }, mf.clone(), line, format!("{id}: {key} \"{wanted}\" is not the id of {what} in the library, so the game cannot load {id}.{hint}"));
+        }
+        // the menus and the hud show animations of the entity the content's ui names
+        if let Some(ui) = c["metadata"]["ui"].as_object() {
+            ui_animations(&Value::Object(ui.clone()), None, "metadata.ui", id, &animations, &text, &mf, &mut say);
+        }
+        for track in c["music"].as_array().into_iter().flatten() {
+            let Some(cid) = track["contentId"].as_str() else { continue };
+            let own = track["namespace"].as_str().is_none_or(|n| n == "local");
+            if own && !named.iter().any(|n| n.id == cid) {
+                say("warning", mf.clone(), line_of_pair(&text, "contentId", cid), format!("{id}: the music \"{cid}\" is not the id of any file in the library"));
+            }
+        }
+    }
+
+    // two library files the manifest could name by one id: the game finds one of them
+    let mut seen: BTreeMap<&str, &str> = BTreeMap::new();
+    for n in &named {
+        match seen.get(n.id.as_str()) {
+            Some(first) if *first != n.file => say("warning", n.file.clone(), None, format!("it has the same id as {first} ({}): the game finds only one of them", n.id)),
+            _ => { seen.insert(&n.id, &n.file); }
+        }
+    }
+    out
+}
+
+/// the animation names a content's `metadata.ui` gives (keys starting `animation`), checked
+/// against the entity its `entityId` names, at whatever depth that is given
+#[allow(clippy::too_many_arguments)]
+fn ui_animations(v: &Value, entity: Option<&str>, at: &str, content: &str, animations: &BTreeMap<String, Vec<String>>, text: &str, mf: &str,
+                 say: &mut impl FnMut(&'static str, String, Option<usize>, String)) {
+    let Some(map) = v.as_object() else { return };
+    let entity = map.get("entityId").and_then(Value::as_str).or(entity);
+    if let Some(e) = map.get("entityId").and_then(Value::as_str) {
+        if !animations.contains_key(e) {
+            let pool: Vec<&str> = animations.keys().map(String::as_str).collect();
+            let hint = closest(e, &pool).map(|n| format!(" Did you mean \"{n}\"?")).unwrap_or_default();
+            say("warning", mf.to_string(), line_of_pair(text, "entityId", e), format!("{content}: {at}.entityId \"{e}\" is not the id of any entity in the library.{hint}"));
+        }
+    }
+    for (key, value) in map {
+        let here = format!("{at}.{key}");
+        if let (true, Some(name), Some(e)) = (key.starts_with("animation"), value.as_str(), entity) {
+            if let Some(names) = animations.get(e) {
+                if !names.iter().any(|n| n == name) {
+                    let pool: Vec<&str> = names.iter().map(String::as_str).collect();
+                    let hint = closest(name, &pool).map(|n| format!(" Did you mean \"{n}\"?")).unwrap_or_default();
+                    say("warning", mf.to_string(), line_of_pair(text, key, name), format!("{content}: {here} \"{name}\" is not an animation of the entity {e}.{hint}"));
+                }
+            }
+        }
+        if value.is_object() { ui_animations(value, entity, &here, content, animations, text, mf, say); }
+    }
+}
+
+/// what a manifest field must name, where the format says: the file's extension and how to say it
+fn expected_kind(key: &str) -> Option<(&'static str, &'static str)> {
+    if key == "scriptId" || key.ends_with("StatsId") { Some(("hx", "a script (.hx)")) }
+    else if key == "costumesId" { Some(("palettes", "a palette file (.palettes)")) }
+    else if key == "entityId" { Some(("entity", "an entity (.entity)")) }
+    else { None }
+}
+
+/// the file as JSON, or the line it stops being JSON on and why
+fn read_json(p: &Path) -> Result<Value, (Option<usize>, String)> {
+    let text = std::fs::read_to_string(p).map_err(|e| (None, e.to_string()))?;
+    serde_json::from_str(&text).map_err(|e| (Some(e.line()), e.to_string().split(" at line").next().unwrap_or("").to_string()))
+}
+
+/// the nearest of `pool` to `wanted` by edits, if it is near enough to be a slip
+fn closest<'a>(wanted: &str, pool: &[&'a str]) -> Option<&'a str> {
+    let edits = |a: &str, b: &str| {
+        let (a, b): (Vec<char>, Vec<char>) = (a.to_lowercase().chars().collect(), b.to_lowercase().chars().collect());
+        let mut row: Vec<usize> = (0..=b.len()).collect();
+        for i in 1..=a.len() {
+            let mut prev = row[0];
+            row[0] = i;
+            for j in 1..=b.len() {
+                let was = row[j];
+                row[j] = (row[j] + 1).min(row[j - 1] + 1).min(prev + usize::from(a[i - 1] != b[j - 1]));
+                prev = was;
+            }
+        }
+        row[b.len()]
+    };
+    pool.iter().map(|p| (edits(wanted, p), *p)).filter(|(d, _)| *d <= (wanted.len() / 3).max(2)).min_by_key(|(d, _)| *d).map(|(_, p)| p)
+}
+
+/// the line `"key": "value"` is on (or `value` alone where the pair is split over lines)
+fn line_of_pair(text: &str, key: &str, value: &str) -> Option<usize> {
+    let pair = regex::Regex::new(&format!(r#""{}"\s*:\s*"{}""#, regex::escape(key), regex::escape(value))).ok()?;
+    pair.find(text).map(|m| text[..m.start()].matches('\n').count() + 1).or_else(|| line_of(text, &format!("\"{value}\"")))
+}
+
+fn line_of(text: &str, needle: &str) -> Option<usize> { text.find(needle).map(|at| text[..at].matches('\n').count() + 1) }
+
+fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let p = e.path();
+        if p.is_dir() { walk(&p, out); } else { out.push(p); }
+    }
+}
+
+fn file_name(p: &Path) -> String { p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default() }
+fn ext_of(p: &Path) -> String { p.extension().map(|x| x.to_string_lossy().to_lowercase()).unwrap_or_default() }
+fn is_picture(f: &str) -> bool { let f = f.to_lowercase(); f.ends_with(".png") || f.ends_with(".jpg") || f.ends_with(".jpeg") }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// a project of these files in a folder of its own, removed when the test ends
+    struct Tmp(PathBuf);
+    impl Tmp { fn path(&self) -> &Path { &self.0 } }
+    impl Drop for Tmp { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); } }
+
+    fn project(files: &[(&str, Value)]) -> (Tmp, PathBuf) {
+        static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let tmp = Tmp(std::env::temp_dir().join(format!("peptide-check-{}-{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed))));
+        let dir = tmp.path();
+        let _ = std::fs::remove_dir_all(dir);
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(dir.join("p.fraytools"), "{}").unwrap();
+        for (path, v) in files {
+            let p = dir.join(path);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(&p, serde_json::to_string_pretty(v).unwrap()).unwrap();
+        }
+        let f = dir.join("p.fraytools");
+        (tmp, f)
+    }
+
+    fn meta(id: &str, guid: &str) -> Value { json!({ "id": id, "guid": guid }) }
+
+    fn hero() -> Vec<(&'static str, Value)> {
+        vec![
+            ("library/manifest.json", json!({ "content": [{ "id": "hero", "type": "character", "scriptId": "heroScript", "objectStatsId": "heroStats",
+                "metadata": { "ui": { "entityId": "hero", "render": { "animation": "idle" } } } }] })),
+            ("library/manifest.json.meta", meta("", "g0")),
+            ("library/scripts/Script.hx", json!("")), ("library/scripts/Script.hx.meta", meta("heroScript", "g1")),
+            ("library/scripts/Stats.hx", json!("")), ("library/scripts/Stats.hx.meta", meta("heroStats", "g2")),
+            ("library/entities/hero.entity", json!({ "id": "hero", "guid": "g3", "animations": [{ "$id": "a", "name": "idle", "layers": [] }] })),
+        ]
+    }
+
+    #[test]
+    fn a_project_whose_ids_all_resolve_has_no_problems() {
+        let (_t, f) = project(&hero());
+        assert_eq!(check(&f), vec![]);
+    }
+
+    #[test]
+    fn a_misspelt_script_id_names_the_line_and_the_id_it_meant() {
+        let mut files = hero();
+        files[0].1["content"][0]["scriptId"] = json!("heroScrpt");
+        let (_t, f) = project(&files);
+        let p = check(&f);
+        assert_eq!(p.len(), 1, "{p:#?}");
+        assert_eq!((p[0].level, p[0].file.as_str()), ("error", "library/manifest.json"));
+        assert!(p[0].line.is_some());
+        assert!(p[0].message.contains("scriptId \"heroScrpt\"") && p[0].message.contains("Did you mean \"heroScript\" (library/scripts/Script.hx)?"), "{}", p[0].message);
+    }
+
+    #[test]
+    fn an_id_that_names_the_wrong_kind_of_file_says_which_file_it_names() {
+        let mut files = hero();
+        files[0].1["content"][0]["objectStatsId"] = json!("hero");
+        let (_t, f) = project(&files);
+        let p = check(&f);
+        assert!(p.iter().any(|p| p.message.contains("objectStatsId \"hero\" is library/entities/hero.entity, which is not a script")), "{p:#?}");
+    }
+
+    #[test]
+    fn a_menu_animation_the_entity_lacks_is_named() {
+        let mut files = hero();
+        files[0].1["content"][0]["metadata"]["ui"]["render"]["animation"] = json!("idel");
+        let (_t, f) = project(&files);
+        let p = check(&f);
+        assert!(p.iter().any(|p| p.message.contains("metadata.ui.render.animation \"idel\" is not an animation of the entity hero. Did you mean \"idle\"?")), "{p:#?}");
+    }
+
+    #[test]
+    fn broken_json_is_reported_on_its_line() {
+        let (t, f) = project(&hero());
+        std::fs::write(t.path().join("library/manifest.json"), "{\n  \"content\": [\n    { \"id\": \"hero\", }\n  ]\n}").unwrap();
+        let p = check(&f);
+        assert_eq!((p[0].file.as_str(), p[0].line), ("library/manifest.json", Some(3)), "{p:#?}");
+    }
+
+    #[test]
+    fn files_without_a_meta_and_ids_given_twice_are_found() {
+        let mut files = hero();
+        files.push(("library/scripts/Extra.hx", json!("")));
+        files.push(("library/scripts/Copy.hx", json!("")));
+        files.push(("library/scripts/Copy.hx.meta", meta("heroScript", "g9")));
+        let (_t, f) = project(&files);
+        let p = check(&f);
+        assert!(p.iter().any(|p| p.file == "library/scripts/Extra.hx" && p.message.contains("no .meta")), "{p:#?}");
+        assert!(p.iter().any(|p| p.level == "warning" && p.message.contains("same id as") && p.message.contains("heroScript")), "{p:#?}");
+    }
+
+    #[test]
+    fn a_picture_the_library_does_not_have_is_named_by_animation_and_frame() {
+        let mut files = hero();
+        files[6].1 = json!({ "id": "hero", "guid": "g3", "animations": [{ "$id": "a", "name": "idle", "layers": ["l"] }],
+            "layers": [{ "$id": "l", "name": "Image 0", "type": "IMAGE", "keyframes": ["k0", "k1"] }],
+            "keyframes": [{ "$id": "k0", "length": 3, "symbol": null }, { "$id": "k1", "length": 1, "symbol": "s" }],
+            "symbols": [{ "$id": "s", "type": "IMAGE", "imageAsset": "nope" }] });
+        let (_t, f) = project(&files);
+        let p = check(&f);
+        assert!(p.iter().any(|p| p.message.contains("animation idle, layer Image 0, frame 4: it shows the picture nope")), "{p:#?}");
+    }
+}

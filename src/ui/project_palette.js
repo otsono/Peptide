@@ -190,6 +190,7 @@
     const mine=Object.keys((d.run||{}).paths||{}).find(id=>d.run.paths[id]===f.path);
     TRAIL.docs[f.path]=f.text; TRAIL.code=mine?"obj:"+mine:"file:"+f.path; if(!TRAIL.codeOn) trailToggleCode(); else trailCodeFill();
     ED.sel={ kind:"file", file:{ path:f.path } }; trailVars();
+    if(TRAIL.goLine&&TRAIL.goLine.path===f.path){ const n=TRAIL.goLine.line; TRAIL.goLine=null; hxGoLine(n); }
   };
   // an entity's own properties, as its file has them: which palette collection it uses and which of that collection's
   // maps it wears. the collection is edited as the palette file it is

@@ -31,6 +31,10 @@ publish folder the project names (or only to the --out dirs when given, or only 
     let project_dir = project.parent().map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from("."));
     let lib = project_dir.join("library");
     if !lib.is_dir() { bail!("pack: no library beside the project at {}", lib.display()); }
+    let problems = crate::project_check::check(&project);
+    let said = |p: &crate::project_check::Problem| format!("{}{}: {}", p.file, p.line.map(|l| format!(":{l}")).unwrap_or_default(), p.message);
+    let errors: Vec<String> = problems.iter().filter(|p| p.level == "error").map(said).collect();
+    if !errors.is_empty() { bail!("the game cannot load this project as it is:\n{}", errors.join("\n")); }
 
     // a build to test with goes in its own folder under `--test-root`, named for the package, and
     // nowhere else: a test never writes over what was published
@@ -66,6 +70,7 @@ publish folder the project names (or only to the --out dirs when given, or only 
     let listed = test_root.is_none() && !args.iter().any(|a| a == "--out");
     let outs = match &test_root { Some(root) => vec![root.join(&built.name)], None => outs };
     let mut warnings = built.warnings.clone();
+    warnings.extend(problems.iter().filter(|p| p.level != "error").map(said));
     let (mut wrote, mut failed) = (0, None);
     for dir in outs {
         // a publish folder the project lists is resolved beside it: one that points nowhere on this machine (the
