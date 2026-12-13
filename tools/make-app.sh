@@ -27,7 +27,7 @@ VERSION="${PEPTIDE_VERSION:-$(sed -n 's/^version = "\([^"]*\)".*/\1/p' Cargo.tom
 VERSION="${VERSION:-1.0}"
 
 echo "==> Building release binary ($BIN) v$VERSION…"
-cargo build --release -p peptide --bin peptide
+cargo build --release -p peptide --bin peptide --features release
 
 APP="build/$APP_NAME.app"
 rm -rf "$APP"
