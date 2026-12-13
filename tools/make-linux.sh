@@ -30,7 +30,7 @@ BIN="peptide"
 mkdir -p "$OUT"
 
 echo "==> Building release binary ($BIN)…"
-cargo build --release -p peptide --bin peptide
+cargo build --release -p peptide --bin peptide --features release
 
 echo "==> Staging binary into $OUT…"
 cp "build/release/$BIN" "$OUT/$BIN"

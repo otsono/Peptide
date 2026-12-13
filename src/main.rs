@@ -106,6 +106,30 @@ use hlbc::opcodes::Opcode;
 use hlbc::types::{Reg, RefString};
 use hlbc::Bytecode;
 
+/// the commands the build people download answers (`overlay` is Peptide's own, so not in the help)
+const RELEASE_COMMANDS: &[&str] = &["ui", "gui", "tui", "convert", "import", "pack", "injection", "injections",
+    "session", "tell", "log", "overlay", "help"];
+/// and under `peptide ssf2`
+const RELEASE_SSF2: &[&str] = &["doctor", "session", "tell", "log", "send", "help", "-h", "--help"];
+const CLI_HELP: &str = "\
+peptide                          the app
+peptide <file>                   the app, opened on a project or an SSF2 file
+peptide convert <file.ssf>       an SSF2 character as a Fraymakers project (--help for its options)
+peptide import <file.ssf>        an SSF2 package as a project kept in SSF2 code
+peptide pack --project <p.fraytools> [--out <dir>]
+                                 a project's package, as the game loads it
+peptide injection ...            installed injections and the registry (peptide injection help)
+peptide session [--char C] [--stage S] [--inject ids] [--dir D]
+                                 a match to drive from the terminal
+peptide tell \"<command>\"         a debugger command to the running session
+peptide log [--follow]           what the running session's game printed
+peptide ssf2 session | tell | log | send
+                                 the same on SSF2; send waits for the reply
+peptide tui                      the debugger as a terminal console
+peptide ssf2 doctor              what Peptide needs from the installed SSF2, checked
+peptide <game.dat> _ doctor      what Peptide needs from the installed Fraymakers, checked
+";
+
 fn main() -> anyhow::Result<()> {
     // Diagnostic heap cap (see LimitAlloc). CONV_MEM_LIMIT_MB=2000 caps live heap
     // at 2 GB; unset/0 disables (normal operation). Honored for `peptide convert`.
@@ -138,6 +162,26 @@ fn main() -> anyhow::Result<()> {
         ) || args.get(1).is_some_and(|a| a.starts_with(gui::LINK_SCHEME));
         if !gui_mode {
             platform::attach_parent_console();
+        }
+    }
+
+    // the build people download answers only the commands a person making a mod uses, and the
+    // ones Peptide runs itself (`overlay`, `session`, the patcher's `connect`); the rest are for
+    // working on Peptide
+    if cfg!(feature = "release") {
+        let word = args.get(1).map(String::as_str).unwrap_or("");
+        let sub = args.get(2).map(String::as_str).unwrap_or("help");
+        let patcher_mode = args.get(3).map(String::as_str).unwrap_or("");
+        let refused = match word {
+            "ssf2" => (!RELEASE_SSF2.contains(&sub)).then(|| format!("ssf2 {sub}")),
+            // (a path: the patcher)
+            w if std::path::Path::new(w).exists() && args.len() >= 3 => (!["connect", "doctor"].contains(&patcher_mode)).then(|| patcher_mode.to_string()),
+            w => (!(w.is_empty() || w.starts_with('-') || w.starts_with(gui::LINK_SCHEME) || RELEASE_COMMANDS.contains(&w)
+                || (args.len() == 2 && gui::opens_file(std::path::Path::new(w))))).then(|| w.to_string()),
+        };
+        if let Some(name) = refused {
+            eprintln!("peptide: no command {name:?}\n\n{CLI_HELP}");
+            std::process::exit(2);
         }
     }
 
@@ -295,7 +339,7 @@ fn main() -> anyhow::Result<()> {
             return Ok(());
         }
         Some("help") | Some("-h") | Some("--help") => {
-            print!("{}", interpreter::help_text());
+            print!("{CLI_HELP}\ndebugger commands, for `tell`:\n{}", interpreter::help_text());
             return Ok(());
         }
         Some(m) if m.starts_with('-') => {
