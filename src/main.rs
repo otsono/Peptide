@@ -804,7 +804,7 @@ fn main() -> anyhow::Result<()> {
             // peptide <in> <out> connect <port> <token> [<char> [<stage> [<assist>]]]
             // The socket link + command dispatch (s/t/q/x/c/p) are ALWAYS installed.
             // Providing a CHARACTER triggers HEADLESS fast-boot: skip the Title/menus
-            // (no-op launchScreen) + filter the boot required-load to skip public:: base
+            // (the launch screen does nothing) + filter the boot required-load to skip public:: base
             // content, and bake that char (+ optional stage/assist) as the launch default.
             // With NO character the game boots normally (title + full content load) and is
             // just a TCP link — headless does not trigger unless a character is given.
@@ -1335,11 +1335,9 @@ fn add_string_const(code: &mut Bytecode, val: &str) -> usize {
     g_idx
 }
 
-// Fraymakers multiplayer: extra players (parts[4..]) are spawnPlayer'd into the live
-// match one-per-frame from the update epilogue (currentMatch is null synchronously after
-// startMatch). The PlayerConfig is built by the engine factory ClassFactory.
-// defaultCreatePlayerConfig(playerVirtual@1957) — which runs the real netcode constructor
-// (a bare `New PlayerConfig` left __bytesCache/__history null and crashed).
+// Fraymakers multiplayer: extra players (parts[4..]) join the live match one per frame,
+// once the match exists. each player's config comes from the engine's own factory, so it
+// is built the way the game builds one (see docs/ENGINE_INTERNALS.local.md).
 const FM_MULTIPLAYER: bool = true;
 
 fn add_int(code: &mut Bytecode, val: i32) -> usize {
@@ -1448,10 +1446,10 @@ pub(crate) fn read_asset(rel: &str) -> String {
 /// (`crate::interpreter::load_match_settings`, parsing the same
 /// `match_settings.conf` SSF2 reads), so both engines spawn the same match.
 /// All config *logic/values* live in interpreter.rs; the `s` bytecode merely
-/// bakes these constants into the engine's `matchSettings` virtual (t675).
-/// Returns the full struct — the builder maps each field onto t675's slots
-/// (lives/time/itemFrequency=Int, damageRatio/startDamage/sizeRatio=Float,
-/// teamAttack=Bool). Stamina has no FM equivalent and is a no-op here (mirror
+/// bakes these constants into the match settings it starts the match with.
+/// Returns the full struct; the builder maps each field onto the engine's own
+/// settings (lives, time, item frequency, damage ratio, start damage, size ratio,
+/// team attack). Stamina has no FM equivalent and is a no-op here (mirror
 /// of assists being a no-op on SSF2).
 fn load_match_settings() -> crate::interpreter::MatchSettings {
     crate::interpreter::load_match_settings()
@@ -6602,10 +6600,9 @@ fn connect_edit(
 }
 
 /// MINIMAL engine-side crash diagnostic (the one fact `error.log` can't give us). The
-/// match-stage crash is `Match.setupStage` op74 `NullCheck Reg15`, where Reg15 =
-/// `getPXFResource(stageId)` (op73) and Reg8 = the stage's resource-id string (op72). The
-/// stack trace names `setupStage` but NOT the id, so we insert before op74: if Reg15 is
-/// null, emit `RESDIAG: … <stageId>` to the socket, then fall through to the (intentional)
+/// match-stage crash is a null check on the stage resource the match's stage setup looked
+/// up. The stack trace names the setup but NOT the id, so we insert before that check: if the
+/// resource is null, emit `RESDIAG: … <stageId>` to the socket, then fall through to the (intentional)
 /// crash. Everything downstream — capturing + formatting the enhanced log — is host-side
 /// (`interpreter::interpret_crash`, the page's RESDIAG buffer). Op indices are asserted so
 /// a Fraymakers layout change fails loudly instead of corrupting control flow.
@@ -6620,7 +6617,8 @@ fn inject_stage_diag(
     let setupstage_fx = require_fn(code, "setupStage", Some("pxf.core.Match"))?;
     let fi = function_index_by_findex(code, setupstage_fx)
         .ok_or_else(|| anyhow::anyhow!("Match.setupStage not found"))?;
-    // getPXFResource's findex drifts; resolve by name and assert op73 calls THAT.
+    // the lookup's function index drifts between builds: resolve it by name and assert the
+    // insertion point calls that.
     let getpxf_findex = require_fn(code, "getPXFResource", Some("pxf.io.$ResourceManager"))?;
     // Verify the op layout at the insertion point before touching it.
     match code.functions[fi].ops.get(73) {
@@ -6697,7 +6695,7 @@ fn inject_entry_marker(
     Ok(())
 }
 
-/// Hook the exit of `pxf.entity.Character::toState` so every COMPLETED state transition
+/// Hook the exit of a character's `toState` so every COMPLETED state transition
 /// emits "ANIM:<stateName>\n" to the harness socket. Inserted before the function's final
 /// Ret, so it runs on the success path (state set) — guard early-returns (rejected
 /// transitions) don't reach it, which is correct (no change to report). reg0 = the Character.
@@ -6735,7 +6733,7 @@ fn inject_anim_telemetry(
     Ok(())
 }
 
-/// Append PER-FRAME `FRAME:<stateName>` telemetry to `Character.updateGameInput`.
+/// Append PER-FRAME `FRAME:<stateName>` telemetry to the character's per-frame input update.
 ///
 /// The Fraymakers half of the timing-parity pair. SSF2 gets the same treatment from
 /// `abc_inject::inject_frame_recorder` (an ENTER_FRAME handler pushing FRAME: over its
@@ -6753,7 +6751,7 @@ fn inject_anim_telemetry(
 /// starting to watch, so the watcher can arrive after it's over — measured on SSF2, where a
 /// concurrent poll saw only `stand` in a window where the engine recorded a 7-frame attack.
 ///
-/// `updateGameInput` runs on EVERY character each frame, so this is gated to one player by
+/// the input update runs on EVERY character each frame, so this is gated to one player by
 /// team (the same gate `inject_input_override` uses, and the same default) — otherwise a
 /// 4-player match would emit four interleaved streams.
 #[allow(clippy::too_many_arguments)]
@@ -6844,14 +6842,11 @@ fn inject_frame_telemetry(
     Ok(())
 }
 
-/// Filter `pxf.io.$ResourceManager::queueRequiredResources@18234` so the boot load skips
-/// `public::` resources (base-character renders — the bulk of the slow second load). We
-/// insert a 6-op test right after the loop's `get_Required` check (op22): if the resource's
-/// fqid starts with "public::", jump to the loop-tail (skip queuing it). Mid-function
-/// insertion is jump-safe here because only THREE jumps span op22 (op6 loop-exit, op21
-/// not-required, op121 loop-back); we adjust exactly those by ±N. All build-specific op
-/// indices are asserted before patching so a layout change fails loudly instead of
-/// silently corrupting control flow.
+/// Filter the boot's required-resource queue so it skips `public::` resources (base-character
+/// renders, the bulk of the slow second load): a resource whose id starts with "public::" is
+/// not queued. All build-specific op indices are asserted before patching so a layout change
+/// fails loudly instead of silently corrupting control flow (the layout is in
+/// docs/ENGINE_INTERNALS.local.md).
 fn inject_required_filter(code: &mut Bytecode, keep: &[String]) -> anyhow::Result<()> {
     use hlbc::types::{RefFun, RefGlobal, RefInt};
     let getfqid = require_fn(code, "getFullyQualifiedResourceId", Some("pxf.io.AbstractResource"))?;
@@ -6873,8 +6868,8 @@ fn inject_required_filter(code: &mut Bytecode, keep: &[String]) -> anyhow::Resul
     let base = add_regs(&mut code.functions[qfi], &[13, startidx_t, 3, 3]);
     let (r_str, r_null, r_idx, r_zero) = (Reg(base), Reg(base + 1), Reg(base + 2), Reg(base + 3));
     // SKIP if the fqid starts with "public::" (jump to loop-tail). The match's stage/assist
-    // are ALSO public:: but the `s` handler loads them on demand (getResourceByID +
-    // fetchThreaded), so we can skip the entire public:: namespace generically here — no
+    // are ALSO public:: but the `s` handler loads them on demand, so we can skip the
+    // entire public:: namespace generically here — no
     // hardcoded resource names. The char is private:: (loaded by the self-bootstrap).
     // ONE public:: resource may be spared: the base-roster fighter the launch actually names.
     // Without this a base fighter has to give up the whole filter -- the boot then loads every
@@ -8782,7 +8777,8 @@ fn inject_rollback_sim_random(code: &mut Bytecode) -> anyhow::Result<()> {
 
 /// Test aid (`PEPTIDE_ROLLBACK_SIM_STALL=1`, with the random confirm above): the local match that
 /// rolls back can be made to wait for inputs that do not come, the way an online one does when
-/// the other side falls silent. Writing a count to the match's `popStateTime` from `e` holds
+/// the other side falls silent. Writing a count to the match field this patch reads (named in
+/// docs/ENGINE_INTERNALS.local.md) from `e` holds
 /// every confirmation back for that many passes of the match; the match runs on to its
 /// prediction limit and stands still there until the count runs out.
 fn inject_rollback_sim_stall(code: &mut Bytecode) -> anyhow::Result<()> {
@@ -10003,28 +9999,17 @@ fn inject_rollback_audio_resume(code: &mut Bytecode, class: &str, g_start: usize
     Ok(())
 }
 
-/// Prepend a per-frame input override to the TOP of `Character.updateGameInput`.
+/// Prepend a per-frame input override to the TOP of the character's input update.
 ///
 /// The user-facing goal: drive a character's controls WITHOUT synthesizing keyboard /
-/// gamepad input — by writing the control state the engine itself maps to actions.
+/// gamepad input, by writing the control state the engine itself maps to actions.
 ///
-/// `updateGameInput` copies `InputFeed`'s held/pressed `ControlsObject`s into the live
-/// `m_heldControls(147)` / `m_pressedControls(146)` (its ip16-27), which the InputResolver
-/// reads to fire moves AND `getHeldControls()` copies for scripts (e.g. a character's
-/// `dashCheck`). The injection MUST land UPSTREAM of that copy: an earlier version OR-ed
-/// the mask in at the function's END, but the ip27 copy overwrites 147 with the device's
-/// (empty) controls earlier in the same frame, so anything reading 147 between ip27 and the
-/// end-epilogue (runInputUpdateHook, the timer/script path) saw an empty mask — the resolver
-/// (post-update) got it, but `getHeldControls()` in a same-frame timer did not.
-///
-/// So we prepend, modifying the InputFeed SOURCE before the copy:
-///   - `inputFeed._heldControls.buttons   |= g_inject_held`         (held mask)
-///   - `inputFeed._pressedControls.buttons |= g_inject_held & ~m_heldControls.buttons`
-/// `m_heldControls(147)` at the top of updateGameInput still holds LAST frame's value (the
-/// copy hasn't run yet), so the pressed term is a true one-frame RISING edge — a held mask
-/// taps `pressed` once then stays held. The engine's own copyFrom then propagates both into
-/// 146/147 for the WHOLE frame, so every consumer (resolver, scripts, timers) sees a
-/// consistent mask. Guarded on a null `inputFeed`; a 0 mask is a no-op. Resolves by NAME.
+/// The mask goes into the input source before the engine copies it into the character's
+/// live controls, so every reader that frame (moves, scripts' `getHeldControls()`, timers)
+/// sees the same mask. Pressed is held minus last frame's held: a one-frame rising edge, so a
+/// held mask taps `pressed` once then stays held. A character with no input source is left
+/// alone; a 0 mask is a no-op. Resolves by NAME. (where each read and write lands:
+/// docs/ENGINE_INTERNALS.local.md)
 fn inject_input_override(code: &mut Bytecode, g_inject_held: usize) -> anyhow::Result<()> {
     use hlbc::types::{RefField, RefGlobal, RefInt};
     let upd = require_fn(code, "updateGameInput", Some("pxf.entity.Character"))?;
@@ -10036,7 +10021,7 @@ fn inject_input_override(code: &mut Bytecode, g_inject_held: usize) -> anyhow::R
     let f_if_pressed = require_field(code, "pxf.components.InputFeed", "_pressedControls")?;
     let f_buttons = require_field(code, "pxf.input.ControlsObject", "buttons")?;
     let neg1 = add_int(code, -1); // ~x via Xor(x, -1)
-    // Which player the injected input (`i`/hold/seq) drives, by team. updateGameInput
+    // Which player the injected input (`i`/hold/seq) drives, by team. the input update
     // runs on EVERY character, so without this gate every player would receive the
     // injected held mask at once (both would jab and their hitboxes would clank).
     // Player 1 gets team 0, extras get team >= 1 (see the player-config team
@@ -10051,12 +10036,12 @@ fn inject_input_override(code: &mut Bytecode, g_inject_held: usize) -> anyhow::R
     let fidx = function_index_by_findex(code, upd)
         .ok_or_else(|| anyhow::anyhow!("updateGameInput@{upd} not found"))?;
     let f = &mut code.functions[fidx];
-    // Scratch regs: team, zero, mask, inputFeed, hc, hb, prev, pb, neg1, notprev, edge, pc, pcb.
-    // ControlsObject/InputFeed-typed regs so HL computes field offsets correctly.
+    // Scratch regs: team, zero, mask, input source, hc, hb, prev, pb, neg1, notprev, edge, pc, pcb.
+    // typed as the engine's own controls and input-source types so field offsets come out right.
     let b = add_regs(f, &[ty::int(), ty::int(), ty::int(), if_t, co_t, ty::int(), co_t, ty::int(), ty::int(), ty::int(), ty::int(), co_t, ty::int()]);
     let (r_team, r_zero, r_mask, r_if, r_hc, r_hb, r_prev, r_pb, r_neg1, r_notprev, r_edge, r_pc, r_pcb) =
         (Reg(b), Reg(b + 1), Reg(b + 2), Reg(b + 3), Reg(b + 4), Reg(b + 5), Reg(b + 6), Reg(b + 7), Reg(b + 8), Reg(b + 9), Reg(b + 10), Reg(b + 11), Reg(b + 12));
-    let this = Reg(0); // updateGameInput(this:Character)
+    let this = Reg(0); // the character
     let mut ops = vec![
         // gate: if getTeam(this) != 0, skip the whole injection (only player 0 is driven).
         Opcode::Call1 { dst: r_team, fun: RefFun(getteam), arg0: this }, // [idx 0]
@@ -10065,25 +10050,25 @@ fn inject_input_override(code: &mut Bytecode, g_inject_held: usize) -> anyhow::R
         Opcode::JAlways { offset: 0 },                                   // [idx 3] team!=0 -> skip to end
         Opcode::GetGlobal { dst: r_mask, global: RefGlobal(g_inject_held) },
         Opcode::Field { dst: r_if, obj: this, field: RefField(f_inputfeed) },
-        Opcode::JNull { reg: r_if, offset: 0 }, // [idx 2] no inputFeed -> skip (patched to end)
-        // inputFeed._heldControls.buttons |= mask
+        Opcode::JNull { reg: r_if, offset: 0 }, // [idx 2] no input source -> skip (patched to end)
+        // held buttons |= mask
         Opcode::Field { dst: r_hc, obj: r_if, field: RefField(f_if_held) },
         Opcode::Field { dst: r_hb, obj: r_hc, field: RefField(f_buttons) },
         Opcode::Or { dst: r_hb, a: r_hb, b: r_mask },
         Opcode::SetField { obj: r_hc, field: RefField(f_buttons), src: r_hb },
-        // edge = mask & ~(m_heldControls.buttons)  [147 = LAST frame's held at fn top]
+        // edge = mask & ~(last frame's held buttons)
         Opcode::Field { dst: r_prev, obj: this, field: RefField(f_held) },
         Opcode::Field { dst: r_pb, obj: r_prev, field: RefField(f_buttons) },
         Opcode::Int { dst: r_neg1, ptr: RefInt(neg1) },
         Opcode::Xor { dst: r_notprev, a: r_pb, b: r_neg1 },
         Opcode::And { dst: r_edge, a: r_mask, b: r_notprev },
-        // inputFeed._pressedControls.buttons |= edge
+        // pressed buttons |= edge
         Opcode::Field { dst: r_pc, obj: r_if, field: RefField(f_if_pressed) },
         Opcode::Field { dst: r_pcb, obj: r_pc, field: RefField(f_buttons) },
         Opcode::Or { dst: r_pcb, a: r_pcb, b: r_edge },
         Opcode::SetField { obj: r_pc, field: RefField(f_buttons), src: r_pcb },
     ];
-    // The team gate (JAlways idx 3) and the null-inputFeed guard (JNull idx 6) both skip
+    // The team gate (JAlways idx 3) and the null-input-source guard (JNull idx 6) both skip
     // to the first original op, which insert_ops_front places right after this block.
     let n = ops.len() as i32;
     if let Opcode::JAlways { offset, .. } = &mut ops[3] { *offset = n - 3 - 1; }
@@ -10093,26 +10078,13 @@ fn inject_input_override(code: &mut Bytecode, g_inject_held: usize) -> anyhow::R
     Ok(())
 }
 
-/// Force the trapped-script-error gate inside `ApiScript.interpretScript` to take the
-/// logging branch, so the engine's own detailed error surfaces instead of being swallowed.
-///
-/// interpretScript wraps every character/assist/mode/stage script in a try/catch. The
-/// catch already formats a detailed error (`Std.string(exc)` + line/col via `posInfos` +
-/// the script origin) and calls `Tildebugger.error(...)`. The gate is the opposite polarity
-/// of what its field name suggests: the bytecode is `if (loggingEnabled) return; else
-/// log`, i.e. the read is FALSE on the path that actually logs (and `loggingEnabled` is the
-/// value passed as the error()'s second arg, always false on the real logging path). In
-/// normal play the field reads true, so the catch returns early and the error is silently
-/// swallowed (the character loads, but e.g. its hitboxes never arm).
-///
-/// The fix is one in-place op swap: the gate's `Field` read becomes a constant `false`,
-/// which forces the log branch AND reproduces the engine's genuine `error(msg, false)`
-/// call exactly. No new ops, no offset shifts. Matched by field + obj-reg type (not op
-/// index) so it survives engine-build drift. Local to interpretScript.
-/// Flip the `loggingEnabled` gate in `ApiScript.interpretScript` (the one-shot script-eval
-/// path) so its catch reaches the log branch. Only this one-shot path is gated; the
-/// per-frame character paths (`interpretScriptFunction`, `HaxeScript.runFrameScripts`) call
-/// `Tildebugger.error` unconditionally. See `inject_error_socket_mirror` for the socket leg.
+/// Make the engine report the script errors it catches instead of swallowing them. The engine
+/// already builds a detailed error (message, line, the script's origin) for a script that
+/// throws, but in normal play it drops it, so a character loads and e.g. its hitboxes never
+/// arm with nothing said. One read of a flag becomes a constant, so the error goes to the
+/// engine's own console. No new ops, no offset shifts; matched by what it reads, not by op
+/// index, so it survives engine-build drift. See `inject_error_socket_mirror` for the
+/// socket leg. (the flag and where it is read: docs/ENGINE_INTERNALS.local.md)
 /// Let the engine come up without its storefront. The client init asks the storefront to
 /// restart the game if it was not launched through it, and exits if so; then asks it to
 /// connect, and throws if it cannot. A test harness has no use for either: the exit becomes
@@ -10178,12 +10150,11 @@ fn inject_logging_override(code: &mut Bytecode) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Force the in-game Tildebugger console to actually DISPLAY errors. `Tildebugger.log`
-/// gates the `ImprovedConsole.log` call behind `if (production && !important) return;` —
-/// Fraymakers ships as a production build and script errors arrive with the important flag
-/// false, so the console silently drops them (the message was built and the socket mirror
-/// already saw it; only the on-screen render is suppressed). Flip the `production` field
-/// read to `false` so the display branch always runs. Local to `Tildebugger.log`.
+/// Force the in-game console to actually DISPLAY errors. A shipped build drops messages that
+/// are not marked important, and script errors are not, so the console never shows them (the
+/// socket mirror still sees them; only the on-screen render is suppressed). One flag read
+/// becomes a constant so the display branch always runs. (which read:
+/// docs/ENGINE_INTERNALS.local.md)
 fn inject_console_display_override(code: &mut Bytecode) -> anyhow::Result<()> {
     let log_fn = require_fn(code, "log", Some("pxf.core.$Tildebugger"))?;
     let tilde_t = find_type(code, "pxf.core.$Tildebugger")
@@ -10219,16 +10190,16 @@ fn inject_console_display_override(code: &mut Bytecode) -> anyhow::Result<()> {
 }
 
 /// Mirror EVERY engine error onto the harness socket as a `SCRIPTERR:` line by prepending
-/// a socket write to the single chokepoint `Tildebugger.error(msg, ...)`. All script-error
-/// catches (one-shot eval, per-frame `interpretScriptFunction`, keyframe `runFrameScripts`,
-/// the lifecycle runners) funnel through here, so one front-insertion covers them all — and
-/// the same errors keep going to the in-game Tildebugger console as before. `reg0` is the
+/// a socket write to the engine's one error-reporting function. All script-error catches
+/// (one-shot eval, per-frame functions, keyframe scripts, the lifecycle runners) funnel
+/// through it, so one front-insertion covers them all, and the same errors keep going to
+/// the in-game console as before. `reg0` is the
 /// message String. Guarded by a g_sock null-check (no-op before the harness connects).
 #[allow(clippy::too_many_arguments)]
 /// Refuse to play an animation the entity does not have, and SAY SO, instead of crashing.
 ///
 /// Asked for an animation it does not carry, the engine leaves the object with NO animation and
-/// dies on the next frame the camera bounds it -- a null access deep in GameCamera, with nothing
+/// dies on the next frame the camera bounds it -- a null access deep in the camera, with nothing
 /// said about which script asked for what. The match just ends.
 ///
 /// That is a content mistake, and content mistakes are what a mod developer spends the day
@@ -10237,8 +10208,8 @@ fn inject_console_display_override(code: &mut Bytecode) -> anyhow::Result<()> {
 /// channel every other script error uses, and leaves the object on the animation it was already
 /// playing. The move looks wrong, which is a bug you can see and fix, rather than a crash.
 ///
-/// Prepended to `EntityApi::playAnimation`, which is the one door every script goes through.
-/// `hasAnimation` is the engine's own answer to the question, so the check agrees with the play by
+/// Prepended to the scripting api's `playAnimation`, which is the one door every script goes
+/// through. The check asks the engine's own animation lookup, so it agrees with the play by
 /// construction. Reg 5 is the function's own Bool scratch, written before the body first uses it.
 fn inject_animation_guard(
     code: &mut Bytecode, g_sock: usize, out_field: usize, write_str: usize, flush: usize,
@@ -10367,7 +10338,7 @@ fn inject_error_socket_mirror(
     Ok(())
 }
 
-/// Set g_ready=true at the start of MainMenu's constructor AND send a marker over
+/// Set g_ready=true at the start of the main menu's constructor AND send a marker over
 /// the harness socket so we can see when the menu is built (= content loaded).
 #[allow(clippy::too_many_arguments)]
 fn inject_ready_flag(
@@ -10375,9 +10346,9 @@ fn inject_ready_flag(
     out_field: usize, write_str: usize, flush: usize, marker_g: usize,
     sock_t: usize, out_t: usize, str_t: usize, enc_t: usize,
 ) -> anyhow::Result<()> {
-    // ThreadTaskManager.init — spawns the worker thread that drains the UGC/.fra
-    // load deque. Its findex drifts every recompile (the old pinned 25781 now points
-    // at DelayBasedNetworkMatch::delayBasedInputCheck → SIGSEGV), so resolve by name.
+    // the loader's start: spawns the worker thread that drains the custom-content
+    // load queue. Its function index drifts every recompile (a pinned one once pointed
+    // at an unrelated function and crashed), so resolve by name.
     let ttm_init = find_fn(code, "init", Some("pxf.io.$ThreadTaskManager"))
         .ok_or_else(|| anyhow::anyhow!("ThreadTaskManager.init not found"))?;
     // the loader is started only if nothing has started it: a second start is a second worker
@@ -10405,20 +10376,13 @@ fn inject_ready_flag(
         (Reg(base), Reg(base + 1), Reg(base + 2), Reg(base + 3), Reg(base + 4), Reg(base + 5));
     use hlbc::types::{RefField, RefFun, RefGlobal};
     let mut ops = vec![
-        // Kick off custom-content (UGC) loading. Our injected boot path
-        // (Title.start → MainMenu) bypasses Main::launchScreen, which normally
-        // calls UgcUtil.loadUgc. We call loadInLocalUgc@17842 (no-arg, no guards)
-        // which scans getCwd()/custom async.
-        //
-        // The threaded local-UGC load (addDirToLoadQueue → load@1845 → fetch →
-        // ThreadTaskManager.queueTask@25758 = deque_push) only ENQUEUES tasks; a
-        // worker thread spawned by ThreadTaskManager.init@25781 (HaxeThread.create
-        // running the deque_pop@26003 loop) must drain them. init is normally
-        // called from CoreEngine.init@17729. We call init@25781 (no args) FIRST,
-        // defensively, so the worker thread exists to drain our queued .fra loads
-        // even if our headless boot path skipped the normal init. (Verified: the
-        // ONLY function that pops the task deque is init's spawned worker; without
-        // it the `k` pool-key dump showed only private::common, never custom.)
+        // Our injected boot path skips the screen that normally starts custom-content
+        // loading. Loading custom content only queues tasks; the loader's worker thread
+        // drains them, and it is normally started during engine init. We start it here
+        // (when nothing has), so the worker exists to drain our queued .fra loads even
+        // if the headless boot path skipped the normal init. (Verified: without it the
+        // `k` pool-key dump showed only private::common, never custom. the call chain is
+        // in docs/ENGINE_INTERNALS.local.md.)
         Opcode::GetGlobal { dst: r_ttm, global: ttm_g },
         Opcode::Field { dst: r_workers, obj: r_ttm, field: RefField(workers_f) },
         Opcode::NullCheck { reg: r_workers },
@@ -10426,7 +10390,7 @@ fn inject_ready_flag(
         Opcode::Int { dst: r_zero, ptr: zero },
         Opcode::JSLt { a: r_zero, b: r_count, offset: 1 }, // one is running: leave it be
         Opcode::Call0 { dst: r_ret, fun: RefFun(ttm_init) },
-        // FAST BOOT: do NOT call loadInLocalUgc here — that scanned custom/ and loaded
+        // FAST BOOT: do NOT start the local custom-content load here: that scanned custom/ and loaded
         // EVERY custom character (the slow "loading all custom content" screen). We only
         // need the ONE char `s` requests, which the `s`/`l` self-bootstrap loads
         // synchronously on demand. Base/global content (vfx, stages, assists) is loaded

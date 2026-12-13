@@ -603,8 +603,8 @@ toldFeed = function() {
   return out;
 };
 
-// The live character list, as a NATIVE hscript array. (The raw pxf.core.Match.characters
-// ArrayObj has no usable RTTI — .length/Std.string on it return garbage — so we build a
+// The live character list, as a NATIVE hscript array. (The match's own character
+// list has no usable RTTI — .length/Std.string on it return garbage — so we build a
 // fresh array from the per-eval-bound characters.) Returning an Array lets callers chain:
 // p0.getStateName(), getCharacters().length. p1..p3 are null
 // until the match actually has that many players (1-4 supported).

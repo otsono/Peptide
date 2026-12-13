@@ -636,7 +636,7 @@ pub fn jumpcapture(args: &[String]) -> Result<()> {
         Ok(last)
     };
     let stage = args.iter().position(|a| a == "--stage").and_then(|i| args.get(i+1)).cloned().unwrap_or_else(|| "battlefield".into());
-    // 1. SPAWN: build the Game (sets currentGame) + queue stage/char + kick the async resource load.
+    // 1. SPAWN: build the game + queue stage/char + kick the async resource load.
     println!("SPAWN {ch} on {stage} → {}", request(&format!("SPAWN\t{ch}\t{stage}"), Duration::from_secs(8))?);
     // 2. wait for the async resource load to finish.
     let mut loaded = false;

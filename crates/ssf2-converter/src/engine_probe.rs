@@ -2,8 +2,8 @@
 //! executable, so Peptide carries no copyrighted engine code: the engine specifics are pulled
 //! from `SSF2.swf` at runtime. (The Fraymakers side is pulled from `hlboot` in the GUI via
 //! hlbc.) What we pull: the logical view size (`Main.m_width`/`m_height`), the SWF frame rate,
-//! the `VcamBGSettings` camera-background config field schema, and the `BOUNDS_MODE`/`PAN_MODE`
-//! string constants. SSF2's `Vcam` auto-derives each layer's pan rate from the view size.
+//! the camera-background config field schema, and the `BOUNDS_MODE`/`PAN_MODE`
+//! string constants. SSF2's camera auto-derives each layer's pan rate from the view size.
 
 use crate::abc_codec::{self, Abc, TraitKindData};
 
@@ -15,9 +15,9 @@ pub struct Ssf2Engine {
     pub view_h: u32,
     /// SWF frame rate (fps).
     pub fps: Option<f32>,
-    /// `VcamBGSettings` mode constants: `(field, value)` e.g. `("BOUNDS_MODE","boundsMode")`.
+    /// the camera-background mode constants: `(field, value)` e.g. `("BOUNDS_MODE","boundsMode")`.
     pub modes: Vec<(String, String)>,
-    /// `VcamBGSettings` instance fields (the camera-background config schema).
+    /// the camera-background config's instance fields (its schema).
     pub config_fields: Vec<String>,
 }
 
@@ -56,7 +56,7 @@ fn main_view_dims(blocks: &[Abc]) -> (Option<i64>, Option<i64>) {
     (w, h)
 }
 
-/// The `VcamBGSettings` class (camera-background / parallax config) and the block declaring it,
+/// The camera-background / parallax config class and the block declaring it,
 /// under either its fully-qualified or bare name.
 fn vcam_settings(blocks: &[Abc]) -> Option<(&Abc, usize)> {
     class_in(blocks, "com.mcleodgaming.ssf2.util.VcamBGSettings")
@@ -73,7 +73,7 @@ pub fn ssf2_engine(swf_bytes: &[u8]) -> Option<Ssf2Engine> {
     let (view_w, view_h) = main_view_dims(&blocks);
     let (view_w, view_h) = (view_w.map(|v| v as u32), view_h.map(|v| v as u32));
 
-    // VcamBGSettings: the camera-background config schema + the mode string constants.
+    // the camera-background config schema + the mode string constants.
     let (mut modes, mut config_fields) = (Vec::new(), Vec::new());
     if let Some((abc, ci)) = vcam_settings(&blocks) {
         config_fields = slot_field_names(abc, ci);
@@ -118,7 +118,7 @@ pub fn ssf2_doctor(swf_bytes: &[u8]) -> Option<Vec<EngineCheck>> {
     checks.push(mk("view", "Main.m_height", "view height drives the vertical pan formula", true, h.is_some()));
     checks.push(mk("view", "SWF frame rate", "engine tick rate (physics + scaling)", false, fps > 0.0));
 
-    // parallax: VcamBGSettings backs the camera-background preview (rare: ~1/110 stages).
+    // parallax: the camera-background config backs the preview (rare: ~1/110 stages).
     let vcam = vcam_settings(&blocks);
     checks.push(mk("parallax", "VcamBGSettings", "camera-background (parallax) config class", false, vcam.is_some()));
     let fields = vcam.map(|(abc, ci)| slot_field_names(abc, ci)).unwrap_or_default();
@@ -176,7 +176,7 @@ fn for_each_static(abc: &Abc, class_idx: usize, mut f: impl FnMut(&str, &Const))
 
 /// Walk an AVM2 method body, calling `f(propertyName, const)` for each `push<const> N; …
 /// setproperty <name>` (the constant most recently pushed when a `setproperty` fires). Enough
-/// to read `Main`'s int assignments + `VcamBGSettings`' mode strings; other ops are skipped by
+/// to read `Main`'s int assignments + the camera-background config's mode strings; other ops are skipped by
 /// their operand size.
 fn for_each_set(abc: &Abc, code: &[u8], mut f: impl FnMut(&str, &Const)) {
     let mut i = 0usize;

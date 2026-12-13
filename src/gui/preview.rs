@@ -206,11 +206,10 @@ pub(super) fn open_stage_preview(proxy: &EventLoopProxy<Ev>) {
 
 /// Pull a game engine's camera-background parallax parameters LIVE out of its executable, so
 /// the preview is driven by the real engines (not the converter's ported constants). SSF2:
-/// read the logical view size (`Main.m_width`/`m_height`) from `SSF2.swf`; its `Vcam`
-/// auto-derives each layer's pan rate `(w-viewW)/(2w)`. Fraymakers: confirm the `ParallaxBG`
-/// engine class in `hlboot`; it has no auto-pan (it applies the explicit per-layer multiplier
-/// the converter wrote, computed via SSF2's formula) and reads the view from each stage's
-/// `GameCameraConfig` (the 640x360 default), so the rate is the same — the switch verifies the
+/// read the logical view size from `SSF2.swf`; its camera auto-derives each layer's pan rate
+/// `(w-viewW)/(2w)`. Fraymakers: confirm the parallax background is in the game; it has no
+/// auto-pan (it applies the explicit per-layer multiplier the converter wrote, computed via
+/// SSF2's formula) and reads the view from each stage's camera settings (the 640x360 default), so the rate is the same — the switch verifies the
 /// conversion is 1:1.
 pub(super) fn engine_params_json(engine: &str) -> Result<String, String> {
     let cfg = crate::config::Config::load();
@@ -253,7 +252,7 @@ pub(super) fn engine_params_json(engine: &str) -> Result<String, String> {
 pub(super) struct FmEngine {
     /// `ParallaxMode` modes (e.g. BOUNDS / PAN / DEPTH).
     modes: Vec<String>,
-    /// `ParallaxBGConfig` author-facing fields (the camera-background config schema).
+    /// the parallax background's author-facing fields (the camera-background config schema).
     config_fields: Vec<String>,
 }
 
@@ -270,7 +269,7 @@ pub(super) fn fm_engine(hlboot: &std::path::Path) -> Option<FmEngine> {
     Some(FmEngine { modes, config_fields })
 }
 
-/// Author-facing fields of `ParallaxBGConfig` (its own declared fields, not the inherited
+/// Author-facing fields of the parallax background's config (its own declared fields, not the inherited
 /// disposable/serialization base-class plumbing), the camera-background config schema.
 pub(super) fn fm_config_fields(code: &hlbc::Bytecode) -> Vec<String> {
     let Some(ti) = crate::find_type(code, "pxf.core.camera.ParallaxBGConfig") else { return Vec::new() };

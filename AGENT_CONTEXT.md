@@ -465,7 +465,7 @@ SSF2Stage`) confirms the model: `getBackground` / `getMidground` / `getForegroun
 fixed planes; `getCameraBackgrounds` is the separate parallax system. parallax is rare (1 of
 110 corpus stages, junglehijinx); the rest have a single fixed backdrop.
 
-**parallax math (from the SSF2 game engine `Vcam`/`VcamBG`/`VcamBGSettings`).** each
+**parallax math (as the SSF2 game's camera does it).** each
 camera-background layer (`<id>_bg` content + the `_cambg` layers) is its OWN parallax plane,
 and SSF2 auto-derives its pan rate from the layer's pixel size vs the 640x360 game view:
 ```
@@ -474,17 +474,17 @@ yPanMultiplier = (bgHeight - 360) / (2 * bgHeight)
 ```
 so a wide layer scrolls slower-than-stage by a larger factor and a layer <= the view size is
 screen-fixed (multiplier 0). this is per-LAYER (a 3095px sunray plane -> 0.40, a 1255px tree
-plane -> 0.245, a 396px sun -> 0), which is what makes the depth read. `VcamBGSettings` is
+plane -> 0.245, a 396px sun -> 0), which is what makes the depth read. the camera-background settings object is
 field-for-field the same as the Fraymakers camera-background config (`xPanMultiplier`/`mode`/
 `autoPanMultiplier`/`foreground`/... -- shared McLeodGaming lineage), so the converter computes
 each layer's multiplier with the formula above (native px) and emits it explicitly per layer.
 
-**PAN vs BOUNDS mode (`VcamBGSettings.mode`).** SSF2 has two camera-background modes:
-- `PAN`: `Vcam.syncPositions` sets `bg.x = centX + cameraOffset * xPanMultiplier` -- a straight
+**PAN vs BOUNDS mode (the camera background's mode).** SSF2 has two camera-background modes:
+- `PAN`: the camera sets `bg.x = centX + cameraOffset * xPanMultiplier` -- a straight
   parallax pan at the per-layer multiplier. this is what the `_cambg` layers use (the
   `autoPanMultiplier` formula above feeds `xPanMultiplier`, which only `PAN` consumes), so it's
   the correct/default mode for converted parallax.
-- `BOUNDS` (with `horizontalScroll`): `Vcam.changeBG` makes left/right copies of the sprite at
+- `BOUNDS` (with `horizontalScroll`): the camera makes left/right copies of the sprite at
   `±width_override` so it tiles seamlessly, anchored to the camera bounds -- for a repeating
   backdrop (clouds/gradient that wraps), not discrete elements.
 both map to `ParallaxMode.PAN` / `ParallaxMode.BOUNDS` on the Fraymakers side and the converter

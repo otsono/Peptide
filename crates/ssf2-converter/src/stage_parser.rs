@@ -584,7 +584,7 @@ impl StageArtSet {
     }
 }
 
-/// How a camera-background layer scrolls (mirrors SSF2 `VcamBGSettings.mode` =
+/// How a camera-background layer scrolls (mirrors the SSF2 camera background's mode =
 /// Fraymakers `ParallaxMode`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ParallaxMode {

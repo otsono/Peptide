@@ -230,7 +230,7 @@ def ssf2_animations(eng, stage, excluded, samples=4):
     seen_ids = set()
     parents = {}          # depth -> the nearest NAMED ancestor at that depth
     lengths_by_depth = {}  # depth -> the clip length recorded there (parent/child dedupe)
-    # rows are "[idx]" THEN the depth indent, e.g. `[0]     [object menu_hud] "instance1878" …`
+    # rows are "[idx]" THEN the depth indent, e.g. `[0]     [object some_clip] "instance1878" …`
     row = re.compile(r'^(?:\[\d+\]\s?)?( *)\[object ([^\]]+)\]\s*"([^"]+)"\s*@\(([^)]*)\)'
                      r'\s*\S+\s*(?:HIDDEN\s*)?frame=(-?\d+)/(-?\d+)')
     # THE STAGE IS TWO SUBTREES OF THE ROOT: the stage clip (`stageMC`) and the container the

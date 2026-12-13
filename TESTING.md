@@ -345,7 +345,7 @@ game play a match clean under the game's own desync check. don't call it safe be
 | `PEPTIDE_ENGINE_SLOWDOWN_FIXES=1` | patches ssf2 with the engine slowdown fixes (what the `fix-engine-slowdowns` injection switches on) with no injection enabled |
 | `PEPTIDE_ROLLBACK_RESEND_LOG=1` | the game's console gets an `RBRESEND` line each time an online match asks for inputs it is missing: one line is a stall the first ask ended, each further line another wait of the repeat period. unrun in a real match so far |
 | `PEPTIDE_ROLLBACK_SIM_RANDOM=1` | the local match confirms late (what `--late` sets) |
-| `PEPTIDE_ROLLBACK_SIM_STALL=1` | with the one above: writing a count to the match's `popStateTime` from `e` holds every confirmation back for that many passes, so the match runs to its prediction limit and waits there, as an online one does when the other side falls silent |
+| `PEPTIDE_ROLLBACK_SIM_STALL=1` | with the one above: writing a count to the match field named in the local engine notes from `e` holds every confirmation back for that many passes, so the match runs to its prediction limit and waits there, as an online one does when the other side falls silent |
 | `PEPTIDE_ROLLBACK_SKIP_STATES=N` | keeps up to N saved states (4 by default), saving one ahead instead of taking the catch-up rollback. 1 is the single state the game keeps. `--skip-check --states=N` runs the self-check with N |
 | `PEPTIDE_DISPOSE_WINDOW=N` | removed objects are kept N ticks before they are torn down (the game's 15; the option sets 48 with more than one state) |
 | `PEPTIDE_SSF2_PLAYER=/path/to/player` | an ssf2 session runs the patched game's movie in that program instead of the game's own, handing it the movie's path (`PEPTIDE_SSF2_PLAYER_ARGS` goes before it, split on spaces). the same commands then drive the game inside another flash player, so a match can be played with the same inputs in both and compared frame by frame. the player's own output lands in the session dir as `player.out` / `player.err`. the player has to allow local sockets and deliver a whole line per read |
@@ -634,7 +634,7 @@ about the engine.
 
 Some content mistakes don't raise a script error, they take the whole match down: asking for an
 animation the entity doesn't have leaves the object with NO animation, and the engine dies on the
-next frame the camera bounds it, deep in `GameCamera`, saying nothing about which script asked for
+next frame the camera bounds it, deep in the camera, saying nothing about which script asked for
 what.
 
 That's the worst kind of bug to be handed, and it's the kind mod development produces all day: a
@@ -653,7 +653,7 @@ This is a growing set. When you find a content mistake that CRASHES rather than 
 guard for it beside `inject_animation_guard` in `src/main.rs` and register its symbols in
 `manifest.rs` under `guards` (non-critical: if a future build moves them, the guard is skipped and
 the engine behaves as it always did). Guards belong on the one door every script goes through, and
-should ask the engine's own question (`hasAnimation` for `playAnimation`) so the check and the call
+should ask the engine's own question (its own animation lookup for `playAnimation`) so the check and the call
 can't disagree.
 
 Guards live in the patched engine, so they cover YOUR test sessions. A published `.fra` runs on an
@@ -696,7 +696,7 @@ seq attack:2                # drive an input
 trace                       # TRACE:37 frames, 2 animations / stand x25 / jab1 x12
 ```
 
-Fraymakers emits `FRAME:<animation>|<state>` from a `Character.updateGameInput` hook; SSF2
+Fraymakers emits `FRAME:<animation>|<state>` from a hook on the character's per-frame input update; SSF2
 emits `FRAME:<label>|<frame>|<x>|<y>` from an injected ENTER_FRAME handler. The
 run-length encoding is shared (`debug_target::rle_frames`) so neither side can format it
 differently and make a formatting difference look like a timing difference.

@@ -563,7 +563,7 @@ impl Abc {
     }
 
     /// Find a class index by its instance name — matches either the local name
-    /// ("Main") or the fully-qualified name ("com.mcleodgaming.ssf2.Main").
+    /// ("Main") or the fully-qualified name ("some.package.Main").
     pub fn find_class_by_name(&self, name: &str) -> Option<usize> {
         for (i, inst) in self.instances.iter().enumerate() {
             if self.multiname_local(inst.name).as_deref() == Some(name)
