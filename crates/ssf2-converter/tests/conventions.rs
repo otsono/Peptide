@@ -116,13 +116,31 @@ fn no_per_engine_branching_in_rust() {
 // See AGENT_CONTEXT.md "engine-side knowledge is not in this repo" and
 // CONTRIBUTING.md "special case".
 
-/// True if `path` is the documented home of an engine symbol map (exempt).
+/// True if `path` is the documented home of an engine symbol map (exempt). `src/main.rs` is
+/// not: only its `connect_edit` is (`connect_edit_lines`).
 fn is_symbol_map_home(path: &str) -> bool {
     let p = path.replace('\\', "/");
-    p.ends_with("/src/main.rs")
-        || p.ends_with("/src/manifest.rs")
+    p.ends_with("/src/manifest.rs")
         || p.contains("/src/bin/")
         || p.ends_with("/src/abc_inject.rs")
+}
+
+/// The 0-based lines `connect_edit` spans in `src/main.rs`, its doc comment included: from the
+/// comment above `fn connect_edit(` to the next top-level item. empty for any other file.
+fn connect_edit_lines(path: &str, body: &str) -> std::ops::Range<usize> {
+    if !path.replace('\\', "/").ends_with("/src/main.rs") {
+        return 0..0;
+    }
+    let lines: Vec<&str> = body.lines().collect();
+    let Some(start) = lines.iter().position(|l| l.starts_with("fn connect_edit(")) else { return 0..0 };
+    let mut first = start;
+    while first > 0 && lines[first - 1].starts_with("///") {
+        first -= 1;
+    }
+    let end = lines.iter().enumerate().skip(start + 1)
+        .find(|(_, l)| l.starts_with("fn ") || l.starts_with("pub fn ") || l.starts_with("///") || l.starts_with("#["))
+        .map_or(lines.len(), |(i, _)| i);
+    first..end
 }
 
 /// `name@12345` style engine code-line reference inside `text` (a comment).
@@ -285,18 +303,21 @@ fn comment_lines(body: &str) -> Vec<String> {
 #[test]
 fn no_engine_internals_in_code_comments() {
     let mut hits = Vec::new();
+    let derived = common::patcher_class_names();
     let mut scan = |path: String, body: String| {
         if is_symbol_map_home(&path) {
             return;
         }
+        let home = connect_edit_lines(&path, &body);
         for (idx, comment) in comment_lines(&body).iter().enumerate() {
-            if comment.is_empty() {
+            if comment.is_empty() || home.contains(&idx) {
                 continue;
             }
             let mut why: Vec<&str> = common::ENGINE_SYMBOL_NEEDLES
                 .iter()
                 .copied()
-                .filter(|needle| comment.contains(needle))
+                .chain(derived.iter().map(String::as_str))
+                .filter(|needle| common::contains_word(comment, needle))
                 .collect();
             if cites_engine_code_line(comment) {
                 why.push("engine code-line ref (name@NNNNN)");
@@ -314,6 +335,10 @@ fn no_engine_internals_in_code_comments() {
     };
     visit_rs(&repo_root().join("src"), &mut scan);
     visit_rs(&repo_root().join("crates/ssf2-converter/src"), &mut scan);
+    // the console's own hscript: its comments are read the same way
+    if let Ok(body) = std::fs::read_to_string(repo_root().join("commands.hsx")) {
+        scan(repo_root().join("commands.hsx").display().to_string(), body);
+    }
 
     assert!(
         hits.is_empty(),

@@ -1455,7 +1455,7 @@ impl<'a> EntityBuilder<'a> {
         self.anim_layers.push(lid);
     }
     /// Add a parallax camera-background layer as its own `parallax{idx}` animation. The IMAGE
-    /// symbol stays at scale 1: the camera's [engine] sizes it from
+    /// symbol stays at scale 1: the camera's parallax background sizes it from
     /// `originalBGWidth × scaleMultiplier` (set in StageStats), so scaling the symbol too
     /// would double it.
     fn add_image_parallax(&mut self, idx: usize, image_asset: &str, x: f64, y: f64) {
@@ -5502,10 +5502,10 @@ pub const CAMERA_STATS: [(&str, f64); 3] = [("minZoomHeight", 360.0), ("initialH
 const CAMERA_BG_SCALE: f64 = 1.0;
 
 fn stage_stats_hx(id: &str, parallax: &[ParallaxRef], shadow_layers: &str) -> String {
-    // back-to-front: layer 0 is the farthest (highest depth). [engine] sizes the layer as
+    // back-to-front: layer 0 is the farthest (highest depth). the camera's parallax background sizes the layer as
     // `originalBGWidth × scaleMultiplier` (native png × the stage scale; the IMAGE symbol stays
     // at scale 1). PAN mode pans the layer at `xPanMultiplier` of the camera offset, matching
-    // how SSF2's [engine] scrolls each camera background.
+    // how SSF2's camera scrolls each camera background.
     let entries: Vec<String> = parallax.iter().enumerate().map(|(i, p)| {
         // PAN: straight parallax pan at the per-layer multiplier (the SSF2 `_cambg` behavior).
         // BOUNDS: anchored to the camera bounds + tiling to fill (loopWidth/Height = the tile

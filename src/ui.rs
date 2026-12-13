@@ -269,7 +269,7 @@ pub fn patch_and_launch_with_progress(
     // A stage to bake alongside the char. The patcher's custom-stage self-bootstrap keys off
     // the BAKED name (it stats custom/<stage>/<stage>.fra at patch time), so a converted stage
     // only ever loads when it's baked here — naming it at runtime in `spawn <char> <stage>`
-    // leaves it unregistered and `[engine]` gets null. `None` = the configured stage.
+    // leaves it unregistered and the stage setup gets null. `None` = the configured stage.
     bake_stage: Option<&str>,
 ) -> std::io::Result<(u16, String, Cleanup, TcpListener)> {
     // Read launch settings through the persisted config (env vars still win —
