@@ -1310,6 +1310,8 @@
 
     var needs=[];
     if(s.needs_peptide) needs.push(injectionFlag("Peptide " + s.needs_peptide + " or newer", s.needs_newer ? "bad" : ""));
+    var listedRow = injListed.filter(function(l){ return l.id===s.id; })[0];
+    if(listedRow && listedRow.newest) needs.push(injectionFlag(listedRow.newest + " needs Peptide " + listedRow.newest_needs, "bad"));
     (s.native||[]).forEach(function(part){
       var other=injectionOfPart(part, s.id);
       needs.push(other ? injectionFlag("includes " + other.name) : injectionFlag(part + " (part of Peptide)", "mono"));

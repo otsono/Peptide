@@ -76,6 +76,9 @@ pub fn cmd(args: &[String]) -> anyhow::Result<()> {
                 let games: Vec<&str> = l.engines.iter().map(|e| engine_name(e)).collect();
                 println!("{:<24} {:<8} {:<14} {:<16} {:<18} {}",
                     l.id, l.version, l.category, l.author, games.join("+"), plain_description(&l.description));
+                if let Some((newest, needs)) = &l.held_back {
+                    println!("{:<24} {newest} needs Peptide {needs} or newer", "");
+                }
             }
         }
         Some("get") => {

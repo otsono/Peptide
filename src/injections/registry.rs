@@ -1,6 +1,11 @@
 //! the registry: a public repository that lists the injections anybody can install. its
 //! `index.json` names each one, its files and their checksums; nothing is installed that does
 //! not match.
+//!
+//! a row is the injection's newest version. its `"older"` list holds the versions before it,
+//! newest first, each with its own manifest fields, files and `base` (where those files are
+//! kept). Peptide offers the newest one it can run, so a Peptide too old for the latest still
+//! gets the last version made for it. a Peptide from before the list reads only the row.
 
 use std::path::Path;
 
@@ -30,6 +35,8 @@ pub struct Listed {
     pub online_safe: super::manifest::OnlineSafe,
     /// the oldest Peptide it runs on, if it says
     pub needs_peptide: String,
+    /// the newest version and the Peptide it needs, when that is not the one offered here
+    pub held_back: Option<(String, String)>,
     /// what it brings, a few words each, as the index says
     pub adds: Vec<String>,
     /// (file name, sha256 as hex)
@@ -55,7 +62,24 @@ pub fn fetch_index() -> Result<Vec<Listed>, String> {
         b => format!("{}/{}", url.rsplit_once('/').map(|(dir, _)| dir).unwrap_or(""), b.trim_matches('/')),
     };
     let mut out = Vec::new();
-    for row in v.get("injections").and_then(|x| x.as_array()).cloned().unwrap_or_default() {
+    for newest in v.get("injections").and_then(|x| x.as_array()).cloned().unwrap_or_default() {
+        // the version offered: the newest this Peptide runs, or the newest of all when it runs none
+        let needs = |r: &serde_json::Value| r.get("needs_peptide").and_then(|x| x.as_str()).unwrap_or("").to_string();
+        let older = newest.get("older").and_then(|x| x.as_array()).cloned().unwrap_or_default();
+        let chosen = std::iter::once(&newest).chain(&older).find(|r| too_old_for(&needs(r)).is_none()).unwrap_or(&newest);
+        let held_back = (!std::ptr::eq(chosen, &newest))
+            .then(|| (newest.get("version").and_then(|x| x.as_str()).unwrap_or("").to_string(), needs(&newest)));
+        // what the chosen version says, over the newest's word where it says nothing; its files
+        // are kept where its own `base` says
+        let mut row = newest.clone();
+        let from = if held_back.is_some() { chosen.as_object().cloned() } else { None };
+        let base = match from.as_ref().and_then(|f| f.get("base")).and_then(|b| b.as_str()) {
+            Some(b) => b.trim_end_matches('/').to_string(),
+            None => base.clone(),
+        };
+        if let (Some(into), Some(from)) = (row.as_object_mut(), from) {
+            into.extend(from);
+        }
         let s = |k: &str| row.get(k).and_then(|x| x.as_str()).unwrap_or("").to_string();
         let id = s("id");
         // a row that could not be installed safely is not offered
@@ -74,10 +98,11 @@ pub fn fetch_index() -> Result<Vec<Listed>, String> {
             engines: engines_of(&row),
             online_safe: super::manifest::OnlineSafe::of(&row).unwrap_or(super::manifest::OnlineSafe::No),
             needs_peptide: s("needs_peptide"),
+            held_back,
             adds: row.get("adds").and_then(|x| x.as_array())
                 .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default(),
             files,
-            base: base.clone(),
+            base,
         });
     }
     Ok(out)
