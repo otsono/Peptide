@@ -95,7 +95,7 @@
   // what this page found reading it. a row with a file opens it, at its line where it has one
   function projectValidate(quiet){
     const d=TRAIL.data; if(!d) return; const issues=[];
-    (d.check||[]).forEach(p=>issues.push({ msg:p.file+(p.line?":"+p.line:"")+": "+p.message, level:p.level, file:p.file, line:p.line||0 }));
+    (d.check||[]).forEach(p=>issues.push({ msg:p.file+(p.line?":"+p.line:"")+": "+p.message, level:p.level, file:p.file, line:p.line||0, fix:p.fix||null }));
     (d.problems||[]).forEach(p=>issues.push({ msg:String(p), level:"warning" }));
     (d.entries||[]).forEach(e=>(e.notes||[]).forEach(n=>issues.push({ msg:(e.move?e.move+": ":"")+n, level:"warning", anim:d.moves&&d.moves[e.move]?e.move:null })));
     TRAIL.issues=issues; hxRowsDraw(HX.on?HX.rows:null);

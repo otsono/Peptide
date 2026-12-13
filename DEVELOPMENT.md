@@ -916,6 +916,7 @@ the home screen's corner. playing the project:
   brought in from anywhere, a delete (`trail_view::library_op`). a new or imported file gets a
   `.meta` written as a file of its kind already there has it, with a guid of its own; a rename
   takes the `.meta` along (everything names a file by its guid or id, so nothing else changes);
+  a file put in the library by hand gets the same `.meta` from the project check's Add .meta;
   a delete says how many places use the file and moves it to `.peptide-trash` beside the
   project.
   pictures: one is picked and dragged on the stage like a box (where no box is over it), and
