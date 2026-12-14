@@ -74,7 +74,7 @@ def convert_once(stage, outdir):
     """
     src = os.path.join(SSFS, "stages", f"{stage}.ssf")
     env = dict(os.environ, PEPTIDE_STAGE_TREE="1")
-    r = subprocess.run([BIN, "ssf2", "stage", src, "--out", outdir],
+    r = subprocess.run([BIN, "convert", src, "--output", outdir, "-y"],
                        capture_output=True, text=True, env=env)
     return r.stderr + r.stdout
 
