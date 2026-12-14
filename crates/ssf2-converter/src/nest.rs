@@ -106,7 +106,7 @@ pub struct Leaf {
 
 /// A placed clip as it runs.
 #[derive(Clone, Debug)]
-struct Inst {
+pub struct Inst {
     id: u16,
     pos: usize,
     stopped: bool,
@@ -116,13 +116,24 @@ struct Inst {
     kids: BTreeMap<u16, (u16, usize, Inst)>,
 }
 
+impl Inst {
+    /// the frame it is on
+    pub fn pos(&self) -> usize { self.pos }
+    /// drawn (no call of its own or its parent's has hidden or removed it)
+    pub fn shown(&self) -> bool { self.shown }
+    /// the clip `id` it places at `depth` now
+    pub fn kid(&self, depth: u16, id: u16) -> Option<&Inst> {
+        self.kids.get(&depth).filter(|(c, ..)| *c == id).map(|(_, _, k)| k)
+    }
+}
+
 /// how many gotos one frame's scripts may chain (a script sending to a frame whose script sends on)
 const MAX_CHAIN: u32 = 8;
 const MAX_NEST: u32 = 16;
 
 /// The package's clips, their timelines and their frame scripts.
 pub struct Clips<'a> {
-    sprites: BTreeMap<u16, &'a swf::Sprite<'a>>,
+    sprites: BTreeMap<u16, &'a [swf::Tag<'a>]>,
     classes: HashMap<u16, String>,
     abcs: Cow<'a, [AbcFile]>,
     timelines: RefCell<HashMap<u16, Rc<Vec<Vec<Placed>>>>>,
@@ -140,7 +151,7 @@ impl<'a> Clips<'a> {
         };
         for tag in &swf.tags {
             match tag {
-                swf::Tag::DefineSprite(s) => { c.sprites.insert(s.id, s); }
+                swf::Tag::DefineSprite(s) => { c.sprites.insert(s.id, &s.tags[..]); }
                 swf::Tag::SymbolClass(links) => for k in links {
                     c.classes.insert(k.id, k.class_name.to_str_lossy(encoding_rs::WINDOWS_1252).to_string());
                 },
@@ -148,6 +159,17 @@ impl<'a> Clips<'a> {
             }
         }
         c
+    }
+
+    /// The clips of a package already read apart: each clip's tags, the classes linked to them
+    /// and the package's code.
+    pub fn from_tags(sprites: impl IntoIterator<Item = (u16, &'a [swf::Tag<'a>])>,
+                     classes: &BTreeMap<u16, String>, abcs: Cow<'a, [AbcFile]>) -> Self {
+        Clips {
+            sprites: sprites.into_iter().collect(),
+            classes: classes.iter().map(|(k, v)| (*k, v.clone())).collect(),
+            abcs, timelines: Default::default(), scripts: Default::default(), runs: Default::default(),
+        }
     }
 
     /// As `new`, reading the package's code out of the same file.
@@ -167,7 +189,7 @@ impl<'a> Clips<'a> {
     pub fn frames_of(&self, id: u16) -> Option<Rc<Vec<Vec<Placed>>>> {
         let sprite = self.sprites.get(&id)?;
         Some(self.timelines.borrow_mut().entry(id)
-            .or_insert_with(|| Rc::new(swf_timeline::frames(&sprite.tags))).clone())
+            .or_insert_with(|| Rc::new(swf_timeline::frames(sprite))).clone())
     }
 
     fn len_of(&self, id: u16) -> usize { self.frames_of(id).map(|f| f.len()).unwrap_or(1).max(1) }
@@ -184,7 +206,7 @@ impl<'a> Clips<'a> {
         }
         let mut labels = HashMap::new();
         let mut frame = 0usize;
-        for tag in self.sprites.get(&id).map(|s| &s.tags[..]).unwrap_or(&[]) {
+        for tag in self.sprites.get(&id).copied().unwrap_or(&[]) {
             match tag {
                 swf::Tag::FrameLabel(fl) => { labels.entry(fl.label.to_str_lossy(encoding_rs::WINDOWS_1252).to_string()).or_insert(frame); }
                 swf::Tag::ShowFrame => frame += 1,
@@ -226,7 +248,7 @@ impl<'a> Clips<'a> {
     /// frames step), so only its calls on its children are run.
     fn step(&self, i: &mut Inst, pinned: bool, nest: u32) {
         let len = self.len_of(i.id);
-        if pinned { i.pos = (i.pos + 1).min(len - 1) } else if !i.stopped { i.pos = (i.pos + 1) % len }
+        if pinned || !i.stopped { i.pos = (i.pos + 1) % len }
         self.follow(i, true, nest);
         self.script(i, pinned, nest, 0);
     }
@@ -296,6 +318,10 @@ impl<'a> Clips<'a> {
         self.script(&mut i, true, 0, 0);
         i
     }
+
+    /// Clip `id` as it runs `age` frames after it was placed (`pinned`: stepped one frame a frame
+    /// whatever its own calls on itself say, its calls on its children still run).
+    pub fn run(&self, id: u16, age: usize, pinned: bool) -> Inst { self.state(id, age, pinned) }
 
     /// Where clip `id`'s playhead is `age` frames after it was placed, and whether it is shown.
     pub fn playhead(&self, id: u16, age: usize) -> (usize, bool) {

@@ -120,7 +120,12 @@ length and go the wrong way. what it has settled:
   their frame 1 inside its 19, and sandbag's smash charge spark, placed again every three or four
   frames, starts over each time, shows its frames 1 to 4 and is gone on its 5th. open: a nested clip whose own run outlasts a loop or hold in the fighter's animation is
   baked to the fighter's frame, so it restarts where the animation loops; those are to become
-  effects running their own code. the stage path still reads a ratio as a one-frame pin.
+  effects running their own code. stage art runs its nested clips the same way: each from its own
+  placement with its frame scripts, copies of one clip in step as SSF2 plays them (live: bowser's
+  castle's 16 torches, clock town's two ember clips, casino night zone's lights). a clip that holds
+  sections, and a camera background, steps through its timeline whatever its own calls on itself
+  say. open: a jump by a value only known in play (smashville's clock hands read the time) is left
+  out, so those hands hold their first hour.
 
 hits on both engines (`just hits-roster`, 48 fighters, 634 moves landed on both with the throws, the dropped aerials and the side and down specials, 74 differ: 37 aerials, 9 throws, 28 others, of which 56 show again in every one of three more plays (`--reps=3`) and the rest are the source's own run-to-run differences; a grounded move is tried at the source's distances in its order, twice at each on both, since a fighter is not always back on the floor between tries and misses every other one; the source runs eight frames a tick, since it takes an input sequence a frame at a time; a dropped aerial falls from 80 above the floor, and a back one is turned before it is parked, since the source takes a batch's commands a frame apiece; a drop or a hop and its aerial go to both engines as one input sequence, frame for frame, held past the fighter's jump squat, with the victim put at the distance in the same batch): grounded moves
 pay the same share of the source's damage and launch at the scale a speed converts by. a hit aimed down at a

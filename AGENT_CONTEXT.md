@@ -363,7 +363,7 @@ box, so the pivot-at-bottom convention matters here.
 a sprite PlaceObject's `ratio` picks no frame: it is the instance's stamp (the frame it
 was placed on). live, SSF2 plays every placed clip from its first frame, and a clip placed
 again at the same depth is a new instance that starts over (`swf_timeline::Placed::born`,
-`nest.rs`). the stage path still pins a ratio placement to one frame (STATUS).
+`nest.rs`, which stage art and fighter art both draw through).
 Replace (and move-style Place) tags without a matrix/name/ratio KEEP the depth slot's
 existing state and only swap the character, so a slot's transform persists across
 Replace chains (bowserscastle's bubble pool cycles 8 slots this way).
