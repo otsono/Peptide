@@ -162,8 +162,8 @@ pub(super) fn stage_scene(project: &std::path::Path, bare: &serde_json::Value, s
 pub(super) fn home_cards() -> serde_json::Value {
     fn card(project: &std::path::Path) -> serde_json::Value {
         let dir = project.parent().unwrap_or(project);
-        let kind = std::fs::read_to_string(dir.join("library").join("manifest.json")).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
-            .and_then(|m| m["content"].as_array().and_then(|a| a.first().and_then(|c| c["type"].as_str().map(str::to_string))));
+        let kind = crate::library_manifest::Manifest::of_project(dir)
+            .and_then(|m| m.content().first().and_then(|c| c["type"].as_str().map(str::to_string)));
         serde_json::json!({ "path": project.display().to_string(), "name": project.file_stem().map(|s| s.to_string_lossy().into_owned()),
             "folder": dir.file_name().map(|s| s.to_string_lossy().into_owned()), "kind": kind, "native": crate::native_project::native_of(dir).name(), "thumb": null, "exists": project.is_file() })
     }
@@ -514,13 +514,7 @@ pub(super) fn trail_live_gui_or_session(json: &str, writer: SharedWriter, proxy:
     let said = match (req["id"].as_str(), req["animation"].as_str()) {
         (Some(id), Some(animation)) => {
             let respawn = req["respawn"].as_bool() == Some(true);
-            let stream = (!engine_is_ssf2())
-                .then(|| writer.lock().ok().and_then(|g| g.as_ref().and_then(|s| s.try_clone().ok())))
-                .flatten();
-            match stream {
-                Some(mut s) => live_play_over_socket(&mut s, id, animation, respawn),
-                None => crate::trail_engine::live_play(id, animation, respawn, None),
-            }
+            attached(&writer, &proxy).live_play(id, animation, respawn)
         }
         _ => Err("no animation was named".into()),
     };

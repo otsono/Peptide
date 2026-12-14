@@ -51,6 +51,33 @@ pub trait DebugTarget {
     fn exit(&mut self) -> Result<()>;
     fn load(&mut self) -> Result<String>;
 
+    /// The window owner names of this engine's game: the overlay follows those windows.
+    fn window_owners(&self) -> &'static str;
+
+    /// One console line, run to its end, and what it says back. An engine whose replies arrive
+    /// on a stream of their own overrides this to send the line and let them come.
+    fn send(&mut self, line: &str) -> Result<Option<String>> {
+        run_command(self, line)
+    }
+
+    /// Whether the game still answers. A link that reports its own end (a socket closing) never
+    /// needs to ask, so the default is yes; an engine reached by request asks.
+    fn alive(&mut self) -> bool { true }
+
+    /// Let the game go: the link Peptide holds to it is closed.
+    fn disconnect(&mut self) {}
+
+    /// What this launch's injections told Peptide since it was last asked, for the panels an
+    /// injection adds. Default: eval the engine's `toldFeed()` helper.
+    fn told_feed(&mut self) -> Result<Option<String>> {
+        Ok(Some(self.eval("toldFeed()")?))
+    }
+
+    /// Play a fighter's animation for the editor's Live, through the session that runs the game.
+    fn live_play(&mut self, id: &str, animation: &str, respawn: bool) -> Result<String, String> {
+        crate::trail_engine::live_play(id, animation, respawn, None)
+    }
+
     /// The per-character status feed (`MATCHSTATUS:<id>|<dmg>|<anim>;…`) the host
     /// polls into the matchStatus widget. Default: eval the engine's `matchStatus()`
     /// helper. `None` when there's no live match (empty feed).
@@ -432,8 +459,8 @@ pub fn watch_hits_with(
 }
 
 /// [`watch_hits_with`] over a target's own sampler, so it reads the same on either engine.
-pub fn watch_hits(
-    target: &mut dyn DebugTarget, idx: usize, frames: u32, raw: bool, masks: &[u32],
+pub fn watch_hits<T: DebugTarget + ?Sized>(
+    target: &mut T, idx: usize, frames: u32, raw: bool, masks: &[u32],
 ) -> Result<String> {
     // An engine that can record the window gives every frame of it; polling gives whatever the
     // round trips happened to land on. Same report either way.
@@ -482,8 +509,8 @@ pub struct AnimWatch {
 /// between frames sometimes, so one repeat is not evidence of anything.
 ///
 /// Goes through `char_anim`, so it works on Fraymakers and SSF2 without a branch.
-pub fn await_animation(
-    target: &mut dyn DebugTarget,
+pub fn await_animation<T: DebugTarget + ?Sized>(
+    target: &mut T,
     idx: usize,
     budget_frames: u32,
     stall_polls: u32,
@@ -497,7 +524,7 @@ pub fn await_animation(
 /// waited on -- the frame-precise counterpart to `await_animation`, which plays a move OUT. It
 /// reads the same `record`/`frame_trace` telemetry the DebugTarget seam gives both engines, so
 /// it behaves the same on Fraymakers and SSF2.
-pub fn catch_frame(target: &mut dyn DebugTarget, label: &str, budget: u32) -> Result<String> {
+pub fn catch_frame<T: DebugTarget + ?Sized>(target: &mut T, label: &str, budget: u32) -> Result<String> {
     target.record(true)?;                        // clear the window and arm it
     crate::session::frame_wait(budget as u64, Duration::from_millis(500 + 200 * budget as u64));
     let raw = target.frame_trace(true, false)?;         // one line per frame, read back in one round trip
@@ -755,7 +782,7 @@ fn non_empty(s: String) -> Option<String> {
 /// Parse `line` and execute it on `target`. Returns `Some(reply)` to show the
 /// user, or `None` for a no-op (empty line). The single front door shared by the
 /// Fraymakers and SSF2 session loops — identical syntax, identical routing.
-pub fn run_command(target: &mut dyn DebugTarget, line: &str) -> Result<Option<String>> {
+pub fn run_command<T: DebugTarget + ?Sized>(target: &mut T, line: &str) -> Result<Option<String>> {
     Ok(match interpreter::parse(line) {
         Command::Help => Some(interpreter::help_text()),
         Command::Client(s) => if s.trim().is_empty() { None } else { Some(s) },
@@ -1015,6 +1042,7 @@ impl DebugTarget for FraymakersTarget {
     fn add_character(&mut self) -> Result<String> { self.run(&Command::AddCharacter) }
     fn exit(&mut self) -> Result<()> { let _ = self.run(&Command::Exit)?; Ok(()) }
     fn load(&mut self) -> Result<String> { self.run(&Command::Load) }
+    fn window_owners(&self) -> &'static str { "fraymakers,hl" }
     // Fraymakers DOES walk its live object tree (the `w` verb). Without this it inherited
     // the trait default, which declares the feature SSF2-only — so `tree` answered
     // "not supported" through the session/GUI path (run_command -> target.tree) while the
