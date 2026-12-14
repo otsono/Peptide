@@ -15,7 +15,7 @@
 use anyhow::{bail, Result};
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -707,7 +707,6 @@ pub fn log(args: &[String]) -> Result<()> {
     let s = std::fs::read_to_string(&logp).unwrap_or_default();
     let lines: Vec<&str> = s.lines().collect();
     for l in lines.iter().rev().take(n).rev() { println!("{l}"); }
-    let _ = Path::new(&logp);
     Ok(())
 }
 

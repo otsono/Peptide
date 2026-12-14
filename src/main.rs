@@ -1004,32 +1004,6 @@ fn fn_sig(code: &Bytecode, findex: usize) -> anyhow::Result<&hlbc::types::TypeFu
     }
 }
 
-/// The one function no class owns that takes exactly `args` and returns `ret`. the array
-/// wrapper's own helpers are compiled without a class to find them under, so they are found by
-/// what they take and give back; more than one answer is an error, never a guess.
-fn find_free_fn(code: &Bytecode, what: &str, args: &[usize], ret: usize) -> anyhow::Result<usize> {
-    let mut hits = code.functions.iter().filter(|f| f.parent.is_none()).filter(|f| {
-        matches!(code.types.get(f.t.0), Some(hlbc::types::Type::Fun(sig))
-            if sig.ret.0 == ret && sig.args.iter().map(|a| a.0).eq(args.iter().copied()))
-    }).map(|f| f.findex.0);
-    let first = hits.next().ok_or_else(|| anyhow::anyhow!("{what}: no function of that shape"))?;
-    anyhow::ensure!(hits.next().is_none(), "{what}: more than one function of that shape");
-    Ok(first)
-}
-
-/// The constructor a build calls on a fresh object of type `t`, read off the engine's own code:
-/// the call that takes the new object straight after it is made. for a class whose constructor
-/// has no name to find it by.
-fn find_ctor_of(code: &Bytecode, what: &str, t: usize) -> anyhow::Result<usize> {
-    for f in &code.functions {
-        for pair in f.ops.windows(2) {
-            let (Opcode::New { dst }, Opcode::Call1 { fun, arg0, .. }) = (&pair[0], &pair[1]) else { continue };
-            if arg0 == dst && f.regs.get(dst.0 as usize).map(|r| r.0) == Some(t) { return Ok(fun.0); }
-        }
-    }
-    anyhow::bail!("{what}: nothing in this build makes one")
-}
-
 /// The type of a named field of a structural (field-list) type.
 fn virtual_field_type(code: &Bytecode, t: usize, field: &str) -> anyhow::Result<usize> {
     match code.types.get(t) {
@@ -1736,8 +1710,7 @@ fn connect_edit(
     // (a custom .fra at <install>/custom/<char>/<char>.fra) and the bare-`s`/auto-launch
     // Base-game defaults when an arg is omitted: character → commandervideo, stage →
     // thespire (a real loadable stage), assist → commandervideoassist. All generic —
-    // derived from the injector args; these are just the fallbacks. (Was impostor, but
-    // impostor crashes the game on match load — see the open TODO.)
+    // derived from the injector args; these are just the fallbacks.
     // the char may be a roster (`a,b`): player 1 is baked, and every fighter in it is known
     // here so a built-in one is spared from the boot filter and only a custom one is loaded by
     // its path (a roster mixing the two is how a converted item is tried on a stock fighter)
@@ -2021,7 +1994,17 @@ fn connect_edit(
     let match_settings_virt_t = virtual_field_type(code, start_config_virt_t, "matchSettings")?;
     // a new native array of a given element type, and the wrapper the engine's lists are
     let alloc_array_fn = find_native(code, "alloc_array").ok_or_else(|| anyhow::anyhow!("native not found: alloc_array"))?;
-    let wrap_array_fn = find_free_fn(code, "array wrapper", &[ty::array()], ty::array_obj())?;
+    // (the wrapper's own helpers are compiled without a class to find them under, so the one is
+    // found by what it takes and gives back; more than one answer is an error, never a guess)
+    let wrap_array_fn = {
+        let mut hits = code.functions.iter().filter(|f| f.parent.is_none()).filter(|f| {
+            matches!(code.types.get(f.t.0), Some(hlbc::types::Type::Fun(sig))
+                if sig.ret.0 == ty::array_obj() && sig.args.iter().map(|a| a.0).eq([ty::array()]))
+        }).map(|f| f.findex.0);
+        let first = hits.next().ok_or_else(|| anyhow::anyhow!("array wrapper: no function of that shape"))?;
+        anyhow::ensure!(hits.next().is_none(), "array wrapper: more than one function of that shape");
+        first
+    };
     // two registers nothing reads, kept so the ones after them keep their places
     let spare_obj_t = find_type(code, "pxf.core.MatchSettingsConfig").unwrap_or(ty::dynamic());
     let spare_obj2_t = find_type(code, "fraymakers.util.FraymakersModeSaveDataMigrations").unwrap_or(ty::dynamic());
@@ -2595,7 +2578,12 @@ fn connect_edit(
     // Tildebugger.log(msg, ?color, ?flag) — the engine console log that Engine.log uses.
     let tilde_log = require_fn(code, "log", Some("pxf.core.$Tildebugger"))?;
     // the array wrapper's constructor, used to reset the interpreter's declared list
-    let hs_arr_ctor = find_ctor_of(code, "array wrapper", ty::array_obj())?;
+    // (it has no name to find it by, so it is read off the engine's own code: the call that takes
+    // a fresh object of that type straight after it is made)
+    let hs_arr_ctor = code.functions.iter().flat_map(|f| f.ops.windows(2).filter_map(move |pair| {
+        let (Opcode::New { dst }, Opcode::Call1 { fun, arg0, .. }) = (&pair[0], &pair[1]) else { return None };
+        (arg0 == dst && f.regs.get(dst.0 as usize).map(|r| r.0) == Some(ty::array_obj())).then_some(fun.0)
+    })).next().ok_or_else(|| anyhow::anyhow!("array wrapper: nothing in this build makes one"))?;
     let (hs_depth_f, hs_declared_f) = (require_field(code, "hscript.Interp", "depth")?, require_field(code, "hscript.Interp", "declared")?);
     let eval_cs_g = add_string_const(code, "CS");  // bound to the CState statics (move-id source)
     let hs_parser_t = require_type(code, "hscript.Parser")?;
@@ -6621,8 +6609,12 @@ fn connect_edit(
             eprintln!("connect_edit: left out: {why}");
         }
         let said = left_out.join("; ");
-        set_string_const(code, left_out_script_g, &format!(
-            "__injectionError = ((__injectionError == null) ? \"\" : __injectionError + \"; \") + {said:?};"));
+        // (the string global made for it with `add_string_const` given this text)
+        let text = format!("__injectionError = ((__injectionError == null) ? \"\" : __injectionError + \"; \") + {said:?};");
+        let (string, length) = (add_string(code, &text), add_int(code, text.chars().count() as i32));
+        if let Some(constant) = code.constants.as_mut().and_then(|all| all.iter_mut().find(|c| c.global.0 == left_out_script_g)) {
+            constant.fields = vec![string, length];
+        }
     }
     // every script the game loads is parsed by a parser of its own (see the function)
     if let Err(e) = inject_own_parser(code) {
@@ -7178,17 +7170,6 @@ fn inject_hooks(code: &mut Bytecode, g_interp: usize) -> anyhow::Result<(usize, 
 ///   handed the object, that copy bound to the object, and the arguments, and what it gives back
 ///   is what the game function gives back.
 ///
-/// The script's function is looked up by name once and kept in a global of its own, with the
-/// interpreter it came from, so a call costs no lookups; a new interpreter is looked up again.
-/// A function that throws is caught here and the game's own code runs.
-/// Give a string global made with `add_string_const` other text.
-fn set_string_const(code: &mut Bytecode, global: usize, text: &str) {
-    let (string, length) = (add_string(code, text), add_int(code, text.chars().count() as i32));
-    if let Some(constant) = code.constants.as_mut().and_then(|all| all.iter_mut().find(|c| c.global.0 == global)) {
-        constant.fields = vec![string, length];
-    }
-}
-
 /// A class's static side is a type of its own, named with a `$` before the short name.
 fn statics_name(class: &str) -> String {
     match class.rsplit_once('.') {
@@ -7255,8 +7236,11 @@ fn report_injection_fit(code: &Bytecode, game_file: &str) -> anyhow::Result<()> 
     };
     eprintln!("\ninjections on this build of the game:");
     let mut missing = 0;
-    for (event, fits) in events_fit(code) {
-        line(fits, &format!("event {event}"), "");
+    // (whether each event of `hooks.jsonc` has its place in this build of the game)
+    for row in injections::hook_rows("fraymakers").unwrap_or_default() {
+        let text = |key: &str| row.get(key).and_then(|v| v.as_str()).unwrap_or("");
+        let fits = find_fn(code, text("fn"), Some(text("in"))).is_some();
+        line(fits, &format!("event {}", text("name")), "");
         missing += usize::from(!fits);
     }
     for (name, fit) in wrappers_fit(code) {
@@ -7293,15 +7277,6 @@ fn report_injection_fit(code: &Bytecode, game_file: &str) -> anyhow::Result<()> 
         eprintln!("doctor: {missing} thing(s) an injection can use are not on this build (see MISSING above)");
     }
     Ok(())
-}
-
-/// Whether each event of `hooks.jsonc` has its place in this build of the game.
-fn events_fit(code: &Bytecode) -> Vec<(String, bool)> {
-    let rows = injections::hook_rows("fraymakers").unwrap_or_default();
-    rows.iter().map(|row| {
-        let text = |key: &str| row.get(key).and_then(|v| v.as_str()).unwrap_or("");
-        (text("name").to_string(), find_fn(code, text("fn"), Some(text("in"))).is_some())
-    }).collect()
 }
 
 /// Where an override of this launch fits the game: its function, or why it has none.
@@ -7984,18 +7959,6 @@ fn inject_own_parser(code: &mut Bytecode) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Where a jump of this op lands, if it is a jump with one target.
-fn jump_offset(op: &Opcode) -> Option<i32> {
-    match op {
-        Opcode::JTrue { offset, .. } | Opcode::JFalse { offset, .. } | Opcode::JNull { offset, .. }
-        | Opcode::JNotNull { offset, .. } | Opcode::JSLt { offset, .. } | Opcode::JSGte { offset, .. }
-        | Opcode::JSGt { offset, .. } | Opcode::JSLte { offset, .. } | Opcode::JULt { offset, .. }
-        | Opcode::JUGte { offset, .. } | Opcode::JNotLt { offset, .. } | Opcode::JNotGte { offset, .. }
-        | Opcode::JEq { offset, .. } | Opcode::JNotEq { offset, .. } | Opcode::JAlways { offset } => Some(*offset),
-        _ => None,
-    }
-}
-
 /// The ops a jump goes BACK to that are not a `Label`, in every function: (function, op).
 ///
 /// The engine compiles a function assuming a value it has just worked out is still at hand on
@@ -8008,7 +7971,16 @@ fn unmarked_loop_heads(code: &Bytecode) -> Vec<(usize, usize)> {
     let mut found = Vec::new();
     for (fi, f) in code.functions.iter().enumerate() {
         let mut heads: Vec<usize> = f.ops.iter().enumerate().filter_map(|(j, op)| {
-            let target = j as i32 + 1 + jump_offset(op)?;
+            // (where a jump of this op lands, if it is a jump with one target)
+            let offset = match op {
+                Opcode::JTrue { offset, .. } | Opcode::JFalse { offset, .. } | Opcode::JNull { offset, .. }
+                | Opcode::JNotNull { offset, .. } | Opcode::JSLt { offset, .. } | Opcode::JSGte { offset, .. }
+                | Opcode::JSGt { offset, .. } | Opcode::JSLte { offset, .. } | Opcode::JULt { offset, .. }
+                | Opcode::JUGte { offset, .. } | Opcode::JNotLt { offset, .. } | Opcode::JNotGte { offset, .. }
+                | Opcode::JEq { offset, .. } | Opcode::JNotEq { offset, .. } | Opcode::JAlways { offset } => *offset,
+                _ => return None,
+            };
+            let target = j as i32 + 1 + offset;
             (target >= 0 && target as usize <= j && !matches!(f.ops.get(target as usize), Some(Opcode::Label))).then_some(target as usize)
         }).collect();
         heads.sort_unstable();
