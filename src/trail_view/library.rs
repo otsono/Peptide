@@ -1,5 +1,6 @@
 use super::*;
 use super::staged::Plan;
+use crate::library_manifest::Manifest;
 
 /// any in the library), with a guid of its own and the id given.
 fn meta_for(lib: &Path, path: &Path, id: &str) -> Value {
@@ -403,7 +404,7 @@ fn plan_op(dir: &Path, op: &Value, plan: &mut Plan) -> Result<(String, String), 
                     plan.write(file, text.clone());
                     plan.write_json(meta_of(file), meta)?;
                 }
-                plan.write_json(lib.join("manifest.json"), &manifest)?;
+                plan.write_json(lib.join("manifest.json"), manifest.as_value())?;
                 said.push_str(&format!(", its content and {} script{}", files.len(), if files.len() == 1 { "" } else { "s" }));
             }
             Ok((said, format!("New Entity {}", name_of(&path))))
@@ -426,16 +427,16 @@ fn ogg_bytes(src: &Path, name: &str) -> Result<Vec<u8>, String> {
 /// content names. its stats are that content's own with the new entity named as their sprite; its other stats start
 /// empty, and so does its code. None when the entity it is like belongs to no content (art that something else places).
 type NewScript = (PathBuf, String, Value);
-fn content_like(lib: &Path, project: &Path, like_id: &str, new_id: &str, entity_path: &Path) -> Result<Option<(Value, Vec<NewScript>)>, String> {
-    let Some(mut manifest) = std::fs::read_to_string(lib.join("manifest.json")).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()) else { return Ok(None) };
+fn content_like(lib: &Path, project: &Path, like_id: &str, new_id: &str, entity_path: &Path) -> Result<Option<(Manifest, Vec<NewScript>)>, String> {
+    let Some(mut manifest) = Manifest::load(lib) else { return Ok(None) };
     let scripts = content_scripts(lib, project);
     let by_id = |id: &str| scripts["ids"][id].as_str().map(|rel| project.join(rel));
     let sprite = |c: &Value| c["objectStatsId"].as_str().and_then(by_id).and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| sprite_named(&t)).or_else(|| c["id"].as_str().map(str::to_string));
-    let Some(model) = manifest["content"].as_array().and_then(|a| a.iter().find(|c| c["objectStatsId"].is_string() && sprite(c).as_deref() == Some(like_id)).cloned()) else { return Ok(None) };
-    if manifest["content"].as_array().is_some_and(|a| a.iter().any(|c| c["id"] == new_id)) { return Err(format!("the manifest already has content with the id {new_id}")); }
+    let Some(model) = manifest.content().iter().find(|c| c["objectStatsId"].is_string() && sprite(c).as_deref() == Some(like_id)).cloned() else { return Ok(None) };
+    if manifest.content().iter().any(|c| c["id"] == new_id) { return Err(format!("the manifest already has content with the id {new_id}")); }
     let model_id = model["id"].as_str().unwrap_or("");
     // (the new scripts go in a folder of their own beside the folder the model's scripts are in)
-    let model_dir = manifest["content"].as_array().and_then(|a| a.iter().find(|c| c["id"] == model_id))
+    let model_dir = manifest.content().iter().find(|c| c["id"] == model_id)
         .and_then(|c| c["objectStatsId"].as_str()).and_then(by_id).and_then(|p| p.parent().map(Path::to_path_buf));
     let folder = model_dir.and_then(|d| d.parent().filter(|g| g.starts_with(lib)).map(Path::to_path_buf)).unwrap_or_else(|| lib.join("scripts"))
         .join(entity_path.file_stem().unwrap_or_default());
@@ -460,7 +461,7 @@ fn content_like(lib: &Path, project: &Path, like_id: &str, new_id: &str, entity_
         entry[key] = json!(id);
         files.push((file, text, meta));
     }
-    manifest["content"].as_array_mut().ok_or("the manifest has no list of content")?.push(entry);
+    manifest.content_mut().ok_or("the manifest has no list of content")?.push(entry);
     Ok(Some((manifest, files)))
 }
 
