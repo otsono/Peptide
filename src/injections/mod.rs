@@ -153,7 +153,7 @@ mod tests {
         let base = std::env::temp_dir().join(format!("peptide-injection-test4-{}", std::process::id()));
         let manifest = |version: &str| format!(r#"{{ "id": "counter", "version": "{version}", "engines": ["ssf2"], "scripts": ["main.hsx"] }}"#);
         // the files of each version, kept apart the way the registry keeps them at their own commit
-        let mut files = |dir: &str, version: &str| {
+        let files = |dir: &str, version: &str| {
             injection_in(&base.join(dir).join("counter"), &manifest(version), "");
             let sum = |name: &str| sha2::Sha256::digest(std::fs::read(base.join(dir).join("counter").join(name)).unwrap())
                 .iter().map(|b| format!("{b:02x}")).collect::<String>();

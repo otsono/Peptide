@@ -69,6 +69,7 @@ pub(crate) fn arg_val(args: &[String], flag: &str) -> Option<String> {
 // move-dispatch jump table; the link uses it to translate move names. One table.
 mod interpreter;
 mod vocab; // shared commands.hsx vocabulary + FM↔SSF2 reconciliation (interpreter level)
+mod library_manifest; // a project's library/manifest.json: its resource id and the content it declares
 mod manifest; // engine-symbol dependency table + doctor/preflight progress UI
 mod convert; // `peptide convert` — in-process SSF2 → Fraymakers conversion (folded-in converter)
 mod config; // persisted config (game paths, current char) + env-override resolvers
