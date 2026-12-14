@@ -786,7 +786,7 @@ fn parse_tune(rest: &[&str]) -> Command {
 /// Encode an engine-agnostic [`Command`] into the Fraymakers wire line. This is
 /// the FraymakersTarget's view; SSF2's backend executes the `Command` differently.
 /// Fraymakers' baked default stage/assist ids (match the patcher's `connect_edit`
-/// `unwrap_or` defaults in main.rs). Sent to fill the stage+assist wire slots when a
+/// `unwrap_or` defaults in patch/connect.rs). Sent to fill the stage+assist wire slots when a
 /// multi-player `s` omits them, so the extra players stay at parts[4+].
 const FM_DEFAULT_STAGE: &str = "thespire";
 const FM_DEFAULT_ASSIST: &str = "commandervideoassist";

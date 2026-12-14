@@ -338,8 +338,8 @@ fn game_has_read(dir: &Path, project: &Path, project_dir: &Path, fresh: bool, ag
 /// the game lets go of the project's package, so the next match that uses it reads it from disk
 /// again (the match in play keeps what it holds until it ends).
 fn forget(link: &mut Link, project_dir: &Path) -> Result<(), String> {
-    let manifest: Value = std::fs::read_to_string(project_dir.join("library/manifest.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);
-    let Some(id) = manifest["resourceId"].as_str().filter(|id| id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')) else { return Ok(()) };
+    let manifest = crate::library_manifest::Manifest::of_project(project_dir);
+    let Some(id) = manifest.as_ref().and_then(|m| m.resource_id()).filter(|id| id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')) else { return Ok(()) };
     link.say(&format!("var id = \"private::{id}\"; var r = __Loaded.getResourceByID(id); if (r != null) {{ __Loaded.poolHash.remove(id); __Loaded.pool.remove(r); }} 1")).map(|_| ())
 }
 

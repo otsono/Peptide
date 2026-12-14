@@ -150,7 +150,7 @@ we don't gate on docs. we do have two light checks:
 - **`tests/conventions.rs :: no_engine_internals_in_code_comments`** -- the same compliance
   trip-wire for `.rs` comments: it fails if a comment names a Fraymakers engine
   symbol or cites an engine code line (`name@12345`). it skips a few files that still carry
-  names (`manifest.rs`, `connect_edit` in `main.rs`, the `src/bin/` tools); that exemption
+  names (`manifest.rs`, `connect_edit` in `patch/connect.rs`, the `src/bin/` tools); that exemption
   is a gap to close, not a license. its needle list is Fraymakers-side only, so SSF2 names
   are on review.
 - **`tests/constructor_walk_detection.rs :: corpus_constructor_walk_matches_path2_enumeration`**

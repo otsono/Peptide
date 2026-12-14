@@ -666,22 +666,17 @@ pub(super) fn boot_ssf2(cleanup: SharedCleanup, proxy: EventLoopProxy<Ev>, char_
 /// process is killed via its Cleanup. Resets the console to Fraymakers/disconnected
 /// and notifies the page WITHOUT triggering the auto-reconnect flow.
 pub(super) fn disconnect_engine(writer: SharedWriter, cleanup: SharedCleanup, proxy: EventLoopProxy<Ev>) {
-    if engine_is_ssf2() {
-        crate::ssf2_link::disconnect(); // drop the loopback socket
-    } else if let Ok(mut g) = writer.lock() {
-        if let Some(s) = g.as_mut() { let _ = s.write_all(b"x\n"); let _ = s.flush(); }
-        *g = None;
-    }
+    attached(&writer, &proxy).disconnect();
     if let Some(mut c) = cleanup.lock().ok().and_then(|mut g| g.take()) { c.dispose(); }
     tee_overlay("[engine stream ended]"); // the overlay closes with the engine it was over
     GUI_ENGINE.store(0, Ordering::Relaxed);
     let _ = proxy.send_event(Ev::Js("window.onManualDisconnect && onManualDisconnect()".into()));
 }
 
-/// Route one SSF2 reply line to the page the same way `spawn_reader` routes the
+/// Route one reply a target gave back to the page the same way `spawn_reader` routes the
 /// Fraymakers socket: matchStatus → the status widget, everything else → the chat.
-/// (SSF2 has no charIcon feed.)
-pub(super) fn route_ssf2_line(line: &str, proxy: &EventLoopProxy<Ev>) {
+/// (a reply given back never carries the charIcon feed: that one streams.)
+pub(super) fn route_reply(line: &str, proxy: &EventLoopProxy<Ev>) {
     if let Some((ch, payload)) = crate::interpreter::channel_payload(line) {
         if ch == "matchStatus" {
             let _ = proxy.send_event(Ev::Js(format!(
@@ -691,7 +686,7 @@ pub(super) fn route_ssf2_line(line: &str, proxy: &EventLoopProxy<Ev>) {
         } else if ch == "ran" {
             send_ran(payload, proxy);
         }
-        return; // other channels (charIcon) don't exist on SSF2
+        return; // other channels (charIcon) only stream
     }
     let _ = proxy.send_event(Ev::Line(line.to_string()));
 }
