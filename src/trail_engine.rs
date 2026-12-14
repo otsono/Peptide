@@ -940,6 +940,11 @@ fn game_up(g: &dyn LiveGame, project: &Path, project_dir: &Path, target: &LiveTa
         if let Some(p) = crate::session::live_pairing(&dir) { if p.engine_pid.is_none() || !g.refreshable(&dir) { crate::session::end_pairing(&p); } }
     }
     if g.keeps_pictures() && !holds(&dir, project, project_dir, &spec.cache_key) { if let Some(p) = crate::session::live_pairing(&dir) { crate::session::end_pairing(&p); } }
+    // the injections go in as a game starts: one started with others than are on now is started again
+    let injections = std::env::var("PEPTIDE_INJECTIONS").unwrap_or_default();
+    if std::fs::read_to_string(dir.join("injections")).ok().as_deref() != Some(injections.as_str()) {
+        if let Some(p) = crate::session::live_pairing(&dir) { crate::session::end_pairing(&p); }
+    }
     let kept = crate::session::live_pairing(&dir).filter(|p| p.engine_pid.is_some());
     let fresh = kept.is_none();
     // one that read the project before it was last saved is made to read it again
@@ -970,6 +975,7 @@ fn game_up(g: &dyn LiveGame, project: &Path, project_dir: &Path, target: &LiveTa
             crate::platform::no_console(&mut start);
             start.spawn().map_err(|e| format!("starting the session: {e}"))?;
             g.started(&dir);
+            let _ = std::fs::write(dir.join("injections"), &injections);
             let mut link = Link::new(&dir, true);
             link.wait(g.launched(), 150)?;
             link

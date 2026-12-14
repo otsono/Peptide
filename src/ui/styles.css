@@ -856,6 +856,8 @@
   @media (prefers-reduced-motion: reduce){ .live-chip{animation:chip-out .3s 1.6s ease-in forwards;} }
   .tv-strip{display:none;position:absolute;left:0;right:0;bottom:0;height:40px;align-items:center;gap:4px;padding:0 10px;border-top:1px solid var(--border);background:var(--surface);}
   .tv-stage.live .tv-strip{display:flex;} .tv-stage.live .zmc,.tv-stage.live-loading .zmc{display:none;}
+  .tv-corner.live-corner{display:none;right:10px;} .tv-stage.live .live-corner{display:flex;} .tv-stage.live-loading .live-corner{display:none;}
+  .live-corner #live-inj{width:auto;min-width:28px;gap:4px;padding:0 6px;} #live-inj-count{font-size:var(--fs-label);} #live-inj-count:empty{display:none;}
   .tv-stage.live-loading .tv-strip{display:none !important;}
   .stage-load{position:absolute;inset:0;z-index:5;display:flex;align-items:center;justify-content:center;padding:16px;background:rgba(20,20,19,.46);-webkit-backdrop-filter:blur(4px);backdrop-filter:blur(4px);pointer-events:auto;}
   .stage-load[hidden]{display:none;}
@@ -1398,6 +1400,7 @@
   :root[data-layout="detached"] .tv-tiles{padding-left:calc(24px + var(--dk-lw,0px));padding-right:calc(24px + var(--dk-rw,0px));}
   /* the stage's own trays sit in the part of it the panels leave clear */
   :root[data-layout="detached"] .tv-corner.zmc{right:calc(26px + var(--dk-rw,0px));bottom:calc(26px + var(--dk-bh,-8px));}
+  :root[data-layout="detached"] .tv-corner.live-corner{top:64px;right:calc(26px + var(--dk-rw,0px));}
   :root[data-layout="detached"] .tv-stage .tv-strip{bottom:calc(26px + var(--dk-bh,-8px));}
   :root[data-layout="detached"] .tv-strip,:root[data-layout="detached"] .tv-stage.live.under .tv-strip{left:calc(var(--dk-lw,0px) + 8px + (100% - var(--dk-lw,0px) - var(--dk-rw,0px) - 16px) / 2);}
   /* ── a small screen (`dkLayCompact`): one sheet of glass holds the tabs and the panel picked; the panels' own bars give
@@ -1417,6 +1420,7 @@
   :root[data-compact][data-layout="detached"] .dk-zone>.dk-pane{background:transparent;box-shadow:none;-webkit-backdrop-filter:none;backdrop-filter:none;border-radius:0;}
   :root[data-compact="tall"][data-layout="detached"] #dk-bottom{left:8px;right:8px;}
   :root[data-compact] .tv-corner.zmc{right:calc(18px + var(--dk-rw,-8px));bottom:calc(18px + var(--dk-bh,-8px));}
+  :root[data-compact] .tv-corner.live-corner{right:calc(18px + var(--dk-rw,-8px));}
   :root[data-compact] .tv-stage .tv-strip{bottom:calc(18px + var(--dk-bh,-8px));}
   @container editor (max-width:959px){
     .tv-bar .tb-trail>.tb-group,.tv-bar .app-menu{display:none;}
