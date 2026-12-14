@@ -58,11 +58,13 @@ fn no_em_dashes_in_doc_prose() {
 /// "ONE command vocabulary, TWO engines" (AGENT_CONTEXT.md): a host-facing
 /// feature must behave identically on Fraymakers and SSF2 via the `DebugTarget`
 /// seam, never an `if engine == ...` branch in feature/command logic. the only
-/// allowed per-engine branch is the transport shell (the GUI html picks which
-/// socket to talk to), which this scan skips by only reading `.rs`.
+/// allowed per-engine branches are the transport shell (the GUI html picks which
+/// socket to talk to), which this scan skips by only reading `.rs`, and the app's
+/// one factory that picks the target its console is attached to (`attached`).
 #[test]
 fn no_per_engine_branching_in_rust() {
     let mut hits = Vec::new();
+    let mut engine_reads = Vec::new();
     visit_rs(&repo_root().join("src"), &mut |path, body| {
         for (i, line) in body.lines().enumerate() {
             let l = line.trim();
@@ -72,11 +74,18 @@ fn no_per_engine_branching_in_rust() {
             if l.contains("== \"fraymakers\"")
                 || l.contains("== \"ssf2\"")
                 || l.contains(".engine() ==")
+                || l.contains("engine_is_ssf2")
             {
                 hits.push(format!("  {}:{}  {}", path, i + 1, l));
             }
+            if l.contains("GUI_ENGINE.load") {
+                engine_reads.push(format!("  {}:{}  {}", path, i + 1, l));
+            }
         }
     });
+    if engine_reads.len() > 1 {
+        hits.extend(engine_reads);
+    }
     assert!(
         hits.is_empty(),
         "\nper-engine branch in feature logic. define it once through the DebugTarget \

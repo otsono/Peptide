@@ -797,6 +797,15 @@ impl DebugTarget for Ssf2Target {
     /// the matchStatus widget shows a glyph. (A genuine capability gap, declared
     /// explicitly rather than silently skipped in the GUI.)
     fn char_icon(&mut self, _slot: u32) -> Result<Option<String>> { Ok(None) }
+
+    fn window_owners(&self) -> &'static str { "ssf2" }
+
+    /// SSF2's link is a request at a time, with no end of its own to report, so the game is asked
+    fn alive(&mut self) -> bool {
+        crate::ssf2_link::request("PING", std::time::Duration::from_millis(700)).map(|r| r == "pong").unwrap_or(false)
+    }
+
+    fn disconnect(&mut self) { crate::ssf2_link::disconnect(); }
 }
 
 impl Ssf2Target {
