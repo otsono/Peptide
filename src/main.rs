@@ -114,7 +114,7 @@ const RELEASE_SSF2: &[&str] = &["doctor", "session", "tell", "log", "send", "hel
 const CLI_HELP: &str = "\
 peptide                          the app
 peptide <file>                   the app, opened on a project or an SSF2 file
-peptide convert <file.ssf>       an SSF2 character as a Fraymakers project (--help for its options)
+peptide convert <file.ssf>       an SSF2 fighter or stage as a Fraymakers project (--help for its options)
 peptide import <file.ssf>        an SSF2 package as a project kept in SSF2 code
 peptide pack --project <p.fraytools> [--out <dir>]
                                  a project's package, as the game loads it

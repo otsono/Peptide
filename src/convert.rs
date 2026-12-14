@@ -5,15 +5,14 @@
 //!   peptide convert <file.ssf> [--output DIR] [--name NAME]
 //!                              [--misc-ssf FILE] [--with FILE]... [--per-character-projects] [-v]
 //!
-//! The converter is a library now ([`ssf2_converter::run_conversion`]); this is a
-//! thin argument adapter + human-readable summary. The Peptide GUI calls the same
-//! library function directly on a worker thread (see the convert screen).
+//! A thin argument adapter + human-readable summary over
+//! [`crate::native_project::convert_new`], the same call the Peptide GUI makes.
 
 use std::io::{IsTerminal, Write};
 use std::path::PathBuf;
 use std::sync::Once;
 
-use ssf2_converter::{run_conversion, ConvertOptions};
+use ssf2_converter::ConvertOptions;
 
 static LOGGER_INIT: Once = Once::new();
 
@@ -171,8 +170,21 @@ pub fn run_cli_as(args: &[String], native: bool) -> anyhow::Result<()> {
     refuse_output_in_game(&opts.output)?;
 
     let from = opts.input.clone();
-    let summary = if native { crate::native_project::import(opts)? } else { run_conversion(opts)? };
-    if !native { crate::native_project::mark_fraymakers(&crate::native_project::project_folder(&summary), &from); }
+    // a new project is made the way the app makes one (a stage as a stage, music as music), and one
+    // already in the output folder is replaced only on --yes or a yes here, as the app asks first
+    let summary = if native { crate::native_project::import(opts)? } else {
+        match crate::native_project::convert_new(opts.clone(), false, assume_yes) {
+            Err(e) if e.to_string().starts_with(crate::native_project::PROJECT_EXISTS) && std::io::stdin().is_terminal() => {
+                print!("{e}. Replace it? [y/N] ");
+                let _ = std::io::stdout().flush();
+                let mut line = String::new();
+                std::io::stdin().read_line(&mut line)?;
+                if !matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes") { anyhow::bail!("convert: kept the project already there"); }
+                crate::native_project::convert_new(opts, false, true)?
+            }
+            ran => ran?,
+        }
+    };
 
     // Human-readable summary (stdout — the log facade goes to stderr).
     println!();
@@ -213,15 +225,16 @@ pub fn run_cli_as(args: &[String], native: bool) -> anyhow::Result<()> {
 
 fn help_text() -> String {
     "\
-peptide convert — SSF2 → Fraymakers character converter
+peptide convert — SSF2 → Fraymakers converter
 
 USAGE:
   peptide convert <file.ssf> [OPTIONS]
 
 The input may be a pre-decompiled character .swf, a SWF-wrapped .ssf, or one of
 SSF2's shipped DAT<n>.ssf data archives (the embedded character SWF is unwrapped
-automatically). Non-character DAT archives (stages, items, UI) are reported and
-skipped.
+automatically). A fighter becomes a character project, a stage a stage project,
+and a package of neither (music, shared data) a project of its own clips and
+sounds.
 
 OPTIONS:
   -o, --output <DIR>          Output directory          [default: ./characters]
@@ -245,11 +258,12 @@ OPTIONS:
       --per-character-projects  Emit each character of a multi-character .ssf as
                               its own project (the pre-Stage-B layout)
   -y, --yes                   Acknowledge the conversion-permission notice and
-                              skip the interactive prompt (for scripts/CI)
+                              replace a project already in the output folder,
+                              without asking (for scripts/CI)
   -v, --verbose               Debug-level logging
   -h, --help                  Show this help
 
-Output for character <id> lands in <output>/<id>/ (single-character) or
+Output for <id> lands in <output>/<id>/ (one fighter or a stage) or
 <output>/<project_id>/ (a unified multi-character project).
 "
     .to_string()
