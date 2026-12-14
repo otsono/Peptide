@@ -20,7 +20,7 @@
 //! owned by the platform-specific integration, because they're different bytecode VMs.
 //! Keep this table honest when either engine's quick boot changes:
 //!
-//!   Feature                 Fraymakers (src/main.rs)             SSF2 (crates/…/abc_inject.rs)
+//!   Feature                 Fraymakers (src/patch/)              SSF2 (crates/…/abc_inject.rs)
 //!   ─────────────────────   ──────────────────────────────────   ──────────────────────────────────
 //!   skip menus / title      no-op the final boot load-step        inject_quickboot rewrites the
 //!                           (skip Title + ugc load)                initial-menu entry point
