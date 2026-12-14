@@ -127,6 +127,8 @@ peptide/  (repo root, Cargo workspace; the `peptide` binary is the product)
 │   │   ├── swf_parser.rs      SWF tag parsing (thin wrapper over the Ruffle `swf` crate)
 │   │   ├── swf_timeline.rs    display list frame by frame: the ONE reader, shared by the
 │   │   │                      character and stage paths (matrix, ratio, blend, alpha, visibility)
+│   │   ├── nest.rs            what a clip placed in a clip shows, at any depth: its age and its
+│   │   │                      own frame scripts (the converter and the editor's drawing share it)
 │   │   ├── abc_parser.rs      AVM2/ABC bytecode parser + semantic extractors (~2650 LOC)
 │   │   ├── decompiler.rs      ABC bytecode → Haxe-ish source, or ActionScript (`as_is`)
 │   │   ├── as3_source.rs      a package's classes written out whole as ActionScript

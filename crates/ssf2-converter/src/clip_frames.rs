@@ -162,7 +162,7 @@ pub fn nested(swf: &swf::Swf<'_>, def: &ClipDef, sub: &[(u16, u16)]) -> Result<(
             let nests = lib.frames_of(p.char_id).is_some_and(|t| t.iter().flatten().any(|q| lib.sprites.contains_key(&q.char_id)));
             out.push(Nested {
                 play: def.nested.get(&key).copied().unwrap_or_default(), key,
-                depth: p.depth, clip: p.char_id, name: p.name.clone(), class: lib.classes.get(&p.char_id).cloned(),
+                depth: p.depth, clip: p.char_id, name: p.name.clone(), class: lib.clips.class_of(p.char_id),
                 frames, nests,
             });
         }
@@ -335,32 +335,6 @@ enum Sink<'s> {
     Draw(&'s mut Pixmap, Option<&'s Mask>),
 }
 
-/// A clip's frame scripts, as far as they move its own playhead.
-struct Scripts {
-    jumps: Vec<(u32, crate::abc_parser::LabelJump)>,
-    labels: HashMap<String, usize>,
-    /// (1-based frame, whether that frame's script leaves its clip shown)
-    shows: Vec<(u32, bool)>,
-}
-
-impl Scripts {
-    /// the playhead lands on `pos`: what that frame's script does to it. a jump doesn't run the
-    /// script of the frame it lands on, so two frames that send to each other can't spin
-    fn land(&self, pos: &mut usize, stopped: &mut bool, shown: &mut bool, len: usize) {
-        use crate::abc_parser::LabelJump;
-        if let Some((_, v)) = self.shows.iter().find(|(f, _)| *f as usize == *pos + 1) { *shown = *v }
-        let Some((_, j)) = self.jumps.iter().find(|(f, _)| *f as usize == *pos + 1) else { return };
-        let to = |l: &str| self.labels.get(l).copied();
-        match j {
-            LabelJump::Stop => *stopped = true,
-            LabelJump::Hold(l) => { if let Some(f) = to(l) { *pos = f } *stopped = true }
-            LabelJump::Always(l) => { if let Some(f) = to(l) { *pos = f } }
-            LabelJump::Chance { pct, target } => { if *pct >= 50 { if let Some(f) = to(target) { *pos = f } } }
-            LabelJump::ToFrame(k) => *pos = (*k as usize).saturating_sub(1).min(len.saturating_sub(1)),
-        }
-    }
-}
-
 /// A drawn leaf, straight alpha, and where its pixel (0,0) sits in its own units.
 struct Leaf { rgba: Vec<u8>, w: u32, h: u32, origin: (f64, f64), per_unit: f64 }
 
@@ -371,17 +345,9 @@ struct Library<'a> {
     morphs: BTreeMap<u16, &'a swf::DefineMorphShape>,
     sprites: BTreeMap<u16, &'a swf::Sprite<'a>>,
     bitmaps: BTreeMap<u16, (u32, u32, Vec<u8>)>,
-    timelines: std::cell::RefCell<HashMap<u16, std::rc::Rc<Vec<Vec<Placed>>>>>,
     leaves: std::cell::RefCell<HashMap<(u16, u16, i32), Option<std::rc::Rc<Leaf>>>>,
-    /// the class each clip is bound to, and the package's code
-    classes: HashMap<u16, String>,
-    abcs: &'a [crate::abc_parser::AbcFile],
-    /// each clip's frame scripts (1-based frame, what it does) and labels (name, 0-based frame)
-    scripts: std::cell::RefCell<HashMap<u16, std::rc::Rc<Scripts>>>,
-    /// where a clip's playhead is each frame after it was placed (and whether it shows), and
-    /// whether its scripts have stopped it, by clip and its length
-    #[allow(clippy::type_complexity)]
-    heads: std::cell::RefCell<HashMap<(u16, usize), (Vec<(usize, bool)>, bool)>>,
+    /// the clips' timelines and the scripts that move them
+    clips: crate::nest::Clips<'a>,
     /// how nested clips are set to play, by the placements leading to them
     plays: BTreeMap<String, Play>,
 }
@@ -390,14 +356,9 @@ impl<'a> Library<'a> {
     fn new(swf: &'a swf::Swf<'a>, abcs: &'a [crate::abc_parser::AbcFile]) -> Self {
         let mut l = Library {
             shapes: BTreeMap::new(), morphs: BTreeMap::new(), sprites: BTreeMap::new(),
-            bitmaps: BTreeMap::new(), timelines: Default::default(), leaves: Default::default(),
-            classes: HashMap::new(), abcs, scripts: Default::default(), heads: Default::default(), plays: BTreeMap::new(),
+            bitmaps: BTreeMap::new(), leaves: Default::default(),
+            clips: crate::nest::Clips::new(swf, std::borrow::Cow::Borrowed(abcs)), plays: BTreeMap::new(),
         };
-        for tag in &swf.tags {
-            if let swf::Tag::SymbolClass(links) = tag {
-                for k in links { l.classes.insert(k.id, k.class_name.to_str_lossy(encoding_rs::WINDOWS_1252).to_string()); }
-            }
-        }
         use crate::image_extractor::{decode_jpeg3, decode_jpeg_bytes, decode_lossless};
         for tag in &swf.tags {
             match tag {
@@ -419,60 +380,7 @@ impl<'a> Library<'a> {
         l
     }
 
-    fn scripts_of(&self, id: u16) -> std::rc::Rc<Scripts> {
-        if let Some(s) = self.scripts.borrow().get(&id) { return s.clone() }
-        let jumps = self.classes.get(&id)
-            .map(|c| self.abcs.iter().flat_map(|a| crate::abc_parser::extract_label_jumps(a, c)).collect())
-            .unwrap_or_default();
-        let mut labels = HashMap::new();
-        let mut frame = 0usize;
-        for tag in self.sprites.get(&id).map(|s| &s.tags[..]).unwrap_or(&[]) {
-            match tag {
-                swf::Tag::FrameLabel(fl) => { labels.entry(fl.label.to_str_lossy(encoding_rs::WINDOWS_1252).to_string()).or_insert(frame); }
-                swf::Tag::ShowFrame => frame += 1,
-                _ => {}
-            }
-        }
-        // (a frame's script that shows or hides its own clip)
-        let seen = crate::re!(r"(?:^|[\s;{(])(?:self\.|this\.)?visible\s*=\s*(true|false)\b");
-        let shows = self.classes.get(&id)
-            .map(|c| self.abcs.iter().flat_map(|a| crate::abc_parser::extract_frame_scripts(a, c))
-                .filter_map(|(f, code)| seen.captures_iter(&code).last().map(|m| (f, &m[1] == "true"))).collect())
-            .unwrap_or_default();
-        let s = std::rc::Rc::new(Scripts { jumps, labels, shows });
-        self.scripts.borrow_mut().insert(id, s.clone());
-        s
-    }
-
-    /// Where a nested clip's playhead is `age` frames after it was placed: it starts on its first
-    /// frame and moves on one a frame, each frame's script run as the playhead lands on it.
-    /// Also whether its scripts have left it shown.
-    fn playhead(&self, id: u16, len: usize, age: usize) -> (usize, bool) {
-        let s = self.scripts_of(id);
-        if s.jumps.is_empty() && s.shows.is_empty() { return (age % len.max(1), true) }
-        let mut heads = self.heads.borrow_mut();
-        // (each clip's run so far, carried on as far as asked: where it is, whether stopped, whether shown)
-        let run = heads.entry((id, len)).or_insert_with(|| {
-            let (mut pos, mut stopped, mut shown) = (0usize, false, true);
-            s.land(&mut pos, &mut stopped, &mut shown, len);
-            (vec![(pos, shown)], stopped)
-        });
-        while run.0.len() <= age {
-            let &(mut pos, mut shown) = run.0.last().unwrap_or(&(0, true));
-            if !run.1 {
-                pos = (pos + 1) % len.max(1);
-                s.land(&mut pos, &mut run.1, &mut shown, len);
-            }
-            run.0.push((pos, shown));
-        }
-        run.0[age]
-    }
-
-    fn frames_of(&self, id: u16) -> Option<std::rc::Rc<Vec<Vec<Placed>>>> {
-        let sprite = self.sprites.get(&id)?;
-        Some(self.timelines.borrow_mut().entry(id)
-            .or_insert_with(|| std::rc::Rc::new(swf_timeline::frames(&sprite.tags))).clone())
-    }
+    fn frames_of(&self, id: u16) -> Option<std::rc::Rc<Vec<Vec<Placed>>>> { self.clips.frames_of(id) }
 
     /// A shape, morph or bitmap drawn at about `scale` pixels a unit (rounded to a quarter step,
     /// so a run that scales smoothly doesn't draw every frame afresh).
@@ -531,7 +439,7 @@ impl<'a> Library<'a> {
         let head = |t: usize| -> (usize, bool) {
             if nest == 0 { return (t % len, true) }
             match play {
-                None | Some(Play { mode: Mode::Scripted, .. }) => self.playhead(id, timeline.len(), t),
+                None | Some(Play { mode: Mode::Scripted, .. }) => self.clips.playhead(id, t),
                 Some(Play { mode: Mode::Loop, first, .. }) => ((first + t) % len, true),
                 Some(Play { mode: Mode::Once, first, .. }) => ((first + t).min(len - 1), true),
                 Some(Play { mode: Mode::Single, first, .. }) => (first.min(len - 1), true),
@@ -551,7 +459,7 @@ impl<'a> Library<'a> {
             // held on one frame still lets the clips in it play on)
             let child = if key.is_empty() { format!("{}:{}", p.depth, p.char_id) } else { format!("{key}/{}:{}", p.depth, p.char_id) };
             let age = if self.sprites.contains_key(&p.char_id) {
-                (0..frame).rev().take_while(|t| timeline[head(*t).0].iter().any(|q| q.depth == p.depth && q.char_id == p.char_id)).count()
+                (0..frame).rev().take_while(|t| timeline[head(*t).0].iter().any(|q| q.depth == p.depth && q.char_id == p.char_id && q.born == p.born)).count()
             } else { p.ratio.unwrap_or(0) as usize };
             if let Some(to) = p.clip_depth {
                 if let Sink::Draw(canvas, _) = sink {
