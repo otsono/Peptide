@@ -367,6 +367,140 @@ pub fn write_pairing(dir: &std::path::Path, engine: &str, port: u16, token: &str
         dir.join("control").display(), dir.join("out.log").display(), start(me)));
 }
 
+/// A running session's folder, as the terminal reaches it: commands go in at its control file and
+/// everything the game says comes out in its log. Both engines' sessions keep one, so `tell`, `log`
+/// and `send` are one thing on both; `cli` is how the command was typed (`peptide`, `peptide ssf2`),
+/// for what they say.
+pub struct SessionDir {
+    pub dir: std::path::PathBuf,
+    pub cli: &'static str,
+}
+
+impl SessionDir {
+    /// `tell [--dir D] "<command>"` or `tell --file <path>`: queue a command, or every command in a
+    /// file (one a line; blank lines and `#` notes skipped), for the running session
+    pub fn tell(&self, args: &[String]) {
+        let cli = self.cli;
+        let usage = format!("usage: {cli} tell [--dir D] \"<command>\"  |  {cli} tell --file <path>\n\
+            queues a command for the running `{cli} session` (`exit` shuts the game down); read the replies with `{cli} log`");
+        if matches!(crate::engine_link::tell_command(args).trim(), "--help" | "-h") {
+            println!("{usage}");
+            return;
+        }
+        let control = self.dir.join("control");
+        if !control.exists() {
+            eprintln!("{cli} tell: no session at {} — start one with `{cli} session`", self.dir.display());
+            std::process::exit(1);
+        }
+        let lines: Vec<String> = match crate::arg_val(args, "--file").or_else(|| crate::arg_val(args, "-F")) {
+            Some(path) => {
+                let text = match std::fs::read_to_string(&path) {
+                    Ok(t) => t,
+                    Err(e) => { eprintln!("{cli} tell: cannot read batch file {path}: {e}"); std::process::exit(1); }
+                };
+                let lines: Vec<String> = text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).map(str::to_string).collect();
+                if lines.is_empty() {
+                    eprintln!("{cli} tell: batch file {path} has no commands (blank/comment-only)");
+                    std::process::exit(1);
+                }
+                lines
+            }
+            // the command is every word that is not a `--dir D` pair, so the flag may lead or trail it
+            None => {
+                let cmd = crate::engine_link::tell_command(args);
+                if cmd.trim().is_empty() {
+                    eprintln!("{usage}");
+                    std::process::exit(2);
+                }
+                vec![cmd.trim().to_string()]
+            }
+        };
+        match std::fs::OpenOptions::new().append(true).open(&control) {
+            Ok(mut f) => {
+                for l in &lines {
+                    if writeln!(f, "{l}").is_err() { eprintln!("{cli} tell: write failed"); std::process::exit(1); }
+                }
+                match lines.as_slice() {
+                    [one] => eprintln!("{cli} tell: queued {one:?}"),
+                    many => eprintln!("{cli} tell: queued {} command(s)", many.len()),
+                }
+            }
+            Err(e) => { eprintln!("{cli} tell: cannot write {}: {e}", control.display()); std::process::exit(1); }
+        }
+    }
+
+    /// `log [--dir D] [-n N] [--follow] [--crash]`: the session's last lines of game output, the
+    /// lines as they come (`--follow`), or the crash report (`--crash`)
+    pub fn log(&self, args: &[String]) {
+        let cli = self.cli;
+        if args.iter().any(|a| a == "--crash") {
+            let crashp = self.dir.join("crash.log");
+            match std::fs::read_to_string(&crashp) {
+                Ok(c) => print!("{c}"),
+                Err(_) => eprintln!("{cli} log: no crash report at {} (the engine didn't crash, or no session ran)", crashp.display()),
+            }
+            return;
+        }
+        let logp = self.dir.join("out.log");
+        let n: usize = crate::arg_val(args, "-n").or_else(|| crate::arg_val(args, "--tail")).and_then(|s| s.parse().ok()).unwrap_or(40);
+        if !logp.exists() {
+            eprintln!("{cli} log: no session log at {} — start one with `{cli} session`", logp.display());
+            std::process::exit(1);
+        }
+        let content = std::fs::read_to_string(&logp).unwrap_or_default();
+        let lines: Vec<&str> = content.lines().collect();
+        for l in &lines[lines.len().saturating_sub(n)..] { println!("{l}"); }
+        if args.iter().any(|a| a == "--follow" || a == "-f") {
+            let mut offset = content.len() as u64;
+            loop {
+                // the log is a file the session appends to: there is no event to wake on, so it is
+                // read again after a short pause
+                std::thread::sleep(Duration::from_millis(200));
+                if let Ok(mut f) = std::fs::File::open(&logp) {
+                    if f.seek(SeekFrom::Start(offset)).is_ok() {
+                        let mut chunk = String::new();
+                        if let Ok(k) = f.read_to_string(&mut chunk) {
+                            if k > 0 { offset += k as u64; print!("{chunk}"); let _ = std::io::stdout().flush(); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// one command sent to the running session, and its reply: the session writes `>> <cmd>` and then
+    /// `<< <reply>` to its log, so the reply is the first `<< ` line after where the log ended
+    pub fn send(&self, cmd: &str, within: Duration) -> anyhow::Result<String> {
+        let cli = self.cli;
+        let control = self.dir.join("control");
+        let logp = self.dir.join("out.log");
+        if !control.exists() {
+            anyhow::bail!("no session at {} — start one with `{cli} session`", self.dir.display());
+        }
+        let mut offset = std::fs::metadata(&logp).map(|m| m.len()).unwrap_or(0);
+        writeln!(std::fs::OpenOptions::new().append(true).open(&control)?, "{cmd}")?;
+        let mut pending = String::new();
+        let deadline = Instant::now() + within;
+        while Instant::now() < deadline {
+            // the log is a file the session appends to: there is no event to wake on, so it is read
+            // again after a short pause
+            std::thread::sleep(Duration::from_millis(80));
+            let Ok(mut f) = std::fs::File::open(&logp) else { continue };
+            if f.seek(SeekFrom::Start(offset)).is_err() { continue }
+            let mut chunk = String::new();
+            let Ok(k) = f.read_to_string(&mut chunk) else { continue };
+            offset += k as u64;
+            pending.push_str(&chunk);
+            // (only whole lines: a reply still being written is read when it is done)
+            let whole = &pending[..pending.rfind('\n').map_or(0, |i| i + 1)];
+            if let Some(reply) = whole.lines().find_map(|l| l.strip_prefix("<< ")) {
+                return Ok(reply.to_string());
+            }
+        }
+        anyhow::bail!("no reply from the session within {}s", within.as_secs())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

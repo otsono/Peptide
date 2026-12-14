@@ -15,7 +15,7 @@
 use anyhow::{bail, Result};
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -365,33 +365,11 @@ pub fn wait_ready_signal(total: Duration) -> bool {
 /// session's control file and reads the reply back from its log (a synchronous
 /// `tell`). Start a session first (`peptide ssf2 session`).
 pub fn send(args: &[String]) -> Result<()> {
-    let cmd = args.iter().rev().find(|a| !a.starts_with("--"))
-        .ok_or_else(|| anyhow::anyhow!("usage: peptide ssf2 send \"<command>\""))?;
-    let dir = session_dir(args);
-    let control = dir.join("control");
-    let logp = dir.join("out.log");
-    if !control.exists() {
-        bail!("no SSF2 session running — start one with `peptide ssf2 session` (the socket link lives in that process)");
-    }
-    let before = std::fs::metadata(&logp).map(|m| m.len()).unwrap_or(0) as usize;
-    {
-        let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&control)?;
-        writeln!(f, "{cmd}")?;
-    }
-    // the session appends ">> <cmd>" then "<< <reply>"; wait for that reply line.
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(80));
-        if let Ok(s) = std::fs::read_to_string(&logp) {
-            if s.len() > before {
-                if let Some(r) = s[before..].lines().find_map(|l| l.strip_prefix("<< ")) {
-                    println!("{r}");
-                    return Ok(());
-                }
-            }
-        }
-    }
-    bail!("no reply from the SSF2 session within 10s");
+    let cmd = crate::engine_link::tell_command(args);
+    if cmd.trim().is_empty() { bail!("usage: peptide ssf2 send \"<command>\""); }
+    let reply = crate::session::SessionDir { dir: session_dir(args), cli: "peptide ssf2" }.send(cmd.trim(), Duration::from_secs(10))?;
+    println!("{reply}");
+    Ok(())
 }
 
 /// What runs the patched game. Its own program by default; with `PEPTIDE_SSF2_PLAYER` set, that
@@ -684,30 +662,15 @@ pub fn jumpcapture(args: &[String]) -> Result<()> {
     Ok(())
 }
 
-/// `peptide ssf2 tell "<cmd>"` — append a command to a running session's control file.
+/// `peptide ssf2 tell "<cmd>"` — queue a command for a running session.
 pub fn tell(args: &[String]) -> Result<()> {
-    if args.iter().any(|a| a == "--help" || a == "-h") {
-        println!("usage: peptide ssf2 tell \"<command>\"");
-        return Ok(());
-    }
-    let dir = session_dir(args);
-    let cmd = args.iter().rev().find(|a| !a.starts_with("--"))
-        .ok_or_else(|| anyhow::anyhow!("usage: peptide ssf2 tell \"<command>\""))?;
-    let control = dir.join("control");
-    let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&control)?;
-    writeln!(f, "{cmd}")?;
+    crate::session::SessionDir { dir: session_dir(args), cli: "peptide ssf2" }.tell(args);
     Ok(())
 }
 
-/// `peptide ssf2 log` — print the session output log.
+/// `peptide ssf2 log [-n N] [--follow] [--crash]` — print the session output log.
 pub fn log(args: &[String]) -> Result<()> {
-    let dir = session_dir(args);
-    let logp = dir.join("out.log");
-    let n: usize = arg_val(args, "-n").and_then(|s| s.parse().ok()).unwrap_or(40);
-    let s = std::fs::read_to_string(&logp).unwrap_or_default();
-    let lines: Vec<&str> = s.lines().collect();
-    for l in lines.iter().rev().take(n).rev() { println!("{l}"); }
-    let _ = Path::new(&logp);
+    crate::session::SessionDir { dir: session_dir(args), cli: "peptide ssf2" }.log(args);
     Ok(())
 }
 

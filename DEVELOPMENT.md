@@ -100,6 +100,7 @@ peptide/  (repo root, Cargo workspace; the `peptide` binary is the product)
 │
 ├── src/                       Peptide: engine harness, webview UI, bytecode patcher
 │   ├── main.rs                CLI dispatch (gui/tui/convert/pack/patcher) + allocator
+│   ├── patch/                 the bytecode patcher: lookups + doctor, connect_edit, the inject_* parts, rollback
 │   ├── convert.rs             `peptide convert` adapter → ssf2_converter::run_conversion
 │   ├── config.rs              persisted config + env-override resolvers
 │   ├── platform.rs            Fraymakers/SSF2 path discovery + publish-folder editing

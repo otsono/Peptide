@@ -23,8 +23,10 @@ fn patcher() -> &'static str {
     // a checkout may hand the source over with CRLF line ends; the code is the same either way
     static TEXT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     // both games' patchers: a function of the second is `pub fn` in its own file, read here as `fn`
-    TEXT.get_or_init(|| [include_str!("../main.rs"), include_str!("../ssf2.rs"), include_str!("../../crates/ssf2-converter/src/abc_inject.rs")]
-        .join("\n").replace("\r\n", "\n").replace("\npub fn ", "\nfn "))
+    TEXT.get_or_init(|| [include_str!("../patch/mod.rs"), include_str!("../patch/lookup.rs"), include_str!("../patch/connect.rs"),
+        include_str!("../patch/inject.rs"), include_str!("../patch/rollback.rs"),
+        include_str!("../ssf2.rs"), include_str!("../../crates/ssf2-converter/src/abc_inject.rs")]
+        .join("\n").replace("\r\n", "\n").replace("\npub(crate) fn ", "\nfn ").replace("\npub(crate) const ", "\nconst ").replace("\npub fn ", "\nfn "))
 }
 
 /// where each native part's work starts in the patcher. everything those functions call that

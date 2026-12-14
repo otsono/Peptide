@@ -83,7 +83,15 @@ static GUI_ENGINE: AtomicU8 = AtomicU8::new(0);
 #[cfg(windows)]
 static EDITOR_VIEW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-fn engine_is_ssf2() -> bool { GUI_ENGINE.load(Ordering::Relaxed) == 1 }
+/// The game the console is attached to, as the target that knows how its engine is reached.
+/// Everything the console does goes through this, so it is the one place the engine is read.
+fn attached(writer: &SharedWriter, proxy: &EventLoopProxy<Ev>) -> Box<dyn DebugTarget> {
+    if GUI_ENGINE.load(Ordering::Relaxed) == 1 {
+        Box::new(crate::ssf2_target::Ssf2Target::new())
+    } else {
+        Box::new(console_target::FraymakersSocket { writer: writer.clone(), proxy: proxy.clone() })
+    }
+}
 
 /// Echo a GUI event to stderr when PEPTIDE_GUI_TRACE=1 (the in-code GUI test harness).
 fn gui_trace(tag: &str, msg: &str) {
@@ -111,11 +119,6 @@ fn overlay_log_path() -> std::path::PathBuf {
     if own == crate::platform::peptide_home_dir() { crate::engine_link::default_session_dir() } else { own }.join("gui-out.log")
 }
 
-/// The window owner names of the game the console is attached to: the overlay follows those.
-fn overlay_owners() -> &'static str {
-    if engine_is_ssf2() { "ssf2" } else { "fraymakers,hl" }
-}
-
 /// Mirror one engine line into the overlay's tail log (no-op until an overlay was started).
 fn tee_overlay(raw: &str) {
     if let Ok(mut o) = OVERLAY.lock() {
@@ -131,8 +134,8 @@ fn tee_overlay(raw: &str) {
 /// `fresh`: a session has just connected, so a new overlay starts from an empty log; without it
 /// a reopened overlay reads the session's log from the top and shows what the closed one did.
 /// It watchdogs our pid and exits when we do. Opt out with PEPTIDE_OVERLAY=0.
-fn show_overlay(fresh: bool) {
-    let owners = overlay_owners();
+/// `owners`: the window owner names of that game, which the overlay follows.
+fn show_overlay(fresh: bool, owners: &'static str) {
     let old = {
         let Ok(mut o) = OVERLAY.lock() else { return };
         if o.owners == owners && o.child.as_mut().is_some_and(|c| c.running()) {
@@ -259,54 +262,37 @@ pub fn launch() -> std::io::Result<()> {
             // PEPTIDE_NO_POLL=1 disables the matchStatus/PING poll (isolation: does the
             // per-200ms `e matchStatus()` write hang the engine's frame loop on match start?).
             let no_poll = std::env::var("PEPTIDE_NO_POLL").map(|v| v == "1").unwrap_or(false);
-            let mut ssf2_misses = 0u32; // consecutive PING failures → SSF2 has gone away
+            let mut misses = 0u32; // polls in a row the game did not answer: it has gone away
             loop {
             thread::sleep(Duration::from_millis(200));
             if no_poll { continue; }
-            if engine_is_ssf2() {
-                // SSF2: first a cheap PING — this is BOTH the liveness check (so we
-                // notice when SSF2 is closed/crashes; there's no socket EOF like
-                // Fraymakers) and the gate for the heavier matchStatus read.
-                let alive = crate::ssf2_link::request("PING", Duration::from_millis(700))
-                    .map(|r| r == "pong").unwrap_or(false);
-                if !alive {
-                    ssf2_misses += 1;
-                    if ssf2_misses >= 5 {
-                        // SSF2 stopped answering — treat it as gone: tear down + tell
-                        // the page (no auto-reconnect; SSF2 has no reconnect path).
-                        ssf2_misses = 0;
-                        tee_overlay("[engine stream ended]"); // its overlay goes with it
-                        GUI_ENGINE.store(0, Ordering::Relaxed);
-                        if let Some(mut c) = poll_cleanup.lock().ok().and_then(|mut g| g.take()) { c.dispose(); }
-                        let _ = poll_proxy.send_event(Ev::Js(
-                            "window.onSsf2Closed && onSsf2Closed()".into()));
-                    }
-                    continue;
+            let mut target = attached(&poll_writer, &poll_proxy);
+            // first whether the game still answers (a game whose link reports its own end is
+            // never asked), which also gates the heavier matchStatus read
+            if !target.alive() {
+                misses += 1;
+                if misses >= 5 {
+                    // it stopped answering: treat it as gone, tear down and tell the page
+                    // (no auto-reconnect: a game reached by request has no reconnect path)
+                    misses = 0;
+                    tee_overlay("[engine stream ended]"); // its overlay goes with it
+                    GUI_ENGINE.store(0, Ordering::Relaxed);
+                    if let Some(mut c) = poll_cleanup.lock().ok().and_then(|mut g| g.take()) { c.dispose(); }
+                    let _ = poll_proxy.send_event(Ev::Js(
+                        "window.onSsf2Closed && onSsf2Closed()".into()));
                 }
-                ssf2_misses = 0;
-                // pull the matchStatus feed through the SAME trait surface
-                // (DebugTarget::match_status) and route it to the widget. Whenever a
-                // match exists — however it was started — the widget populates.
-                let mut target = crate::ssf2_target::Ssf2Target::new();
-                if let Ok(Some(line)) = target.match_status() {
-                    route_ssf2_line(&line, &poll_proxy);
-                }
-                // and what this launch's injections told Peptide, when one has a panel for it
-                if injections_listen() {
-                    if let Ok(line) = target.eval("toldFeed()") {
-                        route_ssf2_line(&line, &poll_proxy);
-                    }
-                }
-            } else if let Ok(mut g) = poll_writer.lock() {
-                // Fraymakers: poll over the live socket (engine runs commands.hsx::matchStatus).
-                if let Some(s) = g.as_mut() {
-                    if s.write_all(b"e matchStatus()\n").and_then(|_| s.flush()).is_err() {
-                        // socket dropped — leave it; boot_new/reconnect installs a fresh one
-                    }
-                    // and what this launch's injections told Peptide, when one has a panel for it
-                    if injections_listen() {
-                        let _ = s.write_all(b"e toldFeed()\n").and_then(|_| s.flush());
-                    }
+                continue;
+            }
+            misses = 0;
+            // the matchStatus feed (DebugTarget::match_status), routed to the widget. Whenever
+            // a match exists, however it was started, the widget populates.
+            if let Ok(Some(line)) = target.match_status() {
+                route_reply(&line, &poll_proxy);
+            }
+            // and what this launch's injections told Peptide, when one has a panel for it
+            if injections_listen() {
+                if let Ok(Some(line)) = target.told_feed() {
+                    route_reply(&line, &poll_proxy);
                 }
             }
             }
@@ -470,7 +456,8 @@ pub fn launch() -> std::io::Result<()> {
                 let chosen = boot_char(b, BOOT_SSF2);
                 thread::spawn(move || boot_ssf2(cl, px, chosen));
             } else if b == SHOW_OVERLAY {
-                thread::spawn(|| show_overlay(false));
+                let owners = attached(&w, &px).window_owners();
+                thread::spawn(move || show_overlay(false, owners));
             } else if b == DISCONNECT {
                 thread::spawn(move || disconnect_engine(w, cl, px));
             } else if let Some(slot) = b.strip_prefix("@@icon:") {
@@ -479,12 +466,7 @@ pub fn launch() -> std::io::Result<()> {
                 // socket; SSF2 reports no icon (capability gap) so the widget keeps its
                 // glyph. Only the transport differs — the feature is one trait method.
                 if let Ok(n) = slot.trim().parse::<u32>() {
-                    if engine_is_ssf2() {
-                        let mut target = crate::ssf2_target::Ssf2Target::new();
-                        if let Ok(Some(line)) = target.char_icon(n) { route_ssf2_line(&line, &ipc_proxy); }
-                    } else {
-                        handle_command(&format!("e iconFeed({n})"), &ipc_writer, &ipc_proxy);
-                    }
+                    if let Ok(Some(line)) = attached(&ipc_writer, &ipc_proxy).char_icon(n) { route_reply(&line, &ipc_proxy); }
                 }
             } else if let Some(rest) = b.strip_prefix("@@injections:run:") {
                 // an injection's Peptide-side code running script in the game: `<n>:<script>`.
@@ -801,7 +783,8 @@ pub fn launch() -> std::io::Result<()> {
             }
             Event::UserEvent(Ev::Overlay(true)) => {
                 // off this thread: replacing one that follows the other game waits for it to close
-                thread::spawn(|| show_overlay(true));
+                let owners = attached(&writer, &lens_proxy).window_owners();
+                thread::spawn(move || show_overlay(true, owners));
             }
             // F8 toggles overlay (always-on-top) live, so you can pop the console on top of the
             // game and drop it back without relaunching (peptide todo #8).
@@ -895,6 +878,7 @@ pub fn launch() -> std::io::Result<()> {
 
 mod about;
 mod boot;
+mod console_target;
 mod ipc;
 mod preview;
 mod record;
@@ -1106,44 +1090,15 @@ fn eval_settle() {
 }
 fn eval_forget() { if let Ok(mut n) = EVAL_OWED.0.lock() { *n = 0; } EVAL_OWED.1.notify_all(); }
 
-/// One command, run to its end: on SSF2 through its target; on Fraymakers as the line it is
-/// sent as or, for what Peptide runs itself, over the game's socket with its replies, the way
-/// the terminal driver runs it. What it says goes to the page.
+/// One command, run to its end by the game the console is attached to. What it says goes to the page.
 fn run_line(cmd: &str, writer: &SharedWriter, proxy: &EventLoopProxy<Ev>) {
-    if engine_is_ssf2() {
-        let mut target = crate::ssf2_target::Ssf2Target::new();
-        match crate::debug_target::run_command(&mut target, cmd) {
-            Ok(Some(reply)) => route_ssf2_line(&reply, proxy),
-            Ok(None) => {}
-            Err(e) => {
-                tee_overlay(&format!("<< ERR: {e}")); // counted by the overlay, as a session's is
-                let _ = proxy.send_event(Ev::Line(format!("SYS:ERR:{e}")));
-            }
+    match attached(writer, proxy).send(cmd) {
+        Ok(Some(reply)) => route_reply(&reply, proxy),
+        Ok(None) => {}
+        Err(e) => {
+            tee_overlay(&format!("<< ERR: {e}")); // counted by the overlay, as a session's is
+            let _ = proxy.send_event(Ev::Line(format!("SYS:ERR:{e}")));
         }
-        return;
-    }
-    if crate::engine_link::is_host_side(cmd) {
-        let Some(mut stream) = writer.lock().ok().and_then(|g| g.as_ref().and_then(|s| s.try_clone().ok())) else {
-            let _ = proxy.send_event(Ev::Line("SYS:ERR:no game is connected".into()));
-            return;
-        };
-        let _one = GUI_HOST.lock();
-        eval_settle();
-        let (tx, rx) = std::sync::mpsc::channel();
-        if let Ok(mut g) = GUI_EVAL.lock() { *g = Some(tx); }
-        let said = crate::engine_link::run_host_side(&mut stream, cmd, &rx);
-        if let Ok(mut g) = GUI_EVAL.lock() { *g = None; }
-        if let Some(lines) = said.filter(|l| !l.is_empty()) { let _ = proxy.send_event(Ev::Line(lines.join("\n"))); }
-        return;
-    }
-    match translate(cmd) {
-        Translated::Wire(w) => {
-            if w.is_empty() { return; }
-            if let Ok(mut g) = writer.lock() {
-                if let Some(s) = g.as_mut() { write_wire(s, &w); }
-            }
-        }
-        Translated::Client(t) => { let _ = proxy.send_event(Ev::Line(format!("SYS:OUT:{}", t.trim_end_matches('\n')))); }
     }
 }
 

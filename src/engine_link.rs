@@ -2,7 +2,7 @@
 //! dials into. `serve` is the interactive stdin<->socket link; `send_once` is a
 //! one-shot for scripts. Connection setup (await_engine) lives in `ui` and is shared.
 
-use std::io::{BufRead, BufReader, IsTerminal, Read, Write};
+use std::io::{BufRead, BufReader, IsTerminal, Write};
 use std::net::TcpStream;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -1016,114 +1016,15 @@ fn write_crash_log(dir: &std::path::Path, port: u16, resdiag: &Arc<Mutex<Vec<Str
     }
 }
 
-const TELL_USAGE: &str = "usage: peptide tell [--dir D] \"<command>\"  |  peptide tell --file <path>\n\
-    queues a command for the running `peptide session` (`exit` shuts the game down); read the replies with `peptide log`";
-
 /// `peptide tell [--dir D] "<command>"` — queue one command for a running session.
 pub fn tell(args: &[String]) {
-    if matches!(tell_command(args).trim(), "--help" | "-h") {
-        println!("{TELL_USAGE}");
-        return;
-    }
-    let dir = session_dir(args);
-    let control = dir.join("control");
-    if !control.exists() {
-        eprintln!("peptide tell: no session at {} — start one with `peptide session`", dir.display());
-        std::process::exit(1);
-    }
-
-    // Batch mode: `tell --file <path>` queues every command in a file in one go (one per
-    // line; blank lines and `#` comments are skipped). The lines share the session's single
-    // dispatch path, so a file can mix engine commands, `e <hscript>`, and `seq`/`hold`
-    // inputs — a whole test scenario from disk. Covers peptide todo #9 (CLI half).
-    if let Some(path) = arg_val(args, "--file").or_else(|| arg_val(args, "-F")) {
-        let text = match std::fs::read_to_string(&path) {
-            Ok(t) => t,
-            Err(e) => { eprintln!("peptide tell: cannot read batch file {path}: {e}"); std::process::exit(1); }
-        };
-        let lines: Vec<&str> = text.lines()
-            .map(str::trim)
-            .filter(|l| !l.is_empty() && !l.starts_with('#'))
-            .collect();
-        if lines.is_empty() {
-            eprintln!("peptide tell: batch file {path} has no commands (blank/comment-only)");
-            std::process::exit(1);
-        }
-        match std::fs::OpenOptions::new().append(true).open(&control) {
-            Ok(mut f) => {
-                for l in &lines {
-                    if writeln!(f, "{l}").is_err() {
-                        eprintln!("peptide tell: write failed mid-batch"); std::process::exit(1);
-                    }
-                }
-                eprintln!("peptide tell: queued {} command(s) from {path}", lines.len());
-            }
-            Err(e) => { eprintln!("peptide tell: cannot write {}: {e}", control.display()); std::process::exit(1); }
-        }
-        return;
-    }
-
-    // The command is everything that is not a flag (so both quoted "spawn sandbag"
-    // and bare `tell spawn sandbag` work), and `--dir D` may sit on either side of it:
-    // a trailing `--dir` used to ride into the command text, where `seq` read it as a
-    // control name and dropped the whole line.
-    let cmd = tell_command(args);
-    if cmd.trim().is_empty() {
-        eprintln!("{TELL_USAGE}");
-        std::process::exit(2);
-    }
-    match std::fs::OpenOptions::new().append(true).open(&control) {
-        Ok(mut f) => {
-            if writeln!(f, "{}", cmd.trim()).is_ok() {
-                eprintln!("peptide tell: queued {:?}", cmd.trim());
-            } else {
-                eprintln!("peptide tell: write failed");
-                std::process::exit(1);
-            }
-        }
-        Err(e) => { eprintln!("peptide tell: cannot write {}: {e}", control.display()); std::process::exit(1); }
-    }
+    crate::session::SessionDir { dir: session_dir(args), cli: "peptide" }.tell(args);
 }
 
 /// `peptide log [--dir D] [-n N] [--follow] [--crash]` — print the session's
 /// engine output, or the crash report (`--crash`).
 pub fn log(args: &[String]) {
-    let dir = session_dir(args);
-    if args.iter().any(|a| a == "--crash") {
-        let crashp = dir.join("crash.log");
-        match std::fs::read_to_string(&crashp) {
-            Ok(c) => print!("{c}"),
-            Err(_) => eprintln!("peptide log: no crash report at {} (the engine didn't crash, or no session ran)", crashp.display()),
-        }
-        return;
-    }
-    let logp = dir.join("out.log");
-    let follow = args.iter().any(|a| a == "--follow" || a == "-f");
-    let n: usize = arg_val(args, "-n").or_else(|| arg_val(args, "--tail"))
-        .and_then(|s| s.parse().ok()).unwrap_or(40);
-    if !logp.exists() {
-        eprintln!("peptide log: no session log at {} — start one with `peptide session`", logp.display());
-        std::process::exit(1);
-    }
-    let content = std::fs::read_to_string(&logp).unwrap_or_default();
-    let lines: Vec<&str> = content.lines().collect();
-    let start = lines.len().saturating_sub(n);
-    for l in &lines[start..] { println!("{l}"); }
-    if follow {
-        let mut offset = content.len() as u64;
-        loop {
-            thread::sleep(Duration::from_millis(200));
-            if let Ok(mut f) = std::fs::File::open(&logp) {
-                use std::io::Seek;
-                if f.seek(std::io::SeekFrom::Start(offset)).is_ok() {
-                    let mut chunk = String::new();
-                    if let Ok(k) = f.read_to_string(&mut chunk) {
-                        if k > 0 { offset += k as u64; print!("{chunk}"); let _ = std::io::stdout().flush(); }
-                    }
-                }
-            }
-        }
-    }
+    crate::session::SessionDir { dir: session_dir(args), cli: "peptide" }.log(args);
 }
 
 #[cfg(test)]

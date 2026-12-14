@@ -4,11 +4,6 @@
 //! All paths are computed per-OS (Windows / macOS / Linux). A project stores publish-folder
 //! paths with forward slashes, so the relative path we emit always uses `/` regardless of host.
 
-// Some helpers (publish-folder editing, relative_path, find_project_file) are
-// wired into the UI's convert/frayhook screens in Phase 5; allow them to sit
-// unused until then rather than churn the warning surface.
-#![allow(dead_code)]
-
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -224,6 +219,7 @@ pub fn fraymakers_root() -> Option<PathBuf> {
 /// used to read this from `ui.rs::default_install_dir`).
 /// the Fraymakers install to use: `FRAY_DIR`, then the saved config, then this OS's usual place
 /// (empty when none of them is there)
+#[cfg(not(target_os = "macos"))]
 pub fn fraymakers_root_or_default() -> PathBuf {
     crate::config::Config::load().fraymakers_root().or_else(default_fraymakers_root).unwrap_or_default()
 }
