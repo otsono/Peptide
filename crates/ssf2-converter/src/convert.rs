@@ -118,6 +118,7 @@ pub fn run_conversion(opts: ConvertOptions) -> Result<ConversionSummary> {
     // conversion translates (class methods, frame scripts, the projectiles' own); a stage's
     // conversion never comes through here
     let _positions_guard = crate::api_mappings::PositionsCrossGuard::install();
+    crate::compile::native::forget_asked();
     log::info!("SSF2 → Fraymakers Converter");
     log::info!("Input: {}", opts.input.display());
 
