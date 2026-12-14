@@ -103,7 +103,9 @@ pub fn decompress(data: &[u8]) -> Result<Vec<u8>> {
 /// has-class-name flag (some tools leave it on a tag that only moves its object). the player reads
 /// a class name only where the tag says it has one; the SWF reader also reads one for an image
 /// placed with no character id, and runs off the end of such a tag. the image flag is cleared
-/// there (in sprites too), so every reader reads the tag as the player does. a zlib-compressed SWF
+/// there (in sprites too), so every reader reads the tag as the player does. a tag that places a
+/// character keeps it: with a character id the flag is what has the player draw a bitmap placed
+/// by its id, and the reader reads no class name for it. a zlib-compressed SWF
 /// comes back uncompressed; anything that isn't a whole SWF comes back as it was.
 pub fn as_flash_reads(swf: Vec<u8>) -> Vec<u8> {
     let mut swf = match swf.get(..3) {
@@ -138,10 +140,10 @@ pub fn as_flash_reads(swf: Vec<u8>) -> Vec<u8> {
         match code {
             // a sprite's own tags, after its id and frame count
             39 if body + 4 <= next => { open.push(next); at = body + 4; continue; }
-            // has image (0x10) without has class name (0x08)
+            // has image (0x10) without has class name (0x08) or a character (0x02)
             70 if body + 2 <= next => {
                 let more = swf[body + 1];
-                if more & 0x10 != 0 && more & 0x08 == 0 { swf[body + 1] = more & !0x10; }
+                if more & 0x10 != 0 && more & 0x08 == 0 && swf[body] & 0x02 == 0 { swf[body + 1] = more & !0x10; }
             }
             0 => { open.pop(); at = end; continue; }
             _ => {}
@@ -325,17 +327,19 @@ mod tests {
 #[cfg(test)]
 mod flash_reads_tests {
     /// a tag that only moves its object, with the image flag and no class name: the flag is
-    /// cleared, inside a sprite as at the top, and nothing else moves
+    /// cleared, inside a sprite as at the top, and nothing else moves. a tag placing a bitmap by
+    /// its id keeps the flag
     #[test]
     fn an_image_flag_with_no_class_name_is_read_as_flash_reads_it() {
-        let place = |flags2: u8| -> Vec<u8> { let body = [0x01u8, flags2, 1, 0, 7, 0]; let mut t = ((70u16 << 6) | body.len() as u16).to_le_bytes().to_vec(); t.extend_from_slice(&body); t };
+        let place = |flags: u8, flags2: u8| -> Vec<u8> { let body = [flags, flags2, 1, 0, 7, 0]; let mut t = ((70u16 << 6) | body.len() as u16).to_le_bytes().to_vec(); t.extend_from_slice(&body); t };
         let mut sprite_body = vec![5u8, 0, 1, 0];
-        sprite_body.extend(place(0x10));
+        sprite_body.extend(place(0x01, 0x10));
+        sprite_body.extend(place(0x03, 0x10));
         sprite_body.extend_from_slice(&[0, 0]);
         let mut tags = ((39u16 << 6) | 0x3f).to_le_bytes().to_vec();
         tags.extend_from_slice(&(sprite_body.len() as u32).to_le_bytes());
         tags.extend(sprite_body);
-        tags.extend(place(0x18));
+        tags.extend(place(0x01, 0x18));
         tags.extend_from_slice(&[0, 0]);
         // (a frame size of 0-bit fields: one byte, then the rate and count)
         let mut swf = b"FWS\x0f".to_vec();
@@ -344,7 +348,7 @@ mod flash_reads_tests {
         swf.extend(body);
         let out = super::as_flash_reads(swf.clone());
         assert_eq!(out.len(), swf.len());
-        let flags: Vec<u8> = out.windows(4).filter(|w| w[0] == 0x01 && w[2] == 1 && w[3] == 0).map(|w| w[1]).collect();
-        assert_eq!(flags, vec![0x00, 0x18], "the sprite's tag loses the image flag, the one with a class name keeps it");
+        let flags: Vec<u8> = out.windows(4).filter(|w| (w[0] == 0x01 || w[0] == 0x03) && w[2] == 1 && w[3] == 0).map(|w| w[1]).collect();
+        assert_eq!(flags, vec![0x00, 0x10, 0x18], "the moving tag loses the image flag; the one placing a bitmap by id and the one with a class name keep it");
     }
 }
