@@ -867,6 +867,7 @@ pub fn spawn_tied(cmd: &mut std::process::Command) -> std::io::Result<std::proce
 }
 
 /// the argument a guard process is started with (`peptide <GUARD_ARG> <starter pid> <game pid>`)
+#[cfg(target_os = "macos")]
 pub const GUARD_ARG: &str = "__guard";
 
 /// a guard for the game just started: this program again, watching this process and the game
