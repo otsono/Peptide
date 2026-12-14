@@ -62,7 +62,7 @@ core-foundation = "0.10"
 # subcommands (platform::attach_parent_console). Release builds hide the console
 # window on launch via windows_subsystem = "windows" (see src/main.rs).
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.59", features = [
+windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Security",          # SECURITY_ATTRIBUTES — required for the CreateFileW binding
     "Win32_Security_Credentials",
