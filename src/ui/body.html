@@ -122,6 +122,7 @@
               </div>
             </div>
             <div class="tv-corner zmc"><span class="zm" data-zoom="stage"><button onclick="zoomStep('stage',-1)" title="Smaller (Ctrl + scroll)">−</button><button class="pct" onclick="zoomStep('stage',0)" title="Back to 100%">100%</button><button onclick="zoomStep('stage',1)" title="Larger (Ctrl + scroll)">+</button></span></div>
+            <div class="tv-corner live-corner"><button id="live-inj" class="tv-ic" onclick="openInjectionsModal()" title="Injections"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 2l4 4M20 4l-9.5 9.5M14 8l-6.5 6.5a2.1 2.1 0 0 0 0 3l0 0a2.1 2.1 0 0 0 3 0L17 11M9.5 12.5l2 2M5.5 18.5L2 22"/></svg><span id="live-inj-count"></span></button></div>
             <div id="trail-live-strip" class="tv-strip">
               <button id="live-loop" class="tv-ic on" onclick="liveLoop()" title="Loop"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M17 2l3 3-3 3M4 11V9a4 4 0 0 1 4-4h12M7 22l-3-3 3-3M20 13v2a4 4 0 0 1-4 4H4"/></svg></button>
               <button id="live-rec" class="tv-ic fm-roll" onclick="liveRec()"></button>
