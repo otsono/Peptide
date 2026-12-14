@@ -110,6 +110,13 @@ length and go the wrong way. what it has settled:
   `surviveDeathBounds` its code writes after it is made changes nothing, as on the source.
 - the clip's first frame runs as the object is made, after its maker's code, as the source runs a
   new clip's first frame (megaman's water wave, jungle island's platforms).
+- a clip an animation places is drawn at any depth (`nest.rs`), each from its own placement, its
+  frame scripts run: a stop holds it, a jump moves it, hiding or removing itself takes it off. a
+  placement's `ratio` picks no frame; a clip placed again starts over (live: sandbag's smash charge
+  spark, placed every three or four frames, shows its frames 1 to 4 each time and is gone on its
+  5th). open: a nested clip whose own run outlasts a loop or hold in the fighter's animation is
+  baked to the fighter's frame, so it restarts where the animation loops; those are to become
+  effects running their own code. the stage path still reads a ratio as a one-frame pin.
 
 hits on both engines (`just hits-roster`, 48 fighters, 634 moves landed on both with the throws, the dropped aerials and the side and down specials, 74 differ: 37 aerials, 9 throws, 28 others, of which 56 show again in every one of three more plays (`--reps=3`) and the rest are the source's own run-to-run differences; a grounded move is tried at the source's distances in its order, twice at each on both, since a fighter is not always back on the floor between tries and misses every other one; the source runs eight frames a tick, since it takes an input sequence a frame at a time; a dropped aerial falls from 80 above the floor, and a back one is turned before it is parked, since the source takes a batch's commands a frame apiece; a drop or a hop and its aerial go to both engines as one input sequence, frame for frame, held past the fighter's jump squat, with the victim put at the distance in the same batch): grounded moves
 pay the same share of the source's damage and launch at the scale a speed converts by. a hit aimed down at a

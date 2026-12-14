@@ -49,9 +49,9 @@ fn a_nested_clip_plays_as_it_is_set_to_and_a_clip_draws_the_frames_asked_for() {
     let (frames, kids) = nested(&swf, &def, &[]).unwrap();
     assert!(frames > 1 && !kids.is_empty(), "fsmash nests clips");
     let scripted = render_def(&swf, &abcs, &def).unwrap();
-    // every nested clip held on its first frame draws something else
+    // every nested clip held on its last frame draws something else
     let mut held = def.clone();
-    for k in &kids { held.nested.insert(k.key.clone(), Play { mode: Mode::Single, first: 0, blend: None }); }
+    for k in &kids { held.nested.insert(k.key.clone(), Play { mode: Mode::Single, first: k.frames.saturating_sub(1), blend: None }); }
     let single = render_def(&swf, &abcs, &held).unwrap();
     assert_eq!(single.pictures.len(), scripted.pictures.len());
     assert!(single.pictures.iter().zip(&scripted.pictures).any(|(a, b)| a != b), "holding the nested clips changes the pictures");

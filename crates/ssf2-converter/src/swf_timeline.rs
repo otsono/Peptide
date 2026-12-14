@@ -91,8 +91,12 @@ pub struct Placed {
     pub matrix: Matrix,
     /// The PlaceObject instance name, when the source gave it one.
     pub name: Option<String>,
-    /// A `ratio` on a sprite placement pins it to that frame ("Single Frame" in Flash).
+    /// The placement's `ratio`: a morph's blend between its two shapes. On a clip it picks no
+    /// frame; the player keeps it as the instance's stamp.
     pub ratio: Option<u16>,
+    /// The frame this instance was placed on. A clip placed again at the same depth is a new
+    /// instance that starts over from its first frame, though the depth never stood empty.
+    pub born: usize,
     /// Set when this placement is a MASK. Flash masks by depth range: the placement is not drawn,
     /// and instead clips everything from its own depth up to this one. It is the only thing in the
     /// format that says "this shape is a hole", so a reader that drops it cannot tell a mask from
@@ -178,6 +182,10 @@ pub fn frames(tags: &[swf::Tag]) -> Vec<Vec<Placed>> {
                             alpha: po.color_transform.as_ref().map(alpha_of)
                                 .or_else(|| prev.map(|p| p.alpha)).unwrap_or(1.0),
                             visible: po.is_visible.or_else(|| prev.map(|p| p.visible)).unwrap_or(true),
+                            born: match (po.action, prev) {
+                                (swf::PlaceObjectAction::Replace(_), Some(p)) if p.char_id == cid => p.born,
+                                _ => out.len(),
+                            },
                         };
                         depth.insert(po.depth, e);
                     }
