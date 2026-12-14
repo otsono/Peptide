@@ -30,7 +30,7 @@
 //! reaches into and why, read `MANIFEST` below top-to-bottom: it is grouped by
 //! subsystem (`socket-link`, `boot`, `content`, `hscript-eval`, `line-cmd`,
 //! `move-dispatch`, `telemetry`, `console`), and every entry carries a `why` string
-//! describing its role. The `connect_edit` patcher in `main.rs` consumes exactly
+//! describing its role. The `connect_edit` patcher in `patch/connect.rs` consumes exactly
 //! these symbols (via the `find_fn` / `find_native` / `find_type` / `find_field`
 //! resolvers), so the table doubles as the index into the patch logic.
 //!
@@ -46,7 +46,7 @@
 use std::io::{IsTerminal, Write};
 
 /// What kind of symbol an entry resolves to. Mirrors the four read-only resolver
-/// helpers in main.rs (`find_fn` / `find_native` / `find_type` / `find_field`),
+/// helpers in patch/lookup.rs (`find_fn` / `find_native` / `find_type` / `find_field`),
 /// so the doctor uses the exact same lookup logic the real patch does — no drift.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
