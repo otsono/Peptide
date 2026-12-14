@@ -120,12 +120,12 @@ fn no_per_engine_branching_in_rust() {
 //
 // EXEMPT: the source that *is* the documented home of a symbol map. Fraymakers:
 // the MANIFEST table (`src/manifest.rs`), the patch/dispatch shape (`connect_edit`
-// in `src/main.rs`), and the RE tooling under `src/bin/`. SSF2: the AVM2 injector
+// in `src/patch/connect.rs`), and the RE tooling under `src/bin/`. SSF2: the AVM2 injector
 // (`abc_inject.rs`), which is where the SSF2 engine symbols are resolved+patched.
 // See AGENT_CONTEXT.md "engine-side knowledge is not in this repo" and
 // CONTRIBUTING.md "special case".
 
-/// True if `path` is the documented home of an engine symbol map (exempt). `src/main.rs` is
+/// True if `path` is the documented home of an engine symbol map (exempt). `src/patch/` is
 /// not: only its `connect_edit` is (`connect_edit_lines`).
 fn is_symbol_map_home(path: &str) -> bool {
     let p = path.replace('\\', "/");
@@ -134,20 +134,20 @@ fn is_symbol_map_home(path: &str) -> bool {
         || p.ends_with("/src/abc_inject.rs")
 }
 
-/// The 0-based lines `connect_edit` spans in `src/main.rs`, its doc comment included: from the
-/// comment above `fn connect_edit(` to the next top-level item. empty for any other file.
+/// The 0-based lines `connect_edit` spans in `src/patch/connect.rs`, its doc comment included:
+/// from the comment above `fn connect_edit(` to the next top-level item. empty for any other file.
 fn connect_edit_lines(path: &str, body: &str) -> std::ops::Range<usize> {
-    if !path.replace('\\', "/").ends_with("/src/main.rs") {
+    if !path.replace('\\', "/").ends_with("/src/patch/connect.rs") {
         return 0..0;
     }
     let lines: Vec<&str> = body.lines().collect();
-    let Some(start) = lines.iter().position(|l| l.starts_with("fn connect_edit(")) else { return 0..0 };
+    let Some(start) = lines.iter().position(|l| l.trim_start_matches("pub(crate) ").starts_with("fn connect_edit(")) else { return 0..0 };
     let mut first = start;
     while first > 0 && lines[first - 1].starts_with("///") {
         first -= 1;
     }
     let end = lines.iter().enumerate().skip(start + 1)
-        .find(|(_, l)| l.starts_with("fn ") || l.starts_with("pub fn ") || l.starts_with("///") || l.starts_with("#["))
+        .find(|(_, l)| l.starts_with("fn ") || l.starts_with("pub fn ") || l.starts_with("pub(crate) fn ") || l.starts_with("///") || l.starts_with("#["))
         .map_or(lines.len(), |(i, _)| i);
     first..end
 }
@@ -354,7 +354,7 @@ fn no_engine_internals_in_code_comments() {
         "\n{} code comment(s) name a Fraymakers engine internal or cite an \
          engine code line:\n{}\n\n\
          Describe the behavior, not the engine symbol. The symbol map lives only in the \
-         patcher source (src/manifest.rs, connect_edit in src/main.rs, src/bin/ RE tools); \
+         patcher source (src/manifest.rs, connect_edit in src/patch/connect.rs, src/bin/ RE tools); \
          everywhere else, comment around it. See AGENT_CONTEXT.md \"engine-side knowledge is \
          not in this repo\" -> \"code comments, specifically\".\n",
         hits.len(),

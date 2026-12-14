@@ -650,7 +650,7 @@ see and fix, rather than the game vanishing. The line arrives on the same channe
 script error, so `peptide log` and the in-game console both show it.
 
 This is a growing set. When you find a content mistake that CRASHES rather than reports, add a
-guard for it beside `inject_animation_guard` in `src/main.rs` and register its symbols in
+guard for it beside `inject_animation_guard` in `src/patch/inject.rs` and register its symbols in
 `manifest.rs` under `guards` (non-critical: if a future build moves them, the guard is skipped and
 the engine behaves as it always did). Guards belong on the one door every script goes through, and
 should ask the engine's own question (its own animation lookup for `playAnimation`) so the check and the call
@@ -870,7 +870,7 @@ objects on screen that carry filters. what these found is in `docs/STATUS.md`.
 >
 > to orient without it: the engine surface the harness uses is enumerated in code. read the
 > **`MANIFEST` table in `src/manifest.rs`** (grouped by subsystem, each entry annotated with
-> what it's for) and the **`connect_edit`** patcher in `src/main.rs`, which consumes those
+> what it's for) and the **`connect_edit`** patcher in `src/patch/connect.rs`, which consumes those
 > symbols. re-resolve anything that moved on a new build with the read-only inspection
 > subcommands (`doctor`, `inspect`, `fnsof`, `dis`, …), and keep deeper notes in the gitignored
 > `docs/` scratch space. full pointer: [`AGENT_CONTEXT.md`](AGENT_CONTEXT.md) "engine-side
