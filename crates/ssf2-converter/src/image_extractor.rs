@@ -287,6 +287,16 @@ pub struct ImageExtractionResult {
     pub shape_fill_scale: BTreeMap<u16, FillLinear>,
     /// fm_anim_name → per-frame image references
     pub anim_images: BTreeMap<String, AnimFrameImages>,
+    /// fm_anim_name → the clips it places that keep a clock of their own, left out of its frames
+    pub own_clocks: BTreeMap<String, Vec<OwnClock>>,
+}
+
+/// A clip an animation places that keeps a clock of its own (`nest::Clips::own_clocks`): its
+/// depth, and its placement on each of the animation's frames.
+#[derive(Debug, Clone)]
+pub struct OwnClock {
+    pub depth: u16,
+    pub track: Vec<crate::swf_timeline::Placed>,
 }
 
 /// Extract all bitmap images from the SWF, build mappings, and save as PNGs.
@@ -645,7 +655,7 @@ pub fn extract_images_from_swf_only(
     //    parse_sprite_boxes — three SWF parses across the two call sites).
     //
     // 4. Build per-animation per-frame image references from DefineSprite tags
-    let mut anim_images = build_anim_frame_images(swf, char_name, ssf2_to_fm, &symbols, &shape_to_bitmap, xform_map, &images, skip);
+    let (mut anim_images, own_clocks) = build_anim_frame_images(swf, char_name, ssf2_to_fm, &symbols, &shape_to_bitmap, xform_map, &images, skip);
     // Apply same fallbacks as sprite_parser for animations with no image data
     apply_image_fallbacks(&mut anim_images);
     log::info!("Animation image mappings: {} animations (after fallbacks)", anim_images.len());
@@ -681,6 +691,7 @@ pub fn extract_images_from_swf_only(
         shape_pivot,
         shape_fill_scale,
         anim_images,
+        own_clocks,
     })
 }
 
@@ -1041,6 +1052,24 @@ fn find_symbol_for_bitmap(
     None
 }
 
+/// The clips a fighter's animations place that keep a clock of their own (`nest::Clips::own_clocks`)
+/// and are drawn as clips there, as `kind` reads each placement: (the animation's clip, its
+/// animation, the depth, the placement). One left out by name (`skip`) is a part already.
+fn own_clock_clips(
+    anims: &BTreeMap<u16, (String, String)>, clips: &crate::nest::Clips,
+    kind: &dyn Fn(&crate::swf_timeline::Placed) -> crate::nest::Kind, skip: &[String],
+) -> Vec<(u16, String, u16, Vec<crate::swf_timeline::Placed>)> {
+    let mut out = Vec::new();
+    for (sid, (_, fm)) in anims {
+        for (depth, track) in clips.own_clocks(*sid) {
+            let p = &track[0];
+            if !matches!(kind(p), crate::nest::Kind::Clip) || p.name.as_deref().is_some_and(|n| skip.iter().any(|k| k == n)) { continue }
+            out.push((*sid, fm.clone(), depth, track));
+        }
+    }
+    out
+}
+
 /// Build per-animation per-frame image references by walking DefineSprite display lists.
 /// For each animation sprite, track which shape (image) is placed on each frame.
 fn build_anim_frame_images(
@@ -1052,7 +1081,7 @@ fn build_anim_frame_images(
     xform_map: &BTreeMap<String, crate::sprite_parser::XframeTransform>,
     images: &BTreeMap<u16, ExtractedImage>,
     skip: &[String],
-) -> BTreeMap<String, AnimFrameImages> {
+) -> (BTreeMap<String, AnimFrameImages>, BTreeMap<String, Vec<OwnClock>>) {
     let char_lower = char_name.to_lowercase();
     // Animation identity comes from the TIMELINE (xframe FrameLabel + `stance`
     // instance), never from the sprite's symbol name. THE SAME shared map the box
@@ -1084,6 +1113,10 @@ fn build_anim_frame_images(
         if let Some(img) = shape_to_bitmap.get(&p.char_id).and_then(|b| images.get(b)) { return Kind::Art(img.symbol_name.clone()) }
         if all_sprites.contains_key(&p.char_id) { Kind::Clip } else { Kind::Skip }
     };
+    // (a clip keeping its own clock is drawn apart, as a part riding the fighter: each animation's,
+    // from the clip whose frames it shows)
+    let own_all = own_clock_clips(&anim_by_sprite, &clips, &kind, skip);
+    let mut own_shown: BTreeMap<String, Vec<OwnClock>> = BTreeMap::new();
 
     for tag in &swf.tags {
         if let swf::Tag::DefineSprite(sprite) = tag {
@@ -1114,6 +1147,12 @@ fn build_anim_frame_images(
             let root_xf = xform_map.get(&fm_name).copied()
                 .unwrap_or(crate::sprite_parser::XframeTransform::default());
 
+            // (an animation cut into pieces keeps its clips in its frames)
+            let cut = !crate::sprite_parser::sub_anim_image_splits(&fm_name, &crate::sprite_parser::extract_frame_labels_from_tags(&sprite.tags), sprite.num_frames).is_empty();
+            let own_here: Vec<OwnClock> = if cut { Vec::new() } else {
+                own_all.iter().filter(|(s, ..)| *s == sprite.id).map(|(_, _, d, t)| OwnClock { depth: *d, track: t.clone() }).collect()
+            };
+            let own: BTreeSet<u16> = own_here.iter().map(|o| o.depth).collect();
             let mut current_frame: u16 = 0;
             // depth → (shape_id, symbol_name, local_matrix) — the active display list
             let mut display_list: BTreeMap<u16, (u16, String, ImageLocalMatrix)> = BTreeMap::new();
@@ -1177,6 +1216,7 @@ fn build_anim_frame_images(
 
                         // each placed clip, as the pictures it shows on this frame of the animation
                         for (&depth, (_, _, parent_mat)) in &sub_sprite_placements {
+                            if own.contains(&depth) { continue }
                             let mut leaves = Vec::new();
                             clips.kid_leaves(sprite.id, current_frame as usize, depth, &ImageLocalMatrix::default(), &crate::swf_timeline::Tint::ID, &kind, &mut leaves);
                             if leaves.is_empty() { continue }
@@ -1363,6 +1403,7 @@ fn build_anim_frame_images(
                     let own = stances.contains_key(&sprite.id);
                     if (own || !owned.contains(&fm_name)) && (new_has_image || !existing_has_image) {
                     if own { owned.insert(fm_name.clone()); }
+                    own_shown.insert(fm_name.clone(), own_here);
                     result.insert(fm_name, AnimFrameImages {
                         frames,
                         total_frames: total,
@@ -1395,7 +1436,7 @@ fn build_anim_frame_images(
         }
     }
 
-    result
+    (result, own_shown)
 }
 
 /// Apply image fallbacks for procedural/synthetic animations.

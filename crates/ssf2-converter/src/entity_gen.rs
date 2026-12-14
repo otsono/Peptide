@@ -1866,6 +1866,9 @@ pub struct PartPlacement {
     pub fm_anim: String,
     pub art: String,
     pub matrix: crate::image_extractor::ImageLocalMatrix,
+    /// where it stands on each of its clip's frames (x, y, rotation, scale x, scale y, alpha),
+    /// when it moves through the animation; empty when it stays at `matrix`
+    pub track: Vec<[f64; 6]>,
 }
 
 /// The animations a set of parts gives an entity: one per part (its whole timeline) and one
