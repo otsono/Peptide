@@ -36,10 +36,7 @@ def opt(name, default):
 
 def convert(kind, cid, src, scratch):
     out = os.path.join(scratch, cid)
-    if kind == "stage":
-        cmd = [V.BIN, "ssf2", "stage", src, "--out", out]
-    else:
-        cmd = [V.BIN, "convert", src, "--output", out, "-y"]
+    cmd = [V.BIN, "convert", src, "--output", out, "-y"]
     p = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True)
     gaps = []
     reports = glob.glob(os.path.join(out, "**", "port_report.json"), recursive=True)

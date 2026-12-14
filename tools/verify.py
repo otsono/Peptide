@@ -1253,7 +1253,7 @@ def hx_unparsed(pkg, r):
 def s_convert(ctx, r):
     ctx["t_convert"] = time.time()
     shutil.rmtree(ctx["dir"], ignore_errors=True)
-    code, out, secs = run([BIN, "ssf2", "stage", ctx["ssf"], "--out", os.path.join(ROOT, "stages")],
+    code, out, secs = run([BIN, "convert", ctx["ssf"], "--output", os.path.join(ROOT, "stages"), "-y"],
                           CONVERT_TIMEOUT_S, env={"RUST_LOG": "info"})
     ctx["convert_log"] = out
     m = re.search(r"stage audit: objects=(\d+) with-own-code=(\d+) borrowed-from-another-package=(\d+) "

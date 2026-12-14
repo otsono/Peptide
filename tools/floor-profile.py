@@ -33,7 +33,7 @@ def main():
         # the gates clean their output up; convert into the build tree for the plan (the
         # package the engine boots is the one already published)
         out = os.path.join(V.ROOT, "build", "profile")
-        subprocess.run([V.BIN, "ssf2", "stage", V.source_ssf(a.stage, "stage"), "--out", out, "--yes"],
+        subprocess.run([V.BIN, "convert", V.source_ssf(a.stage, "stage"), "--output", out, "-y"],
                        capture_output=True)
         plan_path = os.path.join(out, cid, "verify.json")
     plan = json.load(open(plan_path, encoding="utf8"))
