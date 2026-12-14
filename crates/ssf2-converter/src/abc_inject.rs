@@ -1805,7 +1805,7 @@ pub fn inject_socket_link(blocks: &mut Blocks, doc_class_local: &str, host: &str
     // dispatcher down with it (the engine comes up with SCRIPTERR and every verb, NODE
     // included, answers "?"). Bisected to the backward branch specifically: identical code
     // with the jump removed verifies fine. The Fraymakers walk hit the same wall and uses the
-    // same shape; see `tree` in src/main.rs.
+    // same shape; see `tree` in src/patch/connect.rs.
 
     // NOTE: a CHILDREN verb (a whole sibling set in one reply) was tried here to collapse the
     // walk's per-node round trips. The AVM2 body failed verification and took the entire verb
@@ -2386,7 +2386,7 @@ pub fn inject_jump_probe(blocks: &mut Blocks, doc_class_local: &str, traj_path: 
 /// Per-frame ANIMATION RECORDER — the engine PUSHES its own frame-by-frame state over the
 /// link socket, exactly the way Fraymakers does.
 ///
-/// This mirrors `main.rs::inject_anim_telemetry` on the Fraymakers side: there, a hook on
+/// This mirrors `patch/inject.rs::inject_anim_telemetry` on the Fraymakers side: there, a hook on
 /// `Character.toState` writes `ANIM:<state>` to the harness socket, the host's reader routes
 /// it by prefix, and nothing polls. SSF2's link was pure request/response with nothing
 /// engine-initiated, so the host had to poll for the same information — and polling loses,

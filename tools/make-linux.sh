@@ -9,7 +9,7 @@
 #   sudo apt install libwebkit2gtk-4.1-dev libgtk-3-dev build-essential
 # (Older distros: libwebkit2gtk-4.0-dev. Fedora: webkit2gtk4.1-devel gtk3-devel.)
 #
-# Runtime note: the GUI defaults the DMABUF-renderer workaround on (see main.rs)
+# Runtime note: the GUI defaults the DMABUF-renderer workaround on (see src/gui/boot.rs)
 # so the webview doesn't boot to a blank screen on NVIDIA/VM/Wayland setups.
 #
 # Usage:

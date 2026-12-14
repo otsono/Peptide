@@ -19,7 +19,7 @@ the system stays maintainable and survives engine updates. the guiding rule:
 
 | Layer | Where | What lives here |
 |---|---|---|
-| 1. Bytecode dispatch | `src/main.rs` `connect_edit` (+ `src/asm.rs`) | the thin per-frame skeleton spliced into the engine's update loop: socket connect/auth and a single-byte wire dispatch. irreducible (the Fraymakers engine has no plugin hook) but kept minimal. where a handler still has to be bytecode, it's emitted from Rust data tables via the `Asm` helper (registers + jump offsets resolved at build time, which turns runtime engine crashes into patch-time errors), not hand-placed. (don't name the specific engine function patched here, see the compliance note above.) |
+| 1. Bytecode dispatch | `src/patch/connect.rs` `connect_edit` (+ `src/asm.rs`) | the thin per-frame skeleton spliced into the engine's update loop: socket connect/auth and a single-byte wire dispatch. irreducible (the Fraymakers engine has no plugin hook) but kept minimal. where a handler still has to be bytecode, it's emitted from Rust data tables via the `Asm` helper (registers + jump offsets resolved at build time, which turns runtime engine crashes into patch-time errors), not hand-placed. (don't name the specific engine function patched here, see the compliance note above.) |
 | 2. Host vocabulary / routing | `src/interpreter.rs` | the Rust front end: it translates the small friendly command set into wire bytes, and forwards **every unrecognized line to the `e` (eval) handler as hscript**. deliberately flat, just a tiny `COMMANDS` table plus helpers (`expand_sequence`, `controls_mask`) that aren't meant to be invoked on their own. it just routes, no game logic. shared by both the patcher and the engine link so the host surface and the patched protocol can't drift. |
 | 3. In-engine command vocabulary | `commands.hsx` | the human-readable, **non-helper** commands you actually run for tests and scripting: `match.getCharacters()`, `matchStatus()`, `log()`, the icon feeds. loaded once into the engine-scoped interpreter by the `e` hook. the Fraymakers script API (`CState`, `HitboxStats`, `Assist`, …) is already in scope; `commands.hsx`'s structural job is to expose the live match/character context a non-entity script otherwise lacks. **this is the most-used surface.** |
 | 4. Shell orchestration | `tools/run.sh`, `tools/runseq.sh`, `tools/tests/*` | boot lifecycle, multi-command sequencing, batch sweeps, cleanup. |
@@ -61,7 +61,7 @@ renumbers the engine's internal indices. a patcher that hardcodes those integers
 silently, injecting into whatever now sits at the old index. four rules, in priority order:
 
 1. **resolve by name, never by index.** use the read-only resolvers in
-   [`src/main.rs`](../src/main.rs) (`require_fn`/`find_fn` by name + parent type,
+   [`src/patch/lookup.rs`](../src/patch/lookup.rs) (`require_fn`/`find_fn` by name + parent type,
    `require_type`, `require_field`, …). a name survives a recompile as long as the symbol
    still exists. types get the same treatment: a register's type is found by what it is
    (`ty::int()`, `ty::string()`, ...), and a type with no name is read off the function that

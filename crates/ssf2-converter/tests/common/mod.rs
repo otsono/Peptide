@@ -22,7 +22,7 @@ use std::path::PathBuf;
 ///
 /// These are distinctive non-hscript engine/bundle symbols with no legitimate
 /// place in a doc or a comment (outside the patcher source that IS the symbol
-/// map's home: `src/main.rs`/`src/manifest.rs`/`src/bin/` for Fraymakers,
+/// map's home: `src/patch/`/`src/manifest.rs`/`src/bin/` for Fraymakers,
 /// `abc_inject.rs` for the SSF2 AVM2 injector).
 ///
 /// The SSF2 entries are the RUNNING-ENGINE internals RE'd from SSF2.swf (the live
@@ -87,7 +87,7 @@ pub fn patcher_class_names() -> Vec<String> {
     let public: Vec<String> = public.into_iter()
         .chain(["ParallaxMode", "DisplayObject", "ContainerApi", "ControlsObject"].map(String::from)).collect();
     let mut names: Vec<String> = Vec::new();
-    for file in ["src/main.rs", "src/manifest.rs"] {
+    for file in ["src/main.rs", "src/manifest.rs", "src/patch/mod.rs", "src/patch/lookup.rs", "src/patch/connect.rs", "src/patch/inject.rs", "src/patch/rollback.rs"] {
         let body = std::fs::read_to_string(root.join(file)).unwrap_or_default();
         for lit in body.split('"').skip(1).step_by(2) {
             if !(lit.starts_with("pxf.") || lit.starts_with("fraymakers.")) || lit.contains(char::is_whitespace) { continue; }

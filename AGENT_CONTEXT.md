@@ -39,7 +39,7 @@ reverse-engineered from first principles during development.
 > or field, nor cite an engine code line (`name@12345`). this is the ONLY doc rule that
 > carries over to comments -- the lowercase / current-state-only / house-voice rules are
 > for docs, comment however you like. the one exception is the source that *is* the symbol
-> map's home (`src/manifest.rs`, `connect_edit` in `src/main.rs`, and the
+> map's home (`src/manifest.rs`, `connect_edit` in `src/patch/connect.rs`, and the
 > `crates/ssf2-converter/src/bin/` RE tools), where naming the symbol is the code's job;
 > everywhere else describe the behavior, not the engine symbol. enforced by
 > `no_engine_internals_in_code_comments` in `tests/conventions.rs`.
@@ -58,7 +58,7 @@ reverse-engineered from first principles during development.
 >   every entry has a `why` string explaining its role. reading it top to bottom is the
 >   fastest way to learn the engine functions/fields/types the harness touches and how
 >   they fit together -- start here!
-> - **`connect_edit` in `src/main.rs`** -- the patch + dispatch shape (what gets spliced
+> - **`connect_edit` in `src/patch/connect.rs`** -- the patch + dispatch shape (what gets spliced
 >   in, the wire handlers, the load/spawn flow). the resolver helpers it calls
 >   (`find_fn`/`require_fn`, `find_type`, `find_field`, `find_native`) each name the
 >   symbol they look up; follow them for the exact surface.
@@ -93,7 +93,7 @@ reverse-engineered from first principles during development.
 > live"; the shared resolver is `crates/ssf2-converter/tests/common/mod.rs`.
 
 > **architecture convention -- minimum bytecode, maximum hscript (read before every commit).**
-> hand-emitted engine bytecode in `src/main.rs` (`connect_edit` and its `inject_*`
+> hand-emitted engine bytecode in `src/patch/` (`connect_edit` and its `inject_*`
 > helpers) is the most expensive and fragile code in the repo: a wrong register type or
 > jump offset silently corrupts the engine and can only be caught by launching the game.
 > so: **add only the minimum bytecode needed to make a thing possible, and implement as
