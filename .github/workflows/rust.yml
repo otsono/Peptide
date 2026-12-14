@@ -30,6 +30,8 @@ jobs:
       run: |
         rustup component add clippy
         cargo clippy --workspace -- -D warnings
+    - name: Clippy (the build people download)
+      run: cargo clippy -p peptide --features release -- -D warnings
     - name: Build
       run: cargo build --verbose
     - name: Run tests
