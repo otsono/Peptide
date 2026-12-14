@@ -192,7 +192,17 @@ fn shown_parts(placements: &[crate::entity_gen::PartPlacement], pieces: &[Piece]
             }
         }
         if shown.is_empty() { shown.push(pl.fm_anim.clone()); }
-        for a in shown { e.placed.push((a, pl.art.clone(), m.tx, m.ty, m.rotation, m.sx, m.sy)); }
+        for a in shown {
+            // (a moving one's track, by the frames of its clip this animation shows)
+            let track: Vec<[f64; 6]> = match pieces.iter().find(|p| p.fm_name == a) {
+                Some(p) if !pl.track.is_empty() => (0..(p.frames + p.head) as usize).map(|k| {
+                    let at = if k < p.frames as usize { p.from as usize - 1 + k } else { k - p.frames as usize };
+                    pl.track[at.min(pl.track.len() - 1)]
+                }).collect(),
+                _ => pl.track.clone(),
+            };
+            e.placed.push((a, pl.art.clone(), m.tx, m.ty, m.rotation, m.sx, m.sy, track));
+        }
     }
     by.into_values().collect()
 }
