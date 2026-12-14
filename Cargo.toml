@@ -43,7 +43,7 @@ as3c = { path = "crates/as3c" }
 # ── The package builder `peptide pack` ──
 fra_pack = { path = "crates/fra-pack" }
 rayon = "1.10"
-base64 = "0.22.1"  # a package header can be base64
+base64 = "0.23.1"  # a package header can be base64
 log = "0.4"
 env_logger = "0.11"
 
