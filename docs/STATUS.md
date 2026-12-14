@@ -2607,6 +2607,10 @@ are catalogued in the two new sections above; the items here are the main conver
     measured against a stand-in game; what the screen adds after that is unmeasured. on
     windows and linux the game's own window is taken into Peptide's instead, and captured while
     the page lies over it: the linux half builds and type-checks and has never been run.
+    known issue (windows): the game's window can lie over the editor's controls, the timeline's
+    hide and lock among them, and takes their clicks. the way out is the macOS shape: the game's
+    frames captured on the graphics card and drawn under a see-through page, its keys sent from
+    the page.
   - `fix-engine-slowdowns` (built in, ssf2) runs in a match and changes nothing a match
     computes: four costumed marios on battlefield, one frame-locked input timeline (walks,
     jumps onto the platforms, landings, three attacks), and the driven fighter's per-frame
