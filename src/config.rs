@@ -181,7 +181,7 @@ impl Config {
     }
 
     /// Active FRAYMAKERS character. `FRAY_CHAR` env → config → "commandervideo" (base-game
-    /// default). (was "impostor", but impostor crashes the game on match load — see the open TODO.)
+    /// default).
     ///
     /// SSF2 has an entirely different cast, so it takes its own default: see [`Config::ssf2_char`].
     pub fn char_name(&self) -> String {

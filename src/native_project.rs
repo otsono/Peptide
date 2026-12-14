@@ -730,9 +730,10 @@ fn import_into(mut opts: ConvertOptions, replace: Option<bool>) -> Result<Conver
         std::fs::create_dir_all(&as_written)?;
         for (name, text) in &imported { std::fs::write(as_written.join(format!("{name}.as")), text)?; }
         // (and each box as it was made and the placement it came from, so publishing can put an edited one back)
-        let kept_boxes = ssf2_converter::box_map::keep(&reads.0, &reads.1, &entities_of(&made)?);
+        let entities = entities_of(&made)?;
+        let kept_boxes = ssf2_converter::box_map::keep(&reads.0, &reads.1, &entities);
         // (and each picture of each animation, and the placement it came from)
-        std::fs::write(kept.join(IMAGES), serde_json::to_string(&ssf2_converter::image_map::keep(&image_reads, &painters, &entities_of(&made)?))?)?;
+        std::fs::write(kept.join(IMAGES), serde_json::to_string(&ssf2_converter::image_map::keep(&image_reads, &painters, &entities))?)?;
         std::fs::write(kept.join(BOXES), serde_json::to_string(&kept_boxes)?)?;
         // (and its colours, so publishing can tell an edited costume from one left alone)
         std::fs::write(kept.join(PALETTES), serde_json::to_string(&json!({ "files": palettes_of(&made)?, "portrait": portrait }))?)?;
@@ -748,7 +749,7 @@ fn import_into(mut opts: ConvertOptions, replace: Option<bool>) -> Result<Conver
         }
         // (and which animation each of the fighter's labels is, so a renamed one renames its label)
         if let (Some(clip), (_, labels)) = (labels.0, &labels) {
-            if let Some((entity, json)) = entities_of(&made)?.into_iter().find(|(_, j)| {
+            if let Some((entity, json)) = entities.iter().find(|(_, j)| {
                 let names: Vec<&str> = j["animations"].as_array().into_iter().flatten().filter_map(|a| a["name"].as_str()).collect();
                 !names.is_empty() && names == labels.iter().map(String::as_str).collect::<Vec<_>>()
             }) {

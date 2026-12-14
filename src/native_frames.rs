@@ -361,9 +361,9 @@ pub fn check(dir: &Path, entity: &str, anim: &str, start: u64, code: &str) -> Re
 pub fn api_table(dir: &Path) -> Result<Value> {
     let classes = classes_of(dir)?;
     let short = |t: &str| -> String { let t = t.trim(); if t == "*" || t.is_empty() { String::new() } else { t.rsplit('.').next().unwrap_or(t).to_string() } };
-    let class_re = regex::Regex::new(r"(?m)^\s*(?:public |internal )?(?:final |dynamic )*class (\w+)(?: extends ([\w.]+))?").expect("class pattern");
-    let fn_re = regex::Regex::new(r"(?m)^\t\t(?:(?:public|internal|protected|private|override|final) )*(static )?(?:(?:public|internal|protected|private|override|final) )*function (?:(get|set) )?(\w+)\(([^)]*)\)(?::\s*([\w.*]+))?").expect("function pattern");
-    let var_re = regex::Regex::new(r"(?m)^\t\t(?:(?:public|internal|protected|private) )*(static )?(?:(?:public|internal|protected|private) )*(?:var|const) (\w+)(?::\s*([\w.*]+))?").expect("field pattern");
+    let class_re = ssf2_converter::re!(r"(?m)^\s*(?:public |internal )?(?:final |dynamic )*class (\w+)(?: extends ([\w.]+))?");
+    let fn_re = ssf2_converter::re!(r"(?m)^\t\t(?:(?:public|internal|protected|private|override|final) )*(static )?(?:(?:public|internal|protected|private|override|final) )*function (?:(get|set) )?(\w+)\(([^)]*)\)(?::\s*([\w.*]+))?");
+    let var_re = ssf2_converter::re!(r"(?m)^\t\t(?:(?:public|internal|protected|private) )*(static )?(?:(?:public|internal|protected|private) )*(?:var|const) (\w+)(?::\s*([\w.*]+))?");
     let mut types = serde_json::Map::new();
     for (name, text) in classes.iter() {
         let Some(c) = class_re.captures(text) else { continue };

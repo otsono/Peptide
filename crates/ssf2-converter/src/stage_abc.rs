@@ -209,8 +209,7 @@ pub fn extract_stage(abc: &AbcFile) -> Option<StageAbcModel> {
     // such a class into a factory; the same reconstruction serves a stage. Which classes is not
     // a question anyone has to answer -- the stage's own code says which ones it builds.
     if let Some(src) = reconstructed_script.as_mut() {
-        let built: std::collections::BTreeSet<String> = regex::Regex::new(r"\bnew\s+([A-Za-z_]\w*)\s*\(")
-            .expect("new regex")
+        let built: std::collections::BTreeSet<String> = crate::re!(r"\bnew\s+([A-Za-z_]\w*)\s*\(")
             .captures_iter(src).map(|c| c[1].to_string()).collect();
         let mut factories = String::new();
         for name in &built {
