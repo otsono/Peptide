@@ -1269,18 +1269,20 @@ pub fn for_fraymakers(project: &Path) -> Result<PathBuf> {
     let dir = project.parent().ok_or_else(|| anyhow!("the project has no folder"))?;
     if native_of(dir) != Native::Ssf2 { return Ok(project.to_path_buf()); }
     let t = ProjectTag::load(dir);
-    let package = for_ssf2(project)?.path;
+    let built = for_ssf2(project)?;
+    let package = built.path;
     let translated = dir.join("build/translated");
     let packages: Vec<PathBuf> = t["packages"].as_array().into_iter().flatten().filter_map(|p| p.as_str().map(PathBuf::from)).collect();
-    // (converted again only when the package it publishes, or a file picked for it, changes)
-    let stamp = stamp_of(&[package.clone()].into_iter().chain(packages.iter().cloned()).collect::<Vec<_>>());
+    // (converted again only when the package it publishes, its costume table, or a file picked for it, changes)
+    let stamp = stamp_of(&[package.clone()].into_iter().chain(built.costumes.clone()).chain(packages.iter().cloned()).collect::<Vec<_>>());
     if std::fs::read_to_string(translated.join("stamp")).ok().as_deref() != Some(stamp.as_str()) {
         let _ = std::fs::remove_dir_all(&translated);
         let mut opts = ConvertOptions::new(&package);
         opts.output = translated.clone();
         // (its costumes and what it borrows from the game are looked for where the package was imported from)
         let from = t["from"].as_str().map(PathBuf::from);
-        opts.misc_ssf = from.as_ref().and_then(|f| f.parent()).map(|p| p.join("misc.ssf")).filter(|p| p.exists());
+        // (the costume table with the project's colours in it, when it has any edited)
+        opts.misc_ssf = built.costumes.clone().or_else(|| from.as_ref().and_then(|f| f.parent()).map(|p| p.join("misc.ssf")).filter(|p| p.exists()));
         opts.beside = from.as_ref().and_then(|f| f.parent()).filter(|p| p.is_dir()).map(Path::to_path_buf);
         opts.game = crate::config::Config::load().ssf2_app();
         opts.packages = packages;
