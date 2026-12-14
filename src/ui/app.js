@@ -1420,6 +1420,7 @@
   function showInjectionsSummary(){
     var count=$("injections-count"), on=injectionsOn().length;
     if(count){ count.textContent=String(on); count.style.display = on ? "inline-block" : "none"; }
+    var live=$("live-inj-count"); if(live) live.textContent = on ? String(on) : "";
     drawLaunchInjections();
   }
   // every installed injection that runs on the game about to be launched, as a chip to switch
@@ -1621,8 +1622,11 @@
   };
 
   var injectionsOverlay=$("injections-overlay");
-  function openInjectionsModal(){ drawInjections(); injectionsOverlay.classList.add("show"); refreshInjections(); }
-  function closeInjectionsModal(){ injectionsOverlay.classList.remove("show"); }
+  function openInjectionsModal(){ drawInjections(); injectionsOverlay.classList.add("show"); refreshInjections(); gameViewSync(); }
+  function closeInjectionsModal(){
+    injectionsOverlay.classList.remove("show"); gameViewSync();
+    if(TRAIL.liveOn&&TRAIL.liveInj!==injectionsOn().join(",")){ TRAIL.reinject=true; trailLiveGo(); }
+  }
   injectionsOverlay.addEventListener("click",function(e){ if(e.target===injectionsOverlay) closeInjectionsModal(); });
   showInjectionsSummary();
 
