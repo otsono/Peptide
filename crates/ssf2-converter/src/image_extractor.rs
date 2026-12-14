@@ -71,10 +71,6 @@ pub struct ExtractedImage {
 /// Maps shape/character IDs to bitmap IDs (DefineShape → bitmap fill ID)
 pub type ShapeToBitmapMap = BTreeMap<u16, u16>;
 
-/// One frame's stacked image layers: (depth, symbol_name, local placement matrix).
-type FrameLayers = Vec<(u16, String, ImageLocalMatrix)>;
-/// Per-sprite frame table: sprite id → its frames, each a list of image layers.
-type SpriteFrameTable = BTreeMap<u16, Vec<FrameLayers>>;
 
 /// Local placement matrix for an image within its sub-sprite (in SSF2 local pixel space).
 /// tx/ty are in pixels (already divided by 20 from twips).
@@ -1179,11 +1175,10 @@ fn build_anim_frame_images(
                             });
                         }
 
-                        // each placed clip, as the pictures it shows at its age
-                        for (&depth, (clip, place_frame, parent_mat)) in &sub_sprite_placements {
+                        // each placed clip, as the pictures it shows on this frame of the animation
+                        for (&depth, (_, _, parent_mat)) in &sub_sprite_placements {
                             let mut leaves = Vec::new();
-                            let age = current_frame.saturating_sub(*place_frame) as usize;
-                            clips.leaves(*clip, age, &ImageLocalMatrix::default(), &crate::swf_timeline::Tint::ID, &kind, &mut leaves);
+                            clips.kid_leaves(sprite.id, current_frame as usize, depth, &ImageLocalMatrix::default(), &crate::swf_timeline::Tint::ID, &kind, &mut leaves);
                             if leaves.is_empty() { continue }
                             // The clip rotates around its own local origin (0,0).
                             // In world space that's root_xf.apply(parent_mat.tx, parent_mat.ty).
@@ -1862,124 +1857,22 @@ pub fn extract_projectile_frame_images_from_swf_skipping(
         if let swf::Tag::DefineSprite(s) = tag { all_sprites.insert(s.id, s); }
     }
 
-    // Pass 1: build sprite frame tables for ALL sprites (named and unnamed)
-    // For unnamed sprites: resolve shape_id → bitmap_id → symbol_name via img_result.shape_to_bitmap.
-    // For named sprites: use symbol names directly; these form inner animation sprites for projectiles.
-    let mut unnamed_frames: SpriteFrameTable = BTreeMap::new();
-    for (&sid, sprite) in &all_sprites {
-        let mut disp: BTreeMap<u16, (u16, String, ImageLocalMatrix)> = BTreeMap::new();
-        let mut frames: Vec<Vec<(u16, String, ImageLocalMatrix)>> = Vec::new();
-        // a child left out by name is left out of the wrapper that holds it as well
-        let mut skipped_depths: std::collections::BTreeSet<u16> = std::collections::BTreeSet::new();
-        for stag in &sprite.tags {
-            if let swf::Tag::PlaceObject(po) = stag {
-                if !skip.is_empty() {
-                    let placed_name = po.name.as_ref().map(|n| String::from_utf8_lossy(n.as_bytes()).to_string()).unwrap_or_default();
-                    if matches!(po.action, swf::PlaceObjectAction::Place(_) | swf::PlaceObjectAction::Replace(_)) {
-                        if skip.contains(&placed_name) { skipped_depths.insert(po.depth); disp.remove(&po.depth); continue; }
-                        skipped_depths.remove(&po.depth);
-                    } else if skipped_depths.contains(&po.depth) { continue; }
-                }
-            }
-            if let swf::Tag::RemoveObject(ro) = stag { skipped_depths.remove(&ro.depth); }
-            if std::env::var("PEPTIDE_DUMP_EFFECTS").is_ok() {
-                if let swf::Tag::PlaceObject(po) = stag {
-                    if let swf::PlaceObjectAction::Place(cid) | swf::PlaceObjectAction::Replace(cid) = &po.action {
-                        eprintln!("[place-kind1] sprite {sid} places {cid}: named={:?} sprite={} shape_to_bitmap={:?}", symbols.get(cid), all_sprites.contains_key(cid), img_result.shape_to_bitmap.get(cid));
-                    }
-                }
-            }
-            if std::env::var("PEPTIDE_DUMP_BLENDS").is_ok() {
-                if let swf::Tag::PlaceObject(po) = stag {
-                    if po.blend_mode.is_some() || po.color_transform.as_ref().is_some_and(|c| c.a_multiply.to_f32() < 0.99) || po.filters.is_some() {
-                        eprintln!("[blend] sprite {} depth {} action {:?} blend {:?} alpha {:?} filters {}", sid, po.depth, po.action, po.blend_mode,
-                            po.color_transform.as_ref().map(|c| c.a_multiply.to_f32()), po.filters.as_ref().map(|f| f.len()).unwrap_or(0));
-                    }
-                }
-            }
-            match stag {
-                swf::Tag::ShowFrame => {
-                    // (an unnamed bitmap shape draws its picture at the fill's own scale and
-                    // offset, over whatever placement the depth holds now)
-                    frames.push(disp.values().map(|(id, sym, mat)| {
-                        let m = if !symbols.contains_key(id) && img_result.shape_to_bitmap.contains_key(id) {
-                            with_fill(*mat, img_result.shape_pivot.get(id), img_result.shape_fill_scale.get(id))
-                        } else { *mat };
-                        (*id, sym.clone(), m)
-                    }).collect());
-                }
-                swf::Tag::PlaceObject(po) => {
-                    // a placement that states no matrix keeps the one its depth already has
-                    // (a Replace swaps the picture and nothing else): read as identity, sora's
-                    // keyblade glow lost its 0.18 scale on its second frame and drew 250 px wide
-                    let mat = placed_mat(po, disp.get(&po.depth).map(|e| e.2));
-                    match &po.action {
-                        swf::PlaceObjectAction::Place(cid) | swf::PlaceObjectAction::Replace(cid) => {
-                            if let (true, Some(img)) = (symbols.contains_key(cid), img_result.images.get(cid)) {
-                                // a named picture placed as itself: under the name it was extracted
-                                // as (a borrowed package's pictures are renamed into this project)
-                                disp.insert(po.depth, (*cid, img.symbol_name.clone(), mat));
-                            } else if let Some(sname) = symbols.get(cid) {
-                                // Named symbol
-                                disp.insert(po.depth, (*cid, sname.clone(), mat));
-                            } else if let Some(&bitmap_id) = img_result.shape_to_bitmap.get(cid) {
-                                // Unnamed shape with a bitmap fill — resolve to symbol name
-                                if let Some(img) = img_result.images.get(&bitmap_id) {
-                                    disp.insert(po.depth, (*cid, img.symbol_name.clone(), mat));
-                                }
-                            } else if all_sprites.contains_key(cid) {
-                                // a clip inside a clip: noted with the frame it was placed on, and
-                                // flattened into the pictures it draws once every table is built
-                                disp.insert(po.depth, (*cid, format!("__nested@{}", frames.len()), mat));
-                            }
-                        }
-                        // (a placement naming neither a new object nor one to move does nothing)
-                        swf::PlaceObjectAction::None => {}
-                        swf::PlaceObjectAction::Modify => {
-                            // A MODIFY with no matrix only re-states the object —
-                            // keep its existing transform.
-                            if po.matrix.is_some() || po.color_transform.is_some() {
-                                if let Some(e) = disp.get_mut(&po.depth) { e.2 = mat; }
-                            }
-                        }
-                    }
-                }
-                swf::Tag::RemoveObject(ro) => { disp.remove(&ro.depth); }
-                _ => {}
-            }
+    // A CLIP INSIDE A CLIP draws what it shows at the frame it has reached, through every clip
+    // under it, each running its own frame scripts (`nest`). A named picture is drawn under the
+    // name it was extracted as, a named symbol under its own, a shape filled with a bitmap as that
+    // bitmap; a child left out by name, or a collision box, draws nothing.
+    let clips = crate::nest::Clips::of(swf);
+    let kind = |p: &crate::swf_timeline::Placed| -> crate::nest::Kind {
+        use crate::nest::Kind;
+        if p.name.as_ref().is_some_and(|n| skip.contains(n)) { return Kind::Skip }
+        if let Some(sname) = symbols.get(&p.char_id) {
+            let l = sname.to_lowercase();
+            if l.contains("collisonbox") || l.contains("collisionbox") { return Kind::Skip }
+            return Kind::Art(img_result.images.get(&p.char_id).map(|i| i.symbol_name.clone()).unwrap_or_else(|| sname.clone()));
         }
-        if !frames.is_empty() { unnamed_frames.insert(sid, frames); }
-    }
-    // A CLIP INSIDE A CLIP. A wrapper's own table so far names the clip it holds, not the
-    // pictures that clip draws; those come from the held clip's own table, at the frame it has
-    // reached (placed on frame p, on the wrapper's frame f it shows its frame f - p, looping).
-    // Read one level only, krystal's shield frame (a wrapper holding a wrapper holding the
-    // picture) drew nothing.
-    fn flatten_nested(
-        id: u16, frame: usize, at: &ImageLocalMatrix, tables: &SpriteFrameTable, depth: u32,
-        out: &mut Vec<(u16, String, ImageLocalMatrix)>,
-    ) {
-        if depth > 6 { return }
-        let Some(frames) = tables.get(&id) else { return };
-        if frames.is_empty() { return }
-        let entries = &frames[frame % frames.len()];
-        for (cid, sym, mat) in entries {
-            if let Some(placed) = sym.strip_prefix("__nested@").and_then(|p| p.parse::<usize>().ok()) {
-                flatten_nested(*cid, frame.saturating_sub(placed), &at.compose(mat), tables, depth + 1, out);
-            } else {
-                out.push((*cid, sym.clone(), at.compose(mat)));
-            }
-        }
-    }
-    let raw_tables = unnamed_frames.clone();
-    for (sid, frames) in unnamed_frames.iter_mut() {
-        if !frames.iter().flatten().any(|(_, sym, _)| sym.starts_with("__nested@")) { continue }
-        for (f, frame) in frames.iter_mut().enumerate() {
-            let mut flat: Vec<(u16, String, ImageLocalMatrix)> = Vec::new();
-            flatten_nested(*sid, f, &ImageLocalMatrix::default(), &raw_tables, 0, &mut flat);
-            *frame = flat;
-        }
-    }
+        if let Some(img) = img_result.shape_to_bitmap.get(&p.char_id).and_then(|b| img_result.images.get(b)) { return Kind::Art(img.symbol_name.clone()) }
+        if all_sprites.contains_key(&p.char_id) { Kind::Clip } else { Kind::Skip }
+    };
 
     // Pass 2: flatten target sprite
     let sprite = match all_sprites.get(&inner_sprite_id) {
@@ -2003,14 +1896,15 @@ pub fn extract_projectile_frame_images_from_swf_skipping(
             swf::Tag::ShowFrame => {
                 let mut snap: Vec<(u16, String, ImageLocalMatrix)> =
                     disp.values().map(|(id, sym, mat)| (*id, sym.clone(), *mat)).collect();
-                for (&_depth, (unnamed_id, parent_mat, place_frame)) in &unnamed_placements {
-                    if let Some(uframes) = unnamed_frames.get(unnamed_id) {
-                        let uf_idx = (cur_frame.saturating_sub(*place_frame) as usize)
-                            .min(uframes.len().saturating_sub(1));
-                        for (inner_id, inner_sym, inner_mat) in &uframes[uf_idx] {
-                            let composed = parent_mat.compose(inner_mat);
-                            snap.push((*inner_id, inner_sym.clone(), composed));
+                for (&depth, (_, parent_mat, _)) in &unnamed_placements {
+                    let mut leaves = Vec::new();
+                    clips.kid_leaves(inner_sprite_id, cur_frame as usize, depth, &ImageLocalMatrix::default(), &crate::swf_timeline::Tint::ID, &kind, &mut leaves);
+                    for leaf in leaves {
+                        let mut m = parent_mat.compose(&leaf.matrix);
+                        if !symbols.contains_key(&leaf.id) && img_result.shape_to_bitmap.contains_key(&leaf.id) {
+                            m = with_fill(m, img_result.shape_pivot.get(&leaf.id), img_result.shape_fill_scale.get(&leaf.id));
                         }
+                        snap.push((leaf.id, leaf.name, m));
                     }
                 }
                 effect_frames.push(snap);
@@ -2044,7 +1938,7 @@ pub fn extract_projectile_frame_images_from_swf_skipping(
                 if std::env::var("PEPTIDE_DUMP_EFFECTS").is_ok() {
                     if let swf::PlaceObjectAction::Place(cid) | swf::PlaceObjectAction::Replace(cid) = &po.action {
                         eprintln!("[place-kind] sprite {} places {cid}: named={:?} sub={} shape_to_bitmap={:?} image={}", inner_sprite_id,
-                            symbols.get(cid), unnamed_frames.contains_key(cid), img_result.shape_to_bitmap.get(cid),
+                            symbols.get(cid), clips.is_clip(*cid), img_result.shape_to_bitmap.get(cid),
                             img_result.shape_to_bitmap.get(cid).and_then(|b| img_result.images.get(b)).map(|i| i.symbol_name.clone()).unwrap_or_default());
                     }
                 }
@@ -2057,7 +1951,7 @@ pub fn extract_projectile_frame_images_from_swf_skipping(
                         }).unwrap_or(false);
                         if is_collisonbox {
                             // collision box — not a visual, skip
-                        } else if unnamed_frames.contains_key(cid) {
+                        } else if clips.is_clip(*cid) {
                             // A sub-sprite (named OR unnamed) → recurse into its
                             // frames. Checking this BEFORE the named-symbol case
                             // is essential: a NAMED nested sprite (e.g.

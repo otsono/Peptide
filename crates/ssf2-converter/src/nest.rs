@@ -1,46 +1,91 @@
 //! What a clip placed inside another clip shows, at any depth.
 //!
-//! A placed clip starts on its first frame the moment it is placed and moves on one frame a
-//! frame, looping at its end. A placement's `ratio` picks no frame for a clip: the player keeps
-//! it only as the instance's stamp (a clip re-placed every few frames carries the frame number it
-//! was placed on). As the playhead lands on a frame, that frame's script runs: a `stop` holds it,
-//! a jump moves it, and a clip that hides or removes itself is gone until it is placed again.
+//! Every placed clip is an instance with a playhead of its own, run the way the player runs it.
+//! Placed, it starts on its first frame and runs that frame's script; each frame after, it moves
+//! on one (looping at its end) unless stopped, and the clips placed in it follow the frame it is
+//! on: one still placed by the same placement carries on, one placed anew starts over. A
+//! placement's `ratio` picks no frame (over the whole corpus it is the frame the clip was placed
+//! on). What picks a frame or pauses a clip is code, and every frame script call that does so is
+//! run here in the order the script makes it: `stop`, `play`, `gotoAndStop` and `gotoAndPlay` (by
+//! label, by frame, or a step from `currentFrame`), `nextFrame`, `prevFrame`, showing, hiding or
+//! removing itself, and the same calls made by a clip on a child it placed under a name. A call
+//! whose argument is only known as the game runs (a field, a stat) moves nothing here.
 
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 
-use crate::abc_parser::{AbcFile, LabelJump};
+use crate::abc_parser::AbcFile;
 use crate::image_extractor::ImageLocalMatrix;
 use crate::swf_timeline::{self, Placed, Tint};
 
-/// A clip's frame scripts, as far as they move its own playhead.
-pub(crate) struct Scripts {
-    jumps: Vec<(u32, LabelJump)>,
-    labels: HashMap<String, usize>,
-    /// (1-based frame, whether that frame's script leaves its clip shown)
-    shows: Vec<(u32, bool)>,
+/// Where a goto sends a playhead.
+#[derive(Clone, Debug, PartialEq)]
+enum To {
+    Label(String),
+    /// a frame, 1-based
+    Frame(usize),
+    /// a step from the frame it is on
+    Step(i64),
 }
 
-impl Scripts {
-    /// the playhead lands on `pos`: what that frame's script does to it. a jump doesn't run the
-    /// script of the frame it lands on, so two frames that send to each other can't spin
-    fn land(&self, pos: &mut usize, stopped: &mut bool, shown: &mut bool, len: usize) {
-        if let Some((_, v)) = self.shows.iter().find(|(f, _)| *f as usize == *pos + 1) { *shown = *v }
-        let Some((_, j)) = self.jumps.iter().find(|(f, _)| *f as usize == *pos + 1) else { return };
-        let to = |l: &str| self.labels.get(l).copied();
-        match j {
-            LabelJump::Stop => *stopped = true,
-            LabelJump::Hold(l) => { if let Some(f) = to(l) { *pos = f } *stopped = true }
-            LabelJump::Always(l) => { if let Some(f) = to(l) { *pos = f } }
-            LabelJump::Chance { pct, target } => { if *pct >= 50 { if let Some(f) = to(target) { *pos = f } } }
-            LabelJump::ToFrame(k) => *pos = (*k as usize).saturating_sub(1).min(len.saturating_sub(1)),
-        }
+/// One timeline call a frame script makes.
+#[derive(Clone, Debug, PartialEq)]
+enum Call {
+    Stop,
+    Play,
+    Goto(To, bool),
+    Shown(bool),
+    Removed,
+}
+
+/// A clip's frame scripts: by 0-based frame, the calls made, each on the clip itself (`None`) or
+/// on the child it placed under that name.
+type Scripts = HashMap<usize, Vec<(Option<String>, Call)>>;
+
+/// The calls a frame script makes, in order.
+fn calls_of(code: &str) -> Option<Vec<(Option<String>, Call)>> {
+    // a frame that decides by what it reads is the game's to run; a roll of the RNG is taken when
+    // it goes the likelier way
+    let roll = crate::re!(r"safeRandom\(\)\s*([<>])\s*([0-9]*\.?[0-9]+)");
+    // (a test only of whether the clip is on the display list holds for every clip drawn)
+    let placed = crate::re!(r"if \(\s*(?:(?:self\.|this\.)?(?:root|parent|stage)\s*!=\s*null\s*(?:&&\s*)?)+\)");
+    let code = &placed.replace_all(code, "");
+    if code.contains("if (") {
+        let m = roll.captures(code)?;
+        let t: f64 = m[2].parse().ok()?;
+        if (if &m[1] == ">" { 1.0 - t } else { t }) < 0.5 { return Some(Vec::new()) }
     }
+    let call = crate::re!(r#"(?:(?:self|this)\.)*(?:([A-Za-z_][A-Za-z0-9_]*)\.)?(gotoAndStop|gotoAndPlay|stop|play|nextFrame|prevFrame)\(([^()]*(?:\([^()]*\))?[^()]*)\)|(?:^|[\s;{(])(?:(?:self|this)\.)?visible\s*=\s*(true|false)\b|removeChild\(\s*(?:this|self)\s*\)"#);
+    let step = crate::re!(r"^(?:(?:self|this)\.)?currentFrame\s*([+-])\s*(\d+)$");
+    let mut out = Vec::new();
+    for m in call.captures_iter(code) {
+        if let Some(v) = m.get(4) { out.push((None, Call::Shown(v.as_str() == "true"))); continue }
+        let Some(verb) = m.get(2) else { out.push((None, Call::Removed)); continue };
+        let who = m.get(1).map(|w| w.as_str().to_string()).filter(|w| w != "parent" && w != "root");
+        if m.get(1).is_some_and(|w| w.as_str() == "parent" || w.as_str() == "root") { continue }
+        let arg = m[3].trim();
+        let to = || -> Option<To> {
+            if let Some(l) = arg.strip_prefix('"').and_then(|a| a.strip_suffix('"')) { return Some(To::Label(l.to_string())) }
+            if let Ok(n) = arg.parse::<usize>() { return Some(To::Frame(n)) }
+            let s = step.captures(arg)?;
+            let k: i64 = s[2].parse().ok()?;
+            Some(To::Step(if &s[1] == "-" { -k } else { k }))
+        };
+        let c = match verb.as_str() {
+            "stop" => Call::Stop,
+            "play" => Call::Play,
+            "nextFrame" => Call::Goto(To::Step(1), true),
+            "prevFrame" => Call::Goto(To::Step(-1), true),
+            g => match to() { Some(t) => Call::Goto(t, g == "gotoAndStop"), None => continue },
+        };
+        out.push((who, c));
+    }
+    Some(out)
 }
 
-/// What a placement is to the caller reading pictures out of it.
+/// What a caller reads a placement as.
 pub enum Kind {
     /// a picture, under this name
     Art(String),
@@ -59,6 +104,20 @@ pub struct Leaf {
     pub tint: Tint,
 }
 
+/// A placed clip as it runs.
+#[derive(Clone, Debug)]
+struct Inst {
+    id: u16,
+    pos: usize,
+    stopped: bool,
+    shown: bool,
+    /// the clips it places now, by depth: (the placed id, the frame that placement was made on,
+    /// the instance)
+    kids: BTreeMap<u16, (u16, usize, Inst)>,
+}
+
+/// how many gotos one frame's scripts may chain (a script sending to a frame whose script sends on)
+const MAX_CHAIN: u32 = 8;
 const MAX_NEST: u32 = 16;
 
 /// The package's clips, their timelines and their frame scripts.
@@ -67,18 +126,17 @@ pub struct Clips<'a> {
     classes: HashMap<u16, String>,
     abcs: Cow<'a, [AbcFile]>,
     timelines: RefCell<HashMap<u16, Rc<Vec<Vec<Placed>>>>>,
-    scripts: RefCell<HashMap<u16, Rc<Scripts>>>,
-    /// where a clip's playhead is each frame after it was placed (and whether it shows), and
-    /// whether its scripts have stopped it
-    #[allow(clippy::type_complexity)]
-    heads: RefCell<HashMap<u16, (Vec<(usize, bool)>, bool)>>,
+    scripts: RefCell<HashMap<u16, Rc<(Scripts, HashMap<String, usize>)>>>,
+    /// each clip's run from its placement, a state per frame since; and as an animation the
+    /// fighter's own frames step (its own calls on itself left to the animation's cutting)
+    runs: RefCell<HashMap<(u16, bool), Vec<Inst>>>,
 }
 
 impl<'a> Clips<'a> {
     pub fn new(swf: &'a swf::Swf<'a>, abcs: Cow<'a, [AbcFile]>) -> Self {
         let mut c = Clips {
             sprites: BTreeMap::new(), classes: HashMap::new(), abcs,
-            timelines: Default::default(), scripts: Default::default(), heads: Default::default(),
+            timelines: Default::default(), scripts: Default::default(), runs: Default::default(),
         };
         for tag in &swf.tags {
             match tag {
@@ -112,12 +170,18 @@ impl<'a> Clips<'a> {
             .or_insert_with(|| Rc::new(swf_timeline::frames(&sprite.tags))).clone())
     }
 
-    fn scripts_of(&self, id: u16) -> Rc<Scripts> {
+    fn len_of(&self, id: u16) -> usize { self.frames_of(id).map(|f| f.len()).unwrap_or(1).max(1) }
+
+    fn scripts_of(&self, id: u16) -> Rc<(Scripts, HashMap<String, usize>)> {
         if let Some(s) = self.scripts.borrow().get(&id) { return s.clone() }
-        let class = self.classes.get(&id);
-        let jumps = class
-            .map(|c| self.abcs.iter().flat_map(|a| crate::abc_parser::extract_label_jumps(a, c)).collect())
-            .unwrap_or_default();
+        let mut scripts = Scripts::new();
+        if let Some(class) = self.classes.get(&id) {
+            for abc in self.abcs.iter() {
+                for (f, code) in crate::abc_parser::extract_frame_scripts(abc, class) {
+                    if let Some(c) = calls_of(&code) { scripts.entry((f as usize).saturating_sub(1)).or_default().extend(c) }
+                }
+            }
+        }
         let mut labels = HashMap::new();
         let mut frame = 0usize;
         for tag in self.sprites.get(&id).map(|s| &s.tags[..]).unwrap_or(&[]) {
@@ -127,69 +191,140 @@ impl<'a> Clips<'a> {
                 _ => {}
             }
         }
-        // (a frame's script that shows or hides its own clip, or takes it off its parent)
-        let seen = crate::re!(r"(?:^|[\s;{(])(?:self\.|this\.)?visible\s*=\s*(true|false)\b");
-        let gone = crate::re!(r"removeChild\(\s*(?:this|self)\s*\)");
-        let shows = class
-            .map(|c| self.abcs.iter().flat_map(|a| crate::abc_parser::extract_frame_scripts(a, c))
-                .filter_map(|(f, code)| if gone.is_match(&code) { Some((f, false)) }
-                    else { seen.captures_iter(&code).last().map(|m| (f, &m[1] == "true")) })
-                .collect())
-            .unwrap_or_default();
-        let s = Rc::new(Scripts { jumps, labels, shows });
+        let s = Rc::new((scripts, labels));
         self.scripts.borrow_mut().insert(id, s.clone());
         s
     }
 
-    /// Where clip `id`'s playhead is `age` frames after it was placed, and whether its scripts
-    /// have left it shown.
-    pub fn playhead(&self, id: u16, age: usize) -> (usize, bool) {
-        let len = self.frames_of(id).map(|f| f.len()).unwrap_or(1).max(1);
-        let s = self.scripts_of(id);
-        if s.jumps.is_empty() && s.shows.is_empty() { return (age % len, true) }
-        let mut heads = self.heads.borrow_mut();
-        let run = heads.entry(id).or_insert_with(|| {
-            let (mut pos, mut stopped, mut shown) = (0usize, false, true);
-            s.land(&mut pos, &mut stopped, &mut shown, len);
-            (vec![(pos, shown)], stopped)
-        });
-        while run.0.len() <= age {
-            let &(mut pos, mut shown) = run.0.last().unwrap_or(&(0, true));
-            if !run.1 {
-                pos = (pos + 1) % len;
-                s.land(&mut pos, &mut run.1, &mut shown, len);
-            }
-            run.0.push((pos, shown));
-        }
-        run.0[age]
+    /// a clip just placed: its first frame, the clips on it placed, its first frame's script run
+    fn fresh(&self, id: u16, nest: u32) -> Inst {
+        let mut i = Inst { id, pos: 0, stopped: false, shown: true, kids: BTreeMap::new() };
+        self.follow(&mut i, false, nest);
+        self.script(&mut i, false, nest, 0);
+        i
     }
 
-    /// How long the instance `p` has been placed when the clip holding it, `parent`, has run
-    /// `age` frames from its own placement: back through the parent's playhead for as long as
-    /// that same instance holds the depth.
-    pub fn age_in(&self, parent: u16, age: usize, p: &Placed) -> usize {
-        let Some(timeline) = self.frames_of(parent) else { return 0 };
-        (0..age).rev()
-            .take_while(|t| timeline[self.playhead(parent, *t).0].iter()
-                .any(|q| q.depth == p.depth && q.char_id == p.char_id && q.born == p.born))
-            .count()
+    /// the clips `i` places on the frame it is on now: one still placed by the same placement
+    /// carries on (stepped a frame when `step`), one placed anew starts over
+    fn follow(&self, i: &mut Inst, step: bool, nest: u32) {
+        if nest > MAX_NEST { return }
+        let Some(tl) = self.frames_of(i.id) else { return };
+        let mut kids = BTreeMap::new();
+        for p in &tl[i.pos.min(tl.len() - 1)] {
+            if !self.is_clip(p.char_id) { continue }
+            let kid = match i.kids.remove(&p.depth) {
+                Some((c, b, mut k)) if c == p.char_id && b == p.born => { if step { self.step(&mut k, false, nest + 1) } k }
+                _ => self.fresh(p.char_id, nest + 1),
+            };
+            kids.insert(p.depth, (p.char_id, p.born, kid));
+        }
+        i.kids = kids;
+    }
+
+    /// a frame on: the playhead moves (unless stopped), its clips follow, its frame's script runs.
+    /// `pinned` moves it one frame on whatever its own script says (an animation the fighter's
+    /// frames step), so only its calls on its children are run.
+    fn step(&self, i: &mut Inst, pinned: bool, nest: u32) {
+        let len = self.len_of(i.id);
+        if pinned { i.pos = (i.pos + 1).min(len - 1) } else if !i.stopped { i.pos = (i.pos + 1) % len }
+        self.follow(i, true, nest);
+        self.script(i, pinned, nest, 0);
+    }
+
+    /// the frame `i` is on runs its script
+    fn script(&self, i: &mut Inst, pinned: bool, nest: u32, chain: u32) {
+        let s = self.scripts_of(i.id);
+        let Some(calls) = s.0.get(&i.pos) else { return };
+        // a goto lets the rest of this script run, then the script of the frame it landed on
+        let mut moved = false;
+        for (who, call) in calls.clone() {
+            match who {
+                None if pinned => {}
+                None => moved |= self.apply(i, &call, nest) == Some(true),
+                Some(name) => {
+                    let Some(tl) = self.frames_of(i.id) else { continue };
+                    let Some(depth) = tl[i.pos.min(tl.len() - 1)].iter().find(|p| p.name.as_deref() == Some(name.as_str())).map(|p| p.depth) else { continue };
+                    if let Some((_, _, kid)) = i.kids.get_mut(&depth) {
+                        if self.apply(kid, &call, nest + 1) == Some(true) { self.script(kid, false, nest + 1, chain + 1) }
+                    }
+                }
+            }
+        }
+        if moved && chain < MAX_CHAIN { self.script(i, false, nest, chain + 1) }
+    }
+
+    /// one call on `i`; `Some(true)` when it moved the playhead (its clips then follow the new frame)
+    fn apply(&self, i: &mut Inst, call: &Call, nest: u32) -> Option<bool> {
+        match call {
+            Call::Stop => i.stopped = true,
+            Call::Play => i.stopped = false,
+            Call::Shown(v) => i.shown = *v,
+            Call::Removed => { i.shown = false; i.stopped = true }
+            Call::Goto(to, stop) => {
+                let len = self.len_of(i.id);
+                let at = match to {
+                    To::Label(l) => *self.scripts_of(i.id).1.get(l)?,
+                    To::Frame(n) => n.saturating_sub(1).min(len - 1),
+                    To::Step(k) => (i.pos as i64 + k).clamp(0, len as i64 - 1) as usize,
+                };
+                i.stopped = *stop;
+                i.pos = at;
+                self.follow(i, false, nest);
+                return Some(true);
+            }
+        }
+        Some(false)
+    }
+
+    /// clip `id`'s instance `age` frames after it was placed (`pinned`: stepped as an animation)
+    fn state(&self, id: u16, age: usize, pinned: bool) -> Inst {
+        let mut runs = self.runs.borrow_mut();
+        let run = runs.entry((id, pinned)).or_default();
+        if run.is_empty() { run.push(self.fresh_as(id, pinned)) }
+        while run.len() <= age {
+            let mut next = run.last().cloned().unwrap();
+            self.step(&mut next, pinned, 0);
+            run.push(next);
+        }
+        run[age].clone()
+    }
+
+    fn fresh_as(&self, id: u16, pinned: bool) -> Inst {
+        if !pinned { return self.fresh(id, 0) }
+        let mut i = Inst { id, pos: 0, stopped: false, shown: true, kids: BTreeMap::new() };
+        self.follow(&mut i, false, 0);
+        self.script(&mut i, true, 0, 0);
+        i
+    }
+
+    /// Where clip `id`'s playhead is `age` frames after it was placed, and whether it is shown.
+    pub fn playhead(&self, id: u16, age: usize) -> (usize, bool) {
+        let i = self.state(id, age, false);
+        (i.pos, i.shown)
     }
 
     /// The pictures clip `id` draws `age` frames after it was placed, through `at` and `tint`,
     /// back to front. `kind` says what each placement is to the caller.
     pub fn leaves(&self, id: u16, age: usize, at: &ImageLocalMatrix, tint: &Tint,
                   kind: &dyn Fn(&Placed) -> Kind, out: &mut Vec<Leaf>) {
-        self.walk(id, age, at, tint, kind, 0, out)
+        let i = self.state(id, age, false);
+        self.emit(&i, at, tint, kind, 0, out)
+    }
+
+    /// The pictures the clip at `depth` of animation `anim` draws on the animation's frame
+    /// `frame`, the animation stepped one frame a frame and its scripts' calls on its children run.
+    #[allow(clippy::too_many_arguments)]
+    pub fn kid_leaves(&self, anim: u16, frame: usize, depth: u16, at: &ImageLocalMatrix, tint: &Tint,
+                      kind: &dyn Fn(&Placed) -> Kind, out: &mut Vec<Leaf>) {
+        let i = self.state(anim, frame, true);
+        if let Some((_, _, kid)) = i.kids.get(&depth) { self.emit(kid, at, tint, kind, 1, out) }
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn walk(&self, id: u16, age: usize, at: &ImageLocalMatrix, tint: &Tint,
-            kind: &dyn Fn(&Placed) -> Kind, nest: u32, out: &mut Vec<Leaf>) {
-        if nest > MAX_NEST { return }
-        let Some(timeline) = self.frames_of(id) else { return };
-        let (frame, shown) = self.playhead(id, age);
-        if !shown { return }
-        for p in &timeline[frame] {
+    fn emit(&self, i: &Inst, at: &ImageLocalMatrix, tint: &Tint, kind: &dyn Fn(&Placed) -> Kind, nest: u32, out: &mut Vec<Leaf>) {
+        if nest > MAX_NEST || !i.shown { return }
+        let Some(tl) = self.frames_of(i.id) else { return };
+        for p in &tl[i.pos.min(tl.len() - 1)] {
             if !p.visible || p.clip_depth.is_some()
                 || p.name.as_deref().is_some_and(|n| crate::sprite_parser::BoxType::from_instance_name(n).is_some()) { continue }
             let mut m = at.compose(&ImageLocalMatrix::from_abcd(p.matrix.a, p.matrix.b, p.matrix.c, p.matrix.d, p.matrix.tx, p.matrix.ty));
@@ -198,12 +333,42 @@ impl<'a> Clips<'a> {
             match kind(p) {
                 Kind::Skip => {}
                 Kind::Art(name) => out.push(Leaf { id: p.char_id, name, matrix: m, tint: t }),
-                Kind::Clip if self.is_clip(p.char_id) => {
-                    let inner = self.age_in(id, age, p);
-                    self.walk(p.char_id, inner, &m, &t, kind, nest + 1, out);
-                }
-                Kind::Clip => {}
+                Kind::Clip => if let Some((_, _, kid)) = i.kids.get(&p.depth) { self.emit(kid, &m, &t, kind, nest + 1, out) },
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_frame_script_reads_as_its_calls_in_order() {
+        let c = calls_of("self.stop();\nspark.gotoAndStop(3);\nself.gotoAndPlay(\"loop\");").unwrap();
+        assert_eq!(c, vec![
+            (None, Call::Stop),
+            (Some("spark".into()), Call::Goto(To::Frame(3), true)),
+            (None, Call::Goto(To::Label("loop".into()), false)),
+        ]);
+        let c = calls_of("self.gotoAndStop(self.currentFrame - 1);").unwrap();
+        assert_eq!(c, vec![(None, Call::Goto(To::Step(-1), true))]);
+        let c = calls_of("self.stop();\nself.parent.removeChild(self);").unwrap();
+        assert_eq!(c, vec![(None, Call::Stop), (None, Call::Removed)]);
+    }
+
+    #[test]
+    fn a_frame_deciding_by_what_it_reads_moves_nothing() {
+        assert_eq!(calls_of("if (self.x > 3) {\n self.gotoAndStop(2);\n}"), None);
+        // a test of being on the display list passes for a clip that is drawn
+        assert_eq!(calls_of("if (root != null && parent != null) {\n parent.removeChild(self);\n}").unwrap(), vec![(None, Call::Removed)]);
+        // a roll taken the likelier way runs
+        assert_eq!(calls_of("if (safeRandom() > 0.2) {\n self.gotoAndPlay(\"a\");\n}").unwrap(),
+                   vec![(None, Call::Goto(To::Label("a".into()), false))]);
+    }
+
+    #[test]
+    fn a_goto_by_a_value_known_only_in_play_is_left_out() {
+        assert_eq!(calls_of("food.gotoAndStop(self.foodstuff);").unwrap(), vec![]);
     }
 }

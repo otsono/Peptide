@@ -110,11 +110,15 @@ length and go the wrong way. what it has settled:
   `surviveDeathBounds` its code writes after it is made changes nothing, as on the source.
 - the clip's first frame runs as the object is made, after its maker's code, as the source runs a
   new clip's first frame (megaman's water wave, jungle island's platforms).
-- a clip an animation places is drawn at any depth (`nest.rs`), each from its own placement, its
-  frame scripts run: a stop holds it, a jump moves it, hiding or removing itself takes it off. a
-  placement's `ratio` picks no frame; a clip placed again starts over (live: sandbag's smash charge
-  spark, placed every three or four frames, shows its frames 1 to 4 each time and is gone on its
-  5th). open: a nested clip whose own run outlasts a loop or hold in the fighter's animation is
+- a clip an animation, effect or projectile places is drawn at any depth (`nest.rs`), each from
+  its own placement and looping at its end, its frame scripts run in order: `stop`, `play`,
+  `gotoAndStop`/`gotoAndPlay` by label, by frame or by a step from `currentFrame`, `nextFrame`,
+  `prevFrame`, hiding or removing itself, and the same calls a clip makes on a child it placed
+  under a name. a call whose argument is only known in play (a field, a stat) or that sits under a
+  test of game state moves nothing. a placement's `ratio` picks no frame (over the corpus it is
+  always the frame the clip was placed on). live: sora's blizzard effect's 5-frame clips wrap to
+  their frame 1 inside its 19, and sandbag's smash charge spark, placed again every three or four
+  frames, starts over each time, shows its frames 1 to 4 and is gone on its 5th. open: a nested clip whose own run outlasts a loop or hold in the fighter's animation is
   baked to the fighter's frame, so it restarts where the animation loops; those are to become
   effects running their own code. the stage path still reads a ratio as a one-frame pin.
 
