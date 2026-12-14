@@ -39,6 +39,8 @@ pub struct SourceModel {
     pub root: SpriteModel,
     /// each code block's script initializers: where its classes are defined and its globals set
     pub scripts: Vec<Function>,
+    /// how many times each name is mentioned in the package's code, counted once when first asked
+    pub mentions: std::sync::OnceLock<BTreeMap<String, i64>>,
 }
 
 impl ClassModel {
@@ -113,7 +115,7 @@ impl SourceModel {
     /// A package with nothing in it.
     pub fn empty() -> SourceModel {
         SourceModel { classes: BTreeMap::new(), symbols: BTreeMap::new(), sprites: BTreeMap::new(), bitmaps: BTreeMap::new(),
-                      root: SpriteModel { id: 0, frame_count: 0, labels: vec![], frames: vec![] }, scripts: vec![] }
+                      root: SpriteModel { id: 0, frame_count: 0, labels: vec![], frames: vec![] }, scripts: vec![], mentions: Default::default() }
     }
 
     /// Read a package (a `.ssf` or a plain `.swf`).
@@ -163,7 +165,7 @@ impl SourceModel {
                 classes.insert(c.name.clone(), c);
             }
         }
-        Ok(SourceModel { classes, symbols, sprites, bitmaps, root, scripts })
+        Ok(SourceModel { classes, symbols, sprites, bitmaps, root, scripts, mentions: Default::default() })
     }
 
     /// The class bound to a symbol.

@@ -357,12 +357,8 @@ fn reached(o: &Object, c: &ClassModel, m: &crate::model::MethodModel) -> bool {
     let model = o.model;
     // each name's mentions, less those as the listener for an event nothing raises (never told,
     // so never run)
-    type Counts = BTreeMap<String, i64>;
-    static NAMED: OnceLock<std::sync::Mutex<BTreeMap<usize, Counts>>> = OnceLock::new();
-    let key = model as *const SourceModel as usize;
-    let mut cache = NAMED.get_or_init(Default::default).lock().unwrap();
-    let names = cache.entry(key).or_insert_with(|| {
-        let mut out = Counts::new();
+    let names = model.mentions.get_or_init(|| {
+        let mut out = BTreeMap::<String, i64>::new();
         for k in model.classes.values() {
             for f in k.methods.iter().map(|m| &m.function).chain([&k.constructor, &k.static_init]) {
                 crate::model::ast::walk_exprs(&f.body, &mut |e| match e {
@@ -8387,6 +8383,14 @@ pub fn lent_fields() -> &'static std::sync::Mutex<BTreeSet<String>> {
 pub fn lent_methods() -> &'static std::sync::Mutex<BTreeSet<String>> {
     static LENT: std::sync::OnceLock<std::sync::Mutex<BTreeSet<String>>> = std::sync::OnceLock::new();
     LENT.get_or_init(Default::default)
+}
+
+/// the names above, emptied: each conversion starts with none, since what one package's code asks
+/// of others or is lent says nothing of the next one's
+pub fn forget_asked() {
+    for set in [asked_of_others(), asked_fields(), lent_fields(), lent_methods()] {
+        if let Ok(mut s) = set.lock() { s.clear(); }
+    }
 }
 
 /// a frame's function's body, as its keyframe's code: its lines, a tab less

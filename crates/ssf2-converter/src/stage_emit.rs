@@ -109,6 +109,7 @@ fn r_light_height(model: &StageModel) -> f64 {
 pub(crate) const STAGE_ANIM: &str = "stage";
 
 pub fn emit_stage(model: &StageModel, out_root: &Path) -> Result<(PathBuf, PathBuf)> {
+    crate::compile::native::forget_asked();
     let id = &model.id;
     let dir = out_root.join(id);
     let lib = dir.join("library");
