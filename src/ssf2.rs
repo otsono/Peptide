@@ -1281,7 +1281,7 @@ pub fn stage_known_as(package: &Path) -> Option<String> {
 /// the game's copy comes in, in the slot the game reads it from, and the costume table with the
 /// project's colours in place of the game's own where there is one. music goes in for each track
 /// the stage `play_on` lists, so a match there plays it. written into `dir`, and done again only
-/// when the package changes. also gives the stage the package is, when the game lists it afresh.
+/// when the package changes or Peptide does. also gives the stage the package is, when the game lists it afresh.
 /// the stage a Live match is played on when the project is not a stage
 pub const LIVE_STAGE: &str = "finaldestination";
 
@@ -1292,7 +1292,7 @@ pub fn live_swap(package: &Path, costumes: Option<&Path>, fighters: &[String], p
     let inv = ssf2_converter::ssf2_manifest::read(&swf, &data)?;
     let table = costumes.and_then(|c| Some(format!(";{}={}", c.file_name()?.to_str()?, c.display()))).unwrap_or_default();
     let ours = ssf2_converter::ssf::decompress(&std::fs::read(package)?)?;
-    let stamp = format!("{}:{}", package.display(), package.metadata().and_then(|m| m.modified()).ok().and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_millis()));
+    let stamp = format!("{}:{}:{}", env!("CARGO_PKG_VERSION"), package.display(), package.metadata().and_then(|m| m.modified()).ok().and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_millis()));
     // (the package in the container the game's copy in `slot` comes in, written once a change)
     let put = |slot: &str| -> Result<String> {
         if slot.contains('/') || slot.contains("..") { bail!("the game names {slot} as a package's file"); }
