@@ -122,6 +122,7 @@ fn a_tween_is_worked_out_as_the_packer_writes_it() {
     assert_eq!(x, vec![0.0, 0.0, 4.0, 4.0, 8.0], "moved on every second frame, then the keyframe it reaches");
     assert!(settable("keyframes", "tweened", &json!(true)) && settable("keyframes", "tweenType", &json!("EASE_OUT_QUINT")) && settable("keyframes", "pluginMetadata", &json!({})));
     assert!(settable("keyframes", "name", &json!("loop")));
+    assert!(settable("layers", "pluginMetadata", &json!({ "com.peptide.PeptideMetadata": { "mask": true } })) && !settable("layers", "pluginMetadata", &json!(true)));
     assert!(!settable("keyframes", "tweenType", &json!("BOUNCE")));
     assert!(BODY_FIELDS.iter().all(|f| settable("symbols", f, &json!(12.5))) && !settable("symbols", "head", &json!("tall")));
     assert!(settable("symbols", "points", &json!([-50.0, 0.0, 50, 0])) && settable("symbols", "pluginMetadata", &json!({})));
@@ -357,6 +358,37 @@ fn an_animations_shape_is_written_into_the_entity() {
     assert_eq!(again["symbols"], entity["symbols"]);
     assert_eq!(again["keyframes"].as_array().unwrap().len(), 1);
     assert!(before.contains("\"x\": 1.25") && text.contains("\"x\": 1.25"));
+}
+
+#[test]
+fn a_symbol_two_animations_show_is_given_one_of_them_as_its_own_copy() {
+    // one placement written once, shown by a keyframe of "ground" and one of "air"
+    let entity = json!({
+        "animations": [{ "$id": "a1", "layers": ["l1"], "name": "ground", "pluginMetadata": {} }, { "$id": "a2", "layers": ["l2"], "name": "air", "pluginMetadata": {} }],
+        "keyframes": [
+            { "$id": "k1", "length": 2, "pluginMetadata": {}, "symbol": "s1", "tweenType": "LINEAR", "tweened": false, "type": "IMAGE" },
+            { "$id": "k2", "length": 2, "pluginMetadata": {}, "symbol": "s1", "tweenType": "LINEAR", "tweened": false, "type": "IMAGE" }
+        ],
+        "layers": [
+            { "$id": "l1", "hidden": false, "keyframes": ["k1"], "locked": false, "name": "Image 0", "pluginMetadata": {}, "type": "IMAGE" },
+            { "$id": "l2", "hidden": false, "keyframes": ["k2"], "locked": false, "name": "Image 0", "pluginMetadata": {}, "type": "IMAGE" }
+        ],
+        "symbols": [{ "$id": "s1", "alpha": 1.0, "imageAsset": "g", "pluginMetadata": {}, "pivotX": 0.0, "pivotY": 0.0, "rotation": 0.0, "scaleX": 1.0, "scaleY": 1.0, "type": "IMAGE", "x": 4.0, "y": 0.0 }],
+        "version": 14
+    });
+    // what the editor reads: how many keyframes show each symbol it shows that others do too
+    let (data, _) = animation_data(&entity, &entity["animations"][0]).unwrap();
+    assert_eq!(data["symbolUses"], json!({ "s1": 2 }));
+    // the edit, made to "ground"'s own copy
+    let mut text = serde_json::to_string_pretty(&entity).unwrap();
+    let mut own = entity["symbols"][0].clone();
+    own["$id"] = json!("s2"); own["x"] = json!(10.0);
+    sync_shape(&mut text, &json!({ "animation": "ground", "layers": [
+        { "id": "l1", "name": "Image 0", "type": "IMAGE", "keyframes": [{ "id": "k1", "length": 2, "symbol": own }] }] })).unwrap();
+    let after: Value = serde_json::from_str(&text).unwrap();
+    let by = |list: &str, id: &str| after[list].as_array().unwrap().iter().find(|v| v["$id"] == id).cloned().unwrap();
+    assert_eq!((by("keyframes", "k1")["symbol"].as_str(), by("keyframes", "k2")["symbol"].as_str()), (Some("s2"), Some("s1")));
+    assert_eq!((by("symbols", "s1")["x"].as_f64(), by("symbols", "s2")["x"].as_f64()), (Some(4.0), Some(10.0)));
 }
 
 #[test]

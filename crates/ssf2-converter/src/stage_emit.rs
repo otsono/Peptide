@@ -417,7 +417,6 @@ pub fn emit_stage(model: &StageModel, out_root: &Path) -> Result<(PathBuf, PathB
     // CLIPS THE STAGE'S CODE MAKES FROM THE LIBRARY AT RUN TIME: each ships as a vfx entity the
     // script makes on demand (`__libClip`), never spawned at boot; the table says which entities
     // draw for a linkage and where each piece's art sits against the clip's own origin
-    let mut lib_entries: Vec<Value> = Vec::new();
     let mut lib_table: Vec<String> = Vec::new();
     // ...and the same by name, for the stage's script (which finds the clip's own symbol)
     let mut lib_rows: Vec<(String, String)> = Vec::new();
@@ -436,7 +435,6 @@ pub fn emit_stage(model: &StageModel, out_root: &Path) -> Result<(PathBuf, PathB
             let eid = format!("{}_{}", model.id, r.eid);
             write_json(&lib.join("entities").join(format!("{eid}.entity")), &bg_element_entity(&eid, r, model.scale))?;
             write_meta(&lib.join("entities").join(format!("{eid}.entity.meta")), &eid, &eid, "", Some("VFX"), None)?;
-            lib_entries.push(json!({ "namespace": "custom", "resourceId": model.id, "contentId": eid }));
             let (ax, ay) = bg_element_origin(r);
             let w = r.frames.iter().map(|f| f.x + f.w as f64 * model.scale).fold(f64::MIN, f64::max) - ax;
             parts.push(format!("{{ id: \"{eid}\", ax: {ax:.3}, ay: {ay:.3}, w: {:.3} }}", w.max(0.0)));
@@ -729,7 +727,7 @@ pub fn emit_stage(model: &StageModel, out_root: &Path) -> Result<(PathBuf, PathB
             "type": "music", "audioId": id, "loopPoint": t.loop_ms.round() as i64
         }));
     }
-    write_json(&lib.join("manifest.json"), &build_manifest(model, &[hazard_entries.clone(), bg_entries.clone(), lib_entries.clone()].concat(), &structure_contents, &tracks))?;
+    write_json(&lib.join("manifest.json"), &build_manifest(model, &[hazard_entries.clone(), bg_entries.clone()].concat(), &structure_contents, &tracks))?;
     write_meta(&lib.join("manifest.json.meta"), id, "manifest", "json", None, None)?;
 
     let scripts = lib.join("scripts").join("stage");
@@ -2619,7 +2617,6 @@ fn emit_hazards(model: &StageModel, lib: &Path) -> Result<Vec<Value>> {
             write_json(&lib.join("entities").join(format!("{fid}.entity")),
                 &bg_element_entity_phased(&fid, &phases, model.scale, (0.0, 0.0)))?;
             write_meta(&lib.join("entities").join(format!("{fid}.entity.meta")), &fid, &fid, "", Some("VFX"), None)?;
-            entries.push(json!({ "namespace": "custom", "resourceId": model.id, "contentId": fid }));
         }
         // a hazard whose SSF2 clip has labelled sub-animations (e.g. a Thwomp's entrance/fall/idle)
         // becomes a MULTI-animation custom game object: one FM animation per label, the local state

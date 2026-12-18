@@ -400,22 +400,7 @@ pub fn write(char_dir: &Path, model: &SourceModel, runtime: &Runtime, spec: &Obj
         .replace("{classes}", &classes.iter().map(|c| c.name.as_str()).collect::<Vec<_>>().join(", "))
         .replace("makeInt(LIFE)", &format!("makeInt({})", num(life * 2.0)));
     // (an item's handler, filled in with what it declares)
-    let script = if !item { script } else {
-        let n = |k: &str, d: f64| match spec.stats.get(k) { Some(Value::Num(v)) => *v, _ => d };
-        let b = |k: &str, d: bool| match spec.stats.get(k) { Some(Value::Bool(v)) => *v, Some(Value::Num(v)) => *v != 0.0, _ => d };
-        let words = [("TOSS", num(n("tossSpeed", units.item_toss))), ("PICKUP", b("canPickup", true).to_string()),
-            ("WIDTH", num(n("width", 20.0))), ("HEIGHT", num(n("height", 20.0))), ("SIZE", num(units.size)), ("SPEED", num(units.speed)), ("TOSS_ANGLE", num(units.toss_angle)), ("TOSS_FRAME", num(units.toss_frame * 2.0)),
-            ("GHOST", b("ghost", false).to_string()), ("GRAVITY", num(n("gravity", 0.0) * units.accel)),
-            ("FALL_CAP", num(n("max_gravity", n("maxgravity", 0.0)) * units.speed)), ("IDLE_ANIM", compile::quote(&start)),
-            // (how it slows along the floor, `slideDecay`: a positive one keeps that share of its
-            // speed each of the source's frames, so its root each engine frame; none or a negative
-            // one takes that much off linearly, the engine's own friction)
-            ("SLIDE_KEEP", num({ let d = n("slideDecay", 0.85); if d > 0.0 { d.sqrt() } else { 1.0 } })),
-            ("SLIDE_FRICTION", num({ let d = n("slideDecay", 0.85); if d > 0.0 { 0.0 } else { -d * units.accel } }))];
-        let mut t = script;
-        for (w, v) in words { t = crate::dyn_re(&format!(r"\b{w}\b")).replace_all(&t, v.as_str()).to_string(); }
-        t
-    };
+    let script = if !item { script } else { item_filled(script, &spec.stats, units, &start) };
     // (a first update with nothing to run)
     // (a part with nothing in it)
     let script = script.replace("\tif (!started.get()) {\n\t\tstarted.set(true);\n\t}\n", "")
@@ -689,6 +674,25 @@ pub fn plays_on(path: &Path, model: &SourceModel, pieces: &[Piece]) -> anyhow::R
     Ok(())
 }
 
+/// an item's handler (`runtime/native/item.hx`, its slots filled) with the words in it set to what
+/// the item declares (`stats`, the source's names), in this engine's units: a fighter's item and a
+/// stage's alike
+pub(crate) fn item_filled(script: String, stats: &Value, units: Units, idle: &str) -> String {
+    let n = |k: &str, d: f64| match stats.get(k) { Some(Value::Num(v)) => *v, _ => d };
+    let b = |k: &str, d: bool| match stats.get(k) { Some(Value::Bool(v)) => *v, Some(Value::Num(v)) => *v != 0.0, _ => d };
+    let words = [("TOSS", num(n("tossSpeed", units.item_toss))), ("PICKUP", b("canPickup", true).to_string()),
+        ("WIDTH", num(n("width", 20.0))), ("HEIGHT", num(n("height", 20.0))), ("SIZE", num(units.size)), ("SPEED", num(units.speed)), ("TOSS_ANGLE", num(units.toss_angle)), ("TOSS_FRAME", num(units.toss_frame * 2.0)),
+        ("GHOST", b("ghost", false).to_string()), ("GRAVITY", num(n("gravity", 0.0) * units.accel)),
+        ("FALL_CAP", num(n("max_gravity", n("maxgravity", n("max_ySpeed", 0.0))) * units.speed)), ("IDLE_ANIM", compile::quote(idle)),
+        // (how it slows along the floor, `slideDecay`: a positive one keeps that share of its
+        // speed each of the source's frames, so its root each engine frame; none or a negative
+        // one takes that much off linearly, the engine's own friction)
+        ("SLIDE_KEEP", num({ let d = n("slideDecay", 0.85); if d > 0.0 { d.sqrt() } else { 1.0 } })),
+        ("SLIDE_FRICTION", num({ let d = n("slideDecay", 0.85); if d > 0.0 { 0.0 } else { -d * units.accel } }))];
+    let mut t = script;
+    for (w, v) in words { t = crate::dyn_re(&format!(r"\b{w}\b")).replace_all(&t, v.as_str()).to_string(); }
+    t
+}
 fn num(n: f64) -> String { if n.fract() == 0.0 && n.abs() < 1e15 { format!("{}", n as i64) } else { format!("{n}") } }
 
 /// a class that extends another class of its package, as one class: the parent's fields and

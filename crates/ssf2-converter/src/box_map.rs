@@ -9,7 +9,7 @@
 use anyhow::{anyhow, bail, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Mutex;
 
 /// a 2d affine map as a SWF matrix holds one, in pixels: `x' = a x + c y + tx`, `y' = b x + d y + ty`
@@ -244,7 +244,20 @@ pub enum Change {
     Gone { clip: u16, depth: u16, frame: u16 },
     /// `shape` is placed as `name` on the frame; one `chain` is one placement kept across frames
     Add { clip: u16, chain: String, frame: u16, shape: u16, name: String, matrix: Affine },
+    /// the placement at `at` masks the placements up to `to` (none: it is no mask)
+    Clip { clip: u16, at: Slot, frame: u16, to: Option<Slot> },
+    /// the placements on a clip frame, bottom to top, as they are wanted stacked
+    Order { clip: u16, frame: u16, slots: Vec<Slot> },
+    /// a copy of clip `of`, as clip `id` (an id the plan gives it, made one the package has free as it
+    /// is written), defined right after it
+    Copy { of: u16, id: u16 },
+    /// every placement at `depth` of clip `clip` that places `from` places `to` instead
+    Point { clip: u16, depth: u16, from: u16, to: u16 },
 }
+
+/// a placement on a clip frame: one of the package's, by its depth, or a new one, by its chain
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Slot { Depth(u16), Chain(String) }
 
 /// what publishing a project's boxes does
 #[derive(Default, Debug)]
@@ -387,43 +400,80 @@ fn fresh_name<'a>(like: &str, taken: impl Iterator<Item = &'a str>) -> String {
 /// the package with each change made: on its frame a placement takes its new matrix, leaves, or is
 /// placed; on the frames after it, each depth has again what the clip had there. nothing else in the
 /// package changes.
-pub fn write(swf_bytes: &[u8], changes: &[Change]) -> Result<Vec<u8>> {
-    if changes.is_empty() { return Ok(swf_bytes.to_vec()) }
+pub fn write(swf_bytes: &[u8], changes: &[Change]) -> Result<(Vec<u8>, Vec<String>)> {
+    if changes.is_empty() { return Ok((swf_bytes.to_vec(), Vec::new())) }
     let buf = swf::decompress_swf(swf_bytes)?;
     let parsed = swf::parse_swf(&buf)?;
     let version = buf.header.version();
     let ranges = crate::clip_write::tag_ranges(&buf.data)?;
     if ranges.len() != parsed.tags.len() { bail!("the package's tags read as {} and {}", ranges.len(), parsed.tags.len()); }
-    let mut by_clip: HashMap<u16, Vec<&Change>> = HashMap::new();
+    // (each copy's id made one the package has free)
+    let mut ids: HashMap<u16, u16> = HashMap::new();
+    let mut free = crate::clip_write::next_id(&buf.data, &ranges)?;
     for c in changes {
-        let (Change::Move { clip, .. } | Change::Swap { clip, .. } | Change::Gone { clip, .. } | Change::Add { clip, .. }) = c;
-        by_clip.entry(*clip).or_default().push(c);
+        let Change::Copy { id, .. } = c else { continue };
+        if ids.contains_key(id) { continue }
+        if *id < free { bail!("a copy of a clip is named {id}, which the package uses") }
+        ids.insert(*id, free);
+        free = free.checked_add(1).ok_or_else(|| anyhow!("the package has no character id left for a copy of a clip"))?;
     }
+    let real = |c: &u16| ids.get(c).copied().unwrap_or(*c);
+    let changes: Vec<Change> = changes.iter().map(|c| {
+        let mut c = c.clone();
+        match &mut c {
+            Change::Move { clip, .. } | Change::Swap { clip, .. } | Change::Gone { clip, .. } | Change::Add { clip, .. } | Change::Clip { clip, .. } | Change::Order { clip, .. } => *clip = real(clip),
+            Change::Copy { id, .. } => *id = real(id),
+            Change::Point { clip, to, .. } => { *clip = real(clip); *to = real(to); }
+        }
+        c
+    }).collect();
+    let mut by_clip: HashMap<u16, Vec<&Change>> = HashMap::new();
+    let mut copies: HashMap<u16, Vec<u16>> = HashMap::new();
+    for c in &changes {
+        match c {
+            Change::Move { clip, .. } | Change::Swap { clip, .. } | Change::Gone { clip, .. } | Change::Add { clip, .. } | Change::Clip { clip, .. } | Change::Order { clip, .. } | Change::Point { clip, .. } => by_clip.entry(*clip).or_default().push(c),
+            Change::Copy { of, id } => { let l = copies.entry(*of).or_default(); if !l.contains(id) { l.push(*id); } }
+        }
+    }
+    let sprites: HashSet<u16> = parsed.tags.iter().filter_map(|t| match t { swf::Tag::DefineSprite(s) => Some(s.id), _ => None }).collect();
+    let mut notes = Vec::new();
     let mut out = Vec::with_capacity(buf.data.len() + 1024);
     let mut done = 0;
+    let none: Vec<&Change> = Vec::new();
     for (t, &(a, b)) in parsed.tags.iter().zip(&ranges) {
         match t {
-            swf::Tag::DefineSprite(s) if by_clip.contains_key(&s.id) => {
+            swf::Tag::DefineSprite(s) if by_clip.contains_key(&s.id) || copies.contains_key(&s.id) => {
                 let head = u16::from_le_bytes([buf.data[a], buf.data[a + 1]]);
                 let body = if head & 0x3f == 0x3f { a + 6 } else { a + 2 };
                 let raw = &buf.data[body + 4..b];
                 let inner = crate::clip_write::tag_ranges(raw)?;
                 let tags: Vec<&swf::Tag> = s.tags.iter().filter(|t| !matches!(t, swf::Tag::End)).collect();
                 if inner.len() != tags.len() { bail!("clip {}'s tags read as {} and {}", s.id, inner.len(), tags.len()); }
-                let tags = rewrite(&tags, raw, &inner, &by_clip[&s.id], version)?;
-                out.extend(crate::clip_write::sprite_tag(s.id, s.num_frames, &tags));
-                done += 1;
+                // (the clip, then each copy of it, each with its own changes)
+                for id in std::iter::once(s.id).chain(copies.get(&s.id).into_iter().flatten().copied()) {
+                    let Some(mine) = by_clip.get(&id) else {
+                        if id == s.id { out.extend_from_slice(&buf.data[a..b]); } else { out.extend(crate::clip_write::sprite_tag(id, s.num_frames, raw)); }
+                        continue
+                    };
+                    let mut said = Vec::new();
+                    let tags = rewrite(&tags, raw, &inner, if mine.is_empty() { &none } else { mine }, version, &sprites, &mut said).map_err(|e| anyhow!("clip {id}: {e}"))?;
+                    said.dedup();
+                    notes.extend(said.into_iter().map(|n| format!("clip {id} {n}")));
+                    out.extend(crate::clip_write::sprite_tag(id, s.num_frames, &tags));
+                    done += 1;
+                }
             }
             _ => out.extend_from_slice(&buf.data[a..b]),
         }
     }
     if done != by_clip.len() { bail!("the package has no clip {}", by_clip.keys().map(|c| c.to_string()).collect::<Vec<_>>().join(", ")) }
+    if let Some(of) = copies.keys().find(|of| !sprites.contains(of)) { bail!("the package has no clip {of} to copy") }
     out.extend_from_slice(&[0, 0]);
     let h = &buf.header;
     let header = swf::Header { compression: h.compression(), version: h.version(), stage_size: *h.stage_size(), frame_rate: h.frame_rate(), num_frames: h.num_frames() };
     let mut swf_out = Vec::new();
     swf::write::write_swf_raw_tags(&header, &out, &mut swf_out).map_err(|e| anyhow!("writing the package: {e}"))?;
-    Ok(swf_out)
+    Ok((swf_out, notes))
 }
 
 fn plain_place<'a>(action: swf::PlaceObjectAction, depth: u16, matrix: swf::Matrix, name: Option<&'a swf::SwfStr>) -> swf::PlaceObject<'a> {
@@ -437,7 +487,23 @@ fn plain_place<'a>(action: swf::PlaceObjectAction, depth: u16, matrix: swf::Matr
 /// one clip's tags with its changes: each depth ends each frame as it is wanted there (its matrix,
 /// or not there), and as the clip has it where nothing is wanted; a placement that sets a matrix
 /// sets the wanted one in place. new placements take depths past every depth the clip uses.
-fn rewrite(tags: &[&swf::Tag], raw: &[u8], inner: &[(usize, usize)], changes: &[&Change], version: u8) -> Result<Vec<u8>> {
+fn rewrite(tags: &[&swf::Tag], raw: &[u8], inner: &[(usize, usize)], changes: &[&Change], version: u8, sprites: &HashSet<u16>, notes: &mut Vec<String>) -> Result<Vec<u8>> {
+    // (a change on a frame past the clip's last frame end, where its frame count runs on with nothing
+    // new placed: that frame's end and the ones before it are written in)
+    const SHOW: swf::Tag<'static> = swf::Tag::ShowFrame;
+    let shown = tags.iter().filter(|t| matches!(t, swf::Tag::ShowFrame)).count() as u16;
+    let last = changes.iter().filter_map(|c| match c {
+        Change::Move { frame, .. } | Change::Swap { frame, .. } | Change::Gone { frame, .. } | Change::Add { frame, .. } | Change::Clip { frame, .. } | Change::Order { frame, .. } => Some(*frame),
+        Change::Copy { .. } | Change::Point { .. } => None,
+    }).max();
+    let more = last.map_or(0, |l| (l + 1).saturating_sub(shown)) as usize;
+    let (tags_more, raw_more, inner_more);
+    let (tags, raw, inner): (&[&swf::Tag], &[u8], &[(usize, usize)]) = if more == 0 { (tags, raw, inner) } else {
+        tags_more = tags.iter().copied().chain(std::iter::repeat_n(&SHOW, more)).collect::<Vec<_>>();
+        raw_more = raw.iter().copied().chain(std::iter::repeat_n([0x40u8, 0], more).flatten()).collect::<Vec<u8>>();
+        inner_more = inner.iter().copied().chain((0..more).map(|k| (raw.len() + 2 * k, raw.len() + 2 * k + 2))).collect::<Vec<_>>();
+        (&tags_more, &raw_more, &inner_more)
+    };
     let encode = |tag: &swf::Tag| -> Result<Vec<u8>> {
         let mut out = Vec::new();
         swf::write::write_tag(tag, version, &mut out).map_err(|e| anyhow!("writing a clip: {e}"))?;
@@ -454,11 +520,73 @@ fn rewrite(tags: &[&swf::Tag], raw: &[u8], inner: &[(usize, usize)], changes: &[
             Change::Swap { depth, frame, shape, matrix, .. } => { want.insert((*depth, *frame), Some((matrix_of(matrix), Some(*shape)))); }
             Change::Gone { depth, frame, .. } => { want.insert((*depth, *frame), None); }
             Change::Add { chain, frame, shape, name, matrix, .. } => adds.entry(*frame).or_default().push((chain.as_str(), *shape, name.as_str(), matrix_of(matrix))),
+            Change::Clip { .. } | Change::Order { .. } | Change::Copy { .. } | Change::Point { .. } => {}
         }
     }
-    let deepest = tags.iter().filter_map(|t| match t { swf::Tag::PlaceObject(p) => Some(p.depth), _ => None }).max().unwrap_or(0);
+    // (a placement pointed at another clip: what it places, by depth and the clip it placed)
+    let points: HashMap<(u16, u16), u16> = changes.iter().filter_map(|c| match c { Change::Point { depth, from, to, .. } => Some(((*depth, *from), *to)), _ => None }).collect();
+    let used: BTreeSet<u16> = tags.iter().filter_map(|t| match t { swf::Tag::PlaceObject(p) => Some(p.depth), _ => None }).collect();
+    let deepest = used.iter().next_back().copied().unwrap_or(0);
     let mut chains: BTreeMap<&str, u16> = BTreeMap::new();
     for list in adds.values() { for (chain, ..) in list { let n = chains.len() as u16; chains.entry(chain).or_insert(deepest + 1 + n); } }
+    let depth_of = |s: &Slot| match s { Slot::Depth(d) => Some(*d), Slot::Chain(c) => chains.get(c.as_str()).copied() };
+    // the depth each placement is written at: the clip's own, unless the stacking wanted puts it elsewhere. the
+    // depths keep to the numbers the clip has, handed out bottom to top in the order wanted, where nothing
+    // wanted says otherwise in the order they had. a stretch of frames shares one order; the next stretch
+    // starts at the first frame that wants its placements the other way round
+    let mut numbers: Vec<u16> = used.iter().copied().chain(chains.values().copied()).collect();
+    numbers.sort_unstable();
+    numbers.dedup();
+    let numbering = |pairs: &BTreeSet<(u16, u16)>| -> Option<HashMap<u16, u16>> {
+        let mut over: HashMap<u16, Vec<u16>> = HashMap::new();
+        let mut under_n: HashMap<u16, usize> = numbers.iter().map(|d| (*d, 0)).collect();
+        for (a, b) in pairs { over.entry(*a).or_default().push(*b); *under_n.entry(*b).or_default() += 1; }
+        let mut ready: BTreeSet<u16> = under_n.iter().filter(|(_, n)| **n == 0).map(|(d, _)| *d).collect();
+        let mut stacked = Vec::with_capacity(under_n.len());
+        while let Some(d) = ready.pop_first() {
+            stacked.push(d);
+            for o in over.get(&d).into_iter().flatten() {
+                let n = under_n.get_mut(o)?;
+                *n -= 1;
+                if *n == 0 { ready.insert(*o); }
+            }
+        }
+        (stacked.len() == under_n.len()).then(|| stacked.iter().zip(&numbers).map(|(d, n)| (*d, *n)).collect())
+    };
+    let mut wanted_at: BTreeMap<u16, BTreeSet<(u16, u16)>> = BTreeMap::new();
+    for c in changes {
+        let Change::Order { frame, slots, .. } = c else { continue };
+        let ds: Vec<u16> = slots.iter().filter_map(&depth_of).collect();
+        for w in ds.windows(2) { if w[0] != w[1] { wanted_at.entry(*frame).or_default().insert((w[0], w[1])); } }
+    }
+    // (the frame each stretch starts on, and its depths as written)
+    let mut stretches: Vec<(u16, HashMap<u16, u16>)> = Vec::new();
+    let mut now: BTreeSet<(u16, u16)> = BTreeSet::new();
+    let mut from = 0;
+    for (f, pairs) in &wanted_at {
+        let both: BTreeSet<(u16, u16)> = now.union(pairs).copied().collect();
+        if numbering(&both).is_some() { now = both; continue }
+        stretches.push((from, numbering(&now).expect("a stretch that stacked")));
+        if numbering(pairs).is_none() { bail!("its layers are wanted stacked in an order that goes round on frame {}", f + 1) }
+        (now, from) = (pairs.clone(), *f);
+    }
+    stretches.push((from, numbering(&now).expect("a stretch that stacked")));
+    let stretch_of = |f: u16| stretches.iter().rposition(|(s, _)| *s <= f).unwrap_or(0);
+    let fin = |f: u16, d: u16| stretches[stretch_of(f)].1.get(&d).copied().unwrap_or(d);
+    // a mask of the clip's own masks what it did: the depths up to its last, wherever they are written
+    let fin_clip = |f: u16, d: u16, c: Option<u16>| c.map(|c| {
+        if stretches[stretch_of(f)].1.iter().all(|(d, n)| d == n) { c }
+        else if c <= d { fin(f, d) }
+        else { used.range(d + 1..=c).map(|x| fin(f, *x)).max().unwrap_or(fin(f, d)).max(fin(f, d)) }
+    });
+    // the depths a placement is wanted to mask on a frame, as written. a mask is set as a shape is placed, so
+    // one whose masking changes is placed again
+    let mut clips: HashMap<(u16, u16), Option<u16>> = HashMap::new();
+    for c in changes {
+        let Change::Clip { at, frame, to, .. } = c else { continue };
+        let Some(d) = depth_of(at) else { continue };
+        clips.insert((d, *frame), to.as_ref().map(|t| fin(*frame, depth_of(t).unwrap_or(d))));
+    }
     let names: Vec<Vec<u8>> = adds.values().flatten().map(|(_, _, name, _)| name.as_bytes().to_vec()).collect();
     let mut name_at: HashMap<&str, &swf::SwfStr> = HashMap::new();
     for ((_, _, name, _), bytes) in adds.values().flatten().zip(&names) { name_at.entry(name).or_insert(swf::SwfStr::from_bytes(bytes)); }
@@ -466,13 +594,25 @@ fn rewrite(tags: &[&swf::Tag], raw: &[u8], inner: &[(usize, usize)], changes: &[
     // each depth as the clip has it (the whole placement, so one taken off can be put back), and as written
     let mut had: BTreeMap<u16, swf::PlaceObject> = BTreeMap::new();
     let mut has: BTreeMap<u16, (swf::Matrix, u16)> = BTreeMap::new();
+    let mut has_clip: BTreeMap<u16, Option<u16>> = BTreeMap::new();
     let char_of = |p: &swf::PlaceObject| match p.action { swf::PlaceObjectAction::Place(c) | swf::PlaceObjectAction::Replace(c) => c, _ => 0 };
-    let mut added: BTreeMap<u16, swf::Matrix> = BTreeMap::new();
+    let mut added: BTreeMap<u16, (swf::Matrix, Option<u16>)> = BTreeMap::new();
+    let mut placed_as: HashMap<u16, (u16, String)> = HashMap::new();
+    let frames_n = tags.iter().filter(|t| matches!(t, swf::Tag::ShowFrame)).count() as u16;
     let mut frame: u16 = 0;
     let mut out = Vec::with_capacity(raw.len() + 256);
     for (t, &(a, b)) in tags.iter().zip(inner) {
         match t {
             swf::Tag::PlaceObject(po) => {
+                let pointed = match po.action {
+                    swf::PlaceObjectAction::Place(c) | swf::PlaceObjectAction::Replace(c) => points.get(&(po.depth, c)).map(|to| {
+                        let mut p = crate::clip_write::copy(po);
+                        p.action = if matches!(po.action, swf::PlaceObjectAction::Place(_)) { swf::PlaceObjectAction::Place(*to) } else { swf::PlaceObjectAction::Replace(*to) };
+                        p
+                    }),
+                    _ => None,
+                };
+                let po: &swf::PlaceObject = pointed.as_ref().unwrap_or(po);
                 let d = po.depth;
                 // the clip's own state, whatever is written: each depth as a whole placement of what is there now
                 match po.action {
@@ -488,6 +628,7 @@ fn rewrite(tags: &[&swf::Tag], raw: &[u8], inner: &[(usize, usize)], changes: &[
                 let is_place = matches!(po.action, swf::PlaceObjectAction::Place(_));
                 // (not there this frame, or taken off before: the frame's end settles it)
                 if wanted == Some(None) || (!has.contains_key(&d) && !is_place) { continue }
+                let own_clip = fin_clip(frame, d, po.clip_depth);
                 let places = matches!(po.action, swf::PlaceObjectAction::Place(_) | swf::PlaceObjectAction::Replace(_));
                 let sets = is_place || po.matrix.is_some() || places;
                 let m = had.get(&d).and_then(|p| p.matrix).unwrap_or(swf::Matrix::IDENTITY);
@@ -495,7 +636,10 @@ fn rewrite(tags: &[&swf::Tag], raw: &[u8], inner: &[(usize, usize)], changes: &[
                 let (target, shown) = wanted.flatten().map(|(m, c)| (m, c.unwrap_or(own))).unwrap_or((m, own));
                 // (a placement that only moves leaves a swapped character for the frame's end to settle)
                 let shown = if places { shown } else { has.get(&d).map(|h| h.1).unwrap_or(own) };
-                if sets && (target != po.matrix.unwrap_or(swf::Matrix::IDENTITY) || (places && shown != char_of(po))) {
+                // (a fresh placement is placed masking what it is wanted to; any other leaves that to the frame's end)
+                let clip = if is_place { clips.get(&(d, frame)).copied().unwrap_or(own_clip) } else { own_clip.or(has_clip.get(&d).copied().flatten()) };
+                let reclip = is_place && clip != own_clip;
+                if (sets && (target != po.matrix.unwrap_or(swf::Matrix::IDENTITY) || (places && shown != char_of(po)))) || reclip {
                     let mut p = crate::clip_write::copy(po);
                     p.matrix = Some(target);
                     p.action = match po.action {
@@ -503,15 +647,28 @@ fn rewrite(tags: &[&swf::Tag], raw: &[u8], inner: &[(usize, usize)], changes: &[
                         swf::PlaceObjectAction::Replace(_) => swf::PlaceObjectAction::Replace(shown),
                         a => a,
                     };
+                    p.depth = fin(frame, d);
+                    p.clip_depth = if is_place { clip } else { own_clip };
                     out.extend(encode(&swf::Tag::PlaceObject(Box::new(p)))?);
+                } else if fin(frame, d) != d || own_clip != po.clip_depth {
+                    let mut p = crate::clip_write::copy(po);
+                    p.depth = fin(frame, d);
+                    p.clip_depth = own_clip;
+                    out.extend(encode(&swf::Tag::PlaceObject(Box::new(p)))?);
+                } else if pointed.is_some() {
+                    out.extend(encode(&swf::Tag::PlaceObject(Box::new(crate::clip_write::copy(po))))?);
                 } else {
                     out.extend_from_slice(&raw[a..b]);
                 }
                 if sets { has.insert(d, (target, shown)); }
+                if sets || po.clip_depth.is_some() { has_clip.insert(d, clip); }
             }
             swf::Tag::RemoveObject(ro) => {
                 had.remove(&ro.depth);
-                if has.remove(&ro.depth).is_some() { out.extend_from_slice(&raw[a..b]); }
+                has_clip.remove(&ro.depth);
+                if has.remove(&ro.depth).is_some() {
+                    if fin(frame, ro.depth) == ro.depth { out.extend_from_slice(&raw[a..b]); } else { out.extend(encode(&swf::Tag::RemoveObject(swf::RemoveObject { depth: fin(frame, ro.depth), character_id: ro.character_id }))?); }
+                }
             }
             swf::Tag::ShowFrame => {
                 // each depth the clip has, as it is wanted at this frame's end
@@ -520,26 +677,45 @@ fn rewrite(tags: &[&swf::Tag], raw: &[u8], inner: &[(usize, usize)], changes: &[
                     let own = char_of(p);
                     match want.get(&(*d, frame)).copied() {
                         Some(None) => if has.remove(d).is_some() {
-                            out.extend(encode(&swf::Tag::RemoveObject(swf::RemoveObject { depth: *d, character_id: None }))?);
+                            out.extend(encode(&swf::Tag::RemoveObject(swf::RemoveObject { depth: fin(frame, *d), character_id: None }))?);
                         },
                         wanted => {
                             let target = wanted.flatten().map(|(m, c)| (m, c.unwrap_or(own))).unwrap_or((m, own));
                             match has.get(d) {
                                 Some(now) if *now == target => {}
                                 Some(now) if now.1 == target.1 => {
-                                    out.extend(encode(&swf::Tag::PlaceObject(Box::new(plain_place(swf::PlaceObjectAction::Modify, *d, target.0, None))))?);
+                                    out.extend(encode(&swf::Tag::PlaceObject(Box::new(plain_place(swf::PlaceObjectAction::Modify, fin(frame, *d), target.0, None))))?);
                                     has.insert(*d, target);
                                 }
                                 Some(_) => {
-                                    out.extend(encode(&swf::Tag::PlaceObject(Box::new(plain_place(swf::PlaceObjectAction::Replace(target.1), *d, target.0, None))))?);
+                                    out.extend(encode(&swf::Tag::PlaceObject(Box::new(plain_place(swf::PlaceObjectAction::Replace(target.1), fin(frame, *d), target.0, None))))?);
                                     has.insert(*d, target);
                                 }
                                 None => {
                                     let mut back = crate::clip_write::copy(p);
                                     back.matrix = Some(target.0);
                                     back.action = swf::PlaceObjectAction::Place(target.1);
+                                    back.depth = fin(frame, *d);
+                                    back.clip_depth = clips.get(&(*d, frame)).copied().unwrap_or(fin_clip(frame, *d, p.clip_depth));
+                                    has_clip.insert(*d, back.clip_depth);
                                     out.extend(encode(&swf::Tag::PlaceObject(Box::new(back)))?);
                                     has.insert(*d, target);
+                                }
+                            }
+                            // (masking other depths than it does: taken off and placed again, masking those.
+                            // a frame that wants nothing of it has it mask what the package has it mask there,
+                            // not what a frame before was set to)
+                            let to = clips.get(&(*d, frame)).copied().unwrap_or_else(|| fin_clip(frame, *d, p.clip_depth));
+                            if let (to, Some(&(m, c))) = (&to, has.get(d)) {
+                                if has_clip.get(d).copied().flatten() != *to {
+                                    out.extend(encode(&swf::Tag::RemoveObject(swf::RemoveObject { depth: fin(frame, *d), character_id: None }))?);
+                                    let mut back = crate::clip_write::copy(p);
+                                    back.depth = fin(frame, *d);
+                                    back.matrix = Some(m);
+                                    back.action = swf::PlaceObjectAction::Place(c);
+                                    back.clip_depth = *to;
+                                    out.extend(encode(&swf::Tag::PlaceObject(Box::new(back)))?);
+                                    has_clip.insert(*d, *to);
                                 }
                             }
                         }
@@ -549,20 +725,55 @@ fn rewrite(tags: &[&swf::Tag], raw: &[u8], inner: &[(usize, usize)], changes: &[
                 let here: BTreeMap<u16, (u16, &str, swf::Matrix)> = adds.get(&frame).into_iter().flatten()
                     .map(|(chain, shape, name, m)| (chains[chain], (*shape, *name, *m))).collect();
                 for (d, (shape, name, m)) in &here {
+                    let clip = clips.get(&(*d, frame)).copied().flatten();
+                    let place = || { let mut p = plain_place(swf::PlaceObjectAction::Place(*shape), fin(frame, *d), *m, name_at.get(name).copied().filter(|_| !name.is_empty())); p.clip_depth = clip; p };
                     match added.get(d) {
-                        Some(now) if now == m => {}
-                        Some(_) => out.extend(encode(&swf::Tag::PlaceObject(Box::new(plain_place(swf::PlaceObjectAction::Modify, *d, *m, None))))?),
-                        None => out.extend(encode(&swf::Tag::PlaceObject(Box::new(plain_place(swf::PlaceObjectAction::Place(*shape), *d, *m, name_at.get(name).copied().filter(|_| !name.is_empty())))))?),
+                        Some(now) if now.1 != clip => {
+                            out.extend(encode(&swf::Tag::RemoveObject(swf::RemoveObject { depth: fin(frame, *d), character_id: None }))?);
+                            out.extend(encode(&swf::Tag::PlaceObject(Box::new(place())))?);
+                        }
+                        Some(now) if now.0 == *m => {}
+                        Some(_) => out.extend(encode(&swf::Tag::PlaceObject(Box::new(plain_place(swf::PlaceObjectAction::Modify, fin(frame, *d), *m, None))))?),
+                        None => out.extend(encode(&swf::Tag::PlaceObject(Box::new(place())))?),
                     }
-                    added.insert(*d, *m);
+                    added.insert(*d, (*m, clip));
+                    placed_as.insert(*d, (*shape, name.to_string()));
                 }
                 let off: Vec<u16> = added.keys().filter(|d| !here.contains_key(d)).copied().collect();
                 for d in off {
-                    out.extend(encode(&swf::Tag::RemoveObject(swf::RemoveObject { depth: d, character_id: None }))?);
+                    out.extend(encode(&swf::Tag::RemoveObject(swf::RemoveObject { depth: fin(frame, d), character_id: None }))?);
                     added.remove(&d);
                 }
                 out.extend_from_slice(&raw[a..b]);
                 frame += 1;
+                // a new stretch: what it stacks elsewhere is taken off and placed again where it goes, the
+                // masks with it (a clip placed again plays from its start)
+                if frame < frames_n && stretch_of(frame) != stretch_of(frame - 1) {
+                    let was = frame - 1;
+                    let mine: Vec<u16> = has.keys().copied().filter(|d| fin(was, *d) != fin(frame, *d) || has_clip.get(d).copied().flatten().is_some()).collect();
+                    let new: Vec<u16> = added.iter().filter(|(d, (_, c))| fin(was, **d) != fin(frame, **d) || c.is_some()).map(|(d, _)| *d).collect();
+                    for d in mine.iter().chain(&new) { out.extend(encode(&swf::Tag::RemoveObject(swf::RemoveObject { depth: fin(was, *d), character_id: None }))?); }
+                    for d in &mine {
+                        let (Some(p), Some(&(m, c))) = (had.get(d), has.get(d)) else { continue };
+                        if sprites.contains(&c) && fin(was, *d) != fin(frame, *d) { notes.push(format!("frame {}: a clip inside it restacked, playing from its start", frame + 1)); }
+                        let mut back = crate::clip_write::copy(p);
+                        back.depth = fin(frame, *d);
+                        back.matrix = Some(m);
+                        back.action = swf::PlaceObjectAction::Place(c);
+                        back.clip_depth = clips.get(&(*d, frame)).copied().unwrap_or(fin_clip(frame, *d, p.clip_depth)).filter(|_| has_clip.get(d).copied().flatten().is_some());
+                        has_clip.insert(*d, back.clip_depth);
+                        out.extend(encode(&swf::Tag::PlaceObject(Box::new(back)))?);
+                    }
+                    for d in &new {
+                        let Some(&(m, c)) = added.get(d) else { continue };
+                        let Some((shape, name)) = placed_as.get(d) else { continue };
+                        let clip = clips.get(&(*d, frame)).copied().unwrap_or(c);
+                        let mut p = plain_place(swf::PlaceObjectAction::Place(*shape), fin(frame, *d), m, name_at.get(name.as_str()).copied().filter(|_| !name.is_empty()));
+                        p.clip_depth = clip;
+                        out.extend(encode(&swf::Tag::PlaceObject(Box::new(p)))?);
+                        added.insert(*d, (m, clip));
+                    }
+                }
             }
             _ => out.extend_from_slice(&raw[a..b]),
         }
@@ -713,18 +924,179 @@ mod tests {
         assert_eq!(shown(&package), vec![at(&[(1, 5.0)]), at(&[(1, 5.0)]), at(&[(1, 9.0)]), at(&[(1, 9.0)])]);
         let mv = |frame, x| Change::Move { clip: 2, depth: 1, frame, matrix: [1.0, 0.0, 0.0, 1.0, x, 0.0] };
         // moved on a frame that has no tag of its own, and on one that does
-        assert_eq!(shown(&write(&package, &[mv(1, 7.0)]).unwrap()), vec![at(&[(1, 5.0)]), at(&[(1, 7.0)]), at(&[(1, 9.0)]), at(&[(1, 9.0)])]);
-        assert_eq!(shown(&write(&package, &[mv(2, 1.0)]).unwrap()), vec![at(&[(1, 5.0)]), at(&[(1, 5.0)]), at(&[(1, 1.0)]), at(&[(1, 9.0)])]);
+        assert_eq!(shown(&write(&package, &[mv(1, 7.0)]).unwrap().0), vec![at(&[(1, 5.0)]), at(&[(1, 7.0)]), at(&[(1, 9.0)]), at(&[(1, 9.0)])]);
+        assert_eq!(shown(&write(&package, &[mv(2, 1.0)]).unwrap().0), vec![at(&[(1, 5.0)]), at(&[(1, 5.0)]), at(&[(1, 1.0)]), at(&[(1, 9.0)])]);
         // taken off the first two frames, then back as the clip has it; and off the third, where the clip moves it
         let gone = |frame| Change::Gone { clip: 2, depth: 1, frame };
-        assert_eq!(shown(&write(&package, &[gone(0), gone(1)]).unwrap()), vec![at(&[]), at(&[]), at(&[(1, 9.0)]), at(&[(1, 9.0)])]);
-        assert_eq!(shown(&write(&package, &[gone(2)]).unwrap()), vec![at(&[(1, 5.0)]), at(&[(1, 5.0)]), at(&[]), at(&[(1, 9.0)])]);
+        assert_eq!(shown(&write(&package, &[gone(0), gone(1)]).unwrap().0), vec![at(&[]), at(&[]), at(&[(1, 9.0)]), at(&[(1, 9.0)])]);
+        assert_eq!(shown(&write(&package, &[gone(2)]).unwrap().0), vec![at(&[(1, 5.0)]), at(&[(1, 5.0)]), at(&[]), at(&[(1, 9.0)])]);
         // a new placement over two frames, moving between them, past every depth the clip uses
         let add = |frame, x| Change::Add { clip: 2, chain: "n".into(), frame, shape: 1, name: "attackBox2".into(), matrix: [1.0, 0.0, 0.0, 1.0, x, 0.0] };
-        assert_eq!(shown(&write(&package, &[add(1, 3.0), add(2, 4.0)]).unwrap()),
+        assert_eq!(shown(&write(&package, &[add(1, 3.0), add(2, 4.0)]).unwrap().0),
             vec![at(&[(1, 5.0)]), at(&[(1, 5.0), (2, 3.0)]), at(&[(1, 9.0), (2, 4.0)]), at(&[(1, 9.0)])]);
         // nothing to change, the package as it came
-        assert_eq!(write(&package, &[]).unwrap(), package);
+        assert_eq!(write(&package, &[]).unwrap().0, package);
+    }
+
+    #[test]
+    fn a_frame_past_the_clip_s_last_frame_end_is_written_in() {
+        // clip 2 runs six frames, its tags ending after four: the last two hold what the fourth shows
+        let m = |x: f64| matrix_of(&[1.0, 0.0, 0.0, 1.0, x, 0.0]);
+        let first = one_clip(m(5.0), m(9.0));
+        let buf = swf::decompress_swf(&first[..]).unwrap();
+        let mut parsed = swf::parse_swf(&buf).unwrap();
+        for t in &mut parsed.tags { if let swf::Tag::DefineSprite(s) = t { s.num_frames = 6; } }
+        let mut package = Vec::new();
+        let h = &buf.header;
+        let header = swf::Header { compression: h.compression(), version: h.version(), stage_size: *h.stage_size(), frame_rate: h.frame_rate(), num_frames: h.num_frames() };
+        swf::write_swf(&header, &parsed.tags, &mut package).unwrap();
+        let mv = Change::Move { clip: 2, depth: 1, frame: 5, matrix: [1.0, 0.0, 0.0, 1.0, 3.0, 0.0] };
+        let out = write(&package, &[mv]).unwrap().0;
+        let at = |x: f64| BTreeMap::from([(1u16, m(x))]);
+        assert_eq!(shown(&out), vec![at(5.0), at(5.0), at(9.0), at(9.0), at(9.0), at(3.0)]);
+        let read = swf::decompress_swf(&out[..]).unwrap();
+        let parsed = swf::parse_swf(&read).unwrap();
+        assert!(parsed.tags.iter().any(|t| matches!(t, swf::Tag::DefineSprite(s) if s.id == 2 && s.num_frames == 6)));
+    }
+
+    #[test]
+    fn a_copy_of_a_clip_is_placed_where_it_is_pointed_and_takes_its_own_changes() {
+        // clip 2 places shape 1; clip 3 places clip 2 at depths 1 and 2
+        let m = |x: f64| matrix_of(&[1.0, 0.0, 0.0, 1.0, x, 0.0]);
+        let place = |action, d, x| swf::Tag::PlaceObject(Box::new(plain_place(action, d, m(x), None)));
+        let header = swf::Header {
+            compression: swf::Compression::None, version: 10,
+            stage_size: swf::Rectangle { x_min: swf::Twips::ZERO, x_max: swf::Twips::from_pixels(100.0), y_min: swf::Twips::ZERO, y_max: swf::Twips::from_pixels(100.0) },
+            frame_rate: swf::Fixed8::from_f32(30.0), num_frames: 1,
+        };
+        let tags = vec![
+            swf::Tag::DefineSprite(swf::Sprite { id: 2, num_frames: 1, tags: vec![place(swf::PlaceObjectAction::Place(1), 1, 5.0), swf::Tag::ShowFrame] }),
+            swf::Tag::DefineSprite(swf::Sprite { id: 3, num_frames: 1, tags: vec![place(swf::PlaceObjectAction::Place(2), 1, 0.0), place(swf::PlaceObjectAction::Place(2), 2, 50.0), swf::Tag::ShowFrame] }),
+            swf::Tag::ShowFrame,
+        ];
+        let mut package = Vec::new();
+        swf::write_swf(&header, &tags, &mut package).unwrap();
+        let copy = u16::MAX;
+        let out = write(&package, &[
+            Change::Copy { of: 2, id: copy },
+            Change::Point { clip: 3, depth: 2, from: 2, to: copy },
+            Change::Move { clip: copy, depth: 1, frame: 0, matrix: [1.0, 0.0, 0.0, 1.0, 7.0, 0.0] },
+        ]).unwrap().0;
+        let read = swf::decompress_swf(&out[..]).unwrap();
+        let parsed = swf::parse_swf(&read).unwrap();
+        let clips: BTreeMap<u16, &swf::Sprite> = parsed.tags.iter().filter_map(|t| match t { swf::Tag::DefineSprite(s) => Some((s.id, s)), _ => None }).collect();
+        assert_eq!(clips.keys().copied().collect::<Vec<_>>(), vec![2, 3, 4]);
+        let placed = |s: &swf::Sprite| s.tags.iter().filter_map(|t| match t { swf::Tag::PlaceObject(p) => Some((p.depth, p.action, p.matrix.map(|m| m.tx.to_pixels()))), _ => None }).collect::<Vec<_>>();
+        assert_eq!(placed(clips[&2]), vec![(1, swf::PlaceObjectAction::Place(1), Some(5.0))]);
+        assert_eq!(placed(clips[&4]), vec![(1, swf::PlaceObjectAction::Place(1), Some(7.0))]);
+        assert_eq!(placed(clips[&3]), vec![(1, swf::PlaceObjectAction::Place(2), Some(0.0)), (2, swf::PlaceObjectAction::Place(4), Some(50.0))]);
+        // (the copy is defined before the clip that places it)
+        let order: Vec<u16> = parsed.tags.iter().filter_map(|t| match t { swf::Tag::DefineSprite(s) => Some(s.id), _ => None }).collect();
+        assert_eq!(order, vec![2, 4, 3]);
+    }
+
+    /// each depth's mask on each frame of clip 2 (the last depth it masks), by playing its tags
+    fn masks(bytes: &[u8]) -> Vec<BTreeMap<u16, Option<u16>>> {
+        let buf = swf::decompress_swf(bytes).unwrap();
+        let parsed = swf::parse_swf(&buf).unwrap();
+        let Some(swf::Tag::DefineSprite(s)) = parsed.tags.iter().find(|t| matches!(t, swf::Tag::DefineSprite(_))) else { panic!("no clip") };
+        let (mut now, mut out) = (BTreeMap::new(), Vec::new());
+        for t in &s.tags {
+            match t {
+                swf::Tag::PlaceObject(p) if matches!(p.action, swf::PlaceObjectAction::Place(_)) => { now.insert(p.depth, p.clip_depth); }
+                swf::Tag::RemoveObject(r) => { now.remove(&r.depth); }
+                swf::Tag::ShowFrame => out.push(now.clone()),
+                _ => {}
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn a_frame_stacked_again_takes_the_depths_in_the_order_wanted_and_its_mask_masks_its_group() {
+        // a mask at depth 1 over pictures at 2 and 3, on two frames; 3 is wanted in the mask's group, 2 over it
+        let m = |x: f64| matrix_of(&[1.0, 0.0, 0.0, 1.0, x, 0.0]);
+        let place = |d: u16, x: f64| swf::Tag::PlaceObject(Box::new(plain_place(swf::PlaceObjectAction::Place(1), d, m(x), None)));
+        let inner = vec![place(1, 1.0), place(2, 2.0), place(3, 3.0), swf::Tag::ShowFrame, swf::Tag::ShowFrame];
+        let header = swf::Header {
+            compression: swf::Compression::None, version: 10,
+            stage_size: swf::Rectangle { x_min: swf::Twips::ZERO, x_max: swf::Twips::from_pixels(100.0), y_min: swf::Twips::ZERO, y_max: swf::Twips::from_pixels(100.0) },
+            frame_rate: swf::Fixed8::from_f32(30.0), num_frames: 1,
+        };
+        let mut package = Vec::new();
+        swf::write_swf(&header, &[swf::Tag::DefineSprite(swf::Sprite { id: 2, num_frames: 2, tags: inner }), swf::Tag::ShowFrame], &mut package).unwrap();
+        let slots = vec![Slot::Depth(1), Slot::Depth(3), Slot::Depth(2)];
+        let changes: Vec<Change> = (0..2).flat_map(|f| [Change::Order { clip: 2, frame: f, slots: slots.clone() }, Change::Clip { clip: 2, at: Slot::Depth(1), frame: f, to: Some(Slot::Depth(3)) }]).collect();
+        let out = write(&package, &changes).unwrap().0;
+        let want = BTreeMap::from([(1u16, m(1.0)), (2, m(3.0)), (3, m(2.0))]);
+        assert_eq!(shown(&out), vec![want.clone(), want]);
+        assert_eq!(masks(&out)[0], BTreeMap::from([(1u16, Some(2)), (2, None), (3, None)]));
+        // nothing wanted otherwise: the package as it was
+        let same = write(&package, &[Change::Order { clip: 2, frame: 0, slots: vec![Slot::Depth(1), Slot::Depth(2), Slot::Depth(3)] }]).unwrap().0;
+        assert_eq!((shown(&same), masks(&same)), (shown(&package), masks(&package)));
+    }
+
+    #[test]
+    fn frames_stacked_two_ways_take_their_depths_in_stretches() {
+        // pictures at 1, 2 and 3 on four frames, 3 masking 4 (nothing); 2 is wanted over 3 on the first two
+        // frames and under it again on the last two, a clip at 3 never moving
+        let m = |x: f64| matrix_of(&[1.0, 0.0, 0.0, 1.0, x, 0.0]);
+        let place = |d: u16, c: u16, x: f64| swf::Tag::PlaceObject(Box::new(plain_place(swf::PlaceObjectAction::Place(c), d, m(x), None)));
+        let clip = swf::Tag::DefineSprite(swf::Sprite { id: 7, num_frames: 1, tags: vec![swf::Tag::ShowFrame] });
+        let inner = vec![place(1, 1, 1.0), place(2, 1, 2.0), place(3, 7, 3.0), swf::Tag::ShowFrame, swf::Tag::ShowFrame, swf::Tag::ShowFrame, swf::Tag::ShowFrame];
+        let header = swf::Header {
+            compression: swf::Compression::None, version: 10,
+            stage_size: swf::Rectangle { x_min: swf::Twips::ZERO, x_max: swf::Twips::from_pixels(100.0), y_min: swf::Twips::ZERO, y_max: swf::Twips::from_pixels(100.0) },
+            frame_rate: swf::Fixed8::from_f32(30.0), num_frames: 1,
+        };
+        let mut package = Vec::new();
+        swf::write_swf(&header, &[swf::Tag::DefineSprite(swf::Sprite { id: 2, num_frames: 4, tags: inner }), clip, swf::Tag::ShowFrame], &mut package).unwrap();
+        let order = |f: u16, a: u16, b: u16| Change::Order { clip: 2, frame: f, slots: vec![Slot::Depth(a), Slot::Depth(b)] };
+        let changes = vec![order(0, 1, 2), order(0, 3, 2), order(1, 3, 2), order(2, 2, 3), order(3, 2, 3), order(3, 1, 2)];
+        let (out, notes) = write(&package, &changes).unwrap();
+        let swapped = BTreeMap::from([(1u16, m(1.0)), (2, m(3.0)), (3, m(2.0))]);
+        let was = BTreeMap::from([(1u16, m(1.0)), (2, m(2.0)), (3, m(3.0))]);
+        assert_eq!(shown(&out), vec![swapped.clone(), swapped, was.clone(), was]);
+        // (the clip moved back to 3 on frame 3, and so plays from its start there)
+        assert_eq!(notes, vec!["clip 2 frame 3: a clip inside it restacked, playing from its start".to_string()]);
+    }
+
+    #[test]
+    fn a_new_layer_made_a_mask_is_placed_under_what_it_masks() {
+        // the clip places depth 1 on every frame; a new layer goes under it and masks it
+        let m = |x: f64| matrix_of(&[1.0, 0.0, 0.0, 1.0, x, 0.0]);
+        let package = one_clip(m(5.0), m(9.0));
+        let changes: Vec<Change> = (0..4).flat_map(|f| [
+            Change::Add { clip: 2, chain: "n".into(), frame: f, shape: 1, name: String::new(), matrix: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0] },
+            Change::Order { clip: 2, frame: f, slots: vec![Slot::Chain("n".into()), Slot::Depth(1)] },
+            Change::Clip { clip: 2, at: Slot::Chain("n".into()), frame: f, to: Some(Slot::Depth(1)) },
+        ]).collect();
+        let out = write(&package, &changes).unwrap().0;
+        assert_eq!(masks(&out), vec![BTreeMap::from([(1u16, Some(2)), (2, None)]); 4]);
+        let was = shown(&package);
+        assert_eq!(shown(&out).iter().map(|f| f[&2]).collect::<Vec<_>>(), was.iter().map(|f| f[&1]).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn a_placement_made_a_mask_is_placed_again_masking_and_one_made_plain_masks_nothing() {
+        let m = |x: f64| matrix_of(&[1.0, 0.0, 0.0, 1.0, x, 0.0]);
+        let package = one_clip(m(5.0), m(9.0));
+        let clip = |frame, to: Option<u16>| Change::Clip { clip: 2, at: Slot::Depth(1), frame, to: to.map(Slot::Depth) };
+        let at = |to: Option<u16>| BTreeMap::from([(1u16, to)]);
+        // a mask from its first frame on, where it is placed; from the second on, where it is placed again
+        let made = write(&package, &(0..4).map(|f| clip(f, Some(4))).collect::<Vec<_>>()).unwrap().0;
+        assert_eq!(masks(&made), vec![at(Some(4)); 4]);
+        let later = write(&package, &(1..4).map(|f| clip(f, Some(4))).collect::<Vec<_>>()).unwrap().0;
+        assert_eq!(masks(&later), vec![at(None), at(Some(4)), at(Some(4)), at(Some(4))]);
+        // still where it was on every frame, and plain again from the third
+        assert_eq!(shown(&later), shown(&package));
+        // a mask on the first two frames only: the frames that want nothing of it have it as the package does
+        let first = write(&package, &[clip(0, Some(4)), clip(1, Some(4))]).unwrap().0;
+        assert_eq!(masks(&first), vec![at(Some(4)), at(Some(4)), at(None), at(None)]);
+        assert_eq!(shown(&first), shown(&package));
+        let plain = write(&made, &[clip(2, None), clip(3, None)]).unwrap().0;
+        assert_eq!(masks(&plain), vec![at(Some(4)), at(Some(4)), at(None), at(None)]);
+        assert_eq!(shown(&plain), shown(&package));
     }
 
     #[test]
