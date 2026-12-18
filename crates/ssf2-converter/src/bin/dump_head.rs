@@ -148,7 +148,7 @@ fn scan(dir: &str) {
         let out = std::env::temp_dir().join("peptide-head-scan");
         let composited = ssf2_converter::image_extractor::composite_head(&swf, id, &out, &name, true)
             .ok().flatten()
-            .map(|i| format!("{}x{}", i.width, i.height))
+            .map(|(i, _)| format!("{}x{}", i.width, i.height))
             .unwrap_or_else(|| "FAILED".into());
         println!("{name:<20} {thumb:<24} window {winsz:<9} -> {composited}   ({} placements {}/{}/{})",
             r.placements, r.shapes, r.bitmaps, r.sprites);
@@ -255,7 +255,7 @@ fn main() {
     }
     let char_name = std::path::Path::new(&path).file_stem().unwrap().to_string_lossy().to_string();
     match ssf2_converter::image_extractor::composite_head(&swf, id, std::path::Path::new(&out), &char_name, true) {
-        Ok(Some(img)) => println!("composited -> {} ({}x{})", img.png_path, img.width, img.height),
+        Ok(Some((img, _))) => println!("composited -> {} ({}x{})", img.png_path, img.width, img.height),
         Ok(None) => println!("not composited (nothing drawable in the clip)"),
         Err(e) => println!("compositing failed: {e}"),
     }

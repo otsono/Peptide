@@ -69,8 +69,8 @@ fn frames_stem(src: &Path, fallback: &str) -> String {
 type Frame = (PathBuf, Vec<u8>, Option<u32>);
 
 /// a GIF's frames as PNGs in a folder named after it inside `into` (`spark/spark_00.png`, ...): each the whole picture as it
-/// shows at that frame, and for each how many of the game's frames (60 a second) it is shown for
-fn gif_frames(src: &Path, into: &Path) -> Result<Vec<Frame>, String> {
+/// shows at that frame, and for each how many of the project's frames (`fps` a second) it is shown for
+fn gif_frames(src: &Path, into: &Path, fps: u32) -> Result<Vec<Frame>, String> {
     use image::AnimationDecoder;
     let stem = frames_stem(src, "gif");
     let folder = into.join(&stem);
@@ -85,7 +85,7 @@ fn gif_frames(src: &Path, into: &Path) -> Result<Vec<Frame>, String> {
         let ms = if den == 0 { 100.0 } else { num as f64 / den as f64 };
         // (a GIF frame with no delay is shown for a tenth of a second, as browsers show it)
         let ms = if ms <= 10.0 { 100.0 } else { ms };
-        let shown = ((ms * 60.0 / 1000.0).round() as u32).max(1);
+        let shown = ((ms * fps as f64 / 1000.0).round() as u32).max(1);
         out.push((folder.join(format!("{stem}_{:0width$}.png", i)), png_bytes(&f.into_buffer())?, Some(shown)));
     }
     Ok(out)
@@ -243,7 +243,7 @@ fn plan_op(dir: &Path, op: &Value, plan: &mut Plan) -> Result<(String, String), 
                 // a GIF is not a picture the editor can show: its frames come in as pictures of their own, in a folder named
                 // after it, each saying how many of the game's frames it is shown for. a sheet cut along a grid comes in the same way
                 let cut = match (ext.as_str(), grid) {
-                    ("gif", _) => Some(gif_frames(src, &into)?),
+                    ("gif", _) => Some(gif_frames(src, &into, crate::native_project::fps_of(dir))?),
                     ("png" | "jpg" | "jpeg", Some((cols, rows, frames))) => Some(grid_frames(src, &into, cols, rows, frames)?),
                     _ => None,
                 };

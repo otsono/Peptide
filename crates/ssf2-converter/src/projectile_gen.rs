@@ -587,7 +587,7 @@ fn generate_own_projectiles(
                     log::debug!("Projectile '{}': {} image frames", proj.name, pfi.frames.len());
                     if std::env::var("PEPTIDE_DUMP_EFFECTS").is_ok() {
                         for (i, ps) in pfi.parts.iter().enumerate() {
-                            eprintln!("[proj] {} frame {} parts={:?}", proj.name, i, ps.iter().map(|(n, m)| (n.clone(), (m.tx, m.ty, m.sx, m.sy))).collect::<Vec<_>>());
+                            eprintln!("[proj] {} frame {} parts={:?}", proj.name, i, ps.iter().map(|p| (p.sym.clone(), (p.mat.tx, p.mat.ty, p.mat.sx, p.mat.sy))).collect::<Vec<_>>());
                         }
                     }
                     (pfi.frames, pfi.matrices, pfi.image_guids, pfi.parts)
@@ -1259,7 +1259,7 @@ fn bounds_writes_to_the_script(code: &str) -> String {
 fn placed_by(mut pfi: crate::image_extractor::ProjectileFrameImages, stance: &crate::image_extractor::ImageLocalMatrix)
     -> crate::image_extractor::ProjectileFrameImages {
     for m in pfi.matrices.iter_mut().flatten() { *m = stance.compose(m); }
-    for frame in pfi.parts.iter_mut() { for (_, m) in frame.iter_mut() { *m = stance.compose(m); } }
+    for frame in pfi.parts.iter_mut() { for p in frame.iter_mut() { p.mat = stance.compose(&p.mat); } }
     pfi
 }
 
