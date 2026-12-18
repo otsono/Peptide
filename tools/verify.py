@@ -118,9 +118,9 @@ SAMPLE_CHARS = ["sandbag", "mario", "zelda", "link", "samus", "kirby", "pikachu"
 # bytes of art more than in files: a fighter's thousand small cels publish in a minute, a
 # stage's 1278 full-width frames (103MB) do not publish in ninety, and 1.6GB runs the publisher
 # out of memory. the count is a backstop: kirby, with a hat and a pose for every fighter he
-# copies and his colours, blends and filters drawn into his pictures, ships about 3100 small
-# ones (21MB).
-ASSET_BUDGET_IMAGES = 4000
+# copies, his colours, blends and filters drawn into his pictures and his nested clips played
+# frame by frame, ships about 4200 small ones (25MB).
+ASSET_BUDGET_IMAGES = 6000
 ASSET_BUDGET_BYTES = 250 * 1024 * 1024
 CONVERT_TIMEOUT_S = 2400
 
