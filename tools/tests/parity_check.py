@@ -96,18 +96,20 @@ def parse_hitbox_stats(path):
     # strip // comments so commented placeholders don't parse as active data
     txt = re.sub(r"//[^\n]*", "", txt)
     out = {}
-    # move blocks: `name: {  hitbox0: {...}, hitbox1: {...} }`
-    for mv in re.finditer(r"(\w+)\s*:\s*\{((?:[^{}]|\{[^{}]*\})*)\}", txt):
+    # move blocks: `name: {  hitbox0: { metadata: {...}, ... }, hitbox1: {...} }`
+    for mv in re.finditer(r"(\w+)\s*:\s*\{((?:[^{}]|\{(?:[^{}]|\{[^{}]*\})*\})*)\}", txt):
         name, body = mv.group(1), mv.group(2)
         if not re.search(r"hitbox\d+\s*:", body):
             continue
         boxes = []
-        for hb in re.finditer(r"hitbox(\d+)\s*:\s*\{([^}]*)\}", body):
+        for hb in re.finditer(r"hitbox(\d+)\s*:\s*\{((?:[^{}]|\{[^{}]*\})*)\}", body):
+            # (a box's own `metadata` block is what it carries beyond the engine's stats: not compared)
+            own = re.sub(r"\w+\s*:\s*\{[^{}]*\}\s*,?", "", hb.group(2))
             fields = {}
-            for f in re.finditer(r"(\w+)\s*:\s*(-?\d+(?:\.\d+)?)", hb.group(2)):
+            for f in re.finditer(r"(\w+)\s*:\s*(-?\d+(?:\.\d+)?)", own):
                 fields[f.group(1)] = float(f.group(2))
             # every field as written, numbers or not (an engine constant, like an autolink angle)
-            fields["__raw"] = {k.strip(): v.strip() for k, v in (p.split(":", 1) for p in hb.group(2).split(",") if ":" in p)}
+            fields["__raw"] = {k.strip(): v.strip() for k, v in (p.split(":", 1) for p in own.split(",") if ":" in p)}
             boxes.append(fields)
         out[name] = boxes
     return out, extras

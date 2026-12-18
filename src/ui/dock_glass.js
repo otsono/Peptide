@@ -207,7 +207,9 @@
       const trails=edTrails(now), mine=l.type==="COLLISION_BOX"&&l.kind?trails.find(x=>{ const k=trailBoxKey(l.kind); return k===x.live.front||k===x.live.back; }):null, custom=l.type==="COLLISION_BOX"&&l.kind&&l.kind.indexOf("CUSTOM")===0&&!trailKitWhyNot()&&!trailBoxesTaken(move.entity)[trailBoxKey(l.kind)];
       return [inner?null:{ title:l.name||l.type }, inner?null:{ label:"Properties", act:()=>edSelect({ kind:"layer", id:l.id }) },
         inner?null:mine?{ label:"Trail Settings", act:()=>edSelect({ kind:"trail", entry:mine.i }) }:(custom?{ label:"Make Trail Layer", act:()=>{ trailAdd(trailBoxKey(l.kind)); ED.open[TRAIL.entry]=true; ED.sel={ kind:"trail", entry:TRAIL.entry }; trailVars(); trailLanes(); histMark(); } }:null), { sep:1 },
-        { label:"Hidden", on:!!l.hidden, act:()=>edSet("layers", l.id, { hidden:!l.hidden }) }, { label:"Locked", on:!!l.locked, act:()=>edSet("layers", l.id, { locked:!l.locked }) }, { sep:1 },
+        { label:"Hidden", on:!!l.hidden, act:()=>edSet("layers", l.id, { hidden:!l.hidden }) }, { label:"Locked", on:!!l.locked, act:()=>edSet("layers", l.id, { locked:!l.locked }) },
+        l.type==="IMAGE"&&edCan("masks")?{ label:"Mask", on:edMaskOf(l)==="mask", act:()=>edMaskRole(l.id, edMaskOf(l)==="mask"?"":"mask") }:null,
+        l.type==="IMAGE"&&edCan("masks")?{ label:"Masked", on:!!edMaskOf(l)&&edMaskOf(l)!=="mask", off:!edMaskUnder(move, l), act:()=>edMaskRole(l.id, edMaskOf(l)&&edMaskOf(l)!=="mask"?"":"masked") }:null, { sep:1 },
         { label:"Rename", act:()=>{ edSelect({ kind:"layer", id:l.id }); const i=document.querySelector("#trail-vars input"); if(i){ i.focus(); i.select(); } } }, { label:"Select All Keyframes", act:()=>{ ED.keys={}; (l.keyframes||[]).forEach(k=>{ ED.keys[k.id]=1; }); ED.sel={ kind:"layer", id:l.id }; trailVars(); trailLanes(); } }, { label:"Duplicate Layer", act:()=>edLayerDuplicate(l.id) }, { label:"Copy Name", act:()=>ctxCopy(l.name||"") }, { sep:1 },
         { label:"New Layer…", act:()=>setTimeout(()=>edLayerMenu(e), 0) }, { label:"Delete Layer", danger:true, act:()=>edLayerDeleteAsk(l.id) }];
     };
@@ -258,7 +260,7 @@
       ED.sel={ kind:"layer", id:l.id }; if(k&&!(ED.keys&&ED.keys[k.id])){ ED.keys={}; ED.keys[k.id]=1; } else if(!k) ED.keys={};
       trailSeek(f+1); trailVars(); trailLanes();
       return frameItems(l, f); } }
-    if(t.closest("#trail-lanes")&&move) return [{ label:"New Layer…", act:()=>setTimeout(()=>edLayerMenu(e), 0) }, d.controller?{ label:"New Trail Layer", off:!!trailKitWhyNot(), act:()=>trailLayerAdd() }:null, { sep:1 }, { label:TRAIL.playing?"Pause":"Play", act:()=>trailPlay() }];
+    if(t.closest("#trail-lanes")&&move&&!TRAIL.over) return [{ label:"New Layer…", act:()=>setTimeout(()=>edLayerMenu(e), 0) }, d.controller?{ label:"New Trail Layer", off:!!trailKitWhyNot(), act:()=>trailLayerAdd() }:null, { sep:1 }, { label:TRAIL.playing?"Pause":"Play", act:()=>trailPlay() }];
     if(t.id==="trail-stage"&&move){
       const hit=edStageHit(e), items=[], f0=Math.min(TRAIL.frame, move.total||1)-1, l=hit&&hit.layer;
       if(l){ const lk=l.type==="COLLISION_BOX"&&l.kind?edTrails(now).find(x=>{ const k=trailBoxKey(l.kind); return k===x.live.front||k===x.live.back; }):null;
@@ -307,7 +309,7 @@
   // it, the boxes of the frames before (fading) and the path of their middles.
   const TRAIL = { data:null, entry:0, grid:true, run:true, zoom:0, imgs:{}, back:6, sims:{}, vx:0, vy:0, edits:{}, code:"", saving:null, range:null,
     tree:{ "library":true, "library/entities":true }, entityOpen:null, home:null, docs:{}, fileSel:null,
-    frame:1, playing:false, loop:true, onionRange:2, rate:60, boxes:true, tiles:false, most:1, hidden:{}, anim:null, also:[], find:"", bounds:null, wide:null };
+    frame:1, playing:false, loop:true, onionRange:2, rate:60, fps:60, boxes:true, tiles:false, most:1, hidden:{}, anim:null, also:[], find:"", bounds:null, wide:null };
   // the pictures' own colours, from the page's: the ground a tile is on, its labels, quieter labels, a heading
   let TRAIL_PAPER="#181817", TRAIL_INK="rgba(242,240,232,.92)", TRAIL_MUTED="rgba(242,240,232,.58)";
   const TC={ ink:"242,240,232", red:"#FF6961" };      // the canvases' colours, read from the theme's tokens (tcRead runs again when the theme changes)
@@ -349,10 +351,14 @@
     if(!keep||how.saved){ } else Object.keys(TRAIL.edits).forEach(k=>{ if(k.indexOf("entry:")===0&&+k.slice(6)>=n) delete TRAIL.edits[k]; });
     if(!keep){ TRAIL.code=""; ghAsk("opened", null, data.path); } TRAIL.saving=null;
     TRAIL.liveGame=data.native==="ssf2"?"ssf2":"fm";      // (Live plays the game the project is native to)
+    // (and the editor plays at the project's own rate: an SSF2 project's is its package's)
+    { const fps=+data.fps||60; if(TRAIL.fps!==fps){ TRAIL.fps=TRAIL.rate=fps; const r=$("trail-rate"); if(r) r.textContent=TRAIL.rate+" fps"; } }
     { const k=$("ed-kind"); if(k){ k.textContent=data.native==="ssf2"?"SSF2":"Fraymakers"; k.className="ed-kind "+TRAIL.liveGame; } }
     TRAIL.home=trailHomeOf(data); recentAdd(data.path); tintFrom(data.path); setTimeout(()=>{ homeDraw(); trailEmptyDraw(); appTitle(); dropWantNow(); }, 0); if(!keep){ TRAIL.entityOpen=null; TRAIL.fileSel=null; TRAIL.docs={}; ED.statAsked={}; } if(data.projectFile&&data.projectText!=null) TRAIL.docs[data.projectFile]=data.projectText; if(data.manifestText!=null) TRAIL.docs["library/manifest.json"]=data.manifestText; TRAIL.docs["peptide.json"]=data.peptideText!=null?data.peptideText:"{}";
     if(keep) TRAIL.also.forEach(a=>{ const p=a.split("::"); if(p.length===2&&p[0]===TRAIL.home&&!data.moves[p[1]]&&data.moves[a]) data.moves[p[1]]=data.moves[a]; });
-    if(!keep){ TRAIL.anim=null; TRAIL.also=[]; TRAIL.seq=[]; TRAIL.frame=1; } else if(TRAIL.anim&&!data.moves[TRAIL.anim]) TRAIL.anim=null;
+    // (an animation the read left out, asked for before that animation was opened, stays open and is read again; one the project no longer has is closed)
+    if(!keep){ TRAIL.anim=null; TRAIL.also=[]; TRAIL.seq=[]; TRAIL.frame=1; } else if(TRAIL.anim&&!data.moves[TRAIL.anim]){ const p=TRAIL.anim.split("::"), stem=p.length>1?p[0]:TRAIL.home, name=p.length>1?p.slice(1).join("::"):TRAIL.anim, ent=(data.entities||[]).find(e=>e.file===stem);
+      if(ent&&(ent.animations||[]).indexOf(name)>=0) animAsk(data, stem, name); else TRAIL.anim=null; }
     TRAIL.data=data; TRAIL.imgs={}; TRAIL.sims={}; TRAIL.js={}; TRAIL.tints=null; edShapesTake(shapes0);
     trailSegs();
     pending0.forEach(a=>{ if(data.moves[a.move]) trailPutAdded(a.text); });
@@ -362,8 +368,10 @@
     trailFillPickers();
     const done=()=>{ trailStatus(""); if(how&&how.saved) recClear(data.path);
       if(how&&how.exported) toast(how.exported, "ok"); else if(how&&how.saved) toast("Saved", "ok");
-      // (a project just opened shows its entity's first animation)
-      if(!keep){ const ent=(data.entities||[]).find(e=>e.file===TRAIL.home), first=ent&&(ent.animations||[])[0]; if(first){ edOpenAnim(TRAIL.home, first); trailFillPickers(); } }
+      // (a project just opened shows its entity's timeline, at the first animation)
+      if(!keep){ const ent=(data.entities||[]).find(e=>e.file===TRAIL.home), first=ent&&(ent.animations||[])[0]; if(first){ overEnter(TRAIL.home, first)||edOpenAnim(TRAIL.home, first); trailFillPickers(); } }
+      // (a project read again keeps its entity's timeline where it was, reading that animation again when the read left it out)
+      else if(TRAIL.over) overSeek(TRAIL.over.at);
       trailCodeFill(); trailDraw();
       if(!keep) histStart(); else if(how&&how.saved){ if(!histRebase(saved0)) histStart(); } else histMark();
       if(!keep){ const now=trailNow(); if(!now||!now.name) edOpenLast(TRAIL.home); else { TRAIL.originWant=true; TRAIL.panX=TRAIL.panY=0; zoomSet("stage", 100); } }
@@ -930,17 +938,16 @@
     go(e); dial.onpointermove=go;
     dial.onpointerup=dial.onpointercancel=()=>{ dial.onpointermove=null; if(moved){ trailSaveShow(); peerSoon(); trailVars(); if(TRAIL.codeOn) trailCodeFill(); } };
   });
-  function phNudgeHtml(sym){ const id=trailEsc(sym).replace(/"/g, "&quot;"), arrow=(d, p, t)=>"<button type='button' class='tv-ic' data-d='"+d+"' title='"+t+"'><svg viewBox='0 0 24 24' aria-hidden='true'><path d='"+p+"'/></svg></button>";
-    return "<div class='ph-nudge' data-sym=\""+id+"\"><div class='ph-pad' title='Fine Nudge'></div><div class='ph-arrows'><i></i>"+arrow("0,-1", "M6 15l6-6 6 6", "Up a pixel")+"<i></i>"
+  function phNudgeHtml(kid){ const id=trailEsc(kid).replace(/"/g, "&quot;"), arrow=(d, p, t)=>"<button type='button' class='tv-ic' data-d='"+d+"' title='"+t+"'><svg viewBox='0 0 24 24' aria-hidden='true'><path d='"+p+"'/></svg></button>";
+    return "<div class='ph-nudge' data-key=\""+id+"\"><div class='ph-pad' title='Fine Nudge'></div><div class='ph-arrows'><i></i>"+arrow("0,-1", "M6 15l6-6 6 6", "Up a pixel")+"<i></i>"
       +arrow("-1,0", "M15 6l-6 6 6 6", "Left a pixel")+"<i class='px'>1px</i>"+arrow("1,0", "M9 6l6 6-6 6", "Right a pixel")+"<i></i>"+arrow("0,1", "M6 9l6 6 6-6", "Down a pixel")+"<i></i></div></div>"; }
-  function phSym(id){ const now=trailNow(), hit=now&&now.move&&edFind(now.move, "symbols", id); return hit&&hit[0]||null; }
-  document.addEventListener("click", e=>{ const b=e.target.closest&&e.target.closest(".ph-nudge [data-d]"); if(!b) return; const id=b.closest(".ph-nudge").dataset.sym, s=phSym(id); if(!s) return;
-    const d=b.dataset.d.split(",").map(Number); edSet("symbols", id, { x:Math.round(((s.x||0)+d[0])*100)/100, y:Math.round(((s.y||0)+d[1])*100)/100 }); });
+  document.addEventListener("click", e=>{ const b=e.target.closest&&e.target.closest(".ph-nudge [data-d]"); if(!b) return; const s=edKeySym(b.closest(".ph-nudge").dataset.key); if(!s) return;
+    const d=b.dataset.d.split(",").map(Number); edSet("symbols", s, { x:Math.round(((s.x||0)+d[0])*100)/100, y:Math.round(((s.y||0)+d[1])*100)/100 }); });
   document.addEventListener("pointerdown", e=>{
-    const pad=e.target.closest&&e.target.closest(".ph-pad"); if(!pad||e.button) return; e.preventDefault(); const id=pad.closest(".ph-nudge").dataset.sym, s=phSym(id), g=TRAIL.geo; if(!s||!g) return;
+    const pad=e.target.closest&&e.target.closest(".ph-pad"); if(!pad||e.button) return; e.preventDefault(); const s=edKeySym(pad.closest(".ph-nudge").dataset.key), g=TRAIL.geo; if(!s||!g) return;
     const x0=e.clientX, y0=e.clientY, was=[s.x||0, s.y||0]; let moved=false, at=was.join(); try{ pad.setPointerCapture(e.pointerId); }catch(x){} pad.classList.add("on");
     pad.onpointermove=ev=>{ const x=Math.round(was[0]+(ev.clientX-x0)/4/g.Z), y=Math.round(was[1]+(ev.clientY-y0)/4/g.Z), k=x+","+y; if(k===at) return; at=k; moved=true;
-      if(navigator.vibrate) navigator.vibrate(3); edSet("symbols", id, { x:x, y:y }, true); };
+      if(navigator.vibrate) navigator.vibrate(3); edSet("symbols", s, { x:x, y:y }, true); };
     pad.onpointerup=pad.onpointercancel=()=>{ pad.onpointermove=null; pad.classList.remove("on"); if(moved){ TRAIL.sims={}; trailDraw(); } };
   });
   // a number in the inspector dragged sideways: its step at a time, and the stage keeps up. a tap alone does nothing, two

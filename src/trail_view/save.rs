@@ -71,6 +71,7 @@ pub(super) fn settable(list: &str, key: &str, value: &Value) -> bool {
     match (list, key) {
         ("layers", "hidden" | "locked") => value.is_boolean(),
         ("layers", "name") => value.is_string(),
+        ("layers", "pluginMetadata") => value.is_object(),
         ("keyframes", "length") => value.as_u64().is_some_and(|n| n >= 1),
         ("keyframes", "code" | "name") => value.is_string(),
         ("keyframes", "tweened") => value.is_boolean(),
@@ -308,6 +309,9 @@ pub(super) fn sync_shape(text: &mut String, shape: &Value) -> Result<(), String>
                 let mut made = like.clone().find(of_kind).or_else(|| like.clone().next()).cloned()
                     .unwrap_or_else(|| json!({ "hidden": false, "locked": false, "pluginMetadata": {}, "type": ty }));
                 made["$id"] = json!(lid); made["name"] = l["name"].clone(); made["hidden"] = json!(l["hidden"].as_bool().unwrap_or(false)); made["locked"] = json!(l["locked"].as_bool().unwrap_or(false));
+                // (what Peptide keeps on a layer is the new layer's own, not the one it is modelled on)
+                if let Some(m) = made["pluginMetadata"].as_object_mut() { m.remove(ssf2_converter::image_map::META); }
+                if let (Some(mine), Some(m)) = (l["pluginMetadata"].get(ssf2_converter::image_map::META).filter(|v| v.is_object()), made["pluginMetadata"].as_object_mut()) { m.insert(ssf2_converter::image_map::META.into(), mine.clone()); }
                 made["keyframes"] = json!(key_ids);
                 // (a frame script layer is in the language the page says, else the one it was written as)
                 if let Some(lang) = l["language"].as_str() { made["language"] = json!(lang); }
