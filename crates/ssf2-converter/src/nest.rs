@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 
 use crate::abc_parser::AbcFile;
-use crate::image_extractor::ImageLocalMatrix;
+use crate::image_extractor::{ImageLocalMatrix, Level};
 use crate::swf_timeline::{self, Placed, Tint};
 
 /// Where a goto sends a playhead.
@@ -96,12 +96,16 @@ pub enum Kind {
 }
 
 /// A picture a nested clip draws: the placed id, its name, where it lands (through every clip
-/// above it, alpha included) and its colour through those clips.
+/// above it, alpha included), its colour through those clips, each placement it goes through to
+/// get there (outermost first; the last is a mask where it masks) and the mask it is drawn
+/// through: the mask's id, its picture and where it lands.
 pub struct Leaf {
     pub id: u16,
     pub name: String,
     pub matrix: ImageLocalMatrix,
     pub tint: Tint,
+    pub path: Vec<Level>,
+    pub mask: Option<Box<(u16, String, ImageLocalMatrix)>>,
 }
 
 /// A placed clip as it runs.
@@ -117,6 +121,8 @@ pub struct Inst {
 }
 
 impl Inst {
+    /// the clip it is
+    pub fn id(&self) -> u16 { self.id }
     /// the frame it is on
     pub fn pos(&self) -> usize { self.pos }
     /// drawn (no call of its own or its parent's has hidden or removed it)
@@ -363,7 +369,7 @@ impl<'a> Clips<'a> {
     pub fn leaves(&self, id: u16, age: usize, at: &ImageLocalMatrix, tint: &Tint,
                   kind: &dyn Fn(&Placed) -> Kind, out: &mut Vec<Leaf>) {
         let i = self.state(id, age, false);
-        self.emit(&i, at, tint, kind, 0, out)
+        self.emit(&i, at, tint, kind, 0, &[], None, out)
     }
 
     /// The pictures the clip at `depth` of animation `anim` draws on the animation's frame
@@ -372,23 +378,40 @@ impl<'a> Clips<'a> {
     pub fn kid_leaves(&self, anim: u16, frame: usize, depth: u16, at: &ImageLocalMatrix, tint: &Tint,
                       kind: &dyn Fn(&Placed) -> Kind, out: &mut Vec<Leaf>) {
         let i = self.state(anim, frame, true);
-        if let Some((_, _, kid)) = i.kids.get(&depth) { self.emit(kid, at, tint, kind, 1, out) }
+        if let Some((_, _, kid)) = i.kids.get(&depth) { self.emit(kid, at, tint, kind, 1, &[], None, out) }
     }
 
+    /// (a mask that is a picture is drawn as a leaf of its own, its path's last placement saying
+    /// what it masks; every other leaf names the mask over it, in its own clip or the nearest
+    /// clip above it that has one)
     #[allow(clippy::too_many_arguments)]
-    fn emit(&self, i: &Inst, at: &ImageLocalMatrix, tint: &Tint, kind: &dyn Fn(&Placed) -> Kind, nest: u32, out: &mut Vec<Leaf>) {
+    fn emit(&self, i: &Inst, at: &ImageLocalMatrix, tint: &Tint, kind: &dyn Fn(&Placed) -> Kind, nest: u32,
+            path: &[Level], outer: Option<&(u16, String, ImageLocalMatrix)>, out: &mut Vec<Leaf>) {
         if nest > MAX_NEST || !i.shown { return }
         let Some(tl) = self.frames_of(i.id) else { return };
-        for p in &tl[i.pos.min(tl.len() - 1)] {
-            if !p.visible || p.clip_depth.is_some()
-                || p.name.as_deref().is_some_and(|n| crate::sprite_parser::BoxType::from_instance_name(n).is_some()) { continue }
-            let mut m = at.compose(&ImageLocalMatrix::from_abcd(p.matrix.a, p.matrix.b, p.matrix.c, p.matrix.d, p.matrix.tx, p.matrix.ty));
+        let frame = &tl[i.pos.min(tl.len() - 1)];
+        let local = |p: &Placed| ImageLocalMatrix::from_abcd(p.matrix.a, p.matrix.b, p.matrix.c, p.matrix.d, p.matrix.tx, p.matrix.ty);
+        for p in frame {
+            if !p.visible || p.name.as_deref().is_some_and(|n| crate::sprite_parser::BoxType::from_instance_name(n).is_some()) { continue }
+            let own = local(p);
+            let mut m = at.compose(&own);
             m.alpha = at.alpha * p.alpha;
             let t = p.tint.unwrap_or(Tint::ID).under(tint);
+            let here: Vec<Level> = path.iter().copied().chain(std::iter::once(Level {
+                clip: i.id, frame: i.pos as u16, depth: p.depth, matrix: [own.a, own.b, own.c, own.d, own.tx, own.ty], clips: p.clip_depth,
+            })).collect();
+            let mask = if p.clip_depth.is_some() { None } else {
+                frame.iter().find(|q| q.clip_depth.is_some_and(|to| q.depth < p.depth && p.depth <= to))
+                    .and_then(|q| match kind(q) { Kind::Art(n) => Some(Box::new((q.char_id, n, at.compose(&local(q))))), _ => None })
+                    .or_else(|| outer.map(|o| Box::new(o.clone())))
+            };
             match kind(p) {
                 Kind::Skip => {}
-                Kind::Art(name) => out.push(Leaf { id: p.char_id, name, matrix: m, tint: t }),
-                Kind::Clip => if let Some((_, _, kid)) = i.kids.get(&p.depth) { self.emit(kid, &m, &t, kind, nest + 1, out) },
+                Kind::Art(name) => out.push(Leaf { id: p.char_id, name, matrix: m, tint: t, path: here, mask }),
+                Kind::Clip if p.clip_depth.is_none() => if let Some((_, _, kid)) = i.kids.get(&p.depth) {
+                    self.emit(kid, &m, &t, kind, nest + 1, &here, mask.as_deref(), out)
+                },
+                Kind::Clip => {}
             }
         }
     }

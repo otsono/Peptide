@@ -2630,6 +2630,10 @@ are catalogued in the two new sections above; the items here are the main conver
     measured against a stand-in game; what the screen adds after that is unmeasured. on
     windows and linux the game's own window is taken into Peptide's instead, and captured while
     the page lies over it: the linux half builds and type-checks and has never been run.
+    known issue (windows): the game's window can lie over the editor's controls, the timeline's
+    hide and lock among them, and takes their clicks. the way out is the macOS shape: the game's
+    frames captured on the graphics card and drawn under a see-through page, its keys sent from
+    the page.
   - `fix-engine-slowdowns` (built in, ssf2) runs in a match and changes nothing a match
     computes: four costumed marios on battlefield, one frame-locked input timeline (walks,
     jumps onto the platforms, landings, three attacks), and the driven fighter's per-frame
@@ -3030,12 +3034,35 @@ a project native to SSF2 exports as its own package with its stats written in (D
 export"), and SSF2 Live plays that package. what is still missing:
 
 - art and animation edits are written where the package has a placement for them (DEVELOPMENT
-  "SSF2 animation pictures"). a frame drawn by a clip inside the animation (mario's intro flip), a
-  picture the import merged from several pieces (mario's dizzy ring), one held over from an earlier
-  frame, or one two animations share and set differently is reported, not written, each with its
-  own reason. menu
-  art, charge loops the converter builds, KO effects and projectile entities have no placement of
-  their own, so their picture edits are reported too.
+  "SSF2 animation pictures"), a piece of a clip the animation places included: it is written into
+  that clip, so it changes wherever the clip is placed (the export says so; ness's up smash).
+  projectiles and effects are written the same way, and so is a picture the import redrew (a skew:
+  written into the placement it was drawn from). menu art is the head clip's own pieces in every
+  slot, so an edit in one slot is written into the head clip and shows in all of them. a frame
+  held past its clip's last frame is written onto that frame, the clip lengthened to it. two
+  animations showing one clip frame through different placements of the clip around it, edited
+  two ways, give the second placement a copy of that clip (kirby's copied falcon punch, ground and
+  air). reported, not written, since the package has one frame for both: one clip frame two
+  animations show through one placement (mario's ground and air down special share a placement
+  that plays on across the switch), two menu slots edited two ways, and, in a project whose tag
+  has no `fps` (imported at 60 a second), the two editor frames of one package frame edited two
+  ways. every picture frame of the
+  twelve-fighter sample, menus included, has a placement to write to (mario's 3548, captain
+  falcon's 9130, ness's 7450, kirby's 19814).
+- masks and stacking: mask groups, layer order and new mask layers are written, a mask inside a
+  clip the animation places into that clip. a clip's frames are restacked in stretches that stack
+  alike; where one stretch hands over to the next, a clip placed inside it is placed again and
+  plays from its start (the export says so). reported, not written: one clip frame two animations
+  stack different ways, and a mask over a clip's placement that a layer outside its group draws
+  from too. projectiles and effects keep their masks as layers too (ness's magnet effect, captain
+  falcon's specials): a clip placed twice on one frame masks inside each placement apart, and an
+  edit to one placement's group changes the clip, so the other placement takes it too (the export
+  says so).
+- a picture the import drew from several pieces is written moved, turned, scaled, taken off or
+  redrawn (the first piece shows the new picture, the rest go) through the placements it is drawn
+  from: the animation's own where the picture holds all a placement draws, else the pieces' inside
+  the clip it places, each piece by its own (a picture drawn from the animation's placement and
+  from pieces inside a clip it places moves each in its own clip: kirby's copied falcon punch).
 - box edits with no place in the package are reported, not written: a box frame past the end of the
   clip it shows, a box layer on an animation with no box of the package, one the converter added
   for Fraymakers (the item box's custom boxes) edited (DEVELOPMENT "SSF2 boxes").

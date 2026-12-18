@@ -823,7 +823,7 @@
   function shArt(hit){
     const d=TRAIL.data, a=hit.art; if(!a||!a.content) return null; const e=(d.entities||[]).find(x=>x.id===a.content); if(!e||!(e.animations||[]).length) return null;
     const anim=a.anim&&e.animations.indexOf(a.anim)>=0?a.anim:e.animations[0], m=stageMove(e.file, anim); if(m){ m.artScale=hit.h.id==="proj"?shScaleOf(e):1; return m; }
-    const k=e.file+"::"+anim; if(TRAIL.also.indexOf(k)<0&&TRAIL.animAsked!==d.path+"|"+k){ TRAIL.animAsked=d.path+"|"+k; ipcSend("@@trail:anim:"+JSON.stringify({ project:d.path, key:k, have:picHave() })); } return null;
+    if(TRAIL.also.indexOf(e.file+"::"+anim)<0) animAsk(d, e.file, anim); return null;
   }
   function shStageDraw(ctx, move, f, Z, ox, oy){
     const m=shStageMarks(move, f); if(!m) return;
