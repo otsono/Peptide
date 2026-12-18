@@ -485,6 +485,12 @@ the home screen's corner. playing the project:
   that read differently (`as3c::changed_members`), so an untouched class leaves the package as it
   came. `crates/as3c/tests/transplant_packages.rs` puts a change into every fighter and stage package of the
   installed game and runs it there. this runs before the plugins, so they start from the code as edited.
+- **SSF2 frame rate** -- a project native to SSF2 is one editor frame to each package frame: the
+  conversion's keyframes (two to a source frame) are halved on import (`native_frames::at_package_rate`,
+  a keyframe that would come to nothing taking a frame from the one before) and the tag says
+  `"fps": 30` (`PACKAGE_FPS`), which the editor plays at (`fps_of`, `TRAIL.fps`), as do the project's
+  home screen card and a GIF's frames when one is imported. a tag without `fps` is 60 a second, each
+  package frame two editor frames.
 - **SSF2 frame scripts** -- each animation of a project native to SSF2 shows a clip of its package,
   and its frame script layer holds that clip's own frame code, in ActionScript (the layer's
   `language` is `as3`). the import records which clip and which of its frames each animation frame
@@ -553,11 +559,51 @@ the home screen's corner. playing the project:
   - a frame showing a different picture: the placement swapped to the shape that paints it
   - a picture taken off a frame, or put on one that had none, and a new image layer: the placement
     taken off, or placed
-  a frame the package draws from a clip inside the animation, a picture the import merged from
-  several pieces (`flatten`), a frame held over from an earlier one, or one shared with another
-  animation set differently, is reported with its reason, not written (the import marks each
-  frame's `Drawn`; menu art, effects and projectiles the converter lays out itself have no
-  placement of their own).
+  a piece of a clip the animation places is its innermost placement there (the import records the
+  placements it goes through, `FrameImageEntry::nest`, and `placement()` gives the innermost), so
+  its edit is written into that clip and shows wherever the clip is placed. a picture the import
+  merged from several pieces (`flatten`) keeps the placements it is drawn from (`parts`): each
+  piece's own placement unless another picture on the frame shows it, else the one inside the
+  clip, each with its own picture-to-clip affine (`LayerRead.piece_at` where they differ), and an
+  edit moves or swaps them all alike. a picture the import redrew to bake a skew keeps the
+  placement it was drawn from (`FrameImageEntry::baked`), its fill carrying the skew, so an edit is
+  written there. projectiles and effects record each part's chain of placements
+  (`image_extractor::Part::path`) and are written the same way, and so is the menu: kept in SSF2,
+  each slot shows the head clip's own parts (`MenuImageInfo::pieces`, placed where the portrait
+  sat, `DiscoveredHead::placed`). a frame held past its clip's last frame keeps its placement
+  with its own frame number (`Drawn::Held`) and is written onto that frame, the clip lengthened to
+  reach it (`box_map::write` pads the missing frames). an editor frame inside one package frame
+  (`Kept::step`, in a project played at 60 a second) is written only when edited.
+  frames showing one frame of the package's clip have to agree, a frame left as imported giving
+  way to one that was edited. two that disagree through different placements of the clip that
+  places it (`LayerRead.via`, the placement of the clip holding the frame's) give the later one a
+  copy: `plan` plans again with that placement's frames on a copy of the clip (`Change::Copy`,
+  `Change::Point`, a free id handed out as it is written). two that disagree through one
+  placement are reported, not written: the package draws both from it.
+- the editor writes an edit to a keyframe's own symbol: a symbol other keyframes show too (the
+  converter writes a placement shown twice once, `entity_compact`) is copied under a new id first
+  (`edOwnSym`, from the counts `symbolUses` loads), so editing one move's frame leaves the other's.
+- **masks** -- a placement that masks the depths over it. Fraymakers has none, so a conversion
+  draws each mask into the pictures it covers (`flatten`: the piece is cut to the mask's alpha).
+  a project kept in SSF2 keeps a mask as an image layer of its own, one inside a clip the animation
+  places too (it masks that clip's depths in the same placement),
+  marked in the layer's `pluginMetadata` (`com.peptide.PeptideMetadata`: `mask: true`, and
+  `maskedBy: <layer id>` on each layer it masks); the import never merges across a mask. the
+  editor shows a mask as a group: the layers it masks sit right over it, folded under its row in
+  the timeline; a layer dropped among them joins the group and one dragged out leaves it
+  (`edMaskTidy`). it draws a masked layer cut to its mask's picture on that frame and the mask
+  itself only while selected (`edCan("masks")`, from `src/publish_features.jsonc`). `image_map`
+  records where each layer frame stands in its clip (`Stack`); publishing stacks each clip frame
+  as the layers are stacked (`Change::Order`: the clip's depths handed out again in that order,
+  where they differ, per stretch of frames that stack alike) and sets each mask placement's range to its group (`Change::Clip`), placing
+  it again where the range changes and back to the package's own on frames that ask nothing of it.
+  a nested layer stands among the animation's clip's placements where its clip is placed, and is
+  a mask or masked among its own clip's, and a clip placed twice on a frame is stacked and masked
+  inside each placement apart. a projectile's or effect's parts are laid on layers bottom first: in
+  a conversion the k-th part of each frame on layer k, its masks cut into its pictures
+  (`cut_masks`, after the clips it holds are drawn in, each cut saved beside its picture); in a
+  project kept in SSF2 one layer per chain of placements, its masks kept as layers
+  (`entity_gen::part_lanes`).
 - **SSF2 Live on a project's package** -- the session is started with the package in the slot the
   game's inventory names for that fighter, in the game's own container (`ssf2::live_swap`). a
   fighter the game has no slot for is listed instead in a copy of the game's mappings package (the
@@ -768,12 +814,16 @@ the home screen's corner. playing the project:
   or deleted moves or takes out its line. one inside a condition shows faint and stays put. files dropped from the
   desktop come through wry's drag-and-drop handler (`onFilesDropped`). an entity opens
   as its animations in the Animations tab (the fighter's own with their trails counted, and
-  first); a script opens in the code editor, to change and save. a picture or a sound takes the
+  first) and on its timeline: every animation end to end on one lane, a block each (`overEnter`,
+  `overLanes`, lengths from the listing's `lengths`). the stage shows the animation under the
+  playhead at its frame and the list lights it, so scrubbing or playing runs through them all; a
+  click in the list goes to that one, and a double click on its name or its block opens it to
+  edit (`overOpen`). nothing is edited on the entity's timeline. a script opens in the code editor, to change and save. a picture or a sound takes the
   stage (`fileOpen`, `fileStage`): a picture pixel for pixel on a checkerboard at a whole-number
   zoom, a sound as its shape with a seconds ruler, seeked by a click or drag and played from a glass
   tray (Space plays). the app decodes a sound for its shape and length (`sound_json`) and sends an
   `.ogg` as WAV too, since WebKit may not play Ogg. the timeline shows the open file: a sound as one
-  lane its length in game frames (60 a second) with its shape in it, the playhead following it as it
+  lane its length in the project's frames (`TRAIL.fps`) with its shape in it, the playhead following it as it
   plays and seeking it when moved (`fileLanes`, `fileWave`, which draws only the part in view); a
   picture as one frame. opening an entity or an animation goes back. a script that is one object
   (a stats file, a trail's entry) has a Fields / Script switch: as fields it lists only what
@@ -1898,7 +1948,8 @@ is used by `entity_gen` (character hitboxes), `haxe_gen`
 
 SSF2 plays at 30 fps; Fraymakers at 60 fps. to preserve playback speed,
 every frame-count value must be doubled. the converter does this in **two
-unified places**:
+unified places** (a project kept in SSF2 halves its timelines back on import:
+see **SSF2 frame rate** in §3):
 
 1. **Timeline lengths** -- `entity_gen::double_keyframe_lengths` doubles the
    `length` field of every keyframe (LABEL, FRAME_SCRIPT, COLLISION_BODY,

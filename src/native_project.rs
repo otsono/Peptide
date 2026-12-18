@@ -74,6 +74,12 @@ pub fn native_of(project_dir: &Path) -> Native {
     ProjectTag::load(project_dir).native()
 }
 
+/// how many frames a second the project in this folder plays at in the editor (`peptide.json`'s
+/// `fps`, else Fraymakers' 60)
+pub fn fps_of(project_dir: &Path) -> u32 {
+    ProjectTag::load(project_dir).0["fps"].as_u64().map_or(60, |n| n as u32)
+}
+
 /// the fighter and stage the project in this folder is tested with (`peptide.json`'s `test`), where it sets them
 pub fn test_setup(project_dir: &Path) -> (Option<String>, Option<String>) {
     ProjectTag::load(project_dir).test()
@@ -164,6 +170,11 @@ pub fn frame_scripts_ensure(project_dir: &Path) -> Result<()> {
     t["frameScripts"] = serde_json::to_value(shown)?;
     t.save(project_dir)
 }
+
+/// how many frames a second a project native to SSF2 plays in the editor: the package's own rate,
+/// one editor frame to each of its frames. a project imported before it was laid out so has no
+/// `fps` in its tag, and plays at Fraymakers' 60, two editor frames to a package frame
+pub const PACKAGE_FPS: u32 = 30;
 
 /// where a project native to SSF2 keeps its import's boxes (`box_map::Kept`), within `source/`
 const BOXES: &str = "boxes.json";
@@ -753,6 +764,18 @@ fn import_into(mut opts: ConvertOptions, replace: Option<bool>) -> Result<Conver
                 classes += 1;
             }
         }
+        // (its animations a frame to each of the package's, as the package plays them)
+        let mut shown = shown;
+        crate::native_frames::at_package_rate(&made, &mut shown, ssf2_converter::entity_gen::FRAME_RATIO)?;
+        // (a stage's view is kept as it is now, so export reads it as unedited)
+        let mut stage_view = stage_view;
+        if let Some(list) = stage_view.as_mut().and_then(|v| v["entities"].as_object_mut()) {
+            for (path, digest) in list.iter_mut() {
+                let file = made.join(path);
+                *digest = json!(digest_of(&file));
+                std::fs::copy(&file, made.join("source/view").join(path.trim_start_matches("library/")))?;
+            }
+        }
         // the frame code of the clips the animations show, on their frames, in the package's own language
         let shown = crate::native_frames::put(&made, &shown, &swf_bytes)?;
         crate::native_frames::keep_frame_code(&made, &shown)?;
@@ -776,7 +799,7 @@ fn import_into(mut opts: ConvertOptions, replace: Option<bool>) -> Result<Conver
         let file = input.file_name().ok_or_else(|| anyhow!("the input has no file name"))?;
         std::fs::write(kept.join(file), &raw)?;
         let mut said = json!({
-            "native": Native::Ssf2.name(), "source": format!("source/{}", file.to_string_lossy()), "from": std::fs::canonicalize(&input).unwrap_or(input.clone()).display().to_string(), "classes": classes, "frameScripts": shown });
+            "native": Native::Ssf2.name(), "source": format!("source/{}", file.to_string_lossy()), "from": std::fs::canonicalize(&input).unwrap_or(input.clone()).display().to_string(), "classes": classes, "frameScripts": shown, "fps": PACKAGE_FPS });
         // (and the files picked for what it borrows, which its conversion to Fraymakers searches too)
         if !stage_opts.packages.is_empty() {
             said["packages"] = json!(stage_opts.packages.iter().map(|p| p.display().to_string()).collect::<Vec<_>>());
@@ -1186,7 +1209,9 @@ pub fn for_ssf2(project: &Path) -> Result<Ssf2Package> {
         let changes: Vec<ssf2_converter::box_map::Change> = plan.changes.iter().chain(&pictures.changes).cloned().collect();
         media.changed.extend(pictures.written);
         media.not_written.extend(pictures.not_written);
-        (ssf2_converter::box_map::write(&swf, &changes).context("putting the boxes and pictures back in the package")?, plan.written, plan.not_written)
+        let (swf, notes) = ssf2_converter::box_map::write(&swf, &changes).context("putting the boxes and pictures back in the package")?;
+        media.changed.extend(notes);
+        (swf, plan.written, plan.not_written)
     };
     // the fighter's labels, renamed as the project renamed their animations
     let (swf, labels) = match label_renames(dir) {
