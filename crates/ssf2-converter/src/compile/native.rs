@@ -6716,7 +6716,7 @@ self.playFrameLabel({})", quote(f))); }
                 self.kept.insert(format!("{id}Left"), format!("// the ticks {name}'s timer has left\nvar {id}Left = self.makeInt(0);"));
                 format!("function() {{ {id}Left.set({id}Left.get() - 1); if ({id}Left.get() == 0) {id}.set(-1); {call}; }}")
             } else { match &test { Some(t) => format!("function() {{ if ({t}) {name}(); }}"), None => name.clone() } };
-            let make = format!("{id}.set(self.addTimer({every}, {left}, {tick}, {{ persistent: {keep}, pauseCondition: frozen }}))");
+            let make = format!("{id}.set(self.addTimer({every}, {left}, {tick}, {{ persistent: {keep}, pauseCondition: function() {{ return self.getHitstop() > 0; }} }}))");
             let make = match left.parse::<f64>() {
                 Ok(0.0) => format!("{id}.set(-1)"),
                 Ok(_) if finite => format!("{id}Left.set({left});\n{make}"),
@@ -6730,7 +6730,7 @@ self.playFrameLabel({})", quote(f))); }
             // they were made, as the source's do)
             let longer = n.parse::<f64>().ok().filter(|v| self.in_frame && v.round() > 1.0);
             if let Some(v) = longer {
-                let opts = format!("{{ persistent: {keep}, pauseCondition: frozen }}");
+                let opts = format!("{{ persistent: {keep}, pauseCondition: function() {{ return self.getHitstop() > 0; }} }}");
                 let due = format!("{id}Due");
                 self.kept.insert(due.clone(), format!("// the engine frames until {name}'s timer next ticks\nvar {due} = self.makeInt(0);"));
                 let stop = format!("{{ self.removeTimer({id}.get()); {id}.set(-1); }}");

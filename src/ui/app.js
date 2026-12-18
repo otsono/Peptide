@@ -38,11 +38,19 @@
   function trailMid(c){ return [(c[0][0]+c[1][0]+c[2][0]+c[3][0])/4, (c[0][1]+c[1][1]+c[2][1]+c[3][1])/4]; }
   // one pose: every picture the frame shows, placed by its own scale, turn and position
   function trailPose(ctx, move, f, Z, ox, oy, dpr, alpha, tint){
-    (move.frames[f]||[]).forEach(i=>{
-      const s=move.syms[i], im=TRAIL.imgs[s.img]; if(!im || !im.naturalWidth) return;
-      const r=s.rot*Math.PI/180, sx=s.sx*Z*dpr, sy=s.sy*Z*dpr;
-      ctx.setTransform(sx*Math.cos(r), sx*Math.sin(r), -sy*Math.sin(r), sy*Math.cos(r), (ox+s.x*Z)*dpr, (oy+s.y*Z)*dpr);
-      ctx.globalAlpha=(s.alpha==null?1:s.alpha)*alpha; if(tint) ctx.filter=tint; ctx.drawImage(im, 0, 0);
+    const put=(c, s, im)=>{ const r=s.rot*Math.PI/180, sx=s.sx*Z*dpr, sy=s.sy*Z*dpr; c.setTransform(sx*Math.cos(r), sx*Math.sin(r), -sy*Math.sin(r), sy*Math.cos(r), (ox+s.x*Z)*dpr, (oy+s.y*Z)*dpr); c.drawImage(im, 0, 0); };
+    // (each picture's layer, for the masks: a mask layer's picture cuts the pictures of the layers it masks to its shape)
+    const ids=(move.lays&&move.lays[f])||[], of={}, masks={}; if(ids.length) (move.layers||[]).forEach(l=>{ of[l.id]=edMaskOf(l); });
+    (move.frames[f]||[]).forEach((i, k)=>{ if(of[ids[k]]==="mask") masks[ids[k]]=i; });
+    (move.frames[f]||[]).forEach((i, k)=>{
+      const s=move.syms[i], im=TRAIL.imgs[s.img]; if(!im || !im.naturalWidth) return; const role=of[ids[k]];
+      if(role==="mask"){ if(ED.sel&&ED.sel.kind==="layer"&&ED.sel.id===ids[k]&&alpha===1){ ctx.globalAlpha=0.35; put(ctx, s, trailTinted(im, s.img, 0x5aa9ff)); } return; }
+      const m=role&&masks[role]!==undefined?move.syms[masks[role]]:null, mi=m&&TRAIL.imgs[m.img];
+      if(!mi||!mi.naturalWidth){ ctx.globalAlpha=(s.alpha==null?1:s.alpha)*alpha; if(tint) ctx.filter=tint; put(ctx, s, im); return; }
+      const off=TRAIL.maskCv||(TRAIL.maskCv=document.createElement("canvas")); if(off.width!==ctx.canvas.width||off.height!==ctx.canvas.height){ off.width=ctx.canvas.width; off.height=ctx.canvas.height; }
+      const o=off.getContext("2d"); o.setTransform(1,0,0,1,0,0); o.globalCompositeOperation="source-over"; o.globalAlpha=1; o.clearRect(0, 0, off.width, off.height); o.imageSmoothingEnabled=ctx.imageSmoothingEnabled;
+      put(o, s, im); o.globalCompositeOperation="destination-in"; put(o, m, mi); o.globalCompositeOperation="source-over";
+      ctx.setTransform(1,0,0,1,0,0); ctx.globalAlpha=(s.alpha==null?1:s.alpha)*alpha; if(tint) ctx.filter=tint; ctx.drawImage(off, 0, 0);
     });
     ctx.filter="none"; ctx.setTransform(dpr,0,0,dpr,0,0); ctx.globalAlpha=1;
   }

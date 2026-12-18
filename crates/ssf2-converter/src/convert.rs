@@ -1182,6 +1182,7 @@ fn process_character(
             shape_fill_scale: Default::default(),
             anim_images: Default::default(),
             own_clocks: Default::default(),
+            char_dir: char_output_dir.clone(),
         }
     });
     log::info!("Extracted {} sprite images, {} anim image maps",
@@ -1596,11 +1597,12 @@ fn process_character(
     {
         if let Some(head) = head_sprite.as_mut() {
             match image_extractor::composite_head(parsed_swf, head.sprite_id, &char_output_dir, char_name, true) {
-                Ok(Some(img)) => {
+                Ok(Some((img, placed))) => {
                     log::info!("Composited head '{}' from its own placements ({}x{})",
                         head.name, img.width, img.height);
                     head.image_symbol = Some(img.symbol_name.clone());
                     head.image_shape_id = Some(img.bitmap_id);
+                    head.placed = Some(placed);
                     img_result.images.insert(img.bitmap_id, img);
                 }
                 Ok(None) => {}
@@ -1678,7 +1680,7 @@ fn process_character(
             v.anim = format!("{}_screen", p.anim);
             v.image_guids = renamed.values().map(|n| (n.clone(), crate::uuid_gen::image_meta_guid(n))).collect();
             for f in v.image_frames.iter_mut().flatten() { if let Some(n) = renamed.get(f) { *f = n.clone(); } }
-            for f in v.image_parts.iter_mut().flatten() { if let Some(n) = renamed.get(&f.0) { f.0 = n.clone(); } }
+            for f in v.image_parts.iter_mut().flatten() { if let Some(n) = renamed.get(&f.sym) { f.sym = n.clone(); } }
             Some(v)
         }).collect();
         parts.extend(variants);

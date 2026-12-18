@@ -975,17 +975,12 @@ fn native_object(src: &SourceModel, runtime: &Runtime, dir: &Path, row: &ObjectR
         islots.insert("update", moved);
         let moved = islots.remove("end").unwrap_or_default();
         islots.insert("ends", moved);
-        let num = |k: &str, d: f64| own.as_ref().and_then(|o| o.get(k)).and_then(|v| match v { Value::Num(n) => Some(*n), _ => None }).unwrap_or(d);
-        let flag = |k: &str, d: bool| own.as_ref().and_then(|o| o.get(k)).map(|v| match v { Value::Bool(b) => *b, Value::Num(n) => *n != 0.0, _ => d }).unwrap_or(d);
+        let stats = own.clone().unwrap_or(Value::Null);
+        let life = match stats.get("time_max") { Some(Value::Num(n)) => *n, _ => 999999.0 };
         let idle = start.map(|p| p.fm_name.clone()).unwrap_or_default();
-        let words = [("TOSS", format!("{}", num("tossSpeed", units.item_toss))), ("PICKUP", flag("canPickup", true).to_string()),
-            ("WIDTH", format!("{}", num("width", 20.0))), ("HEIGHT", format!("{}", num("height", 20.0))), ("SIZE", format!("{}", units.size)), ("SPEED", format!("{}", units.speed)),
-            ("GHOST", flag("ghost", false).to_string()), ("GRAVITY", format!("{}", num("gravity", 0.0) * units.accel)),
-            ("FALL_CAP", format!("{}", num("max_gravity", num("maxgravity", num("max_ySpeed", 0.0))) * units.speed)), ("IDLE_ANIM", compile::quote(&idle))];
-        let mut text = compile::native::fill_slots(item_skel, &islots).replace("{title}", &row.id).replace("{classes}", &names.join(", "))
-            .replace("makeInt(LIFE)", &format!("makeInt({})", (num("time_max", 999999.0) * 2.0) as i64));
-        for (w, v) in words { text = crate::dyn_re(&format!(r"\b{w}\b")).replace_all(&text, v.as_str()).to_string(); }
-        text
+        let text = compile::native::fill_slots(item_skel, &islots).replace("{title}", &row.id).replace("{classes}", &names.join(", "))
+            .replace("makeInt(LIFE)", &format!("makeInt({})", (life * 2.0) as i64));
+        super::native_projectile::item_filled(text, &stats, units, &idle)
     } else { compile::native::fill_slots(skeleton, &slots).replace("{title}", &row.id).replace("{classes}", &names.join(", "))
         .replace("\t// what its own class runs each of the source's frames (every second engine frame)\n\tif (frames.get() % 2 == 1) {\n\t}\n", "")
         .replace("\tif (!started.get()) {\n\t\tstarted.set(true);\n\t}\n", "\tif (!started.get()) started.set(true);\n") };

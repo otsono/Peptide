@@ -1150,18 +1150,58 @@ pub fn generate_entity(
                         Some((meta_guid, [fm_x, fm_y, fm_sx, fm_sy, round2(rot), round2(entry.alpha), pivot_x, pivot_y]))
                     };
                     let mut placed: Vec<Option<(String, crate::flatten::Pose)>> = (0..total).map(place).collect();
-                    // (when recording: each frame's placement in the package, where it is one of the clip's own)
+                    // (when recording: each frame's placement in the package, the animation's clip's own or
+                    // one inside a clip it places)
                     if crate::image_map::recording() {
                         let frames = (0..total as usize).map(|f| {
                             let e = held[f].as_ref()?;
-                            let s = e.src.filter(|s| s.shape == e.shape_id)?;
-                            let fill = img_result.shape_fill_scale.get(&e.shape_id).copied().unwrap_or([1.0, 0.0, 0.0, 1.0]);
-                            let pivot = img_result.shape_pivot.get(&e.shape_id).copied().unwrap_or((0.0, 0.0));
-                            Some(crate::image_map::Src { clip: s.clip, frame: s.frame, depth: s.depth, shape: s.shape, matrix: s.matrix, fill: crate::image_map::fill_of(fill, pivot) })
+                            let s = e.placement()?;
+                            // (a piece drawn anew with its skew in: its picture's pixels to the world, and
+                            // back from there to the shape it is)
+                            let fill = match e.baked {
+                                Some((_, world)) => crate::box_map::then(&crate::box_map::inverse(&world)?, &[1.0, 0.0, 0.0, 1.0, e.world_tx, e.world_ty]),
+                                None => {
+                                    let fill = img_result.shape_fill_scale.get(&e.shape_id).copied().unwrap_or([1.0, 0.0, 0.0, 1.0]);
+                                    let pivot = img_result.shape_pivot.get(&e.shape_id).copied().unwrap_or((0.0, 0.0));
+                                    crate::image_map::fill_of(fill, pivot)
+                                }
+                            };
+                            Some(crate::image_map::Src { clip: s.clip, frame: s.frame, depth: s.depth, shape: s.shape, matrix: s.matrix, fill })
+                        }).collect();
+                        let stack = (0..total as usize).map(|f| {
+                            let e = held[f].as_ref()?;
+                            let s = e.src?;
+                            Some(crate::image_map::Stack { clip: s.clip, frame: s.frame, depth: e.at, clips: e.clips })
+                        }).collect();
+                        let nest = (0..total as usize).map(|f| {
+                            let l = held[f].as_ref()?.nest.last()?;
+                            Some(crate::image_map::Stack { clip: l.clip, frame: l.frame, depth: l.depth, clips: l.clips })
+                        }).collect();
+                        let via = (0..total as usize).map(|f| {
+                            let e = held[f].as_ref()?;
+                            let l = match e.nest.len() {
+                                0 => return None,
+                                1 => { let s = e.src?; return Some(crate::image_map::Stack { clip: s.clip, frame: s.frame, depth: s.depth, clips: None }) }
+                                n => &e.nest[n - 2],
+                            };
+                            Some(crate::image_map::Stack { clip: l.clip, frame: l.frame, depth: l.depth, clips: None })
                         }).collect();
                         let drawn = |how| (0..total as usize).filter(|&f| held[f].as_ref().is_some_and(|e| e.drawn == how)).collect();
-                        let (merged, held) = (drawn(crate::image_extractor::Drawn::Merged), drawn(crate::image_extractor::Drawn::Held));
-                        crate::image_map::seen(crate::image_map::LayerRead { layer: img_layer_id.clone(), frames, held, merged });
+                        let (merged, held_at): (Vec<usize>, Vec<usize>) = (drawn(crate::image_extractor::Drawn::Merged), drawn(crate::image_extractor::Drawn::Held));
+                        let parts = |f: usize| held[f].as_ref()?.parts.as_ref().filter(|p| !p.is_empty());
+                        let pieces = merged.iter().filter_map(|&f: &usize| {
+                            let parts = parts(f)?;
+                            Some((f, (parts[0].1, parts.iter().map(|(s, _)| {
+                                let fill = img_result.shape_fill_scale.get(&s.shape).copied().unwrap_or([1.0, 0.0, 0.0, 1.0]);
+                                let pivot = img_result.shape_pivot.get(&s.shape).copied().unwrap_or((0.0, 0.0));
+                                crate::image_map::Src { clip: s.clip, frame: s.frame, depth: s.depth, shape: s.shape, matrix: s.matrix, fill: crate::image_map::fill_of(fill, pivot) }
+                            }).collect())))
+                        }).collect();
+                        let piece_at = merged.iter().filter_map(|&f: &usize| {
+                            let parts = parts(f)?;
+                            parts.iter().any(|(_, at)| at.iter().zip(&parts[0].1).any(|(a, b)| (a - b).abs() > 1e-9)).then(|| (f, parts.iter().map(|(_, at)| *at).collect()))
+                        }).collect();
+                        crate::image_map::seen(crate::image_map::LayerRead { layer: img_layer_id.clone(), frames, held: held_at, merged, stack, nest, pieces, piece_at, via });
                     }
                     // each run of one picture on the layer takes the pivot its tweens fit best: the
                     // registration point (a turn about it) or the picture's corner (a scale about
@@ -1256,6 +1296,14 @@ pub fn generate_entity(
                     img_kf_ids.push(kf_id);
                 }
 
+                // (a mask of the package's, in a project kept in SSF2: the layer it is, and the layers it masks)
+                let masking = img_result.anim_images.get(image_key).map(|a| a.masking.as_slice()).unwrap_or(&[]);
+                let meta = match masking.get(slot) {
+                    Some(crate::image_extractor::Masking::Mask) => json!({ crate::image_map::META: { "mask": true } }),
+                    Some(crate::image_extractor::Masking::Masked) => (0..slot).rev().find(|s| masking[*s] == crate::image_extractor::Masking::Mask)
+                        .map(|s| json!({ crate::image_map::META: { "maskedBy": uuid(char_id, &format!("layer_image_{}_{}", anim_name, s)) } })).unwrap_or_else(|| json!({})),
+                    _ => json!({}),
+                };
                 layers.push(json!({
                     "$id": img_layer_id,
                     "name": format!("Image {}", slot),
@@ -1263,7 +1311,7 @@ pub fn generate_entity(
                     "keyframes": img_kf_ids,
                     "hidden": false,
                     "locked": false,
-                    "pluginMetadata": {}
+                    "pluginMetadata": meta
                 }));
                 anim_image_layer_ids.push(img_layer_id);
             }
@@ -1519,6 +1567,10 @@ pub struct MenuImageInfo {
     pub head_height: u32,
     /// Meta GUID for the head image
     pub head_meta_guid: String,
+    /// in a project kept in SSF2: the head clip's own pieces (the parts it draws, their pictures'
+    /// guids, and where the portrait sits in it, as `DiscoveredHead::placed` says), which each slot
+    /// shows where the portrait would be, so an edit to one is written into the clip
+    pub pieces: Option<(Vec<crate::image_extractor::Part>, BTreeMap<String, String>, [f64; 3])>,
 }
 
 /// The frames the engine shows a character's picture in: the damage counter's head window, the
@@ -1573,7 +1625,6 @@ pub fn generate_menu_entity(
     // ONE portrait, used by every slot. A second image in the menu sheet is one the packer can
     // silently drop, and an entity pointing at a frame that is not there is a character that
     // does not draw.
-    let hud_guid = menu_info.head_meta_guid.clone();
     let (hud_w, hud_h) = (img_w, img_h);
     let hud_pivot_x = round2(hud_w / 2.0);
     let hud_pivot_y = round2(hud_h / 2.0);
@@ -1646,11 +1697,25 @@ pub fn generate_menu_entity(
         (sym, kf, layer, layer_id)
     }
 
-    // Macro to push items returned by helpers
+    // the portrait with its top-left at (x, y), `scale` units to its pixel: the head clip's pieces
+    // there when they are known, else the one picture
+    let portrait = |anim: &str, suffix: &str, x: f64, y: f64, scale: f64, keyframes: &mut Vec<Value>, layers: &mut Vec<Value>, symbols: &mut Vec<Value>| -> Vec<String> {
+        match &menu_info.pieces {
+            Some((parts, guids, [ox, oy, per])) => {
+                let k = scale * per;
+                let at = crate::image_extractor::ImageLocalMatrix::from_abcd(k, 0.0, 0.0, k, x - k * ox, y - k * oy);
+                let placed: Vec<crate::image_extractor::Part> = parts.iter().map(|p| crate::image_extractor::Part { mat: at.compose(&p.mat), ..p.clone() }).collect();
+                push_part_layers(keyframes, layers, symbols, char_id, &format!("menu_{anim}{suffix}"), 0..1, &[placed], (&[], &[]), guids)
+            }
+            None => {
+                let (s, k, l, lid) = make_image_items(char_id, head_guid, pivot_x, pivot_y, anim, suffix, x, y, scale);
+                symbols.push(s); keyframes.push(k); layers.push(l); vec![lid]
+            }
+        }
+    };
     macro_rules! push_img {
         ($anim:expr, $suf:expr, $x:expr, $y:expr) => {{
-            let (s, k, l, lid) = make_image_items(char_id, head_guid, pivot_x, pivot_y, $anim, $suf, $x, $y, 1.0);
-            symbols.push(s); keyframes.push(k); layers.push(l); lid
+            portrait($anim, $suf, $x, $y, 1.0, &mut keyframes, &mut layers, &mut symbols)
         }}
     }
     macro_rules! push_hud_img {
@@ -1659,9 +1724,7 @@ pub fn generate_menu_entity(
             // so filling means the head reaches the edges the way a base-game character's does,
             // with the engine's own mask cropping the overhang.
             let sc = fit_scale(hud_w, hud_h, $box, $box);
-            let (s, k, l, lid) = make_image_items(char_id, &hud_guid, hud_pivot_x, hud_pivot_y,
-                $anim, $suf, -hud_pivot_x * sc, -hud_pivot_y * sc, sc);
-            symbols.push(s); keyframes.push(k); layers.push(l); lid
+            portrait($anim, $suf, -hud_pivot_x * sc, -hud_pivot_y * sc, sc, &mut keyframes, &mut layers, &mut symbols)
         }}
     }
     macro_rules! push_blank_img {
@@ -1694,15 +1757,16 @@ pub fn generate_menu_entity(
         let img_layer = push_img!("full", "", -pivot_x, -pivot_y);
         let blank_layer = push_blank_img!("full", "");
         animations.push(json!({ "$id": uuid(char_id, "menu_anim_full"),
-            "name": "full", "layers": [img_layer, blank_layer], "pluginMetadata": {} }));
+            "name": "full", "layers": ([img_layer, vec![blank_layer]].concat()), "pluginMetadata": {} }));
     }
 
     // ── css: character select screen (2 image layers) ────────────────────
     {
         let fg = push_img!("css", "_fg", -pivot_x, -pivot_y);
-        let bg = push_img!("css", "_bg", -pivot_x, -pivot_y);
+        // (where it is the head clip's own pieces, they are shown once: the clip draws them once)
+        let bg = if menu_info.pieces.is_some() { vec![push_blank_img!("css", "_bg")] } else { push_img!("css", "_bg", -pivot_x, -pivot_y) };
         animations.push(json!({ "$id": uuid(char_id, "menu_anim_css"),
-            "name": "css", "layers": [fg, bg], "pluginMetadata": {} }));
+            "name": "css", "layers": ([fg, bg].concat()), "pluginMetadata": {} }));
     }
 
     // ── icon ─────────────────────────────────────────────────────────────
@@ -1711,7 +1775,7 @@ pub fn generate_menu_entity(
         let aid = push_icon_aid!("icon");
         let script = push_script!("icon");
         animations.push(json!({ "$id": uuid(char_id, "menu_anim_icon"),
-            "name": "icon", "layers": [img, aid, script], "pluginMetadata": {} }));
+            "name": "icon", "layers": ([img, vec![aid, script]].concat()), "pluginMetadata": {} }));
     }
 
     // ── icon_no_palette ──────────────────────────────────────────────────
@@ -1720,7 +1784,7 @@ pub fn generate_menu_entity(
         let script = push_script!("icon_no_palette");
         let aid = push_icon_aid!("icon_no_palette");
         animations.push(json!({ "$id": uuid(char_id, "menu_anim_icon_no_palette"),
-            "name": "icon_no_palette", "layers": [img, script, aid], "pluginMetadata": {} }));
+            "name": "icon_no_palette", "layers": ([img, vec![script, aid]].concat()), "pluginMetadata": {} }));
     }
 
     // ── stock ────────────────────────────────────────────────────────────
@@ -1728,7 +1792,7 @@ pub fn generate_menu_entity(
         let aid = push_hud_aid!("stock", 24.0);
         let img = push_hud_img!("stock", "", STOCK_BOX);
         animations.push(json!({ "$id": uuid(char_id, "menu_anim_stock"),
-            "name": "stock", "layers": [aid, img], "pluginMetadata": {} }));
+            "name": "stock", "layers": ([vec![aid], img].concat()), "pluginMetadata": {} }));
     }
 
     // ── hud variants ────────────────────────────────────────────────────
@@ -1739,13 +1803,13 @@ pub fn generate_menu_entity(
         let img = push_hud_img!(hud_name, "", HUD_BOX);
         let aid = push_hud_aid!(hud_name, 36.0);
         animations.push(json!({ "$id": uuid(char_id, &format!("menu_anim_{}", hud_name)),
-            "name": *hud_name, "layers": [img, aid], "pluginMetadata": {} }));
+            "name": *hud_name, "layers": ([img, vec![aid]].concat()), "pluginMetadata": {} }));
 
         let front = format!("{hud_name}_front");
         let fimg = push_hud_img!(&front, "", HUD_BOX);
         let faid = push_hud_aid!(&front, 36.0);
         animations.push(json!({ "$id": uuid(char_id, &format!("menu_anim_{}", front)),
-            "name": front, "layers": [fimg, faid], "pluginMetadata": {} }));
+            "name": front, "layers": ([fimg, vec![faid]].concat()), "pluginMetadata": {} }));
     }
 
     // 30fps → 60fps: hold every keyframe for two frames (see fn docs).
@@ -1800,7 +1864,7 @@ pub struct ProjectileInfo {
     /// Every part the clip draws on each frame, in depth order, with its transform. A clip is
     /// several drawings at once (sora's keyblade is the key AND a glow arc swinging round it,
     /// and the one-image path kept the arc and dropped the key), so each part gets a layer.
-    pub image_parts: Vec<Vec<(String, crate::image_extractor::ImageLocalMatrix)>>,
+    pub image_parts: Vec<Vec<crate::image_extractor::Part>>,
     /// Meta GUIDs for each unique image used
     pub image_guids: BTreeMap<String, String>,
     /// Extra per-state data for multi-state projectiles (e.g. link_bomb).
@@ -1851,7 +1915,7 @@ pub struct ProjectilePartData {
     pub matrix: crate::image_extractor::ImageLocalMatrix,
     pub image_frames: Vec<Option<String>>,
     pub image_matrices: Vec<Option<crate::image_extractor::ImageLocalMatrix>>,
-    pub image_parts: Vec<Vec<(String, crate::image_extractor::ImageLocalMatrix)>>,
+    pub image_parts: Vec<Vec<crate::image_extractor::Part>>,
     pub image_guids: BTreeMap<String, String>,
     pub frame_count: u16,
     /// (label, 1-based frame)
@@ -1964,7 +2028,7 @@ pub struct ProjectileStateData {
     pub sprite_id: u16,
     pub image_frames: Vec<Option<String>>,
     pub image_matrices: Vec<Option<crate::image_extractor::ImageLocalMatrix>>,
-    pub image_parts: Vec<Vec<(String, crate::image_extractor::ImageLocalMatrix)>>,
+    pub image_parts: Vec<Vec<crate::image_extractor::Part>>,
     pub image_guids: BTreeMap<String, String>,
     pub boxes: Option<AnimationBoxData>,
     pub frame_count: u16,
@@ -2003,6 +2067,7 @@ fn cut_windows(keyframes: &mut Vec<Value>, layers: &mut Vec<Value>, char_id: &st
     let mut out = Vec::new();
     for (name, start, end) in windows {
         let mut layer_ids: Vec<String> = Vec::new();
+        let mut cut: BTreeMap<String, String> = BTreeMap::new();
         for layer in full_layers {
             let lid = layer["$id"].as_str().unwrap_or_default().to_string();
             let mut ids: Vec<String> = Vec::new();
@@ -2026,8 +2091,16 @@ fn cut_windows(keyframes: &mut Vec<Value>, layers: &mut Vec<Value>, char_id: &st
             nl["$id"] = json!(nlid);
             nl["keyframes"] = json!(ids);
             crate::box_map::seen_cut(&lid, &nlid, *start, *end);
+            crate::image_map::seen_cut(&lid, &nlid, *start, *end);
+            cut.insert(lid, nlid.clone());
             new_layers.push(nl);
             layer_ids.push(nlid);
+        }
+        // (a layer drawn through a mask is drawn through the mask's own cut)
+        let at = new_layers.len() - layer_ids.len();
+        for nl in &mut new_layers[at..] {
+            let by = &mut nl["pluginMetadata"][crate::image_map::META]["maskedBy"];
+            if let Some(m) = by.as_str().and_then(|m| cut.get(m)) { *by = json!(m); }
         }
         out.push((name.clone(), layer_ids));
     }
@@ -2296,9 +2369,9 @@ fn proj_image_xform(mat: Option<&crate::image_extractor::ImageLocalMatrix>) -> (
     }
 }
 
-/// The parts a clip draws, as IMAGE layers: layer k shows the k-th placement (depth order) of
-/// every frame in `frames`, blank where a frame has fewer. When the clip's parts are not known
-/// (`parts` empty) the one-image-per-frame view stands in. The layer ids, deepest first.
+/// The parts a clip draws, as IMAGE layers, one for each of the lanes `part_lanes` lays them on,
+/// blank where a frame has none there. When the clip's parts are not known (`parts` empty) the
+/// one-image-per-frame view stands in. The layer ids, deepest first.
 #[allow(clippy::too_many_arguments)]
 fn push_part_layers(
     keyframes: &mut Vec<Value>,
@@ -2307,29 +2380,27 @@ fn push_part_layers(
     char_id: &str,
     key: &str,
     frames: std::ops::Range<usize>,
-    parts: &[Vec<(String, crate::image_extractor::ImageLocalMatrix)>],
+    parts: &[Vec<crate::image_extractor::Part>],
     single: (&[Option<String>], &[Option<crate::image_extractor::ImageLocalMatrix>]),
     guids: &BTreeMap<String, String>,
 ) -> Vec<String> {
-    let part_at = |f: usize, k: usize| -> Option<(String, crate::image_extractor::ImageLocalMatrix)> {
-        if parts.is_empty() {
-            if k > 0 { return None }
-            let sym = single.0.get(f).and_then(|s| s.clone())?;
-            Some((sym, single.1.get(f).and_then(|m| *m).unwrap_or_default()))
-        } else {
-            parts.get(f).and_then(|p| p.get(k)).cloned()
-        }
-    };
-    let count = if parts.is_empty() { 1 } else {
-        frames.clone().map(|f| parts.get(f).map(|p| p.len()).unwrap_or(0)).max().unwrap_or(0).max(1)
-    };
+    let lanes = part_lanes(frames.clone(), parts);
     let mut ids: Vec<String> = Vec::new();
-    for k in 0..count {
+    for (k, (role, shows)) in lanes.iter().enumerate() {
+        let part_at = |i: usize| -> Option<crate::image_extractor::Part> {
+            let f = frames.start + i;
+            if parts.is_empty() {
+                let sym = single.0.get(f).and_then(|s| s.clone())?;
+                let mat = single.1.get(f).and_then(|m| *m).unwrap_or_default();
+                return Some(crate::image_extractor::Part { sym, mat, path: Vec::new(), shape: 0, fill: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0], whole: false, mask: crate::image_extractor::Masking::None, masked_by: None, level: 0 })
+            }
+            parts.get(f)?.get((*shows.get(i)?)?).cloned()
+        };
         let mut kf_ids: Vec<String> = Vec::new();
-        for f in frames.clone() {
+        for (i, f) in frames.clone().enumerate() {
             let suffix = if k == 0 { format!("{f}") } else { format!("p{k}_{f}") };
             let kf_id = uuid(char_id, &format!("{key}_img_kf_{suffix}"));
-            let placed = part_at(f, k).and_then(|(sym, mat)| guids.get(sym.as_str()).cloned().map(|g| (g, mat)));
+            let placed = part_at(i).and_then(|p| guids.get(p.sym.as_str()).cloned().map(|g| (g, p.mat)));
             match placed {
                 Some((guid, mat)) => {
                     let sym_id = uuid(char_id, &format!("{key}_img_sym_{suffix}"));
@@ -2348,14 +2419,56 @@ fn push_part_layers(
             kf_ids.push(kf_id);
         }
         let layer_id = if k == 0 { uuid(char_id, &format!("{key}_img_layer")) } else { uuid(char_id, &format!("{key}_img_layer_p{k}")) };
+        if crate::image_map::recording() {
+            let shown: Vec<Option<crate::image_extractor::Part>> = (0..frames.len()).map(|i| part_at(i).filter(|p| guids.contains_key(p.sym.as_str()))).collect();
+            crate::image_map::seen(crate::image_map::LayerRead::of_parts(layer_id.clone(), &shown));
+        }
+        let meta = lane_mask_meta(&lanes, k, *role, frames.start, parts, &|j| if j == 0 { uuid(char_id, &format!("{key}_img_layer")) } else { uuid(char_id, &format!("{key}_img_layer_p{j}")) });
         layers.push(json!({
             "$id": layer_id, "name": if k == 0 { "Image Layer".to_string() } else { format!("Image Layer {}", k + 1) },
-            "type": "IMAGE", "keyframes": kf_ids, "hidden": false, "locked": false, "pluginMetadata": {}
+            "type": "IMAGE", "keyframes": kf_ids, "hidden": false, "locked": false, "pluginMetadata": meta
         }));
         // the deepest part first, so a later one draws over it as the clip does
-        ids.insert(0, layer_id);
+        ids.push(layer_id);
     }
     ids
+}
+
+/// the layers a clip's parts are laid on over `frames`, deepest first: what each is to the masks,
+/// and on each frame the part it shows (its place among the frame's parts). a project kept in SSF2
+/// gives each placement a layer of its own (the same piece on every frame it is on), and a mask
+/// and what it masks layers of their own; a Fraymakers conversion lays the k-th part of each frame
+/// on layer k
+fn part_lanes(frames: std::ops::Range<usize>, parts: &[Vec<crate::image_extractor::Part>]) -> Vec<(crate::image_extractor::Masking, Vec<Option<usize>>)> {
+    use crate::image_extractor::Masking;
+    let n = frames.len();
+    if parts.is_empty() || !crate::kept::on() {
+        let count = frames.clone().map(|f| parts.get(f).map_or(0, Vec::len)).max().unwrap_or(0).max(1);
+        return (0..count).map(|k| (Masking::None, frames.clone().map(|f| parts.get(f).filter(|p| k < p.len()).map(|_| k)).collect())).collect()
+    }
+    let mut lanes: BTreeMap<(Vec<(u16, u16)>, Masking), Vec<Option<usize>>> = BTreeMap::new();
+    for (i, f) in frames.clone().enumerate() {
+        for (j, p) in parts.get(f).into_iter().flatten().enumerate() {
+            lanes.entry((p.path.iter().map(|l| (l.depth, l.clip)).collect(), p.mask)).or_insert_with(|| vec![None; n])[i] = Some(j);
+        }
+    }
+    if lanes.is_empty() { return vec![(Masking::None, vec![None; n])] }
+    lanes.into_iter().map(|((_, m), v)| (m, v)).collect()
+}
+
+/// a part layer's own metadata: a mask, or drawn through the mask layer whose part masks its part
+/// on the first frame it shows one (`layer_id` names a lane's layer)
+fn lane_mask_meta(lanes: &[(crate::image_extractor::Masking, Vec<Option<usize>>)], k: usize, role: crate::image_extractor::Masking, start: usize,
+    parts: &[Vec<crate::image_extractor::Part>], layer_id: &dyn Fn(usize) -> String) -> Value {
+    use crate::image_extractor::Masking;
+    match role {
+        Masking::Mask => json!({ crate::image_map::META: { "mask": true } }),
+        Masking::Masked => lanes[k].1.iter().enumerate().find_map(|(i, j)| {
+            let m = parts.get(start + i)?.get((*j)?)?.masked_by?;
+            lanes.iter().position(|(r, v)| *r == Masking::Mask && v.get(i).copied().flatten() == Some(m))
+        }).map(|m| json!({ crate::image_map::META: { "maskedBy": layer_id(m) } })).unwrap_or_else(|| json!({})),
+        Masking::None => json!({}),
+    }
 }
 
 /// One FRAME_SCRIPT layer for a projectile timeline: each script at its own 1-based source
@@ -2770,12 +2883,7 @@ pub fn generate_effect_entity(
         effect.sprite_id,
         img_result,
         &skip,
-    ).unwrap_or(crate::image_extractor::ProjectileFrameImages {
-        frames: vec![],
-        matrices: vec![],
-        image_guids: std::collections::BTreeMap::new(),
-        parts: vec![],
-    });
+    ).unwrap_or_default();
 
     if std::env::var("PEPTIDE_DUMP_EFFECTS").is_ok() {
         for (i, (f, m)) in frame_images.frames.iter().zip(frame_images.matrices.iter()).enumerate() {
@@ -2832,7 +2940,7 @@ pub fn generate_effect_entity(
             let mut v = frame_images.clone();
             v.image_guids = renamed.values().map(|n| (n.clone(), crate::uuid_gen::image_meta_guid(n))).collect();
             for f in v.frames.iter_mut().flatten() { if let Some(n) = renamed.get(f) { *f = n.clone(); } }
-            for f in v.parts.iter_mut().flatten() { if let Some(n) = renamed.get(&f.0) { f.0 = n.clone(); } }
+            for f in v.parts.iter_mut().flatten() { if let Some(n) = renamed.get(&f.sym) { f.sym = n.clone(); } }
             looks.push((v, "_screen"));
         }
     }
@@ -2841,19 +2949,17 @@ pub fn generate_effect_entity(
     for (seg_idx, (anim_name, start, end)) in segments.iter().enumerate() {
         let anim_name = &format!("{anim_name}{look}");
         let seg_len = end.saturating_sub(*start).max(1);
-        // every part the clip draws at once gets a layer of its own: layer k shows the k-th
-        // placement (depth order) of each frame, and a frame with fewer parts leaves it blank
-        let part_count = (*start..*start + seg_len)
-            .map(|f| frame_images.parts.get(f).map(|p| p.len()).unwrap_or(0))
-            .max().unwrap_or(0).max(1);
+        // every part the clip draws at once gets a layer of its own (`part_lanes`), blank where a
+        // frame has none there
+        let lanes = part_lanes(*start..*start + seg_len, &frame_images.parts);
         let mut layer_ids: Vec<Value> = Vec::new();
-        for part in 0..part_count {
+        for (part, (role, shows)) in lanes.iter().enumerate() {
             let mut img_kf_ids: Vec<Value> = Vec::new();
+            let part_at = |offset: usize| frame_images.parts.get(*start + offset).and_then(|p| p.get((*shows.get(offset)?)?));
             for offset in 0..seg_len {
                 let frame_idx = *start + offset;
                 let kf_id = uuid(char_id, &format!("eff_{}_seg{}_p{}_img_kf_{}", effect_id, seg_idx, part, frame_idx));
-                let placed = frame_images.parts.get(frame_idx).and_then(|p| p.get(part));
-                if let Some((sym_name, mat)) = placed {
+                if let Some(crate::image_extractor::Part { sym: sym_name, mat, .. }) = part_at(offset) {
                     if let Some(guid) = frame_images.image_guids.get(sym_name.as_str()) {
                         let sym_id = uuid(char_id, &format!("eff_{}_seg{}_p{}_img_sym_{}", effect_id, seg_idx, part, frame_idx));
                         let (sx, sy, rot, x, y) = proj_image_xform(Some(mat));
@@ -2877,12 +2983,19 @@ pub fn generate_effect_entity(
                 img_kf_ids.push(kf_id.into());
             }
             let img_layer_id = uuid(char_id, &format!("eff_{}_seg{}_p{}_img_layer", effect_id, seg_idx, part));
+            // (its own look is the package's placements; the one drawn for a blend is this one's copy)
+            if look.is_empty() && crate::image_map::recording() {
+                let shown: Vec<Option<crate::image_extractor::Part>> = (0..seg_len)
+                    .map(|o| part_at(o).filter(|p| frame_images.image_guids.contains_key(p.sym.as_str())).cloned()).collect();
+                crate::image_map::seen(crate::image_map::LayerRead::of_parts(img_layer_id.clone(), &shown));
+            }
+            let meta = lane_mask_meta(&lanes, part, *role, *start, &frame_images.parts, &|j| uuid(char_id, &format!("eff_{}_seg{}_p{}_img_layer", effect_id, seg_idx, j)));
             layers.push(json!({
                 "$id": img_layer_id, "name": format!("Image Layer {}", part + 1), "type": "IMAGE",
-                "keyframes": img_kf_ids, "hidden": false, "locked": false, "pluginMetadata": {}
+                "keyframes": img_kf_ids, "hidden": false, "locked": false, "pluginMetadata": meta
             }));
             // the deepest part first, so the later one draws over it as the clip does
-            layer_ids.insert(0, img_layer_id.into());
+            layer_ids.push(img_layer_id.into());
         }
 
         animations.push(json!({

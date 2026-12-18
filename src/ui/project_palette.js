@@ -671,7 +671,7 @@
   function sndRowHtml(l, at, esc, ic){
     const sel=ED.sndSel, mine=(ED.clips||[]).map((c, i)=>[c, i]).filter(q=>q[0].layer===l); if(!mine.length) return "";
     const muted=sndMuted(l.id), locked=sndLocked(l.id);
-    const blocks=mine.map(([c, i])=>{ const inf=sndInfo(c.id), len=inf?Math.max(1, Math.ceil(inf.seconds*60)):4;
+    const blocks=mine.map(([c, i])=>{ const inf=sndInfo(c.id), len=inf?Math.max(1, Math.ceil(inf.seconds*TRAIL.fps)):4;
       return "<div class='tv-key snd-clip"+(c.fixed?" fixed":"")+(c.hidden?" off":"")+(sel&&sel.key===c.key.id&&sel.id===c.id?" sel":"")+"' data-clip='"+i+"' style='left:"+at(c.start)+";width:"+at(len)+";' title='"+esc(c.id)+(c.fixed?" (played by its code)":"")+"'><canvas></canvas><span>"+trailEsc(c.id)+"</span></div>"; }).join("");
     return "<div class='tv-lane child snd-lane' data-snd-of='"+esc(l.id)+"'><div class='hd'>"
       +ic(muted?"soundoff":"sound", "sndToggle('mute','"+esc(l.id)+"')", muted?"Hear these sounds":"Mute these sounds", muted?"set":"dim")
@@ -787,7 +787,7 @@
     if(home) (d.entries||[]).forEach((e, i)=>{ if(!entryGone(i)) count[e.move]=(count[e.move]||0)+1; });
     const names=((entity&&entity.animations)||[]).slice(); Object.keys(count).forEach(n=>{ if(names.indexOf(n)<0) names.unshift(n); });
     const seq=(TRAIL.seq||[]).length>1?TRAIL.seq:[], show=names.filter(n=>!want||n.toLowerCase().indexOf(want)>=0), item=n=>
-      "<button class='tv-item"+(now&&now.name===key(n)?" on":"")+(seq.indexOf(key(n))>=0?" in-seq":"")+"' data-name=\""+trailEsc(n).replace(/"/g,"&quot;")+"\" onclick='edListPick(event, this.dataset.name)'><span class='nm'>"+trailEsc(n)+"</span>"+(seq.indexOf(key(n))>=0?"<span class='seq-n'>"+(seq.indexOf(key(n))+1)+"</span>":"")+"</button>";
+      "<button class='tv-item"+(now&&now.name===key(n)?" on":"")+(seq.indexOf(key(n))>=0?" in-seq":"")+"' data-name=\""+trailEsc(n).replace(/"/g,"&quot;")+"\" onclick='edListPick(event, this.dataset.name)' ondblclick='overOpen(this.dataset.name)'><span class='nm'>"+trailEsc(n)+"</span>"+(seq.indexOf(key(n))>=0?"<span class='seq-n'>"+(seq.indexOf(key(n))+1)+"</span>":"")+"</button>";
     // the ones with trails first, then all of them in the entity's own order
     const was=box.scrollTop;
     box.innerHTML=show.map(item).join("")
@@ -804,21 +804,23 @@
   function edAnimKeep(stem, name){ const d=TRAIL.data; if(!d||!stem||!name) return; const k=d.path+"|"+stem; if(edAnimKeep.was===k+"|"+name) return; edAnimKeep.was=k+"|"+name; const m=edAnimsKept(); m[k]=name; prefSet("peptide.editor.lastAnim", JSON.stringify(m)); }
   function edOpenLast(stem){
     const d=TRAIL.data, e=d&&(d.entities||[]).find(x=>x.file===stem), list=(e&&e.animations)||[]; if(!list.length) return false;
-    const last=edAnimsKept()[d.path+"|"+stem]; TRAIL.originWant=true; TRAIL.stageFresh=true; TRAIL.panX=TRAIL.panY=0; zoomSet("stage", 100); edOpenAnim(stem, list.indexOf(last)>=0?last:list[0]); return true;
+    const last=edAnimsKept()[d.path+"|"+stem]; TRAIL.originWant=true; TRAIL.stageFresh=true; TRAIL.panX=TRAIL.panY=0; zoomSet("stage", 100); overEnter(stem, list.indexOf(last)>=0?last:list[0]); return true;
   }
-  // a click in the animations list opens that one alone; with cmd or shift held it joins the ones open together (or leaves them)
-  function edListPick(e, name){ const stem=TRAIL.entityOpen||TRAIL.home; if(e&&(e.metaKey||e.ctrlKey||e.shiftKey)){ seqToggle(stem, name); return; } TRAIL.seq=[]; edOpenAnim(stem, name); trailLibrary(); }
+  // a click in the animations list takes the entity's timeline to that one; with cmd or shift held it joins the ones open
+  // together (or leaves them). a double click opens it to edit
+  function edListPick(e, name){ const stem=TRAIL.entityOpen||TRAIL.home; if(e&&(e.metaKey||e.ctrlKey||e.shiftKey)){ TRAIL.over=null; seqToggle(stem, name); return; } overEnter(stem, name)||edOpenAnim(stem, name); trailLibrary(); }
   function edOpenAnim(stem, name){
+    TRAIL.over=null;
     if(dkCompactMode()){ PH.view="edit"; if(DKC.detent==="full") DKC.detent="half"; requestAnimationFrame(()=>dkLay()); }      // (a phone: the animation picked from the list opens, the timeline down to half)
     fileClose();
     const d=TRAIL.data; if(!d) return; const home=stem===TRAIL.home, key=home?name:stem+"::"+name;
     if(home){ const i=(d.entries||[]).findIndex((e, j)=>e.move===name&&!entryGone(j)); if(i>=0){ trailPick(i); return; } }
     TRAIL.anim=key; TRAIL.frame=1; ED.sel=null;
     if(d.moves[key]){ trailDraw(); return; }
-    // (that animation alone is read, with only the pictures not held here already)
-    const ask=stem+"::"+name; if(TRAIL.animAsked===d.path+"|"+ask) return; TRAIL.animAsked=d.path+"|"+ask;
-    trailStatus("reading "+name+"…"); ipcSend("@@trail:anim:"+JSON.stringify({ project:d.path, key:ask, have:picHave() }));
+    if(animAsk(d, stem, name)) trailStatus("reading "+name+"…");
   }
+  // that animation alone read, with only the pictures not held here already (false: it is being read now)
+  function animAsk(d, stem, name){ const ask=d.path+"|"+stem+"::"+name; if(TRAIL.animAsked===ask) return false; TRAIL.animAsked=ask; ipcSend("@@trail:anim:"+JSON.stringify({ project:d.path, key:stem+"::"+name, have:picHave() })); return true; }
   window.onTrailAnim=function(r){
     const d=TRAIL.data; if(!d||!r||!r.move) return; TRAIL.animAsked=null; const p=r.key.split("::"), stem=p[0], name=p.slice(1).join("::");
     if(TRAIL.also.indexOf(r.key)<0) TRAIL.also.push(r.key);
@@ -1342,7 +1344,7 @@
       d.move.frames.forEach(fr=>(fr||[]).forEach(i=>{ const sy=d.move.syms[i], im=imgs[sy.img]; if(!im||!im.width) return; const r=sy.rot*Math.PI/180, w=im.width*sy.sx, h=im.height*sy.sy;
         [[0,0],[w,0],[w,h],[0,h]].forEach(q=>grow(sy.x+q[0]*Math.cos(r)-q[1]*Math.sin(r), sy.y+q[0]*Math.sin(r)+q[1]*Math.cos(r))); }));
       const tinted={}; tinted[baseIdx]=imgs;
-      done(b.x0<b.x1?{ name:d.name, move:d.move, imgs:imgs, rawImgs:rawImgs, tinted:tinted, costumes:costumes, cur:baseIdx, base:baseIdx, spots:{}, b:b, bgs:d.bgs||null, stats:d.stats||"" }:null);
+      done(b.x0<b.x1?{ name:d.name, move:d.move, imgs:imgs, rawImgs:rawImgs, tinted:tinted, costumes:costumes, cur:baseIdx, base:baseIdx, spots:{}, b:b, bgs:d.bgs||null, stats:d.stats||"", fps:+d.fps||60 }:null);
     };
     ids.forEach(id=>{ const im=new Image(); im.onload=()=>{ rawImgs[id]=im; imgs[id]=spriteTint(im, swap); if(--left===0) finish(); }; im.onerror=()=>{ if(--left===0) finish(); }; im.src=d.images[id]; });
   };
@@ -1383,7 +1385,7 @@
     if(still||!MOTION_OK()){ draw(0); return; }
     // (whether it is on screen comes from an observer: asking the canvas each frame lays the page out again, every frame)
     if(!cv._io&&window.IntersectionObserver){ cv._vis=true; cv._io=new IntersectionObserver(es=>{ cv._vis=es[es.length-1].isIntersecting; }); cv._io.observe(cv); }
-    const tick=now=>{ if(!cv.isConnected){ cv._sp=0; if(cv._io){ cv._io.disconnect(); cv._io=null; } return; } if(cv._io&&!cv._vis){ cv._sp=requestAnimationFrame(tick); return; } const f=Math.floor((now-t0)*60/1000)%loop; if(f!==last){ last=f; draw(f); } cv._sp=requestAnimationFrame(tick); };
+    const tick=now=>{ if(!cv.isConnected){ cv._sp=0; if(cv._io){ cv._io.disconnect(); cv._io=null; } return; } if(cv._io&&!cv._vis){ cv._sp=requestAnimationFrame(tick); return; } const f=Math.floor((now-t0)*sp.fps/1000)%loop; if(f!==last){ last=f; draw(f); } cv._sp=requestAnimationFrame(tick); };
     cv._sp=requestAnimationFrame(tick);
   }
   // a stage as the game opens on it, fitted to a W x H box: the game's view (640 x 360 at its closest) covering the box, centred where
@@ -1678,7 +1680,7 @@
     return "character";
   }
   function trailSegs(){ const on=(id, v)=>{ const el=$(id); if(el) el.classList.toggle("on", !!v); }; on("trail-src-live", TRAIL.liveOn); on("trail-src-draft", !TRAIL.liveOn); liveStrip(); }
-  function trailLiveGo(){ const d=TRAIL.data, now=trailNow(); if(!d) return; if(TRAIL.view&&TRAIL.view.audio&&!TRAIL.view.audio.paused){ TRAIL.view.audio.pause(); } TRAIL.liveKind=projectKindOf(d); TRAIL.liveMove=(now&&now.name)||""; TRAIL.liveFile=TRAIL.fileSel||""; TRAIL.liveState="loading"; TRAIL.liveRec=0; TRAIL.liveRoll=null; liveStrip(); trailStatus("starting…"); TRAIL.liveInj=injectionsOn().join(","); liveLoadShow(true, TRAIL.reinject?"Restarting Live…":TRAIL.retuned?"Updating Live…":"Starting Live…", TRAIL.reinject?"Applying injections…":TRAIL.retuned?"Reloading changes…":"Preparing game session…"); TRAIL.reinject=false; TRAIL.livePlay=false; TRAIL.liveHandOnly=false; liveFocus(false); liveOptSend(); ipcSend("@@trail:live-play:0"); ipcSend("@@trail:live-start:"+JSON.stringify({ project:d.path, move:TRAIL.liveMove, file:TRAIL.liveFile })); gameViewSync(); }
+  function trailLiveGo(){ const d=TRAIL.data, now=trailNow(); if(!d) return; if(TRAIL.view&&TRAIL.view.audio&&!TRAIL.view.audio.paused){ TRAIL.view.audio.pause(); } TRAIL.liveKind=projectKindOf(d); TRAIL.liveMove=(now&&now.name)||""; TRAIL.liveFile=TRAIL.fileSel||""; TRAIL.liveState="loading"; TRAIL.liveRec=0; TRAIL.liveRoll=null; liveStrip(); trailStatus("starting…"); TRAIL.liveInj=injectionsOn().join(","); liveLoadShow(true, TRAIL.reinject?"Restarting Live…":TRAIL.retuned?"Updating Live…":"Starting Live…", TRAIL.reinject?"Applying injections…":TRAIL.retuned?"Reloading changes…":"Preparing game session…"); const again=TRAIL.reinject||TRAIL.retuned; TRAIL.reinject=false; TRAIL.livePlay=again?!!TRAIL.livePlay:true; TRAIL.liveHandOnly=false; liveFocus(false); liveOptSend(); ipcSend("@@trail:live-play:"+(TRAIL.livePlay?1:0)); liveStrip(); ipcSend("@@trail:live-start:"+JSON.stringify({ project:d.path, move:TRAIL.liveMove, file:TRAIL.liveFile })); gameViewSync(); }
   window.onTrailLive=function(ok, msg){ if(!TRAIL.liveOn) return; if(ok){ TRAIL.liveState="ready"; liveLoadShow(false); trailStatus(""); trailStage(); liveStrip(); if(!GAMEVIEW.mac){ GAMEVIEW.sent=null; }      // (the game's window is up now: it is put on the stage)
     gameViewSync(); if(TRAIL.retuned){ TRAIL.retuned=false; liveUpdated(); } return; } TRAIL.liveState="off"; liveLoadShow(false); TRAIL.retuned=false; trailFail("error: "+msg); TRAIL.liveOn=false; TRAIL.liveMove=null; TRAIL.liveFile=null; TRAIL.liveKind=null; TRAIL.liveRec=0; trailSegs(); trailStage(); gameViewSync(); };
   // the game has the saved values: a ring runs out across the game and a capsule says so

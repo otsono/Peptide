@@ -922,6 +922,8 @@
   .tv-lane{grid-template-columns:200px 1fr;height:24px;}
   .tv-lane .hd{gap:2px;}
   .tv-lane.child .hd{padding-left:22px;}
+  .tv-lane.masked .hd .dot{margin-left:21px;}
+  .tv-lane .tv-ic.fold{width:16px;margin-right:-2px;}
   .tv-lane.sel{background:color-mix(in srgb, var(--accent) 10%, transparent);border-radius:6px;}
   .tv-lane .dot{flex:none;width:8px;height:8px;border-radius:2px;margin:0 4px 0 2px;}
   .tv-lane .tv-ic.dim{opacity:.35;} .tv-lane:hover .tv-ic.dim{opacity:.8;}
@@ -1833,6 +1835,10 @@
   .place-row{display:flex;align-items:center;gap:8px;padding:2px 2px 6px;} .place-row.end{justify-content:flex-end;padding-top:6px;}
   .place-n{width:62px !important;height:24px !important;}
   .tv-node{-webkit-user-drag:none;-webkit-user-select:none;user-select:none;}
+  /* the entity's timeline: each animation one block, its name on it */
+  .tv-key.tv-anim{background-color:rgba(120,140,190,.55);} .tv-key.tv-anim:nth-child(even){background-color:rgba(120,140,190,.4);}
+  .tv-key.tv-anim::before{left:calc(var(--cw) / 2);} .tv-key.tv-anim.sel{background-color:rgba(120,140,190,.9);}
+  .tv-key.tv-anim .tv-lbl{padding-left:calc(var(--cw) / 2 + var(--kd, 6px) + 2px);line-height:calc(30px * var(--tz) + 1px);}
   .tv-key .tv-lbl{font-size:10px;padding:0 4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#fff;line-height:1.4;pointer-events:none;display:block;}
   /* scrollbars: thin, a fill on nothing */
   ::-webkit-scrollbar{width:10px;height:10px;background:transparent;}
