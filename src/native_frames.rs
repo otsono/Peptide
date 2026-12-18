@@ -90,11 +90,82 @@ fn rel_of(entity: &Path) -> Option<PathBuf> {
 fn uuid(s: &str) -> String { ssf2_converter::uuid_gen::det_uuid(s) }
 
 /// an animation's frame count, as its layers' keyframes add up
-fn total_of(json: &Value, anim: &Value) -> u64 {
+pub(crate) fn total_of(json: &Value, anim: &Value) -> u64 {
     let lens: HashMap<&str, u64> = json["keyframes"].as_array().into_iter().flatten().filter_map(|k| Some((k["$id"].as_str()?, k["length"].as_u64().unwrap_or(1)))).collect();
     let layers: HashMap<&str, &Value> = json["layers"].as_array().into_iter().flatten().filter_map(|l| Some((l["$id"].as_str()?, l))).collect();
     anim["layers"].as_array().into_iter().flatten().filter_map(|id| layers.get(id.as_str()?))
         .map(|l| l["keyframes"].as_array().into_iter().flatten().filter_map(|k| lens.get(k.as_str()?)).sum::<u64>()).max().unwrap_or(0)
+}
+
+/// a project native to SSF2 plays as its package does: one frame of the editor to each of the
+/// package's (it plays 30 a second). the conversion lays its entities out at Fraymakers' 60 a second,
+/// `ratio` editor frames to a package frame, so this puts each keyframe where its frame starts in
+/// the package and the record of which clip frame each animation frame shows (`shown`) to match. a
+/// keyframe that starts inside a package frame goes when it holds nothing; one that holds something
+/// keeps a frame of its own, taken from a neighbour where there is one to spare.
+pub fn at_package_rate(dir: &Path, shown: &mut [Shown], ratio: u64) -> Result<()> {
+    if ratio <= 1 { return Ok(()) }
+    for s in shown.iter_mut() { s.step = (s.step as u64 / ratio).max(1) as u32; }
+    let mut files = Vec::new();
+    crate::trail_view::walk(&dir.join("library/entities"), "entity", &mut files);
+    for path in files {
+        let mut json: Value = serde_json::from_str(&std::fs::read_to_string(&path)?).with_context(|| format!("reading {}", path.display()))?;
+        if let Some((lengths, layers)) = package_rate(&json, ratio) {
+            for k in json["keyframes"].as_array_mut().into_iter().flatten() {
+                if let Some(n) = k["$id"].as_str().and_then(|id| lengths.get(id)) { k["length"] = json!(n); }
+            }
+            for l in json["layers"].as_array_mut().into_iter().flatten() {
+                if let Some(ids) = l["$id"].as_str().and_then(|id| layers.get(id)) { l["keyframes"] = json!(ids); }
+            }
+            let shown: BTreeSet<&String> = layers.values().flatten().collect();
+            let unshown: BTreeSet<String> = lengths.keys().filter(|k| !shown.contains(k)).cloned().collect();
+            if let Some(a) = json["keyframes"].as_array_mut() { a.retain(|k| !k["$id"].as_str().is_some_and(|id| unshown.contains(id))); }
+            std::fs::write(&path, serde_json::to_string_pretty(&json)?)?;
+        }
+    }
+    Ok(())
+}
+
+/// an entity's keyframes at the package's rate: each keyframe's length, and each layer's keyframes
+type AtRate = (HashMap<String, u64>, HashMap<String, Vec<String>>);
+
+fn package_rate(json: &Value, ratio: u64) -> Option<AtRate> {
+    let kfs: HashMap<&str, &Value> = json["keyframes"].as_array()?.iter().filter_map(|k| Some((k["$id"].as_str()?, k))).collect();
+    let holds = |k: &Value| k["symbol"].as_str().is_some() || k["code"].as_str().is_some_and(|c| !c.trim().is_empty()) || k["name"].as_str().is_some_and(|n| !n.is_empty());
+    let mut lengths: HashMap<String, u64> = kfs.keys().map(|k| (k.to_string(), kfs[k]["length"].as_u64().unwrap_or(1))).collect();
+    let mut layers: HashMap<String, Vec<String>> = HashMap::new();
+    for l in json["layers"].as_array()? {
+        let Some(lid) = l["$id"].as_str() else { continue };
+        let ids: Vec<&str> = l["keyframes"].as_array().into_iter().flatten().filter_map(|k| k.as_str()).filter(|k| kfs.contains_key(k)).collect();
+        // (where each starts and ends in the package's frames)
+        let mut at = 0u64;
+        let mut runs: Vec<(&str, u64, u64)> = Vec::new();
+        for id in &ids {
+            let n = kfs[id]["length"].as_u64().unwrap_or(1).max(1);
+            runs.push((id, at.div_ceil(ratio), (at + n).div_ceil(ratio)));
+            at += n;
+        }
+        // (one with no frame left goes when it holds nothing, else takes one)
+        let mut out: Vec<(&str, u64, u64)> = Vec::new();
+        for &(id, from, to) in &runs {
+            let one = match out.last_mut() {
+                _ if to > from => Some((from, to)),
+                _ if !holds(kfs[id]) => None,
+                Some(last) if last.2 - last.1 > 1 => { last.2 -= 1; Some((last.2, last.2 + 1)) }
+                _ => Some((from, from + 1)),
+            };
+            if let Some((from, to)) = one { out.push((id, from, to)); }
+        }
+        // (a keyframe pushed along by one before it keeps its order: each starts where the last ends)
+        let mut end = 0u64;
+        for (id, from, to) in &out {
+            let n = (to.max(&end) - from.max(&end)).max(1);
+            lengths.insert(id.to_string(), n);
+            end = from.max(&end) + n;
+        }
+        layers.insert(lid.to_string(), out.iter().map(|(id, _, _)| id.to_string()).collect());
+    }
+    Some((lengths, layers))
 }
 
 /// the project's entities with each recorded animation's frame scripts made the clip's own frame

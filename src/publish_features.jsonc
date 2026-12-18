@@ -16,12 +16,16 @@
     // blend modes, so a converter bakes them into the art
     "blendModes": false,
     // a collision body (the ECB) set per frame in an animation, over the one the stats give
-    "collisionBody": true
+    "collisionBody": true,
+    // a layer whose picture cuts the layers over it to its shape. Fraymakers files have no masks, so
+    // a conversion draws each mask into the pictures it covers
+    "masks": false
   },
   "ssf2": {
     "nestedClips": true,
     "blendModes": true,
     // a fighter's package holds no such body: the game works it out itself
-    "collisionBody": false
+    "collisionBody": false,
+    "masks": true
   }
 }

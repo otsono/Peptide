@@ -799,7 +799,7 @@ function rocketAsked(speed, angle, decay, ?rotate) {
 	rocketAnim.set(self.getAnimation());
 	rocketSpeed.set({ vx: speed * Math.cos(a), vy: -speed * Math.sin(a), dx: d * Math.abs(Math.cos(a)), dy: d * Math.abs(Math.sin(a)), n: 0 });
 	self.removeTimer(rocketTimer.get());
-	rocketTimer.set(self.addTimer(1, -1, rideRocket, { persistent: true, pauseCondition: frozen }));
+	rocketTimer.set(self.addTimer(1, -1, rideRocket, { persistent: true, pauseCondition: function() { return self.getHitstop() > 0; } }));
 }
 // a speed given, then `decay` less each source frame down to nothing, until its attack is over
 function rideRocket() {

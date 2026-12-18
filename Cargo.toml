@@ -4,7 +4,7 @@ resolver = "2"
 
 [package]
 name = "peptide"
-version = "1.0.0-beta.3"
+version = "1.0.0-beta.4"
 edition = "2021"
 license = "Apache-2.0"
 
@@ -27,7 +27,7 @@ crossterm = "0.29.0"
 wry = { version = "0.55.1", features = ["transparent"] }
 tao = "0.35.3"
 serde = { version = "1.0", features = ["derive"] }
-serde_json = "1.0"
+serde_json = { version = "1.0", features = ["float_roundtrip"] }
 sha2 = "0.10" # checksums of injections downloaded from the registry
 sha1 = "0.10" # git's own hash of a file, so a project on github sends only what changed
 flate2 = "1.1" # unpacking the api reference the code editor completes from

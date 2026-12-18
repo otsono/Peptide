@@ -177,6 +177,8 @@ pub fn view_have(fraytools: &Path, pictures: bool, also: &[String], have: &HashM
         "kind": e["pluginMetadata"].as_object().and_then(|m| m.values().find_map(|v| v["objectType"].as_str())),
         "palette": { "collection": e["paletteMap"]["paletteCollection"], "map": e["paletteMap"]["paletteMap"] },
         "animations": e["animations"].as_array().into_iter().flatten().filter_map(|a| a["name"].as_str()).collect::<Vec<_>>(),
+        // (how many frames each runs, for the entity's timeline)
+        "lengths": e["animations"].as_array().into_iter().flatten().filter(|a| a["name"].is_string()).map(|a| crate::native_frames::total_of(e, a).max(1)).collect::<Vec<_>>(),
         "customBoxes": custom_kinds(e),
     })).collect();
     for (key, path, e) in &broken {
@@ -253,7 +255,7 @@ pub fn view_have(fraytools: &Path, pictures: bool, also: &[String], have: &HashM
         "script": lister_path.as_deref().map(rel), "controller": controller_path.as_deref().map(rel),
         "defaults": defaults.iter().map(|(k, v)| json!({ "key": k, "value": v })).collect::<Vec<_>>(),
         "modes": modes.keys().collect::<Vec<_>>(), "modeTexts": modes, "fallbacks": fallbacks, "notes": notes, "animations": animations, "entities": listing, "palettes": palettes, "files": files, "contentScripts": scripts_of["scripts"].clone(), "scriptRoles": scripts_of["roles"].clone(), "scriptNames": scripts_of["names"].clone(), "hitboxStats": scripts_of["hitboxStats"].clone(), "animationStats": scripts_of["animationStats"].clone(), "scriptIds": scripts_of["ids"].clone(),
-        "native": crate::native_project::native_of(dir).name(), "clips": package_clips(dir), "clipFolders": crate::native_project::clip_defs(dir), "clipFrames": clip_frames(dir),
+        "native": crate::native_project::native_of(dir).name(), "fps": crate::native_project::fps_of(dir), "clips": package_clips(dir), "clipFolders": crate::native_project::clip_defs(dir), "clipFrames": clip_frames(dir),
         "can": crate::native_project::can(dir), "format": crate::native_project::format_of(dir),
         "contentNames": crate::native_project::content_names(dir),
         "frameClasses": crate::native_project::frame_scripts(dir).iter().map(|s| json!({ "entity": s.entity, "anim": s.anim, "class": s.class })).collect::<Vec<_>>(),
@@ -713,6 +715,8 @@ fn animation_data(entity: &Value, anim: &Value) -> Option<(Value, Vec<String>)> 
     let (layers, keyframes, symbols) = (by_id("layers"), by_id("keyframes"), by_id("symbols"));
     let mut syms: Vec<Value> = Vec::new();
     let mut frames: Vec<Vec<usize>> = Vec::new();
+    // (and the layer each picture of a frame is on, for the masks)
+    let mut lays: Vec<Vec<Value>> = Vec::new();
     let mut boxes: BTreeMap<String, Vec<Value>> = BTreeMap::new();
     let mut raw: BTreeMap<String, Vec<Value>> = BTreeMap::new();
     let mut images: Vec<String> = Vec::new();
@@ -722,12 +726,18 @@ fn animation_data(entity: &Value, anim: &Value) -> Option<(Value, Vec<String>)> 
     // every layer as the file has it, in the file's order: its keyframes (where each starts, how
     // long it holds, the symbol it shows, a label's name, a frame script's code) for the timeline
     let mut all_layers: Vec<Value> = Vec::new();
+    // (the symbols this animation shows that other keyframes of the entity show too, and how many
+    // keyframes show each: an edit to one keyframe's is made to a copy of its own)
+    let mut uses: HashMap<&str, u64> = HashMap::new();
+    for k in entity["keyframes"].as_array().into_iter().flatten() { if let Some(s) = k["symbol"].as_str() { *uses.entry(s).or_default() += 1; } }
+    let mut shared: BTreeMap<String, u64> = BTreeMap::new();
     for lid in anim["layers"].as_array()? {
         let Some(layer) = lid.as_str().and_then(|id| layers.get(id)) else { continue };
         let mut start = 0u64;
         let frames_of: Vec<Value> = layer["keyframes"].as_array().into_iter().flatten().filter_map(|k| k.as_str().and_then(|id| keyframes.get(id))).map(|kf| {
             let length = kf["length"].as_u64().unwrap_or(1);
             let symbol = kf["symbol"].as_str().and_then(|id| symbols.get(id)).map(|s| (*s).clone()).unwrap_or(Value::Null);
+            if let Some(n) = kf["symbol"].as_str().and_then(|id| uses.get(id)).filter(|n| **n > 1) { shared.insert(kf["symbol"].as_str().unwrap_or("").to_string(), *n); }
             let one = json!({ "id": kf["$id"], "start": start, "length": length, "symbol": symbol, "name": kf["name"], "code": kf["code"], "tweened": kf["tweened"], "tweenType": kf["tweenType"], "pluginMetadata": kf["pluginMetadata"] });
             start += length;
             one
@@ -736,7 +746,7 @@ fn animation_data(entity: &Value, anim: &Value) -> Option<(Value, Vec<String>)> 
         let kind = meta.and_then(|m| ["collisionBoxType", "pointType", "containerType", "lineSegmentType"].iter().find_map(|k| m[*k].as_str()));
         all_layers.push(json!({ "id": layer["$id"], "name": layer["name"], "type": layer["type"], "hidden": layer["hidden"].as_bool().unwrap_or(false),
             "locked": layer["locked"].as_bool().unwrap_or(false), "kind": kind, "index": meta.and_then(|m| m["index"].as_u64()), "keyframes": frames_of,
-            "language": layer["language"].as_str().filter(|l| !l.is_empty()) }));
+            "language": layer["language"].as_str().filter(|l| !l.is_empty()), "pluginMetadata": layer["pluginMetadata"] }));
         let kind = layer["type"].as_str().unwrap_or("");
         let box_type = layer["pluginMetadata"].as_object().and_then(|m| m.values().find_map(|v| v["collisionBoxType"].as_str()));
         let mut at = 0usize;
@@ -764,8 +774,9 @@ fn animation_data(entity: &Value, anim: &Value) -> Option<(Value, Vec<String>)> 
                                 "sy": num(s, "scaleY", 1.0), "rot": num(s, "rotation", 0.0), "alpha": num(s, "alpha", 1.0) }));
                             held = Some(syms.len() - 1);
                         }
-                        if frames.len() <= f { frames.resize(f + 1, Vec::new()); }
+                        if frames.len() <= f { frames.resize(f + 1, Vec::new()); lays.resize(f + 1, Vec::new()); }
                         frames[f].push(held.unwrap());
+                        lays[f].push(layer["$id"].clone());
                     } else if kind == "COLLISION_BOX" {
                         let Some(t) = box_type else { break };
                         let corners = box_corners(s);
@@ -791,9 +802,10 @@ fn animation_data(entity: &Value, anim: &Value) -> Option<(Value, Vec<String>)> 
         total = total.max(at);
     }
     frames.resize(total, Vec::new());
+    lays.resize(total, Vec::new());
     hurt_top.resize(total, None);
     for list in boxes.values_mut().chain(raw.values_mut()) { list.resize(total, Value::Null); }
-    Some((json!({ "total": total, "syms": syms, "frames": frames, "boxes": boxes, "raw": raw, "hurtTop": hurt_top, "layers": all_layers }), images))
+    Some((json!({ "total": total, "syms": syms, "frames": frames, "lays": lays, "boxes": boxes, "raw": raw, "hurtTop": hurt_top, "layers": all_layers, "symbolUses": shared }), images))
 }
 
 /// what the page needs to run the project's own trail scripts instead of guessing what they
