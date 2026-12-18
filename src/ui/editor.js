@@ -1,6 +1,7 @@
-  function trailRate(){ const all=[60,30,12,4]; TRAIL.rate=all[(all.indexOf(TRAIL.rate)+1)%all.length]; $("trail-rate").textContent=TRAIL.rate+" fps"; }
+  // (the speeds Play steps through: the project's own rate first, then slower)
+  function trailRate(){ const b=TRAIL.fps, all=[b, b/2, b/5, b/15]; TRAIL.rate=all[(all.indexOf(TRAIL.rate)+1)%all.length]; $("trail-rate").textContent=TRAIL.rate+" fps"; }
   // ── the timeline: one frame at a time on the large picture, by the slider, the step buttons or Play
-  function trailSeek(n){ TRAIL.frame=Math.max(1, Math.min(TRAIL.most||1, n)); const v=TRAIL.view; if(v&&v.audio&&!fileSeeking) v.audio.currentTime=(TRAIL.frame-1)/FILE_FPS; if(v){ trailHead(); fileTrayTime(); } trailStage(); edFrameFollow(); peerSoon(); }
+  function trailSeek(n){ if(TRAIL.over&&!TRAIL.view){ overSeek((TRAIL.seqOff||0)+n); return; } TRAIL.frame=Math.max(1, Math.min(TRAIL.most||1, n)); const v=TRAIL.view; if(v&&v.audio&&!fileSeeking) v.audio.currentTime=(TRAIL.frame-1)/FILE_FPS; if(v){ trailHead(); fileTrayTime(); } trailStage(); edFrameFollow(); peerSoon(); }
   function trailPlay(){
     if(TRAIL.view){ filePlay(); return; }
     TRAIL.playing=!TRAIL.playing; $("trail-play").innerHTML=TRAIL_ICONS[TRAIL.playing?"pause":"play"]; $("trail-play").title=TRAIL.playing?"Pause":"Play";
@@ -26,7 +27,10 @@
     const step=1000/TRAIL.rate; if(!TRAIL.clock||t-TRAIL.clock>step*4) TRAIL.clock=t-step;      // (a frame is due a fixed step after the last: one a hair early is not skipped)
     if(t-TRAIL.clock>=step-1){
       TRAIL.clock+=step;
-      if(TRAIL.frame>=TRAIL.most){
+      // (the entity's timeline: on through every animation, and back to the first after the last)
+      const o=TRAIL.over&&overOf(TRAIL.over.stem);
+      if(o){ if(TRAIL.over.at<o.total) overSeek(TRAIL.over.at+1, o); else if(TRAIL.loop) overSeek(1, o); else { trailPlay(); return; } }
+      else if(TRAIL.frame>=TRAIL.most){
         // (animations played together: on to the next, and after the last back to the first)
         const nx=seqNext();
         if(nx) seqOpen(nx, 1);
@@ -65,7 +69,7 @@
   }
   function edShaped(now){ edRebuild(now.move); TRAIL.sims={}; trailDraw(); peerSoon(); }
   function edLayerOf(now, id){ return (now.move.layers||[]).find(l=>l.id===id); }
-  function edLayerAdd(type, kind){
+  function edLayerAdd(type, kind){ if(TRAIL.over) return;
     const now=trailNow(); if(!now||!now.move) return; edTouch(now); const n=now.move.layers.filter(l=>l.type===type&&(l.kind||null)===(kind||null)).length, flat=t=>String(t).toLowerCase().replace(/_/g, "");
     const name=type==="COLLISION_BOX"?flat(kind||"box")+n:type==="IMAGE"?"Image "+n:type==="LABEL"?"Labels":type==="FRAME_SCRIPT"?"Scripts":type==="POINT"?flat(kind||"point")+n:type==="LINE_SEGMENT"?"Line "+n:"Body", plain=type==="LABEL"||type==="FRAME_SCRIPT";
     const l={ id:edUid(), name:name, type:type, kind:kind||null, hidden:false, locked:false, language:type==="FRAME_SCRIPT"?edScriptLang():undefined, keyframes:[{ id:edUid(), start:0, length:Math.max(1, now.move.total||1), symbol:null, name:type==="LABEL"?"":null, code:type==="FRAME_SCRIPT"?"":null, tweened:plain?null:false }] };
@@ -89,7 +93,7 @@
     if(l.type==="POINT") patch={ x:0, y:0 };
     else if(l.type==="COLLISION_BOX"){ const c=edCorners(s), cx=(c[0][0]+c[2][0])/2, cy=(c[0][1]+c[2][1])/2; patch={ x:Math.round(((s.x||0)-cx)*100)/100, y:Math.round(((s.y||0)-cy)*100)/100 }; }
     else if(l.type==="IMAGE"){ const c=edPicCorners(s); if(c){ const cx=(c[0][0]+c[2][0])/2, cy=(c[0][1]+c[2][1])/2; patch={ x:Math.round(((s.x||0)-cx)*100)/100, y:Math.round(((s.y||0)-cy)*100)/100 }; } }
-    if(!patch) return; edSet("symbols", s.$id, patch); TRAIL.sims={}; trailDraw(); trailVars(); histMark();
+    if(!patch) return; edSet("symbols", s, patch); TRAIL.sims={}; trailDraw(); trailVars(); histMark();
   }
   // what is wrong with the project as its files stand (the host's check of its manifest, ids, .meta and entities), with
   // what this page found reading it. a row with a file opens it, at its line where it has one
@@ -175,8 +179,9 @@
   function edLayersPlace(ids, by, after){
     const now=trailNow(), L=now&&now.move&&now.move.layers; if(!L||ids.includes(by)) return false; const t=edLayerOf(now, by); if(!t) return false;
     const go=L.filter(q=>ids.includes(q.id)); if(!go.length) return false; const rest=L.filter(q=>!ids.includes(q.id)), to=rest.indexOf(t)+(after?1:0);
-    const next=rest.slice(0, to).concat(go, rest.slice(to)); if(next.every((q, i)=>q===L[i])) return false;
-    edTouch(now); L.splice(0, L.length, ...next); edShaped(now); return true;
+    const roles=JSON.stringify(L.map(q=>edMaskOf(q))); edTouch(now); edMaskDrop(now.move, ids, by, after);
+    const next=rest.slice(0, to).concat(go, rest.slice(to)), moved=!next.every((q, i)=>q===L[i]); L.splice(0, L.length, ...next); edMaskTidy(now.move);
+    if(!moved&&roles===JSON.stringify(L.map(q=>edMaskOf(q)))) return false; edShaped(now); return true;
   }
   function edKeyMove(dir){          // each picked keyframe changes places with the one beside it on its lane
     const now=trailNow(); if(!now||!now.move) return; const p=edKeysOr(now).filter(x=>!x.layer.locked); if(!p.length) return; const ids={}; p.forEach(x=>{ ids[x.key.id]=1; }); let moved=false;
@@ -239,12 +244,12 @@
       const picked=now&&now.move&&ED.keys&&Object.keys(ED.keys).length>1?edKeysOr(now).filter(x=>!x.layer.locked&&x.key.symbol&&typeof x.key.symbol.x==="number"&&typeof x.key.symbol.y==="number"):[];
       if(picked.length){
         e.preventDefault();
-        picked.forEach(x=>{ const sym=x.key.symbol; edSet("symbols", sym.$id, { x:Math.round((sym.x+dx)*100)/100, y:Math.round((sym.y+dy)*100)/100 }, true); });
+        picked.forEach(x=>{ const sym=x.key.symbol; edSet("symbols", sym, { x:Math.round((sym.x+dx)*100)/100, y:Math.round((sym.y+dy)*100)/100 }, true); });
         edRebuild(now.move); TRAIL.sims={}; trailDraw(); trailVars(); histMark();
       } else {
         const l=now&&now.move&&ED.sel&&ED.sel.kind==="layer"&&edLayerOf(now, ED.sel.id), f=now&&now.move?Math.min(TRAIL.frame, now.move.total)-1:0, kf=l&&!l.locked&&!l.hidden?edKeyAt(l, f):null, s=kf&&kf.symbol;
         if(s&&typeof s.x==="number"&&typeof s.y==="number"&&edSymAt(l, f)===s){
-          e.preventDefault(); edSet("symbols", s.$id, { x:Math.round((s.x+dx)*100)/100, y:Math.round((s.y+dy)*100)/100 }); TRAIL.sims={}; trailDraw(); trailVars(); histMark();
+          e.preventDefault(); edSet("symbols", s, { x:Math.round((s.x+dx)*100)/100, y:Math.round((s.y+dy)*100)/100 }); TRAIL.sims={}; trailDraw(); trailVars(); histMark();
         } else if(!e.shiftKey&&(k==="arrowleft"||k==="arrowright")){ e.preventDefault(); trailSeek(TRAIL.frame+(k==="arrowleft"?-1:1)); }
       }
     }
@@ -273,7 +278,7 @@
   function edPictureUse(layerId){   // the picture open in Properties becomes what that layer shows at the playhead
     const now=trailNow(), l=now&&now.move&&edLayerOf(now, layerId), f=ED.picFile, d=TRAIL.data; if(!l||!f||!f.guid) return; const at=Math.min(TRAIL.frame, now.move.total)-1, k=l.keyframes.find(q=>at>=q.start&&at<q.start+q.length); if(!k) return;
     const im=new Image(); im.onload=()=>{ (TRAIL.raw=TRAIL.raw||{})[f.guid]=im; TRAIL.imgs[f.guid]=im; (d.images=d.images||{})[f.guid]=f.url; (d.imageEntity=d.imageEntity||{})[f.guid]=now.move.entity; palTint(f.guid);
-      if(k.symbol) edSet("symbols", k.symbol.$id, { imageAsset:f.guid });
+      if(k.symbol) edSet("symbols", k.symbol, { imageAsset:f.guid });
       else { const like=edBoxLike(l)||{ alpha:1, pivotX:0, pivotY:0, pluginMetadata:{}, rotation:0, scaleX:1, scaleY:1, type:"IMAGE" }; edTouch(now); like.$id=edUid(); like.imageAsset=f.guid;
         const sx=Math.abs(like.scaleX==null?1:like.scaleX), sy=Math.abs(like.scaleY==null?1:like.scaleY); like.x=Math.round(-im.naturalWidth*sx/2*100)/100; like.y=Math.round(-im.naturalHeight*sy*100)/100; k.symbol=like; edShaped(now); }
       ED.sel={ kind:"layer", id:l.id }; trailVars(); trailLanes(); trailStage(); histMark(); };
@@ -323,6 +328,31 @@
     return out;
   }
   const ED_META="com.peptide.PeptideMetadata";      // where a library object keeps what only Peptide reads: it is carried through a save, and none of it reaches the package
+  // what an image layer is to its animation's masks: "mask", the id of the mask layer it is drawn through, or null. only a project
+  // kept in SSF2 has masks (Fraymakers has none: its conversions draw them into the art)
+  function edMaskOf(l){ const m=l&&l.type==="IMAGE"&&l.pluginMetadata&&l.pluginMetadata[ED_META]; return !m||!edCan("masks")?null:m.mask?"mask":(m.maskedBy||null); }
+  function edMaskKids(move, m){ return (move.layers||[]).filter(l=>l!==m&&edMaskOf(l)===m.id); }      // the layers in a mask's group
+  function edMaskIn(move, l){ const mk=edMaskOf(l); return !!mk&&mk!=="mask"&&(move.layers||[]).some(x=>x.id===mk&&edMaskOf(x)==="mask"); }      // drawn in a mask's group
+  // each mask's group sits right over it, in the order its layers were in: a layer put among them joins the group, one put elsewhere leaves it
+  function edMaskTidy(move){ const L=move.layers||[]; if(!edCan("masks")) return false; const out=[];
+    L.forEach(l=>{ if(edMaskIn(move, l)) return; out.push(l); if(edMaskOf(l)==="mask") out.push(...edMaskKids(move, l)); });
+    if(out.every((q, i)=>q===L[i])) return false; L.splice(0, L.length, ...out); return true; }
+  // layers dropped by a layer: in a mask's group when put just over the mask or among its group, out of any group elsewhere
+  function edMaskDrop(move, ids, by, after){ if(!edCan("masks")) return; const t=(move.layers||[]).find(l=>l.id===by); if(!t) return;
+    const into=edMaskOf(t)==="mask"&&after?t.id:edMaskIn(move, t)?edMaskOf(t):null;
+    ids.forEach(id=>{ const l=(move.layers||[]).find(x=>x.id===id); if(!l||l.type!=="IMAGE"||edMaskOf(l)==="mask"||ids.includes(edMaskOf(l))) return;
+      const was=edMaskIn(move, l)?edMaskOf(l):null; if(was===into) return; edMaskMeta(move, l, m=>{ delete m.maskedBy; if(into) m.maskedBy=into; }); }); }
+  function edMaskUnder(move, l){ const ls=move.layers||[]; for(let i=ls.indexOf(l)-1;i>=0;i--){ if(edMaskOf(ls[i])==="mask") return ls[i]; } return null; }      // the nearest mask layer it can be drawn through
+  function edMaskMeta(move, l, fn){ const all=JSON.parse(JSON.stringify(l.pluginMetadata||{})), mine=Object.assign({}, all[ED_META]||{}); fn(mine);
+    if(Object.keys(mine).length) all[ED_META]=mine; else delete all[ED_META]; edSet("layers", l.id, { pluginMetadata:all }, true); }
+  // a layer made a mask masks the image layer over it; one no longer a mask masks nothing; a masked one is drawn through the
+  // nearest mask under it
+  function edMaskRole(id, want){ const now=trailNow(), move=now&&now.move, l=move&&edLayerOf(now, id); if(!l||l.type!=="IMAGE"||!edCan("masks")) return;
+    const r=edMaskOf(l), is=r==="mask"?"mask":r?"masked":"", under=edMaskUnder(move, l); if(want===is||(want==="masked"&&!under)) return; edTouch(now);
+    if(is==="mask") move.layers.forEach(o=>{ if(edMaskOf(o)===l.id) edMaskMeta(move, o, m=>{ delete m.maskedBy; }); });
+    edMaskMeta(move, l, m=>{ delete m.mask; delete m.maskedBy; if(want==="mask") m.mask=true; if(want==="masked") m.maskedBy=under.id; });
+    if(want==="mask"){ const up=move.layers[move.layers.indexOf(l)+1]; if(up&&up.type==="IMAGE"&&!edMaskOf(up)) edMaskMeta(move, up, m=>{ m.maskedBy=l.id; }); }
+    edMaskTidy(move); edRebuild(move); TRAIL.sims={}; trailDraw(); trailVars(); trailLanes(); histMark(); }
   function edTweenStep(k){ const m=k&&k.pluginMetadata&&k.pluginMetadata[ED_META], n=m&&m.tweenStep; return n>=1?Math.floor(n):1; }      // how many frames each step of a tween holds
   function edTweenTo(l, i){ const n=l.keyframes[i+1]||l.keyframes[0]; return n&&n.symbol||null; }       // what a keyframe tweens toward: the next keyframe's symbol, the layer's first after its last
   function edTweens(l, i){ const k=l.keyframes[i]; return !!(k&&k.tweened&&k.symbol&&k.length>1&&/^(IMAGE|COLLISION_BOX|COLLISION_BODY|POINT|LINE_SEGMENT)$/.test(l.type)&&edTweenTo(l, i)); }
@@ -341,14 +371,14 @@
   function edRebuild(move){ ED.gen=(ED.gen||0)+1;      // (anything that changes an animation rebuilds it: the history looks for a change only after one)
     if(PHS) PHS.gen++;      // (the strip's pictures of the frames are drawn again)
     let total=0; move.layers.forEach(l=>{ let at=0; l.keyframes.forEach(k=>{ k.start=at; at+=k.length; }); total=Math.max(total, at); });
-    const syms=[], frames=[], boxes={}, raw={}, top=[]; for(let f=0;f<total;f++){ frames.push([]); top.push(null); }
+    const syms=[], frames=[], lays=[], boxes={}, raw={}, top=[]; for(let f=0;f<total;f++){ frames.push([]); lays.push([]); top.push(null); }
     move.layers.forEach(l=>l.keyframes.forEach((k, i)=>{
       if(!k.symbol) return; const tween=edTweens(l, i); let held=-1;
       for(let f=k.start;f<k.start+k.length;f++){
         const y=tween?edSymAt(l, f):k.symbol;
         if(l.type==="IMAGE"){ if(l.hidden||!y.imageAsset) return;
           if(held<0||(y!==k.symbol&&(f-k.start)%edTweenStep(k)===0)){ syms.push({ img:y.imageAsset, x:y.x||0, y:y.y||0, sx:y.scaleX==null?1:y.scaleX, sy:y.scaleY==null?1:y.scaleY, rot:y.rotation||0, alpha:y.alpha==null?1:y.alpha }); held=syms.length-1; }
-          frames[f].push(held); }
+          frames[f].push(held); lays[f].push(l.id); }
         else if(l.type==="COLLISION_BOX"&&l.kind){
           const key=trailBoxKey(l.kind), c=edCorners(y), r={ x:y.x||0, y:y.y||0, width:y.scaleX||0, height:y.scaleY||0, pivotX:y.pivotX||0, pivotY:y.pivotY||0, rotation:y.rotation||0 };
           if(!boxes[key]){ boxes[key]=[]; raw[key]=[]; for(let g=0;g<total;g++){ boxes[key].push(null); raw[key].push(null); } }
@@ -356,7 +386,7 @@
         else return;
       }
     }));
-    move.total=total; move.syms=syms; move.frames=frames; move.boxes=boxes; move.raw=raw; move.hurtTop=top; move.changed=true;
+    move.total=total; move.syms=syms; move.frames=frames; move.lays=lays; move.boxes=boxes; move.raw=raw; move.hurtTop=top; move.changed=true;
   }
   // every place in an animation's layers that is the thing with this id (a symbol can be shown by several keyframes)
   function edFind(move, list, id){
@@ -368,8 +398,17 @@
   // the game reads a box layer by its name as well as its kind (a custom box B layer is one named customboxb...), so a box layer keeps that start
   function edBoxPrefix(l){ return l&&l.type==="COLLISION_BOX"&&l.kind?String(l.kind).toLowerCase().replace(/_/g, ""):""; }
   function edBoxName(l, name){ const p=edBoxPrefix(l); return !p||name.indexOf(p)===0?name:p+" "+name; }
-  function edSet(list, id, fields, quiet, at){
-    const now=at||trailNow(); if(!now||!now.move) return; const move=now.move, hit=edFind(move, list, id); if(!hit.length) return;
+  // a keyframe's symbol, made its own: one other keyframes show too is copied first, under an id of its own
+  function edOwnSym(now, s){
+    const uses=now.move.symbolUses||(now.move.symbolUses={}), n=Math.max(uses[s.$id]||1, edFind(now.move, "symbols", s.$id).length);
+    if(n<=1) return s.$id;
+    edTouch(now); uses[s.$id]=n-1; s.$id=edUid(); uses[s.$id]=1; return s.$id;
+  }
+  function edKeySym(kid){ const now=trailNow(); let out=null; ((now&&now.move&&now.move.layers)||[]).forEach(l=>l.keyframes.forEach(k=>{ if(k.id===kid&&k.symbol) out=k.symbol; })); return out; }
+  function edSet(list, id, fields, quiet, at){ if(TRAIL.over) return;
+    const now=at||trailNow(); if(!now||!now.move) return;
+    if(list==="symbols"&&id&&typeof id==="object") id=edOwnSym(now, id);
+    const move=now.move, hit=edFind(move, list, id); if(!hit.length) return;
     if(list==="layers"&&typeof fields.name==="string") fields=Object.assign({}, fields, { name:edBoxName(hit[0], fields.name) });
     Object.keys(fields).forEach(field=>{
       const key=move.entity+"|"+list+"|"+id+"|"+field, was=ED.ops[key]?ED.ops[key].was:hit[0][field], value=fields[field];
@@ -397,7 +436,7 @@
   function trailsOn(name){ const d=TRAIL.data; return (d.entries||[]).map((e,i)=>({ i:i, e:e })).filter(t=>t.e.move===name&&!entryGone(t.i)).map(t=>{
     const text=TRAIL.edits["entry:"+t.i]!==undefined?TRAIL.edits["entry:"+t.i]:t.e.text; return { i:t.i, e:t.e, text:text, live:trailBoxesOf(text) }; }); }
   function trailLanes(){
-    const d=TRAIL.data, box=$("trail-lanes"), now=trailNow(); if(!box) return; if(TRAIL.view){ TRAIL.seqOff=0; fileLanes(box); return; } if(!d||!now||!now.move){ box.innerHTML=""; return; }
+    const d=TRAIL.data, box=$("trail-lanes"), now=trailNow(); if(!box) return; document.querySelectorAll("[data-edit]").forEach(b=>{ b.disabled=!!TRAIL.over; }); if(TRAIL.view){ TRAIL.seqOff=0; fileLanes(box); return; } if(d&&TRAIL.over){ overLanes(box); return; } box.ondblclick=null; if(!d||!now||!now.move){ box.innerHTML=""; TRAIL.lanesN=-1; return; }
     const move=now.move, layers=move.layers||[], N=Math.max(TRAIL.most, move.total, 1), at=f=>"calc(var(--cw) * "+f+")", f0=Math.min(TRAIL.frame, move.total)-1; box.style.setProperty("--n", N);
     const esc=t=>trailEsc(t).replace(/"/g,"&quot;").replace(/'/g,"&#39;");
     const runs=on=>{ const out=[]; let from=-1; for(let f=0;f<=N;f++){ const is=f<N&&on(f); if(is&&from<0) from=f; if(!is&&from>=0){ out.push([from, f-from]); from=-1; } } return out; };
@@ -412,14 +451,15 @@
     ED.clips=sndClips(move);
     // which layers a trail reads: they go under its folder
     const trails=edTrails(now), under=trailUnder(now);
-    const picked=edLaysPicked(now), layerRow=(l, child)=>{
+    const picked=edLaysPicked(now), layerRow=(l, child, fold)=>{
       const hue=edHue(l), sel=ED.sel&&ED.sel.kind==="layer"&&ED.sel.id===l.id, also=picked.includes(l.id);
       const keys=l.keyframes.map((k, i)=>{ const blank=!k.symbol&&!k.name&&!k.code, on=sel&&f0>=k.start&&f0<k.start+k.length, tween=edTweens(l, i);
         return "<div class='tv-key"+(blank?" blank":"")+(tween?" tween":"")+(k.length<2?" one":"")+(on?" sel":"")+(ED.keys&&ED.keys[k.id]?" picked":"")+(l.type==="FRAME_SCRIPT"&&sndOf(k.code, l).length?" snd":"")+"' data-ctx='key' data-key='"+esc(k.id)+"' style='left:"+at(k.start)+";width:"+at(k.length)+";"+(blank?"":"background:rgba("+hue+","+(l.hidden?0.25:0.75)+");")+"'>"+(tween?"<i></i>":"")+(l.type==="LABEL"&&k.name?"<span class='tv-lbl'>"+trailEsc(k.name)+"</span>":"")+"</div>"; }).join("");
-      return "<div class='tv-lane"+(child?" child":"")+(also?" sel":"")+"' data-ctx='layer' data-layer='"+esc(l.id)+"'><div class='hd'>"
+      const kids=fold?edMaskKids(move, l).length:0;
+      return "<div class='tv-lane"+(child===true?" child":"")+(also?" sel":"")+(fold?" mask":child==="mask"?" masked":"")+"' data-ctx='layer' data-layer='"+esc(l.id)+"'><div class='hd'>"
         +ic(l.hidden?"eyeoff":"eye", "edSet('layers','"+esc(l.id)+"',{hidden:"+(!l.hidden)+"})", l.hidden?"Show this layer":"Hide this layer", l.hidden?"set":"dim")
         +ic("lock", "edSet('layers','"+esc(l.id)+"',{locked:"+(!l.locked)+"})", l.locked?"Unlock this layer":"Lock this layer", l.locked?"set":"dim")
-        +"<span class='dot' style='background:rgb("+hue+");'></span><span class='nm' title='"+esc(l.type+(l.kind?" · "+l.kind:""))+"'>"+trailEsc(l.name||l.type)+"</span></div><div class='tv-track'>"+keys+"</div></div>"
+        +(fold?"<button class='tv-ic fold"+(kids?"":" dim")+"' style='color:rgb("+hue+");' onclick=\"ED.open['mask:"+esc(l.id)+"']="+(fold==="open"?"false":"true")+";trailLanes()\" title=\""+(fold==="open"?"Hide Layers":"Show Layers")+"\">"+TRAIL_ICONS[fold==="open"?"down":"right"]+"</button>":"<span class='dot' style='background:rgb("+hue+");'></span>")+"<span class='nm' title='"+esc(l.type+(l.kind?" · "+l.kind:""))+"'>"+trailEsc(l.name||l.type)+"</span></div><div class='tv-track'>"+keys+"</div></div>"
         +(l.type==="FRAME_SCRIPT"?sndRowHtml(l, at, esc, ic):"");
     };
     trails.forEach(t=>{
@@ -434,10 +474,13 @@
         +"Trail · "+trailEsc(String(t.e.mode||"trail").replace(/_/g," ").toLowerCase())+"</span></div><div class='tv-track'>"+blocks(draws, "var(--clay)", 1)+blocks(fade, "var(--clay)", 0.35)+"</div></div>";
       if(open) kids.forEach(l=>{ h+=layerRow(l, true); });
     });
-    layers.forEach(l=>{ if(under[l.id]===undefined) h+=layerRow(l, false); });
+    // (a mask heads its group: the layers it masks go under it, shown or folded away)
+    layers.forEach(l=>{ if(under[l.id]!==undefined||edMaskIn(move, l)) return; const mask=edMaskOf(l)==="mask", open=mask&&ED.open["mask:"+l.id]!==false;
+      h+=layerRow(l, false, mask?(open?"open":"shut"):null); if(open) edMaskKids(move, l).forEach(k=>{ if(under[k.id]===undefined) h+=layerRow(k, "mask"); }); });
     if(inSeq) h=h.replace(/class='tv-(track|ruler)'/g, "class='tv-$1' style='margin-left:"+at(off)+";width:"+at(N)+";'");
     // (the rebuild keeps where the lanes were scrolled: emptied for a moment, the box would go back to its top)
-    const sy=box.scrollTop, sx=box.scrollLeft; box.innerHTML=h+"<div id='trail-head' class='tv-head'></div>"; box.scrollTop=sy; box.scrollLeft=sx; sndLaneDraw(); if(inSeq) seqTabsWire(box);
+    // (another animation, or the entity's timeline before, starts at its first frame)
+    const same=box._view===TRAIL.anim, sy=same?box.scrollTop:0, sx=same?box.scrollLeft:0; box._view=TRAIL.anim; box.innerHTML=h+"<div id='trail-head' class='tv-head'></div>"; box.scrollTop=sy; box.scrollLeft=sx; box._sl=sx; sndLaneDraw(); if(inSeq) seqTabsWire(box);
     // a press on a lane's frames goes to that frame and picks what is there; dragging on scrubs
     box.onpointerdown=laneTouch(box, e=>{
       if(e.button!==0) return; const clip=e.target.closest(".snd-clip"); if(clip){ sndClipDown(e, clip, box, N); return; } ED.sndSel=null;
@@ -448,7 +491,7 @@
         // (dragged, the layer rides in a drop of glass and the others part to make room where it would go. a layer picked
         // with others takes them along, in their order, as one block)
         const R0=rows(), me=R0.find(r=>r.dataset.layer===id), at0=R0.map(r=>{ const b=r.getBoundingClientRect(), a=att(r); return { id:r.dataset.layer, top:b.top, h:b.height+(a?a.getBoundingClientRect().height:0) }; }), sc0=live.scrollTop;
-        const was=edLaysPicked(trailNow()), pick=!add&&!range&&was.includes(id)?was:[id], grp=at0.filter(t=>pick.includes(t.id)), H=grp.reduce((s, t)=>s+t.h, 0);
+        const was=edLaysPicked(trailNow()), pick0=!add&&!range&&was.includes(id)?was:[id], mv=trailNow().move, pick=pick0.concat(...pick0.map(q=>{ const m=edLayer(mv, q); return m&&edMaskOf(m)==="mask"?edMaskKids(mv, m).map(k=>k.id).filter(k=>!pick0.includes(k)):[]; })), grp=at0.filter(t=>pick.includes(t.id)), H=grp.reduce((s, t)=>s+t.h, 0);
         const part=pl=>{ R0.forEach(r=>{ const t=at0.find(q=>q.id===r.dataset.layer), a=att(r); r.style.transform=pl&&!pick.includes(t.id)?"translateY("+(pl[t.id]-t.top)+"px)":""; if(a) a.style.transform=r.style.transform; }); };
         window.addEventListener("pointerup", ev=>{ if(!lifted) edLayerPick(id, add||ev.metaKey||ev.ctrlKey, range||ev.shiftKey); }, { once:true });
         lqPress(e, ev=>{ if(!me||!grp.length) return null; lifted=true; live.classList.add("lq-parting");
@@ -473,7 +516,7 @@
               L.place=others.length?(i<others.length?{ by:others[i].id, after:false }:{ by:others[others.length-1].id, after:true }):null;
               return { rect:()=>({ left:view.left, top:at-(live.scrollTop-sc0), width:view.width, height:H }), k:38 }; },
             clamp:(tx, ty)=>[view.left, ty],
-            drop:(t, L)=>{ live.classList.remove("lq-parting"); part(null); const p=L.place; ED.laysFor=id; ED.sel={ kind:"layer", id:id }; if(!p||!edLayersPlace(pick, p.by, p.after)) trailLanes(); else trailVars(); },
+            drop:(t, L)=>{ live.classList.remove("lq-parting"); part(null); const p=L.place; ED.laysFor=id; ED.sel={ kind:"layer", id:id }; if(!p||!edLayersPlace(pick, p.by, p.after)) trailLanes(); else { trailVars(); trailLanes(); histMark(); } },
             back:()=>{ live.classList.remove("lq-parting"); part(null); } }); });
         return;
       }
@@ -527,13 +570,15 @@
       drop:(t, L)=>{ if(!edKeysShift(L.by||0)) trailLanes(); } });
   }
   function trailHead(){             // the playhead on its frame, and the lanes scrolled so it shows
-    const head=$("trail-head"), box=$("trail-lanes"); if(!head||!box) return;
+    const head=$("trail-head"), box=$("trail-lanes"); if(!head||!box) return; const at0=(TRAIL.seqOff||0)+TRAIL.frame-0.5;
+    // (lanes not on screen yet have no width to measure or scroll by)
+    if(!box.clientWidth){ head.style.setProperty("--at", at0); return; }
     // (nothing here reads the page back after the playhead moves, which would have it laid out again every frame of Play:
     // a frame's width, the lanes' width and their scroll are read once and kept, the scroll from its own event)
     if(head._cw===undefined){ head._cw=parseFloat(getComputedStyle(box).getPropertyValue("--cw"))||0; head._w=box.clientWidth; box._sl=box.scrollLeft;
       head._max=Math.max(0, box.scrollWidth-box.clientWidth);
       if(!box._slOn){ box._slOn=true; box.addEventListener("scroll", ()=>{ box._sl=box.scrollLeft; }, { passive:true }); } }
-    const at0=(TRAIL.seqOff||0)+TRAIL.frame-0.5, x=head._cw?200+head._cw*at0:head.offsetLeft, sl=box._sl||0, left=sl+200, right=sl+head._w;
+    const x=head._cw?200+head._cw*at0:head.offsetLeft, sl=box._sl||0, left=sl+200, right=sl+head._w;
     if(TRAIL.playing||TRAIL.scrubbing){
       // playing: once the playhead is most of the way across, the lanes slide under it at its own pace, and going
       // back to the start (a loop) eases there, so the view never jumps. scrubbing: the lanes ease along to keep it in sight
@@ -598,6 +643,48 @@
         const seq=TRAIL.seq.slice(); seq.splice(me, 1); seq.splice(to, 0, key); TRAIL.seq=seq; trailLibrary(); trailLanes(); trailHead(); };
     };
   }
+  // ── THE ENTITY'S TIMELINE. an entity opens on every animation it has, end to end on one lane in the entity's own order,
+  // each a block under its name. the playhead runs through them all: the stage shows the animation it is in, at that
+  // frame, and the animations list lights that one. a name or a block double-clicked opens that animation to edit
+  function overOf(stem){ const d=TRAIL.data, e=d&&(d.entities||[]).find(x=>x.file===stem); if(!e) return null; const names=e.animations||[], lens=names.map((n, i)=>{ const m=d.moves[overKey(stem, n)]; return Math.max(1, m?m.total:(e.lengths||[])[i]||1); });
+    let at=0; const starts=lens.map(n=>{ const s=at; at+=n; return s; }); return { names:names, lens:lens, starts:starts, total:at }; }
+  function overKey(stem, name){ return stem===TRAIL.home?name:stem+"::"+name; }
+  // the entity's timeline, the playhead at the start of `name` (else where it was, else at the start)
+  function overEnter(stem, name){
+    const o=overOf(stem); if(!o||!o.names.length) return false; fileClose(); TRAIL.seq=[]; ED.sel=null; ED.keys={}; ED.lays=null; ED.sndSel=null; if(TRAIL.playing) trailPlay();
+    const i=name!=null?o.names.indexOf(name):-1, was=TRAIL.over&&TRAIL.over.stem===stem?TRAIL.over.at:1;
+    TRAIL.over={ stem:stem, at:i>=0?o.starts[i]+1:Math.min(was, o.total) }; TRAIL.lanesN=null; overShow(true); return true;
+  }
+  function overSeek(n, o){ o=o||TRAIL.over&&overOf(TRAIL.over.stem); if(!o) return; TRAIL.over.at=Math.max(1, Math.min(o.total, n)); overShow(false, o); }
+  // the animation the playhead is in, on the stage at its frame (read from the project the first time)
+  function overShow(fresh, o){
+    o=o||overOf(TRAIL.over.stem); const d=TRAIL.data; let i=0; while(i+1<o.names.length&&o.starts[i+1]<TRAIL.over.at) i++;
+    const key=overKey(TRAIL.over.stem, o.names[i]), was=TRAIL.anim; TRAIL.anim=key; TRAIL.frame=TRAIL.over.at-o.starts[i]; TRAIL.seqOff=o.starts[i];
+    if(!d.moves[key]) animAsk(d, TRAIL.over.stem, o.names[i]);
+    if(fresh||was!==key){ trailDraw(); trailLanes(); } else trailStage();
+    trailHead(); peerSoon();
+  }
+  // a block or a name double-clicked: that animation, open to edit
+  function overOpen(name){ const stem=TRAIL.over?TRAIL.over.stem:(TRAIL.entityOpen||TRAIL.home); TRAIL.over=null; TRAIL.seq=[]; edOpenAnim(stem, name); trailLibrary(); trailLanes(); }
+  function overLanes(box){
+    const o=overOf(TRAIL.over.stem); if(!o){ box.innerHTML=""; return; } const stem=TRAIL.over.stem, at=f=>"calc(var(--cw) * "+f+")", esc=t=>trailEsc(t).replace(/"/g,"&quot;").replace(/'/g,"&#39;");
+    box.style.setProperty("--n", o.total); TRAIL.lanesN=TRAIL.most;
+    const every=o.total>2000?50:o.total>400?10:5; let ticks=""; for(let f=1;f<=o.total;f++){ if(f===1||f%every===0) ticks+="<span style='left:"+at(f-0.5)+";'>"+f+"</span>"; }
+    const blocks=o.names.map((n, i)=>"<div class='tv-key tv-anim"+(overKey(stem, n)===TRAIL.anim?" sel":"")+(o.lens[i]<2?" one":"")+"' data-over='"+i+"' title='"+esc(n)+"' style='left:"+at(o.starts[i])+";width:"+at(o.lens[i])+";'><span class='tv-lbl'>"+trailEsc(n)+"</span></div>").join("");
+    const same=box._view==="over:"+stem, sy=same?box.scrollTop:0, sx=same?box.scrollLeft:0; box._view="over:"+stem;
+    box.innerHTML="<div class='tv-lane tv-rule' style='height:16px;'><div class='hd'></div><div class='tv-ruler'>"+ticks+"</div></div>"
+      +"<div class='tv-lane tv-over'><div class='hd'><span class='nm'>"+o.names.length+" Animations</span></div><div class='tv-track'>"+blocks+"</div></div><div id='trail-head' class='tv-head'></div>";
+    box.scrollTop=sy; box.scrollLeft=sx; box._sl=sx;
+    // (a press on the frames goes to that frame, and dragging scrubs through the animations)
+    box.onpointerdown=laneTouch(box, e=>{
+      if(e.button!==0) return; const track=box.querySelector(".tv-over .tv-track")||box.querySelector(".tv-ruler"); if(!track||e.target.closest(".hd")) return; e.preventDefault();
+      const r=track.getBoundingClientRect(), f=ev=>1+Math.floor(Math.max(0, ev.clientX-r.left)/(r.width/o.total)); TRAIL.scrubbing=true; overSeek(f(e));
+      const mv=ev=>overSeek(f(ev)), up=()=>{ TRAIL.scrubbing=false; window.removeEventListener("pointermove", mv); window.removeEventListener("pointerup", up); };
+      window.addEventListener("pointermove", mv); window.addEventListener("pointerup", up);
+    });
+    box.ondblclick=e=>{ const b=e.target.closest("[data-over]"); if(b) overOpen(o.names[+b.dataset.over]); };
+    trailHead();
+  }
   // batch edit across all unlocked selected keyframes; accepts exact numbers or += / -= offsets
   function edBatchSet(list, field, raw){
     const s=String(raw==null?"":raw).trim(); if(!s) return;
@@ -612,7 +699,7 @@
         if(next!==x.key.length){ edSet("keyframes", x.key.id, { length:next }, true); changed=true; }
       } else if(list==="symbols"&&x.key.symbol&&typeof x.key.symbol[field]==="number"){
         const base=x.key.symbol[field], next=Math.round((rel?base+delta:num)*1000)/1000;
-        if(next!==base){ edSet("symbols", x.key.symbol.$id, { [field]:next }, true); changed=true; }
+        if(next!==base){ edSet("symbols", x.key.symbol, { [field]:next }, true); changed=true; }
       }
     });
     if(!changed) return;
@@ -645,7 +732,9 @@
     let h="<div class='tv-h'>"+trailEsc(l.name||l.type)+"</div><div class='tv-sub'>"+trailEsc(String(l.type).replace(/_/g," ").toLowerCase())+(l.kind?" · "+trailEsc(String(l.kind).replace(/_/g," ").toLowerCase()):"")+"</div>";
     let lay="<div class='l-label'>Layer</div><table class='tv-vars'>"+row("name", "<input value=\""+esc(l.name||"")+"\" onchange=\"edSet('layers','"+esc(l.id)+"',{name:this.value})\">")
       +row("hidden", "<select onchange=\"edSet('layers','"+esc(l.id)+"',{hidden:this.value==='yes'})\"><option"+(l.hidden?" selected":"")+">yes</option><option"+(l.hidden?"":" selected")+">no</option></select>")
-      +row("locked", "<select onchange=\"edSet('layers','"+esc(l.id)+"',{locked:this.value==='yes'})\"><option"+(l.locked?" selected":"")+">yes</option><option"+(l.locked?"":" selected")+">no</option></select>")+"</table>";
+      +row("locked", "<select onchange=\"edSet('layers','"+esc(l.id)+"',{locked:this.value==='yes'})\"><option"+(l.locked?" selected":"")+">yes</option><option"+(l.locked?"":" selected")+">no</option></select>")
+      +(l.type==="IMAGE"&&edCan("masks")?row("mask", "<select onchange=\"edMaskRole('"+esc(l.id)+"',this.value)\"><option value=''"+(edMaskOf(l)?"":" selected")+">none</option><option value='mask'"+(edMaskOf(l)==="mask"?" selected":"")+">mask</option>"
+        +(edMaskOf(l)&&edMaskOf(l)!=="mask"||edMaskUnder(move, l)?"<option value='masked'"+(edMaskOf(l)&&edMaskOf(l)!=="mask"?" selected":"")+">masked</option>":"")+"</select>"):"")+"</table>";
     if(!ph) h+=lay;      // (on a phone what the keyframe holds comes first, and the layer's own settings last)
     if(!k){ h+="<div class='l-label'>Keyframe</div><div class='tv-sub'>None on this frame</div>"; }
     else {
@@ -656,20 +745,20 @@
       const at1=h.length; if(y&&l.type==="COLLISION_BODY"){
         const own=!l.locked&&edCan("collisionBody"), names={ hipWidth:"hip width", hipXOffset:"hip x", hipYOffset:"hip y" };
         h+="<div class='l-label'>Body</div><table class='tv-vars'>";
-        ["head","foot","hipWidth","hipXOffset","hipYOffset"].forEach(n=>{ h+=row(names[n]||n, "<input type='number' step='0.5' value='"+(Math.round((typeof y[n]==="number"?y[n]:0)*1000)/1000)+"' "+(own?"":"disabled ")+"onchange=\"edSet('symbols','"+esc(y.$id)+"',{"+n+":+this.value||0})\">"); });
+        ["head","foot","hipWidth","hipXOffset","hipYOffset"].forEach(n=>{ h+=row(names[n]||n, "<input type='number' step='0.5' value='"+(Math.round((typeof y[n]==="number"?y[n]:0)*1000)/1000)+"' "+(own?"":"disabled ")+"onchange=\"edSet('symbols',edKeySym('"+esc(k.id)+"'),{"+n+":+this.value||0})\">"); });
         h+="</table>";
       }
       else if(y){
         const names=l.type==="COLLISION_BOX"?{ scaleX:"width", scaleY:"height" }:{};
         h+="<div class='l-label'>"+(l.type==="IMAGE"?"Picture":l.type==="POINT"?"Point":l.type==="LINE_SEGMENT"?"Line":"Shape")+"</div><table class='tv-vars'>";
-        if(l.type==="LINE_SEGMENT"){ const m=(y.pluginMetadata||{})["com.fraymakers.FraymakersMetadata"]||{}, off=l.locked?" disabled":"", pts=y.points||[], yn=(key)=>"<select"+off+" onchange=\"edLineMeta('"+esc(y.$id)+"','"+key+"',this.value==='yes')\"><option"+(m[key]?" selected":"")+">yes</option><option"+(m[key]?"":" selected")+">no</option></select>";
-          h+=row("kind", "<select"+off+" onchange=\"edLineMeta('"+esc(y.$id)+"','structureType',this.value)\">"+["FLOOR","LEFT_WALL","RIGHT_WALL","CEILING"].map(t=>"<option value='"+t+"'"+(m.structureType===t?" selected":"")+">"+t.replace(/_/g, " ").toLowerCase()+"</option>").join("")+"</select>")
+        if(l.type==="LINE_SEGMENT"){ const m=(y.pluginMetadata||{})["com.fraymakers.FraymakersMetadata"]||{}, off=l.locked?" disabled":"", pts=y.points||[], yn=(key)=>"<select"+off+" onchange=\"edLineMeta('"+esc(k.id)+"','"+key+"',this.value==='yes')\"><option"+(m[key]?" selected":"")+">yes</option><option"+(m[key]?"":" selected")+">no</option></select>";
+          h+=row("kind", "<select"+off+" onchange=\"edLineMeta('"+esc(k.id)+"','structureType',this.value)\">"+["FLOOR","LEFT_WALL","RIGHT_WALL","CEILING"].map(t=>"<option value='"+t+"'"+(m.structureType===t?" selected":"")+">"+t.replace(/_/g, " ").toLowerCase()+"</option>").join("")+"</select>")
             +row("drop through", yn("dropThrough"))+row("left ledge", yn("leftLedge"))+row("right ledge", yn("rightLedge"))
-            +row("points", "<input"+off+" value=\""+esc(pts.reduce((o, v, i)=>o+(i?(i%2?",":" "):"")+(Math.round(v*100)/100), ""))+"\" onchange=\"edLinePoints('"+esc(y.$id)+"',this.value)\">"); }
-        ["x","y","scaleX","scaleY","rotation","pivotX","pivotY","alpha"].forEach(n=>{ if(typeof y[n]==="number") h+=row(names[n]||n, "<input type='number' step='"+(n==="alpha"?0.05:n.indexOf("scale")===0&&l.type!=="COLLISION_BOX"?0.05:0.5)+"' value='"+(Math.round(y[n]*1000)/1000)+"' "+(l.locked?"disabled ":"")+"onchange=\"edSet('symbols','"+esc(y.$id)+"',{"+n+":+this.value||0})\">"); });
+            +row("points", "<input"+off+" value=\""+esc(pts.reduce((o, v, i)=>o+(i?(i%2?",":" "):"")+(Math.round(v*100)/100), ""))+"\" onchange=\"edLinePoints('"+esc(k.id)+"',this.value)\">"); }
+        ["x","y","scaleX","scaleY","rotation","pivotX","pivotY","alpha"].forEach(n=>{ if(typeof y[n]==="number") h+=row(names[n]||n, "<input type='number' step='"+(n==="alpha"?0.05:n.indexOf("scale")===0&&l.type!=="COLLISION_BOX"?0.05:0.5)+"' value='"+(Math.round(y[n]*1000)/1000)+"' "+(l.locked?"disabled ":"")+"onchange=\"edSet('symbols',edKeySym('"+esc(k.id)+"'),{"+n+":+this.value||0})\">"); });
         h+="</table>";
       }
-      if(y&&!l.locked&&dkCompactMode()&&typeof y.x==="number") h+=phNudgeHtml(y.$id);
+      if(y&&!l.locked&&dkCompactMode()&&typeof y.x==="number") h+=phNudgeHtml(k.id);
       const at2=h.length;
       if(l.kind==="HIT_BOX"&&l.index!=null){ const at=edHitFind(move, String(now.name).split("::").pop(), l);
         if(at&&at.root){ h+="<div class='l-label'>Hit</div>"; if(at.hit&&dkCompactMode()) h+=phDialHtml(l.id, (edHitStats(move, String(now.name).split("::").pop(), l)||{}).angle);
@@ -706,10 +795,10 @@
   function edBodyDown(e){
     const hit=edBodyHandleAt(e); if(!hit) return false; const s=hit.key.symbol, cv=$("trail-stage"), r=cv.getBoundingClientRect(), g=TRAIL.geo, rnd=v=>Math.round(v*100)/100; let moved=false; cv.setPointerCapture(e.pointerId);
     cv.onpointermove=ev=>{ const x=(ev.clientX-r.left-g.ox)/g.Z, y=(ev.clientY-r.top-g.oy)/g.Z, P=edBodyPts(s), up=-y; moved=true;
-      if(hit.which==="head") edSet("symbols", s.$id, { head:rnd(Math.max(up, -P.foot[1]+1)) }, true);
-      else if(hit.which==="foot") edSet("symbols", s.$id, { foot:rnd(Math.max(0, Math.min(up, -P.head[1]-1))) }, true);
+      if(hit.which==="head") edSet("symbols", s, { head:rnd(Math.max(up, -P.foot[1]+1)) }, true);
+      else if(hit.which==="foot") edSet("symbols", s, { foot:rnd(Math.max(0, Math.min(up, -P.head[1]-1))) }, true);
       else { const left=hit.which==="l"?Math.min(x, -1):P.l[0], right=hit.which==="r"?Math.max(x, 1):P.r[0], hy=Math.max(P.head[1]+1, Math.min(P.foot[1]-1, y));
-        edSet("symbols", s.$id, { hipWidth:rnd(right-left), hipXOffset:rnd((left+right)/2), hipYOffset:rnd(hy-(P.head[1]+P.foot[1])/2) }, true); } };
+        edSet("symbols", s, { hipWidth:rnd(right-left), hipXOffset:rnd((left+right)/2), hipYOffset:rnd(hy-(P.head[1]+P.foot[1])/2) }, true); } };
     cv.onpointerup=cv.onpointercancel=()=>{ cv.onpointermove=null; if(moved){ TRAIL.sims={}; trailDraw(); trailVars(); } };
     return true;
   }
@@ -764,22 +853,22 @@
     cv.onpointermove=ev=>{ const w=world(ev), wx=w[0], wy=w[1]; moved=true;
       if(kind==="turn"){
         let to=was.rot+(Math.atan2(wy-mid[1], wx-mid[0])-a0)*180/Math.PI; if(ev.shiftKey) to=Math.round(to/15)*15; to=rnd(((to%360)+360)%360);
-        if(box){ edSet("symbols", s.$id, { rotation:to }, true); return; }
-        const q=to*Math.PI/180, c2=Math.cos(q), n2=Math.sin(q); edSet("symbols", s.$id, { rotation:to, x:rnd(mid[0]-(hw*c2-hh*n2)), y:rnd(mid[1]-(hw*n2+hh*c2)) }, true);
+        if(box){ edSet("symbols", s, { rotation:to }, true); return; }
+        const q=to*Math.PI/180, c2=Math.cos(q), n2=Math.sin(q); edSet("symbols", s, { rotation:to, x:rnd(mid[0]-(hw*c2-hh*n2)), y:rnd(mid[1]-(hw*n2+hh*c2)) }, true);
       } else if(kind==="pivot"){
         if(box){ const Px=was.x+was.px, Py=was.y+was.py, lx=was.px+(wx-Px)*c+(wy-Py)*n, ly=was.py-(wx-Px)*n+(wy-Py)*c, dx=was.px-lx, dy=was.py-ly;
-          edSet("symbols", s.$id, { pivotX:rnd(lx), pivotY:rnd(ly), x:rnd(was.x+dx-(dx*c-dy*n)), y:rnd(was.y+dy-(dx*n+dy*c)) }, true); }
-        else if(was.sx&&was.sy){ const dx=wx-was.x, dy=wy-was.y; edSet("symbols", s.$id, { pivotX:rnd((dx*c+dy*n)/was.sx), pivotY:rnd((-dx*n+dy*c)/was.sy) }, true); }
+          edSet("symbols", s, { pivotX:rnd(lx), pivotY:rnd(ly), x:rnd(was.x+dx-(dx*c-dy*n)), y:rnd(was.y+dy-(dx*n+dy*c)) }, true); }
+        else if(was.sx&&was.sy){ const dx=wx-was.x, dy=wy-was.y; edSet("symbols", s, { pivotX:rnd((dx*c+dy*n)/was.sx), pivotY:rnd((-dx*n+dy*c)/was.sy) }, true); }
       } else if(box){
         const Px=was.x+was.px, Py=was.y+was.py, lx=was.px+(wx-Px)*c+(wy-Py)*n, ly=was.py-(wx-Px)*n+(wy-Py)*c; let l0=0, t0=0, l1=was.sx, t1=was.sy;
         if(i===0||i===3) l0=Math.min(lx, l1-1); else l1=Math.max(lx, l0+1); if(i<2) t0=Math.min(ly, t1-1); else t1=Math.max(ly, t0+1);
         const w=l1-l0, h=t1-t0, qx=was.sx?was.px/was.sx*w:was.px, qy=was.sy?was.py/was.sy*h:was.py, ax=Px+(l0-was.px)*c-(t0-was.py)*n, ay=Py+(l0-was.px)*n+(t0-was.py)*c;
-        edSet("symbols", s.$id, { x:rnd(ax-qx+qx*c-qy*n), y:rnd(ay-qy+qx*n+qy*c), scaleX:rnd(w), scaleY:rnd(h), pivotX:rnd(qx), pivotY:rnd(qy) }, true);
+        edSet("symbols", s, { x:rnd(ax-qx+qx*c-qy*n), y:rnd(ay-qy+qx*n+qy*c), scaleX:rnd(w), scaleY:rnd(h), pivotX:rnd(qx), pivotY:rnd(qy) }, true);
       } else {
         const ud=i===1||i===2?W:0, vd=i>=2?H:0, uo=W-ud, vo=H-vd, a=uo*was.sx, b=vo*was.sy, dx=wx-was.x, dy=wy-was.y; let sx=(dx*c+dy*n-a)/(ud-uo), sy=(-dx*n+dy*c-b)/(vd-vo);
         if(ev.shiftKey&&was.sx&&was.sy){ const kx=Math.abs(sx/was.sx), ky=Math.abs(sy/was.sy), k=Math.abs(kx-1)>Math.abs(ky-1)?kx:ky; sx=(sx<0?-1:1)*k*Math.abs(was.sx); sy=(sy<0?-1:1)*k*Math.abs(was.sy); }
         if(Math.abs(sx)<0.01||Math.abs(sy)<0.01) return; const ox=a-uo*sx, oy=b-vo*sy;
-        edSet("symbols", s.$id, { x:rnd(was.x+ox*c-oy*n), y:rnd(was.y+ox*n+oy*c), scaleX:rnd(sx, 1000), scaleY:rnd(sy, 1000) }, true);
+        edSet("symbols", s, { x:rnd(was.x+ox*c-oy*n), y:rnd(was.y+ox*n+oy*c), scaleX:rnd(sx, 1000), scaleY:rnd(sy, 1000) }, true);
       } };
     cv.onpointerup=cv.onpointercancel=()=>{ cv.onpointermove=null; if(moved){ TRAIL.sims={}; trailDraw(); trailVars(); } };
     return true;
@@ -841,7 +930,7 @@
     return true;
   }
   function edStageDown(e){
-    if(e.button!==0) return; if(TRAIL.view){ fileDown(e); return; } if(shStageDown(e)||edLineDraw(e)||edLineDown(e)||edHitDown(e)||edBodyDown(e)||edGripDown(e)) return; const hit=edStageHit(e); if(!hit){ if(stageOpen()) stagePan(e); else edTouchPan(e); return; }
+    if(e.button!==0) return; if(TRAIL.view){ fileDown(e); return; } if(TRAIL.over){ if(stageOpen()) stagePan(e); else edTouchPan(e); return; } if(shStageDown(e)||edLineDraw(e)||edLineDown(e)||edHitDown(e)||edBodyDown(e)||edGripDown(e)) return; const hit=edStageHit(e); if(!hit){ if(stageOpen()) stagePan(e); else edTouchPan(e); return; }
     if(!hit.layer) edTouchPan(e);
     if(!hit.layer){ if(ED.sel&&ED.sel.kind==="layer"){ const now=trailNow(); ED.sel=now&&now.entry?{ kind:"trail", entry:TRAIL.entry }:null; trailVars(); trailLanes(); trailStage(); } return; }
     ED.sel={ kind:"layer", id:hit.layer.id, sym:true }; if(hit.layer.type==="IMAGE") ED.picLayer=hit.layer.id; trailVars(); trailLanes(); trailStage();
@@ -863,7 +952,7 @@
         axes.y.forEach(off=>{ const d=Math.abs(ny+off); if(d<by){ by=d; ny=-off; sy=true; } });
       }
       ED.snapGuide=(sx||sy)?{ x:sx, y:sy }:null;
-      edSet("symbols", s.$id, { x:rnd(nx), y:rnd(ny) }, true); };
+      edSet("symbols", s, { x:rnd(nx), y:rnd(ny) }, true); };
     cv.onpointerup=cv.onpointercancel=()=>{ cv.onpointermove=null; ED.snapGuide=null; if(moved){ TRAIL.sims={}; trailDraw(); } };
   }
   // ── LINE SEGMENTS: a stage's floors, walls and ceilings. a press near one picks it; on the picked one a corner dragged
@@ -888,7 +977,7 @@
       if(corner>=0){ const at=edLineSnap([was[corner]+dx, was[corner+1]+dy], s.$id, touch); pts[corner]=at[0]; pts[corner+1]=at[1]; const o=corner?corner-2:2;
         ED.lineSay={ at:at, text:Math.round(Math.hypot(at[0]-pts[o], at[1]-pts[o+1]))+"" }; }
       else pts=was.map((v, i)=>Math.round((v+(i%2?dy:dx))*100)/100);
-      edSet("symbols", s.$id, { points:pts }, true); };
+      edSet("symbols", s, { points:pts }, true); };
     cv.onpointerup=cv.onpointercancel=()=>{ cv.onpointermove=null; ED.lineSay=null; if(moved){ if(navigator.vibrate) navigator.vibrate(8); trailSaveShow(); peerSoon(); trailVars(); histMark(); } trailStage(); };
     return true;
   }
@@ -904,9 +993,9 @@
     const like=edBoxLike(l); like.$id=edUid(); if(points) like.points=points.map(v=>Math.round(v*100)/100); k.symbol=like; edShaped(now);
     if(navigator.vibrate) navigator.vibrate(12); trailVars(); trailLanes(); trailStage(); histMark();
   }
-  function edLineMeta(id, key, value){ const now=trailNow(), s=now&&now.move&&edFind(now.move, "symbols", id)[0]; if(!s) return; const M="com.fraymakers.FraymakersMetadata", pm=JSON.parse(JSON.stringify(s.pluginMetadata||{}));
-    pm[M]=Object.assign({}, pm[M]||{}); pm[M][key]=value; edSet("symbols", id, { pluginMetadata:pm }); trailStage(); }
-  function edLinePoints(id, text){ const v=String(text).split(/[\s,]+/).filter(Boolean).map(Number); if(v.length<4||v.length%2||v.some(n=>!isFinite(n))){ trailVars(); return; } edSet("symbols", id, { points:v }); trailStage(); }
+  function edLineMeta(kid, key, value){ const s=edKeySym(kid); if(!s) return; const M="com.fraymakers.FraymakersMetadata", pm=JSON.parse(JSON.stringify(s.pluginMetadata||{}));
+    pm[M]=Object.assign({}, pm[M]||{}); pm[M][key]=value; edSet("symbols", s, { pluginMetadata:pm }); trailStage(); }
+  function edLinePoints(kid, text){ const v=String(text).split(/[\s,]+/).filter(Boolean).map(Number), s=edKeySym(kid); if(!s||v.length<4||v.length%2||v.some(n=>!isFinite(n))){ trailVars(); return; } edSet("symbols", s, { points:v }); trailStage(); }
   // ── TILT: on a phone, the stage leans the way the phone does, so a big stage is looked around by turning it
   function phTilt(){
     if(PH.tilt){ PH.tilt=false; window.removeEventListener("deviceorientation", phTiltOn); phRailSync(); return; }

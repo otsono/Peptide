@@ -102,7 +102,7 @@ pub(super) fn sprite_json(project: &std::path::Path) -> Option<String> {
     let wears = costumes.get(base).map(|c| c["wears"].clone()).unwrap_or_else(|| serde_json::json!([]));
     Some(serde_json::json!({
         "name": anim, "move": { "total": mv["total"], "syms": mv["syms"], "frames": mv["frames"] },
-        "images": images, "wears": wears, "costumes": costumes, "baseCostume": base
+        "images": images, "wears": wears, "costumes": costumes, "baseCostume": base, "fps": bare["fps"]
     }).to_string())
 }
 
@@ -154,7 +154,7 @@ pub(super) fn stage_scene(project: &std::path::Path, bare: &serde_json::Value, s
     let main = take(full["moves"].get(&keys[0])?);
     for k in &keys[1..] { if let Some(mv) = full["moves"].get(k) { bgs.insert(k.rsplit("::").next().unwrap_or(k).to_string(), take(mv)); } }
     if images.is_empty() || size > 12_000_000 { return None; }
-    Some(serde_json::json!({ "name": anim, "move": main, "bgs": bgs, "stats": stats, "images": images, "wears": [] }).to_string())
+    Some(serde_json::json!({ "name": anim, "move": main, "bgs": bgs, "stats": stats, "images": images, "wears": [], "fps": bare["fps"] }).to_string())
 }
 
 /// the home screen's projects: the ones opened lately (from the page's kept list) and every one in the projects folder

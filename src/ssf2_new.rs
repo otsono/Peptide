@@ -525,6 +525,8 @@ mod tests {
             .find(|e| e["animations"].as_array().is_some_and(|a| a.len() == labels.len())).expect("an entity with an animation for each label");
         let names: Vec<&str> = fighter["animations"].as_array().unwrap().iter().map(|a| a["name"].as_str().unwrap()).collect();
         assert_eq!(names, labels);
+        // (played a frame to each of the package's)
+        assert_eq!(crate::native_project::fps_of(&dir), crate::native_project::PACKAGE_FPS);
         // (pictures and boxes on its jab)
         let layers: std::collections::BTreeMap<&str, &serde_json::Value> = fighter["layers"].as_array().unwrap().iter().map(|l| (l["$id"].as_str().unwrap(), l)).collect();
         let jab = fighter["animations"].as_array().unwrap().iter().find(|a| a["name"] == "a").unwrap();

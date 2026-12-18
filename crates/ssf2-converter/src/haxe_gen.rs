@@ -241,6 +241,11 @@ pub fn generate(output_dir: &Path, char_name: &str, char_pascal: &str, data: &Ch
                     head_width: head_img.width,
                     head_height: head_img.height,
                     head_meta_guid,
+                    // (kept in SSF2: the head clip's own pieces, which an edit is written into)
+                    pieces: crate::kept::on().then_some(head.placed).flatten().and_then(|placed| {
+                        let pfi = crate::image_extractor::extract_projectile_frame_images_from_swf(parsed_swf, char_name, head.sprite_id, img_result).ok()?;
+                        Some((pfi.parts.into_iter().next()?, pfi.image_guids, placed))
+                    }),
                 };
                 let mut menu_json = entity_gen::generate_menu_entity(&char_id, &menu_info);
                 // Fill in paletteMap if available
