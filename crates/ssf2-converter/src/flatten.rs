@@ -212,9 +212,15 @@ pub fn flatten(
             let mut by = vec![false; entries.len()];
             for (i, e) in entries.iter_mut().enumerate() {
                 if e.masks_at().is_some() { continue }
-                let Some(m) = masks.iter().find(|m| masked_by(m, e)) else { continue };
+                // (every mask over it cuts it, a mask placed inside another's depths as well; the
+                // pieces of one mask are the ones placed at its depth)
+                let mut over: Vec<Vec<FrameImageEntry>> = Vec::new();
+                for m in masks.iter().filter(|m| masked_by(m, e)) {
+                    match over.iter_mut().find(|mask| mask[0].at == m.at) { Some(mask) => mask.push(m.clone()), None => over.push(vec![m.clone()]) }
+                }
+                if over.is_empty() { continue }
                 // (the animation's own mask is over any mask inside a clip it places)
-                if live { by[i] = true } else { e.under.insert(0, masks.iter().filter(|x| x.at == m.at).cloned().collect()) }
+                if live { by[i] = true } else { e.under.splice(0..0, over); }
             }
             if !live { entries.retain(|e| e.clips.is_none()); by.truncate(entries.len()); }
             through.insert(*f, by);
@@ -372,7 +378,8 @@ pub fn flatten(
     // mixes with what is under it in its own part, as a picture cannot mix with another layer.
     // a piece bigger than a picture on its own stays as it is placed, or where its look has to be
     // drawn is drawn coarser, by halves until it fits, and placed scaled back up. a run nothing
-    // of which can be drawn keeps its first piece
+    // of which can be drawn keeps its first piece that is not drawn through a mask (one whose
+    // masks let nothing of it through shows nothing)
     // a part is drawn over its pieces' whole pictures where that fits a picture, else over what
     // they cover
     // every picture to draw is listed once, in the order first met (so the pictures' ids are the
@@ -483,7 +490,11 @@ pub fn flatten(
                 role[from..from + wide[place]].fill(*r);
                 for (slot, Part { run, picture }) in parts.iter().enumerate().map(|(n, p)| (from + n, p)) {
                     // a run of pieces: one picture, drawn once for every frame that places them alike
-                    let Some((key, ox, oy)) = picture else { row[slot] = entries[run[0]].clone(); continue };
+                    let Some((key, ox, oy)) = picture else {
+                        // (a piece drawn through a mask is not kept as placed: it would show whole)
+                        if let Some(i) = run.iter().find(|i| entries[**i].under.is_empty()) { row[slot] = entries[*i].clone(); }
+                        continue
+                    };
                     let pieces: Vec<&FrameImageEntry> = run.iter().map(|i| &entries[*i]).collect();
                     let (id, sym, x, y, k) = drawn[key].clone();
                     let (x, y) = (x + ox, y + oy);
@@ -815,6 +826,44 @@ mod tests {
             assert_eq!(shown.len(), 1);
             let img = &images[&shown[0].shape_id];
             assert_eq!((img.width, img.height, shown[0].world_tx), (2, 10, 5.0), "the two columns both masks cover");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_piece_its_masks_let_nothing_of_through_alone_in_its_run_shows_nothing() {
+        let dir = std::env::temp_dir().join(format!("peptide-flatten-masked-out-{}", std::process::id()));
+        let (s2b, piv, fill) = (BTreeMap::new(), BTreeMap::new(), BTreeMap::new());
+        let art = Art { shape_to_bitmap: &s2b, shape_pivot: &piv, shape_fill_scale: &fill, clips: &Default::default() };
+        // the square at x 100, where its mask at x 3 is not; the square under two masks that do
+        // not meet; and the square under a mask whose picture is not there to read
+        let far = vec![FrameImageEntry { clips: Some(5), ..piece(1, 2, 3.0) }, piece(2, 3, 100.0)];
+        let apart = vec![FrameImageEntry { under: vec![vec![piece(1, 2, 0.0)], vec![piece(1, 2, 6.0)]], ..piece(2, 3, 0.0) }];
+        let unread = vec![FrameImageEntry { clips: Some(5), ..piece(1, 2, 3.0) }, piece(2, 3, 0.0)];
+        for (frame, lost) in [(far, false), (apart, false), (unread, true)] {
+            let (mut anims, mut images) = staged(&dir, &[], vec![frame]);
+            if lost { images.get_mut(&1).unwrap().png_path = "library/sprites/none.png".into(); }
+            assert_eq!(flatten(&mut anims, &mut images, &art, &dir, "t").unwrap(), 0);
+            assert!(anims["a"].frames[&0].iter().all(is_blank), "nothing of the square is shown");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_piece_under_two_of_the_animation_s_own_masks_shows_only_where_both_let_it() {
+        let dir = std::env::temp_dir().join(format!("peptide-flatten-own-masks-{}", std::process::id()));
+        let (s2b, piv, fill) = (BTreeMap::new(), BTreeMap::new(), BTreeMap::new());
+        let art = Art { shape_to_bitmap: &s2b, shape_pivot: &piv, shape_fill_scale: &fill, clips: &Default::default() };
+        // a mask at x 3 over depths 3 to 9 and inside it a mask at x 5 over depths 4 to 6: the
+        // square under both (depth 5) on the first frame, past the second (depth 8) on the next
+        let mask = |depth: u16, x: f64, to: u16| FrameImageEntry { clips: Some(to), ..piece(1, depth, x) };
+        let (mut anims, mut images) = staged(&dir, &[], [5, 8].iter().map(|d| vec![mask(2, 3.0, 9), mask(3, 5.0, 6), piece(2, *d, 0.0)]).collect());
+        assert_eq!(flatten(&mut anims, &mut images, &art, &dir, "t").unwrap(), 2);
+        for (f, cut) in [(0u16, (2, 10, 5.0)), (1, (4, 10, 3.0))] {
+            let shown: Vec<&FrameImageEntry> = anims["a"].frames[&f].iter().filter(|e| !is_blank(e)).collect();
+            assert_eq!(shown.len(), 1);
+            let img = &images[&shown[0].shape_id];
+            assert_eq!((img.width, img.height, shown[0].world_tx), cut, "frame {f}");
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
