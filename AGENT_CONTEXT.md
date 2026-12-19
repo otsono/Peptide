@@ -775,8 +775,9 @@ which pieces get layers: `flatten.rs` sorts a frame's pieces by what the source'
 they are. a piece of the fighter's own drawing (a picture the library links to a class, the
 fighter's frames are) keeps its own picture and placement on a layer of its own. every run of the
 other pieces (effect art, linked to nothing) between two pieces of the fighter is drawn into one
-picture (`<char>_flat_<hash>.png`, shared by every frame that draws the run alike), placed as a
-plain translation; a run of one keeps its own picture and placement, so it still holds and
+picture (`<char>_flat_<hash>.png`, shared by every frame that draws the run alike or to the same
+pixels, cut to the pixels it covers), placed as a plain translation (a piece too faint to leave a
+pixel is no part of it); a run of one keeps its own picture and placement, so it still holds and
 tweens. the layers are the places in the frame (run, fighter, run, ...): the effects behind the
 fighter, the fighter, and the effects in front of it.
 a piece whose placement colours it (an RGB colour transform), blends it or filters it is always
