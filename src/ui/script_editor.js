@@ -45,7 +45,7 @@
   // what the api says that kind of stats holds (its own, an animation's, a hitbox's)
   function fxKind(key, path){
     const d=TRAIL.data; if(key.indexOf("entry:")===0) return path.length?null:{ trail:true };
-    const role=(d.scriptRoles||{})[fxPathOf(key)]; if(!role||!HX.api) return null; const pascal=t=>String(t||"").replace(/(^|_)([a-z])/g, (m, a, c)=>c.toUpperCase()).replace(/^./, c=>c.toUpperCase());
+    const role=(d.scriptRoles||{})[fxPathOf(key)]; if(!role||!HX.api||hxLangOf(key)!=="hscript") return null;      // (the api's stats are the ones a script in the game's own language sets) const pascal=t=>String(t||"").replace(/(^|_)([a-z])/g, (m, a, c)=>c.toUpperCase()).replace(/^./, c=>c.toUpperCase());
     const depth={ objectStats:0, animationStats:1, hitboxStats:2 }[role.role]; if(depth===undefined||path.length!==depth) return null;
     const names=role.role==="hitboxStats"?["HitboxStatsProps"]:role.role==="animationStats"?[pascal(role.type)+"AnimationStatsProps", "AnimationStatsProps"]:[pascal(role.type)+"StatsProps", "GameObjectStatsProps"];
     const ty=names.find(n=>HX.api.types[n]); return ty?{ type:ty }:null;
@@ -365,7 +365,7 @@
     const fr=frameDoc(key); if(fr) return fr.layer.language||"hscript";
     if(key.indexOf("file:")===0&&/\.(json|fraytools|entity|meta|palettes)$/i.test(key)) return "json";      // (the format's own files are json)
     const path=key.indexOf("file:")===0?key.slice(5):hxDocPath(), f=((TRAIL.data||{}).files||[]).find(x=>x.path===path);
-    return (f&&f.language)||"hscript";
+    return (f&&f.language)||(/\.as$/i.test(path)?"as3":"hscript");
   }
   // the clip a frame's ActionScript runs in (a project kept as an SSF2 package says which clip each animation shows)
   function hxClipOf(key){
@@ -376,7 +376,7 @@
   function hxOpen(){                // (the code view shows another text)
     fxShow();
     const el=hxEls(); if(!el.ta) return; const key=trailCodeKeyOf(); if(SH.open&&SH.open.key!==key) shClose();
-    HX.lang = hxLangOf(key); HX.on = (key.indexOf("file:")!==0 || /\.hx$/.test(key)) && (HX.lang==="hscript" || (HX.lang==="as3" && key.indexOf("frame:")===0));
+    HX.lang = hxLangOf(key); HX.on = (key.indexOf("file:")!==0 || /\.(hx|as)$/.test(key)) && (HX.lang==="hscript" || (HX.lang==="as3" && key.indexOf("frame:")===0));
     HX.api = HX.lang==="as3" ? HX.apiAs3 : HX.apiFm; HX.as3probs=null; HX.as3for=null;
     if(HX.lang==="as3"&&!HX.apiAs3&&HX.as3asked!==(TRAIL.data||{}).path&&TRAIL.data){ HX.as3asked=TRAIL.data.path; ipcSend("@@trail:as3api:"+JSON.stringify({ project:TRAIL.data.path })); } HX.wrap = TRAIL.code==="entry"; HX.probs=[]; HX.probsFor=null; hxPopShut();
     HX.json=HX.lang==="json"; el.box.classList.toggle("plain", !HX.on&&!HX.json); el.box.classList.toggle("wrap", HX.wrap);

@@ -249,29 +249,35 @@ fn a_fraymakers_project_is_refused_what_its_files_cannot_carry() {
 }
 
 #[test]
-fn a_project_native_to_ssf2_shows_its_declared_hit_stats_and_its_own_language() {
+fn a_script_written_as_actionscript_is_a_script_of_the_project_like_any_other() {
     let dir = std::env::temp_dir().join(format!("peptide-ssf2native-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(dir.join("library/scripts/Source")).unwrap();
+    std::fs::create_dir_all(dir.join("library/scripts/Hero")).unwrap();
     std::fs::create_dir_all(dir.join("library/entities")).unwrap();
-    std::fs::create_dir_all(dir.join("library/stats")).unwrap();
     std::fs::write(dir.join("peptide.json"), r#"{"native":"ssf2"}"#).unwrap();
-    std::fs::write(dir.join("library/scripts/Source/Hero.hx"), "package { public class Hero {} }").unwrap();
-    std::fs::write(dir.join("library/scripts/Source/Hero.hx.meta"), r#"{"guid":"g-src","id":"Hero","language":"as3"}"#).unwrap();
-    std::fs::write(dir.join("library/stats/hero.json"), r#"{"attacks":{"idle":{"hitboxes":[{"__box":0,"damage":3}],"stats":{}}}}"#).unwrap();
-    std::fs::write(dir.join("library/manifest.json"), r#"{"content":[{"id":"hero","type":"character","hitboxStatsId":"heroHitboxStats"}]}"#).unwrap();
+    std::fs::write(dir.join("library/scripts/Hero/Script.as"), "package { public class Hero {} }").unwrap();
+    std::fs::write(dir.join("library/scripts/Hero/Script.as.meta"), r#"{"guid":"g-src","id":"heroScript"}"#).unwrap();
+    std::fs::write(dir.join("library/scripts/Hero/HitboxStats.as"), "{ idle: { hitbox0: { damage: 3 } } }").unwrap();
+    std::fs::write(dir.join("library/scripts/Hero/HitboxStats.as.meta"), r#"{"guid":"g-hit","id":"heroHitboxStats","language":"as3"}"#).unwrap();
+    std::fs::write(dir.join("library/manifest.json"), r#"{"content":[{"id":"hero","type":"character","scriptId":"heroScript","hitboxStatsId":"heroHitboxStats"}]}"#).unwrap();
     std::fs::write(dir.join("library/entities/Hero.entity"), r#"{"id":"hero","animations":[{"$id":"a","name":"idle","layers":[]}],"layers":[],"keyframes":[],"symbols":[],"paletteMap":{}}"#).unwrap();
     let project = dir.join("hero.fraytools");
     std::fs::write(&project, "{}").unwrap();
-    let data: Value = serde_json::from_str(&view(&project, false, &["idle".to_string()]).unwrap()).unwrap();
-    assert_eq!(data["native"], "ssf2");
-    assert_eq!(data["hitboxStats"]["hero"], "library/stats/hero.json");
-    let source = data["files"].as_array().unwrap().iter().find(|f| f["path"] == "library/scripts/Source/Hero.hx").unwrap();
-    assert_eq!(source["language"], "as3");
-    // (the same files in a project not native to SSF2 are only files)
-    std::fs::remove_file(dir.join("peptide.json")).unwrap();
-    let data: Value = serde_json::from_str(&view(&project, false, &["idle".to_string()]).unwrap()).unwrap();
-    assert!(data["hitboxStats"]["hero"].is_null());
+    // (whichever game the project is kept for: a script is told by its file, not by the project)
+    for native in [true, false] {
+        if !native { std::fs::remove_file(dir.join("peptide.json")).unwrap(); }
+        let data: Value = serde_json::from_str(&view(&project, false, &["idle".to_string()]).unwrap()).unwrap();
+        assert_eq!(data["native"], if native { "ssf2" } else { "fraymakers" });
+        assert_eq!(data["hitboxStats"]["hero"], "library/scripts/Hero/HitboxStats.as");
+        assert_eq!(data["contentScripts"]["hero"], "library/scripts/Hero/Script.as");
+        assert_eq!(data["scriptRoles"]["library/scripts/Hero/HitboxStats.as"]["role"], "hitboxStats");
+        // (its language is its `.meta`'s, else the one its name ends in)
+        let files = data["files"].as_array().unwrap();
+        for path in ["library/scripts/Hero/Script.as", "library/scripts/Hero/HitboxStats.as"] {
+            let f = files.iter().find(|f| f["path"] == path).unwrap();
+            assert_eq!((f["kind"].as_str(), f["language"].as_str()), (Some("script"), Some("as3")), "{path}");
+        }
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -292,6 +298,11 @@ fn the_librarys_files_are_made_renamed_brought_in_and_trashed() {
     assert_eq!((meta["id"].as_str(), meta["language"].as_str()), (Some("Helper"), Some("hscript")));
     assert!(meta["guid"].as_str().unwrap() != "g-script" && meta["guid"].as_str().unwrap().len() == 36);
     assert!(meta["pluginMetadata"]["p"].get("objectType").is_none() && meta["pluginMetadata"]["p"]["version"] == "0.3.0");
+    // (one named as ActionScript is a script too, and its bookkeeping says the language)
+    library_op(&project, &json!({ "op": "new", "path": "library/scripts/Hero/Own.as" })).unwrap();
+    let meta: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("library/scripts/Hero/Own.as.meta")).unwrap()).unwrap();
+    assert_eq!((meta["id"].as_str(), meta["language"].as_str()), (Some("Own"), Some("as3")));
+    library_op(&project, &json!({ "op": "delete", "path": "library/scripts/Hero/Own.as" })).unwrap();
     assert!(library_op(&project, &json!({ "op": "new", "path": "library/scripts/Hero/Helper.hx" })).is_err());
     assert!(library_op(&project, &json!({ "op": "new", "path": "library/../outside.hx" })).is_err());
     // a rename takes the bookkeeping along; the manifest names the script by id, so nothing else changes

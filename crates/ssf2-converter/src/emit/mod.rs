@@ -459,6 +459,9 @@ pub fn fighter(char_dir: &std::path::Path, char_name: &str, char_pascal: &str,
     let (script, fighter_gaps, meta, box_meta) = native_fighter::write(char_dir, char_pascal, char_name, &fighting, &native_cancels, &stat_lines)
         .map_err(|why| anyhow::anyhow!("{}", why.join("; ")))?;
     std::fs::write(dir.join("Script.hx"), &script)?;
+    // (which fighter and which class of the package this script was made from)
+    crate::declared::link(crate::declared::Link { fighter: char_name.to_string(), projectile: None, of_projectile: false,
+        class: fighter.class().map(str::to_string), clip: fighter.clip().map(str::to_string), script: std::path::Path::new(char_pascal).join("Script.hx") });
     // what a clip's frame writes of its boxes as it starts an animation is that animation's own
     let box_writes = entry_box_writes(&model, &pieces);
     let jumps = label_jumps(&model, &pieces);
