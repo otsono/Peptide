@@ -46,6 +46,18 @@ function placePart(part, partOn, art, ox, oy, rotation, sx, sy, ?name) {
 	v.setVisible(look == null || look.visible != false);
 	if (look != null) v.setAlpha(look.alpha);
 }
+// one of its parts moving through the animation: where it stands on the animation's frame now,
+// out of its track (x, y, rotation, scale x, scale y, alpha for each frame)
+function placePartOn(part, partOn, art, track, name) {
+	var n = Std.int(track.length / 6);
+	var all = self.getTotalFrames();
+	var k = all > 0 ? Std.int((self.getCurrentFrame() - 1) * n / all) : 0;
+	if (k < 0) k = 0;
+	if (k > n - 1) k = n - 1;
+	placePart(part, partOn, art, track[k * 6], track[k * 6 + 1], track[k * 6 + 2], track[k * 6 + 3], track[k * 6 + 4], name);
+	var v = part.get();
+	if (v != null && !v.isDisposed()) v.setAlpha(v.getAlpha() * track[k * 6 + 5]);
+}
 // one of its parts sent to a frame by its code: placed first, so an animation that has just
 // started (whose first frame's code runs before its update) starts the part over before the jump
 function partFrame(part, n, hold) {

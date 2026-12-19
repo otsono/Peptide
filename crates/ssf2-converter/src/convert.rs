@@ -1100,7 +1100,7 @@ fn process_character(
     // on the character entity, drawn by a vfx that follows the fighter, and a record the code
     // talks to; the placement is per animation, since each animation's clip places it where it
     // does, and where an animation places none the part is not shown.
-    let fighter_part_children: Vec<(String, String, image_extractor::NamedChild)> = {
+    let mut fighter_part_children: Vec<(String, String, image_extractor::NamedChild)> = {
         let code: String = char_data.scripts.iter().map(|sc| sc.code.as_str()).collect::<Vec<_>>().join("\n");
         let roots = sprite_parser::build_xframe_sprite_map_with(parsed_swf, &swf.symbols, &char_name.to_lowercase(), false);
         if std::env::var("PEPTIDE_DUMP_PARTS").is_ok() {
@@ -1181,11 +1181,31 @@ fn process_character(
             shape_pivot: Default::default(),
             shape_fill_scale: Default::default(),
             anim_images: Default::default(),
+            own_clocks: Default::default(),
             char_dir: char_output_dir.clone(),
         }
     });
     log::info!("Extracted {} sprite images, {} anim image maps",
         img_result.images.len(), img_result.anim_images.len());
+    // AND THE CLIPS THAT KEEP A CLOCK OF THEIR OWN: placed through a whole animation, they play on
+    // through its loop and its holds, which frames baked into the animation cannot (the stars over
+    // a dizzy fighter). each is a part, started over where an animation placing it starts, at its
+    // place on each frame when it moves; the same clip twice in one animation is two parts
+    let mut own_tracks: std::collections::BTreeMap<(String, String), Vec<[f64; 6]>> = Default::default();
+    for (fm, clocks) in &img_result.own_clocks {
+        let mut seen: std::collections::BTreeMap<u16, usize> = Default::default();
+        for oc in clocks {
+            let p = &oc.track[0];
+            let n = seen.entry(p.char_id).or_default();
+            *n += 1;
+            let key = if *n == 1 { format!("clip{}", p.char_id) } else { format!("clip{}_{n}", p.char_id) };
+            let at = |p: &crate::swf_timeline::Placed| image_extractor::ImageLocalMatrix::from_abcd(p.matrix.a, p.matrix.b, p.matrix.c, p.matrix.d, p.matrix.tx, p.matrix.ty);
+            if oc.track.iter().any(|q| q.matrix != p.matrix || q.alpha != p.alpha) {
+                own_tracks.insert((key.clone(), fm.clone()), oc.track.iter().map(|q| { let m = at(q); [m.tx, m.ty, m.rotation, m.sx, m.sy, q.alpha] }).collect());
+            }
+            fighter_part_children.push((key.clone(), fm.clone(), image_extractor::NamedChild { name: key, sprite_id: p.char_id, matrix: at(p) }));
+        }
+    }
     // (kept in SSF2's format: a label that places no clip of its own shows the one already on its
     // timeline there, as the package plays it)
     if crate::kept::on() {
@@ -1645,7 +1665,8 @@ fn process_character(
             };
             // a child with no picture of its own has no art to show; its record still runs
             let art = if parts.iter().any(|p| p.anim == art && p.image_guids.is_empty()) { String::new() } else { art };
-            placements.push(crate::entity_gen::PartPlacement { name: name.clone(), fm_anim: fm.clone(), art, matrix: child.matrix });
+            let track = own_tracks.get(&(name.clone(), fm.clone())).cloned().unwrap_or_default();
+            placements.push(crate::entity_gen::PartPlacement { name: name.clone(), fm_anim: fm.clone(), art, matrix: child.matrix, track });
         }
         // a part its code draws with a screen or add blend: its art again as that blend draws it
         // over what is under it (`screen_variant`), an animation `<art>_screen` its code switches to

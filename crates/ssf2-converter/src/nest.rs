@@ -329,6 +329,35 @@ impl<'a> Clips<'a> {
     /// whatever its own calls on itself say, its calls on its children still run).
     pub fn run(&self, id: u16, age: usize, pinned: bool) -> Inst { self.state(id, age, pinned) }
 
+    /// The clips animation `anim` places that keep a clock of their own: each placed on every one of
+    /// its frames by one placement in one colour, that is not where a bake of the animation's
+    /// frames would put it. the animation is run as it plays, its own calls followed, and a clip is
+    /// one when the animation shows one of its frames twice with the clip in two states: it ran on
+    /// through a loop its animation's code did not start it over at, or it played on while that
+    /// code held the animation on a frame. (the depth, the placement on each frame)
+    pub fn own_clocks(&self, anim: u16) -> Vec<(u16, Vec<Placed>)> {
+        let Some(tl) = self.frames_of(anim) else { return Vec::new() };
+        let len = tl.len();
+        if len == 0 { return Vec::new() }
+        let look = |p: &Placed| format!("{} {} {:?} {}", p.char_id, p.born, p.tint, p.visible);
+        let mut out = Vec::new();
+        for p in &tl[0] {
+            if !self.is_clip(p.char_id) || p.clip_depth.is_some() { continue }
+            let track: Vec<Placed> = tl.iter().filter_map(|fr| fr.iter().find(|q| q.depth == p.depth && look(q) == look(p)).cloned()).collect();
+            if track.len() != len { continue }
+            // (long enough for the animation to come round again, and the clip twice over)
+            let span = 2 * len + 2 * self.len_of(p.char_id);
+            let mut seen: BTreeMap<usize, String> = BTreeMap::new();
+            let own = (0..span).any(|age| {
+                let i = self.state(anim, age, false);
+                let kid = i.kids.get(&p.depth).map(|(_, _, k)| format!("{k:?}")).unwrap_or_default();
+                seen.entry(i.pos).or_insert_with(|| kid.clone()) != &kid
+            });
+            if own { out.push((p.depth, track)) }
+        }
+        out
+    }
+
     /// Where clip `id`'s playhead is `age` frames after it was placed, and whether it is shown.
     pub fn playhead(&self, id: u16, age: usize) -> (usize, bool) {
         let i = self.state(id, age, false);
@@ -416,8 +445,40 @@ mod tests {
                    vec![(None, Call::Goto(To::Label("a".into()), false))]);
     }
 
+    fn place(id: u16, depth: u16) -> swf::Tag<'static> {
+        swf::Tag::PlaceObject(Box::new(swf::PlaceObject {
+            version: 2, action: swf::PlaceObjectAction::Place(id), depth, matrix: None,
+            color_transform: None, ratio: None, name: None, clip_depth: None, class_name: None,
+            filters: None, background_color: None, blend_mode: None, clip_actions: None,
+            has_image: false, is_bitmap_cached: None, is_visible: None, amf_data: None,
+        }))
+    }
+
+    fn frames(n: usize) -> Vec<swf::Tag<'static>> { (0..n).map(|_| swf::Tag::ShowFrame).collect() }
+
+    #[test]
+    fn a_clip_out_of_step_with_its_animations_loop_keeps_its_own_clock() {
+        // kids of 7, 4 and 2 frames, each placed through a 4-frame animation of its own; and a
+        // 7-frame kid the animation takes away before its end
+        let mut a = vec![place(10, 1)]; a.extend(frames(4));
+        let mut b = vec![place(11, 1)]; b.extend(frames(4));
+        let mut c = vec![place(12, 1)]; c.extend(frames(4));
+        let mut d = vec![place(10, 1), swf::Tag::ShowFrame, swf::Tag::ShowFrame,
+                         swf::Tag::RemoveObject(swf::RemoveObject { depth: 1, character_id: None }), swf::Tag::ShowFrame];
+        d.push(swf::Tag::ShowFrame);
+        let (k7, k4, k2) = (frames(7), frames(4), frames(2));
+        let tags: Vec<(u16, &[swf::Tag])> = vec![(1, &a), (2, &b), (3, &c), (4, &d), (10, &k7), (11, &k4), (12, &k2)];
+        let clips = Clips::from_tags(tags, &BTreeMap::new(), Cow::Owned(Vec::new()));
+        let own = |anim| clips.own_clocks(anim).into_iter().map(|(depth, track)| (depth, track.len())).collect::<Vec<_>>();
+        assert_eq!(own(1), vec![(1, 4)]);
+        assert_eq!(own(2), vec![]);
+        assert_eq!(own(3), vec![]);
+        assert_eq!(own(4), vec![]);
+    }
+
     #[test]
     fn a_goto_by_a_value_known_only_in_play_is_left_out() {
         assert_eq!(calls_of("food.gotoAndStop(self.foodstuff);").unwrap(), vec![]);
     }
 }
+
