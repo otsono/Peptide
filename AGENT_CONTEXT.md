@@ -519,9 +519,12 @@ calls run (its own, and its parent's on it by name), its content composed into t
 what a placement is comes from the package, never from a class name: an id a picture was
 extracted for is that picture, a `DefineSprite` is a clip to look inside (with a class of its
 own or none, linked under the author's name or the document's), and a placement is no art when
-it sits under a box instance name or places something that paints nothing
-(`image_extractor::paints_nothing`: every fill and line fully clear, which is what a collision
-box clip is), unless it is a mask.
+it is hidden, sits under a box instance name (`BoxType::from_instance_name`, the box pass's own
+reading, so nothing is both a box and art) or places something that draws nothing
+(`image_extractor::draws_nothing`: every fill and line fully clear, which is what a collision
+box clip is). a mask, and everything a clip placed as a mask holds, is kept however clear: it
+cuts by its outline. a depth holds only what is placed there now, so a swap to something that
+is no art empties it.
 
 #### shape_to_bitmap map
 

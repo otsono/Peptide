@@ -1180,12 +1180,41 @@ fn find_symbol_for_bitmap(
 /// that says which.
 fn document_class(name: &str) -> bool { name.contains("_fla.") }
 
-/// The shapes and clips of a package that paint nothing: a shape whose every fill and line is a
+/// The shapes and clips of a package that draw nothing: a shape whose every fill and line is a
 /// fully clear colour, and a clip that places nothing else on any frame. Placed as art there is
-/// nothing of one to draw, which is how a collision box reads: the format marks one by the name
-/// its placement carries, and the clip placed is one clear shape.
-fn paints_nothing(swf: &swf::Swf) -> BTreeSet<u16> {
+/// nothing of one to see, which is how a collision box reads: the format marks one by the name
+/// its placement carries, and the clip placed is one clear shape. A mask cuts by its outline
+/// whatever it is filled with, so what any clip places as a mask is left out, with everything
+/// that mask is made of.
+fn draws_nothing(swf: &swf::Swf) -> BTreeSet<u16> {
     let mut blank = BTreeSet::new();
+    // what each clip places, and what is placed as a mask (a depth keeps being one through a swap)
+    let mut holds: BTreeMap<u16, Vec<u16>> = BTreeMap::new();
+    let mut masks: Vec<u16> = Vec::new();
+    let mut placed = |tags: &[swf::Tag]| -> Vec<u16> {
+        let mut at: BTreeMap<u16, (u16, bool)> = BTreeMap::new();
+        let mut all = Vec::new();
+        for t in tags {
+            match t {
+                swf::Tag::PlaceObject(po) => {
+                    let was = at.get(&po.depth).copied();
+                    let id = match po.action {
+                        swf::PlaceObjectAction::Place(id) | swf::PlaceObjectAction::Replace(id) => Some(id),
+                        _ => was.map(|w| w.0),
+                    };
+                    let Some(id) = id else { continue };
+                    let mask = po.clip_depth.is_some() || was.is_some_and(|w| w.1);
+                    at.insert(po.depth, (id, mask));
+                    all.push(id);
+                    if mask { masks.push(id); }
+                }
+                swf::Tag::RemoveObject(r) => { at.remove(&r.depth); }
+                _ => {}
+            }
+        }
+        all
+    };
+    placed(&swf.tags);
     for tag in &swf.tags {
         match tag {
             swf::Tag::DefineShape(s) => {
@@ -1199,17 +1228,16 @@ fn paints_nothing(swf: &swf::Swf) -> BTreeSet<u16> {
             }
             // (a clip is defined after everything it places, so each of those is known by now)
             swf::Tag::DefineSprite(s) => {
-                let none = s.tags.iter().all(|t| match t {
-                    swf::Tag::PlaceObject(po) => match po.action {
-                        swf::PlaceObjectAction::Place(id) | swf::PlaceObjectAction::Replace(id) => blank.contains(&id),
-                        _ => true,
-                    },
-                    _ => true,
-                });
-                if none { blank.insert(s.id); }
+                let ids = placed(&s.tags);
+                if ids.iter().all(|id| blank.contains(id)) { blank.insert(s.id); }
+                holds.insert(s.id, ids);
             }
             _ => {}
         }
+    }
+    while let Some(id) = masks.pop() {
+        blank.remove(&id);
+        masks.extend(holds.remove(&id).unwrap_or_default());
     }
     blank
 }
@@ -1264,17 +1292,16 @@ fn build_anim_frame_images(
     // package, never from its name: an id a picture was extracted for is that picture (a shape's,
     // or a bitmap placed as itself), a clip is looked inside, and a clip with a class of its own
     // that the timeline shows as an animation draws nothing inside another. Neither does a thing
-    // that paints nothing (`paints_nothing`: a collision box is a clip of one clear shape), unless
-    // it is placed as a mask, which cuts by its outline.
+    // that draws nothing (`draws_nothing`: a collision box is a clip of one clear shape).
     let clips = crate::nest::Clips::of(swf);
-    let blank = paints_nothing(swf);
-    let what = |id: u16, masks: bool| -> crate::nest::Kind {
+    let blank = draws_nothing(swf);
+    let what = |id: u16| -> crate::nest::Kind {
         use crate::nest::Kind;
-        if (symbols.contains_key(&id) && stances.contains_key(&id)) || (!masks && blank.contains(&id)) { return Kind::Skip }
+        if (symbols.contains_key(&id) && stances.contains_key(&id)) || blank.contains(&id) { return Kind::Skip }
         if let Some(img) = shape_to_bitmap.get(&id).or(Some(&id)).and_then(|b| images.get(b)) { return Kind::Art(img.symbol_name.clone()) }
         if all_sprites.contains_key(&id) { Kind::Clip } else { Kind::Skip }
     };
-    let kind = |p: &crate::swf_timeline::Placed| what(p.char_id, p.clip_depth.is_some());
+    let kind = |p: &crate::swf_timeline::Placed| what(p.char_id);
     // (a clip keeping its own clock is drawn apart, as a part riding the fighter: each animation's,
     // from the clip whose frames it shows)
     let own_all = own_clock_clips(&anim_by_sprite, &clips, &kind, skip);
@@ -1327,6 +1354,8 @@ fn build_anim_frame_images(
                             placed_now.and_then(|f| f.iter().find(|p| p.depth == depth)).map(Look::of).unwrap_or_default()
                         };
                         let clips_at = |depth: u16| placed_now.and_then(|f| f.iter().find(|p| p.depth == depth)).and_then(|p| p.clip_depth);
+                        // (a placement the source hides is on its depth and is not drawn)
+                        let hidden_at = |depth: u16| placed_now.is_some_and(|f| f.iter().any(|p| p.depth == depth && !p.visible));
 
                         // Animation local origin (0,0) in world space = root_xf.apply(0,0)
                         // This is the TRUE rotation center: Flash rotates sub-sprites around (0,0).
@@ -1335,6 +1364,7 @@ fn build_anim_frame_images(
 
                         // Regular display list entries
                         for (&depth, (id, sym, mat)) in &display_list {
+                            if hidden_at(depth) { continue }
                             let w = placed_by(&root_xf, mat);
                             let (world_tx, world_ty, world_sx, world_sy) = (w.tx, w.ty, w.sx, w.sy);
                             let (wa, wb, wc, wd) = (w.a, w.b, w.c, w.d);
@@ -1368,7 +1398,7 @@ fn build_anim_frame_images(
 
                         // each placed clip, as the pictures it shows on this frame of the animation
                         for (&depth, (effect_id, _, parent_mat)) in &sub_sprite_placements {
-                            if own.contains(&depth) { continue }
+                            if own.contains(&depth) || hidden_at(depth) { continue }
                             let mut leaves = Vec::new();
                             clips.kid_leaves(sprite.id, current_frame as usize, depth, &ImageLocalMatrix::default(), &crate::swf_timeline::Tint::ID, &kind, &mut leaves);
                             if leaves.is_empty() { continue }
@@ -1445,6 +1475,11 @@ fn build_anim_frame_images(
 
                         // Skip collision box instances
                         if crate::sprite_parser::BoxType::from_instance_name(&inst_name).is_some() {
+                            // (one placed where a picture was takes the depth from it)
+                            if matches!(po.action, swf::PlaceObjectAction::Place(_) | swf::PlaceObjectAction::Replace(_)) {
+                                display_list.remove(&po.depth);
+                                sub_sprite_placements.remove(&po.depth);
+                            }
                             continue;
                         }
                         if !skip.is_empty() {
@@ -1483,9 +1518,12 @@ fn build_anim_frame_images(
                         match &po.action {
                             swf::PlaceObjectAction::Place(char_id)
                             | swf::PlaceObjectAction::Replace(char_id) => {
-                                // (a clip is drawn as it plays; what is neither a picture nor a
-                                // clip to look inside leaves the depth as it was)
-                                match what(*char_id, po.clip_depth.is_some()) {
+                                // (the depth holds what is placed now and nothing of what it held: a
+                                // clip is drawn as it plays, and what is neither a picture nor a
+                                // clip to look inside leaves the depth empty)
+                                display_list.remove(&depth);
+                                sub_sprite_placements.remove(&depth);
+                                match what(*char_id) {
                                     crate::nest::Kind::Art(name) => { display_list.insert(depth, (*char_id, name, local_mat)); }
                                     crate::nest::Kind::Clip => { sub_sprite_placements.insert(depth, (*char_id, current_frame, local_mat)); }
                                     crate::nest::Kind::Skip => {}
@@ -2069,15 +2107,15 @@ pub fn extract_projectile_frame_images_from_swf_skipping(
             },
         }
     };
-    let blank = paints_nothing(swf);
+    let blank = draws_nothing(swf);
     // each clip's frames, off the one reader of a timeline: each depth's placement as the format
     // keeps it. a child placed under a name in `skip` is left out, of the wrapper that holds it
-    // as well; so is a collision box (a placement under a name the format reads as one) and a
-    // thing that paints nothing, unless it is a mask, which cuts by its outline
+    // as well; so is a hidden placement, a collision box (a placement under a name the format
+    // reads as one) and a thing that draws nothing
     let tables: PieceTable = all_sprites.iter().map(|(&clip, sprite)| (clip,
         crate::swf_timeline::frames(&sprite.tags).iter().enumerate().map(|(frame, placed)| {
-            let kept = || placed.iter().filter(|p| !p.name.as_ref().is_some_and(|n| skip.contains(n) || crate::sprite_parser::BoxType::from_instance_name(n).is_some())
-                && (p.clip_depth.is_some() || !blank.contains(&p.char_id)));
+            let kept = || placed.iter().filter(|p| p.visible && !blank.contains(&p.char_id)
+                && !p.name.as_ref().is_some_and(|n| skip.contains(n) || crate::sprite_parser::BoxType::from_instance_name(n).is_some()));
             if clip == inner_sprite_id && std::env::var("PEPTIDE_DUMP_EFFECTS").is_ok() {
                 for p in kept() { eprintln!("[place] sprite {clip} frame {frame} depth {} id {} matrix {:?} alpha {} masks to {:?} draws {:?}", p.depth, p.char_id, p.matrix, p.alpha, p.clip_depth, shows(p.char_id)); }
             }
@@ -2087,10 +2125,7 @@ pub fn extract_projectile_frame_images_from_swf_skipping(
                     let shows = shows(p.char_id)?;
                     let m = &p.matrix;
                     let at = Level { clip, frame: frame as u16, depth: p.depth, matrix: [m.a, m.b, m.c, m.d, m.tx, m.ty], clips: p.clip_depth };
-                    // (its opacity with the offset over 256, as this path has always read it; the
-                    // reader's own `alpha` takes it over 255)
-                    let alpha = p.tint.map(|t| (t.mul[3] + t.add[3] / 256.0).clamp(0.0, 1.0)).unwrap_or(1.0);
-                    let mat = ImageLocalMatrix { alpha, ..ImageLocalMatrix::from_abcd(m.a, m.b, m.c, m.d, m.tx, m.ty) };
+                    let mat = ImageLocalMatrix { alpha: p.alpha, ..ImageLocalMatrix::from_abcd(m.a, m.b, m.c, m.d, m.tx, m.ty) };
                     // (a shape draws its picture at the fill's own scale and offset: an
                     // explosion grows its picture by its fill)
                     let mat = if img_result.shape_to_bitmap.contains_key(&p.char_id) { with_fill(mat, img_result.shape_pivot.get(&p.char_id), img_result.shape_fill_scale.get(&p.char_id)) } else { mat };
@@ -3664,7 +3699,7 @@ mod tests {
             clip(5, vec![place(Place(3), 1, None, None), swf::Tag::ShowFrame]),
             clip(6, vec![swf::Tag::ShowFrame]),
         ]);
-        assert_eq!(paints_nothing(&swf), BTreeSet::from([1, 3, 5, 6]));
+        assert_eq!(draws_nothing(&swf), BTreeSet::from([1, 3, 5, 6]));
     }
 
     #[test]
@@ -3731,5 +3766,113 @@ mod tests {
         assert_eq!(anims.keys().collect::<Vec<_>>(), vec!["zz_move"], "only what the timeline shows as an animation is one");
         let shown: Vec<(String, f64)> = anims["zz_move"].frames[&0].iter().map(|e| (e.symbol_name.clone(), e.local_matrix.tx)).collect();
         assert_eq!(shown, vec![("p1".to_string(), 5.0), ("p2".to_string(), 8.0)]);
+    }
+    /// `tag`'s placement as a mask over the depths up to `to`
+    fn mask(tag: swf::Tag<'static>, to: u16) -> swf::Tag<'static> {
+        let swf::Tag::PlaceObject(mut po) = tag else { return tag };
+        po.clip_depth = Some(to);
+        swf::Tag::PlaceObject(po)
+    }
+
+    const CLEAR: swf::Color = swf::Color { r: 0x95, g: 0x66, b: 0x26, a: 0 };
+
+    #[test]
+    fn what_a_mask_is_made_of_is_kept_however_clear() {
+        use swf::PlaceObjectAction::Place;
+        let swf = package(vec![
+            square(3, CLEAR),
+            square(4, CLEAR),
+            clip(13, vec![place(Place(3), 1, None, None), swf::Tag::ShowFrame]),
+            clip(14, vec![place(Place(4), 1, None, None), swf::Tag::ShowFrame]),
+            clip(10, vec![mask(place(Place(13), 1, None, None), 5), place(Place(1), 2, Some((1.0, 0.0)), None), place(Place(14), 3, None, None), swf::Tag::ShowFrame]),
+        ]);
+        // the mask and the shape it is made of draw; the clear clip placed as art does not
+        assert_eq!(draws_nothing(&swf), BTreeSet::from([4, 14]));
+        // the picture under the mask comes out cut to it, not whole
+        let shown = extract_projectile_frame_images_from_swf_skipping(&swf, "x", 10, &pictures(&[1, 3, 4]), &[]).unwrap().frames;
+        assert!(shown[0].as_deref().is_some_and(|s| s.starts_with("p1_cut_")), "{shown:?}");
+    }
+
+    #[test]
+    fn a_projectiles_depth_swapped_to_a_thing_with_no_picture_draws_nothing() {
+        use swf::PlaceObjectAction::{Place, Replace};
+        // an effect that ends by swapping its picture for an empty shape (9 has no picture)
+        let swf = package(vec![
+            clip(10, vec![place(Place(1), 1, Some((1.0, 0.0)), None), swf::Tag::ShowFrame, place(Replace(9), 1, None, None), swf::Tag::ShowFrame]),
+        ]);
+        assert_eq!(drawn(&swf, 10, &pictures(&[1]), &[]), vec![vec![("p1".to_string(), 1.0, 0.0)], vec![]]);
+    }
+
+    #[test]
+    fn a_projectile_draws_no_hidden_placement_and_fades_by_the_formats_own_measure() {
+        use swf::PlaceObjectAction::Place;
+        let hidden = match place(Place(1), 1, None, None) {
+            swf::Tag::PlaceObject(mut po) => { po.is_visible = Some(false); swf::Tag::PlaceObject(po) }
+            t => t,
+        };
+        // (an opacity offset is in 255ths of full)
+        let faded = match place(Place(2), 2, None, None) {
+            swf::Tag::PlaceObject(mut po) => {
+                po.color_transform = Some(swf::ColorTransform { a_multiply: swf::Fixed8::ZERO, a_add: 51, ..Default::default() });
+                swf::Tag::PlaceObject(po)
+            }
+            t => t,
+        };
+        let swf = package(vec![clip(10, vec![hidden, faded, swf::Tag::ShowFrame])]);
+        let parts = extract_projectile_frame_images_from_swf_skipping(&swf, "x", 10, &pictures(&[1, 2]), &[]).unwrap().parts;
+        let shown: Vec<(&str, f64)> = parts[0].iter().map(|p| (p.sym.as_str(), p.mat.alpha)).collect();
+        assert_eq!(shown, vec![("p2", 0.2)]);
+    }
+
+    /// what the animation `zz_move` shows on each frame, its clip being `tags`: each picture and
+    /// the depths it masks
+    fn animated(defs: Vec<swf::Tag<'static>>, tags: Vec<swf::Tag<'static>>, ids: &[u16]) -> Vec<Vec<(String, Option<u16>)>> {
+        use swf::PlaceObjectAction::Place;
+        let mut root = vec![swf::Tag::FrameLabel(swf::FrameLabel { label: swf::SwfStr::from_utf8_str("zz_move"), is_anchor: false })];
+        root.extend((1..=15).map(|d| place(Place(30), d, None, Some("stance"))));
+        root.push(swf::Tag::ShowFrame);
+        let mut all = defs;
+        all.extend([clip(30, tags), clip(20, root), linked(&[(20, "x")])]);
+        let (swf, img) = (package(all), pictures(ids));
+        let symbols = BTreeMap::from([(20, "x".to_string())]);
+        let (anims, _) = build_anim_frame_images(&swf, "x", &BTreeMap::new(), &symbols, &img.shape_to_bitmap, &BTreeMap::new(), &img.images, &[]);
+        let a = &anims["zz_move"];
+        (0..a.total_frames).map(|f| a.frames.get(&f).map(|v| v.iter().map(|e| (e.symbol_name.clone(), e.clips)).collect()).unwrap_or_default()).collect()
+    }
+
+    #[test]
+    fn an_animations_depth_holds_only_what_is_placed_there_now() {
+        use swf::PlaceObjectAction::{Place, Replace};
+        let p = |n: &str| (n.to_string(), None);
+        // a picture swapped for a clear shape, for a shape with no picture, for a clip and for a box
+        let shown = animated(vec![square(3, CLEAR), clip(31, vec![place(Place(4), 1, None, None), swf::Tag::ShowFrame])], vec![
+            place(Place(1), 1, None, None), place(Place(2), 2, None, None), place(Place(1), 3, None, None), place(Place(1), 4, None, None),
+            place(Place(1), 5, None, None), swf::Tag::ShowFrame,
+            place(Replace(3), 1, None, None), place(Replace(9), 3, None, None), place(Replace(31), 4, None, None),
+            place(Replace(2), 5, None, Some("attackBox")), swf::Tag::ShowFrame,
+        ], &[1, 2, 3, 4]);
+        assert_eq!(shown, vec![vec![p("p1"), p("p2"), p("p1"), p("p1"), p("p1")], vec![p("p2"), p("p4")]]);
+    }
+
+    #[test]
+    fn an_animation_draws_no_placement_the_source_hides() {
+        use swf::PlaceObjectAction::Place;
+        let hide = |t: swf::Tag<'static>| match t {
+            swf::Tag::PlaceObject(mut po) => { po.is_visible = Some(false); swf::Tag::PlaceObject(po) }
+            t => t,
+        };
+        let shown = animated(vec![clip(31, vec![place(Place(2), 1, None, None), swf::Tag::ShowFrame])], vec![
+            hide(place(Place(1), 1, None, None)), hide(place(Place(31), 2, None, None)), place(Place(3), 3, None, None), swf::Tag::ShowFrame,
+        ], &[1, 2, 3]);
+        assert_eq!(shown, vec![vec![("p3".to_string(), None)]]);
+    }
+
+    #[test]
+    fn an_animations_mask_that_is_a_clip_of_a_clear_shape_still_masks() {
+        use swf::PlaceObjectAction::Place;
+        let shown = animated(vec![square(3, CLEAR), clip(13, vec![place(Place(3), 1, None, None), swf::Tag::ShowFrame])], vec![
+            mask(place(Place(13), 1, None, None), 5), place(Place(1), 2, None, None), swf::Tag::ShowFrame,
+        ], &[1, 3]);
+        assert_eq!(shown, vec![vec![("p1".to_string(), None), ("p3".to_string(), Some(5))]]);
     }
 }
