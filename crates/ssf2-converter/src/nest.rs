@@ -115,6 +115,8 @@ pub struct Inst {
     pos: usize,
     stopped: bool,
     shown: bool,
+    /// taken off the display list by a call
+    gone: bool,
     /// the clips it places now, by depth: (the placed id, the frame that placement was made on,
     /// the instance)
     kids: BTreeMap<u16, (u16, usize, Inst)>,
@@ -126,7 +128,9 @@ impl Inst {
     /// the frame it is on
     pub fn pos(&self) -> usize { self.pos }
     /// drawn (no call of its own or its parent's has hidden or removed it)
-    pub fn shown(&self) -> bool { self.shown }
+    pub fn shown(&self) -> bool { self.shown && !self.gone }
+    /// taken off the display list by a call of its own or its parent's
+    pub fn gone(&self) -> bool { self.gone }
     /// the clip `id` it places at `depth` now
     pub fn kid(&self, depth: u16, id: u16) -> Option<&Inst> {
         self.kids.get(&depth).filter(|(c, ..)| *c == id).map(|(_, _, k)| k)
@@ -226,7 +230,7 @@ impl<'a> Clips<'a> {
 
     /// a clip just placed: its first frame, the clips on it placed, its first frame's script run
     fn fresh(&self, id: u16, nest: u32) -> Inst {
-        let mut i = Inst { id, pos: 0, stopped: false, shown: true, kids: BTreeMap::new() };
+        let mut i = Inst { id, pos: 0, stopped: false, shown: true, gone: false, kids: BTreeMap::new() };
         self.follow(&mut i, false, nest);
         self.script(&mut i, false, nest, 0);
         i
@@ -287,7 +291,7 @@ impl<'a> Clips<'a> {
             Call::Stop => i.stopped = true,
             Call::Play => i.stopped = false,
             Call::Shown(v) => i.shown = *v,
-            Call::Removed => { i.shown = false; i.stopped = true }
+            Call::Removed => { i.gone = true; i.stopped = true }
             Call::Goto(to, stop) => {
                 let len = self.len_of(i.id);
                 let at = match to {
@@ -319,7 +323,7 @@ impl<'a> Clips<'a> {
 
     fn fresh_as(&self, id: u16, pinned: bool) -> Inst {
         if !pinned { return self.fresh(id, 0) }
-        let mut i = Inst { id, pos: 0, stopped: false, shown: true, kids: BTreeMap::new() };
+        let mut i = Inst { id, pos: 0, stopped: false, shown: true, gone: false, kids: BTreeMap::new() };
         self.follow(&mut i, false, 0);
         self.script(&mut i, true, 0, 0);
         i
@@ -361,7 +365,7 @@ impl<'a> Clips<'a> {
     /// Where clip `id`'s playhead is `age` frames after it was placed, and whether it is shown.
     pub fn playhead(&self, id: u16, age: usize) -> (usize, bool) {
         let i = self.state(id, age, false);
-        (i.pos, i.shown)
+        (i.pos, i.shown())
     }
 
     /// The pictures clip `id` draws `age` frames after it was placed, through `at` and `tint`,
@@ -387,7 +391,7 @@ impl<'a> Clips<'a> {
     #[allow(clippy::too_many_arguments)]
     fn emit(&self, i: &Inst, at: &ImageLocalMatrix, tint: &Tint, kind: &dyn Fn(&Placed) -> Kind, nest: u32,
             path: &[Level], outer: Option<&(u16, String, ImageLocalMatrix)>, out: &mut Vec<Leaf>) {
-        if nest > MAX_NEST || !i.shown { return }
+        if nest > MAX_NEST || !i.shown() { return }
         let Some(tl) = self.frames_of(i.id) else { return };
         let frame = &tl[i.pos.min(tl.len() - 1)];
         let local = |p: &Placed| ImageLocalMatrix::from_abcd(p.matrix.a, p.matrix.b, p.matrix.c, p.matrix.d, p.matrix.tx, p.matrix.ty);
