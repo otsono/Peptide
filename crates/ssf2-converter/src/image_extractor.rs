@@ -781,8 +781,11 @@ pub fn extract_images_from_swf_only(
     // 5. Pre-render frames whose world matrix contains shear — the editor
     //    keyframes can't express shear, so the shear is baked into a new
     //    bitmap and the frame becomes a plain translation.
+    let clips: BTreeSet<u16> = swf.tags.iter().filter_map(|t| if let swf::Tag::DefineSprite(s) = t { Some(s.id) } else { None }).collect();
     let skew_count = prerender_skewed_frames(
-        &mut anim_images, &mut images, &shape_to_bitmap, &shape_pivot, &shape_fill_scale, &sprites_dir, char_name,
+        &mut anim_images, &mut images,
+        &crate::flatten::Art { shape_to_bitmap: &shape_to_bitmap, shape_pivot: &shape_pivot, shape_fill_scale: &shape_fill_scale, clips: &clips },
+        &sprites_dir, char_name,
     );
     if skew_count > 0 {
         log::info!("Pre-rendered {} sheared frame placement(s) as baked bitmaps", skew_count);
@@ -792,7 +795,7 @@ pub fn extract_images_from_swf_only(
     //    every run of the rest is drawn into one picture (`flatten`).
     let char_dir = sprites_dir.parent().and_then(|p| p.parent()).unwrap_or(&sprites_dir).to_path_buf();
     let flat = crate::flatten::flatten(&mut anim_images, &mut images,
-        &crate::flatten::Art { shape_to_bitmap: &shape_to_bitmap, shape_pivot: &shape_pivot, shape_fill_scale: &shape_fill_scale },
+        &crate::flatten::Art { shape_to_bitmap: &shape_to_bitmap, shape_pivot: &shape_pivot, shape_fill_scale: &shape_fill_scale, clips: &clips },
         &char_dir, char_name)?;
     if flat > 0 {
         log::info!("Flattened {} run(s) of pieces into pictures", flat);
@@ -820,16 +823,15 @@ pub fn extract_images_from_swf_only(
 ///
 /// Non-sheared frames (pure rotation + scale, with or without flip) are left
 /// untouched — only genuine shear is baked.
-fn prerender_skewed_frames(
+pub(crate) fn prerender_skewed_frames(
     anim_images: &mut BTreeMap<String, AnimFrameImages>,
     images: &mut BTreeMap<u16, ExtractedImage>,
-    shape_to_bitmap: &ShapeToBitmapMap,
-    shape_pivot: &BTreeMap<u16, (f64, f64)>,
-    shape_fill_scale: &BTreeMap<u16, FillLinear>,
+    art: &crate::flatten::Art,
     sprites_dir: &std::path::Path,
     char_name: &str,
 ) -> usize {
     use image::RgbaImage;
+    let (shape_to_bitmap, shape_pivot, shape_fill_scale) = (art.shape_to_bitmap, art.shape_pivot, art.shape_fill_scale);
 
     // Collect (anim, frame, entry_idx) for entries whose world matrix shears.
     let mut work: Vec<(String, u16, usize)> = Vec::new();
@@ -848,11 +850,9 @@ fn prerender_skewed_frames(
     }
     if work.is_empty() { return 0; }
 
-    // Synthetic bitmap ids for the baked PNGs — start above every real id.
-    // u16 namespace, so we cap at u16::MAX. Past ~5,500 cache misses we
-    // bail loudly instead of silently wrapping back into the real-id range
-    // and colliding with existing shapes.
-    let mut next_id: u16 = images.keys().max().copied().unwrap_or(0).max(59_999) + 1;
+    // Synthetic bitmap ids for the baked PNGs: the ids nothing of the source's has, the ones
+    // above every real id first.
+    let mut free_ids = crate::flatten::free_ids(anim_images, images, art);
     // exact world linear part + source id → (id, sym, w, h, min_x, min_y)
     let mut cache: BTreeMap<String, (u16, String, u32, u32, f64, f64)> = BTreeMap::new();
     let mut count = 0usize;
@@ -1082,24 +1082,15 @@ fn prerender_skewed_frames(
             // non-costume colour survives to flicker, and (b) runs once after the costume
             // palette is finalized. So no per-bake snap here.
 
-            let new_id = next_id;
-            // Bail out cleanly if we'd overflow the u16 id namespace.
-            // Wrapping back into 0 would collide with real shape ids.
-            match next_id.checked_add(1) {
-                Some(n) => next_id = n,
-                None => {
-                    log::warn!(
-                        "prerender_skewed_frames: exhausted u16 synthetic-id \
-                         namespace at id={}; subsequent sheared placements \
-                         will fall back to the faithful scale+rotation path",
-                        new_id
-                    );
-                    // Don't continue baking; emit nothing for this and any
-                    // later entries. The faithful path is still correct,
-                    // just visually wrong for shears.
-                    break;
-                }
-            }
+            // Out of ids: stop baking, the later sheared placements fall back to the
+            // scale+rotation path.
+            let Some(new_id) = free_ids.next() else {
+                log::warn!(
+                    "prerender_skewed_frames: no picture id left; subsequent sheared placements \
+                     will fall back to the faithful scale+rotation path"
+                );
+                break;
+            };
             let new_sym = format!("skew_{}_{}", char_name, new_id);
             let filename = format!("{}.png", sanitize_name(&new_sym));
             if let Err(e) = dst.save(sprites_dir.join(&filename)) {
