@@ -110,7 +110,7 @@ use hlbc::types::{Reg, RefString};
 use hlbc::Bytecode;
 
 /// the commands the build people download answers (`overlay` is Peptide's own, so not in the help)
-const RELEASE_COMMANDS: &[&str] = &["ui", "gui", "tui", "convert", "import", "pack", "injection", "injections",
+const RELEASE_COMMANDS: &[&str] = &["ui", "gui", "tui", "convert", "import", "pack", "export", "injection", "injections",
     "session", "tell", "log", "overlay", "help"];
 /// and under `peptide ssf2`
 const RELEASE_SSF2: &[&str] = &["doctor", "session", "tell", "log", "send", "help", "-h", "--help"];
@@ -120,7 +120,7 @@ peptide <file>                   the app, opened on a project or an SSF2 file
 peptide convert <file.ssf>       an SSF2 fighter or stage as a Fraymakers project (--help for its options)
 peptide import <file.ssf>        an SSF2 package as a project kept in SSF2 code
 peptide pack --project <p.fraytools> [--out <dir>]
-                                 a project's package, as the game loads it
+                                 a project's package, as the game loads it (also: peptide export)
 peptide injection ...            installed injections and the registry (peptide injection help)
 peptide session [--char C] [--stage S] [--inject ids] [--dir D]
                                  a match to drive from the terminal
@@ -276,7 +276,7 @@ fn main() -> anyhow::Result<()> {
             convert::run_cli(&args[2..])?;
             return Ok(());
         }
-        Some("pack") => {
+        Some("pack" | "export") => {
             pack::pack(&args)?;
             return Ok(());
         }
