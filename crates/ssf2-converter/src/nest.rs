@@ -538,15 +538,16 @@ impl<'a> Clips<'a> {
     /// back to front. `kind` says what each placement is to the caller.
     pub fn leaves(&self, id: u16, age: usize, at: &ImageLocalMatrix, tint: &Tint,
                   kind: &dyn Fn(&Placed) -> Kind, out: &mut Vec<Leaf>) {
-        self.emit(&self.run(id, age, false), at, tint, kind, 0, &[], &[], out);
+        self.emit(&self.run(id, age, false), at, tint, kind, 0, false, &[], &[], out);
     }
 
     /// The pictures clip `id` at `depth` of animation `anim` draws on the animation's frame
     /// `frame`, the animation stepped one frame a frame and its scripts' calls on its children run.
+    /// `masks`: the animation places it as a mask, so it cuts whether hidden or not.
     #[allow(clippy::too_many_arguments)]
-    pub fn kid_leaves(&self, anim: u16, frame: usize, depth: u16, id: u16, at: &ImageLocalMatrix, tint: &Tint,
+    pub fn kid_leaves(&self, anim: u16, frame: usize, depth: u16, id: u16, masks: bool, at: &ImageLocalMatrix, tint: &Tint,
                       kind: &dyn Fn(&Placed) -> Kind, out: &mut Vec<Leaf>) {
-        if let Some(kid) = self.run(anim, frame, true).kid(depth, id) { self.emit(kid, at, tint, kind, 1, &[], &[], out); }
+        if let Some(kid) = self.run(anim, frame, true).kid(depth, id) { self.emit(kid, at, tint, kind, 1, masks, &[], &[], out); }
     }
 
     /// (a mask's pictures are leaves of their own, the placement on their path that masks saying
@@ -554,11 +555,11 @@ impl<'a> Clips<'a> {
     /// leaf names each mask over it: `through`, the ones over the clips it is in, then its own
     /// clip's.) true where every placement it came to was read
     #[allow(clippy::too_many_arguments)]
-    fn emit(&self, i: &Inst, at: &ImageLocalMatrix, tint: &Tint, kind: &dyn Fn(&Placed) -> Kind, nest: u32,
+    fn emit(&self, i: &Inst, at: &ImageLocalMatrix, tint: &Tint, kind: &dyn Fn(&Placed) -> Kind, nest: u32, masking: bool,
             path: &[Level], through: &[Vec<(u16, String, ImageLocalMatrix)>], out: &mut Vec<Leaf>) -> bool {
         if nest > MAX_NEST { return false }
         // (a mask cuts by its shape, hidden or not, and so does everything inside it)
-        let masking = path.iter().any(|v| v.clips.is_some());
+        let masking = masking || path.iter().any(|v| v.clips.is_some());
         if i.gone || !(i.shown || masking) { return true }
         let Some(tl) = self.frames_of(i.id) else { return false };
         let mut all = true;
@@ -588,7 +589,7 @@ impl<'a> Clips<'a> {
                     // masks nothing)
                     Kind::Clip => i.kids.get(&p.depth).map(|(_, _, kid)| kid)
                         .filter(|kid| !kid.gone && self.frames_of(kid.id).is_some_and(|f| !f[kid.pos.min(f.len() - 1)].is_empty()))
-                        .map(|kid| self.emit(kid, &m, &t, kind, nest + 1, &here, &[], out)),
+                        .map(|kid| self.emit(kid, &m, &t, kind, nest + 1, masking, &here, &[], out)),
                 };
                 // (a mask inside the masking clip is no picture of it; a mask cuts by its shape,
                 // however faint its own placement draws it)
@@ -607,7 +608,7 @@ impl<'a> Clips<'a> {
             all &= match kind(p) {
                 Kind::Skip => false,
                 Kind::Art(name) => { out.push(Leaf { id: p.char_id, name, matrix: m, tint: t, path: here, masks }); true }
-                Kind::Clip => i.kids.get(&p.depth).is_some_and(|(_, _, kid)| self.emit(kid, &m, &t, kind, nest + 1, &here, &masks, out)),
+                Kind::Clip => i.kids.get(&p.depth).is_some_and(|(_, _, kid)| self.emit(kid, &m, &t, kind, nest + 1, masking, &here, &masks, out)),
             };
         }
         all
@@ -1109,7 +1110,7 @@ mod tests {
         let kind = |p: &Placed| if clips.is_clip(p.char_id) { Kind::Clip } else { Kind::Art(String::new()) };
         let drawn = |id| {
             let mut out = Vec::new();
-            clips.kid_leaves(1, 0, 1, id, &ImageLocalMatrix::default(), &Tint::ID, &kind, &mut out);
+            clips.kid_leaves(1, 0, 1, id, false, &ImageLocalMatrix::default(), &Tint::ID, &kind, &mut out);
             out.len()
         };
         assert_eq!((drawn(10), drawn(11)), (1, 0));
