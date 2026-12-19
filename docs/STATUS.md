@@ -111,11 +111,17 @@ length and go the wrong way. what it has settled:
 - the clip's first frame runs as the object is made, after its maker's code, as the source runs a
   new clip's first frame (megaman's water wave, jungle island's platforms).
 - a clip an animation, effect or projectile places is drawn at any depth (`nest.rs`), each from
-  its own placement and looping at its end, its frame scripts run in order: `stop`, `play`,
+  its own placement and looping at its end. a frame's script runs when the playhead arrives on
+  the frame, a clip's before its children's, and not again while it stays there (a one-frame clip
+  runs its script once). the calls run in order: `stop`, `play`,
   `gotoAndStop`/`gotoAndPlay` by label, by frame or by a step from `currentFrame`, `nextFrame`,
-  `prevFrame`, hiding or removing itself, and the same calls a clip makes on a child it placed
-  under a name. a call whose argument is only known in play (a field, a stat) or that sits under a
-  test of game state moves nothing. a placement's `ratio` picks no frame (over the corpus it is
+  `prevFrame`, showing, hiding or removing a clip, each on the clip itself, a child it placed
+  under a name, or a clip down a chain of such names. they are read from the script's statements
+  with the test each sits under: being on the display list holds, a random roll goes the likelier
+  way, and a branch on game state is not run (the calls around it are). a call whose argument is
+  only known in play (a field, a stat) moves nothing. a clip that removed itself is placed anew
+  when its parent comes back round to its placement. a picture is cut by every mask it is drawn
+  through, a clip placed as a mask included. a placement's `ratio` picks no frame (over the corpus it is
   always the frame the clip was placed on). live: sora's blizzard effect's 5-frame clips wrap to
   their frame 1 inside its 19, and sandbag's smash charge spark, placed again every three or four
   frames, starts over each time, shows its frames 1 to 4 and is gone on its 5th. a nested clip
