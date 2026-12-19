@@ -1393,7 +1393,7 @@ fn build_anim_frame_images(
                         for (&depth, (effect_id, _, parent_mat)) in &sub_sprite_placements {
                             if own.contains(&depth) || hidden_at(depth) { continue }
                             let mut leaves = Vec::new();
-                            clips.kid_leaves(sprite.id, current_frame as usize, depth, *effect_id, &ImageLocalMatrix::default(), &crate::swf_timeline::Tint::ID, &kind, &mut leaves);
+                            clips.kid_leaves(sprite.id, current_frame as usize, depth, *effect_id, clips_at(depth).is_some(), &ImageLocalMatrix::default(), &crate::swf_timeline::Tint::ID, &kind, &mut leaves);
                             if leaves.is_empty() { continue }
                             // The clip rotates around its own local origin (0,0).
                             // In world space that's root_xf.apply(parent_mat.tx, parent_mat.ty).
