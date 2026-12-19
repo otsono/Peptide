@@ -248,9 +248,10 @@ fn palettes_of(dir: &Path) -> Result<std::collections::BTreeMap<String, Value>> 
 
 /// the project's colours put in a copy of the game's costume table where they differ from the
 /// import's (`costume_write`): the copy, in `out_dir` under the table's own file name, and what was
-/// said. a fighter the table has nothing for is given an entry of its own there. (a project
+/// said, the fighter's under the name `package` declares for it. a fighter the table has nothing
+/// for is given an entry of its own there. (a project
 /// imported before its palettes were kept keeps them as they are now.)
-fn costumes_into(dir: &Path, fighters: &[String], out_dir: &Path) -> Result<(Option<PathBuf>, ssf2_converter::costume_write::Written)> {
+fn costumes_into(dir: &Path, fighters: &[String], package: &Path, out_dir: &Path) -> Result<(Option<PathBuf>, ssf2_converter::costume_write::Written)> {
     let mut said = ssf2_converter::costume_write::Written::default();
     let file = dir.join("source").join(PALETTES);
     let now = palettes_of(dir)?;
@@ -264,6 +265,10 @@ fn costumes_into(dir: &Path, fighters: &[String], out_dir: &Path) -> Result<(Opt
     let edited: Vec<(&String, &Value)> = now.iter().filter(|(k, v)| was.get(*k) != Some(*v)).collect();
     if edited.is_empty() { return Ok((None, said)) }
     let Some(fighter) = fighters.first() else { return Ok((None, said)) };
+    // (the name its stats give it, which its costumes are filed under; the package's id for it otherwise)
+    let fighter = &std::fs::read(package).ok().and_then(|b| ssf2_converter::model::SourceModel::read(&b).ok())
+        .and_then(|m| { let f = m.fighters().into_iter().find(|f| f.getter.to_lowercase() == format!("get{}", fighter.to_lowercase()))?; Some(f.stats.get("statsName")?.str()?.to_string()) })
+        .unwrap_or_else(|| fighter.clone());
     let from = ProjectTag::load(dir)["from"].as_str().map(PathBuf::from);
     // (the table beside where the package came from, else the linked game's own)
     let Some(table) = from.as_ref().and_then(|f| f.parent()).and_then(ssf2_converter::costume_write::table_near)
@@ -1521,7 +1526,7 @@ pub fn for_ssf2(project: &Path) -> Result<Ssf2Package> {
     std::fs::create_dir_all(&out_dir)?;
     crate::platform::write_atomic(&out, bytes)?;
     // its colours, in a copy of the game's costume table (which every fighter shares, so it is not the package's)
-    let (costumes, colours) = costumes_into(dir, &fighters, &out_dir)?;
+    let (costumes, colours) = costumes_into(dir, &fighters, &out, &out_dir)?;
     if costumes.is_none() {
         if let Ok(list) = std::fs::read_dir(&out_dir) {
             for f in list.flatten() { if f.path() != out && f.path().extension().is_some_and(|x| x == "ssf") { let _ = std::fs::remove_file(f.path()); } }
@@ -2187,10 +2192,10 @@ mod tests {
         std::fs::write(dir.join("source").join(PALETTES), json!({ "files": { "library/costumes.palettes": palette(art[0]) }, "portrait": {} }).to_string()).unwrap();
         std::fs::write(dir.join("library/costumes.palettes"), palette(art[0]).to_string()).unwrap();
         // (as imported: nothing to write)
-        let (copy, said) = costumes_into(&dir, &["zzhero".to_string()], &dir.join("build")).unwrap();
+        let (copy, said) = costumes_into(&dir, &["zzhero".to_string()], &dir.join("none.swf"), &dir.join("build")).unwrap();
         assert!(copy.is_none() && said.changed.is_empty() && said.not_written.is_empty(), "{said:?}");
         std::fs::write(dir.join("library/costumes.palettes"), palette("0xFFEE1122").to_string()).unwrap();
-        let (copy, said) = costumes_into(&dir, &["zzhero".to_string()], &dir.join("build")).unwrap();
+        let (copy, said) = costumes_into(&dir, &["zzhero".to_string()], &dir.join("none.swf"), &dir.join("build")).unwrap();
         assert!(said.not_written.is_empty() && said.changed.len() == 1, "{said:?}");
         let table = |f: &Path| ssf2_converter::swf_parser::parse(&ssf2_converter::ssf::decompress(&std::fs::read(f).unwrap()).unwrap()).unwrap().abc_blocks.iter()
             .filter_map(|b| ssf2_converter::abc_parser::parse(b).ok()).map(|a| ssf2_converter::abc_parser::scan_all_costume_methods(&a)).find(|t| !t.is_empty()).unwrap();

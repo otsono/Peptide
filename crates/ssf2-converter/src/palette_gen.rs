@@ -457,18 +457,19 @@ fn build_output(
 pub fn generate_palettes_and_remap(
     char_id:      &str,
     char_name:    &str,
+    filed_under:  &str,
     sprites_dir:  &Path,
     costumes_json: Option<&Path>,
 ) -> anyhow::Result<PaletteResult> {
     // Try real SSF2 data first
     let result = if let Some(costumes) = costumes_json
-        .and_then(|json_path| load_ssf2_costumes(json_path, char_name))
+        .and_then(|json_path| load_ssf2_costumes(json_path, filed_under))
     {
         log::info!("palette_gen: using real SSF2 costume data ({} costumes) for {}", costumes.len(), char_name);
         build_from_ssf2(char_id, char_name, &costumes)?
     } else {
         if costumes_json.is_some() {
-            log::warn!("palette_gen: '{}' not found in costumes json, falling back to k-means", char_name);
+            log::warn!("palette_gen: '{}' not found in costumes json, falling back to k-means", filed_under);
         }
         log::info!("palette_gen: using k-means sprite sampling for {}", char_name);
         build_from_sprites(char_id, char_name, sprites_dir)?
@@ -797,9 +798,9 @@ mod tests {
             let p: Value = serde_json::from_str(&r.palettes_json).unwrap();
             (p["maps"].as_array().unwrap().iter().map(|m| m["name"].as_str().unwrap().to_string()).collect(), vec![p["colors"].clone(), p["maps"][0]["colors"].clone()])
         };
-        let made_up = generate_palettes_and_remap("hero", "hero", &dir, None).unwrap();
+        let made_up = generate_palettes_and_remap("hero", "hero", "hero", &dir, None).unwrap();
         assert!(maps(&made_up).0.len() > 1);
-        let kept = { let _keep = record_portrait_slots(); generate_palettes_and_remap("hero", "hero", &dir, None).unwrap() };
+        let kept = { let _keep = record_portrait_slots(); generate_palettes_and_remap("hero", "hero", "hero", &dir, None).unwrap() };
         let (names, lists) = maps(&kept);
         assert_eq!(names, ["Default"]);
         let slots: Vec<&str> = lists[0].as_array().unwrap().iter().map(|c| c["color"].as_str().unwrap()).collect();

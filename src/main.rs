@@ -120,7 +120,10 @@ peptide <file>                   the app, opened on a project or an SSF2 file
 peptide convert <file.ssf>       an SSF2 fighter or stage as a Fraymakers project (--help for its options)
 peptide import <file.ssf>        an SSF2 package as a project kept in SSF2 code
 peptide pack --project <p.fraytools> [--out <dir>]
-                                 a project's package, as the game loads it (also: peptide export)
+                                 a project's Fraymakers package, as the game loads it
+peptide export --project <p.fraytools> [--out <dir>]
+                                 a project in its own format: an SSF2 project's package (and its
+                                 costume table when its colours changed), any other as pack
 peptide injection ...            installed injections and the registry (peptide injection help)
 peptide session [--char C] [--stage S] [--inject ids] [--dir D]
                                  a match to drive from the terminal
@@ -276,8 +279,19 @@ fn main() -> anyhow::Result<()> {
             convert::run_cli(&args[2..])?;
             return Ok(());
         }
-        Some("pack" | "export") => {
+        Some("pack") => {
             pack::pack(&args)?;
+            return Ok(());
+        }
+        Some("export") => {
+            // a project in its own format: one kept in SSF2's as its package, any other as `pack` builds it
+            let ssf2_project = arg_val(&args, "--project").or_else(|| args.get(2).filter(|a| !a.starts_with('-')).cloned())
+                .and_then(|p| std::fs::canonicalize(p).ok())
+                .filter(|p| p.parent().is_some_and(|d| native_project::native_of(d) == native_project::Native::Ssf2));
+            match ssf2_project {
+                Some(project) => ssf2::export(&project, &args.windows(2).filter(|w| w[0] == "--out").map(|w| std::path::PathBuf::from(&w[1])).collect::<Vec<_>>())?,
+                None => { pack::pack(&args)?; }
+            }
             return Ok(());
         }
         Some("trail-save") => {

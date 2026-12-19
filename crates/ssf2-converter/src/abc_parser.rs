@@ -2820,8 +2820,9 @@ pub(crate) fn scan_method<V: AbcVisitor>(bytecode: &[u8], abc: &AbcFile, visitor
                         let _val = stack.pop();
                         let key = stack.pop();
                         stack.pop(); // object
+                        // (a name the table is asked for by is a fighter's, however it is spelled)
                         if let Some(StackVal::Str(s)) = &key {
-                            if looks_like_char_name(s) { current_char = Some(s.clone()); }
+                            if !s.is_empty() { current_char = Some(s.clone()); }
                         }
                     } else {
                         stack.pop(); stack.pop();
@@ -2848,8 +2849,9 @@ pub(crate) fn scan_method<V: AbcVisitor>(bytecode: &[u8], abc: &AbcFile, visitor
                     if is_runtime {
                         let key = stack.pop();
                         stack.pop(); // receiver
+                        // (a name the table is asked for by is a fighter's, however it is spelled)
                         if let Some(StackVal::Str(s)) = &key {
-                            if looks_like_char_name(s) { current_char = Some(s.clone()); }
+                            if !s.is_empty() { current_char = Some(s.clone()); }
                         }
                         stack.push(StackVal::Null);
                     } else {
@@ -4756,7 +4758,8 @@ fn extract_ssf2_stats(bytecode: &[u8], abc: &AbcFile) -> Option<CharStats> {
     }).collect();
     let root = v.objects.iter().enumerate().find(|(i, _)| !held.contains(&format!("{BUNDLE_OBJECT}{i}")))?.1;
     let values: BTreeMap<String, f64> = root.iter().filter_map(|(k, x)| if let StackVal::Num(n) = x { Some((k.clone(), *n)) } else { None }).collect();
-    (values.len() >= 3).then(|| CharStats { values, names: BTreeMap::new() })
+    let names = root.iter().filter_map(|(k, x)| if let StackVal::Str(t) = x { Some((k.clone(), t.clone())) } else { None }).collect();
+    (values.len() >= 3).then_some(CharStats { values, names })
 }
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
