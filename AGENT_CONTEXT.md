@@ -369,8 +369,13 @@ drawn up to that frame and not after, and one that removes itself on its first f
 drawn. one hidden as it is placed, by its own first frame or by the clip over it on the frame
 that places it (a box, a marker, a piece the stage's code shows), stays
 in the walk marked hidden, and each reader says what it does with it: the stage's planes keep
-it for the code that shows it, a library clip's picture leaves it out, a hazard's keeps it for
-its bounds. a clip the stage plays by section is drawn on every frame.
+it for the code that shows it, and the picture of a library clip or of a stage object leaves it
+out, so its canvas is what the source draws. a hidden piece under a body box's name (`hitBox`)
+is the body a stage object declares on that frame: its hurt box when its class expects to be
+hit, a layer a box, empty on the frames that place none (an object whose clip declares none on
+any animation is hit on its art). a section of nothing but boxes keeps its frames as blanks,
+and one that places nothing is one frame of nothing. a clip the stage plays by section is drawn
+on every frame.
 a clip read on its own (a library clip the stage's code makes by linkage, a camera background
 out of the library, a piece on its own clock) is run with its package's code as the player
 runs it: each clip in it starts on its first frame when it is placed, whatever frame of its
