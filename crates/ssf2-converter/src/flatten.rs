@@ -174,7 +174,8 @@ pub fn flatten(
             for (i, e) in entries.iter_mut().enumerate() {
                 if e.masks_at().is_some() { continue }
                 let Some(m) = masks.iter().find(|m| masked_by(m, e)) else { continue };
-                if live { by[i] = true } else if e.under.is_empty() { e.under = masks.iter().filter(|x| x.at == m.at).cloned().collect() }
+                // (the animation's own mask is over any mask inside a clip it places)
+                if live { by[i] = true } else { e.under.insert(0, masks.iter().filter(|x| x.at == m.at).cloned().collect()) }
             }
             if !live { entries.retain(|e| e.clips.is_none()); by.truncate(entries.len()); }
             through.insert(*f, by);
@@ -235,7 +236,7 @@ pub fn flatten(
             }
         }
     }
-    let wanted: std::collections::BTreeSet<u16> = runs.iter().flat_map(|(_, p)| p.iter().chain(p.iter().flat_map(|e| &e.under)))
+    let wanted: std::collections::BTreeSet<u16> = runs.iter().flat_map(|(_, p)| p.iter().chain(p.iter().flat_map(|e| e.under.iter().flatten())))
         .map(|e| art.bitmap_of(e)).collect();
     let decoded: HashMap<u16, Option<image::RgbaImage>> = {
         use rayon::prelude::*;
@@ -359,11 +360,11 @@ fn run_key(pieces: &[&FrameImageEntry], art: &Art) -> (String, f64, f64) {
     let key = pieces.iter().filter(|e| !unseen(e)).map(|e| {
         let mut m = art.transform(e);
         m[4] -= ox; m[5] -= oy;
-        let under: String = e.under.iter().map(|u| {
+        let under: String = e.under.iter().map(|mask| mask.iter().map(|u| {
             let mut m = art.transform(u);
             m[4] -= ox; m[5] -= oy;
             format!("<{}:{}", art.bitmap_of(u), m.iter().map(|v| format!("{:x}", v.to_bits())).collect::<Vec<_>>().join(","))
-        }).collect();
+        }).collect::<String>()).collect::<Vec<_>>().join("&");
         format!("{}:{}:{}:{:?}{under}|", art.bitmap_of(e), m.iter().map(|v| format!("{:x}", v.to_bits())).collect::<Vec<_>>().join(","), e.alpha.to_bits(), e.look)
     }).collect();
     (key, ox, oy)
@@ -417,8 +418,8 @@ fn compose(
     decoded: &HashMap<u16, Option<image::RgbaImage>>,
 ) -> Option<(tiny_skia::Pixmap, f64, f64)> {
     // each piece's picture as it looks placed: coloured, filtered, where its corner went, and the
-    // mask it is drawn through (its picture and where that went)
-    type Placed = ([f64; 6], tiny_skia::Pixmap, f32, tiny_skia::BlendMode, Option<Vec<([f64; 6], tiny_skia::Pixmap)>>);
+    // masks it is drawn through (each one's pictures and where they went)
+    type Placed = ([f64; 6], tiny_skia::Pixmap, f32, tiny_skia::BlendMode, Option<Vec<Vec<([f64; 6], tiny_skia::Pixmap)>>>);
     let mut placed: Vec<Placed> = Vec::new();
     let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
     let premultiplied = |rgba: image::RgbaImage| -> Option<tiny_skia::Pixmap> {
@@ -458,21 +459,25 @@ fn compose(
         let Some(pix) = premultiplied(rgba) else { continue };
         let mut at = reach(&m, w as f64, h as f64);
         // (only what the mask lets through is drawn, so the picture reaches no further than it)
-        // (a mask of several pieces lets through what any of them covers)
-        let mask: Option<Vec<([f64; 6], tiny_skia::Pixmap)>> = if e.under.is_empty() { None } else {
-            let mut cover = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
-            let parts: Vec<([f64; 6], tiny_skia::Pixmap)> = e.under.iter().filter_map(|u| {
-                let bmp = art.bitmap_of(u);
-                images.get(&bmp)?;
-                let rgba = decoded.get(&bmp)?.clone()?;
-                let (w, h) = rgba.dimensions();
-                let mu = art.transform(u);
-                let r = reach(&mu, w as f64, h as f64);
-                cover = (cover.0.min(r.0), cover.1.min(r.1), cover.2.max(r.2), cover.3.max(r.3));
-                Some((mu, premultiplied(rgba)?))
+        // (a mask of several pieces lets through what any of them covers; under several masks
+        // only what every one of them lets through is drawn)
+        let mask: Option<Vec<Vec<([f64; 6], tiny_skia::Pixmap)>>> = if e.under.is_empty() { None } else {
+            let masks: Vec<Vec<([f64; 6], tiny_skia::Pixmap)>> = e.under.iter().map(|under| {
+                let mut cover = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
+                let parts: Vec<([f64; 6], tiny_skia::Pixmap)> = under.iter().filter_map(|u| {
+                    let bmp = art.bitmap_of(u);
+                    images.get(&bmp)?;
+                    let rgba = decoded.get(&bmp)?.clone()?;
+                    let (w, h) = rgba.dimensions();
+                    let mu = art.transform(u);
+                    let r = reach(&mu, w as f64, h as f64);
+                    cover = (cover.0.min(r.0), cover.1.min(r.1), cover.2.max(r.2), cover.3.max(r.3));
+                    Some((mu, premultiplied(rgba)?))
+                }).collect();
+                at = (at.0.max(cover.0), at.1.max(cover.1), at.2.min(cover.2), at.3.min(cover.3));
+                parts
             }).collect();
-            at = (at.0.max(cover.0), at.1.max(cover.1), at.2.min(cover.2), at.3.min(cover.3));
-            (!parts.is_empty()).then_some(parts)
+            masks.iter().all(|parts| !parts.is_empty()).then_some(masks)
         };
         // (a piece its mask lets nothing of through draws nothing)
         if !e.under.is_empty() && (mask.is_none() || at.0 >= at.2 || at.1 >= at.3) { continue }
@@ -496,12 +501,24 @@ fn compose(
             None => canvas.draw_pixmap(0, 0, pix.as_ref(), &paint, on_canvas(m), None),
             // drawn alone, then onto the rest through the mask's shape (a mask cuts by its shape,
             // not by how it is coloured)
-            Some(parts) => {
-                let (Some(mut alone), Some(mut shape)) = (tiny_skia::Pixmap::new(w as u32, h as u32), tiny_skia::Pixmap::new(w as u32, h as u32)) else { continue };
+            Some(masks) => {
+                let Some(mut alone) = tiny_skia::Pixmap::new(w as u32, h as u32) else { continue };
                 let plain = tiny_skia::PixmapPaint { quality: tiny_skia::FilterQuality::Bicubic, ..Default::default() };
                 alone.draw_pixmap(0, 0, pix.as_ref(), &plain, on_canvas(m), None);
-                for (mu, mpix) in parts { shape.draw_pixmap(0, 0, mpix.as_ref(), &plain, on_canvas(mu), None); }
-                let cut = tiny_skia::Mask::from_pixmap(shape.as_ref(), tiny_skia::MaskType::Alpha);
+                let mut cut: Option<tiny_skia::Mask> = None;
+                for parts in masks {
+                    let Some(mut shape) = tiny_skia::Pixmap::new(w as u32, h as u32) else { continue };
+                    for (mu, mpix) in parts { shape.draw_pixmap(0, 0, mpix.as_ref(), &plain, on_canvas(mu), None); }
+                    let one = tiny_skia::Mask::from_pixmap(shape.as_ref(), tiny_skia::MaskType::Alpha);
+                    cut = Some(match cut {
+                        None => one,
+                        Some(mut all) => {
+                            for (a, b) in all.data_mut().iter_mut().zip(one.data()) { *a = ((*a as u16 * *b as u16 + 127) / 255) as u8; }
+                            all
+                        }
+                    });
+                }
+                let Some(cut) = cut else { continue };
                 canvas.draw_pixmap(0, 0, alone.as_ref(), &paint, tiny_skia::Transform::identity(), Some(&cut));
             }
         }
@@ -606,6 +623,28 @@ mod tests {
         let a = &anims["a"];
         assert_eq!(a.masking, vec![Masking::Mask, Masking::Masked]);
         assert_eq!(a.frames[&0].iter().map(|e| e.shape_id).collect::<Vec<_>>(), vec![1, 2]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_piece_under_several_masks_shows_only_where_every_one_lets_it() {
+        let dir = std::env::temp_dir().join(format!("peptide-flatten-masks-{}", std::process::id()));
+        let (s2b, piv, fill) = (BTreeMap::new(), BTreeMap::new(), BTreeMap::new());
+        let art = Art { shape_to_bitmap: &s2b, shape_pivot: &piv, shape_fill_scale: &fill };
+        let at = |id: u16, depth: u16, x: f64, clips: Option<u16>| FrameImageEntry { shape_id: id, symbol_name: format!("p{id}"), world_tx: x, clips, ..blank(depth) };
+        // the 10x10 square under two 4x10 masks inside its clip, at x 3 and at x 5; and under one
+        // of them inside its clip with the other the animation's own
+        let both = vec![FrameImageEntry { under: vec![vec![at(1, 2, 3.0, None)], vec![at(1, 2, 5.0, None)]], ..at(2, 3, 0.0, None) }];
+        let over = vec![at(1, 2, 3.0, Some(5)), FrameImageEntry { under: vec![vec![at(1, 2, 5.0, None)]], ..at(2, 3, 0.0, None) }];
+        for frame in [both, over] {
+            let (_, mut images) = masked_frame(&dir);
+            let mut anims = BTreeMap::from([("a".to_string(), AnimFrameImages { frames: BTreeMap::from([(0u16, frame)]), total_frames: 1, max_depth_slots: 2, tints: BTreeMap::new(), masking: Vec::new() })]);
+            assert_eq!(flatten(&mut anims, &mut images, &art, &dir, "t").unwrap(), 1);
+            let shown: Vec<&FrameImageEntry> = anims["a"].frames[&0].iter().filter(|e| !is_blank(e)).collect();
+            assert_eq!(shown.len(), 1);
+            let img = &images[&shown[0].shape_id];
+            assert_eq!((img.width, img.height, shown[0].world_tx), (2, 10, 5.0), "the two columns both masks cover");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
