@@ -801,7 +801,7 @@ mod tests {
     fn a_piece_under_several_masks_shows_only_where_every_one_lets_it() {
         let dir = std::env::temp_dir().join(format!("peptide-flatten-masks-{}", std::process::id()));
         let (s2b, piv, fill) = (BTreeMap::new(), BTreeMap::new(), BTreeMap::new());
-        let art = Art { shape_to_bitmap: &s2b, shape_pivot: &piv, shape_fill_scale: &fill };
+        let art = Art { shape_to_bitmap: &s2b, shape_pivot: &piv, shape_fill_scale: &fill, clips: &Default::default() };
         let at = |id: u16, depth: u16, x: f64, clips: Option<u16>| FrameImageEntry { shape_id: id, symbol_name: format!("p{id}"), world_tx: x, clips, ..blank(depth) };
         // the 10x10 square under two 4x10 masks inside its clip, at x 3 and at x 5; and under one
         // of them inside its clip with the other the animation's own

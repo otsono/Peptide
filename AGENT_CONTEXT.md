@@ -364,6 +364,18 @@ a sprite PlaceObject's `ratio` picks no frame: it is the instance's stamp (the f
 was placed on). live, SSF2 plays every placed clip from its first frame, and a clip placed
 again at the same depth is a new instance that starts over (`swf_timeline::Placed::born`,
 `nest.rs`, which stage art and fighter art both draw through).
+in stage art a clip that hides or removes itself as it runs, or that the clip over it does, is
+drawn up to that frame and not after, and one that removes itself on its first frame is never
+drawn. one hidden from its first frame (a box, a marker, a piece the stage's code shows) stays
+in the walk marked hidden, and each reader says what it does with it: the stage's planes keep
+it for the code that shows it, a library clip's picture leaves it out, a hazard's keeps it for
+its bounds. a clip the stage plays by section is drawn on every frame.
+a clip read on its own (a library clip the stage's code makes by linkage, a camera background
+out of the library, a piece on its own clock) is run with its package's code as the player
+runs it: each clip in it starts on its first frame when it is placed, whatever frame of its
+owner that is, and starts over when the owner comes round and places it again. where the owner
+holds sections the read going round its timeline is no loop of it, so a clip in it runs on
+from the frame it was placed on.
 Replace (and move-style Place) tags without a matrix/name/ratio KEEP the depth slot's
 existing state and only swap the character, so a slot's transform persists across
 Replace chains (bowserscastle's bubble pool cycles 8 slots this way).
