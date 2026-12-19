@@ -695,6 +695,10 @@ pub fn extract_images_from_swf_only(
         })
     };
     let mut vec_count = 0usize;
+    // a shape drawn to the same pixels from the same corner as one before it shows that one's
+    // picture (not while each picture is being matched to the shape it was drawn from)
+    let share = SHAPES.lock().map(|s| s.is_none()).unwrap_or(true);
+    let mut drawn_as: Vec<(u32, u32, (f64, f64), Vec<u8>, String)> = Vec::new();
     for tag in &swf.tags {
         match tag {
             swf::Tag::DefineShape(shape) if !shape_to_bitmap.contains_key(&shape.id) && wanted(shape.id) => {
@@ -713,9 +717,13 @@ pub fn extract_images_from_swf_only(
                 if let Some(r) = painted.or_else(|| crate::vector_raster::rasterize_shape(
                     &shape.shape_bounds, &shape.styles.fill_styles, &shape.styles.line_styles, &shape.shape,
                 )) {
-                    let sym = format!("{}_vec_{}", char_name, shape.id);
+                    let before = drawn_as.iter().find(|d| share && (d.0, d.1, d.2) == (r.width, r.height, r.origin_px) && d.3 == r.rgba);
+                    let sym = before.map(|d| d.4.clone()).unwrap_or_else(|| format!("{}_vec_{}", char_name, shape.id));
                     let filename = format!("{}.png", sanitize_name(&sym));
-                    pngs.push(sprites_dir.join(&filename), r.width, r.height, r.rgba.clone())?;
+                    if before.is_none() {
+                        pngs.push(sprites_dir.join(&filename), r.width, r.height, r.rgba.clone())?;
+                        if share { drawn_as.push((r.width, r.height, r.origin_px, r.rgba.clone(), sym.clone())) }
+                    }
                     images.insert(shape.id, ExtractedImage {
                         bitmap_id: shape.id, symbol_name: sym, width: r.width, height: r.height,
                         png_path: format!("library/sprites/{}", filename),
@@ -730,9 +738,13 @@ pub fn extract_images_from_swf_only(
             swf::Tag::DefineMorphShape(m) if !shape_to_bitmap.contains_key(&m.id) && wanted(m.id) => {
                 let ratio = *morph_ratio.get(&m.id).unwrap_or(&0) as f64 / 65535.0;
                 if let Some(r) = crate::vector_raster::rasterize_morph(m, ratio) {
-                    let sym = format!("{}_vec_{}", char_name, m.id);
+                    let before = drawn_as.iter().find(|d| share && (d.0, d.1, d.2) == (r.width, r.height, r.origin_px) && d.3 == r.rgba);
+                    let sym = before.map(|d| d.4.clone()).unwrap_or_else(|| format!("{}_vec_{}", char_name, m.id));
                     let filename = format!("{}.png", sanitize_name(&sym));
-                    pngs.push(sprites_dir.join(&filename), r.width, r.height, r.rgba.clone())?;
+                    if before.is_none() {
+                        pngs.push(sprites_dir.join(&filename), r.width, r.height, r.rgba.clone())?;
+                        if share { drawn_as.push((r.width, r.height, r.origin_px, r.rgba.clone(), sym.clone())) }
+                    }
                     images.insert(m.id, ExtractedImage {
                         bitmap_id: m.id, symbol_name: sym, width: r.width, height: r.height,
                         png_path: format!("library/sprites/{}", filename),
