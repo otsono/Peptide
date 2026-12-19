@@ -3652,12 +3652,33 @@ impl Rolls {
     pub(crate) fn of(&self, e: &decompiler::Expr) -> Option<Roll> {
         use decompiler::Expr;
         match e {
-            Expr::Call(o, n, args) if matches!(**o, Expr::GetLex(_)) => match (n.as_str(), args.as_slice()) {
-                ("random" | "safeRandom", []) => Some(Roll { lo: 0.0, hi: 1.0, whole: false }),
-                ("randomInteger" | "safeRandomInteger", [Expr::Num(lo), Expr::Num(hi)]) if lo <= hi && lo.fract() == 0.0 && hi.fract() == 0.0 =>
-                    Some(Roll { lo: *lo, hi: *hi, whole: true }),
-                _ => None,
-            },
+            Expr::Call(o, n, args) => {
+                let Expr::GetLex(class) = &**o else { return None };
+                // the calls that roll, as the runtime's tables have them: each row of
+                // `native_calls.jsonc` whose code is the engine's random, by its `Class.call`, with
+                // the range it rolls over (none: the whole numbers between its two arguments);
+                // and the source's names for those classes and calls (`api_names.jsonc`)
+                type Rng = (std::collections::HashMap<String, Option<(f64, f64)>>, crate::model::rename::Names);
+                static RNG: std::sync::OnceLock<Rng> = std::sync::OnceLock::new();
+                let (rng, names) = RNG.get_or_init(|| {
+                    let Some(dir) = crate::compile::Runtime::locate() else { return Rng::default() };
+                    let read = |f: &str| std::fs::read_to_string(dir.join(f)).unwrap_or_default();
+                    let rows: serde_json::Value = serde_json::from_str(&crate::mappings::strip_jsonc(&read("native_calls.jsonc"))).unwrap_or_default();
+                    let even = crate::re!(r"^Random\.getFloat\((-?\d+(?:\.\d+)?), *(-?\d+(?:\.\d+)?)\)$");
+                    (rows.as_object().into_iter().flatten().filter_map(|(call, row)| {
+                        let code = row.get("code").and_then(|c| c.as_str()).or(row.as_str())?;
+                        if code == "Random.getInt({0}, {1})" { return Some((call.clone(), None)) }
+                        let c = even.captures(code)?;
+                        Some((call.clone(), Some((c[1].parse().ok()?, c[2].parse().ok()?))))
+                    }).collect(), crate::model::rename::Names::parse(&read("api_names.jsonc")))
+                });
+                let call = format!("{}.{}", names.classes.get(class).unwrap_or(class), names.members.get(n).unwrap_or(n));
+                match (rng.get(&call)?, args.as_slice()) {
+                    (Some((lo, hi)), []) => Some(Roll { lo: *lo, hi: *hi, whole: false }),
+                    (None, [Expr::Num(lo), Expr::Num(hi)]) if lo <= hi && lo.fract() == 0.0 && hi.fract() == 0.0 => Some(Roll { lo: *lo, hi: *hi, whole: true }),
+                    _ => None,
+                }
+            }
             Expr::BinOp("*", a, b) => match (&**a, &**b) {
                 (r, Expr::Num(k)) | (Expr::Num(k), r) if *k > 0.0 => self.of(r).filter(|r| !r.whole).map(|r| Roll { lo: r.lo * k, hi: r.hi * k, whole: false }),
                 _ => None,
@@ -5688,6 +5709,17 @@ mod frame_script_tests {
         assert_eq!(p(test(">=", whole(), 2.5)), Some(0.5));
         assert_eq!(p(test("==", whole(), 4.0)), Some(0.25));
         assert_eq!(p(test("!=", whole(), 9.0)), Some(1.0));
+        // the source's other names for the two, and the language's own
+        assert_eq!(p(test("<", api("safeRandom", vec![]), 0.3)), Some(0.3));
+        assert_eq!(p(test("<", api("safeRandomInteger", vec![Expr::Num(1.0), Expr::Num(4.0)]), 2.0)), Some(0.25));
+        let of = |class: &str, n: &str, args: Vec<Expr>| Expr::Call(Box::new(Expr::GetLex(class.into())), n.into(), args);
+        assert_eq!(p(test("<", of("Math", "random", vec![]), 0.3)), Some(0.3));
+        // a call of the same name on a class that is not the RNG's is no roll
+        assert_eq!(p(test("<", of("Dice", "random", vec![]), 3.0)), None);
+        assert_eq!(p(test("<", of("Dice", "safeRandom", vec![]), 0.3)), None);
+        assert_eq!(p(test("<", of("Dice", "randomInteger", vec![Expr::Num(1.0), Expr::Num(4.0)]), 2.0)), None);
+        assert_eq!(p(test("<", of("Math", "randomInteger", vec![Expr::Num(1.0), Expr::Num(4.0)]), 2.0)), None);
+        assert_eq!(p(test("<", of("Math", "safeRandom", vec![]), 0.3)), None);
         // what is no roll is not known, and neither are two tests that may each go either way
         assert_eq!(p(test("<", on(Expr::This, "x"), 0.3)), None);
         assert_eq!(p(test("<", Expr::Call(Box::new(on(Expr::This, "deck")), "random".into(), vec![]), 0.3)), None);

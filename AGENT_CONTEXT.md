@@ -366,7 +366,8 @@ again at the same depth is a new instance that starts over (`swf_timeline::Place
 `nest.rs`, which stage art and fighter art both draw through).
 in stage art a clip that hides or removes itself as it runs, or that the clip over it does, is
 drawn up to that frame and not after, and one that removes itself on its first frame is never
-drawn. one hidden from its first frame (a box, a marker, a piece the stage's code shows) stays
+drawn. one hidden as it is placed, by its own first frame or by the clip over it on the frame
+that places it (a box, a marker, a piece the stage's code shows), stays
 in the walk marked hidden, and each reader says what it does with it: the stage's planes keep
 it for the code that shows it, a library clip's picture leaves it out, a hazard's keeps it for
 its bounds. a clip the stage plays by section is drawn on every frame.
