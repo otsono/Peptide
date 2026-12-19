@@ -116,12 +116,17 @@ length and go the wrong way. what it has settled:
   runs its script once). the calls run in order: `stop`, `play`,
   `gotoAndStop`/`gotoAndPlay` by label, by frame or by a step from `currentFrame`, `nextFrame`,
   `prevFrame`, showing, hiding or removing a clip, each on the clip itself, a child it placed
-  under a name, or a clip down a chain of such names. they are read from the script's statements
-  with the test each sits under: being on the display list holds, a random roll goes the likelier
-  way, and a branch on game state is not run (the calls around it are). a call whose argument is
+  under a name, a clip down a chain of such names, or the clip above (`parent`), a cast seen
+  through. they are read from the script's statements with the test each sits under: being on the
+  display list holds, a random roll goes the likelier way (a whole-number roll, and a roll kept
+  in a local or field of the same script, included), and a branch on game state is not run (the
+  calls around it are, up to a `return` such a branch may make). two roll tests joined by `&&` or
+  `||` count as game state. a call whose argument is
   only known in play (a field, a stat) moves nothing. a clip that removed itself is placed anew
   when its parent comes back round to its placement. a picture is cut by every mask it is drawn
-  through, a clip placed as a mask included. a placement's `ratio` picks no frame (over the corpus it is
+  through, a clip placed as a mask included: it masks hidden or not, lets nothing through where
+  what it places draws nothing, and is no mask on a frame where it places nothing. a mask inside
+  a clip that is itself a mask is not applied. a placement's `ratio` picks no frame (over the corpus it is
   always the frame the clip was placed on). live: sora's blizzard effect's 5-frame clips wrap to
   their frame 1 inside its 19, and sandbag's smash charge spark, placed again every three or four
   frames, starts over each time, shows its frames 1 to 4 and is gone on its 5th. a nested clip
