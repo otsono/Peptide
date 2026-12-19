@@ -535,8 +535,8 @@ own or none, linked under the author's name or the document's), and a placement 
 it is hidden, sits under a box instance name (`BoxType::from_instance_name`, the box pass's own
 reading, so nothing is both a box and art) or places something that draws nothing
 (`image_extractor::draws_nothing`: every fill and line fully clear, which is what a collision
-box clip is). a mask, and everything a clip placed as a mask holds, is kept however clear: it
-cuts by its outline. a depth holds only what is placed there now, so a swap to something that
+box clip is). a mask, and everything a clip placed as a mask holds, is kept however clear and
+whether hidden or not: it cuts by its outline and is never drawn as art. a depth holds only what is placed there now, so a swap to something that
 is no art empties it.
 
 #### shape_to_bitmap map
