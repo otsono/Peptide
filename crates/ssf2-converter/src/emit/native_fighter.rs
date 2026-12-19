@@ -344,7 +344,7 @@ pub fn write(char_dir: &Path, char_pascal: &str, title: &str, f: &Fighting, firs
                      ("STRIKE_FRAMES", strike_frames(&char_dir.join(format!("library/entities/{char_pascal}.entity")))),
                      // (the hats its package carries for the powers it takes, `hat_<power>`: by the
                      // name in lower case, the effect, its first animation)
-                     ("HATS", format!("[{}]", f.effects.iter().filter(|(n, ps)| n.to_lowercase().starts_with("hat_") && !ps.is_empty())
+                     ("HATS", format!("[{}]", f.effects.iter().filter(|(n, ps)| n.to_lowercase().starts_with(POWER_HAT) && !ps.is_empty())
                         .map(|(n, ps)| format!("[{}, {}, {}]", compile::quote(&n.to_lowercase()), compile::quote(n), compile::quote(&ps[0].fm_name))).collect::<Vec<_>>().join(", ")))]
             }
             "home" => vec![("SPEED", num(f.units.speed))],
@@ -752,6 +752,9 @@ pub struct CopyMove { pub moves: Vec<String>, pub swallow: String, pub spit: Opt
 
 /// the moves a fighter that copies another runs the code of (the ones `copy_power` rehearses)
 const COPIED_MOVES: [&str; 2] = ["special_neutral", "special_neutral_air"];
+/// how the clip a copied power wears is named, the power's name after it: the game asks a package
+/// for it by that name itself, so no code of the package's writes it
+pub(crate) const POWER_HAT: &str = "hat_";
 
 /// the code each frame of its copied moves runs, read back off its entity, as the cases of one
 /// switch by animation and frame (a frame from 1, as the engine counts it)

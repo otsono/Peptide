@@ -1238,9 +1238,9 @@ process_character():
     ▼
 [8] sound_extractor::extract_all_sounds     SWF audio → library/audio/*.wav
     │
-[9] image_extractor::discover_projectiles_and_head
-    │                                       find projectile sprites, effect sprites,
-    │                                       and menu head sprite
+[9] image_extractor::discover_projectiles_and_head_from_swf
+    │                                       projectile clips, the effects the code asks
+    │                                       for, and the picture the stats name
     ▼
 [10] haxe_gen::generate          Writes everything but the fighter's script:
        │
@@ -1667,9 +1667,10 @@ recording every placed image's world-space affine matrix (`FrameImageEntry`), ev
 places flattened at any depth; a projectile's clips are read off `swf_timeline::frames`. `ImageLocalMatrix` does the SWF matrix decomposition (scale,
 rotation via `atan2(b, a)`, flip as negative `sy`, `has_skew()`). `prerender_skewed_frames`
 bakes sheared placements (which the `.entity` IMAGE symbol can't express) into fresh PNGs and
-rewrites them as plain translations. `discover_projectiles_and_head` finds projectile sprites
-(`attack_idle` FrameLabel + `stance` PlaceObject), effect sprites, and the menu head (prefers
-`*_head`, accepts `*_icon`, excludes `*_hud`).
+rewrites them as plain translations. `discover_projectiles_and_head_from_swf` finds projectile sprites
+(`attack_idle` FrameLabel), the effects the package's code asks for by name
+(`SourceModel::names_written`), and the menu head (the clip the stats name as `thumbnail`); see
+AGENT_CONTEXT "per-projectile and per-effect entities".
 
 #### `sound_extractor.rs`
 `extract_all_sounds(...)`: pulls `DefineSound` out of the SWF and writes `library/audio/*.wav`
@@ -2213,8 +2214,7 @@ what is solid:
   2-arg `attachEffect` calls; `global_vfx_map` constant routing for FM
   built-in VFX.
 - empty-animation dropping (with a jab-aware keep-list).
-- `Menu.entity` with broadened head-sprite detection (`_head`, `_icon`;
-  excludes `_hud`).
+- `Menu.entity` from the clip the fighter's stats name as its `thumbnail`.
 - conversion log + the converter screen's warnings panel.
 - Peptide as the single-binary parent product (webview UI; converter folded in as a library).
 
