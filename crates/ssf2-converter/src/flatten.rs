@@ -9,7 +9,8 @@
 //!   picture and placement, on a layer of its own.
 //! - every run of the other pieces (effect art) between two pieces of the fighter is drawn into one
 //!   picture, in depth order, through each piece's own placement. a run of one keeps its own
-//!   picture and placement, so it can still hold and tween.
+//!   picture and placement, so it can still hold and tween. a run that covers more than a picture
+//!   can hold is drawn as several, each its own layer, its pieces still in their order.
 //!
 //! The layers are then the runs and the fighter's pieces in depth order: the effects behind the
 //! fighter, the fighter, and the effects in front of it.
@@ -22,6 +23,19 @@ use crate::image_extractor::{AnimFrameImages, ExtractedImage, FrameImageEntry, I
 /// How finely a flattened picture is drawn, in its pixels per the source's: the source's own
 /// (drawn finer, the pictures came out a third bigger for no gain at the size the game shows them).
 const RES: f64 = 1.0;
+
+/// The widest and the tallest a flattened picture is, in its pixels.
+const LIMIT: f64 = 4096.0;
+
+/// A box of the world: its left, top, right and bottom.
+type Reach = [f64; 4];
+
+/// A source picture decoded, and the box of its own pixels it covers (all of it when it covers none).
+type Decoded = (image::RgbaImage, [u32; 4]);
+
+/// One layer's worth of a unit: its pieces, and the picture they are drawn into (the run's key and
+/// the whole pixel it is keyed from). with no picture, its first piece stays as it is placed.
+struct Part { run: Vec<usize>, picture: Option<(String, f64, f64)> }
 
 /// What a piece's picture is and how it sits in the piece's own coordinates.
 pub struct Art<'a> {
@@ -141,7 +155,21 @@ pub fn flatten(
 ) -> anyhow::Result<usize> {
     let sprites = char_dir.join("library/sprites");
     std::fs::create_dir_all(&sprites)?;
-    let mut next_id: u16 = images.keys().copied().filter(|k| *k != u16::MAX).max().unwrap_or(0).max(59_999) + 1;
+    // a flattened picture's id is one nothing of the source's has: the ids above every picture's
+    // first, upwards (from 60000 at the lowest, well clear of the source's own), then the ones
+    // below that, downwards. never the last id, which marks an empty place
+    let in_use: std::collections::BTreeSet<u16> = images.keys().copied()
+        .chain(art.shape_to_bitmap.iter().flat_map(|(s, b)| [*s, *b]))
+        .chain(art.shape_pivot.keys().copied())
+        .chain(art.shape_fill_scale.keys().copied())
+        .chain(anim_images.values().flat_map(|a| a.frames.values().flatten()).flat_map(|e| std::iter::once(e).chain(&e.under))
+            .flat_map(|e| [e.shape_id, e.shape()].into_iter().chain(e.src.iter().flat_map(|s| [s.clip, s.shape])).chain(e.nest.iter().map(|l| l.clip))))
+        .collect();
+    let above = images.keys().copied().filter(|k| *k != u16::MAX).max().unwrap_or(0).max(59_999) + 1;
+    let mut free_ids = (above..u16::MAX).chain((0..above).rev()).filter(|id| !in_use.contains(id));
+    // (a picture's name is a hash of what its run is. a run whose name is taken already, by a
+    // picture of the source's or by another run, is hashed again, so no two pictures are one file)
+    let mut names: std::collections::HashSet<String> = images.values().map(|i| i.symbol_name.clone()).collect();
     let mut count = 0usize;
     let styled = anim_images.values().flat_map(|a| a.frames.values().flatten()).filter(|e| !e.look.is_plain()).count();
     if styled > 0 { log::info!("{styled} placement(s) drawn with their colour, blend or filters"); }
@@ -219,62 +247,175 @@ pub fn flatten(
         plans.push(list);
     }
 
-    // every run to draw, once each, in the order first met (so the pictures' ids are the same every
-    // build), drawn side by side
+    // the pictures the runs are drawn from, each decoded once and measured
     let to_draw = |entries: &[FrameImageEntry], run: &[usize]| !run.is_empty()
         && !(run.len() == 1 && entries[run[0]].look.is_plain() && entries[run[0]].under.is_empty());
-    let mut runs: Vec<(String, Vec<FrameImageEntry>)> = Vec::new();
-    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
-    for (anim, list) in anim_images.values().zip(&plans) {
-        for (f, units) in list {
+    let wanted: std::collections::BTreeSet<u16> = anim_images.values().zip(&plans)
+        .flat_map(|(anim, list)| list.iter().flat_map(|(f, units)| {
             let entries = &anim.frames[f];
-            for (_, run) in units.iter().filter(|(_, run)| to_draw(entries, run)) {
-                let pieces: Vec<&FrameImageEntry> = run.iter().map(|i| &entries[*i]).collect();
-                let (key, ..) = run_key(&pieces, art);
-                if seen.insert(key.clone()) { runs.push((key, pieces.into_iter().cloned().collect())) }
-            }
-        }
-    }
-    let wanted: std::collections::BTreeSet<u16> = runs.iter().flat_map(|(_, p)| p.iter().chain(p.iter().flat_map(|e| &e.under)))
-        .map(|e| art.bitmap_of(e)).collect();
-    let decoded: HashMap<u16, Option<image::RgbaImage>> = {
+            units.iter().filter(|(_, run)| to_draw(entries, run)).flat_map(|(_, run)| run.iter().map(|i| &entries[*i]))
+        }))
+        .filter(|e| !unseen(e)).flat_map(|e| std::iter::once(e).chain(&e.under)).map(|e| art.bitmap_of(e)).collect();
+    let decoded: HashMap<u16, Option<Decoded>> = {
         use rayon::prelude::*;
-        wanted.into_par_iter().map(|b| (b, images.get(&b).and_then(|img| image::open(char_dir.join(&img.png_path)).ok()).map(|i| i.to_rgba8()))).collect()
+        wanted.into_par_iter().map(|b| {
+            let rgba = images.get(&b).and_then(|img| image::open(char_dir.join(&img.png_path)).ok()).map(|i| i.to_rgba8());
+            (b, rgba.map(|p| {
+                let (w, h) = p.dimensions();
+                let c = p.enumerate_pixels().filter(|(.., px)| px[3] != 0)
+                    .fold([w, h, 0, 0], |c, (x, y, _)| [c[0].min(x), c[1].min(y), c[2].max(x + 1), c[3].max(y + 1)]);
+                (p, if c[2] == 0 { [0, 0, w, h] } else { c })
+            }))
+        }).collect()
     };
+
+    let join = |a: Reach, b: Reach| -> Reach { [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])] };
+    // whether a picture drawn over a box is within what a picture can hold
+    let fits = |b: &Reach| ((b[2] - b[0].floor()) * RES).ceil() <= LIMIT && ((b[3] - b[1].floor()) * RES).ceil() <= LIMIT;
+    // where a picture's box (in its own pixels) lands in the world, placed by `m`
+    let lands = |m: &[f64; 6], b: [f64; 4]| -> Reach {
+        [(b[0], b[1]), (b[2], b[1]), (b[0], b[3]), (b[2], b[3])].iter()
+            .map(|(u, v)| (m[0] * u + m[2] * v + m[4], m[1] * u + m[3] * v + m[5]))
+            .fold([f64::MAX, f64::MAX, f64::MIN, f64::MIN], |r, (x, y)| [r[0].min(x), r[1].min(y), r[2].max(x), r[3].max(y)])
+    };
+    // the part of a piece's picture that can leave a pixel: what it covers and two pixels around
+    // that (as far as the drawing's smoothing carries a pixel), no further than the picture
+    let shows = |e: &FrameImageEntry| -> Option<[f64; 4]> {
+        let bmp = art.bitmap_of(e);
+        images.get(&bmp)?;
+        let (pic, c) = decoded.get(&bmp)?.as_ref()?;
+        Some([c[0].saturating_sub(2) as f64, c[1].saturating_sub(2) as f64, (c[2] + 2).min(pic.width()) as f64, (c[3] + 2).min(pic.height()) as f64])
+    };
+    // how far a filter chain grows a picture at a scale (the same whatever is in the picture, so
+    // it is read off a picture of one pixel)
+    let mut grown: HashMap<String, (f64, f64)> = HashMap::new();
+    // the boxes of the world a piece is drawn in (none: it draws nothing): the one its whole
+    // picture reaches, and inside that the one it can leave a pixel in, since a picture that is
+    // mostly empty reaches far and covers little
+    let mut spot = |e: &FrameImageEntry| -> Option<(Reach, Reach)> {
+        if unseen(e) { return None }
+        let own = shows(e)?;
+        let (w, h) = decoded[&art.bitmap_of(e)].as_ref()?.0.dimensions();
+        let mut m = art.transform(e);
+        let (mut whole, mut covered) = if e.look.filters.is_empty() { (lands(&m, [0.0, 0.0, w as f64, h as f64]), lands(&m, own)) } else {
+            let (sx, sy) = ((m[0] * m[0] + m[1] * m[1]).sqrt(), (m[2] * m[2] + m[3] * m[3]).sqrt());
+            let (dx, dy) = *grown.entry(format!("{:?}|{:x}|{:x}", e.look.filters, sx.to_bits(), sy.to_bits())).or_insert_with(|| {
+                let (_, dx, dy) = crate::swf_filter::apply(&image::RgbaImage::new(1, 1), &e.look.filters, sx, sy);
+                (dx as f64, dy as f64)
+            });
+            // (a filter spreads and shifts what is there: anywhere in the grown picture)
+            m[4] += m[0] * dx + m[2] * dy;
+            m[5] += m[1] * dx + m[3] * dy;
+            let all = lands(&m, [0.0, 0.0, w as f64 - 2.0 * dx, h as f64 - 2.0 * dy]);
+            (all, all)
+        };
+        // (only what the mask lets through is drawn, so the piece reaches no further than it)
+        // (a mask of several pieces lets through what any of them covers)
+        if !e.under.is_empty() {
+            let masks: Vec<(Reach, Reach)> = e.under.iter().filter_map(|u| {
+                let (w, h) = decoded.get(&art.bitmap_of(u))?.as_ref()?.0.dimensions();
+                let mu = art.transform(u);
+                Some((lands(&mu, [0.0, 0.0, w as f64, h as f64]), lands(&mu, shows(u)?)))
+            }).collect();
+            let cover = masks.iter().copied().reduce(|a, b| (join(a.0, b.0), join(a.1, b.1)))?;
+            let within = |a: Reach, b: Reach| -> Reach { [a[0].max(b[0]), a[1].max(b[1]), a[2].min(b[2]), a[3].min(b[3])] };
+            (whole, covered) = (within(whole, cover.0), within(covered, cover.1));
+            // (a piece its mask lets nothing of through draws nothing)
+            if whole[0] >= whole[2] || whole[1] >= whole[3] { return None }
+            if covered[0] >= covered[2] || covered[1] >= covered[3] { covered = [whole[0], whole[1], whole[0], whole[1]] }
+        }
+        Some((whole, covered))
+    };
+
+    // each unit as the parts that take a layer each: a run to draw is one part, drawn into one
+    // picture, unless what it covers is more than a picture can hold. that run is cut where it
+    // outgrows the picture, into parts of pieces next to each other, in their order (a blend then
+    // mixes with what is under it in its own part). a piece bigger than a picture on its own stays
+    // as it is placed, as does a run nothing of which can be drawn (its first piece)
+    // a part is drawn over its pieces' whole pictures where that fits a picture, else over what
+    // they cover
+    // every picture to draw is listed once, in the order first met (so the pictures' ids are the
+    // same every build), with the box of the world it is drawn over
+    let mut runs: Vec<(String, Vec<FrameImageEntry>, Reach)> = Vec::new();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut laid: Vec<BTreeMap<u16, Vec<(Masking, Vec<Part>)>>> = Vec::new();
+    for (anim, list) in anim_images.values().zip(plans) {
+        let mut out = BTreeMap::new();
+        for (f, units) in list {
+            let entries = &anim.frames[&f];
+            let units: Vec<(Masking, Vec<Part>)> = units.into_iter().map(|(role, run)| {
+                if run.is_empty() { return (role, Vec::new()) }
+                if !to_draw(entries, &run) { return (role, vec![Part { run, picture: None }]) }
+                let boxes: Vec<(usize, Option<(Reach, Reach)>)> = run.iter().map(|i| (*i, spot(&entries[*i]))).collect();
+                let mut cut: Vec<(Vec<usize>, Option<(Reach, Reach)>)> = Vec::new();
+                for (i, b) in &boxes {
+                    let held = cut.last().and_then(|(_, held)| *held);
+                    let with = match (held, *b) { (Some(a), Some(b)) => Some((join(a.0, b.0), join(a.1, b.1))), (a, b) => a.or(b) };
+                    match cut.last_mut() {
+                        Some((part, at)) if b.is_none() || held.is_none() || with.is_some_and(|w| fits(&w.1)) => { part.push(*i); *at = with }
+                        _ => cut.push((vec![*i], *b)),
+                    }
+                }
+                (role, cut.into_iter().map(|(part, at)| match at {
+                    Some((whole, covered)) if fits(&covered) && to_draw(entries, &part) => {
+                        let pieces: Vec<&FrameImageEntry> = part.iter().map(|i| &entries[*i]).collect();
+                        let (key, ox, oy) = run_key(&pieces, art);
+                        if seen.insert(key.clone()) {
+                            runs.push((key.clone(), pieces.into_iter().cloned().collect(), if fits(&whole) { whole } else { covered }));
+                        }
+                        Part { run: part, picture: Some((key, ox, oy)) }
+                    }
+                    Some((_, covered)) if !fits(&covered) => Part { run: part.into_iter().filter(|i| boxes.iter().any(|(j, b)| j == i && b.is_some())).collect(), picture: None },
+                    _ => Part { run: part, picture: None },
+                }).collect())
+            }).collect();
+            out.insert(f, units);
+        }
+        laid.push(out);
+    }
     let pictures: Vec<Option<Drawing>> = {
         use rayon::prelude::*;
-        runs.par_iter().map(|(_, pieces)| draw_run(&pieces.iter().collect::<Vec<_>>(), art, images, &decoded)).collect()
+        runs.par_iter().map(|(_, pieces, at)| draw_run(&pieces.iter().collect::<Vec<_>>(), art, &decoded, *at)).collect()
     };
     // a picture drawn the same as one before it is that one, placed where this run puts it
-    let mut drawn: HashMap<String, Option<(u16, String, f64, f64)>> = HashMap::new();
+    let mut drawn: HashMap<String, (u16, String, f64, f64)> = HashMap::new();
     let mut alike: HashMap<(u32, u32, u64), Vec<(u16, String, usize)>> = HashMap::new();
-    for (i, ((key, pieces), pic)) in runs.iter().zip(&pictures).enumerate() {
-        let Some(pic) = pic else { drawn.insert(key.clone(), None); continue };
+    for (i, ((key, pieces, _), pic)) in runs.iter().zip(&pictures).enumerate() {
+        let pic = pic.as_ref().ok_or_else(|| anyhow::anyhow!("{char_name}: a run of {} piece(s) could not be drawn into a picture", pieces.len()))?;
         let first = art.transform(&pieces[0]);
         let (ox, oy) = (first[4].floor(), first[5].floor());
         let same = alike.entry((pic.w, pic.h, fnv(&pic.data))).or_default();
         let (id, sym) = match same.iter().find(|(.., j)| pictures[*j].as_ref().is_some_and(|q| q.data == pic.data)) {
             Some((id, sym, _)) => (*id, sym.clone()),
             None => {
-                let sym = format!("{}_flat_{:016x}", crate::image_extractor::sanitize_name(char_name), fnv(key.as_bytes()));
+                let named = |hash: u64| format!("{}_flat_{hash:016x}", crate::image_extractor::sanitize_name(char_name));
+                let mut sym = named(fnv(key.as_bytes()));
+                for again in 1u32.. {
+                    if names.insert(sym.clone()) { break }
+                    sym = named(fnv(format!("{key}#{again}").as_bytes()));
+                }
+                let next_id = free_ids.next().ok_or_else(|| anyhow::anyhow!(
+                    "{char_name}: more flattened pictures than free picture ids ({count} drawn, and every id from 0 to {} is taken)", u16::MAX - 1))?;
                 image::save_buffer(sprites.join(format!("{sym}.png")), &pic.data, pic.w, pic.h, image::ExtendedColorType::Rgba8)?;
                 images.insert(next_id, ExtractedImage {
                     bitmap_id: next_id, symbol_name: sym.clone(), width: pic.w, height: pic.h,
                     png_path: format!("library/sprites/{sym}.png"), is_vector: true, linked: false,
                 });
                 same.push((next_id, sym.clone(), i));
-                let id = next_id;
-                next_id = next_id.checked_add(1).ok_or_else(|| anyhow::anyhow!("{char_name}: more flattened pictures than picture ids"))?;
                 count += 1;
-                (id, sym)
+                (next_id, sym)
             }
         };
-        drawn.insert(key.clone(), Some((id, sym, pic.x - ox, pic.y - oy)));
+        drawn.insert(key.clone(), (id, sym, pic.x - ox, pic.y - oy));
     }
 
-    for (anim, list) in anim_images.values_mut().zip(plans) {
+    for (anim, list) in anim_images.values_mut().zip(laid) {
         if list.is_empty() { continue }
-        let lanes = list.values().map(Vec::len).max().unwrap_or(1);
+        // a unit's place takes as many layers as the most parts it has on any frame, so the units
+        // after it are on the same layers on every frame
+        let places = list.values().map(Vec::len).max().unwrap_or(1);
+        let wide: Vec<usize> = (0..places).map(|s| list.values().filter_map(|u| u.get(s)).map(|(_, parts)| parts.len()).max().unwrap_or(1).max(1)).collect();
+        let lanes: usize = wide.iter().sum();
         let mut frames: BTreeMap<u16, Vec<FrameImageEntry>> = BTreeMap::new();
         let mut roles: BTreeMap<u16, Vec<Masking>> = BTreeMap::new();
         for (f, units) in &list {
@@ -282,52 +423,52 @@ pub fn flatten(
             let base = entries.first().map(|e| e.depth).unwrap_or(0);
             let mut row: Vec<FrameImageEntry> = (0..lanes).map(|_| blank(base)).collect();
             let mut role = vec![Masking::None; lanes];
-            for (slot, (r, run)) in units.iter().enumerate() {
-                role[slot] = *r;
-                if run.is_empty() { continue }
-                if !to_draw(entries, run) { row[slot] = entries[run[0]].clone(); continue }
-                // a run of pieces: one picture, drawn once for every frame that places them alike
-                let pieces: Vec<&FrameImageEntry> = run.iter().map(|i| &entries[*i]).collect();
-                let (key, ox, oy) = run_key(&pieces, art);
-                let hit = drawn.get(&key).cloned().flatten();
-                let Some((id, sym, x, y)) = hit else { row[slot] = pieces[0].clone(); continue };
-                let (x, y) = (x + ox, y + oy);
-                let k = 1.0 / RES;
-                let mut e = pieces[0].clone();
-                e.shape_id = id;
-                e.symbol_name = sym;
-                // its opacity, colour, blend and filters are in the picture now
-                e.alpha = 1.0;
-                e.look = Default::default();
-                e.drawn = crate::image_extractor::Drawn::Merged;
-                e.under = Vec::new();
-                // (each piece moves a placement nothing else on the frame shows: the animation's own where
-                // it can, so the edit stays on this frame, else its own inside a clip the animation places.
-                // that placement's clip's space is the world's carried back through every placement from
-                // there down to the piece)
-                type Pick = fn(&FrameImageEntry) -> Option<(ImageSrc, [f64; 6])>;
-                let own: Pick = |p| {
-                    let s = p.src.filter(|s| !p.nest.is_empty() || s.shape == p.shape())?;
-                    Some((s, p.nest.iter().fold(s.matrix, |m, l| crate::box_map::then(&m, &l.matrix))))
-                };
-                let inner: Pick = |p| p.placement().map(|s| (s, s.matrix));
-                let same = |a: &ImageSrc, b: &ImageSrc| (a.clip, a.frame, a.depth) == (b.clip, b.frame, b.depth);
-                let taken = |s: &ImageSrc| entries.iter().enumerate().any(|(j, o)| !run.contains(&j) && [own, inner].iter().any(|how| how(o).is_some_and(|(os, _)| same(&os, s))));
-                let picture = [k, 0.0, 0.0, k, x, y];
-                e.parts = pieces.iter().try_fold(Vec::<(ImageSrc, [f64; 6])>::new(), |mut got, p| {
-                    let (s, chain) = [own, inner].iter().find_map(|how| how(p).filter(|(s, _)| !taken(s)))?;
-                    if !got.iter().any(|(g, _)| same(g, &s)) {
-                        let to_clip = crate::box_map::then(&chain, &crate::box_map::inverse(&p.shape_world())?);
-                        got.push((s, crate::box_map::then(&to_clip, &picture)));
-                    }
-                    Some(got)
-                });
-                e.at = pieces.iter().map(|p| p.at).max().unwrap_or(e.at);
-                e.world_tx = x; e.world_ty = y;
-                e.world_a = k; e.world_b = 0.0; e.world_c = 0.0; e.world_d = k;
-                e.world_sx = k; e.world_sy = k; e.world_rotation = 0.0;
-                e.local_matrix = ImageLocalMatrix::from_abcd(k, 0.0, 0.0, k, x, y);
-                row[slot] = e;
+            for (place, (r, parts)) in units.iter().enumerate() {
+                let from: usize = wide[..place].iter().sum();
+                role[from..from + wide[place]].fill(*r);
+                for (slot, Part { run, picture }) in parts.iter().enumerate().map(|(n, p)| (from + n, p)) {
+                    // a run of pieces: one picture, drawn once for every frame that places them alike
+                    let Some((key, ox, oy)) = picture else { row[slot] = entries[run[0]].clone(); continue };
+                    let pieces: Vec<&FrameImageEntry> = run.iter().map(|i| &entries[*i]).collect();
+                    let (id, sym, x, y) = drawn[key].clone();
+                    let (x, y) = (x + ox, y + oy);
+                    let k = 1.0 / RES;
+                    let mut e = pieces[0].clone();
+                    e.shape_id = id;
+                    e.symbol_name = sym;
+                    // its opacity, colour, blend and filters are in the picture now
+                    e.alpha = 1.0;
+                    e.look = Default::default();
+                    e.drawn = crate::image_extractor::Drawn::Merged;
+                    e.under = Vec::new();
+                    // (each piece moves a placement nothing else on the frame shows: the animation's own where
+                    // it can, so the edit stays on this frame, else its own inside a clip the animation places.
+                    // that placement's clip's space is the world's carried back through every placement from
+                    // there down to the piece)
+                    type Pick = fn(&FrameImageEntry) -> Option<(ImageSrc, [f64; 6])>;
+                    let own: Pick = |p| {
+                        let s = p.src.filter(|s| !p.nest.is_empty() || s.shape == p.shape())?;
+                        Some((s, p.nest.iter().fold(s.matrix, |m, l| crate::box_map::then(&m, &l.matrix))))
+                    };
+                    let inner: Pick = |p| p.placement().map(|s| (s, s.matrix));
+                    let same = |a: &ImageSrc, b: &ImageSrc| (a.clip, a.frame, a.depth) == (b.clip, b.frame, b.depth);
+                    let taken = |s: &ImageSrc| entries.iter().enumerate().any(|(j, o)| !run.contains(&j) && [own, inner].iter().any(|how| how(o).is_some_and(|(os, _)| same(&os, s))));
+                    let picture = [k, 0.0, 0.0, k, x, y];
+                    e.parts = pieces.iter().try_fold(Vec::<(ImageSrc, [f64; 6])>::new(), |mut got, p| {
+                        let (s, chain) = [own, inner].iter().find_map(|how| how(p).filter(|(s, _)| !taken(s)))?;
+                        if !got.iter().any(|(g, _)| same(g, &s)) {
+                            let to_clip = crate::box_map::then(&chain, &crate::box_map::inverse(&p.shape_world())?);
+                            got.push((s, crate::box_map::then(&to_clip, &picture)));
+                        }
+                        Some(got)
+                    });
+                    e.at = pieces.iter().map(|p| p.at).max().unwrap_or(e.at);
+                    e.world_tx = x; e.world_ty = y;
+                    e.world_a = k; e.world_b = 0.0; e.world_c = 0.0; e.world_d = k;
+                    e.world_sx = k; e.world_sy = k; e.world_rotation = 0.0;
+                    e.local_matrix = ImageLocalMatrix::from_abcd(k, 0.0, 0.0, k, x, y);
+                    row[slot] = e;
+                }
             }
             frames.insert(*f, row);
             roles.insert(*f, role);
@@ -378,15 +519,15 @@ fn unseen(e: &FrameImageEntry) -> bool {
 /// A run drawn: its pixels (straight alpha), size, and where its corner is in the world.
 struct Drawing { data: Vec<u8>, w: u32, h: u32, x: f64, y: f64 }
 
-/// Draws a run of pieces into one picture, cut to the pixels it covers. None when nothing of it
-/// can be drawn.
+/// Draws a run of pieces into one picture, over the box `at` of the world, cut to the pixels it
+/// covers. None when there is no drawing over that box.
 fn draw_run(
     pieces: &[&FrameImageEntry],
     art: &Art,
-    images: &BTreeMap<u16, ExtractedImage>,
-    decoded: &HashMap<u16, Option<image::RgbaImage>>,
+    decoded: &HashMap<u16, Option<Decoded>>,
+    at: Reach,
 ) -> Option<Drawing> {
-    let (canvas, x0, y0) = compose(pieces, art, images, decoded)?;
+    let (canvas, x0, y0) = compose(pieces, art, decoded, at)?;
     let (w, h) = (canvas.width(), canvas.height());
     let data = canvas.data();
     // the box of the pixels it covers (none covered: one clear pixel at its corner)
@@ -408,19 +549,19 @@ fn draw_run(
     Some(Drawing { data: out, w: cw, h: ch, x: x0 + l as f64 / RES, y: y0 + t as f64 / RES })
 }
 
-/// The pieces drawn together, in order, each through its own placement (premultiplied), and where
-/// the picture's corner is in the world. None when nothing of it can be drawn.
+/// The pieces drawn together over the box `at` of the world, in order, each through its own
+/// placement (premultiplied), and where the picture's corner is in the world. None when there is
+/// no drawing over that box.
 fn compose(
     pieces: &[&FrameImageEntry],
     art: &Art,
-    images: &BTreeMap<u16, ExtractedImage>,
-    decoded: &HashMap<u16, Option<image::RgbaImage>>,
+    decoded: &HashMap<u16, Option<Decoded>>,
+    at: Reach,
 ) -> Option<(tiny_skia::Pixmap, f64, f64)> {
     // each piece's picture as it looks placed: coloured, filtered, where its corner went, and the
     // mask it is drawn through (its picture and where that went)
     type Placed = ([f64; 6], tiny_skia::Pixmap, f32, tiny_skia::BlendMode, Option<Vec<([f64; 6], tiny_skia::Pixmap)>>);
     let mut placed: Vec<Placed> = Vec::new();
-    let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
     let premultiplied = |rgba: image::RgbaImage| -> Option<tiny_skia::Pixmap> {
         let (w, h) = rgba.dimensions();
         let mut data = rgba.into_raw();
@@ -430,14 +571,8 @@ fn compose(
         }
         tiny_skia::IntSize::from_wh(w, h).and_then(|s| tiny_skia::Pixmap::from_vec(data, s))
     };
-    // where a picture placed by `m` reaches: its left, top, right and bottom
-    let reach = |m: &[f64; 6], w: f64, h: f64| [(0.0, 0.0), (w, 0.0), (0.0, h), (w, h)].iter()
-        .map(|(u, v)| (m[0] * u + m[2] * v + m[4], m[1] * u + m[3] * v + m[5]))
-        .fold((f64::MAX, f64::MAX, f64::MIN, f64::MIN), |(a, b, c, d), (x, y)| (a.min(x), b.min(y), c.max(x), d.max(y)));
     for e in pieces.iter().filter(|e| !unseen(e)) {
-        let bmp = art.bitmap_of(e);
-        if !images.contains_key(&bmp) { continue }
-        let Some(Some(rgba)) = decoded.get(&bmp) else { continue };
+        let Some(Some((rgba, _))) = decoded.get(&art.bitmap_of(e)) else { continue };
         let mut m = art.transform(e);
         let mut rgba = rgba.clone();
         if let Some(t) = e.look.tint {
@@ -454,35 +589,20 @@ fn compose(
             m[5] += m[1] * dx as f64 + m[3] * dy as f64;
             rgba = out;
         }
-        let (w, h) = rgba.dimensions();
         let Some(pix) = premultiplied(rgba) else { continue };
-        let mut at = reach(&m, w as f64, h as f64);
-        // (only what the mask lets through is drawn, so the picture reaches no further than it)
-        // (a mask of several pieces lets through what any of them covers)
         let mask: Option<Vec<([f64; 6], tiny_skia::Pixmap)>> = if e.under.is_empty() { None } else {
-            let mut cover = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
             let parts: Vec<([f64; 6], tiny_skia::Pixmap)> = e.under.iter().filter_map(|u| {
-                let bmp = art.bitmap_of(u);
-                images.get(&bmp)?;
-                let rgba = decoded.get(&bmp)?.clone()?;
-                let (w, h) = rgba.dimensions();
-                let mu = art.transform(u);
-                let r = reach(&mu, w as f64, h as f64);
-                cover = (cover.0.min(r.0), cover.1.min(r.1), cover.2.max(r.2), cover.3.max(r.3));
-                Some((mu, premultiplied(rgba)?))
+                let (rgba, _) = decoded.get(&art.bitmap_of(u))?.clone()?;
+                Some((art.transform(u), premultiplied(rgba)?))
             }).collect();
-            at = (at.0.max(cover.0), at.1.max(cover.1), at.2.min(cover.2), at.3.min(cover.3));
             (!parts.is_empty()).then_some(parts)
         };
-        // (a piece its mask lets nothing of through draws nothing)
-        if !e.under.is_empty() && (mask.is_none() || at.0 >= at.2 || at.1 >= at.3) { continue }
-        x0 = x0.min(at.0); y0 = y0.min(at.1); x1 = x1.max(at.2); y1 = y1.max(at.3);
+        // (a piece whose mask cannot be drawn draws nothing)
+        if !e.under.is_empty() && mask.is_none() { continue }
         placed.push((m, pix, e.alpha as f32, blend_of(e.look.blend), mask));
     }
-    if placed.is_empty() { return None }
-    let (x0, y0) = (x0.floor(), y0.floor());
-    let (w, h) = (((x1 - x0) * RES).ceil().max(1.0), ((y1 - y0) * RES).ceil().max(1.0));
-    if w > 4096.0 || h > 4096.0 { return None }
+    let (x0, y0) = (at[0].floor(), at[1].floor());
+    let (w, h) = (((at[2] - x0) * RES).ceil().max(1.0), ((at[3] - y0) * RES).ceil().max(1.0));
     let mut canvas = tiny_skia::Pixmap::new(w as u32, h as u32)?;
     let on_canvas = |m: &[f64; 6]| {
         let r = RES as f32;
@@ -670,6 +790,145 @@ mod tests {
         let p = merged.parts.clone().unwrap();
         assert_eq!(p.iter().map(|(s, _)| (s.clip, s.depth)).collect::<Vec<_>>(), vec![(7, 3), (9, 1), (9, 2)]);
         assert!((p[0].1[4] - (merged.world_tx - 2.0)).abs() < 1e-9 && (p[1].1[4] - (merged.world_tx - 10.0)).abs() < 1e-9, "{p:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// one animation of these frames, and pictures 1 (4x10) and 2 (10x10) with any more given
+    /// (id, width, whether it covers only its first ten columns, whether it is the fighter's own)
+    fn staged(dir: &Path, more: &[(u16, u32, bool, bool)], frames: Vec<Vec<FrameImageEntry>>) -> (BTreeMap<String, AnimFrameImages>, BTreeMap<u16, ExtractedImage>) {
+        let (_, mut images) = masked_frame(dir);
+        for (id, w, sparse, linked) in more {
+            let path = format!("library/sprites/p{id}.png");
+            image::RgbaImage::from_fn(*w, 10, |x, _| image::Rgba(if *sparse && x >= 10 { [0, 0, 0, 0] } else { [0, 255, 0, 255] })).save(dir.join(&path)).unwrap();
+            images.insert(*id, ExtractedImage { bitmap_id: *id, symbol_name: format!("p{id}"), width: *w, height: 10, png_path: path, is_vector: true, linked: *linked });
+        }
+        let total = frames.len() as u16;
+        let anim = AnimFrameImages { frames: frames.into_iter().enumerate().map(|(f, e)| (f as u16, e)).collect(), total_frames: total, max_depth_slots: 4, tints: BTreeMap::new(), masking: Vec::new() };
+        (BTreeMap::from([("a".to_string(), anim)]), images)
+    }
+
+    fn piece(id: u16, depth: u16, x: f64) -> FrameImageEntry { FrameImageEntry { shape_id: id, symbol_name: format!("p{id}"), world_tx: x, ..blank(depth) } }
+
+    #[test]
+    fn a_run_wider_than_a_picture_is_drawn_as_several_and_keeps_every_piece() {
+        let dir = std::env::temp_dir().join(format!("peptide-flatten-wide-{}", std::process::id()));
+        let (s2b, piv, fill) = (BTreeMap::new(), BTreeMap::new(), BTreeMap::new());
+        let art = Art { shape_to_bitmap: &s2b, shape_pivot: &piv, shape_fill_scale: &fill };
+        // three pieces 3000 apart behind the fighter (picture 3) on the first frame, two close
+        // together on the second
+        let (mut anims, mut images) = staged(&dir, &[(3, 10, false, true)], vec![
+            vec![piece(2, 1, 0.0), piece(1, 2, 3000.0), piece(2, 3, 6000.0), piece(3, 4, 50.0)],
+            vec![piece(2, 1, 0.0), piece(1, 2, 20.0), piece(3, 4, 50.0)],
+        ]);
+        assert_eq!(flatten(&mut anims, &mut images, &art, &dir, "t").unwrap(), 2);
+        let a = &anims["a"];
+        // the first two in one picture, the third as it is placed, then the fighter
+        let wide = &a.frames[&0];
+        assert_eq!(wide.len(), 3, "{:?}", wide.iter().map(|e| e.shape_id).collect::<Vec<_>>());
+        assert_eq!(wide[0].drawn, crate::image_extractor::Drawn::Merged);
+        assert_eq!((images[&wide[0].shape_id].width, images[&wide[0].shape_id].height, wide[0].world_tx), (3004, 10, 0.0));
+        let px = image::open(dir.join(&images[&wide[0].shape_id].png_path)).unwrap().to_rgba8();
+        assert_eq!((px.get_pixel(0, 0).0, px.get_pixel(3001, 0).0, px.get_pixel(1500, 0).0), ([255, 0, 0, 255], [0, 0, 255, 255], [0, 0, 0, 0]));
+        assert_eq!((wide[1].shape_id, wide[1].world_tx), (2, 6000.0));
+        assert_eq!(wide[2].shape_id, 3);
+        // the fighter is on the same layer on the frame whose run is one picture
+        let close = &a.frames[&1];
+        assert_eq!(close[0].drawn, crate::image_extractor::Drawn::Merged);
+        assert!(is_blank(&close[1]));
+        assert_eq!(close[2].shape_id, 3);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_run_is_measured_by_what_its_pieces_cover_and_a_piece_too_big_alone_stays_as_placed() {
+        let dir = std::env::temp_dir().join(format!("peptide-flatten-cover-{}", std::process::id()));
+        let (s2b, piv, fill) = (BTreeMap::new(), BTreeMap::new(), BTreeMap::new());
+        let art = Art { shape_to_bitmap: &s2b, shape_pivot: &piv, shape_fill_scale: &fill };
+        // picture 4 is 5000 wide and covers its first ten columns; picture 5 covers all 5000
+        let more = [(4, 5000, true, false), (5, 5000, false, false)];
+        let (mut anims, mut images) = staged(&dir, &more, vec![
+            vec![piece(4, 1, 0.0), piece(1, 2, 30.0)],
+            vec![piece(2, 1, 0.0), piece(5, 2, 0.0), piece(1, 3, 30.0)],
+        ]);
+        assert_eq!(flatten(&mut anims, &mut images, &art, &dir, "t").unwrap(), 1);
+        let a = &anims["a"];
+        // the mostly empty picture and the piece beside it: one picture of what they cover
+        let shown: Vec<&FrameImageEntry> = a.frames[&0].iter().filter(|e| !is_blank(e)).collect();
+        assert_eq!(shown.len(), 1);
+        assert_eq!((images[&shown[0].shape_id].width, shown[0].world_tx), (34, 0.0));
+        let px = image::open(dir.join(&images[&shown[0].shape_id].png_path)).unwrap().to_rgba8();
+        assert_eq!((px.get_pixel(0, 0).0, px.get_pixel(20, 0).0, px.get_pixel(33, 0).0), ([0, 255, 0, 255], [0, 0, 0, 0], [0, 0, 255, 255]));
+        // a piece wider than a picture, between two others: each of the three as it is placed
+        assert_eq!(a.frames[&1].iter().map(|e| (e.shape_id, e.world_tx)).collect::<Vec<_>>(), vec![(2, 0.0), (5, 0.0), (1, 30.0)]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_filtered_piece_is_drawn_with_all_its_filter_spreads() {
+        let dir = std::env::temp_dir().join(format!("peptide-flatten-glow-{}", std::process::id()));
+        let (s2b, piv, fill) = (BTreeMap::new(), BTreeMap::new(), BTreeMap::new());
+        let art = Art { shape_to_bitmap: &s2b, shape_pivot: &piv, shape_fill_scale: &fill };
+        let glow = swf::Filter::GlowFilter(Box::new(swf::GlowFilter {
+            color: swf::Color { r: 0, g: 255, b: 0, a: 255 },
+            blur_x: swf::Fixed16::from_f64(8.0), blur_y: swf::Fixed16::from_f64(8.0),
+            strength: swf::Fixed8::from_f64(1.0),
+            flags: swf::GlowFilterFlags::COMPOSITE_SOURCE | swf::GlowFilterFlags::from_passes(2),
+        }));
+        let mut lit = piece(2, 1, 100.0);
+        lit.look.filters = vec![glow.clone()];
+        let (mut anims, mut images) = staged(&dir, &[], vec![vec![lit]]);
+        assert_eq!(flatten(&mut anims, &mut images, &art, &dir, "t").unwrap(), 1);
+        // the filter's own picture of the square, cut to what it covers
+        let (out, dx, _) = crate::swf_filter::apply(&image::RgbaImage::from_pixel(10, 10, image::Rgba([255, 0, 0, 255])), &[glow], 1.0, 1.0);
+        let cols: Vec<u32> = (0..out.width()).filter(|x| (0..out.height()).any(|y| out.get_pixel(*x, y)[3] != 0)).collect();
+        let (first, last) = (cols[0], cols[cols.len() - 1]);
+        assert!(last - first + 1 > 10, "the glow spreads");
+        let e = &anims["a"].frames[&0][0];
+        assert_eq!((images[&e.shape_id].width, e.world_tx), (last - first + 1, 100.0 + dx as f64 + first as f64));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_flattened_picture_takes_an_id_nothing_has_and_never_the_empty_place_s() {
+        let dir = std::env::temp_dir().join(format!("peptide-flatten-ids-{}", std::process::id()));
+        let (s2b, fill) = (BTreeMap::new(), BTreeMap::new());
+        // three runs, each a picture of its own, in a source whose pictures reach id 65533 and
+        // one of whose shapes is 65532
+        let frames = || (0..3).map(|f| vec![piece(2, 1, 0.0), piece(1, 2, f as f64 * 2.0)]).collect::<Vec<_>>();
+        let ids = |piv: &BTreeMap<u16, (f64, f64)>| {
+            let art = Art { shape_to_bitmap: &s2b, shape_pivot: piv, shape_fill_scale: &fill };
+            let (mut anims, mut images) = staged(&dir, &[], frames());
+            let spare = images[&1].clone();
+            images.insert(65533, ExtractedImage { bitmap_id: 65533, ..spare });
+            flatten(&mut anims, &mut images, &art, &dir, "t").map(|_| anims["a"].frames.values().map(|r| r[0].shape_id).collect::<Vec<_>>())
+        };
+        let piv = BTreeMap::from([(65532u16, (0.0, 0.0))]);
+        assert_eq!(ids(&piv).unwrap(), vec![65534, 65531, 65530]);
+        assert_eq!(ids(&piv).unwrap(), vec![65534, 65531, 65530], "the same ids every time");
+        // with one id free, the second picture has none to take
+        let full: BTreeMap<u16, (f64, f64)> = (0..=u16::MAX).filter(|i| *i != 7).map(|i| (i, (0.0, 0.0))).collect();
+        let err = ids(&full).unwrap_err().to_string();
+        assert!(err.contains("more flattened pictures than free picture ids"), "{err}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_flattened_picture_never_takes_a_name_already_taken() {
+        let dir = std::env::temp_dir().join(format!("peptide-flatten-names-{}", std::process::id()));
+        let (s2b, piv, fill) = (BTreeMap::new(), BTreeMap::new(), BTreeMap::new());
+        let art = Art { shape_to_bitmap: &s2b, shape_pivot: &piv, shape_fill_scale: &fill };
+        let named = |taken: Option<String>| {
+            let (mut anims, mut images) = staged(&dir, &[], vec![vec![piece(2, 1, 0.0), piece(1, 2, 3.0)]]);
+            if let Some(name) = taken { images.get_mut(&1).unwrap().symbol_name = name; }
+            flatten(&mut anims, &mut images, &art, &dir, "t").unwrap();
+            anims["a"].frames[&0][0].symbol_name.clone()
+        };
+        let name = named(None);
+        assert!(name.starts_with("t_flat_"), "{name}");
+        assert_eq!(named(None), name, "the same run, the same name");
+        // a picture of the source's by the name the run hashes to: the run's picture takes another
+        let other = named(Some(name.clone()));
+        assert!(other.starts_with("t_flat_") && other != name, "{other}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
