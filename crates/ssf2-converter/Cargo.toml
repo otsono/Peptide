@@ -17,6 +17,7 @@ path = "src/lib.rs"
 dev-tools = []
 
 [dependencies]
+rayon = "1.10" # the flattened pictures drawn side by side
 # ruffle publishes the crate rarely; this is its main branch at a fixed commit
 swf = { git = "https://github.com/ruffle-rs/ruffle", rev = "5edd0008936bc25b110ef071a1f45aec39fba1d5" }
 flate2 = "1.0"
