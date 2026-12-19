@@ -830,14 +830,33 @@ PNG file path.
 
 ### per-projectile and per-effect entities
 
-each discovered projectile (SSF2 sprite carrying an `attack_idle` FrameLabel + a `stance`
-PlaceObject) gets its own `library/entities/<name>.entity` plus script files at
+`image_extractor::discover_projectiles_and_head_from_swf` sorts a package's linked clips by what
+the source states about each, never by how a name is spelled:
+
+| a clip is | when the source says |
+|---|---|
+| a projectile | its own timeline carries the `attack_idle` FrameLabel (the state every projectile declaration is keyed by) |
+| the head picture | the fighter's stats name it as `thumbnail`; a package that names none has no picture |
+| an effect | the package's code asks for it (`SourceModel::names_written`), and it is none of the above, not the fighter's own art and holds no `stance` |
+
+the code asks for a clip by a string it writes whole (an `attachEffect` name, an `effect_id` or
+`trailEffect` in its attack and projectile data, a name handed to a helper), by making one of its
+class (`new Border()`), or by a name it builds onto a beginning it writes (`"points" + n` asks for
+every clip whose name starts `points`). the main class's registrations and a fighter's own stats
+(`linkage_id`, `thumbnail`, `seriesIcon`, `finalSmashCutin`, ...) say what the package holds and
+what the fighter is, so a clip named only there (an emblem, a cut-in, art left in the library) is
+not an effect. a name built with a computed beginning is not read. one name comes from the game
+and not the package: the hat a copied power wears is asked for as `hat_<power>`
+(`native_fighter::POWER_HAT`, worn by the `copy_power` rule), so those clips are effects too.
+a package that declares no fighter (the game's shared data) holds its clips for other packages
+to ask for, so every one it links is an effect.
+
+each discovered projectile gets its own `library/entities/<name>.entity` plus script files at
 `library/scripts/Projectile/<Pascal>{Script,Stats,HitboxStats,AnimationStats}.hx`.
 animation names come from the inner sprite's FrameLabel tags when present, else fall back
 to the FM template trio `projectileSpawn` / `projectileIdle` / `projectileDestroy`.
 
-each discovered effect (root-level SymbolClass'd sprite that's neither a projectile, the
-character itself, the head sprite, an `_fla.*` timeline, nor a HUD/icon) is emitted as a
+each discovered effect is emitted as a
 plain `library/entities/<name>.entity` with one IMAGE layer per inner FrameLabel-derived
 segment -- no scripts, no stats. the character's `Script.hx` references these via
 `match.createVfx(new VfxStats({…}), self)` calls produced by the `attachEffect` rewriter
