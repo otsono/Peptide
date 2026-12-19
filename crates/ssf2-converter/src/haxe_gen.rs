@@ -3640,9 +3640,9 @@ fn import_shared_effects(
         if want.is_empty() { break }
         let Ok(buf) = swf::decompress_swf(&swf_bytes[..]) else { continue };
         let Ok(parsed) = swf::parse_swf(&buf) else { continue };
-        let Ok((_, found, _)) = crate::image_extractor::discover_projectiles_and_head_from_swf(
-            &parsed, char_name, None) else { continue };
-        let mine: Vec<_> = found.into_iter().filter(|e| want.contains(&e.name)).collect();
+        // (asked for by the names this character's code writes: those are the effects wanted here)
+        let Ok((_, mine, _)) = crate::image_extractor::discover_projectiles_and_head_from_swf(
+            &parsed, char_name, None, &|n| want.contains(n)) else { continue };
         if mine.is_empty() { continue }
         // Extraction takes a whole package at once and lays it out as a character would be, so
         // it runs somewhere of its own and only the pictures the effect DRAWS are copied in.

@@ -2514,7 +2514,7 @@ are catalogued in the two new sections above; the items here are the main conver
    WHICH clip is the portrait comes from the character's own stats: `thumbnail` names it, and
    that is the clip SSF2's own damage counter attaches. `abc_parser::extract_string_stat` reads
    it (mario `mario_head`, donkeykong `dkhead`, marth `marth_damageIcon`, sandbag `sandbag_icon`).
-   the old name-convention scan is now only a fallback for a package that declares none.
+   a package that declares none has no portrait.
 
    the menu entity places the head in the slots that show one (`hud*`, `stock`, `icon`), scaled to
    FILL the frame the engine draws there rather than to fit inside it: a portrait's window is
