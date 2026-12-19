@@ -12,6 +12,7 @@ mod gen;
 mod pool;
 mod transplant;
 mod narrow;
+pub mod literal;
 
 pub use gen::Source;
 pub use transplant::{compile_into, into_package, Changed};
