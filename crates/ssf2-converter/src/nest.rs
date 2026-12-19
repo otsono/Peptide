@@ -215,6 +215,8 @@ impl Inst {
     pub fn pos(&self) -> usize { self.pos }
     /// drawn (no call of its own or its parent's has hidden or removed it)
     pub fn shown(&self) -> bool { self.shown && !self.gone }
+    /// taken off the display list by a call of its own or its parent's
+    pub fn gone(&self) -> bool { self.gone }
     /// the clip `id` it places at `depth` now
     pub fn kid(&self, depth: u16, id: u16) -> Option<&Inst> {
         self.kids.get(&depth).filter(|(c, ..)| *c == id).map(|(_, _, k)| k)
