@@ -3230,12 +3230,12 @@ fn walk_frame(
             let own_run;
             let here = if labelled.contains(id) || (my_plane == Some("cambg") && plane != Some("cambg")) {
                 own_run = clips.run(*id, global_frame, true);
-                Some(&own_run)
+                Some(&*own_run)
             } else if let Some(r) = run {
                 r.kid(*pdepth, *id)
             } else {
                 own_run = clips.run(*id, global_frame, false);
-                Some(&own_run)
+                Some(&*own_run)
             };
             // A `ratio` on a placement does NOT pin a sprite to one frame. Ratio is only
             // meaningful for MorphShape characters; Flash ignores it on a sprite, so the sprite
