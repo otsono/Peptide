@@ -247,8 +247,9 @@ pub struct FrameImageEntry {
     /// the depth on the animation's own clip it was placed at (a piece of a clip placed inside the
     /// animation is at that clip's depth): what a mask of the animation's clip covers
     pub at: u16,
-    /// the mask it is drawn through, every piece of it, where that mask is not a layer of its own (`flatten`)
-    pub under: Vec<FrameImageEntry>,
+    /// every mask it is drawn through, outermost first, each every piece of it, where those masks
+    /// are not layers of their own (`flatten`): it shows where each of them lets it
+    pub under: Vec<Vec<FrameImageEntry>>,
     /// the placement this is, where it is one placement of the animation's own clip on the frame
     /// it shows (not a frame held over from before, nor a piece of a clip placed inside it)
     pub src: Option<ImageSrc>,
@@ -1339,7 +1340,7 @@ fn build_anim_frame_images(
                         for (&depth, (effect_id, _, parent_mat)) in &sub_sprite_placements {
                             if own.contains(&depth) { continue }
                             let mut leaves = Vec::new();
-                            clips.kid_leaves(sprite.id, current_frame as usize, depth, &ImageLocalMatrix::default(), &crate::swf_timeline::Tint::ID, &kind, &mut leaves);
+                            clips.kid_leaves(sprite.id, current_frame as usize, depth, *effect_id, &ImageLocalMatrix::default(), &crate::swf_timeline::Tint::ID, &kind, &mut leaves);
                             if leaves.is_empty() { continue }
                             // The clip rotates around its own local origin (0,0).
                             // In world space that's root_xf.apply(parent_mat.tx, parent_mat.ty).
@@ -1352,7 +1353,7 @@ fn build_anim_frame_images(
                                 if is_mask && !live { continue }
                                 let composed = parent_mat.compose(&leaf.matrix);
                                 let w = placed_by(&root_xf, &composed);
-                                let under = leaf.mask.as_ref().filter(|_| !live).map(|m| {
+                                let under: Vec<Vec<FrameImageEntry>> = leaf.masks.iter().filter(|_| !live).map(|mask| mask.iter().map(|m| {
                                     let mat = parent_mat.compose(&m.2);
                                     let w = placed_by(&root_xf, &mat);
                                     FrameImageEntry {
@@ -1361,7 +1362,7 @@ fn build_anim_frame_images(
                                         world_a: w.a, world_b: w.b, world_c: w.c, world_d: w.d, anim_origin_x: effect_origin_x, anim_origin_y: effect_origin_y,
                                         look: Look::default(), clips: None, at: depth, under: Vec::new(), parts: None, baked: None, nest: Vec::new(),
                                     }
-                                });
+                                }).collect()).collect();
                                 // its colour through the clips it sits in, then the placement's own
                                 let mut look = look_at(depth);
                                 let t = leaf.tint.under(&top.and_then(|p| p.tint).unwrap_or(crate::swf_timeline::Tint::ID));
@@ -1391,7 +1392,7 @@ fn build_anim_frame_images(
                                     // (a clip placed as a mask masks with every piece it draws)
                                     clips: clips_at(depth),
                                     at: depth,
-                                    under: under.into_iter().collect(),
+                                    under,
                                     parts: None, baked: None,
                                     nest: leaf.path,
                                 });
