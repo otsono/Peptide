@@ -1286,7 +1286,8 @@ fn process_character(
         .map(|m| m.names_written());
     let (mut projectiles, mut effects, head_sprite) = image_extractor::discover_projectiles_and_head_from_swf(
         parsed_swf, char_name, char_data.thumbnail.as_deref(),
-        &|n| asked.as_ref().is_none_or(|(written, fronts)| written.contains(n) || fronts.iter().any(|f| n.starts_with(f.as_str()))
+        // (a project kept in SSF2's format mirrors its package: every clip it links is one to edit)
+        &|n| crate::kept::on() || asked.as_ref().is_none_or(|(written, fronts)| written.contains(n) || fronts.iter().any(|f| n.starts_with(f.as_str()))
             || n.to_lowercase().starts_with(crate::emit::native_fighter::POWER_HAT)),
     ).unwrap_or_else(|e| {
         log::warn!("discover_projectiles_and_head failed: {}", e);

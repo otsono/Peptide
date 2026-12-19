@@ -423,7 +423,7 @@ mod tests {
             parsed.abc_blocks.iter().filter_map(|b| abc_parser::parse(b).ok()).map(|a| abc_parser::scan_costume_numbers(&a)).find(|t| !t.is_empty()).unwrap()
         };
         let before = table(&archive);
-        let fighter = "zzhero";
+        let fighter = "ZzHero_1";
         assert!(crate::palette_gen::costume_key(before.keys(), fighter).is_none());
         let ids = ["a", "b", "c", "d", "e"];
         let worn = |name: &str, base: bool, cs: [&str; 5]| json!({ "name": name, "pluginMetadata": { "com.fraymakers.FraymakersMetadata": { "isBase": base } },

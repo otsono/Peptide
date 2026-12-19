@@ -28,6 +28,9 @@ pub struct CharacterData {
     /// the id the fighter's stats state it by (`normalStats_id`), which its code compares against
     #[serde(default)]
     pub stats_name: Option<String>,
+    /// the name the fighter's stats give it (`statsName`): the one its costumes are filed under
+    #[serde(default)]
+    pub costumes_under: Option<String>,
     /// The names the source declares as getters: functions here, read as calls, and what a
     /// projectile asking its summoner one of them goes through.
     #[serde(default)]
@@ -205,6 +208,7 @@ pub fn extract(swf: &SwfFile, char_name: &str, class_anim: &BTreeMap<String, Str
     let mut ext_var_inits: Vec<(String, String)> = Vec::new();
     let mut ext_var_types: Vec<(String, String)> = Vec::new();
     let mut stats_name: Option<String> = None;
+    let mut costumes_under: Option<String> = None;
     let mut projectile_data: BTreeMap<String, abc_parser::ProjectileData> = BTreeMap::new();
     let mut xframe_map: XframeMap = BTreeMap::new();
     let mut derived_from: Option<abc_parser::DerivedFrom> = None;
@@ -257,6 +261,7 @@ pub fn extract(swf: &SwfFile, char_name: &str, class_anim: &BTreeMap<String, Str
                     if stats_name.is_none() {
                         stats_name = s.names.get("normalStats_id").or_else(|| s.names.get("statsName")).cloned();
                     }
+                    if costumes_under.is_none() { costumes_under = s.names.get("statsName").cloned(); }
                 }
 
                 // Decompiled Ext methods → Script.hx
@@ -888,6 +893,7 @@ pub fn extract(swf: &SwfFile, char_name: &str, class_anim: &BTreeMap<String, Str
         ext_var_inits,
         ext_var_types,
         stats_name,
+        costumes_under,
         getters,
         projectile_data,
         name: char_name.to_string(),

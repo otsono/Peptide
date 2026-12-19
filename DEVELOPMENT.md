@@ -438,8 +438,10 @@ the home screen's corner. playing the project:
   projectile; `code`: the class each script holds), taken from the links the conversion notes as
   it writes each fighter's and projectile's script (`declared::links`). a project laid out the
   earlier way (classes as `Source/*.hx`, values in `library/stats/*.json`) is moved when it is
-  opened or exported (`layout_ensure`), edits kept. a fighter with no costumes in the game's
-  table (or no table near) keeps one costume, the colours its art is drawn in. it is made a Fraymakers project only by publishing its package (SSF2 export) and
+  opened or exported (`layout_ensure`), edits kept. a fighter's costumes are the ones the
+  game's table files under the name its stats declare (`statsName`), so a fighter built on
+  another's slot does not take that fighter's. one with none there (or no table near) keeps one
+  costume, the colours its art is drawn in. it is made a Fraymakers project only by publishing its package (SSF2 export) and
   converting that (`for_fraymakers`, kept in `build/translated` and done again when the project
   changes), so an untouched one converts to exactly what `peptide convert` makes of the file.
   `pack` publishes that for Fraymakers, and the File menu's Convert to Fraymakers writes it beside
@@ -475,9 +477,11 @@ the home screen's corner. playing the project:
   stats, attacks and projectile in SSF2's names and units, and the `.as` files are the classes it
   is written with. the api layer a package is built on is read out of the installed game as the
   project is made. From SSF2 File starts from a package instead.
-- **SSF2 export** -- a project native to SSF2 publishes as its own package: `peptide ssf2 export
-  <project.fraytools> [-o out.ssf]`, the editor's Export (into the project's `export/`), and SSF2
-  Live all go through `native_project::for_ssf2`. only what differs from what the package
+- **SSF2 export** -- a project native to SSF2 publishes as its own package: `peptide export
+  --project <project.fraytools> [--out <dir>]` and the editor's Export (both into the project's
+  `export/`, the costume table beside the package when its colours changed), `peptide ssf2 export
+  <project.fraytools> [-o out.ssf]`, and SSF2 Live all go through `native_project::for_ssf2`.
+  (`peptide export` on any other project is `peptide pack`.) only what differs from what the package
   declares is written, in place, by `ssf2_converter::declared_write`: every number of the block is
   swapped for a tag and the block read again as an import reads it, so each value names the one
   instruction it came from, and that instruction alone is given the new number (branches and
@@ -554,8 +558,8 @@ the home screen's corner. playing the project:
     statement of one the fighter has, holding the new one's numbers
   - a fighter the table has no costumes for: an entry of its own once its colours are edited,
     written as the table writes another fighter's (the statement that starts that fighter's
-    list, then one costume statement for each of the project's, with this fighter's id and
-    colours). one the table names but keeps another way than as lists of colours is left alone
+    list, then one costume statement for each of the project's, with the name this fighter's stats
+    declare and its colours). one the table names but keeps another way than as lists of colours is left alone
     and said so
   every other fighter's costumes have to read as they did. the table is the one beside where the
   package was imported from, else the linked game's. the copy goes beside the package under

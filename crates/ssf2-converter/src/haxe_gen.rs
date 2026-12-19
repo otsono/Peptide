@@ -179,7 +179,7 @@ pub fn generate(output_dir: &Path, char_name: &str, char_pascal: &str, data: &Ch
     // docs/multi_character_projects_plan.md §2.
     let suffix = multi_char_slot.and_then(|s| s.collision_suffix())
         .map(|n| n.to_string()).unwrap_or_default();
-    match palette_gen::generate_palettes_and_remap(&char_id, char_name, &sprites_dir, costumes_json) {
+    match palette_gen::generate_palettes_and_remap(&char_id, char_name, data.costumes_under.as_deref().unwrap_or(char_name), &sprites_dir, costumes_json) {
         Ok(pal) => {
             // Suffix goes on the BASE name, not the extension: char 2 is
             // `costumes2.palettes`, NOT `costumes.palettes2`. A `.palettes2`
