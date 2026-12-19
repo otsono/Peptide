@@ -277,7 +277,9 @@ pub struct Object<'a> {
 #[derive(Clone, Default)]
 pub struct Part {
     pub name: String,
-    pub placed: Vec<(String, String, f64, f64, f64, f64, f64)>,
+    /// (the animation, its art, x, y, rotation, scale x, scale y, and where it stands on each of
+    /// the animation's frames when it moves: x, y, rotation, scale x, scale y, alpha)
+    pub placed: Vec<(String, String, f64, f64, f64, f64, f64, Vec<[f64; 6]>)>,
 }
 
 /// whether a clip is only art: no class, or one whose frames' code moves nothing but its own
@@ -1400,8 +1402,13 @@ impl<'o, 'a> Writer<'o, 'a> {
         let mut by_anim: BTreeMap<&str, Vec<String>> = BTreeMap::new();
         for p in &parts {
             let id = part_id(&p.name);
-            for (anim, art, x, y, r, sx, sy) in &p.placed {
-                by_anim.entry(anim.as_str()).or_default().push(format!("placePart({id}, {id}On, {}, {}, {}, {}, {}, {}, {});", quote(art), number(*x), number(*y), number(*r), number(*sx), number(*sy), quote(&p.name)));
+            for (anim, art, x, y, r, sx, sy, track) in &p.placed {
+                if track.is_empty() {
+                    by_anim.entry(anim.as_str()).or_default().push(format!("placePart({id}, {id}On, {}, {}, {}, {}, {}, {}, {});", quote(art), number(*x), number(*y), number(*r), number(*sx), number(*sy), quote(&p.name)));
+                    continue
+                }
+                let flat: Vec<String> = track.iter().flatten().map(|v| number(*v)).collect();
+                by_anim.entry(anim.as_str()).or_default().push(format!("placePartOn({id}, {id}On, {}, [{}], {});", quote(art), flat.join(", "), quote(&p.name)));
             }
         }
         let mut lines = Vec::new();
