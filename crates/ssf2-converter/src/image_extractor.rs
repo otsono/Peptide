@@ -1174,6 +1174,46 @@ fn find_symbol_for_bitmap(
     None
 }
 
+/// Whether a class is one the document made for a clip on its timelines (its package is the
+/// document's own, `<document>_fla`) and not one the author linked under a name for the code to
+/// attach. Both are a clip with a class in the package; the class's package is the one place
+/// that says which.
+fn document_class(name: &str) -> bool { name.contains("_fla.") }
+
+/// The shapes and clips of a package that paint nothing: a shape whose every fill and line is a
+/// fully clear colour, and a clip that places nothing else on any frame. Placed as art there is
+/// nothing of one to draw, which is how a collision box reads: the format marks one by the name
+/// its placement carries, and the clip placed is one clear shape.
+fn paints_nothing(swf: &swf::Swf) -> BTreeSet<u16> {
+    let mut blank = BTreeSet::new();
+    for tag in &swf.tags {
+        match tag {
+            swf::Tag::DefineShape(s) => {
+                let clear = |f: &swf::FillStyle| matches!(f, swf::FillStyle::Color(c) if c.a == 0);
+                let all = |t: &swf::ShapeStyles| t.fill_styles.iter().all(clear) && t.line_styles.iter().all(|l| clear(l.fill_style()));
+                let later = s.shape.iter().all(|r| match r {
+                    swf::ShapeRecord::StyleChange(c) => c.new_styles.as_ref().is_none_or(all),
+                    _ => true,
+                });
+                if all(&s.styles) && later { blank.insert(s.id); }
+            }
+            // (a clip is defined after everything it places, so each of those is known by now)
+            swf::Tag::DefineSprite(s) => {
+                let none = s.tags.iter().all(|t| match t {
+                    swf::Tag::PlaceObject(po) => match po.action {
+                        swf::PlaceObjectAction::Place(id) | swf::PlaceObjectAction::Replace(id) => blank.contains(&id),
+                        _ => true,
+                    },
+                    _ => true,
+                });
+                if none { blank.insert(s.id); }
+            }
+            _ => {}
+        }
+    }
+    blank
+}
+
 /// The clips a fighter's animations place that keep a clock of their own (`nest::Clips::own_clocks`)
 /// and are drawn as clips there, as `kind` reads each placement: (the animation's clip, its
 /// animation, the depth, the placement). One left out by name (`skip`) is a part already.
@@ -1220,21 +1260,21 @@ fn build_anim_frame_images(
     }).collect();
 
     // A clip placed in an animation is drawn as the pictures it shows at its age, through every
-    // clip inside it, its own frame scripts run (`nest`). A named clip that is not an animation's
-    // own `_fla.` clip is a picture under its name, as is a shape filled with a bitmap; an
-    // animation placed inside another draws nothing there.
+    // clip inside it, its own frame scripts run (`nest`). What a placed id is comes from the
+    // package, never from its name: an id a picture was extracted for is that picture (a shape's,
+    // or a bitmap placed as itself), a clip is looked inside, and a clip with a class of its own
+    // that the timeline shows as an animation draws nothing inside another. Neither does a thing
+    // that paints nothing (`paints_nothing`: a collision box is a clip of one clear shape), unless
+    // it is placed as a mask, which cuts by its outline.
     let clips = crate::nest::Clips::of(swf);
-    let kind = |p: &crate::swf_timeline::Placed| -> crate::nest::Kind {
+    let blank = paints_nothing(swf);
+    let what = |id: u16, masks: bool| -> crate::nest::Kind {
         use crate::nest::Kind;
-        if let Some(sname) = symbols.get(&p.char_id) {
-            let lower = sname.to_lowercase();
-            if lower.contains("collisonbox") || lower.contains("collisionbox") || stances.contains_key(&p.char_id) { return Kind::Skip }
-            if lower.contains("_fla.") && all_sprites.contains_key(&p.char_id) { return Kind::Clip }
-            return Kind::Art(sname.clone());
-        }
-        if let Some(img) = shape_to_bitmap.get(&p.char_id).and_then(|b| images.get(b)) { return Kind::Art(img.symbol_name.clone()) }
-        if all_sprites.contains_key(&p.char_id) { Kind::Clip } else { Kind::Skip }
+        if (symbols.contains_key(&id) && stances.contains_key(&id)) || (!masks && blank.contains(&id)) { return Kind::Skip }
+        if let Some(img) = shape_to_bitmap.get(&id).or(Some(&id)).and_then(|b| images.get(b)) { return Kind::Art(img.symbol_name.clone()) }
+        if all_sprites.contains_key(&id) { Kind::Clip } else { Kind::Skip }
     };
+    let kind = |p: &crate::swf_timeline::Placed| what(p.char_id, p.clip_depth.is_some());
     // (a clip keeping its own clock is drawn apart, as a part riding the fighter: each animation's,
     // from the clip whose frames it shows)
     let own_all = own_clock_clips(&anim_by_sprite, &clips, &kind, skip);
@@ -1242,28 +1282,11 @@ fn build_anim_frame_images(
 
     for tag in &swf.tags {
         if let swf::Tag::DefineSprite(sprite) = tag {
-            let sym = symbols.get(&sprite.id)
-                .map(|s| s.as_str())
-                .unwrap_or("");
-
-            // Process character animation sprites. These are usually named
-            // "{char}_fla.{Anim}_{N}", but a root-timeline `stance` sub-sprite can be
-            // UNNAMED (sym="") and still be a real animation — the box pass processes
-            // it via anim_by_sprite, so the image pass must too, or that animation comes
-            // out with hurtboxes but no visual (e.g. zelda's `falling`/tumble stance).
-            if !sym.contains("_fla.") && !anim_by_sprite.contains_key(&sprite.id) { continue; }
-
-            let fm_name = match anim_by_sprite.get(&sprite.id) {
-                // The shared map already resolved this sprite's FM animation name.
-                Some((_ssf2, fm)) => fm.clone(),
-                None => {
-                    // Not a root-timeline animation — a sub-sprite carrying trail/effect
-                    // images. Keep the raw symbol as the key (NOT a symbol-derived ANIM
-                    // name); the trail/effect system references these by symbol.
-                    sym.to_string()
-                }
-            };
-            log::debug!("image_extractor: sprite '{}' → fm='{}'", sym, fm_name);
+            // The clips the timeline shows as an animation, and the clips those draw: the shared
+            // map names each, whatever its class is called and whether it has one (the box pass
+            // goes by the same map, so an animation never comes out with boxes and no picture).
+            let Some((_, fm_name)) = anim_by_sprite.get(&sprite.id).cloned() else { continue };
+            log::debug!("image_extractor: sprite {} → fm='{}'", sprite.id, fm_name);
 
             // Root MC transform for this animation
             let root_xf = xform_map.get(&fm_name).copied()
@@ -1460,27 +1483,12 @@ fn build_anim_frame_images(
                         match &po.action {
                             swf::PlaceObjectAction::Place(char_id)
                             | swf::PlaceObjectAction::Replace(char_id) => {
-                                if let Some(sym_name) = symbols.get(char_id) {
-                                    let lower = sym_name.to_lowercase();
-                                    if lower.contains("collisonbox") || lower.contains("collisionbox") {
-                                        continue;
-                                    }
-                                    // a clip of this character's (not an animation of its own): drawn as it plays
-                                    if lower.contains("_fla.") {
-                                        if all_sprites.contains_key(char_id) && !stances.contains_key(char_id) {
-                                            sub_sprite_placements.insert(depth, (*char_id, current_frame, local_mat));
-                                        }
-                                        continue;
-                                    }
-                                    display_list.insert(depth, (*char_id, sym_name.clone(), local_mat));
-                                } else if shape_to_bitmap.contains_key(char_id) {
-                                    // Unnamed shape with a bitmap fill — resolve to bitmap symbol
-                                    let bitmap_id = shape_to_bitmap[char_id];
-                                    if let Some(img) = images.get(&bitmap_id) {
-                                        display_list.insert(depth, (*char_id, img.symbol_name.clone(), local_mat));
-                                    }
-                                } else if all_sprites.contains_key(char_id) {
-                                    sub_sprite_placements.insert(depth, (*char_id, current_frame, local_mat));
+                                // (a clip is drawn as it plays; what is neither a picture nor a
+                                // clip to look inside leaves the depth as it was)
+                                match what(*char_id, po.clip_depth.is_some()) {
+                                    crate::nest::Kind::Art(name) => { display_list.insert(depth, (*char_id, name, local_mat)); }
+                                    crate::nest::Kind::Clip => { sub_sprite_placements.insert(depth, (*char_id, current_frame, local_mat)); }
+                                    crate::nest::Kind::Skip => {}
                                 }
                             }
                             // (a placement naming neither a new object nor one to move does nothing)
@@ -2039,17 +2047,6 @@ pub fn extract_projectile_frame_images_from_swf_skipping(
     img_result: &ImageExtractionResult,
     skip: &[String],
 ) -> Result<ProjectileFrameImages> {
-    // Build symbol map
-    let mut symbols: BTreeMap<u16, String> = BTreeMap::new();
-    for tag in &swf.tags {
-        if let swf::Tag::SymbolClass(links) = tag {
-            for link in links {
-                let name = link.class_name.to_str_lossy(encoding_rs::WINDOWS_1252).to_string();
-                if !name.is_empty() { symbols.insert(link.id, name); }
-            }
-        }
-    }
-
     // Collect all sprites
     let mut all_sprites: BTreeMap<u16, &swf::Sprite> = BTreeMap::new();
     for tag in &swf.tags {
@@ -2060,55 +2057,47 @@ pub fn extract_projectile_frame_images_from_swf_skipping(
     // the pictures cut to a mask's shape, by name: the picture and the mask in its pixels. one is
     // saved as a picture of its own once the projectile shows it
     let mut cuts: Cuts = BTreeMap::new();
-    // what a placed id draws. the clip the projectile shows (`top`) looks inside every clip it
-    // places and draws no collision box; a clip under it looks inside the clips with no name
-    let shows = |id: u16, top: bool| -> Option<Shows> {
-        let named = symbols.get(&id);
-        if top {
-            if named.is_some_and(|s| { let l = s.to_lowercase(); l.contains("collisonbox") || l.contains("collisionbox") }) { return None }
-            if clips.is_clip(id) { return Some(Shows::Clip) }
-        }
-        // (a named picture is under the name it was extracted as: a borrowed package's pictures
-        // are renamed into this project)
-        let name = match named {
-            Some(n) => img_result.images.get(&id).map(|i| &i.symbol_name).unwrap_or(n),
-            None => match img_result.shape_to_bitmap.get(&id) {
-                Some(b) => &img_result.images.get(b)?.symbol_name,
-                None => return clips.is_clip(id).then_some(Shows::Clip),
+    // what a placed id draws, as the package has it: the picture extracted for it (a shape's,
+    // through the shape's fill, or a bitmap placed as itself, under the name it was extracted
+    // as: a borrowed package's pictures are renamed into this project), or a clip to look inside
+    let shows = |id: u16| -> Option<Shows> {
+        match img_result.shape_to_bitmap.get(&id) {
+            Some(b) => Some(Shows::Picture { name: img_result.images.get(b)?.symbol_name.clone(), fill: shape_fill(id, true, img_result) }),
+            None => match img_result.images.get(&id) {
+                Some(i) => Some(Shows::Picture { name: i.symbol_name.clone(), fill: shape_fill(id, false, img_result) }),
+                None => clips.is_clip(id).then_some(Shows::Clip),
             },
-        };
-        // (an unnamed bitmap shape draws its picture through its fill)
-        Some(Shows::Picture { name: name.clone(), fill: shape_fill(id, named.is_none() && img_result.shape_to_bitmap.contains_key(&id), img_result) })
+        }
     };
-    // a clip's frames, off the one reader of a timeline: each depth's placement as the format
+    let blank = paints_nothing(swf);
+    // each clip's frames, off the one reader of a timeline: each depth's placement as the format
     // keeps it. a child placed under a name in `skip` is left out, of the wrapper that holds it
-    // as well
-    let frames_of = |clip: u16, tags: &[swf::Tag], top: bool| -> Vec<ClipFrame> {
-        crate::swf_timeline::frames(tags).iter().enumerate().map(|(frame, placed)| {
-            let kept = || placed.iter().filter(|p| !p.name.as_ref().is_some_and(|n| skip.contains(n)));
-            if top && std::env::var("PEPTIDE_DUMP_EFFECTS").is_ok() {
-                for p in kept() { eprintln!("[place] sprite {clip} frame {frame} depth {} id {} matrix {:?} alpha {} masks to {:?} draws {:?}", p.depth, p.char_id, p.matrix, p.alpha, p.clip_depth, shows(p.char_id, top)); }
+    // as well; so is a collision box (a placement under a name the format reads as one) and a
+    // thing that paints nothing, unless it is a mask, which cuts by its outline
+    let tables: PieceTable = all_sprites.iter().map(|(&clip, sprite)| (clip,
+        crate::swf_timeline::frames(&sprite.tags).iter().enumerate().map(|(frame, placed)| {
+            let kept = || placed.iter().filter(|p| !p.name.as_ref().is_some_and(|n| skip.contains(n) || crate::sprite_parser::BoxType::from_instance_name(n).is_some())
+                && (p.clip_depth.is_some() || !blank.contains(&p.char_id)));
+            if clip == inner_sprite_id && std::env::var("PEPTIDE_DUMP_EFFECTS").is_ok() {
+                for p in kept() { eprintln!("[place] sprite {clip} frame {frame} depth {} id {} matrix {:?} alpha {} masks to {:?} draws {:?}", p.depth, p.char_id, p.matrix, p.alpha, p.clip_depth, shows(p.char_id)); }
             }
             ClipFrame {
                 masks: kept().filter_map(|p| Some((p.depth, p.clip_depth?))).collect(),
                 slots: kept().filter_map(|p| {
-                    let shows = shows(p.char_id, top)?;
+                    let shows = shows(p.char_id)?;
                     let m = &p.matrix;
                     let at = Level { clip, frame: frame as u16, depth: p.depth, matrix: [m.a, m.b, m.c, m.d, m.tx, m.ty], clips: p.clip_depth };
                     // (its opacity with the offset over 256, as this path has always read it; the
                     // reader's own `alpha` takes it over 255)
                     let alpha = p.tint.map(|t| (t.mul[3] + t.add[3] / 256.0).clamp(0.0, 1.0)).unwrap_or(1.0);
                     let mat = ImageLocalMatrix { alpha, ..ImageLocalMatrix::from_abcd(m.a, m.b, m.c, m.d, m.tx, m.ty) };
-                    // (an unnamed bitmap shape draws its picture at the fill's own scale and
-                    // offset: an explosion grows its picture by its fill)
-                    let filled = matches!(shows, Shows::Picture { .. }) && !symbols.contains_key(&p.char_id) && img_result.shape_to_bitmap.contains_key(&p.char_id);
-                    let mat = if filled { with_fill(mat, img_result.shape_pivot.get(&p.char_id), img_result.shape_fill_scale.get(&p.char_id)) } else { mat };
+                    // (a shape draws its picture at the fill's own scale and offset: an
+                    // explosion grows its picture by its fill)
+                    let mat = if img_result.shape_to_bitmap.contains_key(&p.char_id) { with_fill(mat, img_result.shape_pivot.get(&p.char_id), img_result.shape_fill_scale.get(&p.char_id)) } else { mat };
                     Some(Slot { id: p.char_id, mat, at, shows })
                 }).collect(),
             }
-        }).collect()
-    };
-    let tables: PieceTable = all_sprites.iter().map(|(&id, sprite)| (id, frames_of(id, &sprite.tags, false))).collect();
+        }).collect())).collect();
     // A CLIP INSIDE A CLIP draws what it shows on the frame its instance has reached, each clip
     // under it running its own frame scripts (`nest`), its masks cut in at its own level (so a
     // mask that is a clip masks with every piece it draws, and a clip under a mask is cut piece by
@@ -2131,9 +2120,9 @@ pub fn extract_projectile_frame_images_from_swf_skipping(
 
     // Pass 2: the clip the projectile shows, frame by frame: the pictures it places itself, then
     // what each clip it places draws
-    let Some(sprite) = all_sprites.get(&inner_sprite_id) else { return Ok(ProjectileFrameImages::default()) };
+    let Some(top) = tables.get(&inner_sprite_id) else { return Ok(ProjectileFrameImages::default()) };
     let mut effect_frames: Vec<Vec<ClipPiece>> = Vec::new();
-    for (f, frame) in frames_of(inner_sprite_id, &sprite.tags, true).iter().enumerate() {
+    for (f, frame) in top.iter().enumerate() {
         let mut snap: Vec<ClipPiece> = frame.slots.iter().filter_map(Slot::picture).collect();
         let run = clips.run(inner_sprite_id, f, true);
         for s in &frame.slots {
@@ -2708,7 +2697,7 @@ pub fn discover_projectiles_and_head_from_swf(
             let by_convention = declared_thumbnail.is_none()
                 && (nl.contains("head") || nl == format!("{char_lower}_icon"))
                 && sprite.num_frames <= 1
-                && !nl.contains("_fla.");
+                && !document_class(&nl);
             let has_content = sprite.tags.iter().any(|t| matches!(t, swf::Tag::PlaceObject(_)));
             if (declared || by_convention) && has_content {
                 candidates.push(sprite);
@@ -2840,7 +2829,7 @@ pub fn discover_projectiles_and_head_from_swf(
             let name = symbols.get(&sprite.id).cloned().unwrap_or_default();
             if name.is_empty() { continue; }
             // Auto-generated timeline classes — never effects.
-            if name.contains("_fla.") { continue; }
+            if document_class(&name) { continue; }
             // Already classified.
             if projectile_ids.contains(&sprite.id) { continue; }
             if Some(sprite.id) == head_id { continue; }
@@ -3648,5 +3637,99 @@ mod tests {
         ]);
         // a child left out by name is drawn on no frame
         assert_eq!(drawn(&swf, 10, &img, &["arm".to_string()]), vec![vec![("p1".to_string(), 8.0, 0.0)], vec![("p2".to_string(), 8.0, 0.0)]]);
+    }
+
+    fn linked(links: &[(u16, &'static str)]) -> swf::Tag<'static> {
+        swf::Tag::SymbolClass(links.iter().map(|&(id, name)| swf::SymbolClassLink { id, class_name: swf::SwfStr::from_utf8_str(name) }).collect())
+    }
+
+    /// a square shape of one flat colour
+    fn square(id: u16, colour: swf::Color) -> swf::Tag<'static> {
+        let bounds = swf::Rectangle { x_min: swf::Twips::ZERO, x_max: swf::Twips::from_pixels(4.0), y_min: swf::Twips::ZERO, y_max: swf::Twips::from_pixels(4.0) };
+        swf::Tag::DefineShape(Box::new(swf::Shape {
+            version: 1, id, shape_bounds: bounds, edge_bounds: bounds, flags: swf::ShapeFlag::empty(),
+            styles: swf::ShapeStyles { fill_styles: vec![swf::FillStyle::Color(colour)], line_styles: Vec::new() },
+            shape: Vec::new(),
+        }))
+    }
+
+    #[test]
+    fn a_clear_shape_and_a_clip_of_nothing_else_paint_nothing() {
+        use swf::PlaceObjectAction::Place;
+        let swf = package(vec![
+            square(1, swf::Color { r: 0x95, g: 0x66, b: 0x26, a: 0 }),
+            square(2, swf::Color { r: 0x95, g: 0x66, b: 0x26, a: 1 }),
+            clip(3, vec![place(Place(1), 1, None, None), swf::Tag::ShowFrame]),
+            clip(4, vec![place(Place(1), 1, None, None), swf::Tag::ShowFrame, place(Place(2), 2, None, None), swf::Tag::ShowFrame]),
+            clip(5, vec![place(Place(3), 1, None, None), swf::Tag::ShowFrame]),
+            clip(6, vec![swf::Tag::ShowFrame]),
+        ]);
+        assert_eq!(paints_nothing(&swf), BTreeSet::from([1, 3, 5, 6]));
+    }
+
+    #[test]
+    fn a_projectile_looks_inside_a_clip_with_a_class_at_any_depth() {
+        use swf::PlaceObjectAction::Place;
+        // the clip two down has a class of its own, as one with a frame script does
+        let swf = package(vec![
+            clip(12, vec![place(Place(1), 1, Some((1.0, 0.0)), None), swf::Tag::ShowFrame]),
+            clip(11, vec![place(Place(12), 1, Some((2.0, 0.0)), None), swf::Tag::ShowFrame]),
+            clip(10, vec![place(Place(11), 1, Some((4.0, 0.0)), None), swf::Tag::ShowFrame]),
+            linked(&[(12, "x_fla.Glow_3")]),
+        ]);
+        assert_eq!(drawn(&swf, 10, &pictures(&[1]), &[]), vec![vec![("p1".to_string(), 7.0, 0.0)]]);
+    }
+
+    #[test]
+    fn a_projectiles_boxes_are_read_from_the_package_not_from_a_class_name() {
+        use swf::PlaceObjectAction::Place;
+        let swf = package(vec![
+            square(3, swf::Color { r: 0x95, g: 0x66, b: 0x26, a: 0 }),
+            // a clip of one clear shape, a clip that draws a picture under a box's class name
+            clip(13, vec![place(Place(3), 1, None, None), swf::Tag::ShowFrame]),
+            clip(14, vec![place(Place(2), 1, None, None), swf::Tag::ShowFrame]),
+            clip(10, vec![
+                place(Place(1), 1, Some((1.0, 0.0)), Some("attackBox")),
+                place(Place(13), 2, Some((2.0, 0.0)), None),
+                place(Place(14), 3, Some((3.0, 0.0)), None),
+                swf::Tag::ShowFrame,
+            ]),
+            linked(&[(14, "x_fla.CollisonBox_6")]),
+        ]);
+        // the placement under a box's name and the clip that paints nothing are no art; the
+        // clip that draws is, whatever its class is called
+        assert_eq!(drawn(&swf, 10, &pictures(&[1, 2, 3]), &[]), vec![vec![("p2".to_string(), 3.0, 0.0)]]);
+    }
+
+    #[test]
+    fn an_animation_draws_a_linked_clip_it_places_and_no_clip_that_paints_nothing() {
+        use swf::PlaceObjectAction::Place;
+        let label = swf::Tag::FrameLabel(swf::FrameLabel { label: swf::SwfStr::from_utf8_str("zz_move"), is_anchor: false });
+        // the fighter's timeline shows clip 30 under a label; the animation places a clip the
+        // package links under a name of its own (31), a clip of one clear shape under a class
+        // name that says nothing (33) and a clip that draws under a box's class name (34)
+        let mut root = vec![label];
+        root.extend((1..=15).map(|d| place(Place(30), d, None, Some("stance"))));
+        root.push(swf::Tag::ShowFrame);
+        let swf = package(vec![
+            square(3, swf::Color { r: 0x95, g: 0x66, b: 0x26, a: 0 }),
+            clip(31, vec![place(Place(1), 1, Some((1.0, 0.0)), None), swf::Tag::ShowFrame]),
+            clip(33, vec![place(Place(3), 1, None, None), swf::Tag::ShowFrame]),
+            clip(34, vec![place(Place(2), 1, None, None), swf::Tag::ShowFrame]),
+            clip(30, vec![
+                place(Place(31), 1, Some((4.0, 0.0)), None),
+                place(Place(33), 2, None, None),
+                place(Place(34), 3, Some((8.0, 0.0)), None),
+                swf::Tag::ShowFrame,
+            ]),
+            clip(20, root),
+            linked(&[(20, "x"), (31, "spark"), (33, "x_fla.Thing_2"), (34, "x_fla.CollisonBox_6")]),
+        ]);
+        let img = pictures(&[1, 2, 3]);
+        let symbols = BTreeMap::from([(20, "x".to_string()), (31, "spark".to_string()), (33, "x_fla.Thing_2".to_string()), (34, "x_fla.CollisonBox_6".to_string())]);
+        let (anims, _) = build_anim_frame_images(&swf, "x", &BTreeMap::new(), &symbols, &img.shape_to_bitmap, &BTreeMap::new(), &img.images, &[]);
+        assert_eq!(anims.keys().collect::<Vec<_>>(), vec!["zz_move"], "only what the timeline shows as an animation is one");
+        let shown: Vec<(String, f64)> = anims["zz_move"].frames[&0].iter().map(|e| (e.symbol_name.clone(), e.local_matrix.tx)).collect();
+        assert_eq!(shown, vec![("p1".to_string(), 5.0), ("p2".to_string(), 8.0)]);
     }
 }
