@@ -2403,10 +2403,12 @@ pub fn parse_stage_opts(path: &Path, render_art_flag: bool) -> Result<StageModel
         let labelled = labelled_clips(&sprites);
         let clips = crate::nest::Clips::from_tags(sprites.iter().map(|(id, t)| (*id, t.as_slice())), &sym_names, std::borrow::Cow::Owned(Vec::new()));
         let Some(frames) = sprite_frames.get(&tid) else { return false };
+        let walk = Walk { planes: &planes, sym_names: &sym_names, shape_defs: &shape_defs, sprite_frames: &sprite_frames,
+                          clips: &clips, labelled: &labelled, hidden_syms: &hidden_clips, collision_syms: &collision_syms };
         let drawn = |g: usize| -> Vec<(u16, i64, i64, i64, i64)> {
             let mut out = Vec::new();
             if let Some(children) = frames.get(g) {
-                walk_frame(children, Mat::id(), 0, Some("terrain"), Some("terrain"), &planes, &sym_names, &shape_defs, &sprite_frames, &mut out, 0, (0.0, 0.0), 0, None, &clips, None, Some(tid), 1.0, crate::swf_timeline::Tint::ID, &[], &labelled, &hidden_clips, false, &collision_syms, false, false, &[], 1, None);
+                walk_frame(children, &walk, At { carried_sym: Some("terrain"), plane: Some("terrain"), inst_clip: Some(tid), ..At::top(Mat::id(), 0) }, &mut out);
             }
             let mut v: Vec<(u16, i64, i64, i64, i64)> = out.iter()
                 .filter(|i| shape_defs.contains_key(&i.shape_id) && !i.hidden_by_class && !i.under_collision && art_kind(i) == ArtKind::Stage
@@ -2875,6 +2877,9 @@ fn lib_clip_frames(cid: u16, planes: &PlaneMap, sym_names: &BTreeMap<u16, String
     let sprite_frames: BTreeMap<u16, Vec<Vec<PlacedChild>>> = sprites.iter().map(|(id, tags)| (*id, build_frames(tags))).collect();
     let labelled = labelled_clips(sprites);
     let clips = crate::nest::Clips::from_tags(sprites.iter().map(|(id, t)| (*id, t.as_slice())), sym_names, std::borrow::Cow::Owned(Vec::new()));
+    let none = std::collections::BTreeSet::new();
+    let walk = Walk { planes, sym_names, shape_defs, sprite_frames: &sprite_frames, clips: &clips, labelled: &labelled,
+                      hidden_syms: &none, collision_syms: &none };
     let clip = sprite_frames.get(&cid).cloned().unwrap_or_default();
     fn gcd(a: usize, b: usize) -> usize { if b == 0 { a } else { gcd(b, a % b) } }
     let nested: Vec<usize> = clip.iter().flat_map(|f| f.iter())
@@ -2884,7 +2889,7 @@ fn lib_clip_frames(cid: u16, planes: &PlaneMap, sym_names: &BTreeMap<u16, String
     let per_frame: Vec<Vec<Instance>> = (0..span).map(|g| {
         let mut out = Vec::new();
         if let Some(children) = clip.get(g % clip.len().max(1)) {
-            walk_frame(children, Mat::id(), g, None, None, planes, sym_names, shape_defs, &sprite_frames, &mut out, 0, (0.0, 0.0), 0, None, &clips, None, Some(cid), 1.0, crate::swf_timeline::Tint::ID, &[], &labelled, &std::collections::BTreeSet::new(), false, &std::collections::BTreeSet::new(), false, false, &[], 1, None);
+            walk_frame(children, &walk, At { inst_clip: Some(cid), ..At::top(Mat::id(), g) }, &mut out);
         }
         out.retain(|i| shape_defs.contains_key(&i.shape_id));
         out
@@ -3133,25 +3138,62 @@ fn chain(outer: &[swf::Filter], own: &[swf::Filter]) -> Vec<swf::Filter> {
     own.iter().chain(outer.iter()).cloned().collect()
 }
 
-/// shape instances with world AABBs. Mirrors [`walk`] but frame-aware.
-#[allow(clippy::too_many_arguments)]
-fn walk_frame(
-    children: &[PlacedChild], parent: Mat, global_frame: usize, carried_sym: Option<&str>,
-    plane: Option<&str>, planes: &PlaneMap,
-    sym_names: &BTreeMap<u16, String>, shape_defs: &BTreeMap<u16, &swf::Shape>,
-    sprite_frames: &BTreeMap<u16, Vec<Vec<PlacedChild>>>, out: &mut Vec<Instance>, rec: usize,
-    inst_anchor: (f64, f64), inst_path: u64, blend: Option<swf::BlendMode>,
-    clips: &crate::nest::Clips, run: Option<&crate::nest::Inst>, inst_clip: Option<u16>,
-    alpha: f64, ptint_parent: crate::swf_timeline::Tint, filters: &[swf::Filter],
-    labelled: &std::collections::BTreeSet<u16>,
-    hidden_syms: &std::collections::BTreeSet<String>, hidden: bool,
-    collision_syms: &std::collections::BTreeSet<String>, collision: bool, only_ground: bool,
+/// What a walk reads that is the same at every level of it.
+#[derive(Clone, Copy)]
+struct Walk<'a> {
+    planes: &'a PlaneMap,
+    sym_names: &'a BTreeMap<u16, String>,
+    shape_defs: &'a BTreeMap<u16, &'a swf::Shape>,
+    sprite_frames: &'a BTreeMap<u16, Vec<Vec<PlacedChild>>>,
+    clips: &'a crate::nest::Clips<'a>,
+    labelled: &'a std::collections::BTreeSet<u16>,
+    hidden_syms: &'a std::collections::BTreeSet<String>,
+    collision_syms: &'a std::collections::BTreeSet<String>,
+}
+
+/// Where a walk stands: what the clips over a level hand down to it.
+#[derive(Clone, Copy)]
+struct At<'a> {
+    parent: Mat,
+    global_frame: usize,
+    carried_sym: Option<&'a str>,
+    plane: Option<&'a str>,
+    rec: usize,
+    inst_anchor: (f64, f64),
+    inst_path: u64,
+    blend: Option<swf::BlendMode>,
+    run: Option<&'a crate::nest::Inst>,
+    inst_clip: Option<u16>,
+    alpha: f64,
+    tint: crate::swf_timeline::Tint,
+    filters: &'a [swf::Filter],
+    hidden: bool,
+    collision: bool,
+    only_ground: bool,
     // the INSTANCE names over this subtree, outermost first: every one is a name the stage's
     // code can reach a piece by (`getBackground().movingplatLsprite.sprite`)
-    named: &[String],
+    named: &'a [String],
     chain_len: usize,
     clock: Option<(u16, u16, Mat)>,
-) {
+}
+
+impl At<'static> {
+    /// the top of a walk: under `parent`, on frame `global_frame`, nothing over it
+    fn top(parent: Mat, global_frame: usize) -> Self {
+        At {
+            parent, global_frame, carried_sym: None, plane: None, rec: 0, inst_anchor: (0.0, 0.0),
+            inst_path: 0, blend: None, run: None, inst_clip: None, alpha: 1.0,
+            tint: crate::swf_timeline::Tint::ID, filters: &[], hidden: false, collision: false,
+            only_ground: false, named: &[], chain_len: 1, clock: None,
+        }
+    }
+}
+
+/// shape instances with world AABBs. Mirrors [`walk`] but frame-aware.
+fn walk_frame(children: &[PlacedChild], walk: &Walk, at: At, out: &mut Vec<Instance>) {
+    let Walk { planes, sym_names, shape_defs, sprite_frames, clips, labelled, hidden_syms, collision_syms } = *walk;
+    let At { parent, global_frame, carried_sym, plane, rec, inst_anchor, inst_path, blend, run, inst_clip, alpha,
+             tint: ptint_parent, filters, hidden, collision, only_ground, named, chain_len, clock } = at;
     if rec > 8 { return; }
     for (id, local, name, pinned, pdepth, pblend, palpha, pvisible, ptint, pfilters) in children {
         let local_sym = sym_names.get(id).map(|n| n.rsplit('.').next().unwrap_or(n).to_string()).unwrap_or_default();
@@ -3284,7 +3326,14 @@ fn walk_frame(
                 fn gcd(a: usize, b: usize) -> usize { if b == 0 { a } else { gcd(b, a % b) } }
                 (chain_len / gcd(chain_len, frames.len()) * frames.len()).min(1 << 20)
             } else { chain_len };
-            walk_frame(f, world, global_frame, next.as_deref(), my_plane, planes, sym_names, shape_defs, sprite_frames, out, rec + 1, child_anchor, child_path, pblend.or(blend), clips, here, child_clip, alpha * palpha, ptint.under(&ptint_parent), &chain(filters, pfilters), labelled, hidden_syms, my_hidden, collision_syms, my_collision, child_only_ground, &child_named, child_chain, child_clock);
+            walk_frame(f, walk, At {
+                parent: world, carried_sym: next.as_deref(), plane: my_plane, rec: rec + 1,
+                inst_anchor: child_anchor, inst_path: child_path, blend: pblend.or(blend), run: here,
+                inst_clip: child_clip, alpha: alpha * palpha, tint: ptint.under(&ptint_parent),
+                filters: &chain(filters, pfilters), hidden: my_hidden, collision: my_collision,
+                only_ground: child_only_ground, named: &child_named, chain_len: child_chain,
+                clock: child_clock, ..at
+            }, out);
         }
     }
 }
@@ -3837,12 +3886,17 @@ fn render_art_layers(
     let root_idx = root_frames.iter().enumerate().max_by_key(|(_, f)| f.len()).map(|(i, _)| i).unwrap_or(0);
 
     let clips = crate::nest::Clips::from_tags(sprites.iter().map(|(id, t)| (*id, t.as_slice())), sym_names, std::borrow::Cow::Borrowed(abcs));
+    let walk = Walk { planes, sym_names, shape_defs, sprite_frames: &sprite_frames, clips: &clips, labelled: &labelled,
+                      hidden_syms: hidden_clips, collision_syms };
+    // (the same walk with nothing hidden and nothing collision)
+    let none: std::collections::BTreeSet<String> = Default::default();
+    let bare = Walk { hidden_syms: &none, collision_syms: &none, ..walk };
 
     // instances at a given global frame, classified + composited per layer.
     let frame_instances = |g: usize| -> Vec<Instance> {
         let root = &root_frames[root_idx];
         let mut out = Vec::new();
-        walk_frame(root, root_m, g, None, None, planes, sym_names, shape_defs, &sprite_frames, &mut out, 0, (0.0, 0.0), 0, None, &clips, None, None, 1.0, crate::swf_timeline::Tint::ID, &[], &labelled, hidden_clips, false, collision_syms, false, false, &[], 1, None);
+        walk_frame(root, &walk, At::top(root_m, g), &mut out);
         // exclude non-art PLANES (terrain/masks/spawns, by instance name) and any stray
         // collision/scaffolding markers (by linkage suffix) that slipped into an art plane.
         if std::env::var("PEPTIDE_STAGE_DEBUG").is_ok() {
@@ -3890,8 +3944,7 @@ fn render_art_layers(
     let mask_instances = |g: usize| -> Vec<Instance> {
         let root = &root_frames[root_idx];
         let mut out = Vec::new();
-        walk_frame(root, root_m, g, None, None, planes, sym_names, shape_defs, &sprite_frames,
-                   &mut out, 0, (0.0, 0.0), 0, None, &clips, None, None, 1.0, crate::swf_timeline::Tint::ID, &[], &labelled, hidden_clips, false, collision_syms, false, false, &[], 1, None);
+        walk_frame(root, &walk, At::top(root_m, g), &mut out);
         out.retain(|i| shape_defs.contains_key(&i.shape_id) && {
             let n = i.sym_name.to_ascii_lowercase();
             let l = i.inst_name.as_deref().unwrap_or_default().to_ascii_lowercase();
@@ -4075,14 +4128,13 @@ fn render_art_layers(
         let starts: std::collections::HashMap<String, usize> = sprites.get(&owner)
             .map(|t| crate::sprite_parser::extract_frame_labels_from_tags(t).into_iter().map(|(l, f)| (l, f as usize)).collect())
             .unwrap_or_default();
-        let empty: std::collections::BTreeSet<String> = Default::default();
         // the piece's own loop, its owner holding it where it stands at sample `at`
         let own_loop = |at: usize| -> Option<Vec<StageArt>> {
             let m = samples.get(at)?.0.iter()
                 .find(|i| i.inst_path == inst.inst_path && i.clock.is_some_and(|c| c.1 == own))?.clock?.2;
             let walked: Vec<Vec<Instance>> = own_frames.iter().enumerate().map(|(k, f)| {
                 let mut out = Vec::new();
-                walk_frame(f, m, k, None, None, planes, sym_names, shape_defs, &sprite_frames, &mut out, 0, (0.0, 0.0), 0, None, &clips, None, Some(own), 1.0, crate::swf_timeline::Tint::ID, &[], &labelled, &empty, false, &empty, false, false, &[], 1, None);
+                walk_frame(f, &bare, At { inst_clip: Some(own), ..At::top(m, k) }, &mut out);
                 out.retain(|i| shape_defs.contains_key(&i.shape_id));
                 out
             }).collect();
@@ -4484,10 +4536,11 @@ fn render_art_layers(
                             // owned by the backdrop clip itself, whose timeline carries the
                             // labels and frame scripts that hold and switch its sections
                             // (under its own name: the stage's code reaches it by the name it declares)
-                            walk_frame(&clip[g % clip.len()], Mat::id(), g, Some(&bg.linkage_id), Some("cambg"), planes,
-                                sym_names, shape_defs, &sprite_frames, &mut insts, 0, (0.0, 0.0),
-                                0, None, &clips, None, Some(cid), 1.0,
-                                crate::swf_timeline::Tint::ID, &[], &labelled, &std::collections::BTreeSet::new(), false, &std::collections::BTreeSet::new(), false, false, std::slice::from_ref(&bg.linkage_id), clip.len().max(1), None);
+                            walk_frame(&clip[g % clip.len()], &bare, At {
+                                carried_sym: Some(&bg.linkage_id), plane: Some("cambg"), inst_clip: Some(cid),
+                                named: std::slice::from_ref(&bg.linkage_id), chain_len: clip.len().max(1),
+                                ..At::top(Mat::id(), g)
+                            }, &mut insts);
                             insts.retain(|i| shape_defs.contains_key(&i.shape_id));
                             (insts, None)
                         })
@@ -4857,9 +4910,7 @@ fn render_art_layers(
     let light_source = {
         let root = &root_frames[root_idx];
         let mut out = Vec::new();
-        walk_frame(root, root_m, base_idx, None, None, planes, sym_names, shape_defs,
-                   &sprite_frames, &mut out, 0, (0.0, 0.0), 0, None, &clips, None, None, 1.0,
-                   crate::swf_timeline::Tint::ID, &[], &labelled, &std::collections::BTreeSet::new(), false, &std::collections::BTreeSet::new(), false, false, &[], 1, None);
+        walk_frame(root, &bare, At::top(root_m, base_idx), &mut out);
         out.iter()
             .find(|i| i.sym_name.to_ascii_lowercase().contains("light_source"))
             .map(|i| (((i.cx - ox) * scale), ((i.cy - oy) * scale)))
@@ -5610,6 +5661,9 @@ fn extract_labeled_clip_anims(
         .collect();
     let clips = crate::nest::Clips::from_tags(sprites.iter().map(|(id, t)| (*id, t.as_slice())), sym_names, std::borrow::Cow::Borrowed(abcs));
     let labelled = labelled_clips(sprites);
+    let none = std::collections::BTreeSet::new();
+    let walk = Walk { planes, sym_names, shape_defs, sprite_frames: &sprite_frames, clips: &clips, labelled: &labelled,
+                      hidden_syms: &none, collision_syms: &none };
     let mut anims = Vec::new();
     for (label, frame) in &labels {
         let f = *frame as usize;
@@ -5673,7 +5727,7 @@ fn extract_labeled_clip_anims(
         // walk every sub-frame, then composite all frames onto one fixed union canvas (no wiggle).
         let per_frame: Vec<Vec<Instance>> = (0..sub_len).map(|g| {
             let mut out = Vec::new();
-            walk_frame(children, Mat::id(), g, None, None, planes, sym_names, shape_defs, &sprite_frames, &mut out, 0, (0.0, 0.0), 0, None, &clips, None, None, 1.0, crate::swf_timeline::Tint::ID, &[], &labelled, &std::collections::BTreeSet::new(), false, &std::collections::BTreeSet::new(), false, false, &[], 1, None);
+            walk_frame(children, &walk, At::top(Mat::id(), g), &mut out);
             out.retain(|i| shape_defs.contains_key(&i.shape_id));
             out
         }).collect();
