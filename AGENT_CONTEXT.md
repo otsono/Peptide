@@ -509,13 +509,23 @@ and records, per frame, every placed image with its full world-space affine matr
 
 #### effect sprites
 
-some animations contain nested effect movieclips (e.g. `mario_fla.ChargeSpark_25`):
-`_fla.`-named sub-sprites that aren't top-level animation containers. the image
+some animations contain nested effect movieclips (e.g. `mario_fla.ChargeSpark_25`): clips
+that aren't top-level animation containers. the image
 extractor flattens them at any depth (`nest.rs`), the fighter's animations and its effects and
 projectiles alike: each nested clip at its age from its own placement, its frame scripts' timeline
 calls run as the playhead arrives on each frame (its own, a clip above's on it by name, and
 one it makes on the clip above), its
 content composed into the parent timeline (`ImageLocalMatrix::compose`) and cut by every mask over it. vector shapes are rasterized (`<char>_vec_<id>`).
+
+what a placement is comes from the package, never from a class name: an id a picture was
+extracted for is that picture, a `DefineSprite` is a clip to look inside (with a class of its
+own or none, linked under the author's name or the document's), and a placement is no art when
+it is hidden, sits under a box instance name (`BoxType::from_instance_name`, the box pass's own
+reading, so nothing is both a box and art) or places something that draws nothing
+(`image_extractor::draws_nothing`: every fill and line fully clear, which is what a collision
+box clip is). a mask, and everything a clip placed as a mask holds, is kept however clear: it
+cuts by its outline. a depth holds only what is placed there now, so a swap to something that
+is no art empties it.
 
 #### shape_to_bitmap map
 
