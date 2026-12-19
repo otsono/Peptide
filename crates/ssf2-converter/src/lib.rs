@@ -86,6 +86,7 @@ pub mod sprite_parser;
 pub mod image_extractor;
 pub mod flatten;
 pub mod clip_frames;
+pub mod nest;
 pub mod clip_write;
 pub mod package_code;
 pub mod sound_extractor;

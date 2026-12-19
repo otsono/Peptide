@@ -360,9 +360,10 @@ box, so the pivot-at-bottom convention matters here.
 
 ### graphic-symbol placements (applies to characters, stages, projectiles)
 
-a sprite PlaceObject that carries a `ratio` is a Graphic-symbol placement (Flash's
-"Single Frame" insert): it shows the ONE frame the ratio selects, never self-animates,
-and never runs its frame scripts. a placement with `ratio=None` is a real MovieClip.
+a sprite PlaceObject's `ratio` picks no frame: it is the instance's stamp (the frame it
+was placed on). live, SSF2 plays every placed clip from its first frame, and a clip placed
+again at the same depth is a new instance that starts over (`swf_timeline::Placed::born`,
+`nest.rs`, which stage art and fighter art both draw through).
 Replace (and move-style Place) tags without a matrix/name/ratio KEEP the depth slot's
 existing state and only swap the character, so a slot's transform persists across
 Replace chains (bowserscastle's bubble pool cycles 8 slots this way).
@@ -510,12 +511,10 @@ and records, per frame, every placed image with its full world-space affine matr
 
 some animations contain nested effect movieclips (e.g. `mario_fla.ChargeSpark_25`):
 `_fla.`-named sub-sprites that aren't top-level animation containers. the image
-extractor flattens them -- composes each effect frame's content into the parent
-timeline via matrix multiplication (`ImageLocalMatrix::compose`).
-
-pure-vector effect shapes (solid-colour fills, no bitmap) **cannot be rendered**
-without a full SWF vector rasterizer, so they're silently skipped -- only bitmap-backed
-shapes are exported. affected examples include some sparkle / charge effects.
+extractor flattens them at any depth (`nest.rs`), the fighter's animations and its effects and
+projectiles alike: each nested clip at its age from its own placement, its frame scripts' timeline
+calls run (its own, and its parent's on it by name), its content composed into the parent timeline
+(`ImageLocalMatrix::compose`). vector shapes are rasterized (`<char>_vec_<id>`).
 
 #### shape_to_bitmap map
 
