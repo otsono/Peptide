@@ -367,7 +367,8 @@ again at the same depth is a new instance that starts over (`swf_timeline::Place
 in stage art a clip that hides or removes itself as it runs, or that the clip over it does, is
 drawn up to that frame and not after. one hidden from its first frame (a box, a marker, a piece
 the stage's code shows) stays in the walk, and a clip the stage plays by section is drawn on
-every frame.
+every frame. a library clip the stage's code makes by linkage is drawn the same way, with its
+package's code.
 Replace (and move-style Place) tags without a matrix/name/ratio KEEP the depth slot's
 existing state and only swap the character, so a slot's transform persists across
 Replace chains (bowserscastle's bubble pool cycles 8 slots this way).
