@@ -2631,34 +2631,24 @@ pub fn discover_projectiles_by_linkage(swf: &swf::Swf<'_>, linkages: &[String]) 
     out
 }
 
-/// Scan the SWF for projectile, effect, and head/portrait sprites.
+/// Sort a package's linked clips into projectiles, effects and the fighter's picture, by what the
+/// source states about each:
 ///
-///   - Projectiles → have an `attack_idle` FrameLabel + a `stance`
-///     PlaceObject inside.
-///   - Effects → a root-level SymbolClass'd sprite with NEITHER of
-///     those, AND not matched by the head/UI carve-outs (`*_head`,
-///     `*_hud`, `*_icon`, `*_Symbol`, the character's own sprite, or
-///     auto-generated `_fla.*` timelines).
-///   - Head → matched by `*_head` etc.; see `find_receiver_start`-style
-///     name heuristics for menu.entity rendering.
+///   - a projectile's own timeline carries the `attack_idle` label, the state every projectile
+///     declaration is keyed by
+///   - the picture is the clip the fighter's stats name as its `thumbnail`
+///   - an effect is a clip the code asks for by name (`named`), that is none of the above, not
+///     the fighter's own art and not a clip holding a `stance` (an object with art of its own)
+///
+/// Nothing is read off how a clip's name is spelled, so a clip nobody asks for is not carried and
+/// one named any way at all is.
 ///
 /// Returns (projectiles, effects, head_sprite).
-pub fn discover_projectiles_and_head(
-    swf_data: &[u8],
-    char_name: &str,
-    declared_thumbnail: Option<&str>,
-) -> Result<(Vec<DiscoveredProjectile>, Vec<DiscoveredEffect>, Option<DiscoveredHead>)> {
-    use std::io::Cursor;
-    let swf_buf = swf::decompress_swf(Cursor::new(swf_data)).context("decompress SWF")?;
-    let swf = swf::parse_swf(&swf_buf).context("parse SWF")?;
-    discover_projectiles_and_head_from_swf(&swf, char_name, declared_thumbnail)
-}
-
-/// `discover_projectiles_and_head` against an already-parsed SWF.
 pub fn discover_projectiles_and_head_from_swf(
     swf: &swf::Swf<'_>,
     char_name: &str,
     declared_thumbnail: Option<&str>,
+    named: &dyn Fn(&str) -> bool,
 ) -> Result<(Vec<DiscoveredProjectile>, Vec<DiscoveredEffect>, Option<DiscoveredHead>)> {
     // Build SymbolClass map: id → name
     let mut symbols: BTreeMap<u16, String> = BTreeMap::new();
@@ -2689,72 +2679,16 @@ pub fn discover_projectiles_and_head_from_swf(
     // Scan DefineSprite tags
     let mut projectiles: Vec<DiscoveredProjectile> = Vec::new();
     let mut head: Option<DiscoveredHead> = None;
-    let char_lower = char_name.to_lowercase();
-
-    // Build candidate-head ranking. Every SSF2 character has pixel-art at
-    // the SWF root, but the naming varies — the cross-character survey
-    // showed `*_head` (most chars: dee_head, blackmage_head, fox_head,
-    // bomberman_head, etc.) and `*_icon` (sandbag_icon). `*_hud` is the
-    // in-game damage-counter HUD (animated, hundreds of frames), NOT a
-    // menu portrait — explicitly excluded. Head sprites named without an
-    // underscore (dkhead, dkicon) only contain shapes — they need shape
-    // rasterization which is a separate code path.
-    // The character's own root MovieClip names it too, and often differently from the id
-    // (`dkong` for `donkeykong`), which is the half of its identity `dkhead` is built from.
-    let root_name = crate::sprite_parser::find_root_sprite_id(swf, &symbols, &char_lower)
-        .and_then(|id| symbols.get(&id).map(|n| n.to_lowercase()));
-    let mut candidates: Vec<&swf::Sprite> = Vec::new();
-    for tag in &swf.tags {
-        if let swf::Tag::DefineSprite(sprite) = tag {
-            let sprite_name = symbols.get(&sprite.id).cloned().unwrap_or_default();
-            if sprite_name.is_empty() { continue; }
-            let nl = sprite_name.to_lowercase();
-            // Skip names that look like in-game gameplay assets (cutins,
-            // weapons, HUDs).
-            if nl.contains("cutin") || nl.contains("trail") || nl.contains("fs_")
-                || nl.ends_with("_hud") || nl == format!("{}_hud", char_lower)
-            {
-                continue;
-            }
-            // THE portrait is the clip the character's own stats name as its `thumbnail` --
-            // what SSF2's damage counter shows for it. Nothing is recognised here; the source
-            // said which clip it is.
-            let declared = declared_thumbnail.is_some_and(|t| t.eq_ignore_ascii_case(&sprite_name));
-            // Only when a package declares none: the naming convention, as a last resort. An
-            // EMPTY clip never counts (several characters ship a `_head` symbol with nothing in
-            // it), and neither does an auto-generated `_fla.` timeline that happens to carry the
-            // word: a headbutt animation is a move, not a picture.
-            let by_convention = declared_thumbnail.is_none()
-                && (nl.contains("head") || nl == format!("{char_lower}_icon"))
-                && sprite.num_frames <= 1
-                && !document_class(&nl);
-            let has_content = sprite.tags.iter().any(|t| matches!(t, swf::Tag::PlaceObject(_)));
-            if (declared || by_convention) && has_content {
-                candidates.push(sprite);
-            }
-        }
-    }
-    // Stable preference: _head > _icon. _head is the standard convention;
-    // _icon is the CSS thumbnail (sandbag uses this since it has no _head).
-    // Only reachable when nothing was declared. A file can carry someone else's head clip (an
-    // example, a cameo), so the fallback pick is tied to THIS character's identity: how much of
-    // the name it shares with the id the package registers or with its own root MovieClip.
-    // `dkhead` shares "dk" with `dkong`; an unrelated `ichigo_head_example` shares nothing.
-    let shared = |n: &str| -> usize {
-        let pre = |a: &str, b: &str| a.chars().zip(b.chars()).take_while(|(x, y)| x == y).count();
-        pre(n, &char_lower).max(root_name.as_deref().map(|r| pre(n, r)).unwrap_or(0))
-    };
-    if declared_thumbnail.is_none() {
-        candidates.sort_by_key(|s| {
-            let n = symbols.get(&s.id).map(|s| s.to_lowercase()).unwrap_or_default();
-            let kind = if n.ends_with("_head") { 0 } else if n.contains("head") { 1 } else { 2 };
-            (kind, std::cmp::Reverse(shared(&n)))
-        });
-        candidates.retain(|s| {
-            let n = symbols.get(&s.id).map(|s| s.to_lowercase()).unwrap_or_default();
-            shared(&n) >= 2
-        });
-    }
+    // the fighter's own art, as its declaration names it
+    let root_id = crate::sprite_parser::declared_root_sprite_id(swf, &symbols, &char_name.to_lowercase());
+    // THE portrait is the clip the character's own stats name as its `thumbnail` -- what SSF2's
+    // damage counter shows for it. Nothing is recognised here; the source said which clip it is,
+    // and a package that names none has none. An EMPTY clip never counts.
+    let candidates: Vec<&swf::Sprite> = swf.tags.iter()
+        .filter_map(|t| if let swf::Tag::DefineSprite(sprite) = t { Some(sprite) } else { None })
+        .filter(|sprite| symbols.get(&sprite.id).zip(declared_thumbnail).is_some_and(|(n, t)| t.eq_ignore_ascii_case(n)))
+        .filter(|sprite| sprite.tags.iter().any(|t| matches!(t, swf::Tag::PlaceObject(_))))
+        .collect();
 
     for sprite in candidates {
         let sprite_name = symbols.get(&sprite.id).cloned().unwrap_or_default();
@@ -2821,15 +2755,15 @@ pub fn discover_projectiles_and_head_from_swf(
             if !has_attack_idle { continue; }
 
             // Skip the root character sprite
-            if sprite_name.to_lowercase() == char_lower { continue; }
+            if Some(sprite.id) == root_id { continue; }
 
             projectiles.push(projectile_of_sprite(swf, &symbols, sprite, sprite_name));
         }
     }
 
     // ── Effects pass ────────────────────────────────────────────────────
-    // A second walk picks up root-level SymbolClass'd sprites that aren't
-    // projectiles, the character itself, or UI carve-outs. Effects are
+    // A second walk picks up the linked clips the code asks for by name that aren't
+    // projectiles, the character itself or its picture. Effects are
     // pure visual sprites (no `attack_idle`, no `stance`).
     //
     // We exclude BOTH the projectile root sprite IDs AND each projectile's
@@ -2865,17 +2799,11 @@ pub fn discover_projectiles_and_head_from_swf(
             if Some(sprite.id) == head_id { continue; }
             // The character's own sprite — has a `stance` PlaceObject but
             // no `attack_idle` (which is why the projectile pass skipped
-            // it). Skip by name match.
-            if name.to_lowercase() == char_lower { continue; }
-            // UI carve-outs: HUDs, franchise symbols, head/icon helpers
-            // that menu.entity already handles. Match by suffix or by
-            // shared SSF2 convention.
-            let nl = name.to_lowercase();
-            if nl.ends_with("_hud") || nl.ends_with("_symbol")
-                || nl.ends_with("_icon") || nl.ends_with("icon")
-                || nl.ends_with("_head") || nl == "head"
-                || nl == "sparkle"                       // generic 1-frame placeholder
-            { continue; }
+            // it).
+            if Some(sprite.id) == root_id { continue; }
+            // a clip no code asks for is shown by nothing here: the game's own screens use the
+            // emblem and the cut-in a fighter declares, and art left in a library is only that
+            if !named(&name) { continue; }
             // Also skip sprites that carry a `stance` PlaceObject — these
             // are sub-characters or sub-projectiles (rare but observed).
             let has_stance = sprite.tags.iter().any(|t| {
@@ -3383,7 +3311,7 @@ pub fn pull_shared_projectiles(
         let mut seen: Vec<DiscoveredProjectile> = Vec::new();
         for scope in &scopes {
             let Ok((found, _, _)) =
-                discover_projectiles_and_head_from_swf(&parsed, scope, None) else { continue };
+                discover_projectiles_and_head_from_swf(&parsed, scope, None, &|_| false) else { continue };
             let mut mine: Vec<DiscoveredProjectile> = Vec::new();
             for p in found {
                 let id = crate::projectile_gen::projectile_content_id(&p.name);
@@ -3681,6 +3609,45 @@ mod tests {
             styles: swf::ShapeStyles { fill_styles: vec![swf::FillStyle::Color(colour)], line_styles: Vec::new() },
             shape: Vec::new(),
         }))
+    }
+
+    fn label(name: &'static str) -> swf::Tag<'static> {
+        swf::Tag::FrameLabel(swf::FrameLabel { label: swf::SwfStr::from_utf8_str(name), is_anchor: false })
+    }
+
+    #[test]
+    fn a_clip_is_an_effect_when_the_code_asks_for_it_whatever_it_is_called() {
+        use swf::PlaceObjectAction::Place;
+        let drawn = |id: u16| clip(id, vec![place(Place(1), 1, None, None), swf::Tag::ShowFrame]);
+        let swf = package(vec![
+            square(1, swf::Color { r: 9, g: 9, b: 9, a: 255 }),
+            drawn(10), drawn(11), drawn(12), drawn(13), drawn(14), drawn(15), drawn(17),
+            // a projectile: its timeline carries the state its declaration is keyed by
+            clip(16, vec![label("attack_idle"), place(Place(17), 1, None, Some("stance")), swf::Tag::ShowFrame]),
+            linked(&[(10, "bolt_fs_cutin"), (11, "sparkle"), (12, "smoke_trail"), (13, "bolt_head"), (14, "crest_icon"), (15, "left_in_the_library"), (16, "shot")]),
+        ]);
+        let asked = ["bolt_fs_cutin", "sparkle", "smoke_trail", "bolt_head", "shot"];
+        let (shots, effects, head) = discover_projectiles_and_head_from_swf(&swf, "bolt", None, &|n| asked.contains(&n)).unwrap();
+        let names = |v: &[DiscoveredEffect]| v.iter().map(|e| e.name.clone()).collect::<Vec<_>>();
+        assert_eq!(shots.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["shot"]);
+        // every clip asked for, none left out for a word in its name; nothing nobody asks for
+        assert_eq!(names(&effects), ["bolt_fs_cutin", "sparkle", "smoke_trail", "bolt_head"]);
+        // no picture is declared, so none is picked by how a clip is named
+        assert!(head.is_none(), "{head:?}");
+    }
+
+    #[test]
+    fn the_picture_is_the_clip_the_stats_name_whatever_it_is_called() {
+        use swf::PlaceObjectAction::Place;
+        let drawn = |id: u16| clip(id, vec![place(Place(1), 1, None, None), swf::Tag::ShowFrame]);
+        let swf = package(vec![
+            square(1, swf::Color { r: 9, g: 9, b: 9, a: 255 }),
+            drawn(10), drawn(11),
+            linked(&[(10, "bolt_head"), (11, "fs_trail_portrait")]),
+        ]);
+        let (_, effects, head) = discover_projectiles_and_head_from_swf(&swf, "bolt", Some("fs_trail_portrait"), &|_| true).unwrap();
+        assert_eq!(head.map(|h| h.name), Some("fs_trail_portrait".to_string()));
+        assert_eq!(effects.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), ["bolt_head"]);
     }
 
     #[test]

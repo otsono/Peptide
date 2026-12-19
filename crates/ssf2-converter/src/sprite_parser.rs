@@ -313,7 +313,7 @@ const MIN_ROOT_STANCES: usize = 15;
 ///
 /// The file says which clip is the fighter, so this needs no vocabulary and cannot be fooled by a
 /// symbol name that went stale or by a package that lists another fighter's clips.
-fn declared_root_sprite_id(
+pub(crate) fn declared_root_sprite_id(
     swf: &swf::Swf<'_>,
     sym_names: &BTreeMap<u16, String>,
     char_lower: &str,
