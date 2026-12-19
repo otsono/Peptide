@@ -20,8 +20,8 @@
 //! that is not a clip of this timeline.
 
 use std::borrow::Cow;
-use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap};
+use std::cell::{OnceCell, RefCell};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 
 use crate::abc_parser::{odds, AbcFile, Rolls};
@@ -61,27 +61,28 @@ type Scripts = HashMap<usize, Vec<(Who, Call)>>;
 struct Held { clips: HashMap<u32, Who>, rolls: Rolls }
 
 /// The clip an expression names. (a child's `parent` is the clip that placed it; the clip's own
-/// stays in the names, a call on it being one made on the clip above)
-fn clip_of(e: &Expr, held: &Held) -> Option<Who> {
+/// stays in the names, a call on it being one made on the clip above) `methods`: the methods and
+/// functions the package's own code declares.
+fn clip_of(e: &Expr, held: &Held, methods: &HashSet<String>) -> Option<Who> {
     match e {
         Expr::This => Some(Vec::new()),
         Expr::GetLex(n) => Some(vec![n.clone()]),
         Expr::GetProperty(o, n) => {
-            let mut who = clip_of(o, held)?;
+            let mut who = clip_of(o, held, methods)?;
             if n == "parent" && who.last().is_some_and(|l| l != "parent") { who.pop(); } else { who.push(n.clone()) }
             Some(who)
         }
         Expr::Local(n) => held.clips.get(n).cloned(),
-        // a clip read as a type is that clip: `x as T`, and `T(x)` (a type's name starts with a
-        // capital, a method's does not)
-        Expr::BinOp("as", x, _) => clip_of(x, held),
+        // a clip read as a type is that clip: `x as T`, and `T(x)`, which is written as a call of
+        // one argument: a call of the package's own method or function is no type
+        Expr::BinOp("as", x, _) => clip_of(x, held, methods),
         Expr::Call(o, n, args) => match (&**o, args.as_slice()) {
-            (Expr::This, [x]) if n.starts_with(char::is_uppercase) => clip_of(x, held),
             (_, [Expr::Str(name)]) if n == "getChildByName" => {
-                let mut who = clip_of(o, held)?;
+                let mut who = clip_of(o, held, methods)?;
                 who.push(name.clone());
                 Some(who)
             }
+            (Expr::This, [x]) if !methods.contains(n) => clip_of(x, held, methods),
             _ => None,
         },
         _ => None,
@@ -90,7 +91,7 @@ fn clip_of(e: &Expr, held: &Held) -> Option<Who> {
 
 /// The timeline calls a frame script makes, in the order it makes them, onto `out`; true when
 /// the script has ended, or may have (a `return` under a test only the game can settle).
-fn calls_of(stmts: &[Stmt], held: &mut Held, out: &mut Vec<(Who, Call)>) -> bool {
+fn calls_of(stmts: &[Stmt], held: &mut Held, methods: &HashSet<String>, out: &mut Vec<(Who, Call)>) -> bool {
     // a clip that is drawn is on the display list
     let listed = |e: &Expr| match e {
         Expr::GetLex(n) => matches!(n.as_str(), "parent" | "root" | "stage"),
@@ -106,14 +107,14 @@ fn calls_of(stmts: &[Stmt], held: &mut Held, out: &mut Vec<(Who, Call)>) -> bool
         held.rolls.note(s);
         match s {
             Stmt::Return(_) => return true,
-            Stmt::VarDecl(n, e) => match clip_of(e, held) { Some(clip) => { held.clips.insert(*n, clip); } None => { held.clips.remove(n); } },
+            Stmt::VarDecl(n, e) => match clip_of(e, held, methods) { Some(clip) => { held.clips.insert(*n, clip); } None => { held.clips.remove(n); } },
             Stmt::SetProp(o, prop, Expr::Bool(v)) if prop == "visible" => {
-                if let Some(who) = clip_of(o, held) { out.push((who, Call::Shown(*v))) }
+                if let Some(who) = clip_of(o, held, methods) { out.push((who, Call::Shown(*v))) }
             }
             Stmt::Expr(Expr::Call(o, verb, args)) => {
-                let Some(who) = clip_of(o, held) else { continue };
+                let Some(who) = clip_of(o, held, methods) else { continue };
                 // the frame the called clip is on, read off that same clip
-                let here = |e: &Expr| clip_of(e, held).is_some_and(|mut w| w.pop().as_deref() == Some("currentFrame") && w == who);
+                let here = |e: &Expr| clip_of(e, held, methods).is_some_and(|mut w| w.pop().as_deref() == Some("currentFrame") && w == who);
                 let whole = |k: &f64| (k.fract() == 0.0 && k.abs() < 1e9).then_some(*k as i64);
                 let call = match (verb.as_str(), args.as_slice()) {
                     ("stop", []) => Call::Stop,
@@ -136,7 +137,7 @@ fn calls_of(stmts: &[Stmt], held: &mut Held, out: &mut Vec<(Who, Call)>) -> bool
                     }
                     ("removeChild", [gone]) => {
                         // (a clip is taken off the list by the clip it is placed in)
-                        let Some(gone) = clip_of(gone, held) else { continue };
+                        let Some(gone) = clip_of(gone, held, methods) else { continue };
                         let mut placed_in = gone.clone();
                         if placed_in.last().is_some_and(|l| l != "parent") { placed_in.pop(); } else { placed_in.push("parent".to_string()) }
                         if who == placed_in { out.push((gone, Call::Removed)) }
@@ -148,16 +149,16 @@ fn calls_of(stmts: &[Stmt], held: &mut Held, out: &mut Vec<(Who, Call)>) -> bool
             }
             Stmt::If(test, then, other) => match odds(test, &held.rolls, &known) {
                 // (a roll goes the likelier way)
-                Some(p) => if calls_of(if p >= 0.5 { then } else { other }, held, out) { return true },
+                Some(p) => if calls_of(if p >= 0.5 { then } else { other }, held, methods, out) { return true },
                 // a branch only the game can pick is not run: where one may end the script,
                 // nothing after it is known to run, and what it leaves held is not known either
                 None => {
-                    if calls_of(then, &mut held.clone(), &mut Vec::new()) || calls_of(other, &mut held.clone(), &mut Vec::new()) { return true }
+                    if calls_of(then, &mut held.clone(), methods, &mut Vec::new()) || calls_of(other, &mut held.clone(), methods, &mut Vec::new()) { return true }
                     *held = Held::default();
                 }
             },
             Stmt::While(_, body) => {
-                if calls_of(body, &mut held.clone(), &mut Vec::new()) { return true }
+                if calls_of(body, &mut held.clone(), methods, &mut Vec::new()) { return true }
                 *held = Held::default();
             }
             _ => {}
@@ -192,7 +193,7 @@ pub struct Leaf {
 }
 
 /// A placed clip as it runs.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct Inst {
     id: u16,
     pos: usize,
@@ -203,9 +204,21 @@ pub struct Inst {
     gone: bool,
     /// arrived on its frame, that frame's script still to run
     due: bool,
+    /// whether it was shown once the scripts of the frame it was placed on had run (none: they
+    /// have yet to)
+    seen: Option<bool>,
     /// the clips it places now, by depth: (the placed id, the frame that placement was made on,
     /// the instance)
     kids: BTreeMap<u16, (u16, usize, Inst)>,
+}
+
+/// (how a clip was when it was placed is no part of how it is now: two clips alike but for that
+/// are in one state)
+impl PartialEq for Inst {
+    fn eq(&self, o: &Self) -> bool {
+        let Inst { id, pos, stopped, shown, gone, due, seen: _, kids } = self;
+        (id, pos, stopped, shown, gone, due, kids) == (&o.id, &o.pos, &o.stopped, &o.shown, &o.gone, &o.due, &o.kids)
+    }
 }
 
 impl Inst {
@@ -217,6 +230,14 @@ impl Inst {
     pub fn shown(&self) -> bool { self.shown && !self.gone }
     /// taken off the display list by a call of its own or its parent's
     pub fn gone(&self) -> bool { self.gone }
+    /// shown when it was placed: no call made on the frame it was placed on, its own or one of
+    /// the clips around it, hid or removed it
+    pub fn shown_as_placed(&self) -> bool { self.seen.unwrap_or(true) }
+    /// every script of the frame has run: a clip placed on it, here or under, was placed as it is
+    fn settle(&mut self) {
+        self.seen.get_or_insert(self.shown && !self.gone);
+        for (_, _, kid) in self.kids.values_mut() { kid.settle() }
+    }
     /// the clip `id` it places at `depth` now
     pub fn kid(&self, depth: u16, id: u16) -> Option<&Inst> {
         self.kids.get(&depth).filter(|(c, ..)| *c == id).map(|(_, _, k)| k)
@@ -243,6 +264,8 @@ pub struct Clips<'a> {
     sprites: BTreeMap<u16, &'a [swf::Tag<'a>]>,
     classes: HashMap<u16, String>,
     abcs: Cow<'a, [AbcFile]>,
+    /// the methods and functions the package's code declares, by name
+    methods: OnceCell<HashSet<String>>,
     timelines: RefCell<HashMap<u16, Rc<Vec<Vec<Placed>>>>>,
     scripts: RefCell<HashMap<u16, Rc<(Scripts, HashMap<String, usize>)>>>,
     /// each clip's run from its placement; and as an animation the fighter's own frames step
@@ -253,7 +276,7 @@ pub struct Clips<'a> {
 impl<'a> Clips<'a> {
     pub fn new(swf: &'a swf::Swf<'a>, abcs: Cow<'a, [AbcFile]>) -> Self {
         let mut c = Clips {
-            sprites: BTreeMap::new(), classes: HashMap::new(), abcs,
+            sprites: BTreeMap::new(), classes: HashMap::new(), abcs, methods: OnceCell::new(),
             timelines: Default::default(), scripts: Default::default(), runs: Default::default(),
         };
         for tag in &swf.tags {
@@ -275,7 +298,7 @@ impl<'a> Clips<'a> {
         Clips {
             sprites: sprites.into_iter().collect(),
             classes: classes.iter().map(|(k, v)| (*k, v.clone())).collect(),
-            abcs, timelines: Default::default(), scripts: Default::default(), runs: Default::default(),
+            abcs, methods: OnceCell::new(), timelines: Default::default(), scripts: Default::default(), runs: Default::default(),
         }
     }
 
@@ -305,13 +328,17 @@ impl<'a> Clips<'a> {
         if let Some(s) = self.scripts.borrow().get(&id) { return s.clone() }
         let mut scripts = Scripts::new();
         if let Some(class) = self.classes.get(&id) {
+            // (a trait of kind 1 is a method, of kind 5 a function)
+            let methods = self.methods.get_or_init(|| self.abcs.iter().flat_map(|abc| {
+                abc.classes.iter().flat_map(|c| c.instance_methods.iter().chain(&c.class_methods)).chain(abc.scripts.iter().flat_map(|s| &s.traits))
+            }).filter(|t| matches!(t.kind, 1 | 5)).map(|t| t.name.clone()).collect());
             // (the class's method for a frame is named for it, 1-based)
             for abc in self.abcs.iter() {
                 for t in abc.classes.iter().filter(|c| &c.name == class).flat_map(|c| &c.instance_methods) {
                     let Some(frame) = t.name.strip_prefix("frame").and_then(|n| n.parse::<usize>().ok()) else { continue };
                     let Some(body) = abc.method_bodies.iter().find(|b| b.method_idx == t.method_idx) else { continue };
                     let stmts = crate::decompiler::statements(body, abc, &t.name, &[]);
-                    calls_of(&stmts, &mut Held::default(), scripts.entry(frame.saturating_sub(1)).or_default());
+                    calls_of(&stmts, &mut Held::default(), methods, scripts.entry(frame.saturating_sub(1)).or_default());
                 }
             }
         }
@@ -331,7 +358,7 @@ impl<'a> Clips<'a> {
 
     /// a clip just placed: on its first frame, the clips on it placed, each one's script to run
     fn placed(&self, id: u16, nest: u32) -> Inst {
-        let mut i = Inst { id, pos: 0, stopped: false, shown: true, gone: false, due: true, kids: BTreeMap::new() };
+        let mut i = Inst { id, pos: 0, stopped: false, shown: true, gone: false, due: true, seen: None, kids: BTreeMap::new() };
         self.follow(&mut i, false, false, nest);
         i
     }
@@ -446,6 +473,7 @@ impl<'a> Clips<'a> {
         let run = runs.entry((id, pinned)).or_insert_with(|| {
             let mut first = self.placed(id, 0);
             self.scripts(&mut first, pinned, 0);
+            first.settle();
             let first = Rc::new(first);
             Run { kept: vec![first.clone()], age: 0, now: first }
         });
@@ -458,6 +486,7 @@ impl<'a> Clips<'a> {
             let i = Rc::make_mut(&mut run.now);
             self.advance(i, pinned, 0);
             self.scripts(i, pinned, 0);
+            i.settle();
             run.age += 1;
             if run.age == run.kept.len() * KEPT_EVERY { run.kept.push(run.now.clone()) }
         }
@@ -591,9 +620,11 @@ mod tests {
 
     fn on(names: &[&str]) -> Expr { names.iter().fold(Expr::This, |o, n| Expr::GetProperty(Box::new(o), n.to_string())) }
     fn call(o: Expr, verb: &str, args: Vec<Expr>) -> Stmt { Stmt::Expr(Expr::Call(Box::new(o), verb.into(), args)) }
-    fn read(stmts: &[Stmt]) -> Vec<(Who, Call)> {
+    fn read(stmts: &[Stmt]) -> Vec<(Who, Call)> { read_in(stmts, &[]) }
+    /// as `read`, in a package whose code declares `methods`
+    fn read_in(stmts: &[Stmt], methods: &[&str]) -> Vec<(Who, Call)> {
         let mut out = Vec::new();
-        calls_of(stmts, &mut Held::default(), &mut out);
+        calls_of(stmts, &mut Held::default(), &methods.iter().map(|m| m.to_string()).collect(), &mut out);
         out
     }
     fn who(names: &[&str]) -> Who { names.iter().map(|n| n.to_string()).collect() }
@@ -698,9 +729,15 @@ mod tests {
         // a call on the clip above is one made from there
         assert_eq!(read(&[call(cast(lex("parent")), "gotoAndPlay", vec![Expr::Str("fire".into())])]),
                    vec![(who(&["parent"]), Call::Goto(To::Label("fire".into()), false))]);
-        // a method given a clip is not that clip
-        let other = Expr::Call(Box::new(Expr::This), "partnerOf".into(), vec![on(&["spark"])]);
-        assert_eq!(read(&[call(other, "play", vec![])]), vec![]);
+        // a class of the package's own is a type like any other
+        let own = Expr::Call(Box::new(Expr::This), "Spark".into(), vec![on(&["spark"])]);
+        assert_eq!(read_in(&[call(own, "play", vec![])], &["partnerOf"]), vec![(who(&["spark"]), Call::Play)]);
+        // a method of the package's given a clip is not that clip, however its name is written
+        for method in ["partnerOf", "Partner"] {
+            let other = Expr::Call(Box::new(Expr::This), method.into(), vec![on(&["spark"])]);
+            assert_eq!(read_in(&[call(other.clone(), "gotoAndStop", vec![Expr::Num(3.0)])], &["partnerOf", "Partner"]), vec![]);
+            assert_eq!(read_in(&[Stmt::VarDecl(1, other), call(Expr::Local(1), "play", vec![])], &["partnerOf", "Partner"]), vec![]);
+        }
         let api = Expr::Call(Box::new(lex("SSF2API")), "Thing".into(), vec![on(&["spark"])]);
         assert_eq!(read(&[call(api, "play", vec![])]), vec![]);
         // a child asked for by its name is that child
@@ -738,6 +775,11 @@ mod tests {
         // a method of that name on something else is not the RNG
         let deck = Expr::Call(Box::new(on(&["deck"])), "random".into(), vec![]);
         assert_eq!(read(&[Stmt::If(test("<", deck, 0.9), vec![goto("a")], vec![goto("b")])]), vec![]);
+        // nor is one on a class of the package's own
+        let dice = Expr::Call(Box::new(lex("Dice")), "random".into(), vec![]);
+        assert_eq!(read(&[Stmt::If(test("<", dice, 3.0), vec![goto("a")], vec![goto("b")])]), vec![]);
+        let math = Expr::Call(Box::new(lex("Math")), "random".into(), vec![]);
+        assert_eq!(read(&[Stmt::If(test("<", math, 0.9), vec![goto("a")], vec![goto("b")])]), vec![to("a")]);
         // two tests that may each go either way may be of one roll: not run
         let both = Expr::BinOp("&&", Box::new(roll(">", 0.3)), Box::new(roll("<", 0.7)));
         assert_eq!(read(&[Stmt::If(both, vec![goto("a")], vec![goto("b")])]), vec![]);
@@ -918,6 +960,60 @@ mod tests {
         script(&clips, 10, 1, vec![(who(&[]), Call::Stop), (who(&[]), Call::Removed)]);
         let shown = |age| { let i = clips.run(1, age, false); let k = i.kid(1, 10).unwrap(); (k.pos(), k.shown()) };
         assert_eq!((0..6).map(shown).collect::<Vec<_>>(), vec![(0, true), (1, false), (1, false), (1, false), (0, true), (1, false)]);
+    }
+
+    #[test]
+    fn a_clip_knows_whether_it_was_shown_as_it_was_placed() {
+        // 1 hides `sign` on the frame it places it; 2 on the frame after; 3 places it on its
+        // second frame and hides it there; in 4 the clip beside it hides it as both are placed
+        let mut a = vec![named(10, 1, Some("sign"), None)]; a.extend(frames(3));
+        let c = vec![swf::Tag::ShowFrame, named(10, 1, Some("sign"), None), swf::Tag::ShowFrame, swf::Tag::ShowFrame];
+        let mut d = vec![named(11, 1, None, None), named(10, 2, Some("sign"), None)]; d.extend(frames(2));
+        let (k3, k1) = (frames(3), frames(1));
+        let tags: Vec<(u16, &[swf::Tag])> = vec![(1, &a), (2, &a), (3, &c), (4, &d), (5, &a), (10, &k3), (11, &k1)];
+        let clips = Clips::from_tags(tags, &BTreeMap::new(), Cow::Owned(Vec::new()));
+        let hide = (who(&["sign"]), Call::Shown(false));
+        script(&clips, 1, 0, vec![hide.clone()]);
+        script(&clips, 2, 1, vec![hide.clone()]);
+        script(&clips, 3, 1, vec![hide.clone()]);
+        script(&clips, 11, 0, vec![(who(&["parent", "sign"]), Call::Shown(false))]);
+        let sign = |id, age, depth| clips.run(id, age, false).kid(depth, 10).map(|k| (k.shown(), k.shown_as_placed()));
+        assert_eq!((0..4).map(|age| sign(1, age, 1)).collect::<Vec<_>>(), vec![Some((false, false)); 4]);
+        assert_eq!((0..4).map(|age| sign(2, age, 1)).collect::<Vec<_>>(),
+                   vec![Some((true, true)), Some((false, true)), Some((false, true)), Some((false, true))]);
+        // (round again, the clip that places it anew hides it anew)
+        assert_eq!((0..5).map(|age| sign(3, age, 1)).collect::<Vec<_>>(),
+                   vec![None, Some((false, false)), Some((false, false)), None, Some((false, false))]);
+        assert_eq!((0..3).map(|age| sign(4, age, 2)).collect::<Vec<_>>(), vec![Some((false, false)); 3]);
+        // one nothing hides was shown as placed, and so was one read before the frame's scripts ran
+        assert_eq!(sign(5, 2, 1), Some((true, true)));
+        assert!(clips.placed(10, 0).shown_as_placed());
+        // how it was placed is no part of the state it is in
+        let (hid_as_placed, hid_after) = (clips.run(1, 1, false), clips.run(2, 1, false));
+        assert_eq!((hid_as_placed.kid(1, 10), hid_as_placed.kid(1, 10).unwrap().seen), (hid_after.kid(1, 10), Some(false)));
+        assert_eq!(hid_after.kid(1, 10).unwrap().seen, Some(true));
+    }
+
+    #[test]
+    fn the_methods_a_package_declares_are_its_classes_and_its_scripts_own() {
+        let t = |name: &str, kind| crate::abc_parser::Trait { name: name.into(), kind, method_idx: 0, slot_idx: 0,
+                                                              default: None, default_str: None, default_lit: None, type_name: None };
+        let abc = AbcFile {
+            strings: Vec::new(), ints: Vec::new(), uints: Vec::new(), doubles: Vec::new(), multinames: Vec::new(), methods: Vec::new(),
+            classes: vec![crate::abc_parser::Class {
+                name: "Spark".into(), super_name: String::new(), constructor_idx: 0, class_init_idx: 0,
+                instance_methods: vec![t("Partner", 1), t("held", 0), t("width", 2)], class_methods: vec![t("Make", 1)],
+            }],
+            scripts: vec![crate::abc_parser::Script { init_method_idx: 0, traits: vec![t("Spark", 4), t("Nearest", 5)] }],
+            method_bodies: Vec::new(),
+        };
+        let k1 = frames(1);
+        let tags: Vec<(u16, &[swf::Tag])> = vec![(1, &k1)];
+        let clips = Clips::from_tags(tags, &[(1, "Spark".to_string())].into(), Cow::Owned(vec![abc]));
+        clips.scripts_of(1);
+        let mut got: Vec<&str> = clips.methods.get().unwrap().iter().map(String::as_str).collect();
+        got.sort();
+        assert_eq!(got, vec!["Make", "Nearest", "Partner"]);
     }
 
     #[test]

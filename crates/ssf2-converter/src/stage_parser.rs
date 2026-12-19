@@ -3285,14 +3285,15 @@ fn walk_frame(children: &[PlacedChild], walk: &Walk, at: At, out: &mut Vec<Insta
             };
             // a clip taken off the display list (by its own call or the call of the clip over it)
             // draws nothing from then on, and nothing under it does; so does one that was hidden
-            // as it ran. one hidden from its first frame is left in, marked hidden with what is
-            // under it: it may be a piece the stage's code shows, and each reader of the walk
-            // says what it does with a hidden piece. a clip run pinned is never dropped or marked
+            // as it ran. one hidden as it was placed (by its own first frame, or by a call the
+            // clips around it made on the frame that placed it) is left in, marked hidden with
+            // what is under it: it may be a piece the stage's code shows, and each reader of the
+            // walk says what it does with a hidden piece. a clip run pinned is never dropped or marked
             // here: its frames are read one after another to be cut into sections, not played, so
             // a hide in one section says nothing about the frames after it. and a read of the
             // markers the source never draws takes every clip, shown or not.
             let unseen = here.is_some_and(|r| !r.shown());
-            if !hidden_too && unseen && (here.is_some_and(|r| r.gone()) || !starts_hidden && clips.run(*id, 0, false).shown()) { continue; }
+            if !hidden_too && unseen && here.is_some_and(|r| r.gone() || !starts_hidden && r.shown_as_placed()) { continue; }
             let my_hidden = my_hidden || unseen;
             // A `ratio` on a placement does NOT pin a sprite to one frame. Ratio is only
             // meaningful for MorphShape characters; Flash ignores it on a sprite, so the sprite
@@ -7882,6 +7883,28 @@ mod tests {
         // and where the walk was told of nothing hidden, its own first frame says so
         let got = drawn(&root, None, &sprites, &classes, &[hides_itself("Sign", 1)], &BTreeSet::new(), false, 3);
         assert_eq!(got, vec![vec![(9, true)]; 3]);
+    }
+
+    #[test]
+    fn a_clip_the_clip_over_it_hides_as_it_places_it_stays_in_the_walk_marked() {
+        // the root places clip 2 as `holder`, which places clip 3 as `sign`, which holds the shape
+        let inner = clip(9, 1, &[]);
+        let classes: BTreeMap<u16, String> = [(2, "Board".to_string())].into();
+        let root = build_frames(&[place(2, 1, Some("holder")), swf::Tag::ShowFrame]).remove(0);
+        // this.sign.visible = false
+        let hides_sign = |frame| frame_script("Board", frame, &["sign", "visible"], vec![0xD0, 0x30, 0xD0, 0x66, 0x01, 0x27, 0x61, 0x02, 0x47]);
+        let got = |outer: &Vec<swf::Tag<'static>>, frame, frames| {
+            let sprites: BTreeMap<u16, &Vec<swf::Tag>> = [(2, outer), (3, &inner)].into();
+            drawn(&root, None, &sprites, &classes, &[hides_sign(frame)], &BTreeSet::new(), false, frames)
+        };
+        // hidden on the holder's first frame, with the walk told of nothing hidden
+        let outer = vec![place(3, 1, Some("sign")), swf::Tag::ShowFrame, swf::Tag::ShowFrame, swf::Tag::ShowFrame];
+        assert_eq!(got(&outer, 1, 4), vec![vec![(9, true)]; 4]);
+        // placed on the holder's second frame and hidden there; round again it is placed anew
+        let late = vec![swf::Tag::ShowFrame, place(3, 1, Some("sign")), swf::Tag::ShowFrame, swf::Tag::ShowFrame];
+        assert_eq!(got(&late, 2, 5), vec![vec![], vec![(9, true)], vec![(9, true)], vec![], vec![(9, true)]]);
+        // shown as it was placed and hidden a frame later, it is drawn by nothing from then on
+        assert_eq!(got(&outer, 2, 4), vec![vec![(9, false)], vec![], vec![], vec![]]);
     }
 
     #[test]
