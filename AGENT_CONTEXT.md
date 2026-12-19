@@ -513,7 +513,8 @@ some animations contain nested effect movieclips (e.g. `mario_fla.ChargeSpark_25
 `_fla.`-named sub-sprites that aren't top-level animation containers. the image
 extractor flattens them at any depth (`nest.rs`), the fighter's animations and its effects and
 projectiles alike: each nested clip at its age from its own placement, its frame scripts' timeline
-calls run as the playhead arrives on each frame (its own, and a clip above's on it by name), its
+calls run as the playhead arrives on each frame (its own, a clip above's on it by name, and
+one it makes on the clip above), its
 content composed into the parent timeline (`ImageLocalMatrix::compose`) and cut by every mask over it. vector shapes are rasterized (`<char>_vec_<id>`).
 
 #### shape_to_bitmap map

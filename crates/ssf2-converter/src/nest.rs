@@ -11,18 +11,20 @@
 //! frame script call that does so is run here in the order the script makes it: `stop`, `play`,
 //! `gotoAndStop` and `gotoAndPlay` (by label, by frame, or a step from `currentFrame`),
 //! `nextFrame`, `prevFrame`, showing, hiding or removing a clip, each made on the clip itself, on
-//! a child it placed under a name, or on a clip further down a chain of such names. The calls are
-//! read from the script's statements, each with the test it sits under: a test of being on the
-//! display list holds, a roll of the RNG goes the likelier way, and a branch only the game can
-//! pick is not run. A call whose argument is only known as the game runs (a field, a stat) moves
-//! nothing here, nor does one on anything that is not a clip of this timeline.
+//! a child it placed under a name, on a clip further down a chain of such names, or on the clip
+//! above (`parent`), which makes it once the script that asked has run. The calls are read from
+//! the script's statements, each with the test it sits under: a test of being on the display
+//! list holds, a roll of the RNG goes the likelier way, and a branch only the game can pick is
+//! not run, nor is anything after a `return` such a branch may make. A call whose argument is
+//! only known as the game runs (a field, a stat) moves nothing here, nor does one on anything
+//! that is not a clip of this timeline.
 
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 
-use crate::abc_parser::AbcFile;
+use crate::abc_parser::{odds, AbcFile, Rolls};
 use crate::decompiler::{Expr, Stmt};
 use crate::image_extractor::{ImageLocalMatrix, Level};
 use crate::swf_timeline::{self, Placed, Tint};
@@ -54,74 +56,64 @@ type Who = Vec<String>;
 /// A clip's frame scripts: by 0-based frame, the calls made and who each is made on.
 type Scripts = HashMap<usize, Vec<(Who, Call)>>;
 
+/// What the reading of a script holds so far: the clip each local is, and the rolls made.
+#[derive(Clone, Default)]
+struct Held { clips: HashMap<u32, Who>, rolls: Rolls }
+
 /// The clip an expression names. (a child's `parent` is the clip that placed it; the clip's own
-/// stays in the names, and is no clip of this timeline)
-fn clip_of(e: &Expr, vars: &HashMap<u32, Option<Who>>) -> Option<Who> {
+/// stays in the names, a call on it being one made on the clip above)
+fn clip_of(e: &Expr, held: &Held) -> Option<Who> {
     match e {
         Expr::This => Some(Vec::new()),
         Expr::GetLex(n) => Some(vec![n.clone()]),
         Expr::GetProperty(o, n) => {
-            let mut who = clip_of(o, vars)?;
+            let mut who = clip_of(o, held)?;
             if n == "parent" && who.last().is_some_and(|l| l != "parent") { who.pop(); } else { who.push(n.clone()) }
             Some(who)
         }
-        Expr::Local(n) => vars.get(n).cloned().flatten(),
+        Expr::Local(n) => held.clips.get(n).cloned(),
+        // a clip read as a type is that clip: `x as T`, and `T(x)` (a type's name starts with a
+        // capital, a method's does not)
+        Expr::BinOp("as", x, _) => clip_of(x, held),
+        Expr::Call(o, n, args) => match (&**o, args.as_slice()) {
+            (Expr::This, [x]) if n.starts_with(char::is_uppercase) => clip_of(x, held),
+            (_, [Expr::Str(name)]) if n == "getChildByName" => {
+                let mut who = clip_of(o, held)?;
+                who.push(name.clone());
+                Some(who)
+            }
+            _ => None,
+        },
         _ => None,
     }
 }
 
-/// Whether a test holds, where that is known without the game running: a clip that is drawn is
-/// on the display list, and a roll of the RNG is taken the likelier way.
-fn truth(e: &Expr) -> Option<bool> {
+/// The timeline calls a frame script makes, in the order it makes them, onto `out`; true when
+/// the script has ended, or may have (a `return` under a test only the game can settle).
+fn calls_of(stmts: &[Stmt], held: &mut Held, out: &mut Vec<(Who, Call)>) -> bool {
+    // a clip that is drawn is on the display list
     let listed = |e: &Expr| match e {
         Expr::GetLex(n) => matches!(n.as_str(), "parent" | "root" | "stage"),
         Expr::GetProperty(o, n) => matches!(**o, Expr::This) && matches!(n.as_str(), "parent" | "root" | "stage"),
         _ => false,
     };
-    let roll = |e: &Expr| matches!(e, Expr::Call(_, n, args) if args.is_empty() && matches!(n.as_str(), "random" | "safeRandom"));
-    match e {
-        Expr::Bool(b) => Some(*b),
-        Expr::UnOp("!", x) => truth(x).map(|t| !t),
-        Expr::BinOp("&&", a, b) => match (truth(a), truth(b)) {
-            (Some(false), _) | (_, Some(false)) => Some(false),
-            (Some(true), Some(true)) => Some(true),
-            _ => None,
-        },
-        Expr::BinOp("||", a, b) => match (truth(a), truth(b)) {
-            (Some(true), _) | (_, Some(true)) => Some(true),
-            (Some(false), Some(false)) => Some(false),
-            _ => None,
-        },
+    let known = |e: &Expr| match e {
         Expr::BinOp(op @ ("==" | "!="), a, b)
             if (listed(a) && matches!(**b, Expr::Null)) || (listed(b) && matches!(**a, Expr::Null)) => Some(op.starts_with('!')),
-        Expr::BinOp(op @ ("<" | "<=" | ">" | ">="), a, b) => {
-            // the roll is even over 0..1: how often it lands under the number it is held against
-            let (t, under) = match (&**a, &**b) {
-                (r, Expr::Num(t)) if roll(r) => (*t, op.starts_with('<')),
-                (Expr::Num(t), r) if roll(r) => (*t, op.starts_with('>')),
-                _ => return None,
-            };
-            Some(if under { t } else { 1.0 - t } >= 0.5)
-        }
-        e if listed(e) => Some(true),
-        _ => None,
-    }
-}
-
-/// The timeline calls a frame script makes, in the order it makes them, onto `out`. `vars` is
-/// the clip each local holds; true when the script returned.
-fn calls_of(stmts: &[Stmt], vars: &mut HashMap<u32, Option<Who>>, out: &mut Vec<(Who, Call)>) -> bool {
+        e => listed(e).then_some(true),
+    };
     for s in stmts {
+        held.rolls.note(s);
         match s {
             Stmt::Return(_) => return true,
-            Stmt::VarDecl(n, e) => { let clip = clip_of(e, vars); vars.insert(*n, clip); }
+            Stmt::VarDecl(n, e) => match clip_of(e, held) { Some(clip) => { held.clips.insert(*n, clip); } None => { held.clips.remove(n); } },
             Stmt::SetProp(o, prop, Expr::Bool(v)) if prop == "visible" => {
-                if let Some(who) = clip_of(o, vars) { out.push((who, Call::Shown(*v))) }
+                if let Some(who) = clip_of(o, held) { out.push((who, Call::Shown(*v))) }
             }
             Stmt::Expr(Expr::Call(o, verb, args)) => {
-                let Some(who) = clip_of(o, vars) else { continue };
+                let Some(who) = clip_of(o, held) else { continue };
                 // the frame the called clip is on, read off that same clip
-                let here = |e: &Expr| clip_of(e, vars).is_some_and(|mut w| w.pop().as_deref() == Some("currentFrame") && w == who);
+                let here = |e: &Expr| clip_of(e, held).is_some_and(|mut w| w.pop().as_deref() == Some("currentFrame") && w == who);
                 let whole = |k: &f64| (k.fract() == 0.0 && k.abs() < 1e9).then_some(*k as i64);
                 let call = match (verb.as_str(), args.as_slice()) {
                     ("stop", []) => Call::Stop,
@@ -144,8 +136,9 @@ fn calls_of(stmts: &[Stmt], vars: &mut HashMap<u32, Option<Who>>, out: &mut Vec<
                     }
                     ("removeChild", [gone]) => {
                         // (a clip is taken off the list by the clip it is placed in)
-                        let Some(gone) = clip_of(gone, vars) else { continue };
-                        let placed_in = match gone.split_last() { Some((_, up)) => up.to_vec(), None => vec!["parent".to_string()] };
+                        let Some(gone) = clip_of(gone, held) else { continue };
+                        let mut placed_in = gone.clone();
+                        if placed_in.last().is_some_and(|l| l != "parent") { placed_in.pop(); } else { placed_in.push("parent".to_string()) }
                         if who == placed_in { out.push((gone, Call::Removed)) }
                         continue
                     }
@@ -153,12 +146,20 @@ fn calls_of(stmts: &[Stmt], vars: &mut HashMap<u32, Option<Who>>, out: &mut Vec<
                 };
                 out.push((who, call));
             }
-            Stmt::If(test, then, other) => match truth(test) {
-                Some(t) => if calls_of(if t { then } else { other }, vars, out) { return true },
-                // (what a branch the game picks leaves in the locals is not known after it)
-                None => vars.clear(),
+            Stmt::If(test, then, other) => match odds(test, &held.rolls, &known) {
+                // (a roll goes the likelier way)
+                Some(p) => if calls_of(if p >= 0.5 { then } else { other }, held, out) { return true },
+                // a branch only the game can pick is not run: where one may end the script,
+                // nothing after it is known to run, and what it leaves held is not known either
+                None => {
+                    if calls_of(then, &mut held.clone(), &mut Vec::new()) || calls_of(other, &mut held.clone(), &mut Vec::new()) { return true }
+                    *held = Held::default();
+                }
             },
-            Stmt::While(..) => vars.clear(),
+            Stmt::While(_, body) => {
+                if calls_of(body, &mut held.clone(), &mut Vec::new()) { return true }
+                *held = Held::default();
+            }
             _ => {}
         }
     }
@@ -308,7 +309,7 @@ impl<'a> Clips<'a> {
                     let Some(frame) = t.name.strip_prefix("frame").and_then(|n| n.parse::<usize>().ok()) else { continue };
                     let Some(body) = abc.method_bodies.iter().find(|b| b.method_idx == t.method_idx) else { continue };
                     let stmts = crate::decompiler::statements(body, abc, &t.name, &[]);
-                    calls_of(&stmts, &mut HashMap::new(), scripts.entry(frame.saturating_sub(1)).or_default());
+                    calls_of(&stmts, &mut Held::default(), scripts.entry(frame.saturating_sub(1)).or_default());
                 }
             }
         }
@@ -364,68 +365,76 @@ impl<'a> Clips<'a> {
     }
 
     /// every script waiting at `i` and under it runs: its own frame's, then those of the clips
-    /// it places, back to front. `pinned` runs only its calls on its children.
-    fn scripts(&self, i: &mut Inst, pinned: bool, nest: u32) {
+    /// it places, back to front; what those call on `i` is made after them, and a script that
+    /// leaves waiting runs in turn. `pinned` runs no call on `i` itself. the calls made on the
+    /// clips above `i` are handed back, each as the clip `i` is placed in would make it.
+    fn scripts(&self, i: &mut Inst, pinned: bool, nest: u32) -> Vec<(Who, Call)> {
         let s = self.scripts_of(i.id);
+        let mut up = Vec::new();
         // a goto lets the rest of its script run, then the script of the frame it landed on
         let mut chain = 0;
-        while std::mem::take(&mut i.due) && chain <= MAX_CHAIN {
-            chain += 1;
-            let Some(calls) = s.0.get(&i.pos) else { break };
-            for (who, call) in calls {
-                if who.is_empty() && pinned { continue }
-                // the depths down to the clip it is made on, each the placement under the next name
-                let mut depths = Vec::new();
-                let mut at = &*i;
-                for name in who {
-                    let Some(tl) = self.frames_of(at.id) else { break };
-                    let Some(p) = tl[at.pos.min(tl.len() - 1)].iter().find(|p| p.name.as_deref() == Some(name.as_str())) else { break };
-                    let Some((_, _, kid)) = at.kids.get(&p.depth) else { break };
-                    depths.push(p.depth);
-                    at = kid;
-                }
-                if depths.len() < who.len() { continue }
-                let mut on = &mut *i;
-                for d in &depths { on = &mut on.kids.get_mut(d).expect("read just above").2 }
-                let deep = nest + who.len() as u32;
-                match self.apply(on, call, deep) {
-                    // (the call threw: the script ends there)
-                    None => break,
-                    Some(true) if !who.is_empty() => self.scripts(on, false, deep),
-                    Some(_) => {}
-                }
+        loop {
+            while std::mem::take(&mut i.due) && chain <= MAX_CHAIN {
+                chain += 1;
+                let Some(calls) = s.0.get(&i.pos) else { break };
+                // (a call that threw ends the script there)
+                for (who, call) in calls { if self.make(i, who, call, pinned, nest, &mut up).is_none() { break } }
             }
+            i.due = false;
+            let mut back = Vec::new();
+            for (_, _, kid) in i.kids.values_mut() { back.extend(self.scripts(kid, false, nest + 1)) }
+            if back.is_empty() || chain > MAX_CHAIN { break }
+            chain += 1;
+            for (who, call) in &back { self.make(i, who, call, pinned, nest, &mut up); }
         }
-        i.due = false;
-        for (_, _, kid) in i.kids.values_mut() { self.scripts(kid, false, nest + 1) }
+        up
     }
 
-    /// one call on `i`: whether it moved the playhead (its clips then follow the new frame, and
-    /// that frame's script is to run), or `None` where it names a label the clip has not
-    fn apply(&self, i: &mut Inst, call: &Call, nest: u32) -> Option<bool> {
-        match call {
-            Call::Stop => i.stopped = true,
-            Call::Play => i.stopped = false,
-            Call::Shown(v) => i.shown = *v,
-            Call::Removed => { i.gone = true; i.stopped = true }
-            Call::Goto(to, stop) => {
-                let len = self.len_of(i.id);
-                let at = match to {
-                    To::Label(l) => (*self.scripts_of(i.id).1.get(l)?).min(len - 1),
-                    To::Frame(n) => n.saturating_sub(1).min(len - 1),
-                    To::Step(k) => (i.pos as i64 + k).clamp(0, len as i64 - 1) as usize,
-                };
-                i.stopped = *stop;
-                // (sent to the frame it is on, it arrives nowhere)
-                if at == i.pos { return Some(false) }
-                let back = at < i.pos;
-                i.pos = at;
-                i.due = true;
-                self.follow(i, false, back, nest);
-                return Some(true);
+    /// one call a script of clip `i` makes on the clip `who` names from it: on `i` itself, on a
+    /// clip above (onto `up`), or passed down to the clip placed under the first name on the
+    /// frame `i` is on (nothing where there is none). `None` where it threw: a goto to a label
+    /// the clip has not.
+    fn make(&self, i: &mut Inst, who: &[String], call: &Call, pinned: bool, nest: u32, up: &mut Vec<(Who, Call)>) -> Option<()> {
+        let Some((name, rest)) = who.split_first() else {
+            if pinned { return Some(()) }
+            match call {
+                Call::Stop => i.stopped = true,
+                Call::Play => i.stopped = false,
+                Call::Shown(v) => i.shown = *v,
+                Call::Removed => { i.gone = true; i.stopped = true }
+                Call::Goto(to, stop) => {
+                    let len = self.len_of(i.id);
+                    let at = match to {
+                        To::Label(l) => (*self.scripts_of(i.id).1.get(l)?).min(len - 1),
+                        To::Frame(n) => n.saturating_sub(1).min(len - 1),
+                        To::Step(k) => (i.pos as i64 + k).clamp(0, len as i64 - 1) as usize,
+                    };
+                    i.stopped = *stop;
+                    // (sent to the frame it is on, it arrives nowhere)
+                    if at != i.pos {
+                        let back = at < i.pos;
+                        i.pos = at;
+                        i.due = true;
+                        self.follow(i, false, back, nest);
+                    }
+                }
             }
+            return Some(());
+        };
+        if name == "parent" {
+            up.push((rest.to_vec(), call.clone()));
+            return Some(());
         }
-        Some(false)
+        let Some(tl) = self.frames_of(i.id) else { return Some(()) };
+        let Some(p) = tl[i.pos.min(tl.len() - 1)].iter().find(|p| p.name.as_deref() == Some(name.as_str())) else { return Some(()) };
+        let Some((_, _, kid)) = i.kids.get_mut(&p.depth) else { return Some(()) };
+        let was = kid.pos;
+        let mut back = Vec::new();
+        self.make(kid, rest, call, false, nest + 1, &mut back)?;
+        // (a clip sent to a frame by the clip it is in runs that frame's script there and then)
+        if rest.is_empty() && kid.pos != was { back.extend(self.scripts(kid, false, nest + 1)) }
+        for (who, call) in &back { self.make(i, who, call, pinned, nest, up); }
+        Some(())
     }
 
     /// Clip `id` as it runs `age` frames after it was placed (`pinned`: stepped one frame a frame
@@ -498,7 +507,7 @@ impl<'a> Clips<'a> {
     /// back to front. `kind` says what each placement is to the caller.
     pub fn leaves(&self, id: u16, age: usize, at: &ImageLocalMatrix, tint: &Tint,
                   kind: &dyn Fn(&Placed) -> Kind, out: &mut Vec<Leaf>) {
-        self.emit(&self.run(id, age, false), at, tint, kind, 0, &[], &[], out)
+        self.emit(&self.run(id, age, false), at, tint, kind, 0, &[], &[], out);
     }
 
     /// The pictures clip `id` at `depth` of animation `anim` draws on the animation's frame
@@ -506,23 +515,28 @@ impl<'a> Clips<'a> {
     #[allow(clippy::too_many_arguments)]
     pub fn kid_leaves(&self, anim: u16, frame: usize, depth: u16, id: u16, at: &ImageLocalMatrix, tint: &Tint,
                       kind: &dyn Fn(&Placed) -> Kind, out: &mut Vec<Leaf>) {
-        if let Some(kid) = self.run(anim, frame, true).kid(depth, id) { self.emit(kid, at, tint, kind, 1, &[], &[], out) }
+        if let Some(kid) = self.run(anim, frame, true).kid(depth, id) { self.emit(kid, at, tint, kind, 1, &[], &[], out); }
     }
 
     /// (a mask's pictures are leaves of their own, the placement on their path that masks saying
     /// what it masks: the one picture it is, or every picture the clip it is draws. every other
     /// leaf names each mask over it: `through`, the ones over the clips it is in, then its own
-    /// clip's)
+    /// clip's.) true where every placement it came to was read
     #[allow(clippy::too_many_arguments)]
     fn emit(&self, i: &Inst, at: &ImageLocalMatrix, tint: &Tint, kind: &dyn Fn(&Placed) -> Kind, nest: u32,
-            path: &[Level], through: &[Vec<(u16, String, ImageLocalMatrix)>], out: &mut Vec<Leaf>) {
-        if nest > MAX_NEST || !i.shown() { return }
-        let Some(tl) = self.frames_of(i.id) else { return };
+            path: &[Level], through: &[Vec<(u16, String, ImageLocalMatrix)>], out: &mut Vec<Leaf>) -> bool {
+        if nest > MAX_NEST { return false }
+        // (a mask cuts by its shape, hidden or not, and so does everything inside it)
+        let masking = path.iter().any(|v| v.clips.is_some());
+        if i.gone || !(i.shown || masking) { return true }
+        let Some(tl) = self.frames_of(i.id) else { return false };
+        let mut all = true;
         // this frame's masks so far (a mask is under what it masks): its depth, the last depth
-        // it masks and its pictures
-        let mut cuts: Vec<(u16, u16, Vec<(u16, String, ImageLocalMatrix)>)> = Vec::new();
+        // it masks, its pictures and whether those are all of it
+        let mut cuts: Vec<(u16, u16, Vec<(u16, String, ImageLocalMatrix)>, bool)> = Vec::new();
         for p in &tl[i.pos.min(tl.len() - 1)] {
-            if !p.visible || p.name.as_deref().is_some_and(|n| crate::sprite_parser::BoxType::from_instance_name(n).is_some()) { continue }
+            if p.name.as_deref().is_some_and(|n| crate::sprite_parser::BoxType::from_instance_name(n).is_some()) { continue }
+            if !p.visible && !masking && p.clip_depth.is_none() { continue }
             let own = ImageLocalMatrix::from_abcd(p.matrix.a, p.matrix.b, p.matrix.c, p.matrix.d, p.matrix.tx, p.matrix.ty);
             let mut m = at.compose(&own);
             m.alpha = at.alpha * p.alpha;
@@ -532,26 +546,40 @@ impl<'a> Clips<'a> {
             })).collect();
             if let Some(to) = p.clip_depth {
                 let first = out.len();
-                match kind(p) {
-                    Kind::Skip => {}
-                    Kind::Art(name) => out.push(Leaf { id: p.char_id, name, matrix: m, tint: t, path: here.clone(), masks: Vec::new() }),
-                    Kind::Clip => if let Some((_, _, kid)) = i.kids.get(&p.depth) { self.emit(kid, &m, &t, kind, nest + 1, &here, &[], out) },
-                }
+                // whether all of the mask was read; none where it is no mask
+                let read = match kind(p) {
+                    Kind::Skip => Some(false),
+                    Kind::Art(name) => {
+                        out.push(Leaf { id: p.char_id, name, matrix: m, tint: t, path: here.clone(), masks: Vec::new() });
+                        Some(true)
+                    }
+                    // (a clip that is off the list, or has nothing placed on the frame it is on,
+                    // masks nothing)
+                    Kind::Clip => i.kids.get(&p.depth).map(|(_, _, kid)| kid)
+                        .filter(|kid| !kid.gone && self.frames_of(kid.id).is_some_and(|f| !f[kid.pos.min(f.len() - 1)].is_empty()))
+                        .map(|kid| self.emit(kid, &m, &t, kind, nest + 1, &here, &[], out)),
+                };
                 // (a mask inside the masking clip is no picture of it; a mask cuts by its shape,
                 // however faint its own placement draws it)
-                cuts.push((p.depth, to, out[first..].iter().filter(|l| l.path[here.len()..].iter().all(|v| v.clips.is_none()))
-                    .map(|l| (l.id, l.name.clone(), ImageLocalMatrix { alpha: at.alpha, ..l.matrix })).collect()));
+                if let Some(read) = read {
+                    cuts.push((p.depth, to, out[first..].iter().filter(|l| l.path[here.len()..].iter().all(|v| v.clips.is_none()))
+                        .map(|l| (l.id, l.name.clone(), ImageLocalMatrix { alpha: at.alpha, ..l.matrix })).collect(), read));
+                }
+                all &= read != Some(false);
                 continue
             }
-            // (a mask nothing of is read cuts nothing)
+            let over = || cuts.iter().filter(|(from, to, ..)| *from < p.depth && p.depth <= *to);
+            // (a mask that draws nothing lets nothing through; one nothing of is read cuts nothing)
+            if over().any(|(_, _, pics, read)| pics.is_empty() && *read) { continue }
             let masks: Vec<Vec<(u16, String, ImageLocalMatrix)>> = through.iter().cloned()
-                .chain(cuts.iter().filter(|(from, to, pics)| *from < p.depth && p.depth <= *to && !pics.is_empty()).map(|c| c.2.clone())).collect();
-            match kind(p) {
-                Kind::Skip => {}
-                Kind::Art(name) => out.push(Leaf { id: p.char_id, name, matrix: m, tint: t, path: here, masks }),
-                Kind::Clip => if let Some((_, _, kid)) = i.kids.get(&p.depth) { self.emit(kid, &m, &t, kind, nest + 1, &here, &masks, out) },
-            }
+                .chain(over().filter(|c| !c.2.is_empty()).map(|c| c.2.clone())).collect();
+            all &= match kind(p) {
+                Kind::Skip => false,
+                Kind::Art(name) => { out.push(Leaf { id: p.char_id, name, matrix: m, tint: t, path: here, masks }); true }
+                Kind::Clip => i.kids.get(&p.depth).is_some_and(|(_, _, kid)| self.emit(kid, &m, &t, kind, nest + 1, &here, &masks, out)),
+            };
         }
+        all
     }
 }
 
@@ -563,7 +591,7 @@ mod tests {
     fn call(o: Expr, verb: &str, args: Vec<Expr>) -> Stmt { Stmt::Expr(Expr::Call(Box::new(o), verb.into(), args)) }
     fn read(stmts: &[Stmt]) -> Vec<(Who, Call)> {
         let mut out = Vec::new();
-        calls_of(stmts, &mut HashMap::new(), &mut out);
+        calls_of(stmts, &mut Held::default(), &mut out);
         out
     }
     fn who(names: &[&str]) -> Who { names.iter().map(|n| n.to_string()).collect() }
@@ -637,6 +665,83 @@ mod tests {
         assert_eq!(read(&[Stmt::If(Expr::UnOp("!", Box::new(roll("<=", 0.3))), vec![goto("a")], vec![])]), vec![to("a")]);
         // a script that returns makes no call after
         assert_eq!(read(&[Stmt::If(lex("parent"), vec![Stmt::Return(None)], vec![]), goto("a")]), vec![]);
+    }
+
+    #[test]
+    fn a_return_under_a_test_only_the_game_settles_ends_what_is_known() {
+        let goto = |l: &str| call(Expr::This, "gotoAndPlay", vec![Expr::Str(l.into())]);
+        let field = || Expr::BinOp(">", Box::new(on(&["x"])), Box::new(Expr::Num(3.0)));
+        let stop = (who(&[]), Call::Stop);
+        // the calls before it are made; whether the script goes on past it is not known
+        let c = read(&[call(Expr::This, "stop", vec![]), Stmt::If(field(), vec![Stmt::Return(None)], vec![]), goto("a")]);
+        assert_eq!(c, vec![stop.clone()]);
+        let c = read(&[call(Expr::This, "stop", vec![]), Stmt::If(field(), vec![], vec![Stmt::If(field(), vec![Stmt::Return(None)], vec![])]), goto("a")]);
+        assert_eq!(c, vec![stop.clone()]);
+        let c = read(&[call(Expr::This, "stop", vec![]), Stmt::While(field(), vec![Stmt::Return(None)]), goto("a")]);
+        assert_eq!(c, vec![stop.clone()]);
+        // a return on the branch a known test does not take ends nothing
+        let c = read(&[Stmt::If(roll("<", 0.1), vec![Stmt::Return(None)], vec![]), goto("a")]);
+        assert_eq!(c, vec![(who(&[]), Call::Goto(To::Label("a".into()), false))]);
+    }
+
+    #[test]
+    fn a_clip_read_as_a_type_is_that_clip() {
+        let cast = |e: Expr| Expr::Call(Box::new(Expr::This), "MovieClip".into(), vec![e]);
+        // the three ways a script writes it, and `as`
+        assert_eq!(read(&[call(cast(lex("parent")), "removeChild", vec![Expr::This])]), vec![(who(&[]), Call::Removed)]);
+        assert_eq!(read(&[call(lex("parent"), "removeChild", vec![cast(Expr::This)])]), vec![(who(&[]), Call::Removed)]);
+        assert_eq!(read(&[call(cast(on(&["spark"])), "gotoAndStop", vec![Expr::Num(2.0)])]), vec![(who(&["spark"]), Call::Goto(To::Frame(2), true))]);
+        let typed = Expr::BinOp("as", Box::new(on(&["spark"])), Box::new(lex("MovieClip")));
+        assert_eq!(read(&[call(typed, "play", vec![])]), vec![(who(&["spark"]), Call::Play)]);
+        // a call on the clip above is one made from there
+        assert_eq!(read(&[call(cast(lex("parent")), "gotoAndPlay", vec![Expr::Str("fire".into())])]),
+                   vec![(who(&["parent"]), Call::Goto(To::Label("fire".into()), false))]);
+        // a method given a clip is not that clip
+        let other = Expr::Call(Box::new(Expr::This), "partnerOf".into(), vec![on(&["spark"])]);
+        assert_eq!(read(&[call(other, "play", vec![])]), vec![]);
+        let api = Expr::Call(Box::new(lex("SSF2API")), "Thing".into(), vec![on(&["spark"])]);
+        assert_eq!(read(&[call(api, "play", vec![])]), vec![]);
+        // a child asked for by its name is that child
+        let named = Expr::Call(Box::new(Expr::This), "getChildByName".into(), vec![Expr::Str("spark".into())]);
+        assert_eq!(read(&[call(named, "stop", vec![])]), vec![(who(&["spark"]), Call::Stop)]);
+        // the clip above its parent is taken off the list by the one above that
+        assert_eq!(read(&[call(on(&["parent", "parent"]), "removeChild", vec![lex("parent")])]), vec![(who(&["parent"]), Call::Removed)]);
+        assert_eq!(read(&[call(Expr::This, "removeChild", vec![lex("parent")])]), vec![]);
+    }
+
+    #[test]
+    fn a_roll_is_followed_through_what_holds_it() {
+        let goto = |l: &str| call(Expr::This, "gotoAndPlay", vec![Expr::Str(l.into())]);
+        let to = |l: &str| (who(&[]), Call::Goto(To::Label(l.into()), false));
+        let api = |n: &str, args: Vec<Expr>| Expr::Call(Box::new(lex("SSF2API")), n.into(), args);
+        let test = |op: &'static str, a: Expr, t: f64| Expr::BinOp(op, Box::new(a), Box::new(Expr::Num(t)));
+        // a whole number out of 1..=24: 22 or under most times, 24 itself seldom
+        let whole = || api("randomInteger", vec![Expr::Num(1.0), Expr::Num(24.0)]);
+        assert_eq!(read(&[Stmt::If(test("<=", whole(), 22.0), vec![goto("a")], vec![goto("b")])]), vec![to("a")]);
+        assert_eq!(read(&[Stmt::If(test("==", whole(), 24.0), vec![goto("a")], vec![goto("b")])]), vec![to("b")]);
+        assert_eq!(read(&[Stmt::If(test("!=", whole(), 24.0), vec![goto("a")], vec![goto("b")])]), vec![to("a")]);
+        let coin = || api("randomInteger", vec![Expr::Num(0.0), Expr::Num(1.0)]);
+        assert_eq!(read(&[Stmt::If(test("<", coin(), 1.0), vec![goto("a")], vec![goto("b")])]), vec![to("a")]);
+        assert_eq!(read(&[Stmt::If(test(">", coin(), 1.0), vec![goto("a")], vec![goto("b")])]), vec![to("b")]);
+        // a roll scaled and kept in a field, or in a local, is the roll where it is read
+        let scaled = Expr::BinOp("*", Box::new(Expr::Num(100.0)), Box::new(api("random", vec![])));
+        let c = read(&[Stmt::SetProp(Expr::This, "rand".into(), scaled.clone()), Stmt::If(test("<", on(&["rand"]), 95.0), vec![goto("a")], vec![goto("b")])]);
+        assert_eq!(c, vec![to("a")]);
+        let c = read(&[Stmt::VarDecl(2, scaled.clone()), Stmt::If(test(">=", Expr::Local(2), 95.0), vec![goto("a")], vec![goto("b")])]);
+        assert_eq!(c, vec![to("b")]);
+        // written over, it is a roll no more
+        let c = read(&[Stmt::SetProp(Expr::This, "rand".into(), scaled), Stmt::SetProp(Expr::This, "rand".into(), on(&["x"])),
+                       Stmt::If(test("<", on(&["rand"]), 95.0), vec![goto("a")], vec![goto("b")])]);
+        assert_eq!(c, vec![]);
+        // a method of that name on something else is not the RNG
+        let deck = Expr::Call(Box::new(on(&["deck"])), "random".into(), vec![]);
+        assert_eq!(read(&[Stmt::If(test("<", deck, 0.9), vec![goto("a")], vec![goto("b")])]), vec![]);
+        // two tests that may each go either way may be of one roll: not run
+        let both = Expr::BinOp("&&", Box::new(roll(">", 0.3)), Box::new(roll("<", 0.7)));
+        assert_eq!(read(&[Stmt::If(both, vec![goto("a")], vec![goto("b")])]), vec![]);
+        // one that cannot hold settles it
+        let never = Expr::BinOp("&&", Box::new(roll(">", 0.3)), Box::new(roll("<", 0.0)));
+        assert_eq!(read(&[Stmt::If(never, vec![goto("a")], vec![goto("b")])]), vec![to("b")]);
     }
 
     #[test]
@@ -735,6 +840,28 @@ mod tests {
         script(&clips, 1, 0, vec![(who(&["a", "b"]), Call::Goto(To::Frame(4), true)), (who(&["a", "nobody"]), Call::Goto(To::Frame(2), true)), (who(&["b"]), Call::Play)]);
         let low_at = |age| clips.run(1, age, false).kid(1, 10).unwrap().kid(1, 20).unwrap().pos();
         assert_eq!((low_at(0), low_at(3)), (3, 3));
+    }
+
+    #[test]
+    fn a_call_on_the_clip_above_is_made_there() {
+        // a two-frame clip that on its second frame sends the three-frame clip it is in to `fire`
+        let mut a = vec![place(10, 1), swf::Tag::ShowFrame, swf::Tag::ShowFrame,
+                         swf::Tag::FrameLabel(swf::FrameLabel { label: swf::SwfStr::from_utf8_str("fire"), is_anchor: false })];
+        a.push(swf::Tag::ShowFrame);
+        let k2 = frames(2);
+        // a clip that sends the one placed beside it to its third frame
+        let mut b = vec![named(11, 1, Some("a"), None), named(20, 2, Some("b"), None)]; b.extend(frames(1));
+        let (k1, k4) = (frames(1), frames(4));
+        let tags: Vec<(u16, &[swf::Tag])> = vec![(1, &a), (10, &k2), (2, &b), (11, &k1), (20, &k4)];
+        let clips = Clips::from_tags(tags, &BTreeMap::new(), Cow::Owned(Vec::new()));
+        script(&clips, 10, 1, vec![(who(&["parent"]), Call::Goto(To::Label("fire".into()), false))]);
+        script(&clips, 11, 0, vec![(who(&["parent", "b"]), Call::Goto(To::Frame(3), true))]);
+        assert_eq!((0..4).map(|age| clips.playhead(1, age).0).collect::<Vec<_>>(), vec![0, 2, 0, 2]);
+        // stepped as an animation, its playhead is not the call's to move
+        assert_eq!((0..4).map(|age| clips.run(1, age, true).pos()).collect::<Vec<_>>(), vec![0, 1, 2, 0]);
+        assert_eq!((0..3).map(|age| clips.run(2, age, false).kid(2, 20).unwrap().pos()).collect::<Vec<_>>(), vec![2, 2, 2]);
+        // at the top there is no clip above: nothing happens
+        assert_eq!((0..3).map(|age| clips.playhead(10, age).0).collect::<Vec<_>>(), vec![0, 1, 0]);
     }
 
     #[test]
@@ -841,6 +968,38 @@ mod tests {
         };
         assert_eq!(at(0), vec![(50, true, vec![]), (60, false, vec![vec![50]])]);
         assert_eq!(at(1), vec![(50, true, vec![]), (51, true, vec![]), (60, false, vec![vec![50, 51]])]);
+    }
+
+    #[test]
+    fn a_clip_placed_as_a_mask_masks_by_what_it_places() {
+        let masked = |mask: &[swf::Tag<'static>], top: Option<swf::Tag<'static>>, age: usize| {
+            let mut a = vec![top.unwrap_or_else(|| named(10, 1, Some("cut"), Some(2))), place(60, 2)]; a.extend(frames(2));
+            let none = frames(1);
+            let tags: Vec<(u16, &[swf::Tag])> = vec![(1, &a), (10, mask), (11, &none)];
+            let clips = Clips::from_tags(tags, &BTreeMap::new(), Cow::Owned(Vec::new()));
+            script(&clips, 1, 1, vec![(who(&["cut"]), Call::Shown(false))]);
+            let kind = |p: &Placed| match p.char_id { 70 => Kind::Skip, id if clips.is_clip(id) => Kind::Clip, id => Kind::Art(format!("p{id}")) };
+            let mut out = Vec::new();
+            clips.leaves(1, age, &ImageLocalMatrix::default(), &Tint::ID, &kind, &mut out);
+            out.iter().filter(|l| l.id == 60).map(|l| l.masks.iter().map(|m| m.iter().map(|p| p.0).collect()).collect()).collect::<Vec<Vec<Vec<u16>>>>()
+        };
+        // (the picture drawn whole, cut by picture 50, and not drawn)
+        let (whole, cut, not): (Vec<Vec<Vec<u16>>>, _, Vec<Vec<Vec<u16>>>) = (vec![vec![]], vec![vec![vec![50]]], vec![]);
+        // with nothing placed on the frame it is on it is no mask: the picture is drawn whole
+        let wipe = vec![place(50, 1), swf::Tag::ShowFrame, swf::Tag::RemoveObject(swf::RemoveObject { depth: 1, character_id: None }), swf::Tag::ShowFrame];
+        assert_eq!((masked(&wipe, None, 0), masked(&wipe, None, 1)), (cut.clone(), whole.clone()));
+        // placing only what draws nothing, it lets nothing through
+        let mut hollow = vec![place(11, 1)]; hollow.extend(frames(1));
+        assert_eq!(masked(&hollow, None, 0), not);
+        // placing what could not be read, it cuts nothing
+        let mut unread = vec![place(70, 1)]; unread.extend(frames(1));
+        assert_eq!(masked(&unread, None, 0), whole);
+        // hidden by a call, or placed hidden, it still cuts
+        let mut solid = vec![place(50, 1)]; solid.extend(frames(1));
+        assert_eq!(masked(&solid, None, 1), cut);
+        let mut unseen = named(10, 1, Some("cut"), Some(2));
+        if let swf::Tag::PlaceObject(p) = &mut unseen { p.is_visible = Some(false) }
+        assert_eq!(masked(&solid, Some(unseen), 0), cut);
     }
 
     #[test]
