@@ -2401,12 +2401,12 @@ pub fn parse_stage_opts(path: &Path, render_art_flag: bool) -> Result<StageModel
     let terrain_art_moves = anchors.terrain_id.filter(|_| terrain_frames > 1).is_some_and(|tid| {
         let sprite_frames: BTreeMap<u16, Vec<Vec<PlacedChild>>> = sprites.iter().map(|(id, tags)| (*id, build_frames(tags))).collect();
         let labelled = labelled_clips(&sprites);
-        let no_phase: std::collections::HashMap<(u16, (i64, i64)), usize> = Default::default();
+        let clips = crate::nest::Clips::from_tags(sprites.iter().map(|(id, t)| (*id, t.as_slice())), &sym_names, std::borrow::Cow::Owned(Vec::new()));
         let Some(frames) = sprite_frames.get(&tid) else { return false };
         let drawn = |g: usize| -> Vec<(u16, i64, i64, i64, i64)> {
             let mut out = Vec::new();
             if let Some(children) = frames.get(g) {
-                walk_frame(children, Mat::id(), 0, Some("terrain"), Some("terrain"), &planes, &sym_names, &shape_defs, &sprite_frames, &mut out, 0, (0.0, 0.0), 0, None, &no_phase, Some(tid), 1.0, crate::swf_timeline::Tint::ID, &[], &labelled, &hidden_clips, false, &collision_syms, false, false, &[], 1, None);
+                walk_frame(children, Mat::id(), 0, Some("terrain"), Some("terrain"), &planes, &sym_names, &shape_defs, &sprite_frames, &mut out, 0, (0.0, 0.0), 0, None, &clips, None, Some(tid), 1.0, crate::swf_timeline::Tint::ID, &[], &labelled, &hidden_clips, false, &collision_syms, false, false, &[], 1, None);
             }
             let mut v: Vec<(u16, i64, i64, i64, i64)> = out.iter()
                 .filter(|i| shape_defs.contains_key(&i.shape_id) && !i.hidden_by_class && !i.under_collision && art_kind(i) == ArtKind::Stage
@@ -2874,7 +2874,7 @@ fn lib_clip_frames(cid: u16, planes: &PlaneMap, sym_names: &BTreeMap<u16, String
                    shape_defs: &BTreeMap<u16, &swf::Shape>, bitmaps: &BTreeMap<u16, (u32, u32, Vec<u8>)>) -> Vec<StageArt> {
     let sprite_frames: BTreeMap<u16, Vec<Vec<PlacedChild>>> = sprites.iter().map(|(id, tags)| (*id, build_frames(tags))).collect();
     let labelled = labelled_clips(sprites);
-    let no_phase: std::collections::HashMap<(u16, (i64, i64)), usize> = Default::default();
+    let clips = crate::nest::Clips::from_tags(sprites.iter().map(|(id, t)| (*id, t.as_slice())), sym_names, std::borrow::Cow::Owned(Vec::new()));
     let clip = sprite_frames.get(&cid).cloned().unwrap_or_default();
     fn gcd(a: usize, b: usize) -> usize { if b == 0 { a } else { gcd(b, a % b) } }
     let nested: Vec<usize> = clip.iter().flat_map(|f| f.iter())
@@ -2884,7 +2884,7 @@ fn lib_clip_frames(cid: u16, planes: &PlaneMap, sym_names: &BTreeMap<u16, String
     let per_frame: Vec<Vec<Instance>> = (0..span).map(|g| {
         let mut out = Vec::new();
         if let Some(children) = clip.get(g % clip.len().max(1)) {
-            walk_frame(children, Mat::id(), g, None, None, planes, sym_names, shape_defs, &sprite_frames, &mut out, 0, (0.0, 0.0), 0, None, &no_phase, Some(cid), 1.0, crate::swf_timeline::Tint::ID, &[], &labelled, &std::collections::BTreeSet::new(), false, &std::collections::BTreeSet::new(), false, false, &[], 1, None);
+            walk_frame(children, Mat::id(), g, None, None, planes, sym_names, shape_defs, &sprite_frames, &mut out, 0, (0.0, 0.0), 0, None, &clips, None, Some(cid), 1.0, crate::swf_timeline::Tint::ID, &[], &labelled, &std::collections::BTreeSet::new(), false, &std::collections::BTreeSet::new(), false, false, &[], 1, None);
         }
         out.retain(|i| shape_defs.contains_key(&i.shape_id));
         out
@@ -3125,22 +3125,6 @@ fn build_frames(tags: &[swf::Tag]) -> Vec<Vec<PlacedChild>> {
     }).collect()
 }
 
-fn collect_clip_positions(
-    children: &[PlacedChild], parent: Mat,
-    sprite_frames: &BTreeMap<u16, Vec<Vec<PlacedChild>>>, out: &mut Vec<(u16, (i64, i64))>,
-) {
-    if out.len() > 100_000 { return; }
-    for (id, local, _, _, _, _, _, _, _, _) in children {
-        let world = parent.mul(local);
-        if let Some(frames) = sprite_frames.get(id) {
-            out.push((*id, (world.tx.round() as i64, world.ty.round() as i64)));
-            if let Some(f) = frames.first() {
-                collect_clip_positions(f, world, sprite_frames, out);
-            }
-        }
-    }
-}
-
 /// An ancestor's filter chain and this placement's own, in the order Flash would run them: the
 /// inner object is filtered first, then what it sits inside.
 fn chain(outer: &[swf::Filter], own: &[swf::Filter]) -> Vec<swf::Filter> {
@@ -3157,7 +3141,7 @@ fn walk_frame(
     sym_names: &BTreeMap<u16, String>, shape_defs: &BTreeMap<u16, &swf::Shape>,
     sprite_frames: &BTreeMap<u16, Vec<Vec<PlacedChild>>>, out: &mut Vec<Instance>, rec: usize,
     inst_anchor: (f64, f64), inst_path: u64, blend: Option<swf::BlendMode>,
-    phase_rank: &std::collections::HashMap<(u16, (i64, i64)), usize>, inst_clip: Option<u16>,
+    clips: &crate::nest::Clips, run: Option<&crate::nest::Inst>, inst_clip: Option<u16>,
     alpha: f64, ptint_parent: crate::swf_timeline::Tint, filters: &[swf::Filter],
     labelled: &std::collections::BTreeSet<u16>,
     hidden_syms: &std::collections::BTreeSet<String>, hidden: bool,
@@ -3239,11 +3223,20 @@ fn walk_frame(
             // can't drift left/right because the whole row's average shifts -- it's its own clip).
             let child_anchor = (world.tx, world.ty);
             let child_path = inst_path.wrapping_mul(31).wrapping_add(*pdepth as u64 + 1);
-            // even desync: each clip's start frame from its position-rank via the golden ratio (a
-            // low-discrepancy sequence), so a row of repeated clips is spread EVENLY across its loop
-            // and their per-frame leans cancel (the row reads as still). see `phase_rank` above.
-            let rank = phase_rank.get(&(*id, (world.tx.round() as i64, world.ty.round() as i64))).copied().unwrap_or(0);
-            let phase = ((rank as f64 * 0.618_033_988_75).fract() * frames.len() as f64) as usize;
+            // each clip plays from its own placement with its frame scripts run: under a clip the
+            // walk runs it is that clip's child at this depth, at the top of a walk it was placed
+            // on the walk's first frame. a clip that holds sections, and the camera background the
+            // engine plays every frame, steps through its timeline whatever its calls on itself say.
+            let own_run;
+            let here = if labelled.contains(id) || (my_plane == Some("cambg") && plane != Some("cambg")) {
+                own_run = clips.run(*id, global_frame, true);
+                Some(&own_run)
+            } else if let Some(r) = run {
+                r.kid(*pdepth, *id)
+            } else {
+                own_run = clips.run(*id, global_frame, false);
+                Some(&own_run)
+            };
             // A `ratio` on a placement does NOT pin a sprite to one frame. Ratio is only
             // meaningful for MorphShape characters; Flash ignores it on a sprite, so the sprite
             // runs its own timeline as normal. Treating it as a pin froze animations the source
@@ -3251,7 +3244,7 @@ fn walk_frame(
             // runs that clip through all 52 of its frames (read live: `thwomp_idle_41 frame=51/52
             // 'loop'`) while we emitted a single static frame — so the pose never changed during
             // the landing wait the way the original does.
-            let f = &frames[(global_frame + phase) % frames.len()];
+            let f = &frames[here.map_or(global_frame, |r| r.pos()) % frames.len()];
             let _ = pinned;
             // the clip id tracks `next`: whichever clip supplies the carried symbol name is the one
             // whose timeline (and so whose frame labels) the grouped element corresponds to.
@@ -3291,7 +3284,7 @@ fn walk_frame(
                 fn gcd(a: usize, b: usize) -> usize { if b == 0 { a } else { gcd(b, a % b) } }
                 (chain_len / gcd(chain_len, frames.len()) * frames.len()).min(1 << 20)
             } else { chain_len };
-            walk_frame(f, world, global_frame, next.as_deref(), my_plane, planes, sym_names, shape_defs, sprite_frames, out, rec + 1, child_anchor, child_path, pblend.or(blend), phase_rank, child_clip, alpha * palpha, ptint.under(&ptint_parent), &chain(filters, pfilters), labelled, hidden_syms, my_hidden, collision_syms, my_collision, child_only_ground, &child_named, child_chain, child_clock);
+            walk_frame(f, world, global_frame, next.as_deref(), my_plane, planes, sym_names, shape_defs, sprite_frames, out, rec + 1, child_anchor, child_path, pblend.or(blend), clips, here, child_clip, alpha * palpha, ptint.under(&ptint_parent), &chain(filters, pfilters), labelled, hidden_syms, my_hidden, collision_syms, my_collision, child_only_ground, &child_named, child_chain, child_clock);
         }
     }
 }
@@ -3622,7 +3615,6 @@ fn clip_segments(
     sym_names: &BTreeMap<u16, String>,
     sprite_frames: &BTreeMap<u16, Vec<Vec<PlacedChild>>>,
     abcs: &[crate::abc_parser::AbcFile],
-    phase_rank: &std::collections::HashMap<(u16, (i64, i64)), usize>,
     deferred_event_clips: &std::cell::RefCell<Vec<String>>,
     // the engine plays this clip every frame (a camera background): its own stops hold nothing, a
     // move by label plays on from the label, and a frame whose code can send it somewhere is run as
@@ -3646,13 +3638,7 @@ fn clip_segments(
     let n = sprite_frames.get(&cid).map(|f| f.len()).unwrap_or(0);
     // a lap of the clip has to fit in the sample window, or there is nothing to slice
     if n < 2 || per_frame.len() < n { return Vec::new(); }
-    // the walk starts each clip at a phase offset (repeated placements are spread across their loop
-    // so their per-frame leans cancel), so sample i holds clip frame (i + phase) % n. Undo it, or
-    // the segment boundaries land in the wrong place.
-    let anchor = inst.map(|i| i.inst_anchor).unwrap_or((0.0, 0.0));
-    let rank = phase_rank.get(&(cid, (anchor.0.round() as i64, anchor.1.round() as i64))).copied().unwrap_or(0);
-    let phase = ((rank as f64 * 0.618_033_988_75).fract() * n as f64) as usize % n;
-    let at = |f: usize| per_frame[(f + n - phase) % n].clone();
+    let at = |f: usize| per_frame[f % n].clone();
 
     let jumps: Vec<(u32, LabelJump)> = sym_names.get(&cid)
         .map(|class| abcs.iter().flat_map(|a| crate::abc_parser::extract_label_jumps(a, class)).collect())
@@ -3850,38 +3836,13 @@ fn render_art_layers(
     // the sprites INSIDE still cycle by the global frame, so animation is preserved.
     let root_idx = root_frames.iter().enumerate().max_by_key(|(_, f)| f.len()).map(|(i, _)| i).unwrap_or(0);
 
-    // EVEN DESYNC: SSF2 starts each repeated decorative clip (the row of wall torches/lamps, the
-    // embers) on a different frame so the row doesn't flicker in unison. rank every clip by world
-    // position, then give each a low-discrepancy (golden-ratio) start phase. ranking + golden ratio
-    // spreads a row of repeated clips EVENLY across its loop, so their per-frame leans cancel and
-    // the row reads as still -- unlike syncing them (they all lean together) or a linear position
-    // offset (adjacent clips one frame apart = a gradient that travels across the row as a wave).
-    // ONLY a repeated clip is spread out. Starting every clip on a different frame desynchronises
-    // the pieces of one thing as well: clocktown's clock is a stack of clips at different spots, so
-    // each got a different start and the ring lagged the face it belongs to -- they turn together in
-    // the source and could never line up here. A clip placed once keeps frame 0 and stays in step
-    // with everything around it; a symbol placed SEVERAL times is the row this exists for, and its
-    // copies are spread across their loop as before.
-    let phase_rank = {
-        let mut pos: Vec<(u16, (i64, i64))> = Vec::new();
-        collect_clip_positions(&root_frames[root_idx], root_m, &sprite_frames, &mut pos);
-        pos.sort_unstable();
-        pos.dedup();
-        let mut by_sym: BTreeMap<u16, Vec<(i64, i64)>> = BTreeMap::new();
-        for (id, p) in pos { by_sym.entry(id).or_default().push(p); }
-        let mut m: std::collections::HashMap<(u16, (i64, i64)), usize> = Default::default();
-        for (id, places) in by_sym {
-            if places.len() < 2 { continue; }
-            for (r, p) in places.into_iter().enumerate() { m.insert((id, p), r); }
-        }
-        m
-    };
+    let clips = crate::nest::Clips::from_tags(sprites.iter().map(|(id, t)| (*id, t.as_slice())), sym_names, std::borrow::Cow::Borrowed(abcs));
 
     // instances at a given global frame, classified + composited per layer.
     let frame_instances = |g: usize| -> Vec<Instance> {
         let root = &root_frames[root_idx];
         let mut out = Vec::new();
-        walk_frame(root, root_m, g, None, None, planes, sym_names, shape_defs, &sprite_frames, &mut out, 0, (0.0, 0.0), 0, None, &phase_rank, None, 1.0, crate::swf_timeline::Tint::ID, &[], &labelled, hidden_clips, false, collision_syms, false, false, &[], 1, None);
+        walk_frame(root, root_m, g, None, None, planes, sym_names, shape_defs, &sprite_frames, &mut out, 0, (0.0, 0.0), 0, None, &clips, None, None, 1.0, crate::swf_timeline::Tint::ID, &[], &labelled, hidden_clips, false, collision_syms, false, false, &[], 1, None);
         // exclude non-art PLANES (terrain/masks/spawns, by instance name) and any stray
         // collision/scaffolding markers (by linkage suffix) that slipped into an art plane.
         if std::env::var("PEPTIDE_STAGE_DEBUG").is_ok() {
@@ -3930,7 +3891,7 @@ fn render_art_layers(
         let root = &root_frames[root_idx];
         let mut out = Vec::new();
         walk_frame(root, root_m, g, None, None, planes, sym_names, shape_defs, &sprite_frames,
-                   &mut out, 0, (0.0, 0.0), 0, None, &phase_rank, None, 1.0, crate::swf_timeline::Tint::ID, &[], &labelled, hidden_clips, false, collision_syms, false, false, &[], 1, None);
+                   &mut out, 0, (0.0, 0.0), 0, None, &clips, None, None, 1.0, crate::swf_timeline::Tint::ID, &[], &labelled, hidden_clips, false, collision_syms, false, false, &[], 1, None);
         out.retain(|i| shape_defs.contains_key(&i.shape_id) && {
             let n = i.sym_name.to_ascii_lowercase();
             let l = i.inst_name.as_deref().unwrap_or_default().to_ascii_lowercase();
@@ -4105,7 +4066,7 @@ fn render_art_layers(
         let Some((owner, own, _)) = inst.clock else { return Vec::new() };
         let mut lead = inst.clone();
         lead.inst_clip = Some(owner);
-        let segs = clip_segments(Some(&&lead), fr, sprites, sym_names, &sprite_frames, abcs, &phase_rank, &deferred_event_clips, play_on);
+        let segs = clip_segments(Some(&&lead), fr, sprites, sym_names, &sprite_frames, abcs, &deferred_event_clips, play_on);
         let own_frames = sprite_frames.get(&own).cloned().unwrap_or_default();
         // (1-based frame: the labels its code can send the owner to)
         let sends: Vec<(u32, Vec<String>)> = if !play_on { Vec::new() } else {
@@ -4115,14 +4076,13 @@ fn render_art_layers(
             .map(|t| crate::sprite_parser::extract_frame_labels_from_tags(t).into_iter().map(|(l, f)| (l, f as usize)).collect())
             .unwrap_or_default();
         let empty: std::collections::BTreeSet<String> = Default::default();
-        let no_phase: std::collections::HashMap<(u16, (i64, i64)), usize> = Default::default();
         // the piece's own loop, its owner holding it where it stands at sample `at`
         let own_loop = |at: usize| -> Option<Vec<StageArt>> {
             let m = samples.get(at)?.0.iter()
                 .find(|i| i.inst_path == inst.inst_path && i.clock.is_some_and(|c| c.1 == own))?.clock?.2;
             let walked: Vec<Vec<Instance>> = own_frames.iter().enumerate().map(|(k, f)| {
                 let mut out = Vec::new();
-                walk_frame(f, m, k, None, None, planes, sym_names, shape_defs, &sprite_frames, &mut out, 0, (0.0, 0.0), 0, None, &no_phase, Some(own), 1.0, crate::swf_timeline::Tint::ID, &[], &labelled, &empty, false, &empty, false, false, &[], 1, None);
+                walk_frame(f, m, k, None, None, planes, sym_names, shape_defs, &sprite_frames, &mut out, 0, (0.0, 0.0), 0, None, &clips, None, Some(own), 1.0, crate::swf_timeline::Tint::ID, &[], &labelled, &empty, false, &empty, false, false, &[], 1, None);
                 out.retain(|i| shape_defs.contains_key(&i.shape_id));
                 out
             }).collect();
@@ -4151,7 +4111,7 @@ fn render_art_layers(
         }).collect()
     };
     let seg = |inst: &Instance, fr: &[StageArt]| if inst.clock.is_some() { clock_segments(&sampled, false, inst, fr) }
-        else { clip_segments(Some(&inst), fr, sprites, sym_names, &sprite_frames, abcs, &phase_rank, &deferred_event_clips, false) };
+        else { clip_segments(Some(&inst), fr, sprites, sym_names, &sprite_frames, abcs, &deferred_event_clips, false) };
     let group_bg_layers = |member: &dyn Fn(&Instance) -> bool, one_canvas: bool| -> Vec<BgLayer> {
         // one layer per distinct PLACEMENT (sym_name + instance anchor), not per symbol: repeated
         // placements of one symbol (16 torch-ember emitters at 16 wall positions) become 16 objects
@@ -4272,7 +4232,7 @@ fn render_art_layers(
             // a label-segmented clip is a state machine: its emitted art is the segments SSF2 can
             // reach, chained by their jumps, NOT the whole timeline played end to end.
             let segments = if animated {
-                clip_segments(all.first(), &per_frame, sprites, sym_names, &sprite_frames, abcs, &phase_rank, &deferred_event_clips, false)
+                clip_segments(all.first(), &per_frame, sprites, sym_names, &sprite_frames, abcs, &deferred_event_clips, false)
             } else { Vec::new() };
             if !segments.is_empty() {
                 // run-length each segment SEPARATELY: collapsing across a boundary (the last frame
@@ -4526,7 +4486,7 @@ fn render_art_layers(
                             // (under its own name: the stage's code reaches it by the name it declares)
                             walk_frame(&clip[g % clip.len()], Mat::id(), g, Some(&bg.linkage_id), Some("cambg"), planes,
                                 sym_names, shape_defs, &sprite_frames, &mut insts, 0, (0.0, 0.0),
-                                0, None, &phase_rank, Some(cid), 1.0,
+                                0, None, &clips, None, Some(cid), 1.0,
                                 crate::swf_timeline::Tint::ID, &[], &labelled, &std::collections::BTreeSet::new(), false, &std::collections::BTreeSet::new(), false, false, std::slice::from_ref(&bg.linkage_id), clip.len().max(1), None);
                             insts.retain(|i| shape_defs.contains_key(&i.shape_id));
                             (insts, None)
@@ -4538,7 +4498,7 @@ fn render_art_layers(
                     // (the engine plays a camera background every frame: a piece with a loop of its own
                     // goes on with it wherever the background's code holds it)
                     let cam_seg = |inst: &Instance, fr: &[StageArt]| if inst.clock.is_some() { clock_segments(&sampled_clip, true, inst, fr) }
-                        else { clip_segments(Some(&inst), fr, sprites, sym_names, &sprite_frames, abcs, &phase_rank, &deferred_event_clips, true) };
+                        else { clip_segments(Some(&inst), fr, sprites, sym_names, &sprite_frames, abcs, &deferred_event_clips, true) };
                     timeline_tracks(&sampled_clip, &|_| true, ox, oy, scale, shape_defs, bitmaps, Some(&cam_seg), &clip_len)
                 }).unwrap_or_default();
                 // ONLY WHERE THERE IS MOTION TO KEEP OUT OF THE PIXELS. A backdrop that is ONE
@@ -4898,7 +4858,7 @@ fn render_art_layers(
         let root = &root_frames[root_idx];
         let mut out = Vec::new();
         walk_frame(root, root_m, base_idx, None, None, planes, sym_names, shape_defs,
-                   &sprite_frames, &mut out, 0, (0.0, 0.0), 0, None, &phase_rank, None, 1.0,
+                   &sprite_frames, &mut out, 0, (0.0, 0.0), 0, None, &clips, None, None, 1.0,
                    crate::swf_timeline::Tint::ID, &[], &labelled, &std::collections::BTreeSet::new(), false, &std::collections::BTreeSet::new(), false, false, &[], 1, None);
         out.iter()
             .find(|i| i.sym_name.to_ascii_lowercase().contains("light_source"))
@@ -5648,7 +5608,7 @@ fn extract_labeled_clip_anims(
     let clip_frames: Vec<Vec<PlacedChild>> = build_frames(tags).into_iter()
         .map(|fr| fr.into_iter().filter(|c| !skip.contains(&c.2.as_deref().unwrap_or(""))).collect())
         .collect();
-    let no_phase: std::collections::HashMap<(u16, (i64, i64)), usize> = std::collections::HashMap::new();
+    let clips = crate::nest::Clips::from_tags(sprites.iter().map(|(id, t)| (*id, t.as_slice())), sym_names, std::borrow::Cow::Borrowed(abcs));
     let labelled = labelled_clips(sprites);
     let mut anims = Vec::new();
     for (label, frame) in &labels {
@@ -5711,10 +5671,9 @@ fn extract_labeled_clip_anims(
                 driver_id.and_then(|id| sym_names.get(&id)));
         }
         // walk every sub-frame, then composite all frames onto one fixed union canvas (no wiggle).
-        // walk_frame itself pins graphic placements to their ratio-selected frame.
         let per_frame: Vec<Vec<Instance>> = (0..sub_len).map(|g| {
             let mut out = Vec::new();
-            walk_frame(children, Mat::id(), g, None, None, planes, sym_names, shape_defs, &sprite_frames, &mut out, 0, (0.0, 0.0), 0, None, &no_phase, None, 1.0, crate::swf_timeline::Tint::ID, &[], &labelled, &std::collections::BTreeSet::new(), false, &std::collections::BTreeSet::new(), false, false, &[], 1, None);
+            walk_frame(children, Mat::id(), g, None, None, planes, sym_names, shape_defs, &sprite_frames, &mut out, 0, (0.0, 0.0), 0, None, &clips, None, None, 1.0, crate::swf_timeline::Tint::ID, &[], &labelled, &std::collections::BTreeSet::new(), false, &std::collections::BTreeSet::new(), false, false, &[], 1, None);
             out.retain(|i| shape_defs.contains_key(&i.shape_id));
             out
         }).collect();

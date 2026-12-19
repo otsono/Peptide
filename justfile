@@ -55,7 +55,7 @@ sweep-stages:
     fails=0; total=0
     for name in {{sample_stages}}; do
         total=$((total+1))
-        if ! ./build/release/peptide ssf2 stage "{{ssfs}}/stages/$name.ssf" --out build/sweep >/dev/null 2>&1; then
+        if ! ./build/release/peptide convert "{{ssfs}}/stages/$name.ssf" --output build/sweep -y >/dev/null 2>&1; then
             echo "FAIL: $name"; fails=$((fails+1))
         fi
     done
