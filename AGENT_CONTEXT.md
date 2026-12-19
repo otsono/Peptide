@@ -778,12 +778,15 @@ picture (`<char>_flat_<hash>.png`, shared by every frame that draws the run alik
 pixels, cut to the pixels it covers), placed as a plain translation (a piece too faint to leave a
 pixel is no part of it); a run of one keeps its own picture and placement, so it still holds and
 tweens. a run that covers more than a 4096 px picture is drawn as several, each on a layer of its
-own, its pieces in their order (a piece that big alone stays as it is placed). the layers are the places in the frame (run, fighter, run, ...): the effects behind the
-fighter, the fighter, and the effects in front of it.
+own, its pieces in their order; a piece that big alone stays as it is placed, or is drawn half as
+fine (and half again until it fits) where its look has to be drawn. the layers are the places in
+the frame (run, fighter, run, ...): the effects behind the fighter, the fighter, and the effects
+in front of it.
 a piece whose placement colours it (an RGB colour transform), blends it or filters it is always
 drawn into a picture with them applied, since an IMAGE keyframe can say none of them: its blend
-mixes with what is under it in its run, and a costume swap no longer recolours it (the colours
-are baked).
+mixes with what is under it in its run (in its own picture of a run drawn as several, except the
+alpha and erase blends, which take away from every picture of the run under them), and a costume
+swap no longer recolours it (the colours are baked).
 
 ### .meta sidecar files
 
