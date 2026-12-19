@@ -88,8 +88,8 @@ struct ClipFrame { slots: Vec<Slot>, masks: BTreeMap<u16, u16> }
 enum Shows { Picture { name: String, fill: [f64; 6] }, Clip }
 
 /// a placement on a clip's frame: the placed id, where it is drawn (a bitmap shape's fill folded
-/// in), the placement as the clip states it, and what it draws
-struct Slot { id: u16, mat: ImageLocalMatrix, at: Level, shows: Shows }
+/// in), the placement as the clip states it, what it draws, and whether it is hidden and no mask
+struct Slot { id: u16, mat: ImageLocalMatrix, at: Level, shows: Shows, hidden: bool }
 
 impl Slot {
     /// the piece it draws, where it is a picture
@@ -1346,8 +1346,9 @@ fn build_anim_frame_images(
                             placed_now.and_then(|f| f.iter().find(|p| p.depth == depth)).map(Look::of).unwrap_or_default()
                         };
                         let clips_at = |depth: u16| placed_now.and_then(|f| f.iter().find(|p| p.depth == depth)).and_then(|p| p.clip_depth);
-                        // (a placement the source hides is on its depth and is not drawn)
-                        let hidden_at = |depth: u16| placed_now.is_some_and(|f| f.iter().any(|p| p.depth == depth && !p.visible));
+                        // (a placement the source hides is on its depth and is not drawn; one that
+                        // masks cuts by its shape all the same)
+                        let hidden_at = |depth: u16| placed_now.is_some_and(|f| f.iter().any(|p| p.depth == depth && !p.visible && p.clip_depth.is_none()));
 
                         // Animation local origin (0,0) in world space = root_xf.apply(0,0)
                         // This is the TRUE rotation center: Flash rotates sub-sprites around (0,0).
@@ -2102,14 +2103,15 @@ pub fn extract_projectile_frame_images_from_swf_skipping(
     let blank = draws_nothing(swf);
     // each clip's frames, off the one reader of a timeline: each depth's placement as the format
     // keeps it. a child placed under a name in `skip` is left out, of the wrapper that holds it
-    // as well; so is a hidden placement, a collision box (a placement under a name the format
-    // reads as one) and a thing that draws nothing
+    // as well; so is a collision box (a placement under a name the format reads as one) and a
+    // thing that draws nothing. a hidden placement is kept marked: it cuts where it masks or is
+    // in a clip that does, and draws nowhere
     let tables: PieceTable = all_sprites.iter().map(|(&clip, sprite)| (clip,
         crate::swf_timeline::frames(&sprite.tags).iter().enumerate().map(|(frame, placed)| {
-            let kept = || placed.iter().filter(|p| p.visible && !blank.contains(&p.char_id)
+            let kept = || placed.iter().filter(|p| !blank.contains(&p.char_id)
                 && !p.name.as_ref().is_some_and(|n| skip.contains(n) || crate::sprite_parser::BoxType::from_instance_name(n).is_some()));
             if clip == inner_sprite_id && std::env::var("PEPTIDE_DUMP_EFFECTS").is_ok() {
-                for p in kept() { eprintln!("[place] sprite {clip} frame {frame} depth {} id {} matrix {:?} alpha {} masks to {:?} draws {:?}", p.depth, p.char_id, p.matrix, p.alpha, p.clip_depth, shows(p.char_id)); }
+                for p in kept() { eprintln!("[place] sprite {clip} frame {frame} depth {} id {} matrix {:?} alpha {} shown {} masks to {:?} draws {:?}", p.depth, p.char_id, p.matrix, p.alpha, p.visible, p.clip_depth, shows(p.char_id)); }
             }
             ClipFrame {
                 masks: kept().filter_map(|p| Some((p.depth, p.clip_depth?))).collect(),
@@ -2121,22 +2123,23 @@ pub fn extract_projectile_frame_images_from_swf_skipping(
                     // (a shape draws its picture at the fill's own scale and offset: an
                     // explosion grows its picture by its fill)
                     let mat = if img_result.shape_to_bitmap.contains_key(&p.char_id) { with_fill(mat, img_result.shape_pivot.get(&p.char_id), img_result.shape_fill_scale.get(&p.char_id)) } else { mat };
-                    Some(Slot { id: p.char_id, mat, at, shows })
+                    Some(Slot { id: p.char_id, mat, at, shows, hidden: !p.visible && p.clip_depth.is_none() })
                 }).collect(),
             }
         }).collect())).collect();
     // A CLIP INSIDE A CLIP draws what it shows on the frame its instance has reached, each clip
     // under it running its own frame scripts (`nest`), its masks cut in at its own level (so a
     // mask that is a clip masks with every piece it draws, and a clip under a mask is cut piece by
-    // piece)
-    fn flat_of(i: &crate::nest::Inst, tables: &PieceTable, img: &ImageExtractionResult, cuts: &mut Cuts, level: u32) -> Vec<ClipPiece> {
-        let Some(frames) = tables.get(&i.id()).filter(|f| !f.is_empty() && i.shown() && level <= 16) else { return Vec::new() };
+    // piece). `masking`: it is a mask or in one, and a mask cuts by its shape, hidden or not, as
+    // does everything inside it
+    fn flat_of(i: &crate::nest::Inst, masking: bool, tables: &PieceTable, img: &ImageExtractionResult, cuts: &mut Cuts, level: u32) -> Vec<ClipPiece> {
+        let Some(frames) = tables.get(&i.id()).filter(|f| !f.is_empty() && !i.gone() && (i.shown() || masking) && level <= 16) else { return Vec::new() };
         let frame = &frames[i.pos().min(frames.len() - 1)];
         let (mut flat, mut at): (Vec<ClipPiece>, Vec<u16>) = (Vec::new(), Vec::new());
-        for s in &frame.slots {
+        for s in frame.slots.iter().filter(|s| masking || !s.hidden) {
             if let Some(p) = s.picture() { flat.push(p); at.push(s.at.depth); continue }
             let Some(kid) = i.kid(s.at.depth, s.id) else { continue };
-            for k in flat_of(kid, tables, img, cuts, level + 1) {
+            for k in flat_of(kid, masking || s.at.clips.is_some(), tables, img, cuts, level + 1) {
                 flat.push(ClipPiece { mat: s.mat.compose(&k.mat), path: std::iter::once(s.at).chain(k.path.iter().copied()).collect(), ..k });
                 at.push(s.at.depth);
             }
@@ -2150,11 +2153,11 @@ pub fn extract_projectile_frame_images_from_swf_skipping(
     let Some(top) = tables.get(&inner_sprite_id) else { return Ok(ProjectileFrameImages::default()) };
     let mut effect_frames: Vec<Vec<ClipPiece>> = Vec::new();
     for (f, frame) in top.iter().enumerate() {
-        let mut snap: Vec<ClipPiece> = frame.slots.iter().filter_map(Slot::picture).collect();
+        let mut snap: Vec<ClipPiece> = frame.slots.iter().filter(|s| !s.hidden).filter_map(Slot::picture).collect();
         let run = clips.run(inner_sprite_id, f, true);
-        for s in &frame.slots {
+        for s in frame.slots.iter().filter(|s| !s.hidden) {
             let Some(kid) = run.kid(s.at.depth, s.id).filter(|_| matches!(s.shows, Shows::Clip)) else { continue };
-            for i in flat_of(kid, &tables, img_result, &mut cuts, 0) {
+            for i in flat_of(kid, s.at.clips.is_some(), &tables, img_result, &mut cuts, 0) {
                 snap.push(ClipPiece { mat: s.mat.compose(&i.mat), path: std::iter::once(s.at).chain(i.path.iter().copied()).collect(), ..i });
             }
         }
@@ -3866,5 +3869,41 @@ mod tests {
             mask(place(Place(13), 1, None, None), 5), place(Place(1), 2, None, None), swf::Tag::ShowFrame,
         ], &[1, 3]);
         assert_eq!(shown, vec![vec![("p1".to_string(), None), ("p3".to_string(), Some(5))]]);
+    }
+    fn hide(tag: swf::Tag<'static>) -> swf::Tag<'static> {
+        let swf::Tag::PlaceObject(mut po) = tag else { return tag };
+        po.is_visible = Some(false);
+        swf::Tag::PlaceObject(po)
+    }
+
+    #[test]
+    fn an_animations_hidden_mask_still_masks() {
+        use swf::PlaceObjectAction::Place;
+        // a picture placed hidden as a mask, and a clip placed hidden as one
+        let shown = |id: u16| animated(vec![clip(13, vec![place(Place(3), 1, None, None), swf::Tag::ShowFrame])], vec![
+            hide(mask(place(Place(id), 1, None, None), 5)), place(Place(1), 2, None, None), swf::Tag::ShowFrame,
+        ], &[1, 3]);
+        assert_eq!(shown(3), vec![vec![("p3".to_string(), Some(5)), ("p1".to_string(), None)]]);
+        assert_eq!(shown(13), vec![vec![("p1".to_string(), None), ("p3".to_string(), Some(5))]]);
+    }
+
+    #[test]
+    fn a_projectiles_hidden_mask_cuts_and_is_not_drawn() {
+        use swf::PlaceObjectAction::Place;
+        let img = pictures(&[1, 3]);
+        let cut = |tags: Vec<swf::Tag<'static>>| {
+            let mut all = vec![clip(13, vec![hide(place(Place(3), 1, None, None)), swf::Tag::ShowFrame])];
+            all.push(clip(10, tags));
+            let out = extract_projectile_frame_images_from_swf_skipping(&package(all), "x", 10, &img, &[]).unwrap();
+            (out.frames[0].clone().unwrap_or_default(), out.parts[0].iter().map(|p| p.sym.clone()).collect::<Vec<_>>())
+        };
+        // a picture placed hidden as a mask; a clip placed hidden as one, what it holds hidden too
+        for hidden in [hide(mask(place(Place(3), 1, None, None), 5)), hide(mask(place(Place(13), 1, None, None), 5))] {
+            let (first, parts) = cut(vec![hidden, place(Place(1), 2, Some((1.0, 0.0)), None), swf::Tag::ShowFrame]);
+            assert!(first.starts_with("p1_cut_"), "{first}");
+            assert!(!parts.contains(&"p3".to_string()), "{parts:?}");
+        }
+        // (hidden in a clip that masks nothing, it is not drawn)
+        assert_eq!(cut(vec![place(Place(13), 1, None, None), place(Place(1), 2, None, None), swf::Tag::ShowFrame]), ("p1".to_string(), vec!["p1".to_string()]));
     }
 }
