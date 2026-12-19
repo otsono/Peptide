@@ -1261,7 +1261,8 @@
     const items=[{ title:w.deletes?"Trash":"Library Changes" }].concat(open.length?open.map(t=>({ label:(w.deletes?"Restore ":"Undo ")+t.label, hint:when(t), act:()=>libOp({ op:"undo", stamp:t.stamp }) })):[{ label:w.deletes?"Trash Is Empty":"No Changes", off:true }]);
     ctxOpen({ clientX:w.x, clientY:w.y }, items);
   };
-  function libNew(into, folder){ appPrompt(folder?"New Folder":"New Script", folder?"":"Script.hx", "Create", name=>{ if(!folder&&!/\.hx$/i.test(name)) name+=".hx"; TRAIL.tree[into]=true; libOp(folder?{ op:"new", path:into+"/"+name, folder:true }:{ op:"new", path:into+"/"+name }); }); }
+  function libNew(into, folder){ const ext=edScriptLang()==="as3"?".as":".hx";      // (a new script is in the language the project's format runs)
+    appPrompt(folder?"New Folder":"New Script", folder?"":"Script"+ext, "Create", name=>{ if(!folder&&!/\.(hx|as)$/i.test(name)) name+=ext; TRAIL.tree[into]=true; libOp(folder?{ op:"new", path:into+"/"+name, folder:true }:{ op:"new", path:into+"/"+name }); }); }
   function libRename(path){ const parts=path.split("/"), name=parts.pop(); appPrompt("Rename", name, "Rename", to=>{ if(to!==name) libOp({ op:"rename", from:path, to:parts.concat([to]).join("/") }); }); }
   // an entity's animations, made, copied, renamed and deleted in its file (the one open in the Animations tab), and a new entity
   function animOp(what, name){

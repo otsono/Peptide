@@ -48,6 +48,8 @@ pub fn view_have(fraytools: &Path, pictures: bool, also: &[String], have: &HashM
     let lib = dir.join("library");
     let mut problems: Vec<String> = Vec::new();
     // (a project native to SSF2 from before its animations carried their clips' own frame code gets it now)
+    // (and one laid out as an earlier Peptide did has its scripts moved to where they are kept now)
+    if let Err(e) = crate::native_project::layout_ensure(dir) { problems.push(format!("{e:#}")); }
     if let Err(e) = crate::native_project::frame_scripts_ensure(dir) { problems.push(format!("the package's frame code is not on the animations: {e:#}")); }
     let (scripts, controller, lister) = trail_scripts(&lib);
     // (a project with no trails listed is still a project: its entities, animations and files open the same)
@@ -196,14 +198,14 @@ pub fn view_have(fraytools: &Path, pictures: bool, also: &[String], have: &HashM
             if path.is_dir() { list(&path, root, out); continue; }
             let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
             if ext == "meta" || path.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.')) { continue; }
-            let kind = match ext.as_str() { "entity" => "entity", "hx" => "script", "png" | "jpg" | "jpeg" => "picture", "wav" | "ogg" | "mp3" => "sound", "palettes" => "palettes", _ => "file" };
+            let kind = match ext.as_str() { "entity" => "entity", "hx" | "as" => "script", "png" | "jpg" | "jpeg" => "picture", "wav" | "ogg" | "mp3" => "sound", "palettes" => "palettes", _ => "file" };
             // a script's own bookkeeping says what kind of object runs it, which is what `self` is inside it
             let script_meta = (kind == "script").then(|| std::fs::read_to_string(format!("{}.meta", path.display())).ok()).flatten()
                 .and_then(|t| serde_json::from_str::<Value>(&t).ok());
             let object = script_meta.as_ref()
                 .and_then(|m| m["pluginMetadata"].as_object().and_then(|p| p.values().find_map(|v| v["objectType"].as_str().map(str::to_string))));
-            // (and what language it is written in: only hscript gets the hscript check)
-            let language = script_meta.as_ref().and_then(|m| m["language"].as_str().map(str::to_string));
+            // (and what language it is written in: only hscript gets the hscript check. a `.meta` that does not say leaves it to the file's name)
+            let language = script_meta.as_ref().and_then(|m| m["language"].as_str().map(str::to_string)).or_else(|| (ext == "as").then(|| crate::native_frames::LANGUAGE.to_string()));
             // (a sound is played by the id its own bookkeeping gives it)
             let id = (kind == "sound").then(|| std::fs::read_to_string(format!("{}.meta", path.display())).ok()).flatten()
                 .and_then(|t| serde_json::from_str::<Value>(&t).ok()).and_then(|m| m["id"].as_str().map(str::to_string));
@@ -821,7 +823,7 @@ pub(crate) fn content_scripts(lib: &Path, project: &Path) -> Value {
     let read = |p: &Path| std::fs::read_to_string(p).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok());
     let mut by_id: BTreeMap<String, String> = BTreeMap::new();
     fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
-        for e in std::fs::read_dir(dir).into_iter().flatten().flatten() { let p = e.path(); if p.is_dir() { walk(&p, out); } else if p.extension().is_some_and(|x| x == "hx") { out.push(p); } }
+        for e in std::fs::read_dir(dir).into_iter().flatten().flatten() { let p = e.path(); if p.is_dir() { walk(&p, out); } else if p.extension().is_some_and(|x| x == "hx" || x == "as") { out.push(p); } }
     }
     let mut scripts = Vec::new();
     walk(lib, &mut scripts);
@@ -846,13 +848,6 @@ pub(crate) fn content_scripts(lib: &Path, project: &Path) -> Value {
         for (key, value) in c.as_object().into_iter().flatten() {
             let (Some(role), Some(path)) = (key.strip_suffix("Id"), value.as_str().and_then(|s| by_id.get(s))) else { continue };
             roles.entry(path.clone()).or_insert(json!({ "type": c["type"], "role": role }));
-        }
-    }
-    // a project native to SSF2 keeps each fighter's declared hit stats as a file of its own, named for the fighter
-    if crate::native_project::native_of(project) == crate::native_project::Native::Ssf2 {
-        for id in manifest["content"].as_array().into_iter().flatten().filter_map(|c| c["id"].as_str()) {
-            let rel = crate::native_project::stats_file(id);
-            if project.join(&rel).is_file() { hits.entry(id.to_string()).or_insert(json!(rel)); }
         }
     }
     // the names each script makes at its own top (a frame script of an entity runs among its main script's)

@@ -419,13 +419,27 @@ the home screen's corner. playing the project:
   one native to SSF2: the structure converted the way the package has it (`ssf2_converter::kept`:
   one animation for each frame label of the fighter's own timeline, named as the label, in its
   order, a label that places no clip of its own showing the one still there; nothing split, added
-  or turned as a Fraymakers fighter needs), the package's own classes as its scripts
-  (`library/scripts/Source`, each class written out whole as ActionScript by
-  `ssf2_converter::as3_source`: package, imports, typed fields with their starting values,
-  signatures, bodies; for reading, and a start for a `.as` file, see SSF2 export), what the package declares as numbers
-  (`library/stats/<fighter>.json`: its stats, each attack's boxes, each projectile's, in the
-  package's own names and units, written by `ssf2_converter::declared`), and the package kept in
-  `source/`. it is made a Fraymakers project only by publishing its package (SSF2 export) and
+  or turned as a Fraymakers fighter needs), and the package kept in `source/`. its library is laid
+  out as the conversion for Fraymakers lays it out: the same folders, file names, manifest and
+  ids, each script a `.as` file whose `.meta` says `as3` and holding what the package itself has
+  for it (the import swaps each translated script for it in place, keeping its id and guid):
+
+  | script | holds |
+  |---|---|
+  | `<Fighter>/Script.as` | the fighter's own class, written out whole by `ssf2_converter::as3_source` |
+  | `<Fighter>/CharacterStats.as`, `AnimationStats.as`, `HitboxStats.as` | what it declares: its stats, each attack's stats, each attack's boxes (`hitbox<n>`, `n` the box it is for) |
+  | `Projectile/<Name>Script.as`, `<Name>Stats.as`, `<Name>HitboxStats.as` | the projectile's class, its declared stats and boxes |
+  | `Source/<Class>.as` | every other class of the package with something to edit |
+  | any other (`AiScript.as`, a projectile's `AnimationStats.as`) | a one-line comment: the package has nothing for it |
+
+  the stats scripts are one ActionScript object each, in the package's own names and units.
+  `native_project::declared_of` reads them back (through `as3c::literal`) and `declared_put`
+  writes them; `peptide.json` says which script is which (`declared`: guids by fighter and
+  projectile; `code`: the class each script holds), taken from the links the conversion notes as
+  it writes each fighter's and projectile's script (`declared::links`). a project laid out the
+  earlier way (classes as `Source/*.hx`, values in `library/stats/*.json`) is moved when it is
+  opened or exported (`layout_ensure`), edits kept. a fighter with no costumes in the game's
+  table (or no table near) keeps one costume, the colours its art is drawn in. it is made a Fraymakers project only by publishing its package (SSF2 export) and
   converting that (`for_fraymakers`, kept in `build/translated` and done again when the project
   changes), so an untouched one converts to exactly what `peptide convert` makes of the file.
   `pack` publishes that for Fraymakers, and the File menu's Convert to Fraymakers writes it beside
@@ -468,13 +482,13 @@ the home screen's corner. playing the project:
   swapped for a tag and the block read again as an import reads it, so each value names the one
   instruction it came from, and that instruction alone is given the new number (branches and
   handlers moved to match). the result is read back and has to match the project. it is kept in
-  `build/ssf2` and made again only when the package or a stats file changes, so an unchanged
+  `build/ssf2` and made again only when the package or a script changes, so an unchanged
   project costs nothing and a changed one about 25 ms. a value the package works out from others
   (`gravity: 0.65 * 2`) is solved for: the instructions it reads are found by nudging them in
   groups, and the one it moves with is given the number that makes the value come out right. a
   stat new to the file goes in beside one of the same block, its object built one entry longer.
   both are read back like the rest. the project's own
-  ActionScript (`.as` files anywhere under `library/scripts`) is compiled in by `as3c::into_package`:
+  ActionScript (`.as` files anywhere under `library/scripts`, the stats scripts and the one-line notes aside) is compiled in by `as3c::into_package`:
   a class the package has takes the members a file states (a method in place of its own, keeping
   its signature; a constant field's value; anything new added) and keeps the rest, its constructor
   too unless the file states one. so a file holds only what it changes. a new `override` takes
@@ -482,7 +496,7 @@ the home screen's corner. playing the project:
   is refused, as the game would refuse it. a file's static fields and loose code run after the
   class's own static initializer (`declared_write::run_after`). a class the package hasn't is
   added. the classes the
-  import shows (`library/scripts/Source`, `.hx` files whose `.meta` says `as3`) count too: the
+  import wrote (the fighter's `Script.as`, the projectiles', `library/scripts/Source`) count too: the
   import keeps each as it wrote it (`source/classes`), and an edited one is cut to the members
   that read differently (`as3c::changed_members`), so an untouched class leaves the package as it
   came. `crates/as3c/tests/transplant_packages.rs` puts a change into every fighter and stage package of the
@@ -538,7 +552,13 @@ the home screen's corner. playing the project:
     `palette_gen::take_portrait_slots`): the portrait's lists
   - a costume taken out: its statement taken out of the code; a new costume: a copy of the
     statement of one the fighter has, holding the new one's numbers
-  every other fighter's costumes have to read as they did. the copy goes beside the package under
+  - a fighter the table has no costumes for: an entry of its own once its colours are edited,
+    written as the table writes another fighter's (the statement that starts that fighter's
+    list, then one costume statement for each of the project's, with this fighter's id and
+    colours). one the table names but keeps another way than as lists of colours is left alone
+    and said so
+  every other fighter's costumes have to read as they did. the table is the one beside where the
+  package was imported from, else the linked game's. the copy goes beside the package under
   the game's own name for the table (`export/`), and Live puts it in place of the game's
   (`ssf2::live_swap`).
 - **SSF2 pictures and sounds** -- the import fingerprints every picture and sound it writes
@@ -1748,7 +1768,9 @@ negation, matching SWF's `atan2(b, a)`).
 #### `palette_gen.rs`
 `generate_palettes_and_remap(...)`: `build_from_ssf2` is the real path (uses `misc.ssf` costume
 tables, ~15 costumes); `build_from_sprites` / `kmeans` / `rotate_hue` is the fallback (k-means
-from idle-sprite pixels + hue-rotated team variants). `build_output` writes `costumes.palettes`,
+from idle-sprite pixels + hue-rotated team variants; an import keeps the art's own most used
+colours and the one costume instead, since the game swaps exact colours and made-up costumes
+are not the package's). `build_output` writes `costumes.palettes`,
 its `.meta`, and the preview PNG. the conversion's last step
 (`write_previews`) then gives each palette file its preview: the art of every entity that wears
 the palette (the fighter, its menu art, its projectiles), in the colours it is stored in. each
