@@ -525,7 +525,7 @@ pub fn declared_of(project_dir: &Path) -> Result<std::collections::BTreeMap<Stri
     let read = |guid: &Value| -> Result<Option<(String, Said)>> {
         let Some(guid) = guid.as_str() else { return Ok(None) };
         let file = files.get(guid).ok_or_else(|| anyhow!("{TAG} names a stats script that is not in the library (guid {guid})"))?;
-        let rel = file.strip_prefix(project_dir).unwrap_or(file).display().to_string();
+        let rel = file.strip_prefix(project_dir).unwrap_or(file).to_string_lossy().replace('\\', "/");
         let said = as3c::literal::value(&std::fs::read_to_string(file).with_context(|| format!("reading {rel}"))?).map_err(|e| anyhow!("{rel}: {e}"))?;
         Ok(Some((rel, said)))
     };
