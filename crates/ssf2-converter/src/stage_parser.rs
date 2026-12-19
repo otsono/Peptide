@@ -2347,11 +2347,11 @@ pub fn parse_stage_opts(path: &Path, render_art_flag: bool) -> Result<StageModel
             // platform's clip only the game's library draws is found there)
             let local = sym_names.iter().find(|(id, n)| clip_name_is(n, &want) && sprites.contains_key(id)).map(|(id, _)| *id);
             let mut frames: Vec<StageArt> = match local {
-                Some(cid) => lib_clip_frames(cid, &planes, &sym_names, &sprites, &shape_defs, &bitmaps),
+                Some(cid) => lib_clip_frames(cid, &planes, &sym_names, &sprites, &shape_defs, &bitmaps, &art_abcs),
                 None => {
                     let shared = (0..crate::shared_packages::manifest_packages().len()).filter_map(pkg_art).find_map(|a| {
                         let cid = a.sym_names.iter().find(|(id, n)| clip_name_is(n, &want) && a.sprites.contains_key(id)).map(|(id, _)| *id)?;
-                        Some(lib_clip_frames(cid, &planes, &a.sym_names, &a.sprites, &a.shape_defs, &a.bitmaps))
+                        Some(lib_clip_frames(cid, &planes, &a.sym_names, &a.sprites, &a.shape_defs, &a.bitmaps, &a.abcs))
                     });
                     match shared {
                         Some(f) => { log::info!("the stage's code makes a clip '{name}' by linkage, drawn out of a shared package"); f }
@@ -2873,10 +2873,11 @@ fn plain_name(t: &str) -> String {
 /// a library clip's own timeline, frame by frame, rasterised: over as long as it and the clips
 /// inside it take to come round together (a butterfly turns over its own 111 frames)
 fn lib_clip_frames(cid: u16, planes: &PlaneMap, sym_names: &BTreeMap<u16, String>, sprites: &BTreeMap<u16, &Vec<swf::Tag>>,
-                   shape_defs: &BTreeMap<u16, &swf::Shape>, bitmaps: &BTreeMap<u16, (u32, u32, Vec<u8>)>) -> Vec<StageArt> {
+                   shape_defs: &BTreeMap<u16, &swf::Shape>, bitmaps: &BTreeMap<u16, (u32, u32, Vec<u8>)>,
+                   abcs: &[crate::abc_parser::AbcFile]) -> Vec<StageArt> {
     let sprite_frames: BTreeMap<u16, Vec<Vec<PlacedChild>>> = sprites.iter().map(|(id, tags)| (*id, build_frames(tags))).collect();
     let labelled = labelled_clips(sprites);
-    let clips = crate::nest::Clips::from_tags(sprites.iter().map(|(id, t)| (*id, t.as_slice())), sym_names, std::borrow::Cow::Owned(Vec::new()));
+    let clips = crate::nest::Clips::from_tags(sprites.iter().map(|(id, t)| (*id, t.as_slice())), sym_names, std::borrow::Cow::Borrowed(abcs));
     let none = std::collections::BTreeSet::new();
     let walk = Walk { planes, sym_names, shape_defs, sprite_frames: &sprite_frames, clips: &clips, labelled: &labelled,
                       hidden_syms: &none, collision_syms: &none, hidden_too: false };
@@ -2889,7 +2890,10 @@ fn lib_clip_frames(cid: u16, planes: &PlaneMap, sym_names: &BTreeMap<u16, String
     let per_frame: Vec<Vec<Instance>> = (0..span).map(|g| {
         let mut out = Vec::new();
         if let Some(children) = clip.get(g % clip.len().max(1)) {
-            walk_frame(children, &walk, At { inst_clip: Some(cid), ..At::top(Mat::id(), g) }, &mut out);
+            // (the clip stepped a frame a frame, so each clip in it is as old as its own placement
+            // and takes the calls the clip's code makes on it)
+            let owner = clips.run(cid, g, true);
+            walk_frame(children, &walk, At { inst_clip: Some(cid), run: Some(&owner), ..At::top(Mat::id(), g) }, &mut out);
         }
         out.retain(|i| shape_defs.contains_key(&i.shape_id));
         out
@@ -7853,5 +7857,26 @@ mod tests {
         let root = build_frames(&[place(2, 1, None), swf::Tag::ShowFrame]).remove(0);
         let got = drawn(&root, &sprites, &classes, &[hides_itself("Phases", 2)], &BTreeSet::new(), false, 4);
         assert_eq!(got, vec![vec![(9, false)]; 4]);
+    }
+
+    #[test]
+    fn a_library_clip_is_drawn_as_its_clips_run() {
+        let shape = square();
+        let shape_defs: BTreeMap<u16, &swf::Shape> = [(9, &shape)].into();
+        let (planes, bitmaps) = (PlaneMap::new(), BTreeMap::new());
+        let held = |f: Vec<StageArt>| f.iter().map(|a| a.hold).collect::<Vec<_>>();
+        // clip 2 places clip 3, which holds the shape for two frames and hides itself on its second
+        let (outer, inner) = (clip(3, 1, &[]), clip(9, 2, &[]));
+        let sprites: BTreeMap<u16, &Vec<swf::Tag>> = [(2, &outer), (3, &inner)].into();
+        let classes: BTreeMap<u16, String> = [(3, "Puff".to_string())].into();
+        assert_eq!(held(lib_clip_frames(2, &planes, &classes, &sprites, &shape_defs, &bitmaps, &[])), vec![2]);
+        assert_eq!(held(lib_clip_frames(2, &planes, &classes, &sprites, &shape_defs, &bitmaps, &[hides_itself("Puff", 2)])), vec![1]);
+        // clip 2 places clip 3 on its second frame, and clip 3 shows the shape on its first only:
+        // a clip starts on its first frame when it is placed, whatever frame that is
+        let outer = vec![swf::Tag::ShowFrame, place(3, 1, None), swf::Tag::ShowFrame];
+        let inner = vec![place(9, 1, None), swf::Tag::ShowFrame,
+                         swf::Tag::RemoveObject(swf::RemoveObject { depth: 1, character_id: None }), swf::Tag::ShowFrame];
+        let sprites: BTreeMap<u16, &Vec<swf::Tag>> = [(2, &outer), (3, &inner)].into();
+        assert_eq!(held(lib_clip_frames(2, &planes, &BTreeMap::new(), &sprites, &shape_defs, &bitmaps, &[])), vec![1]);
     }
 }
