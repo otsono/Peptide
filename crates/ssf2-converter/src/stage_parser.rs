@@ -319,6 +319,9 @@ pub struct ClipAnim {
     /// When the driving clip picks its segment at random (`"loop_" + randomInteger(1, 4)`), the
     /// labels it picks between. Carried on each of them so the emitter can make the same choice.
     pub pick_between: Vec<String>,
+    /// The body the clip declares on each of `frames` (its `hitBox…` children, one box a
+    /// placement), in the clip's own space: what the object is hit on, whatever it draws.
+    pub body: Vec<Vec<Rect>>,
 }
 
 impl Hazard {
@@ -5762,28 +5765,49 @@ fn extract_labeled_clip_anims(
                 driver_id.and_then(|id| sym_names.get(&id)));
         }
         // walk every sub-frame, then composite all frames onto one fixed union canvas (no wiggle).
-        // (a piece that starts hidden, a box or a guide, stays in: it draws nothing, and the
-        // canvas it helps size is what the object's own boxes are measured from)
         let per_frame: Vec<Vec<Instance>> = (0..sub_len).map(|g| {
             let mut out = Vec::new();
             walk_frame(children, &walk, At::top(Mat::id(), g), &mut out);
             out.retain(|i| shape_defs.contains_key(&i.shape_id));
             out
         }).collect();
-        let all: Vec<&Instance> = per_frame.iter().flatten().collect();
-        let bounds = (!all.is_empty()).then(|| (
-            all.iter().map(|i| i.aabb.left()).fold(f64::MAX, f64::min),
-            all.iter().map(|i| i.aabb.top()).fold(f64::MAX, f64::min),
-            all.iter().map(|i| i.aabb.right()).fold(f64::MIN, f64::max),
-            all.iter().map(|i| i.aabb.bottom()).fold(f64::MIN, f64::max),
-        ));
+        // a piece hidden as it is placed (a box, a guide) is drawn by nothing: the picture and
+        // its canvas are the rest
+        let art: Vec<Vec<&Instance>> = per_frame.iter()
+            .map(|f| f.iter().filter(|i| !i.hidden_by_class).collect()).collect();
+        // ...and a piece under a body box's name is the body the clip declares on that frame,
+        // whatever the picture is: one box a placement, the shapes of one placement as one
+        let mut body: Vec<Vec<Rect>> = per_frame.iter().map(|f| {
+            let mut boxes: Vec<(u64, Rect)> = Vec::new();
+            for i in f {
+                let named = i.named_path.last().and_then(|n| crate::sprite_parser::BoxType::from_instance_name(n));
+                if named != Some(crate::sprite_parser::BoxType::Hurtbox) { continue; }
+                let own = Rect { x: i.aabb.x - ox, y: i.aabb.y - oy, ..i.aabb };
+                match boxes.iter_mut().find(|(path, _)| *path == i.inst_path) {
+                    Some((_, r)) => {
+                        let (x, y) = (r.x.min(own.x), r.y.min(own.y));
+                        *r = Rect { x, y, w: r.right().max(own.right()) - x, h: r.bottom().max(own.bottom()) - y };
+                    }
+                    None => boxes.push((i.inst_path, own)),
+                }
+            }
+            boxes.into_iter().map(|(_, r)| r).collect()
+        }).collect();
+        let span = |of: &mut dyn Iterator<Item = &Instance>| of.fold(None, |b: Option<(f64, f64, f64, f64)>, i| {
+            let (l, t, r, d) = b.unwrap_or((f64::MAX, f64::MAX, f64::MIN, f64::MIN));
+            Some((l.min(i.aabb.left()), t.min(i.aabb.top()), r.max(i.aabb.right()), d.max(i.aabb.bottom())))
+        });
+        let bounds = span(&mut art.iter().flatten().copied());
         // (a frame that draws nothing is still a frame of the clip: a blank, so its labels and frame
-        // scripts stay on the frames they sit on)
-        let blank = || bounds.map(|(l, t, _, _)| StageArt {
+        // scripts stay on the frames they sit on. a section of nothing but boxes is all blanks,
+        // put where the boxes are)
+        let blank = || bounds.or_else(|| span(&mut per_frame.iter().flatten())).map(|(l, t, _, _)| StageArt {
             png: blank_png(), x: l - ox, y: t - oy, w: 1, h: 1, hold: 1, rotation: 0.0, scale_x: 1.0, scale_y: 1.0, alpha: 1.0, pivot: (0.0, 0.0), tint: TINT_ID });
-        let frames: Vec<StageArt> = per_frame.iter()
-            .filter_map(|insts| composite_layer(&insts.iter().collect::<Vec<_>>(), shape_defs, bitmaps, ox, oy, bounds).or_else(blank))
+        let frames: Vec<StageArt> = art.iter()
+            .filter_map(|insts| composite_layer(insts, shape_defs, bitmaps, ox, oy, bounds).or_else(blank))
             .collect();
+        // (a section that places nothing has no frames, and no body)
+        body.truncate(frames.len());
         // the clip's own frame scripts run as it plays, holds and all: the frames are kept whole
         // and split at its labels below
         // A label that draws NOTHING is still a state the class plays: bomb factory's block is
@@ -5825,12 +5849,13 @@ fn extract_labeled_clip_anims(
                     clip_scripts: clip_scripts.clone(),
                     loops: true,
                     pick_between: sp.pick_between.clone(),
+                    body: body[from..to.min(frames.len())].to_vec(),
                 });
             }
             continue;
         }
         anims.push(ClipAnim { label: label.clone(), frames, stop_frame: None, frame_velocities, clip_scripts: clip_scripts.clone(),
-                              loops: false, pick_between: Vec::new() });
+                              loops: false, pick_between: Vec::new(), body });
     }
     anims
 }
@@ -7987,5 +8012,39 @@ mod tests {
         let (outer, inner) = (clip(3, 1, &[]), clip(9, 2, &[]));
         let sprites: BTreeMap<u16, &Vec<swf::Tag>> = [(2, &outer), (3, &inner)].into();
         assert!(lib_clip_frames(2, &planes, &classes, &sprites, &shape_defs, &bitmaps, &[hides_itself("Puff", 1)]).is_empty());
+    }
+
+    #[test]
+    fn an_objects_picture_leaves_out_the_boxes_its_clip_hides_and_its_body_is_the_box() {
+        let shape = square();
+        let shape_defs: BTreeMap<u16, &swf::Shape> = [(9, &shape)].into();
+        let (planes, bitmaps) = (PlaneMap::new(), BTreeMap::new());
+        // clip 5 is a box that hides itself as it is placed; the stance (clip 3, three frames)
+        // places the art (clip 4) and the box as `hitBox`, 20 across and 5 down
+        let (art, hidden) = (clip(9, 1, &[]), clip(9, 1, &[]));
+        let boxed = || {
+            let mut tag = place(5, 2, Some("hitBox"));
+            if let swf::Tag::PlaceObject(po) = &mut tag {
+                po.matrix = Some(swf::Matrix::translate(swf::Twips::from_pixels(20.0), swf::Twips::from_pixels(5.0)));
+            }
+            tag
+        };
+        let stance = vec![place(4, 1, None), boxed(), swf::Tag::ShowFrame, swf::Tag::ShowFrame, swf::Tag::ShowFrame];
+        let object = vec![place(3, 1, Some("stance")), swf::Tag::ShowFrame];
+        let classes: BTreeMap<u16, String> = [(5, "Box".to_string())].into();
+        let code = [hides_itself("Box", 1)];
+        let sprites: BTreeMap<u16, &Vec<swf::Tag>> = [(2, &object), (3, &stance), (4, &art), (5, &hidden)].into();
+        let got = extract_labeled_clip_anims(2, &sprites, &classes, &shape_defs, &bitmaps, &planes, &code, 0.0, 0.0, &[]);
+        // the picture is the art alone, on every frame the stance runs
+        let seen: Vec<(f64, f64, u32, u32)> = got[0].frames.iter().map(|f| (f.x, f.y, f.w, f.h)).collect();
+        assert_eq!(seen, vec![(0.0, 0.0, 10, 10); 3]);
+        // and the body is the box where the stance places it
+        assert_eq!(got[0].body, vec![vec![Rect { x: 20.0, y: 5.0, w: 10.0, h: 10.0 }]; 3]);
+        // a stance of nothing but the box keeps its frames, each a blank, and its body
+        let stance = vec![boxed(), swf::Tag::ShowFrame, swf::Tag::ShowFrame, swf::Tag::ShowFrame];
+        let sprites: BTreeMap<u16, &Vec<swf::Tag>> = [(2, &object), (3, &stance), (5, &hidden)].into();
+        let got = extract_labeled_clip_anims(2, &sprites, &classes, &shape_defs, &bitmaps, &planes, &code, 0.0, 0.0, &[]);
+        assert_eq!(got[0].frames.iter().map(|f| (f.w, f.h)).collect::<Vec<_>>(), vec![(1, 1); 3]);
+        assert_eq!(got[0].body, vec![vec![Rect { x: 20.0, y: 5.0, w: 10.0, h: 10.0 }]; 3]);
     }
 }
