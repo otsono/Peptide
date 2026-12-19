@@ -336,12 +336,12 @@ pub fn flatten(
             // grown picture)
             let (dx, dy, own) = if tight {
                 *lit.entry(format!("{}|{chain}", art.bitmap_of(e))).or_insert_with(|| {
-                    let (out, dx, dy) = crate::swf_filter::apply(pic, &e.look.filters, sx, sy);
+                    let (out, dx, dy) = crate::swf_filter::apply(pic, &e.look.filters, 1.0 / sx, 1.0 / sy);
                     (dx as f64, dy as f64, reach_of(cover_of(&out), out.width(), out.height()))
                 })
             } else {
                 let (dx, dy) = *grown.entry(chain).or_insert_with(|| {
-                    let (_, dx, dy) = crate::swf_filter::apply(&image::RgbaImage::new(1, 1), &e.look.filters, sx, sy);
+                    let (_, dx, dy) = crate::swf_filter::apply(&image::RgbaImage::new(1, 1), &e.look.filters, 1.0 / sx, 1.0 / sy);
                     (dx as f64, dy as f64)
                 });
                 (dx, dy, [0.0, 0.0, w as f64 - 2.0 * dx, h as f64 - 2.0 * dy])
@@ -650,7 +650,9 @@ fn compose(
         }
         if !e.look.filters.is_empty() {
             let (sx, sy) = ((m[0] * m[0] + m[1] * m[1]).sqrt(), (m[2] * m[2] + m[3] * m[3]).sqrt());
-            let (out, dx, dy) = crate::swf_filter::apply(&rgba, &e.look.filters, sx, sy);
+            // (a filter's reach is stated in placed pixels, and the picture is not placed yet: one of
+            // its pixels is sx by sy of them)
+            let (out, dx, dy) = crate::swf_filter::apply(&rgba, &e.look.filters, 1.0 / sx, 1.0 / sy);
             // the filter grew the picture: its corner moved by (dx, dy) of its own pixels
             m[4] += m[0] * dx as f64 + m[2] * dy as f64;
             m[5] += m[1] * dx as f64 + m[3] * dy as f64;
@@ -999,6 +1001,28 @@ mod tests {
         assert_eq!((px.get_pixel(0, 0).0, px.get_pixel(20, 0).0, px.get_pixel(33, 0).0), ([0, 255, 0, 255], [0, 0, 0, 0], [0, 0, 255, 255]));
         // a piece wider than a picture, between two others: each of the three as it is placed
         assert_eq!(a.frames[&1].iter().map(|e| (e.shape_id, e.world_tx)).collect::<Vec<_>>(), vec![(2, 0.0), (5, 0.0), (1, 30.0)]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_filter_reaches_as_far_on_a_piece_placed_bigger() {
+        let dir = std::env::temp_dir().join(format!("peptide-flatten-glow-scaled-{}", std::process::id()));
+        let (s2b, piv, fill) = (BTreeMap::new(), BTreeMap::new(), BTreeMap::new());
+        let art = Art { shape_to_bitmap: &s2b, shape_pivot: &piv, shape_fill_scale: &fill, clips: &Default::default() };
+        let glow = swf::Filter::GlowFilter(Box::new(swf::GlowFilter {
+            color: swf::Color { r: 0, g: 255, b: 0, a: 255 },
+            blur_x: swf::Fixed16::from_f64(8.0), blur_y: swf::Fixed16::from_f64(8.0),
+            strength: swf::Fixed8::from_f64(1.0),
+            flags: swf::GlowFilterFlags::COMPOSITE_SOURCE | swf::GlowFilterFlags::from_passes(1),
+        }));
+        // the 10x10 square placed four times its size under a glow of 8: 40 across and a glow of
+        // 4 placed pixels a side, one of its own pixels (and the two pixels smoothing carries)
+        let mut lit = FrameImageEntry { world_a: 4.0, world_d: 4.0, world_sx: 4.0, world_sy: 4.0, ..piece(2, 1, 100.0) };
+        lit.look.filters = vec![glow];
+        let (mut anims, mut images) = staged(&dir, &[], vec![vec![lit]]);
+        assert_eq!(flatten(&mut anims, &mut images, &art, &dir, "t").unwrap(), 1);
+        let e = &anims["a"].frames[&0][0];
+        assert_eq!((images[&e.shape_id].width, e.world_tx), (52, 94.0));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
