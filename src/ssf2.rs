@@ -1362,7 +1362,7 @@ fn new_content(ours: &[u8], swf: &Path, data: &Path, dir: &Path) -> Result<(Stri
 }
 
 /// `peptide ssf2 export <project.fraytools> [-o <out.ssf>]`: the project's package with what its
-/// stats files change written in (`native_project::for_ssf2`), copied to `-o` when given.
+/// stats scripts and its own code change written in (`native_project::for_ssf2`), copied to `-o` when given.
 fn cmd_export(args: &[String]) -> Result<()> {
     let project = args.iter().find(|a| !a.starts_with('-') && args.iter().position(|x| x == "-o").is_none_or(|i| args.get(i + 1) != Some(a)))
         .ok_or_else(|| anyhow!("usage: peptide ssf2 export <project.fraytools> [-o <out.ssf>]"))?;
@@ -1373,6 +1373,20 @@ fn cmd_export(args: &[String]) -> Result<()> {
         std::fs::copy(&built.path, out)?;
         at = PathBuf::from(out);
     }
+    said_of(&built);
+    // (the costume table beside the package, under the game's own name for it)
+    if let Some(table) = &built.costumes {
+        let to = at.parent().unwrap_or(Path::new(".")).join(table.file_name().unwrap_or_default());
+        if to != *table { std::fs::copy(table, &to)?; }
+        eprintln!("costume table: {} (put it in place of the game's own)", to.display());
+    }
+    println!("{} ({} value(s) changed, {} not written, {} in {} ms)", at.display(), built.written.changed.len(), built.written.not_written.len(),
+        if built.made { "made" } else { "unchanged, kept" }, started.elapsed().as_millis());
+    Ok(())
+}
+
+/// what a build of an SSF2 project changed and could not write, a line each
+fn said_of(built: &crate::native_project::Ssf2Package) {
     for path in &built.written.not_written { eprintln!("not written (the package states no single value for it): {path}"); }
     for clip in &built.played { eprintln!("clip set to play as the project sets it: {clip}"); }
     for b in &built.boxes { eprintln!("box put back: {b}"); }
@@ -1382,16 +1396,26 @@ fn cmd_export(args: &[String]) -> Result<()> {
     for m in &built.media { eprintln!("put in: {m}"); }
     for m in &built.media_not { eprintln!("not written: {m}"); }
     for l in &built.labels { eprintln!("label renamed: {l}"); }
-    // (the costume table beside the package, under the game's own name for it)
-    if let Some(table) = &built.costumes {
-        let to = at.parent().unwrap_or(Path::new(".")).join(table.file_name().unwrap_or_default());
-        if to != *table { std::fs::copy(table, &to)?; }
-        eprintln!("costume table: {} (put it in place of the game's own)", to.display());
-    }
     for change in &built.code { eprintln!("own code: {change}"); }
     for plugin in &built.plugins { eprintln!("plugin put in: {plugin}"); }
-    println!("{} ({} value(s) changed, {} not written, {} in {} ms)", at.display(), built.written.changed.len(), built.written.not_written.len(),
-        if built.made { "made" } else { "unchanged, kept" }, started.elapsed().as_millis());
+}
+
+/// `peptide export` for a project kept in SSF2's format: its package and, where its colours were
+/// edited, the costume table, in the project's `export` folder and in each of `outs`.
+pub(crate) fn export(project: &Path, outs: &[PathBuf]) -> Result<()> {
+    let (at, built) = crate::native_project::export_ssf(project)?;
+    said_of(&built);
+    let table = built.costumes.as_ref().and_then(|t| Some(at.parent()?.join(t.file_name()?)));
+    for dir in outs {
+        std::fs::create_dir_all(dir)?;
+        for f in [Some(&at), table.as_ref()].into_iter().flatten() {
+            let to = dir.join(f.file_name().unwrap_or_default());
+            std::fs::copy(f, &to)?;
+            println!("{}", to.display());
+        }
+    }
+    if outs.is_empty() { for f in [Some(&at), table.as_ref()].into_iter().flatten() { println!("{}", f.display()); } }
+    if table.is_some() { eprintln!("the costume table goes in place of the game's own"); }
     Ok(())
 }
 

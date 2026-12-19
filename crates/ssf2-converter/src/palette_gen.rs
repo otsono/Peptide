@@ -333,9 +333,19 @@ fn build_from_sprites(
     }
     if pixels.is_empty() { pixels = vec![[220,50,50],[50,50,220],[50,180,50]]; }
 
-    let palette = kmeans(&pixels, PALETTE_SIZE);
+    // a project that keeps its colours for the game (it is recording them) keeps what the art has:
+    // its own colours as they are, the most used first, and no costume made up. the game swaps a
+    // colour only where the art has that very colour
+    let kept = PORTRAIT_SLOTS.lock().is_ok_and(|s| s.is_some());
+    let palette = if kept {
+        let mut used: BTreeMap<[u8; 3], usize> = BTreeMap::new();
+        for px in &pixels { *used.entry(*px).or_default() += 1; }
+        let mut by_use: Vec<([u8; 3], usize)> = used.into_iter().collect();
+        by_use.sort_by_key(|c| std::cmp::Reverse(c.1));
+        by_use.into_iter().take(PALETTE_SIZE).map(|c| c.0).collect()
+    } else { kmeans(&pixels, PALETTE_SIZE) };
 
-    let mut preview_img: ImageBuffer<Rgba<u8>, Vec<u8>> = ImageBuffer::new(PALETTE_SIZE as u32, 1);
+    let mut preview_img: ImageBuffer<Rgba<u8>, Vec<u8>> = ImageBuffer::new(palette.len().max(1) as u32, 1);
     for (i, rgb) in palette.iter().enumerate() {
         preview_img.put_pixel(i as u32, 0, Rgba([rgb[0], rgb[1], rgb[2], 255]));
     }
@@ -371,7 +381,7 @@ fn build_from_sprites(
         ("Alt 3 (Blue)",    60.0),
         ("Alt 4 (Yellow)", -60.0),
         ("Alt 5 (White)",    0.0),
-    ].iter().enumerate() {
+    ].iter().enumerate().filter(|_| !kept) {
         let map_id = det_uuid(&format!("{}::palette_map_alt{}", char_id, idx));
         let colors = if *name == "Alt 5 (White)" {
             palette.iter().enumerate().map(|(i, rgb)| {
@@ -447,18 +457,19 @@ fn build_output(
 pub fn generate_palettes_and_remap(
     char_id:      &str,
     char_name:    &str,
+    filed_under:  &str,
     sprites_dir:  &Path,
     costumes_json: Option<&Path>,
 ) -> anyhow::Result<PaletteResult> {
     // Try real SSF2 data first
     let result = if let Some(costumes) = costumes_json
-        .and_then(|json_path| load_ssf2_costumes(json_path, char_name))
+        .and_then(|json_path| load_ssf2_costumes(json_path, filed_under))
     {
         log::info!("palette_gen: using real SSF2 costume data ({} costumes) for {}", costumes.len(), char_name);
         build_from_ssf2(char_id, char_name, &costumes)?
     } else {
         if costumes_json.is_some() {
-            log::warn!("palette_gen: '{}' not found in costumes json, falling back to k-means", char_name);
+            log::warn!("palette_gen: '{}' not found in costumes json, falling back to k-means", filed_under);
         }
         log::info!("palette_gen: using k-means sprite sampling for {}", char_name);
         build_from_sprites(char_id, char_name, sprites_dir)?
@@ -765,5 +776,37 @@ fn bleed_edges(img: &mut image::RgbaImage) {
             }
         }
         if !any { break; }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// a fighter the game's costume table has nothing for: a conversion makes up costumes to pick
+    /// between; a project that keeps its colours for the game keeps the one the art is drawn in
+    #[test]
+    fn with_no_costumes_of_its_own_a_kept_palette_is_the_art_as_drawn_and_nothing_made_up() {
+        let dir = std::env::temp_dir().join(format!("peptide-palette-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        // (two flat colours and a soft edge between them)
+        let art = [[200u8, 30, 30], [20, 40, 220]];
+        let img = ImageBuffer::from_fn(40, 40, |x, _| if x == 20 { Rgba([110u8, 35, 125, 255]) } else { let c = art[usize::from(x > 20)]; Rgba([c[0], c[1], c[2], 255]) });
+        img.save(dir.join("hero_idle.png")).unwrap();
+        let maps = |r: &PaletteResult| -> (Vec<String>, Vec<Value>) {
+            let p: Value = serde_json::from_str(&r.palettes_json).unwrap();
+            (p["maps"].as_array().unwrap().iter().map(|m| m["name"].as_str().unwrap().to_string()).collect(), vec![p["colors"].clone(), p["maps"][0]["colors"].clone()])
+        };
+        let made_up = generate_palettes_and_remap("hero", "hero", "hero", &dir, None).unwrap();
+        assert!(maps(&made_up).0.len() > 1);
+        let kept = { let _keep = record_portrait_slots(); generate_palettes_and_remap("hero", "hero", "hero", &dir, None).unwrap() };
+        let (names, lists) = maps(&kept);
+        assert_eq!(names, ["Default"]);
+        let slots: Vec<&str> = lists[0].as_array().unwrap().iter().map(|c| c["color"].as_str().unwrap()).collect();
+        assert_eq!(&slots[..2], ["0xFFC81E1E", "0xFF1428DC"], "the art's own colours, the most used first: {slots:?}");
+        let worn: Vec<&str> = lists[1].as_array().unwrap().iter().map(|c| c["targetColor"].as_str().unwrap()).collect();
+        assert_eq!(worn, slots);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

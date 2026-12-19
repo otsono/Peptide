@@ -111,11 +111,22 @@ length and go the wrong way. what it has settled:
 - the clip's first frame runs as the object is made, after its maker's code, as the source runs a
   new clip's first frame (megaman's water wave, jungle island's platforms).
 - a clip an animation, effect or projectile places is drawn at any depth (`nest.rs`), each from
-  its own placement and looping at its end, its frame scripts run in order: `stop`, `play`,
+  its own placement and looping at its end. a frame's script runs when the playhead arrives on
+  the frame, a clip's before its children's, and not again while it stays there (a one-frame clip
+  runs its script once). the calls run in order: `stop`, `play`,
   `gotoAndStop`/`gotoAndPlay` by label, by frame or by a step from `currentFrame`, `nextFrame`,
-  `prevFrame`, hiding or removing itself, and the same calls a clip makes on a child it placed
-  under a name. a call whose argument is only known in play (a field, a stat) or that sits under a
-  test of game state moves nothing. a placement's `ratio` picks no frame (over the corpus it is
+  `prevFrame`, showing, hiding or removing a clip, each on the clip itself, a child it placed
+  under a name, a clip down a chain of such names, or the clip above (`parent`), a cast seen
+  through. they are read from the script's statements with the test each sits under: being on the
+  display list holds, a random roll goes the likelier way (a whole-number roll, and a roll kept
+  in a local or field of the same script, included), and a branch on game state is not run (the
+  calls around it are, up to a `return` such a branch may make). two roll tests joined by `&&` or
+  `||` count as game state. a call whose argument is
+  only known in play (a field, a stat) moves nothing. a clip that removed itself is placed anew
+  when its parent comes back round to its placement. a picture is cut by every mask it is drawn
+  through, a clip placed as a mask included: it masks hidden or not, lets nothing through where
+  what it places draws nothing, and is no mask on a frame where it places nothing. a mask inside
+  a clip that is itself a mask is not applied. a placement's `ratio` picks no frame (over the corpus it is
   always the frame the clip was placed on). live: sora's blizzard effect's 5-frame clips wrap to
   their frame 1 inside its 19, and sandbag's smash charge spark, placed again every three or four
   frames, starts over each time, shows its frames 1 to 4 and is gone on its 5th. a nested clip
@@ -2503,7 +2514,7 @@ are catalogued in the two new sections above; the items here are the main conver
    WHICH clip is the portrait comes from the character's own stats: `thumbnail` names it, and
    that is the clip SSF2's own damage counter attaches. `abc_parser::extract_string_stat` reads
    it (mario `mario_head`, donkeykong `dkhead`, marth `marth_damageIcon`, sandbag `sandbag_icon`).
-   the old name-convention scan is now only a fallback for a package that declares none.
+   a package that declares none has no portrait.
 
    the menu entity places the head in the slots that show one (`hud*`, `stock`, `icon`), scaled to
    FILL the frame the engine draws there rather than to fit inside it: a portrait's window is
@@ -3033,6 +3044,12 @@ code.
 a project native to SSF2 exports as its own package with its stats written in (DEVELOPMENT "SSF2
 export"), and SSF2 Live plays that package. what is still missing:
 
+- colours: a fighter the game's costume table keeps as colour adjustments
+  and not as lists of colours (fox, marth, donkey kong) imports with the one costume its art is
+  drawn in, and its colour edits are reported, not written. so are edits in a project imported
+  with no table near whose fighter the table does list: its slots are the art's colours, which
+  need not be ones the table's costumes swap. a new fighter's entry in the table has not been
+  played in the game yet (the table reads back right).
 - art and animation edits are written where the package has a placement for them (DEVELOPMENT
   "SSF2 animation pictures"), a piece of a clip the animation places included: it is written into
   that clip, so it changes wherever the clip is placed (the export says so; ness's up smash).

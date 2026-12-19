@@ -12,7 +12,9 @@ fn meta_for(lib: &Path, path: &Path, id: &str) -> Value {
     let mut meta = near.and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| serde_json::from_str::<Value>(&t).ok())
         .unwrap_or_else(|| json!({ "export": false, "id": "", "pluginMetadata": {}, "plugins": [], "tags": [], "version": 2 }));
     meta["guid"] = json!(fresh_guid(&path.display().to_string()));
-    if meta["id"].as_str().is_some_and(|i| !i.is_empty()) || ext == "hx" { meta["id"] = json!(id); }
+    if meta["id"].as_str().is_some_and(|i| !i.is_empty()) || ext == "hx" || ext == "as" { meta["id"] = json!(id); }
+    // (a script's name says what it is written in)
+    if ext == "as" { meta["language"] = json!(crate::native_frames::LANGUAGE); }
     // (what kind of object runs a script is that script's own to say: a new one says nothing yet)
     if let Some(plugins) = meta["pluginMetadata"].as_object_mut() { for (_, v) in plugins.iter_mut() { if let Some(o) = v.as_object_mut() { o.remove("objectType"); } } }
     meta
@@ -32,11 +34,12 @@ pub fn file_references(fraytools: &Path, rel: &str) -> Result<usize, String> {
     let mut count = 0;
     for p in all.iter().filter(|p| **p != path && !p.to_string_lossy().ends_with(".meta")) {
         let name = p.to_string_lossy().to_lowercase();
-        if !(name.ends_with(".entity") || name.ends_with(".json") || name.ends_with(".hx") || name.ends_with(".palettes")) { continue; }
+        let script = name.ends_with(".hx") || name.ends_with(".as");
+        if !(name.ends_with(".entity") || name.ends_with(".json") || script || name.ends_with(".palettes")) { continue; }
         let Ok(text) = std::fs::read_to_string(p) else { continue };
         if !guid.is_empty() { count += text.matches(guid).count(); }
         if !id.is_empty() && name.ends_with("manifest.json") { count += text.matches(&format!("\"{id}\"")).count(); }
-        if !id.is_empty() && name.ends_with(".hx") { count += text.matches(&format!("getContent(\"{id}\")")).count(); }
+        if !id.is_empty() && script { count += text.matches(&format!("getContent(\"{id}\")")).count(); }
     }
     Ok(count)
 }
@@ -46,7 +49,7 @@ fn kind_folder(file: &Path) -> &'static str {
     match file.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase().as_str() {
         "wav" | "ogg" | "mp3" => "library/audio",
         "png" | "jpg" | "jpeg" | "gif" => "library/sprites",
-        "hx" => "library/scripts",
+        "hx" | "as" => "library/scripts",
         "entity" => "library/entities",
         _ => "library",
     }
@@ -196,7 +199,7 @@ fn plan_op(dir: &Path, op: &Value, plan: &mut Plan) -> Result<(String, String), 
             let name = name_of(&path);
             if path.exists() { return Err(format!("{name} is already there")); }
             if op["folder"].as_bool() == Some(true) { plan.folder(&path); return Ok(("made the folder".into(), format!("New Folder {name}"))); }
-            if path.extension().is_none_or(|e| e != "hx") { return Err("a new file here is a script: its name ends in .hx".into()); }
+            if path.extension().is_none_or(|e| e != "hx" && e != "as") { return Err("a new file here is a script: its name ends in .hx or .as".into()); }
             plan.write(&path, Vec::new());
             plan.write_json(meta_of(&path), &meta_for(&lib, &path, &plain_id(&path)))?;
             Ok((format!("made {name}"), format!("New {name}")))

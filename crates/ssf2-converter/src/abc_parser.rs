@@ -2820,8 +2820,9 @@ pub(crate) fn scan_method<V: AbcVisitor>(bytecode: &[u8], abc: &AbcFile, visitor
                         let _val = stack.pop();
                         let key = stack.pop();
                         stack.pop(); // object
+                        // (a name the table is asked for by is a fighter's, however it is spelled)
                         if let Some(StackVal::Str(s)) = &key {
-                            if looks_like_char_name(s) { current_char = Some(s.clone()); }
+                            if !s.is_empty() { current_char = Some(s.clone()); }
                         }
                     } else {
                         stack.pop(); stack.pop();
@@ -2848,8 +2849,9 @@ pub(crate) fn scan_method<V: AbcVisitor>(bytecode: &[u8], abc: &AbcFile, visitor
                     if is_runtime {
                         let key = stack.pop();
                         stack.pop(); // receiver
+                        // (a name the table is asked for by is a fighter's, however it is spelled)
                         if let Some(StackVal::Str(s)) = &key {
-                            if looks_like_char_name(s) { current_char = Some(s.clone()); }
+                            if !s.is_empty() { current_char = Some(s.clone()); }
                         }
                         stack.push(StackVal::Null);
                     } else {
@@ -3638,6 +3640,107 @@ pub(crate) fn extract_timeline_hold(abc: &AbcFile, class_name: &str) -> Option<T
     best.map(|(_, h)| h)
 }
 
+/// A number a roll of the RNG made: even over `lo..hi`, or over the whole numbers `lo..=hi`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Roll { lo: f64, hi: f64, whole: bool }
+
+/// The rolls a script holds as it is read: by local, and by field of its clip.
+#[derive(Clone, Default)]
+pub(crate) struct Rolls { locals: std::collections::HashMap<u32, Roll>, fields: std::collections::HashMap<String, Roll> }
+
+impl Rolls {
+    /// The roll an expression is: the RNG called on the class that has it, such a roll scaled, or
+    /// a local or field holding one.
+    pub(crate) fn of(&self, e: &decompiler::Expr) -> Option<Roll> {
+        use decompiler::Expr;
+        match e {
+            Expr::Call(o, n, args) => {
+                let Expr::GetLex(class) = &**o else { return None };
+                // the calls that roll, as the runtime's tables have them: each row of
+                // `native_calls.jsonc` whose code is the engine's random, by its `Class.call`, with
+                // the range it rolls over (none: the whole numbers between its two arguments);
+                // and the source's names for those classes and calls (`api_names.jsonc`)
+                type Rng = (std::collections::HashMap<String, Option<(f64, f64)>>, crate::model::rename::Names);
+                static RNG: std::sync::OnceLock<Rng> = std::sync::OnceLock::new();
+                let (rng, names) = RNG.get_or_init(|| {
+                    let Some(dir) = crate::compile::Runtime::locate() else { return Rng::default() };
+                    let read = |f: &str| std::fs::read_to_string(dir.join(f)).unwrap_or_default();
+                    let rows: serde_json::Value = serde_json::from_str(&crate::mappings::strip_jsonc(&read("native_calls.jsonc"))).unwrap_or_default();
+                    let even = crate::re!(r"^Random\.getFloat\((-?\d+(?:\.\d+)?), *(-?\d+(?:\.\d+)?)\)$");
+                    (rows.as_object().into_iter().flatten().filter_map(|(call, row)| {
+                        let code = row.get("code").and_then(|c| c.as_str()).or(row.as_str())?;
+                        if code == "Random.getInt({0}, {1})" { return Some((call.clone(), None)) }
+                        let c = even.captures(code)?;
+                        Some((call.clone(), Some((c[1].parse().ok()?, c[2].parse().ok()?))))
+                    }).collect(), crate::model::rename::Names::parse(&read("api_names.jsonc")))
+                });
+                let call = format!("{}.{}", names.classes.get(class).unwrap_or(class), names.members.get(n).unwrap_or(n));
+                match (rng.get(&call)?, args.as_slice()) {
+                    (Some((lo, hi)), []) => Some(Roll { lo: *lo, hi: *hi, whole: false }),
+                    (None, [Expr::Num(lo), Expr::Num(hi)]) if lo <= hi && lo.fract() == 0.0 && hi.fract() == 0.0 => Some(Roll { lo: *lo, hi: *hi, whole: true }),
+                    _ => None,
+                }
+            }
+            Expr::BinOp("*", a, b) => match (&**a, &**b) {
+                (r, Expr::Num(k)) | (Expr::Num(k), r) if *k > 0.0 => self.of(r).filter(|r| !r.whole).map(|r| Roll { lo: r.lo * k, hi: r.hi * k, whole: false }),
+                _ => None,
+            },
+            Expr::Local(n) => self.locals.get(n).copied(),
+            Expr::GetProperty(o, n) if matches!(**o, Expr::This) => self.fields.get(n).copied(),
+            _ => None,
+        }
+    }
+
+    /// A statement read: the local or field it writes holds the roll written, or none.
+    pub(crate) fn note(&mut self, s: &decompiler::Stmt) {
+        use decompiler::{Expr, Stmt};
+        match s {
+            Stmt::VarDecl(n, e) => match self.of(e) { Some(r) => { self.locals.insert(*n, r); } None => { self.locals.remove(n); } },
+            Stmt::SetProp(Expr::This, n, e) => match self.of(e) { Some(r) => { self.fields.insert(n.clone(), r); } None => { self.fields.remove(n); } },
+            _ => {}
+        }
+    }
+}
+
+/// How often a test holds, 0 to 1, where that is known without the game running: a roll held
+/// against a number, whatever `known` can say of a test (whether it holds), and those joined.
+/// (two tests that may each go either way are not joined: they may be of one roll)
+pub(crate) fn odds(e: &decompiler::Expr, rolls: &Rolls, known: &dyn Fn(&decompiler::Expr) -> Option<bool>) -> Option<f64> {
+    use decompiler::Expr;
+    if let Some(k) = known(e) { return Some(if k { 1.0 } else { 0.0 }) }
+    match e {
+        Expr::Bool(b) => Some(if *b { 1.0 } else { 0.0 }),
+        Expr::UnOp("!", x) => odds(x, rolls, known).map(|p| 1.0 - p),
+        Expr::BinOp("&&", a, b) => match (odds(a, rolls, known), odds(b, rolls, known)) {
+            (Some(p), _) | (_, Some(p)) if p == 0.0 => Some(0.0),
+            (Some(p), Some(q)) if p == 1.0 || q == 1.0 => Some(p.min(q)),
+            _ => None,
+        },
+        Expr::BinOp("||", a, b) => match (odds(a, rolls, known), odds(b, rolls, known)) {
+            (Some(p), _) | (_, Some(p)) if p == 1.0 => Some(1.0),
+            (Some(p), Some(q)) if p == 0.0 || q == 0.0 => Some(p.max(q)),
+            _ => None,
+        },
+        Expr::BinOp(op @ ("<" | "<=" | ">" | ">=" | "==" | "!="), a, b) => {
+            // the roll on the left: held the other way round, the test is turned
+            let (r, t, op) = match (rolls.of(a), &**b, rolls.of(b), &**a) {
+                (Some(r), Expr::Num(t), ..) => (r, *t, *op),
+                (_, _, Some(r), Expr::Num(t)) => (r, *t, match *op { "<" => ">", "<=" => ">=", ">" => "<", ">=" => "<=", same => same }),
+                _ => return None,
+            };
+            // how much of what the roll can be is under the number, and how much is the number
+            let (under, on) = if r.whole {
+                let n = r.hi - r.lo + 1.0;
+                (((t.ceil() - r.lo) / n).clamp(0.0, 1.0), if t.fract() == 0.0 && r.lo <= t && t <= r.hi { 1.0 / n } else { 0.0 })
+            } else {
+                (((t - r.lo) / (r.hi - r.lo)).clamp(0.0, 1.0), 0.0)
+            };
+            Some(match op { "<" => under, "<=" => under + on, ">" => 1.0 - under - on, ">=" => 1.0 - under, "==" => on, _ => 1.0 - on })
+        }
+        _ => None,
+    }
+}
+
 /// A clip that plays ITS OWN labelled segment, and the labels it chooses between.
 ///
 /// A segment that sends playback back to the label it sits on is a LOOP, stated by the source
@@ -3654,38 +3757,66 @@ pub struct SelfPlayedLabels {
     pub pick_between: Vec<String>,
 }
 
+impl SelfPlayedLabels {
+    /// What a clip's frame scripts (each with its 1-based frame) say of it playing a label of its
+    /// own: a `stancePlayFrame` call given a label outright, or one built from a prefix and a
+    /// field of the clip, which is chosen between where the scripts roll that field a whole number.
+    fn of(scripts: &[(u32, Vec<decompiler::Stmt>)]) -> Option<SelfPlayedLabels> {
+        use decompiler::{Expr, Stmt};
+        fn each<'s>(stmts: &'s [Stmt], f: &mut dyn FnMut(&'s Stmt)) {
+            for s in stmts {
+                f(s);
+                match s {
+                    Stmt::If(_, then, other) => { each(then, f); each(other, f) }
+                    Stmt::While(_, body) => each(body, f),
+                    _ => {}
+                }
+            }
+        }
+        let (mut at, mut prefix_field, mut ranges) = (Vec::new(), None, std::collections::BTreeMap::new());
+        for (n, stmts) in scripts {
+            // the frame plays a label; and the first one it builds, where it is built off a field
+            let (mut plays, mut built) = (false, None);
+            each(stmts, &mut |s| match s {
+                Stmt::SetProp(Expr::This, field, e) => if let Some(Roll { lo, hi, whole: true }) = Rolls::default().of(e) {
+                    if lo >= 0.0 { ranges.insert(field.as_str(), (lo as u32, hi as u32)); }
+                },
+                Stmt::Expr(Expr::Call(_, verb, args)) if verb == "stancePlayFrame" => match args.as_slice() {
+                    [Expr::Str(_)] => plays = true,
+                    [Expr::BinOp("+", prefix, end)] => if let Expr::Str(prefix) = &**prefix {
+                        plays = true;
+                        // (the field itself, or written out as text)
+                        let field = match &**end { Expr::Call(o, n, args) if n == "toString" && args.is_empty() => o, end => end };
+                        if let (Expr::GetProperty(o, field), None) = (field, built) {
+                            if matches!(**o, Expr::This) { built = Some((prefix.as_str(), field.as_str())) }
+                        }
+                    },
+                    _ => {}
+                },
+                _ => {}
+            });
+            if plays { at.push(*n) }
+            if built.is_some() { prefix_field = built }
+        }
+        if at.is_empty() { return None; }
+        at.sort_unstable();
+        let pick_between = prefix_field.and_then(|(prefix, field)| {
+            let (lo, hi) = ranges.get(field)?;
+            Some((*lo..=*hi).map(|i| format!("{prefix}{i}")).collect::<Vec<_>>())
+        }).unwrap_or_default();
+        Some(SelfPlayedLabels { at, pick_between })
+    }
+}
+
 /// Read a clip's frame scripts for it playing one of its OWN labels (`stancePlayFrame(...)`).
 pub(crate) fn extract_self_played_labels(abc: &AbcFile, class_name: &str) -> Option<SelfPlayedLabels> {
     let class = abc.classes.iter().find(|c| c.name == class_name)?;
-    // `stancePlayFrame("prefix_" + field)` — the label is built, so the segment is chosen
-    let built = crate::re!(r#"stancePlayFrame\("([^"]*)"\s*\+\s*self\.(\w+)"#);
-    let plain = crate::re!(r#"stancePlayFrame\("([^"]+)"\s*\)"#);
-    // `self.field = safeRandomInteger(1, 4)` / `randomInteger(1, 4)` — what it is chosen from
-    let pick = crate::re!(r"self\.(\w+)\s*=\s*[\w.]*[Rr]andomInteger\((\d+),\s*(\d+)\)");
-    let (mut at, mut prefix_field, mut ranges) = (Vec::new(), None, std::collections::BTreeMap::new());
-    for t in &class.instance_methods {
-        let Some(n) = t.name.strip_prefix("frame").and_then(|s| s.parse::<u32>().ok()) else { continue };
-        let Some(body) = abc.method_bodies.iter().find(|b| b.method_idx == t.method_idx) else { continue };
-        let code = decompiler::decompile_method(body, abc, &t.name, &[]);
-        for c in pick.captures_iter(&code) {
-            if let (Ok(lo), Ok(hi)) = (c[2].parse::<u32>(), c[3].parse::<u32>()) {
-                ranges.insert(c[1].to_string(), (lo, hi));
-            }
-        }
-        if let Some(c) = built.captures(&code) {
-            at.push(n);
-            prefix_field = Some((c[1].to_string(), c[2].to_string()));
-        } else if plain.is_match(&code) {
-            at.push(n);
-        }
-    }
-    if at.is_empty() { return None; }
-    at.sort_unstable();
-    let pick_between = prefix_field.and_then(|(prefix, field)| {
-        let (lo, hi) = ranges.get(&field)?;
-        Some((*lo..=*hi).map(|i| format!("{prefix}{i}")).collect::<Vec<_>>())
-    }).unwrap_or_default();
-    Some(SelfPlayedLabels { at, pick_between })
+    let scripts: Vec<(u32, Vec<decompiler::Stmt>)> = class.instance_methods.iter().filter_map(|t| {
+        let n = t.name.strip_prefix("frame").and_then(|s| s.parse::<u32>().ok())?;
+        let body = abc.method_bodies.iter().find(|b| b.method_idx == t.method_idx)?;
+        Some((n, decompiler::statements(body, abc, &t.name, &[])))
+    }).collect();
+    SelfPlayedLabels::of(&scripts)
 }
 
 /// What a clip's own timeline does at the end of a labelled segment, from the Flash frame script
@@ -3728,54 +3859,75 @@ pub(crate) fn extract_frame_scripts(abc: &AbcFile, class_name: &str) -> Vec<(u32
     out
 }
 
+impl LabelJump {
+    /// What the script of `frame` (1-based) does with its clip's own playhead. None where it
+    /// leaves it be, and where a test only the game can settle sits in it: a frame that decides
+    /// where to go is code, which the stage runs as its clip's timeline reaches the frame. (a
+    /// roll of the RNG is still a jump, by its odds)
+    fn of(stmts: &[decompiler::Stmt], frame: u32) -> Option<LabelJump> {
+        use decompiler::{Expr, Stmt};
+        /// the calls the script makes on its own clip, each with how often it comes to it and
+        /// what it is first given, onto `out`; false where a test is the game's
+        fn own<'s>(stmts: &'s [Stmt], p: f64, rolls: &mut Rolls, out: &mut Vec<(f64, &'s str, Option<&'s Expr>)>) -> bool {
+            for s in stmts {
+                rolls.note(s);
+                match s {
+                    Stmt::Expr(Expr::Call(o, verb, args)) if matches!(**o, Expr::This) => out.push((p, verb.as_str(), args.first())),
+                    Stmt::If(test, then, other) => {
+                        let Some(q) = odds(test, rolls, &|_| None) else { return false };
+                        if !own(then, p * q, &mut rolls.clone(), out) || !own(other, p * (1.0 - q), &mut rolls.clone(), out) { return false }
+                        *rolls = Rolls::default();
+                    }
+                    Stmt::While(..) => return false,
+                    _ => {}
+                }
+            }
+            true
+        }
+        let mut calls = Vec::new();
+        if !own(stmts, 1.0, &mut Rolls::default(), &mut calls) { return None }
+        let whole = |k: &f64| (k.fract() == 0.0 && (0.0..1e9).contains(k)).then_some(*k as u32);
+        // a step back from the frame the clip is on
+        let back = |e: &Expr| match e {
+            Expr::BinOp("-", f, k) => match (&**f, &**k) {
+                (Expr::GetLex(f), Expr::Num(k)) if f == "currentFrame" => whole(k),
+                (Expr::GetProperty(o, f), Expr::Num(k)) if matches!(**o, Expr::This) && f == "currentFrame" => whole(k),
+                _ => None,
+            },
+            _ => None,
+        };
+        let given = |verb: &'static str| calls.iter().filter(move |c| c.1 == verb).filter_map(|c| Some((c.0, c.2?)));
+        // (the one jump made by chance is a play from a label: anything else a roll picks is
+        // the script deciding)
+        let sure = |(p, jump): (f64, LabelJump)| (p >= 1.0).then_some(jump);
+        if let Some((p, l)) = given("gotoAndPlay").find_map(|(p, to)| match to { Expr::Str(l) => Some((p, l.clone())), _ => None }) {
+            return Some(if p >= 1.0 { LabelJump::Always(l) } else { LabelJump::Chance { pct: (p * 100.0).round().clamp(0.0, 100.0) as u32, target: l } });
+        }
+        if let Some(hold) = given("gotoAndStop").find_map(|(p, to)| match to { Expr::Str(l) => Some((p, LabelJump::Hold(l.clone()))), _ => None }) {
+            return sure(hold);
+        }
+        // a stop a frame back (`gotoAndStop(currentFrame - 1)` on every even frame of a digit clip)
+        // is the clip holding where it is: each pair of frames is one held picture
+        if let Some((p, _)) = given("gotoAndStop").find(|(_, to)| back(to).is_some() || matches!(to, Expr::Num(k) if whole(k).is_some())) {
+            return sure((p, LabelJump::Stop));
+        }
+        if let Some(to) = given("gotoAndPlay").find_map(|(p, to)| Some((p, LabelJump::ToFrame(frame.saturating_sub(back(to)?).max(1))))) {
+            return sure(to);
+        }
+        if let Some(to) = given("gotoAndPlay").find_map(|(p, to)| match to { Expr::Num(n) => Some((p, LabelJump::ToFrame(whole(n)?.max(1)))), _ => None }) {
+            return sure(to);
+        }
+        calls.iter().find(|c| c.1 == "stop" && c.2.is_none()).and_then(|c| sure((c.0, LabelJump::Stop)))
+    }
+}
+
 pub(crate) fn extract_label_jumps(abc: &AbcFile, class_name: &str) -> Vec<(u32, LabelJump)> {
     let Some(class) = abc.classes.iter().find(|c| c.name == class_name) else { return Vec::new() };
-    let goto_re = crate::re!(r#"gotoAndPlay\("([^"]+)"\)"#);
-    let goto_stop_re = crate::re!(r#"gotoAndStop\("([^"]+)"\)"#);
-    let goto_back_re = crate::re!(r"gotoAndPlay\(\s*(?:self\.)?currentFrame\s*-\s*(\d+)\s*\)");
-    let goto_num_re = crate::re!(r"gotoAndPlay\(\s*(\d+)\s*\)");
-    // a stop a frame back (`gotoAndStop(currentFrame - 1)` on every even frame of a digit clip)
-    // is the clip holding where it is: each pair of frames is one held picture
-    let stop_back_re = crate::re!(r"gotoAndStop\(\s*(?:(?:self\.)?currentFrame\s*-\s*\d+|\d+)\s*\)");
-    let stop_re = crate::re!(r"(?m)(?:^|[^A-Za-z0-9_.])(?:self\.)?stop\(\)");
-    // the SSF2 RNG is uniform [0,1), so `> t` fires with probability 1-t and `< t` with t.
-    let rand_re = crate::re!(r"safeRandom\(\)\s*([<>])\s*([0-9]*\.?[0-9]+)");
     let mut out = Vec::new();
     for t in &class.instance_methods {
         let Some(n) = t.name.strip_prefix("frame").and_then(|s| s.parse::<u32>().ok()) else { continue };
         let Some(body) = abc.method_bodies.iter().find(|b| b.method_idx == t.method_idx) else { continue };
-        let code = decompiler::decompile_method(body, abc, &t.name, &[]);
-        // a frame that DECIDES where to go is code, not a jump: final destination's backdrop
-        // picks its next phase off the music, and read as its first `gotoAndStop` it held there.
-        // the stage runs such a frame as its clip's timeline reaches it. (a roll of the RNG is
-        // still a jump, by its odds)
-        if code.contains("if (") && !rand_re.is_match(&code) { continue }
-        let Some(g) = goto_re.captures(&code) else {
-            if let Some(h) = goto_stop_re.captures(&code) {
-                out.push((n, LabelJump::Hold(h[1].to_string())));
-            } else if stop_back_re.is_match(&code) {
-                out.push((n, LabelJump::Stop));
-            } else if let Some(b) = goto_back_re.captures(&code) {
-                let k: u32 = b[1].parse().unwrap_or(0);
-                out.push((n, LabelJump::ToFrame(n.saturating_sub(k).max(1))));
-            } else if let Some(b) = goto_num_re.captures(&code) {
-                out.push((n, LabelJump::ToFrame(b[1].parse::<u32>().unwrap_or(1).max(1))));
-            } else if stop_re.is_match(&code) {
-                out.push((n, LabelJump::Stop));
-            }
-            continue;
-        };
-        let target = g[1].to_string();
-        // a random test anywhere in the same frame script is taken to guard the jump: these
-        // scripts are a couple of statements long, so there is nothing else for it to guard.
-        let jump = match rand_re.captures(&code).and_then(|c| {
-            let thr = c[2].parse::<f64>().ok()?;
-            Some(if &c[1] == ">" { 1.0 - thr } else { thr })
-        }) {
-            Some(p) => LabelJump::Chance { pct: (p * 100.0).round().clamp(0.0, 100.0) as u32, target },
-            None => LabelJump::Always(target),
-        };
-        out.push((n, jump));
+        if let Some(jump) = LabelJump::of(&decompiler::statements(body, abc, &t.name, &[]), n) { out.push((n, jump)) }
     }
     out.sort_by_key(|(f, _)| *f);
     out
@@ -4606,7 +4758,8 @@ fn extract_ssf2_stats(bytecode: &[u8], abc: &AbcFile) -> Option<CharStats> {
     }).collect();
     let root = v.objects.iter().enumerate().find(|(i, _)| !held.contains(&format!("{BUNDLE_OBJECT}{i}")))?.1;
     let values: BTreeMap<String, f64> = root.iter().filter_map(|(k, x)| if let StackVal::Num(n) = x { Some((k.clone(), *n)) } else { None }).collect();
-    (values.len() >= 3).then(|| CharStats { values, names: BTreeMap::new() })
+    let names = root.iter().filter_map(|(k, x)| if let StackVal::Str(t) = x { Some((k.clone(), t.clone())) } else { None }).collect();
+    (values.len() >= 3).then_some(CharStats { values, names })
 }
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
@@ -5528,5 +5681,108 @@ mod instance_binding_tests {
         let src = "x = m_elapsedFrames + elapsedFramesTotal;";
         let out = bind_bare_name_to_instance(src, "elapsedFrames");
         assert_eq!(out, src, "{out}");
+    }
+}
+
+#[cfg(test)]
+mod frame_script_tests {
+    use super::*;
+    use decompiler::{Expr, Stmt};
+
+    fn on(o: Expr, n: &str) -> Expr { Expr::GetProperty(Box::new(o), n.into()) }
+    fn call(o: Expr, verb: &str, args: Vec<Expr>) -> Stmt { Stmt::Expr(Expr::Call(Box::new(o), verb.into(), args)) }
+    fn api(n: &str, args: Vec<Expr>) -> Expr { Expr::Call(Box::new(Expr::GetLex("SSF2API".into())), n.into(), args) }
+    fn test(op: &'static str, a: Expr, t: f64) -> Expr { Expr::BinOp(op, Box::new(a), Box::new(Expr::Num(t))) }
+    fn label(l: &str) -> Vec<Expr> { vec![Expr::Str(l.into())] }
+
+    #[test]
+    fn how_often_a_test_of_a_roll_holds() {
+        let p = |e: Expr| odds(&e, &Rolls::default(), &|_| None);
+        let roll = || api("random", vec![]);
+        assert_eq!(p(test("<", roll(), 0.3)), Some(0.3));
+        assert_eq!(p(test(">=", roll(), 0.25)), Some(0.75));
+        assert_eq!(p(Expr::BinOp("<", Box::new(Expr::Num(0.25)), Box::new(roll()))), Some(0.75));
+        assert_eq!(p(Expr::UnOp("!", Box::new(test("<", roll(), 0.25)))), Some(0.75));
+        assert_eq!(p(test("<", Expr::BinOp("*", Box::new(roll()), Box::new(Expr::Num(200.0))), 50.0)), Some(0.25));
+        // a whole number of 1..=4
+        let whole = || api("randomInteger", vec![Expr::Num(1.0), Expr::Num(4.0)]);
+        assert_eq!(p(test("<", whole(), 2.0)), Some(0.25));
+        assert_eq!(p(test("<=", whole(), 2.0)), Some(0.5));
+        assert_eq!(p(test(">", whole(), 2.0)), Some(0.5));
+        assert_eq!(p(test(">=", whole(), 2.5)), Some(0.5));
+        assert_eq!(p(test("==", whole(), 4.0)), Some(0.25));
+        assert_eq!(p(test("!=", whole(), 9.0)), Some(1.0));
+        // the source's other names for the two, and the language's own
+        assert_eq!(p(test("<", api("safeRandom", vec![]), 0.3)), Some(0.3));
+        assert_eq!(p(test("<", api("safeRandomInteger", vec![Expr::Num(1.0), Expr::Num(4.0)]), 2.0)), Some(0.25));
+        let of = |class: &str, n: &str, args: Vec<Expr>| Expr::Call(Box::new(Expr::GetLex(class.into())), n.into(), args);
+        assert_eq!(p(test("<", of("Math", "random", vec![]), 0.3)), Some(0.3));
+        // a call of the same name on a class that is not the RNG's is no roll
+        assert_eq!(p(test("<", of("Dice", "random", vec![]), 3.0)), None);
+        assert_eq!(p(test("<", of("Dice", "safeRandom", vec![]), 0.3)), None);
+        assert_eq!(p(test("<", of("Dice", "randomInteger", vec![Expr::Num(1.0), Expr::Num(4.0)]), 2.0)), None);
+        assert_eq!(p(test("<", of("Math", "randomInteger", vec![Expr::Num(1.0), Expr::Num(4.0)]), 2.0)), None);
+        assert_eq!(p(test("<", of("Math", "safeRandom", vec![]), 0.3)), None);
+        // what is no roll is not known, and neither are two tests that may each go either way
+        assert_eq!(p(test("<", on(Expr::This, "x"), 0.3)), None);
+        assert_eq!(p(test("<", Expr::Call(Box::new(on(Expr::This, "deck")), "random".into(), vec![]), 0.3)), None);
+        assert_eq!(p(Expr::BinOp("&&", Box::new(test("<", roll(), 0.3)), Box::new(test(">", roll(), 0.1)))), None);
+        assert_eq!(p(Expr::BinOp("&&", Box::new(test("<", roll(), 0.3)), Box::new(Expr::Bool(true)))), Some(0.3));
+        assert_eq!(p(Expr::BinOp("||", Box::new(test("<", on(Expr::This, "x"), 0.3)), Box::new(Expr::Bool(true)))), Some(1.0));
+        // what the caller knows of a test comes first
+        assert_eq!(odds(&on(Expr::This, "x"), &Rolls::default(), &|_| Some(false)), Some(0.0));
+    }
+
+    #[test]
+    fn a_frame_s_jump_is_read_from_the_calls_on_its_own_clip() {
+        let jump = |stmts: &[Stmt]| LabelJump::of(stmts, 10);
+        let frame = || Expr::GetLex("currentFrame".into());
+        let back = |k: f64| vec![Expr::BinOp("-", Box::new(frame()), Box::new(Expr::Num(k)))];
+        assert_eq!(jump(&[call(Expr::This, "gotoAndPlay", label("a"))]), Some(LabelJump::Always("a".into())));
+        assert_eq!(jump(&[call(Expr::This, "stop", vec![]), call(Expr::This, "gotoAndPlay", label("a"))]), Some(LabelJump::Always("a".into())));
+        assert_eq!(jump(&[call(Expr::This, "gotoAndStop", label("a"))]), Some(LabelJump::Hold("a".into())));
+        assert_eq!(jump(&[call(Expr::This, "gotoAndStop", back(1.0))]), Some(LabelJump::Stop));
+        assert_eq!(jump(&[call(Expr::This, "gotoAndPlay", back(3.0))]), Some(LabelJump::ToFrame(7)));
+        assert_eq!(jump(&[call(Expr::This, "gotoAndPlay", vec![Expr::Num(4.0)])]), Some(LabelJump::ToFrame(4)));
+        assert_eq!(jump(&[call(Expr::This, "stop", vec![])]), Some(LabelJump::Stop));
+        // a call on another clip, of another name, or inside a function the script only hands
+        // over, is none of its own
+        assert_eq!(jump(&[call(on(Expr::This, "fx"), "gotoAndPlay", label("a"))]), None);
+        assert_eq!(jump(&[call(on(Expr::This, "fx"), "stop", vec![])]), None);
+        assert_eq!(jump(&[call(Expr::This, "autostop", vec![])]), None);
+        let handler = Expr::Closure(vec![], vec![call(Expr::This, "gotoAndStop", label("hit"))]);
+        assert_eq!(jump(&[call(on(Expr::This, "fx"), "addEventListener", vec![Expr::Str("hit".into()), handler])]), None);
+        // under a roll, a play from a label is a jump by its odds, either way round
+        let roll = |op, t| test(op, api("safeRandom", vec![]), t);
+        assert_eq!(jump(&[Stmt::If(roll(">", 0.75), vec![call(Expr::This, "gotoAndPlay", label("a"))], vec![])]),
+                   Some(LabelJump::Chance { pct: 25, target: "a".into() }));
+        assert_eq!(jump(&[Stmt::If(roll("<=", 0.75), vec![], vec![call(Expr::This, "gotoAndPlay", label("a"))])]),
+                   Some(LabelJump::Chance { pct: 25, target: "a".into() }));
+        // the roll beside it does not make the play one by chance
+        assert_eq!(jump(&[Stmt::If(roll("<", 0.5), vec![call(on(Expr::This, "fx"), "play", vec![])], vec![]), call(Expr::This, "gotoAndPlay", label("a"))]),
+                   Some(LabelJump::Always("a".into())));
+        // anything else a roll picks, and any test the game settles, is the script deciding
+        assert_eq!(jump(&[Stmt::If(roll("<", 0.5), vec![call(Expr::This, "gotoAndStop", label("a"))], vec![call(Expr::This, "gotoAndStop", label("b"))])]), None);
+        assert_eq!(jump(&[Stmt::If(roll("<", 0.5), vec![call(Expr::This, "stop", vec![])], vec![])]), None);
+        let state = test(">", on(Expr::This, "phase"), 2.0);
+        assert_eq!(jump(&[call(Expr::This, "stop", vec![]), Stmt::If(state, vec![call(on(Expr::This, "fx"), "play", vec![])], vec![])]), None);
+    }
+
+    #[test]
+    fn the_labels_a_clip_plays_of_its_own_are_read_from_its_scripts() {
+        let me = || on(Expr::This, "self");
+        let built = |end: Expr| vec![Expr::BinOp("+", Box::new(Expr::Str("loop_".into())), Box::new(end))];
+        let pick = Stmt::SetProp(Expr::This, "n".into(), api("randomInteger", vec![Expr::Num(1.0), Expr::Num(3.0)]));
+        // a label built off a field the scripts roll is chosen between
+        let got = SelfPlayedLabels::of(&[(1, vec![pick.clone()]), (9, vec![call(me(), "stancePlayFrame", built(on(Expr::This, "n")))])]);
+        assert_eq!(got, Some(SelfPlayedLabels { at: vec![9], pick_between: vec!["loop_1".into(), "loop_2".into(), "loop_3".into()] }));
+        // under a test it is still played from that frame; built off anything else, nothing is chosen
+        let text = Expr::Call(Box::new(on(me(), "level")), "toString".into(), vec![]);
+        let got = SelfPlayedLabels::of(&[(4, vec![Stmt::If(on(Expr::This, "ready"), vec![call(me(), "stancePlayFrame", built(text))], vec![])]),
+                                         (2, vec![call(me(), "stancePlayFrame", label("idle"))])]);
+        assert_eq!(got, Some(SelfPlayedLabels { at: vec![2, 4], pick_between: vec![] }));
+        // a call of another name, or one inside a function handed over, plays nothing from the frame
+        let handler = Expr::Closure(vec![], vec![call(me(), "stancePlayFrame", label("hit"))]);
+        assert_eq!(SelfPlayedLabels::of(&[(1, vec![pick, call(me(), "addEventListener", vec![handler]), call(me(), "restancePlayFrame", label("a"))])]), None);
     }
 }
