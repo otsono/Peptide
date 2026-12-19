@@ -3044,6 +3044,12 @@ code.
 a project native to SSF2 exports as its own package with its stats written in (DEVELOPMENT "SSF2
 export"), and SSF2 Live plays that package. what is still missing:
 
+- colours: a fighter the game's costume table keeps as colour adjustments
+  and not as lists of colours (fox, marth, donkey kong) imports with the one costume its art is
+  drawn in, and its colour edits are reported, not written. so are edits in a project imported
+  with no table near whose fighter the table does list: its slots are the art's colours, which
+  need not be ones the table's costumes swap. a new fighter's entry in the table has not been
+  played in the game yet (the table reads back right).
 - art and animation edits are written where the package has a placement for them (DEVELOPMENT
   "SSF2 animation pictures"), a piece of a clip the animation places included: it is written into
   that clip, so it changes wherever the clip is placed (the export says so; ness's up smash).

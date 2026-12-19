@@ -532,8 +532,9 @@ mod tests {
         let jab = fighter["animations"].as_array().unwrap().iter().find(|a| a["name"] == "a").unwrap();
         let kinds: Vec<&str> = jab["layers"].as_array().unwrap().iter().filter_map(|l| layers[l.as_str().unwrap()]["type"].as_str()).collect();
         assert!(kinds.contains(&"IMAGE") && kinds.contains(&"COLLISION_BOX"), "{kinds:?}");
-        let declared: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.join("library/stats").read_dir().unwrap().flatten().next().unwrap().path()).unwrap()).unwrap();
-        eprintln!("{}", &declared.to_string()[..declared.to_string().len().min(1500)]);
+        // (and what it declares reads back from its stats scripts)
+        let declared = crate::native_project::declared_of(&dir).unwrap();
+        assert!(declared.values().any(|d| d.stats.is_some() && !d.attacks.is_empty()), "{:?}", declared.keys().collect::<Vec<_>>());
         let _ = std::fs::remove_dir_all(&out);
     }
 

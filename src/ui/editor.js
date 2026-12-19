@@ -763,12 +763,9 @@
       if(l.kind==="HIT_BOX"&&l.index!=null){ const at=edHitFind(move, String(now.name).split("::").pop(), l);
         if(at&&at.root){ h+="<div class='l-label'>Hit</div>"; if(at.hit&&dkCompactMode()) h+=phDialHtml(l.id, (edHitStats(move, String(now.name).split("::").pop(), l)||{}).angle);
           if(!at.hit) h+="<div class='tv-row' style='margin:0 0 8px;'><button class='inj-act' onclick=\"edHitAdd('"+esc(l.id)+"')\">Add its stats</button></div>";
-          else if(at.json){ const seen={ __box:1 }; h+="<table class='tv-vars'>"; Object.keys(at.hit).forEach(k=>{ if(seen[k]||typeof at.hit[k]!=="number") return; seen[k]=1;
-              h+=row(trailEsc(k), "<input type='number' step='any' value=\""+esc(String(at.hit[k]))+"\" onchange=\"edHitSet('"+esc(l.id)+"','"+esc(k)+"',this.value)\">"); });
-            ["damage","direction","power","kbConstant"].forEach(n=>{ if(!seen[n]) h+=row(n, "<input type='number' step='any' value='' onchange=\"edHitSet('"+esc(l.id)+"','"+n+"',this.value)\">"); }); h+="</table>"; }
           else { const seen={}; h+="<table class='tv-vars'>"; at.hit.obj.fields.forEach(q=>{ seen[q.key]=1; const v=at.text.slice(q.vs, q.ve).trim(), num=/^-?[\d.]+$/.test(v);
               h+=row(trailEsc(q.key), "<input "+(num?"type='number' step='any' ":"")+"value=\""+esc(v)+"\" onchange=\"edHitSet('"+esc(l.id)+"','"+esc(q.key)+"',this.value)\">"); });
-            ["damage","angle","baseKnockback","knockbackGrowth"].forEach(n=>{ if(!seen[n]) h+=row(n, "<input type='number' step='any' value='' onchange=\"edHitSet('"+esc(l.id)+"','"+n+"',this.value)\">"); }); h+="</table>"; } } }
+            ["damage","angle","baseKnockback","knockbackGrowth"].map(n=>at.names[n]||n).forEach(n=>{ if(!seen[n]) h+=row(n, "<input type='number' step='any' value='' onchange=\"edHitSet('"+esc(l.id)+"','"+n+"',this.value)\">"); }); h+="</table>"; } } }
       if(ph){ const at3=h.length; h=h.slice(0, at0)+h.slice(at2, at3)+h.slice(at1, at2)+h.slice(at0, at1); }      // (on a phone: the hit, then the shape, then the keyframe)
       if(l.type==="LABEL") h+="<div class='l-label'>Label</div><table class='tv-vars'>"+row("name", "<input value=\""+esc(k.name||"")+"\" "+(l.locked?"disabled ":"")+"onchange=\"edSet('keyframes','"+esc(k.id)+"',{name:this.value})\">")+"</table>";
       else if(k.name) h+="<div class='l-label'>Label</div><div class='tv-pre'>"+trailEsc(k.name)+"</div>";
@@ -885,36 +882,24 @@
     const d=TRAIL.data, e=(d.entities||[]).find(x=>x.file===move.entity), path=e&&(d.hitboxStats||{})[e.id]; if(!path||l.index==null) return null;
     let text=TRAIL.edits["file:"+path]; if(text===undefined) text=TRAIL.docs[path];
     if(text===undefined){ ED.statAsked=ED.statAsked||{}; if(ED.statAsked[path]!==true){ ED.statAsked[path]=true; ipcSend("@@trail:file:"+JSON.stringify({ project:d.path, path:path })); } return null; }
-    if(/\.json$/.test(path)){      // a project native to SSF2 keeps a fighter's declared hit stats as data: attacks.<anim>.hitboxes, each with the box it is for
-      let c=ED.statCache; if(!c||c.text!==text){ let data=null; try{ data=JSON.parse(text); }catch(x){} c=ED.statCache={ text:text, data:data }; }
-      if(!c.data) return null; const anim=(c.data.attacks||{})[name]||null, hit=anim&&(anim.hitboxes||[]).find(h=>h.__box===l.index)||null;
-      return { json:true, path:path, text:text, data:c.data, root:c.data, anim:anim, hit:hit, index:l.index, key:"hitbox"+l.index, name:name };
-    }
     let c=ED.statCache; if(!c||c.text!==text) c=ED.statCache={ text:text, root:fxParse(text) };
     const anim=c.root&&c.root.fields.find(q=>q.key===name), hit=anim&&anim.obj&&anim.obj.fields.find(q=>q.key==="hitbox"+l.index);
-    return { path:path, text:text, root:c.root, anim:anim&&anim.obj?anim:null, hit:hit&&hit.obj?hit:null, key:"hitbox"+l.index, name:name };
+    const as3=((d.files||[]).find(x=>x.path===path)||{}).language==="as3";
+    return { path:path, text:text, root:c.root, anim:anim&&anim.obj?anim:null, hit:hit&&hit.obj?hit:null, key:"hitbox"+l.index, name:name, names:as3?ED_AS3_HIT:{} };
   }
-  const ED_SSF2_HIT={ angle:"direction", baseKnockback:"power", knockbackGrowth:"kbConstant" };   // what the arrow reads, by the names SSF2 declares them under
+  const ED_AS3_HIT={ angle:"direction", baseKnockback:"power", knockbackGrowth:"kbConstant" };   // what the arrow reads, by the names a stats script in ActionScript has them under
   function edHitStats(move, name, l){
     const at=edHitFind(move, name, l); if(!at||!at.hit) return null; const out={};
-    if(at.json){ Object.keys(at.hit).forEach(k=>{ if(typeof at.hit[k]==="number") out[k]=at.hit[k]; }); Object.keys(ED_SSF2_HIT).forEach(k=>{ if(typeof at.hit[ED_SSF2_HIT[k]]==="number") out[k]=at.hit[ED_SSF2_HIT[k]]; }); return out; } at.hit.obj.fields.forEach(q=>{ const v=at.text.slice(q.vs, q.ve).trim(); if(/^-?[\d.]+$/.test(v)) out[q.key]=+v; }); return out;
+    at.hit.obj.fields.forEach(q=>{ const v=at.text.slice(q.vs, q.ve).trim(); if(/^-?[\d.]+$/.test(v)) out[q.key]=+v; }); Object.keys(at.names).forEach(k=>{ if(out[at.names[k]]!==undefined) out[k]=out[at.names[k]]; }); return out;
   }
   function edHitWrite(at, sets, quiet){     // sets: { field: text }
-    if(at.json){ edHitWriteData(at, sets, quiet); return; }
+    { const named={}; Object.keys(sets).forEach(k=>{ named[at.names[k]||k]=sets[k]; }); sets=named; }
     let text=at.text; const more=(obj, piece)=>{ const last=obj.fields[obj.fields.length-1]; if(!last) return text.slice(0, obj.open+1)+" "+piece+" "+text.slice(obj.close); const i=last.comma||last.ve; return text.slice(0, i)+(last.comma?"":",")+" "+piece+text.slice(i); };
     if(!at.root) return; const list=Object.keys(sets).map(k=>k+": "+sets[k]).join(", ");
     if(!at.anim) text=more(at.root, "\n\t"+at.name+": {\n\t\t"+at.key+": { "+list+" }\n\t}\n");
     else if(!at.hit) text=more(at.anim.obj, "\n\t\t"+at.key+": { "+list+" }\n\t");
     else { const have=[], lack=[]; Object.keys(sets).forEach(k=>{ const q=at.hit.obj.fields.find(x=>x.key===k); if(q) have.push([q, sets[k]]); else lack.push(k+": "+sets[k]); });
       if(lack.length) text=more(at.hit.obj, lack.join(", ")); have.sort((x, y)=>y[0].vs-x[0].vs).forEach(h=>{ text=text.slice(0, h[0].vs)+h[1]+text.slice(h[0].ve); }); }
-    if(text===(TRAIL.docs[at.path]||"")) delete TRAIL.edits["file:"+at.path]; else TRAIL.edits["file:"+at.path]=text;
-    trailStage(); if(!quiet){ trailSaveShow(); peerSoon(); if(TRAIL.codeOn&&TRAIL.code==="file:"+at.path) trailCodeFill(); }
-  }
-  function edHitWriteData(at, sets, quiet){
-    const data=JSON.parse(at.text), attacks=data.attacks=data.attacks||{}, anim=attacks[at.name]=attacks[at.name]||{ hitboxes:[], stats:{} }, list=anim.hitboxes=anim.hitboxes||[];
-    let hit=list.find(h=>h.__box===at.index); if(!hit){ hit={ __box:at.index }; list.push(hit); }
-    Object.keys(sets).forEach(k=>{ const v=+sets[k]; if(isFinite(v)) hit[ED_SSF2_HIT[k]||k]=v; });
-    const text=JSON.stringify(data, null, 2);
     if(text===(TRAIL.docs[at.path]||"")) delete TRAIL.edits["file:"+at.path]; else TRAIL.edits["file:"+at.path]=text;
     trailStage(); if(!quiet){ trailSaveShow(); peerSoon(); if(TRAIL.codeOn&&TRAIL.code==="file:"+at.path) trailCodeFill(); }
   }

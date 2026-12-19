@@ -1362,7 +1362,7 @@ fn new_content(ours: &[u8], swf: &Path, data: &Path, dir: &Path) -> Result<(Stri
 }
 
 /// `peptide ssf2 export <project.fraytools> [-o <out.ssf>]`: the project's package with what its
-/// stats files change written in (`native_project::for_ssf2`), copied to `-o` when given.
+/// stats scripts and its own code change written in (`native_project::for_ssf2`), copied to `-o` when given.
 fn cmd_export(args: &[String]) -> Result<()> {
     let project = args.iter().find(|a| !a.starts_with('-') && args.iter().position(|x| x == "-o").is_none_or(|i| args.get(i + 1) != Some(a)))
         .ok_or_else(|| anyhow!("usage: peptide ssf2 export <project.fraytools> [-o <out.ssf>]"))?;
