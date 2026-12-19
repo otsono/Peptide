@@ -92,7 +92,7 @@ pub fn note_game(path: &Path) {
 }
 
 /// The data folder of a game given as its app or as that folder itself.
-fn data_of(path: &Path) -> Option<PathBuf> {
+pub fn data_of(path: &Path) -> Option<PathBuf> {
     // a mac bundle keeps its resources one level in; every other build keeps them beside the binary
     [path.join("Contents/Resources/data"), path.join("data"), path.to_path_buf()].into_iter()
         .find(|c| c.is_dir() && game_swf(c).is_some())

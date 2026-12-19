@@ -1276,8 +1276,19 @@ fn process_character(
     }
     // Discover projectiles, effects, head sprite.
     crate::progress::step(0.62, &format!("{char_name}: finding projectiles and effects"));
+    // (an effect is a clip the package's code asks for: by a name it writes, or one it builds
+    // onto a beginning it writes, `"points" + n`. and the hat of a power it takes, which the game
+    // asks for by name itself and the `copy_power` rule wears. a package that declares no fighter
+    // holds its clips for other packages to ask for, so every one of them is on offer)
+    let asked = fs::read(input_path).ok()
+        .and_then(|b| crate::model::SourceModel::read(&b).ok())
+        .filter(|m| !m.fighters().is_empty())
+        .map(|m| m.names_written());
     let (mut projectiles, mut effects, head_sprite) = image_extractor::discover_projectiles_and_head_from_swf(
         parsed_swf, char_name, char_data.thumbnail.as_deref(),
+        // (a project kept in SSF2's format mirrors its package: every clip it links is one to edit)
+        &|n| crate::kept::on() || asked.as_ref().is_none_or(|(written, fronts)| written.contains(n) || fronts.iter().any(|f| n.starts_with(f.as_str()))
+            || n.to_lowercase().starts_with(crate::emit::native_fighter::POWER_HAT)),
     ).unwrap_or_else(|e| {
         log::warn!("discover_projectiles_and_head failed: {}", e);
         (vec![], vec![], None)

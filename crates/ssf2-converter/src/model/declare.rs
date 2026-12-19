@@ -6,7 +6,7 @@
 //! object and array literals in the code, so they are evaluated here, not pattern-matched: the
 //! same reading works for any package that declares itself the same way.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::ast::{Expr, Place, Stmt};
 use super::{ClassModel, SourceModel};
@@ -166,6 +166,44 @@ impl SourceModel {
         }).collect()
     }
 
+    /// The names the package's code writes: every string it states whole and every class it makes
+    /// one of (`new Border()`), and every string it puts at the front of a name it builds
+    /// (`"spark" + n`). The registrations say what the
+    /// package holds and a fighter's own stats say what it is (its art, its picture, its emblem),
+    /// both to whatever shows the fighter, so a name written only there is not one the code asks
+    /// for.
+    pub fn names_written(&self) -> (BTreeSet<String>, BTreeSet<String>) {
+        let own: BTreeSet<(String, String)> = self.fighters().iter()
+            .flat_map(|f| f.stats.entries().iter().filter_map(|(k, v)| Some((k.clone(), v.str()?.to_string()))).collect::<Vec<_>>())
+            .collect();
+        let mut whole: BTreeMap<String, i64> = BTreeMap::new();
+        let mut fronts = BTreeSet::new();
+        let none = BTreeMap::new();
+        let mut see = |e: &Expr| match e {
+            Expr::Str(s) => *whole.entry(s.clone()).or_default() += 1,
+            Expr::New(c, _) => if let Expr::Name(n) | Expr::Member(_, n) = &**c { *whole.entry(n.clone()).or_default() += 1 },
+            // (the fighter's stats are built again wherever a part of its declaration is handed out)
+            Expr::Object(kv) => for (k, v) in kv {
+                if let (Value::Str(k), Value::Str(v)) = (eval(k, &none), eval(v, &none)) {
+                    if own.contains(&(k, v.clone())) { *whole.entry(v).or_default() -= 1 }
+                }
+            },
+            Expr::Binary(super::ast::BinOp::Add, a, _) => if let Expr::Str(s) = &**a {
+                if !s.is_empty() { fronts.insert(s.clone()); }
+            },
+            _ => {}
+        };
+        let main = self.main_class().map(|c| c.name.as_str());
+        for c in self.classes.values() {
+            for m in &c.methods { super::ast::walk_exprs(&m.function.body, &mut see) }
+            if Some(c.name.as_str()) != main { super::ast::walk_exprs(&c.constructor.body, &mut see) }
+            super::ast::walk_exprs(&c.static_init.body, &mut see);
+            for d in c.fields.iter().filter_map(|f| f.default.as_ref()) { d.walk(&mut see) }
+        }
+        for sc in &self.scripts { super::ast::walk_exprs(&sc.body, &mut see) }
+        (whole.into_iter().filter(|(_, n)| *n > 0).map(|(s, _)| s).collect(), fronts)
+    }
+
     /// The package's own classes that extend `root` somewhere up their chain (a stage's class,
     /// found by what it extends rather than by any name it carries).
     pub fn descendants(&self, root: &str) -> Vec<&ClassModel> {
@@ -226,4 +264,53 @@ pub struct Animation {
     pub frame: usize,
     pub stance_symbol: Option<u16>,
     pub stance_class: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use super::super::ast::{BinOp, Function};
+    use super::super::MethodModel;
+
+    fn method(name: &str, body: Vec<Stmt>) -> MethodModel {
+        MethodModel { name: name.into(), kind: super::super::MethodKind::Method, is_static: false,
+            function: Function { params: vec![], rest: false, return_type: None, local_names: vec![], activation: vec![], body } }
+    }
+    fn s(v: &str) -> Expr { Expr::Str(v.into()) }
+    fn call(name: &str, args: Vec<Expr>) -> Expr { Expr::Call(Box::new(Expr::Member(Box::new(Expr::This), name.into())), args) }
+
+    #[test]
+    fn a_name_is_written_where_the_code_asks_for_it_and_not_where_a_fighter_says_what_it_is() {
+        let stats = || Expr::Object(vec![
+            (s("linkage_id"), s("bolt")), (s("thumbnail"), s("bolt_face")), (s("seriesIcon"), s("crest")), (s("finalSmashCutin"), s("flash")),
+        ]);
+        let mut model = SourceModel::empty();
+        let mut main = ClassModel::empty("Main");
+        // the package registers a fighter and the clips it holds
+        main.constructor.body = vec![
+            Stmt::Expr(call("register", vec![s("characters"), Expr::Array(vec![call("getBolt", vec![])])])),
+            Stmt::Expr(call("register", vec![s("resources"), Expr::Object(vec![(s("movieclips"), Expr::Array(vec![s("left_in_the_library")]))])])),
+        ];
+        main.methods.push(method("getBolt", vec![Stmt::Return(Some(Expr::Object(vec![
+            (s("cData"), stats()),
+            (s("aData"), Expr::Object(vec![(s("a"), Expr::Object(vec![(s("effect_id"), s("hit_star"))]))])),
+        ])))]));
+        let mut ext = ClassModel::empty("BoltExt");
+        ext.methods.push(method("getOwnStats", vec![Stmt::Return(Some(stats()))]));
+        ext.methods.push(method("frame3", vec![
+            Stmt::Expr(call("attachEffect", vec![s("dash_dust")])),
+            Stmt::Expr(call("show", vec![Expr::Binary(BinOp::Add, Box::new(s("score_")), Box::new(Expr::Local(1)))])),
+            Stmt::Expr(call("addChild", vec![Expr::New(Box::new(Expr::Name("Border".into())), vec![])])),
+            // its cut-in, asked for by its own code as well as declared
+            Stmt::Expr(call("attachEffect", vec![s("flash")])),
+        ]));
+        model.symbols.insert(0, "Main".into());
+        model.classes.insert("Main".into(), main);
+        model.classes.insert("BoltExt".into(), ext);
+
+        let (whole, fronts) = model.names_written();
+        for asked in ["dash_dust", "hit_star", "Border", "flash"] { assert!(whole.contains(asked), "{asked} is asked for: {whole:?}"); }
+        for stated in ["bolt_face", "crest", "bolt", "left_in_the_library"] { assert!(!whole.contains(stated), "{stated} is only declared: {whole:?}"); }
+        assert_eq!(fronts, BTreeSet::from(["score_".to_string()]));
+    }
 }

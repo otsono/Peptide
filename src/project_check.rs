@@ -153,13 +153,13 @@ pub fn check(fraytools: &Path) -> Vec<Problem> {
             let line = line_of_pair(&text, key, wanted);
             let kind = expected_kind(key);
             if let Some(n) = named.iter().find(|n| n.id == wanted) {
-                if let Some((ext, what)) = kind {
-                    if n.ext != ext { say("error", mf.clone(), line, format!("{id}'s {key} points at {}, but it needs {what}.", short(&n.file))); }
+                if let Some((exts, what)) = kind {
+                    if !exts.contains(&n.ext.as_str()) { say("error", mf.clone(), line, format!("{id}'s {key} points at {}, but it needs {what}.", short(&n.file))); }
                 }
                 continue;
             }
             if content_ids.iter().any(|x| x == wanted) { continue; }
-            let pool: Vec<&str> = named.iter().filter(|n| kind.is_none_or(|(ext, _)| n.ext == ext)).map(|n| n.id.as_str())
+            let pool: Vec<&str> = named.iter().filter(|n| kind.is_none_or(|(exts, _)| exts.contains(&n.ext.as_str()))).map(|n| n.id.as_str())
                 .chain(content_ids.iter().map(String::as_str).filter(|_| kind.is_none())).collect();
             let what = kind.map_or("anything in the project", |(_, what)| what);
             let hint = closest(wanted, &pool).map(|near| {
@@ -221,11 +221,12 @@ fn ui_animations(v: &Value, entity: Option<&str>, at: &str, animations: &BTreeMa
     }
 }
 
-/// what a manifest field must name, where the format says: the file's extension and how to say it
-fn expected_kind(key: &str) -> Option<(&'static str, &'static str)> {
-    if key == "scriptId" || key.ends_with("StatsId") { Some(("hx", "a script")) }
-    else if key == "costumesId" { Some(("palettes", "a palette file")) }
-    else if key == "entityId" { Some(("entity", "an entity")) }
+/// what a manifest field must name, where the format says: the extensions such a file has (a
+/// script is hscript or ActionScript) and how to say it
+fn expected_kind(key: &str) -> Option<(&'static [&'static str], &'static str)> {
+    if key == "scriptId" || key.ends_with("StatsId") { Some((&["hx", "as"], "a script")) }
+    else if key == "costumesId" { Some((&["palettes"], "a palette file")) }
+    else if key == "entityId" { Some((&["entity"], "an entity")) }
     else { None }
 }
 
@@ -341,6 +342,26 @@ mod tests {
         assert_eq!((p[0].level, p[0].file.as_str()), ("error", "library/manifest.json"));
         assert!(p[0].line.is_some());
         assert!(p[0].message.contains("scriptId \"heroScrpt\"") && p[0].message.contains("Did you mean \"heroScript\" (scripts/Script.hx)?"), "{}", p[0].message);
+    }
+
+    #[test]
+    fn a_script_written_as_actionscript_is_a_script_and_a_misspelt_id_of_one_is_still_found() {
+        let mut files = hero();
+        files[2] = ("library/scripts/Script.as", json!(""));
+        files[3] = ("library/scripts/Script.as.meta", meta("heroScript", "g1"));
+        files[4] = ("library/scripts/Stats.as", json!(""));
+        files[5] = ("library/scripts/Stats.as.meta", meta("heroStats", "g2"));
+        let (_t, f) = project(&files);
+        assert_eq!(check(&f), vec![]);
+        files[0].1["content"][0]["objectStatsId"] = json!("heroStat");
+        let (_t, f) = project(&files);
+        let p = check(&f);
+        assert_eq!(p.len(), 1, "{p:#?}");
+        assert!(p[0].level == "error" && p[0].message.contains("objectStatsId \"heroStat\" doesn't match a script. Did you mean \"heroStats\" (scripts/Stats.as)?"), "{}", p[0].message);
+        // (and a script id still can't name a file of another kind)
+        files[0].1["content"][0]["objectStatsId"] = json!("hero");
+        let (_t, f) = project(&files);
+        assert!(check(&f).iter().any(|p| p.message.contains("objectStatsId points at entities/hero.entity, but it needs a script")));
     }
 
     #[test]

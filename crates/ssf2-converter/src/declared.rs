@@ -1,8 +1,8 @@
 //! what a package declares for a fighter as numbers and names: its stats, each attack's boxes
-//! and stats, each projectile's. a project native to SSF2 keeps these as files
-//! (`<fighter>.json`), as the package states them; a conversion can be told to write them
-//! (`record_into`) or to take them from such files in place of what the package says
-//! (`read_from`), so that a value changed in the project is the one that is translated.
+//! and stats, each projectile's. a project native to SSF2 keeps these in its stats scripts, as
+//! the package states them; a conversion can be told to write them out as files
+//! (`<fighter>.json`, `record_into`) or to take them from such files in place of what the
+//! package says (`read_from`), so that a value changed in the project is the one that is translated.
 
 use crate::abc_parser::{AttackData, CharStats, ProjectileData};
 use serde::{Deserialize, Serialize};
@@ -23,6 +23,37 @@ pub struct Declared {
 enum Mode { Record(PathBuf), Read(PathBuf) }
 static MODE: Mutex<Option<Mode>> = Mutex::new(None);
 
+/// the script a conversion wrote for a fighter or for one of its projectiles, and what of the
+/// package that script was made from. a project that keeps the package's own code and values in
+/// place of the translated scripts puts each where this says its translation went.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Link {
+    /// the fighter, by the id its package knows it by
+    pub fighter: String,
+    /// the projectile's declaration, by the name the fighter declares it under; none for a
+    /// projectile it declares nothing of, and for the fighter itself
+    pub projectile: Option<String>,
+    /// whether it is one of the fighter's projectiles
+    pub of_projectile: bool,
+    /// the class the package runs it by, where the package has one of its own
+    pub class: Option<String>,
+    /// the class of the clip that is its art
+    pub clip: Option<String>,
+    /// its translated script, within the project's `library/scripts` (the project's own folder
+    /// can be renamed before the conversion ends)
+    pub script: PathBuf,
+}
+static LINKS: Mutex<Vec<Link>> = Mutex::new(Vec::new());
+
+/// noted while a conversion's values are being written out (`record_into`)
+pub(crate) fn link(l: Link) {
+    if !matches!(MODE.lock().ok().as_deref(), Some(Some(Mode::Record(_)))) { return }
+    if let Ok(mut all) = LINKS.lock() { all.push(l); }
+}
+
+/// the links noted since they were last taken, in the order the conversion wrote the scripts
+pub fn links() -> Vec<Link> { LINKS.lock().map(|mut l| std::mem::take(&mut *l)).unwrap_or_default() }
+
 /// in force until dropped.
 pub struct Guard;
 impl Drop for Guard {
@@ -31,6 +62,7 @@ impl Drop for Guard {
 
 /// every fighter read from here on has what its package declares written into `dir`.
 pub fn record_into(dir: &Path) -> Guard {
+    if let Ok(mut l) = LINKS.lock() { l.clear(); }
     if let Ok(mut m) = MODE.lock() { *m = Some(Mode::Record(dir.to_path_buf())); }
     Guard
 }

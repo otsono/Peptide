@@ -364,6 +364,24 @@ a sprite PlaceObject's `ratio` picks no frame: it is the instance's stamp (the f
 was placed on). live, SSF2 plays every placed clip from its first frame, and a clip placed
 again at the same depth is a new instance that starts over (`swf_timeline::Placed::born`,
 `nest.rs`, which stage art and fighter art both draw through).
+in stage art a clip that hides or removes itself as it runs, or that the clip over it does, is
+drawn up to that frame and not after, and one that removes itself on its first frame is never
+drawn. one hidden as it is placed, by its own first frame or by the clip over it on the frame
+that places it (a box, a marker, a piece the stage's code shows), stays
+in the walk marked hidden, and each reader says what it does with it: the stage's planes keep
+it for the code that shows it, and the picture of a library clip or of a stage object leaves it
+out, so its canvas is what the source draws. a hidden piece under a body box's name (`hitBox`)
+is the body a stage object declares on that frame: its hurt box when its class expects to be
+hit, a layer a box, empty on the frames that place none (an object whose clip declares none on
+any animation is hit on its art). a section of nothing but boxes keeps its frames as blanks,
+and one that places nothing is one frame of nothing. a clip the stage plays by section is drawn
+on every frame.
+a clip read on its own (a library clip the stage's code makes by linkage, a camera background
+out of the library, a piece on its own clock) is run with its package's code as the player
+runs it: each clip in it starts on its first frame when it is placed, whatever frame of its
+owner that is, and starts over when the owner comes round and places it again. where the owner
+holds sections the read going round its timeline is no loop of it, so a clip in it runs on
+from the frame it was placed on.
 Replace (and move-style Place) tags without a matrix/name/ratio KEEP the depth slot's
 existing state and only swap the character, so a slot's transform persists across
 Replace chains (bowserscastle's bubble pool cycles 8 slots this way).
@@ -509,12 +527,23 @@ and records, per frame, every placed image with its full world-space affine matr
 
 #### effect sprites
 
-some animations contain nested effect movieclips (e.g. `mario_fla.ChargeSpark_25`):
-`_fla.`-named sub-sprites that aren't top-level animation containers. the image
+some animations contain nested effect movieclips (e.g. `mario_fla.ChargeSpark_25`): clips
+that aren't top-level animation containers. the image
 extractor flattens them at any depth (`nest.rs`), the fighter's animations and its effects and
 projectiles alike: each nested clip at its age from its own placement, its frame scripts' timeline
-calls run (its own, and its parent's on it by name), its content composed into the parent timeline
-(`ImageLocalMatrix::compose`). vector shapes are rasterized (`<char>_vec_<id>`).
+calls run as the playhead arrives on each frame (its own, a clip above's on it by name, and
+one it makes on the clip above), its
+content composed into the parent timeline (`ImageLocalMatrix::compose`) and cut by every mask over it. vector shapes are rasterized (`<char>_vec_<id>`).
+
+what a placement is comes from the package, never from a class name: an id a picture was
+extracted for is that picture, a `DefineSprite` is a clip to look inside (with a class of its
+own or none, linked under the author's name or the document's), and a placement is no art when
+it is hidden, sits under a box instance name (`BoxType::from_instance_name`, the box pass's own
+reading, so nothing is both a box and art) or places something that draws nothing
+(`image_extractor::draws_nothing`: every fill and line fully clear, which is what a collision
+box clip is). a mask, and everything a clip placed as a mask holds, is kept however clear and
+whether hidden or not: it cuts by its outline and is never drawn as art. a depth holds only what is placed there now, so a swap to something that
+is no art empties it.
 
 #### shape_to_bitmap map
 
@@ -777,12 +806,16 @@ other pieces (effect art, linked to nothing) between two pieces of the fighter i
 picture (`<char>_flat_<hash>.png`, shared by every frame that draws the run alike or to the same
 pixels, cut to the pixels it covers), placed as a plain translation (a piece too faint to leave a
 pixel is no part of it); a run of one keeps its own picture and placement, so it still holds and
-tweens. the layers are the places in the frame (run, fighter, run, ...): the effects behind the
-fighter, the fighter, and the effects in front of it.
+tweens. a run that covers more than a 4096 px picture is drawn as several, each on a layer of its
+own, its pieces in their order; a piece that big alone stays as it is placed, or is drawn half as
+fine (and half again until it fits) where its look has to be drawn. the layers are the places in
+the frame (run, fighter, run, ...): the effects behind the fighter, the fighter, and the effects
+in front of it.
 a piece whose placement colours it (an RGB colour transform), blends it or filters it is always
 drawn into a picture with them applied, since an IMAGE keyframe can say none of them: its blend
-mixes with what is under it in its run, and a costume swap no longer recolours it (the colours
-are baked).
+mixes with what is under it in its run (in its own picture of a run drawn as several, except the
+alpha and erase blends, which take away from every picture of the run under them), and a costume
+swap no longer recolours it (the colours are baked).
 
 ### .meta sidecar files
 
@@ -797,14 +830,33 @@ PNG file path.
 
 ### per-projectile and per-effect entities
 
-each discovered projectile (SSF2 sprite carrying an `attack_idle` FrameLabel + a `stance`
-PlaceObject) gets its own `library/entities/<name>.entity` plus script files at
+`image_extractor::discover_projectiles_and_head_from_swf` sorts a package's linked clips by what
+the source states about each, never by how a name is spelled:
+
+| a clip is | when the source says |
+|---|---|
+| a projectile | its own timeline carries the `attack_idle` FrameLabel (the state every projectile declaration is keyed by) |
+| the head picture | the fighter's stats name it as `thumbnail`; a package that names none has no picture |
+| an effect | the package's code asks for it (`SourceModel::names_written`), and it is none of the above, not the fighter's own art and holds no `stance` |
+
+the code asks for a clip by a string it writes whole (an `attachEffect` name, an `effect_id` or
+`trailEffect` in its attack and projectile data, a name handed to a helper), by making one of its
+class (`new Border()`), or by a name it builds onto a beginning it writes (`"points" + n` asks for
+every clip whose name starts `points`). the main class's registrations and a fighter's own stats
+(`linkage_id`, `thumbnail`, `seriesIcon`, `finalSmashCutin`, ...) say what the package holds and
+what the fighter is, so a clip named only there (an emblem, a cut-in, art left in the library) is
+not an effect. a name built with a computed beginning is not read. one name comes from the game
+and not the package: the hat a copied power wears is asked for as `hat_<power>`
+(`native_fighter::POWER_HAT`, worn by the `copy_power` rule), so those clips are effects too.
+a package that declares no fighter (the game's shared data) holds its clips for other packages
+to ask for, so every one it links is an effect.
+
+each discovered projectile gets its own `library/entities/<name>.entity` plus script files at
 `library/scripts/Projectile/<Pascal>{Script,Stats,HitboxStats,AnimationStats}.hx`.
 animation names come from the inner sprite's FrameLabel tags when present, else fall back
 to the FM template trio `projectileSpawn` / `projectileIdle` / `projectileDestroy`.
 
-each discovered effect (root-level SymbolClass'd sprite that's neither a projectile, the
-character itself, the head sprite, an `_fla.*` timeline, nor a HUD/icon) is emitted as a
+each discovered effect is emitted as a
 plain `library/entities/<name>.entity` with one IMAGE layer per inner FrameLabel-derived
 segment -- no scripts, no stats. the character's `Script.hx` references these via
 `match.createVfx(new VfxStats({…}), self)` calls produced by the `attachEffect` rewriter

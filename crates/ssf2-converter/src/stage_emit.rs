@@ -2861,6 +2861,8 @@ struct HzAnim {
     /// `true` = the source SAYS it loops (its own frame script replays the label it sits on), which
     /// outranks anything the driving class would otherwise imply.
     loops: bool,
+    /// The body its clip declares on each frame (x, y, w, h, × stage scale): what it is hit on.
+    body: Vec<Vec<(f64, f64, f64, f64)>>,
 }
 
 /// A valid FM animation/identifier name from an SSF2 frame label (alphanumerics only, lower-cased
@@ -2913,6 +2915,8 @@ fn emit_multi_anim_hazard(
             name: fm_name, frame_guids: guids,
             x, y, w, h,
             scale, active, hold: anim.stop_frame.is_some(), loops: anim.loops,
+            body: anim.body.iter()
+                .map(|f| f.iter().map(|r| (r.x * scale, r.y * scale, r.w * scale, r.h * scale)).collect()).collect(),
         });
     }
     if hzanims.is_empty() { return Ok(()); }
@@ -3017,6 +3021,7 @@ fn hazard_entity_multi(hid: &str, anims: &[HzAnim], hit_boxes: &[(f64, f64, f64,
     let mut keyframes = Vec::new();
     let mut layers = Vec::new();
     let mut animations = Vec::new();
+    let declares_body = anims.iter().any(|a| a.body.iter().any(|f| !f.is_empty()));
     for (ai, a) in anims.iter().enumerate() {
         let mut kf_ids = Vec::new();
         for (fi, guid) in a.frame_guids.iter().enumerate() {
@@ -3024,6 +3029,12 @@ fn hazard_entity_multi(hid: &str, anims: &[HzAnim], hit_boxes: &[(f64, f64, f64,
             symbols.push(json!({ "$id": symid, "type": "IMAGE", "imageAsset": guid, "x": a.x, "y": a.y, "pivotX": 0.0, "pivotY": 0.0, "scaleX": a.scale, "scaleY": a.scale, "rotation": 0.0, "alpha": 1.0, "pluginMetadata": {} }));
             let kfid = g(&format!("imgkf{ai}_{fi}"));
             keyframes.push(json!({ "$id": kfid, "symbol": symid, "length": 1, "tweened": false, "tweenType": "LINEAR", "type": "IMAGE", "pluginMetadata": {} }));
+            kf_ids.push(kfid);
+        }
+        // (an animation that places nothing is still a state its class plays, one frame of nothing)
+        if kf_ids.is_empty() {
+            let kfid = g(&format!("imgkf{ai}_none"));
+            keyframes.push(json!({ "$id": kfid, "symbol": null, "length": 1, "tweened": false, "tweenType": "LINEAR", "type": "IMAGE", "pluginMetadata": {} }));
             kf_ids.push(kfid);
         }
         let img_layer = g(&format!("imglayer{ai}"));
@@ -3050,11 +3061,36 @@ fn hazard_entity_multi(hid: &str, anims: &[HzAnim], hit_boxes: &[(f64, f64, f64,
                 anim_layers.push(boxlayer);
             }
         }
-        // A HURT box, on every animation, when the class expects to be hit: an SSF2 object that
-        // listens for its own hurt event is one a fighter is meant to attack, and with nothing to
-        // strike the listener never fires -- bomb factory's bricks could be hit all day and never
-        // break. Sized to the art, which is the body the source presents.
-        if hurtable {
+        // A HURT box when the class expects to be hit: an SSF2 object that listens for its own
+        // hurt event is one a fighter is meant to attack, and with nothing to strike the listener
+        // never fires -- bomb factory's bricks could be hit all day and never break. It is the
+        // body its clip declares, frame by frame: a layer a box, empty on the frames that place
+        // none, so an animation with no body (a brick as it breaks) is hit on nothing.
+        if hurtable && declares_body {
+            for bi in 0..a.body.iter().map(Vec::len).max().unwrap_or(0) {
+                let (mut kfs, mut fi) = (Vec::new(), 0);
+                while fi < a.body.len() {
+                    let now = a.body[fi].get(bi);
+                    let span = a.body[fi..].iter().take_while(|f| f.get(bi) == now).count();
+                    let sym = now.map(|(bx, by, bw, bh)| {
+                        let sym = g(&format!("hurtsym{ai}_{bi}_{fi}"));
+                        symbols.push(json!({ "$id": sym, "type": "COLLISION_BOX", "x": bx, "y": by, "pivotX": bw / 2.0, "pivotY": bh / 2.0, "scaleX": bw, "scaleY": bh, "rotation": 0.0, "alpha": 0.5, "color": "0x00ff00", "pluginMetadata": {} }));
+                        sym
+                    });
+                    let kf = g(&format!("hurtkf{ai}_{bi}_{fi}"));
+                    keyframes.push(json!({ "$id": kf, "symbol": sym, "length": span, "tweened": false, "tweenType": "LINEAR", "type": "COLLISION_BOX", "pluginMetadata": {} }));
+                    kfs.push(kf);
+                    fi += span;
+                }
+                let layer = g(&format!("hurtlayer{ai}_{bi}"));
+                layers.push(json!({ "$id": layer, "name": format!("hurtbox{bi}"), "type": "COLLISION_BOX", "hidden": false, "locked": false, "defaultAlpha": 0.5, "defaultColor": "0x00ff00", "keyframes": kfs,
+                    "pluginMetadata": { "com.fraymakers.FraymakersMetadata": { "collisionBoxType": "HURT_BOX", "index": bi } } }));
+                anim_layers.push(layer);
+            }
+        }
+        // ...and where its clip declares none on any animation, the art, on every animation: the
+        // body the source presents.
+        if hurtable && !declares_body {
             let (hw, hh) = (a.w / 2.0, a.h / 2.0);
             let span = a.frame_guids.len().max(1) as u64;
             let sym = g(&format!("hurtsym{ai}"));
@@ -5622,6 +5658,55 @@ mod hazard_tests {
     use super::*;
 
     pub(super) fn demo() -> Hazard { demo_hazard() }
+
+    #[test]
+    fn an_object_is_hit_on_the_body_its_clip_declares_frame_by_frame() {
+        let anim = |name: &str, body: Vec<Vec<(f64, f64, f64, f64)>>| HzAnim {
+            name: name.into(), frame_guids: vec!["g".into(); 3], x: -10.0, y: -20.0, w: 100.0, h: 80.0,
+            scale: 1.0, active: false, hold: false, loops: false, body,
+        };
+        // the hurt boxes of each animation: (animation, layer, [(frames, box)])
+        let hurt = |e: &Value| -> Vec<(String, String, Vec<(u64, Option<[f64; 4]>)>)> {
+            let by = |list: &str, id: &Value| e[list].as_array().unwrap().iter().find(|v| &v["$id"] == id).unwrap().clone();
+            e["animations"].as_array().unwrap().iter().flat_map(|a| a["layers"].as_array().unwrap().iter().map(|l| by("layers", l))
+                .filter(|l| l["pluginMetadata"]["com.fraymakers.FraymakersMetadata"]["collisionBoxType"] == "HURT_BOX")
+                .map(|l| (a["name"].as_str().unwrap().to_string(), l["name"].as_str().unwrap().to_string(),
+                    l["keyframes"].as_array().unwrap().iter().map(|k| by("keyframes", k)).map(|k| (k["length"].as_u64().unwrap(),
+                        (!k["symbol"].is_null()).then(|| by("symbols", &k["symbol"]))
+                            .map(|s| ["x", "y", "scaleX", "scaleY"].map(|f| s[f].as_f64().unwrap())))).collect()))
+                .collect::<Vec<_>>()).collect()
+        };
+        // `idle` holds one box and then moves it; `gone` declares none
+        let (a, b) = ((1.0, 2.0, 30.0, 40.0), (5.0, 2.0, 30.0, 40.0));
+        let e = hazard_entity_multi("h", &[anim("idle", vec![vec![a], vec![a], vec![b]]), anim("gone", vec![vec![]; 3])], &[], &[], true);
+        // (every keyframe runs twice as long: the source's frame is two of this engine's)
+        assert_eq!(hurt(&e), vec![("idle".to_string(), "hurtbox0".to_string(),
+            vec![(4, Some([1.0, 2.0, 30.0, 40.0])), (2, Some([5.0, 2.0, 30.0, 40.0]))])]);
+        // a second box on some frames only is a layer of its own, empty where it is not placed
+        let e = hazard_entity_multi("h", &[anim("idle", vec![vec![a], vec![a, b], vec![a]])], &[], &[], true);
+        assert_eq!(hurt(&e), vec![
+            ("idle".to_string(), "hurtbox0".to_string(), vec![(6, Some([1.0, 2.0, 30.0, 40.0]))]),
+            ("idle".to_string(), "hurtbox1".to_string(), vec![(2, None), (2, Some([5.0, 2.0, 30.0, 40.0])), (2, None)])]);
+        // a clip that declares no body anywhere is hit on what it draws
+        let e = hazard_entity_multi("h", &[anim("idle", vec![vec![]; 3])], &[], &[], true);
+        assert_eq!(hurt(&e), vec![("idle".to_string(), "hurtbox".to_string(), vec![(6, Some([-10.0, -20.0, 100.0, 80.0]))])]);
+        // and one nobody hits has no hurt box, whatever its clip declares
+        let e = hazard_entity_multi("h", &[anim("idle", vec![vec![a]; 3])], &[], &[], false);
+        assert_eq!(hurt(&e), vec![]);
+    }
+
+    #[test]
+    fn an_animation_that_places_nothing_is_one_frame_long() {
+        // a section of its clip with nothing in it, and no body: a state its class still plays
+        let gone = HzAnim { name: "dead".into(), frame_guids: vec![], x: 0.0, y: 0.0, w: 0.0, h: 0.0,
+                            scale: 1.0, active: false, hold: false, loops: false, body: vec![] };
+        let e = hazard_entity_multi("h", &[gone], &[], &[], true);
+        // (the source's frame is two of this engine's)
+        let art = &e["layers"][0]["keyframes"];
+        assert_eq!(art.as_array().map(Vec::len), Some(1));
+        let frame = e["keyframes"].as_array().unwrap().iter().find(|k| k["$id"] == art[0]).unwrap();
+        assert_eq!((frame["length"].as_u64(), frame["symbol"].is_null()), (Some(2), true));
+    }
 
     fn demo_hazard() -> Hazard {
         Hazard {

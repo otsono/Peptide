@@ -934,6 +934,15 @@ fn generate_own_projectiles(
         let (stats_text, survives) = bounds_are_the_scripts(&haxe_gen::generate_projectile_stats(owner_id, &entity_id, &proj_info, proj_ssf2_match));
         let proj_script = proj_script.replace("/*SURVIVES_BOUNDS*/false", if survives { "true" } else { "false" });
         fs::write(proj_scripts_dir.join(format!("{}Script.hx", pascal)), proj_script)?;
+        // (which declaration and which classes of the package this script was made from)
+        crate::declared::link(crate::declared::Link {
+            fighter: owner_id.to_string(),
+            projectile: proj_ssf2_match.and_then(|m| ctx.projectile_data.iter().find(|(_, d)| std::ptr::eq(*d, m))).map(|(name, _)| name.clone()),
+            of_projectile: true,
+            class: class_api.clone(),
+            clip: Some(proj.class_name.clone()),
+            script: std::path::Path::new("Projectile").join(format!("{pascal}Script.hx")),
+        });
         fs::write(
             proj_scripts_dir.join(format!("{}Script.hx.meta", pascal)),
             haxe_gen::script_meta(
