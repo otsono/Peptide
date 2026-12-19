@@ -1663,8 +1663,8 @@ aligned; `apply_fallbacks` clones box data from a related anim (`stunned ← hur
 extracts the **visual sprites** and their **per-frame placement**. `extract_images` decodes
 every `DefineBitsLossless` / `DefineBitsJpeg3` to PNG and builds `shape_to_bitmap` (skipping the
 SWF null bitmap id `65535`) + `shape_pivot`. `build_anim_frame_images` walks each timeline
-recording every placed image's world-space affine matrix (`FrameImageEntry`), with two-pass
-`_fla.` effect-sprite flattening. `ImageLocalMatrix` does the SWF matrix decomposition (scale,
+recording every placed image's world-space affine matrix (`FrameImageEntry`), every clip it
+places flattened at any depth; a projectile's clips are read off `swf_timeline::frames`. `ImageLocalMatrix` does the SWF matrix decomposition (scale,
 rotation via `atan2(b, a)`, flip as negative `sy`, `has_skew()`). `prerender_skewed_frames`
 bakes sheared placements (which the `.entity` IMAGE symbol can't express) into fresh PNGs and
 rewrites them as plain translations. `discover_projectiles_and_head` finds projectile sprites
