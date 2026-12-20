@@ -522,62 +522,103 @@ pub fn declared_of(project_dir: &Path) -> Result<std::collections::BTreeMap<Stri
     let t = ProjectTag::load(project_dir);
     let files = scripts_by_guid(project_dir);
     // (a script the record names: its path, and the object it is. a part the record gives no script has none)
-    let read = |guid: &Value| -> Result<Option<(String, Said)>> {
+    // (`as_imported` reads the copy of it kept from the import, `source/stats`)
+    let read = |as_imported: bool, guid: &Value| -> Result<Option<(String, Said)>> {
         let Some(guid) = guid.as_str() else { return Ok(None) };
         let file = files.get(guid).ok_or_else(|| anyhow!("{TAG} names a stats script that is not in the library (guid {guid})"))?;
-        let rel = file.strip_prefix(project_dir).unwrap_or(file).to_string_lossy().replace('\\', "/");
-        let said = as3c::literal::value(&std::fs::read_to_string(file).with_context(|| format!("reading {rel}"))?).map_err(|e| anyhow!("{rel}: {e}"))?;
+        let file = if as_imported { project_dir.join("source/stats").join(format!("{guid}.as")) } else { file.clone() };
+        let rel = file.strip_prefix(project_dir).unwrap_or(&file).to_string_lossy().replace('\\', "/");
+        let said = as3c::literal::value(&std::fs::read_to_string(&file).with_context(|| format!("reading {rel}"))?).map_err(|e| anyhow!("{rel}: {e}"))?;
         Ok(Some((rel, said)))
     };
-    let number = |rel: &str, key: &str, v: &Said| -> Result<f64> {
-        match v { Said::Num(n) => Ok(*n), Said::Bool(b) => Ok(f64::from(u8::from(*b))), _ => bail!("{rel}: {key} is not a number") }
+    // (scripts that keep everything a fighter states hold texts and lists too: only the numbers are read here)
+    let numbers = |rel: &str, at: &str, whole: bool, fields: &Said| -> Result<std::collections::BTreeMap<String, f64>> {
+        fields.entries().iter().filter_map(|(k, v)| match v {
+            Said::Num(n) => Some(Ok((k.clone(), *n))),
+            Said::Bool(b) => Some(Ok((k.clone(), f64::from(u8::from(*b))))),
+            _ if whole => None,
+            _ => Some(Err(anyhow!("{rel}: {at}.{k} is not a number"))),
+        }).collect()
     };
-    let boxes = |rel: &str, said: &Said| -> Result<Vec<std::collections::BTreeMap<String, f64>>> {
+    let boxes = |rel: &str, whole: bool, said: &Said| -> Result<Vec<std::collections::BTreeMap<String, f64>>> {
         said.entries().iter().map(|(name, fields)| {
-            let mut hit = fields.entries().iter().map(|(k, v)| Ok((k.clone(), number(rel, &format!("{name}.{k}"), v)?))).collect::<Result<std::collections::BTreeMap<_, _>>>()?;
+            let mut hit = numbers(rel, name, whole, fields)?;
             if let Some(n) = name.strip_prefix("hitbox").and_then(|n| n.parse::<u32>().ok()) { hit.entry(BOX_INDEX_KEY.to_string()).or_insert(f64::from(n)); }
             Ok(hit)
         }).collect()
     };
     let mut out = std::collections::BTreeMap::new();
     for (fighter, at) in t["declared"].as_object().into_iter().flatten() {
+        let whole = at["whole"] == true;
+        // (scripts that keep everything are read as they are and as they were imported)
+        let mut readings = Vec::new();
+        for as_imported in [false, true].into_iter().take(if whole { 2 } else { 1 }) {
         let mut d = ssf2_converter::declared::Declared::default();
-        if let Some((_, said)) = read(&at["stats"])?.filter(|(_, s)| *s != Said::Null) {
+        if let Some((_, said)) = read(as_imported, &at["stats"])?.filter(|(_, s)| *s != Said::Null) {
             let mut stats = CharStats { values: Default::default(), names: Default::default() };
             for (k, v) in said.entries() {
                 match v {
                     Said::Str(text) | Said::Class(text) => { stats.names.insert(k.clone(), text.clone()); }
                     Said::Num(n) => { stats.values.insert(k.clone(), *n); }
                     Said::Bool(b) => { stats.values.insert(k.clone(), f64::from(u8::from(*b))); }
+                    _ if whole => {}
                     _ => bail!("{fighter}'s stats: {k} is not a number or a text"),
                 }
             }
             d.stats = Some(stats);
         }
-        if let Some((rel, said)) = read(&at["hitboxes"])? {
-            for (anim, list) in said.entries() { d.attacks.entry(anim.clone()).or_insert_with(|| AttackData { hitboxes: Vec::new(), stats: Default::default() }).hitboxes = boxes(&rel, list)?; }
+        if let Some((rel, said)) = read(as_imported, &at["hitboxes"])? {
+            for (anim, list) in said.entries() { d.attacks.entry(ssf2_converter::abc_parser::normalize_attack_name(anim)).or_insert_with(|| AttackData { hitboxes: Vec::new(), stats: Default::default(), source: anim.clone() }).hitboxes = boxes(&rel, whole, list)?; }
         }
-        if let Some((rel, said)) = read(&at["attacks"])? {
+        if let Some((rel, said)) = read(as_imported, &at["attacks"])? {
             for (anim, stats) in said.entries() {
-                d.attacks.entry(anim.clone()).or_insert_with(|| AttackData { hitboxes: Vec::new(), stats: Default::default() }).stats =
-                    stats.entries().iter().map(|(k, v)| Ok((k.clone(), number(&rel, &format!("{anim}.{k}"), v)?))).collect::<Result<_>>()?;
+                d.attacks.entry(ssf2_converter::abc_parser::normalize_attack_name(anim)).or_insert_with(|| AttackData { hitboxes: Vec::new(), stats: Default::default(), source: anim.clone() }).stats =
+                    numbers(&rel, anim, whole, stats)?;
             }
         }
         for (name, at) in at["projectiles"].as_object().into_iter().flatten() {
             let mut p = ProjectileData::default();
-            if let Some((rel, said)) = read(&at["stats"])? {
+            if let Some((rel, said)) = read(as_imported, &at["stats"])? {
                 for (k, v) in said.entries() {
                     match v {
                         Said::Str(text) | Said::Class(text) => { p.names.insert(k.clone(), text.clone()); }
                         Said::Num(n) => { p.stats.insert(k.clone(), *n); }
                         Said::Bool(b) => { p.flags.insert(k.clone(), *b); }
+                        _ if whole => {}
                         _ => bail!("{rel}: {k} is not a number, a text or true or false"),
                     }
                 }
             }
-            if let Some((rel, said)) = read(&at["hitboxes"])? { p.hitboxes = boxes(&rel, &said)?; }
+            // (kept whole, its boxes are under the part of it that has them)
+            if let Some((rel, said)) = read(as_imported, &at["hitboxes"])? {
+                p.hitboxes = if whole { said.entries().iter().map(|(_, part)| boxes(&rel, true, part)).collect::<Result<Vec<_>>>()?.concat() } else { boxes(&rel, false, &said)? };
+            }
             d.projectiles.insert(name.clone(), p);
         }
+        readings.push(d);
+        }
+        // a script that keeps everything says more than a conversion reads from a package. what
+        // the import read from the package (`source/declared`) stands wherever the scripts are as
+        // imported, and what was changed in them since, or added, is read from them
+        let d = if whole {
+            fn carried(now: Option<&Value>, was: Option<&Value>, kept: Option<&Value>) -> Option<Value> {
+                let Some(now) = now else { return if was.is_none() { kept.cloned() } else { None } };
+                if Some(now) == was { return kept.cloned(); }
+                // (a part the import read nothing of is read whole once it is changed)
+                if kept.is_none() { return Some(now.clone()); }
+                match now {
+                    Value::Object(fields) => {
+                        let names: std::collections::BTreeSet<&String> = fields.keys().chain(kept.and_then(Value::as_object).into_iter().flat_map(|k| k.keys())).collect();
+                        Some(Value::Object(names.into_iter().filter_map(|k| Some((k.clone(), carried(fields.get(k), was.and_then(|w| w.get(k)), kept.and_then(|w| w.get(k)))?))).collect()))
+                    }
+                    Value::Array(items) => Some(Value::Array(items.iter().enumerate().filter_map(|(i, x)| carried(Some(x), was.and_then(|w| w.get(i)), kept.and_then(|w| w.get(i)))).collect())),
+                    leaf => Some(leaf.clone()),
+                }
+            }
+            let kept: Value = serde_json::from_str(&std::fs::read_to_string(project_dir.join("source/declared").join(format!("{fighter}.json"))).with_context(|| format!("reading what {fighter}'s package declared as imported"))?)?;
+            let (now, was) = (serde_json::to_value(&readings[0])?, serde_json::to_value(&readings[1])?);
+            serde_json::from_value(carried(Some(&now), Some(&was), Some(&kept)).unwrap_or(Value::Null))?
+        } else { readings.remove(0) };
         out.insert(fighter.clone(), d);
     }
     Ok(out)
@@ -606,6 +647,8 @@ pub fn declared_put(project_dir: &Path, fighter: &str, d: &ssf2_converter::decla
             format!("{}: {}", own.map_or(format!("box{i}"), |n| format!("hitbox{n}")), inline(fields))
         }).collect()
     };
+    // (an attack is filed under the name its package has for it, which is its animation's)
+    let filed = |anim: &String, a: &ssf2_converter::abc_parser::AttackData| if a.source.is_empty() { anim.clone() } else { a.source.clone() };
     let put = |guid: &Value, what: &str, text: String| -> Result<()> {
         let guid = guid.as_str().ok_or_else(|| anyhow!("{TAG} names no script for {what}"))?;
         let file = files.get(guid).ok_or_else(|| anyhow!("the script for {what} is not in the library (guid {guid})"))?;
@@ -616,10 +659,10 @@ pub fn declared_put(project_dir: &Path, fighter: &str, d: &ssf2_converter::decla
         None => "null\n".to_string(),
     })?;
     put(&at["attacks"], &format!("the stats of {fighter}'s attacks"), lines(d.attacks.iter().map(|(anim, a)|
-        format!("{}: {}", name(anim), inline(a.stats.iter().map(|(k, v)| format!("{}: {}", name(k), number(*v))).collect()))).collect()))?;
+        format!("{}: {}", name(&filed(anim, a)), inline(a.stats.iter().map(|(k, v)| format!("{}: {}", name(k), number(*v))).collect()))).collect()))?;
     put(&at["hitboxes"], &format!("the boxes of {fighter}'s attacks"), lines(d.attacks.iter().map(|(anim, a)| {
         let list = boxes(&a.hitboxes);
-        format!("{}: {}", name(anim), if list.is_empty() { "{}".to_string() } else { format!("{{\n\t\t{}\n\t}}", list.join(",\n\t\t")) })
+        format!("{}: {}", name(&filed(anim, a)), if list.is_empty() { "{}".to_string() } else { format!("{{\n\t\t{}\n\t}}", list.join(",\n\t\t")) })
     }).collect()))?;
     for (projectile, p) in &d.projectiles {
         let at = &at["projectiles"][projectile];
@@ -629,6 +672,214 @@ pub fn declared_put(project_dir: &Path, fighter: &str, d: &ssf2_converter::decla
         put(&at["hitboxes"], &format!("{projectile}'s boxes"), lines(boxes(&p.hitboxes)))?;
     }
     Ok(())
+}
+
+/// the id a script's `.meta` gives it
+fn script_id(script: &Path) -> Option<String> {
+    serde_json::from_str::<Value>(&std::fs::read_to_string(format!("{}.meta", script.display())).ok()?).ok()?["id"].as_str().map(str::to_string)
+}
+
+/// whether everything `a` states, `b` states the same: each field of an object in `b`'s object of
+/// that name, in any order, and any other value equal
+fn said_within(a: &ssf2_converter::model::declare::Value, b: &ssf2_converter::model::declare::Value) -> bool {
+    use ssf2_converter::model::declare::Value as Said;
+    match (a, b) {
+        (Said::Obj(x), Said::Obj(_)) => x.iter().all(|(k, v)| b.get(k).is_some_and(|w| said_within(v, w))),
+        (Said::Arr(x), Said::Arr(y)) => x.len() == y.len() && x.iter().zip(y).all(|(v, w)| said_within(v, w) && said_within(w, v)),
+        (Said::Num(x), Said::Num(y)) => x.to_bits() == y.to_bits() || (x.is_nan() && y.is_nan()),
+        _ => a == b,
+    }
+}
+
+/// the value with each field an object states twice kept once, as the last of them: the one the
+/// object ends up with
+fn said_once(v: &ssf2_converter::model::declare::Value) -> ssf2_converter::model::declare::Value {
+    use ssf2_converter::model::declare::Value as Said;
+    match v {
+        Said::Obj(kv) => Said::Obj(kv.iter().enumerate().filter(|(i, (k, _))| !kv[i + 1..].iter().any(|(later, _)| later == k)).map(|(_, (k, x))| (k.clone(), said_once(x))).collect()),
+        Said::Arr(items) => Said::Arr(items.iter().map(said_once).collect()),
+        other => other.clone(),
+    }
+}
+
+/// what a package states for its attacks (or for one projectile) as the two scripts that keep it:
+/// each part with its own values, and each part's boxes, a box going by `hitbox<n>` for the
+/// package's `attackBox`, `attackBox2` and on
+fn said_filed(stated: &ssf2_converter::model::declare::Value) -> (ssf2_converter::model::declare::Value, ssf2_converter::model::declare::Value) {
+    use ssf2_converter::model::declare::Value as Said;
+    let (mut own, mut boxes) = (vec![], vec![]);
+    for (part, v) in stated.entries() {
+        let Some(list) = v.get("attackBoxes").filter(|l| matches!(l, Said::Obj(_))) else { own.push((part.clone(), v.clone())); continue };
+        own.push((part.clone(), Said::Obj(v.entries().iter().filter(|(k, _)| k != "attackBoxes").cloned().collect())));
+        boxes.push((part.clone(), Said::Obj(list.entries().iter().map(|(name, b)| {
+            let n = match name.strip_prefix("attackBox") { Some("") => Some(0), Some(k) => k.parse::<u32>().ok().filter(|n| *n >= 2 && n.to_string() == k).map(|n| n - 1), None => None };
+            (n.map_or(name.clone(), |n| format!("hitbox{n}")), b.clone())
+        }).collect())));
+    }
+    (Said::Obj(own), Said::Obj(boxes))
+}
+
+/// the two scripts `said_filed` makes, as the package states them
+fn said_stated(own: &ssf2_converter::model::declare::Value, boxes: &ssf2_converter::model::declare::Value) -> ssf2_converter::model::declare::Value {
+    use ssf2_converter::model::declare::Value as Said;
+    let of = |list: &Said| ("attackBoxes".to_string(), Said::Obj(list.entries().iter().map(|(name, b)| {
+        let n = name.strip_prefix("hitbox").and_then(|k| k.parse::<u32>().ok().filter(|n| n.to_string() == k));
+        (n.map_or(name.clone(), |n| if n == 0 { "attackBox".to_string() } else { format!("attackBox{}", n + 1) }), b.clone())
+    }).collect()));
+    let mut out: Vec<(String, Said)> = own.entries().iter().map(|(part, v)| match (v, boxes.get(part)) {
+        (Said::Obj(fields), Some(list)) => (part.clone(), Said::Obj(fields.iter().cloned().chain([of(list)]).collect())),
+        _ => (part.clone(), v.clone()),
+    }).collect();
+    out.extend(boxes.entries().iter().filter(|(part, _)| own.get(part).is_none()).map(|(part, list)| (part.clone(), Said::Obj(vec![of(list)]))));
+    Said::Obj(out)
+}
+
+/// the scripts of `project_dir`'s fighters that keep everything the fighter states, as the values
+/// a class names them for: each script's id, and what it stands for written out. `kept` reads the
+/// scripts as they were imported (`source/stats`) in place of the library's
+fn said_names(project_dir: &Path, kept: bool) -> Result<std::collections::BTreeMap<String, String>> {
+    use ssf2_converter::model::declare::Value as Said;
+    let t = ProjectTag::load(project_dir);
+    let mut out = std::collections::BTreeMap::new();
+    if !t["declared"].as_object().is_some_and(|d| d.values().any(|f| f["whole"] == true)) { return Ok(out); }
+    let files = scripts_by_guid(project_dir);
+    let read = |guid: &Value| -> Result<Option<(String, Said)>> {
+        let Some(guid) = guid.as_str() else { return Ok(None) };
+        let file = files.get(guid).ok_or_else(|| anyhow!("{TAG} names a stats script that is not in the library (guid {guid})"))?;
+        let from = if kept { project_dir.join("source/stats").join(format!("{guid}.as")) } else { file.clone() };
+        let rel = from.strip_prefix(project_dir).unwrap_or(&from).to_string_lossy().replace('\\', "/");
+        let said = as3c::literal::value(&std::fs::read_to_string(&from).with_context(|| format!("reading {rel}"))?).map_err(|e| anyhow!("{rel}: {e}"))?;
+        Ok(script_id(file).map(|id| (id, said)))
+    };
+    for at in t["declared"].as_object().into_iter().flatten().map(|(_, at)| at).filter(|at| at["whole"] == true) {
+        if let Some((id, said)) = read(&at["stats"])? { out.insert(id, as3c::literal::text(&said, 0)); }
+        if let Some((id, said)) = read(&at["items"])? { out.insert(id, as3c::literal::text(&said, 0)); }
+        if let (Some((id, own)), Some((_, boxes))) = (read(&at["attacks"])?, read(&at["hitboxes"])?) { out.insert(id, as3c::literal::text(&said_stated(&own, &boxes), 0)); }
+        for p in at["projectiles"].as_object().into_iter().flatten().map(|(_, p)| p) {
+            if let (Some((id, own)), Some((_, boxes))) = (read(&p["stats"])?, read(&p["hitboxes"])?) { out.insert(id, as3c::literal::text(&said_stated(&own, &boxes), 0)); }
+        }
+    }
+    Ok(out)
+}
+
+/// a fighter's stats scripts made to keep everything its package states for it, texts and lists
+/// with the numbers, and its classes made to name those scripts where they stated the same values
+/// themselves. `Ok(false)`, and nothing changed, for a package that works some of it out in code,
+/// states it in a shape the scripts do not keep, or has no script for a part of it.
+fn said_whole(project_dir: &Path, fighter: &str, numbers: &ssf2_converter::declared::Declared) -> Result<bool> {
+    use ssf2_converter::model::declare::Value as Said;
+    let mut t = ProjectTag::load(project_dir);
+    let files = scripts_by_guid(project_dir);
+    let classes = project_dir.join("source/classes");
+    // the class that hands the game the fighter: its method named for the fighter returns the four
+    let bundle = format!("get{fighter}").to_lowercase();
+    let mut found = None;
+    for e in std::fs::read_dir(&classes).into_iter().flatten().flatten() {
+        let Ok(text) = std::fs::read_to_string(e.path()) else { continue };
+        if !text.contains("cData") { continue; }
+        let said: Vec<as3c::literal::Stated> = as3c::literal::stated(&text).into_iter().filter(|s| s.method.to_lowercase() == bundle).collect();
+        let Some(method) = said.iter().find(|s| s.var.is_none() && s.value.get("cData").is_some()).map(|s| s.method.clone()) else { continue };
+        found = Some((e.path().file_stem().unwrap_or_default().to_string_lossy().into_owned(), method, said));
+        break;
+    }
+    let Some((main, method, said)) = found else { return Ok(false) };
+    let returned = &said.iter().find(|s| s.var.is_none()).ok_or_else(|| anyhow!("{main} returns nothing for {fighter}"))?.value;
+    // (each of the four is a variable the method gave a stated value, or nothing)
+    let part = |key: &str| -> Option<Said> {
+        match returned.get(key)? {
+            Said::Class(var) => said.iter().rfind(|s| s.var.as_deref() == Some(var)).map(|s| said_once(&s.value)),
+            Said::Null => Some(Said::Null),
+            _ => None,
+        }
+    };
+    let (Some(stats), Some(attacks), Some(projectiles), Some(items)) = (part("cData"), part("aData"), part("pData"), part("iData")) else { return Ok(false) };
+    let at = t["declared"][fighter].clone();
+    let id_of = |guid: &Value| guid.as_str().and_then(|g| files.get(g)).and_then(|f| script_id(f))
+        .filter(|id| !id.is_empty() && !id.starts_with(|c: char| c.is_ascii_digit()) && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'));
+    let (Some(stats_id), Some(attacks_id), Some(_)) = (id_of(&at["stats"]), id_of(&at["attacks"]), id_of(&at["hitboxes"])) else { return Ok(false) };
+    if !matches!(stats, Said::Obj(_)) || !matches!(attacks, Said::Obj(_)) || !matches!(projectiles, Said::Obj(_) | Said::Null) { return Ok(false); }
+    // what goes in each script, by its guid, and what each of the four is written as where a class states it
+    let mut put: Vec<(String, String, Said)> = vec![(at["stats"].as_str().unwrap_or_default().to_string(), format!("{fighter}'s stats"), stats.clone())];
+    let (own, boxes) = said_filed(&attacks);
+    if !said_within(&said_stated(&own, &boxes), &attacks) || !said_within(&attacks, &said_stated(&own, &boxes)) { return Ok(false); }
+    put.push((at["attacks"].as_str().unwrap_or_default().to_string(), format!("the stats of {fighter}'s attacks"), own));
+    put.push((at["hitboxes"].as_str().unwrap_or_default().to_string(), format!("the boxes of {fighter}'s attacks"), boxes));
+    let mut named: Vec<(String, Said, String)> = vec![(stats_id.clone(), stats.clone(), stats_id), (attacks_id.clone(), attacks.clone(), attacks_id)];
+    let mut fired = vec![];
+    for (name, p) in projectiles.entries() {
+        let p_at = &at["projectiles"][name];
+        // (one with no scripts of its own stays written out where a class states it)
+        let (Some(id), Some(_)) = (id_of(&p_at["stats"]), id_of(&p_at["hitboxes"])) else { fired.push((name.clone(), p.clone())); continue };
+        let (own, boxes) = said_filed(p);
+        if !said_within(&said_stated(&own, &boxes), p) || !said_within(p, &said_stated(&own, &boxes)) { return Ok(false); }
+        put.push((p_at["stats"].as_str().unwrap_or_default().to_string(), format!("{name}'s stats"), own));
+        put.push((p_at["hitboxes"].as_str().unwrap_or_default().to_string(), format!("{name}'s boxes"), boxes));
+        fired.push((name.clone(), Said::Class(id)));
+    }
+    // (a class that states some of the projectiles is written with each by its script's name)
+    if fired.iter().any(|(_, v)| matches!(v, Said::Class(_))) { named.push((String::new(), projectiles.clone(), as3c::literal::text(&Said::Obj(fired.clone()), 2))); }
+    // (what it states for its items is a script of its own, beside its stats)
+    if matches!(items, Said::Obj(_)) {
+        let Some(beside) = at["stats"].as_str().and_then(|g| files.get(g)).and_then(|f| f.parent()) else { return Ok(false) };
+        let (file, guid, id) = (beside.join("ItemStats.as"), ssf2_converter::uuid_gen::det_uuid(&format!("declared:{fighter}:items")), format!("{fighter}ItemStats"));
+        if id_of(&at["stats"]).is_none() || id.chars().any(|c| !(c.is_ascii_alphanumeric() || c == '_')) || file.exists() { return Ok(false); }
+        std::fs::write(&file, NO_CODE)?;
+        std::fs::write(format!("{}.meta", file.display()), serde_json::to_string_pretty(&json!({
+            "export": false, "guid": guid, "id": id,
+            "language": crate::native_frames::LANGUAGE, "pluginMetadata": {}, "plugins": [], "tags": ["ssf2"], "version": 1 }))?)?;
+        t.0["declared"][fighter]["items"] = json!(guid);
+        put.push((guid, format!("the stats of {fighter}'s items"), items.clone()));
+        named.push((id.clone(), items.clone(), id));
+    }
+    let files = scripts_by_guid(project_dir);
+    for (guid, what, said) in &put {
+        let file = files.get(guid).ok_or_else(|| anyhow!("the script for {what} is not in the library (guid {guid})"))?;
+        std::fs::write(file, format!("// {what}, as its package declares them\n{}\n", as3c::literal::text(said, 0)))?;
+    }
+    t.0["declared"][fighter]["whole"] = json!(true);
+    t.save(project_dir)?;
+    let as_imported = project_dir.join("source/stats");
+    std::fs::create_dir_all(&as_imported)?;
+    for (guid, _, _) in &put { std::fs::copy(&files[guid], as_imported.join(format!("{guid}.as")))?; }
+    // (and the numbers the import read from the package, which a conversion of the project starts from)
+    std::fs::create_dir_all(project_dir.join("source/declared"))?;
+    std::fs::write(project_dir.join("source/declared").join(format!("{fighter}.json")), serde_json::to_string(numbers)?)?;
+    // the classes that state these values name the scripts for them: the one that hands them to
+    // the game, where it gives each to a variable, and the fighter's own, where a method of the
+    // game's own name for one of the four returns it (all of it, or some of what the scripts hold)
+    let own_class = stats.get("classAPI").and_then(|v| v.class()).map(str::to_string);
+    let own_methods = [("getOwnStats", 0), ("getAttackStats", 1), ("getProjectileStats", usize::MAX), ("getItemStats", usize::MAX)];
+    for (class, of_main) in [(Some(main.clone()), true), (own_class.filter(|c| *c != main), false)] {
+        let Some(class) = class else { continue };
+        let script = t["code"].as_object().into_iter().flatten().find(|(_, c)| c.as_str() == Some(class.as_str())).and_then(|(guid, _)| files.get(guid)).cloned();
+        for file in [Some(classes.join(format!("{class}.as"))), script].into_iter().flatten() {
+            let Ok(mut text) = std::fs::read_to_string(&file) else { continue };
+            let said = as3c::literal::stated(&text);
+            let mut sites: Vec<((usize, usize), String)> = vec![];
+            if of_main {
+                let Some(returned) = said.iter().find(|s| s.method == method && s.var.is_none()) else { continue };
+                for key in ["cData", "aData", "pData", "iData"] {
+                    let Some(site) = returned.value.get(key).and_then(|v| v.class()).and_then(|var| said.iter().rfind(|s| s.method == method && s.var.as_deref() == Some(var))) else { continue };
+                    if let Some((_, _, as_named)) = named.iter().find(|(_, whole, _)| said_within(&said_once(&site.value), whole) && said_within(whole, &said_once(&site.value))) { sites.push((site.at, as_named.clone())); }
+                }
+            } else {
+                for (name, which) in own_methods {
+                    let Some(returned) = said.iter().find(|s| s.method == name && s.var.is_none()) else { continue };
+                    let site = match &returned.value { Said::Class(var) => said.iter().rfind(|s| s.method == name && s.var.as_deref() == Some(var.as_str())), _ => Some(returned) };
+                    let Some(site) = site.filter(|s| !s.value.entries().is_empty()) else { continue };
+                    let whole = if which < named.len() { Some(&named[which]) } else { named.iter().skip(2).find(|(id, _, _)| id.is_empty() == (name == "getProjectileStats")) };
+                    let Some((id, _, _)) = whole.filter(|(_, whole, _)| said_within(&said_once(&site.value), whole)) else { continue };
+                    // (the projectiles it states, each by its script's name)
+                    let as_named = if id.is_empty() { as3c::literal::text(&Said::Obj(fired.iter().filter(|(p, _)| site.value.get(p).is_some()).cloned().collect()), 3) } else { id.clone() };
+                    sites.push((site.at, as_named));
+                }
+            }
+            sites.sort();
+            for ((a, b), as_named) in sites.into_iter().rev() { text.replace_range(a..b, &as_named); }
+            std::fs::write(&file, text)?;
+        }
+    }
+    Ok(true)
 }
 
 /// the folder a conversion's project is in: the one its `.fraytools` file sits in (a single
@@ -1023,7 +1274,10 @@ fn import_into(mut opts: ConvertOptions, replace: Option<bool>) -> Result<Conver
             .unwrap_or_default();
         ProjectTag(said).save(&made)?;
         // what the package declares, in the stats scripts the tag now names
-        for (fighter, d) in &declared_said { declared_put(&made, fighter, d)?; }
+        for (fighter, d) in &declared_said {
+            declared_put(&made, fighter, d)?;
+            said_whole(&made, fighter, d)?;
+        }
         let _ = std::fs::remove_dir_all(made.join("build"));
         if let Some(parent) = dest.parent() { std::fs::create_dir_all(parent)?; }
         swap_in(&made, &dest)?;
@@ -1222,8 +1476,10 @@ fn own_code(dir: &Path, own: &[PathBuf], raw: &[u8]) -> Result<Vec<as3c::Source>
     let written = dir.join("source").join("classes");
     let t = ProjectTag::load(dir);
     let stats: std::collections::HashSet<&str> = t["declared"].as_object().into_iter().flat_map(|f| f.values())
-        .flat_map(|f| [&f["stats"], &f["attacks"], &f["hitboxes"]].into_iter().chain(f["projectiles"].as_object().into_iter().flat_map(|p| p.values()).flat_map(|p| [&p["stats"], &p["hitboxes"]])))
+        .flat_map(|f| [&f["stats"], &f["attacks"], &f["hitboxes"], &f["items"]].into_iter().chain(f["projectiles"].as_object().into_iter().flat_map(|p| p.values()).flat_map(|p| [&p["stats"], &p["hitboxes"]])))
         .filter_map(Value::as_str).collect();
+    // (a stats script a class names is the value it holds: now, and as it was imported)
+    let (said, said_was) = (said_names(dir, false)?, said_names(dir, true)?);
     let mut shipped = None;
     let mut out = Vec::new();
     for f in own {
@@ -1232,7 +1488,9 @@ fn own_code(dir: &Path, own: &[PathBuf], raw: &[u8]) -> Result<Vec<as3c::Source>
         let guid = meta["guid"].as_str().unwrap_or_default();
         // (a stats script, and a script that is only a note, have nothing to compile)
         if stats.contains(guid) || text.lines().map(str::trim).all(|l| l.is_empty() || l.starts_with("//")) { continue; }
-        match t["code"][guid].as_str().and_then(|class| std::fs::read_to_string(written.join(format!("{class}.as"))).ok()) {
+        if !said.is_empty() { text = as3c::literal::with_names(&text, &|n| said.get(n).cloned()); }
+        match t["code"][guid].as_str().and_then(|class| std::fs::read_to_string(written.join(format!("{class}.as"))).ok())
+            .map(|was| if said_was.is_empty() { was } else { as3c::literal::with_names(&was, &|n| said_was.get(n).cloned()) }) {
             // (only the members changed since it was written: the rest stay as the package has them)
             // (the same text is no change, and is told without parsing either)
             Some(was) if was == text => continue,
@@ -1391,7 +1649,10 @@ pub fn for_ssf2(project: &Path) -> Result<Ssf2Package> {
     // (what changed, fighter by fighter: each is read back out of its own fighter)
     let mut changed_of: Vec<Vec<String>> = Vec::new();
     let declared = declared_of(dir)?;
+    let tag = ProjectTag::load(dir);
     for (fighter, want) in &declared {
+        // (one whose scripts keep everything it states is written by its classes, which name them)
+        if tag["declared"][fighter]["whole"] == true { changed_of.push(vec![]); continue; }
         let (next, w) = ssf2_converter::declared_write::write_into(&swf, fighter, want)?;
         if !w.changed.is_empty() { swf = next; }
         changed_of.push(w.changed.clone());
@@ -1937,6 +2198,70 @@ mod tests {
         assert_eq!(for_fraymakers(&dir.join("a.fraytools")).unwrap(), dir.join("a.fraytools"));
         let _ = std::fs::remove_dir_all(&dir);
     }
+    /// a fighter whose package states everything outright has stats scripts that keep all of it,
+    /// its classes name them, a conversion reads the numbers the import read until a script is
+    /// changed, and a class is the script's value again where it is compiled
+    #[test]
+    fn a_fighter_stated_outright_is_kept_whole_in_its_stats_scripts_and_named_by_its_classes() {
+        let dir = std::env::temp_dir().join(format!("peptide-whole-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (scripts, classes) = (dir.join("library/scripts/Hero"), dir.join("source/classes"));
+        std::fs::create_dir_all(&scripts).unwrap();
+        std::fs::create_dir_all(&classes).unwrap();
+        for name in ["CharacterStats", "AnimationStats", "HitboxStats", "ShotStats", "ShotHitboxStats", "Script", "Main"] {
+            std::fs::write(scripts.join(format!("{name}.as")), NO_CODE).unwrap();
+            std::fs::write(scripts.join(format!("{name}.as.meta")), json!({ "id": format!("hero{name}"), "guid": format!("g-{name}"), "language": "as3" }).to_string()).unwrap();
+        }
+        let main = "package {\n\tpublic class Main {\n\t\tpublic function getHero():Object {\n\t\t\tvar local1 = { classAPI: HeroExt, statsName: \"hero\", weight1: 100, weight1: 90, list: [1, 2] };\n\t\t\tvar local2 = { a: { refreshRate: -1, sound: \"swing\", attackBoxes: { attackBox: { damage: 2, effect_id: \"hit\" }, attackBox2: { damage: 3 } } }, b: { chargetime_max: 40 } };\n\t\t\tvar local3 = { shot: { time_max: 90, attack_idle: { attackBoxes: { attackBox: { damage: 7 } } } }, loose: { time_max: 5 } };\n\t\t\treturn { cData: local1, aData: local2, pData: local3, iData: null };\n\t\t}\n\t}\n}\n";
+        let own = "package {\n\tpublic class HeroExt {\n\t\toverride public function getOwnStats():Object {\n\t\t\treturn { statsName: \"hero\", weight1: 90 };\n\t\t}\n\t\toverride public function getAttackStats():Object {\n\t\t\tvar local1 = { b: { chargetime_max: 40 } };\n\t\t\treturn local1;\n\t\t}\n\t\tpublic function other():Object {\n\t\t\treturn { statsName: \"hero\" };\n\t\t}\n\t}\n}\n";
+        for (class, script, text) in [("Main", "Main", main), ("HeroExt", "Script", own)] {
+            std::fs::write(classes.join(format!("{class}.as")), text).unwrap();
+            std::fs::write(scripts.join(format!("{script}.as")), text).unwrap();
+        }
+        std::fs::write(dir.join(TAG), json!({ "native": "ssf2", "code": { "g-Main": "Main", "g-Script": "HeroExt" },
+            "declared": { "hero": { "stats": "g-CharacterStats", "attacks": "g-AnimationStats", "hitboxes": "g-HitboxStats",
+            "projectiles": { "shot": { "stats": "g-ShotStats", "hitboxes": "g-ShotHitboxStats", "content": "heroShot" } } } } }).to_string()).unwrap();
+        // (what the import read from the package: less than the scripts keep)
+        let numbers: ssf2_converter::declared::Declared = serde_json::from_value(json!({
+            "stats": { "values": { "weight1": 90.0 }, "names": { "statsName": "hero" } },
+            "attacks": { "jab1": { "source": "a", "hitboxes": [{ "__box": 0.0, "damage": 2.0 }, { "__box": 1.0, "damage": 3.0 }], "stats": { "refreshRate": -1.0 } } },
+            "projectiles": { "shot": { "stats": { "time_max": 90.0 }, "flags": {}, "names": {}, "hitboxes": [{ "__box": 0.0, "damage": 7.0 }] } } })).unwrap();
+        declared_put(&dir, "hero", &numbers).unwrap();
+        assert!(said_whole(&dir, "hero", &numbers).unwrap());
+
+        let read = |name: &str| std::fs::read_to_string(scripts.join(format!("{name}.as"))).unwrap();
+        // (a field stated twice is kept as the last, a text and a list are kept, boxes go by the box they are for)
+        assert!(read("CharacterStats").contains("weight1: 90,") && !read("CharacterStats").contains("100") && read("CharacterStats").contains("list: [1, 2]"), "{}", read("CharacterStats"));
+        assert!(read("AnimationStats").contains("a: { refreshRate: -1, sound: \"swing\" }"), "{}", read("AnimationStats"));
+        assert!(read("HitboxStats").contains("hitbox0: { damage: 2, effect_id: \"hit\" }") && read("HitboxStats").contains("hitbox1: { damage: 3 }") && !read("HitboxStats").contains("\tb:"), "{}", read("HitboxStats"));
+        assert!(read("ShotStats").contains("attack_idle: {}") && read("ShotHitboxStats").contains("attack_idle: {"), "{}", read("ShotHitboxStats"));
+        // the classes name the scripts; a projectile with none stays written out, and so does a method that is not one of the four
+        assert!(read("Main").contains("var local1 = heroCharacterStats;") && read("Main").contains("var local2 = heroAnimationStats;"), "{}", read("Main"));
+        assert!(read("Main").contains("shot: heroShotStats") && read("Main").contains("loose: { time_max: 5 }"), "{}", read("Main"));
+        assert!(read("Script").contains("return heroCharacterStats;") && read("Script").contains("var local1 = heroAnimationStats;") && read("Script").contains("return { statsName: \"hero\" };"), "{}", read("Script"));
+        assert_eq!(read("Main"), std::fs::read_to_string(classes.join("Main.as")).unwrap());
+
+        // untouched, a conversion reads what the import read, and no class differs
+        assert_eq!(serde_json::to_value(&declared_of(&dir).unwrap()["hero"]).unwrap(), serde_json::to_value(&numbers).unwrap());
+        assert_eq!(said_names(&dir, false).unwrap(), said_names(&dir, true).unwrap());
+        let whole = as3c::literal::with_names(&read("Main"), &|n| said_names(&dir, false).unwrap().get(n).cloned());
+        let got = as3c::literal::stated(&whole);
+        let attacks = &got.iter().find(|s| s.var.as_deref() == Some("local2")).unwrap().value;
+        assert_eq!(attacks.get("a").and_then(|a| a.get("attackBoxes")).and_then(|b| b.get("attackBox2")).and_then(|b| b.get("damage")), Some(&ssf2_converter::model::declare::Value::Num(3.0)));
+        let fired = &got.iter().find(|s| s.var.as_deref() == Some("local3")).unwrap().value;
+        assert_eq!(fired.get("shot").and_then(|a| a.get("attack_idle")).and_then(|a| a.get("attackBoxes")).and_then(|b| b.get("attackBox")).and_then(|b| b.get("damage")), Some(&ssf2_converter::model::declare::Value::Num(7.0)));
+
+        // a changed number, and a stat the import did not read once it is changed, are read; the rest stand
+        std::fs::write(scripts.join("HitboxStats.as"), read("HitboxStats").replace("damage: 3", "damage: 8")).unwrap();
+        std::fs::write(scripts.join("AnimationStats.as"), read("AnimationStats").replace("chargetime_max: 40", "chargetime_max: 55")).unwrap();
+        let now = serde_json::to_value(&declared_of(&dir).unwrap()["hero"]).unwrap();
+        assert_eq!(now["attacks"]["jab1"]["hitboxes"][1]["damage"], 8.0);
+        assert_eq!(now["attacks"]["jab1"]["hitboxes"][0], json!({ "__box": 0.0, "damage": 2.0 }));
+        assert_ne!(said_names(&dir, false).unwrap()["heroAnimationStats"], said_names(&dir, true).unwrap()["heroAnimationStats"]);
+        assert_eq!(said_names(&dir, false).unwrap()["heroCharacterStats"], said_names(&dir, true).unwrap()["heroCharacterStats"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// what a fighter declares goes into its stats scripts and reads back the same: every number,
     /// text and true-or-false, each box by the box it is for, and the boxes in their order
     #[test]
@@ -1956,12 +2281,13 @@ mod tests {
         let said: ssf2_converter::declared::Declared = serde_json::from_value(json!({
             "stats": { "values": { "weight1": 100.0, "decel_rate": -1.35, "max_jump": 2.0, "tiny": 1.5e-7, "huge": 1e21 }, "names": { "statsName": "he \"ro\"", "linkage_id": "hero" } },
             "attacks": {
-                "a": { "hitboxes": [
+                // (kept by the name the conversion has for it, filed under the package's own)
+                "jab1": { "source": "a", "hitboxes": [
                     { "__box": 1.0, "damage": 4.0, "direction": 361.0 }, { "__box": 0.0, "damage": 2.5, "power": -3.0 },
                     // (two for one box, and one that names none: each keeps what it said)
                     { "__box": 4.0, "damage": 1.0 }, { "__box": 4.0, "damage": 9.0 }, { "damage": 7.0 } ],
                     "stats": { "chargetime_max": 60.0, "1odd key": 1.0 } },
-                "b_air": { "hitboxes": [], "stats": {} } },
+                "special_neutral_air": { "source": "b_air", "hitboxes": [], "stats": {} } },
             "projectiles": { "hero_shot": { "stats": { "time_max": 600.0, "xspeed": 12.25 }, "flags": { "ghost": true, "canBeReversed": false }, "names": { "linkage_id": "hero_shot_mc" },
                 "hitboxes": [{ "__box": 0.0, "damage": 3.0 }] } } })).unwrap();
         declared_put(&dir, "hero", &said).unwrap();
@@ -1969,14 +2295,15 @@ mod tests {
         assert_eq!(serde_json::to_value(&back["hero"]).unwrap(), serde_json::to_value(&said).unwrap());
         // (the scripts are ActionScript objects, a box under the name the editor finds it by)
         let boxes = std::fs::read_to_string(scripts.join("HitboxStats.as")).unwrap();
+        assert!(boxes.contains("\ta: {") && boxes.contains("\tb_air: {}"), "{boxes}");
         assert!(boxes.contains("hitbox1: { damage: 4, direction: 361 }") && boxes.contains("hitbox0: { damage: 2.5, power: -3 }"), "{boxes}");
         // an edit to a script's text is what is read; a box added by hand is the box its name says
         std::fs::write(scripts.join("HitboxStats.as"), boxes.replace("damage: 4,", "damage: 5, // harder\n").replace("b_air: {}", "b_air: { hitbox2: { damage: 8 } }")).unwrap();
         let stats = std::fs::read_to_string(scripts.join("CharacterStats.as")).unwrap();
         std::fs::write(scripts.join("CharacterStats.as"), stats.replace("weight1: 100", "weight1: 101")).unwrap();
         let back = declared_of(&dir).unwrap().remove("hero").unwrap();
-        assert_eq!(back.attacks["a"].hitboxes[0]["damage"], 5.0);
-        assert_eq!(serde_json::to_value(&back.attacks["b_air"].hitboxes).unwrap(), json!([{ "__box": 2.0, "damage": 8.0 }]));
+        assert_eq!(back.attacks["jab1"].hitboxes[0]["damage"], 5.0);
+        assert_eq!(serde_json::to_value(&back.attacks["special_neutral_air"].hitboxes).unwrap(), json!([{ "__box": 2.0, "damage": 8.0 }]));
         assert_eq!(back.stats.unwrap().values["weight1"], 101.0);
         // a script that is not one object says where
         std::fs::write(scripts.join("ShotStats.as"), "{ time_max: }").unwrap();

@@ -22,6 +22,8 @@ where the trail goes.
 
 ## Setup: five steps
 
+In Peptide's editor, skip to step 4: open the move's animation, press **+** over the timeline and choose **Trail**. The first trail of a project puts these files, the manifest entries and the list in for you.
+
 **1. Copy the files.** This folder is laid out like your project's `library` folder. Open each of the
 three folders and copy what is inside into the folder of the same name in your project:
 

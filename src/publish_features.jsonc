@@ -19,13 +19,18 @@
     "collisionBody": true,
     // a layer whose picture cuts the layers over it to its shape. Fraymakers files have no masks, so
     // a conversion draws each mask into the pictures it covers
-    "masks": false
+    "masks": false,
+    // the trail kit put into the library: its scripts, pictures and manifest entries, and the fighter's
+    // script given its list
+    "trailKit": true
   },
   "ssf2": {
     "nestedClips": true,
     "blendModes": true,
     // a fighter's package holds no such body: the game works it out itself
     "collisionBody": false,
-    "masks": true
+    "masks": true,
+    // a package's trail is compiled in as it is published, from a list the editor does not write there
+    "trailKit": false
   }
 }
