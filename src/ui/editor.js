@@ -643,10 +643,10 @@
         const seq=TRAIL.seq.slice(); seq.splice(me, 1); seq.splice(to, 0, key); TRAIL.seq=seq; trailLibrary(); trailLanes(); trailHead(); };
     };
   }
-  // ── THE ENTITY'S TIMELINE. an entity opens on every animation it has, end to end on one lane in the entity's own order,
-  // each a block under its name. the playhead runs through them all: the stage shows the animation it is in, at that
+  // ── THE ENTITY'S TIMELINE. an entity opens on every animation it has, a frame each on one lane in the entity's own order,
+  // each under its name. the playhead runs through them all: the stage shows the animation it is in, at that
   // frame, and the animations list lights that one. a name or a block double-clicked opens that animation to edit
-  function overOf(stem){ const d=TRAIL.data, e=d&&(d.entities||[]).find(x=>x.file===stem); if(!e) return null; const names=e.animations||[], lens=names.map((n, i)=>{ const m=d.moves[overKey(stem, n)]; return Math.max(1, m?m.total:(e.lengths||[])[i]||1); });
+  function overOf(stem){ const d=TRAIL.data, e=d&&(d.entities||[]).find(x=>x.file===stem); if(!e) return null; const names=e.animations||[], lens=names.map(()=>1);
     let at=0; const starts=lens.map(n=>{ const s=at; at+=n; return s; }); return { names:names, lens:lens, starts:starts, total:at }; }
   function overKey(stem, name){ return stem===TRAIL.home?name:stem+"::"+name; }
   // the entity's timeline, the playhead at the start of `name` (else where it was, else at the start)

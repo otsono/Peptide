@@ -30,6 +30,7 @@ serde = { version = "1.0", features = ["derive"] }
 serde_json = { version = "1.0", features = ["float_roundtrip"] }
 sha2 = "0.10" # checksums of injections downloaded from the registry
 sha1 = "0.10" # git's own hash of a file, so a project on github sends only what changed
+diffy = "0.5" # two people's changes to one script put together by line
 flate2 = "1.1" # unpacking the api reference the code editor completes from
 image = "0.25.10"  # PNG decode/encode for recoloring the ripped stock icon (palette swap)
 libc = "0.2"       # parent-pid liveness check so the overlay self-exits when its session dies
@@ -141,3 +142,9 @@ opt-level = 2
 opt-level = 2
 [profile.dev.package.digest]
 opt-level = 2
+
+[dev-dependencies]
+oxc_allocator = "0.163"
+oxc_parser = "0.163"
+oxc_semantic = "0.163"
+oxc_span = "0.163"

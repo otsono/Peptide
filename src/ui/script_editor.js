@@ -45,7 +45,8 @@
   // what the api says that kind of stats holds (its own, an animation's, a hitbox's)
   function fxKind(key, path){
     const d=TRAIL.data; if(key.indexOf("entry:")===0) return path.length?null:{ trail:true };
-    const role=(d.scriptRoles||{})[fxPathOf(key)]; if(!role||!HX.api||hxLangOf(key)!=="hscript") return null;      // (the api's stats are the ones a script in the game's own language sets) const pascal=t=>String(t||"").replace(/(^|_)([a-z])/g, (m, a, c)=>c.toUpperCase()).replace(/^./, c=>c.toUpperCase());
+    const role=(d.scriptRoles||{})[fxPathOf(key)]; if(!role||!HX.api||hxLangOf(key)!=="hscript") return null;      // (the api's stats are the ones a script in the game's own language sets)
+    const pascal=t=>String(t||"").replace(/(^|_)([a-z])/g, (m, a, c)=>c.toUpperCase()).replace(/^./, c=>c.toUpperCase());
     const depth={ objectStats:0, animationStats:1, hitboxStats:2 }[role.role]; if(depth===undefined||path.length!==depth) return null;
     const names=role.role==="hitboxStats"?["HitboxStatsProps"]:role.role==="animationStats"?[pascal(role.type)+"AnimationStatsProps", "AnimationStatsProps"]:[pascal(role.type)+"StatsProps", "GameObjectStatsProps"];
     const ty=names.find(n=>HX.api.types[n]); return ty?{ type:ty }:null;

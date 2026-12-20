@@ -91,7 +91,7 @@
     if(now.entry){ const text=trailEntryText(), live=trailBoxesOf(text); entry=Object.assign({}, entry, { front:live.front, back:live.back, text:entry.text||text }); }
     const move=now.move; const kinds=trailGroupKinds(now);
     const sim=TRAIL.run&&move&&now.entry?(TRAIL.sims[TRAIL.entry]||(TRAIL.sims[TRAIL.entry]=trailSim(d, TRAIL.entry))):null;
-    trailVars(); trailLibrary();
+    pageTry(trailVars); pageTry(trailLibrary);
     trailSaveShow();
     trailInfo(entry, move||{boxes:{},total:0,entity:""}, kinds, sim);
     const ctx=cv.getContext("2d"), dpr=window.devicePixelRatio||1;

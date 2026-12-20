@@ -429,10 +429,39 @@ pub(super) fn github_op(json: &str, proxy: &EventLoopProxy<Ev>) {
             },
             None => fail(proxy, "no project was named".into()),
         },
+        "repos" => match gh::repos(&remote()) { Ok(list) => github_say(proxy, "repos", &project, serde_json::json!({ "repos": list })), Err(e) => fail(proxy, e) },
+        "adopt" => match &dir {
+            Some(d) => match gh::adopt(&remote(), d, req["repo"].as_str().unwrap_or("")) {
+                Ok(_) => { status(proxy); syncing(d); }
+                Err(e) => { fail(proxy, e); status(proxy); }
+            },
+            None => fail(proxy, "no project was named".into()),
+        },
         "private" => match dir.as_deref().map(|d| gh::set_private(&remote(), d, req["private"].as_bool().unwrap_or(true))) {
             Some(Ok(_)) => status(proxy), Some(Err(e)) => { fail(proxy, e); status(proxy); } None => fail(proxy, "no project was named".into()),
         },
         "sync" => if let Some(d) = &dir { syncing(d); },
+        // what both sides changed, chosen, and the project put together with the choice
+        "choose" => if let (Some(d), Some(path), Some(item)) = (&dir, req["path"].as_str(), req["item"].as_str()) {
+            match gh::choose(d, path, item, req["theirs"].as_bool().unwrap_or(false)) { Ok(()) => syncing(d), Err(e) => fail(proxy, e) }
+        },
+        // what is on github and not here yet (asked quietly: a failure says nothing)
+        "incoming" => if let Some(d) = dir.as_deref().filter(|d| gh::link(d).is_some()) {
+            if let Ok(v) = gh::incoming(&remote(), d) { github_say(proxy, "incoming", &project, v); }
+        },
+        // a repository's project brought into a folder of its own under the projects folder, and opened
+        "fetch" => {
+            let full = req["repo"].as_str().unwrap_or("");
+            let home = crate::config::Config::load().output_dir();
+            let name = gh::repo_name(full.rsplit('/').next().unwrap_or(full));
+            // (a folder of that name with files in it is someone else's: the next free name is taken)
+            let to = (1..).map(|n| home.join(if n == 1 { name.clone() } else { format!("{name}-{n}") })).find(|p| !std::fs::read_dir(p).is_ok_and(|mut d| d.next().is_some())).unwrap_or_else(|| home.join(&name));
+            let px = proxy.clone();
+            match gh::fetch(&remote(), full, &to, move |n, of| if n % 10 == 0 { github_say(&px, "fetching", "", serde_json::json!({ "at": n, "of": of })) }) {
+                Ok(v) => github_say(proxy, "fetched", "", v),
+                Err(e) => fail(proxy, e),
+            }
+        },
         // (a project opened: what changed while it was shut goes up, where saves are sent)
         "opened" => if let Some(d) = &dir { let (px, p) = (proxy.clone(), project.clone()); gh::sync_soon(d, false, move |v| github_say(&px, "sync", &p, v)); },
         "psync" => { if let Some(d) = &dir { if let Err(e) = gh::set_sync(d, req["on"].as_bool()) { fail(proxy, e); } } status(proxy); }
