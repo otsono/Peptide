@@ -433,6 +433,14 @@ the home screen's corner. playing the project:
   | any other (`AiScript.as`, a projectile's `AnimationStats.as`) | a one-line comment: the package has nothing for it |
 
   the stats scripts are one ActionScript object each, in the package's own names and units.
+  where the package states all of it outright (`said_whole`; `declared.<fighter>.whole` in
+  `peptide.json`) they keep every value, texts and lists with the numbers, an `ItemStats.as` beside
+  them for its items, and the classes that stated the same values name the script by its id in
+  their place (`var local1 = heroCharacterStats;`). an attack's `attackBoxes` are its entry in
+  `HitboxStats.as` and a projectile's are filed under the part of it that has them. on export a
+  name is the script's value again (`said_names`, `as3c::literal::with_names`), read from the
+  library and from the copy kept at import (`source/stats`), so a class is compiled only where a
+  script changed. a package that works a value out in code keeps the numbers-only scripts.
   `native_project::declared_of` reads them back (through `as3c::literal`) and `declared_put`
   writes them; `peptide.json` says which script is which (`declared`: guids by fighter and
   projectile; `code`: the class each script holds), taken from the links the conversion notes as
@@ -1544,7 +1552,9 @@ leftover and is not written. what each field holds is learned from all its code 
 is written; a typed field keeps its type. each frame's code is its keyframe's code, written there
 as it is (a frame other code calls by name stays a function its keyframe calls). keyframe code and
 the script share one scope, but a rollback does not put a frame's plain variables back, so a clip's
-fields are containers in the script like the fighter's own, set to what they start at by its frame
+fields are containers in the script like the fighter's own (a member two clips an animation shows
+state the same way is one member under one name, unless its code comes out differently in each),
+set to what they start at by its frame
 code where the fighter comes to the clip: outright where one
 attack's animation shows the whole clip and its code never jumps it, else unless the fighter was
 showing that clip already (a loop or a jump between its labels keeps the clip it has). a frame's own

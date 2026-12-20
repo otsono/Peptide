@@ -962,19 +962,16 @@ fn custom_boxes(entity: &Value, name: &str) -> usize {
         .map(|l| l["keyframes"].as_array().map_or(0, |k| k.len())).sum()
 }
 
-/// a collision box's four corners in animation units: its rectangle turned about its pivot.
+/// a collision box's four corners in animation units: its rectangle turned about (x, y), where it is drawn from.
 /// the kinds of tween a keyframe can name
 pub const TWEENS: [&str; 13] = ["LINEAR", "EASE_IN_QUAD", "EASE_OUT_QUAD", "EASE_IN_OUT_QUAD", "EASE_IN_CUBIC", "EASE_OUT_CUBIC", "EASE_IN_OUT_CUBIC",
     "EASE_IN_QUART", "EASE_OUT_QUART", "EASE_IN_OUT_QUART", "EASE_IN_QUINT", "EASE_OUT_QUINT", "EASE_IN_OUT_QUINT"];
 
 fn box_corners(s: &Value) -> Value {
     let n = |k: &str, d: f64| s[k].as_f64().unwrap_or(d);
-    let (x, y, w, h, px, py) = (n("x", 0.0), n("y", 0.0), n("scaleX", 0.0), n("scaleY", 0.0), n("pivotX", 0.0), n("pivotY", 0.0));
+    let (x, y, w, h) = (n("x", 0.0), n("y", 0.0), n("scaleX", 0.0), n("scaleY", 0.0));
     let (sin, cos) = n("rotation", 0.0).to_radians().sin_cos();
-    let corner = |cx: f64, cy: f64| json!([
-        ((x + px + (cx - px) * cos - (cy - py) * sin) * 100.0).round() / 100.0,
-        ((y + py + (cx - px) * sin + (cy - py) * cos) * 100.0).round() / 100.0,
-    ]);
+    let corner = |cx: f64, cy: f64| json!([((x + cx * cos - cy * sin) * 100.0).round() / 100.0, ((y + cx * sin + cy * cos) * 100.0).round() / 100.0]);
     json!([corner(0.0, 0.0), corner(w, 0.0), corner(w, h), corner(0.0, h)])
 }
 

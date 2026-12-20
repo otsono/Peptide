@@ -452,6 +452,17 @@ pub(super) fn handle_screen_verb(verb: &str, proxy: &EventLoopProxy<Ev>) {
     } else if let Some(json) = verb.strip_prefix(TRAIL_RELOAD_PREFIX) {
         let (json, px) = (json.to_string(), proxy.clone());
         thread::spawn(move || edit_trail_view(&json, false, &px));
+    } else if let Some(project) = verb.strip_prefix("@@trail:kit:") {
+        // the first trail of a project: the kit goes into its library, and the project is read again
+        let (project, px) = (std::path::PathBuf::from(project), proxy.clone());
+        thread::spawn(move || {
+            let put = project.parent().ok_or_else(|| "no project is open".to_string()).and_then(|d| crate::plugins::trail_into_library(d).map_err(|e| format!("{e:#}")));
+            let js = match put.and_then(|()| crate::trail_view::view_json(&project)) {
+                Ok(view) => format!("window.onTrailView && onTrailView({view}, {{ keep: true }}); window.onTrailKit && onTrailKit()"),
+                Err(e) => format!("window.onTrailViewError && onTrailViewError({})", js_str(&e)),
+            };
+            let _ = px.send_event(Ev::Js(js));
+        });
     } else if verb == "@@trail:live-stop" {
         // (Live left: its game stops where it is until Live, or Game, wants it again)
         crate::trail_engine::live_stop();

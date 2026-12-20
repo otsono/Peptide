@@ -45,7 +45,7 @@
   // what the api says that kind of stats holds (its own, an animation's, a hitbox's)
   function fxKind(key, path){
     const d=TRAIL.data; if(key.indexOf("entry:")===0) return path.length?null:{ trail:true };
-    const role=(d.scriptRoles||{})[fxPathOf(key)]; if(!role||!HX.api||hxLangOf(key)!=="hscript") return null;      // (the api's stats are the ones a script in the game's own language sets)
+    const role=(d.scriptRoles||{})[fxPathOf(key)]; if(!role||!HX.api) return null;
     const pascal=t=>String(t||"").replace(/(^|_)([a-z])/g, (m, a, c)=>c.toUpperCase()).replace(/^./, c=>c.toUpperCase());
     const depth={ objectStats:0, animationStats:1, hitboxStats:2 }[role.role]; if(depth===undefined||path.length!==depth) return null;
     const names=role.role==="hitboxStats"?["HitboxStatsProps"]:role.role==="animationStats"?[pascal(role.type)+"AnimationStatsProps", "AnimationStatsProps"]:[pascal(role.type)+"StatsProps", "GameObjectStatsProps"];
@@ -56,7 +56,7 @@
     if(kind.trail){ const own=trailFields(fxText(key)), find=k=>{ const q=own.find(x=>x[0]===k); return q?q[1]:undefined; }, mode=trailFields((d.modeTexts||{})[String(find("mode")||"").replace(/["']/g, "")]||"{}"), falls=d.fallbacks||{}, notes=d.notes||{}, out=[], seen={};
       mode.map(m=>[m[0], m[1]]).concat(Object.keys(falls).map(k=>[k, falls[k]])).forEach(q=>{ if(q[0]!=="move"&&!seen[q[0]]){ seen[q[0]]=1; out.push({ n:q[0], value:String(q[1]===undefined||q[1]===null?"null":q[1]), d:notes[q[0]]||"" }); } });
       if(!seen.mode) out.unshift({ n:"mode", value:JSON.stringify((d.modes||[])[0]||""), d:"" }); return out; }
-    return hxMembers(kind.type).filter(m=>m.k==="v").map(m=>({ n:m.n, value:/^(number|Int|Float)$/.test(m.t)?"0":/^(boolean|Bool)$/.test(m.t)?"false":/^(string|String)$/.test(m.t)?'""':"null", d:m.d||m.t }));
+    return hxMembers(kind.type).filter(m=>m.k==="v").map(m=>({ n:m.n, value:/^(number|Number|Int|int|uint|Float)$/.test(m.t)?"0":/^(boolean|Boolean|Bool)$/.test(m.t)?"false":/^(string|String)$/.test(m.t)?'""':"null", d:m.d||m.t }));
   }
   // the api's enum a stat's value is one of: the one its value names (`AttackLimb.FOOT`), else the
   // one the field is named for (`landType` LandType, `limb` AttackLimb), where just one is
@@ -124,8 +124,11 @@
   // published api, which Rust fetches from the community reference.
   const HX = { api:null, apiFm:null, apiAs3:null, lang:"hscript", as3probs:null, as3for:null, clipTy:null, apiNote:"", asked:false, on:false, lex:null, probs:[], probsFor:null, vars:{}, selfTy:null, pop:null, timer:0, LH:18, PAD:10 };
   const HX_KW = new Set("var final function if else for while do return break continue new switch case default try catch throw in true false null this inline cast untyped".split(" "));
-  const HX_OPS = [">>>=", "...", ">>>", "<<=", ">>=", "=>", "->", "==", "!=", "<=", ">=", "&&", "||", "++", "--", "+=", "-=", "*=", "/=", "%=", "|=", "&=", "^=", "<<", ">>", "??", "?."];
+  const AS3_KW = new Set("var const function if else for each while do return break continue new delete switch case default try catch finally throw in is as typeof instanceof void true false null undefined this super class interface extends implements package import public private protected internal static override final dynamic native get set with".split(" "));
+  function hxKw(){ return HX.lang==="as3"?AS3_KW:HX_KW; }
+  const HX_OPS = [">>>=", "===", "!==", "...", ">>>", "<<=", ">>=", "=>", "->", "==", "!=", "<=", ">=", "&&", "||", "++", "--", "+=", "-=", "*=", "/=", "%=", "|=", "&=", "^=", "<<", ">>", "??", "?."];
   const HX_GLOBALS = { match:"Match", camera:"Camera", stage:"Stage" };
+  function hxGlobals(){ return HX.lang==="as3"?{}:HX_GLOBALS; }      // (the game's own globals: a package's code has none of them)
   const HX_BUILTIN = new Set("trace Math Std String Array Int Float Bool Dynamic StringTools Type Lambda Date Map haxe".split(" "));   // (the script language's own)
   // what the game itself has reported (the More Hscript Errors patch writes its script errors into a session's log)
   window.onTrailErrors = function(list){ HX.game = list||[]; if(HX.on&&TRAIL.codeOn){ hxProblems(); hxPaint(); } else if(!PEER.pane) hxConsoleAuto(hxErrSig([], hxGame().map(x=>({ message:x.e.message, where:x.where, line:x.line })))); };
@@ -172,7 +175,7 @@
       if(c>="0"&&c<="9"){
         const m=/^(0[xX][0-9a-fA-F]+|[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)/.exec(src.slice(i,i+48)); i+=m[0].length; push("num",s,i); continue;
       }
-      if(/[A-Za-z_$]/.test(c)){ i++; while(i<n&&/[\w$]/.test(src[i])) i++; push(HX_KW.has(src.slice(s,i))?"kw":"id",s,i); continue; }
+      if(/[A-Za-z_$]/.test(c)){ i++; while(i<n&&/[\w$]/.test(src[i])) i++; push(hxKw().has(src.slice(s,i))?"kw":"id",s,i); continue; }
       let op=null; for(let k=0;k<HX_OPS.length;k++) if(src.startsWith(HX_OPS[k],i)){ op=HX_OPS[k]; break; }
       if(op){ i+=op.length; push("op",s,i); continue; }
       if("(){}[];,.:?@".indexOf(c)>=0){ i++; push("p",s,i); continue; }
@@ -198,7 +201,7 @@
     if(decl[name]||Object.prototype.hasOwnProperty.call(vars, name)){ const v=vars[name]; if(!v) return { ty:null, name:name }; return v.slice(-2)==="[]"?{ ty:null, arr:v.slice(0,-2), name:name }:{ ty:v, name:name }; }
     if(name==="self") return { ty:HX.selfTy, name:name };
     if(HX.lang==="as3"&&HX.clipTy){ const m=hxMember(HX.clipTy, name); if(m) return m.k==="f"?{ fn:m, ty:null, name:name }:Object.assign({ name:name }, hxTypeOf(m.t)); }
-    if(HX_GLOBALS[name]&&HX.api.types[HX_GLOBALS[name]]) return { ty:HX_GLOBALS[name], name:name };
+    if(hxGlobals()[name]&&HX.api.types[hxGlobals()[name]]) return { ty:hxGlobals()[name], name:name };
     if(HX.api.vars[name]) return Object.assign({ name:name }, hxTypeOf(HX.api.vars[name]));
     if(HX.api.types[name]) return { ty:name, stat:true, name:name };
     return { ty:null, name:name };
@@ -296,7 +299,7 @@
         case "case": case "default": case "catch": case "in": fail(t, "`"+v+"` cannot start a value here");
         default: return { ty:null, blk:false, name:v };          // (true, false, null, this, cast, untyped)
       }
-      if(HX.api&&!mute&&!decl[v]&&!Object.prototype.hasOwnProperty.call(vars, v)&&v!=="self"&&!HX_GLOBALS[v]&&!HX.api.vars[v]&&!HX.api.types[v]&&!HX_BUILTIN.has(v)) unknown.push(t);
+      if(HX.api&&!mute&&!decl[v]&&!Object.prototype.hasOwnProperty.call(vars, v)&&v!=="self"&&!hxGlobals()[v]&&!HX.api.vars[v]&&!HX.api.types[v]&&!HX_BUILTIN.has(v)) unknown.push(t);
       return Object.assign({ blk:false }, hxBase(v, vars, decl));
     }
     function expr(){
@@ -377,7 +380,7 @@
   function hxOpen(){                // (the code view shows another text)
     fxShow();
     const el=hxEls(); if(!el.ta) return; const key=trailCodeKeyOf(); if(SH.open&&SH.open.key!==key) shClose();
-    HX.lang = hxLangOf(key); HX.on = (key.indexOf("file:")!==0 || /\.(hx|as)$/.test(key)) && (HX.lang==="hscript" || (HX.lang==="as3" && key.indexOf("frame:")===0));
+    HX.lang = hxLangOf(key); HX.on = (key.indexOf("file:")!==0 || /\.(hx|as)$/.test(key)) && (HX.lang==="hscript" || HX.lang==="as3");
     HX.api = HX.lang==="as3" ? HX.apiAs3 : HX.apiFm; HX.as3probs=null; HX.as3for=null;
     if(HX.lang==="as3"&&!HX.apiAs3&&HX.as3asked!==(TRAIL.data||{}).path&&TRAIL.data){ HX.as3asked=TRAIL.data.path; ipcSend("@@trail:as3api:"+JSON.stringify({ project:TRAIL.data.path })); } HX.wrap = TRAIL.code==="entry"; HX.probs=[]; HX.probsFor=null; hxPopShut();
     HX.json=HX.lang==="json"; el.box.classList.toggle("plain", !HX.on&&!HX.json); el.box.classList.toggle("wrap", HX.wrap);
@@ -527,7 +530,7 @@
     for(let i=lo;i<toks.length&&toks[i].s<b;i++){
       const t=toks[i], s=Math.max(t.s,a), e=Math.min(t.e,b); plain(at, s);
       let cls=t.t==="kw"?"hx-k":t.t==="str"?"hx-s":t.t==="num"?"hx-n":t.t==="com"?"hx-c":t.t==="bad"?"hx-e":"";
-      if(t.t==="id"&&HX.json) cls="hx-t"; else if(t.t==="id"){ const nx=toks[i+1]; cls=(t.v==="self"||HX_GLOBALS[t.v])?"hx-g":(HX.api&&HX.api.types[t.v]&&!(HX.decl||{})[t.v])?"hx-t":(nx&&nx.v==="("&&nx.s===t.e)?"hx-f":""; }
+      if(t.t==="id"&&HX.json) cls="hx-t"; else if(t.t==="id"){ const nx=toks[i+1]; cls=(t.v==="self"||hxGlobals()[t.v])?"hx-g":(HX.api&&HX.api.types[t.v]&&!(HX.decl||{})[t.v])?"hx-t":(nx&&nx.v==="("&&nx.s===t.e)?"hx-f":""; }
       const m=marks.find(x=>x.s<t.e&&x.e>t.s); if(m) cls+=(cls?" ":"")+(m.lv==="error"?"hx-e":m.lv==="warn"?"hx-w":"hx-h");
       if(caret===s) html+='<i id="hx-caret"></i>';
       text(s, e, cls); at=e;
@@ -705,7 +708,7 @@
       match(src, L){
         const call=src.indexOf("updateAttackBoxStats", L.s), m=/updateAttackBoxStats\(\s*(\d+)\s*,/.exec(src.slice(call, call+60)); if(!m) return null; const open=src.indexOf("{", call), o=shObj(src, open); if(!o) return null;
         // (its boxes count from 1)
-        return { index:+m[1]-1, slots:{ damage:shObjNum(src, o, "damage", 0), angle:shObjNum(src, o, "direction", 0), baseKnockback:shObjNum(src, o, "kbConstant", 0), knockbackGrowth:shObjNum(src, o, "power", 0), hitstop:shObjNum(src, o, "hitLag", 0) } };
+        return { index:+m[1]-1, slots:{ damage:shObjNum(src, o, "damage", 0), angle:shObjNum(src, o, "direction", 0), baseKnockback:shObjNum(src, o, "power", 0), knockbackGrowth:shObjNum(src, o, "kbConstant", 0), hitstop:shObjNum(src, o, "hitStun", 0) } };
       },
       ui:()=>[{ t:"num", key:"damage", label:"Damage" }, { t:"num", key:"angle", label:"Angle", tip:"Degrees (0 Forward, 90 Up)" }, { t:"num", key:"baseKnockback", label:"Base Knockback" }, { t:"num", key:"knockbackGrowth", label:"Growth" }, { t:"num", key:"hitstop", label:"Hitstop" }] },
 
@@ -898,8 +901,8 @@
       const seen={}, add=(n,k,s,d)=>{ if(!seen[n]&&n!==word){ seen[n]=1; items.push({ n:n, k:k, s:s||"", d:d||"" }); } };
       const mine=hxLocals(); Object.keys(mine).forEach(n=>{ const m=mine[n]; if(n!==word&&!seen[n]){ seen[n]=1; items.push({ n:n, k:m.k==="f"?"f":"l", s:m.s, d:m.d, fn:m.k==="f", none:m.k==="f"&&/\(\s*\)$/.test(m.s), mine:true }); } });
       (HX.lex?HX.lex.toks:[]).forEach(t=>{ if(t.t==="id"&&!(t.e===caret&&t.s===i)) add(t.v, "l", (HX.vars||{})[t.v]?"a "+HX.vars[t.v]:"in this script"); });
-      if(HX.api){ add("self", "g", HX.selfTy||""); Object.keys(HX_GLOBALS).forEach(g=>add(g, "g", HX_GLOBALS[g])); Object.keys(HX.api.vars).forEach(v=>add(v, "g", HX.api.vars[v])); Object.keys(HX.api.types).forEach(t=>add(t, "c", "class")); }
-      HX_KW.forEach(k=>add(k, "w", "keyword"));
+      if(HX.api){ add("self", "g", HX.selfTy||""); Object.keys(hxGlobals()).forEach(g=>add(g, "g", hxGlobals()[g])); Object.keys(HX.api.vars).forEach(v=>add(v, "g", HX.api.vars[v])); Object.keys(HX.api.types).forEach(t=>add(t, "c", "class")); }
+      hxKw().forEach(k=>add(k, "w", "keyword"));
     }
     items=items.map(x=>{ const m=hxMatch(x.n, word); if(m) x.hit=m.at; return m?[m.rank, x]:null; }).filter(Boolean).sort((p,q)=>p[0]-q[0]||(p[1].n<q[1].n?-1:p[1].n>q[1].n?1:0)).map(p=>p[1]);
     if(!items.length||(items.length===1&&items[0].n===word)){ hxPopShut(); return; }

@@ -611,6 +611,13 @@ pub fn keyframes_with(path: &Path, key: &str, model: &SourceModel, pieces: &[Pie
             let shadowed = marks.iter().any(|(_, l)| *l == p.fm_name);
             marks.insert(0, (0, if shadowed { String::new() } else { p.fm_name.clone() }));
             marks.retain(|(i, _)| *i < total);
+            // (an animation whose own label layer already marks these is not given them twice)
+            let said: Vec<(u64, &str)> = marks.iter().enumerate().map(|(n, (at, name))| ((marks.get(n + 1).map(|(i, _)| *i).unwrap_or(total) - at).max(1) as u64, name.as_str())).collect();
+            let has = |l: &serde_json::Value| l["type"] == "LABEL" && l["name"] != "Source labels" && l["keyframes"].as_array().is_some_and(|ks| ks.len() == said.len() && ks.iter().zip(&said).all(|(k, (len, name))| {
+                let kf = json["keyframes"].as_array().into_iter().flatten().find(|x| x["$id"] == *k);
+                kf.is_some_and(|x| x["length"].as_u64() == Some(*len) && x["name"].as_str() == Some(*name)) }));
+            let own: Vec<&str> = json["animations"].as_array().into_iter().flatten().find(|a| a["name"] == p.fm_name.as_str()).and_then(|a| a["layers"].as_array()).into_iter().flatten().filter_map(|l| l.as_str()).collect();
+            if json["layers"].as_array().into_iter().flatten().any(|l| l["$id"].as_str().is_some_and(|i| own.contains(&i)) && has(l)) { continue }
             let ltag = format!("{key}::{}::labels", p.fm_name);
             let mut lids = Vec::new();
             for (n, (at, name)) in marks.iter().enumerate() {

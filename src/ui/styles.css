@@ -1269,6 +1269,7 @@
   .tv-item,.tv-node,.pal-row{border-radius:var(--r-small);}
   .tv-item{min-height:28px;padding:0 8px;color:var(--label);} .tv-node{min-height:24px;color:var(--label);}
   .tv-item:hover,.tv-node:hover,.pal-row:hover{background:var(--fill-3);}
+  .tv-node.pick{background:var(--fill-3);}
   .tv-item.on,.tv-node.on,.pal-row.on{background:var(--accent-fill);box-shadow:none;color:var(--label);}
   .tv-node svg{color:var(--accent);}
   #trail-tree .tv-node:focus{outline:none;box-shadow:inset 0 0 0 1.5px var(--accent);}
@@ -1960,8 +1961,8 @@
 .app-log:empty{ display:none; }
 .app-log .ln{ display:flex; gap:8px; font-family:var(--mono); font-size:var(--fs-label); color:var(--label); white-space:pre-wrap; word-break:break-word; user-select:text; }
 .app-log .ln .at{ flex:none; color:var(--label-3); } .app-log .ln.err .tx{ color:var(--danger, #e5534b); } .app-log .ln.ok .tx{ color:var(--green, #57ab5a); }
-/* the Live loading card, over the panels in the middle of what shows of the stage */
-.stage-load-card.over{ position:fixed; z-index:650; transform:translate(-50%,-50%); }
+/* the Live loading card, over the panels in the middle of the stage (under dialogs and menus alone) */
+.stage-load-card.over{ position:fixed; z-index:690; transform:translate(-50%,-50%); }
 /* a card's picture fills the card's width, whatever its button lays its content out as */
 .home-card>.art, .home-card>.meta{ align-self:stretch; }
 /* the home hero with a fighter and no stage: the fighter on the draft grid */

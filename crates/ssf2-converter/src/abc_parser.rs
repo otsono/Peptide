@@ -272,6 +272,9 @@ pub struct AttackData {
     /// back through `getAttackStat`
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub stats: BTreeMap<String, f64>,
+    /// the name the package files the attack under (its animation's own), where it was read from one
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub source: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -2984,7 +2987,7 @@ impl AbcVisitor for AttackVisitor {
                     }
                 }
                 if !hitboxes.is_empty() || !stats.is_empty() {
-                    self.result.insert(normalize_attack_name(move_name), AttackData { hitboxes, stats });
+                    self.result.insert(normalize_attack_name(move_name), AttackData { hitboxes, stats, source: move_name.to_string() });
                 }
             }
         }
@@ -4795,7 +4798,7 @@ pub(crate) fn is_attack_name(s: &str) -> bool {
     )
 }
 
-pub(crate) fn normalize_attack_name(s: &str) -> String {
+pub fn normalize_attack_name(s: &str) -> String {
     let map: &[(&str, &str)] = &[
         ("a",              "jab1"),
         ("a_tilt",         "jab1"),
