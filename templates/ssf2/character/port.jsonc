@@ -25,7 +25,7 @@
   "sounds": { "jump": "{{id}}_jump1", "jump_midair": "{{id}}_jump2", "hurt": "{{id}}_hurt1", "hurt2": "{{id}}_hurt2",
               "hurtBad": "{{id}}_hurt3", "hurtBad2": "{{id}}_hurt4", "dead": "{{id}}_hurt5", "dead2": "{{id}}_hurt6",
               "screenko": "{{id}}_hurt7", "starko": "{{id}}_hurt5" },
-  // the voices an attack picks from
+  // the voices an attack picks from (the scripts pick one by number: asked for any, the game throws)
   "voices": ["{{id}}_attack1", "{{id}}_attack2", "{{id}}_attack3", "{{id}}_attack4"],
   // how long a smash charges (SSF2 frames)
   "chargeFrames": 30,
@@ -74,7 +74,9 @@
     { "xframe": "hurt", "anims": ["hurt_light_middle"], "end": "stop();" },
     { "xframe": "flying", "anims": ["hurt_heavy"], "loop": "hurt_heavy" },
     { "xframe": "falling", "anims": ["tumble"], "loop": "tumble" },
+    { "xframe": "helpless", "anims": ["fall_special"], "loop": "fall_special" },
     { "xframe": "stunned", "anims": ["hurt_light_high"], "end": "stop();" },
+    { "xframe": "frozen", "anims": ["hurt_light_high"], "end": "stop();" },
     { "xframe": "dizzy", "anims": ["stand"], "loop": "stand" },
     { "xframe": "sleep", "anims": ["crash_loop"], "loop": "crash_loop" },
     { "xframe": "crash", "anims": ["crash_bounce", "crash_loop"], "loop": "crash_loop" },
@@ -172,7 +174,7 @@
     "crash_bounce": { "0": "self.playSound(\"itemland2\");" },
     "crash_get_up": { "0": "self.setIntangibility(true);", "22": "self.setIntangibility(false);" },
     "crash_roll": { "0": "self.setIntangibility(true);", "19": "self.setIntangibility(false);" },
-    "crash_attack": { "0": "self.setIntangibility(true);", "9": "self.playVoiceSound();", "16": "self.attachEffect(\"global_dust_light\");", "26": "self.setIntangibility(false);" },
+    "crash_attack": { "0": "self.setIntangibility(true);", "9": "self.playVoiceSound(1 + int(SSF2API.random() * 4));", "16": "self.attachEffect(\"global_dust_light\");", "26": "self.setIntangibility(false);" },
 
     "jab1": { "1": "self.attachEffect(\"global_dust_light\"); self.playSound(\"brawl_swing_s\");" },
     "jab2": { "2": "self.attachEffect(\"global_dust_light\"); self.playSound(\"brawl_swing_s\");" },
@@ -181,46 +183,46 @@
       "9": "self.playSound(\"brawl_swing_s\");", "11": "self.refreshAttackID();",
       "14": "if (self.getControls().BUTTON1) gotoAndPlay(\"jab3\");",
       "15": "self.updateAttackBoxStats(1, { damage: 4, direction: 37, power: 59.5, kbConstant: 71.4 }); self.refreshAttackID();",
-      "16": "self.playVoiceSound();", "20": "self.playSound(\"brawl_swing_l\"); self.attachEffect(\"global_dust_heavy\");", "51": "self.setIASA(true);"
+      "16": "self.playVoiceSound(1 + int(SSF2API.random() * 4));", "20": "self.playSound(\"brawl_swing_l\"); self.attachEffect(\"global_dust_heavy\");", "51": "self.setIASA(true);"
     },
-    "dash_attack": { "0": "self.setXSpeed(18.46);", "11": "self.playSound(\"brawl_swing_m\"); self.playVoiceSound();", "15": "self.safeMove(self.isFacingRight() ? 30.77 : -30.77, 0);", "51": "self.setIASA(true);" },
-    "tilt_forward": { "2": "self.playVoiceSound();", "5": "self.playSound(\"brawl_swing_m\"); self.attachEffect(\"global_dust_light\");", "23": "self.setIASA(true);" },
-    "tilt_up": { "3": "self.playVoiceSound();", "7": "self.playSound(\"brawl_swing_m\");", "23": "self.attachEffect(\"global_dust_cloud\");", "29": "self.setIASA(true);" },
+    "dash_attack": { "0": "self.setXSpeed(18.46);", "11": "self.playSound(\"brawl_swing_m\"); self.playVoiceSound(1 + int(SSF2API.random() * 4));", "15": "self.safeMove(self.isFacingRight() ? 30.77 : -30.77, 0);", "51": "self.setIASA(true);" },
+    "tilt_forward": { "2": "self.playVoiceSound(1 + int(SSF2API.random() * 4));", "5": "self.playSound(\"brawl_swing_m\"); self.attachEffect(\"global_dust_light\");", "23": "self.setIASA(true);" },
+    "tilt_up": { "3": "self.playVoiceSound(1 + int(SSF2API.random() * 4));", "7": "self.playSound(\"brawl_swing_m\");", "23": "self.attachEffect(\"global_dust_cloud\");", "29": "self.setIASA(true);" },
     "tilt_down": {
-      "2": "self.playVoiceSound();", "5": "self.playSound(\"brawl_swing_l\");", "6": "self.attachEffect(\"global_dust_light\");", "7": "self.setXSpeed(15.38);",
+      "2": "self.playVoiceSound(1 + int(SSF2API.random() * 4));", "5": "self.playSound(\"brawl_swing_l\");", "6": "self.attachEffect(\"global_dust_light\");", "7": "self.setXSpeed(15.38);",
       "15": "self.setXSpeed(self.getXSpeed() * 0.75);", "20": "self.setXSpeed(self.getXSpeed() * 0.75);", "22": "self.setXSpeed(self.getXSpeed() * 0.5);", "27": "self.setIASA(true);"
     },
     "strong_forward_attack": {
       "1": "if (SSF2API.random() >= 0.5) self.playSound(\"{{id}}_heavyattack1\");", "2": "self.setXSpeed(13.08);", "11": "self.attachEffect(\"global_dust_heavy\");",
       "12": "self.playSound(\"brawl_swing_l\");", "13": "self.setXSpeed(10);", "27": "self.setXSpeed(0);", "59": "self.setIASA(true);"
     },
-    "strong_up_attack": { "0": "self.playVoiceSound();", "6": "self.playSound(\"brawl_swing_m\"); self.attachEffect(\"global_dust_cloud\");", "40": "self.setIASA(true);" },
-    "strong_down_attack": { "0": "self.playSound(\"brawl_swing_s\");", "6": "self.playVoiceSound();", "13": "self.playSound(\"brawl_swing_l\");", "16": "self.attachEffect(\"global_dust_cloud\");", "44": "self.setIASA(true);" },
-    "aerial_neutral": { "0": "self.playVoiceSound();", "3": "self.playSound(\"brawl_swing_s\");", "7": "self.updateAttackBoxStats(1, { damage: 7, power: 29.8 }); self.updateAttackBoxStats(2, { damage: 7, power: 29.8 });", "43": "self.setIASA(true);" },
-    "aerial_forward": { "0": "self.playVoiceSound();", "43": "self.setIASA(true);" },
-    "aerial_back": { "3": "self.playVoiceSound();", "48": "self.setIASA(true);" },
-    "aerial_down": { "5": "self.playVoiceSound();", "8": "self.playSound(\"brawl_swing_l\");", "34": "self.setIASA(true);" },
+    "strong_up_attack": { "0": "self.playVoiceSound(1 + int(SSF2API.random() * 4));", "6": "self.playSound(\"brawl_swing_m\"); self.attachEffect(\"global_dust_cloud\");", "40": "self.setIASA(true);" },
+    "strong_down_attack": { "0": "self.playSound(\"brawl_swing_s\");", "6": "self.playVoiceSound(1 + int(SSF2API.random() * 4));", "13": "self.playSound(\"brawl_swing_l\");", "16": "self.attachEffect(\"global_dust_cloud\");", "44": "self.setIASA(true);" },
+    "aerial_neutral": { "0": "self.playVoiceSound(1 + int(SSF2API.random() * 4));", "3": "self.playSound(\"brawl_swing_s\");", "7": "self.updateAttackBoxStats(1, { damage: 7, power: 29.8 }); self.updateAttackBoxStats(2, { damage: 7, power: 29.8 });", "43": "self.setIASA(true);" },
+    "aerial_forward": { "0": "self.playVoiceSound(1 + int(SSF2API.random() * 4));", "43": "self.setIASA(true);" },
+    "aerial_back": { "3": "self.playVoiceSound(1 + int(SSF2API.random() * 4));", "48": "self.setIASA(true);" },
+    "aerial_down": { "5": "self.playVoiceSound(1 + int(SSF2API.random() * 4));", "8": "self.playSound(\"brawl_swing_l\");", "34": "self.setIASA(true);" },
     "aerial_up": {
-      "0": "self.playVoiceSound();", "3": "self.playSound(\"brawl_swing_s\");", "6": "self.playSound(\"brawl_swing_s\"); self.refreshAttackID();",
+      "0": "self.playVoiceSound(1 + int(SSF2API.random() * 4));", "3": "self.playSound(\"brawl_swing_s\");", "6": "self.playSound(\"brawl_swing_s\"); self.refreshAttackID();",
       "9": "self.playSound(\"brawl_swing_s\"); self.refreshAttackID();", "12": "self.playSound(\"brawl_swing_s\"); self.refreshAttackID();",
       "15": "self.playSound(\"brawl_swing_s\"); self.refreshAttackID();",
       "18": "self.playSound(\"brawl_swing_s\"); self.updateAttackBoxStats(1, { damage: 5, direction: 80, power: 65.5, kbConstant: 89.3 }); self.refreshAttackID();",
       "35": "self.setIASA(true);"
     },
-    "special_neutral": { "6": "self.playVoiceSound();", "13": "self.playSound(\"brawl_swing_l\");", "14": "self.fireProjectile(\"{{id}}_projectile\", 30.77, -38.46); self.attachEffect(\"global_dust_light\");", "33": "self.setIASA(true);" },
-    "special_neutral_air": { "6": "self.playVoiceSound();", "13": "self.playSound(\"brawl_swing_l\");", "14": "self.fireProjectile(\"{{id}}_projectile\", 30.77, -38.46); self.attachEffect(\"global_dust_light\");", "33": "self.setIASA(true);" },
+    "special_neutral": { "6": "self.playVoiceSound(1 + int(SSF2API.random() * 4));", "13": "self.playSound(\"brawl_swing_l\");", "14": "self.fireProjectile(\"{{id}}_projectile\", 30.77, -38.46); self.attachEffect(\"global_dust_light\");", "33": "self.setIASA(true);" },
+    "special_neutral_air": { "6": "self.playVoiceSound(1 + int(SSF2API.random() * 4));", "13": "self.playSound(\"brawl_swing_l\");", "14": "self.fireProjectile(\"{{id}}_projectile\", 30.77, -38.46); self.attachEffect(\"global_dust_light\");", "33": "self.setIASA(true);" },
     "special_up": {
-      "0": "self.playVoiceSound();", "5": "self.resetMovement(); self.setXSpeed(7.69); self.setYSpeed(-32.31); self.playSound(\"brawl_swing_l\");",
+      "0": "self.playVoiceSound(1 + int(SSF2API.random() * 4));", "5": "self.resetMovement(); self.setXSpeed(7.69); self.setYSpeed(-32.31); self.playSound(\"brawl_swing_l\");",
       "8": "self.refreshAttackID(); self.updateAttackBoxStats(1, { power: 119 });", "11": "self.refreshAttackID();",
       "14": "self.updateAttackBoxStats(1, { damage: 10, direction: 75, power: 89.3, kbConstant: 53.6 }); self.refreshAttackID();"
     },
     "special_up_air": {
-      "0": "self.playVoiceSound();", "5": "self.resetMovement(); self.setXSpeed(7.69); self.setYSpeed(-32.31); self.playSound(\"brawl_swing_l\");",
+      "0": "self.playVoiceSound(1 + int(SSF2API.random() * 4));", "5": "self.resetMovement(); self.setXSpeed(7.69); self.setYSpeed(-32.31); self.playSound(\"brawl_swing_l\");",
       "8": "self.refreshAttackID(); self.updateAttackBoxStats(1, { power: 119 });", "11": "self.refreshAttackID();",
       "14": "self.updateAttackBoxStats(1, { damage: 10, direction: 75, power: 89.3, kbConstant: 53.6 }); self.refreshAttackID();"
     },
     "special_side": {
-      "4": "self.playVoiceSound();", "9": "self.setXSpeed(12.31); self.setYSpeed(-23.08);", "10": "self.playSound(\"brawl_swing_s\");",
+      "4": "self.playVoiceSound(1 + int(SSF2API.random() * 4));", "9": "self.setXSpeed(12.31); self.setYSpeed(-23.08);", "10": "self.playSound(\"brawl_swing_s\");",
       "13": "self.refreshAttackID();", "14": "self.setXSpeed(12.31); self.playSound(\"brawl_swing_s\");", "17": "self.refreshAttackID();",
       "18": "self.setXSpeed(12.31); self.playSound(\"brawl_swing_s\");", "21": "self.refreshAttackID();", "22": "self.setXSpeed(12.31); self.playSound(\"brawl_swing_s\");",
       "25": "self.refreshAttackID();", "26": "self.setXSpeed(12.31); self.playSound(\"brawl_swing_s\");",
@@ -228,7 +230,7 @@
       "30": "self.playSound(\"brawl_swing_l\");"
     },
     "special_side_air": {
-      "4": "self.playVoiceSound();", "9": "self.setXSpeed(12.31); self.setYSpeed(-23.08);", "10": "self.playSound(\"brawl_swing_s\");",
+      "4": "self.playVoiceSound(1 + int(SSF2API.random() * 4));", "9": "self.setXSpeed(12.31); self.setYSpeed(-23.08);", "10": "self.playSound(\"brawl_swing_s\");",
       "13": "self.refreshAttackID();", "14": "self.setXSpeed(12.31); self.playSound(\"brawl_swing_s\");", "17": "self.refreshAttackID();",
       "18": "self.setXSpeed(12.31); self.playSound(\"brawl_swing_s\");", "21": "self.refreshAttackID();", "22": "self.setXSpeed(12.31); self.playSound(\"brawl_swing_s\");",
       "25": "self.refreshAttackID();", "26": "self.setXSpeed(12.31); self.playSound(\"brawl_swing_s\");",

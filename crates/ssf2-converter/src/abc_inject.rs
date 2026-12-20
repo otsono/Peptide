@@ -3437,11 +3437,12 @@ fn line_regions(code: &[u8]) -> Vec<(u32, u32, u32)> {
         }
         i += fixed;
         if op == 0xf0 { if let Some(l) = first { marks.push((at, l)); } }
-        if marks.len() > 250 { break }
+        if marks.len() > 1000 { break }
     }
-    let end = code.len() as u32;
+    // (past the cap the rest of the method is no one line's, so it gets no region)
+    let end = if i < code.len() { None } else { Some(code.len() as u32) };
     marks.iter().enumerate()
-        .map(|(n, (at, line))| (*at, marks.get(n + 1).map(|(a, _)| *a).unwrap_or(end), *line))
+        .filter_map(|(n, (at, line))| Some((*at, marks.get(n + 1).map(|(a, _)| *a).or(end)?, *line)))
         .filter(|(f, t, _)| t > f)
         .collect()
 }
