@@ -28,6 +28,11 @@ pub fn compile_bytes(sources: &[Source]) -> Result<Vec<u8>, Vec<String>> {
     compile(sources).map(|abc| ssf2_converter::abc_codec::write(&abc))
 }
 
+/// as `compile_bytes`, beside the classes named (`pkg.Name`) that another block of the package defines
+pub fn compile_beside(beside: &[String], sources: &[Source]) -> Result<Vec<u8>, Vec<String>> {
+    gen::compile_beside(beside, sources).map(|abc| ssf2_converter::abc_codec::write(&abc))
+}
+
 /// a SWF that runs the block, `main` (`pkg.Name` or `Name`) as its main class
 pub fn movie(abc: &[u8], main: &str, swf_version: u8) -> anyhow::Result<Vec<u8>> {
     use swf::*;

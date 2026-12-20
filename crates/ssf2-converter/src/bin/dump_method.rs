@@ -142,7 +142,7 @@ fn disasm_text(abc: &Abc, code: &[u8]) -> String {
             0x32 => { let a = rd_u30(code, &mut i); let b = rd_u30(code, &mut i); format!("hasnext2 {a},{b}") }
             0x08 => { let v = rd_u30(code, &mut i); format!("kill {v}") }
             0xef => { i += 8; "debug".into() }
-            0xf0 => { rd_u30(code, &mut i); "debugline".into() }
+            0xf0 => { let l = rd_u30(code, &mut i); format!("debugline {l}") }
             0xf1 => { rd_u30(code, &mut i); "debugfile".into() }
             _ => format!("op 0x{op:02x}"),
         };
