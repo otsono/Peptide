@@ -1522,6 +1522,13 @@ pub fn compile(sources: &[Source]) -> Result<Abc, Vec<String>> {
     compile_with(Compiler::new(), sources).map(|cc| cc.abc)
 }
 
+/// compiles the sources beside the classes named (`pkg.Name`), which another block of the package defines
+pub fn compile_beside(beside: &[String], sources: &[Source]) -> Result<Abc, Vec<String>> {
+    let mut cc = Compiler::new();
+    cc.known.extend(beside.iter().map(|full| full.rsplit_once('.').map_or((String::new(), full.clone()), |(p, n)| (p.to_string(), n.to_string()))));
+    compile_with(cc, sources).map(|cc| cc.abc)
+}
+
 /// compiles the sources into `base`: their code refers to the block's own pool entries, sees its
 /// classes by name, and a class the block already has comes back in `merges`
 pub fn compile_into(base: Abc, sources: &[Source]) -> Result<Compiler, Vec<String>> {
@@ -1572,7 +1579,27 @@ fn compile_with(mut cc: Compiler, sources: &[Source]) -> Result<Compiler, Vec<St
             }
         }
     }
-    for (path, prog) in &parsed { cc.program(path, prog); }
+    // a file whose class is built on another file's comes after it: the runtime ends, with no error,
+    // on a block that defines a class before its base
+    let classes_of = |prog: &Rc<Program>| -> Vec<(String, Option<String>)> {
+        prog.packages.iter().flat_map(|p| p.block.directives.iter()).chain(prog.directives.iter()).filter_map(|d| match &**d {
+            Directive::ClassDefinition(c) => Some((c.name.0.clone(), c.extends_clause.as_ref().and_then(|e| Compiler::type_text(e)).map(|b| b.rsplit('.').next().unwrap_or(&b).to_string()))),
+            _ => None,
+        }).collect()
+    };
+    let declared: Vec<Vec<(String, Option<String>)>> = parsed.iter().map(|(_, prog)| classes_of(prog)).collect();
+    let mut placed = vec![false; parsed.len()];
+    let mut order = Vec::with_capacity(parsed.len());
+    fn place(i: usize, declared: &[Vec<(String, Option<String>)>], placed: &mut Vec<bool>, order: &mut Vec<usize>) {
+        if placed[i] { return; }
+        placed[i] = true;
+        for base in declared[i].iter().filter_map(|c| c.1.as_ref()) {
+            if let Some(j) = declared.iter().position(|d| d.iter().any(|c| &c.0 == base)) { place(j, declared, placed, order); }
+        }
+        order.push(i);
+    }
+    for i in 0..parsed.len() { place(i, &declared, &mut placed, &mut order); }
+    for i in order { let (path, prog) = &parsed[i]; cc.program(path, prog); }
     if !cc.errors.is_empty() { return Err(cc.errors); }
     Ok(cc)
 }

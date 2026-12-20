@@ -44,6 +44,8 @@ pub struct Clip { pub class: Option<String>, pub frames: Vec<Vec<Place>>, pub la
 pub struct Parts {
     /// the compiled code (one ABC block), whose `Main` is the package
     pub code: Vec<u8>,
+    /// code blocks the package's own is built on, defined before it
+    pub base: Vec<Vec<u8>>,
     pub pictures: BTreeMap<String, image::RgbaImage>,
     /// sounds, by the class each is linked to (the code declares it)
     pub sounds: BTreeMap<String, Pcm>,
@@ -195,10 +197,12 @@ pub fn swf(parts: &Parts, version: u8, rate: f32) -> Result<Vec<u8>> {
         body.extend(tag(14, &adpcm_body(id, &parts.sounds[class])?));
         links.push((id, class.clone()));
     }
-    let mut abc = 1u32.to_le_bytes().to_vec();
-    cstr(&mut abc, "");
-    abc.extend_from_slice(&parts.code);
-    body.extend(tag(DO_ABC2, &abc));
+    for block in parts.base.iter().chain(std::iter::once(&parts.code)) {
+        let mut abc = 1u32.to_le_bytes().to_vec();
+        cstr(&mut abc, "");
+        abc.extend_from_slice(block);
+        body.extend(tag(DO_ABC2, &abc));
+    }
     let mut sc = u16::try_from(links.len()).map_err(|_| anyhow!("too many links"))?.to_le_bytes().to_vec();
     for (id, class) in &links { sc.extend_from_slice(&id.to_le_bytes()); cstr(&mut sc, class); }
     body.extend(tag(SYMBOL_CLASS, &sc));
