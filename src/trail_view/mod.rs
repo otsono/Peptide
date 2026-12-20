@@ -179,8 +179,6 @@ pub fn view_have(fraytools: &Path, pictures: bool, also: &[String], have: &HashM
         "kind": e["pluginMetadata"].as_object().and_then(|m| m.values().find_map(|v| v["objectType"].as_str())),
         "palette": { "collection": e["paletteMap"]["paletteCollection"], "map": e["paletteMap"]["paletteMap"] },
         "animations": e["animations"].as_array().into_iter().flatten().filter_map(|a| a["name"].as_str()).collect::<Vec<_>>(),
-        // (how many frames each runs, for the entity's timeline)
-        "lengths": e["animations"].as_array().into_iter().flatten().filter(|a| a["name"].is_string()).map(|a| crate::native_frames::total_of(e, a).max(1)).collect::<Vec<_>>(),
         "customBoxes": custom_kinds(e),
     })).collect();
     for (key, path, e) in &broken {

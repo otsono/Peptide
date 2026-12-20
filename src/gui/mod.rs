@@ -633,7 +633,7 @@ pub fn launch() -> std::io::Result<()> {
                     || js.contains("onPatchProgress") || js.contains("SSF2") {
                     gui_trace("Ev::Js", &js);
                 }
-                let _ = webview.evaluate_script(&js);
+                let _ = webview.evaluate_script(&said(&js));
             }
             // A session connected: put the standalone transparent debugger overlay over
             // the game (a separate process/window — does NOT touch this Peptide window).
@@ -693,6 +693,7 @@ pub fn launch() -> std::io::Result<()> {
                 let req: serde_json::Value = serde_json::from_str(&json).unwrap_or(serde_json::Value::Null);
                 let to = req["to"].as_str().unwrap_or("");
                 let js = format!("window.onPeer && onPeer({}, {})", js_str(&from), req["msg"]);
+                let js = said(&js);
                 if (to == "main" || to == "all") && from != "main" { let _ = webview.evaluate_script(&js); }
                 for (id, (_, view)) in panes.iter() { if (to == "all" || to == id) && *id != from { let _ = view.evaluate_script(&js); } }
             }
@@ -1200,6 +1201,10 @@ fn base64_encode(data: &[u8]) -> String {
     }
     out
 }
+
+/// script for the page to run, an error in it handed to the page's own report: one thrown out of
+/// here would reach the page's handler with no message and no line.
+fn said(js: &str) -> String { format!("try{{ {js}\n}}catch(e){{ window.pageFailed && pageFailed(e); }}") }
 
 /// Encode an arbitrary string as a safe JavaScript string literal.
 fn js_str(s: &str) -> String {
