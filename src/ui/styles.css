@@ -715,6 +715,7 @@
   .pv-anims{margin:0 0 4px 0;color:var(--label-2);font-size:var(--fs-callout);}
   .pv-anims b{font-weight:var(--w-semibold);color:var(--ink);}
   .pv-acts{display:flex;gap:8px;margin-top:8px;}
+  .pw-row{cursor:default;align-items:center;} .pw-row:hover{background:transparent;}
   .gh-err{margin-top:10px;color:var(--red);font-size:var(--fs-callout);} .gh-wait{color:var(--label-2);margin-top:12px;}
   .tv-toggle{display:inline-flex;align-items:center;gap:8px;font-size:var(--fs-body);color:var(--ink);cursor:pointer;user-select:none;margin-right:6px;}
   .tv-time{flex:1;min-width:160px;accent-color:var(--clay);}
@@ -1674,6 +1675,7 @@
     box-shadow:var(--glass-shadow), inset 0 0 0 .5px var(--glass-edge), inset 0 1px 0 var(--glass-hi);}
   .home-corner .gear{width:30px;height:30px;padding:0;display:inline-flex;align-items:center;justify-content:center;background:transparent;box-shadow:none;-webkit-backdrop-filter:none;backdrop-filter:none;color:var(--label-2);border-radius:var(--r-pill);}
   .home-corner .gear:hover{background:var(--fill-2);color:var(--label);}
+  .home-corner .gear.wide{width:auto;padding:0 12px 0 9px;gap:6px;font:inherit;font-size:var(--fs-callout);color:var(--label);white-space:nowrap;}
   .home-corner .gear svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round;}
 
   /* ── the converter and the test console: their own surfaces float on glass over a lit backdrop, as the editor's panels

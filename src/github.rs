@@ -424,6 +424,31 @@ pub fn create(r: &dyn Remote, dir: &Path, name: &str, private: bool) -> Result<V
     Ok(g)
 }
 
+/// the repositories the account can send to, the last sent to first
+pub fn repos(r: &dyn Remote) -> Result<Value, String> {
+    let all = ok(r.call("GET", &format!("{API}/user/repos?per_page=100&sort=pushed"), None))?;
+    Ok(all.as_array().into_iter().flatten().filter(|x| x["permissions"]["push"].as_bool() != Some(false))
+        .filter_map(|x| Some(json!({ "name": x["full_name"].as_str()?, "private": x["private"].as_bool().unwrap_or(false) }))).collect())
+}
+
+/// the project kept in a repository that is there already (`owner/repo`). a file both have counts as the
+/// repository's, so the first sync sends this side's where they differ and brings here what only the repository has
+pub fn adopt(r: &dyn Remote, dir: &Path, full: &str) -> Result<Value, String> {
+    let base = format!("{API}/repos/{full}");
+    let at = ok(r.call("GET", &base, None))?;
+    let (Some(owner), Some(repo)) = (at["owner"]["login"].as_str(), at["name"].as_str()) else { return Err("github did not say whose repository that is".into()) };
+    let branch = at["default_branch"].as_str().unwrap_or("main");
+    let head = ok(r.call("GET", &format!("{base}/git/ref/heads/{branch}"), None))?;
+    let head = head["object"]["sha"].as_str().ok_or("github did not say where the branch is")?;
+    let tree = tree_of(r, &base, head, dir)?;
+    let local = files(dir);
+    let g = json!({ "owner": owner, "repo": repo, "branch": branch, "private": at["private"].as_bool().unwrap_or(false) });
+    set_link(dir, Some(g.clone()))?;
+    // (no version reached yet, so the first sync reads the repository whole)
+    State { files: tree.into_iter().filter(|(p, _)| local.contains_key(p)).collect(), ..State::default() }.keep(dir)?;
+    Ok(g)
+}
+
 /// the repository made public or private
 pub fn set_private(r: &dyn Remote, dir: &Path, private: bool) -> Result<Value, String> {
     let mut g = link(dir).ok_or("the project is not on github")?;
@@ -490,12 +515,6 @@ pub fn files(dir: &Path) -> BTreeMap<String, (String, PathBuf)> {
     out
 }
 
-/// what changed since the last sync: the paths to send and the paths gone
-pub fn changes(now: &BTreeMap<String, String>, last: &BTreeMap<String, String>) -> (Vec<String>, Vec<String>) {
-    (now.iter().filter(|(p, s)| last.get(*p) != Some(s)).map(|(p, _)| p.clone()).collect(),
-     last.keys().filter(|p| !now.contains_key(*p)).cloned().collect())
-}
-
 /// a commit's message: what it changed, named
 pub fn message(sent: &[String], gone: &[String]) -> String {
     let short = |p: &String| p.rsplit('/').next().unwrap_or(p).to_string();
@@ -515,48 +534,185 @@ fn state_path(dir: &Path) -> PathBuf {
     peptide_dir().unwrap_or_else(std::env::temp_dir).join("github-sync").join(format!("{key}.json"))
 }
 
-fn read_state(dir: &Path) -> (Option<String>, BTreeMap<String, String>) {
-    let v: Value = std::fs::read_to_string(state_path(dir)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);
-    (v["commit"].as_str().map(str::to_string), serde_json::from_value(v["files"].clone()).unwrap_or_default())
+fn read_state(dir: &Path) -> (Option<String>, BTreeMap<String, String>) { let st = State::read(dir); (st.commit, st.files) }
+
+/// what the last sync left: the version it reached, each file's id in it, what both sides changed and is
+/// still to be chosen (`waiting`: the file's id there and what in it is left), and the choices made (`picks`)
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+struct State {
+    commit: Option<String>,
+    #[serde(default)] files: BTreeMap<String, String>,
+    #[serde(default)] waiting: BTreeMap<String, Waiting>,
+    #[serde(default)] picks: BTreeMap<String, BTreeMap<String, String>>,
+}
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
+struct Waiting { theirs: Option<String>, left: Vec<String> }
+impl State {
+    fn read(dir: &Path) -> State { std::fs::read_to_string(state_path(dir)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default() }
+    fn keep(&self, dir: &Path) -> Result<(), String> { write_private(&state_path(dir), serde_json::to_string(self).map_err(|e| e.to_string())?.as_bytes()) }
+}
+
+/// a path that stays inside the project
+fn inside(p: &str) -> bool { !p.contains('\\') && !p.is_empty() && !Path::new(p).is_absolute() && !p.split('/').any(|c| c == ".." || c.is_empty()) }
+
+/// a file moved out of the way and kept: into `.peptide-trash` beside the project's files, under when it was moved
+fn trash(dir: &Path, stamp: u64, p: &str, at: &Path) -> Result<(), String> {
+    let to = dir.join(".peptide-trash").join(stamp.to_string()).join(p);
+    if let Some(up) = to.parent() { std::fs::create_dir_all(up).map_err(|e| e.to_string())?; }
+    std::fs::rename(at, &to).map_err(|e| format!("{p}: {e}"))
+}
+fn now_secs() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0) }
+
+/// every file a version holds, by its id (the ones the project ignores left out)
+fn tree_of(r: &dyn Remote, base: &str, at: &str, dir: &Path) -> Result<BTreeMap<String, String>, String> {
+    let t = ok(r.call("GET", &format!("{base}/git/trees/{at}?recursive=1"), None))?;
+    if t["truncated"].as_bool() == Some(true) { return Err("the repository holds more files than github lists at once".into()) }
+    let ignore = Ignore::read(&format!("{DEFAULT_IGNORE}{}", std::fs::read_to_string(dir.join(".gitignore")).unwrap_or_default()));
+    // (a file is ignored by its own name or by a folder it is in)
+    let skipped = |p: &str| { let parts: Vec<&str> = p.split('/').collect(); (1..=parts.len()).any(|n| ignore.skips(&parts[..n].join("/"), n < parts.len())) };
+    Ok(t["tree"].as_array().into_iter().flatten().filter(|e| e["type"] == "blob")
+        .filter_map(|e| Some((e["path"].as_str()?.to_string(), e["sha"].as_str()?.to_string())))
+        .filter(|(p, _)| inside(p) && !p.starts_with(".git/") && !skipped(p)).collect())
 }
 
 /// the project's changes sent as one commit. returns the commit (none when there was nothing to send)
 pub fn sync(r: &dyn Remote, dir: &Path) -> Result<Option<Value>, String> { send(r, dir, None) }
 
-/// a sync, its commit saying `said` instead of naming what it changed
+/// held while the sync's state is read, worked from and written
+static STATE: Mutex<()> = Mutex::new(());
+
+/// a sync, its commit saying `said` instead of naming what it changed. both ways: each file is told from where
+/// it was at the last sync. what only they changed is brought here, what only this side changed is sent, and what
+/// both changed is put together (`github_merge`), or waits to be chosen and is neither sent nor touched until then
 fn send(r: &dyn Remote, dir: &Path, said: Option<String>) -> Result<Option<Value>, String> {
     let g = link(dir).ok_or("the project is not on github")?;
     let base = format!("{API}/repos/{}/{}", g["owner"].as_str().unwrap_or(""), g["repo"].as_str().unwrap_or(""));
     let branch = g["branch"].as_str().unwrap_or("main").to_string();
-    let local = files(dir);
-    let now: BTreeMap<String, String> = local.iter().map(|(p, (s, _))| (p.clone(), s.clone())).collect();
-    let (_, last) = read_state(dir);
-    let (sent, gone) = changes(&now, &last);
-    if sent.is_empty() && gone.is_empty() { return Ok(None) }
-    // what github has not seen yet goes up first, once
-    for p in &sent {
-        use base64::Engine;
-        let bytes = std::fs::read(&local[p].1).map_err(|e| format!("{p}: {e}"))?;
-        let up = ok(r.call("POST", &format!("{base}/git/blobs"), Some(&json!({ "content": base64::engine::general_purpose::STANDARD.encode(&bytes), "encoding": "base64" }))))?;
-        if up["sha"].as_str() != Some(now[p].as_str()) { return Err(format!("github stored {p} as something else")); }
-    }
-    let entries: Vec<Value> = sent.iter().map(|p| json!({ "path": p, "mode": "100644", "type": "blob", "sha": now[p] }))
-        .chain(gone.iter().map(|p| json!({ "path": p, "mode": "100644", "type": "blob", "sha": null }))).collect();
-    // on top of whatever the branch has now; if it moves while this is made, made again on the new one
+    let _one = STATE.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut got, mut joined) = (0usize, 0usize);
+    let mut given = std::collections::BTreeSet::new();
+    // (if the branch moves while this is made, all of it is done again from what the branch has then)
     for _ in 0..3 {
         let head = ok(r.call("GET", &format!("{base}/git/ref/heads/{branch}"), None))?;
-        let parent = head["object"]["sha"].as_str().ok_or("github did not say where the branch is")?.to_string();
-        let pc = ok(r.call("GET", &format!("{base}/git/commits/{parent}"), None))?;
+        let head = head["object"]["sha"].as_str().ok_or("github did not say where the branch is")?.to_string();
+        let mut st = State::read(dir);
+        let local = files(dir);
+        let mut now: BTreeMap<String, String> = local.iter().map(|(p, (s, _))| (p.clone(), s.clone())).collect();
+        let mut theirs = if st.commit.as_deref() == Some(head.as_str()) { st.files.clone() } else { tree_of(r, &base, &head, dir)? };
+        // (what waits is theirs as it was when it was found, whatever the last sync is counted from)
+        if st.commit.as_deref() == Some(head.as_str()) {
+            for (p, w) in &st.waiting { match &w.theirs { Some(s) => { theirs.insert(p.clone(), s.clone()); } None => { theirs.remove(p); } } }
+        }
+        let paths: std::collections::BTreeSet<String> = st.files.keys().chain(now.keys()).chain(theirs.keys()).cloned().collect();
+        // (everything is read from github before a file here is touched, so a call that fails leaves the project whole)
+        let mut bring: Vec<(String, Option<Vec<u8>>, bool)> = Vec::new();       // (path, what it becomes, whether what is here is kept in the trash first)
+        let mut waiting = BTreeMap::new();
+        for p in &paths {
+            let (b, m, t) = (st.files.get(p), now.get(p), theirs.get(p));
+            if m == t { continue }
+            if m == b { bring.push((p.clone(), t.map(|s| blob(r, &base, s)).transpose()?, false)); continue }
+            if t == b { continue }
+            let picks: BTreeMap<String, crate::github_merge::Pick> = st.picks.get(p).into_iter().flatten()
+                .map(|(k, v)| (k.clone(), if v == "theirs" { crate::github_merge::Pick::Theirs } else { crate::github_merge::Pick::Mine })).collect();
+            let (was, mine, their) = (b.map(|s| blob(r, &base, s)).transpose()?, local.get(p).and_then(|(_, at)| std::fs::read(at).ok()), t.map(|s| blob(r, &base, s)).transpose()?);
+            let made = crate::github_merge::file(p, was.as_deref(), mine.as_deref(), their.as_deref(), &picks);
+            if !made.left.is_empty() { waiting.insert(p.clone(), Waiting { theirs: t.cloned(), left: made.left }); continue }
+            joined += 1;
+            if made.bytes.as_deref().map(blob_sha).as_ref() != m { bring.push((p.clone(), made.bytes, true)); }
+        }
+        let stamp = now_secs();
+        for (p, bytes, keep) in bring {
+            let to = dir.join(&p);
+            if (keep || bytes.is_none()) && to.is_file() { trash(dir, stamp, &p, &to)?; }
+            match &bytes {
+                Some(b) => { if let Some(up) = to.parent() { std::fs::create_dir_all(up).map_err(|e| e.to_string())?; }
+                    crate::platform::write_atomic(&to, b).map_err(|e| format!("{p}: {e}"))?; now.insert(p.clone(), blob_sha(b)); }
+                None => { now.remove(&p); }
+            }
+            got += 1;
+        }
+        // what is the same on both sides now is where the next sync is counted from; what waits keeps where it was
+        for p in &paths {
+            if waiting.contains_key(p) { continue }
+            st.picks.remove(p);
+            match theirs.get(p) { Some(s) => { st.files.insert(p.clone(), s.clone()); } None => { st.files.remove(p); } }
+        }
+        st.waiting = waiting; st.commit = Some(head.clone());
+        st.keep(dir)?;
+        let held = |p: &String| st.waiting.contains_key(p);
+        let sent: Vec<String> = now.iter().filter(|(p, s)| !held(p) && st.files.get(*p) != Some(s)).map(|(p, _)| p.clone()).collect();
+        let gone: Vec<String> = st.files.keys().filter(|p| !held(p) && !now.contains_key(*p)).cloned().collect();
+        let said_what = |sha: Option<&str>| json!({ "sha": sha, "files": sent.len() + gone.len(), "got": got, "joined": joined, "waiting": st.waiting.len(),
+            "url": sha.map(|s| format!("https://github.com/{}/{}/commit/{s}", g["owner"].as_str().unwrap_or(""), g["repo"].as_str().unwrap_or(""))) });
+        if sent.is_empty() && gone.is_empty() { return Ok((got > 0 || !st.waiting.is_empty()).then(|| said_what(None))) }
+        for p in &sent {
+            use base64::Engine;
+            if !given.insert(now[p].clone()) { continue }
+            let bytes = std::fs::read(dir.join(p)).map_err(|e| format!("{p}: {e}"))?;
+            let up = ok(r.call("POST", &format!("{base}/git/blobs"), Some(&json!({ "content": base64::engine::general_purpose::STANDARD.encode(&bytes), "encoding": "base64" }))))?;
+            if up["sha"].as_str() != Some(now[p].as_str()) { return Err(format!("github stored {p} as something else")); }
+        }
+        let entries: Vec<Value> = sent.iter().map(|p| json!({ "path": p, "mode": "100644", "type": "blob", "sha": now[p] }))
+            .chain(gone.iter().map(|p| json!({ "path": p, "mode": "100644", "type": "blob", "sha": null }))).collect();
+        let pc = ok(r.call("GET", &format!("{base}/git/commits/{head}"), None))?;
         let tree = ok(r.call("POST", &format!("{base}/git/trees"), Some(&json!({ "base_tree": pc["tree"]["sha"], "tree": entries }))))?;
-        let commit = ok(r.call("POST", &format!("{base}/git/commits"), Some(&json!({ "message": said.clone().unwrap_or_else(|| message(&sent, &gone)), "tree": tree["sha"], "parents": [parent] }))))?;
+        let commit = ok(r.call("POST", &format!("{base}/git/commits"), Some(&json!({ "message": said.clone().unwrap_or_else(|| message(&sent, &gone)), "tree": tree["sha"], "parents": [head] }))))?;
         let sha = commit["sha"].as_str().ok_or("github made no commit")?.to_string();
         let (code, body) = r.call("PATCH", &format!("{base}/git/refs/heads/{branch}"), Some(&json!({ "sha": sha, "force": false })))?;
         if code == 422 { continue }      // (the branch moved meanwhile)
         if !(200..300).contains(&code) { return Err(why(code, &body)); }
-        write_private(&state_path(dir), json!({ "commit": sha, "files": now }).to_string().as_bytes())?;
-        return Ok(Some(json!({ "sha": sha, "files": sent.len() + gone.len(), "url": format!("https://github.com/{}/{}/commit/{sha}", g["owner"].as_str().unwrap_or(""), g["repo"].as_str().unwrap_or("")) })));
+        for p in &sent { st.files.insert(p.clone(), now[p].clone()); }
+        for p in &gone { st.files.remove(p); }
+        st.commit = Some(sha.clone());
+        st.keep(dir)?;
+        return Ok(Some(said_what(Some(&sha))));
     }
-    Err("the branch kept moving on github while this was sent: try again".into())
+    Err("the project kept changing on github while this was sent: try again".into())
+}
+
+/// what both sides changed, chosen: `item` of the file at `path` (an animation's name, `github_merge::SETTINGS`, or
+/// the path itself for a file chosen whole) is this side's or theirs. the next sync puts the file together with it
+pub fn choose(dir: &Path, path: &str, item: &str, theirs: bool) -> Result<(), String> {
+    let _one = STATE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut st = State::read(dir);
+    st.picks.entry(path.to_string()).or_default().insert(item.to_string(), if theirs { "theirs" } else { "mine" }.to_string());
+    st.keep(dir)
+}
+
+/// what is on github and not here yet: how many versions, and who made them
+pub fn incoming(r: &dyn Remote, dir: &Path) -> Result<Value, String> {
+    let (base, branch) = repo(dir)?;
+    let Some(last) = State::read(dir).commit else { return Ok(json!({ "versions": 0, "who": [] })) };
+    let c = ok(r.call("GET", &format!("{base}/compare/{last}...{}", url_path(&branch)), None))?;
+    let mut who: Vec<String> = c["commits"].as_array().into_iter().flatten().filter_map(|x| x["author"]["login"].as_str().or(x["commit"]["author"]["name"].as_str()).map(str::to_string)).collect();
+    who.sort(); who.dedup();
+    Ok(json!({ "versions": c["ahead_by"].as_u64().unwrap_or(0), "who": who }))
+}
+
+/// a repository's project brought into a new folder `to` and kept there from then on (`owner/repo`)
+pub fn fetch(r: &dyn Remote, full: &str, to: &Path, said: impl Fn(usize, usize)) -> Result<Value, String> {
+    if std::fs::read_dir(to).is_ok_and(|mut d| d.next().is_some()) { return Err(format!("{} already has files in it", to.display())) }
+    let base = format!("{API}/repos/{full}");
+    let at = ok(r.call("GET", &base, None))?;
+    let (Some(owner), Some(repo)) = (at["owner"]["login"].as_str(), at["name"].as_str()) else { return Err("github did not say whose repository that is".into()) };
+    let branch = at["default_branch"].as_str().unwrap_or("main");
+    let head = ok(r.call("GET", &format!("{base}/git/ref/heads/{branch}"), None))?;
+    let head = head["object"]["sha"].as_str().ok_or("the repository has nothing in it yet")?.to_string();
+    let tree = tree_of(r, &base, &head, to)?;
+    for (n, (p, s)) in tree.iter().enumerate() {
+        said(n, tree.len());
+        let bytes = blob(r, &base, s)?;
+        let at = to.join(p);
+        if let Some(up) = at.parent() { std::fs::create_dir_all(up).map_err(|e| e.to_string())?; }
+        std::fs::write(&at, bytes).map_err(|e| format!("{p}: {e}"))?;
+    }
+    let g = json!({ "owner": owner, "repo": repo, "branch": branch, "private": at["private"].as_bool().unwrap_or(false) });
+    set_link(to, Some(g))?;
+    // (a file the project's own ignore list names, now that the list is here, is not one the sync keeps)
+    let local = files(to);
+    State { commit: Some(head), files: tree.iter().filter(|(p, _)| local.contains_key(*p)).map(|(p, s)| (p.clone(), s.clone())).collect(), ..State::default() }.keep(to)?;
+    let project = tree.keys().find(|p| p.ends_with(".fraytools") && !p.contains('/')).or_else(|| tree.keys().find(|p| p.ends_with(".fraytools")));
+    Ok(json!({ "project": project.map(|p| to.join(p)), "files": tree.len() }))
 }
 
 // ── its versions ──
@@ -595,6 +751,7 @@ pub fn history(r: &dyn Remote, dir: &Path) -> Result<Value, String> {
     Ok(Value::Array(list.as_array().into_iter().flatten().map(|c| json!({
         "sha": c["sha"], "message": c["commit"]["message"].as_str().unwrap_or("").lines().next().unwrap_or(""),
         "date": c["commit"]["committer"]["date"], "url": c["html_url"],
+        "who": c["author"]["login"].as_str().or(c["commit"]["author"]["name"].as_str()),
     })).collect()))
 }
 
@@ -667,14 +824,7 @@ pub fn restore(r: &dyn Remote, dir: &Path, sha: &str, only: Option<&str>) -> Res
         .filter(|(p, _)| only.is_none_or(|o| o == p))
         .collect();
     let have = files(dir);
-    // (a path that would leave the project is not one of its files)
-    let inside = |p: &str| !p.contains('\\') && !p.is_empty() && !Path::new(p).is_absolute() && !p.split('/').any(|c| c == ".." || c.is_empty());
-    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-    let trash = |p: &str, at: &Path| -> Result<(), String> {
-        let to = dir.join(".peptide-trash").join(stamp.to_string()).join(p);
-        if let Some(up) = to.parent() { std::fs::create_dir_all(up).map_err(|e| e.to_string())?; }
-        std::fs::rename(at, &to).map_err(|e| format!("{p}: {e}"))
-    };
+    let stamp = now_secs();
     // Download every needed blob before touching disk so a mid-restore network failure never
     // leaves the project half-restored.
     let mut fetched: Vec<(&String, Vec<u8>)> = Vec::new();
@@ -693,7 +843,7 @@ pub fn restore(r: &dyn Remote, dir: &Path, sha: &str, only: Option<&str>) -> Res
     }
     for (p, (_, at)) in &have {
         if want.contains_key(p) || only.is_some_and(|o| o != p) { continue }
-        trash(p, at)?;
+        trash(dir, stamp, p, at)?;
         moved += 1;
     }
     let short = &sha[..sha.len().min(7)];
@@ -737,7 +887,8 @@ pub fn status(dirs: &[PathBuf]) -> Value {
     let a = account();
     let projects: serde_json::Map<String, Value> = dirs.iter().map(|d| {
         let (commit, _) = read_state(d);
-        (key(d), json!({ "link": link(d), "synced": commit, "name": repo_name(&d.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()) }))
+        (key(d), json!({ "link": link(d), "synced": commit, "name": repo_name(&d.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()),
+            "waiting": State::read(d).waiting.into_iter().map(|(p, w)| json!({ "path": p, "left": w.left })).collect::<Vec<_>>(), "git": d.join(".git").exists() }))
     }).collect();
     json!({ "login": a.as_ref().and_then(|a| a["login"].as_str()), "name": a.as_ref().map(|a| a["name"].clone()), "avatar": a.as_ref().map(|a| a["avatar"].clone()),
             "prefs": prefs(), "projects": projects })
@@ -771,21 +922,13 @@ mod tests {
         assert_eq!(repo_name("dreamland_64"), "dreamland_64");
     }
 
-    #[test]
-    fn what_changed_is_what_a_sync_sends() {
-        let m = |v: &[(&str, &str)]| v.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect::<BTreeMap<_, _>>();
-        let (sent, gone) = changes(&m(&[("a", "1"), ("b", "9"), ("c", "3")]), &m(&[("a", "1"), ("b", "2"), ("d", "4")]));
-        assert_eq!((sent, gone), (vec!["b".to_string(), "c".to_string()], vec!["d".to_string()]));
-        assert_eq!(message(&["library/a.entity".into()], &[]), "update a.entity");
-        assert_eq!(message(&["a".into(), "b".into(), "c".into(), "d".into(), "e".into()], &["x".into()]), "update a, b, c and 2 more; remove x");
-    }
 
     /// the tests that link a project write the app's own store: one at a time
     static STORE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     /// github, as far as a sync goes: blobs, a branch, trees and commits, kept in memory
-    struct Fake { calls: RefCell<Vec<(String, String, Value)>>, head: RefCell<String>, moved_once: RefCell<bool>, blobs: RefCell<BTreeMap<String, Vec<u8>>>, tree: RefCell<Value> }
-    impl Fake { fn new() -> Fake { Fake { calls: RefCell::new(vec![]), head: RefCell::new("init".into()), moved_once: RefCell::new(false), blobs: RefCell::new(BTreeMap::new()), tree: RefCell::new(json!([])) } } }
+    struct Fake { calls: RefCell<Vec<(String, String, Value)>>, head: RefCell<String>, moved_once: RefCell<bool>, blobs: RefCell<BTreeMap<String, Vec<u8>>>, tree: RefCell<Value>, at_head: RefCell<Value> }
+    impl Fake { fn new() -> Fake { Fake { calls: RefCell::new(vec![]), head: RefCell::new("init".into()), moved_once: RefCell::new(false), blobs: RefCell::new(BTreeMap::new()), tree: RefCell::new(json!([])), at_head: RefCell::new(json!([])) } } }
     impl Remote for Fake {
         fn call(&self, method: &str, url: &str, body: Option<&Value>) -> Result<(u16, Value), String> {
             let b = body.cloned().unwrap_or(Value::Null); self.calls.borrow_mut().push((method.into(), url.into(), b.clone()));
@@ -796,6 +939,8 @@ mod tests {
                     // (github sends a blob's base64 in lines)
                     Some(b) => { let t = base64::engine::general_purpose::STANDARD.encode(b); let lined: Vec<String> = t.as_bytes().chunks(60).map(|c| String::from_utf8_lossy(c).into_owned()).collect(); (200, json!({ "content": lined.join("\n"), "encoding": "base64" })) }
                     None => (404, json!({ "message": "Not Found" })) } }
+                // (the branch as it is now, or an older version's files)
+                ("GET", p) if p.contains(&format!("/git/trees/{}?", self.head.borrow())) => (200, json!({ "tree": *self.at_head.borrow(), "truncated": false })),
                 ("GET", p) if p.contains("/git/trees/") => (200, json!({ "tree": *self.tree.borrow(), "truncated": false })),
                 ("GET", p) if p.contains("/git/ref/heads/") => (200, json!({ "object": { "sha": *self.head.borrow() } })),
                 ("GET", p) if p.contains("/git/commits/") => (200, json!({ "tree": { "sha": "tree-of-".to_string() + p.rsplit('/').next().unwrap() } })),
@@ -805,6 +950,7 @@ mod tests {
                     if !*self.moved_once.borrow() { *self.moved_once.borrow_mut() = true; *self.head.borrow_mut() = "theirs".into(); (422, json!({ "message": "Update is not a fast forward" })) }
                     else { *self.head.borrow_mut() = b["sha"].as_str().unwrap().into(); (200, json!({})) }
                 }
+                ("GET", "/repos/me/mario") => (200, json!({ "owner": { "login": "me" }, "name": "mario", "default_branch": "main", "private": true })),
                 _ => (404, json!({ "message": "Not Found" })),
             })
         }
@@ -860,6 +1006,109 @@ mod tests {
         let _ = std::fs::remove_file(state_path(&dir));
         set_link(&dir, None).unwrap();
         assert_eq!(store()["projects"], had["projects"], "the test leaves the app's own links as they were");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_repository_already_there_is_linked_and_only_what_differs_moves() {
+        let _one = STORE.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("peptide-gh-adopt-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir); std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("same.txt"), "hello\n").unwrap();
+        std::fs::write(dir.join("mine.txt"), "changed here").unwrap();
+        let had = store();
+        let gh = Fake::new();
+        gh.blobs.borrow_mut().insert(blob_sha(b"only there"), b"only there".to_vec());
+        *gh.at_head.borrow_mut() = json!([
+            { "path": "same.txt", "type": "blob", "sha": blob_sha(b"hello\n") },
+            { "path": "mine.txt", "type": "blob", "sha": blob_sha(b"as it was there") },
+            { "path": "theirs.txt", "type": "blob", "sha": blob_sha(b"only there") },
+        ]);
+        let g = adopt(&gh, &dir, "me/mario").unwrap();
+        assert_eq!((g["owner"].as_str(), g["repo"].as_str(), g["branch"].as_str()), (Some("me"), Some("mario"), Some("main")));
+        gh.calls.borrow_mut().clear();
+        *gh.moved_once.borrow_mut() = true;
+        sync(&gh, &dir).unwrap().expect("what differs is sent");
+        let calls = gh.calls.borrow();
+        assert_eq!(calls.iter().filter(|c| c.1.ends_with("/git/blobs")).count(), 1, "the file that is the same is not sent again");
+        let tree = &calls.iter().find(|c| c.0 == "POST" && c.1.ends_with("/git/trees")).unwrap().2["tree"];
+        assert_eq!(tree.as_array().unwrap().iter().map(|e| e["path"].as_str().unwrap()).collect::<Vec<_>>(), ["mine.txt"], "this side's is sent where they differ");
+        assert_eq!(std::fs::read_to_string(dir.join("theirs.txt")).unwrap(), "only there", "and what only the repository has is brought here");
+        drop(calls);
+        let _ = std::fs::remove_file(state_path(&dir));
+        keep_store(&had).unwrap(); let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn two_people_s_changes_are_put_together_and_what_both_changed_waits_to_be_chosen() {
+        let _one = STORE.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("peptide-gh-two-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir); std::fs::create_dir_all(&dir).unwrap();
+        let had = store();
+        set_link(&dir, Some(json!({ "owner": "me", "repo": "mario", "branch": "main", "private": true }))).unwrap();
+        let gh = Fake::new(); *gh.moved_once.borrow_mut() = true; *gh.head.borrow_mut() = "theirs".into();
+        let keep = |b: &[u8]| { gh.blobs.borrow_mut().insert(blob_sha(b), b.to_vec()); blob_sha(b) };
+        // where both were: a script, a picture, and three files only they go on to change
+        let was: BTreeMap<String, String> = [("a.hx", &b"one\ntwo\nthree\n"[..]), ("b.png", &[0u8, 159][..]), ("c.txt", b"c"), ("e.txt", b"e")].into_iter().map(|(p, b)| (p.to_string(), keep(b))).collect();
+        State { commit: Some("init".into()), files: was, ..State::default() }.keep(&dir).unwrap();
+        std::fs::write(dir.join("a.hx"), "ONE\ntwo\nthree\n").unwrap();
+        std::fs::write(dir.join("b.png"), [1u8, 159]).unwrap();
+        std::fs::write(dir.join("c.txt"), "c").unwrap();
+        std::fs::write(dir.join("e.txt"), "e").unwrap();
+        *gh.at_head.borrow_mut() = json!([
+            { "path": "a.hx", "type": "blob", "sha": keep(b"one\ntwo\nTHREE\n") },
+            { "path": "b.png", "type": "blob", "sha": keep(&[2, 159]) },
+            { "path": "c.txt", "type": "blob", "sha": keep(b"theirs") },
+            { "path": "d.txt", "type": "blob", "sha": keep(b"new") },
+        ]);
+        let said = sync(&gh, &dir).unwrap().unwrap();
+        assert_eq!((said["got"].as_u64(), said["waiting"].as_u64()), (Some(4), Some(1)), "the script put together, two files brought, one taken away; the picture waits");
+        assert_eq!(std::fs::read_to_string(dir.join("a.hx")).unwrap(), "ONE\ntwo\nTHREE\n");
+        assert_eq!(std::fs::read_to_string(dir.join("c.txt")).unwrap(), "theirs");
+        assert_eq!(std::fs::read_to_string(dir.join("d.txt")).unwrap(), "new");
+        assert!(!dir.join("e.txt").exists(), "what they took away is gone here, and kept in the trash");
+        assert_eq!(std::fs::read(dir.join("b.png")).unwrap(), [1, 159], "what waits is not touched");
+        let sent = |gh: &Fake| -> Vec<String> { gh.calls.borrow().iter().filter(|c| c.0 == "POST" && c.1.ends_with("/git/trees")).flat_map(|c| c.2["tree"].as_array().unwrap().iter().map(|e| e["path"].as_str().unwrap().to_string()).collect::<Vec<_>>()).collect() };
+        assert_eq!(sent(&gh), ["a.hx"], "and is not sent over theirs");
+        assert_eq!(status(std::slice::from_ref(&dir))["projects"][key(&dir)]["waiting"][0]["path"], "b.png");
+        // nothing moves until it is chosen, and then it is theirs here, with this side's kept in the trash
+        gh.calls.borrow_mut().clear();
+        *gh.at_head.borrow_mut() = json!([{ "path": "a.hx", "type": "blob", "sha": blob_sha(b"ONE\ntwo\nTHREE\n") }, { "path": "b.png", "type": "blob", "sha": blob_sha(&[2, 159]) },
+            { "path": "c.txt", "type": "blob", "sha": blob_sha(b"theirs") }, { "path": "d.txt", "type": "blob", "sha": blob_sha(b"new") }]);
+        sync(&gh, &dir).unwrap();
+        assert!(sent(&gh).is_empty());
+        choose(&dir, "b.png", "b.png", true).unwrap();
+        let said = sync(&gh, &dir).unwrap().unwrap();
+        assert_eq!(said["waiting"], 0);
+        assert_eq!(std::fs::read(dir.join("b.png")).unwrap(), [2, 159]);
+        assert!(sent(&gh).is_empty(), "taking theirs sends nothing");
+        let _ = std::fs::remove_file(state_path(&dir));
+        set_link(&dir, None).unwrap();
+        assert_eq!(store()["projects"], had["projects"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_repository_is_brought_into_a_new_folder_and_kept_there() {
+        let _one = STORE.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("peptide-gh-fetch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let had = store();
+        let gh = Fake::new();
+        let keep = |b: &[u8]| { gh.blobs.borrow_mut().insert(blob_sha(b), b.to_vec()); blob_sha(b) };
+        *gh.at_head.borrow_mut() = json!([{ "path": "mario.fraytools", "type": "blob", "sha": keep(b"{}") }, { "path": "library/a.entity", "type": "blob", "sha": keep(b"{\"a\":1}") },
+            { "path": "../out.txt", "type": "blob", "sha": keep(b"x") }, { "path": "build/mario.fra", "type": "blob", "sha": keep(b"y") }]);
+        let got = fetch(&gh, "me/mario", &dir, |_, _| {}).unwrap();
+        assert_eq!(got["project"], dir.join("mario.fraytools").to_string_lossy().as_ref());
+        assert_eq!(std::fs::read_to_string(dir.join("library/a.entity")).unwrap(), "{\"a\":1}");
+        assert!(!dir.join("build").exists() && !dir.parent().unwrap().join("out.txt").exists(), "a built package and a path that leaves the folder are not written");
+        assert_eq!(link(&dir).unwrap()["repo"], "mario");
+        gh.calls.borrow_mut().clear();
+        assert!(sync(&gh, &dir).unwrap().is_none(), "what was just brought is in sync");
+        assert!(fetch(&gh, "me/mario", &dir, |_, _| {}).is_err(), "a folder with files in it is left alone");
+        let _ = std::fs::remove_file(state_path(&dir));
+        set_link(&dir, None).unwrap();
+        assert_eq!(store()["projects"], had["projects"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

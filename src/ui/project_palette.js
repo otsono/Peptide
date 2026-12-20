@@ -240,14 +240,23 @@
   // ── GITHUB, in Settings: the app's, not a project's. sign in with github, how new repositories are made
   // (private or public) and whether saves are sent as they are made, and each project Peptide knows with its
   // repository: backed up with a tap, made public only after asking, synced now (`github.rs`)
-  var GH={ st:null, busy:"", code:null, sync:{} };
+  var GH={ st:null, busy:"", code:null, sync:{}, inc:{}, asked:{} };
   function ghAsk(op, more, path){ ipcSend("@@github:"+JSON.stringify(Object.assign({ op:op, project:path||"", projects:PSET.path?[PSET.path]:[] }, more||{}))); }
   window.onGithub=function(v){
     if(v.op==="status"){ GH.st=v; GH.busy=""; GH.code=null; }
     else if(v.op==="code") GH.code=v;
-    else if(v.op==="sync"){ GH.sync[v.project]=v; if(v.state==="synced"&&v.commit&&GH.st&&GH.st.projects){ const k=v.project.replace(/[\\/][^\\/]*$/, ""); if(GH.st.projects[k]) GH.st.projects[k].synced=v.commit.sha; }
+    else if(v.op==="repos"){ GH.repos=v.repos||[]; GH.busy=""; }
+    else if(v.op==="sync"){ GH.sync[v.project]=v; const c=v.state==="synced"&&v.commit;
+      if(c&&c.sha&&GH.st&&GH.st.projects){ const k=v.project.replace(/[\\/][^\\/]*$/, ""); if(GH.st.projects[k]) GH.st.projects[k].synced=c.sha; }
+      if(v.state==="synced"){ GH.inc[v.project]=null; if(PSET.path) ghAsk("status"); }
+      if(c&&c.got){ toast("Got "+c.got+(c.got===1?" change":" changes")+" from GitHub", "ok"); if(TRAIL.data&&TRAIL.data.path===v.project) trailReload(); }
+      // (what both changed: the choices are shown once, then wait in Project Settings)
+      if(c&&c.waiting&&PSET.path!==v.project&&GH.asked[v.project]!=="wait"){ GH.asked[v.project]="wait"; psetOpen(v.project); } else if(c&&!c.waiting&&GH.asked[v.project]==="wait") GH.asked[v.project]="";
       if(v.state==="error") trailStatus("GitHub: "+v.message); }
-    else if(v.op==="error"){ GH.busy=""; GH.code=null; GH.err=v.message; }
+    else if(v.op==="incoming"){ GH.inc[v.project]=v; ghIncoming(v); }
+    else if(v.op==="fetching"){ GH.fetch=v; ghFetchDraw(); return; }
+    else if(v.op==="fetched"){ GH.fetch=null; GH.fetchOn=false; ghFetchDraw(); if(v.project) homeRecent(v.project); else toast("That repository has no project in it", "err"); return; }
+    else if(v.op==="error"){ GH.busy=""; GH.code=null; GH.err=v.message; GH.fetch=null; }
     else if(v.op==="history"||v.op==="version"||v.op==="restored"){ psetHistSaid(v); return; }
     ghDraw();
   };
@@ -259,10 +268,36 @@
   function ghScopes(on, a, b, actA, actB){ return "<div class='inj-scopes'><button class='inj-scope"+(on?" on":"")+"' onclick=\""+actA+"\">"+a+"</button><button class='inj-scope"+(on?"":" on")+"' onclick=\""+actB+"\">"+b+"</button></div>"; }
   // signed out: the button, then the code to paste on github's page
   function ghSignInHtml(st){
-    let h=""; if(GH.code) h+="<div class='gh-code-card'><div class='gh-code'>"+trailEsc(GH.code.code)+"</div><div class='inrow gh-code-acts'><button class='btn-sm' onclick=\"navigator.clipboard&&navigator.clipboard.writeText('"+ghQ(GH.code.code)+"'); this.textContent='Copied'\">Copy code</button><button class='btn-sm' onclick=\"ipcSend('@@github:'+JSON.stringify({ op:'page', page:'"+ghQ(GH.code.page)+"' }))\" title='"+ghEsc(GH.code.page)+"'>Open GitHub</button></div></div>";
+    let h=""; if(GH.code) h+="<div class='gh-code-card'><div class='gh-code'>"+trailEsc(GH.code.code)+"</div><div class='inrow gh-code-acts'><button class='btn-sm' onclick=\"ctxCopy('"+ghQ(GH.code.code)+"'); this.textContent='Copied'\">Copy Code</button><button class='btn-sm' onclick=\"ipcSend('@@github:'+JSON.stringify({ op:'page', page:'"+ghQ(GH.code.page)+"' }))\" title='"+ghEsc(GH.code.page)+"'>Open GitHub</button></div></div>";
     else h+="<button class='gh-signin'"+(GH.busy==="signin"?" disabled":"")+" onclick=\"ghDo('signin')\">"+GH_MARK+"<span>"+(GH.busy==="signin"?"Signing in…":"Sign in with GitHub")+"</span></button>";
     return h; }
-  function ghDraw(){ ghDrawApp(); psetDraw(); }
+  function ghDraw(){ ghDrawApp(); psetDraw(); ghFetchDraw(); }
+  // ── SOMEONE ELSE'S CHANGES. asked for when the window is come back to; said once for each new lot, with the button
+  // that gets them (work not saved yet is saved first, by whoever is here)
+  function ghIncoming(v){
+    const n=v.versions||0, mark=v.project+":"+n; if(!n||GH.asked[v.project]===mark||GH.asked[v.project]==="wait"||!TRAIL.data||TRAIL.data.path!==v.project) return; GH.asked[v.project]=mark;
+    const who=(v.who||[]).join(", "), dirty=Object.keys(TRAIL.edits).length+Object.keys(ED.ops).length+Object.keys(ED.shapes).length+Object.keys(ED.tops||{}).length;
+    const title=(who||"Someone")+" made "+n+(n===1?" change":" changes");
+    if(dirty) appAsk(title, "Save your work, then sync to get them.", [{ label:"OK", primary:true }]);
+    else appAsk(title, "Your own changes are kept.", [{ label:"Later", quiet:true }, { label:"Get Changes", primary:true, act:()=>ghAsk("sync", null, v.project) }]);
+  }
+  let ghLooked=0;
+  window.addEventListener("focus", ()=>{ const now=Date.now(); if(!TRAIL.data||!GH.st||!GH.st.login||now-ghLooked<60000) return; ghLooked=now; ghAsk("incoming", null, TRAIL.data.path); });
+  // ── OPEN FROM GITHUB: one of the account's repositories brought into the projects folder and opened
+  function ghFetchOpen(){ GH.fetchOn=true; GH.err=""; ghAsk("status"); ghFetchDraw(); }
+  function ghFetchDraw(){
+    let box=$("gh-fetch"); if(!GH.fetchOn){ if(box) box.remove(); return; }
+    if(!box){ box=document.createElement("div"); box.id="gh-fetch"; box.className="ask"; document.body.appendChild(box); }
+    const st=GH.st, signed=st&&st.login; if(signed&&!GH.repos&&GH.busy!=="repos"){ GH.busy="repos"; ghAsk("repos"); }
+    const body=!st?"<div class='gh-wait'>…</div>":!signed?ghSignInHtml(st)
+      :GH.fetch?"<p>Getting "+(GH.fetch.at||0)+" of "+(GH.fetch.of||0)+" files…</p>"
+      :GH.busy==="fetch"?"<p>Getting the project…</p>"
+      :!GH.repos?"<div class='gh-wait'>…</div>"
+      :"<p>The project is copied to this computer and kept in sync.</p><select id='gh-fetch-repo' class='l-input' style='width:100%;margin-bottom:16px;'>"+GH.repos.map(r=>"<option value=\""+ghEsc(r.name)+"\">"+trailEsc(r.name)+"</option>").join("")+"</select>";
+    const can=signed&&GH.repos&&GH.repos.length&&GH.busy!=="fetch";
+    box.innerHTML="<div class='card'><h3>Open from GitHub</h3>"+body+(GH.err?"<div class='gh-err' style='margin-bottom:12px;'>"+trailEsc(GH.err)+"</div>":"")
+      +"<div class='row'><button class='inj-act quiet' onclick=\"GH.fetchOn=false;ghFetchDraw()\">Cancel</button><button class='inj-act primary'"+(can?"":" disabled")+" onclick=\"ghDo('fetch', { repo:$('gh-fetch-repo').value }, '', 'fetch')\">Open</button></div></div>";
+  }
   // Settings: the account, and how new repositories are made and whether saves are sent
   function ghDrawApp(){
     const box=$("gh-set"); if(!box) return; const st=GH.st; if(!st){ box.innerHTML="<div class='gh-wait'>…</div>"; return; }
@@ -275,7 +310,7 @@
   // private or public, synced as it is saved or not, synced now, let go of), and for the project open in the editor,
   // its project file's and manifest's settings
   var PSET={ path:"", name:"" };
-  function psetOpen(path, name){ PSET.path=path; PSET.hist=null; PSET.name=name||String(path).split(/[\\/]/).pop().replace(/\.fraytools$/i, ""); $("pset-title").textContent=PSET.name; psetShow(true); ghAsk("status"); psetDraw(); }
+  function psetOpen(path, name){ PSET.path=path; PSET.hist=null; PSET.old=false; PSET.repo=""; PSET.name=name||String(path).split(/[\\/]/).pop().replace(/\.fraytools$/i, ""); $("pset-title").textContent=PSET.name; psetShow(true); ghAsk("status"); psetDraw(); }
   // ABOUT: this build, and the open source it is built on (the app reads the list from the project's notice file)
   const ABOUT={ data:null };
   function aboutShow(on){ $("about-overlay").classList.toggle("show", !!on); if(on&&!ABOUT.data) ipcSend("@@about"); }
@@ -288,15 +323,22 @@
     if(!st||!p) h+="<div class='gh-wait'>…</div>";
     else if(!st.login) h+=ghSignInHtml(st);
     else if(!g){ const priv=PSET.priv==null?st.prefs.private!==false:PSET.priv;
-      h+="<div class='look-grid'><span class='l-label'>Name</span><input id='pset-name' class='l-input' value=\""+ghEsc(p.name||PSET.name)+"\" spellcheck='false'>"
+      // (a new repository, or one the account has already: those are asked for the first time they are wanted)
+      h+="<div class='look-grid'><span class='l-label'>Repository</span>"+ghScopes(!PSET.old, "New", "Existing", "PSET.old=false;psetDraw()", "PSET.old=true;if(!GH.repos)ghAsk('repos');psetDraw()");
+      if(PSET.old){ const want=(p.name||PSET.name).toLowerCase(), list=GH.repos||[], on=PSET.repo||((list.find(r=>r.name.split("/").pop().toLowerCase()===want)||list[0]||{}).name)||"";
+        h+="<span class='l-label'>Name</span>"+(GH.repos?"<select id='pset-repo' class='l-input' onchange='PSET.repo=this.value'>"+list.map(r=>"<option value=\""+ghEsc(r.name)+"\""+(r.name===on?" selected":"")+">"+trailEsc(r.name)+(r.private?"":" (public)")+"</option>").join("")+"</select>":"<div class='gh-wait'>…</div>")+"</div>"
+          +"<div class='pset-acts'><button class='btn-primary'"+(GH.busy==="adopt"||!list.length?" disabled":"")+" onclick=\"psetAdopt()\">"+(GH.busy==="adopt"?"Linking…":"Link Repository")+"</button></div>"; }
+      else h+="<span class='l-label'>Name</span><input id='pset-name' class='l-input' value=\""+ghEsc(p.name||PSET.name)+"\" spellcheck='false'>"
         +"<span class='l-label'>Visibility</span>"+ghScopes(priv, "Private", "Public", "PSET.priv=true;psetDraw()", "PSET.priv=false;psetDraw()")+"</div>"
         +"<div class='pset-acts'><button class='btn-primary'"+(GH.busy==="create"?" disabled":"")+" onclick=\"ghDo('create', { name:$('pset-name').value, private:"+priv+" }, '"+ghQ(path)+"')\">"+(GH.busy==="create"?"Backing up…":"Back up to GitHub")+"</button></div>"; }
-    else { const state=s&&s.state==="syncing"?"Syncing…":s&&s.state==="error"?"Not synced":p.synced?"Synced":"Not synced yet", own=g.sync==null?st.prefs.sync!==false:g.sync;
+    else { const waits=p.waiting||[], inc=GH.inc[path], news=inc&&inc.versions||0;
+      const state=s&&s.state==="syncing"?"Syncing…":s&&s.state==="error"?"Not Synced":waits.length?"Needs Your Choice":news?news+(news===1?" New Change":" New Changes"):p.synced?"Up to Date":"Not Synced Yet", own=g.sync==null?st.prefs.sync!==false:g.sync;
       h+="<div class='look-grid'><span class='l-label'>Repository</span><button class='gh-link' title='Open on GitHub' onclick=\"ghAsk('open', null, '"+ghQ(path)+"')\">"+trailEsc(g.owner+"/"+g.repo)+"</button>"
         +"<span class='l-label'>Visibility</span>"+ghScopes(g.private, "Private", "Public", "ghVis(true, '"+ghQ(path)+"', '"+ghQ(g.repo)+"')", "ghVis(false, '"+ghQ(path)+"', '"+ghQ(g.repo)+"')")
         +"<span class='l-label'>Sync as you work</span>"+ghScopes(own, "On", "Off", "ghDo('psync', { on:true }, '"+ghQ(path)+"', ' ')", "ghDo('psync', { on:false }, '"+ghQ(path)+"', ' ')")
         +"<span class='l-label'>State</span><div class='gh-row'><span class='gh-state"+(s&&s.state==="error"?" bad":"")+"' title=\""+ghEsc(s&&s.state==="error"?s.message:p.synced?String(p.synced).slice(0, 7):"")+"\">"+state+"</span>"
-        +"<button class='btn-sm'"+(s&&s.state==="syncing"?" disabled":"")+" onclick=\"ghAsk('sync', null, '"+ghQ(path)+"')\">"+GH_SYNC+"Sync now</button></div></div>"
+        +"<button class='btn-sm'"+(s&&s.state==="syncing"?" disabled":"")+" onclick=\"ghAsk('sync', null, '"+ghQ(path)+"')\">"+GH_SYNC+"Sync Now</button></div></div>"
+        +psetWaitHtml(path, waits)+(p.git?"<div class='gh-wait'>This folder is also used with Git. Sync it here or with Git, not both.</div>":"")
         +psetHistHtml(path)
         +"<div class='pset-acts'><button class='btn-ghost' onclick=\"psetUnlink()\">Stop Backing Up</button></div>"; }
     if(GH.err) h+="<div class='gh-err'>"+trailEsc(GH.err)+"</div>";
@@ -307,14 +349,23 @@
   // ── ITS VERSIONS. each sync is a version on GitHub: the list, newest first; opened, what it changed (each file, and in
   // an entity which animations); and the project, or one file of it, put back as it was there (what there is now is
   // sent first, so it is a version too and nothing is lost)
+  // what both people changed since the last sync: each animation, script or picture, to be kept as it is here or taken as theirs
+  function psetWaitHtml(path, waits){
+    if(!waits.length) return "";
+    let h="<span class='l-label' style='display:block;margin-top:16px;'>Changed by Both of You</span><div class='pv-list'>";
+    waits.forEach(w=>w.left.forEach(item=>{ const file=w.path.split("/").pop(), name=item===w.path?file:item===""?"Settings in "+file:item+" in "+file;
+      const pick=theirs=>"ghDo('choose', { path:'"+ghQ(w.path)+"', item:'"+ghQ(item)+"', theirs:"+theirs+" }, '"+ghQ(path)+"', ' ')";
+      h+="<div class='pv-row pw-row' title=\""+ghEsc(w.path)+"\"><span class='m'>"+trailEsc(name)+"</span><button class='btn-sm' onclick=\""+pick(false)+"\">Keep Mine</button><button class='btn-sm' onclick=\""+pick(true)+"\">Use Theirs</button></div>"; }));
+    return h+"</div>";
+  }
   function psetHistHtml(path){
     const H=PSET.hist; let h="<span class='l-label' style='display:block;margin-top:16px;'>Versions</span>";
-    if(!H) return h+"<div class='pv-acts'><button class='btn-sm' onclick=\"psetHistLoad()\">Show versions</button></div>";
-    if(H.err) return h+"<div class='gh-err'>"+trailEsc(H.err)+"</div><div class='pv-acts'><button class='btn-sm' onclick=\"psetHistLoad()\">Try again</button></div>";
+    if(!H) return h+"<div class='pv-acts'><button class='btn-sm' onclick=\"psetHistLoad()\">Show Versions</button></div>";
+    if(H.err) return h+"<div class='gh-err'>"+trailEsc(H.err)+"</div><div class='pv-acts'><button class='btn-sm' onclick=\"psetHistLoad()\">Try Again</button></div>";
     if(!H.list) return h+"<div class='gh-wait'>…</div>";
     if(H.busy) h+="<div class='gh-wait'>"+trailEsc(H.busy)+"</div>";
     h+="<div class='pv-list'>"+H.list.map((c, i)=>{ const on=H.open===c.sha;
-      return "<button class='pv-row"+(on?" on":"")+"' onclick=\"psetVer('"+ghQ(c.sha)+"')\" title=\""+ghEsc(String(c.sha).slice(0, 7))+"\"><span class='m'>"+trailEsc(c.message||String(c.sha).slice(0, 7))+"</span><span class='t'>"+trailEsc(psetWhen(c.date))+"</span></button>"
+      return "<button class='pv-row"+(on?" on":"")+"' onclick=\"psetVer('"+ghQ(c.sha)+"')\" title=\""+ghEsc(String(c.sha).slice(0, 7))+"\"><span class='m'>"+trailEsc(c.message||String(c.sha).slice(0, 7))+"</span><span class='t'>"+trailEsc((c.who?c.who+" · ":"")+psetWhen(c.date))+"</span></button>"
         +(on?psetVerHtml(c, i===0):""); }).join("")+"</div>";
     return h;
   }
@@ -350,6 +401,9 @@
     psetDraw();
   }
   function psetUnlink(){ const path=PSET.path; appAsk("Stop backing up "+PSET.name+"?", "Saves stop syncing. The repository stays on GitHub.", [{ label:"Cancel", quiet:true }, { label:"Stop Backing Up", primary:true, act:()=>ghDo("unlink", null, path, " ") }]); }
+  function psetAdopt(){ const repo=$("pset-repo").value, path=PSET.path;
+    appAsk("Link to "+repo+"?", "Files that differ here replace the ones in the repository.", [{ label:"Cancel", quiet:true }, { label:"Link Repository", primary:true, act:()=>ghDo("adopt", { repo:repo }, path) }]);
+  }
   function ghVis(priv, path, repo){      // made public: anyone can see it, so that is asked first
     if(priv){ ghDo("private", { private:true }, path, " "); return; }
     appAsk("Make "+repo+" public?", "Anyone can see the project and its history.", [{ label:"Cancel", quiet:true }, { label:"Make Public", primary:true, act:()=>ghDo("private", { private:false }, path, " ") }]);
@@ -808,7 +862,7 @@
   }
   // a click in the animations list takes the entity's timeline to that one; with cmd or shift held it joins the ones open
   // together (or leaves them). a double click opens it to edit
-  function edListPick(e, name){ const stem=TRAIL.entityOpen||TRAIL.home; if(e&&(e.metaKey||e.ctrlKey||e.shiftKey)){ TRAIL.over=null; seqToggle(stem, name); return; } overEnter(stem, name)||edOpenAnim(stem, name); trailLibrary(); }
+  function edListPick(e, name){ const stem=TRAIL.entityOpen||TRAIL.home; if(e&&(e.metaKey||e.ctrlKey||e.shiftKey)){ TRAIL.over=null; seqToggle(stem, name); return; } if(!(TRAIL.over&&overEnter(stem, name))) edOpenAnim(stem, name); trailLibrary(); }
   function edOpenAnim(stem, name){
     TRAIL.over=null;
     if(dkCompactMode()){ PH.view="edit"; if(DKC.detent==="full") DKC.detent="half"; requestAnimationFrame(()=>dkLay()); }      // (a phone: the animation picked from the list opens, the timeline down to half)
@@ -1279,7 +1333,10 @@
   // HOME: the project open now, then the ones opened lately (kept on this machine)
   function recentList(){ try{ return JSON.parse(prefGet("peptide.recent")||"[]").filter(x=>typeof x==="string"); }catch(x){ return []; } }
   function recentAdd(path){ if(!path) return; try{ prefSet("peptide.recent", JSON.stringify([path].concat(recentList().filter(x=>x!==path)).slice(0, 8))); }catch(x){} }
-  function homeOpen(){ appGuard(()=>{ screenGo("trail"); ipcSend("@@trail:open"); }); }
+  // where a project is opened from, asked before the file dialog: this computer, or one of the account's repositories
+  function openAsk(home){ appAsk("Open Project", "Choose where the project is.", [{ label:"Cancel", quiet:true }, { label:"GitHub", act:()=>ghFetchOpen() },
+    { label:"This Computer", primary:true, act:()=>appGuard(()=>{ if(home) screenGo("trail"); ipcSend("@@trail:open"); }) }]); }
+  function homeOpen(){ openAsk(true); }
   // a new project is one of the official templates, named and put where the user picks (the window opens on it once it is read)
   const NEW_KINDS=[["character","Character","my_fighter"], ["stage","Stage","my_stage"], ["assist","Assist","my_assist"], ["music","Music","my_music"]];
   function homeNew(at){
@@ -1548,7 +1605,7 @@
   function trailEmptyDraw(){          // the editor with no project open says how to get one in
     const box=$("trail-empty"); if(!box) return; const none=!TRAIL.data; box.classList.toggle("show", none); $("screen-trail").classList.toggle("no-proj", none); { const on=$("screen-trail").classList.contains("active"), acts=$("app-acts"), view=$("trail-view"); if(on&&acts) acts.style.display=none?"none":""; if(view) view.style.display=none?"none":""; } if(!none){ box.innerHTML=""; return; }
     const c=homeCards(), list=(c.recent.length?c.recent:c.found).slice(0, 8);
-    box.innerHTML="<div class='inner'><div class='home-mark tv-empty-mark'>"+HOME_ICONS.open+"</div><div class='home-go'><button class='home-pill primary' onclick=\"appGuard(()=>ipcSend('@@trail:open'))\">"+HOME_ICONS.open+"Open Project…</button>"
+    box.innerHTML="<div class='inner'><div class='home-mark tv-empty-mark'>"+HOME_ICONS.open+"</div><div class='home-go'><button class='home-pill primary' onclick=\"openAsk()\">"+HOME_ICONS.open+"Open Project…</button>"
       +"<button class='home-pill' onclick=\"screenGo('convert')\">"+HOME_ICONS.bring+"Convert SSF2 → FM</button></div>"+(list.length?"<div class='home-head'><h2>Recent</h2></div><div class='home-cards small'>"+list.map(x=>homeCard(x, null)).join("")+"</div>":"")+"</div>"; homeArt(box); homeScenes(box); homeCostumes(box);
   }
   // the game's own picture on the editor's stage: on macOS the game shares its frames and the app lays them under the page; on
@@ -1598,7 +1655,7 @@
     const was=document.activeElement, back=fn=>()=>{ if(was&&was.focus&&was!==document.body) was.focus(); fn(); }, has=!!TRAIL.data;
     const recents=recentList().filter(p=>!has||p!==TRAIL.data.path).slice(0, 5);
     const openRecent=recents.length?[{ sep:1 }, { title:"Recent Projects" }].concat(recents.map(p=>({ label:String(p).split(/[\\/]/).pop().replace(/\.fraytools$/i, ""), act:()=>appGuard(()=>homeRecent(p)) }))):[];
-    return which==="file"?[{ label:"Open Project…", ic:"open", act:()=>appGuard(()=>ipcSend("@@trail:open")) }, { label:"New Project…", ic:"plus", act:()=>homeNew() }].concat(openRecent, [{ sep:1 }, { label:"Save", ic:"save", hint:"Ctrl+S", off:!has, act:()=>appAct("save") }, { label:"Export", ic:"export", hint:"Ctrl+E", off:!has, act:()=>appAct("export") },
+    return which==="file"?[{ label:"Open Project…", ic:"open", act:()=>openAsk() }, { label:"New Project…", ic:"plus", act:()=>homeNew() }].concat(openRecent, [{ sep:1 }, { label:"Save", ic:"save", hint:"Ctrl+S", off:!has, act:()=>appAct("save") }, { label:"Export", ic:"export", hint:"Ctrl+E", off:!has, act:()=>appAct("export") },
         { label:"Publish", ic:"publish", off:!has, act:()=>appGuard(()=>runPack(TRAIL.data.path)) }, ].concat(has&&TRAIL.data.native==="ssf2"?[{ label:"Convert to Fraymakers", act:()=>appGuard(()=>{ const p=TRAIL.data.path, name=String(p).split(/[\\/]/).pop().replace(/\.fraytools$/i, "");
           CONV_OPEN={ path:p, name:name, output:String(p).replace(/[\\/][^\\/]+[\\/][^\\/]+$/, "") }; doConvert(false); }) }]:[], [{ sep:1 }, { label:"Project Settings…", ic:"project", off:!has, act:()=>projOpen() }, { label:"Validate Project", off:!has, act:()=>projectValidate() }, { label:"Reload", ic:"reload", off:!has, act:()=>appGuard(trailReload) }, { sep:1 }, { label:"Injections…", ic:"inject", act:()=>openInjectionsModal() }, { label:"Settings…", ic:"settings", act:()=>openSetupModal() }, { label:"Show Log", act:()=>ipcSend("@@app:show-log") }, { label:"About Peptide", act:()=>aboutShow(true) }]))
       :[{ label:"Undo", ic:"undo", hint:"Ctrl+Z", act:back(()=>histKey(false)) }, { label:"Redo", ic:"redo", hint:"Ctrl+Y", act:back(()=>histKey(true)) }];

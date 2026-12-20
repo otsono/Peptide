@@ -93,6 +93,7 @@ mod native_project; // the running game's picture inside Peptide's own window (m
 mod app_menu; // the menu bar on macOS: Edit, and a View menu of the animation editor's panels
 mod fray_api; // the published scripting api, from the community reference, for the code editor
 mod github; // a project kept on github: signing in, a repository made for it, its changes sent as it is saved
+mod github_merge; // two people's changes to one file put together: an entity by animation, a script by line
 mod new_project; // a new project from one of the official Fraymakers templates
 mod ssf2_new; // a new project kept in SSF2 code: a template written as an SSF2 package
 mod project_check; // what is wrong with a project before the game finds out: its manifest, ids, .meta and entities
