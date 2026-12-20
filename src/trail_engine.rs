@@ -619,7 +619,7 @@ trait LiveGame: Send {
     /// the fighter a project of none is tested with, where the project sets none
     fn fighter(&self) -> String;
     /// who plays there and what the move is called: `(fighter, move)`
-    fn cast(&self, home: &str, full: &str) -> (String, String) { (home.to_string(), full.to_string()) }
+    fn cast(&self, _project_dir: &Path, home: &str, full: &str) -> (String, String) { (home.to_string(), full.to_string()) }
     /// a project's own stage, assist or music can be what a match is made of (else such a project is
     /// tested as one of no fighter is: in a match of the one it is tested with, played by hand)
     fn plays_content(&self, _target: &LiveTarget) -> bool { false }
@@ -806,7 +806,10 @@ impl LiveGame for Ssf2 {
     fn launched(&self) -> &'static str { "<< spawn" }
     fn starting(&self) -> &'static str { "starting SSF2 (about 15 seconds, the first time only)" }
     // a move of another form the project holds is that form's own fighter there, under its own name
-    fn cast(&self, home: &str, full: &str) -> (String, String) {
+    fn cast(&self, project_dir: &Path, home: &str, full: &str) -> (String, String) {
+        // (the game knows a fighter by the name its package declares, whatever id the project files it under)
+        let declared = crate::native_project::fighters_of(project_dir);
+        let home = if declared.iter().any(|f| f == home) { home } else { declared.first().map_or(home, |f| f.as_str()) };
         match full.split_once("__") { Some((form, rest)) if !form.is_empty() => (form.to_string(), rest.to_string()), _ => (home.to_string(), full.to_string()) }
     }
     // the project plays as its own package, in the slot of the game's copy of that fighter
@@ -1017,7 +1020,7 @@ pub fn live_start(project: &Path, move_name: &str, selected_file: &str, note: &m
     let plain = |t: &str| !t.is_empty() && t.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
     let (target, loop_mode) = match target {
         LiveTarget::Character { fighter: home, move_name: full, total } => {
-            let (fighter, name) = g.cast(&home, &full);
+            let (fighter, name) = g.cast(&project_dir, &home, &full);
             let shown = if move_name.is_empty() { full.clone() } else { move_name.to_string() };
             let name = g.spell(&project_dir, &name);
             if !plain(&fighter) || !plain(&name) { return Err(format!("{full} is not a name the game can be asked for")); }
@@ -1408,6 +1411,18 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// a project filed under an id of its own plays in SSF2 as the fighter its package declares
+    #[test]
+    fn an_ssf2_fighter_is_asked_for_by_the_name_its_package_declares() {
+        let dir = std::env::temp_dir().join(format!("peptide-cast-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("peptide.json"), r#"{"native":"ssf2","declared":{"megaman":{}}}"#).unwrap();
+        assert_eq!(Ssf2.cast(&dir, "x", "a"), ("megaman".to_string(), "a".to_string()));
+        assert_eq!(Ssf2.cast(&dir, "megaman", "a"), ("megaman".to_string(), "a".to_string()));
+        assert_eq!(Ssf2.cast(&dir, "megaman", "rush__a"), ("rush".to_string(), "a".to_string()));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
 }
