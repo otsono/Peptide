@@ -177,7 +177,7 @@ pub fn set_panels(json: &str) {
             menu.addItem(&it);
         }
         menu.addItem(&NSMenuItem::separatorItem(mtm));
-        let reset = item(mtm, "Put Every Panel Back", Some(sel!(pick:)), "");
+        let reset = item(mtm, "Reset Panel Layout", Some(sel!(pick:)), "");
         // SAFETY: as above.
         unsafe { reset.setTarget(Some(target_obj)) };
         reset.setTag(RESET);

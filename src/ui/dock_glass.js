@@ -1,3 +1,14 @@
+  // ── AN ERROR IN THE PAGE IS SAID: in the app's log, and on the screen (the same one once, not every frame of Play)
+  window.pageFailed=function(e){
+    const text=e&&e.message||String(e), at=String(e&&e.stack||"").split("\n").slice(0, 8).join(" < ");
+    if(window.ipc) window.ipc.postMessage("@@log:page error"+(window.__PANE__?" in the "+window.__PANE__+" window":"")+": "+text+" "+at);
+    if(pageFailed.last===text) return; pageFailed.last=text;
+    if(typeof toast==="function") toast("Something went wrong: "+text, "err");
+  };
+  window.addEventListener("error", e=>pageFailed(e.error||{ message:e.message+" @"+e.lineno }));
+  window.addEventListener("unhandledrejection", e=>pageFailed(e.reason));
+  // (a panel that fails leaves the rest of the screen drawn)
+  function pageTry(fill){ try{ fill(); }catch(e){ pageFailed(e); } }
   const $ = (id)=>document.getElementById(id);
   const messages = $("messages"), scroll = $("scroll");
   let spawned = false, charName = "", port = (window.__PORT__||0);  // no character is selected by default
@@ -199,8 +210,8 @@
   function ctxEditor(t, e){
     const d=TRAIL.data, now=d?trailNow():null, move=now&&now.move, file=[{ label:"Save", hint:(Object.keys(TRAIL.edits).length+Object.keys(ED.ops).length)||"", act:()=>trailSaveAll(false) },
       { label:"Export", act:()=>trailSaveAll(true) }, { label:"Publish", act:()=>appGuard(()=>runPack(d.path)) },
-      { label:"Project Settings…", act:()=>projOpen() }, { label:"Reload", act:()=>appGuard(trailReload) }, { label:"Open Project…", act:()=>appGuard(()=>ipcSend("@@trail:open")) }];
-    if(!d) return [{ label:"Open Project…", act:()=>appGuard(()=>ipcSend("@@trail:open")) }, { sep:1 }].concat(ctxPlaces());
+      { label:"Project Settings…", act:()=>projOpen() }, { label:"Reload", act:()=>appGuard(trailReload) }, { label:"Open Project…", act:()=>openAsk() }];
+    if(!d) return [{ label:"Open Project…", act:()=>openAsk() }, { sep:1 }].concat(ctxPlaces());
     const K=APP_MAC?"⌘":"Ctrl+", KS=APP_MAC?"⇧⌘":"Ctrl+Shift+", KA=APP_MAC?"⌥":"Alt+";
     const redraw=fn=>()=>{ fn(); trailVars(); trailLanes(); };
     const layerItems=(l, inner)=>{
@@ -1143,7 +1154,7 @@
   }
   function dkPanelItems(){ return [{ title:"Panels" }].concat(Object.keys(DK.panes).map(id=>({ label:DK.panes[id], on:!dkState().hidden[id], act:()=>dkToggle(id) })), [{ label:"Reset Panels", act:()=>dkReset() }]); }
   function dkTold(){ if(PEER.pane) return; const s=dkState(); ipcSend("@@trail:panels:"+JSON.stringify(Object.keys(DK.panes).map(id=>({ id:id, name:DK.panes[id], on:!s.hidden[id] })))); }   // (the app's own View menu shows the same ticks)
-  window.dkMenu = function(id){ if(id==="undo"||id==="redo") histKey(id==="redo"); else if(id==="save"||id==="export") appAct(id); else if(id==="open") appGuard(()=>ipcSend("@@trail:open")); else if(id==="new") homeNew(); else if(id==="publish"){ if(TRAIL.data) appGuard(()=>runPack(TRAIL.data.path)); } else if(id==="reload"){ if(TRAIL.data) appGuard(trailReload); } else if(id==="project") projOpen(); else if(id==="setup") openSetupModal(); else if(id==="injections") openInjectionsModal(); else if(id==="reset") dkReset(); else if(DK.panes[id]){ showScreen("trail"); dkToggle(id); } };
+  window.dkMenu = function(id){ if(id==="undo"||id==="redo") histKey(id==="redo"); else if(id==="save"||id==="export") appAct(id); else if(id==="open") openAsk(); else if(id==="new") homeNew(); else if(id==="publish"){ if(TRAIL.data) appGuard(()=>runPack(TRAIL.data.path)); } else if(id==="reload"){ if(TRAIL.data) appGuard(trailReload); } else if(id==="project") projOpen(); else if(id==="setup") openSetupModal(); else if(id==="injections") openInjectionsModal(); else if(id==="reset") dkReset(); else if(DK.panes[id]){ showScreen("trail"); dkToggle(id); } };
   function dkReset(){ if(dkAway("dkReset", arguments)) return; DK.morph=true; DK.st=dkDefault(); dkLay(); trailCodeFill(); dkTold(); if(TRAIL.data) trailDraw(); }
   function dkTake(id){ const s=dkState(); DK.zones.forEach(z=>{ const i=s.zones[z].indexOf(id); if(i>=0){ s.last[id]={ zone:z, at:i }; s.zones[z].splice(i, 1); } }); }
   function dkFloat(id, x, y){       // out into a window of its own, at (x, y) or over the middle of the stage
@@ -1912,7 +1923,6 @@ void main(){
   window.hxTestSet = function(text){ const ta=$("trail-code-text"); ta.value=text; hxInput(true); };
   window.peerDo = function(fn, args){ setTimeout(()=>{ window[fn].apply(window, args||[]); peerSoon(); }, 0); };
   function peerStart(){
-    if(PEER.pane) window.addEventListener("error", e=>{ if(window.ipc) window.ipc.postMessage("@@log:error in the "+PEER.pane+" window: "+e.message+" @"+e.lineno); });
     if(PEER.pane){                  // this window is one panel: it fills the window, and says it is here
       document.body.classList.add("solo"); document.documentElement.classList.add("solo"); showScreen("trail");
       const el=DK.els[PEER.pane]; if(el){ el.classList.add("solo"); $("dk-solo").appendChild(el); document.title=(DK.panes[PEER.pane]||"Panel")+" - Peptide"; }
