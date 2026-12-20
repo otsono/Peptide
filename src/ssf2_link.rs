@@ -378,8 +378,10 @@ pub fn send(args: &[String]) -> Result<()> {
 /// output is kept in the session directory, since what it reports is the point of running it.
 fn engine_command(app: &std::path::Path, dir: &std::path::Path) -> std::process::Command {
     let Some(player) = std::env::var_os("PEPTIDE_SSF2_PLAYER") else {
+        // (what the game itself prints is kept beside the session's log: a game that ends says why there, if anywhere)
+        let kept = |name: &str| std::fs::File::create(dir.join(name)).map(std::process::Stdio::from).unwrap_or_else(|_| std::process::Stdio::null());
         let mut cmd = std::process::Command::new(crate::ssf2::ssf2_exe_path(app));
-        cmd.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).envs(engine_insert());
+        cmd.stdout(kept("game.out")).stderr(kept("game.err")).envs(engine_insert());
         return cmd;
     };
     let mut cmd = std::process::Command::new(player);
@@ -555,7 +557,10 @@ Drive it with `peptide ssf2 tell \"<cmd>\"`, watch it with `peptide ssf2 log`.")
             match crate::debug_target::run_command(&mut target, &cmd) {
                 Ok(Some(r)) => slog(&format!("<< {r}")),
                 Ok(None) => {}
-                Err(e) => slog(&format!("<< quick-boot spawn failed: {e}")),
+                Err(e) => {
+                    slog(&format!("<< quick-boot spawn failed: {e}"));
+                    if let Ok(Some(status)) = child.try_wait() { slog(&format!("[ssf2-session] the game ended ({status})")); }
+                }
             }
         }
     }
@@ -591,7 +596,10 @@ Drive it with `peptide ssf2 tell \"<cmd>\"`, watch it with `peptide ssf2 log`.")
             match crate::debug_target::run_command(&mut target, raw) {
                 Ok(Some(r)) => slog(&format!("<< {r}")),
                 Ok(None) => {}
-                Err(e) => slog(&format!("<< ERR: {e}")),
+                Err(e) => {
+                    slog(&format!("<< ERR: {e}"));
+                    if let Ok(Some(status)) = child.try_wait() { slog(&format!("[ssf2-session] the game ended ({status})")); }
+                }
             }
             true
         },
