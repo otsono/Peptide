@@ -457,6 +457,39 @@ pub fn api_table(dir: &Path) -> Result<Value> {
         let ext: Vec<String> = c.get(2).map(|e| short(e.as_str())).into_iter().collect();
         types.insert(own.clone(), json!({ "ext": ext, "m": members, "full": name }));
     }
+    // the stats its stats scripts state, by what each script is for, under the names the published
+    // api gives a stats script's fields: what one attack or box states, another can be given
+    let tag = crate::native_project::ProjectTag::load(dir);
+    let mut scripts = Vec::new();
+    crate::trail_view::walk(&dir.join("library/scripts"), "meta", &mut scripts);
+    let said_of = |guid: &Value| -> Option<ssf2_converter::model::declare::Value> {
+        let file = scripts.iter().find(|m| std::fs::read_to_string(m).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).is_some_and(|m| m["guid"] == *guid))?.with_extension("");
+        as3c::literal::value(&std::fs::read_to_string(file).ok()?).ok()
+    };
+    let mut stated: std::collections::BTreeMap<&str, std::collections::BTreeMap<String, &str>> = Default::default();
+    let mut note = |kind: &'static str, fields: &ssf2_converter::model::declare::Value| {
+        use ssf2_converter::model::declare::Value as Said;
+        for (k, v) in fields.entries() {
+            let t = match v { Said::Num(_) => "Number", Said::Bool(_) => "Boolean", Said::Str(_) => "String", Said::Class(_) => "Class", Said::Arr(_) => "Array", _ => continue };
+            stated.entry(kind).or_default().entry(k.clone()).or_insert(t);
+        }
+    };
+    for f in tag["declared"].as_object().into_iter().flat_map(|d| d.values()) {
+        if let Some(v) = said_of(&f["stats"]) { note("CharacterStatsProps", &v); }
+        for (_, attack) in said_of(&f["attacks"]).iter().flat_map(|v| v.entries()) { note("AnimationStatsProps", attack); }
+        for (_, boxes) in said_of(&f["hitboxes"]).iter().flat_map(|v| v.entries()) { for (_, b) in boxes.entries() { note("HitboxStatsProps", b); } }
+        for p in f["projectiles"].as_object().into_iter().flat_map(|p| p.values()) {
+            if let Some(v) = said_of(&p["stats"]) { note("ProjectileStatsProps", &v); }
+            for (_, part) in said_of(&p["hitboxes"]).iter().flat_map(|v| v.entries()) {
+                // (a box, or the part of the projectile whose boxes these are)
+                if part.entries().iter().all(|(_, b)| !b.entries().is_empty()) { for (_, b) in part.entries() { note("HitboxStatsProps", b); } } else { note("HitboxStatsProps", part); }
+            }
+        }
+    }
+    for (kind, fields) in stated {
+        types.entry(kind).or_insert_with(|| json!({ "ext": [], "full": kind,
+            "m": fields.iter().map(|(n, t)| json!({ "n": n, "k": "v", "t": t, "st": false, "s": format!("{n}: {t}"), "d": "" })).collect::<Vec<_>>() }));
+    }
     Ok(json!({ "from": "the package's own classes", "types": types, "vars": {} }))
 }
 

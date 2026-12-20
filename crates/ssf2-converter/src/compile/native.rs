@@ -382,20 +382,31 @@ thread_local! {
     /// whether the object being written is a fighter (a clip's `getCharacter(this)` is then the
     /// fighter itself; in another object's clip it is the fighter that made the object)
     static WRITING_FIGHTER: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+    /// the members two of a fighter's clips state the same way that come out differently in each
+    /// (a jump in a clip is to the animation showing that clip), so each clip keeps its own
+    static APART: std::cell::RefCell<BTreeSet<String>> = const { std::cell::RefCell::new(BTreeSet::new()) };
 }
+/// what a write gives up with where a member written once came out two ways: written again with it apart
+const NOT_ONE: &str = "a member two clips share came out two ways";
 
 /// Write the object's classes as Fraymakers code, or say why they cannot be.
 pub fn write(o: &Object) -> Result<Written, String> {
     WRITING_FIGHTER.with(|c| c.set(o.fighter || o.stage));
-    let mut w = Writer::new(o)?;
-    w.learn_fields();
-    if o.power_record {
-        if !o.effect_names.is_empty() { w.effect_art()?; }
-        if !o.effect_inners.is_empty() { w.inner_clips()?; w.effect_jump()?; }
+    let once = |o: &Object| {
+        let mut w = Writer::new(o)?;
+        w.learn_fields();
+        if o.power_record {
+            if !o.effect_names.is_empty() { w.effect_art()?; }
+            if !o.effect_inners.is_empty() { w.inner_clips()?; w.effect_jump()?; }
+        }
+        // (an object with parts draws them from its start, `projPart`)
+        if !o.own_parts.is_empty() && !o.fighter && !o.stage { w.util("projPart")?; }
+        w.write()
+    };
+    APART.with(|a| a.borrow_mut().clear());
+    loop {
+        match once(o) { Err(e) if e == NOT_ONE => continue, r => return r }
     }
-    // (an object with parts draws them from its start, `projPart`)
-    if !o.own_parts.is_empty() && !o.fighter && !o.stage { w.util("projPart")?; }
-    w.write()
 }
 
 /// Every reason the object's code is not written yet, one per function it has no plain form for
@@ -595,7 +606,7 @@ impl<'o, 'a> Writer<'o, 'a> {
     fn new(o: &'o Object<'a>) -> Result<Self, String> {
         let mut w = Writer { o, flat: BTreeMap::new(), flat_used: BTreeMap::new(), pkg: Vec::new(), pkg_ids: BTreeMap::new(), recs: Vec::new(), rec_lists: BTreeMap::new(), rec_fields: BTreeMap::new(), rt_lists: BTreeMap::new(), lit_rt: BTreeMap::new(), rt_fields: BTreeMap::new(), foreign_handlers: BTreeSet::new(), primed: false, clip_recs: BTreeSet::new(), max_args: BTreeMap::new(), part_params: BTreeMap::new(), nested_recs: BTreeMap::new(), part_lists: BTreeMap::new(), part_locals: BTreeSet::new(), part_written: BTreeSet::new(), record: None, rec_locals: BTreeMap::new(), stage_locals: BTreeSet::new(), empty_locals: BTreeSet::new(), self_locals: BTreeMap::new(), local_src: BTreeMap::new(), game_ticks: BTreeMap::new(), every_frame_extra: BTreeSet::new(), given: None, fields: BTreeMap::new(), methods: BTreeMap::new(), class: String::new(),
                              locals: BTreeMap::new(), helpers: BTreeMap::new(), gaps: BTreeSet::new(), mid_targets: BTreeSet::new(), kept: BTreeMap::new(), read: BTreeSet::new(), clip_fields: BTreeSet::new(), top: false, effects: 0, own_stats: BTreeSet::new(), floor: BTreeMap::new(), floor_speed: false, ends: BTreeMap::new(), release: BTreeSet::new(), statics: BTreeSet::new(), body: Vec::new(), touches: BTreeMap::new(), owners: ["self.getOwner()".to_string()].into(), blocks: BTreeSet::new(), stat_keys: BTreeSet::new(), box_meta: BTreeSet::new(), jump_by_number: None, effect_on: "self".into(), testing: false, in_frame: false, listen_kept: false, captured: BTreeSet::new(), captured_ty: BTreeMap::new(), learning: false, seen: BTreeMap::new(), learned: false, plain: BTreeSet::new(), globals: BTreeSet::new(), inline: false, frame_top: false, nparams: 0, current_fn: String::new(), returns: BTreeMap::new(), method_ty: BTreeMap::new(), param_ty: BTreeMap::new(), param_elem: BTreeMap::new(), part_fields: BTreeMap::new(), drawn: BTreeMap::new(), drawn_locals: BTreeSet::new(), local_elem: BTreeMap::new(), temp_ty: BTreeMap::new(), list_elem: BTreeMap::new(), defaults: Vec::new(), strict: false, arming: false };
-        // every class's names, each kept as it is unless two classes share one
+        // every class's names, each kept as it is unless the name is taken
         let mut taken: BTreeSet<String> = ["self", "match", "stage", "characters", "initialize", "update", "onTeardown", "onKill", "onDestroy", "life", "age", "started", "freshHit"]
             .into_iter().map(String::from).collect();
         // (the engine's own script globals, `engine.names`: content by one of those names would hide it)
@@ -615,12 +626,60 @@ impl<'o, 'a> Writer<'o, 'a> {
                 for (_, n) in f.local_names.iter().chain(f.activation.iter()) { taken.insert(ident(n)); }
             }
         }
-        let name_for = |n: &str, class: &ClassModel, taken: &mut BTreeSet<String>| {
-            let mut id = ident(n);
-            if !taken.insert(id.clone()) { id = format!("{}_{}", ident(short(&class.name)), id); taken.insert(id.clone()); }
-            id
+        let name_for = |n: &str, taken: &mut BTreeSet<String>| {
+            let id = ident(n);
+            if taken.insert(id.clone()) { return id }
+            // (a name taken already: the next of it free, `effects2`)
+            (2..).map(|k| format!("{id}{k}")).find(|x| taken.insert(x.clone())).unwrap_or(id)
         };
         let all: Vec<&ClassModel> = o.itself.into_iter().chain(o.classes.iter().copied()).collect();
+        // a member two of a fighter's clips state the same way is one member, under the first's name
+        // (an animation shows one clip, so one runs at a time): a field of one type and start, a
+        // method of the same code whose every member it names is the same in both
+        let mut same: BTreeMap<String, String> = BTreeMap::new();
+        if o.fighter {
+            let apart = APART.with(|a| a.borrow().clone());
+            use std::hash::{Hash, Hasher};
+            let hash = |t: &str| { let mut h = std::collections::hash_map::DefaultHasher::new(); t.hash(&mut h); h.finish() };
+            let clips: Vec<&ClassModel> = o.classes.iter().copied().filter(|c| o.itself.is_none_or(|i| i.name != c.name) && c.symbol.is_some_and(|s| s != o.root && o.anim_clips.iter().any(|a| a.1 == s))).collect();
+            // each clip's members: its name, what states it, and its code as text (a method's)
+            let members: Vec<Vec<(String, String, String)>> = clips.iter().map(|c| {
+                let mut of: Vec<(String, String, String)> = c.fields.iter().filter(|f| !f.is_static).map(|f| (f.name.clone(), format!("field {:?} {:?}", f.type_name, f.default), String::new())).collect();
+                for m in c.methods.iter().filter(|m| !m.is_static && !declares(m) && !c.frame_scripts.iter().any(|fs| fs.method == m.name)) {
+                    let code = format!("{:?}", m.function);
+                    of.push((method_name(m), format!("method {code}"), code));
+                }
+                // (and a field its code makes by writing it)
+                let mut made = BTreeSet::new();
+                for body in c.methods.iter().map(|m| &m.function.body) { walk(body, &mut |st| if let Stmt::Assign(Place::Member(Expr::This, f), _) = st { made.insert(f.clone()); }); }
+                for f in made { if !of.iter().any(|(n, ..)| n == &f) { of.push((f, "made".into(), String::new())); } }
+                of
+            }).collect();
+            let mut is: Vec<Vec<u64>> = members.iter().zip(&clips).map(|(of, c)| of.iter().map(|(n, said, _)| {
+                let key = member_key(&c.name, n);
+                hash(&format!("{n} {said} {}", if apart.contains(&key) { key.as_str() } else { "" }))
+            }).collect()).collect();
+            let kinds = |is: &Vec<Vec<u64>>| is.iter().flatten().collect::<BTreeSet<_>>().len();
+            loop {
+                let before = kinds(&is);
+                is = members.iter().enumerate().map(|(k, of)| of.iter().enumerate().map(|(i, (_, _, code))| {
+                    let named: Vec<u64> = of.iter().enumerate().filter(|(_, (n, ..))| code.contains(&format!("{:?}", n.rsplit(':').next().unwrap_or(n)))).map(|(j, _)| is[k][j]).collect();
+                    hash(&format!("{} {named:?}", is[k][i]))
+                }).collect()).collect();
+                if kinds(&is) == before { break }
+            }
+            let mut first: BTreeMap<u64, String> = BTreeMap::new();
+            for (k, c) in clips.iter().enumerate() {
+                for (i, (n, ..)) in members[k].iter().enumerate() {
+                    let key = member_key(&c.name, n);
+                    match first.get(&is[k][i]) { Some(f) => { same.insert(key, f.clone()); } None => { first.insert(is[k][i], key); } }
+                }
+            }
+        }
+        let name_for = |n: &str, key: &str, taken: &mut BTreeSet<String>, w: &Writer| {
+            let one = same.get(key).and_then(|k| w.fields.get(k).map(|(id, _)| id.clone()).or_else(|| w.methods.get(k).cloned()));
+            one.unwrap_or_else(|| name_for(n, taken))
+        };
         for c in &all {
             let own = o.itself.is_some_and(|i| i.name == c.name);
             let base_ok = if own { if o.fighter { matches!(short(&c.super_name), "PeptideCharacter" | "PeptideCharacterExt") } else if o.item { short(&c.super_name) == "PeptideItem" } else if o.stage { short(&c.super_name) == "PeptideStage" } else { matches!(short(&c.super_name), "PeptideProjectile" | "PeptideEnemy" | "PeptidePlatform") } } else { matches!(short(&c.super_name), "MovieClip" | "Sprite") };
@@ -644,7 +703,7 @@ impl<'o, 'a> Writer<'o, 'a> {
                 };
                 if !fine { return Err(format!("{}'s constructor does more than register its frames", c.name)) }
             }
-            for m in c.methods.iter().filter(|m| !declares(m)) { let id = name_for(&accessor_name(m), c, &mut taken); w.methods.insert(member_key(&c.name, &method_name(m)), id); }
+            for m in c.methods.iter().filter(|m| !declares(m)) { let key = member_key(&c.name, &method_name(m)); let id = name_for(&accessor_name(m), &key, &mut taken, &w); w.methods.insert(key, id); }
             // whether a floor listener of its reads its speed (it is then told the speed it came down at)
             for m in &c.methods {
                 crate::model::ast::walk_exprs(&m.function.body, &mut |e| if let Expr::Call(f, a) = e {
@@ -693,7 +752,7 @@ impl<'o, 'a> Writer<'o, 'a> {
                     // fields read plainly)
                     || f.type_name.as_deref().is_some_and(|t| o.runtime.native(t).is_some() && !matches!(short(t), "Array" | "Vector" | "Dictionary" | "Object"));
                 let holds = if w.holds_itself(c, &f.name) { Holds::Itself } else if record { Holds::Value(Ty::Rect) } else { Holds::Value(Ty::declared(f.type_name.as_deref())) };
-                let id = if holds == Holds::Itself { "self".to_string() } else { name_for(&f.name, c, &mut taken) };
+                let id = if holds == Holds::Itself { "self".to_string() } else { name_for(&f.name, &member_key(&c.name, &f.name), &mut taken, &w) };
                 // (a fighter's clip's field is one of the engine's containers like any other, set to
                 // what it starts at by the clip's own frame code as the fighter comes to the clip: a
                 // plain variable of the frame code is not put back when a match rolls back)
@@ -719,7 +778,7 @@ impl<'o, 'a> Writer<'o, 'a> {
                     .any(|k| k.fields.iter().any(|d| d.name == f) || k.methods.iter().any(|m| m.name == f));
                 let fresh: Vec<String> = dynamic.into_iter().filter(|f| !declared(f) && !o.runtime.has_member("MovieClip", f) && !w.fields.contains_key(&member_key(&c.name, f))).collect();
                 for f in fresh {
-                    let id = name_for(&f, c, &mut taken);
+                    let id = name_for(&f, &member_key(&c.name, &f), &mut taken, &w);
                     w.fields.insert(member_key(&c.name, &f), (id, Holds::Value(Ty::Any)));
                 }
             }
@@ -731,13 +790,13 @@ impl<'o, 'a> Writer<'o, 'a> {
             for f in made.into_iter().filter(|f| !c.fields.iter().any(|d| &d.name == f)) {
                 let as_records = rt_value_fields(o, c);
                 if let Some(k) = as_records.get(&f) {
-                    let id = name_for(&f, c, &mut taken);
+                    let id = name_for(&f, &member_key(&c.name, &f), &mut taken, &w);
                     w.rt_fields.insert(member_key(&c.name, &f), k.clone());
                     w.fields.insert(member_key(&c.name, &f), (id, Holds::Value(Ty::Any)));
                     continue;
                 }
                 let Some(k) = flat_class(o, c, &f) else { continue };
-                let id = name_for(&f, c, &mut taken);
+                let id = name_for(&f, &member_key(&c.name, &f), &mut taken, &w);
                 w.flat.insert(member_key(&c.name, &f), k);
                 w.fields.insert(member_key(&c.name, &f), (id, Holds::Value(Ty::Any)));
             }
@@ -1154,6 +1213,7 @@ impl<'o, 'a> Writer<'o, 'a> {
             if let Some(id) = self.method("initialize") { out.start.push(format!("{id}();")); }
             if let Some(id) = self.method("update") { out.tick.push(format!("{id}();")); }
         }
+        let mut shared: BTreeMap<String, String> = BTreeMap::new();
         for c in &classes {
             self.class = c.name.clone();
             let frame_of: BTreeMap<&str, u32> = c.frame_scripts.iter().map(|fs| (fs.method.as_str(), fs.frame)).collect();
@@ -1171,6 +1231,12 @@ impl<'o, 'a> Writer<'o, 'a> {
                     inlined.push(((sym, f + 1), name.clone(), text));
                     continue;
                 }
+                // (one two clips share is written once)
+                if let Some(was) = shared.get(&name) {
+                    if was != &text { APART.with(|a| a.borrow_mut().insert(member_key(&c.name, &method_name(m)))); return Err(NOT_ONE.into()) }
+                    continue;
+                }
+                shared.insert(name.clone(), text.clone());
                 out.functions.push(text);
                 if let Some((f, sym)) = at {
                     out.frames.insert((sym, f + 1), format!("{name}();"));
@@ -1214,7 +1280,10 @@ impl<'o, 'a> Writer<'o, 'a> {
                 let start = default.clone().unwrap_or_else(|| match ty { Ty::Num => "0".into(), Ty::Bool => "false".into(), _ => "null".into() });
                 out.frame_fields.entry(class.to_string()).or_default().push(format!("{id}.set({start});"));
             }
-            out.fields.push(format!("var {id} = {make};"));
+            let line = format!("var {id} = {make};");
+            // (one two clips share is declared once)
+            if out.fields.iter().any(|l| l != &line && l.starts_with(&format!("var {id} = "))) { APART.with(|a| a.borrow_mut().insert(key.clone())); return Err(NOT_ONE.into()) }
+            if !out.fields.contains(&line) { out.fields.push(line); }
             out.field_ids.insert((class.to_string(), field.to_string()), id.clone());
         }
         out.fields.extend(self.kept.values().cloned());
@@ -5125,14 +5194,6 @@ impl<'o, 'a> Writer<'o, 'a> {
             self.inner_clips()?;
             format!("withInners(match.createVfx(new VfxStats({{ {} }}), {on}), {})", st.join(", "), quote(&name))
         } else { format!("match.createVfx(new VfxStats({{ {} }}), {on})", st.join(", ")) };
-        // (the source plays an effect's clip on the frame that makes it, so it is made a frame in;
-        // one named as it runs is started the same way where it is made, `namedEffect`)
-        let make = if named.is_none() && gone.is_some_and(|n| n >= 2) {
-            if !self.helpers.contains_key("frameIn") {
-                self.helpers.insert("frameIn".into(), helper(self.o.runtime, "helpers", "frame_in", "frameIn", &[], &[])?);
-            }
-            format!("frameIn({make})")
-        } else { make };
         // (one its code keeps, of its own art: noted, for a scale its code gives it later)
         let make = if !self.top && (own || named.is_some()) && self.o.size != 1.0 { self.own_art()?; format!("ownArtMade({make})") } else { make };
         if after.is_empty() { return Ok((make, Ty::Object)) }

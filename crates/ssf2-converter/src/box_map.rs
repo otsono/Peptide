@@ -159,13 +159,10 @@ pub(crate) fn inverse(m: &Affine) -> Option<Affine> {
 }
 
 /// the unit square onto a box as FrayTools draws it: `width` by `height` from (x, y), turned
-/// `rotation` degrees (clockwise, y down) about (x + pivot x, y + pivot y)
+/// `rotation` degrees (clockwise, y down) about (x, y). the pivot is a point of the box and turns with it
 fn frame_of(b: &BoxValues) -> Affine {
     let (sin, cos) = b[4].to_radians().sin_cos();
-    let turn: Affine = [cos, sin, -sin, cos, 0.0, 0.0];
-    let (px, py) = (b[5], b[6]);
-    let sized: Affine = [b[2], 0.0, 0.0, b[3], -px, -py];
-    then(&[1.0, 0.0, 0.0, 1.0, b[0] + px, b[1] + py], &then(&turn, &sized))
+    then(&[cos, sin, -sin, cos, b[0], b[1]], &[b[2], 0.0, 0.0, b[3], 0.0, 0.0])
 }
 
 fn same(a: &BoxValues, b: &BoxValues) -> bool { a.iter().zip(b).all(|(x, y)| (x - y).abs() < SAME) }

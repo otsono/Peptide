@@ -173,6 +173,9 @@
   }
 
 
+  // a row pressed once is only picked: a double click opens it
+  function trailPickFile(row){ row.parentNode.querySelectorAll(".tv-node.pick").forEach(x=>x.classList.remove("pick")); row.classList.add("pick"); }
+  function trailOpenRow(row){ trailOpenFile(row.dataset.path, row.dataset.kind); if(row.dataset.kind==="script") dkReveal("script"); }
   function trailOpenFile(path, kind){
     const d=TRAIL.data; if(!d) return;
     if(kind==="entity"){ fileClose(); TRAIL.entityOpen=edEntKey(path); TRAIL.fileSel=path; TRAIL.libShown=null; edOpenLast(TRAIL.entityOpen); ED.sel={ kind:"entity", file:TRAIL.entityOpen }; trailTree(); trailLibrary(); $("trail-lib").scrollTop=0; dkReveal("animations"); trailVars(); trailLanes(); return; }
@@ -862,7 +865,22 @@
   }
   // a click in the animations list takes the entity's timeline to that one; with cmd or shift held it joins the ones open
   // together (or leaves them). a double click opens it to edit
-  function edListPick(e, name){ const stem=TRAIL.entityOpen||TRAIL.home; if(e&&(e.metaKey||e.ctrlKey||e.shiftKey)){ TRAIL.over=null; seqToggle(stem, name); return; } if(!(TRAIL.over&&overEnter(stem, name))) edOpenAnim(stem, name); trailLibrary(); }
+  function edListPick(e, name){
+    const stem=TRAIL.entityOpen||TRAIL.home;
+    // (shift: every animation from the one last clicked, or the open one, to this one)
+    if(e&&e.shiftKey){
+      const o=overOf(stem), names=o?o.names:[], now=trailNow(), open=now&&now.name&&now.move?seqName(now.name):name;
+      const from=names.indexOf(names.indexOf(TRAIL.seqFrom)>=0?TRAIL.seqFrom:open), to=names.indexOf(name); if(from<0||to<0) return;
+      const run=names.slice(Math.min(from, to), Math.max(from, to)+1).map(n=>stem===TRAIL.home?n:stem+"::"+n);
+      TRAIL.over=null; TRAIL.seq=run.length>1?run:[]; seqRead(); edOpenAnim(stem, name); trailLibrary(); trailLanes(); trailHead(); return;
+    }
+    // (a click that changes nothing, on another animation while one is open, is not where a run starts)
+    if((e&&(e.metaKey||e.ctrlKey))||(TRAIL.seq||[]).length||TRAIL.over) TRAIL.seqFrom=name; else TRAIL.seqFrom=null;
+    if(e&&(e.metaKey||e.ctrlKey)){ TRAIL.over=null; seqToggle(stem, name); return; }
+    // (a plain click with several picked: that one alone)
+    if((TRAIL.seq||[]).length){ overOpen(name); return; }
+    if(TRAIL.over&&overEnter(stem, name)) trailLibrary();
+  }
   function edOpenAnim(stem, name){
     TRAIL.over=null;
     if(dkCompactMode()){ PH.view="edit"; if(DKC.detent==="full") DKC.detent="half"; requestAnimationFrame(()=>dkLay()); }      // (a phone: the animation picked from the list opens, the timeline down to half)
@@ -875,14 +893,17 @@
   }
   // that animation alone read, with only the pictures not held here already (false: it is being read now)
   function animAsk(d, stem, name){ const ask=d.path+"|"+stem+"::"+name; if(TRAIL.animAsked===ask) return false; TRAIL.animAsked=ask; ipcSend("@@trail:anim:"+JSON.stringify({ project:d.path, key:stem+"::"+name, have:picHave() })); return true; }
+  // the next animation of the sequence not read yet, asked for (one is read at a time)
+  function seqRead(){ const d=TRAIL.data; if(!d||TRAIL.animAsked) return; const k=(TRAIL.seq||[]).find(k=>!d.moves[k]); if(!k) return; const q=k.split("::"); animAsk(d, q.length>1?q[0]:TRAIL.home, q.length>1?q.slice(1).join("::"):k); }
   window.onTrailAnim=function(r){
     const d=TRAIL.data; if(!d||!r||!r.move) return; TRAIL.animAsked=null; const p=r.key.split("::"), stem=p[0], name=p.slice(1).join("::");
     if(TRAIL.also.indexOf(r.key)<0) TRAIL.also.push(r.key);
     d.moves[r.key]=r.move; if(stem===TRAIL.home&&!d.moves[name]) d.moves[name]=r.move;
+    seqRead();
     d.imageEntity=d.imageEntity||{}; Object.keys(r.imageEntity||{}).forEach(g=>{ if(!d.imageEntity[g]) d.imageEntity[g]=r.imageEntity[g]; });
     d.imageStamps=Object.assign(d.imageStamps||{}, r.imageStamps||{}); picTake(r); d.images=d.images||{};
     const ids=Object.keys(r.images||{}); let left=ids.length;
-    const done=()=>{ edReapply({ moves:{ [r.key]:r.move } }); trailStatus(""); trailFillPickers(); trailDraw(); };
+    const done=()=>{ edReapply({ moves:{ [r.key]:r.move } }); trailStatus(""); trailFillPickers(); trailDraw(); trailKitDone(); };
     if(!left){ done(); return; }
     ids.forEach(id=>{ d.images[id]=r.images[id]; picLoad(id, r.images[id], (r.imageStamps||{})[id], ()=>{ if(--left===0) done(); }); });
   };
@@ -922,7 +943,7 @@
   // folder holding the custom box layers it draws from. custom boxes are for anything (a converted fighter keeps its item
   // boxes on them), so a new trail takes a kind nothing else on the entity uses, and only the kinds it reads go in it
   const CUSTOM_KINDS=["CUSTOM_BOX_A","CUSTOM_BOX_B","CUSTOM_BOX_C"];
-  function trailKitWhyNot(){ const d=TRAIL.data; if(!d) return "no project"; if(!d.controller) return "this project has no trail kit"; if(!d.script) return "no script in this project lists trails";
+  function trailKitWhyNot(){ const d=TRAIL.data; if(!d) return "no project"; if(!d.controller||!d.script){ if(!edCan("trailKit")) return "trails are not made in this kind of project"; if(d.controller) return "no script in this project lists trails"; }
     const now=trailNow(); if(now&&now.name&&now.move&&now.move.entity!==TRAIL.home) return "trails go on the fighter's own animations"; return ""; }
   function entryGone(i){ return TRAIL.edits["entry:"+i]===""; }        // (a listed trail taken out: Save takes it out of the list)
   function trailBoxName(k){ const i=CUSTOM_KINDS.map(trailBoxKey).indexOf(k); return i<0?k:"Custom Box "+"ABC"[i]; }
@@ -944,6 +965,8 @@
   function trailBoxLayer(kind){ const now=trailNow(), l0=now.move.layers.length; edLayerAdd("COLLISION_BOX", CUSTOM_KINDS[CUSTOM_KINDS.map(trailBoxKey).indexOf(kind)]); const l=now.move.layers[l0]; return l||null; }
   function trailLayerAdd(){
     const why=trailKitWhyNot(), d=TRAIL.data, now=trailNow(); if(why){ trailStatus(why); return; } if(!now||!now.move) return;
+    // (the first trail of a project: its kit goes into the library first, and the layer is made once the project is read again)
+    if(!d.controller){ if(TRAIL.kitWait) return; TRAIL.kitWait=now.name; trailStatus("adding the trail kit…"); ipcSend("@@trail:kit:"+d.path); return; }
     // (it names the box it draws from, a kind nothing else on the fighter uses; a box behind is added on the trail when wanted)
     const free=trailBoxFree(now), mode=(d.modes||[])[0], base="{ move: "+JSON.stringify(now.name)+(mode?", mode: "+JSON.stringify(mode):"");
     const front=CUSTOM_KINDS.map(trailBoxKey).find(free); if(!front){ trailStatus("every custom box is in use on this fighter: there is none left for a trail"); return; }
@@ -951,6 +974,9 @@
     const i=trailPutAdded(base+", frontBox: CollisionBoxType."+front+" }"); ED.open[i]=true;
     TRAIL.anim=null; TRAIL.entry=i; ED.sel={ kind:"trail", entry:i }; TRAIL.sims={}; trailFillPickers(); trailCodeFill(); trailDraw(); trailLanes(); histMark(); trailStatus("");
   }
+  // (the project is read again with its kit: the layer is made when the animation it was asked on is there again)
+  function trailKitDone(){ const name=TRAIL.kitDone, now=trailNow(); if(!name||!now||!now.move) return; TRAIL.kitDone=null; if(now.name===name&&TRAIL.data.controller) trailLayerAdd(); }
+  window.onTrailKit=function(){ TRAIL.kitDone=TRAIL.kitWait; TRAIL.kitWait=null; trailKitDone(); };
   function trailBehindFree(i){ const now=trailNow(); if(!now||!now.move||!TRAIL.data.entries[i]) return null; const t=edTrails(now).find(x=>x.i===i); if(!t) return null;
     const has=k=>now.move.layers.some(l=>l.type==="COLLISION_BOX"&&l.kind&&trailBoxKey(l.kind)===k); if(t.live.back&&t.live.back!==t.live.front&&!has(t.live.back)) return t.live.back;
     if(t.live.back&&t.live.back!==t.live.front) return null; const free=trailBoxFree(now, i); return CUSTOM_KINDS.map(trailBoxKey).find(k=>k!==t.live.front&&free(k))||null; }
@@ -1620,7 +1646,7 @@
     const at=want?JSON.stringify(want):"off"; if(GAMEVIEW.sent===at) return; GAMEVIEW.sent=at; ipcSend("@@game:view:"+at);
   }
   window.onGameView=function(live){ GAMEVIEW.live=!!live; };
-  if(GAMEVIEW.can){ window.addEventListener("resize", ()=>{ if(GAMEVIEW.rsz) return; GAMEVIEW.rsz=requestAnimationFrame(()=>{ GAMEVIEW.rsz=0; gameViewSync(); }); }); setInterval(()=>{ if(TRAIL.liveOn&&TRAIL.liveState==="ready"){ const k=TRAIL.liveKind||"character"; if(k==="character"){ const n=trailNow(); if(n&&n.move&&n.name!==TRAIL.liveMove) trailLiveGo(); } else if(k==="music"&&TRAIL.fileSel&&TRAIL.fileSel!==TRAIL.liveFile&&/\.(ogg|wav|mp3)$/i.test(TRAIL.fileSel)){ TRAIL.retuned=true; trailLiveGo(); } } if(TRAIL.liveOn||GAMEVIEW.sent&&GAMEVIEW.sent!=="off") gameViewSync(); }, 500); }
+  if(GAMEVIEW.can){ window.addEventListener("resize", ()=>{ if(GAMEVIEW.rsz) return; GAMEVIEW.rsz=requestAnimationFrame(()=>{ GAMEVIEW.rsz=0; gameViewSync(); }); }); setInterval(()=>{ if(TRAIL.liveOn&&TRAIL.liveState==="ready"){ const k=TRAIL.liveKind||"character"; if(k==="music"&&TRAIL.fileSel&&TRAIL.fileSel!==TRAIL.liveFile&&/\.(ogg|wav|mp3)$/i.test(TRAIL.fileSel)){ TRAIL.retuned=true; trailLiveGo(); } } if(TRAIL.liveOn||GAMEVIEW.sent&&GAMEVIEW.sent!=="off") gameViewSync(); }, 500); }
   if(GAMEVIEW.can) setTimeout(()=>{ const b=$("trail-src-live"); if(b) b.style.display=""; }, 0);
   function libDelete(path){ const d=TRAIL.data; if(!d) return; TRAIL.refsFor=path; ipcSend("@@trail:fileop:"+JSON.stringify({ project:d.path, op:{ op:"refs", path:path } })); }
   window.onTrailRefs = function(path, n){ if(TRAIL.refsFor!==path) return; TRAIL.refsFor=null;
@@ -1713,17 +1739,16 @@
     const card=$("trail-live-load"), st=document.querySelector(".tv-stage");
     if(card){ card.hidden=!on; if(title!==undefined) $("trail-live-load-title").textContent=title; if(sub!==undefined) $("trail-live-load-sub").textContent=sub; }
     if(st) st.classList.toggle("live-loading", !!on);
-    // (the card itself rides over the panels, in the middle of what shows of the stage between them)
+    // (the card itself rides over the panels, in the middle of the stage)
     const c=document.querySelector(".stage-load-card"); if(!c) return;
     if(on){ if(c.parentNode!==document.body){ c._home=c.parentNode; document.body.appendChild(c); } c.classList.add("over"); liveLoadPlace(); }
     else if(c._home){ c.classList.remove("over"); c._home.appendChild(c); c._home=null; }
   }
-  function liveLoadPlace(){
+  function liveLoadPlace(){      // (in the middle of the stage, over whatever panels lie on it)
     const c=document.querySelector(".stage-load-card.over"), st=document.querySelector(".tv-stage"); if(!c||!st) return; const r=st.getBoundingClientRect();
-    const edge=(id, side)=>{ const z=$(id); if(!z||!z.offsetParent) return null; const b=z.getBoundingClientRect(); return b.width&&b.height?b[side]:null; };
-    const l=Math.max(r.left, edge("dk-left", "right")||r.left), rr=Math.min(r.right, edge("dk-right", "left")||r.right), b=Math.min(r.bottom, edge("dk-bottom", "top")||r.bottom);
-    c.style.left=Math.round((l+rr)/2)+"px"; c.style.top=Math.round((r.top+b)/2)+"px";
+    c.style.left=Math.round((r.left+r.right)/2)+"px"; c.style.top=Math.round((r.top+r.bottom)/2)+"px";
   }
+  window.addEventListener("resize", liveLoadPlace);
   function trailSource(mode){
     if(mode==="live"){ if(!GAMEVIEW.can||TRAIL.liveOn) return; appGuard(()=>{ TRAIL.liveOn=true; TRAIL.liveState="loading"; trailSegs(); trailLiveGo(); trailStage(); }); return; }
     if(TRAIL.liveOn){ TRAIL.liveOn=false; TRAIL.liveState="off"; TRAIL.liveMove=null; TRAIL.liveFile=null; TRAIL.liveKind=null; liveLoadShow(false); liveFocus(false); ipcSend("@@trail:live-stop"); TRAIL.liveRec=0; trailStatus(""); gameViewSync(); }

@@ -271,7 +271,7 @@
       ED.sel={ kind:"layer", id:l.id }; if(k&&!(ED.keys&&ED.keys[k.id])){ ED.keys={}; ED.keys[k.id]=1; } else if(!k) ED.keys={};
       trailSeek(f+1); trailVars(); trailLanes();
       return frameItems(l, f); } }
-    if(t.closest("#trail-lanes")&&move&&!TRAIL.over) return [{ label:"New Layer…", act:()=>setTimeout(()=>edLayerMenu(e), 0) }, d.controller?{ label:"New Trail Layer", off:!!trailKitWhyNot(), act:()=>trailLayerAdd() }:null, { sep:1 }, { label:TRAIL.playing?"Pause":"Play", act:()=>trailPlay() }];
+    if(t.closest("#trail-lanes")&&move&&!TRAIL.over) return [{ label:"New Layer…", act:()=>setTimeout(()=>edLayerMenu(e), 0) }, trailKitWhyNot()?null:{ label:"New Trail Layer", act:()=>trailLayerAdd() }, { sep:1 }, { label:TRAIL.playing?"Pause":"Play", act:()=>trailPlay() }];
     if(t.id==="trail-stage"&&move){
       const hit=edStageHit(e), items=[], f0=Math.min(TRAIL.frame, move.total||1)-1, l=hit&&hit.layer;
       if(l){ const lk=l.type==="COLLISION_BOX"&&l.kind?edTrails(now).find(x=>{ const k=trailBoxKey(l.kind); return k===x.live.front||k===x.live.back; }):null;
@@ -301,8 +301,8 @@
         { label:"Rename…", off:path==="library", act:()=>libRename(path) }, { label:"Delete…", danger:true, off:path==="library", act:()=>libDelete(path) }, { sep:1 }, { label:"Undo Library Change…", act:()=>trashOpen(e, false) }, { label:"Restore from Trash…", act:()=>trashOpen(e, true) }, { sep:1 }, { label:"Copy Path", act:()=>ctxCopy(path) }, libViewItem()]; }
     if(t.closest("#trail-tree")&&d) return [{ label:"New Script…", act:()=>libNew("library/scripts", false) }, { label:"New Entity…", act:()=>entityNew("library/entities", null) }, { label:"New Folder…", act:()=>libNew("library", true) }, { label:"Import…", act:()=>libOp({ op:"import", into:"library" }) }, { sep:1 }, { label:"Undo Library Change…", act:()=>trashOpen(e, false) }, { label:"Restore from Trash…", act:()=>trashOpen(e, true) }, { sep:1 }, libViewItem()];
     const item=t.closest(".tv-item");
-    if(item){ const name=item.dataset.name, has=(d.entries||[]).some(x=>x.move===name);
-      return [{ title:name }, { label:"Open", act:()=>edOpenAnim(TRAIL.entityOpen||TRAIL.home, name) }, d.controller&&!trailKitWhyNot()?{ label:has?"Add Another Trail Layer":"Add Trail Layer", act:()=>{ trailPickAnim(name); const wait=()=>{ const n=trailNow(); if(n&&n.name===name&&n.move) trailLayerAdd(); else setTimeout(wait, 120); }; wait(); } }:null, { sep:1 },
+    if(item){ const name=item.dataset.name;
+      return [{ title:name }, { label:"Open", act:()=>edOpenAnim(TRAIL.entityOpen||TRAIL.home, name) }, { sep:1 },
         { label:"New Animation…", act:()=>animOp("new") }, { label:"Duplicate…", act:()=>animOp("duplicate", name) }, { label:"Rename…", act:()=>animOp("rename", name) }, { label:"Delete…", danger:true, act:()=>animOp("delete", name) }, { sep:1 }, { label:"Copy Name", act:()=>ctxCopy(name) }]; }
     if(t.closest("#trail-lib")&&d) return [{ label:"New Animation…", act:()=>animOp("new") }];
     const row=t.closest("#trail-vars tr[data-name]");
@@ -335,7 +335,7 @@
   // what went wrong is said where it cannot be missed, as well as in the bar
   function trailFail(t){ trailStatus(t); toast(t, "err"); }
   function trailEsc(t){ return String(t==null?"":t).replace(/[&<>]/g, c=>({"&":"&amp;","<":"&lt;",">":"&gt;"}[c])); }
-  window.onTrailViewError = function(msg){
+  window.onTrailViewError = function(msg){ TRAIL.kitWait=null;
     // (a file the save would write was changed by something else since it was read: reading it again keeps these edits
     // over what it now holds, and Overwrite writes them over it as they are)
     const changed="changed on disk: ";
@@ -427,7 +427,7 @@
     const d=TRAIL.data, box=$("trail-tree"); if(!d||!box) return; const want=($("trail-lib-find").value||"").trim().toLowerCase(), files=d.files||[];
     const esc=t=>trailEsc(t).replace(/"/g,"&quot;"), open=TRAIL.entityOpen||TRAIL.home;
     const file=(f, depth, label, extra)=>{ const name=f.path.split("/").pop(), on=f.kind==="entity"?edEntKey(f.path)===open:TRAIL.fileSel===f.path, bad=f.kind==="entity"&&(edEntOf(f.path)||{}).broken;
-      return "<button class='tv-node tv-file"+(on?" on":"")+(bad?" tv-broken":"")+"'"+" style='padding-left:"+(6+depth*14)+"px;' data-path=\""+esc(f.path)+"\" data-kind='"+f.kind+"' onclick='trailOpenFile(this.dataset.path, this.dataset.kind)' title=\""+esc(bad?f.path+": "+bad:f.path)+"\">"+TRAIL_ICONS[f.kind]+"<span class='nm'>"+trailEsc(label||name)+"</span>"+(extra||"")+"</button>"; };
+      return "<button class='tv-node tv-file"+(on?" on":"")+(bad?" tv-broken":"")+"'"+" style='padding-left:"+(6+depth*14)+"px;' data-path=\""+esc(f.path)+"\" data-kind='"+f.kind+"' onclick='trailPickFile(this)' ondblclick='trailOpenRow(this)' title=\""+esc(bad?f.path+": "+bad:f.path)+"\">"+TRAIL_ICONS[f.kind]+"<span class='nm'>"+trailEsc(label||name)+"</span>"+(extra||"")+"</button>"; };
     if(want){ const hits=files.filter(f=>f.path.toLowerCase().indexOf(want)>=0); box.innerHTML=hits.map(f=>file(f,0)).join("")||"<div class='tv-sub' style='margin:4px 8px;'>no file by that name</div>"; return; }
     if(!TRAIL.treeDisk){ const was=box.scrollTop; box.innerHTML=libByKind(d, file, esc); box.scrollTop=was; return; }
     // folders from the paths
@@ -1893,7 +1893,7 @@ void main(){
     if(msg.ipc&&!PEER.pane){ if(String(msg.ipc).indexOf("@@game:view:")!==0) ipcSend(msg.ipc); return; }                       // (a panel's window wants the app asked something)
     if(msg.hello&&!PEER.pane){ PEER.out[from]=true;                           // (a panel's window is up: everything the editor holds goes to it)
       if(TRAIL.data){ peerCall(from, "onTrailView", [TRAIL.data, null]); peerSend(from, { docs:TRAIL.docs||{}, home:1 }); peerTell(from); }
-      if(HX.api) peerCall(from, "onTrailApi", [HX.api]); if(HX.game) peerCall(from, "onTrailErrors", [HX.game]); return; }
+      if(HX.apiFm) peerCall(from, "onTrailApi", [HX.apiFm]); if(HX.apiAs3) peerCall(from, "onTrailAs3Api", [HX.apiAs3]); if(HX.game) peerCall(from, "onTrailErrors", [HX.game]); return; }
     if(msg.state&&msg.state.rows!==undefined) PEER.rowsFrom=from;
     window.__peerQuiet=(window.__peerQuiet||0)+1;
     try{
