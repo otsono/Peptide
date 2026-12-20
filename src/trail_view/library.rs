@@ -458,7 +458,7 @@ fn content_like(lib: &Path, project: &Path, like_id: &str, new_id: &str, entity_
             "script" => String::new(),
             _ => "{\n}\n".to_string(),
         };
-        let mut meta = std::fs::read_to_string(format!("{}.meta", source.display())).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).unwrap_or_else(|| json!({ "export": true, "language": "hscript", "pluginMetadata": {}, "plugins": [], "tags": [], "version": 1 }));
+        let mut meta = std::fs::read_to_string(format!("{}.meta", source.display())).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).unwrap_or_else(|| json!({ "export": true, "language": if file.extension().is_some_and(|e| e == "as") { "as3" } else { "hscript" }, "pluginMetadata": {}, "plugins": [], "tags": [], "version": 1 }));
         meta["guid"] = json!(fresh_guid(&file.display().to_string()));
         meta["id"] = json!(id);
         entry[key] = json!(id);

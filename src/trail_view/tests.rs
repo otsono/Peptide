@@ -584,8 +584,8 @@ fn a_project_reads_end_to_end() {
     let data = &view["moves"]["swing"];
     assert_eq!(data["total"], 3);
     assert!(data["boxes"]["CUSTOMB"][0].is_null());
-    // a 20 by 4 box turned a quarter turn about its middle stands upright
-    assert_eq!(data["boxes"]["CUSTOMB"][1], json!([[22.0, -8.0], [22.0, 12.0], [18.0, 12.0], [18.0, -8.0]]));
+    // a 20 by 4 box turned a quarter turn stands upright from where it is drawn, its pivot turning with it
+    assert_eq!(data["boxes"]["CUSTOMB"][1], json!([[10.0, 0.0], [10.0, 20.0], [6.0, 20.0], [6.0, 0.0]]));
     assert!(view["images"]["guid-1"].as_str().unwrap().starts_with("data:image/png;base64,"));
     // what the page runs: the settings script as written, under the id the manifest gives it,
     // the box as the entity states it, and the fighter's own numbers

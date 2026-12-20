@@ -118,7 +118,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("peptide-declared-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let mut stats = Some(CharStats { values: BTreeMap::from([("weight".to_string(), 90.0)]), names: BTreeMap::new() });
-        let mut attacks = BTreeMap::from([("a".to_string(), AttackData { hitboxes: vec![BTreeMap::from([("damage".to_string(), 3.0)])], stats: BTreeMap::new() })]);
+        let mut attacks = BTreeMap::from([("a".to_string(), AttackData { hitboxes: vec![BTreeMap::from([("damage".to_string(), 3.0)])], stats: BTreeMap::new(), source: String::new() })]);
         let mut projectiles = BTreeMap::new();
         { let _g = record_into(&dir); apply("zelda", &mut attacks, &mut projectiles, &mut stats); }
         let text = std::fs::read_to_string(file(&dir, "zelda")).unwrap().replace("3.0", "7.0");

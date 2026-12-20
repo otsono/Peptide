@@ -24,6 +24,44 @@ pub fn digest() -> String {
 
 fn file(path: &str) -> Option<&'static [u8]> { FILES.iter().find(|(p, _)| *p == path).map(|(_, b)| *b) }
 
+/// the trail kit put into a project's library, for the first trail made there: its files where the library
+/// has none of that name, its two manifest entries, and an empty list with the call that starts it at the top of
+/// the fighter's own `initialize`. what is there already is left as it is
+pub fn trail_into_library(project_dir: &Path) -> Result<()> {
+    crate::native_project::require(project_dir, "trailKit").map_err(|e| anyhow!(e))?;
+    let lib = project_dir.join("library");
+    let manifest_at = lib.join("manifest.json");
+    let mut manifest: Value = serde_json::from_str(&std::fs::read_to_string(&manifest_at).context("reading the manifest")?).context("the manifest does not read")?;
+    // the fighter's script: the one its manifest entry names
+    let ids: Vec<String> = manifest["content"].as_array().into_iter().flatten().filter_map(|c| c["scriptId"].as_str().map(str::to_string)).collect();
+    let mut scripts = Vec::new();
+    crate::trail_view::walk(&lib, "hx", &mut scripts);
+    let (_, _, lister) = crate::trail_view::trail_scripts(&lib);
+    if lister.is_none() {
+        let own = scripts.iter().find(|p| std::fs::read_to_string(format!("{}.meta", p.display())).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok())
+            .is_some_and(|m| m["id"].as_str().is_some_and(|i| ids.iter().any(|x| x == i)) && m["pluginMetadata"].as_object().is_some_and(|o| o.values().any(|v| v["objectType"] == "CHARACTER"))))
+            .ok_or_else(|| anyhow!("the project has no fighter script to list trails in"))?;
+        let text = std::fs::read_to_string(own)?;
+        let at = text.find("function initialize(").and_then(|i| text[i..].find('{').map(|j| i + j + 1))
+            .ok_or_else(|| anyhow!("the fighter's script has no initialize to start the trail from"))?;
+        let nl = if text.contains("\r\n") { "\r\n" } else { "\n" };
+        let with = format!("{}{nl}\tself.exports.trails = [{nl}\t];{nl}\tmatch.createCustomApiObject(self.getResource().getContent(\"trail\"), self);{}", &text[..at], &text[at..]);
+        crate::platform::write_atomic(own, with.as_bytes())?;
+    }
+    for (p, bytes) in files_under("trail/fraymakers/") {
+        let to = lib.join(p.trim_start_matches("trail/fraymakers/"));
+        if to.exists() { continue }
+        if let Some(up) = to.parent() { std::fs::create_dir_all(up)?; }
+        std::fs::write(&to, bytes)?;
+    }
+    let content = manifest["content"].as_array_mut().ok_or_else(|| anyhow!("the manifest lists no content"))?;
+    for (id, script) in [("trail", "trailControllerScript"), ("trailDrawer", "trailScript")] {
+        if !content.iter().any(|c| c["id"] == id) { content.push(serde_json::json!({ "id": id, "scriptId": script, "type": "customApiObject" })); }
+    }
+    crate::platform::write_atomic(&manifest_at, serde_json::to_string_pretty(&manifest)?.as_bytes())?;
+    Ok(())
+}
+
 /// what the trail put into a package: the classes it starts from, and the moves it draws on
 pub struct TrailIn { pub hooked: Vec<String>, pub moves: usize }
 
@@ -199,5 +237,26 @@ mod tests {
         if let Err(e) = as3c::compile_bytes(&sources) { panic!("{}", e.join("\n")); }
         let (_, pictures) = trail_pieces().unwrap();
         assert!(!pictures.is_empty());
+    }
+
+    #[test]
+    fn the_kit_goes_into_a_library_once() {
+        let dir = std::env::temp_dir().join(format!("peptide-kit-{}", std::process::id()));
+        let scripts = dir.join("library/scripts/Hero");
+        std::fs::create_dir_all(&scripts).unwrap();
+        std::fs::write(dir.join("library/manifest.json"), r#"{"content":[{"id":"hero","scriptId":"heroScript","type":"character"}]}"#).unwrap();
+        std::fs::write(scripts.join("Script.hx"), "function initialize() {\n\tvar a = 1;\n}\n").unwrap();
+        std::fs::write(scripts.join("Script.hx.meta"), r#"{"id":"heroScript","pluginMetadata":{"p":{"objectType":"CHARACTER"}}}"#).unwrap();
+        super::trail_into_library(&dir).unwrap();
+        let (text, manifest) = (std::fs::read_to_string(scripts.join("Script.hx")).unwrap(), std::fs::read_to_string(dir.join("library/manifest.json")).unwrap());
+        super::trail_into_library(&dir).unwrap();
+        // a second time changes nothing
+        assert_eq!(text, std::fs::read_to_string(scripts.join("Script.hx")).unwrap());
+        assert_eq!(manifest, std::fs::read_to_string(dir.join("library/manifest.json")).unwrap());
+        let (_, controller, lister) = crate::trail_view::trail_scripts(&dir.join("library"));
+        assert!(controller.is_some() && lister.is_some_and(|(p, _)| p.ends_with("Hero/Script.hx")));
+        assert!(text.starts_with("function initialize() {\n\tself.exports.trails = [\n\t];\n\tmatch.createCustomApiObject(self.getResource().getContent(\"trail\"), self);\n\tvar a = 1;"));
+        assert_eq!(manifest.matches("\"trailControllerScript\"").count() + manifest.matches("\"trailScript\"").count(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

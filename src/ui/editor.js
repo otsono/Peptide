@@ -287,7 +287,7 @@
   const ED_BOXES=["HIT_BOX","HURT_BOX","GRAB_BOX","LEDGE_GRAB_BOX","REFLECT_BOX","CUSTOM_BOX_A","CUSTOM_BOX_B","CUSTOM_BOX_C","NONE"];
   function edLayerMenu(at){         // the kinds of layer an animation can have
     const say=k=>k.toLowerCase().replace(/_/g, " ").replace(/\b./g, c=>c.toUpperCase());
-    const d=TRAIL.data, why=trailKitWhyNot(), trail=d&&d.controller?[{ label:"Trail", off:!!why, hint:why?"not here":"", act:()=>trailLayerAdd() }]:[];
+    const d=TRAIL.data, why=trailKitWhyNot(), trail=d&&!why?[{ label:"Trail", act:()=>trailLayerAdd() }]:[];
     const boxes=stageOpen()?ED_BOXES.concat(["CAMERA_BOX","DEATH_BOX"]):ED_BOXES;
     ctxOpen(at, [{ title:"New Layer" }, { label:"Picture", act:()=>edLayerAdd("IMAGE") }, { label:"Frame Script", act:()=>edLayerAdd("FRAME_SCRIPT") }, { label:"Label", act:()=>edLayerAdd("LABEL") }, { label:"Point", act:()=>edLayerAdd("POINT") }].concat(edCan("collisionBody")?[{ label:"Collision Body", act:()=>edLayerAdd("COLLISION_BODY") }]:[]).concat(stageOpen()?[{ label:"Line Segment", act:()=>edLineAdd() }]:[]).concat(trail, [{ sep:1 }, { title:"Collision Box" }])
       .concat(boxes.map(k=>({ label:say(k), act:()=>edLayerAdd("COLLISION_BOX", k) }))));
@@ -301,8 +301,8 @@
   function edLayer(move, id){ return ((move&&move.layers)||[]).find(l=>l.id===id)||null; }
   function edKeyAt(layer, f){ return (layer.keyframes||[]).find(k=>f>=k.start&&f<k.start+k.length)||null; }
   function edCorners(s){
-    const x=s.x||0, y=s.y||0, w=s.scaleX||0, h=s.scaleY||0, px=s.pivotX||0, py=s.pivotY||0, r=(s.rotation||0)*Math.PI/180, c=Math.cos(r), n=Math.sin(r);
-    const at=(cx,cy)=>[Math.round((x+px+(cx-px)*c-(cy-py)*n)*100)/100, Math.round((y+py+(cx-px)*n+(cy-py)*c)*100)/100];
+    const x=s.x||0, y=s.y||0, w=s.scaleX||0, h=s.scaleY||0, r=(s.rotation||0)*Math.PI/180, c=Math.cos(r), n=Math.sin(r);
+    const at=(cx,cy)=>[Math.round((x+cx*c-cy*n)*100)/100, Math.round((y+cx*n+cy*c)*100)/100];      // (turned about (x, y), where it is drawn from; the pivot is a point of it and turns with it)
     return [at(0,0), at(w,0), at(w,h), at(0,h)];
   }
   // TWEENS. a tweened keyframe moves its symbol toward the one the next keyframe shows, a frame at a time, by the kind of
@@ -608,7 +608,7 @@
   function seqList(){ const d=TRAIL.data; if(!d) return []; TRAIL.seq=(TRAIL.seq||[]).filter(k=>d.moves[k]||TRAIL.animAsked); return TRAIL.seq; }
   function seqLen(k){ const m=TRAIL.data&&TRAIL.data.moves[k]; return Math.max(1, m?m.total:1); }
   function seqName(k){ return String(k).split("::").pop(); }
-  // a list item cmd- or shift-clicked: added to the sequence (the open animation first, when one starts), or taken out
+  // a list item cmd-clicked: added to the sequence (the open animation first, when one starts), or taken out
   function seqToggle(stem, name){
     const d=TRAIL.data, now=trailNow(); if(!d) return; const key=stem===TRAIL.home?name:stem+"::"+name; let seq=(TRAIL.seq||[]).slice();
     if(!seq.length&&now&&now.name&&now.move) seq=[now.name];
@@ -829,7 +829,7 @@
     const c=grips.corners, s=grips.sym, box=grips.layer.type==="COLLISION_BOX", mid=[(c[0][0]+c[1][0])/2, (c[0][1]+c[1][1])/2], ctr=[(c[0][0]+c[2][0])/2, (c[0][1]+c[2][1])/2];
     const dx=mid[0]-ctr[0], dy=mid[1]-ctr[1], len=Math.hypot(dx, dy)||1, out=c.map((p, i)=>({ kind:"corner", i:i, p:p })); out.push({ kind:"turn", p:[mid[0]+dx/len*20/Z, mid[1]+dy/len*20/Z], from:mid });
     const r=(s.rotation||0)*Math.PI/180, co=Math.cos(r), si=Math.sin(r), sx=s.scaleX==null?1:s.scaleX, sy=s.scaleY==null?1:s.scaleY, px=(s.pivotX||0)*(box?1:sx), py=(s.pivotY||0)*(box?1:sy);
-    out.push({ kind:"pivot", p:box?[(s.x||0)+(s.pivotX||0), (s.y||0)+(s.pivotY||0)]:[(s.x||0)+px*co-py*si, (s.y||0)+px*si+py*co] }); return out;
+    out.push({ kind:"pivot", p:[(s.x||0)+px*co-py*si, (s.y||0)+px*si+py*co] }); return out;
   }
   function edHandleAt(e){
     const g=TRAIL.geo, grips=edGrips(); if(!g||!grips) return null; const r=$("trail-stage").getBoundingClientRect(), px=e.clientX-r.left, py=e.clientY-r.top;
@@ -838,29 +838,29 @@
   }
   // a corner dragged sizes the thing while the corner across from it stays where it is (a box keeps its turn and its
   // pivot's place within it; a picture's scale follows the pointer, shift keeps its shape, and past the far corner it flips).
-  // the turn handle turns it (a box about its pivot, a picture about its middle; shift goes by 15 degrees). the pivot dragged
+  // the turn handle turns it (a box about its pivot, which stays where it is, a picture about its middle; shift goes by 15 degrees). the pivot dragged
   // moves the pivot alone: the thing stays where it is drawn
   function edSnapOn(){ const d=TRAIL.data, p=d&&d.projectFile&&projNow(d.projectFile); return !!(p&&p.snapToPixel); }
   function edGripDown(e){
     const hit=edHandleAt(e); if(!hit) return false; const g=TRAIL.geo, grips=hit.grips, r=hit.r, i=hit.h.i, kind=hit.h.kind;
     const s=grips.sym, box=grips.layer.type==="COLLISION_BOX", one=v=>v==null?1:v, was={ x:s.x||0, y:s.y||0, sx:box?(s.scaleX||0):one(s.scaleX), sy:box?(s.scaleY||0):one(s.scaleY), px:s.pivotX||0, py:s.pivotY||0, rot:s.rotation||0 };
     const rot=was.rot*Math.PI/180, c=Math.cos(rot), n=Math.sin(rot), im=!box&&TRAIL.imgs[s.imageAsset], W=im?im.naturalWidth:0, H=im?im.naturalHeight:0, rnd=(v, d)=>edSnapOn()&&(!d||d===100)?Math.round(v):Math.round(v*(d||100))/(d||100);
-    const world=ev=>[(ev.clientX-r.left-g.ox)/g.Z, (ev.clientY-r.top-g.oy)/g.Z], hw=W*was.sx/2, hh=H*was.sy/2, mid=box?[was.x+was.px, was.y+was.py]:[was.x+hw*c-hh*n, was.y+hw*n+hh*c], w0=world(e), a0=Math.atan2(w0[1]-mid[1], w0[0]-mid[0]);
+    const world=ev=>[(ev.clientX-r.left-g.ox)/g.Z, (ev.clientY-r.top-g.oy)/g.Z], hw=W*was.sx/2, hh=H*was.sy/2, mid=box?[was.x+was.px*c-was.py*n, was.y+was.px*n+was.py*c]:[was.x+hw*c-hh*n, was.y+hw*n+hh*c], w0=world(e), a0=Math.atan2(w0[1]-mid[1], w0[0]-mid[0]);
     const cv=$("trail-stage"); let moved=false; cv.setPointerCapture(e.pointerId);
     cv.onpointermove=ev=>{ const w=world(ev), wx=w[0], wy=w[1]; moved=true;
       if(kind==="turn"){
         let to=was.rot+(Math.atan2(wy-mid[1], wx-mid[0])-a0)*180/Math.PI; if(ev.shiftKey) to=Math.round(to/15)*15; to=rnd(((to%360)+360)%360);
-        if(box){ edSet("symbols", s, { rotation:to }, true); return; }
-        const q=to*Math.PI/180, c2=Math.cos(q), n2=Math.sin(q); edSet("symbols", s, { rotation:to, x:rnd(mid[0]-(hw*c2-hh*n2)), y:rnd(mid[1]-(hw*n2+hh*c2)) }, true);
+        const q=to*Math.PI/180, c2=Math.cos(q), n2=Math.sin(q);
+        if(box){ edSet("symbols", s, { rotation:to, x:rnd(mid[0]-(was.px*c2-was.py*n2)), y:rnd(mid[1]-(was.px*n2+was.py*c2)) }, true); return; }
+        edSet("symbols", s, { rotation:to, x:rnd(mid[0]-(hw*c2-hh*n2)), y:rnd(mid[1]-(hw*n2+hh*c2)) }, true);
       } else if(kind==="pivot"){
-        if(box){ const Px=was.x+was.px, Py=was.y+was.py, lx=was.px+(wx-Px)*c+(wy-Py)*n, ly=was.py-(wx-Px)*n+(wy-Py)*c, dx=was.px-lx, dy=was.py-ly;
-          edSet("symbols", s, { pivotX:rnd(lx), pivotY:rnd(ly), x:rnd(was.x+dx-(dx*c-dy*n)), y:rnd(was.y+dy-(dx*n+dy*c)) }, true); }
+        if(box){ const dx=wx-was.x, dy=wy-was.y; edSet("symbols", s, { pivotX:rnd(dx*c+dy*n), pivotY:rnd(-dx*n+dy*c) }, true); }
         else if(was.sx&&was.sy){ const dx=wx-was.x, dy=wy-was.y; edSet("symbols", s, { pivotX:rnd((dx*c+dy*n)/was.sx), pivotY:rnd((-dx*n+dy*c)/was.sy) }, true); }
       } else if(box){
-        const Px=was.x+was.px, Py=was.y+was.py, lx=was.px+(wx-Px)*c+(wy-Py)*n, ly=was.py-(wx-Px)*n+(wy-Py)*c; let l0=0, t0=0, l1=was.sx, t1=was.sy;
+        const lx=(wx-was.x)*c+(wy-was.y)*n, ly=-(wx-was.x)*n+(wy-was.y)*c; let l0=0, t0=0, l1=was.sx, t1=was.sy;
         if(i===0||i===3) l0=Math.min(lx, l1-1); else l1=Math.max(lx, l0+1); if(i<2) t0=Math.min(ly, t1-1); else t1=Math.max(ly, t0+1);
-        const w=l1-l0, h=t1-t0, qx=was.sx?was.px/was.sx*w:was.px, qy=was.sy?was.py/was.sy*h:was.py, ax=Px+(l0-was.px)*c-(t0-was.py)*n, ay=Py+(l0-was.px)*n+(t0-was.py)*c;
-        edSet("symbols", s, { x:rnd(ax-qx+qx*c-qy*n), y:rnd(ay-qy+qx*n+qy*c), scaleX:rnd(w), scaleY:rnd(h), pivotX:rnd(qx), pivotY:rnd(qy) }, true);
+        const w=l1-l0, h=t1-t0, qx=was.sx?was.px/was.sx*w:was.px, qy=was.sy?was.py/was.sy*h:was.py;
+        edSet("symbols", s, { x:rnd(was.x+l0*c-t0*n), y:rnd(was.y+l0*n+t0*c), scaleX:rnd(w), scaleY:rnd(h), pivotX:rnd(qx), pivotY:rnd(qy) }, true);
       } else {
         const ud=i===1||i===2?W:0, vd=i>=2?H:0, uo=W-ud, vo=H-vd, a=uo*was.sx, b=vo*was.sy, dx=wx-was.x, dy=wy-was.y; let sx=(dx*c+dy*n-a)/(ud-uo), sy=(-dx*n+dy*c-b)/(vd-vo);
         if(ev.shiftKey&&was.sx&&was.sy){ const kx=Math.abs(sx/was.sx), ky=Math.abs(sy/was.sy), k=Math.abs(kx-1)>Math.abs(ky-1)?kx:ky; sx=(sx<0?-1:1)*k*Math.abs(was.sx); sy=(sy<0?-1:1)*k*Math.abs(was.sy); }
@@ -1144,7 +1144,7 @@
     if(TRAIL.code==="entry") add("entry", "Entry "+(TRAIL.entry+1)); else if(TRAIL.code.indexOf("obj:")===0) add(TRAIL.code, ((d.run.paths||{})[TRAIL.code.slice(4)]||TRAIL.code.slice(4)).split("/").pop()); else if(TRAIL.code.indexOf("file:")===0) add(TRAIL.code, TRAIL.code.slice(5).split("/").pop());
     pick.value=TRAIL.code;
     // (an entry is one long line; a file that is not a script is there to read)
-    const key=trailCodeKeyOf(); $("trail-code-text").wrap=TRAIL.code==="entry"?"soft":"off"; const still=none||!TRAIL.code||TRAIL.code.indexOf("file:")===0&&!/\.(hx|json|fraytools)$/i.test(TRAIL.code); $("trail-code-text").readOnly=still; hxKeysMake(); { const k=$("hx-keys"); if(k) k.style.display=still?"none":""; } $("trail-code-run").style.display=still?"none":"";      // (a file that is not a script is there to read: nothing to run)
+    const key=trailCodeKeyOf(); $("trail-code-text").wrap=TRAIL.code==="entry"?"soft":"off"; const still=none||!TRAIL.code||TRAIL.code.indexOf("file:")===0&&!/\.(hx|as|json|fraytools)$/i.test(TRAIL.code); $("trail-code-text").readOnly=still; hxKeysMake(); { const k=$("hx-keys"); if(k) k.style.display=still?"none":""; } $("trail-code-run").style.display=still?"none":"";      // (a file that is not a script is there to read: nothing to run)
     $("trail-code-text").value=TRAIL.edits[key]!==undefined?TRAIL.edits[key]:trailCodeOnDisk(key); trailCodeNote(); hxOpen();
     codeStatsAt(now, stats);
   }
@@ -1156,7 +1156,7 @@
   // the stats scripts of the entity the animation on belongs to, as the manifest names them: [[key, name]]
   function codeStats(now){
     const d=TRAIL.data, e=now&&now.move&&d&&(d.entities||[]).find(x=>x.file===now.move.entity); if(!e) return [];
-    const out=[], a=(d.animationStats||{})[e.id], h=(d.hitboxStats||{})[e.id]; if(a) out.push(["file:"+a, "AnimationStats"]); if(h) out.push(["file:"+h, "HitboxStats"]); return out;
+    const out=[], a=(d.animationStats||{})[e.id], h=(d.hitboxStats||{})[e.id]; if(a) out.push(["file:"+a, a.split("/").pop().replace(/\.\w+$/, "")]); if(h) out.push(["file:"+h, "HitboxStats"]); return out;
   }
   // a stats script on show is put at the animation on's own block, once for each animation it is shown for
   function codeStatsAt(now, stats){
