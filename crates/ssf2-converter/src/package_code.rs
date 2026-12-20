@@ -20,6 +20,52 @@ pub struct Picture {
     pub rgba: Vec<u8>,
 }
 
+/// the code block cut down to the classes named (`pkg.Name`): the scripts that define them, with the
+/// block's other classes, their scripts and their code gone. None when it defines none of them
+pub fn only_classes(block: &[u8], names: &[String]) -> Result<Option<Vec<u8>>> {
+    let mut abc = abc_codec::parse(block)?;
+    let stays: Vec<bool> = abc.instances.iter().map(|x| abc.multiname_qualified(x.name).is_some_and(|n| names.contains(&n))).collect();
+    if !stays.contains(&true) { return Ok(None); }
+    // each class's place among the ones that stay
+    let now: Vec<u32> = stays.iter().scan(0u32, |n, s| { let at = *n; *n += *s as u32; Some(at) }).collect();
+    let class_of = |t: &abc_codec::Trait| match t.data { TraitKindData::Class { classi, .. } => Some(classi as usize), _ => None };
+    let kept: Vec<bool> = abc.scripts.iter().map(|s| !s.traits.is_empty() && s.traits.iter().all(|t| class_of(t).is_some_and(|c| stays.get(c) == Some(&true)))).collect();
+    let methods = |traits: &[abc_codec::Trait]| -> Vec<u32> {
+        traits.iter().filter_map(|t| match t.data {
+            TraitKindData::Method { method, .. } | TraitKindData::Getter { method, .. } | TraitKindData::Setter { method, .. } => Some(method),
+            _ => None,
+        }).collect()
+    };
+    let mut gone: Vec<u32> = abc.scripts.iter().zip(&kept).filter(|(_, k)| !**k).map(|(s, _)| s.init).collect();
+    for (i, _) in stays.iter().enumerate().filter(|(_, s)| !**s) {
+        gone.extend([abc.instances[i].iinit, abc.classes[i].cinit]);
+        gone.extend(methods(&abc.instances[i].traits));
+        gone.extend(methods(&abc.classes[i].traits));
+    }
+    abc.bodies.retain(|b| !gone.contains(&b.method));
+    for body in &mut abc.bodies {
+        let mut edits = std::collections::BTreeMap::new();
+        for (at, _) in crate::declared_write::instructions(&body.code) {
+            if body.code[at] != 0x58 { continue; }
+            let was = crate::disasm::u30(&body.code, &mut (at + 1)) as usize;
+            let mut op = vec![0x58];
+            crate::declared_write::write_u30(&mut op, *now.get(was).ok_or_else(|| anyhow!("the code makes a class the block does not have"))?);
+            edits.insert(at, op);
+        }
+        if !edits.is_empty() { body.code = crate::declared_write::rewrite(&body.code, &mut body.exceptions, &edits); }
+    }
+    let mut k = kept.iter();
+    abc.scripts.retain(|_| *k.next().unwrap_or(&false));
+    for t in abc.scripts.iter_mut().flat_map(|s| &mut s.traits) {
+        if let TraitKindData::Class { classi, .. } = &mut t.data { *classi = now[*classi as usize]; }
+    }
+    let mut s = stays.iter();
+    abc.instances.retain(|_| *s.next().unwrap_or(&false));
+    let mut s = stays.iter();
+    abc.classes.retain(|_| *s.next().unwrap_or(&false));
+    Ok(Some(abc_codec::write(&abc)))
+}
+
 /// the package with `abc` added as a code block of its own and each picture linked to its class
 pub fn add_code(swf_bytes: &[u8], name: &str, abc: &[u8], pictures: &[Picture]) -> Result<Vec<u8>> {
     let buf = swf::decompress_swf(swf_bytes)?;

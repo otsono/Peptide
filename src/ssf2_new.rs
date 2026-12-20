@@ -40,8 +40,17 @@ pub fn create(kind: &str, name: &str, parent: &Path) -> Result<PathBuf, String> 
     made
 }
 
-/// the api layer as ActionScript, and the SWF version the game's packages are written in
-pub fn api_layer() -> Result<(Vec<as3c::Source>, u8)> {
+/// what every package's code is built on
+pub struct ApiLayer {
+    /// the game's own compiled classes, as code blocks
+    pub blocks: Vec<Vec<u8>>,
+    pub classes: Vec<String>,
+    /// the SWF version the game's packages are written in
+    pub version: u8,
+}
+
+/// the api layer, taken from the installed game's packages as they compiled it
+pub fn api_layer() -> Result<ApiLayer> {
     let app = crate::config::Config::load().ssf2_app().ok_or_else(|| anyhow!("SSF2 isn't installed, and a new SSF2 project is built from its packages"))?;
     let swf = crate::ssf2::ssf2_swf_path(&app);
     let data = swf.parent().map(|p| p.join("data")).unwrap_or_default();
@@ -50,7 +59,7 @@ pub fn api_layer() -> Result<(Vec<as3c::Source>, u8)> {
     // (two packages of different kinds: what they declare alike is what every package is built on)
     let a = inv.character.values().map(file).find(|f| f.is_file()).ok_or_else(|| anyhow!("the game has no fighter's package to read"))?;
     let b = inv.music.values().chain(inv.stage.values()).map(file).find(|f| f.is_file()).ok_or_else(|| anyhow!("the game has no package of another kind to read"))?;
-    let read = |f: &Path| -> Result<(BTreeMap<String, String>, u8)> {
+    let read = |f: &Path| -> Result<(BTreeMap<String, String>, Vec<Vec<u8>>, u8)> {
         let swf = ssf2_converter::ssf::decompress(&std::fs::read(f)?)?;
         let version = swf.get(3).copied().unwrap_or(10);
         let parsed = ssf2_converter::swf_parser::parse(&swf)?;
@@ -58,13 +67,14 @@ pub fn api_layer() -> Result<(Vec<as3c::Source>, u8)> {
         for block in &parsed.abc_blocks {
             for c in ssf2_converter::as3_source::classes(block)? { out.insert(c.name, c.text); }
         }
-        Ok((out, version))
+        Ok((out, parsed.abc_blocks, version))
     };
-    let ((one, version), (two, _)) = (read(&a)?, read(&b)?);
-    let layer: Vec<as3c::Source> = one.into_iter().filter(|(n, t)| two.get(n) == Some(t))
-        .map(|(n, text)| as3c::Source { path: format!("{n}.as"), text }).collect();
-    if layer.is_empty() { bail!("the game's packages declare nothing alike") }
-    Ok((layer, version))
+    let ((one, _, version), (two, from, _)) = (read(&a)?, read(&b)?);
+    let classes: Vec<String> = one.into_iter().filter(|(n, t)| two.get(n) == Some(t)).map(|(n, _)| n).collect();
+    if classes.is_empty() { bail!("the game's packages declare nothing alike") }
+    // (as the game compiled them: a class written back out as source is a reading of it, not the same code)
+    let blocks = from.iter().map(|b| ssf2_converter::package_code::only_classes(b, &classes)).collect::<Result<Vec<_>>>()?.into_iter().flatten().collect();
+    Ok(ApiLayer { blocks, classes, version })
 }
 
 /// a template's ActionScript with its blanks filled: `{{key}}` by the value, text as a string holds it
@@ -96,7 +106,8 @@ pub fn music(template: &Path, out: &Path) -> Result<PathBuf> {
     let id = m["resourceId"].as_str().ok_or_else(|| anyhow!("the template's manifest names no resourceId"))?.to_string();
     let track = m["content"].as_array().into_iter().flatten().find(|c| c["type"] == "music").ok_or_else(|| anyhow!("the template has no music"))?;
     let audio = track["audioId"].as_str().and_then(|a| audio_file(template, a)).ok_or_else(|| anyhow!("the template's track has no audio file"))?;
-    let (mut sources, version) = api_layer()?;
+    let api = api_layer()?;
+    let mut sources = vec![];
     let class = format!("{id}_track");
     let title = track["title"].as_str().or(track["name"].as_str()).unwrap_or(&id).to_string();
     let values = BTreeMap::from([
@@ -105,10 +116,10 @@ pub fn music(template: &Path, out: &Path) -> Result<PathBuf> {
     ]);
     sources.push(as3c::Source { path: "Main.as".into(), text: fill(include_str!("../templates/ssf2/music/Main.as"), &values) });
     sources.push(as3c::Source { path: format!("{class}.as"), text: fill(include_str!("../templates/ssf2/music/Track.as"), &values) });
-    let code = as3c::compile_bytes(&sources).map_err(|e| anyhow!("the music's code does not compile: {}", e.join("; ")))?;
-    let mut parts = Parts { code, ..Default::default() };
+    let code = as3c::compile_beside(&api.classes, &sources).map_err(|e| anyhow!("the music's code does not compile: {}", e.join("; ")))?;
+    let mut parts = Parts { code, base: api.blocks, ..Default::default() };
     parts.sounds.insert(class, ssf2_converter::sound_extractor::decode_file(&audio)?);
-    write(out, &id, &package_build::swf(&parts, version, 30.0)?)
+    write(out, &id, &package_build::swf(&parts, api.version, 30.0)?)
 }
 
 /// the stage template as an SSF2 stage: its pictures and collision where `templates/ssf2/stage/port.jsonc`
@@ -228,7 +239,8 @@ pub fn stage(template: &Path, out: &Path) -> Result<PathBuf> {
         Place { depth: 3, what: What::Clip(stage_clip), matrix: [1.0, 0.0, 0.0, 1.0, cx, cy], name: Some("stageMC".into()), alpha: 1.0 },
     ];
 
-    let (mut sources, version) = api_layer()?;
+    let api = api_layer()?;
+    let mut sources = vec![];
     let app = crate::config::Config::load().ssf2_app().ok_or_else(|| anyhow!("SSF2 isn't installed"))?;
     let swf_path = crate::ssf2::ssf2_swf_path(&app);
     let inv = ssf2_converter::ssf2_manifest::read(&swf_path, &swf_path.parent().map(|p| p.join("data")).unwrap_or_default())?;
@@ -256,8 +268,9 @@ pub fn stage(template: &Path, out: &Path) -> Result<PathBuf> {
     for (class, body) in &classes {
         sources.push(as3c::Source { path: format!("{class}.as"), text: fill(include_str!("../templates/ssf2/stage/Marker.as"), &BTreeMap::from([("class", class.clone()), ("body", body.clone())])) });
     }
-    parts.code = as3c::compile_bytes(&sources).map_err(|e| anyhow!("the stage's code does not compile: {}", e.join("; ")))?;
-    write(out, &id, &package_build::swf(&parts, version, 30.0)?)
+    parts.code = as3c::compile_beside(&api.classes, &sources).map_err(|e| anyhow!("the stage's code does not compile: {}", e.join("; ")))?;
+    parts.base = api.blocks;
+    write(out, &id, &package_build::swf(&parts, api.version, 30.0)?)
 }
 
 /// the character template as an SSF2 fighter: each of `templates/ssf2/character/port.jsonc`'s
@@ -292,10 +305,10 @@ pub fn character(template: &Path, out: &Path) -> Result<PathBuf> {
     }).collect();
 
     let mut parts = package_build::Parts::default();
-    // (a box is a square 100 pixels across, scaled to the box)
+    // (a box is a square 100 pixels across, scaled to the box, and filled with no colour: the game draws what is there)
     let square = [0.0, 0.0, 100.0, 100.0];
     let box_clip = {
-        parts.clips.push(Clip { class: None, frames: vec![vec![Place { depth: 1, what: What::Rect(square, [255, 0, 0, 128]), matrix: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0], name: None, alpha: 1.0 }]], labels: BTreeMap::new() });
+        parts.clips.push(Clip { class: None, frames: vec![vec![Place { depth: 1, what: What::Rect(square, [255, 0, 0, 0]), matrix: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0], name: None, alpha: 1.0 }]], labels: BTreeMap::new() });
         parts.clips.len() - 1
     };
     // an animation of an entity, frame by frame as SSF2 plays it: what each frame places
@@ -412,6 +425,14 @@ pub fn character(template: &Path, out: &Path) -> Result<PathBuf> {
             a.insert("attackBoxes".into(), Value::Object(stats));
             adata.insert(xframe.to_string(), Value::Object(a));
         }
+        // (the game also plays a clip with no fighter behind it, as it reads the package: a frame acts only on one that is there)
+        for (f, lines) in code.iter_mut() {
+            let acts = lines.split_off((*f == 0) as usize);
+            if acts.is_empty() { continue; }
+            lines.push("if (self && SSF2API.isReady()) {".into());
+            lines.extend(acts.into_iter().map(|l| format!("\t{l}")));
+            lines.push("}".into());
+        }
         timeline(&format!("{id}_{xframe}"), &code, &mut sources);
         parts.clips.push(clip);
         let c = parts.clips.len() - 1;
@@ -461,16 +482,16 @@ pub fn character(template: &Path, out: &Path) -> Result<PathBuf> {
     let adata = literal(&Value::Object(adata));
     let quoted_list = |v: &[String]| v.iter().map(|x| Value::from(x.as_str()).to_string()).collect::<Vec<_>>().join(", ");
     let values = BTreeMap::from([
-        ("id", id.clone()), ("guid", ssf2_converter::uuid_gen::det_uuid(&format!("ssf2-new::{id}"))), ("getter", format!("get_{id}")),
+        ("id", id.clone()), ("guid", ssf2_converter::uuid_gen::det_uuid(&format!("ssf2-new::{id}"))), ("getter", format!("get{id}")),
         ("movieclips", quoted_list(&[format!("{id}_fighter"), proj_class.clone()])), ("sounds", quoted_list(&sounds)),
         ("cdata", cdata.clone()), ("adata", adata.clone()), ("pdata", pdata.clone()), ("class", ext.clone()),
     ]);
-    let (layer, version) = api_layer()?;
-    sources.extend(layer);
+    let api = api_layer()?;
     sources.push(as3c::Source { path: "Main.as".into(), text: fill(include_str!("../templates/ssf2/character/Main.as"), &values) });
     sources.push(as3c::Source { path: format!("{ext}.as"), text: fill(include_str!("../templates/ssf2/character/Ext.as"), &values) });
-    parts.code = as3c::compile_bytes(&sources).map_err(|e| anyhow!("the fighter's code does not compile: {}", e.join("; ")))?;
-    write(out, &id, &package_build::swf(&parts, version, 30.0)?)
+    parts.code = as3c::compile_beside(&api.classes, &sources).map_err(|e| anyhow!("the fighter's code does not compile: {}", e.join("; ")))?;
+    parts.base = api.blocks;
+    write(out, &id, &package_build::swf(&parts, api.version, 30.0)?)
 }
 
 
@@ -535,6 +556,8 @@ mod tests {
         // (and what it declares reads back from its stats scripts)
         let declared = crate::native_project::declared_of(&dir).unwrap();
         assert!(declared.values().any(|d| d.stats.is_some() && !d.attacks.is_empty()), "{:?}", declared.keys().collect::<Vec<_>>());
+        // (under the id the package registers, which is the one the game asks for it by)
+        assert_eq!(declared.keys().map(String::as_str).collect::<Vec<_>>(), [path.file_stem().unwrap().to_str().unwrap()]);
         let _ = std::fs::remove_dir_all(&out);
     }
 
