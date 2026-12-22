@@ -12,6 +12,9 @@ pub struct Shown {
     /// the entity file the animation is in
     pub entity: PathBuf,
     pub anim: String,
+    /// the animation's `$id` in the project, which a new name leaves it
+    #[serde(default)]
+    pub id: String,
     /// the clip's class (`pkg.Name`)
     pub class: String,
     /// the clip frame (1-based) each source frame of the animation shows, in order

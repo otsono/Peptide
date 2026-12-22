@@ -93,7 +93,7 @@
   function fxCommit(key, text){     // the script's text is now this: an unsaved edit, shown everywhere it shows
     const entry=key.indexOf("entry:")===0?TRAIL.data.entries[+key.slice(6)]:null;
     if(text===trailCodeOnDisk(key)&&!(entry&&entry.added)) delete TRAIL.edits[key]; else TRAIL.edits[key]=text;
-    TRAIL.sims={}; TRAIL.js={}; if(trailCodeKeyOf()===key&&$("trail-code-text")){ $("trail-code-text").value=text; hxInput(true); trailCodeNote(); }
+    TRAIL.sims={}; TRAIL.js={}; if(trailCodeKeyOf()===key&&$("trail-code-text")){ $("trail-code-text").value=text; TRAIL.boxWas=$("trail-code-text").value; hxInput(true); trailCodeNote(); }
     fxShow(); trailDraw(); peerSoon();
   }
   function fxEdit(el, quoted){ const r=fxRowOf(el), v=quoted?JSON.stringify(el.value):el.value.trim(); if(v==="") return fxRemove(el.closest("[data-doc]")); fxCommit(r.key, fxSetText(fxText(r.key), r.path, v)); }
@@ -395,7 +395,7 @@
   }
   function hxCheck(){
     const el=hxEls(); if(!el.ta) return;
-    if(HX.json){ HX.probs=jsonCheck(HX.src, HX.lex||jsonLex(HX.src)); HX.probsFor=HX.src; HX.vars={}; HX.decl={}; hxPaint(); hxProblems(); return; }
+    if(HX.json){ HX.probs=jsonCheck(HX.src, HX.lex||jsonLex(HX.src)).concat(jsonTypes(HX.lex||jsonLex(HX.src))).sort((a, b)=>a.s-b.s); HX.probsFor=HX.src; HX.vars={}; HX.decl={}; hxPaint(); hxProblems(); return; }
     if(!HX.on){ HX.probs=[]; el.probs.innerHTML=""; el.sig.textContent=""; return; }
     HX.selfTy=hxSelfOf(); HX.anims=null; HX.shared=null;
     { const fr=frameDoc(trailCodeKeyOf()); if(fr&&TRAIL.data){ const path=(TRAIL.data.contentScripts||{})[fr.move.entityId]; HX.shared=(TRAIL.data.scriptNames||{})[path]||null; HX.anims={}; ((TRAIL.data.entities||[]).find(x=>x.file===fr.move.entity)||{ animations:[] }).animations.forEach(a=>{ HX.anims[a]=1; }); } }
@@ -405,6 +405,71 @@
     if(HX.lang==="as3"){ out.probs=((HX.lex&&HX.lex.errs)||[]).concat(HX.as3for===HX.src?(HX.as3probs||[]):[]); hxAs3Ask(); }
     const caret=el.ta.selectionStart;        // (a name still being typed is not yet a name to remark on)
     HX.probs=out.probs.filter(x=>!(x.lv==="hint"&&x.e===caret&&document.activeElement===el.ta)).sort((a,b)=>a.s-b.s); HX.probsFor=HX.src; HX.vars=out.vars; HX.decl=out.decl; hxPaint(); hxProblems();
+  }
+  // ── what the format has at each place of its own files (`formatKeys`, from src/fraytools_format.jsonc), by the kind of
+  // file open: a manifest, an entity, a .meta, the project file, a palette collection
+  function jsonSpec(){ const m=/^file:(?:.*\/)?(manifest\.json)$|\.(entity|meta|fraytools|palettes)$/i.exec(TRAIL.code||""); return (m&&((TRAIL.data||{}).formatKeys||{})[m[1]?"manifest":m[2].toLowerCase()])||{}; }
+  // the file read word by word: the keys each object has and the texts each place holds, every value with its place, and
+  // where the caret is (in an object where a key goes, or at a value's place), with the word it is in
+  function jsonWalk(lex, caret){
+    const toks=lex.toks.filter(t=>t.t!=="com"), st=[], keys={}, texts={}, vals=[]; let at=null;
+    // (each open object or list keeps the place it is at, so a value's place is one join)
+    const inside=()=>st.length?st[st.length-1].at:"", here=()=>{ const top=st[st.length-1]; return !top?"":(top.at?top.at+"/":"")+(top.arr?"[]":top.key); };
+    const see=()=>{ const top=st[st.length-1]; return !top?{ want:"value", path:"" }:(!top.arr&&top.want==="key")?{ want:"key", path:inside(), has:top.keys.slice() }:(top.arr||top.want==="value")?{ want:"value", path:here() }:null; };
+    for(const t of toks){
+      const top=st[st.length-1], word=t.t==="str"||t.t==="bad"||t.t==="id"||t.t==="num"||t.t==="kw";
+      if(caret!==undefined&&!at&&t.s>=caret) at=Object.assign({ from:caret, to:caret, word:"" }, see()||{ want:null });
+      if(caret!==undefined&&!at&&word&&t.s<caret&&caret<=t.e){ const k=(t.key&&top)?{ want:"key", path:inside(), has:top.keys.filter(x=>x!==t.v.slice(1, -1)), named:true }:see();
+        at=Object.assign({ from:t.s, to:t.t==="bad"?caret:t.e, word:t.v.slice(0, caret-t.s).replace(/^"/, ""), own:t.v.replace(/^"|"$/g, "") }, k||{ want:null }); }
+      if(t.v==="{"||t.v==="["){ vals.push({ t:t, path:here(), is:t.v==="{"?"object":"array" }); const p=here(); if(top&&!top.arr) top.want="comma"; st.push(t.v==="["?{ arr:true, at:p }:{ arr:false, at:p, key:null, want:"key", keys:[] }); continue; }
+      if(t.v==="}"||t.v==="]"){ st.pop(); continue; }
+      if(!top) continue;
+      if(t.v===":"&&!top.arr){ top.want="value"; continue; }
+      if(t.v===","){ if(!top.arr){ top.want="key"; top.key=null; } continue; }
+      if(!word) continue;
+      if(!top.arr&&(t.key||top.want==="key")){ top.key=t.v.replace(/^"|"$/g, ""); top.keys.push(top.key); (keys[inside()]=keys[inside()]||{})[top.key]=1; continue; }
+      const p=here(); vals.push({ t:t, path:p, is:t.t==="num"?"number":t.t==="kw"?(t.v==="null"?"null":"boolean"):"string" });
+      if(t.t==="str"){ (texts[p]=texts[p]||{})[t.v.slice(1, -1)]=1; } if(!top.arr) top.want="comma";
+    }
+    if(caret!==undefined&&!at) at=Object.assign({ from:caret, to:caret, word:"" }, see()||{ want:null });
+    return { keys:keys, texts:texts, vals:vals, at:at };
+  }
+  // what a place of the format takes: its json types, and the texts it lists or finds
+  function jsonTakes(spec, texts){
+    if(Array.isArray(spec)) return { types:["string"], texts:spec };
+    if(typeof spec!=="string"||!spec) return null;
+    if(spec[0]==="=") return { types:["string", "null"], texts:Object.keys(texts[spec.slice(1)]||{}) };
+    if(spec==="@id") return { types:["string", "null"], texts:Object.keys((TRAIL.data||{}).scriptIds||{}).sort() };
+    return { types:spec.split("|"), texts:[] };
+  }
+  // a value of another json type than the format has at its place
+  function jsonTypes(lex){
+    const spec=jsonSpec(), w=jsonWalk(lex), a={ object:"an object", array:"a list", string:"text in double quotes", number:"a number", boolean:"true or false", null:"null" };
+    return w.vals.filter(v=>v.t.t!=="bad"&&v.t.t!=="id").map(v=>{ const k=jsonTakes(spec[v.path], w.texts); if(!k||k.types.indexOf(v.is)>=0) return null;
+      const name=v.path.split("/").filter(x=>x!=="[]").pop()||"this"; return { s:v.t.s, e:v.t.e, m:name+" takes "+k.types.map(x=>a[x]||x).join(" or "), lv:"warn" }; }).filter(Boolean);
+  }
+  // completion in one of the format's files: the keys its place has (the format's and the ones the file uses there
+  // already), or the values its place takes
+  function jsonComplete(forced){
+    const el=hxEls(), ta=el.ta; if(ta.readOnly||ta.selectionStart!==ta.selectionEnd){ hxPopShut(); return; }
+    const src=ta.value, caret=ta.selectionStart, w=jsonWalk(HX.src===src&&HX.lex?HX.lex:jsonLex(src), caret), at=w.at, spec=jsonSpec(); if(!at||!at.want){ hxPopShut(); return; }
+    let items=[];
+    if(at.want==="key"){
+      const pre=at.path?at.path+"/":"", all={}; Object.keys(spec).forEach(p=>{ if(p.indexOf(pre)===0&&p.slice(pre.length).indexOf("/")<0) all[p.slice(pre.length)]=spec[p]; });
+      Object.keys(w.keys[at.path]||{}).forEach(k=>{ if(!(k in all)) all[k]=""; });
+      const colon=/^\s*:/.test(src.slice(at.to));
+      items=Object.keys(all).filter(k=>k!=="[]"&&at.has.indexOf(k)<0&&!(all[k]===""&&k===at.own)).map(k=>{ const takes=jsonTakes(all[k], w.texts), ty=takes?takes.types.filter(x=>x!=="null")[0]:"", opens=!colon&&!at.named&&(ty==="object"||ty==="array"||ty==="string");
+        return { n:k, k:"v", s:takes?(Array.isArray(all[k])?all[k].join(" | "):takes.types.join(" | ")):"in this file", d:"", put:JSON.stringify(k)+(colon||at.named?"":": "+(ty==="object"?"{}":ty==="array"?"[]":ty==="string"?'""':"")), back:opens?1:0 }; });
+    } else {
+      const takes=jsonTakes(spec[at.path], w.texts)||{ types:[], texts:[] }, seen={}, add=(n, put, s)=>{ if(!seen[n]){ seen[n]=1; items.push({ n:n, k:"l", s:s, d:"", put:put }); } };
+      takes.texts.forEach(v=>add(v, JSON.stringify(v), ""));
+      Object.keys(w.texts[at.path]||{}).forEach(v=>{ if(v!==at.word&&v.length<60) add(v, JSON.stringify(v), "in this file"); });
+      if(takes.types.indexOf("boolean")>=0){ add("true", "true", ""); add("false", "false", ""); }
+      if(takes.types.indexOf("null")>=0) add("null", "null", "");
+    }
+    items=items.map(x=>{ const m=at.word?hxMatch(x.n, at.word):{ rank:0, at:null }; if(m) x.hit=m.at; return m?[m.rank, x]:null; }).filter(Boolean).sort((p, q)=>p[0]-q[0]||(p[1].n<q[1].n?-1:p[1].n>q[1].n?1:0)).map(p=>p[1]);
+    if(!items.length||(!forced&&!at.word&&src[caret-1]!=='"')||(items.length===1&&items[0].n===at.word&&at.to===caret)){ hxPopShut(); return; }
+    HX.pop={ items:items.slice(0, 200), sel:0, from:at.from, to:at.to, at:caret, of:"" }; hxPaint(); hxPopDraw();
   }
   // ── JSON (a project's .fraytools, its manifest, an entity): its words as the highlighter paints them (a key as a type, a
   // string, a number, true/false/null as a keyword), and what is wrong with it: where it stops being json, and a key given twice
@@ -886,6 +951,7 @@
     return s<dot?src.slice(s, dot):null;
   }
   function hxComplete(forced){
+    if(HX.json) return jsonComplete(forced);
     const el=hxEls(), ta=el.ta; if(!HX.on||ta.readOnly||ta.selectionStart!==ta.selectionEnd){ hxPopShut(); return; }
     const src=ta.value, caret=ta.selectionStart; const inTok=(HX.lex?HX.lex.toks:[]).find(t=>t.s<caret&&t.e>=caret&&(t.t==="str"||t.t==="com")); if(inTok&&!(inTok.t==="str"&&inTok.e===caret)){ hxPopShut(); return; }
     let i=caret; while(i>0&&/[\w$]/.test(src[i-1])) i--; const word=src.slice(i, caret), low=word.toLowerCase(); let items=[], of="";
@@ -954,7 +1020,10 @@
   function hxPopShut(){ const had=!!HX.pop; HX.pop=null; const box=$("hx-pop"); if(box) box.remove(); const sg=$("hx-sugg"); if(sg) sg.innerHTML=""; if(had) hxPaint(); }
   function hxPopPick(i){
     const P=HX.pop, ta=hxEls().ta; if(!P) return; const x=P.items[i===undefined?P.sel:i]; if(!x) return;
-    const tail=x.fn?(ta.value[ta.selectionStart]==="("?"":(x.none?"()":"(")):""; hxPopShut(); hxPut(ta, P.from, ta.selectionStart, x.n+tail); hxInput(); hxSig();
+    const tail=x.fn?(ta.value[ta.selectionStart]==="("?"":(x.none?"()":"(")):""; hxPopShut();
+    // (a json key or value: put whole over the word the caret is in, the caret left inside what it opens)
+    if(x.put!==undefined){ hxPut(ta, P.from, Math.max(P.to, ta.selectionStart), x.put); if(x.back) ta.selectionStart=ta.selectionEnd=ta.selectionStart-x.back; hxInput(); return; }
+    hxPut(ta, P.from, ta.selectionStart, x.n+tail); hxInput(); hxSig();
   }
   function hxPut(ta, from, to, text){ ta.focus(); ta.setSelectionRange(from, to); let ok=false; try{ ok=document.execCommand("insertText", false, text); }catch(x){}
     if(!ok){ ta.value=ta.value.slice(0, from)+text+ta.value.slice(to); ta.selectionStart=ta.selectionEnd=from+text.length; } }
@@ -1036,6 +1105,6 @@
     return false;
   }
   function hxGoPending(){ const name=HX.goTo; if(!name) return; HX.goTo=null; const toks=HX.lex?HX.lex.toks:[]; for(let i=0;i<toks.length-1;i++){ const a=toks[i], b=toks[i+1]; if(a.t==="kw"&&(a.v==="function"||a.v==="var"||a.v==="final")&&b.t==="id"&&b.v===name){ const ta=hxEls().ta; ta.focus(); ta.setSelectionRange(b.s, b.e); ta.scrollTop=Math.max(0, (hxLineOf(HX.src, b.s)-1)*HX.LH-ta.clientHeight/2); hxPaint(); return; } } }
-  function hxTyped(){ hxInput(); const ta=hxEls().ta, c=ta.value[ta.selectionStart-1]||""; if(/[\w$.]/.test(c)) hxComplete(false); else hxPopShut(); hxSig(); }
+  function hxTyped(){ hxInput(); const ta=hxEls().ta, c=ta.value[ta.selectionStart-1]||""; if(/[\w$.]/.test(c)||(HX.json&&c==='"')) hxComplete(false); else hxPopShut(); hxSig(); }
   function hxMoved(){ if(HX.pop&&hxEls().ta.selectionStart!==HX.pop.at) hxPopShut(); hxSig(); hxFnsSoon(); }
   window.hxState = function(){ return { probs:HX.probs, pop:HX.pop?HX.pop.items.slice(0, 12).map(x=>x.n):null, of:HX.pop?HX.pop.of:"", self:HX.selfTy, api:!!HX.api }; };   // test hook

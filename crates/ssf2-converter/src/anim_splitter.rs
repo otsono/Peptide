@@ -167,14 +167,14 @@ pub fn split_animations(
                     .or_else(|| label_map.get("grabbed2").copied());
                 let attack_f   = label_map.get("attack").copied();
 
-                if let (Some(dg_f), Some(gb_f), Some(atk_f)) = (dashgrab_f, grabbed_f, attack_f) {
+                if let (Some(dg_f), Some(gb_f), Some(atk_f)) = (dashgrab_f.filter(|d| grabbed_f.is_none_or(|g| *d < g)), grabbed_f, attack_f) {
                     let grab_end = dg_f;
                     push_split(&mut out, "grab",        anim_name, 0,     grab_end, &labels, false, None);
                     push_split(&mut out, "dash_grab",   anim_name, dg_f,  gb_f,    &labels, false, None);
                     push_split(&mut out, "grab_hold",   anim_name, gb_f,  atk_f,   &labels, true, Some(0));
                     push_split(&mut out, "grab_pummel", anim_name, atk_f, total,   &labels, false, None);
                 } else if label_map.contains_key("grabbed") {
-                    // samus-style: grabbed comes before dashgrab
+                    // its dash grab after the rest, or none
                     let gb_f  = label_map["grabbed"];
                     let _loop_f = label_map.get("loop").copied().unwrap_or(gb_f);
                     let atk_f  = label_map.get("attack").copied().unwrap_or(total);

@@ -8,7 +8,7 @@
 //! that frame, read off the frame itself: the clip placement, the shape's fill, and the pose the
 //! import gave it. a conversion records while `record` is held.
 
-use crate::box_map::{inverse, then, Affine, Change, Plan, Slot};
+use crate::box_map::{inverse, runs_now, symbol_on, then, Affine, Change, Plan, Slot};
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -130,6 +130,9 @@ pub struct Kept {
     pub step: usize,
     pub read: LayerRead,
     pub was: Vec<Option<(String, Pose)>>,
+    /// its picture's opacity on each engine frame then
+    #[serde(default)]
+    pub alpha: Vec<f64>,
     /// where the layer sat in its animation as imported, bottom first
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sits: Option<usize>,
@@ -229,32 +232,17 @@ impl<'a> Ent<'a> {
     }
 
     /// the picture an image layer shows on each engine frame, and where, as long as the layer runs
-    /// (a tween's frames where it puts them)
-    fn timeline(&self, layer: &str) -> Vec<Option<(String, Pose)>> {
-        let mut out = Vec::new();
+    /// (a tween's frames where it puts them), and its opacity on each
+    fn timeline(&self, layer: &str) -> (Vec<Option<(String, Pose)>>, Vec<f64>) {
+        let mut out = (Vec::new(), Vec::new());
         let Some(l) = self.layers.get(layer) else { return out };
         let num = |s: &Value, k: &str| s[k].as_f64().unwrap_or(0.0);
-        let full = |s: &Value| -> crate::flatten::Pose { [num(s, "x"), num(s, "y"), num(s, "scaleX"), num(s, "scaleY"), num(s, "rotation"), num(s, "alpha"), num(s, "pivotX"), num(s, "pivotY")] };
         let kfs: Vec<&Value> = l["keyframes"].as_array().into_iter().flatten().filter_map(|k| self.kfs.get(k.as_str()?).copied()).collect();
         for (i, k) in kfs.iter().enumerate() {
-            let len = k["length"].as_u64().unwrap_or(1).max(1);
-            let sym = k["symbol"].as_str().and_then(|s| self.syms.get(s));
-            let next = kfs.get(i + 1).and_then(|n| n["symbol"].as_str()).and_then(|s| self.syms.get(s));
-            for j in 0..len {
-                out.push(sym.and_then(|s| {
-                    let asset = s["imageAsset"].as_str()?.to_string();
-                    let a = full(s);
-                    let pose = match next {
-                        Some(n) if k["tweened"] == true && j > 0 && n["imageAsset"] == s["imageAsset"] => {
-                            let (b, t) = (full(n), j as f64 / len as f64);
-                            let (x, y) = crate::flatten::tweened_corner(&a, &b, t);
-                            let lerp = |i: usize| a[i] + (b[i] - a[i]) * t;
-                            [x, y, lerp(2), lerp(3), lerp(4)]
-                        }
-                        _ => [a[0], a[1], a[2], a[3], a[4]],
-                    };
-                    Some((asset, pose))
-                }));
+            for j in 0..k["length"].as_u64().unwrap_or(1).max(1) {
+                let s = symbol_on(&kfs, &self.syms, i, j, "IMAGE").filter(|s| s["imageAsset"].is_string());
+                out.1.push(s.as_ref().and_then(|s| s["alpha"].as_f64()).unwrap_or(1.0));
+                out.0.push(s.map(|s| (s["imageAsset"].as_str().unwrap_or_default().to_string(), [num(&s, "x"), num(&s, "y"), num(&s, "scaleX"), num(&s, "scaleY"), num(&s, "rotation")])));
             }
         }
         out
@@ -278,12 +266,12 @@ pub fn keep(reads: &[LayerRead], painters: &BTreeMap<u16, Painter>, entities: &[
         let e = Ent::of(json);
         for (id, l) in &e.layers {
             if l["type"] != "IMAGE" { continue }
-            let was = e.timeline(id);
+            let (was, alpha) = e.timeline(id);
             let read = by_layer.get(id).map(|r| (*r).clone()).unwrap_or_else(|| LayerRead { layer: id.to_string(), ..Default::default() });
             // (a recorded frame is as many engine frames as the layer runs over the recorded ones)
             let step = if !read.frames.is_empty() && was.len().is_multiple_of(read.frames.len()) { was.len() / read.frames.len() } else { 1 };
             let sits = e.json["animations"].as_array().into_iter().flatten().find_map(|a| a["layers"].as_array()?.iter().position(|l| l == id));
-            layers.push(Kept { entity: path.clone(), anims: e.anims_of(id), step, read, was, sits });
+            layers.push(Kept { entity: path.clone(), anims: e.anims_of(id), step, read, was, alpha, sits });
         }
     }
     layers.sort_by(|a, b| (&a.entity, &a.read.layer).cmp(&(&b.entity, &b.read.layer)));
@@ -390,13 +378,23 @@ fn plan_once(kept: &Images, entities: &[(String, Value)], painters: &HashMap<Str
         }
     };
     let mut layers_done = std::collections::BTreeSet::new();
+    let mut shorter: BTreeMap<String, usize> = BTreeMap::new();
     // each picture placed anew: its entity, its layer, the clip and its frame, the engine frame
     let mut placed: Vec<(String, String, u16, u16, usize)> = Vec::new();
     for k in &kept.layers {
         layers_done.insert((k.entity.as_str(), k.read.layer.as_str()));
         let Some(e) = ents.get(k.entity.as_str()) else { continue };
         let label = format!("{} {}", k.entity, k.anims.first().map(String::as_str).or_else(|| e.layers.get(k.read.layer.as_str())?["name"].as_str()).unwrap_or(&k.read.layer));
-        let line = e.timeline(&k.read.layer);
+        let beside = kept.layers.iter().filter(|o| o.entity == k.entity && o.anims.iter().any(|a| k.anims.contains(a))).map(|o| o.read.layer.clone());
+        let Some(runs) = runs_now(e.json, &e.layers, &e.kfs, &k.read.layer, &k.anims, beside) else {
+            // (a layer the package has nothing of was the conversion's own)
+            let said = format!("{label}: the animation taken out, and it stays in the package");
+            if !k.read.frames.is_empty() && !plan.not_written.contains(&said) { plan.not_written.push(said); }
+            continue
+        };
+        let (line, alpha) = e.timeline(&k.read.layer);
+        let faded = line.iter().zip(&alpha).enumerate().filter(|(i, (n, a))| n.is_some() && !k.alpha.is_empty() && (k.alpha.get(*i).copied().unwrap_or(1.0) - **a).abs() >= SAME).count();
+        if faded > 0 { plan.not_written.push(format!("{label}: the opacity of {faded} picture frame(s)")); }
         let mut changed = 0;
         // the clips the animation places that its edits are written into (every place they show)
         let mut inside: BTreeSet<u16> = BTreeSet::new();
@@ -410,6 +408,11 @@ fn plan_once(kept: &Images, entities: &[(String, Value)], painters: &HashMap<Str
             // imported, it goes with the frame it starts on; edited, it is written there, as any other
             // frame showing that frame of the clip)
             if i % step != 0 && !edited { continue }
+            // (the animation ends before this frame, and the package's clip does not)
+            if now.is_none() && i >= runs {
+                if was.is_some() && !k.read.frames.is_empty() { shorter.entry(label.clone()).or_insert(runs); }
+                continue
+            }
             let src = k.read.frames.get(i / step).copied().flatten();
             match (src, &was) {
                 // a placement of the package's own on this frame: it moves, swaps, goes, or stays
@@ -493,6 +496,7 @@ fn plan_once(kept: &Images, entities: &[(String, Value)], painters: &HashMap<Str
         if changed > 0 { plan.written.push(format!("{label}: {changed} picture frame(s)")); }
         for clip in inside { plan.written.push(format!("{label}: clip {clip} inside it changed, wherever it is placed")); }
     }
+    for (label, runs) in shorter { plan.not_written.push(format!("{label}: now {runs} frame(s), but the package's clip keeps its length, with its pictures past them as they were")); }
     // image layers the import did not make: placed on the clip their animation shows
     for (path, e) in &ents {
         for (id, l) in &e.layers {
@@ -500,7 +504,9 @@ fn plan_once(kept: &Images, entities: &[(String, Value)], painters: &HashMap<Str
             let anims = e.anims_of(id);
             let label = format!("{path} {} {}", anims.first().map(String::as_str).unwrap_or(""), l["name"].as_str().unwrap_or(id));
             let mut added = 0;
-            let line = e.timeline(id);
+            let (line, alpha) = e.timeline(id);
+            let faded = line.iter().zip(&alpha).filter(|(n, a)| n.is_some() && (1.0 - **a).abs() >= SAME).count();
+            if faded > 0 { plan.not_written.push(format!("{label}: the opacity of {faded} picture frame(s)")); }
             for (i, n) in line.iter().enumerate() {
                 let Some(n) = n else { continue };
                 let by = format!("{label} frame {}", i + 1);
@@ -718,7 +724,7 @@ pub fn pictures_edited_in(kept: &Images, entities: &[(String, Value)]) -> std::c
         let e = Ent::of(json);
         for (id, l) in &e.layers {
             if l["type"] != "IMAGE" { continue }
-            let line = e.timeline(id);
+            let (line, _) = e.timeline(id);
             let before = was.get(&(path.as_str(), *id));
             for (i, now) in line.into_iter().enumerate() {
                 let Some(now) = now else { continue };
@@ -757,7 +763,7 @@ mod tests {
         let src = |frame| Some(Src { clip: 5, frame, depth: 3, shape: 7, matrix: [2.0, 0.0, 0.0, 2.0, 10.0, 20.0], fill: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0] });
         let at = |m: &Affine| -> Pose { [m[4] * 1.1 + 1.0, m[5] * 1.1, m[0] * 1.1, m[3] * 1.1, 0.0] };
         let was = at(&[2.0, 0.0, 0.0, 2.0, 10.0, 20.0]);
-        let kept = Images { layers: vec![Kept { entity: "e".into(), anims: vec!["stand".into()], step: 1, sits: None,
+        let kept = Images { layers: vec![Kept { entity: "e".into(), anims: vec!["stand".into()], step: 1, sits: None, alpha: vec![],
             read: LayerRead { layer: "L".into(), frames: vec![src(0), src(1), src(2)], ..Default::default() },
             was: vec![Some(("a".into(), was)); 3] }], painters: BTreeMap::new() };
         let moved = at(&[2.0, 0.0, 0.0, 2.0, 30.0, 20.0]);
@@ -772,12 +778,48 @@ mod tests {
         assert!(p.not_written.is_empty(), "{:?}", p.not_written);
     }
 
+    /// layer L showing picture `a` where it was imported, on each of `n` frames of clip 5
+    fn still(n: u16) -> Images {
+        let src = |frame| Some(Src { clip: 5, frame, depth: 3, shape: 7, matrix: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0], fill: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0] });
+        Images { layers: vec![Kept { entity: "e".into(), anims: vec!["stand".into()], step: 1, sits: None, alpha: vec![1.0; n as usize],
+            read: LayerRead { layer: "L".into(), frames: (0..n).map(src).collect(), ..Default::default() }, was: vec![Some(("a".into(), [0.0, 0.0, 1.0, 1.0, 0.0])); n as usize] }], painters: BTreeMap::new() }
+    }
+
+    #[test]
+    fn an_eased_tween_is_written_where_the_editor_shows_it_on_each_frame() {
+        let mut e = entity(&[Some(("a", [0.0, 0.0, 1.0, 1.0, 0.0])), Some(("a", [8.0, 0.0, 1.0, 1.0, 0.0]))]);
+        e["keyframes"][0]["length"] = json!(4);
+        e["keyframes"][0]["tweened"] = json!(true);
+        e["keyframes"][0]["tweenType"] = json!("EASE_IN_QUAD");
+        let xs = |e: &Value| -> Vec<(u16, f64)> {
+            plan(&still(5), &[("e".into(), e.clone())], &HashMap::new()).unwrap().changes.iter().map(|c| match c { Change::Move { frame, matrix, .. } => (*frame, matrix[4]), c => panic!("{c:?}") }).collect()
+        };
+        assert_eq!(xs(&e), vec![(1, 0.5), (2, 2.0), (3, 4.5), (4, 8.0)]);
+        e["keyframes"][0]["pluginMetadata"] = json!({ META: { "tweenStep": 2 } });
+        assert_eq!(xs(&e), vec![(2, 2.0), (3, 2.0), (4, 8.0)]);
+    }
+
+    #[test]
+    fn an_opacity_and_an_animation_cut_short_or_taken_out_are_said_not_written() {
+        let at = |a: f64, n: usize| { let mut e = entity(&vec![Some(("a", [0.0, 0.0, 1.0, 1.0, 0.0])); n]); e["symbols"][0]["alpha"] = json!(a); e };
+        let run = |e: Value| plan(&still(4), &[("e".into(), e)], &HashMap::new()).unwrap();
+        assert!(run(at(1.0, 4)).not_written.is_empty());
+        let p = run(at(0.3, 4));
+        assert_eq!((p.changes.len(), p.not_written), (0, vec!["e stand: the opacity of 1 picture frame(s)".to_string()]));
+        let p = run(at(1.0, 2));
+        assert!(p.changes.is_empty() && p.not_written.len() == 1 && p.not_written[0].contains("now 2 frame(s)"), "{p:?}");
+        let mut e = at(1.0, 4);
+        e["animations"] = json!([]);
+        let p = run(e);
+        assert!(p.changes.is_empty() && p.not_written.len() == 1 && p.not_written[0].contains("taken out"), "{p:?}");
+    }
+
     #[test]
     fn a_layer_made_a_mask_masks_the_layers_drawn_through_it_and_no_other() {
         // three layers of one clip frame: depths 2, 4 and 6
         let src = |depth, clips| Some(Stack { clip: 5, frame: 0, depth, clips });
         let was: Pose = [0.0, 0.0, 1.0, 1.0, 0.0];
-        let kept = |clips: Option<u16>| Images { layers: ["A", "B", "C"].iter().zip([2u16, 4, 6]).map(|(l, d)| Kept { entity: "e".into(), anims: vec!["stand".into()], step: 1, sits: Some(d as usize),
+        let kept = |clips: Option<u16>| Images { layers: ["A", "B", "C"].iter().zip([2u16, 4, 6]).map(|(l, d)| Kept { entity: "e".into(), anims: vec!["stand".into()], step: 1, sits: Some(d as usize), alpha: vec![],
             read: LayerRead { layer: l.to_string(), stack: vec![src(d, if d == 2 { clips } else { None })], ..Default::default() }, was: vec![Some(("a".into(), was))] }).collect(), painters: BTreeMap::new() };
         let entity = |roles: [Value; 3]| {
             let mut e = json!({ "animations": [{ "name": "stand", "layers": ["A", "B", "C"] }], "layers": [], "keyframes": [], "symbols": [] });
@@ -817,7 +859,7 @@ mod tests {
     fn a_mask_inside_a_clip_the_animation_places_is_written_into_that_clip() {
         // three layers of clip 9, which the animation's clip 5 places at depth 3: its depths 1, 2 and 3
         let was: Pose = [0.0, 0.0, 1.0, 1.0, 0.0];
-        let kept = |clips: Option<u16>| Images { layers: ["A", "B", "C"].iter().zip([1u16, 2, 3]).map(|(l, d)| Kept { entity: "e".into(), anims: vec!["stand".into()], step: 1, sits: Some(d as usize),
+        let kept = |clips: Option<u16>| Images { layers: ["A", "B", "C"].iter().zip([1u16, 2, 3]).map(|(l, d)| Kept { entity: "e".into(), anims: vec!["stand".into()], step: 1, sits: Some(d as usize), alpha: vec![],
             read: LayerRead { layer: l.to_string(), stack: vec![Some(Stack { clip: 5, frame: 0, depth: 3, clips: None })],
                 nest: vec![Some(Stack { clip: 9, frame: 0, depth: d, clips: if d == 1 { clips } else { None } })], ..Default::default() }, was: vec![Some(("a".into(), was))] }).collect(), painters: BTreeMap::new() };
         let entity = |roles: [Value; 3]| {
@@ -846,7 +888,7 @@ mod tests {
         // clip 9's depth 2 places shape 7 at x 4; clip 5 places clip 9 at x 10, so the editor drew it at 14
         let plain = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
         let src = Some(Src { clip: 9, frame: 0, depth: 2, shape: 7, matrix: [1.0, 0.0, 0.0, 1.0, 4.0, 0.0], fill: plain });
-        let kept = Images { layers: vec![Kept { entity: "e".into(), anims: vec!["stand".into()], step: 1, sits: None,
+        let kept = Images { layers: vec![Kept { entity: "e".into(), anims: vec!["stand".into()], step: 1, sits: None, alpha: vec![],
             read: LayerRead { layer: "L".into(), frames: vec![src], stack: vec![Some(Stack { clip: 5, frame: 0, depth: 3, clips: None })],
                 nest: vec![Some(Stack { clip: 9, frame: 0, depth: 2, clips: None })], ..Default::default() },
             was: vec![Some(("a".into(), [14.0, 0.0, 1.0, 1.0, 0.0]))] }], painters: BTreeMap::new() };
@@ -865,9 +907,9 @@ mod tests {
         let pose: Pose = [0.0, 0.0, 1.0, 1.0, 0.0];
         // (the picture's pixels are the clip's: drawn where it was imported, by `pose`)
         let kept = Images { layers: vec![
-            Kept { entity: "e".into(), anims: vec!["stand".into()], step: 1, sits: None, was: vec![Some(("m".into(), pose))],
+            Kept { entity: "e".into(), anims: vec!["stand".into()], step: 1, sits: None, alpha: vec![], was: vec![Some(("m".into(), pose))],
                 read: LayerRead { layer: "M".into(), frames: vec![None], merged: vec![0], pieces: BTreeMap::from([(0, (plain, vec![piece(3, 5.0), piece(4, 9.0)]))]), ..Default::default() } },
-            Kept { entity: "e".into(), anims: vec!["stand".into()], step: 1, sits: None, was: vec![Some(("p".into(), pose))],
+            Kept { entity: "e".into(), anims: vec!["stand".into()], step: 1, sits: None, alpha: vec![], was: vec![Some(("p".into(), pose))],
                 read: LayerRead { layer: "P".into(), frames: vec![Some(piece(2, 0.0))], ..Default::default() } },
         ], painters: BTreeMap::new() };
         let e = |mx: f64| json!({ "animations": [{ "name": "stand", "layers": ["P", "M"] }],
@@ -895,7 +937,7 @@ mod tests {
         // pixels go to the shape's space through the skew undone
         let skew = [1.0, 0.0, 0.5, 1.0, 0.0, 0.0];
         let fill = then(&inverse(&skew).unwrap(), &[1.0, 0.0, 0.0, 1.0, 3.0, 4.0]);
-        let kept = Images { layers: vec![Kept { entity: "e".into(), anims: vec!["stand".into()], step: 1, sits: None,
+        let kept = Images { layers: vec![Kept { entity: "e".into(), anims: vec!["stand".into()], step: 1, sits: None, alpha: vec![],
             read: LayerRead { layer: "L".into(), frames: vec![Some(Src { clip: 5, frame: 0, depth: 3, shape: 7, matrix: skew, fill })], ..Default::default() },
             was: vec![Some(("a".into(), [3.0, 4.0, 1.0, 1.0, 0.0]))] }], painters: BTreeMap::new() };
         assert!(plan(&kept, &[("e".into(), entity(&[Some(("a", [3.0, 4.0, 1.0, 1.0, 0.0]))]))], &HashMap::new()).unwrap().changes.is_empty());
@@ -911,7 +953,7 @@ mod tests {
         let plain = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
         let piece = |clip, depth| Src { clip, frame: 0, depth, shape: 7, matrix: plain, fill: plain };
         let pose: Pose = [0.0, 0.0, 1.0, 1.0, 0.0];
-        let kept = Images { layers: vec![Kept { entity: "e".into(), anims: vec!["stand".into()], step: 1, sits: None, was: vec![Some(("m".into(), pose))],
+        let kept = Images { layers: vec![Kept { entity: "e".into(), anims: vec!["stand".into()], step: 1, sits: None, alpha: vec![], was: vec![Some(("m".into(), pose))],
             read: LayerRead { layer: "L".into(), frames: vec![None], merged: vec![0], pieces: BTreeMap::from([(0, (plain, vec![piece(5, 3), piece(9, 1)]))]),
                 piece_at: BTreeMap::from([(0, vec![plain, [2.0, 0.0, 0.0, 2.0, 0.0, 0.0]])]), ..Default::default() } }], painters: BTreeMap::new() };
         let p = plan(&kept, &[("e".into(), entity(&[Some(("m", [10.0, 0.0, 1.0, 1.0, 0.0]))]))], &HashMap::new()).unwrap();
@@ -926,7 +968,7 @@ mod tests {
         // shown on layers of its own: A1 B1 C1 and A2 B2 C2 (clip 9's depths 1, 2 and 3)
         let was: Pose = [0.0, 0.0, 1.0, 1.0, 0.0];
         let names = ["A1", "B1", "C1", "A2", "B2", "C2"];
-        let kept = Images { layers: names.iter().enumerate().map(|(i, l)| { let d = (i % 3) as u16 + 1; Kept { entity: "e".into(), anims: vec!["stand".into()], step: 1, sits: Some(i),
+        let kept = Images { layers: names.iter().enumerate().map(|(i, l)| { let d = (i % 3) as u16 + 1; Kept { entity: "e".into(), anims: vec!["stand".into()], step: 1, sits: Some(i), alpha: vec![],
             read: LayerRead { layer: l.to_string(), stack: vec![Some(Stack { clip: 5, frame: 0, depth: if i < 3 { 3 } else { 8 }, clips: None })],
                 nest: vec![Some(Stack { clip: 9, frame: 0, depth: d, clips: (d == 1).then_some(2) })], ..Default::default() }, was: vec![Some(("a".into(), was))] } }).collect(), painters: BTreeMap::new() };
         let entity = |roles: [Value; 6]| {
@@ -953,7 +995,7 @@ mod tests {
         // placing clip 9 at depth 3), layer A through clip 6 (the air move, at depth 1)
         let plain = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
         let src = Some(Src { clip: 9, frame: 0, depth: 2, shape: 7, matrix: [1.0, 0.0, 0.0, 1.0, 4.0, 0.0], fill: plain });
-        let layer = |l: &str, anim: &str, at: (u16, u16)| Kept { entity: "e".into(), anims: vec![anim.into()], step: 1, sits: None,
+        let layer = |l: &str, anim: &str, at: (u16, u16)| Kept { entity: "e".into(), anims: vec![anim.into()], step: 1, sits: None, alpha: vec![],
             read: LayerRead { layer: l.into(), frames: vec![src], stack: vec![Some(Stack { clip: at.0, frame: 0, depth: at.1, clips: None })],
                 nest: vec![Some(Stack { clip: 9, frame: 0, depth: 2, clips: None })], via: vec![Some(Stack { clip: at.0, frame: 0, depth: at.1, clips: None })], ..Default::default() },
             was: vec![Some(("a".into(), [4.0, 0.0, 1.0, 1.0, 0.0]))] };
@@ -990,7 +1032,7 @@ mod tests {
         // clip 5 shows its depth 3 on frame 0 and its tags end there; frame 1 holds it
         let at = |frame| Some(Src { clip: 5, frame, depth: 3, shape: 7, matrix: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0], fill: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0] });
         let was: Pose = [0.0, 0.0, 1.0, 1.0, 0.0];
-        let kept = Images { layers: vec![Kept { entity: "e".into(), anims: vec!["stand".into()], step: 1, sits: None,
+        let kept = Images { layers: vec![Kept { entity: "e".into(), anims: vec!["stand".into()], step: 1, sits: None, alpha: vec![],
             read: LayerRead { layer: "L".into(), frames: vec![at(0), at(1)], held: vec![1], ..Default::default() }, was: vec![Some(("a".into(), was)), Some(("a".into(), was))] }], painters: BTreeMap::new() };
         let p = plan(&kept, &[("e".into(), entity(&[Some(("a", was)), Some(("a", [6.0, 0.0, 1.0, 1.0, 0.0]))]))], &HashMap::new()).unwrap();
         assert!(p.not_written.is_empty(), "{:?}", p.not_written);
@@ -1002,7 +1044,7 @@ mod tests {
         // one clip frame shown over two engine frames
         let src = Some(Src { clip: 5, frame: 0, depth: 3, shape: 7, matrix: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0], fill: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0] });
         let was: Pose = [0.0, 0.0, 1.0, 1.0, 0.0];
-        let kept = Images { layers: vec![Kept { entity: "e".into(), anims: vec!["stand".into()], step: 2, sits: None,
+        let kept = Images { layers: vec![Kept { entity: "e".into(), anims: vec!["stand".into()], step: 2, sits: None, alpha: vec![],
             read: LayerRead { layer: "L".into(), frames: vec![src], ..Default::default() }, was: vec![Some(("a".into(), was)), Some(("a".into(), was))] }], painters: BTreeMap::new() };
         let moved = |x: f64| -> Pose { [x, 0.0, 1.0, 1.0, 0.0] };
         let p = plan(&kept, &[("e".into(), entity(&[Some(("a", was)), Some(("a", moved(6.0)))]))], &HashMap::new()).unwrap();
@@ -1032,7 +1074,7 @@ mod tests {
     fn frames_of_one_clip_frame_take_the_edit_and_two_edits_set_differently_are_said_not_written() {
         let src = Some(Src { clip: 5, frame: 0, depth: 3, shape: 7, matrix: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0], fill: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0] });
         let was: Pose = [0.0, 0.0, 1.0, 1.0, 0.0];
-        let kept = Images { layers: vec![Kept { entity: "e".into(), anims: vec!["stand".into()], step: 1, sits: None,
+        let kept = Images { layers: vec![Kept { entity: "e".into(), anims: vec!["stand".into()], step: 1, sits: None, alpha: vec![],
             read: LayerRead { layer: "L".into(), frames: vec![src, src, src], ..Default::default() }, was: vec![Some(("a".into(), was)); 3] }], painters: BTreeMap::new() };
         // one frame moved, the others as imported: the move is written, wherever the clip frame shows
         let moved = |x: f64| [x, 0.0, 1.0, 1.0, 0.0];

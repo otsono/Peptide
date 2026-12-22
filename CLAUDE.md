@@ -88,7 +88,7 @@ their packages itself. see [`README.md`](README.md) for the pitch.
   without emitting, minutes not hours) when you need to know how widespread something is.
 - **build only what the project's own format can publish.** the formats differ: Fraymakers
   files have no nested clips and no blend modes, an SSF2 package (swf) has both. a project is kept
-  in one of them (`peptide.json`'s `native`). `src/publish_features.jsonc` is the list of
+  in one of them (`native` in the project's notes). `src/publish_features.jsonc` is the list of
   differences: add the row before building a feature the formats differ on, gate the editor on
   `edCan` and the library on `native_project::require`.
 - **ONE command vocabulary, TWO engines.** a host-facing feature must behave the same on

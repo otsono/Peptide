@@ -47,7 +47,7 @@
     const el=$("screen-"+name); if(el) el.classList.add("active");
     $("app-acts").style.display = (name==="trail") ? "" : "none";       // (Save and Export are the editor's, kept at the top right of the app)
     if(name==="trail") setTimeout(()=>{ dkLay(); dkTold(); }, 0);      // (its panels size themselves once the screen shows; the app's View menu lists them)
-    else ipcSend("@@trail:panels:[]");
+    else{ ipcSend("@@trail:panels:[]"); setTimeout(appMenuTell, 0); }
     appTitle(); if(name==="home"){ homeDraw(); homeAsk(); } if(name==="trail"){ trailEmptyDraw(); if(!TRAIL.data&&!HOME.data) homeAsk(); } if(typeof gameViewSync==="function") setTimeout(gameViewSync, 0);
     // header chrome: the live pill + gear only make sense on certain screens
     $("pill").style.display = (name==="console") ? "" : "none";
@@ -287,7 +287,7 @@
       return items;
     }
     const prow=t.closest(".pal-row"), ppair=t.closest(".pal-pair");
-    if(prow){ const id=prow.dataset.map, p=(d.palettes||[]).find(x=>x.path===PAL.path), now2=p&&palNow(p), i=now2?now2.maps.findIndex(m=>m.id===id):-1; if(i>=0) return [{ title:now2.maps[i].name||"costume" }, { label:"Edit", act:()=>palEdit(id) }, { label:"Duplicate", act:()=>palMapAdd(id) },
+    if(prow){ const id=prow.dataset.map, p=(d.palettes||[]).find(x=>x.path===PAL.path), now2=p&&palNow(p), i=now2?now2.maps.findIndex(m=>m.id===id):-1; if(i>=0) return [{ title:now2.maps[i].name||"costume" }, { label:"Edit", off:palSettings(now2)&&!now2.maps[i].adjust, act:()=>palEdit(id) }, { label:"Duplicate", act:()=>palMapAdd(id) },
       { label:"Move Up", off:i<1, act:()=>palMove("map", id, -1) }, { label:"Move Down", off:i>=now2.maps.length-1, act:()=>palMove("map", id, 1) }, { sep:1 }, { label:"Delete", danger:true, off:palMapKept(now2, id), act:()=>palMapDelete(id) }]; }
     if(ppair){ const id=ppair.dataset.color, p=(d.palettes||[]).find(x=>x.path===PAL.path), now2=p&&palNow(p), i=now2?now2.colors.findIndex(c=>c[0]===id):-1; if(i>=0) return [{ title:now2.colors[i][2]||"Color" },
       { label:"Move Earlier", off:i<1||PAL.sorted!==false, act:()=>palMove("color", id, -1) }, { label:"Move Later", off:i>=now2.colors.length-1||PAL.sorted!==false, act:()=>palMove("color", id, 1) }, { label:"Save This Order", act:()=>palSortFile() }, { sep:1 }, { label:"Delete", danger:true, act:()=>palColorDelete(id) }]; }
@@ -318,7 +318,7 @@
   // and boxes from the entity. Nothing here knows a mode or a box type by name: what the
   // files did not state is shown as unread. Each tile is one frame: its pose, the boxes on
   // it, the boxes of the frames before (fading) and the path of their middles.
-  const TRAIL = { data:null, entry:0, grid:true, run:true, zoom:0, imgs:{}, back:6, sims:{}, vx:0, vy:0, edits:{}, code:"", saving:null, range:null,
+  const TRAIL = { data:null, entry:0, grid:true, run:true, zoom:0, imgs:{}, back:6, sims:{}, vx:0, vy:0, edits:{}, stamps:{}, code:"", saving:null, range:null,
     tree:{ "library":true, "library/entities":true }, entityOpen:null, home:null, docs:{}, fileSel:null,
     frame:1, playing:false, loop:true, onionRange:2, rate:60, fps:60, boxes:true, tiles:false, most:1, hidden:{}, anim:null, also:[], find:"", bounds:null, wide:null };
   // the pictures' own colours, from the page's: the ground a tile is on, its labels, quieter labels, a heading
@@ -335,65 +335,91 @@
   // what went wrong is said where it cannot be missed, as well as in the bar
   function trailFail(t){ trailStatus(t); toast(t, "err"); }
   function trailEsc(t){ return String(t==null?"":t).replace(/[&<>]/g, c=>({"&":"&amp;","<":"&lt;",">":"&gt;"}[c])); }
-  window.onTrailViewError = function(msg){ TRAIL.kitWait=null;
-    // (a file the save would write was changed by something else since it was read: reading it again keeps these edits
-    // over what it now holds, and Overwrite writes them over it as they are)
-    const changed="changed on disk: ";
-    if(String(msg).indexOf(changed)===0&&TRAIL.saving){ const files=String(msg).slice(changed.length), then=TRAIL.afterSave, fail=TRAIL.afterSaveFail, exp=TRAIL.liveAfter; TRAIL.saving=null;
+  // what a save or an export came to, said
+  function trailSaid(how){ if(how.exportError) trailFail((how.saved?"saved, but the export failed: ":"the export failed: ")+how.exportError); else toast(how.exported||"Saved", "ok"); }
+  // (`from`: the project it was asked for, and whether what failed was a save or an export)
+  window.onTrailViewError = function(msg, from){
+    const save=!!(from&&from.save), changed="changed on disk: ", exp=TRAIL.liveAfter;
+    if(save&&(!TRAIL.data||TRAIL.data.path!==from.project)){ toast("error: "+msg, "err"); return false; }
+    TRAIL.kitWait=null; TRAIL.newWait=false; TRAIL.clipThen=null; TRAIL.clipSel=null; if(!save){ trailFail("error: "+msg); return; }
+    TRAIL.saving=TRAIL.saveAgain=TRAIL.sent=null; TRAIL.liveAfter=false; if(TRAIL.missed){ TRAIL.missed=false; trailReload(); }
+    const then=TRAIL.afterSave, fail=TRAIL.afterSaveFail; TRAIL.afterSave=TRAIL.afterSaveFail=null;      // (a save that failed calls off what waited on it, a close included)
+    // (a file the save would write was changed by something else since it was read: reading it again keeps these edits, and
+    // the question comes back with the next save until they are written over it or dropped)
+    if(String(msg).indexOf(changed)===0&&!PEER.pane){
       trailStatus("");
-      appAsk("Files Changed on Disk", files+" changed since this project was opened.", [
+      appAsk("Files Changed on Disk", String(msg).slice(changed.length)+" changed since this project was opened.", [
         { label:"Cancel", quiet:true, cancel:true },
-        { label:"Reload", act:()=>{ TRAIL.afterSave=TRAIL.afterSaveFail=null; if(fail) fail(); trailReload(); } },
+        { label:"Reload", act:()=>{ if(fail) fail(); trailReload(); } },
         { label:"Overwrite", primary:true, act:()=>{ TRAIL.afterSave=then; TRAIL.afterSaveFail=fail; TRAIL.forceSave=true; trailSaveAll(exp); } }],
-        ()=>{ TRAIL.afterSave=TRAIL.afterSaveFail=null; if(fail) fail(); });
+        ()=>{ if(fail) fail(); });
       return; }
-    TRAIL.newWait=false; TRAIL.afterSave=null; { const f=TRAIL.afterSaveFail; TRAIL.afterSaveFail=null; if(f) f(); }      // (a save that failed calls off what waited on it, a close included)
-    TRAIL.saving=null; TRAIL.liveAfter=false; TRAIL.clipThen=null; TRAIL.clipSel=null; trailFail("error: "+msg); };
+    if(fail) fail(); if(!PEER.pane) trailFail("error: "+msg); };
   window.onTrailView = function(data, how){
-    TRAIL.readAt=Date.now();      // (a save asks whether a file it writes changed on disk after this)
-    const keep=how&&how.keep&&TRAIL.data&&TRAIL.data.path===data.path, n=(data.entries||[]).length;
-    const pending0=keep&&!how.saved?trailAddedNow():[];      // (trails added here, still unsaved, go back on the end of what was read)
-    const shapes0=keep&&!how.saved&&TRAIL.data?edShapesNow():{};
-    // (what was unsaved as a save went, so the history can be kept over the files as they now are)
-    const saved0=keep&&how&&how.saved&&TRAIL.data?{ edits:Object.assign({}, TRAIL.edits), ops:JSON.parse(JSON.stringify(ED.ops||{})), shapes:edShapesNow(), orig:Object.assign({}, ED.orig), tops:JSON.parse(JSON.stringify(ED.tops||{})), docs:Object.assign({}, TRAIL.docs||{}) }:null;
-    if(keep&&how.saved) Object.keys(TRAIL.edits).forEach(k=>{ if(k.indexOf("file:")===0&&TRAIL.docs[k.slice(5)]!==undefined) TRAIL.docs[k.slice(5)]=TRAIL.edits[k]; });      // (a file saved from here now reads as it was saved)
-    if(!keep||how.saved){ TRAIL.edits={}; ED.ops={}; ED.tops={}; } if(!keep){ ED.sel=null; ED.open={}; } ED.shapes={}; ED.orig={};
-    edReapply(data);
-    if(!keep||how.saved){ } else Object.keys(TRAIL.edits).forEach(k=>{ if(k.indexOf("entry:")===0&&+k.slice(6)>=n) delete TRAIL.edits[k]; });
-    if(!keep){ TRAIL.code=""; ghAsk("opened", null, data.path); } TRAIL.saving=null;
+    how=how||{}; const open=TRAIL.data, answer=how.saved||how.exported||how.exportError;
+    // (an answer for a project no longer open is said, and changes nothing here)
+    if(how.keep&&open&&open.path!==data.path){ if(how.saved&&!PEER.pane) recClear(data.path); if(answer) trailSaid(how); return false; }
+    const keep=how.keep&&!!open;
+    if(keep&&TRAIL.saving&&!answer){ TRAIL.missed=true; return false; }      // (a save is on its way back with the project read again)
+    // (what was changed here while the other project was being read is asked about too)
+    if(!keep&&open&&!PEER.pane&&appDirty()){ appGuard(()=>onTrailView(data, how), ()=>trailGoRead(true)); return false; }
+    if(keep) trailCodeFlush(); else { TRAIL.boxWas=$("trail-code-text").value; PEER.typed=null; }
+    // what the save was sent with is what the files hold now; whatever is different here since is still unsaved, over that
+    const sent=how.saved&&keep?(how.sent=how.sent||TRAIL.sent||{ edits:{}, ops:{}, shapes:{}, orig:{}, tops:{}, disk:{}, pals:{}, entries:[], paths:[] }):null;
+    const trails=keep?entriesOver(open.entries.concat(sent?sent.entries.slice(open.entries.length):[]), sent?sent.edits:{}, TRAIL.edits, data.entries):{ edits:{}, add:[] };
+    const now={ edits:{}, ops:ED.ops, shapes:keep?edShapesNow():{}, tops:ED.tops }; if(keep) Object.keys(TRAIL.edits).forEach(k=>{ if(k.indexOf("entry:")!==0) now.edits[k]=TRAIL.edits[k]; });
+    const live=!keep?{ edits:{}, ops:{}, shapes:{}, tops:{} }:sent?stepOver(now, sent):now, gone=[];
+    // (an animation with changed layers that the read left out is kept as it was read before; one the project no longer has goes, and is said)
+    Object.keys(live.shapes).forEach(k=>{ const name=live.shapes[k].move, m=open.moves[name]; if(data.moves[name]||!m) return;
+      const e=(data.entities||[]).find(x=>x.file===m.entity); if(!e||(e.animations||[]).indexOf(m.name)<0){ gone.push(m.name); return; }
+      data.moves[name]=Object.assign(m, { layers:JSON.parse(sent&&sent.shapes[k]?sent.shapes[k].layers:ED.orig[k]) }); });
+    TRAIL.edits=Object.assign(live.edits, trails.edits); ED.ops=live.ops; ED.tops=live.tops||{}; ED.shapes={}; ED.orig={}; if(!keep){ ED.sel=null; ED.open={}; }
+    edReapply(data, sent&&sent.ops, live.shapes);
+    if(!keep){ TRAIL.code=""; TRAIL.saveAgain=TRAIL.afterSave=TRAIL.afterSaveFail=null; TRAIL.missed=false; ghAsk("opened", null, data.path); } if(!keep||answer){ TRAIL.saving=TRAIL.sent=null; TRAIL.missed=false; }
     TRAIL.liveGame=data.native==="ssf2"?"ssf2":"fm";      // (Live plays the game the project is native to)
     // (and the editor plays at the project's own rate: an SSF2 project's is its package's)
     { const fps=+data.fps||60; if(TRAIL.fps!==fps){ TRAIL.fps=TRAIL.rate=fps; const r=$("trail-rate"); if(r) r.textContent=TRAIL.rate+" fps"; } }
     { const k=$("ed-kind"); if(k){ k.textContent=data.native==="ssf2"?"SSF2":"Fraymakers"; k.className="ed-kind "+TRAIL.liveGame; } }
-    TRAIL.home=trailHomeOf(data); recentAdd(data.path); tintFrom(data.path); setTimeout(()=>{ homeDraw(); trailEmptyDraw(); appTitle(); dropWantNow(); }, 0); if(!keep){ TRAIL.entityOpen=null; TRAIL.fileSel=null; TRAIL.docs={}; ED.statAsked={}; } if(data.projectFile&&data.projectText!=null) TRAIL.docs[data.projectFile]=data.projectText; if(data.manifestText!=null) TRAIL.docs["library/manifest.json"]=data.manifestText; TRAIL.docs["peptide.json"]=data.peptideText!=null?data.peptideText:"{}";
+    TRAIL.home=trailHomeOf(data); recentAdd(data.path); tintFrom(data.path); setTimeout(()=>{ homeDraw(); trailEmptyDraw(); appTitle(); dropWantNow(); }, 0); if(!keep){ TRAIL.entityOpen=null; TRAIL.fileSel=null; TRAIL.docs={}; TRAIL.stamps={}; ED.statAsked={}; }
+    // (a file saved from here now reads as it was saved. one the save changed in other ways, a trail in its list, is read
+    // again, and a text edited since over what it held before keeps its old stamp: the save of that asks)
+    if(sent) sent.paths.forEach(p=>{ const whole=sent.edits["file:"+p], old=TRAIL.docs[p]!==undefined&&(whole===undefined||(p===data.script&&Object.keys(sent.edits).some(k=>k.indexOf("entry:")===0)));
+      if(old&&(TRAIL.edits["file:"+p]!==undefined||!editsHeld()[p])) return;
+      TRAIL.stamps[p]=(data.stamps||{})[p]; if(old){ ED.statAsked[p]=true; if(!PEER.pane) ipcSend("@@trail:file:"+JSON.stringify({ project:data.path, path:p })); } else if(TRAIL.docs[p]!==undefined) TRAIL.docs[p]=docsOwn(data)[p]!=null?docsOwn(data)[p]:whole; });
+    // (the files something else changed since the project was last read here)
+    const was=keep?open.stamps||{}:{}, moved=Object.keys(Object.assign({}, was, data.stamps)).filter(p=>was[p]!==(data.stamps||{})[p]&&!(sent&&sent.paths.indexOf(p)>=0));
     if(keep) TRAIL.also.forEach(a=>{ const p=a.split("::"); if(p.length===2&&p[0]===TRAIL.home&&!data.moves[p[1]]&&data.moves[a]) data.moves[p[1]]=data.moves[a]; });
     // (an animation the read left out, asked for before that animation was opened, stays open and is read again; one the project no longer has is closed)
     if(!keep){ TRAIL.anim=null; TRAIL.also=[]; TRAIL.seq=[]; TRAIL.frame=1; } else if(TRAIL.anim&&!data.moves[TRAIL.anim]){ const p=TRAIL.anim.split("::"), stem=p.length>1?p[0]:TRAIL.home, name=p.length>1?p.slice(1).join("::"):TRAIL.anim, ent=(data.entities||[]).find(e=>e.file===stem);
       if(ent&&(ent.animations||[]).indexOf(name)>=0) animAsk(data, stem, name); else TRAIL.anim=null; }
-    TRAIL.data=data; TRAIL.imgs={}; TRAIL.sims={}; TRAIL.js={}; TRAIL.tints=null; edShapesTake(shapes0);
+    TRAIL.data=data; TRAIL.imgs={}; TRAIL.sims={}; TRAIL.js={}; TRAIL.tints=null; edShapesTake(live.shapes);
     trailSegs();
-    pending0.forEach(a=>{ if(data.moves[a.move]) trailPutAdded(a.text); });
+    trails.add.forEach(trailPutAdded); docsFresh();
     TRAIL.entry=keep?Math.min(TRAIL.entry, Math.max(data.entries.length-1,0)):0;
     picTake(data); const ids=Object.keys(data.images||{}); let pending=ids.length;
     trailStatus("loading…");
     trailFillPickers();
-    const done=()=>{ trailStatus(""); if(how&&how.saved) recClear(data.path);
-      if(how&&how.exported) toast(how.exported, "ok"); else if(how&&how.saved) toast("Saved", "ok");
+    if(!keep) PAL.asked=null; if(!dkState().hidden.palette) palDraw();
+    const done=()=>{ trailStatus(""); if(how.saved&&!PEER.pane){ if(appDirty()) recSave(); else recClear(data.path); }
+      if(answer) trailSaid(how); if(gone.length) trailFail("no longer in this project, so changes to it were dropped: "+gone.join(", "));
       // (a project just opened shows its entity's timeline, at the first animation)
       if(!keep){ const ent=(data.entities||[]).find(e=>e.file===TRAIL.home), first=ent&&(ent.animations||[])[0]; if(first){ overEnter(TRAIL.home, first)||edOpenAnim(TRAIL.home, first); trailFillPickers(); } }
       // (a project read again keeps its entity's timeline where it was, reading that animation again when the read left it out)
       else if(TRAIL.over) overSeek(TRAIL.over.at);
       trailCodeFill(); trailDraw();
-      if(!keep) histStart(); else if(how&&how.saved){ if(!histRebase(saved0)) histStart(); } else histMark();
+      if(!keep||(sent&&sent.force)||histOver(moved)) histStart(); else if(sent){ if(!histRebase(sent)) histStart(); } else histMark();
       if(!keep){ const now=trailNow(); if(!now||!now.name) edOpenLast(TRAIL.home); else { TRAIL.originWant=true; TRAIL.panX=TRAIL.panY=0; zoomSet("stage", 100); } }
       { const now=trailNow(); if(!now||!now.name||now.move) trailGoRead(false); }
       if(TRAIL.newWait&&!keep){ TRAIL.newWait=false; screenGo("trail"); }      // (the editor goes on screen once the animation it opens at is read too)
-      if(!keep) recAsk(data.path);
+      if(!keep){ if(!PEER.pane) recAsk(data.path); } else if(REC.want&&REC.want.path===data.path) recRestore(data.path);
       // (a project the game would not load says why as it opens; a list shown is brought up to date as the files change)
       if(!keep) TRAIL.issues=null; if((data.check||[]).some(p=>p.level==="error")||TRAIL.issues) projectValidate(true);
-      if(TRAIL.liveAfter){ TRAIL.liveAfter=false; trailLive(true, true); }      // (an export: if a game session is running, it plays this animation from the new package)
-      else if(how&&how.saved&&TRAIL.liveOn){ TRAIL.retuned=true; trailLiveGo(); }      // (saved while Live: the game reads the project again and plays the move as it now is)
-      if(how&&how.saved&&TRAIL.afterSave){ const then=TRAIL.afterSave; TRAIL.afterSave=TRAIL.afterSaveFail=null; then(); }
+      if(how.exportError) TRAIL.liveAfter=false; else if(how.exported&&TRAIL.liveAfter){ TRAIL.liveAfter=false; trailLive(true, true); }      // (an export: if a game session is running, it plays this animation from the new package)
+      if(how.saved&&!how.exported&&TRAIL.liveOn){ TRAIL.retuned=true; trailLiveGo(); }      // (saved while Live: the game reads the project again and plays the move as it now is)
+      // (a save asked for while that one ran, or one something waits on with more changed since: again, before what waits goes on)
+      if(answer&&!TRAIL.saving){ const again=TRAIL.saveAgain; TRAIL.saveAgain=null;
+        if(again||(TRAIL.afterSave&&appDirty())) trailSaveAll(again==="export");
+        else if(how.saved&&TRAIL.afterSave){ const then=TRAIL.afterSave; TRAIL.afterSave=TRAIL.afterSaveFail=null; then(); } }
       if(TRAIL.clipSel){ const p=TRAIL.clipSel; TRAIL.clipSel=null; if((data.clipFolders||{})[p]) clipSelect(p); } else if(ED.sel&&ED.sel.kind==="clip"){ if((data.clipFolders||{})[ED.sel.folder]) clipAsk(); else ED.sel=null; }
       if(TRAIL.clipThen){ const c=TRAIL.clipThen; TRAIL.clipThen=null; const list=(data.files||[]).filter(f=>f.kind==="picture"&&f.path.indexOf(c.path+"/")===0&&f.path.indexOf("/", c.path.length+1)<0).map(f=>f.path).sort((a, b)=>a.localeCompare(b, undefined, { numeric:true })); if(keep&&list.length) edPlaceAsk(list, c.frame, c.pt, c.layer); } };
     if(!pending) done();
@@ -1153,7 +1179,7 @@
     dkLay(); dkTold();
   }
   function dkPanelItems(){ return [{ title:"Panels" }].concat(Object.keys(DK.panes).map(id=>({ label:DK.panes[id], on:!dkState().hidden[id], act:()=>dkToggle(id) })), [{ label:"Reset Panels", act:()=>dkReset() }]); }
-  function dkTold(){ if(PEER.pane) return; const s=dkState(); ipcSend("@@trail:panels:"+JSON.stringify(Object.keys(DK.panes).map(id=>({ id:id, name:DK.panes[id], on:!s.hidden[id] })))); }   // (the app's own View menu shows the same ticks)
+  function dkTold(){ if(PEER.pane) return; const s=dkState(); ipcSend("@@trail:panels:"+JSON.stringify(Object.keys(DK.panes).map(id=>({ id:id, name:DK.panes[id], on:!s.hidden[id] })))); appMenuTell(); }   // (the app's own View menu shows the same ticks)
   window.dkMenu = function(id){ if(id==="undo"||id==="redo") histKey(id==="redo"); else if(id==="save"||id==="export") appAct(id); else if(id==="open") openAsk(); else if(id==="new") homeNew(); else if(id==="publish"){ if(TRAIL.data) appGuard(()=>runPack(TRAIL.data.path)); } else if(id==="reload"){ if(TRAIL.data) appGuard(trailReload); } else if(id==="project") projOpen(); else if(id==="setup") openSetupModal(); else if(id==="injections") openInjectionsModal(); else if(id==="reset") dkReset(); else if(DK.panes[id]){ showScreen("trail"); dkToggle(id); } };
   function dkReset(){ if(dkAway("dkReset", arguments)) return; DK.morph=true; DK.st=dkDefault(); dkLay(); trailCodeFill(); dkTold(); if(TRAIL.data) trailDraw(); }
   function dkTake(id){ const s=dkState(); DK.zones.forEach(z=>{ const i=s.zones[z].indexOf(id); if(i>=0){ s.last[id]={ zone:z, at:i }; s.zones[z].splice(i, 1); } }); }
@@ -1860,7 +1886,7 @@ void main(){
   function peerOwns(id){ return PEER.pane?PEER.pane===id:!PEER.win[id]; }     // (is that panel shown in THIS window)
   function peerState(){             // what the editor is on, as the other windows need it
     return { entry:TRAIL.entry, anim:TRAIL.anim||null, frame:TRAIL.frame, also:TRAIL.also||[], entityOpen:TRAIL.entityOpen||null, fileSel:TRAIL.fileSel||null, code:TRAIL.code, run:TRAIL.run, grid:TRAIL.grid,
-      most:TRAIL.most||0, hidden:TRAIL.hidden||{}, sel:ED.sel||null, open:ED.open||{}, tabs:TRAIL.tabs||null, edits:TRAIL.edits||{}, ops:ED.ops||{}, shapes:edShapesNow(), clip:ED.clip||null, rows:peerOwns("script")?(HX.rows||null):undefined, vx:TRAIL.vx||0, vy:TRAIL.vy||0 };
+      most:TRAIL.most||0, hidden:TRAIL.hidden||{}, sel:ED.sel||null, open:ED.open||{}, tabs:TRAIL.tabs||null, edits:TRAIL.edits||{}, ops:ED.ops||{}, shapes:edShapesNow(), tops:ED.tops||{}, typed:PEER.pane==="script"?codeTyped():undefined, clip:ED.clip||null, rows:peerOwns("script")?(HX.rows||null):undefined, vx:TRAIL.vx||0, vy:TRAIL.vy||0 };
   }
   function peerSoon(){ if(!peerAny()||window.__peerQuiet) return; clearTimeout(PEER.soon); PEER.soon=setTimeout(peerTell, 0); }
   function peerTell(all){          // say what changed since the last telling (all: everything, to a window just opened)
@@ -1870,11 +1896,12 @@ void main(){
   }
   function peerTake(st){            // what another window says the editor is on now
     const had={}; Object.keys(st).forEach(k=>{ PEER.last[k]=JSON.stringify(st[k]); had[k]=1; });
-    if(had.ops) edTake(st.ops); if(had.shapes) edShapesTake(st.shapes);
-    ["entry","anim","frame","also","entityOpen","fileSel","code","run","grid","most","hidden","open","tabs","edits","vx","vy"].forEach(k=>{ if(had[k]) TRAIL[k]=st[k]; });
-    if(had.open) ED.open=st.open; if(had.sel) ED.sel=st.sel; if(had.clip) ED.clip=st.clip; if(had.rows){ HX.rowsPeer=st.rows; if(!peerOwns("script")){ hxRowsDraw(st.rows); if(!PEER.pane) hxConsoleAuto(st.rows?st.rows.errs:0); } }
+    if(had.typed&&!PEER.pane){ PEER.typed=st.typed; if(Object.keys(st).length===1) return; }      // (typed in the Script window and not run: unsaved work like the rest)
+    if(had.ops) edTake(st.ops); if(had.shapes) edShapesTake(st.shapes); if(had.tops) ED.tops=st.tops; if(had.edits) editsTake(st.edits);
+    ["entry","anim","frame","also","entityOpen","fileSel","code","run","grid","most","hidden","open","tabs","vx","vy"].forEach(k=>{ if(had[k]) TRAIL[k]=st[k]; });
+    if(had.open) ED.open=st.open; if(had.sel) ED.sel=st.sel; if(had.clip) ED.clip=st.clip; if(had.rows){ HX.rowsPeer=st.rows; if(!peerOwns("script")){ hxRowsDraw(st.rows); if(!PEER.pane) hxConsoleAuto(st.rows&&st.rows.errs?String(st.rows.errs):""); } }
     if(!TRAIL.data) return;
-    if(had.edits||had.ops||had.shapes||had.run||had.entry||had.anim){ TRAIL.sims={}; TRAIL.js={}; } if(had.edits){ palRetint(); palDraw(); }
+    if(had.edits||had.ops||had.shapes||had.run||had.entry||had.anim){ TRAIL.sims={}; TRAIL.js={}; } if(had.edits||had.tops){ palRetint(); palDraw(); }
     if(had.entityOpen||had.fileSel||had.also||had.entry||had.anim){ trailTree(); trailLibrary(); }
     if(had.grid) trailSwitch("trail-grid", TRAIL.grid);
     const typing=document.activeElement===$("trail-code-text"); if((had.code||had.edits||had.entry)&&!typing) trailCodeFill();
@@ -1891,7 +1918,7 @@ void main(){
   window.onPeer = function(from, msg){
     if(!msg) return;
     if(msg.ipc&&!PEER.pane){ if(String(msg.ipc).indexOf("@@game:view:")!==0) ipcSend(msg.ipc); return; }                       // (a panel's window wants the app asked something)
-    if(msg.hello&&!PEER.pane){ PEER.out[from]=true;                           // (a panel's window is up: everything the editor holds goes to it)
+    if(msg.hello&&!PEER.pane){ PEER.out[from]=true; trailCodeFlush();                           // (a panel's window is up: everything the editor holds goes to it)
       if(TRAIL.data){ peerCall(from, "onTrailView", [TRAIL.data, null]); peerSend(from, { docs:TRAIL.docs||{}, home:1 }); peerTell(from); }
       if(HX.apiFm) peerCall(from, "onTrailApi", [HX.apiFm]); if(HX.apiAs3) peerCall(from, "onTrailAs3Api", [HX.apiAs3]); if(HX.game) peerCall(from, "onTrailErrors", [HX.game]); return; }
     if(msg.state&&msg.state.rows!==undefined) PEER.rowsFrom=from;
@@ -1905,10 +1932,10 @@ void main(){
   // the main window: what the app hands back goes on to the panels' windows as well
   function peerRelay(){
     Object.keys(window).filter(k=>/^onTrail/.test(k)&&typeof window[k]==="function").forEach(k=>{ const own=window[k];
-      window[k]=function(){ const r=own.apply(this, arguments); if(!PEER.pane&&Object.keys(PEER.out).length&&!window.__peerQuiet){ peerCall("all", k, Array.prototype.slice.call(arguments)); peerSoon(); } return r; }; });
+      window[k]=function(){ const r=own.apply(this, arguments); if(r!==false&&!PEER.pane&&Object.keys(PEER.out).length&&!window.__peerQuiet){ peerCall("all", k, Array.prototype.slice.call(arguments)); peerSoon(); } return r; }; });
   }
   window.onPaneSized = function(id, w, h){ const f=dkState().float[id]; if(f&&f.os){ f.w=Math.round(w); f.h=Math.round(h); dkKeep(); } };      // (its window resized: that is its size next time)
-  window.onPaneClosed = function(id){ delete PEER.out[id]; delete PEER.win[id]; const s=dkState(); if(s.float[id]) dkDock(id); };     // (its window was closed: the panel is back in the main one)
+  window.onPaneClosed = function(id){ delete PEER.out[id]; delete PEER.win[id]; const s=dkState(); if(s.float[id]) dkDock(id); if(id==="script") trailCodeFill(); };     // (its window was closed: the panel is back in the main one)
   // a panel's window dragged over a place it can dock lights that place up, and let rest there it snaps in. (the app is
   // told where the window is as it moves, not when it is let go of: a short stillness over the place is the letting go)
   window.onPaneMoved = function(id, x, y){

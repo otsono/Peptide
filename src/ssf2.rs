@@ -1293,22 +1293,34 @@ pub fn live_swap(package: &Path, costumes: Option<&Path>, fighters: &[String], p
     let swf = ssf2_swf_path(&app);
     let data = swf.parent().map(|p| p.join("data")).unwrap_or_default();
     let inv = ssf2_converter::ssf2_manifest::read(&swf, &data)?;
-    let table = costumes.and_then(|c| Some(format!(";{}={}", c.file_name()?.to_str()?, c.display()))).unwrap_or_default();
     let ours = ssf2_converter::ssf::decompress(&std::fs::read(package)?)?;
-    let stamp = format!("{}:{}:{}", env!("CARGO_PKG_VERSION"), package.display(), package.metadata().and_then(|m| m.modified()).ok().and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_millis()));
-    // (the package in the container the game's copy in `slot` comes in, written once a change)
-    let put = |slot: &str| -> Result<String> {
+    let stamp_of = |f: &Path| format!("{}:{}:{}", env!("CARGO_PKG_VERSION"), f.display(), f.metadata().and_then(|m| m.modified()).ok().and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_millis()));
+    // (a package in the container the game's copy in `slot` comes in, written once a change)
+    let put_in = |slot: &str, stamp: &str, ours: &[u8]| -> Result<String> {
         if slot.contains('/') || slot.contains("..") { bail!("the game names {slot} as a package's file"); }
         let out = dir.join("data").join(slot);
         let stamp_file = dir.join("data").join(format!("{slot}.from"));
-        if !out.exists() || std::fs::read_to_string(&stamp_file).ok().as_deref() != Some(stamp.as_str()) {
+        if !out.exists() || std::fs::read_to_string(&stamp_file).ok().as_deref() != Some(stamp) {
             let theirs = std::fs::read(data.join(slot)).with_context(|| format!("reading the game's {slot}"))?;
-            let packed = ssf2_converter::ssf::rewrap_dat(&theirs, &ours).ok_or_else(|| anyhow!("the game's {slot} is not in the container it reads"))?;
+            let packed = ssf2_converter::ssf::rewrap_dat(&theirs, ours).ok_or_else(|| anyhow!("the game's {slot} is not in the container it reads"))?;
             std::fs::create_dir_all(dir.join("data"))?;
             std::fs::write(&out, packed)?;
-            std::fs::write(&stamp_file, &stamp)?;
+            std::fs::write(&stamp_file, stamp)?;
         }
         Ok(format!("{slot}={}", out.display()))
+    };
+    let stamp = stamp_of(package);
+    let put = |slot: &str| put_in(slot, &stamp, &ours);
+    // the file the game reads one of its shared packages from, by the package's own file name
+    let read_from = |n: &str| [&inv.misc, &inv.extra, &inv.modes, &inv.menu, &inv.stage, &inv.music].into_iter()
+        .flat_map(|m| m.values()).find(|e| e.file.eq_ignore_ascii_case(n)).map(|e| e.file_pub.clone());
+    // (the costume table under the name the game has for it, whatever the copy it was made from is called)
+    let table = match costumes.and_then(|c| Some((c, c.file_name()?.to_str()?))) {
+        Some((c, name)) => match read_from(name) {
+            Some(slot) => format!(";{}", put_in(&slot, &stamp_of(c), &ssf2_converter::ssf::decompress(&std::fs::read(c)?)?)?),
+            None => format!(";{name}={}", c.display()),
+        },
+        None => String::new(),
     };
     if fighters.is_empty() && ssf2_converter::sound_extractor::music_track_in(&ours, "").is_some_and(|(_, music)| music) {
         let stage = inv.stage.get(play_on).ok_or_else(|| anyhow!("the game has no stage {play_on} to play the music on"))?;
@@ -1320,8 +1332,7 @@ pub fn live_swap(package: &Path, costumes: Option<&Path>, fighters: &[String], p
         return Ok((slots.iter().map(|s| put(s)).collect::<Result<Vec<_>>>()?.join(";"), None));
     }
     // (a package of no fighter, the game's shared data among them, goes in for the game's package of its own name)
-    let named = || package.file_name().and_then(|n| n.to_str()).and_then(|n| [&inv.misc, &inv.extra, &inv.modes, &inv.menu, &inv.stage, &inv.music].into_iter()
-        .flat_map(|m| m.values()).find(|e| e.file.eq_ignore_ascii_case(n)).map(|e| e.file_pub.clone()));
+    let named = || package.file_name().and_then(|n| n.to_str()).and_then(read_from);
     let Some(slot) = fighters.iter().find_map(|f| inv.character.get(f.as_str()).map(|e| e.file_pub.clone())).or_else(|| fighters.is_empty().then(named).flatten()) else {
         let (said, stage) = new_content(&ours, &swf, &data, dir)?;
         return Ok((format!("{said}{table}"), stage));
@@ -1383,24 +1394,21 @@ fn cmd_export(args: &[String]) -> Result<()> {
         if to != *table { std::fs::copy(table, &to)?; }
         eprintln!("costume table: {} (put it in place of the game's own)", to.display());
     }
-    println!("{} ({} value(s) changed, {} not written, {} in {} ms)", at.display(), built.written.changed.len(), built.written.not_written.len(),
+    println!("{} ({} value(s) changed, {} not written, {} in {} ms)", at.display(), built.written.changed.len(), built.not_written().len(),
         if built.made { "made" } else { "unchanged, kept" }, started.elapsed().as_millis());
     Ok(())
 }
 
 /// what a build of an SSF2 project changed and could not write, a line each
 fn said_of(built: &crate::native_project::Ssf2Package) {
-    for path in &built.written.not_written { eprintln!("not written (the package states no single value for it): {path}"); }
     for clip in &built.played { eprintln!("clip set to play as the project sets it: {clip}"); }
     for b in &built.boxes { eprintln!("box put back: {b}"); }
-    for b in &built.boxes_not { eprintln!("box not written: {b}"); }
     for c in &built.colours { eprintln!("colour put back: {c}"); }
-    for c in &built.colours_not { eprintln!("colour not written: {c}"); }
     for m in &built.media { eprintln!("put in: {m}"); }
-    for m in &built.media_not { eprintln!("not written: {m}"); }
     for l in &built.labels { eprintln!("label renamed: {l}"); }
     for change in &built.code { eprintln!("own code: {change}"); }
     for plugin in &built.plugins { eprintln!("plugin put in: {plugin}"); }
+    for n in built.not_written() { eprintln!("{n}"); }
 }
 
 /// `peptide export` for a project kept in SSF2's format: its package and, where its colours were

@@ -51,6 +51,10 @@ for name, code in scripts():
     bare = strip(code)
     if bare.count("{") != bare.count("}"):
         fails.append((name, f"braces {bare.count('{')} open vs {bare.count('}')} close"))
+    # a member asked of a bare number: other parsers take it, the engine drops the script
+    asked = re.search(r"(?<![\w.])\d+\.[A-Za-z_]\w*", bare)
+    if asked:
+        fails.append((name, f"a member of a number: {asked.group(0)}"))
     # A CLOSE THAT ARRIVES EARLY. Counting the file over says nothing about where the braces are:
     # DAT61 balanced exactly, and still would not parse, because a stray `}` ended a function
     # early and left the function's own `}` as a token nothing expected. Depth is what the parser

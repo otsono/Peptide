@@ -48,9 +48,12 @@ fn hex(s: &str) -> Option<u32> { u32::from_str_radix(s.trim_start_matches("0x").
 /// stands for when it is one of the portrait's own slots
 struct Slot { id: String, was: u32, now: u32, portrait: Option<u32> }
 
-/// each costume of a palettes file, by name, in order: the colour it makes each slot
-fn maps_of(p: &Value) -> Vec<(String, BTreeMap<String, u32>)> {
-    p["maps"].as_array().into_iter().flatten().filter_map(|m| Some((m["name"].as_str()?.to_string(),
+/// the id a costume of a palettes file is known by (its name, where it has none)
+fn id_of(map: &Value) -> &str { map["$id"].as_str().or(map["name"].as_str()).unwrap_or_default() }
+
+/// each costume of a palettes file, in order: its id, its name, and the colour it makes each slot
+fn maps_of(p: &Value) -> Vec<(String, String, BTreeMap<String, u32>)> {
+    p["maps"].as_array().into_iter().flatten().filter_map(|m| Some((id_of(m).to_string(), m["name"].as_str()?.to_string(),
         m["colors"].as_array().into_iter().flatten().filter_map(|c| Some((c["paletteColorId"].as_str()?.to_string(), hex(c["targetColor"].as_str()?)?))).collect()))).collect()
 }
 
@@ -62,6 +65,26 @@ fn places(s: &Slot, n: &CostumeNumbers) -> Vec<(usize, usize)> {
         // (an in-match colour the portrait swaps the same way is one slot for both)
         None => [(COLORS, REPLACEMENTS), (PA_COLORS, PA_REPLACEMENTS)].iter().filter_map(|(c, r)| at(*c, s.was).map(|k| (*r, k))).collect(),
     }
+}
+
+/// what of the costumes the table has no place for, whichever way it states them: their names, and an
+/// order other than its own with new ones at the end
+fn names_and_order(was: &Value, now: &Value, written: &mut Written) {
+    let list = |p: &Value| -> Vec<(String, String)> { p["maps"].as_array().into_iter().flatten().map(|m| (id_of(m).to_string(), m["name"].as_str().unwrap_or("costume").to_string())).collect() };
+    let (was, now) = (list(was), list(now));
+    for (id, name) in &now {
+        if let Some((_, old)) = was.iter().find(|w| &w.0 == id && &w.1 != name) { written.not_written.push(format!("costume {old}: renamed {name}, and the game keeps no names for costumes")); }
+    }
+    let kept = was.iter().filter(|w| now.iter().any(|n| n.0 == w.0));
+    let new = now.iter().filter(|n| !was.iter().any(|w| w.0 == n.0));
+    if !kept.chain(new).map(|c| &c.0).eq(now.iter().map(|c| &c.0)) { written.not_written.push("the costumes' order: the game's list keeps its own, with new costumes at its end".into()); }
+}
+
+/// whether a fighter goes without a costume the project took out: its default and its teams' stay
+fn may_go(n: &CostumeNumbers, written: &mut Written) -> bool {
+    let stays = n.costume.team || n.costume.name == "Default";
+    if stays { written.not_written.push(format!("costume {}: taken out, but it stays: a fighter needs its default and its teams' costumes", n.costume.name)); }
+    !stays
 }
 
 /// one number of a costume to set: costume, list, index, the number, and what it is said as
@@ -81,20 +104,32 @@ pub fn write(archive: &[u8], fighter: &str, was: &Value, now: &Value, portrait: 
     let swf = crate::ssf::decompress(archive)?;
     let absent = !crate::swf_parser::parse(&swf)?.abc_blocks.iter().filter_map(|b| abc_parser::parse(b).ok())
         .any(|a| crate::palette_gen::costume_key(abc_parser::scan_costume_numbers(&a).keys(), fighter).is_some());
+    // a fighter whose costumes are colour settings over the whole art
+    let blocks = crate::swf_parser::parse(&swf)?.abc_blocks;
+    if !absent && blocks.iter().filter_map(|b| abc_parser::parse(b).ok()).any(|a| {
+        let t = abc_parser::scan_costume_numbers(&a);
+        crate::palette_gen::costume_key(t.keys(), fighter).is_some_and(|k| t[&k].iter().any(|n| !n.costume.adjust.is_empty()))
+    }) { return write_settings(archive, &swf, fighter, was, now) }
+    let colours = |p: &Value| -> BTreeMap<String, u32> { p["colors"].as_array().into_iter().flatten().filter_map(|c| Some((c["$id"].as_str()?.to_string(), hex(c["color"].as_str()?)?))).collect() };
+    if absent {
+        let worn = |p: &Value| maps_of(p).into_iter().map(|m| (m.0, m.2)).collect::<Vec<_>>();
+        if colours(was) == colours(now) && worn(was) == worn(now) { names_and_order(was, now, &mut written); return Ok((None, written)) }
+    } else { names_and_order(was, now, &mut written); }
     let was = if absent { now } else { was };
-    let now_colours: BTreeMap<String, u32> = now["colors"].as_array().into_iter().flatten().filter_map(|c| Some((c["$id"].as_str()?.to_string(), hex(c["color"].as_str()?)?))).collect();
+    let now_colours = colours(now);
     let slots: Vec<Slot> = was["colors"].as_array().into_iter().flatten().filter_map(|c| {
         let id = c["$id"].as_str()?.to_string();
         let w = hex(c["color"].as_str()?)?;
         Some(Slot { now: now_colours.get(&id).copied().unwrap_or(w), was: w, portrait: portrait.get(&id).copied(), id })
     }).collect();
     for id in now_colours.keys().filter(|id| !slots.iter().any(|s| &s.id == *id)) { written.not_written.push(format!("colour {id}: new to the palette (the art has no colour for it)")); }
+    for s in slots.iter().filter(|s| !now_colours.contains_key(&s.id)) { written.not_written.push(format!("colour {:06X}: taken out of the palette, but the art has it and the costumes still swap it", s.portrait.unwrap_or(s.was))); }
     let (was_maps, now_maps) = (if absent { Vec::new() } else { maps_of(was) }, maps_of(now));
     let changed_art = slots.iter().any(|s| s.was != s.now);
-    let gone: Vec<&String> = was_maps.iter().map(|m| &m.0).filter(|n| !now_maps.iter().any(|m| &m.0 == *n)).collect();
-    let new: Vec<&(String, BTreeMap<String, u32>)> = now_maps.iter().filter(|m| !was_maps.iter().any(|w| w.0 == m.0)).collect();
+    let gone: Vec<&String> = was_maps.iter().filter(|w| !now_maps.iter().any(|m| m.0 == w.0)).map(|w| &w.1).collect();
+    let new: Vec<&(String, String, BTreeMap<String, u32>)> = now_maps.iter().filter(|m| !was_maps.iter().any(|w| w.0 == m.0)).collect();
     let recoloured: Vec<(&String, &BTreeMap<String, u32>, &BTreeMap<String, u32>)> = now_maps.iter()
-        .filter_map(|(n, m)| was_maps.iter().find(|w| &w.0 == n).filter(|w| &w.1 != m).map(|w| (n, &w.1, m))).collect();
+        .filter_map(|(id, _, m)| was_maps.iter().find(|w| &w.0 == id).filter(|w| &w.2 != m).map(|w| (&w.1, &w.2, m))).collect();
     if !changed_art && gone.is_empty() && new.is_empty() && recoloured.is_empty() { return Ok((None, written)) }
 
     let mut expect: Option<(String, Vec<[Vec<f64>; 4]>, BTreeMap<String, Vec<CostumeNumbers>>)> = None;
@@ -112,9 +147,12 @@ pub fn write(archive: &[u8], fighter: &str, was: &Value, now: &Value, portrait: 
             // a costume's colours
             for (name, was_m, now_m) in &recoloured {
                 let Some(ci) = find(name) else { written.not_written.push(format!("costume {name}: the table has none of that name for {key}")); continue };
-                for s in &slots {
-                    let (Some(w), Some(n)) = (was_m.get(&s.id), now_m.get(&s.id)) else { continue };
-                    if w == n { continue }
+                for s in slots.iter().filter(|s| now_colours.contains_key(&s.id)) {
+                    let Some(n) = now_m.get(&s.id) else {
+                        if was_m.contains_key(&s.id) { written.not_written.push(format!("costume {name}: colour {:06X} left out of it, and it keeps its swap", s.portrait.unwrap_or(s.was))); }
+                        continue
+                    };
+                    if was_m.get(&s.id) == Some(n) { continue }
                     let at = places(s, &have[ci]);
                     if at.is_empty() { written.not_written.push(format!("costume {name}: colour {:06X} is not one it swaps", s.portrait.unwrap_or(s.was))); continue }
                     for (l, k) in at {
@@ -136,7 +174,7 @@ pub fn write(archive: &[u8], fighter: &str, was: &Value, now: &Value, portrait: 
                 }
             }
             let removed: BTreeSet<usize> = gone.iter().filter_map(|n| match find(n) {
-                Some(ci) => Some(ci),
+                Some(ci) => may_go(&have[ci], &mut written).then_some(ci),
                 None => { written.not_written.push(format!("costume {n}: taken out, but the table has none of that name for {key}")); None }
             }).collect();
             if wants.is_empty() && removed.is_empty() && new.is_empty() { break }
@@ -235,8 +273,8 @@ pub fn write(archive: &[u8], fighter: &str, was: &Value, now: &Value, portrait: 
                     _ if kept_another_way => written.not_written.push(format!("the colours: the table keeps {fighter}'s costumes in a form that is not lists of colours")),
                     (Some(body), Some((os, oe)), Some(after)) => {
                         for (a, len) in ins.iter().filter(|(a, _)| *a >= os && *a <= oe) { if named(abc, &code, *a) { bytes.extend(&name) } else { bytes.extend_from_slice(&code[*a..a + len]) } }
-                        for (map, m) in &new {
-                            let base = now["maps"].as_array().into_iter().flatten().find(|x| x["name"] == map.as_str())
+                        for (id, map, m) in &new {
+                            let base = now["maps"].as_array().into_iter().flatten().find(|x| id_of(x) == id.as_str())
                                 .is_some_and(|x| x["pluginMetadata"].as_object().into_iter().flat_map(|p| p.values()).any(|p| p["isBase"] == true));
                             let Some((ti, (_, s, e))) = template(base).or_else(|| template(!base)) else { written.not_written.push(format!("costume {map}: the table has no costume written the way a new one can be")); continue };
                             // (each slot's own colour, and what this costume makes it; the bigger art wears the same)
@@ -277,7 +315,7 @@ pub fn write(archive: &[u8], fighter: &str, was: &Value, now: &Value, portrait: 
                             insert = Some((body, after, bytes));
                         }
                     }
-                    _ => for (map, _) in &new { written.not_written.push(format!("costume {map}: the table does not start a fighter's costumes in a way a new fighter's can be")); },
+                    _ => for (_, map, _) in &new { written.not_written.push(format!("costume {map}: the table does not start a fighter's costumes in a way a new fighter's can be")); },
                 }
             } else if !new.is_empty() {
                 let like = (0..have.len()).rev().find(|c| own(&have[*c]));
@@ -292,11 +330,13 @@ pub fn write(archive: &[u8], fighter: &str, was: &Value, now: &Value, portrait: 
                         let mut slot_at: BTreeMap<usize, (usize, usize)> = BTreeMap::new();
                         for l in 0..4 { for k in 0..list(&tlist[li], l).len() { if let Some((o, false)) = origin(li, l, k) { slot_at.insert(o.at, (l, k)); } } }
                         let mut nums_all = Vec::new();
-                        for (name, m) in &new {
+                        for (_, name, m) in &new {
                             let mut nums: [Vec<f64>; 4] = [have[li].colors.clone(), have[li].replacements.clone(), have[li].pa_colors.clone(), have[li].pa_replacements.clone()];
                             for s in &slots {
                                 let Some(c) = m.get(&s.id) else { continue };
-                                for (l, k) in places(s, &have[li]) { let old = nums[l][k] as i64 as u32; nums[l][k] = ((old & 0xFF00_0000) | c) as f64; }
+                                let to = places(s, &have[li]);
+                                if to.is_empty() && *c != s.now { written.not_written.push(format!("costume {name}: colour {:06X} is not one it swaps", s.portrait.unwrap_or(s.was))); }
+                                for (l, k) in to { let old = nums[l][k] as i64 as u32; nums[l][k] = ((old & 0xFF00_0000) | c) as f64; }
                             }
                             for (a, len) in &ins {
                                 match slot_at.get(a) {
@@ -310,7 +350,7 @@ pub fn write(archive: &[u8], fighter: &str, was: &Value, now: &Value, portrait: 
                         added = nums_all;
                         insert = Some((body, aend, bytes));
                     }
-                    _ => for (name, _) in &new { written.not_written.push(format!("costume {name}: new, but {key} has no costume of its own to copy")); },
+                    _ => for (_, name, _) in &new { written.not_written.push(format!("costume {name}: new, but {key} has no costume of its own to copy")); },
                 }
             }
             if at.is_empty() && cut.is_empty() && insert.is_none() { break }
@@ -359,6 +399,201 @@ pub fn write(archive: &[u8], fighter: &str, was: &Value, now: &Value, portrait: 
         return Ok((Some(crate::ssf::rewrap(archive, &out)), written));
     }
     bail!("the costume table has no costumes for {key} read back")
+}
+
+/// `write`, for a fighter whose costumes the table states as colour settings laid over the whole
+/// art: each costume of the palettes file carries its settings, which go into its entry as they
+/// are. a new costume is a copy of the last entry with its own settings, a costume taken out is its
+/// entry taken out.
+fn write_settings(archive: &[u8], swf: &[u8], fighter: &str, was: &Value, now: &Value) -> Result<(Option<Vec<u8>>, Written)> {
+    type Settings = BTreeMap<String, f64>;
+    let mut written = Written::default();
+    // each costume by its id: its name, its settings (none on one that has only colours), the colours it makes
+    let maps = |p: &Value| -> Vec<(String, String, Option<Settings>, Value)> {
+        p["maps"].as_array().into_iter().flatten().map(|m| {
+            let set = m["pluginMetadata"][crate::image_map::META]["adjust"].as_object().map(|a| a.iter()
+                .filter(|(k, _)| abc_parser::COLOUR_SETTINGS.contains(&k.as_str())).filter_map(|(k, v)| Some((k.clone(), v.as_f64()?))).collect());
+            (id_of(m).to_string(), m["name"].as_str().unwrap_or("costume").to_string(), set, m["colors"].clone())
+        }).collect()
+    };
+    let (was_maps, now_maps) = (maps(was), maps(now));
+    names_and_order(was, now, &mut written);
+    let colours = |p: &Value| -> Vec<Value> { p["colors"].as_array().into_iter().flatten().map(|c| serde_json::json!([c["$id"], c["color"]])).collect() };
+    if colours(was) != colours(now) { written.not_written.push(format!("the palette's own colours: {fighter}'s costumes are settings over the whole art, and name no colour of it")); }
+
+    let mut expect: Option<(String, Vec<(bool, Settings)>, BTreeMap<String, Vec<CostumeNumbers>>)> = None;
+    let out = crate::abc_inject::patch_bytes_with(swf, |blocks| {
+        for bi in 0..blocks.len() {
+            let lossy = abc_parser::parse(&crate::abc_codec::write(blocks.block(bi)))?;
+            let table = abc_parser::scan_costume_numbers(&lossy);
+            let Some(key) = crate::palette_gen::costume_key(table.keys(), fighter) else { continue };
+            let have = &table[&key];
+            let mut edits: BTreeMap<usize, Settings> = BTreeMap::new();
+            let mut new: Vec<(&String, Settings)> = Vec::new();
+            for (id, name, set, cols) in &now_maps {
+                let old = was_maps.iter().find(|w| &w.0 == id);
+                match (old, set) {
+                    (Some((_, _, wset, wcols)), _) if wset == set => {
+                        if wcols != cols { written.not_written.push(format!("costume {name}: colours changed one by one, where {fighter}'s costumes are settings over the whole art")) }
+                    }
+                    (Some((_, wname, ..)), Some(set)) => match have.iter().position(|n| &n.costume.name == wname && !n.costume.adjust.is_empty()) {
+                        Some(ci) => { edits.insert(ci, set.clone()); }
+                        None => written.not_written.push(format!("costume {name}: the table has none of that name for {key}")),
+                    },
+                    (None, Some(set)) => new.push((name, set.clone())),
+                    (_, None) => written.not_written.push(format!("costume {name}: a list of colours, where {fighter}'s costumes are settings over the whole art")),
+                }
+            }
+            let removed: BTreeSet<usize> = was_maps.iter().filter(|w| !now_maps.iter().any(|m| m.0 == w.0)).filter_map(|(_, name, ..)| {
+                let at = have.iter().position(|n| &n.costume.name == name && !n.costume.adjust.is_empty());
+                if at.is_none() { written.not_written.push(format!("costume {name}: taken out, but the table has none of that name for {key}")); }
+                at.filter(|ci| may_go(&have[*ci], &mut written))
+            }).collect();
+            if edits.is_empty() && new.is_empty() && removed.is_empty() { break }
+            // (an entry has to state something to be one)
+            for set in edits.values_mut().chain(new.iter_mut().map(|n| &mut n.1)) { if set.is_empty() { set.insert("hue".into(), 0.0); } }
+
+            let (t, origins) = tagged(&lossy);
+            let tags = abc_parser::scan_costume_numbers(&t);
+            let Some(tlist) = tags.get(&key).filter(|l| l.len() == have.len()) else { bail!("the costume table reads differently with its numbers tagged") };
+            let abc = blocks.block_mut(bi);
+            // each entry in the code: its body, where its statement starts, where its object's first
+            // pair starts, what it states besides its settings, the instruction that makes the
+            // object, the instruction that ends the statement
+            type Entry = (usize, usize, usize, Vec<(usize, usize)>, usize, usize);
+            let entry = |abc: &crate::abc_codec::Abc, ci: usize| -> Option<Entry> {
+                let own: Vec<Origin> = tlist[ci].costume.adjust.values().map(|v| origin_of(*v, &origins).map(|o| o.0)).collect::<Option<_>>()?;
+                let body = own.first()?.body;
+                if own.iter().any(|o| o.body != body) { return None }
+                let code = &abc.bodies[body].code;
+                let ins = instructions(code);
+                let made = ins.iter().position(|(a, _)| *a > own.iter().map(|o| o.at).max().unwrap_or(0) && code[*a] == 0x55)?;
+                let pairs = { let mut p = ins[made].0 + 1; disasm::u30(code, &mut p) as usize };
+                // (back over the pairs: a value is one push, turned negative or not, and a key is a string)
+                let push = |c: u8| matches!(c, 0x24..=0x2A | 0x2C..=0x2F);
+                let mut i = made;
+                let mut besides = Vec::new();
+                for _ in 0..pairs {
+                    let end = i;
+                    i = i.checked_sub(1)?;
+                    if matches!(code[ins[i].0], 0x73 | 0x74 | 0x75 | 0x90) { i = i.checked_sub(1)?; }
+                    if !push(code[ins[i].0]) || code[ins[i].0] == 0x2A { return None }
+                    i = i.checked_sub(1)?;
+                    if code[ins[i].0] != 0x2C { return None }
+                    let name = { let mut p = ins[i].0 + 1; abc.strings.get(disasm::u30(code, &mut p).wrapping_sub(1) as usize)?.clone() };
+                    if !abc_parser::COLOUR_SETTINGS.contains(&name.as_str()) { besides.push((ins[i].0, ins[end].0)); }
+                }
+                besides.reverse();
+                let ends = |c: u8| matches!(c, 0x4F | 0x61 | 0x68 | 0x29 | 0x63 | 0xD4..=0xD7 | 0x47 | 0x48);
+                let start = ins[..i].iter().rev().find(|(a, _)| ends(code[*a])).map_or(0, |(a, l)| a + l);
+                let end = ins[made..].iter().find(|(a, _)| ends(code[*a]))?.0;
+                if code[end] != 0x4F { return None }
+                // (no jumps in or out)
+                for (a, l) in &ins {
+                    match disasm::op(code[*a]).map(|o| o.1) {
+                        Some(Ops::Branch) => {
+                            let mut p = a + 1;
+                            let target = (a + l) as i64 + disasm::s24(code, &mut p) as i64;
+                            if [*a as i64, target].iter().any(|x| *x > start as i64 && *x <= end as i64) { return None }
+                        }
+                        Some(Ops::Switch) if *a >= start && *a <= end => return None,
+                        _ => {}
+                    }
+                }
+                Some((body, start, ins[i].0, besides, ins[made].0, end))
+            };
+            let mut want: Vec<Option<(bool, Settings)>> = have.iter().map(|n| Some((n.costume.team, n.costume.adjust.clone()))).collect();
+            let mut at: BTreeMap<usize, BTreeMap<usize, Vec<u8>>> = BTreeMap::new();
+            // an object that states `keep`'s pairs and these settings
+            let object = |abc: &mut crate::abc_codec::Abc, code: &[u8], keep: &[(usize, usize)], set: &Settings| -> Vec<u8> {
+                let mut b = Vec::new();
+                for (s, e) in keep { b.extend_from_slice(&code[*s..*e]); }
+                for (k, v) in set {
+                    let name = abc.intern_string(k);
+                    b.push(0x2C);
+                    write_u30(&mut b, name);
+                    b.extend(encode(*v, false, &mut abc.doubles));
+                }
+                b.push(0x55);
+                write_u30(&mut b, (keep.len() + set.len()) as u32);
+                b
+            };
+            let mut widest = 0usize;
+            for (ci, set) in &edits {
+                let name = &have[*ci].costume.name;
+                let Some((body, _, first, keep, made, _)) = entry(abc, *ci) else { written.not_written.push(format!("costume {name}: its entry is not a statement of its own")); continue };
+                let code = abc.bodies[body].code.clone();
+                let bytes = object(abc, &code, &keep, set);
+                let e = at.entry(body).or_default();
+                for (a, _) in instructions(&code).into_iter().filter(|(a, _)| *a >= first && *a < made) { e.insert(a, Vec::new()); }
+                e.insert(made, bytes);
+                widest = widest.max(keep.len() + set.len());
+                let before = &have[*ci].costume.adjust;
+                let said: Vec<String> = abc_parser::COLOUR_SETTINGS.iter().filter(|k| before.get(**k) != set.get(**k)).map(|k| {
+                    let v = |s: &Settings| s.get(*k).map_or("not set".into(), |v| v.to_string());
+                    format!("{k} {} (was {})", v(set), v(before))
+                }).collect();
+                written.changed.push(format!("costume {name}: {}", said.join(", ")));
+                want[*ci] = Some((have[*ci].costume.team, set.clone()));
+            }
+            let mut added: Vec<(bool, Settings)> = Vec::new();
+            if !new.is_empty() {
+                let like = (0..have.len()).rev().find(|c| !have[*c].costume.adjust.is_empty() && !have[*c].costume.team);
+                match (like.and_then(|c| entry(abc, c)), entry(abc, have.len() - 1)) {
+                    (Some((body, start, first, _, made, end)), Some((abody, .., aend))) if body == abody => {
+                        let code = abc.bodies[body].code.clone();
+                        let len = |a: usize| instructions(&code).into_iter().find(|(x, _)| *x == a).map_or(0, |x| x.1);
+                        let mut bytes = code[aend..aend + len(aend)].to_vec();
+                        for (name, set) in new {
+                            bytes.extend_from_slice(&code[start..first]);
+                            bytes.extend(object(abc, &code, &[], &set));
+                            bytes.extend_from_slice(&code[made + len(made)..end + len(end)]);
+                            widest = widest.max(set.len());
+                            written.changed.push(format!("costume {name}: new, after {}", have[have.len() - 1].costume.name));
+                            added.push((false, set));
+                        }
+                        at.entry(body).or_default().insert(aend, bytes);
+                    }
+                    _ => for (name, _) in new { written.not_written.push(format!("costume {name}: new, but {key} has no costume of its own to copy")); },
+                }
+            }
+            for ci in &removed {
+                let name = &have[*ci].costume.name;
+                let Some((body, start, _, _, _, end)) = entry(abc, *ci) else { written.not_written.push(format!("costume {name}: taken out, but its entry is not a statement of its own")); continue };
+                let code = abc.bodies[body].code.clone();
+                let e = at.entry(body).or_default();
+                for (a, l) in instructions(&code).into_iter().filter(|(a, _)| *a >= start && *a <= end) {
+                    // (new costumes sit on the last entry's end, and stay)
+                    let kept = e.get(&a).filter(|_| a == end).map(|b| b[l..].to_vec()).unwrap_or_default();
+                    e.insert(a, kept);
+                }
+                written.changed.push(format!("costume {name}: taken out"));
+                want[*ci] = None;
+            }
+            if at.is_empty() { break }
+            for (body, edits) in at {
+                let b = &mut abc.bodies[body];
+                b.max_stack = b.max_stack.max(8 + 2 * widest as u32);
+                b.code = rewrite(&b.code.clone(), &mut b.exceptions, &edits);
+            }
+            let mut others = table.clone();
+            others.remove(&key);
+            expect = Some((key, want.into_iter().flatten().chain(added).collect(), others));
+            break
+        }
+        Ok(())
+    })?;
+    let Some((key, want, others)) = expect else { return Ok((None, written)) };
+    for block in &crate::swf_parser::parse(&out)?.abc_blocks {
+        let Ok(abc) = abc_parser::parse(block) else { continue };
+        let mut t = abc_parser::scan_costume_numbers(&abc);
+        if t.is_empty() { continue }
+        let got: Vec<(bool, Settings)> = t.remove(&key).unwrap_or_default().into_iter().map(|n| (n.costume.team, n.costume.adjust)).collect();
+        if got != want { bail!("the costume table was written, but {key}'s costumes read back differently") }
+        if t != others { bail!("the costume table was written, but another fighter's costumes read back differently") }
+        return Ok((Some(crate::ssf::rewrap(archive, &out)), written));
+    }
+    bail!("the costume table has no costumes read back")
 }
 
 /// the instruction that pushes `v`, as the kind of number the one at its place pushed where it can be
@@ -449,10 +684,123 @@ mod tests {
         assert_eq!(crate::palette_gen::costume_key(table(&bytes).keys(), fighter).as_deref(), Some(fighter));
         // one the table names, with costumes of another form than lists of colours, keeps those
         let (bytes, w) = write(&archive, "fox", &was, &now, &BTreeMap::new()).unwrap();
-        assert!(bytes.is_none() && w.changed.is_empty() && w.not_written.len() == 1, "{w:?}");
+        assert!(bytes.is_none() && w.changed.is_empty() && w.not_written.len() == 2, "{w:?}");
         // and a fighter the table has is still written where it is
         let listed = before.keys().next().unwrap().clone();
         assert!(write(&archive, &listed, &was, &was, &BTreeMap::new()).unwrap().0.is_none());
+    }
+
+    /// costumes are known by their ids: one renamed keeps its place in the table, the default and the
+    /// teams' stay, and what the table has no place for is said. skips without the corpus
+    #[test]
+    fn a_renamed_costume_keeps_its_place_and_what_has_none_is_said() {
+        let corpus = std::env::var("SSF2_SSFS_DIR").map(PathBuf::from).unwrap_or_else(|_| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../ssf2-ssfs"));
+        let Ok(archive) = std::fs::read(corpus.join("misc.ssf")) else { eprintln!("skipped: no costume table"); return };
+        let table = |raw: &[u8]| -> BTreeMap<String, Vec<CostumeNumbers>> {
+            crate::swf_parser::parse(&crate::ssf::decompress(raw).unwrap()).unwrap().abc_blocks.iter().filter_map(|b| abc_parser::parse(b).ok())
+                .map(|a| abc_parser::scan_costume_numbers(&a)).find(|t| !t.is_empty()).unwrap()
+        };
+        let before = table(&archive);
+        let (fighter, have) = before.iter().find(|(_, l)| l[0].costume.name == "Default" && l.iter().any(|n| n.costume.team) && l.iter().filter(|n| !n.costume.team).count() > 2 && l.iter().all(|n| !n.replacements.is_empty())).unwrap();
+        let art: Vec<u32> = have[0].colors.iter().map(|c| rgb_of(*c)).collect();
+        let was = json!({ "colors": art.iter().enumerate().map(|(i, c)| json!({ "$id": i.to_string(), "color": format!("0xFF{c:06X}") })).collect::<Vec<_>>(),
+            "maps": have.iter().enumerate().map(|(i, n)| json!({ "$id": format!("m{i}"), "name": n.costume.name,
+                "colors": n.replacements.iter().take(art.len()).enumerate().map(|(i, c)| json!({ "paletteColorId": i.to_string(), "targetColor": format!("0xFF{:06X}", rgb_of(*c)) })).collect::<Vec<_>>() })).collect::<Vec<_>>() });
+        let run = |now: &Value| write(&archive, fighter, &was, now, &BTreeMap::new()).unwrap();
+        let team = have.iter().position(|n| n.costume.team).unwrap();
+        // every costume renamed: nothing to write
+        let mut now = was.clone();
+        for m in now["maps"].as_array_mut().unwrap() { m["name"] = json!(format!("My {}", m["name"].as_str().unwrap())); }
+        let (bytes, w) = run(&now);
+        assert!(bytes.is_none() && w.changed.is_empty() && w.not_written.len() == have.len(), "{w:?}");
+        // and one renamed and recoloured is recoloured where it is
+        let mut now = was.clone();
+        now["maps"][0]["name"] = json!("Normal");
+        now["maps"][0]["colors"][0]["targetColor"] = json!("0xFF12FE34");
+        let (bytes, w) = run(&now);
+        assert_eq!(w.not_written.len(), 1, "{w:?}");
+        let after = table(&bytes.unwrap());
+        assert_eq!((after[fighter].len(), after[fighter][0].costume.name.as_str(), rgb_of(after[fighter][0].replacements[0])), (have.len(), "Default", 0x12FE34));
+        // the default and a team's taken out, two swapped, a colour gone from the palette
+        let mut now = was.clone();
+        let maps = now["maps"].as_array_mut().unwrap();
+        maps.remove(team);
+        maps.remove(0);
+        let (bytes, w) = run(&now);
+        assert!(bytes.is_none() && w.not_written.len() == 2, "{w:?}");
+        let mut now = was.clone();
+        now["maps"].as_array_mut().unwrap().swap(1, 2);
+        let (bytes, w) = run(&now);
+        assert!(bytes.is_none() && w.not_written.len() == 1, "{w:?}");
+        let mut now = was.clone();
+        now["colors"].as_array_mut().unwrap().remove(0);
+        for m in now["maps"].as_array_mut().unwrap() { m["colors"].as_array_mut().unwrap().remove(0); }
+        let (bytes, w) = run(&now);
+        assert!(bytes.is_none() && w.not_written.len() == 1, "{w:?}");
+    }
+
+    /// a fighter the table does not name gets no other fighter's costumes
+    #[test]
+    fn a_fighter_finds_its_own_costumes_and_no_others() {
+        let keys = ["mario".to_string(), "game and watch".to_string()];
+        let key = |n: &str| crate::palette_gen::costume_key(keys.iter(), n);
+        assert_eq!((key("mario").as_deref(), key("Mario").as_deref(), key("GameAndWatch").as_deref()), (Some("mario"), Some("mario"), Some("game and watch")));
+        assert_eq!((key("marioclone"), key("mar")), (None, None));
+    }
+
+    /// a fighter the table states by colour settings is read with them, and an edited, a new and a
+    /// taken-out costume of its go into its entry and nobody else's. skips without the corpus
+    #[test]
+    fn costumes_stated_as_settings_are_read_and_written_back() {
+        let corpus = std::env::var("SSF2_SSFS_DIR").map(PathBuf::from).unwrap_or_else(|_| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../ssf2-ssfs"));
+        let Ok(archive) = std::fs::read(corpus.join("misc.ssf")) else { eprintln!("skipped: no costume table"); return };
+        let table = |raw: &[u8]| -> BTreeMap<String, Vec<CostumeNumbers>> {
+            crate::swf_parser::parse(&crate::ssf::decompress(raw).unwrap()).unwrap().abc_blocks.iter().filter_map(|b| abc_parser::parse(b).ok())
+                .map(|a| abc_parser::scan_costume_numbers(&a)).find(|t| !t.is_empty()).unwrap()
+        };
+        let before = table(&archive);
+        let by_settings: Vec<&String> = before.iter().filter(|(_, l)| l.iter().any(|n| !n.costume.adjust.is_empty())).map(|x| x.0).collect();
+        assert!(!by_settings.is_empty());
+        for fighter in by_settings {
+            let have = &before[fighter];
+            assert!(have.iter().all(|n| !n.costume.adjust.is_empty()), "{fighter}: every costume one way");
+            let map = |id: &str, name: &str, set: Option<&BTreeMap<String, f64>>| json!({ "$id": id, "name": name, "colors": [],
+                "pluginMetadata": set.map_or(json!({}), |s| { let mut m = json!({}); m[crate::image_map::META] = json!({ "adjust": s }); m }) });
+            let mut maps = vec![map("base", "Default", None)];
+            maps.extend(have.iter().enumerate().map(|(i, n)| map(&i.to_string(), &n.costume.name, Some(&n.costume.adjust))));
+            let was = json!({ "colors": [], "maps": maps });
+            assert!(write(&archive, fighter, &was, &was, &BTreeMap::new()).unwrap().0.is_none());
+            // the first: one setting changed, one added that it lacks, one gone. the last: taken out. two new ones
+            let mut set = have[0].costume.adjust.clone();
+            set.insert("hue".into(), -123.5);
+            set.insert("alphaOffset".into(), -7.0);
+            let lost = set.keys().find(|k| *k != "hue" && *k != "alphaOffset").unwrap().clone();
+            set.remove(&lost);
+            let mut now = was.clone();
+            now["maps"][1] = map("0", &have[0].costume.name, Some(&set));
+            let list = now["maps"].as_array_mut().unwrap();
+            list.pop();
+            let night: BTreeMap<String, f64> = [("saturation".to_string(), -100.0), ("redMultiplier".to_string(), 0.25)].into();
+            list.insert(1, map("new-a", "Night", Some(&night)));
+            list.push(map("new-b", "Plain", Some(&BTreeMap::new())));
+            let (bytes, w) = write(&archive, fighter, &was, &now, &BTreeMap::new()).unwrap();
+            // (one of the new ones was put second, and the game's list takes it last)
+            assert!(w.not_written.len() == 1 && w.not_written[0].contains("order"), "{w:?}");
+            let mut after = table(&bytes.unwrap());
+            let mut want: Vec<(bool, BTreeMap<String, f64>)> = have.iter().map(|n| (n.costume.team, n.costume.adjust.clone())).collect();
+            want[0].1 = set;
+            want.pop();
+            want.extend([(false, night), (false, [("hue".to_string(), 0.0)].into())]);
+            assert_eq!(after.remove(fighter).unwrap().into_iter().map(|n| (n.costume.team, n.costume.adjust)).collect::<Vec<_>>(), want, "{fighter}");
+            let mut others = before.clone();
+            others.remove(fighter);
+            assert_eq!(after, others);
+            // a costume of single colours has no place there, and that is said
+            let mut now = was.clone();
+            now["maps"].as_array_mut().unwrap().push(map("list", "Listed", None));
+            let (bytes, w) = write(&archive, fighter, &was, &now, &BTreeMap::new()).unwrap();
+            assert!(bytes.is_none() && w.not_written.len() == 1, "{w:?}");
+        }
     }
 
     #[test]

@@ -101,6 +101,25 @@ pub fn returned(body: &[Stmt]) -> Option<Value> {
     None
 }
 
+impl super::ClassModel {
+    /// what an expression over the numbers its fields start as comes to
+    fn number(&self, e: &Expr) -> Option<f64> {
+        use super::ast::BinOp;
+        match e {
+            Expr::Num(n) => Some(*n),
+            Expr::Int(i) => Some(*i as f64),
+            Expr::Coerce(_, x) | Expr::Convert(_, x) => self.number(x),
+            Expr::Name(n) => self.number(self.fields.iter().find(|f| f.name == *n)?.default.as_ref()?),
+            Expr::Member(o, n) if matches!(**o, Expr::This) => self.number(self.fields.iter().find(|f| f.name == *n)?.default.as_ref()?),
+            Expr::Binary(op, a, b) => {
+                let (a, b) = (self.number(a)?, self.number(b)?);
+                match op { BinOp::Add => Some(a + b), BinOp::Sub => Some(a - b), BinOp::Mul => Some(a * b), BinOp::Div if b != 0.0 => Some(a / b), _ => None }
+            }
+            _ => None,
+        }
+    }
+}
+
 impl SourceModel {
     /// The package's main class: the one bound to the root timeline's symbol 0.
     pub fn main_class(&self) -> Option<&ClassModel> { self.class_of(0) }
@@ -155,13 +174,37 @@ impl SourceModel {
         Some((class, clip, sym))
     }
 
+    /// projectile declarations with what each one's own class states of it (`getOwnStats`, and its boxes
+    /// in `getAttackStats`) wherever the declaration says nothing: one can be declared by its class alone
+    fn with_class_stats(&self, projectiles: Value) -> Value {
+        let Value::Obj(list) = projectiles else { return projectiles };
+        Value::Obj(list.into_iter().map(|(name, d)| {
+            let Value::Obj(mut kv) = d else { return (name, d) };
+            let class = kv.iter().find(|(k, _)| k == "classAPI").and_then(|(_, v)| v.class())
+                .and_then(|c| self.classes.get(c).or_else(|| self.classes.values().find(|k| super::super::compile::short(&k.name) == super::super::compile::short(c))));
+            // (by the source's names, or the converter's for them)
+            for getter in ["getOwnStats", "ownStats", "getAttackStats", "attackStats"] {
+                let Some(c) = class else { continue };
+                let Some(m) = c.methods.iter().find(|m| m.name == getter && !m.is_static) else { continue };
+                let Some(Expr::Object(stated)) = m.function.body.iter().find_map(|s| match s { Stmt::Return(Some(e)) => Some(e), _ => None }) else { continue };
+                for (k, e) in stated {
+                    let Expr::Str(k) = k else { continue };
+                    if kv.iter().any(|(had, _)| had == k) { continue }
+                    let v = match eval(e, &BTreeMap::new()) { Value::Computed(_) => match c.number(e) { Some(n) => Value::Num(n), None => continue }, v => v };
+                    kv.push((k.clone(), v));
+                }
+            }
+            (name, Value::Obj(kv))
+        }).collect())
+    }
+
     /// The fighters the package declares.
     pub fn fighters(&self) -> Vec<Fighter> {
         self.registered("characters").into_iter().map(|(getter, v)| Fighter {
             getter,
             stats: v.get("cData").cloned().unwrap_or(Value::Null),
             attacks: v.get("aData").cloned().unwrap_or(Value::Null),
-            projectiles: v.get("pData").cloned().unwrap_or(Value::Null),
+            projectiles: self.with_class_stats(v.get("pData").cloned().unwrap_or(Value::Null)),
             items: v.get("iData").cloned().unwrap_or(Value::Null),
         }).collect()
     }
@@ -278,6 +321,24 @@ mod tests {
     }
     fn s(v: &str) -> Expr { Expr::Str(v.into()) }
     fn call(name: &str, args: Vec<Expr>) -> Expr { Expr::Call(Box::new(Expr::Member(Box::new(Expr::This), name.into())), args) }
+
+    #[test]
+    fn a_projectile_its_class_alone_describes_is_declared_by_it() {
+        let mut model = SourceModel::empty();
+        let mut star = ClassModel::empty("Star");
+        star.fields.push(super::super::Field { name: "FLIES".into(), is_static: false, is_const: false, type_name: None, default: Some(Expr::Int(14)) });
+        star.methods.push(method("getOwnStats", vec![Stmt::Return(Some(Expr::Object(vec![
+            (s("xspeed"), Expr::Int(15)), (s("width"), Expr::Int(27)),
+            (s("time_max"), Expr::Binary(BinOp::Add, Box::new(Expr::Name("FLIES".into())), Box::new(Expr::Int(1)))),
+        ])))]));
+        star.methods.push(method("getAttackStats", vec![Stmt::Return(Some(Expr::Object(vec![(s("attack_idle"), Expr::Object(vec![(s("damage"), Expr::Int(12))]))])))]));
+        model.classes.insert("Star".into(), star);
+        let said = model.with_class_stats(Value::Obj(vec![("star".into(), Value::Obj(vec![("classAPI".into(), Value::Class("Star".into())), ("width".into(), Value::Num(30.0))]))]));
+        let star = said.get("star").unwrap();
+        let num = |k: &str| match star.get(k) { Some(Value::Num(n)) => Some(*n), _ => None };
+        assert_eq!((num("xspeed"), num("time_max"), num("width")), (Some(15.0), Some(15.0), Some(30.0)));
+        assert!(star.get("attack_idle").is_some());
+    }
 
     #[test]
     fn a_name_is_written_where_the_code_asks_for_it_and_not_where_a_fighter_says_what_it_is() {

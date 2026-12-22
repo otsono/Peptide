@@ -221,6 +221,8 @@ impl Expr {
         match self {
             Expr::Num(v) => {
                 if *v == v.round() && v.abs() < 1_000_000.0 { format!("{}", *v as i64) }
+                // (ActionScript is compiled again when it is edited: every digit counts)
+                else if as3() { if v.is_infinite() { if *v > 0.0 { "Infinity" } else { "-Infinity" }.to_string() } else { format!("{v}") } }
                 else { format!("{:.4}", v).trim_end_matches('0').trim_end_matches('.').to_string() }
             }
             // Escape control chars too: a string carrying a literal newline/tab would
@@ -1598,8 +1600,10 @@ impl<'a> BlockDecoder<'a> {
                     // and the engine goes down the recursion and never comes back -- silently,
                     // with no error to read, which is worse than any error. The construction of a
                     // super is already carried as a note rather than a call, and so is this.
-                    self.stmts.push(Stmt::Comment(format!("super.{name}({})",
-                        args.iter().map(|a| a.render()).collect::<Vec<_>>().join(", "))));
+                    // (ActionScript has the class above, and calls it)
+                    if as3() { self.stmts.push(Stmt::Expr(Expr::Call(Box::new(Expr::GetLex("super".into())), name, args))); }
+                    else { self.stmts.push(Stmt::Comment(format!("super.{name}({})",
+                        args.iter().map(|a| a.render()).collect::<Vec<_>>().join(", ")))); }
                 }
                 // the scope stack is not the value stack: nothing to take off, and saying so stops
                 // it being reported as an instruction with no reading here
@@ -1612,8 +1616,10 @@ impl<'a> BlockDecoder<'a> {
                     args.reverse();
                     self.pop(); // receiver
                     // the same: there is no class above to ask
-                    self.stmts.push(Stmt::Comment(format!("super.{name}({})",
-                        args.iter().map(|a| a.render()).collect::<Vec<_>>().join(", "))));
+                    // (ActionScript has the class above, and calls it)
+                    if as3() { self.stack.push(Expr::Call(Box::new(Expr::GetLex("super".into())), name, args)); }
+                    else { self.stmts.push(Stmt::Comment(format!("super.{name}({})",
+                        args.iter().map(|a| a.render()).collect::<Vec<_>>().join(", ")))); }
                 }
                 OP_CONSTRUCTPROP => {
                     let mn_idx = read_u30_at(self.bc, &mut pos);
@@ -1784,7 +1790,7 @@ impl<'a> BlockDecoder<'a> {
                 OP_ISTYPELATE  => { let r = self.pop(); let l = self.pop(); self.stack.push(Expr::BinOp("is", Box::new(l), Box::new(r))); }
                 OP_IN          => { let r = self.pop(); let l = self.pop(); self.stack.push(Expr::BinOp("in", Box::new(l), Box::new(r))); }
                 OP_GETDESCENDANTS => { read_u30_at(self.bc, &mut pos); self.pop(); self.stack.push(Expr::Unknown); }
-                OP_THROW => { let e = self.pop(); self.stmts.push(Stmt::Comment(format!("throw {}", e.render()))); }
+                OP_THROW => { let e = self.pop(); self.stmts.push(if as3() { Stmt::Expr(Expr::UnOp("throw ", Box::new(e))) } else { Stmt::Comment(format!("throw {}", e.render())) }); }
                 OP_RETURNVOID  => { self.stmts.push(Stmt::Return(None)); return None; }
                 OP_RETURNVALUE => { let v = self.pop(); self.stmts.push(Stmt::Return(Some(v))); return None; }
 
@@ -1836,12 +1842,14 @@ impl<'a> BlockDecoder<'a> {
                     let idx = read_u30_at(self.bc, &mut pos);
                     let name = self.multiname(idx);
                     let obj = self.pop();
+                    let obj = if as3() { Expr::GetLex("super".into()) } else { obj };
                     self.stack.push(Expr::GetProperty(Box::new(obj), name));
                 }
                 OP_SETSUPER => {
                     let idx = read_u30_at(self.bc, &mut pos);
                     let name = self.multiname(idx);
                     let val = self.pop(); let obj = self.pop();
+                    let obj = if as3() { Expr::GetLex("super".into()) } else { obj };
                     self.stmts.push(Stmt::SetProp(obj, name, val));
                 }
                 // the switch table is read by the block walk, which takes the index off the stack;

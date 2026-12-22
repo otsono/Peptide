@@ -1313,7 +1313,8 @@ fn build_anim_frame_images(
 
             // (an animation cut into pieces keeps its clips in its frames)
             let cut = !crate::sprite_parser::sub_anim_image_splits(&fm_name, &crate::sprite_parser::extract_frame_labels_from_tags(&sprite.tags), sprite.num_frames).is_empty();
-            let own_here: Vec<OwnClock> = if cut { Vec::new() } else {
+            // (in an engine's animation a clip inside plays with it, drawn into its frames)
+            let own_here: Vec<OwnClock> = if cut || !crate::kept::on() { Vec::new() } else {
                 own_all.iter().filter(|(s, ..)| *s == sprite.id).map(|(_, _, d, t)| OwnClock { depth: *d, track: t.clone() }).collect()
             };
             let own: BTreeSet<u16> = own_here.iter().map(|o| o.depth).collect();
@@ -3237,6 +3238,24 @@ fn note_borrowed(name: &str, bytes: &[u8]) {
 pub fn borrowed_package(name: &str) -> Option<std::rc::Rc<Vec<u8>>> {
     BORROWED.with(|b| b.borrow().get(&crate::projectile_gen::projectile_content_id(name)).cloned())
 }
+/// The projectiles of a list drawn with a clip borrowed from a package that declares a fighter, taken
+/// off it: their names
+pub fn fighters_own(list: &mut Vec<DiscoveredProjectile>) -> Vec<String> {
+    let mut asked: Vec<(std::rc::Rc<Vec<u8>>, bool)> = Vec::new();
+    let mut theirs = Vec::new();
+    list.retain(|p| {
+        let Some(bytes) = borrowed_package(&p.name) else { return true };
+        let fighter = asked.iter().find(|(b, _)| std::rc::Rc::ptr_eq(b, &bytes)).map(|(_, f)| *f).unwrap_or_else(|| {
+            let f = crate::model::SourceModel::read(&bytes).is_ok_and(|m| !m.fighters().is_empty());
+            asked.push((bytes, f));
+            f
+        });
+        if fighter { theirs.push(p.name.clone()); }
+        !fighter
+    });
+    theirs
+}
+
 thread_local! {
     /// a class asked for by name whose stated clip its own package does not carry: by the wanted
     /// id, the class, the clip's linkage, and the package the class is in

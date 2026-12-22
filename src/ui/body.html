@@ -290,6 +290,7 @@
 
       <div class="wiz-step active" data-step="welcome">
         <h2>Welcome to Peptide</h2>
+        <p>Make, convert and play mods for Fraymakers and SSF2.</p>
       </div>
 
       <div class="wiz-step" data-step="engines">
@@ -550,7 +551,7 @@
 
       <!-- 4: what runs in it -->
       <div class="l-label">Injections
-        <button class="l-link" onclick="openInjectionsModal()">Get more…</button>
+        <button class="l-link" onclick="openInjectionsModal()">Get More…</button>
       </div>
       <div class="inj-chips" id="launch-injections"></div>
 
@@ -589,8 +590,8 @@
       </div>
       <div class="inj-foot"><span id="inj-status"></span></div>
       <div class="m-actions-row">
-        <button class="btn-ghost" onclick="ipcSend('@@injections:site')" title="Open in Browser">Open the marketplace</button>
-        <button class="btn-ghost" onclick="ipcSend('@@injections:open')">Open injections folder</button>
+        <button class="btn-ghost" onclick="ipcSend('@@injections:site')" title="Open in Browser">Open Marketplace</button>
+        <button class="btn-ghost" onclick="ipcSend('@@injections:open')">Open Injections Folder</button>
         <button class="btn-ghost" onclick="refreshInjections()">Refresh</button>
         <button class="btn-ghost" id="inj-update-all" style="display:none" onclick="updateAllInjections()">Update all</button>
         <button class="btn-primary" onclick="closeInjectionsModal()">Done</button>

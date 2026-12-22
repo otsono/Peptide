@@ -263,7 +263,15 @@ pub struct CostumeData {
     pub pa_colors: Vec<u32>,
     #[serde(default)]
     pub pa_replacements: Vec<u32>,
+    /// a costume stated as colour settings (`COLOUR_SETTINGS`) laid over the whole art instead of
+    /// lists of colours; the four lists are empty then
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub adjust: BTreeMap<String, f64>,
 }
+
+/// the settings a costume can state instead of lists of colours
+pub const COLOUR_SETTINGS: [&str; 12] = ["hue", "saturation", "brightness", "contrast", "redMultiplier", "greenMultiplier",
+    "blueMultiplier", "alphaMultiplier", "redOffset", "greenOffset", "blueOffset", "alphaOffset"];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AttackData {
@@ -4587,6 +4595,11 @@ impl AbcVisitor for ProjectileVisitor {
         Some(StackVal::Tag(name.to_string()))
     }
 
+    /// The same class read in two steps, the name found and then read, as our compiler writes it.
+    fn on_getproperty(&mut self, name: &str, receiver: &StackVal) -> Option<StackVal> {
+        matches!(receiver, StackVal::Tag(t) if t == name).then(|| receiver.clone())
+    }
+
     fn on_newobject(
         &mut self,
         obj: BTreeMap<String, StackVal>,
@@ -4867,6 +4880,8 @@ pub fn scan_all_costume_methods(abc: &AbcFile) -> BTreeMap<String, Vec<CostumeDa
 ///     replacements } }`. Costume name comes from `base` (Default) or
 ///     `team` (capitalised) or a synthesised `Alt N` counter.
 ///
+///     An entry can state colour settings (`COLOUR_SETTINGS`) in place of its lists.
+///
 ///   - Pattern B (character file): `{ name: "...", colors: [uint…] }`.
 ///     Costume name is the literal `name`; no `replacements`.
 ///
@@ -4895,11 +4910,15 @@ impl AbcVisitor for CostumeVisitor {
         obj: BTreeMap<String, StackVal>,
         current_char: &Option<String>,
     ) -> NewObjectAction {
+        let adjust: BTreeMap<String, f64> = COLOUR_SETTINGS.iter().filter_map(|k| match obj.get(*k) { Some(StackVal::Num(n)) => Some((k.to_string(), *n)), _ => None }).collect();
+        // (an entry of colour settings holds nothing but them, whose it is and what it says of itself)
+        let settings = !adjust.is_empty() && current_char.is_some() && obj.keys().all(|k| COLOUR_SETTINGS.contains(&k.as_str()) || matches!(k.as_str(), "team" | "base" | "metadata"));
         // Pattern A — misc.ssf style.
-        if let Some(StackVal::Obj(ps)) = obj.get("paletteSwap") {
+        let swap = match obj.get("paletteSwap") { Some(StackVal::Obj(ps)) => Some(ps.clone()), _ if settings => Some(BTreeMap::new()), _ => None };
+        if let Some(ps) = &swap {
             let colors = stackval_arr_to_u32(ps.get("colors"));
             let replacements = stackval_arr_to_u32(ps.get("replacements"));
-            if colors.len() >= 4 && colors.len() == replacements.len() {
+            if settings || (colors.len() >= 4 && colors.len() == replacements.len()) {
                 let char_key = current_char.clone().unwrap_or_else(|| "unknown".to_string());
                 let alt_n = self.alt_counters.entry(char_key.clone()).or_insert(0);
                 let team = !obj.contains_key("base") && matches!(obj.get("team"), Some(StackVal::Str(_)));
@@ -4925,7 +4944,7 @@ impl AbcVisitor for CostumeVisitor {
                 } else { (vec![], vec![]) };
                 self.numbers.entry(char_key.clone()).or_default().push([stackval_arr_to_f64(ps.get("colors")), stackval_arr_to_f64(ps.get("replacements")), pc, pr]);
                 self.per_char.entry(char_key).or_default()
-                    .push(CostumeData { name: costume_name, colors, replacements, team, pa_colors, pa_replacements });
+                    .push(CostumeData { name: costume_name, colors, replacements, team, pa_colors, pa_replacements, adjust: if settings { adjust } else { BTreeMap::new() } });
             }
         }
         // Pattern B — character-file style.
@@ -4939,7 +4958,7 @@ impl AbcVisitor for CostumeVisitor {
                 let char_key = current_char.clone().unwrap_or_else(|| "unknown".to_string());
                 self.numbers.entry(char_key.clone()).or_default().push(Default::default());
                 self.per_char.entry(char_key).or_default()
-                    .push(CostumeData { name: name.clone(), colors, replacements: vec![], team: false, pa_colors: vec![], pa_replacements: vec![] });
+                    .push(CostumeData { name: name.clone(), colors, replacements: vec![], team: false, pa_colors: vec![], pa_replacements: vec![], adjust: BTreeMap::new() });
             }
         }
         NewObjectAction::PushObj(obj)

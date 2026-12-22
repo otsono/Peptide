@@ -294,6 +294,7 @@ pub(crate) fn inject_rollback_resend_part(code: &mut Bytecode) -> anyhow::Result
     let ticks = std::env::var("PEPTIDE_ROLLBACK_RESEND_TICKS").ok().and_then(|v| v.parse().ok()).unwrap_or(RESEND_TICKS).max(1);
     let again = std::env::var("PEPTIDE_ROLLBACK_RESEND_AGAIN").ok().and_then(|v| v.parse().ok()).unwrap_or(RESEND_AGAIN_TICKS).max(ticks);
     inject_rollback_resend(code, ticks, again)?;
+    inject_rollback_resent_checksums(code)?;
     Ok((ticks, again))
 }
 
@@ -347,6 +348,99 @@ pub(crate) fn inject_rollback_resend(code: &mut Bytecode, ticks: i32, again: i32
     Ok(())
 }
 
+/// A frame sent again goes out with the checksum it went out with the first time. Each frame of a
+/// packet carries the checksum of a frame settled long before it, and where that is kept is
+/// written over with the frame's own once it settles. The game's answer to a player asking for a
+/// frame allows for that and its packets of inputs do not, so a frame that reached the other
+/// player only the second time was compared with another frame's checksum and called a desync.
+/// Another player's game may not have this, so what arrives is only compared on the newest frame
+/// of a packet, the one it was made for. A match that really is out of step stays out of step, so
+/// the next packet says so.
+pub(crate) fn inject_rollback_resent_checksums(code: &mut Bytecode) -> anyhow::Result<()> {
+    use hlbc::types::{RefField, RefFun, RefInt};
+    let (client, stream, group, frame) = ("pxf.client.ALobbyClient", "pxf.net.PlayerDataSyncStream", "pxf.net.DataFrameGroup", "pxf.net.DataFrame");
+    let (stream_t, group_t, frame_t) = (require_type(code, stream)?, require_type(code, group)?, require_type(code, frame)?);
+    let (get_group, get_frame, number) = (require_fn(code, "getDataFrameGroup", Some(stream))?, require_fn(code, "getDataFrameFor", Some(group))?, require_fn(code, "get_Frame", Some(group))?);
+    let (sync_f, stream_f, slot_f) = (require_field(code, frame, "sync")?, require_field(code, client, "m_playerSyncStream")?, require_field(code, client, "m_playerSlotIndex")?);
+    let value = require_fn(code, "getDesyncValueForFrame", Some("pxf.core.NetworkMatch"))?;
+    // how long before a frame the one its checksum is of settled
+    let before = {
+        let fx = require_fn(code, "sendClientInputs", Some("pxf.core.RollbackNetworkMatch"))?;
+        let f = &code.functions[function_index_by_findex(code, fx).ok_or_else(|| anyhow::anyhow!("a match sends nothing"))?];
+        let at = f.ops.iter().position(|op| matches!(op, Opcode::Call2 { fun, .. } if fun.0 == value)).ok_or_else(|| anyhow::anyhow!("a frame is sent with no checksum"))?;
+        f.ops[at.saturating_sub(8)..at].windows(2).find_map(|w| match w {
+            [Opcode::Int { dst, ptr }, Opcode::Sub { b, .. }] if b == dst => Some(*ptr),
+            _ => None,
+        }).ok_or_else(|| anyhow::anyhow!("the checksum sent is not an earlier frame's"))?
+    };
+    let zero_i = RefInt(add_int(code, 0));
+    let fx = require_fn(code, "sendMyDataFrame", Some(client))?;
+    let fidx = function_index_by_findex(code, fx).ok_or_else(|| anyhow::anyhow!("{client}.sendMyDataFrame has no body"))?;
+    let f = &code.functions[fidx];
+    let (read, out, held) = f.ops.iter().enumerate().find_map(|(i, op)| match op {
+        Opcode::Field { dst, obj, field } if field.0 == sync_f && f.regs[obj.0 as usize].0 == frame_t => Some((i, *dst, *obj)),
+        _ => None,
+    }).ok_or_else(|| anyhow::anyhow!("a packet's checksums are not read here"))?;
+    // (another part has done it already)
+    if !matches!(f.ops.get(read + 1), Some(Opcode::SetField { src, .. }) if *src == out) { return Ok(()) }
+    let grp = f.ops[..read].iter().rev().find_map(|op| match op {
+        Opcode::Call2 { dst, fun, arg0, .. } if fun.0 == get_frame && *dst == held => Some(*arg0),
+        _ => None,
+    }).ok_or_else(|| anyhow::anyhow!("a packet's frames are not found here"))?;
+    let f = &mut code.functions[fidx];
+    let mut a = Asm::new(f.regs.len() as u32);
+    let (at, k, slot, st, g, d) = (a.reg(ty::int()), a.reg(ty::int()), a.reg(ty::int()), a.reg(stream_t), a.reg(group_t), a.reg(frame_t));
+    let (none, done) = (a.label(), a.label());
+    a.op(Opcode::Call1 { dst: at, fun: RefFun(number), arg0: grp });
+    a.op(Opcode::Int { dst: k, ptr: before });
+    a.op(Opcode::Sub { dst: at, a: at, b: k });
+    a.op(Opcode::Int { dst: k, ptr: zero_i });
+    a.jsgte(k, at, none);
+    a.op(Opcode::GetThis { dst: st, field: RefField(stream_f) });
+    a.jnull(st, done);
+    a.op(Opcode::Call2 { dst: g, fun: RefFun(get_group), arg0: st, arg1: at });
+    a.jnull(g, done);
+    a.op(Opcode::GetThis { dst: slot, field: RefField(slot_f) });
+    a.op(Opcode::Call2 { dst: d, fun: RefFun(get_frame), arg0: g, arg1: slot });
+    a.jnull(d, done);
+    a.op(Opcode::Field { dst: out, obj: d, field: RefField(sync_f) });
+    a.jalways(done);
+    a.place(none);
+    a.op(Opcode::Int { dst: out, ptr: zero_i });
+    a.place(done);
+    let (ops, regs) = a.finish();
+    add_regs(f, &regs);
+    insert_ops_at(f, read + 1, ops)?;
+
+    let (synced, dropped) = (require_fn(code, "get_Synced", Some(group))?, require_fn(code, "shouldDropReceivePacket", Some(client))?);
+    let one_i = RefInt(add_int(code, 1));
+    let fx = require_fn(code, "receiveMessage", Some(client))?;
+    let fidx = function_index_by_findex(code, fx).ok_or_else(|| anyhow::anyhow!("{client}.receiveMessage has no body"))?;
+    let f = &mut code.functions[fidx];
+    let (index, count) = f.ops.windows(4).find_map(|w| match w {
+        [Opcode::JSGte { a, b, .. }, Opcode::Mov { dst, src }, Opcode::Incr { dst: i }, Opcode::Call1 { fun, .. }] if a == src && i == src && fun.0 == dropped => Some((*dst, *b)),
+        _ => None,
+    }).ok_or_else(|| anyhow::anyhow!("a packet's frames are not gone through here"))?;
+    let (at, same) = f.ops.iter().enumerate().find_map(|(i, op)| match op { Opcode::Call1 { dst, fun, .. } if fun.0 == synced => Some((i + 1, *dst)), _ => None })
+        .ok_or_else(|| anyhow::anyhow!("checksums are not compared here"))?;
+    let mut a = Asm::new(f.regs.len() as u32);
+    let (last, k) = (a.reg(ty::int()), a.reg(ty::int()));
+    let newest = a.label();
+    a.op(Opcode::Int { dst: k, ptr: one_i });
+    a.op(Opcode::Sub { dst: last, a: count, b: k });
+    a.jeq(index, last, newest);
+    a.op(Opcode::Bool { dst: same, value: hlbc::types::ValBool(true) });
+    a.place(newest);
+    let (ops, regs) = a.finish();
+    add_regs(f, &regs);
+    insert_ops_at(f, at, ops)?;
+    Ok(())
+}
+
+/// How far ahead of a player without acknowledgements this side lets itself get before it waits.
+pub(crate) const ROLLBACK_AHEAD_MOST: i32 = 3;
+/// Ticks between two such waits: the other side's next frames have to arrive to be measured.
+pub(crate) const ROLLBACK_AHEAD_REST: i32 = 60;
 /// The most frames one acknowledged packet carries: about 1 KB, inside one datagram.
 pub(crate) const ROLLBACK_ACK_MOST_FRAMES: i32 = 32;
 /// The event scripts hear when another player's packets carry no acknowledgement.
@@ -364,6 +458,10 @@ pub(crate) const ROLLBACK_ACK_EVENT: &str = "PLAYERS_WITHOUT_ACKS";
 /// nothing is lost a packet carries only what is still unconfirmed, which is less than the
 /// game's own. With anyone in the match who sends no number, packets are what they would be
 /// without this. What a frame is simulated with does not change.
+/// The game's answer to a player asking for a lost frame is a message of another kind, which
+/// carries no number whoever sent it, so it says nothing about its sender.
+/// A player who sends no number does not catch up for several seconds when their game started the
+/// match later, so the side ahead waits for them: until then every frame of theirs is a late one.
 /// `interp`: the global Peptide keeps its script interpreter in, to tell scripts
 /// (`PLAYERS_WITHOUT_ACKS`) when another player sends none; `None` tells nobody.
 pub(crate) fn inject_rollback_acks(code: &mut Bytecode, interp: Option<usize>) -> anyhow::Result<()> {
@@ -406,7 +504,7 @@ pub(crate) fn inject_rollback_acks(code: &mut Bytecode, interp: Option<usize>) -
         obj.fields.push(f);
         RefField(obj.fields.len() - 1)
     };
-    // whether this player has been counted as sending none, and how many have
+    // whether this player sends none
     let warned_i = add_string(code, "__peptideWarned");
     let warned_by = {
         let obj = code.types[peer_t].get_type_obj_mut().ok_or_else(|| anyhow::anyhow!("{peer} is not a class"))?;
@@ -417,7 +515,6 @@ pub(crate) fn inject_rollback_acks(code: &mut Bytecode, interp: Option<usize>) -
     };
     let statics_t = require_type(code, &statics_name(client))?;
     let statics_g = code.globals.iter().position(|g| g.0 == statics_t).ok_or_else(|| anyhow::anyhow!("{client} keeps nothing of its own"))?;
-    let without_i = add_string(code, "__peptidePlayersWithoutAcks");
     // what tells the scripts: their dispatcher, looked up by name in the interpreter's variables
     let tell = match interp {
         Some(g) => {
@@ -427,13 +524,21 @@ pub(crate) fn inject_rollback_acks(code: &mut Bytecode, interp: Option<usize>) -
         }
         None => None,
     };
-    let without_by = {
+    // kept once for the client: whether the last player to send has no acknowledgements,
+    // ticks still to wait for them, and ticks until this side may wait again
+    let mut kept = |name: &str, of: usize| -> anyhow::Result<RefField> {
+        let name = RefString(add_string(code, name));
         let obj = code.types[statics_t].get_type_obj_mut().ok_or_else(|| anyhow::anyhow!("{client} is not a class"))?;
-        let f = ObjField { name: RefString(without_i), t: RefType(ty::int()) };
+        let f = ObjField { name, t: RefType(of) };
         obj.own_fields.push(f.clone());
         obj.fields.push(f);
-        RefField(obj.fields.len() - 1)
+        Ok(RefField(obj.fields.len() - 1))
     };
+    let (stock_by, wait_by, rest_by) = (kept("__peptideNoAcks", ty::int())?, kept("__peptideWait", ty::int())?, kept("__peptideWaitRest", ty::int())?);
+    // the scripts that have been told: a match brings its own, sometimes after its first frames
+    let told_by = kept("__peptideTold", ty::interp())?;
+    let (ahead_i, rest_i) = (RefInt(add_int(code, ROLLBACK_AHEAD_MOST)), RefInt(add_int(code, ROLLBACK_AHEAD_REST)));
+    inject_rollback_resent_checksums(code)?;
     // how far back a packet's frames reach from the frame it is sent for, besides the amount asked
     let back = {
         let fidx = function_index_by_findex(code, surrounding).ok_or_else(|| anyhow::anyhow!("getSurroundingDataFrames has no body"))?;
@@ -486,7 +591,7 @@ pub(crate) fn inject_rollback_acks(code: &mut Bytecode, interp: Option<usize>) -
     }
 
     // reading: those four bytes, when a packet has them, go on the message (one more, so a
-    // packet without them reads as none)
+    // packet without them reads as 0, and a message of another kind has nothing there)
     let msg_t;
     {
         let fx = require_fn(code, "readBinaryPacket", Some(client))?;
@@ -512,13 +617,14 @@ pub(crate) fn inject_rollback_acks(code: &mut Bytecode, interp: Option<usize>) -
         a.op(Opcode::Field { dst: len, obj: bytes, field: RefField(bytes_len_f) });
         a.op(Opcode::Int { dst: n, ptr: four_i });
         a.op(Opcode::Add { dst: end, a: cur, b: n });
+        a.op(Opcode::Int { dst: got, ptr: zero_i });
         a.jslt(len, end, none);
         a.op(Opcode::Call2 { dst: got, fun: RefFun(get_i32), arg0: bytes, arg1: cur });
         a.op(Opcode::Int { dst: n, ptr: one_i });
         a.op(Opcode::Add { dst: got, a: got, b: n });
+        a.place(none);
         a.op(Opcode::ToDyn { dst: d, src: got });
         a.op(Opcode::SetField { obj: msg, field: RefField(ack_vf), src: d });
-        a.place(none);
         let (ops, regs) = a.finish();
         add_regs(f, &regs);
         insert_ops_at(f, at, ops)?;
@@ -545,22 +651,29 @@ pub(crate) fn inject_rollback_acks(code: &mut Bytecode, interp: Option<usize>) -
         let f = &mut code.functions[fidx];
         let mut a = Asm::new(f.regs.len() as u32);
         let (d, held) = (a.reg(dyn_t), a.reg(ty::int()));
+        let (zero, one, seen, count, statics, told) = (a.reg(ty::int()), a.reg(ty::int()), a.reg(ty::int()), a.reg(ty::int()), a.reg(statics_t), a.reg(ty::interp()));
+        let (first, without, skip) = (a.label(), a.label(), a.label());
         a.op(Opcode::Field { dst: d, obj: msg, field: RefField(ack_vf) });
-        a.op(Opcode::SafeCast { dst: held, src: d });
-        a.op(Opcode::SetField { obj: p, field: held_by, src: held });
-        // a packet of inputs with none: this player plays the game's own way, counted once
-        let (zero, seen, count, statics) = (a.reg(ty::int()), a.reg(ty::int()), a.reg(ty::int()), a.reg(statics_t));
-        let skip = a.label();
+        a.jnull(d, skip);
         a.op(Opcode::Int { dst: zero, ptr: zero_i });
-        a.jnoteq(held, zero, skip);
-        a.op(Opcode::Field { dst: seen, obj: p, field: warned_by });
-        a.jnoteq(seen, zero, skip);
-        a.op(Opcode::Int { dst: seen, ptr: one_i });
-        a.op(Opcode::SetField { obj: p, field: warned_by, src: seen });
+        a.op(Opcode::Int { dst: one, ptr: one_i });
         a.op(Opcode::GetGlobal { dst: statics, global: hlbc::types::RefGlobal(statics_g) });
-        a.op(Opcode::Field { dst: count, obj: statics, field: without_by });
-        a.op(Opcode::Add { dst: count, a: count, b: seen });
-        a.op(Opcode::SetField { obj: statics, field: without_by, src: count });
+        // a player's first packet of inputs says which they are, for as long as they are connected
+        a.op(Opcode::Field { dst: seen, obj: p, field: warned_by });
+        a.jnoteq(seen, zero, without);
+        a.op(Opcode::SafeCast { dst: held, src: d });
+        a.jeq(held, zero, first);
+        a.op(Opcode::SetField { obj: p, field: held_by, src: held });
+        a.op(Opcode::SetField { obj: statics, field: stock_by, src: zero });
+        a.jalways(skip);
+        a.place(first);
+        a.op(Opcode::Field { dst: seen, obj: p, field: held_by });
+        a.jnoteq(seen, zero, skip);
+        a.op(Opcode::SetField { obj: p, field: warned_by, src: one });
+        a.op(Opcode::Null { dst: told });
+        a.op(Opcode::SetField { obj: statics, field: told_by, src: told });
+        a.place(without);
+        a.op(Opcode::SetField { obj: statics, field: stock_by, src: one });
         // and the scripts are told, once for each such player: nothing runs for them otherwise
         if let Some((g, vars_f, vars_t, vars_get, dispatch_g, event_g)) = tell {
             let (interp, vars, key, dispatch, data, exc, out) = (a.reg(ty::interp()), a.reg(vars_t), a.reg(ty::string()),
@@ -568,11 +681,33 @@ pub(crate) fn inject_rollback_acks(code: &mut Bytecode, interp: Option<usize>) -
             let caught = a.label();
             a.op(Opcode::GetGlobal { dst: interp, global: hlbc::types::RefGlobal(g) });
             a.jnull(interp, skip);
+            a.op(Opcode::Field { dst: told, obj: statics, field: told_by });
+            a.jeq(interp, told, skip);
             a.op(Opcode::Field { dst: vars, obj: interp, field: RefField(vars_f) });
             a.jnull(vars, skip);
             a.op(Opcode::GetGlobal { dst: key, global: hlbc::types::RefGlobal(dispatch_g) });
             a.op(Opcode::Call2 { dst: dispatch, fun: RefFun(vars_get), arg0: vars, arg1: key });
             a.jnull(dispatch, skip);
+            a.op(Opcode::SetField { obj: statics, field: told_by, src: interp });
+            // how many of the players connected send none
+            let (list, raw, el, other, at, len) = (a.reg(ty::array_obj()), a.reg(ty::array()), a.reg(ty::dynamic()), a.reg(peer_t), a.reg(ty::int()), a.reg(ty::int()));
+            let (next, counted) = (a.label(), a.label());
+            a.op(Opcode::Mov { dst: count, src: zero });
+            a.op(Opcode::Mov { dst: at, src: zero });
+            a.op(Opcode::Call1 { dst: list, fun: RefFun(players), arg0: Reg(0) });
+            a.jnull(list, counted);
+            a.place_loop(next);
+            a.op(Opcode::Field { dst: len, obj: list, field: RefField(len_f) });
+            a.jsgte(at, len, counted);
+            a.op(Opcode::Field { dst: raw, obj: list, field: RefField(arr_f) });
+            a.op(Opcode::GetArray { dst: el, array: raw, index: at });
+            a.op(Opcode::Incr { dst: at });
+            a.op(Opcode::UnsafeCast { dst: other, src: el });
+            a.jnull(other, next);
+            a.op(Opcode::Field { dst: seen, obj: other, field: warned_by });
+            a.op(Opcode::Add { dst: count, a: count, b: seen });
+            a.jalways(next);
+            a.place(counted);
             a.op(Opcode::GetGlobal { dst: key, global: hlbc::types::RefGlobal(event_g) });
             a.op(Opcode::ToDyn { dst: data, src: count });
             a.trap(exc, caught);
@@ -635,8 +770,11 @@ pub(crate) fn inject_rollback_acks(code: &mut Bytecode, interp: Option<usize>) -
         a.op(Opcode::Field { dst: uid, obj: p, field: RefField(peer_uid_f) });
         a.jeq(uid, me, next);
         a.op(Opcode::Field { dst: held, obj: p, field: held_by });
-        // someone who says nothing: the packet stays what it would be
+        // someone who says nothing, or whose number is from the match before this one: the packet
+        // stays what it would be
         a.jeq(held, zero, done);
+        a.op(Opcode::Sub { dst: k, a: held, b: one });
+        a.jslt(frame, k, done);
         a.jeq(any, zero, take);
         a.jsgte(held, oldest, next);
         a.place(take);
@@ -677,14 +815,83 @@ pub(crate) fn inject_rollback_acks(code: &mut Bytecode, interp: Option<usize>) -
         add_regs(f, &regs);
         insert_ops_at(f, at, ops)?;
     }
+
+    // keeping in step: ahead of a player without numbers, this side has its next ticks wait
+    {
+        let class = "pxf.core.NetworkMatch";
+        let behind_f = require_field(code, class, "frameTimingDeficit")?;
+        let fx = require_fn(code, "peerTimeSync", Some(class))?;
+        let fidx = function_index_by_findex(code, fx).ok_or_else(|| anyhow::anyhow!("{class}.peerTimeSync has no body"))?;
+        let f = &mut code.functions[fidx];
+        let (at, behind) = f.ops.windows(3).enumerate().find_map(|(i, w)| match w {
+            [Opcode::SDiv { dst, .. }, Opcode::Float { dst: z, .. }, Opcode::JNotLt { a, b, .. }]
+                if a == z && b == dst && f.ops[i..].iter().take(12).any(|op| matches!(op, Opcode::SetThis { field, .. } if field.0 == behind_f)) => Some((i + 1, *dst)),
+            _ => None,
+        }).ok_or_else(|| anyhow::anyhow!("how far behind this side is is not worked out here"))?;
+        let mut a = Asm::new(f.regs.len() as u32);
+        let (st, n, k) = (a.reg(statics_t), a.reg(ty::int()), a.reg(ty::int()));
+        let skip = a.label();
+        a.op(Opcode::GetGlobal { dst: st, global: hlbc::types::RefGlobal(statics_g) });
+        a.op(Opcode::Int { dst: k, ptr: zero_i });
+        a.op(Opcode::Field { dst: n, obj: st, field: stock_by });
+        a.jeq(n, k, skip);
+        a.op(Opcode::Field { dst: n, obj: st, field: rest_by });
+        a.jnoteq(n, k, skip);
+        a.op(Opcode::ToInt { dst: n, src: behind });
+        a.op(Opcode::Sub { dst: n, a: k, b: n });
+        a.op(Opcode::Int { dst: k, ptr: ahead_i });
+        a.jslt(n, k, skip);
+        a.op(Opcode::SetField { obj: st, field: wait_by, src: n });
+        a.op(Opcode::Int { dst: k, ptr: rest_i });
+        a.op(Opcode::SetField { obj: st, field: rest_by, src: k });
+        a.place(skip);
+        let (ops, regs) = a.finish();
+        add_regs(f, &regs);
+        insert_ops_at(f, at, ops)?;
+        let class = "pxf.core.RollbackNetworkMatch";
+        let fx = require_fn(code, "update", Some(class))?;
+        let fidx = function_index_by_findex(code, fx).ok_or_else(|| anyhow::anyhow!("{class}.update has no body"))?;
+        let f = &mut code.functions[fidx];
+        let mut a = Asm::new(f.regs.len() as u32);
+        let (st, n, k, void) = (a.reg(statics_t), a.reg(ty::int()), a.reg(ty::int()), a.reg(ty::void()));
+        let (rested, go) = (a.label(), a.label());
+        a.op(Opcode::GetGlobal { dst: st, global: hlbc::types::RefGlobal(statics_g) });
+        a.op(Opcode::Int { dst: k, ptr: zero_i });
+        a.op(Opcode::Field { dst: n, obj: st, field: rest_by });
+        a.jsgte(k, n, rested);
+        a.op(Opcode::Decr { dst: n });
+        a.op(Opcode::SetField { obj: st, field: rest_by, src: n });
+        a.place(rested);
+        a.op(Opcode::Field { dst: n, obj: st, field: wait_by });
+        a.jsgte(k, n, go);
+        a.op(Opcode::Decr { dst: n });
+        a.op(Opcode::SetField { obj: st, field: wait_by, src: n });
+        a.op(Opcode::Ret { ret: void });
+        a.place(go);
+        let (ops, regs) = a.finish();
+        add_regs(f, &regs);
+        insert_ops_front(f, ops);
+    }
     Ok(())
 }
+
+/// The frames of a match its countdown takes, more or less: three seconds.
+pub(crate) const ROLLBACK_START: i32 = 180;
 
 /// The match keeps in step with the other players all the time. The game works out how far
 /// behind them this side is, and catches up, only once it has stopped to wait for them; this
 /// works it out on every tick, so a drift is caught up while it is small (the game's own nudge
 /// to the frame rate) instead of at the prediction limit. The game paces how often it acts on
 /// it. Only when this side runs, not what a frame computes, changes.
+/// It also starts at once: the game waits for five pings taken during the match, one a second, so
+/// a side whose match started later stayed behind for the first seconds and every frame rolled
+/// back. The pings of the lobby stand in until the match has its own, and one is enough.
+/// And a match does not run ahead before anyone else's has begun: each game starts its own as soon
+/// as it has loaded, and the first to finish played on to the prediction limit. It waits after its
+/// first frame until the others' inputs arrive, so the countdowns start together.
+/// Through the first `ROLLBACK_START` frames the two are also held closer than in play, where a
+/// skipped or a held frame would be seen: the side ahead waits a frame or two past what the ping
+/// makes late anyway (a game stutters on its first frames), and the side behind catches up at once.
 pub(crate) fn inject_rollback_time_sync(code: &mut Bytecode) -> anyhow::Result<()> {
     let class = "pxf.core.RollbackNetworkMatch";
     let sync = require_fn(code, "peerTimeSync", Some("pxf.core.NetworkMatch"))?;
@@ -697,6 +904,193 @@ pub(crate) fn inject_rollback_time_sync(code: &mut Bytecode) -> anyhow::Result<(
         _ => None,
     }).ok_or_else(|| anyhow::anyhow!("the match does not keep in step here"))?;
     insert_ops_at(f, 0, vec![Opcode::Call1 { dst, fun: hlbc::types::RefFun(sync), arg0: Reg(0) }])?;
+    use hlbc::types::{RefField, RefFun, RefGlobal, RefInt};
+    let (base, client, lobby, peer) = ("pxf.core.NetworkMatch", "pxf.client.ALobbyClient", "pxf.controllers.$LobbyController", "pxf.net.PlayerConnectionInfo");
+    let (samples_f, samples_t) = field_and_type(code, base, "pingSamples")?;
+    let (client_f, client_t) = field_and_type(code, lobby, "client")?;
+    let (lobby_t, peer_t, ping_f) = (require_type(code, lobby)?, require_type(code, peer)?, require_field(code, peer, "ping")?);
+    let lobby_g = code.globals.iter().position(|g| g.0 == lobby_t).ok_or_else(|| anyhow::anyhow!("the lobby is not reached"))?;
+    let (samples_len_f, (samples_bytes_f, bytes_t)) = (require_field(code, "hl.types.ArrayBytes_Float", "length")?, field_and_type(code, "hl.types.ArrayBytes_Float", "bytes")?);
+    let (settled_f, frame_f, delay_f) = (require_field(code, class, "confirmFrame")?, require_field(code, base, "elapsedFrames")?, require_field(code, lobby, "INPUT_DELAY")?);
+    let [zero_i, one_i, two_i, three_i, up_i, hundred_i, start_i] = [0, 1, 2, 3, 99, 100, ROLLBACK_START].map(|n| RefInt(add_int(code, n)));
+    let f = &mut code.functions[fidx];
+    let (at, limit) = f.ops.iter().enumerate().find_map(|(i, op)| match op {
+        // how many frames are not settled yet, against the most the game lets there be
+        Opcode::JSLt { a, b, .. } => {
+            let back = &f.ops[i.saturating_sub(8)..i];
+            let unsettled = back.iter().any(|o| matches!(o, Opcode::Sub { dst, .. } if dst == a)) && back.iter().any(|o| matches!(o, Opcode::GetThis { field, .. } if field.0 == settled_f));
+            let most = matches!(back.last(), Some(Opcode::Field { dst, .. }) if dst == b);
+            (unsettled && most).then_some((i, *b))
+        }
+        _ => None,
+    }).ok_or_else(|| anyhow::anyhow!("the match does not wait at its prediction limit here"))?;
+    let mut a = Asm::new(f.regs.len() as u32);
+    let (n, k, allow) = (a.reg(ty::int()), a.reg(ty::int()), a.reg(ty::int()));
+    let (own, bytes, ms, st) = (a.reg(samples_t), a.reg(bytes_t), a.reg(ty::float()), a.reg(lobby_t));
+    let (heard, wide, begun) = (a.label(), a.label(), a.label());
+    // (the first frame is settled as it is played: it takes nobody's inputs)
+    a.op(Opcode::GetThis { dst: n, field: RefField(settled_f) });
+    a.op(Opcode::Int { dst: k, ptr: two_i });
+    a.jsgte(n, k, heard);
+    a.op(Opcode::Int { dst: limit, ptr: one_i });
+    a.jalways(begun);
+    a.place(heard);
+    a.op(Opcode::GetThis { dst: n, field: RefField(frame_f) });
+    a.op(Opcode::Int { dst: k, ptr: start_i });
+    a.jsgte(n, k, begun);
+    a.op(Opcode::GetThis { dst: own, field: RefField(samples_f) });
+    a.jnull(own, begun);
+    a.op(Opcode::Field { dst: n, obj: own, field: RefField(samples_len_f) });
+    a.op(Opcode::Int { dst: k, ptr: one_i });
+    a.jslt(n, k, begun);
+    // half the ping in frames of a sixtieth, less the input delay, and two to spare
+    a.op(Opcode::Field { dst: bytes, obj: own, field: RefField(samples_bytes_f) });
+    // (the slowest player's: one a player to begin with)
+    let (i, len, byte, one_ms) = (a.reg(ty::int()), a.reg(ty::int()), a.reg(ty::int()), a.reg(ty::int()));
+    let (more, sized) = (a.label(), a.label());
+    a.op(Opcode::Mov { dst: len, src: n });
+    a.op(Opcode::Int { dst: i, ptr: zero_i });
+    a.op(Opcode::Mov { dst: allow, src: i });
+    a.place_loop(more);
+    a.jsgte(i, len, sized);
+    a.op(Opcode::Int { dst: k, ptr: three_i });
+    a.op(Opcode::Shl { dst: byte, a: i, b: k });
+    a.op(Opcode::Incr { dst: i });
+    a.op(Opcode::GetMem { dst: ms, bytes, index: byte });
+    a.op(Opcode::ToInt { dst: one_ms, src: ms });
+    a.jsgte(allow, one_ms, more);
+    a.op(Opcode::Mov { dst: allow, src: one_ms });
+    a.jalways(more);
+    a.place(sized);
+    a.op(Opcode::Int { dst: k, ptr: three_i });
+    a.op(Opcode::Mul { dst: allow, a: allow, b: k });
+    a.op(Opcode::Int { dst: k, ptr: up_i });
+    a.op(Opcode::Add { dst: allow, a: allow, b: k });
+    a.op(Opcode::Int { dst: k, ptr: hundred_i });
+    a.op(Opcode::SDiv { dst: allow, a: allow, b: k });
+    a.op(Opcode::GetGlobal { dst: st, global: RefGlobal(lobby_g) });
+    a.op(Opcode::Field { dst: n, obj: st, field: RefField(delay_f) });
+    a.op(Opcode::Sub { dst: allow, a: allow, b: n });
+    a.op(Opcode::Int { dst: k, ptr: three_i });
+    a.op(Opcode::Add { dst: allow, a: allow, b: k });
+    a.op(Opcode::Int { dst: k, ptr: two_i });
+    a.jsgte(allow, k, wide);
+    a.op(Opcode::Mov { dst: allow, src: k });
+    a.place(wide);
+    a.jsgte(allow, limit, begun);
+    a.op(Opcode::Mov { dst: limit, src: allow });
+    a.place(begun);
+    let (ops, regs) = a.finish();
+    add_regs(f, &regs);
+    insert_ops_at(f, at, ops)?;
+
+    let (players, push) = (require_fn(code, "get_Players", Some(client))?, require_fn(code, "push", Some("hl.types.ArrayBytes_Float"))?);
+    let (len_f, arr_f) = (require_field(code, "hl.types.ArrayObj", "length")?, require_field(code, "hl.types.ArrayObj", "array")?);
+    let fidx = function_index_by_findex(code, sync).ok_or_else(|| anyhow::anyhow!("{base}.peerTimeSync has no body"))?;
+    let f = &mut code.functions[fidx];
+    let (at, need) = f.ops.windows(2).enumerate().find_map(|(i, w)| match w {
+        [Opcode::Field { dst, .. }, Opcode::JSGte { b, .. }] if b == dst => Some((i + 1, *dst)),
+        _ => None,
+    }).ok_or_else(|| anyhow::anyhow!("the pings are not counted here"))?;
+    insert_ops_at(f, at, vec![Opcode::Int { dst: need, ptr: one_i }])?;
+    let mut a = Asm::new(f.regs.len() as u32);
+    let (own, len, zero, i, ms) = (a.reg(samples_t), a.reg(ty::int()), a.reg(ty::int()), a.reg(ty::int()), a.reg(ty::int()));
+    let (st, c, list, raw, el, p, ping) = (a.reg(lobby_t), a.reg(client_t), a.reg(ty::array_obj()), a.reg(ty::array()), a.reg(ty::dynamic()), a.reg(peer_t), a.reg(ty::float()));
+    let (next, done) = (a.label(), a.label());
+    a.op(Opcode::GetThis { dst: own, field: RefField(samples_f) });
+    a.jnull(own, done);
+    a.op(Opcode::Field { dst: len, obj: own, field: RefField(samples_len_f) });
+    a.op(Opcode::Int { dst: zero, ptr: zero_i });
+    a.jnoteq(len, zero, done);
+    a.op(Opcode::GetGlobal { dst: st, global: RefGlobal(lobby_g) });
+    a.op(Opcode::Field { dst: c, obj: st, field: RefField(client_f) });
+    a.jnull(c, done);
+    a.op(Opcode::Call1 { dst: list, fun: RefFun(players), arg0: c });
+    a.jnull(list, done);
+    a.op(Opcode::Mov { dst: i, src: zero });
+    a.place_loop(next);
+    a.op(Opcode::Field { dst: len, obj: list, field: RefField(len_f) });
+    a.jsgte(i, len, done);
+    a.op(Opcode::Field { dst: raw, obj: list, field: RefField(arr_f) });
+    a.op(Opcode::GetArray { dst: el, array: raw, index: i });
+    a.op(Opcode::Incr { dst: i });
+    a.op(Opcode::UnsafeCast { dst: p, src: el });
+    a.jnull(p, next);
+    a.op(Opcode::Field { dst: ping, obj: p, field: RefField(ping_f) });
+    a.op(Opcode::ToInt { dst: ms, src: ping });
+    a.jsgte(zero, ms, next);
+    a.op(Opcode::Call2 { dst: ms, fun: RefFun(push), arg0: own, arg1: ping });
+    a.jalways(next);
+    a.place(done);
+    let (ops, regs) = a.finish();
+    add_regs(f, &regs);
+    insert_ops_front(f, ops);
+
+    let (behind_f, engine) = (require_field(code, base, "frameTimingDeficit")?, "pxf.core.$CoreEngine");
+    let (engine_t, skip_f) = (require_type(code, engine)?, require_field(code, engine, "skipFrames")?);
+    let engine_g = code.globals.iter().position(|g| g.0 == engine_t).ok_or_else(|| anyhow::anyhow!("the engine is not reached"))?;
+    let rate = require_fn(code, "get_frameRate", Some("pxf.core.Match"))?;
+    let [thousand_i, most_i, apart_i] = [1000, ROLLBACK_START / 20, ROLLBACK_START / 10].map(|n| RefInt(add_int(code, n)));
+    // the frame it last caught up at: asked for again before those frames have played, a match that
+    // is waiting would be asked for ever, inside one pass of the game's loop
+    let statics = statics_name(client);
+    let statics_t = require_type(code, &statics)?;
+    let statics_g = code.globals.iter().position(|g| g.0 == statics_t).ok_or_else(|| anyhow::anyhow!("{client} keeps nothing of its own"))?;
+    let caught_i = hlbc::types::RefString(add_string(code, "__peptideCaughtUp"));
+    let caught_by = {
+        let obj = code.types[statics_t].get_type_obj_mut().ok_or_else(|| anyhow::anyhow!("{client} is not a class"))?;
+        let f = hlbc::types::ObjField { name: caught_i, t: hlbc::types::RefType(ty::int()) };
+        obj.own_fields.push(f.clone());
+        obj.fields.push(f);
+        RefField(obj.fields.len() - 1)
+    };
+    let fx = require_fn(code, "processFrameTimingDeficit", Some(base))?;
+    let fidx = function_index_by_findex(code, fx).ok_or_else(|| anyhow::anyhow!("{base}.processFrameTimingDeficit has no body"))?;
+    let f = &mut code.functions[fidx];
+    let mut a = Asm::new(f.regs.len() as u32);
+    let (n, k, x, fps, eng, void) = (a.reg(ty::int()), a.reg(ty::int()), a.reg(ty::float()), a.reg(ty::float()), a.reg(engine_t), a.reg(ty::void()));
+    let (last, kept) = (a.reg(ty::int()), a.reg(statics_t));
+    let (play, few, again, wait) = (a.label(), a.label(), a.label(), a.label());
+    a.op(Opcode::GetThis { dst: n, field: RefField(frame_f) });
+    a.op(Opcode::Int { dst: k, ptr: start_i });
+    a.jsgte(n, k, play);
+    a.op(Opcode::GetGlobal { dst: eng, global: RefGlobal(engine_g) });
+    a.op(Opcode::Field { dst: n, obj: eng, field: RefField(skip_f) });
+    a.op(Opcode::Int { dst: k, ptr: zero_i });
+    a.jslt(k, n, wait);
+    a.op(Opcode::GetGlobal { dst: kept, global: RefGlobal(statics_g) });
+    a.op(Opcode::Field { dst: last, obj: kept, field: caught_by });
+    a.op(Opcode::GetThis { dst: n, field: RefField(frame_f) });
+    a.op(Opcode::Int { dst: k, ptr: one_i });
+    a.jslt(n, last, again);
+    a.jslt(last, k, again);
+    a.op(Opcode::Int { dst: k, ptr: apart_i });
+    a.op(Opcode::Add { dst: last, a: last, b: k });
+    a.jslt(n, last, wait);
+    a.place(again);
+    // (milliseconds behind, as frames: one is within what the ping can be off by)
+    a.op(Opcode::GetThis { dst: x, field: RefField(behind_f) });
+    a.op(Opcode::Call1 { dst: fps, fun: RefFun(rate), arg0: Reg(0) });
+    a.op(Opcode::Mul { dst: x, a: x, b: fps });
+    a.op(Opcode::ToInt { dst: n, src: x });
+    a.op(Opcode::Int { dst: k, ptr: thousand_i });
+    a.op(Opcode::SDiv { dst: n, a: n, b: k });
+    a.op(Opcode::Int { dst: k, ptr: two_i });
+    a.jslt(n, k, wait);
+    a.op(Opcode::Decr { dst: n });
+    a.op(Opcode::Int { dst: k, ptr: most_i });
+    a.jslt(n, k, few);
+    a.op(Opcode::Mov { dst: n, src: k });
+    a.place(few);
+    a.op(Opcode::SetField { obj: eng, field: RefField(skip_f), src: n });
+    a.op(Opcode::GetThis { dst: n, field: RefField(frame_f) });
+    a.op(Opcode::SetField { obj: kept, field: caught_by, src: n });
+    a.place(wait);
+    a.op(Opcode::Ret { ret: void });
+    a.place(play);
+    let (ops, regs) = a.finish();
+    add_regs(f, &regs);
+    insert_ops_front(f, ops);
     Ok(())
 }
 

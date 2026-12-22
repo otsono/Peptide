@@ -19,9 +19,16 @@ fn native(name: &str) {
     for runtime in ["PeptideRuntime", "AS3.", "DATA.", "Fighters.", "Attacks."] {
         assert!(!text.contains(runtime), "{name}'s script names {runtime}, which nothing defines");
     }
-    // what every fighter does, and what its own class sets up
-    for part in ["function onBoxConnected(e)", "self.exports.__source = source;", "listenForHits();"] {
+    // the source's own say over a hit: a throw's box and the foe held, told as a box connects
+    for part in ["function throwBoxConnected(e)", "\tself.addEventListener(GameObjectEvent.HITBOX_CONNECTED, throwBoxConnected, { persistent: true });",
+                 "stats.metadata.bypassGrabbed == true", "stats.disabled = true;"] {
         assert!(text.contains(part), "{name}'s script has no `{part}`");
+    }
+    // and everything it listens with from its start is there to be told
+    let start = text.lines().skip_while(|l| *l != "function initialize() {").take_while(|l| *l != "}");
+    for l in start.filter(|l| l.trim_start().starts_with("self.addEventListener(")) {
+        let told = l.split(", ").nth(1).unwrap_or("").trim_end_matches(");");
+        assert!(told.starts_with("function(") || text.contains(&format!("function {told}(")), "{name} listens with `{told}`, which it does not have");
     }
 }
 

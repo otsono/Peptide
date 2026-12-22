@@ -2,10 +2,10 @@
 {
   "id": "better-rollback",
   "name": "Faster Local Rollbacks",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "author": "otsono",
   "category": "Netplay",
-  "description": "Increases performance on your side while playing rollback. This is online-safe; it doesn't touch what's sent between players.\n\n* Fixes a bug causing 3-second freezes after a lag spike (now about 10 frames)\n* Skips re-simulating frames the game already guessed right\n* Keeps your game in step with your opponent's so drift doesn't build into freezes\n* Sounds no longer stutter\n* FPS limiter bugs are fixed\n\n⚠️ For the best results, combine it with GGPO-Inspired Rollback Netcode.",
+  "description": "Increases performance on your side while playing rollback. This is online-safe; it doesn't touch what's sent between players.\n\n* Fixes a bug causing 3-second freezes after a lag spike (now about 10 frames)\n* Skips re-simulating frames the game already guessed right\n* Keeps your game in step with your opponent's so drift doesn't build into freezes\n* Your countdown starts together with your opponent's\n* Sounds no longer stutter\n* FPS limiter bugs are fixed\n\n⚠️ For the best results, combine it with GGPO-Inspired Rollback Netcode.",
   "engines": ["fraymakers"],
   "online_safe": true,
   "native": ["rollback-improvements", "rollback-resend", "rollback-time-sync", "rollback-audio", "fps-limiter-fix"]

@@ -281,14 +281,15 @@ def landed(eng, per, inp, at, hop="short"):
     # which of the attacker's boxes lands each hit, by the source's names, on either engine (the
     # attacker's named value `__peptideHits`, written as each hit lands): which box a difference
     # comes from is the first thing to know about it
-    eng.tell(f"gvar p0 {BOX_LOG} 0")
+    if isinstance(eng, V.Ssf2Engine): eng.tell(f"gvar p0 {BOX_LOG} 0")
+    else:
+        eng.tell(f"e@p0 if (self.exports.{BOX_LOG} == null) self.addEventListener(GameObjectEvent.HIT_DEALT, function(e) {{ var i = e.data.hitboxStats.index; self.exports.{BOX_LOG} += (i == 0 ? 'attackBox' : 'attackBox' + (i + 1)) + ','; }}, {{ persistent: true }}); self.exports.{BOX_LOG} = ''")
     if not isinstance(eng, V.Ssf2Engine):
         # the distance the two stand at as the attack begins, noted by the runtime (start_gap)
         # and put at the distance asked for on that frame: this engine runs on between the harness's
         # words as the source does, and its push parts the two through them for longer than the
         # source's, so the move started wider here (59 against the source's 51)
-        eng.tell(f"e@p0 self.exports.__source.__startGap = null; self.exports.__source.__placeGap = {at:.2f}")
-        eng.tell("e@p0 if (AttackRules.__gb0 == null) { AttackRules.__gb0 = AttackRules.began; AttackRules.began = function(me, ?en) { var o = match.getCharacters()[1]; if (me.__placeGap != null) { o.setX(me.__fm.getX() + me.__placeGap); me.__placeGap = null; } if (me.__startGap == null) me.__startGap = o.getX() - me.__fm.getX(); AttackRules.__gb0(me, en); }; }")
+        eng.tell(f"e@p0 match.getCharacters()[1].setX(self.getX() + {at:.2f}); self.exports.startGap = {at:.2f}")
     if hop == "drop":
         return with_boxes(eng, dropped(eng, per, inp, at))
     eng.tell("record")
@@ -422,7 +423,7 @@ def start_gap(eng):
                     if label != first and label.split("_")[0] not in ("stand", "idle", "walk", "land", "fall") and label not in ("crouch", "jump"):
                         return round(abs(float(f[2]) - ax), 1)
             return None
-        v = eng.eval("match.getCharacters()[0].exports.__source.__startGap")
+        v = eng.eval("match.getCharacters()[0].exports.startGap")
         v = v.split(":", 2)[-1].strip() if isinstance(v, str) else v
         return None if v in (None, "null", "") else round(abs(float(v)) / V.SIZE_SCALE, 1)
     except (TypeError, ValueError):
@@ -437,7 +438,7 @@ def with_boxes(eng, hit):
     g = start_gap(eng)
     if g is not None:
         eng.last_gap = g
-    mark = eng.tell(f"gvar p0 {BOX_LOG}")
+    mark = eng.tell(f"gvar p0 {BOX_LOG}" if isinstance(eng, V.Ssf2Engine) else f"e@p0 self.exports.{BOX_LOG}")
     eng.tick(2)
     boxes = []
     for line in eng.log()[mark:].splitlines():

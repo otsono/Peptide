@@ -43,6 +43,7 @@ enum Ev {
     #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
     GameFrame,      // the game has presented another frame: the view shows it (where the app shows the game's picture)
     Title(String),  // what the main window's title bar says (the open project, or the app's name)
+    Menus(String), // what the page's File, Edit and View menus hold, for the system's menu bar (Windows, Linux)
     Panels(String), // the animation editor's panels and which are showing, for the app's View menu
     PaneOpen(String),  // a panel of the editor gets a window of its own: {id, title, x, y, w, h}, measured from the main window's page
     PaneClose(String), // that panel's window goes
@@ -187,6 +188,7 @@ const PEER_PREFIX: &str = "@@peer:";               // @@peer:<json{to, msg}> —
 const TRAIL_LIVE_PREFIX: &str = "@@trail:live:";    // @@trail:live:<json{id, animation, respawn}> — the running game session plays that animation (after a respawn, for an export)
 const GITHUB_PREFIX: &str = "@@github:";          // @@github:<json{op, project?, ...}> — signing in, the project's repository, syncing it (`github.rs`)
 const TRAIL_FILEOP_PREFIX: &str = "@@trail:fileop:"; // @@trail:fileop:<json{project, also, op}> — a library file made, renamed, brought in or trashed, then the project read again
+const APP_MENUS_PREFIX: &str = "@@app:menus:"; // @@app:menus:<json[{key, items}]> — the page's menus, for the system's menu bar
 const TRAIL_PANELS_PREFIX: &str = "@@trail:panels:"; // @@trail:panels:<json[{id, name, on}]> — what the editor's panels are, for the app's View menu
 const TRAIL_ERRORS: &str = "@@trail:errors";      // the script errors the game has reported in this machine's sessions, for the code editor
 const TRAIL_AS3_API_PREFIX: &str = "@@trail:as3api:";   // a project native to SSF2: its package's classes, to complete its ActionScript from
@@ -548,6 +550,13 @@ pub fn launch() -> std::io::Result<()> {
         });
         crate::app_menu::check();
     }
+    // the menu bar (Windows, Linux): the page says what its menus hold, and takes each choice back
+    #[cfg(any(windows, target_os = "linux"))]
+    {
+        let menu_proxy = event_loop.create_proxy();
+        // (the page shows the same menus in its own bar until it hears, with the first it tells, that the system's are up)
+        crate::menu_bar::install(&window, move |id| { let _ = menu_proxy.send_event(Ev::Js(format!("window.appMenuPick && appMenuPick({})", js_str(&id)))); });
+    }
     #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
     let game_proxy = event_loop.create_proxy();
     // (a crash on another thread is told to the page, which says so and offers the log)
@@ -776,6 +785,12 @@ pub fn launch() -> std::io::Result<()> {
             #[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
             // (no picture of the game is shown in the app here: where it goes is said and let be)
             Event::UserEvent(Ev::GameView(at)) => { let _ = at; }
+            Event::UserEvent(Ev::Menus(json)) => {
+                #[cfg(any(windows, target_os = "linux"))]
+                if crate::menu_bar::set(&json) { let _ = webview.evaluate_script("window.APP_MENUS_UP || (window.APP_MENUS_UP=true, window.appMenuNative && appMenuNative())"); }
+                #[cfg(not(any(windows, target_os = "linux")))]
+                let _ = json;
+            }
             Event::UserEvent(Ev::Panels(json)) => {
                 #[cfg(target_os = "macos")]
                 crate::app_menu::set_panels(&json);
@@ -891,6 +906,7 @@ use boot::*;
 pub(crate) use boot::apply_default_linux_env_vars;
 use ipc::*;
 use preview::*;
+pub(crate) use preview::SAVE_LOCK;
 pub use ipc::{open_file_at_start, open_link_at_start, opens_file, LINK_SCHEME};
 
 /// Read the engine crash log (`<fraymakers>/error.log`) if the engine left one. The boot
