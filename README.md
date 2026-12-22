@@ -2,11 +2,10 @@
 
 ### the mod development + debugging platform for Fraymakers -- and your way over from Super Smash Flash 2. ⚔️
 
-**Peptide is a master orchestrator for building Fraymakers mods.** It hooks into
-Fraymakers and makes it do what you want -- debug a live match,
-quick-launch into a sandbox, publish a project hands-free -- and it ships a Super Smash
-Flash 2 converter that rebuilds SSF2 characters into a working Fraymakers starting
-point you can keep building on. one app, one binary. 🚀
+**Peptide is one app for making, editing and playing Fraymakers mods.** it opens any
+FrayTools project, plays it in the real game inside the editor, builds the package, and
+runs injections (small add-ons for the game, better online play among them). it also edits
+SSF2 content and converts SSF2 characters, stages and music into Fraymakers projects. 🚀
 
 Peptide is an unofficial fan tool, not affiliated with or endorsed by McLeodGaming or Team Fray.
 
@@ -31,6 +30,34 @@ bugs and requests: [github.com/otsono/Peptide/issues](https://github.com/otsono/
 ---
 
 ## ✨ what it does
+
+### 🛠️ edit any FrayTools project
+a timeline with layers, keyframes, tweens and masks, a stage you move and scale things on,
+hit box stats, collision boxes, sounds, costumes and colours, and a script editor with
+autocomplete and error checks. it works on projects Peptide didn't convert. **Export**
+builds the `.fra` straight into Fraymakers' custom folder.
+
+### 🎮 play it live
+Live runs your project in Fraymakers or SSF2 inside the editor: fighters, stages, assists and
+music, with the game's console, a log of every hit and a rollback recorder.
+
+### 💉 injections -- add-ons for the game
+switch them on in the Injections menu, then start the game with **Launch Game**, online play
+included. each one says whether it's safe online. some that come with Peptide:
+
+| injection | what it does | who needs it |
+|---|---|---|
+| GGPO-Inspired Rollback Netcode | a match picks up again on the first packet after a lag spike | both players |
+| Faster Local Rollbacks | shorter freezes and less stutter when a match rolls back | just you |
+| Better Rollback Camera | the camera glides after a rollback instead of jumping | just you |
+| Fix Engine Slowdowns | stops SSF2 redoing work every frame | just you |
+
+there are more in the menu. made one? send a pull request: see [community](#-community).
+
+### 🔁 work together over GitHub
+link a project to a GitHub repository to send your changes and get everyone else's. work on
+the same entity or script is combined, and if two people changed the same thing you pick
+which to keep. any version can be restored.
 
 ### 🔬 debug live -- drive the real engine
 An external sandbox debugger for Fraymakers. Spawn an entity, run any move, and read
@@ -59,12 +86,6 @@ find them -- [TESTING.md](TESTING.md) says how to add one. 🧑‍🔧
 ### ⚡ quick-launch -- straight into a match
 Boot directly into a sandbox-mode match from the command line, skipping the menus.
 perfect for a tight test loop.
-
-### 🛠️ edit & publish -- visual workspace + hands-free build
-Edit animations, layers, keyframes, collision boxes, palettes, and Haxe/hscript files
-directly inside Peptide's built-in editor (with API autocomplete, live error checks,
-and in-game preview), then build a project's `.fra` straight into Fraymakers' custom
-folder with **Export** or **Publish**.
 
 ### 🔄 convert from SSF2 -- characters and stages
 Point Peptide at a single `.ssf` file and it rebuilds the fighter or stage as a
@@ -114,6 +135,28 @@ names them and asks for the files (`--with <file>` on the command line).
 > 🚧 the converter is still under active refinement -- stat tuning, menu wiring, and
 > edge-case item/transform behaviors continue to improve. see
 > [`docs/STATUS.md`](docs/STATUS.md) for current character and stage parity status.
+
+---
+
+## 🌍 community
+
+two parts of Peptide come from open repositories anyone can add to:
+
+- **injections**: [otsono/Peptide-Injections](https://github.com/otsono/Peptide-Injections) is
+  where the Injections menu gets its list ([browse them](https://otsono.github.io/Peptide-Injections/)).
+  pull requests are welcome from anyone, and a merged one shows up in everybody's menu.
+  [CONTRIBUTING](https://github.com/otsono/Peptide-Injections/blob/main/CONTRIBUTING.md) has the
+  steps and the [API notes](https://github.com/otsono/Peptide-Injections/blob/main/API.md) say
+  what an injection can use.
+- **autocomplete**: the script editor's Fraymakers completion and its descriptions come from
+  [shifterbit/fraymakers-api-docs](https://github.com/shifterbit/fraymakers-api-docs), the
+  community's [searchable API docs](https://shifterbit.github.io/fraymakers-api-docs/). fix or
+  add a description there and it shows up in Peptide too. it builds on Fraymakers' own
+  [API docs](https://github.com/Fraymakers/fraymakers-api-docs) and
+  [API types](https://github.com/Fraymakers/api-types-plugin). thank you to everyone who works on them! 💛
+
+New Project starts Fraymakers projects from the official templates at
+[github.com/Fraymakers](https://github.com/Fraymakers).
 
 ---
 
