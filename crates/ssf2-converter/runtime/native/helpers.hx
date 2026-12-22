@@ -6,21 +6,25 @@
 
 // ---- owner_attack
 //: STAT the stat; its cases are by the owner's animations
-// what the attack its owner is in declares for its STAT, by the animation that shows it
+// what the attack its owner is in declares for its STAT, by the animation that shows it (another
+// fighter that fires it says so itself)
 function NAME(owner) {
 	switch (owner.getAnimation()) {
 		// {cases}
 	}
-	return null;
+	var says = owner.getAnimationStatsMetadata();
+	return says == null ? null : says.STAT;
 }
 
 // ---- owner_label
-// the label its owner's clip is on: the attack the animation it plays shows
+// the label its owner's clip is on: the attack the animation it plays shows (another fighter that
+// fires it says so itself)
 function NAME(owner) {
 	switch (owner.getAnimation()) {
 		// {cases}
 	}
-	return null;
+	var says = owner.getAnimationStatsMetadata();
+	return says == null ? null : says.label;
 }
 
 // ---- kind_name
@@ -32,13 +36,21 @@ function NAME(o) {
 	return null;
 }
 
-// ---- owner_stat
-//: STAT the stat, DECLARED what its owner states for it
-// its owner's STAT: what its code set it to since, else what it states (its owner's script keeps
-// what its code sets on the object it publishes, while it is on the runtime)
+// ---- owner_linkage
+// the name its owner goes by: its own fighter's, or that of one that took this one's power
 function NAME(owner) {
-	var set = owner.exports.__source == null ? null : owner.exports.__source.__stats;
-	return set != null && set.exists("STAT") ? set.get("STAT") : DECLARED;
+	// (`package.content`)
+	var id = owner.getGameObjectStat("spriteContent").split(".");
+	return id[0] == self.getGameObjectStat("spriteContent").split(".")[0] ? DECLARED : id[1];
+}
+
+// ---- owner_stat
+//: STAT the stat, KEPT the name its owner publishes what code set it to under, DECLARED what its
+//: owner states for it
+// its owner's STAT: what code set it to since, else what it states
+function NAME(owner) {
+	var kept = owner.exports.KEPT;
+	return kept == null || kept.get() == null ? DECLARED : kept.get();
 }
 
 // ---- fire
@@ -63,12 +75,10 @@ function NAME(?x, ?y, ?place) {
 	if (XS != 0 || YS != 0) {
 		p.setXSpeed(p.flipX(FROM.flipX(XS)));
 		p.setYSpeed(YS);
-		// (handed over: one made on the floor is told of the touch with it, runtime/native/floor.hx)
-		p.exports.__launched = { xs: FROM.flipX(XS), ys: YS };
 	}
 	// made in the projectiles' pass, it starts a source frame later, held by the engine's freeze
 	p.forceStartHitstop(3, false);
-	self.getOwner().exports.__lastProj = p;
+	LAST;
 	return p;
 }
 
@@ -86,19 +96,9 @@ function NAME(?e) {
 	onFloor(LISTENER);
 }
 
-// ---- fighter_floor_listener
-//: LISTENER its floor listener, LISTENING the note of whether it listens
-// LISTENER, told of the floor when the source tells a fighter of it: the clip shows its next
-// frame on the floor first, and its landing goes on the frame after (sandbag's down air strikes
-// on that frame before its landing takes it to `continue`: measured, two source frames after the
-// touch), while it still listens and is still on the floor
-function NAME(?e) {
-	self.addTimer(4, 1, function() { if (LISTENING.get() && self.isOnFloor()) LISTENER(e); }, { persistent: true });
-}
-
 // ---- jump_to
 //: its cases are each label its clips have, as the jump to it
-// a jump by label another object's code asks of it (its owner's script, through `exports.__playFrame`)
+// a jump to a label, for its owner's code
 function NAME(label) {
 	switch (label) {
 		// {cases}
@@ -316,13 +316,6 @@ function effectGo(e, anim, frame, hold) {
 	if (hold) e.pause(); else e.resume();
 }
 
-// ---- own_stat
-//: STAT the stat, DECLARED what it states for it
-// its STAT: what its code set it to since, else what it states
-function NAME() {
-	return source.__stats.exists("STAT") ? source.__stats.get("STAT") : DECLARED;
-}
-
 // ---- stance_jump
 //: its cases are each clip's labels, as the animations that show each
 // a jump by label on the clip it shows: the animation that shows the label in the clip of the one
@@ -367,42 +360,24 @@ function NAME(a) {
 	self.playAnimation(a);
 }
 
-// ---- play_start_fighter
-// a fighter's `play_start`: the first frame of animation `a`, one already on it staying there.
-// a jump into the animation one of this engine's movement states plays puts the fighter in that state
-// as well (a dash's clip running on into its run): the animation alone leaves it in the state it was
-// in, and that state's way out with it, so a run reached that way never stops
-function NAME(a) {
-	if (self.getAnimation() == a && self.getCurrentFrame() <= 2) return;
-	var s = switch (a) {
-		case "dash": CState.DASH; case "run": CState.RUN; case "run_turn": CState.RUN_TURN; case "skid": CState.SKID;
-		case "walk_in": CState.WALK_IN; case "walk_loop": CState.WALK_LOOP; case "walk_out": CState.WALK_OUT;
-		default: null;
-	};
-	if (s != null && !self.inState(s)) { self.toState(s, a); return; }
-	self.playAnimation(a);
-}
-
 // ---- landing_lag
 //: CONTINUE its listener that goes on from `continue`
-// its landing: on touching down, the attack goes on from `continue` (`on`), or the engine lands it
+// its landing: on touching down, the attack goes on from `continue`, or the engine lands it
 function NAME(on) {
-	self.removeEventListener(EntityEvent.COLLIDE_FLOOR, CONTINUE);
 	if (on) {
-		self.addEventListener(EntityEvent.COLLIDE_FLOOR, CONTINUE, { persistent: true });
-		if (self.isOnFloor()) CONTINUE(null);
-		return;
+		self.addEventListener(GameObjectEvent.LAND, CONTINUE, { persistent: false });
+	} else {
+		self.addEventListener(GameObjectEvent.LAND, landPlainly, { persistent: false });
 	}
-	self.updateAnimationStats({ landType: LandType.NORMAL });
-	if (self.isOnFloor()) self.toState(CState.LAND);
+}
+function landPlainly(?e) {
+	self.toState(CState.LAND);
 }
 
 // ---- jump_to_continue
-// touched down in an attack that goes on there: from `continue`, with no steering, ending if it leaves the floor
+// touched down in an attack that goes on there: from `continue`, with no steering
 function NAME(?e) {
-	self.removeEventListener(EntityEvent.COLLIDE_FLOOR, jumpToContinue);
 	self.updateAnimationStats({ allowMovement: false });
-	attackWrite("cancelWhenAirborne", true);
 	stanceJump("continue");
 }
 
@@ -415,6 +390,26 @@ function NAME() {
 		// {cases}
 	}
 	return k + 1;
+}
+
+// ---- clip_frame_meta
+// the frame of its clip it shows, as the source counts them (`clipFrame` in an animation's metadata:
+// the first it shows, where that is not 1)
+function clipFrame() {
+	var first = self.getAnimationStatsMetadata().clipFrame;
+	return (first == null ? 1 : first) + Std.int((self.getCurrentFrame() - 1) / 2);
+}
+
+// ---- go_to_frame
+// its clip sent to a frame by number: the animation that shows it, at it
+function goToFrame(n, anims, froms, lens) {
+	var f = Std.int(n);
+	for (i in 0...anims.length) {
+		if (f < froms[i] || f >= froms[i] + lens[i]) continue;
+		if (self.getAnimation() != anims[i]) self.playAnimation(anims[i]);
+		self.playFrame((f - froms[i]) * 2 + 1);
+		return;
+	}
 }
 
 // ---- to_clip_frame
@@ -438,37 +433,26 @@ function goToFrame(f, anims, froms, lens) {
 	}
 }
 
-// ---- fighter_fire
-//: PROJECTILE its name, CONTENT its content, DX DY its declared offset, XS YS its declared launch
-//: (already in this engine's speed), SIZE the source's size here, DECLARES its declaration taken on
-//: (fired under a name its entity is not written from), else nothing
-// it fires PROJECTILE: off where it is (fired into the floor it stands on, on that floor), launched
-// the way it faces. the launch is handed over first, as the source gives it before the
-// projectile's own code runs: a projectile on the runtime takes it up as it starts
-function NAME(?x, ?y, ?place) {
+// ---- fire_named
+//: its cases are each projectile its code may name as it runs: its content and declared offset; OTHER one of no such name
+// a projectile fired by a name worked out as it runs
+function NAME(name, ?x, ?y, ?place) {
 	if (x == null) x = 0;
 	if (y == null) y = 0;
-	var px = self.getX() + self.flipX((x + DX) * SIZE);
-	var py = self.getY() + (y + DY) * SIZE;
-	if (place == true && (x != 0 || y != 0)) { px = x * SIZE; py = y * SIZE; }
-	else if (self.isOnFloor() && py > self.getY()) py = self.getY();
-	var launch = { x: px, y: py, xs: null, ys: null, name: "PROJECTILE", decl: null, g: 0, max: null };
-	if (XS != 0 || YS != 0) { launch.xs = self.flipX(XS); launch.ys = YS; }
-	self.exports.__launch = launch;
-	var p = match.createProjectile(self.getResource().getContent("CONTENT"), self);
-	if (p == null) { self.exports.__launch = null; return null; }
-	DECLARES;
-	if (p.exports != null) p.exports.__thrownRight = p.isFacingRight();
-	if (self.exports.__launch != null) {
-		self.exports.__launch = null;
-		p.exports.__launched = launch;
-		p.setX(px);
-		p.setY(py);
-		if (launch.xs != null) { p.setXSpeed(p.flipX(launch.xs)); p.setYSpeed(launch.ys); }
+	var content = null;
+	var speed = null;
+	switch (name) {
+		// {cases}
 	}
-	p.exports.__shotName = "PROJECTILE";
-	self.exports.__lastProj = p;
-	return p;
+	if (content == null) return OTHER;
+	self.exports.firing = name;
+	var shot = match.createProjectile(self.getResource().getContent(content), self);
+	shot.setX(place == true ? x * SIZE : self.getX() + self.flipX(x * SIZE));
+	shot.setY(place == true ? y * SIZE : self.getY() + (self.isOnFloor() ? Math.min(0, y * SIZE) : y * SIZE));
+	if (speed != null) { shot.setXSpeed(speed[0]); shot.setYSpeed(speed[1]); }
+	shot.exports.__shotName = name;
+	LAST;
+	return shot;
 }
 
 // ---- owner_field
@@ -496,16 +480,6 @@ function NAME() {
 	var o = FIRE(0, 0);
 	if (o != null) { o.exports.__isEnemy = true; o.exports.__np = true; }
 	return o;
-}
-
-// ---- controls_of
-// another fighter's controls, by the source's names: its first button is special, its second attack
-function NAME(o, pressed) {
-	var c = o == null ? null : (pressed == true ? o.getPressedControls() : o.getHeldControls());
-	if (c == null) return {};
-	return { UP: c.UP, DOWN: c.DOWN, LEFT: c.LEFT, RIGHT: c.RIGHT, JUMP: c.JUMP, JUMP2: false,
-	         BUTTON1: c.SPECIAL, BUTTON2: c.ATTACK, SPECIAL: c.SPECIAL, ATTACK: c.ATTACK,
-	         SHIELD: c.SHIELD, SHIELD2: false, GRAB: c.GRAB, TAUNT: false, TAP_JUMP: c.TAP_JUMP };
 }
 
 // ---- move_if_clear

@@ -327,7 +327,7 @@ shown from its own text has no storage, so `prefGet` / `prefSet` go through the 
 editor with no project open shows the same two ways in and the latest cards over its panels
 (`trailEmptyDraw`). there is no bar across the top of the app: the window's title is the
 open project's name (`appTitle`, `@@title:`), Save and Export sit in the editor's own bar,
-Settings and Injections are in the app's menu (the File menu where there is no menu bar) and
+Settings and Injections are in the app's menu (the File menu on windows and linux) and
 the home screen's corner. playing the project:
 
 - **Live** -- the editor's stage plays the open animation in the editor's own game (below), and the Console
@@ -393,7 +393,7 @@ the home screen's corner. playing the project:
   no pause or frame step: the game offers none to a match started this way. the game is held
   still while Live is not showing (Draft, Game or another screen, `trail_engine::live_pause`)
   and goes on when it shows again; keys and pads reach it while the stage has focus.
-  Live plays the game the project is native to (`peptide.json`), and only that one. a project
+  Live plays the game the project is native to (the project's notes), and only that one. a project
   native to SSF2 is built into its package and played in SSF2 on a stage of its own, with the
   loop, hand play, the second fighter and its starting damage (a kept `peptide ssf2 session`
   beside the Fraymakers one). its picture is shared the same way by a second library
@@ -408,14 +408,18 @@ the home screen's corner. playing the project:
   project by hand on that stage, the game's own stage of the package's file name
   (`ssf2::stage_known_as`), and tests an assist or music project as it tests a project of no fighter
   (it has no assists, and a stage picks its own music). Project Settings' Testing rows set the fighter and stage
-  instead (`peptide.json`'s `test`); the stage applies to every project but a stage or music one.
+  instead (the project's notes' `test`); the stage applies to every project but a stage or music one.
   each window keeps its own Live games, tested packages and frames: the first in `~/.peptide`, one
   open beside it in `~/.peptide/instances/<n>` (`trail_engine::instance_root`). converting a project
   kept in SSF2 code carries both over under their converted ids, leaving out any whose conversion
   isn't installed in Fraymakers (said in the conversion's warnings).
 - **native projects** -- a project is always in the one format the editor works on; what
-  differs is its code, and `peptide.json` in its folder says which game it is native to
-  (`src/native_project.rs`). `peptide import <file.ssf>` (the import screen's first choice) makes
+  differs is its code, and its notes say which game it is native to
+  (`src/native_project.rs`). the notes are in the project's own files, under `com.peptide.Peptide` in
+  `pluginMetadata` (the format's place for a tool's data, which FrayTools keeps through its saves):
+  the project file holds what goes for the whole project, a script's `.meta` holds which class it
+  is and which stats it holds. a `peptide.json` beside an older project is read, and taken into
+  those files when the project is opened. `peptide import <file.ssf>` (the import screen's first choice) makes
   one native to SSF2: the structure converted the way the package has it (`ssf2_converter::kept`:
   one animation for each frame label of the fighter's own timeline, named as the label, in its
   order, a label that places no clip of its own showing the one still there; nothing split, added
@@ -434,7 +438,7 @@ the home screen's corner. playing the project:
 
   the stats scripts are one ActionScript object each, in the package's own names and units.
   where the package states all of it outright (`said_whole`; `declared.<fighter>.whole` in
-  `peptide.json`) they keep every value, texts and lists with the numbers, an `ItemStats.as` beside
+  the project's notes) they keep every value, texts and lists with the numbers, an `ItemStats.as` beside
   them for its items, and the classes that stated the same values name the script by its id in
   their place (`var local1 = heroCharacterStats;`). an attack's `attackBoxes` are its entry in
   `HitboxStats.as` and a projectile's are filed under the part of it that has them. on export a
@@ -442,7 +446,7 @@ the home screen's corner. playing the project:
   library and from the copy kept at import (`source/stats`), so a class is compiled only where a
   script changed. a package that works a value out in code keeps the numbers-only scripts.
   `native_project::declared_of` reads them back (through `as3c::literal`) and `declared_put`
-  writes them; `peptide.json` says which script is which (`declared`: guids by fighter and
+  writes them; the project's notes say which script is which (`declared`: guids by fighter and
   projectile; `code`: the class each script holds), taken from the links the conversion notes as
   it writes each fighter's and projectile's script (`declared::links`). a project laid out the
   earlier way (classes as `Source/*.hx`, values in `library/stats/*.json`) is moved when it is
@@ -455,12 +459,12 @@ the home screen's corner. playing the project:
   `pack` publishes that for Fraymakers, and the File menu's Convert to Fraymakers writes it beside
   the project as a project of its own (`convert_project`). renaming one of its animations renames
   that label in the package (`clip_write::rename_labels`, from the `labels` the import keeps in
-  `peptide.json`), and its frame code follows it. what a conversion looked for in other packages
+  the project's notes), and its frame code follows it. what a conversion looked for in other packages
   and found nowhere (no costume table; a sound, projectile or clip borrowed by name) comes back as
   `ConversionSummary::missing`, and the app names it and asks for the files (only names it when the
   linked game was searched too, `missing.searched_game`); the ones picked go in
   as `ConvertOptions::packages`, searched first, and a project native to SSF2 keeps them in
-  `peptide.json`'s `packages` for its conversions to Fraymakers. `peptide convert` makes one native to Fraymakers, its code
+  the project's notes' `packages` for its conversions to Fraymakers. `peptide convert` makes one native to Fraymakers, its code
   translated at once, to be edited as Fraymakers scripts. Live in a project native to SSF2 plays
   in SSF2 only; one native to Fraymakers starts in Fraymakers. there SSF2 is asked for a move by
   the name it had in the package, read from the `conversion_stats.json` beside the project
@@ -522,7 +526,7 @@ the home screen's corner. playing the project:
 - **SSF2 frame scripts** -- each animation of a project native to SSF2 shows a clip of its package,
   and its frame script layer holds that clip's own frame code, in ActionScript (the layer's
   `language` is `as3`). the import records which clip and which of its frames each animation frame
-  is (`ssf2_converter::frame_map`, kept as `frameScripts` in `peptide.json`) and puts each frame's
+  is (`ssf2_converter::frame_map`, kept as `frameScripts` in the project's notes) and puts each frame's
   method body on its keyframe (`native_frames::put`); a project imported before that gets it the
   first time it opens (`frame_scripts_ensure`). publishing compares every frame's code with the
   clip's and compiles in only what changed (`native_frames::sources`): a changed body replaces
@@ -550,14 +554,25 @@ the home screen's corner. playing the project:
     upright one first)
   - a new layer is placed as a new instance named the way the package names its kind
     (`attackBox2`), shaped after a box of that kind, on the clip its animation shows
+  - a tween is written a frame at a time, where the editor shows it (`fra_pack::tween_frame`)
+  - an animation made shorter or taken out leaves the rest of its clip as the package has it, and
+    that is said. a layer that ends while its animation goes on has its boxes taken off
+  - an entity is found again by its layers' ids when its file is renamed (`entities_moved`); one no
+    longer in the project stays in the package, said
   - `box_map::write` changes only those frames: the frames after get back what the clip had. an
     untouched layer writes nothing, and two layers that go back to one placement on one frame have
     to agree.
-- **SSF2 colours** -- a project native to SSF2 keeps its palettes as imported (`source/palettes.json`).
+- **SSF2 colours** -- a project native to SSF2 keeps its palettes as imported (`source/palettes.json`),
+  each file with the fighter it was made for. a costume is known by its id, so a renamed one keeps
+  its place; a name, an order other than the table's, a colour taken out of the palette and the
+  default or a team's costume taken out have no place in the table and are said. the fighter's
+  entry is the one under the name its stats state (case and spaces aside), never one like it.
   what differs is written into a copy of the game's costume table, the archive the import read the
   costumes from (`ssf2_converter::costume_write`), the same way a stat is: every number of the
   table's code tagged, the table read again as an import reads it, each colour given its new number
   on the instruction that pushed it, then read back.
+  - the table an edit starts from is kept (`build/ssf2/table.from`), with the digests of the ones made
+    from it (`source/tables.json`): one of those put in the game is not edited a second time
   - a costume's colour: its swap colour in that costume
   - a base colour (the art's own): the colour every costume swaps from
   - a portrait slot (the colours the HUD and menu portrait swap, kept as their own slots by
@@ -567,8 +582,15 @@ the home screen's corner. playing the project:
   - a fighter the table has no costumes for: an entry of its own once its colours are edited,
     written as the table writes another fighter's (the statement that starts that fighter's
     list, then one costume statement for each of the project's, with the name this fighter's stats
-    declare and its colours). one the table names but keeps another way than as lists of colours is left alone
+    declare and its colours). one the table names in a form nothing here reads is left alone
     and said so
+  - a fighter whose costumes are colour settings over the whole art (hue, saturation, brightness,
+    contrast, a multiplier and an offset for each channel) keeps them on each costume of its
+    palettes file (`adjust`, in the costume's own metadata). the page and `palette_gen::adjusted` do
+    the same sums, the Palette panel edits them with sliders, and `write_settings` puts them in the
+    costume's entry. costumes are told apart there by id. in a Fraymakers project, whose costumes
+    are lists only, `write_previews` brings the fighter's pictures to 192 colours and has every
+    costume swap each of them
   every other fighter's costumes have to read as they did. the table is the one beside where the
   package was imported from, else the linked game's. the copy goes beside the package under
   the game's own name for the table (`export/`), and Live puts it in place of the game's
@@ -578,6 +600,9 @@ the home screen's corner. playing the project:
   from). publishing hashes only a file whose size or time moved, and writes what differs
   (`ssf2_converter::media_write`):
   - a picture the same size: its bitmap replaced in place, by id
+  - a renamed or moved picture is found by the guid its `.meta` keeps
+  - two files drawn from one picture of the package are one edit: painted apart, the first is put
+    in and the other said, and one painted alone says which others it changes
   - a sound: its sound replaced in place, as 16 bit pcm at the nearest rate the format has
   - a new sound in the library: a new sound linked under its file name, with the class the package
     links sounds by (compiled with the package's code), so frame code plays it by that name
@@ -593,6 +618,8 @@ the home screen's corner. playing the project:
   - a frame showing a different picture: the placement swapped to the shape that paints it
   - a picture taken off a frame, or put on one that had none, and a new image layer: the placement
     taken off, or placed
+  - a tween, a shortened or deleted animation and a renamed entity: as for the boxes. an opacity
+    edited is said, not written
   a piece of a clip the animation places is its innermost placement there (the import records the
   placements it goes through, `FrameImageEntry::nest`, and `placement()` gives the innermost), so
   its edit is written into that clip and shows wherever the clip is placed. a picture the import
@@ -699,8 +726,9 @@ the home screen's corner. playing the project:
   between two panels of a zone, and of a floating window all drag to resize. panels close and
   reopen from the editor's View button, from a right click on any panel's name or on the top
   bar, and on macOS from the app's own View menu (`src/app_menu.rs`, which also gives the Edit
-  menu its keys; on windows and linux, where the app has no menu bar of its own, the editor's
-  bar carries File and Edit beside View with the same choices (`appMenu`); `PEPTIDE_MENU_CHECK=1` prints what the menu holds and chooses an item, for a
+  menu its keys; on windows and linux the system's menu bar under the title bar holds File,
+  Edit and View (`src/menu_bar.rs`), filled from the page's own menus (`appMenuTell`), and the
+  editor's bar carries File and Edit itself only where that bar cannot be made (`appMenu`); `PEPTIDE_MENU_CHECK=1` prints what the menu holds and chooses an item, for a
   run with nobody at the mouse); each of those can put every panel back. where they are is
   remembered. a small screen (narrower than 720 unless short and wider than tall, shorter than 520, or
   narrower than 960 on a touch screen and 800 with a mouse: every phone, the iphone duo open or
@@ -759,18 +787,25 @@ the home screen's corner. playing the project:
     `github.json`, readable by this user alone.
   - nothing is written into a project: the settings and which repository each project is kept in
     (with its own sync switch) are the config folder's `github-projects.json`, and what was last sent its `github-sync/`.
-  - a save, a file change or a project opened sends the files whose git blob hash changed since the
-    last sync and drops the ones gone, as one commit on top of what the branch has now, so a change
-    made on github to other files is kept. a sync asked for while one runs is done once after it.
-    the project's `.gitignore` is read (plain patterns), and `.DS_Store`, `*.fra` and
-    `.peptide-trash/` are never sent. syncing only sends: changes made on github are not brought
-    back.
+  - a save, a file change or a project opened syncs both ways, each file told by its git blob hash
+    from where it was at the last sync: what changed here is sent as one commit on top of what the
+    branch has now, what changed there is brought here, and what both changed is put together
+    (`github_merge.rs`) or waits in Project Settings to be chosen. a file and its `.meta` are decided
+    together, and so are names that differ by capitals alone. a sync asked for while one runs is done
+    once after it.
+  - the files here are written under the save lock (`SAVE_LOCK`), never held while github is talked
+    to: a file saved since it was read starts the sync again. a reply says what it brought as `paths`.
+  - a file that cannot be read stops the sync, and so does a folder that has lost its `.fraytools`
+    file or most of what was synced. a folder a new project is put in is unlinked.
+  - the project's `.gitignore` is read (plain patterns), and `.DS_Store`, `*.fra` and
+    `.peptide-trash/` are never sent. a file that becomes ignored stays on github. one over 50 MB is
+    not sent, and Project Settings names it.
   - each sync is a version. Project Settings' Versions lists them (`gh::history`); one opened shows its
     files and, in each entity, which animations it added, removed or changed (`gh::animations` reads
     each animation with its layers, keyframes and symbols written in, ids left out, so an id that
     changes alone changes nothing). Restore puts back a whole version or one file of it
-    (`gh::restore`): what the project has now is sent first, files the version did not have go to
-    `.peptide-trash/`, and the restore is sent as a version of its own.
+    (`gh::restore`): what the project has now is sent first, files the version did not have and ones
+    that could not be sent go to `.peptide-trash/`, and the restore is sent as a version of its own.
   the script's full screen button (`codeMax`) gives the editor the whole window, on any screen;
   Done, the button again or Esc gives it back.
   the timeline, the stage and the script each have a size of their own: Ctrl (or a
@@ -823,7 +858,7 @@ the home screen's corner. playing the project:
   every other tag is kept byte for byte. the editor draws a nested clip's own nested clips on by
   time, so a clip held on one frame still lets the ones in it play, as the game does. any nested clip can be
   brought in as a folder of its own inside its parent's. each clip folder's settings are kept in
-  `peptide.json` (`clips`, a `ClipDef` each); a change draws the folder again, every picture
+  the project's notes (`clips`, a `ClipDef` each); a change draws the folder again, every picture
   keeping its file and guid (pictures past the new end go to `.peptide-trash`). a folder dragged
   onto the timeline places its own pictures, not its folders'.
 - **what the editor may build** is what the open project's own format carries: a Fraymakers
@@ -1493,6 +1528,21 @@ operator order needs it (`binding`, which is not the source's: `%` binds tighter
 `v` is one term. a call row that brackets a slot, `({0})`, gets the value bracketed only when it
 needs to be.
 
+it settles what it can before it writes. `compile/facts.rs` reads every class the project's objects
+may run (the fighter's package, and the classes each borrowed clip or lent item reaches in its own)
+and says which shared names, fighter stats and box stats any of them writes, what they ask of other
+objects, and whether any turns a fighter metal. from that and the declarations:
+
+| in the source | written as |
+|---|---|
+| a stat or shared name nothing writes | its declared value, or nothing |
+| `getMetalStatus()` where nothing turns metal | false |
+| a field that only ever holds the value it states | `var limit = 50;`, or its true or false in place |
+| a costume colour against one written out | a test of `getCostumeIndex()` |
+| a test known either way | the branch that runs; a call it would still make is kept |
+| a speed, place or box stat | in this engine's units: `getYSpeed() - 3.9`, not `(getYSpeed() / 0.65 - 6) * 0.65` |
+| a function whose every call was settled | nothing |
+
 `runtime/` holds the API's tables and the skeletons every script is filled from:
 
 | file | holds |
@@ -1509,6 +1559,7 @@ the SDK classes every package bundles are answered by these tables and never emi
 
 checks: `tests/native_parses.rs` parses `runtime/native/*.hx` with the haxe toolchain when it's
 installed, `tests/native_fighters.rs` checks sample fighters leave no statement out,
+`tests/engine_calls.rs` checks every call they make is in `mappings/fm_api.jsonc` or the runtime tables,
 `tests/native_projectiles.rs` holds link's arrow to a short script with no gaps, and `verify.py`'s S1/C1 parse every script a conversion wrote.
 
 #### `emit/` (each object's script)
@@ -1621,12 +1672,19 @@ fills with a list of them) is a record: `K_new()` makes it, its methods are func
 (`me`), its fields read straight off it, and a call that writes it (on `list[i]`, or a variable
 holding one) works on a copy (`K_copy`) written back where it sits as a new list, so a rollback puts
 the old one back; a `FrameTimer` inside a record is its record form (`classes.hx`).
-copied powers: a fighter whose stats declare a `power` publishes `exports.__kirbyPower` (its name;
-`fire`, its projectiles fired for the one that copied it; `effect`, `inner` and `item` where it has
-effects, clips inside them and items). a fighter whose code takes powers (`KirbyPower`,
-`getCurrentKirbyPower`) gets `fighter_rules.hx`'s `copy_power`: one it grabs in its copy move goes
-inside it (full), an attack spits it out, a special or down swallows it, and a projectile, effect or
-item it does not have comes from the power it holds. the copy move is read off its clip
+copied powers: a fighter whose stats declare a `power` publishes `exports.__kirbyPower`: its name, its
+own `files`, and what it declares there for another to make (`shots`, `items`, and the `arts` of its
+effects; `effect` and `inner` where an effect has clips inside it its code turns). a fighter whose code
+takes powers (`KirbyPower`, `getCurrentKirbyPower`) gets `fighter_rules.hx`'s `copy_power`: one it grabs
+in its copy move goes inside it (full), an attack spits it out, a special or down swallows it. a
+projectile its code fires that its package does not declare and another fighter's does is the power's:
+it is not carried (`image_extractor::fighters_own`), and `powerShot(power.get(), name, x, y)`
+(`utils.hx`) makes it out of the files of the one it copied, as `powerItem` and `powerEffect` make an
+item and an effect. what a shared package lends any fighter (a capsule, a beam sword) is carried as
+ever, and so is what a fighter that takes no powers borrows. a power may have no such projectile, so
+what the code asks of whatever holds one is asked only while there is one (`plain::power_shots`). the
+values such a shot reads off its owner by name are published whether or not the project itself asks
+(`power_asks`). the copy move is read off its clip
 (`native_fighter::copy_move`): the clip whose frame code takes the power is the move, the label over
 that frame is where it swallows, the label over the frame that lets the one it holds out is where it
 spits, the `xframe` its first frame sets says it is drawing one in, and the field the power is read
@@ -1647,7 +1705,8 @@ projectiles and speeds: every native fighter publishes `__moveCode(me, anim, fra
 special's frame code as one switch (read off its entity), played by `me`. the copier calls it each
 frame of the move with itself as `me`; hitboxes are entity data, not code, so they still come from
 the recording. a converted fighter's code is written against `self`, so its `moveCode` points its
-script's `self` at `me` while it runs (`actAs`) and finds content through `ownResource`, so its own
+script's `self` at `me` while it runs (`actAs`; what it leaves to a timer or a listener too, `asPlayed`)
+and finds content through `ownResource`, so its own
 projectiles and sounds still resolve. a mod made anywhere can publish the same one to be copied in
 full, with no swap: its function takes `self` as its first parameter (the one playing the move) and
 reads its own content through a script-level `var copiedChar = self;`. or it publishes the whole move
@@ -2174,7 +2233,9 @@ keyframes[], symbols[], paletteMap, pluginMetadata, plugins, version: 14, … }`
 each animation owns an ordered layer stack -- `LABEL`, `FRAME_SCRIPT`,
 `COLLISION_BODY`, one `COLLISION_BOX` / `POINT` per box instance, and `IMAGE`
 layers for the frame's pieces (the fighter's own drawing keeps its own; the effect art behind
-and in front of it is flattened into one picture per run, `flatten.rs`) -- and layers reference keyframes which reference symbols. the
+and in front of it is flattened into one picture per run, `flatten.rs`; pixel art in a run is never
+smoothed: the picture is drawn on the art's own grid where all of it is at one size, and at twice
+the source's detail where it is not) -- and layers reference keyframes which reference symbols. the
 full schema (every layer/symbol/keyframe shape, the box-type enum, `.meta`
 sidecar format) is the ground truth in [`AGENT_CONTEXT.md`](AGENT_CONTEXT.md) --
 keep it open when working on `entity_gen.rs`.

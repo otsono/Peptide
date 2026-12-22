@@ -7,7 +7,7 @@
 // each row, by the stat that takes it:
 //   when       `positive`, `negative`, `nonnegative`, `true` or `false`: the value it holds for;
 //              `effect`: it names an effect the object can make
-//   yields_to  another row that, taken too, does this one's work as well
+//   yields_to  another row (or several, `a|b`) that, taken too, does this one's work as well
 //   same_as    another row whose code this one writes (one function serving both stats)
 //   reads      the other stats its code reads
 //   code       the lines it writes into the script, once: `{v}` the stat's value, `{name}` another
@@ -128,11 +128,15 @@
         "\tself.setYSpeed(Math.sin(homingHeading) * speed);",
         "}"
       ] },
-    "xdecay": { "when": "true", "yields_to": "homingSpeed", "reads": ["homingSpeed"], "call": "slowDown();",
+    "boomerang": { "when": "true", "yields_to": "homingSpeed", "reads": ["xdecay", "homingSpeed"], "call": "turnBack();",
+      "code": [
+        "// a boomerang: the push against the way it was thrown stops it, then carries it home",
+        "function turnBack() { self.setXSpeed(self.getXSpeed() - {xdecay|0} * {@speed} * 0.5); }"
+      ] },
+    "xdecay": { "when": "true", "yields_to": "homingSpeed|boomerang", "reads": ["homingSpeed", "boomerang"], "call": "slowDown();",
       "code": [
         "// its x slowdown: a steady push back against the way it faces, each source frame. it stops at",
-        "// nothing when it slows a shot going forward; a negative one speeds it up (zelda's din's fire),",
-        "// and one going backward keeps on speeding back (link's boomerang on its way home)",
+        "// nothing when it slows a shot going forward; a negative one speeds it up (zelda's din's fire)",
         "var slowdown = {v} * {@speed} * 0.5;",
         "function slowDown() {",
         "\tvar speed = self.getXSpeed();",

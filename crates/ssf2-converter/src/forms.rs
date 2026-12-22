@@ -91,7 +91,10 @@ fn merge(lib: &Path, fa: &Fighter, a: &str, aid: &str, fb: &Fighter, bid: &str, 
     let prefix = format!("{bid}__");
     let names = top_level_names(&fb.script);
     let rename = Renamer::new(&names, &prefix);
-    let b_code = |code: &str| anim_names(&form_calls(&rename.apply(code), 1));
+    // (an animation its stats name for the engine to play next is one of its own)
+    let own: BTreeSet<&str> = fb.entity["animations"].as_array().into_iter().flatten().filter_map(|a| a["name"].as_str()).collect();
+    let next_anims = |t: &str| crate::re!(r#"\b((?:land|leaveGround|next|jump)Animation:\s*")(\w+)""#).replace_all(t, |c: &regex::Captures| if own.contains(&c[2]) { format!("{}{prefix}{}\"", &c[1], &c[2]) } else { c[0].to_string() }).into_owned();
+    let b_code = |code: &str| next_anims(&anim_names(&form_calls(&rename.apply(code), 1)));
     let script_b = b_code(&fb.script);
     let script_a = form_calls(&fa.script, 0);
 
@@ -115,6 +118,13 @@ fn merge(lib: &Path, fa: &Fighter, a: &str, aid: &str, fb: &Fighter, bid: &str, 
         if let Some(at) = script.find(&head) {
             let pre = if f == "update" { "\tformFrame();\n".to_string() } else { String::new() };
             script.insert_str(at + head.len(), &format!("{pre}\tif (form.get() == 1) {{ {prefix}{f}(); return; }}\n"));
+        }
+    }
+    if script_b.contains(&format!("function {prefix}hurtInterrupt(hit) {{\n")) {
+        let head = "function hurtInterrupt(hit) {\n";
+        match script.find(head) {
+            Some(at) => script.insert_str(at + head.len(), &format!("\tif (form.get() == 1) return {prefix}hurtInterrupt(hit);\n")),
+            None => script.push_str(&format!("\n{head}\treturn form.get() == 1 && {prefix}hurtInterrupt(hit);\n}}\n")),
         }
     }
     let head = "function initialize() {\n";
@@ -145,7 +155,7 @@ fn merge(lib: &Path, fa: &Fighter, a: &str, aid: &str, fb: &Fighter, bid: &str, 
 
     // its stats files: the second form's entries under the prefix
     for (file, ta, tb) in [("AnimationStats.hx", &fa.anim_stats, &fb.anim_stats), ("HitboxStats.hx", &fa.hitbox_stats, &fb.hitbox_stats)] {
-        let more: Vec<String> = entries(tb).into_iter().map(|(k, v)| format!("\t{prefix}{k}: {v}")).collect();
+        let more: Vec<String> = entries(tb).into_iter().map(|(k, v)| format!("\t{prefix}{k}: {}", next_anims(&v))).collect();
         let end = ta.rfind('}').context("a stats file with no record")?;
         let head = ta[..end].trim_end();
         let sep = if head.ends_with('{') || head.ends_with(',') || more.is_empty() { "" } else { "," };

@@ -4,6 +4,9 @@
 //! Nothing here knows what kind of object it writes: a fighter is its declared class, its clip,
 //! and the classes and clips they reach. Each object's code is written by `compile::native`.
 
+pub mod jumps;
+pub mod trim;
+pub mod attack_reads;
 pub mod native_fighter;
 pub mod native_projectile;
 pub mod stage;
@@ -71,10 +74,11 @@ pub fn own_jumps(model: &SourceModel, pieces: &[Piece], root: Option<u16>) -> cr
             let f = *f0 as u32 + 1;
             let hits: Vec<&&Piece> = own.iter().filter(|p| p.sym == sym && f >= p.from && f < p.from + p.frames).collect();
             let at = if let [p] = hits.as_slice() { Some(*p) } else { hits.iter().find(|p| p.from == f).copied() };
-            // (a label whose frames place a clip of its own, played whole as its own animation, where
-            // the clip's own timeline holds it for fewer frames than it runs: that animation)
+            // (a label whose frame places a clip of its own, played whole as its own animation, where
+            // the clip's own timeline holds it for fewer frames than it runs: that animation. one that
+            // only shares its name with another clip's animation stays its own)
             let window = at.map(|p| if f == p.from { p.frames } else { p.frames.saturating_sub(f - p.from) }).unwrap_or(0);
-            let state = pieces.iter().find(|p| p.sym != sym && p.label == *label && p.from == 1 && !p.borrowed && p.frames > window);
+            let state = pieces.iter().find(|p| p.sym != sym && p.label == *label && p.from == 1 && !p.borrowed && p.frames > window && places(sprite, *f0, p.sym));
             if let Some(p) = state { j.labels.insert(label.clone(), (p.fm_name.clone(), true)); continue }
             if let Some(p) = at { j.labels.insert(label.clone(), (p.fm_name.clone(), f == p.from)); }
         }
@@ -86,6 +90,8 @@ thread_local! {
     /// the objects a fighter's code holds over the screen (its final smash cutscene's clip), by
     /// the name discovery gave them
     static SCREEN_OBJECTS: std::cell::RefCell<BTreeSet<String>> = Default::default();
+    /// the projectiles it fires that come with the powers it takes, which its project does not carry
+    static POWER_SHOTS: std::cell::RefCell<Vec<String>> = Default::default();
 }
 thread_local! {
     /// the named children of each object's clip its code turns, drawn apart (`projectile_gen`
@@ -107,11 +113,18 @@ pub fn clear_object_parts() { OBJECT_PARTS.with(|c| c.borrow_mut().clear()); }
 pub fn object_parts(key: &str) -> Vec<ObjPart> {
     OBJECT_PARTS.with(|c| { let c = c.borrow(); c.get(key).or_else(|| c.get(&crate::projectile_gen::projectile_content_id(key))).cloned().unwrap_or_default() })
 }
+/// note the projectiles this conversion's fighter fires that come with the powers it takes
+pub fn set_power_shots(names: Vec<String>) { POWER_SHOTS.with(|p| *p.borrow_mut() = names); }
 /// note the objects this conversion's fighter holds over the screen
 pub fn set_screen_objects(names: BTreeSet<String>) { SCREEN_OBJECTS.with(|c| *c.borrow_mut() = names); }
 /// whether an object (by its entity key) is one its fighter holds over the screen
 pub fn is_screen_object(key: &str) -> bool {
     SCREEN_OBJECTS.with(|c| c.borrow().iter().any(|n| crate::projectile_gen::projectile_content_id(n) == crate::projectile_gen::projectile_content_id(key) || n == key))
+}
+
+/// whether a clip's frame (0-based) places another clip
+fn places(clip: &crate::model::SpriteModel, frame: usize, sym: u16) -> bool {
+    clip.frames.get(frame).is_some_and(|f| f.iter().any(|p| p.char_id == sym))
 }
 
 pub fn label_jumps(model: &SourceModel, pieces: &[Piece]) -> BTreeMap<String, crate::compile::ClipJumps> {
@@ -127,10 +140,11 @@ pub fn label_jumps(model: &SourceModel, pieces: &[Piece]) -> BTreeMap<String, cr
             let hits: Vec<&&Piece> = own.iter().filter(|p| f >= p.from && f < p.from + p.frames).collect();
             // (where the whole clip and the label's own cut both show it, the cut that starts there)
             let at = if let [p] = hits.as_slice() { Some(*p) } else { hits.iter().find(|p| p.from == f).copied() };
-            // (a label whose frames place a clip of its own, played whole as its own animation, where
-            // the clip's own timeline holds it for fewer frames than it runs: that animation)
+            // (a label whose frame places a clip of its own, played whole as its own animation, where
+            // the clip's own timeline holds it for fewer frames than it runs: that animation. one that
+            // only shares its name with another clip's animation stays its own)
             let window = at.map(|p| if f == p.from { p.frames } else { p.frames.saturating_sub(f - p.from) }).unwrap_or(0);
-            let state = pieces.iter().find(|p| p.sym != sym && p.label == *label && p.from == 1 && !p.borrowed && p.frames > window);
+            let state = pieces.iter().find(|p| p.sym != sym && p.label == *label && p.from == 1 && !p.borrowed && p.frames > window && places(sprite, *f0, p.sym));
             if let Some(p) = state { j.labels.insert(label.clone(), (p.fm_name.clone(), true)); continue }
             if let Some(p) = at { j.labels.insert(label.clone(), (p.fm_name.clone(), f == p.from)); }
         }
@@ -259,6 +273,9 @@ impl<'a> Decls<'a> {
         Decls { attacks: &fighter.attacks, projectiles: &fighter.projectiles, items: &fighter.items, objects: Vec::new() }
     }
 }
+
+/// a package a clip was borrowed from: its bytes, its code, the fighters it declares
+type Borrowed = (std::rc::Rc<Vec<u8>>, SourceModel, Vec<crate::model::declare::Fighter>);
 
 /// The fighter's script, written after `haxe_gen::generate` has written everything else (art,
 /// boxes, stats, the splits, and an entity with every frame and no code on it).
@@ -396,6 +413,67 @@ pub fn fighter(char_dir: &std::path::Path, char_name: &str, char_pascal: &str,
         }
     }
     let fighter = &with_lent;
+    // the packages its clips were borrowed from (a power taken from another fighter), each read once,
+    // with its fighters
+    let mut borrowed: Vec<Borrowed> = Vec::new();
+    // (the ones a power it takes brings are not carried: only what their code asks of it is read)
+    let powers = POWER_SHOTS.with(|p| p.take());
+    for key in projectile_pieces.keys().chain(&powers) {
+        let Some(bytes) = crate::image_extractor::borrowed_package(key) else { continue };
+        if borrowed.iter().any(|(b, _, _)| std::rc::Rc::ptr_eq(b, &bytes)) { continue }
+        if let Ok((m, _)) = runtime.read_package(&bytes) { let fs = m.fighters(); borrowed.push((bytes.clone(), m, fs)); }
+    }
+    // what the project's code asks and writes: the package's own, and that of each object another
+    // package gives it, with all that object's code reaches there
+    let mut reached: Vec<&crate::model::ClassModel> = model.classes.values().collect();
+    for (m, decls) in &lent {
+        let roots: Vec<String> = decls.iter().filter_map(|(_, d)| d.get("classAPI").and_then(|v| v.class()).map(String::from)).collect();
+        let clips: Vec<u16> = decls.iter().filter_map(|(_, d)| m.symbol_of(d.get("linkage_id").and_then(|v| v.str())?)).collect();
+        let (names, _) = reachable(m, &runtime, &roots, &clips);
+        reached.extend(names.iter().filter_map(|n| m.classes.get(n)));
+    }
+    let own = reached.len();
+    for (bytes, m, fs) in &borrowed {
+        let cid = crate::projectile_gen::projectile_content_id;
+        let (mut roots, mut clips) = (Vec::new(), Vec::new());
+        for key in projectile_pieces.keys().chain(&powers).filter(|k| crate::image_extractor::borrowed_package(k).is_some_and(|b| std::rc::Rc::ptr_eq(&b, bytes))) {
+            clips.extend(m.symbol_of(key));
+            // (the class that runs it: its declaration's, or one by its name or whose own stats name its clip)
+            for (n, d) in fs.iter().flat_map(|f| f.projectiles.entries().iter().chain(f.items.entries())) {
+                let linkage = d.get("linkage_id").and_then(|v| v.str());
+                if cid(n) != cid(key) && linkage.is_none_or(|l| cid(l) != cid(key)) { continue }
+                roots.extend(d.get("classAPI").and_then(|v| v.class()).map(String::from));
+                clips.extend(linkage.and_then(|l| m.symbol_of(l)));
+            }
+            for c in m.classes.values() {
+                let stats = c.methods.iter().find(|x| x.name == "ownStats" && !x.is_static).and_then(|x| crate::model::declare::returned(&x.function.body));
+                if compile::short(&c.name).eq_ignore_ascii_case(key) || stats.is_some_and(|v| v.get("linkage_id").and_then(|l| l.str()).is_some_and(|l| l.eq_ignore_ascii_case(key))) { roots.push(c.name.clone()); }
+            }
+        }
+        let (names, _) = reachable(m, &runtime, &roots, &clips);
+        reached.extend(names.iter().filter_map(|n| m.classes.get(n)));
+    }
+    // (what the shots of the powers it takes ask of the one that fires them)
+    let power_asks: BTreeSet<String> = if powers.is_empty() { BTreeSet::new() } else {
+        let f = compile::facts::Facts::of(&runtime, reached[own..].iter().copied());
+        // (a value kept by name, or a member of a thing it holds: not one read off a record a call hands it)
+        let mut asks: BTreeSet<String> = f.shared_read.named.iter().chain(&f.shared_written.named).chain(&f.calls).map(|n| compile::ident(n)).chain(["lastProjectile".to_string()]).collect();
+        let of_thing = |mut o: &Expr| {
+            while let Expr::Coerce(_, x) | Expr::Convert(_, x) = o { o = x; }
+            matches!(o, Expr::Local(_)) || matches!(o, Expr::Member(t, _) if matches!(**t, Expr::This)) || matches!(o, Expr::Call(g, a) if a.is_empty() && matches!(&**g, Expr::Member(..)))
+        };
+        for c in reached[own..].iter().filter(|c| !runtime.provides(&c.name)) {
+            for b in c.methods.iter().map(|m| &m.function.body).chain([&c.constructor.body]) {
+                ast::walk_exprs(b, &mut |e| if let Expr::Member(o, n) = e { if of_thing(o) { asks.insert(n.clone()); } });
+                compile::native::walk(b, &mut |s| if let ast::Stmt::Assign(ast::Place::Member(o, n), _) = s { if of_thing(o) { asks.insert(n.clone()); } });
+            }
+        }
+        // (nor what a hit states)
+        for f in &crate::mappings::character_hitbox_stats().fields { for k in &f.ssf2_keys { asks.remove(k); } }
+        asks
+    };
+    let facts = compile::facts::Facts::of(&runtime, reached);
+    log::info!("{char_name}: shared names written {}, stats written {}, box stats written {}{}", facts.shared_written, facts.stats_written, facts.boxes_written, if facts.turns_metal { ", turns metal" } else { "" });
     let effects = crate::entity_gen::take_effect_pieces();
     let effect_inners = crate::entity_gen::take_effect_inners();
     let dir = char_dir.join(format!("library/scripts/{char_pascal}"));
@@ -405,16 +483,44 @@ pub fn fighter(char_dir: &std::path::Path, char_name: &str, char_pascal: &str,
     // (`code` in runtime/attack_stats.jsonc)
     // (they start a timer on a function written into its script once)
     let mut taken = std::collections::BTreeSet::new();
-    for a in &data.attacks {
-        let native_code = compile::attack_stats::table().first_frame(&a.stats);
+    // (and the ones it declares under a label of its own, which its code starts)
+    let number = |v: &Value| match v { Value::Num(n) => Some(*n), Value::Bool(b) => Some(*b as i32 as f64), _ => None };
+    let own_labels: Vec<(String, String, BTreeMap<String, f64>)> = fighter.attacks.entries().iter().filter(|(l, _)| !data.attacks.iter().any(|a| a.ssf2_name == *l))
+        .map(|(l, a)| (l.clone(), l.clone(), a.entries().iter().filter_map(|(k, v)| Some((k.clone(), number(v)?))).collect())).collect();
+    for (ssf2_name, name, stats) in data.attacks.iter().map(|a| (a.ssf2_name.clone(), a.name.clone(), a.stats.iter().map(|(k, v)| (k.clone(), *v)).collect::<BTreeMap<_, _>>())).chain(own_labels.iter().cloned()) {
+        let native_code = compile::attack_stats::table().first_frame(&stats);
         if native_code.is_empty() { continue }
         // every animation under the source label the attack's own animation is
-        let fm = data.ssf2_to_fm_anim.get(&a.ssf2_name).cloned().unwrap_or_else(|| a.name.clone());
+        let fm = data.ssf2_to_fm_anim.get(&ssf2_name).cloned().unwrap_or(name);
         let Some(label) = pieces.iter().find(|p| p.fm_name == fm).map(|p| p.label.clone()).filter(|l| !l.is_empty()) else { continue };
         for p in pieces.iter().filter(|p| p.label == label) {
             let c = native_cancels.entry(p.fm_name.clone()).or_default();
             for (first, t, key) in &native_code {
                 if *first && p.fm_name != fm { continue }
+                // (what the animation says: the button the move is made with, and the frame a charge
+                // starts on. a smash is charged by the engine, and one whose own code lets it go by that)
+                // (a copied power is made with the button of the move it stands in for)
+                let special = p.fm_name.starts_with("special") || fighter.attacks.get(&p.label).and_then(|a| a.get("parentAttack")).and_then(|v| v.str()).is_some_and(|a| a == "b" || a.starts_with("b_"));
+                let mut t = t.replace("{special}", if special { "true" } else { "false" });
+                if t.contains("{charging}") {
+                    let at = model.sprites.get(&p.sym).and_then(|s| s.labels.iter().find(|(_, l)| l == "charging")).map(|(f0, _)| *f0 as u32 + 1).filter(|f| *f >= p.from && *f < p.from + p.frames);
+                    let Some(at) = at.filter(|_| !p.fm_name.starts_with("strong_") && !lets_go(&model, p.sym)) else { continue };
+                    if t.contains("{attack2}") {
+                        if !says_charging(&model, p.sym) { continue }
+                        let bigger = model.sprites.get(&p.sym).is_some_and(|s| s.labels.iter().any(|(_, l)| l == "attack2"));
+                        t = t.replace("{attack2}", if bigger { "true" } else { "false" }).replace("{attack}", &compile::quote(p.label.trim_end_matches("_air")));
+                        // (its own effect, or for a copied power the one it copied's)
+                        let glow = fighter.attacks.get(&p.label).and_then(|a| a.get("customChargeGlow")).and_then(|v| v.str()).map(|n| {
+                            if char_dir.join(format!("library/entities/{n}.entity")).exists() {
+                                format!("function() {{ return match.createVfx(new VfxStats({{ spriteContent: self.getResource().getContent({}), animation: \"active\", loop: true, timeout: -1, scaleX: {{size}}, scaleY: {{size}} }}), self); }}", compile::quote(n))
+                            } else if fighter.attacks.get(&p.label).is_some_and(|a| a.get("parentAttack").is_some()) {
+                                format!("function() {{ return powerEffect({}, self, {{ loop: true }}); }}", compile::quote(n))
+                            } else { "null".into() }
+                        });
+                        t = t.replace("{glow}", glow.as_deref().unwrap_or("null"));
+                    }
+                    t = t.replace("{charging}", &(2 * (at - p.from) + 1).to_string());
+                }
                 taken.insert(key.clone());
                 // two rows that share a timer write its start once
                 for line in t.lines() {
@@ -454,7 +560,7 @@ pub fn fighter(char_dir: &std::path::Path, char_name: &str, char_pascal: &str,
     let frame_links = native_fighter::frame_links(&stats);
     let frame_tints = crate::entity_gen::take_frame_tints();
     let fighting = native_fighter::Fighting { model: &model, runtime: &runtime, fighter, pieces: &pieces, units, effects: &effects, entities: &entities, anim_of: &anim_of, entity_keys: &entity_keys, frame_links: &frame_links, parts: &data.parts, part_placements: &data.part_placements, content: char_name,
-        palette: std::fs::read_to_string(char_dir.join("library/costumes.palettes")).ok().and_then(|t| native_fighter::palette_of(&t)), effect_inners: &effect_inners, tints: &frame_tints };
+        palette: std::fs::read_to_string(char_dir.join("library/costumes.palettes")).ok().and_then(|t| native_fighter::palette_of(&t)), effect_inners: &effect_inners, tints: &frame_tints, facts: &facts, power_asks: &power_asks };
     let stat_lines = native_stat_code;
     let (script, fighter_gaps, meta, box_meta) = native_fighter::write(char_dir, char_pascal, char_name, &fighting, &native_cancels, &stat_lines)
         .map_err(|why| anyhow::anyhow!("{}", why.join("; ")))?;
@@ -465,16 +571,49 @@ pub fn fighter(char_dir: &std::path::Path, char_name: &str, char_pascal: &str,
     // what a clip's frame writes of its boxes as it starts an animation is that animation's own
     let box_writes = entry_box_writes(&model, &pieces);
     let jumps = label_jumps(&model, &pieces);
+    own_boxes(&dir.join("HitboxStats.hx"), &entity_path, &pieces, fighter)?;
+    // (and what each of those attacks states is its animations' own, as any attack's: an animation
+    // whose line says how it lands has them already)
+    let table = compile::attack_stats::table();
+    let lines = std::fs::read_to_string(dir.join("AnimationStats.hx")).unwrap_or_default();
+    let has: BTreeSet<&str> = lines.lines().filter(|l| l.contains("landType")).filter_map(|l| l.trim_start().split(':').next()).collect();
+    let mut own_stats: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
+    for (label, _, stats) in &own_labels {
+        for p in pieces.iter().filter(|p| p.label == *label && !p.borrowed && !has.contains(p.fm_name.as_str())) {
+            let mut props = table.defaults.clone();
+            let mut ranks = BTreeMap::new();
+            for (k, v) in stats { table.put(&mut props, &mut ranks, k, *v, false, &|w| stats.get(w).copied()); }
+            props.push(("landType".into(), "LandType.NONE".into()));
+            // (its air version, or its ground one, goes on from the same frame)
+            if stats.get("linkFrames").is_some_and(|v| *v != 0.0) {
+                let (kind, to, other) = match p.fm_name.strip_suffix("_air") { Some(g) => ("landType", "landAnimation", g.to_string()), None => ("leaveGroundType", "leaveGroundAnimation", format!("{}_air", p.fm_name)) };
+                if pieces.iter().any(|q| q.fm_name == other) {
+                    props.retain(|(f, _)| f != kind);
+                    props.push((kind.into(), format!("{}.LINK_FRAMES", if kind == "landType" { "LandType" } else { "LeaveGroundType" })));
+                    props.push((to.into(), compile::quote(&other)));
+                }
+            }
+            own_stats.insert(p.fm_name.clone(), props);
+        }
+    }
+    jump_stats(&dir.join("AnimationStats.hx"), &own_stats)?;
     landing_stats(&dir, &box_writes, &jumps)?;
     jump_stats(&dir.join("AnimationStats.hx"), &jump_stat_writes(&script, &jumps))?;
+    jump_stats(&dir.join("AnimationStats.hx"), &box_meta.stats)?;
+    // (the attacks whose leaving the floor is the engine's to answer say nothing of it)
+    if let Ok(text) = std::fs::read_to_string(dir.join("AnimationStats.hx")) {
+        let none = crate::re!(r"leaveGroundType:\s*LeaveGroundType\.NONE(?:, )?");
+        let out: Vec<String> = text.lines().map(|l| if l.starts_with('\t') && box_meta.floor_only.contains(l.trim_start().split(':').next().unwrap_or("").trim()) { none.replace(l, "").into_owned() } else { l.to_string() }).collect();
+        std::fs::write(dir.join("AnimationStats.hx"), out.join("\n") + "\n")?;
+    }
     engine_animations(&entity_path, &dir.join("AnimationStats.hx"), char_name)?;
     native_fighter::write_attack_meta(&dir.join("AnimationStats.hx"), &meta)?;
     native_fighter::write_box_meta(&dir.join("HitboxStats.hx"), &box_meta)?;
     // each projectile and item the fighter declares, and each object it makes by class
-    let owner = native_projectile::Owner { attacks: &fighter.attacks, stats: &fighter.stats, anims: pieces.iter().map(|p| (p.fm_name.clone(), p.label.clone())).collect(), native: true, origin: (0.0, 0.0) };
+    let owner = native_projectile::Owner { attacks: &fighter.attacks, stats: &fighter.stats, anims: pieces.iter().map(|p| (p.fm_name.clone(), p.label.clone())).collect(), native: true, origin: (0.0, 0.0), facts: &facts };
     let mut item_gaps: Vec<(String, String)> = Vec::new();
     let projectiles = fighter_projectiles(char_dir, &model, &runtime, fighter, units,
-        &effects, &entities, &mut projectile_pieces, &mut unplaced, &owner, &mut item_gaps, &lent_of)?;
+        &effects, &entities, &mut projectile_pieces, &mut unplaced, &owner, &mut item_gaps, &lent_of, &borrowed)?;
     // every item is a custom game object carrying the item handler
     for (name, _) in fighter.items.entries() {
         let Some(key) = entities.get(name) else { continue };
@@ -531,6 +670,26 @@ pub(crate) fn custom_game_object(char_dir: &std::path::Path, key: &str) -> anyho
     Ok(())
 }
 
+/// whether a clip's frames say it is charging, which is what has the source's engine charge it
+fn says_charging(model: &SourceModel, sym: u16) -> bool {
+    let Some(c) = model.class_of(sym) else { return false };
+    let mut any = false;
+    for m in c.methods.iter().filter(|m| c.frame_scripts.iter().any(|f| f.method == m.name)) {
+        compile::native::walk(&m.function.body, &mut |s| if let ast::Stmt::Assign(p, ast::Expr::Str(v)) = s { any |= v == "charging" && p.as_expr().to_string().ends_with("xframe") });
+    }
+    any
+}
+
+/// whether a clip's own code, past its frames' own, sends it on from its charge to its attack
+fn lets_go(model: &SourceModel, sym: u16) -> bool {
+    let Some(c) = model.class_of(sym) else { return false };
+    let mut any = false;
+    for m in c.methods.iter().filter(|m| !c.frame_scripts.iter().any(|f| f.method == m.name)) {
+        ast::walk_exprs(&m.function.body, &mut |e| if let ast::Expr::Call(_, a) = e { if matches!(a.first(), Some(ast::Expr::Str(l)) if l == "attack") { any = true } });
+    }
+    any
+}
+
 /// An attack that declares `cancel` can be cut short: while it plays, holding the button it was
 /// made with once its clip says it is waiting (a clip that says nothing is) drops its fall and
 /// sends the clip to its `finish` label, once (kirby's stone). The check is the attack's own, on
@@ -573,16 +732,15 @@ fn attack_cancels(data: &crate::extractor::CharacterData, model: &SourceModel, p
 /// animation, for that animation: a write holds for the attack in the source, and here only until
 /// the animation changes, so one made on the way into another animation is that animation's own
 /// (a landing that turns steering off and goes on from its landing part kept steering).
-/// A jump is one by label (every animation the label starts) or the start of an animation the
-/// clip's own code names. Only values written out, in the jump's own block, and only where every
+/// Only values written out, in the jump's own block, and only where every
 /// such jump into the animation writes the same one. The animation a clip starts with is left
 /// alone: it plays before any such write.
 fn jump_stat_writes(script: &str, jumps: &BTreeMap<String, crate::compile::ClipJumps>) -> BTreeMap<String, Vec<(String, String)>> {
     let indent = |l: &str| l.len() - l.trim_start_matches('\t').len();
     let quoted = |t: &str, call: &str| -> Option<String> {
         let at = t.find(call)?;
-        // (a helper's own name may end in the call's: a package's second fighter has its own)
-        if at > 0 && !t[..at].ends_with("__") && !t[..at].ends_with(": ") { return None }
+        // (on its own line, after a test of the animation, or as a case of a switch over it)
+        if at > 0 && !t[..at].ends_with(") ") && !t[..at].ends_with(": ") { return None }
         let rest = &t[at + call.len()..];
         rest.strip_suffix("\");").filter(|l| !l.contains('"')).map(str::to_string)
     };
@@ -593,11 +751,8 @@ fn jump_stat_writes(script: &str, jumps: &BTreeMap<String, crate::compile::ClipJ
     for (i, l) in lines.iter().enumerate() {
         let t = l.trim_start();
         // (a start one case of a switch over the animation makes sits a level in from the write)
-        let (to, depth): (Vec<String>, usize) = if let Some(label) = quoted(t, "stanceJump(\"") {
-            (jumps.values().filter_map(|j| match j.labels.get(&label) { Some((a, true)) => Some(a.clone()), _ => None }).collect(), indent(l))
-        } else if let Some(anim) = quoted(t, "playStart(\"") {
-            (vec![anim], if t.starts_with("case ") { indent(l).saturating_sub(1) } else { indent(l) })
-        } else { continue };
+        let Some(to) = quoted(t, "self.playAnimation(\"") else { continue };
+        let depth = if t.starts_with("case ") { indent(l).saturating_sub(1) } else { indent(l) };
         let mut had: BTreeMap<String, String> = BTreeMap::new();
         for b in lines[..i].iter().rev() {
             if b.trim().is_empty() { continue }
@@ -612,7 +767,7 @@ fn jump_stat_writes(script: &str, jumps: &BTreeMap<String, crate::compile::ClipJ
                 if plain { had.entry(f.to_string()).or_insert_with(|| v.to_string()); }
             }
         }
-        for a in to { if !heads.contains(a.as_str()) { sites.entry(a).or_default().push(had.clone()); } }
+        if !heads.contains(to.as_str()) { sites.entry(to).or_default().push(had); }
     }
     let mut out: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
     for (anim, had) in &sites {
@@ -711,6 +866,28 @@ fn landing_stats(dir: &std::path::Path, landings: &[(crate::compile::Landing, Ve
             std::fs::write(&path, lines.join("\n") + "\n")?;
         }
     }
+    Ok(())
+}
+
+/// The boxes of each animation that shows some and that the engine has no move of its own for (a
+/// final smash, a copied power, a move's damaged form), from the attack it plays; a pummel deals
+/// what the fighter's stats say (`grabDamage`, 1 where they say nothing) and keeps its hold.
+fn own_boxes(stats: &std::path::Path, entity: &std::path::Path, pieces: &[Piece], fighter: &crate::model::declare::Fighter) -> anyhow::Result<()> {
+    let Ok(text) = std::fs::read_to_string(stats) else { return Ok(()) };
+    let hits = native_fighter::box_frames(entity, "hitbox");
+    let mut more = String::new();
+    for p in pieces.iter().filter(|p| hits.contains_key(&p.fm_name)) {
+        if format!("{text}{more}").contains(&format!("\n\t{}: {{", p.fm_name)) { continue }
+        if let Some(b) = fighter.attacks.get(&p.label).and_then(|a| crate::haxe_gen::attack_boxes(&p.fm_name, a)) { more.push_str(&b); continue }
+        if p.fm_name == "grab_pummel" {
+            let n = match fighter.stats.get("grabDamage") { Some(Value::Num(n)) => *n, _ => 1.0 };
+            more.push_str(&format!("\tgrab_pummel: {{\n\t\thitbox0: {{ damage: {n}, angle: 0, baseKnockback: 0, knockbackGrowth: 0, hitstop: 4, selfHitstop: 2, flinch: false, limb: AttackLimb.FIST }}\n\t}},\n"));
+        }
+    }
+    let (Some(end), false) = (text.rfind('}'), more.is_empty()) else { return Ok(()) };
+    let body = text[..end].trim_end();
+    let sep = if body.ends_with(',') || body.ends_with('{') { "" } else { "," };
+    std::fs::write(stats, format!("{body}{sep}\n{}\n}}\n", more.trim_end().trim_end_matches(',').replace(" },\n\t}", " }\n\t}")))?;
     Ok(())
 }
 
@@ -818,11 +995,9 @@ fn fighter_projectiles(char_dir: &std::path::Path, model: &SourceModel, runtime:
                        pieces_of: &mut BTreeMap<String, Vec<Piece>>,
                        unplaced: &mut Vec<String>, owner: &native_projectile::Owner,
                        item_gaps: &mut Vec<(String, String)>,
-                       lent: &BTreeMap<String, &SourceModel>) -> anyhow::Result<Vec<(String, Vec<String>)>> {
+                       lent: &BTreeMap<String, &SourceModel>, borrowed: &[Borrowed]) -> anyhow::Result<Vec<(String, Vec<String>)>> {
     let own_model = model;
     let mut out = Vec::new();
-    // (the packages clips were borrowed from, read once each: their models and fighters)
-    let mut borrowed: Vec<(std::rc::Rc<Vec<u8>>, SourceModel, Vec<crate::model::declare::Fighter>)> = Vec::new();
     let decls: Vec<&(String, Value)> = fighter.projectiles.entries().iter().chain(fighter.items.entries()).collect();
     // (and what an object's own class declares it fires, `getProjectileStats`: a projectile one
     // of its objects fires is declared there, not by the fighter)
@@ -876,9 +1051,6 @@ fn fighter_projectiles(char_dir: &std::path::Path, model: &SourceModel, runtime:
             // (a clip borrowed from another fighter's package, a power taken from that fighter: its
             // code and its declaration are that package's, and it is written from there)
             if let Some(bytes) = crate::image_extractor::borrowed_package(&entity_key) {
-                if !borrowed.iter().any(|(b, _, _)| std::rc::Rc::ptr_eq(b, &bytes)) {
-                    if let Ok((m, _)) = runtime.read_package(&bytes) { let fs = m.fighters(); borrowed.push((bytes.clone(), m, fs)); }
-                }
                 let cid = crate::projectile_gen::projectile_content_id;
                 if let (Some((_, m, fs)), Some(sym), true) = (borrowed.iter().find(|(b, _, _)| std::rc::Rc::ptr_eq(b, &bytes)), pieces.first().map(|p| p.sym), script.exists()) {
                     let found = fs.iter().find_map(|f| f.projectiles.entries().iter()
@@ -919,7 +1091,7 @@ fn fighter_projectiles(char_dir: &std::path::Path, model: &SourceModel, runtime:
                         (None, None) => (Decls::of(fighter), entity_key.clone(), Value::Null, "PeptideProjectile".to_string(), entity_key.clone()),
                     };
                     let declared_by_class = enemy.is_some();
-                    if declared_by_class { declare_in_stats(char_dir, &entity_key, &stats)?; }
+                    declare_in_stats(char_dir, &entity_key, &stats)?;
                     let spec = ObjectSpec { effects, entities, class, clip, clip_sym: Some(sym), stats };
                     let (text, mut gaps) = native_projectile::write(char_dir, m, runtime, &spec, &decls, &pieces, units, &title, &entity_key, owner, false)
                         .map_err(|e| anyhow::anyhow!("{entity_key}: {e}"))?;
@@ -1065,25 +1237,23 @@ mod landing_stats_tests {
     /// turned off as a landing goes on from its landing part stays off there
     #[test]
     fn a_write_before_a_jump_is_the_animation_s_it_starts() {
-        let script = "{\n\tself.updateAnimationStats({ allowMovement: false, leaveGroundType: LeaveGroundType.NONE });\n\tstanceJump(\"continue\");\n}\n\n{\n\tif (x) {\n\t\tself.updateAnimationStats({ friction: 2 });\n\t}\n\tstanceJump(\"loop\");\n}\n";
+        let script = "{\n\tself.updateAnimationStats({ allowMovement: false, leaveGroundType: LeaveGroundType.NONE });\n\tself.playAnimation(\"aerial_up_land\");\n}\n\n{\n\tif (x) {\n\t\tself.updateAnimationStats({ friction: 2 });\n\t}\n\tself.playAnimation(\"crouch_loop\");\n}\n";
         let clip = |anims: &[&str], label: &str, at: &str, start: bool| crate::compile::ClipJumps { anims: anims.iter().map(|a| a.to_string()).collect(),
             labels: [(label.to_string(), (at.to_string(), start))].into(), declared: BTreeMap::new(), sounds: BTreeMap::new(), freeze_unstated: (false, false) };
         let mut jumps = BTreeMap::new();
         jumps.insert("Air".to_string(), clip(&["aerial_up", "aerial_up_land"], "continue", "aerial_up_land", true));
-        // (a label inside an animation, and one that starts its clip's first: neither takes it)
-        jumps.insert("Mid".to_string(), clip(&["tilt_up"], "continue", "tilt_up", false));
         jumps.insert("Head".to_string(), clip(&["jab1", "jab2"], "continue", "jab1", true));
         jumps.insert("Loop".to_string(), clip(&["crouch_in", "crouch_loop"], "loop", "crouch_loop", true));
         let got = jump_stat_writes(script, &jumps);
         assert_eq!(got.len(), 1, "{got:?}");
         assert_eq!(got["aerial_up_land"], vec![("allowMovement".to_string(), "false".to_string()), ("leaveGroundType".to_string(), "LeaveGroundType.NONE".to_string())]);
-        // (its clip's own code starting the animation by name, one case of a switch: the same)
-        let own = "{\n\tself.updateAnimationStats({ allowMovement: false });\n\tswitch (self.getAnimation()) {\n\t\tcase \"aerial_up_land\", \"aerial_up\": playStart(\"aerial_up_land\");\n\t\tcase \"jab2\": playStart(\"jab1\");\n\t}\n}\n";
+        // (one case of a switch: the same; the animation a clip starts with takes none)
+        let own = "{\n\tself.updateAnimationStats({ allowMovement: false });\n\tswitch (self.getAnimation()) {\n\t\tcase \"aerial_up_land\", \"aerial_up\": self.playAnimation(\"aerial_up_land\");\n\t\tcase \"jab2\": self.playAnimation(\"jab1\");\n\t}\n}\n";
         let got_own = jump_stat_writes(own, &jumps);
         assert_eq!(got_own.len(), 1, "{got_own:?}");
         assert_eq!(got_own["aerial_up_land"], vec![("allowMovement".to_string(), "false".to_string())]);
-        // (two jumps to one label that write differently: nothing)
-        let two = format!("{script}\n{{\n\tself.updateAnimationStats({{ allowMovement: true }});\n\tstanceJump(\"continue\");\n}}\n");
+        // (two jumps into one animation that write differently: nothing)
+        let two = format!("{script}\n{{\n\tself.updateAnimationStats({{ allowMovement: true }});\n\tself.playAnimation(\"aerial_up_land\");\n}}\n");
         assert!(jump_stat_writes(&two, &jumps).is_empty());
 
         let dir = std::env::temp_dir().join(format!("peptide-jump-stats-{}", std::process::id()));
@@ -1350,7 +1520,8 @@ fn plays_once(model: &SourceModel, p: &Piece) -> Option<Option<u32>> {
         }
     }
     // (a script past the piece's last frame: the animation ends there itself)
-    gone.then_some((first.frame < last).then_some(first.frame + 1))
+    // (one that shows a frame or two more is left to end with its animation)
+    gone.then_some((first.frame + 2 < last).then_some(first.frame + 1))
 }
 
 /// what an effect's clip's own frames do, where all they do is turn the clip (stop it, play it on,
@@ -1440,4 +1611,27 @@ fn write_port_report(char_dir: &std::path::Path, char_name: &str, report: serde_
     };
     std::fs::write(&path, serde_json::to_string_pretty(&merged)?)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{ClassModel, SpriteModel};
+    use crate::swf_timeline::Placed;
+
+    #[test]
+    fn a_label_is_another_clips_animation_only_where_its_frame_places_that_clip() {
+        // clip 2 labels its fifth frame `special`; clip 3 is an attack of that name
+        let clip = |id: u16, frame_count: usize, labels: Vec<(usize, String)>, placed: Option<u16>| SpriteModel { id, frame_count, labels,
+            frames: (0..frame_count).map(|_| placed.map(|c| Placed { char_id: c, depth: 1, matrix: Default::default(), name: None, ratio: None, born: 0, clip_depth: None, tint: None, blend: None, alpha: 1.0, visible: true, filters: vec![] }).into_iter().collect()).collect() };
+        let model = |placed: Option<u16>| SourceModel {
+            classes: BTreeMap::from([("down".to_string(), ClassModel { symbol: Some(2), ..ClassModel::empty("down") })]), symbols: BTreeMap::from([(2, "down".to_string())]),
+            sprites: BTreeMap::from([(2, clip(2, 9, vec![(4, "special".into())], placed)), (3, clip(3, 40, vec![], None))]),
+            bitmaps: BTreeMap::new(), root: clip(1, 1, vec![], None), scripts: vec![], mentions: std::sync::OnceLock::new() };
+        let piece = |n: &str, label: &str, sym: u16, frames: u32| Piece { fm_name: n.into(), label: label.into(), sym, from: 1, frames, head: 0, borrowed: false, item_box: vec![], on: None };
+        let pieces = [piece("special_down", "b_down", 2, 9), piece("special", "special", 3, 40)];
+        let at = |m: &SourceModel| label_jumps(m, &pieces)["down"].labels["special"].clone();
+        assert_eq!(at(&model(None)), ("special_down".to_string(), false));
+        assert_eq!(at(&model(Some(3))), ("special".to_string(), true));
+    }
 }

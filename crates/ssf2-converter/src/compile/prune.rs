@@ -10,7 +10,7 @@ use std::path::Path;
 use super::runtime::Runtime;
 
 /// the functions the engine (or the harness, inside a running match) calls by name: never taken out
-const ROOTS: &[&str] = &["initialize", "update", "onTeardown", "onKill", "__selfCheck", "__verifyDump"];
+const ROOTS: &[&str] = &["initialize", "update", "onTeardown", "onKill", "onStale", "inputUpdateHook", "hurtInterrupt", "handleLinkFrames", "afterPushState", "afterPopState", "afterFlushStates", "__selfCheck", "__verifyDump"];
 
 /// one top-level piece of a script: a function or a `var` line with the comment lines right above
 /// it, or anything else between them
@@ -19,39 +19,33 @@ struct Unit {
     text: String,
 }
 
-/// every runtime script under `library/scripts`, with what it does not reach taken out
+/// every script under `library/scripts`, with what it does not reach taken out, and what nothing
+/// asks for or reads with it (`tidy`)
 pub fn prune_unreached(library: &Path, rt: &Runtime) {
-    let (functions, values) = runtime_names(rt);
-    let frame_code = frame_code(&library.join("entities"));
-    let mut scripts = Vec::new();
-    collect(&library.join("scripts"), &mut scripts);
-    for path in scripts {
-        let Ok(text) = std::fs::read_to_string(&path) else { continue };
-        let pruned = prune(&text, &functions, &values, &frame_code);
-        if pruned != text { let _ = std::fs::write(&path, pruned); }
+    let mut p = super::tidy::Project::load(library);
+    p.publish_asked();
+    // (a stage's planes ask for its functions by name: only the runtime's own go there)
+    let stage = !p.has_fighter();
+    let mut runtime: BTreeSet<String> = BTreeSet::new();
+    for l in rt.native_files.values().flat_map(|t| t.lines()) {
+        if let Some(n) = l.strip_prefix("function ").map(ident).or_else(|| plain_var(l)) { runtime.insert(n); }
     }
-}
-
-/// the runtime's top-level functions, and its plain values (a `var` whose value makes nothing happen)
-fn runtime_names(rt: &Runtime) -> (BTreeSet<String>, BTreeSet<String>) {
-    let mut functions = BTreeSet::new();
-    let mut values = BTreeSet::new();
-    for text in rt.native_files.values() {
-        for line in text.lines() {
-            if let Some(n) = line.strip_prefix("function ").map(ident) { functions.insert(n); }
-            if let Some(n) = plain_var(line) { values.insert(n); }
-        }
-    }
-    functions.retain(|n| !n.is_empty() && !ROOTS.contains(&n.as_str()));
-    (functions, values)
+    p.tidy(&|text, frames| {
+        let may = |n: &String| !n.is_empty() && !ROOTS.contains(&n.as_str()) && (!stage || runtime.contains(n));
+        let functions: BTreeSet<String> = text.lines().filter_map(|l| l.strip_prefix("function ")).map(ident).filter(may).collect();
+        let values: BTreeSet<String> = text.lines().filter_map(plain_var).filter(may).collect();
+        prune(text, &functions, &values, frames, stage)
+    }, rt.native_files.get("item").map(|t| t.as_str()).unwrap_or(""), stage, &rt.engine_names.iter().cloned().collect());
+    p.save();
 }
 
 /// the name a top-level `var` line declares, when its value is one that does nothing as it is made
 fn plain_var(line: &str) -> Option<String> {
     let rest = line.strip_prefix("var ")?;
     let name = ident(rest);
+    if !name.is_empty() && matches!(rest[name.len()..].trim_end(), " = [" | " = {") { return Some(name) }
     let value = rest[name.len()..].trim_start().strip_prefix('=')?.trim().strip_suffix(';')?.trim();
-    let made = value.starts_with("self.make") && value.matches('(').count() == 1 && value.ends_with(')');
+    let made = value == "self.makeObject(new haxe.ds.StringMap())" || value.starts_with("self.make") && value.matches('(').count() == 1 && value.ends_with(')');
     let literal = matches!(value, "null" | "true" | "false" | "[]" | "{}") || value.parse::<f64>().is_ok()
         || (value.starts_with('"') && value.ends_with('"') && !value[1..value.len() - 1].contains('"'));
     (!name.is_empty() && (made || literal)).then_some(name)
@@ -61,7 +55,7 @@ fn ident(s: &str) -> String {
     s.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect()
 }
 
-fn collect(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
+pub fn collect(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
     let Ok(rd) = std::fs::read_dir(dir) else { return };
     for e in rd.flatten() {
         let p = e.path();
@@ -69,28 +63,8 @@ fn collect(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
     }
 }
 
-/// the code on every frame of every entity (each `code` it carries, wherever it sits)
-fn frame_code(entities: &Path) -> String {
-    fn walk(v: &serde_json::Value, out: &mut String) {
-        match v {
-            serde_json::Value::Object(m) => for (k, v) in m {
-                if k == "code" { if let Some(s) = v.as_str() { out.push_str(s); out.push('\n'); } }
-                walk(v, out);
-            },
-            serde_json::Value::Array(a) => for v in a { walk(v, out) },
-            _ => {}
-        }
-    }
-    let mut out = String::new();
-    let Ok(rd) = std::fs::read_dir(entities) else { return out };
-    for e in rd.flatten() {
-        let Ok(text) = std::fs::read_to_string(e.path()) else { continue };
-        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) { walk(&v, &mut out) }
-    }
-    out
-}
-
-fn prune(text: &str, functions: &BTreeSet<String>, values: &BTreeSet<String>, frame_code: &str) -> String {
+fn prune(text: &str, functions: &BTreeSet<String>, values: &BTreeSet<String>, frame_code: &str, texts: bool) -> String {
+    let names_in = |t: &str| if texts { names_in(t) } else { names_in(&super::tidy::mask(t)) };
     let units = units(text);
     let prunable = |u: &Unit| u.name.as_ref().is_some_and(|n| functions.contains(n) || values.contains(n));
     let mut named: BTreeSet<String> = names_in(frame_code);
@@ -134,7 +108,7 @@ fn names_in(code: &str) -> BTreeSet<String> {
         if c.is_ascii_alphabetic() || c == b'_' {
             let start = i;
             while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_') { i += 1 }
-            let after_dot = start > 0 && b[start - 1] == b'.';
+            let after_dot = super::plain::field(b, start);
             if !after_dot { out.insert(code[start..i].to_string()); }
             continue
         }
@@ -177,7 +151,7 @@ fn units(text: &str) -> Vec<Unit> {
             d += brace_change(l);
             body.push_str(l);
             i += 1;
-            if d <= 0 || i >= lines.len() { break }
+            if i >= lines.len() || d <= 0 && !(body.contains(" = [\n") && line.starts_with("var ") && !l.starts_with(']')) { break }
         }
         out.push(Unit { name: Some(name), text: body });
     }
@@ -225,7 +199,7 @@ mod tests {
         let functions: BTreeSet<String> = ["used", "unused", "chained", "named"].iter().map(|s| s.to_string()).collect();
         let values: BTreeSet<String> = ["kept", "dropped"].iter().map(|s| s.to_string()).collect();
         let text = "var kept = self.makeInt(0);\n// a value nothing reads\nvar dropped = self.makeInt(0);\n\n// the one its code calls\nfunction used() {\n\tif (true) { chained(\"}\"); }\n}\n// nothing calls it\nfunction unused() {\n\treturn 1;\n}\nfunction chained(s) { kept.set(1); }\nfunction named() {}\nfunction own() {\n\tused();\n\tx.unused();\n}\n";
-        let out = prune(text, &functions, &values, "named();");
+        let out = prune(text, &functions, &values, "named();", true);
         let kept = |n: &str| units(&out).iter().any(|u| u.name.as_deref() == Some(n));
         assert!(kept("used") && kept("chained") && kept("kept"), "{out}");
         assert!(kept("named"), "a function its frames call stays");

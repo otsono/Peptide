@@ -48,36 +48,27 @@ fn pad(buf: &Buf, w: usize, h: usize, px: usize, py: usize) -> (Buf, usize, usiz
     (out, nw, nh)
 }
 
-/// One separable box blur pass over a channel-agnostic premultiplied buffer.
+/// One separable box blur pass over a channel-agnostic premultiplied buffer. (a running total, so a
+/// blur costs the same however wide it is: art placed very small is blurred by thousands of its pixels)
 fn box_pass(buf: &Buf, w: usize, h: usize, rx: usize, ry: usize) -> Buf {
-    let mut mid = vec![[0.0f32; 4]; w * h];
-    if rx > 0 {
-        let n = (rx * 2 + 1) as f32;
-        for y in 0..h {
-            for x in 0..w {
-                let mut acc = [0.0f32; 4];
-                for k in x.saturating_sub(rx)..=(x + rx).min(w - 1) {
-                    let p = buf[y * w + k];
-                    for c in 0..4 { acc[c] += p[c]; }
-                }
-                for c in 0..4 { mid[y * w + x][c] = acc[c] / n; }
+    // `lines` of `len` pixels, `step` apart within a line and `next` from one to the next
+    let along = |src: &Buf, lines: usize, next: usize, len: usize, step: usize, r: usize| -> Buf {
+        if r == 0 { return src.clone(); }
+        let n = (r * 2 + 1) as f64;
+        let mut out = vec![[0.0f32; 4]; w * h];
+        for line in 0..lines {
+            let at = |k: usize| line * next + k * step;
+            let mut acc = [0.0f64; 4];
+            for k in 0..r.min(len) { for c in 0..4 { acc[c] += src[at(k)][c] as f64; } }
+            for k in 0..len {
+                if k + r < len { for c in 0..4 { acc[c] += src[at(k + r)][c] as f64; } }
+                if k > r { for c in 0..4 { acc[c] -= src[at(k - r - 1)][c] as f64; } }
+                for c in 0..4 { out[at(k)][c] = (acc[c] / n).max(0.0) as f32; }
             }
         }
-    } else { mid.copy_from_slice(buf); }
-    if ry == 0 { return mid; }
-    let mut out = vec![[0.0f32; 4]; w * h];
-    let n = (ry * 2 + 1) as f32;
-    for x in 0..w {
-        for y in 0..h {
-            let mut acc = [0.0f32; 4];
-            for k in y.saturating_sub(ry)..=(y + ry).min(h - 1) {
-                let p = mid[k * w + x];
-                for c in 0..4 { acc[c] += p[c]; }
-            }
-            for c in 0..4 { out[y * w + x][c] = acc[c] / n; }
-        }
-    }
-    out
+        out
+    };
+    along(&along(buf, h, w, w, 1, rx), w, 1, h, w, ry)
 }
 
 fn blur(buf: &Buf, w: usize, h: usize, rx: usize, ry: usize, passes: u8) -> Buf {
@@ -233,6 +224,21 @@ mod tests {
         let edge = out.get_pixel((-dx) as u32, (-dy) as u32 + 5);
         assert!(edge[3] > 0 && edge[3] < 255, "the edge is partly covered, not hard");
         assert_eq!((edge[0], edge[1], edge[2]), (255, 255, 255), "and keeps its colour");
+    }
+
+    #[test]
+    fn a_blur_is_each_pixel_s_neighbours_averaged() {
+        let (w, h) = (23usize, 9usize);
+        let buf: Buf = (0..w * h).map(|i| [(i * 37 % 101) as f32 / 101.0, 0.5, (i % 3) as f32 / 3.0, 1.0]).collect();
+        for (rx, ry) in [(0, 0), (3, 0), (0, 2), (4, 3), (40, 40)] {
+            let out = box_pass(&buf, w, h, rx, ry);
+            for y in 0..h { for x in 0..w { for c in 0..4 {
+                let mut sum = 0.0f64;
+                for v in y.saturating_sub(ry)..=(y + ry).min(h - 1) { for u in x.saturating_sub(rx)..=(x + rx).min(w - 1) { sum += buf[v * w + u][c] as f64; } }
+                let want = sum / ((rx * 2 + 1) * (ry * 2 + 1)) as f64;
+                assert!((out[y * w + x][c] as f64 - want).abs() < 1e-5, "{rx},{ry} at {x},{y}");
+            } } }
+        }
     }
 
     #[test]

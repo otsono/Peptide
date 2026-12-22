@@ -4827,9 +4827,14 @@ pub(crate) fn connect_edit(
     }
     // the match keeps in step on every tick
     if native(injections::native_parts::ROLLBACK_TIME_SYNC) {
+        let (functions, ints, strings, types) = (code.functions.clone(), code.ints.len(), code.strings.len(), code.types.clone());
         match inject_rollback_time_sync(code) {
             Ok(()) => eprintln!("connect_edit: the match keeps in step on every tick"),
             Err(e) => {
+                code.functions = functions;
+                code.ints.truncate(ints);
+                code.strings.truncate(strings);
+                code.types = types;
                 eprintln!("inject_rollback_time_sync: skipped ({e})");
                 left_out.push(format!("keeping in step does not fit this build of the game ({e})"));
             }

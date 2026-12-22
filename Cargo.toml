@@ -62,6 +62,10 @@ core-foundation = "0.10"
 # ── Windows: re-attach a GUI-subsystem .exe to its launching console for CLI ──
 # subcommands (platform::attach_parent_console). Release builds hide the console
 # window on launch via windows_subsystem = "windows" (see src/main.rs).
+# ── Windows and Linux: the system's own menu bar under the title bar (macOS has src/app_menu.rs) ──
+[target.'cfg(any(windows, target_os = "linux"))'.dependencies]
+muda = { version = "0.17", default-features = false, features = ["gtk"] }
+
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",

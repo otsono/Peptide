@@ -57,7 +57,7 @@ pub(super) fn all_costumes(project: &std::path::Path) -> Option<AllCostumes> {
         let changed: Vec<(&str, &str)> = pairs.iter().copied().filter(|(from, to)| from != to).collect();
         let swatch = key.and_then(|k| swatch_of(target(m, k.1).unwrap_or(k.2))).map(|s| s.0).unwrap_or_else(|| "#888888".into());
         let name = m["name"].as_str().filter(|s| !s.is_empty()).map(str::to_string).unwrap_or_else(|| format!("Alt {}", i + 1));
-        serde_json::json!({ "name": name, "swatch": swatch, "wears": changed.iter().map(|(from, to)| serde_json::json!([from, to])).collect::<Vec<_>>() })
+        serde_json::json!({ "name": name, "swatch": swatch, "adjust": m["pluginMetadata"][fra_pack::PEPTIDE_META]["adjust"], "wears": changed.iter().map(|(from, to)| serde_json::json!([from, to])).collect::<Vec<_>>() })
     }).collect();
     Some((all, guid, base, costumes))
 }
@@ -175,8 +175,10 @@ pub(super) fn home_cards() -> serde_json::Value {
     for p in &kept { if let Some(d) = std::path::Path::new(p).parent().and_then(|d| d.parent()) { if d.is_dir() && !dirs.iter().any(|x| x == d) { dirs.push(d.to_path_buf()); } } }
     let mut found: Vec<std::path::PathBuf> = Vec::new();
     for dir in dirs {
+        crate::native_project::put_back(&dir);
         for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
             let p = entry.path();
+            if entry.file_name().to_string_lossy().starts_with('.') { continue }
             let one = if p.is_dir() { crate::platform::find_project_file(&p) } else if p.extension().is_some_and(|x| x == "fraytools") { Some(p) } else { None };
             if let Some(f) = one { if !found.contains(&f) { found.push(f); } }
         }
@@ -356,6 +358,8 @@ pub(super) fn library_trail_view(json: &str, proxy: &EventLoopProxy<Ev>) {
                 Ok(view) => { let _ = proxy.send_event(Ev::Js(format!("window.onTrailView && onTrailView({view}, {{ keep: true }}); window.onTrailNote && onTrailNote({})", js_str(&said)))); }
                 Err(e) => fail(e),
             }
+            drop(_save_guard);
+            github_after(json, proxy);
         }
         Err(e) => fail(e),
     }
@@ -489,20 +493,43 @@ pub(super) fn github_op(json: &str, proxy: &EventLoopProxy<Ev>) {
     }
 }
 
-pub(super) static SAVE_LOCK: Mutex<()> = Mutex::new(());
+/// held while the project's files are written: by a save, a library change, and a sync or a restore for as long as it
+/// writes (never while it talks to github). taken after github's own lock, so nothing holding this waits on a sync.
+/// a thread that holds it can take it again: opening a project under it can bring the project's files up to date
+pub(crate) static SAVE_LOCK: SaveLock = SaveLock(Mutex::new(()));
 
-pub(super) fn edit_trail_view(json: &str, save: bool, proxy: &EventLoopProxy<Ev>) {
+pub(crate) struct SaveLock(Mutex<()>);
+pub(crate) struct Saving { _held: Option<std::sync::MutexGuard<'static, ()>> }
+thread_local! { static SAVING: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+
+impl SaveLock {
+    pub(crate) fn lock(&'static self) -> Saving {
+        let _held = (SAVING.get() == 0).then(|| self.0.lock().unwrap_or_else(|e| e.into_inner()));
+        SAVING.set(SAVING.get() + 1);
+        Saving { _held }
+    }
+}
+impl Drop for Saving { fn drop(&mut self) { SAVING.set(SAVING.get() - 1); } }
+
+/// returns whether the project's files were saved
+pub(super) fn edit_trail_view(json: &str, save: bool, proxy: &EventLoopProxy<Ev>) -> bool {
     let _save_guard = SAVE_LOCK.lock();
-    let fail = |e: String| { let _ = proxy.send_event(Ev::Js(format!("window.onTrailViewError && onTrailViewError({})", js_str(&e)))); };
-    let Ok(req) = serde_json::from_str::<serde_json::Value>(json) else { return fail("the page sent an edit that could not be read".into()) };
+    let wrote = std::cell::Cell::new(false);
+    let req: serde_json::Value = serde_json::from_str(json).unwrap_or_default();
+    // (which project it was for, and whether it was a save or an export: the page may have another open by now)
+    let from = serde_json::json!({ "project": req["project"], "save": save || req["export"].as_bool() == Some(true) });
+    let fail = |e: String| { let _ = proxy.send_event(Ev::Js(format!("window.onTrailViewError && onTrailViewError({}, {from})", js_str(&e)))); wrote.get() };
     let Some(project) = req["project"].as_str().map(std::path::PathBuf::from) else { return fail("no project is open".into()) };
     let saved = if save {
-        match crate::trail_view::save(&project, &req) { Ok(file) => js_str(&file), Err(e) => return fail(e) }
+        match crate::trail_view::save(&project, &req) { Ok(file) => { wrote.set(true); js_str(&file) } Err(e) => return fail(e) }
     } else { "null".to_string() };
     // Export: the project as it now is on disk, packed into its publish folders (the game's own among them)
     // (a project native to SSF2 exports as the package the game reads, with its edits written into it)
+    crate::native_project::opened(&project);
     let ssf2 = project.parent().is_some_and(|d| crate::native_project::native_of(d) == crate::native_project::Native::Ssf2);
     let mut exported = "null".to_string();
+    // (an export that fails after its save went through answers with the project all the same, as it was saved)
+    let mut export_error = "null".to_string();
     if req["export"].as_bool() == Some(true) && ssf2 {
         let said = match crate::native_project::export_ssf(&project) {
             Ok((at, built)) => format!("exported {}{}{}{}{}{}{}{}{}{}{}", at.display(),
@@ -516,23 +543,32 @@ pub(super) fn edit_trail_view(json: &str, save: bool, proxy: &EventLoopProxy<Ev>
                 if built.media.is_empty() { String::new() } else { format!(", {} picture(s) and sound(s) put in", built.media.len()) },
                 if built.media_not.is_empty() { String::new() } else { format!(" ({} not written: {})", built.media_not.len(), built.media_not.join(", ")) },
                 if built.written.not_written.is_empty() { String::new() } else { format!(" ({} change(s) the package has no value of its own for: {})", built.written.not_written.len(), built.written.not_written.join(", ")) }),
-            Err(e) => return fail(format!("export: {e}")),
+            Err(e) => { export_error = js_str(&e.to_string()); String::new() }
         };
-        exported = js_str(&said);
-        let _ = proxy.send_event(Ev::Js(format!("window.onTrailNote && onTrailNote({})", js_str(&said))));
+        if !said.is_empty() {
+            exported = js_str(&said);
+            let _ = proxy.send_event(Ev::Js(format!("window.onTrailNote && onTrailNote({})", js_str(&said))));
+        }
     } else if req["export"].as_bool() == Some(true) {
         let said = match crate::pack::pack(&["--project".to_string(), project.display().to_string()]) {
             Ok(warnings) => format!("exported {} to its publish folders{}", project.file_name().and_then(|n| n.to_str()).unwrap_or(""),
                 if warnings.is_empty() { String::new() } else { format!(" ({} warnings: {})", warnings.len(), warnings.join("; ")) }),
-            Err(e) => return fail(format!("export: {e}")),
+            Err(e) => { export_error = js_str(&e.to_string()); String::new() }
         };
-        exported = js_str(&said);
-        let _ = proxy.send_event(Ev::Js(format!("window.onTrailNote && onTrailNote({})", js_str(&said))));
+        if !said.is_empty() {
+            exported = js_str(&said);
+            let _ = proxy.send_event(Ev::Js(format!("window.onTrailNote && onTrailNote({})", js_str(&said))));
+        }
     }
     // the animations being looked at beside the listed ones come back too
     let also: Vec<String> = req["also"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_string)).collect();
     match crate::trail_view::view_have(&project, true, &also, &have_of(&req)) {
-        Ok(view) => { let _ = proxy.send_event(Ev::Js(format!("window.onTrailView && onTrailView({view}, {{ keep: true, saved: {saved}, exported: {exported} }})"))); }
+        // (a request with no `also` is not from the project the page has open: it is one being opened)
+        Ok(view) => {
+            let keep = from["save"] == true || req["also"].is_array();
+            let _ = proxy.send_event(Ev::Js(format!("window.onTrailView && onTrailView({view}, {{ keep: {keep}, saved: {saved}, exported: {exported}, exportError: {export_error} }})")));
+            wrote.get()
+        }
         Err(e) => fail(e),
     }
 }

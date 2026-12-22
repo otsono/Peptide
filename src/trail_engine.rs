@@ -1009,6 +1009,7 @@ pub fn live_start(project: &Path, move_name: &str, selected_file: &str, note: &m
     if cancelled() { return Ok(None); }
     let project = std::fs::canonicalize(project).map_err(|e| format!("{}: {e}", project.display()))?;
     let project_dir = project.parent().ok_or("the project has no folder")?.to_path_buf();
+    crate::native_project::opened(&project);
     let g = live_game(crate::native_project::native_of(&project_dir));
     // (a project that is not a fighter is played by the one it is tested with, else the game's default)
     let tester = crate::native_project::test_setup(&project_dir).0.unwrap_or_else(|| g.fighter());

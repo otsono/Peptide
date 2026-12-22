@@ -3,414 +3,120 @@
 // fighter written as Fraymakers code under its `// ---- name` line; the measurements behind each
 // rule are in docs/STATUS.md. Capitalised words are filled in as the block's `//:` lines say.
 
-// ---- attack
-//: the attack the fighter is in, as the source counts one: its clip's label, while the engine has it
-//: attacking (a throw too). each animation's metadata names its attack (`attack`) and carries what
-//: the attack declares of the source's that this engine has no stat for, its boxes' in `boxes`
-// the source attack it is in (its clip's label), and how many it has begun
-var attackIn = self.makeObject(null);
-var attackUse = self.makeInt(0);
-// what the attack it is in declares (its animation's metadata as it began)
-var attackMetaIn = self.makeObject(null);
-// the stats its code wrote for the attack since it began, over what the attack declares
-var attackWritten = self.makeObject(new haxe.ds.StringMap());
-// whom the attack threw (a box that passes over the one held passes over it too) and let go of
+// ---- sounds_end
+// a sound of an attack that stops it as it ends
+var soundsToEnd = self.makeObject([]);
+function playToEnd(id) {
+	var sound = AudioClip.play(self.getResource().getContent(id));
+	soundsToEnd.set(soundsToEnd.get().concat([{ sound: sound, attack: self.getAnimationStatsMetadata().attack }]));
+	return sound;
+}
+function stopSounds(?e) {
+	var attack = self.getAnimationStatsMetadata().attack;
+	for (s in soundsToEnd.get()) if (s.attack != attack && s.sound != null) s.sound.stop();
+	soundsToEnd.set(soundsToEnd.get().filter(function(s) { return s.attack == attack; }));
+}
+
+// ---- throw_boxes
+//: LOOSE what a box with no effect does to the one held
+// a throw's box hits only the foe held, or only the others (one it let go of in the same attack is
+// not one: kept with that attack's id, which a new attack or a refresh changes)
 var thrownFoe = self.makeObject(null);
-var releasedFoe = self.makeObject(null);
-// who its code has listening for an attack to end (the source's `charAttackComplete`)
-var attackDone = self.makeObject([]);
-// those of them added to be kept: the rest are heard until the fighter is out of its attack
-var attackDoneKept = self.makeObject([]);
-// the last sound and voice it played, for an attack that stops them as it ends
-var lastSound = self.makeObject(null);
-var lastVoice = self.makeObject(null);
-
-// what the animation it is in declares of the source's
-function animMeta() {
-	var m = self.getAnimationStatsMetadata();
-	return m == null ? { attack: null } : m;
-}
-// what the attack it is in declares, kept as it began (what runs as one ends reads that one's)
-function attackMeta() {
-	// (an attack's first frame reads its own: its code runs before the frame's update would see it begin)
-	attackFrame();
-	var m = attackMetaIn.get();
-	return m == null ? { attack: null } : m;
-}
-// a stat of the attack it is in: what its code wrote since it began, else what it declares
-// (`attackStat("k", attackMeta().k)`)
-function attackStat(k, declaredValue) {
-	attackFrame();
-	var w = attackWritten.get();
-	if (w.exists(k)) return w.get(k);
-	return attackIn.get() == null ? null : declaredValue;
+function throwBoxConnected(e) {
+	var stats = e.data.hitboxStats;
+	if (stats == null || stats.metadata == null) return;
+	var foes = self.getAllGrabbedFoes();
+	var held = foes != null && foes.indexOf(e.data.foe) >= 0;
+	var foe = e.data.foe.getUid() + "#" + stats.attackId;
+	if (held) thrownFoe.set(foe);
+	if ((foe == thrownFoe.get() && stats.metadata.bypassGrabbed == true) || (!held && stats.metadata.bypassNonGrabbed == true)) stats.disabled = true;
+	// {cases}
 }
 
-// stats its code writes on the attack: kept for the rest of it
-function attackWrite(k, v) {
-	attackFrame();
-	keptSet(attackWritten, k, v);
+// ---- air_boxes
+// a box only for fighters off the floor, or only for ones on it, leaves the others to the attack's
+// box for them
+function airBoxConnected(e) {
+	var stats = e.data.hitboxStats;
+	var ground = e.data.foe.isOnFloor();
+	var fits = function(m) { return m == null || (ground ? m.onlyAffectsAir : m.onlyAffectsGround) != true; };
+	if (stats == null || fits(stats.metadata)) return;
+	var i = 0;
+	while (self.getHitboxStats(i) != null && (i == stats.index || !fits(self.getHitboxStats(i).metadata))) i++;
+	var other = self.getHitboxStats(i);
+	if (other == null) { stats.disabled = true; return; }
+	stats.damage = other.damage;
+	stats.angle = other.angle;
+	stats.baseKnockback = other.baseKnockback;
+	stats.knockbackGrowth = other.knockbackGrowth;
+	stats.hitstop = other.hitstop;
+	stats.selfHitstop = other.selfHitstop;
+	stats.hitstun = other.hitstun;
 }
 
-// every frame: an attack's start and end, on the frame they happen
-var attackTurning = false;
-// a fast fall inside an attack: the source lets one off the floor fall at its fast-fall speed on
-// a press down, unless the attack says it may not (`allowFastFall`, true unless stated), once it is
-// no longer rising (sandbag's air down special drops at it until its own code holds him)
-// (a press as the attack starts counts: the state it presses into begins a frame after the press)
-var downAt = self.makeInt(-100);
-function fastFallFrame() {
-	var p = self.getPressedControls();
-	if (p != null && p.DOWN == true) downAt.set(frames.get());
-	if (!self.inStateGroup(CStateGroup.ATTACK) || self.isOnFloor()) return;
-	if (frames.get() - downAt.get() > 4) return;
-	if (attackStat("allowFastFall", attackMeta().allowFastFall) == false) return;
-	var fast = self.getCharacterStat("fastFallSpeed");
-	if (fast == null || !(fast > 0) || self.getYSpeed() < 0 || self.getYSpeed() >= fast) return;
-	self.setYSpeed(fast);
-}
-// an attack that ends when it leaves the floor (`cancelWhenAirborne`, true unless stated) falls
-// once it slides off an edge; one its own code sends up goes on in the air
-var wasOnFloor = self.makeBool(true);
-function fallOffFrame() {
-	var on = self.isOnFloor();
-	var was = wasOnFloor.get();
-	wasOnFloor.set(on);
-	if (on || !was || !self.inStateGroup(CStateGroup.ATTACK) || self.getYSpeed() < 0) return;
-	var cancel = attackStat("cancelWhenAirborne", attackMeta().cancelWhenAirborne);
-	if (cancel == false || cancel == 0) return;
-	self.toState(CState.FALL);
-}
-function attackFrame() {
-	// (what runs as one ends reads that one's stats: it is still the attack it is in)
-	if (attackTurning) return;
-	var throwing = self.inState(CState.THROW_UP) || self.inState(CState.THROW_DOWN) || self.inState(CState.THROW_FORWARD) || self.inState(CState.THROW_BACK);
-	var label = (self.inStateGroup(CStateGroup.ATTACK) || throwing) ? animMeta().attack : null;
-	if (label == attackIn.get()) return;
-	attackTurning = true;
-	attackEnded();
-	if (label == null) attackDone.set(attackDoneKept.get().copy());
-	attackTurning = false;
-	attackIn.set(label);
-	attackMetaIn.set(label == null ? null : animMeta());
-	if (label == null) return;
-	attackUse.inc();
-	attackWritten.set(new haxe.ds.StringMap());
-	thrownFoe.set(null);
-	releasedFoe.set(null);
+// ---- turning_boxes
+// a box that turns the one it hits around, and its launch with it
+function turnBoxConnected(e) {
+	var stats = e.data.hitboxStats;
+	if (stats == null || stats.metadata == null || stats.metadata.reverse_character != true) return;
+	if (e.data.foe.isFacingRight()) e.data.foe.faceLeft(); else e.data.foe.faceRight();
+	stats.angle = 180 - stats.angle;
 }
 
-// an attack ends: the sound or voice it said to stop goes
-function attackEnded() {
-	if (attackIn.get() == null) return;
-	for (l in attackDone.get().copy()) l(null);
-	if (attackStat("cancelSoundOnEnd", attackMeta().cancelSoundOnEnd) == true && lastSound.get() != null) lastSound.get().stop();
-	if (attackStat("cancelVoiceOnEnd", attackMeta().cancelVoiceOnEnd) == true && lastVoice.get() != null) lastVoice.get().stop();
-	attackStopRefresh();
+// ---- aimed_boxes
+// a box that aims as it lands, by a direction below 0: anywhere (-1), up (-2), up or low and away
+// from the fighter (-3, -4), low toward it (-5), up and across it (-6), or away above or below it (-7)
+function aimBoxConnected(e) {
+	var stats = e.data.hitboxStats;
+	if (stats == null || !(stats.angle < 0 && stats.angle >= -7)) return;
+	var foe = e.data.foe;
+	var left = foe.getX() <= self.getX();
+	var above = foe.getY() <= self.getY();
+	var angle = above ? 90 : 270;
+	switch (Std.int(stats.angle)) {
+		case -1: angle = Random.getInt(0, 360);
+		case -2: angle = Random.getInt(60, 150);
+		case -3: angle = left ? 115 : 75;
+		case -4: angle = left ? 160 : 20;
+		case -5: angle = left ? 20 : 160;
+		case -6: angle = above ? 75 : 115;
+	}
+	stats.reversibleAngle = false;
+	stats.angle = self.isFacingRight() ? angle : 180 - angle;
 }
 
-// ---- sounds
-//: a sound or voice it plays, kept for an attack that stops it as it ends
-function playSoundOf(id, voice) {
-	if (id == null) return null;
-	var clip = AudioClip.play(self.getResource().getContent(id));
-	if (voice) lastVoice.set(clip); else lastSound.set(clip);
-	return clip;
+// ---- poison_boxes
+// a poisoned foe takes the box's damage every so often, for as long as it says: a new dose takes
+// the last one's place
+function poisonFoe(e) {
+	var m = e.data.hitboxStats == null ? null : e.data.hitboxStats.metadata;
+	if (m == null || !(m.poison > 0) || !(m.poisonInterval > 0) || !(m.poisonLength > 0)) return;
+	var foe = e.data.foe;
+	var dose = {};
+	foe.exports.__poison = dose;
+	self.addTimer(Std.int(m.poisonInterval * 2), Std.int(m.poisonLength / m.poisonInterval), function() { if (!foe.isDisposed() && foe.exports.__poison == dose) foe.addDamage(m.poison); }, { persistent: true });
 }
 
 // ---- refresh
-//: the attack hits again every `refreshRate` of the source's frames while it lasts, counted from
-//: its first landed hit (that frame the first) on each frame the attacker is free. a refresh comes
-//: once the count is reached, on a frame after one the attacker was free on and did not refresh on:
-//: at a rate of 1 that is every second frame, and every third while each refresh lands and freezes it
+// the timer that has its attack hit again
 var refreshTimer = self.makeInt(-1);
-var refreshRate = self.makeInt(0);
-// engine frames since the count began, source frames counted since the last refresh, and whether
-// the last source frame was free and whether it refreshed
-var refreshTicks = self.makeInt(0);
-var refreshCount = self.makeInt(0);
-var refreshLastFree = self.makeBool(true);
-var refreshLastDid = self.makeBool(false);
 
-function attackLanded() {
-	if (attackIn.get() == null || refreshTimer.get() >= 0) return;
-	var r = attackStat("refreshRate", attackMeta().refreshRate);
-	if (r == null || r <= 0 || r >= 999) return;
-	refreshStart(Std.int(r));
+// ---- pressed
+//: KEYS each control its code reads, as pressed now or before
+// a button just pressed counts for a whole frame of the source's, two of the engine's: a check made
+// every other frame would miss half of them
+var pressedBefore = self.makeObject([]);
+function pressedKeys(now, was) {
+	return KEYS;
 }
-// the count starts on this frame, which counts as its first and is free (a hit lands on a free frame)
-function refreshStart(n) {
-	refreshRate.set(n);
-	refreshTicks.set(0);
-	refreshCount.set(1);
-	refreshLastFree.set(true);
-	refreshLastDid.set(false);
-	refreshTimer.set(self.addTimer(1, -1, refreshTick, { persistent: true }));
+function pressedLately() {
+	var was = {};
+	for (p in pressedBefore.get()) if (p.at == match.getElapsedFrames() - 1 && p.by == self.getUid()) was = p.keys;
+	return pressedKeys(self.getPressedControls(), was);
 }
-// each engine frame; a source frame is two, and each starts on an even one
-function refreshTick() {
-	if (refreshTimer.get() < 0) return;
-	refreshTicks.set(refreshTicks.get() + 1);
-	if (refreshTicks.get() % 2 != 0) return;
-	var free = self.getHitstop() <= 0;
-	if (free) refreshCount.set(refreshCount.get() + 1);
-	var did = refreshCount.get() >= refreshRate.get() && refreshLastFree.get() && !refreshLastDid.get();
-	if (did) {
-		self.reactivateHitboxes();
-		refreshCount.set(0);
-	}
-	refreshLastDid.set(did);
-	refreshLastFree.set(free);
-}
-function attackStopRefresh() {
-	if (refreshTimer.get() >= 0) self.removeTimer(refreshTimer.get());
-	refreshTimer.set(-1);
-}
-// a rate its code writes as the attack plays starts the count again
-function attackSetRefresh(r) {
-	attackWrite("refreshRate", r);
-	attackStopRefresh();
-	if (r != null && r > 0 && r < 999 && attackIn.get() != null) refreshStart(Std.int(r));
-}
-
-// ---- hits
-// the attack hits a fighter at most once a source frame (a source frame is two of the animation's
-// own frames), the last nine attacks that hit stale what it deals, and a box says whether it hits
-// the fighter held (`bypassGrabbed` passes over it, `bypassNonGrabbed` hits it alone)
-var hitAt = self.makeObject([]);
-var fresh = self.makeFloat(1.05);
-var freshOf = self.makeInt(-1);
-// the last nine attacks that landed, newest first
-var attacksUsed = self.makeObject([]);
-
-function freshness(key) {
-	var q = attacksUsed.get();
-	var cut = 0.0;
-	var any = false;
-	var i = 0;
-	while (i < q.length) { if (key != null && q[i] == key) { cut += 0.10 - 0.01 * i; any = true; } i++; }
-	if (freshOf.get() != attackUse.get()) {
-		freshOf.set(attackUse.get());
-		var next = q.copy();
-		next.insert(0, key == null ? {} : key);
-		if (next.length > 9) next.pop();
-		attacksUsed.set(next);
-		fresh.set(any ? 1 - cut : 1.05);
-	}
-	return fresh.get();
-}
-
-// the attack starts anew (the source's refresh): its boxes hit every fighter again, the one it has
-// just thrown too
-function refreshAttack() {
-	self.reactivateHitboxes();
-	thrownFoe.set(null);
-}
-
-function onBoxConnected(e) {
-	var hs = e.data.hitboxStats;
-	if (hs == null || hs.index == null || hs.index < 0) return;
-	var foe = e.data.foe;
-	var held = self.getAllGrabbedFoes();
-	var isHeld = held != null && held.indexOf(foe) >= 0 && foe != releasedFoe.get();
-	var m = hs.metadata == null ? {} : hs.metadata;
-	if (isHeld && m.bypassGrabbed == true) { hs.disabled = true; return; }
-	if (!isHeld && foe == thrownFoe.get() && m.bypassGrabbed == true) { hs.disabled = true; return; }
-	if (isHeld) thrownFoe.set(foe);
-	if (!isHeld && m.bypassNonGrabbed == true) { hs.disabled = true; return; }
-	// a box that hits only fighters off the floor, or only on it (`onlyAffectsAir`,
-	// `onlyAffectsGround`): one that does not fit the foe hands the hit to the attack's next box
-	// that does, its stats taken on, as the source tries each box on its own; none, no hit
-	var air = foe.isOnFloor() != true;
-	var fits = function(b) { return b == null || ((b.onlyAffectsAir != true || air) && (b.onlyAffectsGround != true || !air)); };
-	if (!fits(hs.metadata)) {
-		var o = null;
-		var i = 0;
-		while (o == null && self.getHitboxStats(i) != null) { if (i != hs.index && fits(self.getHitboxStats(i).metadata)) o = self.getHitboxStats(i); i++; }
-		if (o == null) { hs.disabled = true; return; }
-		if (o.damage != null) hs.damage = o.damage;
-		if (o.angle != null) hs.angle = o.angle;
-		if (o.baseKnockback != null) hs.baseKnockback = o.baseKnockback;
-		if (o.knockbackGrowth != null) hs.knockbackGrowth = o.knockbackGrowth;
-		if (o.hitstop != null) hs.hitstop = o.hitstop;
-		if (o.selfHitstop != null) hs.selfHitstop = o.selfHitstop;
-		if (o.hitstun != null) hs.hitstun = o.hitstun;
-		if (o.directionalInfluence != null) hs.directionalInfluence = o.directionalInfluence;
-		if (o.shieldable != null) hs.shieldable = o.shieldable;
-		if (o.tumbleType != null) hs.tumbleType = o.tumbleType;
-		if (o.reversibleAngle != null) hs.reversibleAngle = o.reversibleAngle;
-		m = o.metadata == null ? {} : o.metadata;
-	}
-	// a box that turns its launch for a fighter behind the attacker judges where the attacker
-	// stood before this frame's move
-	if (hs.reversibleAngle == true) {
-		var before = self.getX() - self.getXSpeed();
-		if ((foe.getX() - before) * (self.isFacingRight() ? 1 : -1) > 0) hs.reversibleAngle = false;
-	}
-	var cf = self.getCurrentFrame();
-	var at = (frames.get() - (cf - 1)) * 1000 + ((cf - 1) >> 1);
-	var kept = [];
-	for (h in hitAt.get()) {
-		if (h.foe == foe && h.at == at) { hs.disabled = true; return; }
-		if (h.foe != foe) kept.push(h);
-	}
-	kept.push({ foe: foe, at: at });
-	hitAt.set(kept);
-	hs.damage = hs.damage * freshness(attackIn.get());
-	// poison: its damage every interval for its length, one at a time on a fighter
-	if (m.poison != null && m.poison > 0) poison(foe, m.poison, m.poisonInterval, m.poisonLength);
-	// a box with no effect hits the one held and keeps hold of it, launching no one
-	if (isHeld && m.hasEffect != false) releasedFoe.set(foe);
-	else if (isHeld) { hs.baseKnockback = 0; hs.knockbackGrowth = 0; }
-	// a box that reverses the one it hits turns it around, and its launch with it
-	if (m.reverse_character == true) {
-		if (foe.isFacingRight()) foe.faceLeft(); else foe.faceRight();
-		hs.angle = 180 - hs.angle;
-	}
-}
-
-function poison(foe, dmg, every, length) {
-	if (every == null || length == null || !(every > 0) || !(length > 0)) return;
-	var token = {};
-	foe.exports.__poison = token;
-	self.addTimer(Std.int(every * 2), Std.int(length / every), function() {
-		if (!foe.isDisposed() && foe.exports.__poison == token) foe.addDamage(dmg);
-	}, { persistent: true });
-}
-
-// a hit it dealt: the attack refreshes from it, the throw lets go of the one it throws as it lands
-// (launch and all), and the box's own hold is handed to the fighter it hit
-function onHitDealt(e) {
-	var hs = e == null || e.data == null ? null : e.data.hitboxStats;
-	if (hs == null || hs.index == null) return;
-	attackLanded();
-	var foe = e.data.foe;
-	if (foe != null && foe == releasedFoe.get()) {
-		var grabbed = self.getAllGrabbedFoes();
-		if (grabbed != null && grabbed.indexOf(foe) >= 0) {
-			var kx = foe.getXKnockback();
-			var ky = foe.getYKnockback();
-			self.releaseCharacter(foe);
-			foe.setXKnockback(kx);
-			foe.setYKnockback(ky);
-			if (foe.exports.__source != null) foe.exports.__source.__vars.set("__relaunch", [kx, ky]);
-		}
-	}
-	var them = foe == null || foe.exports == null ? null : foe.exports.__source;
-	if (them != null) {
-		them.__vars.set("__stunLag", hs.metadata == null ? null : hs.metadata.hitLag);
-		if (them.__vars.get("__stunWant") != null && them.__vars.get("__stunLaunch") != null) them.__vars.set("__stunWant", stunWant(them.__vars.get("__stunLaunch"), them.__vars.get("__stunLag")));
-	}
-	// which box landed each hit, by the source's name for it, for the harness (`gvar pN __peptideHits`)
-	var was = source.__vars.get("__peptideHits");
-	var log = was == null || was == false || was == 0 ? "" : Std.string(was);
-	source.__vars.set("__peptideHits", log + (hs.index == 0 ? "attackBox" : "attackBox" + (hs.index + 1)) + ",");
-}
-function onShieldHitDealt(e) { attackLanded(); }
-
-// how long a hit holds it: the source's hitstun is a fifth of the launch in its units, times the
-// hold its box states, rounded up, from the end of the freeze
-var stunEnd = self.makeInt(-1);
-var stunSet = self.makeObject(false);
-var stood = self.makeObject(false);
-
-function stunOf(launch, lag) {
-	var l = lag == null ? -1.0 : lag;
-	if (Math.isNaN(l)) l = -1.0;
-	if (l >= 0) return Math.round(l);
-	return Math.ceil(Math.floor(launch / 2 / 0.10464 * 0.2) * -l);
-}
-function stunWant(launch, lag) { return Std.int(Math.round(stunOf(launch, lag) * 2)); }
-
-function onHitstun(e) {
-	if (stunSet.get()) { stunSet.set(false); return; }
-	var kx = self.getXKnockback();
-	var ky = self.getYKnockback();
-	var launch = Math.sqrt(kx * kx + ky * ky) / 0.7157;
-	if (!(launch > 0)) return;
-	source.__vars.set("__stunLaunch", launch);
-	source.__vars.set("__stunWant", stunWant(launch, source.__vars.get("__stunLag")));
-}
-function onHitstunOut(e) {
-	if (stunSet.get() || !self.isOnFloor()) return;
-	if (self.inState(CState.HURT_LIGHT) || self.inState(CState.HURT_MEDIUM) || self.inState(CState.HURT_HEAVY)) self.toState(CState.STAND);
-}
-// a hit aimed down at a standing fighter too weak to bounce it sends it up at the mirrored angle
-function onHitReceived(e) {
-	if (stood.get() && self.isOnFloor() && self.getYKnockback() > 0) self.setYKnockback(-self.getYKnockback());
-}
-// a thrown fighter takes back the launch the let-go cleared, with no freeze of the engine's for it
-function relaunch() {
-	if (source.__vars.get("__relaunch") == null || self.inState(CState.HELD)) return;
-	var rl = source.__vars.get("__relaunch");
-	source.__vars.set("__relaunch", null);
-	if (self.getHitstop() > 0) self.forceStartHitstop(0, false);
-	self.setXKnockback(rl[0]);
-	self.setYKnockback(rl[1]);
-	self.setXSpeed(0);
-	self.setYSpeed(0);
-}
-function onHitstop(e) { relaunch(); }
-
-// every frame: the hold a hit asked for, put in once its freeze is over
-function hitFrame() {
-	stood.set(self.isOnFloor());
-	if (source.__vars.get("__relaunch") != null) relaunch();
-	if (source.__vars.get("__stunWant") == null) return;
-	var want = source.__vars.get("__stunWant") - 1;
-	if (stunEnd.get() >= 0 && stunEnd.get() - frames.get() > want) want = stunEnd.get() - frames.get();
-	stunEnd.set(frames.get() + want);
-	var launch = source.__vars.get("__stunLaunch");
-	source.__vars.set("__stunWant", null);
-	source.__vars.set("__stunLag", null);
-	if (want > 0 && self.getHitstun() > 0) {
-		// a hard enough hit sends it flying (8.37 a half frame, held 16 frames or more)
-		if (launch / 2 >= 8.37 && want + 1 >= 32 && !self.inState(CState.HURT_HEAVY)) self.toState(CState.HURT_HEAVY);
-		stunSet.set(true);
-		self.forceStartHitstun(want);
-	}
-}
-
-function listenForHits() {
-	self.addEventListener(GameObjectEvent.HITBOX_CONNECTED, onBoxConnected, { persistent: true });
-	self.addEventListener(GameObjectEvent.HIT_DEALT, onHitDealt, { persistent: true });
-	self.addEventListener(GameObjectEvent.SHIELD_HIT_DEALT, onShieldHitDealt, { persistent: true });
-	self.addEventListener(GameObjectEvent.ENTER_HITSTUN, onHitstun, { persistent: true });
-	self.addEventListener(GameObjectEvent.EXIT_HITSTUN, onHitstunOut, { persistent: true });
-	self.addEventListener(GameObjectEvent.HIT_RECEIVED, onHitReceived, { persistent: true });
-	self.addEventListener(GameObjectEvent.ENTER_HITSTOP, onHitstop, { persistent: true });
-}
-
-// ---- controls
-// the source's controls, by its names: its first button is special, its second attack
-function controls(pressed) {
-	var c = pressed == true ? self.getPressedControls() : self.getHeldControls();
-	if (c == null) return {};
-	return { UP: c.UP, DOWN: c.DOWN, LEFT: c.LEFT, RIGHT: c.RIGHT, JUMP: c.JUMP, JUMP2: false,
-	         BUTTON1: c.SPECIAL, BUTTON2: c.ATTACK, SPECIAL: c.SPECIAL, ATTACK: c.ATTACK,
-	         SHIELD: c.SHIELD, SHIELD2: false, GRAB: c.GRAB, TAUNT: false, TAP_JUMP: c.TAP_JUMP };
-}
-
-// ---- start_attack
-// an attack started by its code: the engine's attack state for it, by the name its animation
-// starts with, on that animation (playing the animation alone leaves a standing fighter standing)
-var attackStates = [
-	["jab", CState.JAB], ["dash_attack", CState.DASH_ATTACK],
-	["tilt_forward", CState.TILT_FORWARD], ["tilt_up", CState.TILT_UP], ["tilt_down", CState.TILT_DOWN],
-	["strong_forward_in", CState.STRONG_FORWARD_IN], ["strong_forward_charge", CState.STRONG_FORWARD_CHARGE], ["strong_forward", CState.STRONG_FORWARD_ATTACK],
-	["strong_up_in", CState.STRONG_UP_IN], ["strong_up_charge", CState.STRONG_UP_CHARGE], ["strong_up", CState.STRONG_UP_ATTACK],
-	["strong_down_in", CState.STRONG_DOWN_IN], ["strong_down_charge", CState.STRONG_DOWN_CHARGE], ["strong_down", CState.STRONG_DOWN_ATTACK],
-	["aerial_neutral", CState.AERIAL_NEUTRAL], ["aerial_forward", CState.AERIAL_FORWARD], ["aerial_back", CState.AERIAL_BACK],
-	["aerial_up", CState.AERIAL_UP], ["aerial_down", CState.AERIAL_DOWN],
-	["special_neutral", CState.SPECIAL_NEUTRAL], ["special_side", CState.SPECIAL_SIDE], ["special_up", CState.SPECIAL_UP], ["special_down", CState.SPECIAL_DOWN],
-	["throw_forward", CState.THROW_FORWARD], ["throw_back", CState.THROW_BACK], ["throw_up", CState.THROW_UP], ["throw_down", CState.THROW_DOWN],
-	["grab", CState.GRAB]
-];
-function startAttack(anim) {
-	var best = null;
-	for (row in attackStates) if (anim.indexOf(row[0]) == 0 && (best == null || row[0].length > best[0].length)) best = row;
-	if (best == null) { self.playAnimation(anim); return; }
-	if (self.getAnimation() != anim) self.toState(best[1], anim);
+function keepPressed() {
+	var last = { at: match.getElapsedFrames(), by: self.getUid(), keys: pressedKeys(self.getPressedControls(), {}) };
+	pressedBefore.set([last].concat(pressedBefore.get().slice(0, 1)));
 }
 
 // ---- floor_hold
@@ -446,238 +152,73 @@ function stopListening() {
 }
 
 // ---- items
-//: TOSS an item's throw speed where it states none, in this engine's units; TILT_TOSS and
-//: SMASH_TOSS what it multiplies a throw by, off a tilt or a smash (`tiltTossMultiplier`,
-//: `smashTossMultiplier`), TOSS_ANGLE the angle a forward throw leaves at, TOSS_FRAME the engine
-//: frame of its throw stance an item leaves the hand on. `itemBox` and `itemContent` are written
-//: for it from its animations and declarations
-// an item it generates: a custom game object of its own riding its item box until it is thrown.
-// the item's handler takes the hold and the throw as asks on its exports (`__holder`, `__ask`)
+//: its cases are each item it makes, as its content; POWER_ITEM one of the power it holds makes, else null
+// the item it holds (the item rides its hand and is thrown by its own script)
+var itemHeld = self.makeObject(null);
 function heldItem() {
-	var it = self.exports.__heldItem;
-	if (it != null && it.isDisposed()) { self.exports.__heldItem = null; return null; }
-	return it;
+	var item = itemHeld.get();
+	return item == null || item.isDisposed() ? null : item;
 }
-function placeItem(it) {
-	var b = itemBox();
-	it.setX(self.getX() + self.flipX(b.x * SIZE));
-	it.setY(self.getY() + b.y * SIZE);
-	// turned as the item box is on this frame, the other way facing left
-	it.setRotation(self.isFacingRight() ? b.turn : -b.turn);
-	self.exports.__ibx = b.x;
-	self.exports.__iby = b.y;
-}
-function askItem(it, kind, ?v) {
-	if (it != null && it.exports != null && it.exports.__ask != null) it.exports.__ask(kind, v);
-}
-function generateItem(name, ?by) {
-	if (name == "random" && by == null) name = anyItemName();
-	var id = by != null ? null : itemContent(name);
-	var content = id == null ? null : self.getResource().getContent(id);
-	// (one of another fighter's, made by that one through the power it publishes)
-	if (by != null) {
-		var rec = by.exports == null ? null : by.exports.__kirbyPower;
-		var made = rec == null || rec.item == null ? null : rec.item(name, self);
-		return made == null ? null : holdMade(made, name);
+function itemNamed(name) {
+	if (name == "random") name = ITEM_NAMES[Random.getInt(0, ITEM_NAMES.length - 1)];
+	switch (name) {
+		// {cases}
 	}
-	// (a custom game object carrying the item handler, which keeps itself in the hand: its own, or
-	// one the power it holds makes)
-	var it = content != null ? match.createCustomGameObject(content, self) : (self.exports.__powerItem != null ? self.exports.__powerItem(name) : null);
-	if (it == null) return null;
-	return holdMade(it, name);
+	return POWER_ITEM;
 }
-// an item another object of its asks it to make (one item opening into another), lying free
-// where that one says
-// (x and y in the asking object's own units, the size and origin it keeps them by)
+function generateItem(name, ?held, ?by) {
+	var item = by == null ? itemNamed(name) : null;
+	if (by != null && by.exports.__kirbyPower != null && by.exports.__kirbyPower.items != null) {
+		for (i in by.exports.__kirbyPower.items) if (i[0] == name) item = match.createCustomGameObject(by.exports.__kirbyPower.files.getContent(i[1]), self);
+	}
+	if (held == true && item != null && item.exports.hold != null) item.exports.hold(self);
+	return item;
+}
+// one an item of its asks for as it opens, lying where that one says
 function makeItem(name, size, ox, oy, ?x, ?y) {
-	if (name == "random") name = anyItemName();
-	var id = itemContent(name);
-	var content = id == null ? null : self.getResource().getContent(id);
-	if (content == null) return null;
-	var it = match.createCustomGameObject(content, self);
-	it.exports.__isItem = true;
-	it.exports.__np = true;
-	it.exports.__itemName = name;
-	if (x != null) { it.setX((x - ox) * size); it.setY((y - oy) * size); }
-	return it;
-}
-// what it publishes for the items it holds: its throw, its drop, how it makes one (an item
-// picked up off the floor goes into this hand too)
-function itemHand() {
-	self.exports.__tossItem = tossItem;
-	self.exports.__tossBy = [TILT_TOSS, SMASH_TOSS];
-	self.exports.__makeItem = makeItem;
-	self.exports.__dropItem = dropItem;
-}
-// an item it has made, held from now on
-function holdMade(it, name) {
-	itemHand();
-	placeItem(it);
-	it.exports.__holder = self;
-	it.exports.__isItem = true;
-	it.exports.__np = true;
-	it.exports.__itemName = name;
-	askItem(it, "hold");
-	self.exports.__heldItem = it;
-	return it;
-}
-// thrown the way it holds the stick: up, down, or along its facing (a little up, measured on the
-// source's forward throw), behind it the same way turned
-function itemDirection() {
-	var c = self.getHeldControls();
-	if (c != null && c.UP) return 90;
-	if (c != null && c.DOWN) return 270;
-	if (c != null && ((c.LEFT && self.isFacingRight()) || (c.RIGHT && !self.isFacingRight()))) return 180 - TOSS_ANGLE;
-	return TOSS_ANGLE;
-}
-// the throw stance the source plays for a direction it throws in (`toss` clip's labels, written
-// as `item_throw_<way>`, `item_throw_air_<way>` off the floor)
-function tossStance(angle) {
-	var way = angle == 90 ? "up" : angle == 270 ? "down" : angle > 90 && angle < 270 ? "back" : "forward";
-	var name = (self.isOnFloor() ? "item_throw_" : "item_throw_air_") + way;
-	return self.hasAnimation(name) ? name : null;
-}
-// thrown off the attack it starts (`attack`, the source's name for it): it plays its throw stance
-// and lets go as the stance shows its TOSS_FRAME (in engine frames, from 0), from where the stance holds it then; a
-// smash throws harder. a throw its code asks for at an angle goes at once
-var tossing = self.makeObject(false);
-function tossItem(?angle, ?attack) {
-	var it = heldItem();
-	if (it == null || tossing.get()) return;
-	var asked = angle != null;
-	if (angle == null) angle = itemDirection();
-	var smash = attack == "a_forwardsmash" || attack == "a_up" || attack == "a_down";
-	var stance = asked ? null : tossStance(angle);
-	if (stance == null) { letItemGo(it, angle, smash); return; }
-	tossing.set(true);
-	self.playAnimation(stance);
-	self.addTimer(TOSS_FRAME + 1, 1, function() {
-		tossing.set(false);
-		var held = heldItem();
-		if (held != null) letItemGo(held, angle, smash);
-	}, { persistent: true });
-}
-function letItemGo(it, angle, smash) {
-	var a = angle * Math.PI / 180;
-	var speed = (it.exports.__tossSpeed != null ? it.exports.__tossSpeed : TOSS) * (smash ? SMASH_TOSS : TILT_TOSS);
-	placeItem(it);
-	it.exports.__holder = null;
-	askItem(it, "toss");
-	// (an object's x speed is along the way it faces: it faces the thrower's way, and forward is
-	// the throw's)
-	if (self.isFacingRight()) it.faceRight(); else it.faceLeft();
-	it.setRotation(0);
-	it.setXSpeed(Math.cos(a) * speed * SPEED);
-	it.setYSpeed(-Math.sin(a) * speed * SPEED);
-	self.exports.__heldItem = null;
-}
-function dropItem(?z) {
-	var it = heldItem();
-	if (it == null) return;
-	placeItem(it);
-	it.exports.__holder = null;
-	askItem(it, "toss");
-	it.exports.__zDropped = z == true;
-	it.setRotation(0);
-	it.setXSpeed(0);
-	it.setYSpeed(0);
-	self.exports.__heldItem = null;
-}
-function removeItem() {
-	var it = heldItem();
-	if (it != null) it.kill();
-	self.exports.__heldItem = null;
-}
-// every frame it holds one, the item rides the box; an attack begun while holding it is put to the item first
-var itemAttack = self.makeObject(null);
-function itemFrame() {
-	if (self.exports.__tossItem == null) itemHand();
-	var it = heldItem();
-	if (it == null) { itemAttack.set(null); return; }
-	placeItem(it);
-	var label = animMeta().attack;
-	// (one being taken up is held through the press that took it up)
-	if (it.exports.__takingUp == true) { itemAttack.set(label); return; }
-	if (label != itemAttack.get()) {
-		itemAttack.set(label);
-		if (label != null) askItem(it, "interrupt", { targetFrame: label, character: self, cStick: false, zair: false });
-	}
+	var item = itemNamed(name);
+	if (item == null) return null;
+	if (x != null) { item.setX((x - ox) * size); item.setY((y - oy) * size); }
+	return item;
 }
 
 // ---- actions
 //: an attack the source turns off or back on by its name (`setAttackEnabled(false, "b_down")`):
-//: this engine turns off the ACTIONS its animations start (the animations of the label, written into
-//: the call at conversion)
-// the actions it has off, and the status effect holding each
+//: this engine turns off the ACTIONS its animations start (worked out from the label at conversion).
+//: a line marked `heard` is written only where its code listens for an attack turned back on.
+//: turned off with no count of frames, an attack comes back after the count it declares
+//: (`reenableTimer`, source frames, given at conversion); none keeps it off
+// the actions it has off, each with the status effect holding it
 var actionsOff = self.makeObject([]);
-var actionEffects = self.makeObject([]);
-var actionsWatched = self.makeObject(false);
-var actionTable = [
-	["jab", CharacterActions.JAB], ["dash_attack", CharacterActions.DASH_ATTACK],
-	["tilt_forward", CharacterActions.TILT_FORWARD], ["tilt_up", CharacterActions.TILT_UP], ["tilt_down", CharacterActions.TILT_DOWN],
-	["strong_forward", CharacterActions.STRONG_FORWARD], ["strong_up", CharacterActions.STRONG_UP], ["strong_down", CharacterActions.STRONG_DOWN],
-	["aerial_neutral", CharacterActions.AERIAL_NEUTRAL], ["aerial_forward", CharacterActions.AERIAL_FORWARD], ["aerial_back", CharacterActions.AERIAL_BACK],
-	["aerial_up", CharacterActions.AERIAL_UP], ["aerial_down", CharacterActions.AERIAL_DOWN],
-	["special_neutral", CharacterActions.SPECIAL_NEUTRAL], ["special_side", CharacterActions.SPECIAL_SIDE], ["special_up", CharacterActions.SPECIAL_UP], ["special_down", CharacterActions.SPECIAL_DOWN]
-];
-// the actions the animations of the source's label start (the longest name that begins one)
-function actionsOf(anims) {
-	var out = [];
-	for (anim in anims) {
-		var best = null;
-		for (row in actionTable) if (anim.indexOf(row[0]) == 0 && (best == null || row[0].length > best[0].length)) best = row;
-		if (best != null && out.indexOf(best[1]) < 0) out.push(best[1]);
-	}
-	return out;
-}
-// turned off with no count of frames, an attack comes back after the count it declares
-// (`reenableTimer`, source frames, given at conversion); none keeps it off. every one turned off is back on when it lands
-// (`attack`: the source's name for it and the animations of it; the source tells its `attackEnabled`
-// listeners of one turned back on, by that name)
-var labelsOff = self.makeObject([]);
-var attackEnabledHeard = self.makeObject([]);
+var labelsOff = self.makeObject([]); /*heard*/
+var attackEnabledHeard = self.makeObject([]); /*heard*/
+// an attack turned off, for so many of the source's frames, or back on
 function allowAttack(on, attack, ?frames) {
 	if (!on && frames != null && frames > 0) self.addTimer(Std.int(frames * 2), 1, function() { allowAttack(true, attack, null); }, { persistent: true });
-	var anims = attack.anims;
-	// each list is stored anew, never changed in place, so a rollback puts back what was there
-	var labels = labelsOff.get().copy();
-	var told = false;
-	if (!on && labels.indexOf(attack.label) < 0) labels.push(attack.label);
-	if (on && labels.indexOf(attack.label) >= 0) { labels.remove(attack.label); told = true; }
-	labelsOff.set(labels);
-	if (told) for (h in attackEnabledHeard.get().copy()) h({ data: { attackData: { name: attack.label } } });
-	var off = actionsOff.get().copy();
-	var effects = actionEffects.get().copy();
-	for (a in actionsOf(anims)) {
-		var k = off.indexOf(a);
-		if (on && k >= 0) {
-			self.removeStatusEffect(StatusEffectType.DISABLE_ACTION, effects[k]);
-			off.splice(k, 1);
-			effects.splice(k, 1);
-		} else if (!on && k < 0) {
-			var e = self.addStatusEffect(StatusEffectType.DISABLE_ACTION, a);
-			off.push(a);
-			effects.push(e == null ? null : e.id);
-		}
+	var off = [];
+	for (o in actionsOff.get()) {
+		if (on && attack.actions.indexOf(o.action) >= 0) self.removeStatusEffect(StatusEffectType.DISABLE_ACTION, o.id); else off.push(o);
+	}
+	if (!on) for (action in attack.actions) if (attackAllowed([action])) {
+		var effect = self.addStatusEffect(StatusEffectType.DISABLE_ACTION, action);
+		off.push({ action: action, id: effect == null ? null : effect.id });
 	}
 	actionsOff.set(off);
-	actionEffects.set(effects);
-	if (off.length > 0 && !actionsWatched.get()) {
-		actionsWatched.set(true);
-		self.addEventListener(GameObjectEvent.LAND, actionsBack, { persistent: true });
-	}
+	var was = labelsOff.get().indexOf(attack.label) >= 0; /*heard*/
+	labelsOff.set(labelsOff.get().filter(function(l) { return l != attack.label; }).concat(on ? [] : [attack.label])); /*heard*/
+	if (on && was) for (h in attackEnabledHeard.get().copy()) h({ data: { attackData: { name: attack.label } } }); /*heard*/
 }
-function attackAllowed(anims) {
-	for (a in actionsOf(anims)) if (actionsOff.get().indexOf(a) >= 0) return false;
+function attackAllowed(actions) {
+	for (o in actionsOff.get()) if (actions.indexOf(o.action) >= 0) return false;
 	return true;
 }
+// every attack turned off is back on when it lands
 function actionsBack(?e) {
-	for (id in actionEffects.get()) self.removeStatusEffect(StatusEffectType.DISABLE_ACTION, id);
+	for (o in actionsOff.get()) self.removeStatusEffect(StatusEffectType.DISABLE_ACTION, o.id);
 	actionsOff.set([]);
-	actionEffects.set([]);
-	var labels = labelsOff.get().copy();
-	labelsOff.set([]);
-	for (l in labels) for (h in attackEnabledHeard.get().copy()) h({ data: { attackData: { name: l } } });
+	var labels = labelsOff.get(); /*heard*/
+	labelsOff.set([]); /*heard*/
+	for (l in labels) for (h in attackEnabledHeard.get().copy()) h({ data: { attackData: { name: l } } }); /*heard*/
 }
 
 // ---- place_effect
@@ -715,21 +256,30 @@ var usedAt = self.makeObject(new haxe.ds.StringMap());
 var usedBefore = self.makeObject(new haxe.ds.StringMap());
 var usedLabel = self.makeObject(null);
 function usedFrame() {
-	var label = animMeta().attack;
+	var label = self.getAnimationStatsMetadata().attack;
 	if (label == usedLabel.get()) return;
 	usedLabel.set(label);
 	if (label == null) return;
-	if (usedAt.get().exists(label)) keptSet(usedBefore, label, usedAt.get().get(label));
-	keptSet(usedAt, label, frames.get() / 2);
+	if (usedAt.get().exists(label)) setUsed(usedBefore, label, usedAt.get().get(label));
+	setUsed(usedAt, label, frames.get() / 2);
+}
+function setUsed(kept, label, at) {
+	var next = kept.get().copy();
+	next.set(label, at);
+	kept.set(next);
 }
 function lastUsed(?n) {
-	var cur = animMeta().attack;
+	var cur = self.getAnimationStatsMetadata().attack;
 	var label = n == null ? cur : n;
 	if (label == null) return -1;
 	var at = usedBefore.get().exists(label) ? usedBefore.get().get(label) : 0;
 	if (label == cur && usedLabel.get() != cur && usedAt.get().exists(label)) at = usedAt.get().get(label);
 	return frames.get() / 2 - at;
 }
+
+// ---- smash_timer
+// how many frames a direction has been held: a special pressed with it is the strong one
+var stickHeld = self.makeInt(0);
 
 // ---- char_stats
 // the engine's own value of a stat before its code first changed it (a write moves it by the share
@@ -761,19 +311,16 @@ function walkHold(on) {
 }
 function walkLetGo(?e) { walkHold(false); }
 
-// ---- asked
-//: what another object's code asks of it, published as it starts (`self.exports`): an attack
-//: started at a frame of its clip, and the fields of its clips. `animOf`, `fieldOf` and
-//: `classOf` are written for it from its animations and its classes
-// an attack another object's code starts on it, by the source's label, at a label of its clip
-function forceAttackAsked(label, ?frame) {
-	var anim = animOf(label);
-	if (anim == null) {
+// ---- start_named
+//: NONE what it does for a move it has no animation for; its cases are the labels whose animation
+//: has another name
+// a move started by a name worked out as it runs
+function startNamed(label) {
+	var anim = label;
+	switch (label) {
 		// {cases}
-		return;
 	}
-	startAttack(anim);
-	if (frame != null && frame != true) stanceJump(frame);
+	if (self.hasAnimation(anim)) self.playAnimation(anim); else NONE;
 }
 
 // ---- rocket
@@ -790,12 +337,13 @@ function rocketAsked(speed, angle, decay, ?rotate) {
 	var attack = ATTACK;
 	if (attack == null) return;
 	if (BLOCKED) return;
-	var label = animMeta().attack;
+	var label = self.getAnimationStatsMetadata().attack;
 	if ((ATTACKING) && (label == null || label.indexOf("b_down") < 0)) return;
 	if (STOPS) self.toState(CState.STAND);
 	var a = angle * Math.PI / 180;
 	var d = Math.abs(decay);
-	forceAttackAsked(attack, "rocket");
+	self.playAnimation(attack);
+	self.playFrameLabel("rocket");
 	rocketAnim.set(self.getAnimation());
 	rocketSpeed.set({ vx: speed * Math.cos(a), vy: -speed * Math.sin(a), dx: d * Math.abs(Math.cos(a)), dy: d * Math.abs(Math.sin(a)), n: 0 });
 	self.removeTimer(rocketTimer.get());
@@ -817,31 +365,30 @@ function rideRocket() {
 	self.setYSpeed(vy * SPEED);
 }
 
-// ---- fresh_clip
-// the clip it showed the update before: a clip's frame code declares its fields as the fighter comes
-// to it from another (a loop or a jump inside it keeps the one it has)
-var shownBefore = self.makeObject(null);
-var shownClipBefore = self.makeObject(null);
-function shownFrame() {
-	var was = shownBefore.get();
-	var wasClip = shownClipBefore.get();
-	var nowClip = self.getAnimationStatsMetadata().clip;
-	// (the clip it showed is gone: what it listened for on the fighter goes with it)
-	if (was != null && wasClip != nowClip) clipLeft(wasClip);
-	shownBefore.set(self.getAnimation());
-	shownClipBefore.set(nowClip);
-}
+// ---- shown_clip
+// the clip it showed the update before: a clip's own values start over as the fighter comes to it
+// from another
+var shownClip = self.makeObject(null);
 
-// what a clip of its animations listens for on the fighter belongs to that clip, and goes when the
-// fighter leaves it for another clip (the source's clip and its code are gone by then)
-var clipListeners = self.makeObject([]);
-function clipListen(c, ev, fn) {
-	clipListeners.set(clipListeners.get().concat([{ c: c, ev: ev, fn: fn }]));
+// ---- move_listeners
+// what a move listens for that is told as the fighter's state changes, kept until whoever plays the
+// move leaves it: this fighter its clip, one that copied the move (`actAs`) the state it is in too
+var moveListeners = self.makeObject([]);
+function listenInMove(event, fn) {
+	var who = self;
+	for (l in moveListeners.get()) if (l.who == who && l.event == event && l.fn == fn) return;
+	who.addEventListener(event, fn, { persistent: true });
+	moveListeners.set(moveListeners.get().concat([{ who: who, clip: who.getAnimationStatsMetadata().clip, state: who.getState(), event: event, fn: fn }]));
 }
-function clipLeft(c) {
-	var keep = [];
-	for (l in clipListeners.get()) if (l.c == c) self.removeEventListener(l.ev, l.fn); else keep.push(l);
-	clipListeners.set(keep);
+function dropMoveListeners() {
+	if (moveListeners.get().length == 0) return;
+	var left = [];
+	for (l in moveListeners.get()) {
+		if (l.who.isDisposed()) continue;
+		if (l.who.getAnimationStatsMetadata().clip == l.clip && (l.who == self || l.who.getState() == l.state)) left.push(l);
+		else l.who.removeEventListener(l.event, l.fn);
+	}
+	moveListeners.set(left);
 }
 
 // ---- mid_jump
@@ -856,52 +403,6 @@ function playLabelIn(anim, label) {
 		midJump.set(false);
 	}
 	self.playFrameLabel(label);
-}
-
-// ---- jump_in_attack
-//: an attack that allows a jump (`allowJump`, declared or written as it plays) jumps on the spot
-//: while it goes on: pressed on the floor, the fighter leaves it at its own jump speed, still in
-//: the attack (the engine's own `allowJump` ends the attack, which is the source's
-//: `jumpCancelAttack`)
-function jumpInAttackFrame() {
-	if (!self.inStateGroup(CStateGroup.ATTACK) || !self.isOnFloor()) return;
-	if (attackStat("allowJump", attackMeta().allowJump) != true) return;
-	var p = self.getPressedControls();
-	if (p == null || p.JUMP != true) return;
-	self.setYSpeed(-self.getCharacterStat("jumpSpeed"));
-}
-
-// ---- air_cancel
-//: an attack that may be cut short in the air (`airCancel`, `airCancelSpecial`, declared or
-//: written as it plays): off the floor, a press of attack starts the aerial the stick asks for,
-//: and a press of special the special, in place of the rest of the attack. an action its code has
-//: turned off stays off
-var cancelAerials = [CState.AERIAL_NEUTRAL, CState.AERIAL_FORWARD, CState.AERIAL_BACK, CState.AERIAL_UP, CState.AERIAL_DOWN];
-var cancelSpecials = [CState.SPECIAL_NEUTRAL, CState.SPECIAL_SIDE, CState.SPECIAL_SIDE, CState.SPECIAL_UP, CState.SPECIAL_DOWN];
-var cancelNames = [["aerial_neutral", "aerial_forward", "aerial_back", "aerial_up", "aerial_down"], ["special_neutral", "special_side", "special_side", "special_up", "special_down"]];
-function airCancelFrame() {
-	if (!self.inStateGroup(CStateGroup.ATTACK) || self.isOnFloor()) return;
-	var p = self.getPressedControls();
-	if (p == null) return;
-	var meta = attackMeta();
-	var bySpecial = attackStat("airCancelSpecial", meta.airCancelSpecial);
-	var byAttack = attackStat("airCancel", meta.airCancel);
-	var special = p.SPECIAL == true && (bySpecial == true || bySpecial == 1);
-	var attack = !special && p.ATTACK == true && (byAttack == true || byAttack == 1);
-	if (!attack && !special) return;
-	var c = self.getHeldControls();
-	var right = self.isFacingRight();
-	var way = 0;
-	if (c != null && c.UP == true) way = 3;
-	else if (c != null && c.DOWN == true) way = 4;
-	else if (c != null && ((c.RIGHT == true && right) || (c.LEFT == true && !right))) way = 1;
-	else if (c != null && ((c.LEFT == true && right) || (c.RIGHT == true && !right))) way = 2;
-	var name = cancelNames[special ? 1 : 0][way];
-	if (!attackAllowed([name])) return;
-	// (a special turned back faces the way it is held)
-	if (special && way == 2) { if (right) self.faceLeft(); else self.faceRight(); }
-	self.toState(special ? cancelSpecials[way] : cancelAerials[way]);
-	if (special && self.hasAnimation(name + "_air")) self.playAnimation(name + "_air");
 }
 
 // ---- tick_end
@@ -950,6 +451,13 @@ function showTint(ct) {
 // animation, and the change is told after the new animation's first frame code has run)
 var frameTintShown = self.makeObject(null);
 var frameTintIn = self.makeObject(null);
+// the fighter's colour from here on (none: its own)
+function frameTint(shader) {
+	if (frameTintShown.get() != null) self.removeShader(frameTintShown.get());
+	if (shader != null) self.addShader(shader);
+	frameTintShown.set(shader);
+	frameTintIn.set(self.getAnimation());
+}
 
 // ---- frame_links
 // a listener a clip's code adds lives one animation, as the engine has it, and the clip goes on
@@ -969,10 +477,12 @@ function linkUnlisten(ev, fn) {
 // (the engine tells of the link once the fighter is in the animation linked to)
 function framesLinked(e) {
 	var now = self.getAnimation();
-	for (l in linkListeners.get()) if (l.a != now) {
-		self.addEventListener(l.ev, l.fn, { persistent: false });
-		l.a = now;
+	var kept = [];
+	for (l in linkListeners.get()) {
+		if (l.a != now) self.addEventListener(l.ev, l.fn, { persistent: false });
+		kept.push({ a: now, ev: l.ev, fn: l.fn });
 	}
+	linkListeners.set(kept);
 }
 function listenForLinks() {
 	self.addEventListener(GameObjectEvent.LINK_FRAMES, framesLinked, { persistent: true });
@@ -1085,58 +595,6 @@ function recover(n) {
 	return d > 0;
 }
 
-// ---- kirby_power
-//: POWER the power it declares (`power`, in its stats); SIZE the source's size here. its cases are
-//: each projectile it declares: its content, offset and launch (already in this engine's speed)
-// the power it gives a fighter that swallows it, on its exports (`__kirbyPower`): the name it
-// declares, and its own projectiles, fired for the one that has its power as if that one fired them
-// how a fighter that swallows it draws its power's move where that fighter has no art for it,
-// scripted: the pose on the floor and in the air, one of the swallower's animations by name or
-// pieces of them (`runtime/native/utils.hx` `poses`), e.g. `floor: [["tilt_forward", 1, 4],
-// ["stand", 1, 1, 6]]`. null leaves that one to the swallower's own default (its `POWER_POSES`)
-var POWER_POSE = { floor: null, air: null };
-function powerShot(name) {
-	switch (name) {
-		// {cases}
-	}
-	return null;
-}
-function firePower(name, owner, ?x, ?y) {
-	var d = powerShot(name);
-	if (d == null || owner == null || owner.isDisposed()) return null;
-	if (x == null) x = 0;
-	if (y == null) y = 0;
-	var px = owner.getX() + owner.flipX((x + d.dx) * SIZE);
-	var py = owner.getY() + (y + d.dy) * SIZE;
-	if (owner.isOnFloor() && py > owner.getY()) py = owner.getY();
-	// (the launch handed over first, as its own throws hand theirs: one on the runtime takes it up)
-	var launch = { x: px, y: py, xs: null, ys: null, name: name, decl: null, g: 0, max: null };
-	if (d.xs != 0 || d.ys != 0) { launch.xs = owner.flipX(d.xs); launch.ys = d.ys; }
-	owner.exports.__launch = launch;
-	var p = match.createProjectile(self.getResource().getContent(d.content), owner);
-	if (p == null) { owner.exports.__launch = null; return null; }
-	if (p.exports != null) p.exports.__thrownRight = p.isFacingRight();
-	if (owner.exports.__launch != null) {
-		owner.exports.__launch = null;
-		p.exports.__launched = launch;
-		p.setX(px);
-		p.setY(py);
-		if (launch.xs != null) { p.setXSpeed(p.flipX(launch.xs)); p.setYSpeed(launch.ys); }
-	}
-	p.exports.__shotName = name;
-	owner.exports.__lastProj = p;
-	return p;
-}
-
-// ---- kirby_power_item
-// an item of its own made for the one that has its power, which holds it as its own
-function powerItemFor(name, holder) {
-	var id = itemContent(name);
-	var content = id == null ? null : self.getResource().getContent(id);
-	if (content == null || holder == null) return null;
-	return match.createCustomGameObject(content, holder);
-}
-
 // ---- kirby_power_inner
 // a clip inside one of its effects made for the one that has its power, sent to a frame
 function powerInnerFor(effect, clip, frame, hold) {
@@ -1163,6 +621,20 @@ function moveCode(me, anim, frame) {
 	});
 }
 
+// ---- as_played
+// one of its functions left to a timer or a listener, run as the fighter playing the move when it is
+// not this one: the same function each time it is asked for, so a listener can be taken off
+var ownSelf = self;
+var played = [];
+function asPlayed(fn) {
+	var me = self;
+	if (me == ownSelf) return fn;
+	for (p in played) if (p.me == me && p.fn == fn) return p.run;
+	var run = function(?e) { actAs(me, function() { if (e == null) fn(); else fn(e); }); };
+	played.push({ me: me, fn: fn, run: run });
+	return run;
+}
+
 // ---- autolink
 // the character kit's pull: while the animation it was started in shows, each hit launches the one
 // struck toward a point beside the fighter (in the source's units, turned with the fighter's
@@ -1171,7 +643,7 @@ function moveCode(me, anim, frame) {
 var autolinkAt = self.makeObject(null);
 function startAutolink(p, ?rule, ?most) {
 	stopAutolink();
-	autolinkAt.set({ label: rootLabel(), x: p.x, y: p.y, rule: rule, most: most == null ? 60 : most });
+	autolinkAt.set({ label: self.getAnimationStatsMetadata().label, x: p.x, y: p.y, rule: rule, most: most == null ? 60 : most });
 	self.addEventListener(GameObjectEvent.HIT_DEALT, autolinkHit, { persistent: true });
 }
 function stopAutolink() {
@@ -1179,15 +651,15 @@ function stopAutolink() {
 }
 function setAutolinkPoint(p) {
 	var a = autolinkAt.get();
-	if (a != null && rootLabel() == a.label) { a.x = p.x; a.y = p.y; }
+	if (a != null && self.getAnimationStatsMetadata().label == a.label) autolinkAt.set({ label: a.label, x: p.x, y: p.y, rule: a.rule, most: a.most });
 }
 function setAutolinkRule(rule) {
 	var a = autolinkAt.get();
-	if (a != null && rootLabel() == a.label) a.rule = rule;
+	if (a != null && self.getAnimationStatsMetadata().label == a.label) autolinkAt.set({ label: a.label, x: a.x, y: a.y, rule: rule, most: a.most });
 }
 function autolinkHit(e) {
 	var a = autolinkAt.get();
-	if (a == null || rootLabel() != a.label) { stopAutolink(); return; }
+	if (a == null || self.getAnimationStatsMetadata().label != a.label) { stopAutolink(); return; }
 	var foe = e.data.foe;
 	var hs = e.data.hitboxStats;
 	if (foe == null || hs == null) return;
@@ -1204,14 +676,14 @@ function autolinkHit(e) {
 	var ky = -Math.sin(angle) * power * 0.213725 * SPEED;
 	foe.setXKnockback(kx);
 	foe.setYKnockback(ky);
-	if (foe.exports != null && foe.exports.__source != null) foe.exports.__source.__vars.set("__relaunch", [kx, ky]);
 	if (hs.hitstun != null && hs.hitstun > 0) foe.forceStartHitstun(hs.hitstun);
 }
 
 // ---- copy_power
 //: a fighter whose code takes another's power (`KirbyPower`, `getCurrentKirbyPower`). the
 //: power is the record the one it swallowed publishes (`exports.__kirbyPower`: `id`, and `fire`,
-//: which fires that one's projectiles for this one); any fighter can publish one
+//: which fires that one's projectiles for this one); any fighter can publish one, and one with
+//: an `id` of "" gives none
 // the power it holds, and how much damage it has left to take before it loses it
 var power = self.makeObject(null);
 var powerDamageLeft = self.makeObject(0);
@@ -1234,32 +706,46 @@ function takePower(v) {
 function dropPower() {
 	if (power.get() == null) return;
 	power.set(null);
+	// {cases}
 }
-// a projectile it does not declare, fired from the power it holds as the one it copied fires it
-function firePowerShot(name, ?x, ?y) {
-	var p = power.get();
-	if (p == null || p.fire == null) return null;
-	return p.fire(name, self, x, y);
+// what the fighter it copied declares under a name
+function powerRow(rows, name) {
+	if (rows != null) for (r in rows) if (r[0] == name) return r;
+	return null;
 }
-// an effect it has no art for, made by the one it copied (none where that one has no such effect)
+// an effect it has no art for, made of the one it copied's (none where that one has no such effect)
 function powerEffect(name, on, options) {
 	var p = power.get();
-	if (p == null || p.effect == null) return null;
-	return p.effect(name, on, options);
+	if (p == null) return null;
+	if (p.effect != null) return p.effect(name, on, options);
+	var art = p.files == null ? null : p.files.getContent(name);
+	if (art == null) return null;
+	var row = powerRow(p.arts, name);
+	var stats = new VfxStats({ spriteContent: art, animation: row == null ? "active" : row[1], scaleX: SIZE * (options.scaleX == null ? 1 : options.scaleX), scaleY: SIZE * (options.scaleY == null ? 1 : options.scaleY) });
+	if (options.x != null) stats.x = options.x;
+	if (options.y != null) stats.y = options.y;
+	if (options.layer != null) stats.layer = options.layer;
+	if (options.loop == true) stats.loop = true;
+	if (options.relativeWith == true) { stats.relativeWith = true; stats.resizeWith = true; stats.flipWith = true; }
+	return match.createVfx(stats, on);
 }
 // a clip inside an effect of the power it holds, sent to a frame by the one it copied
 function powerInner(effect, clip, frame, hold) {
 	var p = power.get();
 	if (p != null && p.inner != null) p.inner(effect, clip, frame, hold);
 }
-// an item it does not declare, made by the one it copied (its own `generateItem` holds it)
+// an item it does not declare, out of the files of the one it copied
 function powerItem(name) {
 	var p = power.get();
-	if (p == null || p.item == null) return null;
-	return p.item(name, self);
+	if (p == null) return null;
+	if (p.item != null) return p.item(name, self);
+	var i = powerRow(p.items, name);
+	var content = i == null ? null : p.files.getContent(i[1]);
+	return content == null ? null : match.createCustomGameObject(content, self);
 }
 //: COPY_MOVES the source's names for its copy move (each animation showing the clip whose code
-//: takes the power), SWALLOW and SPIT the labels in that clip where it swallows and spits, SUCKING
+//: takes the power), SWALLOW the label in that clip where it swallows, SPIT_IT its jump to where it spits,
+//: SPIT_AT the frame its code shoots the one inside out on, SPIT_NEXT what waits for it, SUCKING
 //: the `xframe` its first frame sets, POWER_FIELD the field it reads the power from: all read off
 //: its clip (`native_fighter::copy_move`); STRIKE_FRAMES each of its animations' first hitbox frame,
 //: read off its entity (`native_fighter::strike_frames`). the numbers are the source game's own
@@ -1276,8 +762,8 @@ function letOut(foe, spat) {
 	foe.setVisible(true);
 	foe.setX(self.getX() + self.flipX(spat ? 20 : 0) * SIZE);
 	foe.setY(self.getY());
-	if (spat) { foe.setXSpeed(self.flipX(9) * SPEED); foe.setYSpeed(-4 * SPEED); }
-	else { foe.setYSpeed(-8 * SPEED); self.setXSpeed(self.flipX(-9) * SPEED); }
+	if (spat) { foe.setXSpeed(foe.flipX(self.flipX(9)) * SPEED); foe.setYSpeed(-4 * SPEED); }
+	else { foe.setYSpeed(-8 * SPEED); self.setXSpeed(-9 * SPEED); }
 }
 // the hat of the power it holds (its package's `hat_<power>`, HATS), worn where its animation's
 // hat box sits, the way it faces; none while it holds no power or the frame has no hat box
@@ -1320,7 +806,7 @@ function powerFrame() {
 		return;
 	}
 	var foe = full.get();
-	var label = rootLabel();
+	var label = self.getAnimationStatsMetadata().label;
 	if (foe == null) {
 		var held = self.getAllGrabbedFoes();
 		if (held == null || held.length == 0 || COPY_MOVES.indexOf(label) < 0) return;
@@ -1341,37 +827,43 @@ function powerFrame() {
 	foe.setYSpeed(0);
 	foe.forceStartHitstop(2, false);
 	var asked = fullNext.get();
+	if (asked == "spitting") {
+		// (kept until the frame its clip lets it go on, or dropped where the move is cut short)
+		var spits = COPY_MOVES.indexOf(label) >= 0;
+		if (spits && self.getCurrentFrame() < SPIT_AT) return;
+		fullNext.set(null);
+		if (!spits) { letOut(foe, false); return; }
+		full.set(null);
+		ejectFoes(self, [foe]);
+		return;
+	}
 	if (asked != null) {
 		// (the move it was asked for, once its clip says it is drawing one in: the `xframe` its code sets)
-		var xf = fieldOf("stance", "xframe");
-		if (xf == null || xf.get() != SUCKING) return;
+		if (SUCKING_FIELD.get() != SUCKING) return;
 		fullNext.set(null);
 		if (asked == "swallow") {
 			// (the power it gives: the record it publishes, if it publishes one, and in any case its
 			// neutral special as it plays it itself, `rehearse`, so a fighter this one has no art for,
 			// made anywhere, still lends it its move)
-			var f = fieldOf("stance", POWER_FIELD);
-			if (f != null) {
-				var p = foe.exports == null ? null : foe.exports.__kirbyPower;
-				var rec = { id: null, fire: null, effect: null, inner: null, item: null, body: null, pose: null };
-				if (p != null) { rec.id = p.id; rec.fire = p.fire; rec.effect = p.effect; rec.inner = p.inner; rec.item = p.item; rec.pose = p.pose; }
-				if (rec.id == null) rec.id = foe.getGameObjectStat("spriteContent");
-				var ground = rehearse(foe, "special_neutral");
-				var air = rehearse(foe, "special_neutral_air");
-				// (its frame code too, where it lets another fighter run it: `__moveCode(me, anim, frame)`)
-				var code = foe.exports == null ? null : foe.exports.__moveCode;
-				// (or the whole move as one call, `start(me)`, which ends it itself, with art of its own to hold)
-				var start = p == null ? null : p.start;
-				var art = null;
-				if (p != null && p.art != null && p.art.content != null) art = { content: foe.getResource().getContent(p.art.content), animation: p.art.animation, frame: p.art.frame == null ? 1 : p.art.frame };
-				if (ground != null || air != null || start != null) rec.body = { ground: ground, air: air, code: code, start: start, art: art };
-				f.set(rec);
-			}
+			var p = foe.exports == null ? null : foe.exports.__kirbyPower;
+			var rec = { id: null, files: foe.getResource(), shots: null, items: null, arts: null, fire: null, effect: null, inner: null, item: null, body: null, pose: null };
+			if (p != null) { rec.id = p.id; rec.shots = p.shots; rec.items = p.items; rec.arts = p.arts; rec.fire = p.fire; rec.effect = p.effect; rec.inner = p.inner; rec.item = p.item; rec.pose = p.pose; }
+			if (rec.id == null) rec.id = foe.getGameObjectStat("spriteContent");
+			var ground = rehearse(foe, "special_neutral");
+			var air = rehearse(foe, "special_neutral_air");
+			// (its frame code too, where it lets another fighter run it: `__moveCode(me, anim, frame)`)
+			var code = foe.exports == null ? null : foe.exports.__moveCode;
+			// (or the whole move as one call, `start(me)`, which ends it itself, with art of its own to hold)
+			var start = p == null ? null : p.start;
+			var art = null;
+			if (p != null && p.art != null && p.art.content != null) art = { content: foe.getResource().getContent(p.art.content), animation: p.art.animation, frame: p.art.frame == null ? 1 : p.art.frame };
+			if (ground != null || air != null || start != null) rec.body = { ground: ground, air: air, code: code, start: start, art: art };
+			POWER_FIELD.set(rec.id == "" ? null : rec);
 			foe.addDamage(6);
 			stanceJump(SWALLOW);
 		} else {
-			if (SPIT != null) stanceJump(SPIT);
-			letOut(foe, true);
+			SPIT_IT;
+			SPIT_NEXT;
 		}
 		return;
 	}
@@ -1380,10 +872,13 @@ function powerFrame() {
 	var struggle = c == null ? 0 : (c.ATTACK || c.SPECIAL || c.JUMP || c.SHIELD || c.UP || c.DOWN || c.LEFT || c.RIGHT ? 2 : 0);
 	fullHold.set(fullHold.get() - 1 - struggle);
 	if (fullHold.get() <= 0) { letOut(foe, false); return; }
+	// (not while it is hurt, down, held or at a ledge)
+	for (s in [CState.HURT_LIGHT, CState.HURT_MEDIUM, CState.HURT_HEAVY, CState.TUMBLE, CState.HELD, CState.KO]) if (self.inState(s)) return;
+	for (g in [CStateGroup.CRASH, CStateGroup.LEDGE, CStateGroup.LEDGE_CLIMB, CStateGroup.LEDGE_ROLL]) if (self.inStateGroup(g)) return;
 	var mine = self.getPressedControls();
 	if (mine == null) return;
-	if (mine.ATTACK) { fullNext.set("spit"); forceAttackAsked(COPY_MOVES[0]); }
-	else if (mine.SPECIAL || mine.DOWN) { fullNext.set("swallow"); forceAttackAsked(COPY_MOVES[0]); }
+	if (mine.ATTACK) { fullNext.set("spit"); COPY_START; }
+	else if (mine.SPECIAL || mine.DOWN) { fullNext.set("swallow"); COPY_START; }
 }
 
 // one of its moves played through by the fighter itself, unseen while it is held, and written down
@@ -1393,7 +888,7 @@ function powerFrame() {
 function rehearse(foe, anim) {
 	if (!foe.hasAnimation(anim)) return null;
 	var was = { anim: foe.getAnimation(), frame: foe.getCurrentFrame(), state: foe.getState(), right: foe.isFacingRight() };
-	var known = match.getProjectiles().copy();
+	var known = match.getProjectiles().concat(match.getCustomGameObjects());
 	foe.faceRight();
 	foe.setState(CState.SPECIAL_NEUTRAL);
 	foe.setXSpeed(0);
@@ -1426,6 +921,8 @@ function rehearse(foe, anim) {
 			shots.push({ content: sh.getGameObjectStat("spriteContent"), x: sh.getX() - foe.getX(), y: sh.getY() - foe.getY(), xs: sh.getXSpeed(), ys: sh.getYSpeed() });
 			sh.kill();
 		}
+		// (an item it made too, which the borrowed move makes itself)
+		for (o in match.getCustomGameObjects().copy()) if (known.indexOf(o) < 0) o.kill();
 		frames.push({ anim: foe.getAnimation(), frame: foe.getCurrentFrame(), hits: hits, shots: shots, xs: foe.getXSpeed(), ys: foe.getYSpeed() });
 		if (foe.getState() != CState.SPECIAL_NEUTRAL) break;
 		if (foe.getCurrentFrame() >= foe.getTotalFrames()) break;
@@ -1535,15 +1032,17 @@ function borrowedFrame() {
 		for (h in f.hits) borrowedStrike(h);
 		return;
 	}
-	if (f.xs != 0 || f.ys != 0) { self.setXSpeed(self.flipX(f.xs)); self.setYSpeed(f.ys); }
+	// (a speed is the way it faces)
+	if (f.xs != 0 || f.ys != 0) { self.setXSpeed(f.xs); self.setYSpeed(f.ys); }
 	for (s in f.shots) {
 		var q = match.createProjectile(s.content, self);
 		if (q == null) continue;
 		q.setX(self.getX() + self.flipX(s.x));
 		q.setY(self.getY() + s.y);
-		q.setXSpeed(self.flipX(s.xs));
-		q.setYSpeed(s.ys);
 		if (self.isFacingRight()) q.faceRight(); else q.faceLeft();
+		q.setXSpeed(s.xs);
+		q.setYSpeed(s.ys);
+		q.setCostumeIndex(0);
 	}
 	for (h in f.hits) borrowedStrike(h);
 }

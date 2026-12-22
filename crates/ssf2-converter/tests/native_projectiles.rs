@@ -18,8 +18,8 @@ fn links_arrow_is_plain_fraymakers_code() {
         assert!(!script.contains(runtime), "the arrow's script names {runtime}, which nothing defines");
     }
     // its own code, as the engine's calls
-    for call in ["self.updateHitboxStats(0, { damage: dmg.get() })", "playStart(\"vanish\")",
-                 "self.addEventListener(EntityEvent.COLLIDE_FLOOR, toContinue, { persistent: true })"] {
+    for call in ["self.updateHitboxStats(0, { damage: dmg })", "playStart(\"vanish\")",
+                 "dmg = dmg + 10 * (charge / max);", "self.addEventListener(EntityEvent.COLLIDE_FLOOR, toContinue, { persistent: true })"] {
         assert!(script.contains(call), "the arrow's script has no `{call}`");
     }
 }

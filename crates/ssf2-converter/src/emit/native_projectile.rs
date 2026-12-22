@@ -27,6 +27,7 @@ pub struct Owner<'a> {
     /// the space its places are in: a stage's own (the source's origin, in the source's units),
     /// for one a stage's object fires; else the engine's, `(0, 0)`
     pub origin: (f64, f64),
+    pub facts: &'a compile::facts::Facts,
 }
 
 /// the short names of the classes a class extends, nearest first, through its package's own
@@ -77,6 +78,11 @@ pub fn write(char_dir: &Path, model: &SourceModel, runtime: &Runtime, spec: &Obj
     // (an item is one it declares as one, or one whose class is the API's item, extended)
     let item = is_item(decls, spec, title) || compile::short(&spec.class) == "PeptideItem"
         || found.is_some_and(|c| class_chain(model, c).iter().any(|s| s == "PeptideItem"));
+    // (and how it flies; an item's handler moves an item)
+    if !item && !matches!(spec.stats, Value::Null) {
+        let path = char_dir.join(format!("library/scripts/Projectile/{}Stats.hx", crate::haxe_gen::snake_to_pascal(entity_key)));
+        crate::haxe_gen::restate_projectile_stats(&path, &spec.stats).map_err(|e| e.to_string())?;
+    }
     let skeleton = runtime.native_files.get(if item { "item" } else { "projectile" }).ok_or("runtime/native/projectile.hx or item.hx is missing")?;
     // (an item is a custom game object carrying the item handler, whatever its entity was written as)
     if item { super::custom_game_object(char_dir, entity_key).map_err(|e| e.to_string())?; }
@@ -201,7 +207,7 @@ pub fn write(char_dir: &Path, model: &SourceModel, runtime: &Runtime, spec: &Obj
             }
         }
         taken.code.push(format!("// the declaration it was fired as (its owner's launch names it), and a stat of that declaration's\nvar shotDecl = null;\nfunction shotStat(k, d) {{\n\tswitch (shotDecl + \"/\" + k) {{\n{}\n\t}}\n\treturn d;\n}}", cases.join("\n")));
-        taken.starts.insert(0, "shotDecl = (self.getOwner() != null && self.getOwner().exports != null && self.getOwner().exports.__launch != null) ? self.getOwner().exports.__launch.name : null;".into());
+        taken.starts.insert(0, "shotDecl = self.getOwner() == null ? null : self.getOwner().exports.firing;".into());
     }
     for l in taken.code.iter_mut() { *l = l.replace("{@clip}", &compile::quote(&spec.clip)); }
     // (one only its code turns on starts off)
@@ -293,6 +299,8 @@ pub fn write(char_dir: &Path, model: &SourceModel, runtime: &Runtime, spec: &Obj
         effect_pieces: spec.effects.iter().flat_map(|(n, ps)| ps.iter().map(move |p| (n.clone(), p.fm_name.clone(), p.from, p.frames))).collect(),
         parts: Vec::new(), content: title.to_string(), palette: None, effect_inners: BTreeMap::new(), effect_code: BTreeMap::new(), instance: None, origin: owner.origin, power_record: false, own_parts: crate::emit::object_parts(entity_key), nested: nested.clone(),
         shots: if item { own_fired.iter().map(|(n, _)| n.clone()).collect() } else { Vec::new() },
+        facts: owner.facts,
+        shares: BTreeSet::new(), shot_stats: BTreeMap::new(),
     };
     let wrote = !(bare || (classes.is_empty() && itself.is_none()));
     let written = if wrote { native::write(&object)? } else { native::Written::default() };
@@ -308,7 +316,31 @@ pub fn write(char_dir: &Path, model: &SourceModel, runtime: &Runtime, spec: &Obj
     let start = start_animation(char_dir, entity_key).or_else(|| pieces.first().map(|p| p.fm_name.clone())).unwrap_or_default();
     let first = pieces.iter().find(|p| p.fm_name == start && p.from == 1).and_then(|p| written.frames.get(&(p.sym, 1)));
     let reversible = !matches!(spec.stats.get("canBeReversed"), Some(Value::Bool(false)));
-    let mut functions = written.functions.clone();
+    // (what code writes to its boxes and then plays an animation, written once it plays: the engine takes that
+    // animation's declared stats as it starts, where the source's stay as written)
+    let mut functions: Vec<String> = written.functions.iter().map(|code| {
+        let mut lines: Vec<&str> = code.lines().collect();
+        let depth = |l: &str| l.len() - l.trim_start_matches('\t').len();
+        let mut k = 0;
+        while k < lines.len() {
+            let t = lines[k].trim_start();
+            let plays = (t.starts_with("playStart(") || t.starts_with("self.playAnimation(")) && t.ends_with(");") || t.starts_with("{ if (self.getAnimation() != ");
+            if plays {
+                let d = depth(lines[k]);
+                let from = (0..k).rev().take_while(|i| depth(lines[*i]) >= d).last().unwrap_or(k);
+                // (one worked out from the boxes as they are stays before)
+                let writes = |l: &str| depth(l) == d && l.trim_start().starts_with("self.updateHitboxStats(") && !l.contains("getHitboxStats(") && l.ends_with(");");
+                let mut moved = Vec::new();
+                if lines[from..k].iter().any(|l| writes(l)) {
+                    for i in (from..k).rev() { if writes(lines[i]) || lines[i].trim_start() == "self.reactivateHitboxes();" && depth(lines[i]) == d { moved.insert(0, lines.remove(i)); } }
+                }
+                let at = k + 1 - moved.len();
+                for (n, l) in moved.iter().enumerate() { lines.insert(at + n, l); }
+            }
+            k += 1;
+        }
+        lines.join("\n")
+    }).collect();
     // (its parts, drawn apart from its art where its clip places them, `projPart`: where its code
     // is written, which carries the helper)
     let parts = if wrote { crate::emit::object_parts(entity_key) } else { Vec::new() };
@@ -319,6 +351,13 @@ pub fn write(char_dir: &Path, model: &SourceModel, runtime: &Runtime, spec: &Obj
     if !taken.code.is_empty() {
         functions.push(format!("// ---- what its declared stats have it do each frame it flies: runtime/projectile_stats.jsonc\n{}", taken.code.join("\n")));
     }
+    // the speed it is declared to start with (one written for declarations that start differently is
+    // given the other's by whoever fires it)
+    let (xk, yk) = (["xspeed", "xSpeed", "x_speed"], ["yspeed", "ySpeed", "y_speed"]);
+    let speed_of = |ks: &[&str]| ks.iter().find_map(|k| match spec.stats.get(k) { Some(Value::Num(n)) => Some(*n), _ => None }).unwrap_or(0.0);
+    let one_speed = xk.iter().chain(yk.iter()).all(|k| agreed(k));
+    let launch = Some((speed_of(&xk), speed_of(&yk))).filter(|(x, y)| !item && (*x != 0.0 || *y != 0.0))
+        .map(|(x, y)| { let r = |v: f64| num((v * units.speed * 1e4).round() / 1e4); (r(x), r(y)) });
     // its floor listeners, told of the floor the source's way
     let mut update: Vec<String> = Vec::new();
     // (one its maker holds over the screen, a final smash cutscene: held there each frame)
@@ -330,7 +369,7 @@ pub fn write(char_dir: &Path, model: &SourceModel, runtime: &Runtime, spec: &Obj
         let told: Vec<String> = written.floor.iter().map(|(listening, h)| if written.floor_speed {
             format!("if ({listening}.get()) onFloor({h});") } else { format!("if ({listening}.get()) {h}(null);") }).collect();
         functions.push(native::helper(runtime, "floor", "told", "", &[], &told)?);
-        if written.floor_speed { functions.push(native::helper(runtime, "floor", "speed", "", &[], &[])?); }
+        if written.floor_speed { functions.push(native::helper(runtime, "floor", "speed", "", &[("AIRBORNE", if launch.is_some() && one_speed { "!self.isOnFloor()" } else { "!self.isOnFloor() || age.get() == 1" }.into())], &[])?); }
         if written.floor_speed { update.push("airFrame();".into()); }
         update.push("floorFrame();".into());
     }
@@ -339,6 +378,15 @@ pub fn write(char_dir: &Path, model: &SourceModel, runtime: &Runtime, spec: &Obj
         let told: Vec<String> = written.touches.iter().map(|(l, h)| format!("if ({l}.get()) {h}(e);")).collect();
         functions.push(native::helper(runtime, "touch", "owner", "", &[], &told)?);
         update.push("touchFrame();".into());
+    }
+    // an item's listeners for a hit, told of a shot's too
+    if item {
+        let hurt = crate::re!(r"self\.addEventListener\(GameObjectEvent\.HIT_RECEIVED, (\w+)");
+        let told: BTreeSet<String> = functions.iter().flat_map(|f| hurt.captures_iter(f).map(|c| format!("{}(e);", &c[1]))).collect();
+        if !told.is_empty() {
+            functions.push(native::helper(runtime, "touch", "shot", "", &[], &told.into_iter().collect::<Vec<_>>())?);
+            update.push("shotFrame();".into());
+        }
     }
     update.extend(taken.frame.iter().cloned());
     if !parts.is_empty() { update.push("partsFollow();".into()); }
@@ -350,6 +398,11 @@ pub fn write(char_dir: &Path, model: &SourceModel, runtime: &Runtime, spec: &Obj
     }
     // the rate it hits again at, declared or written by its code
     let mut starts = taken.starts.clone();
+    if let Some((x, y)) = &launch {
+        let mut l = vec![format!("self.setXSpeed({x});"), format!("self.setYSpeed({y});")];
+        if written.floor_speed && one_speed { l.extend([format!("airX.set({x});"), format!("airY.set({y});")]); }
+        starts.splice(0..0, l);
+    }
     for p in &parts { starts.push(format!("{};", native::part_call(p))); }
     // (one that keeps the hits it lands before its first frame, `heardEarly`: kept from its start)
     if functions.iter().any(|f| f.contains("earlyListen()")) { starts.insert(0, "earlyListen();".into()); }
@@ -371,7 +424,7 @@ pub fn write(char_dir: &Path, model: &SourceModel, runtime: &Runtime, spec: &Obj
     }
     if read_by_others || functions.iter().chain(written.start.iter()).chain(written.tick.iter()).any(|t| t.contains("clipLabel(")) || written.frames.values().any(|t| t.contains("clipLabel(")) {
         functions.push(native::helper(runtime, "fighter_tables", "clip_label", "", &[], &super::native_fighter::clip_labels(model, pieces))?);
-        if read_by_others { publish.push("self.exports.__stanceLabel = clipLabel;".into()); }
+        if read_by_others { publish.push("self.exports.clipLabel = clipLabel; /*asked*/".into()); }
     }
     // a floor its own code gives it (`makeOwnFloor`): the object rules' faces, moved with it each
     // frame and let go as it ends, as a stage object's are
@@ -406,9 +459,23 @@ pub fn write(char_dir: &Path, model: &SourceModel, runtime: &Runtime, spec: &Obj
     let script = script.replace("\tif (!started.get()) {\n\t\tstarted.set(true);\n\t}\n", "")
         .replace("\t// what its own class runs each of the source's frames (every second engine frame)\n\tif (age.get() % 2 == 1) {\n\t}\n", "")
         .replace("\n// its end: whoever listens for it is told\nfunction onKill() {\n}\n", "");
+    // (its boxes' stats are each animation's own here, and the source's its attack's: what its code
+    // writes on them is kept through the animations it goes on in)
+    let own_entity = char_dir.join(format!("library/entities/{}.entity", crate::haxe_gen::sanitize_entity_name(&crate::projectile_gen::projectile_content_id(entity_key))));
+    let script = if item || !script.contains("self.updateHitboxStats(") || super::native_fighter::box_frames(&own_entity, "hitbox").len() < 2 { script } else {
+        let script = crate::re!(r"(self\.playAnimation\([^;\n]*\);)").replace_all(&script, "$1 keepBoxes();");
+        let mut parts = script.split("self.updateHitboxStats(");
+        let written = parts.next().unwrap_or("").to_string() + &parts.enumerate().map(|(n, t)| format!("writeBox({n}, {t}")).collect::<String>();
+        format!("{}\n\n{}\n", written.replacen("\nfunction update() {\n", "\nfunction update() {\n\tif (self.getAnimation() != boxesIn.get()) keepBoxes();\n", 1).trim_end(), native::helper(runtime, "object_rules", "kept_boxes", "", &[], &[])?)
+    };
     if let Some(n) = native::declared_twice(&script) { return Err(format!("its script declares {n} twice")) }
     // (the sounds its handler plays on the fighters around it, carried by the project)
-    if item { item_sounds(char_dir, &script, entity_key, &mut gaps); }
+    if item { item_sounds(char_dir, &script, entity_key, &mut gaps); } else {
+        // (the sounds its code plays, brought from the package that carries each)
+        for id in crate::sound_extractor::ensure_project_sounds(char_dir, &written.sounds.iter().cloned().collect::<Vec<_>>(), entity_key) {
+            gaps.push(format!("the sound {id} it plays: no package carries it"));
+        }
+    }
 
     // its entity: each frame with code calls it, and each animation plays on into the next
     let content = crate::projectile_gen::projectile_content_id(entity_key);
@@ -556,12 +623,14 @@ pub fn keyframes_with(path: &Path, key: &str, model: &SourceModel, pieces: &[Pie
         let total = anim["layers"].as_array().map(|ls| ls.iter().filter_map(|l| lens.get(l.as_str()?)).copied().max().unwrap_or(0)).unwrap_or(0) as u32;
         if total == 0 { continue }
         if let Some(c) = model.class_of(p.sym) {
-            crate::frame_map::seen(crate::frame_map::Shown { entity: path.to_path_buf(), anim: p.fm_name.clone(), class: c.name.replace("::", "."),
+            crate::frame_map::seen(crate::frame_map::Shown { entity: path.to_path_buf(), anim: p.fm_name.clone(), id: String::new(), class: c.name.replace("::", "."),
                 frames: (0..(p.frames + p.head)).map(|k| clip_frame(p, k)).collect(), step: 2 });
         }
         // its frames with code, by engine frame (two to a source frame)
         let mut at: Vec<(u32, String)> = Vec::new();
-        for k in 0..(p.frames + p.head) {
+        // (a project kept in ssf2's format has the clip's own code there, and a clip with no class has none)
+        let coded = if crate::kept::on() && model.class_of(p.sym).is_none() { 0 } else { p.frames + p.head };
+        for k in 0..coded {
             let f = clip_frame(p, k);
             let more = extra.get(&(p.fm_name.clone(), 2 * k));
             let first = before.get(&(p.fm_name.clone(), 2 * k));
@@ -658,7 +727,9 @@ fn next_pieces<'a>(model: &SourceModel, pieces: &'a [Piece]) -> Vec<(&'a Piece, 
     pieces.iter().filter(|p| !p.borrowed && p.head == 0).filter_map(|p| {
         let total = model.sprites.get(&p.sym).map(|s| s.frames.len() as u32).unwrap_or(0);
         let next = if p.from + p.frames > total { 1 } else { p.from + p.frames };
-        pieces.iter().find(|q| !q.borrowed && q.sym == p.sym && next >= q.from && next < q.from + q.frames).map(|q| (p, q))
+        // (the one that starts there: a clip's whole run holds every frame, and would start over)
+        let shows = |q: &&Piece| !q.borrowed && q.sym == p.sym && next >= q.from && next < q.from + q.frames;
+        pieces.iter().filter(shows).max_by_key(|q| (q.from, std::ptr::eq(*q, p))).map(|q| (p, q))
     }).collect()
 }
 

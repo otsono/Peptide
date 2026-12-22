@@ -28,7 +28,6 @@ fn run_converter(ssf: &Path, out: &Path, extra: &[&str]) {
 }
 
 #[test]
-#[ignore = "full-conversion/art test: not part of the fast gate. Run with `cargo test -- --ignored`."]
 fn zelda_ssf_emits_one_merged_project() {
     let ssf = ssf_path("zelda");
     if !common::present(&ssf) { return; }
