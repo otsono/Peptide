@@ -446,6 +446,7 @@ fn a_mapping_note_never_carries_a_separator() {
 /// The writer translates the source's own code; the code every object shares lives in
 /// `runtime/native/*.hx`. So no string in the converter's Rust defines a named Haxe function:
 /// behaviour a person would edit never hides in a Rust string (see docs/CONVERTER_DESIGN.md).
+/// a test module's strings are the scripts it checks with, so those are passed over.
 #[test]
 fn no_shared_code_in_the_writers_strings() {
     let root = repo_root().join("crates/ssf2-converter/src");
@@ -455,7 +456,11 @@ fn no_shared_code_in_the_writers_strings() {
             let p = entry.path();
             if p.extension().is_none_or(|x| x != "rs") { continue }
             let text = std::fs::read_to_string(&p).unwrap();
+            let (mut before, mut testing) = ("", false);
             for (i, line) in text.lines().enumerate() {
+                if before == "#[cfg(test)]" && line.starts_with("mod ") && line.ends_with('{') { testing = true; }
+                before = line;
+                if testing { testing = line != "}"; continue }
                 let t = line.trim_start();
                 if t.starts_with("//") { continue }
                 if let Some(pos) = line.find("\"function ") {

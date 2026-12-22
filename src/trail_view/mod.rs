@@ -45,12 +45,23 @@ pub fn view(fraytools: &Path, pictures: bool, also: &[String]) -> Result<String,
 /// every picture shown is still named in `imageStamps`, so the page knows which of its own to keep.
 pub fn view_have(fraytools: &Path, pictures: bool, also: &[String], have: &HashMap<String, String>) -> Result<String, String> {
     let dir = fraytools.parent().ok_or_else(|| "project path has no parent".to_string())?;
+    crate::native_project::opened(fraytools);
     let lib = dir.join("library");
     let mut problems: Vec<String> = Vec::new();
     // (a project native to SSF2 from before its animations carried their clips' own frame code gets it now)
     // (and one laid out as an earlier Peptide did has its scripts moved to where they are kept now)
+    if let Err(e) = crate::native_project::notes_move(dir) { problems.push(format!("{e:#}")); }
     if let Err(e) = crate::native_project::layout_ensure(dir) { problems.push(format!("{e:#}")); }
     if let Err(e) = crate::native_project::frame_scripts_ensure(dir) { problems.push(format!("the package's frame code is not on the animations: {e:#}")); }
+    // each file the page can be handed as text, with a mark of what it says: taken before anything is read, so a file
+    // changed while it is read is one a save asks about
+    let mut marks = serde_json::Map::new();
+    let mut texts = Vec::new();
+    for ext in ["hx", "as", "json", "palettes"] { walk(&lib, ext, &mut texts); }
+    for rel in texts.iter().map(|p| rel_of(dir, p)).chain([rel_of(dir, fraytools), "peptide.json".to_string()]) {
+        let mark = save::stamp_of(fraytools, &rel);
+        marks.insert(rel, json!(mark));
+    }
     let (scripts, controller, lister) = trail_scripts(&lib);
     // (a project with no trails listed is still a project: its entities, animations and files open the same)
     let (lister_path, lister_code) = lister.map(|(p, c)| (Some(p), c)).unwrap_or_default();
@@ -70,8 +81,8 @@ pub fn view_have(fraytools: &Path, pictures: bool, also: &[String], have: &HashM
     // (one that does not read is still listed, marked with why, so it does not just vanish)
     let mut broken: Vec<(String, PathBuf, String)> = Vec::new();
     for (key, path) in library_entities(&lib) {
-        match std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|t| serde_json::from_str::<Value>(&t).map_err(|e| e.to_string())) {
-            Ok(v) => { ent_paths.insert(key.clone(), path); parsed.push((key, v)); }
+        match std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|t| serde_json::from_str::<Value>(&t).map(|v| (v, staged::hash(t.as_bytes()))).map_err(|e| e.to_string())) {
+            Ok((v, mark)) => { marks.insert(rel_of(dir, &path), json!(mark)); ent_paths.insert(key.clone(), path); parsed.push((key, v)); }
             Err(e) => {
                 problems.push(format!("{}: {e}", rel_of(dir, &path)));
                 broken.push((key, path, e));
@@ -235,7 +246,7 @@ pub fn view_have(fraytools: &Path, pictures: bool, also: &[String], have: &HashM
         if let Some(g) = v["imageAsset"].as_str() { if !used_images.iter().any(|(u, _)| u == g) { used_images.push((g.to_string(), None)); } }
         palettes.push(json!({ "path": path.strip_prefix(dir).unwrap_or(&path).display().to_string().replace('\\', "/"), "guid": collection, "id": v["id"], "image": v["imageAsset"],
             "colors": v["colors"].as_array().into_iter().flatten().map(|c| json!([c["$id"], c["color"], c["name"]])).collect::<Vec<_>>(),
-            "maps": v["maps"].as_array().into_iter().flatten().map(|m| json!({ "id": m["$id"], "name": m["name"],
+            "maps": v["maps"].as_array().into_iter().flatten().map(|m| json!({ "id": m["$id"], "name": m["name"], "adjust": m["pluginMetadata"][fra_pack::PEPTIDE_META]["adjust"],
                 "colors": m["colors"].as_array().into_iter().flatten().map(|c| json!([c["paletteColorId"], c["targetColor"]])).collect::<Vec<_>>() })).collect::<Vec<_>>() }));
     }
 
@@ -250,18 +261,22 @@ pub fn view_have(fraytools: &Path, pictures: bool, also: &[String], have: &HashM
 
     let rel = |p: &Path| p.strip_prefix(dir).unwrap_or(p).display().to_string().replace('\\', "/");
     let scripts_of = content_scripts(&lib, dir);
-    Ok(json!({
+    let mut out = json!({
         "project": fraytools.file_name().and_then(|n| n.to_str()).unwrap_or(""), "path": fraytools.display().to_string(),
         "script": lister_path.as_deref().map(rel), "controller": controller_path.as_deref().map(rel),
         "defaults": defaults.iter().map(|(k, v)| json!({ "key": k, "value": v })).collect::<Vec<_>>(),
         "modes": modes.keys().collect::<Vec<_>>(), "modeTexts": modes, "fallbacks": fallbacks, "notes": notes, "animations": animations, "entities": listing, "palettes": palettes, "files": files, "contentScripts": scripts_of["scripts"].clone(), "scriptRoles": scripts_of["roles"].clone(), "scriptNames": scripts_of["names"].clone(), "hitboxStats": scripts_of["hitboxStats"].clone(), "animationStats": scripts_of["animationStats"].clone(), "scriptIds": scripts_of["ids"].clone(),
         "native": crate::native_project::native_of(dir).name(), "fps": crate::native_project::fps_of(dir), "clips": package_clips(dir), "clipFolders": crate::native_project::clip_defs(dir), "clipFrames": clip_frames(dir),
         "can": crate::native_project::can(dir), "format": crate::native_project::format_of(dir),
+        // (what the format's own files hold, for the script editor's json help)
+        "formatKeys": serde_json::from_str::<serde_json::Value>(&ssf2_converter::mappings::strip_jsonc(include_str!("../fraytools_format.jsonc"))).unwrap_or_default(),
         "contentNames": crate::native_project::content_names(dir),
         "frameClasses": crate::native_project::frame_scripts(dir).iter().map(|s| json!({ "entity": s.entity, "anim": s.anim, "class": s.class })).collect::<Vec<_>>(),
-        "projectFile": fraytools.file_name().and_then(|n| n.to_str()), "projectText": std::fs::read_to_string(fraytools).ok(), "manifestText": std::fs::read_to_string(lib.join("manifest.json")).ok(), "peptideText": std::fs::read_to_string(dir.join("peptide.json")).ok(),
+        "projectFile": fraytools.file_name().and_then(|n| n.to_str()), "projectText": std::fs::read_to_string(fraytools).ok(), "manifestText": std::fs::read_to_string(lib.join("manifest.json")).ok(), "peptideText": crate::native_project::notes_text(dir),
         "check": crate::project_check::check(fraytools), "entries": entries, "moves": moves, "images": images, "imageStamps": stamps, "imageEntity": image_entity, "run": run, "problems": problems,
-    }).to_string())
+    });
+    out["stamps"] = Value::Object(marks);
+    Ok(out.to_string())
 }
 
 /// how many frames each clip of a project's source package has, by its name
@@ -592,7 +607,7 @@ pub fn file_json(fraytools: &Path, rel: &str) -> Result<String, String> {
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
     let media = match ext.as_str() { "png" => Some("image/png"), "jpg" | "jpeg" => Some("image/jpeg"), "wav" => Some("audio/wav"), "ogg" => Some("audio/ogg"), "mp3" => Some("audio/mpeg"), _ => None };
     let meta: Value = std::fs::read_to_string(format!("{}.meta", path.display())).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);
-    let mut out = json!({ "path": rel, "size": bytes.len(), "id": meta["id"], "guid": meta["guid"] });
+    let mut out = json!({ "path": rel, "size": bytes.len(), "id": meta["id"], "guid": meta["guid"], "stamp": staged::hash(&bytes) });
     // a sound also comes with what the page draws and plays it from: its shape, its length, and (for a kind the page
     // may not play itself) the same sound as plain PCM
     if media.is_some_and(|m| m.starts_with("audio/")) {

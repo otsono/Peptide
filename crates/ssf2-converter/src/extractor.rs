@@ -967,7 +967,7 @@ fn build_ssf2_to_fm_anim(xframe_map: &XframeMap) -> BTreeMap<String, String> {
 
 // ─── Conversion helpers ─────────────────────────────────────────────────────────
 
-fn convert_hitboxes(raw: &[BTreeMap<String, f64>]) -> Vec<Hitbox> {
+pub(crate) fn convert_hitboxes(raw: &[BTreeMap<String, f64>]) -> Vec<Hitbox> {
     // SSF2 key → Fraymakers hitbox field mapping is loaded from
     // mappings/character/hitbox_stats.json (see crate::mappings).
     let cfg = crate::mappings::character_hitbox_stats();

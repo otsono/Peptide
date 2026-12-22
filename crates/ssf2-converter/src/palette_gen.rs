@@ -41,9 +41,11 @@ pub struct PaletteResult {
 }
 
 /// the portrait slots of the palettes made while recording: each slot's id, and the colour of the
-/// portrait it stands for (RGB). `native_project` keeps them to write an edit back to the right list.
+/// portrait it stands for (RGB), and each palettes file's guid with the fighter it was made for.
+/// `native_project` keeps them to write an edit back to the right list of the right fighter.
 use std::collections::BTreeMap;
-static PORTRAIT_SLOTS: std::sync::Mutex<Option<BTreeMap<String, u32>>> = std::sync::Mutex::new(None);
+type Slots = (BTreeMap<String, u32>, BTreeMap<String, String>);
+static PORTRAIT_SLOTS: std::sync::Mutex<Option<Slots>> = std::sync::Mutex::new(None);
 
 /// recording portrait slots until dropped
 pub struct PortraitGuard;
@@ -51,10 +53,10 @@ impl Drop for PortraitGuard {
     fn drop(&mut self) { if let Ok(mut s) = PORTRAIT_SLOTS.lock() { *s = None; } }
 }
 pub fn record_portrait_slots() -> PortraitGuard {
-    if let Ok(mut s) = PORTRAIT_SLOTS.lock() { *s = Some(BTreeMap::new()); }
+    if let Ok(mut s) = PORTRAIT_SLOTS.lock() { *s = Some(Default::default()); }
     PortraitGuard
 }
-pub fn take_portrait_slots() -> BTreeMap<String, u32> {
+pub fn take_portrait_slots() -> Slots {
     PORTRAIT_SLOTS.lock().ok().and_then(|mut s| s.as_mut().map(std::mem::take)).unwrap_or_default()
 }
 
@@ -65,13 +67,11 @@ pub fn take_portrait_slots() -> BTreeMap<String, u32> {
 // defining a parallel struct here.
 pub use crate::abc_parser::CostumeData as Ssf2Costume;
 
-/// the fighter a costume table files `char_name`'s costumes under: the name as it is, lower-cased
-/// or without spaces, else the first that starts the other
+/// the fighter a costume table files `char_name`'s costumes under: the name as it is, else the one
+/// that differs from it only in case or spaces
 pub fn costume_key<'a>(keys: impl Iterator<Item = &'a String> + Clone, char_name: &str) -> Option<String> {
-    let lower = char_name.to_lowercase();
-    let candidates = [lower.clone(), char_name.to_string(), char_name.replace(' ', "").to_lowercase()];
-    candidates.iter().find(|c| keys.clone().any(|k| k == *c)).cloned()
-        .or_else(|| keys.clone().find(|k| { let kl = k.to_lowercase(); kl.starts_with(&lower) || lower.starts_with(&kl) }).cloned())
+    let plain = |s: &str| s.replace(' ', "").to_lowercase();
+    keys.clone().find(|k| *k == char_name).or_else(|| keys.clone().find(|k| plain(k) == plain(char_name))).cloned()
 }
 
 /// Load costume data for a character from ssf2_costumes.json.
@@ -88,12 +88,13 @@ pub fn load_ssf2_costumes(json_path: &Path, char_name: &str) -> Option<Vec<Ssf2C
             .iter().filter_map(|c| c.as_u64().map(|n| n as u32)).collect();
         let replacements: Vec<u32> = entry.get("replacements")?.as_array()?
             .iter().filter_map(|c| c.as_u64().map(|n| n as u32)).collect();
-        if colors.len() != replacements.len() || colors.is_empty() { return None; }
+        let adjust: BTreeMap<String, f64> = entry.get("adjust").and_then(|a| serde_json::from_value(a.clone()).ok()).unwrap_or_default();
+        if colors.len() != replacements.len() || (colors.is_empty() && adjust.is_empty()) { return None; }
         let team = entry.get("team").and_then(|t| t.as_bool()).unwrap_or(false);
         let list = |k: &str| -> Vec<u32> { entry.get(k).and_then(|a| a.as_array()).map(|a| a.iter().filter_map(|c| c.as_u64().map(|n| n as u32)).collect()).unwrap_or_default() };
         let (pa_colors, pa_replacements) = (list("pa_colors"), list("pa_replacements"));
         let (pa_colors, pa_replacements) = if pa_colors.len() == pa_replacements.len() { (pa_colors, pa_replacements) } else { (vec![], vec![]) };
-        Some(Ssf2Costume { name, colors, replacements, team, pa_colors, pa_replacements })
+        Some(Ssf2Costume { name, colors, replacements, team, pa_colors, pa_replacements, adjust })
     }).collect::<Vec<_>>();
 
     if costumes.is_empty() { None } else { Some(costumes) }
@@ -164,7 +165,7 @@ fn build_from_ssf2(
     }
     for (n, (_, _, key)) in portrait.iter().enumerate() {
         let slot_id = det_uuid(&format!("{}::palette_portrait_color_{}", char_id, n));
-        if let Ok(mut s) = PORTRAIT_SLOTS.lock() { if let Some(m) = s.as_mut() { m.insert(slot_id.clone(), portrait[n].1); } }
+        if let Ok(mut s) = PORTRAIT_SLOTS.lock() { if let Some(m) = s.as_mut() { m.0.insert(slot_id.clone(), portrait[n].1); } }
         color_slots.push(json!({ "$id": slot_id, "color": argb_to_fm_hex(*key), "name": format!("portrait_{:02}", n), "pluginMetadata": {} }));
     }
 
@@ -217,6 +218,10 @@ fn build_from_ssf2(
 }
 
 // ─── K-means fallback path ────────────────────────────────────────────────────
+
+/// how many colours a costume of settings is worked into: near the most a costume swaps anywhere, and
+/// enough that a fighter reads as drawn
+const SWAPPED: usize = 192;
 
 fn dist_sq(a: &[u8; 3], b: &[u8; 3]) -> u32 {
     let dr = a[0] as i32 - b[0] as i32;
@@ -304,10 +309,39 @@ fn rotate_hue(rgb: [u8; 3], deg: f32) -> [u8; 3] {
     [((r2+m)*255.0).round() as u8, ((g2+m)*255.0).round() as u8, ((b2+m)*255.0).round() as u8]
 }
 
+/// a colour (RGB) under a costume's colour settings: brightness, contrast, saturation and hue the way
+/// Flash's own colour adjustment works them out, then the multipliers and offsets
+pub fn adjusted(rgb: u32, settings: &BTreeMap<String, f64>) -> u32 {
+    // (how much a contrast over nothing steepens, per point of it)
+    const STEEPER: [f64; 101] = [0.0, 0.01, 0.02, 0.04, 0.05, 0.06, 0.07, 0.08, 0.1, 0.11, 0.12, 0.14, 0.15, 0.16, 0.17, 0.18, 0.2, 0.21, 0.22, 0.24,
+        0.25, 0.27, 0.28, 0.3, 0.32, 0.34, 0.36, 0.38, 0.4, 0.42, 0.44, 0.46, 0.48, 0.5, 0.53, 0.56, 0.59, 0.62, 0.65, 0.68, 0.71, 0.74, 0.77, 0.8, 0.83,
+        0.86, 0.89, 0.92, 0.95, 0.98, 1.0, 1.06, 1.12, 1.18, 1.24, 1.3, 1.36, 1.42, 1.48, 1.54, 1.6, 1.66, 1.72, 1.78, 1.84, 1.9, 1.96, 2.0, 2.12, 2.25,
+        2.37, 2.5, 2.62, 2.75, 2.87, 3.0, 3.2, 3.4, 3.6, 3.8, 4.0, 4.3, 4.7, 4.9, 5.0, 5.5, 6.0, 6.5, 6.8, 7.0, 7.3, 7.5, 7.8, 8.0, 8.4, 8.7, 9.0, 9.4,
+        9.6, 9.8, 10.0];
+    let g = |k: &str, d: f64| settings.get(k).copied().unwrap_or(d);
+    let (bright, con, sat, hue) = (g("brightness", 0.0), g("contrast", 0.0).clamp(-100.0, 100.0), g("saturation", 0.0), g("hue", 0.0).to_radians());
+    let slope = if con > 0.0 { 1.0 + STEEPER[con as usize] } else { 1.0 + con / 100.0 };
+    let sat = if sat > 0.0 { 1.0 + 3.0 * sat / 100.0 } else { 1.0 + sat / 100.0 };
+    let c = [16u32, 8, 0].map(|s| (((rgb >> s) & 0xFF) as f64 + bright) * slope + 63.5 * (1.0 - slope));
+    let grey = (1.0 - sat) * (0.3086 * c[0] + 0.6094 * c[1] + 0.082 * c[2]);
+    let c = c.map(|v| v * sat + grey);
+    let (cos, sin) = (hue.cos(), hue.sin());
+    let luma = 0.213 * c[0] + 0.715 * c[1] + 0.072 * c[2];
+    let turned = [-0.213 * c[0] - 0.715 * c[1] + 0.928 * c[2], 0.143 * c[0] + 0.14 * c[1] - 0.283 * c[2], -0.787 * c[0] + 0.715 * c[1] + 0.072 * c[2]];
+    let mut out = 0u32;
+    for (i, name) in ["red", "green", "blue"].iter().enumerate() {
+        let v = (luma + (c[i] - luma) * cos + turned[i] * sin).clamp(0.0, 255.0).round();
+        let v = (v * g(&format!("{name}Multiplier"), 1.0) + g(&format!("{name}Offset"), 0.0)).clamp(0.0, 255.0).round();
+        out = (out << 8) | v as u32;
+    }
+    out
+}
+
 fn build_from_sprites(
     char_id:     &str,
     char_name:   &str,
     sprites_dir: &Path,
+    settings:    &[Ssf2Costume],
 ) -> anyhow::Result<PaletteResult> {
     let all_pngs: Vec<_> = fs::read_dir(sprites_dir)?
         .filter_map(|e| e.ok()).map(|e| e.path())
@@ -375,13 +409,25 @@ fn build_from_sprites(
         "pluginMetadata": { "com.fraymakers.FraymakersMetadata": { "isBase": true } }
     })];
 
+    // costumes stated as settings over the whole art: what each makes of every slot, and, in a
+    // project kept for the game, the settings themselves
+    for (idx, c) in settings.iter().enumerate() {
+        let colors: Vec<Value> = palette.iter().enumerate().map(|(i, rgb)| json!({
+            "paletteColorId": det_uuid(&format!("{}::palette_color_{}", char_id, i)),
+            "targetColor": format!("0xFF{:06X}", adjusted(u32::from_be_bytes([0, rgb[0], rgb[1], rgb[2]]), &c.adjust)) })).collect();
+        let mut meta = json!({ "com.fraymakers.FraymakersMetadata": { "isBase": false } });
+        // (a Fraymakers project's are worked into its palette once its art is laid out: `write_previews`)
+        meta[crate::image_map::META] = json!({ "adjust": c.adjust });
+        maps.push(json!({ "$id": det_uuid(&format!("{}::palette_map_alt{}", char_id, idx)), "colors": colors, "name": c.name, "pluginMetadata": meta }));
+    }
+
     for (idx, (name, hue)) in [
         ("Alt 1 (Red)",    180.0f32),
         ("Alt 2 (Green)",  120.0),
         ("Alt 3 (Blue)",    60.0),
         ("Alt 4 (Yellow)", -60.0),
         ("Alt 5 (White)",    0.0),
-    ].iter().enumerate().filter(|_| !kept) {
+    ].iter().enumerate().filter(|_| !kept && settings.is_empty()) {
         let map_id = det_uuid(&format!("{}::palette_map_alt{}", char_id, idx));
         let colors = if *name == "Alt 5 (White)" {
             palette.iter().enumerate().map(|(i, rgb)| {
@@ -412,6 +458,7 @@ fn build_output(
     let collection_guid    = det_uuid(&format!("{}::palettes_guid",       char_id));
     let preview_meta_guid  = det_uuid(&format!("{}::palette_preview_meta", char_id));
     let palettes_meta_guid = det_uuid(&format!("{}::palettes_file_meta",   char_id));
+    if let Ok(mut s) = PORTRAIT_SLOTS.lock() { if let Some(m) = s.as_mut() { m.1.insert(collection_guid.clone(), char_name.to_string()); } }
 
     let palettes_json = serde_json::to_string_pretty(&json!({
         "colors": color_slots,
@@ -466,13 +513,17 @@ pub fn generate_palettes_and_remap(
         .and_then(|json_path| load_ssf2_costumes(json_path, filed_under))
     {
         log::info!("palette_gen: using real SSF2 costume data ({} costumes) for {}", costumes.len(), char_name);
+        if costumes.iter().any(|c| !c.adjust.is_empty()) {
+            // (its pictures keep every colour they have: the slots are a sample of them)
+            return build_from_sprites(char_id, char_name, sprites_dir, &costumes);
+        }
         build_from_ssf2(char_id, char_name, &costumes)?
     } else {
         if costumes_json.is_some() {
             log::warn!("palette_gen: '{}' not found in costumes json, falling back to k-means", filed_under);
         }
         log::info!("palette_gen: using k-means sprite sampling for {}", char_name);
-        build_from_sprites(char_id, char_name, sprites_dir)?
+        build_from_sprites(char_id, char_name, sprites_dir, &[])?
     };
 
     // Snap every baked skew_* bitmap to the costume color array. The skew bake's bicubic
@@ -541,9 +592,61 @@ pub fn write_previews(project: &Path) {
     let json = |p: &Path| fs::read_to_string(p).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok());
     let by_guid: HashMap<String, PathBuf> = all.iter().filter(|p| ends(p, ".png.meta"))
         .filter_map(|m| Some((json(m)?["guid"].as_str()?.to_string(), m.with_extension("")))).collect();
-    let entities: Vec<Value> = all.iter().filter(|p| ends(p, ".entity")).filter_map(|p| json(p)).collect();
+    let mut entities: Vec<(&PathBuf, Value)> = all.iter().filter(|p| ends(p, ".entity")).filter_map(|p| Some((p, json(p)?))).collect();
     for file in all.iter().filter(|p| ends(p, ".palettes")) {
-        let Some(pal) = json(file) else { continue };
+        let Some(mut pal) = json(file) else { continue };
+        // costumes stated as settings over the whole art, in a project that has only lists of
+        // colours: the fighter's pictures are brought to as many colours as a costume can swap, and
+        // each costume swaps every one of them. what it fires wears none of it in the source
+        let set = |m: &Value| -> Option<BTreeMap<String, f64>> { serde_json::from_value(m["pluginMetadata"][crate::image_map::META]["adjust"].clone()).ok() };
+        if !PORTRAIT_SLOTS.lock().is_ok_and(|s| s.is_some()) && pal["maps"].as_array().is_some_and(|m| m.iter().any(|m| set(m).is_some())) {
+            use rayon::prelude::*;
+            let collection = pal["guid"].clone();
+            let mut pictures: BTreeSet<&PathBuf> = BTreeSet::new();
+            for (path, e) in entities.iter_mut().filter(|(_, e)| !collection.is_null() && e["paletteMap"]["paletteCollection"] == collection) {
+                if e["pluginMetadata"]["com.fraymakers.FraymakersMetadata"]["objectType"] == "PROJECTILE" {
+                    e["paletteMap"] = json!({});
+                    if let Err(x) = fs::write(&**path, serde_json::to_string(e).unwrap_or_default()) { log::warn!("{}: {x}", path.display()); }
+                    continue
+                }
+                pictures.extend(e["symbols"].as_array().into_iter().flatten().filter_map(|s| by_guid.get(s["imageAsset"].as_str()?)));
+            }
+            let read: Vec<(&PathBuf, image::RgbaImage)> = pictures.into_par_iter().filter_map(|p| Some((p, image::open(p).ok()?.to_rgba8()))).collect();
+            let mut used: BTreeMap<[u8; 3], u64> = BTreeMap::new();
+            for (_, img) in &read { for p in img.pixels().filter(|p| p[3] > 0) { *used.entry([p[0], p[1], p[2]]).or_default() += 1; } }
+            // (a colour counts by the root of how much of it there is, so a rare one still has its say)
+            let seen: Vec<([u8; 3], f64)> = used.iter().map(|(c, n)| (*c, (*n as f64).sqrt())).collect();
+            let mut picked: Vec<[u8; 3]> = seen.iter().max_by(|a, b| a.1.total_cmp(&b.1)).map(|c| c.0).into_iter().collect();
+            let mut far: Vec<u32> = vec![u32::MAX; seen.len()];
+            while picked.len() < SWAPPED.min(seen.len()) {
+                let last = picked[picked.len() - 1];
+                for (d, (c, _)) in far.iter_mut().zip(&seen) { *d = (*d).min(dist_sq(c, &last)); }
+                let Some(i) = (0..seen.len()).max_by(|a, b| (far[*a] as f64 * seen[*a].1).total_cmp(&(far[*b] as f64 * seen[*b].1))).filter(|i| far[*i] > 0) else { break };
+                picked.push(seen[i].0);
+            }
+            for _ in 0..if seen.len() > picked.len() { 8 } else { 0 } {
+                let at: Vec<usize> = seen.par_iter().map(|(c, _)| nearest(c, &picked)).collect();
+                let mut sums = vec![([0f64; 3], 0f64); picked.len()];
+                for ((c, w), i) in seen.iter().zip(at) { for (s, v) in sums[i].0.iter_mut().zip(c) { *s += *v as f64 * w; } sums[i].1 += w; }
+                for (c, (s, w)) in picked.iter_mut().zip(sums) { if w > 0.0 { *c = s.map(|v| (v / w).round() as u8); } }
+            }
+            picked.sort_by_key(|c| (c[0] as u32 * 299 + c[1] as u32 * 587 + c[2] as u32 * 114, *c));
+            picked.dedup();
+            let to: HashMap<[u8; 3], [u8; 3]> = seen.par_iter().map(|(c, _)| (*c, picked[nearest(c, &picked)])).collect();
+            read.into_par_iter().for_each(|(path, mut img)| {
+                for p in img.pixels_mut().filter(|p| p[3] > 0) { let c = to[&[p[0], p[1], p[2]]]; p.0[..3].copy_from_slice(&c); }
+                if let Err(e) = img.save(path) { log::warn!("{}: {e}", path.display()); }
+            });
+            let ids: Vec<String> = (0..picked.len()).map(|i| det_uuid(&format!("{}::swapped_{i}", collection.as_str().unwrap_or("")))).collect();
+            let hex = |c: &[u8; 3]| u32::from_be_bytes([0, c[0], c[1], c[2]]);
+            pal["colors"] = picked.iter().zip(&ids).enumerate().map(|(i, (c, id))| json!({ "$id": id, "color": format!("0xFF{:06X}", hex(c)), "name": format!("color_{i:02}"), "pluginMetadata": {} })).collect();
+            for m in pal["maps"].as_array_mut().into_iter().flatten() {
+                let by = set(m).unwrap_or_default();
+                m["colors"] = picked.iter().zip(&ids).map(|(c, id)| json!({ "paletteColorId": id, "targetColor": format!("0xFF{:06X}", adjusted(hex(c), &by)) })).collect();
+                if let Some(p) = m["pluginMetadata"].as_object_mut() { p.remove(crate::image_map::META); }
+            }
+            if let Err(e) = fs::write(file, serde_json::to_string_pretty(&pal).unwrap_or_default()) { log::warn!("{}: {e}", file.display()); }
+        }
         let (Some(collection), Some(out)) = (pal["guid"].as_str(), pal["imageAsset"].as_str().and_then(|g| by_guid.get(g))) else { continue };
         let slot: HashMap<[u8; 3], usize> = pal["colors"].as_array().into_iter().flatten().enumerate().filter_map(|(i, c)| {
             let v = u32::from_str_radix(c["color"].as_str()?.trim_start_matches("0x").trim_start_matches("0X"), 16).ok()?;
@@ -551,7 +654,7 @@ pub fn write_previews(project: &Path) {
         }).collect();
         // which palette colours each picture shows and on how many pixels, by the entity placing it
         let mut seen: Vec<(usize, PathBuf, BTreeSet<usize>, u64)> = Vec::new();
-        for (wearer, entity) in entities.iter().filter(|e| e["paletteMap"]["paletteCollection"] == collection).enumerate() {
+        for (wearer, entity) in entities.iter().map(|e| &e.1).filter(|e| e["paletteMap"]["paletteCollection"] == collection).enumerate() {
             let placed: BTreeSet<&PathBuf> = entity["symbols"].as_array().into_iter().flatten()
                 .filter_map(|s| by_guid.get(s["imageAsset"].as_str()?)).filter(|p| *p != out).collect();
             for path in placed {
@@ -783,10 +886,61 @@ fn bleed_edges(img: &mut image::RgbaImage) {
 mod tests {
     use super::*;
 
+    /// whether a project keeps its colours is one setting for the whole program: one test at a time
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     /// a fighter the game's costume table has nothing for: a conversion makes up costumes to pick
     /// between; a project that keeps its colours for the game keeps the one the art is drawn in
     #[test]
+    fn a_costume_of_settings_swaps_every_colour_of_the_fighter_and_none_of_what_it_fires() {
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("peptide-swapped-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("library")).unwrap();
+        let picture = |name: &str| {
+            image::RgbaImage::from_fn(40, 40, |x, y| image::Rgba([(x * 6) as u8, (y * 6) as u8, 90, if x == 0 { 0 } else { 255 }])).save(dir.join(format!("library/{name}.png"))).unwrap();
+            fs::write(dir.join(format!("library/{name}.png.meta")), json!({ "guid": name }).to_string()).unwrap();
+        };
+        for n in ["body", "shot", "sheet"] { picture(n); }
+        for (n, kind) in [("body", "CHARACTER"), ("shot", "PROJECTILE")] {
+            fs::write(dir.join(format!("library/{n}.entity")), json!({ "paletteMap": { "paletteCollection": "pal", "paletteMap": "base" }, "symbols": [{ "imageAsset": n }],
+                "pluginMetadata": { "com.fraymakers.FraymakersMetadata": { "objectType": kind } } }).to_string()).unwrap();
+        }
+        let map = |id: &str, adjust: Option<Value>| { let mut m = json!({ "$id": id, "name": id, "colors": [], "pluginMetadata": {} }); if let Some(a) = adjust { m["pluginMetadata"][crate::image_map::META] = json!({ "adjust": a }); } m };
+        fs::write(dir.join("library/a.palettes"), json!({ "guid": "pal", "imageAsset": "sheet", "colors": [], "maps": [map("base", None), map("grey", Some(json!({ "saturation": -100.0 })))] }).to_string()).unwrap();
+        write_previews(&dir);
+        let pal: Value = serde_json::from_str(&fs::read_to_string(dir.join("library/a.palettes")).unwrap()).unwrap();
+        let slots: Vec<String> = pal["colors"].as_array().unwrap().iter().map(|c| c["color"].as_str().unwrap()[4..].to_string()).collect();
+        assert!(slots.len() > 100 && slots.len() <= SWAPPED, "{}", slots.len());
+        let shown = |n: &str| image::open(dir.join(format!("library/{n}.png"))).unwrap().to_rgba8();
+        for p in shown("body").pixels().filter(|p| p[3] > 0) { assert!(slots.contains(&format!("{:02X}{:02X}{:02X}", p[0], p[1], p[2]))); }
+        assert_eq!(shown("shot").get_pixel(7, 9).0, [42, 54, 90, 255]);
+        assert!(fs::read_to_string(dir.join("library/shot.entity")).unwrap().contains(r#""paletteMap":{}"#));
+        for (m, grey) in pal["maps"].as_array().unwrap().iter().zip([false, true]) {
+            assert!(m["pluginMetadata"].as_object().unwrap().is_empty());
+            for (c, s) in m["colors"].as_array().unwrap().iter().zip(&slots) {
+                let t = &c["targetColor"].as_str().unwrap()[4..];
+                assert!(if grey { t[..2] == t[2..4] && t[2..4] == t[4..] } else { t == s }, "{t} {s}");
+            }
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn colour_settings_move_a_colour_the_way_flash_does() {
+        let on = |rgb: u32, s: &[(&str, f64)]| format!("{:06X}", adjusted(rgb, &s.iter().map(|(k, v)| (k.to_string(), *v)).collect()));
+        assert_eq!(on(0x3C82F6, &[]), "3C82F6");
+        assert_eq!(on(0x3C82F6, &[("saturation", -100.0)]), "767676");
+        assert_eq!(on(0x3C82F6, &[("brightness", 20.0)]), "5096FF");
+        assert_eq!(on(0x3C82F6, &[("contrast", -100.0)]), "404040");
+        assert_eq!(on(0x102030, &[("redMultiplier", 2.0), ("greenOffset", -40.0), ("blueOffset", 300.0)]), "2000FF");
+        // (grey has no hue to turn)
+        assert_eq!(on(0x808080, &[("hue", 137.0)]), "808080");
+    }
+
+    #[test]
     fn with_no_costumes_of_its_own_a_kept_palette_is_the_art_as_drawn_and_nothing_made_up() {
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
         let dir = std::env::temp_dir().join(format!("peptide-palette-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();

@@ -188,10 +188,11 @@
     if(f.url&&ED.snd&&ED.snd[f.path]==="asked"){ ED.snd[f.path]=new Audio(f.play||f.url); if(SH.playWant===f.path){ SH.playWant=null; ED.snd[f.path].play(); } (ED.sndInfo=ED.sndInfo||{})[f.path]=f.sound||{ seconds:0, peaks:[] }; if(!TRAIL.view) trailLanes(); return; }
     if(f.url){ fileOpen(f); return; }
     if(f.text==null) return;
-    if(ED.statAsked&&ED.statAsked[f.path]===true){ ED.statAsked[f.path]=1; if(TRAIL.docs[f.path]===undefined) TRAIL.docs[f.path]=f.text; trailStage(); if(!ED.sel||ED.sel.kind==="layer"||ED.sel.kind==="trail") trailVars(); if(TRAIL.codeOn&&TRAIL.code==="file:"+f.path) trailCodeFill(); return; }
-    if(/\.palettes$/i.test(f.path)){ TRAIL.docs[f.path]=f.text; const asked=PAL.asked===f.path; PAL.asked=null; if(PAL.pending){ const q=PAL.pending; PAL.pending=null; palPreview(q.guid, q.url); return; } if(asked){ palDraw(); return; } palOpen(f.path); return; }
-    const mine=Object.keys((d.run||{}).paths||{}).find(id=>d.run.paths[id]===f.path);
-    TRAIL.docs[f.path]=f.text; TRAIL.code=mine?"obj:"+mine:"file:"+f.path; if(!TRAIL.codeOn) trailToggleCode(); else trailCodeFill();
+    trailCodeFlush(); const mine=Object.keys((d.run||{}).paths||{}).find(id=>d.run.paths[id]===f.path);
+    if(TRAIL.edits["file:"+f.path]===undefined||TRAIL.docs[f.path]===undefined) TRAIL.docs[f.path]=f.text; if(!editsHeld()[f.path]){ TRAIL.stamps[f.path]=f.stamp; if(mine) d.run.objects[mine]=f.text; }      // (an edit keeps the text and the stamp it was made over)
+    if(ED.statAsked&&ED.statAsked[f.path]===true){ ED.statAsked[f.path]=1; trailStage(); if(!ED.sel||ED.sel.kind==="layer"||ED.sel.kind==="trail") trailVars(); if(TRAIL.codeOn&&TRAIL.code==="file:"+f.path) trailCodeFill(); return; }
+    if(/\.palettes$/i.test(f.path)){ const asked=PAL.asked===f.path; PAL.asked=null; if(PAL.pending){ const q=PAL.pending; PAL.pending=null; palPreview(q.guid, q.url); return; } if(asked){ palDraw(); return; } palOpen(f.path); return; }
+    TRAIL.code=mine?"obj:"+mine:"file:"+f.path; if(!TRAIL.codeOn) trailToggleCode(); else trailCodeFill();
     ED.sel={ kind:"file", file:{ path:f.path } }; trailVars();
     if(TRAIL.goLine&&TRAIL.goLine.path===f.path){ const n=TRAIL.goLine.line; TRAIL.goLine=null; hxGoLine(n); }
   };
@@ -249,12 +250,13 @@
     if(v.op==="status"){ GH.st=v; GH.busy=""; GH.code=null; }
     else if(v.op==="code") GH.code=v;
     else if(v.op==="repos"){ GH.repos=v.repos||[]; GH.busy=""; }
-    else if(v.op==="sync"){ GH.sync[v.project]=v; const c=v.state==="synced"&&v.commit;
+    else if(v.op==="sync"){ GH.sync[v.project]=v; const c=v.state!=="syncing"&&v.commit;      // (one that stopped part way still says what it brought)
       if(c&&c.sha&&GH.st&&GH.st.projects){ const k=v.project.replace(/[\\/][^\\/]*$/, ""); if(GH.st.projects[k]) GH.st.projects[k].synced=c.sha; }
       if(v.state==="synced"){ GH.inc[v.project]=null; if(PSET.path) ghAsk("status"); }
       if(c&&c.got){ toast("Got "+c.got+(c.got===1?" change":" changes")+" from GitHub", "ok"); if(TRAIL.data&&TRAIL.data.path===v.project) trailReload(); }
       // (what both changed: the choices are shown once, then wait in Project Settings)
       if(c&&c.waiting&&PSET.path!==v.project&&GH.asked[v.project]!=="wait"){ GH.asked[v.project]="wait"; psetOpen(v.project); } else if(c&&!c.waiting&&GH.asked[v.project]==="wait") GH.asked[v.project]="";
+      if(c&&c.big&&c.big.length) trailStatus("Too big for GitHub: "+c.big.map(p=>p.split("/").pop()).join(", "));
       if(v.state==="error") trailStatus("GitHub: "+v.message); }
     else if(v.op==="incoming"){ GH.inc[v.project]=v; ghIncoming(v); }
     else if(v.op==="fetching"){ GH.fetch=v; ghFetchDraw(); return; }
@@ -278,7 +280,9 @@
   // ── SOMEONE ELSE'S CHANGES. asked for when the window is come back to; said once for each new lot, with the button
   // that gets them (work not saved yet is saved first, by whoever is here)
   function ghIncoming(v){
-    const n=v.versions||0, mark=v.project+":"+n; if(!n||GH.asked[v.project]===mark||GH.asked[v.project]==="wait"||!TRAIL.data||TRAIL.data.path!==v.project) return; GH.asked[v.project]=mark;
+    const n=v.versions||0, mark=v.project+":"+n; if(!n||GH.asked[v.project]===mark||GH.asked[v.project]==="wait"||!TRAIL.data||TRAIL.data.path!==v.project) return;
+    if($("ask")){ ghLooked=0; return; }      // (a question already up is answered first: this is asked for again when the window is next come back to)
+    GH.asked[v.project]=mark;
     const who=(v.who||[]).join(", "), dirty=Object.keys(TRAIL.edits).length+Object.keys(ED.ops).length+Object.keys(ED.shapes).length+Object.keys(ED.tops||{}).length;
     const title=(who||"Someone")+" made "+n+(n===1?" change":" changes");
     if(dirty) appAsk(title, "Save your work, then sync to get them.", [{ label:"OK", primary:true }]);
@@ -335,12 +339,13 @@
         +"<span class='l-label'>Visibility</span>"+ghScopes(priv, "Private", "Public", "PSET.priv=true;psetDraw()", "PSET.priv=false;psetDraw()")+"</div>"
         +"<div class='pset-acts'><button class='btn-primary'"+(GH.busy==="create"?" disabled":"")+" onclick=\"ghDo('create', { name:$('pset-name').value, private:"+priv+" }, '"+ghQ(path)+"')\">"+(GH.busy==="create"?"Backing up…":"Back up to GitHub")+"</button></div>"; }
     else { const waits=p.waiting||[], inc=GH.inc[path], news=inc&&inc.versions||0;
-      const state=s&&s.state==="syncing"?"Syncing…":s&&s.state==="error"?"Not Synced":waits.length?"Needs Your Choice":news?news+(news===1?" New Change":" New Changes"):p.synced?"Up to Date":"Not Synced Yet", own=g.sync==null?st.prefs.sync!==false:g.sync;
+      const state=s&&s.state==="syncing"?"Syncing…":s&&s.state==="error"?"Not Synced":waits.length?"Needs Your Choice":news?news+(news===1?" New Change":" New Changes"):!p.synced?"Not Synced Yet":p.unsent==null?"Not Synced":p.unsent?p.unsent+(p.unsent===1?" Change":" Changes")+" Not Sent":"Up to Date", own=g.sync==null?st.prefs.sync!==false:g.sync;
       h+="<div class='look-grid'><span class='l-label'>Repository</span><button class='gh-link' title='Open on GitHub' onclick=\"ghAsk('open', null, '"+ghQ(path)+"')\">"+trailEsc(g.owner+"/"+g.repo)+"</button>"
         +"<span class='l-label'>Visibility</span>"+ghScopes(g.private, "Private", "Public", "ghVis(true, '"+ghQ(path)+"', '"+ghQ(g.repo)+"')", "ghVis(false, '"+ghQ(path)+"', '"+ghQ(g.repo)+"')")
         +"<span class='l-label'>Sync as you work</span>"+ghScopes(own, "On", "Off", "ghDo('psync', { on:true }, '"+ghQ(path)+"', ' ')", "ghDo('psync', { on:false }, '"+ghQ(path)+"', ' ')")
         +"<span class='l-label'>State</span><div class='gh-row'><span class='gh-state"+(s&&s.state==="error"?" bad":"")+"' title=\""+ghEsc(s&&s.state==="error"?s.message:p.synced?String(p.synced).slice(0, 7):"")+"\">"+state+"</span>"
         +"<button class='btn-sm'"+(s&&s.state==="syncing"?" disabled":"")+" onclick=\"ghAsk('sync', null, '"+ghQ(path)+"')\">"+GH_SYNC+"Sync Now</button></div></div>"
+        +(p.big&&p.big.length?"<div class='gh-wait'>Too big for GitHub: "+trailEsc(p.big.map(f=>f.split("/").pop()).join(", "))+"</div>":"")
         +psetWaitHtml(path, waits)+(p.git?"<div class='gh-wait'>This folder is also used with Git. Sync it here or with Git, not both.</div>":"")
         +psetHistHtml(path)
         +"<div class='pset-acts'><button class='btn-ghost' onclick=\"psetUnlink()\">Stop Backing Up</button></div>"; }
@@ -449,14 +454,28 @@
   function palNow(p){               // a palette file as it is now: with the colours changed here, if any
     const text=TRAIL.edits["file:"+p.path]; if(text===undefined) return p; const c=PAL.cache[p.path]; if(c&&c.text===text) return c.data;
     let v=null; try{ v=JSON.parse(text); }catch(x){ return p; }
-    const data={ path:p.path, guid:p.guid, id:p.id, image:v.imageAsset||null, colors:(v.colors||[]).map(q=>[q.$id, q.color, q.name]), maps:(v.maps||[]).map(m=>({ id:m.$id, name:m.name, colors:(m.colors||[]).map(q=>[q.paletteColorId, q.targetColor]) })) };
+    const data={ path:p.path, guid:p.guid, id:p.id, image:v.imageAsset||null, colors:(v.colors||[]).map(q=>[q.$id, q.color, q.name]), maps:(v.maps||[]).map(m=>({ id:m.$id, name:m.name, adjust:((m.pluginMetadata||{})[ED_META]||{}).adjust||null, colors:(m.colors||[]).map(q=>[q.paletteColorId, q.targetColor]) })) };
     PAL.cache[p.path]={ text:text, data:data }; return data;
   }
   function palSwap(stem){           // what each stored colour becomes for the costume that entity wears: rgb -> rgb, or null for none
     const d=TRAIL.data, e=edEntityPalette(stem), p=e.collection&&(d.palettes||[]).find(x=>x.guid===e.collection); if(!p) return null;
-    const showing=PAL.wear&&PAL.path===p.path&&!dkState().hidden.palette, now=palNow(p), m=now.maps.find(x=>x.id===(showing?PAL.wear:e.map)); if(!m) return null;
+    const showing=PAL.wear&&PAL.path===p.path&&!dkState().hidden.palette, now=palNow(p), m=now.maps.find(x=>x.id===(showing?PAL.wear:e.map)); if(!m) return null; if(m.adjust&&edCan("costumeSettings")) return palAdjust(m.adjust);
     const base={}, hex=t=>parseInt(String(t).slice(-6), 16); now.colors.forEach(c=>{ base[c[0]]=hex(c[1]); }); const swap=new Map();
     m.colors.forEach(c=>{ const from=base[c[0]], to=hex(c[1]); if(from!==undefined&&from!==to) swap.set(from, to); }); return swap.size?swap:null;
+  }
+  // a costume stated as colour settings over the whole art (`palette_gen::adjusted`, the same sums): read like a swap, any colour asked of it
+  const PAL_SET=[["hue", "Hue", -180, 180, 1, 0], ["saturation", "Saturation", -100, 100, 1, 0], ["brightness", "Brightness", -100, 100, 1, 0], ["contrast", "Contrast", -100, 100, 1, 0],
+    ["redMultiplier", "Red Multiplier", 0, 3, 0.05, 1], ["greenMultiplier", "Green Multiplier", 0, 3, 0.05, 1], ["blueMultiplier", "Blue Multiplier", 0, 3, 0.05, 1],
+    ["redOffset", "Red Offset", -255, 255, 1, 0], ["greenOffset", "Green Offset", -255, 255, 1, 0], ["blueOffset", "Blue Offset", -255, 255, 1, 0]];
+  const PAL_STEEPER=[0,.01,.02,.04,.05,.06,.07,.08,.1,.11,.12,.14,.15,.16,.17,.18,.2,.21,.22,.24,.25,.27,.28,.3,.32,.34,.36,.38,.4,.42,.44,.46,.48,.5,.53,.56,.59,.62,.65,.68,.71,.74,.77,.8,.83,.86,.89,.92,.95,.98,1,1.06,1.12,1.18,1.24,1.3,1.36,1.42,1.48,1.54,1.6,1.66,1.72,1.78,1.84,1.9,1.96,2,2.12,2.25,2.37,2.5,2.62,2.75,2.87,3,3.2,3.4,3.6,3.8,4,4.3,4.7,4.9,5,5.5,6,6.5,6.8,7,7.3,7.5,7.8,8,8.4,8.7,9,9.4,9.6,9.8,10];
+  function palSettings(now){ return edCan("costumeSettings")&&now.maps.some(m=>m.adjust); }
+  function palAdjust(a){
+    const g=(k, d)=>typeof a[k]==="number"?a[k]:d, bright=g("brightness", 0), con=Math.max(-100, Math.min(100, g("contrast", 0))), slope=con>0?1+PAL_STEEPER[Math.trunc(con)]:1+con/100, s=g("saturation", 0), sat=s>0?1+3*s/100:1+s/100,
+      hue=g("hue", 0)*Math.PI/180, cos=Math.cos(hue), sin=Math.sin(hue), mul=["red", "green", "blue"].map(n=>g(n+"Multiplier", 1)), off=["red", "green", "blue"].map(n=>g(n+"Offset", 0)), kept=new Map(), cut=v=>Math.round(Math.max(0, Math.min(255, v)));
+    return { size:1, get:rgb=>{ let out=kept.get(rgb); if(out!==undefined) return out;
+      let c=[rgb>>16, (rgb>>8)&255, rgb&255].map(v=>(v+bright)*slope+63.5*(1-slope)); const grey=(1-sat)*(0.3086*c[0]+0.6094*c[1]+0.082*c[2]); c=c.map(v=>v*sat+grey);
+      const l=0.213*c[0]+0.715*c[1]+0.072*c[2], t=[-0.213*c[0]-0.715*c[1]+0.928*c[2], 0.143*c[0]+0.14*c[1]-0.283*c[2], -0.787*c[0]+0.715*c[1]+0.072*c[2]];
+      const v=c.map((x, i)=>cut(cut(l+(x-l)*cos+t[i]*sin)*mul[i]+off[i])); out=(v[0]<<16)|(v[1]<<8)|v[2]; kept.set(rgb, out); return out; } };
   }
   function palTint(guid){
     STAGE_PICS++;      // (a picture loaded or recoloured: a kept backdrop is drawn again)
@@ -475,24 +494,28 @@
   function palRetint(){ if(!TRAIL.data||!TRAIL.raw) return; Object.keys(TRAIL.raw).forEach(palTint); TRAIL.tints=null; trailStage(); if(TRAIL.tiles) trailDraw(); palPaint(); }
   function palOpen(path, mapId, edit){    // the Palette panel on that file, with one costume open (the one named, else the first)
     const d=TRAIL.data, p=d&&(d.palettes||[]).find(x=>x.path===path); if(!p) return; PAL.path=path; if(edit!==undefined) PAL.edit=!!edit; { const maps=palNow(p).maps; PAL.wear=mapId||(PAL.wear&&maps.some(m=>m.id===PAL.wear)?PAL.wear:(maps[0]||{}).id)||null; }
-    if(TRAIL.docs[path]===undefined&&!PAL.asked){ PAL.asked=path; ipcSend("@@trail:file:"+JSON.stringify({ project:d.path, path:path })); }
     if(dkState().hidden.palette) dkOpen("palette"); else { palDraw(); palRetint(); }
   }
   function palOpenFor(stem){ const e=edEntityPalette(stem), p=(TRAIL.data.palettes||[]).find(x=>x.guid===e.collection); if(p) palOpen(p.path, e.map, true); }
   function palDraw(){
     const d=TRAIL.data, box=$("pal-box"); if(!box) return; const pals=(d&&d.palettes)||[], p=pals.find(x=>x.path===PAL.path)||pals[0]; if(!p){ box.innerHTML=""; return; } PAL.path=p.path;
+    if(TRAIL.docs[p.path]===undefined&&!PAL.asked){ PAL.asked=p.path; ipcSend("@@trail:file:"+JSON.stringify({ project:d.path, path:p.path })); }      // (its text, which every change here is written in)
     const now=palNow(p), esc=t=>trailEsc(t).replace(/"/g, "&quot;"), names={}; now.colors.forEach(c=>{ names[c[0]]=c[2]||""; }); if(!now.maps.some(m=>m.id===PAL.wear)) PAL.wear=(now.maps[0]||{}).id||null;
     const sw=t=>"#"+String(t||"0xFF000000").slice(-6).toLowerCase(), base={}; now.colors.forEach(c=>{ base[c[0]]=c[1]; }); const m=now.maps.find(x=>x.id===PAL.wear);
     const files=pals.length>1?"<select class='tv-select' onchange='palOpen(this.value)'>"+pals.map(q=>"<option value=\""+esc(q.path)+"\""+(q.path===p.path?" selected":"")+">"+trailEsc(q.id||q.path.split("/").pop())+"</option>").join("")+"</select>":"";
+    const plain=q=>palSettings(now)&&!q.adjust;      // (where costumes are settings, the one with none wears the art as it is: nothing in it to change)
     let h="";
-    if(!PAL.edit||!m){               // the costumes to pick from: the one picked is the one the stage wears
+    if(!PAL.edit||!m||plain(m)){               // the costumes to pick from: the one picked is the one the stage wears
       if(files) h+="<div class='pal-top'>"+files+"</div>";
       now.maps.forEach((q, i)=>{ const seen={}, strip=q.colors.map(c=>sw(c[1])).filter(c=>seen[c]?false:(seen[c]=true)).slice(0, 24).map(c=>"<i style='background:"+c+"'></i>").join("");
         h+="<div class='pal-row"+(q.id===PAL.wear?" on":"")+"' data-map=\""+esc(q.id)+"\" onclick='palWear(this.dataset.map)' ondblclick='palEdit(this.dataset.map)'><span class='nm'>"+trailEsc(q.name||"costume "+(i+1))+"</span><span class='sw'>"+strip+"</span>"
-          +"<button class='tv-ic' title='Edit' onclick='event.stopPropagation();palEdit(this.parentNode.dataset.map)'>"+PAL_ICONS.edit+"</button>"
+          +(plain(q)?"":"<button class='tv-ic' title='Edit' onclick='event.stopPropagation();palEdit(this.parentNode.dataset.map)'>"+PAL_ICONS.edit+"</button>")
           +"<button class='tv-ic' title='Duplicate' onclick='event.stopPropagation();palMapAdd(this.parentNode.dataset.map)'>"+PAL_ICONS.copy+"</button>"
           +(palMapKept(now, q.id)?"":"<button class='tv-ic' title='Delete' onclick='event.stopPropagation();palMapDelete(this.parentNode.dataset.map)'>"+PAL_ICONS.del+"</button>")+"</div>"; });
       h+="<div class='pal-top'><button class='tv-ic' title='New costume' onclick='palMapAdd(null)'>"+PAL_ICONS.add+"</button></div>";
+    } else if(m.adjust&&edCan("costumeSettings")){      // one costume open that is settings over the whole art: its name and each setting
+      h+="<div class='pal-top'><button class='tv-ic' title='Back to Costumes' onclick='palEdit(null)'>"+PAL_ICONS.back+"</button><input value=\""+esc(m.name||"")+"\" title='Costume Name' readonly></div><table class='pal-set'>"
+        +PAL_SET.map(q=>{ const v=typeof m.adjust[q[0]]==="number"?m.adjust[q[0]]:q[5]; return "<tr><td>"+q[1]+"</td>"+["range", "number"].map(t=>"<td><input type='"+t+"' data-key='"+q[0]+"' title='"+q[1]+"' min='"+q[2]+"' max='"+q[3]+"' step='"+(t==="range"?q[4]:"any")+"' value='"+v+"' oninput='palSetting(this)'></td>").join("")+"</tr>"; }).join("")+"</table>";
     } else {                         // one costume open: its name, and every colour as the stored colour beside what it becomes
       h+="<div class='pal-top'><button class='tv-ic' title='Back to Costumes' onclick='palEdit(null)'>"+PAL_ICONS.back+"</button><input value=\""+esc(m.name||"")+"\" title='Costume Name' data-id=\""+esc(m.id)+"\" onchange='palName(this.dataset.id, this.value)'>"
         +"<button class='tv-ic"+(PAL.sorted!==false?" set":"")+"' title='"+(PAL.sorted!==false?"Sorted by Color":"File Order")+"' onclick='PAL.sorted=PAL.sorted===false;palDraw()'>"+PAL_ICONS.sort+"</button></div>";
@@ -527,9 +550,9 @@
     const view=$("pal-view"), cv=$("pal-cv"); if(!view||!cv||dkState().hidden.palette) return; const d=TRAIL.data, p=d&&(d.palettes||[]).find(x=>x.path===PAL.path), now=p&&palNow(p), pre=now&&palPre(p, now);
     const show=pre&&PAL.edit; view.style.display=show?"":"none"; if(!show){ PAL.at=null; return; }
     const m=now.maps.find(x=>x.id===PAL.wear), to=new Int32Array(now.colors.length).fill(-1), ix={}; now.colors.forEach((c, i)=>{ ix[c[0]]=i; });
-    if(m) m.colors.forEach(c=>{ const i=ix[c[0]]; if(i!==undefined) to[i]=parseInt(String(c[1]).slice(-6), 16); });
+    if(m) m.colors.forEach(c=>{ const i=ix[c[0]]; if(i!==undefined) to[i]=parseInt(String(c[1]).slice(-6), 16); }); const all=m&&m.adjust&&edCan("costumeSettings")?palAdjust(m.adjust):null;
     const hot=PAL.hot!=null&&ix[PAL.hot]!==undefined?ix[PAL.hot]:-1, b=pre.px.data, s=pre.src, id=pre.idx;
-    for(let i=0;i<id.length;i++){ const o=i*4, k=id[i], t=k>=0?to[k]:-1; if(t>=0){ b[o]=t>>16; b[o+1]=(t>>8)&255; b[o+2]=t&255; } else { b[o]=s[o]; b[o+1]=s[o+1]; b[o+2]=s[o+2]; } b[o+3]=hot>=0&&k!==hot?s[o+3]>>3:s[o+3]; }
+    for(let i=0;i<id.length;i++){ const o=i*4, k=id[i], t=all?all.get((s[o]<<16)|(s[o+1]<<8)|s[o+2]):k>=0?to[k]:-1; if(t>=0){ b[o]=t>>16; b[o+1]=(t>>8)&255; b[o+2]=t&255; } else { b[o]=s[o]; b[o+1]=s[o+1]; b[o+2]=s[o+2]; } b[o+3]=hot>=0&&k!==hot?s[o+3]>>3:s[o+3]; }
     pre.cx.putImageData(pre.px, 0, 0);
     const r=window.devicePixelRatio||1, W=view.clientWidth, H=view.clientHeight; if(!W||!H) return; if(cv.width!==Math.round(W*r)||cv.height!==Math.round(H*r)){ cv.width=Math.round(W*r); cv.height=Math.round(H*r); }
     const g=cv.getContext("2d"); g.setTransform(r, 0, 0, r, 0, 0); g.clearRect(0, 0, W, H); g.imageSmoothingEnabled=false;
@@ -560,7 +583,7 @@
   }
   function palMapAdd(from){         // a new costume: a copy of that one, or every colour as it is stored
     const id=edUid(); palChange(v=>{ const src=from&&(v.maps||[]).find(m=>m.$id===from), names=(v.maps||[]).map(m=>m.name); let name=src?(src.name||"costume")+" copy":"New costume", n=2; const stem=name; while(names.indexOf(name)>=0) name=stem+" "+(n++);
-      const meta={}; meta[PAL_FM]={ isBase:false };
+      const meta={}; meta[PAL_FM]={ isBase:false }; const set=src?((src.pluginMetadata||{})[ED_META]||{}).adjust:null; if(edCan("costumeSettings")&&(v.maps||[]).some(m=>((m.pluginMetadata||{})[ED_META]||{}).adjust)) meta[ED_META]={ adjust:Object.assign({}, set||{}) };
       const made={ $id:id, colors:src?src.colors.map(c=>({ paletteColorId:c.paletteColorId, targetColor:c.targetColor })):(v.colors||[]).map(c=>({ paletteColorId:c.$id, targetColor:c.color })), name:name, pluginMetadata:meta };
       (v.maps=v.maps||[]).splice(src?v.maps.indexOf(src)+1:v.maps.length, 0, made); PAL.wear=id; });
   }
@@ -591,11 +614,18 @@
     view.addEventListener("pointermove", e=>{
       if(down){ const dx=e.clientX-down.x, dy=e.clientY-down.y; if(down.moved||Math.abs(dx)+Math.abs(dy)>3){ down.moved=true; PAL.panX=down.px+dx; PAL.panY=down.py+dy; palPaint(); } return; }
       const id=palAt(e); if(id!==PAL.over){ PAL.over=id; palMark(); } view.style.cursor=id?"crosshair":"grab"; });
-    view.addEventListener("pointerup", e=>{ const was=down; down=null; if(was&&!was.moved){ const id=palAt(e); if(id) palPick(id, true); else if(e.shiftKey){ const hex=palUnder(e); if(hex) palColorAdd(hex); } } });
+    view.addEventListener("pointerup", e=>{ const was=down; down=null; if(was&&!was.moved){ const id=palAt(e); if(id) palPick(id, true); else if(e.shiftKey){ const hex=palUnder(e), p=((TRAIL.data||{}).palettes||[]).find(x=>x.path===PAL.path); if(hex&&p&&!palSettings(palNow(p))) palColorAdd(hex); } } });
     view.addEventListener("pointerleave", ()=>{ if(PAL.over){ PAL.over=null; palMark(); } });
     box.addEventListener("mouseover", e=>{ const el=e.target.closest&&e.target.closest(".pal-pair"), id=el?el.dataset.color:null; if(id!==PAL.hot){ PAL.hot=id; palPaint(); } });
     box.addEventListener("mouseleave", ()=>{ if(PAL.hot){ PAL.hot=null; palPaint(); } });
     if(window.ResizeObserver) new ResizeObserver(()=>palPaint()).observe(view);
+  }
+  function palSetting(el){          // a setting changed: the costume's own, and what it makes of each colour with it
+    const path=PAL.path, q=PAL_SET.find(x=>x[0]===el.dataset.key), n=parseFloat(el.value); if(!q||!isFinite(n)) return; let v; try{ v=JSON.parse(edPaletteText(path)); }catch(x){ return; }
+    const m=(v.maps||[]).find(x=>x.$id===PAL.wear), mine=m&&(m.pluginMetadata||{})[ED_META]; if(!mine||!mine.adjust) return; if(n===q[5]) delete mine.adjust[q[0]]; else mine.adjust[q[0]]=n;
+    const to=palAdjust(mine.adjust), base={}; (v.colors||[]).forEach(c=>{ base[c.$id]=c.color; }); m.colors.forEach(c=>{ if(base[c.paletteColorId]) c.targetColor="0xFF"+((1<<24)|to.get(parseInt(base[c.paletteColorId].slice(-6), 16))).toString(16).slice(1).toUpperCase(); });
+    el.closest("tr").querySelectorAll("input").forEach(x=>{ if(x!==el) x.value=n; });
+    const out=JSON.stringify(v, null, 2); if(out===(TRAIL.docs[path]||"")) delete TRAIL.edits["file:"+path]; else TRAIL.edits["file:"+path]=out; palRetint(); trailSaveShow(); peerSoon();
   }
   function palSet(el){              // a swatch changed: the color is changed in the file's own text, with JSON fallback
     const path=PAL.path, text=edPaletteText(path); if(!text) return; const at=text.indexOf('"$id": "'+el.dataset.map+'"');
@@ -928,7 +958,30 @@
     d.entries.push({ index:i, text:"", move:get("move")||"", mode:get("mode"), modeText:(d.modeTexts||{})[get("mode")]||null, front:null, back:null, frames:null, settings:[], notes:[], added:true });
     TRAIL.edits["entry:"+i]=text; return i;
   }
-  function trailAddedNow(){ const d=TRAIL.data; return d?(d.entries||[]).map((e,i)=>e.added&&TRAIL.edits["entry:"+i]?{ move:e.move, text:TRAIL.edits["entry:"+i] }:null).filter(x=>x):[]; }
+  // the edits to the trail list, over the list as it is read again: each goes to the entry with the text it was made over
+  // (`saved`: the edits the file has now), and one whose entry is not there is a trail added here
+  function entriesOver(was, saved, edits, entries){
+    const out={}, add=[];
+    was.forEach((e, i)=>{ const k="entry:"+i, own=e.added?"":e.text, base=(saved[k]!==undefined?saved[k]:own).trim(), now=edits[k]!==undefined?edits[k]:own; if(now.trim()===base) return;
+      let at=base?entries.findIndex(x=>x.text===base):-1; if(at<0&&base) at=entries.findIndex(x=>x.move===e.move);
+      if(at>=0&&out["entry:"+at]===undefined) out["entry:"+at]=now; else if(now.trim()) add.push(now); });
+    return { edits:out, add:add };
+  }
+  // ── WHAT EACH FILE WAS READ AS. the text the page holds of a file, and an edit that is the whole of one (a script, an
+  // animation's layers), go with the stamp the file had as it was read. a save says those stamps, and the app refuses to
+  // write over a file that has another by then
+  function editPath(k){ const d=TRAIL.data; return k.indexOf("file:")===0?k.slice(5):k.indexOf("entry:")===0?d.script:((d.run||{}).paths||{})[k.slice(4)]; }
+  function editsHeld(){ const out={}; Object.keys(TRAIL.edits).forEach(k=>{ out[editPath(k)]=1; }); Object.keys(ED.shapes).forEach(k=>{ out[edEntPath(k.split("|")[0])]=1; }); return out; }
+  function docsOwn(d){ return { [d.projectFile]:d.projectText, [PROJ_MANIFEST]:d.manifestText, "peptide.json":d.peptideText!=null?d.peptideText:"{}" }; }      // (the texts that come with the project)
+  // every file with no edit of its own is as the project was last read: one held here that has changed is asked for again
+  function docsFresh(){
+    const d=TRAIL.data, now=d.stamps||{}, own=docsOwn(d), held=editsHeld();
+    Object.keys(Object.assign({}, TRAIL.docs, own, now)).forEach(p=>{ if(held[p]) return;
+      if(own[p]!=null) TRAIL.docs[p]=own[p]; else if(TRAIL.docs[p]!==undefined&&TRAIL.stamps[p]!==now[p]){
+        if(now[p]!==undefined){ ED.statAsked[p]=true; if(!PEER.pane) ipcSend("@@trail:file:"+JSON.stringify({ project:d.path, path:p })); return; }
+        delete TRAIL.docs[p]; delete ED.statAsked[p]; }
+      TRAIL.stamps[p]=now[p]; });
+  }
   function trailAdd(front){
     const d=TRAIL.data, now=trailNow(); if(!d||!now||!now.name||!now.move) return; const mode=(d.modes||[])[0];      // (the first mode; the list on the right changes it)
     // (every trail names the box it draws from: the kind it was asked for on, else one nothing else on the fighter uses)
@@ -1019,20 +1072,24 @@
   function histStart(){ HIST.stack=[histNow()]; HIST.at=0; histShow(); }
   // a save keeps the history. each step is held as edits over what the files hold, so once the files hold the saved
   // edits every step is written again over them: what the save wrote, a step without it puts back as it was. `before`
-  // is what was unsaved as the save went (its edits, field changes, changed shapes and those shapes as the files had
+  // is what the save was sent with (`TRAIL.sent`: its edits, field changes, changed shapes and those shapes as the files had
   // them, and the scripts' text as read). a step this cannot say over the new files (a trail entry or a costume
   // choice) starts the history afresh, as before
   function histRebase(before){
-    if(!before||HIST.at<0||!HIST.stack.length) return false;
-    if(Object.keys(before.edits).some(k=>k.indexOf("file:")!==0||before.docs[k.slice(5)]===undefined)) return false;
+    if(HIST.at<0||!HIST.stack.length) return false;
+    if(Object.keys(before.edits).some(k=>k.indexOf("entry:")===0||before.disk[k]===undefined)) return false;
     const steps=[]; try{ HIST.stack.forEach(t=>steps.push(JSON.parse(t))); }catch(x){ return false; }
-    const json=v=>JSON.stringify(v===undefined?null:v);
-    if(steps.some(s=>json(s.tops||{})!==json(before.tops||{}))) return false;
-    if(steps.some(s=>Object.keys(s.edits||{}).some(k=>k.indexOf("file:")!==0))) return false;
-    const out=steps.map(s=>{
-      const ops=JSON.parse(JSON.stringify(s.ops||{})), shapes=JSON.parse(JSON.stringify(s.shapes||{})), edits=Object.assign({}, s.edits||{});
+    if(steps.some(s=>JSON.stringify(s.tops||{})!==JSON.stringify(before.tops))) return false;
+    if(steps.some(s=>Object.keys(s.edits||{}).some(k=>k.indexOf("entry:")===0))) return false;
+    const out=steps.map(s=>JSON.stringify(stepOver(s, before)));
+    out[HIST.at]=histNow(); HIST.stack=out; histShow(); return true;
+  }
+  // one step (or what is unsaved now) held over the files as they were, said over them as the save left them
+  function stepOver(s, before){
+      const json=v=>JSON.stringify(v===undefined?null:v);
+      const ops=JSON.parse(JSON.stringify(s.ops||{})), shapes=JSON.parse(JSON.stringify(s.shapes||{})), edits=Object.assign({}, s.edits||{}), tops=Object.assign({}, s.tops||{});
       // (a shape the save wrote: a step without it held the file's shape, with that step's own field changes on it)
-      Object.keys(before.shapes).forEach(k=>{ if(shapes[k]) return; const name=before.shapes[k].move, was=before.orig[k]; if(was===undefined) return;
+      Object.keys(before.shapes).forEach(k=>{ if(shapes[k]){ if(shapes[k].layers===before.shapes[k].layers) delete shapes[k]; return; } const name=before.shapes[k].move, was=before.orig[k]; if(was===undefined) return;
         const layers=JSON.parse(was);
         Object.keys(s.ops||{}).forEach(q=>{ const o=s.ops[q]; if(o.move!==name) return; layers.forEach(l=>{ if(o.list==="layers"&&l.id===o.id) l[o.field]=o.value;
           (l.keyframes||[]).forEach(f=>{ if(o.list==="keyframes"&&f.id===o.id) f[o.field]=o.value; if(o.list==="symbols"&&f.symbol&&f.symbol.$id===o.id) f.symbol[o.field]=o.value; }); }); });
@@ -1042,10 +1099,14 @@
         if(ops[k]){ ops[k].was=saved.value; if(json(ops[k].value)===json(saved.value)) delete ops[k]; }
         else ops[k]=Object.assign({}, saved, { value:saved.was, was:saved.value }); });
       // (a script the save wrote: a step without it held the text as read)
-      Object.keys(before.edits).forEach(k=>{ if(edits[k]===undefined) edits[k]=before.docs[k.slice(5)]; else if(edits[k]===before.edits[k]) delete edits[k]; });
-      return JSON.stringify({ edits:edits, ops:ops, shapes:shapes, tops:s.tops||{} });
-    });
-    out[HIST.at]=histNow(); HIST.stack=out; histShow(); return true;
+      Object.keys(before.edits).forEach(k=>{ if(k.indexOf("entry:")===0) return; if(edits[k]===undefined){ if(before.disk[k]!==undefined) edits[k]=before.disk[k]; } else if(edits[k]===before.edits[k]) delete edits[k]; });
+      Object.keys(before.tops).forEach(k=>{ if(tops[k]===undefined) tops[k]=before.pals[k]; else if(json(tops[k])===json(before.tops[k])) delete tops[k]; });
+      return { edits:edits, ops:ops, shapes:shapes, tops:tops };
+  }
+  // whether a step of the history was made over one of these files: undone, it would put back what they were
+  function histOver(paths){
+    if(!paths.length) return false; const on=p=>!p||paths.indexOf(p)>=0, ent=k=>on(edEntPath(k.split("|")[0]));
+    return HIST.stack.some(t=>{ const s=JSON.parse(t); return Object.keys(s.edits).some(k=>on(editPath(k)))||Object.keys(s.ops).concat(Object.keys(s.shapes), Object.keys(s.tops)).some(ent); });
   }
   function histMark(){              // (after anything is done: if it changed something, that is a step)
     if(!TRAIL.data||PEER.pane||HIST.at<0) return; if(HIST.sig!=null&&histSame()) return; const now=histNow(); histSeen(); if(now===HIST.stack[HIST.at]) return;
@@ -1074,18 +1135,22 @@
   }
   function histGo(to){
     if(PEER.pane){ if(!window.__peerQuiet) peerCall("main", to<0?"histUndo":"histRedo", []); return; }
+    if(codeTyped()){ trailCodeFlush(); histMark(); }      // (typing not run yet is a step too)
     const d=TRAIL.data, at=HIST.at+to; if(!d||at<0||at>=HIST.stack.length) return; HIST.at=at; histApply(JSON.parse(HIST.stack[at]));
   }
   // the project as one step of the history has it: the files' own values with that step's changes over them
   function histApply(snap){
-    const d=TRAIL.data, fl=flipTake($("trail-lanes"));
-    edTake(snap.ops); edShapesTake(snap.shapes||{}); ED.tops=snap.tops||{};
-    // (trails added here and not yet saved are entries past the files' own: they come and go with their text)
-    const own=d.entries.filter(e=>!e.added).length; d.entries.length=own; TRAIL.edits={};
-    Object.keys(snap.edits).forEach(k=>{ if(k.indexOf("entry:")!==0||+k.slice(6)<own) TRAIL.edits[k]=snap.edits[k]; });
-    for(let i=own;snap.edits["entry:"+i]!==undefined;i++) trailPutAdded(snap.edits["entry:"+i]);
+    const d=TRAIL.data, fl=flipTake($("trail-lanes")); TRAIL.boxWas=$("trail-code-text").value; PEER.typed=null;
+    edTake(snap.ops); edShapesTake(snap.shapes||{}); ED.tops=snap.tops||{}; editsTake(snap.edits); docsFresh();
     if(TRAIL.entry>=d.entries.length){ TRAIL.entry=Math.max(0, d.entries.length-1); }
     TRAIL.sims={}; TRAIL.js={}; trailFillPickers(); trailCodeFill(); palRetint(); palDraw(); trailDraw(); flipPlay(fl, $("trail-lanes")); histShow(); peerSoon();
+    if(!PEER.pane&&peerAny()){ peerTell(); peerCall("all", "trailCodeDrop"); }
+  }
+  // the unsaved texts are these. trails added here and not yet saved are entries past the files' own: they come and go with their text
+  function editsTake(edits){
+    const d=TRAIL.data; if(!d){ TRAIL.edits=edits; return; } const own=d.entries.filter(e=>!e.added).length; d.entries.length=own; TRAIL.edits={};
+    Object.keys(edits).forEach(k=>{ if(k.indexOf("entry:")!==0||+k.slice(6)<own) TRAIL.edits[k]=edits[k]; });
+    for(let i=own;edits["entry:"+i]!==undefined;i++) trailPutAdded(edits["entry:"+i]);
   }
   function histUndo(){ if(HIST.held){ HIST.held=0; return; } histGo(-1); } function histRedo(){ if(HIST.held){ HIST.held=0; return; } histGo(1); }
   ["hist-undo","hist-redo"].forEach(id=>{ const b=$(id); if(!b) return; let timer=0;      // (a press held on either shows the history too, and is not also a click)
@@ -1102,9 +1167,9 @@
     e.preventDefault(); histGo(redo?1:-1); }, true);
   // ── NOTHING IS LOST WITHOUT ASKING. opening another project, reading the files again or closing the app with changes
   // not yet saved asks first: save them, drop them, or stay
-  function appDirty(){ return !!TRAIL.data&&((Object.keys(TRAIL.edits||{}).length+Object.keys(ED.ops||{}).length+Object.keys(ED.shapes||{}).length+Object.keys(ED.tops||{}).length)>0||trailCodeDirty()); }
+  function appDirty(){ return !!TRAIL.data&&((Object.keys(TRAIL.edits||{}).length+Object.keys(ED.ops||{}).length+Object.keys(ED.shapes||{}).length+Object.keys(ED.tops||{}).length)>0||!!codeTyped()||!!(TRAIL.saving&&TRAIL.sent)); }      // (a save on its way is not made yet)
   function appDiscardEdits(){      // (what is on screen goes back to what the files hold, so nothing dropped is still shown)
-    if(!TRAIL.data) return; histApply({ edits:{}, ops:{}, shapes:{}, tops:{} }); ED.orig={}; recClear(TRAIL.data.path); histStart(); }
+    if(!TRAIL.data) return; TRAIL.sent=null; histApply({ edits:{}, ops:{}, shapes:{}, tops:{} }); ED.orig={}; recClear(TRAIL.data.path); histStart(); }
   // (kept by the app on disk, a file for each project: the page has no storage of its own)
   function REC_KEY(path){ return "peptide.recovery:"+path; }
   const REC={ kept:{} };
@@ -1112,39 +1177,48 @@
   // what is kept for a project is asked for as it opens; the question of whether to recover it comes with the answer
   function recAsk(path){ REC.ask=path; ipcSend("@@recovery:"+JSON.stringify({ do:"get", path:path })); }
   window.onRecovery=function(path, snap){ if(snap) REC.kept[path]=snap; else delete REC.kept[path];
-    if(!snap||REC.ask!==path||!TRAIL.data||TRAIL.data.path!==path) return; REC.ask=null;
-    appAsk("Recover Unsaved Changes?", "Unsaved edits from an earlier session were found.", [{ label:"Discard", quiet:true, act:()=>recClear(path) }, { label:"Recover", primary:true, act:()=>recRestore(path) }]); };
+    if(!snap||REC.ask!==path||!TRAIL.data||TRAIL.data.path!==path) return; REC.ask=null; REC.open=path;
+    appAsk("Recover Unsaved Changes?", "Unsaved edits from an earlier session were found.", [{ label:"Discard", quiet:true, act:()=>{ REC.open=null; recClear(path); } }, { label:"Recover", primary:true, act:()=>recRestore(path) }], ()=>{ REC.open=null; }); };
   let REC_LAST="";
   function recSave(){
-    if(!TRAIL.data||!appDirty()) return;
+    if(PEER.pane||!TRAIL.data||!appDirty()||REC.open===TRAIL.data.path) return;      // (edits still to be recovered are not written over)
     try{
-      const codeEl=$("trail-code-text"), codeKey=trailCodeDirty()?trailCodeKeyOf():null;
-      const snap={ ts:Date.now(), edits:TRAIL.edits, ops:ED.ops, tops:ED.tops, shapes:edShapesNow(), unrun:codeKey&&codeEl?{ key:codeKey, text:codeEl.value }:null };
+      const d=TRAIL.data, read={}, text0=codeTyped(); Object.keys(editsHeld()).forEach(p=>{ if(TRAIL.stamps[p]!==undefined) read[p]=TRAIL.stamps[p]; });
+      const snap={ ts:Date.now(), edits:TRAIL.edits, ops:ED.ops, tops:ED.tops, shapes:edShapesNow(), unrun:text0, read:read, entries:d.entries.map(e=>({ text:e.text, move:e.move, added:e.added })) };
       const text=JSON.stringify(Object.assign({}, snap, { ts:0 })); if(text===REC_LAST) return; REC_LAST=text;
-      ipcSend("@@recovery:"+JSON.stringify({ do:"save", path:TRAIL.data.path, snap:JSON.stringify(snap) })); REC.kept[TRAIL.data.path]=JSON.stringify(snap);
+      ipcSend("@@recovery:"+JSON.stringify({ do:"save", path:d.path, snap:JSON.stringify(snap) })); REC.kept[d.path]=JSON.stringify(snap);
     }catch(x){}
   }
   function recClear(path){ if(!path) return; const had=recHas(path)||REC_LAST; REC_LAST=""; delete REC.kept[path]; if(window.__PREFS__) delete window.__PREFS__[REC_KEY(path)];
     try{ localStorage.removeItem(REC_KEY(path)); }catch(x){}
     if(had) ipcSend("@@recovery:"+JSON.stringify({ do:"clear", path:path })); }
+  // the edits kept, put back: the animations they are of are read first, and what they were made over goes with them, so
+  // a file changed since is asked about as they are saved
   function recRestore(path){
+    const d=TRAIL.data, n=REC.want&&REC.want.path===path?REC.want.n:0; REC.want=null; if(!d||d.path!==path){ REC.open=null; return; }
     try{
-      const raw=REC.kept[path]; if(!raw||!TRAIL.data||TRAIL.data.path!==path) return;
-      const snap=JSON.parse(raw);
-      if(snap.edits) TRAIL.edits=snap.edits;
-      if(snap.ops) ED.ops=snap.ops;
-      if(snap.tops) ED.tops=snap.tops;
-      if(snap.shapes) edShapesTake(snap.shapes);
-      edReapply(TRAIL.data); trailFillPickers(); trailCodeFill();
-      if(snap.unrun&&snap.unrun.key&&TRAIL.code&&trailCodeKeyOf()===snap.unrun.key&&$("trail-code-text")){
-        $("trail-code-text").value=snap.unrun.text; trailCodeNote();
-      }
-      trailDraw(); trailSaveShow(); histMark(); toast("Recovered", "ok");
-    }catch(x){}
+      const snap=Object.assign({ edits:{}, ops:{}, tops:{}, shapes:{}, read:{}, entries:[] }, JSON.parse(REC.kept[path])), want=[], gone=[], typed=snap.unrun, frame=typed&&typed.key.indexOf("frame:")===0, drop=x=>{ if(gone.indexOf(x)<0) gone.push(x); };
+      // (whether an animation is here: one the project has that is not read yet is asked for)
+      const here=(stem, name)=>{ if(d.moves[overKey(stem, name)]) return true; const e=(d.entities||[]).find(x=>x.file===stem); if(n<3&&e&&(e.animations||[]).indexOf(name)>=0) want.push(stem+"::"+name); return false; };
+      const bare=k=>k.indexOf("::")<0?k:k.split("::").slice(1).join("::");
+      Object.keys(snap.ops).forEach(k=>{ const o=snap.ops[k], name=bare(o.move); o.move=overKey(o.entity, name); if(!here(o.entity, name)){ drop(name); delete snap.ops[k]; } });
+      Object.keys(snap.shapes).forEach(k=>{ const s=snap.shapes[k], stem=k.split("|")[0], name=bare(s.move); s.move=overKey(stem, name); if(!here(stem, name)){ drop(name); delete snap.shapes[k]; } });
+      snap.entries.forEach(e=>{ if(e.added&&e.move) here(TRAIL.home, e.move); });
+      if(frame){ const p=typed.key.slice(6).split("|")[0].split("::"); here(p.length>1?p[0]:TRAIL.home, p.slice(p.length>1?1:0).join("::")); }
+      if(want.length){ want.forEach(k=>{ if(TRAIL.also.indexOf(k)<0) TRAIL.also.push(k); }); REC.want={ path:path, n:n+1 }; trailReload(); return; }
+      if(typed&&!frame) snap.edits[typed.key]=typed.text;
+      const trails=entriesOver(snap.entries, {}, snap.edits, d.entries.filter(e=>!e.added));
+      Object.keys(snap.edits).forEach(k=>{ const p=k.indexOf("entry:")===0?null:editPath(k); if(p&&((d.stamps||{})[p]!==undefined||(d.files||[]).some(f=>f.path===p))){ trails.edits[k]=snap.edits[k]; return; } if(k.indexOf("entry:")!==0) drop(p?p.split("/").pop():k.slice(4)); });
+      Object.keys(snap.tops).forEach(k=>{ if(!edEntPath(k)){ drop(k); delete snap.tops[k]; } });
+      ED.ops=snap.ops; ED.tops=snap.tops; edReapply(d, null, snap.shapes); Object.assign(TRAIL.stamps, snap.read); edShapesTake(snap.shapes);
+      editsTake(trails.edits); trails.add.forEach(trailPutAdded); if(frame){ if(frameDoc(typed.key)) codeKeep(typed.key, typed.text); else drop("a frame script"); }
+      REC.open=null; TRAIL.sims={}; TRAIL.js={}; trailFillPickers(); trailCodeFill(); palRetint(); palDraw(); trailDraw(); trailSaveShow(); histMark(); peerSoon();
+      if(gone.length) trailFail("recovered, without what is no longer in this project: "+gone.join(", ")); else toast("Recovered", "ok");
+    }catch(x){ REC.open=null; trailFail("the unsaved edits could not be read: "+x.message); }
   }
   setInterval(recSave, 15000);
   function appAsk(title, text, buttons, onCancel){
-    const old=$("ask"); if(old) old.remove(); const box=document.createElement("div"); box.id="ask"; box.className="ask";
+    const old=$("ask"); if(old){ old.remove(); if(old.dropped) old.dropped(); } const box=document.createElement("div"); box.id="ask"; box.className="ask"; box.dropped=onCancel;      // (a question another takes the place of was not answered: it is called off)
     box.innerHTML='<div class="card"><h3></h3><p></p><div class="row"></div></div>'; box.querySelector("h3").textContent=title; box.querySelector("p").textContent=text;
     buttons.forEach(b=>{ const el=document.createElement("button"); el.className="inj-act"+(b.primary?" primary":b.quiet?" quiet":""); el.textContent=b.label; el.onclick=()=>{ box.remove(); if(b.cancel&&onCancel) onCancel(); if(b.act) b.act(); }; box.querySelector(".row").appendChild(el); });
     box.addEventListener("keydown", e=>{ if(e.key==="Escape"){ e.preventDefault(); e.stopPropagation(); box.remove(); if(onCancel) onCancel(); } }); document.body.appendChild(box); const first=box.querySelector(".primary")||box.querySelector("button"); if(first) first.focus();
@@ -1321,7 +1395,7 @@
   ["resize","blur"].forEach(ev=>window.addEventListener(ev, selShut));
   document.addEventListener("scroll", e=>{ if(SELM.el&&!SELM.el.contains(e.target)) selShut(); }, true);
   function appPrompt(title, value, ok, then, note){   // a name asked for
-    const old=$("ask"); if(old) old.remove(); const box=document.createElement("div"); box.id="ask"; box.className="ask";
+    const old=$("ask"); if(old){ old.remove(); if(old.dropped) old.dropped(); } const box=document.createElement("div"); box.id="ask"; box.className="ask";
     box.innerHTML='<div class="card"><h3></h3><input class="l-input" spellcheck="false" style="width:100%;margin:6px 0 16px;"><div class="row"><button class="inj-act quiet">Cancel</button><button class="inj-act primary"></button></div></div>';
     box.querySelector("h3").textContent=title; const input=box.querySelector("input"), btn=box.querySelectorAll("button"); input.value=value||""; btn[1].textContent=ok;
     // (a note under the field follows what is typed, e.g. the id a name becomes)
@@ -1358,7 +1432,7 @@
   function stageOpenFor(project){ STAGE.back="trail"; $("stage-back").title="Editor"; showScreen("stage"); ipcSend("@@stage:load:"+project); }
   // HOME: the project open now, then the ones opened lately (kept on this machine)
   function recentList(){ try{ return JSON.parse(prefGet("peptide.recent")||"[]").filter(x=>typeof x==="string"); }catch(x){ return []; } }
-  function recentAdd(path){ if(!path) return; try{ prefSet("peptide.recent", JSON.stringify([path].concat(recentList().filter(x=>x!==path)).slice(0, 8))); }catch(x){} }
+  function recentAdd(path){ if(!path) return; try{ prefSet("peptide.recent", JSON.stringify([path].concat(recentList().filter(x=>x!==path)).slice(0, 8))); }catch(x){} setTimeout(appMenuTell, 0); }
   // where a project is opened from, asked before the file dialog: this computer, or one of the account's repositories
   function openAsk(home){ appAsk("Open Project", "Choose where the project is.", [{ label:"Cancel", quiet:true }, { label:"GitHub", act:()=>ghFetchOpen() },
     { label:"This Computer", primary:true, act:()=>appGuard(()=>{ if(home) screenGo("trail"); ipcSend("@@trail:open"); }) }]); }
@@ -1421,7 +1495,7 @@
   window.onSprite=function(path, d){
     const done=v=>{ SPRITE.got[path]=v; (SPRITE.wait[path]||[]).forEach(f=>{ try{ f(v); }catch(e){} }); delete SPRITE.wait[path]; };
     if(!d||!d.move||!d.move.total){ done(null); return; }
-    const swap=spriteSwap(d.wears), baseIdx=typeof d.baseCostume==="number"?d.baseCostume:0, costumes=Array.isArray(d.costumes)?d.costumes:[];
+    const baseIdx=typeof d.baseCostume==="number"?d.baseCostume:0, costumes=Array.isArray(d.costumes)?d.costumes:[], swap=spriteSwap(d.wears, (costumes[baseIdx]||{}).adjust);
     const ids=Object.keys(d.images||{}), imgs={}, rawImgs={}; let left=ids.length; if(!left){ done(null); return; }
     const finish=()=>{
       const b={ x0:1e9, y0:1e9, x1:-1e9, y1:-1e9 }, grow=(x,y)=>{ b.x0=Math.min(b.x0,x); b.y0=Math.min(b.y0,y); b.x1=Math.max(b.x1,x); b.y1=Math.max(b.y1,y); };
@@ -1433,7 +1507,7 @@
     ids.forEach(id=>{ const im=new Image(); im.onload=()=>{ rawImgs[id]=im; imgs[id]=spriteTint(im, swap); if(--left===0) finish(); }; im.onerror=()=>{ if(--left===0) finish(); }; im.src=d.images[id]; });
   };
   // what a costume turns each stored colour into, as numbers (`[[from, to], ...]` from the project's palette)
-  function spriteSwap(wears){ const hex=t=>parseInt(String(t).slice(-6), 16), m=new Map(); (wears||[]).forEach(w=>m.set(hex(w[0]), hex(w[1]))); return m; }
+  function spriteSwap(wears, adjust){ if(adjust) return palAdjust(adjust); const hex=t=>parseInt(String(t).slice(-6), 16), m=new Map(); (wears||[]).forEach(w=>m.set(hex(w[0]), hex(w[1]))); return m; }
   function spriteTint(im, swap){
     const c=document.createElement("canvas"); c.width=im.naturalWidth; c.height=im.naturalHeight; const x=c.getContext("2d", { willReadFrequently:true }); x.drawImage(im, 0, 0);
     if(!swap.size) return c; try{ const px=x.getImageData(0, 0, c.width, c.height), b=px.data;
@@ -1517,7 +1591,7 @@
     spriteGet(path, sp=>{
       if(!sp||!sp.costumes||!sp.costumes[idx]) return;
       sp.cur=idx;
-      if(!sp.tinted[idx]){ const swap=spriteSwap(sp.costumes[idx].wears), next={}; Object.keys(sp.rawImgs||{}).forEach(id=>{ next[id]=spriteTint(sp.rawImgs[id], swap); }); sp.tinted[idx]=next; }      // (each costume tinted once)
+      if(!sp.tinted[idx]){ const swap=spriteSwap(sp.costumes[idx].wears, sp.costumes[idx].adjust), next={}; Object.keys(sp.rawImgs||{}).forEach(id=>{ next[id]=spriteTint(sp.rawImgs[id], swap); }); sp.tinted[idx]=next; }      // (each costume tinted once)
       sp.imgs=sp.tinted[idx];
       cardSpot(card, sp);
       TINT.path=path; TINT.cols=spriteCols(sp); tintApply();
@@ -1669,8 +1743,21 @@
     if(!$("screen-trail").classList.contains("active")) return;
     if(k==="f"){ if(!TRAIL.codeOn||!peerOwns("script")||$("hx-ed").style.display==="none") return; e.preventDefault(); hxFindOpen(); return; }
     e.preventDefault(); appAct(k==="s"?"save":"export"); }, true);
-  // where the system gives the app no menu bar of its own, the editor's bar carries the same File and Edit menus
+  // the editor's bar carries File and Edit menus where the system's menu bar does not
   if(APP_MAC) document.querySelectorAll(".app-menu").forEach(b=>{ b.style.display="none"; });
+  // on Windows and Linux the system shows the same menus under the title bar: they are told to it as they change, and
+  // its choices come back by id. the editor's own buttons stay until the app says its bar is up
+  const APP_MENUS={ acts:{}, said:"", up:false };
+  function appMenuTell(){
+    if(APP_MAC||PEER.pane) return; const acts={}, s=dkState(), trail=$("screen-trail").classList.contains("active");
+    const rows=(key, items)=>({ key:key, items:items.map((x, i)=>{ if(x.sep) return { sep:true }; if(!x.act) return { label:x.title||x.label }; const id=key+":"+i; acts[id]=x.act; return { id:id, label:x.label, hint:x.hint, off:!!x.off, on:x.on }; }) });
+    const view=trail?Object.keys(DK.panes).map(id=>({ label:DK.panes[id], on:!s.hidden[id], act:()=>dkToggle(id) })).concat([{ sep:1 }, { label:"Reset Panel Layout", act:()=>dkReset() }]):[{ label:"No Panels" }];
+    const said=JSON.stringify([rows("file", appMenuItems("file")), rows("edit", [{ label:"Undo", hint:"Ctrl+Z", act:()=>histKey(false) }, { label:"Redo", hint:"Ctrl+Y", act:()=>histKey(true) }]), rows("view", view)]);
+    APP_MENUS.acts=acts; if(said===APP_MENUS.said) return; APP_MENUS.said=said; ipcSend("@@app:menus:"+said);
+  }
+  window.appMenuPick=function(id){ const act=APP_MENUS.acts[id]; if(act) act(); appMenuTell(); };
+  window.appMenuNative=function(){ APP_MENUS.up=true; document.querySelectorAll(".app-menu").forEach(b=>{ b.style.display="none"; }); APP_MENUS.said=""; appMenuTell(); };
+  setTimeout(appMenuTell, 0);
   function appMenu(el, which){ const r=el.getBoundingClientRect(), items=appMenuItems(which); setTimeout(()=>ctxOpen({ clientX:r.left, clientY:r.bottom+4 }, items), 0); }
   function tbMore(el){ const r=el.getBoundingClientRect(), view=trailViewItems(), stage=dkCompactMode()?view.slice(view.findIndex(x=>x&&x.title==="Stage")):view;
     const small=$("trail-save").offsetParent===null&&$("app-acts").offsetParent!==null&&!dkCompactMode(), edits=small?[{ label:"Redo", ic:"redo", off:$("hist-redo").disabled, act:()=>histRedo() }, { sep:1 }]:[];
@@ -1693,7 +1780,7 @@
     const d=TRAIL.data, batch=[]; if(!d) return batch;
     Object.keys(ED.tops||{}).forEach(stem=>{ batch.push({ entity:stem, top:{ paletteMap:ED.tops[stem] } }); });
     Object.keys(ED.shapes).forEach(k=>{ const m=d.moves[ED.shapes[k]]; if(m) batch.push({ entity:m.entity, shape:{ animation:m.name, layers:m.layers } }); });
-    Object.keys(ED.ops).forEach(k=>{ const o=ED.ops[k], set={}, m=d.moves[o.move]; if(!m||!edFind(m, o.list, o.id).length) return; set[o.field]=o.value; batch.push({ entity:o.entity, list:o.list, id:o.id, set:set }); });
+    Object.keys(ED.ops).forEach(k=>{ const o=ED.ops[k], set={}, m=d.moves[o.move]; if(m&&!edFind(m, o.list, o.id).length) return; set[o.field]=o.value; batch.push({ entity:o.entity, list:o.list, id:o.id, set:set }); });
     return batch;
   }
   // does an unsaved change reach past the boxes (which go to the game as they are) into what the game draws?
@@ -1706,7 +1793,9 @@
       return !(m.layers||[]).some(l=>l.type==="COLLISION_BOX"&&(l.id===o.id||l.keyframes.some(q=>q.id===o.id||(q.symbol&&q.symbol.$id===o.id)))); });
   }
   function trailSaveAll(andExport){
-    const d=TRAIL.data; if(!d||TRAIL.saving) return; trailCodeFlush(); const batch=[];
+    const d=TRAIL.data; if(!d) return; trailCodeFlush(); const batch=[];
+    if(PEER.pane){ peerTell(); peerCall("main", "trailSaveAll", [!!andExport]); return; }      // (the main window saves: it holds what every window has unsaved)
+    if(TRAIL.saving){ TRAIL.saveAgain=andExport||TRAIL.saveAgain==="export"?"export":"save"; return; }      // (another, once the one running lands)
     Object.keys(TRAIL.edits).forEach(k=>{
       const text=TRAIL.edits[k];
       if(k.indexOf("entry:")===0){ const e=d.entries[+k.slice(6)]; if(!e||(e.added&&text==="")) return; batch.push(e.added?{ add:text }:text===""?{ remove:e.text }:{ old:e.text, new:text }); }
@@ -1715,7 +1804,14 @@
     edEntityBatch().forEach(b=>batch.push(b));
     if(!batch.length&&!andExport){ const then=TRAIL.afterSave; TRAIL.afterSave=TRAIL.afterSaveFail=null; trailStatus("nothing to save"); if(then) then(); return; }      // (nothing to write: what waited on the save goes on)
     TRAIL.saving="all"; TRAIL.liveAfter=!!andExport; trailStatus(andExport?"exporting…":"saving…");
-    const ask={ project:d.path, also:TRAIL.also, export:!!andExport, since:TRAIL.readAt||0, force:!!TRAIL.forceSave, have:picHave() }; if(batch.length) ask.batch=batch; TRAIL.forceSave=false;
+    // (each file these edits were made over, with the stamp it had: a field something else changed since is asked about whatever its file's)
+    const read={}, held=editsHeld(); batch.forEach(b=>{ if(b.entity) held[edEntPath(b.entity)]=1; }); Object.keys(held).forEach(p=>{ if(TRAIL.stamps[p]!==undefined) read[p]=TRAIL.stamps[p]; });
+    Object.keys(ED.ops).forEach(k=>{ const p=edEntPath(ED.ops[k].entity); if(ED.ops[k].clash&&read[p]!==undefined) read[p]="changed"; });
+    const copy=v=>JSON.parse(JSON.stringify(v||{})), disk={}, pals={}; Object.keys(TRAIL.edits).forEach(k=>{ if(k.indexOf("entry:")!==0) disk[k]=k.indexOf("file:")===0?TRAIL.docs[k.slice(5)]:d.run.objects[k.slice(4)]; });
+    Object.keys(ED.tops||{}).forEach(k=>{ const w=((d.entities||[]).find(e=>e.file===k)||{}).palette||{}; pals[k]=w.collection||w.map?{ paletteCollection:w.collection, paletteMap:w.map }:{}; });
+    // what the save goes with, so its answer clears that and no more
+    TRAIL.sent=!batch.length?null:{ edits:copy(TRAIL.edits), ops:copy(ED.ops), shapes:edShapesNow(), orig:Object.assign({}, ED.orig), tops:copy(ED.tops), disk:disk, pals:pals, entries:d.entries.map(e=>({ text:e.text, move:e.move, added:e.added })), paths:Object.keys(read), force:!!TRAIL.forceSave };
+    const ask={ project:d.path, also:TRAIL.also, export:!!andExport, read:read, force:!!TRAIL.forceSave, have:picHave() }; if(batch.length) ask.batch=batch; TRAIL.forceSave=false;
     ipcSend((batch.length?"@@trail:save:":"@@trail:export:")+JSON.stringify(ask));
   }
   // what is being looked at: a listed trail (its entry and move), or an animation with no trail listed

@@ -25,7 +25,7 @@ pub struct Plan {
 /// one step taken, so a failure after it can put it back
 enum Done { Folder(PathBuf), Moved(PathBuf, PathBuf), Wrote(PathBuf, Option<PathBuf>) }
 
-fn hash(bytes: &[u8]) -> String {
+pub(super) fn hash(bytes: &[u8]) -> String {
     use sha2::Digest;
     sha2::Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
 }
@@ -68,22 +68,22 @@ impl Plan {
         // what each write replaces, kept first: the only copy of it once the write is made
         let mut backups: Vec<Option<PathBuf>> = Vec::new();
         let mut noted_writes = Vec::new();
-        for (path, bytes) in &self.writes {
-            let r = rel(path)?;
-            let before = if path.is_file() {
-                let to = bin.join("before").join(&r);
-                if let Some(parent) = to.parent() { std::fs::create_dir_all(parent).map_err(|e| io(parent, e))?; }
-                std::fs::copy(path, &to).map_err(|e| io(path, e))?;
-                Some(to)
-            } else { None };
-            noted_writes.push(json!({ "path": r, "before": before.as_ref().map(|_| format!("before/{r}")), "after": hash(bytes) }));
-            backups.push(before);
-        }
         let mut done: Vec<Done> = Vec::new();
         let mut noted_moves = Vec::new();
         let mut noted_trash = Vec::new();
         let mut noted_folders = Vec::new();
         let result = (|| -> Result<(), String> {
+            for (path, bytes) in &self.writes {
+                let r = rel(path)?;
+                let before = if path.is_file() {
+                    let to = bin.join("before").join(&r);
+                    if let Some(parent) = to.parent() { std::fs::create_dir_all(parent).map_err(|e| io(parent, e))?; }
+                    std::fs::copy(path, &to).map_err(|e| io(path, e))?;
+                    Some(to)
+                } else { None };
+                noted_writes.push(json!({ "path": r, "before": before.as_ref().map(|_| format!("before/{r}")), "after": hash(bytes) }));
+                backups.push(before);
+            }
             for f in &self.folders {
                 if f.exists() { continue; }
                 std::fs::create_dir_all(f).map_err(|e| io(f, e))?;
@@ -111,15 +111,15 @@ impl Plan {
                 crate::platform::write_atomic(path, bytes).map_err(|e| io(path, e))?;
                 done.push(Done::Wrote(path.clone(), before.clone()));
             }
-            Ok(())
+            // (a change that cannot be noted cannot be undone, so it is not made)
+            let journal = json!({ "label": label, "time": now_secs(), "writes": noted_writes, "moves": noted_moves, "trashed": noted_trash, "folders": noted_folders });
+            crate::platform::write_atomic(&bin.join(JOURNAL), serde_json::to_string_pretty(&journal).unwrap_or_default()).map_err(|e| io(&bin, e))
         })();
         if let Err(e) = result {
             put_back(done);
             let _ = std::fs::remove_dir_all(&bin);
             return Err(e);
         }
-        let journal = json!({ "label": label, "time": now_secs(), "writes": noted_writes, "moves": noted_moves, "trashed": noted_trash, "folders": noted_folders });
-        crate::platform::write_atomic(&bin.join(JOURNAL), serde_json::to_string_pretty(&journal).unwrap_or_default()).map_err(|e| io(&bin, e))?;
         trim(&trash, &stamp);
         Ok(())
     }
@@ -186,9 +186,11 @@ pub fn trash_list(project: &Path) -> Value {
             Some(j) => json!({ "stamp": name, "label": j["label"], "time": secs, "undone": j["undone"].as_bool().unwrap_or(false),
                 "deleted": j["trashed"].as_array().map(|a| a.iter().filter_map(|t| t["from"].as_str()).filter(|f| !f.ends_with(".meta")).collect::<Vec<_>>()).unwrap_or_default() }),
             None => {
-                // (a deletion from before: the files under it are where they were in the project)
+                // (a deletion from before: the files under it are where they were in the project. what a change that never
+                // finished kept of the files it was to write is not one)
                 let mut files = Vec::new();
                 super::every_file(&e.path(), &mut files);
+                files.retain(|f| !f.starts_with(e.path().join("before")));
                 let deleted: Vec<String> = files.iter().filter_map(|f| f.strip_prefix(e.path()).ok()).map(|r| r.display().to_string().replace('\\', "/"))
                     .filter(|r| !r.ends_with(".meta")).collect();
                 if deleted.is_empty() { continue; }
@@ -218,13 +220,15 @@ pub fn undo(project: &Path, stamp: &str) -> Result<String, String> {
         // a deletion from before changes were noted: every file under it goes back where it was
         let mut files = Vec::new();
         super::every_file(&bin, &mut files);
+        files.retain(|f| !f.starts_with(bin.join("before")));
+        if files.is_empty() { return Err("that change never finished, so there is nothing to undo".into()); }
         let back: Vec<(PathBuf, PathBuf)> = files.iter().filter_map(|f| f.strip_prefix(&bin).ok().map(|r| (f.clone(), project.join(r)))).collect();
         if let Some((_, to)) = back.iter().find(|(_, to)| to.exists()) { return Err(format!("{} is there again, so nothing was put back", super::rel_of(project, to))); }
         for (from, to) in &back {
             if let Some(parent) = to.parent() { std::fs::create_dir_all(parent).map_err(|e| e.to_string())?; }
             std::fs::rename(from, to).map_err(|e| e.to_string())?;
         }
-        let _ = std::fs::remove_dir_all(&bin);
+        if !bin.join("before").exists() { let _ = std::fs::remove_dir_all(&bin); }
         return Ok(format!("put back {} file{}", back.len(), if back.len() == 1 { "" } else { "s" }));
     };
     if journal["undone"].as_bool() == Some(true) { return Err("that change was already undone".into()); }

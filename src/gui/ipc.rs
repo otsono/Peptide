@@ -456,6 +456,7 @@ pub(super) fn handle_screen_verb(verb: &str, proxy: &EventLoopProxy<Ev>) {
         // the first trail of a project: the kit goes into its library, and the project is read again
         let (project, px) = (std::path::PathBuf::from(project), proxy.clone());
         thread::spawn(move || {
+            let _saving = SAVE_LOCK.lock();
             let put = project.parent().ok_or_else(|| "no project is open".to_string()).and_then(|d| crate::plugins::trail_into_library(d).map_err(|e| format!("{e:#}")));
             let js = match put.and_then(|()| crate::trail_view::view_json(&project)) {
                 Ok(view) => format!("window.onTrailView && onTrailView({view}, {{ keep: true }}); window.onTrailKit && onTrailKit()"),
@@ -512,7 +513,7 @@ pub(super) fn handle_screen_verb(verb: &str, proxy: &EventLoopProxy<Ev>) {
         });
     } else if let Some(json) = verb.strip_prefix(TRAIL_FILEOP_PREFIX) {
         let (json, px) = (json.to_string(), proxy.clone());
-        thread::spawn(move || { library_trail_view(&json, &px); github_after(&json, &px); });
+        thread::spawn(move || library_trail_view(&json, &px));
     } else if let Some(json) = verb.strip_prefix(GITHUB_PREFIX) {
         let (json, px) = (json.to_string(), proxy.clone());
         thread::spawn(move || github_op(&json, &px));
@@ -522,6 +523,8 @@ pub(super) fn handle_screen_verb(verb: &str, proxy: &EventLoopProxy<Ev>) {
         let _ = proxy.send_event(Ev::PaneClose(id.to_string()));
     } else if let Some(json) = verb.strip_prefix(PEER_PREFIX) {
         let _ = proxy.send_event(Ev::Peer { from: "main".into(), json: json.to_string() });
+    } else if let Some(json) = verb.strip_prefix(APP_MENUS_PREFIX) {
+        let _ = proxy.send_event(Ev::Menus(json.to_string()));
     } else if let Some(json) = verb.strip_prefix(TRAIL_PANELS_PREFIX) {
         let _ = proxy.send_event(Ev::Panels(json.to_string()));
     } else if verb == TRAIL_ERRORS {
@@ -592,7 +595,7 @@ pub(super) fn handle_screen_verb(verb: &str, proxy: &EventLoopProxy<Ev>) {
         thread::spawn(move || edit_trail_view(&json, false, &px));
     } else if let Some(json) = verb.strip_prefix(TRAIL_SAVE_PREFIX) {
         let (json, px) = (json.to_string(), proxy.clone());
-        thread::spawn(move || { edit_trail_view(&json, true, &px); github_after(&json, &px); });
+        thread::spawn(move || if edit_trail_view(&json, true, &px) { github_after(&json, &px); });
     } else if let Some(engine) = verb.strip_prefix(STAGE_ENGINE_PREFIX) {
         let (engine, px) = (engine.to_string(), proxy.clone());
         thread::spawn(move || {

@@ -91,6 +91,7 @@ mod native_frames;
 mod native_project; // the running game's picture inside Peptide's own window (macOS, Windows)
 #[cfg(target_os = "macos")]
 mod app_menu; // the menu bar on macOS: Edit, and a View menu of the animation editor's panels
+mod menu_bar; // the menu bar on Windows and Linux: the page's File, Edit and View as the system's own
 mod fray_api; // the published scripting api, from the community reference, for the code editor
 mod github; // a project kept on github: signing in, a repository made for it, its changes sent as it is saved
 mod github_merge; // two people's changes to one file put together: an entity by animation, a script by line
@@ -288,6 +289,7 @@ fn main() -> anyhow::Result<()> {
             // a project in its own format: one kept in SSF2's as its package, any other as `pack` builds it
             let ssf2_project = arg_val(&args, "--project").or_else(|| args.get(2).filter(|a| !a.starts_with('-')).cloned())
                 .and_then(|p| std::fs::canonicalize(p).ok())
+                .inspect(|p| native_project::opened(p))
                 .filter(|p| p.parent().is_some_and(|d| native_project::native_of(d) == native_project::Native::Ssf2));
             match ssf2_project {
                 Some(project) => ssf2::export(&project, &args.windows(2).filter(|w| w[0] == "--out").map(|w| std::path::PathBuf::from(&w[1])).collect::<Vec<_>>())?,

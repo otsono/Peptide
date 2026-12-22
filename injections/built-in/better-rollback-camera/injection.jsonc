@@ -1,0 +1,12 @@
+// comes with Peptide. all of it is script, run from Peptide's events.
+{
+  "id": "better-rollback-camera",
+  "name": "Better Rollback Camera",
+  "version": "1.0.0",
+  "author": "otsono",
+  "category": "Netplay",
+  "description": "Keeps the camera smooth when an online match rolls back or lags. This is online-safe and only changes your own screen; your opponent doesn't need it.\n\n* The camera glides to its new spot after a rollback instead of jumping there\n* When the match pauses for lag, the camera slows to a stop instead of freezing\n* Screen shake and the camera's normal movement stay the same",
+  "engines": ["fraymakers"],
+  "online_safe": true,
+  "scripts": ["main.hsx"]
+}

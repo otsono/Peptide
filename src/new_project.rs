@@ -60,6 +60,7 @@ pub fn from_archive(archive: &[u8], kind: &str, name: &str, parent: &Path) -> Re
     let display = if name.trim().is_empty() { id.clone() } else { name.trim().to_string() };
     let dir = parent.join(&id);
     if dir.read_dir().is_ok_and(|mut d| d.next().is_some()) { return Err(format!("{} already has files in it", dir.display())); }
+    crate::github::unlink(&dir)?;
     let mut files = Vec::new();
     for (path, bytes) in crate::fray_api::archive_bytes(archive, "/")? {
         // (the top folder is the archive's own name; a path that would leave the project is not one of its files)
@@ -187,7 +188,10 @@ mod tests {
             ("build/charactertemplate.fra", b"old"),
             ("../outside.txt", b"no"),
         ]);
+        let _store = crate::github::tests::STORE.lock().unwrap_or_else(|e| e.into_inner());
+        crate::github::set_link(&parent.join("my_fighter"), Some(json!({ "owner": "me", "repo": "old" }))).unwrap();
         let made = from_archive(&tgz, "character", "My Fighter", &parent).unwrap();
+        assert!(crate::github::link(&parent.join("my_fighter")).is_none(), "a repository kept for a project once in that folder is not the new one's");
         assert_eq!(made, parent.join("my_fighter/my_fighter.fraytools"));
         let project: Value = serde_json::from_slice(&std::fs::read(&made).unwrap()).unwrap();
         assert!(project.get("templateName").is_none() && project["version"] == 12);

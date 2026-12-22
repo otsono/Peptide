@@ -27,7 +27,7 @@ publish folder the project names (or only to the --out dirs when given, or only 
     // against wherever this was run from
     let project = std::fs::canonicalize(&project).with_context(|| format!("pack: no project at {project}"))?;
     // (a project native to SSF2 is packed as its Fraymakers build: its code translated, the rest as it stands)
-    let project = crate::native_project::for_fraymakers(&project)?;
+    let (project, translated) = crate::native_project::for_fraymakers(&project)?;
     let project_dir = project.parent().map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from("."));
     let lib = project_dir.join("library");
     if !lib.is_dir() { bail!("pack: no library beside the project at {}", lib.display()); }
@@ -69,7 +69,8 @@ publish folder the project names (or only to the --out dirs when given, or only 
     // (the project's own publish folders, as against a folder asked for by --out or a test build's)
     let listed = test_root.is_none() && !args.iter().any(|a| a == "--out");
     let outs = match &test_root { Some(root) => vec![root.join(&built.name)], None => outs };
-    let mut warnings = built.warnings.clone();
+    let mut warnings = translated;
+    warnings.extend(built.warnings.iter().cloned());
     warnings.extend(problems.iter().filter(|p| p.level != "error").map(said));
     let (mut wrote, mut failed) = (0, None);
     for dir in outs {

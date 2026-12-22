@@ -17,6 +17,8 @@ fn meta_for(lib: &Path, path: &Path, id: &str) -> Value {
     if ext == "as" { meta["language"] = json!(crate::native_frames::LANGUAGE); }
     // (what kind of object runs a script is that script's own to say: a new one says nothing yet)
     if let Some(plugins) = meta["pluginMetadata"].as_object_mut() { for (_, v) in plugins.iter_mut() { if let Some(o) = v.as_object_mut() { o.remove("objectType"); } } }
+    // (and which part of a package's code a script holds is that script's alone)
+    if let Some(plugins) = meta["pluginMetadata"].as_object_mut() { plugins.remove(crate::native_project::NOTES); }
     meta
 }
 
@@ -178,6 +180,7 @@ fn unique_id(base: &str, path: &Path, ids: &std::collections::HashSet<String>) -
 /// written, and what it replaces is kept in the trash so the change can be undone. says what it did.
 pub fn library_op(fraytools: &Path, op: &Value) -> Result<String, String> {
     let dir = fraytools.parent().ok_or("project path has no parent")?;
+    crate::native_project::opened(fraytools);
     if op["op"] == "undo" { return super::staged::undo(dir, op["stamp"].as_str().unwrap_or("")); }
     let mut plan = Plan::default();
     let (said, label) = plan_op(dir, op, &mut plan)?;
@@ -399,6 +402,8 @@ fn plan_op(dir: &Path, op: &Value, plan: &mut Plan) -> Result<(String, String), 
             entity["guid"] = json!(fresh_guid(&path.display().to_string()));
             entity["id"] = json!(plain_id(&path));
             let like_id = like_entity.and_then(|e| e["id"].as_str().map(str::to_string));
+            // (an SSF2 package takes no new content: its code would be compiled as a script nothing runs)
+            let like_id = like_id.filter(|_| crate::native_project::native_of(dir) == crate::native_project::Native::Fraymakers);
             let made = like_id.as_deref().map(|l| content_like(&lib, dir, l, &plain_id(&path), &path)).transpose()?.flatten();
             plan.write_json(&path, &entity)?;
             let mut said = format!("made {}", name_of(&path));
@@ -461,6 +466,7 @@ fn content_like(lib: &Path, project: &Path, like_id: &str, new_id: &str, entity_
         let mut meta = std::fs::read_to_string(format!("{}.meta", source.display())).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).unwrap_or_else(|| json!({ "export": true, "language": if file.extension().is_some_and(|e| e == "as") { "as3" } else { "hscript" }, "pluginMetadata": {}, "plugins": [], "tags": [], "version": 1 }));
         meta["guid"] = json!(fresh_guid(&file.display().to_string()));
         meta["id"] = json!(id);
+        if let Some(plugins) = meta["pluginMetadata"].as_object_mut() { plugins.remove(crate::native_project::NOTES); }
         entry[key] = json!(id);
         files.push((file, text, meta));
     }

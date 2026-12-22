@@ -45,20 +45,75 @@ pub fn file(path: &str, base: Option<&[u8]>, mine: Option<&[u8]>, theirs: Option
     whole()
 }
 
-/// an entity with their changes put into mine. returns it with what is left to choose
+/// an entity with their changes put into mine. returns it with what is left to choose. an animation is the same one on
+/// each side by its id (else by its name), so one renamed there and edited here is both: only what both sides changed
+/// is asked about, by the name it has here
 pub fn entity(base: Option<&Value>, mine: &Value, theirs: &Value, picks: &BTreeMap<String, Pick>) -> (Value, Vec<String>) {
-    let shown = |e: Option<&Value>| e.map(crate::github::animations).unwrap_or_default();
-    let (b, m, t) = (shown(base), shown(Some(mine)), shown(Some(theirs)));
-    let mut out = mine.clone();
-    let mut left = Vec::new();
-    let names: BTreeSet<&String> = b.keys().chain(m.keys()).chain(t.keys()).collect();
-    for name in names {
-        let (bv, mv, tv) = (b.get(name), m.get(name), t.get(name));
-        if mv == tv || tv == bv { continue }
-        if mv != bv {
-            match picks.get(name.as_str()) { Some(Pick::Mine) => continue, Some(Pick::Theirs) => {}, None => { left.push(name.clone()); continue } }
+    let list = |e: Option<&Value>| -> Vec<Value> { e.and_then(|e| e["animations"].as_array()).into_iter().flatten().filter(|a| a["name"].is_string()).cloned().collect() };
+    // (what each shows, its name apart: a rename is a change of its own)
+    let shown = |e: Option<&Value>| e.map(crate::github::animations).unwrap_or_default().into_iter()
+        .map(|(n, mut v)| { v.as_object_mut().map(|o| o.remove("name")); (n, v) }).collect::<BTreeMap<String, Value>>();
+    let (bl, ml, tl) = (list(base), list(Some(mine)), list(Some(theirs)));
+    let (bs, ms, ts) = (shown(base), shown(Some(mine)), shown(Some(theirs)));
+    fn at<'a>(l: &'a [Value], s: &'a BTreeMap<String, Value>, i: Option<usize>) -> Option<(&'a str, &'a Value)> { let n = l[i?]["name"].as_str()?; Some((n, s.get(n)?)) }
+    // (for each of `of`, the one of `from` it is)
+    let same = |from: &[Value], of: &[Value]| -> Vec<Option<usize>> {
+        let mut out: Vec<Option<usize>> = vec![None; of.len()];
+        for i in 0..of.len() { out[i] = (0..from.len()).find(|j| of[i]["$id"].is_string() && from[*j]["$id"] == of[i]["$id"] && !out.contains(&Some(*j))); }
+        for i in 0..of.len() {
+            if out[i].is_none() { out[i] = (0..from.len()).find(|j| from[*j]["name"] == of[i]["name"] && !out.contains(&Some(*j))); }
         }
-        put_animation(&mut out, theirs, name);
+        out
+    };
+    let (mb, tb, tm) = (same(&bl, &ml), same(&bl, &tl), same(&ml, &tl));
+    let mut all: Vec<[Option<usize>; 3]> = (0..bl.len()).map(|i| [Some(i), mb.iter().position(|x| *x == Some(i)), tb.iter().position(|x| *x == Some(i))]).collect();
+    for i in (0..ml.len()).filter(|i| mb[*i].is_none()) { all.push([None, Some(i), (0..tl.len()).find(|j| tb[*j].is_none() && tm[*j] == Some(i))]); }
+    for j in (0..tl.len()).filter(|j| tb[*j].is_none() && !tm[*j].is_some_and(|i| mb[i].is_none())) { all.push([None, None, Some(j)]); }
+    let sides = |[b, m, t]: [Option<usize>; 3]| (at(&bl, &bs, b), at(&ml, &ms, m), at(&tl, &ts, t));
+    let mut left = Vec::new();
+    // which side each takes what it shows from, and which its name
+    let mut takes: Vec<(Pick, Pick)> = all.iter().map(|one| {
+        let (b, m, t) = sides(*one);
+        if m == t || t == b { return (Pick::Mine, Pick::Mine) }
+        if m == b { return (Pick::Theirs, Pick::Theirs) }
+        if let (Some(b), Some(m), Some(t)) = (b, m, t) {
+            let part = |same_t: bool, same_m: bool| if same_t { Some(Pick::Mine) } else if same_m { Some(Pick::Theirs) } else { None };
+            if let (Some(what), Some(name)) = (part(m.1 == t.1 || t.1 == b.1, m.1 == b.1), part(m.0 == t.0 || t.0 == b.0, m.0 == b.0)) { return (what, name) }
+        }
+        let name = m.or(t).or(b).map(|x| x.0).unwrap_or("");
+        let p = picks.get(name).copied().unwrap_or_else(|| { left.push(name.to_string()); Pick::Mine });
+        (p, p)
+    }).collect();
+    let named = |i: usize, take: (Pick, Pick)| -> Option<&str> {
+        let (_, m, t) = sides(all[i]);
+        if take.0 == Pick::Mine { m } else { t }?;
+        if take.1 == Pick::Mine { m } else { t }.map(|x| x.0)
+    };
+    // (a name they gave one that another here has: one of the two is chosen)
+    for i in 0..all.len() {
+        let Some(name) = named(i, takes[i]).filter(|n| takes[i].1 == Pick::Theirs && sides(all[i]).1.map(|m| m.0) != Some(*n)) else { continue };
+        let others: Vec<usize> = (0..all.len()).filter(|j| *j != i && named(*j, takes[*j]) == Some(name)).collect();
+        if others.is_empty() { continue }
+        match picks.get(name) {
+            Some(Pick::Theirs) => for j in others { takes[j] = (Pick::Theirs, Pick::Theirs); },
+            Some(Pick::Mine) => takes[i] = (Pick::Mine, Pick::Mine),
+            None => if !left.iter().any(|l| l == name) { left.push(name.to_string()); },
+        }
+    }
+    let mut out = mine.clone();
+    if takes.iter().any(|t| *t != (Pick::Mine, Pick::Mine)) {
+        // (each in its place here, theirs alone at the end)
+        let mut order: Vec<usize> = (0..all.len()).collect();
+        order.sort_by_key(|i| all[*i][1].unwrap_or(usize::MAX));
+        let mut made: Vec<(bool, Value)> = order.into_iter().filter_map(|i| {
+            let name = named(i, takes[i])?;
+            let from = takes[i].0 == Pick::Theirs;
+            let mut a = if from { tl[all[i][2]?].clone() } else { ml[all[i][1]?].clone() };
+            a["name"] = Value::from(name);
+            Some((from, a))
+        }).collect();
+        made.extend(mine["animations"].as_array().into_iter().flatten().filter(|a| !a["name"].is_string()).map(|a| (false, a.clone())));
+        put_animations(&mut out, theirs, made);
     }
     // (what is not an animation: each setting that only they changed is theirs)
     let keys: BTreeSet<&String> = [base, Some(mine), Some(theirs)].into_iter().flatten().filter_map(Value::as_object).flat_map(|o| o.keys()).filter(|k| !PARTS.contains(&k.as_str())).collect();
@@ -72,43 +127,48 @@ pub fn entity(base: Option<&Value>, mine: &Value, theirs: &Value, picks: &BTreeM
     (out, left)
 }
 
-/// the animation `name` in `out` made what it is in `from` (gone where `from` has none), with all it shows
-fn put_animation(out: &mut Value, from: &Value, name: &str) {
-    let named = |e: &Value| e["animations"].as_array().and_then(|a| a.iter().position(|x| x["name"].as_str() == Some(name)));
+/// the animations of `out` made `made`, each its own or one of `from` (true) brought with all it shows
+fn put_animations(out: &mut Value, from: &Value, made: Vec<(bool, Value)>) {
     let ids = |v: &Value| -> Vec<String> { v.as_array().into_iter().flatten().filter_map(|i| i.as_str().map(str::to_string)).collect() };
-    // (the ids an animation ties together: its layers, their keyframes, and the symbols those show)
-    let held = |e: &Value, a: &Value| -> [BTreeSet<String>; 3] {
-        let find = |list: &str, id: &str| e[list].as_array().and_then(|l| l.iter().find(|x| x["$id"].as_str() == Some(id)));
-        let layers: BTreeSet<String> = ids(&a["layers"]).into_iter().collect();
-        let keys: BTreeSet<String> = layers.iter().filter_map(|l| find("layers", l)).flat_map(|l| ids(&l["keyframes"])).collect();
-        let syms: BTreeSet<String> = keys.iter().filter_map(|k| find("keyframes", k)).filter_map(|k| k["symbol"].as_str().map(str::to_string)).collect();
+    // (the ids animations tie together: their layers, those layers' keyframes, and the symbols those show)
+    let held = |e: &Value, all: Vec<&Value>| -> [BTreeSet<String>; 3] {
+        let of = |list: &str, want: &BTreeSet<String>| -> Vec<Value> { e[list].as_array().into_iter().flatten().filter(|x| x["$id"].as_str().is_some_and(|id| want.contains(id))).cloned().collect() };
+        let layers: BTreeSet<String> = all.into_iter().flat_map(|a| ids(&a["layers"])).collect();
+        let keys: BTreeSet<String> = of("layers", &layers).iter().flat_map(|l| ids(&l["keyframes"])).collect();
+        let syms: BTreeSet<String> = of("keyframes", &keys).iter().filter_map(|k| k["symbol"].as_str().map(str::to_string)).collect();
         [layers, keys, syms]
     };
-    let at = named(out);
-    if let Some(i) = at {
-        let gone = out["animations"].as_array_mut().map(|a| a.remove(i)).unwrap_or(Value::Null);
-        let mine = held(out, &gone);
-        // (what another animation here still shows stays)
-        let others: Vec<Value> = out["animations"].as_array().cloned().unwrap_or_default();
-        let kept = others.iter().map(|a| held(out, a)).fold([BTreeSet::new(), BTreeSet::new(), BTreeSet::new()], |mut all: [BTreeSet<String>; 3], h| { for (a, b) in all.iter_mut().zip(h) { a.extend(b); } all });
-        for (n, list) in ["layers", "keyframes", "symbols"].iter().enumerate() {
-            if let Some(l) = out[*list].as_array_mut() { l.retain(|x| x["$id"].as_str().is_none_or(|id| !mine[n].contains(id) || kept[n].contains(id))); }
+    let was = held(out, out["animations"].as_array().into_iter().flatten().collect());
+    let kept = held(out, made.iter().filter(|(theirs, _)| !theirs).map(|(_, a)| a).collect());
+    let take = held(from, made.iter().filter(|(theirs, _)| *theirs).map(|(_, a)| a).collect());
+    // the symbols first, then what names them: one whose id something else here still has gets an id of its own
+    let mut fresh: BTreeMap<String, String> = BTreeMap::new();
+    for (n, list) in ["layers", "keyframes", "symbols"].iter().enumerate().rev() {
+        if let Some(l) = out[*list].as_array_mut() { l.retain(|x| x["$id"].as_str().is_none_or(|id| !was[n].contains(id) || kept[n].contains(id))); }
+        else { out[*list] = Value::Array(vec![]); }
+        let l = out[*list].as_array_mut().unwrap();
+        let below = std::mem::take(&mut fresh);
+        for x in from[*list].as_array().into_iter().flatten() {
+            let Some(id) = x["$id"].as_str().filter(|id| take[n].contains(*id)) else { continue };
+            let mut x = x.clone();
+            for k in x.get_mut("keyframes").and_then(Value::as_array_mut).into_iter().flatten() { if let Some(to) = k.as_str().and_then(|k| below.get(k)) { *k = Value::from(to.clone()); } }
+            if let Some(to) = x["symbol"].as_str().and_then(|s| below.get(s)) { x["symbol"] = Value::from(to.clone()); }
+            match l.iter().find(|y| y["$id"] == id) {
+                Some(y) if *y == x => {}
+                Some(_) => {
+                    // (made from what it is a copy of, so everyone who puts these two together makes the same one)
+                    let to = (0..).map(|i| { let h = crate::github::blob_sha(format!("{id}|{i}|{x}").as_bytes()); format!("{}-{}-4{}-a{}-{}", &h[..8], &h[8..12], &h[13..16], &h[17..20], &h[20..32]) })
+                        .find(|t| !l.iter().any(|y| y["$id"] == t.as_str())).unwrap_or_default();
+                    fresh.insert(id.to_string(), to.clone()); x["$id"] = Value::from(to); l.push(x);
+                }
+                None => l.push(x),
+            }
         }
     }
-    let Some(j) = named(from) else { return };
-    let theirs = from["animations"][j].clone();
-    let take = held(from, &theirs);
-    for (n, list) in ["layers", "keyframes", "symbols"].iter().enumerate() {
-        if !out[*list].is_array() { out[*list] = Value::Array(vec![]); }
-        for x in from[*list].as_array().into_iter().flatten().filter(|x| x["$id"].as_str().is_some_and(|id| take[n].contains(id))) {
-            let l = out[*list].as_array_mut().unwrap();
-            match l.iter().position(|y| y["$id"] == x["$id"]) { Some(p) => l[p] = x.clone(), None => l.push(x.clone()) }
-        }
-    }
-    if !out["animations"].is_array() { out["animations"] = Value::Array(vec![]); }
-    let list = out["animations"].as_array_mut().unwrap();
-    let to = at.unwrap_or(list.len()).min(list.len());
-    list.insert(to, theirs);
+    out["animations"] = made.into_iter().map(|(theirs, mut a)| {
+        if theirs { for l in a.get_mut("layers").and_then(Value::as_array_mut).into_iter().flatten() { if let Some(to) = l.as_str().and_then(|l| fresh.get(l)) { *l = Value::from(to.clone()); } } }
+        a
+    }).collect();
 }
 
 #[cfg(test)]
@@ -161,6 +221,56 @@ mod tests {
         assert!(left.is_empty());
         assert_eq!(crate::github::animations(&out).keys().collect::<Vec<_>>(), ["jab", "new"]);
         assert_eq!(out["layers"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn an_animation_renamed_on_one_side_and_edited_on_the_other_is_both() {
+        let renamed = |mut e: Value| { e["animations"][0]["name"] = json!("jab2"); e };
+        let x = |e: &Value, name: &str| crate::github::animations(e)[name]["layers"][0]["keyframes"][0]["symbol"]["x"].as_i64().unwrap();
+        let none = BTreeMap::new();
+        let base = one("jab", 0);
+        // renamed there and edited here, and the other way around
+        for (mine, theirs) in [(one("jab", 5), renamed(one("jab", 0))), (renamed(one("jab", 0)), one("jab", 5))] {
+            let (out, left) = entity(Some(&base), &mine, &theirs, &none);
+            assert!(left.is_empty());
+            assert_eq!(crate::github::animations(&out).keys().collect::<Vec<_>>(), ["jab2"]);
+            assert_eq!(x(&out, "jab2"), 5);
+        }
+        // edited on both sides and renamed here: asked about by its name here, once
+        let (mine, theirs) = (renamed(one("jab", 9)), one("jab", 5));
+        assert_eq!(entity(Some(&base), &mine, &theirs, &none).1, ["jab2"]);
+        for (pick, name, n) in [(Pick::Mine, "jab2", 9), (Pick::Theirs, "jab", 5)] {
+            let (out, left) = entity(Some(&base), &mine, &theirs, &BTreeMap::from([("jab2".to_string(), pick)]));
+            assert!(left.is_empty() && crate::github::animations(&out).len() == 1);
+            assert_eq!(x(&out, name), n);
+        }
+        // a name each side gave to another animation
+        let mut new = one("jab2", 3); new["animations"][0]["$id"] = json!("new");
+        let (mine, theirs) = (renamed(one("jab", 0)), with(one("jab", 0), new));
+        assert_eq!(entity(Some(&base), &mine, &theirs, &none).1, ["jab2"]);
+        let took = |p| entity(Some(&base), &mine, &theirs, &BTreeMap::from([("jab2".to_string(), p)])).0;
+        assert_eq!(took(Pick::Mine), mine);
+        assert_eq!(crate::github::animations(&took(Pick::Theirs)), crate::github::animations(&theirs));
+        // (two copied by hand with one id between them are still two)
+        let twins = |x: i64| { let mut e = with(one("jab", x), one("dash", 0)); let id = e["animations"][0]["$id"].clone(); e["animations"][1]["$id"] = id; e };
+        let (out, left) = entity(Some(&twins(0)), &twins(0), &twins(5), &none);
+        assert!(left.is_empty());
+        assert_eq!((crate::github::animations(&out).len(), x(&out, "jab")), (2, 5));
+    }
+
+    #[test]
+    fn a_layer_two_animations_share_is_not_changed_under_the_one_kept() {
+        let sharing = |x: i64| { let mut e = one("jab", x); let mut a = e["animations"][0].clone(); a["$id"] = json!("a-dash"); a["name"] = json!("dash"); e["animations"].as_array_mut().unwrap().push(a); e };
+        // (mine has dash on its own: changed here to 5, while there both show 9)
+        let (base, theirs) = (sharing(0), sharing(9));
+        let mut mine = with(one("jab", 0), one("dash", 5)); mine["animations"][1]["$id"] = json!("a-dash");
+        mine["animations"][1]["layers"] = json!(["l-jab"]); mine["animations"][0]["layers"] = json!(["l-dash"]);
+        mine["symbols"] = json!([{ "$id": "s-jab", "x": 5 }, { "$id": "s-dash", "x": 0 }]);
+        let (out, left) = entity(Some(&base), &mine, &theirs, &BTreeMap::from([("dash".to_string(), Pick::Mine)]));
+        assert!(left.is_empty());
+        let x = |name: &str| crate::github::animations(&out)[name]["layers"][0]["keyframes"][0]["symbol"]["x"].clone();
+        assert_eq!((x("jab"), x("dash")), (json!(9), json!(5)));
+        for list in PARTS { let ids: Vec<&Value> = out[list].as_array().unwrap().iter().map(|v| &v["$id"]).collect(); assert_eq!(ids.len(), ids.iter().map(|v| v.to_string()).collect::<BTreeSet<_>>().len(), "every id is one thing's"); }
     }
 
     #[test]

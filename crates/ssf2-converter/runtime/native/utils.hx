@@ -75,8 +75,8 @@ function darkenStage(on) {
 // ---- stanceLabelOf
 // the label another object's clip is on, as its own script publishes it (null for none)
 function stanceLabelOf(o) {
-	if (o == null || o.exports.__stanceLabel == null) return null;
-	return o.exports.__stanceLabel();
+	if (o == null || o.exports.clipLabel == null) return null;
+	return o.exports.clipLabel();
 }
 
 // ---- platformBetween
@@ -338,12 +338,37 @@ function exportedStats(o) {
 }
 
 // ---- fireStats
-// a projectile made again from the record its stats were exported to: fired by the fighter whose
-// it is, through the power it publishes, for this one
+// a projectile made again from the record its stats were exported to, by the fighter whose it is, for this one
 function fireStats(rec, ?x, ?y) {
-	if (rec == null || rec.chr == null || rec.chr.exports == null) return null;
-	var p = rec.chr.exports.__kirbyPower;
-	return p == null || p.fire == null ? null : p.fire(rec.name, self, x, y);
+	return rec == null || rec.chr == null ? null : powerShot(rec.chr.exports.__kirbyPower, rec.name, x, y);
+}
+
+// ---- powerShot
+//: LAST the note of its last projectile
+// a projectile of the fighter whose power `p` is (`exports.__kirbyPower`), fired for this one by name:
+// by its `fire`, else by its row in `shots`, out of its own files (none where it has none so named)
+function powerShot(p, name, ?x, ?y, ?place) {
+	x = (x == null ? 0 : x) * SIZE;
+	y = (y == null ? 0 : y) * SIZE;
+	// (a place, as how far off this one it is)
+	if (place == true) { x = self.flipX(x - self.getX()); y -= self.getY(); }
+	var shot = null;
+	if (p != null && p.fire != null) shot = p.fire(name, self, x, y);
+	else if (p != null && p.shots != null) for (s in p.shots) if (s[0] == name) {
+		self.exports.firing = name;
+		shot = match.createProjectile(p.files.getContent(s[1]), self);
+		if (shot == null) break;
+		y += s[3];
+		shot.setX(self.getX() + self.flipX(x + s[2]));
+		shot.setY(self.getY() + (place != true && self.isOnFloor() ? Math.min(0, y) : y));
+		if (s.length > 4) { shot.setXSpeed(s[4]); shot.setYSpeed(s[5]); }
+		// (in its own colours: this one's costumes are none of its)
+		shot.setCostumeIndex(0);
+		break;
+	}
+	if (shot != null) shot.exports.__shotName = name;
+	LAST;
+	return shot;
 }
 
 // ---- itemsInMatch
@@ -370,8 +395,9 @@ function itemStatsOn(o, stats) {
 
 // ---- grabBy
 // held by the fighter with that id, or (with none of that id) by the fighter whose object asks: the
-// asker itself, else its root owner. answers whether it is held now
-function grabBy(o, uid) {
+// asker itself, else its root owner. answers whether it is held now. `untouchable`: nothing hits it
+// while it is
+function grabBy(o, uid, ?untouchable) {
 	if (o == null || o.isDisposed()) return false;
 	var g = null;
 	for (c in match.getCharacters()) if (c.getUid() == uid) g = c;
@@ -379,9 +405,14 @@ function grabBy(o, uid) {
 	if (g == null && self.getType == null) return false;
 	if (g == null) g = self.getType() == EntityType.CHARACTER ? self : self.getRootOwner();
 	if (g == null || g == o || g.getType() != EntityType.CHARACTER) return false;
+	// (one just let go still reads as held, and one held is not grabbed)
+	var free = true;
+	for (c in match.getCharacters()) if (c.getAllGrabbedFoes().indexOf(o) >= 0) free = false;
+	if (free && o.getType() == EntityType.CHARACTER && o.inState(CState.HELD)) o.toState(CState.FALL);
 	g.attemptGrab(o);
-	var held = g.getAllGrabbedFoes();
-	return held != null && held.indexOf(o) >= 0;
+	if (g.getAllGrabbedFoes().indexOf(o) < 0) return false;
+	if (untouchable == true) o.updateAnimationStats({ bodyStatus: BodyStatus.INTANGIBLE });
+	return true;
 }
 
 // ---- boundsRectOf
@@ -833,7 +864,6 @@ function nextUid() {
 function sharedVarsOf(o) {
 	if (o == null || o.exports == null) return new haxe.ds.StringMap();
 	var ex = o.exports;
-	if (ex.__source != null && ex.__source.__vars != null) return ex.__source.__vars;
 	if (ex.__vars == null) ex.__vars = new haxe.ds.StringMap();
 	return ex.__vars;
 }
@@ -1520,61 +1550,28 @@ function floorAttach(o) {
 }
 
 // ---- hurtInterrupt
-// the check an object's code makes of each hit about to land on it (`setHurtInterrupt`): handed
-// the one hitting it, as `target`, and a hit it answers true is not landed; null takes the check
-// away. the hit is turned away where it is dealt, so every object in the match that can hit is
-// listened to as it comes in. the checks are kept in the match's globals (another object's own
-// exports may be the engine's, with no room for them)
-function hurtChecks() {
-	if (match.globals.__hurtChecks == null) { match.globals.__hurtChecks = []; match.globals.__hurtWatched = []; }
-	return match.globals.__hurtChecks;
-}
-function hurtInterrupt(o, f) {
-	if (o == null) return;
-	var all = hurtChecks();
-	var mine = null;
-	for (h in all) if (h.o == o) mine = h;
-	if (mine == null) { mine = { o: o, f: f }; all.push(mine); } else mine.f = f;
-	var watch = function() {
-		var seen = match.globals.__hurtWatched;
-		var objs = [];
-		for (c in match.getCharacters()) objs.push(c);
-		for (p in match.getProjectiles()) objs.push(p);
-		for (g in match.getCustomGameObjects()) objs.push(g);
-		for (a in objs) {
-			if (seen.indexOf(a) >= 0) continue;
-			seen.push(a);
-			var by = a;
-			by.addEventListener(GameObjectEvent.HITBOX_CONNECTED, function(e) {
-				var foe = e.data.foe;
-				if (foe == null) return;
-				for (h in match.globals.__hurtChecks) if (h.o == foe && h.f != null && h.f({ target: by, attackBoxData: e.data.hitboxStats, collisionRect: null }) == true) { e.data.hitboxStats.disabled = true; return; }
-			}, { persistent: true });
-		}
-	};
-	watch();
-	o.addTimer(1, -1, watch, { persistent: true });
+// the check its code makes of each hit about to land on it (`setHurtInterrupt`): one it answers true is not landed
+var hurtCheck = self.makeObject(null);
+function hurtInterrupt(hit) {
+	var f = hurtCheck.get();
+	return f != null && f({ target: hit.owner, attackBoxData: hit, collisionRect: null }) == true;
 }
 
 // ---- grantFinal
-// a final smash given to a fighter (`grantFinalSmash`): the special it starts next is its final
-// smash (the source's `special` attack, which a converted fighter publishes, `__finalSmash`), as
-// the source's fighter holding a smash ball does; one with none of its own is given nothing. whether
-// it was given one. the fighter watches for that special itself, each frame (`finalHeldFrame`)
+// a final smash given to a fighter: the special it starts next is its final smash, as a fighter
+// holding a smash ball does; one with none of its own is given nothing. whether it was given one
 function grantFinal(who) {
-	if (who == null || who.isDisposed() || who.exports == null || who.exports.__finalSmash == null) return false;
-	who.exports.__finalHeld = true;
+	if (who == null || who.isDisposed() || who.exports.finalSmash == null) return false;
+	// (one listener a fighter, so given twice is given once)
+	if (who.exports.__finalNext == null) who.exports.__finalNext = function(e) {
+		var special = who.inState(CState.SPECIAL_NEUTRAL) || who.inState(CState.SPECIAL_SIDE) || who.inState(CState.SPECIAL_UP) || who.inState(CState.SPECIAL_DOWN);
+		if (!special && !who.inStateGroup(CStateGroup.KO)) return;
+		who.removeEventListener(EntityEvent.STATE_CHANGE, who.exports.__finalNext);
+		if (special) who.exports.finalSmash();
+	};
+	who.removeEventListener(EntityEvent.STATE_CHANGE, who.exports.__finalNext);
+	who.addEventListener(EntityEvent.STATE_CHANGE, who.exports.__finalNext, { persistent: true });
 	return true;
-}
-// (the frame it goes into a special, from one it was not in: the press that would start it)
-var finalWasSpecial = self.makeObject(false);
-function finalHeldFrame() {
-	var special = self.inState(CState.SPECIAL_NEUTRAL) || self.inState(CState.SPECIAL_SIDE) || self.inState(CState.SPECIAL_UP) || self.inState(CState.SPECIAL_DOWN);
-	var started = special && !finalWasSpecial.get();
-	finalWasSpecial.set(special);
-	if (self.exports.__finalHeld != true) return;
-	if (self.inStateGroup(CStateGroup.KO)) { self.exports.__finalHeld = false; return; }
-	if (started) { self.exports.__finalHeld = false; finalWasSpecial.set(false); self.exports.__finalSmash(); }
 }
 
 // ---- heavyArmor
@@ -2324,9 +2321,9 @@ function partOf(o, n) {
 // ---- ejectFoes
 // the fighters it holds shot out (`ejectOpponent`): let go, dealt 10, and sent flying the way it
 // faces at 15 (the source's units, its speeds being the fighter's facing's) for thirteen source frames
-function ejectFoes(c) {
+function ejectFoes(c, ?inside) {
 	if (c == null || c.getAllGrabbedFoes == null) return;
-	var foes = c.getAllGrabbedFoes();
+	var foes = inside != null ? inside : c.getAllGrabbedFoes();
 	if (foes == null) return;
 	var held = foes.copy();
 	c.releaseAllCharacters();
@@ -2346,6 +2343,8 @@ function ejectFoes(c) {
 			f.setXSpeed(-15 * SPEED);
 			f.setYSpeed(0);
 			left--;
+			// (it drops where the star ends)
+			if (left == 0) f.setXSpeed(0);
 			var hit = STAR_HIT;
 			if (hit == null || c.isDisposed()) return;
 			for (o in match.getCharacters()) {

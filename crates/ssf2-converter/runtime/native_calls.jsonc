@@ -80,7 +80,7 @@
   // let go: a fighter holding someone lets them go, and one held is let go by whoever holds it
   "release": "if ({self}.getAllGrabbedFoes() != null && {self}.getAllGrabbedFoes().length > 0) {self}.releaseAllCharacters(); else for (c in match.getCharacters()) { var held = c.getAllGrabbedFoes(); if (held != null && held.indexOf({self}) >= 0) c.releaseCharacter({self}); }",
   // a jump by label on another object's clip: its owner's script runs it (`exports.__playFrame`)
-  "playFrame": "if ({self}.exports.__playFrame != null) {self}.exports.__playFrame({0})",
+  "playFrame": "if ({self}.exports.{jump} != null) {self}.exports.{jump}({0})",
   // the projectile a fighter fired last
   "getCurrentProjectile": { "code": "{self}.exports.__lastProj", "returns": "object" },
 
@@ -99,6 +99,7 @@
   "PeptideAPI.random": { "code": "Random.getFloat(0, 1)", "returns": "number" },
   "PeptideAPI.randomInteger": { "code": "Random.getInt({0}, {1})", "returns": "number" },
   // the language's own random is not there on the Fraymakers side, and would not replay alike
+  "Math.atan": { "code": "Math.atan2({0}, 1)", "returns": "number" },
   "Math.random": { "code": "Random.getFloat(0, 1)", "returns": "number" },
   "PeptideAPI.getCamera": { "code": "match.getCamera()", "returns": "object" },
   "PeptideAPI.playSound": { "code": "AudioClip.play(self.getResource().getContent({0}))", "returns": "object" },
@@ -164,7 +165,7 @@
   "bringInFront": "{self}.bringInFront({0})",
   "swapDepthGrabbed": "if ({self}.getAllGrabbedFoes() != null && {self}.getAllGrabbedFoes().length > 0) { if ({0} == true) {self}.bringInFront({self}.getAllGrabbedFoes()[0]); else {self}.sendBehind({self}.getAllGrabbedFoes()[0]); }",
   // the one it holds shows one of its own poses, by label (its own script's jump)
-  "grabbedHurtFrame": "if ({self}.getAllGrabbedFoes() != null && {self}.getAllGrabbedFoes().length > 0 && {self}.getAllGrabbedFoes()[0].exports.__playFrame != null) {self}.getAllGrabbedFoes()[0].exports.__playFrame({0})",
+  "grabbedHurtFrame": "",
   // not ported: an effect or clip moved in the drawing order of the stage (this engine draws an
   // effect on the layer it was made on)
   "pushEffectBehind": "",
@@ -198,7 +199,7 @@
   "toHeld": "if ({self} != null && {self}.exports != null && {self}.exports.__ask != null) {self}.exports.__ask(\"toHeld\", null)",
   // a fighter grabbed by the one with that id; let go by whoever holds it
   "getUID": { "code": "{self}.getUid()", "returns": "number" },
-  "grab": { "code": "grabBy({self}, {0})", "helper": "grabBy", "returns": "bool" },
+  "grab": { "code": "grabBy({self}, {0}{,2})", "helper": "grabBy", "returns": "bool" },
   "grabRelease": "if ({self}.getAllGrabbedFoes() != null && {self}.getAllGrabbedFoes().length > 0) {self}.releaseAllCharacters(); else for (c in match.getCharacters()) { var held = c.getAllGrabbedFoes(); if (held != null && held.indexOf({self}) >= 0) c.releaseCharacter({self}); }",
   "isEqual": { "code": "({0} == {self})", "returns": "bool" },
   "camFocus": "match.getCamera().addTimedTarget({self}, {0} * 2)",
@@ -221,7 +222,7 @@
   "isZDropped": { "code": "zDropped.get()", "returns": "bool" },
   "getHolder": { "code": "holder.get()", "returns": "object" },
   // its holder letting go of the item it holds, asked by another object (the item itself)
-  "dropItem": "if ({self} != null && {self}.exports.__dropItem != null) {self}.exports.__dropItem()",
+  "dropItem": "if ({self} != null && {self}.exports.itemHeld != null && {self}.exports.itemHeld.get() != null) {self}.exports.itemHeld.get().exports.drop()",
   // an item's own stats written by its code: the engine's stat for each it keeps (`{v}` the value)
   "item_stats": {
     "gravity": "gravity: {v} * {accel}",
@@ -283,12 +284,12 @@
   "ejectOpponent": { "code": "ejectFoes({self})", "helper": "ejectFoes" },
   // the attack it is in, by the source's name for it (its clip's label): what a fighter publishes,
   // else the animation it plays
-  "getCurrentFrame": { "code": "({self} == null ? null : ({self}.exports.__label != null ? {self}.exports.__label() : {self}.getAnimation()))", "returns": "string" },
+  "getCurrentFrame": { "code": "({self} == null ? null : ({self}.getAnimationStatsMetadata() == null || {self}.getAnimationStatsMetadata().label == null ? {self}.getAnimation() : {self}.getAnimationStatsMetadata().label))", "returns": "string" },
   // how long its attack has run, in the source's frames (this animation's, where an attack plays several)
   "getExecTime": { "code": "Std.int(({self}.getCurrentFrame() + 1) / 2)", "returns": "number" },
-  // a check its code makes of each hit its own boxes land, before the hit lands: one it answers
-  // true is not landed (dedede's attacks pass through his own gordo, a popped balloon hurts no one)
-  "setHurtInterrupt": { "code": "hurtInterrupt({self}, {0})", "helper": "hurtInterrupt", "handed": [0] },
+  // the check its code makes of each hit about to land on it: one it answers true is not landed
+  // (the engine asks `hurtInterrupt` by that name)
+  "setHurtInterrupt": { "code": "hurtCheck.set({0})", "helper": "hurtInterrupt", "handed": [0] },
   // the match's winners and losers, which this engine tells no fighter while it plays
   // the match's winners and losers as it stands (`standings`)
   "PeptideAPI.getWinners": { "code": "standings(true)", "helper": "standings", "returns": "object" },
@@ -361,6 +362,9 @@
   "reverse": { "code": "reversedList({self})", "helper": "reversedList", "returns": "object" },
   // the match's settings: a versus match on none of the source's stages, with none of its special
   // modes on, one entry a player as the match's fighters stand
+  // (a setting that is the same in every match here, read off them by its path)
+  "PeptideAPI.getGameSettings.levelData.stage": { "code": "\"\"", "returns": "string" },
+  "PeptideAPI.getGameSettings.levelData.specialModes": { "code": "0", "returns": "number" },
   "PeptideAPI.getGameSettings": { "code": "gameSettings()", "helper": "gameSettings", "returns": "record" },
   // what the match keeps by name for every object's code
   "PeptideAPI.gameVar": { "code": "gameVars().get({0})", "helper": "gameVars" },
@@ -465,7 +469,7 @@
   "PeptideAPI.hitTestGround": { "code": "groundAt({0}, {1}{,2})", "helper": "groundAt", "returns": "object" },
   // an item another object makes: its owner makes it, lying free where it says
   // (its maker: the owner, or the one an item keeps once its blast is anyone's, `__maker`)
-  "PeptideAPI.makePickup": { "code": "((self.exports.__maker != null ? self.exports.__maker : self.getOwner()) != null && (self.exports.__maker != null ? self.exports.__maker : self.getOwner()).exports.__makeItem != null ? (self.exports.__maker != null ? self.exports.__maker : self.getOwner()).exports.__makeItem({0}, {size}, {ox}, {oy}{,1}{,2}) : null)", "returns": "object" },
+  "PeptideAPI.makePickup": { "code": "({maker} == null || {maker}.exports.makeItem == null ? null : {maker}.exports.makeItem({0}, {size}, {ox}, {oy}{,1}{,2}))", "returns": "object" },
   // a launch by the source's formula, and its speed (source pixels a source frame)
   "PeptideAPI.knockbackOf": { "code": "knockbackOf({0}, {1}, {2}, {3}, {4}, {5}{,6})", "helper": "knockbackOf", "returns": "number" },
   "PeptideAPI.knockbackVelocityOf": { "code": "(({0}) * 0.213725)", "returns": "number" },
@@ -602,7 +606,7 @@
   "getID": "{self}.getUid()",
   // its team: one its code set (`setTeamID`), else the engine's
   "getTeamID": { "code": "teamOf({self})", "helper": "teamSet", "returns": "number" },
-  "getMetalStatus": "({self} != null && {self}.exports != null && {self}.exports.__isMetal == true)",
+  "getMetalStatus": { "code": "({self} != null && {self}.exports != null && {self}.exports.__isMetal == true)", "returns": "bool" },
   "isForcedCrash": "false",
   "isCPU": "false",
   "cpuLevel": "0",
@@ -622,7 +626,7 @@
   "nearBottomLeft": "false",
   "nearBottomRight": "false",
   "shake": "match.getCamera().shake({0})",
-  "getLinkageID": "{self}.exports == null ? null : {self}.exports.__linkageId",
+  "getLinkageID": { "code": "getMetadataSafely({self}).linkage_id", "helper": "getMetadataSafely", "returns": "string" },
   "getUses": "{self}.exports.__uses == null ? 0 : {self}.exports.__uses",
   "isFacingLeft": "!{self}.isFacingRight()",
   "isIntangible": "{self}.hasBodyStatus(BodyStatus.INTANGIBLE)",
@@ -676,8 +680,8 @@
   "warioWareEffect": {"code": "null", "returns": "object", "gap": "warioWareEffect: the microgames' screen effect"},
   "getTopLeftPoint": "Point.create(match.getCamera().getX() / {size}, match.getCamera().getY() / {size})",
   "getMode": "match.getCamera().getMode()",
-  "activateItem": "{self}.exports.__askActive = true",
-  "deactivateItem": "{self}.exports.__askActive = false",
+  "activateItem": "",
+  "deactivateItem": "",
   // star KOs turned off: a fighter past the top is KO'd at once, which is the only KO this engine
   // has, so the stage plays as its source does; turned on, the KO still lands
   "setStarKOEnabled": {"code": "null", "returns": "object"},

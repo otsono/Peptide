@@ -154,7 +154,7 @@ impl Ty {
         match n { "bool" => Ty::Bool, "number" => Ty::Num, "string" => Ty::Str, "object" => Ty::Object, "rect" | "record" => Ty::Rect, _ => Ty::Any }
     }
     fn declared(t: Option<&str>) -> Ty {
-        match t.map(short) { Some("Number" | "int" | "uint") => Ty::Num, Some("Boolean") => Ty::Bool, Some("String") => Ty::Str, _ => Ty::Any }
+        match t.map(short) { Some("Number" | "int" | "uint") => Ty::Num, Some("Boolean") => Ty::Bool, Some("String") => Ty::Str, Some("Point" | "Rectangle") => Ty::Rect, _ => Ty::Any }
     }
 }
 
@@ -270,6 +270,13 @@ pub struct Object<'a> {
     /// the projectiles an item declares it fires, published for its holder's code to fire through
     /// it (`__fire`: a ray gun a fighter swings shoots its own shot)
     pub shots: Vec<String>,
+    /// what the whole project's code asks, writes and turns (`facts`)
+    pub facts: &'a super::facts::Facts,
+    /// the projectiles it fires whose entity another declaration of its is written as too, stated
+    /// differently: told which it is fired as
+    pub shares: BTreeSet<String>,
+    /// what each projectile it declares states, as plain values
+    pub shot_stats: BTreeMap<String, BTreeMap<String, String>>,
 }
 
 /// one of a fighter's parts: how its code names it, and each animation that places it, as
@@ -327,7 +334,8 @@ pub struct Written {
     pub blocks: BTreeSet<String>,
     /// the stats of its attacks its code reads by name (a fighter's `declared` answers them)
     pub stat_keys: BTreeSet<String>,
-    /// the boxes' metadata its code changes, by (class, the source's box number, key): its
+    /// the boxes' metadata its code changes, by (class, the source's box number, 0 for one worked
+    /// out as it runs, key): its
     /// animations put back what their attack declares as they start
     pub box_meta: BTreeSet<(String, u32, String)>,
     /// the container each class's field is kept in, by (class, field), for the fields its code uses
@@ -339,9 +347,8 @@ pub struct Written {
     pub inlined: BTreeSet<(u16, u32)>,
     /// what the source does that nothing here does
     pub gaps: BTreeSet<String>,
-    /// the animations its code jumps into at a label inside them: their first frame's own code
-    /// waits out such a jump (`playLabelIn`)
-    pub mid_targets: BTreeSet<String>,
+    /// the sounds its code plays by name
+    pub sounds: BTreeSet<String>,
 }
 
 /// whether a method of an object's classes is ever run: a frame script, one of the API's hooks, or
@@ -395,13 +402,17 @@ pub fn write(o: &Object) -> Result<Written, String> {
     let once = |o: &Object| {
         let mut w = Writer::new(o)?;
         w.learn_fields();
-        if o.power_record {
-            if !o.effect_names.is_empty() { w.effect_art()?; }
-            if !o.effect_inners.is_empty() { w.inner_clips()?; w.effect_jump()?; }
-        }
+        if o.power_record && !o.effect_inners.is_empty() { w.effect_art()?; w.effect_jump()?; }
         // (an object with parts draws them from its start, `projPart`)
         if !o.own_parts.is_empty() && !o.fighter && !o.stage { w.util("projPart")?; }
-        w.write()
+        // (the art its effects are is only noted where a scale of one is not known as it is written)
+        let noted = |t: &str| super::attack_calls::calls(t, "ownArtMade", &mut |a| a.first().cloned());
+        w.write().map(|mut out| {
+            if !out.functions.iter().any(|t| super::plain::functions(t).iter().any(|f| f.0 == "artScale")) {
+                for t in out.functions.iter_mut().chain(out.frames.values_mut()).chain(out.start.iter_mut()).chain(out.tick.iter_mut()) { *t = noted(t); }
+            }
+            out
+        })
     };
     APART.with(|a| a.borrow_mut().clear());
     loop {
@@ -422,6 +433,7 @@ pub fn census(o: &Object) -> Vec<String> {
         for m in c.methods.iter().filter(|m| !declares(m) && reached(o, c, m)) {
             let name = w.methods[&member_key(&c.name, &method_name(m))].clone();
             w.in_frame = c.frame_scripts.iter().any(|fs| fs.method == m.name);
+            w.at_start = c.frame_scripts.iter().any(|fs| fs.method == m.name && fs.frame == 0);
             if let Err(e) = w.function(&name, &m.function) { out.push(format!("{}.{}: {e}", short(&c.name), m.name)); }
         }
     }
@@ -503,6 +515,17 @@ struct Writer<'o, 'a> {
     methods: BTreeMap<String, String>,
     /// the class being written, for its jumps by label
     class: String,
+    /// its methods that hand back what they are given, the other way when it faces left
+    flips: BTreeSet<String>,
+    /// what `holds_itself_everywhere` found, by field
+    itself_seen: std::cell::RefCell<BTreeMap<String, bool>>,
+    /// what `fired_names` found, with how many methods there were
+    fired_seen: Option<(usize, BTreeSet<String>)>,
+    /// the object the engine call being written is made on, as its code names it
+    recv: Option<Expr>,
+    /// what the statement being written needs made before it: each, by what makes it, its variable
+    /// and its lines (none while what is written may not run)
+    before: Option<Vec<(Vec<Expr>, String, Vec<String>)>>,
     /// the current function's registers, by number: (name, what it holds)
     locals: BTreeMap<u32, (String, Holds)>,
     /// helpers the code needs, by name
@@ -514,10 +537,12 @@ struct Writer<'o, 'a> {
     strict: bool,
     /// an item's box stats being written: its own code starting its attack (`armHits`)
     arming: bool,
-    /// the animations its code jumps into at a label inside them (`playLabelIn`)
-    mid_targets: BTreeSet<String>,
+    /// the sounds its code plays by name
+    sounds: BTreeSet<String>,
     /// state containers the helpers need, by name
     kept: BTreeMap<String, String>,
+    /// its values other code may ask for, by the name they are published under: the container of each
+    shared: BTreeMap<String, String>,
     /// fields some code reads or writes
     read: BTreeSet<String>,
     /// the call being written is a whole statement (nothing takes its value)
@@ -546,6 +571,8 @@ struct Writer<'o, 'a> {
     /// the attack stats its code reads by name
     stat_keys: BTreeSet<String>,
     box_meta: BTreeSet<(String, u32, String)>,
+    /// the box stats the records written to a box as they are handed have, where every one is known
+    box_keys: Option<BTreeSet<String>>,
     /// the helper that jumps its clip to a frame by number, written once a jump by number asks for it
     jump_by_number: Option<String>,
     /// the object an effect being written is made on (`self`, or one it keeps)
@@ -554,6 +581,8 @@ struct Writer<'o, 'a> {
     testing: bool,
     /// whether the function being written is a frame script
     in_frame: bool,
+    /// whether that frame is its clip's first
+    at_start: bool,
     /// the listener being added says it is kept (`persistent`)
     listen_kept: bool,
     /// the variables the function being written shares with the closures it makes
@@ -567,6 +596,8 @@ struct Writer<'o, 'a> {
     learned: bool,
     /// the fields kept as plain variables of the frames' own code (a clip's), by member key
     plain: BTreeSet<String>,
+    /// its fields no code ever gives another value than the one they state: that value, by member key
+    consts: BTreeMap<String, String>,
     /// a fighter's clips' fields, by (class, field): containers its frame code sets as the clip starts
     clip_fields: BTreeSet<String>,
     /// every name the script itself defines, which a frame's own variables keep clear of
@@ -605,9 +636,9 @@ struct Writer<'o, 'a> {
 impl<'o, 'a> Writer<'o, 'a> {
     fn new(o: &'o Object<'a>) -> Result<Self, String> {
         let mut w = Writer { o, flat: BTreeMap::new(), flat_used: BTreeMap::new(), pkg: Vec::new(), pkg_ids: BTreeMap::new(), recs: Vec::new(), rec_lists: BTreeMap::new(), rec_fields: BTreeMap::new(), rt_lists: BTreeMap::new(), lit_rt: BTreeMap::new(), rt_fields: BTreeMap::new(), foreign_handlers: BTreeSet::new(), primed: false, clip_recs: BTreeSet::new(), max_args: BTreeMap::new(), part_params: BTreeMap::new(), nested_recs: BTreeMap::new(), part_lists: BTreeMap::new(), part_locals: BTreeSet::new(), part_written: BTreeSet::new(), record: None, rec_locals: BTreeMap::new(), stage_locals: BTreeSet::new(), empty_locals: BTreeSet::new(), self_locals: BTreeMap::new(), local_src: BTreeMap::new(), game_ticks: BTreeMap::new(), every_frame_extra: BTreeSet::new(), given: None, fields: BTreeMap::new(), methods: BTreeMap::new(), class: String::new(),
-                             locals: BTreeMap::new(), helpers: BTreeMap::new(), gaps: BTreeSet::new(), mid_targets: BTreeSet::new(), kept: BTreeMap::new(), read: BTreeSet::new(), clip_fields: BTreeSet::new(), top: false, effects: 0, own_stats: BTreeSet::new(), floor: BTreeMap::new(), floor_speed: false, ends: BTreeMap::new(), release: BTreeSet::new(), statics: BTreeSet::new(), body: Vec::new(), touches: BTreeMap::new(), owners: ["self.getOwner()".to_string()].into(), blocks: BTreeSet::new(), stat_keys: BTreeSet::new(), box_meta: BTreeSet::new(), jump_by_number: None, effect_on: "self".into(), testing: false, in_frame: false, listen_kept: false, captured: BTreeSet::new(), captured_ty: BTreeMap::new(), learning: false, seen: BTreeMap::new(), learned: false, plain: BTreeSet::new(), globals: BTreeSet::new(), inline: false, frame_top: false, nparams: 0, current_fn: String::new(), returns: BTreeMap::new(), method_ty: BTreeMap::new(), param_ty: BTreeMap::new(), param_elem: BTreeMap::new(), part_fields: BTreeMap::new(), drawn: BTreeMap::new(), drawn_locals: BTreeSet::new(), local_elem: BTreeMap::new(), temp_ty: BTreeMap::new(), list_elem: BTreeMap::new(), defaults: Vec::new(), strict: false, arming: false };
+                             before: None, recv: None, flips: BTreeSet::new(), fired_seen: None, itself_seen: Default::default(), locals: BTreeMap::new(), helpers: BTreeMap::new(), gaps: BTreeSet::new(), sounds: BTreeSet::new(), box_keys: None, kept: BTreeMap::new(), shared: BTreeMap::new(), read: BTreeSet::new(), consts: BTreeMap::new(), clip_fields: BTreeSet::new(), top: false, effects: 0, own_stats: BTreeSet::new(), floor: BTreeMap::new(), floor_speed: false, ends: BTreeMap::new(), release: BTreeSet::new(), statics: BTreeSet::new(), body: Vec::new(), touches: BTreeMap::new(), owners: ["self.getOwner()".to_string()].into(), blocks: BTreeSet::new(), stat_keys: BTreeSet::new(), box_meta: BTreeSet::new(), jump_by_number: None, effect_on: "self".into(), testing: false, in_frame: false, at_start: false, listen_kept: false, captured: BTreeSet::new(), captured_ty: BTreeMap::new(), learning: false, seen: BTreeMap::new(), learned: false, plain: BTreeSet::new(), globals: BTreeSet::new(), inline: false, frame_top: false, nparams: 0, current_fn: String::new(), returns: BTreeMap::new(), method_ty: BTreeMap::new(), param_ty: BTreeMap::new(), param_elem: BTreeMap::new(), part_fields: BTreeMap::new(), drawn: BTreeMap::new(), drawn_locals: BTreeSet::new(), local_elem: BTreeMap::new(), temp_ty: BTreeMap::new(), list_elem: BTreeMap::new(), defaults: Vec::new(), strict: false, arming: false };
         // every class's names, each kept as it is unless the name is taken
-        let mut taken: BTreeSet<String> = ["self", "match", "stage", "characters", "initialize", "update", "onTeardown", "onKill", "onDestroy", "life", "age", "started", "freshHit"]
+        let mut taken: BTreeSet<String> = ["self", "match", "stage", "characters", "initialize", "update", "onTeardown", "onKill", "onDestroy", "life", "age", "started", "freshHit", "fire"]
             .into_iter().map(String::from).collect();
         // (the engine's own script globals, `engine.names`: content by one of those names would hide it)
         taken.extend(o.runtime.engine_names.iter().cloned());
@@ -630,7 +661,9 @@ impl<'o, 'a> Writer<'o, 'a> {
             let id = ident(n);
             if taken.insert(id.clone()) { return id }
             // (a name taken already: the next of it free, `effects2`)
-            (2..).map(|k| format!("{id}{k}")).find(|x| taken.insert(x.clone())).unwrap_or(id)
+            // (a fighter's: named for its move by the last pass, `plain::names`)
+            let sep = if o.fighter { "__" } else { "" };
+            (2..).map(|k| format!("{id}{sep}{k}")).find(|x| taken.insert(x.clone())).unwrap_or(id)
         };
         let all: Vec<&ClassModel> = o.itself.into_iter().chain(o.classes.iter().copied()).collect();
         // a member two of a fighter's clips state the same way is one member, under the first's name
@@ -703,7 +736,7 @@ impl<'o, 'a> Writer<'o, 'a> {
                 };
                 if !fine { return Err(format!("{}'s constructor does more than register its frames", c.name)) }
             }
-            for m in c.methods.iter().filter(|m| !declares(m)) { let key = member_key(&c.name, &method_name(m)); let id = name_for(&accessor_name(m), &key, &mut taken, &w); w.methods.insert(key, id); }
+            for m in c.methods.iter().filter(|m| !declares(m)) { let key = member_key(&c.name, &method_name(m)); let id = name_for(&accessor_name(m), &key, &mut taken, &w); if flips(&m.function) { w.flips.insert(id.clone()); } w.methods.insert(key, id); }
             // whether a floor listener of its reads its speed (it is then told the speed it came down at)
             for m in &c.methods {
                 crate::model::ast::walk_exprs(&m.function.body, &mut |e| if let Expr::Call(f, a) = e {
@@ -971,7 +1004,50 @@ impl<'o, 'a> Writer<'o, 'a> {
             w.methods.insert(member_key(&k.name, "copy"), format!("{kid}_copy"));
         }
         w.globals = taken;
+        if !o.stage { w.learn_constants(); }
         Ok(w)
+    }
+
+    /// its fields that only ever hold the one value they state: written as that value under their
+    /// name, with no container, as nothing is there to restore. one another object's code reaches
+    /// into stays kept, as does one the rules read or set by name (`{field:..}`)
+    fn learn_constants(&mut self) {
+        // (what the game's own rules set on a clip, and whether it waits, `emit::cancels`)
+        let mut by_rules = super::attack_stats::table().fields_named();
+        by_rules.insert("waiting".into());
+        // (and what another package's code asks of an object lent to it)
+        if let Ok(a) = asked_fields().lock() { by_rules.extend(a.iter().cloned()); }
+        let plain = |v: &Expr| matches!(v, Expr::Int(_) | Expr::Num(_) | Expr::Bool(_) | Expr::Str(_)) || matches!(v, Expr::Unary(UnOp::Neg, x) if matches!(**x, Expr::Int(_) | Expr::Num(_)));
+        let model = self.o.model;
+        // (every value any code of the package gives a field of each name, and the classes that write
+        // theirs by a name worked out as it runs)
+        let mut given: BTreeMap<&str, Vec<&Expr>> = BTreeMap::new();
+        let mut by_name: BTreeSet<&str> = BTreeSet::new();
+        for c in model.classes.values() {
+            for b in c.methods.iter().map(|m| &m.function.body).chain([&c.constructor.body, &c.static_init.body]) {
+                let named = |p: &Place| matches!(p, Place::Index(Expr::This, k) if !matches!(k, Expr::Str(_)));
+                let mut any = false;
+                super::facts::assigned(b, &mut |p, _| any |= named(p));
+                walk_exprs(b, &mut |e| if let Expr::Assign(p, _) = e { any |= named(p); });
+                if any { by_name.insert(c.name.as_str()); }
+                collect_given(b, &mut given);
+            }
+        }
+        let classes: Vec<&ClassModel> = self.o.itself.into_iter().chain(self.o.classes.iter().copied()).collect();
+        for c in classes.iter().filter(|c| !by_name.contains(c.name.as_str())) {
+            for f in &c.fields {
+                let key = member_key(&c.name, &f.name);
+                if !matches!(self.fields.get(&key), Some((id, Holds::Value(_))) if !id.contains('.')) || self.plain.contains(&key) { continue }
+                if by_rules.contains(&f.name) || self.o.facts.gets.contains(&f.name) || self.o.facts.sets.contains(&f.name) { continue }
+                let Some(d) = f.default.as_ref().filter(|d| plain(d)) else { continue };
+                let Some(t) = literal(d) else { continue };
+                if given.get(f.name.as_str()).is_some_and(|vs| vs.iter().any(|v| literal(v).as_ref() != Some(&t))) { continue }
+                if let Some((_, h)) = self.fields.get_mut(&key) { *h = Holds::Value(known(t.clone()).1); }
+                self.clip_fields.remove(&key);
+                self.plain.insert(key.clone());
+                self.consts.insert(key, t);
+            }
+        }
     }
 
     /// what each field holds, learned from all the code before any of it is written (a method
@@ -992,6 +1068,7 @@ impl<'o, 'a> Writer<'o, 'a> {
                 for m in c.methods.iter().filter(|m| !declares(m)) {
                     let name = self.methods[&member_key(&c.name, &method_name(m))].clone();
                     self.in_frame = c.frame_scripts.iter().any(|fs| fs.method == m.name);
+                    self.at_start = c.frame_scripts.iter().any(|fs| fs.method == m.name && fs.frame == 0);
                     let _ = self.function(&name, &m.function);
                 }
             }
@@ -1053,7 +1130,7 @@ impl<'o, 'a> Writer<'o, 'a> {
         }
     }
 
-    /// whether every value the class's code puts in a field is the object's owner
+    /// whether every value the class's code puts in a field is the object's owner (or nothing, before it)
     fn holds_owner(&self, c: &ClassModel, field: &str) -> bool {
         let mut any = false;
         let mut all = true;
@@ -1061,7 +1138,7 @@ impl<'o, 'a> Writer<'o, 'a> {
         let me = |e: &Expr| matches!(e, Expr::This) || matches!(e, Expr::Member(t, f) if matches!(**t, Expr::This) && fields.contains(f)) || is_itself(e);
         for m in &c.methods {
             walk(&m.function.body, &mut |s| if let Stmt::Assign(Place::Member(t, f), v) = s {
-                if matches!(t, Expr::This) && f == field {
+                if matches!(t, Expr::This) && f == field && !matches!(v, Expr::Null | Expr::Undefined) {
                     any = true;
                     all &= matches!(v, Expr::Call(g, a) if a.is_empty() && matches!(&**g, Expr::Member(o, n) if n == "getOwner" && me(o)))
                         // (in another object's clip, the fighter it belongs to: `getCharacter(this)`)
@@ -1076,8 +1153,11 @@ impl<'o, 'a> Writer<'o, 'a> {
     /// (`self.self = SSF2API.getProjectile(this)`)
     /// whether every class of the package that declares a field keeps the object it runs as in it
     fn holds_itself_everywhere(&self, field: &str) -> bool {
+        if let Some(b) = self.itself_seen.borrow().get(field) { return *b }
         let keepers: Vec<&ClassModel> = self.o.model.classes.values().filter(|c| !self.o.runtime.provides(&c.name) && c.fields.iter().any(|d| d.name == field && !d.is_static)).collect();
-        !keepers.is_empty() && keepers.iter().all(|c| self.holds_itself(c, field))
+        let all = !keepers.is_empty() && keepers.iter().all(|c| self.holds_itself(c, field));
+        self.itself_seen.borrow_mut().insert(field.to_string(), all);
+        all
     }
 
     fn holds_itself(&self, c: &ClassModel, field: &str) -> bool {
@@ -1214,12 +1294,15 @@ impl<'o, 'a> Writer<'o, 'a> {
             if let Some(id) = self.method("update") { out.tick.push(format!("{id}();")); }
         }
         let mut shared: BTreeMap<String, String> = BTreeMap::new();
+        // (the clips a shared one belongs to, which its jumps are written for: `emit::jumps`)
+        let mut shared_by: BTreeMap<String, Vec<String>> = BTreeMap::new();
         for c in &classes {
             self.class = c.name.clone();
             let frame_of: BTreeMap<&str, u32> = c.frame_scripts.iter().map(|fs| (fs.method.as_str(), fs.frame)).collect();
             for m in c.methods.iter().filter(|m| !declares(m) && reached(self.o, c, m)) {
                 let name = self.methods[&member_key(&c.name, &method_name(m))].clone();
                 self.in_frame = frame_of.contains_key(m.name.as_str());
+                self.at_start = frame_of.get(m.name.as_str()) == Some(&0);
                 // (a fighter's frame's code is its keyframe's: written there as it is, unless other code
                 // calls it by name too)
                 let at = frame_of.get(m.name.as_str()).copied().zip(c.symbol);
@@ -1233,15 +1316,22 @@ impl<'o, 'a> Writer<'o, 'a> {
                 }
                 // (one two clips share is written once)
                 if let Some(was) = shared.get(&name) {
-                    if was != &text { APART.with(|a| a.borrow_mut().insert(member_key(&c.name, &method_name(m)))); return Err(NOT_ONE.into()) }
+                    let by = shared_by.entry(name.clone()).or_default();
+                    let same = by.first().is_some_and(|k| text.replace(&quote(&c.name), &quote(k)) == *was);
+                    if same { by.push(c.name.clone()); }
+                    if was != &text && !same { APART.with(|a| a.borrow_mut().insert(member_key(&c.name, &method_name(m)))); return Err(NOT_ONE.into()) }
                     continue;
                 }
                 shared.insert(name.clone(), text.clone());
+                shared_by.insert(name.clone(), vec![c.name.clone()]);
                 out.functions.push(text);
                 if let Some((f, sym)) = at {
                     out.frames.insert((sym, f + 1), format!("{name}();"));
                 }
             }
+        }
+        for (name, by) in shared_by.iter().filter(|(_, by)| by.len() > 1) {
+            if let Some(t) = out.functions.iter_mut().find(|t| **t == shared[name]) { *t = t.replace(&quote(&by[0]), &quote(&by.join("|"))); }
         }
         // (a static field its class's setup fills with a value written out: filled as it starts)
         let mut static_starts: Vec<String> = Vec::new();
@@ -1262,6 +1352,11 @@ impl<'o, 'a> Writer<'o, 'a> {
             let Holds::Value(ty) = holds else { continue };
             if !self.read.contains(key) { continue }
             let (class, field) = key.split_once("::").unwrap_or(("", key));
+            if let Some(v) = self.consts.get(key) {
+                let line = format!("var {id} = {v};");
+                if !out.fields.contains(&line) { out.fields.push(line); }
+                continue
+            }
             let c = classes.iter().filter(|c| c.name == class).find_map(|c| c.fields.iter().find(|f| f.name == field));
             let default = c.and_then(|f| f.default.as_ref()).and_then(literal);
             let whole = c.is_some_and(|f| matches!(f.type_name.as_deref().map(short), Some("int" | "uint")));
@@ -1287,6 +1382,7 @@ impl<'o, 'a> Writer<'o, 'a> {
             out.field_ids.insert((class.to_string(), field.to_string()), id.clone());
         }
         out.fields.extend(self.kept.values().cloned());
+        let kept_before: BTreeSet<String> = self.kept.keys().cloned().collect();
         // (its listeners for the end of each frame, run after its own code each frame)
         for (h, flag) in &self.game_ticks { out.tick.push(format!("if ({flag}.get() == true) {h}(null);")); }
         out.floor = self.floor.iter().map(|(h, l)| (l.clone(), h.clone())).collect();
@@ -1308,20 +1404,21 @@ impl<'o, 'a> Writer<'o, 'a> {
         if self.o.fighter {
             // (its final smash, the source's `special` attack, for whatever gives it one: `grantFinal`)
             if let Some(anim) = (self.o.root_anim)("special") {
-                self.blocks.insert("start_attack".into());
-                out.publish.push(format!("self.exports.__finalSmash = function() {{ startAttack({}); }};", quote(&anim)));
-                out.publish.push("self.addTimer(1, -1, finalHeldFrame, { persistent: true });".into());
-                self.util("grantFinal")?;
+                out.publish.push(format!("self.exports.finalSmash = function() {{ self.playAnimation({}); }};", quote(&anim)));
             }
-            // (a fighter's: on the clip it shows, whichever that is)
-            if !self.o.stance_labels.is_empty() {
-                self.class = String::new();
-                self.stance_jump("")?;
-                out.publish.push("self.exports.__playFrame = stanceJump;".into());
+            // (its clip sent to a label by another object of its package: the ones they ask for)
+            let own: BTreeSet<&str> = self.o.classes.iter().map(|c| c.name.as_str()).chain(self.o.itself.map(|c| c.name.as_str())).collect();
+            let mut asked = super::facts::Names::default();
+            for (c, l) in &self.o.facts.jumps { if !own.contains(c.as_str()) { match l { Some(l) => { asked.named.insert(l.clone()); } None => asked.any = true } } }
+            let mut to: Vec<String> = asked.named.iter().filter(|l| self.o.stance_labels.values().flatten().any(|h| h.1 == **l)).map(|l| format!("\t\tcase {}: stanceJump({});", quote(l), quote(l))).collect();
+            if asked.any { to.push("\t\tdefault: self.playFrameLabel(label);".into()); }
+            if !to.is_empty() {
+                out.functions.push(format!("// its clip sent to a label by its projectiles' and items' code\nfunction jumpAsked(label) {{\n\tswitch (label) {{\n{}\n\t}}\n}}", to.join("\n")));
+                out.publish.push("self.exports.stanceJump = jumpAsked; /*asked*/".into());
             }
         } else if !cases.is_empty() {
             out.functions.push(helper(self.o.runtime, "helpers", "jump_to", "jumpTo", &[], &cases)?);
-            out.publish.push("self.exports.__playFrame = jumpTo;".into());
+            out.publish.push(if self.staged() { "self.exports.__playFrame = jumpTo;" } else { "self.exports.jumpTo = jumpTo; /*asked*/" }.into());
         }
         // (an item's shots, fired by whoever holds it: `getItem().fireProjectile(name, x, y)`)
         if self.o.item {
@@ -1333,6 +1430,8 @@ impl<'o, 'a> Writer<'o, 'a> {
             }
             if !cases.is_empty() { out.publish.push(format!("self.exports.__fire = function(name, ?x, ?y) {{ switch (name) {{ {} }} return null; }};", cases.join(" "))); }
         }
+        // (a getter is read as a container is)
+        let answer = |m: &crate::model::MethodModel, id: &String| if m.kind == MethodKind::Getter { format!("{{ get: {id} }}") } else { id.clone() };
         // an object's own methods another object's code calls on it, on its exports
         if !self.o.fighter {
             if let Some(c) = self.o.itself {
@@ -1349,7 +1448,7 @@ impl<'o, 'a> Writer<'o, 'a> {
                 }
                 for m in c.methods.iter().filter(|m| !m.is_static && !declares(m) && asked.contains(&m.name)) {
                     if let Some(id) = self.methods.get(&member_key(&c.name, &method_name(m))) {
-                        if out.functions.iter().any(|t| t.contains(&format!("function {id}("))) { out.publish.push(format!("self.exports.{} = {id};", ident(&m.name))); }
+                        if out.functions.iter().any(|t| t.contains(&format!("function {id}("))) { out.publish.push(format!("self.exports.{} = {};", ident(&m.name), answer(m, id))); }
                     }
                 }
             }
@@ -1371,29 +1470,34 @@ impl<'o, 'a> Writer<'o, 'a> {
                 // (a plain variable's is a getter already; a container answers get and set itself)
                 cases.insert(field, format!("case {}: return {id};", quote(field)));
             }
+            if !self.staged() {
+                for ((_, field), id) in &out.field_ids { if cases.remove(field.as_str()).is_some() { out.publish.push(format!("self.exports.{} = {id}; /*asked*/", ident(field))); } }
+            }
             if !cases.is_empty() {
                 let list: Vec<String> = cases.into_values().collect();
                 out.publish.push(format!("self.exports.__fieldOf = function(clip, name) {{ switch (name) {{ {} }} return null; }};", list.join(" ")));
             }
         }
-        // a fighter's own methods another object's code calls on it (reached through
-        // `exports.__source`)
+        // a fighter's own methods another object's code calls on it, and the values it reads or sets by name
         if self.o.fighter {
+            for n in self.o.facts.shared_written.named.union(&self.o.facts.shared_read.named) {
+                let Some(n) = self.o.facts.shared_name(n) else { continue };
+                let id = self.named_value(&n, "null");
+                out.publish.push(format!("self.exports.{n} = {id}; /*asked*/"));
+            }
+            for k in &self.o.facts.stats_written.named {
+                let n = format!("{}Stat", ident(k));
+                let start = (self.o.owner_declares)(k).unwrap_or_else(|| "null".into());
+                let id = self.named_value(&n, &start);
+                out.publish.push(format!("self.exports.{n} = {id}; /*asked*/"));
+            }
+            if let Some(id) = self.shared.get("lastProjectile") { out.publish.push(format!("self.exports.lastProjectile = {id}; /*asked*/")); }
+            if let Some(id) = self.shared.get("sharedVars") { out.publish.push(format!("self.exports.sharedVars = {id}; /*asked*/")); }
             if let Some(c) = self.o.itself {
-                let mut asked: BTreeSet<String> = BTreeSet::new();
-                for k in self.o.model.classes.values() {
-                    for body in k.methods.iter().map(|m| &m.function.body).chain([&k.constructor.body]) {
-                        walk_exprs(body, &mut |e| if let Expr::Call(f, _) = e {
-                            if let Expr::Member(o, n) = &**f { if !matches!(**o, Expr::This) { asked.insert(n.clone()); } }
-                        } else if let Expr::Member(o, n) = e {
-                            // (a getter another object's code reads on it)
-                            if !matches!(**o, Expr::This) && c.methods.iter().any(|m| m.kind == MethodKind::Getter && m.name == *n) { asked.insert(n.clone()); }
-                        });
-                    }
-                }
-                for m in c.methods.iter().filter(|m| !declares(m) && asked.contains(&m.name)) {
+                let facts = self.o.facts;
+                for m in c.methods.iter().filter(|m| !declares(m) && (facts.calls.contains(&m.name) || (m.kind == MethodKind::Getter && facts.gets.contains(&m.name)))) {
                     if let Some(id) = self.methods.get(&member_key(&c.name, &method_name(m))) {
-                        if out.functions.iter().any(|t| t.contains(&format!("function {id}("))) { out.publish.push(format!("source.{} = {id};", ident(&m.name))); }
+                        if out.functions.iter().any(|t| t.contains(&format!("function {id}("))) { out.publish.push(format!("self.exports.{} = {}; /*asked*/", ident(&m.name), answer(m, id))); }
                     }
                 }
             }
@@ -1401,7 +1505,6 @@ impl<'o, 'a> Writer<'o, 'a> {
         // its stats another object's code writes that this engine keeps none of, each published as
         // a setter (`who.exports.__stat.set(v)`); the engine's own stats are written straight on it
         let written_by_others = if self.o.fighter { BTreeSet::new() } else { others_write_stats(self.o.model) };
-        let kept_before: BTreeSet<String> = self.kept.keys().cloned().collect();
         for k in &written_by_others {
             let published = if let Some(var) = self.o.switches.get(k) {
                 super::projectile_stats::table().holds_test(k, "v").map(|t| format!("{{ set: function(v) {{ {var} = {t}; }} }}"))
@@ -1449,15 +1552,45 @@ impl<'o, 'a> Writer<'o, 'a> {
                 out.inlined.insert(*at);
             }
         }
+        self.drop_unasked(&mut out);
         out.blocks = self.blocks.clone();
         out.gaps = self.gaps.clone();
-        out.mid_targets = self.mid_targets.clone();
+        out.sounds = self.sounds.clone();
         out.stat_keys = self.stat_keys.clone();
         out.box_meta = self.box_meta.clone();
         self.write_flat(&mut out);
         self.write_parts(&mut out)?;
         out.every_frame.extend(self.every_frame_extra.iter().cloned());
         Ok(out)
+    }
+
+    /// a fighter's own functions nothing it writes asks for, as every call of them was settled at
+    /// conversion: left out, and those only they asked for with them
+    fn drop_unasked(&self, out: &mut Written) {
+        if !self.o.fighter { return }
+        let own: BTreeSet<&str> = self.methods.values().map(|v| v.as_str()).collect();
+        let head = crate::re!(r"(?m)^function ([A-Za-z_]\w*)\(");
+        let word = crate::re!(r"[A-Za-z_]\w*");
+        loop {
+            let mut asked: BTreeMap<&str, usize> = BTreeMap::new();
+            let rest = [&out.start, &out.tick, &out.every_frame, &out.publish, &out.release];
+            let kept = self.floor.values().chain(self.ends.values()).chain(self.touches.values());
+            for t in out.functions.iter().chain(out.frames.values()).chain(rest.into_iter().flatten()).chain(kept)
+                .chain(self.floor.keys()).chain(self.ends.keys()).chain(self.touches.keys()) {
+                // (a function that only asks for itself is asked for by nothing)
+                let mut seen: BTreeSet<&str> = word.find_iter(t).map(|m| m.as_str()).collect();
+                if let Some(c) = head.captures(t) { if let Some(n) = c.get(1) { seen.remove(n.as_str()); } }
+                for w in seen { *asked.entry(w).or_default() += 1; }
+            }
+            let gone: Vec<usize> = out.functions.iter().enumerate().filter(|(_, t)| {
+                // (one function alone: a helper's own parts go or stay with it)
+                let mut heads = head.captures_iter(t);
+                let (Some(c), None) = (heads.next(), heads.next()) else { return false };
+                own.contains(&c[1]) && !asked.contains_key(&c[1])
+            }).map(|(i, _)| i).collect();
+            if gone.is_empty() { return }
+            for i in gone.into_iter().rev() { out.functions.remove(i); }
+        }
     }
 
     /// its parts: each a vfx riding it where the animation it plays places it
@@ -1775,7 +1908,13 @@ impl<'o, 'a> Writer<'o, 'a> {
                             if last.trim_end().ends_with('}') { last.push(';'); }
                         }
                     }
-                    out.extend(t)
+                    // (what follows a way out it always takes is never run)
+                    let left = matches!(s, Stmt::If(..)) && t.last().is_some_and(|l| {
+                        let l = l.strip_prefix(&"\t".repeat(depth)).unwrap_or("");
+                        ["return;", "return ", "break;", "continue;"].iter().any(|w| l.starts_with(w))
+                    });
+                    out.extend(t);
+                    if left { break }
                 }
                 Err(e) if all && self.strict => {
                     eprintln!("[census-all] {}: {e} @@ {}", self.current_fn, format!("{s:?}").chars().take(400).collect::<String>());
@@ -1796,7 +1935,46 @@ impl<'o, 'a> Writer<'o, 'a> {
         Ok(out)
     }
 
+    /// a statement, with what the objects it makes are given as they are made written before it
     fn stmt(&mut self, s: &Stmt, depth: usize) -> Result<Vec<String>, String> {
+        // (one that makes the same object twice over makes two: each where it is written)
+        let twice = || {
+            let mut made: Vec<Expr> = Vec::new();
+            let mut twice = false;
+            walk_exprs(std::slice::from_ref(s), &mut |e| if matches!(e, Expr::Call(g, _) if matches!(&**g, Expr::Member(_, m) if matches!(m.as_str(), "createProjectile" | "attachEffect" | "createVfx"))) { if made.contains(e) { twice = true } else { made.push(e.clone()) } });
+            twice
+        };
+        let first = matches!(s, Stmt::Expr(_) | Stmt::Assign(..) | Stmt::Return(Some(_))) && !twice();
+        let outer = std::mem::replace(&mut self.before, first.then(Vec::new));
+        let r = self.stmt_written(s, depth);
+        let before = std::mem::replace(&mut self.before, outer).unwrap_or_default();
+        let mut lines = r?;
+        if before.is_empty() { return Ok(lines) }
+        let tab = "\t".repeat(depth);
+        let mut out = Vec::new();
+        for (i, (_, v, setup)) in before.iter().enumerate() {
+            let re = crate::dyn_re(&format!(r"\b{v}\b"));
+            if !lines.iter().any(|l| re.is_match(l)) && !before.iter().skip(i + 1).any(|(_, _, s)| s.iter().any(|l| re.is_match(l))) { continue }
+            out.extend(setup.iter().map(|l| format!("{tab}{l}")));
+            if let [one] = lines.as_slice() { if one.trim() == format!("{v};") { lines.clear(); } }
+        }
+        out.extend(lines);
+        Ok(out)
+    }
+
+    /// an object made with more to give it than its making takes: made and given it before the
+    /// statement being written, as a variable (none where the statement may never come to it)
+    fn made_before(&mut self, by: &[Expr], base: &str, make: &str, given: &[String]) -> Option<String> {
+        let before = self.before.as_ref()?;
+        if let Some((_, v, _)) = before.iter().find(|(x, _, _)| x == by) { return Some(v.clone()) }
+        let taken = |v: &String| self.globals.contains(v) || before.iter().any(|(_, x, _)| x == v) || self.locals.values().any(|(x, _)| x == v);
+        let v = std::iter::once(base.to_string()).chain((2..).map(|k| format!("{base}{k}"))).find(|v| !taken(v))?;
+        let setup = std::iter::once(format!("var {v} = {make};")).chain(given.iter().map(|g| format!("{v}.{g};"))).collect();
+        self.before.as_mut()?.push((by.to_vec(), v.clone(), setup));
+        Some(v)
+    }
+
+    fn stmt_written(&mut self, s: &Stmt, depth: usize) -> Result<Vec<String>, String> {
         let tab = "\t".repeat(depth);
         Ok(match s {
             // an entry taken out of a map it keeps (`delete map[k]`), by the key it was put in under
@@ -1821,10 +1999,23 @@ impl<'o, 'a> Writer<'o, 'a> {
                 let test = self.test(c)?;
                 // (a test that always passes is its body)
                 if test == "true" { return self.block(then, depth) }
-                // (one that never passes is what it does otherwise: `false && ...` never looks further)
-                if test == "false" || (test.starts_with("false && ") && !test.contains("||")) { return self.block(els, depth) }
+                // (one that never passes is what it does otherwise)
+                if test == "false" { return self.block(els, depth) }
+                let body = self.block(then, depth + 1)?;
+                // (one that does nothing when it passes, as what it did is settled here: what it does
+                // when it does not, and nothing at all where asking changes nothing)
+                if body.is_empty() && !then.is_empty() {
+                    let other = self.block(els, depth + 1)?;
+                    if other.is_empty() && self.quiet(c, 0) { return Ok(vec![]) }
+                    if !other.is_empty() {
+                        let mut out = vec![format!("{tab}if (!{}) {{", paren(&test))];
+                        out.extend(other);
+                        out.push(format!("{tab}}}"));
+                        return Ok(out)
+                    }
+                }
                 let mut out = vec![format!("{tab}if ({test}) {{")];
-                out.extend(self.block(then, depth + 1)?);
+                out.extend(body);
                 // (an else that is only another if is `else if`, the rest of its chain with it)
                 if let [inner @ Stmt::If(..)] = els.as_slice() {
                     let chain = self.stmt(inner, depth)?;
@@ -2032,6 +2223,8 @@ impl<'o, 'a> Writer<'o, 'a> {
         self.top = true;
         let t = self.expr(e)?.0;
         self.top = false;
+        // (a call that does nothing here, as a statement: nothing)
+        if t == "null" { return Ok(String::new()) }
         // (one that ends in a block, or says nothing, is whole as it is)
         Ok(if t.is_empty() || t.ends_with('}') || t.ends_with(';') { t } else { format!("{t};") })
     }
@@ -2173,16 +2366,16 @@ impl<'o, 'a> Writer<'o, 'a> {
         if let Place::Member(t, f) = p {
             let whole = Expr::Member(Box::new(t.clone()), f.clone());
             if let Some((id, k)) = self.flat_of(&whole) {
-                if !id.contains('.') { self.kept.insert(format!("{id}_isMade"), format!("var {id}_isMade = false;")); }
+                if !id.contains('.') { self.kept.insert(format!("{id}_isMade"), format!("var {id}_isMade = self.{}(false);", bool_make(self.o.fighter))); }
                 // (nothing, or a cast that answers null: not made)
                 let mut inner = v;
                 while let Expr::Coerce(_, x) = inner { inner = x; }
-                if matches!(inner, Expr::Null | Expr::Undefined | Expr::Binary(BinOp::As, ..)) { return Ok(vec![format!("{id}_isMade = false;")]) }
+                if matches!(inner, Expr::Null | Expr::Undefined | Expr::Binary(BinOp::As, ..)) { return Ok(vec![is_made(&id, Some("false")) + ";"]) }
                 let args: Vec<String> = match inner {
                     Expr::New(_, a) => a.iter().map(|x| Ok(self.expr(x)?.0)).collect::<Result<_, String>>()?,
                     _ => Vec::new(),
                 };
-                return Ok(vec![format!("{}; {id}_isMade = true;", self.flat_call(&id, &k, "new", &args)?.0)]);
+                return Ok(vec![format!("{};", self.flat_call(&id, &k, "new", &args)?.0), format!("{};", is_made(&id, Some("true")))]);
             }
             if let Some((id, k)) = self.flat_of(t) {
                 let (val, _) = self.expr(v)?;
@@ -2250,14 +2443,15 @@ impl<'o, 'a> Writer<'o, 'a> {
             Place::Member(mc, f) if self.owner_clip(mc).is_some() => {
                 let (who, clip) = self.owner_clip(mc).unwrap_or_default();
                 let (val, _) = self.expr(v)?;
+                if !self.staged() { return Ok(vec![format!("{};", self.asked_write(&who, &ident(f), &val))]) }
                 Ok(vec![format!("{}({who}, {}, {}, {val});", self.owner_field("set")?, quote(&clip), quote(f))])
             }
             // a field of its owner's
             Place::Member(o, f) if !matches!(o, Expr::This | Expr::Call(..)) && { let w = self.expr(o).map(|x| x.0).unwrap_or_default(); self.owners.contains(&w) } => {
                 let (who, _) = self.expr(o)?;
                 let (val, _) = self.expr(v)?;
-                if self.o.owner_native { return Ok(vec![format!("{}({who}, \"self\", {}, {val});", self.owner_field("set")?, quote(f))]) }
-                Ok(vec![if (self.o.owner_stores)(f) { format!("{who}.exports.__source.__c_{}.set({val});", ident(f)) } else { format!("{who}.exports.__source.{} = {val};", ident(f)) }])
+                if self.staged() { return Ok(vec![self.field_write(&who, "self", f, &val)?]) }
+                Ok(vec![format!("{};", self.asked_write(&who, &ident(f), &val))])
             }
             // a clip of a stage's planes writing its own visibility or opacity: its part's
             Place::Member(Expr::This, f) if self.o.clip_parts.contains_key(&self.class) && matches!(f.as_str(), "visible" | "alpha") && self.field(f).is_none() => {
@@ -2329,6 +2523,8 @@ impl<'o, 'a> Writer<'o, 'a> {
                 self.class = saved;
                 r
             }
+            // (a field that only ever holds the value it states, given it again)
+            Place::Member(Expr::This, f) if self.consts.contains_key(&member_key(&self.class, f)) => Ok(vec![]),
             Place::Member(Expr::This, f) => {
                 // (a value read already, where the write is another class's field: `given`)
                 let given = self.given.take();
@@ -2412,10 +2608,10 @@ impl<'o, 'a> Writer<'o, 'a> {
                     return Ok(vec![format!("{t};")]);
                 }
                 if who == "self" { return Err(format!("writes its clip's {f}")) }
-                let (val, _) = self.expr(v)?;
+                let val = self.scaled(v, self.o.size)?;
                 // (one it holds may be none: an effect with no art here is never made)
                 let plain = who.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.' || c == '(' || c == ')');
-                let set = format!("{who}.set{}({});", f.to_uppercase(), fold(&format!("{} * {}", paren(&val), number(self.o.size))));
+                let set = format!("{who}.set{}({val});", f.to_uppercase());
                 Ok(vec![if plain { format!("if ({who} != null) {set}") } else { set }])
             }
             Place::Member(o, f) if !matches!(o, Expr::This) && matches!(f.as_str(), "scaleX" | "scaleY" | "alpha" | "rotation" | "visible")
@@ -2425,6 +2621,10 @@ impl<'o, 'a> Writer<'o, 'a> {
                 let (val, _) = if f == "visible" { (self.test(v)?, Ty::Bool) } else { self.expr(v)? };
                 // (one that may be an effect it made: its scale is of the art, `artScale`)
                 if matches!(f.as_str(), "scaleX" | "scaleY") && who != "self" && self.o.size != 1.0 && self.may_hold_effect(o) {
+                    if let Some(own) = self.art_held(o) {
+                        let val = self.scaled(v, if own { self.o.size } else { 1.0 })?;
+                        return Ok(vec![format!("{who}.set{}({val});", if f == "scaleX" { "ScaleX" } else { "ScaleY" })])
+                    }
                     self.own_art()?;
                     return Ok(vec![format!("artScale({who}, {}, {val});", f == "scaleX")]);
                 }
@@ -2432,7 +2632,7 @@ impl<'o, 'a> Writer<'o, 'a> {
                 // (one it holds may be none: a part its animation places none of, an effect never made;
                 // or, held as a value of no known kind, a record of a clip its code made, whose look is
                 // its plain field)
-                Ok(vec![if who == "self" { format!("self.{set}({val});") }
+                Ok(vec![if who == "self" || self.art_held(o).is_some() { format!("{who}.{set}({val});") }
                     else if wt == Ty::Any { format!("{{ var held = {who}; if (held != null) {{ if (held.{set} != null) held.{set}({val}); else held.{f} = {val}; }} }}") }
                     else { format!("{{ var held = {who}; if (held != null) held.{set}({val}); }}") }])
             }
@@ -2462,7 +2662,7 @@ impl<'o, 'a> Writer<'o, 'a> {
             Place::Member(o, f) if !self.o.fighter && !matches!(o, Expr::This) && !self.is_clip(o) && !matches!(o, Expr::Name(_) | Expr::Local(_)) && self.expr(o).is_ok_and(|(w, _)| w != "self") => {
                 let (who, _) = self.expr(o)?;
                 let (val, _) = self.expr(v)?;
-                Ok(vec![format!("{}({who}, \"self\", {}, {val});", self.owner_field("set")?, quote(f))])
+                Ok(vec![self.field_write(&who, "self", f, &val)?])
             }
             Place::Member(o, f) if self.o.fighter && !matches!(o, Expr::This) && !self.is_clip(o) && !matches!(o, Expr::Name(_)) => {
                 let (who, _) = self.expr(o)?;
@@ -2476,8 +2676,8 @@ impl<'o, 'a> Writer<'o, 'a> {
                 let (val, _) = self.expr(v)?;
                 // (through what that object publishes of the fields others' code writes on it; a
                 // record of its own, a clip its code made, is written as it is)
-                let set = self.owner_field("set")?;
-                Ok(vec![format!("if ({who} != null && {who}.isDisposed == null) {who}.{} = {val}; else {set}({who}, \"self\", {}, {val});", ident(f), quote(f))])
+                let set = self.field_write(&who, "self", f, &val)?;
+                Ok(vec![format!("if ({who} != null && {who}.isDisposed == null) {who}.{} = {val}; else {{ {set} }}", ident(f))])
             }
             Place::Temp(t) => {
                 let (val, ty) = self.expr(v)?;
@@ -2519,7 +2719,7 @@ impl<'o, 'a> Writer<'o, 'a> {
                 if let Ok(mut a) = asked_fields().lock() { a.insert(f.clone()); }
                 let (who, _) = self.expr(o)?;
                 let (val, _) = self.expr(v)?;
-                Ok(vec![format!("{}({who}, \"self\", {}, {val});", self.owner_field("set")?, quote(f))])
+                Ok(vec![self.field_write(&who, "self", f, &val)?])
             }
             // (a field of the stage's own class, written from another object's code: what the stage publishes)
             Place::Member(o, f) if !self.o.stage && self.is_stage_value(o)
@@ -2637,39 +2837,18 @@ impl<'o, 'a> Writer<'o, 'a> {
             .or_else(|| if self.is_itself() && !self.o.fighter {
                 self.o.model.class_of(self.o.root).and_then(|c| self.o.jumps.get(&c.name)).and_then(|j| j.labels.get(label)).cloned()
             } else { None });
-        // a fighter's clip label that several animations show, or none: the one playing, if it
-        // shows it (a ground and an air animation showing one clip whole stay apart, as the engine
-        // links them); a part of the clip none shows is one this engine never plays
-        let hits: Vec<(String, String, bool)> = if self.o.fighter { self.o.stance_labels.get(&self.class).map(|v| v.iter().filter(|(_, l, _)| l == label).cloned().collect()).unwrap_or_default() } else { Vec::new() };
-        let shown_by: BTreeSet<&str> = hits.iter().map(|(a, _, _)| a.as_str()).collect();
-        if (unique.is_none() || shown_by.len() > 1) && self.o.fighter {
-            let Some((first, _, first_start)) = hits.first().cloned() else { return Ok(format!("// (the source goes on to {label} here, a part of its clip no animation here shows)")) };
-            let mut out = vec!["switch (self.getAnimation()) {".to_string()];
-            for (a, _, start) in &hits {
-                let to = if *start { self.play_start(a)? } else { format!("self.playFrameLabel({})", quote(label)) };
-                out.push(format!("\tcase {}: {to};", quote(a)));
-            }
-            // (from another animation of its clip: into the label; from one that shows another clip,
-            // nothing, as the source's clip is no longer shown: its code moved the fighter on)
-            let others: Vec<String> = self.clip_anims().into_iter().filter(|a| !shown_by.contains(a.as_str())).map(|a| quote(&a)).collect();
-            if !others.is_empty() {
-                let to = if first_start { self.play_start(&first)? } else { self.play_label_in(&first, label) };
-                out.push(format!("\tcase {}: {to};", others.join(", ")));
-            }
-            out.push("}".into());
-            return Ok(out.join("\n"));
+        // (a fighter's: written once the animation its code is in is known, `emit::jumps`)
+        if self.o.fighter {
+            if !self.o.stance_labels.get(&self.class).is_some_and(|v| v.iter().any(|(_, l, _)| l == label)) { return Ok(format!("// (the source goes on to {label} here, a part of its clip no animation here shows)")) }
+            return Ok(format!("stanceJump({}, {});", quote(label), quote(&self.class)));
         }
+        // (or the clips inside the one it draws with, where the labels are theirs)
+        if unique.is_none() && self.is_itself() && self.o.jumps.values().any(|j| j.labels.contains_key(label)) { return Ok(format!("{};", self.stance_jump(label)?)) }
         // (an object's own class sending its clip to a part no animation here shows: nowhere, as a
         // fighter's does)
         if unique.is_none() && self.is_itself() && !self.o.fighter { return Ok(format!("// (the source goes on to {label} here, a part of its clip no animation here shows)")) }
         let (anim, start) = unique.ok_or_else(|| format!("jumps to {label}, which no animation shows"))?;
         let to = if start { self.play_start(&anim)? } else { self.play_label_in(&anim, label) };
-        // (a fighter's: only while it shows its clip)
-        let anims = if self.o.fighter { self.clip_anims() } else { Vec::new() };
-        if anims.len() > 1 || anims.first().is_some_and(|a| *a != anim) {
-            let cases: Vec<String> = anims.iter().map(|a| quote(a)).collect();
-            return Ok(format!("switch (self.getAnimation()) {{\n\tcase {}: {to};\n}}", cases.join(", ")));
-        }
         Ok(format!("{to};"))
     }
 
@@ -2693,22 +2872,9 @@ impl<'o, 'a> Writer<'o, 'a> {
         }
     }
 
-    /// the animations that show the clip of the class being written
-    fn clip_anims(&self) -> Vec<String> {
-        let mut out: Vec<String> = Vec::new();
-        for (a, _, _) in self.o.stance_labels.get(&self.class).into_iter().flatten() { if !out.contains(a) { out.push(a.clone()); } }
-        let sym = self.o.model.classes.get(&self.class).and_then(|c| c.symbol);
-        for (a, s, _, _) in self.o.anim_clips.iter() { if Some(*s) == sym && !out.contains(a) { out.push(a.clone()); } }
-        out
-    }
-
-    /// a fighter's jump to a label inside an animation: that animation started without its first
-    /// frame's own code (the source goes straight to the label's frame), then the label
+    /// an object's jump to a label inside an animation
     fn play_label_in(&mut self, anim: &str, label: &str) -> String {
-        if !self.o.fighter { return format!("{{ if (self.getAnimation() != {a}) self.playAnimation({a}); self.playFrameLabel({}); }}", quote(label), a = quote(anim)) }
-        self.blocks.insert("mid_jump".into());
-        self.mid_targets.insert(anim.to_string());
-        format!("playLabelIn({}, {})", quote(anim), quote(label))
+        format!("{{ if (self.getAnimation() != {a}) self.playAnimation({a}); self.playFrameLabel({}); }}", quote(label), a = quote(anim))
     }
 
     // ---- tests and values ---------------------------------------------------------------------
@@ -2717,8 +2883,8 @@ impl<'o, 'a> Writer<'o, 'a> {
     fn test(&mut self, e: &Expr) -> Result<String, String> {
         // (a field written out under its name, tested: whether it has been made)
         if let Some((id, _)) = self.flat_of(e) {
-            if !id.contains('.') { self.kept.insert(format!("{id}_isMade"), format!("var {id}_isMade = false;")); }
-            return Ok(format!("{id}_isMade"));
+            if !id.contains('.') { self.kept.insert(format!("{id}_isMade"), format!("var {id}_isMade = self.{}(false);", bool_make(self.o.fighter))); }
+            return Ok(is_made(&id, None));
         }
         // (an engine call's name read as a value and tested, not called: the method itself, which
         // the source's test always finds there)
@@ -2730,8 +2896,8 @@ impl<'o, 'a> Writer<'o, 'a> {
         let r = self.expr(e);
         self.testing = was;
         let (t, ty) = r?;
-        // (a value that is a literal true or false already)
-        if t == "true" || t == "false" { return Ok(t) }
+        // (a value written out already: what it tests as)
+        if let Some(l) = Lit::of(&t) { return Ok(l.passes().to_string()) }
         Ok(match ty {
             Ty::Bool => t,
             Ty::Num => format!("{t} != 0"),
@@ -2739,6 +2905,7 @@ impl<'o, 'a> Writer<'o, 'a> {
             Ty::Object | Ty::Body if t == "self" => "true".into(),
             // (an engine object its code keeps, tested: there and not yet gone. the source's engine
             // lets code go on calling one it destroyed; this one stops the frame on the first call)
+            Ty::Object if self.shapes(e, &self.body, 0).is_some_and(|s| !s.is_empty()) => format!("{t} != null"),
             Ty::Object if crate::re!(r"^[A-Za-z_][\w.]*(?:\.get\(\))?$").is_match(&t) && t != "self" =>
                 format!("({t} != null && ({t}.isDisposed == null || !{t}.isDisposed()))"),
             Ty::Object | Ty::Rect | Ty::Body | Ty::Controls => format!("{t} != null"),
@@ -2748,7 +2915,19 @@ impl<'o, 'a> Writer<'o, 'a> {
     }
 
     fn expr(&mut self, e: &Expr) -> Result<(String, Ty), String> {
+        if !matches!(e, Expr::Cond(..) | Expr::And(..) | Expr::Or(..) | Expr::Function(_)) { return self.expr_written(e) }
+        let before = self.before.take();
+        let r = self.expr_written(e);
+        self.before = before;
+        r
+    }
+
+    fn expr_written(&mut self, e: &Expr) -> Result<(String, Ty), String> {
+        // (a parameter of a function written here)
+        if let Expr::Name(n) = e { if let Some(n) = n.strip_prefix('\u{1}') { return Ok((n.to_string(), Ty::Num)) } }
         Ok(match e {
+            // a value a row states by its path from an API call (`getGameSettings().levelData.stage`)
+            Expr::Member(..) if path_row(e).is_some() => { let r = path_row(e).ok_or("no row")?; (r.code.clone(), r.returns) }
             // an item's class calling the API item's own method it overrides: its handler's `base_` one
             Expr::SuperCall(n, a) if self.o.item && !n.is_empty() => {
                 let defined = self.o.runtime.native_files.get("item").is_some_and(|t| crate::dyn_re(&format!(r"\bfunction\s+base_{}\(", regex::escape(n))).is_match(t));
@@ -2797,8 +2976,8 @@ impl<'o, 'a> Writer<'o, 'a> {
             // (one tested as a value: whether it has been made)
             Expr::Member(_, f) if self.flat_of(e).is_some() && self.testing => {
                 let (id, _) = self.flat_of(e).unwrap_or_default();
-                if !id.contains('.') { self.kept.insert(format!("{id}_isMade"), format!("var {id}_isMade = false;")); }
-                (format!("{id}_isMade"), Ty::Bool)
+                if !id.contains('.') { self.kept.insert(format!("{id}_isMade"), format!("var {id}_isMade = self.{}(false);", bool_make(self.o.fighter))); }
+                (is_made(&id, None), Ty::Bool)
             }
             Expr::Member(_, f) if self.flat_of(e).is_some() => {
                 let (_, k) = self.flat_of(e).unwrap_or_default();
@@ -2830,7 +3009,7 @@ impl<'o, 'a> Writer<'o, 'a> {
                 && (lent_fields().lock().is_ok_and(|l| l.contains(f)) || self.o.model.classes.values().any(|c| short(&c.super_name) != "PeptideStage" && !self.o.runtime.provides(&c.name) && c.fields.iter().any(|x| &x.name == f && !x.is_static))) => {
                 if let Ok(mut a) = asked_fields().lock() { a.insert(f.clone()); }
                 let (who, _) = self.expr(o)?;
-                return Ok((format!("{}({who}, \"self\", {})", self.owner_field("get")?, quote(f)), Ty::Any));
+                return Ok((self.field_read(&who, "self", f)?, Ty::Any));
             }
             // a child of its own clip whose box its class reads (`getMC().hitBox`): there, as its clip carries
             // it; its box in its parent's space (`getRect(parent)`) where it stands, as measured
@@ -2975,8 +3154,8 @@ impl<'o, 'a> Writer<'o, 'a> {
             // a field of its owner's (a read of one that is no call)
             Expr::Member(o, f) if !matches!(**o, Expr::This | Expr::Call(..)) && { let w = self.expr(o).map(|x| x.0).unwrap_or_default(); self.owners.contains(&w) } => {
                 let (who, _) = self.expr(o)?;
-                if self.o.owner_native { return Ok((format!("{}({who}, \"self\", {})", self.owner_field("get")?, quote(f)), Ty::Any)) }
-                return Ok((if (self.o.owner_stores)(f) { format!("{who}.exports.__source.__c_{}.get()", ident(f)) } else { format!("{who}.exports.__source.{}", ident(f)) }, Ty::Any));
+                if self.staged() { return Ok((format!("{}({who}, \"self\", {})", self.owner_field("get")?, quote(f)), Ty::Any)) }
+                return Ok((self.asked_read(&who, &ident(f)), Ty::Any));
             }
             // a field of an element of a list of API records: its class's getter, handed it
             Expr::Member(x, prop) if matches!(&**x, Expr::Index(l, _) if matches!(&**l, Expr::Member(t, f) if matches!(**t, Expr::This) && self.rt_list(f).is_some())) => {
@@ -3041,7 +3220,7 @@ impl<'o, 'a> Writer<'o, 'a> {
                 return self.expr(&Expr::Member(Box::new(src), n.clone()));
             }
             // a constant of one of its package's classes, read through an object of it: its value
-            Expr::Member(o, f) if !matches!(**o, Expr::This) && self.const_of(f).is_some() => (self.const_of(f).unwrap_or_default(), Ty::Any),
+            Expr::Member(o, f) if !matches!(**o, Expr::This) && self.const_of(o, f).is_some() => known(self.const_of(o, f).unwrap_or_default()),
             // (a field every class of the package that has it keeps the object it runs as in, its
             // `self`: on another object, that object)
             Expr::Member(o, f) if !matches!(**o, Expr::This) && self.holds_itself_everywhere(f) => self.expr(o)?,
@@ -3054,7 +3233,7 @@ impl<'o, 'a> Writer<'o, 'a> {
                 && self.o.model.classes.values().any(|c| (c.symbol.is_some() || self.o.runtime.provides(&c.super_name)) && (c.fields.iter().any(|x| &x.name == f && !x.is_static) || writes_own(c, f)))
                 && self.expr(o).is_ok_and(|(w, t)| w != "self" && !self.owners.contains(&w) && matches!(t, Ty::Any | Ty::Object | Ty::Body)) => {
                 let (who, _) = self.expr(o)?;
-                return Ok((format!("{}({who}, \"self\", {})", self.owner_field("get")?, quote(f)), Ty::Any));
+                return Ok((self.field_read(&who, "self", f)?, Ty::Any));
             }
             // the label an item's clip is on: the animation it plays (`item.hx` `stanceLabel`)
             Expr::Member(mc, n) if self.o.item && matches!(n.as_str(), "currentLabel" | "currentFrameLabel")
@@ -3232,7 +3411,11 @@ impl<'o, 'a> Writer<'o, 'a> {
             // a field of a record its code got back (its controls: `c.LEFT`, held or not)
             Expr::Member(o, n) if n.chars().all(|c| c.is_ascii_uppercase() || c == '_' || c.is_ascii_digit()) && self.a_value(o) => {
                 let (v, t) = self.expr(o)?;
-                (format!("{}.{n}", paren(&v)), if t == Ty::Controls { Ty::Bool } else { Ty::Any })
+                // (the source's first button is special, its second attack; what this engine has no button
+                // for is never pressed)
+                let n = match n.as_str() { "BUTTON1" => "SPECIAL", "BUTTON2" => "ATTACK", n => n };
+                if t == Ty::Controls && matches!(n, "JUMP2" | "SHIELD2" | "TAUNT") { ("false".into(), Ty::Bool) }
+                else { (format!("{}.{n}", paren(&v)), if t == Ty::Controls { Ty::Bool } else { Ty::Any }) }
             }
             Expr::Member(o, n) if self.a_value(o) && matches!(n.as_str(), "scaleX" | "scaleY" | "alpha" | "rotation") && !self.is_clip(o)
                 // (a record's, a clip its code made, is its plain field, as its writes are)
@@ -3241,6 +3424,7 @@ impl<'o, 'a> Writer<'o, 'a> {
                 let get = match n.as_str() { "scaleX" => "getScaleX", "scaleY" => "getScaleY", "alpha" => "getAlpha", _ => "getRotation" };
                 // (one that may be an effect it made: its scale is of the art, `artScaleOf`)
                 if matches!(n.as_str(), "scaleX" | "scaleY") && v != "self" && self.o.size != 1.0 && self.may_hold_effect(o) {
+                    if let Some(own) = self.art_held(o) { return Ok((if own { format!("{v}.{get}() / {}", number(self.o.size)) } else { format!("{v}.{get}()") }, Ty::Num)) }
                     self.own_art()?;
                     return Ok((format!("artScaleOf({v}, {})", n == "scaleX"), Ty::Num))
                 }
@@ -3333,7 +3517,7 @@ impl<'o, 'a> Writer<'o, 'a> {
                 && self.expr(o).is_ok_and(|(w, t)| w != "self" && matches!(t, Ty::Object | Ty::Any)) => {
                 let (who, _) = self.expr(o)?;
                 let n = ident(n);
-                return Ok((format!("({who} != null && !{who}.isDisposed() && {who}.exports.{n} != null ? {who}.exports.{n}() : null)"), Ty::Any));
+                return Ok((format!("({who} != null && !{who}.isDisposed() && {who}.exports.{n} != null ? {who}.exports.{n}.get() : null)"), Ty::Any));
             }
             // where the stage's midground sits in the stage's space: at its origin
             Expr::Member(o, n) if matches!(n.as_str(), "x" | "y") && matches!(&**o, Expr::Call(g, a) if a.is_empty() && matches!(&**g, Expr::Member(_, m) if m == "getMidground")) => {
@@ -3356,8 +3540,24 @@ impl<'o, 'a> Writer<'o, 'a> {
                     for m in &c.methods { walk(&m.function.body, &mut |st| if let Stmt::Assign(Place::Member(Expr::This, f), _) = st { if f == n { set = true } }); }
                     set
                 }).collect();
-                if !holders.is_empty() && holders.iter().all(|c| self.holds_itself(c, n)) { return Ok((who, Ty::Object)) }
-                return Ok((format!("{}({who}, {}, {})", self.owner_field("get")?, quote(&clip), quote(n)), Ty::Any));
+                if !holders.is_empty() && (holders.iter().all(|c| self.holds_itself(c, n)) || (self.owners.contains(&who) && holders.iter().any(|c| self.holds_itself(c, n)))) { return Ok((who, Ty::Object)) }
+                // (a field each frame of a fighter's root clip sets to that frame's own label: the label
+                // its animation shows)
+                let labels_itself = || self.o.model.classes.values().any(|c| {
+                    let Some(sp) = c.symbol.and_then(|s| self.o.model.sprites.get(&s)) else { return false };
+                    let mut set: Vec<bool> = Vec::new();
+                    for fs in &c.frame_scripts {
+                        let Some(m) = c.methods.iter().find(|m| m.name == fs.method) else { continue };
+                        walk(&m.function.body, &mut |st| if let Stmt::Assign(Place::Member(Expr::This, f), v) = st { if f == n {
+                            let mut v = v;
+                            while let Expr::Coerce(_, x) = v { v = x; }
+                            set.push(matches!(v, Expr::Str(v) if sp.labels.iter().any(|(at, l)| *at as u32 == fs.frame && l == v)));
+                        } });
+                    }
+                    set.len() > 1 && set.iter().all(|same| *same)
+                });
+                if clip == "root" && !self.staged() && !self.o.owner_anims.is_empty() && labels_itself() { return Ok((format!("{who}.getAnimationStatsMetadata().label"), Ty::Str)) }
+                return Ok((self.field_read(&who, &clip, n)?, Ty::Any));
             }
             // whether an object's clip shows: whether the object does
             Expr::Member(mc, n) if n == "visible"
@@ -3394,16 +3594,26 @@ impl<'o, 'a> Writer<'o, 'a> {
                 if !self.helpers.contains_key("labelOf") { self.helpers.insert("labelOf".into(), helper(self.o.runtime, "utils", "labelOf", "labelOf", &[], &[])?); }
                 return Ok((format!("labelOf({v})"), Ty::Str));
             }
-            // a field of another object's, which its script keeps on the object it publishes
+            // the frame an effect it holds is on, as the source counts it (`effectFrame` sends one there)
+            Expr::Member(o, f) if f == "currentFrame" && self.o.fighter && self.a_value(o) && !self.is_clip(o) && !self.clip_rec_value(o) && self.may_hold_effect(o)
+                && self.expr(o).is_ok_and(|(w, t)| w != "self" && matches!(t, Ty::Object | Ty::Any)) => {
+                let (who, _) = self.expr(o)?;
+                return Ok((format!("({who} == null || {who}.isDisposed() ? 1 : Std.int(({who}.getCurrentFrame() + 1) / 2))"), Ty::Num));
+            }
+            // a field of another object's, which its script keeps on the object it publishes; one of a
+            // plain record, which is no object of the match, read off it
             Expr::Member(o, f) if self.o.fighter && self.a_value(o) && !self.is_clip(o) && f != "data" && f.chars().next().is_some_and(|c| c.is_ascii_lowercase()) && self.expr(o).is_ok_and(|(w, t)| w != "self" && matches!(t, Ty::Object | Ty::Any)) => {
                 let (who, _) = self.expr(o)?;
-                let get = if (self.o.owner_stores)(f) { format!("__c_{}.get()", ident(f)) } else { ident(f) };
-                return Ok((format!("({who} == null || {who}.exports.__source == null ? null : {who}.exports.__source.{get})"), Ty::Any));
+                let f = ident(f);
+                return Ok((format!("({who} == null ? null : {who}.isDisposed == null ? {who}.{f} : {who}.exports.{f} == null ? null : {who}.exports.{f}.get())"), Ty::Any));
             }
             // a cast written as a call (`MovieClip(x)`): the value itself
             Expr::Call(f, args) if args.len() == 1 && matches!(&**f, Expr::Name(n) | Expr::Member(_, n) if self.is_class_name(n) && self.method(n).is_none() && (matches!(&**f, Expr::Name(_)) || matches!(&**f, Expr::Member(t, _) if matches!(**t, Expr::This)))) => return self.expr(&args[0]),
             Expr::Call(f, args) => return self.call(f, args),
-            Expr::Unary(UnOp::Not, x) => (format!("!{}", paren(&self.test(x)?)), Ty::Bool),
+            Expr::Unary(UnOp::Not, x) => {
+                let t = self.test(x)?;
+                (match t.as_str() { "true" => "false".into(), "false" => "true".into(), _ => format!("!{}", paren(&t)) }, Ty::Bool)
+            }
             Expr::Unary(UnOp::Neg, x) => { let (t, _) = self.expr(x)?; (format!("-{}", paren(&t)), Ty::Num) }
             // whether the clip it shows places a named clip of its own (`hasName()`, from the clips' placements)
             // an object tested against one of its package's classes: the class it publishes
@@ -3458,21 +3668,31 @@ impl<'o, 'a> Writer<'o, 'a> {
             Expr::And(x, y) | Expr::Or(x, y) if !self.testing && !self.both_bool(x, y) => {
                 let or = matches!(e, Expr::Or(..));
                 let t = self.test(x)?;
+                // (the first known already: it is the one of them it gives)
+                if t == "true" || t == "false" { return self.expr(if (t == "true") == or { x } else { y }) }
                 let (xv, tx) = self.expr(x)?;
                 let (yv, ty) = self.expr(y)?;
                 let out = merge(tx, ty);
                 (if or { format!("({t} ? {xv} : {yv})") } else { format!("({t} ? {yv} : {xv})") }, out)
             }
-            Expr::And(a, b) => {
-                let (a, b) = (self.test(a)?, self.test(b)?);
+            Expr::And(x, y) => {
+                let a = self.test(x)?;
+                // (one that never passes never looks at the other)
+                if a == "false" { return Ok((a, Ty::Bool)) }
+                let b = self.test(y)?;
+                if b == "false" && self.quiet(x, 0) { return Ok((b, Ty::Bool)) }
                 (match (a.as_str(), b.as_str()) { ("true", _) => b, (_, "true") => a, _ => format!("{} && {}", operand(&a, "&&", false), operand(&b, "&&", true)) }, Ty::Bool)
             }
-            Expr::Or(a, b) => {
-                let (a, b) = (self.test(a)?, self.test(b)?);
-                (match (a.as_str(), b.as_str()) { ("true", _) | (_, "true") => "true".into(), _ => format!("{} || {}", operand(&a, "||", false), operand(&b, "||", true)) }, Ty::Bool)
+            Expr::Or(x, y) => {
+                let a = self.test(x)?;
+                if a == "true" { return Ok((a, Ty::Bool)) }
+                let b = self.test(y)?;
+                if b == "true" && self.quiet(x, 0) { return Ok((b, Ty::Bool)) }
+                (match (a.as_str(), b.as_str()) { ("false", _) => b, (_, "false") => a, _ => format!("{} || {}", operand(&a, "||", false), operand(&b, "||", true)) }, Ty::Bool)
             }
             Expr::Cond(c, a, b) => {
                 let c = self.test(c)?;
+                if c == "true" || c == "false" { return self.expr(if c == "true" { a } else { b }) }
                 let (a, ta) = self.expr(a)?;
                 let (b, tb) = self.expr(b)?;
                 // (one side worked out, the other not: the one known)
@@ -3481,7 +3701,19 @@ impl<'o, 'a> Writer<'o, 'a> {
             Expr::Coerce(t, x) => { let (v, ty) = self.expr(x)?; (v, if ty == Ty::Any { Ty::declared(Some(t)) } else { ty }) }
             Expr::Convert(c, x) => match c {
                 Conv::Number | Conv::Object => self.expr(x)?,
-                Conv::Int | Conv::Uint => { let (v, _) = self.expr(x)?; (format!("Std.int({v})"), Ty::Num) }
+                Conv::Int | Conv::Uint => {
+                    let (v, _) = self.expr(x)?;
+                    // (a whole number as it is)
+                    if let Some(Lit::Num(n)) = Lit::of(&v) { return Ok((number(n.trunc()), Ty::Num)) }
+                    if v.starts_with("Random.getInt(") && is_term(&v) { return Ok((v, Ty::Num)) }
+                    // (or a field of its own that only ever holds one)
+                    let mut held = &**x;
+                    while let Expr::Coerce(_, y) = held { held = y; }
+                    if let Expr::Name(f) | Expr::Member(_, f) = held {
+                        if self.field(f).is_some_and(|(id, _)| id == v) && self.consts.get(&member_key(&self.class, f)).is_some_and(|c| c.parse::<i64>().is_ok()) { return Ok((v, Ty::Num)) }
+                    }
+                    (format!("Std.int({v})"), Ty::Num)
+                }
                 Conv::Boolean => (self.test(x)?, Ty::Bool),
                 Conv::String => { let (v, _) = self.expr(x)?; (format!("Std.string({v})"), Ty::Str) }
             },
@@ -3571,7 +3803,7 @@ impl<'o, 'a> Writer<'o, 'a> {
                     (!items.is_empty() && items.iter().all(|x| matches!(x, Expr::Object(_)) || matches!(x, Expr::New(c, _) if matches!(&**c, Expr::Name(c) if matches!(short(c), "Point" | "Rectangle"))))).then_some(Ty::Rect)
                 };
                 let set_once = |n: &str| self.o.model.classes.get(&self.class).and_then(|k| static_value(k, n).or_else(|| static_set(k, n))).and_then(records);
-                let learned = match &**a { Expr::Member(t, fl) if matches!(**t, Expr::This) => self.list_elem.get(&member_key(&self.class, fl)).copied().or_else(|| self.pushes_records(fl).then_some(Ty::Rect)).or_else(|| set_once(fl)), Expr::Local(r) => self.local_elem.get(r).copied(),
+                let learned = match &**a { Expr::Member(t, fl) if matches!(**t, Expr::This) => self.list_elem.get(&member_key(&self.class, fl)).copied().or_else(|| (self.pushes_records(fl) || self.given_records(fl)).then_some(Ty::Rect)).or_else(|| set_once(fl)), Expr::Local(r) => self.local_elem.get(r).copied(),
                     // (a list field of its own named bare, as a closure names it, or one its class's setup gives)
                     Expr::Name(n) if self.field(n).is_some() => self.list_elem.get(&member_key(&self.class, n)).copied().or_else(|| set_once(n)),
                     Expr::Name(n) => set_once(n),
@@ -3719,6 +3951,8 @@ impl<'o, 'a> Writer<'o, 'a> {
         }
         if let Some((id, holds)) = self.field(n) {
             let key = member_key(&self.class, n);
+            // (a switch that is never thrown: the way it stands)
+            if let Some(v) = self.consts.get(&key).filter(|v| matches!(v.as_str(), "true" | "false")) { return Ok((v.clone(), Ty::Bool)) }
             let plain = self.plain.contains(&key);
             self.read.insert(key);
             return Ok(match holds { Holds::Itself | Holds::Clip => (id, Ty::Object), Holds::Value(t) if plain => (id, t), Holds::Value(t) => (format!("{id}.get()"), t) });
@@ -3792,6 +4026,17 @@ impl<'o, 'a> Writer<'o, 'a> {
         // (an object's, to a label written out: its own jump by that label)
         if let (Expr::Str(l), false) = (label, self.o.fighter) { return Ok(self.jump(l)?.trim_end_matches(';').to_string()) }
         let (l, ty) = self.expr(label)?;
+        // (a fighter's: written once the animation its code is in is known, `emit::jumps`)
+        if self.o.fighter {
+            let class = quote(self.o.jumps.get_key_value(&self.class).map(|(k, _)| k.as_str()).unwrap_or(""));
+            let (text, frame) = (format!("stanceJump({l}, {class})"), format!("toClipFrame({l}, {class})"));
+            return Ok(match ty {
+                Ty::Num => frame,
+                Ty::Str => text,
+                _ if self.only_frames(label) => frame,
+                _ => format!("if (Std.isOfType({l}, String)) {text} else {frame}"),
+            });
+        }
         // (by number: no label of its clip is needed)
         if ty == Ty::Num {
             self.clip_frame_helper()?;
@@ -3806,6 +4051,26 @@ impl<'o, 'a> Writer<'o, 'a> {
         self.clip_frame_helper()?;
         if let Some(def) = self.jump_by_number.clone() { self.helpers.insert("toClipFrame".into(), def); }
         Ok(format!("if (Std.isOfType({l}, String)) stanceJump({l}); else toClipFrame({l})"))
+    }
+
+    /// whether a field of its only ever holds a frame's number: every value its class gives it is one
+    fn only_frames(&self, e: &Expr) -> bool {
+        let name = |e: &Expr| match e { Expr::Member(t, n) if matches!(**t, Expr::This) => Some(n.clone()), Expr::Name(n) => Some(n.clone()), _ => None };
+        let (Some(f), Some(c)) = (name(e), self.o.model.classes.get(&self.class)) else { return false };
+        fn number(e: &Expr) -> bool {
+            match e {
+                Expr::Int(_) | Expr::Num(_) => true,
+                Expr::Coerce(_, x) | Expr::Convert(_, x) => number(x),
+                Expr::Member(_, n) | Expr::Name(n) => n == "currentFrame",
+                Expr::Binary(BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div, a, b) => number(a) || number(b),
+                _ => false,
+            }
+        }
+        let mut given = Vec::new();
+        for b in c.methods.iter().map(|m| &m.function.body).chain([&c.constructor.body]) {
+            super::facts::assigned(b, &mut |p, v| if matches!(p, Place::Member(Expr::This, n) | Place::Name(n) if *n == f) && !matches!(v, Expr::Null | Expr::Undefined) { given.push(number(v)); });
+        }
+        !given.is_empty() && given.iter().all(|n| *n)
     }
 
     /// the helper that reads an engine box's stats as the source's record of them (in the source's
@@ -3841,6 +4106,7 @@ impl<'o, 'a> Writer<'o, 'a> {
         for f in fields {
             let Some((id, holds)) = self.field(&f) else { continue };
             let plain = self.plain.contains(&member_key(&self.class, &f)) || holds == Holds::Itself;
+            self.read.insert(member_key(&self.class, &f));
             cases.push(if set {
                 if plain { format!("case {}: {id} = v;", quote(&f)) } else { format!("case {}: {id}.set(v);", quote(&f)) }
             } else if plain { format!("case {}: return {id};", quote(&f)) } else { format!("case {}: return {id}.get();", quote(&f)) });
@@ -3850,8 +4116,15 @@ impl<'o, 'a> Writer<'o, 'a> {
         Ok(name)
     }
 
-    /// a constant some class of its package states for a name (one value, whichever class states it)
-    fn const_of(&self, f: &str) -> Option<String> {
+    /// a constant read off a class by its name, or off a value that may hold one of the package's
+    /// classes (one value, whichever class states it). a name objects have a member of too is no
+    /// constant there: the controls' `JUMP` is a button, whatever a list of states calls its own
+    fn const_of(&self, o: &Expr, f: &str) -> Option<String> {
+        if let Expr::Name(n) = o {
+            let mut named = self.o.model.classes.values().filter(|c| short(&c.name) == short(n)).flat_map(|c| &c.fields).filter(|x| x.name == f && x.is_static && x.is_const).peekable();
+            if named.peek().is_some() { return named.find_map(|x| x.default.as_ref().and_then(literal)) }
+        }
+        if self.o.model.classes.values().any(|c| c.fields.iter().any(|x| x.name == f && !x.is_static) || c.methods.iter().any(|m| m.name == f && !m.is_static && m.kind == MethodKind::Getter)) { return None }
         let mut vals: BTreeSet<String> = BTreeSet::new();
         for c in self.o.model.classes.values().filter(|c| !self.o.runtime.provides(&c.name)) {
             for x in c.fields.iter().filter(|x| x.name == f && x.is_static && x.is_const) {
@@ -3995,6 +4268,8 @@ impl<'o, 'a> Writer<'o, 'a> {
 
     /// the helpers that read the frame its clip is on and jump it to one by number
     fn clip_frame_helper(&mut self) -> Result<String, String> {
+        // (a fighter's: written once the animation its code is in is known, `emit::jumps`)
+        if self.o.fighter { return Ok(format!("clipFrame({})", quote(self.o.jumps.get_key_value(&self.class).map(|(k, _)| k.as_str()).unwrap_or("")))) }
         if !self.helpers.contains_key("clipFrame") {
             let mut at = Vec::new();
             let mut to = Vec::new();
@@ -4110,6 +4385,50 @@ impl<'o, 'a> Writer<'o, 'a> {
         (who != "self").then(|| (who, clip.to_string()))
     }
 
+    /// whether it is a stage's or one of a stage's objects
+    fn staged(&self) -> bool { self.o.stage || self.o.origin != (0.0, 0.0) || self.o.instance.is_some() }
+
+    /// what another object publishes its jump by label under: its owner's, or a projectile's or item's
+    fn jump_asked(&self, who: &str) -> &'static str { if self.staged() { "__playFrame" } else if self.owners.contains(who) { "stanceJump" } else { "jumpTo" } }
+
+    /// a value another object publishes under a name, as a container of its own (none where it has none)
+    fn asked_read(&self, who: &str, name: &str) -> String {
+        let there = if self.owners.contains(who) { String::new() } else { format!("{who} == null || {who}.isDisposed() || ") };
+        format!("({there}{who}.exports.{name} == null ? null : {who}.exports.{name}.get())")
+    }
+    fn asked_write(&self, who: &str, name: &str, val: &str) -> String {
+        let there = if self.owners.contains(who) { String::new() } else { format!("{who} != null && !{who}.isDisposed() && ") };
+        format!("if ({there}{who}.exports.{name} != null) {who}.exports.{name}.set({val})")
+    }
+
+    /// the one map its shared values are kept in where some code names one as it runs
+    fn named_map(&mut self) -> String {
+        let id = self.named_value("sharedVars", "null");
+        self.kept.insert(id.clone(), format!("var {id} = self.makeObject(new haxe.ds.StringMap());"));
+        id
+    }
+
+    /// the container one of its own values other code may ask for is kept in, made the first time it is used
+    fn named_value(&mut self, name: &str, start: &str) -> String {
+        let make = |id: &str| format!("var {id} = self.makeObject({start});");
+        if let Some(id) = self.shared.get(name) { self.kept.entry(id.clone()).or_insert_with(|| make(id)); return id.clone() }
+        let taken = |s: &Self, id: &str| s.fields.values().any(|(x, _)| x == id) || s.methods.values().any(|x| x == id) || s.globals.contains(id) || s.shared.values().any(|x| x == id);
+        let id = std::iter::once(name.to_string()).chain((2..).map(|k| format!("{name}{k}"))).find(|x| !taken(self, x)).unwrap_or_default();
+        self.shared.insert(name.to_string(), id.clone());
+        self.kept.insert(id.clone(), make(&id));
+        id
+    }
+
+    /// a field of another object, or of one of its clips, through what that object publishes
+    fn field_read(&mut self, who: &str, clip: &str, f: &str) -> Result<String, String> {
+        if self.staged() { return Ok(format!("{}({who}, {}, {})", self.owner_field("get")?, quote(clip), quote(f))) }
+        Ok(self.asked_read(who, &ident(f)))
+    }
+    fn field_write(&mut self, who: &str, clip: &str, f: &str, val: &str) -> Result<String, String> {
+        if self.staged() { return Ok(format!("{}({who}, {}, {}, {val});", self.owner_field("set")?, quote(clip), quote(f))) }
+        Ok(format!("{};", self.asked_write(who, &ident(f), val)))
+    }
+
     /// the helper that reads (or writes) a field of its owner's clips through what the owner publishes
     fn owner_field(&mut self, how: &str) -> Result<String, String> {
         let (key, name) = if how == "set" { ("owner_set_field", "setOwnerField") } else { ("owner_field", "ownerField") };
@@ -4176,12 +4495,225 @@ impl<'o, 'a> Writer<'o, 'a> {
     }
 
     /// whether a value is a copy of its own clip
+    /// a value times a factor (its units, as this engine's), the factor worked into it
+    fn scaled(&mut self, e: &Expr, f: f64) -> Result<String, String> {
+        if let Some(t) = self.absorbed(e, f)? { return Ok(t) }
+        let (v, _) = self.expr(e)?;
+        Ok(fold(&format!("{} * {}", paren(&v), number(f))))
+    }
+
+    /// a value times a factor where the factor goes into a number the value has already: a number
+    /// written out, or the units of a reading this engine gives in its own (`getXSpeed() / 0.65`)
+    fn absorbed(&mut self, e: &Expr, f: f64) -> Result<Option<String>, String> {
+        let one = |t: String, k: f64| { let k = near(k); if k == 1.0 { t } else if k == -1.0 { format!("-{}", paren(&t)) } else if k < 0.0 { format!("-{} * {}", paren(&t), number(-k)) } else { format!("{} * {}", operand(&t, "*", false), number(k)) } };
+        let whole = |e: &Expr| -> Option<f64> { match e { Expr::Int(n) => Some(*n as f64), Expr::Num(n) => Some(*n), Expr::Unary(UnOp::Neg, x) => match &**x { Expr::Int(n) => Some(-*n as f64), Expr::Num(n) => Some(-*n), _ => None }, _ => None } };
+        if let Some(n) = whole(e) { return Ok(Some(number(short_of(n * f)))) }
+        match e {
+            Expr::Coerce(_, x) | Expr::Convert(Conv::Number, x) => return self.absorbed(x, f),
+            Expr::Unary(UnOp::Neg, x) => return self.absorbed(x, -f),
+            Expr::Binary(op @ (BinOp::Add | BinOp::Sub), a, b) => {
+                let (Some(x), Some(y)) = (self.absorbed(a, f)?, self.absorbed(b, f)?) else { return Ok(None) };
+                let sym = if *op == BinOp::Add { "+" } else { "-" };
+                // (a number taken below nothing the other way: added)
+                if let (Some(n), true) = (y.strip_prefix('-'), Lit::of(&y).is_some()) { return Ok(Some(format!("{} {} {n}", operand(&x, "+", false), if sym == "+" { "-" } else { "+" }))) }
+                return Ok(Some(format!("{} {sym} {}", operand(&x, sym, false), operand(&y, sym, true))));
+            }
+            Expr::Binary(BinOp::Mul, a, b) => {
+                for (n, x) in [(whole(b), a), (whole(a), b)] {
+                    let Some(n) = n else { continue };
+                    if let Some(t) = self.absorbed(x, n * f)? { return Ok(Some(t)) }
+                    let (v, _) = self.expr(x)?;
+                    return Ok(Some(one(v, n * f)));
+                }
+                if let Some(x) = self.absorbed(a, f)? { let (y, _) = self.expr(b)?; return Ok(Some(format!("{} * {}", operand(&x, "*", false), operand(&y, "*", true)))) }
+                if let Some(y) = self.absorbed(b, f)? { let (x, _) = self.expr(a)?; return Ok(Some(format!("{} * {}", operand(&x, "*", false), operand(&y, "*", true)))) }
+                return Ok(None);
+            }
+            Expr::Binary(BinOp::Div, a, b) => {
+                if let Some(n) = whole(b).filter(|n| *n != 0.0) { return self.absorbed(a, f / n) }
+                let Some(x) = self.absorbed(a, f)? else { return Ok(None) };
+                let (y, _) = self.expr(b)?;
+                return Ok(Some(format!("{} / {}", operand(&x, "/", false), operand(&y, "/", true))));
+            }
+            Expr::Call(g, a) if a.len() == 1 && matches!(&**g, Expr::Member(_, m) | Expr::Name(m) if self.method(m).or_else(|| self.itself_method(m)).is_some_and(|id| self.flips.contains(&id))) => {
+                let Some(x) = self.absorbed(&a[0], f)? else { return Ok(None) };
+                return Ok(Some(if x == "0" { x } else { format!("self.flipX({x})") }));
+            }
+            Expr::Cond(c, a, b) => {
+                let c = self.test(c)?;
+                if c == "true" || c == "false" { return self.absorbed(if c == "true" { a } else { b }, f) }
+                let (Some(x), Some(y)) = (self.absorbed(a, f)?, self.absorbed(b, f)?) else { return Ok(None) };
+                return Ok(Some(format!("({c} ? {x} : {y})")));
+            }
+            _ => {}
+        }
+        let (v, _) = self.expr(e)?;
+        if let Some(Lit::Num(n)) = Lit::of(&v) { return Ok(Some(number(short_of(n * f)))) }
+        let v = if v.starts_with('(') && v.ends_with(')') && balanced_outer(&v) { &v[1..v.len() - 1] } else { v.as_str() };
+        if let Some((head, unit)) = v.rsplit_once(" / ").and_then(|(h, u)| Some((h, u.parse::<f64>().ok()?))) {
+            if is_term(head) && unit != 0.0 { return Ok(Some(one(head.to_string(), f / unit))) }
+        }
+        Ok(None)
+    }
+
+    /// a colour of the costume it wears, by its place in the costume's colours, against one written
+    /// out (`getPaletteSwapData().paletteSwapPA.replacements[5] == 0xFF573A85`): the costumes that
+    /// have it there
+    fn costume_test(&mut self, op: BinOp, a: &Expr, b: &Expr) -> Option<String> {
+        let is = match op { BinOp::Eq | BinOp::StrictEq => true, BinOp::Ne | BinOp::StrictNe => false, _ => return None };
+        let bare = |e: &Expr| { let mut e = e.clone(); while let Expr::Coerce(_, x) | Expr::Convert(_, x) = e { e = *x; } e };
+        let (a, b) = (bare(a), bare(b));
+        let number = |e: &Expr| match e { Expr::Int(n) => Some(*n as u32), Expr::Num(n) if n.fract() == 0.0 => Some(*n as i64 as u32), _ => None };
+        let (place, colour) = match (number(&a), number(&b)) { (None, Some(c)) => (a, c), (Some(c), None) => (b, c), _ => return None };
+        let Expr::Index(list, at) = &place else { return None };
+        let at = number(at)? as usize;
+        let Expr::Member(swap, r) = &**list else { return None };
+        let Expr::Member(data, s) = &**swap else { return None };
+        if r != "replacements" || !matches!(s.as_str(), "paletteSwap" | "paletteSwapPA") { return None }
+        if !matches!(&**data, Expr::Call(g, x) if x.is_empty() && matches!(&**g, Expr::Member(_, m) | Expr::Name(m) if matches!(m.as_str(), "paletteData" | "getPaletteSwapData"))) { return None }
+        let Expr::Call(g, _) = &**data else { return None };
+        if let Expr::Member(o, _) = &**g { if self.expr(o).ok()?.0 != "self" { return None } }
+        let (colors, maps) = self.o.palette.as_ref().filter(|_| self.o.fighter)?;
+        // (a costume past the ones it has wears the colours its art is drawn in)
+        if colors.get(at) == Some(&colour) { return None }
+        let worn: Vec<String> = maps.iter().enumerate().filter(|(_, m)| m.get(at) == Some(&colour)).map(|(i, _)| i.to_string()).collect();
+        Some(match (worn.as_slice(), is) {
+            ([], _) => (!is).to_string(),
+            ([i], _) => format!("self.getCostumeIndex() {} {i}", if is { "==" } else { "!=" }),
+            (_, true) => format!("[{}].indexOf(self.getCostumeIndex()) >= 0", worn.join(", ")),
+            (_, false) => format!("[{}].indexOf(self.getCostumeIndex()) < 0", worn.join(", ")),
+        })
+    }
+
+    /// whether reading a value changes nothing: a value held, a question asked of the API (its calls
+    /// that ask are named so: `getX`, `isDisposed`, `inState`), or a function of its own that only asks
+    fn quiet(&self, e: &Expr, depth: usize) -> bool {
+        if depth > 4 { return false }
+        let mut ok = true;
+        e.walk(&mut |x| match x {
+            Expr::New(..) | Expr::SuperCall(..) | Expr::Assign(..) | Expr::Delete(..) | Expr::HasNext2 { .. } | Expr::Function(_) | Expr::Unreadable(_) => ok = false,
+            Expr::Call(g, _) => {
+                let (Expr::Member(_, n) | Expr::Name(n)) = &**g else { ok = false; return };
+                // (one its package defines, and every one of that name: only asks too)
+                let mut own = self.o.model.classes.values().filter(|c| !self.o.runtime.provides(&c.name)).flat_map(|c| c.methods.iter()).filter(|m| m.name == *n).peekable();
+                ok &= if own.peek().is_some() { own.all(|m| m.function.body.iter().all(|s| self.quiet_statement(s, depth + 1))) } else {
+                    ["get", "is", "has", "in"].iter().any(|p| n.strip_prefix(p).is_some_and(|r| r.starts_with(|c: char| c.is_ascii_uppercase())))
+                        || matches!(n.as_str(), "sharedVar" | "stanceClip" | "abs" | "min" | "max" | "floor" | "ceil" | "round" | "sqrt" | "pow" | "indexOf")
+                };
+            }
+            _ => {}
+        });
+        ok
+    }
+
+    fn quiet_statement(&self, s: &Stmt, depth: usize) -> bool {
+        match s {
+            Stmt::Return(None) => true,
+            Stmt::Return(Some(e)) | Stmt::Assign(Place::Local(_), e) => self.quiet(e, depth),
+            Stmt::If(c, a, b) => self.quiet(c, depth) && a.iter().chain(b).all(|s| self.quiet_statement(s, depth)),
+            _ => false,
+        }
+    }
+
     /// a box the source numbers from one, as the engine's index from zero: worked out as it runs
     /// where the code does
     fn box_ix(&mut self, e: &Expr) -> Result<String, String> {
         if let Ok(i) = box_index(e) { return Ok(i) }
         let (v, _) = self.expr(e)?;
+        if self.counts_boxes(e) { return Ok(format!("{} - 1", operand(&v, "-", false))) }
         Ok(format!("Std.int(Math.max(0, {} - 1))", paren(&v)))
+    }
+
+    /// whether a box worked out as it runs is one the source has, 1 or more: a variable that starts at
+    /// one and only counts up, or an argument every call hands one written out
+    fn counts_boxes(&self, e: &Expr) -> bool {
+        fn counts(body: &[Stmt], r: u32) -> bool {
+            fn whole(e: &Expr) -> Option<i64> { match e { Expr::Int(n) => Some(*n), Expr::Num(n) if n.fract() == 0.0 => Some(*n as i64), Expr::Coerce(_, x) | Expr::Convert(_, x) => whole(x), _ => None } }
+            fn up(e: &Expr, r: u32) -> bool { match e { Expr::Coerce(_, x) | Expr::Convert(_, x) => up(x, r), Expr::Binary(BinOp::Add, a, b) => **a == Expr::Local(r) && whole(b).is_some_and(|n| n >= 0), _ => false } }
+            let (mut any, mut all) = (false, true);
+            let mut given = |p: &Place, v: &Expr| if *p == Place::Local(r) { any = true; all &= whole(v).is_some_and(|n| n >= 1) || up(v, r); };
+            walk(body, &mut |s| if let Stmt::Assign(p, v) = s { given(p, v) });
+            walk_exprs(body, &mut |e| if let Expr::Assign(p, v) = e { given(p, v) });
+            any && all
+        }
+        let mut e = e;
+        while let Expr::Coerce(_, x) | Expr::Convert(_, x) = e { e = x; }
+        let Expr::Local(r) = e else { return false };
+        if *r > self.nparams { return counts(&self.body, *r) }
+        let Some(name) = self.methods.iter().find(|(_, v)| **v == self.current_fn).and_then(|(k, _)| k.split_once("::")).map(|(_, n)| n) else { return false };
+        let mut written = false;
+        walk(&self.body, &mut |s| if let Stmt::Assign(Place::Local(x), _) = s { written |= x == r });
+        walk_exprs(&self.body, &mut |e| if let Expr::Assign(p, _) = e { written |= **p == Place::Local(*r) });
+        if written { return false }
+        let (mut any, mut all) = (false, true);
+        for c in self.o.model.classes.values() {
+            for (b, params) in c.methods.iter().map(|m| (&m.function.body, m.function.params.len() as u32)).chain([(&c.constructor.body, c.constructor.params.len() as u32)]) {
+                walk_exprs(b, &mut |x| match x {
+                    Expr::Call(g, a) if matches!(&**g, Expr::Member(_, n) | Expr::Name(n) if n == name) => {
+                        any = true;
+                        all &= match a.get(*r as usize - 1) { Some(Expr::Int(n)) => *n >= 1, Some(Expr::Num(n)) => *n >= 1.0 && n.fract() == 0.0, Some(Expr::Local(x)) => *x > params && counts(b, *x), _ => false };
+                    }
+                    _ => {}
+                });
+            }
+        }
+        any && all
+    }
+
+    /// a box write that takes its box and its record as its function was handed them: every stat the
+    /// calls of that function write, where each call writes its record out (none, where one does
+    /// not); what they write that the fighter's rules judge a hit by, that box's attack puts back as
+    /// it starts
+    fn box_stats_handed(&mut self, i: &Expr, r: &Expr) -> Option<BTreeSet<String>> {
+        let (Expr::Local(i), Expr::Local(r)) = (i, r) else { return None };
+        let mut keys = BTreeSet::new();
+        let (mut any, mut all) = (false, true);
+        let name = self.methods.iter().find(|(_, v)| **v == self.current_fn).and_then(|(k, _)| k.split_once("::")).map(|(_, n)| n.to_string())?;
+        // (and what it writes on the record itself)
+        walk(&self.body, &mut |s| if let Stmt::Assign(p, _) = s { match p {
+            Place::Member(Expr::Local(x), k) | Place::Index(Expr::Local(x), Expr::Str(k)) if x == r => { keys.insert(k.clone()); }
+            Place::Index(Expr::Local(x), _) if x == r => all = false,
+            Place::Local(x) if x == r => all = false,
+            _ => {}
+        } });
+        let model = self.o.model;
+        let mut rules = Vec::new();
+        for c in model.classes.values().filter(|c| !self.o.runtime.provides(&c.name)) {
+            for b in c.methods.iter().map(|m| &m.function.body).chain([&c.constructor.body]) {
+                walk_exprs(b, &mut |e| if let Expr::Call(g, a) = e {
+                    if !matches!(&**g, Expr::Member(_, n) | Expr::Name(n) if *n == name) { return }
+                    any = true;
+                    let at = |r: u32| (r as usize).checked_sub(1).and_then(|k| a.get(k));
+                    // (written out in the call, or in the one field it hands it)
+                    let mut records: Vec<&Expr> = Vec::new();
+                    match at(*r) {
+                        Some(o @ Expr::Object(_)) => records.push(o),
+                        Some(Expr::Member(t, f)) if matches!(**t, Expr::This) => {
+                            let mut given = BTreeMap::new();
+                            for b in model.classes.values().flat_map(|c| c.methods.iter().map(|m| &m.function.body).chain([&c.constructor.body])) {
+                                collect_given(b, &mut given);
+                                // (and what is written on it a field at a time)
+                                super::facts::assigned(b, &mut |p, _| match p {
+                                    Place::Member(Expr::Member(_, h), k) | Place::Index(Expr::Member(_, h), Expr::Str(k)) if h == f => { keys.insert(k.clone()); }
+                                    Place::Index(Expr::Member(_, h), _) if h == f => all = false,
+                                    _ => {}
+                                });
+                            }
+                            records.extend(given.remove(f.as_str()).unwrap_or_default().into_iter().filter(|v| !matches!(v, Expr::Null | Expr::Undefined)));
+                            all &= !records.is_empty();
+                        }
+                        _ => { all = false; return }
+                    }
+                    for (k, _) in records.iter().flat_map(|o| match o { Expr::Object(kv) => kv.as_slice(), _ => { all = false; &[] } }).collect::<Vec<_>>() {
+                        let Expr::Str(k) = k else { all = false; continue };
+                        keys.insert(k.clone());
+                        if crate::emit::native_fighter::BOX_RULES.contains(&k.as_str()) { rules.push((c.name.clone(), match at(*i) { Some(Expr::Int(n)) => *n as u32, _ => 0 }, k.clone())); }
+                    }
+                });
+            }
+        }
+        self.box_meta.extend(rules);
+        (any && all).then_some(keys)
     }
 
     /// whether a value its code reads is a field of its own that holds its owner: every value its
@@ -4200,7 +4732,7 @@ impl<'o, 'a> Writer<'o, 'a> {
                 if f != field { return }
                 if matches!(v, Expr::Call(g, a) if a.is_empty() && (matches!(&**g, Expr::Name(n) if n == "getOwner")
                     || matches!(&**g, Expr::Member(o, n) if n == "getOwner" && (matches!(**o, Expr::This) || is_itself(o) || matches!(&**o, Expr::Member(t, _) if matches!(**t, Expr::This)))))) { owner = true }
-                else if !matches!(v, Expr::Local(_)) { other = true }
+                else if !matches!(v, Expr::Local(_) | Expr::Null | Expr::Undefined) { other = true }
             });
         }
         owner && !other
@@ -4327,8 +4859,13 @@ impl<'o, 'a> Writer<'o, 'a> {
                 return Ok((if matches!(op, BinOp::Eq | BinOp::StrictEq) { t } else { format!("!({t})") }, Ty::Bool));
             }
         }
+        if let Some(t) = self.costume_test(op, a, b) { return Ok((t, Ty::Bool)) }
         let (x, tx) = self.expr(a)?;
         let (y, ty) = self.expr(b)?;
+        // (both known already: what it comes to)
+        if let (Some(l), Some(r)) = (Lit::of(&x), Lit::of(&y)) {
+            if let Some(v) = l.op(op, &r) { let t = if matches!(v, Lit::Bool(_)) { Ty::Bool } else { Ty::Num }; return Ok((v.text(), t)) }
+        }
         let (sym, out) = match op {
             BinOp::Add => ("+", if tx == Ty::Str || ty == Ty::Str { Ty::Str } else if tx == Ty::Num && ty == Ty::Num { Ty::Num } else { Ty::Any }),
             BinOp::Sub => ("-", Ty::Num), BinOp::Mul => ("*", Ty::Num), BinOp::Div => ("/", Ty::Num), BinOp::Mod => ("%", Ty::Num),
@@ -4456,8 +4993,8 @@ impl<'o, 'a> Writer<'o, 'a> {
             if args.is_empty() && matches!(m.as_str(), "isDisposed" | "destroy") {
                 if let Some((id, k)) = self.flat_of(recv) {
                     if !self.methods.contains_key(&member_key(&k, m)) && !id.contains('.') {
-                        self.kept.insert(format!("{id}_isMade"), format!("var {id}_isMade = false;"));
-                        return Ok((if m == "isDisposed" { format!("!{id}_isMade") } else { format!("{id}_isMade = false") }, if m == "isDisposed" { Ty::Bool } else { Ty::Any }));
+                        self.kept.insert(format!("{id}_isMade"), format!("var {id}_isMade = self.{}(false);", bool_make(self.o.fighter)));
+                        return Ok((if m == "isDisposed" { format!("!{}", is_made(&id, None)) } else { is_made(&id, Some("false")) }, if m == "isDisposed" { Ty::Bool } else { Ty::Any }));
                     }
                 }
             }
@@ -4858,6 +5395,7 @@ impl<'o, 'a> Writer<'o, 'a> {
                     let named = matches!(args.first(), Some(Expr::Str(_))).then(|| calls().rows.get(&format!("PeptideAPI.{m}#name")).cloned()).flatten();
                     let row = named.or_else(|| calls().rows.get(&format!("PeptideAPI.{m}")).cloned()).ok_or_else(|| format!("calls PeptideAPI.{m}, which has no row in native_calls.jsonc"))?;
                     if row.code.is_empty() && top { return Ok((String::new(), Ty::Any)) }
+                    if let ("playSound", Some(id)) = (m.as_str(), args.first()) { self.names_sound(id, 0); }
                     return self.fill(&row, "self", args, m);
                 }
                 // the API's helpers written as plain functions (`runtime/native/utils.hx`)
@@ -4885,7 +5423,8 @@ impl<'o, 'a> Writer<'o, 'a> {
                 let (who, _) = self.expr(o)?;
                 let [l] = args else { return Err(format!("calls {m} with other than one frame")) };
                 let (l, _) = self.expr(l)?;
-                return Ok((format!("if ({who} != null && {who}.exports.__playFrame != null) {who}.exports.__playFrame({l})"), Ty::Any));
+                let jump = self.jump_asked(&who);
+                return Ok((format!("if ({who} != null && {who}.exports.{jump} != null) {who}.exports.{jump}({l})"), Ty::Any));
             }
         }
         // the clip its animation shows (its stance), asked of directly: its jumps, as its own
@@ -5078,7 +5617,47 @@ impl<'o, 'a> Writer<'o, 'a> {
             self.effect_on = saved;
             return r;
         }
+        self.recv = Some((**recv).clone());
         self.api(&who, m, args)
+    }
+
+    /// the names of the projectiles a field or variable of its ever holds, where every value it is
+    /// given is one fired by a name written out (through a method of its own that hands it on too)
+    fn shots_held(&self, e: &Expr) -> Option<BTreeSet<String>> {
+        let mut given = Vec::new();
+        match e {
+            Expr::Coerce(_, x) => return self.shots_held(x),
+            Expr::Local(r) => given_to(&self.body, *r, &mut given),
+            Expr::Member(_, f) | Expr::Name(f) => for c in self.o.model.classes.values().filter(|c| c.name == self.class) {
+                for b in c.methods.iter().map(|m| &m.function.body).chain([&c.constructor.body]) {
+                    super::facts::assigned(b, &mut |p, v| if let Place::Member(Expr::This, g) | Place::Name(g) = p { if g == f { given.push(v.clone()); } });
+                }
+            },
+            _ => return None,
+        }
+        let mut names = BTreeSet::new();
+        for v in given {
+            let mut v = &v;
+            while let Expr::Coerce(_, x) | Expr::Convert(_, x) = v { v = x; }
+            match v {
+                Expr::Null | Expr::Undefined => {}
+                Expr::Call(g, a) => {
+                    let (Expr::Member(_, m) | Expr::Name(m)) = &**g else { return None };
+                    let Some(Expr::Str(n)) = a.first() else { return None };
+                    let own = self.o.itself.and_then(|c| c.methods.iter().find(|x| &x.name == m));
+                    let hands_on = own.is_none_or(|x| { let mut y = false; crate::model::ast::walk_exprs(&x.function.body, &mut |e| {
+                        let first = match e { Expr::Call(g, a) if matches!(&**g, Expr::Member(_, m) | Expr::Name(m) if m == "createProjectile") => a.first(), Expr::SuperCall(m, a) if m == "createProjectile" => a.first(), _ => None };
+                        let mut first = first;
+                        while let Some(Expr::Coerce(_, x) | Expr::Convert(_, x)) = first { first = Some(x); }
+                        if matches!(first, Some(Expr::Local(1))) { y = true }
+                    }); y });
+                    if m != "createProjectile" || !hands_on || !self.o.shot_stats.contains_key(n) { return None }
+                    names.insert(n.clone());
+                }
+                _ => return None,
+            }
+        }
+        (!names.is_empty()).then_some(names)
     }
 
     /// an effect it makes and lets go of, named outright, with its options written out: the
@@ -5132,9 +5711,11 @@ impl<'o, 'a> Writer<'o, 'a> {
         // (one asked to loop plays on until it is taken off)
         let looped = matches!(opts.get("loop"), Some(Expr::Bool(true)) | Some(Expr::Int(_)) | Some(Expr::Num(_)));
         let num = |w: &mut Self, k: &str| -> Result<Option<String>, String> { opts.get(k).map(|e| Ok(w.expr(e)?.0)).transpose() };
-        let (ox, oy) = (num(self, "x")?, num(self, "y")?);
         let size = number(self.o.size);
-        let off = |o: &Option<String>| o.as_ref().map(|t| fold(&format!("{} * {size}", paren(t)))).unwrap_or_else(|| "0".into());
+        let world = self.o.size;
+        let at = |w: &mut Self, k: &str| -> Result<Option<String>, String> { opts.get(k).map(|e| w.scaled(e, world)).transpose() };
+        let (ox, oy) = (at(self, "x")?, at(self, "y")?);
+        let off = |o: &Option<String>| o.clone().unwrap_or_else(|| "0".into());
         // (an offset of nothing moves nothing)
         let (ox, oy) = (ox.filter(|t| !t.parse::<f64>().is_ok_and(|v| v == 0.0)), oy.filter(|t| !t.parse::<f64>().is_ok_and(|v| v == 0.0)));
         // (art of its own is in the source's units, as its maker's is: drawn at the size the world
@@ -5164,13 +5745,16 @@ impl<'o, 'a> Writer<'o, 'a> {
         let mut after = Vec::new();
         if locked {
             // riding the object, which mirrors the offset with it
-            st.push(format!("x: {}.flipX({}), y: {}, relativeWith: true, resizeWith: true, flipWith: true", self.effect_on, off(&ox), off(&oy)));
+            if ox.is_some() { st.push(format!("x: {}.flipX({})", self.effect_on, off(&ox))); }
+            if oy.is_some() { st.push(format!("y: {}", off(&oy))); }
+            st.push("relativeWith: true, resizeWith: true, flipWith: true".into());
         } else if absolute {
             if ox.is_some() { after.push(format!("setX({})", off(&ox))); }
             if oy.is_some() { after.push(format!("setY({})", off(&oy))); }
         } else {
-            if ox.is_some() { after.push(format!("setX({}.getX() + {})", self.effect_on, off(&ox))); }
-            if oy.is_some() { after.push(format!("setY({}.getY() + {})", self.effect_on, off(&oy))); }
+            // (off its maker, from where it is made)
+            if ox.is_some() { st.push(format!("x: {}", off(&ox))); }
+            if oy.is_some() { st.push(format!("y: {}", off(&oy))); }
         }
         if let Some(t) = num(self, "rotation")? { after.push(format!("setRotation({t})")); }
         let on = self.effect_on.clone();
@@ -5179,6 +5763,12 @@ impl<'o, 'a> Writer<'o, 'a> {
             self.copy_power()?;
             let extra: Vec<String> = st.into_iter().filter(|x| !x.is_empty()).collect();
             format!("powerEffect({n}, {on}, {{ {} }})", extra.join(", "))
+        } else if let (Some(n), Some(anim)) = (&named, args.first().and_then(|a| self.art_named(a))) {
+            let given = |k: &str| st.iter().find_map(|x| x.strip_prefix(&format!("{k}: ")).map(String::from));
+            let mut st: Vec<String> = st.iter().filter(|x| !x.is_empty() && !x.starts_with("scale")).cloned().collect();
+            for k in ["scaleX", "scaleY"] { st.push(match given(k) { Some(v) => format!("{k}: {}", fold(&format!("{} * {size}", paren(&v)))), None => format!("{k}: {size}") }); }
+            st.splice(0..0, [format!("spriteContent: self.getResource().getContent({n})"), format!("animation: {}", quote(&anim))]);
+            format!("match.createVfx(new VfxStats({{ {} }}), {on})", st.join(", "))
         } else if let Some(n) = &named {
             self.effect_art()?;
             let extra: Vec<String> = st.into_iter().filter(|x| !x.is_empty()).collect();
@@ -5195,8 +5785,9 @@ impl<'o, 'a> Writer<'o, 'a> {
             format!("withInners(match.createVfx(new VfxStats({{ {} }}), {on}), {})", st.join(", "), quote(&name))
         } else { format!("match.createVfx(new VfxStats({{ {} }}), {on})", st.join(", ")) };
         // (one its code keeps, of its own art: noted, for a scale its code gives it later)
-        let make = if !self.top && (own || named.is_some()) && self.o.size != 1.0 { self.own_art()?; format!("ownArtMade({make})") } else { make };
+        let make = if !self.top && (own || named.is_some()) && self.o.size != 1.0 { format!("ownArtMade({make})") } else { make };
         if after.is_empty() { return Ok((make, Ty::Object)) }
+        if named.is_none() { if let Some(v) = self.made_before(args, "effect", &make, &after) { return Ok((v, Ty::Object)) } }
         self.effects += 1;
         // (named clear of everything the script defines: a frame's code shares the script's scope)
         let mut v = if self.effects == 1 { "effect".to_string() } else { format!("effect{}", self.effects) };
@@ -5311,7 +5902,9 @@ impl<'o, 'a> Writer<'o, 'a> {
         let (make, _) = self.effect(&[args[0].clone(), Expr::Object(rest)])?;
         let size = number(self.o.size);
         let off = |w: &mut Self, k: &str| -> Result<String, String> { Ok(match placed(k) { None => "0".into(), Some(e) => fold(&format!("{} * {size}", paren(&w.expr(&e)?.0))) }) };
-        let (x, y) = (off(self, "x")?, off(self, "y")?);
+        // (one put off its maker is made there: only an absolute one is placed after)
+        let absolute = matches!(placed("absolute"), Some(Expr::Bool(true)));
+        let (x, y) = if absolute { (format!("{} - self.getX()", off(self, "x")?), format!("{} - self.getY()", off(self, "y")?)) } else { ("0".to_string(), "0".to_string()) };
         // (a fighter's rules carry it; any other object carries it as a helper of its own)
         if self.o.fighter { self.blocks.insert("place_effect".into()); }
         else if !self.helpers.contains_key("placeEffect") { self.helpers.insert("placeEffect".into(), helper(self.o.runtime, "fighter_rules", "place_effect", "placeEffect", &[], &[])?); }
@@ -5415,6 +6008,8 @@ impl<'o, 'a> Writer<'o, 'a> {
     }
 
     fn own_call(&mut self, id: &str, args: &[Expr]) -> Result<(String, Ty), String> {
+        // (one that only turns a number the way it faces is the engine's own)
+        if let ([x], true) = (args, self.flips.contains(id)) { let (v, _) = self.expr(x)?; return Ok((if v == "0" { v } else { format!("self.flipX({v})") }, Ty::Num)) }
         let typed: Vec<(String, Ty)> = args.iter().map(|x| self.expr(x)).collect::<Result<_, String>>()?;
         if self.learning {
             for (i, (_, t)) in typed.iter().enumerate() {
@@ -5440,6 +6035,11 @@ impl<'o, 'a> Writer<'o, 'a> {
 
     /// an API call on an engine object (`who`: `self`, or the variable holding another)
     fn api(&mut self, who: &str, m: &str, args: &[Expr]) -> Result<(String, Ty), String> {
+        // (asked of nothing: nothing)
+        if who == "null" { return Ok((if self.top { String::new() } else { "null".into() }, Ty::Object)) }
+        let recv = self.recv.take();
+        let recv_of = recv.as_ref();
+        if let (true, Some(id)) = (matches!(m, "playSound" | "playVoice" | "PeptideAPI.playSound"), args.first()) { self.names_sound(id, 0); }
         // the camera's clip: its view, as the source reads it
         if who == "match.getCamera()" && m == "getMC" && args.is_empty() { self.util("cameraClip")?; return Ok(("cameraClip()".into(), Ty::Rect)) }
         // an item put back to lying idle: its handler's own state, as the source's handler has it
@@ -5447,7 +6047,6 @@ impl<'o, 'a> Writer<'o, 'a> {
         // (an item's attack its own code starts anew: its boxes hit whatever state it is in)
         if self.o.item && who == "self" && m == "refreshAttackID" && args.is_empty() { return Ok(("armHits()".into(), Ty::Any)) }
         // (a fighter's: its boxes hit again, the one it has just thrown too, `fighter_rules.hx`)
-        if self.o.fighter && who == "self" && m == "refreshAttackID" && args.is_empty() { return Ok(("refreshAttack()".into(), Ty::Any)) }
         // (an item's box stats its own code writes: its attack set up, so its boxes hit too)
         if self.o.item && who == "self" && m == "updateHitboxStats" && !self.arming {
             self.arming = true;
@@ -5531,6 +6130,18 @@ impl<'o, 'a> Writer<'o, 'a> {
             if let Some(r) = self.fighter_api(m, args) { return r }
         }
         match (m, args) {
+            // (metal, where no code of the project turns a fighter metal: never)
+            ("getMetalStatus", []) if !self.o.facts.turns_metal && ((mine && self.o.fighter) || self.owners.contains(who)) => return Ok(("false".into(), Ty::Bool)),
+            ("sharedVar", [Expr::Str(k)]) if self.owners.contains(who) && !self.o.facts.shared_written.has(k) => return Ok(("null".into(), Ty::Object)),
+            ("sharedVar", [Expr::Str(k)]) if !mine && !self.staged() && self.o.facts.shared_name(k).is_some() => {
+                let n = self.o.facts.shared_name(k).unwrap_or_default();
+                return Ok((self.asked_read(who, &n), Ty::Any));
+            }
+            ("setSharedVar", [Expr::Str(k), v]) if !mine && !self.staged() && self.o.facts.shared_name(k).is_some() => {
+                let n = self.o.facts.shared_name(k).unwrap_or_default();
+                let (v, _) = self.expr(v)?;
+                return Ok((self.asked_write(who, &n, &v), Ty::Any));
+            }
             ("addEventListener" | "removeEventListener", [ev, handler, rest @ ..]) => {
                 self.listen_kept = rest.iter().any(|e| matches!(e, Expr::Object(kv) if kv.iter().any(|(k, v)| matches!(k, Expr::Str(k) if k == "persistent") && matches!(v, Expr::Bool(true)))));
                 return self.listener(who, m, ev, handler)
@@ -5559,6 +6170,13 @@ impl<'o, 'a> Writer<'o, 'a> {
                 let kept = self.util("otherTimers")?;
                 return Ok((format!("{{ var o = {who}; var k = {}; for (t in {kept}.get()) if (t.o == o && t.k == k) {{ if (!o.isDisposed()) o.removeTimer(t.id); {kept}.set({kept}.get().filter(function(x) {{ return x != t; }})); }} }}", quote(&key)), Ty::Any));
             }
+            // (one a fighter that takes powers does not declare: the power's, out of the files of the one it copied)
+            ("createProjectile", [Expr::Str(name), rest @ ..]) if mine && self.o.fighter && (self.o.fired)(name).is_none() && takes_power(self.o.model, self.o.runtime) => {
+                self.copy_power()?;
+                self.power_shot()?;
+                let vs = rest.iter().map(|x| Ok(self.expr(x)?.0)).collect::<Result<Vec<String>, String>>()?;
+                return Ok((format!("powerShot(power.get(), {})", std::iter::once(quote(name)).chain(vs).collect::<Vec<_>>().join(", ")), Ty::Object));
+            }
             // (fired through its owner's call: from the owner, the same way, as the source's runs it)
             // (one made again from a record its stats were exported to)
             // (one by a name worked out as it runs: each name its code writes that it declares a
@@ -5572,20 +6190,24 @@ impl<'o, 'a> Writer<'o, 'a> {
                     }
                 }
                 let names: Vec<String> = names.into_iter().filter(|n| (self.o.fired)(n).is_some()).collect();
-                if names.is_empty() { return Err("fires a projectile by a name worked out as it runs, none of whose names it declares".into()) }
+                if names.is_empty() && !takes_power(self.o.model, self.o.runtime) { return Err("fires a projectile by a name worked out as it runs, none of whose names it declares".into()) }
                 let (n, _) = self.expr(name)?;
                 let vs: Vec<String> = rest.iter().map(|x| Ok(self.expr(x)?.0)).collect::<Result<_, String>>()?;
-                let mut cases = Vec::new();
-                for x in &names { let f = self.fire(x, "self")?; cases.push(format!("case {}: {f}({})", quote(x), vs.join(", "))); }
-                let by_name = format!("(switch ({n}) {{ {}; default: null; }})", cases.join("; "));
-                if named_only { return Ok((by_name, Ty::Object)) }
+                // (the ones its code names where it fires one, as far as each is written out)
+                let named: BTreeSet<String> = self.fired_names();
+                let names: Vec<String> = if named.is_empty() { names } else { names.into_iter().filter(|n| named.contains(n)).collect() };
+                let _ = named_only;
+                let by_name = format!("{}({})", self.fire_named(&names)?, std::iter::once(n.clone()).chain(vs.iter().take(3).cloned()).collect::<Vec<_>>().join(", "));
+                if !self.o.facts.exports_stats { return Ok((by_name, Ty::Object)) }
                 // (a value of no known kind: a name, else the record of one exported)
-                if !self.helpers.contains_key("fireStats") { self.helpers.insert("fireStats".into(), helper(self.o.runtime, "utils", "fireStats", "fireStats", &[], &[])?); }
+                self.power_shot()?;
+                self.util("fireStats")?;
                 let args = std::iter::once(n.clone()).chain(vs.into_iter().take(2)).collect::<Vec<_>>().join(", ");
                 return Ok((format!("(Std.isOfType({n}, String) ? {by_name} : fireStats({args}))"), Ty::Object));
             }
             ("createProjectile", [rec, rest @ ..]) if mine && self.o.fighter && !matches!(rec, Expr::Str(_)) => {
-                if !self.helpers.contains_key("fireStats") { self.helpers.insert("fireStats".into(), helper(self.o.runtime, "utils", "fireStats", "fireStats", &[], &[])?); }
+                self.power_shot()?;
+                self.util("fireStats")?;
                 let (r, _) = self.expr(rec)?;
                 let vs: Result<Vec<String>, String> = rest.iter().map(|x| Ok(self.expr(x)?.0)).collect();
                 let vs = vs?;
@@ -5600,6 +6222,14 @@ impl<'o, 'a> Writer<'o, 'a> {
                 let vs: Result<Vec<String>, String> = rest.iter().map(|x| Ok(self.expr(x)?.0)).collect();
                 return Ok((format!("{f}({})", vs?.join(", ")), Ty::Object));
             }
+            ("createProjectile", [Expr::Str(name), rest @ ..]) if mine && self.o.fighter && self.before.is_some() && (self.o.fired)(name).is_some() => {
+                if let Some(v) = self.fired_before(name, rest)? { return Ok((v, Ty::Object)) }
+                let f = self.fire(name, "self")?;
+                let vs: Result<Vec<String>, String> = rest.iter().map(|x| Ok(self.expr(x)?.0)).collect();
+                return Ok((format!("{f}({})", vs?.join(", ")), Ty::Object));
+            }
+            // (its last one fired)
+            ("getCurrentProjectile", []) if !self.staged() => return Ok((if mine && self.o.fighter { format!("{}.get()", self.named_value("lastProjectile", "null")) } else { self.asked_read(who, "lastProjectile") }, Ty::Object)),
             ("createProjectile", [Expr::Str(name), rest @ ..]) if mine || self.owners.contains(who) || self.field_of_owner(who) => {
                 let f = self.fire(name, if mine { "self" } else { who })?;
                 let vs: Result<Vec<String>, String> = rest.iter().map(|x| Ok(self.expr(x)?.0)).collect();
@@ -5642,7 +6272,7 @@ impl<'o, 'a> Writer<'o, 'a> {
                 for (k, v) in pairs {
                     let Expr::Str(k) = k else { return Err("writes a stat by a name worked out as it runs".into()) };
                     let (val, ty) = self.expr(v)?;
-                    out.push(format!("if ({who} != null && {who}.exports != null && {who}.exports.__source != null) {who}.exports.__source.__stats.set({}, {val})", quote(k)));
+                    out.push(self.asked_write(who, &format!("{}Stat", ident(k)), &val));
                     if let Some((code, h)) = st.status_writes.get(k) { self.util(h)?; out.push(code.replace("{who}", who).replace("{v}", &paren(&val))); continue }
                     let name = st.fm_runtime_read_names.get(k).cloned().unwrap_or_else(|| k.clone());
                     if !st.fm_runtime_stats.contains(&name) || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') { continue }
@@ -5738,6 +6368,8 @@ impl<'o, 'a> Writer<'o, 'a> {
                 && pairs.iter().all(|(k, _)| matches!(k, Expr::Str(k) if !super::attack_stats::table().maps(k) && k != "refreshRate")) => {
                 return Ok(("// (not ported: attack stats this engine keeps none of, written on another object)".into(), Ty::Any));
             }
+            // (a hit with nobody behind it, as a hold ending tells of one, has no one to ask)
+            ("isDisposed", []) if who.ends_with(".data.foe") => return Ok((format!("({who} == null || {who}.isDisposed())"), Ty::Bool)),
             ("inState", [st]) => {
                 let name = self.state_name(st)?;
                 let tests: Vec<String> = states().get(&name).into_iter().flat_map(|s| s.is.iter()).map(|t| if t.starts_with("CStateGroup.") {
@@ -5786,6 +6418,14 @@ impl<'o, 'a> Writer<'o, 'a> {
                     self.gaps.insert(format!("{m}: reads another object's stat by a name worked out as it runs"));
                     return Ok(("null".into(), Ty::Any));
                 };
+                // (one its code fired, by a name written out: what that one declares)
+                if m == "getProjectileStat" && !self.o.shot_stats.is_empty() && !self.o.facts.shots_written.has(&k) {
+                    if let Some(names) = recv_of.and_then(|r| self.shots_held(r)) {
+                        let vs: BTreeSet<String> = names.iter().map(|n| self.o.shot_stats.get(n).and_then(|s| s.get(&k)).cloned().unwrap_or_else(|| "null".into())).collect();
+                        if let (1, Some(v)) = (vs.len(), vs.first()) { return Ok(known(v.clone())) }
+                    }
+                }
+                if m == "getProjectileStat" && self.o.fighter { return Ok((format!("{who}.getGameObjectStatsMetadata().{k}"), Ty::Any)) }
                 let d = self.util("getMetadataSafely")?;
                 if m == "getGameObjectStat" {
                     let g = self.util("gameObjectStat")?;
@@ -5826,20 +6466,42 @@ impl<'o, 'a> Writer<'o, 'a> {
             }
             // (a record worked out as it runs: each field the engine keeps, written as it is then)
             ("updateHitboxStats", [i, r]) if !matches!(r, Expr::Object(_)) => {
+                // (the stats any record it writes this way has: every one the engine keeps, where one is
+                // worked out where its code does not say)
+                let handed = if mine { self.box_stats_handed(i, r) } else { None };
+                let before = if self.helpers.contains_key("boxWrite") { self.box_keys.clone() } else { Some(BTreeSet::new()) };
+                self.box_keys = match (before, handed) { (Some(mut a), Some(b)) => { a.extend(b); Some(a) } _ => None };
                 let i = self.box_ix(i)?;
                 let (r, _) = self.expr(r)?;
-                if !self.helpers.contains_key("boxWrite") {
+                {
                     let hb = crate::mappings::character_hitbox_stats();
                     let mut cases = Vec::new();
+                    let written = self.box_keys.clone();
+                    let has = |k: &str| written.as_ref().is_none_or(|w| w.contains(k));
                     for f in &hb.fields {
                         for k in &f.ssf2_keys {
                             let Ok((field, scale)) = hitbox_field(k) else { continue };
-                            if matches!(k.as_str(), "weightKB" | "power" | "kbConstant") { continue }
+                            if matches!(k.as_str(), "weightKB" | "power" | "kbConstant") || !has(k) { continue }
                             let v = match scale { Some(sc) => format!("r.{k} * {}", number(sc)), None => format!("r.{k}") };
                             cases.push(format!("if (r.{k} != null) s.{field} = {v};"));
                         }
                     }
-                    for fl in &hb.flags { cases.push(format!("if (r.{} != null && (r.{} == true) == {}) s.{} = {};", fl.ssf2_key, fl.ssf2_key, fl.when, fl.fm_field, fl.value)); }
+                    for fl in hb.flags.iter().filter(|f| has(&f.ssf2_key)) {
+                        let k = &fl.ssf2_key;
+                        cases.push(match &fl.otherwise {
+                            Some(other) if other == "true" && fl.value == "false" && !fl.when => format!("if (r.{k} != null) s.{} = r.{k} == true;", fl.fm_field),
+                            Some(other) => format!("if (r.{k} != null) s.{} = (r.{k} == true) == {} ? {} : {other};", fl.fm_field, fl.when, fl.value),
+                            None => format!("if (r.{k} != null && (r.{k} == true) == {}) s.{} = {};", fl.when, fl.fm_field, fl.value),
+                        });
+                    }
+                    // (and what the fighter's rules judge a hit by, which its box's metadata carries)
+                    if self.o.fighter {
+                        let kept: Vec<String> = crate::emit::native_fighter::BOX_RULES.iter().filter(|k| has(k) && (written.is_some() || self.o.facts.writes_box(k))).map(|k| k.to_string()).collect();
+                        if !kept.is_empty() {
+                            let sets: Vec<String> = kept.iter().map(|k| format!("if (r.{k} != null) m.{k} = r.{k};")).collect();
+                            cases.push(format!("if (o == self && self.getHitboxStats(i) != null) {{ var m = {{}}; {} self.getHitboxStats(i).updateMetadata(m); }}", sets.join(" ")));
+                        }
+                    }
                     // (a fixed launch: the source's rule written out, else the box's own power and growth)
                     let (base, bs) = hitbox_field("power")?;
                     let (growth, gs) = hitbox_field("kbConstant")?;
@@ -5847,10 +6509,14 @@ impl<'o, 'a> Writer<'o, 'a> {
                     let rule = hb.fields.iter().find(|f| f.fm_field == "fixed_knockback").and_then(|r| Some((r.per_unit?, r.constant?)));
                     let kbc = "(r.kbConstant == null ? 100 : r.kbConstant)";
                     let pw = "(r.power == null ? 0 : r.power)";
-                    match rule {
+                    let plain = |cases: &mut Vec<String>| {
+                        if has("power") { cases.push(format!("if (r.power != null) s.{base} = {};", sc("r.power", bs))); }
+                        if has("kbConstant") { cases.push(format!("if (r.kbConstant != null) s.{growth} = {};", sc("r.kbConstant", gs))); }
+                    };
+                    match rule.filter(|_| has("weightKB")) {
                         Some((per, plus)) => cases.push(format!("if (r.weightKB != null && r.weightKB > 0) {{ s.{base} = {}; s.{growth} = 0; }} else {{ if (r.power != null) s.{base} = {}; if (r.kbConstant != null) s.{growth} = {}; }}",
                             sc(&format!("((r.weightKB * {} + {}) * {kbc} / 100 + {pw})", number(per), number(plus)), bs), sc("r.power", bs), sc("r.kbConstant", gs))),
-                        None => { cases.push(format!("if (r.power != null) s.{base} = {};", sc("r.power", bs))); cases.push(format!("if (r.kbConstant != null) s.{growth} = {};", sc("r.kbConstant", gs))); }
+                        None => plain(&mut cases),
                     }
                     self.helpers.insert("boxWrite".into(), helper(self.o.runtime, "helpers", "box_write", "boxWrite", &[], &cases)?);
                 }
@@ -5984,6 +6650,8 @@ impl<'o, 'a> Writer<'o, 'a> {
             // (its own boxes, or another object's: a projectile it fired)
             ("updateHitboxStats", [i, Expr::Object(pairs)]) => {
                 let i = self.box_ix(i)?;
+                // (a stat written twice in it is the last of the two)
+                let pairs = &pairs.iter().enumerate().filter(|(at, (k, _))| !pairs[at + 1..].iter().any(|(x, _)| x == k)).map(|(_, p)| p.clone()).collect::<Vec<_>>();
                 let mut set = Vec::new();
                 // a fixed launch worked out as it runs: the source's rule written out, where it is
                 // one (above 0), else the box's own power and growth
@@ -6009,10 +6677,15 @@ impl<'o, 'a> Writer<'o, 'a> {
                 for (k, v) in pairs {
                     let Expr::Str(k) = k else { return Err("writes a box stat by a name worked out as it runs".into()) };
                     if self.o.fighter && who == "self" && crate::emit::native_fighter::box_meta_keys().contains(k) {
-                        let (v, _) = self.expr(v)?;
-                        meta.push(format!("{k}: {v}"));
-                        if let Ok(n) = i.parse::<u32>() { self.box_meta.insert((self.class.clone(), n + 1, k.clone())); }
-                        continue;
+                        let (t, _) = self.expr(v)?;
+                        meta.push(format!("{k}: {t}"));
+                        // (one worked out as it runs may be any of them: put back where a rule judges a hit by it)
+                        match i.parse::<u32>() {
+                            Ok(n) => { self.box_meta.insert((self.class.clone(), n + 1, k.clone())); }
+                            Err(_) if crate::emit::native_fighter::BOX_RULES.contains(&k.as_str()) => { self.box_meta.insert((self.class.clone(), 0, k.clone())); }
+                            Err(_) => {}
+                        }
+                        if !crate::mappings::character_hitbox_stats().flags.iter().any(|f| f.ssf2_key == *k) { continue }
                     }
                     if live_fixed && matches!(k.as_str(), "weightKB" | "kbConstant" | "power") { continue }
                     // a fixed launch: worked out from the fields written with it, as a declared one is
@@ -6034,12 +6707,12 @@ impl<'o, 'a> Writer<'o, 'a> {
                     if let Some(flag) = hb.flags.iter().find(|f| f.ssf2_key == *k) {
                         let on = match literal(v).as_deref() { Some("true") => true, Some("false" | "0" | "null") => false, Some(n) if n.parse::<f64>().is_ok() => true, _ => return Err(format!("writes box flag {k} worked out as it runs")) };
                         if on == flag.when { set.push(format!("{}: {}", flag.fm_field, flag.value)); }
+                        else if let Some(v) = &flag.otherwise { set.push(format!("{}: {v}", flag.fm_field)); }
                         continue;
                     }
                     // a stat this engine has no field for lands on nothing, as nothing reads it
                     let Ok((field, scale)) = hitbox_field(k) else { continue };
-                    let (v, _) = self.expr(v)?;
-                    set.push(match scale { Some(s) => format!("{field}: {} * {}", paren(&v), number(s)), None => format!("{field}: {v}") });
+                    set.push(match scale { Some(s) => format!("{field}: {}", self.scaled(v, s)?), None => format!("{field}: {}", self.expr(v)?.0) });
                 }
                 // (a damage written on a box whose freezes are unstated moves them too: the source works
                 // an unstated freeze out from the damage the hit lands with, by the rule in
@@ -6052,7 +6725,10 @@ impl<'o, 'a> Writer<'o, 'a> {
                         if !on || named(src).is_some() { continue }
                         let Some(rule) = hb.fields.iter().find(|f| f.fm_field == fm) else { continue };
                         let (Some(per), Some(c)) = (rule.unstated_per_damage, rule.unstated_constant) else { continue };
-                        set.push(format!("{fm}: Math.floor({} * {} + {}) * 2", paren(&d), number(per), number(c)));
+                        set.push(match Lit::of(&d) {
+                            Some(Lit::Num(n)) => format!("{fm}: {}", number((n * per + c).floor() * 2.0)),
+                            _ => format!("{fm}: Math.floor({} * {} + {}) * 2", paren(&d), number(per), number(c)),
+                        });
                     }
                 }
                 // (one that writes nothing this engine keeps writes nothing)
@@ -6072,9 +6748,15 @@ impl<'o, 'a> Writer<'o, 'a> {
                     self.gaps.insert(format!("reads its owner's stat {k}, which its owner does not state: read as 0"));
                     return Ok(("0".into(), Ty::Num));
                 };
+                // (who the owner is: another fighter fires it too, one that took this one's power)
+                if k == "linkage_id" && !self.o.stage {
+                    if !self.helpers.contains_key("ownerLinkage") { self.helpers.insert("ownerLinkage".into(), helper(self.o.runtime, "helpers", "owner_linkage", "ownerLinkage", &[("DECLARED", declared)], &[])?); }
+                    return Ok((format!("ownerLinkage({who})"), Ty::Any));
+                }
+                if !self.o.facts.stats_written.has(k) { return Ok(known(declared)) }
                 let name = format!("ownerStat_{}", ident(k));
                 if !self.helpers.contains_key(&name) {
-                    let def = helper(self.o.runtime, "helpers", "owner_stat", &name, &[("STAT", k.clone()), ("DECLARED", declared)], &[])?;
+                    let def = helper(self.o.runtime, "helpers", "owner_stat", &name, &[("STAT", k.clone()), ("KEPT", format!("{}Stat", ident(k))), ("DECLARED", declared)], &[])?;
                     self.helpers.insert(name.clone(), def);
                 }
                 return Ok((format!("{name}({who})"), Ty::Any));
@@ -6118,9 +6800,10 @@ impl<'o, 'a> Writer<'o, 'a> {
                     }
                     _ => None,
                 };
+                let named = match k { Expr::Str(n) if self.o.facts.stats_written.has(n) => Some(format!("{}Stat", ident(n))), _ => None };
                 let (k, _) = self.expr(k)?;
                 let engine = engine.unwrap_or_else(|| if matches!(k.chars().next(), Some('"')) { "null".to_string() } else { format!("{who}.getCharacterStat({k})") });
-                return Ok((format!("({who}.exports.__source != null && {who}.exports.__source.__stats != null && {who}.exports.__source.__stats.exists({k}) ? {who}.exports.__source.__stats.get({k}) : {engine})"), Ty::Any));
+                return Ok((match named { Some(n) => format!("({who}.exports.{n} != null ? {who}.exports.{n}.get() : {engine})"), None => engine }, Ty::Any));
             }
             // another fighter's numbered sound (its owner's, from a projectile's frame): the one its
             // attack names, read as that attack's stat is, played from that fighter's own sounds
@@ -6135,25 +6818,25 @@ impl<'o, 'a> Writer<'o, 'a> {
             ("forceAttack" | "startAttack", [label, rest @ ..]) if (self.owners.contains(who) && !self.o.fighter) || !mine => {
                 let (l, _) = self.expr(label)?;
                 let fr = match rest.first() { None | Some(Expr::Null | Expr::Undefined) => "null".to_string(), Some(x) => self.expr(x)?.0 };
-                return Ok((format!("if ({who}.exports.__forceAttack != null) {who}.exports.__forceAttack({l}, {fr})"), Ty::Any));
+                let anim = match label { Expr::Str(n) => quote(crate::mappings::character_animations().ssf2_to_fm.get(n).unwrap_or(n)), _ => l };
+                let then = if fr == "null" { String::new() } else { format!(" {who}.playFrameLabel({fr});") };
+                return Ok((format!("if ({who}.hasAnimation({anim})) {{ {who}.playAnimation({anim});{then} }}"), Ty::Any));
             }
             ("rocketFighter" | "rocketCharacter", [sp, an, de, rest @ ..]) if self.owners.contains(who) && !self.o.fighter => {
                 let (sp, an, de) = (self.expr(sp)?.0, self.expr(an)?.0, self.expr(de)?.0);
                 let rot = match rest.first() { None => "false".to_string(), Some(x) => self.test(x)? };
-                return Ok((format!("if ({who}.exports.__rocket != null) {who}.exports.__rocket({sp}, {an}, {de}, {rot})"), Ty::Any));
+                return Ok((format!("if ({who}.exports.rocket != null) {who}.exports.rocket({sp}, {an}, {de}, {rot})"), Ty::Any));
             }
             // another fighter's controls, by the source's names
             ("getControls", a) if !mine => {
-                if !self.helpers.contains_key("controlsOf") { self.helpers.insert("controlsOf".into(), helper(self.o.runtime, "helpers", "controls_of", "controlsOf", &[], &[])?); }
-                let p = match a.first() { None => "false".to_string(), Some(x) => self.test(x)? };
-                return Ok((format!("controlsOf({who}, {p})"), Ty::Controls));
+                return Ok((match a.first() { None => format!("{who}.getHeldControls()"), Some(x) => match self.test(x)?.as_str() { "false" => format!("{who}.getHeldControls()"), "true" => format!("{who}.getPressedControls()"), t => format!("({t} ? {who}.getPressedControls() : {who}.getHeldControls())") } }, Ty::Controls));
             }
             // the animation another fighter plays, as the source names it: the label its script publishes
             ("getAnimation", []) if !mine && !self.owners.contains(who) => {
-                return Ok((format!("({who} != null && {who}.exports.__label != null ? {who}.exports.__label() : null)"), Ty::Str));
+                return Ok((format!("({who} == null || {who}.getAnimationStatsMetadata() == null ? null : {who}.getAnimationStatsMetadata().label)"), Ty::Str));
             }
             // the attack a fighter plays itself, as the source names it: its root clip's label
-            ("getAnimation", []) if mine && self.o.fighter => return Ok(("rootLabel()".into(), Ty::Str)),
+            ("getAnimation", []) if mine && self.o.fighter => return Ok(("self.getAnimationStatsMetadata().label".into(), Ty::Str)),
             // (an object's own: the label of its clip it is on, `clipLabel`)
             ("getAnimation", []) if mine && !self.o.fighter && !self.o.stage => { self.blocks.insert("clip_label".into()); return Ok(("clipLabel()".into(), Ty::Str)) }
             // the animation its owner plays, as the source names it: its clip's label
@@ -6175,8 +6858,10 @@ impl<'o, 'a> Writer<'o, 'a> {
             }
             // another fighter's attack stat: what its script answers (each kind of fighter publishes it)
             ("getAnimationStat", [Expr::Str(k)]) if !mine && !self.owners.contains(who) => {
-                return Ok((format!("({who} != null && {who}.exports.__attackStat != null ? {who}.exports.__attackStat({}, {who}.exports.__attackMeta != null ? {who}.exports.__attackMeta().{} : null) : null)", quote(k), ident(k)), Ty::Any));
+                return Ok((format!("({who} == null || {who}.getAnimationStatsMetadata() == null ? null : {who}.getAnimationStatsMetadata().{})", ident(k)), Ty::Any));
             }
+            // (the engine asks each object's own script)
+            ("setHurtInterrupt", _) if !mine => return Err("sets the hurt check of another object".into()),
             ("getAnimationStat", [Expr::Str(k)]) if !mine => {
                 let (name, def) = (self.o.owner_stat)(k).ok_or_else(|| format!("reads its owner's attack stat {k}, which no attack of its owner declares"))?;
                 // (one no attack of its owner declares is nothing, as the source answers)
@@ -6217,10 +6902,93 @@ impl<'o, 'a> Writer<'o, 'a> {
                 let vs = args.iter().map(|x| Ok(self.expr(x)?.0)).collect::<Result<Vec<String>, String>>()?.join(", ");
                 if let Ok(mut a) = asked_of_others().lock() { a.insert(m.to_string()); }
                 // (one already gone has no script left to run it, and a surface publishes nothing)
-                return Ok((format!("({who} != null && {who}.exports != null && !{who}.isDisposed() && {who}.exports.{m} != null ? {who}.exports.{m}({vs}) : ({who} != null && {who}.exports != null && {who}.exports.__source != null ? {who}.exports.__source.{m}({vs}) : null))"), Ty::Any));
+                if self.top { return Ok((format!("if ({who} != null && !{who}.isDisposed() && {who}.exports.{m} != null) {who}.exports.{m}({vs})"), Ty::Any)); }
+                return Ok((format!("({who} != null && !{who}.isDisposed() && {who}.exports.{m} != null ? {who}.exports.{m}({vs}) : null)"), Ty::Any));
             }
         };
         self.fill(&row, who, args, m)
+    }
+
+    /// the names a sound its code plays can have, where they are written out: in the call, or in the
+    /// field or variable it hands it
+    fn names_sound(&mut self, id: &Expr, depth: usize) {
+        if depth > 2 { return }
+        let mut from: Vec<Expr> = Vec::new();
+        match id {
+            Expr::Str(s) => { if !s.is_empty() { self.sounds.insert(s.clone()); } }
+            // (one whose end is worked out: every sound that starts so, `voice_*`)
+            Expr::Binary(BinOp::Add, a, _) => if let Expr::Str(s) = &**a { if !s.is_empty() { self.sounds.insert(format!("{s}*")); } },
+            Expr::Array(xs) => for x in xs { self.names_sound(x, depth); },
+            Expr::Index(a, _) | Expr::Coerce(_, a) | Expr::Convert(_, a) => self.names_sound(a, depth),
+            Expr::Cond(_, a, b) | Expr::Or(a, b) => { self.names_sound(a, depth); self.names_sound(b, depth); }
+            Expr::Local(r) => walk(&self.body, &mut |s| if let Stmt::Assign(Place::Local(x), v) = s { if x == r { from.push(v.clone()); } }),
+            Expr::Member(_, f) | Expr::Name(f) => for c in self.o.model.classes.values() {
+                from.extend(c.fields.iter().filter(|x| x.name == *f).filter_map(|x| x.default.clone()));
+                for b in c.methods.iter().map(|m| &m.function.body).chain([&c.constructor.body, &c.static_init.body]) {
+                    walk(b, &mut |s| if let Stmt::Assign(Place::Member(_, x) | Place::Name(x), v) = s { if x == f { from.push(v.clone()); } });
+                }
+            },
+            _ => {}
+        }
+        for v in from { if !matches!(v, Expr::Call(..)) { self.names_sound(&v, depth + 1); } }
+    }
+
+    /// the names a text its code works out can be, as how each begins and ends (a name written out
+    /// is one that begins with all of it); none where some of it is not known to end or begin any way
+    fn shapes(&self, e: &Expr, body: &[Stmt], depth: usize) -> Option<Vec<(String, String)>> {
+        if depth > 4 { return None }
+        let mut from: Vec<Expr> = Vec::new();
+        match e {
+            Expr::Str(s) => return Some(vec![(s.clone(), String::new())]),
+            Expr::Null | Expr::Undefined => return Some(Vec::new()),
+            Expr::Coerce(_, x) | Expr::Convert(_, x) => return self.shapes(x, body, depth),
+            Expr::Cond(_, a, b) | Expr::Or(a, b) => { let mut v = self.shapes(a, body, depth + 1)?; v.extend(self.shapes(b, body, depth + 1)?); return Some(v) }
+            Expr::Binary(BinOp::Add, a, b) => {
+                let (a, b) = (self.shapes(a, body, depth + 1), self.shapes(b, body, depth + 1));
+                return match (a, b) {
+                    (Some(a), _) => Some(a),
+                    (None, Some(b)) => Some(b.into_iter().map(|(b, _)| (String::new(), b)).collect()),
+                    _ => None,
+                }
+            }
+            Expr::Local(r) => given_to(body, *r, &mut from),
+            Expr::Member(_, f) | Expr::Name(f) if self.consts.contains_key(&member_key(&self.class, f)) => {
+                let s = self.consts[&member_key(&self.class, f)].strip_prefix('"')?.strip_suffix('"')?.to_string();
+                return Some(vec![(s, String::new())]);
+            }
+            Expr::Index(l, _) => match &**l {
+                Expr::Array(xs) => { let mut v = Vec::new(); for x in xs { v.extend(self.shapes(x, body, depth + 1)?); } return Some(v) }
+                Expr::Member(_, f) | Expr::Name(f) => {
+                    let owner = self.static_owner(match &**l { Expr::Member(k, _) => if let Expr::Name(k) = &**k { Some(k.as_str()) } else { None }, _ => None }, f).unwrap_or_else(|| self.class.clone());
+                    let Expr::Array(xs) = static_value(self.o.model.classes.get(&owner)?, f)? else { return None };
+                    let mut v = Vec::new();
+                    for x in &xs { v.extend(self.shapes(x, body, depth + 1)?); }
+                    return Some(v);
+                }
+                Expr::Local(r) => {
+                    let mut lists = Vec::new();
+                    given_to(body, *r, &mut lists);
+                    let mut v = Vec::new();
+                    for l in &lists { let Expr::Array(xs) = l else { return None }; for x in xs { v.extend(self.shapes(x, body, depth + 1)?); } }
+                    return (!v.is_empty()).then_some(v);
+                }
+                _ => return None,
+            },
+            Expr::Call(f, _) => {
+                let (Expr::Member(_, n) | Expr::Name(n)) = &**f else { return None };
+                let m = self.o.itself.into_iter().chain(self.o.classes.iter().copied()).filter(|c| c.name == self.class || self.o.itself.is_some_and(|i| i.name == c.name)).find_map(|c| c.methods.iter().find(|m| &m.name == n))?;
+                let mut out = Vec::new();
+                let mut inner = Vec::new();
+                walk(&m.function.body, &mut |s| if let Stmt::Return(Some(v)) = s { inner.push(v.clone()); });
+                for v in inner { out.extend(self.shapes(&v, &m.function.body, depth + 1)?); }
+                return Some(out);
+            }
+            _ => return None,
+        }
+        if from.is_empty() { return None }
+        let mut out = Vec::new();
+        for v in from { out.extend(self.shapes(&v, body, depth + 1)?); }
+        Some(out)
     }
 
     /// a call a fighter makes on itself that its rules answer (`runtime/native/fighter_rules.hx`):
@@ -6243,13 +7011,11 @@ impl<'o, 'a> Writer<'o, 'a> {
                 });
                 !read
             } => {
-                let (v, _) = self.expr(v)?;
-                let speed = fold(&format!("{} * {}", paren(&v), number(self.o.speed)));
+                let speed = self.scaled(v, self.o.speed)?;
                 Ok((format!("self.setXSpeed(self.flipX({speed}))"), Ty::Any))
             }
             ("setXSpeed", [v]) if self.o.walk_start.is_some() => {
-                let (v, _) = self.expr(v)?;
-                let speed = fold(&format!("{} * {}", paren(&v), number(self.o.speed)));
+                let speed = self.scaled(v, self.o.speed)?;
                 // (a walk that starts from nothing marks every write in it: the next one lets a held zero go)
                 let from_nothing = self.o.walk_start == Some(0.0);
                 if (speed.parse::<f64>().is_ok_and(|n| n != 0.0) && !from_nothing) || !self.in_frame { return Ok((format!("self.setXSpeed({speed})"), Ty::Any)) }
@@ -6270,18 +7036,18 @@ impl<'o, 'a> Writer<'o, 'a> {
                 let prefix = if voice { "attackVoice" } else { "attackSound" };
                 let n = match n { Expr::Int(n) => *n, Expr::Num(v) if v.fract() == 0.0 => *v as i64, other => {
                     // (numbered as it runs: any of the attack's numbered ones)
-                    block(self, "attack"); block(self, "sounds");
+                    block(self, "attack");
                     self.stat_keys.insert(format!("{prefix}*"));
                     let (n, _) = self.expr(other)?;
                     return Ok((format!("playSoundOf(attackStat(\"{prefix}\" + Std.int(Math.max(1, {n})) + \"_id\"), {voice})"), Ty::Object));
                 } };
                 let key = format!("{}{}_id", if voice { "attackVoice" } else { "attackSound" }, n.max(1));
-                block(self, "attack"); block(self, "sounds");
+                block(self, "attack");
                 self.stat_keys.insert(key.clone());
                 Ok((format!("playSoundOf(attackStat({}), {voice})", quote(&key)), Ty::Object))
             }
             ("playSound", [id]) | ("playVoice", [id]) => {
-                block(self, "attack"); block(self, "sounds");
+                block(self, "attack");
                 let (id, _) = self.expr(id)?;
                 Ok((format!("playSoundOf({id}, {})", m == "playVoice"), Ty::Object))
             }
@@ -6292,8 +7058,9 @@ impl<'o, 'a> Writer<'o, 'a> {
                 let Some(anim) = (self.o.root_anim)(label) else {
                     return Ok((format!("return /* the attack {label}: no animation of its shows it, and the source's code stops at it */"), Ty::Any));
                 };
-                block(self, "start_attack");
-                let mut t = format!("startAttack({})", quote(&anim));
+                let mut t = attack_start(&anim);
+                // (on that animation already, it goes on)
+                if self.in_frame && self.clip_anims().contains(&anim) { t = format!("if (self.getAnimation() != {}) {t}", quote(&anim)); }
                 if let Some(Expr::Str(f)) = rest.first() { t.push_str(&format!(";
 self.playFrameLabel({})", quote(f))); }
                 Ok((t, Ty::Any))
@@ -6301,10 +7068,13 @@ self.playFrameLabel({})", quote(f))); }
             // an attack it starts by a name worked out as it runs: the animation that shows it, found then
             ("startAttack" | "forceAttack", [label, rest @ ..]) => {
                 let (l, _) = self.expr(label)?;
-                let frame = match rest.first() { Some(Expr::Str(f)) => format!(", {}", quote(f)), _ => String::new() };
-                block(self, "start_attack");
-                self.stance_jump("")?;
-                Ok((format!("forceAttackAsked({l}{frame})"), Ty::Any))
+                let frame = match rest.first() { Some(Expr::Str(f)) => format!(";\nself.playFrameLabel({})", quote(f)), _ => String::new() };
+                // (one of a few names its code puts together, each its animation's own: played as it is)
+                let body = self.body.clone();
+                let shapes = self.shapes(label, &body, 0);
+                let named: Vec<String> = self.o.owner_anims.iter().map(|(_, l)| l.clone()).filter(|l| !l.is_empty() && shapes.iter().flatten().any(|(a, b)| l.len() >= a.len() + b.len() && l.starts_with(a.as_str()) && l.ends_with(b.as_str()))).collect();
+                let plain = shapes.is_some() && !named.is_empty() && named.iter().all(|l| (self.o.root_anim)(l).as_ref() == Some(l)) && !takes_power(self.o.model, self.o.runtime);
+                Ok((format!("{}({l}){frame}", if plain { "self.playAnimation" } else { "startNamed" }), Ty::Any))
             }
             // the power it holds, copied from another fighter (`runtime/native/fighter_rules.hx` `copy_power`)
             ("copyPower", []) => { self.copy_power()?; Ok(("powerName()".into(), Ty::Str)) }
@@ -6344,21 +7114,28 @@ self.playFrameLabel({})", quote(f))); }
                 Ok((format!("{listening}.get()"), Ty::Bool))
             }
             ("endAttack" | "endAnimation", []) => Ok(("self.endAnimation()".into(), Ty::Any)),
+            // (what is pressed is asked once a source frame, of the two engine frames it spans)
+            ("getControls", [Expr::Bool(true)]) if self.o.fighter => {
+                block(self, "pressed");
+                Ok(("pressedLately()".into(), Ty::Controls))
+            }
             ("getControls", a) => {
-                block(self, "controls");
-                let p = match a.first() { None => "false".to_string(), Some(x) => self.test(x)? };
-                Ok((format!("controls({p})"), Ty::Controls))
+                Ok((match a.first() { None => "self.getHeldControls()".to_string(), Some(x) => match self.test(x)?.as_str() { "false" => "self.getHeldControls()".into(), "true" => "self.getPressedControls()".into(), t => format!("({t} ? self.getPressedControls() : self.getHeldControls())") } }, Ty::Controls))
             }
             ("getLastUsed", a) => {
                 block(self, "attack"); block(self, "last_used");
                 let n = match a.first() { None | Some(Expr::Null | Expr::Undefined) => "null".to_string(), Some(x) => self.expr(x)?.0 };
                 Ok((format!("lastUsed({n})"), Ty::Num))
             }
+            ("getSmashTimer", []) => {
+                block(self, "smash_timer");
+                Ok(("Std.int(stickHeld.get() / 2)".into(), Ty::Num))
+            }
             ("setLastUsed", [n, v]) => {
                 block(self, "attack"); block(self, "last_used");
                 let (n, _) = self.expr(n)?;
                 let (v, _) = self.expr(v)?;
-                Ok((format!("keptSet(usedBefore, {n}, frames.get() / 2 - {})", paren(&v)), Ty::Any))
+                Ok((format!("setUsed(usedBefore, {n}, frames.get() / 2 - {})", paren(&v)), Ty::Any))
             }
             // its stats its code writes: kept for it to read back, and the engine's own moved by the
             // same share the source's declared one moves (the conversion worked the engine's out from it)
@@ -6369,7 +7146,8 @@ self.playFrameLabel({})", quote(f))); }
                 for (k, v) in pairs {
                     let Expr::Str(k) = k else { return Err("writes a stat by a name worked out as it runs".into()) };
                     let (val, ty) = self.expr(v)?;
-                    out.push(format!("source.__stats.set({}, {val})", quote(k)));
+                    let start = (self.o.owner_declares)(k).unwrap_or_else(|| "null".into());
+                    out.push(format!("{}.set({val})", self.named_value(&format!("{}Stat", ident(k)), &start)));
                     if let Some((code, h)) = st.status_writes.get(k) { self.util(h)?; out.push(code.replace("{who}", "self").replace("{v}", &paren(&val))); continue }
                     let name = st.fm_runtime_read_names.get(k).cloned().unwrap_or_else(|| k.clone());
                     if !st.fm_runtime_stats.contains(&name) || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') { continue }
@@ -6392,8 +7170,22 @@ self.playFrameLabel({})", quote(f))); }
                 Ok((format!("{f}(stage.{m}())"), Ty::Rect))
             }
             // what its code keeps by name, on the object it publishes
-            ("sharedVar", [k]) => { let (k, _) = self.expr(k)?; Ok((format!("source.__vars.get({k})"), Ty::Any)) }
-            ("setSharedVar", [k, v]) => { let (k, _) = self.expr(k)?; let (v, _) = self.expr(v)?; Ok((format!("source.__vars.set({k}, {v})"), Ty::Any)) }
+            // (one no code of the project writes: nothing)
+            ("sharedVar", [Expr::Str(k)]) if !self.o.facts.shared_written.has(k) => Ok(("null".into(), Ty::Object)),
+            ("sharedVar", [k]) => {
+                let ty = match k { Expr::Str(n) if self.o.facts.shared_records.contains(n) => Ty::Rect, _ => Ty::Any };
+                let named = match k { Expr::Str(n) => self.o.facts.shared_name(n), _ => None };
+                let (k, _) = self.expr(k)?;
+                Ok((match named { Some(n) => format!("{}.get()", self.named_value(&n, "null")), None => format!("{}.get().get({k})", self.named_map()) }, ty))
+            }
+            ("setSharedVar", [k, v]) => {
+                let named = match k { Expr::Str(n) => self.o.facts.shared_name(n), _ => None };
+                let (k, _) = self.expr(k)?;
+                let (v, _) = self.expr(v)?;
+                if let Some(n) = named { return Ok((format!("{}.set({v})", self.named_value(&n, "null")), Ty::Any)) }
+                let m = self.named_map();
+                Ok((format!("{{ var next = {m}.get().copy(); next.set({k}, {v}); {m}.set(next); }}"), Ty::Any))
+            }
             ("moveIfClear" | "safeMove", [dx, dy]) => {
                 let f = self.sized_helper("move_if_clear", "moveIfClear")?;
                 let (dx, _) = self.expr(dx)?;
@@ -6450,36 +7242,44 @@ self.playFrameLabel({})", quote(f))); }
                 Ok((format!("self.toState({to})"), Ty::Any))
             }
             // the item it holds: one its own code made (no other here is held by a fighter)
+            // (one whose project makes no item holds none its code knows of: an item of another's rides
+            // in its hand by the item's own code)
+            ("getItem", []) if !self.o.facts.makes_items => Ok(("null".into(), Ty::Object)),
+            ("throwPickup" | "tossItem" | "dropItem" | "removeItem", _) if !self.o.facts.makes_items => Ok((String::new(), Ty::Any)),
             ("getItem", []) => { block(self, "items"); Ok(("heldItem()".into(), Ty::Object)) }
-            ("makePickup" | "generateItem", [Expr::Str(name), ..]) => {
+            // (held by the one that makes it where it says so)
+            ("makePickup" | "generateItem", [Expr::Str(name), rest @ ..]) => {
                 block(self, "items");
                 self.stat_keys.insert(format!("item:{name}"));
-                Ok((format!("generateItem({})", quote(name)), Ty::Object))
+                let held = match rest.first() { Some(h) => match self.test(h)?.as_str() { "false" => String::new(), h => format!(", {h}") }, None => String::new() };
+                Ok((format!("generateItem({}{held})", quote(name)), Ty::Object))
             }
             // (one named as it runs: any of the items it declares)
-            ("makePickup" | "generateItem", [name, ..]) => {
+            ("makePickup" | "generateItem", [name, rest @ ..]) => {
                 block(self, "items");
                 let (name, _) = self.expr(name)?;
-                Ok((format!("generateItem({name})"), Ty::Object))
+                let held = match rest.first() { Some(h) => match self.test(h)?.as_str() { "false" => String::new(), h => format!(", {h}") }, None => String::new() };
+                Ok((format!("generateItem({name}{held})"), Ty::Object))
             }
             // an item of another fighter's, made by that one for it (through the power it publishes)
-            ("makeFighterPickup" | "generateCharacterItem", [name, by, ..]) => {
+            ("makeFighterPickup" | "generateCharacterItem", [name, by, rest @ ..]) => {
                 block(self, "items");
                 let (name, _) = self.expr(name)?;
                 let (by, _) = self.expr(by)?;
-                Ok((format!("generateItem({name}, {by})"), Ty::Object))
+                let held = match rest.first() { Some(h) => self.test(h)?, None => "false".into() };
+                Ok((format!("generateItem({name}, {held}, {by})"), Ty::Object))
             }
             ("throwPickup" | "tossItem", a) => {
                 block(self, "items");
                 let v = match a.first() { None | Some(Expr::Null | Expr::Undefined) => String::new(), Some(x) => self.expr(x)?.0 };
-                Ok((format!("tossItem({v})"), Ty::Any))
+                Ok((format!("if (heldItem() != null) heldItem().exports.toss({v})"), Ty::Any))
             }
             ("dropItem", a) => {
                 block(self, "items");
                 let v = match a.first() { None => String::new(), Some(x) => self.test(x)? };
-                Ok((format!("dropItem({v})"), Ty::Any))
+                Ok((format!("if (heldItem() != null) heldItem().exports.drop({v})"), Ty::Any))
             }
-            ("removeItem", []) => { block(self, "items"); Ok(("removeItem()".into(), Ty::Any)) }
+            ("removeItem", []) => { block(self, "items"); Ok(("if (heldItem() != null) heldItem().kill()".into(), Ty::Any)) }
             // an item off the stage: the stage's items are not the source's here, so there is none to take
             ("pickupItem", _) => Ok((String::new(), Ty::Any)),
             // the effects its moves keep, taken off together
@@ -6490,12 +7290,8 @@ self.playFrameLabel({})", quote(f))); }
             // a stat it states: what its code set since, else what it declares
             ("getCharacterStat", [Expr::Str(k)]) => {
                 let declared = (self.o.owner_declares)(k).unwrap_or_else(|| "null".into());
-                let name = format!("ownStat_{}", ident(k));
-                if !self.helpers.contains_key(&name) {
-                    let def = helper(self.o.runtime, "helpers", "own_stat", &name, &[("STAT", k.clone()), ("DECLARED", declared)], &[])?;
-                    self.helpers.insert(name.clone(), def);
-                }
-                Ok((format!("{name}()"), Ty::Any))
+                if !self.o.facts.stats_written.has(k) { return Ok(known(declared)) }
+                Ok((format!("{}.get()", self.named_value(&format!("{}Stat", ident(k)), &declared)), Ty::Any))
             }
             _ => Err(String::new()),
         } })()).filter(|r| !matches!(r, Err(e) if e.is_empty()))
@@ -6516,12 +7312,21 @@ self.playFrameLabel({})", quote(f))); }
         for (k, v) in pairs {
             let Expr::Str(k) = k else { return Err("writes an attack stat by a name worked out as it runs".into()) };
             if k == "refreshRate" {
-                self.blocks.insert("attack".into()); self.blocks.insert("refresh".into());
+                // (its attack's boxes hit again every so many of its frames, or no more: `emit::native_fighter`)
                 let (v, _) = self.expr(v)?;
-                after.push(format!("attackSetRefresh({v})"));
+                self.blocks.insert("refresh".into());
+                let off = "self.removeTimer(refreshTimer.get())".to_string();
+                let on = |every: &str| format!("refreshTimer.set(self.addTimer({every}, -1, function() {{ self.reactivateHitboxes(); }}, {{ pauseCondition: function() {{ return self.getHitstop() > 0; }} }}))");
+                match v.parse::<f64>() {
+                    Ok(n) if n > 0.0 && n < 999.0 => { after.push(off); after.push(on(&number((n * 2.0).max(4.0)))); }
+                    Ok(_) => after.push(off),
+                    Err(_) => { after.push(off); after.push(format!("if ({v} > 0 && {v} < 999) {}", on(&format!("Std.int(Math.max(4, {v} * 2))")))); }
+                }
                 continue;
             }
-            match lit(v) {
+            // (a value its code works out to a number that does not change is that number)
+            let n = match lit(v) { Some(n) => Some(n), None if table.maps(k) => self.expr(v)?.0.parse().ok(), None => None };
+            match n {
                 Some(n) if table.put(&mut native, &mut ranks, k, n, false, &along) => {
                     for c in table.clamps(k, n) { after.push(format!("if (self.getYSpeed() > {c}) self.setYSpeed({c})")); }
                 }
@@ -6529,7 +7334,8 @@ self.playFrameLabel({})", quote(f))); }
                     let (f, t) = table.dynamic(k).unwrap_or_default();
                     let test = self.test(v)?;
                     native.retain(|(g, _)| *g != f);
-                    native.push((f, t.replace("(AS3.truthy({v})", &format!("({test}"))));
+                    let t = if t.contains("AS3.truthy") { t.replace("(AS3.truthy({v})", &format!("({test}")) } else { t.replace("{v}", &self.expr(v)?.0) };
+                    native.push((f, t));
                 }
                 _ => {
                     // kept for the rules and its code
@@ -6553,17 +7359,25 @@ self.playFrameLabel({})", quote(f))); }
     /// a jump to an animation's first frame (one already on it stays there)
     fn play_start(&mut self, anim: &str) -> Result<String, String> {
         if !self.helpers.contains_key("playStart") {
-            // (only a fighter has the engine's movement states to be put in)
-            let block = if self.o.fighter { "play_start_fighter" } else { "play_start" };
-            let def = helper(self.o.runtime, "helpers", block, "playStart", &[], &[])?;
+            let def = helper(self.o.runtime, "helpers", "play_start", "playStart", &[], &[])?;
             self.helpers.insert("playStart".into(), def);
         }
         Ok(format!("playStart({})", quote(anim)))
     }
 
+    /// the animations that show the clip of the class being written
+    fn clip_anims(&self) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for (a, _, _) in self.o.stance_labels.get(&self.class).into_iter().flatten() { if !out.contains(a) { out.push(a.clone()); } }
+        let sym = self.o.model.classes.get(&self.class).and_then(|c| c.symbol);
+        for (a, s, _, _) in self.o.anim_clips.iter() { if Some(*s) == sym && !out.contains(a) { out.push(a.clone()); } }
+        out
+    }
+
     fn stance_jump(&mut self, label: &str) -> Result<String, String> {
         // (the clip being written is the one it shows: its own jump)
         if self.o.jumps.contains_key(&self.class) { return self.jump(label) }
+        if self.o.fighter { return Ok(format!("stanceJump({})", quote(label))) }
         let name = "stanceJump".to_string();
         if !self.helpers.contains_key(&name) {
             self.play_start("")?;
@@ -6612,7 +7426,7 @@ self.playFrameLabel({})", quote(f))); }
             for i in 0..4 { code = code.replace(&format!("({{{i}}} - {k})"), &format!("{{{i}}}")); }
             code = code.replace(&format!(" + {k}"), "").replace(&format!(" - {k}"), "");
         }
-        let mut t = code.replace("{self}", who)
+        let mut t = code.replace("{maker}", if self.o.item { "self.exports.__maker" } else { "self.getOwner()" }).replace("{jump}", self.jump_asked(who)).replace("{self}", who)
             .replace("{size}", &number(self.o.size)).replace("{speed}", &number(self.o.speed)).replace("{accel}", &number(self.o.accel))
             .replace("{ox}", &number(self.o.origin.0)).replace("{oy}", &number(self.o.origin.1));
         // (an argument the call may leave off, `{,1}`: written after a comma where it passes one)
@@ -6621,7 +7435,21 @@ self.playFrameLabel({})", quote(f))); }
             if t.contains(&opt) { t = t.replace(&opt, &if i < args.len() { format!(", {{{i}}}") } else { String::new() }); }
         }
         for (i, a) in args.iter().enumerate() {
-            if t.contains(&format!("{{t{i}}}")) { let tv = self.test(a)?; t = t.replace(&format!("{{t{i}}}"), &paren(&tv)); }
+            if t.contains(&format!("{{t{i}}}")) {
+                let tv = self.test(a)?;
+                // (a choice the row makes by it, settled where it is known)
+                if tv == "true" || tv == "false" {
+                    t = crate::dyn_re(&format!(r"\{{t{i}\}} \? ([\w.]+) : ([\w.]+)")).replace_all(&t, if tv == "true" { "$1" } else { "$2" }).into_owned();
+                }
+                t = t.replace(&format!("{{t{i}}}"), &paren(&tv));
+            }
+            // (an argument a row takes in this engine's units, whole: the units worked into it)
+            let scaled = crate::dyn_re(&format!(r"(^|[(,:] ?)\{{{i}\}} \* (-?[\d.]+)([),]| \}}|$)"));
+            while let Some((whole, f)) = scaled.captures(&t).map(|c| (c.get(0).map(|m| m.range()).unwrap_or(0..0), c[2].parse::<f64>().unwrap_or(1.0))) {
+                let (head, tail) = { let c = scaled.captures(&t).ok_or("no slot")?; (c[1].to_string(), c[3].to_string()) };
+                let v = self.scaled(a, f)?;
+                t.replace_range(whole, &format!("{head}{v}{tail}"));
+            }
             // (an argument the row does not take is not written)
             if !t.contains(&format!("{{{i}}}")) { continue }
             let (v, _) = self.expr(a)?;
@@ -6633,25 +7461,143 @@ self.playFrameLabel({})", quote(f))); }
         Ok((fold(&t), row.returns))
     }
 
+    /// a projectile a fighter's code fires, named outright: what makes it, and what it is given then
+    fn shot(&mut self, name: &str, args: &[Expr]) -> Result<Option<(String, Vec<String>)>, String> {
+        if !self.o.fighter { return Ok(None) }
+        let Some((content, [dx, dy, xs, ys], declares)) = (self.o.fired)(name) else { return Ok(None) };
+        let place = match args.get(2) { None | Some(Expr::Null | Expr::Undefined | Expr::Bool(false)) => false, Some(Expr::Bool(true)) => true, _ => return Ok(None) };
+        let size = self.o.size;
+        let off = |w: &mut Self, a: Option<&Expr>, d: f64| -> Result<String, String> {
+            match a {
+                None | Some(Expr::Null | Expr::Undefined) => Ok(number(short_of(if place { 0.0 } else { d } * size))),
+                Some(e) => { let e = if d == 0.0 || place { e.clone() } else { Expr::Binary(BinOp::Add, Box::new(e.clone()), Box::new(Expr::Num(d))) }; w.scaled(&e, size) }
+            }
+        };
+        let (x, y) = (fold(&off(self, args.first(), dx)?), fold(&off(self, args.get(1), dy)?));
+        let mut given = Vec::new();
+        if place {
+            given.push(format!("setX({x})"));
+            given.push(format!("setY({y})"));
+        } else {
+            given.push(if x == "0" { "setX(self.getX())".into() } else { format!("setX(self.getX() + self.flipX({x}))") });
+            // (one fired into the floor it stands on starts on that floor)
+            given.push(match y.parse::<f64>() {
+                Ok(0.0) => "setY(self.getY())".to_string(),
+                Ok(n) if n < 0.0 => format!("setY({})", plus("self.getY()", &y)),
+                Ok(_) => format!("setY(self.isOnFloor() ? self.getY() : self.getY() + {y})"),
+                Err(_) => format!("setY(self.getY() + (self.isOnFloor() ? Math.min(0, {y}) : {y}))"),
+            });
+        }
+        if let Some(r) = declares { given.push(format!("updateGameObjectStatsMetadata({r})")); }
+        if self.o.shares.contains(name) && (xs != 0.0 || ys != 0.0) {
+            given.push(format!("setXSpeed({})", number(short_of(xs * self.o.speed))));
+            given.push(format!("setYSpeed({})", number(short_of(ys * self.o.speed))));
+        }
+        if self.o.facts.exports_stats { given.push(format!("exports.__shotName = {}", quote(name))); }
+        Ok(Some((format!("match.createProjectile(self.getResource().getContent({}), self)", quote(&content)), given)))
+    }
+
+    /// one fired, as the variable it is made into before the statement being written
+    fn fired_before(&mut self, name: &str, args: &[Expr]) -> Result<Option<String>, String> {
+        if self.before.is_none() { return Ok(None) }
+        let Some((make, given)) = self.shot(name, args)? else { return Ok(None) };
+        let mut by = vec![Expr::Str(name.to_string())];
+        by.extend(args.iter().cloned());
+        let first = !self.before.iter().flatten().any(|(b, _, _)| b == &by);
+        let v = self.made_before(&by, "shot", &make, &given);
+        if let (true, Some(v)) = (first, &v) {
+            let last = self.o.facts.asks_last_shot.then(|| self.named_value("lastProjectile", "null"));
+            if let Some((_, _, s)) = self.before.as_mut().and_then(|b| b.last_mut()) {
+                if self.o.shares.contains(name) { s.insert(0, format!("self.exports.firing = {};", quote(name))); }
+                if let Some(l) = last { s.push(format!("{l}.set({v});")); }
+            }
+        }
+        Ok(v)
+    }
+
+    /// every projectile some code of its package names in a call that fires, or keeps to fire by
+    fn fired_names(&mut self) -> BTreeSet<String> {
+        if let Some((n, names)) = &self.fired_seen { if *n == self.methods.len() { return names.clone() } }
+        let mut out = BTreeSet::new();
+        let own: BTreeSet<&str> = self.methods.keys().filter_map(|k| k.rsplit("::").next()).collect();
+        for c in self.o.model.classes.values() {
+            for b in c.methods.iter().map(|m| &m.function.body).chain([&c.constructor.body]) {
+                walk_exprs(b, &mut |e| if let Expr::Call(g, a) = e {
+                    if matches!(&**g, Expr::Member(_, m) | Expr::Name(m) if m == "createProjectile" || own.contains(m.as_str())) {
+                        for x in a { if let Expr::Str(n) = x { if (self.o.fired)(n).is_some() { out.insert(n.clone()); } } }
+                    }
+                });
+                // (or puts in a variable first, to fire by it)
+                walk(b, &mut |s| if let Stmt::Assign(_, x) | Stmt::Return(Some(x)) = s {
+                    walk_exprs(&[Stmt::Expr(x.clone())], &mut |e| if let Expr::Str(n) = e { if (self.o.fired)(n).is_some() { out.insert(n.clone()); } });
+                });
+            }
+        }
+        drop(own);
+        self.fired_seen = Some((self.methods.len(), out.clone()));
+        out
+    }
+
+    /// the function that fires a projectile of the fighter a power came from
+    fn power_shot(&mut self) -> Result<(), String> {
+        if self.helpers.contains_key("powerShot") { return Ok(()) }
+        let last = if self.o.facts.asks_last_shot { format!("{}.set(shot)", self.named_value("lastProjectile", "null")) } else { String::new() };
+        let def = helper(self.o.runtime, "utils", "powerShot", "powerShot", &[("SIZE", number(self.o.size)), ("LAST", last)], &[])?;
+        self.helpers.insert("powerShot".into(), def.lines().filter(|l| l.trim() != ";" && (self.o.facts.exports_stats || !l.contains("__shotName"))).collect::<Vec<_>>().join("\n"));
+        Ok(())
+    }
+
+    /// the function that fires one named as it runs: its content, and where it is declared to start
+    fn fire_named(&mut self, names: &[String]) -> Result<String, String> {
+        let f = "fire".to_string();
+        if self.helpers.contains_key(&f) { return Ok(f) }
+        let mut rows = Vec::new();
+        for n in names {
+            let Some((content, [dx, dy, xs, ys], _)) = (self.o.fired)(n) else { continue };
+            let share = self.o.shares.contains(n);
+            let mut row = format!("content = {};", quote(&content));
+            if dx != 0.0 { row.push_str(&format!(" x += {};", number(dx))); }
+            if dy != 0.0 { row.push_str(&format!(" y += {};", number(dy))); }
+            if share { row.push_str(&format!(" speed = [{}, {}];", number(short_of(xs * self.o.speed)), number(short_of(ys * self.o.speed)))); }
+            rows.push(format!("case {}: {row}", quote(n)));
+        }
+        let shares = names.iter().any(|n| self.o.shares.contains(n));
+        // (one that takes powers fires any other name out of the power it holds)
+        let other = if takes_power(self.o.model, self.o.runtime) { self.copy_power()?; self.power_shot()?; "powerShot(power.get(), name, x, y, place)" } else { "null" };
+        let mut def = helper(self.o.runtime, "helpers", "fire_named", &f, &[("SIZE", number(self.o.size)), ("OTHER", other.into())], &rows)?;
+        if !shares { def = def.lines().filter(|l| !l.contains("speed") && !l.contains("firing")).collect::<Vec<_>>().join("\n"); }
+        if !self.o.facts.exports_stats { def = def.lines().filter(|l| !l.contains("__shotName")).collect::<Vec<_>>().join("\n"); }
+        def = if self.o.facts.asks_last_shot { let l = self.named_value("lastProjectile", "null"); def.replace("LAST", &format!("{l}.set(shot)")) } else { def.lines().filter(|l| !l.contains("LAST")).collect::<Vec<_>>().join("\n") };
+        self.helpers.insert(f.clone(), def);
+        Ok(f)
+    }
+
     /// the function that fires a projectile its owner declares, as the source's engine fires one
     /// from another projectile's code: off where this one is, by the offset it declares and the
     /// one asked (`place` takes the one asked as the place itself), launched the way this one
     /// faces, belonging to the owner, and a source frame late (made in the projectiles' pass)
     fn fire(&mut self, name: &str, from: &str) -> Result<String, String> {
-        // one a fighter does not declare: fired from the power it holds, where it takes powers
-        if (self.o.fired)(name).is_none() && self.o.fighter && from == "self" && takes_power(self.o.model, self.o.runtime) {
-            self.copy_power()?;
-            let f = format!("firePower_{}", ident(name));
-            if !self.helpers.contains_key(&f) {
-                self.helpers.insert(f.clone(), format!("function {f}(?x, ?y, ?place) {{ return firePowerShot({}, x, y); }}", quote(name)));
-            }
-            return Ok(f);
-        }
         let (content, [dx, dy, xs, ys], declares) = (self.o.fired)(name).ok_or_else(|| format!("fires {name}, which its owner does not declare"))?;
         let by_owner = from != "self";
         let f = if by_owner { format!("ownerFires_{}", ident(name)) } else { format!("fire_{}", ident(name)) };
         let from = if by_owner { "self.getOwner()" } else { "self" };
         if self.helpers.contains_key(&f) { return Ok(f) }
+        if self.o.fighter {
+            let saved = self.before.take();
+            let params = [Expr::Name("\u{1}x".into()), Expr::Name("\u{1}y".into())];
+            let made = self.shot(name, &params);
+            self.before = saved;
+            let (make, given) = made?.ok_or("fires what it does not declare")?;
+            let mut lines = vec![format!("function {f}(?x, ?y) {{"), "\tif (x == null) x = 0;".into(), "\tif (y == null) y = 0;".into()];
+            if self.o.shares.contains(name) { lines.push(format!("\tself.exports.firing = {};", quote(name))); }
+            lines.push(format!("\tvar shot = {make};"));
+            lines.extend(given.iter().map(|g| format!("\tshot.{g};")));
+            if self.o.facts.asks_last_shot { lines.push(format!("\t{}.set(shot);", self.named_value("lastProjectile", "null"))); }
+            lines.push("\treturn shot;".into());
+            lines.push("}".into());
+            self.helpers.insert(f.clone(), lines.join("\n"));
+            return Ok(f)
+        }
         let speed = number(self.o.speed);
         let words = [("PROJECTILE", name.to_string()), ("CONTENT", content), ("FROM", from.to_string()), ("DX", number(dx)), ("DY", number(dy)),
                      ("XS", fold(&format!("{} * {speed}", number(xs)))), ("YS", fold(&format!("{} * {speed}", number(ys)))), ("SIZE", number(self.o.size)),
@@ -6660,7 +7606,8 @@ self.playFrameLabel({})", quote(f))); }
                      // (an object whose stats declare no metadata has none to merge into: it is given its own)
                      ("DECLARES", declares.map(|r| format!("if (p.getGameObjectStatsMetadata() == null) p.updateGameObjectStats({{ metadata: {r} }}); else p.updateGameObjectStatsMetadata({r})")).unwrap_or_default())];
         let def = helper(self.o.runtime, "helpers", if self.o.fighter { "fighter_fire" } else { "fire" }, &f, &words, &[])?;
-        let def = def.lines().filter(|l| l.trim() != ";").collect::<Vec<_>>().join("\n");
+        let last = if self.o.facts.asks_last_shot && !self.staged() { "if (self.getOwner().exports.lastProjectile != null) self.getOwner().exports.lastProjectile.set(p)" } else { "" };
+        let def = def.replace("LAST", last).lines().filter(|l| l.trim() != ";").collect::<Vec<_>>().join("\n");
         self.helpers.insert(f.clone(), def);
         Ok(f)
     }
@@ -6749,7 +7696,6 @@ self.playFrameLabel({})", quote(f))); }
             // in too); one that runs out forgets its id (the engine gives it out again)
             let _ = paused;
             let keep = rest.iter().any(|e| matches!(e, Expr::Bool(true)) || matches!(e, Expr::Object(kv) if kv.iter().any(|(k, v)| matches!(k, Expr::Str(k) if k == "persistent") && matches!(v, Expr::Bool(true)))));
-            self.blocks.insert("refresh".into());
             // (a condition written in place that only returns a value: that value, tested as it runs)
             let test = match condition {
                 Some(Expr::Function(func)) => match func.body.iter().filter(|s| !matches!(s, Stmt::Return(None))).collect::<Vec<_>>().as_slice() {
@@ -6784,23 +7730,14 @@ self.playFrameLabel({})", quote(f))); }
                 Ok(_) => make,
                 Err(_) => format!("{id}.set(-1);\nif ({left} != 0) {{\n\t{id}Left.set({left});\n\t{make};\n}}"),
             };
-            let first = if now { format!(";\n{call}") } else { String::new() };
-            // (a longer one made in a frame's code is due a source frame sooner the first time, then
-            // on its period: one engine timer made as the source makes it, ticking every frame and
-            // counting down to each tick, so timers that come due on one frame run in the order
-            // they were made, as the source's do)
-            let longer = n.parse::<f64>().ok().filter(|v| self.in_frame && v.round() > 1.0);
-            if let Some(v) = longer {
-                let opts = format!("{{ persistent: {keep}, pauseCondition: function() {{ return self.getHitstop() > 0; }} }}");
-                let due = format!("{id}Due");
-                self.kept.insert(due.clone(), format!("// the engine frames until {name}'s timer next ticks\nvar {due} = self.makeInt(0);"));
-                let stop = format!("{{ self.removeTimer({id}.get()); {id}.set(-1); }}");
-                let body = if finite { format!("{id}Left.set({id}Left.get() - 1); if ({id}Left.get() == 0) {stop} {call};") } else { format!("{call};") };
-                let ticker = format!("function() {{ {due}.set({due}.get() - 1); if ({due}.get() > 0) return; {due}.set({every}); {body} }}");
-                let make = format!("{due}.set({});\n{id}.set(self.addTimer(1, -1, {ticker}, {opts}))", number(2.0 * v.round() - 2.0));
-                let make = if finite { format!("{id}Left.set({left});\n{make}") } else { make };
-                return Ok((format!("self.removeTimer({id}.get());\n{make}"), Ty::Any));
-            }
+            // (not one that asks what is pressed, as a move begins: the press that began it is spent by
+            // the source's first tick)
+            let asks_pressed = self.at_start && matches!(f, Expr::Member(_, n) | Expr::Name(n) if self.o.model.classes.get(&self.class).and_then(|c| c.methods.iter().find(|m| m.name == *n)).is_some_and(|m| {
+                let mut any = false;
+                crate::model::ast::walk_exprs(&m.function.body, &mut |e| if let Expr::Call(g, a) = e { any |= matches!(&**g, Expr::Member(_, k) if k == "getControls") && matches!(a.first(), Some(Expr::Bool(true))) });
+                any
+            }));
+            let first = if now && !asks_pressed { format!(";\n{call}") } else { String::new() };
             return Ok((format!("self.removeTimer({id}.get());\n{make}{first}"), Ty::Any));
         }
         let opts = "{ persistent: true }";
@@ -6863,11 +7800,15 @@ self.playFrameLabel({})", quote(f))); }
         }
         if name == "charAttackComplete" && who == "self" && self.o.fighter {
             let h = self.handler(handler)?;
-            self.blocks.insert("attack".into());
-            // (one added without `persistent` is heard until the fighter is out of its attack)
-            let kept = if self.listen_kept { format!(";\nattackDoneKept.set(attackDoneKept.get().concat([{h}]))") } else { String::new() };
-            let off = format!("attackDone.set(attackDone.get().filter(function(l) {{ return l != {h}; }}));\nattackDoneKept.set(attackDoneKept.get().filter(function(l) {{ return l != {h}; }}))");
-            return Ok((if m == "addEventListener" { format!("{off};\nattackDone.set(attackDone.get().concat([{h}])){kept}") } else { off }, Ty::Any));
+            let add = m == "addEventListener";
+            // (one that only goes helpless: the state the attack ends into)
+            let own = self.helpers.get(&h).is_some_and(|t| t.lines().filter(|l| !l.starts_with("//") && !l.starts_with("function ") && l.trim() != "}").map(str::trim).eq(["self.toState(CState.FALL_SPECIAL);"]));
+            if own { return Ok((format!("self.updateAnimationStats({{ nextState: CState.{} }})", if add { "FALL_SPECIAL" } else { "FALL" }), Ty::Any)) }
+            // (told as it leaves the attack; one not kept is told once)
+            let name = format!("{h}AfterAttack");
+            let once = if self.listen_kept { String::new() } else { format!("\tself.removeEventListener(EntityEvent.STATE_CHANGE, {name});\n") };
+            self.helpers.insert(name.clone(), format!("function {name}(e) {{\n\tif (self.inStateGroup(CStateGroup.ATTACK)) return;\n{once}\t{h}(null);\n}}"));
+            return Ok((if add { format!("self.addEventListener(EntityEvent.STATE_CHANGE, {name}, {{ persistent: true }})") } else { format!("self.removeEventListener(EntityEvent.STATE_CHANGE, {name})") }, Ty::Any));
         }
         // meeting its owner: told by its own frame check, through a note of whether it listens
         if matches!(name.as_str(), "projCollide" | "projCollideOwner") && who == "self" && !self.o.fighter {
@@ -6969,17 +7910,16 @@ self.playFrameLabel({})", quote(f))); }
         }
         // its own floor listener: told the source's way (`runtime/native/floor.hx`), through a
         // function that runs it with the speed it came down at, and a note of whether it listens
+        // (a fighter's: the engine's landing)
+        let land = "GameObjectEvent.LAND".to_string();
+        let engine = if who == "self" && self.o.fighter && engine.contains("COLLIDE_FLOOR") { &land } else { engine };
         if who == "self" && engine.contains("COLLIDE_FLOOR") {
             let listening = format!("{h}Listening");
-            // (told plainly, the listener is itself; told with the speed it came down at, a function that does;
-            // a fighter's, a source frame after it touches down, as the source tells a fighter)
-            let wrapper = if self.o.fighter { format!("{h}Landed") } else if self.floor_speed { format!("{h}OnFloor") } else { h.clone() };
+            // (told plainly, the listener is itself; told with the speed it came down at, a function that does)
+            let wrapper = if self.floor_speed { format!("{h}OnFloor") } else { h.clone() };
             self.floor.insert(h.clone(), listening.clone());
             self.kept.insert(listening.clone(), format!("// whether {h} listens for the floor now\nvar {listening} = self.{}(false);", bool_make(self.o.fighter)));
-            if self.o.fighter {
-                let def = helper(self.o.runtime, "helpers", "fighter_floor_listener", &wrapper, &[("LISTENER", h.clone()), ("LISTENING", listening.clone())], &[])?;
-                self.helpers.insert(wrapper.clone(), def);
-            } else if self.floor_speed {
+            if self.floor_speed {
                 let def = helper(self.o.runtime, "helpers", "floor_listener", &wrapper, &[("LISTENER", h.clone())], &[])?;
                 self.helpers.insert(wrapper.clone(), def);
             }
@@ -7010,7 +7950,7 @@ self.playFrameLabel({})", quote(f))); }
             format!(";\nheardEarly({engine}, {h})")
         } else { String::new() };
         Ok((if m == "addEventListener" {
-            format!("{who}.addEventListener({engine}, {h}, {opts}){note}{owned}{early}")
+            if opts == "MOVE" { format!("listenInMove({engine}, {h}){note}") } else { format!("{who}.addEventListener({engine}, {h}, {opts}){note}{owned}{early}") }
         } else {
             format!("{who}.removeEventListener({engine}, {h}){note}{unowned}")
         }, Ty::Any))
@@ -7088,6 +8028,52 @@ self.playFrameLabel({})", quote(f))); }
     }
 
     /// the note of the effects of its own art its code keeps (`own_art`)
+    /// the animation the art of an effect named as it runs plays, where every name it can be is one
+    /// of its own effects and they all play one of the same name
+    fn art_named(&self, e: &Expr) -> Option<String> {
+        if !self.o.effect_inners.is_empty() || !self.o.effect_code.is_empty() || takes_power(self.o.model, self.o.runtime) { return None }
+        let shapes = self.shapes(e, &self.body, 0);
+        let mut anims: BTreeSet<String> = BTreeSet::new();
+        for n in &self.o.effect_names {
+            if shapes.as_ref().is_some_and(|s| !s.iter().any(|(a, b)| if b.is_empty() && !a.is_empty() { n == a || (n.starts_with(a.as_str()) && !self.o.effect_names.contains(a)) } else { n.starts_with(a.as_str()) && n.ends_with(b.as_str()) })) { continue }
+            let Some((stats, _)) = (self.o.effect)(n) else { continue };
+            anims.insert(stats.strip_prefix(&format!("spriteContent: self.getResource().getContent({}), animation: \"", quote(n)))?.strip_suffix('"')?.to_string());
+        }
+        if anims.len() == 1 { anims.into_iter().next() } else { None }
+    }
+
+    /// whether a thing it holds is an effect of its own art (drawn at the world's size) or one of the
+    /// engine's, where every value it is given says the same
+    fn art_held(&self, e: &Expr) -> Option<bool> {
+        let mut given = Vec::new();
+        match e {
+            Expr::Coerce(_, x) => return self.art_held(x),
+            Expr::Local(r) => given_to(&self.body, *r, &mut given),
+            Expr::Member(_, f) | Expr::Name(f) => for c in self.o.model.classes.values().filter(|c| c.name == self.class) {
+                for b in c.methods.iter().map(|m| &m.function.body).chain([&c.constructor.body]) {
+                    super::facts::assigned(b, &mut |p, v| if let Place::Member(Expr::This, g) | Place::Name(g) = p { if g == f { given.push(v.clone()); } });
+                }
+            },
+            _ => return None,
+        }
+        let mut is = None;
+        for v in given {
+            let mut v = &v;
+            while let Expr::Coerce(_, x) = v { v = x; }
+            let own = match v {
+                Expr::Null | Expr::Undefined => continue,
+                Expr::Call(g, a) if matches!(&**g, Expr::Member(_, m) | Expr::Name(m) if matches!(m.as_str(), "createVfx" | "createVfxOverlay")) => match a.first() {
+                    Some(Expr::Str(n)) => !(self.o.effect)(n)?.0.contains("\"global::"),
+                    _ => return None,
+                },
+                _ => return None,
+            };
+            if is.is_some_and(|w| w != own) { return None }
+            is = Some(own);
+        }
+        is
+    }
+
     fn own_art(&mut self) -> Result<(), String> {
         if self.helpers.contains_key("ownArtMade") { return Ok(()) }
         self.helpers.insert("ownArtMade".into(), helper(self.o.runtime, "helpers", "own_art", "ownArtMade", &[("SIZE", number(self.o.size))], &[])?);
@@ -7242,6 +8228,35 @@ self.playFrameLabel({})", quote(f))); }
             }
             _ => None,
         }
+    }
+
+    /// whether every list its class puts in a field is empty or one a function of its package makes of
+    /// records alone (it hands back a list it only pushes `{..}`s or points onto)
+    fn given_records(&self, fl: &str) -> bool {
+        let Some(c) = self.o.model.classes.get(&self.class) else { return false };
+        let bare = |e: &Expr| { let mut e = e.clone(); while let Expr::Coerce(_, x) | Expr::Convert(_, x) = e { e = *x; } e };
+        let empty = |e: &Expr| matches!(e, Expr::Array(v) if v.is_empty()) || matches!(e, Expr::New(k, a) if a.is_empty() && matches!(&**k, Expr::TypeApply(..) | Expr::Name(_)));
+        let made = |g: &Expr| -> bool {
+            let (m, of) = match g { Expr::Member(k, m) => (m, match &**k { Expr::Name(n) => Some(short(n).to_string()), Expr::This => Some(short(&c.name).to_string()), _ => None }), Expr::Name(m) => (m, Some(short(&c.name).to_string())), _ => return false };
+            let Some(f) = self.o.model.classes.values().filter(|k| of.as_deref() == Some(short(&k.name))).find_map(|k| k.methods.iter().find(|x| x.name == *m)).map(|m| &m.function) else { return false };
+            let mut from: BTreeSet<u32> = BTreeSet::new();
+            let mut ok = true;
+            walk(&f.body, &mut |s| if let Stmt::Return(Some(e)) = s { match bare(e) { Expr::Local(r) if r > f.params.len() as u32 => { from.insert(r); } _ => ok = false } });
+            walk(&f.body, &mut |s| if let Stmt::Assign(Place::Local(r), v) = s { if from.contains(r) { ok &= empty(&bare(v)) } });
+            let mut pushed = false;
+            walk_exprs(&f.body, &mut |e| if let Expr::Call(g, a) = e { if let Expr::Member(l, p) = &**g { if matches!(&**l, Expr::Local(r) if from.contains(r)) && matches!(p.as_str(), "push" | "unshift") {
+                pushed = true;
+                ok &= a.iter().all(|x| matches!(bare(x), Expr::Object(_)) || matches!(bare(x), Expr::New(k, _) if matches!(&*k, Expr::Name(n) if matches!(short(n), "Point" | "Rectangle"))));
+            } } });
+            ok && pushed && from.len() == 1
+        };
+        let (mut any, mut all) = (false, true);
+        for b in c.methods.iter().map(|m| &m.function.body).chain([&c.constructor.body]) {
+            walk(b, &mut |s| if let Stmt::Assign(Place::Member(Expr::This, f) | Place::Name(f), v) = s { if f == fl {
+                match bare(v) { Expr::Null | Expr::Undefined => {} v if empty(&v) => {} Expr::Call(g, _) if made(&g) => any = true, _ => all = false }
+            } });
+        }
+        any && all
     }
 
     /// whether every value its code pushes onto a list field of its own is a record: a library clip
@@ -7495,32 +8510,28 @@ self.playFrameLabel({})", quote(f))); }
     }
 
     /// a fighter's listener added by one of its stance clips' code goes with the clip, as the
-    /// source's does: the options it is added with, what notes it as the clip's as it is added, and
-    /// as it is taken off. the engine drops a listener added without `persistent` as the animation
-    /// changes (or the state), so a clip one animation shows adds it so for an event it hears in
-    /// that animation (`runtime/events.jsonc` `heard_in_animation`), and so does a clip shown by
-    /// animations the engine links at the same frame, which adds it again in the one linked to
-    /// (`frame_links`); any other is kept until the fighter leaves the clip for another
-    /// (`fresh_clip`). its own class and root clip keep theirs
+    /// source's does: the options it is added with (`MOVE`: `listenInMove`), what notes it as it is
+    /// added, and as it is taken off. the engine drops a listener added without `persistent` as the
+    /// animation changes; one told with a change of state (`runtime/events.jsonc` `heard_in_change`)
+    /// is kept until the fighter leaves the clip. its own class and root clip keep theirs
     fn clip_listen(&mut self, engine: &str, h: &str) -> (&'static str, String, String) {
         const KEPT: &str = "{ persistent: true }";
         const FREE: &str = "{ persistent: false }";
         if !self.o.fighter || self.is_itself() { return (KEPT, String::new(), String::new()) }
         if self.o.model.class_of(self.o.root).is_some_and(|c| c.name == self.class) { return (KEPT, String::new(), String::new()) }
-        let mut anims: Vec<&str> = self.o.clip_frames.get(&self.class).map(|v| v.iter().map(|(a, _, _)| a.as_str()).collect()).unwrap_or_default();
-        anims.sort();
-        anims.dedup();
-        let heard = super::events::table().heard_in_animation.iter().any(|e| e == engine);
-        if heard && anims.len() == 1 { return (FREE, String::new(), String::new()) }
-        // (every animation that shows it is linked to another that does: the fighter only goes
-        // between them by the engine's link, which keeps the clip as the source does)
-        let linked = |a: &str| self.o.frame_links.iter().any(|(x, y)| (x == a && anims.contains(&y.as_str())) || (y == a && anims.contains(&x.as_str())));
-        if heard && anims.len() > 1 && anims.iter().all(|a| linked(a)) {
-            self.blocks.insert("frame_links".into());
-            return (FREE, format!(";\nlinkListen({engine}, {h})"), format!(";\nlinkUnlisten({engine}, {h})"));
+        if !super::events::table().heard_in_change.iter().any(|e| e == engine) {
+            // (every animation that shows it is linked to another that does: the fighter goes between
+            // them by the engine's link, which keeps the clip as the source does)
+            let anims: BTreeSet<&str> = self.o.clip_frames.get(&self.class).into_iter().flatten().map(|(a, _, _)| a.as_str()).collect();
+            let linked = |a: &str| self.o.frame_links.iter().any(|(x, y)| (x == a && anims.contains(y.as_str())) || (y == a && anims.contains(x.as_str())));
+            if anims.len() > 1 && anims.iter().all(|a| linked(a)) {
+                self.blocks.insert("frame_links".into());
+                return (FREE, format!(";\nlinkListen({engine}, {h})"), format!(";\nlinkUnlisten({engine}, {h})"));
+            }
+            return (FREE, String::new(), String::new())
         }
-        self.blocks.insert("fresh_clip".into());
-        (KEPT, format!(";\nclipListen({}, {engine}, {h})", quote(&self.class)), String::new())
+        self.blocks.insert("move_listeners".into());
+        ("MOVE", String::new(), String::new())
     }
 
     /// the function a listener (or timer) it hands over is: one of its own methods, a closure, or
@@ -7633,6 +8644,57 @@ pub fn helper(runtime: &super::runtime::Runtime, file: &str, key: &str, name: &s
     Ok(fill_slots(&out, &slots).trim_end().to_string())
 }
 
+/// whether a method hands back the number it is given as it is facing right, and below nothing facing left
+fn flips(f: &Function) -> bool {
+    let strip = |e: &Expr| { let mut e = e.clone(); while let Expr::Coerce(_, x) | Expr::Convert(_, x) = e { e = *x; } e };
+    let same = |e: &Expr| matches!(strip(e), Expr::Local(1));
+    let minus = |e: &Expr| matches!(e, Expr::Int(-1)) || matches!(e, Expr::Num(n) if *n == -1.0) || matches!(e, Expr::Unary(UnOp::Neg, x) if matches!(**x, Expr::Int(1)) || matches!(**x, Expr::Num(n) if n == 1.0));
+    let turned = |e: &Expr| match strip(e) { Expr::Unary(UnOp::Neg, x) => same(&x), Expr::Binary(BinOp::Mul, a, b) => (same(&a) && minus(&b)) || (same(&b) && minus(&a)), _ => false };
+    let faces = |e: &Expr| matches!(strip(e), Expr::Call(g, a) if a.is_empty() && matches!(&*g, Expr::Member(_, m) | Expr::Name(m) if m == "isFacingRight"));
+    let body: Vec<&Stmt> = f.body.iter().filter(|s| !matches!(s, Stmt::Return(None))).collect();
+    if f.params.len() != 1 { return false }
+    match body.as_slice() {
+        [Stmt::If(c, a, b)] if faces(c) => matches!(a.as_slice(), [Stmt::Return(Some(x))] if same(x)) && matches!(b.as_slice(), [Stmt::Return(Some(x))] if turned(x)),
+        [Stmt::If(c, a, b), Stmt::Return(Some(y))] if faces(c) && b.is_empty() => matches!(a.as_slice(), [Stmt::Return(Some(x))] if same(x)) && turned(y),
+        [Stmt::Return(Some(Expr::Cond(c, a, b)))] => faces(c) && same(a) && turned(b),
+        _ => false,
+    }
+}
+
+/// each value a variable is given that some code after it may read: one given again before that,
+/// whichever way a test goes, is none
+fn given_to(list: &[Stmt], r: u32, out: &mut Vec<Expr>) {
+    let reads = |e: &Expr| { let mut y = false; crate::model::ast::walk_exprs(&[Stmt::Expr(e.clone())], &mut |x| if matches!(x, Expr::Local(l) if *l == r) { y = true }); y };
+    fn sets(list: &[Stmt], r: u32, reads: &dyn Fn(&Expr) -> bool) -> bool {
+        for s in list {
+            if s.exprs().iter().any(|e| reads(e)) { return false }
+            match s {
+                Stmt::Assign(Place::Local(x), _) if *x == r => return true,
+                Stmt::If(_, a, b) if sets(a, r, reads) && sets(b, r, reads) => return true,
+                Stmt::Expr(_) | Stmt::Assign(..) => {}
+                _ => return false,
+            }
+        }
+        false
+    }
+    for (i, s) in list.iter().enumerate() {
+        if let Stmt::Assign(Place::Local(x), v) = s { if *x == r && !sets(&list[i + 1..], r, &reads) { out.push(v.clone()); } }
+        for b in s.blocks() { given_to(b, r, out); }
+    }
+}
+
+/// an attack started by its animation: the engine's own state for it, by what the animation's name
+/// starts with (the longest), else the animation alone
+pub fn attack_start(anim: &str) -> String {
+    const STATES: [&str; 28] = ["jab", "dash_attack", "tilt_forward", "tilt_up", "tilt_down", "strong_forward_in", "strong_forward_charge", "strong_forward_attack", "strong_up_in", "strong_up_charge",
+        "strong_up_attack", "strong_down_in", "strong_down_charge", "strong_down_attack", "aerial_neutral", "aerial_forward", "aerial_back", "aerial_up", "aerial_down",
+        "special_neutral", "special_side", "special_up", "special_down", "throw_forward", "throw_back", "throw_up", "throw_down", "grab"];
+    match STATES.iter().filter(|s| anim.starts_with(*s)).max_by_key(|s| s.len()) {
+        Some(s) => format!("self.toState(CState.{}, {})", s.to_uppercase(), quote(anim)),
+        None => format!("self.playAnimation({})", quote(anim)),
+    }
+}
+
 /// the other helpers a helper block of `utils.hx` calls (its `//: needs a b` lines)
 fn needs(runtime: &super::runtime::Runtime, key: &str) -> Vec<String> {
     let Some(text) = runtime.native_files.get("utils") else { return Vec::new() };
@@ -7732,6 +8794,20 @@ fn accessor_name(m: &crate::model::MethodModel) -> String {
     match m.kind { MethodKind::Getter => format!("get_{}", m.name), MethodKind::Setter => format!("set_{}", m.name), MethodKind::Method => m.name.clone() }
 }
 
+/// every value a body gives a field, by the field's name, the bodies of the closures it makes too
+fn collect_given<'e>(list: &'e [Stmt], out: &mut BTreeMap<&'e str, Vec<&'e Expr>>) {
+    fn inside<'e>(e: &'e Expr, out: &mut BTreeMap<&'e str, Vec<&'e Expr>>) {
+        if let Expr::Assign(p, v) = e { if let Place::Member(_, n) | Place::Name(n) | Place::Index(_, Expr::Str(n)) = &**p { out.entry(n.as_str()).or_default().push(v); } }
+        if let Expr::Function(f) = e { collect_given(&f.body, out); }
+        for c in e.children() { inside(c, out); }
+    }
+    for s in list {
+        if let Stmt::Assign(Place::Member(_, n) | Place::Name(n) | Place::Index(_, Expr::Str(n)), v) = s { out.entry(n.as_str()).or_default().push(v); }
+        for e in s.exprs() { inside(e, out); }
+        for b in s.blocks() { collect_given(b, out); }
+    }
+}
+
 fn is_itself(v: &Expr) -> bool {
     match v {
         Expr::Coerce(_, x) | Expr::Convert(_, x) | Expr::Binary(BinOp::As, x, _) => is_itself(x),
@@ -7813,7 +8889,7 @@ fn box_index(e: &Expr) -> Result<String, String> {
 }
 
 /// a source box stat as this engine's field, and the factor it is scaled by on the way out
-fn hitbox_field(k: &str) -> Result<(String, Option<f64>), String> {
+pub(super) fn hitbox_field(k: &str) -> Result<(String, Option<f64>), String> {
     let hb = crate::mappings::character_hitbox_stats();
     let f = hb.fields.iter().find(|f| f.ssf2_keys.iter().any(|x| x == k)).ok_or_else(|| format!("names box stat {k}, which this engine has none of"))?;
     // (one counted in frames: the source's frames, and the one this engine counts the freeze from, each two here)
@@ -7829,17 +8905,31 @@ fn hitbox_field(k: &str) -> Result<(String, Option<f64>), String> {
 fn fold(t: &str) -> String {
     let re = crate::re!(r"(-?\b\d+(?:\.\d+)?) ([*/]) (\d+(?:\.\d+)?)\b");
     let mut out = t.to_string();
+    // (a number below nothing in its own brackets, `y + (-15) * 1.3`: taken off, `y - 19.5`)
+    // (an angle written out in degrees)
+    let turn = crate::re!(r"(-?)Math\.(cos|sin)\((-?\d+(?:\.\d+)?) \* Math\.PI / 180\)");
+    if turn.is_match(&out) { out = turn.replace_all(&out, |c: &regex::Captures| { let a = c[3].parse::<f64>().unwrap_or(0.0).to_radians(); let v = if &c[2] == "cos" { a.cos() } else { a.sin() }; number(short_of(if c[1].is_empty() { v } else { -v })) }).into_owned(); }
+    let below = crate::re!(r"(^|[({\[,:=?] ?| \+ | - )\(-(\d+(?:\.\d+)?)\) ([*/]) (\d+(?:\.\d+)?)\b");
+    while let Some(c) = below.captures(&out) {
+        let (a, b): (f64, f64) = (c[2].parse().unwrap_or(0.0), c[4].parse().unwrap_or(1.0));
+        let v = number(near(if &c[3] == "*" { a * b } else { a / b }));
+        let put = match &c[1] { " + " => format!(" - {v}"), " - " => format!(" + {v}"), head => format!("{head}-{v}") };
+        let r = c.get(0).unwrap().range();
+        out.replace_range(r, &put);
+    }
     loop {
         let Some(c) = re.captures_iter(&out).find(|c| {
             let at = c.get(0).unwrap().start();
             let before = out[..at].trim_end();
+            // (a division that comes to no short number reads better as the source works it out)
+            if &c[2] == "/" { let v = c[1].parse::<f64>().unwrap_or(0.0) / c[3].parse::<f64>().unwrap_or(1.0); if near(v) != short_of(v) { return false } }
             !before.ends_with(['*', '/', '%', '.']) && !before.ends_with(|ch: char| ch.is_ascii_alphanumeric() || ch == '_')
                 && !out[c.get(0).unwrap().end()..].starts_with('.')
         }) else { break };
         let (a, b): (f64, f64) = (c[1].parse().unwrap_or(0.0), c[3].parse().unwrap_or(1.0));
         let v = if &c[2] == "*" { a * b } else { a / b };
         let r = c.get(0).unwrap().range();
-        out.replace_range(r, &number((v * 1e9).round() / 1e9));
+        out.replace_range(r, &number(if near(v) == short_of(v) { near(v) } else if v.abs() >= 0.01 { short_of(v) } else { near(v) }));
     }
     // (times or over 1, plus 0, times -1)
     let one = crate::re!(r" [*/] 1([^.\d\w]|$)");
@@ -7847,7 +8937,90 @@ fn fold(t: &str) -> String {
     let zero = crate::re!(r" [+-] 0([);,\]}]|$)");
     let out = zero.replace_all(&out, "$1").to_string();
     // (a call's own `(-1)` is its argument, not a number in brackets)
-    crate::re!(r"(^|[^\w)\]])\(-1\) \* ").replace_all(&out, "${1}-").to_string()
+    crate::re!(r"(^|[^\w)\]])\(-1\) \* (-?)").replace_all(&out, |c: &regex::Captures| if c[2].is_empty() { format!("{}-", &c[1]) } else { c[1].to_string() }).into_owned()
+}
+
+/// a value as this engine's text writes it out: a number, a text, true or false, or nothing
+#[derive(Debug, Clone, PartialEq)]
+enum Lit { Null, Bool(bool), Num(f64), Str(String) }
+
+impl Lit {
+    fn of(t: &str) -> Option<Lit> {
+        let t = if t.starts_with('(') && t.ends_with(')') && balanced_outer(t) { &t[1..t.len() - 1] } else { t };
+        Some(match t {
+            "null" => Lit::Null, "true" => Lit::Bool(true), "false" => Lit::Bool(false),
+            _ if t.starts_with(|c: char| c.is_ascii_digit() || c == '-') && t.chars().skip(1).all(|c| c.is_ascii_digit() || c == '.') => Lit::Num(t.parse().ok()?),
+            _ => {
+                let s = t.strip_prefix('"')?.strip_suffix('"')?;
+                if s.contains(['"', '\\']) { return None }
+                Lit::Str(s.to_string())
+            }
+        })
+    }
+    /// what it tests as, the source's way
+    fn passes(&self) -> bool { match self { Lit::Null => false, Lit::Bool(b) => *b, Lit::Num(n) => *n != 0.0 && !n.is_nan(), Lit::Str(s) => !s.is_empty() } }
+    fn text(&self) -> String { match self { Lit::Null => "null".into(), Lit::Bool(b) => b.to_string(), Lit::Num(n) => number(near(*n)), Lit::Str(s) => quote(s) } }
+    /// an operator on two of them, where both engines agree on it: numbers worked out and measured
+    /// (nothing counts as 0 to one measured against it, as the source has it), and any two compared
+    fn op(&self, op: BinOp, other: &Lit) -> Option<Lit> {
+        let measured = |l: &Lit| match l { Lit::Num(n) => Some(*n), Lit::Null => Some(0.0), _ => None };
+        Some(match op {
+            BinOp::Eq | BinOp::StrictEq | BinOp::Ne | BinOp::StrictNe => {
+                let same = match (self, other) {
+                    (Lit::Null, Lit::Null) => true,
+                    (Lit::Null, _) | (_, Lit::Null) => false,
+                    (Lit::Num(a), Lit::Num(b)) => a == b, (Lit::Str(a), Lit::Str(b)) => a == b, (Lit::Bool(a), Lit::Bool(b)) => a == b,
+                    _ => return None,
+                };
+                Lit::Bool(same == matches!(op, BinOp::Eq | BinOp::StrictEq))
+            }
+            BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
+                let (a, b) = (measured(self)?, measured(other)?);
+                Lit::Bool(match op { BinOp::Lt => a < b, BinOp::Le => a <= b, BinOp::Gt => a > b, _ => a >= b })
+            }
+            BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div => {
+                let (Lit::Num(a), Lit::Num(b)) = (self, other) else { return None };
+                let v = match op { BinOp::Add => a + b, BinOp::Sub => a - b, BinOp::Mul => a * b, _ => a / b };
+                // (one that comes to no short number reads better as the source works it out)
+                if !v.is_finite() || near(v) != short_of(v) { return None }
+                Lit::Num(v)
+            }
+            _ => return None,
+        })
+    }
+}
+
+/// a number without the dust a product of units leaves on it
+fn near(n: f64) -> f64 { (n * 1e9).round() / 1e9 }
+
+/// a value moved by another: by a number below nothing, taken off; by none, itself
+fn plus(from: &str, by: &str) -> String {
+    match Lit::of(by) {
+        Some(Lit::Num(0.0)) => from.to_string(),
+        Some(Lit::Num(n)) if n < 0.0 => format!("{from} - {}", number(-n)),
+        _ => format!("{from} + {by}"),
+    }
+}
+
+/// a number to the ten thousandth: finer than any speed or place shows
+fn short_of(n: f64) -> f64 { (n * 1e4).round() / 1e4 }
+
+/// a value declared, as text, with its kind
+fn known(t: String) -> (String, Ty) {
+    let ty = match Lit::of(&t) { Some(Lit::Num(_)) => Ty::Num, Some(Lit::Bool(_)) => Ty::Bool, Some(Lit::Str(_)) => Ty::Str, _ => Ty::Any };
+    (t, ty)
+}
+
+/// the row that states a value by its path from an API call with nothing handed it
+fn path_row(e: &Expr) -> Option<&'static Row> {
+    fn path(e: &Expr) -> Option<String> {
+        match e {
+            Expr::Member(o, n) => Some(format!("{}.{n}", path(o)?)),
+            Expr::Call(g, a) if a.is_empty() => match &**g { Expr::Member(c, m) => match &**c { Expr::Name(c) if short(c) == "PeptideAPI" => Some(format!("PeptideAPI.{m}")), _ => None }, _ => None },
+            _ => None,
+        }
+    }
+    calls().rows.get(&path(e)?)
 }
 
 fn literal(e: &Expr) -> Option<String> {
@@ -7863,7 +9036,7 @@ fn literal(e: &Expr) -> Option<String> {
     }
 }
 
-fn number(n: f64) -> String {
+pub(super) fn number(n: f64) -> String {
     if n.is_nan() { return "Math.NaN".into() }
     if n.fract() == 0.0 && n.abs() < 1e15 { return format!("{}", n as i64) }
     let s = format!("{n}");
@@ -8419,6 +9592,17 @@ fn walk_places(list: &[Stmt], f: &mut dyn FnMut(u32)) {
     walk_exprs(list, &mut |e| if let Expr::Local(r) = e { f(*r) });
 }
 
+/// whether an object written out under a field has been made (`to`: noted so): a value of the
+/// script's own, or a field of the record that has it
+fn is_made(id: &str, to: Option<&str>) -> String {
+    match (id.contains('.'), to) {
+        (true, None) => format!("{id}_isMade"),
+        (true, Some(v)) => format!("{id}_isMade = {v}"),
+        (false, None) => format!("{id}_isMade.get()"),
+        (false, Some(v)) => format!("{id}_isMade.set({v})"),
+    }
+}
+
 /// the container a note of true or false is kept in: an object (the engine keeps few true-or-false
 /// containers for a whole match)
 fn bool_make(_fighter: bool) -> &'static str { "makeObject" }
@@ -8470,13 +9654,288 @@ fn frame_body(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::fold;
+    use super::{fold, plus};
 
     #[test]
     fn fold_leaves_a_calls_argument_alone() {
         assert_eq!(fold("flipX(-1) * 1.3"), "flipX(-1) * 1.3");
         assert_eq!(fold("(-1) * x"), "-x");
+        assert_eq!(fold("(-1) * -x"), "x");
+        assert_eq!(fold("y.setYSpeed(-Math.sin(-30 * Math.PI / 180) * 10 * 0.65)"), "y.setYSpeed(3.25)");
         assert_eq!(fold("2 * 1.3"), "2.6");
+        assert_eq!(fold("26 / 18"), "26 / 18");
+        assert_eq!(fold("y + (-15) * 1.3"), "y - 19.5");
+        assert_eq!(fold("f((-28) * 1.3)"), "f(-36.4)");
+        assert_eq!(fold("a * (-2) * 1.3"), "a * (-2) * 1.3");
+        assert_eq!((plus("y", "-3").as_str(), plus("y", "0").as_str(), plus("y", "a * 2").as_str()), ("y - 3", "y", "y + a * 2"));
+    }
+
+    #[test]
+    fn values_written_out_are_worked_out() {
+        use super::{BinOp, Lit};
+        let op = |a: &str, op: BinOp, b: &str| Lit::of(a).unwrap().op(op, &Lit::of(b).unwrap()).map(|l| l.text());
+        assert_eq!(op("0", BinOp::Ge, "7").as_deref(), Some("false"));
+        // (nothing measures as 0, and is no number)
+        assert_eq!(op("null", BinOp::Le, "0").as_deref(), Some("true"));
+        assert_eq!(op("null", BinOp::Ne, "0").as_deref(), Some("true"));
+        assert_eq!(op("\"\"", BinOp::Ne, "\"restarea\"").as_deref(), Some("true"));
+        assert_eq!(op("4", BinOp::Div, "0"), None);
+        assert_eq!(op("360", BinOp::Div, "2").as_deref(), Some("180"));
+        assert_eq!(op("74", BinOp::Div, "2.2"), None);
+        assert_eq!(Lit::of("a.get()"), None);
+        assert_eq!(Lit::of("\"a\" + \"b\""), None);
+    }
+}
+
+/// a small fighter written whole: one class, its code as given
+#[cfg(test)]
+mod written {
+    use super::*;
+    use crate::compile::facts::Facts;
+    use crate::model::ast::Param;
+    use crate::model::{Field, MethodModel, SpriteModel};
+
+    fn name(n: &str) -> Box<Expr> { Box::new(Expr::Name(n.into())) }
+    fn mine(f: &str) -> Expr { Expr::Member(Box::new(Expr::This), f.into()) }
+    fn ask(m: &str, a: Vec<Expr>) -> Expr { Expr::Call(Box::new(mine(m)), a) }
+    fn text(s: &str) -> Expr { Expr::Str(s.into()) }
+    fn bin(op: BinOp, a: Expr, b: Expr) -> Expr { Expr::Binary(op, Box::new(a), Box::new(b)) }
+    fn not(e: Expr) -> Expr { Expr::Unary(UnOp::Not, Box::new(e)) }
+    fn and(a: Expr, b: Expr) -> Expr { Expr::And(Box::new(a), Box::new(b)) }
+    fn run(e: Expr) -> Stmt { Stmt::Expr(e) }
+    fn function(params: usize, body: Vec<Stmt>) -> Function {
+        let params = (0..params).map(|i| Param { name: format!("arg{i}"), type_name: None, default: None }).collect();
+        Function { params, rest: false, return_type: None, local_names: vec![], activation: vec![], body }
+    }
+    fn method(n: &str, params: usize, body: Vec<Stmt>) -> MethodModel { MethodModel { name: n.into(), kind: MethodKind::Method, is_static: false, function: function(params, body) } }
+
+    /// the fighter's functions and fields, as text, its `initialize` calling each of its methods
+    fn write_it(fields: Vec<(&str, Expr)>, methods: Vec<MethodModel>) -> String { write_among(fields, methods, vec![], true) }
+
+    /// (`more`: the other classes of its package; `fighter`: else a projectile of his)
+    fn write_among(fields: Vec<(&str, Expr)>, mut methods: Vec<MethodModel>, more: Vec<ClassModel>, fighter: bool) -> String {
+        let calls: Vec<Stmt> = methods.iter().filter(|m| m.function.params.is_empty()).map(|m| run(ask(&m.name, vec![]))).collect();
+        methods.push(method("initialize", 0, calls));
+        let mut c = ClassModel::empty("PipExt");
+        c.super_name = if fighter { "PeptideCharacter" } else { "PeptideProjectile" }.into();
+        c.fields = fields.into_iter().map(|(n, d)| Field { name: n.into(), is_static: false, is_const: false, type_name: None, default: Some(d) }).collect();
+        c.methods = methods;
+        let clip = |id| SpriteModel { id, frame_count: 1, labels: vec![], frames: vec![vec![]] };
+        let model = SourceModel { classes: more.into_iter().chain([c]).map(|c| (c.name.clone(), c)).collect(), symbols: BTreeMap::new(), sprites: BTreeMap::new(), bitmaps: BTreeMap::new(),
+            root: clip(0), scripts: vec![], mentions: std::sync::OnceLock::new() };
+        let runtime = super::super::Runtime::load(&super::super::Runtime::locate().unwrap());
+        let facts = Facts::of(&runtime, model.classes.values());
+        let stats = |k: &str| match k { "stamina" => Some("40".to_string()), _ => None };
+        let none = BTreeMap::new();
+        let (jumps, labels, frames) = (BTreeMap::new(), BTreeMap::new(), BTreeMap::new());
+        let o = Object {
+            model: &model, itself: model.classes.get("PipExt"), classes: vec![], jumps: &jumps, runtime: &runtime, declared: &stats, switches: &none,
+            owner_stat: &|_| None, effect: &|_| None, owner_anims: &[], fired: &|n| (n == "orb").then(|| ("pipOrb".into(), [0.0; 4], None)), owner_declares: &stats, owner_stores: &|_| false, root: 0,
+            size: 1.3, speed: 0.65, accel: 0.325, fighter, item: false, stage: false, clip_parts: BTreeMap::new(), made_objects: BTreeMap::new(),
+            particles: BTreeMap::new(), clip_bounds: BTreeMap::new(), root_anim: &|_| None, walk_start: None, stance_labels: &labels, clip_frames: &frames,
+            frame_links: &BTreeSet::new(), anim_clips: &[], owner_native: false, effect_names: vec![], effect_pieces: vec![], parts: vec![], instance: None,
+            origin: (0.0, 0.0), content: "pip".into(), palette: Some((vec![1, 2], vec![vec![1, 2], vec![1, 0xFF573A85]])), effect_inners: BTreeMap::new(),
+            effect_code: BTreeMap::new(), power_record: false, own_parts: vec![], nested: vec![], shots: vec![], shares: BTreeSet::new(), shot_stats: BTreeMap::new(), facts: &facts,
+        };
+        let w = write(&o).unwrap();
+        w.fields.into_iter().chain(w.functions).collect::<Vec<_>>().join("\n")
+    }
+
+    /// what a function it wrote does (none, for one it did not write)
+    fn body(t: &str, name: &str) -> Option<String> {
+        let from = t.find(&format!("function {name}("))?;
+        let inside = &t[from..from + t[from..].find("\n}")?];
+        Some(inside.lines().skip(1).map(str::trim).collect::<Vec<_>>().join(" "))
+    }
+
+    #[test]
+    fn a_question_the_project_settles_is_not_asked() {
+        // metal, which nothing turns him; a name nothing keeps; a stat nothing changes
+        let t = write_it(vec![], vec![
+            method("clank", 0, vec![Stmt::If(ask("getMetalStatus", vec![]), vec![run(ask("faceLeft", vec![]))], vec![run(ask("faceRight", vec![]))])]),
+            method("rise", 0, vec![Stmt::If(and(ask("isOnGround", vec![]), ask("sharedVar", vec![text("screw")])), vec![run(ask("faceLeft", vec![]))], vec![])]),
+            method("tire", 0, vec![Stmt::If(bin(BinOp::Lt, ask("getDamage", vec![]), ask("getCharacterStat", vec![text("stamina")])), vec![run(ask("faceLeft", vec![]))], vec![])]),
+        ]);
+        assert_eq!(body(&t, "clank").as_deref(), Some("self.faceRight();"), "{t}");
+        assert_eq!(body(&t, "rise").as_deref(), Some(""), "{t}");
+        assert!(t.contains("if (self.getDamage() < 40) {"), "{t}");
+    }
+
+    #[test]
+    fn two_shots_in_one_statement_are_two() {
+        let shot = || ask("createProjectile", vec![text("orb")]);
+        let t = write_it(vec![("pair", Expr::Null)], vec![method("both", 0, vec![Stmt::Assign(Place::Member(Expr::This, "pair".into()), Expr::Array(vec![shot(), shot()]))])]);
+        assert!(t.contains("[fire_orb(), fire_orb()]"), "{t}");
+        let t = write_it(vec![("one", Expr::Null)], vec![method("both", 0, vec![Stmt::Assign(Place::Member(Expr::This, "one".into()), shot())])]);
+        assert!(t.contains("one.set(shot)"), "{t}");
+    }
+
+    #[test]
+    fn a_question_some_code_changes_the_answer_to_is_asked() {
+        let t = write_it(vec![], vec![
+            method("clank", 0, vec![run(ask("setSharedVar", vec![text("screw"), Expr::Bool(true)])), run(ask("updateCharacterStats", vec![Expr::Object(vec![(text("stamina"), Expr::Int(2))])]))]),
+            method("rise", 0, vec![Stmt::If(ask("sharedVar", vec![text("screw")]), vec![run(ask("faceLeft", vec![]))], vec![])]),
+            method("tire", 0, vec![Stmt::If(bin(BinOp::Lt, ask("getDamage", vec![]), ask("getCharacterStat", vec![text("stamina")])), vec![run(ask("faceLeft", vec![]))], vec![])]),
+        ]);
+        assert!(t.contains("screw.get()"), "{t}");
+        assert!(t.contains("staminaStat.get()"), "{t}");
+    }
+
+    #[test]
+    fn a_test_that_does_something_is_still_asked() {
+        // (`strike` hurts him: `strike() && false` still strikes)
+        let t = write_it(vec![], vec![
+            method("strike", 0, vec![run(ask("setDamage", vec![Expr::Int(3)])), Stmt::Return(Some(Expr::Bool(true)))]),
+            method("both", 0, vec![Stmt::If(and(ask("strike", vec![]), not(Expr::Bool(true))), vec![run(ask("faceLeft", vec![]))], vec![])]),
+        ]);
+        assert!(t.contains("if (strike() && false) {"), "{t}");
+    }
+
+    #[test]
+    fn a_speed_is_written_in_this_engines_units() {
+        let speed = || ask("getYSpeed", vec![]);
+        let t = write_it(vec![], vec![
+            method("still", 0, vec![run(ask("setYSpeed", vec![speed()]))]),
+            method("slow", 0, vec![run(ask("setYSpeed", vec![bin(BinOp::Mul, speed(), Expr::Num(0.85))]))]),
+            method("drop", 0, vec![run(ask("setYSpeed", vec![bin(BinOp::Sub, speed(), Expr::Int(6))]))]),
+            method("turn", 0, vec![run(ask("setYSpeed", vec![Expr::Unary(UnOp::Neg, Box::new(speed()))]))]),
+            method("leap", 0, vec![run(ask("setYSpeed", vec![Expr::Int(-20)]))]),
+            method("half", 0, vec![run(ask("setYSpeed", vec![bin(BinOp::Div, ask("getDamage", vec![]), Expr::Int(2))]))]),
+        ]);
+        for want in ["self.setYSpeed(self.getYSpeed());", "self.setYSpeed(self.getYSpeed() * 0.85);", "self.setYSpeed(self.getYSpeed() - 3.9);", "self.setYSpeed(-self.getYSpeed());", "self.setYSpeed(-13);"] {
+            assert!(t.contains(want), "no {want} in {t}");
+        }
+        // (a value in no unit keeps its own arithmetic)
+        assert!(t.contains("self.setYSpeed((self.getDamage() / 2) * 0.65);"), "{t}");
+    }
+
+    #[test]
+    fn a_choice_a_row_makes_is_settled_where_it_is_known() {
+        let t = write_it(vec![], vec![method("ghost", 0, vec![run(ask("setIntangibility", vec![Expr::Bool(true)]))])]);
+        assert!(t.contains("self.updateAnimationStats({ bodyStatus: BodyStatus.INTANGIBLE });"), "{t}");
+    }
+
+    #[test]
+    fn a_costumes_colour_is_the_costumes_that_have_it() {
+        let pal = Expr::Member(Box::new(Expr::Member(Box::new(ask("getPaletteSwapData", vec![])), "paletteSwapPA".into())), "replacements".into());
+        let colour = |c: i64| bin(BinOp::Eq, Expr::Index(Box::new(pal.clone()), Box::new(Expr::Int(1))), Expr::Int(c));
+        let t = write_it(vec![], vec![method("shiny", 0, vec![Stmt::Return(Some(colour(0xFF573A85)))]), method("odd", 0, vec![Stmt::Return(Some(colour(9)))])]);
+        assert!(t.contains("return self.getCostumeIndex() == 1;"), "{t}");
+        assert_eq!(body(&t, "odd").as_deref(), Some("return false;"), "{t}");
+        assert!(!t.contains("costumePalette"), "{t}");
+    }
+
+    #[test]
+    fn a_function_whose_every_call_was_settled_is_not_written() {
+        // (`list` is only read where a stat he does not state is there)
+        let t = write_it(vec![], vec![
+            method("jump", 0, vec![Stmt::If(bin(BinOp::Ne, ask("getCharacterStat", vec![text("list")]), Expr::Null), vec![run(ask("list", vec![Expr::Int(1)]))], vec![])]),
+            method("list", 1, vec![run(ask("faceLeft", vec![]))]),
+        ]);
+        assert_eq!(body(&t, "list"), None, "{t}");
+        assert!(body(&t, "jump").is_some(), "{t}");
+    }
+
+    #[test]
+    fn a_field_only_ever_given_the_value_it_states_is_that_value() {
+        let t = write_it(vec![("limit", Expr::Int(50)), ("count", Expr::Int(0))], vec![
+            method("step", 0, vec![Stmt::Assign(Place::Member(Expr::This, "count".into()), bin(BinOp::Add, mine("count"), Expr::Int(1)))]),
+            method("over", 0, vec![Stmt::Return(Some(bin(BinOp::Gt, mine("count"), mine("limit"))))]),
+        ]);
+        let on = write_it(vec![("on", Expr::Bool(false))], vec![method("wave", 0, vec![Stmt::If(mine("on"), vec![run(ask("faceLeft", vec![]))], vec![])])]);
+        assert!(body(&on, "wave").as_deref() == Some("") && !on.contains("var on"), "{on}");
+        assert!(t.contains("var limit = 50;"), "{t}");
+        assert!(t.contains("count.get() > limit"), "{t}");
+        assert!(t.contains("var count = self.make"), "{t}");
+    }
+
+    #[test]
+    fn a_field_some_code_gives_another_value_by_any_way_is_kept() {
+        let over = || method("over", 0, vec![Stmt::Return(Some(mine("limit")))]);
+        // (by its name as text, on itself or from another class; by a name worked out as it runs)
+        let by_text = method("set", 0, vec![Stmt::Assign(Place::Index(Expr::This, text("limit")), Expr::Int(2))]);
+        assert!(!write_it(vec![("limit", Expr::Int(50))], vec![over(), by_text]).contains("var limit = 50;"));
+        let any = method("put", 1, vec![Stmt::Assign(Place::Index(Expr::This, Expr::Local(1)), Expr::Int(2))]);
+        assert!(!write_it(vec![("limit", Expr::Int(50))], vec![over(), any]).contains("var limit = 50;"));
+        // (one the game's own rules set: a combo's next hit)
+        let on = write_it(vec![("continuePlaying", Expr::Bool(false))], vec![method("next", 0, vec![Stmt::If(mine("continuePlaying"), vec![run(ask("faceLeft", vec![]))], vec![])])]);
+        assert!(on.contains("continuePlaying.get()"), "{on}");
+    }
+
+    #[test]
+    fn a_name_objects_have_too_is_no_constant_of_another_class() {
+        let class = |n: &str, f: Vec<Field>, m: Vec<MethodModel>| { let mut c = ClassModel::empty(n); c.fields = f; c.methods = m; c };
+        let constant = |n: &str, v: i64| Field { name: n.into(), is_static: true, is_const: true, type_name: None, default: Some(Expr::Int(v)) };
+        let states = class("States", vec![constant("JUMP", 3), constant("TURN", 9)], vec![]);
+        let mut held = method("JUMP", 0, vec![]);
+        held.kind = MethodKind::Getter;
+        let pad = class("Pad", vec![], vec![held]);
+        let t = write_among(vec![], vec![
+            method("press", 1, vec![Stmt::If(Expr::Member(Box::new(Expr::Local(1)), "JUMP".into()), vec![run(ask("faceLeft", vec![]))], vec![])]),
+            method("go", 0, vec![run(ask("press", vec![ask("getControls", vec![])]))]),
+            method("state", 0, vec![Stmt::Return(Some(Expr::Member(name("States"), "JUMP".into())))]),
+        ], vec![states, pad], true);
+        assert!(body(&t, "press").is_some_and(|b| b.starts_with("if (") && b.contains("JUMP")), "{t}");
+        assert_eq!(body(&t, "state").as_deref(), Some("return 3;"), "{t}");
+    }
+
+    #[test]
+    fn a_projectiles_field_emptied_before_it_holds_its_owner_is_still_its_owner() {
+        let set = |v: Expr| Stmt::Assign(Place::Member(Expr::This, "who".into()), v);
+        let stat = Expr::Call(Box::new(Expr::Member(Box::new(mine("who")), "getCharacterStat".into())), vec![text("stamina")]);
+        let t = write_among(vec![("who", Expr::Null)], vec![
+            method("start", 0, vec![set(Expr::Null), set(ask("getOwner", vec![]))]),
+            method("limit", 0, vec![Stmt::Return(Some(stat))]),
+        ], vec![], false);
+        assert_eq!(body(&t, "limit").as_deref(), Some("return 40;"), "{t}");
+    }
+
+    #[test]
+    fn a_box_counted_up_from_the_first_needs_no_floor() {
+        let stat = |r: u32| run(ask("updateHitboxStats", vec![Expr::Local(r), Expr::Object(vec![(text("damage"), Expr::Int(2))])]));
+        let next = |r: u32| Stmt::Assign(Place::Local(r), bin(BinOp::Add, Expr::Local(r), Expr::Int(1)));
+        let all = |start: i64| vec![Stmt::Assign(Place::Local(1), Expr::Int(start)), Stmt::While(bin(BinOp::Lt, Expr::Local(1), Expr::Int(4)), vec![stat(1), next(1)])];
+        let t = write_it(vec![], vec![method("each", 0, all(1))]);
+        assert!(t.contains("self.updateHitboxStats(v1 - 1, { damage: 2 });"), "{t}");
+        let t = write_it(vec![], vec![method("each", 0, all(0))]);
+        assert!(t.contains("Std.int(Math.max(0, v1 - 1))"), "{t}");
+    }
+
+    #[test]
+    fn a_box_given_its_effect_back_makes_the_one_it_hits_flinch() {
+        let effect = |on: bool| run(ask("updateHitboxStats", vec![Expr::Int(2), Expr::Object(vec![(text("hasEffect"), Expr::Bool(on))])]));
+        let t = write_it(vec![], vec![method("let_go", 0, vec![effect(true)]), method("hold_on", 0, vec![effect(false)])]);
+        assert!(t.contains("updateMetadata({ hasEffect: true }); self.updateHitboxStats(1, { flinch: true })"), "{t}");
+        assert!(t.contains("updateMetadata({ hasEffect: false }); self.updateHitboxStats(1, { flinch: false })"), "{t}");
+        // (and through a method of its own that takes the record)
+        let t = write_it(vec![], vec![
+            method("write", 2, vec![run(ask("updateHitboxStats", vec![Expr::Local(1), Expr::Local(2)]))]),
+            method("let_go", 0, vec![run(ask("write", vec![Expr::Int(2), Expr::Object(vec![(text("hasEffect"), Expr::Bool(true))])]))]),
+        ]);
+        assert!(t.contains("if (r.hasEffect != null) s.flinch = r.hasEffect == true;"), "{t}");
+        assert!(t.contains("if (r.hasEffect != null) m.hasEffect = r.hasEffect;"), "{t}");
+        // (only what its records state)
+        assert!(!t.contains("r.damage") && !t.contains("r.weightKB"), "{t}");
+        // (a record kept in a field, and what is written on it since)
+        let hit = || mine("hit");
+        let t = write_it(vec![("hit", Expr::Null)], vec![
+            method("write", 2, vec![run(ask("updateHitboxStats", vec![Expr::Local(1), Expr::Local(2)]))]),
+            method("let_go", 0, vec![
+                Stmt::Assign(Place::Member(Expr::This, "hit".into()), Expr::Object(vec![(text("direction"), Expr::Int(40))])),
+                Stmt::Assign(Place::Member(hit(), "damage".into()), Expr::Int(4)),
+                run(ask("write", vec![Expr::Int(1), hit()])),
+            ]),
+        ]);
+        assert!(t.contains("r.direction") && t.contains("r.damage") && !t.contains("r.hitStun"), "{t}");
+    }
+
+    #[test]
+    fn a_points_fields_are_read_off_it() {
+        let at = |f: &str| Expr::Member(Box::new(Expr::Local(1)), f.into());
+        let mut m = method("place", 1, vec![Stmt::Return(Some(bin(BinOp::Add, at("x"), at("width"))))]);
+        m.function.params[0].type_name = Some("flash.geom.Rectangle".into());
+        let t = write_it(vec![], vec![m, method("go", 0, vec![run(ask("place", vec![Expr::New(name("Rectangle"), vec![Expr::Int(1), Expr::Int(2), Expr::Int(3), Expr::Int(4)])]))])]);
+        assert!(t.contains("return arg0.x + arg0.width;"), "{t}");
     }
 }
 
@@ -8739,3 +10198,4 @@ mod tidy_tests {
         assert_eq!(compound("a = b + 1;"), "a = b + 1;");
     }
 }
+// x

@@ -30,7 +30,6 @@ var zDropped = self.makeObject(false);
 // what its holder's attack is put to first, while it is held (`setFrameInterrupt`)
 var frameInterrupt = self.makeObject(null);
 // the attack its maker last put to it (what a throw it then asks for is thrown off)
-var lastAsked = self.makeObject(null);
 // the attack its holder was last seen starting, by the source's name for it
 var holderAttack = self.makeObject(null);
 // the engine frames left of the pickup it was taken up in, through which its holder's state is
@@ -188,6 +187,8 @@ function holdBy(who, byPickup) {
 	pickedUp.set(byPickup);
 	zDropped.set(false);
 	holderAttack.set(null);
+	handAt.set(null);
+	if (who.exports.itemHeld != null) who.exports.itemHeld.set(self);
 	self.setOwner(who);
 	self.updateGameObjectStats({ ghost: true, gravity: 0, deathBoundsDestroy: false });
 	self.setXSpeed(0);
@@ -200,7 +201,7 @@ function letGo(dropped) {
 	var who = holder.get();
 	holder.set(null);
 	// (a fighter that made it holds it no longer)
-	if (who != null && who.exports != null && who.exports.__heldItem == self) who.exports.__heldItem = null;
+	if (who != null && who.exports.itemHeld != null && who.exports.itemHeld.get() == self) who.exports.itemHeld.set(null);
 	zDropped.set(dropped);
 	if (dropped && who != null && !who.isDisposed()) hijack(who, HIJACK.drop, null);
 	// (nothing slows it in the air but what its own code does)
@@ -226,7 +227,7 @@ function throwFromHolder() {
 	if (c != null && c.UP) angle = 90;
 	else if (c != null && c.DOWN) angle = 270;
 	else if (c != null && ((c.LEFT && who.isFacingRight()) || (c.RIGHT && !who.isFacingRight()))) angle = 180 - TOSS_ANGLE;
-	var by = who.exports != null && who.exports.__tossBy != null ? who.exports.__tossBy : [1, 1.2];
+	var by = who.exports.tossBy != null ? who.exports.tossBy : [1, 1.2];
 	var attack = holderAttack.get();
 	var speed = TOSS_SPEED * (attack == "a_forwardsmash" || attack == "a_up" || attack == "a_down" ? by[1] : by[0]);
 	var way = angle == 90 ? "up" : angle == 270 ? "down" : angle == TOSS_ANGLE ? "forward" : "back";
@@ -276,15 +277,18 @@ function base_toHeld() { if (holder.get() != null) holdBy(holder.get(), pickedUp
 function tossByHolder() {
 	var who = holder.get();
 	if (who == null || !inItemState(1)) return;
-	if (!pickedUp.get() && who.exports != null && who.exports.__tossItem != null) who.exports.__tossItem(null, lastAsked.get());
-	else throwFromHolder();
+	throwFromHolder();
 }
 // where its holder holds it: the holder's own item point where it publishes one, else ahead of its
 // middle; turned as the holder's item box is
+var handAt = self.makeObject(null);
 function placeOn(who) {
-	if (who.exports != null && who.exports.__ibx != null) {
-		self.setX(who.getX() + who.flipX(who.exports.__ibx * SIZE));
-		self.setY(who.getY() + who.exports.__iby * SIZE);
+	var bs = who.getCollisionBoxes(CollisionBoxType.CUSTOMA);
+	if (bs != null && bs.length > 0) handAt.set([bs[0].centerX, bs[0].centerY]);
+	var hand = handAt.get();
+	if (hand != null) {
+		self.setX(who.getX() + who.flipX(hand[0]));
+		self.setY(who.getY() + hand[1]);
 	} else {
 		self.setX(who.getX() + who.flipX(HALF_WIDTH + 10));
 		self.setY((who.getEcbHeadY() + who.getEcbFootY()) / 2 + who.getY() - who.getEcbFootY());
@@ -292,18 +296,39 @@ function placeOn(who) {
 	if (who.isFacingRight()) self.faceRight(); else self.faceLeft();
 	// (turned as the holder's item box is on this frame, read off the box itself: a keyframe holds
 	// its turn for its whole length, and a frame with no box is unturned)
-	var bs = who.getCollisionBoxes(CollisionBoxType.CUSTOMA);
 	var turn = bs == null || bs.length == 0 ? 0.0 : bs[0].rotation;
 	if (turn > 180) turn -= 360;
 	self.setRotation(who.isFacingRight() ? turn : -turn);
 }
 
+// held by the fighter that made it; thrown by it, at an angle its code asks or the way it holds the
+// stick; or let fall
+function hold(who) {
+	holdBy(who, false);
+	placeOn(who);
+}
+function toss(?angle) {
+	var who = holder.get();
+	if (who == null || !inItemState(1)) return;
+	if (angle == null) { throwFromHolder(); return; }
+	var by = who.exports.tossBy != null ? who.exports.tossBy : [1, 1.2];
+	leaveHand(who, angle, TOSS_SPEED * by[0]);
+}
+function drop(?z) {
+	var who = holder.get();
+	if (who == null) return;
+	placeOn(who);
+	letGo(z == true);
+	self.setXSpeed(0);
+	self.setYSpeed(0);
+}
+
 // what another script asks of it (`exports.__ask`): a fighter that made it holds it, throws it,
 // and puts its attack to it first; anyone turns its pickup on or off
 function asked(kind, ?v) {
-	if (kind == "hold") holdBy(self.exports.__holder, false);
-	else if (kind == "pickup") pickupOn.set(v == true);
-	else if (kind == "toss") letGo(self.exports.__zDropped == true);
+	if (kind == "pickup") pickupOn.set(v == true);
+	// (thrown with nobody holding it, where its own class says how)
+	else if (kind == "toToss" && !inItemState(1) && self.exports.toToss != null) self.exports.toToss(v);
 	// (sent back into its holder's hand by another object's code)
 	else if (kind == "toHeld") base_toHeld();
 	// (sent into its thrown state by another object's code: it goes up at its throw speed, as the
@@ -312,11 +337,6 @@ function asked(kind, ?v) {
 	// throw's, still where its holder holds it: sandbag's up special rides its bob-omb back down
 	// on its item box until it goes off)
 	else if (kind == "toToss" && inItemState(1)) itemTo(2);
-	else if (kind == "interrupt") {
-		lastAsked.set(v == null ? null : v.targetFrame);
-		var f = frameInterrupt.get();
-		if (f != null) f(v);
-	}
 }
 
 // the source's names for this engine's attacks, for the one its holder starts
@@ -351,7 +371,16 @@ function handleItem() {
 		}
 		placeOn(who);
 		if (takeUpFrame(who)) return;
-		if (pickedUp.get()) {
+		// (one that makes items throws them by its own code: the item is only told of its attacks)
+		if (!pickedUp.get()) {
+			var meta = who.getAnimationStatsMetadata();
+			var attack = who.inState(CState.GRAB) ? "grab" : meta == null ? null : meta.attack;
+			if (attack != holderAttack.get()) {
+				holderAttack.set(attack);
+				var f = frameInterrupt.get();
+				if (attack != null && f != null) f({ targetFrame: attack, character: who, cStick: false, zair: false });
+			}
+		} else {
 			var attack = attackOf(who);
 			if (attack != holderAttack.get()) {
 				holderAttack.set(attack);
@@ -399,7 +428,7 @@ function takeUpFrame(who) {
 // that press would attack)
 function canTake(c) {
 	if (!c.isOnFloor()) return false;
-	if (c.exports != null && c.exports.__heldItem != null && !c.exports.__heldItem.isDisposed()) return false;
+	if (c.exports.itemHeld != null && c.exports.itemHeld.get() != null && !c.exports.itemHeld.get().isDisposed()) return false;
 	// (a grab press is the same press: the engine starts its grab before the item hears it)
 	if (c.inStateGroup(CStateGroup.ATTACK) || c.inState(CState.GRAB)) return c.getCurrentFrame() <= 1;
 	return !c.inState(CState.SHIELD_IN) && !c.inState(CState.SHIELD_LOOP) && !c.inState(CState.SHIELD_OUT)
@@ -420,7 +449,7 @@ function takenBy(c) {
 // press started. a fighter that makes items of its own takes it into its own hand (its code
 // throws it, the item's own code sees its attacks first); any other is thrown by this handler
 function pickUpBy(c) {
-	var own = c.exports != null && c.exports.__tossItem != null;
+	var own = c.exports.itemHeld != null;
 	// (held in place as a taunt holds it, not an attack: one ended in an attack's state goes on
 	// into the next of its moves, which a holder's hand throws the item off)
 	if (c.hasAnimation("item_pickup")) {
@@ -430,14 +459,12 @@ function pickUpBy(c) {
 	// (the game's pickup sound on anyone, and one with no pickup stance of its own put in its
 	// pickup row's anim)
 	hijack(c, HIJACK.pickup, "item_pickup");
-	if (own) self.exports.__holder = c;
 	holdBy(c, !own);
 	// (the stance it picks it up in is no attack of its own to throw it off: the engine shows the
 	// state it was put in a frame on)
 	holderAttack.set(attackOf(c));
 	takingUp.set(3);
 	self.exports.__takingUp = true;
-	if (c.exports != null) c.exports.__heldItem = self;
 	placeOn(c);
 }
 // lying free once a throw has come to rest on the floor (its own code bounces it till then)
@@ -470,6 +497,9 @@ function initialize() {
 	if (self.getOwner() != null) self.setCostumeIndex(self.getOwner().getCostumeIndex());
 	self.setState(PState.ACTIVE);
 	self.exports.__ask = asked;
+	self.exports.hold = hold;
+	self.exports.toss = toss;
+	self.exports.drop = drop;
 	self.exports.__isItem = true;
 	self.exports.__takeBy = takenBy;
 	// (the game's listeners for an item made, `itemCreatedListen`: told of this one)

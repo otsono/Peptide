@@ -468,6 +468,7 @@ pub fn extract_all_sounds(swf: &swf::Swf, out_dir: &Path, char_id: &str) -> Resu
                 log::debug!("  {} → {}.wav ({:.2}s)", entry.name, safe_name, entry.duration_secs());
                 ok += 1;
             }
+            Err(e) if crate::convert::on_disk(&e) => return Err(e),
             Err(e) => {
                 log::warn!("  sound '{}' conversion failed: {}", entry.name, e);
             }
@@ -542,7 +543,7 @@ pub fn pull_shared_sounds(
             let safe: String = e.name.chars()
                 .map(|c| if c.is_alphanumeric() || c == '_' || c == '-' { c } else { '_' }).collect();
             if convert_to_wav(&e, &audio_dir.join(format!("{safe}.wav"))).is_ok() {
-                want.remove(&e.name);
+                want.retain(|w| !wanted_as(w, &e.name));
                 mine.push(e);
             }
         }
@@ -572,7 +573,7 @@ pub fn pull_shared_sounds(
         if want.is_empty() { break }
         let Ok(buf) = swf::decompress_swf(&swf[..]) else { continue };
         let Ok(parsed) = swf::parse_swf(&buf) else { continue };
-        let found: Vec<_> = parse_sounds(&parsed).into_iter().filter(|e| want.contains(&e.name)).collect();
+        let found: Vec<_> = parse_sounds(&parsed).into_iter().filter(|e| want.iter().any(|w| wanted_as(w, &e.name))).collect();
         if found.is_empty() { continue }
         take(found, &format!("the {from} '{id}' package"), want);
     }
@@ -583,7 +584,7 @@ pub fn pull_shared_sounds(
             if want.is_empty() { break }
             let Ok(buf) = swf::decompress_swf(&swf[..]) else { continue };
             let Ok(parsed) = swf::parse_swf(&buf) else { continue };
-            let found: Vec<_> = parse_sounds(&parsed).into_iter().filter(|e| want.contains(&e.name)).collect();
+            let found: Vec<_> = parse_sounds(&parsed).into_iter().filter(|e| want.iter().any(|w| wanted_as(w, &e.name))).collect();
             if found.is_empty() { continue }
             take(found, &format!("the '{id}' package"), want);
         }
@@ -595,7 +596,7 @@ pub fn pull_shared_sounds(
                 let p = swf::parse_swf(&b)?;
                 Ok(parse_sounds(&p))
             }) {
-                let found: Vec<_> = found.into_iter().filter(|e| want.contains(&e.name)).collect();
+                let found: Vec<_> = found.into_iter().filter(|e| want.iter().any(|w| wanted_as(w, &e.name))).collect();
                 take(found, "the game's own movie", want);
             }
         }
@@ -685,6 +686,10 @@ fn serial_of(name: &str) -> i32 {
     name.bytes().fold(17u32, |sum, byte| sum.wrapping_mul(31).wrapping_add(byte as u32)) as i32
 }
 
+/// whether a sound is one asked for: by its name, or by how its name starts (`voice_*`, where the
+/// code that plays it works out the rest)
+fn wanted_as(want: &str, name: &str) -> bool { want.strip_suffix('*').map_or(want == name, |head| name.starts_with(head)) }
+
 /// Make sure a project carries each sound a script it ships plays by content id: one the project
 /// has no `<id>.wav` for, anywhere under its `library/audio`, is brought across from the game's
 /// packages into `library/audio`. What none carries is returned.
@@ -701,7 +706,7 @@ pub fn ensure_project_sounds(project: &Path, ids: &[String], content_id: &str) -
             }
         }
     }
-    let mut want: std::collections::BTreeSet<String> = ids.iter().filter(|i| !have.contains(i.as_str())).cloned().collect();
+    let mut want: std::collections::BTreeSet<String> = ids.iter().filter(|i| !have.iter().any(|h| wanted_as(i, h))).cloned().collect();
     if want.is_empty() { return Vec::new() }
     pull_shared_sounds(&mut want, &audio, content_id);
     want.into_iter().collect()
@@ -709,6 +714,12 @@ pub fn ensure_project_sounds(project: &Path, ids: &[String], content_id: &str) -
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_sound_is_wanted_by_its_name_or_by_how_it_starts() {
+        assert!(super::wanted_as("land", "land") && !super::wanted_as("land", "land2"));
+        assert!(super::wanted_as("charge_*", "charge_2") && !super::wanted_as("charge_*", "land"));
+    }
+
     #[test]
     fn adpcm_written_reads_back_near_what_it_was() {
         // (two channels, a sweep and a quieter tone, across more than one block)

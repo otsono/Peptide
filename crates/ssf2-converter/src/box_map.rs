@@ -9,6 +9,7 @@
 use anyhow::{anyhow, bail, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Mutex;
 
@@ -167,6 +168,48 @@ fn frame_of(b: &BoxValues) -> Affine {
 
 fn same(a: &BoxValues, b: &BoxValues) -> bool { a.iter().zip(b).all(|(x, y)| (x - y).abs() < SAME) }
 
+/// the symbol the `i`th of a layer's keyframes shows on its frame `j`, as the editor shows it: its own,
+/// or part of a tween's way to the next keyframe's (the layer's first, after its last)
+pub(crate) fn symbol_on<'a>(kfs: &[&'a Value], syms: &HashMap<&str, &'a Value>, i: usize, j: u64, kind: &str) -> Option<Cow<'a, Value>> {
+    let sym = |k: &Value| k["symbol"].as_str().and_then(|s| syms.get(s).copied());
+    let k = kfs[i];
+    let from = sym(k)?;
+    let to = if k["tweened"] == true && j > 0 { kfs.get(i + 1).or(kfs.first()).and_then(|n| sym(n)) } else { None };
+    Some(match to {
+        Some(to) => Cow::Owned(fra_pack::tween_frame(from, to, kind, k["tweenType"].as_str().unwrap_or("LINEAR"), j, k["length"].as_u64().unwrap_or(1), fra_pack::tween_step(k))),
+        None => Cow::Borrowed(from),
+    })
+}
+
+/// how many frames the animation a kept layer was imported on runs now: the one it is on, else the one
+/// of that name, else (renamed) one with another of its layers. none once the animation is taken out
+pub(crate) fn runs_now(entity: &Value, layers: &HashMap<&str, &Value>, kfs: &HashMap<&str, &Value>, layer: &str, anims: &[String], beside: impl Iterator<Item = String>) -> Option<usize> {
+    if anims.is_empty() { return Some(usize::MAX) }
+    let all: Vec<&Value> = entity["animations"].as_array().into_iter().flatten().collect();
+    let has = |a: &Value, id: &str| a["layers"].as_array().is_some_and(|ls| ls.iter().any(|l| l == id));
+    let mut mine: Vec<&Value> = all.iter().copied().filter(|a| has(a, layer)).collect();
+    if mine.is_empty() { mine = all.iter().copied().filter(|a| anims.iter().any(|n| a["name"] == n.as_str())).collect(); }
+    if mine.is_empty() { let ids: Vec<String> = beside.collect(); mine = all.into_iter().filter(|a| ids.iter().any(|id| has(a, id))).collect(); }
+    mine.into_iter().map(|a| a["layers"].as_array().into_iter().flatten().filter_map(|l| layers.get(l.as_str()?))
+        .map(|l| l["keyframes"].as_array().into_iter().flatten().filter_map(|k| kfs.get(k.as_str()?)).map(|k| k["length"].as_u64().unwrap_or(1) as usize).sum()).max().unwrap_or(0)).max()
+}
+
+/// the entity file each kept layer's entity is in now, found by its layers' ids where the file was
+/// renamed or moved: by the path it was kept under, only the ones that changed. none where no file
+/// holds it any more
+pub fn entities_moved<'a>(kept: impl Iterator<Item = (&'a str, &'a str)>, entities: &[(String, Value)]) -> BTreeMap<String, Option<String>> {
+    let mut layers: BTreeMap<&str, HashSet<&str>> = BTreeMap::new();
+    for (path, layer) in kept { layers.entry(path).or_default().insert(layer); }
+    let held: Vec<(&str, HashSet<&str>)> = entities.iter().map(|(p, j)| (p.as_str(), j["layers"].as_array().into_iter().flatten().filter_map(|l| l["$id"].as_str()).collect())).collect();
+    layers.iter().filter_map(|(path, ids)| {
+        let own = held.iter().find(|h| h.0 == *path);
+        if own.is_some_and(|h| !h.1.is_disjoint(ids)) { return None }
+        let at = held.iter().map(|h| (h.1.intersection(ids).count(), h.0)).filter(|h| h.0 > 0).max_by_key(|h| h.0).map(|h| h.1.to_string());
+        // (its own file with none of them left: every layer taken out of it)
+        if at.is_none() && own.is_some() { None } else { Some((path.to_string(), at)) }
+    }).collect()
+}
+
 /// an entity with its layers and keyframes found by id
 struct Ent<'a> { json: &'a Value, layers: HashMap<&'a str, &'a Value>, kfs: HashMap<&'a str, &'a Value>, syms: HashMap<&'a str, &'a Value> }
 
@@ -176,15 +219,17 @@ impl<'a> Ent<'a> {
         Ent { json, layers: by_id("layers"), kfs: by_id("keyframes"), syms: by_id("symbols") }
     }
 
-    /// the box a layer shows on each engine frame, as long as the layer runs
+    /// the box a layer shows on each engine frame, as long as the layer runs (a tween's frames where it puts them)
     fn timeline(&self, layer: &str) -> Vec<Option<BoxValues>> {
         let mut out = Vec::new();
         let Some(l) = self.layers.get(layer) else { return out };
         let num = |s: &Value, k: &str| s[k].as_f64().unwrap_or(0.0);
-        for k in l["keyframes"].as_array().into_iter().flatten().filter_map(|k| self.kfs.get(k.as_str()?)) {
-            let b = k["symbol"].as_str().and_then(|s| self.syms.get(s))
-                .map(|s| [num(s, "x"), num(s, "y"), num(s, "scaleX"), num(s, "scaleY"), num(s, "rotation"), num(s, "pivotX"), num(s, "pivotY")]);
-            for _ in 0..k["length"].as_u64().unwrap_or(1) { out.push(b); }
+        let kfs: Vec<&Value> = l["keyframes"].as_array().into_iter().flatten().filter_map(|k| self.kfs.get(k.as_str()?).copied()).collect();
+        for (i, k) in kfs.iter().enumerate() {
+            for j in 0..k["length"].as_u64().unwrap_or(1) {
+                out.push(symbol_on(&kfs, &self.syms, i, j, "COLLISION_BOX")
+                    .map(|s| [num(&s, "x"), num(&s, "y"), num(&s, "scaleX"), num(&s, "scaleY"), num(&s, "rotation"), num(&s, "pivotX"), num(&s, "pivotY")]));
+            }
         }
         out
     }
@@ -305,10 +350,18 @@ pub fn plan(kept: &[Kept], entities: &[(String, Value)]) -> Result<Plan> {
         Ok(())
     };
     let ents: HashMap<&str, Ent> = entities.iter().map(|(p, j)| (p.as_str(), Ent::of(j))).collect();
+    let mut shorter: BTreeMap<String, usize> = BTreeMap::new();
     for k in kept {
         let Some(e) = ents.get(k.entity.as_str()) else { continue };
         let label = format!("{} {}", k.entity, k.anims.first().map(String::as_str).unwrap_or(&k.read.layer));
         let line = e.timeline(&k.read.layer);
+        let beside = kept.iter().filter(|o| o.entity == k.entity && o.anims.iter().any(|a| k.anims.contains(a))).map(|o| o.read.layer.clone());
+        // (a layer the package has nothing of was the conversion's own)
+        let Some(runs) = runs_now(e.json, &e.layers, &e.kfs, &k.read.layer, &k.anims, beside) else {
+            let said = format!("{label}: the animation taken out, and its boxes stay in the package");
+            if !k.read.frames.is_empty() && !plan.not_written.contains(&said) { plan.not_written.push(said); }
+            continue
+        };
         if k.read.frames.is_empty() {
             if line != k.was { plan.not_written.push(format!("{label}: a box layer the package has no box for")); }
             continue
@@ -319,6 +372,11 @@ pub fn plan(kept: &[Kept], entities: &[(String, Value)]) -> Result<Plan> {
         for (i, f) in k.read.frames.iter().enumerate() {
             let now = line.get(i * k.step as usize).copied().flatten();
             let was = k.was[i];
+            // (the animation ends before this frame, and the package's clip does not)
+            if now.is_none() && i * k.step as usize >= runs {
+                if was.is_some() { shorter.entry(label.clone()).or_insert(runs); }
+                continue
+            }
             match (was, now, f.placed) {
                 (Some(w), Some(n), Some(p)) if !same(&w, &n) => {
                     let Some(undo) = inverse(&frame_of(&w)) else { plan.not_written.push(format!("{label}: a box imported with no size")); continue };
@@ -346,6 +404,7 @@ pub fn plan(kept: &[Kept], entities: &[(String, Value)]) -> Result<Plan> {
         if past > 0 { plan.not_written.push(format!("{label}: {past} box frame(s) past the end of the clip it shows")); }
         if changed > 0 { plan.written.push(format!("{label}: {changed} frame(s)")); }
     }
+    for (label, runs) in shorter { plan.not_written.push(format!("{label}: now {runs} frame(s), but the package's clip keeps its length, with its boxes past them as they were")); }
     // layers the import did not make: placed as a new instance named the way the package names
     // that kind, on the clip the animation shows
     let known: BTreeSet<(&str, &str)> = kept.iter().map(|k| (k.entity.as_str(), k.read.layer.as_str())).collect();
@@ -843,6 +902,70 @@ mod tests {
         assert!(close(&then(&then(&to_ed, matrix), &unit), &frame_of(&new)));
         // untouched, nothing to write
         assert!(plan(&[k], &[("e".into(), entity(&[Some(was), Some(was), None]))]).unwrap().changes.is_empty());
+    }
+
+    /// an animation of one layer (`L`) with these keyframes: length, box x, and its tween if it has one
+    fn tweening(kfs: &[(u64, f64, Option<&str>)]) -> Value {
+        let mut e = entity(&kfs.iter().map(|k| Some([k.1, 0.0, 10.0, 10.0, 0.0, 5.0, 5.0])).collect::<Vec<_>>());
+        for (i, (len, _, tween)) in kfs.iter().enumerate() {
+            e["keyframes"][i]["length"] = serde_json::json!(len);
+            e["keyframes"][i]["tweened"] = serde_json::json!(tween.is_some());
+            e["keyframes"][i]["tweenType"] = serde_json::json!(tween.unwrap_or("LINEAR"));
+        }
+        e
+    }
+
+    /// layer L, its box at x 0 on each of `n` frames of clip 1
+    fn still(n: u16) -> Kept {
+        let placed = Placed { depth: 3, shape: 9, matrix: frame_of(&[0.0, 0.0, 10.0, 10.0, 0.0, 5.0, 5.0]) };
+        Kept { entity: "e".into(), kind: "HIT_BOX".into(), anims: vec!["a".into()], flip: false, step: 1, was: vec![Some([0.0, 0.0, 10.0, 10.0, 0.0, 5.0, 5.0]); n as usize],
+            read: LayerRead { layer: "L".into(), name: "attackBox".into(), clip: 1, clip_at: PLAIN, frames: (0..n).map(|frame| FrameRead { frame, placed: Some(placed) }).collect(), ..Default::default() } }
+    }
+
+    #[test]
+    fn a_tweened_box_is_written_where_the_editor_shows_it_on_each_frame() {
+        let xs = |e: Value| -> Vec<(u16, f64)> {
+            let p = plan(&[still(5)], &[("e".into(), e)]).unwrap();
+            assert!(p.not_written.is_empty(), "{:?}", p.not_written);
+            p.changes.iter().map(|c| match c { Change::Move { frame, matrix, .. } => (*frame, (matrix[4] * 1000.0).round() / 1000.0), c => panic!("{c:?}") }).collect()
+        };
+        assert_eq!(xs(tweening(&[(4, 0.0, Some("LINEAR")), (1, 8.0, None)])), vec![(1, 2.0), (2, 4.0), (3, 6.0), (4, 8.0)]);
+        assert_eq!(xs(tweening(&[(4, 0.0, Some("EASE_IN_QUAD")), (1, 8.0, None)])), vec![(1, 0.5), (2, 2.0), (3, 4.5), (4, 8.0)]);
+        // the last keyframe goes toward the first, each step held for two frames
+        let mut e = tweening(&[(1, 0.0, None), (4, 8.0, Some("LINEAR"))]);
+        e["keyframes"][1]["pluginMetadata"] = serde_json::json!({ crate::image_map::META: { "tweenStep": 2 } });
+        assert_eq!(xs(e), vec![(1, 8.0), (2, 8.0), (3, 4.0), (4, 4.0)]);
+    }
+
+    #[test]
+    fn an_animation_cut_short_or_taken_out_leaves_the_rest_of_its_clip_and_says_so() {
+        let run = |e: Value| plan(&[still(4)], &[("e".into(), e)]).unwrap();
+        let p = run(tweening(&[(2, 0.0, None)]));
+        assert!(p.changes.is_empty() && p.not_written.len() == 1 && p.not_written[0].contains("now 2 frame(s)"), "{p:?}");
+        // the animation runs on without this layer: its boxes go
+        let mut e = tweening(&[(2, 0.0, None)]);
+        e["animations"][0]["layers"] = serde_json::json!(["L", "M"]);
+        e["layers"].as_array_mut().unwrap().push(serde_json::json!({ "$id": "M", "type": "IMAGE", "keyframes": ["m"] }));
+        e["keyframes"].as_array_mut().unwrap().push(serde_json::json!({ "$id": "m", "length": 4 }));
+        let p = run(e.clone());
+        assert!(p.changes.len() == 2 && p.not_written.is_empty(), "{p:?}");
+        // the layer taken off an animation that is still there, renamed or not: its boxes go
+        e["animations"][0]["layers"] = serde_json::json!(["M"]);
+        e["layers"].as_array_mut().unwrap().remove(0);
+        assert_eq!(run(e.clone()).changes.len(), 4);
+        // the animation itself
+        e["animations"] = serde_json::json!([]);
+        let p = run(e);
+        assert!(p.changes.is_empty() && p.not_written.len() == 1 && p.not_written[0].contains("taken out"), "{p:?}");
+    }
+
+    #[test]
+    fn an_entity_is_found_by_its_layers_where_its_file_went() {
+        let e = |l: &str| serde_json::json!({ "layers": [{ "$id": l }] });
+        let kept = [("a", "1"), ("a", "2"), ("b", "3"), ("c", "4"), ("d", "5")];
+        // a renamed to b's name and b to a's, c gone, d with its layer taken out of it
+        let moved = entities_moved(kept.into_iter(), &[("a".into(), e("3")), ("b".into(), e("1")), ("d".into(), e("9"))]);
+        assert_eq!(moved, BTreeMap::from([("a".into(), Some("b".into())), ("b".into(), Some("a".into())), ("c".into(), None)]));
     }
 
     #[test]

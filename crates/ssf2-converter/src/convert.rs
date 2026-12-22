@@ -110,6 +110,12 @@ pub struct Missing {
     pub searched_game: bool,
 }
 
+/// whether an error is the disk's (full, or a file it would not write), not the content's
+pub(crate) fn on_disk(e: &anyhow::Error) -> bool {
+    e.chain().any(|c| c.downcast_ref::<std::io::Error>().or(match c.downcast_ref::<image::ImageError>() { Some(image::ImageError::IoError(e)) => Some(e), _ => None })
+        .is_some_and(|e| e.raw_os_error().is_some() || e.kind() == std::io::ErrorKind::WriteZero))
+}
+
 /// Convert one `.ssf` into a Fraymakers character package (or a unified
 /// multi-character project). In-process; see the module docs for the concurrency
 /// contract. The caller initialises logging.
@@ -326,28 +332,20 @@ pub fn run_conversion(opts: ConvertOptions) -> Result<ConversionSummary> {
                     }
                     crate::identity::set_name(&home, &ident.id, &ident.name)
                 })();
-                if let Err(e) = placed {
-                    log::error!("naming {char_name}'s project: {e}");
-                    all_warnings.push(format!("naming {char_name}'s project: {e}"));
-                }
+                placed.with_context(|| format!("naming {char_name}'s project"))?;
             }
-            Err(e) => {
-                log::error!("Failed to process {}: {}", char_name, e);
-                all_warnings.push(format!("failed to process {char_name}: {e}"));
-            }
+            // (a project with a fighter missing or half written is not one to put in another's place)
+            Err(e) => return Err(e.context(format!("converting {char_name}"))),
         }
     }
 
     // Multi-char: write the project-level manifest + .fraytools + log after all
     // characters are processed. (Single-char finalizes inside process_character.)
     if multi_char_mode {
-        if let Err(e) = finalize_multi_char_project(
+        finalize_multi_char_project(
             &project_dir, project_id.as_deref().unwrap_or("project"),
             &accumulated_manifest_chars, &accumulated_logs, &opts.input,
-        ) {
-            log::error!("Failed to finalize multi-char project: {}", e);
-            all_warnings.push(format!("failed to finalize multi-char project: {e}"));
-        }
+        ).context("writing the project's own files")?;
         // (a fighter its package's code turns into another of the project: the other merged into it
         // as its second form, `forms`)
         let lib = project_dir.join("library");
@@ -368,6 +366,7 @@ pub fn run_conversion(opts: ConvertOptions) -> Result<ConversionSummary> {
             let rt = crate::compile::Runtime::locate().map(|d| crate::compile::Runtime::load(&d)).unwrap_or_default();
             match rt.native_files.get("forms") {
                 Some(skel) => if let Err(e) = crate::forms::merge_all(&lib, &pairs, &finals, skel) {
+                    if on_disk(&e) { return Err(e.context("merging forms")); }
                     log::error!("merging forms: {e}");
                     all_warnings.push(format!("merging forms: {e}"));
                 },
@@ -375,6 +374,8 @@ pub fn run_conversion(opts: ConvertOptions) -> Result<ConversionSummary> {
             }
         }
     }
+
+    if multi_char_mode { prune_project(&project_dir.join("library")); }
 
     crate::progress::step(0.96, "Checking the project");
     // Clean up temp costumes file if we created it
@@ -782,6 +783,8 @@ fn fill_team_costumes(all: &mut std::collections::BTreeMap<String, Vec<abc_parse
     let tints = team_tints(all, &teams);
     for costumes in all.values_mut() {
         let Some(first) = costumes.first() else { continue };
+        // (settings laid over the whole art have no list of colours a tint could be worked out on)
+        if !first.adjust.is_empty() { continue }
         // what the fighter wears by default: its default costume, or its art's own colours
         let (colors, worn, pa_colors, pa_worn) = match costumes.iter().find(|c| c.name == "Default") {
             Some(d) => (d.colors.clone(), d.replacements.clone(), d.pa_colors.clone(), d.pa_replacements.clone()),
@@ -792,7 +795,7 @@ fn fill_team_costumes(all: &mut std::collections::BTreeMap<String, Vec<abc_parse
             if costumes.iter().any(|c| c.team && &c.name == team) { continue }
             let replacements = worn.iter().map(|&c| crate::palette_gen::tint(c, hue, sat)).collect();
             let pa_replacements = pa_worn.iter().map(|&c| crate::palette_gen::tint(c, hue, sat)).collect();
-            costumes.insert(end, abc_parser::CostumeData { name: team.clone(), colors: colors.clone(), replacements, team: true, pa_colors: pa_colors.clone(), pa_replacements });
+            costumes.insert(end, abc_parser::CostumeData { name: team.clone(), colors: colors.clone(), replacements, team: true, pa_colors: pa_colors.clone(), pa_replacements, adjust: Default::default() });
             end += 1;
         }
     }
@@ -865,6 +868,7 @@ fn extract_costumes_to_temp(misc_ssf: &Path) -> Result<PathBuf> {
             "team":         c.team,
             "pa_colors":    c.pa_colors,
             "pa_replacements": c.pa_replacements,
+            "adjust":       c.adjust,
         })).collect::<Vec<_>>().into();
         (char_name.clone(), arr)
     }).collect::<serde_json::Map<_, _>>().into();
@@ -928,6 +932,11 @@ fn detect_char_names(swf: &swf_parser::SwfFile, _input_path: &Path) -> Vec<Strin
     }
 
     names
+}
+
+/// each script keeps only the runtime it reaches, once everything it reaches is written
+fn prune_project(library: &Path) {
+    crate::compile::prune::prune_unreached(library, &crate::compile::Runtime::locate().map(|d| crate::compile::Runtime::load(&d)).unwrap_or_default());
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1171,9 +1180,12 @@ fn process_character(
         v.sort(); v.dedup(); v
     };
     crate::progress::step(0.15, &format!("{char_name}: extracting pictures"));
-    let mut img_result = image_extractor::extract_images_from_swf_skipping(
+    let mut img_result = match image_extractor::extract_images_from_swf_skipping(
         parsed_swf, &char_output_dir, char_name, &char_data.ssf2_to_fm_anim, &xform_map, &fighter_part_names,
-    ).unwrap_or_else(|e| {
+    ) {
+        Ok(r) => r,
+        Err(e) if on_disk(&e) => return Err(e.context("writing its pictures")),
+        Err(e) => {
         log::warn!("image_extractor failed: {}", e);
         image_extractor::ImageExtractionResult {
             images: Default::default(),
@@ -1184,7 +1196,8 @@ fn process_character(
             own_clocks: Default::default(),
             char_dir: char_output_dir.clone(),
         }
-    });
+        }
+    };
     log::info!("Extracted {} sprite images, {} anim image maps",
         img_result.images.len(), img_result.anim_images.len());
     // AND THE CLIPS THAT KEEP A CLOCK OF THEIR OWN: placed through a whole animation, they play on
@@ -1248,6 +1261,7 @@ fn process_character(
     crate::progress::step(0.55, &format!("{char_name}: extracting sounds"));
     let mut sounds = match sound_extractor::extract_all_sounds(parsed_swf, &sounds_dir, char_name) {
         Ok(s) => s,
+        Err(e) if on_disk(&e) => return Err(e.context("writing its sounds")),
         Err(e) => { log::warn!("sound_extractor failed: {}", e); vec![] }
     };
     // A SOUND THE CHARACTER ASKS FOR THAT ITS OWN FILE DOES NOT CARRY. The game keeps shared
@@ -1280,10 +1294,17 @@ fn process_character(
     // onto a beginning it writes, `"points" + n`. and the hat of a power it takes, which the game
     // asks for by name itself and the `copy_power` rule wears. a package that declares no fighter
     // holds its clips for other packages to ask for, so every one of them is on offer)
-    let asked = fs::read(input_path).ok()
-        .and_then(|b| crate::model::SourceModel::read(&b).ok())
-        .filter(|m| !m.fighters().is_empty())
-        .map(|m| m.names_written());
+    let source = fs::read(input_path).ok().and_then(|b| crate::model::SourceModel::read(&b).ok()).filter(|m| !m.fighters().is_empty());
+    // (a projectile its class says more of than the fighter's own table)
+    for (name, decl) in source.iter().flat_map(|m| m.fighters()).flat_map(|f| f.projectiles.entries().to_vec()) {
+        if let Some(d) = char_data.projectile_data.get_mut(&name) { crate::haxe_gen::add_declared(d, &decl); }
+    }
+    let asked = source.as_ref().map(|m| m.names_written());
+    let takes_powers = source.filter(|_| !crate::kept::on()).is_some_and(|mut m| {
+        let rt = crate::compile::Runtime::locate().map(|d| crate::compile::Runtime::load(&d)).unwrap_or_default();
+        crate::model::rename::rename(&mut m, &rt.names);
+        crate::compile::native::takes_power(&m, &rt)
+    });
     let (mut projectiles, mut effects, head_sprite) = image_extractor::discover_projectiles_and_head_from_swf(
         parsed_swf, char_name, char_data.thumbnail.as_deref(),
         // (a project kept in SSF2's format mirrors its package: every clip it links is one to edit)
@@ -1417,6 +1438,11 @@ fn process_character(
             }
             projectiles.extend(extra);
         }
+        // (one of another fighter's that a fighter taking powers fires is the power's: made as it runs,
+        // out of the files of the one it copied, and not carried)
+        let powers = if takes_powers { image_extractor::fighters_own(&mut projectiles) } else { Vec::new() };
+        if !powers.is_empty() { log::info!("{} projectile(s) {char_name} fires come with the powers it takes: {}", powers.len(), powers.join(", ")); }
+        crate::emit::set_power_shots(powers);
     }
 
     // (the code of what is borrowed from another package, for the sounds it plays: below)
@@ -1771,6 +1797,7 @@ fn process_character(
     let mut validation = validation;
     match crate::emit::fighter(&char_output_dir, char_name, &char_pascal, &char_data, &sprite_boxes, input_path) {
         Ok(()) => log::info!("{char_name}: its script written, what it leaves out in port_report.json"),
+        Err(e) if on_disk(&e) => return Err(e.context("writing its script")),
         Err(e) => {
             log::error!("{char_name}: no fighter script: {e}");
             validation.push(format!("no fighter script: {e}"));
@@ -1788,8 +1815,8 @@ fn process_character(
     // Ask what the engine would ask: does every content id these scripts name actually exist?
     // Asked LAST, with everything written: asked any earlier it reads a half-built package next
     // to whatever the run before left behind, and answers about neither.
-    // (each script keeps only the runtime it reaches, read once everything it reaches is written)
-    crate::compile::prune::prune_unreached(&char_output_dir.join("library"), &crate::compile::Runtime::locate().map(|d| crate::compile::Runtime::load(&d)).unwrap_or_default());
+    // (with several fighters, once they are all written and their forms merged)
+    if multi_char_slot.is_none() { prune_project(&char_output_dir.join("library")); }
     crate::content_audit::audit_and_log(&char_output_dir.join("library"), char_name);
 
     if multi_char_slot.is_none() {
@@ -2023,14 +2050,14 @@ mod team_costume_tests {
     use crate::abc_parser::CostumeData;
 
     fn c(name: &str, team: bool, to: u32) -> CostumeData {
-        CostumeData { name: name.into(), colors: vec![1, 2, 3, 4], replacements: vec![to; 4], team, pa_colors: vec![], pa_replacements: vec![] }
+        CostumeData { name: name.into(), colors: vec![1, 2, 3, 4], replacements: vec![to; 4], team, pa_colors: vec![], pa_replacements: vec![], adjust: Default::default() }
     }
 
     #[test]
     fn a_fighter_missing_a_team_costume_wears_its_default_tinted_that_teams_colour() {
         // every team costume shares a skin tone; red and green differ in the cloth
         let (skin, red, green, grey): (u32, u32, u32, u32) = (0xFFE0A070, 0xFFE02020, 0xFF20C030, 0xFF808080);
-        let team = |name: &str, cloth: u32| CostumeData { name: name.into(), colors: vec![1, 2], replacements: vec![skin, cloth], team: true, pa_colors: vec![], pa_replacements: vec![] };
+        let team = |name: &str, cloth: u32| CostumeData { name: name.into(), colors: vec![1, 2], replacements: vec![skin, cloth], team: true, pa_colors: vec![], pa_replacements: vec![], adjust: Default::default() };
         let mut all = std::collections::BTreeMap::new();
         all.insert("full".to_string(), vec![team("Red", red), team("Green", green), c("Default", false, 9), c("Alt 1", false, 12)]);
         all.insert("short".to_string(), vec![team("Green", green), c("Default", false, grey), c("Alt 1", false, 22)]);

@@ -413,14 +413,19 @@
     Object.keys(fields).forEach(field=>{
       const key=move.entity+"|"+list+"|"+id+"|"+field, was=ED.ops[key]?ED.ops[key].was:hit[0][field], value=fields[field];
       hit.forEach(o=>{ o[field]=value; });
-      if(value===was) delete ED.ops[key]; else ED.ops[key]={ entity:move.entity, list:list, id:id, field:field, value:value, was:was, move:now.name };
+      if(value===was) delete ED.ops[key]; else ED.ops[key]={ entity:move.entity, list:list, id:id, field:field, value:value, was:was, move:now.name, clash:(ED.ops[key]||{}).clash };
     });
     edRebuild(move); if(quiet){ trailStage(); return; }
     TRAIL.sims={}; trailDraw();
   }
   // unsaved changes go back onto what was just read (a reload, or an animation opened for the first time)
-  function edReapply(data){
-    Object.keys(ED.ops).forEach(k=>{ const o=ED.ops[k], move=data.moves[o.move]; if(!move) return; const hit=edFind(move, o.list, o.id); if(!hit.length) return; hit.forEach(x=>{ x[o.field]=o.value; }); move.stale=true; });
+  // (`saved`: the ones a save just wrote. a field that is neither what it was nor what it is changed to was changed by
+  // something else, and the save asks before going over it. an animation in `shapes` is saved whole, and asked about as one)
+  function edReapply(data, saved, shapes){
+    const whole=Object.keys(shapes||{}).map(k=>shapes[k].move), json=v=>JSON.stringify(v===undefined?null:v);
+    Object.keys(ED.ops).forEach(k=>{ const o=ED.ops[k], move=data.moves[o.move]; if(!move) return; const hit=edFind(move, o.list, o.id); if(!hit.length) return;
+      const at=hit[0][o.field]; if(!(saved&&saved[k])&&json(at)!==json(o.was)&&json(at)!==json(o.value)){ if(whole.indexOf(o.move)<0) o.clash=true; o.was=at; }
+      hit.forEach(x=>{ x[o.field]=o.value; }); move.stale=true; });
     Object.keys(data.moves).forEach(n=>{ if(data.moves[n].stale){ delete data.moves[n].stale; edRebuild(data.moves[n]); } });
   }
   function edSelect(sel){ ED.sel=sel; if(ED.laysFor!==(sel&&sel.id)) ED.lays=null; ED.laysFor=null; { const now=trailNow(), l=sel&&sel.kind==="layer"&&now&&now.move&&edLayerOf(now, sel.id); if(l&&l.type==="IMAGE") ED.picLayer=l.id; } if(sel&&sel.kind==="trail"&&sel.entry!==TRAIL.entry){ trailPick(sel.entry); return; } trailVars(); trailLanes(); trailStage(); }
@@ -1127,7 +1132,7 @@
     if(key.indexOf("frame:")===0){ const f=frameDoc(key); return f?(f.kf.code||""):""; }
     return key.indexOf("entry:")===0?((d.entries[+key.slice(6)]||{}).text||""):(((d.run||{}).objects||{})[key.slice(4)]||""); }
   function trailCodeFill(){
-    const d=TRAIL.data, pick=$("trail-code-pick"); if(!d||!pick) return;
+    const d=TRAIL.data, pick=$("trail-code-pick"); if(!d||!pick) return; trailCodeFlush();
     const ids=Object.keys((d.run||{}).objects||{}), docs=Object.keys(TRAIL.docs).filter(p=>!ids.some(id=>d.run.paths[id]===p));
     // (the picks: the animation's frame script at the frame on, and its entity's AnimationStats and HitboxStats where it has them;
     // a script opened from the library, or a trail's entry, is one more)
@@ -1144,8 +1149,8 @@
     if(TRAIL.code==="entry") add("entry", "Entry "+(TRAIL.entry+1)); else if(TRAIL.code.indexOf("obj:")===0) add(TRAIL.code, ((d.run.paths||{})[TRAIL.code.slice(4)]||TRAIL.code.slice(4)).split("/").pop()); else if(TRAIL.code.indexOf("file:")===0) add(TRAIL.code, TRAIL.code.slice(5).split("/").pop());
     pick.value=TRAIL.code;
     // (an entry is one long line; a file that is not a script is there to read)
-    const key=trailCodeKeyOf(); $("trail-code-text").wrap=TRAIL.code==="entry"?"soft":"off"; const still=none||!TRAIL.code||TRAIL.code.indexOf("file:")===0&&!/\.(hx|as|json|fraytools)$/i.test(TRAIL.code); $("trail-code-text").readOnly=still; hxKeysMake(); { const k=$("hx-keys"); if(k) k.style.display=still?"none":""; } $("trail-code-run").style.display=still?"none":"";      // (a file that is not a script is there to read: nothing to run)
-    $("trail-code-text").value=TRAIL.edits[key]!==undefined?TRAIL.edits[key]:trailCodeOnDisk(key); trailCodeNote(); hxOpen();
+    const key=trailCodeKeyOf(); $("trail-code-text").wrap=TRAIL.code==="entry"?"soft":"off"; const still=none||!TRAIL.code||TRAIL.code.indexOf("file:")===0&&(!/\.(hx|as|json|fraytools)$/i.test(TRAIL.code)||TRAIL.docs[TRAIL.code.slice(5)]===undefined&&TRAIL.edits[key]===undefined); $("trail-code-text").readOnly=still; hxKeysMake(); { const k=$("hx-keys"); if(k) k.style.display=still?"none":""; } $("trail-code-run").style.display=still?"none":"";      // (a file that is not a script is there to read: nothing to run)
+    $("trail-code-text").value=TRAIL.edits[key]!==undefined?TRAIL.edits[key]:trailCodeOnDisk(key); TRAIL.boxKey=key; TRAIL.boxWas=$("trail-code-text").value; trailCodeNote(); hxOpen();
     codeStatsAt(now, stats);
   }
   // the frame script of the animation on, at the frame on: the keyframe of its first frame script layer holding that frame
@@ -1166,13 +1171,22 @@
     const i=m.index+m[1].length, line=ta.value.slice(0, i).split("\n").length-1; ta.setSelectionRange(i, i);
     ta.scrollTop=Math.max(0, line*(HX.LH||17)-ta.clientHeight/3); hxPaint();
   }
-  function trailCodeDirty(){
-    if(!TRAIL.data) return false;
-    const el=$("trail-code-text"); if(!el||el.readOnly) return false;
-    const key=trailCodeKeyOf(); if(!key) return false;
-    return el.value!==(TRAIL.edits[key]!==undefined?TRAIL.edits[key]:trailCodeOnDisk(key));
+  // what is typed in the box and not run yet, and the script the box was showing (in the main window, the Script window's typing too)
+  function codeTyped(){ const el=$("trail-code-text"); if(TRAIL.data&&TRAIL.boxKey&&!el.readOnly&&el.value!==TRAIL.boxWas) return { key:TRAIL.boxKey, text:el.value }; return !PEER.pane&&PEER.typed||null; }
+  // that, made the unsaved edit it is: before the box shows anything else, as it is left, and as the project is saved
+  function trailCodeFlush(){
+    const t=codeTyped(); if(!t) return; if(t===PEER.typed) PEER.typed=null; else TRAIL.boxWas=t.text;
+    codeKeep(t.key, t.text); if(TRAIL.boxKey===trailCodeKeyOf()) trailCodeNote(); if(window.__peerQuiet) setTimeout(peerSoon, 0);
   }
-  function trailCodeFlush(){ if(trailCodeDirty()) trailCodeRun(); }
+  $("trail-code-text").addEventListener("change", trailCodeFlush);
+  function trailCodeDrop(){ TRAIL.boxWas=$("trail-code-text").value; trailCodeFill(); }      // (the typing is given up: the box shows what the script holds)
+  // a script's text is now this: an unsaved edit (of its keyframe, for a frame script)
+  function codeKeep(key, text){
+    const frame=frameDoc(key); if(frame){ const over=TRAIL.over; TRAIL.over=null; edSet("keyframes", frame.kf.id, { code:text }, true, frame); TRAIL.over=over; trailSaveShow(); return; }
+    if(key.indexOf("frame:")===0) return;
+    const added=key.indexOf("entry:")===0&&(TRAIL.data.entries[+key.slice(6)]||{}).added; if(added&&!text.trim()) return;
+    if(text===trailCodeOnDisk(key)&&!added) delete TRAIL.edits[key]; else TRAIL.edits[key]=text; trailSaveShow();
+  }
   function trailCodeNote(){
     const d=TRAIL.data; if(!d) return; const key=trailCodeKeyOf(), text=$("trail-code-text").value, disk=trailCodeOnDisk(key);
     const frame=frameDoc(key), held=frame?!!ED.ops[frame.move.entity+"|keyframes|"+frame.kf.id+"|code"]:TRAIL.edits[key]!==undefined;
@@ -1181,14 +1195,13 @@
   function trailCodePick(v){ trailCodeFlush(); TRAIL.code=v; trailCodeFill(); }
   function trailCodeRun(){
     if($("trail-code-text").readOnly) return; const key=trailCodeKeyOf(), text=$("trail-code-text").value;
-    const frame=frameDoc(key); if(frame){ edSet("keyframes", frame.kf.id, { code:text }, false, frame); trailCodeNote(); return; }
     const added=key.indexOf("entry:")===0&&(TRAIL.data.entries[+key.slice(6)]||{}).added;
     if(added&&!text.trim()){ trailStatus("a new trail's entry cannot be empty: remove the trail instead"); return; }
-    if(text===trailCodeOnDisk(key)&&!added) delete TRAIL.edits[key]; else TRAIL.edits[key]=text;
+    TRAIL.boxWas=text; codeKeep(key, text);
     TRAIL.sims={}; TRAIL.js={}; trailCodeNote(); trailDraw();
   }
-  function trailCodeRevert(){ const frame=frameDoc(trailCodeKeyOf()); if(frame){ const op=ED.ops[frame.move.entity+"|keyframes|"+frame.kf.id+"|code"]; if(op) edSet("keyframes", frame.kf.id, { code:op.was }, false, frame); trailCodeFill(); return; }
-    delete TRAIL.edits[trailCodeKeyOf()]; TRAIL.sims={}; TRAIL.js={}; trailCodeFill(); trailDraw(); }
+  function trailCodeRevert(){ TRAIL.boxWas=$("trail-code-text").value; const frame=frameDoc(trailCodeKeyOf()); if(frame){ const op=ED.ops[frame.move.entity+"|keyframes|"+frame.kf.id+"|code"]; if(op) edSet("keyframes", frame.kf.id, { code:op.was }, false, frame); trailCodeFill(); return; }
+    delete TRAIL.edits[trailCodeKeyOf()]; docsFresh(); TRAIL.sims={}; TRAIL.js={}; trailCodeFill(); trailDraw(); }
   function trailCodeSave(){ trailCodeRun(); trailSaveAll(false); }
   function trailCodeKey(e){
     if(hxKey(e)) return;

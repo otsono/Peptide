@@ -12,7 +12,7 @@ pub struct EventTable {
     pub state: BTreeMap<String, String>,
     /// the engine's events a listener added without `persistent` is told of: one the engine raises
     /// while the animation it was added in still plays
-    pub heard_in_animation: Vec<String>,
+    pub heard_in_change: Vec<String>,
     /// a field of the record the source hands a listener -> (the engine's code, with `{arg}` the
     /// event, and what the value is)
     pub record: BTreeMap<String, (String, String)>,
@@ -41,14 +41,14 @@ pub fn table() -> &'static EventTable {
         let read = |v: &serde_json::Value| -> BTreeMap<String, String> {
             v.as_object().map(|o| o.iter().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string()))).collect()).unwrap_or_default()
         };
-        let heard = json["heard_in_animation"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect()).unwrap_or_default();
+        let heard = json["heard_in_change"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect()).unwrap_or_default();
         let strings = |v: &serde_json::Value| -> Vec<String> {
             v.as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect()).unwrap_or_default()
         };
         let record = json["record"].as_object().map(|o| o.iter().filter_map(|(k, v)| {
             Some((k.clone(), (v["code"].as_str()?.to_string(), v["is"].as_str().unwrap_or("any").to_string())))
         }).collect()).unwrap_or_default();
-        EventTable { engine: read(&json["engine"]), state: read(&json["state"]), heard_in_animation: heard,
+        EventTable { engine: read(&json["engine"]), state: read(&json["state"]), heard_in_change: heard,
             record, unrecorded: strings(&json["unrecorded"]), item: read(&json["item"]), interrupt: read(&json["interrupt"]), game: strings(&json["game"]), matched: read(&json["match"]), game_raised: strings(&json["game_raised"]), never_raised: strings(&json["never_raised"]) }
     })
 }

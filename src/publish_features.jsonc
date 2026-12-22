@@ -22,7 +22,10 @@
     "masks": false,
     // the trail kit put into the library: its scripts, pictures and manifest entries, and the fighter's
     // script given its list
-    "trailKit": true
+    "trailKit": true,
+    // a costume stated as colour settings (hue, saturation...) laid over the whole art. a palette
+    // here is a list of colours and what each becomes, so a conversion works that out
+    "costumeSettings": false
   },
   "ssf2": {
     "nestedClips": true,
@@ -31,6 +34,7 @@
     "collisionBody": false,
     "masks": true,
     // a package's trail is compiled in as it is published, from a list the editor does not write there
-    "trailKit": false
+    "trailKit": false,
+    "costumeSettings": true
   }
 }

@@ -161,6 +161,11 @@ fn a_new_entity_gets_the_content_and_scripts_of_the_one_it_is_like() {
     // one like art that belongs to no content is only the entity
     let plain = library_op(&project, &json!({ "op": "entity", "path": "library/entities/Glow.entity", "like": "Art" })).unwrap();
     assert!(!plain.contains("script") && !dir.join("library/scripts/Glow").exists());
+    // and one made in a project kept in SSF2's code brings no content or scripts, which its package has no place for
+    std::fs::write(&project, json!({ "pluginMetadata": { crate::native_project::NOTES: { "native": "ssf2" } } }).to_string()).unwrap();
+    let ssf2 = library_op(&project, &json!({ "op": "entity", "path": "library/entities/Spark.entity", "like": "Shot" })).unwrap();
+    assert!(!ssf2.contains("script") && !dir.join("library/scripts/Spark").exists(), "{ssf2}");
+    std::fs::write(&project, "{}").unwrap();
     // and an animation renamed takes its stats with it
     library_op(&project, &json!({ "op": "animation", "entity": "Shot", "do": "rename", "name": "fly", "to": "soar" })).unwrap();
     assert_eq!(std::fs::read_to_string(dir.join("library/scripts/Shot/HitboxStats.hx")).unwrap(), "{ soar: { hitbox0: { damage: 4 } } }");
@@ -265,7 +270,12 @@ fn a_script_written_as_actionscript_is_a_script_of_the_project_like_any_other() 
     std::fs::write(&project, "{}").unwrap();
     // (whichever game the project is kept for: a script is told by its file, not by the project)
     for native in [true, false] {
-        if !native { std::fs::remove_file(dir.join("peptide.json")).unwrap(); }
+        // (opening the project took its notes into the project file)
+        if !native {
+            assert!(!dir.join("peptide.json").exists());
+            assert_eq!(serde_json::from_str::<Value>(&std::fs::read_to_string(&project).unwrap()).unwrap()["pluginMetadata"][crate::native_project::NOTES]["native"], "ssf2");
+            std::fs::write(&project, "{}").unwrap();
+        }
         let data: Value = serde_json::from_str(&view(&project, false, &["idle".to_string()]).unwrap()).unwrap();
         assert_eq!(data["native"], if native { "ssf2" } else { "fraymakers" });
         assert_eq!(data["hitboxStats"]["hero"], "library/scripts/Hero/HitboxStats.as");
@@ -288,7 +298,7 @@ fn the_librarys_files_are_made_renamed_brought_in_and_trashed() {
     std::fs::create_dir_all(dir.join("library/scripts/Hero")).unwrap();
     std::fs::create_dir_all(dir.join("library/sprites")).unwrap();
     std::fs::write(dir.join("library/scripts/Hero/Script.hx"), "var a = 1;").unwrap();
-    std::fs::write(dir.join("library/scripts/Hero/Script.hx.meta"), r#"{"export":true,"guid":"g-script","id":"heroScript","language":"hscript","pluginMetadata":{"p":{"objectType":"CHARACTER","version":"0.3.0"}},"plugins":["p"],"tags":[],"version":1}"#).unwrap();
+    std::fs::write(dir.join("library/scripts/Hero/Script.hx.meta"), r#"{"export":true,"guid":"g-script","id":"heroScript","language":"hscript","pluginMetadata":{"com.peptide.Peptide":{"class":"HeroExt"},"p":{"objectType":"CHARACTER","version":"0.3.0"}},"plugins":["p"],"tags":[],"version":1}"#).unwrap();
     std::fs::write(dir.join("library/manifest.json"), r#"{"content":[{"id":"hero","scriptId":"heroScript"}]}"#).unwrap();
     let project = dir.join("hero.fraytools");
     std::fs::write(&project, "{}").unwrap();
@@ -297,6 +307,7 @@ fn the_librarys_files_are_made_renamed_brought_in_and_trashed() {
     let meta: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("library/scripts/Hero/Helper.hx.meta")).unwrap()).unwrap();
     assert_eq!((meta["id"].as_str(), meta["language"].as_str()), (Some("Helper"), Some("hscript")));
     assert!(meta["guid"].as_str().unwrap() != "g-script" && meta["guid"].as_str().unwrap().len() == 36);
+    assert!(meta["pluginMetadata"].get(crate::native_project::NOTES).is_none(), "which class a script holds is that script's alone: {meta}");
     assert!(meta["pluginMetadata"]["p"].get("objectType").is_none() && meta["pluginMetadata"]["p"]["version"] == "0.3.0");
     // (one named as ActionScript is a script too, and its bookkeeping says the language)
     library_op(&project, &json!({ "op": "new", "path": "library/scripts/Hero/Own.as" })).unwrap();
@@ -599,6 +610,109 @@ fn a_project_reads_end_to_end() {
     assert_eq!(missing["notes"].as_array().unwrap().len(), 3, "an unknown mode, a move no entity has and no frontBox are all said");
 }
 
+#[test]
+fn a_save_asks_before_it_goes_over_a_file_that_is_not_as_it_was_read() {
+    let (root, project) = scratch_project("read-as");
+    let script = root.join("library/scripts/Script.hx");
+    std::fs::create_dir_all(script.parent().unwrap()).unwrap();
+    std::fs::write(&script, "old").unwrap();
+    std::fs::write(root.join("library/a.entity"), tiny_entity("a", "idle")).unwrap();
+    let stamps = || serde_json::from_str::<Value>(&view_json(&project).unwrap()).unwrap()["stamps"].clone();
+    let (rel, read) = ("library/scripts/Script.hx", stamps());
+    let file: Value = serde_json::from_str(&file_json(&project, rel).unwrap()).unwrap();
+    assert_eq!(file["stamp"], read[rel], "a file asked for has the stamp the project came with");
+    // changed since, and given the date it had before: its content is what counts
+    let date = std::fs::metadata(&script).unwrap().modified().unwrap();
+    std::fs::write(&script, "theirs").unwrap();
+    std::fs::File::options().write(true).open(&script).unwrap().set_modified(date).unwrap();
+    let edit = |read: &Value, force: bool| json!({ "batch": [{ "file": rel, "text": "mine" }], "read": { rel: read[rel] }, "force": force });
+    assert_eq!(save(&project, &edit(&read, false)).unwrap_err(), format!("{CHANGED_ON_DISK}{rel}"));
+    assert_eq!(std::fs::read_to_string(&script).unwrap(), "theirs");
+    // read again, or told to write over it, it is written; and written by Peptide it is as the next read has it
+    save(&project, &edit(&stamps(), false)).unwrap();
+    save(&project, &edit(&read, true)).unwrap();
+    save(&project, &edit(&stamps(), false)).unwrap();
+    // an entity has a stamp like any other file
+    let ent = "library/a.entity";
+    let change = json!({ "entity": "a", "top": { "paletteMap": { "paletteCollection": "c", "paletteMap": "m" } }, "read": { ent: read[ent] } });
+    save(&project, &change).unwrap();
+    assert_eq!(save(&project, &change).unwrap_err(), format!("{CHANGED_ON_DISK}{ent}"));
+    // Peptide's notes are in the project file, and the two are told apart: saving one leaves the other as it was read
+    let read = stamps();
+    save(&project, &json!({ "file": "peptide.json", "text": "{\"test\":{\"stage\":\"s\"}}", "read": { "peptide.json": read["peptide.json"] } })).unwrap();
+    let now = stamps();
+    assert_eq!(now["p.fraytools"], read["p.fraytools"]);
+    assert_ne!(now["peptide.json"], read["peptide.json"]);
+    std::fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn notes_are_not_saved_over_a_project_file_that_does_not_read() {
+    let (root, project) = scratch_project("notes-unread");
+    let notes = json!({ "file": "peptide.json", "text": "{\"test\":{\"stage\":\"s\"}}" });
+    for broken in ["{ \"version\": 16, <<<<<<< }", "[]"] {
+        std::fs::write(&project, broken).unwrap();
+        assert!(save(&project, &notes).unwrap_err().contains("p.fraytools"));
+        assert_eq!(std::fs::read_to_string(&project).unwrap(), broken);
+    }
+    // the same save putting the project file right takes both, whichever is named first
+    save(&project, &json!({ "batch": [notes, { "file": "p.fraytools", "text": "{\"version\":16}" }] })).unwrap();
+    let now: Value = serde_json::from_str(&std::fs::read_to_string(&project).unwrap()).unwrap();
+    assert_eq!((&now["version"], &now["pluginMetadata"][crate::native_project::NOTES]["test"]["stage"]), (&json!(16), &json!("s")));
+    std::fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn scripts_in_either_language_and_data_files_are_saved_with_the_rest() {
+    let (root, project) = scratch_project("as-save");
+    std::fs::create_dir_all(root.join("library/scripts/Hero")).unwrap();
+    for f in ["scripts/Hero/Script.as", "scripts/Hero/HitboxStats.as", "extra.json"] { std::fs::write(root.join("library").join(f), "{}").unwrap(); }
+    std::fs::write(root.join("library/a.entity"), tiny_entity("a", "idle")).unwrap();
+    save(&project, &json!({ "batch": [{ "file": "library/scripts/Hero/Script.as", "text": "one" }, { "file": "library/scripts/Hero/HitboxStats.as", "text": "two" },
+        { "file": "library/extra.json", "text": "{\"a\":1}" }, { "entity": "a", "top": { "paletteMap": {} } }] })).unwrap();
+    assert_eq!(std::fs::read_to_string(root.join("library/scripts/Hero/Script.as")).unwrap(), "one");
+    assert_eq!(std::fs::read_to_string(root.join("library/scripts/Hero/HitboxStats.as")).unwrap(), "two");
+    for (file, text) in [("library/extra.json", "not json"), ("library/a.entity", "x"), ("library/scripts/None.as", "x"), ("library/../p.as", "x")] {
+        assert!(save(&project, &json!({ "file": file, "text": text })).is_err(), "{file}");
+    }
+    std::fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn a_trail_changed_before_its_script_was_edited_is_in_the_script_that_is_saved() {
+    let (root, project) = scratch_project("trail-then-script");
+    let script = root.join("library/Script.hx");
+    std::fs::write(&script, "exports.trails = [\n\t{ move: \"a\", length: 1 }\n];\n").unwrap();
+    save(&project, &json!({ "batch": [{ "old": "{ move: \"a\", length: 1 }", "new": "{ move: \"a\", length: 2 }" }, { "add": "{ move: \"b\" }" },
+        { "file": "library/Script.hx", "text": "// mine\nexports.trails = [\n\t{ move: \"a\", length: 1 }\n];\n" }] })).unwrap();
+    assert_eq!(std::fs::read_to_string(&script).unwrap(), "// mine\nexports.trails = [\n\t{ move: \"a\", length: 2 },\n\t{ move: \"b\" }\n];\n");
+    std::fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn a_library_change_that_cannot_be_noted_is_not_made() {
+    let (root, _) = scratch_project("no-note");
+    let (a, trash) = (root.join("library/a.hx"), root.join(staged::TRASH));
+    std::fs::write(&a, "old").unwrap();
+    // (a file moved to where the note goes leaves the note no place)
+    let mut plan = staged::Plan::default();
+    plan.write(&a, "new");
+    plan.trash(root.join("journal.json/x"));
+    std::fs::create_dir_all(root.join("journal.json")).unwrap();
+    std::fs::write(root.join("journal.json/x"), "x").unwrap();
+    assert!(plan.commit(&root, "Change").is_err());
+    assert_eq!(std::fs::read_to_string(&a).unwrap(), "old");
+    assert!(root.join("journal.json/x").is_file());
+    assert_eq!(staged::trash_list(&root), json!([]));
+    // a change cut off before it was noted is not listed as a deletion, and its copies are not put back as one
+    std::fs::create_dir_all(trash.join("5.000/before/library")).unwrap();
+    std::fs::write(trash.join("5.000/before/library/a.hx"), "older").unwrap();
+    assert_eq!(staged::trash_list(&root), json!([]));
+    assert!(staged::undo(&root, "5.000").is_err());
+    assert!(trash.join("5.000/before/library/a.hx").is_file() && !root.join("before").exists());
+    std::fs::remove_dir_all(&root).ok();
+}
+
 fn scratch_project(name: &str) -> (PathBuf, PathBuf) {
     let dir = std::env::temp_dir().join(format!("peptide-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -707,3 +821,23 @@ fn an_animation_change_keeps_the_rest_of_the_entity_text() {
     assert!(out2.contains("\"odd\": 1.50"));
 }
 
+/// the format table reads, every place is under a place it lists, and a text found elsewhere in
+/// the file is found at a place the table has
+#[test]
+fn the_format_table_names_places_it_has() {
+    let table: serde_json::Value = serde_json::from_str(&ssf2_converter::mappings::strip_jsonc(include_str!("../fraytools_format.jsonc"))).unwrap();
+    let kinds = table.as_object().unwrap();
+    assert!(["entity", "manifest", "meta", "fraytools", "palettes"].iter().all(|k| kinds.contains_key(*k)));
+    for (kind, places) in kinds {
+        let places = places.as_object().unwrap();
+        for (place, takes) in places {
+            if let Some((above, _)) = place.rsplit_once('/') { assert!(places.contains_key(above), "{kind}: {place} is under a place not listed"); }
+            match takes {
+                serde_json::Value::Array(texts) => assert!(texts.iter().all(|t| t.is_string()), "{kind}: {place}"),
+                serde_json::Value::String(t) if t.starts_with('=') => assert!(places.contains_key(&t[1..]), "{kind}: {place} finds its texts at {t}"),
+                serde_json::Value::String(t) => assert!(t == "@id" || t.split('|').all(|x| ["object", "array", "string", "number", "boolean", "null"].contains(&x)), "{kind}: {place} takes {t}"),
+                _ => panic!("{kind}: {place}"),
+            }
+        }
+    }
+}
