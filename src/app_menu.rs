@@ -4,8 +4,8 @@
 //! with a tick on each one showing, the same list the editor's own View button gives. choosing
 //! one tells the page, and the page says back what is showing now.
 //!
-//! other systems give the app no menu bar of its own: there the editor's own bar carries File,
-//! Edit and View (the page's `appMenu`), with the same choices and keys.
+//! Windows and Linux have `menu_bar.rs`, the system's bar filled from the page's own menus; where
+//! that bar cannot be made the editor's own bar carries File and Edit (the page's `appMenu`).
 #![cfg(target_os = "macos")]
 
 use objc2::rc::Retained;
@@ -161,7 +161,7 @@ pub fn set_panels(json: &str) {
         menu.removeAllItems();
         ids.clear();
         if rows.is_empty() {
-            let none = item(mtm, "Open the Animation Editor for its panels", None, "");
+            let none = item(mtm, "No Panels", None, "");
             none.setEnabled(false);
             menu.addItem(&none);
             return;

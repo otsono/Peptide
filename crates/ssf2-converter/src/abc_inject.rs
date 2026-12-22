@@ -1157,8 +1157,8 @@ pub fn inject_socket_link(blocks: &mut Blocks, doc_class_local: &str, host: &str
     c.op_u30(OP_GETLOCAL, l_ps); c.op_u30(OP_GETLOCAL, l_a1); c.op_u30(OP_SETPROPERTY, mn_character);
     // ps.human = true
     c.op_u30(OP_GETLOCAL, l_ps); c.op(OP_PUSHTRUE); c.op_u30(OP_SETPROPERTY, mn_human);
-    // ps.costume = 0
-    c.op_u30(OP_GETLOCAL, l_ps); c.op(OP_PUSHBYTE); c.op(0); c.op_u30(OP_SETPROPERTY, mn_costume);
+    // ps.costume = -1 (its default; 0 is its first other costume)
+    c.op_u30(OP_GETLOCAL, l_ps); c.op(OP_PUSHBYTE); c.op(0xFF); c.op_u30(OP_SETPROPERTY, mn_costume);
     // GameController.currentGame = g  (so GO can startMatch(currentGame))
     c.op_u30(OP_GETLEX, mn_gc); c.op_u30(OP_GETLOCAL, l_g); c.op_u30(OP_SETPROPERTY, mn_currentgame);
     // flush the title-screen's polluted load queue first (it holds stuck items
@@ -1253,7 +1253,7 @@ pub fn inject_socket_link(blocks: &mut Blocks, doc_class_local: &str, host: &str
     c.op_u30(OP_GETLOCAL, l_ps); c.op_u30(OP_GETLOCAL, l_a1); c.op_u30(OP_SETPROPERTY, mn_character);
     c.op_u30(OP_GETLOCAL, l_ps); c.op(OP_PUSHTRUE); c.op_u30(OP_SETPROPERTY, mn_human);
     c.op_u30(OP_GETLOCAL, l_ps); c.op(OP_PUSHTRUE); c.op_u30(OP_SETPROPERTY, mn_exist);
-    c.op_u30(OP_GETLOCAL, l_ps); c.op(OP_PUSHBYTE); c.op(0); c.op_u30(OP_SETPROPERTY, mn_costume);
+    c.op_u30(OP_GETLOCAL, l_ps); c.op(OP_PUSHBYTE); c.op(0xFF); c.op_u30(OP_SETPROPERTY, mn_costume);
     c.op_u30(OP_GETLOCAL, l_ps); c.op(OP_PUSHBYTE); c.op(0); c.op_u30(OP_SETPROPERTY, mn_expansion);
     c.op_u30(OP_GETLOCAL, l_ps); c.op(OP_PUSHBYTE); c.op(0xFF); c.op_u30(OP_SETPROPERTY, mn_team); // team = -1 (FFA)
     c.op_u30(OP_GETLOCAL, l_ps); c.op(OP_PUSHBYTE); c.op(0); c.op_u30(OP_SETPROPERTY, mn_x_start);
@@ -4212,7 +4212,7 @@ pub fn inject_load_test(blocks: &mut Blocks, doc_class_local: &str, marker: &str
     k.op_u30(OP_GETLOCAL, l_g); k.op_u30(OP_GETPROPERTY, mn_playersettings); k.op(OP_PUSHBYTE); k.op(0); k.op_u30(OP_GETPROPERTY, mnl); k.op_u30(OP_SETLOCAL, l_ps);
     k.op_u30(OP_GETLOCAL, l_ps); k.op_u30(OP_PUSHSTRING, s_char); k.op_u30(OP_SETPROPERTY, mn_character);
     k.op_u30(OP_GETLOCAL, l_ps); k.op(OP_PUSHTRUE); k.op_u30(OP_SETPROPERTY, mn_human);
-    k.op_u30(OP_GETLOCAL, l_ps); k.op(OP_PUSHBYTE); k.op(0); k.op_u30(OP_SETPROPERTY, mn_costume);
+    k.op_u30(OP_GETLOCAL, l_ps); k.op(OP_PUSHBYTE); k.op(0xFF); k.op_u30(OP_SETPROPERTY, mn_costume);
     k.op_u30(OP_GETLEX, mn_gc); k.op_u30(OP_GETLOCAL, l_g); k.op_u30(OP_SETPROPERTY, mn_currentgame);
     k.op_u30(OP_GETLEX, mn_rm); k.op_u30_u30(OP_CALLPROPVOID, mn_flushqueue, 0);
     k.op_u30(OP_GETLEX, mn_rm); k.op_u30(OP_PUSHSTRING, s_stage); k.op_u30(OP_NEWARRAY, 1); k.op_u30_u30(OP_CALLPROPVOID, mn_queueres, 1);
@@ -4319,7 +4319,7 @@ pub fn inject_autospawn(blocks: &mut Blocks, doc_class_local: &str, char_id: &st
     k.op_u30(OP_GETLOCAL, l_g); k.op_u30(OP_GETPROPERTY, mn_playersettings); k.op(OP_PUSHBYTE); k.op(0); k.op_u30(OP_GETPROPERTY, mnl); k.op_u30(OP_SETLOCAL, l_ps);
     k.op_u30(OP_GETLOCAL, l_ps); k.op_u30(OP_PUSHSTRING, s_char); k.op_u30(OP_SETPROPERTY, mn_character);
     k.op_u30(OP_GETLOCAL, l_ps); k.op(OP_PUSHTRUE); k.op_u30(OP_SETPROPERTY, mn_human);
-    k.op_u30(OP_GETLOCAL, l_ps); k.op(OP_PUSHBYTE); k.op(0); k.op_u30(OP_SETPROPERTY, mn_costume);
+    k.op_u30(OP_GETLOCAL, l_ps); k.op(OP_PUSHBYTE); k.op(0xFF); k.op_u30(OP_SETPROPERTY, mn_costume);
     k.op_u30(OP_GETLEX, mn_gc); k.op_u30(OP_GETLOCAL, l_g); k.op_u30(OP_SETPROPERTY, mn_currentgame);
     k.op_u30(OP_GETLEX, mn_rm); k.op_u30_u30(OP_CALLPROPVOID, mn_flushqueue, 0);
     k.op_u30(OP_GETLEX, mn_rm); k.op_u30(OP_PUSHSTRING, s_stage); k.op_u30(OP_NEWARRAY, 1); k.op_u30_u30(OP_CALLPROPVOID, mn_queueres, 1);

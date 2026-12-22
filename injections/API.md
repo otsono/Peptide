@@ -106,7 +106,7 @@ an event has a `type` and a `data`:
 | `INPUT_UPDATED` | a fighter's controls are read | `self` | both |
 | `FRAME_START` | a drawn frame begins, before the game runs | `elapsed` (seconds since the frame before; Fraymakers only) | both |
 | `FRAME_END` | the game has run and the frame is about to be shown | `elapsed` (Fraymakers only) | both |
-| `PLAYERS_WITHOUT_ACKS` | another player online turns out to send no acks, so the ggpo-inspired netcode falls back for them. once per player | how many such players | Fraymakers |
+| `PLAYERS_WITHOUT_ACKS` | another player online turns out to send no acks, so the ggpo-inspired netcode falls back for them. once per player each match | how many such players | Fraymakers |
 
 the game runs a hook only while some script listens to its event, so listen to a per-tick event
 only while it is needed. a timer (`Peptide.addTimer`) listens to ticks only while it runs.

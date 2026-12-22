@@ -203,6 +203,9 @@ pub struct HitboxFlag {
     pub when: bool,
     pub fm_field: String,
     pub value: String,
+    /// what a write made as it plays states when the box says the other of the two
+    #[serde(default)]
+    pub otherwise: Option<String>,
 }
 
 impl HitboxStatsMapping {
@@ -574,7 +577,6 @@ pub struct CharStatsTemplates {
     pub hitbox_attack_close: String,
     pub hitbox_emote: String,
     pub hitbox_todo_attack: String,
-    pub hitbox_extras_header: String,
     pub hitbox_footer: String,
     // CharacterStats.hx
     pub char_stats_banner: String,

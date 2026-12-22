@@ -62,8 +62,9 @@
     { "ssf2_key": "freeze",            "when": true,  "fm_field": "freezeType",           "value": "FreezeType.FREEZE" },
     // a box with no effect deals its damage without making the one it hits flinch (measured: fox's
     // laser leaves a standing fighter standing, and his back throw's laser leaves a flying one's
-    // flight as it was, where both were held in their hurt state here)
-    { "ssf2_key": "hasEffect",         "when": false, "fm_field": "flinch",               "value": "false" }
+    // flight as it was, where both were held in their hurt state here). one its code gives its effect
+    // back as it plays (a throw whose last hit lets go) makes it flinch again, `otherwise`
+    { "ssf2_key": "hasEffect",         "when": false, "fm_field": "flinch",               "value": "false", "otherwise": "true" }
   ],
 
   "no_counterpart": [

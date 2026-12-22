@@ -216,7 +216,7 @@ pub fn put(dir: &Path, shown: &[Shown], swf_bytes: &[u8]) -> Result<Vec<Shown>> 
                 a.push(json!({ "$id": layer, "name": "Scripts", "type": "FRAME_SCRIPT", "keyframes": ids, "hidden": false, "locked": false, "language": LANGUAGE, "pluginMetadata": {} }));
             }
             if let Some(a) = json["animations"][ai]["layers"].as_array_mut() { a.insert(place.min(a.len()), json!(layer)); }
-            kept.push(Shown { entity: rel.clone(), ..s.clone() });
+            kept.push(Shown { entity: rel.clone(), id: json["animations"][ai]["$id"].as_str().unwrap_or_default().to_string(), ..s.clone() });
         }
         std::fs::write(&path, serde_json::to_string_pretty(&json)?)?;
     }
@@ -224,7 +224,7 @@ pub fn put(dir: &Path, shown: &[Shown], swf_bytes: &[u8]) -> Result<Vec<Shown>> 
 }
 
 /// an entity read once, with its animations, layers and keyframes found by id
-struct Read { json: Value, anims: HashMap<String, usize>, layers: HashMap<String, usize>, kfs: HashMap<String, usize> }
+struct Read { json: Value, anims: HashMap<String, usize>, anim_ids: HashMap<String, usize>, layers: HashMap<String, usize>, kfs: HashMap<String, usize> }
 
 impl Read {
     fn of(path: &Path) -> Result<Read> {
@@ -232,35 +232,43 @@ impl Read {
         let index = |key: &str, field: &str| -> HashMap<String, usize> {
             json[key].as_array().into_iter().flatten().enumerate().filter_map(|(i, x)| Some((x[field].as_str()?.to_string(), i))).collect()
         };
-        let (anims, layers, kfs) = (index("animations", "name"), index("layers", "$id"), index("keyframes", "$id"));
-        Ok(Read { json, anims, layers, kfs })
+        let (anims, anim_ids, layers, kfs) = (index("animations", "name"), index("animations", "$id"), index("layers", "$id"), index("keyframes", "$id"));
+        Ok(Read { json, anims, anim_ids, layers, kfs })
     }
     fn layer(&self, id: &str) -> Option<&Value> { self.layers.get(id).map(|&i| &self.json["layers"][i]) }
     fn keyframe(&self, id: &str) -> Option<&Value> { self.kfs.get(id).map(|&i| &self.json["keyframes"][i]) }
 }
 
-/// the frame code on a recorded animation now: each clip frame (1-based) with code, and its code;
-/// `covered` takes the clip frames the animation is long enough to show
-fn on_frames(dir: &Path, s: &Shown, parsed: &mut HashMap<PathBuf, Read>, out: &mut BTreeMap<u32, Vec<String>>, covered: &mut BTreeSet<u32>) -> Result<()> {
+/// the frame code on a recorded animation now: the code on each clip frame (1-based) it shows, empty
+/// where there is none; `covered` takes the clip frames the animation is long enough to show, and
+/// `past` the frames with code that show no frame of the clip
+fn on_frames(dir: &Path, s: &Shown, parsed: &mut HashMap<PathBuf, Read>, out: &mut BTreeMap<u32, Vec<String>>, covered: &mut BTreeSet<u32>, past: &mut Vec<String>) -> Result<()> {
+    // (an entity taken out of the project changes nothing of the package's)
+    if !parsed.contains_key(&s.entity) && !dir.join(&s.entity).is_file() { return Ok(()) }
     // (each entity is read once: a fighter's is large, and every animation in it is asked about)
     if !parsed.contains_key(&s.entity) { parsed.insert(s.entity.clone(), Read::of(&dir.join(&s.entity))?); }
     let e = &parsed[&s.entity];
-    let Some(anim) = e.anims.get(&s.anim).map(|&i| &e.json["animations"][i]) else { return Ok(()) };
+    let Some(anim) = (if s.id.is_empty() { e.anims.get(&s.anim) } else { e.anim_ids.get(&s.id) }).map(|&i| &e.json["animations"][i]) else { return Ok(()) };
     let layers: Vec<&Value> = anim["layers"].as_array().into_iter().flatten().filter_map(|id| e.layer(id.as_str()?)).collect();
     let keyframes = |l: &Value| -> Vec<&Value> { l["keyframes"].as_array().into_iter().flatten().filter_map(|k| e.keyframe(k.as_str()?)).collect() };
     let total = layers.iter().map(|l| keyframes(l).iter().map(|k| k["length"].as_u64().unwrap_or(1)).sum::<u64>()).max().unwrap_or(0);
-    for (k, f) in s.frames.iter().enumerate() { if (k as u64) * (s.step as u64) < total { covered.insert(*f); } }
-    let mut here: BTreeMap<u32, Vec<String>> = BTreeMap::new();
+    let mut here: BTreeMap<usize, Vec<String>> = BTreeMap::new();
     for l in layers.iter().filter(|l| l["type"] == "FRAME_SCRIPT") {
         let mut start = 0u64;
         for k in keyframes(l) {
             let code = k["code"].as_str().unwrap_or("").trim();
             let i = (start / s.step.max(1) as u64) as usize;
-            if !code.is_empty() { if let Some(f) = s.frames.get(i) { here.entry(*f).or_default().push(code.to_string()); } }
+            if !code.is_empty() {
+                if i < s.frames.len() { here.entry(i).or_default().push(code.to_string()); }
+                else { past.push(format!("{} {} frame {}: its script is past the end of the package's clip", s.entity.display(), anim["name"].as_str().unwrap_or(&s.anim), start + 1)); }
+            }
             start += k["length"].as_u64().unwrap_or(1);
         }
     }
-    for (f, codes) in here { out.entry(f).or_default().push(codes.join("\n")); }
+    for (k, f) in s.frames.iter().enumerate().filter(|(k, _)| (*k as u64) * (s.step as u64) < total) {
+        covered.insert(*f);
+        out.entry(*f).or_default().push(here.get(&k).map(|c| c.join("\n")).unwrap_or_default());
+    }
     Ok(())
 }
 
@@ -270,15 +278,17 @@ fn same(a: &str, b: &str) -> bool {
 }
 
 /// what the project's frame scripts change in the package's clips, as source to compile in: per
-/// clip, the methods its changed frames run (and its constructor, where frames gained or lost code)
-pub fn sources(dir: &Path, shown: &[Shown]) -> Result<Vec<as3c::Source>> {
-    if shown.is_empty() { return Ok(vec![]) }
+/// clip, the methods its changed frames run (and its constructor, where frames gained or lost code).
+/// and the frame scripts the package has no place for, said
+pub fn sources(dir: &Path, shown: &[Shown]) -> Result<(Vec<as3c::Source>, Vec<String>)> {
+    if shown.is_empty() { return Ok((vec![], vec![])) }
     // each clip's frame code as the animations hold it now; a clip whose code is as it was imported
     // changes nothing, and the package's classes are only read when one isn't
-    let now = frame_code(dir, shown)?;
+    let (now, mut not) = frame_code(dir, shown)?;
     let was: BTreeMap<String, ClipCode> = std::fs::read_to_string(dir.join(FRAMES)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
     let changed: Vec<(&String, &ClipCode)> = now.iter().filter(|(name, code)| was.get(*name) != Some(code)).collect();
-    if changed.is_empty() { return Ok(vec![]) }
+    if changed.is_empty() { return Ok((vec![], not)) }
+    let unread = |code: &str| ssf2_converter::as3_source::UNREAD.iter().any(|m| code.contains(m));
     let classes = classes_of(dir)?;
     let mut out = Vec::new();
     for (name, code) in changed {
@@ -291,17 +301,22 @@ pub fn sources(dir: &Path, shown: &[Shown]) -> Result<Vec<as3c::Source>> {
             let orig = f.checked_sub(1).and_then(|i| had.get(&i)).and_then(|m| method_body(text, m)).unwrap_or_default();
             let mut changed: Vec<&String> = codes.iter().filter(|c| !same(c, &orig)).collect();
             changed.dedup_by(|a, b| same(a, b));
-            match changed.as_slice() {
-                [] => { want.insert(*f, orig); }
-                [one] => { want.insert(*f, (*one).clone()); }
+            let one = match changed.as_slice() {
+                [] => orig,
+                [one] => (*one).clone(),
                 _ => bail!("{name} frame {f}: shown on more than one animation frame, changed differently on each: make them the same"),
-            }
+            };
+            if !one.trim().is_empty() { want.insert(*f, one); }
         }
         // what changes: code on a frame that had none or other code, and frames that lost theirs
         let mut methods: Vec<(String, String)> = Vec::new();
         let mut frames = had.clone();
         for f in shown_frames {
             let i = f - 1;
+            if want.get(f).is_some_and(|code| unread(code) && !had.get(&i).is_some_and(|m| same(&method_body(text, m).unwrap_or_default(), code))) {
+                not.push(format!("{name} frame {f}: it holds code that did not read, so it is left as the package has it"));
+                continue
+            }
             match (had.get(&i), want.get(f)) {
                 (Some(m), Some(code)) => { if !same(&method_body(text, m).unwrap_or_default(), code) { methods.push((m.clone(), code.clone())); } }
                 // (a frame whose code is empty has none to lose: the package is left as it was)
@@ -315,36 +330,45 @@ pub fn sources(dir: &Path, shown: &[Shown]) -> Result<Vec<as3c::Source>> {
                 (None, None) => {}
             }
         }
+        // (which frames run code is in its constructor, which is written anew for that)
+        let short = name.rsplit('.').next().unwrap_or(name);
+        if frames != had && method_span(text, short).is_some_and(|(_, _, body)| unread(&text[body])) {
+            not.push(format!("{name}: its constructor did not read, so no frame of it gains or loses a script"));
+            methods.retain(|(m, _)| had.values().any(|h| h == m));
+            frames = had.clone();
+        }
         if methods.is_empty() && frames == had { continue }
         out.push(as3c::Source { path: format!("{}.frames.as", name), text: restated(text, name, &methods, (frames != had).then_some(&frames))? });
     }
-    Ok(out)
+    Ok((out, not))
 }
 
 /// where a project keeps its clips' frame code as it was imported (`ClipCode` by class), so
 /// publishing can tell a changed clip without reading the package's classes
 const FRAMES: &str = "source/frames.json";
 
-/// one clip's frame code as its animations hold it: each clip frame (1-based) with code and its
-/// code, once per animation that shows it, and the frames the animations are long enough to show
+/// one clip's frame code as its animations hold it: each clip frame (1-based) shown and its code
+/// (empty for none), once per animation frame that shows it, and the frames the animations are long enough to show
 #[derive(serde::Serialize, serde::Deserialize, PartialEq, Default, Debug)]
 struct ClipCode { code: BTreeMap<u32, Vec<String>>, covered: BTreeSet<u32> }
 
-/// every recorded clip's frame code as the project's animations hold it, by class
-fn frame_code(dir: &Path, shown: &[Shown]) -> Result<BTreeMap<String, ClipCode>> {
+/// every recorded clip's frame code as the project's animations hold it, by class, and the frames
+/// with code past their clip's end
+fn frame_code(dir: &Path, shown: &[Shown]) -> Result<(BTreeMap<String, ClipCode>, Vec<String>)> {
     let mut parsed = HashMap::new();
     let mut out: BTreeMap<String, ClipCode> = BTreeMap::new();
+    let mut past = Vec::new();
     for s in shown {
         let c = out.entry(s.class.clone()).or_default();
-        on_frames(dir, s, &mut parsed, &mut c.code, &mut c.covered)?;
+        on_frames(dir, s, &mut parsed, &mut c.code, &mut c.covered, &mut past)?;
     }
-    Ok(out)
+    Ok((out, past))
 }
 
 /// the project's frame code kept as it is now, as what publishing compares against
 pub fn keep_frame_code(dir: &Path, shown: &[Shown]) -> Result<()> {
     std::fs::create_dir_all(dir.join("source"))?;
-    std::fs::write(dir.join(FRAMES), serde_json::to_string(&frame_code(dir, shown)?)?)?;
+    std::fs::write(dir.join(FRAMES), serde_json::to_string(&frame_code(dir, shown)?.0)?)?;
     Ok(())
 }
 
@@ -522,7 +546,7 @@ mod tests {
         let (s, f, method) = shown.iter().find_map(|s| { let fl = frame_list(&classes[&s.class]); s.frames.iter().enumerate().find_map(|(k, f)| fl.get(&(f - 1)).filter(|m| !method_body(&classes[&s.class], m).unwrap_or_default().trim().is_empty()).map(|m| (s, k as u64 * s.step as u64, m.clone()))) }).unwrap();
         let body = method_body(&classes[&s.class], &method).unwrap();
         let mut now = BTreeMap::new();
-        on_frames(&dir, s, &mut HashMap::new(), &mut now, &mut BTreeSet::new()).unwrap();
+        on_frames(&dir, s, &mut HashMap::new(), &mut now, &mut BTreeSet::new(), &mut Vec::new()).unwrap();
         assert!(now.values().flatten().any(|c| same(c, &body)), "{} frame {f}: {body}", s.anim);
         // a syntax error is found where it is written
         let probs = check(&dir, &s.entity.to_string_lossy(), &s.anim, f, &format!("{body}\nvar broken = (1;")).unwrap();

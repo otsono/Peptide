@@ -898,7 +898,7 @@
       sf.disabled = !CFG.ssf2Ready;
       sf.title = CFG.ssf2Ready ? "" : "Set SSF2 Path";
     }
-    setLaunchEngine(CFG.ssf2Ready ? launchEngine : "fraymakers");
+    setLaunchEngine(!CFG.ssf2Ready ? "fraymakers" : CFG.fraymakersFound===false ? "ssf2" : launchEngine);      // (the game that is here, where only one is)
     launchOverlay.classList.add("show");
     ipcSend("@@projects:list");          // Rust → onProjects([...])
     ipcSend("@@launch:content");         // Rust → onLaunchContent({...})
@@ -2230,6 +2230,8 @@
   };
   window.onOpenFile=function(path){
     const name=String(path).split(/[\\/]/).pop();
+    // (one at a time: what the page knows of a conversion is of the one that is running)
+    if($("load-overlay").classList.contains("show")){ toast("A conversion is still running", "warn"); return; }
     if(/\.fraytools$/i.test(name)){ appGuard(()=>{ showScreen("trail"); ipcSend("@@trail:reload:"+JSON.stringify({ project:path })); }); return; }
     appAsk("Open "+name+"?", "It is converted to a FrayTools project.", [{ label:"Cancel", quiet:true }, { label:"Open", primary:true, act:()=>appGuard(()=>{
       CONV_OPEN={ path:path, name:name }; $("convperm-overlay").classList.add("show"); }) }]);
@@ -2298,14 +2300,18 @@
         [{ label:"Continue", quiet:true, act:()=>convFinish(res, opening) },
          { label:"Choose Files…", primary:true, act:()=>{ CONV_PICK={ last, opening, res }; ipcSend("@@pick:files:onMissingPicked:ssf,swf"); } }],
         ()=>convFinish(res, opening));
-      const ul=document.createElement("ul"); ul.className="ask-list";
-      items.slice(0, 10).forEach(n=>{ const li=document.createElement("li"); li.textContent=n; ul.appendChild(li); });
-      if(items.length>10){ const li=document.createElement("li"); li.textContent=(items.length-10)+" more"; ul.appendChild(li); }
-      $("ask").querySelector("p").after(ul);
+      askList(items);
       return;
     }
     convFinish(res, opening);
   };
+  // the first ten of a list, under the text of the question being asked
+  function askList(items){
+    const ul=document.createElement("ul"); ul.className="ask-list";
+    items.slice(0, 10).forEach(n=>{ const li=document.createElement("li"); li.textContent=n; ul.appendChild(li); });
+    if(items.length>10){ const li=document.createElement("li"); li.textContent=(items.length-10)+" more"; ul.appendChild(li); }
+    $("ask").querySelector("p").after(ul);
+  }
   // the files picked for what a conversion found missing: the same conversion again, searching them
   window.onMissingPicked = function(paths){
     const p=CONV_PICK; CONV_PICK=null; if(!p) return;
@@ -2318,7 +2324,8 @@
   function convFinish(res, opening){
     // (an SSF2 file opened: its new project opens in the editor)
     const made=(res.files||[])[0];
-    if(opening){ if(made){ showScreen("trail"); ipcSend("@@trail:reload:"+JSON.stringify({ project:made })); } else toast("Can't open "+opening.name+": it made no project", "err"); return; }
+    if(opening){ if(made){ showScreen("trail"); ipcSend("@@trail:reload:"+JSON.stringify({ project:made }));
+      const warned=res.warnings||[]; if(warned.length){ appAsk("Converted With Warnings", "The project is made, with these warnings.", [{ label:"Copy", quiet:true, act:()=>ctxCopy(warned.join("\n")) }, { label:"OK", primary:true }]); askList(warned); } } else toast("Can't open "+opening.name+": it made no project", "err"); return; }
     convHero(res);
     let html = "<span class='rok'>Converted "+(res.characters||[]).join(", ")+"</span>\n";
     html += "into "+escapeHtml(res.projectDir||"")+"\n";
@@ -2468,7 +2475,7 @@
       actions.appendChild(quick);
     }
     const reg=document.createElement("button");
-    reg.className=(charName||setupIssue)?"btn-ghost":"btn-primary"; reg.textContent=charName?"Regular Boot":(setupIssue?"Try again":"Boot "+game);
+    reg.className=(charName||setupIssue)?"btn-ghost":"btn-primary"; reg.textContent=charName?"Regular Boot":(setupIssue?"Try Again":"Boot "+game);
     reg.onclick=()=>startBoot(false);
     actions.appendChild(reg);
     overlay.classList.add("show"); blockUi(true);
@@ -2638,7 +2645,7 @@
     ok.className="btn-ghost"; ok.textContent="Close";
     ok.onclick=()=>{ dismissModal(); setStatus(false); };
     const again=document.createElement("button");
-    again.className="btn-primary"; again.textContent="Try again";
+    again.className="btn-primary"; again.textContent="Try Again";
     again.onclick=()=>{ engineName="SSF2"; startBoot(!!charName); };
     actions.append(ok, again);
     overlay.classList.add("show"); blockUi(true);

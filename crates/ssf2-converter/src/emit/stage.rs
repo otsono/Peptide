@@ -115,6 +115,7 @@ pub fn stage(model: &crate::stage_parser::StageModel, dir: &Path, input: &StageI
         for c in src.classes.values() {
             for b in c.methods.iter().map(|m| &m.function.body).chain([&c.constructor.body]) {
                 crate::model::ast::walk_exprs(b, &mut |e| if let crate::model::ast::Expr::Member(o, n) = e { if !matches!(**o, crate::model::ast::Expr::This) { a.insert(n.clone()); } });
+                compile::facts::assigned(b, &mut |p, _| if let crate::model::ast::Place::Member(o, n) = p { if !matches!(o, crate::model::ast::Expr::This) { a.insert(n.clone()); } });
             }
         }
     }
@@ -330,7 +331,8 @@ fn stage_projectiles(models: &[&SourceModel], runtime: &Runtime, dir: &Path, dec
                 stats: decl.clone(),
             };
             // written as plain Fraymakers code, its owner the stage object that fires it
-            let owner = super::native_projectile::Owner { attacks: &Value::Null, stats: &Value::Null, anims: Vec::new(), native: true, origin };
+            let facts = compile::facts::Facts::of(runtime, models.iter().flat_map(|m| m.classes.values()));
+            let owner = super::native_projectile::Owner { attacks: &Value::Null, stats: &Value::Null, anims: Vec::new(), native: true, origin, facts: &facts };
             let (text, gaps) = super::native_projectile::write(dir, src, runtime, &spec, decls, &pieces, units, name, &key, &owner, false)
                 .map_err(|e| anyhow::anyhow!("{e}"))?;
             std::fs::write(&script, text)?;
@@ -575,13 +577,14 @@ fn stage_census(src: &SourceModel, runtime: &Runtime, class: &str, sym: u16, pie
     let no_anim = |_: &str| -> Option<String> { None };
     let switches = BTreeMap::new();
     let links = BTreeSet::new();
+    let facts = compile::facts::Facts::of(runtime, src.classes.values());
     let object = compile::native::Object {
         model: src, itself: Some(itself), classes, jumps: &jumps, runtime, declared: &none, switches: &switches,
         owner_stat: &no_stat, effect: &no_effect, owner_anims: &[], fired: &no_fired, owner_declares: &none, owner_stores: &no_store,
         root: sym, size: units.size, speed: units.speed, accel: units.accel, fighter: false, item: false, stage: true, clip_parts: parts_of.clone(), made_objects: made_objects.clone(), particles: particles.clone(), clip_bounds: BTreeMap::new(),
         root_anim: &no_anim, walk_start: None, stance_labels: &labels, clip_frames: &frames_of, frame_links: &links, anim_clips: &[], owner_native: false,
         effect_names: Vec::new(), effect_pieces: Vec::new(), parts: Vec::new(), content: String::new(), palette: None,
-        effect_inners: BTreeMap::new(), effect_code: BTreeMap::new(), instance: None, origin: input_origin, power_record: false, own_parts: Vec::new(), nested: Vec::new(), shots: Vec::new(),
+        effect_inners: BTreeMap::new(), effect_code: BTreeMap::new(), instance: None, origin: input_origin, power_record: false, own_parts: Vec::new(), nested: Vec::new(), shots: Vec::new(), shares: BTreeSet::new(), shot_stats: BTreeMap::new(), facts: &facts,
     };
     if !written { return compile::native::census(&object) }
     match compile::native::write(&object) { Ok(w) => { *out = Some(w); Vec::new() } Err(e) => vec![e] }
@@ -850,13 +853,14 @@ fn native_object(src: &SourceModel, runtime: &Runtime, dir: &Path, row: &ObjectR
     let no_anim = |_: &str| -> Option<String> { None };
     let switches = BTreeMap::new();
     let links = BTreeSet::new();
+    let facts = compile::facts::Facts::of(runtime, src.classes.values());
     let object = compile::native::Object {
         model: src, itself: Some(itself), classes, jumps: &jumps, runtime, declared: &declared, switches: &switches,
         owner_stat: &no_stat, effect: &no_effect, owner_anims: &[], fired: &no_fired, owner_declares: &none, owner_stores: &no_store,
         root: root.unwrap_or(0), size: units.size, speed: units.speed, accel: units.accel, fighter: false, item: is_item, stage: false, clip_parts: BTreeMap::new(), made_objects: made_objects.clone(), particles: BTreeMap::new(), clip_bounds: bounds.clone(),
         root_anim: &no_anim, walk_start: None, stance_labels: &labels, clip_frames: &frames_of, frame_links: &links, anim_clips: &[], owner_native: false,
         effect_names: crate::mappings::api_commands().global_vfx_map.keys().cloned().collect(), effect_pieces: Vec::new(), parts: Vec::new(),
-        content: String::new(), palette: None, effect_inners: BTreeMap::new(), effect_code: BTreeMap::new(), instance: row.instance.clone(), origin: input_origin, power_record: false, own_parts: Vec::new(), nested: Vec::new(), shots: Vec::new(),
+        content: String::new(), palette: None, effect_inners: BTreeMap::new(), effect_code: BTreeMap::new(), instance: row.instance.clone(), origin: input_origin, power_record: false, own_parts: Vec::new(), nested: Vec::new(), shots: Vec::new(), shares: BTreeSet::new(), shot_stats: BTreeMap::new(), facts: &facts,
     };
     let w = compile::native::write(&object).map_err(one)?;
     let skeleton = runtime.native_files.get("object").ok_or_else(|| one("runtime/native/object.hx is missing".into()))?;

@@ -23,7 +23,7 @@ pub struct AttackStats {
 }
 
 #[derive(Debug, Default)]
-struct Code { when: Option<String>, unless: Option<String>, first: bool, call: Vec<String>, code: Vec<String>, same_as: Option<String> }
+struct Code { when: Option<String>, unless: Option<String>, not_with: Option<String>, first: bool, call: Vec<String>, code: Vec<String>, same_as: Option<String> }
 
 pub fn table() -> &'static AttackStats {
     static T: OnceLock<AttackStats> = OnceLock::new();
@@ -53,6 +53,7 @@ pub fn table() -> &'static AttackStats {
             t.code = o.iter().filter_map(|(k, v)| Some((k.clone(), Code {
                 when: v["when"].as_str().map(String::from),
                 unless: v["unless"].as_str().map(String::from),
+                not_with: v["not_with"].as_str().map(String::from),
                 first: v["first"].as_bool().unwrap_or(false),
                 call: lines(&v["call"])?,
                 code: lines(&v["code"]).unwrap_or_default(),
@@ -81,6 +82,8 @@ pub(crate) fn fill(text: &str, v: f64, stats: &BTreeMap<String, f64>) -> String 
     let named = crate::re!(r"\{([A-Za-z_]\w*)(?:\|(-?[0-9.]+))?\}");
     let t = text.replace("{v}", &num(v));
     named.replace_all(&t, |m: &regex::Captures| {
+        // (what the animation the code goes on says, not the attack: filled there)
+        if matches!(&m[1], "charging" | "special" | "attack" | "attack2" | "glow") { return m[0].to_string() }
         stats.get(&m[1]).map(|x| num(*x)).unwrap_or_else(|| m.get(2).map_or("0".to_string(), |d| d.as_str().to_string()))
     }).into_owned()
 }
@@ -90,6 +93,12 @@ pub(crate) fn num(v: f64) -> String {
 }
 
 impl AttackStats {
+    /// the fields of an attack's own clip its rows' code reads or sets (`{field:name}`)
+    pub fn fields_named(&self) -> std::collections::BTreeSet<String> {
+        let named = crate::re!(r"\{field:(\w+)\}");
+        self.code.values().flat_map(|c| c.call.iter()).flat_map(|l| named.captures_iter(l).map(|m| m[1].to_string()).collect::<Vec<_>>()).collect()
+    }
+
     /// a stat read back from the engine's field it maps to, as source text over `{v}` (the field's
     /// value): only a stat one plain row maps, whose engine value turns back into the source's
     /// a stat that puts the attacker in a body status while it is true (`superArmor`): the status,
@@ -123,7 +132,7 @@ impl AttackStats {
 
     /// the lines an attack's animations run on their first frame for what it declares: each `code`
     /// entry whose stat it declares (and whose `when` holds, and whose `unless` it does not state
-    /// false), with `{v}` its value and `{name}` the value of another stat it declares (`{name|d}`
+    /// false, nor its `not_with` true), with `{v}` its value and `{name}` the value of another stat it declares (`{name|d}`
     /// gives `d` when it declares none, else 0). each comes with whether only the attack's own
     /// animation runs it (`first`), rather than every one under its label, and the row it is
     pub fn first_frame(&self, stats: &BTreeMap<String, f64>) -> Vec<(bool, String, String)> {
@@ -131,7 +140,7 @@ impl AttackStats {
         for (key, c) in &self.code {
             let Some(&v) = stats.get(key) else { continue };
             let ok = match c.when.as_deref() { Some("positive") => v > 0.0, Some("negative") => v < 0.0, Some("true") => v != 0.0, Some("false") => v == 0.0, _ => true };
-            if !ok || c.unless.as_ref().is_some_and(|u| stats.get(u) == Some(&0.0)) { continue }
+            if !ok || c.unless.as_ref().is_some_and(|u| stats.get(u) == Some(&0.0)) || c.not_with.as_ref().is_some_and(|u| stats.get(u).is_some_and(|n| *n != 0.0)) { continue }
             let call = &c.call;
             out.push((c.first, call.iter().map(|l| fill(l, v, stats)).collect::<Vec<_>>().join("\n"), key.clone()));
         }
@@ -165,6 +174,19 @@ impl AttackStats {
     /// `{v}`: only a stat with a row that sets a value while it is true and another (its `off`)
     /// when it is not
     pub fn dynamic(&self, key: &str) -> Option<(String, String)> {
+        // (and one every value of which sets one field: the value converted as it plays)
+        if let Some([r]) = self.rows.get(key).map(|v| v.as_slice()) {
+            let s = &crate::mappings::character_stats().scaling;
+            let text = match r.how.as_str() {
+                _ if r.when.is_some() || r.with.is_some() => None,
+                "bool" => Some("(AS3.truthy({v}))".to_string()),
+                "not" => Some("!(AS3.truthy({v}))".to_string()),
+                "speed" | "cap" => Some(format!("({{v}}) * {}", num(s.velocity_scale()))),
+                "accel" => Some(format!("({{v}}) * {}", num(s.accel_scale()))),
+                _ => None,
+            };
+            if let Some(t) = text { return Some((r.field.clone(), t)) }
+        }
         let r = self.rows.get(key)?.iter().find(|r| r.how == "value" && r.when.as_deref() == Some("true") && r.with.is_none() && r.off.is_some())?;
         Some((r.field.clone(), format!("(AS3.truthy({{v}}) ? {} : {})", r.value.as_ref()?, r.off.as_ref()?)))
     }

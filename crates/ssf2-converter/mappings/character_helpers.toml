@@ -59,11 +59,6 @@ hitbox_todo_attack = '''
 	},
 '''
 
-hitbox_extras_header = '''
-
-	//SSF2-SPECIFIC (no direct Fraymakers equivalent — map or remove)
-'''
-
 hitbox_footer = '''
 }
 '''

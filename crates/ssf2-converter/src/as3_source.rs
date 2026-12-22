@@ -10,6 +10,9 @@ use crate::decompiler::{self as dec, Expr, Stmt};
 use std::collections::{BTreeSet, HashMap};
 use std::fmt::Write;
 
+/// what stands in a class's source where the package's code did not read
+pub const UNREAD: [&str; 3] = ["/* ? */", "/* method */", "/* class */"];
+
 /// one class of a package as source
 pub struct ClassSource {
     /// its full name (`pkg.Name`)

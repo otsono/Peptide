@@ -104,12 +104,12 @@ mod tests {
     }
 
     #[test]
-    fn the_injections_that_come_with_peptide_are_listed_first_and_name_native_parts() {
+    fn the_injections_that_come_with_peptide_are_listed_first_and_do_something() {
         let _turn = CHOSEN.lock().unwrap_or_else(|e| e.into_inner());
         let all = installed();
         assert!(all.len() >= 4 && all[..4].iter().all(|s| s.built_in));
         for own in all.iter().filter(|s| s.built_in) {
-            assert!(!own.native.is_empty(), "{} names no native part", own.id);
+            assert!(!own.native.is_empty() || !own.scripts.is_empty(), "{} does nothing", own.id);
         }
         std::env::remove_var("PEPTIDE_HOOKS");
         std::env::set_var("PEPTIDE_INJECTIONS", "better-rollback,fps-limiter-fix");

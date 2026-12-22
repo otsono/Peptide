@@ -417,22 +417,33 @@ fn prepare_entity(fraytools: &Path, stem: &str, changes: &[&Value]) -> Result<(P
     Ok((path.clone(), rel, text))
 }
 
-fn save_entity(fraytools: &Path, stem: &str, changes: &[&Value]) -> Result<String, String> {
-    let (path, rel, text) = prepare_entity(fraytools, stem, changes)?;
-    crate::platform::write_atomic(&path, text.as_bytes()).map_err(|e| format!("write {}: {e}", path.display()))?;
-    Ok(rel)
-}
-
 fn stage_non_entity_edit(fraytools: &Path, edit: &Value, staged: &mut BTreeMap<PathBuf, (String, String)>) -> Result<String, String> {
     let dir = fraytools.parent().ok_or_else(|| "project path has no parent".to_string())?;
-    let (scripts, _, lister) = trail_scripts(&dir.join("library"));
     if let (Some(file), Some(text)) = (edit["file"].as_str(), edit["text"].as_str()) {
         // (the project's own file and its manifest are settings: each stays one object, and the manifest keeps its list of content)
         // (and so is `peptide.json`, how Peptide itself keeps the project: made where the project has none)
         if fraytools.file_name().and_then(|n| n.to_str()) == Some(file) || file == "library/manifest.json" || file == "peptide.json" {
-            let v: Value = serde_json::from_str(text).map_err(|e| format!("the change would have broken {file}: {e}"))?;
+            let mut v: Value = serde_json::from_str(text).map_err(|e| format!("the change would have broken {file}: {e}"))?;
             if !v.is_object() || (file == "library/manifest.json" && !v["content"].is_array()) { return Err(format!("the change would have broken {file}")); }
-            staged.insert(dir.join(file), (file.to_string(), text.to_string()));
+            if file == "library/manifest.json" { staged.insert(dir.join(file), (file.to_string(), text.to_string())); return Ok(file.to_string()); }
+            // (Peptide's own notes are in the project file, and the page keeps the two apart: its notes
+            // go into the project file as it is now, and the project file keeps the notes it has now)
+            let name = fraytools.file_name().and_then(|n| n.to_str()).unwrap_or(file).to_string();
+            let now: Value = staged.get(fraytools).map(|(_, t)| t.clone()).or_else(|| std::fs::read_to_string(fraytools).ok()).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);
+            let notes = crate::native_project::NOTES;
+            let mut text = text.to_string();
+            if file == "peptide.json" {
+                // (what it keeps by script goes to that script's `.meta`)
+                let now_text = serde_json::to_string(&now).map_err(|e| e.to_string())?;
+                let mut files = crate::native_project::notes_files(dir, v, Some(&now_text)).map_err(|e| format!("{e:#}"))?;
+                text = files.remove(0).1;
+                for (path, meta) in files { let rel = path.strip_prefix(dir).unwrap_or(&path).to_string_lossy().to_string(); staged.insert(path, (rel, meta)); }
+            } else if now["pluginMetadata"][notes].is_object() {
+                if !v["pluginMetadata"].is_object() { v["pluginMetadata"] = json!({}); }
+                v["pluginMetadata"][notes] = now["pluginMetadata"][notes].clone();
+                text = serde_json::to_string_pretty(&v).map_err(|e| e.to_string())?;
+            }
+            staged.insert(fraytools.to_path_buf(), (name, text));
             return Ok(file.to_string());
         }
         // (a palette file is the project's too: its costumes' colours are edited as its text, which must stay what it is)
@@ -443,11 +454,15 @@ fn stage_non_entity_edit(fraytools: &Path, edit: &Value, staged: &mut BTreeMap<P
             staged.insert(path, (file.to_string(), text.to_string()));
             return Ok(file.to_string());
         }
-        let path = scripts.iter().find(|p| p.strip_prefix(dir).is_ok_and(|rel| rel == Path::new(file)))
-            .ok_or_else(|| format!("{file} is not one of this project's scripts"))?;
-        staged.insert(path.clone(), (file.to_string(), text.to_string()));
+        // (a script in either language, or a data file of the library, which must stay what it is)
+        let path = library_path(dir, file)?;
+        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+        if !path.is_file() || !["hx", "as", "json"].contains(&ext.as_str()) { return Err(format!("{file} is not one of this project's scripts")); }
+        if ext == "json" { serde_json::from_str::<Value>(text).map_err(|e| format!("the change would have broken {file}: {e}"))?; }
+        staged.insert(path, (file.to_string(), text.to_string()));
         return Ok(file.to_string());
     }
+    let (_, _, lister) = trail_scripts(&dir.join("library"));
     let (path, _) = lister.ok_or_else(|| "no script in this project lists trails".to_string())?;
     let text = match staged.get(&path) {
         Some((_, t)) => t.clone(),
@@ -478,6 +493,7 @@ fn stage_non_entity_edit(fraytools: &Path, edit: &Value, staged: &mut BTreeMap<P
 /// several of those, in order; `{ entity, list, id, set }` sets fields of a layer, keyframe or
 /// symbol in an entity. nothing outside the project's scripts and entities is ever written.
 pub fn save(fraytools: &Path, edit: &Value) -> Result<String, String> {
+    crate::native_project::opened(fraytools);
     let wrote = save_staged(fraytools, edit)?;
     Ok(wrote)
 }
@@ -485,83 +501,57 @@ pub fn save(fraytools: &Path, edit: &Value) -> Result<String, String> {
 /// the prefix of the error a save gives when a file it would write was changed on disk since the project was read
 pub const CHANGED_ON_DISK: &str = "changed on disk: ";
 
-/// a file changed by something else (FrayTools, a text editor) since the page read the project is not written over
-/// unasked: `since` is when the page read it (ms since 1970), and `force` writes regardless
-fn unchanged_since(edit: &Value, staged: &BTreeMap<PathBuf, (String, String)>) -> Result<(), String> {
-    if edit["force"].as_bool() == Some(true) { return Ok(()); }
-    let Some(since) = edit["since"].as_f64() else { return Ok(()) };
-    let changed: Vec<&str> = staged.iter().filter(|(path, _)| {
-        std::fs::metadata(path).and_then(|m| m.modified()).ok()
-            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-            .is_some_and(|t| t.as_secs_f64() * 1000.0 > since)
-    }).map(|(_, (rel, _))| rel.as_str()).collect();
-    if changed.is_empty() { Ok(()) } else { Err(format!("{CHANGED_ON_DISK}{}", changed.join(", "))) }
+/// what a file of the project says, as a mark of its content: the page is handed one with each text it is given, and a save
+/// is refused when a file it was made over has another by then. the project file's is taken less Peptide's own notes, which
+/// the page has as a document of their own (`peptide.json`). a file that is not there has an empty one.
+pub(super) fn stamp_of(fraytools: &Path, rel: &str) -> String {
+    let dir = fraytools.parent().unwrap_or(Path::new("."));
+    if rel == "peptide.json" { return staged::hash(crate::native_project::notes_text(dir).unwrap_or_default().as_bytes()); }
+    let Ok(bytes) = std::fs::read(dir.join(rel)) else { return String::new() };
+    if fraytools.file_name().and_then(|n| n.to_str()) == Some(rel) {
+        if let Ok(mut v) = serde_json::from_slice::<Value>(&bytes) {
+            if let Some(o) = v.as_object_mut() {
+                let own = o.get_mut("pluginMetadata").and_then(Value::as_object_mut);
+                if own.is_some_and(|m| { m.remove(crate::native_project::NOTES); m.is_empty() }) { o.remove("pluginMetadata"); }
+            }
+            return staged::hash(v.to_string().as_bytes());
+        }
+    }
+    staged::hash(&bytes)
 }
 
 fn save_staged(fraytools: &Path, edit: &Value) -> Result<String, String> {
-    if let Some(batch) = edit["batch"].as_array() {
-        let mut files: Vec<String> = Vec::new();
-        let mut staged: BTreeMap<PathBuf, (String, String)> = BTreeMap::new();
-        // changes to an entity are made together, so its file is read and validated once;
-        // every file in the batch is validated before anything touches disk.
-        let mut by_entity: BTreeMap<String, Vec<&Value>> = BTreeMap::new();
-        for one in batch {
-            match one["entity"].as_str() {
-                Some(stem) => by_entity.entry(stem.to_string()).or_default().push(one),
-                None => {
-                    let f = stage_non_entity_edit(fraytools, one, &mut staged)?;
-                    if !files.contains(&f) { files.push(f); }
-                }
+    let mut batch: Vec<&Value> = edit["batch"].as_array().map(|b| b.iter().collect()).unwrap_or_else(|| vec![edit]);
+    // (Peptide's notes go into the project file as this save leaves it)
+    batch.sort_by_key(|e| e["file"] == "peptide.json");
+    let mut files: Vec<String> = Vec::new();
+    let mut staged: BTreeMap<PathBuf, (String, String)> = BTreeMap::new();
+    // changes to an entity are made together, so its file is read and validated once;
+    // every file in the batch is validated before anything touches disk.
+    // (a file replaced whole goes first, so a change to a trail in its list is made to the new text)
+    let mut by_entity: BTreeMap<String, Vec<&Value>> = BTreeMap::new();
+    for one in batch.iter().filter(|e| e["text"].is_string()).chain(batch.iter().filter(|e| !e["text"].is_string())) {
+        match one["entity"].as_str() {
+            Some(stem) => by_entity.entry(stem.to_string()).or_default().push(one),
+            None => {
+                let f = stage_non_entity_edit(fraytools, one, &mut staged)?;
+                if !files.contains(&f) { files.push(f); }
             }
         }
-        for (stem, changes) in by_entity {
-            let (path, rel, text) = prepare_entity(fraytools, &stem, &changes)?;
-            staged.insert(path, (rel.clone(), text));
-            if !files.contains(&rel) { files.push(rel); }
-        }
-        if files.is_empty() { return Err("nothing to save".into()); }
-        unchanged_since(edit, &staged)?;
-        for (path, (_, text)) in &staged {
-            crate::platform::write_atomic(path, text.as_bytes()).map_err(|e| format!("write {}: {e}", path.display()))?;
-        }
-        return Ok(files.join(", "));
     }
-    if let Some(stem) = edit["entity"].as_str() {
-        let (path, rel, text) = prepare_entity(fraytools, stem, &[edit])?;
-        unchanged_since(edit, &BTreeMap::from([(path, (rel, text))]))?;
-        return save_entity(fraytools, stem, &[edit]);
+    for (stem, changes) in by_entity {
+        let (path, rel, text) = prepare_entity(fraytools, &stem, &changes)?;
+        staged.insert(path, (rel.clone(), text));
+        if !files.contains(&rel) { files.push(rel); }
     }
-    let mut staged = BTreeMap::new();
-    let rel = stage_non_entity_edit(fraytools, edit, &mut staged)?;
-    unchanged_since(edit, &staged)?;
-    for (path, (_, text)) in &staged {
-        crate::platform::write_atomic(path, text.as_bytes()).map_err(|e| format!("write {}: {e}", path.display()))?;
+    if files.is_empty() { return Err("nothing to save".into()); }
+    // a file changed by something else (FrayTools, a text editor, a sync) since the page read it is not written over
+    // unasked: `read` is each file these edits were made over, with its stamp as read, and `force` writes regardless
+    if edit["force"].as_bool() != Some(true) {
+        let changed: Vec<&str> = edit["read"].as_object().into_iter().flatten().filter(|(rel, was)| *was != &stamp_of(fraytools, rel)).map(|(rel, _)| rel.as_str()).collect();
+        if !changed.is_empty() { return Err(format!("{CHANGED_ON_DISK}{}", changed.join(", "))); }
     }
-    Ok(rel)
+    let write: Vec<(&Path, &[u8])> = staged.iter().map(|(path, (_, text))| (path.as_path(), text.as_bytes())).collect();
+    crate::platform::write_all_atomic(&write).map_err(|e| format!("nothing was saved. {e}"))?;
+    Ok(files.join(", "))
 }
-
-#[cfg(test)]
-mod disk_change {
-    use super::*;
-
-    #[test]
-    fn a_file_changed_after_it_was_read_is_not_written_over_unasked() {
-        let dir = std::env::temp_dir().join(format!("peptide-disk-change-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("Script.hx");
-        std::fs::write(&path, "old").unwrap();
-        let staged = BTreeMap::from([(path.clone(), ("library/scripts/Script.hx".to_string(), "new".to_string()))]);
-        let ms = |t: std::time::SystemTime| t.duration_since(std::time::UNIX_EPOCH).unwrap().as_secs_f64() * 1000.0;
-        let written = ms(std::fs::metadata(&path).unwrap().modified().unwrap());
-        // read after it was last written: fine
-        assert!(unchanged_since(&serde_json::json!({ "since": written + 1000.0 }), &staged).is_ok());
-        // read before it was written: refused, naming the file
-        let e = unchanged_since(&serde_json::json!({ "since": written - 1000.0 }), &staged).unwrap_err();
-        assert_eq!(e, format!("{CHANGED_ON_DISK}library/scripts/Script.hx"));
-        // asked to write over it, or given no read time: fine
-        assert!(unchanged_since(&serde_json::json!({ "since": written - 1000.0, "force": true }), &staged).is_ok());
-        assert!(unchanged_since(&serde_json::json!({}), &staged).is_ok());
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-}
-

@@ -172,18 +172,16 @@ pub fn run_cli_as(args: &[String], native: bool) -> anyhow::Result<()> {
     let from = opts.input.clone();
     // a new project is made the way the app makes one (a stage as a stage, music as music), and one
     // already in the output folder is replaced only on --yes or a yes here, as the app asks first
-    let summary = if native { crate::native_project::import(opts)? } else {
-        match crate::native_project::convert_new(opts.clone(), false, assume_yes) {
-            Err(e) if e.to_string().starts_with(crate::native_project::PROJECT_EXISTS) && std::io::stdin().is_terminal() => {
-                print!("{e}. Replace it? [y/N] ");
-                let _ = std::io::stdout().flush();
-                let mut line = String::new();
-                std::io::stdin().read_line(&mut line)?;
-                if !matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes") { anyhow::bail!("convert: kept the project already there"); }
-                crate::native_project::convert_new(opts, false, true)?
-            }
-            ran => ran?,
+    let summary = match crate::native_project::convert_new(opts.clone(), native, assume_yes) {
+        Err(e) if e.to_string().starts_with(crate::native_project::PROJECT_EXISTS) && std::io::stdin().is_terminal() => {
+            print!("{e}. Replace it? [y/N] ");
+            let _ = std::io::stdout().flush();
+            let mut line = String::new();
+            std::io::stdin().read_line(&mut line)?;
+            if !matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes") { anyhow::bail!("convert: kept the project already there"); }
+            crate::native_project::convert_new(opts, native, true)?
         }
+        ran => ran?,
     };
 
     // Human-readable summary (stdout — the log facade goes to stderr).

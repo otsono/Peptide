@@ -10,9 +10,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
-/// Write `bytes` to `path` via a unique sibling temp file and atomic rename so a crash or
-/// disk-full error never leaves a truncated user file behind.
-pub fn write_atomic(path: &Path, bytes: impl AsRef<[u8]>) -> std::io::Result<()> {
+/// `bytes` in a unique temp file beside the file they are for, ready to be renamed over it: the temp file, and the
+/// file itself (a link followed).
+fn write_beside(path: &Path, bytes: &[u8]) -> std::io::Result<(PathBuf, PathBuf)> {
     // a link is written through to the file it names (the link stays a link), and the file keeps its permissions
     let linked = std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink());
     let real = if linked { std::fs::canonicalize(path)? } else { path.to_path_buf() };
@@ -23,7 +23,7 @@ pub fn write_atomic(path: &Path, bytes: impl AsRef<[u8]>) -> std::io::Result<()>
     let tmp = parent.join(format!(".peptide.tmp.{}.{}", std::process::id(), seq));
     let write_res = (|| -> std::io::Result<()> {
         let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
-        f.write_all(bytes.as_ref())?;
+        f.write_all(bytes)?;
         if let Some(p) = &perms { f.set_permissions(p.clone())?; }
         let _ = f.sync_all();
         Ok(())
@@ -32,11 +32,39 @@ pub fn write_atomic(path: &Path, bytes: impl AsRef<[u8]>) -> std::io::Result<()>
         let _ = std::fs::remove_file(&tmp);
         return Err(e);
     }
-    if let Err(e) = std::fs::rename(&tmp, path) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(e);
+    Ok((tmp, path.to_path_buf()))
+}
+
+/// Write `bytes` to `path` via a unique sibling temp file and atomic rename so a crash or
+/// disk-full error never leaves a truncated user file behind.
+pub fn write_atomic(path: &Path, bytes: impl AsRef<[u8]>) -> std::io::Result<()> {
+    let (tmp, path) = write_beside(path, bytes.as_ref())?;
+    std::fs::rename(&tmp, path).inspect_err(|_| { let _ = std::fs::remove_file(&tmp); })
+}
+
+/// several files written as `write_atomic` writes one, or none of them: every one is on the disk beside its place before
+/// the first is put there, and one that cannot be put there puts back the ones before it. the error names the file.
+pub fn write_all_atomic(files: &[(&Path, &[u8])]) -> Result<(), String> {
+    let mut ready: Vec<(PathBuf, PathBuf, Option<Vec<u8>>)> = Vec::new();
+    let mut failed = None;
+    for (path, bytes) in files {
+        match write_beside(path, bytes) {
+            Ok((tmp, real)) => { let was = std::fs::read(&real).ok(); ready.push((tmp, real, was)); }
+            Err(e) => { failed = Some(format!("{}: {e}", path.display())); break; }
+        }
     }
-    Ok(())
+    let mut put = 0;
+    while failed.is_none() && put < ready.len() {
+        let (tmp, real, _) = &ready[put];
+        match std::fs::rename(tmp, real) { Ok(()) => put += 1, Err(e) => failed = Some(format!("{}: {e}", real.display())) }
+    }
+    let Some(e) = failed else { return Ok(()) };
+    for (tmp, _, _) in &ready[put..] { let _ = std::fs::remove_file(tmp); }
+    for (_, real, was) in &ready[..put] {
+        let back = match was { Some(b) => write_atomic(real, b), None => std::fs::remove_file(real) };
+        if let Err(b) = back { return Err(format!("{e} (and {} could not be put back: {b})", real.display())); }
+    }
+    Err(e)
 }
 
 /// Default SSF2 install path if found on disk. SSF2 ships as a standalone
@@ -509,10 +537,7 @@ pub fn ensure_fraymakers_publish_folder(char_name: &str, char_output_path: &Path
         .map_err(|e| format!("create {}: {e}", custom_dir.display()))?;
 
     // Find the .fraytools project file in the character output dir.
-    let proj = std::fs::read_dir(char_output_path)
-        .map_err(|e| format!("read dir {}: {e}", char_output_path.display()))?
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .find(|p| p.extension().map(|x| x == "fraytools").unwrap_or(false))
+    let proj = find_project_file(char_output_path)
         .ok_or_else(|| format!("no .fraytools in {}", char_output_path.display()))?;
 
     let text = std::fs::read_to_string(&proj).map_err(|e| format!("read {}: {e}", proj.display()))?;
@@ -552,10 +577,7 @@ pub fn ensure_fraymakers_publish_folder(char_name: &str, char_output_path: &Path
 
 /// Find the `.fraytools` project file inside a converted character directory.
 pub fn find_project_file(char_output_path: &Path) -> Option<PathBuf> {
-    std::fs::read_dir(char_output_path)
-        .ok()?
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .find(|p| p.extension().map(|x| x == "fraytools").unwrap_or(false))
+    crate::native_project::project_file(char_output_path)
 }
 
 // ─── Windows console re-attach ───────────────────────────────────────────────
@@ -1155,6 +1177,23 @@ mod tests {
             .filter_map(|e| e.ok().map(|x| x.file_name().to_string_lossy().into_owned()))
             .collect();
         assert_eq!(entries, vec!["sample.json"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn files_written_together_are_all_written_or_none() {
+        let dir = std::env::temp_dir().join(format!("peptide_atomic_all_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("c/full")).unwrap();
+        let (a, b, c) = (dir.join("a"), dir.join("b"), dir.join("c"));
+        std::fs::write(&a, b"old").unwrap();
+        // (a file cannot take a folder's place, so the third fails once the first two are in)
+        assert!(write_all_atomic(&[(&a, b"new"), (&b, b"new"), (&c, b"new")]).unwrap_err().contains("c"));
+        assert_eq!(std::fs::read(&a).unwrap(), b"old");
+        assert!(!b.exists());
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2, "no temp file is left");
+        write_all_atomic(&[(&a, b"new"), (&b, b"new")]).unwrap();
+        assert_eq!((std::fs::read(&a).unwrap(), std::fs::read(&b).unwrap()), (b"new".to_vec(), b"new".to_vec()));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -1,0 +1,238 @@
+// Better Rollback Camera
+//
+// A rollback replays the last few ticks, and the camera can end up somewhere else in one frame.
+// This shows the camera where it was, then glides it to the new spot.
+//
+// When the match pauses to wait for the other player, a moving camera slows to a stop instead
+// of freezing.
+//
+// Both work through the "gap": how far the camera on screen is from the match's own camera.
+// The gap is added just before a frame is shown and taken off again before the next tick, so the
+// match never sees it.
+
+// ---- settings ----
+
+var GAP_KEPT_PER_TICK = 0.82;    // higher glides more slowly
+var LONGEST_GLIDE = 260;         // pixels: a bigger jump than this is shown as a jump
+var SPEED_KEPT_PER_TICK = 0.7;   // higher drifts further when the match pauses
+var MOST_DRIFT_TICKS = 8;
+var DRIFT_AFTER_ROLLBACK = 120;  // ticks: only drift this soon after a rollback, so never offline
+
+var SMALLEST_GAP = 0.05;         // pixels: closer than this counts as arrived
+var SMALLEST_ZOOM_GAP = 0.0005;
+var SECONDS_PER_TICK = 1 / 60;
+var NO_ROLLBACK_YET = -1000;
+var NO_MOVEMENT = { x: 0, y: 0, zoom: 0 };
+
+// ---- the match's own camera ----
+
+var newestFrame = -1;            // the latest frame of the match that has been played
+var lastRollbackFrame = NO_ROLLBACK_YET;
+var matchView = { x: 0, y: 0, zoom: 1 };
+var lastMove = NO_MOVEMENT;      // how far it moved in the latest tick
+var speed = NO_MOVEMENT;         // the steady part of that, which it can drift on with
+var matchOver = false;
+
+// ---- what is shown instead ----
+
+var gap = NO_MOVEMENT;
+var gapLastPass = NO_MOVEMENT;   // what it was before the latest ticks
+var gliding = false;
+var shownView = null;            // where the last frame showed the camera
+var realView = null;             // where the camera was before it was moved for that frame
+
+// ---- timing ----
+
+var secondsSinceTick = 0;
+var framesSinceTick = 0;
+var driftedTicks = 0;
+var ticksUntilLate = 0.8;        // how long after a tick the next one counts as late
+var tickedThisPass = false;
+var drawnBetweenTicks = false;   // something else (Unlocked FPS) moves the camera between ticks
+var listeningToFrames = false;
+
+// ---- small pieces used more than once ----
+
+// The smaller of two moves, or 0 if they go opposite ways. A sudden jolt is not steady movement.
+function steadyPart(a, b) {
+  if (a * b <= 0) {
+    return 0;
+  }
+  return Math.abs(a) < Math.abs(b) ? a : b;
+}
+
+function removeGap() {
+  gap = NO_MOVEMENT;
+  gapLastPass = NO_MOVEMENT;
+  gliding = false;
+}
+
+function shrinkGap() {
+  gap = {
+    x: gap.x * GAP_KEPT_PER_TICK,
+    y: gap.y * GAP_KEPT_PER_TICK,
+    zoom: gap.zoom * GAP_KEPT_PER_TICK
+  };
+  if (Math.abs(gap.x) < SMALLEST_GAP && Math.abs(gap.y) < SMALLEST_GAP && Math.abs(gap.zoom) < SMALLEST_ZOOM_GAP) {
+    removeGap();
+  }
+}
+
+// ---- when the match ticks ----
+
+function onNewTick(camera, frame) {
+  if (gliding) {
+    shrinkGap();
+  }
+
+  var move = {
+    x: camera.x - matchView.x,
+    y: camera.y - matchView.y,
+    zoom: camera.scaleX - matchView.zoom
+  };
+  if (newestFrame < 0 || Math.abs(move.x) > LONGEST_GLIDE || Math.abs(move.y) > LONGEST_GLIDE) {
+    move = NO_MOVEMENT;
+  }
+  speed = {
+    x: steadyPart(move.x, lastMove.x),
+    y: steadyPart(move.y, lastMove.y),
+    zoom: steadyPart(move.zoom, lastMove.zoom)
+  };
+  lastMove = move;
+  matchView = { x: camera.x, y: camera.y, zoom: camera.scaleX };
+  newestFrame = frame;
+
+  // With several frames to a tick the camera is still moving for longer, so wait longer too.
+  var severalFramesPerTick = framesSinceTick > 1 && driftedTicks == 0;
+  ticksUntilLate = drawnBetweenTicks || severalFramesPerTick ? 1.3 : 0.8;
+  drawnBetweenTicks = false;
+  framesSinceTick = 0;
+  secondsSinceTick = 0;
+  driftedTicks = 0;
+}
+
+// The match has replayed up to the frame it was already on. If its camera is somewhere else now,
+// the difference goes into the gap, so the screen stays where it was.
+function onRollback(camera, frame) {
+  lastRollbackFrame = frame;
+  gap = {
+    x: gap.x + matchView.x - camera.x,
+    y: gap.y + matchView.y - camera.y,
+    zoom: gap.zoom + matchView.zoom - camera.scaleX
+  };
+  gliding = true;
+  matchView = { x: camera.x, y: camera.y, zoom: camera.scaleX };
+  if (Math.abs(gap.x) > LONGEST_GLIDE || Math.abs(gap.y) > LONGEST_GLIDE) {
+    removeGap();
+  }
+}
+
+// ---- before and after each frame on screen ----
+
+// Puts the match's own camera back before the match runs again.
+function onFrameStart(event) {
+  var camera = Peptide.getCameraView();
+  if (shownView != null && camera != null && camera.x == shownView.x && camera.y == shownView.y) {
+    camera.x = realView.x;
+    camera.y = realView.y;
+    camera.scaleX = realView.scaleX;
+    camera.scaleY = realView.scaleY;
+  }
+  shownView = null;
+  tickedThisPass = false;
+  secondsSinceTick += event.data.elapsed;
+}
+
+// Moves the camera by the gap, just before the frame is shown.
+function onFrameEnd(event) {
+  framesSinceTick += 1;
+  var camera = Peptide.getCameraView();
+  if (camera == null) {
+    return;
+  }
+  var isBetweenTicks = camera.x != matchView.x || camera.y != matchView.y || camera.scaleX != matchView.zoom;
+  if (driftedTicks == 0 && isBetweenTicks) {
+    drawnBetweenTicks = true;
+  }
+
+  if (matchOver) {
+    // No more ticks are coming to shrink the gap, so it is done here.
+    if (gliding && secondsSinceTick > SECONDS_PER_TICK * 0.8) {
+      secondsSinceTick = 0;
+      shrinkGap();
+      gapLastPass = gap;
+    }
+  } else if (newestFrame - lastRollbackFrame < DRIFT_AFTER_ROLLBACK) {
+    // The match is paused: drift on, a little less each tick.
+    while (driftedTicks < MOST_DRIFT_TICKS && secondsSinceTick > SECONDS_PER_TICK * (driftedTicks + ticksUntilLate)) {
+      driftedTicks += 1;
+      speed = {
+        x: speed.x * SPEED_KEPT_PER_TICK,
+        y: speed.y * SPEED_KEPT_PER_TICK,
+        zoom: speed.zoom * SPEED_KEPT_PER_TICK
+      };
+      gap = { x: gap.x + speed.x, y: gap.y + speed.y, zoom: gap.zoom + speed.zoom };
+      gapLastPass = gap;
+      gliding = true;
+    }
+  }
+
+  if (!gliding) {
+    return;
+  }
+  realView = { x: camera.x, y: camera.y, scaleX: camera.scaleX, scaleY: camera.scaleY };
+
+  // If the camera is part way between two ticks, the gap has to be as well.
+  var amount = 1;
+  if (isBetweenTicks) {
+    amount = Peptide.sinceTick();
+    if (amount == null || amount < 0 || amount > 1) {
+      amount = 1;
+    }
+  }
+  var zoomGap = gapLastPass.zoom + (gap.zoom - gapLastPass.zoom) * amount;
+  camera.x += gapLastPass.x + (gap.x - gapLastPass.x) * amount;
+  camera.y += gapLastPass.y + (gap.y - gapLastPass.y) * amount;
+  camera.scaleX += zoomGap;
+  camera.scaleY += zoomGap;
+  shownView = { x: camera.x, y: camera.y };
+}
+
+// ---- listening ----
+
+function onTickEnd(event) {
+  // Started here, not at the top, so these run after anything else that moves the camera.
+  if (!listeningToFrames) {
+    listeningToFrames = true;
+    Peptide.addEventListener(PeptideEvent.FRAME_START, onFrameStart);
+    Peptide.addEventListener(PeptideEvent.FRAME_END, onFrameEnd);
+  }
+
+  var camera = Peptide.getCameraView();
+  var frame = event.data.match.elapsedFrames;
+
+  var isNewMatch = frame < newestFrame - 60;
+  if (camera == null || isNewMatch) {
+    newestFrame = -1;
+    lastRollbackFrame = NO_ROLLBACK_YET;
+    removeGap();
+  }
+  if (camera == null) {
+    return;
+  }
+
+  if (!tickedThisPass) {
+    tickedThisPass = true;
+    gapLastPass = gap;
+  }
+
+  if (frame > newestFrame) {
+    onNewTick(camera, frame);
+  } else if (frame == newestFrame) {
+    onRollback(camera, frame);
+  }
+}
+
+Peptide.addEventListener(PeptideEvent.MATCH_STARTED, function(event) { matchOver = false; });
+Peptide.addEventListener(PeptideEvent.MATCH_ENDED, function(event) { matchOver = true; });
+Peptide.addEventListener(PeptideEvent.TICK_END, onTickEnd);

@@ -103,12 +103,12 @@ impl ProjectileStats {
         let mut out = Taken::default();
         // (one its stats state that its code's writes keep from being taken: said)
         for (k, c) in self.code.iter().filter(|(k, c)| states(k, c) && !keys.contains(&k.as_str())) {
-            if c.yields_to.as_deref().is_some_and(|y| keys.contains(&y)) || c.same_as.as_deref().is_some_and(|y| keys.contains(&y)) { continue }
+            if c.yields_to.as_deref().is_some_and(|y| y.split('|').any(|y| keys.contains(&y))) || c.same_as.as_deref().is_some_and(|y| keys.contains(&y)) { continue }
             out.untaken.push(format!("moves by its declared {k}, which its code or another declaration of its clip changes as it flies: not ported"));
         }
         let named = crate::re!(r"\{([A-Za-z_]\w*)(?:\|(-?[0-9.]+))?\}");
         for (k, c) in taken {
-            if c.yields_to.as_deref().is_some_and(|y| keys.contains(&y)) { continue }
+            if c.yields_to.as_deref().is_some_and(|y| y.split('|').any(|y| keys.contains(&y))) { continue }
             for line in &c.code {
                 let mut t = line.clone();
                 for (u, f) in units { t = t.replace(&format!("{{@{u}}}"), &super::attack_stats::num(*f)); }

@@ -55,19 +55,16 @@ function onFloor(listener) {
 	}
 }
 
+//: AIRBORNE when the speed it has is kept: off the floor, and as it is made where nothing else kept it
 // each frame, once its age has counted it: a rise kept, and the speed it has in the air kept for
-// the next touch (its launch, on its first)
+// the next touch
 function airFrame() {
 	if (risen.get()) {
 		risen.set(false);
 		self.setXSpeed(riseX.get());
 		self.setYSpeed(riseY.get());
 	}
-	var launched = self.exports.__launched;
-	if (age.get() == 1 && launched != null && launched.xs != null) {
-		airX.set(launched.xs);
-		airY.set(launched.ys);
-	} else if (!self.isOnFloor() || age.get() == 1) {
+	if (AIRBORNE) {
 		airX.set(self.getXSpeed());
 		airY.set(self.getYSpeed());
 	}

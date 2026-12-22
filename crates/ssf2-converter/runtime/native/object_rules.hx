@@ -189,3 +189,17 @@ function throughOf() {
 	for (f in bodyFacesOf()) return f.drop == true;
 	return false;
 }
+
+// ---- kept_boxes
+// what its code has written on its boxes (by which of its writes it is), and the animation it was last
+// put on: this engine gives each animation's boxes the stats its file declares, each time it is played
+var boxWrites = self.makeObject([]);
+var boxesIn = self.makeObject(null);
+function writeBox(which, i, stats) {
+	boxWrites.set(boxWrites.get().filter(function(w) { return w.which != which || w.i != i; }).concat([{ which: which, i: i, stats: stats }]));
+	self.updateHitboxStats(i, stats);
+}
+function keepBoxes() {
+	boxesIn.set(self.getAnimation());
+	for (w in boxWrites.get()) self.updateHitboxStats(w.i, w.stats);
+}

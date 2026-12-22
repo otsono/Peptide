@@ -17,12 +17,14 @@ path = "src/lib.rs"
 dev-tools = []
 
 [dependencies]
+fra_pack = { path = "../fra-pack" } # the frames of a tween
 rayon = "1.10" # the flattened pictures drawn side by side
 # ruffle publishes the crate rarely; this is its main branch at a fixed commit
 swf = { git = "https://github.com/ruffle-rs/ruffle", rev = "5edd0008936bc25b110ef071a1f45aec39fba1d5" }
 flate2 = "1.0"
 serde = { version = "1.0", features = ["derive", "rc"] }
-serde_json = "1.0"
+# (as the app reads them, so a conversion comes out the same built with it or alone)
+serde_json = { version = "1.0", features = ["float_roundtrip"] }
 toml = "0.8"
 fasteval = "0.2"
 anyhow = "1.0"

@@ -37,7 +37,7 @@ pub fn generate(output_dir: &Path, char_name: &str, char_pascal: &str, data: &Ch
     // to the characters he copies, and mario's cape explosion is another's too. They are found
     // and brought across the same way a shared sound is, and from then on they are effects of
     // this character like any other: in the map below, and emitted as entities.
-    let imported = import_shared_effects(data, effects, output_dir, char_name, char_pascal, input_path);
+    let imported = import_shared_effects(data, effects, &char_dir, char_name, char_pascal, input_path);
     let effects: &[crate::image_extractor::DiscoveredEffect] = &if imported.is_empty() {
         effects.to_vec()
     } else {
@@ -508,7 +508,7 @@ fn generate_hitbox_stats(data: &CharacterData, _char_id: &str, splits: &[crate::
             let inherited = direct.is_none() && base.is_some();
             let found = direct.or_else(|| base.as_deref().and_then(|b| attack_lookup.get(b).copied()));
             if let Some(attack) = found {
-                out.push_str(&format_attack(move_name, &attack.hitboxes, false,
+                out.push_str(&format_attack(move_name, &attack.hitboxes,
                     if inherited { base.as_deref() } else { None }, turned.contains(move_name)));
             } else if move_name == "emote" {
                 out.push_str(req("character.stats.hitbox_emote", &t.hitbox_emote));
@@ -518,15 +518,9 @@ fn generate_hitbox_stats(data: &CharacterData, _char_id: &str, splits: &[crate::
         }
     }
 
-    // Extra attacks from SSF2 that don't map to standard moves
+    // (an attack the engine has no move of gets its entry with the animations that show it: `attack_boxes`)
     let extras: Vec<_> = data.attacks.iter()
         .filter(|a| !standard.contains(a.name.as_str())).collect();
-    if !extras.is_empty() {
-        out.push_str(req("character.stats.hitbox_extras_header", &t.hitbox_extras_header));
-        for attack in &extras {
-            out.push_str(&format_attack(&attack.name, &attack.hitboxes, true, None, turned.contains(attack.name.as_str())));
-        }
-    }
     // an animation the timeline was cut into is the same attack as the one it was cut from (the
     // source keys the attack by its label): pikachu's skull bash flies on `special_side_attack`,
     // cut from `special_side`, and its box hit for nothing with no stats of its own
@@ -536,7 +530,7 @@ fn generate_hitbox_stats(data: &CharacterData, _char_id: &str, splits: &[crate::
         let n = split.fm_name.as_str();
         if named.contains(n) || n == split.source_anim { continue }
         if let Some(attack) = attack_lookup.get(split.source_anim.as_str()).copied() {
-            out.push_str(&format_attack(n, &attack.hitboxes, false, Some(split.source_anim.as_str()), turned.contains(n)));
+            out.push_str(&format_attack(n, &attack.hitboxes, Some(split.source_anim.as_str()), turned.contains(n)));
             named.insert(n);
         }
     }
@@ -645,15 +639,10 @@ fn base_attack_name(move_name: &str) -> Option<String> {
     None
 }
 
-fn format_attack(name: &str, hitboxes: &[Hitbox], is_extra: bool, inherited_from: Option<&str>, turned: bool) -> String {
+fn format_attack(name: &str, hitboxes: &[Hitbox], inherited_from: Option<&str>, turned: bool) -> String {
     let t = &crate::mappings::script_templates().character.stats;
     let req = crate::mappings::require_template;
     let limb = guess_limb(name);
-    // Always build the block with a real tab prefix; an `is_extra` block is commented out WHOLE
-    // below. (The old code only commented the opening `// SSF2: name: {` line and left the hitbox
-    // body active+keyless — a syntax error that broke the ENTIRE HitboxStats object parse, so NO
-    // hitboxes got stats and converted characters couldn't deal damage. Hurtboxes need no stats,
-    // so they kept working — which is exactly the observed bug.)
     let prefix = "\t";
     let mut out = String::new();
     if let Some(base) = inherited_from {
@@ -744,16 +733,13 @@ fn format_attack(name: &str, hitboxes: &[Hitbox], is_extra: bool, inherited_from
             .replace("{{limb}}", &limb));
     }
     out.push_str(req("character.stats.hitbox_attack_close", &t.hitbox_attack_close));
-    if is_extra {
-        // Comment the ENTIRE block — an SSF2 extra has no FM move name, so it's documentation
-        // only. Commenting every line keeps it inert (and syntactically valid).
-        out = out.lines()
-            .map(|l| format!("\t// SSF2: {}", l.trim_start()))
-            .collect::<Vec<_>>()
-            .join("\n");
-        out.push('\n');
-    }
     out
+}
+
+/// an attack's boxes as one animation's entry, from its declaration (`attackBoxes`)
+pub fn attack_boxes(anim: &str, decl: &crate::model::declare::Value) -> Option<String> {
+    let boxes = crate::extractor::convert_hitboxes(&declared_projectile(decl).hitboxes);
+    (!boxes.is_empty()).then(|| format_attack(anim, &boxes, None, false))
 }
 
 /// whether a source box is reversible: stated, else the source's default (it is)
@@ -3117,6 +3103,39 @@ pub(crate) fn best_match_projectile_data<'a>(
     })
 }
 
+/// a projectile's declared numbers and yes/nos as this engine's stats, a line each, and the engine's
+/// names they take
+fn stated_physics(d: &crate::abc_parser::ProjectileData) -> (Vec<String>, std::collections::BTreeSet<&'static str>) {
+    let ptables = crate::mappings::projectile_tables();
+    let line = |field: &str, value: &str| crate::mappings::require_template("projectile.stats.proj_stats_physics_line", &crate::mappings::script_templates().projectile.stats.proj_stats_physics_line)
+        .replace("{{field}}", field).replace("{{value}}", value);
+    let mut taken = std::collections::BTreeSet::new();
+    let mut out: Vec<String> = Vec::new();
+    for pm in &ptables.physics_map {
+        if taken.contains(pm.fm.as_str()) { continue; }
+        if let Some(v) = d.stats.get(pm.ssf2.as_str()) {
+            // in this engine's units, the same way a character's stats convert
+            let cfg = crate::mappings::character_stats();
+            let scaled = match pm.scale.as_str() {
+                "velocity" => *v * cfg.scaling.velocity_scale(),
+                "accel" => *v * cfg.scaling.accel_scale(),
+                // a size is stated in the entity's own units, as its boxes are
+                _ => *v,
+            };
+            out.push(line(&pm.fm, &fmt_num(scaled)));
+            taken.insert(pm.fm.as_str());
+        }
+    }
+    // and the yes/no things it says about itself
+    for fm in &ptables.flag_map {
+        if let Some(v) = d.flags.get(fm.ssf2.as_str()) {
+            let v = if fm.invert { !v } else { *v };
+            out.push(line(&fm.fm, &v.to_string()));
+        }
+    }
+    (out, taken)
+}
+
 pub(crate) fn generate_projectile_stats(
     _char_id: &str,
     entity_id: &str,
@@ -3138,32 +3157,7 @@ pub(crate) fn generate_projectile_stats(
     let (mut physics_lines, mut todo_lines, source_note): (Vec<String>, Vec<String>, String) =
         match ssf2_match {
             Some(d) if !d.stats.is_empty() => {
-                let mut taken: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
-                let mut out: Vec<String> = Vec::new();
-                for pm in &ptables.physics_map {
-                    if taken.contains(pm.fm.as_str()) { continue; }
-                    if let Some(v) = d.stats.get(pm.ssf2.as_str()) {
-                        // in this engine's units, the same way a character's stats convert
-                        let cfg = crate::mappings::character_stats();
-                        let scaled = match pm.scale.as_str() {
-                            "velocity" => *v * cfg.scaling.velocity_scale(),
-                            "accel" => *v * cfg.scaling.accel_scale(),
-                            // a size is stated in the entity's own units, as its boxes are
-                            _ => *v,
-                        };
-                        out.push(req("projectile.stats.proj_stats_physics_line", &t.proj_stats_physics_line)
-                            .replace("{{field}}", &pm.fm).replace("{{value}}", &fmt_num(scaled)));
-                        taken.insert(pm.fm.as_str());
-                    }
-                }
-                // and the yes/no things it says about itself
-                for fm in &ptables.flag_map {
-                    if let Some(v) = d.flags.get(fm.ssf2.as_str()) {
-                        let v = if fm.invert { !v } else { *v };
-                        out.push(req("projectile.stats.proj_stats_physics_line", &t.proj_stats_physics_line)
-                            .replace("{{field}}", &fm.fm).replace("{{value}}", &v.to_string()));
-                    }
-                }
+                let (out, taken) = stated_physics(d);
                 // Surface any SSF2 stat keys we didn't map as TODOs -- except the ones the port
                 // applies in the projectile's own script or at the spawn (handled_in_script), which
                 // get an accurate note instead of a misleading "no mapping".
@@ -3261,15 +3255,25 @@ pub(crate) fn generate_projectile_hitbox_stats(
     projectile_hitbox_text(entity_id, &projectile_anim_names(proj).all, ssf2_match)
 }
 
-/// a projectile's hitbox stats written again from the declaration another package states for it
-/// (a shot a class of that package declares, an item the game's shared packages lend), where the
-/// conversion found none of its own and wrote placeholders: each animation the file already names
-/// takes the declared boxes. whether it did
-pub(crate) fn restate_projectile_hitboxes(path: &Path, entity_id: &str, decl: &crate::model::declare::Value) -> std::io::Result<bool> {
+/// a projectile's stats written again from the declaration another package states for it, where the
+/// conversion found none of its own: what that declares over the defaults
+pub(crate) fn restate_projectile_stats(path: &Path, decl: &crate::model::declare::Value) -> std::io::Result<()> {
+    let Ok(text) = fs::read_to_string(path) else { return Ok(()) };
+    // (the placeholder note `proj_stats_source_default` writes)
+    if !text.contains("no matching projectile-stats entry") { return Ok(()) }
+    let stated = stated_physics(&declared_projectile(decl)).0;
+    if stated.is_empty() { return Ok(()) }
+    let field = |l: &str| l.split_once(':').map(|(f, _)| f.trim().to_string());
+    let mut lines: Vec<String> = text.lines().filter(|l| !stated.iter().any(|s| field(s) == field(l))).map(String::from).collect();
+    let at = lines.iter().position(|l| l.trim_start().starts_with("shadows:")).map(|i| i + 1).unwrap_or(lines.len().saturating_sub(1));
+    lines.splice(at..at, stated.iter().flat_map(|s| s.lines()).map(String::from));
+    let t = &crate::mappings::script_templates().projectile.stats;
+    fs::write(path, (lines.join("\n") + "\n").replace(t.proj_stats_source_default.trim(), t.proj_stats_source_matched.trim()))
+}
+
+/// a declaration as the source's parser reads one
+fn declared_projectile(decl: &crate::model::declare::Value) -> crate::abc_parser::ProjectileData {
     use crate::model::declare::Value;
-    let Ok(text) = fs::read_to_string(path) else { return Ok(false) };
-    // (the placeholder note `proj_hitbox_source_default` writes)
-    if !text.contains("no matching SSF2 projectile-stats entry") { return Ok(false) }
     // its boxes, as the source's parser reads a declaration's: the boxes of `attackBoxes`, else of
     // each record it holds, each under the index its name gives it (`attackBox2` the second)
     fn boxes(v: &Value) -> Vec<std::collections::BTreeMap<String, f64>> {
@@ -3292,14 +3296,33 @@ pub(crate) fn restate_projectile_hitboxes(path: &Path, entity_id: &str, decl: &c
         if out.is_empty() { for (_, v) in o { out.extend(boxes(v)); } }
         out
     }
-    let data = crate::abc_parser::ProjectileData {
+    crate::abc_parser::ProjectileData {
         stats: decl.entries().iter().filter_map(|(k, v)| match v { Value::Num(n) => Some((k.clone(), *n)), _ => None }).collect(),
         flags: decl.entries().iter().filter_map(|(k, v)| match v { Value::Bool(b) => Some((k.clone(), *b)), _ => None }).collect(),
         names: decl.entries().iter().filter_map(|(k, v)| match v { Value::Str(x) => Some((k.clone(), x.clone())), _ => None }).collect(),
         hitboxes: boxes(decl),
-    };
+    }
+}
+
+/// what a declaration says of a projectile that was read with less (its class states the rest)
+pub(crate) fn add_declared(data: &mut crate::abc_parser::ProjectileData, decl: &crate::model::declare::Value) {
+    let all = declared_projectile(decl);
+    for (k, v) in all.stats { data.stats.entry(k).or_insert(v); }
+    for (k, v) in all.flags { data.flags.entry(k).or_insert(v); }
+    for (k, v) in all.names { data.names.entry(k).or_insert(v); }
+    if data.hitboxes.is_empty() { data.hitboxes = all.hitboxes; }
+}
+
+/// a projectile's hitbox stats written again from the declaration another package states for it
+/// (a shot a class of that package declares, an item the game's shared packages lend), where the
+/// conversion found none of its own and wrote placeholders: each animation the file already names
+/// takes the declared boxes. whether it did
+pub(crate) fn restate_projectile_hitboxes(path: &Path, entity_id: &str, decl: &crate::model::declare::Value) -> std::io::Result<bool> {
+    let Ok(text) = fs::read_to_string(path) else { return Ok(false) };
+    // (the placeholder note `proj_hitbox_source_default` writes)
+    if !text.contains("no matching SSF2 projectile-stats entry") { return Ok(false) }
     // (one box to an index: the first state that declares it, as an object literal keeps one)
-    let mut data = data;
+    let mut data = declared_projectile(decl);
     let mut seen = std::collections::BTreeSet::new();
     data.hitboxes.retain(|hb| seen.insert(hb.get(crate::abc_parser::BOX_INDEX_KEY).map(|v| *v as i64).unwrap_or(0)));
     if data.hitboxes.is_empty() { return Ok(false) }
@@ -3612,7 +3635,7 @@ pub fn set_lent_effect_code(code: &[String]) {
 fn import_shared_effects(
     data: &CharacterData,
     have: &[crate::image_extractor::DiscoveredEffect],
-    output_dir: &Path,
+    char_dir: &Path,
     char_name: &str,
     char_pascal: &str,
     input_path: &Path,
@@ -3633,8 +3656,7 @@ fn import_shared_effects(
         .collect();
     if want.is_empty() { return Vec::new() }
     let asked = want.len();
-    let char_id = char_name.to_lowercase();
-    let sprites = output_dir.join(&char_id).join("library/sprites");
+    let sprites = char_dir.join("library/sprites");
     let mut out = Vec::new();
     for (pkg_id, swf_bytes) in crate::shared_packages::all_data_packages() {
         if want.is_empty() { break }
