@@ -327,7 +327,7 @@
       if(t.t==="op"){
         if(t.v==="->"){ p++; if(e.name) decl[e.name]=1; const b=expr(); return { blk:b.blk, ty:null }; }
         if(t.v==="++"||t.v==="--"){ if(e.blk||e.paren) return e; p++; return next({ blk:false, ty:null }); }
-        p++; const r=expr(); if(t.v==="="&&e.name){ if(decl[e.name]) setVar(e.name, r); else decl[e.name]=1; }   // (a name first written to is made by that)
+        p++; const r=expr(); if(t.v==="="&&e.name&&(e.name!=="self"||decl.self)){ if(decl[e.name]) setVar(e.name, r); else decl[e.name]=1; }   // (a name first written to is made by that, but `self` is the game's)
         return { blk:r.blk, ty:null };
       }
       if(t.t!=="p") return e;
