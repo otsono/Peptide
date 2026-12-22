@@ -587,21 +587,21 @@ fn assert_balanced_stats(s: &str, context: &str) {
 /// Only touches structural trailing commas; commas BETWEEN fields are untouched.
 fn strip_trailing_commas(s: &str) -> String {
     let b = s.as_bytes();
-    let mut out = String::with_capacity(s.len());
+    let mut out = Vec::with_capacity(s.len());
     let mut i = 0;
     while i < b.len() {
         if b[i] == b',' {
             let mut j = i + 1;
-            while j < b.len() && (b[j] as char).is_whitespace() { j += 1; }
+            while j < b.len() && b[j].is_ascii_whitespace() { j += 1; }
             if j < b.len() && b[j] == b'}' {
                 i += 1; // drop the comma, keep the whitespace that follows
                 continue;
             }
         }
-        out.push(b[i] as char);
+        out.push(b[i]);
         i += 1;
     }
-    out
+    String::from_utf8(out).expect("only commas are taken out")
 }
 
 fn guess_limb(move_name: &str) -> String {
@@ -3550,6 +3550,7 @@ mod hitbox_split_tests {
 
     #[test]
     fn strip_trailing_commas_removes_only_structural_commas() {
+        assert_eq!(strip_trailing_commas("// a → b — c\n{ d: \"é\", }"), "// a → b — c\n{ d: \"é\" }");
         let got = strip_trailing_commas("{ jab1: { hitbox0: { d: 1, a: 2 }, }, }");
         // the trailing commas before } are gone; the comma between fields stays
         assert_eq!(got, "{ jab1: { hitbox0: { d: 1, a: 2 } } }");
