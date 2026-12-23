@@ -386,9 +386,11 @@ the home screen's corner. playing the project:
   a strip under the game holds what is used most: the move's loop on or off (off as Live opens), record, the
   game's own collision boxes, the damage counters, how loud the game is, and a gear for the rest (what the second
   fighter does and the damage it starts at, how a recording rolls back, the controls).
-  a click on the game plays the fighter by hand: the keyboard and the first controller go to it
-  and nothing else in the app hears them until a click elsewhere or Escape, and the loop stands
-  aside until its button is pressed again (`live_by_hand`, `live_hold`; the page's `LIVE_MAP`).
+  while Live is up every key goes to the game, Escape and the editor's own single keys included, but for
+  one typed in a text field, one for an open menu or dialog, and the app's shortcuts (cmd, ctrl off a
+  Mac). the first controller goes to it too, text field or not. the stage is outlined while keys are the
+  game's, and the first of them (or a click on the game, which also leaves a text field) has the loop stand
+  aside until its button is pressed again (`live_by_hand`, `live_hold`; the page's `liveUp`, `liveTyping`).
   saving while Live is on starts it again, so the game reads the saved project and plays the
   move with the new values (a stale Fraymakers session is forgotten, an SSF2 one refreshed).
   what is held is written to the fighter at the start of every frame and kept by frame.
@@ -406,7 +408,7 @@ the home screen's corner. playing the project:
   no pause or frame step: the game offers none to a match started this way. the game is held
   still while Live is not showing (Draft, Game or another screen, `trail_engine::live_pause`)
   and goes on when it shows again, but is never held while a start or the end of a loop still talks
-  to it (`InUse`); keys and pads reach it while the stage has focus.
+  to it (`InUse`); keys and pads reach it while Peptide's window is in front.
   Live plays the game the project is native to (the project's notes), and only that one. a project
   native to SSF2 is built into its package and played in SSF2 on a stage of its own, with the
   loop, hand play, the second fighter and its starting damage (a kept `peptide ssf2 session`
@@ -1046,7 +1048,9 @@ the home screen's corner. playing the project:
   places with a neighbour (alt + arrows), drag along the frames together, on every layer they are picked on, and
   delete together (`edKeyCopy`, `edKeyPaste`, `edKeyMove`, `edKeysShift`,
   `edKeysRemove`). one frame picked out of a longer keyframe copies alone, and Delete leaves it empty
-  (`edPart`, `edClear`). either edge of what is picked drags: inward, a blank keyframe fills the
+  (`edPart`, `edClear`). a right click picks the frame under it unless that is picked already. its Delete Frame
+  takes one frame and never the keyframe (a keyframe of one frame keeps it), and it clears what is picked: the
+  frame, or the whole keyframes (`edKeysClear`), every frame after staying where it is. either edge of what is picked drags: inward, a blank keyframe fills the
   frames it leaves, so nothing after it moves; outward, it takes the place of what is there
   (`edEdgeDrag`, `edEdgeMove`). Project settings (File menu) shows in Properties the
   project file's frame rate and publish folders and the manifest's package id and content,

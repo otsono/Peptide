@@ -120,10 +120,6 @@
     const made=blank?edBlank(l, k.start+k.length-f):{ id:edUid(), start:f, length:k.start+k.length-f, symbol:k.symbol?Object.assign(JSON.parse(JSON.stringify(k.symbol)), { $id:edUid() }):null, name:l.type==="LABEL"?(k.name||""):null, code:l.type==="FRAME_SCRIPT"?"":null, tweened:k.tweened };
     k.length=f-k.start; l.keyframes.splice(l.keyframes.indexOf(k)+1, 0, made); edStarts(l); ED.keys={}; ED.keys[made.id]=1; ED.sel={ kind:"layer", id:l.id }; edShaped(now);
   }
-  function edKeyRemove(layerId, kfId){ // its frames go to the keyframe before it (or after, for the first)
-    const now=trailNow(), l=now&&now.move&&edLayerOf(now, layerId); if(!l) return; const i=l.keyframes.findIndex(q=>q.id===kfId); if(i<0||l.keyframes.length<2) return;
-    edTouch(now); l.keyframes[i>0?i-1:1].length+=l.keyframes[i].length; l.keyframes.splice(i, 1); edShaped(now);
-  }
   // KEYFRAMES PICKED. a press on a keyframe picks it, and with shift or cmd held it joins or leaves the ones picked. those
   // (or, with none picked, the one under the playhead on the selected layer) are copied, pasted in at the playhead, moved a
   // place along their lane, or deleted together
@@ -216,6 +212,10 @@
   // frames a up to b of a lane left empty, everything else staying where it is
   function edClear(l, a, b){ const e=edBlank(l, b-a); edLayOver(l, a, [e]); edTidy(l, new Set([e.id])); }
   function edFrameClear(layerId, f){ const now=trailNow(), l=now&&now.move&&edLayerOf(now, layerId), k=l&&edKeyAt(l, f); if(!k||l.locked||edEmpty(k)) return; edTouch(now); edClear(l, f, f+1); ED.keys={}; edShaped(now); }
+  function edKeysClear(p){          // these keyframes ([{ layer, key }]) left empty, each frame staying where it is
+    const now=trailNow(), go=p.filter(x=>!x.layer.locked&&!edEmpty(x.key)); if(!now||!now.move||!go.length) return; edTouch(now); const at=go.map(x=>[x.layer, x.key.start, x.key.start+x.key.length]);
+    at.forEach(a=>edClear(a[0], a[1], a[2])); ED.keys={}; edShaped(now);
+  }
   // an edge ("l" or "r") of what is picked, on every lane it is on, moved `by` frames. inward, the frames it leaves are
   // empty (an empty keyframe's, picked alone, go to the one beside it); outward, it takes the place of what was there. a lane keeps a frame
   function edEdgeMove(now, side, by){

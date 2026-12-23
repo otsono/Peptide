@@ -558,7 +558,8 @@ pub fn live_ask(line: &str, with_move: bool) {
 /// the fighter is played by hand from here on (or goes back to its loop).
 pub fn live_by_hand(on: bool) {
     LIVE_PLAY.store(on, std::sync::atomic::Ordering::SeqCst);
-    if !on { if let Ok(mut q) = LIVE_KEYS.lock() { q.clear(); } }
+    // (keys let go still reach the game: one it never heard of would stay down)
+    if !on { if let Ok(mut q) = LIVE_KEYS.lock() { q.retain(|k| !k.2); } }
     if !on { LIVE_MASK.store(0, std::sync::atomic::Ordering::SeqCst); }
     live_wake();
 }
@@ -1211,6 +1212,8 @@ fn live_begin(want: u64, project: &Path, move_name: &str, selected_file: &str, n
                             link.still_there()?;
                         }
                     }
+                    let keys: Vec<(u32, u32, bool)> = LIVE_KEYS.lock().map(|mut q| q.drain(..).collect()).unwrap_or_default();
+                    for (code, location, _) in keys.into_iter().filter(|k| !k.2) { g.key(&mut link, code, location, false)?; }
                     if told.mask != 0 { g.hold(&mut link, 0)?; told.mask = 0; }
                     return Ok(true);
                 }
