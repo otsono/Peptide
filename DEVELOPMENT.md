@@ -366,7 +366,19 @@ the home screen's corner. playing the project:
   side and the camera kept close on them. a move the ground will not start is tried from the
   air, and one the game starts neither way is said so.
   on Windows the game's own window is laid over the stage once it is up, is hidden when the stage
-  goes back to Draft, and the game is ended when Peptide closes.
+  goes back to Draft, and the game is ended when Peptide closes, however it closes. Live takes only the
+  window of the game it started itself, never one the player has open beside it.
+  a call that changes another program's window waits for that program, so on windows nothing asks a
+  game for its window without checking that it answers (`answers` in `src/game_view.rs`), its window
+  is hidden before the game is held still, and it is let go on before Peptide closes.
+  the editor's game is not given the mouse on windows (`EnableWindow` in `take`): a game that takes it
+  pins the pointer in place and, inside another window, never lets it go. a click on the game reaches
+  Peptide's own window, which tells the page (`onGameClick`), and the page passes the controls on.
+  in windows' volume mixer Peptide and the games it runs are one entry, named Peptide
+  (`src/gui/mixer.rs`): their sound sessions are one group, and a level given to either is given to
+  both. a mixer already open as a game starts lists the game too until it is opened again. the game
+  gets the level it had before back once it has ended, as Peptide closes (`mixer-levels.json` keeps
+  those levels meanwhile, for a Peptide that ended without closing). Live's own volume comes on top of that one.
   on macOS the game's picture lies under the page (the page is see-through there, the window's own
   colour behind the rest), so it takes the whole stage and the stage's trays float over it. the
   trays are faint until the mouse nears them.
@@ -392,7 +404,8 @@ the home screen's corner. playing the project:
   is in Live in a few seconds, with no restart.
   no pause or frame step: the game offers none to a match started this way. the game is held
   still while Live is not showing (Draft, Game or another screen, `trail_engine::live_pause`)
-  and goes on when it shows again; keys and pads reach it while the stage has focus.
+  and goes on when it shows again, but is never held while a start or the end of a loop still talks
+  to it (`InUse`); keys and pads reach it while the stage has focus.
   Live plays the game the project is native to (the project's notes), and only that one. a project
   native to SSF2 is built into its package and played in SSF2 on a stage of its own, with the
   loop, hand play, the second fighter and its starting damage (a kept `peptide ssf2 session`

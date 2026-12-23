@@ -34,6 +34,12 @@ enum Ev {
     Js(String),   // arbitrary JS to evaluate (status, modal, reconnect/boot callbacks)
     Overlay(bool),// engage/disengage overlay (float-on-top) — fired when a session connects
     GameView(String), // where on the page the game's own picture goes (`{x,y,w,h}`), or "off"
+    #[cfg(windows)]
+    GameComing,       // the editor's own game is being started: its window is kept off the desktop as it comes up
+    #[cfg(windows)]
+    PageDied { gone: bool }, // the page's own process ended (`gone`: the web view with it, so no page can be shown again)
+    #[cfg(windows)]
+    PageBack,         // the page has loaded again after that
     LensSnap,         // glass has appeared over the page: take a picture of the page for it to bend
     ProbeShot(String),          // a probe run asks for a picture of the window, written to this path
     ProbeFrame,                 // ...or for one frame of the page drawn now (a locked screen draws none by itself)
@@ -202,6 +208,8 @@ pub fn launch() -> std::io::Result<()> {
     #[cfg(target_os = "linux")]
     apply_default_linux_env_vars();
     crate::trail_engine::claim_instance();
+    #[cfg(windows)]
+    mixer::start();
     thread::spawn(register_link_scheme);
     
     let event_loop = EventLoopBuilder::<Ev>::with_user_event().build();
@@ -563,9 +571,13 @@ pub fn launch() -> std::io::Result<()> {
     {
         let crash_proxy = std::sync::Mutex::new(event_loop.create_proxy());
         crate::crash_log::on_crash(move |said| {
-            if let Ok(px) = crash_proxy.lock() { let _ = px.send_event(Ev::Js(format!("window.onCrash && onCrash({})", js_str(&said)))); }
+            if let Ok(px) = crash_proxy.lock() { let _ = px.send_event(Ev::Js(format!("window.onAppCrash && onAppCrash({})", js_str(&said)))); }
         });
     }
+    #[cfg(windows)]
+    let (mut page_deaths, mut page_died) = (0, None);
+    #[cfg(windows)]
+    page_process::watch(&webview, event_loop.create_proxy());
     let mut recorder = std::env::var_os("PEPTIDE_RECORD_MP4")
         .filter(|s| !s.is_empty())
         .and_then(|out| {
@@ -745,12 +757,18 @@ pub fn launch() -> std::io::Result<()> {
                         #[cfg(target_os = "macos")]
                         crate::game_view::set_source(r["source"].as_str().and_then(crate::trail_engine::tap_of).unwrap_or_else(crate::game_view::info_path));
                         #[cfg(windows)]
-                        EDITOR_VIEW.store(r["source"].is_string(), Ordering::SeqCst);
+                        {
+                            EDITOR_VIEW.store(r["source"].is_string(), Ordering::SeqCst);
+                            crate::game_view::game_is(r["source"].is_string(), r["source"].as_str().and_then(crate::trail_engine::live_game_pid));
+                        }
                         crate::game_view::awake(true);
                         let live = crate::game_view::place(&window, n("x"), n("y"), n("w"), n("h"), r["whole"] == true);
                         // (the editor's own game not up yet: its window is taken the moment it is shown)
                         #[cfg(windows)]
                         if !live && r["source"].is_string() { crate::game_view::wait_for_game(&window); }
+                        // (the game's window had the keys as it came up: they are the page's)
+                        #[cfg(windows)]
+                        if live && crate::game_view::just_taken() && window.is_focused() { let _ = webview.focus(); }
                         if std::env::var_os("PEPTIDE_GAME_VIEW_DEBUG").is_some() { eprintln!("game view: placed at {json}, showing a frame: {live}"); }
                         // (and behind it, filling the whole stage, the same picture blurred for the glass over it)
                         let around = &r["around"];
@@ -774,6 +792,35 @@ pub fn launch() -> std::io::Result<()> {
                     }
                 }
             }
+            // a click on the game laid in the window: the page plays it by hand, and hears the keys for it
+            #[cfg(windows)]
+            Event::WindowEvent { event: WindowEvent::MouseInput { state: tao::event::ElementState::Pressed, button: tao::event::MouseButton::Left, .. }, window_id, .. }
+                if window_id == window.id() && crate::game_view::clicked() => {
+                let _ = webview.focus();
+                let _ = webview.evaluate_script("window.onGameClick && onGameClick()");
+            }
+            #[cfg(windows)]
+            Event::UserEvent(Ev::GameComing) => crate::game_view::wait_for_game(&window),
+            // the page's process ended: the page is shown again (what was not saved is offered back, as after a crash of
+            // the app), unless it keeps ending or the web view went with it
+            #[cfg(windows)]
+            Event::UserEvent(Ev::PageDied { gone }) => {
+                crate::trail_engine::live_stop();
+                crate::game_view::stow();
+                crate::trail_engine::live_pause(true);
+                // (a panel in a window of its own talks to the page that opened it: the new page opens it again)
+                panes.clear();
+                const LONG_AGO: std::time::Duration = std::time::Duration::from_secs(60);
+                if page_died.is_some_and(|at: std::time::Instant| at.elapsed() > LONG_AGO) { page_deaths = 0; }
+                page_died = Some(std::time::Instant::now());
+                page_deaths += 1;
+                if gone || page_deaths > 3 || webview.load_html(&ui_html).is_err() {
+                    crate::crash_log::crash_dialog("Peptide's page stopped working. Work that was not saved is offered back when the project is next opened.");
+                    let _ = lens_proxy.send_event(Ev::Quit);
+                }
+            }
+            #[cfg(windows)]
+            Event::UserEvent(Ev::PageBack) => { let _ = webview.evaluate_script(&format!("window.bootRoute && bootRoute({}); window.onAppCrash && onAppCrash('the page')", config_json())); }
             #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
             Event::UserEvent(Ev::GameFrame) => {
                 crate::game_view::frame();
@@ -833,18 +880,21 @@ pub fn launch() -> std::io::Result<()> {
             Event::WindowEvent { window_id, event: WindowEvent::CloseRequested, .. } if window_id == window.id() => {
                 if let Some(mut rec) = recorder.take() { rec.finish(); }
                 if let Some(p) = place_now { window_place::keep(p); }
+                // (Live's games go on first: one held still answers nothing, and ends only once it can)
+                crate::trail_engine::live_stop();
+                crate::trail_engine::live_pause(false);
                 // (a game window taken into this one goes back to the game before this one closes; the editor's own game is
                 // ended with the app on Windows, so its window stays out of sight until then)
                 #[cfg(windows)]
                 if EDITOR_VIEW.load(Ordering::SeqCst) { crate::game_view::stow(); } else { crate::game_view::hide(); }
                 #[cfg(any(target_os = "macos", target_os = "linux"))]
                 crate::game_view::hide();
-                crate::trail_engine::live_pause(false);
-                crate::trail_engine::live_stop();
                 // (Live's games end with the app: left running they would play on unseen, sound and all. the window goes
                 // first, since a game takes a moment to end)
                 window.set_visible(false);
                 crate::trail_engine::end_games();
+                #[cfg(windows)]
+                mixer::end();
                 panes.clear();
                 if let Some(mut c) = cleanup.lock().ok().and_then(|mut g| g.take()) {
                     c.dispose();
@@ -866,18 +916,21 @@ pub fn launch() -> std::io::Result<()> {
             Event::UserEvent(Ev::Quit) => {
                 if let Some(mut rec) = recorder.take() { rec.finish(); }
                 if let Some(p) = place_now { window_place::keep(p); }
+                // (Live's games go on first: one held still answers nothing, and ends only once it can)
+                crate::trail_engine::live_stop();
+                crate::trail_engine::live_pause(false);
                 // (a game window taken into this one goes back to the game before this one closes; the editor's own game is
                 // ended with the app on Windows, so its window stays out of sight until then)
                 #[cfg(windows)]
                 if EDITOR_VIEW.load(Ordering::SeqCst) { crate::game_view::stow(); } else { crate::game_view::hide(); }
                 #[cfg(any(target_os = "macos", target_os = "linux"))]
                 crate::game_view::hide();
-                crate::trail_engine::live_pause(false);
-                crate::trail_engine::live_stop();
                 // (Live's games end with the app: left running they would play on unseen, sound and all. the window goes
                 // first, since a game takes a moment to end)
                 window.set_visible(false);
                 crate::trail_engine::end_games();
+                #[cfg(windows)]
+                mixer::end();
                 panes.clear();
                 if let Some(mut c) = cleanup.lock().ok().and_then(|mut g| g.take()) {
                     c.dispose();
@@ -898,6 +951,10 @@ mod console_target;
 mod ipc;
 mod preview;
 mod record;
+#[cfg(windows)]
+mod mixer;
+#[cfg(windows)]
+mod page_process;
 mod window_place;
 
 use boot::*;
