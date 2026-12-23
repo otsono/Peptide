@@ -43,12 +43,13 @@ publish folder the project names (or only to the --out dirs when given, or only 
         let given: Vec<PathBuf> = args.windows(2).filter(|w| w[0] == "--out").map(|w| PathBuf::from(&w[1])).collect();
         if !given.is_empty() { given } else {
             // the game's own custom folder for this project is a publish folder whether or
-            // not the project lists it yet
+            // not the project lists it yet, unless it was taken off the list (`publish.game`)
+            let taken_off = crate::native_project::ProjectTag::load(&project_dir)["publish"]["game"] == false;
             let stem = project.file_name().and_then(|s| s.to_str()).unwrap_or("").trim_end_matches(".fraytools").to_string();
             let root = arg_val(args, "--fraymakers-root")
                 .map(PathBuf::from)
                 .or_else(|| crate::config::Config::load().fraymakers_root())
-                .filter(|p| p.is_dir());
+                .filter(|p| p.is_dir() && !taken_off);
             if let Some(root) = root {
                 let custom = root.join("custom").join(&stem);
                 ensure_publish_folder(&project, &project_dir, &custom);
@@ -59,7 +60,7 @@ publish folder the project names (or only to the --out dirs when given, or only 
         }
     };
     if outs.is_empty() && test_root.is_none() {
-        bail!("pack: no publish folder configured and Fraymakers install not found (set Fraymakers path in Settings)");
+        bail!("pack: the project has no publish folder: add one in Project Settings, or set the Fraymakers path in Settings");
     }
 
     let built = fra_pack::build(&read_library(&lib)?)?;
@@ -316,9 +317,20 @@ mod tests {
         assert!(warned.iter().any(|w| w.starts_with("publish folder not found, skipped:")));
 
         write(&proj.join("test.fraytools"), r#"{"publishFolders":[{"id":"b","path":"../gone/deep/custom/test"}]}"#);
-        let none = pack(&args(&proj.join("test.fraytools")));
+        assert!(pack(&args(&proj.join("test.fraytools"))).is_err());
+
+        // the game's own folder joins the list by itself, and stays off it once taken off
+        let game = dir.join("game");
+        std::fs::create_dir_all(&game).unwrap();
+        let args: Vec<String> = ["--project", proj.join("test.fraytools").to_str().unwrap(), "--fraymakers-root", game.to_str().unwrap()].iter().map(|s| s.to_string()).collect();
+        write(&proj.join("test.fraytools"), r#"{"publishFolders":[{"id":"a","path":"build"}],"pluginMetadata":{"com.peptide.Peptide":{"publish":{"game":false}}}}"#);
+        pack(&args).unwrap();
+        assert!(!game.join("custom").exists());
+        write(&proj.join("test.fraytools"), r#"{"publishFolders":[{"id":"a","path":"build"}]}"#);
+        pack(&args).unwrap();
+        let there = game.join("custom/test/test.fra").is_file();
         let _ = std::fs::remove_dir_all(&dir);
-        assert!(none.is_err());
+        assert!(there);
     }
 
     #[test]

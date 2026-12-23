@@ -247,7 +247,7 @@ pub fn generate(output_dir: &Path, char_name: &str, char_pascal: &str, data: &Ch
                         Some((pfi.parts.into_iter().next()?, pfi.image_guids, placed))
                     }),
                 };
-                let mut menu_json = entity_gen::generate_menu_entity(&char_id, &menu_info);
+                let mut menu_json = entity_gen::generate_menu_entity(&char_id, &if multi_char_slot.is_some() { format!("{char_name}_menu") } else { "menu".into() }, &menu_info);
                 // Fill in paletteMap if available
                 if let (Some(ref cg), Some(ref pm)) = (&palette_collection_guid, &palette_base_map_id) {
                     let mut menu_val: serde_json::Value = serde_json::from_str(&menu_json).unwrap_or(serde_json::json!({}));

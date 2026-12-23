@@ -370,8 +370,8 @@ the home screen's corner. playing the project:
   on macOS the game's picture lies under the page (the page is see-through there, the window's own
   colour behind the rest), so it takes the whole stage and the stage's trays float over it. the
   trays are faint until the mouse nears them.
-  a strip under the game holds what is used most: the move's loop on or off, record, the
-  game's own collision boxes, the damage counters, and a gear for the rest (what the second
+  a strip under the game holds what is used most: the move's loop on or off (off as Live opens), record, the
+  game's own collision boxes, the damage counters, how loud the game is, and a gear for the rest (what the second
   fighter does and the damage it starts at, how a recording rolls back, the controls).
   a click on the game plays the fighter by hand: the keyboard and the first controller go to it
   and nothing else in the app hears them until a click elsewhere or Escape, and the loop stands
@@ -886,8 +886,7 @@ the home screen's corner. playing the project:
   first) and on its timeline: every animation end to end on one lane, a block each (`overEnter`,
   `overLanes`, lengths from the listing's `lengths`). the stage shows the animation under the
   playhead at its frame and the list lights it, so scrubbing or playing runs through them all; a
-  click in the list goes to that one, and a double click on its name or its block opens it to
-  edit (`overOpen`). nothing is edited on the entity's timeline. a script opens in the code editor, to change and save. a picture or a sound takes the
+  click on its name or its block opens it to edit (`overOpen`). nothing is edited on the entity's timeline. a script opens in the code editor, to change and save. a picture or a sound takes the
   stage (`fileOpen`, `fileStage`): a picture pixel for pixel on a checkerboard at a whole-number
   zoom, a sound as its shape with a seconds ruler, seeked by a click or drag and played from a glass
   tray (Space plays). the app decodes a sound for its shape and length (`sound_json`) and sends an
@@ -1024,12 +1023,16 @@ the home screen's corner. playing the project:
   made like the one its menu was opened on: where that one belongs to content, the new one
   gets a manifest entry of the same type and a script for each that content names, its
   object stats copied with the new entity as their sprite and the rest empty
-  (`content_like`). on the timeline a press picks a keyframe, cmd adds one to the
+  (`content_like`). on the timeline a click picks one frame and a double click the
+  whole keyframe with the frames it holds, cmd adds a keyframe to the
   picked and shift takes the run from the last one picked. they copy and paste in at the
   playhead (cmd/ctrl + C, V; with shift the paste takes the place of as many frames), change
   places with a neighbour (alt + arrows), drag along the frames together, on every layer they are picked on, and
   delete together (`edKeyCopy`, `edKeyPaste`, `edKeyMove`, `edKeysShift`,
-  `edKeysRemove`). Project settings (File menu) shows in Properties the
+  `edKeysRemove`). one frame picked out of a longer keyframe copies alone, and Delete leaves it empty
+  (`edPart`, `edClear`). either edge of what is picked drags: inward, a blank keyframe fills the
+  frames it leaves, so nothing after it moves; outward, it takes the place of what is there
+  (`edEdgeDrag`, `edEdgeMove`). Project settings (File menu) shows in Properties the
   project file's frame rate and publish folders and the manifest's package id and content,
   each with the scripts it names, changed in those files' text (`edProjectProps`).
   an animation's shape changes too: a new layer of any kind the format has (the + by the
@@ -1846,7 +1849,9 @@ from idle-sprite pixels + hue-rotated team variants; an import keeps the art's o
 colours and the one costume instead, since the game swaps exact colours and made-up costumes
 are not the package's). `build_output` writes `costumes.palettes`,
 its `.meta`, and the preview PNG. the conversion's last step
-(`write_previews`) then gives each palette file its preview: the art of every entity that wears
+(`write_previews`) first gives colours the game would take for one another keys of their own in the
+table and the art (`keys_apart`: an `RG_MAP` palette is looked up by red and green alone, and a
+see-through pixel is read less exactly), then gives each palette file its preview: the art of every entity that wears
 the palette (the fighter, its menu art, its projectiles), in the colours it is stored in. each
 such entity gives its picture showing the most palette colours, then whichever picture adds the
 most colours not yet shown joins until every colour that art shows is on the sheet.

@@ -36,8 +36,6 @@ pub struct PaletteResult {
     /// with the key colour its slot is given: `(its colour, the key)`, RGB. the portrait is drawn
     /// in the keys so the one palette swaps both as the game does
     pub portrait_keys:      Vec<(u32, u32)>,
-    /// how many of the palette's slots are the in-match art's (the portrait keys come after)
-    pub art_slots:          usize,
 }
 
 /// the portrait slots of the palettes made while recording: each slot's id, and the colour of the
@@ -213,7 +211,6 @@ fn build_from_ssf2(
 
     let mut out = build_output(char_id, char_name, color_slots, maps, preview_png, &base_map_id)?;
     out.portrait_keys = portrait.iter().map(|(_, c, k)| (*c, *k)).collect();
-    out.art_slots = slot_count;
     Ok(out)
 }
 
@@ -491,7 +488,7 @@ fn build_output(
 
     Ok(PaletteResult {
         palettes_json, palettes_meta_json, preview_png, preview_meta_json,
-        collection_guid, base_map_id: base_map_id.to_string(), portrait_keys: Vec::new(), art_slots: usize::MAX,
+        collection_guid, base_map_id: base_map_id.to_string(), portrait_keys: Vec::new(),
     })
 }
 
@@ -526,48 +523,6 @@ pub fn generate_palettes_and_remap(
         build_from_sprites(char_id, char_name, sprites_dir, &[])?
     };
 
-    // Snap every baked skew_* bitmap to the costume color array. The skew bake's bicubic
-    // resampling introduces colours that aren't in the costume palette (e.g. (96,94,105) on
-    // sandbag's jab), and Fraymakers' palette-swap can't map a non-costume colour → the
-    // sprite flickers. Snapping each pixel to the nearest costume colour keeps every skew
-    // bitmap fully inside the swappable palette. (skew_* are the stretched/skewed Image-layer
-    // character bitmaps; vector-rendered effects are never baked to skew_* files.)
-    // The costume color array + which slots are CHANGEABLE (recolored by at least one costume
-    // map). Slots that no map ever changes are "fixed" (eyes/special); body pixels must not
-    // mis-snap onto those or they'd refuse to recolor. Parsed from the generated palettes JSON.
-    let parse_hex = |s: &str| u32::from_str_radix(s.trim_start_matches("0x").trim_start_matches("0X"), 16).ok();
-    let (costume_colors, changeable): (Vec<u32>, Vec<bool>) =
-        match serde_json::from_str::<Value>(&result.palettes_json) {
-            Ok(v) => {
-                let colors: Vec<u32> = v.get("colors").and_then(|c| c.as_array()).map(|arr| {
-                    arr.iter().take(result.art_slots).filter_map(|e| e.get("color").and_then(|s| s.as_str()))
-                        .filter_map(&parse_hex).collect()
-                }).unwrap_or_default();
-                let mut chg_count = vec![0usize; colors.len()];
-                let mut nmaps = 0usize;
-                if let Some(maps) = v.get("maps").and_then(|m| m.as_array()) {
-                    for mp in maps {
-                        if let Some(cols) = mp.get("colors").and_then(|c| c.as_array()) {
-                            nmaps += 1;
-                            for (i, e) in cols.iter().enumerate() {
-                                if i >= colors.len() { break; }
-                                if let Some(t) = e.get("targetColor").and_then(|s| s.as_str()).and_then(parse_hex) {
-                                    // compare RGB (ignore alpha byte)
-                                    if (t & 0xFFFFFF) != (colors[i] & 0xFFFFFF) { chg_count[i] += 1; }
-                                }
-                            }
-                        }
-                    }
-                }
-                // A slot is CHANGEABLE if a MAJORITY of costumes recolour it. The fixed/eye
-                // ramp (recoloured by at most a couple of alt skins) counts as fixed, so body
-                // pixels that bicubic-blended onto it are corrected rather than left grey.
-                let chg: Vec<bool> = chg_count.iter().map(|&c| c * 2 > nmaps).collect();
-                (colors, chg)
-            }
-            Err(_) => (Vec::new(), Vec::new()),
-        };
-    snap_skew_bitmaps_to_palette(sprites_dir, &costume_colors, &changeable);
     Ok(result)
 }
 
@@ -647,6 +602,10 @@ pub fn write_previews(project: &Path) {
             }
             if let Err(e) = fs::write(file, serde_json::to_string_pretty(&pal).unwrap_or_default()) { log::warn!("{}: {e}", file.display()); }
         }
+    }
+    if !PORTRAIT_SLOTS.lock().is_ok_and(|s| s.is_some()) { keys_apart(&all, &by_guid, &entities); }
+    for file in all.iter().filter(|p| ends(p, ".palettes")) {
+        let Some(pal) = json(file) else { continue };
         let (Some(collection), Some(out)) = (pal["guid"].as_str(), pal["imageAsset"].as_str().and_then(|g| by_guid.get(g))) else { continue };
         let slot: HashMap<[u8; 3], usize> = pal["colors"].as_array().into_iter().flatten().enumerate().filter_map(|(i, c)| {
             let v = u32::from_str_radix(c["color"].as_str()?.trim_start_matches("0x").trim_start_matches("0X"), 16).ok()?;
@@ -707,178 +666,75 @@ pub fn write_previews(project: &Path) {
     }
 }
 
-/// Snap every `skew_*.png` bitmap's opaque pixels to the nearest colour in the costume
-/// color array (`colors` is ARGB). `changeable[i]` marks slots that at least one costume map
-/// recolours; slots no map ever changes are "fixed" (eyes/special). Alpha is untouched.
-fn snap_skew_bitmaps_to_palette(sprites_dir: &Path, colors: &[u32], changeable: &[bool]) {
-    let palette: Vec<[u8; 3]> = colors.iter()
-        .map(|&argb| [((argb >> 16) & 0xFF) as u8, ((argb >> 8) & 0xFF) as u8, (argb & 0xFF) as u8])
-        .collect();
-    if palette.is_empty() { return; }
-    // Fixed (never-recoloured) palette colours, and the changeable-only sub-palette.
-    let aligned = changeable.len() == palette.len();
-    let fixed_set: std::collections::HashSet<[u8; 3]> = if aligned {
-        palette.iter().zip(changeable).filter(|(_, &c)| !c).map(|(p, _)| *p).collect()
-    } else { std::collections::HashSet::new() };
-    let changeable_palette: Vec<[u8; 3]> = if aligned {
-        palette.iter().zip(changeable).filter(|(_, &c)| c).map(|(p, _)| *p).collect()
-    } else { palette.clone() };
-    let entries = match fs::read_dir(sprites_dir) { Ok(e) => e, Err(_) => return };
-    let mut snapped = 0usize;
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-        if !(name.starts_with("skew_") && name.ends_with(".png")) { continue; }
-        let mut img = match image::open(&path) { Ok(i) => i.to_rgba8(), Err(_) => continue };
-        // Edge-colour bleed: copy the nearest SOLID (alpha>=250) pixel's RGB into the
-        // antialiased (0<alpha<250) edge pixels, so the edge inherits the body colour
-        // instead of the light bicubic blend it would otherwise carry (which snaps to the
-        // lightest costume colour → light "speckle" along the silhouette when recoloured).
-        // Alpha is preserved, so the edge still antialiases — just in the body's hue.
-        bleed_edges(&mut img);
-        for px in img.pixels_mut() {
-            if px.0[3] == 0 { continue; }
-            let rgb = [px.0[0], px.0[1], px.0[2]];
-            let c = palette[nearest(&rgb, &palette)];
-            if c != rgb { px.0[0] = c[0]; px.0[1] = c[1]; px.0[2] = c[2]; }
+/// the game finds a colour in a costume by its red and green alone, so two that differ only in blue are
+/// one to it: a costume's colour whose red and green another has is given a key of its own a shade or two
+/// off, in the table and in the art, and so is a colour no costume swaps that would be taken for one
+fn keys_apart(all: &[std::path::PathBuf], by_guid: &std::collections::HashMap<String, std::path::PathBuf>, entities: &[(&std::path::PathBuf, Value)]) {
+    use rayon::prelude::*;
+    use std::collections::{BTreeSet, HashMap};
+    let hex = |v: &Value| u32::from_str_radix(v.as_str()?.trim_start_matches("0x").trim_start_matches("0X"), 16).ok().map(|c| c & 0xFF_FFFF);
+    let mut tables: Vec<(&std::path::PathBuf, Value)> = all.iter().filter(|p| p.extension().is_some_and(|x| x == "palettes"))
+        .filter_map(|p| Some((p, serde_json::from_str(&fs::read_to_string(p).ok()?).ok()?))).collect();
+    let worn = |e: &Value| tables.iter().any(|t| !t.1["guid"].is_null() && e["paletteMap"]["paletteCollection"] == t.1["guid"]);
+    let pictures: BTreeSet<&std::path::PathBuf> = entities.iter().filter(|(_, e)| worn(e))
+        .flat_map(|(_, e)| e["symbols"].as_array().into_iter().flatten()).filter_map(|s| by_guid.get(s["imageAsset"].as_str()?)).collect();
+    let read: Vec<(&std::path::PathBuf, image::RgbaImage)> = pictures.into_par_iter().filter_map(|p| Some((p, image::open(p).ok()?.to_rgba8()))).collect();
+    let rgb = |p: &Rgba<u8>| u32::from_be_bytes([0, p[0], p[1], p[2]]);
+    // each colour of the art, by how much it is seen through
+    let art: BTreeSet<(u32, u8)> = read.par_iter().map(|(_, img)| img.pixels().filter(|p| p[3] > 0).map(|p| (rgb(p), p[3])).collect::<BTreeSet<_>>())
+        .reduce(BTreeSet::new, |mut a, mut b| { a.append(&mut b); a });
+    // where the game looks a colour up: its red and green
+    let place = |c: u32| -> u32 { c >> 8 };
+    // what each colour becomes, in every costume of every table that has it
+    let mut becomes: BTreeMap<u32, Vec<(usize, usize, u32)>> = BTreeMap::new();
+    for (t, (_, pal)) in tables.iter().enumerate() {
+        let ids: HashMap<&str, u32> = pal["colors"].as_array().into_iter().flatten().filter_map(|c| Some((c["$id"].as_str()?, hex(&c["color"])?))).collect();
+        for c in ids.values() { becomes.entry(*c).or_default(); }
+        for (m, map) in pal["maps"].as_array().into_iter().flatten().enumerate() {
+            for c in map["colors"].as_array().into_iter().flatten() {
+                let (Some(from), Some(to)) = (c["paletteColorId"].as_str().and_then(|i| ids.get(i)), hex(&c["targetColor"])) else { continue };
+                becomes.entry(*from).or_default().push((t, m, to));
+            }
         }
-        // Fix fixed-colour mis-snaps: the source palette has near-duplicate body vs fixed/eye
-        // greys (e.g. body (151,149,160) vs eye (148,148,152)). Bicubic blending makes some
-        // BODY pixels snap onto a FIXED colour, which then refuses to recolour → grey clusters
-        // on a recoloured body. Any fixed-colour pixel surrounded mostly by changeable colours
-        // is such a mis-snap → re-snap it to the nearest CHANGEABLE colour. Coherent fixed
-        // regions (real eyes — fixed neighbours) are preserved.
-        if !fixed_set.is_empty() && !changeable_palette.is_empty() {
-            fix_fixed_mis_snaps(&mut img, &fixed_set, &changeable_palette);
-        }
-        // NOTE: no despeckle — it flattened fine shading gradients (lost detail). The fixed-
-        // ramp fix above is the only recolorability correction; the bicubic detail is kept.
-        let _ = despeckle;
-        if img.save(&path).is_ok() { snapped += 1; }
     }
-    if snapped > 0 {
-        log::info!("palette_gen: snapped {} skew bitmap(s) to the {}-colour costume palette",
-            snapped, palette.len());
+    let keys: BTreeSet<u32> = becomes.keys().map(|c| place(*c)).collect();
+    let mut taken: BTreeSet<u32> = art.iter().map(|c| c.0).chain(becomes.keys().copied()).map(place).collect();
+    let free = |c: u32, step: i32, taken: &dyn Fn(u32) -> bool| -> Option<u32> {
+        let (r, g) = ((c >> 16) as i32, (c >> 8 & 255) as i32);
+        (1..=24i32).flat_map(|d| (-d..=d).flat_map(move |x| { let y = d - x.abs(); [(x, y), (x, -y)] }))
+            .map(|(x, y)| (r + x * step, g + y * step)).find(|(r, g)| (0..256).contains(r) && (0..256).contains(g) && !taken((r << 16 | g << 8) as u32))
+            .map(|(r, g)| (r << 16 | g << 8) as u32 | (c & 255))
+    };
+    let mut to: HashMap<u32, u32> = HashMap::new();
+    let mut first: HashMap<u32, u32> = HashMap::new();
+    for (c, as_) in &becomes {
+        let kept = *first.entry(place(*c)).or_insert(*c);
+        if kept == *c || becomes[&kept] == *as_ { continue }
+        if let Some(k) = free(*c, 1, &|c| taken.contains(&place(c))) { taken.insert(place(k)); to.insert(*c, k); }
     }
-}
-
-/// Re-snap fixed-colour pixels that sit in a changeable-colour region to the nearest CHANGEABLE
-/// palette colour. Fixes body pixels that bicubic-blended onto a near-duplicate fixed/eye grey
-/// (which wouldn't recolour). Pixels in a coherent fixed region (real eyes) are kept.
-fn fix_fixed_mis_snaps(img: &mut image::RgbaImage, fixed_set: &std::collections::HashSet<[u8; 3]>, changeable_palette: &[[u8; 3]]) {
-    let (w, h) = img.dimensions();
-    let (w, h) = (w as i64, h as i64);
-    // Iterate so a fixed-colour blob surrounded by body erodes from its boundary inward and
-    // fully clears (skew bitmaps are sheared limbs/body — they carry no coherent eye region;
-    // a real eye would be an all-fixed core with no changeable neighbours and is preserved).
-    for _ in 0..12 {
-        let snap: Vec<[u8; 4]> = img.pixels().map(|p| p.0).collect();
+    let keys: BTreeSet<u32> = keys.into_iter().chain(to.values().map(|c| place(*c))).collect();
+    let mut key = vec![false; 1 << 16];
+    for k in &keys { key[*k as usize] = true; }
+    // (a pixel that is seen through is kept multiplied by its alpha, in whole steps, so what the game reads
+    // back is the nearest of the few colours it can say at that alpha)
+    let read_as_key = |c: u32, a: u8| -> bool {
+        if a == 255 { return key[place(c) as usize] }
+        let said = |v: u32| { let k = v * a as u32; [k / 255, (k + 127) / 255].into_iter().flat_map(|k| { let v = k * 255; [v / a as u32, v.div_ceil(a as u32)] }).map(|v| v.min(255)).collect::<Vec<u32>>() };
+        let (r, g) = (said(c >> 16), said(c >> 8 & 255));
+        r.iter().any(|r| g.iter().any(|g| key[place(r << 16 | g << 8) as usize]))
+    };
+    let soft: HashMap<(u32, u8), u32> = art.par_iter().filter(|(c, a)| !becomes.contains_key(c) && read_as_key(*c, *a))
+        .filter_map(|(c, a)| Some(((*c, *a), free(*c, (255 / *a as i32 / 2).max(1), &|c| read_as_key(c, *a))?))).collect();
+    if to.is_empty() && soft.is_empty() { return }
+    read.into_par_iter().for_each(|(path, mut img)| {
         let mut any = false;
-        for y in 0..h {
-            for x in 0..w {
-                let i = (y * w + x) as usize;
-                if snap[i][3] == 0 { continue; }
-                let rgb = [snap[i][0], snap[i][1], snap[i][2]];
-                if !fixed_set.contains(&rgb) { continue; }
-                let (mut opaque, mut chg) = (0u32, 0u32);
-                for dy in -1..=1 {
-                    for dx in -1..=1 {
-                        if dx == 0 && dy == 0 { continue; }
-                        let (nx, ny) = (x + dx, y + dy);
-                        if nx < 0 || ny < 0 || nx >= w || ny >= h { continue; }
-                        let n = snap[(ny * w + nx) as usize];
-                        if n[3] == 0 { continue; }
-                        opaque += 1;
-                        if !fixed_set.contains(&[n[0], n[1], n[2]]) { chg += 1; }
-                    }
-                }
-                // Touching the body (>=3 changeable neighbours) → erode this fixed pixel to the
-                // nearest changeable colour. Interior eye pixels (all-fixed neighbours) stay.
-                if opaque >= 3 && chg >= 3 {
-                    let c = changeable_palette[nearest(&rgb, changeable_palette)];
-                    let p = img.get_pixel_mut(x as u32, y as u32);
-                    p.0[0] = c[0]; p.0[1] = c[1]; p.0[2] = c[2];
-                    any = true;
-                }
-            }
-        }
-        if !any { break; }
-    }
-}
-
-/// Remove isolated single-pixel palette outliers (speckle) while preserving coherent regions
-/// and thin outlines. A pixel is "speckle" if it has >= 5 opaque 8-neighbours yet <= 1 of them
-/// share its exact colour; such a pixel is replaced with the most common neighbour colour.
-/// Two passes catch small (2-3px) clusters. Operates on already-palette-snapped RGB.
-fn despeckle(img: &mut image::RgbaImage) {
-    let (w, h) = img.dimensions();
-    let (w, h) = (w as i64, h as i64);
-    for _ in 0..2 {
-        let snap: Vec<[u8; 4]> = img.pixels().map(|p| p.0).collect();
-        for y in 0..h {
-            for x in 0..w {
-                let i = (y * w + x) as usize;
-                if snap[i][3] == 0 { continue; }
-                let me = [snap[i][0], snap[i][1], snap[i][2]];
-                let mut counts: std::collections::HashMap<[u8; 3], u32> = std::collections::HashMap::new();
-                let (mut same, mut opaque) = (0u32, 0u32);
-                for dy in -1..=1 {
-                    for dx in -1..=1 {
-                        if dx == 0 && dy == 0 { continue; }
-                        let (nx, ny) = (x + dx, y + dy);
-                        if nx < 0 || ny < 0 || nx >= w || ny >= h { continue; }
-                        let n = snap[(ny * w + nx) as usize];
-                        if n[3] == 0 { continue; }
-                        opaque += 1;
-                        let rgb = [n[0], n[1], n[2]];
-                        *counts.entry(rgb).or_insert(0) += 1;
-                        if rgb == me { same += 1; }
-                    }
-                }
-                if opaque >= 5 && same <= 1 {
-                    if let Some((&rgb, _)) = counts.iter().max_by_key(|(_, c)| **c) {
-                        let p = img.get_pixel_mut(x as u32, y as u32);
-                        p.0[0] = rgb[0]; p.0[1] = rgb[1]; p.0[2] = rgb[2];
-                    }
-                }
-            }
-        }
-    }
-}
-
-/// Dilate the RGB of SOLID pixels (alpha >= 250) outward into the antialiased fringe
-/// (0 < alpha < 250) so each edge pixel takes its nearest solid neighbour's colour. Alpha is
-/// untouched (the silhouette antialiasing is preserved); only the colour the fringe carries
-/// changes, so it no longer reads as a light blend. Iterates a few rings to cover thick edges.
-fn bleed_edges(img: &mut image::RgbaImage) {
-    let (w, h) = img.dimensions();
-    let (w, h) = (w as i64, h as i64);
-    let mut filled: Vec<bool> = img.pixels().map(|p| p.0[3] >= 250).collect();
-    for _ in 0..8 {
-        let snap_rgb: Vec<[u8; 3]> = img.pixels().map(|p| [p.0[0], p.0[1], p.0[2]]).collect();
-        let prev_filled = filled.clone();
+        for p in img.pixels_mut().filter(|p| p[3] > 0) { if let Some(k) = to.get(&rgb(p)).or_else(|| soft.get(&(rgb(p), p[3]))) { p.0[..3].copy_from_slice(&k.to_be_bytes()[1..]); any = true; } }
+        if any { if let Err(e) = img.save(path) { log::warn!("{}: {e}", path.display()); } }
+    });
+    for (path, pal) in &mut tables {
         let mut any = false;
-        for y in 0..h {
-            for x in 0..w {
-                let i = (y * w + x) as usize;
-                if prev_filled[i] { continue; }
-                if img.get_pixel(x as u32, y as u32).0[3] == 0 { continue; } // fully transparent
-                for (dx, dy) in [(-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (1, -1), (-1, 1), (1, 1)] {
-                    let (nx, ny) = (x + dx, y + dy);
-                    if nx < 0 || ny < 0 || nx >= w || ny >= h { continue; }
-                    let ni = (ny * w + nx) as usize;
-                    if prev_filled[ni] {
-                        let n = snap_rgb[ni];
-                        let p = img.get_pixel_mut(x as u32, y as u32);
-                        p.0[0] = n[0]; p.0[1] = n[1]; p.0[2] = n[2]; // keep this pixel's own alpha
-                        filled[i] = true;
-                        any = true;
-                        break;
-                    }
-                }
-            }
-        }
-        if !any { break; }
+        for c in pal["colors"].as_array_mut().into_iter().flatten() { if let Some(k) = hex(&c["color"]).and_then(|c| to.get(&c)) { c["color"] = json!(argb_to_fm_hex(*k)); any = true; } }
+        if any { if let Err(e) = fs::write(&**path, serde_json::to_string_pretty(pal).unwrap_or_default()) { log::warn!("{}: {e}", path.display()); } }
     }
 }
 
@@ -923,6 +779,32 @@ mod tests {
                 assert!(if grey { t[..2] == t[2..4] && t[2..4] == t[4..] } else { t == s }, "{t} {s}");
             }
         }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn colours_the_game_would_take_for_one_another_get_keys_of_their_own() {
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("peptide-apart-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("library")).unwrap();
+        // two of a costume's colours apart only in blue, and white, which no costume swaps, beside a yellow one
+        let art = [0x8C0083u32, 0x8C00FF, 0xFFFFFF, 0xFFFF12, 0x102030];
+        image::RgbaImage::from_fn(5, 1, |x, _| { let c = art[x as usize].to_be_bytes(); image::Rgba([c[1], c[2], c[3], 255]) }).save(dir.join("library/body.png")).unwrap();
+        fs::write(dir.join("library/body.png.meta"), json!({ "guid": "body" }).to_string()).unwrap();
+        fs::write(dir.join("library/body.entity"), json!({ "paletteMap": { "paletteCollection": "pal" }, "symbols": [{ "imageAsset": "body" }] }).to_string()).unwrap();
+        let table = [("a", 0x8C0083u32, 0x8C0083u32), ("b", 0x8C00FF, 0xFFFF12), ("c", 0xFFFF12, 0xFFFF12)];
+        fs::write(dir.join("library/a.palettes"), json!({ "guid": "pal", "colors": table.map(|(i, c, _)| json!({ "$id": i, "color": argb_to_fm_hex(c) })),
+            "maps": [{ "colors": table.map(|(i, _, t)| json!({ "paletteColorId": i, "targetColor": argb_to_fm_hex(t) })) }] }).to_string()).unwrap();
+        write_previews(&dir);
+        let pal: Value = serde_json::from_str(&fs::read_to_string(dir.join("library/a.palettes")).unwrap()).unwrap();
+        let by_key: std::collections::HashMap<String, usize> = pal["colors"].as_array().unwrap().iter().enumerate().map(|(i, c)| (c["color"].as_str().unwrap()[4..8].to_string(), i)).collect();
+        assert_eq!(by_key.len(), 3);
+        let img = image::open(dir.join("library/body.png")).unwrap().to_rgba8();
+        let found: Vec<Option<usize>> = img.pixels().map(|p| by_key.get(&format!("{:02X}{:02X}", p[0], p[1])).copied()).collect();
+        assert_eq!(found, [Some(0), Some(1), None, Some(2), None]);
+        for (p, c) in img.pixels().zip(art) { let c = c.to_be_bytes(); assert!(p[2] == c[3] && p[0].abs_diff(c[1]) + p[1].abs_diff(c[2]) <= 1); }
+        assert_eq!(pal["maps"][0]["colors"][1]["targetColor"], "0xFFFFFF12");
         let _ = fs::remove_dir_all(&dir);
     }
 

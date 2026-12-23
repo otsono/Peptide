@@ -199,15 +199,7 @@ function tintClip(clip, ct) {
 	var key = Std.string(clip.getUid());
 	var was = clipTints.get().get(key);
 	if (was != null) clip.removeShader(was);
-	var sh = new RgbaColorShader();
-	sh.redMultiplier = ct.redMultiplier;
-	sh.greenMultiplier = ct.greenMultiplier;
-	sh.blueMultiplier = ct.blueMultiplier;
-	sh.alphaMultiplier = ct.alphaMultiplier;
-	sh.redOffset = ct.redOffset;
-	sh.greenOffset = ct.greenOffset;
-	sh.blueOffset = ct.blueOffset;
-	sh.alphaOffset = ct.alphaOffset;
+	var sh = new RgbaColorShader(ct.redMultiplier, ct.greenMultiplier, ct.blueMultiplier, ct.alphaMultiplier, ct.redOffset, ct.greenOffset, ct.blueOffset, ct.alphaOffset);
 	clip.addShader(sh);
 	clipTints.get().set(key, sh);
 }
