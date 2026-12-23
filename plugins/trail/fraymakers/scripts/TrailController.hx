@@ -1,4 +1,5 @@
 // TrailController.hx : the part of the trail you set up and tune. It reads the moves you list, checks them, and hands them to
+// trail version 2 (a project's older copy is brought up to this as Peptide opens it: leave this line as it is)
 // Trail.hx, which draws them (no need to open that one). Setup (the README has it step by step, with pictures):
 //  1. in your character's Script.hx initialize(), list your moves and make the trail:
 //         self.exports.trails = [ { move: "aerial_up", mode: "COMET_TRAIL", frontBox: CollisionBoxType.CUSTOMB },
@@ -191,7 +192,7 @@ function initialize() {
 	for (asked in pick(owner.exports.trails, null, [])) {
 		var mode = pick(modeChanges(pick(asked.mode, all.mode, null)), null, {});
 		var settings = settingsFor(asked, settingsFor(all, mode));
-		checkEntry(asked, settings);
+		checkEntry(asked, settings); keepDrawable(settings);
 		if (settings.frontBox != null) { list.push(settings); }
 	}
 	if (list.length > 0 && owner.exports.trailDefaults != null) { checkEntry(all, list[0]); }
@@ -200,6 +201,24 @@ function initialize() {
 }
 function update() { }
 function onTeardown() { }
+// ---- the numbers it counts with, kept to what can be drawn: a trail of no frames, or of half a point, would stop the game
+var MOST_POINTS = 640;                      // the most points one trail is long: every one is a picture in each of its layers
+function keepDrawable(s) {
+	s.length = kept(s, "length", s.length, 1, true); s.holdStart = kept(s, "holdStart", s.holdStart, 0, true);
+	s.maxPoints = kept(s, "maxPoints", s.maxPoints, 1, true); s.spacing = kept(s, "spacing", s.spacing, 1, true);
+	s.strands = kept(s, "strands", s.strands, 0, true); s.minSize = kept(s, "minSize", s.minSize, 1, false); s.size = kept(s, "size", s.size, 0.01, false);
+	s.fadeFrames = Math.max(s.fadeFrames, 1);       // (0 is gone at once, and so is 1)
+	if (s.maxPoints > MOST_POINTS) { tell("\"" + s.move + "\" cannot have maxPoints: " + s.maxPoints + ", so it has " + MOST_POINTS); s.maxPoints = MOST_POINTS; }
+	var points = Math.max(s.maxPoints, s.shape == "sword" ? 9 : 3); var most = Math.max(Math.floor(MOST_POINTS / points), 1);
+	if (s.length + s.holdStart > most) {
+		tell("\"" + s.move + "\" is too long to draw: its length and holdStart are cut to " + most + " frames");
+		s.length = Math.min(s.length, most); s.holdStart = most - s.length;
+	}
+}
+function kept(s, name, value, least, whole) {
+	var fits = Math.max(whole ? Math.round(value) : value, least);
+	if (fits != value) { tell("\"" + s.move + "\" cannot have " + name + ": " + value + ", so it has " + fits); } return fits;
+}
 // ---- mistakes it tells you about, in the game's log: a move or mode that doesn't exist, or a setting it doesn't know
 function tell(problem) { Engine.log("Trail: " + problem); }
 function checkEntry(asked, s) {

@@ -1,4 +1,5 @@
 // TrailController.as : the SSF2 half of fraymakers/scripts/TrailController.hx: every setting and what it starts as, each mode's
+// trail version 2 (a project's older copy is brought up to this as Peptide opens it: leave this line as it is)
 // changes, and the checks that tell you about mistakes. a change to one is made to the other (the plugin's sync test compares them).
 // the settings, notes and modes below are the .hx's own, line for line.
 package peptide.trail {
@@ -181,11 +182,29 @@ package peptide.trail {
 			for each (var asked:* in pick(exports.trails, null, [])) {
 				var mode:* = pick(modeChanges(pick(asked.mode, all.mode, null)), null, {});
 				var settings:Object = settingsFor(asked, settingsFor(all, mode));
-				checkEntry(asked, settings, hasAnimation, tell);
+				checkEntry(asked, settings, hasAnimation, tell); keepDrawable(settings, tell);
 				if (settings.frontBox != null) { list.push(settings); }
 			}
 			if (list.length > 0 && exports.trailDefaults != null) { checkEntry(all, list[0], hasAnimation, tell); }
 			return list;
+		}
+		// ---- the numbers it counts with, kept to what can be drawn: a trail of no frames, or of half a point, would stop the game
+		public static const MOST_POINTS:int = 640;      // the most points one trail is long: every one is a picture in each of its layers
+		public static function keepDrawable(s:*, tell:Function):void {
+			s.length = kept(s, "length", s.length, 1, true, tell); s.holdStart = kept(s, "holdStart", s.holdStart, 0, true, tell);
+			s.maxPoints = kept(s, "maxPoints", s.maxPoints, 1, true, tell); s.spacing = kept(s, "spacing", s.spacing, 1, true, tell);
+			s.strands = kept(s, "strands", s.strands, 0, true, tell); s.minSize = kept(s, "minSize", s.minSize, 1, false, tell); s.size = kept(s, "size", s.size, 0.01, false, tell);
+			s.fadeFrames = Math.max(s.fadeFrames, 1);       // (0 is gone at once, and so is 1)
+			if (s.maxPoints > MOST_POINTS) { tell("Trail: \"" + s.move + "\" cannot have maxPoints: " + s.maxPoints + ", so it has " + MOST_POINTS); s.maxPoints = MOST_POINTS; }
+			var points:Number = Math.max(s.maxPoints, s.shape == "sword" ? 9 : 3); var most:Number = Math.max(Math.floor(MOST_POINTS / points), 1);
+			if (s.length + s.holdStart > most) {
+				tell("Trail: \"" + s.move + "\" is too long to draw: its length and holdStart are cut to " + most + " frames");
+				s.length = Math.min(s.length, most); s.holdStart = most - s.length;
+			}
+		}
+		public static function kept(s:*, name:String, value:Number, least:Number, whole:Boolean, tell:Function):Number {
+			var fits:Number = Math.max(whole ? Math.round(value) : value, least);
+			if (fits != value) { tell("Trail: \"" + s.move + "\" cannot have " + name + ": " + value + ", so it has " + fits); } return fits;
 		}
 		// ---- mistakes it tells you about, in the game's log: a move or mode that doesn't exist, or a setting it doesn't know
 		public static function checkEntry(asked:*, s:*, hasAnimation:Function, tell:Function):void {
