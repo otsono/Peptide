@@ -69,7 +69,7 @@
     else if(name!=="stage" && typeof stageStopLoop==="function"){ stageStopLoop(); }
     if(name==="trail"){ if(TRAIL.data) trailDraw(); else trailStatus(""); if(TRAIL.liveOn&&TRAIL.livePaused){ TRAIL.livePaused=false; trailLiveGo(); } }
     // leaving the trail screen holds Live's game still where it is until the editor is back
-    else { try { if(TRAIL.liveOn&&!TRAIL.livePaused){ TRAIL.livePaused=true; TRAIL.liveState="loading"; if(typeof liveLoadShow==="function") liveLoadShow(false); liveFocus(false); ipcSend("@@trail:live-stop"); } } catch(e){} }
+    else { try { if(TRAIL.liveOn&&!TRAIL.livePaused){ TRAIL.livePaused=true; TRAIL.liveState="loading"; if(typeof liveLoadShow==="function") liveLoadShow(false); liveLetGo(); ipcSend("@@trail:live-stop"); } } catch(e){} }
   }
   // what is kept between runs (the panels' places, the zooms, the projects opened lately): the app keeps it in a file,
   // since a page shown from its own text has no storage; a browser showing the page keeps it itself
@@ -213,7 +213,7 @@
       { label:"Project Settings…", act:()=>projOpen() }, { label:"Reload", act:()=>appGuard(trailReload) }, { label:"Open Project…", act:()=>openAsk() }];
     if(!d) return [{ label:"Open Project…", act:()=>openAsk() }, { sep:1 }].concat(ctxPlaces());
     const K=APP_MAC?"⌘":"Ctrl+", KS=APP_MAC?"⇧⌘":"Ctrl+Shift+", KA=APP_MAC?"⌥":"Alt+";
-    const redraw=fn=>()=>{ fn(); trailVars(); trailLanes(); };
+    const redraw=fn=>()=>{ fn(); trailVars(); trailLanes(); histMark(); };
     const layerItems=(l, inner)=>{
       const trails=edTrails(now), mine=l.type==="COLLISION_BOX"&&l.kind?trails.find(x=>{ const k=trailBoxKey(l.kind); return k===x.live.front||k===x.live.back; }):null, custom=l.type==="COLLISION_BOX"&&l.kind&&l.kind.indexOf("CUSTOM")===0&&!trailKitWhyNot()&&!trailBoxesTaken(move.entity)[trailBoxKey(l.kind)];
       return [inner?null:{ title:l.name||l.type }, inner?null:{ label:"Properties", act:()=>edSelect({ kind:"layer", id:l.id }) },
@@ -227,11 +227,10 @@
     const boxy=l=>l.type==="COLLISION_BOX"||l.type==="POINT"||l.type==="LINE_SEGMENT";
     // a frame of a layer: what goes in on that frame, and the keyframe it falls in (with others picked, what is done to them all)
     const frameItems=(l, f, part)=>{
-      const k=edKeyAt(l, f), lock=!!l.locked, at=k&&k.start===f, many=k&&ED.keys&&ED.keys[k.id]&&Object.keys(ED.keys).length>1, clip=!!(ED.clip&&ED.clip.length), i=k?l.keyframes.indexOf(k):-1;
+      const k=edKeyAt(l, f), lock=!!l.locked, at=k&&k.start===f, many=k&&ED.keys&&ED.keys[k.id]&&Object.keys(ED.keys).length>1, one=part!=="key"&&edPart(now), clip=!!(ED.clip&&ED.clip.length), i=k?l.keyframes.indexOf(k):-1;
       const pick=fn=>()=>{ if(k&&!(ED.keys&&ED.keys[k.id])){ ED.keys={}; ED.keys[k.id]=1; } fn(); };
       const sym=k&&k.symbol, plain=l.type==="FRAME_SCRIPT"||l.type==="LABEL";
-      const timing=[{ label:"Insert Frame", hint:"F5", off:lock||!k, act:redraw(()=>edSet("keyframes", k.id, { length:k.length+1 })) }, { label:"Remove Frame", hint:"⇧F5", off:lock||!k||k.length<=1, act:redraw(()=>edSet("keyframes", k.id, { length:k.length-1 })) },
-        { label:"Clear Frame", off:lock||!k||edEmpty(k), act:redraw(()=>edFrameClear(l.id, f)) },
+      const timing=[{ label:"Insert Frame", hint:"F5", off:lock||!k, act:redraw(()=>edSet("keyframes", k.id, { length:k.length+1 })) }, 
         { label:"Move Earlier", hint:KA+"←", off:lock||i<1, act:redraw(pick(()=>edKeyMove(-1))) }, { label:"Move Later", hint:KA+"→", off:lock||i<0||i>=l.keyframes.length-1, act:redraw(pick(()=>edKeyMove(1))) }];
       const drawn=[boxy(l)?(sym?{ label:l.type==="POINT"?"Remove Point":l.type==="LINE_SEGMENT"?"Remove Line":"Remove Box", off:lock, act:redraw(()=>edBoxRemove(l.id, k.id)) }:{ label:l.type==="POINT"?"Add Point":l.type==="LINE_SEGMENT"?"Add Line":"Add Box", off:lock||!k, act:redraw(()=>edBoxAdd(l.id, k.id)) }):null,
         sym&&(l.type==="IMAGE"||l.type==="COLLISION_BOX"||l.type==="POINT")?{ label:"Center on Origin", off:lock, act:redraw(()=>edCenterOrigin()) }:null,
@@ -239,7 +238,10 @@
       if(part==="drawn") return drawn;
       const key=[
         { label:"Add Keyframe", hint:"F6", off:lock||at, act:redraw(()=>edKeyInsert(l.id, f, false)) }, { label:"Add Blank Keyframe", hint:"F7", off:lock||at, act:redraw(()=>edKeyInsert(l.id, f, true)) },
-        { label:many?"Delete Keyframes":"Delete Keyframe", off:lock||!k||l.keyframes.length<2, act:redraw(many?()=>edKeysRemove():()=>edKeyRemove(l.id, k.id)) }, { sep:1 },
+        // (one frame goes and its keyframe stays, so a keyframe of one frame keeps it)
+        { label:"Delete Frame", hint:"⇧F5", off:lock||!k||k.length<2, act:redraw(()=>{ edSet("keyframes", k.id, { length:k.length-1 }); ED.keys={}; }) },
+        one?{ label:"Clear Frame", off:lock||edEmpty(k), act:redraw(()=>edFrameClear(l.id, f)) }
+          :{ label:many?"Clear Keyframes":"Clear Keyframe", off:!k||!(many?edKeysOr(now):[{ layer:l, key:k }]).some(x=>!x.layer.locked&&!edEmpty(x.key)), act:redraw(()=>edKeysClear(many?edKeysOr(now):[{ layer:l, key:k }])) }, { sep:1 },
         { label:"Cut", hint:K+"X", off:lock||!k, act:redraw(pick(edKeyCut)) }, { label:"Copy", hint:K+"C", off:!k, act:redraw(pick(edKeyCopy)) },
         { label:"Paste", hint:K+"V", off:lock||!clip, act:redraw(()=>{ ED.sel={ kind:"layer", id:l.id }; edKeyPaste(); }) },
         { label:"Paste Over", hint:KS+"V", off:lock||!clip, act:redraw(()=>{ ED.sel={ kind:"layer", id:l.id }; edKeyPaste(true); }) }, { sep:1 }].concat(part==="key"?timing:[{ label:"Frames", sub:timing }], [
@@ -267,9 +269,10 @@
       { label:"Delete Sound", danger:true, off:c.fixed, act:()=>{ ED.sndSel=null; edSoundRemove(c.layer.id, c.key.id, c.id); } }];
     if(lane&&lane.dataset.layer&&move){ const l=edLayer(move, lane.dataset.layer); if(l){
       if(t.closest(".hd")) return layerItems(l);
-      // (a right press on a frame goes there and picks its keyframe, as a left press does, so what the menu does is done there)
+      // (a right press on a frame goes there and picks it, as a left press does, so what the menu does is done there. on what
+      // is picked already it keeps that)
       const f=Math.min(laneFrameAt(e.clientX, e.clientY)||0, Math.max(0, (TRAIL.most||1)-1)), k=edKeyAt(l, f);
-      ED.part=null; ED.sel={ kind:"layer", id:l.id }; if(k&&!(ED.keys&&ED.keys[k.id])){ ED.keys={}; ED.keys[k.id]=1; } else if(!k) ED.keys={};
+      const was=edPart(now); ED.sel={ kind:"layer", id:l.id }; if(!k) ED.keys={}; else if(was||!(ED.keys&&ED.keys[k.id])){ ED.keys={}; ED.keys[k.id]=1; ED.part={ key:k.id, f:f-k.start }; }
       trailSeek(f+1); trailVars(); trailLanes();
       return frameItems(l, f); } }
     if(t.closest("#trail-lanes")&&move&&!TRAIL.over) return [{ label:"New Layer…", act:()=>setTimeout(()=>edLayerMenu(e), 0) }, trailKitWhyNot()?null:{ label:"New Trail Layer", act:()=>trailLayerAdd() }, { sep:1 }, { label:TRAIL.playing?"Pause":"Play", act:()=>trailPlay() }];
@@ -321,7 +324,7 @@
   // it, the boxes of the frames before (fading) and the path of their middles.
   const TRAIL = { data:null, entry:0, grid:true, run:true, zoom:0, imgs:{}, back:6, sims:{}, vx:0, vy:0, edits:{}, stamps:{}, code:"", saving:null, range:null,
     tree:{ "library":true, "library/entities":true }, entityOpen:null, home:null, docs:{}, fileSel:null,
-    frame:1, playing:false, loop:false, onionRange:2, rate:60, fps:60, boxes:true, tiles:false, most:1, hidden:{}, anim:null, also:[], find:"", bounds:null, wide:null };
+    frame:1, playing:false, loop:true, onionRange:2, rate:60, fps:60, boxes:true, tiles:false, most:1, hidden:{}, anim:null, also:[], find:"", bounds:null, wide:null };
   // the pictures' own colours, from the page's: the ground a tile is on, its labels, quieter labels, a heading
   let TRAIL_PAPER="#181817", TRAIL_INK="rgba(242,240,232,.92)", TRAIL_MUTED="rgba(242,240,232,.58)";
   const TC={ ink:"242,240,232", red:"#FF6961" };      // the canvases' colours, read from the theme's tokens (tcRead runs again when the theme changes)
