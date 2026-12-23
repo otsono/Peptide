@@ -237,13 +237,9 @@ function colorFilters(t, o) {
 		on.f = h;
 	}
 	if (o.redMultiplier != null || o.greenMultiplier != null || o.blueMultiplier != null || o.redOffset != null || o.greenOffset != null || o.blueOffset != null) {
-		var sh = new RgbaColorShader();
-		sh.redMultiplier = o.redMultiplier != null ? o.redMultiplier : 1;
-		sh.greenMultiplier = o.greenMultiplier != null ? o.greenMultiplier : 1;
-		sh.blueMultiplier = o.blueMultiplier != null ? o.blueMultiplier : 1;
-		sh.redOffset = o.redOffset != null ? o.redOffset : 0;
-		sh.greenOffset = o.greenOffset != null ? o.greenOffset : 0;
-		sh.blueOffset = o.blueOffset != null ? o.blueOffset : 0;
+		var sh = new RgbaColorShader(
+			o.redMultiplier != null ? o.redMultiplier : 1, o.greenMultiplier != null ? o.greenMultiplier : 1, o.blueMultiplier != null ? o.blueMultiplier : 1, 1,
+			o.redOffset != null ? o.redOffset : 0, o.greenOffset != null ? o.greenOffset : 0, o.blueOffset != null ? o.blueOffset : 0, 0);
 		t.addShader(sh);
 		on.s = sh;
 	}
@@ -598,10 +594,7 @@ function setBrightness(t, v) {
 	var key = Std.string(t.getUid());
 	var was = brightOn.get().get(key);
 	if (was != null) t.removeShader(was);
-	var sh = new RgbaColorShader();
-	sh.redOffset = v * 2.55;
-	sh.greenOffset = v * 2.55;
-	sh.blueOffset = v * 2.55;
+	var sh = new RgbaColorShader(1, 1, 1, 1, v * 2.55, v * 2.55, v * 2.55, 0);
 	t.addShader(sh);
 	brightOn.get().set(key, sh);
 }
@@ -1109,6 +1102,8 @@ function pxCopy(c, src, r, pt) {
 // then on (a number in their place changes nothing)
 function pxTint(c, ct) {
 	if (c == null || ct == null || !Std.isOfType(ct, RgbaColorShader)) return;
+	// (a copy made with its values: what is written to a shader after it is made adds to the ones before)
+	ct = new RgbaColorShader(ct.redMultiplier, ct.greenMultiplier, ct.blueMultiplier, ct.alphaMultiplier, ct.redOffset, ct.greenOffset, ct.blueOffset, ct.alphaOffset);
 	c.shader = ct;
 	for (k in c.paints.keys()) {
 		var p = c.paints.get(k);

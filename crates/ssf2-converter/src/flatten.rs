@@ -235,16 +235,15 @@ pub fn flatten(
             if !live { entries.retain(|e| e.clips.is_none()); by.truncate(entries.len()); }
             through.insert(*f, by);
         }
-        // a frame of the fighter whose every piece is placed under one colour transform, and
-        // nothing else a picture cannot say, shows it on the whole fighter: the transform comes off
-        // the pieces and is kept as the frame's, so the fighter's own pictures keep the colours a
-        // costume maps (baked in, they are colours no costume knows)
+        // a frame whose every piece of the fighter is placed under one colour transform, and nothing
+        // else a picture cannot say, shows it on the whole fighter: the transform comes off the
+        // pieces and is kept as the frame's, so the fighter's own pictures keep the colours a
+        // costume maps (baked in, they are colours no costume knows). an effect over it is under it too
         for (f, entries) in anim.frames.iter_mut() {
             let shown: Vec<&FrameImageEntry> = entries.iter().filter(|e| !is_blank(e) && e.masks_at().is_none()).collect();
-            let Some(t) = shown.first().and_then(|e| e.look.tint) else { continue };
-            let alike = shown.iter().all(|e| e.look.tint == Some(t) && e.look.blend.is_none() && e.look.filters.is_empty());
-            if !alike || !shown.iter().any(|e| own(e)) { continue }
-            for e in entries.iter_mut() { e.look.tint = None; }
+            let Some(t) = shown.iter().find(|e| own(e)).and_then(|e| e.look.tint) else { continue };
+            if !shown.iter().filter(|e| own(e)).all(|e| e.look.tint == Some(t) && e.look.blend.is_none() && e.look.filters.is_empty()) { continue }
+            for e in entries.iter_mut().filter(|e| e.look.tint == Some(t)) { e.look.tint = None; }
             anim.tints.insert(*f, t);
         }
         // each frame as its units, bottom to top: a run of effect art, a piece of the fighter, the

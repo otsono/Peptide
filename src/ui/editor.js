@@ -131,8 +131,15 @@
     const out=[]; (now.move.layers||[]).forEach(l=>l.keyframes.forEach(k=>{ if(ED.keys&&ED.keys[k.id]) out.push({ layer:l, key:k }); })); if(out.length) return out;
     const l=ED.sel&&ED.sel.kind==="layer"&&edLayerOf(now, ED.sel.id), k=l&&edKeyAt(l, Math.min(TRAIL.frame, now.move.total)-1); return k?[{ layer:l, key:k }]:[];
   }
-  function edKeyCopy(){ const now=trailNow(); if(!now||!now.move) return 0; const p=edKeysOr(now);
-    if(p.length){ ED.clip=p.map(x=>({ layer:x.layer.id, type:x.layer.type, kind:x.layer.kind||null, name:x.layer.name, at:x.key.start, key:JSON.stringify(x.key) })); peerSoon(); } return p.length; }
+  // one frame picked out of the keyframe it is in (`ED.part`, on top of that keyframe being the only one picked): null when
+  // the whole keyframe is
+  function edPart(now){
+    const p=ED.part, K=Object.keys(ED.keys||{}); if(!p||K.length!==1||K[0]!==p.key||!now||!now.move) return null;
+    for(const l of now.move.layers||[]){ const k=l.keyframes.find(q=>q.id===p.key); if(k) return k.length>1&&p.f<k.length?{ layer:l, key:k, f:p.f }:null; } return null;
+  }
+  function edKeyCopy(){ const now=trailNow(); if(!now||!now.move) return 0; const p=edKeysOr(now), one=edPart(now);
+    if(p.length){ ED.clip=p.map(x=>({ layer:x.layer.id, type:x.layer.type, kind:x.layer.kind||null, name:x.layer.name, at:x.key.start, key:JSON.stringify(x.key) })); peerSoon(); }
+    if(one){ ED.clip[0].at+=one.f; ED.clip[0].key=JSON.stringify(Object.assign({}, one.key, { length:1 }, one.f&&one.key.code?{ code:"" }:{})); } return p.length; }
   function edKeyCut(){ const n=edKeyCopy(); if(n) edKeysRemove(); return n; }
   // the copied keyframes go in at the playhead, pushing what follows later (or, pasted over, taking the place of as many
   // frames). keyframes from one layer go into the selected layer when it is their kind, and into a new layer made under it
@@ -200,12 +207,43 @@
     l.keyframes.forEach(k=>{ const a=k.start, b=k.start+k.length;
       if(b<=at){ out.push(k); return; } if(a>=end){ lay(); out.push(k); return; }
       if(a<at){ const was=JSON.parse(JSON.stringify(k)); k.length=at-a; out.push(k); lay();
-        if(b>end){ was.id=edUid(); if(was.symbol) was.symbol.$id=edUid(); was.length=b-end; out.push(was); } return; }
+        if(b>end){ was.id=edUid(); if(was.symbol) was.symbol.$id=edUid(); if(was.code) was.code=""; was.length=b-end; out.push(was); } return; }
       lay(); if(b>end){ k.length=b-end; out.push(k); } });
     lay(); l.keyframes=out; edStarts(l);
   }
   // empty keyframes side by side, one of them made here, are one
   function edTidy(l, made){ const K=l.keyframes; for(let i=0;i+1<K.length;){ const a=K[i], b=K[i+1]; if(edEmpty(a)&&edEmpty(b)&&(made.has(a.id)||made.has(b.id))){ a.length+=b.length; K.splice(i+1, 1); made.add(a.id); } else i++; } edStarts(l); }
+  // frames a up to b of a lane left empty, everything else staying where it is
+  function edClear(l, a, b){ const e=edBlank(l, b-a); edLayOver(l, a, [e]); edTidy(l, new Set([e.id])); }
+  function edFrameClear(layerId, f){ const now=trailNow(), l=now&&now.move&&edLayerOf(now, layerId), k=l&&edKeyAt(l, f); if(!k||l.locked||edEmpty(k)) return; edTouch(now); edClear(l, f, f+1); ED.keys={}; edShaped(now); }
+  // an edge ("l" or "r") of what is picked, on every lane it is on, moved `by` frames. inward, the frames it leaves are
+  // empty (an empty keyframe's, picked alone, go to the one beside it); outward, it takes the place of what was there. a lane keeps a frame
+  function edEdgeMove(now, side, by){
+    const lots=new Map(), right=side==="r", n0=right?by:-by; edKeysOr(now).forEach(x=>{ if(!x.layer.locked) lots.set(x.layer, (lots.get(x.layer)||[]).concat([x.key])); });
+    lots.forEach((ks, l)=>{ const K=l.keyframes; edStarts(l); let i=K.indexOf(ks[right?ks.length-1:0]); const k=K[i], end=k.start+k.length;
+      if(n0>0){ const n=right?n0:Math.min(n0, k.start), at=right?k.start:k.start-n; if(!n) return; K.splice(i, 1, edBlank(l, k.length)); k.length+=n; edLayOver(l, at, [k]); return; }
+      if(edEmpty(k)){ if(lots.size>1) return; const next=K[right?i+1:i-1], n=Math.min(-n0, k.length-1); if(!next&&!right) return; k.length-=n; if(next) next.length+=n; edStarts(l); return; }
+      let room=k.length; for(i+=right?-1:1;K[i]&&ks.includes(K[i]);i+=right?-1:1) room+=K[i].length;
+      const n=Math.min(-n0, room-1); if(n>0) edClear(l, right?end-n:k.start, right?end:k.start+n); });
+  }
+  // which edge of a keyframe a point is on, near enough to take hold of
+  function edEdgeAt(el, x, touch){
+    const lane=el&&el.closest(".tv-lane"), now=lane&&lane.dataset.layer&&trailNow(), l=now&&now.move&&edLayer(now.move, lane.dataset.layer); if(!l||l.locked||el.classList.contains("snd-clip")) return null;
+    const r=el.getBoundingClientRect(), z=Math.min(touch?16:6, r.width/3); return x<r.left+z?"l":x>r.right-z?"r":null;
+  }
+  // that edge dragged: the lanes show it frame by frame, and it is one change when let go
+  function edEdgeDrag(live, e, id, side, N){
+    const now=trailNow(), mine=now.move.layers.find(l=>l.keyframes.some(k=>k.id===id)), ks=mine.keyframes.filter(k=>ED.keys[k.id]);
+    ED.part=null; if(!ks.length||ks[side==="r"?ks.length-1:0].id!==id){ ED.keys={}; ED.keys[id]=1; }
+    const was=now.move.layers.map(l=>JSON.stringify(l.keyframes)), total=now.move.total, cw=live.querySelector(".tv-track").getBoundingClientRect().width/Math.max(1, N), x0=e.clientX+live.scrollLeft; let by=0;
+    const back=()=>{ now.move.layers.forEach((l, i)=>{ l.keyframes=JSON.parse(was[i]); }); now.move.total=total; };
+    live.classList.add("tv-sizing"); trailLanes();
+    return { move:ev=>{ const b=live.getBoundingClientRect(); if(ev.clientX>b.right-12) live.scrollLeft+=cw; else if(ev.clientX<b.left+212) live.scrollLeft-=cw;
+        const n=Math.round((ev.clientX+live.scrollLeft-x0)/cw); if(n===by) return; by=n; back(); edEdgeMove(now, side, by); now.move.total=Math.max(total, ...now.move.layers.map(edStarts)); trailLanes(); },
+      done:ok=>{ live.classList.remove("tv-sizing"); back(); if(!ok||!by){ trailLanes(); return; }
+        edTouch(now); edEdgeMove(now, side, by); if(now.move.layers.every((l, i)=>JSON.stringify(l.keyframes)===was[i])){ trailLanes(); return; }
+        const left={}; now.move.layers.forEach(l=>l.keyframes.forEach(k=>{ if(ED.keys[k.id]) left[k.id]=1; })); ED.keys=left; edShaped(now); trailVars(); trailLanes(); histMark(); } };
+  }
   // the picked keyframes, on every layer they are on, go `by` frames along: where they were is left empty, and where they go
   // they take the place of what was there
   function edKeysShift(by){
@@ -217,8 +255,9 @@
       list.forEach(x=>edLayOver(l, x.at, [x.key])); edTidy(l, made); });
     edShaped(now); if(p.length===1){ ED.sel={ kind:"layer", id:p[0].layer.id }; } trailVars(); trailLanes(); histMark(); return true;
   }
-  function edKeysRemove(){          // the picked keyframes go; their frames go to the keyframe before each (a lane keeps one)
-    const now=trailNow(); if(!now||!now.move) return 0; const p=edKeysOr(now).filter(x=>!x.layer.locked); let n=0; if(!p.length) return 0; edTouch(now);
+  function edKeysRemove(){          // the picked keyframes go; their frames go to the keyframe before each (a lane keeps one). one frame picked out of a keyframe is left empty
+    const now=trailNow(); if(!now||!now.move) return 0; const one=edPart(now); if(one&&!edEmpty(one.key)){ if(one.layer.locked) return 0; edFrameClear(one.layer.id, one.key.start+one.f); trailVars(); return 1; }
+    const p=edKeysOr(now).filter(x=>!x.layer.locked); let n=0; if(!p.length) return 0; edTouch(now);
     p.forEach(x=>{ const K=x.layer.keyframes, i=K.indexOf(x.key); if(i<0||K.length<2) return; K[i>0?i-1:1].length+=x.key.length; K.splice(i, 1); n++; }); ED.keys={}; edShaped(now); trailVars(); return n;
   }
   window.addEventListener("keydown", e=>{
@@ -441,7 +480,7 @@
   function trailsOn(name){ const d=TRAIL.data; return (d.entries||[]).map((e,i)=>({ i:i, e:e })).filter(t=>t.e.move===name&&!entryGone(t.i)).map(t=>{
     const text=TRAIL.edits["entry:"+t.i]!==undefined?TRAIL.edits["entry:"+t.i]:t.e.text; return { i:t.i, e:t.e, text:text, live:trailBoxesOf(text) }; }); }
   function trailLanes(){
-    const d=TRAIL.data, box=$("trail-lanes"), now=trailNow(); if(!box) return; document.querySelectorAll("[data-edit]").forEach(b=>{ b.disabled=!!TRAIL.over; }); if(TRAIL.view){ TRAIL.seqOff=0; fileLanes(box); return; } if(d&&TRAIL.over){ overLanes(box); return; } box.ondblclick=null; if(!d||!now||!now.move){ box.innerHTML=""; TRAIL.lanesN=-1; return; }
+    const d=TRAIL.data, box=$("trail-lanes"), now=trailNow(); if(!box) return; document.querySelectorAll("[data-edit]").forEach(b=>{ b.disabled=!!TRAIL.over; }); if(TRAIL.view){ TRAIL.seqOff=0; fileLanes(box); return; } if(d&&TRAIL.over){ overLanes(box); return; } if(!d||!now||!now.move){ box.innerHTML=""; TRAIL.lanesN=-1; return; }
     const move=now.move, layers=move.layers||[], N=Math.max(TRAIL.most, move.total, 1), at=f=>"calc(var(--cw) * "+f+")", f0=Math.min(TRAIL.frame, move.total)-1; box.style.setProperty("--n", N);
     const esc=t=>trailEsc(t).replace(/"/g,"&quot;").replace(/'/g,"&#39;");
     const runs=on=>{ const out=[]; let from=-1; for(let f=0;f<=N;f++){ const is=f<N&&on(f); if(is&&from<0) from=f; if(!is&&from>=0){ out.push([from, f-from]); from=-1; } } return out; };
@@ -456,10 +495,10 @@
     ED.clips=sndClips(move);
     // which layers a trail reads: they go under its folder
     const trails=edTrails(now), under=trailUnder(now);
-    const picked=edLaysPicked(now), layerRow=(l, child, fold)=>{
+    const part=edPart(now), picked=edLaysPicked(now), layerRow=(l, child, fold)=>{
       const hue=edHue(l), sel=ED.sel&&ED.sel.kind==="layer"&&ED.sel.id===l.id, also=picked.includes(l.id);
-      const keys=l.keyframes.map((k, i)=>{ const blank=!k.symbol&&!k.name&&!k.code, on=sel&&f0>=k.start&&f0<k.start+k.length, tween=edTweens(l, i);
-        return "<div class='tv-key"+(blank?" blank":"")+(tween?" tween":"")+(k.length<2?" one":"")+(on?" sel":"")+(ED.keys&&ED.keys[k.id]?" picked":"")+(l.type==="FRAME_SCRIPT"&&sndOf(k.code, l).length?" snd":"")+"' data-ctx='key' data-key='"+esc(k.id)+"' style='left:"+at(k.start)+";width:"+at(k.length)+";"+(blank?"":"background:rgba("+hue+","+(l.hidden?0.25:0.75)+");")+"'>"+(tween?"<i></i>":"")+(l.type==="LABEL"&&k.name?"<span class='tv-lbl'>"+trailEsc(k.name)+"</span>":"")+"</div>"; }).join("");
+      const keys=l.keyframes.map((k, i)=>{ const blank=!k.symbol&&!k.name&&!k.code, on=sel&&f0>=k.start&&f0<k.start+k.length, tween=edTweens(l, i), one=part&&part.key===k;
+        return "<div class='tv-key"+(blank?" blank":"")+(tween?" tween":"")+(k.length<2?" one":"")+(on&&!one?" sel":"")+(ED.keys&&ED.keys[k.id]&&!one?" picked":"")+(l.type==="FRAME_SCRIPT"&&sndOf(k.code, l).length?" snd":"")+"' data-ctx='key' data-key='"+esc(k.id)+"' style='left:"+at(k.start)+";width:"+at(k.length)+";"+(blank?"":"background:rgba("+hue+","+(l.hidden?0.25:0.75)+");")+"'>"+(tween?"<i></i>":"")+(one?"<u style='left:"+at(part.f)+";'></u>":"")+(l.type==="LABEL"&&k.name?"<span class='tv-lbl'>"+trailEsc(k.name)+"</span>":"")+"</div>"; }).join("");
       const kids=fold?edMaskKids(move, l).length:0;
       return "<div class='tv-lane"+(child===true?" child":"")+(also?" sel":"")+(fold?" mask":child==="mask"?" masked":"")+"' data-ctx='layer' data-layer='"+esc(l.id)+"'><div class='hd'>"
         +ic(l.hidden?"eyeoff":"eye", "edSet('layers','"+esc(l.id)+"',{hidden:"+(!l.hidden)+"})", l.hidden?"Show this layer":"Hide this layer", l.hidden?"set":"dim")
@@ -486,6 +525,10 @@
     // (the rebuild keeps where the lanes were scrolled: emptied for a moment, the box would go back to its top)
     // (another animation, or the entity's timeline before, starts at its first frame)
     const same=box._view===TRAIL.anim, sy=same?box.scrollTop:0, sx=same?box.scrollLeft:0; box._view=TRAIL.anim; box.innerHTML=h+"<div id='trail-head' class='tv-head'></div>"; box.scrollTop=sy; box.scrollLeft=sx; box._sl=sx; sndLaneDraw(); if(inSeq) seqTabsWire(box);
+    // (the edge of a keyframe under the pointer shows it can be dragged)
+    if(!box._edgeOn){ box._edgeOn=true; box.addEventListener("pointermove", e=>{ if(e.pointerType==="touch"||e.buttons) return; const el=e.target.closest(".tv-key"), side=el&&edEdgeAt(el, e.clientX);
+      box.querySelectorAll(".edge-l,.edge-r").forEach(q=>{ if(q!==el||!side||!q.classList.contains("edge-"+side)) q.classList.remove("edge-l", "edge-r"); }); if(side) el.classList.add("edge-"+side); }, { passive:true });
+      box.addEventListener("pointerleave", ()=>box.querySelectorAll(".edge-l,.edge-r").forEach(q=>q.classList.remove("edge-l", "edge-r"))); }
     // a press on a lane's frames goes to that frame and picks what is there; dragging on scrubs
     box.onpointerdown=laneTouch(box, e=>{
       if(e.button!==0) return; const clip=e.target.closest(".snd-clip"); if(clip){ sndClipDown(e, clip, box, N); return; } ED.sndSel=null;
@@ -527,12 +570,15 @@
       }
       const to=ev=>{ const r=(box.querySelector(".tv-track")||track).getBoundingClientRect(); return 1+Math.floor(Math.max(0, Math.min(0.9999, (ev.clientX-r.left)/r.width))*N); };
       TRAIL.frame=Math.max(1, Math.min(TRAIL.most||1, to(e)));
-      let dragKey=null; const n0=to(e), lid0=lane.dataset.layer||null, adding=e.metaKey||e.ctrlKey||e.shiftKey;
+      let dragKey=null, settle=null, edge=null, sizing=null; const n0=to(e), lid0=lane.dataset.layer||null, adding=e.metaKey||e.ctrlKey||e.shiftKey;
       { const key=e.target.closest(".tv-key"), id=key&&lane.dataset.layer?key.dataset.key:null, lid=lane.dataset.layer, was=!!(id&&ED.keys&&ED.keys[id]), anchor=ED.keyAnchor; ED.keys=ED.keys||{};
-        // which keyframes are picked: this one; with cmd held this one too (or no longer); with shift held every one from the last picked on this lane to this one. a press on one already picked keeps them, to drag
+        // a press picks the one frame, a second one straight after it the whole keyframe
+        const kf=id&&edKeyAt(edLayer(trailNow().move, lid), n0-1), tap=ED.tap, twice=!!(id&&!adding&&tap&&tap.key===id&&e.timeStamp-tap.at<450&&Math.abs(e.clientX-tap.x)<6), frame=()=>{ ED.keys={}; ED.keys[id]=1; ED.part=kf?{ key:id, f:n0-1-kf.start }:null; };
+        ED.tap=id&&!adding&&!twice?{ key:id, at:e.timeStamp, x:e.clientX }:null; if(id&&!adding) edge=edEdgeAt(key, e.clientX, e.pointerType==="touch");
+        // which keyframes are picked: this one; with cmd held this one too (or no longer); with shift held every one from the last picked on this lane to this one. a press on one already picked keeps them, to drag, and picks its frame if let go there
         if(id&&e.shiftKey&&anchor&&anchor.layer===lid){ const K=(edLayer(trailNow().move, lid)||{ keyframes:[] }).keyframes, a=K.findIndex(q=>q.id===anchor.id), b=K.findIndex(q=>q.id===id); if(a>=0&&b>=0){ ED.keys={}; for(let i=Math.min(a, b);i<=Math.max(a, b);i++) ED.keys[K[i].id]=1; } }
         else if(id&&(e.metaKey||e.ctrlKey||e.shiftKey)){ if(was) delete ED.keys[id]; else ED.keys[id]=1; ED.keyAnchor={ layer:lid, id:id }; }
-        else if(id){ dragKey=id; if(!was){ ED.keys={}; ED.keys[id]=1; } ED.keyAnchor={ layer:lid, id:id }; }
+        else if(id){ dragKey=id; if(twice){ ED.keys={}; ED.keys[id]=1; ED.part=null; } else if(!was||edPart(trailNow())) frame(); else settle=frame; ED.keyAnchor={ layer:lid, id:id }; }
         else ED.keys={}; }
       const base=Object.assign({}, ED.keys);
       if(lane.dataset.layer) ED.sel={ kind:"layer", id:lane.dataset.layer }; else if(lane.dataset.trail!==undefined) ED.sel={ kind:"trail", entry:+lane.dataset.trail };
@@ -545,7 +591,9 @@
       const scrub=!lid0&&!dragKey;
       if(scrub) TRAIL.scrubbing=true;
       try{ live.setPointerCapture(e.pointerId); }catch(x){} live.onpointermove=ev=>{ const n=scrub?Math.max(1, Math.min(TRAIL.most||N, to(ev))):to(ev);
-        if(dragKey&&!keyLift&&Math.abs(ev.clientX-e.clientX)>4) keyLift=keysLift(live, e, N);
+        if(sizing){ sizing.move(ev); return; }
+        if(dragKey&&!keyLift&&Math.abs(ev.clientX-e.clientX)>4){ settle=null; ED.tap=null; if(edge){ sizing=edEdgeDrag(live, e, dragKey, edge, N); sizing.move(ev); return; }
+          if(edPart(trailNow())){ ED.part=null; trailLanes(); } keyLift=keysLift(live, e, N); }
         if(keyLift){ lqLiftMove(keyLift, ev.clientX, ev.clientY); return; }
         if(dragKey) return;
         if(lid0){         // dragged across a layer's frames: every keyframe the sweep touches is picked, on every lane from the one pressed to the one the pointer is over
@@ -554,7 +602,7 @@
           for(let i=Math.min(a, b);i<=Math.max(a, b);i++){ const l=edLayer(move, R[i].dataset.layer); if(l) l.keyframes.forEach(k=>{ if(k.start<=f2&&k.start+k.length-1>=f1) ED.keys[k.id]=1; }); }
           live.querySelectorAll(".tv-key").forEach(el=>el.classList.toggle("picked", !!ED.keys[el.dataset.key])); return; }
         if(n!==TRAIL.frame){ trailSeek(n); if(ED.sel&&ED.sel.kind==="layer") trailVars(); } };
-      live.onpointerup=live.onpointercancel=ev=>{ live.onpointermove=null; TRAIL.scrubbing=false; if(keyLift){ if(ev.type!=="pointerup") keyLift.target=null; lqLiftLet(keyLift); } else { trailLanes(); if(swept) trailVars(); } };
+      live.onpointerup=live.onpointercancel=ev=>{ live.onpointermove=null; TRAIL.scrubbing=false; if(sizing){ sizing.done(ev.type==="pointerup"); return; } if(settle&&ev.type==="pointerup"){ settle(); trailVars(); } if(keyLift){ if(ev.type!=="pointerup") keyLift.target=null; lqLiftLet(keyLift); } else { trailLanes(); if(swept) trailVars(); } };
     });
     TRAIL.lanesN=N; trailHead();
   }
@@ -650,7 +698,7 @@
   }
   // ── THE ENTITY'S TIMELINE. an entity opens on every animation it has, a frame each on one lane in the entity's own order,
   // each under its name. the playhead runs through them all: the stage shows the animation it is in, at that
-  // frame, and the animations list lights that one. a name or a block double-clicked opens that animation to edit
+  // frame, and the animations list lights that one. a name or a block clicked opens that animation to edit
   function overOf(stem){ const d=TRAIL.data, e=d&&(d.entities||[]).find(x=>x.file===stem); if(!e) return null; const names=e.animations||[], lens=names.map(()=>1);
     let at=0; const starts=lens.map(n=>{ const s=at; at+=n; return s; }); return { names:names, lens:lens, starts:starts, total:at }; }
   function overKey(stem, name){ return stem===TRAIL.home?name:stem+"::"+name; }
@@ -669,7 +717,7 @@
     if(fresh||was!==key){ trailDraw(); trailLanes(); } else trailStage();
     trailHead(); peerSoon();
   }
-  // a block or a name double-clicked: that animation, open to edit
+  // a block or a name clicked: that animation, open to edit
   function overOpen(name){ const stem=TRAIL.over?TRAIL.over.stem:(TRAIL.entityOpen||TRAIL.home); TRAIL.over=null; TRAIL.seq=[]; edOpenAnim(stem, name); trailLibrary(); trailLanes(); }
   function overLanes(box){
     const o=overOf(TRAIL.over.stem); if(!o){ box.innerHTML=""; return; } const stem=TRAIL.over.stem, at=f=>"calc(var(--cw) * "+f+")", esc=t=>trailEsc(t).replace(/"/g,"&quot;").replace(/'/g,"&#39;");
@@ -680,14 +728,13 @@
     box.innerHTML="<div class='tv-lane tv-rule' style='height:16px;'><div class='hd'></div><div class='tv-ruler'>"+ticks+"</div></div>"
       +"<div class='tv-lane tv-over'><div class='hd'><span class='nm'>"+o.names.length+" Animations</span></div><div class='tv-track'>"+blocks+"</div></div><div id='trail-head' class='tv-head'></div>";
     box.scrollTop=sy; box.scrollLeft=sx; box._sl=sx;
-    // (a press on the frames goes to that frame, and dragging scrubs through the animations)
+    // (a press on the frames goes to that frame, dragging scrubs through the animations, and let go without moving the one pressed opens)
     box.onpointerdown=laneTouch(box, e=>{
       if(e.button!==0) return; const track=box.querySelector(".tv-over .tv-track")||box.querySelector(".tv-ruler"); if(!track||e.target.closest(".hd")) return; e.preventDefault();
-      const r=track.getBoundingClientRect(), f=ev=>1+Math.floor(Math.max(0, ev.clientX-r.left)/(r.width/o.total)); TRAIL.scrubbing=true; overSeek(f(e));
-      const mv=ev=>overSeek(f(ev)), up=()=>{ TRAIL.scrubbing=false; window.removeEventListener("pointermove", mv); window.removeEventListener("pointerup", up); };
+      const r=track.getBoundingClientRect(), f=ev=>1+Math.floor(Math.max(0, ev.clientX-r.left)/(r.width/o.total)); TRAIL.scrubbing=true; overSeek(f(e)); const b=e.target.closest("[data-over]"); let moved=false;
+      const mv=ev=>{ if(!moved&&Math.abs(ev.clientX-e.clientX)<4) return; moved=true; overSeek(f(ev)); }, up=()=>{ TRAIL.scrubbing=false; window.removeEventListener("pointermove", mv); window.removeEventListener("pointerup", up); if(b&&!moved) overOpen(o.names[+b.dataset.over]); };
       window.addEventListener("pointermove", mv); window.addEventListener("pointerup", up);
     });
-    box.ondblclick=e=>{ const b=e.target.closest("[data-over]"); if(b) overOpen(o.names[+b.dataset.over]); };
     trailHead();
   }
   // batch edit across all unlocked selected keyframes; accepts exact numbers or += / -= offsets

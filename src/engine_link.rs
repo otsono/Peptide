@@ -835,13 +835,14 @@ Drive it with `peptide tell \"<cmd>\"`, watch it with `peptide log`.");
             std::env::set_var("FRAY_ASSIST", &a);
         }
         match crate::ui::patch_and_launch_with_progress(None, bake.as_deref(), bake_stage.as_deref()) {
-            Ok((port, token, guard, listener)) => {
+            Ok((port, token, mut guard, listener)) => {
                 // a session runs behind whatever the user is doing
                 if let Some(pid) = guard.engine_pid() { crate::platform::keep_behind(pid); }
                 eprintln!("peptide session: engine launched on :{port}; waiting for it to dial in…");
-                match crate::ui::reawait_listener(listener, &token, 45) {
+                // (the first start of a newly patched game can take well over the usual few seconds: it is checked before it may run)
+                match crate::ui::reawait_listener(listener, &token, 120) {
                     Some((r, w)) => (r, w, port, token, Some(guard)),
-                    None => { eprintln!("peptide session: engine did not connect within 45s"); return; }
+                    None => { eprintln!("peptide session: engine did not connect within 120s ({})", guard.exit_status().unwrap_or_else(|| "still running".into())); return; }
                 }
             }
             Err(e) => { eprintln!("peptide session: boot failed: {e}"); return; }

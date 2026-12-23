@@ -122,12 +122,15 @@
             <div class="tv-corner zmc"><span class="zm" data-zoom="stage"><button onclick="zoomStep('stage',-1)" title="Smaller (Ctrl + scroll)">−</button><button class="pct" onclick="zoomStep('stage',0)" title="Back to 100%">100%</button><button onclick="zoomStep('stage',1)" title="Larger (Ctrl + scroll)">+</button></span></div>
             <div class="tv-corner live-corner"><button id="live-inj" class="tv-ic" onclick="openInjectionsModal()" title="Injections"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 2l4 4M20 4l-9.5 9.5M14 8l-6.5 6.5a2.1 2.1 0 0 0 0 3l0 0a2.1 2.1 0 0 0 3 0L17 11M9.5 12.5l2 2M5.5 18.5L2 22"/></svg><span id="live-inj-count"></span></button></div>
             <div id="trail-live-strip" class="tv-strip">
-              <button id="live-loop" class="tv-ic on" onclick="liveLoop()" title="Loop"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M17 2l3 3-3 3M4 11V9a4 4 0 0 1 4-4h12M7 22l-3-3 3-3M20 13v2a4 4 0 0 1-4 4H4"/></svg></button>
+              <button id="live-loop" class="tv-ic" onclick="liveLoop()" title="Loop"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M17 2l3 3-3 3M4 11V9a4 4 0 0 1 4-4h12M7 22l-3-3 3-3M20 13v2a4 4 0 0 1-4 4H4"/></svg></button>
               <button id="live-rec" class="tv-ic fm-roll" onclick="liveRec()"></button>
               <span class="sep"></span>
               <button id="live-boxes" class="tv-ic fm-only" onclick="liveOptSet('boxes', !liveOpts().boxes)" title="Collision Boxes"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="9" width="10" height="11" rx="1"/><rect x="11" y="4" width="9" height="8" rx="1"/></svg></button>
               <button id="live-hud" class="tv-ic on" onclick="liveOptSet('hud', !liveOpts().hud)" title="Damage Counters"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="14" width="18" height="6" rx="2"/><path d="M7 10V8M12 10V5M17 10V7"/></svg></button>
               <button id="live-more" class="tv-ic" onclick="liveModal(true)" title="Live Options"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M5.6 18.4l2.1-2.1M16.3 7.7l2.1-2.1"/></svg></button>
+              <span class="sep"></span>
+              <button id="live-mute" class="tv-ic" onclick="liveMute()" title="Mute"></button>
+              <input id="live-volume" type="range" min="0" max="100" step="5" title="Volume" oninput="liveOptSet('volume', +this.value)">
               <span id="live-roll" class="roll" onclick="this.classList.toggle('open')"></span>
             </div>
           </div>
@@ -176,7 +179,7 @@
           <div class="tv-row">
             <button class="tv-ic" onclick="trailSeek(TRAIL.frame-1)" title="Previous Frame"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16 6l-8 6 8 6V6zM6 6v12"/></svg></button>
             <button id="trail-play" class="tv-ic big" onclick="trailPlay()" title="Play"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5l11 7-11 7V5z" fill="currentColor"/></svg></button>
-            <button id="trail-loop" class="tv-ic on" onclick="trailToggleLoop()" title="Loop"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M17 2l3 3-3 3M4 11V9a4 4 0 0 1 4-4h12M7 22l-3-3 3-3M20 13v2a4 4 0 0 1-4 4H4"/></svg></button>
+            <button id="trail-loop" class="tv-ic" onclick="trailToggleLoop()" title="Loop"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M17 2l3 3-3 3M4 11V9a4 4 0 0 1 4-4h12M7 22l-3-3 3-3M20 13v2a4 4 0 0 1-4 4H4"/></svg></button>
             <button class="tv-ic" onclick="trailSeek(TRAIL.frame+1)" title="Next Frame"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6l8 6-8 6V6zM18 6v12"/></svg></button>
             <span id="trail-time-label" class="tv-clock"></span>
             <span class="spacer"></span>
