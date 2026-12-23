@@ -98,6 +98,7 @@ mod github_merge; // two people's changes to one file put together: an entity by
 mod new_project; // a new project from one of the official Fraymakers templates
 mod ssf2_new; // a new project kept in SSF2 code: a template written as an SSF2 package
 mod project_check; // what is wrong with a project before the game finds out: its manifest, ids, .meta and entities
+mod trail_update; // a project's older copy of the trail brought up to the one built in, with the changes made to it kept
 mod trail_view; // `peptide trail-view` + the GUI's trail viewer: a project's trails, boxes and settings as its files state them
 mod ssf2; // `peptide ssf2` — SSF2 engine model: physics ground-truth + scaling + quickboot
 mod ssf2_link; // host side of the SSF2 runtime link (session/tell/log/send over file-IPC)

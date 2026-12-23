@@ -1,4 +1,5 @@
 // Trail.hx : draws the trails that TrailController.hx sets up. Nothing here needs touching: the settings, modes and setup steps are all in there.
+// trail version 2 (a project's older copy is brought up to this as Peptide opens it: leave this line as it is)
 // ---- fine details
 var PIECES = "trail_pieces"; var SLICES = 16; var PIECE_LENGTH = 64;     // the entity holding the pictures, and how long its line pictures are, in pixels
 var DEGREES = 180 / Math.PI; var LONG_BOX = 2.0;        // a limb this many times longer than it is thick swings round its inner end

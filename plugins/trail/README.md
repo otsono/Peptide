@@ -92,6 +92,8 @@ show), on a line starting `Trail:`.
 | --- | --- |
 | `no animation is called "..."` | the `move` name does not match an animation. copy the name from the editor exactly |
 | `"..." is not a mode` | check the mode's spelling against the table at the top |
+| `"..." cannot have ...` | the number is one no trail can be drawn with (a `length` of 0, half a point). it draws with the nearest that can |
+| `"..." is too long to draw` | `length` and `holdStart` together ask for more points than one trail may have. it is cut to the frames the line says; a lower `maxPoints` allows more, down to 9 for a sword and 3 for a comet |
 | `"..." is not a setting` | a setting is misspelled (`colour` for `color`, say). the lists below have every name |
 | `"..." names no frontBox` | the move's line needs `frontBox: CollisionBoxType.CUSTOMB` (or whichever custom box it uses). it draws nothing until it has one |
 | `frontBox and backBox go on each move` | boxes in `trailDefaults` are not read: put them on each move's line |
@@ -305,6 +307,14 @@ back to `true` to bring them back.
 
 `readable/` holds the same two scripts with one statement per line, for reading or changing. They work
 as drop-in replacements; you only need one pair.
+
+## Updates
+
+Both scripts say their version on their second line. When Peptide opens a project whose copy is
+older than its own, it updates the copy and keeps what you changed in it. The old scripts go to
+`.peptide-trash`, and Undo in the library brings them back until the project is next opened. If
+your changes are on the same lines as the update's, nothing is written: the issues list says
+which script it is, with a button to replace it.
 
 ## Good to know
 

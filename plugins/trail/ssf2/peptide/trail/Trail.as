@@ -1,4 +1,5 @@
 // Trail.as : the SSF2 half of fraymakers/scripts/Trail.hx, function for function and line for line where the languages allow.
+// trail version 2 (a project's older copy is brought up to this as Peptide opens it: leave this line as it is)
 // a change to one is made to the other (the plugin's sync test checks the constants and settings agree).
 // the engine is reached only through `owner`, `camera` and the three worlds a binding hands over, named as in Fraymakers.
 package peptide.trail {
