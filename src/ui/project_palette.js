@@ -1346,7 +1346,7 @@
     cmdkDraw(); q.focus();
   }
   window.addEventListener("keydown", e=>{
-    if(!(APP_MAC?e.metaKey:e.ctrlKey)||e.altKey||e.shiftKey||String(e.key||"").toLowerCase()!=="k"||(typeof LIVE!=="undefined"&&LIVE.focus)) return;
+    if(!(APP_MAC?e.metaKey:e.ctrlKey)||e.altKey||e.shiftKey||String(e.key||"").toLowerCase()!=="k") return;
     e.preventDefault(); e.stopPropagation(); cmdkOpen(); }, true);
   // ── POP-UP BUTTONS. every <select> opens the app's own glass menu instead of the system's list: the chosen item ticked and
   // laid over the button, arrows to move, Enter or Space to pick, letters to jump, Esc to leave. picking sets the select's
@@ -1852,7 +1852,7 @@
   window.addEventListener("resize", liveLoadPlace);
   function trailSource(mode){
     if(mode==="live"){ if(!GAMEVIEW.can||TRAIL.liveOn) return; appGuard(()=>{ TRAIL.liveOn=true; TRAIL.liveState="loading"; trailSegs(); trailLiveGo(); trailStage(); }); return; }
-    if(TRAIL.liveOn){ TRAIL.liveOn=false; TRAIL.liveState="off"; TRAIL.liveMove=null; TRAIL.liveFile=null; TRAIL.liveKind=null; liveLoadShow(false); liveFocus(false); ipcSend("@@trail:live-stop"); TRAIL.liveRec=0; trailStatus(""); gameViewSync(); }
+    if(TRAIL.liveOn){ TRAIL.liveOn=false; TRAIL.liveState="off"; TRAIL.liveMove=null; TRAIL.liveFile=null; TRAIL.liveKind=null; liveLoadShow(false); liveLetGo(); ipcSend("@@trail:live-stop"); TRAIL.liveRec=0; trailStatus(""); gameViewSync(); }
     trailSegs(); trailStage();
   }
   function projectKindOf(d){
@@ -1864,8 +1864,8 @@
     return "character";
   }
   function trailSegs(){ const on=(id, v)=>{ const el=$(id); if(el) el.classList.toggle("on", !!v); }; on("trail-src-live", TRAIL.liveOn); on("trail-src-draft", !TRAIL.liveOn); liveStrip(); }
-  function trailLiveGo(){ const d=TRAIL.data, now=trailNow(); if(!d) return; if(TRAIL.view&&TRAIL.view.audio&&!TRAIL.view.audio.paused){ TRAIL.view.audio.pause(); } TRAIL.liveKind=projectKindOf(d); TRAIL.liveMove=(now&&now.name)||""; TRAIL.liveFile=TRAIL.fileSel||""; TRAIL.liveState="loading"; TRAIL.liveRec=0; TRAIL.liveRoll=null; liveStrip(); trailStatus("starting…"); TRAIL.liveInj=injectionsOn().join(","); liveLoadShow(true, TRAIL.reinject?"Restarting Live…":TRAIL.retuned?"Updating Live…":"Starting Live…", TRAIL.reinject?"Applying injections…":TRAIL.retuned?"Reloading changes…":"Preparing game session…"); const again=TRAIL.reinject||TRAIL.retuned; TRAIL.reinject=false; TRAIL.livePlay=again?!!TRAIL.livePlay:true; TRAIL.liveHandOnly=false; liveFocus(false); liveOptSend(); ipcSend("@@trail:live-play:"+(TRAIL.livePlay?1:0)); liveStrip(); ipcSend("@@trail:live-start:"+JSON.stringify({ project:d.path, move:TRAIL.liveMove, file:TRAIL.liveFile })); gameViewSync(); }
-  window.onTrailLive=function(ok, msg){ if(!TRAIL.liveOn) return; if(ok){ TRAIL.liveState="ready"; liveLoadShow(false); trailStatus(""); trailStage(); liveStrip(); if(!GAMEVIEW.mac){ GAMEVIEW.sent=null; }      // (the game's window is up now: it is put on the stage)
+  function trailLiveGo(){ const d=TRAIL.data, now=trailNow(); if(!d) return; if(TRAIL.view&&TRAIL.view.audio&&!TRAIL.view.audio.paused){ TRAIL.view.audio.pause(); } TRAIL.liveKind=projectKindOf(d); TRAIL.liveMove=(now&&now.name)||""; TRAIL.liveFile=TRAIL.fileSel||""; TRAIL.liveState="loading"; TRAIL.liveRec=0; TRAIL.liveRoll=null; liveStrip(); trailStatus("starting…"); TRAIL.liveInj=injectionsOn().join(","); liveLoadShow(true, TRAIL.reinject?"Restarting Live…":TRAIL.retuned?"Updating Live…":"Starting Live…", TRAIL.reinject?"Applying injections…":TRAIL.retuned?"Reloading changes…":"Preparing game session…"); const again=TRAIL.reinject||TRAIL.retuned; TRAIL.reinject=false; TRAIL.livePlay=again?!!TRAIL.livePlay:true; TRAIL.liveHandOnly=false; liveLetGo(); liveOptSend(); ipcSend("@@trail:live-play:"+(TRAIL.livePlay?1:0)); liveStrip(); ipcSend("@@trail:live-start:"+JSON.stringify({ project:d.path, move:TRAIL.liveMove, file:TRAIL.liveFile })); gameViewSync(); }
+  window.onTrailLive=function(ok, msg){ if(!TRAIL.liveOn) return; if(ok){ TRAIL.liveState="ready"; if(!LIVE.on){ LIVE.on=true; requestAnimationFrame(liveListen); } liveLoadShow(false); trailStatus(""); trailStage(); liveStrip(); if(!GAMEVIEW.mac){ GAMEVIEW.sent=null; }      // (the game's window is up now: it is put on the stage)
     gameViewSync(); if(TRAIL.retuned){ TRAIL.retuned=false; liveUpdated(); } return; } TRAIL.liveState="off"; liveLoadShow(false); TRAIL.retuned=false; trailFail("error: "+msg); ipcSend("@@trail:live-stop"); TRAIL.liveOn=false; TRAIL.liveMove=null; TRAIL.liveFile=null; TRAIL.liveKind=null; TRAIL.liveRec=0; trailSegs(); trailStage(); gameViewSync(); };
   // the game has the saved values: a ring runs out across the game and a capsule says so
   function liveUpdated(){
@@ -1884,7 +1884,7 @@
   function liveOptSend(){ ipcSend("@@trail:live-opt:"+JSON.stringify(liveOpts())); }
   function liveOptSet(key, value){ prefSet("peptide.live."+key, typeof value==="boolean"?(value?"1":"0"):String(value)); liveOptSend(); liveStrip(); liveModalDraw(); }
   function liveHud(){ liveOptSet("hud", !liveOpts().hud); }
-  function liveModal(on){ $("live-overlay").classList.toggle("show", !!on); if(on){ liveFocus(false); liveModalDraw(); } gameViewSync(); }
+  function liveModal(on){ $("live-overlay").classList.toggle("show", !!on); if(on){ liveLetGo(); liveModalDraw(); } gameViewSync(); }
   // which game plays it. SSF2 plays the fighter the project was converted from, the same move by its own name there
   function liveModalDraw(){
     const o=liveOpts(), box=$("live-foe"); if(!box||!$("live-overlay").classList.contains("show")) return; $("live-modal").classList.toggle("ssf2", TRAIL.liveGame==="ssf2");
@@ -1894,28 +1894,32 @@
     if(document.activeElement!==$("live-damage")) $("live-damage").value=o.damage;
     $("live-keys").innerHTML=LIVE_KEYS.map(k=>"<tr><td class='k'>"+k[0]+"</td><td>"+k[1].map(x=>"<kbd>"+x+"</kbd>").join("")+"</td><td class='k'>"+k[2]+"</td></tr>").join("");
   }
-  // THE FIGHTER PLAYED BY HAND. a click on the game takes the keyboard and the controller for it (nothing else in the
-  // app hears them) until a click anywhere else, or Escape; the move's loop stands aside until its button is pressed again
+  // THE FIGHTER PLAYED BY HAND. while Live is up every key is the game's, but for one typed in a text field, one for a menu
+  // or dialog that is open, and the app's own shortcuts (cmd, ctrl off a Mac); so is the controller. the move's loop stands
+  // aside for the first of them, until its button is pressed again
   // (a key goes to the game's own keyboard as it is pressed and let go, so the game's controls and the player's bindings
   // in it decide what it does; a controller is read here, as the same controls)
-  const LIVE={ focus:false, keys:{}, pad:0, sent:0 };
-  const LIVE_KEYS=[["keyboard", ["Game Controls"], ""], ["move", [], "stick, d-pad"], ["attack", [], "A"], ["special", [], "B"], ["jump", [], "X, Y"], ["shield", [], "triggers"], ["grab", [], "RB"], ["strong", [], "LB"], ["let go", ["esc"], ""]];
-  function liveHeld(){ return LIVE.pad; }
+  const LIVE={ keys:{}, pad:0, sent:0, on:false, away:false };
+  const LIVE_KEYS=[["keyboard", ["Game Controls"], ""], ["move", [], "stick, d-pad"], ["attack", [], "A"], ["special", [], "B"], ["jump", [], "X, Y"], ["shield", [], "triggers"], ["grab", [], "RB"], ["strong", [], "LB"]];
+  function liveUp(){ return !!TRAIL.liveOn&&TRAIL.liveState==="ready"&&!LIVE.away&&$("screen-trail").classList.contains("active")&&!document.querySelector(".overlay.show, #ctx, #ask, #cmdk"); }
+  function liveTyping(){ const a=document.activeElement; return !!a&&(a.tagName==="TEXTAREA"||a.isContentEditable||(a.tagName==="INPUT"&&!/^(checkbox|radio|button|submit|range|color|file)$/.test(a.type))); }
   function liveKey(code, down){ const k=LIVE.keys[code]; if(!k) return; ipcSend("@@trail:live-key:"+(down?1:0)+":"+k.k+":"+k.l); }
   function liveKeysUp(){ Object.keys(LIVE.keys).forEach(c=>liveKey(c, false)); LIVE.keys={}; }
-  function liveSend(){ const m=LIVE.focus?liveHeld():0; if(m===LIVE.sent) return; LIVE.sent=m; ipcSend("@@trail:live-hold:"+m); }
+  function liveSend(){ if(LIVE.pad===LIVE.sent) return; LIVE.sent=LIVE.pad; ipcSend("@@trail:live-hold:"+LIVE.pad); }
   function livePad(){               // the first controller's sticks and buttons, as the same controls
     let m=0; const pads=navigator.getGamepads?navigator.getGamepads():[]; for(let i=0;i<pads.length;i++){ const p=pads[i]; if(!p||!p.connected) continue; const b=n=>!!(p.buttons[n]&&p.buttons[n].pressed), ax=n=>p.axes[n]||0;
       if(ax(1)<-0.5||b(12)) m|=1; if(ax(1)>0.5||b(13)) m|=2; if(ax(0)<-0.5||b(14)) m|=4; if(ax(0)>0.5||b(15)) m|=8;
       if(b(0)) m|=0x10; if(b(1)) m|=0x20; if(b(2)||b(3)) m|=0x80; if(b(6)||b(7)) m|=0x100; if(b(5)) m|=0x400; if(b(4)) m|=0x40; break; }
     return m;
   }
-  function livePadLoop(){ if(!LIVE.focus) return; LIVE.pad=livePad(); liveSend(); requestAnimationFrame(livePadLoop); }
-  function liveFocus(on){
-    on=!!on&&!!TRAIL.liveOn&&TRAIL.liveState==="ready"; if(on===LIVE.focus) return; liveKeysUp(); LIVE.focus=on; LIVE.pad=0;
-    const st=$("trail-live-strip"); if(st) st.parentNode.classList.toggle("focus", on);
-    if(on){ if(document.activeElement&&document.activeElement.blur) document.activeElement.blur(); if(!TRAIL.livePlay){ TRAIL.livePlay=true; ipcSend("@@trail:live-play:1"); liveStrip(); } requestAnimationFrame(livePadLoop); }
-    liveSend();
+  function liveHand(){ if(TRAIL.livePlay) return; TRAIL.livePlay=true; ipcSend("@@trail:live-play:1"); liveStrip(); }
+  function liveLetGo(){ liveKeysUp(); LIVE.pad=0; liveSend(); }
+  // each frame while Live is up: the controller read, the keys let go once they are no longer the game's, and the stage
+  // outlined while they are
+  function liveListen(){
+    const up=liveUp(), keys=up&&!liveTyping(), on=!!TRAIL.liveOn&&TRAIL.liveState==="ready"; $("trail-live-strip").parentNode.classList.toggle("focus", keys);
+    if(!keys) liveKeysUp(); LIVE.pad=up?livePad():0; if(LIVE.pad) liveHand(); liveSend();
+    if(on) requestAnimationFrame(liveListen); else LIVE.on=false;
   }
   // GAME MODE'S CONSOLE: a line typed here is run in the game Live plays in, between the loop's own, and what the game
   // answered is shown under it. the hits watch is such a line, run as the next turn's move begins
@@ -1944,12 +1948,19 @@
     liveConAdd(/(^|\n)(E:ERR|ERR:|SCRIPTERR)/.test(text)?"err":"game", text.replace(/^E:/gm, "")||"No answer"); };
   // (a project of no fighter has no move to loop: its match is only played by hand)
   window.onTrailHand=function(){ TRAIL.liveHandOnly=true; TRAIL.livePlay=true; liveStrip(); };
-  function liveLoop(){ if(TRAIL.liveHandOnly) return; TRAIL.livePlay=!TRAIL.livePlay; if(!TRAIL.livePlay) liveFocus(false); ipcSend("@@trail:live-play:"+(TRAIL.livePlay?1:0)); liveStrip(); }
-  document.addEventListener("pointerdown", e=>{ if(!TRAIL.liveOn){ return; } if(e.target===$("trail-stage")&&e.button===0){ e.stopPropagation(); e.preventDefault(); liveFocus(true); } else if(LIVE.focus&&!(e.target.closest&&e.target.closest("#trail-live-strip, #trail-stage .tv-corner"))) liveFocus(false); }, true);
-  window.addEventListener("keydown", e=>{ if(!LIVE.focus) return; e.preventDefault(); e.stopImmediatePropagation(); if(e.code==="Escape"){ liveFocus(false); return; } if(e.repeat||LIVE.keys[e.code]||!e.keyCode) return; LIVE.keys[e.code]={ k:e.keyCode, l:e.location }; liveKey(e.code, true); }, true);
-  window.addEventListener("keyup", e=>{ if(!LIVE.focus) return; e.preventDefault(); e.stopImmediatePropagation(); liveKey(e.code, false); delete LIVE.keys[e.code]; }, true);
-  window.addEventListener("blur", ()=>liveFocus(false));
-  window.onGameClick=function(){ liveFocus(true); };       // (where the game's own window lies over the stage, the click comes from the app)
+  function liveLoop(){ if(TRAIL.liveHandOnly) return; TRAIL.livePlay=!TRAIL.livePlay; if(!TRAIL.livePlay) liveLetGo(); ipcSend("@@trail:live-play:"+(TRAIL.livePlay?1:0)); liveStrip(); }
+  // (a click on the game leaves the text field that was typed in, and plays by hand)
+  function liveClick(){ if(!TRAIL.liveOn||TRAIL.liveState!=="ready") return; if(document.activeElement&&document.activeElement.blur) document.activeElement.blur(); liveHand(); }
+  document.addEventListener("pointerdown", e=>{ if(TRAIL.liveOn&&e.target===$("trail-stage")&&e.button===0){ e.stopPropagation(); e.preventDefault(); liveClick(); } }, true);
+  window.addEventListener("keydown", e=>{ if(!liveUp()||liveTyping()||e.isComposing) return;
+    // (a key let go while cmd is down is never heard of: what is held goes first)
+    if(APP_MAC&&e.metaKey){ liveKeysUp(); return; } if(!APP_MAC&&e.ctrlKey&&e.key!=="Control") return;
+    e.preventDefault(); e.stopImmediatePropagation(); if(e.repeat||LIVE.keys[e.code]||!e.keyCode) return; liveHand(); LIVE.keys[e.code]={ k:e.keyCode, l:e.location }; liveKey(e.code, true); }, true);
+  window.addEventListener("keyup", e=>{ if(!LIVE.keys[e.code]) return; e.preventDefault(); e.stopImmediatePropagation(); liveKey(e.code, false); delete LIVE.keys[e.code]; }, true);
+  document.addEventListener("focusin", ()=>{ if(liveTyping()) liveKeysUp(); });
+  window.addEventListener("blur", ()=>{ LIVE.away=true; liveLetGo(); });
+  window.addEventListener("focus", ()=>{ LIVE.away=false; });
+  window.onGameClick=liveClick;       // (where the game's own window lies over the stage, the click comes from the app)
   function liveRec(){
     if(TRAIL.liveGame==="ssf2") return;      // (SSF2 cannot put a match back: there is nothing to roll back)
     if(TRAIL.liveRec){ ipcSend("@@trail:live-rec:0"); if(TRAIL.liveRec===1) TRAIL.liveRec=0; }
