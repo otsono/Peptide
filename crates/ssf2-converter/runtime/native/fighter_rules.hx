@@ -422,25 +422,15 @@ function tickEndFrame() {
 }
 
 // ---- tint
-// a colour transform its code sets on its clip: the fighter shows it as one colour shader, the
-// transform's values copied in as it is set (changing the transform after shows nothing until it
-// is set again, as the source's does)
+// a colour transform its code sets on its clip: the fighter shows it as one colour shader, made with
+// the transform's values as it is set, in place of the last (a value written to a shader after it is
+// made adds to the ones before, so the colour would build up)
 var tintShown = self.makeObject(null);
 function showTint(ct) {
-	var sh = tintShown.get();
-	if (sh == null) {
-		sh = new RgbaColorShader();
-		self.addShader(sh);
-		tintShown.set(sh);
-	}
-	sh.redMultiplier = ct.redMultiplier;
-	sh.greenMultiplier = ct.greenMultiplier;
-	sh.blueMultiplier = ct.blueMultiplier;
-	sh.alphaMultiplier = ct.alphaMultiplier;
-	sh.redOffset = ct.redOffset;
-	sh.greenOffset = ct.greenOffset;
-	sh.blueOffset = ct.blueOffset;
-	sh.alphaOffset = ct.alphaOffset;
+	if (tintShown.get() != null) self.removeShader(tintShown.get());
+	var sh = new RgbaColorShader(ct.redMultiplier, ct.greenMultiplier, ct.blueMultiplier, ct.alphaMultiplier, ct.redOffset, ct.greenOffset, ct.blueOffset, ct.alphaOffset);
+	self.addShader(sh);
+	tintShown.set(sh);
 }
 
 // ---- frame_tint

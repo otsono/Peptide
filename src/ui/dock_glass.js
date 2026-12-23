@@ -231,6 +231,7 @@
       const pick=fn=>()=>{ if(k&&!(ED.keys&&ED.keys[k.id])){ ED.keys={}; ED.keys[k.id]=1; } fn(); };
       const sym=k&&k.symbol, plain=l.type==="FRAME_SCRIPT"||l.type==="LABEL";
       const timing=[{ label:"Insert Frame", hint:"F5", off:lock||!k, act:redraw(()=>edSet("keyframes", k.id, { length:k.length+1 })) }, { label:"Remove Frame", hint:"⇧F5", off:lock||!k||k.length<=1, act:redraw(()=>edSet("keyframes", k.id, { length:k.length-1 })) },
+        { label:"Clear Frame", off:lock||!k||edEmpty(k), act:redraw(()=>edFrameClear(l.id, f)) },
         { label:"Move Earlier", hint:KA+"←", off:lock||i<1, act:redraw(pick(()=>edKeyMove(-1))) }, { label:"Move Later", hint:KA+"→", off:lock||i<0||i>=l.keyframes.length-1, act:redraw(pick(()=>edKeyMove(1))) }];
       const drawn=[boxy(l)?(sym?{ label:l.type==="POINT"?"Remove Point":l.type==="LINE_SEGMENT"?"Remove Line":"Remove Box", off:lock, act:redraw(()=>edBoxRemove(l.id, k.id)) }:{ label:l.type==="POINT"?"Add Point":l.type==="LINE_SEGMENT"?"Add Line":"Add Box", off:lock||!k, act:redraw(()=>edBoxAdd(l.id, k.id)) }):null,
         sym&&(l.type==="IMAGE"||l.type==="COLLISION_BOX"||l.type==="POINT")?{ label:"Center on Origin", off:lock, act:redraw(()=>edCenterOrigin()) }:null,
@@ -268,7 +269,7 @@
       if(t.closest(".hd")) return layerItems(l);
       // (a right press on a frame goes there and picks its keyframe, as a left press does, so what the menu does is done there)
       const f=Math.min(laneFrameAt(e.clientX, e.clientY)||0, Math.max(0, (TRAIL.most||1)-1)), k=edKeyAt(l, f);
-      ED.sel={ kind:"layer", id:l.id }; if(k&&!(ED.keys&&ED.keys[k.id])){ ED.keys={}; ED.keys[k.id]=1; } else if(!k) ED.keys={};
+      ED.part=null; ED.sel={ kind:"layer", id:l.id }; if(k&&!(ED.keys&&ED.keys[k.id])){ ED.keys={}; ED.keys[k.id]=1; } else if(!k) ED.keys={};
       trailSeek(f+1); trailVars(); trailLanes();
       return frameItems(l, f); } }
     if(t.closest("#trail-lanes")&&move&&!TRAIL.over) return [{ label:"New Layer…", act:()=>setTimeout(()=>edLayerMenu(e), 0) }, trailKitWhyNot()?null:{ label:"New Trail Layer", act:()=>trailLayerAdd() }, { sep:1 }, { label:TRAIL.playing?"Pause":"Play", act:()=>trailPlay() }];
@@ -320,7 +321,7 @@
   // it, the boxes of the frames before (fading) and the path of their middles.
   const TRAIL = { data:null, entry:0, grid:true, run:true, zoom:0, imgs:{}, back:6, sims:{}, vx:0, vy:0, edits:{}, stamps:{}, code:"", saving:null, range:null,
     tree:{ "library":true, "library/entities":true }, entityOpen:null, home:null, docs:{}, fileSel:null,
-    frame:1, playing:false, loop:true, onionRange:2, rate:60, fps:60, boxes:true, tiles:false, most:1, hidden:{}, anim:null, also:[], find:"", bounds:null, wide:null };
+    frame:1, playing:false, loop:false, onionRange:2, rate:60, fps:60, boxes:true, tiles:false, most:1, hidden:{}, anim:null, also:[], find:"", bounds:null, wide:null };
   // the pictures' own colours, from the page's: the ground a tile is on, its labels, quieter labels, a heading
   let TRAIL_PAPER="#181817", TRAIL_INK="rgba(242,240,232,.92)", TRAIL_MUTED="rgba(242,240,232,.58)";
   const TC={ ink:"242,240,232", red:"#FF6961" };      // the canvases' colours, read from the theme's tokens (tcRead runs again when the theme changes)

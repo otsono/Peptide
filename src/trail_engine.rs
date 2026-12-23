@@ -163,6 +163,9 @@ struct Link {
     anim: Option<String>,
 }
 
+/// what a Fraymakers session says once its match is up
+const LAUNCHED: &str = "<< LAUNCHED";
+
 impl Link {
     /// starts reading where the log now ends (or from its start, for a session just made).
     fn new(dir: &Path, from_start: bool) -> Link {
@@ -175,7 +178,8 @@ impl Link {
     /// appends to, with nothing to wake a reader, so it is looked at again every few
     /// milliseconds: the wait is for the game's reply, never for a length of time.
     fn wait(&mut self, want: &str, secs: u64) -> Result<String, String> {
-        let until = Instant::now() + Duration::from_secs(secs);
+        let mut until = Instant::now() + Duration::from_secs(secs);
+        let mut gone = false;
         loop {
             if let Ok(mut f) = std::fs::File::open(&self.log) {
                 if f.seek(SeekFrom::Start(self.seen)).is_ok() {
@@ -191,13 +195,31 @@ impl Link {
                 // (a change of animation is written as it happens, so a reply or a command can run on after it, unbroken)
                 if let Some(a) = line.strip_prefix("ANIM:") { self.anim = Some(anim_named(a)); line = after_anim(a); }
                 if let Some(rest) = line.strip_prefix(want) { return Ok(rest.to_string()); }
+                // (the session says the game is gone, then how it ended, a moment after)
+                if let Some((_, how)) = line.split_once("the game ended") { return Err(format!("the game stopped{how}")); }
+                if line.contains("engine gone") { if !gone { gone = true; until = until.min(Instant::now() + Duration::from_secs(1)); } continue }
                 // a script that failed while something else was waited for is still a failure
                 if let Some(why) = line.strip_prefix("<< E:ERR") { return Err(format!("the game's script stopped{why}")); }
-                if line.contains("engine gone") || line.contains("the game ended") { return Err("the game stopped".into()); }
             }
+            // (a session whose game never answered it is over, and writes no log)
+            if want == LAUNCHED && std::fs::read_to_string(self.log.with_file_name("session.out")).is_ok_and(|t| t.contains("did not connect within")) { return Err("the game did not start in time: try Live again".into()); }
+            if gone && Instant::now() > until { return Err("the game stopped".into()); }
             if Instant::now() > until { return Err(format!("the game gave no \"{}\" reply in {secs} seconds", want.trim())); }
             std::thread::sleep(Duration::from_millis(4));
         }
+    }
+
+    /// nothing is being asked: whether the game is still there, by what its session has written since
+    fn still_there(&mut self) -> Result<(), String> {
+        let (from, mut more) = (self.seen, String::new());
+        let Ok(mut f) = std::fs::File::open(&self.log) else { return Ok(()) };
+        if f.seek(SeekFrom::Start(from)).is_err() || f.read_to_string(&mut more).is_err() { return Ok(()) }
+        if more.contains("engine gone") || more.contains("the game ended") { self.pending.clear(); return self.wait("the game ended", 2).map(|_| ()) }
+        // (a line still being written is left for the next look)
+        let whole = more.rfind('\n').map_or(0, |i| i + 1);
+        if let Some(a) = more[..whole].lines().filter_map(|l| l.trim_end().strip_prefix("ANIM:")).next_back() { self.anim = Some(anim_named(a)); }
+        self.seen = from + whole as u64;
+        Ok(())
     }
 
     fn tell(&mut self, cmd: &str, want: &str, secs: u64) -> Result<String, String> {
@@ -451,8 +473,8 @@ fn resolve_live_target(
                     .or_else(|| moves.and_then(|m| m.values().find(|x| x["total"].as_u64().unwrap_or(0) > 0)))
                     .map(move_of).unwrap_or_default()
             } else { move_of(&v["moves"][move_name]) };
-            if total == 0 { return Err(format!("no animation named {move_name} was read")); }
-            Ok(LiveTarget::Character { fighter: own, move_name: full, total })
+            // (nothing read to play: the match is still there to play by hand)
+            Ok(LiveTarget::Character { fighter: own, move_name: if total == 0 { String::new() } else { full }, total })
         }
     }
 }
@@ -502,18 +524,21 @@ static LIVE_ONLINE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBoo
 static LIVE_BOXES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static LIVE_FOE_DAMAGE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 static LIVE_FOE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+/// how loud the game is, in hundredths
+static LIVE_VOLUME: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(100);
 /// wakes the loop while it waits for something to be asked of it
 static LIVE_WAKE: std::sync::Mutex<Option<std::sync::mpsc::Sender<()>>> = std::sync::Mutex::new(None);
 
 fn live_wake() { if let Ok(tx) = LIVE_WAKE.lock() { if let Some(tx) = tx.as_ref() { let _ = tx.send(()); } } }
 
-/// the options of the Live game, from the page: `{ hud, boxes, foe: "stand" | "shield" | "jump" | "crouch", damage, online }`.
+/// the options of the Live game, from the page: `{ hud, boxes, foe: "stand" | "shield" | "jump" | "crouch", damage, online, volume: 0-100 }`.
 /// what is not named stays as it is.
 pub fn live_options(o: &Value) {
     use std::sync::atomic::Ordering::SeqCst;
     if let Some(v) = o["hud"].as_bool() { LIVE_HUD.store(v, SeqCst); }
     if let Some(v) = o["boxes"].as_bool() { LIVE_BOXES.store(v, SeqCst); }
     if let Some(v) = o["online"].as_bool() { LIVE_ONLINE.store(v, SeqCst); }
+    if let Some(v) = o["volume"].as_u64() { LIVE_VOLUME.store(v.min(100) as u8, SeqCst); }
     if let Some(v) = o["damage"].as_u64() { LIVE_FOE_DAMAGE.store(v.min(999) as u32, SeqCst); }
     if let Some(v) = o["foe"].as_str() { LIVE_FOE.store(match v { "shield" => 1, "jump" => 2, "crouch" => 3, _ => 0 }, SeqCst); }
     live_wake();
@@ -591,7 +616,7 @@ static LIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(
 static LIVE_RUN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// what the game was last told of the page's options, so it is told again only when they change
-struct Told { hud: bool, boxes: bool, foe: u8, mask: u32 }
+struct Told { hud: bool, boxes: bool, foe: u8, mask: u32, volume: Option<u8> }
 
 /// one game the Live loop can drive. everything the loop asks of a game goes through here, so it
 /// is one loop for both: what a game has no way to do, it says so here and the loop leaves it out.
@@ -679,7 +704,7 @@ impl LiveGame for Fraymakers {
     fn stale(&self, dir: &Path) -> bool { !dir.join("tested").exists() }
     fn keeps_pictures(&self) -> bool { true }
     fn started(&self, dir: &Path) { let _ = std::fs::write(dir.join("tested"), ""); }
-    fn launched(&self) -> &'static str { "<< LAUNCHED" }
+    fn launched(&self) -> &'static str { LAUNCHED }
     fn starting(&self) -> &'static str { "starting the game (about 20 seconds, the first time only)" }
     fn plays_content(&self, _target: &LiveTarget) -> bool { true }
     fn prepare(&self, project: &Path, project_dir: &Path, target: &LiveTarget, dir: &Path, note: &mut dyn FnMut(&str)) -> Result<LiveMatchSpec, String> {
@@ -754,6 +779,11 @@ impl LiveGame for Fraymakers {
         if foe != told.foe {
             link.say(&format!("tvFoeM = {}; 1", [0, 0x100, 0x80, 0x2][foe as usize % 4]))?;
             told.foe = foe;
+        }
+        let volume = LIVE_VOLUME.load(Ordering::SeqCst);
+        if told.volume != Some(volume) {
+            link.say(&format!("__Sound.get().masterVolume = {}; 1", f64::from(volume) / 100.0))?;
+            told.volume = Some(volume);
         }
         Ok(())
     }
@@ -917,6 +947,11 @@ impl LiveGame for Ssf2 {
             for who in ["p0", "p1"] { self.ask(link, &format!("{who}.HealthBox.visible = {hud}"))?; }
             told.hud = hud;
         }
+        let volume = LIVE_VOLUME.load(Ordering::SeqCst);
+        if told.volume != Some(volume) {
+            self.ask(link, &format!("lookup(\"flash.media.SoundMixer\").soundTransform = new flash.media.SoundTransform({}); 1", f64::from(volume) / 100.0))?;
+            told.volume = Some(volume);
+        }
         Ok(())
     }
     // (it runs half as many frames a second: the same stretch of time, then a pause)
@@ -997,6 +1032,16 @@ fn game_up(g: &dyn LiveGame, project: &Path, project_dir: &Path, target: &LiveTa
     Ok(link)
 }
 
+/// Live could not go on: why, and the last of what its session and its game wrote, go to the app's log (Show Log)
+fn live_failed(dir: &Path, why: &str) {
+    eprintln!("live: {why}");
+    for name in ["out.log", "game.err", "game.out", "session.out"] {
+        let text = String::from_utf8_lossy(&std::fs::read(dir.join(name)).unwrap_or_default()).into_owned();
+        let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+        if !lines.is_empty() { eprintln!("live: the end of {name}\n{}", lines[lines.len().saturating_sub(30)..].join("\n")); }
+    }
+}
+
 /// Start Editor Live for `project` (character move, stage, assist, or music track).
 /// Runs until `live_stop` or another `live_start` supersedes it.
 pub fn live_start(project: &Path, move_name: &str, selected_file: &str, note: &mut dyn FnMut(&str), said: Box<dyn Fn(&str, &str) + Send>) -> Result<Option<String>, String> {
@@ -1020,6 +1065,10 @@ pub fn live_start(project: &Path, move_name: &str, selected_file: &str, note: &m
     enum LoopMode { Move { shown: String, name: String, total: usize }, Assist, Hand }
     let plain = |t: &str| !t.is_empty() && t.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
     let (target, loop_mode) = match target {
+        LiveTarget::Character { fighter: home, total: 0, .. } => {
+            let (fighter, _) = g.cast(&project_dir, &home, "");
+            (LiveTarget::Character { fighter, move_name: String::new(), total: 0 }, LoopMode::Hand)
+        }
         LiveTarget::Character { fighter: home, move_name: full, total } => {
             let (fighter, name) = g.cast(&project_dir, &home, &full);
             let shown = if move_name.is_empty() { full.clone() } else { move_name.to_string() };
@@ -1042,7 +1091,7 @@ pub fn live_start(project: &Path, move_name: &str, selected_file: &str, note: &m
     let one = GAME.lock().unwrap_or_else(|e| e.into_inner());
     if cancelled() { return Ok(None); }
     live_pause(false);
-    let mut link = game_up(g.as_ref(), &project, &project_dir, &target, true, &mut emit)?;
+    let mut link = game_up(g.as_ref(), &project, &project_dir, &target, true, &mut emit).inspect_err(|why| live_failed(&dir, why))?;
     if cancelled() { return Ok(None); }
     // where the two stand at the start of every turn: the second a little in front of the first
     let at = g.place_now(&mut link)?;
@@ -1056,7 +1105,7 @@ pub fn live_start(project: &Path, move_name: &str, selected_file: &str, note: &m
     LOOPING.store(true, Ordering::SeqCst);
     std::thread::spawn(move || {
         let alive = || LIVE.load(Ordering::SeqCst) && LIVE_RUN.load(Ordering::SeqCst) == run;
-        let mut told = Told { hud: true, boxes: false, foe: 0, mask: 0 };
+        let mut told = Told { hud: true, boxes: false, foe: 0, mask: 0, volume: None };
         // (a move is said to be refused only when two turns in a row are: the first turn of a match can fall in its countdown)
         let (mut refused, mut refusals) = (false, 0);
         // a recording: what its rollbacks have come to so far
@@ -1133,6 +1182,7 @@ pub fn live_start(project: &Path, move_name: &str, selected_file: &str, note: &m
                             // nothing to do until the page asks for something (or the loop is to end)
                             let _ = rx.recv_timeout(std::time::Duration::from_millis(250));
                             while rx.try_recv().is_ok() {}
+                            link.still_there()?;
                         }
                     }
                     if told.mask != 0 { g.hold(&mut link, 0)?; told.mask = 0; }
@@ -1204,7 +1254,8 @@ pub fn live_start(project: &Path, move_name: &str, selected_file: &str, note: &m
                         }
                     }
                 }
-                Err(_) => { if alive() { said("dead", "the game stopped"); } break; }
+                // (what stopped it is said: the game gone, a reply that never came and a script that failed each want their own fix)
+                Err(why) => { if alive() { live_failed(&dir, &why); said("dead", &if why.starts_with("the game stopped") { why } else { format!("Live stopped: {why}") }); } break; }
             }
         }
         // a recording the loop was stopped under leaves nothing saved behind it, and nothing is left held
@@ -1376,8 +1427,10 @@ mod tests {
             resolve_live_target(&ch_p, &ch_d, "", "library/scripts/Hero.hx", t, Some(&view)).unwrap(),
             LiveTarget::Character { fighter: "volt_knight".into(), move_name: "stand".into(), total: 24 }
         );
-        // one open that was not read is said, not stood in for
-        assert!(resolve_live_target(&ch_p, &ch_d, "nair", "", t, Some(&view)).is_err());
+        // one open that was not read, or none read at all: the fighter with no move to loop
+        let by_hand = LiveTarget::Character { fighter: "volt_knight".into(), move_name: String::new(), total: 0 };
+        assert_eq!(resolve_live_target(&ch_p, &ch_d, "nair", "", t, Some(&view)).unwrap(), by_hand);
+        assert_eq!(resolve_live_target(&ch_p, &ch_d, "", "", t, Some(&json!({ "run": { "fighter": "volt_knight" }, "moves": {} }))).unwrap(), by_hand);
 
         // a project of no fighter is played by hand, by the one it is tested with
         let (fx_p, fx_d) = mk("fx", r#"{"resourceId":"fx","content":[]}"#);

@@ -1610,6 +1610,8 @@ fn fit_scale(w: f64, h: f64, bw: f64, bh: f64) -> f64 {
 /// Since SSF2 only has one portrait, all HUD variants use the same image.
 pub fn generate_menu_entity(
     char_id: &str,
+    // (the id the character's manifest entry names it by)
+    menu_id: &str,
     menu_info: &MenuImageInfo,
 ) -> String {
     let mut keyframes: Vec<Value> = Vec::new();
@@ -1819,7 +1821,7 @@ pub fn generate_menu_entity(
         "animations": animations,
         "export": true,
         "guid": uuid(char_id, "menu_entity_guid"),
-        "id": "menu",
+        "id": menu_id,
         "keyframes": keyframes,
         "layers": layers,
         "paletteMap": Value::Null,

@@ -60,8 +60,8 @@ pub struct ExtractedImage {
     pub height: u32,
     pub png_path: String, // relative path within character output dir
     /// True if this image was rasterized from a vector DefineShape/Morph (usually an
-    /// effect), false for a real character bitmap (DefineBits). The skew-bake palette
-    /// re-snap only applies to character bitmaps, never vector-rendered effects.
+    /// effect), false for a real character bitmap (DefineBits), whose sheared copies keep its
+    /// own colours.
     pub is_vector: bool,
     /// whether the source's library links it to a class of its own: a fighter's own drawing is
     /// (`mario_bair0`), the art of its effects is not
@@ -977,9 +977,7 @@ pub(crate) fn prerender_skewed_frames(
                 let mut acc = [0.0f64; 4];
                 // Anti-ringing: track the per-channel min/max of the 16 source taps and clamp
                 // the result into that range. Catmull-Rom's negative lobes overshoot at
-                // light/dark edges, producing pixels LIGHTER than any nearby source pixel; once
-                // palette-snapped those become the lightest costume colour → scattered light
-                // "noise" speckles all over a recoloured sprite (seen on jab). Clamping kills it.
+                // light/dark edges, producing pixels lighter than any nearby source pixel.
                 let mut mn = [f64::MAX; 4];
                 let mut mx = [f64::MIN; 4];
                 for (j, &wyj) in wy.iter().enumerate() {
@@ -1005,17 +1003,13 @@ pub(crate) fn prerender_skewed_frames(
                     let fy = dy as f64 + min_y;
                     let sx = inv_a * fx + inv_c * fy;
                     let sy = inv_b * fx + inv_d * fy;
-                    // Bicubic + unsharp is the base bake — it gives the clearest, smoothest
-                    // sheared image. Recolorability is handled downstream (anti-ringing clamp
-                    // above + the palette snap/despeckle in palette_gen), not by degrading the
-                    // sampler.
+                    // (its alpha for pixel art, whose colours are picked from the source below; both for a vector)
                     buf.push(bicubic(sx, sy));
                 }
             }
 
-            // Unsharp mask: lifts edge contrast for a crisper base image. Its overshoot is
-            // bounded by the anti-ringing clamp on the bicubic taps, and the recolor speckle it
-            // would otherwise cause is cleaned by the palette despeckle in palette_gen.
+            // Unsharp mask: lifts edge contrast for a crisper picture. Its overshoot is bounded by the
+            // anti-ringing clamp on the bicubic taps.
             const UNSHARP_AMOUNT: f64 = 0.45;
             let gauss: Vec<f64> = {
                 let sigma = 0.9_f64;
@@ -1072,6 +1066,23 @@ pub(crate) fn prerender_skewed_frames(
                     }
                     let alpha = out[3].clamp(0.0, 255.0);
                     if alpha > 0.5 {
+                        // pixel art keeps colours it has: a costume swaps those and no others, and two
+                        // of them blended come nearest to one that stands for something else
+                        let (fx, fy) = (x as f64 + min_x, y as f64 + min_y);
+                        let (sx, sy) = (inv_a * fx + inv_c * fy, inv_b * fx + inv_d * fy);
+                        let near = if src_img.is_vector { None } else {
+                            let (cx, cy) = (sx.round() as i64, sy.round() as i64);
+                            (-2..=2i64).flat_map(|j| (-2..=2i64).map(move |i| (cx + i, cy + j)))
+                                .filter(|&(i, j)| i >= 0 && i < swi && j >= 0 && j < shi && src.get_pixel(i as u32, j as u32).0[3] > 0)
+                                .min_by(|a, b| { let d = |p: &(i64, i64)| (p.0 as f64 - sx).powi(2) + (p.1 as f64 - sy).powi(2); d(a).total_cmp(&d(b)) })
+                                .map(|(i, j)| src.get_pixel(i as u32, j as u32).0)
+                        };
+                        // (and its hard edge: the game reads a colour less exactly the more it is seen through)
+                        if let Some(c) = near {
+                            let a = if c[3] < 255 { alpha.round() as u8 } else if alpha >= 128.0 { 255 } else { 0 };
+                            if a > 0 { dst.put_pixel(x as u32, y as u32, image::Rgba([c[0], c[1], c[2], a])); }
+                            continue
+                        }
                         let inv = 255.0 / alpha; // un-premultiply
                         dst.put_pixel(x as u32, y as u32, image::Rgba([
                             (out[0].clamp(0.0, alpha) * inv).round().clamp(0.0, 255.0) as u8,
@@ -1082,13 +1093,6 @@ pub(crate) fn prerender_skewed_frames(
                     }
                 }
             }
-
-            // NOTE: the baked skew bitmap's bicubic/unsharp output is palette-snapped LATER,
-            // in palette_gen::snap_skew_bitmaps_to_palette, which snaps every skew_*.png pixel
-            // to the COSTUME color array (the swappable palette) — not the source bitmap's
-            // sampled colours. Doing it there (a) targets the actual swap palette so no
-            // non-costume colour survives to flicker, and (b) runs once after the costume
-            // palette is finalized. So no per-bake snap here.
 
             // Out of ids: stop baking, the later sheared placements fall back to the
             // scale+rotation path.
