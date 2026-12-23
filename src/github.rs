@@ -711,6 +711,14 @@ fn send(r: &dyn Remote, dir: &Path, said: Option<String>, restoring: bool, broug
             });
             let chosen = asked.and_then(|p| st.picks.get(*p)?.get(*p)).map(|v| v == "theirs");
             let (mut its, mut held, mut put) = (Vec::new(), Vec::new(), 0);
+            // (a trail script brought up to date as the project was opened, and not changed here otherwise, is not a change
+            // of this side's: theirs is taken as it is)
+            let trail_only_updated = |p: &str| -> Result<bool, String> {
+                let (b, m, t) = of(&p.to_string());
+                let (Some(b), Some(_), Some(_), true) = (b, m, t, p.ends_with(".hx")) else { return Ok(false) };
+                let mine = here.files.get(p).map(|(_, at)| std::fs::read(at)).transpose().map_err(|e| format!("{p}: {e}"))?;
+                Ok(crate::trail_update::only_updated(&blob(r, &base, b)?, &mine.unwrap_or_default()))
+            };
             for p in unit {
                 let (b, m, t) = of(p);
                 if m == t { continue }
@@ -721,8 +729,8 @@ fn send(r: &dyn Remote, dir: &Path, said: Option<String>, restoring: bool, broug
                         Some(false) => {}
                         None => if first == p { left.push((*p).clone()); },
                     }
-                } else if m == b {
-                    its.push(((*p).clone(), t.map(|s| blob(r, &base, s)).transpose()?, false));
+                } else if m == b || (t != b && trail_only_updated(p)?) {
+                    its.push(((*p).clone(), t.map(|s| blob(r, &base, s)).transpose()?, m != b));
                 } else if t != b {
                     let picks: BTreeMap<String, crate::github_merge::Pick> = st.picks.get(*p).into_iter().flatten()
                         .map(|(k, v)| (k.clone(), if v == "theirs" { crate::github_merge::Pick::Theirs } else { crate::github_merge::Pick::Mine })).collect();
@@ -1303,6 +1311,29 @@ pub(crate) mod tests {
         out
     }
     fn over(dir: &Path) { unlink(dir).unwrap(); let _ = std::fs::remove_dir_all(dir); }
+
+    #[test]
+    fn a_trail_only_updated_here_gives_way_to_a_collaborators() {
+        let _one = STORE.lock().unwrap_or_else(|e| e.into_inner());
+        let text = |p: &str| String::from_utf8_lossy(crate::plugins::file(p).unwrap()).replace("\r\n", "\n");
+        let (old, new) = (text("trail/past/1/TrailController.hx"), text("trail/fraymakers/scripts/TrailController.hx"));
+        // (they tuned a line the update brought, which both sides then changed since the last sync)
+        let theirs = new.replace("MOST_POINTS = 640", "MOST_POINTS = 1000");
+        assert_ne!(theirs, new);
+        let at = "library/scripts/TrailController.hx";
+        let (dir, gh) = synced("trail", &[(at, old.as_bytes())], &[(at, theirs.as_bytes())]);
+        assert_eq!(crate::trail_update::update(&dir), Ok(true));
+        let said = sync(&gh, &dir).unwrap().unwrap();
+        assert_eq!(said["waiting"].as_u64().unwrap_or(0), 0);
+        assert_eq!(std::fs::read_to_string(dir.join(at)).unwrap(), theirs);
+        assert!(sent(&gh).is_empty());
+        over(&dir);
+        // (tuned here as well, on the same line, it is asked about as any change of both is)
+        let (dir, gh) = synced("trail", &[(at, old.as_bytes())], &[(at, theirs.as_bytes())]);
+        std::fs::write(dir.join(at), new.replace("MOST_POINTS = 640", "MOST_POINTS = 800")).unwrap();
+        assert_eq!(sync(&gh, &dir).unwrap().unwrap()["waiting"].as_u64(), Some(1));
+        over(&dir);
+    }
 
     #[test]
     fn a_file_saved_while_a_sync_downloads_is_not_written_over() {

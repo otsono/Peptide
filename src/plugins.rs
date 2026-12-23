@@ -22,7 +22,7 @@ pub fn digest() -> String {
     h.finalize().iter().take(8).map(|b| format!("{b:02x}")).collect()
 }
 
-fn file(path: &str) -> Option<&'static [u8]> { FILES.iter().find(|(p, _)| *p == path).map(|(_, b)| *b) }
+pub(crate) fn file(path: &str) -> Option<&'static [u8]> { FILES.iter().find(|(p, _)| *p == path).map(|(_, b)| *b) }
 
 /// the trail kit put into a project's library, for the first trail made there: its files where the library
 /// has none of that name, its two manifest entries, and an empty list with the call that starts it at the top of

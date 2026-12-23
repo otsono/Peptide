@@ -215,6 +215,12 @@ fn plan_op(dir: &Path, op: &Value, plan: &mut Plan) -> Result<(String, String), 
             plan.write_json(meta_of(&path), &meta_for(&lib, &path, &id))?;
             Ok((format!("gave {} a .meta", name_of(&path)), format!("Add .meta to {}", name_of(&path))))
         }
+        // the trail's newer version in place of a copy whose changes it cannot be put together with
+        "trail" => {
+            let n = crate::trail_update::replace(dir, &library_path(dir, op["path"].as_str().ok_or("which script should be replaced?")?)?, plan);
+            if n == 0 { return Err("the trail here is up to date".into()); }
+            Ok((format!("updated {n} trail script(s), the old kept in {}", super::staged::TRASH), "Update Trail".into()))
+        }
         "rename" => {
             let from = library_path(dir, op["from"].as_str().ok_or("a rename needs what to rename")?)?;
             let to = library_path(dir, op["to"].as_str().ok_or("a rename needs the new name")?)?;
