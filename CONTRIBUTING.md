@@ -38,6 +38,14 @@ converter reads. no tracked file is exempt, the patcher source included. details
   is done (`src/injections/freshness.rs`), and a release takes a fresh copy and runs them. a new
   native part gets a row in that file's `PART_SOURCES`.
 
+## plugins
+
+- **changed the trail's Fraymakers scripts?** projects carry a copy of them, updated by version. keep both
+  scripts as they were in `plugins/trail/past/<their version>/`, raise `VERSION` in `src/trail_update.rs`
+  and the version line in both halves' scripts, then `PEPTIDE_RECORD_TRAIL=1 cargo test trail_versions`
+  records it. a test fails until that is done. an update carries scripts only: a changed picture, `.entity`
+  or `.meta` fails the test until `src/trail_update.rs` can carry it too.
+
 ## quick checklist (do before opening a PR / pushing a branch)
 
 a few questions, in order:

@@ -549,7 +549,7 @@
     // (the project's own problems, when Validate Project or opening it found some, head the list whatever script is open)
     const iss=TRAIL.issues||[], ierr=iss.filter(it=>it.level==="error").length;
     const proj=iss.length?'<div class="hx-phead'+(ierr?" bad":" soso")+'">Project<span>'+iss.length+'</span></div>'
-      +iss.map((it, i)=>'<button class="hx-prob '+(it.level==="error"?"error":"warn")+'"'+(it.anim||it.file?' onclick="projectIssueOpen('+i+')"':'')+'><b>'+(it.level==="error"?"!":"?")+'</b><span>'+trailEsc(it.msg)+(it.fix?' <i class="hx-fix" onclick="event.stopPropagation(); libOp(TRAIL.issues['+i+'].fix)">Add .meta</i>':'')+'</span></button>').join(""):"";
+      +iss.map((it, i)=>'<button class="hx-prob '+(it.level==="error"?"error":"warn")+'"'+(it.anim||it.file?' onclick="projectIssueOpen('+i+')"':'')+'><b>'+(it.level==="error"?"!":"?")+'</b><span>'+trailEsc(it.msg)+(it.fix?' <i class="hx-fix" onclick="event.stopPropagation(); libOp(TRAIL.issues['+i+'].fix)">'+(it.fix.op==="trail"?"Replace":"Add .meta")+'</i>':'')+'</span></button>').join(""):"";
     const box=$("hx-probs"), sum=$("hx-sum");
     if(!r){ if(box) box.innerHTML=proj; if(sum){ sum.textContent=iss.length?iss.length+" issue"+(iss.length===1?"":"s"):""; sum.className="hx-sum"+(ierr?" bad":""); } return; }
     if(sum){ sum.textContent=r.list.length?r.head:"no problems"; sum.className="hx-sum"+(r.errs?" bad":r.warns?" soso":""); }

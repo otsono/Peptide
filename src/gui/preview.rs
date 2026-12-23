@@ -308,11 +308,23 @@ pub(super) fn open_trail_view(proxy: &EventLoopProxy<Ev>) {
         ask_open(path, proxy.clone());
         return;
     }
+    let updated = trail_updated(&path);
     let js = match crate::trail_view::view_json(&path) {
-        Ok(json) => format!("window.onTrailView && onTrailView({json})"),
+        Ok(json) => format!("window.onTrailView && onTrailView({json}, {{ updated: {updated} }})"),
         Err(e) => format!("window.onTrailViewError && onTrailViewError({})", js_str(&e)),
     };
     let _ = proxy.send_event(Ev::Js(js));
+}
+
+/// a project being opened has its older copy of the trail brought up to date first. what to tell the page: null when
+/// nothing was changed, else `{ said }` or `{ error }`
+fn trail_updated(project: &std::path::Path) -> serde_json::Value {
+    let Some(dir) = project.parent() else { return serde_json::Value::Null };
+    match crate::trail_update::update(dir) {
+        Ok(true) => serde_json::json!({ "said": format!("Trail updated to version {}", crate::trail_update::VERSION) }),
+        Ok(false) => serde_json::Value::Null,
+        Err(e) => serde_json::json!({ "error": format!("the trail could not be updated: {e}") }),
+    }
 }
 
 /// The trail viewer's Save and Reload: write the edit the page sent into the open project (Save
@@ -562,11 +574,12 @@ pub(super) fn edit_trail_view(json: &str, save: bool, proxy: &EventLoopProxy<Ev>
     }
     // the animations being looked at beside the listed ones come back too
     let also: Vec<String> = req["also"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_string)).collect();
+    // (a request with no `also` is not from the project the page has open: it is one being opened)
+    let keep = from["save"] == true || req["also"].is_array();
+    let updated = if keep { serde_json::Value::Null } else { trail_updated(&project) };
     match crate::trail_view::view_have(&project, true, &also, &have_of(&req)) {
-        // (a request with no `also` is not from the project the page has open: it is one being opened)
         Ok(view) => {
-            let keep = from["save"] == true || req["also"].is_array();
-            let _ = proxy.send_event(Ev::Js(format!("window.onTrailView && onTrailView({view}, {{ keep: {keep}, saved: {saved}, exported: {exported}, exportError: {export_error} }})")));
+            let _ = proxy.send_event(Ev::Js(format!("window.onTrailView && onTrailView({view}, {{ keep: {keep}, saved: {saved}, exported: {exported}, exportError: {export_error}, updated: {updated} }})")));
             wrote.get()
         }
         Err(e) => fail(e),

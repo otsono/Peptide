@@ -402,7 +402,7 @@
     trailFillPickers();
     if(!keep) PAL.asked=null; if(!dkState().hidden.palette) palDraw();
     const done=()=>{ trailStatus(""); if(how.saved&&!PEER.pane){ if(appDirty()) recSave(); else recClear(data.path); }
-      if(answer) trailSaid(how); if(gone.length) trailFail("no longer in this project, so changes to it were dropped: "+gone.join(", "));
+      if(answer) trailSaid(how); if(how.updated){ if(how.updated.error) trailFail(how.updated.error); else toast(how.updated.said, "ok"); } if(gone.length) trailFail("no longer in this project, so changes to it were dropped: "+gone.join(", "));
       // (a project just opened shows its entity's timeline, at the first animation)
       if(!keep){ const ent=(data.entities||[]).find(e=>e.file===TRAIL.home), first=ent&&(ent.animations||[])[0]; if(first){ overEnter(TRAIL.home, first)||edOpenAnim(TRAIL.home, first); trailFillPickers(); } }
       // (a project read again keeps its entity's timeline where it was, reading that animation again when the read left it out)
@@ -414,7 +414,9 @@
       if(TRAIL.newWait&&!keep){ TRAIL.newWait=false; screenGo("trail"); }      // (the editor goes on screen once the animation it opens at is read too)
       if(!keep){ if(!PEER.pane) recAsk(data.path); } else if(REC.want&&REC.want.path===data.path) recRestore(data.path);
       // (a project the game would not load says why as it opens; a list shown is brought up to date as the files change)
-      if(!keep) TRAIL.issues=null; if((data.check||[]).some(p=>p.level==="error")||TRAIL.issues) projectValidate(true);
+      // (so does a trail script an update could not be put into, with its button to replace it)
+      const held=!keep&&(data.check||[]).some(p=>p.fix&&p.fix.op==="trail");
+      if(!keep) TRAIL.issues=null; if(held||(data.check||[]).some(p=>p.level==="error")||TRAIL.issues) projectValidate(true); if(held) dkOpen("console");
       if(how.exportError) TRAIL.liveAfter=false; else if(how.exported&&TRAIL.liveAfter){ TRAIL.liveAfter=false; trailLive(true, true); }      // (an export: if a game session is running, it plays this animation from the new package)
       if(how.saved&&!how.exported&&TRAIL.liveOn){ TRAIL.retuned=true; trailLiveGo(); }      // (saved while Live: the game reads the project again and plays the move as it now is)
       // (a save asked for while that one ran, or one something waits on with more changed since: again, before what waits goes on)

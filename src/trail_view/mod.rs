@@ -261,6 +261,7 @@ pub fn view_have(fraytools: &Path, pictures: bool, also: &[String], have: &HashM
 
     let rel = |p: &Path| p.strip_prefix(dir).unwrap_or(p).display().to_string().replace('\\', "/");
     let scripts_of = content_scripts(&lib, dir);
+    let check: Vec<_> = crate::project_check::check(fraytools).into_iter().chain(crate::trail_update::issues(dir)).collect();
     let mut out = json!({
         "project": fraytools.file_name().and_then(|n| n.to_str()).unwrap_or(""), "path": fraytools.display().to_string(),
         "script": lister_path.as_deref().map(rel), "controller": controller_path.as_deref().map(rel),
@@ -273,7 +274,7 @@ pub fn view_have(fraytools: &Path, pictures: bool, also: &[String], have: &HashM
         "contentNames": crate::native_project::content_names(dir),
         "frameClasses": crate::native_project::frame_scripts(dir).iter().map(|s| json!({ "entity": s.entity, "anim": s.anim, "class": s.class })).collect::<Vec<_>>(),
         "projectFile": fraytools.file_name().and_then(|n| n.to_str()), "projectText": std::fs::read_to_string(fraytools).ok(), "manifestText": std::fs::read_to_string(lib.join("manifest.json")).ok(), "peptideText": crate::native_project::notes_text(dir),
-        "check": crate::project_check::check(fraytools), "entries": entries, "moves": moves, "images": images, "imageStamps": stamps, "imageEntity": image_entity, "run": run, "problems": problems,
+        "check": check, "entries": entries, "moves": moves, "images": images, "imageStamps": stamps, "imageEntity": image_entity, "run": run, "problems": problems,
     });
     out["stamps"] = Value::Object(marks);
     Ok(out.to_string())

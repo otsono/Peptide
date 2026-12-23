@@ -112,6 +112,7 @@ peptide/  (repo root, Cargo workspace; the `peptide` binary is the product)
 │   ├── trail_engine.rs        the editor's Live: the open animation played for real in a game kept in the background
 │   ├── trail_stage.rs         the stage Live plays on, written out as a Fraymakers project
 │   ├── plugins.rs             the plugins built into peptide (`plugins/`), and putting the trail into an SSF2 package as it is published
+│   ├── trail_update.rs        a project's older copy of the trail brought up to the version built in, as the editor opens it
 │   ├── ui.rs / engine_link.rs ratatui TUI + headless TCP runtime + the launcher
 │   ├── manifest.rs            engine-symbol dependency table (doctor preflight)
 │   ├── pack.rs                `peptide pack`: reads a project's library, crates/fra-pack builds the .fra
@@ -1000,6 +1001,8 @@ the home screen's corner. playing the project:
   a trail is a layer of the editor's own, not of the file: the trail's entry in the project's trail
   list, shown as a folder over the custom box layers it reads. one is added from the new layer
   menu where the project has the trail kit (`trailLayerAdd`), with a box layer for it to draw from.
+  the kit's scripts say their version, and an older copy is updated as the project is opened, its
+  owner's changes put in line by line (`src/trail_update.rs`).
   custom boxes are for anything (a converted fighter keeps its item boxes on them), so a new trail
   takes a kind nothing else on the entity uses and names it as its `frontBox`. a trail's boxes are
   only the ones its entry names (the kit has no fallback and reads none from modes or
