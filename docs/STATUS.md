@@ -2628,7 +2628,11 @@ are catalogued in the two new sections above; the items here are the main conver
     for a Fraymakers project and an SSF2 one, the same with unlocked-fps on and off; the console
     answers on both. while the game starts its window is never on a screen as a window of its own
     (watched every few milliseconds over a whole run, start to close), and no console window opens.
-    not checked: glass or a menu over the stage on an SSF2 project, the hits watch on SSF2, a
+    leaving Live while the game starts, closing after leaving it, and the page's own process ending
+    are each checked against the live game. so are, on both games, the one entry in the volume mixer,
+    playing by hand from a click with the loop on and off, a pointer that stays free, and going from
+    a project of one game to one of the other.
+    not checked: glass or a menu over the stage on an SSF2 project, the speakers changed while Live plays, the hits watch on SSF2, a
     display scaled above 100%. the system's Game Bar and Steam can show notices of their own as
     the game starts.
   - the stage's Live (macOS): a ground move and an aerial of a converted fighter both loop in

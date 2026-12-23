@@ -465,7 +465,10 @@ pub(super) fn handle_screen_verb(verb: &str, proxy: &EventLoopProxy<Ev>) {
             let _ = px.send_event(Ev::Js(js));
         });
     } else if verb == "@@trail:live-stop" {
-        // (Live left: its game stops where it is until Live, or Game, wants it again)
+        // (Live left: its game stops where it is until Live, or Game, wants it again. its window is put away first, while
+        // the game can still do it)
+        #[cfg(windows)]
+        if super::EDITOR_VIEW.load(Ordering::SeqCst) { crate::game_view::stow(); }
         crate::trail_engine::live_stop();
         crate::trail_engine::live_pause(true);
     } else if let Some(json) = verb.strip_prefix("@@trail:live-opt:") {
@@ -488,6 +491,8 @@ pub(super) fn handle_screen_verb(verb: &str, proxy: &EventLoopProxy<Ev>) {
     } else if let Some(json) = verb.strip_prefix("@@trail:live-start:") {
         // the open animation played for real in the editor's own game, over and over (the stage's Live)
         let (json, px) = (json.to_string(), proxy.clone());
+        #[cfg(windows)]
+        let _ = proxy.send_event(Ev::GameComing);
         thread::spawn(move || {
             let req: serde_json::Value = serde_json::from_str(&json).unwrap_or(serde_json::Value::Null);
             let (project, name, file) = (

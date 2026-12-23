@@ -676,6 +676,8 @@ trait LiveGame: Send {
     fn key(&self, link: &mut Link, code: u32, location: u32, down: bool) -> Result<(), String>;
     /// the page's options, where the game has them
     fn show(&self, _link: &mut Link, _told: &mut Told) -> Result<(), String> { Ok(()) }
+    /// how loud the whole game is, in hundredths
+    fn volume(&self, link: &mut Link, volume: u8) -> Result<(), String>;
     /// a match can be saved and put back (so a recording can roll back): the state saved (and
     /// the last one rolled back over first), and the last rollback of a recording
     fn rolls(&self) -> bool { false }
@@ -782,10 +784,13 @@ impl LiveGame for Fraymakers {
         }
         let volume = LIVE_VOLUME.load(Ordering::SeqCst);
         if told.volume != Some(volume) {
-            link.say(&format!("__Sound.get().masterVolume = {}; 1", f64::from(volume) / 100.0))?;
+            self.volume(link, volume)?;
             told.volume = Some(volume);
         }
         Ok(())
+    }
+    fn volume(&self, link: &mut Link, volume: u8) -> Result<(), String> {
+        link.say(&format!("__Sound.get().masterVolume = {}; 1", f64::from(volume) / 100.0)).map(|_| ())
     }
     fn rolls(&self) -> bool { true }
     fn step(&self, link: &mut Link) -> Result<String, String> { link.say("tvStep()") }
@@ -949,10 +954,13 @@ impl LiveGame for Ssf2 {
         }
         let volume = LIVE_VOLUME.load(Ordering::SeqCst);
         if told.volume != Some(volume) {
-            self.ask(link, &format!("lookup(\"flash.media.SoundMixer\").soundTransform = new flash.media.SoundTransform({}); 1", f64::from(volume) / 100.0))?;
+            self.volume(link, volume)?;
             told.volume = Some(volume);
         }
         Ok(())
+    }
+    fn volume(&self, link: &mut Link, volume: u8) -> Result<(), String> {
+        self.ask(link, &format!("lookup(\"flash.media.SoundMixer\").soundTransform = new flash.media.SoundTransform({}); 1", f64::from(volume) / 100.0)).map(|_| ())
     }
     // (it runs half as many frames a second: the same stretch of time, then a pause)
     fn frames(&self, total: usize) -> usize { total / 2 + 22 }
@@ -1011,7 +1019,10 @@ fn game_up(g: &dyn LiveGame, project: &Path, project_dir: &Path, target: &LiveTa
                 .stdin(std::process::Stdio::null()).stdout(quiet()).stderr(quiet());
             if let Some(root) = g.root(project_dir) { start.current_dir(root); }
             crate::platform::no_console(&mut start);
-            start.spawn().map_err(|e| format!("starting the session: {e}"))?;
+            // the app's own session, and so its game, ends with the app on Windows, however the app ends: left behind, a
+            // game would play on (or stay stopped) with its window gone. one started from a terminal is meant to stay up
+            let up = if cfg!(windows) && INSTANCE.get().is_some() { crate::platform::spawn_tied(&mut start) } else { start.spawn() };
+            up.map_err(|e| format!("starting the session: {e}"))?;
             g.started(&dir);
             let _ = std::fs::write(dir.join("injections"), &injections);
             let mut link = Link::new(&dir, true);
@@ -1019,7 +1030,11 @@ fn game_up(g: &dyn LiveGame, project: &Path, project_dir: &Path, target: &LiveTa
             link
         }
     };
-    if !same { g.settle(&mut link)?; }
+    if !same {
+        // (before anything of the match is waited for: a game turned down is not heard at full volume meanwhile)
+        g.volume(&mut link, LIVE_VOLUME.load(std::sync::atomic::Ordering::SeqCst))?;
+        g.settle(&mut link)?;
+    }
     match g.refresh(&mut link, &dir) {
         Ok(true) => note("the project's changes put into the running game"),
         Ok(false) => {}
@@ -1047,6 +1062,14 @@ fn live_failed(dir: &Path, why: &str) {
 pub fn live_start(project: &Path, move_name: &str, selected_file: &str, note: &mut dyn FnMut(&str), said: Box<dyn Fn(&str, &str) + Send>) -> Result<Option<String>, String> {
     use std::sync::atomic::Ordering;
     let want = LIVE_WANT.fetch_add(1, Ordering::SeqCst) + 1;
+    match live_begin(want, project, move_name, selected_file, note, said) {
+        // (a start given up since has nobody to tell: its failure would be taken for that of the one asked for after it)
+        Err(why) if LIVE_WANT.load(Ordering::SeqCst) != want => { eprintln!("live: a start given up on ended: {why}"); Ok(None) }
+        done => done,
+    }
+}
+fn live_begin(want: u64, project: &Path, move_name: &str, selected_file: &str, note: &mut dyn FnMut(&str), said: Box<dyn Fn(&str, &str) + Send>) -> Result<Option<String>, String> {
+    use std::sync::atomic::Ordering;
     let cancelled = || LIVE_WANT.load(Ordering::SeqCst) != want;
     let mut emit = |m: &str| {
         if !cancelled() { note(m); }
@@ -1088,9 +1111,10 @@ pub fn live_start(project: &Path, move_name: &str, selected_file: &str, note: &m
     LIVE.store(false, Ordering::SeqCst);
     LIVE_REC.store(0, Ordering::SeqCst);
     let run = LIVE_RUN.fetch_add(1, Ordering::SeqCst) + 1;
+    // (before the wait for the start ahead of this one: that one may be waiting on the game itself)
+    let using = InUse::new(&dir, cancelled);
     let one = GAME.lock().unwrap_or_else(|e| e.into_inner());
     if cancelled() { return Ok(None); }
-    live_pause(false);
     let mut link = game_up(g.as_ref(), &project, &project_dir, &target, true, &mut emit).inspect_err(|why| live_failed(&dir, why))?;
     if cancelled() { return Ok(None); }
     // where the two stand at the start of every turn: the second a little in front of the first
@@ -1098,13 +1122,15 @@ pub fn live_start(project: &Path, move_name: &str, selected_file: &str, note: &m
     g.learn(&mut link)?;
     drop(one);
     if cancelled() { return Ok(None); }
+    hold().settle();
     emit("playing");
     LIVE.store(true, Ordering::SeqCst);
     let (tx, rx) = std::sync::mpsc::channel::<()>();
     if let Ok(mut wake) = LIVE_WAKE.lock() { *wake = Some(tx); }
-    LOOPING.store(true, Ordering::SeqCst);
     std::thread::spawn(move || {
-        let alive = || LIVE.load(Ordering::SeqCst) && LIVE_RUN.load(Ordering::SeqCst) == run;
+        let _using = using;
+        // (`want` too: Live can be left in the moment between the start's last look and this)
+        let alive = || LIVE.load(Ordering::SeqCst) && LIVE_RUN.load(Ordering::SeqCst) == run && LIVE_WANT.load(Ordering::SeqCst) == want;
         let mut told = Told { hud: true, boxes: false, foe: 0, mask: 0, volume: None };
         // (a move is said to be refused only when two turns in a row are: the first turn of a match can fall in its countdown)
         let (mut refused, mut refusals) = (false, 0);
@@ -1262,10 +1288,6 @@ pub fn live_start(project: &Path, move_name: &str, selected_file: &str, note: &m
         if rec.on { let _ = g.end(&mut link); said("roll", "{}"); }
         let _ = g.hold(&mut link, 0);
         if LIVE_REC.load(Ordering::SeqCst) != 0 && LIVE_RUN.load(Ordering::SeqCst) == run { LIVE_REC.store(0, Ordering::SeqCst); }
-        if LIVE_RUN.load(Ordering::SeqCst) == run {
-            LOOPING.store(false, Ordering::SeqCst);
-            if PAUSE_WANT.swap(false, Ordering::SeqCst) { hold_games(true); }
-        }
     });
     Ok(Some(format!("{}|{}|{target_kind}", at.0, at.1)))
 }
@@ -1313,26 +1335,71 @@ pub fn live_stop() -> bool {
 
 /// the editor's games held still while nothing of the editor shows them (`true`), or let go on again. the whole
 /// process is stopped where it is, so a game of either engine stops alike, drawing and all, and goes on from the same
-/// frame; anything that is about to use one of them lets it go first.
-static PAUSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-/// Live's loop is still talking to its game (it lets go of what it held as it ends): a hold asked for meanwhile waits for it
-static LOOPING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-static PAUSE_WANT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// frame. a game something still talks to (a start waiting for its match, the loop letting go of what it held as it
+/// ends) is held only once that is done: stopped under it, it would never answer.
 pub fn live_pause(on: bool) {
-    use std::sync::atomic::Ordering::SeqCst;
-    if on && LOOPING.load(SeqCst) {
-        PAUSE_WANT.store(true, SeqCst);
-        if LOOPING.load(SeqCst) || !PAUSE_WANT.swap(false, SeqCst) { return; }      // (the loop ended just now: it is held from here)
-    }
-    if !on { PAUSE_WANT.store(false, SeqCst); }
-    hold_games(on);
+    let mut hold = hold();
+    hold.want = on;
+    if on { hold.settle(); } else { hold.let_go(&[session_dir(), ssf2_dir()]); }
 }
-fn hold_games(on: bool) {
-    // (let go even when not held from here: a game left stopped by an app that ended mid-way goes on too)
-    if PAUSED.swap(on, std::sync::atomic::Ordering::SeqCst) && on { return; }
-    for dir in [session_dir(), ssf2_dir()] {
-        if let Some(pid) = crate::session::live_pairing(&dir).and_then(|p| p.engine_pid) { crate::platform::hold_process(pid, on); }
+
+/// which of the editor's games are in use (by their session's folder, once for each start or loop using it), whether
+/// they are to be held while they are not, and the processes held now
+struct Hold { using: Vec<PathBuf>, want: bool, held: Vec<u32> }
+static HOLD: std::sync::Mutex<Hold> = std::sync::Mutex::new(Hold { using: Vec::new(), want: false, held: Vec::new() });
+fn hold() -> std::sync::MutexGuard<'static, Hold> { HOLD.lock().unwrap_or_else(|e| e.into_inner()) }
+
+impl Hold {
+    /// the games to hold now, of these: none in use, and none at all until it is asked for or the other one is played
+    fn idle<'a>(&self, all: &'a [PathBuf]) -> Vec<&'a PathBuf> {
+        if !self.want && self.using.is_empty() { return Vec::new(); }
+        all.iter().filter(|dir| !self.using.contains(dir)).collect()
     }
+    fn settle(&mut self) {
+        // (only by the app: a start from the command line ends at once, and could never let the game go again)
+        if INSTANCE.get().is_none() { return; }
+        for dir in self.idle(&[session_dir(), ssf2_dir()]) {
+            let Some(pid) = crate::session::live_pairing(dir).and_then(|p| p.engine_pid) else { continue };
+            // (once only: a process stopped twice has to be let go twice)
+            if self.held.contains(&pid) { continue; }
+            crate::platform::hold_process(pid, true);
+            self.held.push(pid);
+        }
+    }
+    /// (let go even when not held from here: a game left stopped by an app that ended mid-way goes on too)
+    fn let_go(&mut self, dirs: &[PathBuf]) {
+        for pid in dirs.iter().filter_map(|dir| crate::session::live_pairing(dir)?.engine_pid) {
+            crate::platform::hold_process(pid, false);
+            self.held.retain(|p| *p != pid);
+        }
+    }
+}
+
+/// the game of this folder is in use from here until this is dropped: it is let go on, and not held meanwhile
+struct InUse(PathBuf);
+impl InUse {
+    fn new(dir: &Path, cancelled: impl Fn() -> bool) -> InUse {
+        let mut hold = hold();
+        hold.using.push(dir.to_path_buf());
+        // (Live left since this start was asked for: what that asked stands)
+        if !cancelled() { hold.want = false; }
+        hold.let_go(&[dir.to_path_buf()]);
+        InUse(dir.to_path_buf())
+    }
+}
+impl Drop for InUse {
+    fn drop(&mut self) {
+        let mut hold = hold();
+        if let Some(i) = hold.using.iter().position(|d| *d == self.0) { hold.using.remove(i); }
+        if hold.want { hold.settle(); }
+    }
+}
+
+/// the process of the editor's own game of that name (as the page names it), once it is up
+#[cfg(windows)]
+pub fn live_game_pid(source: &str) -> Option<u32> {
+    let dir = match source { "editor" => session_dir(), "ssf2" => ssf2_dir(), _ => return None };
+    crate::session::live_pairing(&dir)?.engine_pid
 }
 
 #[cfg(test)]
@@ -1389,6 +1456,24 @@ mod tests {
         assert_eq!(claim_in(&home).0, home.join("instances").join("1"));
         drop(first);
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn a_game_is_held_only_while_nothing_uses_it() {
+        let all = [PathBuf::from("fm"), PathBuf::from("ssf2")];
+        let mut hold = Hold { using: vec![], want: false, held: vec![] };
+        // nothing asked for: both go on
+        assert!(hold.idle(&all).is_empty());
+        // Live left: both are held, but not one a start or an ending loop still talks to
+        hold.want = true;
+        assert_eq!(hold.idle(&all), [&all[0], &all[1]]);
+        hold.using = vec![all[0].clone(), all[0].clone()];
+        assert_eq!(hold.idle(&all), [&all[1]]);
+        hold.using.pop();
+        assert_eq!(hold.idle(&all), [&all[1]]);
+        // one played: the other is not left playing beside it
+        hold.want = false;
+        assert_eq!(hold.idle(&all), [&all[1]]);
     }
 
     #[test]

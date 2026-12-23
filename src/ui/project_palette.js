@@ -1725,7 +1725,7 @@
     const at=want?JSON.stringify(want):"off"; if(GAMEVIEW.sent===at) return; GAMEVIEW.sent=at; ipcSend("@@game:view:"+at);
   }
   window.onGameView=function(live){ GAMEVIEW.live=!!live; };
-  if(GAMEVIEW.can){ window.addEventListener("resize", ()=>{ if(GAMEVIEW.rsz) return; GAMEVIEW.rsz=requestAnimationFrame(()=>{ GAMEVIEW.rsz=0; gameViewSync(); }); }); setInterval(()=>{ if(TRAIL.liveOn&&TRAIL.liveState==="ready"){ const k=TRAIL.liveKind||"character"; if(k==="music"&&TRAIL.fileSel&&TRAIL.fileSel!==TRAIL.liveFile&&/\.(ogg|wav|mp3)$/i.test(TRAIL.fileSel)){ TRAIL.retuned=true; trailLiveGo(); } } if(TRAIL.liveOn||GAMEVIEW.sent&&GAMEVIEW.sent!=="off") gameViewSync(); }, 500); }
+  if(GAMEVIEW.can){ window.addEventListener("resize", ()=>{ if(GAMEVIEW.rsz) return; GAMEVIEW.rsz=requestAnimationFrame(()=>{ GAMEVIEW.rsz=0; gameViewSync(); }); }); setInterval(()=>{ if(TRAIL.liveOn&&TRAIL.liveState==="ready"){ const k=TRAIL.liveKind||"character"; if(k==="music"&&TRAIL.fileSel&&TRAIL.fileSel!==TRAIL.liveFile&&/\.(ogg|wav|mp3)$/i.test(TRAIL.fileSel)){ TRAIL.retuned=true; trailLiveGo(); } } if(!GAMEVIEW.mac&&!GAMEVIEW.live&&TRAIL.liveOn&&TRAIL.liveState==="ready") GAMEVIEW.sent=null; if(TRAIL.liveOn||GAMEVIEW.sent&&GAMEVIEW.sent!=="off") gameViewSync(); }, 500); }
   if(GAMEVIEW.can) setTimeout(()=>{ const b=$("trail-src-live"); if(b) b.style.display=""; }, 0);
   function libDelete(path){ const d=TRAIL.data; if(!d) return; TRAIL.refsFor=path; ipcSend("@@trail:fileop:"+JSON.stringify({ project:d.path, op:{ op:"refs", path:path } })); }
   window.onTrailRefs = function(path, n){ if(TRAIL.refsFor!==path) return; TRAIL.refsFor=null;
@@ -1735,7 +1735,7 @@
     appAsk("Save your changes?", "This project has changes that are not saved yet.", [{ label:"Cancel", quiet:true, cancel:true }, { label:"Don't Save", act:()=>{ appDiscardEdits(); then(); } }, { label:"Save", primary:true, act:()=>{ TRAIL.afterSave=then; TRAIL.afterSaveFail=onCancel||null; trailSaveAll(false); } }], onCancel);
   }
   // part of the app crashed: said once, with the log a step away (what it was doing will not finish)
-  window.onCrash = function(said){ if(window.__crashSaid) return; window.__crashSaid=true;
+  window.onAppCrash = function(said){ if(window.__crashSaid) return; window.__crashSaid=true;
     appAsk("Something Went Wrong", "Part of Peptide stopped working. Save your work and restart.", [{ label:"Show Log", quiet:true, act:()=>ipcSend("@@app:show-log") }, { label:"OK", primary:true }]); };
   window.onAppClose = function(){ appGuard(()=>ipcSend("@@app:quit"), ()=>ipcSend("@@app:cancel-close")); };
   // Save and Export have keys: Cmd+S and Cmd+E on a Mac, Ctrl+S and Ctrl+E elsewhere (on a Mac the app's File menu holds them too)
@@ -1866,7 +1866,7 @@
   function trailSegs(){ const on=(id, v)=>{ const el=$(id); if(el) el.classList.toggle("on", !!v); }; on("trail-src-live", TRAIL.liveOn); on("trail-src-draft", !TRAIL.liveOn); liveStrip(); }
   function trailLiveGo(){ const d=TRAIL.data, now=trailNow(); if(!d) return; if(TRAIL.view&&TRAIL.view.audio&&!TRAIL.view.audio.paused){ TRAIL.view.audio.pause(); } TRAIL.liveKind=projectKindOf(d); TRAIL.liveMove=(now&&now.name)||""; TRAIL.liveFile=TRAIL.fileSel||""; TRAIL.liveState="loading"; TRAIL.liveRec=0; TRAIL.liveRoll=null; liveStrip(); trailStatus("starting…"); TRAIL.liveInj=injectionsOn().join(","); liveLoadShow(true, TRAIL.reinject?"Restarting Live…":TRAIL.retuned?"Updating Live…":"Starting Live…", TRAIL.reinject?"Applying injections…":TRAIL.retuned?"Reloading changes…":"Preparing game session…"); const again=TRAIL.reinject||TRAIL.retuned; TRAIL.reinject=false; TRAIL.livePlay=again?!!TRAIL.livePlay:true; TRAIL.liveHandOnly=false; liveFocus(false); liveOptSend(); ipcSend("@@trail:live-play:"+(TRAIL.livePlay?1:0)); liveStrip(); ipcSend("@@trail:live-start:"+JSON.stringify({ project:d.path, move:TRAIL.liveMove, file:TRAIL.liveFile })); gameViewSync(); }
   window.onTrailLive=function(ok, msg){ if(!TRAIL.liveOn) return; if(ok){ TRAIL.liveState="ready"; liveLoadShow(false); trailStatus(""); trailStage(); liveStrip(); if(!GAMEVIEW.mac){ GAMEVIEW.sent=null; }      // (the game's window is up now: it is put on the stage)
-    gameViewSync(); if(TRAIL.retuned){ TRAIL.retuned=false; liveUpdated(); } return; } TRAIL.liveState="off"; liveLoadShow(false); TRAIL.retuned=false; trailFail("error: "+msg); TRAIL.liveOn=false; TRAIL.liveMove=null; TRAIL.liveFile=null; TRAIL.liveKind=null; TRAIL.liveRec=0; trailSegs(); trailStage(); gameViewSync(); };
+    gameViewSync(); if(TRAIL.retuned){ TRAIL.retuned=false; liveUpdated(); } return; } TRAIL.liveState="off"; liveLoadShow(false); TRAIL.retuned=false; trailFail("error: "+msg); ipcSend("@@trail:live-stop"); TRAIL.liveOn=false; TRAIL.liveMove=null; TRAIL.liveFile=null; TRAIL.liveKind=null; TRAIL.liveRec=0; trailSegs(); trailStage(); gameViewSync(); };
   // the game has the saved values: a ring runs out across the game and a capsule says so
   function liveUpdated(){
     const st=document.querySelector(".tv-stage"); if(!st) return; st.querySelectorAll(".live-pulse,.live-chip").forEach(x=>x.remove());
@@ -1949,6 +1949,7 @@
   window.addEventListener("keydown", e=>{ if(!LIVE.focus) return; e.preventDefault(); e.stopImmediatePropagation(); if(e.code==="Escape"){ liveFocus(false); return; } if(e.repeat||LIVE.keys[e.code]||!e.keyCode) return; LIVE.keys[e.code]={ k:e.keyCode, l:e.location }; liveKey(e.code, true); }, true);
   window.addEventListener("keyup", e=>{ if(!LIVE.focus) return; e.preventDefault(); e.stopImmediatePropagation(); liveKey(e.code, false); delete LIVE.keys[e.code]; }, true);
   window.addEventListener("blur", ()=>liveFocus(false));
+  window.onGameClick=function(){ liveFocus(true); };       // (where the game's own window lies over the stage, the click comes from the app)
   function liveRec(){
     if(TRAIL.liveGame==="ssf2") return;      // (SSF2 cannot put a match back: there is nothing to roll back)
     if(TRAIL.liveRec){ ipcSend("@@trail:live-rec:0"); if(TRAIL.liveRec===1) TRAIL.liveRec=0; }
