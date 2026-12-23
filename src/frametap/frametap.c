@@ -99,3 +99,19 @@ static void tap_swap(SDL_Window *win) {
     SDL_GL_SwapWindow(win);
 }
 __attribute__((used)) static struct { const void *replacement, *replacee; } interpose_swap __attribute__((section("__DATA,__interpose"))) = { (const void *)tap_swap, (const void *)SDL_GL_SwapWindow };
+
+// memory the game asks for is given on a 64 KB boundary, which it needs and the system does not promise: with this
+// library and several injections loaded, about one start in fifteen got blocks off the boundary and crashed
+#define BOUND 0x10000UL
+static void *tap_mmap(void *at, size_t size, int prot, int flags, int fd, off_t off) {
+    char *got = mmap(at, size, prot, flags, fd, off);
+    if (got == MAP_FAILED || !((unsigned long)got & (BOUND - 1)) || (flags & (MAP_ANON | MAP_FIXED)) != MAP_ANON || prot != (PROT_READ | PROT_WRITE) || size < BOUND) return got;
+    munmap(got, size);
+    size = (size + getpagesize() - 1) & ~(size_t)(getpagesize() - 1);
+    got = mmap(at, size + BOUND, prot, flags, fd, off); if (got == MAP_FAILED) return got;
+    char *to = (char *)(((unsigned long)got + BOUND - 1) & ~(BOUND - 1));
+    if (to > got) munmap(got, to - got);
+    if (got + BOUND > to) munmap(to + size, got + BOUND - to);
+    return to;
+}
+__attribute__((used)) static struct { const void *replacement, *replacee; } interpose_mmap __attribute__((section("__DATA,__interpose"))) = { (const void *)tap_mmap, (const void *)mmap };
