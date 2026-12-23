@@ -76,6 +76,7 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_SystemInformation", # the game's view: how long ago the system said a window was made
     "Win32_System_Threading",  # whether a session's process is still there, and ending one
     "Win32_UI_WindowsAndMessaging", # the overlay: find the game's window and sit just above it
+    "Win32_UI_Input_KeyboardAndMouse", # the game's view: the mouse is Peptide's, not the game's
     "Win32_UI_Accessibility",  # the overlay: told when the game's window moves
     "Win32_Graphics_Gdi",      # ClientToScreen, for where the game's client area is on screen
     "Win32_Graphics_Dwm",      # the game's view: capturing it paced on the screen's own composition
@@ -85,7 +86,11 @@ windows-sys = { version = "0.61", features = [
 ] }
 # the page snapshot the glass lens bends: WebView2's own capture (the same versions wry is built on)
 webview2-com = "0.38"
-windows = { version = "0.61", features = ["Win32_System_Com", "Win32_UI_Shell"] }
+windows = { version = "0.61", features = [
+    "Win32_System_Com", "Win32_UI_Shell",
+    "Win32_Media_Audio", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", # one volume for Peptide and its games in the mixer
+] }
+windows-core = "0.61" # what `windows`' own macro for answering its calls is written against
 
 
 [target.'cfg(target_os = "linux")'.dependencies]

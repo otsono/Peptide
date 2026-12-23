@@ -152,6 +152,20 @@ pub fn sweep_stale_engine_files(fray_dir: &Path) {
     let _ = std::fs::remove_dir(&tmp);
 }
 
+/// an exit code as it is looked up: Windows ends a crashed program with a code of its own, known by its hexadecimal
+pub fn exit_said(code: i32) -> String {
+    if !cfg!(windows) || code >= 0 { return format!("exit code {code}"); }
+    let what = match code as u32 {
+        0xC0000005 => " (access violation)",
+        0xC00000FD => " (stack overflow)",
+        0xC0000135 => " (a DLL is missing)",
+        0xC0000374 => " (heap corruption)",
+        0xC0000409 => " (it stopped itself on an error)",
+        _ => "",
+    };
+    format!("exit code 0x{:08X}{what}", code as u32)
+}
+
 /// Removes the throwaway files + kills the engine when the UI exits (including panic).
 pub struct Cleanup {
     conn: PathBuf,
@@ -185,7 +199,7 @@ impl Cleanup {
                     use std::os::unix::process::ExitStatusExt;
                     if let Some(sig) = st.signal() { return Some(format!("killed by signal {sig}")); }
                 }
-                Some(match st.code() { Some(c) => format!("exit code {c}"), None => "ended without a code".to_string() })
+                Some(st.code().map_or_else(|| "ended without a code".to_string(), exit_said))
             }
             _ => None,
         }
@@ -949,6 +963,14 @@ mod demo {
         h.ready = true; h.show_help = true;
         term.draw(|f| draw(f, &h)).unwrap();
         println!("\n===== F1: HELP =====\n{}", dump(term.backend().buffer()));
+    }
+
+    #[test]
+    fn an_exit_code_is_said_as_it_is_looked_up() {
+        assert_eq!(exit_said(0), "exit code 0");
+        assert_eq!(exit_said(3), "exit code 3");
+        #[cfg(windows)]
+        assert_eq!(exit_said(-1073741819), "exit code 0xC0000005 (access violation)");
     }
 
     #[test]

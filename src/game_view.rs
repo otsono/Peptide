@@ -468,8 +468,9 @@ mod win {
     use std::cell::RefCell;
     use std::ffi::c_void;
     use std::ptr::null_mut;
-    use std::sync::atomic::{AtomicIsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
     use std::sync::{Arc, Mutex};
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
     use tao::platform::windows::WindowExtWindows;
     use windows_sys::core::BOOL;
     use windows_sys::Win32::Foundation::{CloseHandle, HWND, LPARAM, POINT, RECT};
@@ -487,15 +488,40 @@ mod win {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         EVENT_OBJECT_CREATE, EVENT_OBJECT_SHOW, OBJID_WINDOW, WINEVENT_OUTOFCONTEXT, SWP_NOSIZE, DispatchMessageW, GetForegroundWindow, GetMessageW, GW_HWNDPREV, GW_CHILD, GW_HWNDNEXT, PostThreadMessageW, MSG, SW_SHOWNOACTIVATE, WM_QUIT,
         EnumWindows, GetClientRect, GetParent, GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsWindow,
-        IsWindowVisible, SetParent, SetWindowLongPtrW, SetWindowPos, ShowWindow, SW_HIDE, GWL_EXSTYLE, GWL_STYLE, GW_OWNER, HWND_TOP, SWP_FRAMECHANGED,
+        ClipCursor, IsHungAppWindow, SendMessageTimeoutW, ShowWindowAsync, SMTO_ABORTIFHUNG, WM_NULL, IsWindowVisible, SetParent, SetWindowLongPtrW, SetWindowPos, ShowWindow, SW_HIDE, GWL_EXSTYLE, GWL_STYLE, GW_OWNER, HWND_TOP, SWP_FRAMECHANGED,
         SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW, WS_CAPTION, WS_CHILD, WS_EX_TOOLWINDOW, WS_MAXIMIZEBOX, WS_MINIMIZEBOX,
         WS_POPUP, WS_SYSMENU, WS_THICKFRAME, WS_VISIBLE,
     };
 
     /// the game's window while Peptide holds it, and what it was before: its style, its extended style and where it stood.
     /// `place` is where it was put (page units); `covered` while something of the page lies over it (see `cover`).
-    struct Taken { game: isize, style: isize, ex: isize, at: RECT, place: (f64, f64, f64, f64), covered: bool }
-    thread_local! { static TAKEN: RefCell<Option<Taken>> = const { RefCell::new(None) }; }
+    /// `pid` is whose it is; `hidden` while it is put away (see `stow`).
+    struct Taken { game: isize, pid: u32, style: isize, ex: isize, at: RECT, place: (f64, f64, f64, f64), covered: bool, hidden: bool }
+    thread_local! {
+        static TAKEN: RefCell<Option<Taken>> = const { RefCell::new(None) };
+        /// the window of the editor's other game (it has one of each engine), put away until that one is shown again
+        static ASIDE: RefCell<Vec<Taken>> = const { RefCell::new(Vec::new()) };
+    }
+
+    /// the game to show: the editor's own (with its process, 0 while it is not up), or whichever is running
+    static EDITORS: AtomicBool = AtomicBool::new(false);
+    static GAME_PID: AtomicU32 = AtomicU32::new(0);
+    /// said before `place`: whether the game to show is the editor's own, and its process. that one game's window is
+    /// then the only one taken, never that of a game the player has open beside it.
+    pub fn game_is(editors: bool, pid: Option<u32>) {
+        EDITORS.store(editors, Ordering::SeqCst);
+        GAME_PID.store(pid.unwrap_or(0), Ordering::SeqCst);
+    }
+
+    /// whether the game answers for its window now. a change to a window is made by the program it belongs to, and the
+    /// call that asks for it waits until it is: asked of a game that is stopped, stuck in a script or busy loading, it
+    /// would stop Peptide with it. so no window of a game is changed from Peptide's own thread without this.
+    unsafe fn answers(game: HWND) -> bool {
+        const PATIENCE_MS: u32 = 250;
+        let mut out = 0usize;
+        IsHungAppWindow(game) == 0 && SendMessageTimeoutW(game, WM_NULL, 0, 0, SMTO_ABORTIFHUNG, PATIENCE_MS, &mut out) != 0
+    }
+    unsafe fn pid_of(hwnd: HWND) -> u32 { let mut pid = 0u32; GetWindowThreadProcessId(hwnd, &mut pid); pid }
 
     /// what is called for each frame captured while covered (set by `watch`: it asks the main thread to show it)
     static EACH: Mutex<Option<Box<dyn Fn() + Send>>> = Mutex::new(None);
@@ -526,7 +552,12 @@ mod win {
     fn started_here() -> Vec<u32> {
         let me = std::process::id();
         let mine = std::env::current_exe().ok().and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_lowercase())).unwrap_or_default();
-        // every process: its id, the one that started it, and its program's name
+        let all = processes();
+        let sessions: Vec<u32> = all.iter().filter(|p| p.1 == me && p.2 == mine).map(|p| p.0).collect();
+        under(&all, &sessions, &mine)
+    }
+    /// every process: its id, the one that started it, and its program's name
+    fn processes() -> Vec<(u32, u32, String)> {
         let mut all: Vec<(u32, u32, String)> = Vec::new();
         // SAFETY: a snapshot of the process list, read entry by entry and closed.
         unsafe {
@@ -542,17 +573,51 @@ mod win {
             }
             CloseHandle(snap);
         }
-        let sessions: Vec<u32> = all.iter().filter(|p| p.1 == me && p.2 == mine).map(|p| p.0).collect();
-        // (a game may start itself again through a launcher of its own: anything under a session counts)
+        all
+    }
+    /// the processes started by these, and by those (a game may start itself again through a launcher of its own), but
+    /// for Peptide's own (`mine`)
+    fn under(all: &[(u32, u32, String)], top: &[u32], mine: &str) -> Vec<u32> {
         let mut games: Vec<u32> = Vec::new();
-        let mut from = sessions.clone();
+        let mut from = top.to_vec();
         for _ in 0..6 {
-            let next: Vec<u32> = all.iter().filter(|p| from.contains(&p.1) && p.2 != mine && !games.contains(&p.0) && !sessions.contains(&p.0)).map(|p| p.0).collect();
+            let next: Vec<u32> = all.iter().filter(|p| from.contains(&p.1) && p.2 != mine && !games.contains(&p.0) && !top.contains(&p.0)).map(|p| p.0).collect();
             if next.is_empty() { break; }
             games.extend(&next);
             from = next;
         }
         games
+    }
+    /// everything this app started, and what that started
+    pub fn started_by_app() -> Vec<u32> {
+        let me = std::process::id();
+        let since = made_at(me);
+        // (a process only says the number of the one that started it, and Windows gives numbers out again: one older than
+        // the app was not started by it)
+        under(&processes(), &[me], "").into_iter().filter(|p| made_at(*p) >= since).collect()
+    }
+    /// when a process was started (0 when it cannot be asked)
+    fn made_at(pid: u32) -> u64 {
+        use windows_sys::Win32::Foundation::{CloseHandle, FILETIME};
+        use windows_sys::Win32::System::Threading::{GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+        // SAFETY: plain process queries, the handle closed here.
+        unsafe {
+            let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if h.is_null() { return 0; }
+            let mut t: [FILETIME; 4] = std::mem::zeroed();
+            let [made, ended, kernel, user] = &mut t;
+            GetProcessTimes(h, made, ended, kernel, user);
+            CloseHandle(h);
+            (u64::from(t[0].dwHighDateTime) << 32) | u64::from(t[0].dwLowDateTime)
+        }
+    }
+    /// the processes that are the editor's own game: the one its session started, and any that one started
+    fn editors_game() -> Vec<u32> {
+        let pid = GAME_PID.load(Ordering::SeqCst);
+        if pid == 0 { return Vec::new(); }
+        let mut all = under(&processes(), &[pid], "");
+        all.push(pid);
+        all
     }
     /// whether a window is a game's: its program runs from the game's folder as Peptide is set up with it, or is one
     /// Peptide started.
@@ -573,8 +638,8 @@ mod win {
     }
     /// the window of the game that is running.
     fn game_window() -> Option<HWND> {
-        let under = crate::platform::fraymakers_root_or_default().display().to_string().to_lowercase();
-        let mut search = Search { under, started: started_here(), found: null_mut() };
+        let mut search = if EDITORS.load(Ordering::SeqCst) { Search { under: String::new(), started: editors_game(), found: null_mut() } }
+            else { Search { under: crate::platform::fraymakers_root_or_default().display().to_string().to_lowercase(), started: started_here(), found: null_mut() } };
         // SAFETY: the callback only reads the windows it is handed and writes the one it finds into `search`.
         unsafe { EnumWindows(Some(each_window), &mut search as *mut Search as LPARAM) };
         (!search.found.is_null()).then_some(search.found)
@@ -603,7 +668,10 @@ mod win {
         let ex = GetWindowLongPtrW(game, GWL_EXSTYLE);
         SetWindowLongPtrW(game, GWL_STYLE, bare(style, true));
         SetParent(game, me);
-        Taken { game: game as isize, style, ex, at, place, covered: false }
+        // (the editor's own game is not given the mouse: a click on it is Peptide's (`clicked`), which passes the controls on.
+        // a game that took the mouse holds the pointer in place, and laid in another window it never lets go of it)
+        if EDITORS.load(Ordering::SeqCst) { EnableWindow(game, 0); JUST_TAKEN.store(true, Ordering::SeqCst); }
+        Taken { game: game as isize, pid: pid_of(game), style, ex, at, place, covered: false, hidden: false }
     }
 
     // a game that is still starting is waited for on a thread of its own, which does nothing else: the system's word of a
@@ -613,8 +681,17 @@ mod win {
     static WAITING: AtomicU32 = AtomicU32::new(0);
     /// the windows of the game met as they were made, each with what it was (extended style, place)
     static MADE: Mutex<Vec<(isize, isize, RECT)>> = Mutex::new(Vec::new());
-    /// the window the game showed, hidden as it was, for `place` to take (0 for none)
-    static FOUND: AtomicIsize = AtomicIsize::new(0);
+    /// the windows the editor's games showed, hidden as they were, for `place` to take (one for each game started)
+    static FOUND: Mutex<Vec<isize>> = Mutex::new(Vec::new());
+    /// the games' windows Peptide holds already, for the waiting thread: shown again, they are not new
+    static HELD: Mutex<Vec<isize>> = Mutex::new(Vec::new());
+    fn in_list(list: &Mutex<Vec<isize>>, hwnd: isize) -> bool { list.lock().is_ok_and(|l| l.contains(&hwnd)) }
+    fn drop_from(list: &Mutex<Vec<isize>>, hwnd: isize) { if let Ok(mut l) = list.lock() { l.retain(|k| *k != hwnd); } }
+    /// a window put in a list, and those that have gone taken out
+    fn add_to(list: &Mutex<Vec<isize>>, hwnd: isize) {
+        // SAFETY: only asks whether a handle still names a window.
+        if let Ok(mut l) = list.lock() { l.retain(|k| *k != hwnd && unsafe { IsWindow(*k as HWND) } != 0); l.push(hwnd); }
+    }
     /// Peptide's own window, for the waiting thread
     static ME: AtomicIsize = AtomicIsize::new(0);
     /// far off every screen: where a window of the starting game is kept until it is taken
@@ -624,8 +701,9 @@ mod win {
     /// The editor's own game is on its way up: each window it makes is put off the screen and off the taskbar as it is
     /// made, and the one it shows is hidden at once, so that it is never a window of its own on the desktop. `place`
     /// takes it into Peptide's and shows it, once the match is up.
+    /// (asked whether or not one is up: a start may end the game there is and make another)
     pub fn wait_for_game(window: &tao::window::Window) {
-        if WAITING.load(Ordering::SeqCst) != 0 || FOUND.load(Ordering::SeqCst) != 0 || TAKEN.with(|t| t.borrow().is_some()) { return; }
+        if WAITING.load(Ordering::SeqCst) != 0 { return; }
         ME.store(window.hwnd(), Ordering::SeqCst);
         let (said, hear) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
@@ -653,21 +731,23 @@ mod win {
         for (hwnd, ex, at) in all {
             let hwnd = hwnd as HWND;
             if hwnd == kept || IsWindow(hwnd) == 0 { continue; }
+            // (one of a game held still is left for when that game is shown)
+            if !answers(hwnd) { if let Ok(mut m) = MADE.lock() { m.push((hwnd as isize, ex, at)); } continue; }
             SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex);
             SetWindowPos(hwnd, null_mut(), at.left, at.top, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
         }
     }
     unsafe extern "system" fn met(_hook: HWINEVENTHOOK, event: u32, hwnd: HWND, object: i32, child: i32, _thread: u32, time: u32) {
         if object != OBJID_WINDOW || child != 0 || hwnd.is_null() || (event != EVENT_OBJECT_CREATE && event != EVENT_OBJECT_SHOW) { return; }
-        if FOUND.load(Ordering::SeqCst) != 0 { return; }
+        if in_list(&FOUND, hwnd as isize) || in_list(&HELD, hwnd as isize) { return; }
         // a window of its own (owned by no other, in no other) of a game
         if !GetWindow(hwnd, GW_OWNER).is_null() || !GetParent(hwnd).is_null() { return; }
         // (the small windows a game keeps to itself are left alone, as is every small window of any other program)
         let mut at = RECT { left: 0, top: 0, right: 0, bottom: 0 };
         GetWindowRect(hwnd, &mut at);
         if at.right - at.left < 200 || at.bottom - at.top < 150 { return; }
-        let under = crate::platform::fraymakers_root_or_default().display().to_string().to_lowercase();
-        if !of_a_game(hwnd, &under, &started_here()) { return; }
+        // (one of the editor's own only: a game the player starts meanwhile is theirs)
+        if !of_a_game(hwnd, "", &started_here()) { return; }
         if debug() { eprintln!("game view: window {:x} {} {} ms ago, visible: {}", hwnd as usize, if event == EVENT_OBJECT_CREATE { "made" } else { "shown" }, GetTickCount().wrapping_sub(time), IsWindowVisible(hwnd) != 0); }
         // (a change to a window is made by the thread that owns it, and a game starting up may not get to it for a while:
         // each is asked for from a thread of its own, so this one is free to hear of the next window)
@@ -687,7 +767,7 @@ mod win {
             let mut over = false; let mut w = GetWindow(me, GW_HWNDPREV); while !w.is_null() { if w == hwnd { over = true; } w = GetWindow(w, GW_HWNDPREV); }
             eprintln!("game view: window {window:x} shown at {},{} {}x{}, in front: {}, over Peptide: {over}", at.left, at.top, at.right - at.left, at.bottom - at.top, GetForegroundWindow() == hwnd);
         }
-        FOUND.store(window, Ordering::SeqCst);
+        add_to(&FOUND, window);
         std::thread::spawn(move || {
             ShowWindow(window as HWND, SW_HIDE);
             if debug() { eprintln!("game view: window {window:x} hidden, {} ms after it was shown", GetTickCount().wrapping_sub(time)); }
@@ -696,12 +776,16 @@ mod win {
     }
     /// the game's window to take: the one it showed while it was waited for, else the one it has up now
     unsafe fn game_to_take() -> Option<HWND> {
-        let found = FOUND.swap(0, Ordering::SeqCst) as HWND;
-        if !found.is_null() && IsWindow(found) != 0 { Some(found) } else { game_window() }
+        let found = FOUND.lock().map(|l| l.clone()).unwrap_or_default();
+        let game = if EDITORS.load(Ordering::SeqCst) { Some(editors_game()) } else { None };
+        // (the last one first: a game started again shows another)
+        found.into_iter().rev().map(|k| k as HWND)
+            .find(|k| IsWindow(*k) != 0 && game.as_ref().is_none_or(|g| g.contains(&pid_of(*k))))
+            .or_else(game_window)
     }
 
     /// put the game's window at this place in Peptide's (in the page's own units, from its top left). called again, it
-    /// moves. true once the game's window is there.
+    /// moves. true once the game's window is there (a game too busy to answer is not, yet: the page asks again).
     ///
     /// while nothing of the page lies over it the game's window is Peptide's child, over the page: it draws and takes keys
     /// as it always does, with nothing in between. while something does (`cover`), it is a window of its own again, just
@@ -709,7 +793,6 @@ mod win {
     pub fn place(window: &tao::window::Window, x: f64, y: f64, w: f64, h: f64, _whole: bool) -> bool {
         let me = window.hwnd() as HWND;
         let scale = window.scale_factor();
-        let px = |v: f64| (v * scale).round() as i32;
         if let Ok(mut p) = PLACE.lock() { *p = (x, y, w, h); }
         ME.store(me as isize, Ordering::SeqCst);
         TAKEN.with(|t| {
@@ -717,8 +800,21 @@ mod win {
             // SAFETY: plain window calls on handles checked to still name windows; done on the thread that owns Peptide's.
             unsafe {
                 if t.as_ref().is_some_and(|k| IsWindow(k.game as HWND) == 0) { *t = None; CAPTURING.store(0, Ordering::SeqCst); hole(me, null_mut(), None); }       // (the game went: nothing to give back)
+                // (the editor's other game was the one shown: it is put away, and this one comes back if it was)
+                if EDITORS.load(Ordering::SeqCst) && t.as_ref().is_none_or(|k| k.pid != GAME_PID.load(Ordering::SeqCst)) {
+                    let game = editors_game();
+                    ASIDE.with(|a| {
+                        let mut a = a.borrow_mut();
+                        a.retain(|k| IsWindow(k.game as HWND) != 0);
+                        if t.as_ref().is_some_and(|k| !game.contains(&k.pid)) { if let Some(mut k) = t.take() { put_away(&mut k); a.push(k); } }
+                        if t.is_none() { if let Some(i) = a.iter().position(|k| game.contains(&k.pid)) { *t = Some(a.remove(i)); } }
+                    });
+                }
                 if t.is_none() {
                     let Some(game) = game_to_take() else { return false };
+                    if !answers(game) { return false; }
+                    drop_from(&FOUND, game as isize);
+                    add_to(&HELD, game as isize);
                     let mut k = take(game, me, (x, y, w, h));
                     // (what it was before it was put away)
                     if let Some(was) = made(game) { k.ex = was.1; k.at = was.2; SetWindowLongPtrW(game, GWL_EXSTYLE, was.1); }
@@ -728,9 +824,11 @@ mod win {
                     if debug() { eprintln!("game view: window {:x} taken, Peptide in front: {}", game as usize, GetForegroundWindow() == me); }
                 }
                 let Some(k) = t.as_mut() else { return false };
+                if !answers(k.game as HWND) { return false; }
                 k.place = (x, y, w, h);
+                k.hidden = false;
                 put(me, k, scale);
-                let _ = px;
+                wait_end();
             }
             true
         })
@@ -758,7 +856,8 @@ mod win {
     unsafe fn hole(me: HWND, game: HWND, at: Option<(i32, i32, i32, i32)>) {
         let mut c = GetWindow(me, GW_CHILD);
         while !c.is_null() {
-            if c != game {
+            // (the page's window and no other: a game's own is not cut, and is not waited on)
+            if c != game && pid_of(c) == std::process::id() {
                 match at {
                     Some((l, t, r, b)) => {
                         let mut rc = RECT { left: 0, top: 0, right: 0, bottom: 0 };
@@ -790,11 +889,12 @@ mod win {
         TAKEN.with(|t| {
             let mut t = t.borrow_mut();
             let Some(k) = t.as_mut() else { return };
-            if k.covered == on { return; }
             let game = k.game as HWND;
+            // (put away while covered, its capture ended: it is taken up again)
+            if k.covered == on { if on && !k.hidden && CAPTURING.load(Ordering::SeqCst) != k.game { capture(k.game); } return; }
             // SAFETY: as in `place`.
             unsafe {
-                if IsWindow(game) == 0 { return; }
+                if IsWindow(game) == 0 || !answers(game) { return; }
                 k.covered = on;
                 if on {
                     SetParent(game, null_mut());
@@ -883,22 +983,38 @@ mod win {
     /// (the game's window sits on top of the page here, so there is nothing under the page's glass to blur)
     pub fn surround(_window: &tao::window::Window, _at: Option<(f64, f64, f64, f64)>) {}
 
-    /// give the game its window back as it was: its own style, no parent, where it stood.
+    static JUST_TAKEN: AtomicBool = AtomicBool::new(false);
+    /// whether the editor's game was laid in the window since this was last asked
+    pub fn just_taken() -> bool { JUST_TAKEN.swap(false, Ordering::SeqCst) }
+
+    /// whether the game is laid in Peptide's window with its clicks left to Peptide: one there is a click on the game, as
+    /// the page's own window is cut away over it and nothing else of Peptide's shows
+    pub fn clicked() -> bool { TAKEN.with(|t| t.borrow().as_ref().is_some_and(|k| !k.hidden && !k.covered)) && EDITORS.load(Ordering::SeqCst) }
+
+    /// a window hidden, once: a game already put away may be held still, and is asked nothing more
+    unsafe fn put_away(k: &mut Taken) {
+        let game = k.game as HWND;
+        if k.hidden || IsWindow(game) == 0 { return; }
+        // (a pointer it held is free again: a game held still would keep it)
+        ClipCursor(null_mut());
+        if answers(game) { ShowWindow(game, SW_HIDE); } else { ShowWindowAsync(game, SW_HIDE); }
+        k.hidden = true;
+    }
+
     /// the editor's own game leaves the page and is not shown: its window is kept, hidden, until it is placed again
     pub fn stow() {
         CAPTURING.store(0, Ordering::SeqCst);
         // (a game still starting is still waited for: its window is taken and kept hidden when it comes)
         if let Ok(mut c) = CAPTURED.lock() { *c = None; }
         TAKEN.with(|t| {
-            let t = t.borrow();
-            let Some(k) = t.as_ref() else { return };
             // SAFETY: as in `place`; a game that has gone is left alone.
-            unsafe { if IsWindow(k.game as HWND) != 0 { ShowWindow(k.game as HWND, SW_HIDE); } }
+            if let Some(k) = t.borrow_mut().as_mut() { unsafe { put_away(k); } }
         });
         // SAFETY: as in `place`.
         unsafe { hole_end(); }
     }
 
+    /// give the game its window back as it was: its own style, no parent, where it stood.
     pub fn hide() {
         CAPTURING.store(0, Ordering::SeqCst);
         wait_end();
@@ -907,17 +1023,21 @@ mod win {
             hole_end();
             made_end(null_mut());
             // (a window hidden as it came up and never taken is the game's own again)
-            let found = FOUND.swap(0, Ordering::SeqCst) as HWND;
-            if !found.is_null() && IsWindow(found) != 0 { ShowWindow(found, SW_SHOWNOACTIVATE); }
+            for found in FOUND.lock().map(|mut l| std::mem::take(&mut *l)).unwrap_or_default() {
+                if IsWindow(found as HWND) != 0 { ShowWindowAsync(found as HWND, SW_SHOWNOACTIVATE); }
+            }
         }
         if let Ok(mut c) = CAPTURED.lock() { *c = None; }
         TAKEN.with(|t| {
             let Some(k) = t.borrow_mut().take() else { return };
             let game = k.game as HWND;
+            drop_from(&HELD, k.game);
             // SAFETY: as in `place`; a game that has gone is left alone.
             unsafe {
-                if IsWindow(game) == 0 || (!k.covered && GetParent(game).is_null()) { return; }
+                if IsWindow(game) == 0 || (!k.covered && GetParent(game).is_null()) || !answers(game) { return; }
                 if !k.covered { SetParent(game, null_mut()); }
+                EnableWindow(game, 1);
+                ClipCursor(null_mut());
                 SetWindowLongPtrW(game, GWL_EXSTYLE, k.ex);
                 SetWindowLongPtrW(game, GWL_STYLE, k.style);
                 SetWindowPos(game, null_mut(), k.at.left, k.at.top, k.at.right - k.at.left, k.at.bottom - k.at.top, SWP_FRAMECHANGED | SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW);

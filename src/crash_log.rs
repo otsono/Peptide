@@ -38,20 +38,20 @@ pub fn start() {
         // (straight to the file as well: the copy to it runs on a thread, which a crash may not let finish)
         if let Some(f) = FILE.get() { if let Ok(mut f) = f.lock() { let _ = writeln!(f, "\ncrash on {name} at {at}: {said}\n{trace}"); let _ = f.flush(); } }
         default(info);
-        match ON_CRASH.get() {
-            Some(tell) => tell(format!("{said} ({at})")),
-            None if name == "main" => fail_dialog(&format!("Peptide crashed: {said} ({at})")),
-            None => {}
-        }
+        // (a crash of the main thread ends the app, page and all: only a dialog can still say so)
+        if name == "main" { crash_dialog(&format!("{said} ({at})")); } else if let Some(tell) = ON_CRASH.get() { tell(format!("{said} ({at})")); }
     }));
 }
 
 /// the app could not start: said in a dialog, with where the log is
-pub fn fail_dialog(said: &str) {
+pub fn fail_dialog(said: &str) { dialog("Peptide Couldn't Start", said); }
+/// the app is about to end on its own: said the same way
+pub fn crash_dialog(said: &str) { dialog("Peptide Stopped Working", said); }
+fn dialog(title: &str, said: &str) {
     eprintln!("{said}");
     let _ = rfd::MessageDialog::new()
         .set_level(rfd::MessageLevel::Error)
-        .set_title("Peptide Couldn't Start")
+        .set_title(title)
         .set_description(format!("{said}\n\nThe log is at {}", path().display()))
         .show();
 }
