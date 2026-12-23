@@ -72,9 +72,7 @@ function bootEffect(e) {
 	}
 	if (e.shown != null) m_shown.push({ c: c, i: 0, at: 0, on: e.shown });
 	if (e.tint != null && v != null) {
-		var sh = new RgbaColorShader(1, 1, 1, 1, 0, 0, 0, 0);
-		v.addShader(sh);
-		m_tint.push({ s: sh, i: 0, j: -1, at: 0, len: e.tlen, k: e.tint });
+		m_tint.push({ v: v, s: null, i: 0, j: -1, at: 0, len: e.tlen, k: e.tint });
 	}
 	if (e.alpha != null && v != null) v.getViewRootContainer().alpha = e.alpha;
 	if (e.hidden == true && v != null) v.setVisible(false);
@@ -124,17 +122,17 @@ function alphasUpkeep(t) {
 }
 
 // ---- tints
+//: a colour is a shader of its own, in place of the last (values written to one already made add up)
 function tintsUpkeep(t) {
 	for (e in m_tint) {
 		var c = e.len > 0 ? t % e.len : t;
 		keyAt(e, c);
+		if (e.j == e.i) continue;
+		e.j = e.i;
+		if (e.s != null) e.v.removeShader(e.s);
 		var k = e.k[e.i];
-		e.s.redMultiplier = k[1];
-		e.s.greenMultiplier = k[2];
-		e.s.blueMultiplier = k[3];
-		e.s.redOffset = k[4];
-		e.s.greenOffset = k[5];
-		e.s.blueOffset = k[6];
+		e.s = new RgbaColorShader(k[1], k[2], k[3], 1, k[4], k[5], k[6], 0);
+		e.v.addShader(e.s);
 	}
 }
 

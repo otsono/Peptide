@@ -210,10 +210,16 @@
   const PROJ_MANIFEST="library/manifest.json", PROJ_LINKS=["scriptId","objectStatsId","animationStatsId","hitboxStatsId","costumesId","aiId"];
   function projNow(path){ const k="file:"+path, text=TRAIL.edits[k]!==undefined?TRAIL.edits[k]:TRAIL.docs[path]; if(text==null) return null; try{ return JSON.parse(text); }catch(x){ return null; } }
   function projChange(path, fn){ const v=projNow(path); if(!v||fn(v)===false) return; const out=JSON.stringify(v, null, 2); let same=false; try{ same=JSON.stringify(JSON.parse(TRAIL.docs[path]))===JSON.stringify(v); }catch(x){}
-    if(same) delete TRAIL.edits["file:"+path]; else TRAIL.edits["file:"+path]=out; trailVars(); trailSaveShow(); peerSoon(); }
+    if(same) delete TRAIL.edits["file:"+path]; else TRAIL.edits["file:"+path]=out; trailVars(); trailSaveShow(); peerSoon();
+    // (Project Settings too, where a row came or went: a value typed there leaves the caret where it goes next)
+    const box=document.querySelector("#pset-overlay.show .pset-gen"); if(box){ const t=document.createElement("div"); t.innerHTML=projPropsHtml(); if(t.querySelectorAll("tr").length!==box.querySelectorAll("tr").length) box.innerHTML=t.innerHTML; } }
   function projOpen(){ if(!TRAIL.data) return; psetOpen(TRAIL.data.path); }
   function projSet(key, value){ projChange(TRAIL.data.projectFile, v=>{ v[key]=value; }); }
-  function projFolder(i, path){ projChange(TRAIL.data.projectFile, v=>{ const a=v.publishFolders=v.publishFolders||[]; if(path===null) a.splice(i, 1); else if(i>=a.length){ let n=0; while(a.some(x=>x.id==="folder"+n)) n++; a.push({ id:"folder"+n, path:path }); } else a[i].path=path; }); }
+  function projFolder(i, path){
+    // (publishing puts the game's own folder for the project on the list: taken off here, it stays off)
+    const own=p=>{ const s=String(p||"").split(/[\\/]+/).filter(Boolean); return s.length>1&&s[s.length-2].toLowerCase()==="custom"&&s[s.length-1]===String(TRAIL.data.projectFile).replace(/\.fraytools$/, ""); }, was=((projNow(TRAIL.data.projectFile)||{}).publishFolders||[])[i];
+    if(own(path)||(was&&own(was.path))) projChange("peptide.json", v=>{ if(own(path)){ if(!v.publish) return false; delete v.publish; } else v.publish={ game:false }; });
+    projChange(TRAIL.data.projectFile, v=>{ const a=v.publishFolders=v.publishFolders||[]; if(path===null) a.splice(i, 1); else if(i>=a.length){ let n=0; while(a.some(x=>x.id==="folder"+n)) n++; a.push({ id:"folder"+n, path:path }); } else a[i].path=path; }); }
   function projManifest(fn){ projChange(PROJ_MANIFEST, fn); }
   // what the project is tested with in the game (peptide.json's test): a fighter for a project of none, and a stage
   function projTest(key, value){ projChange("peptide.json", v=>{ const t=v.test=v.test||{}; if(value) t[key]=value; else delete t[key]; if(!Object.keys(t).length) delete v.test; }); }
@@ -874,7 +880,7 @@
     if(home) (d.entries||[]).forEach((e, i)=>{ if(!entryGone(i)) count[e.move]=(count[e.move]||0)+1; });
     const names=((entity&&entity.animations)||[]).slice(); Object.keys(count).forEach(n=>{ if(names.indexOf(n)<0) names.unshift(n); });
     const seq=(TRAIL.seq||[]).length>1?TRAIL.seq:[], show=names.filter(n=>!want||n.toLowerCase().indexOf(want)>=0), item=n=>
-      "<button class='tv-item"+(now&&now.name===key(n)?" on":"")+(seq.indexOf(key(n))>=0?" in-seq":"")+"' data-name=\""+trailEsc(n).replace(/"/g,"&quot;")+"\" onclick='edListPick(event, this.dataset.name)' ondblclick='overOpen(this.dataset.name)'><span class='nm'>"+trailEsc(n)+"</span>"+(seq.indexOf(key(n))>=0?"<span class='seq-n'>"+(seq.indexOf(key(n))+1)+"</span>":"")+"</button>";
+      "<button class='tv-item"+(now&&now.name===key(n)?" on":"")+(seq.indexOf(key(n))>=0?" in-seq":"")+"' data-name=\""+trailEsc(n).replace(/"/g,"&quot;")+"\" onclick='edListPick(event, this.dataset.name)'><span class='nm'>"+trailEsc(n)+"</span>"+(seq.indexOf(key(n))>=0?"<span class='seq-n'>"+(seq.indexOf(key(n))+1)+"</span>":"")+"</button>";
     // the ones with trails first, then all of them in the entity's own order
     const was=box.scrollTop;
     box.innerHTML=show.map(item).join("")
@@ -893,8 +899,8 @@
     const d=TRAIL.data, e=d&&(d.entities||[]).find(x=>x.file===stem), list=(e&&e.animations)||[]; if(!list.length) return false;
     const last=edAnimsKept()[d.path+"|"+stem]; TRAIL.originWant=true; TRAIL.stageFresh=true; TRAIL.panX=TRAIL.panY=0; zoomSet("stage", 100); overEnter(stem, list.indexOf(last)>=0?last:list[0]); return true;
   }
-  // a click in the animations list takes the entity's timeline to that one; with cmd or shift held it joins the ones open
-  // together (or leaves them). a double click opens it to edit
+  // a click in the animations list opens that one to edit; with cmd or shift held it joins the ones open together (or
+  // leaves them)
   function edListPick(e, name){
     const stem=TRAIL.entityOpen||TRAIL.home;
     // (shift: every animation from the one last clicked, or the open one, to this one)
@@ -904,12 +910,11 @@
       const run=names.slice(Math.min(from, to), Math.max(from, to)+1).map(n=>stem===TRAIL.home?n:stem+"::"+n);
       TRAIL.over=null; TRAIL.seq=run.length>1?run:[]; seqRead(); edOpenAnim(stem, name); trailLibrary(); trailLanes(); trailHead(); return;
     }
-    // (a click that changes nothing, on another animation while one is open, is not where a run starts)
-    if((e&&(e.metaKey||e.ctrlKey))||(TRAIL.seq||[]).length||TRAIL.over) TRAIL.seqFrom=name; else TRAIL.seqFrom=null;
+    TRAIL.seqFrom=name;
     if(e&&(e.metaKey||e.ctrlKey)){ TRAIL.over=null; seqToggle(stem, name); return; }
-    // (a plain click with several picked: that one alone)
-    if((TRAIL.seq||[]).length){ overOpen(name); return; }
-    if(TRAIL.over&&overEnter(stem, name)) trailLibrary();
+    // (the one already open alone stays as it is, at its frame)
+    const now=trailNow(); if(!TRAIL.over&&!TRAIL.view&&!(TRAIL.seq||[]).length&&now&&now.move&&now.name===overKey(stem, name)) return;
+    overOpen(name);
   }
   function edOpenAnim(stem, name){
     TRAIL.over=null;
@@ -1873,7 +1878,8 @@
   // rolled back (the game is put back to where the recording began and plays it again in one step, as
   // an online match does; what the strip then says is whether it came out as it did the first time)
   // its options are kept between runs: the counters, the boxes, what the second fighter does and starts at, how a recording rolls back
-  function liveOpts(){ return { hud:prefGet("peptide.live.hud")!=="0", boxes:prefGet("peptide.live.boxes")==="1", foe:prefGet("peptide.live.foe")||"stand", damage:+(prefGet("peptide.live.damage")||0)||0, online:prefGet("peptide.live.online")==="1" }; }
+  function liveOpts(){ return { hud:prefGet("peptide.live.hud")!=="0", boxes:prefGet("peptide.live.boxes")==="1", foe:prefGet("peptide.live.foe")||"stand", damage:+(prefGet("peptide.live.damage")||0)||0, online:prefGet("peptide.live.online")==="1", volume:Math.max(0, Math.min(100, +(prefGet("peptide.live.volume")||100))) }; }
+  function liveMute(){ const v=liveOpts().volume; if(v) prefSet("peptide.live.loud", String(v)); liveOptSet("volume", v?0:+(prefGet("peptide.live.loud")||100)); }
   function liveHudOn(){ return liveOpts().hud; }
   function liveOptSend(){ ipcSend("@@trail:live-opt:"+JSON.stringify(liveOpts())); }
   function liveOptSet(key, value){ prefSet("peptide.live."+key, typeof value==="boolean"?(value?"1":"0"):String(value)); liveOptSend(); liveStrip(); liveModalDraw(); }
@@ -1955,6 +1961,7 @@
     liveConSync();
     const s=$("trail-live-strip"); if(!s) return; s.parentNode.classList.toggle("live", !!TRAIL.liveOn); s.parentNode.classList.toggle("under", !!TRAIL.liveOn&&GAMEVIEW.mac); if(!TRAIL.liveOn){ trayNear(); return; }
     const o=liveOpts(); $("live-hud").classList.toggle("on", o.hud); $("live-boxes").classList.toggle("on", o.boxes); $("live-loop").classList.toggle("on", !TRAIL.livePlay); $("live-loop").disabled=!!TRAIL.liveHandOnly; s.classList.toggle("ssf2", TRAIL.liveGame==="ssf2");
+    if(document.activeElement!==$("live-volume")||+$("live-volume").value!==o.volume) $("live-volume").value=o.volume; $("live-mute").innerHTML=TRAIL_ICONS[o.volume?"sound":"soundoff"]; $("live-mute").title=o.volume?"Mute":"Unmute"; $("live-mute").classList.toggle("on", !o.volume);
     const b=$("live-rec"), on=TRAIL.liveRec||0; b.classList.toggle("rec", on>0); b.classList.toggle("wait", on===1&&!TRAIL.liveRoll);
     b.title=TRAIL.liveGame==="ssf2"?"No Rollback in SSF2":on?"Stop Rollback":"Record Rollback"; b.disabled=TRAIL.liveGame==="ssf2";
     b.innerHTML=on?'<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="1.5" fill="currentColor" stroke="none"/></svg>':'<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="5.5" fill="#c0392b" stroke="none"/></svg>';
