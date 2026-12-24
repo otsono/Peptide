@@ -240,39 +240,40 @@ pub fn decode_file(file: &Path) -> Result<Pcm> {
 
 /// The bytes of a sound file of the given kind, decoded.
 fn decode_stream(bytes: Vec<u8>, kind: &str, name: &str) -> Result<Pcm> {
-    use symphonia::core::audio::SampleBuffer;
     use symphonia::core::errors::Error;
+    use symphonia::core::formats::TrackType;
     use symphonia::core::io::MediaSourceStream;
 
     let source = MediaSourceStream::new(Box::new(std::io::Cursor::new(bytes)), Default::default());
-    let mut hint = symphonia::core::probe::Hint::new();
+    let mut hint = symphonia::core::formats::probe::Hint::new();
     hint.with_extension(kind);
-    let probed = symphonia::default::get_probe()
-        .format(&hint, source, &Default::default(), &Default::default())
+    let mut format = symphonia::default::get_probe()
+        .probe(&hint, source, Default::default(), Default::default())
         .with_context(|| format!("sound '{name}' does not read"))?;
-    let mut format = probed.format;
-    let track = format.default_track().with_context(|| format!("sound '{name}' holds no audio"))?;
+    let track = format.default_track(TrackType::Audio).with_context(|| format!("sound '{name}' holds no audio"))?;
     let track_id = track.id;
+    let params = track.codec_params.as_ref().and_then(|p| p.audio()).with_context(|| format!("sound '{name}' holds no audio"))?;
+    // (nothing is trimmed here: a caller that knows the silence before a sound drops it itself)
     let mut decoder = symphonia::default::get_codecs()
-        .make(&track.codec_params, &Default::default())
+        .make_audio_decoder(params, &symphonia::core::codecs::audio::AudioDecoderOptions::default().gapless(false))
         .with_context(|| format!("sound '{name}' does not decode"))?;
 
     let mut pcm = Pcm { sample_rate: 0, channels: 1, samples: Vec::new() };
     loop {
         let packet = match format.next_packet() {
-            Ok(packet) => packet,
+            Ok(Some(packet)) => packet,
             // the end of the sound
-            Err(Error::IoError(_)) | Err(Error::ResetRequired) => break,
+            Ok(None) | Err(Error::IoError(_)) | Err(Error::ResetRequired) => break,
             Err(e) => return Err(e).with_context(|| format!("sound '{name}' stops reading")),
         };
-        if packet.track_id() != track_id { continue }
+        if packet.track_id != track_id { continue }
         match decoder.decode(&packet) {
             Ok(decoded) => {
-                pcm.sample_rate = decoded.spec().rate;
-                pcm.channels = decoded.spec().channels.count() as u16;
-                let mut block = SampleBuffer::<i16>::new(decoded.capacity() as u64, *decoded.spec());
-                block.copy_interleaved_ref(decoded);
-                pcm.samples.extend_from_slice(block.samples());
+                pcm.sample_rate = decoded.spec().rate();
+                pcm.channels = decoded.spec().channels().count() as u16;
+                let at = pcm.samples.len();
+                pcm.samples.resize(at + decoded.samples_interleaved(), 0);
+                decoded.copy_to_slice_interleaved(&mut pcm.samples[at..]);
             }
             // a frame that does not decode is left out, as a player would
             Err(Error::DecodeError(_)) => continue,
