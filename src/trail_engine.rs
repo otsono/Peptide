@@ -1022,8 +1022,11 @@ fn game_up(g: &dyn LiveGame, project: &Path, project_dir: &Path, target: &LiveTa
             crate::platform::no_console(&mut start);
             // the app's own session, and so its game, ends with the app on Windows, however the app ends: left behind, a
             // game would play on (or stay stopped) with its window gone. one started from a terminal is meant to stay up
+            let mut begun = BEGUN.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(sessions) = begun.as_mut() else { return Err("Peptide is closing".into()) };
             let up = if cfg!(windows) && INSTANCE.get().is_some() { crate::platform::spawn_tied(&mut start) } else { start.spawn() };
-            up.map_err(|e| format!("starting the session: {e}"))?;
+            sessions.push(up.map_err(|e| format!("starting the session: {e}"))?);
+            drop(begun);
             g.started(&dir);
             let _ = std::fs::write(dir.join("injections"), &injections);
             let mut link = Link::new(&dir, true);
@@ -1314,14 +1317,20 @@ const LIVE_SCRIPT_SSF2: &[&str] = &[
     "tvKey = function(k, l, down) { if (p0 == null) return 0; var s = p0.MC.stage; if (down) s.dispatchEvent(new flash.events.Event(\"activate\")); var t = (s.focus != null) ? s.focus : s; t.dispatchEvent(new flash.events.KeyboardEvent(down ? \"keyDown\" : \"keyUp\", true, false, 0, k, l)); return 1; }; 1",
 ];
 
+/// the sessions started from here (none, and no more to be, once the app is closing)
+static BEGUN: std::sync::Mutex<Option<Vec<std::process::Child>>> = std::sync::Mutex::new(Some(Vec::new()));
+
 /// the games the editor started are ended, as the app closes
 pub fn end_games() {
+    let begun = BEGUN.lock().unwrap_or_else(|e| e.into_inner()).take().unwrap_or_default();
     // (both at once: each waits on its own game to end)
     let ends: Vec<_> = [session_dir(), ssf2_dir()].into_iter()
         .filter_map(|dir| crate::session::live_pairing(&dir))
         .map(|p| std::thread::spawn(move || crate::session::end_pairing(&p)))
         .collect();
     for e in ends { let _ = e.join(); }
+    // (one whose game is still starting is not written down yet: it is ended here, and its game goes with it)
+    for mut s in begun { if let Ok(None) = s.try_wait() { let _ = s.kill(); let _ = s.wait(); } }
 }
 
 /// each Live start asked for, counted: one still setting up when another is asked for (or Live is
