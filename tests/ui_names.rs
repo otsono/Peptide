@@ -8,6 +8,7 @@ use oxc_span::SourceType;
 
 /// what the webview gives a page: add a name here when the page starts using another of its APIs
 const BROWSER: &[&str] = &[
+    "Function", "MessageChannel", "Reflect", "globalThis",
     "Array", "Audio", "Blob", "Boolean", "Date", "DeviceOrientationEvent", "Error", "Event", "Float32Array", "Image", "ImageData",
     "Int16Array", "Int32Array", "IntersectionObserver", "JSON", "Map", "Math", "MouseEvent", "MutationObserver", "NaN", "Number",
     "Object", "PointerEvent", "Promise", "Proxy", "RegExp", "ResizeObserver", "Set", "String", "Uint8Array", "Uint8ClampedArray",
@@ -20,7 +21,7 @@ const BROWSER: &[&str] = &[
 fn the_page_uses_no_name_it_does_not_have() {
     let ui = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/ui");
     // (the files in the order the page is built from them, as one script)
-    let script: String = ["dock_glass.js", "project_palette.js", "editor.js", "script_editor.js", "app.js"].iter()
+    let script: String = ["look_examples.js", "dock_glass.js", "project_palette.js", "editor.js", "script_editor.js", "look_wizard.js", "app.js"].iter()
         .map(|f| std::fs::read_to_string(ui.join(f)).unwrap()).collect();
     let alloc = Allocator::default();
     let parsed = Parser::new(&alloc, &script, SourceType::cjs()).parse();
@@ -33,4 +34,19 @@ fn the_page_uses_no_name_it_does_not_have() {
         .collect();
     unknown.sort();
     assert!(unknown.is_empty(), "names the page uses and nothing defines: {unknown:?}");
+}
+
+/// a project's scripts are run in one place, and that place is only ever sent to the sealed worker
+#[test]
+fn a_project_s_scripts_never_run_in_the_page() {
+    let ui = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/ui");
+    let app = std::fs::read_to_string(ui.join("app.js")).unwrap();
+    let runs = |t: &str| t.matches("new Function").count() + t.matches(" eval(").count() + t.matches("=eval(").count();
+    let all: usize = std::fs::read_dir(&ui).unwrap().flatten().filter(|e| e.path().extension().is_some_and(|x| x == "js"))
+        .map(|e| runs(&std::fs::read_to_string(e.path()).unwrap())).sum();
+    let world = &app[app.find("function trailWorld(").unwrap()..];
+    assert_eq!((all, runs(&world[..world.find("\n  }\n").unwrap()])), (1, 1), "text is run as code outside trailWorld");
+    // (what plays a trail is named by the worker's text and by the worker, and called by nothing else)
+    assert_eq!((app.matches("trailWorld(").count(), app.matches("trailSim(").count()), (2, 2), "trailWorld or trailSim is called from the page");
+    assert!(app.contains("setAttribute(\"sandbox\", \"allow-scripts\")") && app.contains("default-src 'none'"), "the worker's frame is not sealed");
 }

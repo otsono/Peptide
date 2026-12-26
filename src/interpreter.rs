@@ -51,7 +51,7 @@ pub const COMMANDS: &[Cmd] = &[
           args: "[path]",                        help: "screenshot the LIVE frame from inside the engine to a PNG (default /tmp/peptide-shot.png). the object tree proves an object exists; this proves it was drawn. CAPTURES THE DISPLAY ROOT, NOT THE CAMERA -- on both engines it can show off-camera art and carries no camera zoom, so set the camera first before comparing frames or calling it \"what the player sees\"" },
     Cmd { name: "cam",     aliases: &["camera"],            wire: '\0',
           args: "[stage|free|normal|<x> <y>] [zoom]",
-          help: "drive the CAMERA, the same way on both engines: `cam` reports where it is, `cam stage` frames the whole stage (the mode both engines have for showing a stage rather than following fighters), `cam normal` gives it back to the fighters, `cam <x> <y> [zoom]` parks it. the way to compare a converted stage against its source frame for frame" },
+          help: "drive the CAMERA, the same way on both engines: `cam` reports where it is, `cam stage` frames the whole stage (the mode both engines have for showing a stage rather than following fighters), `cam normal` gives it back to the fighters, `cam <x> <y> [zoom]` parks it, `cam p1 [zoom]` keeps a fighter in the middle of the picture on every tick with no easing (needs --hooks; zoom 1 is as close as the stage's own camera comes, 2 twice as close). the way to compare a converted stage against its source frame for frame" },
     Cmd { name: "tree",    aliases: &["dump"],              wire: '\0',
           args: "[depth]",                       help: "dump the live object tree (name/class/position/size/frame per node) — the stage-triage ground truth. SSF2 walks the display list; depth defaults to 6" },
     Cmd { name: "await",   aliases: &["settle", "playout"],  wire: '\0',
@@ -793,11 +793,20 @@ const FM_DEFAULT_ASSIST: &str = "commandervideoassist";
 /// Max players a Fraymakers match supports (4 ports). `spawn` rejects a larger roster.
 pub const FM_MAX_PLAYERS: usize = 4;
 
+/// `p1`..`p4` as a camera mode: which fighter it is kept on
+pub fn followed_player(mode: &str) -> Option<usize> {
+    mode.strip_prefix('p')?.parse::<usize>().ok().filter(|n| (1..=4).contains(n)).map(|n| n - 1)
+}
+
 /// The Fraymakers side of `cam`: its camera API takes a mode constant, a locked position and a
 /// locked zoom, and reports where it is. An unknown mode name reports the modes rather than
 /// guessing one.
 fn fm_camera_expr(mode: Option<&str>, pos: Option<(f64, f64)>, zoom: Option<f64>) -> String {
     let mut e = String::from("var c = match.getCamera(); ");
+    if let Some(i) = mode.and_then(followed_player) {
+        return format!("{e}c.setMode(CameraMode.LOCKED); followPlayer(c, {i}, -match.getCharacters()[{i}].getEcbHeadY() / 2, {})", zoom.unwrap_or(1.0));
+    }
+    if mode.is_some() || pos.is_some() { e.push_str("stopFollowing(); "); }
     if let Some(m) = mode {
         let konst = match m {
             "stage" => Some("STAGE"),
@@ -808,13 +817,13 @@ fn fm_camera_expr(mode: Option<&str>, pos: Option<(f64, f64)>, zoom: Option<f64>
         };
         match konst {
             Some(k) => e.push_str(&format!("c.setMode(CameraMode.{k}); ")),
-            None => return format!("\"cam: unknown mode '{m}' (stage / normal / free / locked)\""),
+            None => return format!("\"cam: unknown mode '{m}' (stage / normal / free / locked / p1)\""),
         }
     }
     if let Some((x, y)) = pos {
         e.push_str(&format!("c.setMode(CameraMode.LOCKED); c.setLockedPosition({x}, {y}); "));
     }
-    if let Some(z) = zoom { e.push_str(&format!("c.setLockedZoom({z}); ")); }
+    if let Some(z) = zoom { e.push_str(&format!("c.setLockedZoom({z}, {z}); ")); }
     e.push_str("\"cam \" + c.getX() + \",\" + c.getY() + \" zoom \" + c.getZoomScaleX() + \" mode \" + c.getMode() + \" view \" + c.getViewportWidth() + \"x\" + c.getViewportHeight()");
     e
 }
@@ -1334,6 +1343,17 @@ iconDiag = function(c) {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn cam_keeps_a_player_or_lets_go() {
+        assert_eq!((followed_player("p1"), followed_player("p4")), (Some(0), Some(3)));
+        for other in ["p0", "p5", "stage", "p"] { assert_eq!(followed_player(other), None); }
+        let on = fm_camera_expr(Some("p2"), None, Some(1.5));
+        assert!(on.contains("followPlayer(c, 1,") && on.ends_with("1.5)"), "{on}");
+        assert!(fm_camera_expr(Some("normal"), None, None).contains("stopFollowing()"));
+        assert!(fm_camera_expr(None, Some((0.0, 0.0)), None).contains("stopFollowing()"));
+        assert!(!fm_camera_expr(None, None, None).contains("stopFollowing()"));   // (asking is not driving)
+    }
 
     #[test]
     fn hits_reads_player_frames_and_raw_in_any_order() {

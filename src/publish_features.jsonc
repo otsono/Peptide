@@ -23,6 +23,10 @@
     // the trail kit put into the library: its scripts, pictures and manifest entries, and the fighter's
     // script given its list
     "trailKit": true,
+    // the trail compiled into the package as it is published, from a list the project keeps
+    "trailInPackage": false,
+    // a publish folder whose id says which file it gets: the game's archive (`dat0`), or the movie in it (`ssf0`, `swf0`)
+    "publishForms": false,
     // a costume stated as colour settings (hue, saturation...) laid over the whole art. a palette
     // here is a list of colours and what each becomes, so a conversion works that out
     "costumeSettings": false
@@ -33,8 +37,9 @@
     // a fighter's package holds no such body: the game works it out itself
     "collisionBody": false,
     "masks": true,
-    // a package's trail is compiled in as it is published, from a list the editor does not write there
     "trailKit": false,
+    "trailInPackage": true,
+    "publishForms": true,
     "costumeSettings": true
   }
 }

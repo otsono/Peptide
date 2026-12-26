@@ -66,6 +66,12 @@ mod mac {
     const AIR_TAP: &[u8] = include_bytes!("frametap/airtap.dylib");
     static WATCHING: AtomicBool = AtomicBool::new(false);
 
+    /// a colour as Core Graphics has it, only ever pointed at
+    #[repr(C)]
+    struct CgColor([u8; 0]);
+    // SAFETY: named as the system names it, and never read here.
+    unsafe impl objc2::RefEncode for CgColor { const ENCODING_REF: objc2::Encoding = objc2::Encoding::Pointer(&objc2::Encoding::Struct("CGColor", &[])); }
+
     // `view` is the sharp picture; `around`, when the page asks for it, the same frames blurred and enlarged behind it
     // `at` is where the view was put (page units) and whether it shows the whole picture
     struct Shown { view: Retained<NSView>, around: Option<Retained<NSView>>, surface: *mut c_void, id: u32, at: (f64, f64, f64, f64, bool) }
@@ -195,6 +201,11 @@ mod mac {
                         let _: () = msg_send![layer, setContentsGravity: &*NSString::from_str("resizeAspectFill")];
                         let _: () = msg_send![layer, setMasksToBounds: true];
                         let _: () = msg_send![layer, setMagnificationFilter: &*NSString::from_str("nearest")];
+                        // (what of the place a picture of another shape leaves is the Live grid's own colour, as if there were more of it)
+                        let part = |by: u32| ((crate::trail_stage::PAPER >> by) & 255) as f64 / 255.0;
+                        let paper: *mut AnyObject = msg_send![objc2::class!(NSColor), colorWithSRGBRed: part(16), green: part(8), blue: part(0), alpha: 1.0f64];
+                        let paper: *const CgColor = msg_send![paper, CGColor];
+                        let _: () = msg_send![layer, setBackgroundColor: paper];
                     }
                     // (under the page, which is see-through where the game shows: the page's own controls stay over the picture)
                     let _: () = msg_send![content, addSubview: &*view, positioned: -1isize, relativeTo: std::ptr::null::<AnyObject>()];
@@ -259,6 +270,25 @@ mod mac {
         frame();
     }
 
+    /// the game is asked to draw at this size (the page's units; `scale` of the screen it is on), so that its picture fits the
+    /// place it is shown at. written where its library looks, and again for a game that has started since
+    pub fn fit(w: f64, h: f64, scale: f64) {
+        if let Ok(mut f) = FIT.lock() { *f = Some([w.round() as u32, h.round() as u32, (scale * 100.0).round() as u32]); }
+        say_fit();
+    }
+    static FIT: std::sync::Mutex<Option<[u32; 3]>> = std::sync::Mutex::new(None);
+    fn say_fit() { fit_told(&source()); }
+    /// the size asked for, told to the game that writes this file (one about to be shown for the first time)
+    pub fn fit_told(file: &std::path::Path) {
+        use std::os::unix::fs::FileExt;
+        let Some(want) = FIT.lock().ok().and_then(|f| *f) else { return };
+        let Ok(f) = std::fs::OpenOptions::new().read(true).write(true).open(file) else { return };
+        let bytes: Vec<u8> = want.iter().flat_map(|v| v.to_le_bytes()).collect();
+        let mut now = [0u8; 12];
+        // (a file of a library from before this has no room for it)
+        if f.read_exact_at(&mut now, 40).is_ok() && now[..] != bytes[..] { let _ = f.write_all_at(&bytes, 40); }
+    }
+
     /// show the game's newest frame. true when there was one.
     pub fn frame() -> bool {
         let Some((id, _, _, _)) = info() else { if std::env::var_os("PEPTIDE_GAME_VIEW_DEBUG").is_some() { eprintln!("game view: nothing shared yet at {}", source().display()); } return false };
@@ -271,6 +301,7 @@ mod mac {
                     if !shown.surface.is_null() { CFRelease(shown.surface); }
                     shown.surface = IOSurfaceLookup(id);
                     shown.id = id;
+                    say_fit();
                 }
                 if shown.surface.is_null() { if std::env::var_os("PEPTIDE_GAME_VIEW_DEBUG").is_some() { eprintln!("game view: surface {id} could not be opened"); } return false; }
                 let layer: *mut AnyObject = msg_send![&*shown.view, layer];

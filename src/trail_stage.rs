@@ -10,23 +10,81 @@ use std::path::{Path, PathBuf};
 pub const ID: &str = "peptide_live";
 
 
+/// the grid's colours, the same whichever game draws it: what is behind the lines, a line, a stronger one, the floor's and
+/// the one the fighters stand either side of
+pub const PAPER: u32 = 0x1F1E1C;
+const LINE: u32 = 0x2A2927;
+const STRONG: u32 = 0x3A3935;
+const FLOOR: u32 = 0x8A867C;
+const MIDDLE: u32 = 0xA8624A;
+
+/// where the grid is, in the game's units from the middle of the floor: its left and top edge, how wide and how tall. the
+/// camera stops at its edges, and a fighter past them is out, in both games.
+const EDGES: (i32, i32, i32, i32) = (-1024, -768, 2048, 1024);
+
+/// the same grid for SSF2, drawn by the game itself as its match begins, in place of the art of the stage it plays on: what
+/// lies behind and before the fighters is hidden, not touched, and the floor's line runs as far as that stage's floor does.
+/// the two fighters are put either side of the middle, as Fraymakers' come in, and of what the game lays over a match only
+/// the damage counters are left.
+pub fn grid_ssf2() -> String {
+    let (left, top, w, h) = EDGES;
+    let bar = |c: &str, x: &str, y: &str, w: &str, h: &str| format!("d.beginFill({c}); d.drawRect({x}, {y}, {w}, {h}); d.endFill(); ");
+    let shade = format!("u % 100 == 0 ? {STRONG} : {LINE}");
+    let (l, t, wide, tall) = (left.to_string(), top.to_string(), w.to_string(), h.to_string());
+    let first = |edge: i32| edge.div_euclid(20) * 20 + 20;
+    format!("p0.X = -23; p1.X = 23; p0.faceRight(); p1.faceLeft(); var f = p0.MC.parent; var s = f.parent; var r = s.parent; var i = 0; \
+        while (i < s.numChildren) {{ var k = s.getChildAt(i); if (k != f && k.width > 0) k.visible = false; i = i + 1; }} \
+        i = 0; while (i < r.getChildIndex(s)) {{ r.getChildAt(i).visible = false; i = i + 1; }} \
+        var b = p0.HealthBox.parent; i = 0; while (i < b.parent.numChildren) {{ var o = b.parent.getChildAt(i); if (o != b && o.width > 0) o.visible = false; i = i + 1; }} \
+        for (e in [match.getCamBounds(), match.getDeathBounds()]) {{ e.x = {l}; e.y = p0.Y + {t}; e.width = {wide}; e.height = {tall}; }} \
+        var g = new flash.display.Shape(); var d = g.graphics; {}var u = {}; while (u < {}) {{ {}u = u + 20; }} u = {}; while (u < {}) {{ {}u = u + 20; }} {}{}\
+        g.x = f.x; g.y = f.y + p0.Y; s.addChildAt(g, 0); 1",
+        bar(&PAPER.to_string(), &l, &t, &wide, &tall), first(left), left + w, bar(&shade, "u - 0.5", &t, "1", &tall),
+        first(top), top + h, bar(&shade, &l, "u - 0.5", &wide, "1"),
+        bar(&MIDDLE.to_string(), "-0.5", &t, "1", &tall), bar(&FLOOR.to_string(), "-215", "-0.5", "430", "1"))
+}
+
 /// the editor's stage grid as a picture, for the stage to stand in front of: a line every 20
 /// units, a stronger one every 100, the floor's line and the line fighters stand either side of.
 /// `(picture, the unit its left edge is at, the unit its top edge is at)`.
 fn grid() -> (image::RgbaImage, f64, f64) {
-    let (w, h, left, top) = (2048u32, 1024u32, -1024i32, -768i32);
-    let px = |r: u8, g: u8, b: u8| image::Rgba([r, g, b, 255]);
-    let mut img = image::RgbaImage::from_pixel(w, h, px(0x1F, 0x1E, 0x1C));
+    let (left, top, w, h) = EDGES;
+    let (w, h) = (w as u32, h as u32);
+    let px = |c: u32| image::Rgba([(c >> 16) as u8, (c >> 8) as u8, c as u8, 255]);
+    let mut img = image::RgbaImage::from_pixel(w, h, px(PAPER));
     for y in 0..h {
         for x in 0..w {
             let (ux, uy) = (x as i32 + left, y as i32 + top);
             let line = |u: i32, every: i32| u.rem_euclid(every) == 0;
-            let c = if uy == 0 { Some(px(0x8A, 0x86, 0x7C)) } else if ux == 0 { Some(px(0xA8, 0x62, 0x4A)) }
-                else if line(ux, 100) || line(uy, 100) { Some(px(0x3A, 0x39, 0x35)) } else if line(ux, 20) || line(uy, 20) { Some(px(0x2A, 0x29, 0x27)) } else { None };
+            let c = if uy == 0 { Some(px(FLOOR)) } else if ux == 0 { Some(px(MIDDLE)) }
+                else if line(ux, 100) || line(uy, 100) { Some(px(STRONG)) } else if line(ux, 20) || line(uy, 20) { Some(px(LINE)) } else { None };
             if let Some(c) = c { img.put_pixel(x, y, c); }
         }
     }
     (img, left as f64, top as f64)
+}
+
+/// where Live's grid shows in a picture of the game (RGBA rows, top first): the middle line's x, the floor's y, and how many
+/// pixels one unit takes. `None` where it does not show all three (a stage of its own, or a view that has left them behind).
+pub fn grid_seen(w: usize, h: usize, px: &[u8]) -> Option<(f64, f64, f64)> {
+    if w == 0 || h == 0 || px.len() < w * h * 4 { return None; }
+    let is = |x: usize, y: usize, c: u32| { let i = (y * w + x) * 4; (0..3).all(|k| px[i + k].abs_diff((c >> (16 - 8 * k)) as u8) <= 8) };
+    // (the middle of each run of columns, or rows, that are this colour most of the way along)
+    let runs = |n: usize, on: &dyn Fn(usize) -> bool| -> Vec<f64> {
+        let (mut out, mut from) = (Vec::new(), None);
+        for i in 0..=n {
+            match (i < n && on(i), from) { (true, None) => from = Some(i), (false, Some(f)) => { out.push((f + i) as f64 / 2.0); from = None; } _ => {} }
+        }
+        out
+    };
+    // (a line runs the whole picture: half of it showing is enough, whatever banner, counter or fighter covers the rest)
+    let (rows, cols): (Vec<usize>, Vec<usize>) = ((0..h).step_by(5).collect(), (0..w).step_by(5).collect());
+    let column = |c: u32| runs(w, &|x| rows.iter().filter(|&&y| is(x, y, c)).count() * 2 >= rows.len());
+    let floor = runs(h, &|y| cols.iter().filter(|&&x| is(x, y, FLOOR)).count() * 10 >= cols.len() * 4);
+    let (middle, strong) = (column(MIDDLE), column(STRONG));
+    let (&[x], &[y]) = (&middle[..], &floor[..]) else { return None };
+    let next = strong.iter().map(|s| (s - x).abs()).filter(|d| *d > 4.0).min_by(f64::total_cmp)?;
+    Some((x, y, next / 100.0))
 }
 
 /// Optional custom music project to embed into `peptide_live` so stage music plays it live.
@@ -145,7 +203,7 @@ fn guid_of(id: &str, name: &str) -> String {
 }
 
 /// the stage's one animation: the grid, the layers every stage has, a floor, the edges of play and
-/// of the camera, and where fighters come in.
+/// of the camera (all three end where the grid does), and where fighters come in.
 fn entity(id: &str) -> Value {
     let guid = |name: &str| guid_of(id, name);
     let (mut layers, mut keyframes, mut symbols): (Vec<Value>, Vec<Value>, Vec<Value>) = (Vec::new(), Vec::new(), Vec::new());
@@ -164,7 +222,8 @@ fn entity(id: &str) -> Value {
         order.push(lid); layers.push(layer); keyframes.push(kf);
     };
     // the grid, behind everything
-    let (_, left, top) = grid();
+    let (picture, left, top) = grid();
+    let (wide, tall) = (picture.width() as f64, picture.height() as f64);
     add("Grid", "IMAGE", json!({}), Some(json!({ "alpha": 1.0, "imageAsset": guid("grid"), "pivotX": 0, "pivotY": 0, "rotation": 0, "scaleX": 1, "scaleY": 1, "x": left, "y": top })), json!({}));
     for (name, kind) in [("Background Behind", "BACKGROUND_BEHIND"), ("Background Structures", "BACKGROUND_STRUCTURES"), ("Background Shadows", "BACKGROUND_SHADOWS"),
         ("Background Effects", "BACKGROUND_EFFECTS"), ("Characters Back", "CHARACTERS_BACK"), ("Characters", "CHARACTERS"), ("Characters Front", "CHARACTERS_FRONT"),
@@ -174,9 +233,9 @@ fn entity(id: &str) -> Value {
     }
     let area = |x: f64, y: f64, w: f64, h: f64| json!({ "alpha": null, "color": null, "pivotX": w / 2.0, "pivotY": 0, "rotation": 0, "scaleX": w, "scaleY": h, "x": x, "y": y });
     let shown = json!({ "defaultAlpha": 0.5, "defaultColor": "0xd1d1d1" });
-    add("Death Box", "COLLISION_BOX", json!({ "collisionBoxType": "DEATH_BOX" }), Some(area(-4000.0, -4000.0, 8000.0, 6000.0)), shown.clone());
-    add("Camera Box", "COLLISION_BOX", json!({ "collisionBoxType": "CAMERA_BOX" }), Some(area(-2400.0, -1600.0, 4800.0, 2400.0)), shown);
-    add("Floor", "LINE_SEGMENT", json!({ "lineSegmentType": "LINE_SEGMENT_STRUCTURE" }), Some(json!({ "alpha": 0.5, "color": "0xeeeeee", "points": [-2000.0, 0.0, 2000.0, 0.0],
+    add("Death Box", "COLLISION_BOX", json!({ "collisionBoxType": "DEATH_BOX" }), Some(area(left, top, wide, tall)), shown.clone());
+    add("Camera Box", "COLLISION_BOX", json!({ "collisionBoxType": "CAMERA_BOX" }), Some(area(left, top, wide, tall)), shown);
+    add("Floor", "LINE_SEGMENT", json!({ "lineSegmentType": "LINE_SEGMENT_STRUCTURE" }), Some(json!({ "alpha": 0.5, "color": "0xeeeeee", "points": [left, 0.0, left + wide, 0.0],
         "pluginMetadata": { "com.fraymakers.FraymakersMetadata": { "dropThrough": false, "leftLedge": false, "rightLedge": false, "structureType": "FLOOR" } } })), json!({}));
     add("Shadow Light 0", "POINT", json!({ "index": 0, "pointType": "SHADOW_LIGHT_POINT", "shadowFadeEndRadius": 1400.0, "shadowFadeStartRadius": 1200.0, "shadowLayerIds": [] }),
         Some(json!({ "alpha": 1, "color": "0xff0000", "rotation": 0, "x": 0.0, "y": -600.0 })), json!({}));
@@ -211,6 +270,18 @@ mod tests {
         assert_eq!(layers.iter().filter(|l| l["type"] == "IMAGE").count(), 1, "one picture, the grid");
         assert_eq!(layers.iter().filter(|l| l["type"] == "LINE_SEGMENT").count(), 1, "one floor to stand on");
         assert_eq!(entity["animations"][0]["layers"].as_array().unwrap().len(), layers.len());
+        // the camera, the edges of play and the floor all end where the picture does
+        let (picture, left, top) = grid();
+        let of = |name: &str| {
+            let layer = layers.iter().find(|l| l["name"] == name).unwrap();
+            let key = entity["keyframes"].as_array().unwrap().iter().find(|k| k["$id"] == layer["keyframes"][0]).unwrap();
+            entity["symbols"].as_array().unwrap().iter().find(|s| s["$id"] == key["symbol"]).unwrap()
+        };
+        for name in ["Death Box", "Camera Box"] {
+            let b = of(name);
+            assert_eq!([&b["x"], &b["y"], &b["scaleX"], &b["scaleY"]].map(|v| v.as_f64().unwrap()), [left, top, picture.width() as f64, picture.height() as f64], "{name}");
+        }
+        assert_eq!(of("Floor")["points"], json!([left, 0.0, left + picture.width() as f64, 0.0]));
         // every keyframe a layer names exists, and every symbol a keyframe names
         let has = |list: &str, id: &Value| entity[list].as_array().unwrap().iter().any(|v| &v["$id"] == id);
         assert!(layers.iter().all(|l| has("keyframes", &l["keyframes"][0])));
@@ -262,5 +333,36 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&root);
         let _ = std::fs::remove_dir_all(&src);
+    }
+
+    /// the grid is found in a picture of it at any size and place, with something stood on it, and not in one without it
+    #[test]
+    fn the_grid_is_found_in_the_games_picture() {
+        let (img, left, top) = grid();
+        for (unit, mx, fy) in [(2.73, 600.0, 520.0), (1.6, 500.0, 300.0), (4.0, 700.0, 640.0)] {
+            let (w, h) = (1280usize, 720usize);
+            let mut px = Vec::with_capacity(w * h * 4);
+            for y in 0..h { for x in 0..w {
+                let (u, v) = (((x as f64 + 0.5 - mx) / unit - left).floor() as u32, ((y as f64 + 0.5 - fy) / unit - top).floor() as u32);
+                let fighter = (x as f64 - mx).abs() < 60.0 && (y as f64) < fy && y as f64 > fy - 180.0;
+                let banner = y > 20 && y < 160 && (x as f64 - mx).abs() < 300.0;
+                px.extend(if fighter || banner { [240, 240, 255, 255] } else { img.get_pixel_checked(u, v).map_or([31, 30, 28, 255], |p| p.0) });
+            } }
+            let (x, y, u) = grid_seen(w, h, &px).expect("found");
+            assert!((x - mx - unit / 2.0).abs() < 1.5 && (y - fy - unit / 2.0).abs() < 1.5 && (u - unit).abs() < 0.03, "{x} {y} {u} for {mx} {fy} {unit}");
+        }
+        assert_eq!(grid_seen(64, 64, &[90; 64 * 64 * 4]), None);
+        assert_eq!(grid_seen(0, 0, &[]), None);
+    }
+
+    /// the grid SSF2 draws is the one Fraymakers has as a picture: the same colours, and every loop in it steps on
+    #[test]
+    fn ssf2_draws_the_same_grid() {
+        let script = grid_ssf2();
+        for c in [PAPER, LINE, STRONG, FLOOR, MIDDLE] { assert!(script.contains(&c.to_string()), "{c:#x} is not drawn"); }
+        assert_eq!(script.matches("while (").count(), script.matches("i = i + 1; }").count() + script.matches("u = u + 20; }").count());
+        assert_eq!(script.matches('{').count(), script.matches('}').count());
+        assert!(!script.contains('\n') && script.ends_with("; 1"));
+        assert!(script.contains("[match.getCamBounds(), match.getDeathBounds()]) { e.x = -1024; e.y = p0.Y + -768; e.width = 2048; e.height = 1024; }"), "{script}");
     }
 }

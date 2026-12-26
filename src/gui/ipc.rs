@@ -292,6 +292,12 @@ pub(super) fn handle_screen_verb(verb: &str, proxy: &EventLoopProxy<Ev>) {
     if verb == "@@probe:frame" { if std::env::var_os("PEPTIDE_GUI_EVAL").is_some() { let _ = proxy.send_event(Ev::ProbeFrame); } return; }
     if let Some(path) = verb.strip_prefix("@@probe:shot:") { if std::env::var_os("PEPTIDE_GUI_EVAL").is_some() { let _ = proxy.send_event(Ev::ProbeShot(path.to_string())); } return; }
     if let Some(at) = verb.strip_prefix("@@lens:game:") { crate::lens::want_game(at); let _ = proxy.send_event(Ev::LensGame); return; }
+    #[cfg(target_os = "macos")]
+    if let Some(r) = verb.strip_prefix("@@game:fit:").and_then(|t| serde_json::from_str::<serde_json::Value>(t).ok()) {
+        let n = |k: &str| r[k].as_f64().unwrap_or(0.0);
+        if n("w") > 0.0 && n("h") > 0.0 { crate::game_view::fit(n("w"), n("h"), n("scale")); }
+        return;
+    }
     if let Some(rest) = verb.strip_prefix("@@game:view:") { let _ = proxy.send_event(Ev::GameView(rest.to_string())); return; }
     if let Some(on) = verb.strip_prefix("@@game:tap:") {
         // whether the next game started loads the library that shares its frames (macOS)
@@ -314,7 +320,9 @@ pub(super) fn handle_screen_verb(verb: &str, proxy: &EventLoopProxy<Ev>) {
                 let Some(path) = c["path"].as_str() else { continue };
                 if seen.iter().any(|s| s == path) { continue; }
                 seen.push(path.to_string());
-                if let Some((thumb, wears)) = home_thumb(std::path::Path::new(path)) {
+                let project = std::path::Path::new(path);
+                if crate::places::sealed(project.parent().unwrap_or(project)).is_err() { continue; }
+                if let Some((thumb, wears)) = home_thumb(project) {
                     let _ = px.send_event(Ev::Js(format!("window.onHomeThumb && onHomeThumb({}, {}, {wears})", js_str(path), js_str(&thumb))));
                 }
             }
@@ -325,7 +333,8 @@ pub(super) fn handle_screen_verb(verb: &str, proxy: &EventLoopProxy<Ev>) {
     if let Some(path) = verb.strip_prefix("@@sprite:") {
         let (path, px) = (path.to_string(), proxy.clone());
         thread::spawn(move || {
-            let json = sprite_json(std::path::Path::new(&path)).unwrap_or_else(|| "null".into());
+            let project = std::path::Path::new(&path);
+            let json = crate::places::sealed(project.parent().unwrap_or(project)).ok().and_then(|_| sprite_json(project)).unwrap_or_else(|| "null".into());
             let _ = px.send_event(Ev::Js(format!("window.onSprite && onSprite({}, {json})", js_str(&path))));
         });
         return;
@@ -397,6 +406,12 @@ pub(super) fn handle_screen_verb(verb: &str, proxy: &EventLoopProxy<Ev>) {
     } else if let Some(json) = verb.strip_prefix(PUBLISH_PREFIX) {
         let (json, px) = (json.to_string(), proxy.clone());
         thread::spawn(move || add_publish_folder(&json, &px));
+    } else if let Some(json) = verb.strip_prefix(PLACES_PREFIX) {
+        let v: serde_json::Value = serde_json::from_str(json).unwrap_or_default();
+        let folders: Vec<String> = v["folders"].as_array().into_iter().flatten().filter_map(|f| f.as_str().map(str::to_string)).collect();
+        if let Some(dir) = v["project"].as_str().map(std::path::Path::new).and_then(std::path::Path::parent) {
+            if let Err(e) = crate::places::answered(dir, &folders, v["yes"] == true) { eprintln!("peptide: the answer was not kept: {e:#}"); }
+        }
     } else if let Some(json) = verb.strip_prefix(PACK_PREFIX) {
         let (json, px) = (json.to_string(), proxy.clone());
         thread::spawn(move || run_pack(&json, &px));
@@ -464,6 +479,29 @@ pub(super) fn handle_screen_verb(verb: &str, proxy: &EventLoopProxy<Ev>) {
             };
             let _ = px.send_event(Ev::Js(js));
         });
+    } else if let Some(project) = verb.strip_prefix("@@trail:texture:") {
+        // a picture made a texture of the project's, for the look being made
+        let (project, px) = (std::path::PathBuf::from(project), proxy.clone());
+        thread::spawn(move || {
+            let Some(file) = rfd::FileDialog::new().set_title("Choose Texture").add_filter("Texture", &["png", "jpg", "jpeg", "gif", "webp"]).pick_file() else { return };
+            let _saving = SAVE_LOCK.lock();
+            let js = match crate::trail_view::texture_added(&project, &file) {
+                Ok(t) => format!("window.onTrailTexture && onTrailTexture({t})"),
+                Err(e) => format!("window.onTrailViewError && onTrailViewError({})", js_str(&e)),
+            };
+            let _ = px.send_event(Ev::Js(js));
+        });
+    } else if verb == "@@trail:texture-sample" {
+        // the built-in texture saved where the user likes, to draw over
+        let px = proxy.clone();
+        thread::spawn(move || {
+            let Some(to) = rfd::FileDialog::new().set_title("Download Template").set_file_name("trail_texture.png").add_filter("PNG", &["png"]).save_file() else { return };
+            let js = match std::fs::write(&to, crate::trail_textures::fire()) {
+                Ok(()) => format!("window.onTrailNote && onTrailNote({})", js_str(&format!("saved {}", to.display()))),
+                Err(e) => format!("window.onTrailViewError && onTrailViewError({})", js_str(&format!("{}: {e}", to.display()))),
+            };
+            let _ = px.send_event(Ev::Js(js));
+        });
     } else if verb == "@@trail:live-stop" {
         // (Live left: its game stops where it is until Live, or Game, wants it again. its window is put away first, while
         // the game can still do it)
@@ -488,6 +526,15 @@ pub(super) fn handle_screen_verb(verb: &str, proxy: &EventLoopProxy<Ev>) {
         crate::trail_engine::live_ask(req["line"].as_str().unwrap_or(""), req["move"] == true);
     } else if let Some(on) = verb.strip_prefix("@@trail:live-rec:") {
         crate::trail_engine::live_record(on == "1");
+    } else if verb == "@@trail:live-clip:clear" {
+        crate::trail_engine::live_clip_clear();
+    } else if verb == "@@trail:live-again" {
+        crate::trail_engine::live_again();
+    } else if verb == "@@trail:live-test" {
+        crate::trail_engine::live_test();
+    } else if let Some(json) = verb.strip_prefix("@@trail:live-draft:") {
+        // the project as it is by now, edits not saved yet and all, for the match in play
+        crate::trail_engine::live_draft(serde_json::from_str(json).unwrap_or(serde_json::Value::Null));
     } else if let Some(json) = verb.strip_prefix("@@trail:live-start:") {
         // the open animation played for real in the editor's own game, over and over (the stage's Live)
         let (json, px) = (json.to_string(), proxy.clone());
@@ -507,10 +554,10 @@ pub(super) fn handle_screen_verb(verb: &str, proxy: &EventLoopProxy<Ev>) {
                     let _ = px2.send_event(Ev::Js(format!("window.onTrailLive && onTrailLive(false, {})", js_str(m))));
                     return;
                 }
-                let call = match what { "rec" => "onTrailRec", "roll" => "onTrailRoll", "line" => "onTrailLine", "hand" => "onTrailHand", _ => "onTrailNote" };
+                let call = match what { "rec" => "onTrailRec", "roll" => "onTrailRoll", "line" => "onTrailLine", "hand" => "onTrailHand", "hit" => "onTrailHit", "clip" => "onTrailClip", "draft" => "onTrailDraft", _ => "onTrailNote" };
                 let _ = px2.send_event(Ev::Js(format!("window.{call} && {call}({})", js_str(m))));
             });
-            match crate::trail_engine::live_start(std::path::Path::new(project), name, file, &mut note, each) {
+            match crate::trail_engine::live_start(std::path::Path::new(project), &req["batch"], name, file, &mut note, each) {
                 Ok(Some(_)) => { let _ = px.send_event(Ev::Js(format!("window.onTrailLive && onTrailLive(true, {})", js_str(name)))); }
                 Ok(None) => {} // cancelled or superseded before activation
                 Err(e) => { let _ = px.send_event(Ev::Js(format!("window.onTrailLive && onTrailLive(false, {})", js_str(&e)))); }
@@ -524,6 +571,8 @@ pub(super) fn handle_screen_verb(verb: &str, proxy: &EventLoopProxy<Ev>) {
         thread::spawn(move || github_op(&json, &px));
     } else if let Some(json) = verb.strip_prefix(PANE_OPEN_PREFIX) {
         let _ = proxy.send_event(Ev::PaneOpen(json.to_string()));
+    } else if let Some(json) = verb.strip_prefix(PANE_SHOW_PREFIX) {
+        let _ = proxy.send_event(Ev::PaneShow(json.to_string()));
     } else if let Some(id) = verb.strip_prefix(PANE_CLOSE_PREFIX) {
         let _ = proxy.send_event(Ev::PaneClose(id.to_string()));
     } else if let Some(json) = verb.strip_prefix(PEER_PREFIX) {

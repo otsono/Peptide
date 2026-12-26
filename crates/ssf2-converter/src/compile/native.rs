@@ -2425,6 +2425,7 @@ impl<'o, 'a> Writer<'o, 'a> {
                 && matches!(&**mc, Expr::Call(g, a) if a.is_empty() && matches!(&**g, Expr::Member(o, s) if matches!(s.as_str(), "getMC" | "getStanceMC" | "stanceClip") && self.expr(o).is_ok_and(|(w, _)| w == "self"))) => {
                 let (val, _) = self.expr(v)?;
                 self.blocks.insert("tint".into());
+                self.util("tintOn")?;
                 Ok(vec![format!("showTint({val});")])
             }
             // a colour transform set on a clip it holds (an effect, a part): a colour shader on it
@@ -2432,6 +2433,7 @@ impl<'o, 'a> Writer<'o, 'a> {
                 let clip = self.held_clip(x)?;
                 let (val, _) = self.expr(v)?;
                 if !self.helpers.contains_key("tintClip") { self.helpers.insert("tintClip".into(), helper(self.o.runtime, "helpers", "tint_clip", "tintClip", &[], &[])?); }
+                self.util("tintOn")?;
                 Ok(vec![format!("tintClip({clip}, {val});")])
             }
             // (a field of the object itself, through a variable that holds it: written as the object's)
@@ -6588,15 +6590,16 @@ impl<'o, 'a> Writer<'o, 'a> {
                 return Ok((format!("fsCutsceneStart({f}(0, 0))"), Ty::Any));
             }
             // turning metal: the game's metal look, as its shared packages declare it, laid over the
-            // fighter as the engine's colour filter (`metalOn`)
+            // fighter (`metalOn`)
             ("setMetalStatus", [on, ..]) => {
                 let (on, _) = self.expr(on)?;
                 let look = crate::shared_packages::metal_look().ok_or("turns metal, and no package here declares the metal look")?;
                 let g = |k: &str, d: f64| look.get(k).copied().unwrap_or(d);
-                let words = [("SATURATION", number(g("saturation", -100.0) / 100.0)),
-                             ("BRIGHTNESS", number((g("brightness", 0.0) + g("redOffset", 0.0)) / 100.0)),
-                             ("CONTRAST", number(g("contrast", 0.0) / 100.0 * g("redMultiplier", 1.0)))];
+                let channels = [("redMultiplier", 1.0), ("greenMultiplier", 1.0), ("blueMultiplier", 1.0), ("", 1.0), ("redOffset", 0.0), ("greenOffset", 0.0), ("blueOffset", 0.0), ("", 0.0)];
+                let words = [("SATURATION", number(g("saturation", -100.0))), ("BRIGHTNESS", number(g("brightness", 0.0))), ("CONTRAST", number(g("contrast", 0.0))),
+                             ("CHANNELS", channels.map(|(k, d)| number(g(k, d))).join(", "))];
                 if !self.helpers.contains_key("metalOn") { self.helpers.insert("metalOn".into(), helper(self.o.runtime, "utils", "metalOn", "metalOn", &words, &[])?); }
+                for n in needs(self.o.runtime, "metalOn") { self.util(&n)?; }
                 return Ok((format!("metalOn({who}, {on})"), Ty::Any));
             }
             // (asked of the fighter by one of its objects: the fighter's cutscene, made by the object

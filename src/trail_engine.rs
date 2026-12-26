@@ -46,15 +46,15 @@ pub fn session_dir() -> PathBuf {
 pub fn test_packages() -> PathBuf { instance_root().join("test-packages") }
 
 /// a project packed to test with, into `test_packages`
-fn pack_for_test(project: &Path) -> Result<(), String> {
-    crate::pack::pack(&["--project".to_string(), project.display().to_string(), "--test-root".to_string(), test_packages().display().to_string()])
-        .map(|_| ()).map_err(|e| format!("packing {}: {e}", project.display()))
+fn pack_for_test(project: &Path) -> Result<crate::pack::Parts, String> {
+    crate::pack::pack_parts(&["--project".to_string(), project.display().to_string(), "--test-root".to_string(), test_packages().display().to_string()])
+        .map(|(_, parts)| parts).map_err(|e| format!("packing {}: {e}", project.display()))
 }
 
 /// Pack a music `.fraytools` project into `test_packages()` and, if `stage_id` is empty, generate
 /// + pack `peptide_live` carrying its tracks so Test Project plays the music in-match.
 pub fn pack_music_for_test(project: &Path, stage_id: &mut String) -> Result<PathBuf, String> {
-    let project = std::fs::canonicalize(project).map_err(|e| format!("{}: {e}", project.display()))?;
+    let project = crate::places::project(project).map_err(|e| e.to_string())?;
     let project_dir = project.parent().ok_or("the project has no folder")?;
     pack_for_test(&project)?;
     if stage_id.is_empty() {
@@ -75,10 +75,16 @@ fn hidden_env() -> (&'static str, std::ffi::OsString) { ("PEPTIDE_FRAMETAP_HIDE"
 fn test_env() -> Vec<(&'static str, std::ffi::OsString)> { vec![("PEPTIDE_TEST_PACKAGES", test_packages().into_os_string())] }
 
 /// the user's own game session (`peptide session`, or one the app started), if one is running:
+/// a name goes to the game inside a line of script: one that could end its place there is never sent
+pub fn sayable(id: &str, animation: &str) -> Result<(), String> {
+    match [id, animation].into_iter().find(|n| n.contains(['"', '\\']) || n.contains(char::is_control)) { Some(n) => Err(format!("{n:?} can't be played by its name")), None => Ok(()) }
+}
+
 /// the fighter `id` is started again from its package (the one an export just wrote) and put
 /// into `animation`, so an edit is seen in play at once. the state it plays in is the one the
 /// animation's own name leads to: the longest start of it the game has a state called.
 pub fn live_play(id: &str, animation: &str, respawn: bool, session: Option<&Path>) -> Result<String, String> {
+    sayable(id, animation)?;
     let dir = session.map(Path::to_path_buf).unwrap_or_else(|| crate::platform::peptide_home_dir().join("session"));
     let meta = std::fs::read_to_string(dir.join("meta")).map_err(|_| "no game session is running".to_string())?;
     let field = |k: &str| meta.lines().find_map(|l| l.strip_prefix(&format!("{k}=")).map(str::to_string));
@@ -290,47 +296,33 @@ impl Link {
     }
 }
 
-/// the newest change to what the game holds of a project once a match has started (its pictures,
-/// entities, colours and manifest: not its scripts, which a package read again brings anew).
-fn package_stamp(project_dir: &Path) -> u64 {
-    fn newest(dir: &Path, skip_scripts: bool, best: &mut u64) {
-        for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-            let path = e.path();
-            if path.is_dir() { if !(skip_scripts && path.file_name().is_some_and(|n| n == "scripts")) { newest(&path, false, best); } continue; }
-            if let Ok(t) = e.metadata().and_then(|m| m.modified()) { *best = (*best).max(t.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)); }
-        }
+/// what the kept Fraymakers game holds of the project it plays: which project, in which part of a match, and what its
+/// package was made of. written as the package is made, before the game reads it, so a save made while a match starts is
+/// told apart from what that match read.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+struct Holding { project: PathBuf, key: String, parts: crate::pack::Parts }
+
+fn holding(dir: &Path) -> Option<Holding> { serde_json::from_str(&std::fs::read_to_string(dir.join("holding")).ok()?).ok() }
+fn now_holds(dir: &Path, h: &Holding) { let _ = std::fs::write(dir.join("holding"), json!(h).to_string()); }
+
+/// how much of what is running has to start over to show a package that changed
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Need { Nothing, InPlace, Match, Game }
+
+impl Holding {
+    /// what the game needs to hold `new`. a fighter's scripts, numbers, boxes, timelines and pictures go into the match in
+    /// play (and the game says what of them it could not take); what the manifest lists, the sounds and the colours are read once
+    /// a game. (a stage's or an assist's pictures and entities are the match's own: those take a new game)
+    fn need(&self, new: &Holding) -> Need {
+        let (a, b) = (&self.parts, &new.parts);
+        let fighter = new.key.starts_with("character:");
+        if self.project != new.project || self.key != new.key || a.id != b.id || a.held != b.held { return Need::Game; }
+        let drawn = a.entities != b.entities || a.pictures != b.pictures;
+        if drawn && !fighter { return Need::Game; }
+        let written = a.scripts != b.scripts || a.stats != b.stats;
+        if written && !fighter { return Need::Match; }
+        if drawn || written { Need::InPlace } else { Need::Nothing }
     }
-    let mut best = 0;
-    newest(&project_dir.join("library"), true, &mut best);
-    best
-}
-
-/// the package whose pictures the running game holds. a package read again after being forgotten
-/// brings its new scripts and stats but not its pictures (the game keeps the ones it first loaded
-/// under the fighter's id), so a game holding another package (or music track) than this one is started afresh.
-fn holding(project: &Path, project_dir: &Path, cache_key: &str) -> String {
-    format!("{}\n{}\n{}", project.display(), cache_key, package_stamp(project_dir))
-}
-fn holds(dir: &Path, project: &Path, project_dir: &Path, cache_key: &str) -> bool {
-    std::fs::read_to_string(dir.join("holding")).is_ok_and(|h| h == holding(project, project_dir, cache_key))
-}
-fn now_holds(dir: &Path, project: &Path, project_dir: &Path, cache_key: &str) {
-    let _ = std::fs::write(dir.join("holding"), holding(project, project_dir, cache_key));
-}
-
-/// what the running game has read of each project. it reads a package once, when a match first
-/// uses it, so one that has changed since has to be forgotten (`forget`) before the next match
-/// reads it again. kept beside the session as `{ project: the library's newest change }`.
-fn game_read(dir: &Path) -> serde_json::Map<String, Value> {
-    std::fs::read_to_string(dir.join("read.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
-}
-
-fn library_stamp(project_dir: &Path) -> u64 {
-    let mut all = 0;
-    for e in walk(&project_dir.join("library")) {
-        if let Ok(t) = e.metadata().and_then(|m| m.modified()) { all = all.max(t.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)); }
-    }
-    all
 }
 
 fn walk(dir: &Path) -> Vec<PathBuf> {
@@ -342,27 +334,153 @@ fn walk(dir: &Path) -> Vec<PathBuf> {
     out
 }
 
-/// true when the running game read this project before it changed.
-fn game_is_behind(dir: &Path, project: &Path, project_dir: &Path) -> bool {
-    game_read(dir).get(&project.display().to_string()).is_some_and(|was| was.as_u64() != Some(library_stamp(project_dir)))
-}
-
-/// noted once a match has used the project: `fresh` when the game was started for it just now,
-/// `again` when the game was made to read it anew.
-fn game_has_read(dir: &Path, project: &Path, project_dir: &Path, fresh: bool, again: bool) {
-    let mut read = if fresh { Default::default() } else { game_read(dir) };
-    let key = project.display().to_string();
-    if again { read.remove(&key); }
-    read.entry(key).or_insert_with(|| json!(library_stamp(project_dir)));
-    let _ = std::fs::write(dir.join("read.json"), Value::Object(read).to_string());
-}
-
 /// the game lets go of the project's package, so the next match that uses it reads it from disk
 /// again (the match in play keeps what it holds until it ends).
-fn forget(link: &mut Link, project_dir: &Path) -> Result<(), String> {
-    let manifest = crate::library_manifest::Manifest::of_project(project_dir);
-    let Some(id) = manifest.as_ref().and_then(|m| m.resource_id()).filter(|id| id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')) else { return Ok(()) };
+fn forget(link: &mut Link, id: &str) -> Result<(), String> {
+    if !is_safe_id(id) { return Ok(()); }
     link.say(&format!("var id = \"private::{id}\"; var r = __Loaded.getResourceByID(id); if (r != null) {{ __Loaded.poolHash.remove(id); __Loaded.pool.remove(r); }} 1")).map(|_| ())
+}
+
+/// the lines of `live_take.hsx`, each paragraph of it as the one line the game takes
+fn take_lines() -> Vec<String> {
+    include_str!("live_take.hsx").replace("\r\n", "\n").split("\n\n")
+        .map(|p| p.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with("//")).collect::<Vec<_>>().join(" "))
+        .filter(|l| !l.is_empty()).collect()
+}
+
+/// what a step of the game's scripts answers when it went through
+fn done(answer: String) -> Result<(), String> { if answer == "ok" { Ok(()) } else { Err(format!("the game answered {answer}")) } }
+
+/// the package of this id, as it now is on disk, put into the match in play (`live_take.hsx`), its fighter being `who`.
+/// whether all of it is in play now: the rest only a new match reads.
+fn take_package(link: &mut Link, id: &str, who: &str, drawn: bool, pictures: bool) -> Result<bool, String> {
+    if !is_safe_id(who) { return Err(format!("{who} is not a name the game can be asked for")); }
+    take_read(link, id)?;
+    if link.say(&format!("tvWhole(\"{who}\")"))? != "ok" { return Err("a stats script did not run, so the last ones that did are still in play".into()); }
+    if link.say("tvParsed()")? != "ok" { return Err("a script has an error in it, so the last one without is still in play".into()); }
+    if drawn { take_entities(link, id, pictures)?; done(link.say("tvSprites()")?)?; } else { done(link.say("tvAsDrawn()")?)?; }
+    done(link.say(&format!("tvContents(\"{id}\")"))?)?;
+    let numbers = [link.say(&format!("tvNumbers(\"{who}\")"))?, link.say(&format!("tvAnimNumbers(\"{who}\")"))?];
+    done(link.say("tvStats()")?)?;
+    let scripts = link.say(&format!("tvScripts(\"{who}\")"))?;
+    if scripts != "match" { done(scripts.clone())?; }
+    Ok(scripts == "ok" && numbers.iter().all(|n| n == "ok"))
+}
+
+fn take_read(link: &mut Link, id: &str) -> Result<(), String> {
+    if !is_safe_id(id) { return Err(format!("{id} is not a name the game can be asked for")); }
+    done(link.say(&format!("tvRead(\"{id}\")"))?).map_err(|_| "the game could not read the package again".to_string())
+}
+
+/// what is drawn of it, and its boxes
+fn take_entities(link: &mut Link, id: &str, pictures: bool) -> Result<(), String> {
+    for step in [format!("tvSheets({pictures})"), format!("tvBoxes(\"{id}\")"), format!("tvEntities(\"{id}\")")] { done(link.say(&step)?)?; }
+    Ok(())
+}
+
+/// the project with the page's unsaved edits in it: the project itself when there are none, else a copy of it kept beside
+/// the game's other test files, brought up to date file by file and given the edits a save would write.
+fn drafted(project: &Path, edits: &Value) -> Result<PathBuf, String> { drafted_in(&instance_root().join("live-draft"), project, edits) }
+
+fn drafted_in(root: &Path, project: &Path, edits: &Value) -> Result<PathBuf, String> {
+    if edits.as_array().is_none_or(|b| b.is_empty()) { return Ok(project.to_path_buf()); }
+    let (Some(dir), Some(file)) = (project.parent(), project.file_name()) else { return Err("the project has no folder".into()) };
+    let copy = root.join(dir.file_name().unwrap_or("project".as_ref()));
+    let mark = |f: &Path| f.metadata().ok().map(|m| json!([m.len(), m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos() as u64)]));
+    let index = root.join("copied.json");
+    let was: Value = std::fs::read_to_string(&index).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+    // (one project's copy at a time)
+    if was["project"] != json!(project) { let _ = std::fs::remove_dir_all(root); }
+    let was = if was["project"] == json!(project) { was["files"].clone() } else { Value::Null };
+    let of = |e: std::io::Error| format!("copying the project to test its edits: {e}");
+    let mut files = serde_json::Map::new();
+    let mut dirs = vec![PathBuf::new()];
+    while let Some(at) = dirs.pop() {
+        std::fs::create_dir_all(copy.join(&at)).map_err(of)?;
+        for e in std::fs::read_dir(dir.join(&at)).map_err(of)?.flatten() {
+            // (hidden files are not the project's, and what it builds is built again)
+            if e.file_name().to_string_lossy().starts_with('.') || (at.as_os_str().is_empty() && e.file_name() == "build") { continue; }
+            let rel = at.join(e.file_name());
+            // (a link is copied as what it leads to: never out of the project, nor round to a folder it is in)
+            if e.file_type().is_ok_and(|t| t.is_symlink()) {
+                let to = crate::places::at(dir, &rel);
+                if std::fs::canonicalize(&to).ok().is_none_or(|to| std::fs::canonicalize(dir.join(&at)).is_ok_and(|a| a.starts_with(to))) { continue; }
+            }
+            let (from, to) = (dir.join(&rel), copy.join(&rel));
+            if from.is_dir() { dirs.push(rel); continue; }
+            let key = rel.to_string_lossy().replace('\\', "/");
+            let from_mark = mark(&from);
+            if was[&key] != json!([from_mark, mark(&to)]) || from_mark.is_none() { std::fs::copy(&from, &to).map_err(of)?; }
+            files.insert(key, json!([from_mark, mark(&to)]));
+        }
+    }
+    // (one deleted from the project, or that an earlier edit made, is not in it)
+    for f in walk(&copy) {
+        let Ok(rel) = f.strip_prefix(&copy) else { continue };
+        let key = rel.to_string_lossy().replace('\\', "/");
+        if !files.contains_key(&key) && !key.starts_with("build/") { let _ = std::fs::remove_file(&f); }
+    }
+    std::fs::write(&index, json!({ "project": project, "files": files }).to_string()).map_err(of)?;
+    let copied = copy.join(file);
+    crate::trail_view::save(&copied, &json!({ "batch": edits, "force": true }))?;
+    Ok(copied)
+}
+
+/// a stretch played by hand and kept: how the two stood when it began (as the game wrote it down, for that same game to
+/// read), and the controls held from there on. it outlives the match, so a new one plays it too.
+#[derive(Clone)]
+struct Clip { project: PathBuf, fighter: String, start: String, controls: Vec<[u32; 3]> }
+impl Clip { fn frames(&self) -> usize { self.controls.iter().map(|c| c[0] as usize).sum() } }
+static LIVE_CLIP: std::sync::Mutex<Option<Clip>> = std::sync::Mutex::new(None);
+fn clip_kept() -> Option<Clip> { LIVE_CLIP.lock().ok().and_then(|c| c.clone()) }
+
+/// the clip is let go of.
+pub fn live_clip_clear() { if let Ok(mut c) = LIVE_CLIP.lock() { *c = None; } live_wake(); }
+
+/// a package made from the project as it now is, for the match in play: what it is made of, for a game that says what it holds
+struct Fresh { holding: Option<Holding> }
+static LIVE_NEW: std::sync::Mutex<Option<Fresh>> = std::sync::Mutex::new(None);
+/// what Live is playing: the project, and what of it
+static LIVE_ON: std::sync::Mutex<Option<(PathBuf, LiveTarget)>> = std::sync::Mutex::new(None);
+type Said = std::sync::Arc<std::sync::Mutex<Box<dyn Fn(&str, &str) + Send>>>;
+static LIVE_SAID: std::sync::Mutex<Option<Said>> = std::sync::Mutex::new(None);
+/// how many frames the animation the loop plays lasts, once an edit changed it (0: as it was when Live started)
+static LIVE_TOTAL: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// the project changed while Live plays it: `{ batch, total }`, the edits not saved yet as a save would send them.
+/// the package is made again beside the match, the newest asked for only, and the loop puts it in (`LiveGame::take`).
+pub fn live_draft(req: Value) {
+    use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+    static ASKED: std::sync::Mutex<Option<Value>> = std::sync::Mutex::new(None);
+    static BUSY: AtomicBool = AtomicBool::new(false);
+    if !LIVE.load(SeqCst) { return; }
+    if let Ok(mut a) = ASKED.lock() { *a = Some(req); }
+    if BUSY.swap(true, SeqCst) { return; }
+    std::thread::spawn(|| loop {
+        let next = ASKED.lock().ok().and_then(|mut a| { let n = a.take(); if n.is_none() { BUSY.store(false, SeqCst); } n });
+        let Some(req) = next else { return };
+        let run = LIVE_RUN.load(SeqCst);
+        let Some((home, target)) = LIVE_ON.lock().ok().and_then(|on| on.clone()) else { continue };
+        let made = (|| -> Result<Fresh, String> {
+            let _one = GAME.lock().unwrap_or_else(|e| e.into_inner());
+            let project = drafted(&home, &req["batch"])?;
+            let dir = project.parent().ok_or("the project has no folder")?.to_path_buf();
+            crate::native_project::opened(&project);
+            let g = live_game(crate::native_project::native_of(&dir));
+            let spec = g.prepare(&project, &dir, &target, &g.dir(), &mut |_| {})?;
+            Ok(Fresh { holding: spec.parts.map(|parts| Holding { project: home.clone(), key: spec.cache_key, parts }) })
+        })();
+        // (Live was started again meanwhile, on the project as it is by now)
+        if !LIVE.load(SeqCst) || LIVE_RUN.load(SeqCst) != run { continue; }
+        match made {
+            Ok(new) => {
+                if let Some(total) = req["total"].as_u64() { LIVE_TOTAL.store(total as usize, SeqCst); }
+                if let Ok(mut n) = LIVE_NEW.lock() { *n = Some(new); }
+                live_wake();
+            }
+            Err(why) => if let Some(said) = LIVE_SAID.lock().ok().and_then(|s| s.clone()) { if let Ok(said) = said.lock() { said("draft", &json!({ "error": why }).to_string()); } },
+        }
+    });
 }
 
 /// the kept game is set up by one Live start at a time (one asked for while another runs waits for it)
@@ -374,6 +492,8 @@ struct LiveMatchSpec {
     stage: String,
     assist: String,
     cache_key: String,
+    /// what the project's package was made of, for a game that says what it holds (`Holding`)
+    parts: Option<crate::pack::Parts>,
 }
 
 /// what Live plays for the open project: a fighter's move, or the project's stage, assist or music
@@ -512,13 +632,14 @@ pub fn tap_of(source: &str) -> Option<PathBuf> {
     match source { "editor" => Some(tap_file()), "ssf2" => Some(ssf2_tap_file()), _ => None }
 }
 
-/// what the page asks of the Live loop. the recording: 0 none, 1 asked for, 2 running, 3 asked to stop.
+/// what the page asks of the Live loop. the clip being recorded: 0 none, 1 asked for, 2 running, 3 asked to stop.
 static LIVE_HUD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 static LIVE_REC: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 /// the fighter is played by hand (the loop stands aside), and the controls held for it
 static LIVE_PLAY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static LIVE_MASK: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-/// a recording rolls back a few frames at a time, as an online match does, not a whole turn at once
+/// online's rollback is to be tested, once; and a few frames at a time, as an online match rolls back, not all at once
+static LIVE_TEST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static LIVE_ONLINE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// the game draws its collision boxes; the damage the second fighter starts a turn with; what it does
 static LIVE_BOXES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -577,10 +698,15 @@ pub fn live_key(code: u32, location: u32, down: bool) {
     live_wake();
 }
 
-/// a recording is asked for or ended. while one runs, every turn of the loop is saved as its move
-/// begins and, as it ends (or at once when the recording is ended), the match is put back there
-/// and played forward again in one step, the way an online match rolls back, and what came out is
-/// compared with the first playing.
+/// online's rollback is tested on what plays next: the clip, else the open move, else two seconds of whatever the hands
+/// do. it is saved as it begins and put back there and played forward again in one step (or every few frames), the way an
+/// online match rolls back, and what came out is compared with the first playing.
+/// the new match a change waits for is begun
+static LIVE_AGAIN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub fn live_again() { LIVE_AGAIN.store(true, std::sync::atomic::Ordering::SeqCst); live_wake(); }
+pub fn live_test() { LIVE_TEST.store(true, std::sync::atomic::Ordering::SeqCst); live_wake(); }
+
+/// a clip is asked for or ended: from here on what is played by hand is kept, and once ended the loop plays that.
 pub fn live_record(on: bool) {
     use std::sync::atomic::Ordering;
     let steps: &[(u8, u8)] = if on { &[(0, 1)] } else { &[(1, 0), (2, 3)] };
@@ -631,13 +757,14 @@ trait LiveGame: Send {
     fn stale(&self, _dir: &Path) -> bool { false }
     /// noted as a session is started, so `stale` can tell
     fn started(&self, _dir: &Path) {}
-    /// a package it reads again keeps the pictures it first loaded: a kept session holding another
-    /// package than the project's is started afresh (see `holding`)
-    fn keeps_pictures(&self) -> bool { false }
     /// a stale kept session can be brought up to date in place, each match, by `refresh`
     fn refreshable(&self, _dir: &Path) -> bool { false }
     /// what changed since the session started, put into the match just begun: true when anything was
     fn refresh(&self, _link: &mut Link, _dir: &Path) -> Result<bool, String> { Ok(false) }
+    /// a package made while a match is in play put into it, as far as it can be: what the rest still needs
+    fn take(&self, link: &mut Link, dir: &Path, new: &Fresh) -> Result<(Need, bool), String>;
+    /// a new match begun on what the last `take` left waiting for one
+    fn renew(&self, _link: &mut Link, _dir: &Path, _new: &Fresh) -> Result<(), String> { Ok(()) }
     /// the words that start its session, and what it says once a match is up
     fn session(&self) -> Vec<&'static str>;
     fn launched(&self) -> &'static str;
@@ -653,13 +780,15 @@ trait LiveGame: Send {
     fn prepare(&self, project: &Path, project_dir: &Path, target: &LiveTarget, dir: &Path, note: &mut dyn FnMut(&str)) -> Result<LiveMatchSpec, String>;
     /// the folder its session is started in, when that matters
     fn root(&self, _project_dir: &Path) -> Option<PathBuf> { None }
-    /// the game holds an older reading of the project; it is made to read it again; it has read it
-    fn behind(&self, _dir: &Path, _project: &Path, _project_dir: &Path) -> bool { false }
-    fn forget(&self, _link: &mut Link, _project_dir: &Path) -> Result<(), String> { Ok(()) }
-    fn read(&self, _dir: &Path, _project: &Path, _project_dir: &Path, _fresh: bool, _again: bool) {}
+    /// the package of this id is read again by the next match
+    fn forget(&self, _link: &mut Link, _id: &str) -> Result<(), String> { Ok(()) }
     /// the match is let settle, and taught what the loop will ask of it
     fn settle(&self, link: &mut Link) -> Result<(), String>;
     fn learn(&self, _link: &mut Link) -> Result<(), String> { Ok(()) }
+    /// Live's own grid put in place of the art of a stage of the game's (a game that has no stage of ours to play on)
+    fn scene(&self, _link: &mut Link) -> Result<(), String> { Ok(()) }
+    /// told how big to draw, where the game can be
+    fn sized(&self) {}
     /// script run in the game, for its answer
     fn ask(&self, link: &mut Link, code: &str) -> Result<String, String>;
     /// where the fighter stands, and the two put back there with the second at this damage
@@ -679,11 +808,24 @@ trait LiveGame: Send {
     fn show(&self, _link: &mut Link, _told: &mut Told) -> Result<(), String> { Ok(()) }
     /// how loud the whole game is, in hundredths
     fn volume(&self, link: &mut Link, volume: u8) -> Result<(), String>;
-    /// a match can be saved and put back (so a recording can roll back): the state saved (and
-    /// the last one rolled back over first), and the last rollback of a recording
+    /// a match can be saved and put back, so online's rollback can be tested: the state saved (and the last
+    /// one rolled back over first), and the last rollback of a test. `stands` says how
+    /// the two stand before a test, and `stand` puts them back so after it
     fn rolls(&self) -> bool { false }
     fn step(&self, _link: &mut Link) -> Result<String, String> { Ok(String::new()) }
     fn end(&self, _link: &mut Link) -> Result<String, String> { Ok(String::new()) }
+    fn stands(&self, _link: &mut Link) -> Result<String, String> { Ok(String::new()) }
+    fn stand(&self, _link: &mut Link, _how: &str) -> Result<(), String> { Ok(()) }
+    /// a clip: the match is remembered as it stands and the controls kept from there on, for how it stood; the
+    /// controls kept, `[frames, fighter, second]` for each stretch of the same; and it is put back there and those
+    /// controls given again. `here`: the match in play is the one it was recorded in, or has played it before
+    fn mark(&self, link: &mut Link) -> Result<String, String>;
+    fn cut(&self, link: &mut Link) -> Result<Vec<[u32; 3]>, String>;
+    fn back(&self, link: &mut Link, clip: &Clip, here: bool) -> Result<(), String>;
+    /// the controls are the player's again
+    fn free(&self, link: &mut Link) -> Result<(), String>;
+    /// frames a second
+    fn rate(&self) -> f64;
     /// how many of its own frames an animation of this many of the project's lasts, and how many it runs between looks at the page
     fn frames(&self, total: usize) -> usize { total }
     fn stride(&self) -> usize { 6 }
@@ -705,7 +847,6 @@ impl LiveGame for Fraymakers {
     fn env(&self, _dir: &Path) -> Vec<(&'static str, std::ffi::OsString)> { let mut e = test_env(); e.push(hidden_env()); e }
     // (a game kept from before it was told where the tested packages are reads the published ones)
     fn stale(&self, dir: &Path) -> bool { !dir.join("tested").exists() }
-    fn keeps_pictures(&self) -> bool { true }
     fn started(&self, dir: &Path) { let _ = std::fs::write(dir.join("tested"), ""); }
     fn launched(&self) -> &'static str { LAUNCHED }
     fn starting(&self) -> &'static str { "starting the game (about 20 seconds, the first time only)" }
@@ -715,7 +856,7 @@ impl LiveGame for Fraymakers {
             return Err("Fraymakers install not found (set it in Settings)".into());
         }
         note("packing the project");
-        pack_for_test(project)?;
+        let parts = Some(pack_for_test(project)?);
         // the stage of its own a match is played on, and what plays on it: a music project's music, else nothing
         let live_stage = || -> Result<String, String> {
             let made = match target {
@@ -731,18 +872,45 @@ impl LiveGame for Fraymakers {
             _ => (live_stage()?, String::new()),
         };
         let fighter = target.fighter();
-        Ok(LiveMatchSpec { roster: format!("{fighter},{fighter}"), stage, assist, cache_key: target.cache_key() })
+        Ok(LiveMatchSpec { roster: format!("{fighter},{fighter}"), stage, assist, cache_key: target.cache_key(), parts })
     }
-    fn behind(&self, dir: &Path, project: &Path, project_dir: &Path) -> bool { game_is_behind(dir, project, project_dir) }
-    fn forget(&self, link: &mut Link, project_dir: &Path) -> Result<(), String> { forget(link, project_dir) }
-    fn read(&self, dir: &Path, project: &Path, project_dir: &Path, fresh: bool, again: bool) { game_has_read(dir, project, project_dir, fresh, again) }
+    fn forget(&self, link: &mut Link, id: &str) -> Result<(), String> { forget(link, id) }
+    fn take(&self, link: &mut Link, dir: &Path, new: &Fresh) -> Result<(Need, bool), String> {
+        let (Some(new), Some(was)) = (new.holding.as_ref(), holding(dir)) else { return Ok((Need::Game, false)) };
+        let need = was.need(new);
+        if need != Need::InPlace { return Ok((need, false)); }
+        let all = take_package(link, &new.parts.id, new.key.trim_start_matches("character:"), was.parts.entities != new.parts.entities || was.parts.pictures != new.parts.pictures, was.parts.pictures != new.parts.pictures)?;
+        // (one taken in part is like neither: undone or changed again, it is taken again)
+        let mut holds = new.clone();
+        if !all { holds.parts.scripts = 0; holds.parts.stats = 0; }
+        now_holds(dir, &holds);
+        Ok((if all { Need::Nothing } else { Need::Match }, !all))
+    }
+    fn renew(&self, link: &mut Link, dir: &Path, new: &Fresh) -> Result<(), String> {
+        let Some(new) = new.holding.as_ref() else { return Ok(()) };
+        let up = std::fs::read_to_string(dir.join("match")).map_err(|e| format!("the match in play: {e}"))?;
+        let mut up = up.lines();
+        let mut part = || up.next().unwrap_or_default();
+        done(link.say("tvAfresh()")?)?;
+        link.tell(format!("spawn {} {} {}", part(), part(), part()).trim_end(), self.launched(), 60)?;
+        self.settle(link)?;
+        // (what the game was taught went with the match that ended)
+        self.learn(link)?;
+        now_holds(dir, new);
+        Ok(())
+    }
     fn settle(&self, link: &mut Link) -> Result<(), String> {
         link.wait("<< ANIM:", 60)?;
         link.tell("speed 8", "<< U:", 15)?;
         link.ticks(150)?;
         link.tell("speed 1", "<< U:", 15).map(|_| ())
     }
-    fn learn(&self, link: &mut Link) -> Result<(), String> { for code in LIVE_SCRIPT { link.say(code)?; } Ok(()) }
+    fn learn(&self, link: &mut Link) -> Result<(), String> {
+        for code in LIVE_SCRIPT { link.say(code)?; }
+        for code in take_lines() { link.say(&code)?; }
+        link.say(&format!("tvHitF = __File.append({}, true); tvTaken = []; 1", json!(link.log.with_file_name("hits").to_string_lossy().replace('\\', "/"))))?;
+        link.say(LIVE_HITS).map(|_| ())
+    }
     fn ask(&self, link: &mut Link, code: &str) -> Result<String, String> { link.say(code) }
     fn place_now(&self, link: &mut Link) -> Result<(f64, f64), String> {
         let at = link.say("var a = match.getCharacters(); a[0].getX() + \"|\" + a[0].getY()")?;
@@ -796,6 +964,28 @@ impl LiveGame for Fraymakers {
     fn rolls(&self) -> bool { true }
     fn step(&self, link: &mut Link) -> Result<String, String> { link.say("tvStep()") }
     fn end(&self, link: &mut Link) -> Result<String, String> { link.say("tvEnd()") }
+    fn stands(&self, link: &mut Link) -> Result<String, String> { link.say("tvStand()") }
+    fn stand(&self, link: &mut Link, how: &str) -> Result<(), String> { done(link.say(&format!("tvPose({how})"))?)?; self.free(link) }
+    fn mark(&self, link: &mut Link) -> Result<String, String> { link.say("tvMark()") }
+    fn cut(&self, link: &mut Link) -> Result<Vec<[u32; 3]>, String> {
+        let n = link.say("tvCut()")?.parse::<usize>().map_err(|_| "the game kept no controls".to_string())?;
+        // (an answer has a length of its own to keep to: the stretches come a few at a time)
+        let mut all = Vec::new();
+        while all.len() < n {
+            let got: Vec<[u32; 3]> = serde_json::from_str(&link.say(&format!("tvPart({})", all.len()))?).map_err(|e| format!("the controls kept: {e}"))?;
+            if got.is_empty() { return Err("the game lost the controls it kept".into()); }
+            all.extend(got);
+        }
+        Ok(all)
+    }
+    fn back(&self, link: &mut Link, clip: &Clip, here: bool) -> Result<(), String> {
+        if here { return done(link.say("tvBack()")?); }
+        link.say("tvClip = []; 1")?;
+        for some in clip.controls.chunks(24) { link.say(&format!("tvLoad({})", json!(some)))?; }
+        done(link.say(&format!("tvPose({})", clip.start))?)
+    }
+    fn free(&self, link: &mut Link) -> Result<(), String> { link.say("tvPlay = false; 1").map(|_| ()) }
+    fn rate(&self) -> f64 { 60.0 }
     fn frames(&self, total: usize) -> usize { total + 45 }
 }
 
@@ -815,6 +1005,72 @@ fn swap_said(file: &Path) -> String {
     format!("{first}@{}", when.join(","))
 }
 
+/// what the package's code is made from, as the project has it: each script and entity by its path, the text of a script that
+/// holds a fighter's boxes (the project's notes on it say so) and a mark of any other
+fn written(project_dir: &Path) -> Value {
+    let mut out = serde_json::Map::new();
+    for path in walk(&project_dir.join("library")) {
+        if !path.extension().is_some_and(|e| e == "as" || e == "entity") { continue; }
+        let Ok(bytes) = std::fs::read(&path) else { continue };
+        let meta: Value = std::fs::read(format!("{}.meta", path.display())).ok().and_then(|t| serde_json::from_slice(&t).ok()).unwrap_or_default();
+        let boxes = meta["pluginMetadata"][crate::native_project::NOTES]["declared"].as_array().is_some_and(|d| d.last().is_some_and(|l| l == "hitboxes"));
+        let said = if boxes { json!({ "text": String::from_utf8_lossy(&bytes) }) } else { { let mut h = std::hash::DefaultHasher::new(); std::hash::Hash::hash(&bytes, &mut h); json!(std::hash::Hasher::finish(&h)) } };
+        out.insert(path.strip_prefix(project_dir).unwrap_or(&path).to_string_lossy().into_owned(), said);
+    }
+    Value::Object(out)
+}
+
+/// the numbers that differ between two of `written`, each (was, now); `None` when anything but a number of a box did
+fn written_changes(was: &Value, now: &Value) -> Option<Vec<(f64, f64)>> {
+    let (was, now) = (was.as_object()?, now.as_object()?);
+    if was.len() != now.len() { return None; }
+    let mut out = Vec::new();
+    for (path, now) in now {
+        let was = was.get(path)?;
+        if was == now { continue; }
+        let ((a, m), (b, n)) = (numbers_apart(was["text"].as_str()?), numbers_apart(now["text"].as_str()?));
+        if a != b { return None; }
+        out.extend(m.into_iter().zip(n).filter(|(x, y)| x != y));
+    }
+    Some(out)
+}
+
+/// a script's text with its comments and numbers taken out, and the numbers in order (one in a string or a name is text)
+fn numbers_apart(text: &str) -> (String, Vec<f64>) {
+    let (mut rest, mut numbers, mut quote) = (String::new(), Vec::new(), None);
+    let mut at = 0;
+    while let Some(c) = text[at..].chars().next() {
+        if quote.is_none() {
+            let end = if text[at..].starts_with("//") { Some("\n") } else if text[at..].starts_with("/*") { Some("*/") } else { None };
+            if let Some(end) = end {
+                at = text[at + 2..].find(end).map_or(text.len(), |n| at + 2 + n + end.len());
+                rest.push(' ');
+                continue;
+            }
+        }
+        let word = rest.chars().last().is_some_and(|p| p.is_alphanumeric() || p == '_' || p == '$');
+        if quote.is_none() && !word {
+            let sign = usize::from(c == '-');
+            let len = text[at + sign..].bytes().take_while(|b| b.is_ascii_digit() || *b == b'.').count();
+            if let Some(n) = (len > 0).then(|| text[at..at + sign + len].parse::<f64>().ok()).flatten() {
+                rest.push('#');
+                numbers.push(n);
+                at += sign + len;
+                continue;
+            }
+        }
+        match quote {
+            Some(_) if c == '\\' => { rest.push(c); at += 1; if let Some(next) = text[at..].chars().next() { rest.push(next); at += next.len_utf8(); } continue; }
+            Some(q) if q == c => quote = None,
+            None if c == '"' || c == '\'' => quote = Some(c),
+            _ => {}
+        }
+        rest.push(c);
+        at += c.len_utf8();
+    }
+    (rest, numbers)
+}
+
 impl Ssf2 {
     /// the box changes between the package the game started on and the one `prepare` made; `None`
     /// when something else changed, and no changes at all when the game plays no package of the project's
@@ -827,12 +1083,49 @@ impl Ssf2 {
         // (a change past the code, such as a clip set to play another way, takes a new game)
         if !ssf2_converter::clip_write::same_but_code(&old, &new).map_err(|e| e.to_string())? { return Ok(None) }
         let mut all = Vec::new();
-        for fighter in std::fs::read_to_string(dir.join("fighters")).unwrap_or_default().lines().filter(|l| !l.is_empty()) {
+        let fighters = std::fs::read_to_string(dir.join("fighters")).unwrap_or_default();
+        let fighters: Vec<&str> = fighters.lines().filter(|l| !l.is_empty()).collect();
+        if old == new { return Ok(Some(all)) }
+        for fighter in fighters {
             match ssf2_converter::declared_write::box_changes(&old, &new, fighter).map_err(|e| e.to_string())? { Some(c) => all.extend(c), None => return Ok(None) }
         }
+        // (a script changed is none of them: the game runs the one it read as it started)
+        let read = |name: &str| std::fs::read(dir.join(name)).ok().and_then(|t| serde_json::from_slice::<Value>(&t).ok()).unwrap_or_default();
+        let Some(numbers) = written_changes(&read("started.said"), &read("said")) else { return Ok(None) };
+        if !numbers.iter().all(|(was, now)| all.iter().any(|c| c.was == *was && c.now == *now)) { return Ok(None) }
         Ok(Some(all))
     }
+
+    /// these box values set on the match's fighters, each where it still holds the number it should; one set before
+    /// and not among them goes back to the number the game started with
+    fn set_boxes(&self, link: &mut Link, mut changes: Vec<ssf2_converter::declared_write::BoxChange>) -> Result<bool, String> {
+        let mut set = SSF2_SET.lock().unwrap_or_else(|e| e.into_inner());
+        let same = |a: &ssf2_converter::declared_write::BoxChange, b: &ssf2_converter::declared_write::BoxChange| a.attacks == b.attacks && a.box_key == b.box_key && a.field == b.field;
+        for old in set.iter() { if !changes.iter().any(|c| same(c, old)) { changes.push(ssf2_converter::declared_write::BoxChange { now: old.was, ..old.clone() }); } }
+        for c in &changes {
+            let acc = match c.field.as_str() { "kbConstant" => "KBConstant".to_string(), "weightKB" => "WeightKB".to_string(), f => f[..1].to_uppercase() + &f[1..] };
+            let holds = set.iter().find(|old| same(c, old)).map_or(c.was, |old| old.now);
+            if holds == c.now { continue; }
+            let mut took = false;
+            for who in ["p0", "p1"] {
+                for attack in &c.attacks {
+                    let at = format!("{who}.AttackDataObj.getAttack(\"{attack}\").AttackBoxes[\"{}\"].{acc}", c.box_key);
+                    if self.ask(link, &at).ok().and_then(|t| t.parse::<f64>().ok()) != Some(holds) { continue }
+                    self.ask(link, &format!("{at} = {}", c.now))?;
+                    if self.ask(link, &at).ok().and_then(|t| t.parse::<f64>().ok()) != Some(c.now) { return Err(format!("{} {} {} did not take {}", c.attacks.join("/"), c.box_key, c.field, c.now)) }
+                    took = true;
+                }
+            }
+            if !took { return Err(format!("no fighter in the match has {} {} {} at {holds}", c.attacks.join("/"), c.box_key, c.field)) }
+        }
+        let any = !changes.is_empty();
+        *set = changes;
+        Ok(any)
+    }
 }
+
+/// the box values set on the match in play since it began, each with the number the game started with
+static SSF2_SET: std::sync::Mutex<Vec<ssf2_converter::declared_write::BoxChange>> = std::sync::Mutex::new(Vec::new());
 
 impl LiveGame for Ssf2 {
     fn fighter(&self) -> String { crate::config::Config::load().ssf2_char() }
@@ -857,19 +1150,20 @@ impl LiveGame for Ssf2 {
         let (said, own_stage) = crate::ssf2::live_swap(&built.path, built.costumes.as_deref(), &fighters, crate::ssf2::LIVE_STAGE, dir).map_err(|e| format!("{e:#}"))?;
         std::fs::write(dir.join("swap"), said).map_err(|e| e.to_string())?;
         std::fs::write(dir.join("fighters"), fighters.join("\n")).map_err(|e| e.to_string())?;
+        std::fs::write(dir.join("said"), written(project_dir).to_string()).map_err(|e| e.to_string())?;
         // (a stage project is played on itself: the game's stage its package goes in for, or the
         // stage it is when the game lists it afresh)
         let stage = match target {
             LiveTarget::Stage { .. } => own_stage.or_else(|| crate::ssf2::stage_known_as(&built.path)).ok_or("the game has no stage of this package's name to play it on")?,
             _ => crate::ssf2::LIVE_STAGE.to_string(),
         };
-        Ok(LiveMatchSpec { roster: format!("{fighter},{fighter}"), stage, assist: String::new(), cache_key: target.cache_key() })
+        Ok(LiveMatchSpec { roster: format!("{fighter},{fighter}"), stage, assist: String::new(), cache_key: target.cache_key(), parts: None })
     }
     // (its stages are its packages: a stage project plays on its own, and music in place of the
     // tracks the match's stage plays. it has no assists, so those are played by hand)
     fn plays_content(&self, target: &LiveTarget) -> bool { matches!(target, LiveTarget::Stage { .. } | LiveTarget::Music { .. }) }
     fn env(&self, dir: &Path) -> Vec<(&'static str, std::ffi::OsString)> {
-        std::fs::read_to_string(dir.join("swap")).ok().map(|s| vec![("PEPTIDE_SSF2_DATA", s.into())]).unwrap_or_default()
+        std::iter::once(("PEPTIDE_SSF2_AT_ONCE", "1".into())).chain(std::fs::read_to_string(dir.join("swap")).ok().map(|s| ("PEPTIDE_SSF2_DATA", s.into()))).collect()
     }
     // (the game reads its packages as it starts: a changed one needs a new game)
     fn stale(&self, dir: &Path) -> bool { swap_said(&dir.join("swap")) != std::fs::read_to_string(dir.join("swapped")).unwrap_or_default() }
@@ -877,28 +1171,20 @@ impl LiveGame for Ssf2 {
         let _ = std::fs::write(dir.join("swapped"), swap_said(&dir.join("swap")));
         // (and the package it started on, to tell later what has changed since)
         match swap_package(dir) { Some(p) => { let _ = std::fs::copy(p, dir.join("started.ssf")); } None => { let _ = std::fs::remove_file(dir.join("started.ssf")); } }
+        let _ = std::fs::copy(dir.join("said"), dir.join("started.said"));
     }
     // what changed since the game started is only attack box values: each is set on the match's
     // fighters, where it still holds the number the game started with, and read back. a match is
     // built from the package the game started on, so this is done for every match.
     fn refreshable(&self, dir: &Path) -> bool { self.changes(dir).is_ok_and(|c| c.is_some()) }
     fn refresh(&self, link: &mut Link, dir: &Path) -> Result<bool, String> {
+        if let Ok(mut set) = SSF2_SET.lock() { set.clear(); }
         let Some(changes) = self.changes(dir)? else { return Err("the package changed in a way the running game cannot take".into()) };
-        for c in &changes {
-            let acc = match c.field.as_str() { "kbConstant" => "KBConstant".to_string(), "weightKB" => "WeightKB".to_string(), f => f[..1].to_uppercase() + &f[1..] };
-            let mut took = false;
-            for who in ["p0", "p1"] {
-                for attack in &c.attacks {
-                    let at = format!("{who}.AttackDataObj.getAttack(\"{attack}\").AttackBoxes[\"{}\"].{acc}", c.box_key);
-                    if self.ask(link, &at).ok().and_then(|t| t.parse::<f64>().ok()) != Some(c.was) { continue }
-                    self.ask(link, &format!("{at} = {}", c.now))?;
-                    if self.ask(link, &at).ok().and_then(|t| t.parse::<f64>().ok()) != Some(c.now) { return Err(format!("{} {} {} did not take {}", c.attacks.join("/"), c.box_key, c.field, c.now)) }
-                    took = true;
-                }
-            }
-            if !took { return Err(format!("no fighter in the match has {} {} {} at {}", c.attacks.join("/"), c.box_key, c.field, c.was)) }
-        }
-        Ok(!changes.is_empty())
+        self.set_boxes(link, changes)
+    }
+    fn take(&self, link: &mut Link, dir: &Path, _new: &Fresh) -> Result<(Need, bool), String> {
+        let Some(changes) = self.changes(dir)? else { return Ok((Need::Game, false)) };
+        self.set_boxes(link, changes).map(|_| (Need::Nothing, false))
     }
     // (a move is named there by what the conversion recorded for it, read from the folder the projects are in)
     fn root(&self, project_dir: &Path) -> Option<PathBuf> {
@@ -907,6 +1193,12 @@ impl LiveGame for Ssf2 {
     fn settle(&self, link: &mut Link) -> Result<(), String> { link.ticks(45) }
     fn ask(&self, link: &mut Link, code: &str) -> Result<String, String> { link.tell(&format!("e {code}"), "<< ", 20).map(|t| t.trim().to_string()) }
     fn learn(&self, link: &mut Link) -> Result<(), String> { for code in LIVE_SCRIPT_SSF2 { self.ask(link, code)?; } Ok(()) }
+    fn scene(&self, link: &mut Link) -> Result<(), String> { self.ask(link, &crate::trail_stage::grid_ssf2()).map(|_| ()) }
+    // (the size it is wanted at, while nothing of it shows yet)
+    fn sized(&self) {
+        #[cfg(target_os = "macos")]
+        crate::game_view::fit_told(&ssf2_tap_file());
+    }
     fn place_now(&self, link: &mut Link) -> Result<(f64, f64), String> {
         let mut read = |code: &str| -> Result<f64, String> { let t = self.ask(link, code)?; t.parse::<f64>().map_err(|_| format!("the game answered {t}")) };
         Ok((read("p0.X")?, read("p0.Y")?))
@@ -934,7 +1226,7 @@ impl LiveGame for Ssf2 {
     fn refused(&self, name: &str) -> String { format!("SSF2 won't start {name} on its own: play it by hand") }
     // (a project converted from SSF2 records, beside it, the name each of its animations had there)
     fn spell(&self, project_dir: &Path, name: &str) -> String {
-        crate::ssf2_target::ssf2_label_in(&[project_dir.join("conversion_stats.json")], name).unwrap_or_else(|| name.to_string())
+        crate::ssf2_target::ssf2_label_in(&[crate::places::at(project_dir, "conversion_stats.json")], name).unwrap_or_else(|| name.to_string())
     }
     // (its grab is the control the session calls action)
     fn hold(&self, link: &mut Link, mask: u32) -> Result<(), String> {
@@ -966,12 +1258,35 @@ impl LiveGame for Ssf2 {
     // (it runs half as many frames a second: the same stretch of time, then a pause)
     fn frames(&self, total: usize) -> usize { total / 2 + 22 }
     fn stride(&self) -> usize { 3 }
+    // (it cannot save a match: a clip starts from where and how the two stood, on their feet or in the air)
+    fn mark(&self, link: &mut Link) -> Result<String, String> { self.ask(link, "tvMark()") }
+    fn cut(&self, link: &mut Link) -> Result<Vec<[u32; 3]>, String> {
+        let log = self.ask(link, "tvOn = false; tvLog.join(\",\")")?;
+        let mut all: Vec<[u32; 3]> = Vec::new();
+        for held in log.split(',').filter_map(|t| t.trim().parse::<u32>().ok()) {
+            match all.last_mut() { Some(last) if last[1] == held => last[0] += 1, _ => all.push([1, held, 0]) }
+        }
+        Ok(all)
+    }
+    fn back(&self, link: &mut Link, clip: &Clip, _here: bool) -> Result<(), String> {
+        let pose = format!("tvPose({})", clip.start);
+        self.ask(link, &pose)?;
+        // (one put down out of a launch lands first, then stands where it stood)
+        link.ticks(8)?;
+        self.ask(link, "tvSeq = []; 1")?;
+        for some in clip.controls.chunks(24) { self.ask(link, &format!("tvLoad({})", json!(some)))?; }
+        self.ask(link, &pose)?;
+        self.ask(link, "tvGo()").map(|_| ())
+    }
+    fn free(&self, link: &mut Link) -> Result<(), String> { self.ask(link, "if (p0 != null) { p0.ControlSettings.peptideSeq = null; p0.ControlSettings.peptideActive = false; } 1").map(|_| ()) }
+    fn rate(&self) -> f64 { 30.0 }
 }
 
 /// one of the two games up on the project, with a match configured for `target`: a game kept
 /// from before is used where it can be (given what changed in place, or told to read the project
 /// again), else one is started. `again`: a new match even when the one up is of this project as it is.
-fn game_up(g: &dyn LiveGame, project: &Path, project_dir: &Path, target: &LiveTarget, again: bool, note: &mut dyn FnMut(&str)) -> Result<Link, String> {
+/// `home`: the project itself, where `project` may be the copy with its unsaved edits in it (`drafted`).
+fn game_up(g: &dyn LiveGame, home: &Path, project: &Path, project_dir: &Path, target: &LiveTarget, again: bool, note: &mut dyn FnMut(&str)) -> Result<Link, String> {
     let dir = g.dir();
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let mut spec = g.prepare(project, project_dir, target, &dir, note)?;
@@ -986,24 +1301,35 @@ fn game_up(g: &dyn LiveGame, project: &Path, project_dir: &Path, target: &LiveTa
     if g.stale(&dir) {
         if let Some(p) = crate::session::live_pairing(&dir) { if p.engine_pid.is_none() || !g.refreshable(&dir) { crate::session::end_pairing(&p); } }
     }
-    if g.keeps_pictures() && !holds(&dir, project, project_dir, &spec.cache_key) { if let Some(p) = crate::session::live_pairing(&dir) { crate::session::end_pairing(&p); } }
+    let new = spec.parts.take().map(|parts| Holding { project: home.to_path_buf(), key: spec.cache_key.clone(), parts });
+    // (a match already up that was given part of a change is behind too)
+    let need = new.as_ref().map_or(Need::Nothing, |new| holding(&dir).map_or(Need::Game, |was| was.need(new)));
+    if need == Need::Game { if let Some(p) = crate::session::live_pairing(&dir) { crate::session::end_pairing(&p); } }
     // the injections go in as a game starts: one started with others than are on now is started again
     let injections = std::env::var("PEPTIDE_INJECTIONS").unwrap_or_default();
     if std::fs::read_to_string(dir.join("injections")).ok().as_deref() != Some(injections.as_str()) {
         if let Some(p) = crate::session::live_pairing(&dir) { crate::session::end_pairing(&p); }
     }
     let kept = crate::session::live_pairing(&dir).filter(|p| p.engine_pid.is_some());
-    let fresh = kept.is_none();
     // one that read the project before it was last saved is made to read it again
-    let behind = kept.is_some() && g.behind(&dir, project, project_dir);
+    let behind = kept.is_some() && need != Need::Nothing;
     // (what the match up holds: a new one is spawned when it is of something else)
-    let match_key = format!("{}\n{}\n{}\n{}\n{}\n{}", spec.roster, spec.stage, spec.assist, spec.cache_key, project.display(), swap_said(&dir.join("swap")));
+    let match_key = format!("{}\n{}\n{}\n{}\n{}\n{}", spec.roster, spec.stage, spec.assist, spec.cache_key, home.display(), swap_said(&dir.join("swap")));
     let same = !again && !behind && std::fs::read_to_string(dir.join("match")).is_ok_and(|was| was == match_key);
     let mut link = match kept {
         Some(_) if same => Link::new(&dir, false),
         Some(_) => {
             let mut link = Link::new(&dir, false);
-            if behind { g.forget(&mut link, project_dir)?; }
+            if let (true, Some(new)) = (behind, &new) {
+                // (a new match reads the scripts and the numbers; it draws from the pictures and boxes the game keeps, so those
+                // are made new before it begins, and all of it is drawn from them, the portraits too)
+                if new.key.starts_with("character:") {
+                    for code in take_lines() { link.say(&code)?; }
+                    take_read(&mut link, &new.parts.id)?;
+                    take_entities(&mut link, &new.parts.id, true)?;
+                }
+                g.forget(&mut link, &new.parts.id)?;
+            }
             link.tell(format!("spawn {} {} {}", spec.roster, spec.stage, spec.assist).trim_end(), g.launched(), 60)?;
             link
         }
@@ -1045,8 +1371,7 @@ fn game_up(g: &dyn LiveGame, project: &Path, project_dir: &Path, target: &LiveTa
         // (the next start begins the game on the new package)
         Err(e) => { if let Some(p) = crate::session::live_pairing(&dir) { crate::session::end_pairing(&p); } return Err(format!("{e}: trying again starts the game on the new package")) }
     }
-    g.read(&dir, project, project_dir, fresh, behind);
-    if g.keeps_pictures() { now_holds(&dir, project, project_dir, &spec.cache_key); }
+    if let Some(new) = new { now_holds(&dir, &new); }
     let _ = std::fs::write(dir.join("match"), match_key);
     Ok(link)
 }
@@ -1063,23 +1388,26 @@ fn live_failed(dir: &Path, why: &str) {
 
 /// Start Editor Live for `project` (character move, stage, assist, or music track).
 /// Runs until `live_stop` or another `live_start` supersedes it.
-pub fn live_start(project: &Path, move_name: &str, selected_file: &str, note: &mut dyn FnMut(&str), said: Box<dyn Fn(&str, &str) + Send>) -> Result<Option<String>, String> {
+/// `edits`: what of it is not saved yet, as a save would send it: Live plays the project with them in it.
+pub fn live_start(project: &Path, edits: &Value, move_name: &str, selected_file: &str, note: &mut dyn FnMut(&str), said: Box<dyn Fn(&str, &str) + Send>) -> Result<Option<String>, String> {
     use std::sync::atomic::Ordering;
     let want = LIVE_WANT.fetch_add(1, Ordering::SeqCst) + 1;
-    match live_begin(want, project, move_name, selected_file, note, said) {
+    match live_begin(want, project, edits, move_name, selected_file, note, said) {
         // (a start given up since has nobody to tell: its failure would be taken for that of the one asked for after it)
         Err(why) if LIVE_WANT.load(Ordering::SeqCst) != want => { eprintln!("live: a start given up on ended: {why}"); Ok(None) }
         done => done,
     }
 }
-fn live_begin(want: u64, project: &Path, move_name: &str, selected_file: &str, note: &mut dyn FnMut(&str), said: Box<dyn Fn(&str, &str) + Send>) -> Result<Option<String>, String> {
+fn live_begin(want: u64, project: &Path, edits: &Value, move_name: &str, selected_file: &str, note: &mut dyn FnMut(&str), said: Box<dyn Fn(&str, &str) + Send>) -> Result<Option<String>, String> {
     use std::sync::atomic::Ordering;
     let cancelled = || LIVE_WANT.load(Ordering::SeqCst) != want;
     let mut emit = |m: &str| {
         if !cancelled() { note(m); }
     };
     if cancelled() { return Ok(None); }
-    let project = std::fs::canonicalize(project).map_err(|e| format!("{}: {e}", project.display()))?;
+    let home = crate::places::project(project).map_err(|e| e.to_string())?;
+    crate::native_project::opened(&home);
+    let project = { let _one = GAME.lock().unwrap_or_else(|e| e.into_inner()); drafted(&home, edits)? };
     let project_dir = project.parent().ok_or("the project has no folder")?.to_path_buf();
     crate::native_project::opened(&project);
     let g = live_game(crate::native_project::native_of(&project_dir));
@@ -1114,13 +1442,24 @@ fn live_begin(want: u64, project: &Path, move_name: &str, selected_file: &str, n
     if cancelled() { return Ok(None); }
     LIVE.store(false, Ordering::SeqCst);
     LIVE_REC.store(0, Ordering::SeqCst);
+    LIVE_TEST.store(false, Ordering::SeqCst);
+    LIVE_AGAIN.store(false, Ordering::SeqCst);
+    LIVE_TOTAL.store(0, Ordering::SeqCst);
+    // (what is asked of the project from here on is read by this start, or is a change to put into its match)
+    if let Ok(mut n) = LIVE_NEW.lock() { *n = None; }
+    // a clip of another project, or another fighter, is not this one's to play
+    if let Ok(mut c) = LIVE_CLIP.lock() { if c.as_ref().is_some_and(|c| c.project != home || c.fighter != target.fighter()) { *c = None; said("clip", "{}"); } }
+    if let Ok(mut on) = LIVE_ON.lock() { *on = Some((home.clone(), target.clone())); }
     let run = LIVE_RUN.fetch_add(1, Ordering::SeqCst) + 1;
     // (before the wait for the start ahead of this one: that one may be waiting on the game itself)
     let using = InUse::new(&dir, cancelled);
     let one = GAME.lock().unwrap_or_else(|e| e.into_inner());
     if cancelled() { return Ok(None); }
-    let mut link = game_up(g.as_ref(), &project, &project_dir, &target, true, &mut emit).inspect_err(|why| live_failed(&dir, why))?;
+    let mut link = game_up(g.as_ref(), &home, &project, &project_dir, &target, true, &mut emit).inspect_err(|why| live_failed(&dir, why))?;
     if cancelled() { return Ok(None); }
+    // (a stage being worked on is played as it is)
+    g.sized();
+    if !matches!(target, LiveTarget::Stage { .. }) { g.scene(&mut link)?; }
     // where the two stand at the start of every turn: the second a little in front of the first
     let at = g.place_now(&mut link)?;
     g.learn(&mut link)?;
@@ -1131,25 +1470,33 @@ fn live_begin(want: u64, project: &Path, move_name: &str, selected_file: &str, n
     LIVE.store(true, Ordering::SeqCst);
     let (tx, rx) = std::sync::mpsc::channel::<()>();
     if let Ok(mut wake) = LIVE_WAKE.lock() { *wake = Some(tx); }
+    // hits are told the moment they land, apart from the loop: it may be waiting on its own frames, or on the player
+    let said: Said = std::sync::Arc::new(std::sync::Mutex::new(said));
+    if let Ok(mut s) = LIVE_SAID.lock() { *s = Some(said.clone()); }
+    let (hits, tell_hit) = (dir.join("hits"), said.clone());
+    std::thread::spawn(move || {
+        let mut seen = std::fs::metadata(&hits).map_or(0, |m| m.len());
+        while LIVE.load(Ordering::SeqCst) && LIVE_RUN.load(Ordering::SeqCst) == run {
+            let mut more = String::new();
+            if let Ok(mut f) = std::fs::File::open(&hits) { if f.seek(SeekFrom::Start(seen)).is_ok() { let _ = f.read_to_string(&mut more); } }
+            let whole = more.rfind('\n').map_or(0, |i| i + 1);
+            seen += whole as u64;
+            for hit in more[..whole].lines() { if let Ok(said) = tell_hit.lock() { said("hit", hit); } }
+            // (a file the game adds to, with nothing to wake its reader: looked at again within the frame)
+            std::thread::sleep(Duration::from_millis(12));
+        }
+    });
     std::thread::spawn(move || {
         let _using = using;
+        let said = |what: &str, m: &str| { if let Ok(said) = said.lock() { said(what, m); } };
         // (`want` too: Live can be left in the moment between the start's last look and this)
         let alive = || LIVE.load(Ordering::SeqCst) && LIVE_RUN.load(Ordering::SeqCst) == run && LIVE_WANT.load(Ordering::SeqCst) == want;
         let mut told = Told { hud: true, boxes: false, foe: 0, mask: 0, volume: None };
         // (a move is said to be refused only when two turns in a row are: the first turn of a match can fall in its countdown)
         let (mut refused, mut refusals) = (false, 0);
-        // a recording: what its rollbacks have come to so far
-        struct Rec { on: bool, rolls: u64, frames: u64, differs: Value }
-        let mut rec = Rec { on: false, rolls: 0, frames: 0, differs: json!([]) };
-        let take = |rec: &mut Rec, answer: &str| {
-            if answer.is_empty() { return; }
-            let r = rolled(answer);
-            rec.rolls += 1;
-            rec.frames += r["frames"].as_u64().unwrap_or(0);
-            if let Some(why) = r.get("error") { rec.differs = json!([{ "who": Value::Null, "was": "", "now": why }]); }
-            else if rec.differs.as_array().is_some_and(|d| d.is_empty()) && r["differs"].as_array().is_some_and(|d| !d.is_empty()) { rec.differs = r["differs"].clone(); }
-        };
-        let tell = |rec: &Rec, more: bool| json!({ "frames": rec.frames, "rolls": rec.rolls, "differs": rec.differs, "more": more }).to_string();
+        // a clip being recorded: how the two stood as it began. and whether this match can be put back to the clip's start
+        let (mut recording, mut here): (Option<String>, bool) = (None, false);
+        let tell_clip = |c: &Clip| said("clip", &json!({ "seconds": c.frames() as f64 / g.rate() }).to_string());
         // what the page asked to be run: now (`with_move` false), or with the move just begun; by hand, all of it
         let asked = |link: &mut Link, with_move: Option<bool>| -> Result<(), String> {
             loop {
@@ -1159,28 +1506,64 @@ fn live_begin(want: u64, project: &Path, move_name: &str, selected_file: &str, n
                 said("line", &json!({ "ask": line, "out": out }).to_string());
             }
         };
-        // a recording asked for begins (or, in a game that cannot put a match back, is answered at once)
-        let begin = |link: &mut Link, rec: &mut Rec| -> Result<bool, String> {
-            if LIVE_REC.load(Ordering::SeqCst) != 1 { return Ok(false); }
-            if !g.rolls() {
-                LIVE_REC.store(0, Ordering::SeqCst);
-                said("roll", &json!({ "error": "this game cannot put a match back, so there is nothing to roll back" }).to_string());
-                return Ok(false);
-            }
-            if LIVE_REC.compare_exchange(1, 2, Ordering::SeqCst, Ordering::SeqCst).is_err() { return Ok(false); }
-            g.step(link)?;
-            *rec = Rec { on: true, rolls: 0, frames: 0, differs: json!([]) };
+        // the project changed: what the match can take of it is put in, and the page told what it could not
+        let changed = || LIVE_NEW.lock().is_ok_and(|n| n.is_some()) || LIVE_AGAIN.load(Ordering::SeqCst);
+        // what of a change is in the game and waits for a new match, which begins only when it is asked for
+        let waiting = std::cell::RefCell::new(None::<Fresh>);
+        // (true when a new match began: nothing the loop knew of the last one holds)
+        let take = |link: &mut Link, told: &mut Told, here: &mut bool| -> Result<bool, String> {
+            let new = LIVE_NEW.lock().ok().and_then(|mut n| n.take());
+            let Some(new) = new else {
+                let Some(new) = LIVE_AGAIN.swap(false, Ordering::SeqCst).then(|| waiting.take()).flatten() else { return Ok(false) };
+                g.renew(link, &dir, &new)?;
+                *here = false;
+                *told = Told { hud: true, boxes: false, foe: 0, mask: 0, volume: told.volume };
+                g.show(link, told)?;
+                said("draft", &json!({ "need": false }).to_string());
+                return Ok(true);
+            };
+            let answer = match g.take(link, &dir, &new) {
+                Ok((need, waits)) => { waiting.replace(waits.then_some(new)); json!({ "need": need != Need::Nothing, "match": waits }) }
+                // (the match goes on with what it had, unless it is the game that is gone)
+                Err(why) => { link.still_there()?; json!({ "error": why }) }
+            };
+            said("draft", &answer.to_string());
+            Ok(false)
+        };
+        // a clip begins, or ends and is kept
+        let begin = |link: &mut Link, recording: &mut Option<String>, here: &mut bool| -> Result<(), String> {
+            if LIVE_REC.compare_exchange(1, 2, Ordering::SeqCst, Ordering::SeqCst).is_err() { return Ok(()); }
+            if let Ok(mut c) = LIVE_CLIP.lock() { *c = None; }
+            *recording = Some(g.mark(link)?);
+            *here = true;
             said("rec", "on");
-            Ok(true)
+            Ok(())
+        };
+        let finish = |link: &mut Link, recording: &mut Option<String>| -> Result<(), String> {
+            let Some(start) = recording.take() else { return Ok(()) };
+            LIVE_REC.store(0, Ordering::SeqCst);
+            let clip = Clip { project: home.clone(), fighter: target.fighter().to_string(), start, controls: g.cut(link)? };
+            tell_clip(&clip);
+            if let Ok(mut c) = LIVE_CLIP.lock() { *c = Some(clip); }
+            Ok(())
         };
         while alive() {
             let turn = (|| -> Result<bool, String> {
                 g.show(&mut link, &mut told)?;
-                if LIVE_PLAY.load(Ordering::SeqCst) {
+                take(&mut link, &mut told, &mut here)?;
+                let (play, clip) = (LIVE_PLAY.load(Ordering::SeqCst), clip_kept());
+                // a rollback test asked for: what plays next, saved as it begins, then rolled back over
+                let test = LIVE_TEST.swap(false, Ordering::SeqCst) && g.rolls();
+                if play && !test {
                     // played by hand: the game is told what is held as it changes, and nothing else moves the fighter
-                    let mut since = 0;
                     while alive() && LIVE_PLAY.load(Ordering::SeqCst) {
                         g.show(&mut link, &mut told)?;
+                        // (a clip being recorded is of one match: what changed waits for its end)
+                        if recording.is_none() && changed() {
+                            let how = g.stands(&mut link)?;
+                            if take(&mut link, &mut told, &mut here)? { g.stand(&mut link, &how)?; }
+                        }
+                        if LIVE_TEST.load(Ordering::SeqCst) && recording.is_none() { break; }
                         asked(&mut link, None)?;
                         let keys: Vec<(u32, u32, bool)> = LIVE_KEYS.lock().map(|mut q| q.drain(..).collect()).unwrap_or_default();
                         for (code, location, down) in keys { g.key(&mut link, code, location, down)?; }
@@ -1191,38 +1574,28 @@ fn live_begin(want: u64, project: &Path, move_name: &str, selected_file: &str, n
                             g.hold(&mut link, mask)?;
                             told.mask = mask;
                         }
-                        if begin(&mut link, &mut rec)? { since = 0; }
-                        if rec.on && LIVE_REC.load(Ordering::SeqCst) == 3 {
-                            let answer = g.end(&mut link)?;
-                            take(&mut rec, &answer);
-                            rec.on = false;
-                            LIVE_REC.store(0, Ordering::SeqCst);
-                            said("roll", &tell(&rec, false));
-                        } else if rec.on && LIVE_ONLINE.load(Ordering::SeqCst) {
-                            // a few frames, then back over them and on again, as an online match goes
-                            link.ticks(2)?;
-                            since += 2;
-                            if since >= 6 {
-                                since = 0;
-                                let answer = g.step(&mut link)?;
-                                take(&mut rec, &answer);
-                                if rec.rolls.is_multiple_of(10) { said("roll", &tell(&rec, true)); }
-                            }
-                        } else {
-                            // nothing to do until the page asks for something (or the loop is to end)
-                            let _ = rx.recv_timeout(std::time::Duration::from_millis(250));
-                            while rx.try_recv().is_ok() {}
-                            link.still_there()?;
-                        }
+                        begin(&mut link, &mut recording, &mut here)?;
+                        if LIVE_REC.load(Ordering::SeqCst) == 3 { finish(&mut link, &mut recording)?; }
+                        // nothing to do until the page asks for something (or the loop is to end)
+                        let _ = rx.recv_timeout(std::time::Duration::from_millis(250));
+                        while rx.try_recv().is_ok() {}
+                        link.still_there()?;
                     }
                     let keys: Vec<(u32, u32, bool)> = LIVE_KEYS.lock().map(|mut q| q.drain(..).collect()).unwrap_or_default();
                     for (code, location, _) in keys.into_iter().filter(|k| !k.2) { g.key(&mut link, code, location, false)?; }
                     if told.mask != 0 { g.hold(&mut link, 0)?; told.mask = 0; }
+                    // (the loop asked for while recording ends the clip, and plays it)
+                    finish(&mut link, &mut recording)?;
                     return Ok(true);
                 }
                 asked(&mut link, Some(false))?;
-                g.place(&mut link, at, LIVE_FOE_DAMAGE.load(Ordering::SeqCst))?;
-                let (on, watched, frames) = match &loop_mode {
+                // (a test leaves a match played by hand where it was)
+                let stood = if test && play { Some(g.stands(&mut link)?) } else { None };
+                let (on, watched, frames) = if let Some(clip) = &clip {
+                    g.back(&mut link, clip, here)?;
+                    here = true;
+                    (true, false, clip.frames())
+                } else { if !(test && play && matches!(loop_mode, LoopMode::Hand)) { g.place(&mut link, at, LIVE_FOE_DAMAGE.load(Ordering::SeqCst))?; } match &loop_mode {
                     LoopMode::Move { name, total, .. } => {
                         // a watch asked for goes in right behind the move, so that the move plays inside what is watched: the turn is the watch
                         let watch = LIVE_ASKED.lock().ok().and_then(|mut q| q.iter().position(|(_, m)| *m).map(|i| q.remove(i)));
@@ -1232,7 +1605,7 @@ fn live_begin(want: u64, project: &Path, move_name: &str, selected_file: &str, n
                                 said("line", &json!({ "ask": line, "out": out }).to_string());
                                 (true, true, 0)
                             }
-                            None => (g.begin(&mut link, name, at)?, false, g.frames(*total)),
+                            None => (g.begin(&mut link, name, at)?, false, g.frames(match LIVE_TOTAL.load(Ordering::SeqCst) { 0 => *total, now => now })),
                         }
                     }
                     // the assist called, full, and three seconds of what it does
@@ -1244,35 +1617,41 @@ fn live_begin(want: u64, project: &Path, move_name: &str, selected_file: &str, n
                         link.ticks(2)?;
                         (true, false, 180)
                     }
-                    LoopMode::Hand => (true, false, 60),
-                };
-                // a recording begins with the move: nothing but the game touches the match until it ends
-                begin(&mut link, &mut rec)?;
+                    LoopMode::Hand => (true, false, 120),
+                } };
+                if test { g.step(&mut link)?; }
                 // the rest of the turn, a few frames at a time, so the page is answered at once
                 let mut left = if watched { 0 } else { frames };
-                while left > 0 && alive() && !LIVE_PLAY.load(Ordering::SeqCst) {
+                let (mut rolls, mut over, mut differs) = (0, 0, json!([]));
+                let mut count = |answer: &str| {
+                    if answer.is_empty() { return; }
+                    let r = rolled(answer);
+                    rolls += 1;
+                    over += r["frames"].as_u64().unwrap_or(0);
+                    if let Some(why) = r.get("error") { differs = json!([{ "who": Value::Null, "was": "", "now": why }]); }
+                    else if differs.as_array().is_some_and(|d| d.is_empty()) { differs = r["differs"].clone(); }
+                };
+                while left > 0 && alive() {
                     let run = left.min(g.stride());
                     link.ticks(run)?;
                     left -= run;
+                    // (nothing but the game touches a match a test is rolling back over)
+                    if test { if LIVE_ONLINE.load(Ordering::SeqCst) { count(&g.step(&mut link)?); } continue; }
+                    if LIVE_PLAY.load(Ordering::SeqCst) || LIVE_TEST.load(Ordering::SeqCst) { break; }
                     g.show(&mut link, &mut told)?;
+                    // (a change is seen at once: the turn starts over with it in)
+                    if changed() || (clip.is_some() && clip_kept().is_none()) { break; }
                     asked(&mut link, Some(false))?;
-                    if rec.on && LIVE_ONLINE.load(Ordering::SeqCst) { let answer = g.step(&mut link)?; take(&mut rec, &answer); }
-                    match LIVE_REC.load(Ordering::SeqCst) {
-                        1 if !rec.on => break,
-                        3 => break,
-                        _ => {}
-                    }
+                    if clip.is_some() { asked(&mut link, Some(true))?; }
                 }
-                if rec.on {
-                    let answer = g.end(&mut link)?;
-                    take(&mut rec, &answer);
-                    rec.on = false;
-                    // a recording left running takes the next turn too: it ends only when asked to
-                    let more = alive() && !LIVE_PLAY.load(Ordering::SeqCst) && LIVE_REC.compare_exchange(2, 1, Ordering::SeqCst, Ordering::SeqCst).is_ok();
-                    if !more { LIVE_REC.store(0, Ordering::SeqCst); }
-                    said("roll", &tell(&rec, more));
-                    link.ticks(40)?;
+                if test {
+                    count(&g.end(&mut link)?);
+                    said("roll", &json!({ "frames": over, "rolls": rolls, "differs": differs }).to_string());
                 }
+                if clip.is_some() && (test || LIVE_PLAY.load(Ordering::SeqCst) || clip_kept().is_none()) { g.free(&mut link)?; }
+                if let Some(how) = &stood { g.stand(&mut link, how)?; }
+                // (a state saved from before many small rollbacks cannot always be gone back to: the clip begins from how the two stood)
+                if test { here = false; }
                 Ok(on)
             })();
             match turn {
@@ -1290,8 +1669,9 @@ fn live_begin(want: u64, project: &Path, move_name: &str, selected_file: &str, n
                 Err(why) => { if alive() { live_failed(&dir, &why); said("dead", &if why.starts_with("the game stopped") { why } else { format!("Live stopped: {why}") }); } break; }
             }
         }
-        // a recording the loop was stopped under leaves nothing saved behind it, and nothing is left held
-        if rec.on { let _ = g.end(&mut link); said("roll", "{}"); }
+        // a clip the loop was stopped under is kept as far as it went, and nothing is left held
+        if recording.is_some() { let _ = finish(&mut link, &mut recording); }
+        if clip_kept().is_some() { let _ = g.free(&mut link); }
         let _ = g.hold(&mut link, 0);
         if LIVE_REC.load(Ordering::SeqCst) != 0 && LIVE_RUN.load(Ordering::SeqCst) == run { LIVE_REC.store(0, Ordering::SeqCst); }
     });
@@ -1304,17 +1684,36 @@ fn live_begin(want: u64, project: &Path, move_name: &str, selected_file: &str, n
 /// first; and a rollback: back to the state saved, forward again to where the match was.
 const LIVE_SCRIPT: &[&str] = &[
     "tvSum = function() { var s = \"\"; for (c in match.getCharacters()) s += c.getAnimation() + \",\" + c.getCurrentFrame() + \",\" + Math.round(c.getX() * 100) / 100 + \",\" + Math.round(c.getY() * 100) / 100 + \",\" + c.getDamage() + \";\"; return s + match.getProjectiles().length; }; 1",
-    "tvIn = new haxe.ds.IntMap(); tvMe = 0; tvFoeM = 0; tvRe = false; tvHeld = false; tvPut = function(c, w) { var f = c.inputFeed; f._pressedControls.buttons = w & (-1 - c.m_heldControls.buttons); f._heldControls.buttons = w; }; 1",
+    "tvIn = new haxe.ds.IntMap(); tvFoeIn = new haxe.ds.IntMap(); tvMe = 0; tvFoeM = 0; tvRe = false; tvHeld = false; tvPlay = false; tvClip = []; tvFrom = 0; tvPut = function(c, w) { var f = c.inputFeed; f._pressedControls.buttons = w & (-1 - c.m_heldControls.buttons); f._heldControls.buttons = w; }; 1",
+    "tvNow = function(F) { var w = p0.inputFeed._heldControls.buttons; if (tvPlay) { var c = tvClip[F - tvFrom]; w = c == null ? 0 : c[0]; tvQ = c == null ? 0 : c[1]; tvPut(p0, w); } else { if (tvMe != 0) { w = w | tvMe; tvPut(p0, w); } tvQ = tvFoeM == 128 && F % 50 > 1 ? 0 : tvFoeM; } tvIn.set(F, w); tvFoeIn.set(F, tvQ); }; 1",
     "tvKey = function(k, l, down) { var w = __Window.getInstance(); var kind = __Type.createEnum(__EventKind, down ? \"EKeyDown\" : \"EKeyUp\", null); if (l == 1 || l == 2) { var a = new __Event(kind); a.keyCode = k | (l == 1 ? 256 : 512); w.event(a); } var e = new __Event(kind); e.keyCode = k; w.event(e); return 1; }; 1",
-    "match.addEventListener(MatchEvent.TICK_START, function(e) { var F = p0.match.elapsedFrames; var w = 0; if (tvRe) { w = tvIn.get(F); if (w == null) w = 0; tvPut(p0, w); } else { w = p0.inputFeed._heldControls.buttons; if (tvMe != 0) { w = w | tvMe; tvPut(p0, w); } tvIn.set(F, w); } var q = tvFoeM; if (q == 128 && F % 50 > 1) q = 0; if (p1 != null && p1 != p0) tvPut(p1, q); }, { persistent: true }); 1",
+    "match.addEventListener(MatchEvent.TICK_START, function(e) { var F = p0.match.elapsedFrames; if (tvRe) { var w = tvIn.get(F); tvPut(p0, w == null ? 0 : w); tvQ = tvFoeIn.get(F); if (tvQ == null) tvQ = 0; } else tvNow(F); if (p1 != null && p1 != p0) tvPut(p1, tvQ); }, { persistent: true }); 1",
+    // a clip: the match saved as it stands, how the two stand in it, and then the controls each frame was given
+    "tvHow = function(c) { return \"[\" + [c.getState(), \"\\\"\" + c.getAnimation() + \"\\\"\", c.getCurrentFrame(), c.getX(), c.getY(), c.getXSpeed(), c.getYSpeed(), c.getDamage(), c.isFacingRight()].join(\",\") + \"]\"; }; 1",
+    "tvStand = function() { var s = []; for (c in match.getCharacters()) s.push(tvHow(c)); return \"[\" + s.join(\",\") + \"]\"; }; 1",
+    "tvMark = function() { var m = p0.match; m.flushStates(); m.pushState(); tvFrom = m.elapsedFrames; tvPlay = false; return tvStand(); }; 1",
+    "tvCut = function() { tvClip = []; tvRuns = []; var last = null; for (F in tvFrom...p0.match.elapsedFrames + 1) { var w = tvIn.get(F); var q = tvFoeIn.get(F); if (w == null) w = 0; if (q == null) q = 0; tvClip.push([w, q]); if (last != null && last[1] == w && last[2] == q) last[0]++; else { last = [1, w, q]; tvRuns.push(last); } } return tvRuns.length; }; 1",
+    "tvPart = function(i) { var s = []; while (i < tvRuns.length && s.length < 12) { s.push(\"[\" + tvRuns[i].join(\",\") + \"]\"); i++; } return \"[\" + s.join(\",\") + \"]\"; }; tvLoad = function(a) { for (r in a) for (i in 0...r[0]) tvClip.push([r[1], r[2]]); return 1; }; 1",
+    "tvBack = function() { var m = p0.match; m.popState(); tvStats(); m.pushState(); tvPlay = true; return \"ok\"; }; 1",
+    "tvPose = function(a) { var all = match.getCharacters(); for (i in 0...all.length) { var c = all[i]; var t = a[i]; c.toState(t[0], t[1]); c.playFrame(t[2]); c.setX(t[3]); c.setY(t[4]); c.setXSpeed(t[5]); c.setYSpeed(t[6]); c.setDamage(t[7]); if (t[8]) c.faceRight(); else c.faceLeft(); } var m = p0.match; m.flushStates(); m.pushState(); tvFrom = m.elapsedFrames; tvPlay = true; return \"ok\"; }; 1",
     "tvRoll = function() { var m = p0.match; var a = tvSum(); var to = m.elapsedFrames; m.popState(); tvRe = true; var k = 0; while (m.elapsedFrames < to && k < 3000) { m.processTick(); k++; } tvRe = false; return a + \"/\" + k + \"/\" + tvSum(); }; 1",
     "tvStep = function() { var r = tvHeld ? tvRoll() : \"\"; p0.match.pushState(); tvHeld = true; return r; }; tvEnd = function() { var r = tvHeld ? tvRoll() : \"\"; tvHeld = false; return r; }; 1",
 ];
+
+/// each hit written down as it lands: who took it and how much (`hits`, beside the log), but for one in frames played again
+const LIVE_HITS: &str = "match.addEventListener(MatchEvent.TICK_START, function(e) { var who = [p0, p1]; for (i in 0...2) { var c = who[i]; if (c == null || c.damage == null) continue; var d = c.damage._damage; if (!tvRe && i < tvTaken.length && d > tvTaken[i]) { tvHitF.writeString(i + \"|\" + (d - tvTaken[i]) + \"\\n\"); tvHitF.flush(); } tvTaken[i] = d; } }, { persistent: true }); 1";
 
 /// what the Live loop has SSF2 learn: a key goes to the stage as the player's keyboard would send it, the game
 /// told first that its window is the one in front (it reads no keys while it isn't)
 const LIVE_SCRIPT_SSF2: &[&str] = &[
     "tvKey = function(k, l, down) { if (p0 == null) return 0; var s = p0.MC.stage; if (down) s.dispatchEvent(new flash.events.Event(\"activate\")); var t = (s.focus != null) ? s.focus : s; t.dispatchEvent(new flash.events.KeyboardEvent(down ? \"keyDown\" : \"keyUp\", true, false, 0, k, l)); return 1; }; 1",
+    // a clip: how the two stand, and then the controls the fighter is given each frame. (a move used again and again gets
+    // weaker there: a clip begins with none used, each time it is played)
+    "tvLog = []; tvOn = false; tvSeq = []; p0.MC.addEventListener(\"enterFrame\", function(ev) { if (tvOn && p0 != null) tvLog.push(p0.ControlSettings.getControlStatus().controls); }); 1",
+    "tvHow = function(c) { return \"[\" + [c.X, c.Y, c.XSpeed, c.YSpeed, c.getDamage(), c.FacingForward, c.CollisionObj.ground].join(\",\") + \"]\"; }; 1",
+    "tvMark = function() { p0.resetStaleMoves(); p1.resetStaleMoves(); tvLog = []; tvOn = true; return \"[\" + tvHow(p0) + \",\" + tvHow(p1) + \"]\"; }; 1",
+    "tvPose = function(a) { for (i in 0...2) { var c = (i == 0) ? p0 : p1; var t = a[i]; c.resetMovement(); c.killAllSpeeds(); c.resetKnockback(); c.resetStaleMoves(); c.HitLag = 0; c.X = t[0]; c.Y = t[1]; c.toIdle(); if (t[6]) c.attachToGround(); c.XSpeed = t[2]; c.YSpeed = t[3]; c.setDamage(t[4]); if (t[5]) c.faceRight(); else c.faceLeft(); } return 1; }; 1",
+    "tvLoad = function(a) { for (r in a) for (i in 0...r[0]) tvSeq.push(r[1]); return 1; }; tvGo = function() { var s = p0.ControlSettings; s.peptideSeq = tvSeq; s.peptideSeqIdx = 0; s.peptideActive = true; return 1; }; 1",
 ];
 
 /// the sessions started from here (none, and no more to be, once the app is closing)
@@ -1423,6 +1822,71 @@ mod tests {
         assert_eq!(anim_named("A_AIR_BACKWARD>> tick 2"), "A_AIR_BACKWARD");
         assert_eq!((anim_named("STAND<< TICK:2 frames"), after_anim("STAND<< TICK:2 frames")), ("STAND".to_string(), "<< TICK:2 frames"));
         assert_eq!((anim_named("STAND"), after_anim("STAND")), ("STAND".to_string(), ""));
+    }
+
+    #[test]
+    fn what_live_tells_the_game_fits_its_lines_and_every_step_asked_for_is_there() {
+        let lines = take_lines();
+        for l in lines.iter().map(String::as_str).chain(LIVE_SCRIPT.iter().copied()).chain([LIVE_HITS]) { assert!(l.len() < 440, "{} letters: {l}", l.len()); }
+        // (the two are one set of names in the game)
+        let named = |l: &str| l.split_once(" = function").map(|(n, _)| n.to_string());
+        for l in &lines { if let Some(n) = named(l) { assert!(!LIVE_SCRIPT.iter().any(|x| named(x).as_ref() == Some(&n)), "{n} is Live's already"); } }
+        for step in ["tvRead", "tvWhole", "tvParsed", "tvScripts", "tvAfresh", "tvAsDrawn", "tvSheets", "tvBoxes", "tvEntities", "tvSprites", "tvContents", "tvNumbers", "tvAnimNumbers", "tvStats"] {
+            assert!(lines.iter().any(|l| l.starts_with(&format!("{step} = function("))), "{step}");
+        }
+    }
+
+    #[test]
+    fn only_a_boxes_numbers_go_into_a_running_ssf2() {
+        let said = |boxes: &str, script: u64| json!({ "a.as": { "text": boxes }, "b.as": script });
+        let was = said("// hero's 2 boxes\n{ a: { hitbox0: { damage: 9, direction: -40, effect_id: \"hit 2\" } } }", 1);
+        assert_eq!(written_changes(&was, &was), Some(vec![]));
+        assert_eq!(written_changes(&was, &said("// hero's 2 boxes\n{ a: { hitbox0: { damage: 9.5, direction: 40, effect_id: \"hit 2\" } } }", 1)), Some(vec![(9.0, 9.5), (-40.0, 40.0)]));
+        // a word of it, a name, a field more, another script
+        assert_eq!(written_changes(&was, &said("// hero's 2 boxes\n{ a: { hitbox0: { damage: 9, direction: -40, effect_id: \"hit 3\" } } }", 1)), None);
+        assert_eq!(written_changes(&was, &said("// hero's 2 boxes\n{ a: { hitbox1: { damage: 9, direction: -40, effect_id: \"hit 2\" } } }", 1)), None);
+        assert_eq!(written_changes(&was, &said("// hero's 2 boxes\n{ a: { hitbox0: { damage: 9, power: 1, direction: -40, effect_id: \"hit 2\" } } }", 1)), None);
+        assert_eq!(written_changes(&was, &said(was["a.as"]["text"].as_str().unwrap(), 2)), None);
+    }
+
+    #[test]
+    fn how_much_starts_over_follows_from_what_changed() {
+        let was = Holding { project: "a".into(), key: "character:hero".into(), parts: crate::pack::Parts { id: "hero".into(), held: 1, scripts: 1, stats: 1, entities: 1, pictures: 1 } };
+        let with = |change: fn(&mut Holding)| { let mut new = was.clone(); change(&mut new); was.need(&new) };
+        assert_eq!(with(|_| {}), Need::Nothing);
+        assert_eq!(with(|h| h.parts.stats = 2), Need::InPlace);
+        assert_eq!(with(|h| { h.parts.entities = 2; h.parts.pictures = 2; }), Need::InPlace);
+        assert_eq!(with(|h| { h.parts.scripts = 2; h.parts.stats = 2; }), Need::InPlace);
+        for game in [(|h| h.parts.held = 2) as fn(&mut Holding), |h| h.project = "b".into(), |h| h.key = "character:other".into()] { assert_eq!(with(game), Need::Game); }
+        // a stage's pictures are the match's own
+        let stage = Holding { key: "stage:s".into(), ..was.clone() };
+        let mut drawn = stage.clone(); drawn.parts.pictures = 2;
+        assert_eq!(stage.need(&drawn), Need::Game);
+    }
+
+    #[test]
+    fn unsaved_edits_go_to_a_copy_that_follows_the_project() {
+        let dir = std::env::temp_dir().join(format!("peptide-draft-{}", std::process::id()));
+        let project = dir.join("hero/hero.fraytools");
+        let script = dir.join("hero/library/scripts/S.hx");
+        std::fs::create_dir_all(script.parent().unwrap()).unwrap();
+        std::fs::write(&project, "{}").unwrap();
+        std::fs::write(&script, "one").unwrap();
+        let extra = script.with_file_name("T.hx");
+        std::fs::write(&extra, "t").unwrap();
+        assert_eq!(drafted_in(&dir.join("draft"), &project, &Value::Null).unwrap(), project);
+        let edit = |text: &str| json!([{ "file": "library/scripts/S.hx", "text": text }]);
+        let copy = drafted_in(&dir.join("draft"), &project, &edit("two")).unwrap();
+        let copied = |f: &str| std::fs::read_to_string(copy.with_file_name("library").join("scripts").join(f)).ok();
+        assert_ne!(copy, project);
+        assert_eq!((copied("S.hx").as_deref(), std::fs::read_to_string(&script).unwrap().as_str()), (Some("two"), "one"));
+        // the edit undone and another made elsewhere, a file gone and one changed on disk
+        std::fs::remove_file(&extra).unwrap();
+        std::fs::write(&script, "three!").unwrap();
+        std::fs::write(script.with_file_name("U.hx"), "u").unwrap();
+        drafted_in(&dir.join("draft"), &project, &json!([{ "file": "library/scripts/U.hx", "text": "you" }])).unwrap();
+        assert_eq!((copied("S.hx").as_deref(), copied("T.hx"), copied("U.hx").as_deref()), (Some("three!"), None, Some("you")));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

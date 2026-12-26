@@ -409,6 +409,7 @@ impl ProjectContent {
 }
 
 fn read_project_manifest(project_file: &Path) -> Option<serde_json::Value> {
+    if !crate::places::sealed_card(project_file.parent()?) { return None; }
     let manifest = project_file.parent()?.join("library").join("manifest.json");
     serde_json::from_str(&std::fs::read_to_string(manifest).ok()?).ok()
 }

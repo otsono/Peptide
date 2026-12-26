@@ -1412,22 +1412,40 @@ fn said_of(built: &crate::native_project::Ssf2Package) {
 }
 
 /// `peptide export` for a project kept in SSF2's format: its package and, where its colours were
-/// edited, the costume table, in the project's `export` folder and in each of `outs`.
-pub(crate) fn export(project: &Path, outs: &[PathBuf]) -> Result<()> {
-    let (at, built) = crate::native_project::export_ssf(project)?;
-    said_of(&built);
-    let table = built.costumes.as_ref().and_then(|t| Some(at.parent()?.join(t.file_name()?)));
-    for dir in outs {
-        std::fs::create_dir_all(dir)?;
-        for f in [Some(&at), table.as_ref()].into_iter().flatten() {
-            let to = dir.join(f.file_name().unwrap_or_default());
-            std::fs::copy(f, &to)?;
-            println!("{}", to.display());
+/// edited, the costume table, in the publish folders that say a form, or only in each of `outs`.
+pub(crate) fn export(project: &Path, outs: &[PathBuf], everywhere: bool) -> Result<()> {
+    let (wrote, built) = if outs.is_empty() {
+        let out = crate::native_project::export_ssf(project, everywhere)?;
+        for s in &out.skipped { eprintln!("{s}"); }
+        (out.wrote, out.built)
+    } else {
+        let built = crate::native_project::for_ssf2(project)?;
+        let mut wrote = Vec::new();
+        for dir in outs {
+            std::fs::create_dir_all(dir)?;
+            for f in [Some(&built.path), built.costumes.as_ref()].into_iter().flatten() {
+                let to = dir.join(f.file_name().unwrap_or_default());
+                std::fs::copy(f, &to)?;
+                wrote.push(to);
+            }
         }
-    }
-    if outs.is_empty() { for f in [Some(&at), table.as_ref()].into_iter().flatten() { println!("{}", f.display()); } }
-    if table.is_some() { eprintln!("the costume table goes in place of the game's own"); }
+        (wrote, built)
+    };
+    said_of(&built);
+    for f in &wrote { println!("{}", f.display()); }
+    if built.costumes.is_some() { eprintln!("the costume table goes in place of the game's own"); }
     Ok(())
+}
+
+/// the file the linked game reads a package from: the one its fighter has there, else the one of the package's own name
+pub fn slot_of(package: &Path, fighters: &[String]) -> Option<PathBuf> {
+    let swf = ssf2_swf_path(&crate::config::Config::load().ssf2_app()?);
+    let inv = ssf2_converter::ssf2_manifest::read(&swf, &swf.parent()?.join("data")).ok()?;
+    let name = package.file_name()?.to_str()?;
+    let slot = fighters.iter().find_map(|f| inv.character.get(f.as_str()))
+        .or_else(|| [&inv.misc, &inv.extra, &inv.modes, &inv.menu, &inv.stage, &inv.music, &inv.character].into_iter().flat_map(|m| m.values()).find(|e| e.file.eq_ignore_ascii_case(name)))?;
+    let slot = PathBuf::from(&slot.file_pub);
+    (slot.components().count() == 1 && slot.extension().is_some()).then_some(slot)
 }
 
 /// `peptide ssf2 hook <package> <out> [<list.json>]`: the package with an override point in every

@@ -193,6 +193,8 @@ pub fn tail_control(
 /// What a live session left behind: where to talk to it, and who to signal.
 #[derive(Debug, Clone)]
 pub struct Pairing {
+    /// the game this session started has ended (one still starting is not written down yet)
+    pub game_gone: bool,
     pub dir: std::path::PathBuf,
     /// The peptide session daemon.
     pub pid: u32,
@@ -291,7 +293,9 @@ pub fn live_pairing(dir: &std::path::Path) -> Option<Pairing> {
     let engine = kv.get("engine_pid").and_then(|s| s.parse::<u32>().ok())
         .zip(kv.get("engine_start").and_then(|s| s.parse::<u64>().ok()))
         .filter(|&(p, start)| ours(p, start));
+    let game_gone = engine.is_none() && kv.get("engine_pid").is_some_and(|p| !p.is_empty());
     Some(Pairing {
+        game_gone,
         dir: dir.to_path_buf(),
         pid,
         pid_start,
@@ -308,7 +312,7 @@ pub fn live_pairing(dir: &std::path::Path) -> Option<Pairing> {
 /// when the old pair has no live game to hand the match to (then it is replaced).
 pub fn adopt_pairing(p: &Pairing, spawn: Option<&str>, args: &[String], tell: &str) -> bool {
     if args.iter().any(|a| a == "--fresh") { return false; }
-    let game_alive = match (p.engine_pid, p.engine_start) { (Some(e), Some(start)) => ours(e, start), _ => true };
+    let game_alive = !p.game_gone && match (p.engine_pid, p.engine_start) { (Some(e), Some(start)) => ours(e, start), _ => true };
     if !game_alive { return false; }
     match spawn {
         Some(cmd) => {
@@ -543,6 +547,9 @@ mod tests {
         std::fs::write(dir.join("meta"), &other).unwrap();
         let p = live_pairing(&dir).expect("the daemon itself is still this process");
         assert_eq!(p.engine_pid, None, "a game pid now held by another process is not the game");
+        assert!(p.game_gone && !adopt_pairing(&p, Some("spawn a b"), &[], ""), "a session whose game has ended takes no match");
+        write_pairing(&dir, "ssf2", 1, "", None);
+        assert!(!live_pairing(&dir).unwrap().game_gone, "a game not written down yet is still starting");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

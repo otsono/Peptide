@@ -208,8 +208,9 @@
   }
   // the editor's menus: an animation in the library, a layer, a keyframe, a trail, the stage, a setting, the bar
   function ctxEditor(t, e){
+    const tile=t.closest(".lk-tile"); if(tile&&trkLook(tile.dataset.mode)) return [{ title:tile.dataset.mode }, { label:"Use", act:()=>trkWear(tile.dataset.mode) }, lwCan()&&lwPlain(trkRow(tile.dataset.mode))?{ label:"Edit…", act:()=>lwOpen(tile.dataset.mode) }:null, { label:"Delete", off:trkMode("{}")===tile.dataset.mode, act:()=>trkLookDrop(tile.dataset.mode) }];
     const d=TRAIL.data, now=d?trailNow():null, move=now&&now.move, file=[{ label:"Save", hint:(Object.keys(TRAIL.edits).length+Object.keys(ED.ops).length)||"", act:()=>trailSaveAll(false) },
-      { label:"Export", act:()=>trailSaveAll(true) }, { label:"Publish", act:()=>appGuard(()=>runPack(d.path)) },
+      { label:"Export", act:()=>trailSaveAll(true) }, { label:"Quick Export", act:()=>trailSaveAll("quick") }, { label:"Publish", act:()=>appGuard(()=>runPack(d.path)) },
       { label:"Project Settings…", act:()=>projOpen() }, { label:"Reload", act:()=>appGuard(trailReload) }, { label:"Open Project…", act:()=>openAsk() }];
     if(!d) return [{ label:"Open Project…", act:()=>openAsk() }, { sep:1 }].concat(ctxPlaces());
     const K=APP_MAC?"⌘":"Ctrl+", KS=APP_MAC?"⇧⌘":"Ctrl+Shift+", KA=APP_MAC?"⌥":"Alt+";
@@ -251,15 +252,15 @@
       return [{ title:"Frame "+(f+1) }].concat(key, [{ sep:1 }], drawn);
     };
     const trailItems=i=>{ const e2=d.entries[i], text=TRAIL.edits["entry:"+i]!==undefined?TRAIL.edits["entry:"+i]:e2.text;
-      return [{ title:String(e2.mode||"trail").replace(/_/g," ").toLowerCase() }, { label:"Trail Settings", act:()=>edSelect({ kind:"trail", entry:i }) },
+      return [{ title:String((trailFields(text).find(q=>q[0]==="mode")||[])[1]||e2.mode||"trail").replace(/["']/g,"").replace(/_/g," ").toLowerCase() }, { label:"Trail Settings", act:()=>edSelect({ kind:"trail", entry:i }) },
         { label:"Edit as Code", act:()=>{ edSelect({ kind:"trail", entry:i }); TRAIL.code="entry"; if(!TRAIL.codeOn) trailToggleCode(); else trailCodeFill(); } }, { sep:1 },
         { label:"Show Boxes", on:!!ED.open[i], act:()=>{ ED.open[i]=!ED.open[i]; trailLanes(); } },
         { label:"Show Trail", on:!!TRAIL.run, act:()=>trailEye("trail") }, { sep:1 },
         { label:"Add Back Box", off:!trailBehindFree(i), act:()=>trailBehindAdd(i) }, { label:"Copy Entry", act:()=>ctxCopy(text) }, { sep:1 },
         { label:"Delete Trail Layer", danger:true, act:()=>trailLayerRemove(i) }]; };
     const dkBar=t.closest(".dk-bar");
-    if(dkBar){ const tab=t.closest(".dk-tab"), id=tab?tab.dataset.tab:dkBar.parentNode.dataset.pane, out=!!dkState().float[id], at=dkZoneOf(id), to=(z, label)=>({ label:label, on:!out&&at===z, act:()=>dkDock(id, z) });
-      return [{ title:DK.panes[id] }, { label:out?"Dock":"Pop Out", act:()=>{ if(out) dkDock(id); else dkFloat(id); } }, { sep:1 },
+    if(dkBar){ const tab=t.closest(".dk-tab"), id=tab?tab.dataset.tab:dkBar.parentNode.dataset.pane, out=!!dkState().float[id], at=dkZoneOf(id), to=(z, label)=>({ label:label, on:!out&&at===z, act:()=>dkGo(id, z) });
+      return [{ title:DK.panes[id] }, { label:out?"Dock":"Pop Out", act:()=>dkGo(id) }, { label:"Open in New Window", off:!!(dkState().float[id]||{}).os||dkFrontOf(id)!==id||!dkCanOwn(id), act:()=>dkGo(id, null, true) }, { sep:1 },
         to("left", "Dock Left"), to("right", "Dock Right"), to("bottom", "Dock Bottom"), { sep:1 }, { label:"Close Panel", act:()=>dkShut(id) }, { sep:1 }].concat(dkPanelItems()); }
     if(t.closest(".tv-bar")&&!t.closest("button")) return dkPanelItems();
     const lane=t.closest(".tv-lane");
@@ -333,12 +334,15 @@
     TC.ink=v("--ink-rgb")||TC.ink; TC.red=v("--red")||TC.red; TRAIL_PAPER=v("--well")||TRAIL_PAPER; TRAIL_INK=tcA(.92); TRAIL_MUTED=tcA(.58);
     if(typeof ED_HUE!=="undefined") ED_HUE.POINT=TC.ink; }
   const TRAIL_FONT=getComputedStyle(document.documentElement).getPropertyValue("--font").trim()||"system-ui,sans-serif";      // (the canvas draws in the app's own font)
-  const TRAIL_ICONS = {"refresh": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7\"/></svg>", "back": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M16 6l-8 6 8 6V6zM6 6v12\"/></svg>", "on": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M8 6l8 6-8 6V6zM18 6v12\"/></svg>", "play": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M8 5l11 7-11 7V5z\" fill=\"currentColor\"/></svg>", "pause": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M8 5v14M16 5v14\"/></svg>", "eye": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z\"/><circle cx=\"12\" cy=\"12\" r=\"3\"/></svg>", "eyeoff": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M3 3l18 18M10.6 5.2A10.6 10.6 0 0 1 12 5c6.4 0 10 7 10 7a17 17 0 0 1-3.2 4M6.2 6.8A17 17 0 0 0 2 12s3.6 7 10 7a10 10 0 0 0 4-.8M9.9 9.9a3 3 0 0 0 4.2 4.2\"/></svg>", "grid": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M4 4h16v16H4zM4 9.33h16M4 14.67h16M9.33 4v16M14.67 4v16\"/></svg>", "sheet": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><rect x=\"3\" y=\"4\" width=\"7\" height=\"7\" rx=\"1.5\"/><rect x=\"14\" y=\"4\" width=\"7\" height=\"7\" rx=\"1.5\"/><rect x=\"3\" y=\"14\" width=\"7\" height=\"6\" rx=\"1.5\"/><rect x=\"14\" y=\"14\" width=\"7\" height=\"6\" rx=\"1.5\"/></svg>", "code": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M8 7l-5 5 5 5M16 7l5 5-5 5M13.5 5l-3 14\"/></svg>", "plus": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M12 5v14M5 12h14\"/></svg>", "minus": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M5 12h14\"/></svg>", "lock": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><rect x=\"5\" y=\"11\" width=\"14\" height=\"9\" rx=\"2\"/><path d=\"M8 11V8a4 4 0 0 1 8 0v3\"/></svg>", "down": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M6 9l6 6 6-6\"/></svg>", "right": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M9 6l6 6-6 6\"/></svg>", "entity": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M4 8l8-4 8 4v8l-8 4-8-4V8zM4 8l8 4 8-4M12 12v8\"/></svg>", "script": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M8 7l-5 5 5 5M16 7l5 5-5 5M13.5 5l-3 14\"/></svg>", "picture": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><rect x=\"3\" y=\"5\" width=\"18\" height=\"14\" rx=\"2\"/><path d=\"M3 16l5-5 4 4 3-3 6 6\"/><circle cx=\"9\" cy=\"9.5\" r=\"1.4\"/></svg>", "sound": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M4 10v4h4l5 4V6L8 10H4zM16.5 9a4 4 0 0 1 0 6\"/></svg>", "soundoff": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M4 10v4h4l5 4V6L8 10H4zM16 9.5l5 5M21 9.5l-5 5\"/></svg>", "palettes": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><circle cx=\"12\" cy=\"12\" r=\"8\"/><circle cx=\"9\" cy=\"10\" r=\"1\"/><circle cx=\"14\" cy=\"9\" r=\"1\"/><circle cx=\"15.5\" cy=\"13.5\" r=\"1\"/></svg>", "file": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M7 3h7l4 4v14H7V3zM14 3v4h4\"/></svg>", "folder": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M3 7h6l2 2h10v10H3V7z\"/></svg>", "clip": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><rect x=\"3\" y=\"5\" width=\"18\" height=\"14\" rx=\"2\"/><path d=\"M7.5 5v14M16.5 5v14M3 9.5h4.5M3 14.5h4.5M16.5 9.5H21M16.5 14.5H21\"/></svg>"};
+  const TRAIL_ICONS = {"warn": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M12 4l9.5 16h-19zM12 10v4.5M12 17.2v.01\"/></svg>", "refresh": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7\"/></svg>", "back": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M16 6l-8 6 8 6V6zM6 6v12\"/></svg>", "on": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M8 6l8 6-8 6V6zM18 6v12\"/></svg>", "play": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M8 5l11 7-11 7V5z\" fill=\"currentColor\"/></svg>", "pause": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M8 5v14M16 5v14\"/></svg>", "eye": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z\"/><circle cx=\"12\" cy=\"12\" r=\"3\"/></svg>", "eyeoff": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M3 3l18 18M10.6 5.2A10.6 10.6 0 0 1 12 5c6.4 0 10 7 10 7a17 17 0 0 1-3.2 4M6.2 6.8A17 17 0 0 0 2 12s3.6 7 10 7a10 10 0 0 0 4-.8M9.9 9.9a3 3 0 0 0 4.2 4.2\"/></svg>", "grid": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M4 4h16v16H4zM4 9.33h16M4 14.67h16M9.33 4v16M14.67 4v16\"/></svg>", "sheet": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><rect x=\"3\" y=\"4\" width=\"7\" height=\"7\" rx=\"1.5\"/><rect x=\"14\" y=\"4\" width=\"7\" height=\"7\" rx=\"1.5\"/><rect x=\"3\" y=\"14\" width=\"7\" height=\"6\" rx=\"1.5\"/><rect x=\"14\" y=\"14\" width=\"7\" height=\"6\" rx=\"1.5\"/></svg>", "code": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M8 7l-5 5 5 5M16 7l5 5-5 5M13.5 5l-3 14\"/></svg>", "plus": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M12 5v14M5 12h14\"/></svg>", "minus": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M5 12h14\"/></svg>", "lock": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><rect x=\"5\" y=\"11\" width=\"14\" height=\"9\" rx=\"2\"/><path d=\"M8 11V8a4 4 0 0 1 8 0v3\"/></svg>", "down": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M6 9l6 6 6-6\"/></svg>", "right": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M9 6l6 6-6 6\"/></svg>", "entity": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M4 8l8-4 8 4v8l-8 4-8-4V8zM4 8l8 4 8-4M12 12v8\"/></svg>", "script": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M8 7l-5 5 5 5M16 7l5 5-5 5M13.5 5l-3 14\"/></svg>", "picture": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><rect x=\"3\" y=\"5\" width=\"18\" height=\"14\" rx=\"2\"/><path d=\"M3 16l5-5 4 4 3-3 6 6\"/><circle cx=\"9\" cy=\"9.5\" r=\"1.4\"/></svg>", "sound": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M4 10v4h4l5 4V6L8 10H4zM16.5 9a4 4 0 0 1 0 6\"/></svg>", "soundoff": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M4 10v4h4l5 4V6L8 10H4zM16 9.5l5 5M21 9.5l-5 5\"/></svg>", "palettes": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><circle cx=\"12\" cy=\"12\" r=\"8\"/><circle cx=\"9\" cy=\"10\" r=\"1\"/><circle cx=\"14\" cy=\"9\" r=\"1\"/><circle cx=\"15.5\" cy=\"13.5\" r=\"1\"/></svg>", "file": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M7 3h7l4 4v14H7V3zM14 3v4h4\"/></svg>", "folder": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M3 7h6l2 2h10v10H3V7z\"/></svg>", "clip": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><rect x=\"3\" y=\"5\" width=\"18\" height=\"14\" rx=\"2\"/><path d=\"M7.5 5v14M16.5 5v14M3 9.5h4.5M3 14.5h4.5M16.5 9.5H21M16.5 14.5H21\"/></svg>"};
   const TRAIL_COLORS = ["90,150,255", "255,160,60", "120,220,150", "230,120,220", "240,220,110"];
   function trailStatus(t){ const e=$("trail-status"); if(e){ e.textContent=t; e.title=t||""; } }
   // what went wrong is said where it cannot be missed, as well as in the bar
   function trailFail(t){ trailStatus(t); toast(t, "err"); }
-  function trailEsc(t){ return String(t==null?"":t).replace(/[&<>]/g, c=>({"&":"&amp;","<":"&lt;",">":"&gt;"}[c])); }
+  function trailEsc(t){ return String(t==null?"":t).replace(/[&<>"']/g, c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c])); }
+  // text as an argument of a call written into a page's `onclick`. (escaped for the page alone it would be read back as it was
+  // before the call is run, and could end the string it is in)
+  function jsArg(v){ return trailEsc(JSON.stringify(String(v==null?"":v))); }
   // what a save or an export came to, said
   function trailSaid(how){ if(how.exportError) trailFail((how.saved?"saved, but the export failed: ":"the export failed: ")+how.exportError); else toast(how.exported||"Saved", "ok"); }
   // (`from`: the project it was asked for, and whether what failed was a save or an export)
@@ -360,6 +364,7 @@
       return; }
     if(fail) fail(); if(!PEER.pane) trailFail("error: "+msg); };
   window.onTrailView = function(data, how){
+    lqWarm();
     how=how||{}; const open=TRAIL.data, answer=how.saved||how.exported||how.exportError;
     // (an answer for a project no longer open is said, and changes nothing here)
     if(how.keep&&open&&open.path!==data.path){ if(how.saved&&!PEER.pane) recClear(data.path); if(answer) trailSaid(how); return false; }
@@ -379,7 +384,7 @@
       data.moves[name]=Object.assign(m, { layers:JSON.parse(sent&&sent.shapes[k]?sent.shapes[k].layers:ED.orig[k]) }); });
     TRAIL.edits=Object.assign(live.edits, trails.edits); ED.ops=live.ops; ED.tops=live.tops||{}; ED.shapes={}; ED.orig={}; if(!keep){ ED.sel=null; ED.open={}; }
     edReapply(data, sent&&sent.ops, live.shapes);
-    if(!keep){ TRAIL.code=""; TRAIL.saveAgain=TRAIL.afterSave=TRAIL.afterSaveFail=null; TRAIL.missed=false; ghAsk("opened", null, data.path); } if(!keep||answer){ TRAIL.saving=TRAIL.sent=null; TRAIL.missed=false; }
+    if(!keep){ TRAIL.code=""; trailFresh(); TRAIL.saveAgain=TRAIL.afterSave=TRAIL.afterSaveFail=null; TRAIL.missed=false; ghAsk("opened", null, data.path); } if(!keep||answer){ TRAIL.saving=TRAIL.sent=null; TRAIL.missed=false; }
     TRAIL.liveGame=data.native==="ssf2"?"ssf2":"fm";      // (Live plays the game the project is native to)
     // (and the editor plays at the project's own rate: an SSF2 project's is its package's)
     { const fps=+data.fps||60; if(TRAIL.fps!==fps){ TRAIL.fps=TRAIL.rate=fps; const r=$("trail-rate"); if(r) r.textContent=TRAIL.rate+" fps"; } }
@@ -387,7 +392,7 @@
     TRAIL.home=trailHomeOf(data); recentAdd(data.path); tintFrom(data.path); setTimeout(()=>{ homeDraw(); trailEmptyDraw(); appTitle(); dropWantNow(); }, 0); if(!keep){ TRAIL.entityOpen=null; TRAIL.fileSel=null; TRAIL.docs={}; TRAIL.stamps={}; ED.statAsked={}; }
     // (a file saved from here now reads as it was saved. one the save changed in other ways, a trail in its list, is read
     // again, and a text edited since over what it held before keeps its old stamp: the save of that asks)
-    if(sent) sent.paths.forEach(p=>{ const whole=sent.edits["file:"+p], old=TRAIL.docs[p]!==undefined&&(whole===undefined||(p===data.script&&Object.keys(sent.edits).some(k=>k.indexOf("entry:")===0)));
+    if(sent) sent.paths.forEach(p=>{ const whole=sent.edits["file:"+p], old=TRAIL.docs[p]!==undefined&&(whole===undefined||(p===data.script&&Object.keys(sent.edits).some(k=>k.indexOf("entry:")===0||k==="looks")));
       if(old&&(TRAIL.edits["file:"+p]!==undefined||!editsHeld()[p])) return;
       TRAIL.stamps[p]=(data.stamps||{})[p]; if(old){ ED.statAsked[p]=true; if(!PEER.pane) ipcSend("@@trail:file:"+JSON.stringify({ project:data.path, path:p })); } else if(TRAIL.docs[p]!==undefined) TRAIL.docs[p]=docsOwn(data)[p]!=null?docsOwn(data)[p]:whole; });
     // (the files something else changed since the project was last read here)
@@ -396,7 +401,7 @@
     // (an animation the read left out, asked for before that animation was opened, stays open and is read again; one the project no longer has is closed)
     if(!keep){ TRAIL.anim=null; TRAIL.also=[]; TRAIL.seq=[]; TRAIL.frame=1; } else if(TRAIL.anim&&!data.moves[TRAIL.anim]){ const p=TRAIL.anim.split("::"), stem=p.length>1?p[0]:TRAIL.home, name=p.length>1?p.slice(1).join("::"):TRAIL.anim, ent=(data.entities||[]).find(e=>e.file===stem);
       if(ent&&(ent.animations||[]).indexOf(name)>=0) animAsk(data, stem, name); else TRAIL.anim=null; }
-    TRAIL.data=data; TRAIL.imgs={}; TRAIL.sims={}; TRAIL.js={}; TRAIL.tints=null; edShapesTake(live.shapes);
+    TRAIL.data=data; TRAIL.imgs={}; TRAIL.sims={}; TRAIL.tints=null; edShapesTake(live.shapes);
     trailSegs();
     trails.add.forEach(trailPutAdded); docsFresh();
     TRAIL.entry=keep?Math.min(TRAIL.entry, Math.max(data.entries.length-1,0)):0;
@@ -421,10 +426,10 @@
       const held=!keep&&(data.check||[]).some(p=>p.fix&&p.fix.op==="trail");
       if(!keep) TRAIL.issues=null; if(held||(data.check||[]).some(p=>p.level==="error")||TRAIL.issues) projectValidate(true); if(held) dkOpen("console");
       if(how.exportError) TRAIL.liveAfter=false; else if(how.exported&&TRAIL.liveAfter){ TRAIL.liveAfter=false; trailLive(true, true); }      // (an export: if a game session is running, it plays this animation from the new package)
-      if(how.saved&&!how.exported&&TRAIL.liveOn){ TRAIL.retuned=true; trailLiveGo(); }      // (saved while Live: the game reads the project again and plays the move as it now is)
+      if(how.saved&&!how.exported&&TRAIL.liveOn) liveDraft(true);      // (saved while Live: what the match could not take before the save goes in now)
       // (a save asked for while that one ran, or one something waits on with more changed since: again, before what waits goes on)
       if(answer&&!TRAIL.saving){ const again=TRAIL.saveAgain; TRAIL.saveAgain=null;
-        if(again||(TRAIL.afterSave&&appDirty())) trailSaveAll(again==="export");
+        if(again||(TRAIL.afterSave&&appDirty())) trailSaveAll(again==="quick"?"quick":again==="export");
         else if(how.saved&&TRAIL.afterSave){ const then=TRAIL.afterSave; TRAIL.afterSave=TRAIL.afterSaveFail=null; then(); } }
       if(TRAIL.clipSel){ const p=TRAIL.clipSel; TRAIL.clipSel=null; if((data.clipFolders||{})[p]) clipSelect(p); } else if(ED.sel&&ED.sel.kind==="clip"){ if((data.clipFolders||{})[ED.sel.folder]) clipAsk(); else ED.sel=null; }
       if(TRAIL.clipThen){ const c=TRAIL.clipThen; TRAIL.clipThen=null; const list=(data.files||[]).filter(f=>f.kind==="picture"&&f.path.indexOf(c.path+"/")===0&&f.path.indexOf("/", c.path.length+1)<0).map(f=>f.path).sort((a, b)=>a.localeCompare(b, undefined, { numeric:true })); if(keep&&list.length) edPlaceAsk(list, c.frame, c.pt, c.layer); } };
@@ -556,8 +561,9 @@
   // the lozenge under each shown bar's shown tab; DK.thumbFrom (where the last one was) has it slide over from there
   function dkThumbs(){
     const from=DK.thumbFrom; DK.thumbFrom=null;
-    Object.keys(DK.panes).forEach(id=>{ const el=DK.els[id], th=el&&el.querySelector(".dk-bar>.dk-tabs>.dk-thumb"); if(!th||!el.offsetParent) return; const on=th.parentNode.querySelector(".dk-tab.on"); if(!on) return;
-      const to=[on.offsetLeft, on.offsetWidth], go=from&&from.id===id&&MOTION_OK();
+    // (all measured, then all moved: measured in turn, each one moved has the page laid out again for the next)
+    const at=Object.keys(DK.panes).map(id=>{ const el=DK.els[id], th=el&&el.querySelector(".dk-bar>.dk-tabs>.dk-thumb"), on=th&&el.offsetParent&&th.parentNode.querySelector(".dk-tab.on"); return on?{ id:id, th:th, to:[on.offsetLeft, on.offsetWidth] }:null; }).filter(Boolean);
+    at.forEach(({ id, th, to })=>{ const go=from&&from.id===id&&MOTION_OK();
       if(go){ th.classList.add("still"); th.style.left=from.left+"px"; th.style.width=from.width+"px"; void th.offsetWidth; th.classList.remove("still");
         moveBy(th, [{ transform:"none" }, { transform:"scale(1.12,.88)", offset:.3 }, { transform:"scale(.98,1.02)", offset:.7 }, { transform:"none" }], { duration:480, easing:"ease-out" }); }
       th.style.left=to[0]+"px"; th.style.width=to[1]+"px"; if(!go&&th.classList.contains("still")) requestAnimationFrame(()=>th.classList.remove("still")); });
@@ -650,7 +656,7 @@
     e.target.addEventListener("pointermove", move); e.target.addEventListener("pointerup", up); e.target.addEventListener("pointercancel", up);
   }
   function dkLay(){                 // put every panel where the state says it is
-    dkFlowVarsDone(); dkOnce();
+    const edging=!!DK.drag&&DK.drag.kind==="edge"&&!DK.drag.store; if(!edging) dkFlowVarsDone(); dkOnce();
     if(PANEMAX&&PANEMAX.id) return;      // (the script has the whole screen: the panels are placed again when it gives it back)
     if(PEER.pane){ TRAIL.codeOn=PEER.pane==="script"; dkBarsDraw(); dkDrawn(); return; }
     // (a switch between the phone layout and the desktop's: the stage's room changes shape, so its view is put round the origin again)
@@ -690,7 +696,7 @@
         if(sp&&sp.classList.contains("dk-split")){ const r=sp.getBoundingClientRect(), cs=getComputedStyle(sp); g.split=across?r.width+parseFloat(cs.marginLeft)+parseFloat(cs.marginRight):r.height+parseFloat(cs.marginTop)+parseFloat(cs.marginBottom); } });
       const lit=seq.length>0||!!DK.zf[z]; if(DK.zf[z]) DK.zf[z].size=size;
       zone.style.display=lit?"":"none"; zone.style[across?"height":"width"]=size+"px";
-      root.style.setProperty(across?"--dk-bh":z==="left"?"--dk-lw":"--dk-rw", (lit?size:-8)+"px");      // (detached: what the stage keeps clear; an empty side leaves its 8 of gap)
+      { const k=across?"--dk-bh":z==="left"?"--dk-lw":"--dk-rw", v=(lit?size:-8)+"px"; if(!edging) root.style.setProperty(k, v); else if(((DK.flowVars||{})[k]||root.style.getPropertyValue(k))!==v) dkEdgeVar(z, k, v, s); }      // (detached: what the stage keeps clear; an empty side leaves its 8 of gap)
       const edge=root.querySelector('.dk-split[data-split="'+z+'"]'); if(edge) edge.style.display=lit?"":"none";
     });
     dkTuckShow(); dkFlowApply(); dkBarsDraw();
@@ -703,8 +709,8 @@
       el.classList.add("float"); dkPlace(el, "left:"+f.x+"px;top:"+f.y+"px;width:calc("+f.w+"px - var(--sq-l,0px) - var(--sq-r,0px));height:calc("+f.h+"px - var(--sq-t,0px) - var(--sq-b,0px));z-index:"+(f.z||20)+";"); if(el.parentNode!==$("dk-float")) $("dk-float").appendChild(el); });
     // a panel out in a window of its own: the app is asked for that window, and for it to go when the panel comes back
     const want={}; Object.keys(s.float).forEach(id=>{ if(s.float[id].os&&!s.hidden[id]) want[id]=1; });
-    Object.keys(want).forEach(id=>{ if(PEER.win[id]) return; PEER.win[id]=1; const f=s.float[id]; ipcSend("@@pane:open:"+JSON.stringify({ id:id, title:DK.panes[id], x:f.x, y:f.y, w:f.w, h:f.h })); });
-    Object.keys(PEER.win).forEach(id=>{ if(want[id]) return; delete PEER.win[id]; delete PEER.out[id]; ipcSend("@@pane:close:"+id); });
+    Object.keys(want).forEach(id=>{ if(PEER.win[id]) return; PEER.win[id]=1; paneWarm(id); paneShow(id); });
+    Object.keys(PEER.win).forEach(id=>{ if(want[id]) return; delete PEER.win[id]; paneShut(id); });
     if(hadIn&&document.activeElement!==hadIn.el&&hadIn.el.isConnected&&hadIn.el.offsetParent){ hadIn.el.focus({ preventScroll:true }); try{ hadIn.el.setSelectionRange(hadIn.a, hadIn.b); }catch(x){} hadIn.el.scrollTop=hadIn.top; hadIn.el.scrollLeft=hadIn.left; }
     TRAIL.codeOn=!s.hidden.script; trailSwitch("trail-code-btn", TRAIL.codeOn); dkKeep(); dkDrawn(); dkCuts(); trailSwitch("tb-side", !s.hidden.library&&!s.float.library);
     if(first) dkFlip(first);
@@ -714,7 +720,7 @@
   // (and a panel whose style nothing has touched since it was placed the same way is left alone: setting it again would have
   // the page work out every panel's style afresh on each step of a resize)
   function dkPlace(el, css){ if(el._placed===css&&el._placedText===el.style.cssText) return;
-    const keep=["mask-image","-webkit-mask-image","--sq-t","--sq-r","--sq-b","--sq-l"].map(k=>[k, el.style.getPropertyValue(k)]);
+    const keep=["--cut-t","--cut-b","--sq-t","--sq-r","--sq-b","--sq-l"].map(k=>[k, el.style.getPropertyValue(k)]);
     el.style.cssText=css; keep.forEach(([k, v])=>{ if(v) el.style.setProperty(k, v); });
     el._placed=css; el._placedText=el.style.cssText; }
   // ── A SMALL SCREEN (a phone, the open or closed iphone duo, a window made small): the stage keeps the room and one
@@ -780,6 +786,7 @@
     if(el&&el.parentNode!==body){ body.appendChild(el); } if(el) el.style.cssText="";
   }
   function dkLayCompact(cm){
+    { const q=DK.lq; if(q){ DK.lq=null; DK.carry=null; if(DK.drag===q) DK.drag=null; document.body.classList.remove("dk-busy"); if(DK.flowRaf===-1) DK.flowRaf=0; dkLiquidEnd(q); } DK.gaps.forEach(g=>g.el.remove()); DK.gaps=[]; DK.zf={}; }      // (no drop is carried here: the panel is where it was, or where it was going)
     const s=dkState(), root=$("dk-root"); if(!root||!DK.els.library) return; const R=root.getBoundingClientRect(); if(R.width<80||R.height<80) return;
     const tall=cm==="tall", ids=dkCompactIds(), kb=tall?DKC.kb:0;
     { const t=$("dk-ctabs"); if(t) t.remove(); }
@@ -1170,7 +1177,7 @@
     if(!placed(id)&&dkFrontOf(id)===id){ const w=(s.last[id]||{}).with, f=w&&dkFrontOf(w); if(f&&f!==id&&placed(f)&&!s.hidden[f]) dkStack(id, f); else { const z=(s.last[id]||{}).zone||DK.zones.find(k=>dkDefault().zones[k].indexOf(id)>=0)||"left"; s.zones[z].push(id); } }
     else if(dkFrontOf(id)!==id) dkSwapFront(dkFrontOf(id), id);
     setTimeout(dkTold, 0); if(s.float[id]) s.float[id].z=++DK.top; dkLay(); dkShown(id); }
-  function dkShut(id, byItself){ if(dkAway("dkShut", arguments)) return; if(id==="console"&&PANEMAX.con){ paneMax("console", false); return; } if(dkCompactMode()){ if(!byItself) dkCompactShut(id); return; } DK.morph=true; const s=dkState(); if(dkUnstack(id)) dkShown(dkFrontOf((s.last[id]||{}).with)); s.hidden[id]=true; if(id==="console") HX.conAuto=false; dkLay(); dkTold(); if(id==="palette") palRetint(); }
+  function dkShut(id, byItself){ if(dkAway("dkShut", arguments)) return; poolDrop(); if(id==="console"&&PANEMAX.con){ paneMax("console", false); return; } if(dkCompactMode()){ if(!byItself) dkCompactShut(id); return; } DK.morph=true; const s=dkState(); if(dkUnstack(id)) dkShown(dkFrontOf((s.last[id]||{}).with)); s.hidden[id]=true; if(id==="console") HX.conAuto=false; dkLay(); dkTold(); if(id==="palette") palRetint(); }
   // bring a panel to view: opened if shut, its tab shown if it is behind another
   function dkReveal(id){ if(dkCompactMode()){ dkCompactOpen(id); return; } if(dkState().hidden[id]) dkOpen(id); else dkTabShow(id); }
   function dkToggle(id){ if(dkCompactMode()){ dkCompactPick(id); return; } if(dkState().hidden[id]) dkOpen(id); else dkShut(id); }
@@ -1186,19 +1193,41 @@
   }
   function dkPanelItems(){ return [{ title:"Panels" }].concat(Object.keys(DK.panes).map(id=>({ label:DK.panes[id], on:!dkState().hidden[id], act:()=>dkToggle(id) })), [{ label:"Reset Panels", act:()=>dkReset() }]); }
   function dkTold(){ if(PEER.pane) return; const s=dkState(); ipcSend("@@trail:panels:"+JSON.stringify(Object.keys(DK.panes).map(id=>({ id:id, name:DK.panes[id], on:!s.hidden[id] })))); appMenuTell(); }   // (the app's own View menu shows the same ticks)
-  window.dkMenu = function(id){ if(id==="undo"||id==="redo") histKey(id==="redo"); else if(id==="save"||id==="export") appAct(id); else if(id==="open") openAsk(); else if(id==="new") homeNew(); else if(id==="publish"){ if(TRAIL.data) appGuard(()=>runPack(TRAIL.data.path)); } else if(id==="reload"){ if(TRAIL.data) appGuard(trailReload); } else if(id==="project") projOpen(); else if(id==="setup") openSetupModal(); else if(id==="injections") openInjectionsModal(); else if(id==="reset") dkReset(); else if(DK.panes[id]){ showScreen("trail"); dkToggle(id); } };
+  window.dkMenu = function(id){ if(id==="undo"||id==="redo") histKey(id==="redo"); else if(id==="save"||id==="export"||id==="quick") appAct(id); else if(id==="open") openAsk(); else if(id==="new") homeNew(); else if(id==="publish"){ if(TRAIL.data) appGuard(()=>runPack(TRAIL.data.path)); } else if(id==="reload"){ if(TRAIL.data) appGuard(trailReload); } else if(id==="project") projOpen(); else if(id==="setup") openSetupModal(); else if(id==="injections") openInjectionsModal(); else if(id==="reset") dkReset(); else if(DK.panes[id]){ showScreen("trail"); dkToggle(id); } };
   function dkReset(){ if(dkAway("dkReset", arguments)) return; DK.morph=true; DK.st=dkDefault(); dkLay(); trailCodeFill(); dkTold(); if(TRAIL.data) trailDraw(); }
   function dkTake(id){ const s=dkState(); DK.zones.forEach(z=>{ const i=s.zones[z].indexOf(id); if(i>=0){ s.last[id]={ zone:z, at:i }; s.zones[z].splice(i, 1); } }); }
-  function dkFloat(id, x, y){       // out into a window of its own, at (x, y) or over the middle of the stage
-    if(dkAway("dkFloat", arguments)) return; DK.morph=true; const os=!!(window.ipc&&window.ipc.postMessage)&&!window.__NO_PANE_WINDOWS__&&dkTabs(id).length<2;      // (a real window where the app can make one; inside this one otherwise)
-    const s=dkState(), el=DK.els[id], r={ width:el.offsetWidth, height:el.offsetHeight }, was=s.float[id]||(s.last[id]||{}).box, wide=id==="script"?640:id==="timeline"?720:320;
-    const w=was?was.w:Math.max(wide, Math.min(r.width||wide, 760)), h=was?was.h:Math.max(260, Math.min(r.height||420, window.innerHeight*0.7));
-    dkTake(id); s.float[id]={ x:x===undefined?Math.round((window.innerWidth-w)/2):x, y:y===undefined?Math.round((window.innerHeight-h)/2):y, w:Math.round(w), h:Math.round(h), z:++DK.top, os:os }; dkLay(); if(id==="timeline") trailLanes();
+  function dkAwayAt(x, y){ return x<0||y<0||x>window.innerWidth||y>window.innerHeight; }
+  function dkCanOwn(id){ return !!(window.ipc&&window.ipc.postMessage)&&!window.__NO_PANE_WINDOWS__&&dkTabs(id).length<2; }      // (a window of its own holds one panel)
+  function dkFloatSize(id, r){ const s=dkState(), was=s.float[id]||(s.last[id]||{}).box, wide=id==="script"?640:id==="timeline"?720:320;
+    return { w:Math.round(was?was.w:Math.max(wide, Math.min(r.width||wide, 760))), h:Math.round(was?was.h:Math.max(260, Math.min(r.height||420, window.innerHeight*0.7))) }; }
+  // out of its column: afloat in this window at (x, y) or over the middle of the stage, or (`own`) in a window of its own
+  function dkFloat(id, x, y, own, size){
+    if(dkAway("dkFloat", arguments)) return; DK.morph=!DK.carry; const os=!!own&&dkCanOwn(id);
+    const s=dkState(), el=DK.els[id], z=size||dkFloatSize(id, { width:el.offsetWidth, height:el.offsetHeight });
+    dkTake(id); s.float[id]={ x:x===undefined?Math.round((window.innerWidth-z.w)/2):x, y:y===undefined?Math.round((window.innerHeight-z.h)/2):y, w:z.w, h:z.h, z:++DK.top, os:os }; dkLay(); if(id==="timeline") trailLanes();
   }
+  // where a panel docks when no place is named: where it was last, else where it is to begin with
+  function dkPlaceOf(id, zone){ const s=dkState(), last=s.last[id]||{}, first=dkDefault(), z=zone||last.zone||DK.zones.find(k=>first.zones[k].indexOf(id)>=0)||"left", n=s.zones[z].filter(p=>p!==id).length;
+    return { zone:z, at:Math.min(last.at===undefined?n:last.at, n) }; }
   function dkDock(id, zone, at){    // back into the main window: where it was last, or the zone and place given
-    if(dkAway("dkDock", arguments)) return; DK.morph=true; const s=dkState(), last=s.last[id]||{}, first=dkDefault(); { const f=s.float[id]; if(f&&f.os) DK.osFrom={ id:id, r:{ left:f.x, top:f.y, width:f.w, height:f.h } }; } if(s.float[id]) s.last[id]=Object.assign({}, last, { box:{ w:s.float[id].w, h:s.float[id].h } });
-    const box=(s.last[id]||{}).box; dkTake(id); if(box) s.last[id]=Object.assign(s.last[id]||{}, { box:box }); delete s.float[id];
-    const z=zone||last.zone||DK.zones.find(k=>first.zones[k].indexOf(id)>=0), list=s.zones[z]; list.splice(at===undefined?Math.min(last.at===undefined?list.length:last.at, list.length):Math.min(at, list.length), 0, id); dkLay(); if(id==="timeline") trailLanes();
+    if(dkAway("dkDock", arguments)) return; DK.morph=!DK.carry; const s=dkState(), f=s.float[id]; if(f&&f.os) DK.osFrom={ id:id, r:{ left:f.x, top:f.y, width:f.w, height:f.h } };
+    if(f) s.last[id]=Object.assign({}, s.last[id]||{}, { box:{ w:f.w, h:f.h } });
+    const box=(s.last[id]||{}).box, to=dkPlaceOf(id, zone); dkTake(id); if(box) s.last[id]=Object.assign(s.last[id]||{}, { box:box }); delete s.float[id];
+    s.zones[to.zone].splice(at===undefined?to.at:Math.min(at, s.zones[to.zone].length), 0, id); dkLay(); if(PEER.win[id]&&!s.float[id]){ delete PEER.win[id]; paneShut(id); } if(id==="timeline") trailLanes();
+  }
+  // the same asked for with a button or a menu: the panel lifts out and flows there by itself
+  function dkGo(id, zone, own){
+    if(dkAway("dkGo", arguments)) return; poolDrop(); const s=dkState(), el=DK.els[id], f=s.float[id], dock=!own&&(zone||f)?dkPlaceOf(id, zone):null, seen=$("dk-root").getClientRects().length>0;
+    if(f&&f.os&&seen&&MOTION_OK()&&!DK.drag&&!dkCompactMode()&&document.documentElement.dataset.layout==="detached"){ dkCome(id, dock); return; }
+    if(!MOTION_OK()||DK.drag||dkCompactMode()||(f&&f.os)||dkFrontOf(id)!==id||!el.getClientRects().length||document.documentElement.dataset.layout!=="detached"){ if(dock) dkDock(id, dock.zone, dock.at); else dkFloat(id, undefined, undefined, own); return; }
+    const r=el.getBoundingClientRect(), g={ kind:"pane", id:id, front:id, x:r.left+60, y:r.top+14, dx:60, dy:14, moved:true }; lensReady(4000);
+    dkCarry(g, { clientX:g.x, clientY:g.y }); const z=g.slab.out; dkLet(g, null, dock||{ x:Math.round((window.innerWidth-z.w)/2), y:Math.round((window.innerHeight-z.h)/2), own:own });
+  }
+  // a panel in a window of its own comes home: the drop starts where that window is and flows to the place (`g`: one already
+  // holding its place open)
+  function dkCome(id, dock, g){
+    const f=dkState().float[id]; f.os=false; if(g&&g.gap) g.gap.el.classList.remove("pool"); g=Object.assign(g||{}, { kind:"pane", id:id, front:id, x:f.x+60, y:f.y+14, dx:60, dy:14, moved:true, from:{ left:f.x, top:f.y, width:f.w, height:f.h } });
+    dkCarry(g, { clientX:g.x, clientY:g.y }); dkShown(id); dkLet(g, null, g.gap?null:dock);
   }
   function dkBands(id){             // the lines a dragged panel can be dropped on: every place in every zone
     const s=dkState(), R=$("dk-root").getBoundingClientRect(), out=[], T=36;
@@ -1212,16 +1241,16 @@
     });
     return out;
   }
-  function dkBandsDraw(bands, on){
+  function dkBandsDraw(bands){
     document.querySelectorAll(".dk-band").forEach(b=>b.remove());
-    (bands||[]).forEach(b=>{ const el=document.createElement("div"); el.className="dk-band"+(b===on?" on":""); const t=b===on?12:4;
+    (bands||[]).forEach(b=>{ const el=document.createElement("div"); el.className="dk-band"; const t=4;
       const box=b.line==="h"?[b.x, b.ly-t/2, b.w, t]:b.line==="v"?[b.lx-t/2, b.y, t, b.h]:b.line==="l"?[b.x, b.y, t, b.h]:b.line==="r"?[b.x+b.w-t, b.y, t, b.h]:[b.x, b.y+b.h-t, b.w, t];
       el.style.cssText="left:"+box[0]+"px;top:"+box[1]+"px;width:"+box[2]+"px;height:"+box[3]+"px;"; document.body.appendChild(el); });
   }
   function dkDown(e){
     if(e.button!==0) return; const t=e.target; if(!t.closest) return; const pane=t.closest(".dk-pane"), id=pane&&pane.dataset.pane, s=dkState();
     if(pane&&s.float[id]&&(s.float[id].z||0)<DK.top){ s.float[id].z=++DK.top; pane.style.zIndex=s.float[id].z; dkKeep(); }      // (a window clicked comes to the front)
-    const btn=t.closest(".dk-b"); if(btn&&pane){ e.preventDefault(); if(btn.dataset.act==="shut") dkShut(btn.dataset.tab||id); else if(btn.dataset.act==="max") paneMax(id, PANEMAX.id!==id); else if(s.float[id]) dkDock(id); else dkFloat(id); return; }
+    const btn=t.closest(".dk-b"); if(btn&&pane){ e.preventDefault(); if(btn.dataset.act==="shut") dkShut(btn.dataset.tab||id); else if(btn.dataset.act==="max") paneMax(id, PANEMAX.id!==id); else dkGo(id); return; }
     const split=t.closest(".dk-split"), grip=t.closest(".dk-rs"), bar=t.closest(".dk-bar");
     if(split){ e.preventDefault(); const z=split.dataset.split;
       if(z&&dkCompactMode()){ const R=$("dk-root").getBoundingClientRect(), r=$("dk-"+z).getBoundingClientRect(), tall=z==="bottom"&&dkCompactMode()==="tall";
@@ -1242,11 +1271,11 @@
     // (a tab moves its own panel out of the stack; the bar around the tabs moves the whole stack)
     if(bar&&pane&&PEER.pane){ e.preventDefault(); if(window.ipc) window.ipc.postMessage("@@pane:drag:"); return; }      // (a panel in its own window: its name bar moves the window, as a title bar would)
     if(bar&&pane&&!PEER.pane){ const tab=t.closest(".dk-tab"), tid=tab?tab.dataset.tab:id, out=!!tab&&dkTabs(id).length>1;
-      if(!s.float[id]||out) lensAsk(); const r=pane.getBoundingClientRect();
-      DK.drag={ kind:"pane", id:out?tid:id, front:id, tab:tid, tabOut:out, tabEl:tab, x:e.clientX, y:e.clientY, dx:e.clientX-r.left, dy:e.clientY-r.top, moved:false, floating:!!s.float[id]&&!out }; }
+      lensReady(4000); const r=pane.getBoundingClientRect();
+      DK.drag={ kind:"pane", id:out?tid:id, front:id, tab:tid, tabOut:out, tabEl:tab, x:e.clientX, y:e.clientY, dx:e.clientX-r.left, dy:e.clientY-r.top, moved:false }; }
   }
   function dkMove(e){
-    const g=DK.drag; if(!g) return;
+    const g=DK.drag; if(!g) return; if(e.buttons===0&&e.pointerType==="mouse"){ dkUp({ type:"pointercancel" }); return; }      // (let go of where this page could not hear it)
     // (a resize is laid out once a frame, at the pointer's latest place: a pointer can move more than once a frame, and each
     // layout is a whole frame's work)
     if(g.kind!=="pane"){ g.ex=e.clientX; g.ey=e.clientY; if(!DK.sizeRaf) DK.sizeRaf=requestAnimationFrame(dkSized); return; }
@@ -1262,11 +1291,8 @@
       if(g.how.indexOf("e")>=0) f.w=o.w+dx; if(g.how.indexOf("s")>=0) f.h=o.h+dy; if(g.how.indexOf("w")>=0){ const w=Math.max(240, o.w-dx); f.x=o.x+o.w-w; f.w=w; }
       dkLay(); return; }
     if(g.kind==="pane"){
-      if(!g.moved){ if(Math.abs(dx)+Math.abs(dy)<6) return; g.moved=true; document.body.classList.add("dk-busy");
-        if(!g.floating){ dkCarry(g, e); return; } g.bands=dkBands(g.id); }
-      if(g.slab){ g.slab.px=e.clientX; g.slab.py=e.clientY; return; }
-      const was=g.to; g.to=g.bands.find(b=>e.clientX>=b.x&&e.clientX<=b.x+b.w&&e.clientY>=b.y&&e.clientY<=b.y+b.h)||null; if(g.to!==was||!g.drawn){ g.drawn=true; dkBandsDraw(g.bands, g.to); }
-      const f=s.float[g.id]; f.x=e.clientX-g.dx; f.y=e.clientY-g.dy; const el=DK.els[g.id]; el.style.left=f.x+"px"; el.style.top=f.y+"px"; el.classList.add("carried");
+      if(!g.moved){ if(Math.abs(dx)+Math.abs(dy)<6) return; g.moved=true; document.body.classList.add("dk-busy"); dkCarry(g, e); }
+      else if(g.slab){ g.slab.px=e.clientX; g.slab.py=e.clientY; }
     }
   }
   // ── THE GLASS LENS. a piece of glass over the page bends what is under it: the app takes a picture of the page when
@@ -1275,6 +1301,9 @@
   // the middle magnifies a little, the colours part at the rim, and light catches the edge facing it. where there is no
   // picture yet (or no WebGL) the glass keeps its CSS look
   const LENS={ n:0, want:0, snap:null, game:null };
+  // (taking the picture holds the page up for a frame, so it is taken as the pointer comes to a panel's bar, and a press on it finds it ready)
+  function lensReady(ms){ if(performance.now()-LENS.want>ms) lensAsk(); }
+  document.addEventListener("pointerover", e=>{ if(e.pointerType==="mouse"&&!DK.drag&&!DK.lq&&e.target.closest&&e.target.closest(".dk-bar")) lensReady(1500); }, { passive:true });
   function lensAsk(){ if(!window.ipc||!MOTION_OK()) return; LENS.want=performance.now(); ipcSend("@@lens:snap"); }
   function lensUrl(what, n){ return (/Windows/.test(navigator.userAgent)?"http://peptidelens."+what+"/":"peptidelens://"+what+"/")+n; }
   window.onLensSnap=function(n, w, h){
@@ -1317,7 +1346,7 @@
   // and thins to a thread and snaps as they part, the way two drops of water do. the drop bends what is under it (the
   // page as pictured when it was lifted, with the stage's own canvas and the game laid over it live); the empty places
   // are frosted. a shadow is cast by the whole body, so it moves with the joins
-  const LQ_VS="attribute vec2 p;uniform vec4 box;uniform vec2 view;varying vec2 pg;void main(){pg=box.xy+(p*.5+.5)*box.zw;vec2 c=pg/view*2.-1.;gl_Position=vec4(c.x,-c.y,0.,1.);}";
+  const LQ_VS="attribute vec2 p;uniform vec4 box,view;varying vec2 pg;void main(){pg=box.xy+(p*.5+.5)*box.zw;vec2 c=(pg-view.xy)/view.zw*2.-1.;gl_Position=vec4(c.x,-c.y,0.,1.);}";
   const LQ_FS=`precision highp float;varying vec2 pg;
 uniform sampler2D snap,live,game;uniform vec2 snapSize;uniform vec4 liveRect,gameRect;uniform float liveOn,gameOn,snapOn,dpr,solid,fade,merge,hollow,thk;uniform vec3 back,mat,tint;
 uniform vec4 R[4],St[3];uniform float rad[4],K[4],on[4];
@@ -1364,7 +1393,7 @@ void main(){
     const loc=gl.getAttribLocation(pr, "p"); gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
     const tex=i=>{ const t=gl.createTexture(); gl.activeTexture(gl.TEXTURE0+i); gl.bindTexture(gl.TEXTURE_2D, t);
       [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T].forEach(k=>gl.texParameteri(gl.TEXTURE_2D, k, gl.CLAMP_TO_EDGE)); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR); return t; };
-    const L={ cv:cv, gl:gl, u:{}, snapTex:tex(0), liveTex:tex(1), gameTex:tex(2), had:0, hadGame:0, hadLive:-1, liveBox:null, prevBox:null,
+    const L={ cv:cv, gl:gl, u:{}, snapTex:tex(0), liveTex:tex(1), gameTex:tex(2), had:0, hadGame:0, hadLive:-1, liveBox:null,
       R:new Float32Array(16), St:new Float32Array(12), rad:new Float32Array(4), K:new Float32Array(4), on:new Float32Array(4) };
     ["snap","live","game","snapSize","liveRect","gameRect","liveOn","gameOn","snapOn","dpr","solid","fade","merge","hollow","thk","back","mat","tint","box","view"].forEach(k=>L.u[k]=gl.getUniformLocation(pr, k));
     ["R","St","rad","K","on"].forEach(k=>L.u[k]=gl.getUniformLocation(pr, k+"[0]"));
@@ -1377,22 +1406,20 @@ void main(){
   // there is no WebGL: the drop then keeps its CSS glass
   function lqDraw(bodies, o){
     const L=lqMake(); if(!L) return false; o=o||{};
-    if(L.cv.style.display==="none"){ L.cv.style.display=""; L.hadLive=-1; L.liveBox=null; L.prevBox=null; }
+    if(L.cv.style.display==="none"){ L.cv.style.display=""; L.hadLive=-1; L.liveBox=null; }
+    if(L.W!==window.innerWidth||L.H!==window.innerHeight){ L.W=window.innerWidth; L.H=window.innerHeight; L.liveBox=null; }
     const gl=L.gl, dpr=window.devicePixelRatio||1, W=window.innerWidth, H=window.innerHeight;
-    if(L.cv.width!==Math.round(W*dpr)||L.cv.height!==Math.round(H*dpr)){ L.cv.width=Math.round(W*dpr); L.cv.height=Math.round(H*dpr); L.liveBox=null; L.prevBox=null; }
-    gl.viewport(0, 0, L.cv.width, L.cv.height); gl.clearColor(0, 0, 0, 0);
-    const live=bodies.filter(Boolean), prev=L.prevBox;
-    const clearBox=box=>{ const sx=Math.max(0, Math.floor(box[0]*dpr)), sy=Math.max(0, Math.floor((H-box[3])*dpr)),
-      ex=Math.min(L.cv.width, Math.ceil(box[2]*dpr)), ey=Math.min(L.cv.height, Math.ceil((H-box[1])*dpr));
-      if(ex>sx&&ey>sy){ gl.enable(gl.SCISSOR_TEST); gl.scissor(sx, sy, ex-sx, ey-sy); gl.clear(gl.COLOR_BUFFER_BIT); gl.disable(gl.SCISSOR_TEST); } };
-    if(!live.length){ if(prev){ clearBox(prev); L.prevBox=null; } else { gl.disable(gl.SCISSOR_TEST); gl.clear(gl.COLOR_BUFFER_BIT); } return true; }
-    // (only the part of the window the bodies, their joins and their shadow cover is cleared and drawn)
-    const pad=Math.max(48, ...live.map(b=>b.k||0))+16, x0=Math.max(0, Math.min(...live.map(b=>b.x))-pad), y0=Math.max(0, Math.min(...live.map(b=>b.y))-pad),
+    const live=bodies.filter(Boolean); if(!live.length){ gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT); return true; }
+    // (only the part of the window the bodies, their joins and their shadow cover is drawn, on a canvas of about that size:
+    // one as big as the window has all the glass on the page blurred again under it each frame)
+    const pad=Math.max(48, ...live.map(b=>b.k||0))+16, px=v=>Math.floor(v*dpr)/dpr, x0=px(Math.max(0, Math.min(...live.map(b=>b.x))-pad)), y0=px(Math.max(0, Math.min(...live.map(b=>b.y))-pad)),
       x1=Math.min(W, Math.max(...live.map(b=>b.x+b.w))+pad), y1=Math.min(H, Math.max(...live.map(b=>b.y+b.h))+pad+14);
-    if(prev) clearBox([Math.min(prev[0], x0), Math.min(prev[1], y0), Math.max(prev[2], x1), Math.max(prev[3], y1)]);
-    else { gl.disable(gl.SCISSOR_TEST); gl.clear(gl.COLOR_BUFFER_BIT); }
-    L.prevBox=[x0, y0, x1, y1];
-    gl.uniform4f(L.u.box, x0, y0, Math.max(1, x1-x0), Math.max(1, y1-y0)); gl.uniform2f(L.u.view, W, H);
+    // (its size goes in steps, so it is not made anew each frame as the drop grows)
+    const fit=(have, want)=>have>=want&&have<want*2?have:Math.ceil(want/128)*128, cw=L.cw=fit(L.cw||0, x1-x0), ch=L.ch=fit(L.ch||0, y1-y0);
+    if(L.cv.width!==Math.round(cw*dpr)||L.cv.height!==Math.round(ch*dpr)){ L.cv.width=Math.round(cw*dpr); L.cv.height=Math.round(ch*dpr); L.cv.style.width=cw+"px"; L.cv.style.height=ch+"px"; }
+    L.cv.style.transform="translate("+x0+"px,"+y0+"px)";
+    gl.viewport(0, 0, L.cv.width, L.cv.height); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.uniform4f(L.u.box, x0, y0, Math.max(1, x1-x0), Math.max(1, y1-y0)); gl.uniform4f(L.u.view, x0, y0, cw, ch);
     const R=L.R, rad=L.rad, K=L.K, on=L.on, St=L.St; R.fill(0); rad.fill(0); K.fill(0); on.fill(0); St.fill(0);
     bodies.slice(0, 4).forEach((b, i)=>{ if(!b||b.w<.5||b.h<.5) return; R.set([b.x, b.y, b.w, b.h], i*4); rad[i]=Math.min(b.r||0, b.w/2, b.h/2); K[i]=b.k||0; on[i]=1; });
     (o.stale||[]).slice(0, 3).forEach((r, i)=>St.set([r.left, r.top, r.width, r.height], i*4)); gl.uniform4fv(L.u.St, St);
@@ -1420,7 +1447,9 @@ void main(){
     const b0=live[0]; gl.uniform1f(L.u.thk, o.thick||Math.max(2.5, Math.min(20, b0?Math.min(b0.w, b0.h)*.22:20)));
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4); return true;
   }
-  function lqClear(){ if(LQ.L){ LQ.L.cv.style.display="none"; LQ.L.liveBox=null; LQ.L.hadLive=-1; LQ.L.prevBox=null; } lensGameFollow(null); }
+  function lqClear(){ if(LQ.L){ LQ.L.cv.style.display="none"; LQ.L.liveBox=null; LQ.L.hadLive=-1; } lensGameFollow(null); }
+  // (made and drawn once out of sight soon after a project opens, so the first thing picked up does not wait for it)
+  function lqWarm(){ if(LQ.warm||!MOTION_OK()) return; LQ.warm=true; setTimeout(()=>{ if(!LQ.L&&!LQ.failed&&!DK.lq&&!LIFT.cur){ lqDraw([{ x:0, y:0, w:2, h:2, r:0, k:0 }], { fade:0 }); lqClear(); } }, 1200); }
   // ── LIFT: anything picked up and carried (a layer, a keyframe, a file of the library) rides in a drop of glass, the same
   // drop a panel rides in. it lifts out of where it was, the place it can go opens as a pool it leans into, and let go it
   // flows into that place and melts into what is there, or back home if there is nowhere. what is carried, where it may
@@ -1527,14 +1556,24 @@ void main(){
       const m=lone?0:-(g.split||0)*(1-p), b=g.side==="before"; g.el.style.margin=across?(b?"0 0 0 "+m+"px":"0 "+m+"px 0 0"):(b?m+"px 0 0 0":"0 0 "+m+"px 0"); });
     const root=$("dk-root");
     Object.keys(DK.zf).forEach(z=>{ const f=DK.zf[z], zone=$("dk-"+z), across=z==="bottom", px=Math.round((f.size||0)*f.cur);
-      zone.style[across?"height":"width"]=px+"px"; if(root) dkFlowVar(across?"--dk-bh":z==="left"?"--dk-lw":"--dk-rw", (px-8*(1-f.cur))+"px"); });
+      zone.style[across?"height":"width"]=px+"px"; if(root) dkEdgeVar(z, across?"--dk-bh":z==="left"?"--dk-lw":"--dk-rw", (px-8*(1-f.cur))+"px", dkState()); });
   }
   // a column's size while it flows is written on the few things placed by it, not on the dock or the stage around them: a
   // variable changed on an element restyles everything inside it, every frame. dkLay writes the settled sizes on the
   // dock again and lifts these
-  const DK_FLOW_VAR_ON="#dk-root>.dk-split,.dk-mid>.dk-split,#dk-bottom,#dk-right,.tv-stage .tv-corner,.tv-stage .tv-strip,.tv-stage .file-tray,.tv-stage .live-chip,.tv-tiles";
-  function dkFlowVar(k, v){ DK.flowVars=DK.flowVars||{}; DK.flowVars[k]=v; document.querySelectorAll(DK_FLOW_VAR_ON).forEach(el=>el.style.setProperty(k, v)); }
-  function dkFlowVarsDone(){ const fv=DK.flowVars; if(!fv) return; DK.flowVars=null; document.querySelectorAll(DK_FLOW_VAR_ON).forEach(el=>Object.keys(fv).forEach(k=>el.style.removeProperty(k))); }
+  function dkFlowVarsDone(){ const fv=DK.flowVars; if(!fv) return; DK.flowVars=null;
+    if(DK.edged){ DK.edged.forEach(([el, k])=>el.style.removeProperty(k)); DK.edged=null; } }
+  // a side being resized, or flowing open or shut: its size goes to the small things placed by it, and the columns that end at it are moved
+  // themselves. the same places as the stylesheet's --dk-lb, --dk-rb, --dk-tl and --dk-tr
+  const DK_EDGE_VAR_ON="#dk-root .dk-split[data-split],.dk-tuck,.tv-stage .tv-corner,.tv-stage .tv-strip,.tv-stage .file-tray,.tv-stage .live-chip,.tv-stage .live-owed,.tv-tiles";
+  function dkEdgeVar(z, k, v, s){
+    DK.flowVars=DK.flowVars||{}; DK.flowVars[k]=v; DK.edged=DK.edged||[];
+    const put=(el, prop, val)=>{ if(!el) return; el.style.setProperty(prop, val); if(!DK.edged.some(q=>q[0]===el&&q[1]===prop)) DK.edged.push([el, prop]); };
+    document.querySelectorAll(DK_EDGE_VAR_ON).forEach(el=>put(el, k, v)); if(document.documentElement.dataset.layout!=="detached") return;
+    const px=parseFloat(v)+8, split=q=>document.querySelector('#dk-root .dk-split[data-split="'+q+'"]');
+    if(z==="bottom") ["left", "right"].forEach(q=>[$("dk-"+q), split(q)].forEach(el=>put(el, "bottom", 8+(s.tuck&&s.tuck[q]?0:px)+"px")));
+    else if(s.tuck&&s.tuck[z]) { [$("dk-bottom"), split("bottom")].forEach(el=>put(el, z, 8+px+"px")); put(document.querySelector('.dk-tuck[data-side="'+z+'"]'), z, 3+px+"px"); }
+  }
   function dkFlowTick(){
     DK.flowRaf=0; const now=performance.now(); let going=false, ended=false;
     DK.gaps.forEach(g=>{ if(flowAt(g, now)<1) going=true; else if(g.to===0&&!g.keep){ g.dead=true; ended=true; } });
@@ -1565,18 +1604,21 @@ void main(){
   // the drop: the two join, and the drop leans into it. let go, the drop flows into the pool, the two are one body, and
   // that body turns into the panel. nothing bounces
   function dkCarry(g, e){
-    const s=dkState(), id=g.id, now=performance.now(), at=DK.els[g.front].getBoundingClientRect();
+    if(PEER.pool&&PEER.pool!==g) poolDrop(); if(DK.lq&&DK.lq.slab) dkLiquidDone(DK.lq);      // (one still landing lands now)
+    const s=dkState(), id=g.id, now=performance.now(), at=g.from||DK.els[g.front].getBoundingClientRect(), out=dkFloatSize(id, at);
     // (a tab pulled out starts as the tab and grows into the drop; a stack lifted starts as the whole panel)
     const r=g.tabOut?g.tabEl.getBoundingClientRect():at, pw=at.width, ph=at.height;
     const w=Math.round(Math.max(170, Math.min(280, pw*0.62))), h=Math.round(Math.max(96, Math.min(170, ph*0.36)));
     let car=$("dk-carrier"); if(!car){ car=document.createElement("div"); car.id="dk-carrier"; document.body.appendChild(car); }
     car.style.cssText="transform:translate("+r.left+"px,"+r.top+"px);width:"+r.width+"px;height:"+r.height+"px;";
-    g.stale={}; g.stale[dkZoneOf(g.front)]=1; DK.carry=id;
+    g.stale=g.stale||{}; if(dkZoneOf(g.front)) g.stale[dkZoneOf(g.front)]=1; DK.carry=id;
+    // (where it is now, should the drag be called off)
+    { const f=s.float[id], z=dkZoneOf(id); if(g.tabOut){ const l=dkTabs(g.front), i=l.indexOf(id); g.was={ tab:l[i?i-1:1], at:i }; } else g.was=f?{ x:f.x, y:f.y }:{ zone:z, at:z?s.zones[z].indexOf(id):0 }; }
     if(g.tabOut){ dkUnstack(id); g.home=null; g.homeTab={ x:r.left, y:r.top, w:r.width, h:r.height, t0:now }; } else g.home=dkVacate(id);
     dkLay(); dkFlowGo();
-    const lab=document.createElement("div"); lab.className="dk-slab"; lab.innerHTML="<div class='own'>its own window</div>"; document.body.appendChild(lab);
+    const lab=document.createElement("div"); lab.className="dk-slab"; lab.innerHTML="<div class='own'>New Window</div>"; document.body.appendChild(lab);
     const ox=Math.max(18, Math.min(w-18, g.dx/pw*w)), oy=Math.max(14, Math.min(h-14, Math.min(g.dy, 24)/Math.max(24, ph)*h+14));
-    g.slab={ held:true, el:lab, car:car, pw:pw, ph:ph, w:w, h:h, ox:ox, oy:oy, x:r.left, y:r.top, cw:r.width, ch:r.height, vx:0, vy:0, vw:0, vh:0, r:12, t:now, mode:"carry", px:e.clientX, py:e.clientY, sx0:e.clientX, sy0:e.clientY, born:now, big:0, vbig:0 };
+    g.slab={ held:true, el:lab, car:car, w:w, h:h, ox:ox, oy:oy, x:r.left, y:r.top, cw:r.width, ch:r.height, vx:0, vy:0, vw:0, vh:0, r:12, t:now, mode:"carry", px:e.clientX, py:e.clientY, sx0:e.clientX, sy0:e.clientY, born:now, big:g.tabOut?0:1, vbig:0, out:out, k:g.tabOut?Math.max(r.width/out.w, r.height/out.h):1, vk:0 };
     dkLiquid(g, now);
   }
   // spring one value toward `to` (critically damped: it never passes it)
@@ -1586,7 +1628,8 @@ void main(){
   function lqDropStep(d, tx, ty, tw, th, tr, dt, still, wp, ws){
     if(still){ d.x=tx; d.y=ty; d.cw=tw; d.ch=th; d.r=tr; d.vx=d.vy=0; }
     else { lqSpring(d, "x", "vx", tx, wp, dt); lqSpring(d, "y", "vy", ty, wp, dt); lqSpring(d, "cw", "vw", tw, ws, dt); lqSpring(d, "ch", "vh", th, ws, dt); d.r+=(tr-d.r)*Math.min(1, dt*10); }
-    const q=1-(d.calm||0)*.75, ax=Math.min(.16, Math.abs(d.vx)/2200)*q, ay=Math.min(.16, Math.abs(d.vy)/2200)*q, sx=1+ax-ay*.6, sy=1+ay-ax*.6, dw=d.cw*sx, dh=d.ch*sy;
+    // (a share of its size only while it is small: a panel's width stretched by a sixth threw what is in it off to the side)
+    const q=1-(d.calm||0)*.75, ax=Math.min(.16, 24/Math.max(1, d.cw), Math.abs(d.vx)/2200)*q, ay=Math.min(.16, 24/Math.max(1, d.ch), Math.abs(d.vy)/2200)*q, sx=1+ax-ay*.6, sy=1+ay-ax*.6, dw=d.cw*sx, dh=d.ch*sy;
     return { x:d.x+(d.cw-dw)/2, y:d.y+(d.ch-dh)/2, w:dw, h:dh, r:d.r, k:0 };
   }
   // a place a drop can join: a rounded box, its join reaching k, less where the two still lie over each other (there is
@@ -1605,10 +1648,11 @@ void main(){
     // draws in to the drop again, so the place shows round it)
     // (it draws in over a place only once the pointer has stayed there a moment: passing over places on the way does not pump it)
     if(sl.mode==="carry"){ if(g.over){ if(!sl.overAt) sl.overAt=now; } else sl.overAt=0;
-      const pulled=now-sl.born>240&&(g.home?g.leftHome:Math.hypot(sl.px-sl.sx0, sl.py-sl.sy0)>48), want=pulled&&!(g.over&&now-sl.overAt>140)?1:0;
+      if(!sl.loose) sl.loose=!g.tabOut||(now-sl.born>120&&Math.hypot(sl.px-sl.sx0, sl.py-sl.sy0)>40);
+      const want=sl.loose&&!(g.over&&now-sl.overAt>140)?1:0;
       if(still) sl.big=want; else lqSpring(sl, "big", "vbig", want, 11, dt); }
     const B=Math.max(0, Math.min(1, sl.big)), lp=(a, b)=>a+(b-a)*B; sl.calm=B;      // (panel-sized, it stretches less as it moves)
-    let tw=lp(sl.w, sl.pw), th=lp(sl.h, sl.ph), tx=sl.px-lp(sl.ox, Math.max(18, Math.min(sl.pw-18, g.dx))), ty=sl.py-lp(sl.oy, Math.max(8, Math.min(28, g.dy))), tr=lp(Math.min(sl.w, sl.h)*0.36, 12);
+    const O=sl.out; let tw=lp(sl.w, O.w), th=lp(sl.h, O.h), tx=sl.px-lp(sl.ox, Math.max(18, Math.min(O.w-18, g.dx))), ty=sl.py-lp(sl.oy, Math.max(8, Math.min(28, g.dy))), tr=lp(Math.min(sl.w, sl.h)*0.36, 12);
     const gr=gp&&gp.el.isConnected?gp.el.getBoundingClientRect():null, open=gp&&gp.full>0?Math.min(1, gp.cur/gp.full):0;
     if(sl.mode==="carry"&&gr){ const across=gp.zone==="bottom";
       // (leaning into the pool: drawn toward it across the column, and flattened against it)
@@ -1621,8 +1665,9 @@ void main(){
       tx+=(b.left+b.width/2-(tx+tw/2))*.35*open; ty+=(b.bottom+10-ty)*.3*open; th*=1-.08*open;
       // (and kept under the bar, so the tabs it joins stay in sight)
       { const below=jn.bar.getBoundingClientRect().bottom+6; if(ty<below) ty+=(below-ty)*Math.min(1, open*1.5); } }
-    if(sl.mode==="carry"){ tx=Math.max(6, Math.min(window.innerWidth-tw-6, tx)); ty=Math.max(6, Math.min(window.innerHeight-th-6, ty)); }
-    if(sl.mode==="land"){ const b=sl.to(); if(b){ tx=b.left; ty=b.top; tw=b.width; th=b.height; tr=sl.toTab?7:12; if(b.width>40&&!sl.toTab){ sl.pw=b.width; sl.ph=b.height; } } }
+    // (held in the window, whole, however near its edge the pointer goes; with the pointer past the edge it is about to be a window of its own)
+    if(sl.mode==="carry"){ tx=Math.max(6, Math.min(window.innerWidth-tw-6, tx)); ty=Math.max(6, Math.min(window.innerHeight-th-6, ty)); g.away=dkAwayAt(sl.px, sl.py); if(g.away&&dkCanOwn(g.id)) paneWarm(g.id, O); }
+    if(sl.mode==="land"){ const b=sl.to(); if(b){ tx=b.left; ty=b.top; tw=b.width; th=b.height; tr=sl.toTab?7:12; } }
     const drop=lqDropStep(sl, tx, ty, tw, th, tr, dt, still, sl.mode==="land"?17:34, sl.mode==="land"?17:20), dw=drop.w, dh=drop.h;
     // the places: the room left (its join reaching far, so the neck stretches before it parts) and the places opening or closing
     const bodies=[drop]; const place=(x, k)=>{ if(!x.el.isConnected) return; const b=lqPlace(drop, x.el.getBoundingClientRect(), k, 2); if(b) bodies.push(b); };
@@ -1641,26 +1686,32 @@ void main(){
     // (arriving, the clear drop and the pool become one glass)
     if(sl.mode==="land"&&(sl.into||sl.toTab)) o.merge=Math.min(1, (Math.abs(sl.x-tx)+Math.abs(sl.y-ty)+Math.abs(sl.cw-tw)+Math.abs(sl.ch-th))/90);
     if(sl.mode==="land"&&sl.melt!==undefined){ const m=Math.min(1, (now-sl.melt)/(still?1:300)); o={ fade:1-flowEase(m), merge:o.merge, stale:o.stale }; if(m>=1){ dkLiquidEnd(g); return; } }
-    o.hollow=sl.held?1:0;
+    // (hollow to the end: a drop that filled as it let go of the panel hid what is in it for a moment)
+    o.hollow=1;
     // (everything is measured: now the page moves)
     later.forEach(f=>f()); if(DK.flowRaf===-1){ DK.flowRaf=0; dkFlowTick(); }
     const drew=lqDraw(bodies, o); sl.el.classList.toggle("lensed", drew);
-    // the panel itself, in the drop: at its own size (its place's, landing), scaled as one to cover the drop from its top
-    // left, so what is in it is never stretched; landing, the drop reaches its place's size and the scale reaches one
-    if(sl.held){ const el=DK.els[g.id], sc0=Math.max(dw/Math.max(1, sl.pw), dh/Math.max(1, sl.ph)), sc=sl.mode==="carry"?sc0:Math.min(1, sc0);      // (carried, it always covers the drop: stretched past its size, the panel grows with it rather than leave glass showing)
+    // the panel itself, in the drop: laid out at the drop's own size, so what is in it reflows as the drop grows or shrinks and is
+    // never cropped or stretched; the glass stretches round it as it moves, and it hangs still in the middle. it is drawn at its own scale, but for the small drop it is over a place and the tab it
+    // comes from or goes to: that scale is a spring of its own
+    if(sl.held){ const el=DK.els[g.id], small=Math.max(sl.w/O.w, sl.h/O.h), kt=sl.mode==="land"?(sl.toTab?small*.6:1):lp(small, 1);
+      if(still) sl.k=kt; else lqSpring(sl, "k", "vk", kt, sl.mode==="land"?17:20, dt); const sc=Math.abs(sl.k-1)<.004?1:Math.max(.05, Math.min(1, sl.k)), W=Math.round(sl.cw/sc), H=Math.round(sl.ch/sc);
       sl.car.style.transform="translate("+drop.x.toFixed(2)+"px,"+drop.y.toFixed(2)+"px)"; sl.car.style.width=dw.toFixed(2)+"px"; sl.car.style.height=dh.toFixed(2)+"px"; sl.car.style.borderRadius=drop.r.toFixed(1)+"px";
       sl.car.classList.toggle("bare", !drew);
       const op=sl.toTab?Math.max(0, Math.min(1, (dh-30)/90)):1;
       // (only what changed is written: the whole style rewritten restyles everything in the panel, every frame)
-      const fix="position:absolute;left:0;top:0;margin:0;flex:none;width:"+sl.pw.toFixed(1)+"px;height:"+sl.ph.toFixed(1)+"px;transform-origin:0 0;";
+      const fix="position:absolute;left:0;top:0;margin:0;flex:none;width:"+W+"px;height:"+H+"px;transform-origin:0 0;";
       if(sl.fix!==fix||el.style.position!=="absolute"){ sl.fix=fix; el.style.cssText=fix; sl.sc=sl.op=null; }
-      const scs="scale("+sc.toFixed(4)+")", ops=op<1?op.toFixed(3):""; if(scs!==sl.sc){ sl.sc=scs; el.style.transform=scs; } if(ops!==sl.op){ sl.op=ops; el.style.opacity=ops; } }
+      const scs="translate("+((dw-sl.cw)/2).toFixed(1)+"px,"+((dh-sl.ch)/2).toFixed(1)+"px) scale("+sc.toFixed(4)+")", ops=op<1?op.toFixed(3):""; if(scs!==sl.sc){ sl.sc=scs; el.style.transform=scs; } if(ops!==sl.op){ sl.op=ops; el.style.opacity=ops; } }
     sl.el.style.transform="translate("+drop.x.toFixed(1)+"px,"+drop.y.toFixed(1)+"px)"; sl.el.style.width=drop.w.toFixed(1)+"px"; sl.el.style.height=drop.h.toFixed(1)+"px"; sl.el.style.borderRadius=drop.r.toFixed(1)+"px";
-    sl.el.classList.toggle("free", sl.mode==="carry"&&!g.over&&!(home&&home.cur>home.full*.25)); sl.el.style.opacity=sl.mode==="land"?"0":"";
-    if(sl.mode==="land"&&sl.melt===undefined&&sl.ready()){ const d=Math.abs(sl.x-tx)+Math.abs(sl.y-ty)+Math.abs(sl.cw-tw)+Math.abs(sl.ch-th); if(d<2||still||now-sl.landAt>1400) sl.commit(now); }
+    sl.el.classList.toggle("free", sl.mode==="carry"&&!!g.away&&dkCanOwn(g.id)); sl.el.style.opacity=sl.mode==="land"?"0":"";
+    if(sl.mode==="land"&&sl.melt===undefined&&sl.ready()){ const d=Math.abs(sl.x-tx)+Math.abs(sl.y-ty)+Math.abs(sl.cw-tw)+Math.abs(sl.ch-th); if(d<(sl.toTab?4:.8)||still||now-sl.landAt>1400) sl.commit(now); }
     requestAnimationFrame(t=>dkLiquid(g, t));
   }
-  function dkLiquidEnd(g){ const sl=g.slab; if(!sl) return; sl.gone=true; if(DK.lq===g){ DK.lq=null; if(DK.flowRaf===-1){ DK.flowRaf=0; dkFlowGo(); } } sl.el.remove(); if(sl.car) sl.car.remove(); lqClear(); g.slab=null; dkBandsDraw(null); }
+  // (where nothing could take the panel out of it, as with another screen showing by then, it is kept for the next layout)
+  function dkCarrierOff(sl){ sl.car.querySelectorAll(":scope>.dk-pane").forEach(el=>{ el.style.cssText=""; $("dk-hold").appendChild(el); }); sl.car.remove(); }
+  function dkLiquidDone(g){ const sl=g.slab; if(sl.melt===undefined&&sl.commit) sl.commit(performance.now()); if(g.slab) dkLiquidEnd(g); }
+  function dkLiquidEnd(g){ const sl=g.slab; if(!sl) return; sl.gone=true; if(DK.lq===g){ DK.lq=null; if(DK.flowRaf===-1){ DK.flowRaf=0; dkFlowGo(); } } sl.el.remove(); dkCarrierOff(sl); lqClear(); g.slab=null; dkBandsDraw(null); }
   // what is under the pointer while carrying: a place held a moment opens; leaving it closes it again
   function dkAim(g, now){ dkAimAt(g, now); g.over=!!(g.gap||(g.join&&!g.join.closing)||g.candKey); }
   function dkAimAt(g, now){
@@ -1678,7 +1729,7 @@ void main(){
     if(!b&&inHome&&g.leftHome) b={ zone:g.home.zone, at:g.home.at, home:true };
     const key=b?b.zone+":"+b.at:null; if(key!==g.candKey){ g.candKey=key; g.candAt=now; }
     if(b&&b.home){ dkGapOpen(g, b); return; }
-    const lines=JSON.stringify(g.bands.map(b=>[b.x|0, b.y|0])); if(lines!==g.lines){ g.lines=lines; dkBandsDraw(g.bands, null); }
+    const lines=JSON.stringify(g.bands.map(b=>[b.x|0, b.y|0])); if(lines!==g.lines){ g.lines=lines; dkBandsDraw(g.bands); }
     // (held a moment, so passing over a place on the way somewhere else does not set the panels moving)
     if(b&&now-g.candAt>110) dkGapOpen(g, b);
   }
@@ -1720,36 +1771,41 @@ void main(){
   }
   // let go: into the pool held open, back into the room it left if that is still open under it, or out on its own. the
   // panel stays in the drop until the drop has reached its place, and is handed over there at the size it is drawn at
-  function dkLet(g, e){
-    const sl=g.slab, s=dkState(), id=g.id, el=DK.els[id]; sl.mode="land"; sl.landAt=performance.now(); sl.px=e.clientX; sl.py=e.clientY;
-    let gp=g.gap; if(!gp&&g.home&&DK.gaps.indexOf(g.home)>=0){ const b=g.home.el.getBoundingClientRect(); if(b.width>4&&b.height>4&&e.clientX>=b.left&&e.clientX<=b.right&&e.clientY>=b.top&&e.clientY<=b.bottom){ gp=g.home; flowTo(gp, gp.full); dkFlowGo(); } }
+  function dkLet(g, e, to){          // (`to`: where, when no hand is carrying it: a place { zone, at } or a point { x, y })
+    const sl=g.slab, s=dkState(), id=g.id, el=DK.els[id]; sl.mode="land"; sl.landAt=performance.now(); if(e){ sl.px=e.clientX; sl.py=e.clientY; }
+    if(to&&to.zone) dkGapOpen(g, to); let gp=g.gap; if(e) g.away=dkAwayAt(e.clientX, e.clientY); if(!e) e={ clientX:-1e4, clientY:-1e4 }; if(!gp&&g.home&&DK.gaps.indexOf(g.home)>=0){ const b=g.home.el.getBoundingClientRect(); if(b.width>4&&b.height>4&&e.clientX>=b.left&&e.clientX<=b.right&&e.clientY>=b.top&&e.clientY<=b.bottom){ gp=g.home; flowTo(gp, gp.full); dkFlowGo(); } }
     // (let go over a place before it had opened, as a quick flick does: it opens now and the drop goes there)
     if(!gp&&!(g.join&&!g.join.closing)){ const x=e.clientX, y=e.clientY, jt=dkJoinAt(g, x, y);
       if(jt) dkJoinOpen(g, jt); else { const b=dkBands(g.id).find(b=>x>=b.x&&x<=b.x+b.w&&y>=b.y&&y<=b.y+b.h); if(b){ dkGapOpen(g, b); gp=g.gap; } } }
-    dkBandsDraw(null);
-    const hand=(now, put)=>{ const fin=sl.to(); sl.to=()=>fin; sl.held=false; DK.carry=null; DK.from={ id:id }; dkMoveKeep(el, put); DK.from=null; sl.melt=now; };
+    dkBandsDraw(null); if(gp||(g.join&&!g.join.closing)) paneCool(id);
+    const hand=(now, put)=>{ const fin=sl.to(); sl.to=()=>fin; sl.held=false; DK.carry=null; DK.from={ id:id }; dkMoveKeep(el, put); DK.from=null; dkCarrierOff(sl); sl.melt=now; };      // (the carrier's glass goes with it, or it would lie over the panel)
     const jn=g.join&&!g.join.closing?g.join:null;
     // into a stack's tabs: the drop flows into the tab opened for it, the panel drawing in to it as its name comes up there;
     // then it is that stack's shown tab, the lozenge sliding over to it
     if(jn){ const f=jn.front; sl.toTab=jn; jn.el.classList.add("named"); sl.to=()=>jn.el.isConnected?jn.el.getBoundingClientRect():null; sl.ready=()=>jn.f.cur===jn.f.to;
-      sl.commit=now=>hand(now, ()=>{ const from=dkThumbAt(f, id); jn.el.remove(); g.join=null; dkStack(id, f, jn.at); DK.thumbFrom=from; dkLay(); dkShown(id); dkFrontIn(id); }); return; }
+      sl.commit=now=>hand(now, ()=>{ const from=dkThumbAt(f, id); jn.el.remove(); g.join=null;
+        // (a floating window of several tabs brings them all)
+        const rest=dkTabs(id).filter(x=>x!==id); delete s.stacks[id]; dkTake(id); delete s.float[id]; let to=f; rest.concat([id]).forEach((x, i)=>{ dkStack(x, to, jn.at+i); to=x; }); DK.thumbFrom=from; dkLay(); dkShown(id); dkFrontIn(id); }); return; }
     if(gp){ gp.keep=true; sl.into=gp; sl.to=()=>gp.el.isConnected?gp.el.getBoundingClientRect():null; sl.ready=()=>gp.cur===gp.to&&!DK.zf[gp.zone];
       sl.commit=now=>{ s.w[id]=gp.full; DK.gaps=DK.gaps.filter(x=>x!==gp); hand(now, ()=>dkDock(id, gp.zone, gp.at)); };
       return; }
-    // out on its own: in a window of this one, the drop flows to where it now floats; in a window of its own it shrinks away under the pointer
-    dkFloat(id, Math.round(e.clientX-Math.min(g.dx, 120)), Math.round(e.clientY-14));
-    const f=s.float[id];
-    if(f&&!f.os) sl.to=()=>({ left:f.x, top:f.y, width:f.w, height:f.h });
-    else { sl.to=()=>({ left:e.clientX-12, top:e.clientY-12, width:24, height:24 }); sl.pw=sl.cw; sl.ph=sl.ch; }
-    sl.ready=()=>true; sl.commit=now=>hand(now, ()=>dkLay());
+    // out on its own: afloat right where it is; past the window's edge, in a window of its own, the drop waiting at the edge
+    // it left by until that window is up
+    const own=to?!!to.own:g.away&&dkCanOwn(id), O=sl.out, px=to?to.x:sl.px-Math.max(18, Math.min(O.w-18, g.dx)), py=to?to.y:sl.py-Math.max(8, Math.min(28, g.dy)), inX=Math.max(6, Math.min(window.innerWidth-O.w-6, px)), inY=Math.max(6, Math.min(window.innerHeight-O.h-6, py));
+    if(!own) paneCool(id); dkFloat(id, Math.round(own||to?px:inX), Math.round(own||to?py:inY), own, O); const f=s.float[id];
+    sl.to=own?()=>({ left:inX, top:inY, width:O.w, height:O.h }):()=>({ left:f.x, top:f.y, width:f.w, height:f.h });
+    sl.ready=own?()=>!!PEER.shown[id]||performance.now()-sl.landAt>4600:()=>true; sl.commit=now=>hand(now, ()=>dkLay());
+  }
+  // a drag called off: back to its tab, its place in the column, or where it floated
+  function dkBack(g){
+    if(g.gap) dkGapShut(g); if(g.join) dkJoinShut(g); paneCool(g.id); const w=g.was;
+    if(w.tab&&dkFrontOf(w.tab)&&DK.els[dkFrontOf(w.tab)].getClientRects().length){ dkJoinOpen(g, dkFrontOf(w.tab)); g.join.at=w.at; dkLet(g, null); } else dkLet(g, null, w.zone||w.x!==undefined?w:dkPlaceOf(g.id));
   }
   function dkUp(e){
     if(DK.sizeRaf){ cancelAnimationFrame(DK.sizeRaf); dkSized(); }      // (the last place the pointer was moved to, not yet laid out)
     const g=DK.drag; if(!g) return; DK.drag=null; document.body.classList.remove("dk-busy", "dk-sizing"); dkBandsDraw(null); if(g.el) g.el.classList.remove("on");
     if(g.kind!=="pane") dkgLet();
-    if(g.kind==="pane"){ DK.els[g.id].classList.remove("carried"); if(!g.moved){ if(g.tab) dkTabShow(g.tab); return; }
-      if(g.slab){ dkLet(g, e); return; }      // (the glass carried lands, and becomes the panel where it now is)
-      if(g.to) dkDock(g.id, g.to.zone, g.to.at); else dkLay(); return; }
+    if(g.kind==="pane"){ if(!g.moved){ if(g.tab) dkTabShow(g.tab); } else if(g.slab){ if(e.type==="pointercancel") dkBack(g); else dkLet(g, e); } return; }      // (the glass carried lands, and becomes the panel where it now is)
     if(g.kind==="edge"&&g.detents){ const s=dkState(), v=s.csize.bottom||0, T=g.total;      // (the sheet let go: it settles folded, at half or full, whichever is nearest)
       if(v<T*0.22){ s.csize.bottom=Math.round(T*0.48); DKC.detent="fold"; } else if(v>T*0.78){ s.csize.bottom=Math.round(T*0.48); DKC.detent="full"; } else DKC.detent="half"; }
     dkLay(); if(g.kind!=="size"||g.id==="timeline") trailLanes();
@@ -1760,10 +1816,8 @@ void main(){
     const bar=el.querySelector(":scope>.dk-bar"), on=!!bar&&document.documentElement.dataset.layout==="detached"&&!document.documentElement.dataset.compact&&!el.classList.contains("solo")&&!!el.offsetParent
       &&(el.classList.contains("float")||el.parentNode.classList.contains("dk-zone"));
     let svg=el.querySelector(":scope>.dk-cut");
-    if(!on){ if(el.classList.contains("cut")){ el.classList.remove("cut"); el.style.removeProperty("mask-image"); el.style.removeProperty("-webkit-mask-image"); el._cut=null; } el._maskWant=null; if(svg) svg.remove(); return; }
-    // (while a resize is held or its panels spring back, the mask on stretches with the panel: a new one each frame was
-    // drawn as no panel at all until it decoded, so the panels blinked out for the whole drag. it is drawn anew once they settle)
-    if(DK.squeeze&&el.classList.contains("cut")) return;
+    if(!on){ if(el.classList.contains("cut")){ el.classList.remove("cut", "stepped"); el._cut=null; } if(svg) svg.remove(); return; }
+    el.classList.add("cut");      // (it puts the bar's buttons beside its tabs, which is what is measured)
     const w=el.offsetWidth, h=el.offsetHeight, b=bar.offsetHeight, R=parseFloat(getComputedStyle(el).borderTopLeftRadius)||12, f=7; let t=0;
     Array.from(bar.children).forEach(c=>{ if(!c.classList.contains("spacer")&&c.offsetWidth) t=Math.max(t, c.offsetLeft+c.offsetWidth); });
     t=Math.ceil(t+6);
@@ -1772,24 +1826,17 @@ void main(){
     const d=!stepped?whole
       :"M0 "+R+"A"+R+" "+R+" 0 0 1 "+R+" 0H"+(t-R)+"A"+R+" "+R+" 0 0 1 "+t+" "+R+"V"+(b-f)+"A"+f+" "+f+" 0 0 0 "+(t+f)+" "+b+"H"+(w-R)+"A"+R+" "+R+" 0 0 1 "+w+" "+(b+R)
         +"V"+(h-R)+"A"+R+" "+R+" 0 0 1 "+(w-R)+" "+h+"H"+R+"A"+R+" "+R+" 0 0 1 0 "+(h-R)+"Z";
-    // (a layout that rewrites the panel's whole style takes the mask with it: then it is set again)
-    if(el._cut===d+w+","+h&&(el._maskWant||el.style.getPropertyValue("mask-image")||el.style.getPropertyValue("-webkit-mask-image"))) return; el._cut=d+w+","+h;
+    if(el._cut===d) return; el._cut=d;
+    el.style.setProperty("--cut-t", t+"px"); el.style.setProperty("--cut-b", b+"px"); el.classList.toggle("stepped", stepped);
     // (the slot's own edge, from the tab's top to where the body's corner begins: drawn faint, as the mask leaves it)
     const slot=stepped?"M"+(t-R)+" 0H"+(w-R)+"A"+R+" "+R+" 0 0 1 "+w+" "+R+"V"+(b+R):"";
-    const mask="<svg xmlns='http://www.w3.org/2000/svg' width='"+w+"' height='"+h+"' viewBox='0 0 "+w+" "+h+"'><path d='"+whole+"' fill='#fff' fill-opacity='.55'/><path d='"+d+"' fill='#fff'/></svg>";
     if(!svg){ const id="dkc-"+el.dataset.pane; el.insertAdjacentHTML("beforeend", "<svg class='dk-cut' aria-hidden='true'><defs><linearGradient id='"+id+"' x1='0' y1='0' x2='.55' y2='1'>"
         +"<stop offset='0' style='stop-color:var(--rim)'/><stop offset='.22' style='stop-color:var(--rim-lo)'/><stop offset='.48' style='stop-color:transparent'/>"
         +"<stop offset='.7' style='stop-color:transparent'/><stop offset='1' style='stop-color:var(--rim-lo)'/></linearGradient></defs><path fill='none' stroke='url(#"+id+")' stroke-width='2' vector-effect='non-scaling-stroke'/>"
         +"<path class='slot' fill='none' stroke='url(#"+id+")' stroke-width='2' vector-effect='non-scaling-stroke'/></svg>");
       svg=el.querySelector(":scope>.dk-cut"); }
     const ps=svg.querySelectorAll("path"); ps[0].setAttribute("d", d); ps[1].setAttribute("d", slot);
-    svg.setAttribute("viewBox", "0 0 "+w+" "+h); svg.setAttribute("preserveAspectRatio", "none");      // (stretched with the mask, while a new size is drawn)
-    // (the mask is set as itself, not through a variable: a variable is inherited, and changed it restyles all the panel holds.
-    // a mask picture is decoded apart from the page, and one not decoded yet masks the whole panel away: so the new one goes
-    // on only once it is decoded, and until then the one before stays, stretched to the new size for those few frames)
-    const src="data:image/svg+xml,"+encodeURIComponent(mask), url="url(\""+src+"\")", im=new Image(); el._maskWant=url;
-    const put=()=>{ if(el._maskWant!==url) return; el._maskWant=null; el._maskImg=im; el.style.setProperty("-webkit-mask-image", url); el.style.setProperty("mask-image", url); el.classList.add("cut"); };
-    im.src=src; (im.decode?im.decode():Promise.resolve()).then(()=>requestAnimationFrame(put), put);      // (a frame after it is decoded: put on at once, WebKit still sometimes paints a frame without it)
+    svg.setAttribute("viewBox", "0 0 "+w+" "+h); svg.setAttribute("preserveAspectRatio", "none");
   }
   function dkCuts(){ Object.values(DK.els).forEach(dkCut); }
   // ── RESIZING, AS GLASS. a pill of glass sits in the gap under the pointer and runs along it with the pointer; held, it
@@ -1816,7 +1863,10 @@ void main(){
     dkgRun();
   }
   // a resize begins: the handle is held, and the panels it moves are the ones that give
-  function dkgHold(g){
+  // (a script's box holds all of its text, which a new width lays out again whole: while a panel is resized the box keeps its
+  // width, as what shows is the coloured text over it)
+  function dkCodeStill(on){ const ta=$("trail-code-text"); if(!ta) return; if(!on) ta.style.removeProperty("width"); else if(ta.offsetParent&&!HX.wrap) ta.style.width=ta.offsetWidth+"px"; }
+  function dkgHold(g){ dkCodeStill(true);
     DKG.held=true; DK.squeeze=true; DKG.gap=g.el||DKG.gap; DKG.lx=null; DKG.ly=null; const s=dkState(), sq=[];
     const add=(id, axis, sign, end)=>{ const el=DK.els[id]; if(el) sq.push({ el:el, axis:axis, sign:sign, end:end, w:el.offsetWidth, h:el.offsetHeight, e:{ p:0, v:0 } }); };
     const shown=z=>s.zones[z].filter(id=>!s.hidden[id]&&dkFrontOf(id)===id);
@@ -1825,7 +1875,7 @@ void main(){
     else if(g.kind==="size"){ if(g.how.indexOf("e")>=0) add(g.id, "x", 1, "0%"); if(g.how.indexOf("w")>=0) add(g.id, "x", -1, "100%"); if(g.how.indexOf("s")>=0) add(g.id, "y", 1, "0%"); }
     DKG.sq.forEach(q=>{ if(sq.every(n=>n.el!==q.el)) sq.push(Object.assign(q, { done:true })); }); DKG.sq=sq; dkgRun();
   }
-  function dkgLet(){ DKG.held=false; DKG.gap=dkgGapAt(document.elementFromPoint(DKG.px, DKG.py)); dkgRun(); }
+  function dkgLet(){ dkCodeStill(false); DKG.held=false; DKG.gap=dkgGapAt(document.elementFromPoint(DKG.px, DKG.py)); dkgRun(); }
   function dkgRun(){ if(!DKG.raf) DKG.raf=requestAnimationFrame(dkgFrame); }
   function dkgFrame(){
     DKG.raf=0; const motion=MOTION_OK();
@@ -1875,7 +1925,7 @@ void main(){
     window.addEventListener("pointermove", dkgOver, { passive:true });
     document.querySelectorAll(".dk-tuck").forEach(g=>g.addEventListener("pointerdown", dkTuckDown));
     const root=$("screen-trail"); root.addEventListener("pointerdown", dkDown); window.addEventListener("pointermove", dkMove); window.addEventListener("pointerup", dkUp); window.addEventListener("pointercancel", dkUp);
-    root.addEventListener("dblclick", e=>{ const bar=e.target.closest&&e.target.closest(".dk-bar"); if(!bar||e.target.closest(".dk-b")) return; const id=bar.parentNode.dataset.pane; if(dkState().float[id]) dkDock(id); else dkFloat(id); });
+    root.addEventListener("dblclick", e=>{ const bar=e.target.closest&&e.target.closest(".dk-bar"); if(!bar||e.target.closest(".dk-b")) return; const id=bar.parentNode.dataset.pane; dkGo(id); });
     setTimeout(dkLay, 0); zoomStart();
     root.addEventListener("dblclick", e=>{ const key=e.target.closest&&e.target.closest(".tv-key"), lane=key&&key.closest(".tv-lane"); if(!key||!lane||!lane.dataset.layer) return; const now=trailNow(), l=now&&now.move&&(now.move.layers||[]).find(x=>x.id===lane.dataset.layer); if(l&&l.type==="FRAME_SCRIPT") edOpenFrame(l.id, key.dataset.key); });
     if(document.readyState==="complete") peerStart(); else window.addEventListener("load", peerStart);     // (once the whole page is here: a panel's window shows the editor at once)
@@ -1885,7 +1935,16 @@ void main(){
   // (a click, a key, a frame of Play) a window tells the rest what changed of what the editor is on (the animation, the
   // frame, what is picked, the unsaved edits), and they take it and redraw. only the main window talks to the app: a
   // panel's window hands it what it wants asked, and the main window hands on what comes back
-  const PEER = { pane:window.__PANE__||null, win:{}, out:{}, last:{}, soon:0 };
+  const PEER = { pane:window.__PANE__||null, win:{}, out:{}, warm:{}, drawn:{}, shown:{}, showing:{}, closing:{}, n:0, last:{}, soon:0 };
+  // a panel's window is a page of its own, which takes a moment to load: it is opened out of sight as soon as it looks to be
+  // wanted (the panel carried past this window's edge) and shown once it has drawn what the editor holds, so it comes up whole
+  function paneWarm(id, size){ if(PEER.warm[id]) return; paneClose(id); PEER.warm[id]=++PEER.n; const z=size||dkState().float[id];
+    ipcSend("@@pane:open:"+JSON.stringify({ id:id, title:DK.panes[id], x:z.x||80, y:z.y||80, w:z.w, h:z.h })); }
+  function paneShow(id){ const n=PEER.warm[id], go=()=>{ const f=dkState().float[id]; if(!f||!f.os||PEER.shown[id]||PEER.warm[id]!==n) return; ipcSend("@@pane:show:"+JSON.stringify({ id:id, x:f.x, y:f.y })); setTimeout(()=>{ if(PEER.warm[id]===n) PEER.shown[id]=1; }, 50); };
+    if(PEER.drawn[id]) go(); else { PEER.showing[id]=go; setTimeout(go, 4000); } }      // (one that never says it has drawn is shown all the same)
+  function paneShut(id){ [PEER.warm, PEER.drawn, PEER.shown, PEER.showing, PEER.out].forEach(m=>{ delete m[id]; }); PEER.closing[id]=setTimeout(()=>paneClose(id), 60); }      // (a moment later: the panel is on this page first)
+  function paneClose(id){ if(PEER.closing[id]){ clearTimeout(PEER.closing[id]); delete PEER.closing[id]; ipcSend("@@pane:close:"+id); } }
+  function paneCool(id){ if(PEER.warm[id]&&!PEER.win[id]) paneShut(id); }
   function peerSend(to, msg){ if(window.ipc&&window.ipc.postMessage) window.ipc.postMessage("@@peer:"+JSON.stringify({ to:to, msg:msg })); }
   function peerCall(to, fn, args){ peerSend(to, { call:{ fn:fn, args:args||[] } }); }
   function peerAny(){ return !!PEER.pane||Object.keys(PEER.win).length>0; }
@@ -1907,7 +1966,7 @@ void main(){
     ["entry","anim","frame","also","entityOpen","fileSel","code","run","grid","most","hidden","open","tabs","vx","vy"].forEach(k=>{ if(had[k]) TRAIL[k]=st[k]; });
     if(had.open) ED.open=st.open; if(had.sel) ED.sel=st.sel; if(had.clip) ED.clip=st.clip; if(had.rows){ HX.rowsPeer=st.rows; if(!peerOwns("script")){ hxRowsDraw(st.rows); if(!PEER.pane) hxConsoleAuto(st.rows&&st.rows.errs?String(st.rows.errs):""); } }
     if(!TRAIL.data) return;
-    if(had.edits||had.ops||had.shapes||had.run||had.entry||had.anim){ TRAIL.sims={}; TRAIL.js={}; } if(had.edits||had.tops){ palRetint(); palDraw(); }
+    if(had.edits||had.ops||had.shapes||had.run||had.entry||had.anim){ TRAIL.sims={}; } if(had.edits||had.tops){ palRetint(); palDraw(); }
     if(had.entityOpen||had.fileSel||had.also||had.entry||had.anim){ trailTree(); trailLibrary(); }
     if(had.grid) trailSwitch("trail-grid", TRAIL.grid);
     const typing=document.activeElement===$("trail-code-text"); if((had.code||had.edits||had.entry)&&!typing) trailCodeFill();
@@ -1924,9 +1983,12 @@ void main(){
   window.onPeer = function(from, msg){
     if(!msg) return;
     if(msg.ipc&&!PEER.pane){ if(String(msg.ipc).indexOf("@@game:view:")!==0) ipcSend(msg.ipc); return; }                       // (a panel's window wants the app asked something)
+    if((msg.hello||msg.drawn)&&!PEER.pane&&!PEER.warm[from]) return;
     if(msg.hello&&!PEER.pane){ PEER.out[from]=true; trailCodeFlush();                           // (a panel's window is up: everything the editor holds goes to it)
       if(TRAIL.data){ peerCall(from, "onTrailView", [TRAIL.data, null]); peerSend(from, { docs:TRAIL.docs||{}, home:1 }); peerTell(from); }
-      if(HX.apiFm) peerCall(from, "onTrailApi", [HX.apiFm]); if(HX.apiAs3) peerCall(from, "onTrailAs3Api", [HX.apiAs3]); if(HX.game) peerCall(from, "onTrailErrors", [HX.game]); return; }
+      if(HX.apiFm) peerCall(from, "onTrailApi", [HX.apiFm]); if(HX.apiAs3) peerCall(from, "onTrailAs3Api", [HX.apiAs3]); if(HX.game) peerCall(from, "onTrailErrors", [HX.game]); peerSend(from, { draw:1 }); return; }
+    if(msg.draw){ setTimeout(()=>{ void document.body.offsetHeight; peerSend("main", { drawn:1 }); }, 0); return; }
+    if(msg.drawn&&!PEER.pane){ PEER.drawn[from]=1; const go=PEER.showing[from]; delete PEER.showing[from]; if(go) go(); return; }
     if(msg.state&&msg.state.rows!==undefined) PEER.rowsFrom=from;
     window.__peerQuiet=(window.__peerQuiet||0)+1;
     try{
@@ -1941,14 +2003,18 @@ void main(){
       window[k]=function(){ const r=own.apply(this, arguments); if(r!==false&&!PEER.pane&&Object.keys(PEER.out).length&&!window.__peerQuiet){ peerCall("all", k, Array.prototype.slice.call(arguments)); peerSoon(); } return r; }; });
   }
   window.onPaneSized = function(id, w, h){ const f=dkState().float[id]; if(f&&f.os){ f.w=Math.round(w); f.h=Math.round(h); dkKeep(); } };      // (its window resized: that is its size next time)
-  window.onPaneClosed = function(id){ delete PEER.out[id]; delete PEER.win[id]; const s=dkState(); if(s.float[id]) dkDock(id); if(id==="script") trailCodeFill(); };     // (its window was closed: the panel is back in the main one)
-  // a panel's window dragged over a place it can dock lights that place up, and let rest there it snaps in. (the app is
+  window.onPaneClosed = function(id){ delete PEER.win[id]; paneShut(id); const s=dkState(); if(s.float[id]) dkGo(id); if(id==="script") trailCodeFill(); };     // (its window was closed: the panel is back in the main one)
+  // a panel's window dragged over a place it can dock opens that place, and let rest there the panel flows into it. (the app is
   // told where the window is as it moves, not when it is let go of: a short stillness over the place is the letting go)
+  function poolDrop(){ clearTimeout(PEER.snapT); const p=PEER.pool; PEER.pool=null; if(p&&p.gap){ p.gap.el.classList.remove("pool"); dkGapShut(p); } }
   window.onPaneMoved = function(id, x, y){
     const s=dkState(), f=s.float[id]; if(!f||!f.os) return; f.x=Math.round(x); f.y=Math.round(y); dkKeep();
-    const bands=dkBands(id), px=x+70, py=y-14, to=bands.find(b=>px>=b.x&&px<=b.x+b.w&&py>=b.y-10&&py<=b.y+b.h+10)||null;
-    clearTimeout(PEER.snapT); dkBandsDraw(to?bands:null, to); if(!to) return;
-    PEER.snapT=setTimeout(()=>{ dkBandsDraw(null); dkDock(id, to.zone, to.at); }, 420);
+    if(dkCompactMode()||DK.lq||DK.drag||s.hidden[id]||!$("dk-root").getClientRects().length){ poolDrop(); return; } if(PEER.pool&&PEER.pool.id!==id) poolDrop(); let p=PEER.pool;
+    const over=p&&p.gap&&p.gap.el.isConnected?p.gap.el.getBoundingClientRect():null, px=x+70, py=y+14, m=34; clearTimeout(PEER.snapT);
+    if(!over||px<over.left-m||px>over.right+m||py<over.top-m||py>over.bottom+m){
+      const to=dkBands(id).find(b=>px>=b.x&&px<=b.x+b.w&&py>=b.y-24&&py<=b.y+b.h+10)||null;
+      poolDrop(); if(!to) return; p=PEER.pool={ id:id, stale:{} }; dkGapOpen(p, to); p.gap.el.classList.add("pool"); }
+    PEER.snapT=setTimeout(()=>{ const f=dkState().float[id]; if(!p.gap||!f||!f.os||dkState().hidden[id]||DK.drag||DK.lq){ poolDrop(); return; } PEER.pool=null; if(MOTION_OK()) dkCome(id, null, p); else { const b=p.gap; dkGapShut(p); dkDock(id, b.zone, b.at); } }, 420);
   };
   // test hooks: what this window holds, said to the main one; and something done here as if by hand
   window.peerProbe = function(tag){ peerCall("main", "onPeerProbe", [{ tag:tag, pane:PEER.pane, solo:document.body.classList.contains("solo"), data:!!TRAIL.data, entry:TRAIL.entry, frame:TRAIL.frame, lanes:$("trail-lanes").children.length,

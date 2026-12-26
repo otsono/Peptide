@@ -1532,6 +1532,13 @@ pub(crate) fn sanitize_entity_name(name: &str) -> String {
     name.replace(|c: char| !c.is_alphanumeric() && c != '_' && c != '-', "_")
 }
 
+/// whether an id a package gives can name the folder its project goes in: a plain name, never a way out of the output folder
+pub(crate) fn plain_name(id: &str) -> anyhow::Result<()> {
+    let id = id.replace(' ', "");      // (as its folder is named)
+    if id.is_empty() || id.starts_with('.') || id.contains(['/', '\\', ':']) || id.contains(char::is_control) { anyhow::bail!("{id:?} can't name a project"); }
+    Ok(())
+}
+
 /// Convert an SSF2 projectile name like `dee_nspec` to the PascalCase
 /// prefix used for the script-file names (`DeeNspec` → `DeeNspecScript.hx`).
 /// Matches the convention seen in real FM character mods
@@ -1540,7 +1547,8 @@ pub(crate) fn snake_to_pascal(name: &str) -> String {
     let mut out = String::with_capacity(name.len());
     let mut capitalize_next = true;
     for c in name.chars() {
-        if c == '_' || c == '-' {
+        // (it names files: what would lead out of their folder is no part of a name)
+        if matches!(c, '_' | '-' | '/' | '\\' | ':') {
             capitalize_next = true;
         } else if capitalize_next {
             out.extend(c.to_uppercase());
@@ -3659,7 +3667,7 @@ fn import_shared_effects(
     let asked = want.len();
     let sprites = char_dir.join("library/sprites");
     let mut out = Vec::new();
-    for (pkg_id, swf_bytes) in crate::shared_packages::all_data_packages() {
+    for (pkg_id, swf_bytes) in crate::shared_packages::all_data_packages().into_iter().chain(std::iter::once_with(crate::shared_packages::beside_packages).flatten()) {
         if want.is_empty() { break }
         let Ok(buf) = swf::decompress_swf(&swf_bytes[..]) else { continue };
         let Ok(parsed) = swf::parse_swf(&buf) else { continue };
@@ -3683,6 +3691,7 @@ fn import_shared_effects(
         // the ones the built entities refer to are both taken under it.
         let _img_ns = crate::uuid_gen::ImageNsGuard::install(pkg_id.trim_end_matches(".ssf"));
         for e in &mine { want.remove(&e.name); }
+        crate::shared_packages::note_shared(&pkg_id);
         // Build here, while the package is open, and keep only the pictures the effect DRAWS.
         // Extraction takes a whole package at once, and a package is a whole character: borrowing
         // one explosion off mario's cape brought 2794 files and 27MB of somebody else's sprites
@@ -3767,4 +3776,16 @@ function _attachEffect(name, bag) {{\n\
 \treturn null;\n\
 }}\n",
         names.join(", "), anims.join(", "))
+}
+
+#[cfg(test)]
+mod name_tests {
+    use super::*;
+
+    #[test]
+    fn a_name_from_a_package_never_leads_out_of_its_folder() {
+        for bad in ["", " ", "..", "../../x", "/tmp/x", "a/../../x", "..\\x", "C:x", ".git", "a\nb", " ..", ". .", " ."] { assert!(plain_name(bad).is_err(), "{bad:?}"); }
+        for good in ["mario", "Kung Fu Man", "dee_nspec", "wario2.0"] { assert!(plain_name(good).is_ok(), "{good:?}"); }
+        assert_eq!((snake_to_pascal("dee_nspec").as_str(), snake_to_pascal("../../x/evil").as_str()), ("DeeNspec", "....XEvil"));
+    }
 }

@@ -52,6 +52,7 @@ enum Ev {
     Menus(String), // what the page's File, Edit and View menus hold, for the system's menu bar (Windows, Linux)
     Panels(String), // the animation editor's panels and which are showing, for the app's View menu
     PaneOpen(String),  // a panel of the editor gets a window of its own: {id, title, x, y, w, h}, measured from the main window's page
+    PaneShow(String),  // that window, opened out of sight, is shown at its place now that it has drawn: {id, x, y}
     PaneClose(String), // that panel's window goes
     Peer { from: String, json: String }, // one window's page to others': {to: "main" | "all" | a panel's id, msg}
     PaneDrag { id: String, edge: String }, // a panel's window moved (edge "") or resized from an edge ("e", "sw" ...) by its page, as the system drags a title bar
@@ -75,11 +76,14 @@ const BOOT_MATCH: &str = "@@boot:match:";  // the launch screen's match: {p1,p2,
 const BOOT_REGULAR: &str = "@@boot:regular"; // launch a fresh engine, no auto-spawn
 const BOOT_SSF2: &str = "@@boot:ssf2";     // launch the patched SSF2 app + drive the same console
 const BOOT_SSF2_QUICK: &str = "@@boot:ssf2quick"; // ...straight into a match with SSF2's default fighter
+const PLACES_PREFIX: &str = "@@places:";      // @@places:<json{project, folders, yes}> — whether a project may publish to these folders
 const PACK_PREFIX: &str = "@@pack:";          // @@pack:<json{project}> — build the .fra in-process
 // the script interpreter an injection's Peptide-side script runs in (src/peptide_side)
 const SIDE_INTERPRETER: &str = include_str!("../peptide_side/peptide_side.js");
 // what that script starts with: `Peptide` and the names beside it
 const SIDE_FRAME: &str = include_str!("../peptide_side/frame.js");
+/// whether a window may go to `url`: only the page it was made with. any other would have the app's own controls
+fn own_page(url: String) -> bool { ["about:", "data:", "blob:"].iter().any(|own| url.starts_with(own)) }
 const DISCONNECT: &str = "@@disconnect";   // tear down the current engine (status-button menu)
 
 /// Which engine the live console is attached to. The whole console — commands,
@@ -189,6 +193,7 @@ const TRAIL_FILE_PREFIX: &str = "@@trail:file:";   // @@trail:file:<json{project
 // keep each other current themselves; all that is done here is making and closing the windows and passing their
 // messages along
 const PANE_OPEN_PREFIX: &str = "@@pane:open:";     // @@pane:open:<json{id, title, x, y, w, h}>
+const PANE_SHOW_PREFIX: &str = "@@pane:show:";     // @@pane:show:<json{id, x, y}>
 const PANE_CLOSE_PREFIX: &str = "@@pane:close:";   // @@pane:close:<id>
 const PEER_PREFIX: &str = "@@peer:";               // @@peer:<json{to, msg}> — handed to the page(s) named, as onPeer(from, msg)
 const TRAIL_LIVE_PREFIX: &str = "@@trail:live:";    // @@trail:live:<json{id, animation, respawn}> — the running game session plays that animation (after a respawn, for an export)
@@ -430,6 +435,7 @@ pub fn launch() -> std::io::Result<()> {
         // (the page drives a game and shows its picture: it is not to be slowed when its window is covered)
         .with_background_throttling(wry::BackgroundThrottlingPolicy::Disabled)
         .with_html(&ui_html)
+        .with_navigation_handler(own_page)
         .with_initialization_script(&init)
         .with_bounds(Rect {
           position: LogicalPosition::new(0, 0).into(),
@@ -674,12 +680,17 @@ pub fn launch() -> std::io::Result<()> {
                     // (no frame of the system's: the page draws the panel's own shape, and its name bar drags the window)
                     .with_decorations(false)
                     .with_transparent(true)
+                    // (its page takes a moment to load and draw: it is shown when that is done, `PaneShow`)
+                    .with_visible(false)
                     .build(_t);
                 let pane_window = match built { Ok(w) => w, Err(e) => { eprintln!("peptide: no window for the {id} panel: {e}"); return; } };
                 let (from, px) = (id.clone(), pane_proxy.clone());
                 let builder = WebViewBuilder::new()
                     .with_transparent(true)
+                    // (loaded while its panel is still in the hand: it takes the keys when it is shown)
+                    .with_focused(false)
                     .with_html(&pane_html)
+                    .with_navigation_handler(own_page)
                     .with_initialization_script(format!("{pane_init};window.__PANE__={};", js_str(&id)))
                     .with_ipc_handler(move |req: Request<String>| {
                         // a panel's page only ever talks to the other pages: what it wants of the app goes through the main one
@@ -701,6 +712,20 @@ pub fn launch() -> std::io::Result<()> {
                     builder.build_gtk(&vbox)
                 };
                 match made { Ok(view) => { panes.insert(id, (pane_window, view)); } Err(e) => eprintln!("peptide: no page for the {id} panel: {e}") }
+            }
+            Event::UserEvent(Ev::PaneShow(json)) => {
+                let req: serde_json::Value = serde_json::from_str(&json).unwrap_or(serde_json::Value::Null);
+                if let Some((w, _)) = req["id"].as_str().and_then(|id| panes.get(id)) {
+                    let (x, y, scale) = (req["x"].as_f64().unwrap_or(80.0), req["y"].as_f64().unwrap_or(80.0), window.scale_factor());
+                    // (windows measures its whole desktop in pixels, whatever each screen's scale: points are worked out from
+                    // the main window's screen, not the one this window was made on)
+                    #[cfg(windows)]
+                    if let Ok(p) = window.inner_position() { w.set_outer_position(tao::dpi::PhysicalPosition::new(p.x as f64 + x * scale, p.y as f64 + y * scale)); }
+                    #[cfg(not(windows))]
+                    if let Ok(p) = window.inner_position().map(|p| p.to_logical::<f64>(scale)) { w.set_outer_position(LogicalPosition::new(p.x + x, p.y + y)); }
+                    w.set_visible(true);
+                    w.set_focus();
+                }
             }
             Event::UserEvent(Ev::PaneClose(id)) => { panes.remove(&id); }
             Event::UserEvent(Ev::PaneDrag { id, edge }) => {
@@ -743,7 +768,7 @@ pub fn launch() -> std::io::Result<()> {
             Event::WindowEvent { window_id, event: WindowEvent::Moved(at), .. } if window_id != window.id() => {
                 if let Some((id, (w, _))) = panes.iter().find(|(_, (w, _))| w.id() == window_id) {
                     let scale = window.scale_factor();
-                    let (here, main) = (at.to_logical::<f64>(w.scale_factor()), window.inner_position().map(|p| p.to_logical::<f64>(scale)).unwrap_or(LogicalPosition::new(0.0, 0.0)));
+                    let (here, main) = (at.to_logical::<f64>(if cfg!(windows) { scale } else { w.scale_factor() }), window.inner_position().map(|p| p.to_logical::<f64>(scale)).unwrap_or(LogicalPosition::new(0.0, 0.0)));
                     let _ = webview.evaluate_script(&format!("window.onPaneMoved && onPaneMoved({}, {}, {})", js_str(id), here.x - main.x, here.y - main.y));
                 }
             }
@@ -770,6 +795,9 @@ pub fn launch() -> std::io::Result<()> {
                         #[cfg(windows)]
                         if live && crate::game_view::just_taken() && window.is_focused() { let _ = webview.focus(); }
                         if std::env::var_os("PEPTIDE_GAME_VIEW_DEBUG").is_some() { eprintln!("game view: placed at {json}, showing a frame: {live}"); }
+                        // (elsewhere the game's own window is what is placed, at that size)
+                        #[cfg(target_os = "macos")]
+                        if r["fit"] == true { crate::game_view::fit(n("w"), n("h"), window.scale_factor()); }
                         // (and behind it, filling the whole stage, the same picture blurred for the glass over it)
                         let around = &r["around"];
                         let g = |k: &str| around[k].as_f64().unwrap_or(0.0);
@@ -779,7 +807,14 @@ pub fn launch() -> std::io::Result<()> {
                         // (something of the page over the game: on Windows and Linux its window steps out from over the page and is shown as captured)
                         #[cfg(any(windows, target_os = "linux"))]
                         crate::game_view::cover(&window, r["cover"] == true);
-                        let _ = webview.evaluate_script(&format!("window.onGameView && onGameView({live})"));
+                        // (the drawing about to move onto the game's picture is told where the grid is in it)
+                        let grid = (live && r["melt"] == true).then(|| crate::game_view::crop((n("x"), n("y"), n("w"), n("h")), 4096)
+                            .and_then(|(w, h, px, at)| crate::trail_stage::grid_seen(w as usize, h as usize, &px).map(|(x, y, unit)| {
+                                let k = at.2 / w as f64;
+                                serde_json::json!({ "x": at.0 + x * k, "y": at.1 + y * k, "unit": unit * k })
+                            })).unwrap_or(serde_json::Value::Null));
+                        let grid = grid.map(|g| format!(", {g}")).unwrap_or_default();
+                        let _ = webview.evaluate_script(&format!("window.onGameView && onGameView({live}{grid})"));
                     }
                     None => {
                         if std::env::var_os("PEPTIDE_GAME_VIEW_DEBUG").is_some() { eprintln!("game view: taken away ({json})"); }

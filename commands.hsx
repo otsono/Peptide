@@ -113,6 +113,16 @@ if (ENGINE == "fraymakers") {
     return sound.play(false, volume, null, null);
   };
 
+  // the middle of a fighter's body, `up` above its feet
+  __middleOf = function(fighter, up) { return { x: fighter.body.x, y: fighter.body.y - up }; };
+  // the (locked) camera's middle put on a place this very tick: it is moved again after the fighters were
+  __centerCamera = function(lens, place, zoom) {
+    lens.setLockedPosition(place.x, place.y);
+    lens.setLockedZoom(zoom, zoom);
+    p0.match.camera.update();
+    p0.match.camera.camControl();    // (the stage as drawn: left alone, it stays behind the camera's own numbers)
+  };
+
   // this engine asks a fighter to take a hit every tick the boxes meet, and the answer says
   // whether it did: (victim, box, taken). only the taken ones are hits
   __fmAdapt = function(name, a, b, c) {
@@ -277,6 +287,21 @@ if (ENGINE == "ssf2") {
     return b;
   };
 
+  __middleOf = function(fighter, up) { return { x: fighter.X, y: fighter.Y - up }; };
+  // zoom 1 is as close as the stage's own camera comes. what is left between the place and the middle of the screen is
+  // then taken off, since the camera counts from a corner of its own
+  __centerCamera = function(lens, place, zoom) {
+    lens.CamMC.height = lens.MinZoomHeight / zoom;
+    lens.CamMC.width = lens.CamMC.height * lens.OriginalWidth / lens.OriginalHeight;
+    lens.CornerX = place.x - lens.Width / 2;
+    lens.CornerY = place.y - lens.Height / 2;
+    lens.camControl();
+    var at = p0.MC.parent.localToGlobal(Type.createInstance(lookup("flash.geom.Point"), [place.x, place.y]));
+    lens.CornerX = lens.CornerX + (at.x - lens.OriginalWidth / 2) * lens.Width / lens.OriginalWidth;
+    lens.CornerY = lens.CornerY + (at.y - lens.OriginalHeight / 2) * lens.Height / lens.OriginalHeight;
+    lens.camControl();
+  };
+
   // this engine's hit is told by the fighter that landed it: (attacker, victim, box)
   __ssf2Adapt = function(name, a, b, c) {
     if (name == "HIT_RECEIVED") return [b, c, a];
@@ -426,6 +451,25 @@ __removeTimer = function(id) {
   __timers = still;
   if (still.length == 0) Peptide.removeEventListener(PeptideEvent.TICK_END, __countDown);
   return null;
+};
+
+// ---- the camera kept on one fighter, in the middle of the picture on every tick, with no easing ----
+__cameraFollow = null;         // who, how far above the feet, how close, and the timer that does it
+__cameraFollowNow = function() {
+  var fighter = [p0, p1, p2, p3][__cameraFollow.player];
+  if (fighter != null) __centerCamera(__cameraFollow.lens, __middleOf(fighter, __cameraFollow.up), __cameraFollow.zoom);
+};
+followPlayer = function(lens, player, up, zoom) {
+  stopFollowing();
+  var timer = Peptide.addTimer(1, 0, function() { __cameraFollowNow(); });
+  if (__timers.length == 0) return timer;    // (events are off: it says so)
+  __cameraFollow = { lens: lens, player: player, up: up, zoom: zoom, timer: timer };
+  __cameraFollowNow();
+  return "cam on p" + (player + 1) + " zoom " + zoom;
+};
+stopFollowing = function() {
+  if (__cameraFollow != null) Peptide.removeTimer(__cameraFollow.timer);
+  __cameraFollow = null;
 };
 
 Peptide = {

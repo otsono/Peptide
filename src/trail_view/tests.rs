@@ -32,6 +32,28 @@ fn a_gif_comes_in_as_its_frames_each_with_how_long_it_shows() {
 }
 
 #[test]
+fn an_aseprite_file_comes_in_the_way_a_gif_does() {
+    use super::aseprite::tests::{cel, file, layer};
+    let dir = std::env::temp_dir().join(format!("peptide-ase-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("library")).unwrap();
+    std::fs::write(dir.join("p.fraytools"), "{}").unwrap();
+    let bytes = file(1, &[(100, vec![layer(1, 0, 0, 255), cel(0, 0, 0, [255, 0, 0, 255])]), (50, vec![cel(0, 1, 0, [0, 0, 255, 255])])]);
+    for name in ["spark.aseprite", "Hop.ASE"] {
+        std::fs::write(dir.join(name), &bytes).unwrap();
+        library_op(&dir.join("p.fraytools"), &json!({ "op": "import", "into": "library", "files": [dir.join(name).display().to_string()] })).unwrap();
+        let stem = name.split('.').next().unwrap();
+        let rel: Vec<String> = (0..2).map(|i| format!("library/sprites/{stem}/{stem}_{i:02}.png")).collect();
+        let placed: Value = serde_json::from_str(&place_json(&dir.join("p.fraytools"), &rel).unwrap()).unwrap();
+        assert_eq!(placed.as_array().unwrap().iter().map(|p| p["frames"].as_u64().unwrap()).collect::<Vec<_>>(), vec![6, 3]);
+        let second = image::open(dir.join(&rel[1])).unwrap().to_rgba8();
+        assert_eq!((second.dimensions(), second.get_pixel(0, 0).0[3], second.get_pixel(1, 0).0), ((2, 1), 0, [0, 0, 255, 255]));
+    }
+    std::fs::write(dir.join("bad.aseprite"), b"nope").unwrap();
+    assert!(library_op(&dir.join("p.fraytools"), &json!({ "op": "import", "into": "library", "files": [dir.join("bad.aseprite").display().to_string()] })).is_err());
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn files_brought_into_the_library_go_by_kind_with_ids_of_their_own() {
     let dir = std::env::temp_dir().join(format!("peptide-import-{}", std::process::id()));
     let out = dir.join("outside");
@@ -473,11 +495,50 @@ fn reads_modes_and_fallbacks_from_the_settings_script() {
 }
 
 #[test]
+fn reads_what_the_built_in_settings_can_be() {
+    let half = |p: &str| strip_comments(&String::from_utf8_lossy(crate::plugins::file(p).unwrap()));
+    let (fm, ss) = (half("trail/fraymakers/scripts/TrailController.hx"), half("trail/ssf2/peptide/trail/TrailController.as"));
+    let settings = parse_settings(&fm);
+    assert_eq!(settings, parse_settings(&ss));
+    assert_eq!(settings["length"], json!({ "at": 3, "start": "1", "least": 0.6, "most": 1.6, "color": false, "whole": false }));
+    assert_eq!(settings["color"], json!({ "at": 0, "start": "0xFFFFFF", "least": 0.0, "most": 16777215.0, "color": true, "whole": false }));
+    // (few enough to know by heart: what else a look is made of is its mode's recipe)
+    let mut names: Vec<_> = settings.iter().map(|(k, s)| (s["at"].as_u64(), k.as_str())).collect();
+    names.sort_unstable();
+    assert_eq!(names.iter().map(|n| n.1).collect::<Vec<_>>(), ["color", "accent", "size", "length", "opacity", "sparkles", "roundness"]);
+    // every mode starts inside what its settings can be, and both games have the same modes
+    for (mode, row) in parse_modes(&ss) {
+        for (key, value) in fields(&row) {
+            let Some((s, v)) = settings.get(&key).zip(hex_or_number(&value)) else { continue };
+            assert!(s["least"].as_f64().is_none_or(|n| v >= n) && s["most"].as_f64().is_none_or(|n| v <= n), "{mode} starts {key} at {value}");
+        }
+    }
+    assert!(parse_modes(&ss).keys().eq(parse_modes(&fm).keys()));
+}
+
+#[test]
 fn reads_the_list_and_ignores_comments() {
     assert!(list_after(&strip_comments(CONTROLLER), "exports.trails").is_none());
     let list = list_after(&strip_comments(SCRIPT), "exports.trails").unwrap();
     assert_eq!(list.len(), 2);
     assert_eq!(fields(&list[0])[5], ("colors".to_string(), "[0xFF, 0x00]".to_string()));
+}
+
+#[test]
+fn an_ssf2_projects_trails_are_drawn_by_the_built_in_kit() {
+    let (mut images, mut stamps) = (serde_json::Map::new(), serde_json::Map::new());
+    let kit = built_in_kit(&HashMap::new(), true, &[], &mut images, &mut stamps);
+    let (start, drawer) = (kit["start"].as_str().unwrap(), "trailDrawer");
+    assert!(kit["objects"][start].as_str().unwrap().contains(&format!("getContent(\"{drawer}\")")));
+    assert!(!kit["objects"][drawer].as_str().unwrap().is_empty());
+    // every picture its pieces show comes with it, once: a page that has them is sent none again
+    let pieces: Vec<&Value> = kit["sprites"].as_object().unwrap().values().flat_map(|a| a.as_object().unwrap().values()).collect();
+    assert!(!pieces.is_empty());
+    for s in pieces.iter().flat_map(|a| a["syms"].as_array().unwrap()) { assert!(images.contains_key(s["img"].as_str().unwrap()), "{s}"); }
+    let have = stamps.iter().map(|(g, s)| (g.clone(), s.as_str().unwrap().to_string())).collect();
+    let mut again = serde_json::Map::new();
+    built_in_kit(&have, true, &[], &mut again, &mut stamps);
+    assert!(again.is_empty());
 }
 
 #[test]
@@ -686,6 +747,48 @@ fn a_trail_changed_before_its_script_was_edited_is_in_the_script_that_is_saved()
     save(&project, &json!({ "batch": [{ "old": "{ move: \"a\", length: 1 }", "new": "{ move: \"a\", length: 2 }" }, { "add": "{ move: \"b\" }" },
         { "file": "library/Script.hx", "text": "// mine\nexports.trails = [\n\t{ move: \"a\", length: 1 }\n];\n" }] })).unwrap();
     assert_eq!(std::fs::read_to_string(&script).unwrap(), "// mine\nexports.trails = [\n\t{ move: \"a\", length: 2 },\n\t{ move: \"b\" }\n];\n");
+    std::fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn a_look_is_saved_with_the_trails_and_worn_by_the_moves_that_name_it() {
+    let (root, project) = scratch_project("looks");
+    let script = root.join("library/Script.hx");
+    std::fs::write(&script, "function initialize() {\n\tself.exports.trails = [\n\t\t{ move: \"a\", length: 1 }\n\t];\n}\n").unwrap();
+    save(&project, &json!({ "batch": [{ "looks": "[\n\t{ name: \"RED\", mode: \"BOLD\", size: 2, length: 9 }\n]" }, { "old": "{ move: \"a\", length: 1 }", "new": "{ move: \"a\", mode: \"RED\", length: 1 }" }] })).unwrap();
+    let text = std::fs::read_to_string(&script).unwrap();
+    assert_eq!(text, "function initialize() {\n\tself.exports.trailLooks = [\n\t\t{ name: \"RED\", mode: \"BOLD\", size: 2, length: 9 }\n\t];\n\tself.exports.trails = [\n\t\t{ move: \"a\", mode: \"RED\", length: 1 }\n\t];\n}\n");
+    let view: Value = serde_json::from_str(&super::view(&project, true, &[]).unwrap()).unwrap();
+    assert!(view["looks"].as_str().unwrap().contains("RED"));
+    let of = |k: &str| view["entries"][0]["settings"].as_array().unwrap().iter().find(|s| s["key"] == k).map(|s| (s["value"].clone(), s["from"].clone()));
+    assert_eq!(of("size"), Some((json!("2"), json!("look"))));
+    assert_eq!(of("length").unwrap().0, "1", "what the move says itself wins");
+    // the list there already is written over in place, and what is not a list is not written
+    save(&project, &json!({ "batch": [{ "looks": "[]" }] })).unwrap();
+    assert!(std::fs::read_to_string(&script).unwrap().contains("\tself.exports.trailLooks = [];\n\tself.exports.trails"));
+    assert!(save(&project, &json!({ "batch": [{ "looks": "[] + x" }] })).is_err());
+    // a comment in the list is no part of it, and a look typed in the script and not saved yet is kept
+    let was = "[\n\t// don't use these on a jab\n\t{ name: \"RED\", mode: \"BOLD\" },\n\t{ name: \"OLD\", mode: \"BOLD\" }\n]";
+    let typed = was.replace("\n]", ",\n\t{ name: \"BLUE\", mode: \"BOLD\" }\n]");
+    let page = "[\n\t// don't use these on a jab\n\t{ name: \"RED\", mode: \"BOLD\", size: 2 },\n\t{ name: \"GREEN\", mode: \"BOLD\" }\n]";
+    save(&project, &json!({ "batch": [{ "looks": page, "was": was }, { "file": "library/Script.hx", "text": format!("exports.trailLooks = OTHERS;\nexports.trailLooks = {typed};\nexports.trails = [];\n") }] })).unwrap();
+    assert_eq!(std::fs::read_to_string(&script).unwrap(), "exports.trailLooks = OTHERS;\nexports.trailLooks = [\n\t// don't use these on a jab\n\t{ name: \"RED\", mode: \"BOLD\", size: 2 },\n\t{ name: \"BLUE\", mode: \"BOLD\" },\n\t{ name: \"GREEN\", mode: \"BOLD\" }\n];\nexports.trails = [];\n");
+    std::fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn an_image_is_added_as_a_texture_the_page_can_draw() {
+    let (root, project) = scratch_project("texture");
+    let from = root.join("My Slash.png");
+    image::RgbaImage::from_fn(64, 32, |x, _| image::Rgba([200, 40, 90, if x < 8 { 0 } else { 255 }])).save(&from).unwrap();
+    let t = texture_added(&project, &from).unwrap();
+    let name = t["name"].as_str().unwrap();
+    assert!(t["textures"][name]["picture"].is_string() && root.join(format!("library/sprites/trails/{name}.png")).is_file());
+    // every slice its entity shows comes with it
+    let syms = t["sprite"]["slices"]["syms"].as_array().unwrap();
+    assert!(!syms.is_empty() && syms.iter().all(|s| t["images"][s["img"].as_str().unwrap()].is_string()));
+    // the same image again is one of its own
+    assert_ne!(texture_added(&project, &from).unwrap()["name"], t["name"]);
     std::fs::remove_dir_all(&root).ok();
 }
 

@@ -855,7 +855,9 @@ pub(crate) fn connect_edit(
         // (the framework's window and its events: a key handed to the window goes through the game's own controls)
         ("__Window", "hxd.Window"), ("__Event", "hxd.Event"), ("__EventKind", "hxd.EventKind"), ("__Type", "Type"),
         // (the framework's sound: how loud all of it is)
-        ("__Sound", "hxd.snd.Manager")]
+        ("__Sound", "hxd.snd.Manager"),
+        // (what reads and writes a field by its name, and the game's own store of each entity's boxes)
+        ("__Reflect", "Reflect"), ("__Boxes", "pxf.core.collision.CollisionBoxManager")]
         .iter().map(|(name, class)| (name.to_string(), class.to_string())).collect();
     // the classes Peptide's own wrappers start from (injections/wrappers.rs)
     named_classes.extend(injections::wrappers::classes("fraymakers"));

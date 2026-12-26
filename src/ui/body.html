@@ -121,9 +121,11 @@
             </div>
             <div class="tv-corner zmc"><span class="zm" data-zoom="stage"><button onclick="zoomStep('stage',-1)" title="Smaller (Ctrl + scroll)">−</button><button class="pct" onclick="zoomStep('stage',0)" title="Back to 100%">100%</button><button onclick="zoomStep('stage',1)" title="Larger (Ctrl + scroll)">+</button></span></div>
             <div class="tv-corner live-corner"><button id="live-inj" class="tv-ic" onclick="openInjectionsModal()" title="Injections"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 2l4 4M20 4l-9.5 9.5M14 8l-6.5 6.5a2.1 2.1 0 0 0 0 3l0 0a2.1 2.1 0 0 0 3 0L17 11M9.5 12.5l2 2M5.5 18.5L2 22"/></svg><span id="live-inj-count"></span></button></div>
+            <div id="live-owed" class="live-owed" role="status" hidden><span>Restart to Update</span><button class="btn-sm" onclick="liveAgain()" title="Restart">Restart</button></div>
             <div id="trail-live-strip" class="tv-strip">
               <button id="live-loop" class="tv-ic" onclick="liveLoop()" title="Loop"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M17 2l3 3-3 3M4 11V9a4 4 0 0 1 4-4h12M7 22l-3-3 3-3M20 13v2a4 4 0 0 1-4 4H4"/></svg></button>
-              <button id="live-rec" class="tv-ic fm-roll" onclick="liveRec()"></button>
+              <button id="live-rec" class="tv-ic" onclick="liveRec()"></button>
+              <span id="live-clip" hidden><span id="live-clip-len"></span><button class="tv-ic" onclick="liveClipClear()" title="Clear Clip"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 10M17 7L7 17"/></svg></button></span>
               <span class="sep"></span>
               <button id="live-boxes" class="tv-ic fm-only" onclick="liveOptSet('boxes', !liveOpts().boxes)" title="Collision Boxes"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="9" width="10" height="11" rx="1"/><rect x="11" y="4" width="9" height="8" rx="1"/></svg></button>
               <button id="live-hud" class="tv-ic on" onclick="liveOptSet('hud', !liveOpts().hud)" title="Damage Counters"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="14" width="18" height="6" rx="2"/><path d="M7 10V8M12 10V5M17 10V7"/></svg></button>
@@ -131,7 +133,6 @@
               <span class="sep"></span>
               <button id="live-mute" class="tv-ic" onclick="liveMute()" title="Mute"></button>
               <input id="live-volume" type="range" min="0" max="100" step="5" title="Volume" oninput="liveOptSet('volume', +this.value)">
-              <span id="live-roll" class="roll" onclick="this.classList.toggle('open')"></span>
             </div>
           </div>
           </div>
@@ -202,12 +203,13 @@
           <button id="trail-code-btn" class="tv-ic" onclick="trailToggleCode()" title="Edit Trail Script"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 7l-5 5 5 5M16 7l5 5-5 5M13.5 5l-3 14"/></svg></button>
           <button id="ph-insp-x" class="tv-ic" onclick="dkCompactShut('props')" title="Close"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
         </div>
+        <div id="trail-broken" class="tv-broken" hidden></div>
         <div class="pane">
           <div id="trail-vars"></div>
           <div id="trail-info"></div>
           <div id="trail-prev" class="ed-anim-only" style="display:none;"><div class="l-label">Preview</div>
           <div class="tv-row" style="margin-top:0;" title="Draft Movement (x, y)">
-            <span class="tv-sub" style="flex:1;margin:0;">Fighter moves each frame</span>
+            <span class="tv-sub" style="flex:1;margin:0;">Movement</span>
             <input id="trail-vx" class="tv-select tv-num" type="number" value="0" step="1" onchange="trailMove()">
             <input id="trail-vy" class="tv-select tv-num" type="number" value="0" step="1" onchange="trailMove()">
           </div></div>
@@ -225,7 +227,7 @@
           <div class="tv-row" style="margin-top:0;">
             <select id="trail-code-pick" class="tv-select" style="flex:1;" onchange="trailCodePick(this.value)"></select>
             <span id="fx-seg" class="fx-seg" style="display:none;"><button id="fx-seg-fields" class="tv-seg" onclick="fxView('fields')">Fields</button><button id="fx-seg-script" class="tv-seg" onclick="fxView('script')">Script</button></span>
-            <button id="trail-code-run" class="inj-act primary" onclick="trailCodeRun()" title="Preview (Ctrl/⌘ + Enter)">Run</button>
+            <button id="trail-code-run" class="inj-act primary" onclick="trailCodeRun()" title="Preview">Run</button>
             <button class="inj-act quiet" onclick="trailCodeRevert()" title="Revert">Revert</button>
             <span class="zm" data-zoom="script"><button onclick="zoomStep('script',-1)" title="Smaller (Ctrl + scroll)">−</button><button class="pct" onclick="zoomStep('script',0)" title="Back to 100%">100%</button><button onclick="zoomStep('script',1)" title="Larger (Ctrl + scroll)">+</button></span>
           </div>
@@ -488,10 +490,23 @@
       <div class="l-label">Second fighter</div>
       <div class="pick-cards live-cards fm-only" id="live-foe"></div>
       <label class="live-field"><span>Starting damage</span><input id="live-damage" class="l-input" type="number" min="0" max="999" step="10" onchange="liveOptSet('damage', Math.max(0, Math.min(999, Math.round(+this.value||0))))"></label>
-      <div class="l-label fm-roll">Rollback while recording</div>
-      <div class="pick-cards live-cards fm-roll" id="live-online"></div>
+      <div class="l-label">Panel ripple on hits</div>
+      <div class="pick-cards live-cards" id="live-ripple"></div>
+      <div class="l-label fm-only">Online rollback test</div>
+      <div class="pick-cards live-cards fm-only" id="live-online"></div>
+      <div class="live-field fm-only"><span id="live-roll" class="roll"></span><button id="live-test" class="btn-sm" onclick="liveTest()">Run Test</button></div>
       <div class="l-label">Controls</div>
       <table class="tv-vars live-keys" id="live-keys"></table>
+    </div>
+  </div>
+  <div class="overlay" id="look-overlay">
+    <div class="modal lw">
+      <h2 id="lw-title">New Look</h2>
+      <div class="lw-tabs" id="lw-tabs"></div>
+      <div class="lw-body"><div class="lw-view"><canvas id="lw-stage"></canvas>
+        <div class="lw-time"><button class="tv-ic" onclick="lwSeek(LW.at-1)" title="Previous Frame"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16 6l-8 6 8 6V6zM6 6v12"/></svg></button><button id="lw-play" class="tv-ic big" onclick="lwRun(!LW.playing)" title="Play"></button><button class="tv-ic" onclick="lwSeek(LW.at+1)" title="Next Frame"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6l8 6-8 6V6zM18 6v12"/></svg></button>
+          <span class="lw-bar"><span id="lw-marks"></span><input id="lw-scrub" type="range" min="1" max="1" step="1" title="Frame" oninput="lwSeek(this.value-1)"></span><span id="lw-clock" class="tv-clock"></span></div><div id="lw-note" class="err"></div></div><div class="lw-step" id="lw-step"></div></div>
+      <div class="m-actions-row lw-foot"><button class="btn-ghost" onclick="lwShut()">Cancel</button><span></span><button class="btn-ghost" id="lw-back" onclick="lwGo(LW.step-1)">Back</button><button class="btn-primary" id="lw-next" onclick="lwNext()">Next</button></div>
     </div>
   </div>
   <div class="overlay" id="launch-overlay">

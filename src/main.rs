@@ -81,6 +81,7 @@ mod session; // shared control-file tail loop for the CLI session loops (FM + SS
 mod ui; // terminal console (ratatui) + cross-platform launcher
 mod gui; // the webview app window, the default
 mod overlay; // standalone transparent debugger HUD that floats over the game (CLI + GUI)
+mod places; // where a project may read and write on this computer
 mod pack; // `peptide pack` — build the engine package from a project's library
 mod trail_engine;
 mod trail_stage;
@@ -98,6 +99,7 @@ mod github_merge; // two people's changes to one file put together: an entity by
 mod new_project; // a new project from one of the official Fraymakers templates
 mod ssf2_new; // a new project kept in SSF2 code: a template written as an SSF2 package
 mod project_check; // what is wrong with a project before the game finds out: its manifest, ids, .meta and entities
+mod trail_textures; // images of the user's own that a trail is wrapped in, cut for Fraymakers and put in an SSF2 package
 mod trail_update; // a project's older copy of the trail brought up to the one built in, with the changes made to it kept
 mod trail_view; // `peptide trail-view` + the GUI's trail viewer: a project's trails, boxes and settings as its files state them
 mod ssf2; // `peptide ssf2` — SSF2 engine model: physics ground-truth + scaling + quickboot
@@ -124,7 +126,7 @@ peptide convert <file.ssf>       an SSF2 fighter or stage as a Fraymakers projec
 peptide import <file.ssf>        an SSF2 package as a project kept in SSF2 code
 peptide pack --project <p.fraytools> [--out <dir>]
                                  a project's Fraymakers package, as the game loads it
-peptide export --project <p.fraytools> [--out <dir>]
+peptide export --project <p.fraytools> [--out <dir>] [--everywhere]
                                  a project in its own format: an SSF2 project's package (and its
                                  costume table when its colours changed), any other as pack
 peptide injection ...            installed injections and the registry (peptide injection help)
@@ -289,11 +291,11 @@ fn main() -> anyhow::Result<()> {
         Some("export") => {
             // a project in its own format: one kept in SSF2's as its package, any other as `pack` builds it
             let ssf2_project = arg_val(&args, "--project").or_else(|| args.get(2).filter(|a| !a.starts_with('-')).cloned())
-                .and_then(|p| std::fs::canonicalize(p).ok())
+                .map(|p| places::project(std::path::Path::new(&p))).transpose()?
                 .inspect(|p| native_project::opened(p))
                 .filter(|p| p.parent().is_some_and(|d| native_project::native_of(d) == native_project::Native::Ssf2));
             match ssf2_project {
-                Some(project) => ssf2::export(&project, &args.windows(2).filter(|w| w[0] == "--out").map(|w| std::path::PathBuf::from(&w[1])).collect::<Vec<_>>())?,
+                Some(project) => ssf2::export(&project, &args.windows(2).filter(|w| w[0] == "--out").map(|w| std::path::PathBuf::from(&w[1])).collect::<Vec<_>>(), args.iter().any(|a| a == "--everywhere"))?,
                 None => { pack::pack(&args)?; }
             }
             return Ok(());
@@ -314,7 +316,7 @@ fn main() -> anyhow::Result<()> {
                 Some(project) => {
                     let animation = args.get(3).map(String::as_str).unwrap_or("");
                     let file = args.get(4).map(String::as_str).unwrap_or("");
-                    match trail_engine::live_start(std::path::Path::new(project), animation, file, &mut |n| eprintln!("trail-live-start: {n}"), Box::new(|_, _| {})) {
+                    match trail_engine::live_start(std::path::Path::new(project), &serde_json::Value::Null, animation, file, &mut |n| eprintln!("trail-live-start: {n}"), Box::new(|_, _| {})) {
                         Ok(Some(at)) => { trail_engine::live_stop(); println!("live at {at}") }
                         Ok(None) => eprintln!("trail-live-start: cancelled"),
                         Err(e) => eprintln!("trail-live-start: {e}"),
@@ -438,14 +440,16 @@ pub(crate) fn read_asset(rel: &str) -> String {
             };
             eprintln!("peptide: loaded UI partials from {}", ui_dir.display());
             return format!(
-                "{}<style>\n{}</style>\n</head>\n{}<script>\n{}{}{}{}{}</script>\n</body>\n</html>\n",
+                "{}<style>\n{}</style>\n</head>\n{}<script>\n{}{}{}{}{}{}{}</script>\n</body>\n</html>\n",
                 part("head.html"),
                 part("styles.css"),
                 part("body.html"),
                 part("dock_glass.js"),
+                part("look_examples.js"),
                 part("project_palette.js"),
                 part("editor.js"),
                 part("script_editor.js"),
+                part("look_wizard.js"),
                 part("app.js"),
             );
         }

@@ -24,8 +24,6 @@ impl Manifest {
         Ok(std::fs::write(library.join("manifest.json"), serde_json::to_string_pretty(&self.0)?)?)
     }
 
-    pub fn resource_id(&self) -> Option<&str> { self.0["resourceId"].as_str() }
-
     /// each piece of content the project declares, in order (none when the manifest lists none)
     pub fn content(&self) -> &[Value] {
         self.0["content"].as_array().map(Vec::as_slice).unwrap_or(&[])

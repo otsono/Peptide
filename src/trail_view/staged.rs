@@ -25,7 +25,7 @@ pub struct Plan {
 /// one step taken, so a failure after it can put it back
 enum Done { Folder(PathBuf), Moved(PathBuf, PathBuf), Wrote(PathBuf, Option<PathBuf>) }
 
-pub(super) fn hash(bytes: &[u8]) -> String {
+pub(crate) fn hash(bytes: &[u8]) -> String {
     use sha2::Digest;
     sha2::Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
 }
@@ -158,11 +158,17 @@ fn size_of(dir: &Path) -> u64 {
     all.iter().filter_map(|p| std::fs::metadata(p).ok()).map(|m| m.len()).sum()
 }
 
+/// whether `path` is a link or a folder with one anywhere in it
+fn has_link(path: &Path) -> bool {
+    path.is_symlink() || (path.is_dir() && std::fs::read_dir(path).into_iter().flatten().flatten().any(|e| has_link(&e.path())))
+}
+
 /// the trash with what is older than a month taken out, then the oldest until it holds no more than its cap. the entry
 /// just made (`keep`) stays whatever it weighs.
 fn trim(trash: &Path, keep: &str) {
+    if trash.is_symlink() { return; }      // (another folder, whose own are not ours to clear)
     let mut entries: Vec<(f64, PathBuf, u64)> = std::fs::read_dir(trash).into_iter().flatten().flatten()
-        .filter(|e| e.path().is_dir() && e.file_name().to_str() != Some(keep))
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()) && e.file_name().to_str() != Some(keep))
         .filter_map(|e| { let secs = entry_secs(e.file_name().to_str()?)?; Some((secs, e.path(), size_of(&e.path()))) }).collect();
     entries.sort_by(|a, b| a.0.total_cmp(&b.0));
     let oldest_kept = now_secs() - (TRASH_DAYS * 86_400) as f64;
@@ -212,9 +218,11 @@ pub fn undo(project: &Path, stamp: &str) -> Result<String, String> {
     let bin = project.join(TRASH).join(stamp);
     if !bin.is_dir() { return Err("that change is not in the trash any more".into()); }
     let at = |r: &str| -> Result<PathBuf, String> {
-        if r.split('/').any(|p| p.is_empty() || p == "..") { return Err(format!("{r} is not a place in the project")); }
+        if cfg!(windows) && r.contains(['\\', ':']) || r.split('/').any(|p| p.is_empty() || p == "..") { return Err(format!("{r} is not a place in the project")); }
         Ok(project.join(r))
     };
+    // (nothing Peptide puts in the trash is a link. one that came with a project could lead anywhere)
+    if project.join(TRASH).is_symlink() || bin.is_symlink() || has_link(&bin.join("before")) || has_link(&bin.join("after")) || std::fs::read_dir(&bin).into_iter().flatten().flatten().any(|e| e.path().is_symlink()) { return Err("that change holds a link to somewhere else, so it was not undone".into()); }
     let journal: Option<Value> = std::fs::read_to_string(bin.join(JOURNAL)).ok().and_then(|t| serde_json::from_str(&t).ok());
     let Some(mut journal) = journal else {
         // a deletion from before changes were noted: every file under it goes back where it was
@@ -251,8 +259,10 @@ pub fn undo(project: &Path, stamp: &str) -> Result<String, String> {
         for w in writes.iter().rev() {
             let path = at(w["path"].as_str().unwrap_or(""))?;
             match w["before"].as_str() {
-                Some(b) => {
-                    let bytes = std::fs::read(bin.join(b)).map_err(|e| format!("{b}: {e}"))?;
+                Some(_) => {
+                    // (kept under the file's own place: what the journal calls it is not gone by, as a project can come with one)
+                    let b = format!("before/{}", w["path"].as_str().unwrap_or(""));
+                    let bytes = std::fs::read(bin.join(&b)).map_err(|e| format!("{b}: {e}"))?;
                     let keep = bin.join("after").join(w["path"].as_str().unwrap_or(""));
                     if let Some(parent) = keep.parent() { std::fs::create_dir_all(parent).map_err(|e| e.to_string())?; }
                     std::fs::copy(&path, &keep).map_err(|e| e.to_string())?;

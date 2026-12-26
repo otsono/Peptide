@@ -690,6 +690,7 @@ fn native_stage(src: &SourceModel, runtime: &Runtime, class: &str, sym: u16, pie
     for b in blocks { functions.push(compile::native::helper(runtime, "stage_boot", b, "", &words, &[]).map_err(|e| vec![e])?) }
     if need_clip { functions.push(compile::native::helper(runtime, "utils", "clipRecord", "clipRecord", &[], &[]).map_err(|e| vec![e])?) }
     functions.extend(w.functions.iter().cloned());
+    if t.has_tint() && !functions.iter().any(|f| f.contains(" tintOn(t, was, ct) {")) { functions.push(compile::native::helper(runtime, "utils", "tintOn", "tintOn", &[], &[]).map_err(|e| vec![e])?) }
     // each clip of its planes with frame code of its own: run as its timeline reaches each frame
     let mut timelines: BTreeSet<String> = BTreeSet::new();
     let mut seen: BTreeSet<(String, String)> = BTreeSet::new();

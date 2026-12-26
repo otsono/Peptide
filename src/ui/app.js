@@ -29,10 +29,12 @@
   window.trailSetGrid = function(on){ if(TRAIL.grid!==!!on) trailToggleGrid(); };   // test hook
   // the box types an entry draws from: the ones its settings name, or (unread) every custom box on the move
   function trailInfo(entry, move, kinds, sim){
-    const d=TRAIL.data; let h="";
-    (entry.notes||[]).concat(d.problems||[]).forEach(n=>{ h+="<div class='tv-warn'>"+trailEsc(n)+"</div>"; });
-    if(sim&&sim.error) h+="<div class='tv-warn'>"+trailEsc(sim.error)+"</div>";
-    if(sim&&sim.logs.length){ h+="<div class='l-label'>Log</div>"; sim.logs.forEach(l=>{ h+="<div class='tv-edit'>"+trailEsc(l)+"</div>"; }); }
+    const d=TRAIL.data, now=trailNow(); let h="";
+    const why=now&&now.entry&&now.move?trailWhy(TRAIL.entry):null, plain=l=>l.replace(/^Trail: /, "").replace(/ \(on [^)]*\)/, "");      // (that is said in the strip over the settings)
+    (entry.notes||[]).slice(why?1:0).concat(d.problems||[]).forEach(n=>{ h+="<div class='tv-warn'>"+trailEsc(n)+"</div>"; });
+    if(sim&&sim.error&&!why){ const i=d.entries.findIndex((e, n)=>n!==TRAIL.entry&&!entryGone(n)&&!fxParse(fxText("entry:"+n))); if(i>=0) sim=Object.assign({}, sim, { error:"the trail on "+d.entries[i].move+" does not read, which stops every trail: "+sim.error }); }
+    if(sim&&sim.error&&!why) h+="<div class='tv-warn'>"+trailEsc(sim.error)+"</div>";
+    const logs=sim?sim.logs.filter(l=>plain(l)!==why):[]; if(logs.length){ h+="<div class='l-label'>Log</div>"; logs.forEach(l=>{ h+="<div class='tv-edit'>"+trailEsc(l)+"</div>"; }); }
     $("trail-info").innerHTML=h;
   }
   function trailMid(c){ return [(c[0][0]+c[1][0]+c[2][0]+c[3][0])/4, (c[0][1]+c[1][1]+c[2][1]+c[3][1])/4]; }
@@ -90,7 +92,7 @@
     let entry=now.entry||{ move:now.name, settings:[], notes:[], text:"", mode:null, front:null, back:null };
     if(now.entry){ const text=trailEntryText(), live=trailBoxesOf(text); entry=Object.assign({}, entry, { front:live.front, back:live.back, text:entry.text||text }); }
     const move=now.move; const kinds=trailGroupKinds(now);
-    const sim=TRAIL.run&&move&&now.entry?(TRAIL.sims[TRAIL.entry]||(TRAIL.sims[TRAIL.entry]=trailSim(d, TRAIL.entry))):null;
+    const sim=TRAIL.run&&move&&now.entry?trailSimNow():null;
     pageTry(trailVars); pageTry(trailLibrary);
     trailSaveShow();
     trailInfo(entry, move||{boxes:{},total:0,entity:""}, kinds, sim);
@@ -167,7 +169,7 @@
       });
       label("Boxes", x+8, y+H-8, TRAIL_MUTED);
     });
-    TRAIL.runTop=run.length?top-22:0; trailStage(); trailLanes();
+    TRAIL.runTop=run.length?top-22:0; trailStage(); trailLanes(); trkPics();
     if(!run.length) return;
     label("Trail Scripts", gap+2, top-7, TRAIL_MUTED);
     const off=TRAIL.tile||(TRAIL.tile=document.createElement("canvas")); off.width=Wt*dpr; off.height=Ht*dpr;
@@ -426,7 +428,7 @@
     if(!TRAIL.view) edTitle(now);
     if(TRAIL.liveOn&&(TRAIL.liveState==="ready"||TRAIL.retuned)){ if(GAMEVIEW.mac) ctx.clearRect(0,0,W,H); return; }        // (the game's own picture is the stage while it plays the move: nothing of the page's is drawn over it)
     ctx.fillStyle=TRAIL_PAPER; ctx.fillRect(0,0,W,H); if(TRAIL.view){ fileStage(ctx, W, H); return; } if(!d||!now||!now.move){ $("trail-time-label").textContent=""; return; }
-    const move=now.move, sim=now.entry&&TRAIL.run?TRAIL.sims[TRAIL.entry]:null;
+    const move=now.move, sim=now.entry&&TRAIL.run?trailSimNow():null;
     // how long the timeline is: the animation, and the frames after it that the trails draw
     const most=Math.max(move.total, sim?sim.frames.length:0);
     TRAIL.most=most; if(TRAIL.frame>most) TRAIL.frame=most; if(TRAIL.lanesN!==most) trailLanes();
@@ -451,6 +453,7 @@
       const cx=(clear.l+CW/2-ox)/Z, cy=(clear.t+CH/2-oy)/Z, nx=cl(cx, bx.x0+hx, bx.x1-hx), ny=cl(cy, bx.y0+hy, bx.y1-hy);
       TRAIL.panX=(TRAIL.panX||0)+(cx-nx)*Z; TRAIL.panY=(TRAIL.panY||0)+(cy-ny)*Z; x+=(cx-nx)*Z; y+=(cy-ny)*Z; ox=x-b.x0*Z; oy=y-b.y0*Z;
       edge={ l:near(nx, bx.x0+hx), r:near(nx, bx.x1-hx), t:near(ny, bx.y0+hy), b:near(ny, bx.y1-hy) }; }      // (a side it has stopped against)
+    TRAIL.drawn={ x:ox, y:oy, z:Z };
     if(TRAIL.grid) trailGridKept(ctx, { x0:-ox/Z, y0:-oy/Z, x1:(W-ox)/Z, y1:(H-oy)/Z }, Z, 0, 0, W, H);      // (the grid runs the whole stage, under the floating panels too)
     if(ED.snapGuide){      // (the origin's line a dragged piece has snapped to)
       ctx.save(); ctx.strokeStyle="rgba(224,122,95,0.95)"; ctx.lineWidth=2;
@@ -517,7 +520,8 @@
   }
 
   // ── TRAIL RUNNER ─────────────────────────────────────────────────────────
-  // the project's own trail scripts, run here. their text is turned into JavaScript as written
+  // the project's own trail scripts, run in a worker of their own that has nothing but the language (`trailWorker`): a
+  // project is anyone's, and its scripts are not to reach this page. their text is turned into JavaScript as written
   // (only the spellings that differ are changed: loops over a range or a list, declarations,
   // switch, optional arguments) and given stand-ins for the engine calls they make: a fighter
   // playing the listed move frame by frame, pictures, containers, the camera. a call with no
@@ -569,23 +573,20 @@
     }
     return out.join(" ");
   }
-  // where the scripts run: a frame of its own, so text made from a value reads as it does in the
-  // game ("{a : 1, b : 2}"), which the scripts rely on, without changing this page
+  // text made from a value reads as it does in the game ("{a : 1, b : 2}"), which the scripts rely on. (only ever in the
+  // worker: it changes what every object there says)
   function trailRealm(){
-    if(TRAIL.realm) return TRAIL.realm;
-    const f=document.createElement("iframe"); f.style.display="none"; document.body.appendChild(f); const R=f.contentWindow;
     const show=v=>{
       if(v===null||v===undefined) return "null"; if(typeof v==="function") return "#fun";
-      if(Array.isArray(v)||R.Array.isArray(v)) return "["+Array.prototype.map.call(v, show).join(",")+"]";
+      if(Array.isArray(v)) return "["+Array.prototype.map.call(v, show).join(",")+"]";
       if(typeof v==="object") return "{"+Object.keys(v).map(k=>k+" : "+show(v[k])).join(", ")+"}";
       return String(v);
     };
-    const add=(name, fn)=>Object.defineProperty(R.Array.prototype, name, { value:fn, enumerable:false, writable:true });
-    R.Object.prototype.toString=function(){ return show(this); }; R.Array.prototype.toString=function(){ return show(this); };
+    const add=(name, fn)=>Object.defineProperty(Array.prototype, name, { value:fn, enumerable:false, writable:true });
+    Object.prototype.toString=function(){ return show(this); }; Array.prototype.toString=function(){ return show(this); };
     add("remove", function(x){ const i=this.indexOf(x); if(i<0) return false; this.splice(i,1); return true; });
     add("copy", function(){ return this.slice(); }); add("contains", function(x){ return this.indexOf(x)>=0; });
     add("insert", function(i,x){ this.splice(i,0,x); });
-    return TRAIL.realm=R;
   }
   // a thing on the display list, as the scripts use one
   class TrailNode {
@@ -600,13 +601,15 @@
   class TrailSprite extends TrailNode { constructor(entity){ super(); this.entity=entity; this.currentAnimation=null; this.currentFrame=1; } }
   function trailBoxKey(t){ return String(t).split(".").pop().toUpperCase().replace("BOX","").replace(/_/g,""); }
   function trailWorld(d){
-    const R=trailRealm(), run=d.run||{}, stats=run.stats||{};
+    const run=d.run||{}, stats=run.stats||{};
     const names=()=>new Proxy({}, { get:(_,k)=>typeof k==="string"?k:undefined });
     const W={ logs:[], front:new TrailNode(), back:new TrailNode(), screen:new TrailNode(), tickEnd:[], camMoved:[], objects:[], vfx:[], seed:20261203, scale:stats.baseScaleX||1, x:0, y:0 };
     const rand=()=>{ W.seed=(W.seed*1103515245+12345)&0x7fffffff; return W.seed/0x7fffffff; };
     const owner=W.owner={ exports:{}, anim:"", frame:1, move:null,
       getAnimation:()=>owner.anim, getCurrentFrame:()=>owner.frame, getTotalFrames:()=>owner.move?owner.move.total:1, getHitstop:()=>0,
-      isFacingRight:()=>true, getX:()=>W.x, getY:()=>W.y, hasAnimation:n=>!!d.moves[n],
+      // (between moves it stands. the game's own names say which of its animations play in the air)
+      inState:s=>s==="STAND"&&!owner.move, isOnFloor:()=>!/^aerial_|^special_\w+_air/.test(owner.anim),
+      isFacingRight:()=>true, getX:()=>W.x, getY:()=>W.y, hasAnimation:n=>d.names.includes(n),
       getGameObjectStat:n=>stats[n]===undefined?null:stats[n],
       // the head is at the top of the frame's hurt boxes, at the fighter's size (measured in the game, standing and in the air)
       getEcbHeadY:()=>{ const top=owner.move&&owner.move.hurtTop?owner.move.hurtTop[owner.frame-1]:null; return (top==null?-(stats.floorHeadPosition||0):top)*W.scale; },
@@ -622,19 +625,19 @@
         s.x=st.x||0; s.y=st.y||0; s.scaleX=st.scaleX==null?1:st.scaleX; s.scaleY=st.scaleY==null?1:st.scaleY; s.rotation=st.rotation||0; root.addChild(s);
         (st.layer==="CHARACTERS_BACK"?W.back:W.front).addChild(root);
         const anim=((run.sprites||{})[s.entity]||{})[st.animation]; W.vfx.push({ root, sprite:s, total:anim?anim.total:1 });
-        return { getViewRootContainer:()=>root, getSprite:()=>s }; } };
+        return { getViewRootContainer:()=>root, getSprite:()=>s, playFrame:n=>{ s.currentFrame=n; } }; } };
     const stage={ getForegroundEffectsContainer:()=>W.front, getCharactersBackContainer:()=>W.back };
     const given={ match, stage, Sprite:{ create:sprite }, Container:{ create:()=>new TrailNode() }, Random:{ getFloat:(a,b)=>a+(b-a)*rand(), getInt:(a,b)=>Math.floor(a+(b-a+1)*rand()) },
-      Engine:{ log:m=>W.logs.push(String(m)) }, CollisionBoxType:names(), MatchEvent:names(), CameraEvent:names(), VfxLayer:names(),
-      VfxStats:function(o){ Object.assign(this,o); }, HsbcColorFilter:function(){}, SolidColorShader:function(){ this.color=0xFFFFFF; },
+      Engine:{ log:m=>W.logs.push(String(m)) }, CollisionBoxType:names(), CState:names(), MatchEvent:names(), CameraEvent:names(), VfxLayer:names(),
+      VfxStats:function(o){ Object.assign(this,o); }, HsbcColorFilter:function(){ this.hue=0; this.saturation=0; }, SolidColorShader:function(){ this.color=0xFFFFFF; },
       Math:Object.assign(Object.create(Math), { calculateSpeed:(x,y)=>Math.sqrt(x*x+y*y) }), trace:()=>{} };
     const keys=Object.keys(given);
-    W.script=(text, more)=>new R.Function(keys.concat(more||[]).join(","), text);
+    W.script=(text, more)=>new Function(keys.concat(more||[]).join(","), text);
     W.make=(content,who)=>{
-      const id=content&&content.id, edited=TRAIL.edits["obj:"+id], code=edited!==undefined?edited:(run.objects||{})[id]; if(code==null) throw new Error("the manifest has no scripted object \""+id+"\"");
-      TRAIL.js=TRAIL.js||{}; const js=TRAIL.js[id]||(TRAIL.js[id]=trailToJs(code));
+      const id=content&&content.id, code=d.edited[id]!==undefined?d.edited[id]:(run.objects||{})[id]; if(code==null) throw new Error("the manifest has no scripted object \""+id+"\"");
+      const js=d.js.get(code)||trailToJs(code); d.js.set(code, js);
       const self={ exports:{}, getOwner:()=>who, getResource:()=>({ getContent:name=>({ id:name }) }) };
-      const api=W.script(js+"\nreturn { initialize: typeof initialize===\"function\"?initialize:null, update: typeof update===\"function\"?update:null };", ["self"])
+      const api=W.script(js+"\nreturn { initialize: typeof initialize===\"function\"?initialize:null, update: typeof update===\"function\"?update:null, trails: ()=>typeof trails===\"undefined\"||!trails?[]:trails };", ["self"])
         .apply(null, keys.map(k=>given[k]).concat([self]));
       W.objects.push(api); if(api.initialize) api.initialize(); return self;
     };
@@ -652,10 +655,11 @@
     const r=node.rotation*Math.PI/180, cs=Math.cos(r), sn=Math.sin(r), a=alpha*node.alpha;
     const mul=(A,L)=>[A[0]*L[0]+A[2]*L[1], A[1]*L[0]+A[3]*L[1], A[0]*L[2]+A[2]*L[3], A[1]*L[2]+A[3]*L[3], A[0]*L[4]+A[2]*L[5]+A[4], A[1]*L[4]+A[3]*L[5]+A[5]];
     const N=mul(M, [cs*node.scaleX, sn*node.scaleX, -sn*node.scaleY, cs*node.scaleY, node.x, node.y]);
-    if(node.filters.length&&node.kids.length){ const group=[]; node.kids.forEach(k=>trailFlatten(d,k,N,1,group)); if(group.length) out.push({ group, a }); return; }
+    if(node.filters.length&&node.kids.length){ const group=[]; node.kids.forEach(k=>trailFlatten(d,k,N,1,group)); const f=node.filters.find(x=>x.hue||x.saturation); if(group.length) out.push({ group, a, look:f?[f.hue||0, f.saturation||0]:null }); return; }
     if(node.entity!==undefined){
       const anim=((d.run.sprites||{})[node.entity]||{})[node.currentAnimation];
       if(anim&&anim.total){
+        if(!N.every(isFinite)) throw new Error("the scripts draw at a place that is not a number: a setting is missing or misspelt");
         const f=Math.max(0, Math.min(anim.total-1, Math.round(node.currentFrame)-1)), tint=node.shaders.length?node.shaders[0].color:null;
         (anim.frames[f]||[]).forEach(i=>{ const s=anim.syms[i], q=s.rot*Math.PI/180;
           out.push({ img:s.img, color:tint, a:a*(s.alpha==null?1:s.alpha), m:mul(N, [s.sx*Math.cos(q), s.sx*Math.sin(q), -s.sy*Math.sin(q), s.sy*Math.cos(q), s.x, s.y]) }); });
@@ -664,31 +668,156 @@
     node.kids.forEach(k=>trailFlatten(d,k,N,a,out));
   }
   // plays one listed move through the project's scripts: every frame's drawing steps, what the
-  // scripts logged, and why it stopped if it did
-  function trailSim(d, index){
-    const entry=d.entries[index], move=d.moves[entry.move], res={ frames:[], logs:[], error:null };
-    if(!d.run||!d.run.start){ res.error="the scripts were not read, so nothing is run"; return res; }
+  // scripts logged, and why it stopped if it did (`d`: a job, as `trailJob` makes it)
+  function trailSim(d){
+    const index=d.index, name=d.entries[index].move, move=d.move, res={ frames:[], logs:[], error:null };
     let W=null;
     try {
       W=trailWorld(d);
-      const written=i=>TRAIL.edits["entry:"+i]!==undefined?TRAIL.edits["entry:"+i]:d.entries[i].text;
-      W.owner.exports.trails=W.value("["+d.entries.map((e,i)=>written(i)).join(", ")+"]");
+      W.owner.exports.trails=W.value("["+d.entries.map(e=>e.text).join(", ")+"]");
       const asked=W.owner.exports.trails[index];
-      if(!asked||asked.move!==entry.move) throw new Error("the edited entry names another move: save it, so that move's poses and boxes are read");
-      if((d.defaults||[]).length) W.owner.exports.trailDefaults=W.value("{"+d.defaults.map(x=>x.key+": "+x.value).join(", ")+"}");
-      W.make({ id:d.run.start }, W.owner);
+      if(!asked||asked.move!==name) throw new Error("the edited entry names another move: save it, so that move's poses and boxes are read");
+      if(d.defaults.length) W.owner.exports.trailDefaults=W.value("{"+d.defaults.map(x=>x.key+": "+x.value).join(", ")+"}");
+      if(d.looks) W.owner.exports.trailLooks=W.value(d.looks);
+      W.make({ id:d.run.start }, W.owner); // (a move may have several entries, each with settings of its own)
+      const nth=W.owner.exports.trails.slice(0, index).filter(t=>t.move===name&&t.frontBox!=null).length; res.settings=(W.owner.exports.trailSettings||[]).filter(s=>s.move===name)[nth]||null;
       for(let i=0;i<600;i++) W.tick();            // (the match runs a while before the move, as in play)
       const snap=(f, after)=>{ const L={ back:[], front:[], screen:[] };
         trailFlatten(d, W.back, [1,0,0,1,0,0], 1, L.back); trailFlatten(d, W.front, [1,0,0,1,0,0], 1, L.front); trailFlatten(d, W.screen, [1,0,0,1,W.x-320,W.y-180], 1, L.screen);   // (the screen layer, with the camera on the fighter)
         res.frames.push({ f, after, x:W.x, y:W.y, layers:L, any:L.back.length+L.front.length+L.screen.length>0 }); };
-      W.owner.move=move; W.owner.anim=entry.move;
-      for(let f=1;f<=move.total;f++){ W.owner.frame=f; W.x+=TRAIL.vx; W.y+=TRAIL.vy; W.tick(); snap(f-1, 0); }
+      // (the scripts run 60 times a second: twice on each frame of a project kept at 30, where the second reading the same
+      // box is no sign that it was held)
+      const twice=+d.fps===30, tick=()=>{ W.tick(); if(!twice) return; W.tick(); W.objects.forEach(o=>o.trails().forEach(t=>{ if(t.framesHeld===1) t.framesHeld=0; })); };
+      W.owner.move=move; W.owner.anim=name;
+      const path=move.path, by=path&&path[path.length-1].map((v, i)=>v-path[path.length-2][i]);      // (an example goes the way it says, then on)
+      // (a projectile flies: a quarter of its trail's box a frame, where no movement is typed)
+      const boxes=d.shot&&!d.vx&&!d.vy?[].concat(...[asked.frontBox, asked.backBox].filter(Boolean).map(b=>(move.raw||{})[trailBoxKey(b)]||[])).filter(Boolean):[];
+      const vx=boxes.length?Math.max(boxes[0].width, boxes[0].height)*W.scale/4:d.vx, vy=d.vy;
+      for(let f=1;f<=move.total;f++){ W.owner.frame=f; if(path){ W.x=path[f-1][0]; W.y=path[f-1][1]; } else { W.x+=vx; W.y+=vy; } tick(); snap(f-1, 0); }
       W.owner.anim=""; W.owner.frame=1; W.owner.move=null;       // the move is over: what is left fades
-      for(let k=1;k<=40;k++){ W.x+=TRAIL.vx; W.y+=TRAIL.vy; W.tick(); snap(move.total-1, k); if(!res.frames[res.frames.length-1].any) break; }
+      for(let k=1;k<=40;k++){ W.x+=by?by[0]:vx; W.y+=by?by[1]:vy; tick(); snap(move.total-1, k); if(!res.frames[res.frames.length-1].any) break; }
     } catch(e){ res.error=String(e&&e.message||e); }
     if(W) res.logs=W.logs.filter((l,i,a)=>a.indexOf(l)===i); res.scale=W?W.scale:1;
     return res;
   }
+
+  // the worker: everything it has but the language is taken away before a project's text gets near it. what stops a script
+  // that asks the language itself for a file (`import`) is its frame's policy (`trailRun`)
+  function trailWorker(port){
+    const keep=new Set("Object Function Array Number parseFloat parseInt Infinity NaN undefined Boolean String Symbol Math JSON Map Set WeakMap WeakSet Error EvalError RangeError ReferenceError SyntaxError TypeError URIError Date RegExp Proxy Reflect isNaN isFinite Promise BigInt ArrayBuffer DataView Float32Array Float64Array Int8Array Int16Array Int32Array Uint8Array Uint8ClampedArray Uint16Array Uint32Array globalThis".split(" "));
+    for(let o=globalThis; o&&o!==Object.prototype; o=Object.getPrototypeOf(o)) Reflect.ownKeys(o).forEach(k=>{ if(keep.has(k)) return; if(!Reflect.deleteProperty(o, k)) try{ Object.defineProperty(o, k, { value:undefined }); }catch(e){} });
+    const say=port.postMessage.bind(port), text=JSON.stringify, runs=new Map(), js=new Map(), left=Object.keys(globalThis).concat(...["fetch", "WebSocket", "XMLHttpRequest", "importScripts", "postMessage", "Worker", "indexedDB", "navigator", "location", "self"].filter(k=>globalThis[k]!==undefined));
+    trailRealm();
+    // (a setting may hold anything the scripts put there: only what is plain is sent back)
+    const plain=(v, n)=>v===null||["number", "string", "boolean"].includes(typeof v)?v:n>3||typeof v!=="object"?undefined:Array.isArray(v)?v.slice(0, 200).map(x=>plain(x, n+1)):Object.fromEntries(Object.keys(v).slice(0, 200).map(k=>[k, plain(v[k], n+1)]));
+    port.onmessage=e=>{
+      const d=e.data; if(d.ping){ say({ pong:true }); return; } if(d.put){ runs.set(d.key, d.put); if(runs.size>4) runs.delete(runs.keys().next().value); return; }
+      if(js.size>40) js.clear(); d.js=js; d.run=runs.get(d.key); const res=trailSim(d); res.settings=plain(res.settings, 0); say({ id:d.id, res:text(res) }); };
+    if(left.length) throw new Error("still there: "+left.join(" ")); say({ ready:true });
+  }
+
+  // ── asking it. one job at a time; of several asked for in the same place while one runs, the last
+  const RUN={ frame:null, port:null, ready:false, now:null, wait:new Map(), n:0, keys:new WeakMap(), key:0, sent:new Set(), clock:0 }, RUN_MOST=3000;
+  const RUN_LONG="the scripts ran too long and were stopped";
+  function trailRun(){
+    if(RUN.frame) return; const code="("+trailWorkerText()+")", f=RUN.frame=document.createElement("iframe"), ch=new MessageChannel();
+    f.setAttribute("sandbox", "allow-scripts"); f.style.display="none";
+    f.srcdoc="<meta http-equiv='Content-Security-Policy' content=\"default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval'; worker-src blob:\">"
+      +inFrame("onmessage=function(e){ onmessage=null; var w=new Worker(URL.createObjectURL(new Blob(["+JSON.stringify(code+"()")+"], { type:'text/javascript' }))); w.onerror=function(x){ parent.postMessage({ trailRun:String(x.message||'no worker') }, '*'); }; w.postMessage(0, [e.ports[0]]); };");
+    f.onload=()=>{ if(RUN.frame===f) f.contentWindow.postMessage(0, "*", [ch.port2]); };
+    RUN.port=ch.port1; RUN.ready=false; RUN.sent.clear(); document.body.appendChild(f); trailWatch(15000, "the preview could not start");
+    ch.port1.onmessage=e=>{ if(RUN.frame!==f) return; const m=e.data||{}; if(m.ready===true){ RUN.ready=true; clearTimeout(RUN.clock); trailNext(); } else if(m.pong===true){ if(!RUN.now) clearTimeout(RUN.clock); } else if(RUN.now&&m.id===RUN.now.job.id) trailEnd(trailTaken(m.res)); };
+  }
+  function trailWorkerText(){ return "function(){ \"use strict\"; "+"onmessage=function(e){ onmessage=null; trailWorker(e.ports[0]); }; "+[trailTokens, trailToJs, trailRealm, TrailNode, TrailSprite, trailBoxKey, trailWorld, trailFlatten, trailSim, trailWorker].map(String).join("\n")+"\n}"; }
+  window.addEventListener("message", e=>{ if(RUN.frame&&e.source===RUN.frame.contentWindow&&e.data&&e.data.trailRun) trailStop("the preview could not start: "+String(e.data.trailRun).slice(0, 200)); });
+  function trailWatch(ms, why){ clearTimeout(RUN.clock); RUN.clock=setTimeout(()=>trailStop(why), ms); }      // (a script that never ends says nothing to wait for)
+  // the worker let go of, whatever it is doing, and what it was asked answered with why
+  function trailStop(why){ const f=RUN.frame, was=RUN.ready; clearTimeout(RUN.clock); RUN.frame=RUN.port=null; RUN.ready=false; if(f) f.remove(); const no=()=>({ frames:[], logs:[], error:why, settings:null, scale:1, stopped:true });
+    if(!was){ const all=[RUN.now, ...RUN.wait.values()].filter(Boolean); RUN.now=null; RUN.wait.clear(); all.forEach(q=>q.then(no())); return; } trailEnd(no()); }
+  function trailEnd(res){ const q=RUN.now; clearTimeout(RUN.clock); RUN.now=null; try{ if(q) q.then(res); } finally{ trailNext();
+    // (with nothing more to ask it is asked for a sign: a script can answer and still go on with something that never ends)
+    if(RUN.ready&&!RUN.now){ trailWatch(RUN_MOST, RUN_LONG); RUN.port.postMessage({ ping:true }); } } }
+  function trailNext(){
+    if(RUN.now||!RUN.wait.size) return; if(!RUN.frame) return trailRun(); if(!RUN.ready) return;
+    const slot=["main", "look"].find(k=>RUN.wait.has(k))||[...RUN.wait.keys()].sort((a, b)=>(a==="tile")-(b==="tile"))[0], q=RUN.now=RUN.wait.get(slot); RUN.wait.delete(slot);
+    if(!RUN.sent.has(q.job.key)){ RUN.sent.add(q.job.key); while(RUN.sent.size>4) RUN.sent.delete(RUN.sent.values().next().value); RUN.port.postMessage({ key:q.job.key, put:q.run }); }
+    trailWatch(RUN_MOST, RUN_LONG); RUN.port.postMessage(q.job);
+  }
+  function trailAsk(slot, asked, then){ if(asked.error){ then({ frames:[], logs:[], error:asked.error, settings:null, scale:1 }); return; } asked.job.id=++RUN.n; asked.then=then; RUN.wait.set(slot, asked); trailNext(); }
+  // what comes back is a project's word: it is taken as numbers and text and nothing else. (it comes as one text of a length
+  // that can be read: as an object it could be made to hold itself over and over, and never be read to its end)
+  function trailTaken(r){
+    const num=v=>Number.isFinite(v)?v:0, list=(v, n)=>Array.isArray(v)?v.slice(0, n):[]; try{ r=typeof r==="string"&&r.length<4e7?JSON.parse(r):{ error:"the scripts draw more than can be shown" }; }catch(e){ r=null; } r=r&&typeof r==="object"?r:{};
+    const steps=(v, deep)=>list(v, 5000).filter(s=>s&&typeof s==="object").map(s=>Array.isArray(s.group)?{ group:deep<8?steps(s.group, deep+1):[], a:num(s.a), look:Array.isArray(s.look)?[num(s.look[0]), num(s.look[1])]:null }
+      :{ img:String(s.img), color:s.color==null?null:num(Number(s.color)), a:num(s.a), m:[0,1,2,3,4,5].map(i=>num((s.m||[])[i])) });
+    const plain=(v, n)=>typeof v==="number"||typeof v==="string"||typeof v==="boolean"?v:Array.isArray(v)&&n<4?v.slice(0, 200).map(x=>plain(x, n+1)):null;
+    return { frames:list(r.frames, 5000).map(f=>{ const L=f.layers||{}; return { f:num(f.f), after:num(f.after), x:num(f.x), y:num(f.y), any:f.any===true, layers:{ back:steps(L.back, 0), front:steps(L.front, 0), screen:steps(L.screen, 0) } }; }),
+      logs:list(r.logs, 200).map(l=>String(l).slice(0, 500)), error:r.error?String(r.error).slice(0, 500):null, scale:num(r.scale)||1,
+      settings:r.settings&&typeof r.settings==="object"?Object.fromEntries(Object.keys(r.settings).slice(0, 200).map(k=>[k, plain(r.settings[k], 0)])):null };
+  }
+  // a job: the entry `index` of `d` played (`over`: with another text, another list of looks, or by itself)
+  function trailJob(d, index, over){
+    over=over||{}; const entry=d.entries[index], move=over.move||d.moves[entry.move], run=d.run&&d.run.kit?trailKitRun(d.run):d.run;      // (an SSF2 project runs the built-in kit)
+    if(!run||!run.start) return { error:"the scripts were not read, so nothing is run" }; if(!move) return { error:"the animation was not read" };
+    const text=i=>i===index&&over.text!==undefined?over.text:TRAIL.edits["entry:"+i]!==undefined?TRAIL.edits["entry:"+i]:d.entries[i].text, list=over.alone?[index]:d.entries.map((e, i)=>i).filter(i=>i===index||!entryGone(i)&&(!over.near||d.entries[i].move===entry.move)), edited={};
+    Object.keys(run.objects||{}).forEach(id=>{ const t=TRAIL.edits["obj:"+id]; if(t!==undefined) edited[id]=t; }); Object.assign(edited, over.scripts);
+    let key=RUN.keys.get(run); if(!key) RUN.keys.set(run, key=++RUN.key);
+    return { run:run, job:{ key:key, index:list.indexOf(index), entries:list.map(i=>({ move:d.entries[i].move, text:text(i) })), names:Object.keys(d.moves), move:{ total:move.total, raw:move.raw, hurtTop:move.hurtTop, path:move.path }, edited:edited,
+      defaults:(d.defaults||[]).map(x=>({ key:x.key, value:x.value })), looks:d.looksRead?(over.looks!==undefined?over.looks:fxText("looks")||"[]"):null, fps:d.fps, vx:+TRAIL.vx||0, vy:+TRAIL.vy||0, shot:((d.entities||[]).find(e=>e.file===move.entity)||{}).kind==="PROJECTILE" } };
+  }
+  function trailKitRun(run){ if(RUN.kitOf!==run){ RUN.kitOf=run; RUN.kit=Object.assign({}, run, run.kit); } return RUN.kit; }
+  // the open trail as it is drawn now: what the scripts last drew of it, until what was asked for since is there
+  // (while a slider is held only the open move's trails are played and only the picture is drawn: the rest waits for it to be let go)
+  function trailSimNow(){
+    const d=TRAIL.data, e=TRAIL.entry, of=TRAIL.sims, was=TRAIL.shown; if(of[e]) return of[e];
+    if(RUN.of!==of||RUN.entry!==e){ RUN.of=of; RUN.entry=e; trailAsk("main", trailJob(d, e, { near:TRK.held }), res=>{ if(TRAIL.data!==d) return; TRAIL.shown={ d:d, e:e, move:(d.entries[e]||{}).move, sim:res }; if(TRAIL.sims===of) of[e]=res; if(TRAIL.entry!==e) return; if(TRK.held) trailStage(); else trailDraw(); }); if(of[e]) return of[e]; }
+    return was&&was.d===d&&was.e===e&&was.move===(d.entries[e]||{}).move?was.sim:null;
+  }
+  // the worker let go of with all it was asked: another project's scripts are never run where these were
+  function trailFresh(){ const f=RUN.frame; clearTimeout(RUN.clock); RUN.frame=RUN.port=RUN.now=null; RUN.ready=false; RUN.wait.clear(); if(f) f.remove(); WELL.asked={}; }
+
+  // ── A TRAIL THAT DOES NOT WORK: each trail on the open animation is played by itself, and what stops it or what its scripts
+  // say is wrong with it is said on its layer and over its settings, with a way back to one that works
+  const WELL={ seen:new Map(), asked:{}, last:{}, boxes:new WeakMap(), n:0, soon:0 };
+  // what is wrong with an entry's text (null: nothing), or what it last was while that is found out. `over`: as `trailJob`'s
+  function trailWrong(i, over){
+    // (the boxes are a new object each time they are changed)
+    const boxes=o=>{ if(!WELL.boxes.has(o)) WELL.boxes.set(o, ++WELL.n); return WELL.boxes.get(o); };
+    const slot="check:"+i+":"+Object.keys(over||{}).join(); if(TRK.held) return WELL.last[slot]; const asked=trailJob(TRAIL.data, i, Object.assign({ alone:true }, over)), j=asked.job, key=j?JSON.stringify([j.key, boxes(j.move.raw||j), j.move.total, j.entries, j.looks, j.defaults, j.edited]):asked.error;
+    if(!WELL.seen.has(key)){ if(WELL.asked[slot]===key) return WELL.last[slot]; WELL.asked[slot]=key; if(WELL.seen.size>400) WELL.seen.clear();
+      // (a number out of its range is kept to it, and draws: that is no fault. what is said of the defaults or a look is not this trail's)
+      trailAsk(slot, asked, res=>{ if(WELL.asked[slot]===key) delete WELL.asked[slot]; const said=res.logs.filter(l=>/^Trail: /.test(l)&&!/ is not from \S+ to \S+$| \(in trail\w+\)/.test(l))[0]; WELL.seen.set(key, res.error||(said?said.slice(7).replace(/ \(on [^)]*\)/, ""):null));
+        if(!WELL.soon) WELL.soon=requestAnimationFrame(()=>{ WELL.soon=0; if(!TRAIL.data) return; trailLanes(); trailDraw(); }); }); }
+    return WELL.seen.has(key)?WELL.last[slot]=WELL.seen.get(key):WELL.last[slot];
+  }
+  // (a script may well use a part of the game there is none of here. where the plain trail stops on one too it is not the trail's fault)
+  function trailWhy(i){ const e=TRAIL.data.entries[i]; if(!e) return null; const why=trailWrong(i), beyond=why&&/ is not a function|variable: [A-Z]|^[A-Z]\w* is not defined/.test(why)&&trailWrong(i, { text:trkPlain(i) });
+    return beyond?null:why||(TRAIL.edits["entry:"+i]===undefined&&(e.notes||[])[0])||null; }
+  // the entry with nothing but what makes it a trail: its move, look, boxes and frames, and what its look leaves each move to give
+  function trkPlain(i){
+    const d=TRAIL.data, text=fxText("entry:"+i), move=d.entries[i].move, own=trailFields(text), get=(k, ok)=>{ const f=own.find(q=>q[0]===k); return f&&ok.test(f[1])?f[1]:null; }, box=/^(CollisionBoxType\.)?\w+$/;
+    let front=get("frontBox", box), back=get("backBox", box); const now=trailNow(), out=[["move", JSON.stringify(move)]];
+    // (it names no box to draw from: the one it was saved with, else one on the animation that no other trail there reads)
+    if(!front){ const was=trailFields(d.entries[i].text||"").find(f=>f[0]==="frontBox"); if(was&&box.test(was[1])) front=was[1]; }
+    if(!front&&now&&now.move&&now.name===move){ const read={}; edTrails(now).forEach(t=>{ if(t.i!==i){ read[t.live.front]=1; read[t.live.back]=1; } });
+      const kinds=(now.move.layers||[]).filter(x=>x.type==="COLLISION_BOX"&&x.kind&&x.kind.indexOf("CUSTOM")===0).map(x=>trailBoxKey(x.kind)).filter(k=>!read[k]), mine=kinds.find(k=>k!==trailBoxKey(back||""))||kinds[0]; if(mine) front="CollisionBoxType."+mine; }
+    if(back===front) back=null;
+    let mode=get("mode", /^(["']).*\1$/); if(trkOn()){ const as=fxParse(text)?text:"{ "+(mode?"mode: "+mode:"")+" }"; let m=trkMode(as);
+      // (a mode there is none of: the one it was saved with, else the one whose name has the most of the same words)
+      const said=trkUnquote(mode), all=trkAll(); if(mode&&!all.includes(said)){ const words=said.split("_"), same=x=>x.split("_").filter(w=>words.includes(w)).length, near=all.filter(x=>x!=="CUSTOM"&&!trkLook(x)).sort((a, b)=>same(b)-same(a))[0], saved=d.entries[i].mode; if(all.includes(saved)) m=saved; else if(near&&same(near)>1) m=near; }
+      const l=trkLook(m); if(l&&!(d.modeTexts||{})[l.mode]) m=trkMode("{}"); if(m==="CUSTOM") m=trkNear(trkRowOf(as)); mode=JSON.stringify(m); trailFields(trkRow(m)).forEach(f=>{ if(f[1]==='""') own.forEach(q=>{ if(q[0].indexOf(f[0])===0) out.push(q); }); }); }
+    [["mode", mode], ["frontBox", front], ["backBox", back], ["frames", get("frames", /^\[\s*\d+\s*,\s*\d+\s*\]$/)]].forEach(f=>{ if(f[1]) out.push(f); }); return "{ "+out.map(f=>f[0]+": "+f[1]).join(", ")+" }";
+  }
+  // the strip over a trail's settings: what is wrong, and the button for whichever puts it right, tried first
+  function trailStrip(){
+    const box=$("trail-broken"), now=trailNow(), i=TRAIL.entry, on=!!(box&&now&&now.entry&&now.move&&!(ED.sel&&/^(file|entity|project|clip|layer)$/.test(ED.sel.kind))), why=on?trailWhy(i):null; if(!box) return; box.hidden=!why; if(!why) return;
+    const plain=trkPlain(i), run=TRAIL.data.run||{}; let label="", act=null;
+    if(trailWrong(i)){ const left=trailWrong(i, { text:plain }); if(left===null){ label="Reset to Defaults"; act=trailMend; } else if(left&&run.stock&&trailWrong(i, { text:plain, scripts:run.stock })===null){ label="Restore Trail Scripts"; act=trailRestore; } }
+    box.innerHTML=TRAIL_ICONS.warn+"<span></span>"+(act?"<button class='inj-act'></button>":""); const t=box.querySelector("span"), b=box.querySelector("button"); t.textContent=t.title=why.charAt(0).toUpperCase()+why.slice(1); if(b){ b.textContent=label; b.onclick=act; }
+  }
+  function trailMend(){ const key="entry:"+TRAIL.entry; TRK.held=false; fxCommit(key, trkPlain(TRAIL.entry)); trailVars(); trailLanes(); histSoon(); }
+  // the trail's own scripts as they come, as an edit like any other: undone or saved
+  function trailRestore(){ Object.entries(TRAIL.data.run.stock).forEach(([id, text])=>{ if(text===TRAIL.data.run.objects[id]) delete TRAIL.edits["obj:"+id]; else TRAIL.edits["obj:"+id]=text; }); TRAIL.sims={}; trailCodeFill(); trailVars(); trailLanes(); trailDraw(); trailSaveShow(); histSoon(); }
   // a picture filled with one colour, keeping its shape (what the scripts' colour shader does)
   function trailTinted(im, guid, color){
     if(color==null||!im.naturalWidth) return im;
@@ -697,16 +826,25 @@
       x.drawImage(im,0,0); x.globalCompositeOperation="source-in"; x.fillStyle="#"+("000000"+(color&0xFFFFFF).toString(16)).slice(-6); x.fillRect(0,0,c.width,c.height); cache.set(key,c); }
     return c;
   }
-  function trailPaint(ctx, steps, B, alpha, depth){
+  // a picture turned round the colour wheel and made stronger or weaker, by the game's own sums. (a canvas filter would not
+  // do: the mac's page has none)
+  function trailTurned(im, key, turn){
+    const cache=TRAIL.tints||(TRAIL.tints=new Map()), id=key+"~"+turn; let c=cache.get(id); if(c) return c; if(!(im.naturalWidth||im.width)) return im;
+    if(cache.size>3000) cache.clear(); c=document.createElement("canvas"); c.width=im.naturalWidth||im.width; c.height=im.naturalHeight||im.height; const x=c.getContext("2d"); x.drawImage(im, 0, 0);
+    const px=x.getImageData(0, 0, c.width, c.height), p=px.data, co=Math.cos(turn[0]), q=Math.sin(turn[0])/Math.sqrt(3), k=1+turn[1];
+    for(let i=0;i<p.length;i+=4){ if(!p[i+3]) continue; const r=p[i], g=p[i+1], b=p[i+2], m=(r+g+b)/3*(1-co), R=r*co+m+q*(b-g), G=g*co+m+q*(r-b), U=b*co+m+q*(g-r), l=(.2126*R+.7152*G+.0722*U)*(1-k); p[i]=R*k+l; p[i+1]=G*k+l; p[i+2]=U*k+l; }
+    x.putImageData(px, 0, 0); cache.set(id, c); return c;
+  }
+  function trailPaint(ctx, steps, B, alpha, depth, turn){
     steps.forEach(s=>{
       if(s.group){
         const pool=TRAIL.scratch||(TRAIL.scratch=[]), off=pool[depth]||(pool[depth]=document.createElement("canvas"));
         if(off.width!==ctx.canvas.width||off.height!==ctx.canvas.height){ off.width=ctx.canvas.width; off.height=ctx.canvas.height; }
         const o=off.getContext("2d"); o.setTransform(1,0,0,1,0,0); o.globalAlpha=1; o.clearRect(0,0,off.width,off.height); o.imageSmoothingEnabled=false;
-        trailPaint(o, s.group, B, 1, depth+1); ctx.setTransform(1,0,0,1,0,0); ctx.globalAlpha=alpha*s.a; ctx.drawImage(off,0,0); return;
+        trailPaint(o, s.group, B, 1, depth+1, s.look||turn); ctx.setTransform(1,0,0,1,0,0); ctx.globalAlpha=alpha*s.a; ctx.drawImage(off,0,0); return;
       }
       const im=TRAIL.imgs[s.img]; if(!im||!im.naturalWidth) return; const m=s.m;
-      ctx.setTransform(B[0]*m[0], B[0]*m[1], B[0]*m[2], B[0]*m[3], B[0]*m[4]+B[1], B[0]*m[5]+B[2]); ctx.globalAlpha=alpha*s.a; ctx.drawImage(trailTinted(im, s.img, s.color), 0, 0);
+      ctx.setTransform(B[0]*m[0], B[0]*m[1], B[0]*m[2], B[0]*m[3], B[0]*m[4]+B[1], B[0]*m[5]+B[2]); ctx.globalAlpha=alpha*s.a; const own=trailTinted(im, s.img, s.color); ctx.drawImage(turn?trailTurned(own, s.img+"#"+s.color, turn):own, 0, 0);
     });
   }
   // how far the drawing steps of the given frames reach, in world units
@@ -2327,7 +2465,7 @@
     if(opening){ if(made){ showScreen("trail"); ipcSend("@@trail:reload:"+JSON.stringify({ project:made }));
       const warned=res.warnings||[]; if(warned.length){ appAsk("Converted With Warnings", "The project is made, with these warnings.", [{ label:"Copy", quiet:true, act:()=>ctxCopy(warned.join("\n")) }, { label:"OK", primary:true }]); askList(warned); } } else toast("Can't open "+opening.name+": it made no project", "err"); return; }
     convHero(res);
-    let html = "<span class='rok'>Converted "+(res.characters||[]).join(", ")+"</span>\n";
+    let html = "<span class='rok'>Converted "+escapeHtml((res.characters||[]).join(", "))+"</span>\n";
     html += "into "+escapeHtml(res.projectDir||"")+"\n";
     (res.files||[]).forEach(f=>{ html += "<span class='rfile'>"+escapeHtml(f)+"</span>\n"; });
     if((res.warnings||[]).length){
@@ -2398,7 +2536,7 @@
   // menus for the open project, or for one picked; what a job says while it runs shows where the user is, its result in a dialog
   function jobSay(msg){ if($("screen-trail").classList.contains("active")) trailStatus(msg||"working…"); else if($("screen-console").classList.contains("active")&&msg) add("system", msg); }
   function jobDone(ok, msg){ trailStatus(""); if(ok&&String(msg||"").split("\n").length<=2&&String(msg||"").length<=160){ toast(msg||"Done", "ok"); return; } appAsk(ok?"Done":"Failed", String(msg||""), [{ label:"Copy", quiet:true, act:()=>ctxCopy(msg||"") }, { label:"Close", primary:true }]); }
-  function runPack(project){ if(!project) return; jobSay("publishing…"); ipcSend("@@pack:"+JSON.stringify({ project:project })); }
+  function runPack(project, own){ if(!project) return; jobSay("publishing…"); ipcSend("@@pack:"+JSON.stringify({ project:project, own:!!own })); }
   function publishPick(){ pickFileCb("fraytools", path=>{ if(path) runPack(path); }); }
   // the not-built prompt's publish finished: on success the boot picks back up (READY spawns
   // into the chat); on failure the prompt comes back so they can retry or cancel
@@ -2414,6 +2552,13 @@
   }
   // the built-in packer's progress and result: on the Publish screen, or, when the not-built
   // prompt asked for it, straight on into the boot
+  // publish folders outside the project and the game, which a publish skipped: asked once, the answer kept on this computer
+  window.onPublishAsk = function(project, folders){
+    const say=yes=>{ ipcSend("@@places:"+JSON.stringify({ project, folders, yes })); if(yes) runPack(project, true); };
+    appAsk("Export to "+(folders.length>1?"These Folders":"This Folder")+"?", "This project publishes outside its own folder.",
+      [{ label:"Don't Export", quiet:true, act:()=>say(false) }, { label:"Export", primary:true, act:()=>say(true) }]);
+    askList(folders);
+  };
   window.onPackProgress = function(msg){
     if(pendingBuildBoot){ if(msg) mMsg.textContent=msg; return; }
     jobSay(msg||"publishing…");
@@ -2427,7 +2572,7 @@
     const el=$(id); if(!el) return;
     el.innerHTML = "<span class='"+(kind==="warn"?"rwarn":(kind==="ok"?"rok":""))+"'>"+escapeHtml(text).replace(/\n/g, "<br>")+"</span>";
   }
-  function escapeHtml(s){ return (s||"").replace(/[&<>]/g, c=>({"&":"&amp;","<":"&lt;",">":"&gt;"}[c])); }
+  function escapeHtml(s){ return trailEsc(s||""); }
 
   // ── connection flow: on a drop, a blocking modal greys the whole UI and walks through
   //    reconnect → one more try → "open it?" (Quick / Regular Boot) → connecting.

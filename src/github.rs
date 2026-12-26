@@ -25,7 +25,7 @@ const CLIENT_ID: &str = "Ov23liBow3hJ7KChnuK4";
 /// a file past this is not sent (github refuses blobs over 100 MB)
 const MAX_FILE: u64 = 50 * 1024 * 1024;
 /// what is never sent, on top of the project's own `.gitignore`
-const DEFAULT_IGNORE: &str = ".DS_Store\nThumbs.db\n*.fra\n.peptide-trash/\n.peptide.tmp.*\n";
+const DEFAULT_IGNORE: &str = ".DS_Store\nThumbs.db\n*.fra\n.peptide-trash/\n.peptide.tmp.*\n/source/beside/\n/source/packages/\n";
 
 // ── talking to github ──
 
@@ -623,7 +623,7 @@ impl State {
 }
 
 /// a path that stays inside the project
-fn inside(p: &str) -> bool { !p.contains('\\') && !p.is_empty() && !Path::new(p).is_absolute() && !p.split('/').any(|c| c == ".." || c.is_empty()) }
+fn inside(p: &str) -> bool { !p.contains('\\') && !p.is_empty() && !Path::new(p).is_absolute() && !p.split('/').any(|c| c == ".." || c.is_empty()) && crate::places::goes_down(Path::new(p)) }
 
 /// a file kept in `.peptide-trash` beside the project's files, under `stamp`: moved there, or copied where another
 /// is about to be written over it
@@ -1318,7 +1318,7 @@ pub(crate) mod tests {
         let text = |p: &str| String::from_utf8_lossy(crate::plugins::file(p).unwrap()).replace("\r\n", "\n");
         let (old, new) = (text("trail/past/1/TrailController.hx"), text("trail/fraymakers/scripts/TrailController.hx"));
         // (they tuned a line the update brought, which both sides then changed since the last sync)
-        let theirs = new.replace("MOST_POINTS = 640", "MOST_POINTS = 1000");
+        let theirs = new.replace("fadeTurn, 0), ", "fadeTurn, 9), ");
         assert_ne!(theirs, new);
         let at = "library/scripts/TrailController.hx";
         let (dir, gh) = synced("trail", &[(at, old.as_bytes())], &[(at, theirs.as_bytes())]);
@@ -1326,11 +1326,12 @@ pub(crate) mod tests {
         let said = sync(&gh, &dir).unwrap().unwrap();
         assert_eq!(said["waiting"].as_u64().unwrap_or(0), 0);
         assert_eq!(std::fs::read_to_string(dir.join(at)).unwrap(), theirs);
-        assert!(sent(&gh).is_empty());
+        // (all that goes up is what the update added: the texture that came with it)
+        assert!(sent(&gh).iter().all(|(p, gone)| p.contains("/trail_fire") && !gone));
         over(&dir);
         // (tuned here as well, on the same line, it is asked about as any change of both is)
         let (dir, gh) = synced("trail", &[(at, old.as_bytes())], &[(at, theirs.as_bytes())]);
-        std::fs::write(dir.join(at), new.replace("MOST_POINTS = 640", "MOST_POINTS = 800")).unwrap();
+        std::fs::write(dir.join(at), new.replace("fadeTurn, 0), ", "fadeTurn, 5), ")).unwrap();
         assert_eq!(sync(&gh, &dir).unwrap().unwrap()["waiting"].as_u64(), Some(1));
         over(&dir);
     }

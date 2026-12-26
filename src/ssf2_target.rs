@@ -611,12 +611,16 @@ impl DebugTarget for Ssf2Target {
     /// The modes are the same three concepts Fraymakers has, so the command's names map onto
     /// SSF2's numbers rather than the caller having to know either engine's spelling.
     fn camera(&mut self, mode: Option<&str>, pos: Option<(f64, f64)>, zoom: Option<f64>) -> Result<String> {
+        if let Some(i) = mode.and_then(crate::interpreter::followed_player) {
+            return self.script(&format!("followPlayer(match.CamRef, {i}, [p0, p1, p2, p3][{i}].Height / 2, {})", zoom.unwrap_or(1.0)));
+        }
         if let Some(m) = mode {
+            self.script("stopFollowing()")?;
             let n = match m {
                 "normal" | "follow" | "default" => 0,
                 "zoom" => 1,
                 "stage" => 2,
-                _ => return Ok(format!("cam: unknown mode '{m}' (stage / normal / zoom)")),
+                _ => return Ok(format!("cam: unknown mode '{m}' (stage / normal / zoom / p1)")),
             };
             self.op("CAM")?;
             self.op(&format!("CALL1\tsetMode\t{n}"))?;
@@ -1179,6 +1183,8 @@ impl Ssf2Target {
         let _ = self.op(&format!("SETP\tstartStamina\t{}", ms.start_stamina));
         let _ = self.op(&format!("SETP\tstartDamage\t{}", ms.start_damage));
         let _ = self.op(&format!("SETP\tsizeRatio\t{}", ms.size_ratio));
+        // Live goes straight to the fighters, as it does in Fraymakers
+        if std::env::var_os("PEPTIDE_SSF2_AT_ONCE").is_some() { for show in ["showCountdown", "showEntrances"] { let _ = self.op(&format!("SETP\t{show}\t0")); } }
         // per-player rules (lives = the real stock source; damage/start-damage)
         for i in 0..n {
             let _ = self.op("GC"); let _ = self.op("GET\tcurrentGame"); let _ = self.op("GET\tPlayerSettings"); let _ = self.op(&format!("IDX\t{i}"));

@@ -102,6 +102,7 @@ pub(super) fn fra_is_stale(project_file: &std::path::Path, fra_path: &std::path:
         return true;
     }
     let Some(dir) = project_file.parent() else { return false };
+    if crate::places::sealed(dir).is_err() { return true; }      // (building it says why)
     fn newer_in(dir: &std::path::Path, since: std::time::SystemTime) -> bool {
         let Ok(rd) = std::fs::read_dir(dir) else { return false };
         for e in rd.flatten() {
@@ -400,9 +401,15 @@ pub(super) fn run_pack(json: &str, proxy: &EventLoopProxy<Ev>) {
     let _ = proxy.send_event(Ev::Js(format!(
         "window.onPackProgress && onPackProgress({})", js_str(&format!("Publishing {project}…")))));
     // an absolute path, whatever the page was handed: the packer resolves the library beside it
-    let project = std::fs::canonicalize(&project).map(|p| p.display().to_string()).unwrap_or(project);
+    let project = std::path::absolute(&project).map(|p| p.display().to_string()).unwrap_or(project);
     let argv = vec!["--project".to_string(), project.clone()];
-    let js = match crate::pack::pack(&argv) {
+    // (`own`: again to the folders just allowed. of an SSF2 project those get its own package, not its Fraymakers one)
+    let at = std::path::Path::new(&project);
+    crate::native_project::opened(at);
+    let ssf2 = at.parent().is_some_and(|d| crate::native_project::native_of(d) == crate::native_project::Native::Ssf2);
+    let own = ssf2 && serde_json::from_str::<serde_json::Value>(json).is_ok_and(|v| v["own"] == true);
+    let done = if own { crate::native_project::export_ssf(at, false).map(|out| out.skipped) } else { crate::pack::pack(&argv) };
+    let js = match done {
         Ok(warnings) => {
             let mut msg = format!("Published {project} to its publish folders");
             for w in &warnings { msg.push_str(&format!("\nWarning: {w}")); }
@@ -411,6 +418,14 @@ pub(super) fn run_pack(json: &str, proxy: &EventLoopProxy<Ev>) {
         Err(e) => format!("window.onPackResult && onPackResult(false, {})", js_str(&e.to_string())),
     };
     let _ = proxy.send_event(Ev::Js(js));
+    if own || !ssf2 { publish_ask(std::path::Path::new(&project), proxy); }
+}
+
+/// the publish folders outside the project and the game, asked about once a publish has skipped them
+pub(super) fn publish_ask(project: &std::path::Path, proxy: &EventLoopProxy<Ev>) {
+    let ask = crate::pack::to_ask(project);
+    if ask.is_empty() { return; }
+    let _ = proxy.send_event(Ev::Js(format!("window.onPublishAsk && onPublishAsk({}, {})", js_str(&project.display().to_string()), js_array(&ask))));
 }
 
 /// JSON array of strings for evaluate_script payloads.

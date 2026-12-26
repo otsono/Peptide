@@ -1,0 +1,269 @@
+// what Live has the game learn so a match in play takes a package that changed:
+// scripts, attack and movement numbers, boxes, timelines and pictures. each paragraph goes to the game as
+// one line (`trail_engine::take_lines`), so none may be longer than a line of the game's (440 letters).
+
+tvWas = null; tvNew = null; tvOld = null; tvKept = null; tvProps = {}; tvAnim = {}; tvWho = ""; tvDo = []; tvGiven = []; tvNewer = []; tvWritten = []; 1
+
+// the package read again: `none` when there is nothing new to take
+tvRead = function(id) {
+	tvRes = __Loaded.getResourceByID("private::" + id);
+	if (tvRes == null) return "none";
+	tvOld = tvRes._data;
+	if (tvWas == null) tvWas = tvOld;
+	tvRes.loadComplete(null);
+	tvNew = tvRes._data;
+	return tvNew == tvOld ? "none" : "ok";
+}; 1
+
+// (how many a table holds: a script that did not run leaves an empty one)
+tvMany = function(m) { var n = 0; if (m != null) for (k in m.keys()) n++; return n; }; 1
+
+// a fighter whose stats did not run is not taken: the match goes on with what it had
+tvWhole = function(who) {
+	var c = tvNew.characterPxfContentMap.get(who); var o = tvOld.characterPxfContentMap.get(who);
+	var none = c == null || c.statsProps == null || (tvMany(c.hitboxStatsMap) == 0 && tvMany(o.hitboxStatsMap) > 0) || (tvMany(c.animationStatsMap) == 0 && tvMany(o.animationStatsMap) > 0);
+	if (!none) return "ok";
+	tvRes._data = tvOld;
+	return "bad";
+}; 1
+
+// nor is a package with a script that cannot be read
+tvMaps = ["characterPxfContentMap", "characterAiPxfContentMap", "projectilePxfContentMap", "customGameObjectPxfContentMap", "customApiObjectPxfContentMap", "itemPxfContentMap"]; 1
+
+tvParsed = function() {
+	for (at in tvMaps) {
+		var a = __Reflect.field(tvOld, at); var b = __Reflect.field(tvNew, at);
+		for (k in b.keys()) if (b.get(k).script == null && a.get(k) != null && a.get(k).script != null) { tvRes._data = tvOld; return "bad"; }
+	}
+	return "ok";
+}; 1
+
+// is one piece of script the same as another, but for where it stands and what the functions in it do? those are
+// kept in tvDo: a function already running does what its body says, so given the new body it does the new thing
+tvSame = function(a, b) {
+	var t = __Type.enumIndex(__Type.typeof(a));
+	if (t != __Type.enumIndex(__Type.typeof(b))) return false;
+	if (t == 4) return tvSameParts(a, b);
+	if (t == 7) return tvSameKind(__Type.enumConstructor(a), __Type.enumConstructor(b), __Type.enumParameters(a), __Type.enumParameters(b));
+	return t == 6 && __Type.getClassName(__Type.getClass(a)) != "String" ? tvSameList(a, b) : a == b;
+}; 1
+
+tvSameKind = function(is, now, a, b) { return is == now && (is == "EFunction" ? tvSameFunction(a, b) : tvSame(a, b)); }; 1
+
+tvSameParts = function(a, b) {
+	if (__Reflect.fields(a).length != __Reflect.fields(b).length) return false;
+	for (f in __Reflect.fields(b)) if (["line", "pmin", "pmax", "origin"].indexOf(f) < 0 && !tvSame(__Reflect.field(a, f), __Reflect.field(b, f))) return false;
+	return true;
+}; 1
+
+tvSameList = function(a, b) {
+	if (a.length != b.length) return false;
+	for (i in 0...a.length) if (!tvSame(a[i], b[i])) return false;
+	return true;
+}; 1
+
+tvSameFunction = function(a, b) {
+	if (a[2] != b[2] || a[0].length != b[0].length) return false;
+	for (i in 0...a[0].length) {
+		if (a[0][i].opt != b[0][i].opt || (a[0][i].value == null) != (b[0][i].value == null)) return false;
+		tvDo.push([a[0][i], b[0][i]]);
+	}
+	tvDo.push([a[1], b[1]]);
+	return true;
+}; 1
+
+// what a statement at the top of a script declares
+tvName = function(x) {
+	var is = __Type.enumConstructor(x.e);
+	return is == "EVar" ? __Type.enumParameters(x.e)[0] : is == "EFunction" ? __Type.enumParameters(x.e)[2] + "()" : null;
+}; 1
+
+// (a script of one statement is that statement)
+tvList = function(script) { return __Type.enumConstructor(script.e) == "EBlock" ? __Type.enumParameters(script.e)[0] : [script]; }; 1
+
+// one that declares nothing goes by its place among those
+tvNames = function(list) {
+	var n = 0; var names = [];
+	for (x in list) { if (tvName(x) == null) n++; names.push(tvName(x) == null ? "#" + n : tvName(x)); }
+	return names;
+}; 1
+
+// a new one is run where the script runs. a new match has to when it makes state a rollback keeps (the game lets a
+// fighter make it only as it begins), or `initialize` has already used the last one
+tvRun = function(x, runs, begun) {
+	if (runs == null || tvName(x) == null || tvName(x) == "initialize()") return false;
+	var made = __Type.enumConstructor(x.e) == "EVar";
+	if (made && (("" + x.e).indexOf("},make") >= 0 || (begun != null && ("" + begun.e).indexOf("EIdent(" + tvName(x) + ")") >= 0))) return false;
+	for (r in runs) tvNewer.push([r, x]);
+	return true;
+}; 1
+
+tvByName = function(list) {
+	var names = tvNames(list); var by = {};
+	for (i in 0...list.length) __Reflect.setField(by, names[i], list[i]);
+	return by;
+}; 1
+
+// one script given another's statements, and kept: `runs` is what runs it now, and one that is `fresh` is read whole by the
+// next thing made of it
+tvScript = function(was, now, fresh, runs) {
+	var a = tvList(was); var to = [];
+	var all = tvEach(tvByName(a), tvList(now), to, fresh, runs);
+	a.splice(0, a.length); for (x in to) a.push(x);
+	return all ? "ok" : "match";
+}; 1
+
+tvEach = function(old, b, to, fresh, runs) {
+	var all = true; var names = tvNames(b); var begun = __Reflect.field(old, "initialize()");
+	for (i in 0...b.length) {
+		if (!tvStatement(__Reflect.field(old, names[i]), b[i], to, fresh, runs, begun)) all = false;
+		__Reflect.deleteField(old, names[i]);
+	}
+	return tvGone(old) && all;
+}; 1
+
+tvStatement = function(o, x, to, fresh, runs, begun) {
+	tvDo = [];
+	if (o != null && (fresh || tvName(x) != "initialize()" ? tvSame(o, x) : tvSame(__Type.enumParameters(o.e)[1], __Type.enumParameters(x.e)[1]))) { for (d in tvDo) tvGiven.push(d); to.push(o); return true; }
+	var ran = fresh || tvRun(x, runs, begun);
+	if (ran) to.push(x); else if (o != null) to.push(o);
+	return ran;
+}; 1
+
+// (what `initialize` does has been done, so it is held to what it says: only the functions it left behind can do otherwise.)
+// none of it goes in until all of it is known to fit: a match that has to begin again never runs half of an edit
+tvGive = function() {
+	for (d in tvGiven) for (f in __Reflect.fields(d[1])) __Reflect.setField(d[0], f, __Reflect.field(d[1], f));
+	for (n in tvNewer) n[0].interpret(n[1]);
+}; 1
+
+// a function taken out does nothing any more, whatever still calls it
+tvGone = function(old) {
+	var all = true;
+	for (n in __Reflect.fields(old)) {
+		var x = __Reflect.field(old, n);
+		if (n == "initialize()" || n.charAt(0) == "#") all = false;
+		else if (__Type.enumConstructor(x.e) == "EFunction") tvGiven.push([__Type.enumParameters(x.e)[1], { e: __Type.createEnum(__Type.getEnum(x.e), "EBlock", [[]]) }]);
+	}
+	return all;
+}; 1
+
+// every script of the package: `match` when some of the fighter's waits for a new match
+tvScripts = function(who) {
+	var all = "ok"; var runs = []; tvWritten = []; tvGiven = []; tvNewer = [];
+	for (c in [p0, p1]) if (c != null) runs.push(c.getApiScript().runner);
+	for (at in tvMaps) for (k in __Reflect.field(tvNew, at).keys())
+		if (!tvOne(__Reflect.field(tvOld, at).get(k), __Reflect.field(tvNew, at).get(k), at != tvMaps[1] && k != who, k == who ? runs : null)) all = "match";
+	if (all == "ok") tvGive();
+	return all;
+}; 1
+
+tvOne = function(o, n, fresh, runs) {
+	if (o == null || o.script == null || n.script == null) return true;
+	var all = tvScript(o.script, n.script, fresh, runs);
+	tvWritten.push([n, n.script]);
+	n.script = o.script;
+	return all == "ok";
+}; 1
+
+// a new match begins on the scripts as they are written
+tvAfresh = function() { for (w in tvWritten) w[0].script = w[1]; return "ok"; }; 1
+
+// pictures that are the same as before are handed over as they are; only new ones are decoded
+tvSheets = function(fresh) {
+	for (k in tvNew.spritesheetMap.keys()) {
+		var n = tvNew.spritesheetMap.get(k); var o = tvOld.spritesheetMap.get(k);
+		var same = !fresh && o != null && o.length == n.length;
+		if (same) for (i in 0...n.length) if (o[i].tile == null || o[i].bytesLength != n[i].bytesLength) same = false;
+		if (same) for (i in 0...n.length) n[i].tile = o[i].tile; else tvRes.preloadPxfSpritesheets(n);
+	}
+	return "ok";
+}; 1
+
+// each entity's boxes are read anew
+tvBoxes = function(id) {
+	tvKept = {};
+	for (x in tvNew.entities) {
+		var k = "private::" + id + "." + x.id;
+		__Reflect.setField(tvKept, k, __Boxes.Cache.get(k));
+		__Boxes.Cache.remove(k);
+	}
+	for (i in 0...tvNew.entities.length) tvNew.cacheSpriteEntityData(i);
+	return "ok";
+}; 1
+
+// and given to the one the match already holds, so whatever shows it shows the new one
+tvBoxesOver = function(id, name) {
+	var k = "private::" + id + "." + name;
+	var a = __Reflect.field(tvKept, k); var b = __Boxes.Cache.get(k);
+	if (a == null || b == null) return;
+	a.m_collisionBoxAnimationList = b.m_collisionBoxAnimationList;
+	a.m_collisionBoxAnimationMap = b.m_collisionBoxAnimationMap;
+	__Boxes.Cache.set(k, a);
+}; 1
+
+// (the ones the game keeps are what a match draws from, and they outlast it)
+tvEntities = function(id) {
+	var c = __Loaded.pxfSpriteEntityCache;
+	for (e in tvNew.entityMap.keys()) {
+		tvBoxesOver(id, e);
+		var n = tvNew.entityMap.get(e); var at = "private::" + id + "." + e; var o = c.get(at);
+		if (o == null) { c.set(at, n); continue; }
+		o.animations = n.animations; o.animationMap = n.animationMap; o.animationIndexMap = n.animationIndexMap; o.tiles = n.tiles;
+		tvNew.entityMap.set(e, o);
+	}
+	return "ok";
+}; 1
+
+// drawn as it was: what is already read is kept, which is most of the work
+tvAsDrawn = function() { tvNew.entities = tvOld.entities; tvNew.entityMap = tvOld.entityMap; tvNew.spritesheetMap = tvOld.spritesheetMap; return "ok"; }; 1
+
+// (a sprite on screen keeps the pictures it was made with)
+tvSprites = function() {
+	for (c in [p0, p1]) if (c != null) {
+		var s = c.animation._sprite;
+		s._spriteSheets = s._spriteEntity.tiles;
+		s._tileLayers.splice(0, s._tileLayers.length);
+	}
+	return "ok";
+}; 1
+
+// what the game makes a projectile or an effect from is the new one from the next made on
+tvContents = function(id) {
+	for (pair in [[__Loaded.pxfCharacterContentCache, tvNew.characterPxfContentMap], [__Loaded.pxfProjectileContentCache, tvNew.projectilePxfContentMap], [__Loaded.pxfCustomGameObjectContentCache, tvNew.customGameObjectPxfContentMap]])
+		for (k in pair[1].keys()) for (sep in ["::", "."]) { var at = "private::" + id + sep + k; if (pair[0].exists(at)) pair[0].set(at, pair[1].get(k)); }
+	return "ok";
+}; 1
+
+// the numbers that are not what the match began with (one put back is told too): `match` when one
+// was added or taken away, which only a new match reads
+tvNumbers = function(who) {
+	var a = tvWas.characterPxfContentMap.get(who).statsProps; var b = tvNew.characterPxfContentMap.get(who).statsProps; tvWho = who;
+	for (f in __Reflect.fields(a)) if (!__Reflect.hasField(b, f)) return "match";
+	for (f in __Reflect.fields(b)) { var v = __Reflect.field(b, f); if (__Reflect.hasField(tvProps, f) || "" + v != "" + __Reflect.field(a, f)) __Reflect.setField(tvProps, f, v); }
+	return "ok";
+}; 1
+
+tvAnimNumbers = function(who) {
+	var a = tvWas.characterPxfContentMap.get(who).animationStatsMap; var b = tvNew.characterPxfContentMap.get(who).animationStatsMap;
+	for (k in a.keys()) if (!b.exists(k)) return "match";
+	for (k in b.keys()) { if (!a.exists(k)) return "match"; if (tvAnimOf(k, a.get(k), b.get(k)) != "ok") return "match"; }
+	return "ok";
+}; 1
+
+tvAnimOf = function(k, a, b) {
+	for (f in __Reflect.fields(a)) if (!__Reflect.hasField(b, f)) return "match";
+	for (f in __Reflect.fields(b)) { var v = __Reflect.field(b, f); var at = k + "/" + f; if (__Reflect.hasField(tvAnim, at) || "" + v != "" + __Reflect.field(a, f)) __Reflect.setField(tvAnim, at, v); }
+	return "ok";
+}; 1
+
+// put on the fighters. a match put back brings the old ones with it, so this follows that too
+tvStats = function() {
+	if (tvNew == null || tvWho == "") return "ok";
+	for (c in [p0, p1]) if (c != null) {
+		c.hitboxStatsMap = tvNew.characterPxfContentMap.get(tvWho).hitboxStatsMap;
+		if (__Reflect.fields(tvProps).length > 0) c.updateCharacterStats(tvProps);
+		for (k in __Reflect.fields(tvAnim)) { var p = k.split("/"); __Reflect.setField(c.animationStatsMap.get(p[0]), p[1], __Reflect.field(tvAnim, k)); }
+	}
+	return "ok";
+}; 1

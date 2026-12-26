@@ -86,8 +86,8 @@ pub(super) fn sprite_json(project: &std::path::Path) -> Option<String> {
     let anims: Vec<&str> = e["animations"].as_array()?.iter().filter_map(|a| a.as_str()).collect();
     let anim = anims.iter().find(|a| **a == "stand").or(anims.first())?;
     let key = format!("{stem}::{anim}");
-    let full: serde_json::Value = serde_json::from_str(&crate::trail_view::view(project, true, std::slice::from_ref(&key)).ok()?).ok()?;
-    let mv = full["moves"].get(&key)?.clone();
+    let full: serde_json::Value = serde_json::from_str(&crate::trail_view::anim_json(project, &key, &Default::default()).ok()?).ok()?;
+    let mv = full["move"].clone();
     let mut images = serde_json::Map::new();
     let mut size = 0usize;
     for sym in mv["syms"].as_array().into_iter().flatten() {
@@ -162,6 +162,9 @@ pub(super) fn stage_scene(project: &std::path::Path, bare: &serde_json::Value, s
 pub(super) fn home_cards() -> serde_json::Value {
     fn card(project: &std::path::Path) -> serde_json::Value {
         let dir = project.parent().unwrap_or(project);
+        // (nothing is read through a link that leads out of it)
+        if !crate::places::sealed_card(dir) { return serde_json::json!({ "path": project.display().to_string(), "name": project.file_stem().map(|s| s.to_string_lossy().into_owned()),
+            "folder": dir.file_name().map(|s| s.to_string_lossy().into_owned()), "kind": null, "native": crate::native_project::Native::Fraymakers.name(), "thumb": null, "exists": project.symlink_metadata().is_ok() }); }
         let kind = crate::library_manifest::Manifest::of_project(dir)
             .and_then(|m| m.content().first().and_then(|c| c["type"].as_str().map(str::to_string)));
         serde_json::json!({ "path": project.display().to_string(), "name": project.file_stem().map(|s| s.to_string_lossy().into_owned()),
@@ -320,6 +323,9 @@ pub(super) fn open_trail_view(proxy: &EventLoopProxy<Ev>) {
 /// nothing was changed, else `{ said }` or `{ error }`
 fn trail_updated(project: &std::path::Path) -> serde_json::Value {
     let Some(dir) = project.parent() else { return serde_json::Value::Null };
+    // (before anything is written: what reads the project next says why)
+    if crate::places::sealed(dir).is_err() { return serde_json::Value::Null; }
+    if let Err(e) = crate::trail_textures::refresh(dir) { return serde_json::json!({ "error": format!("a trail texture could not be cut: {e}") }); }
     match crate::trail_update::update(dir) {
         Ok(true) => serde_json::json!({ "said": format!("Trail updated to version {}", crate::trail_update::VERSION) }),
         Ok(false) => serde_json::Value::Null,
@@ -532,6 +538,7 @@ pub(super) fn edit_trail_view(json: &str, save: bool, proxy: &EventLoopProxy<Ev>
     let from = serde_json::json!({ "project": req["project"], "save": save || req["export"].as_bool() == Some(true) });
     let fail = |e: String| { let _ = proxy.send_event(Ev::Js(format!("window.onTrailViewError && onTrailViewError({}, {from})", js_str(&e)))); wrote.get() };
     let Some(project) = req["project"].as_str().map(std::path::PathBuf::from) else { return fail("no project is open".into()) };
+    if let Err(e) = crate::places::sealed(project.parent().unwrap_or(&project)) { return fail(e.to_string()); }
     let saved = if save {
         match crate::trail_view::save(&project, &req) { Ok(file) => { wrote.set(true); js_str(&file) } Err(e) => return fail(e) }
     } else { "null".to_string() };
@@ -542,9 +549,12 @@ pub(super) fn edit_trail_view(json: &str, save: bool, proxy: &EventLoopProxy<Ev>
     let mut exported = "null".to_string();
     // (an export that fails after its save went through answers with the project all the same, as it was saved)
     let mut export_error = "null".to_string();
+    // (a quick export goes to every folder the project lists, and asks nothing)
+    let everywhere = req["everywhere"] == true;
     if req["export"].as_bool() == Some(true) && ssf2 {
-        let said = match crate::native_project::export_ssf(&project) {
-            Ok((at, built)) => format!("exported {}{}{}{}{}{}{}{}{}{}{}", at.display(),
+        let said = match crate::native_project::export_ssf(&project, everywhere) {
+            Ok(crate::native_project::Exported { wrote, skipped, built }) => format!("exported {}{}{}{}{}{}{}{}{}{}{}{}", wrote.iter().map(|f| f.display().to_string()).collect::<Vec<_>>().join(", "),
+                if skipped.is_empty() { String::new() } else { format!(" ({})", skipped.join("; ")) },
                 if built.labels.is_empty() { String::new() } else { format!(", label(s) renamed: {}", built.labels.join(", ")) },
                 if built.played.is_empty() { String::new() } else { format!(", {} nested clip(s) set to play or blend as set", built.played.len()) },
                 if built.code.is_empty() { String::new() } else { format!(", its own code: {}", built.code.join(", ")) },
@@ -562,7 +572,9 @@ pub(super) fn edit_trail_view(json: &str, save: bool, proxy: &EventLoopProxy<Ev>
             let _ = proxy.send_event(Ev::Js(format!("window.onTrailNote && onTrailNote({})", js_str(&said))));
         }
     } else if req["export"].as_bool() == Some(true) {
-        let said = match crate::pack::pack(&["--project".to_string(), project.display().to_string()]) {
+        let mut argv = vec!["--project".to_string(), project.display().to_string()];
+        if everywhere { argv.push("--everywhere".into()); }
+        let said = match crate::pack::pack(&argv) {
             Ok(warnings) => format!("exported {} to its publish folders{}", project.file_name().and_then(|n| n.to_str()).unwrap_or(""),
                 if warnings.is_empty() { String::new() } else { format!(" ({} warnings: {})", warnings.len(), warnings.join("; ")) }),
             Err(e) => { export_error = js_str(&e.to_string()); String::new() }
@@ -572,6 +584,7 @@ pub(super) fn edit_trail_view(json: &str, save: bool, proxy: &EventLoopProxy<Ev>
             let _ = proxy.send_event(Ev::Js(format!("window.onTrailNote && onTrailNote({})", js_str(&said))));
         }
     }
+    if req["export"].as_bool() == Some(true) && !everywhere { super::boot::publish_ask(&project, proxy); }
     // the animations being looked at beside the listed ones come back too
     let also: Vec<String> = req["also"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_string)).collect();
     // (a request with no `also` is not from the project the page has open: it is one being opened)
@@ -605,6 +618,7 @@ pub(super) fn trail_live_gui_or_session(json: &str, writer: SharedWriter, proxy:
 }
 
 pub(super) fn live_play_over_socket(stream: &mut TcpStream, id: &str, animation: &str, respawn: bool) -> Result<String, String> {
+    crate::trail_engine::sayable(id, animation)?;
     let _one = GUI_HOST.lock();
     eval_settle();
     let (tx, rx) = std::sync::mpsc::channel::<String>();
@@ -691,6 +705,7 @@ pub(super) fn stage_preview_json(fraytools: &std::path::Path) -> Result<String, 
     use std::collections::HashMap;
     use serde_json::{json, Value};
     let dir = fraytools.parent().ok_or_else(|| "stage path has no parent".to_string())?;
+    crate::places::sealed(dir).map_err(|e| e.to_string())?;
     let lib = dir.join("library");
     let mut problems: Vec<String> = Vec::new();
     let read = |p: &std::path::Path| std::fs::read_to_string(p).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok());
