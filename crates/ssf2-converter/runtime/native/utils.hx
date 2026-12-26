@@ -745,6 +745,10 @@ function keysIn(o) {
 	return out;
 }
 
+// ---- passes
+// what a call answers as a test, the call made once
+function passes(v) { return v != null && v != false && v != 0 && v != ""; }
+
 // ---- gameVars
 // what the match keeps by name for every object's code (`setGlobalVar`): on the stage, which all of
 // them reach
@@ -1049,30 +1053,16 @@ function cameraFloorFrame() {
 // ---- pixels
 //: needs tintOn
 // the pictures its code draws on and from (`BitmapData`), drawn with the engine's sprites: a picture
-// is a record (`pxCanvas`): one of its library's (`anim`, the stage sprite's animation showing it),
+// is a record (`pxCanvas`, one of the stage's `parts`): one of its library's (`anim`, the stage sprite's animation showing it),
 // one placed on the stage (where its corner sits and its scale, this engine's units), or one its
 // code makes (drawn nowhere until it is copied onto one that is). what its code draws on one is a
 // sprite per place it draws at: a part of another picture (masked to the rectangle copied), or a
 // colour (the white pixel, tinted and stretched over the rectangle filled). a place drawn at again
 // is that sprite changed, as a picture keeps only the last paint there
 var pxSprites = 0;
-function pxCanvas(anim, w, h) {
-	return { anim: anim, width: w == null ? 0 : w, height: h == null ? 0 : h, x: 0.0, y: 0.0, sx: 1.0, sy: 1.0, placed: false,
-		root: null, paints: new haxe.ds.StringMap(), tint: null, cls: anim, rect: null };
-}
 // a picture shown on its own (`new Bitmap(data)`): drawn where its code puts it once it is in a plane
 function pxBitmap(data) {
-	return { kind: "bitmap", lib: true, bitmapData: data, x: 0.0, y: 0.0, scaleX: 1.0, scaleY: 1.0, alpha: 1.0, visible: true, part: null, plane: null, vs: [], parts: [] };
-}
-// one the tree placed (a plane's child, `getChildAt`)
-function pxPlaced(k) {
-	if (k == null) return null;
-	if (k.canvas == null) {
-		var c = pxCanvas(null, k.w, k.h);
-		c.cls = k.b; c.x = k.x; c.y = k.y; c.sx = k.sx; c.sy = k.sy; c.placed = true;
-		k.canvas = { bitmapData: c, x: k.x / SIZE, y: k.y / SIZE, width: k.w, height: k.h, kind: "bitmap" };
-	}
-	return k.canvas;
+	return { kind: "bitmap", lib: true, bitmapData: data, x: 0.0, y: 0.0, scaleX: 1.0, scaleY: 1.0, alpha: 1.0, visible: true, part: null, plane: null, vs: [], parts: [], drawnIn: pxRoot };
 }
 // the container its paints are drawn in: over the stage's art where the tree placed it
 function pxRoot(c) {
@@ -1318,7 +1308,7 @@ function libUpkeep() {
 		if (c.kind == "bitmap") {
 			var d = c.bitmapData;
 			if (d == null) continue;
-			var root = pxRoot(d);
+			var root = c.drawnIn(d);
 			if (c.into == null) { c.into = libInto(c.plane); c.into.addChild(root); }
 			var bgs = stage == null || stage.exports == null ? null : stage.exports.__cameraBgs;
 			var cam = bgs != null && bgs.indexOf(c.plane) >= 0;

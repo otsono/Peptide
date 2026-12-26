@@ -34,7 +34,8 @@ converter reads. no tracked file is exempt, the patcher source included. details
   repository's `built-in/` folder (the marketplace reads them there); `injections/built-in` here
   is a copy. edit it there, then `tools/sync-built-in.sh`. a change to it, or to the patcher code
   behind a native part it names, means its `version` goes up (there), and then
-  `PEPTIDE_RECORD_INJECTIONS=1 cargo test built_in_injections` records it. tests fail until that
+  `PEPTIDE_RECORD_INJECTIONS=1 cargo test built_in_injections` records it (and fails; the run after
+  it checks). `tools/sync-built-in.sh --check` says whether the copy is current. tests fail until that
   is done (`src/injections/freshness.rs`), and a release takes a fresh copy and runs them. a new
   native part gets a row in that file's `PART_SOURCES`.
 
@@ -43,7 +44,7 @@ converter reads. no tracked file is exempt, the patcher source included. details
 - **changed the trail's Fraymakers scripts?** projects carry a copy of them, updated by version. keep both
   scripts as they were in `plugins/trail/past/<their version>/`, raise `VERSION` in `src/trail_update.rs`
   and the version line in both halves' scripts, then `PEPTIDE_RECORD_TRAIL=1 cargo test trail_versions`
-  records it. a test fails until that is done. an update carries scripts only: a changed picture, `.entity`
+  records it (and fails; the run after it checks). a test fails until that is done. an update carries scripts only: a changed picture, `.entity`
   or `.meta` fails the test until `src/trail_update.rs` can carry it too.
 
 ## quick checklist (do before opening a PR / pushing a branch)
@@ -51,9 +52,9 @@ converter reads. no tracked file is exempt, the patcher source included. details
 a few questions, in order:
 
 1. **did you change `src/**` or `crates/**`?**
-   run `cargo test --release`. the `golden_sandbag` snapshot is the main safety net, so if
-   its hashes change you've changed character output and the golden needs an explicit update
-   (`crates/ssf2-converter/tests/golden/sandbag_hashes.txt`).
+   run `cargo test --workspace` and `cargo clippy --workspace -- -D warnings`. the tests need nothing
+   but the checkout and node, and take seconds. a new one makes its own content and is seen to fail once
+   (TESTING "the tests").
 
 2. **did you touch one of the "hot files" below?**
    check the doc section listed next to it. if the change shifts the description, update the
@@ -123,7 +124,7 @@ webview UI, engine driver) is the root `src/`.
 | `crates/ssf2-converter/mappings/commands.jsonc` | DEVELOPMENT §6.1 |
 | `crates/ssf2-converter/mappings/character/*.jsonc` | DEVELOPMENT §6.2–§6.4 |
 | `src/bin/*` | DEVELOPMENT §5.7 (add a row to the table) |
-| `tests/*` | Update coverage/status in `docs/STATUS.md` if the change is significant |
+| `crates/*/tests/suite/*`, `tests/suite/*`, `crates/test-content` | TESTING "the tests". Update coverage/status in `docs/STATUS.md` if the change is significant |
 
 ## when you delete code
 
@@ -146,24 +147,25 @@ something, strike its entry in the "known issues & gaps" list there, plus the ma
 
 ## tooling
 
-we don't gate on docs. we do have two light checks:
+we don't gate on docs. we do have a few light checks, in
+`crates/ssf2-converter/tests/suite/`:
 
-- **`tests/doc_freshness.rs`** -- two guards. `no_stale_terms_in_top_level_docs` flags
+- **`doc_freshness.rs`** -- two guards. `no_stale_terms_in_tracked_docs` flags
   known-stale terms (references to deleted functions, a detection paradigm we replaced,
   etc.); add a pattern whenever you remove something user-visible.
   `no_engine_internals_in_tracked_docs` is the **compliance trip-wire**, and it fails if any
   tracked doc names a Fraymakers engine-internal symbol (see the "special case"
   above; its list is Fraymakers-side only, so SSF2 names are on review). keep those names in the gitignored `docs/` scratch space only. both run in
   `cargo test`.
-- **`tests/conventions.rs :: no_engine_internals_in_code_comments`** -- the same compliance
+- **`conventions.rs :: no_engine_internals_in_code_comments`** -- the same compliance
   trip-wire for `.rs` comments: it fails if a comment names a Fraymakers engine
   symbol or cites an engine code line (`name@12345`). it skips a few files that still carry
   names (`manifest.rs`, `connect_edit` in `patch/connect.rs`, the `src/bin/` tools); that exemption
   is a gap to close, not a license. its needle list is Fraymakers-side only, so SSF2 names
   are on review.
-- **`tests/constructor_walk_detection.rs :: corpus_constructor_walk_matches_path2_enumeration`**
-  -- guards the detection invariant (constructor walk and the fallback enumeration agree
-  across the corpus). don't bypass this; fix the underlying divergence.
+- **`conventions.rs :: tests_need_nothing_but_the_checkout_and_never_pass_unchecked`** -- a test
+  that reads a package folder, an installed game or the shell, returns early or says it was
+  skipped fails here, named by file and line.
 
 - **the other platforms, from a mac.** CI lints and tests on linux, and the release builds a
   windows `.exe`; code a `#[cfg]` hides on one platform can fail only on another (a POSIX call on

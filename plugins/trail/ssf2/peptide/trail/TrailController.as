@@ -1,5 +1,5 @@
 // TrailController.as : the SSF2 half of fraymakers/scripts/TrailController.hx: every setting and what it starts as, each mode's
-// trail version 3 (a project's older copy is brought up to this as Peptide opens it: leave this line as it is)
+// trail version 4 (a project's older copy is brought up to this as Peptide opens it: leave this line as it is)
 // row, and the checks that tell you about mistakes. a change to one is made to the other (tests/trail_halves.rs compares them).
 // the settings, notes and modes below are the .hx's own, line for line.
 package peptide.trail {
@@ -30,6 +30,7 @@ package peptide.trail {
 				darkStreaks: pick(asked.darkStreaks, mode.darkStreaks, 0),                                                          // dark lines among a sword's
 				sprite: pick(asked.sprite, all.sprite, pick(mode.sprite, null, "")),                                                // (STOMP_TRAIL) an entity whose picture is smeared along it, in place of a body
 				texture: pick(asked.texture, all.texture, pick(mode.texture, null, "")),                                            // an image of your own, wrapped along the trail in place of its body: its right edge at the box, its top at the tip
+				textureAhead: pick(asked.textureAhead, mode.textureAhead, 0),                                                       // how far past the middle of the box that image reaches, of the box (0.5: to its front edge)
 				momentum: pick(asked.momentum, all.momentum, pick(mode.momentum, null, 0.5)),                                       // how much the fighter's own movement stretches it: 0 rides along, 1 stays put
 				reachFrom: pick(asked.reachFrom, all.reachFrom, pick(mode.reachFrom, null, 0)),                                     // where along the box it starts: 0 at the hand, 0.5 halfway to the tip
 				rimWidth: pick(asked.rimWidth, all.rimWidth, pick(mode.rimWidth, null, 0)),                                         // how thick the bright line at a sword's edge is, in screen pixels
@@ -62,6 +63,13 @@ package peptide.trail {
 				strandLength: pick(asked.strandLength, mode.strandLength, 0.92),            // how far the longest runs along the trail,
 				strandTaper: pick(asked.strandTaper, mode.strandTaper, 2.5),                // how they narrow,
 				outline: pick(asked.outline, mode.outline, false),                          // and whether each has a blue outline
+				blade: pick(asked.blade, mode.blade, false),                                // a blade pushed straight out: once its box has moved, the whole box glows as a blade,
+				bladeFade: pick(asked.bladeFade, mode.bladeFade, 4),                        // and as the push ends draws in to its point over this many frames (0: lit until the box goes)
+				bladeEdge: pick(asked.bladeEdge, mode.bladeEdge, 0),                        // the edge round it in `rimColor`, of its width (0: none)
+				bladeCurve: pick(asked.bladeCurve, mode.bladeCurve, 2),                     // how soon it is at its full width, from its point (1: a needle; 4: a broad one)
+				bladeSplit: pick(asked.bladeSplit, mode.bladeSplit, 0),                     // how far up from its hilt it is split in two, of its length (0: it is not)
+				bladeFlicker: pick(asked.bladeFlicker, mode.bladeFlicker, 0),               // how much its edges lick back like a flame (0: they are smooth)
+				bladeFlash: pick(asked.bladeFlash, mode.bladeFlash, 1),                     // how big the glint at its point is as it is pushed out (0: none)
 				slices: pick(asked.slices, mode.slices, null),                              // a drawn picture laid along the trail, in place of the band,
 				sliceSize: pick(asked.sliceSize, mode.sliceSize, 1.0),                      // how tall it is, of the box,
 				slicesUnder: pick(asked.slicesUnder, mode.slicesUnder, null),               // and another under it, shown as it fades
@@ -84,6 +92,7 @@ package peptide.trail {
 				tornTail: pick(asked.tornTail, mode.tornTail, false)                        // the tail splits into pointed tongues
 			};
 			// ---- the settings, put on what the mode was drawn as. a swing under size 1 thins from its inner edge, so it still ends at the tip
+			s.blade = s.blade && s.shape == "comet" && s.follows == "tip" && s.texture == "";      // (only a drawn look that follows the tip has one)
 			s.slim = Math.min(s.size, 1); if (s.slim < 1) { s.reachFrom = 1 - (1 - s.reachFrom) * s.slim; }
 			if (s.length < 1) { s.spacing = Math.max(Math.round(s.spacing * s.length), 1); }      // (a shorter smear keeps its copies, closer together)
 			s.size = s.size * s.baseSize; s.opacity = Math.min(s.opacity * s.baseOpacity, 1); s.length = Math.round(Math.max(s.length * s.baseLength, 1)); s.darkStreaks = Math.min(s.darkStreaks, s.streaks);
@@ -101,8 +110,8 @@ package peptide.trail {
 			s.colors = !sword && given.length > 0 ? given : parts; if (s.colors.length == 0) { s.colors = [s.color]; }
 			if (sword) { s.color = parts[0]; }
 			var second:* = s.accent == null ? null : readable(s.accent); if (second != null && !sword && own.length > 0) { s.colors = [s.color, mix(s.color, second, 0.5), second]; }
-			s.innerColor = pick(asked.innerColor, all.innerColor, pick(mode.innerColor, null, sword ? parts[1] : s.color));
-			s.rimColor = pick(asked.rimColor, all.rimColor, second != null && !s.tornTail ? mix(second, 0xFFFFFF, 0.4) : pick(mode.rimColor, null, sword ? parts[2] : s.color));
+			s.innerColor = pick(asked.innerColor, all.innerColor, sword ? pick(mode.innerColor, null, parts[1]) : shade(pick(mode.innerColor, null, main), main, s.color));
+			s.rimColor = pick(asked.rimColor, all.rimColor, second != null && !s.tornTail ? mix(second, 0xFFFFFF, 0.4) : (sword ? pick(mode.rimColor, null, parts[2]) : shade(pick(mode.rimColor, null, main), main, s.color)));
 			s.glowColor = pick(asked.glowColor, all.glowColor, second != null ? second : (sword && mode.glowColor == null ? parts[3] : shade(pick(mode.glowColor, null, main), main, s.color)));
 			s.tailColor = pick(asked.tailColor, all.tailColor, second != null ? second : pick(mode.tailColor, null, sword ? parts[4] : s.color));
 			s.streakColor = pick(asked.streakColor, all.streakColor, mode.streakColor == null ? -1 : shade(mode.streakColor, main, s.color));   // the lines' (-1: between color and rimColor)
@@ -127,10 +136,10 @@ package peptide.trail {
 					bandStrength: [[0, 0.9], [0.5, 0.7], [1, 0]], strandWidth: 0.136, strandSpread: 0.18, strandLength: 0.8, strandTaper: 0.5 };
 				case "ATTACK_TRAIL_LUNGE": return { baseLength: 5, baseSize: 0.5, color: 0xFFC747, glowSize: 1.6, fadeFrames: 3,
 					shape: "comet", glowColor: 0xFFF0A0, drawnIn: 0xFFC747, thrust: true, maxPoints: 16, fadeTrim: 0.7,
-					slices: "flare", sliceSize: 2.0, slicesUnder: "flame", sliceUnderSize: 3.2, fadeStages: [[0.2, 1.0], [0.0, 0.3], [0.1, 0.7], [0.45, 1.0], [0.25, 1.0]] };
+					slices: "flare", textureAhead: 0.7, sliceSize: 2.0, slicesUnder: "flame", sliceUnderSize: 3.2, fadeStages: [[0.2, 1.0], [0.0, 0.3], [0.1, 0.7], [0.45, 1.0], [0.25, 1.0]] };
 				case "ATTACK_TRAIL_FLARE": return { baseLength: 4, baseSize: 0.5, baseOpacity: 0.65, color: 0xFFDD5C, glowSize: 2.0, fadeFrames: 6,
 					shape: "comet", glowColor: 0xFFE45A, drawnIn: 0xFFDD5C, thrust: true, maxPoints: 16, fadeTrim: 0.25,
-					slices: "tongues", sliceSize: 2.1, slicesUnder: "torch", sliceUnderSize: 2.7, fadeStages: [[0.2, 1.0], [0.0, 0.3], [0.1, 0.7], [0.45, 1.0], [0.25, 1.0]] };
+					slices: "tongues", textureAhead: 0.7, sliceSize: 2.1, slicesUnder: "torch", sliceUnderSize: 2.7, fadeStages: [[0.2, 1.0], [0.0, 0.3], [0.1, 0.7], [0.45, 1.0], [0.25, 1.0]] };
 				case "STOMP_TRAIL": return { baseLength: 4, fadeFrames: 3, sprite: "", roundness: 0,
 					shape: "comet", momentum: 1, stretch: 1.0, maxPoints: 6, bandTail: 0.75, bandTaper: 1.0, bandStrength: [[0, 0.75], [0.3, 0.4], [1, 0]] };
 				case "ATTACK_TRAIL_ARC": return { baseLength: 3, baseSize: 1.7, color: 0xFFFFFF, colors: [0xFFFFFF, 0xF6F4FC, 0xFFFFFF, 0xE6DCFF], glowSize: 1.3, streaks: 4, fadeFrames: 5,
@@ -150,9 +159,21 @@ package peptide.trail {
 					streakFade: [[0, 0.25], [0.4, 0.8], [0.7, 0.9], [1, 0.2]], glowOpacity: 0.6 };
 				case "SWORD_TRAIL_TEXTURE": return { baseLength: 7, baseOpacity: 0.9, color: 0xFFD21E, glowSize: 0.6, fadeFrames: 5, texture: "trail_fire",
 					shape: "sword", glowColor: 0xFF6A0E, drawnIn: 0xFFD21E, glowOpacity: 0.35 };
+				case "SWORD_DIRECT": return { baseLength: 3, baseSize: 1.2, baseOpacity: 0.85, color: 0x58D0FF, colors: [0x58D0FF, 0xB4F0FF], glowSize: 0.7, fadeFrames: 2,
+					shape: "comet", glowColor: 0x58D0FF, bandTail: 0, bandTaper: 1.5, thrust: true, maxPoints: 16, fadeTrim: 0.6, textureAhead: 0.5, blade: true, bladeFade: 4 };
+				case "SWORD_DIRECT_BOLD": return { baseLength: 3, baseSize: 1.5, color: 0x58B8FF, colors: [0x58B8FF, 0x1E5CD6], glowSize: 0.6, strands: 3, fadeFrames: 2,
+					shape: "comet", thrust: true, blade: true, bandTail: 0, bandTaper: 1.5, maxPoints: 16, fadeTrim: 1, innerColor: 0x1E5CD6, rimColor: 0xFFFFFF, glowColor: 0xFFFFFF, bladeEdge: 0.5, bladeCurve: 4, strandWidth: 0.16, strandSpread: 0.36, strandTaper: 1 };
+				case "SWORD_DIRECT_TORNTAILS": return { baseLength: 4, baseSize: 1.4, color: 0x8FD0FF, colors: [0x8FD0FF, 0x4F8CFF, 0x8450F0], glowSize: 0.9, fadeFrames: 2,
+					shape: "comet", thrust: true, blade: true, bandTail: 0, bandTaper: 1.5, maxPoints: 16, fadeTrim: 1, innerColor: 0x8450F0, glowColor: 0x8450F0, tornTail: true, bladeSplit: 0.55, colorsHeld: 0 };
+				case "SWORD_DIRECT_FLAMES": return { baseLength: 4, baseSize: 1.4, color: 0xFFD21E, colors: [0xFFD21E, 0xFF8A12, 0xFF6A0E, 0xF02008], glowSize: 1.25, fadeFrames: 2,
+					shape: "comet", thrust: true, blade: true, bandTail: 0, bandTaper: 1.5, maxPoints: 16, fadeTrim: 1, innerColor: 0xFF6A0E, glowColor: 0xF02008, tornTail: true, bladeFlicker: 1, colorsHeld: 0 };
+				case "SWORD_DIRECT_TEXTURE": return { baseLength: 4, baseSize: 2, baseOpacity: 0.9, color: 0xFFD21E, fadeFrames: 4, texture: "trail_fire_direct",
+					shape: "comet", thrust: true, drawnIn: 0xFFD21E, glowColor: 0xFF6A0E, maxPoints: 16, fadeTrim: 1, textureAhead: 0.5 };
 				case "SWORD_TRAIL_SSF2": return { baseLength: 4, color: 0x1E58C8, colors: [0x1E58C8, 0x0E1E70, 0xD8FCFF, 0x3CC8EC], glowSize: 0.5, streaks: 5,
 					shape: "sword", rimWidth: 3, maxPoints: 14, bodyFade: [0.5, 0.9, 1.0, 0.95, 0.8, 0.5], hiltOpacity: 0.5, edgeBand: 0.3, shadowWidth: 2.2, shadowDark: 0.3,
 					shineWidth: 0.4, darkStreaks: 2, streakOpacity: 0.5, streakFade: [[0, 1], [0.5, 0.7], [1, 0]], glowOpacity: 0.6 };
+				case "SWORD_DIRECT_SSF2": return { baseLength: 3, baseSize: 1.1, color: 0x1E58C8, colors: [0x3CC8EC, 0x1E58C8, 0x0E1E70], glowSize: 0.8, strands: 5, fadeFrames: 2,
+					shape: "comet", thrust: true, blade: true, bandTail: 0, bandTaper: 1.5, maxPoints: 16, fadeTrim: 1, innerColor: 0x0E1E70, rimColor: 0xD8FCFF, glowColor: 0x3CC8EC, bladeEdge: 0.5, bladeCurve: 1.1, colorsHeld: 0, strandWidth: 0.08, strandSpread: 0.24, strandTaper: 1 };
 				case "CUSTOM": return { };
 			}
 			return null;
@@ -198,7 +219,10 @@ package peptide.trail {
 		public static function settingsList(exports:*, hasAnimation:Function, log:Function):Array {
 			owner = { hasAnimation: hasAnimation, log: log, exports: exports }; told = []; var all:* = pick(exports.trailDefaults, null, {}); var list:Array = [];
 			for each (var asked:* in pick(exports.trails, null, [])) {
-				reading = asked; var worn:* = lookOf(pick(asked.mode, all.mode, null)); wear(asked, worn); var settings:Object = settingsFor(asked, all, pick(asked.recipe, modeChanges(pick(asked.mode, all.mode, null)), modeChanges(asked.shape == "sword" ? "SWORD_TRAIL" : "COMET_TRAIL")));
+				reading = asked; var worn:* = lookOf(pick(asked.mode, all.mode, null));
+				// (a move with no mode of its own has trailDefaults' whole look: its recipe, and its settings over those of the look it names)
+				if (asked.mode == null) { asked.recipe = pick(asked.recipe, all.recipe, null); if (worn != null) { var given:* = asked.color; wear(asked, all); if (worn.color == null) { asked.color = given; } } } wear(asked, worn);
+				var settings:Object = settingsFor(asked, all, pick(asked.recipe, modeChanges(pick(asked.mode, all.mode, null)), modeChanges(asked.shape == "sword" ? "SWORD_TRAIL" : "COMET_TRAIL")));
 				checkEntry(asked, settings); if (settings.frontBox != null) { list.push(settings); }
 			}
 			if (all.mode != null && modeChanges(all.mode) == null && lookOf(all.mode) == null) { tell("\"" + all.mode + "\" (in trailDefaults) is not a mode"); }
@@ -216,7 +240,7 @@ package peptide.trail {
 			var where:String = " (on " + asked.move + ")"; if (!owner.hasAnimation(s.move)) { tell("no animation is called \"" + s.move + "\""); }
 			if (asked.mode == "STOMP_TRAIL" && s.sprite == "") { tell("STOMP_TRAIL" + where + " needs a sprite: the entity with the picture to smear"); }
 			if (asked.mode != null && modeChanges(asked.mode) == null) { tell("\"" + asked.mode + "\"" + where + " is not a mode"); }
-			if (asked.mode == "CUSTOM" && asked.recipe == null) { tell("CUSTOM" + where + " needs a recipe: what the look is made of"); }
+			if (asked.mode == "CUSTOM" && asked.recipe == null) { tell("CUSTOM" + where + " needs a recipe: what the style is made of"); }
 			if (asked.frontBox == null) { tell("\"" + asked.move + "\" names no frontBox: give it the box it draws from, like frontBox: CollisionBoxType.CUSTOMB"); }
 			checkNames(asked, s, where);
 		}

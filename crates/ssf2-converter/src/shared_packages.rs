@@ -11,7 +11,6 @@
 //! yet is found the same way the ones shipping today are.
 
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
 
 /// One shared package, decompressed and ready to parse.
 pub struct SharedPackage {
@@ -27,7 +26,7 @@ impl SharedPackage {
     /// The package's tags. Held by the package itself, so what is read out of them lives as long.
     pub fn tags(&'static self) -> Vec<swf::Tag<'static>> {
         self.buf.as_ref()
-            .and_then(|b| swf::parse_swf(b).ok())
+            .and_then(|b| crate::morph::read(b).ok())
             .map(|p| p.tags)
             .unwrap_or_default()
     }
@@ -107,6 +106,31 @@ pub fn note_game(path: &Path) {
     if let Ok(mut g) = GAME.lock() { *g = Some(path.to_path_buf()); }
 }
 
+/// No game was given for what is converted next.
+pub(crate) fn forget_game() { if let Ok(mut g) = GAME.lock() { *g = None; } }
+
+/// Where a conversion's options say to look for what its package borrows, in place of what the last one said.
+pub fn note_options(opts: &crate::convert::ConvertOptions) {
+    if let Some(dir) = opts.beside.as_deref().or(opts.input.parent()) { note_input_dir(dir); }
+    match &opts.game { Some(game) => note_game(game), None => forget_game() }
+    note_packages(&opts.packages);
+}
+
+/// Something read out of the game's files, kept for each game apart: with none at hand there is
+/// nothing to read, and that says nothing about the one given next.
+pub(crate) struct OfGame<T: 'static>(std::sync::Mutex<std::collections::BTreeMap<Option<PathBuf>, &'static T>>);
+
+impl<T: Send + Sync> OfGame<T> {
+    pub(crate) const fn new() -> Self { OfGame(std::sync::Mutex::new(std::collections::BTreeMap::new())) }
+    pub(crate) fn get(&self, read: impl FnOnce() -> T) -> &'static T {
+        let game = data_dir();
+        let kept = || self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(v) = kept().get(&game).copied() { return v }
+        let v: &'static T = Box::leak(Box::new(read()));
+        kept().entry(game).or_insert(v)
+    }
+}
+
 /// The data folder of a game given as its app or as that folder itself.
 pub fn data_of(path: &Path) -> Option<PathBuf> {
     // a mac bundle keeps its resources one level in; every other build keeps them beside the binary
@@ -145,8 +169,8 @@ pub fn is_data_dir(dir: &Path) -> bool {
 /// The game's own movie, which carries the sounds its fighters and menus share. Not searched for
 /// classes: a stage borrows CODE from the packages the manifest names, and the movie is the engine.
 pub fn game_movie() -> Option<&'static Vec<u8>> {
-    static MOVIE: OnceLock<Option<Vec<u8>>> = OnceLock::new();
-    MOVIE.get_or_init(|| {
+    static MOVIE: OfGame<Option<Vec<u8>>> = OfGame::new();
+    MOVIE.get(|| {
         let dir = data_dir()?;
         let swf = game_swf(&dir)?;
         std::fs::read(&swf).ok()
@@ -159,26 +183,31 @@ pub fn game_movie() -> Option<&'static Vec<u8>> {
 /// borrows code from those and nowhere else. A SOUND is not borrowed, it is named by id, and a
 /// fighter names clips that live in packages outside that set -- mario asks for `jump_common` and
 /// his two landing sounds and carries none of them. So the search for data is the whole manifest.
-pub fn every_package() -> Vec<(String, Vec<u8>)> {
-    let Some(dir) = data_dir() else { return Vec::new() };
-    let Some(swf) = game_swf(&dir) else { return Vec::new() };
-    let Ok(inv) = crate::ssf2_manifest::read(&swf, &dir) else { return Vec::new() };
-    let mut out = Vec::new();
-    let mut seen: std::collections::BTreeSet<String> = Default::default();
-    for section in [&inv.misc, &inv.extra, &inv.modes, &inv.menu] {
-        for (id, entry) in section {
-            if !seen.insert(id.clone()) { continue }
-            let file = if entry.file_pub.is_empty() { &entry.file } else { &entry.file_pub };
-            let Ok(raw) = std::fs::read(dir.join(file)) else { continue };
-            if let Ok(swf) = crate::ssf::decompress(&raw) { out.push((id.clone(), swf)); }
-        }
-    }
-    out
+pub fn every_package() -> impl Iterator<Item = (String, Vec<u8>)> {
+    let named = || {
+        let dir = data_dir()?;
+        let inv = crate::ssf2_manifest::read(&game_swf(&dir)?, &dir).ok()?;
+        let mut seen: std::collections::BTreeSet<String> = Default::default();
+        Some([&inv.misc, &inv.extra, &inv.modes, &inv.menu].into_iter().flatten().filter(|(id, _)| seen.insert(id.to_string()))
+            .map(|(id, e)| (id.clone(), dir.join(if e.file_pub.is_empty() { &e.file } else { &e.file_pub }))).collect())
+    };
+    opened(named().unwrap_or_default())
+}
+
+/// packages opened a few at a time, side by side: a search stops where it finds what it is after,
+/// and the game's are never all held at once
+fn opened(files: Vec<(String, PathBuf)>) -> impl Iterator<Item = (String, Vec<u8>)> {
+    use rayon::prelude::*;
+    let mut left = files.into_iter();
+    std::iter::from_fn(move || {
+        let some: Vec<_> = left.by_ref().take(16).collect();
+        (!some.is_empty()).then(|| some.into_par_iter().filter_map(|(id, f)| Some((id, crate::ssf::decompress(&std::fs::read(f).ok()?).ok()?))).collect::<Vec<_>>())
+    }).flatten()
 }
 
 /// The packages in the folder the content being converted is in, where that is not the game's.
-pub fn beside_packages() -> Vec<(String, Vec<u8>)> {
-    input_dir().filter(|d| Some(d) != data_dir().as_ref()).map(|d| packages_in(&d)).unwrap_or_default()
+pub fn beside_packages() -> impl Iterator<Item = (String, Vec<u8>)> {
+    opened(input_dir().filter(|d| Some(d) != data_dir().as_ref()).map(|d| packages_in(&d)).unwrap_or_default())
 }
 
 /// EVERY package beside the game, whether the manifest names it or not.
@@ -187,26 +216,22 @@ pub fn beside_packages() -> Vec<(String, Vec<u8>)> {
 /// place a piece of DATA lives. Ten of the sounds mario names sit in a shared bank the manifest
 /// never mentions, so a search that stops at the manifest calls them missing. Reading the lot
 /// costs a couple of seconds, so it is the LAST place to look rather than the first.
-pub fn all_data_packages() -> Vec<(String, Vec<u8>)> {
-    data_dir().map(|d| packages_in(&d)).unwrap_or_default()
+pub fn all_data_packages() -> impl Iterator<Item = (String, Vec<u8>)> {
+    opened(data_dir().map(|d| packages_in(&d)).unwrap_or_default())
 }
 
-fn packages_in(dir: &Path) -> Vec<(String, Vec<u8>)> {
+fn packages_in(dir: &Path) -> Vec<(String, PathBuf)> {
     let Ok(rd) = std::fs::read_dir(dir) else { return Vec::new() };
     let mut files: Vec<PathBuf> = rd.filter_map(|e| e.ok().map(|e| e.path()))
         .filter(|p| p.extension().is_some_and(|e| e == "ssf")).collect();
     files.sort();
-    files.into_iter().filter_map(|p| {
-        let raw = std::fs::read(&p).ok()?;
-        let swf = crate::ssf::decompress(&raw).ok()?;
-        Some((p.file_name()?.to_string_lossy().to_string(), swf))
-    }).collect()
+    files.into_iter().filter_map(|p| Some((p.file_name()?.to_string_lossy().to_string(), p))).collect()
 }
 
 /// What the game's own roster calls a fighter id, when the game is at hand and lists it.
 pub fn roster_name(id: &str) -> Option<String> {
-    static ROSTER: OnceLock<std::collections::BTreeMap<String, String>> = OnceLock::new();
-    ROSTER.get_or_init(|| {
+    static ROSTER: OfGame<std::collections::BTreeMap<String, String>> = OfGame::new();
+    ROSTER.get(|| {
         let Some(dir) = data_dir() else { return Default::default() };
         let Some(swf) = game_swf(&dir) else { return Default::default() };
         let Ok(inv) = crate::ssf2_manifest::read(&swf, &dir) else { return Default::default() };
@@ -217,8 +242,8 @@ pub fn roster_name(id: &str) -> Option<String> {
 
 /// Every package the manifest declares as loaded alongside, decompressed once.
 pub fn packages() -> &'static [SharedPackage] {
-    static PKGS: OnceLock<Vec<SharedPackage>> = OnceLock::new();
-    PKGS.get_or_init(|| {
+    static PKGS: OfGame<Vec<SharedPackage>> = OfGame::new();
+    PKGS.get(|| {
         let Some(dir) = data_dir() else {
             log::warn!("no SSF2 data directory (set $PEPTIDE_SSF2_DATA or $PEPTIDE_SSF2_APP): a \
                         class a stage names but does not carry cannot be resolved");
@@ -255,8 +280,8 @@ pub fn packages() -> &'static [SharedPackage] {
 /// clip a stage's code makes by name can live in any of them (the target tests' background is
 /// a mode's), so a search for one that `packages` does not answer goes on through these.
 pub fn manifest_packages() -> &'static [SharedPackage] {
-    static ALL: OnceLock<Vec<SharedPackage>> = OnceLock::new();
-    ALL.get_or_init(|| {
+    static ALL: OfGame<Vec<SharedPackage>> = OfGame::new();
+    ALL.get(|| {
         let mut out: Vec<SharedPackage> = packages().iter().map(|p| SharedPackage {
             id: p.id.clone(), swf: p.swf.clone(), buf: swf::decompress_swf(&p.swf[..]).ok(),
         }).collect();
@@ -276,8 +301,8 @@ pub fn manifest_packages() -> &'static [SharedPackage] {
 pub fn music_package(id: &str) -> Option<(crate::ssf2_manifest::Entry, Vec<u8>)> {
     let dir = data_dir()?;
     let swf = game_swf(&dir)?;
-    static INV: OnceLock<Option<crate::ssf2_manifest::Inventory>> = OnceLock::new();
-    let inv = INV.get_or_init(|| crate::ssf2_manifest::read(&swf, &dir).ok()).as_ref()?;
+    static INV: OfGame<Option<crate::ssf2_manifest::Inventory>> = OfGame::new();
+    let inv = INV.get(|| crate::ssf2_manifest::read(&swf, &dir).ok()).as_ref()?;
     let entry = inv.music.get(id).or_else(|| inv.music.iter().find(|(k, _)| k.eq_ignore_ascii_case(id)).map(|(_, e)| e))?.clone();
     let file = if entry.file_pub.is_empty() { &entry.file } else { &entry.file_pub };
     let raw = std::fs::read(dir.join(file)).ok()?;
@@ -293,8 +318,8 @@ pub fn registered_lists(package: &str, prop: &str) -> std::collections::BTreeMap
     use crate::model::ast::{walk_exprs, Expr};
     use std::collections::BTreeMap;
     use std::sync::Mutex;
-    static MEMO: OnceLock<Mutex<BTreeMap<(String, String), BTreeMap<String, Vec<String>>>>> = OnceLock::new();
-    let memo = MEMO.get_or_init(|| Mutex::new(BTreeMap::new()));
+    static MEMO: OfGame<Mutex<BTreeMap<(String, String), BTreeMap<String, Vec<String>>>>> = OfGame::new();
+    let memo = MEMO.get(|| Mutex::new(BTreeMap::new()));
     let key = (package.to_string(), prop.to_string());
     if let Some(v) = memo.lock().ok().and_then(|m| m.get(&key).cloned()) { return v }
     let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
@@ -330,8 +355,8 @@ pub fn registered_lists(package: &str, prop: &str) -> std::collections::BTreeMap
 /// The game's metal look, as its shared packages declare it (`getMetalCostumeData`'s `default`): a
 /// record of the colour adjustment by name (saturation, brightness, contrast, multipliers, offsets)
 pub fn metal_look() -> Option<std::collections::BTreeMap<String, f64>> {
-    static MEMO: OnceLock<Option<std::collections::BTreeMap<String, f64>>> = OnceLock::new();
-    MEMO.get_or_init(|| {
+    static MEMO: OfGame<Option<std::collections::BTreeMap<String, f64>>> = OfGame::new();
+    MEMO.get(|| {
         for pkg in manifest_packages() {
             let Ok(model) = crate::model::SourceModel::read(&pkg.swf) else { continue };
             for c in model.classes.values() {
@@ -352,8 +377,8 @@ pub fn metal_look() -> Option<std::collections::BTreeMap<String, f64>> {
 /// the game movie itself, so nothing of it is carried here.
 pub fn star_attack() -> Option<std::collections::BTreeMap<String, f64>> {
     use crate::model::ast::{walk_exprs, Expr};
-    static MEMO: OnceLock<Option<std::collections::BTreeMap<String, f64>>> = OnceLock::new();
-    MEMO.get_or_init(|| {
+    static MEMO: OfGame<Option<std::collections::BTreeMap<String, f64>>> = OfGame::new();
+    MEMO.get(|| {
         let data = data_dir()?;
         let raw = std::fs::read(game_swf(&data)?).ok()?;
         let bytes = crate::ssf::decompress(&raw).unwrap_or(raw);

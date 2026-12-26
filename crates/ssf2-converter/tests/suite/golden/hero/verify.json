@@ -1,0 +1,42 @@
+{
+  "assets": {
+    "bytes": 7440,
+    "images": 28
+  },
+  "id": "hero",
+  "moves": [
+    "aerial_neutral",
+    "crouch",
+    "fall",
+    "grab",
+    "hurt",
+    "hurt_heavy",
+    "jab",
+    "jump",
+    "jump_midair",
+    "land",
+    "run",
+    "shield",
+    "special_neutral",
+    "special_up",
+    "special_up_air",
+    "stand",
+    "strong_down",
+    "strong_forward",
+    "throw_forward",
+    "tilt_forward",
+    "walk"
+  ],
+  "scripts": [
+    "heroAiScript",
+    "heroAnimationStats",
+    "heroCharacterStats",
+    "heroHitboxStats",
+    "heroScript",
+    "heroshotProjectileAnimationStats",
+    "heroshotProjectileHitboxStats",
+    "heroshotProjectileScript",
+    "heroshotProjectileStats"
+  ],
+  "walk_script_speeds": {}
+}

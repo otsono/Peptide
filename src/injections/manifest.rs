@@ -123,10 +123,7 @@ pub struct Panel {
 
 /// `$PEPTIDE_INJECTIONS_DIR`, else `injections` beside Peptide's config.
 pub fn injections_dir() -> PathBuf {
-    if let Some(d) = std::env::var_os("PEPTIDE_INJECTIONS_DIR") {
-        return PathBuf::from(d);
-    }
-    dirs::config_dir().unwrap_or_default().join("peptide").join("injections")
+    super::settings::get("PEPTIDE_INJECTIONS_DIR").map(PathBuf::from).unwrap_or_else(|| super::settings::kept_in().join("injections"))
 }
 
 /// the kinds of sound file an injection can carry

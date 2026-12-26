@@ -23,7 +23,11 @@ pub struct ClassSource {
 /// every class a code block defines, as source
 pub fn classes(block: &[u8]) -> anyhow::Result<Vec<ClassSource>> {
     let full = codec::parse(block)?;
-    let abc = crate::abc_parser::parse(block)?;
+    let mut abc = crate::abc_parser::parse(block)?;
+    // (code names a member as it is written where the class declares it)
+    let odd: HashMap<String, String> = full.instances.iter().flat_map(|x| &x.traits).chain(full.classes.iter().flat_map(|x| &x.traits))
+        .filter_map(|t| full.multiname_local(t.name)).filter_map(|n| { let w = ident(&n).0; (w != n).then_some((n, w)) }).collect();
+    for m in &mut abc.multinames { if let Some(w) = odd.get(&*m.name) { m.name = w.as_str().into(); } }
     Ok((0..full.instances.len())
         .map(|i| ClassSource { name: full.multiname_qualified(full.instances[i].name).unwrap_or_default(), text: class(&full, &abc, i) })
         .collect())
@@ -194,7 +198,7 @@ fn class(full: &Abc, abc: &AbcFile, i: usize) -> String {
     // into its static setup) ahead of anything else: they go back onto the fields they set
     let slots = |traits: &[Trait]| -> Vec<String> { traits.iter()
         .filter(|t| matches!(t.data, TraitKindData::Slot { .. } | TraitKindData::Const { .. }))
-        .filter_map(|t| full.multiname_local(t.name)).collect() };
+        .filter_map(|t| full.multiname_local(t.name)).map(|n| ident(&n).0).collect() };
     let ctor = full.methods.get(inst.iinit as usize);
     let ctor_names = ctor.map(|m| param_names(full, m)).unwrap_or_default();
     let mut ctor_code = body_of(inst.iinit).map(|b| dec::statements(b, abc, &name, &ctor_names)).unwrap_or_default();
@@ -213,7 +217,7 @@ fn class(full: &Abc, abc: &AbcFile, i: usize) -> String {
     let mut steps = 0;
     while let Some(c) = at {
         for t in full.instances[c].traits.iter().chain(&full.classes[c].traits) {
-            if let Some(n) = full.multiname_local(t.name) { members.insert(n); }
+            if let Some(n) = full.multiname_local(t.name) { members.insert(ident(&n).0); }
         }
         let parent = full.multiname_qualified(full.instances[c].super_name);
         at = parent.and_then(|p| full.instances.iter().position(|x| full.multiname_qualified(x.name).as_deref() == Some(p.as_str())));
@@ -231,9 +235,9 @@ fn class(full: &Abc, abc: &AbcFile, i: usize) -> String {
             _ => continue,
         };
         let field = full.multiname_local(t.name).unwrap_or_default();
-        let set = if is_static { static_inits.remove(&field) } else { inits.remove(&field) };
-        let shown = set.or_else(|| if vi == 0 { None } else { value(full, vk, vi) });
         let (field_ident, note) = ident(&field);
+        let set = if is_static { static_inits.remove(&field_ident) } else { inits.remove(&field_ident) };
+        let shown = set.or_else(|| if vi == 0 { None } else { value(full, vk, vi) });
         let _ = writeln!(fields, "\t\t{} {}{word} {field_ident}:{}{};{note}", access(full, t.name), if is_static { "static " } else { "" },
             type_name(full, ty), shown.map(|v| format!(" = {v}")).unwrap_or_default());
     }
@@ -291,6 +295,8 @@ fn method(full: &Abc, abc: &AbcFile, t: &Trait, is_static: bool, interface: bool
     let Some(body) = abc.method_bodies.iter().find(|b| b.method_idx == m) else {
         return Some(if interface { format!("{head};{note}\n") } else { format!("{}native {};{note}\n", &head[..2], &head[2..]) });
     };
-    let code = dec::render_body(&dec::statements(body, abc, &member, &names), &names, 3);
+    // (what is left of the arguments has a register of its own, behind the named ones)
+    let given: Vec<String> = names.iter().cloned().chain((info.flags & 0x04 != 0).then(|| "rest".into())).chain((info.flags & 0x05 == 0x01).then(|| "arguments".into())).collect();
+    let code = dec::render_body(&dec::statements(body, abc, &member, &given), &given, 3);
     Some(format!("{head} {{{note}\n{code}\t\t}}\n"))
 }

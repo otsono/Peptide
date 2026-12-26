@@ -5,7 +5,7 @@
 ///   Pass 2: reconstruct structured control flow (if/else/while)
 ///   Pass 3: emit Fraymakers Haxe with SSF2→FM API translation
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use crate::abc_parser::AbcFile;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -259,8 +259,11 @@ impl Expr {
                 if method == "reverse" && args.is_empty() && !as3() {
                     return format!("__arrayReversed({})", obj.render());
                 }
+                // (a choice between two values)
+                if let ("?", [a, b]) = (method.as_str(), rendered.as_slice()) { return format!("({} ? {a} : {b})", obj.render()); }
                 // a function VALUE applied (the generic `call`): `obj[name](args)`, no member dot
                 if method.is_empty() {
+                    if as3() && matches!(&**obj, Expr::GetLex(n) if n == "delete") { return format!("delete {}", rendered.join("")); }
                     return format!("{}({})", obj.render_as_receiver(), rendered.join(", "));
                 }
                 // A callback handed to a timer/event api that is not written as a function
@@ -374,11 +377,13 @@ impl Expr {
             }
             Expr::Object(pairs) => {
                 if pairs.is_empty() { return "{}".to_string(); }
+                // (a key no name can be is written as text)
+                let key = |k: &str| if !as3() || crate::re!(r"^([A-Za-z_$][A-Za-z0-9_$]*|[0-9]+)$").is_match(k) { k.to_string() } else { Expr::Str(k.into()).render() };
                 let items = pairs.iter()
-                    .map(|(k, v)| format!("{}: {}", k, v.render()))
+                    .map(|(k, v)| format!("{}: {}", key(k), v.render()))
                     .collect::<Vec<_>>().join(", ");
                 if as3() && (items.len() + 4 + INDENT.with(|i| i.get()) * 4 > LINE || items.contains('\n')) {
-                    return as3_lines("{", "}", || pairs.iter().map(|(k, v)| format!("{}: {}", k, v.render())).collect());
+                    return as3_lines("{", "}", || pairs.iter().map(|(k, v)| format!("{}: {}", key(k), v.render())).collect());
                 }
                 format!("{{ {} }}", items)
             }
@@ -411,12 +416,18 @@ impl Expr {
                     format!("({{ var {v} = ({}); __truthy({v}) ? {v} : ({}); }})", l.render(), r.render())
                 }
             }
+            // (`!(a == b)` binds as `a != b` does)
+            Expr::UnOp("!", e) if as3() && matches!(&**e, Expr::BinOp(c, ..) if inverse(c).is_some()) => {
+                let Expr::BinOp(c, l, r) = &**e else { unreachable!() };
+                Expr::BinOp(inverse(c).unwrap(), l.clone(), r.clone()).render()
+            }
             // (ActionScript: brackets only where the operators need them, and around an `&&`
             // inside an `||`, which reads easier)
             Expr::BinOp(op, l, r) if as3() => {
                 let p = precedence(op);
                 let operand = |e: &Expr, right: bool| match e {
-                    Expr::BinOp(c, ..) => {
+                    Expr::BinOp(..) | Expr::UnOp("!", _) if operator(e).is_some() => {
+                        let c = &operator(e).unwrap();
                         let q = precedence(c);
                         let chain = c == op && matches!(*op, "&&" | "||");
                         if q < p || (right && q == p && !chain) || (*op == "||" && *c == "&&") { format!("({})", e.render()) } else { e.render() }
@@ -638,6 +649,7 @@ fn render_stmts(stmts: &[Stmt], depth: usize) -> String {
                     out.push_str(&format!("{}var {} = {};\n", tab, name, val_str));
                 }
             }
+            Stmt::Comment(c) if c.starts_with(MARK) => out.push_str(&format!("{tab}{}\n", &c[1..])),
             Stmt::Comment(c)   => out.push_str(&format!("{}// {}\n", tab, c)),
             Stmt::Return(None) => out.push_str(&format!("{}return;\n", tab)),
             Stmt::Return(Some(e)) => out.push_str(&format!("{}return {};\n", tab, e.render())),
@@ -666,6 +678,14 @@ fn render_stmts(stmts: &[Stmt], depth: usize) -> String {
                 out.push_str(&format!("{}{} = {};\n", tab, target, val.render()));
             }
             Stmt::Expr(e) => out.push_str(&format!("{}{};\n", tab, e.render())),
+            // (a block left by its name, and a `try` with its `catch`es: see `Exact`)
+            Stmt::If(Expr::GetLex(t), b, catches) if t.starts_with(MARK) => {
+                out.push_str(&format!("{tab}{} {{\n{}{tab}}}", &t[1..], render_stmts(b, depth + 1)));
+                for c in catches {
+                    if let Stmt::If(Expr::GetLex(t), b, _) = c { out.push_str(&format!(" {} {{\n{}{tab}}}", &t[1..], render_stmts(b, depth + 1))); }
+                }
+                out.push('\n');
+            }
             Stmt::If(cond, then_b, else_b) => {
                 out.push_str(&format!("{}if ({}) {{\n", tab, long_condition(cond, depth)));
                 out.push_str(&render_stmts(then_b, depth + 1));
@@ -673,6 +693,7 @@ fn render_stmts(stmts: &[Stmt], depth: usize) -> String {
                 let mut rest = else_b;
                 while as3() {
                     let [Stmt::If(c, t, e)] = rest.as_slice() else { break };
+                    if matches!(c, Expr::GetLex(t) if t.starts_with(MARK)) { break; }
                     out.push_str(&format!("{}}} else if ({}) {{\n", tab, long_condition(c, depth)));
                     out.push_str(&render_stmts(t, depth + 1));
                     rest = e;
@@ -732,6 +753,20 @@ fn long_condition(cond: &Expr, depth: usize) -> String {
         _ => t.render(),
     }).collect();
     terms.join(&format!(" {op}\n{}", "\t".repeat(depth + 2)))
+}
+
+/// what tests the opposite
+fn inverse(op: &str) -> Option<&'static str> {
+    Some(match op { "==" => "!=", "!=" => "==", "===" => "!==", "!==" => "===", "<" => ">=", ">" => "<=", ">=" => "<", "<=" => ">", _ => return None })
+}
+
+/// the operator a value is written with on its outside
+fn operator(e: &Expr) -> Option<&'static str> {
+    match e {
+        Expr::BinOp(op, ..) => Some(op),
+        Expr::UnOp("!", x) => match &**x { Expr::BinOp(op, ..) => inverse(op), _ => None },
+        _ => None,
+    }
 }
 
 /// how tightly an ActionScript operator binds (higher binds tighter); 0 for one not listed,
@@ -1082,7 +1117,7 @@ fn cmp_branch_op(op: u8) -> Option<&'static str> {
     })
 }
 
-fn instr_size(bc: &[u8], pos: usize) -> usize {
+pub(crate) fn instr_size(bc: &[u8], pos: usize) -> usize {
     if pos >= bc.len() { return 1; }
     let op = bc[pos];
     match op {
@@ -1316,6 +1351,12 @@ struct BlockDecoder<'a> {
     /// Next synthetic register for a materialised stack value (see `OP_DUP`). Numbered far above
     /// any real register so it cannot collide with the method's own locals.
     next_temp: u32,
+    /// the stack places `findprop` left a scope at: not a value read
+    found: BTreeSet<usize>,
+    /// the scopes open here, where the caller keeps count of them
+    scopes: Option<Vec<Expr>>,
+    /// the name each `catch` gives what it takes
+    catches: Vec<String>,
 }
 
 /// Where synthetic registers start. AS3 methods do not come close to this many locals.
@@ -1327,8 +1368,29 @@ impl<'a> BlockDecoder<'a> {
         locals.insert(0, Some(Expr::This));
         Self { bc, abc, stack: Vec::new(), stmts: Vec::new(), locals,
                activation_slots: BTreeMap::new(), param_locals: BTreeMap::new(),
-               has_activation: false, next_temp: TEMP_REG_BASE }
+               has_activation: false, next_temp: TEMP_REG_BASE, found: BTreeSet::new(), scopes: None, catches: vec![] }
     }
+
+    /// ActionScript: what was read before the statements from `had` on ran keeps the value it had
+    fn settle(&mut self, had: usize, dropped: bool) {
+        let quiet = |v: &Expr| v.is_propagatable() || pure_literal(v) || matches!(v, Expr::Closure(..));
+        if self.stmts[had..].iter().all(|s| match s { Stmt::VarDecl(_, v) => quiet(v), Stmt::SetProp(Expr::GetLex(n), m, v) => m.is_empty() && self.names_param(n) && quiet(v), _ => false }) { return; }
+        let mut first = vec![];
+        for i in 0..self.stack.len() - dropped.min(!self.stack.is_empty()) as usize {
+            if self.still(i) { continue; }
+            let was = std::mem::replace(&mut self.stack[i], Expr::Local(self.next_temp));
+            first.push(Stmt::VarDecl(self.next_temp, was));
+            self.next_temp += 1;
+        }
+        self.stmts.splice(had..had, first);
+        let gone: Vec<u32> = self.locals.iter().filter(|(_, v)| v.as_ref().is_some_and(|v| !still(v, &|n| self.names_param(n)))).map(|(n, _)| *n).collect();
+        for n in gone { self.locals.insert(n, None); }
+    }
+
+    /// whether what is on the stack at `i` stays as it is whatever runs before it is used
+    fn still(&self, i: usize) -> bool { self.found.contains(&i) && matches!(&self.stack[i], Expr::GetProperty(o, _) if matches!(**o, Expr::This)) || still(&self.stack[i], &|n| self.names_param(n)) }
+
+    fn names_param(&self, name: &str) -> bool { self.param_locals.values().any(|p| p == name) }
 
     fn pop(&mut self) -> Expr {
         self.stack.pop().unwrap_or(Expr::Unknown)
@@ -1371,18 +1433,50 @@ impl<'a> BlockDecoder<'a> {
     fn set_local(&mut self, n: u32, v: Expr) {
         // Skip activation object assignments (newactivation, dup, setlocal N pattern)
         if matches!(&v, Expr::GetLex(s) if s == "_act") { return; }
-        self.locals.insert(n, Some(v.clone()));
-        self.stmts.push(Stmt::VarDecl(n, v));
+        if caught(&v).is_some() { self.locals.insert(n, Some(v)); return; }
+        // (a parameter is written under its own name, which is what every read of it says)
+        let param = self.param_locals.get(&n).cloned();
+        if matches!((&v, &param), (Expr::GetLex(s), Some(p)) if s == p) { return; }
+        if n != 0 {
+            let reads = |e: &Expr| reads_register_n(e, n) || param.as_ref().is_some_and(|p| reads_name(e, p));
+            // what was read before this write keeps the value it had: a copy of the new value still
+            // waiting is the local itself now, and anything else is put aside first
+            let now = param.clone().map_or(Expr::Local(n), Expr::GetLex);
+            let new = v.render();
+            for i in 0..self.stack.len() {
+                if !reads(&self.stack[i]) { continue; }
+                if self.stack[i].render() == new { self.stack[i] = now.clone(); continue; }
+                let tmp = self.next_temp;
+                self.next_temp += 1;
+                let was = std::mem::replace(&mut self.stack[i], Expr::Local(tmp));
+                self.stmts.push(Stmt::VarDecl(tmp, was));
+            }
+            for (m, held) in self.locals.iter_mut() {
+                if *m != 0 && *m != n && held.as_ref().is_some_and(reads) { *held = None; }
+            }
+            self.locals.insert(n, Some(v.clone()).filter(|v| !reads(v)));
+        } else {
+            self.locals.insert(n, Some(v.clone()));
+        }
+        self.stmts.push(match param {
+            Some(p) => Stmt::SetProp(Expr::GetLex(p), String::new(), v),
+            None => Stmt::VarDecl(n, v),
+        });
     }
 
     fn decode_range(&mut self, start: usize, end: usize) -> Option<Expr> {
         let mut pos = start;
+        let mut had = self.stmts.len();
         while pos < end && pos < self.bc.len() {
+            if as3() && self.stmts.len() > had { self.settle(had, pos < end && self.bc[pos] == OP_POP); }
+            had = self.stmts.len();
             let op = self.bc[pos];
             pos += 1;
             match op {
+                // (what a function of no object is called on: ActionScript's reading drops it at the call)
+                OP_GETGLOBALSCOPE if as3() => self.stack.push(Expr::Unknown),
                 OP_NOP | OP_LABEL | OP_GETGLOBALSCOPE => {}
-                OP_PUSHSCOPE => { self.stack.pop(); }
+                OP_PUSHSCOPE => { let s = self.stack.pop(); if let Some(all) = &mut self.scopes { all.push(s.unwrap_or(Expr::Unknown)); } }
                 OP_NEWACTIVATION => {
                     // Creates a closure activation object for capturing variables.
                     // We push a sentinel so subsequent dup/pushscope work correctly.
@@ -1398,6 +1492,7 @@ impl<'a> BlockDecoder<'a> {
                 }
                 OP_GETSCOPEOBJECT => {
                     let n = self.bc[pos]; pos += 1;
+                    if let Some(c) = self.scopes.as_ref().and_then(|s| s.get(n as usize)).filter(|e| caught(e).is_some()) { self.stack.push(c.clone()); continue; }
                     // When we have an activation, getscopeobject 1 = the activation record
                     // We don't push it explicitly — setslot/getslot will be resolved by name
                     // Push _act as a transparent marker that setslot/getslot will consume
@@ -1407,6 +1502,7 @@ impl<'a> BlockDecoder<'a> {
                         self.stack.push(Expr::This); // scope 0 = global/this
                     }
                 }
+                OP_NEWCATCH if self.scopes.is_some() => { let i = read_u30_at(self.bc, &mut pos) as usize; self.stack.push(Expr::GetLex(format!("{MARK}{}", self.catches.get(i).map_or("", |n| n)))); }
                 OP_GETOUTERSCOPE | OP_NEWCATCH => { pos += 1; self.stack.push(Expr::Unknown); }
                 OP_KILL => { let _n = pos; pos += 1; }
 
@@ -1418,6 +1514,8 @@ impl<'a> BlockDecoder<'a> {
                 OP_PUSHUINT   => { let idx = read_u30_at(self.bc, &mut pos); let v = self.abc.uints.get(idx as usize).copied().unwrap_or(0) as f64; self.stack.push(Expr::Num(v)); }
                 OP_PUSHTRUE   => self.stack.push(Expr::Bool(true)),
                 OP_PUSHFALSE  => self.stack.push(Expr::Bool(false)),
+                OP_PUSHNAN if as3() => self.stack.push(Expr::GetLex("NaN".into())),
+                0x21 if as3() => self.stack.push(Expr::GetLex("undefined".into())),
                 OP_PUSHNULL | OP_PUSHNAN => self.stack.push(Expr::Null),
                 0x21 => self.stack.push(Expr::Null), // OP_PUSHUNDEFINED (haXe/tamarin extension)
 
@@ -1428,6 +1526,7 @@ impl<'a> BlockDecoder<'a> {
                     // findpropstrict pushes the scope object that owns `name`.
                     // For self-methods, that scope object IS self — mark with a special sentinel
                     // so callproperty on it renders as self.name().
+                    self.found.insert(self.stack.len());
                     self.stack.push(Expr::GetProperty(Box::new(Expr::This), name));
                 }
 
@@ -1443,13 +1542,14 @@ impl<'a> BlockDecoder<'a> {
                 OP_SETLOCAL3 => { let v = self.pop(); self.set_local(3, v); }
                 OP_SETLOCAL  => { let n = read_u30_at(self.bc, &mut pos); let v = self.pop(); self.set_local(n, v); }
 
-                OP_INCLOCAL | OP_INCLOCAL_I => { let n = read_u30_at(self.bc, &mut pos); let cur = self.get_local(n); self.stmts.push(Stmt::VarDecl(n, Expr::BinOp("+", Box::new(cur), Box::new(Expr::Num(1.0))))); }
-                OP_DECLOCAL | OP_DECLOCAL_I => { let n = read_u30_at(self.bc, &mut pos); let cur = self.get_local(n); self.stmts.push(Stmt::VarDecl(n, Expr::BinOp("-", Box::new(cur), Box::new(Expr::Num(1.0))))); }
+                OP_INCLOCAL | OP_INCLOCAL_I => { let n = read_u30_at(self.bc, &mut pos); let cur = self.get_local(n); self.set_local(n, Expr::BinOp("+", Box::new(cur), Box::new(Expr::Num(1.0)))); }
+                OP_DECLOCAL | OP_DECLOCAL_I => { let n = read_u30_at(self.bc, &mut pos); let cur = self.get_local(n); self.set_local(n, Expr::BinOp("-", Box::new(cur), Box::new(Expr::Num(1.0)))); }
 
                 OP_GETPROPERTY => {
                     let idx = read_u30_at(self.bc, &mut pos);
                     let name = self.multiname(idx);
                     let obj = self.pop();
+                    self.found.remove(&self.stack.len());
                     if name.is_empty() {
                         // MultinameL (runtime name): stack before = [..., receiver, name]
                         // We popped name first (obj=name above), now pop receiver.
@@ -1504,7 +1604,13 @@ impl<'a> BlockDecoder<'a> {
                         self.stmts.push(Stmt::SetProp(obj, name, val));
                     }
                 }
-                OP_DELETEPROPERTY => { read_u30_at(self.bc, &mut pos); self.pop(); self.stack.push(Expr::Bool(true)); }
+                OP_DELETEPROPERTY => {
+                    let name = { let idx = read_u30_at(self.bc, &mut pos); self.multiname(idx) };
+                    let key = name.is_empty().then(|| self.pop());
+                    let obj = self.pop();
+                    let gone = match key { Some(k) => Expr::Call(Box::new(obj), "[".into(), vec![k]), None => Expr::GetProperty(Box::new(obj), name) };
+                    self.stack.push(if as3() { Expr::Call(Box::new(Expr::GetLex("delete".into())), "".into(), vec![gone]) } else { Expr::Bool(true) });
+                }
                 OP_GETSLOT => {
                     let slot = read_u30_at(self.bc, &mut pos);
                     let obj = self.pop();
@@ -1512,6 +1618,7 @@ impl<'a> BlockDecoder<'a> {
                     let slot_name = self.activation_slots.get(&slot)
                         .cloned()
                         .unwrap_or_else(|| format!("_s{}", slot));
+                    if let Some(n) = caught(&obj) { self.stack.push(Expr::GetLex(n.into())); continue; }
                     let is_act = matches!(&obj, Expr::GetLex(n) if n == "_act");
                     if is_act {
                         self.stack.push(Expr::GetLex(slot_name));
@@ -1523,13 +1630,17 @@ impl<'a> BlockDecoder<'a> {
                     let slot = read_u30_at(self.bc, &mut pos);
                     let val = self.pop();
                     let obj = self.pop();
+                    if let Some(name) = caught(&obj).map(String::from) { // (its `catch` names what it caught)
+                        if !matches!(&val, Expr::GetLex(n) if *n == name) { self.stmts.push(Stmt::SetProp(Expr::GetLex(name), String::new(), val)); }
+                        continue;
+                    }
                     let slot_name = self.activation_slots.get(&slot)
                         .cloned()
                         .unwrap_or_else(|| format!("_s{}", slot));
                     let is_act = matches!(&obj, Expr::GetLex(n) if n == "_act")
                         || matches!(&obj, Expr::This);
                     if is_act {
-                        let is_trivial = matches!(&val, Expr::Null)
+                        let is_trivial = matches!(&val, Expr::Null) && !as3()
                             || matches!(&val, Expr::GetLex(n) if n == "_act" || n.starts_with("_scope"))
                             // skip "var x = x" (param captured into same-named slot)
                             || matches!(&val, Expr::GetLex(vn) if *vn == slot_name);
@@ -1607,7 +1718,7 @@ impl<'a> BlockDecoder<'a> {
                 }
                 // the scope stack is not the value stack: nothing to take off, and saying so stops
                 // it being reported as an instruction with no reading here
-                OP_POPSCOPE => {}
+                OP_POPSCOPE => { if let Some(all) = &mut self.scopes { all.pop(); } }
                 OP_CALLSUPER => {
                     let mn_idx = read_u30_at(self.bc, &mut pos);
                     let argc = read_u30_at(self.bc, &mut pos) as usize;
@@ -1685,7 +1796,7 @@ impl<'a> BlockDecoder<'a> {
                     for chunk in items.chunks(2) {
                         if let (Expr::Str(k), v) = (&chunk[0], chunk[1].clone()) {
                             pairs.push((k.clone(), v));
-                        }
+                        } else if let (Expr::Num(_), true) = (&chunk[0], as3()) { pairs.push((chunk[0].render(), chunk[1].clone())); }
                     }
                     self.stack.push(Expr::Object(pairs));
                 }
@@ -1731,6 +1842,7 @@ impl<'a> BlockDecoder<'a> {
                     // Skip bare variable refs (dup residues) and unknown
                     let skip = matches!(&e, Expr::Unknown | Expr::This | Expr::Null | Expr::Bool(_))
                         || matches!(&e, Expr::GetLex(_) | Expr::GetProperty(_, _) | Expr::Local(_));
+                    let skip = skip || self.scopes.is_some() && e.is_propagatable();
                     if !skip { self.stmts.push(Stmt::Expr(e)); }
                 }
                 OP_DUP  => {
@@ -1751,7 +1863,9 @@ impl<'a> BlockDecoder<'a> {
                     // vector literal is, is built once too, unless the next thing tests it)
                     let next_tests = matches!(self.bc.get(pos), Some(&OP_IFTRUE) | Some(&OP_IFFALSE));
                     let built = matches!(top, Expr::New(..)) && as3() && !next_tests;
-                    if top.is_propagatable() || (!next_is_store && !built) {
+                    // (a value tested and kept is worked out once)
+                    let once = self.scopes.is_some() && !self.still(self.stack.len().max(1) - 1) && !self.stack.is_empty() && caught(&top).is_none();
+                    if !once && (top.is_propagatable() || (!next_is_store && !built)) {
                         self.stack.push(top);
                     } else {
                         let tmp = self.next_temp;
@@ -1781,6 +1895,7 @@ impl<'a> BlockDecoder<'a> {
                 OP_BITAND  => { let r = self.pop(); let l = self.pop(); self.stack.push(Expr::BinOp("&", Box::new(l), Box::new(r))); }
                 OP_BITOR   => { let r = self.pop(); let l = self.pop(); self.stack.push(Expr::BinOp("|", Box::new(l), Box::new(r))); }
                 OP_BITXOR  => { let r = self.pop(); let l = self.pop(); self.stack.push(Expr::BinOp("^", Box::new(l), Box::new(r))); }
+                OP_STRICTEQUALS if as3() => { let r = self.pop(); let l = self.pop(); self.stack.push(Expr::BinOp("===", Box::new(l), Box::new(r))); }
                 OP_EQUALS | OP_STRICTEQUALS => { let r = self.pop(); let l = self.pop(); self.stack.push(Expr::BinOp("==", Box::new(l), Box::new(r))); }
                 OP_LESSTHAN    => { let r = self.pop(); let l = self.pop(); self.stack.push(Expr::BinOp("<",  Box::new(l), Box::new(r))); }
                 OP_LESSEQUALS  => { let r = self.pop(); let l = self.pop(); self.stack.push(Expr::BinOp("<=", Box::new(l), Box::new(r))); }
@@ -1804,7 +1919,7 @@ impl<'a> BlockDecoder<'a> {
                 OP_IFTRUE | OP_IFFALSE | OP_IFEQ | OP_IFNE | OP_IFSTRICTEQ | OP_IFSTRICTNE
                 | OP_IFLT | OP_IFLE | OP_IFGT | OP_IFGE
                 | OP_IFNLT | OP_IFNLE | OP_IFNGT | OP_IFNGE => {
-                    let cond = match cmp_branch_op(op) {
+                    let cond = match cmp_branch_op(op).map(|c| match op { OP_IFSTRICTEQ if as3() => "===", OP_IFSTRICTNE if as3() => "!==", _ => c }) {
                         Some(cmp) => { let r = self.pop(); let l = self.pop(); Expr::BinOp(cmp, Box::new(l), Box::new(r)) }
                         // iftrue/iffalse test the single value on the stack; the
                         // Branch { cond_inv } flag handles the iffalse negation.
@@ -1879,6 +1994,7 @@ impl<'a> BlockDecoder<'a> {
             // a cap of 64 cut the start off a long one (frame scripts lost their first frames)
             if self.stack.len() > 4096 { self.stack.drain(0..2048); }
         }
+        if as3() && self.stmts.len() > had { self.settle(had, false); }
         // Don't drain — carry propagates via out_carry in decode_from_with_stack_out
         None
     }
@@ -1893,6 +2009,8 @@ struct StructuredDecoder<'a> {
     visited: BTreeSet<usize>,
     activation_slots: BTreeMap<u32, String>,
     param_locals: BTreeMap<u32, String>, // local_idx -> param name
+    /// code was reached a second time and left out there: what was read is not all of it
+    lost: bool,
 }
 
 impl<'a> StructuredDecoder<'a> {
@@ -1900,12 +2018,21 @@ impl<'a> StructuredDecoder<'a> {
     fn new(bc: &'a [u8], abc: &'a AbcFile) -> Self {
         let blocks = build_blocks(bc);
         Self { blocks, bc, abc, visited: BTreeSet::new(),
-               activation_slots: BTreeMap::new(), param_locals: BTreeMap::new() }
+               activation_slots: BTreeMap::new(), param_locals: BTreeMap::new(), lost: false }
     }
     fn new_with_slots(bc: &'a [u8], abc: &'a AbcFile, slots: BTreeMap<u32, String>) -> Self {
         let blocks = build_blocks(bc);
         Self { blocks, bc, abc, visited: BTreeSet::new(),
-               activation_slots: slots, param_locals: BTreeMap::new() }
+               activation_slots: slots, param_locals: BTreeMap::new(), lost: false }
+    }
+
+    /// has a block start at `at` too
+    fn split(&mut self, at: usize) {
+        if let Some(i) = self.blocks.iter().position(|b| b.start < at && at < b.end) {
+            let was = self.blocks[i].clone();
+            self.blocks[i] = Block { start: was.start, end: at, term: Terminator::Fall(at) };
+            self.blocks.insert(i + 1, Block { start: at, ..was });
+        }
     }
 
     fn block_at(&self, offset: usize) -> Option<&Block> {
@@ -1930,7 +2057,7 @@ impl<'a> StructuredDecoder<'a> {
 
         loop {
             if Some(cur) == stop_at { break; }
-            if self.visited.contains(&cur) { break; }
+            if self.visited.contains(&cur) { self.lost = true; break; }
             if cur >= self.bc.len() { break; }
 
             let block = match self.block_at(cur) {
@@ -2098,6 +2225,23 @@ impl<'a> StructuredDecoder<'a> {
                         carry_stack.clear();
 
                         if let Some((combined_cond, body_start, body_merge)) = collapse {
+                            // A select on a short-circuit (`a && b ? x : y`): the two sides say nothing and
+                            // leave one value each on what was under the test.
+                            if let Some((after, m)) = body_merge.and_then(|a| Some((a, self.find_merge(body_start, a).filter(|m| *m > a)?))) {
+                                let mut seed = saved_carry;
+                                if seed.last().is_some_and(|e| same_value(e, &raw_cond)) { seed.pop(); }
+                                let (seen, mut one, mut other) = (self.visited.clone(), vec![], vec![]);
+                                let quiet = self.decode_from_with_stack_out(body_start, Some(m), seed.clone(), &mut one).is_empty()
+                                    && self.decode_from_with_stack_out(after, Some(m), seed.clone(), &mut other).is_empty();
+                                if quiet && one.len() == seed.len() + 1 && other.len() == one.len() {
+                                    let (then_val, else_val) = (one.pop().expect("a value"), other.pop().expect("a value"));
+                                    carry_stack = one;
+                                    carry_stack.push(Expr::GetLex(format!("({} ? {} : {})", combined_cond.render(), then_val.render(), else_val.render())));
+                                    cur = m;
+                                    continue;
+                                }
+                                self.visited = seen;
+                            }
                             // What follows a short-circuit body may be its ELSE, not the code after
                             // the if -- the same question the ordinary path asks, and unasked here
                             // it made `if (a || b) X else Y` into X-sometimes and Y-always.
@@ -2172,26 +2316,31 @@ impl<'a> StructuredDecoder<'a> {
                     let index = cond_expr.unwrap_or_else(|| dec.stack.pop().unwrap_or(Expr::Unknown));
                     result.extend(stmts);
                     let carry = dec.stack.clone();
-                    // cases sharing a body share one test
+                    // cases sharing a body share one test, and one that goes where everything else
+                    // does needs none
                     let mut arms: Vec<(Vec<usize>, usize)> = Vec::new();
                     for (i, t) in cases.iter().enumerate() {
-                        if *t == after { continue; }
+                        if *t == default { continue; }
                         match arms.iter_mut().find(|(_, b)| b == t) {
                             Some((idx, _)) => idx.push(i),
                             None => arms.push((vec![i], *t)),
                         }
                     }
                     let mut chain: Option<Stmt> = None;
+                    // (two bodies may run through the same code, so each is read as if first)
+                    let (seen, mut read) = (self.visited.clone(), self.visited.clone());
                     let mut else_b: Vec<Stmt> = if default != after {
                         self.decode_from_with_stack(default, Some(after), carry.clone())
                     } else { vec![] };
                     for (idx, t) in arms.into_iter().rev() {
                         let cond = idx.iter().map(|i| format!("{} == {i}", index.render()))
                             .collect::<Vec<_>>().join(" || ");
-                        let body = self.decode_from_with_stack(t, Some(after), carry.clone());
+                        read.append(&mut std::mem::replace(&mut self.visited, seen.clone()));
+                        let body = if t != after { self.decode_from_with_stack(t, Some(after), carry.clone()) } else { vec![] };
                         chain = Some(make_if(Expr::GetLex(cond), body, std::mem::take(&mut else_b)));
                         else_b = chain.clone().into_iter().collect();
                     }
+                    self.visited.append(&mut read);
                     if let Some(c) = chain { result.push(c); } else { result.extend(else_b); }
                     carry_stack = carry;
                     cur = after;
@@ -2776,6 +2925,445 @@ impl<'a> StructuredDecoder<'a> {
     }
 }
 
+/// what starts the text of a block's name, a `try`, a `catch`, and the scope a `catch` opens
+const MARK: char = '\u{2}';
+
+/// the name a `catch` gives what it caught, where a value is the scope it opened
+fn caught(e: &Expr) -> Option<&str> {
+    match e { Expr::GetLex(t) => t.strip_prefix(MARK), _ => None }
+}
+
+/// whether a value is the same whatever runs before it is used: one of literals, locals and the
+/// parameters `own` knows. (a class is taken by its name)
+fn still(e: &Expr, own: &dyn Fn(&str) -> bool) -> bool {
+    match e {
+        Expr::GetLex(t) => own(t) || matches!(t.as_str(), "_act" | "super" | "undefined" | "NaN" | "delete" | "typeof") || t.starts_with(MARK)
+            || t.starts_with(|c: char| c.is_ascii_uppercase()) && t.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'),
+        Expr::GetProperty(..) | Expr::Call(..) | Expr::New(..) | Expr::Array(_) | Expr::Object(_) => false,
+        Expr::UnOp(_, x) => still(x, own),
+        Expr::BinOp(_, a, b) => still(a, own) && still(b, own),
+        _ => true,
+    }
+}
+
+/// a function written in place writes what a name finds, not a member of the object
+fn names_written(stmts: Vec<Stmt>) -> Vec<Stmt> {
+    stmts.into_iter().map(|s| match s {
+        Stmt::SetProp(Expr::This, n, v) if !n.is_empty() => Stmt::SetProp(Expr::GetLex(n), String::new(), v),
+        Stmt::If(c, t, e) => Stmt::If(c, names_written(t), names_written(e)),
+        Stmt::While(c, b) => Stmt::While(c, names_written(b)),
+        s => s,
+    }).collect()
+}
+
+/// ActionScript for code no plain nest of `if`s and loops says (a `continue`, a `break`, a switch
+/// written as tests, a `try`): each place several ways lead to follows a named block they leave
+/// by its name. every way through the code is there, once, in its order.
+struct Exact<'x, 'a> {
+    d: &'x mut StructuredDecoder<'a>,
+    /// each `try`: the code it covers and its catches (start, type and name)
+    tries: Vec<(usize, usize, Vec<(usize, String)>)>,
+    catches: Vec<String>,
+    /// places in the order the code reaches them, where each goes, and the place every way to it
+    /// passes last
+    order: HashMap<usize, usize>,
+    goes: HashMap<usize, Vec<usize>>,
+    over: HashMap<usize, usize>,
+    /// how many ways lead forward to a place, and the places each loop holds
+    ways: HashMap<usize, usize>,
+    loops: HashMap<usize, BTreeSet<usize>>,
+    /// what a place starts with: its stack, its scopes, and the locals its stack is kept in
+    starts: HashMap<usize, (Vec<Expr>, BTreeSet<usize>, Vec<Expr>)>,
+    out_of: Vec<Way>,
+    names: usize,
+    temps: u32,
+}
+
+#[derive(PartialEq, Clone, Copy)]
+enum Leave { Again, Loop, Block }
+struct Way { to: usize, how: Leave, name: String, named: bool }
+
+impl<'x, 'a> Exact<'x, 'a> {
+    /// the whole method, where what `d` read of it is not. None where jumps enter a loop or a
+    /// `try` halfway, which ActionScript has no words for
+    fn read(d: &'x mut StructuredDecoder<'a>, exceptions: &[crate::abc_parser::Caught]) -> Option<Vec<Stmt>> {
+        if !d.lost && exceptions.is_empty() { return None; }
+        let name = |i: u32| d.abc.multinames.get(i as usize).map(|m| m.name.to_string()).filter(|n| !n.is_empty());
+        let catches: Vec<String> = exceptions.iter().enumerate().map(|(i, e)| name(e.name).filter(|_| e.name != 0).unwrap_or(format!("caught{i}"))).collect();
+        let mut tries: Vec<(usize, usize, Vec<(usize, String)>)> = vec![];
+        for (e, n) in exceptions.iter().zip(&catches) {
+            let c = (e.target, format!("{MARK}catch ({n}:{})", name(e.ty).filter(|_| e.ty != 0).unwrap_or("*".into())));
+            match tries.iter_mut().find(|t| (t.0, t.1) == (e.from, e.to)) { Some(t) => t.2.push(c), None => tries.push((e.from, e.to, vec![c])) }
+        }
+        // (the widest first, so one inside another is met after it)
+        tries.sort_by_key(|t| (t.0, std::cmp::Reverse(t.1)));
+        for (from, to, c) in &tries { for at in [*from, *to].into_iter().chain(c.iter().map(|c| c.0)) { d.split(at); } }
+        let mut x = Exact { d, tries, catches, order: HashMap::new(), goes: HashMap::new(), over: HashMap::new(), ways: HashMap::new(), loops: HashMap::new(),
+            starts: HashMap::new(), out_of: vec![], names: 0, temps: TEMP_REG_BASE };
+        let first = x.lay_out()?;
+        x.starts.insert(first, (vec![], BTreeSet::new(), vec![]));
+        Some(tidy(x.tree(first, None)))
+    }
+
+    fn try_at(&self, k: usize) -> usize { self.d.bc.len() + 1 + k }
+    fn try_of(&self, at: usize) -> Option<usize> { at.checked_sub(self.d.bc.len() + 1) }
+    fn covers(&self, k: usize, at: usize) -> bool { let t = &self.tries[k]; match self.try_of(at) { Some(j) => j > k && t.0 <= self.tries[j].0 && self.tries[j].1 <= t.1, None => (t.0..t.1).contains(&at) } }
+
+    /// where going to `to` from `from` lands: at the `try` it goes into
+    fn land(&self, from: Option<usize>, mut to: usize) -> Option<usize> {
+        // (code that is only a jump is where it jumps to)
+        for _ in 0..self.d.blocks.len() {
+            match self.d.block_at(to) { Some(Block { start, term: Terminator::Jump(t), .. }) if self.d.bc[*start] == OP_JUMP => to = *t, _ => break }
+        }
+        for k in 0..self.tries.len() {
+            if !(self.tries[k].0..self.tries[k].1).contains(&to) || from.is_some_and(|f| self.covers(k, f) || self.try_of(f) == Some(k)) { continue; }
+            return (self.tries[k].0 == to).then(|| self.try_at(k));
+        }
+        Some(to)
+    }
+
+    fn lay_out(&mut self) -> Option<usize> {
+        let first = self.land(None, 0)?;
+        let mut todo = vec![first];
+        while let Some(at) = todo.pop() {
+            if self.goes.contains_key(&at) { continue; }
+            let mut to: Vec<usize> = match self.try_of(at) {
+                Some(k) => std::iter::once(self.land(Some(at), self.tries[k].0)).chain(self.tries[k].2.iter().map(|c| self.land(Some(at), c.0))).collect::<Option<_>>()?,
+                None => match &self.d.block_at(at)?.term {
+                    Terminator::Return | Terminator::Throw => vec![],
+                    Terminator::Fall(t) | Terminator::Jump(t) => vec![*t],
+                    Terminator::Branch { target, fallthrough, .. } | Terminator::BranchCmp { target, fallthrough, .. } => vec![*target, *fallthrough],
+                    Terminator::Switch { default, cases, .. } => cases.iter().copied().chain([*default]).collect(),
+                }.into_iter().filter(|t| *t < self.d.bc.len()).map(|t| self.land(Some(at), t)).collect::<Option<_>>()?,
+            };
+            let mut seen = BTreeSet::new();
+            to.retain(|t| seen.insert(*t));
+            todo.extend(&to);
+            self.goes.insert(at, to);
+        }
+        // (what the covered code goes on to is outside the `try`, so it hangs off the `try` itself)
+        let mut all = self.goes.clone();
+        for k in 0..self.tries.len() {
+            let t = self.try_at(k);
+            if !all.contains_key(&t) { continue; }
+            let past: Vec<usize> = self.goes.iter().filter(|(at, _)| self.covers(k, **at)).flat_map(|(_, to)| to).copied().filter(|to| !self.covers(k, *to)).collect();
+            all.get_mut(&t)?.extend(past);
+        }
+        let mut done = vec![];
+        let mut seen = BTreeSet::from([first]);
+        let mut walk = vec![(first, 0)];
+        while let Some((at, i)) = walk.pop() {
+            match all[&at].get(i) {
+                Some(&to) => { walk.push((at, i + 1)); if seen.insert(to) { walk.push((to, 0)); } }
+                None => done.push(at),
+            }
+        }
+        done.reverse();
+        self.order = done.iter().enumerate().map(|(i, at)| (*at, i)).collect();
+        let mut into: HashMap<usize, Vec<usize>> = HashMap::new();
+        for (at, to) in &all { for t in to { into.entry(*t).or_default().push(*at); } }
+        self.over.insert(first, first);
+        loop {
+            let mut same = true;
+            for at in &done[1..] {
+                let mut best: Option<usize> = None;
+                for p in &into[at] {
+                    if !self.over.contains_key(p) { continue; }
+                    best = Some(match best {
+                        None => *p,
+                        Some(mut a) => { let mut b = *p; while a != b { if self.order[&a] > self.order[&b] { a = self.over[&a]; } else { b = self.over[&b]; } } a }
+                    });
+                }
+                if best.is_some() && self.over.get(at) != best.as_ref() { self.over.insert(*at, best?); same = false; }
+            }
+            if same { break; }
+        }
+        for (at, to) in &all {
+            for t in to {
+                if self.order[t] > self.order[at] { *self.ways.entry(*t).or_default() += 1; continue; }
+                let mut up = *at;
+                while up != *t { let next = self.over[&up]; if next == up { return None; } up = next; }
+                let held = self.loops.entry(*t).or_insert_with(|| BTreeSet::from([*t]));
+                let mut back = vec![*at];
+                while let Some(b) = back.pop() { if held.insert(b) { back.extend(&into[&b]); } }
+            }
+        }
+        Some(first)
+    }
+
+    fn tree(&mut self, at: usize, next: Option<usize>) -> Vec<Stmt> {
+        let held = self.loops.get(&at).cloned();
+        let mut after: Vec<usize> = self.over.iter().filter(|(k, o)| **o == at && **k != at && (self.ways[*k] > 1 || held.as_ref().is_some_and(|h| !h.contains(k)))).map(|(k, _)| *k).collect();
+        after.sort_by_key(|k| self.order[k]);
+        let (inside, outside): (Vec<_>, Vec<_>) = after.into_iter().partition(|k| held.as_ref().is_some_and(|h| h.contains(k)));
+        self.before(at, &outside, &inside, next, held.is_some())
+    }
+
+    /// the code at `at`, and behind it the places in `after`, that ways out of it lead to
+    fn before(&mut self, at: usize, after: &[usize], inside: &[usize], next: Option<usize>, is_loop: bool) -> Vec<Stmt> {
+        if let Some((last, rest)) = after.split_last() {
+            self.enter(*last, Leave::Block);
+            let mut out = self.before(at, rest, inside, Some(*last), is_loop);
+            if let Some(name) = self.exit() { out = vec![Stmt::If(Expr::GetLex(format!("{MARK}{name}:")), out, vec![])]; }
+            out.extend(self.tree(*last, next));
+            return out;
+        }
+        if !is_loop { return self.code(at, next); }
+        self.enter(at, Leave::Again);
+        let again = self.out_of.len() - 1;
+        if let Some(n) = next { self.enter(n, Leave::Loop); let k = self.out_of.len() - 1; self.out_of[k].name = self.out_of[again].name.clone(); }
+        let body = self.before(at, inside, &[], Some(at), false);
+        let mut name = next.and_then(|_| self.exit());
+        name = self.exit().or(name);
+        name.map(|n| Stmt::Comment(format!("{MARK}{n}:"))).into_iter().chain([looped(body)]).collect()
+    }
+
+    fn enter(&mut self, to: usize, how: Leave) {
+        self.names += 1;
+        let name = format!("{}{}", if how == Leave::Block { "part" } else { "loop" }, self.names);
+        self.out_of.push(Way { to, how, name, named: false });
+    }
+    fn exit(&mut self) -> Option<String> { self.out_of.pop().filter(|w| w.named).map(|w| w.name) }
+
+    /// going on to `to`: nothing where it comes next, else what leaves for it, or its code
+    fn go(&mut self, to: usize, next: Option<usize>) -> Vec<Stmt> {
+        if next == Some(to) { return vec![]; }
+        let Some(i) = self.out_of.iter().rposition(|w| w.to == to) else { return self.tree(to, next) };
+        let how = self.out_of[i].how;
+        let plain = how != Leave::Block && !self.out_of[i + 1..].iter().any(|w| w.how == Leave::Again);
+        if !plain { self.out_of[i].named = true; }
+        let word = if how == Leave::Again { "continue" } else { "break" };
+        vec![Stmt::Expr(Expr::GetLex(if plain { word.into() } else { format!("{word} {}", self.out_of[i].name) }))]
+    }
+
+    /// hands the stack on to `to`, then goes there. a place several ways lead to finds it in locals
+    fn hand(&mut self, to: usize, next: Option<usize>, stack: &[Expr], found: &BTreeSet<usize>, scopes: &[Expr]) -> Vec<Stmt> {
+        let mut out = vec![];
+        if self.ways.get(&to).is_some_and(|w| *w > 1) || self.loops.contains_key(&to) {
+            let as_is = |i: usize, e: &Expr| found.contains(&i) && matches!(e, Expr::GetProperty(o, _) if matches!(**o, Expr::This)) || matches!(e, Expr::This) || matches!(e, Expr::GetLex(t) if t == "_act" || t.starts_with(MARK));
+            if !self.starts.contains_key(&to) {
+                let kept = stack.iter().enumerate().map(|(i, e)| if as_is(i, e) { e.clone() } else { self.temps += 1; Expr::Local(self.temps - 1) }).collect();
+                self.starts.insert(to, (kept, found.clone(), scopes.to_vec()));
+            }
+            for (i, (e, k)) in stack.iter().zip(&self.starts[&to].0).enumerate() {
+                if let (Expr::Local(n), false) = (k, as_is(i, e)) { out.push(Stmt::VarDecl(*n, e.clone())); }
+            }
+        } else { self.starts.insert(to, (stack.to_vec(), found.clone(), scopes.to_vec())); }
+        out.extend(self.go(to, next));
+        out
+    }
+
+    fn code(&mut self, at: usize, next: Option<usize>) -> Vec<Stmt> {
+        let (stack, found, scopes) = self.starts.get(&at).cloned().unwrap_or_default();
+        if let Some(k) = self.try_of(at) {
+            let to = self.goes[&at].clone();
+            let body = self.hand(to[0], next, &stack, &found, &scopes);
+            let mut catches = vec![];
+            for (i, (_, head)) in self.tries[k].2.clone().into_iter().enumerate() {
+                let name = head[head.find('(').unwrap() + 1..head.rfind(':').unwrap()].to_string();
+                let b = self.hand(to[1 + i], next, &[Expr::GetLex(name)], &BTreeSet::new(), &[]);
+                catches.push(Stmt::If(Expr::GetLex(head), b, vec![]));
+            }
+            return vec![Stmt::If(Expr::GetLex(format!("{MARK}try")), body, catches)];
+        }
+        let Some(block) = self.d.block_at(at).cloned() else { return vec![] };
+        let mut dec = BlockDecoder::new(self.d.bc, self.d.abc);
+        dec.activation_slots = self.d.activation_slots.clone();
+        dec.param_locals = self.d.param_locals.clone();
+        dec.has_activation = !dec.activation_slots.is_empty();
+        (dec.stack, dec.found, dec.scopes, dec.catches, dec.next_temp) = (stack, found, Some(scopes), self.catches.clone(), self.temps);
+        let mut test = dec.decode_range(block.start, block.end);
+        if matches!(block.term, Terminator::Switch { .. }) { test = Some(dec.pop()); }
+        // (what waits on the stack is worked out before the test)
+        if test.is_some() && dec.stack.iter().enumerate().any(|(i, _)| !dec.still(i)) {
+            for i in 0..dec.stack.len() {
+                if dec.still(i) { continue; }
+                let was = std::mem::replace(&mut dec.stack[i], Expr::Local(dec.next_temp));
+                dec.stmts.push(Stmt::VarDecl(dec.next_temp, was));
+                dec.next_temp += 1;
+            }
+        }
+        self.temps = dec.next_temp;
+        self.d.activation_slots.extend(std::mem::take(&mut dec.activation_slots));
+        let (mut out, stack, found, scopes) = (dec.stmts, dec.stack, dec.found, dec.scopes.unwrap_or_default());
+        let land = |x: &Self, t: usize| x.land(Some(at), t).unwrap_or(t);
+        match block.term {
+            Terminator::Return | Terminator::Throw => {}
+            Terminator::Fall(t) | Terminator::Jump(t) => { if t < self.d.bc.len() { let t = land(self, t); out.extend(self.hand(t, next, &stack, &found, &scopes)); } }
+            Terminator::Branch { target, fallthrough, .. } | Terminator::BranchCmp { target, fallthrough, .. } => {
+                let op = self.d.bc[self.d.last_instr_offset(&block)];
+                let (mut yes, mut no) = (land(self, target), land(self, fallthrough));
+                let mut test = test.unwrap_or(Expr::Unknown);
+                if op == OP_IFFALSE { std::mem::swap(&mut yes, &mut no); }
+                // (`ifnlt` is taken where `<` does not hold, which is what the code says)
+                if let (OP_IFNLT | OP_IFNLE | OP_IFNGT | OP_IFNGE, Expr::BinOp(c, ..)) = (op, &mut test) { *c = inverse(c).unwrap_or(c); std::mem::swap(&mut yes, &mut no); }
+                if matches!(test, Expr::Bool(_)) {
+                    let to = if matches!(test, Expr::Bool(true)) { yes } else { no };
+                    out.extend(self.hand(to, next, &stack, &found, &scopes));
+                    return out;
+                }
+                let a = self.hand(yes, next, &stack, &found, &scopes);
+                let b = self.hand(no, next, &stack, &found, &scopes);
+                out.extend(either(test, a, b));
+            }
+            Terminator::Switch { default, cases, .. } => {
+                let mut index = test.unwrap_or(Expr::Unknown);
+                if !still(&index, &|_| false) { out.push(Stmt::VarDecl(self.temps, index)); index = Expr::Local(self.temps); self.temps += 1; }
+                let mut arms: Vec<(Expr, usize)> = vec![];
+                for (i, t) in cases.iter().enumerate().filter(|(_, t)| **t != default) {
+                    let is = Expr::BinOp("==", Box::new(index.clone()), Box::new(Expr::Num(i as f64)));
+                    match arms.iter_mut().find(|a| a.1 == *t) { Some(a) => a.0 = Expr::BinOp("||", Box::new(a.0.clone()), Box::new(is)), None => arms.push((is, *t)) }
+                }
+                let t = land(self, default);
+                let mut rest = self.hand(t, next, &stack, &found, &scopes);
+                for (is, t) in arms.into_iter().rev() {
+                    let t = land(self, t);
+                    let arm = self.hand(t, next, &stack, &found, &scopes);
+                    rest = vec![make_if(is, arm, rest)];
+                }
+                out.extend(rest);
+            }
+        }
+        out
+    }
+}
+
+/// whether nothing runs on past these statements
+fn leaves(stmts: &[Stmt]) -> bool {
+    match stmts.last() {
+        Some(Stmt::Return(_)) => true,
+        Some(Stmt::Expr(Expr::GetLex(t))) => t.starts_with("break") || t.starts_with("continue"),
+        Some(Stmt::Expr(Expr::UnOp("throw ", _))) => true,
+        Some(Stmt::If(c, a, b)) if caught(c).is_none() => leaves(a) && leaves(b),
+        _ => false,
+    }
+}
+
+/// `if`, with nothing left inside an `else` that does not need one
+fn either(test: Expr, a: Vec<Stmt>, b: Vec<Stmt>) -> Vec<Stmt> {
+    if a.is_empty() && b.is_empty() { return if still(&test, &|_| false) { vec![] } else { vec![Stmt::Expr(test)] }; }
+    if leaves(&a) { return std::iter::once(Stmt::If(test, a, vec![])).chain(b).collect(); }
+    if leaves(&b) { return std::iter::once(Stmt::If(Expr::UnOp("!", Box::new(test)), b, vec![])).chain(a).collect(); }
+    vec![make_if(test, a, b)]
+}
+
+/// a loop, its test in its head where it starts with one
+fn looped(mut body: Vec<Stmt>) -> Stmt {
+    let out = |s: &[Stmt]| matches!(s, [Stmt::Expr(Expr::GetLex(t))] if t == "break");
+    if let Some(Stmt::If(_, a, b)) = body.first() {
+        if out(a) && b.is_empty() {
+            let Stmt::If(c, ..) = body.remove(0) else { unreachable!() };
+            let c = match c { Expr::UnOp("!", c) => *c, c => Expr::UnOp("!", Box::new(c)) };
+            return Stmt::While(c, body);
+        }
+    }
+    Stmt::While(Expr::Bool(true), body)
+}
+
+/// what a value handed on through a local says in one: `a && b`, `c ? x : y`, and the value itself
+/// where its one reader is the next statement
+fn tidy(stmts: Vec<Stmt>) -> Vec<Stmt> {
+    fn count(stmts: &[Stmt]) -> HashMap<u32, usize> {
+        fn e(x: &Expr, out: &mut HashMap<u32, usize>) {
+            match x {
+                Expr::Local(n) => *out.entry(*n).or_default() += 1,
+                Expr::GetProperty(o, _) | Expr::UnOp(_, o) => e(o, out),
+                Expr::Call(o, _, a) => { e(o, out); a.iter().for_each(|x| e(x, out)); }
+                Expr::New(_, a) | Expr::Array(a) => a.iter().for_each(|x| e(x, out)),
+                Expr::Object(p) => p.iter().for_each(|(_, x)| e(x, out)),
+                Expr::BinOp(_, a, b) => { e(a, out); e(b, out); }
+                _ => {}
+            }
+        }
+        fn go(stmts: &[Stmt], out: &mut HashMap<u32, usize>) {
+            for s in stmts {
+                match s {
+                    Stmt::VarDecl(_, v) | Stmt::NamedAssign(_, v) | Stmt::Expr(v) | Stmt::Return(Some(v)) => e(v, out),
+                    Stmt::SetProp(o, _, v) => { e(o, out); e(v, out); }
+                    Stmt::If(c, a, b) => { e(c, out); go(a, out); go(b, out); }
+                    Stmt::While(c, b) => { e(c, out); go(b, out); }
+                    _ => {}
+                }
+            }
+        }
+        let mut out = HashMap::new();
+        go(stmts, &mut out);
+        out
+    }
+    /// whether working `x` out reads local `n` before anything that could change with time
+    fn first(x: &Expr, n: u32) -> Option<bool> {
+        let all = |xs: &mut dyn Iterator<Item = &Expr>| { for x in xs { if let Some(r) = first(x, n) { return Some(r); } } None };
+        match x {
+            Expr::Local(m) if *m == n => Some(true),
+            Expr::BinOp("&&" | "||", a, _) => Some(first(a, n) == Some(true)),
+            Expr::Call(o, m, _) if m == "?" => Some(first(o, n) == Some(true)),
+            Expr::GetProperty(o, _) if matches!(**o, Expr::This) => None,
+            Expr::GetProperty(o, _) | Expr::UnOp(_, o) => first(o, n).or(Some(false)),
+            Expr::Call(o, _, a) => all(&mut std::iter::once(&**o).chain(a)).or(Some(false)),
+            Expr::New(_, a) | Expr::Array(a) => all(&mut a.iter()).or(Some(false)),
+            Expr::Object(p) => all(&mut p.iter().map(|(_, x)| x)).or(Some(false)),
+            Expr::BinOp(_, a, b) => all(&mut [&**a, &**b].into_iter()),
+            x => if still(x, &|_| false) { None } else { Some(false) },
+        }
+    }
+    fn next_reads(s: &Stmt, n: u32) -> bool {
+        match s {
+            Stmt::VarDecl(_, v) | Stmt::NamedAssign(_, v) | Stmt::Expr(v) | Stmt::Return(Some(v)) => first(v, n) == Some(true),
+            Stmt::SetProp(o, _, v) => (if matches!(o, Expr::GetLex(_)) { None } else { first(o, n) }).or_else(|| first(v, n)) == Some(true),
+            Stmt::If(c, ..) => first(c, n) == Some(true),
+            _ => false,
+        }
+    }
+    fn go(stmts: Vec<Stmt>, reads: &HashMap<u32, usize>) -> Vec<Stmt> {
+        let once = |n: u32| n >= TEMP_REG_BASE && reads.get(&n) == Some(&1);
+        let mut out: Vec<Stmt> = vec![];
+        for s in stmts {
+            let mut s = match s {
+                Stmt::If(c, a, b) => Stmt::If(c, go(a, reads), go(b, reads)),
+                Stmt::While(c, b) => Stmt::While(c, go(b, reads)),
+                s => s,
+            };
+            loop {
+                // a short-circuit: the value tested is one of the two it gives
+                if let (Some(Stmt::VarDecl(t, _)), Stmt::If(c, a, b)) = (out.last(), &s) {
+                    let t = *t;
+                    let (tested, turned) = match c { Expr::Local(n) => (*n == t, false), Expr::UnOp("!", x) => (matches!(**x, Expr::Local(n) if n == t), true), _ => (false, false) };
+                    let same = |s: &[Stmt]| matches!(s, [Stmt::VarDecl(_, Expr::Local(n))] if *n == t);
+                    if let (true, Some(2), [Stmt::VarDecl(u, x)], [Stmt::VarDecl(w, y)]) = (tested, reads.get(&t), a.as_slice(), b.as_slice()) {
+                        if u == w && (same(a) != same(b)) {
+                            let other = if same(a) { y.clone() } else { x.clone() };
+                            let (u, op) = (*u, if same(a) != turned { "||" } else { "&&" });
+                            let Some(Stmt::VarDecl(_, v)) = out.pop() else { unreachable!() };
+                            s = Stmt::VarDecl(u, Expr::BinOp(op, Box::new(v), Box::new(other)));
+                            continue;
+                        }
+                    }
+                }
+                if let Stmt::If(c, a, b) = &s {
+                    if let (None, [Stmt::VarDecl(u, x)], [Stmt::VarDecl(w, y)]) = (caught(c), a.as_slice(), b.as_slice()) {
+                        let (kept_a, kept_b) = (still(c, &|_| false) && same_value(c, x), still(c, &|_| false) && same_value(c, y));
+                        if u == w && kept_a != kept_b { s = Stmt::VarDecl(*u, Expr::BinOp(if kept_a { "||" } else { "&&" }, Box::new(c.clone()), Box::new(if kept_a { y.clone() } else { x.clone() }))); continue; }
+                        if u == w && *u >= TEMP_REG_BASE { s = Stmt::VarDecl(*u, Expr::Call(Box::new(c.clone()), "?".into(), vec![x.clone(), y.clone()])); continue; }
+                    }
+                }
+                if let Some(Stmt::VarDecl(t, _)) = out.last() {
+                    let t = *t;
+                    if once(t) && next_reads(&s, t) {
+                        let Some(Stmt::VarDecl(_, v)) = out.pop() else { unreachable!() };
+                        s = put_in_stmt(s, t, &mut Some(v));
+                        continue;
+                    }
+                }
+                break;
+            }
+            out.push(s);
+        }
+        out
+    }
+    let reads = count(&stmts);
+    go(stmts, &reads)
+}
+
 // ─── Public API ───────────────────────────────────────────────────────────────
 
 /// Collapse `findpropstrict 'X' + callproperty 'X'` pattern.
@@ -2839,6 +3427,8 @@ fn infer_activation_slots(bc: &[u8], params: &[String]) -> BTreeMap<u32, String>
                                     "self".to_string()
                                 } else if (n as usize) <= params.len() {
                                     params[n as usize - 1].clone()
+                                } else if as3() {
+                                    continue; // (its own name says what it is)
                                 } else {
                                     format!("_v{}", n)
                                 };
@@ -2885,7 +3475,13 @@ fn decompile_closure(method_idx: u32, abc: &AbcFile) -> Expr {
     for (i, param) in params.iter().enumerate() {
         decoder.param_locals.insert((i + 1) as u32, param.clone());
     }
-    let stmts = decoder.decode_from(0, None);
+    let mut stmts = decoder.decode_from(0, None);
+    if as3() {
+        if let Some(whole) = Exact::read(&mut decoder, &body.exceptions) { stmts = whole; }
+        // (`this` in here is not the object: what a name finds is what it writes)
+        stmts = names_written(fold_for_in(stmts));
+        if matches!(stmts.last(), Some(Stmt::Return(None))) { stmts.pop(); }
+    }
     let stmts: Vec<Stmt> = stmts.into_iter().filter(|s| {
         !matches!(s, Stmt::VarDecl(0, Expr::This))
     }).collect();
@@ -3002,6 +3598,8 @@ fn guard_loop_termination(stmts: Vec<Stmt>) -> Vec<Stmt> {
             // Activation-slot named variables.
             Stmt::NamedAssign(nm, _) => nm == name,
             // A counter kept on the object: `self.i = …` reaches here as a property write.
+            // (one with no member is a parameter written under its own name)
+            Stmt::SetProp(o, n, _) if n.is_empty() => o.render() == name,
             Stmt::SetProp(o, n, _) => format!("{}.{n}", o.render()) == name,
             _ => false,
         }
@@ -3151,7 +3749,8 @@ fn rename_loop_counters(stmts: Vec<Stmt>) -> Vec<Stmt> {
     for i in 0..stmts.len() {
         if let Stmt::VarDecl(n, Expr::Num(v)) = &stmts[i] {
             if *v == 0.0 {
-                let followed_by_while = stmts.get(i + 1).is_some_and(|s| matches!(s, Stmt::While(..)));
+                // (the index of a `for in` loop goes into its header)
+                let followed_by_while = stmts.get(i + 1).is_some_and(|s| matches!(s, Stmt::While(c, _) if for_in_regs(c).is_none()));
                 if followed_by_while && name_idx < counter_names.len() {
                     counter_map.insert(*n, counter_names[name_idx].to_string());
                     name_idx += 1;
@@ -3416,6 +4015,7 @@ fn fold_for_in(stmts: Vec<Stmt>) -> Vec<Stmt> {
         };
         if let Stmt::While(cond, body) = &s {
             if let Some((o, i)) = for_in_regs(cond) {
+                let label = matches!(out.last(), Some(Stmt::Comment(c)) if c.starts_with(MARK)).then(|| out.pop().unwrap());
                 // (the two writes just ahead, in either order: the object, and the index from 0)
                 let mut walked = None;
                 let mut started = false;
@@ -3426,6 +4026,7 @@ fn fold_for_in(stmts: Vec<Stmt>) -> Vec<Stmt> {
                         _ => break,
                     }
                 }
+                out.extend(label);
                 if let (Some(v), true) = (walked, started) {
                     out.push(Stmt::While(Expr::GetLex(format!("\u{1}{o}\u{1}{i}\u{1}{}", render_value(&v))), body.clone()));
                     continue;
@@ -3466,6 +4067,20 @@ fn reads_register_n(e: &Expr, n: u32) -> bool {
     let r = |x: &Expr| reads_register_n(x, n);
     match e {
         Expr::Local(m) => *m == n,
+        Expr::GetProperty(o, _) | Expr::UnOp(_, o) => r(o),
+        Expr::Call(o, _, a) => r(o) || a.iter().any(r),
+        Expr::New(_, a) | Expr::Array(a) => a.iter().any(r),
+        Expr::Object(p) => p.iter().any(|(_, x)| r(x)),
+        Expr::BinOp(_, a, b) => r(a) || r(b),
+        _ => false,
+    }
+}
+
+/// whether a value reads the name `name`, in text already written out too
+fn reads_name(e: &Expr, name: &str) -> bool {
+    let r = |x: &Expr| reads_name(x, name);
+    match e {
+        Expr::GetLex(t) => crate::re!(r"[A-Za-z_$][A-Za-z0-9_$]*").find_iter(t).any(|m| m.as_str() == name),
         Expr::GetProperty(o, _) | Expr::UnOp(_, o) => r(o),
         Expr::Call(o, _, a) => r(o) || a.iter().any(r),
         Expr::New(_, a) | Expr::Array(a) => a.iter().any(r),
@@ -3674,7 +4289,8 @@ fn method_stmts(
         let local_idx = (i + 1) as u32;
         decoder.param_locals.insert(local_idx, param.clone());
     }
-    let stmts = decoder.decode_from(0, None);
+    let mut stmts = decoder.decode_from(0, None);
+    if as3() { if let Some(whole) = Exact::read(&mut decoder, &body.exceptions) { stmts = whole; } }
 
     // Remove redundant local0 (= this) assignments
     let stmts: Vec<Stmt> = stmts.into_iter().filter(|s| {
@@ -4132,7 +4748,7 @@ mod value_chain_tests {
         }
         let abc = AbcFile { strings: vec![], ints: vec![], uints: vec![], doubles: vec![], multinames: vec![],
             methods: vec![], classes: vec![], scripts: vec![], method_bodies: vec![] };
-        let body = MethodBody { method_idx: 0, max_stack: 8, local_count: 6, bytecode, activation_traits: vec![] };
+        let body = MethodBody { method_idx: 0, max_stack: 8, local_count: 6, bytecode, activation_traits: vec![], exceptions: vec![] };
         let params: Vec<String> = (0..5).map(|i| format!("arg{i}")).collect();
         let got = decompile_method(&body, &abc, "f", &params);
         let norm = crate::re!(r"_sc\d+").replace_all(&got, "_sc").into_owned();

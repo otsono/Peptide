@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/ssf2-converter", "crates/fra-pack", "crates/as3-parser", "crates/as3c"]
+members = ["crates/ssf2-converter", "crates/fra-pack", "crates/as3-parser", "crates/as3c", "crates/test-content"]
 resolver = "2"
 
 [package]
@@ -32,7 +32,7 @@ sha2 = "0.10" # checksums of injections downloaded from the registry
 sha1 = "0.10" # git's own hash of a file, so a project on github sends only what changed
 diffy = "0.5" # two people's changes to one script put together by line
 flate2 = "1.1" # unpacking the api reference the code editor completes from
-image = "0.25.10"  # PNG decode/encode for recoloring the ripped stock icon (palette swap)
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "tga", "tiff"] } # (the formats a person has pictures in: the library's others took longer to build than the converter)
 libc = "0.2"       # parent-pid liveness check so the overlay self-exits when its session dies
 # ── Config persistence + native file dialogs ──
 dirs = "7"
@@ -53,8 +53,8 @@ env_logger = "0.11"
 # absorb every dep declared below it into the macOS-only set.)
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", features = ["NSWindow", "NSColor", "NSResponder", "NSView", "NSApplication", "NSMenu", "NSMenuItem", "NSCell", "NSEvent", "NSRunningApplication"] }
-objc2-foundation = { version = "0.3", features = ["NSString", "NSObject"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "libc", "objc2-core-foundation", "NSGraphics", "NSWindow", "NSColor", "NSResponder", "NSView", "NSApplication", "NSMenu", "NSMenuItem", "NSCell", "NSEvent", "NSRunningApplication"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "objc2-core-foundation", "NSString", "NSObject", "NSGeometry", "NSArray"] }
 block2 = "0.6"      # (the completion handler of the page snapshot the glass lens bends)
 core-graphics = "0.25"
 core-foundation = "0.10"
@@ -101,24 +101,20 @@ gdkx11 = "0.18"
 webkit2gtk = { version = "2.0", features = ["v2_40"] }
 x11rb = { version = "0.13", features = ["composite", "damage"] }
 
-# Conversion-hot crates are built OPTIMIZED even in dev/test; everything else (including the
-# whole GUI/webview tree) stays at opt-level 0. A conversion is almost entirely inflate, image
-# decode/encode and the SWF tag walk, so unoptimized these ran ~10x slower than release — one
-# sandbag conversion took ~90s under `cargo test` vs 8s from the release binary, and the suite
-# converts a character several times over. Optimizing JUST these takes it to ~9s.
-#
-# Deliberately NOT `package."*"`: this workspace has 285 crates and blanket-optimizing them
-# means a very long one-time rebuild of dependencies that have nothing to do with conversion
-# speed. Keep this list to the hot path.
-[profile.dev.package.ssf2_converter]
-opt-level = 2
+# the checks on real files while something is being fixed (`just real-quick`): rebuilt in seconds, half as fast to run
+[profile.quick]
+inherits = "dev"
+opt-level = 1
+debug = 0
+
+# what a conversion spends its time in (inflating, pictures, the swf's tags) is optimized in dev and
+# test builds too; the rest is not, so it builds quickly. only for the hot path: each one here takes
+# longer to build
 [profile.dev.package.image]
 opt-level = 2
 [profile.dev.package.png]
 opt-level = 2
 [profile.dev.package.zune-jpeg]
-opt-level = 2
-[profile.dev.package.zune-inflate]
 opt-level = 2
 [profile.dev.package.flate2]
 opt-level = 2
@@ -130,9 +126,7 @@ opt-level = 2
 opt-level = 2
 [profile.dev.package.adler2]
 opt-level = 2
-# The rest of the hot path, and the reason a codec-only list wasn't enough: the converter runs
-# thousands of regex rewrites over the extracted scripts, hashes a deterministic uuid per symbol
-# and keyframe, and serialises every .entity as JSON. Unoptimized those three dominate.
+# the script rewrites, the ids and the .entity files' json
 [profile.dev.package.regex]
 opt-level = 2
 [profile.dev.package.regex-automata]
@@ -153,6 +147,7 @@ opt-level = 2
 opt-level = 2
 
 [dev-dependencies]
+test_content = { path = "crates/test-content" }
 oxc_allocator = "0.163"
 oxc_parser = "0.163"
 oxc_semantic = "0.163"

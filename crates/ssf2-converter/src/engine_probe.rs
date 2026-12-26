@@ -176,70 +176,99 @@ fn for_each_static(abc: &Abc, class_idx: usize, mut f: impl FnMut(&str, &Const))
 
 /// Walk an AVM2 method body, calling `f(propertyName, const)` for each `push<const> N; …
 /// setproperty <name>` (the constant most recently pushed when a `setproperty` fires). Enough
-/// to read `Main`'s int assignments + the camera-background config's mode strings; other ops are skipped by
-/// their operand size.
+/// to read `Main`'s int assignments + the camera-background config's mode strings.
 fn for_each_set(abc: &Abc, code: &[u8], mut f: impl FnMut(&str, &Const)) {
-    let mut i = 0usize;
     let mut last: Option<Const> = None;
-    while i < code.len() {
-        let op = code[i]; i += 1;
-        match op {
-            0x24 | 0x25 => { last = Some(Const::Int(rd_u30(code, &mut i) as i64)); }   // pushbyte / pushshort
-            0x2d => { let k = rd_u30(code, &mut i) as usize;                            // pushint -> int pool
-                      last = Some(Const::Int(if k == 0 { 0 } else { abc.ints.get(k - 1).copied().unwrap_or(0) as i64 })); }
-            0x2c => { let k = rd_u30(code, &mut i) as usize;                            // pushstring -> string pool
-                      last = (k > 0).then(|| abc.strings.get(k - 1).cloned()).flatten().map(Const::Str); }
-            0x61 | 0x68 => { let mn = rd_u30(code, &mut i);                             // setproperty / initproperty <multiname>
-                      if let (Some(name), Some(v)) = (abc.multiname_local(mn), &last) { f(&name, v); } }
-            // one-u30 ops (getlex/getproperty/findprop/coerce/inc/dec/…)
-            0x60 | 0x5c | 0x5d | 0x66 | 0x80 | 0x62 | 0x63 | 0x65
-            | 0x6c | 0x6d | 0x2e | 0x2f => { let _ = rd_u30(code, &mut i); }
-            // call ops: two u30 (multiname, argc)
-            0x4a | 0x46 | 0x4f | 0x4c | 0x45 | 0x4e => { let _ = rd_u30(code, &mut i); let _ = rd_u30(code, &mut i); }
-            0x10..=0x1a => { i += 3; }   // jumps: s24
-            0xef => { i += 8; }          // debug
+    for (at, _) in crate::declared_write::instructions(code) {
+        let n = crate::disasm::u30(code, &mut (at + 1));
+        let k = (n as usize).checked_sub(1);
+        match code[at] {
+            0x24 => last = code.get(at + 1).map(|v| Const::Int(*v as i8 as i64)),               // pushbyte
+            0x25 => last = Some(Const::Int(n as i16 as i64)),                                    // pushshort
+            0x2d => last = k.and_then(|k| abc.ints.get(k)).map(|v| Const::Int(*v as i64)),       // pushint
+            0x2e => last = k.and_then(|k| abc.uints.get(k)).map(|v| Const::Int(*v as i64)),      // pushuint
+            0x2f => last = k.and_then(|k| abc.doubles.get(k)).filter(|v| v.fract() == 0.0).map(|v| Const::Int(*v as i64)), // pushdouble
+            0x2c => last = k.and_then(|k| abc.strings.get(k)).cloned().map(Const::Str),          // pushstring
+            // setproperty / initproperty <multiname>
+            0x61 | 0x68 => if let (Some(name), Some(v)) = (abc.multiname_local(n), &last) { f(&name, v); },
             _ => {}
         }
     }
 }
 
-/// Read an AVM2 u30 (LEB128-ish, up to 5 bytes) at `*i`, advancing `*i`.
-fn rd_u30(code: &[u8], i: &mut usize) -> u32 {
-    let mut v = 0u32;
-    for s in 0..5 {
-        if *i >= code.len() { break; }
-        let b = code[*i]; *i += 1;
-        v |= ((b & 0x7f) as u32) << (7 * s);
-        if b & 0x80 == 0 { break; }
-    }
-    v
-}
-
 #[cfg(test)]
 mod tests {
-    // Reads the real SSF2.swf and checks the live extraction. Gated on
-    // `PEPTIDE_SSF2_SWF=<path to SSF2.swf>` so it skips cleanly without the executable.
+    use super::*;
+    use test_content::blocks;
+
+    const MAIN: &str = "public static var m_width:int = 700; public static var m_height:uint = 300;";
+    const CAMERA: &str = "public static const BOUNDS_MODE:String = \"kitBounds\"; public static const PAN_MODE:String = \"kitPan\"; public static const OTHER:String = \"no\"; \
+        public var xPanMultiplier:Number = 0.5; public var kitField:String; public function kitMethod():void { }";
+
+    /// a made-up game: the two classes the probe reads, in a block each or in one, 24.5 frames a second
+    fn game(main: &str, camera: &str, split: bool) -> Vec<u8> {
+        let class = |name: &str, members: &str| (!members.is_empty()).then(|| test_content::source(name, format!("package kit {{ public class {name} {{ {members} }} }}")));
+        let sources: Vec<_> = [class("Main", main), class("VcamBGSettings", camera)].into_iter().flatten().collect();
+        // (the first block of a movie is in the older tag, so the code is read from both)
+        blocks::every_tag(&if split { sources.chunks(1).map(|s| blocks::block(&[], s)).collect() } else { vec![blocks::block(&[], &sources)] })
+    }
+
+    /// the size, rate, modes and fields are the ones the game's classes state, where each states it:
+    /// on the field itself or in the class's own code, in whichever kind of number
     #[test]
-    fn ssf2_engine_extracts_live() {
-        let Ok(p) = std::env::var("PEPTIDE_SSF2_SWF") else { return };
-        if !std::path::Path::new(&p).exists() { return; }
-        let e = super::ssf2_engine(&std::fs::read(&p).unwrap()).expect("ssf2 engine");
-        assert_eq!((e.view_w, e.view_h), (640, 360), "Main view");
-        let fps = e.fps.unwrap_or(0.0);
-        assert!((1.0..=120.0).contains(&fps), "fps in a sane range (fixed-point decode), got {fps}");
-        assert!(e.config_fields.iter().any(|f| f == "xPanMultiplier"), "config schema, got {:?}", e.config_fields);
-        assert!(e.modes.iter().any(|(k, _)| k == "PAN_MODE"), "mode constants, got {:?}", e.modes);
+    fn a_game_says_its_size_rate_and_camera() {
+        let set = "public static var m_width:Number; public static var m_height:int; { m_height = 300; m_width = 700; }";
+        for (main, split) in [(MAIN, false), (MAIN, true), (set, false), (set, true), ("public static const m_width:Number = 700; public static const m_height:Number = 300;", true)] {
+            let game = game(main, CAMERA, split);
+            for file in [test_content::container(&game), game] {
+                let e = ssf2_engine(&file).expect(main);
+                assert_eq!((e.view_w, e.view_h, e.fps), (700, 300, Some(24.5)), "{main}");
+                assert_eq!(e.modes, [("BOUNDS_MODE", "kitBounds"), ("PAN_MODE", "kitPan")].map(|(a, b)| (a.to_string(), b.to_string())));
+                assert_eq!(e.config_fields, ["xPanMultiplier", "kitField"]);
+                assert_eq!(ssf2_view_dims(&file), Some((700, 300)));
+            }
+        }
     }
 
     #[test]
-    fn ssf2_doctor_resolves_live() {
-        let Ok(p) = std::env::var("PEPTIDE_SSF2_SWF") else { return };
-        if !std::path::Path::new(&p).exists() { return; }
-        let checks = super::ssf2_doctor(&std::fs::read(&p).unwrap()).expect("ssf2 doctor");
-        let crit_miss: Vec<_> = checks.iter().filter(|c| c.critical && !c.ok).map(|c| c.label).collect();
-        assert!(crit_miss.is_empty(), "critical SSF2 symbols missing: {crit_miss:?}");
-        // every check resolves on a stock SSF2 build
-        let miss: Vec<_> = checks.iter().filter(|c| !c.ok).map(|c| c.label).collect();
-        assert!(miss.is_empty(), "unresolved SSF2 symbols: {miss:?}");
+    fn a_game_without_a_size_or_code_says_nothing() {
+        for main in ["", "public static var m_width:int = 700;", "public static var m_height:int = 300;"] { assert!(ssf2_engine(&game(main, CAMERA, true)).is_none(), "{main}"); }
+        assert!(ssf2_engine(&blocks::every_tag(&[])).is_none() && ssf2_doctor(&blocks::every_tag(&[])).is_none() && ssf2_engine(b"no movie").is_none());
+        // (a game with no camera of that kind still has its size)
+        let e = ssf2_engine(&game(MAIN, "", false)).unwrap();
+        assert_eq!((e.view_w, e.modes.len(), e.config_fields.len()), (700, 0, 0));
+    }
+
+    /// each check misses what a game leaves out and nothing else, and only its size is fatal
+    #[test]
+    fn the_doctor_names_what_is_missing() {
+        let missing = |main: &str, camera: &str| -> Vec<(&str, bool)> { ssf2_doctor(&game(main, camera, false)).unwrap().into_iter().filter(|c| !c.ok).map(|c| (c.label, c.critical)).collect() };
+        assert_eq!(missing(MAIN, CAMERA), []);
+        assert_eq!(missing("public static var m_height:int = 300;", CAMERA), [("Main.m_width", true)]);
+        assert_eq!(missing("public static var m_width:int = 700;", CAMERA), [("Main.m_height", true)]);
+        assert_eq!(missing("", CAMERA), [("Main", true), ("Main.m_width", true), ("Main.m_height", true)]);
+        assert_eq!(missing(MAIN, &CAMERA.replace("xPanMultiplier", "zPan")), [("VcamBGSettings.xPanMultiplier", false)]);
+        assert_eq!(missing(MAIN, &CAMERA.replace("_MODE", "_KIND")), [("VcamBGSettings *_MODE consts", false)]);
+        assert_eq!(missing(MAIN, ""), [("VcamBGSettings", false), ("VcamBGSettings.xPanMultiplier", false), ("VcamBGSettings *_MODE consts", false)]);
+        assert_eq!(ssf2_doctor(&game(MAIN, CAMERA, false)).unwrap().len(), 7);
+    }
+
+    /// what a class's code gives a field is read past every instruction there is, as the number it is
+    #[test]
+    fn values_are_read_past_every_instruction() {
+        use swf::avm2::types::{Index, Op};
+        let mut abc = abc_codec::parse(&blocks::nothing()).unwrap();
+        let said = abc.intern_string("kitSaid");
+        let ns = { let s = abc.intern_string(""); abc.intern_namespace(abc_codec::NS_PACKAGE, s) };
+        let name = { let s = abc.intern_string("v"); abc.intern_qname(ns, s) };
+        (abc.ints, abc.uints, abc.doubles) = (vec![i32::MIN], vec![u32::MAX], vec![12.0]);
+        let set = Op::SetProperty { index: Index::new(name) };
+        let mut code = blocks::code(&[Op::PushByte { value: 0x9C }, set.clone(), Op::PushShort { value: -700 }, set.clone(), Op::PushInt { value: Index::new(1) }, set.clone(),
+            Op::PushUint { value: Index::new(1) }, set.clone(), Op::PushDouble { value: Index::new(1) }, set.clone()]);
+        for op in blocks::every_op() { code.extend(blocks::code(&[op, Op::PushString { value: Index::new(said) }, Op::InitProperty { index: Index::new(name) }])); }
+        let mut got = Vec::new();
+        for_each_set(&abc, &code, |n, c| got.push((n.to_string(), match c { Const::Int(v) => v.to_string(), Const::Str(s) => s.clone() })));
+        let want: Vec<(String, String)> = ["-100", "-700", "-2147483648", "4294967295", "12"].into_iter().chain(blocks::every_op().iter().map(|_| "kitSaid")).map(|v| ("v".to_string(), v.to_string())).collect();
+        assert_eq!(got, want);
     }
 }

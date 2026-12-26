@@ -237,7 +237,7 @@ pub fn split_animations(
                 // played from it a frame late with it). the global 30->60fps doubling later makes
                 // the final jump_squat 2 x that engine frames.
                 let js = jump_startup.min(fwd_end).saturating_sub(1).max(jump_startup.min(fwd_end).min(1));
-                eprintln!("anim: jump_squat = {} source frames (SSF2 jumpStartup={}) -> {} engine frames (2x)",
+                log::info!("anim: jump_squat = {} source frames (SSF2 jumpStartup={}) -> {} engine frames (2x)",
                     js, jump_startup, js * 2);
                 if js > 0 { push_split(&mut out, "jump_squat", anim_name, 0, js, &labels, false, None); }
                 // Remaining airborne frames, divided into thirds (rounded).
@@ -723,7 +723,7 @@ pub fn split_animations(
                 if to_add.iter().any(|a| a.fm_name == base) { break; }
                 let mut b = s.clone();
                 b.fm_name = base.to_string();
-                eprintln!("anim base-fill: synthesized missing base '{}' for variant '{}'", base, s.fm_name);
+                log::info!("anim base-fill: synthesized missing base '{}' for variant '{}'", base, s.fm_name);
                 to_add.push(b);
                 break; // one base per variant name
             }

@@ -1,5 +1,5 @@
 //! Rasterizes SWF vector shapes (`DefineShape` with no bitmap fill, and
-//! interpolated `DefineMorphShape` frames) to RGBA bitmaps, so SSF2 VFX that
+//! the states of a `DefineMorphShape`, see `morph`) to RGBA bitmaps, so SSF2 VFX that
 //! are drawn as vector art — dust swirls, sparks, trails, morphing waves —
 //! can be exported as PNGs and actually render in Fraymakers (which only
 //! displays bitmaps).
@@ -11,7 +11,7 @@
 //! real tiny-skia shaders using the SWF gradient matrix. Strokes use the line
 //! width + a solid color (averaged stops for gradient strokes).
 
-use swf::{Color, FillStyle, Gradient, GradientSpread, LineStyle, Matrix, Rectangle, ShapeRecord, Twips};
+use swf::{FillStyle, Gradient, GradientSpread, LineStyle, Matrix, Rectangle, ShapeRecord, Twips};
 use tiny_skia::{
     FillRule, GradientStop, LinearGradient, Paint, PathBuilder, Pixmap, Point, RadialGradient,
     Shader, SpreadMode, Stroke, Transform,
@@ -184,7 +184,8 @@ pub fn rasterize_shape_scaled(
             }
             if !any { continue; }
             if let Some(path) = pb.finish() {
-                pixmap.fill_path(&path, &paint, FillRule::Winding, ident, None);
+                // (where a shape lies over itself is a hole)
+                pixmap.fill_path(&path, &paint, FillRule::EvenOdd, ident, None);
                 drew_anything = true;
             }
         }
@@ -396,100 +397,4 @@ fn resolve_fill_color(fill: &FillStyle) -> Option<(u8, u8, u8, u8)> {
         }
         FillStyle::Bitmap { .. } => None,
     }
-}
-
-// ── Morph shapes ────────────────────────────────────────────────────────────────
-
-/// Interpolate a `DefineMorphShape` at `ratio` ∈ [0,1] and rasterize it.
-/// Walks the start/end record lists in lockstep, lerping edge deltas and
-/// fill/line colors. Falls back to None if the two record lists don't align.
-pub fn rasterize_morph(m: &swf::DefineMorphShape, ratio: f64) -> Option<Raster> {
-    let t = ratio.clamp(0.0, 1.0);
-
-    // Interpolate bounds.
-    let lerp_tw = |a: Twips, b: Twips| Twips::new((a.get() as f64 + (b.get() as f64 - a.get() as f64) * t) as i32);
-    let bounds = Rectangle {
-        x_min: lerp_tw(m.start.shape_bounds.x_min, m.end.shape_bounds.x_min),
-        x_max: lerp_tw(m.start.shape_bounds.x_max, m.end.shape_bounds.x_max),
-        y_min: lerp_tw(m.start.shape_bounds.y_min, m.end.shape_bounds.y_min),
-        y_max: lerp_tw(m.start.shape_bounds.y_max, m.end.shape_bounds.y_max),
-    };
-
-    // Interpolate fill/line colors (geometry of styles is shared; only colors
-    // and gradient stops morph — we approximate with the start table's
-    // structure and interpolated solid colors).
-    let fills = interp_fills(&m.start.fill_styles, &m.end.fill_styles, t);
-    let lines = interp_lines(&m.start.line_styles, &m.end.line_styles, t);
-
-    // Interpolate records: start records carry move/style + start deltas; end
-    // records carry the matching end deltas (same count + kinds in a valid
-    // morph). Build a merged record list using start's styles and lerped deltas.
-    let records = interp_records(&m.start.shape, &m.end.shape, t)?;
-
-    rasterize_shape(&bounds, &fills, &lines, &records)
-}
-
-fn lerp_color(a: &Color, b: &Color, t: f64) -> Color {
-    let l = |x: u8, y: u8| (x as f64 + (y as f64 - x as f64) * t).round() as u8;
-    Color { r: l(a.r, b.r), g: l(a.g, b.g), b: l(a.b, b.b), a: l(a.a, b.a) }
-}
-
-fn interp_fills(a: &[FillStyle], b: &[FillStyle], t: f64) -> Vec<FillStyle> {
-    a.iter().enumerate().map(|(i, fa)| {
-        match (fa, b.get(i)) {
-            (FillStyle::Color(ca), Some(FillStyle::Color(cb))) => FillStyle::Color(lerp_color(ca, cb, t)),
-            _ => fa.clone(),
-        }
-    }).collect()
-}
-
-fn interp_lines(a: &[LineStyle], b: &[LineStyle], t: f64) -> Vec<LineStyle> {
-    a.iter().enumerate().map(|(i, la)| {
-        let width = match b.get(i) {
-            Some(lb) => Twips::new((la.width().get() as f64 + (lb.width().get() as f64 - la.width().get() as f64) * t) as i32),
-            None => la.width(),
-        };
-        let fill = match (la.fill_style(), b.get(i).map(|l| l.fill_style())) {
-            (FillStyle::Color(ca), Some(FillStyle::Color(cb))) => FillStyle::Color(lerp_color(ca, cb, t)),
-            _ => la.fill_style().clone(),
-        };
-        la.clone().with_width(width).with_fill_style(fill)
-    }).collect()
-}
-
-/// Lerp start/end edge deltas in lockstep. Style-change records (move_to, fill
-/// indices) come from `start`; edge magnitudes interpolate. Returns None if the
-/// record lists diverge in structure.
-fn interp_records(start: &[ShapeRecord], end: &[ShapeRecord], t: f64) -> Option<Vec<ShapeRecord>> {
-    use swf::{Point, PointDelta};
-    if start.len() != end.len() {
-        // Structures differ — fall back to start geometry (still renders).
-        return Some(start.to_vec());
-    }
-    let lerp_tw = |a: Twips, b: Twips| Twips::new((a.get() as f64 + (b.get() as f64 - a.get() as f64) * t) as i32);
-    let mut out = Vec::with_capacity(start.len());
-    for (s, e) in start.iter().zip(end.iter()) {
-        match (s, e) {
-            (ShapeRecord::StyleChange(sc), ShapeRecord::StyleChange(ec)) => {
-                let mut nc = sc.clone();
-                if let (Some(sm), Some(em)) = (sc.move_to, ec.move_to) {
-                    nc.move_to = Some(Point::new(lerp_tw(sm.x, em.x), lerp_tw(sm.y, em.y)));
-                }
-                out.push(ShapeRecord::StyleChange(nc));
-            }
-            (ShapeRecord::StraightEdge { delta: sd }, ShapeRecord::StraightEdge { delta: ed }) => {
-                out.push(ShapeRecord::StraightEdge { delta: PointDelta::new(lerp_tw(sd.dx, ed.dx), lerp_tw(sd.dy, ed.dy)) });
-            }
-            (ShapeRecord::CurvedEdge { control_delta: sc, anchor_delta: sa },
-             ShapeRecord::CurvedEdge { control_delta: ec, anchor_delta: ea }) => {
-                out.push(ShapeRecord::CurvedEdge {
-                    control_delta: PointDelta::new(lerp_tw(sc.dx, ec.dx), lerp_tw(sc.dy, ec.dy)),
-                    anchor_delta: PointDelta::new(lerp_tw(sa.dx, ea.dx), lerp_tw(sa.dy, ea.dy)),
-                });
-            }
-            // Kinds diverge (e.g. straight↔curved): use the start record.
-            _ => out.push(s.clone()),
-        }
-    }
-    Some(out)
 }

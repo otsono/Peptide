@@ -143,6 +143,7 @@ peptide/  (repo root, Cargo workspace; the `peptide` binary is the product)
 │   │   ├── sprite_parser.rs   Per-frame collision-box geometry from SWF timelines
 │   │   ├── image_extractor.rs PNG extraction, placement, skew baking, projectile/effect/head
 │   │   ├── vector_raster.rs   Rasterizes vector-shape sprites (shape-only heads/effects)
+│   │   ├── morph.rs           Morphing shapes: `read` parses a package with a still shape for each state its clips show
 │   │   ├── sound_extractor.rs Audio extraction (Nellymoser / MP3 / ADPCM → WAV, music → Ogg)
 │   │   ├── palette_gen.rs      Costume palette generation
 │   │   ├── api_mappings.rs     Decompiled-Haxe rewriter pipeline (JSONC-driven, ~2530 LOC)
@@ -160,12 +161,15 @@ peptide/  (repo root, Cargo workspace; the `peptide` binary is the product)
 │   ├── mappings/              ← editable runtime config (JSONC), baked in via include_str!
 │   │   ├── commands.jsonc      universal SSF2 → FM API command conversions
 │   │   └── character/          animations.jsonc / stats.jsonc / hitbox_stats.jsonc
-│   └── tests/                 integration + golden tests
+│   └── tests/suite/           integration tests, one program (as every crate's are)
+│
+├── crates/test-content/       made-up SSF2 packages for the tests, written by as3c and `package_build`
 │
 ├── crates/as3-parser/         the ActionScript 3 parser (hydroper/as3parser, vendored so it builds on stable rust)
 ├── crates/as3c/               peptide's AS3 compiler: source to an ABC block a package can carry, or into one it
-│                              already has (`src/transplant.rs`). `src/air.rs` runs classes in the installed game's
-│                              AIR runtime, for tests that check what compiled code does
+│                              already has (`src/transplant.rs`). its tests run what they compile on the test machine in
+│                              `test_content::avm`; `cargo run --release -p as3c --example air` runs the same cases on a Mac's
+│                              installed player, and `--example real` (`just real`) the checks on SSF2's own files
 │
 ├── plugins/                   features a project takes into its library, each in two halves kept line for line:
 │   └── trail/                 `fraymakers/` (hscript, taken as is) and `ssf2/` (AS3, compiled into the package
@@ -191,7 +195,7 @@ peptide/  (repo root, Cargo workspace; the `peptide` binary is the product)
 └── build/                     Cargo build output (git-ignored; target-dir → build/release/peptide)
 ```
 
-**where the test inputs live.** the `.ssf` files are SSF2 game content
+**where SSF2's packages live.** the `.ssf` files are SSF2 game content
 (© McLeodGaming), so they're never committed (`.gitignore` excludes `*.ssf`) -- you
 bring your own. by default they're expected in a **sibling directory** of the repo:
 
@@ -203,14 +207,12 @@ bring your own. by default they're expected in a **sibling directory** of the re
 
 so from the repo root the corpus is `../ssf2-ssfs` -- the relative path the CLI
 examples and `tools/rebuild-sandbag.sh` use. keeping the corpus somewhere else? point
-`$SSF2_SSFS_DIR` at it (the tests honor it; the `src/bin/` diagnostics take the corpus
+`$SSF2_SSFS_DIR` at it (the `just` recipes honor it; the `src/bin/` diagnostics take the corpus
 path as their first CLI arg).
 
 `ssf2-ssfs/` holds the SSF2 roster (`mario.ssf`, `fox.ssf`, `link.ssf`, …) plus
-**`misc.ssf`** (costume palette data). **you don't need any of it just to build or
-test:** a fresh checkout's `cargo build` and `cargo test` stay green, because every test
-and dev bin that needs the corpus checks for it and skips cleanly when it's absent. you
-only need the files to actually run conversions or exercise the corpus-dependent tests.
+**`misc.ssf`** (costume palette data). you only need the files to convert or sweep real
+content: every test reads packages made up by `crates/test-content` (TESTING "the tests").
 
 ---
 
@@ -575,8 +577,7 @@ the home screen's corner. playing the project:
   import wrote (the fighter's `Script.as`, the projectiles', `library/scripts/Source`) count too: the
   import keeps each as it wrote it (`source/classes`), and an edited one is cut to the members
   that read differently (`as3c::changed_members`), so an untouched class leaves the package as it
-  came. `crates/as3c/tests/transplant_packages.rs` puts a change into every fighter and stage package of the
-  installed game and runs it there. this runs before the plugins, so they start from the code as edited.
+  came. `transplant*.rs` in `crates/as3c/tests/suite/` hold this to made-up packages. this runs before the plugins, so they start from the code as edited.
 - **SSF2 frame rate** -- a project native to SSF2 is one editor frame to each package frame: the
   conversion's keyframes (two to a source frame) are halved on import (`native_frames::at_package_rate`,
   a keyframe that would come to nothing taking a frame from the one before) and the tag says
@@ -741,9 +742,8 @@ the home screen's corner. playing the project:
   it is until a script is kept under its key (`abc_inject::hook_key`). `ssf2 decompile --source`
   writes the source's own calls as ActionScript, not the Fraymakers names the converter writes;
   with no method named it prints each matching class whole, as the import writes it.
-  `crates/as3c/tests/written_source.rs` holds every class the game ships to parsing, and
-  `transplant_packages.rs` compiles each fighter's and stage's main class back from its written
-  source and runs it beside the shipped one: the same outcome, the same public fields.
+  `crates/as3c/tests/suite/written_source.rs` holds the written source to being ActionScript that
+  compiles again.
 - **Convert SSF2 → FM** -- run a conversion to Fraymakers code in-process (a worker thread
   calling `run_conversion`), with a progress bar and a result panel. opening an SSF2 file
   (File > Open, or the file handed to the app) skips this screen: the file becomes a project kept
@@ -1616,7 +1616,7 @@ its decompiler knows AS3 and nothing about either engine:
 | `structure.rs` | blocks to `if`/loops/`switch`/`try`: loops from back edges to dominating blocks, rejoins from post-dominators (or the first block every continuing way reaches), `a && b` tests merged back into one condition |
 | `tidy.rs` | folds join slots and temps back into `c ? a : b`, `a && b`, `a \|\| b`, gives loops their `while`/`do` form and switches their source values; each rewrite keeps evaluation order |
 
-`tests/source_model.rs` holds the bar: every class of every corpus package reads with nothing
+`tests/suite/source_model.rs` holds the bar: every class of a package reads with nothing
 unreadable and no join slot left.
 
 #### `compile/` (the native writer) and `runtime/`
@@ -1662,10 +1662,10 @@ objects, and whether any turns a fighter metal. from that and the declarations:
 
 the SDK classes every package bundles are answered by these tables and never emitted.
 
-checks: `tests/native_parses.rs` parses `runtime/native/*.hx` with the haxe toolchain when it's
-installed, `tests/native_fighters.rs` checks sample fighters leave no statement out,
-`tests/engine_calls.rs` checks every call they make is in `mappings/fm_api.jsonc` or the runtime tables,
-`tests/native_projectiles.rs` holds link's arrow to a short script with no gaps, and `verify.py`'s S1/C1 parse every script a conversion wrote.
+checks, in `tests/suite/`: `native_parses.rs` parses every `runtime/native/*.hx` and runs the rules in
+it, `native_fighters.rs` and `native_projectiles.rs` hold converted fighters and projectiles to plain
+scripts with no statement left out, `engine_calls.rs` holds every call they make to
+`mappings/fm_api.jsonc` or the runtime tables. `verify.py`'s S1/C1 parse every script a conversion wrote.
 
 #### `emit/` (each object's script)
 `haxe_gen::generate` writes a fighter's art, entities (every frame, no code in them), stats and
@@ -1678,6 +1678,9 @@ leaves out: `gaps` (the fighter's own), `projectile_gaps` (by entity), `items_wi
 `projectiles` and `box_writes`. a stage's is `gaps`, `objects` (each `{gaps}`), `projectiles`
 (each `{gaps, unplaced}`) and `unplaced`. `tools/tests/gap_scan.py` tallies the gaps across the
 installed game, so the next row to write is the one most content needs.
+
+a stage's last step (`emit/flat.rs`) keeps a big picture of one colour as 8 pixels square, scaled where it is
+shown: a light fading over the whole stage is a picture for each of its states, megabytes apiece once loaded.
 
 a projectile (`emit/native_projectile.rs`): its classes' fields are the engine's state
 containers, its methods and frame scripts the script's functions (the entity's keyframes call
@@ -1859,7 +1862,7 @@ aligned; `apply_fallbacks` clones box data from a related anim (`stunned ← hur
 
 #### `image_extractor.rs` (~1970 LOC)
 extracts the **visual sprites** and their **per-frame placement**. `extract_images` decodes
-every `DefineBitsLossless` / `DefineBitsJpeg3` to PNG and builds `shape_to_bitmap` (skipping the
+every `DefineBitsLossless` / `DefineBitsJpeg3` / `DefineBitsJpeg2` / `DefineBits` to PNG and builds `shape_to_bitmap` (skipping the
 SWF null bitmap id `65535`) + `shape_pivot`. `build_anim_frame_images` walks each timeline
 recording every placed image's world-space affine matrix (`FrameImageEntry`), every clip it
 places flattened at any depth; a projectile's clips are read off `swf_timeline::frames`. `ImageLocalMatrix` does the SWF matrix decomposition (scale,
@@ -1869,6 +1872,11 @@ rewrites them as plain translations. `discover_projectiles_and_head_from_swf` fi
 (`attack_idle` FrameLabel), the effects the package's code asks for by name
 (`SourceModel::names_written`), and the menu head (the clip the stats name as `thumbnail`); see
 AGENT_CONTEXT "per-projectile and per-effect entities".
+
+#### `morph.rs`
+a morphing shape is its start, its end and how far along a clip shows it on each frame. everything that
+draws reads a package with `morph::read`, which puts a still shape of its own in place of each of those
+states, so nothing else follows a morph. (saving goes through the raw package, which keeps its morphs.)
 
 #### `sound_extractor.rs`
 `extract_all_sounds(...)`: pulls `DefineSound` out of the SWF and writes `library/audio/*.wav`

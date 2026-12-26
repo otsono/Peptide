@@ -390,13 +390,17 @@ pub(super) mod tests {
     }
 
     /// a file of 2 by 1 canvases
-    pub fn file(flags: u32, frames: &[(u16, Vec<Vec<u8>>)]) -> Vec<u8> {
+    pub fn file(flags: u32, frames: &[(u16, Vec<Vec<u8>>)]) -> Vec<u8> { canvas([2, 1, 32], 0, flags, frames) }
+
+    /// a file of canvases so wide and high, its pixels of so many bits, `clear` the number of the clear color
+    fn canvas(size: [u16; 3], clear: u8, flags: u32, frames: &[(u16, Vec<Vec<u8>>)]) -> Vec<u8> {
         let body: Vec<u8> = frames.iter().flat_map(|(ms, chunks)| {
             let data = chunks.concat();
             [((data.len() + 16) as u32).to_le_bytes().to_vec(), words(&[0xF1FA, chunks.len() as u16, *ms, 0, 0, 0]), data].concat()
         }).collect();
-        let mut head = [((body.len() + 128) as u32).to_le_bytes().to_vec(), words(&[0xA5E0, frames.len() as u16, 2, 1, 32]), flags.to_le_bytes().to_vec(), words(&[70])].concat();
+        let mut head = [((body.len() + 128) as u32).to_le_bytes().to_vec(), words(&[0xA5E0, frames.len() as u16, size[0], size[1], size[2]]), flags.to_le_bytes().to_vec(), words(&[70])].concat();
         head.resize(128, 0);
+        head[28] = clear;
         [head, body].concat()
     }
 
@@ -440,32 +444,132 @@ pub(super) mod tests {
         assert!(all(&whole).is_ok());
     }
 
-    /// `ASEPRITE_SAMPLES=<asefile's tests/data>`: its files against the pictures Aseprite exported from them
+    /// a layer over the others: what its blend mode is, and its opacity
+    fn blended(mode: u16, opacity: u8) -> Vec<u8> { chunk(0x2004, [words(&[1, 0, 0, 0, 0, mode]), vec![opacity, 0, 0, 0, 0, 0]].concat()) }
+
+    /// a cel of `size` pixels, as they are (0) or packed (2)
+    fn art(layer: u16, at: [i16; 2], opacity: u8, kind: u16, size: [u16; 2], pixels: &[u8]) -> Vec<u8> {
+        let held = if kind == 2 { packed(pixels) } else { pixels.to_vec() };
+        chunk(0x2005, [words(&[layer, at[0] as u16, at[1] as u16]), vec![opacity], words(&[kind, 0]), vec![0; 5], words(&size), held].concat())
+    }
+
+    fn packed(bytes: &[u8]) -> Vec<u8> {
+        let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
+        std::io::Write::write_all(&mut z, bytes).unwrap();
+        z.finish().unwrap()
+    }
+
+    /// each blend mode over a solid backdrop, over it at about half, and over one that is itself half
+    /// there: what the W3C's compositing formulas give (worked out apart, in real numbers), the last
+    /// going from the plain color to the mixed one twice by how much backdrop there is, as Aseprite
+    /// does. to within the two steps rounding every product to a byte can add up to
     #[test]
-    fn files_draw_as_aseprite_exports_them() {
-        let Some(dir) = std::env::var_os("ASEPRITE_SAMPLES").map(std::path::PathBuf::from) else { return };
+    fn every_blend_mode_mixes_as_its_formula_says() {
+        // (and over a dark color, by a light one: soft light has a formula of its own for a channel up to a quarter)
+        let (back, over, dark, light) = ([200, 100, 80], [60, 150, 220], [13, 128, 51], [240, 250, 230]);
+        type Color = [u8; 4];
+        let want: [(&str, Color, Color, Color, Color); 19] = [
+            ("normal", [60, 150, 220, 255], [130, 125, 150, 255], [60, 150, 220, 255], [240, 250, 230, 255]),
+            ("multiply", [47, 59, 69, 255], [123, 79, 74, 255], [50, 81, 106, 255], [12, 125, 46, 255]),
+            ("screen", [213, 191, 231, 255], [206, 146, 156, 255], [175, 181, 228, 255], [241, 253, 235, 255]),
+            ("overlay", [171, 118, 138, 255], [185, 109, 109, 255], [143, 126, 158, 255], [24, 250, 92, 255]),
+            ("darken", [60, 100, 80, 255], [130, 100, 80, 255], [60, 112, 115, 255], [13, 128, 51, 255]),
+            ("lighten", [200, 150, 220, 255], [200, 125, 150, 255], [165, 150, 220, 255], [240, 250, 230, 255]),
+            ("dodge", [255, 243, 255, 255], [228, 172, 168, 255], [207, 220, 246, 255], [221, 255, 255, 255]),
+            ("burn", [21, 0, 52, 255], [110, 50, 66, 255], [31, 37, 94, 255], [0, 125, 29, 255]),
+            ("hard light", [94, 127, 207, 255], [147, 114, 144, 255], [86, 133, 210, 255], [227, 250, 215, 255]),
+            ("soft light", [177, 111, 126, 255], [189, 105, 103, 255], [148, 120, 149, 255], [41, 179, 102, 255]),
+            ("difference", [140, 50, 140, 255], [170, 75, 110, 255], [120, 75, 160, 255], [227, 122, 179, 255]),
+            ("exclusion", [166, 132, 162, 255], [183, 116, 121, 255], [140, 137, 176, 255], [229, 127, 189, 255]),
+            ("hue", [75, 142, 195, 255], [137, 121, 138, 255], [71, 144, 201, 255], [57, 115, 0, 255]),
+            ("saturation", [224, 91, 64, 255], [212, 95, 72, 255], [183, 105, 103, 255], [73, 93, 79, 255]),
+            ("color", [57, 147, 217, 255], [128, 124, 149, 255], [58, 148, 218, 255], [80, 90, 70, 255]),
+            ("luminosity", [203, 103, 83, 255], [201, 101, 81, 255], [167, 115, 117, 255], [228, 255, 237, 255]),
+            ("add", [255, 250, 255, 255], [228, 175, 168, 255], [207, 225, 246, 255], [253, 255, 255, 255]),
+            ("subtract", [140, 0, 0, 255], [170, 50, 40, 255], [120, 37, 55, 255], [0, 0, 0, 255]),
+            ("divide", [255, 170, 93, 255], [228, 135, 86, 255], [207, 165, 124, 255], [14, 131, 57, 255]),
+        ];
         let mut wrong = Vec::new();
-        let mut seen = 0;
-        let mut names: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "aseprite")).collect();
-        names.sort();
-        for path in names {
-            let stem = path.file_stem().unwrap().to_string_lossy().to_string();
-            // (the first two's pictures are of a tileset and of a frame with a border added; the others hold colors Aseprite
-            // before 1.3.13 got wrong)
-            if ["tileset", "util_extrude", "blend_hue", "blend_saturation", "blend_saturation_bug"].contains(&stem.as_str()) { continue; }
-            let got = match all(&std::fs::read(&path).unwrap()) { Ok(g) => g, Err(e) => { wrong.push(format!("{stem}: {e}")); continue } };
-            for (i, (img, _)) in got.iter().enumerate() {
-                let numbered = dir.join(format!("{stem}_{:02}.png", i + 1));
-                let png = if numbered.exists() { numbered } else if i == 0 { dir.join(format!("{stem}.png")) } else { continue };
-                let Ok(want) = image::open(&png) else { continue };
-                seen += 1;
-                let want = want.to_rgba8();
-                if want.dimensions() != img.dimensions() { wrong.push(format!("{stem} {i}: {:?} for {:?}", img.dimensions(), want.dimensions())); continue; }
-                let off = img.pixels().zip(want.pixels()).filter(|(a, b)| a != b && (a[3] > 0 || b[3] > 0)).count();
-                if off > 0 { wrong.push(format!("{stem} {i}: {off} pixels of {}", img.pixels().len())); }
+        for (mode, (name, solid, half, over_half, on_dark)) in (0u16..).zip(want) {
+            for (back, over, opacity, under, want) in [(back, over, 255, 255, solid), (back, over, 128, 255, half), (back, over, 255, 128, over_half), (dark, light, 255, 255, on_dark)] {
+                let px = |c: [u8; 3], a: u8| [c[0], c[1], c[2], a];
+                let got = all(&file(1, &[(50, vec![layer(1, 0, 0, 255), blended(mode, opacity), cel(0, 0, 0, px(back, under)), cel(1, 0, 0, px(over, 255))])])).unwrap().remove(0).0.get_pixel(0, 0).0;
+                if got.iter().zip(want).any(|(a, b)| a.abs_diff(b) > 2) { wrong.push(format!("{name} of {over:?} at {opacity} over {back:?} {under}: {got:?} for {want:?}")); }
             }
         }
-        assert!(wrong.is_empty(), "{seen} compared\n{}", wrong.join("\n"));
-        eprintln!("{seen} compared");
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    const PAINT: [[u8; 4]; 4] = [[10, 20, 30, 255], [200, 40, 40, 255], [40, 200, 40, 255], [40, 40, 200, 255]];
+
+    /// a palette as the newer kind of chunk has it, its first color with a name
+    fn palette(colors: &[[u8; 4]]) -> Vec<u8> {
+        let mut data = [colors.len() as u32, 0, colors.len() as u32 - 1].iter().flat_map(|n| n.to_le_bytes()).collect::<Vec<u8>>();
+        data.extend([0; 8]);
+        for (i, c) in colors.iter().enumerate() {
+            data.extend(words(&[(i == 0) as u16]));
+            data.extend(c);
+            if i == 0 { data.extend(words(&[3])); data.extend(b"sky"); }
+        }
+        chunk(0x2019, data)
+    }
+
+    /// colors by number: the clear one shows only on the background, a cel goes over the canvas's edge,
+    /// is packed or not or another frame's, and each frame draws in the palette it has
+    #[test]
+    fn a_file_of_numbered_colors_draws_in_its_palette() {
+        let first = vec![palette(&PAINT), layer(9, 0, 0, 255), layer(1, 0, 0, 255),
+            art(0, [0, 0], 255, 0, [3, 2], &[1, 1, 1, 1, 0, 0]), art(1, [-1, 0], 255, 2, [3, 3], &[3, 2, 1, 3, 0, 9, 3, 3, 3])];
+        let mut redder = PAINT;
+        redder[2] = [250, 250, 0, 255];
+        let link = chunk(0x2005, [words(&[1, 1, 1]), vec![255], words(&[1, 0]), vec![0; 5], words(&[0])].concat());
+        let got = all(&canvas([3, 2, 8], 1, 0, &[(50, first), (50, vec![palette(&redder), link])])).unwrap();
+        let rows = |f: usize| got[f].0.rows().map(|r| r.map(|p| p.0).collect::<Vec<_>>()).collect::<Vec<_>>();
+        let [sky, red, green, blue] = PAINT;
+        // (a number past the palette is no color)
+        assert_eq!(rows(0), [vec![green, red, red], vec![sky; 3]]);
+        let none = [0; 4];
+        assert_eq!(rows(1), [vec![none; 3], vec![none, blue, redder[2]]]);
+    }
+
+    /// a cel's own opacity and its layer's both fade it, and gray pixels are a gray and how much of it
+    #[test]
+    fn gray_pixels_and_faded_cels() {
+        let got = all(&canvas([2, 1, 16], 0, 1, &[(50, vec![layer(1, 0, 0, 128), art(0, [0, 0], 128, 2, [2, 1], &[90, 255, 30, 0])])])).unwrap();
+        assert_eq!((got[0].0.get_pixel(0, 0).0, got[0].0.get_pixel(1, 0).0[3]), ([90, 90, 90, 64], 0));
+        // (a file that says its layers' opacity is not in use has only the cel's)
+        let got = all(&canvas([2, 1, 16], 0, 0, &[(50, vec![layer(1, 0, 0, 128), art(0, [0, 0], 128, 2, [2, 1], &[90, 255, 30, 0])])])).unwrap();
+        assert_eq!(got[0].0.get_pixel(0, 0).0, [90, 90, 90, 128]);
+    }
+
+    /// the older palettes: colors skipped to, of eight bits or of six, and left alone beside a newer one
+    #[test]
+    fn the_older_palettes_are_read_where_there_is_no_newer_one() {
+        let old = |kind: u16| chunk(kind, [words(&[2]), vec![1, 1, 63, 32, 16], vec![0, 1, 1, 2, 3]].concat());
+        let draw = |chunks: Vec<Vec<u8>>| {
+            let got = all(&canvas([2, 1, 8], 0, 0, &[(50, [chunks, vec![layer(1, 0, 0, 255), art(0, [0, 0], 255, 0, [2, 1], &[1, 2])]].concat())])).unwrap();
+            [got[0].0.get_pixel(0, 0).0, got[0].0.get_pixel(1, 0).0]
+        };
+        assert_eq!(draw(vec![old(0x0004)]), [[63, 32, 16, 255], [1, 2, 3, 255]]);
+        assert_eq!(draw(vec![old(0x0011)]), [[255, 130, 65, 255], [4, 8, 12, 255]]);
+        assert_eq!(draw(vec![palette(&PAINT), old(0x0004)]), [PAINT[1], PAINT[2]]);
+    }
+
+    /// a layer of tiles: each one as it is, turned over either way, on its side, and the empty one
+    #[test]
+    fn a_layer_of_tiles_draws_each_as_it_is_turned() {
+        let [a, b, c, d] = PAINT;
+        let tiles = [[[0u8; 4]; 4], [a, b, c, d], [d, d, a, a]].concat().concat();
+        let held = packed(&tiles);
+        let u32s = |v: &[u32]| v.iter().flat_map(|n| n.to_le_bytes()).collect::<Vec<u8>>();
+        let set = chunk(0x2023, [u32s(&[7, 2 | 4, 3]), words(&[2, 2]), vec![0; 16], words(&[1]), b"t".to_vec(), u32s(&[held.len() as u32]), held].concat());
+        let of = chunk(0x2004, [words(&[1, 2, 0, 0, 0, 0]), vec![255, 0, 0, 0, 0, 0], u32s(&[7])].concat());
+        let (x, y, side) = (0x2000_0000u32, 0x4000_0000u32, 0x8000_0000u32);
+        let cells = u32s(&[1, 1 | x, 1 | y, 1 | side, 1 | side | x, 0, 2, 9]);
+        let map = chunk(0x2005, [words(&[0, 0, 0]), vec![255], words(&[3, 0]), vec![0; 5], words(&[4, 2, 32]), u32s(&[0x1FFF_FFFF, x, y, side]), vec![0; 10], packed(&cells)].concat());
+        let got = all(&canvas([8, 4, 32], 0, 1, &[(50, vec![set, of, map])])).unwrap().remove(0).0;
+        let rows: Vec<String> = got.rows().map(|r| r.map(|p| PAINT.iter().position(|c| *c == p.0).map_or('.', |i| b"ABCD"[i] as char)).collect()).collect();
+        // (on its side and turned over: a quarter turn to the right)
+        assert_eq!(rows, ["ABBACDAC", "CDDCABBD", "CA..DD..", "DB..AA.."]);
     }
 }

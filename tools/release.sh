@@ -12,6 +12,7 @@
 # Requirements:
 #   - macOS host (for the .app bundle + ditto)
 #   - cargo-xwin or the x86_64-pc-windows-gnu target (for the .exe; see make-win.sh)
+#   - your SSF2 packages and the SSF2 app (the checks on real files, TESTING.md)
 #   - gh CLI authenticated (unless --no-publish)
 set -euo pipefail
 
@@ -53,6 +54,12 @@ fi
 echo "==> Taking the built-in injections from the injections repository…"
 "$HERE/sync-built-in.sh" --remote
 cargo test --quiet --bin peptide built_in_injections
+
+# ---- The checks on the game's own files, and on its player (TESTING.md) --------
+# they need your SSF2 packages and the installed game, and a failure stops the release here.
+echo "==> Checking against the game's own files and player…"
+cargo run --release -p as3c --example real
+cargo run --release -p as3c --example air
 
 # ---- 1. Bump version in every crate's Cargo.toml + refresh the lock ------------
 echo "==> Bumping version to $CARGO_VERSION…"

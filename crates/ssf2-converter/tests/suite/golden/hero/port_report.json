@@ -1,0 +1,14 @@
+{
+  "box_writes": {},
+  "gaps": [],
+  "items_without_own_code": {},
+  "projectile_gaps": {
+    "hero_shot": []
+  },
+  "projectiles": [
+    "hero_shot"
+  ],
+  "unplaced": [
+    "walk_out (from skid): no source label"
+  ]
+}

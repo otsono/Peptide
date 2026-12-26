@@ -430,7 +430,7 @@ pub fn extract_images(
 ) -> Result<ImageExtractionResult> {
     let swf_buf = swf::decompress_swf(swf_data)
         .context("Failed to decompress SWF")?;
-    let swf = swf::parse_swf(&swf_buf)
+    let swf = crate::morph::read(&swf_buf)
         .context("Failed to parse SWF tags")?;
     let xform_map = crate::sprite_parser::extract_xframe_transforms_from_swf(
         &swf, char_name, ssf2_to_fm,
@@ -582,6 +582,7 @@ pub fn extract_images_from_swf_only(
     fs::create_dir_all(&sprites_dir)?;
 
     let mut images: BTreeMap<u16, ExtractedImage> = BTreeMap::new();
+    let tables = jpeg_tables(swf);
 
     for tag in &swf.tags {
         match tag {
@@ -618,14 +619,14 @@ pub fn extract_images_from_swf_only(
                     }
                 }
             }
-            swf::Tag::DefineBitsJpeg3(jpeg) => {
-                let id = jpeg.id;
+            t @ (swf::Tag::DefineBitsJpeg3(_) | swf::Tag::DefineBitsJpeg2 { .. } | swf::Tag::DefineBits { .. }) => {
+                let Some(id) = jpeg_id(t) else { continue };
                 if !wanted(id) { continue; }
                 let linked_as = find_symbol_for_bitmap(id, &symbols, &shape_to_bitmap).or_else(|| symbols.get(&id).cloned());
                 let linked = linked_as.is_some();
                 let sym = linked_as.unwrap_or_else(|| format!("jpeg_{}", id));
 
-                match decode_jpeg3(jpeg) {
+                match decode_jpeg_tag(t, tables) {
                     Ok((w, h, rgba_data)) => {
                         let filename = format!("{}.png", sanitize_name(&sym));
                         let png_path = sprites_dir.join(&filename);
@@ -643,7 +644,7 @@ pub fn extract_images_from_swf_only(
                         });
                     }
                     Err(e) => {
-                        log::debug!("Failed to decode JPEG3 bitmap {}: {}", id, e);
+                        log::debug!("Failed to decode JPEG bitmap {}: {}", id, e);
                     }
                 }
             }
@@ -658,35 +659,7 @@ pub fn extract_images_from_swf_only(
     //     the shape's own character id in `images` + `shape_to_bitmap`, with
     //     `shape_pivot` set so the existing placement math positions them.
     //
-    //     Morph shapes: SSF2 places each morph at a *fixed* ratio (verified
-    //     across chars — morphs are not ratio-tweened per frame; their
-    //     animation comes from placing different morph shapes on different
-    //     frames). So we rasterize each morph once at the ratio it is actually
-    //     placed with (default 0 = start shape), which is exact for this data.
-    let mut morph_ratio: BTreeMap<u16, u16> = BTreeMap::new();
-    {
-        let morph_ids: BTreeSet<u16> = swf.tags.iter().filter_map(|t| match t {
-            swf::Tag::DefineMorphShape(m) => Some(m.id), _ => None,
-        }).collect();
-        if !morph_ids.is_empty() {
-            for tag in &swf.tags {
-                if let swf::Tag::DefineSprite(s) = tag {
-                    for st in &s.tags {
-                        if let swf::Tag::PlaceObject(po) = st {
-                            if let swf::PlaceObjectAction::Place(cid) | swf::PlaceObjectAction::Replace(cid) = &po.action {
-                                if morph_ids.contains(cid) {
-                                    // First non-zero ratio wins; else 0.
-                                    let r = po.ratio.unwrap_or(0);
-                                    let e = morph_ratio.entry(*cid).or_insert(0);
-                                    if *e == 0 { *e = r; }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
+    //     A morph is one shape for each state it is shown in (`morph::read`).
 
     // A shape's bitmap fills are not all in its top-level fill table: a `StyleChange` can carry a
     // whole new one, and the scan above only reads the first. A shape filled that way reached the
@@ -700,10 +673,9 @@ pub fn extract_images_from_swf_only(
                 swf::Tag::DefineBitsLossless(b) => {
                     if let Ok(rgba) = decode_lossless(b) { m.insert(b.id, (b.width as u32, b.height as u32, rgba)); }
                 }
-                swf::Tag::DefineBitsJpeg3(j) => {
-                    if let Ok((w, h, rgba)) = decode_jpeg3(j) { m.insert(j.id, (w, h, rgba)); }
+                t => if let Some(id) = jpeg_id(t) {
+                    if let Ok(p) = decode_jpeg_tag(t, tables) { m.insert(id, p); }
                 }
-                _ => {}
             }
         }
         m
@@ -723,31 +695,28 @@ pub fn extract_images_from_swf_only(
     // each picture drawn so far, under its size, its corner and a hash of its pixels
     let mut drawn_as: std::collections::HashMap<(u32, u32, (u64, u64), u64), Vec<(Vec<u8>, String)>> = std::collections::HashMap::new();
     for tag in &swf.tags {
-        // the tag's drawing, where it is a vector shape or a morph with no picture yet
-        let (id, r, morph) = match tag {
-            swf::Tag::DefineShape(shape) if !shape_to_bitmap.contains_key(&shape.id) && wanted(shape.id) => {
-                let painted = has_bitmap_fill(shape).then(|| {
-                    let b = &shape.shape_bounds;
-                    let (w, h) = (((b.x_max.to_pixels() - b.x_min.to_pixels()).ceil()).max(1.0),
-                                  ((b.y_max.to_pixels() - b.y_min.to_pixels()).ceil()).max(1.0));
-                    (w <= 4096.0 && h <= 4096.0)
-                        .then(|| crate::stage_parser::bitmap_fill_layers(shape, &fill_bitmaps, w as u32, h as u32))
-                        .flatten()
-                        .map(|img| crate::vector_raster::Raster {
-                            width: img.width(), height: img.height(), rgba: img.into_raw(),
-                            origin_px: (b.x_min.to_pixels(), b.y_min.to_pixels()),
-                        })
-                }).flatten();
-                match painted.or_else(|| crate::vector_raster::rasterize_shape(
-                    &shape.shape_bounds, &shape.styles.fill_styles, &shape.styles.line_styles, &shape.shape,
-                )) { Some(r) => (shape.id, r, false), None => continue }
-            }
-            swf::Tag::DefineMorphShape(m) if !shape_to_bitmap.contains_key(&m.id) && wanted(m.id) => {
-                let ratio = *morph_ratio.get(&m.id).unwrap_or(&0) as f64 / 65535.0;
-                match crate::vector_raster::rasterize_morph(m, ratio) { Some(r) => (m.id, r, true), None => continue }
-            }
+        // a vector shape or a morph with no picture yet
+        let (shape, morph) = match tag {
+            swf::Tag::DefineShape(shape) => (std::borrow::Cow::Borrowed(&**shape), false),
+            swf::Tag::DefineMorphShape(m) => (std::borrow::Cow::Owned(crate::morph::shape(m, 0)), true),
             _ => continue,
         };
+        let id = shape.id;
+        if shape_to_bitmap.contains_key(&id) || !wanted(id) { continue }
+        let painted = has_bitmap_fill(&shape).then(|| {
+            let b = &shape.shape_bounds;
+            let (w, h) = (((b.x_max.to_pixels() - b.x_min.to_pixels()).ceil()).max(1.0),
+                          ((b.y_max.to_pixels() - b.y_min.to_pixels()).ceil()).max(1.0));
+            (w <= 4096.0 && h <= 4096.0)
+                .then(|| crate::stage_parser::bitmap_fill_layers(&shape, &fill_bitmaps, w as u32, h as u32))
+                .flatten()
+                .map(|img| crate::vector_raster::Raster {
+                    width: img.width(), height: img.height(), rgba: img.into_raw(),
+                    origin_px: (b.x_min.to_pixels(), b.y_min.to_pixels()),
+                })
+        }).flatten();
+        let Some(r) = painted.or_else(|| crate::vector_raster::rasterize_shape(
+            &shape.shape_bounds, &shape.styles.fill_styles, &shape.styles.line_styles, &shape.shape)) else { continue };
         let hash = r.rgba.iter().fold(0xcbf29ce484222325u64, |h, b| (h ^ *b as u64).wrapping_mul(0x100000001b3));
         let same = drawn_as.entry((r.width, r.height, (r.origin_px.0.to_bits(), r.origin_px.1.to_bits()), hash)).or_default();
         let before = same.iter().find(|d| share && d.0 == r.rgba).map(|d| d.1.clone());
@@ -1211,17 +1180,18 @@ fn draws_nothing(swf: &swf::Swf) -> BTreeSet<u16> {
         all
     };
     placed(&swf.tags);
+    let unseen = |s: &swf::Shape| {
+        let clear = |f: &swf::FillStyle| matches!(f, swf::FillStyle::Color(c) if c.a == 0);
+        let all = |t: &swf::ShapeStyles| t.fill_styles.iter().all(clear) && t.line_styles.iter().all(|l| clear(l.fill_style()));
+        all(&s.styles) && s.shape.iter().all(|r| match r {
+            swf::ShapeRecord::StyleChange(c) => c.new_styles.as_ref().is_none_or(all),
+            _ => true,
+        })
+    };
     for tag in &swf.tags {
         match tag {
-            swf::Tag::DefineShape(s) => {
-                let clear = |f: &swf::FillStyle| matches!(f, swf::FillStyle::Color(c) if c.a == 0);
-                let all = |t: &swf::ShapeStyles| t.fill_styles.iter().all(clear) && t.line_styles.iter().all(|l| clear(l.fill_style()));
-                let later = s.shape.iter().all(|r| match r {
-                    swf::ShapeRecord::StyleChange(c) => c.new_styles.as_ref().is_none_or(all),
-                    _ => true,
-                });
-                if all(&s.styles) && later { blank.insert(s.id); }
-            }
+            swf::Tag::DefineShape(s) => if unseen(s) { blank.insert(s.id); }
+            swf::Tag::DefineMorphShape(m) => if unseen(&crate::morph::shape(m, 0)) { blank.insert(m.id); }
             // (a clip is defined after everything it places, so each of those is known by now)
             swf::Tag::DefineSprite(s) => {
                 let ids = placed(&s.tags);
@@ -1661,6 +1631,13 @@ fn apply_image_fallbacks(result: &mut BTreeMap<String, AnimFrameImages>) {
     }
 }
 
+/// a colour as a package keeps a see-through one, already multiplied by its opacity, back as it was
+fn straight([r, g, b, a]: [u8; 4]) -> [u8; 4] {
+    if a == 0 { return [0; 4] }
+    let whole = |c: u8| ((c as u16 * 255) / a as u16).min(255) as u8;
+    [whole(r), whole(g), whole(b), a]
+}
+
 /// Decode DefineBitsLossless/DefineBitsLossless2 → RGBA pixels
 pub(crate) fn decode_lossless(bmp: &swf::DefineBitsLossless<&[u8]>) -> Result<Vec<u8>> {
     use flate2::read::ZlibDecoder;
@@ -1705,7 +1682,7 @@ pub(crate) fn decode_lossless(bmp: &swf::DefineBitsLossless<&[u8]>) -> Result<Ve
                         let g = palette[base + 1];
                         let b = palette[base + 2];
                         let a = palette[base + 3];
-                        rgba.extend_from_slice(&[r, g, b, a]);
+                        rgba.extend_from_slice(&straight([r, g, b, a]));
                     } else {
                         let r = palette[base];
                         let g = palette[base + 1];
@@ -1717,25 +1694,26 @@ pub(crate) fn decode_lossless(bmp: &swf::DefineBitsLossless<&[u8]>) -> Result<Ve
             Ok(rgba)
         }
         swf::BitmapFormat::Rgb15 => {
-            anyhow::bail!("RGB15 format not supported");
+            // a bit unused and five a channel, most significant first; rows padded to 4 bytes
+            let row_stride = (w * 2 + 3) & !3;
+            let mut rgba = Vec::with_capacity(w * h * 4);
+            for y in 0..h {
+                for x in 0..w {
+                    let at = y * row_stride + x * 2;
+                    let Some(p) = decompressed.get(at..at + 2) else { anyhow::bail!("picture data too short") };
+                    let v = u16::from_be_bytes([p[0], p[1]]);
+                    let full = |shift: u16| (((v >> shift) & 31) * 255 / 31) as u8;
+                    rgba.extend_from_slice(&[full(10), full(5), full(0), 255]);
+                }
+            }
+            Ok(rgba)
         }
         swf::BitmapFormat::Rgb32 => {
             let mut rgba = Vec::with_capacity(w * h * 4);
             if bmp.version == 2 {
                 // ARGB premultiplied
                 for pixel in decompressed.as_chunks::<4>().0 {
-                    let a = pixel[0];
-                    let r = pixel[1];
-                    let g = pixel[2];
-                    let b = pixel[3];
-                    if a == 0 {
-                        rgba.extend_from_slice(&[0, 0, 0, 0]);
-                    } else {
-                        let r = ((r as u16 * 255) / a as u16).min(255) as u8;
-                        let g = ((g as u16 * 255) / a as u16).min(255) as u8;
-                        let b = ((b as u16 * 255) / a as u16).min(255) as u8;
-                        rgba.extend_from_slice(&[r, g, b, a]);
-                    }
+                    rgba.extend_from_slice(&straight([pixel[1], pixel[2], pixel[3], pixel[0]]));
                 }
             } else {
                 for pixel in decompressed.as_chunks::<4>().0 {
@@ -1750,7 +1728,29 @@ pub(crate) fn decode_lossless(bmp: &swf::DefineBitsLossless<&[u8]>) -> Result<Ve
     }
 }
 
-/// Decode DefineBitsJpeg3 → (width, height, RGBA pixels)
+/// the JPEG tables a package's pictures share, where it keeps any
+pub(crate) fn jpeg_tables<'a>(swf: &swf::Swf<'a>) -> &'a [u8] {
+    swf.tags.iter().find_map(|t| if let swf::Tag::JpegTables(d) = t { Some(*d) } else { None }).unwrap_or_default()
+}
+
+/// the id of a picture kept as a JPEG, whichever of the tags it is in
+pub(crate) fn jpeg_id(tag: &swf::Tag) -> Option<u16> {
+    match tag {
+        swf::Tag::DefineBitsJpeg3(j) => Some(j.id),
+        swf::Tag::DefineBitsJpeg2 { id, .. } | swf::Tag::DefineBits { id, .. } => Some(*id),
+        _ => None,
+    }
+}
+
+pub(crate) fn decode_jpeg_tag(tag: &swf::Tag, tables: &[u8]) -> Result<(u32, u32, Vec<u8>)> {
+    match tag {
+        swf::Tag::DefineBitsJpeg3(j) => decode_jpeg3(j),
+        swf::Tag::DefineBitsJpeg2 { jpeg_data, .. } => decode_jpeg_bytes(jpeg_data),
+        swf::Tag::DefineBits { jpeg_data, .. } => decode_jpeg_with_tables(tables, jpeg_data),
+        _ => anyhow::bail!("not a JPEG picture"),
+    }
+}
+
 /// Decode a plain JPEG payload (the tags that carry no alpha channel of their own).
 /// A picture stored as JPEG WITHOUT its tables, which the file keeps once and shares.
 ///
@@ -1768,10 +1768,20 @@ pub(crate) fn decode_jpeg_with_tables(tables: &[u8], data: &[u8]) -> Result<(u32
     decode_jpeg_bytes(&joined).or_else(|_| decode_jpeg_bytes(data))
 }
 
+/// an older package may have an end marker and a start marker side by side, before a JPEG or between
+/// its tables and the rest of it, where no reader of JPEGs takes one: the same bytes without the pair
+fn mended_jpeg(data: &[u8]) -> std::borrow::Cow<'_, [u8]> {
+    match data.windows(4).position(|w| w == [0xFF, 0xD9, 0xFF, 0xD8]) {
+        Some(0) => data[4..].into(),
+        Some(at) => [&data[..at], &data[at + 4..]].concat().into(),
+        None => data.into(),
+    }
+}
+
 pub(crate) fn decode_jpeg_bytes(data: &[u8]) -> Result<(u32, u32, Vec<u8>)> {
     use image::ImageReader;
     use std::io::Cursor;
-    let img = ImageReader::new(Cursor::new(data)).with_guessed_format()?.decode()?;
+    let img = ImageReader::new(Cursor::new(mended_jpeg(data))).with_guessed_format()?.decode()?;
     let rgba = img.to_rgba8();
     Ok((rgba.width(), rgba.height(), rgba.into_raw()))
 }
@@ -1780,36 +1790,25 @@ pub(crate) fn decode_jpeg_bytes(data: &[u8]) -> Result<(u32, u32, Vec<u8>)> {
 pub fn picture_sizes(swf: &swf::Swf) -> std::collections::HashMap<u16, (u32, u32)> {
     swf.tags.iter().filter_map(|t| match t {
         swf::Tag::DefineBitsLossless(b) => Some((b.id, (b.width as u32, b.height as u32))),
-        swf::Tag::DefineBitsJpeg3(j) => image::ImageReader::new(std::io::Cursor::new(&j.data)).with_guessed_format().ok()
-            .and_then(|r| r.into_dimensions().ok()).map(|d| (j.id, d)),
+        swf::Tag::DefineBitsJpeg3(swf::DefineBitsJpeg3 { id, data, .. }) | swf::Tag::DefineBitsJpeg2 { id, jpeg_data: data } | swf::Tag::DefineBits { id, jpeg_data: data } =>
+            image::ImageReader::new(std::io::Cursor::new(mended_jpeg(data))).with_guessed_format().ok()
+                .and_then(|r| r.into_dimensions().ok()).map(|d| (*id, d)),
         _ => None,
     }).collect()
 }
 
 pub(crate) fn decode_jpeg3(jpeg: &swf::DefineBitsJpeg3) -> Result<(u32, u32, Vec<u8>)> {
-    use image::ImageReader;
-    use std::io::Cursor;
+    let (w, h, mut rgba) = decode_jpeg_bytes(jpeg.data)?;
 
-    let reader = ImageReader::new(Cursor::new(&jpeg.data))
-        .with_guessed_format()?;
-    let img = reader.decode()?;
-    let rgb = img.to_rgba8();
-    let w = rgb.width();
-    let h = rgb.height();
-    let mut rgba = rgb.into_raw();
-
-    if !jpeg.alpha_data.is_empty() {
+    // (a png or gif in this tag has an opacity of its own, not multiplied in)
+    if !jpeg.alpha_data.is_empty() && jpeg.data.starts_with(&[0xFF]) {
         use flate2::read::ZlibDecoder;
         use std::io::Read;
         let mut decoder = ZlibDecoder::new(jpeg.alpha_data);
         let mut alpha = Vec::new();
         decoder.read_to_end(&mut alpha)?;
 
-        for (i, a) in alpha.iter().enumerate() {
-            if let Some(px) = rgba.get_mut(i * 4 + 3) {
-                *px = *a;
-            }
-        }
+        for (px, a) in rgba.as_chunks_mut::<4>().0.iter_mut().zip(alpha) { *px = straight([px[0], px[1], px[2], a]); }
     }
 
     Ok((w, h, rgba))
@@ -2675,7 +2674,7 @@ pub fn discover_projectiles_and_head_from_swf(
     for tag in &swf.tags {
         match tag {
             swf::Tag::DefineBitsLossless(b) => { bitmap_ids.insert(b.id); }
-            swf::Tag::DefineBitsJpeg2 { id, .. } => { bitmap_ids.insert(*id); }
+            swf::Tag::DefineBitsJpeg2 { id, .. } | swf::Tag::DefineBits { id, .. } => { bitmap_ids.insert(*id); }
             swf::Tag::DefineBitsJpeg3(d) => { bitmap_ids.insert(d.id); }
             _ => {}
         }
@@ -2950,7 +2949,7 @@ struct Piece { x: f64, y: f64, w: u32, h: u32, r: crate::vector_raster::Raster }
 
 /// The definitions a clip draws from: shapes, bitmaps, and the other clips it nests.
 struct ClipContext<'a> {
-    shapes: BTreeMap<u16, &'a swf::Shape>,
+    shapes: BTreeMap<u16, std::borrow::Cow<'a, swf::Shape>>,
     sprites: BTreeMap<u16, &'a swf::Sprite<'a>>,
     bitmaps: BTreeMap<u16, (u32, u32, Vec<u8>)>,
 }
@@ -2964,28 +2963,23 @@ impl<'a> ClipContext<'a> {
         let mut ctx = ClipContext {
             shapes: BTreeMap::new(), sprites: BTreeMap::new(), bitmaps: BTreeMap::new(),
         };
+        let tables = jpeg_tables(swf);
         for tag in &swf.tags {
             match tag {
-                swf::Tag::DefineShape(s) => { ctx.shapes.insert(s.id, s); }
+                swf::Tag::DefineShape(s) => { ctx.shapes.insert(s.id, std::borrow::Cow::Borrowed(s)); }
+                swf::Tag::DefineMorphShape(m) => { ctx.shapes.insert(m.id, std::borrow::Cow::Owned(crate::morph::shape(m, 0))); }
                 swf::Tag::DefineSprite(s) => { ctx.sprites.insert(s.id, s); }
                 swf::Tag::DefineBitsLossless(b) => {
                     if let Ok(rgba) = decode_lossless(b) {
                         ctx.bitmaps.insert(b.id, (b.width as u32, b.height as u32, rgba));
                     }
                 }
-                swf::Tag::DefineBitsJpeg3(j) => {
-                    if let Ok((w, h, rgba)) = decode_jpeg3(j) { ctx.bitmaps.insert(j.id, (w, h, rgba)); }
-                }
                 // A picture can be stored any of the ways the format allows, and a clip that
                 // places one we cannot read loses that piece silently -- which is how a portrait
                 // ended up as its background plus whatever else was in the clip.
-                swf::Tag::DefineBitsJpeg2 { id, jpeg_data } => {
-                    if let Ok((w, h, rgba)) = decode_jpeg_bytes(jpeg_data) { ctx.bitmaps.insert(*id, (w, h, rgba)); }
+                t => if let Some(id) = jpeg_id(t) {
+                    if let Ok(p) = decode_jpeg_tag(t, tables) { ctx.bitmaps.insert(id, p); }
                 }
-                swf::Tag::DefineBits { id, jpeg_data } => {
-                    if let Ok((w, h, rgba)) = decode_jpeg_bytes(jpeg_data) { ctx.bitmaps.insert(*id, (w, h, rgba)); }
-                }
-                _ => {}
             }
         }
         ctx
@@ -3230,7 +3224,11 @@ thread_local! {
     static BORROWED: std::cell::RefCell<std::collections::BTreeMap<String, std::rc::Rc<Vec<u8>>>> = Default::default();
 }
 
-fn note_borrowed(name: &str, bytes: &[u8]) {
+/// a new conversion has borrowed nothing: a fighter converted after one that borrowed from it draws
+/// with its own
+pub fn forget_borrowed() { BORROWED.with(|b| b.borrow_mut().clear()); }
+
+pub fn note_borrowed(name: &str, bytes: &[u8]) {
     BORROWED.with(|b| {
         let mut b = b.borrow_mut();
         let shared = b.values().find(|v| v.as_slice() == bytes).cloned().unwrap_or_else(|| std::rc::Rc::new(bytes.to_vec()));
@@ -3294,7 +3292,7 @@ pub fn pull_shared_projectiles(
         want: &mut BTreeSet<String>, got: &mut Vec<DiscoveredProjectile>,
     ) {
         let Ok(buf) = swf::decompress_swf(bytes) else { return };
-        let Ok(parsed) = swf::parse_swf(&buf) else { return };
+        let Ok(parsed) = crate::morph::read(&buf) else { return };
         let abcs = crate::projectile_gen::parse_abcs(&parsed);
         // WHAT THE PACKAGE CALLS ITSELF, said by the package. Searching one means searching it
         // under the name whoever owns its clips answers to, and the file is not obliged to be
@@ -3520,11 +3518,11 @@ pub fn pull_shared_projectiles(
     let elsewhere: Vec<(String, (String, String, Vec<u8>))> = ELSEWHERE.with(|e| std::mem::take(&mut *e.borrow_mut())).into_iter()
         .filter(|(id, _)| want.contains(id)).collect();
     if !elsewhere.is_empty() {
-        let packages: Vec<(String, Vec<u8>)> = crate::shared_packages::every_package().into_iter().chain(crate::shared_packages::all_data_packages()).collect();
+        let packages: Vec<(String, Vec<u8>)> = crate::shared_packages::every_package().chain(crate::shared_packages::all_data_packages()).collect();
         for (id, (class, link, _)) in elsewhere {
             for (pid, bytes) in &packages {
                 let Ok(buf) = swf::decompress_swf(&bytes[..]) else { continue };
-                let Ok(parsed) = swf::parse_swf(&buf) else { continue };
+                let Ok(parsed) = crate::morph::read(&buf) else { continue };
                 if let Some(mut p) = discover_projectiles_by_linkage(&parsed, std::slice::from_ref(&link)).into_iter().next() {
                     log::info!("'{class}' draws with '{link}', which came across from the '{pid}' package");
                     p.name = class.clone();

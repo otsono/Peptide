@@ -1,0 +1,117 @@
+{
+  "animations": [
+    {
+      "$id": "33c8da1d-379c-5e2c-a8dc-cd17376489e1",
+      "layers": [
+        "0638a9a1-fc93-5ace-b56a-81aa5f2a0387"
+      ],
+      "name": "active",
+      "pluginMetadata": {}
+    }
+  ],
+  "export": true,
+  "guid": "ea22cbbb-aa3b-5fb4-8a3b-38002f040b9a",
+  "id": "hero_spark",
+  "keyframes": [
+    {
+      "$id": "e2baf7c1-30e4-5ce6-9119-b65fc5126c6b",
+      "length": 2,
+      "pluginMetadata": {},
+      "symbol": "38080bd1-fc66-5b59-b466-11f5adbb032c",
+      "tweenType": "LINEAR",
+      "tweened": false,
+      "type": "IMAGE"
+    },
+    {
+      "$id": "2b7aad94-a0ba-5b2c-9b3f-7a5d930a0e8c",
+      "length": 2,
+      "pluginMetadata": {},
+      "symbol": "006c2ff2-84fd-5848-ab5b-4ff9c3e47f80",
+      "tweenType": "LINEAR",
+      "tweened": false,
+      "type": "IMAGE"
+    },
+    {
+      "$id": "de7ebece-e774-5e2f-a8c8-5cc8088c347b",
+      "length": 2,
+      "pluginMetadata": {},
+      "symbol": "6d151a7e-a38a-5a1b-9924-5ce246a1df8c",
+      "tweenType": "LINEAR",
+      "tweened": false,
+      "type": "IMAGE"
+    }
+  ],
+  "layers": [
+    {
+      "$id": "0638a9a1-fc93-5ace-b56a-81aa5f2a0387",
+      "hidden": false,
+      "keyframes": [
+        "e2baf7c1-30e4-5ce6-9119-b65fc5126c6b",
+        "2b7aad94-a0ba-5b2c-9b3f-7a5d930a0e8c",
+        "de7ebece-e774-5e2f-a8c8-5cc8088c347b"
+      ],
+      "locked": false,
+      "name": "Image Layer 1",
+      "pluginMetadata": {},
+      "type": "IMAGE"
+    }
+  ],
+  "paletteMap": {},
+  "pluginMetadata": {
+    "com.fraymakers.FraymakersMetadata": {
+      "objectType": "VFX",
+      "version": "0.1.0"
+    }
+  },
+  "plugins": [
+    "com.fraymakers.FraymakersMetadata"
+  ],
+  "symbols": [
+    {
+      "$id": "38080bd1-fc66-5b59-b466-11f5adbb032c",
+      "alpha": 1,
+      "imageAsset": "ba7a2cf0-446b-594a-a06c-98b3d3b4f5c7",
+      "pivotX": 0,
+      "pivotY": 0,
+      "pluginMetadata": {},
+      "rotation": 0.0,
+      "scaleX": 1.0,
+      "scaleY": 1.0,
+      "type": "IMAGE",
+      "x": 0.0,
+      "y": 0.0
+    },
+    {
+      "$id": "006c2ff2-84fd-5848-ab5b-4ff9c3e47f80",
+      "alpha": 1,
+      "imageAsset": "ce944df8-7fbc-560f-a0ab-d4085b280ed0",
+      "pivotX": 0,
+      "pivotY": 0,
+      "pluginMetadata": {},
+      "rotation": 0.0,
+      "scaleX": 1.0,
+      "scaleY": 1.0,
+      "type": "IMAGE",
+      "x": 2.0,
+      "y": 0.0
+    },
+    {
+      "$id": "6d151a7e-a38a-5a1b-9924-5ce246a1df8c",
+      "alpha": 1,
+      "imageAsset": "5e1c99de-4d9c-5f74-b134-b5a60040d6d6",
+      "pivotX": 0,
+      "pivotY": 0,
+      "pluginMetadata": {},
+      "rotation": 0.0,
+      "scaleX": 1.0,
+      "scaleY": 1.0,
+      "type": "IMAGE",
+      "x": 4.0,
+      "y": 0.0
+    }
+  ],
+  "tags": [],
+  "terrains": [],
+  "tilesets": [],
+  "version": 14
+}

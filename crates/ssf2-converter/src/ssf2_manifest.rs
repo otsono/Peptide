@@ -176,9 +176,9 @@ pub fn read(ssf2_swf: &Path, data_dir: &Path) -> Result<Inventory> {
     let mappings_path = data_dir.join(mapping_file);
     let raw = std::fs::read(&mappings_path)
         .with_context(|| format!("reading mappings package {}", mappings_path.display()))?;
-    // a shipped package is a zlib stream around the movie
-    let inner = inflate(&raw).unwrap_or(raw);
-    let meta_txt = embedded_asset_scan(&inner)?;
+    // a shipped package is a container around the movie, whose one embedded asset is the text
+    let inner = crate::ssf::decompress(&raw).ok().or_else(|| inflate(&raw)).unwrap_or(raw);
+    let meta_txt = blob(&inner).map(|b| b.1).or_else(|_| embedded_asset_scan(&inner))?;
     // the package's key is its own, so its constants are searched too
     let mut pkg_keys = keys.clone();
     if let Ok(parsed) = crate::swf_parser::parse(&inner) {
@@ -200,7 +200,7 @@ fn inflate(data: &[u8]) -> Option<Vec<u8>> {
     Some(out)
 }
 
-/// The mappings package does not present as a plain movie, so its embedded asset is found by its
+/// The embedded asset of a package that does not present as a plain movie with one, found by its
 /// SHAPE rather than by walking tags: one very long run of base64 text.
 fn embedded_asset_scan(data: &[u8]) -> Result<String> {
     let mut best: (usize, usize) = (0, 0); // (start, len)
@@ -339,7 +339,7 @@ pub fn add_fighter(json: &mut serde_json::Value, id: &str, entry: serde_json::Va
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -365,5 +365,103 @@ mod tests {
         let before = j.clone();
         add_fighter(&mut j, "a", serde_json::json!({}));
         assert_eq!(j, before);
+    }
+
+    const BOOT_KEY: &str = "0a1b2c3d-4e5f-6071-8293-a4b5c6d7e8f9";
+    const OWN_KEY: &str = "ffee1122-3344-5566-7788-99aabbccddee";
+
+    /// a movie holding `asset` as the data of a class of that name, and a block with the given text in it
+    fn movie(class: &str, asset: &str, text: &str) -> Vec<u8> {
+        use swf::*;
+        let block = test_content::blocks::block(&[], &[test_content::source("Kit", format!("package kit {{ public class Kit {{ public var a:String = \"not-a-key\"; public var b:String = \"{text}\"; }} }}"))]);
+        let name = SwfStr::from_utf8_str;
+        let mut out = Vec::new();
+        write_swf(&Header { compression: Compression::Zlib, version: 15, stage_size: Rectangle::default(), frame_rate: Fixed8::from_f32(30.0), num_frames: 1 }, &[
+            Tag::DoAbc2(DoAbc2 { flags: DoAbc2Flag::empty(), name: name("kit"), data: &block }),
+            Tag::DefineBinaryData(DefineBinaryData { id: 7, data: asset.as_bytes() }),
+            Tag::SymbolClass(vec![SymbolClassLink { id: 3, class_name: name("kit.Kit") }, SymbolClassLink { id: 7, class_name: name(class) }]),
+            Tag::ShowFrame,
+        ], &mut out).unwrap();
+        out
+    }
+
+    /// a made-up game: its movie, and a data folder with the package its boot manifest names. the
+    /// folder is removed when the test is done with it
+    pub(crate) struct Game { pub(crate) dir: std::path::PathBuf }
+    impl Game {
+        pub(crate) fn new(name: &str, own_key: bool, full: &serde_json::Value) -> Game {
+            let dir = std::env::temp_dir().join(format!("peptide-manifest-{name}-{}", std::process::id()));
+            std::fs::create_dir_all(dir.join("data")).unwrap();
+            let boot = serde_json::json!({ "misc": { "mappings": { "file": "maps.ssf", "file_pub": "KIT7.ssf" }, "sounds": { "file": "sounds.ssf", "file_pub": "KIT8.ssf" } },
+                "menu": { "title": { "file": "title.ssf" } }, "stage": { "boot_only": { "file": "gone.ssf" } } });
+            std::fs::write(dir.join("game.swf"), movie("kit.Kit_manifestJSON", &encode_asset(&boot, BOOT_KEY).unwrap(), BOOT_KEY)).unwrap();
+            // (the package's text is under its own key, or under the game's)
+            let package = movie("kit.Kit_data", &encode_asset(full, if own_key { OWN_KEY } else { BOOT_KEY }).unwrap(), if own_key { OWN_KEY } else { "nothing" });
+            std::fs::write(dir.join("data/KIT7.ssf"), test_content::container(&package)).unwrap();
+            Game { dir }
+        }
+        fn swf(&self) -> std::path::PathBuf { self.dir.join("game.swf") }
+        fn data(&self) -> std::path::PathBuf { self.dir.join("data") }
+    }
+    impl Drop for Game { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.dir); } }
+
+    /// what a package states: two fighters, a stage, music, and enough text for the asset to be told by its length
+    pub(crate) fn full() -> serde_json::Value {
+        let tracks: serde_json::Map<String, serde_json::Value> = (0..30).map(|n| (format!("tune{n:02}"), serde_json::json!({ "file": format!("tune{n:02}.ssf"), "file_pub": format!("KIT{}.ssf", 100 + n) }))).collect();
+        serde_json::json!({
+            "character": { "kit": { "file": "kit.ssf", "file_pub": "KIT1.ssf", "guid": "g1", "name": "K\u{ed}t" }, "kat": { "file": "kat.ssf", "file_pub": "KIT2.ssf" } },
+            "stage": { "yard": { "file": "yard.ssf", "file_pub": "KIT3.ssf", "name": "The Yard" } },
+            "music": tracks,
+            "character_select_screen": { "rows": [["kit", "kat"], ["random"]] },
+        })
+    }
+
+    /// The inventory follows the game's own manifest to the package that holds the rest, with
+    /// whichever of the movies' own keys opens each.
+    #[test]
+    fn the_inventory_is_read_from_the_games_own_files() {
+        for own_key in [false, true] {
+            let g = Game::new(if own_key { "own" } else { "shared" }, own_key, &full());
+            let inv = read(&g.swf(), &g.data()).unwrap();
+            assert_eq!(inv.character.keys().collect::<Vec<_>>(), ["kat", "kit"]);
+            let k = &inv.character["kit"];
+            assert_eq!((k.file.as_str(), k.file_pub.as_str(), k.guid.as_str(), k.name.as_str()), ("kit.ssf", "KIT1.ssf", "g1", "K\u{ed}t"));
+            // (what the package states stands in for the boot manifest's own, and the rest is the boot manifest's)
+            assert_eq!(inv.stage.iter().map(|(k, v)| (k.as_str(), v.name.as_str())).collect::<Vec<_>>(), [("yard", "The Yard")]);
+            assert_eq!((inv.misc["sounds"].file_pub.as_str(), inv.menu["title"].file.as_str()), ("KIT8.ssf", "title.ssf"));
+            assert_eq!((inv.music.len(), inv.music["tune29"].file_pub.as_str(), inv.extra.len()), (30, "KIT129.ssf", 0));
+        }
+    }
+
+    /// The package written again with a fighter added says so, in the same container, and nothing
+    /// else of it changes.
+    #[test]
+    fn the_mappings_are_written_with_a_fighter_added() {
+        let g = Game::new("added", true, &full());
+        let m = mappings(&g.swf(), &g.data()).unwrap();
+        assert_eq!((m.file_pub.as_str(), &m.json), ("KIT7.ssf", &full()));
+        let mut json = m.json.clone();
+        add_fighter(&mut json, "newt", serde_json::json!({ "file": "newt.ssf", "file_pub": "KIT9.ssf" }));
+        std::fs::write(g.data().join("KIT7.ssf"), m.package(&json).unwrap()).unwrap();
+        assert_eq!(read(&g.swf(), &g.data()).unwrap().character["newt"].file_pub, "KIT9.ssf");
+        let again = mappings(&g.swf(), &g.data()).unwrap();
+        assert_eq!(again.json, json);
+        let tags = |raw: &[u8]| { let s = crate::ssf::decompress(raw).unwrap(); let b = swf::decompress_swf(&s[..]).unwrap(); swf::parse_swf(&b).unwrap().tags.iter().map(|t| format!("{t:?}")).collect::<Vec<_>>() };
+        let (a, b) = (tags(&m.raw), tags(&again.raw));
+        assert_eq!(a.iter().zip(&b).map(|(a, b)| a == b).collect::<Vec<_>>(), [true, false, true, true]);
+    }
+
+    #[test]
+    fn a_game_that_cannot_be_read_says_why() {
+        let g = Game::new("broken", true, &full());
+        std::fs::remove_file(g.data().join("KIT7.ssf")).unwrap();
+        let why = |r: Result<Inventory>| r.unwrap_err().to_string();
+        assert!(why(read(&g.swf(), &g.data())).starts_with("reading mappings package "));
+        std::fs::write(g.swf(), movie("kit.Kit_manifestJSON", &encode_asset(&full(), BOOT_KEY).unwrap(), OWN_KEY)).unwrap();
+        assert_eq!(why(read(&g.swf(), &g.data())), "no key in the movie's own constants decoded this asset");
+        std::fs::write(g.swf(), movie("kit.Kit_manifestJSON", &encode_asset(&full(), BOOT_KEY).unwrap(), BOOT_KEY)).unwrap();
+        assert_eq!(why(read(&g.swf(), &g.data())), "boot manifest declares no misc.mappings package");
+        std::fs::write(g.swf(), movie("kit.Other", "x", BOOT_KEY)).unwrap();
+        assert_eq!(why(read(&g.swf(), &g.data())), "no embedded asset class matching \"manifestJSON\"");
     }
 }

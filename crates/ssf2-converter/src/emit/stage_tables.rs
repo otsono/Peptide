@@ -110,30 +110,6 @@ pub enum BootCamBg {
     Alpha { index: usize, alpha: String },
 }
 
-/// `base + rand * U(0,1)`, as the hundredths draw the script language offers.
-#[derive(Clone, Copy, Debug)]
-pub struct BootDraw {
-    pub lo: f64,
-    pub span: i64,
-}
-
-/// One weather field's particles.
-#[derive(Clone, Debug)]
-pub struct BootWeather {
-    /// the field's number (its `m_weather` list)
-    pub field: usize,
-    pub id: String,
-    pub hw: i64,
-    pub hh: i64,
-    pub count: u32,
-    pub cap: u32,
-    /// the source's area the count is a density over, when it states one
-    pub area: Option<f64>,
-    pub dy: BootDraw,
-    pub dx: BootDraw,
-    pub scale: Option<BootDraw>,
-}
-
 #[derive(Clone, Debug, Default)]
 pub struct StageTables {
     /// how many objects the stage declares: the length of the handle list
@@ -145,7 +121,6 @@ pub struct StageTables {
     pub tints: Vec<Vec<(usize, [f64; 6])>>,
     pub groups: Vec<BootGroup>,
     pub cam_bg: Vec<BootCamBg>,
-    pub weather: Vec<BootWeather>,
 }
 
 fn q(s: &str) -> String {
@@ -162,10 +137,6 @@ fn at_literal(at: &BootAt) -> String {
         BootAt::Camera(n) => format!("{{ plane: \"camera\", n: {n} }}"),
         BootAt::Pan(px, py) => format!("{{ pan: true, px: {px:.4}, py: {py:.4} }}"),
     }
-}
-
-fn draw_literal(d: &BootDraw) -> String {
-    format!("{{ lo: {:.3}, span: {} }}", d.lo, d.span)
 }
 
 impl StageTables {
@@ -187,7 +158,7 @@ impl StageTables {
     pub fn has_pan(&self) -> bool { self.elements.iter().any(|e| matches!(e.at, BootAt::Pan(..))) }
     pub fn has_fade(&self) -> bool { self.cam_bg.iter().any(|c| matches!(c, BootCamBg::Fade { .. })) }
     pub fn is_empty(&self) -> bool {
-        !self.spawns_at_start() && !self.has_placed() && self.weather.is_empty()
+        !self.spawns_at_start() && !self.has_placed()
     }
 
     /// The calls that make the bodies the tree placed (before the fighters exist), one statement
@@ -311,12 +282,3 @@ fn object_row(b: &BootObject) -> String {
     format!("{{ i: {}, id: {}, x: {:.1}, y: {:.1}, front: {}, fg: {}, name: {} }}",
         b.index, q(&b.id), b.x, b.y, b.front, opt_q(&b.fg), opt_q(&b.name))
 }
-
-/// One weather field as the row `StageBoot.weather` scatters.
-pub fn weather_row(w: &BootWeather) -> String {
-    let area = w.area.map(|a| format!("{a:.1}")).unwrap_or_else(|| "null".into());
-    let scale = w.scale.as_ref().map(draw_literal).unwrap_or_else(|| "null".into());
-    format!("{{ id: {}, hw: {}.0, hh: {}.0, count: {}, cap: {}, area: {area}, dy: {}, dx: {}, scale: {scale} }}",
-        q(&w.id), w.hw, w.hh, w.count, w.cap, draw_literal(&w.dy), draw_literal(&w.dx))
-}
-

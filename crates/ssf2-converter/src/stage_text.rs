@@ -70,6 +70,8 @@ impl<'a> StageText<'a> {
             format!("spawnEnemy({class}"),
             format!("spawnEnemy(\"{class}\""),
             format!("spawnItem({class}"),
+            format!("spawnPlatform({class}"),
+            format!("createProjectile({class}"),
             format!("getContent(\"{content}\")"),
         ]
         .iter()

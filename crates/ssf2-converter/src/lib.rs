@@ -96,6 +96,7 @@ pub mod project;
 pub mod entity_transform;
 pub mod fm_placement;
 pub mod vector_raster;
+pub mod morph;
 pub mod physics_sim;
 pub mod abc_codec;
 pub mod engine_probe;

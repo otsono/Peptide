@@ -14,7 +14,7 @@
   // those that are a part of another, shown under it: its name, its own if it is a colour, and the least of it that shows them (an
   // edge colour is on a drawn body with no line; a comet's glow is behind it until it is as wide)
   const LW_UNDER={ glowOpacity:["glowSize", "Glow"], glowColor:["glowSize", "Glow", "Color"], streakOpacity:["streaks", "Streaks"], rimColor:["rimWidth", "Edge Line", "Color", "sword"] };
-  function lwLeast(k){ return k==="glowSize"?/sword/.test(lwGet("shape")||"")?.1:1:k==="rimWidth"&&!lwTexture()?0:1; }
+  function lwLeast(k){ return k==="glowSize"?/sword/.test(lwGet("shape")||"")||/true/.test(lwGet("blade")||"")&&!lwTexture()?.1:1:k==="rimWidth"&&!lwTexture()?0:1; }
   function lwRaise(k){ const up=LW_UNDER[k]&&LW_UNDER[k][0]; if(up&&(lwGet(up)!==undefined?Number(lwGet(up)):lwNow(up))<lwLeast(up)) lwPut(up, String(lwLeast(up))); }
   function lwCan(){ const d=TRAIL.data; return !!(d&&d.looksRead&&d.textures); }
   function lwGet(k){ return trkOwn(LW.d.recipe, k); }
@@ -29,7 +29,7 @@
   // (a setting the project's author gave the script is not one it takes from a look by name. it goes in the recipe where the
   // script reads it there, and else stays on the trail's own line)
   function lwNamed(k){ const reads=TRAIL.data.lookReads||[]; return !reads.length||reads.includes(k); }
-  function lwStays(k){ return k!=="recipe"&&(TRAIL.data.settings||{})[k]!==undefined&&!lwNamed(k)&&(!(TRAIL.data.recipeReads||[]).includes(k)||(TRAIL.data.defaults||[]).some(x=>x.key===k)); }
+  function lwStays(k){ return k!=="recipe"&&(TRAIL.data.settings||{})[k]!==undefined&&!lwNamed(k)&&(!(TRAIL.data.recipeReads||[]).includes(k)||trkDefaults().some(x=>x.key===k)); }
   function lwOver(recipe, own){ const keep={}; Object.keys(own).forEach(k=>{ if(lwStays(k)) return; if(lwNamed(k)) keep[k]=own[k]; else recipe=trkPut(recipe, k, own[k]); }); return { recipe:recipe, own:keep }; }
   function lwModes(){ return (TRAIL.data.modes||[]).filter(m=>m!=="CUSTOM"&&lwPlain(TRAIL.data.modeTexts[m])); }
   function lwPlain(row){ return trkOwn(row, "sprite")===undefined; }      // (one that smears a picture of its own has none of these parts)
@@ -38,10 +38,10 @@
   // the project's defaults say of a part, which is over any recipe)
   function lwTake(text, all){
     const mode=trkMode(text), l=trkLook(mode), row=trkRowOf(text), kind=l?l.mode:mode, d={ name:"", mode:kind, recipe:row, base:TRAIL.data.modeTexts[kind==="CUSTOM"?trkNear(row):kind]||row, own:{} };
-    trkKept().slice(1).forEach(k=>{ const v=trkOwn(text, k), w=v!==undefined?v:l&&trkOwn(l.text, k); if(w!==undefined&&w!==null) d.own[k]=w; });
+    trkKept().slice(1).forEach(k=>{ const v=trkOwn(text, k), w=v!==undefined?v:l&&(trkNames(text)||lwAll(k)===undefined)?trkOwn(l.text, k):undefined; if(w!==undefined&&w!==null) d.own[k]=w; });
     lwParts().forEach(k=>{ const v=trkOwn(text, k), w=v!==undefined?v:all?lwAll(k):undefined; if(w!==undefined) d.recipe=trkPut(d.recipe, k, w); });
     const c=trkOwn(d.recipe, "colors")||""; d.tail=!/sword/.test(trkOwn(d.recipe, "shape")||"")&&/^\[[^,]*,[^,]*\]$/.test(c)&&c!==trkOwn(d.base, "colors"); return d; }
-  function lwAll(k){ return ((TRAIL.data.defaults||[]).find(q=>q.key===k)||{}).value; }
+  function lwAll(k){ return (trkDefaults().find(q=>q.key===k)||{}).value; }
   // the parts of a recipe there is a control for
   function lwParts(){ return [].concat(...Object.values(LW_NUMBERS)).map(n=>n[0]).filter((k, i, a)=>a.indexOf(k)===i&&!(TRAIL.data.settings||{})[k]).concat("texture", "crescent", "wisps", "tornTail"); }
   // and that look as the line of a trail of its own
@@ -49,18 +49,18 @@
     lwParts().forEach(k=>{ const v=lwAll(k)!==undefined?trkOwn(d.recipe, k):undefined; t=trkPut(t, k, v===undefined?null:v); }); return t; }
 
   // ── in the Properties panel: the same controls on the open trail. changing one makes the trail CUSTOM, as it was but for that
-  function lwPanel(){ return lwCan()&&trkCustom()&&lwPlain(trkRowOf(fxText(trkKey()))); }
-  function lwHold(){ if(!LW.on){ LW.d=lwTake(fxText(trkKey()), true); LW.d.was=JSON.stringify([LW.d.recipe, LW.d.own]); } }
+  function lwPanel(){ return lwCan()&&trkCustom()&&lwPlain(trkRowOf(trkText())); }
+  function lwHold(){ if(!LW.on){ LW.d=lwTake(trkText(), true); LW.d.was=JSON.stringify([LW.d.recipe, LW.d.own]); } }
   function lwOut(done){
-    const key=trkKey(), was=trkMode(fxText(key)), e=TRAIL.data.entries[TRAIL.entry]; if(JSON.stringify([LW.d.recipe, LW.d.own])===LW.d.was) return done?trkSync():undefined;
-    if(was!=="CUSTOM"){ toast("Changed to Custom"); if(e&&e.added) e.mode="CUSTOM"; } trkDragTo(lwInto(fxText(key), LW.d)); if(done) lwDone(); }
-  function lwDone(){ if(LW.on||!TRK.held) return; const key=trkKey(); TRK.held=false; fxCommit(key, fxText(key)); trailVars(); trailLanes(); histSoon(); }
+    const was=trkMode(trkText()), e=TRAIL.data.entries[TRAIL.entry]; if(JSON.stringify([LW.d.recipe, LW.d.own])===LW.d.was) return done?trkSync():undefined;
+    if(was!=="CUSTOM"){ toast("Changed to Custom"); if(e&&e.added) e.mode="CUSTOM"; } trkDragTo(lwInto(trkText(), LW.d)); if(done) lwDone(); }
+  function lwDone(){ const from=trkFrom(); if(LW.on||!from) return; const key=trkKey(); TRK.held=false; TRK.base=null; trkTell(from); fxCommit(key, fxText(key)); trailVars(); trailLanes(); histSoon(); }
   function lwKeep(){ if(LW.on) lwShow(); else lwOut(true); }
 
   function lwOpen(name){
     if(!lwCan()) return; const l=name?trkLook(name):null; if(l&&!lwPlain(trkRow(name))) return;
-    LW.d=lwTake(l?"{ mode: "+JSON.stringify(name)+" }":trailEntryText()); if(l) LW.d.name=name; if(!lwPlain(LW.d.recipe)) lwStart(lwModes()[0]);
-    LW.was=l?l.name:null; LW.step=l?1:0; LW.on=true; if(TRAIL.playing) trailPlay(); $("lw-title").textContent=l?"Edit Look":"New Look"; $("look-overlay").classList.add("show"); trkArt(); lwShow(); lwPlay();
+    LW.d=lwTake(l?"{ mode: "+JSON.stringify(name)+" }":trkFlat(trailEntryText())); if(l) LW.d.name=name; if(!lwPlain(LW.d.recipe)) lwStart(lwModes()[0]);
+    LW.was=l?l.name:null; LW.step=l?1:0; LW.on=true; if(TRAIL.playing) trailPlay(); $("lw-title").textContent=l?"Edit Style":"New Style"; $("look-overlay").classList.add("show"); trkArt(); lwShow(); lwPlay();
   }
   function lwShut(){ LW.on=false; LW.sim=null; LW.asked++; $("look-overlay").classList.remove("show"); if(LW.raf) cancelAnimationFrame(LW.raf); LW.raf=0; trkPics(); }
   function lwStart(mode){ LW.d.mode=mode; LW.d.recipe=LW.d.base=TRAIL.data.modeTexts[mode]; LW.d.own={}; LW.d.tail=false; }
@@ -71,7 +71,11 @@
   // a texture put on the look in place of its drawn body, or taken off again
   function lwWrap(name){
     lwHold(); const t=TRAIL.data.textures[name]; if(!t){ if(lwGet("texture")!==undefined) lwPut("texture", '""'); return lwKeep(); }
-    const hex="0x"+t.color.toString(16).toUpperCase().padStart(6, "0"); ["slices", "slicesUnder", "colors", "recolored", "tornTail", "crescent", "wisps", "tailCurve", "bandTail", "fadeTurn", "fadeThin"].forEach(k=>lwPut(k, null));
+    // (as wide as the drawing it takes the place of, its glow no bigger, and there for the whole fade)
+    const tall=lwGet("slices")===undefined?1:+(lwGet("sliceSize")||1); if(tall!==1){ lwPut("baseSize", String(+(lwNow("baseSize")*tall).toFixed(3))); lwPut("glowSize", String(+(lwNow("glowSize")/tall).toFixed(3))); } lwPut("fadeStages", null);
+    // (a glowing blade is thin in its box, and a picture there is all of it)
+    if(/true/.test(lwGet("blade")||"")){ lwPut("baseSize", String(+(lwNow("baseSize")*1.6).toFixed(3))); lwPut("fadeFrames", "4"); lwPut("textureAhead", "0.5"); lwPut("fadeTrim", "1"); ["blade", "bladeFade", "bladeEdge", "bladeCurve", "bladeSplit", "bladeFlicker", "bladeFlash", "glowSize", "strands"].forEach(k=>lwPut(k, null)); }
+    const hex="0x"+t.color.toString(16).toUpperCase().padStart(6, "0"); ["slices", "slicesUnder", "sliceSize", "sliceUnderSize", "colors", "recolored", "tornTail", "crescent", "wisps", "tailCurve", "bandTail", "fadeTurn", "fadeThin"].forEach(k=>lwPut(k, null));
     [["texture", JSON.stringify(name)], ["color", hex], ["drawnIn", hex], ["glowColor", hex], ["baseOpacity", "0.9"], ["rimWidth", "0"], ["streaks", "0"]].forEach(f=>lwPut(f[0], f[1])); LW.d.tail=false; ["color", "glowColor", "innerColor", "tailColor"].forEach(k=>delete LW.d.own[k]); lwKeep(); }
   function lwTail(kind){      // how a drawn sword's tail ends
     lwHold(); ["crescent", "wisps", "tornTail"].forEach(k=>lwPut(k, null)); if(kind==="crescent"){ lwPut("crescent", "0.6"); lwPut("wisps", "0.1"); } if(kind==="torn"){ lwPut("tornTail", "true"); lwPut("maxPoints", "14"); } lwKeep(); }
@@ -86,8 +90,13 @@
     lwHold(); const c=v===null?null:fxHex(String(v).replace("#", "").trim(), true); if(v!==null&&!/^0x[0-9A-F]{6}$/.test(c)) return LW.on?lwShow():trkSync(); if(c!==null) lwRaise(k);
     // (a comet's band runs from its colour to its tail's: once the tail is set the two are its whole list)
     if(k==="tail"||k==="color"&&LW.d.tail&&c){ const hex=n=>"0x"+(Number(n)&0xFFFFFF).toString(16).toUpperCase().padStart(6, "0"), head=k==="color"?c:hex(lwNow("color")), tail=k==="tail"?(c||trkOwn(LW.d.base, "colors")):hex(lwNow("tail"));
-      LW.d.tail=!(k==="tail"&&!c); if(LW.d.tail){ lwPut("color", head); lwPut("colors", "["+head+", "+tail+"]"); delete LW.d.own.color; } else lwPut("colors", tail||null); }
+      LW.d.tail=!(k==="tail"&&!c); if(LW.d.tail){ lwPut("color", head); lwShades(head); lwPut("colors", "["+head+", "+tail+"]"); delete LW.d.own.color; } else lwPut("colors", tail||null); }
     else if(c===null) delete LW.d.own[k]; else LW.d.own[k]=c; lwSoon(); }
+
+  // (the parts a mode names a colour for go with its main one, as the trail's own script shades them)
+  function lwShades(to){ const at=(c, s)=>c>>s&255, light=c=>(at(c, 16)*.3+at(c, 8)*.59+at(c, 0)*.11)/255, mix=(a, b, k)=>[16, 8, 0].reduce((o, s)=>o|Math.round(at(a, s)*(1-k)+at(b, s)*k)<<s, 0), main=Number(trkOwn(LW.d.base, "color")), c=Number(to);
+    ["innerColor", "rimColor", "glowColor"].forEach(k=>{ const own=trkOwn(LW.d.base, k); if(own===undefined) return; const part=Number(own), was=light(part), of=light(main);
+      lwPut(k, "0x"+(c===main?part:part===main?c:was<=of?mix(0, c, was/of):mix(c, 0xFFFFFF, (was-of)/(1-of))).toString(16).toUpperCase().padStart(6, "0")); }); }
 
   // ── the picture: the open move in the look, playing over and over at the game's speed. a move with no box to draw from
   // shows the example its look has in the panel
@@ -152,10 +161,10 @@
     const box=$("lw-step"), step=LW_STEPS[LW.step]; if(!LW.on) return; lwSim();
     $("lw-tabs").innerHTML=LW_STEPS.map((s, i)=>"<button class='"+(i===LW.step?"on":"")+"' aria-pressed='"+(i===LW.step)+"' onclick='lwGo("+i+")'>"+s+"</button>").join("");
     let html=lwNumberRows(step);
-    if(step==="Start") html="<div class='lk-tiles'>"+lwModes().map(m=>"<button class='lk-tile"+(m===LW.d.mode?" on":"")+"' aria-pressed='"+(m===LW.d.mode)+"' data-mode='"+trailEsc(m)+"' onclick='lwPick(this.dataset.mode)'><canvas width='192' height='112'></canvas><span>"+trailEsc(trkName(m))+"</span></button>").join("")+"</div>";
+    if(step==="Start") html=trkKinds(lwModes(), m=>"<button class='lk-tile"+(m===LW.d.mode?" on":"")+"' aria-pressed='"+(m===LW.d.mode)+"' data-mode='"+trailEsc(m)+"' onclick='lwPick(this.dataset.mode)'><canvas width='192' height='112'></canvas><span>"+trailEsc(trkName(m))+"</span></button>");
     if(step==="Shape") html=lwShape();
     if(step==="Color") html=lwColors();
-    if(step==="Name") html="<input id='lw-name' class='l-input' spellcheck='false' placeholder='Look Name' value='"+trailEsc(LW.d.name).replace(/'/g, "&#39;")+"' oninput='LW.d.name=this.value; $(\"lw-err\").textContent=\"\"'><div id='lw-err' class='err'></div>";
+    if(step==="Name") html="<input id='lw-name' class='l-input' spellcheck='false' placeholder='Style Name' value='"+trailEsc(LW.d.name).replace(/'/g, "&#39;")+"' oninput='LW.d.name=this.value; $(\"lw-err\").textContent=\"\"'><div id='lw-err' class='err'></div>";
     box.innerHTML=html; if(LW.step!==LW.shown){ box.scrollTop=0; LW.shown=LW.step; }
     box.querySelectorAll("[data-mode] canvas").forEach(c=>{ const p=TRK.pics[c.parentNode.dataset.mode]; if(p&&p.width===c.width) c.getContext("2d").drawImage(p, 0, 0); });
     $("lw-back").style.visibility=LW.step?"":"hidden"; $("lw-next").textContent=LW.step===LW_STEPS.length-1?"Save":"Next"; lwSync();
@@ -165,8 +174,10 @@
     box.querySelectorAll("[data-c]").forEach(r=>{ const h=trkHex(lwNow(r.dataset.c))||"#ffffff", w=r.querySelector("[type=color]"); if(document.activeElement!==w) w.value=h; r.querySelector(".v").value=h.toUpperCase(); r.querySelector(".fx-x").style.visibility=(r.dataset.c==="tail"?LW.d.tail:LW.d.own[r.dataset.c]!==undefined)?"":"hidden"; });
     box.querySelectorAll("[data-n], [data-c], [data-off]").forEach(r=>{ const off=lwOff(r.dataset.n||r.dataset.c||r.dataset.off); r.classList.toggle("off", off); r.title=!off?"":lwTexture()?"Doesn't Work With Texture Trails":"Doesn't Work With This Tail"; r.querySelectorAll("input, button").forEach(x=>{ x.disabled=off; }); });
     if(!LW.on) return; const e=LW.sim&&LW.sim.sim.error; $("lw-note").textContent=e||""; }
-  function lwBody(kind){ lwHold(); const names=Object.keys(TRAIL.data.textures); if(kind==="texture"){ if(!lwTexture()) lwWrap(names[0]); return; }
-    if(lwTexture()){ const near=trkNear(LW.d.recipe), m=LW.d.mode==="CUSTOM"||!TRAIL.data.modeTexts[LW.d.mode]?near:LW.d.mode, to=trkOwn(TRAIL.data.modeTexts[m], "texture")?lwModes().find(x=>!trkOwn(TRAIL.data.modeTexts[x], "texture")&&/sword/.test(trkOwn(TRAIL.data.modeTexts[x], "shape")||""))||m:m; if(!LW.on) return trkWear(to); lwStart(to); lwShow(); } }
+  function lwBody(kind){ lwHold(); const names=Object.keys(TRAIL.data.textures); if(kind==="texture"){ if(!lwTexture()) lwWrap([/true/.test(lwGet("blade")||"")?"trail_fire_direct":"", /true/.test(lwGet("thrust")||"")?"trail_fire_lunge":"", names[0]].find(n=>names.includes(n))); return; }
+    if(lwTexture()){ const near=trkNear(LW.d.recipe), m=LW.d.mode==="CUSTOM"||!TRAIL.data.modeTexts[LW.d.mode]?near:LW.d.mode, to=trkOwn(TRAIL.data.modeTexts[m], "texture")?lwDrawn(m):m; if(!LW.on) return trkWear(to); lwStart(to); lwShow(); } }
+  // (the drawn look of the same kind that is nearest, but for the colours a picture brings its own of)
+  function lwDrawn(m){ const like=lwModes().filter(x=>!trkOwn(TRAIL.data.modeTexts[x], "texture")&&trkKind(x)===trkKind(m)); return like.length?trkNear(["color", "glowColor"].reduce((r, k)=>trkPut(r, k, null), LW.d.recipe), like):m; }
   function lwChoose(){ LW.want=LW.on?null:TRAIL.entry; ipcSend("@@trail:texture:"+TRAIL.data.path); }
   // (a texture was added to the project: it is taken in as it is, so nothing unsaved is lost to reading the project again)
   window.onTrailTexture=function(t){ const d=TRAIL.data; if(!d||d.path!==t.project||!d.textures||!d.run) return; d.textures=t.textures; const more=r=>Object.assign({}, r, { sprites:Object.assign({}, r.sprites, { [t.name]:t.sprite }) }); d.run=d.run.kit?Object.assign({}, d.run, { kit:more(d.run.kit) }):more(d.run);
@@ -174,10 +185,11 @@
 
   function lwSave(){
     const name=LW.d.name===LW.was?LW.was:LW.d.name.replace(/[^\p{L}\p{N} _.+-]/gu, "").trim(), same=x=>x.toLowerCase()===name.toLowerCase(), no=t=>{ if(LW.step!==4) lwGo(4); $("lw-err").textContent=t; $("lw-name").focus(); };
-    if(!name) return no("Give the look a name."); if((TRAIL.data.modes||[]).some(m=>same(m)||same(trkName(m)))) return no(name+" is a built-in look."); if(trkLooks().some(l=>same(l.name)&&l.name!==LW.was)) return no(name+" is already a look.");
-    if(LW.was&&name!==LW.was&&trkMode("{}")===LW.was) return no(LW.was+" is the default look, so it keeps its name.");
+    if(!name) return no("Give the style a name."); if(name!==LW.was&&(TRAIL.data.modes||[]).some(m=>same(m)||same(trkName(m)))) return no(name+" is a built-in style."); if(trkLooks().some(l=>same(l.name)&&l.name!==LW.was)) return no(name+" is already a style.");
+    if(LW.was&&name!==LW.was&&trkMode("{}")===LW.was&&!trkAllCan()) return no(LW.was+" is the default style, so it keeps its name.");
     const text=lwText(name), was=LW.was&&trkLook(LW.was), now=fxText("looks"), list=trkLooks(), last=list[list.length-1], key=trkKey();
     if(was) trkLooksPut(now.slice(0, was.s)+text+now.slice(was.e)); else trkLooksPut(last?now.slice(0, last.comma||last.e)+(last.comma?"":",")+"\n\t"+text+now.slice(last.comma||last.e):"[\n\t"+text+"\n]");
     if(was&&was.name!==name) TRAIL.data.entries.forEach((e, i)=>{ const k="entry:"+i; if(fxText(k)&&trkUnquote(trkOwn(fxText(k), "mode"))===was.name) TRAIL.edits[k]=trkPut(fxText(k), "mode", JSON.stringify(name)); });
-    lwShut(); TRK.held=false; TRAIL.sims={}; if(key) fxCommit(key, was?fxText(key):trkTo(trkBare(fxText(key), true), name)); trailVars(); trailLanes(); trailDraw(); histSoon(); trailSaveShow();
+    if(was&&was.name!==name&&trkUnquote(trkOwn(trkAllText(), "mode"))===was.name) trkAllPut(trkPut(trkAllText(), "mode", JSON.stringify(name)));
+    lwShut(); TRK.held=false; TRAIL.sims={}; if(key&&was) fxCommit(key, fxText(key)); else if(key) trkWrite(trkTo(trkBare(trkText(), true), name)); trailVars(); trailLanes(); trailDraw(); histSoon(); trailSaveShow();
   }

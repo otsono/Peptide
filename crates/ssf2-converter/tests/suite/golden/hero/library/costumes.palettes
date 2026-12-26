@@ -1,0 +1,301 @@
+{
+  "colors": [
+    {
+      "$id": "5bea3600-3cde-5acf-bc9d-63f66269d146",
+      "color": "0xFF285AA0",
+      "name": "color_00",
+      "pluginMetadata": {}
+    },
+    {
+      "$id": "61a35036-0234-544c-8990-882a55e20cd9",
+      "color": "0xFF4C7EA0",
+      "name": "color_01",
+      "pluginMetadata": {}
+    },
+    {
+      "$id": "c2b0f052-aa51-5fc8-8c6b-0ada5d42b7b4",
+      "color": "0xFF6486A0",
+      "name": "color_02",
+      "pluginMetadata": {}
+    },
+    {
+      "$id": "8e5019b9-4b0c-55d6-a162-7782fb2c4342",
+      "color": "0xFF102030",
+      "name": "color_03",
+      "pluginMetadata": {}
+    },
+    {
+      "$id": "51faed50-85d6-5700-b23c-578025cb5ede",
+      "color": "0xFFE0D0B0",
+      "name": "color_04",
+      "pluginMetadata": {}
+    },
+    {
+      "$id": "6f26ecc4-fbd9-53da-aac8-10df2a7c4edb",
+      "color": "0xFF804020",
+      "name": "color_05",
+      "pluginMetadata": {}
+    }
+  ],
+  "export": true,
+  "guid": "5796fc99-8bb9-5ff6-9674-6ab930e5b61e",
+  "id": "heroCostumes",
+  "imageAsset": "bb3c396e-eebc-5aa8-abcf-35911ad9bf59",
+  "maps": [
+    {
+      "$id": "06204c0c-eefb-5fed-85b8-957cc7c976c3",
+      "colors": [
+        {
+          "paletteColorId": "5bea3600-3cde-5acf-bc9d-63f66269d146",
+          "targetColor": "0xFF285AA0"
+        },
+        {
+          "paletteColorId": "61a35036-0234-544c-8990-882a55e20cd9",
+          "targetColor": "0xFF4C7EA0"
+        },
+        {
+          "paletteColorId": "c2b0f052-aa51-5fc8-8c6b-0ada5d42b7b4",
+          "targetColor": "0xFF6486A0"
+        },
+        {
+          "paletteColorId": "8e5019b9-4b0c-55d6-a162-7782fb2c4342",
+          "targetColor": "0xFF102030"
+        },
+        {
+          "paletteColorId": "51faed50-85d6-5700-b23c-578025cb5ede",
+          "targetColor": "0xFFE0D0B0"
+        },
+        {
+          "paletteColorId": "6f26ecc4-fbd9-53da-aac8-10df2a7c4edb",
+          "targetColor": "0xFF804020"
+        }
+      ],
+      "name": "Default",
+      "pluginMetadata": {
+        "com.fraymakers.FraymakersMetadata": {
+          "isBase": true
+        }
+      }
+    },
+    {
+      "$id": "92e68562-12fc-5b1c-8768-b49755517e54",
+      "colors": [
+        {
+          "paletteColorId": "5bea3600-3cde-5acf-bc9d-63f66269d146",
+          "targetColor": "0xFF28A5A0"
+        },
+        {
+          "paletteColorId": "61a35036-0234-544c-8990-882a55e20cd9",
+          "targetColor": "0xFF4C81A0"
+        },
+        {
+          "paletteColorId": "c2b0f052-aa51-5fc8-8c6b-0ada5d42b7b4",
+          "targetColor": "0xFF6479A0"
+        },
+        {
+          "paletteColorId": "8e5019b9-4b0c-55d6-a162-7782fb2c4342",
+          "targetColor": "0xFF10DF30"
+        },
+        {
+          "paletteColorId": "51faed50-85d6-5700-b23c-578025cb5ede",
+          "targetColor": "0xFFE02FB0"
+        },
+        {
+          "paletteColorId": "6f26ecc4-fbd9-53da-aac8-10df2a7c4edb",
+          "targetColor": "0xFF80BF20"
+        }
+      ],
+      "name": "Alt 1",
+      "pluginMetadata": {
+        "com.fraymakers.FraymakersMetadata": {
+          "isBase": false
+        }
+      }
+    },
+    {
+      "$id": "bd0a7ebc-e45e-5c30-9d80-700108bf5cc4",
+      "colors": [
+        {
+          "paletteColorId": "5bea3600-3cde-5acf-bc9d-63f66269d146",
+          "targetColor": "0xFF1765A0"
+        },
+        {
+          "paletteColorId": "61a35036-0234-544c-8990-882a55e20cd9",
+          "targetColor": "0xFF7341A0"
+        },
+        {
+          "paletteColorId": "c2b0f052-aa51-5fc8-8c6b-0ada5d42b7b4",
+          "targetColor": "0xFF5BB9A0"
+        },
+        {
+          "paletteColorId": "8e5019b9-4b0c-55d6-a162-7782fb2c4342",
+          "targetColor": "0xFF2F1F30"
+        },
+        {
+          "paletteColorId": "51faed50-85d6-5700-b23c-578025cb5ede",
+          "targetColor": "0xFFDFEFB0"
+        },
+        {
+          "paletteColorId": "6f26ecc4-fbd9-53da-aac8-10df2a7c4edb",
+          "targetColor": "0xFFBF7F20"
+        }
+      ],
+      "name": "Alt 2",
+      "pluginMetadata": {
+        "com.fraymakers.FraymakersMetadata": {
+          "isBase": false
+        }
+      }
+    },
+    {
+      "$id": "602ad65e-0290-55a1-8461-43c1546c47aa",
+      "colors": [
+        {
+          "paletteColorId": "5bea3600-3cde-5acf-bc9d-63f66269d146",
+          "targetColor": "0xFF285A5F"
+        },
+        {
+          "paletteColorId": "61a35036-0234-544c-8990-882a55e20cd9",
+          "targetColor": "0xFF4C7E5F"
+        },
+        {
+          "paletteColorId": "c2b0f052-aa51-5fc8-8c6b-0ada5d42b7b4",
+          "targetColor": "0xFF64865F"
+        },
+        {
+          "paletteColorId": "8e5019b9-4b0c-55d6-a162-7782fb2c4342",
+          "targetColor": "0xFF1020CF"
+        },
+        {
+          "paletteColorId": "51faed50-85d6-5700-b23c-578025cb5ede",
+          "targetColor": "0xFFE0D04F"
+        },
+        {
+          "paletteColorId": "6f26ecc4-fbd9-53da-aac8-10df2a7c4edb",
+          "targetColor": "0xFF8040DF"
+        }
+      ],
+      "name": "Alt 3",
+      "pluginMetadata": {
+        "com.fraymakers.FraymakersMetadata": {
+          "isBase": false
+        }
+      }
+    },
+    {
+      "$id": "3593cbd4-a5e3-518d-a828-2ab637aecaf8",
+      "colors": [
+        {
+          "paletteColorId": "5bea3600-3cde-5acf-bc9d-63f66269d146",
+          "targetColor": "0xFF585AA0"
+        },
+        {
+          "paletteColorId": "61a35036-0234-544c-8990-882a55e20cd9",
+          "targetColor": "0xFF3C7EA0"
+        },
+        {
+          "paletteColorId": "c2b0f052-aa51-5fc8-8c6b-0ada5d42b7b4",
+          "targetColor": "0xFF1486A0"
+        },
+        {
+          "paletteColorId": "8e5019b9-4b0c-55d6-a162-7782fb2c4342",
+          "targetColor": "0xFF602030"
+        },
+        {
+          "paletteColorId": "51faed50-85d6-5700-b23c-578025cb5ede",
+          "targetColor": "0xFF90D0B0"
+        },
+        {
+          "paletteColorId": "6f26ecc4-fbd9-53da-aac8-10df2a7c4edb",
+          "targetColor": "0xFFF04020"
+        }
+      ],
+      "name": "Red",
+      "pluginMetadata": {
+        "com.fraymakers.FraymakersMetadata": {
+          "isBase": false
+        }
+      }
+    },
+    {
+      "$id": "585b4062-351f-5fee-b2e1-9d9efa9a1de1",
+      "colors": [
+        {
+          "paletteColorId": "5bea3600-3cde-5acf-bc9d-63f66269d146",
+          "targetColor": "0xFF282AA0"
+        },
+        {
+          "paletteColorId": "61a35036-0234-544c-8990-882a55e20cd9",
+          "targetColor": "0xFF4C0EA0"
+        },
+        {
+          "paletteColorId": "c2b0f052-aa51-5fc8-8c6b-0ada5d42b7b4",
+          "targetColor": "0xFF64F6A0"
+        },
+        {
+          "paletteColorId": "8e5019b9-4b0c-55d6-a162-7782fb2c4342",
+          "targetColor": "0xFF105030"
+        },
+        {
+          "paletteColorId": "51faed50-85d6-5700-b23c-578025cb5ede",
+          "targetColor": "0xFFE0A0B0"
+        },
+        {
+          "paletteColorId": "6f26ecc4-fbd9-53da-aac8-10df2a7c4edb",
+          "targetColor": "0xFF803020"
+        }
+      ],
+      "name": "Green",
+      "pluginMetadata": {
+        "com.fraymakers.FraymakersMetadata": {
+          "isBase": false
+        }
+      }
+    },
+    {
+      "$id": "dd38a493-9280-5118-a2bf-b4df23c6a90a",
+      "colors": [
+        {
+          "paletteColorId": "5bea3600-3cde-5acf-bc9d-63f66269d146",
+          "targetColor": "0xFF285AD0"
+        },
+        {
+          "paletteColorId": "61a35036-0234-544c-8990-882a55e20cd9",
+          "targetColor": "0xFF4C7ED0"
+        },
+        {
+          "paletteColorId": "c2b0f052-aa51-5fc8-8c6b-0ada5d42b7b4",
+          "targetColor": "0xFF6486D0"
+        },
+        {
+          "paletteColorId": "8e5019b9-4b0c-55d6-a162-7782fb2c4342",
+          "targetColor": "0xFF102040"
+        },
+        {
+          "paletteColorId": "51faed50-85d6-5700-b23c-578025cb5ede",
+          "targetColor": "0xFFE0D0C0"
+        },
+        {
+          "paletteColorId": "6f26ecc4-fbd9-53da-aac8-10df2a7c4edb",
+          "targetColor": "0xFF804050"
+        }
+      ],
+      "name": "Blue",
+      "pluginMetadata": {
+        "com.fraymakers.FraymakersMetadata": {
+          "isBase": false
+        }
+      }
+    }
+  ],
+  "pluginMetadata": {
+    "com.fraymakers.FraymakersMetadata": {
+      "version": "0.3.1"
+    }
+  },
+  "plugins": [
+    "com.fraymakers.FraymakersMetadata"
+  ],
+  "tags": [],
+  "version": 1
+}

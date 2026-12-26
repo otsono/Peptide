@@ -3205,26 +3205,12 @@ pub fn inject_stage_shape_check(blocks: &mut Blocks, doc_class: &str) -> anyhow:
 /// Absent from a stripped build, in which case there is simply nothing to say.
 fn source_location(abc: &Abc, code: &[u8]) -> Option<(String, u32)> {
     let (mut file, mut line) = (None, None);
-    let mut i = 0usize;
-    while i < code.len() && (file.is_none() || line.is_none()) {
-        let op = code[i]; i += 1;
-        let (n30, fixed) = operand_shape(op);
-        let mut first = None;
-        for k in 0..n30 {
-            let (mut v, mut sh) = (0u32, 0u32);
-            for _ in 0..5 {
-                if i >= code.len() { break }
-                let b = code[i]; i += 1;
-                v |= ((b & 0x7f) as u32) << sh;
-                if b & 0x80 == 0 { break }
-                sh += 7;
-            }
-            if k == 0 { first = Some(v); }
-        }
-        i += fixed;
-        match op {
-            0xf1 => file = first.and_then(|f| abc.strings.get(f as usize - 1).cloned()),
-            0xf0 => line = first,
+    for (at, _) in crate::declared_write::instructions(code) {
+        if file.is_some() && line.is_some() { break }
+        let first = crate::disasm::u30(code, &mut (at + 1));
+        match code[at] {
+            0xf1 => file = abc.strings.get(first as usize - 1).cloned(),
+            0xf0 => line = Some(first),
             _ => {}
         }
     }
@@ -3232,21 +3218,6 @@ fn source_location(abc: &Abc, code: &[u8]) -> Option<(String, u32)> {
     // the compiler writes a full authoring path; only the file itself means anything to a reader
     let short = f.rsplit([';', '\\', '/']).next().unwrap_or(&f).to_string();
     Some((short, line?))
-}
-
-/// (u30 operand count, trailing fixed bytes) per opcode. Getting one entry wrong walks the rest of
-/// a method at the wrong offset, which reads as plausible nonsense rather than as an error.
-fn operand_shape(op: u8) -> (usize, usize) {
-    match op {
-        0x04|0x05|0x06|0x08|0x25|0x2c|0x2d|0x2e|0x2f|0x31|0x40|0x41|0x42|0x49|0x53|0x55|0x56|0x58
-        |0x59|0x5a|0x5d|0x5e|0x5f|0x60|0x61|0x62|0x63|0x66|0x68|0x6a|0x6c|0x6d|0x6e|0x6f|0x80|0x86
-        |0x92|0x94|0xb2|0xc2|0xc3|0xf0|0xf1|0xf2 => (1, 0),
-        0x32|0x43|0x44|0x45|0x46|0x4a|0x4c|0x4e|0x4f => (2, 0),
-        0x24|0x65 => (0, 1),
-        0x0c..=0x1a => (0, 3),
-        0xef => (3, 2),
-        _ => (0, 0),
-    }
 }
 
 /// Attribute a thrown error to the place it came from, and let it carry on.
@@ -3418,29 +3389,13 @@ pub fn inject_error_locator(blocks: &mut Blocks, doc_class: &str, class_local: &
 /// diminishing return.
 fn line_regions(code: &[u8]) -> Vec<(u32, u32, u32)> {
     let mut marks: Vec<(u32, u32)> = Vec::new();
-    let mut i = 0usize;
-    while i < code.len() {
-        let at = i as u32;
-        let op = code[i]; i += 1;
-        let (n30, fixed) = operand_shape(op);
-        let mut first = None;
-        for k in 0..n30 {
-            let (mut v, mut sh) = (0u32, 0u32);
-            for _ in 0..5 {
-                if i >= code.len() { break }
-                let b = code[i]; i += 1;
-                v |= ((b & 0x7f) as u32) << sh;
-                if b & 0x80 == 0 { break }
-                sh += 7;
-            }
-            if k == 0 { first = Some(v); }
-        }
-        i += fixed;
-        if op == 0xf0 { if let Some(l) = first { marks.push((at, l)); } }
-        if marks.len() > 1000 { break }
+    let mut whole = true;
+    for (at, len) in crate::declared_write::instructions(code) {
+        if code[at] == 0xf0 { marks.push((at as u32, crate::disasm::u30(code, &mut (at + 1)))); }
+        if marks.len() > 1000 { whole = at + len == code.len(); break }
     }
     // (past the cap the rest of the method is no one line's, so it gets no region)
-    let end = if i < code.len() { None } else { Some(code.len() as u32) };
+    let end = whole.then_some(code.len() as u32);
     marks.iter().enumerate()
         .filter_map(|(n, (at, line))| Some((*at, marks.get(n + 1).map(|(a, _)| *a).or(end)?, *line)))
         .filter(|(f, t, _)| t > f)
@@ -4599,105 +4554,291 @@ mod tests {
         }
     }
 
-    /// The engine slowdown fixes go into the installed build: each method starts with its
-    /// check, grew by exactly that, and the patched file reads back whole.
-    #[test]
-    fn slowdown_fixes_patch_the_installed_build() {
-        let Some(inp) = live_swf() else { eprintln!("SSF2.swf missing; skip"); return };
-        let outp = std::env::temp_dir().join("peptide-test-SSF2-slowdowns.swf");
-        patch_file_with(&inp, &outp, |b| { inject_recolour_once(b)?; inject_shared_ground_options(b) }).expect("patch");
-        let (before, after) = (read_blocks(&inp).expect("read"), read_blocks(&outp).expect("re-read patched"));
-        let code = |blocks: &Blocks, class: &str, name: &str| {
-            let abc = &blocks.abcs[blocks.index_of(class).expect("the class")];
-            abc.bodies[own_method_body(abc, class, name).expect("the method")].code.clone()
+    const DOC: &str = "com.mcleodgaming.ssf2.Main";
+    /// where the hooks go besides the manifest's own: the class and its members, as source
+    const HOOKED: [(&str, &str); 2] = [
+        ("Utils", "public static function replacePaletteHelper(a:*, b:*):void { try { a.b = b; } catch (e:*) { b = e; } } \
+                   public static function replacePalette(a:*, b:*, c:*, d:Boolean = false, f:* = null):void { try { a.b = b; } catch (e:*) { b = e; } }"),
+        (SSF2_RESOURCE_CLASS, ""),
+    ];
+
+    /// a made-up class with the name and members the table asks for, each doing nothing of its own:
+    /// `left_out` (class, member) is the one it does without
+    fn made(class: &str, left_out: Option<(&str, &str)>) -> test_content::Source {
+        let mut body = String::new();
+        for m in SSF2_MANIFEST.iter().filter(|s| s.class == class).filter_map(|s| s.member).filter(|m| left_out != Some((class, m))) {
+            body += &match m {
+                // (what a hook goes into is a method; the rest are fields or getters by turns)
+                "getControlStatus" | "checkDisclaimer" => format!("public function {m}():int {{ var n:int = 3; return n; }}\n"),
+                "AttackDataObj" => continue,
+                m if m.starts_with(char::is_uppercase) => format!("public function get {m}():* {{ return null; }}\n"),
+                m if m.len() % 2 == 0 => format!("public var {m}:*;\n"),
+                m => format!("public static function {m}(a:* = null):* {{ return a; }}\n"),
+            };
+        }
+        if class == "StageData" { body += "public function testGroundWithCoord(x:Number, y:Number, o:* = null):* { try { return o.at(x, y); } catch (e:*) { o = e; } return o; }\n"; }
+        if class == "Main" { body += "private static var ROOT:Main;\npublic function Main() { super(); var n:int = 1; try { ROOT = this; n = this.numChildren; } catch (e:*) { n = 2; } }\n"; }
+        if class == SSF2_RESOURCE_CLASS {
+            body += &format!("public var {SSF2_RESOURCE_FILE_FIELD}:String;\npublic var {SSF2_RESOURCE_LOADER_FIELD}:*;\npublic function {SSF2_RESOURCE_LOAD_METHOD}():void {{ }}\n");
+            for m in SSF2_RESOURCE_ERROR_METHODS { body += &format!("public function {m}(e:*):void {{ }}\n"); }
+        }
+        body += HOOKED.iter().find(|(c, _)| *c == class).map_or("", |(_, b)| b);
+        // (what the table finds through a class's parent is the parent's here too)
+        if class == "Base" && left_out != Some(("Character", "AttackDataObj")) { body += "protected function get AttackDataObj():* { return null; }\n"; }
+        let parent = match class { "Main" => " extends flash.display.MovieClip", "Character" => " extends Base", _ => "" };
+        test_content::source(class, format!("package {SSF2_PKG} {{ public dynamic class {class}{parent} {{\n{body}}} }}"))
+    }
+
+    /// every class of the made-up game, a parent before what extends it
+    fn classes() -> Vec<&'static str> {
+        let mut all = vec!["Base"];
+        for c in SSF2_MANIFEST.iter().map(|s| s.class).chain(HOOKED.iter().map(|h| h.0)) { if !all.contains(&c) { all.push(c); } }
+        all
+    }
+
+    /// one class compiled on its own, as a build that gives each a block has it
+    fn alone(class: &str, left_out: Option<(&str, &str)>) -> Vec<u8> {
+        let others: Vec<String> = classes().into_iter().filter(|c| *c != class).map(|c| format!("{SSF2_PKG}.{c}")).collect();
+        test_content::blocks::block(&others.iter().map(String::as_str).collect::<Vec<_>>(), &[made(class, left_out)])
+    }
+
+    /// the made-up game's blocks: all its classes in one, or one a class
+    fn game(split: bool) -> &'static [Vec<u8>] {
+        static GAME: std::sync::OnceLock<[Vec<Vec<u8>>; 2]> = std::sync::OnceLock::new();
+        &GAME.get_or_init(|| [
+            vec![test_content::blocks::block(&[], &classes().into_iter().map(|c| made(c, None)).collect::<Vec<_>>())],
+            classes().into_iter().map(|c| alone(c, None)).collect(),
+        ])[split as usize]
+    }
+
+    fn blocks_of(blocks: &[Vec<u8>]) -> Blocks { Blocks::new(blocks.iter().map(|b| parse(b).expect("a block reads")).collect()) }
+
+    /// a movie of those blocks among every kind of tag. ahead of them are two empty ones, in the older
+    /// tag and in one short enough for a two-byte header: neither is the patcher's to change
+    fn movie(split: bool) -> Vec<u8> {
+        let mut blocks = vec![test_content::blocks::nothing(); 2];
+        blocks.extend_from_slice(game(split));
+        test_content::blocks::every_tag(&blocks)
+    }
+
+    /// a movie's tags, each by its number and its body, and what its header says
+    fn tags(movie: &[u8]) -> (String, Vec<(u16, Vec<u8>)>) {
+        let buf = swf::decompress_swf(movie).expect("a movie");
+        let (t, mut at, mut out) = (&buf.data, 0, Vec::new());
+        while at < t.len() {
+            let head = u16::from_le_bytes([t[at], t[at + 1]]);
+            let (from, len) = if head & 0x3f == 0x3f { (at + 6, u32::from_le_bytes(t[at + 2..at + 6].try_into().unwrap()) as usize) } else { (at + 2, (head & 0x3f) as usize) };
+            out.push((head >> 6, t[from..from + len].to_vec()));
+            at = from + len;
+        }
+        (format!("{:?}", buf.header.swf_header()), out)
+    }
+
+    /// the movie patched with `f`: its blocks before and after. every tag that is not a changed block
+    /// comes through byte for byte in its place, and `touched` blocks are the changed ones
+    fn patched(split: bool, touched: usize, f: impl FnOnce(&mut Blocks) -> anyhow::Result<()>) -> (Blocks, Blocks) {
+        let was = movie(split);
+        let is = patch_bytes_with(&was, f).expect("patch");
+        let ((head, a), (head_after, b)) = (tags(&was), tags(&is));
+        assert_eq!((head, a.len()), (head_after, b.len()));
+        let changed: Vec<u16> = a.iter().zip(&b).filter(|(a, b)| a != b).map(|(a, b)| { assert_eq!(a.0, b.0); a.0 }).collect();
+        assert_eq!(changed, vec![TAG_DO_ABC2; touched]);
+        let read = |t: &[(u16, Vec<u8>)]| {
+            // (each block's tag says how it loads and is named, as before)
+            let of: Vec<&[u8]> = t.iter().filter(|t| t.0 == TAG_DO_ABC2).map(|t| &t.1[..]).collect();
+            for (i, b) in of.iter().enumerate() { assert_eq!((b[0], &b[1..8]), ((i + 1) as u8 % 2, &b"\0\0\0kit\0"[..])); }
+            Blocks::new(of.iter().map(|b| parse(&b[8..]).expect("a block reads back whole")).collect())
         };
-        for (class, name) in [("Utils", "replacePaletteHelper"), ("Utils", "replacePalette"), ("StageData", "testGroundWithCoord")] {
-            let (was, is) = (code(&before, class, name), code(&after, class, name));
-            assert!(is.len() > was.len() && is.ends_with(&was), "{class}.{name} keeps all of its own code after the check");
-            assert_eq!(&is[..2], &[OP_GETLOCAL0, OP_PUSHSCOPE], "{class}.{name} starts with the check");
+        (read(&a), read(&b))
+    }
+
+    fn method<'a>(blocks: &'a Blocks, class: &str, name: &str) -> &'a MethodBody {
+        let abc = &blocks.abcs[blocks.index_of(class).expect("the class")];
+        if name == "<ctor>" {
+            let init = abc.instances[abc.find_class_by_name(class).unwrap()].iinit;
+            return abc.bodies.iter().find(|b| b.method == init).expect("the constructor");
         }
-        let _ = std::fs::remove_file(&outp);
+        &abc.bodies[own_method_body(abc, class, name).expect("the method")]
     }
 
-    /// The installed game's main file for the live tests: `PEPTIDE_SSF2_SWF`, else the build
-    /// these were written against. `None` (the tests skip) when neither is there.
-    fn live_swf() -> Option<std::path::PathBuf> {
-        let p = std::env::var_os("PEPTIDE_SSF2_SWF").map(std::path::PathBuf::from).unwrap_or_else(||
-            "/Users/jimmy/Downloads/SSF2BetaMac_v1.4.0.1-standalone 2/SSF2.app/Contents/Resources/SSF2.swf".into());
-        p.exists().then_some(p)
+    /// what was put ahead of a method's own code, which is all still there with its handlers around
+    /// what they were around
+    fn put_ahead(before: &Blocks, after: &Blocks, class: &str, name: &str) -> Vec<u8> {
+        let (was, is) = (method(before, class, name), method(after, class, name));
+        assert!(is.code.len() > was.code.len() && is.code.ends_with(&was.code), "{class}.{name} keeps all of its own code");
+        let n = (is.code.len() - was.code.len()) as u32;
+        let spans = |b: &MethodBody, by: u32| b.exceptions.iter().map(|e| (e.from + by, e.to + by, e.target + by)).collect::<Vec<_>>();
+        assert!(!was.exceptions.is_empty());
+        assert_eq!(spans(is, 0)[..was.exceptions.len()], spans(was, n), "{class}.{name}");
+        is.code[..n as usize].to_vec()
     }
 
-    /// The link goes into the installed build however it lays its code out (one block, or a
-    /// block a class): every hook finds its class, the patched file reads back whole, and what
-    /// the hooks in other classes reach the document through is declared on the document.
+    /// the names `code` refers to, in the order it first does
+    fn named(blocks: &Blocks, class: &str, code: &[u8]) -> Vec<String> {
+        let abc = &blocks.abcs[blocks.index_of(class).unwrap()];
+        crate::disasm::names_used(code).into_iter().map(|n| abc.multiname_local(n).unwrap_or_default()).collect()
+    }
+
+    /// Each slow method starts with its check, whichever way the build lays its code out.
     #[test]
-    fn link_patches_the_installed_layout() {
-        let Some(inp) = live_swf() else { eprintln!("SSF2.swf missing; skip"); return };
-        let doc = "com.mcleodgaming.ssf2.Main";
-        let outp = std::env::temp_dir().join("peptide-test-SSF2-link.swf");
-        patch_file_with(&inp, &outp, |b| {
-            preflight(b)?;
-            inject_socket_link(b, doc, "127.0.0.1", 19999)?;
-            inject_input_applicator(b, doc)?;
-            inject_ready_signal(b, doc)?;
-            inject_error_reporter(b, doc)?;
-            inject_load_error_reporter(b, doc)?;
-            inject_package_error_reporter(b, doc)
-        }).expect("patch");
-        let (before, after) = (read_blocks(&inp).expect("read"), read_blocks(&outp).expect("re-read patched"));
-        assert_eq!(before.len(), after.len(), "no block lost or added");
-        assert!(after.member_ns(doc, "peptideSock").is_some(), "the link socket is on the document");
-        assert!(after.member_ns("Controller", "getControlStatus").is_some());
-        // a hook in another block reads the document through a public name of the document's
-        if after.index_of(doc) != after.index_of("DisclaimerMenu") {
-            assert_eq!(after.member_ns(doc, ROOT_ALIAS).map(|(kind, _)| kind), Some(NS_PACKAGE));
+    fn slowdown_fixes_go_ahead_of_each_method() {
+        for split in [false, true] {
+            let (before, after) = patched(split, if split { 2 } else { 1 }, |b| { inject_recolour_once(b)?; inject_shared_ground_options(b) });
+            let mut leaves = Vec::new();
+            for (class, name, asks) in [("Utils", "replacePaletteHelper", "recolourDone"), ("Utils", "replacePalette", "recolourReset"), ("StageData", "testGroundWithCoord", "groundOptions")] {
+                let ahead = put_ahead(&before, &after, class, name);
+                assert_eq!(ahead[..2], [OP_GETLOCAL0, OP_PUSHSCOPE], "{class}.{name}");
+                assert_eq!(ahead[ahead.len() - 1], OP_POPSCOPE, "{class}.{name}");
+                assert_eq!(named(&after, class, &ahead), ["PeptideInterp", asks]);
+                leaves.push(ahead.contains(&OP_RETURNVOID));
+            }
+            assert_eq!(leaves, [true, false, false], "only a picture already recoloured is left alone");
         }
-        let _ = std::fs::remove_file(&outp);
     }
 
     #[test]
-    fn patch_ssf2_marker_reparse() {
-        let Some(inp) = live_swf() else { eprintln!("SSF2.swf missing; skip"); return };
-        let inp = inp.as_path();
-        let outp = std::env::temp_dir().join("peptide-test-SSF2-patched.swf");
-        let outp = outp.as_path();
-        patch_file(inp, outp, "com.mcleodgaming.ssf2.Main",
-            "/tmp/peptide_ssf2_marker.txt", "alive").expect("patch");
-        // re-parse the patched SWF and the injected ABC to confirm validity
-        let data = std::fs::read(outp).unwrap();
-        let buf = swf::decompress_swf(&data[..]).expect("re-decompress patched");
-        let parsed = swf::parse_swf(&buf).expect("re-parse patched");
-        let abc_bytes: &[u8] = parsed.tags.iter().find_map(|t| if let swf::Tag::DoAbc2(a)=t {Some(a.data)} else {None}).expect("DoAbc2");
-        let abc = crate::abc_codec::parse(abc_bytes).expect("re-parse injected abc (full consume)");
-        eprintln!("patched ABC re-parses: strings={} multinames={} bodies={}", abc.strings.len(), abc.multinames.len(), abc.bodies.len());
+    fn slowdown_fixes_refuse_a_method_of_another_shape() {
+        let refused = |class: &str, from: &str, to: &str, f: fn(&mut Blocks) -> anyhow::Result<()>| {
+            let mut s = made(class, None);
+            assert!(s.text.contains(from));
+            s.text = s.text.replace(from, to);
+            f(&mut blocks_of(&[test_content::blocks::block(&[], &[s])])).unwrap_err().to_string()
+        };
+        assert_eq!(refused("Utils", "c:*, d:Boolean = false, f:* = null", "c:*", inject_recolour_once), "Utils.replacePalette takes 3 arguments: the one that puts pictures back is the fourth");
+        assert_eq!(refused("StageData", "o:* = null", "o:* = null, p:* = null", inject_shared_ground_options), "StageData.testGroundWithCoord takes 4 arguments: its options were the third of three");
+        assert_eq!(refused("Utils", "replacePaletteHelper", "another", inject_recolour_once), "Utils has no method replacePaletteHelper of its own");
     }
 
-    /// The whole SSF2_MANIFEST must resolve against the installed SSF2 — a regression
-    /// guard so a wrong/renamed manifest entry is caught here, and `preflight` passes on
-    /// the supported build. Skips cleanly when the SSF2 corpus isn't present.
-    #[test]
-    fn manifest_resolves_against_real_ssf2() {
-        let Some(inp) = live_swf() else { eprintln!("SSF2.swf missing; skip"); return };
-        let inp = inp.as_path();
-        let abc = read_blocks(inp).expect("read blocks");
-        let missing: Vec<_> = verify_symbols(&abc).into_iter().filter(|(_, ok)| !ok)
-            .map(|(s, _)| s.member.map(|m| format!("{}.{m}", s.class)).unwrap_or_else(|| s.class.into()))
-            .collect();
-        assert!(missing.is_empty(), "manifest symbols not resolving: {missing:?}");
-        preflight(&abc).expect("preflight should pass on the supported SSF2 build");
+    fn link(b: &mut Blocks) -> anyhow::Result<()> {
+        preflight(b)?;
+        inject_socket_link(b, DOC, "127.0.0.1", 19999)?;
+        inject_input_applicator(b, DOC)?;
+        inject_ready_signal(b, DOC)?;
+        inject_error_reporter(b, DOC)?;
+        inject_load_error_reporter(b, DOC)?;
+        inject_package_error_reporter(b, DOC)
     }
 
-    /// The detection logic itself: a real class resolves (walking the super chain for an
-    /// inherited member), a bogus class/member does not.
+    /// The link goes in however a build lays its code out: every hook finds its class, and what the
+    /// hooks in other classes reach the document through is declared on the document, once.
     #[test]
-    fn verify_detects_missing_symbols() {
-        let Some(inp) = live_swf() else { eprintln!("SSF2.swf missing; skip"); return };
-        let inp = inp.as_path();
-        let abc = read_blocks(inp).expect("read blocks");
-        assert!(abc.index_of("NoSuchClass_xyz").is_none());
-        assert!(abc.index_of("Character").is_some(), "Character exists");
-        assert!(class_has_member(&abc, "Character", "AttackDataObj"), "inherited member resolves via super chain");
-        assert!(!class_has_member(&abc, "Character", "noSuchMember_xyz"), "bogus member is reported missing");
+    fn the_link_goes_into_either_layout() {
+        for split in [false, true] {
+            // (one block a class: the document's, the two hooks' and the loader's)
+            let (before, after) = patched(split, if split { 4 } else { 1 }, link);
+            assert_eq!(after.member_ns(DOC, "peptideSock"), Some((NS_PACKAGE, String::new())), "the link socket is on the document");
+            // the document keeps itself under a name only its own block can use, so another block needs a public one
+            assert_eq!(after.member_ns(DOC, "ROOT"), Some((NS_PRIVATE, DOC.replace(".Main", ":Main"))));
+            assert_eq!(after.member_ns(DOC, ROOT_ALIAS), split.then(|| (NS_PACKAGE, String::new())));
+            let doc = &after.abcs[after.index_of(DOC).unwrap()];
+            let ci = doc.find_class_by_name(DOC).unwrap();
+            assert_eq!(doc.classes[ci].traits.iter().filter(|t| doc.multiname_local(t.name).as_deref() == Some(ROOT_ALIAS)).count(), split as usize);
+            put_ahead(&before, &after, DOC, "<ctor>");
+            for (class, name) in [("DisclaimerMenu", "checkDisclaimer"), (SSF2_RESOURCE_CLASS, SSF2_RESOURCE_ERROR_METHODS[0]), (SSF2_RESOURCE_CLASS, SSF2_RESOURCE_ERROR_METHODS[1])] {
+                let used = named(&after, class, &method(&after, class, name).code);
+                assert!(used.iter().any(|n| n == if split { ROOT_ALIAS } else { "ROOT" }) && !used.iter().any(|n| n == if split { "ROOT" } else { ROOT_ALIAS }), "{class}.{name}: {used:?}");
+            }
+            let (was, is) = (method(&before, "Controller", "getControlStatus"), method(&after, "Controller", "getControlStatus"));
+            assert!(is.code.len() > was.code.len() && is.local_count >= was.local_count);
+        }
+    }
+
+    /// A build whose document says where it is under a public name needs no other.
+    #[test]
+    fn a_public_document_needs_no_other_name() {
+        let mut main = made("Main", None);
+        main.text = main.text.replace("private static", "public static");
+        let mut all = game(true).to_vec();
+        let at = classes().iter().position(|c| *c == "Main").unwrap();
+        all[at] = test_content::blocks::block(&[], &[main]);
+        let mut b = blocks_of(&all);
+        link(&mut b).expect("patch");
+        assert_eq!((b.member_ns(DOC, "ROOT"), b.member_ns(DOC, ROOT_ALIAS)), (Some((NS_PACKAGE, String::new())), None));
+    }
+
+    /// The marker's writing goes ahead of the document's constructor, and the game's own code after it.
+    #[test]
+    fn the_marker_goes_ahead_of_the_constructor() {
+        let (before, after) = patched(false, 1, |b| inject_startup_marker(b, DOC, "/kit/marker.txt", "alive"));
+        let ahead = put_ahead(&before, &after, DOC, "<ctor>");
+        let abc = &after.abcs[after.index_of(DOC).unwrap()];
+        let said: Vec<&str> = crate::declared_write::instructions(&ahead).into_iter().filter(|(at, _)| ahead[*at] == OP_PUSHSTRING)
+            .map(|(at, _)| abc.strings[crate::disasm::u30(&ahead, &mut (at + 1)) as usize - 1].as_str()).collect();
+        assert_eq!(said, ["/kit/marker.txt", "alive"]);
+        assert_eq!(named(&after, DOC, &ahead)[..2], ["File", "FileStream"]);
+        assert_eq!(method(&after, DOC, "<ctor>").local_count, method(&before, DOC, "<ctor>").local_count + 2, "its two values have room of their own");
+        assert!(patch_bytes_with(&movie(false), |b| inject_startup_marker(b, "kit.Nobody", "a", "b")).unwrap_err().to_string().contains("class kit.Nobody not found"));
+    }
+
+    /// Everything the table asks for is found in a build that has it, and anything one lacks is named:
+    /// patching stops for what it can't do without, and goes on without the rest.
+    #[test]
+    fn what_a_build_lacks_is_named() {
+        for split in [false, true] {
+            let whole = blocks_of(game(split));
+            assert!(verify_symbols(&whole).iter().all(|(_, ok)| *ok));
+            preflight(&whole).expect("nothing is missing");
+        }
+        for s in SSF2_MANIFEST {
+            let mut all = game(true).to_vec();
+            let at = |c: &str| classes().iter().position(|k| *k == c).unwrap();
+            match s.member {
+                Some("AttackDataObj") => all[at("Base")] = alone("Base", Some((s.class, "AttackDataObj"))),
+                Some(m) => all[at(s.class)] = alone(s.class, Some((s.class, m))),
+                None => { all.remove(at(s.class)); }
+            }
+            let b = blocks_of(&all);
+            let lacks = |k: &Ssf2Symbol| k.class == s.class && (s.member.is_none() || k.member == s.member);
+            for (k, ok) in verify_symbols(&b) { assert_eq!(ok, !lacks(k), "{}.{:?} without {}.{:?}", k.class, k.member, s.class, s.member); }
+            let missing: Vec<String> = SSF2_MANIFEST.iter().filter(|k| k.critical && lacks(k))
+                .map(|k| format!("  {}{} \u{2014} {}", k.class, k.member.map(|m| format!(".{m}")).unwrap_or_default(), k.why)).collect();
+            match preflight(&b) {
+                Ok(()) => assert!(missing.is_empty(), "{missing:?}"),
+                Err(e) => assert_eq!(e.to_string().split_once('\n').unwrap().1, missing.join("\n")),
+            }
+        }
+    }
+
+    /// A member is found on the class, on its instances, or on a parent in another block, under the
+    /// name it was declared by; what nobody declares is not.
+    #[test]
+    fn members_are_found_through_parents() {
+        let part = |class: &str, text: &str| test_content::source(class, format!("package kit {{ public class {class} {text} }}"));
+        let parts = [
+            part("Root", "{ protected var kept:int; internal function near():void { } public static var COUNT:int; }"),
+            part("Mid", "extends Root { private var own:int; public function get size():int { return 1; } }"),
+            part("Leaf", "extends Mid { public var kept2:int; }"),
+        ];
+        let split: Vec<Vec<u8>> = parts.iter().map(|p| test_content::blocks::block(&["kit.Root", "kit.Mid", "kit.Leaf"].into_iter().filter(|n| !p.path.starts_with(&n[4..])).collect::<Vec<_>>(), std::slice::from_ref(p))).collect();
+        for blocks in [vec![test_content::blocks::block(&[], &parts)], split] {
+            let b = blocks_of(&blocks);
+            assert_eq!(["Root", "Mid", "kit.Leaf"].map(|c| b.index_of(c)), if blocks.len() == 1 { [Some(0); 3] } else { [Some(0), Some(1), Some(2)] });
+            assert_eq!((b.index_of("Trunk"), b.index_of("other.Leaf")), (None, None));
+            let kind = |m| b.member_ns("Leaf", m).map(|(k, _)| k);
+            assert_eq!(["kept2", "size", "COUNT", "kept", "near", "own"].map(kind), [NS_PACKAGE, NS_PACKAGE, NS_PACKAGE, 0x18, 0x17, NS_PRIVATE].map(Some));
+            assert_eq!((kind("nothing"), b.member_ns("Trunk", "kept"), b.member_ns("Root", "size")), (None, None, None));
+            assert!(class_has_member(&b, "Leaf", "kept") && !class_has_member(&b, "Leaf", "nothing"));
+        }
+    }
+
+    /// The lines a method was written on are read past every instruction there is: one stepped over
+    /// wrongly would be taken for a line, or hide one.
+    #[test]
+    fn lines_are_read_past_every_instruction() {
+        use swf::avm2::types::{Index, Op};
+        let mut abc = parse(&test_content::blocks::nothing()).unwrap();
+        let file = abc.intern_string("/work;kit/parts;Widget.as");
+        let (mut code, mut want) = (test_content::blocks::code(&[Op::DebugFile { file_name: Index::new(file) }]), Vec::new());
+        for (n, op) in test_content::blocks::every_op().into_iter().filter(|o| !matches!(o, Op::DebugFile { .. } | Op::DebugLine { .. })).enumerate() {
+            want.push((code.len() as u32, n as u32 + 200));
+            code.extend(test_content::blocks::code(&[Op::DebugLine { line_num: n as u32 + 200 }, op]));
+        }
+        assert_eq!(source_location(&abc, &code), Some(("Widget.as".into(), 200)));
+        let regions = line_regions(&code);
+        assert_eq!(regions.iter().map(|r| (r.0, r.2)).collect::<Vec<_>>(), want);
+        // (each line runs to the next one's start, the last to the end)
+        assert!(regions.windows(2).all(|w| w[0].1 == w[1].0) && regions.last().unwrap().1 == code.len() as u32);
+        assert_eq!(source_location(&abc, &code[..2]), None, "a file and no line says nothing");
     }
 }
 

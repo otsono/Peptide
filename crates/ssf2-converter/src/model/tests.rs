@@ -16,6 +16,8 @@ enum A {
     IfFalse(&'static str),
     IfLt(&'static str),
     IfStrictNe(&'static str),
+    /// any other branch, made with the offset it is to have
+    If(fn(i32) -> Op, &'static str),
     Switch(&'static str, Vec<&'static str>),
 }
 
@@ -27,7 +29,7 @@ fn size(op: &Op) -> usize {
 
 /// assemble: branch offsets resolved from labels (a branch's offset counts from the instruction
 /// after it; a switch's from its own start)
-fn assemble(code: Vec<A>) -> Vec<u8> {
+fn assemble(code: Vec<A>) -> (Vec<u8>, std::collections::BTreeMap<&'static str, usize>) {
     let placeholder = |a: &A| -> Option<Op> {
         Some(match a {
             A::Op(o) => o.clone(),
@@ -37,6 +39,7 @@ fn assemble(code: Vec<A>) -> Vec<u8> {
             A::IfFalse(_) => Op::IfFalse { offset: 0 },
             A::IfLt(_) => Op::IfLt { offset: 0 },
             A::IfStrictNe(_) => Op::IfStrictNe { offset: 0 },
+            A::If(op, _) => op(0),
             A::Switch(_, cases) => Op::LookupSwitch(Box::new(LookupSwitch { default_offset: 0, case_offsets: vec![0; cases.len()].into_boxed_slice() })),
         })
     };
@@ -59,6 +62,7 @@ fn assemble(code: Vec<A>) -> Vec<u8> {
             A::IfFalse(l) => Op::IfFalse { offset: rel(l) },
             A::IfLt(l) => Op::IfLt { offset: rel(l) },
             A::IfStrictNe(l) => Op::IfStrictNe { offset: rel(l) },
+            A::If(op, l) => op(rel(l)),
             A::Switch(d, cases) => {
                 let own = |l: &str| labels[l] as i32 - starts[i] as i32;
                 Op::LookupSwitch(Box::new(LookupSwitch { default_offset: own(d), case_offsets: cases.iter().map(|c| own(c)).collect() }))
@@ -67,12 +71,13 @@ fn assemble(code: Vec<A>) -> Vec<u8> {
         };
         Writer::new(&mut out).write_op(&op).unwrap();
     }
-    out
+    (out, labels)
 }
 
 const NAMES: &[&str] = &["f", "g", "h", "x", "y", "list", "splice", "length"];
 
-/// a one-method package: `params` parameters, the names above as public multinames 1..
+/// a one-method package: `params` parameters, the names above as public multinames 1..; code between
+/// the labels `try` and `tried` is guarded, what it throws caught as `x` at the label `catch`
 fn decompile(params: usize, code: Vec<A>) -> String {
     let mut strings: Vec<Vec<u8>> = vec![b"".to_vec()];
     strings.extend(NAMES.iter().map(|n| n.as_bytes().to_vec()));
@@ -88,9 +93,12 @@ fn decompile(params: usize, code: Vec<A>) -> String {
         params: (0..params).map(|_| MethodParam { name: None, kind: Index::new(0), default_value: None }).collect(),
         return_type: Index::new(0), flags: MethodFlags::empty(), body: Some(Index::new(0)),
     };
+    let (code, at) = assemble(code);
+    let offset = |l: &str| at[l] as u32;
+    let exceptions = if at.contains_key("try") { vec![Exception { from_offset: offset("try"), to_offset: offset("tried"), target_offset: offset("catch"), variable_name: mn("x"), type_name: Index::new(0) }] } else { vec![] };
     let body = MethodBody {
         method: Index::new(0), max_stack: 16, num_locals: 8, init_scope_depth: 0, max_scope_depth: 1,
-        code: assemble(code), exceptions: vec![], traits: vec![],
+        code, exceptions, traits: vec![],
     };
     let abc = AbcFile {
         major_version: 46, minor_version: 16, constant_pool: pool, methods: vec![method], metadata: vec![],
@@ -239,4 +247,56 @@ fn a_post_decrement_keeps_the_old_value() {
 fn nothing_is_unreadable_in_these() {
     let got = decompile(1, vec![local(1), A::IfFalse("e"), byte(1), A::Jump("x"), A::Label("e"), byte(2), A::Label("x"), op(Op::ReturnValue)]);
     assert!(!got.contains("unreadable") && !got.contains("$j"), "{got}");
+}
+
+#[test]
+fn every_compare_and_branch_in_one() {
+    // <compare> r1, r2 and past f() when it holds: f() runs when it does not. the "not" ones are
+    // their own instructions, since neither way of comparing holds of what is not a number
+    for (branch, want) in [
+        ((|offset| Op::IfLt { offset }) as fn(i32) -> Op, "!(r1 < r2)"), (|offset| Op::IfLe { offset }, "!(r1 <= r2)"),
+        (|offset| Op::IfGt { offset }, "!(r1 > r2)"), (|offset| Op::IfGe { offset }, "!(r1 >= r2)"),
+        (|offset| Op::IfEq { offset }, "r1 != r2"), (|offset| Op::IfNe { offset }, "r1 == r2"),
+        (|offset| Op::IfStrictEq { offset }, "r1 !== r2"), (|offset| Op::IfStrictNe { offset }, "r1 === r2"),
+        (|offset| Op::IfNlt { offset }, "r1 < r2"), (|offset| Op::IfNle { offset }, "r1 <= r2"),
+        (|offset| Op::IfNgt { offset }, "r1 > r2"), (|offset| Op::IfNge { offset }, "r1 >= r2"),
+    ] {
+        let mut code = vec![local(1), local(2), A::If(branch, "past")];
+        code.extend(call_void("f", 0));
+        code.extend([A::Label("past"), op(Op::ReturnVoid)]);
+        assert_eq!(decompile(2, code), format!("if ({want}) {{\n\tf();\n}}\nreturn;\n"));
+    }
+}
+
+#[test]
+fn whole_number_steps_and_a_super_call_that_gives_nothing() {
+    let int = |body: Vec<A>| { let mut c = vec![local(1), op(Op::ConvertI), op(Op::SetLocal { index: 2 })]; c.extend(body); decompile(1, c) };
+    let got = int(vec![
+        op(Op::IncLocalI { index: 2 }), op(Op::DecLocalI { index: 2 }),
+        local(2), op(Op::IncrementI), op(Op::SetLocal { index: 3 }), local(2), op(Op::DecrementI), op(Op::SetLocal { index: 4 }),
+        op(Op::GetLocal { index: 0 }), local(3), local(4), op(Op::CallSuperVoid { index: mn("f"), num_args: 2 }), op(Op::ReturnVoid),
+    ]);
+    assert_eq!(got, "r2 = Int(r1);\nr2 = r2 + 1;\nr2 = r2 - 1;\nr3 = Int(Number(r2) + 1);\nr4 = Int(Number(r2) - 1);\nsuper.f(r3, r4);\nreturn;\n");
+}
+
+#[test]
+fn a_catch_whose_error_has_a_scope_of_its_own() {
+    // try { f(); } catch (x) { g(x); }  h();
+    let mut code = vec![A::Label("try")];
+    code.extend(call_void("f", 0));
+    code.extend([A::Label("tried"), A::Jump("after"), A::Label("catch"), op(Op::GetLocal { index: 0 }), op(Op::PushScope),
+        op(Op::NewCatch { index: Index::new(0) }), op(Op::Dup), op(Op::SetLocal { index: 1 }), op(Op::Dup), op(Op::PushScope), op(Op::Swap), op(Op::SetSlot { index: 1 }),
+        op(Op::FindPropStrict { index: mn("g") }), op(Op::GetScopeObject { index: 1 }), op(Op::GetSlot { index: 1 }), op(Op::CallPropVoid { index: mn("g"), num_args: 1 }),
+        op(Op::PopScope), op(Op::Kill { index: 1 }), A::Label("after")]);
+    code.extend(call_void("h", 0));
+    code.push(op(Op::ReturnVoid));
+    assert_eq!(decompile(0, code), "try {\n\tf();\n} catch (x: *) {\n\tg(caught0);\n}\nh();\nreturn;\n");
+}
+
+#[test]
+fn a_name_written_twice_in_a_record_is_its_first_value() {
+    // return { f: 1, g: 2, f: 3 }
+    let text = |i: u32| op(Op::PushString { value: Index::new(i) });
+    let got = decompile(0, vec![text(2), byte(1), text(3), byte(2), text(2), byte(3), op(Op::NewObject { num_args: 3 }), op(Op::ReturnValue)]);
+    assert_eq!(got, "return {\"f\": 1, \"g\": 2};\n");
 }

@@ -31,7 +31,7 @@ anyhow = "1.0"
 log = "0.4"
 byteorder = "1.5"
 encoding_rs = "0.8"
-image = "0.25.10"
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "tga", "tiff"] }
 tiny-skia = "0.11"
 sha1 = "0.10"
 stdio-override = { version = "0.1", optional = true }
@@ -45,6 +45,7 @@ vorbis_rs = "0.5"
 [dev-dependencies]
 sha2 = "0.10"
 tempfile = "3"
+test_content = { path = "../test-content" }
 env_logger = "0.11"
 
 [[bin]]

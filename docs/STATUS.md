@@ -19,7 +19,7 @@ back. it's set out in [`CONVERTER_DESIGN.md`](CONVERTER_DESIGN.md).
 
 | part | state |
 |---|---|
-| source model | every class of the 47 packages reads, nothing unreadable (`tests/source_model.rs`) |
+| source model | every class of the 47 packages reads, nothing unreadable (`tests/suite/source_model.rs` holds made-up ones to it) |
 | fighters | the twelve-fighter sample passes all six gates on both engines, and so do the installed game's and the corpus's fighters but these: gigabowser and wario man pass C1 to C5 (SSF2 cannot start a match as a transformation); wario passes five, its side special two source frames short: its dash carries its walk in with the floor's slowdown applied each engine frame, so it reaches the foe a frame sooner, a step lower on the damage its code ramps up, and its slide back runs long where the source's stops in three frames (accepted engine differences below); meta knight passes five, its side special running long; chibi-robo passes five, its side special pulling back and lunging as the source's does but ending a source frame sooner (accepted engine differences below); captain falcon's down special runs long on C6 when it meets the other fighter on one engine only, and passes on a rerun, and sandbag's side special has once run into a fall on C6 and passed on a rerun; peach's side special runs 79 engine frames where the source's runs 76 on C6 (accepted engine differences below); fox's side special after a walk reaches the ledge mid-dash and grabs it at 47 engine frames, where the source dashes its full 32 source frames past it. a walk declared to start from nothing (sandbag's `accel_start` of 0) starts at 0, a zero its code writes in the walk holds it still until its next write (`walk_hold`), and sandbag's hop walk covers the source's distance to the unit |
 | projectiles and items | every one is written natively, the shared items the game's `items` package lends included: an item a fighter's code makes by name that it does not carry (sandbag's bob-omb and capsule) is ported from the shared package that declares it, as a custom game object in the fighter's project, and so is what that object's own code makes in turn (peach's turnip pulls a firework, which fires the `firework_proj` its declaration lists). an object a fighter makes by its class, and a projectile an object's own class or declaration says it fires, are written the same way. every item carries the item handler (`runtime/native/item.hx`). `proj_parity.py` on the sample: 20 of 22 moves match; open: pikachu's thunder jolt starts at his feet where the source's starts 13 higher (life and hops match), and the source side of sonic's down special records no projectile. sonic's neutral special trails a different afterimage count than the source's. an item thrown by its holder's attack plays the holder's throw stance and leaves the hand on its fourth source frame, from where the stance holds it then, at its toss speed (a smash's times `smashTossMultiplier`, else `tiltTossMultiplier`) and 8 degrees up: sandbag's capsule thrown forward leaves 17.8 px a frame, peaks 4.6 px up and lands 303 px ahead, where the source's leaves 17.6, peaks about 4 px up and lands 299 ahead; a bob-omb thrown onto a fighter explodes there (25 damage), on the frame it first touches it: each animation a state's clip is cut into by its labels (the bob-omb's `toss_loop`) has the state's boxes in its stats file too, where one left out drew a box of no damage, which never connects. an item held is turned as the item box turns it (the item box's custom box carries the source's turn and the engine reads it back as the box's `rotation`), the other way facing left, every frame it is held, and thrown it flies along the way it faces, so a throw facing left goes left. `toToss()` from another object's code is the thrown state alone: sandbag's up special keeps its bob-omb on the item box (it swings up with the spin and comes back down) until it goes off, and an item's own blast, set up as it lies free, hits anyone, its maker too (that bob-omb deals sandbag 17). set down free, the bob-omb stands, walks on its own speed (its `slideDecay` of 1 keeps it), turns at ledges, and explodes on the fighter it meets, launching it (25 damage); a thrown capsule shows in hand and in flight, breaks on the fighter it strikes and leaves what it held where it broke, and a capsule it pulls out of itself is marked and removed as the source's is (an item its own first frame ends runs nothing more that frame, or its floor touch would open it). an item lying free is picked up by a press of attack or grab from a fighter standing on it with nothing in hand, in its `item_pickup` stance in place of the attack the press would start, and goes into that fighter's own item hand where it has one. the item carries all of this itself, so any fighter in the match uses it, the engine's own included: how the item takes over the fighters around it is scripted in one table at the top of `runtime/native/item.hx` (`HIJACK`): a row per item move (picked up, thrown, let go) with the sound the game plays on it on every fighter (`pickup`, `itemdrop`, carried into the project from the game's packages), and, for a fighter with no stance of its own for the move, the pose it shows, for how many engine frames, and whether its own presses can break it out. the pose is drawn the way a power's borrowed move is: the fighter is held in a plain state on its own standing (or falling) body, its sprite hidden, and one of its own animations drawn over it in its colours, a frame of it each engine frame and held through hitstop, so the pose's own boxes and code never run. a pose is one animation, or a list of pieces of them shown in order (`[animation, from, to]`, backwards where `to` comes first, `[animation, from, to, each]` holding each frame): a pickup of `crouch_in` 1-3, `crouch_out` 4-7 and frame 8 held six frames draws exactly that, live. a power a fighter takes from one it has no art for is drawn over it the same way: its poses are scripted in `POWER_POSES` (`runtime/native/fighter_rules.hx` `copy_power`), a row per what the move does (shoots, or reaches up, ahead or down) with a floor and an air pose, a name stretched over the move to land its blow with the move's, or pieces shown as written; those are the defaults: every converted fighter publishes a pose row of its own with its power (`POWER_POSE` in `copy_power`'s neighbour `kirby_power`, `__kirbyPower.pose`, `{ floor, air }`, null by default), and a pose it sets there is drawn in place of the default (live: sandbag's record scripting `crouch_in` 1-3, `tilt_up` 4 back to 1 and `stand` draws exactly that on kirby). the pieces are one block both use (`runtime/native/utils.hx` `poses`). live: kirby with octodad's power draws `crouch_in` 1-3, `tilt_forward` 6 back to 2, then `stand`, as a row of those pieces says. by default a fighter with no `item_pickup` is held in `crouch_out` for 4 frames it cannot press out of (live: commander video shows exactly four `crouch_out` frames with attack and jump held through them, stands, and his next jab throws the bob-omb for 25); a throw has a row per way it goes: one with no throw stance throws forward in its `grab` animation, the item leaving on its frame 6 (live: octodad lunges and the bob-omb hits sandbag for 25), and the other ways stand (or fall) in place of the attack the press started with the item leaving at once. held, it rides ahead of the holder's middle. an item publishes the shots its declaration lists, so a holder's code fires them through it (`getItem().fireProjectile(name, x, y)`: donkey kong's item swing fires a held star rod's star). an object whose declaration is another package's (a pokemon's shot its class declares, an item the shared packages lend, a star rod's star the items package lists among the star rod's shots) takes that declaration's boxes as well as its stats (peach's chikorita leaf hits for 4, sandbag's capsule for 8, live: commander video's thrown bob-omb deals sandbag 25). a bitmap picture an effect or projectile shows is placed at its fill's own offset and scale, as a fighter's art is (the bob-omb's blast centres on it). a fighter-side object's own code picks a free item up as a press would (`pickupItem`). a list the game hands out (`getPokemonStatsList`) is the classes the package it comes from registers in it, so peach's pokeball brings all 44 pokemon across from the shared `pokemon` package: each is the clip its own stats name, run by its class, with the shots its class declares (`getProjectileStats`) and the items it makes by class (chansey's egg, delibird's bomb, as custom game objects); one with no stated lifetime stays until its own code sends it away, a clip inside its art sending it on (`self.self.forceAttack`) sends the object, and a picture its clip places as itself is drawn from the package it came from (charizard's body). an engine object its code tests is there only while it is not disposed: the source lets code go on calling one it destroyed, this engine stops the frame (mew's shield). mew's armor reads its owner's `heavyArmor`, which this engine has no counterpart for, as 0 |
 | stages | all 84 stages that are not target tests convert with no statement left out; the 27 target tests convert with their targets left out (a target's class has no counterpart in this engine), each said in the stage's gaps; the character tests' background, a colour-cycling clip the mode's own package carries that each stage's background class adds to its camera background, is drawn (rasterised at most 120 pictures, each held for the frames it stands for, so a 1298-frame cycle keeps its length). the ten-stage sample passes all eight gates on both engines (butter building's S6 has no entrance to test). with `--ssf2` every installed stage passes every gate but: galaxy tours, pokemon colosseum and crateria (their random rolls decide S6 or S7 run to run), and the mode stages (rest area and the one in DAT61, whose classes throw outside their mode); butter building's and crystal smash 2's S6 skip (their stages carry the fighters off before they rest). a light the code moves is followed by the stage casting the fighters' shadows itself (`followLight`), since this engine's light can't move as it runs. a stage switching its death bounds off (`enableFallDeath`, `enableCeilingDeath`) turns that blast zone off here; a stage turning star or screen KOs off plays as the source does, as this engine KOs at the bounds only. a stage's camera framing the whole stage for a while (`setStageFocus`) is the engine's stage camera mode for that long. the stage's respawn beacons are records its code reads (`getSpawnPositionMCs`), a respawn place its code sets puts the fighter there as it respawns (`updatePlayerSettings`), the smash ball's area is the stage's own `smashBallBoundary` region, and the item rotation and rate read as items off, which a match here is. text written into a clip, a picture's pixels read, the smash ball itself and where items fall are gaps |
@@ -890,35 +890,18 @@ measured live afterwards, against what the source's own arithmetic says each lau
   path finds nothing that damages anyone. bowserscastle converted with every layer correct and the
   air empty.
 
-  `abc_parser::extract_stage_weather` steps the stage's own `initialize` for the shape "construct a
-  weather object from a particle CLASS, then hand it an area and a count" -- keyed on that shape,
-  not on any stage or class name. bowserscastle reads back as 30 particles of `ember` over
-  255.5x252.5. the particle is rasterised through the bitmap-fill path (SSF2 art nearly always is a
-  bitmap fill, which the vector rasteriser declines by design), and the stage spawns that many
-  looping VFX and drifts each one itself, rolling rise, drift and alpha per particle from the same
-  ranges the source rolls them from. per-frame speeds convert through `velocity_scale` like every
-  other one: SSF2's 1..3 rise becomes 0.65..1.95.
+  the stage's own weather class does the work: it runs translated in the stage's script, and how
+  many particles there are, where each starts and how it moves are its code. the converter writes
+  the particle as an effect (`<stage>_weather0`) and hands the class that in place of the clip.
+  every frame `weatherUpkeep` (`runtime/native/stage_boot.hx`) draws each clip the class keeps in
+  the weather layer as that effect, with the clip's place, scale, alpha and visibility, at most
+  200 of one particle.
 
-  verified live: 30 VFX in the match, positions scattered across the field and changing between
-  samples.
-
-- **weather is tethered to the camera, and sized by it**. SSF2 attaches the field to the
-  VIEW: it fills the screen wherever the camera goes and a particle leaving one edge returns at the
-  other. each particle now stores an offset from `match.getCamera()` (which reports the CENTRE of
-  the view, confirmed live) resolved every frame.
-
-  the field is sized from the camera too, not from SSF2's rectangle scaled up. SSF2's authored area
-  is that engine's screen; fraymakers' screen is a different shape (640x360 at zoom 1 vs the 498x492
-  the scaled numbers gave), so copying them across misses the sides and overshoots the top. sizing
-  off `getViewportWidth()/getZoomScaleX()` re-derived per frame is what makes it the same field, and
-  since both are one screenful the source's particle COUNT carries over unchanged.
-
-  the viewport is reported in WORLD units and already accounts for zoom, so the field is sized
-  straight off it (dividing by the zoom scale would pin it to a constant 480 half-width while the
-  visible half-view is ~690). verified live through
-  the borrowed content interpreter, which can read the stage script's own state: with the fighters
-  1200 apart, `halfW` 1035.6 against a viewport of 1380.8, particles spanning -704..935, and the
-  worst per-particle tether error across all 30 exactly 0.
+- **weather is tethered to the camera, and sized by it**. SSF2 draws the weather layer on its own
+  screen, 640x360, wherever the camera goes. a place on that screen is the same share of the
+  camera's view here, worked out every frame from `match.getCamera()` (which reports the CENTRE of
+  the view) and its viewport, so the field fills the view at any zoom and the source's count
+  carries over unchanged. the viewport is in WORLD units and already accounts for zoom.
 
 - **`e` runs with the scripting surface content sees.** an expression has `match`, `camera`,
   `stage` and `self` as a stage's or character's own script has them, plus peptide's names on top
@@ -940,8 +923,9 @@ measured live afterwards, against what the source's own arithmetic says each lau
   single class name, wherever the construction sits (clocktown builds its rain behind a state
   machine, smashville in `syncStage`).
 
-  the COUNT and area come from the class too, not from the call: the constructor says which
-  parameter lands in which field, and the signature carries the defaults for whatever the stage
+  the COUNT and area the converter reads (to know there is weather to write, and for the verify
+  gates) come from the class too, not from the call: the constructor says which parameter lands in
+  which field, and the signature carries the defaults for whatever the stage
   did not pass. bowserscastle passes only the particle class and takes the rest from those
   defaults, so the call site alone says nothing. its numbers are 50
   particles over 640x360 -- and that area being exactly one SSF2 screen is independent
@@ -1512,7 +1496,6 @@ reads as decisions rather than holes. what remains on the ten:
 | star/screen KO switches, final-smash queries, item bounds, the smash ball region | Fraymakers has none of these to port onto |
 | a per-object camera box (`setCamBoxSize`) | the object is handed to the camera as a target; there is no box to hand with it |
 | the spawn beacons as objects (`getSpawnPositionMCs`) | a converted stage's spawn points are stats, not objects a scrolling stage can move |
-| eight sounds (bomb factory's blast, crystal smash's shield hits, clocktown's balloon) | no package the manifest declares carries them; the converter names them |
 | crateria's midground phases (`playFrameLabel("rain")`) | the stage's own art ships as one animation; per-phase stage art is not built yet |
 | butter building's ledge switch-off | inside its tower rise, which cannot run (see the table below) |
 
@@ -1721,12 +1704,12 @@ notes above); the ones that still misbehave are in the known-issues list. a clas
 hit the port cannot read yet is a converter bug to fix in the class path, never a per-stage
 number to write down.
 
-**weather / ambient effects** (visual only; no hitbox output needed, but missing from
-converted stages makes them look flat compared to SSF2):
+**weather / ambient effects** (visual only, no hitbox output). a weather class runs its own code
+on the converted stage (see "stage weather is ported" above):
 
 | class | stages | what it adds |
 |---|---|---|
-| EmberWeather | bowserscastle | rising fire embers (camera-space, 50 particles, 6x6px, 2px/frame rise at 30fps) -- measured but unported |
+| EmberWeather | bowserscastle | rising fire embers (camera-space, 50 particles, 6x6px, 2px/frame rise at 30fps) |
 | RainWeather | clocktown, crateria, finalvalley, smashville | rain particle field |
 | SnowWeather | snowpointtemple, waitingroom | snow particle field |
 | FairyGladeWeather | fairyglade | firefly sparkle field |
@@ -2339,10 +2322,6 @@ the live list of open converter issues. strike an entry when you fix it.
   shear-baking work most characters look right in the editor, but mario specifically hasn't
   been re-checked frame by frame. he was the canary that drove the rotation work, so some
   of his animations might still need a focused pass.
-
-- **vector-only effect sprites get skipped silently.** effects whose visuals are pure
-  vector shapes with solid-colour fills (some charge sparkles, the F-air twinkle) can't be
-  rasterized without a full SWF vector renderer, so only bitmap-backed shapes get exported.
 
 - **frame-script / API translation is incomplete.** `commands.jsonc` handles the bulk of
   SSF2 API calls, and the `ssf2_only` list plus the `conversion_log.json :: unknown` stream

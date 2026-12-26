@@ -763,7 +763,7 @@
     Object.keys(run.objects||{}).forEach(id=>{ const t=TRAIL.edits["obj:"+id]; if(t!==undefined) edited[id]=t; }); Object.assign(edited, over.scripts);
     let key=RUN.keys.get(run); if(!key) RUN.keys.set(run, key=++RUN.key);
     return { run:run, job:{ key:key, index:list.indexOf(index), entries:list.map(i=>({ move:d.entries[i].move, text:text(i) })), names:Object.keys(d.moves), move:{ total:move.total, raw:move.raw, hurtTop:move.hurtTop, path:move.path }, edited:edited,
-      defaults:(d.defaults||[]).map(x=>({ key:x.key, value:x.value })), looks:d.looksRead?(over.looks!==undefined?over.looks:fxText("looks")||"[]"):null, fps:d.fps, vx:+TRAIL.vx||0, vy:+TRAIL.vy||0, shot:((d.entities||[]).find(e=>e.file===move.entity)||{}).kind==="PROJECTILE" } };
+      defaults:(d===TRAIL.data?trkDefaults():d.defaults||[]).map(x=>({ key:x.key, value:x.value })), looks:d.looksRead?(over.looks!==undefined?over.looks:fxText("looks")||"[]"):null, fps:d.fps, vx:+TRAIL.vx||0, vy:+TRAIL.vy||0, shot:((d.entities||[]).find(e=>e.file===move.entity)||{}).kind==="PROJECTILE" } };
   }
   function trailKitRun(run){ if(RUN.kitOf!==run){ RUN.kitOf=run; RUN.kit=Object.assign({}, run, run.kit); } return RUN.kit; }
   // the open trail as it is drawn now: what the scripts last drew of it, until what was asked for since is there

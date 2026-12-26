@@ -15,7 +15,7 @@ pub mod tidy;
 #[cfg(test)]
 mod tests;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::Result;
 use swf::avm2::types::{AbcFile, TraitKind};
@@ -139,8 +139,7 @@ impl SourceModel {
                 swf::Tag::DefineSprite(s) => { sprites.insert(s.id, read_sprite(s.id, &s.tags)); }
                 swf::Tag::DefineBitsLossless(b) => { bitmaps.insert(b.id, (b.width as u32, b.height as u32)); }
                 swf::Tag::DefineBitsJpeg3(j) => { bitmaps.insert(j.id, image_size(j.data)); }
-                swf::Tag::DefineBitsJpeg2 { id, jpeg_data } => { bitmaps.insert(*id, image_size(jpeg_data)); }
-                swf::Tag::DefineBits { id, .. } => { bitmaps.insert(*id, (0, 0)); }
+                swf::Tag::DefineBitsJpeg2 { id, jpeg_data } | swf::Tag::DefineBits { id, jpeg_data } => { bitmaps.insert(*id, image_size(jpeg_data)); }
                 _ => {}
             }
         }
@@ -263,7 +262,12 @@ fn read_class(pool: &Pool, abc: &AbcFile, ci: usize, block: usize, global: &BTre
             }
         }
     }
-    let constructor = function(pool, inst.init_method.0, &this_slots);
+    let mut constructor = function(pool, inst.init_method.0, &this_slots);
+    let own: BTreeSet<String> = fields.iter().filter(|f| !f.is_static).map(|f| f.name.clone()).collect();
+    for f in methods.iter_mut().filter(|m| !m.is_static).map(|m| &mut m.function).chain([&mut constructor]) {
+        let kept = f.activation.iter().map(|(_, n)| n).cloned().collect();
+        to_own(&mut f.body, &own - &kept);
+    }
     let static_init = function(pool, class.init_method.0, &static_slots);
     let frame_scripts = frame_scripts_in(&constructor.body);
     let mut unreadable = Vec::new();
@@ -271,6 +275,37 @@ fn read_class(pool: &Pool, abc: &AbcFile, ci: usize, block: usize, global: &BTre
         unreadable.extend(ast::unreadable(&f.body));
     }
     ClassModel { name, super_name, block, symbol: None, fields, methods, constructor, static_init, frame_scripts, unreadable }
+}
+
+/// A field of the object's own named bare is the object's: compilers write `x = x + 1;` either way.
+/// (not in a function made inside, whose `this` is another)
+fn to_own(body: &mut [Stmt], own: BTreeSet<String>) {
+    fn read(e: &mut Expr, own: &BTreeSet<String>) {
+        *e = std::mem::replace(e, Expr::Null).map(&mut |e| match e { Expr::Name(n) if own.contains(&n) => Expr::Member(Box::new(Expr::This), n), e => e });
+    }
+    fn go(body: &mut [Stmt], own: &BTreeSet<String>) {
+        for s in body {
+            match s {
+                Stmt::Assign(p, v) => {
+                    match p {
+                        ast::Place::Name(n) if own.contains(n) => *p = ast::Place::Member(Expr::This, std::mem::take(n)),
+                        ast::Place::Member(o, _) => read(o, own),
+                        ast::Place::Index(o, k) => { read(o, own); read(k, own); }
+                        _ => {}
+                    }
+                    read(v, own);
+                }
+                Stmt::Expr(e) | Stmt::Throw(e) | Stmt::Return(Some(e)) => read(e, own),
+                Stmt::If(c, a, b) => { read(c, own); go(a, own); go(b, own); }
+                Stmt::While(c, b) | Stmt::DoWhile(b, c) => { read(c, own); go(b, own); }
+                Stmt::Loop(b) => go(b, own),
+                Stmt::Switch(v, cases, d) => { read(v, own); for (ks, b) in cases { for k in ks { read(k, own); } go(b, own); } go(d, own); }
+                Stmt::Try(b, catches) => { go(b, own); for c in catches { go(&mut c.body, own); } }
+                _ => {}
+            }
+        }
+    }
+    if !own.is_empty() { go(body, &own) }
 }
 
 /// The frame scripts a constructor registers: each `addFrameScript(index, method, ...)` call on

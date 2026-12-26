@@ -68,6 +68,7 @@ mod manifest;
 pub mod native_parts;
 mod overrides;
 mod registry;
+mod settings;
 pub mod wrappers;
 
 pub use cli::cmd;
@@ -81,12 +82,26 @@ pub use registry::{fetch_index, index_url, install_listed, remove, MARKETPLACE_U
 
 #[cfg(test)]
 mod tests {
-    use super::manifest::{wrapped, OnlineSafe};
+    use super::manifest::{built_in_dir, wrapped, OnlineSafe};
     use super::*;
     use std::path::Path;
 
-    /// the tests that set which injections are on take turns: the variables are the whole process's
-    static CHOSEN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    /// a folder of the test's own, gone when it ends however it ends
+    struct Folder(std::path::PathBuf);
+    impl Folder {
+        fn new(name: &str) -> Folder {
+            let dir = std::env::temp_dir().join(format!("peptide-injection-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            Folder(dir)
+        }
+    }
+    impl std::ops::Deref for Folder { type Target = Path; fn deref(&self) -> &Path { &self.0 } }
+    impl Drop for Folder { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); } }
+    /// what the launch is told, forgotten when the test ends
+    struct Told(&'static str);
+    impl Drop for Told { fn drop(&mut self) { settings::set(self.0, None); } }
+    fn told(name: &'static str, value: &str) -> Told { settings::set(name, Some(value)); Told(name) }
 
     fn injection_in(dir: &Path, manifest: &str, script: &str) {
         std::fs::create_dir_all(dir).unwrap();
@@ -105,52 +120,59 @@ mod tests {
 
     #[test]
     fn the_injections_that_come_with_peptide_are_listed_first_and_do_something() {
-        let _turn = CHOSEN.lock().unwrap_or_else(|e| e.into_inner());
+        // the user's own folder holds one that sorts before them all, and one that takes an id of theirs
+        let own = Folder::new("listed");
+        let made = |id: &str| format!(r#"{{ "id": "{id}", "name": "made up", "engines": ["ssf2"], "scripts": ["main.hsx"] }}"#);
+        for id in ["aaa", "fps-limiter-fix"] { injection_in(&own.join(id), &made(id), ""); }
+        let _dir = told("PEPTIDE_INJECTIONS_DIR", own.to_str().unwrap());
         let all = installed();
-        assert!(all.len() >= 4 && all[..4].iter().all(|s| s.built_in));
-        for own in all.iter().filter(|s| s.built_in) {
+        let built_in = std::fs::read_dir(built_in_dir().unwrap()).unwrap().flatten().filter(|e| e.path().is_dir()).count();
+        assert!(built_in >= 4 && all.len() == built_in + 1 && all[..built_in].iter().all(|s| s.built_in));
+        assert_eq!((all[built_in].id.as_str(), all[built_in].built_in), ("aaa", false));
+        assert!(all.iter().filter(|s| s.name == "made up").count() == 1, "an id of Peptide's own is Peptide's");
+        for own in &all[..built_in] {
             assert!(!own.native.is_empty() || !own.scripts.is_empty(), "{} does nothing", own.id);
         }
-        std::env::remove_var("PEPTIDE_HOOKS");
-        std::env::set_var("PEPTIDE_INJECTIONS", "better-rollback,fps-limiter-fix");
+        launch_with("better-rollback,fps-limiter-fix");
         assert!(!hooks_on(), "one that is only native parts listens at no hook");
         assert!(native_parts::on("fraymakers", native_parts::ROLLBACK_IMPROVEMENTS));
         assert!(native_parts::on("fraymakers", native_parts::FPS_LIMITER_FIX), "better rollback brings the limiter fix");
         assert!(native_parts::on("fraymakers", native_parts::ROLLBACK_AUDIO), "better rollback brings the sound fix");
         assert!(native_parts::unknown("fraymakers").is_empty());
-        std::env::remove_var("PEPTIDE_INJECTIONS");
-        assert!(!native_parts::on("fraymakers", native_parts::ROLLBACK_IMPROVEMENTS));
+        assert!(settings::kept_in().starts_with(std::env::temp_dir()), "a test's choice is not kept over the user's");
+        // and the choice taken back takes every part with it, kept as the menu's own
+        choose("");
+        assert!(!native_parts::on("fraymakers", native_parts::ROLLBACK_IMPROVEMENTS) && enabled("fraymakers").is_empty() && chosen().is_empty());
+        choose("fps-limiter-fix, not an id");
+        assert_eq!(chosen(), ["fps-limiter-fix"]);
+        assert!(native_parts::on("fraymakers", native_parts::FPS_LIMITER_FIX) && !native_parts::on("fraymakers", native_parts::ROLLBACK_AUDIO));
+        choose("");
+        let _ = std::fs::remove_dir_all(settings::kept_in());
     }
 
     #[test]
     fn an_injection_adds_a_command_and_a_panel_to_peptide() {
-        let _turn = CHOSEN.lock().unwrap_or_else(|e| e.into_inner());
-        let base = std::env::temp_dir().join(format!("peptide-injection-test3-{}", std::process::id()));
+        let base = Folder::new("command");
         let manifest = r#"{ "id": "counter", "engines": ["ssf2"], "scripts": ["main.hsx"],
             "peptide": { "commands": [ { "name": "count", "run": "counter($1, '$*')" } ],
                          "panels": [ { "title": "Count", "listen": "counter" } ] } }"#;
         injection_in(&base.join("counter"), manifest, "");
         let read_back = read(&base.join("counter")).unwrap();
         assert_eq!((read_back.commands.len(), read_back.panels[0].listen.as_str()), (1, "counter"));
-        std::env::set_var("PEPTIDE_INJECTIONS_DIR", &base);
-        std::env::set_var("PEPTIDE_INJECTIONS", "counter");
+        let _told = [told("PEPTIDE_INJECTIONS_DIR", base.to_str().unwrap()), told("PEPTIDE_INJECTIONS", "counter")];
         assert_eq!(expand_command("count", &["p1", "now"]).as_deref(), Some("counter(p1, 'p1 now')"));
         assert!(expand_command("other", &[]).is_none());
-        std::env::remove_var("PEPTIDE_INJECTIONS");
-        std::env::remove_var("PEPTIDE_INJECTIONS_DIR");
         // a command is one word
         let two_words = r#"{ "id": "bad", "engines": ["ssf2"], "scripts": [],
             "peptide": { "commands": [ { "name": "two words", "run": "x()" } ] } }"#;
         injection_in(&base.join("bad"), two_words, "");
         assert!(read(&base.join("bad")).is_err());
-        std::fs::remove_dir_all(base).unwrap();
     }
 
     #[test]
     fn the_registry_offers_the_newest_version_this_peptide_runs() {
         use sha2::Digest;
-        let _turn = CHOSEN.lock().unwrap_or_else(|e| e.into_inner());
-        let base = std::env::temp_dir().join(format!("peptide-injection-test4-{}", std::process::id()));
+        let base = Folder::new("registry");
         let manifest = |version: &str| format!(r#"{{ "id": "counter", "version": "{version}", "engines": ["ssf2"], "scripts": ["main.hsx"] }}"#);
         // the files of each version, kept apart the way the registry keeps them at their own commit
         let files = |dir: &str, version: &str| {
@@ -168,8 +190,7 @@ mod tests {
                 { "version": "1.0.0", "description": "oldest", "needs_peptide": "0.1.0", "files": old, "base": url("old") } ] },
             { "id": "unreachable", "version": "1.0.0", "needs_peptide": "999.0.0", "engines": ["ssf2"], "files": new } ] });
         std::fs::write(base.join("index.json"), index.to_string()).unwrap();
-        std::env::set_var("PEPTIDE_INJECTIONS_INDEX", url("index.json"));
-        std::env::set_var("PEPTIDE_INJECTIONS_DIR", base.join("installed"));
+        let _told = [told("PEPTIDE_INJECTIONS_INDEX", &url("index.json")), told("PEPTIDE_INJECTIONS_DIR", base.join("installed").to_str().unwrap())];
 
         let listed = fetch_index().unwrap();
         // the newest this Peptide runs, saying what it is held back from, and the row's own word where the version says nothing
@@ -183,10 +204,16 @@ mod tests {
         // installing takes that version's own files, checked against its own checksums
         assert_eq!(install_listed("counter").unwrap().version, "1.0.0");
         assert!(install_listed("unreachable").err().is_some_and(|why| why.contains("needs Peptide 999.0.0")));
-
-        std::env::remove_var("PEPTIDE_INJECTIONS_DIR");
-        std::env::remove_var("PEPTIDE_INJECTIONS_INDEX");
-        std::fs::remove_dir_all(base).unwrap();
+        assert_eq!(read(&base.join("installed/counter")).unwrap().version, "1.0.0");
+        // a file that is not the one listed is not installed, and what was there is left
+        std::fs::write(base.join("old/counter/main.hsx"), "other();").unwrap();
+        assert!(install_listed("counter").err().is_some_and(|why| why.contains("main.hsx is not the file the registry lists")));
+        assert_eq!(std::fs::read_to_string(base.join("installed/counter/main.hsx")).unwrap(), "");
+        // an address with a space in it, as a browser writes one
+        std::fs::create_dir_all(base.join("a b")).unwrap();
+        std::fs::copy(base.join("index.json"), base.join("a b/index.json")).unwrap();
+        settings::set("PEPTIDE_INJECTIONS_INDEX", Some(&url("a%20b/index.json")));
+        assert_eq!(fetch_index().unwrap().len(), listed.len());
     }
 
     #[test]
@@ -205,7 +232,8 @@ mod tests {
 
     #[test]
     fn an_injection_reads_and_wraps() {
-        let dir = std::env::temp_dir().join(format!("peptide-injection-test-{}", std::process::id())).join("counter");
+        let base = Folder::new("reads");
+        let dir = base.join("counter");
         let manifest = r#"// a comment
             { "id": "counter", "engines": ["ssf2"], "scripts": ["main.hsx"], "online_safe": true,
               "hooks": { "ssf2": [ { "name": "x" } ] } }"#;
@@ -214,18 +242,16 @@ mod tests {
         assert_eq!((s.id.as_str(), s.name.as_str(), s.online_safe), ("counter", "counter", OnlineSafe::Yes));
         let w = wrapped(&s, &s.scripts[0].1);
         assert!(w.starts_with("INJECTION = \"counter\";") && w.contains("var n = 0;"));
-        std::fs::remove_dir_all(dir.parent().unwrap()).unwrap();
     }
 
     #[test]
     fn an_injection_cannot_name_a_script_outside_its_folder_or_an_odd_id() {
-        let base = std::env::temp_dir().join(format!("peptide-injection-test2-{}", std::process::id()));
+        let base = Folder::new("outside");
         injection_in(&base.join("a"), "{ \"id\": \"a\", \"engines\": [\"ssf2\"], \"scripts\": [\"../x.hsx\"] }", "");
         assert!(read(&base.join("a")).is_err());
         injection_in(&base.join("b"), "{ \"id\": \"b\\\"; boom\", \"engines\": [\"ssf2\"], \"scripts\": [] }", "");
         assert!(read(&base.join("b")).is_err());
         injection_in(&base.join("c"), "{ \"id\": \"c\", \"scripts\": [] }", "");
         assert!(read(&base.join("c")).is_err());
-        std::fs::remove_dir_all(base).unwrap();
     }
 }

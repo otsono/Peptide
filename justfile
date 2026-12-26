@@ -1,7 +1,7 @@
 # Peptide task runner. run `just` (no args) to list recipes.
 # install just: https://github.com/casey/just  (brew install just)
 
-# corpus location: $SSF2_SSFS_DIR if set, else the default sibling ../ssf2-ssfs
+# your own SSF2 packages, for the convert, sweep and real recipes (no test reads them): $SSF2_SSFS_DIR if set, else ../ssf2-ssfs
 ssfs := env_var_or_default("SSF2_SSFS_DIR", "../ssf2-ssfs")
 
 # list recipes
@@ -12,9 +12,19 @@ default:
 build:
     cargo build --release
 
-# run the whole test suite (corpus tests skip cleanly if the corpus is absent)
+# run the whole test suite: it needs nothing but the checkout
 test:
     cargo test --workspace
+
+# the checks on the game's own files, apart from the tests: needs your SSF2 packages and a Mac with
+# the SSF2 app. `just real reader tags` runs those two alone
+real *args:
+    cargo run --release -p as3c --example real -- {{args}}
+
+# the same while fixing something: rebuilt in seconds, half as fast to run. `just real-quick mario crateria`
+# converts those two alone. the last word is `just real`
+real-quick *args:
+    cargo run --profile quick -p as3c --example real -- {{args}}
 
 # the same clippy gate CI enforces
 lint:

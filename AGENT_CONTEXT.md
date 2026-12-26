@@ -42,7 +42,7 @@ reverse-engineered from first principles during development.
 > map's home (`src/manifest.rs`, `connect_edit` in `src/patch/connect.rs`, and the
 > `crates/ssf2-converter/src/bin/` RE tools), where naming the symbol is the code's job;
 > everywhere else describe the behavior, not the engine symbol. enforced by
-> `no_engine_internals_in_code_comments` in `tests/conventions.rs`.
+> `no_engine_internals_in_code_comments` in `crates/ssf2-converter/tests/suite/conventions.rs`.
 >
 > scope: this is specifically the **Fraymakers engine**. the
 > SSF2 / SWF / AVM2-ABC format notes in this document (the converter's *input* side)
@@ -84,13 +84,11 @@ reverse-engineered from first principles during development.
 > [`docs/PEPTIDE_GUIDE.md`](docs/PEPTIDE_GUIDE.md) (usage) and
 > [`docs/PEPTIDE_DESIGN.md`](docs/PEPTIDE_DESIGN.md) (internals).
 
-> **test corpus (SSF2 inputs) -- you bring your own.** the `.ssf` files the converter
-> reads aren't in the repo (they're SSF2 game content, © McLeodGaming). by default they're
-> expected at the sibling `../ssf2-ssfs/`; set **`$SSF2_SSFS_DIR`** to point somewhere else.
-> you don't need them to build or to `cargo test` -- corpus-dependent tests check for the
-> files and skip cleanly when they're absent (the skip line tells you how to point at the
-> corpus). full convention in [`DEVELOPMENT.md`](DEVELOPMENT.md) §2 "where the test inputs
-> live"; the shared resolver is `crates/ssf2-converter/tests/common/mod.rs`.
+> **SSF2 inputs -- you bring your own.** the `.ssf` files the converter
+> reads aren't in the repo (they're SSF2 game content, © McLeodGaming). the sweeps and examples
+> expect them at the sibling `../ssf2-ssfs/`; set **`$SSF2_SSFS_DIR`** to point somewhere else.
+> no build and no test needs them: the tests read packages made up by `crates/test-content`
+> ([`TESTING.md`](TESTING.md) "the tests").
 
 > **architecture convention -- minimum bytecode, maximum hscript (read before every commit).**
 > hand-emitted engine bytecode in `src/patch/` (`connect_edit` and its `inject_*`
@@ -230,7 +228,9 @@ fails silently, and how to diagnose a package that will not load.
 ```
 SymbolClass        → maps char_id (u16) → class name string
 DefineBitsLossless → raw bitmap data (palette / RGBA / ARGB)
-DefineBitsJpeg3    → JPEG image data (with optional zlib alpha mask)
+DefineBitsJpeg3    → JPEG image data (with optional zlib alpha mask; its colours are premultiplied)
+DefineBitsJpeg2    → JPEG image data, no alpha
+DefineBits         → JPEG image data whose tables are in the file's one JpegTables tag
 DefineShape        → shape with a bitmap fill (wraps a DefineBits*)
 DefineSprite       → animation timeline (PlaceObject/ShowFrame/RemoveObject tags)
 DoABC / DoABC2     → AS3 bytecode blocks (the character's logic + stats + costume tables)

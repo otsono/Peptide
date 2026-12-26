@@ -1,0 +1,347 @@
+{
+  "animations": 24,
+  "attacks_extracted": 8,
+  "char_id": "hero",
+  "clip_frames": {
+    "aerial_neutral": {
+      "clip": "a_air",
+      "from": 0,
+      "head": 0,
+      "to": 8
+    },
+    "assist_call": {
+      "clip": "stand",
+      "from": 0,
+      "head": 0,
+      "to": 4
+    },
+    "assist_call_air": {
+      "clip": "jump",
+      "from": 2,
+      "head": 0,
+      "to": 3
+    },
+    "crouch": {
+      "clip": "crouch",
+      "from": 0,
+      "head": 0,
+      "to": 2
+    },
+    "crouch_out": {
+      "clip": "stand",
+      "from": 0,
+      "head": 0,
+      "to": 1
+    },
+    "fall_in": {
+      "clip": "fall",
+      "from": 0,
+      "head": 0,
+      "to": 1
+    },
+    "fall_loop": {
+      "clip": "fall",
+      "from": 1,
+      "head": 1,
+      "to": 2
+    },
+    "fall_special": {
+      "clip": "fall",
+      "from": 1,
+      "head": 1,
+      "to": 2
+    },
+    "grab": {
+      "clip": "grab",
+      "from": 0,
+      "head": 0,
+      "to": 6
+    },
+    "hurt": {
+      "clip": "hurt",
+      "from": 0,
+      "head": 0,
+      "to": 4
+    },
+    "hurt_heavy": {
+      "clip": "flying",
+      "from": 0,
+      "head": 0,
+      "to": 3
+    },
+    "hurt_light_high": {
+      "clip": "hurt",
+      "from": 0,
+      "head": 0,
+      "to": 4
+    },
+    "hurt_light_low": {
+      "clip": "hurt",
+      "from": 0,
+      "head": 0,
+      "to": 4
+    },
+    "hurt_light_middle": {
+      "clip": "hurt",
+      "from": 0,
+      "head": 0,
+      "to": 4
+    },
+    "hurt_medium": {
+      "clip": "hurt",
+      "from": 0,
+      "head": 0,
+      "to": 4
+    },
+    "hurt_thrown": {
+      "clip": "hurt",
+      "from": 0,
+      "head": 0,
+      "to": 4
+    },
+    "jab1": {
+      "clip": "a",
+      "from": 0,
+      "head": 0,
+      "to": 5
+    },
+    "jab2": {
+      "clip": "a",
+      "from": 5,
+      "head": 0,
+      "to": 9
+    },
+    "jump_in": {
+      "clip": "jump",
+      "from": 2,
+      "head": 0,
+      "to": 3
+    },
+    "jump_loop": {
+      "clip": "jump",
+      "from": 3,
+      "head": 0,
+      "to": 4
+    },
+    "jump_midair": {
+      "clip": "jump_midair",
+      "from": 0,
+      "head": 0,
+      "to": 5
+    },
+    "jump_out": {
+      "clip": "jump",
+      "from": 4,
+      "head": 0,
+      "to": 5
+    },
+    "jump_squat": {
+      "clip": "jump",
+      "from": 0,
+      "head": 0,
+      "to": 2
+    },
+    "land_light": {
+      "clip": "land",
+      "from": 0,
+      "head": 0,
+      "to": 3
+    },
+    "ledge_jump": {
+      "clip": "jump",
+      "from": 2,
+      "head": 0,
+      "to": 3
+    },
+    "ledge_jump_in": {
+      "clip": "jump",
+      "from": 0,
+      "head": 0,
+      "to": 2
+    },
+    "run": {
+      "clip": "run",
+      "from": 0,
+      "head": 0,
+      "to": 6
+    },
+    "shield": {
+      "clip": "defend",
+      "from": 0,
+      "head": 0,
+      "to": 2
+    },
+    "shield_out": {
+      "clip": "stand",
+      "from": 0,
+      "head": 0,
+      "to": 1
+    },
+    "special_neutral": {
+      "clip": "b",
+      "from": 0,
+      "head": 0,
+      "to": 8
+    },
+    "special_up": {
+      "clip": "b_up",
+      "from": 0,
+      "head": 0,
+      "to": 8
+    },
+    "special_up_air": {
+      "clip": "b_up_air",
+      "from": 0,
+      "head": 0,
+      "to": 8
+    },
+    "stand": {
+      "clip": "stand",
+      "from": 0,
+      "head": 0,
+      "to": 4
+    },
+    "stand_turn": {
+      "clip": "stand",
+      "from": 0,
+      "head": 0,
+      "to": 3
+    },
+    "strong_down": {
+      "clip": "a_down",
+      "from": 0,
+      "head": 0,
+      "to": 7
+    },
+    "strong_forward_attack": {
+      "clip": "a_forwardsmash",
+      "from": 3,
+      "head": 0,
+      "to": 9
+    },
+    "strong_forward_charge": {
+      "clip": "a_forwardsmash",
+      "from": 0,
+      "head": 0,
+      "to": 3
+    },
+    "strong_forward_in": {
+      "clip": "a_forwardsmash",
+      "from": 0,
+      "head": 0,
+      "to": 0
+    },
+    "throw_forward": {
+      "clip": "throw_forward",
+      "from": 0,
+      "head": 0,
+      "to": 6
+    },
+    "tilt_forward": {
+      "clip": "a_forward_tilt",
+      "from": 0,
+      "head": 0,
+      "to": 7
+    },
+    "walk_in": {
+      "clip": "walk",
+      "from": 0,
+      "head": 0,
+      "to": 2
+    },
+    "walk_loop": {
+      "clip": "walk",
+      "from": 2,
+      "head": 2,
+      "to": 4
+    },
+    "wall_jump": {
+      "clip": "jump",
+      "from": 2,
+      "head": 0,
+      "to": 3
+    },
+    "wall_jump_in": {
+      "clip": "jump",
+      "from": 0,
+      "head": 0,
+      "to": 2
+    }
+  },
+  "display_name": "hero",
+  "frame_scripts": 67,
+  "splits": {
+    "aerial_neutral": "aerial_neutral",
+    "assist_call": "stand",
+    "assist_call_air": "jump",
+    "crouch": "crouch",
+    "crouch_out": "stand",
+    "fall_in": "fall",
+    "fall_loop": "fall",
+    "fall_special": "fall",
+    "grab": "grab",
+    "hurt": "hurt",
+    "hurt_heavy": "hurt_heavy",
+    "hurt_light_high": "hurt",
+    "hurt_light_low": "hurt",
+    "hurt_light_middle": "hurt",
+    "hurt_medium": "hurt",
+    "hurt_thrown": "hurt",
+    "jab1": "jab1",
+    "jab2": "jab2",
+    "jab3": "jab3",
+    "jab4": "jab4",
+    "jump_in": "jump",
+    "jump_loop": "jump",
+    "jump_midair": "jump_midair",
+    "jump_out": "jump",
+    "jump_squat": "jump",
+    "land_light": "land",
+    "ledge_jump": "jump",
+    "ledge_jump_in": "jump",
+    "run": "run",
+    "shield": "shield",
+    "shield_out": "stand",
+    "special_neutral": "special_neutral",
+    "special_up": "special_up",
+    "special_up_air": "special_up_air",
+    "stand": "stand",
+    "stand_turn": "stand",
+    "strong_down": "strong_down",
+    "strong_forward_attack": "strong_forward",
+    "strong_forward_charge": "strong_forward",
+    "strong_forward_in": "strong_forward",
+    "throw_forward": "throw_forward",
+    "tilt_forward": "tilt_forward",
+    "walk_in": "walk",
+    "walk_loop": "walk",
+    "walk_out": "skid",
+    "wall_jump": "jump",
+    "wall_jump_in": "jump"
+  },
+  "ssf2_to_fm_anim": {
+    "a": "jab",
+    "a_air": "aerial_neutral",
+    "a_down": "strong_down",
+    "a_forward_tilt": "tilt_forward",
+    "a_forwardsmash": "strong_forward",
+    "b": "special_neutral",
+    "b_up": "special_up",
+    "b_up_air": "special_up_air",
+    "crouch": "crouch",
+    "defend": "shield",
+    "fall": "fall",
+    "flying": "hurt_heavy",
+    "grab": "grab",
+    "hurt": "hurt",
+    "jump": "jump",
+    "jump_midair": "jump_midair",
+    "land": "land",
+    "run": "run",
+    "stand": "stand",
+    "throw_forward": "throw_forward",
+    "walk": "walk"
+  },
+  "stats_extracted": true,
+  "turned": []
+}

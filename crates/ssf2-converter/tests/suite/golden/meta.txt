@@ -1,0 +1,71 @@
+library/audio/_ssf2_placeholder.wav: 8000 Hz, 1 channel(s), 400 long, 0 loud
+library/audio/_ssf2_placeholder.wav.meta: dc25f68d40aea32f
+library/audio/hero_swing.wav: 22050 Hz, 2 channel(s), 1102 long, 36 loud
+library/audio/hero_swing.wav.meta: 04d07564341c376a
+library/costumes.palettes.meta: 767963fcbbb87bb6
+library/manifest.json.meta: dcd11718ea59e2df
+library/scripts/Hero/AiScript.hx.meta: 7eafd7d716dbcffe
+library/scripts/Hero/AnimationStats.hx.meta: b81840c15e82e1a3
+library/scripts/Hero/CharacterStats.hx.meta: 2d41d8363f9582db
+library/scripts/Hero/HitboxStats.hx.meta: 01ae386e81a1d972
+library/scripts/Hero/Script.hx.meta: 1d472c2f5a56272c
+library/scripts/Projectile/HeroShotAnimationStats.hx.meta: a8643e5bb6f3b016
+library/scripts/Projectile/HeroShotHitboxStats.hx.meta: b7aad7e73e67348a
+library/scripts/Projectile/HeroShotScript.hx.meta: 007cae5a34e85150
+library/scripts/Projectile/HeroShotStats.hx.meta: 3ac228c913e93821
+library/sprites/Shared/misc/bitmap_1.png: 10x10 from ffff78ff to f0dc50ff: 90xf0dc50ff 10xffff78ff
+library/sprites/Shared/misc/bitmap_1.png.meta: a90c8766536fe288
+library/sprites/bitmap_1.png: 32x44 from 80b2c8ff to 588aa0ff: 1376x588aa0ff 32x80b2c8ff
+library/sprites/bitmap_1.png.meta: 517a0de4f1f84765
+library/sprites/bitmap_11.png: 37x44 from 94c6c8ff to 6c9ea0ff: 1591x6c9ea0ff 37x94c6c8ff
+library/sprites/bitmap_11.png.meta: 64ca2c47941a30b7
+library/sprites/bitmap_13.png: 38x44 from 98cac8ff to 70a2a0ff: 1634x70a2a0ff 38x98cac8ff
+library/sprites/bitmap_13.png.meta: 3114ca96aec6af6a
+library/sprites/bitmap_15.png: 39x44 from 9ccec8ff to 74a6a0ff: 1677x74a6a0ff 39x9ccec8ff
+library/sprites/bitmap_15.png.meta: 56fd16119bd91b55
+library/sprites/bitmap_17.png: 27x44 from 6c9ec8ff to 4476a0ff: 1161x4476a0ff 27x6c9ec8ff
+library/sprites/bitmap_17.png.meta: 64156aca0c2a6c8f
+library/sprites/bitmap_19.png: 30x44 from 78aac8ff to 5082a0ff: 1290x5082a0ff 30x78aac8ff
+library/sprites/bitmap_19.png.meta: bf234c84d48e1f18
+library/sprites/bitmap_21.png: 25x44 from 6496c8ff to 3c6ea0ff: 1075x3c6ea0ff 25x6496c8ff
+library/sprites/bitmap_21.png.meta: c7f534139beeda4c
+library/sprites/bitmap_23.png: 29x44 from 74a6c8ff to 4c7ea0ff: 1247x4c7ea0ff 29x74a6c8ff
+library/sprites/bitmap_23.png.meta: e285eb3d4d050874
+library/sprites/bitmap_25.png: 31x44 from 7caec8ff to 5486a0ff: 1333x5486a0ff 31x7caec8ff
+library/sprites/bitmap_25.png.meta: f1cc83c7001e53b5
+library/sprites/bitmap_27.png: 28x44 from 70a2c8ff to 487aa0ff: 1204x487aa0ff 28x70a2c8ff
+library/sprites/bitmap_27.png.meta: 345509b6a6f3ec98
+library/sprites/bitmap_29.png: 23x44 from 5c8ec8ff to 3466a0ff: 989x3466a0ff 23x5c8ec8ff
+library/sprites/bitmap_29.png.meta: 318016159fcf0197
+library/sprites/bitmap_3.png: 36x44 from 90c2c8ff to 689aa0ff: 1548x689aa0ff 36x90c2c8ff
+library/sprites/bitmap_3.png.meta: 1a639b01aaedb15a
+library/sprites/bitmap_31.png: 24x44 from 6092c8ff to 386aa0ff: 1032x386aa0ff 24x6092c8ff
+library/sprites/bitmap_31.png.meta: 500925a30b41078e
+library/sprites/bitmap_33.png: 26x44 from 689ac8ff to 4072a0ff: 1118x4072a0ff 26x689ac8ff
+library/sprites/bitmap_33.png.meta: feba4c2153419f26
+library/sprites/bitmap_37.png: 22x44 from 588ac8ff to 3062a0ff: 946x3062a0ff 22x588ac8ff
+library/sprites/bitmap_37.png.meta: 9cad527b9ed44bdd
+library/sprites/bitmap_39.png: 12x12 from c85082ff to a0285aff: 132xa0285aff 12xc85082ff
+library/sprites/bitmap_39.png.meta: c8a7c55b7713c15d
+library/sprites/bitmap_45.png: 8x9 from fff046ff to fac81eff: 64xfac81eff 8xfff046ff
+library/sprites/bitmap_45.png.meta: 585939df1d713582
+library/sprites/bitmap_47.png: 9x9 from fff046ff to f0c81eff: 72xf0c81eff 9xfff046ff
+library/sprites/bitmap_47.png.meta: 87ad76bdc5a1214c
+library/sprites/bitmap_49.png: 10x9 from fff046ff to e6c81eff: 80xe6c81eff 10xfff046ff
+library/sprites/bitmap_49.png.meta: 20a984701e1939f5
+library/sprites/bitmap_5.png: 34x44 from 88bac8ff to 6092a0ff: 1462x6092a0ff 34x88bac8ff
+library/sprites/bitmap_5.png.meta: 2f3701dbbfea181d
+library/sprites/bitmap_51.png: 20x44 from 5082c8ff to 285aa0ff: 860x285aa0ff 20x5082c8ff
+library/sprites/bitmap_51.png.meta: 12580da6bd88f10a
+library/sprites/bitmap_53.png: 40x44 from a0d2c8ff to 78aaa0ff: 1720x78aaa0ff 40xa0d2c8ff
+library/sprites/bitmap_53.png.meta: 4abe871cc855a603
+library/sprites/bitmap_55.png: 21x44 from 5486c8ff to 2c5ea0ff: 903x2c5ea0ff 21x5486c8ff
+library/sprites/bitmap_55.png.meta: da69797e49407a9d
+library/sprites/bitmap_7.png: 33x44 from 84b6c8ff to 5c8ea0ff: 1419x5c8ea0ff 33x84b6c8ff
+library/sprites/bitmap_7.png.meta: 346095cbbe0e0b72
+library/sprites/bitmap_9.png: 35x44 from 8cbec8ff to 6496a0ff: 1505x6496a0ff 35x8cbec8ff
+library/sprites/bitmap_9.png.meta: 02fbdd81b8d68f5e
+library/sprites/hero_head_composite.png: 24x20 from 5082c8ff to 285aa0ff: 456x285aa0ff 24x5082c8ff
+library/sprites/hero_head_composite.png.meta: 25e0a89d8fd3879d
+library/sprites/hero_palette_preview.png: 77x60 from 00000000 to 00000000: 2864x00000000 1247x4c7ea0ff 456x285aa0ff
+library/sprites/hero_palette_preview.png.meta: 353c7c6cb5e74549

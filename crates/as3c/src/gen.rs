@@ -156,6 +156,11 @@ impl Compiler {
         }
     }
 
+    /// classes another block of the package defines (`pkg.Name`), known by name to the sources
+    fn beside(&mut self, classes: &[String]) {
+        self.known.extend(classes.iter().map(|full| full.rsplit_once('.').map_or((String::new(), full.clone()), |(p, n)| (p.to_string(), n.to_string()))));
+    }
+
     fn error(&mut self, loc: &Location, msg: impl std::fmt::Display) {
         self.errors.push(format!("{}:{}:{}: {}", self.file, line(loc), loc.first_column() + 1, msg));
     }
@@ -251,6 +256,8 @@ impl Compiler {
             for (p, n) in &self.known {
                 if *p == pkg || imports.contains(p) { types.entry(n.clone()).or_insert_with(|| p.clone()); }
             }
+            // (a class of no package is seen from every one, behind the package's own)
+            for (p, n) in &self.known { if p.is_empty() { types.entry(n.clone()).or_default(); } }
             let ctx = script_ctx_base(self, &pkg, &imports, types);
             for d in &directives {
                 match &**d {
@@ -766,6 +773,8 @@ impl Func {
         let Some(l) = self.locals.get(name) else { return };
         let (reg, slot, ty) = (l.reg, l.slot, l.ty);
         self.coerce(ty);
+        // (a register holds a number and anything else in ways that do not meet where code joins)
+        if ty == Ty::Any && reg.is_some() { self.code.op(op::COERCE_A, 1, 1); }
         match (reg, slot) {
             (Some(r), _) => self.code.setlocal(r),
             (_, Some(s)) => {
@@ -1525,13 +1534,14 @@ pub fn compile(sources: &[Source]) -> Result<Abc, Vec<String>> {
 /// compiles the sources beside the classes named (`pkg.Name`), which another block of the package defines
 pub fn compile_beside(beside: &[String], sources: &[Source]) -> Result<Abc, Vec<String>> {
     let mut cc = Compiler::new();
-    cc.known.extend(beside.iter().map(|full| full.rsplit_once('.').map_or((String::new(), full.clone()), |(p, n)| (p.to_string(), n.to_string()))));
+    cc.beside(beside);
     compile_with(cc, sources).map(|cc| cc.abc)
 }
 
 /// compiles the sources into `base`: their code refers to the block's own pool entries, sees its
-/// classes by name, and a class the block already has comes back in `merges`
-pub fn compile_into(base: Abc, sources: &[Source]) -> Result<Compiler, Vec<String>> {
+/// classes by name and those of the package's other blocks (`beside`), and a class the block already
+/// has comes back in `merges`
+pub fn compile_into(base: Abc, beside: &[String], sources: &[Source]) -> Result<Compiler, Vec<String>> {
     let mut cc = Compiler::new();
     cc.pool = Pool::of(&base);
     for (i, inst) in base.instances.iter().enumerate() {
@@ -1540,6 +1550,7 @@ pub fn compile_into(base: Abc, sources: &[Source]) -> Result<Compiler, Vec<Strin
         cc.known.push((pkg, name));
         cc.into.insert(full, i);
     }
+    cc.beside(beside);
     cc.abc = base;
     compile_with(cc, sources)
 }

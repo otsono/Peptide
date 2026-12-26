@@ -359,7 +359,8 @@ impl<'a> Library<'a> {
             bitmaps: BTreeMap::new(), leaves: Default::default(),
             clips: crate::nest::Clips::new(swf, std::borrow::Cow::Borrowed(abcs)), plays: BTreeMap::new(),
         };
-        use crate::image_extractor::{decode_jpeg3, decode_jpeg_bytes, decode_lossless};
+        use crate::image_extractor::{decode_jpeg_tag, decode_lossless, jpeg_id, jpeg_tables};
+        let tables = jpeg_tables(swf);
         for tag in &swf.tags {
             match tag {
                 swf::Tag::DefineShape(s) => { l.shapes.insert(s.id, s); }
@@ -368,13 +369,9 @@ impl<'a> Library<'a> {
                 swf::Tag::DefineBitsLossless(b) => {
                     if let Ok(rgba) = decode_lossless(b) { l.bitmaps.insert(b.id, (b.width as u32, b.height as u32, rgba)); }
                 }
-                swf::Tag::DefineBitsJpeg3(j) => {
-                    if let Ok((w, h, rgba)) = decode_jpeg3(j) { l.bitmaps.insert(j.id, (w, h, rgba)); }
+                t => if let Some(id) = jpeg_id(t) {
+                    if let Ok(p) = decode_jpeg_tag(t, tables) { l.bitmaps.insert(id, p); }
                 }
-                swf::Tag::DefineBitsJpeg2 { id, jpeg_data } | swf::Tag::DefineBits { id, jpeg_data } => {
-                    if let Ok((w, h, rgba)) = decode_jpeg_bytes(jpeg_data) { l.bitmaps.insert(*id, (w, h, rgba)); }
-                }
-                _ => {}
             }
         }
         l
@@ -397,7 +394,8 @@ impl<'a> Library<'a> {
         if let Some((w, h, rgba)) = self.bitmaps.get(&id) {
             return Some(Leaf { rgba: rgba.clone(), w: *w, h: *h, origin: (0.0, 0.0), per_unit: 1.0 });
         }
-        if let Some(shape) = self.shapes.get(&id) {
+        let between = self.morphs.get(&id).map(|m| crate::morph::shape(m, ratio));
+        if let Some(shape) = between.as_ref().or_else(|| self.shapes.get(&id).copied()) {
             let b = &shape.shape_bounds;
             let has_bitmap = shape.styles.fill_styles.iter().any(|f| matches!(f, swf::FillStyle::Bitmap { .. }))
                 || shape.shape.iter().any(|r| matches!(r, swf::ShapeRecord::StyleChange(s)
@@ -415,10 +413,6 @@ impl<'a> Library<'a> {
             let r = crate::vector_raster::rasterize_shape_scaled(
                 b, &shape.styles.fill_styles, &shape.styles.line_styles, &shape.shape, k)?;
             return Some(Leaf { rgba: r.rgba, w: r.width, h: r.height, origin: (b.x_min.to_pixels(), b.y_min.to_pixels()), per_unit: k });
-        }
-        if let Some(m) = self.morphs.get(&id) {
-            let r = crate::vector_raster::rasterize_morph(m, ratio as f64 / 65535.0)?;
-            return Some(Leaf { rgba: r.rgba, w: r.width, h: r.height, origin: r.origin_px, per_unit: 1.0 });
         }
         None
     }

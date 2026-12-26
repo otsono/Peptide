@@ -90,11 +90,30 @@ pub fn default_output_dir() -> PathBuf {
 }
 
 fn config_path() -> Option<PathBuf> {
+    if cfg!(test) { return None; }
     dirs::config_dir().map(|d| d.join("peptide").join("config.json"))
+}
+
+/// what the shell sets, over what is saved. a test sees neither: it has the defaults, or what it says itself (`with`)
+fn env_os(name: &str) -> Option<std::ffi::OsString> { if cfg!(test) { None } else { std::env::var_os(name) } }
+fn env(name: &str) -> Option<String> { env_os(name)?.into_string().ok().filter(|v| !v.is_empty()) }
+
+#[cfg(test)]
+thread_local! { static SAID: std::cell::RefCell<Option<Config>> = const { std::cell::RefCell::new(None) }; }
+
+/// `f` with `cfg` as what `Config::load()` answers on this thread
+#[cfg(test)]
+pub fn with<T>(cfg: Config, f: impl FnOnce() -> T) -> T {
+    struct Back(Option<Config>);
+    impl Drop for Back { fn drop(&mut self) { SAID.with(|s| *s.borrow_mut() = self.0.take()); } }
+    let _back = Back(SAID.with(|s| s.borrow_mut().replace(cfg)));
+    f()
 }
 
 impl Config {
     pub fn load() -> Config {
+        #[cfg(test)]
+        if let Some(said) = SAID.with(|s| s.borrow().clone()) { return said; }
         if let Some(p) = config_path() {
             if let Ok(text) = std::fs::read_to_string(&p) {
                 match serde_json::from_str::<Config>(&text) {
@@ -138,7 +157,7 @@ impl Config {
 
     /// Fraymakers install dir. `FRAY_DIR` env → config → per-OS Steam default.
     pub fn fraymakers_root(&self) -> Option<PathBuf> {
-        if let Some(d) = std::env::var_os("FRAY_DIR") {
+        if let Some(d) = env_os("FRAY_DIR") {
             return Some(PathBuf::from(d));
         }
         if !self.fraymakers_root.trim().is_empty() {
@@ -162,7 +181,7 @@ impl Config {
     /// Returns the bundle/executable path the SSF2 patcher operates on; `None`
     /// when nothing is configured and autodetect finds no install.
     pub fn ssf2_app(&self) -> Option<PathBuf> {
-        if let Some(d) = std::env::var_os("PEPTIDE_SSF2_APP") {
+        if let Some(d) = env_os("PEPTIDE_SSF2_APP") {
             return Some(platform::ssf2_install(&d.to_string_lossy()));
         }
         if !self.ssf2_app.is_empty() {
@@ -173,9 +192,7 @@ impl Config {
 
     /// SSF2 spawn stage id. `PEPTIDE_SSF2_STAGE` env → config → "battlefield".
     pub fn ssf2_stage(&self) -> String {
-        if let Ok(s) = std::env::var("PEPTIDE_SSF2_STAGE") {
-            if !s.is_empty() { return s; }
-        }
+        if let Some(s) = env("PEPTIDE_SSF2_STAGE") { return s; }
         if !self.ssf2_stage.is_empty() { return self.ssf2_stage.clone(); }
         "battlefield".to_string()
     }
@@ -185,9 +202,7 @@ impl Config {
     ///
     /// SSF2 has an entirely different cast, so it takes its own default: see [`Config::ssf2_char`].
     pub fn char_name(&self) -> String {
-        if let Ok(c) = std::env::var("FRAY_CHAR") {
-            if !c.is_empty() { return c; }
-        }
+        if let Some(c) = env("FRAY_CHAR") { return c; }
         if !self.current_char.is_empty() { return self.current_char.clone(); }
         DEFAULT_FIGHTER.to_string()
     }
@@ -198,9 +213,7 @@ impl Config {
     /// so a fraymakers id names nobody in ssf2 and the launch fails on a character that cannot
     /// exist. sandbag is the id this repo tests against on both sides.
     pub fn ssf2_char(&self) -> String {
-        if let Ok(c) = std::env::var("SSF2_CHAR") {
-            if !c.is_empty() { return c; }
-        }
+        if let Some(c) = env("SSF2_CHAR") { return c; }
         if !self.current_ssf2_char.is_empty() { return self.current_ssf2_char.clone(); }
         "sandbag".to_string()
     }
@@ -211,7 +224,7 @@ impl Config {
     /// A single entry means a 1-character roster (fastboot mirrors it to dodge the
     /// native-default-p2 freeze — see [`crate::fastboot::command`]).
     pub fn roster(&self) -> String {
-        let raw = std::env::var("FRAY_ROSTER").ok().filter(|s| !s.is_empty())
+        let raw = env("FRAY_ROSTER")
             .or_else(|| (!self.roster.is_empty()).then(|| self.roster.clone()));
         match raw {
             Some(r) => r.split(',').map(str::trim).filter(|c| !c.is_empty())
@@ -222,27 +235,21 @@ impl Config {
 
     /// Stage id. `FRAY_STAGE` env → config → "thespire" (a real, loadable base-game stage).
     pub fn stage(&self) -> String {
-        if let Ok(s) = std::env::var("FRAY_STAGE") {
-            if !s.is_empty() { return s; }
-        }
+        if let Some(s) = env("FRAY_STAGE") { return s; }
         if !self.stage.is_empty() { return self.stage.clone(); }
         DEFAULT_STAGE.to_string()
     }
 
     /// Assist id. `FRAY_ASSIST` env → config → "commandervideoassist".
     pub fn assist(&self) -> String {
-        if let Ok(a) = std::env::var("FRAY_ASSIST") {
-            if !a.is_empty() { return a; }
-        }
+        if let Some(a) = env("FRAY_ASSIST") { return a; }
         if !self.assist.is_empty() { return self.assist.clone(); }
         DEFAULT_ASSIST.to_string()
     }
 
     /// Boot bytecode filename. `FRAY_BOOT` env → config → "hlboot-sdl.dat".
     pub fn boot_name(&self) -> String {
-        if let Ok(b) = std::env::var("FRAY_BOOT") {
-            if !b.is_empty() { return b; }
-        }
+        if let Some(b) = env("FRAY_BOOT") { return b; }
         if !self.boot_name.is_empty() { return self.boot_name.clone(); }
         "hlboot-sdl.dat".to_string()
     }
@@ -252,7 +259,7 @@ impl Config {
     /// SDL build, then the plain one), so an install that only carries `hlboot.dat` still boots.
     pub fn boot_file(&self, dir: &std::path::Path) -> PathBuf {
         let named = self.boot_name();
-        let from_env = std::env::var("FRAY_BOOT").is_ok_and(|b| !b.is_empty());
+        let from_env = env("FRAY_BOOT").is_some();
         let from_config = !self.boot_name.is_empty() && self.boot_name != "hlboot-sdl.dat";
         if from_env || from_config {
             return dir.join(named);
@@ -266,9 +273,7 @@ impl Config {
     /// runtime to the game name when packaging for Windows, so it is NOT `hl.exe`
     /// there; macOS/Linux ship the runtime as `hl`.
     pub fn engine_name(&self) -> String {
-        if let Ok(e) = std::env::var("FRAY_ENGINE") {
-            if !e.is_empty() { return e; }
-        }
+        if let Some(e) = env("FRAY_ENGINE") { return e; }
         if !self.engine_name.is_empty() { return self.engine_name.clone(); }
         if cfg!(target_os = "windows") { "Fraymakers.exe".to_string() } else { "hl".to_string() }
     }
@@ -303,49 +308,57 @@ mod tests {
         let cfg = Config {
             configured: true,
             fraymakers_root: "/games/Fraymakers".into(),
-            ssf2_app: "/Applications/SSF2.app".into(),
-            ssf2_stage: "finaldestination".into(),
-            current_char: "mario".into(),
-            current_ssf2_char: "sandbag".into(),
-            roster: "mario,sandbag".into(),
+            ssf2_app: "/games/SSF2.app".into(),
+            ssf2_stage: "plain".into(),
+            current_char: "hero".into(),
+            current_ssf2_char: "rival".into(),
+            roster: "hero,rival".into(),
             output_dir: "/work/out".into(),
             misc_ssf: "/ssfs/misc.ssf".into(),
             fraymakers_auto_publish: true,
             fraymakers_prompt_decided: true,
-            stage: "battlefield".into(),
+            stage: "yard".into(),
             assist: "someassist".into(),
             boot_name: "hlboot-sdl.dat".into(),
             engine_name: String::new(),
             remember_launch: true,
-            launch_p1: "/work/out/mario/mario.fraytools".into(),
+            launch_p1: "/work/out/hero/hero.fraytools".into(),
             launch_p2: String::new(),
             launch_a1: "someassist".into(),
             launch_a2: String::new(),
         };
         let json = serde_json::to_string(&cfg).unwrap();
         let back: Config = serde_json::from_str(&json).unwrap();
-        assert_eq!(back.current_char, "mario");
+        assert_eq!((back.current_char.as_str(), back.stage.as_str(), back.roster.as_str()), ("hero", "yard", "hero,rival"));
         assert!(back.fraymakers_auto_publish);
-        assert_eq!(back.stage, "battlefield");
-        assert_eq!(back.roster, "mario,sandbag");
+        assert_eq!(serde_json::to_string(&back).unwrap(), json);
     }
 
     #[test]
     fn roster_falls_back_to_char_name_and_normalizes() {
-        // FRAY_ROSTER env is not set in this test process, so config drives roster().
-        let mut cfg = Config { current_char: "mario".into(), ..Config::default() };
+        let mut cfg = Config { current_char: "hero".into(), ..Config::default() };
         // empty roster -> single active char
-        assert_eq!(cfg.roster(), "mario");
+        assert_eq!(cfg.roster(), "hero");
         // explicit roster is trimmed + empty entries dropped
-        cfg.roster = " sandbag , mario ,, zelda ".into();
-        assert_eq!(cfg.roster(), "sandbag,mario,zelda");
+        cfg.roster = " rival , hero ,, third ".into();
+        assert_eq!(cfg.roster(), "rival,hero,third");
+    }
+
+    #[test]
+    fn a_test_has_the_defaults_or_what_it_says_never_this_machines() {
+        assert_eq!(serde_json::to_value(Config::load()).unwrap(), serde_json::to_value(Config::default()).unwrap());
+        assert_eq!((Config::load().fraymakers_root(), Config::load().ssf2_app()), (None, None));
+        // (nor is there a file a test could save over)
+        assert_eq!(config_path(), None);
+        with(Config { stage: "yard".into(), ..Config::default() }, || assert_eq!(Config::load().stage(), "yard"));
+        assert_eq!(Config::load().stage(), DEFAULT_STAGE);
     }
 
     #[test]
     fn missing_fields_default_and_are_lenient() {
         // A partial config (old/forward-compat) must load, not error.
-        let back: Config = serde_json::from_str(r#"{"current_char":"fox"}"#).unwrap();
-        assert_eq!(back.current_char, "fox");
+        let back: Config = serde_json::from_str(r#"{"current_char":"guest"}"#).unwrap();
+        assert_eq!(back.current_char, "guest");
         assert_eq!(back.fraymakers_root, "");
         assert!(!back.fraymakers_auto_publish);
     }

@@ -208,7 +208,8 @@
   }
   // the editor's menus: an animation in the library, a layer, a keyframe, a trail, the stage, a setting, the bar
   function ctxEditor(t, e){
-    const tile=t.closest(".lk-tile"); if(tile&&trkLook(tile.dataset.mode)) return [{ title:tile.dataset.mode }, { label:"Use", act:()=>trkWear(tile.dataset.mode) }, lwCan()&&lwPlain(trkRow(tile.dataset.mode))?{ label:"Edit…", act:()=>lwOpen(tile.dataset.mode) }:null, { label:"Delete", off:trkMode("{}")===tile.dataset.mode, act:()=>trkLookDrop(tile.dataset.mode) }];
+    const set=t.closest("#trail-look .lk-row[data-k]"); if(set&&trkAllCan()&&!/^(INPUT|TEXTAREA)$/.test(t.tagName)){ const k=set.dataset.k; return [{ title:set.querySelector(".k").textContent }, { label:"Apply to All Moves", act:()=>trkShare(k) }, { label:"Reset", off:!set.classList.contains("own"), act:()=>trkSet(k, null) }]; }
+    const tile=t.closest(".lk-tile"); if(tile&&trkLook(tile.dataset.mode)) return [{ title:tile.dataset.mode }, { label:"Use", act:()=>trkWear(tile.dataset.mode) }, lwCan()&&lwPlain(trkRow(tile.dataset.mode))?{ label:"Edit…", act:()=>lwOpen(tile.dataset.mode) }:null, { label:"Delete", off:trkMode("{}")===tile.dataset.mode&&!trkAllCan(), act:()=>trkLookDrop(tile.dataset.mode) }];
     const d=TRAIL.data, now=d?trailNow():null, move=now&&now.move, file=[{ label:"Save", hint:(Object.keys(TRAIL.edits).length+Object.keys(ED.ops).length)||"", act:()=>trailSaveAll(false) },
       { label:"Export", act:()=>trailSaveAll(true) }, { label:"Quick Export", act:()=>trailSaveAll("quick") }, { label:"Publish", act:()=>appGuard(()=>runPack(d.path)) },
       { label:"Project Settings…", act:()=>projOpen() }, { label:"Reload", act:()=>appGuard(trailReload) }, { label:"Open Project…", act:()=>openAsk() }];
@@ -252,7 +253,7 @@
       return [{ title:"Frame "+(f+1) }].concat(key, [{ sep:1 }], drawn);
     };
     const trailItems=i=>{ const e2=d.entries[i], text=TRAIL.edits["entry:"+i]!==undefined?TRAIL.edits["entry:"+i]:e2.text;
-      return [{ title:String((trailFields(text).find(q=>q[0]==="mode")||[])[1]||e2.mode||"trail").replace(/["']/g,"").replace(/_/g," ").toLowerCase() }, { label:"Trail Settings", act:()=>edSelect({ kind:"trail", entry:i }) },
+      return [{ title:String(trkModeOf(text)||"trail").replace(/_/g," ").toLowerCase() }, { label:"Trail Settings", act:()=>edSelect({ kind:"trail", entry:i }) },
         { label:"Edit as Code", act:()=>{ edSelect({ kind:"trail", entry:i }); TRAIL.code="entry"; if(!TRAIL.codeOn) trailToggleCode(); else trailCodeFill(); } }, { sep:1 },
         { label:"Show Boxes", on:!!ED.open[i], act:()=>{ ED.open[i]=!ED.open[i]; trailLanes(); } },
         { label:"Show Trail", on:!!TRAIL.run, act:()=>trailEye("trail") }, { sep:1 },
@@ -392,7 +393,7 @@
     TRAIL.home=trailHomeOf(data); recentAdd(data.path); tintFrom(data.path); setTimeout(()=>{ homeDraw(); trailEmptyDraw(); appTitle(); dropWantNow(); }, 0); if(!keep){ TRAIL.entityOpen=null; TRAIL.fileSel=null; TRAIL.docs={}; TRAIL.stamps={}; ED.statAsked={}; }
     // (a file saved from here now reads as it was saved. one the save changed in other ways, a trail in its list, is read
     // again, and a text edited since over what it held before keeps its old stamp: the save of that asks)
-    if(sent) sent.paths.forEach(p=>{ const whole=sent.edits["file:"+p], old=TRAIL.docs[p]!==undefined&&(whole===undefined||(p===data.script&&Object.keys(sent.edits).some(k=>k.indexOf("entry:")===0||k==="looks")));
+    if(sent) sent.paths.forEach(p=>{ const whole=sent.edits["file:"+p], old=TRAIL.docs[p]!==undefined&&(whole===undefined||(p===data.script&&Object.keys(sent.edits).some(k=>k.indexOf("entry:")===0||k==="looks"||k==="defaults")));
       if(old&&(TRAIL.edits["file:"+p]!==undefined||!editsHeld()[p])) return;
       TRAIL.stamps[p]=(data.stamps||{})[p]; if(old){ ED.statAsked[p]=true; if(!PEER.pane) ipcSend("@@trail:file:"+JSON.stringify({ project:data.path, path:p })); } else if(TRAIL.docs[p]!==undefined) TRAIL.docs[p]=docsOwn(data)[p]!=null?docsOwn(data)[p]:whole; });
     // (the files something else changed since the project was last read here)

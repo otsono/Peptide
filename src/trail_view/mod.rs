@@ -87,7 +87,11 @@ pub fn view_have(fraytools: &Path, pictures: bool, also: &[String], have: &HashM
     let textures = crate::trail_textures::all(dir);
     let look = |name: &str| looks.iter().find(|l| l.iter().any(|(k, v)| k == "name" && unquote(v) == name));
     let known = parse_settings(&settings_code);
-    let looks_text = lister_path.as_ref().and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| save::looks_span(&t).map(|(a, b)| t[a..b].to_string())).unwrap_or_default();
+    let lister_text = lister_path.as_ref().and_then(|p| std::fs::read_to_string(p).ok());
+    // (each entry as the script writes it, comments and all, which is what an edit to it is matched with)
+    let written = lister_text.as_ref().map(|t| save::items(t, "exports.trails")).filter(|w| w.len() == listed.len()).unwrap_or_else(|| listed.clone());
+    let defaults_text = lister_text.as_ref().and_then(|t| save::defaults_span(t).map(|(a, b)| t[a..b].to_string())).unwrap_or_default();
+    let looks_text = lister_text.as_ref().and_then(|t| save::looks_span(t).map(|(a, b)| t[a..b].to_string())).unwrap_or_default();
 
     // every entity of the library, wherever it is kept, by the key the page and the saves name it by
     let mut parsed: Vec<(String, Arc<Value>)> = Vec::new();
@@ -117,7 +121,8 @@ pub fn view_have(fraytools: &Path, pictures: bool, also: &[String], have: &HashM
         let mode_name = get("mode").or_else(|| defaults.iter().find(|(k, _)| k == "mode").map(|(_, v)| v.clone())).map(|v| unquote(&v));
         let worn: Vec<(String, String)> = mode_name.as_ref().and_then(|m| look(m)).cloned().unwrap_or_default();
         // (a look with a recipe of its own is that in place of its mode's row)
-        let recipe = own.iter().chain(worn.iter()).find(|(k, _)| k == "recipe").map(|(_, v)| fields(v));
+        let follows = settings_code.contains("all.recipe") && !own.iter().any(|(k, _)| k == "mode");      // (one with no mode of its own has the defaults' recipe, and their settings over their look's)
+        let recipe = own.iter().chain(defaults.iter().filter(|_| follows)).chain(worn.iter()).find(|(k, _)| k == "recipe").map(|(_, v)| fields(v));
         let base = worn.iter().find(|(k, _)| k == "mode").map(|(_, v)| unquote(v)).or_else(|| mode_name.clone());
         let worn: Vec<(String, String)> = worn.into_iter().filter(|(k, _)| known.is_empty() || known.contains_key(k) || LOOK_COLORS.contains(&k.as_str())).collect();      // (all a look can hold beside its mode)
         let mode_fields: Vec<(String, String)> = recipe.or_else(|| base.as_ref().and_then(|m| modes.get(m)).map(|t| fields(t))).unwrap_or_default();
@@ -140,6 +145,7 @@ pub fn view_have(fraytools: &Path, pictures: bool, also: &[String], have: &HashM
             let own_value = own.iter().find(|(k, _)| k == key).map(|(_, v)| (v.clone(), "entry"));
             if own_only(key) { return own_value; }
             own_value
+                .or_else(|| defaults.iter().find(|(k, _)| follows && k == key).map(|(_, v)| (v.clone(), "defaults")))
                 .or_else(|| worn.iter().find(|(k, _)| k == key).map(|(_, v)| (v.clone(), "look")))
                 .or_else(|| defaults.iter().find(|(k, _)| k == key).map(|(_, v)| (v.clone(), "defaults")))
                 .or_else(|| mode_fields.iter().find(|(k, _)| k == key).map(|(_, v)| (v.clone(), "mode")))
@@ -174,7 +180,7 @@ pub fn view_have(fraytools: &Path, pictures: bool, also: &[String], have: &HashM
             }
         }
         entries.push(json!({
-            "index": index, "text": text, "move": move_name, "mode": mode_name,
+            "index": index, "text": written[index], "move": move_name, "mode": mode_name,
             "modeText": base.as_ref().and_then(|m| modes.get(m)),
             "front": front.as_deref().map(box_key), "back": back.as_deref().map(box_key),
             "frames": get("frames"), "settings": settings, "notes": notes,
@@ -302,10 +308,13 @@ pub fn view_have(fraytools: &Path, pictures: bool, also: &[String], have: &HashM
         "projectFile": fraytools.file_name().and_then(|n| n.to_str()), "projectText": std::fs::read_to_string(fraytools).ok(), "manifestText": std::fs::read_to_string(lib.join("manifest.json")).ok(), "peptideText": crate::native_project::notes_text(dir),
         "check": check, "entries": entries, "moves": moves, "images": images, "imageStamps": stamps, "imageEntity": image_entity, "run": run, "problems": problems,
     });
+    out["defaultsText"] = json!(defaults_text);
+    out["defaultsCan"] = json!(lister_text.as_deref().is_some_and(save::defaults_can));
     out["looks"] = json!(looks_text);
     out["looksRead"] = json!(settings_code.contains("exports.trailLooks"));
     // (the settings it takes from a look by name: any other is one the look's recipe carries)
     let read_of = |what: &str| settings_code.split(what).skip(1).map(|r| r.chars().take_while(|c| c.is_alphanumeric()).collect::<String>()).collect::<std::collections::BTreeSet<_>>();
+    out["defaultReads"] = json!(read_of("all."));
     out["lookReads"] = json!(read_of("look."));
     out["recipeReads"] = json!(read_of("mode."));
     out["settings"] = Value::Object(known);
@@ -579,7 +588,8 @@ fn split_top(text: &str) -> Vec<String> {
 
 /// an object literal's `key: value` pairs, in the order written.
 pub(crate) fn fields(object: &str) -> Vec<(String, String)> {
-    let inner = object.trim().trim_start_matches('{').trim_end_matches('}');
+    let t = object.trim();
+    let inner = t.strip_prefix('{').and_then(|t| t.strip_suffix('}')).unwrap_or(t);
     split_top(inner).into_iter().filter_map(|pair| {
         let colon = pair.find(':')?;
         let key = pair[..colon].trim();

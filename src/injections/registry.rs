@@ -20,7 +20,7 @@ pub const MARKETPLACE_URL: &str = "https://otsono.github.io/Peptide-Injections/"
 pub const INDEX_URL: &str = "https://raw.githubusercontent.com/otsono/Peptide-Injections/main/index.json";
 
 pub fn index_url() -> String {
-    std::env::var("PEPTIDE_INJECTIONS_INDEX").ok().filter(|u| !u.trim().is_empty()).unwrap_or_else(|| INDEX_URL.into())
+    super::settings::get("PEPTIDE_INJECTIONS_INDEX").filter(|u| !u.trim().is_empty()).unwrap_or_else(|| INDEX_URL.into())
 }
 
 /// One injection as the registry lists it: what its manifest says, and its files by checksum.
@@ -165,20 +165,36 @@ fn engines_of(row: &serde_json::Value) -> Vec<String> {
     items.iter().filter_map(|x| x.as_str().map(String::from)).collect()
 }
 
-/// Fetch a url's bytes with the system's `curl` (https only, or a local file when the index
-/// itself is one), giving up after a few seconds: a menu must not hang on a dead network.
+/// Fetch a url's bytes with the system's `curl` (https only), giving up after a few seconds: a
+/// menu must not hang on a dead network. a `file://` address (an index being worked on) is read as it is.
 fn fetch(url: &str) -> Result<Vec<u8>, String> {
-    let local = url.starts_with("file://");
-    if !local && !url.starts_with("https://") {
+    if let Some(path) = url.strip_prefix("file://") {
+        return std::fs::read(local_path(path)).map_err(|e| format!("could not fetch {url}: {e}"));
+    }
+    if !url.starts_with("https://") {
         return Err(format!("{url} is not an https address"));
     }
     let out = crate::platform::no_console(std::process::Command::new("curl")
-        .args(["-fsSL", "--max-time", "15", "--proto", if local { "=file" } else { "=https" }, url]))
+        .args(["-fsSL", "--max-time", "15", "--proto", "=https", url]))
         .output().map_err(|e| format!("curl did not run ({e})"))?;
     if !out.status.success() {
         return Err(format!("could not fetch {url}: {}", String::from_utf8_lossy(&out.stderr).trim()));
     }
     Ok(out.stdout)
+}
+
+/// the file a `file://` address names: its `%20`s read, and no slash before a Windows drive
+fn local_path(path: &str) -> std::path::PathBuf {
+    let path = match path.as_bytes() { [b'/', drive, b':', ..] if drive.is_ascii_alphabetic() => &path[1..], _ => path };
+    let hex = |h: Option<&[u8]>| h.and_then(|h| std::str::from_utf8(h).ok()).and_then(|h| u8::from_str_radix(h, 16).ok());
+    let (from, mut out, mut i) = (path.as_bytes(), Vec::new(), 0);
+    while i < from.len() {
+        match (from[i], hex(from.get(i + 1..i + 3))) {
+            (b'%', Some(b)) => { out.push(b); i += 3; }
+            (b, _) => { out.push(b); i += 1; }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned().into()
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {

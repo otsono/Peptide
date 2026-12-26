@@ -1,0 +1,429 @@
+{
+  "animations": [
+    {
+      "$id": "cb3b0dc8-ce93-54e7-a407-57f227195194",
+      "layers": [
+        "0f65bac5-6cdc-5b37-ae67-d6fbef707397"
+      ],
+      "name": "slices",
+      "pluginMetadata": {}
+    }
+  ],
+  "export": true,
+  "guid": "8ea68879-5fcd-5fb6-ab83-217f9057548a",
+  "id": "trail_fire_direct",
+  "keyframes": [
+    {
+      "$id": "0f3eb414-9746-580d-acd6-288265580a29",
+      "length": 1,
+      "pluginMetadata": {},
+      "symbol": "ebbc3ef7-1356-5e4f-a307-b75c18e16f9c",
+      "tweenType": "LINEAR",
+      "tweened": false,
+      "type": "IMAGE"
+    },
+    {
+      "$id": "2649f431-fc9a-5c61-a324-0772159aad64",
+      "length": 1,
+      "pluginMetadata": {},
+      "symbol": "8023a6a6-3bb9-5f09-a0a1-c3e27e4170da",
+      "tweenType": "LINEAR",
+      "tweened": false,
+      "type": "IMAGE"
+    },
+    {
+      "$id": "c51b0d0f-21d5-5582-afee-f2c9326c2e46",
+      "length": 1,
+      "pluginMetadata": {},
+      "symbol": "7a579314-056f-518a-acd7-675a32dececb",
+      "tweenType": "LINEAR",
+      "tweened": false,
+      "type": "IMAGE"
+    },
+    {
+      "$id": "4bd89f3d-c973-5a74-ac8c-b667e9057c91",
+      "length": 1,
+      "pluginMetadata": {},
+      "symbol": "c97f4f75-42c4-500d-a6ce-ba84ad203cdf",
+      "tweenType": "LINEAR",
+      "tweened": false,
+      "type": "IMAGE"
+    },
+    {
+      "$id": "5b6ee9e8-457d-5643-a81c-55e21add771c",
+      "length": 1,
+      "pluginMetadata": {},
+      "symbol": "652e8ec8-6bf7-57d3-acfb-ad5ae65d9f4d",
+      "tweenType": "LINEAR",
+      "tweened": false,
+      "type": "IMAGE"
+    },
+    {
+      "$id": "f7da28fa-7c40-5351-a5b5-d3ffff6b9a15",
+      "length": 1,
+      "pluginMetadata": {},
+      "symbol": "3c3bbdca-f112-5e43-a021-7e59a8d91235",
+      "tweenType": "LINEAR",
+      "tweened": false,
+      "type": "IMAGE"
+    },
+    {
+      "$id": "9c114ea4-e0e1-5f0e-a2c5-8d4989192a22",
+      "length": 1,
+      "pluginMetadata": {},
+      "symbol": "fa55d2cb-fbd8-5313-ad8f-ec9fb5e57952",
+      "tweenType": "LINEAR",
+      "tweened": false,
+      "type": "IMAGE"
+    },
+    {
+      "$id": "aa7871e0-90df-5ca3-a986-c15bfc349283",
+      "length": 1,
+      "pluginMetadata": {},
+      "symbol": "e488fa6c-7533-5455-a286-63987dad36d8",
+      "tweenType": "LINEAR",
+      "tweened": false,
+      "type": "IMAGE"
+    },
+    {
+      "$id": "9a9f6fc7-9ca1-50f7-a2f7-b54d6a89286c",
+      "length": 1,
+      "pluginMetadata": {},
+      "symbol": "40855f5f-d0dd-5f32-aa9a-d37f7b6d526f",
+      "tweenType": "LINEAR",
+      "tweened": false,
+      "type": "IMAGE"
+    },
+    {
+      "$id": "8e496f37-ada3-59f6-aa42-667b784075be",
+      "length": 1,
+      "pluginMetadata": {},
+      "symbol": "dca31a3a-000a-5d1b-a303-16cbb149b5b7",
+      "tweenType": "LINEAR",
+      "tweened": false,
+      "type": "IMAGE"
+    },
+    {
+      "$id": "7fafde17-53c0-5198-aa64-1332ce8c9ae2",
+      "length": 1,
+      "pluginMetadata": {},
+      "symbol": "574faca3-3b7d-5d61-a3fb-5c86cef7f89c",
+      "tweenType": "LINEAR",
+      "tweened": false,
+      "type": "IMAGE"
+    },
+    {
+      "$id": "5d21edaa-6acf-51e2-aa61-cedc7facb5e6",
+      "length": 1,
+      "pluginMetadata": {},
+      "symbol": "3b76b5b2-fe24-59ab-a0ff-fed9ed8b829d",
+      "tweenType": "LINEAR",
+      "tweened": false,
+      "type": "IMAGE"
+    },
+    {
+      "$id": "2c14655c-9c49-5807-a74a-4c29606053d7",
+      "length": 1,
+      "pluginMetadata": {},
+      "symbol": "e6f58825-6358-560b-a364-b34131da02c6",
+      "tweenType": "LINEAR",
+      "tweened": false,
+      "type": "IMAGE"
+    },
+    {
+      "$id": "8048aafa-3832-5be3-aa21-41b1bcd796ba",
+      "length": 1,
+      "pluginMetadata": {},
+      "symbol": "8cc60f60-bd38-5de9-ae0d-9265bc65b8a0",
+      "tweenType": "LINEAR",
+      "tweened": false,
+      "type": "IMAGE"
+    },
+    {
+      "$id": "54c385b9-03bf-5157-a40a-068bdbe7a71a",
+      "length": 1,
+      "pluginMetadata": {},
+      "symbol": "e92ea867-2c1e-5465-a1ea-0d20087ddeba",
+      "tweenType": "LINEAR",
+      "tweened": false,
+      "type": "IMAGE"
+    },
+    {
+      "$id": "f639f429-520b-5c3b-a799-1b0626b8d60b",
+      "length": 1,
+      "pluginMetadata": {},
+      "symbol": "6dda5b3b-934a-5804-ab1d-5bbe898e19c1",
+      "tweenType": "LINEAR",
+      "tweened": false,
+      "type": "IMAGE"
+    }
+  ],
+  "layers": [
+    {
+      "$id": "0f65bac5-6cdc-5b37-ae67-d6fbef707397",
+      "hidden": false,
+      "keyframes": [
+        "0f3eb414-9746-580d-acd6-288265580a29",
+        "2649f431-fc9a-5c61-a324-0772159aad64",
+        "c51b0d0f-21d5-5582-afee-f2c9326c2e46",
+        "4bd89f3d-c973-5a74-ac8c-b667e9057c91",
+        "5b6ee9e8-457d-5643-a81c-55e21add771c",
+        "f7da28fa-7c40-5351-a5b5-d3ffff6b9a15",
+        "9c114ea4-e0e1-5f0e-a2c5-8d4989192a22",
+        "aa7871e0-90df-5ca3-a986-c15bfc349283",
+        "9a9f6fc7-9ca1-50f7-a2f7-b54d6a89286c",
+        "8e496f37-ada3-59f6-aa42-667b784075be",
+        "7fafde17-53c0-5198-aa64-1332ce8c9ae2",
+        "5d21edaa-6acf-51e2-aa61-cedc7facb5e6",
+        "2c14655c-9c49-5807-a74a-4c29606053d7",
+        "8048aafa-3832-5be3-aa21-41b1bcd796ba",
+        "54c385b9-03bf-5157-a40a-068bdbe7a71a",
+        "f639f429-520b-5c3b-a799-1b0626b8d60b"
+      ],
+      "locked": false,
+      "name": "Image",
+      "pluginMetadata": {},
+      "type": "IMAGE"
+    }
+  ],
+  "paletteMap": {},
+  "pluginMetadata": {
+    "com.fraymakers.FraymakersMetadata": {
+      "objectType": "VFX",
+      "version": "0.1.0"
+    }
+  },
+  "plugins": [
+    "com.fraymakers.FraymakersMetadata"
+  ],
+  "symbols": [
+    {
+      "$id": "ebbc3ef7-1356-5e4f-a307-b75c18e16f9c",
+      "alpha": 1,
+      "imageAsset": "efe3ed34-cb36-51ac-a76a-219e170fe6d6",
+      "pivotX": 0,
+      "pivotY": 0,
+      "pluginMetadata": {},
+      "rotation": 0,
+      "scaleX": 2.0,
+      "scaleY": 0.5,
+      "type": "IMAGE",
+      "x": 0,
+      "y": 0
+    },
+    {
+      "$id": "8023a6a6-3bb9-5f09-a0a1-c3e27e4170da",
+      "alpha": 1,
+      "imageAsset": "055e91c3-a4d3-5fbb-ae0c-7705700d6f4b",
+      "pivotX": 0,
+      "pivotY": 0,
+      "pluginMetadata": {},
+      "rotation": 0,
+      "scaleX": 2.0,
+      "scaleY": 0.5,
+      "type": "IMAGE",
+      "x": 0,
+      "y": 0
+    },
+    {
+      "$id": "7a579314-056f-518a-acd7-675a32dececb",
+      "alpha": 1,
+      "imageAsset": "f3a4a808-045a-5490-a717-eb95a0e328d0",
+      "pivotX": 0,
+      "pivotY": 0,
+      "pluginMetadata": {},
+      "rotation": 0,
+      "scaleX": 2.0,
+      "scaleY": 0.5,
+      "type": "IMAGE",
+      "x": 0,
+      "y": 0
+    },
+    {
+      "$id": "c97f4f75-42c4-500d-a6ce-ba84ad203cdf",
+      "alpha": 1,
+      "imageAsset": "ab8c6bf5-6abd-526c-a942-27ab1553d168",
+      "pivotX": 0,
+      "pivotY": 0,
+      "pluginMetadata": {},
+      "rotation": 0,
+      "scaleX": 2.0,
+      "scaleY": 0.5,
+      "type": "IMAGE",
+      "x": 0,
+      "y": 0
+    },
+    {
+      "$id": "652e8ec8-6bf7-57d3-acfb-ad5ae65d9f4d",
+      "alpha": 1,
+      "imageAsset": "5fba275e-d5d4-5884-aacd-8450eff9b0fb",
+      "pivotX": 0,
+      "pivotY": 0,
+      "pluginMetadata": {},
+      "rotation": 0,
+      "scaleX": 2.0,
+      "scaleY": 0.5,
+      "type": "IMAGE",
+      "x": 0,
+      "y": 0
+    },
+    {
+      "$id": "3c3bbdca-f112-5e43-a021-7e59a8d91235",
+      "alpha": 1,
+      "imageAsset": "a440e73e-17c4-525c-ab9b-cef63a69c967",
+      "pivotX": 0,
+      "pivotY": 0,
+      "pluginMetadata": {},
+      "rotation": 0,
+      "scaleX": 2.0,
+      "scaleY": 0.5,
+      "type": "IMAGE",
+      "x": 0,
+      "y": 0
+    },
+    {
+      "$id": "fa55d2cb-fbd8-5313-ad8f-ec9fb5e57952",
+      "alpha": 1,
+      "imageAsset": "d3a0371c-66db-50fd-abfc-f8004b826333",
+      "pivotX": 0,
+      "pivotY": 0,
+      "pluginMetadata": {},
+      "rotation": 0,
+      "scaleX": 2.0,
+      "scaleY": 0.5,
+      "type": "IMAGE",
+      "x": 0,
+      "y": 0
+    },
+    {
+      "$id": "e488fa6c-7533-5455-a286-63987dad36d8",
+      "alpha": 1,
+      "imageAsset": "6b81a419-9354-5aef-a7ec-1c2f0fbe4a38",
+      "pivotX": 0,
+      "pivotY": 0,
+      "pluginMetadata": {},
+      "rotation": 0,
+      "scaleX": 2.0,
+      "scaleY": 0.5,
+      "type": "IMAGE",
+      "x": 0,
+      "y": 0
+    },
+    {
+      "$id": "40855f5f-d0dd-5f32-aa9a-d37f7b6d526f",
+      "alpha": 1,
+      "imageAsset": "c7f69729-af44-5493-a153-4cb6ac2411dc",
+      "pivotX": 0,
+      "pivotY": 0,
+      "pluginMetadata": {},
+      "rotation": 0,
+      "scaleX": 2.0,
+      "scaleY": 0.5,
+      "type": "IMAGE",
+      "x": 0,
+      "y": 0
+    },
+    {
+      "$id": "dca31a3a-000a-5d1b-a303-16cbb149b5b7",
+      "alpha": 1,
+      "imageAsset": "bc479915-0363-59ad-ab21-03a5d264550d",
+      "pivotX": 0,
+      "pivotY": 0,
+      "pluginMetadata": {},
+      "rotation": 0,
+      "scaleX": 2.0,
+      "scaleY": 0.5,
+      "type": "IMAGE",
+      "x": 0,
+      "y": 0
+    },
+    {
+      "$id": "574faca3-3b7d-5d61-a3fb-5c86cef7f89c",
+      "alpha": 1,
+      "imageAsset": "2e31b4fb-bdf5-5262-ab82-935254e98a5a",
+      "pivotX": 0,
+      "pivotY": 0,
+      "pluginMetadata": {},
+      "rotation": 0,
+      "scaleX": 2.0,
+      "scaleY": 0.5,
+      "type": "IMAGE",
+      "x": 0,
+      "y": 0
+    },
+    {
+      "$id": "3b76b5b2-fe24-59ab-a0ff-fed9ed8b829d",
+      "alpha": 1,
+      "imageAsset": "aa3700df-aae9-5710-ad8a-a06e2cf6ea92",
+      "pivotX": 0,
+      "pivotY": 0,
+      "pluginMetadata": {},
+      "rotation": 0,
+      "scaleX": 2.0,
+      "scaleY": 0.5,
+      "type": "IMAGE",
+      "x": 0,
+      "y": 0
+    },
+    {
+      "$id": "e6f58825-6358-560b-a364-b34131da02c6",
+      "alpha": 1,
+      "imageAsset": "01704a6c-17cf-5a57-a0eb-4356fd2a707f",
+      "pivotX": 0,
+      "pivotY": 0,
+      "pluginMetadata": {},
+      "rotation": 0,
+      "scaleX": 2.0,
+      "scaleY": 0.5,
+      "type": "IMAGE",
+      "x": 0,
+      "y": 0
+    },
+    {
+      "$id": "8cc60f60-bd38-5de9-ae0d-9265bc65b8a0",
+      "alpha": 1,
+      "imageAsset": "4caf09f7-b7df-5b69-a4c4-01a28a8977dc",
+      "pivotX": 0,
+      "pivotY": 0,
+      "pluginMetadata": {},
+      "rotation": 0,
+      "scaleX": 2.0,
+      "scaleY": 0.5,
+      "type": "IMAGE",
+      "x": 0,
+      "y": 0
+    },
+    {
+      "$id": "e92ea867-2c1e-5465-a1ea-0d20087ddeba",
+      "alpha": 1,
+      "imageAsset": "313e8fab-b841-5470-a42b-a7a64003759d",
+      "pivotX": 0,
+      "pivotY": 0,
+      "pluginMetadata": {},
+      "rotation": 0,
+      "scaleX": 2.0,
+      "scaleY": 0.5,
+      "type": "IMAGE",
+      "x": 0,
+      "y": 0
+    },
+    {
+      "$id": "6dda5b3b-934a-5804-ab1d-5bbe898e19c1",
+      "alpha": 1,
+      "imageAsset": "8c139e16-9518-5512-ae69-77b04b86481d",
+      "pivotX": 0,
+      "pivotY": 0,
+      "pluginMetadata": {},
+      "rotation": 0,
+      "scaleX": 2.0,
+      "scaleY": 0.5,
+      "type": "IMAGE",
+      "x": 0,
+      "y": 0
+    }
+  ],
+  "tags": [],
+  "terrains": [],
+  "tilesets": [],
+  "version": 14
+}

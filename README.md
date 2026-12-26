@@ -175,7 +175,7 @@ cargo build --release        # builds the single `peptide` binary
 A conversion lands in `./characters/mario/` as a ready-to-open Fraymakers project. ✅
 
 > 💡 You bring the assets. Peptide is for personal mod development against SSF2 files
-> you already own -- test inputs aren't shipped in this repo.
+> you already own -- none are shipped in this repo, and the tests don't need them.
 
 ---
 

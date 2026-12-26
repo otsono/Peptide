@@ -1,0 +1,18 @@
+[package]
+name = "test_content"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "made-up SSF2 packages for Peptide's tests, built from nothing: no game file is needed or read"
+publish = false
+
+[lib]
+doctest = false
+
+[dependencies]
+as3c = { path = "../as3c" }
+ssf2_converter = { path = "../ssf2-converter" }
+flate2 = "1.0"
+image = { version = "0.25.10", default-features = false, features = ["jpeg"] }
+# (what blocks.rs writes with; the converter's revision)
+swf = { git = "https://github.com/ruffle-rs/ruffle", rev = "5edd0008936bc25b110ef071a1f45aec39fba1d5" }

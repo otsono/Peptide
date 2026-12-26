@@ -538,6 +538,21 @@ function goPiece(e, v, go, show) {
 	v.playAnimation(sec.anims[k]);
 	if (at > 0) v.playFrame(at + 1);
 }
+// a picture (`pixels`), here for whoever asks a plane for one: the stage's code, an object's, a fighter's
+function pxCanvas(anim, w, h) {
+	return { anim: anim, width: w == null ? 0 : w, height: h == null ? 0 : h, x: 0.0, y: 0.0, sx: 1.0, sy: 1.0, placed: false,
+		root: null, paints: new haxe.ds.StringMap(), tint: null, cls: anim, rect: null };
+}
+// one the tree placed (a plane's child, `getChildAt`)
+function pxPlaced(k) {
+	if (k == null) return null;
+	if (k.canvas == null) {
+		var c = pxCanvas(null, k.w, k.h);
+		c.cls = k.b; c.x = k.x; c.y = k.y; c.sx = k.sx; c.sy = k.sy; c.placed = true;
+		k.canvas = { bitmapData: c, x: k.x / SIZE, y: k.y / SIZE, width: k.w, height: k.h, kind: "bitmap" };
+	}
+	return k.canvas;
+}
 function partNamed(n) {
 	if (n == null) return null;
 	var have = partsMade.get(n);

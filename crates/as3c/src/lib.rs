@@ -5,8 +5,6 @@
 //! (`ssf2_converter::abc_codec`'s model), and written out by that codec. `movie` wraps a block as
 //! a SWF whose main class is one of the compiled classes.
 
-#[cfg(target_os = "macos")]
-pub mod air;
 mod code;
 mod gen;
 mod pool;

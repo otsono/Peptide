@@ -16,6 +16,7 @@ const FMT_UNCOMPRESSED: u8 = 0;  // raw PCM, native (big) endian
 const FMT_ADPCM:       u8 = 1;
 const FMT_MP3:         u8 = 2;
 const FMT_UNCOMPRESSED_LE: u8 = 3;  // raw PCM, little endian (WAV-native)
+const FMT_NELLYMOSER16: u8 = 4;  // 16kHz mono only
 const FMT_NELLYMOSER8: u8 = 5;  // 8kHz mono only
 const FMT_NELLYMOSER:  u8 = 6;  // variable rate
 
@@ -41,7 +42,7 @@ pub struct SoundEntry {
     pub name:         String,
     /// SWF format code
     pub fmt:          u8,
-    /// Sample rate in Hz (5512, 11025, 22050, 44100)
+    /// Sample rate in Hz (5512, 8000, 11025, 16000, 22050, 44100)
     pub sample_rate:  u32,
     /// True for 16-bit samples, false for 8-bit (uncompressed formats only)
     pub bits16:       bool,
@@ -77,7 +78,8 @@ pub fn parse_sounds(swf: &swf::Swf) -> Vec<SoundEntry> {
                     char_id:      sound.id,
                     name:         String::new(),
                     fmt:          sound.format.compression as u8,
-                    sample_rate:  sound.format.sample_rate as u32,
+                    // (two of the formats have a rate of their own, which the tag has no way to say)
+                    sample_rate:  match sound.format.compression as u8 { FMT_NELLYMOSER16 => 16000, FMT_NELLYMOSER8 => 8000, _ => sound.format.sample_rate as u32 },
                     bits16:       sound.format.is_16_bit,
                     stereo:       sound.format.is_stereo,
                     sample_count: sound.num_samples,
@@ -113,6 +115,7 @@ pub fn parse_sounds(swf: &swf::Swf) -> Vec<SoundEntry> {
 // ─── Decode one SoundEntry ───────────────────────────────────────────────────
 
 /// A sound decoded: 16-bit samples, the channels interleaved.
+#[derive(Clone)]
 pub struct Pcm {
     pub sample_rate: u32,
     pub channels: u16,
@@ -130,7 +133,7 @@ pub fn convert_to_wav(entry: &SoundEntry, out_path: &Path) -> Result<()> {
 /// Decode a sound, whichever codec its package keeps it in.
 pub fn decode(entry: &SoundEntry) -> Result<Pcm> {
     match entry.fmt {
-        FMT_NELLYMOSER | FMT_NELLYMOSER8 => Ok(decode_nellymoser(entry)),
+        FMT_NELLYMOSER | FMT_NELLYMOSER16 | FMT_NELLYMOSER8 => Ok(decode_nellymoser(entry)),
         FMT_MP3 => decode_mp3(entry),
         FMT_ADPCM => decode_adpcm(entry),
         FMT_UNCOMPRESSED | FMT_UNCOMPRESSED_LE => Ok(decode_pcm(entry)),
@@ -570,7 +573,7 @@ pub fn pull_shared_sounds(
     });
     for (id, swf, from, file) in crate::shared_packages::picked().into_iter().map(|(n, s)| (n, s, "picked", None))
         .chain(beside)
-        .chain(crate::shared_packages::every_package().into_iter().map(|(n, s)| (n, s, "shared", None))) {
+        .chain(crate::shared_packages::every_package().map(|(n, s)| (n, s, "shared", None))) {
         if want.is_empty() { break }
         let Ok(buf) = swf::decompress_swf(&swf[..]) else { continue };
         let Ok(parsed) = swf::parse_swf(&buf) else { continue };
@@ -624,6 +627,17 @@ pub fn music_track(id: &str) -> Option<MusicTrack> {
     music_track_in(&movie, if entry.name.is_empty() { id } else { &entry.name }).map(|(t, _)| t)
 }
 
+/// the text a quoted string in code stands for
+fn unescaped(quoted: &str) -> String {
+    let mut out = String::new();
+    let mut chars = quoted.chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' { out.push(c); continue }
+        match chars.next() { Some('n') => out.push('\n'), Some('r') => out.push('\r'), Some('t') => out.push('\t'), Some(c) => out.push(c), None => {} }
+    }
+    out
+}
+
 /// the track a package of music carries (`movie`, decompressed), and whether its code says it is
 /// one: it registers a loop point or the song's details. `title` where it names none
 pub fn music_track_in(movie: &[u8], title: &str) -> Option<(MusicTrack, bool)> {
@@ -639,7 +653,7 @@ pub fn music_track_in(movie: &[u8], title: &str) -> Option<(MusicTrack, bool)> {
         }
     }
     let looped = crate::re!(r#"register\("musicLoop",\s*(-?[\d.]+)\)"#).captures(&code).and_then(|c| c[1].parse::<f64>().ok());
-    let field = |k: &str| crate::dyn_re(&format!(r#"{k}:\s*"([^"]*)""#)).captures(&code).map(|c| c[1].to_string());
+    let field = |k: &str| crate::dyn_re(&format!(r#"{k}:\s*"((?:[^"\\]|\\.)*)""#)).captures(&code).map(|c| unescaped(&c[1]));
     let song = field("songName").filter(|s| !s.is_empty());
     let music = looped.is_some() || song.is_some();
     let title = song.unwrap_or_else(|| title.to_string());
@@ -803,6 +817,27 @@ mod tests {
         let bytes = std::fs::read(&file).unwrap();
         let floats: Vec<f32> = bytes.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect();
         assert_eq!(floats, vec![0.0, 0.0, 0.25, 0.25, 0.5, 0.5, 0.5, 0.5]);
+    }
+
+    /// a package's bare samples go into a wav as they are, and its header says what they are: a player
+    /// takes the rate, channels and size of a sample from there
+    #[test]
+    fn bare_samples_are_written_under_a_header_that_says_what_they_are() {
+        let dir = tempfile::tempdir().unwrap();
+        for (fmt, stereo, bits16, data, held) in [(FMT_UNCOMPRESSED, true, true, vec![1, 2, 3, 4], vec![2, 1, 4, 3]), (FMT_UNCOMPRESSED_LE, false, true, vec![1, 2, 3, 4], vec![1, 2, 3, 4]), (FMT_UNCOMPRESSED_LE, false, false, vec![128, 255, 0, 7], vec![128, 255, 0, 7])] {
+            let file = dir.path().join("sound.wav");
+            convert_to_wav(&sound(fmt, stereo, bits16, 1, data), &file).unwrap();
+            let b = std::fs::read(&file).unwrap();
+            let (short, long) = (|at: usize| u16::from_le_bytes([b[at], b[at + 1]]), |at: usize| u32::from_le_bytes(b[at..at + 4].try_into().unwrap()));
+            assert_eq!([&b[0..4], &b[8..16], &b[36..40]], [&b"RIFF"[..], b"WAVEfmt ", b"data"]);
+            // (by the format: the rest of the file, 16 of `fmt `, plain samples, and the samples' bytes)
+            assert_eq!((long(4), long(16), short(20), long(40)), (b.len() as u32 - 8, 16, 1, 4));
+            let (channels, bits) = (1 + stereo as u16, if bits16 { 16 } else { 8 });
+            assert_eq!((short(22), long(24), short(34)), (channels, 22050, bits));
+            // and what follows from them: the bytes of one moment, and of one second
+            assert_eq!((short(32), long(28)), (channels * bits / 8, 22050 * (channels * bits / 8) as u32));
+            assert_eq!(b[44..], held);
+        }
     }
 
     #[test]

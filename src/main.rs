@@ -392,6 +392,8 @@ const PEPTIDE_CRATE_DIR: &str = env!("CARGO_MANIFEST_DIR");
 ///   5. `<exe-dir>/../../<rel>` (a `target/<profile>/<bin>` dev build → repo root)
 ///   6. the peptide crate's source dir (`PEPTIDE_CRATE_DIR/<rel>` — source checkout)
 fn asset_candidate_paths(rel: &str) -> Vec<std::path::PathBuf> {
+    // (a test reads this checkout's own files, whatever the shell or the build folder holds)
+    if cfg!(test) { return ["", "src"].map(|d| std::path::Path::new(PEPTIDE_CRATE_DIR).join(d).join(rel)).into(); }
     let mut paths: Vec<std::path::PathBuf> = Vec::new();
     // File-specific override (highest priority): `$PEPTIDE_MATCH_SETTINGS` points a full
     // match_settings.conf path, the way the conf header documents — so you can iterate match

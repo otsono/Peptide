@@ -982,7 +982,7 @@
   // ── WHAT EACH FILE WAS READ AS. the text the page holds of a file, and an edit that is the whole of one (a script, an
   // animation's layers), go with the stamp the file had as it was read. a save says those stamps, and the app refuses to
   // write over a file that has another by then
-  function editPath(k){ const d=TRAIL.data; return k.indexOf("file:")===0?k.slice(5):k.indexOf("entry:")===0||k==="looks"?d.script:((d.run||{}).paths||{})[k.slice(4)]; }
+  function editPath(k){ const d=TRAIL.data; return k.indexOf("file:")===0?k.slice(5):k.indexOf("entry:")===0||k==="looks"||k==="defaults"?d.script:((d.run||{}).paths||{})[k.slice(4)]; }
   function editsHeld(){ const out={}; Object.keys(TRAIL.edits).forEach(k=>{ out[editPath(k)]=1; }); Object.keys(ED.shapes).forEach(k=>{ out[edEntPath(k.split("|")[0])]=1; }); return out; }
   function docsOwn(d){ return { [d.projectFile]:d.projectText, [PROJ_MANIFEST]:d.manifestText, "peptide.json":d.peptideText!=null?d.peptideText:"{}" }; }      // (the texts that come with the project)
   // every file with no edit of its own is as the project was last read: one held here that has changed is asked for again
@@ -995,7 +995,7 @@
       TRAIL.stamps[p]=now[p]; });
   }
   function trailAdd(front){
-    const d=TRAIL.data, now=trailNow(); if(!d||!now||!now.name||!now.move) return; const mode=(d.modes||[])[0];      // (the first mode; the list on the right changes it)
+    const d=TRAIL.data, now=trailNow(); if(!d||!now||!now.name||!now.move) return; const mode=trkDefaults().some(q=>q.key==="mode")?null:(d.modes||[])[0];      // (the first mode; the list on the right changes it)
     // (every trail names the box it draws from: the kind it was asked for on, else one nothing else on the fighter uses)
     if(!(typeof front==="string"&&front)) front=CUSTOM_KINDS.map(trailBoxKey).find(trailBoxFree(now));
     if(!front){ trailStatus("every custom box is in use on this fighter: there is none left for a trail"); return; }
@@ -1035,7 +1035,7 @@
     // (the first trail of a project: its kit goes into the library first, and the layer is made once the project is read again)
     if(!trailReady()){ if(TRAIL.kitWait) return; TRAIL.kitWait=now.name; trailStatus("adding the trail kit…"); ipcSend("@@trail:kit:"+d.path); return; }
     // (it names the box it draws from, a kind nothing else on the fighter uses; a box behind is added on the trail when wanted)
-    const free=trailBoxFree(now), mode=(d.modes||[])[0], base="{ move: "+JSON.stringify(now.name)+(mode?", mode: "+JSON.stringify(mode):"");
+    const free=trailBoxFree(now), mode=trkDefaults().some(q=>q.key==="mode")?null:(d.modes||[])[0], base="{ move: "+JSON.stringify(now.name)+(mode?", mode: "+JSON.stringify(mode):"");
     const front=CUSTOM_KINDS.map(trailBoxKey).find(free); if(!front){ trailStatus("every custom box is in use on this fighter: there is none left for a trail"); return; }
     trailBoxLayer(front);
     const i=trailPutAdded(base+", frontBox: CollisionBoxType."+front+" }"); ED.open[i]=true;
@@ -1139,7 +1139,7 @@
     const d=TRAIL.data||{}, said=[], say=t=>{ if(said.indexOf(t)<0) said.push(t); }, diff=(x, y)=>Object.keys(Object.assign({}, x||{}, y||{})).filter(k=>JSON.stringify((x||{})[k])!==JSON.stringify((y||{})[k]));
     diff(a.ops, b.ops).forEach(k=>{ const o=(b.ops||{})[k]||(a.ops||{})[k]; say((o.move?o.move+" ":"")+String(o.field||"").replace(/([a-z])([A-Z])/g, "$1 $2").toLowerCase()); });
     diff(a.shapes, b.shapes).forEach(k=>say(String(k).split("|").pop()+" keyframes"));
-    diff(a.edits, b.edits).forEach(k=>{ if(k.indexOf("file:")===0) say(k.slice(5).split("/").pop()); else if(k.indexOf("entry:")===0){ const e=(d.entries||[])[+k.slice(6)]; say("trail"+(e&&e.move?" for "+e.move:"")); } else say(k==="looks"?"saved looks":k); });
+    diff(a.edits, b.edits).forEach(k=>{ if(k.indexOf("file:")===0) say(k.slice(5).split("/").pop()); else if(k.indexOf("entry:")===0){ const e=(d.entries||[])[+k.slice(6)]; say("trail"+(e&&e.move?" for "+e.move:"")); } else say(k==="looks"?"saved styles":k==="defaults"?"all trails":k); });
     diff(a.tops, b.tops).forEach(k=>say(String(k).split("/").pop()));
     return said.length?said.slice(0, 2).join(", ")+(said.length>2?" and "+(said.length-2)+" more":""):"Change";
   }
@@ -1843,6 +1843,7 @@
       const text=edits[k];
       if(k.indexOf("entry:")===0){ const e=d.entries[+k.slice(6)]; if(!e||(e.added&&text==="")) return; batch.push(e.added?{ add:text }:text===""?{ remove:e.text }:{ old:e.text, new:text }); }
       else if(k==="looks") batch.push({ looks:text||"[]", was:d.looks||"[]" });
+      else if(k==="defaults") batch.push({ defaults:text||"{}", was:d.defaultsText||"" });
       else batch.push({ file:k.indexOf("file:")===0?k.slice(5):(d.run.paths||{})[k.slice(4)], text:text });
     });
     return batch.concat(edEntityBatch());
@@ -1858,7 +1859,7 @@
     // (each file these edits were made over, with the stamp it had: a field something else changed since is asked about whatever its file's)
     const read={}, held=editsHeld(); batch.forEach(b=>{ if(b.entity) held[edEntPath(b.entity)]=1; }); Object.keys(held).forEach(p=>{ if(TRAIL.stamps[p]!==undefined) read[p]=TRAIL.stamps[p]; });
     Object.keys(ED.ops).forEach(k=>{ const p=edEntPath(ED.ops[k].entity); if(ED.ops[k].clash&&read[p]!==undefined) read[p]="changed"; });
-    const copy=v=>JSON.parse(JSON.stringify(v||{})), disk={}, pals={}; Object.keys(TRAIL.edits).forEach(k=>{ if(k.indexOf("entry:")!==0) disk[k]=k.indexOf("file:")===0?TRAIL.docs[k.slice(5)]:k==="looks"?d.looks||"":d.run.objects[k.slice(4)]; });
+    const copy=v=>JSON.parse(JSON.stringify(v||{})), disk={}, pals={}; Object.keys(TRAIL.edits).forEach(k=>{ if(k.indexOf("entry:")!==0) disk[k]=k.indexOf("file:")===0?TRAIL.docs[k.slice(5)]:k==="looks"||k==="defaults"?trailCodeOnDisk(k):d.run.objects[k.slice(4)]; });
     Object.keys(ED.tops||{}).forEach(k=>{ const w=((d.entities||[]).find(e=>e.file===k)||{}).palette||{}; pals[k]=w.collection||w.map?{ paletteCollection:w.collection, paletteMap:w.map }:{}; });
     // what the save goes with, so its answer clears that and no more
     TRAIL.sent=!batch.length?null:{ edits:copy(TRAIL.edits), ops:copy(ED.ops), shapes:edShapesNow(), orig:Object.assign({}, ED.orig), tops:copy(ED.tops), disk:disk, pals:pals, entries:d.entries.map(e=>({ text:e.text, move:e.move, added:e.added })), paths:Object.keys(read), force:!!TRAIL.forceSave };

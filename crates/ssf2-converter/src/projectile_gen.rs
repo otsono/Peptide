@@ -332,7 +332,7 @@ pub fn generate_projectiles(
     }
     for (bytes, group) in &lent {
         let buf = swf::decompress_swf(&bytes[..]).context("decompress a lending package")?;
-        let parsed = swf::parse_swf(&buf).context("parse a lending package")?;
+        let parsed = crate::morph::read(&buf).context("parse a lending package")?;
         let img_result = lent_pictures(ctx, &parsed, bytes, group)?;
         let sub = ProjectileGenCtx { parsed_swf: &parsed, img_result: &img_result, ..*ctx };
         generate_own_projectiles(&sub, group)?;
