@@ -39,7 +39,8 @@ jobs:
     - name: Clippy (the build people download)
       run: cargo clippy -p peptide --features release -- -D warnings
     - name: Run tests
-      run: cargo test --workspace
+      # (every failure in one run, not the first alone)
+      run: cargo test --workspace --no-fail-fast
     - name: Note skipped integration tests
       if: always()
       shell: bash
