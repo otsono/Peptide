@@ -513,3 +513,32 @@ fn editor_text_names_its_commands() {
     }
     assert!(bad.is_empty(), "editor text that explains instead of naming:\n{}", bad.join("\n"));
 }
+
+/// Peptide's in-engine scripts are read into the running stage's own interpreter, so a name one of
+/// them sets is the stage's name too: none is a name a converted script or a plugin has at its top.
+#[test]
+fn peptides_own_names_are_not_the_contents() {
+    let read = |p: &Path| {
+        let body = std::fs::read_to_string(p).unwrap();
+        body.lines().map(|l| l.split("//").next().unwrap()).collect::<Vec<_>>().join("\n")
+    };
+    let set = regex::Regex::new(r"(?m)(?:^|[^\w.])([A-Za-z_]\w*)\s*=(?:[^=]|$)").unwrap();
+    let held = regex::Regex::new(r"\bvar\s+(\w+)").unwrap();
+    let top = regex::Regex::new(r"(?m)^(?:var|function)\s+(\w+)").unwrap();
+    let names = |re: &regex::Regex, s: &str| re.captures_iter(s).map(|c| c[1].to_string()).collect::<std::collections::BTreeSet<_>>();
+    let mut ours = std::collections::BTreeSet::new();
+    for f in ["commands.hsx", "src/live_take.hsx"] {
+        let s = read(&repo_root().join(f));
+        ours.extend(names(&set, &s).difference(&names(&held, &s)).cloned());
+    }
+    assert!(ours.contains("followPlayer"), "the names were not read: {ours:?}");
+    let mut bad = Vec::new();
+    for dir in ["crates/ssf2-converter/runtime/native", "plugins/trail/fraymakers/scripts"] {
+        let files: Vec<_> = std::fs::read_dir(repo_root().join(dir)).unwrap().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "hx")).collect();
+        assert!(!files.is_empty(), "no scripts in {dir}");
+        for p in files {
+            bad.extend(names(&top, &read(&p)).intersection(&ours).map(|n| format!("{}: {n}", p.display())));
+        }
+    }
+    assert!(bad.is_empty(), "names Peptide's own scripts would overwrite in a running stage:\n{}", bad.join("\n"));
+}

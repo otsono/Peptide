@@ -454,22 +454,22 @@ __removeTimer = function(id) {
 };
 
 // ---- the camera kept on one fighter, in the middle of the picture on every tick, with no easing ----
-__follow = null;         // who, how far above the feet, how close, and the timer that does it
-__followNow = function() {
-  var fighter = [p0, p1, p2, p3][__follow.player];
-  if (fighter != null) __centerCamera(__follow.lens, __middleOf(fighter, __follow.up), __follow.zoom);
+__cameraFollow = null;         // who, how far above the feet, how close, and the timer that does it
+__cameraFollowNow = function() {
+  var fighter = [p0, p1, p2, p3][__cameraFollow.player];
+  if (fighter != null) __centerCamera(__cameraFollow.lens, __middleOf(fighter, __cameraFollow.up), __cameraFollow.zoom);
 };
 followPlayer = function(lens, player, up, zoom) {
   stopFollowing();
-  var timer = Peptide.addTimer(1, 0, function() { __followNow(); });
+  var timer = Peptide.addTimer(1, 0, function() { __cameraFollowNow(); });
   if (__timers.length == 0) return timer;    // (events are off: it says so)
-  __follow = { lens: lens, player: player, up: up, zoom: zoom, timer: timer };
-  __followNow();
+  __cameraFollow = { lens: lens, player: player, up: up, zoom: zoom, timer: timer };
+  __cameraFollowNow();
   return "cam on p" + (player + 1) + " zoom " + zoom;
 };
 stopFollowing = function() {
-  if (__follow != null) Peptide.removeTimer(__follow.timer);
-  __follow = null;
+  if (__cameraFollow != null) Peptide.removeTimer(__cameraFollow.timer);
+  __cameraFollow = null;
 };
 
 Peptide = {
