@@ -735,6 +735,8 @@ pub fn strip_jsonc(src: &str) -> String {
 /// `mappings/character/stats.jsonc`), tried in order. The first that exists
 /// wins. Resolution order:
 ///   1. `$PEPTIDE_MAPPINGS_DIR/<rel-without-leading-"mappings/">` (explicit override)
+///      (then, in a debug build, the crate's own source tree: a test reads the tables it was
+///      built from, whatever lies beside the program or where it is run)
 ///   2. the current working directory (`./mappings/…`)
 ///   3. the packaged layout: a `data/` subfolder next to the binary (`<exe-dir>/data/mappings/…`)
 ///   4. legacy packaged layout: directly next to the binary (`<exe-dir>/mappings/…`)
@@ -748,6 +750,7 @@ fn candidate_paths(rel: &str) -> Vec<PathBuf> {
         let sub = rel.strip_prefix("mappings/").unwrap_or(rel);
         paths.push(PathBuf::from(dir).join(sub));
     }
+    if cfg!(debug_assertions) { paths.push(PathBuf::from(CRATE_DIR).join(rel)); }
     // 2. cwd-relative
     paths.push(PathBuf::from(rel));
     // 3/4/5. data/ subfolder next to the binary, directly next to it, and a dev

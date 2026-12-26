@@ -679,6 +679,8 @@ pub fn keyframes_with(path: &Path, key: &str, model: &SourceModel, pieces: &[Pie
         if !marks.is_empty() {
             let shadowed = marks.iter().any(|(_, l)| *l == p.fm_name);
             marks.insert(0, (0, if shadowed { String::new() } else { p.fm_name.clone() }));
+            // (two labels on one frame: the second is on the engine frame after)
+            for n in 1..marks.len() { marks[n].0 = marks[n].0.max(marks[n - 1].0 + 1); }
             marks.retain(|(i, _)| *i < total);
             // (an animation whose own label layer already marks these is not given them twice)
             let said: Vec<(u64, &str)> = marks.iter().enumerate().map(|(n, (at, name))| ((marks.get(n + 1).map(|(i, _)| *i).unwrap_or(total) - at).max(1) as u64, name.as_str())).collect();

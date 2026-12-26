@@ -6,10 +6,8 @@
 //! per-character pipeline that used to live in `src/main.rs` moved here verbatim.
 //!
 //! ## Concurrency
-//! `run_conversion` is **not** safe to call concurrently. The conversion log is a
-//! process-global `Mutex<ConversionLog>` (reset per character) and the extractors
-//! use `thread_local!` caches. Callers driving conversions from a long-running GUI
-//! must run each conversion on its own worker thread and never two at once.
+//! Conversions run one at a time: the state of one (the packages it searches, its picture ids,
+//! its project's identities) is the process's, so a second call waits for the first to end.
 //! Logging is via the `log` facade; the caller owns logger initialisation (the
 //! library never calls `env_logger::init`).
 
@@ -123,19 +121,20 @@ pub(crate) fn on_disk(e: &anyhow::Error) -> bool {
 /// multi-character project). In-process; see the module docs for the concurrency
 /// contract. The caller initialises logging.
 pub fn run_conversion(opts: ConvertOptions) -> Result<ConversionSummary> {
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _alone = ONE.lock().unwrap_or_else(|e| e.into_inner());
     // a fighter's and its projectiles' positions cross the size scale, in every script this
     // conversion translates (class methods, frame scripts, the projectiles' own); a stage's
     // conversion never comes through here
     let _positions_guard = crate::api_mappings::PositionsCrossGuard::install();
     crate::compile::native::forget_asked();
+    crate::image_extractor::forget_borrowed();
     log::info!("SSF2 → Fraymakers Converter");
     log::info!("Input: {}", opts.input.display());
 
     // what it borrows (shared sounds, shared classes) is looked for beside it, when beside it is
     // the game's own data
-    if let Some(dir) = opts.beside.as_deref().or(opts.input.parent()) { crate::shared_packages::note_input_dir(dir); }
-    if let Some(game) = &opts.game { crate::shared_packages::note_game(game); }
-    crate::shared_packages::note_packages(&opts.packages);
+    crate::shared_packages::note_options(&opts);
     let name = opts.input.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     crate::progress::step(0.0, &format!("Reading {name}"));
     let ssf_data = fs::read(&opts.input).with_context(|| format!("read {}", opts.input.display()))?;
@@ -151,7 +150,7 @@ pub fn run_conversion(opts: ConvertOptions) -> Result<ConversionSummary> {
     // per-character extractors all borrow this one parse instead of re-parsing.
     let parsed_swf_buf = swf::decompress_swf(&swf_data[..])
         .map_err(|e| anyhow::anyhow!("decompress SWF: {}", e))?;
-    let parsed_swf = swf::parse_swf(&parsed_swf_buf)
+    let parsed_swf = crate::morph::read(&parsed_swf_buf)
         .map_err(|e| anyhow::anyhow!("parse SWF: {}", e))?;
 
     crate::progress::step(0.04, "Reading costumes");
@@ -741,23 +740,35 @@ fn hscript_structural_problem(src: &str) -> Option<String> {
 pub fn costume_source_near(dir: &Path) -> Option<PathBuf> {
     let named = dir.join("misc.ssf");
     if named.exists() { return Some(named) }
+    let mut files: Vec<PathBuf> = fs::read_dir(dir).ok()?.flatten().map(|e| e.path())
+        .filter(|p| p.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("ssf")))
+        .collect();
+    files.sort();
+    // (the note is for these very files: one whose archives have changed since is another folder's)
     let key = {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
         dir.hash(&mut h);
+        for f in &files { (f, fs::metadata(f).ok().map(|m| (m.len(), m.modified().ok()))).hash(&mut h); }
         h.finish()
     };
     let memo = std::env::temp_dir().join(format!("peptide-costume-source-{key:016x}.txt"));
     if let Ok(p) = fs::read_to_string(&memo) {
         let p = PathBuf::from(p.trim());
-        if p.exists() { return Some(p) }
+        if files.contains(&p) { return Some(p) }
     }
-    let files: Vec<PathBuf> = fs::read_dir(dir).ok()?.flatten().map(|e| e.path())
-        .filter(|p| p.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("ssf")))
-        .collect();
     let found = costume_table_in(files)?;
-    let _ = fs::write(&memo, found.display().to_string());
+    // (put in place whole: another conversion may be reading it)
+    let part = one_of_a_kind("peptide-costume-source", "part");
+    if fs::write(&part, found.display().to_string()).is_ok() && fs::rename(&part, &memo).is_err() { let _ = fs::remove_file(&part); }
     Some(found)
+}
+
+/// A file in the temp folder that no other conversion has, in this process or another.
+fn one_of_a_kind(name: &str, ext: &str) -> PathBuf {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    std::env::temp_dir().join(format!("{name}-{}-{}-{}.{ext}", std::process::id(), NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0)))
 }
 
 /// Which of `files` is the costume table: the archive holding the most costumes.
@@ -881,9 +892,7 @@ fn extract_costumes_to_temp(misc_ssf: &Path) -> Result<PathBuf> {
 
     // a private file of its own: the game's data directory is not necessarily writable, and two
     // conversions running at once must not share one
-    let temp_path = std::env::temp_dir().join(format!("peptide-costumes-{}-{}.json",
-        std::process::id(),
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0)));
+    let temp_path = one_of_a_kind("peptide-costumes", "json");
     fs::write(&temp_path, serde_json::to_string(&json_val)?).context("write costumes cache")?;
 
     log::info!("Extracted {} characters' costume data from {}", all_costumes.len(), misc_ssf.display());
@@ -1373,6 +1382,7 @@ fn process_character(
                 flags: abc_parser::extract_own_flags_for(abc, &class),
                 names,
                 hitboxes: Vec::new(),
+                box_states: Vec::new(),
             };
             log::info!("'{class}' is spawned by class: its declaration says it draws with '{link}'");
             char_data.projectile_data.insert(class.clone(), data);
@@ -2171,23 +2181,41 @@ mod duplicate_guid_lint_tests {
 
     #[test]
     fn two_assets_claiming_one_identity_are_reported() {
-        let root = std::env::temp_dir().join("peptide-dupguid-test-report");
-        let _ = fs::remove_dir_all(&root);
-        meta(&root, "a.png.meta", "11111111-1111-5111-8111-111111111111");
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        meta(root, "a.png.meta", "11111111-1111-5111-8111-111111111111");
         meta(&root.join("Shared/DAT59"), "a.png.meta", "11111111-1111-5111-8111-111111111111");
-        let problems = lint_duplicate_guids(&root);
+        let problems = lint_duplicate_guids(root);
         assert_eq!(problems.len(), 1, "{problems:?}");
         assert!(problems[0].contains("same identity"), "{problems:?}");
-        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
     fn distinct_identities_are_quiet() {
-        let root = std::env::temp_dir().join("peptide-dupguid-test-quiet");
-        let _ = fs::remove_dir_all(&root);
-        meta(&root, "a.png.meta", "11111111-1111-5111-8111-111111111111");
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        meta(root, "a.png.meta", "11111111-1111-5111-8111-111111111111");
         meta(&root.join("Shared/DAT59"), "a.png.meta", "22222222-2222-5222-8222-222222222222");
-        assert!(lint_duplicate_guids(&root).is_empty());
-        let _ = fs::remove_dir_all(&root);
+        assert!(lint_duplicate_guids(root).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod costume_source_tests {
+    use super::*;
+
+    /// which archive is the table is noted for the next conversion, and a folder whose archives have
+    /// changed is looked through again: its old answer is a file still there
+    #[test]
+    fn a_folders_costume_table_is_found_again_once_it_moves() {
+        let dir = tempfile::tempdir().unwrap();
+        let (table, plain) = (test_content::misc(&test_content::costumes()), test_content::misc(&[]));
+        let one = test_content::write(dir.path(), "DAT1", &table);
+        let two = test_content::write(dir.path(), "DAT2", &plain);
+        for _ in 0..2 { assert_eq!(costume_source_near(dir.path()), Some(one.clone())); }
+        test_content::write(dir.path(), "DAT1", &plain);
+        assert_eq!(costume_source_near(dir.path()), None);
+        test_content::write(dir.path(), "DAT2", &table);
+        assert_eq!(costume_source_near(dir.path()), Some(two));
     }
 }

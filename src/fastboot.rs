@@ -132,104 +132,53 @@ pub fn command(engine: Engine, opts: &BootOptions) -> Option<String> {
 mod tests {
     use super::*;
 
-    fn argv(parts: &[&str]) -> Vec<String> {
-        parts.iter().map(|s| s.to_string()).collect()
+    fn argv(parts: &[&str]) -> Vec<String> { parts.iter().map(|s| s.to_string()).collect() }
+
+    /// what a boot with these arguments launches, on a machine set up with a roster, a stage and an assist of its own
+    fn launched(engine: Engine, args: &[&str]) -> Option<String> {
+        let kept = Config { roster: "kept_a, kept_b".into(), current_ssf2_char: "kept_c".into(), stage: "kept_stage".into(), assist: "kept_assist".into(), ssf2_stage: "kept_yard".into(), ..Config::default() };
+        crate::config::with(kept, || command(engine, &BootOptions::from_cli(&argv(args))))
     }
 
     #[test]
-    fn from_cli_full_means_no_autostart() {
-        for flag in ["--full", "--no-boot", "--attach"] {
-            assert!(BootOptions::from_cli(&argv(&[flag])).full, "{flag} should mean full/no-autostart");
-        }
-        assert!(!BootOptions::from_cli(&argv(&["--char", "mario"])).full);
-        assert_eq!(BootOptions::from_cli(&argv(&["--char", "mario"])).char_name.as_deref(), Some("mario"));
-    }
-
-    #[test]
-    fn stage_arg_reaches_both_engines() {
-        // A cross-engine comparison is only valid if both engines booted the SAME stage.
-        let opts = BootOptions::from_cli(&argv(&["--char", "mario", "--stage", "bowserscastle"]));
+    fn a_boot_asked_for_in_full_or_with_no_fighter_starts_no_match() {
         for engine in [Engine::Fraymakers, Engine::Ssf2] {
-            let cmd = command(engine, &opts).expect("should autostart");
-            assert!(cmd.contains("bowserscastle"), "{engine:?} dropped the stage: {cmd}");
+            for args in [&["--full"][..], &["--no-boot"], &["--attach"], &["--full", "--char", "hero"], &["--char", "   "]] {
+                assert_eq!(launched(engine, args), None, "{engine:?} {args:?}");
+            }
         }
     }
 
+    /// Fraymakers is always told both players, the stage and the assist: it only loads what it is given, and a
+    /// lone player leaves the second to the game
     #[test]
-    fn stage_arg_drives_the_autostart_stage() {
-        // `--stage` has to reach BOTH the bake and the launch: the patcher's custom-stage
-        // self-bootstrap keys off the baked name, so a stage that's baked but not launched
-        // (or launched but not baked) leaves the stage setup with a null resource.
-        let opts = BootOptions::from_cli(&argv(&["--char", "mario", "--stage", "bowserscastlessf2"]));
-        assert_eq!(opts.stage_name.as_deref(), Some("bowserscastlessf2"));
-        let cmd = command(Engine::Fraymakers, &opts).expect("should autostart");
-        assert!(cmd.contains("bowserscastlessf2"), "stage missing from autostart: {cmd}");
+    fn fraymakers_is_told_the_whole_match() {
+        for (args, want) in [
+            (&["--char", "hero"][..], "spawn hero,hero kept_stage kept_assist"),
+            (&["--char", "hero,rival"], "spawn hero,rival kept_stage kept_assist"),
+            (&["--char", "hero,rival,hero,rival"], "spawn hero,rival,hero,rival kept_stage kept_assist"),
+            (&["--char", "hero", "--stage", "yard"], "spawn hero,hero yard kept_assist"),
+            (&["--char", "hero", "--stage", "yard", "--assist", "drone"], "spawn hero,hero yard drone"),
+            (&[], "spawn kept_a,kept_b kept_stage kept_assist"),
+        ] {
+            assert_eq!(launched(Engine::Fraymakers, args).as_deref(), Some(want));
+        }
+        // (nothing kept: the game's own)
+        assert_eq!(command(Engine::Fraymakers, &BootOptions::default()).unwrap(),
+            format!("spawn {0},{0} {1} {2}", crate::config::DEFAULT_FIGHTER, crate::config::DEFAULT_STAGE, crate::config::DEFAULT_ASSIST));
     }
 
+    /// SSF2 is told a stage only when one was asked for, has no assists, and falls back to a fighter of its own cast
     #[test]
-    fn assist_arg_drives_the_autostart_assist() {
-        let opts = BootOptions::from_cli(&argv(&["--char", "commandervideo", "--stage", "peptide_live", "--assist", "spark_drone"]));
-        assert_eq!(opts.assist_name.as_deref(), Some("spark_drone"));
-        let cmd = command(Engine::Fraymakers, &opts).expect("should autostart");
-        assert_eq!(cmd, "spawn commandervideo,commandervideo peptide_live spark_drone");
-    }
-
-    #[test]
-    fn full_boot_never_autostarts() {
-        let opts = BootOptions { char_name: Some("mario".into()), full: true, ..Default::default() };
-        assert_eq!(command(Engine::Fraymakers, &opts), None);
-        assert_eq!(command(Engine::Ssf2, &opts), None);
-    }
-
-    #[test]
-    fn empty_char_never_autostarts() {
-        let opts = BootOptions { char_name: Some("   ".into()), full: false, ..Default::default() };
-        assert_eq!(command(Engine::Fraymakers, &opts), None);
-        assert_eq!(command(Engine::Ssf2, &opts), None);
-    }
-
-    #[test]
-    fn ssf2_quick_boot_is_char_only() {
-        // SSF2 resolves stage/assist inside its own spawn, so the command is char-only
-        // and config-independent.
-        let opts = BootOptions { char_name: Some("mario".into()), ..Default::default() };
-        assert_eq!(command(Engine::Ssf2, &opts).as_deref(), Some("spawn mario"));
-    }
-
-    #[test]
-    fn fraymakers_quick_boot_makes_stage_assist_and_player2_explicit() {
-        // FM's `s` handler only fetch-loads the args it's given, so the command must carry an
-        // explicit stage + assist, AND an explicit player-2 roster (a single char lets the
-        // engine fall back to a native default p2 that freezes the match). 4 tokens: spawn,
-        // <char>,<char>, stage, assist.
-        let opts = BootOptions { char_name: Some("mario".into()), ..Default::default() };
-        let cmd = command(Engine::Fraymakers, &opts).expect("a char + non-full boot autostarts");
-        assert!(cmd.starts_with("spawn mario,mario "), "got: {cmd}");
-        assert_eq!(cmd.split_whitespace().count(), 4, "spawn + roster + stage + assist; got: {cmd}");
-    }
-
-    #[test]
-    fn fraymakers_quick_boot_keeps_an_explicit_roster() {
-        let opts = BootOptions { char_name: Some("mario,zelda".into()), ..Default::default() };
-        let cmd = command(Engine::Fraymakers, &opts).expect("autostarts");
-        assert!(cmd.starts_with("spawn mario,zelda "), "an explicit roster is passed through: {cmd}");
-    }
-
-    #[test]
-    fn fraymakers_quick_boot_passes_a_full_four_player_roster() {
-        // A 4-char roster is passed through verbatim (no mirroring); stage+assist still
-        // get appended so the engine `s` handler keeps the extra players at parts[4+].
-        let opts = BootOptions { char_name: Some("sandbag,mario,sandbag,mario".into()), ..Default::default() };
-        let cmd = command(Engine::Fraymakers, &opts).expect("autostarts");
-        assert!(cmd.starts_with("spawn sandbag,mario,sandbag,mario "), "got: {cmd}");
-        assert_eq!(cmd.split_whitespace().count(), 4, "spawn + roster + stage + assist; got: {cmd}");
-    }
-
-    #[test]
-    fn ssf2_quick_boot_passes_the_full_roster() {
-        // SSF2's backend builds an N-slot versus Game, so a multi-char roster boots the whole
-        // match (no stage/assist tokens — SSF2 resolves the stage from config in its own spawn).
-        let opts = BootOptions { char_name: Some("mario,zelda,kirby".into()), ..Default::default() };
-        assert_eq!(command(Engine::Ssf2, &opts).as_deref(), Some("spawn mario,zelda,kirby"));
+    fn ssf2_is_told_the_fighters_and_the_stage_asked_for() {
+        for (args, want) in [
+            (&["--char", "hero"][..], "spawn hero"),
+            (&["--char", "hero,rival,third"], "spawn hero,rival,third"),
+            (&["--char", "hero", "--stage", "yard", "--assist", "drone"], "spawn hero yard"),
+            (&["--char", "hero", "--stage", " "], "spawn hero"),
+            (&[], "spawn kept_c"),
+        ] {
+            assert_eq!(launched(Engine::Ssf2, args).as_deref(), Some(want));
+        }
     }
 }

@@ -70,8 +70,9 @@ pub fn write_all_atomic(files: &[(&Path, &[u8])]) -> Result<(), String> {
 /// Default SSF2 install path if found on disk. SSF2 ships as a standalone
 /// Adobe AIR app. macOS: the `.app` bundle. Windows: the install directory
 /// (SSF2.swf and SSF2.exe sit at its root — the patcher needs the directory,
-/// not the exe).
+/// not the exe). a test is told of no install.
 pub fn default_ssf2_app() -> Option<PathBuf> {
+    if cfg!(test) { return None; }
     #[cfg(target_os = "macos")]
     {
         let direct = PathBuf::from("/Applications/SSF2.app");
@@ -199,6 +200,7 @@ fn library_paths(vdf: &str) -> Vec<PathBuf> {
 /// the Fraymakers folder: the first Steam library that has it, else where the default
 /// library would hold it (what Setup offers before anything is installed).
 fn fraymakers_root_raw() -> Option<PathBuf> {
+    if cfg!(test) { return None; }
     let candidates: Vec<PathBuf> = steam_libraries().into_iter()
         .map(|l| l.join("steamapps").join("common").join("Fraymakers")).collect();
     candidates.iter().find(|d| d.is_dir()).cloned().or_else(|| candidates.into_iter().next())
@@ -347,7 +349,8 @@ pub fn custom_packages(custom: &Path) -> Vec<(String, String, PathBuf)> {
     }
     let mut files = Vec::new();
     walk(custom, 0, &mut files);
-    let cache_file = dirs::cache_dir().map(|d| d.join("peptide").join("packages.json"));
+    // (a test's is in the folder it reads, not the user's own)
+    let cache_file = if cfg!(test) { Some(custom.join("packages.json")) } else { dirs::cache_dir().map(|d| d.join("peptide").join("packages.json")) };
     let mut cache: serde_json::Map<String, serde_json::Value> = cache_file.as_ref()
         .and_then(|f| std::fs::read_to_string(f).ok())
         .and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
@@ -1109,13 +1112,12 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn relative_path_unix_matches_verified_fraymakers_layout() {
-        // The exact case verified end-to-end on macOS: project at
-        // /tmp/mario_ft/mario publishing into the Steam Fraymakers custom dir.
-        let base = Path::new("/tmp/mario_ft/mario");
-        let target = Path::new("/Users/example/Library/Application Support/Steam/steamapps/common/Fraymakers/custom/mario");
+        // a project in one place publishing into the game's custom folder in another, a space in its path
+        let base = Path::new("/tmp/work/hero");
+        let target = Path::new("/Users/example/Library/Application Support/Games/Fraymakers/custom/hero");
         assert_eq!(
             relative_path(base, target),
-            "../../../Users/example/Library/Application Support/Steam/steamapps/common/Fraymakers/custom/mario"
+            "../../../Users/example/Library/Application Support/Games/Fraymakers/custom/hero"
         );
     }
 
@@ -1215,6 +1217,31 @@ mod tests {
         assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
         assert_eq!(std::fs::read(&file).unwrap(), b"new");
         assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o640);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// what a package holds is read once and kept: again when the file changes, forgotten when it goes
+    #[test]
+    fn custom_packages_are_read_once_and_kept_beside_what_a_test_reads() {
+        let dir = std::env::temp_dir().join(format!("peptide_custom_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (file, index) = (dir.join("a/b/any.fra"), dir.join("packages.json"));
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let put = |id: &str| {
+            let head = serde_json::json!({ "scripts": [{ "id": "manifest", "value": format!(r#"{{"content":[{{"id":"{id}","type":"character"}},{{"id":"tune","type":"music"}}]}}"#) }] }).to_string();
+            std::fs::write(&file, [&(head.len() as u32).to_be_bytes()[..], head.as_bytes()].concat()).unwrap();
+        };
+        let held = || custom_packages(&dir).into_iter().map(|(id, kind, p)| { assert_eq!((kind.as_str(), &p), ("character", &file)); id }).collect::<Vec<_>>();
+        put("hero");
+        assert_eq!(held(), ["hero"]);
+        // (told from the kept answer by changing that alone)
+        std::fs::write(&index, std::fs::read_to_string(&index).unwrap().replace("hero", "kept")).unwrap();
+        assert_eq!(held(), ["kept"]);
+        put("another");
+        assert_eq!(held(), ["another"]);
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(held(), Vec::<String>::new());
+        assert_eq!(std::fs::read_to_string(&index).unwrap(), "{}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

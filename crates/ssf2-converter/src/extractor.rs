@@ -119,6 +119,9 @@ pub struct CharacterStats {
     pub max_jumps:        i32,
     pub jump_height:      f64,
     pub double_jump_height: f64,
+    /// SSF2 `jumpSpeedList`: the speed of each jump in the air, where it states them apart
+    #[serde(default)]
+    pub jump_speeds: Vec<f64>,
     pub air_friction:     f64,
     /// SSF2 `shortHopSpeed` — initial velocity of a short hop (px/frame@30).
     /// 0 when SSF2 lacks it (then FM falls back to a jump-derived estimate).
@@ -181,7 +184,7 @@ impl Default for CharacterStats {
         Self {
             weight: 100.0, gravity: 0.0, fall_speed: 0.0, fast_fall_speed: 0.0,
             walk_speed: 0.0, dash_speed: 0.0, air_mobility: 0.0,
-            max_jumps: 2, jump_height: 0.0, double_jump_height: 0.0, air_friction: 0.0,
+            max_jumps: 2, jump_height: 0.0, double_jump_height: 0.0, jump_speeds: vec![], air_friction: 0.0,
             short_hop_speed: 0.0, ground_friction: 0.0, ground_accel: 0.0,
             walk_initial: 0.0, dash_initial: 0.0,
             jump_startup: 0.0,
@@ -258,6 +261,7 @@ pub fn extract(swf: &SwfFile, char_name: &str, class_anim: &BTreeMap<String, Str
                         for (k, v) in &s.values { eprintln!("[own-stat] {k} = {v}"); }
                     }
                     char_stats = convert_stats(&s.values);
+                    if let Some(l) = s.names.get("jumpSpeedList") { char_stats.jump_speeds = l.split(',').filter_map(|n| n.trim().parse().ok()).collect(); }
                     if stats_name.is_none() {
                         stats_name = s.names.get("normalStats_id").or_else(|| s.names.get("statsName")).cloned();
                     }
@@ -1021,6 +1025,8 @@ fn convert_stats(vals: &BTreeMap<String, f64>) -> CharacterStats {
         max_jumps:          get("max_jumps") as i32 + stat_map.offset("max_jumps") as i32,
         jump_height:        get("jump_height"),
         double_jump_height: get("double_jump_height"),
+        // (a list written as text, read where the text is: `extract`)
+        jump_speeds:        vec![],
         air_friction:       get("air_friction"),
         // Real SSF2 movement constants that were previously discarded in favour
         // of template constants — wired through so walk/run/jump feel matches

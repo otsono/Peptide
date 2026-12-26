@@ -215,6 +215,48 @@ mod tests {
         let _ = std::fs::remove_dir_all(&parent);
     }
 
+    /// each kind there is a template for makes a library that packs under the new id, with nothing
+    /// left of the template's own
+    #[test]
+    fn every_kind_of_template_makes_a_project_that_packs() {
+        let parent = std::env::temp_dir().join(format!("peptide-newkinds-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&parent);
+        let _store = crate::github::tests::STORE.lock().unwrap_or_else(|e| e.into_inner());
+        for kind in KINDS {
+            let t = format!("{kind}template");
+            let camel = format!("{kind}Template");
+            let manifest = json!({ "resourceId": t, "content": [{ "id": t, "type": kind, "name": "Made Up", "scriptId": format!("{t}Script") }] }).to_string();
+            let script = format!("var own = self.getResource().getContent(\"{t}\");\nvar other = \"{camel}Other\";\n");
+            let entity = json!({ "id": t, "guid": "g-entity", "version": 14, "tags": [], "plugins": [], "pluginMetadata": {}, "export": true,
+                "animations": [{ "$id": "a", "name": "idle", "layers": ["l"], "pluginMetadata": {} }], "layers": [{ "$id": "l", "name": "Scripts", "type": "FRAME_SCRIPT", "language": "", "hidden": false, "locked": false, "keyframes": ["k"], "pluginMetadata": {} }],
+                "keyframes": [{ "$id": "k", "type": "FRAME_SCRIPT", "length": 2, "code": format!("// {t}Script"), "pluginMetadata": {} }], "symbols": [], "paletteMap": { "paletteCollection": null, "paletteMap": null }, "terrains": [], "tilesets": [] }).to_string();
+            let palettes = json!({ "id": format!("{t}Costumes"), "guid": "g-palettes", "colors": [], "maps": [], "imageAsset": null, "version": 2, "tags": [], "plugins": [], "pluginMetadata": {}, "export": true }).to_string();
+            let meta = |id: String, guid: &str| json!({ "id": id, "guid": guid, "language": "hscript", "export": true, "tags": [], "plugins": [], "pluginMetadata": {}, "version": 1 }).to_string();
+            let tgz = archive(&format!("{kind}-template-1.0.0"), &[
+                (&format!("{t}.fraytools"), br#"{ "version": 12, "publishFolders": [] }"#),
+                ("library/manifest.json", manifest.as_bytes()),
+                ("library/manifest.json.meta", meta(t.clone(), "g-manifest").as_bytes()),
+                (&format!("library/scripts/{t}/{camel}.hx"), script.as_bytes()),
+                (&format!("library/scripts/{t}/{camel}.hx.meta"), meta(format!("{t}Script"), "g-script").as_bytes()),
+                (&format!("library/entities/{t}.entity"), entity.as_bytes()),
+                (&format!("library/{t}.palettes"), palettes.as_bytes()),
+            ]);
+            let made = from_archive(&tgz, kind, &format!("Peptide Test {kind}"), &parent).unwrap();
+            let id = format!("peptide_test_{kind}");
+            assert_eq!(made, parent.join(&id).join(format!("{id}.fraytools")));
+            let packed = fra_pack::build(&crate::pack::read_library(&made.parent().unwrap().join("library")).unwrap()).unwrap();
+            assert_eq!(packed.name, id);
+            let (mut dirs, mut files) = (vec![made.parent().unwrap().to_path_buf()], vec![]);
+            while let Some(d) = dirs.pop() { for p in std::fs::read_dir(&d).unwrap().flatten().map(|e| e.path()) { if p.is_dir() { dirs.push(p) } else { files.push(p) } } }
+            assert_eq!(files.len(), 7, "{files:?}");
+            for p in files {
+                let text = format!("{} {}", p.display(), std::fs::read_to_string(&p).unwrap()).to_ascii_lowercase();
+                assert!(!text.contains(&t) && (text.contains(&id)), "the {kind} template's id is left in {}: {text}", p.display());
+            }
+        }
+        let _ = std::fs::remove_dir_all(&parent);
+    }
+
     #[test]
     fn a_name_becomes_a_resource_id() {
         assert_eq!(resource_id("  Mega Man X! "), "mega_man_x");
@@ -228,32 +270,5 @@ mod tests {
             "GitHub refused the request, try again later");
         assert_eq!(fetch_failure("curl did not run (not found)"), "curl isn't installed");
         assert_eq!(fetch_failure("something else"), "the download failed");
-    }
-}
-
-#[cfg(test)]
-mod live {
-    /// fetches the real templates (network): `PEPTIDE_NEW_PROJECT_DIR=<dir> cargo test --bin peptide new_project::live -- --ignored`
-    #[test]
-    #[ignore]
-    fn every_official_template_makes_a_project() {
-        let Some(parent) = std::env::var_os("PEPTIDE_NEW_PROJECT_DIR").map(std::path::PathBuf::from) else { return };
-        for kind in super::KINDS {
-            let made = super::create(kind, &format!("Peptide Test {kind}"), &parent).unwrap();
-            let lib = crate::pack::read_library(&made.parent().unwrap().join("library")).unwrap();
-            assert_eq!(fra_pack::build(&lib).unwrap().name, format!("peptide_test_{kind}"));
-            let template_id = format!("{kind}template");
-            let (mut dirs, mut left) = (vec![made.parent().unwrap().to_path_buf()], Vec::new());
-            while let Some(d) = dirs.pop() {
-                for p in std::fs::read_dir(&d).unwrap().flatten().map(|e| e.path()) {
-                    if p.is_dir() { dirs.push(p); continue }
-                    // (the readme and credits describe the template, they name nothing the project uses)
-                    if !["hx", "entity", "json", "meta", "palettes", "fraytools"].iter().any(|x| p.extension().is_some_and(|e| e == *x)) { continue }
-                    let text = std::fs::read_to_string(&p).unwrap_or_default().to_ascii_lowercase();
-                    if p.to_string_lossy().to_ascii_lowercase().contains(&template_id) || text.contains(&template_id) { left.push(p); }
-                }
-            }
-            assert!(left.is_empty(), "the {kind} template's id is left in {left:?}");
-        }
     }
 }

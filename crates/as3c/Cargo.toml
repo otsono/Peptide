@@ -11,3 +11,12 @@ as3_parser = { path = "../as3-parser" }
 ssf2_converter = { path = "../ssf2-converter" }
 swf = { git = "https://github.com/ruffle-rs/ruffle", rev = "5edd0008936bc25b110ef071a1f45aec39fba1d5" }
 anyhow = "1.0"
+
+[dev-dependencies]
+test_content = { path = "../test-content" }
+serde_json = { version = "1.0", features = ["float_roundtrip"] }
+# (the checks on real files: examples/real)
+image = { version = "0.25.10", default-features = false, features = ["png"] }
+rayon = "1.10"
+regex = "1"
+tempfile = "3"

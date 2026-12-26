@@ -1,0 +1,10 @@
+{
+  "character": "hero",
+  "ssf2_only": [],
+  "ssf2_source": {
+    "package_guid": "e8adff53-936e-58a2-b37e-a8d1861ec1e8",
+    "package_id": "hero",
+    "source_method": "Main::gethero"
+  },
+  "unknown": []
+}

@@ -164,43 +164,91 @@ cycle); fighters `sandbag mario zelda link samus kirby pikachu sonic donkeykong 
 references, a two-character package, projectiles, a charge special, a multi-jump, a fast
 faller, a heavy, unusual specials).
 
-## 0. two test tiers: the fast gate, and the corpus tests
-
-`cargo test` is a BUILD GATE, not a conversion run. it finishes in a few seconds and works the
-same on a fresh checkout with no corpus.
-
-exactly ONE test in the gate reads a real SSF2 file: `golden_sandbag`. it converts sandbag and
-diffs the output against committed hashes, which is the only thing that catches an unintended
-change to real converted output -- no synthetic fixture can stand in for that. it costs ~2s,
-and it skips itself when the corpus isn't on disk. every OTHER corpus test is `#[ignore]`d.
+## 0. the tests
 
 ```bash
-cargo test --workspace            # the gate: unit tests + from-scratch fixtures
-cargo test -- --ignored           # the corpus tests: real .ssf files, minutes
+cargo test --workspace            # or `just test`: the whole suite, in seconds once built
 ```
 
-everything else that needs a real `.ssf` is marked `#[ignore]`. two reasons, and both matter:
-official SSF2 content can never live in this repo, and a full character conversion is seconds
-of work that has no place in a gate you run on every edit.
+every test runs and passes from the repository alone: no SSF2 packages, no installed game, no
+files of your own, no network, nothing set in the shell. one that cannot check what it is for
+fails; it never prints "skipped" and passes. anything that needs a real game or package is a tool
+(the harnesses and sweeps in this doc), not a test. the one tool they need besides rust is
+[node](https://nodejs.org), which runs the page's JavaScript for the trail's tests.
 
-when you add a test, prefer the gate. most assertions don't need a real character or stage:
+code that as3c compiles or the converter writes back is checked and run on our own test machine
+(`test_content::avm`). `cargo run --release -p as3c --example air` runs the same cases on a Mac's installed
+player, to see that what they want is what it gives, and compares how the converter draws shapes and
+pictures and decodes sounds with how the player does.
 
-| fixture | file | what it covers |
-| --- | --- | --- |
-| hand-built `StageModel` | `tests/synthetic_stage.rs` | the stage emitter: depth containers, guids, determinism |
-| hand-written SWF | `tests/synthetic_swf.rs` | the parser on degenerate input: empty, truncated, non-swf |
-| hand-written SWF + `--name` | `tests/synthetic_character.rs` | the character pipeline: project layout, manifest ids, conversion log, determinism |
+### the checks on real files
 
-the SWFs are real ones written by the `swf` crate, not fixture blobs -- `ssf::decompress`
-passes a raw `FWS` stream straight through, so the converter sees them exactly as it sees a
-real input, and nothing copyrighted is involved. passing `--name` skips character DETECTION,
-which is the only part of the character path that needs real AS3.
+```bash
+just real                         # all of them, about four minutes once built
+just real reader values           # those two alone
+just real-quick mario crateria    # one fighter and one stage converted, from a build that takes seconds
+```
 
-reach for the corpus only when the thing under test IS what lives in AS3 -- character
-detection, `ssf2_source` provenance, stat extraction, transformation forms -- then mark it
-`#[ignore]` with a reason.
+while fixing something use `real-quick`: it rebuilds in about 15 seconds after a converter edit where the release
+build takes over two minutes, and runs about half as fast. a fighter or stage of the sample is asked for by name. collect
+every failure of a run before fixing, and end with one whole `just real`.
 
-two roster-wide checks sit between the gate and the live harness. both convert every fighter in
+`crates/as3c/examples/real` asks the same of the game's own files: your SSF2 packages
+(`$SSF2_SSFS_DIR`, else `ssf2-ssfs` beside the repository) and the installed game
+(`$PEPTIDE_SSF2_APP`, else the usual places). without either it stops and fails. each check prints a
+line, what failed is listed at the end, and any failure is exit code 1. it writes to temp folders and
+the test app's own cache. `tools/release.sh` runs it, and the player's cases, before it changes
+anything.
+
+| checks | what |
+| --- | --- |
+| `reader` `blocks` `tags` `model` `fighters` `source` | every package and the game: code read by a second reader of its own, code and tags written back, every class read whole and written as source that parses |
+| `values` `clips` `items` `stages` | one fighter's values written and read back, its clips drawn; item boxes; ten stages read |
+| `converted` `stage-ports` | seven fighters and ten stages converted whole |
+| `shared` `stage` `names` `scripts` `colours` `music` `patch` | the app itself: packages imported, published untouched byte for byte, then edited; the game's code patched |
+| `changed` `written` | every fighter and stage of the game changed, and compiled from its written source, run on the player |
+
+| where | what |
+| --- | --- |
+| `crates/*/src`, `src` (`#[cfg(test)]`) | units, beside what they check |
+| `crates/ssf2-converter/tests/suite/`, `crates/as3c/tests/suite/`, `tests/suite/` | each crate's integration tests, one program per crate: a new file needs its `mod` line in that `main.rs` |
+| `crates/test-content` | the packages they read, made up from nothing |
+
+**made-up packages.** `test_content` writes SSF2 packages with our own compiler (as3c) and package
+writer, so the converter reads them exactly as it reads a real one:
+
+| call | gives |
+| --- | --- |
+| `Fighter::hero()`, `Fighter::rival()` | a fighter with moves, boxes, a projectile, costumes and sounds. `.edit(...)` changes the part a test is about |
+| `fighters(&[..])` | several fighters in one package |
+| `Stage::plain()`, `Stage::yard()` | a bare stage, and one with classes, hazards and planes |
+| `misc()`, `costumes()`, `music()` | the shared costume table and data, a music package |
+| `package(parts, sources)` | your own clips and ActionScript |
+| `media::pictures_as`, `sounds_as`, `drawn_as`, `edited` | a package with its pictures, sounds or shapes kept another way the format has (jpeg, indexed, every kind of MP3, Nellymoser, gradients) |
+| `media::morphs` | a shape on its way to another in each way the format has |
+| `write(dir, name, bytes)` | the package as a file, for a call that wants one |
+
+when you add a test:
+
+- state the numbers in the package, work the answer out by hand, assert that. "something came out"
+  is not a check.
+- keep the content small, and convert a package once: share the result through a `OnceLock`.
+- the names, art and code are ours. nothing is copied from SSF2 or Fraymakers.
+- a unit in `crates/ssf2-converter/src` can't use `test_content`'s types (it would see a second
+  copy of the crate): hand it bytes, or put the test in `tests/suite/`.
+- a test reads no environment variable and sets none. in the peptide crate `Config::load()` answers
+  the defaults, never your own config; `config::with(cfg, || ..)` states another.
+- break what it guards once and see it fail.
+- one a person runs by hand (it fetches, or opens a window) is `#[ignore = "manual: <why>"]`.
+
+`crates/ssf2-converter/tests/suite/conventions.rs` holds tests to this: it fails on one that
+reads a package folder, an installed game or the shell, returns early, prints that it was skipped,
+or sits in a file its suite doesn't name.
+
+**recording.** a few tests hold files to a record. the variable named in the test's comment writes
+the record and fails that run on purpose; the next run, without it, is the check.
+
+two roster-wide checks sit between the tests and the live harness. both convert every fighter in
 `build/verify/ssf2-data.json` in parallel (about 40s) and need no engine:
 
 | check | what it catches |
@@ -244,12 +292,6 @@ two live checks re-measure what the converter rests on, one fighter at a time:
 | `tools/tests/rollback_parity.py fighter --skip-check` / `--skip-bench` | the rollback improvements option skipping a replay it should not have (two self-checking passes, 0 frames may differ), and what the skips save in engine CPU per frame |
 | `tools/tests/rollback_parity.py fighter --same-inputs [--states=N] [--window=N] [--walk=N] [--frames=N]` | the rollback improvements option changing what a match computes: one fight, worked out inside the engine from the frame number and started on the same frame of the match every launch, so every launch plays it alike, run with the option off (twice, the control), on, on with late confirmations, and with N states; the checksum the engine records for each confirmed frame (what two players compare online) must match the option-off run on every frame. `--window=N` adds an option-off run with removed objects kept N ticks. `--walk=N` changes the fight. `--hooks` adds a run with the hook points in, and `--inject=<id> [--ask="<script>"]` runs with that injection listening (`injections/hook-probe` listens at every hook and only reads; `--ask` prints what it answers, to show it ran) |
 | `tools/tests/frame_hold.py fighter [input ...]` / `--all` | an object the source holds on one frame (its own timeline stopped) that runs here instead, or the reverse, per object the fighter's own moves put on the stage plus the fighter's own clip |
-
-`crates/ssf2-converter/tests/renamed_real_character.rs` (`cargo test --ignored the_converter_handles_a_character_it_has_never_seen`) is a different kind of check: a corpus
-character's own compiled AS3, byte for byte, with every name the mod author chose fabricated
-through the lossless ABC codec so nothing in it exists anywhere in the corpus. It proves a
-mechanism reads structure rather than a specific character's vocabulary -- run it after any change
-to how the converter reads a name off the source, not as a substitute for the roster gates above.
 
 ## 1. the end-to-end iteration loop
 
@@ -911,7 +953,7 @@ function that does nothing while the slot is empty. nothing is neutralized with 
 
 - **stale-output trap -- verify you're debugging FRESH output.** the converter **merges into**
   whatever already exists in `characters/<id>/`; it doesn't wipe the dir first, so files from
-  old converter versions (renamed-away paths like `scripts/Character/Script.hx` with a broken
+  old converter versions (renamed-away paths, scripts with a broken
   loop, old `library/sounds/*.ogg`) silently persist. before trusting a runtime result, confirm
   the `.fra` you published came from a fresh regen (check
   `characters/<id>/library/scripts/<Pascal>/` mtimes; the dir should hold *only*

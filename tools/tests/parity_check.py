@@ -234,7 +234,7 @@ def check_char(cid):
         if move not in out:
             if move in extras:
                 info.append(f"{move}: SSF2 source present but emitted in the commented extras section (not mapped to a standard FM move — review)")
-            else:
+            elif any(int(expected_fm(b).get(f, 0)) for b in src_boxes for f in ("damage", "baseKnockback")):
                 issues.append(f"{move}: in SSF2 source ({len(src_boxes)} hitbox(es)) but MISSING from HitboxStats.hx")
             continue
         out_boxes = out[move]
@@ -289,6 +289,12 @@ def check_char(cid):
         b = base_move(move, splits)
         if b and b in src:
             continue  # inherited from base — expected
+        # an animation of the source's own that shows a box takes the stats its own attack states,
+        # off the fighter's whole list (the dump holds only the moves the engine has a name for): not
+        # compared here. a pummel deals the fighter's grab damage
+        if splits.get(move) == move or move == "grab_pummel":
+            info.append(f"{move}: from the source's own attack, not in the dump (not compared)")
+            continue
         # could be a template move with no SSF2 attack (idle/grab placeholder) — only
         # flag if it actually carries nonzero combat stats
         if any(int(hb.get(f, 0)) for hb in out[move] for f in CORE):

@@ -73,10 +73,12 @@ impl Runtime {
     pub fn empty() -> Runtime { Runtime::default() }
 
     /// Where the runtime files are: `$PEPTIDE_RUNTIME_DIR`, then a `data/runtime` beside the
-    /// binary, then the converter crate's own source tree.
+    /// binary, then the converter crate's own source tree (before those beside it in a debug
+    /// build, as the mapping files are found).
     pub fn locate() -> Option<PathBuf> {
         let mut c: Vec<PathBuf> = Vec::new();
         if let Ok(d) = std::env::var("PEPTIDE_RUNTIME_DIR") { c.push(PathBuf::from(d)); }
+        if cfg!(debug_assertions) { c.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("runtime")); }
         if let Ok(exe) = std::env::current_exe() {
             if let Some(dir) = exe.parent() {
                 c.push(dir.join("data").join("runtime"));

@@ -201,7 +201,7 @@ API call ~3.4 us, a call to a script function ~8 us. the frame is 16.7 ms.
 
 **the decompiler** is the source model's own (`src/model/`), built on the swf crate's instruction
 decoder. every class of the 47 corpus packages reads with nothing unreadable, in a few seconds;
-`tests/source_model.rs` holds that bar.
+`tests/suite/source_model.rs` holds made-up packages to the same bar.
 
 ## verification
 
@@ -209,6 +209,6 @@ decoder. every class of the 47 corpus packages reads with nothing unreadable, in
 - **parity.** `hit_parity.py`, `proj_parity.py`, `rollback_parity.py` and the rest in
   [`TESTING.md`](../TESTING.md).
 - **gaps.** `port_report.json` per conversion; `gap_scan.py` across the installed game.
-- **structure checks.** `tests/native_parses.rs` parses the skeletons, `tests/conventions.rs`
-  keeps content ids and keyword lists out, and the goldens, the tally, the soak and the
-  frame-data checks stay.
+- **structure checks.** in `crates/ssf2-converter/tests/suite/`: `native_parses.rs` parses the
+  skeletons, `conventions.rs` keeps content ids and keyword lists out. the tally, the soak and the
+  frame-data checks run on real content.

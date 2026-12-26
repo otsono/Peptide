@@ -265,9 +265,8 @@ fn declared_projectiles<'a>(models: &[&SourceModel], runtime: &Runtime, classes:
     }
     // ...and a projectile some code fires by its class (`spawnProjectile(CharmanderFire, owner)`):
     // its own stats are its declaration, under its class's name, and it runs that class
-    for src in models.iter().copied() {
     let mut fired: BTreeSet<String> = BTreeSet::new();
-    for c in src.classes.values() {
+    for c in models.iter().flat_map(|m| m.classes.values()) {
         for f in c.methods.iter().map(|m| &m.function).chain([&c.constructor]) {
             crate::model::ast::walk_exprs(&f.body, &mut |e| {
                 if let crate::model::ast::Expr::Call(callee, args) = e {
@@ -278,7 +277,9 @@ fn declared_projectiles<'a>(models: &[&SourceModel], runtime: &Runtime, classes:
         }
     }
     for x in fired {
-        if out.iter().any(|(n, _)| *n == x) || class_of(src, &x).is_none() { continue }
+        // (the class is wherever it is: the stage's code fires one another package holds)
+        let src = home(models, &x);
+        if out.iter().any(|(n, _)| *n == x) { continue }
         let Some(cls) = class_of(src, &x) else { continue };
         let own = std::iter::once(cls.name.clone()).chain(src.supers(&cls.name))
             .filter_map(|n| class_of(src, &n))
@@ -288,7 +289,6 @@ fn declared_projectiles<'a>(models: &[&SourceModel], runtime: &Runtime, classes:
         let Some(Value::Obj(mut fields)) = own else { continue };
         if !fields.iter().any(|(k, _)| k == "classAPI") { fields.push(("classAPI".to_string(), Value::Class(x.clone()))); }
         out.push((x, Value::Obj(fields)));
-    }
     }
     if out.is_empty() { Value::Null } else { Value::Obj(out) }
 }

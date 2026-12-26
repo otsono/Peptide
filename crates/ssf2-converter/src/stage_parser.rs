@@ -843,7 +843,7 @@ pub fn parse_stage_opts(path: &Path, render_art_flag: bool) -> Result<StageModel
     let raw = std::fs::read(path).with_context(|| format!("read {}", path.display()))?;
     let swf_data = ssf_decompress(&raw, path)?;
     let buf = swf::decompress_swf(&swf_data[..]).context("decompress SWF")?;
-    let swf = swf::parse_swf(&buf).context("parse SWF")?;
+    let swf = crate::morph::read(&buf).context("parse SWF")?;
 
     let meta = stage_package_metadata(&swf_data);
     let id = meta.as_ref().and_then(|m| m.id.clone()).unwrap_or_else(|| {
@@ -852,7 +852,8 @@ pub fn parse_stage_opts(path: &Path, render_art_flag: bool) -> Result<StageModel
     let cam_backgrounds = meta.as_ref().map(|m| m.camera_backgrounds.clone()).unwrap_or_default();
     let ssf2_music = meta.map(|m| m.music).unwrap_or_default();
     // the stage's AS3 plane assignments + spawned actors (authoritative; heuristic is the fallback).
-    let abc_model = stage_abc_model(&swf_data);
+    let blocks = stage_blocks(&swf_data);
+    let abc_model = stage_abc_model(&blocks);
     if std::env::var("PEPTIDE_STAGE_DEBUG").is_ok() {
         match &abc_model {
             Some(m) => {
@@ -1035,7 +1036,7 @@ pub fn parse_stage_opts(path: &Path, render_art_flag: bool) -> Result<StageModel
         }
     }
 
-    for (id, sh) in placed_picture_shapes(&swf.tags, &bitmaps).into_iter().chain(morph_start_shapes(&swf.tags)) {
+    for (id, sh) in placed_picture_shapes(&swf.tags, &bitmaps).into_iter().chain(morph_shapes(&swf.tags)) {
         let b = &sh.shape_bounds;
         shape_bounds.insert(id, (b.x_min.to_pixels(), b.y_min.to_pixels(), b.x_max.to_pixels(), b.y_max.to_pixels()));
         shape_defs.insert(id, sh);
@@ -1057,11 +1058,7 @@ pub fn parse_stage_opts(path: &Path, render_art_flag: bool) -> Result<StageModel
     // What each clip in the tree SAYS it is, and which class the stage builds over it. A stage
     // places objects as well as spawning them, and the placement is the declaration: it carries the
     // class, the geometry and the name the stage's own code addresses the object by.
-    let clip_roles: BTreeMap<String, crate::abc_parser::ClipRole> = crate::swf_parser::parse(&swf_data)
-        .map(|sw| sw.abc_blocks.iter().filter_map(|b| crate::abc_parser::parse(b).ok())
-            .flat_map(|abc| crate::abc_parser::declared_clip_roles(&abc))
-            .collect())
-        .unwrap_or_default();
+    let clip_roles: BTreeMap<String, crate::abc_parser::ClipRole> = blocks.iter().flat_map(crate::abc_parser::declared_clip_roles).collect();
 
     // Collect every placed shape instance (with world AABB) and find the stageMC origin.
     let mut instances: Vec<Instance> = Vec::new();
@@ -1090,19 +1087,16 @@ pub fn parse_stage_opts(path: &Path, render_art_flag: bool) -> Result<StageModel
     // the frame scripts of every clip the tree places under a name, by the label and offset
     // the clip reaches them at: what the clip's own timeline does to its children as it plays
     let clip_frame_scripts: Vec<(String, String, u32, String)> = {
-        let abcs: Vec<crate::abc_parser::AbcFile> = crate::swf_parser::parse(&swf_data)
-            .map(|sw| sw.abc_blocks.iter().filter_map(|b| crate::abc_parser::parse(b).ok()).collect())
-            .unwrap_or_default();
         let mut out = Vec::new();
         for (name, cid) in &named_clips {
             let Some(class) = sym_names.get(cid) else { continue };
             let Some(tags) = sprites.get(cid) else { continue };
             let labels = crate::sprite_parser::extract_frame_labels_from_tags(tags);
             if std::env::var("PEPTIDE_STAGE_DEBUG").is_ok() {
-                let n: usize = abcs.iter().map(|a| crate::abc_parser::extract_frame_scripts(a, class).len()).sum();
+                let n: usize = blocks.iter().map(|a| crate::abc_parser::extract_frame_scripts(a, class).len()).sum();
                 eprintln!("[clip-scripts] {name} -> {class} ({n} frame scripts, {} labels)", labels.len());
             }
-            for abc in &abcs {
+            for abc in &blocks {
                 for (frame, code) in crate::abc_parser::extract_frame_scripts(abc, class) {
                     // a frame script is named from 1, a label's frame counted from 0
                     let index = frame.saturating_sub(1);
@@ -1114,10 +1108,7 @@ pub fn parse_stage_opts(path: &Path, render_art_flag: bool) -> Result<StageModel
         }
         out
     };
-    let walk_abcs: Vec<crate::abc_parser::AbcFile> = crate::swf_parser::parse(&swf_data)
-        .map(|sw| sw.abc_blocks.iter().filter_map(|b| crate::abc_parser::parse(b).ok()).collect())
-        .unwrap_or_default();
-    walk(&swf.tags, root_mat(&swf.tags, &sym_names), &sym_names, &shape_bounds, &sprites, &planes, &clip_roles, 0, None, None, false, false, None, None, &mut instances, &mut anchors, false, None, None, None, &hidden_clips, usize::MAX, &walk_abcs, 0, &[]);
+    walk(&swf.tags, root_mat(&swf.tags, &sym_names), &sym_names, &shape_bounds, &sprites, &planes, &clip_roles, 0, None, None, false, false, None, None, &mut instances, &mut anchors, false, None, None, None, &hidden_clips, usize::MAX, &blocks, 0, &[]);
     if std::env::var("PEPTIDE_STAGE_DEBUG").is_ok() {
         eprintln!("[hidden-clips] {hidden_clips:?}");
     }
@@ -1314,7 +1305,11 @@ pub fn parse_stage_opts(path: &Path, render_art_flag: bool) -> Result<StageModel
                     .find_map(|(id, _)| clip_attack_box(*id, &art.sprites, &art.sym_names, &art.shape_bounds))
                 { return Some(b) }
             }
-            return None
+            // (no hit box in it: the clip's whole extent, as for one of the stage's own)
+            let want = actor.linkage_id.as_deref().unwrap_or(&actor.class_name);
+            return art.sym_names.iter()
+                .filter(|(id, n)| n.eq_ignore_ascii_case(want) && art.sprites.contains_key(id))
+                .find_map(|(id, _)| clip_extent(*id, &art.sprites, &art.shape_bounds))
         }
         if let Some(b) = actor.linkage_id.as_deref().and_then(clip_by_name) { return Some(b); }
         if let Some(b) = clip_by_name(&actor.class_name) { return Some(b); }
@@ -1335,10 +1330,7 @@ pub fn parse_stage_opts(path: &Path, render_art_flag: bool) -> Result<StageModel
     // (and the frame scripts of every clip class the package carries: a clip inside an object can
     // make one too, saffron city's chansey lays its egg from its own frame)
     let frame_texts: String = {
-        let abcs: Vec<crate::abc_parser::AbcFile> = crate::swf_parser::parse(&swf_data)
-            .map(|sw| sw.abc_blocks.iter().filter_map(|b| crate::abc_parser::parse(b).ok()).collect())
-            .unwrap_or_default();
-        abcs.iter().flat_map(|abc| abc.classes.iter().flat_map(move |c| crate::abc_parser::extract_frame_scripts(abc, &c.name).into_iter().map(|(_, t)| t)))
+        blocks.iter().flat_map(|abc| abc.classes.iter().flat_map(move |c| crate::abc_parser::extract_frame_scripts(abc, &c.name).into_iter().map(|(_, t)| t)))
             .collect::<Vec<String>>().join("\n")
     };
     let code_spawns = |m: &crate::stage_abc::StageAbcModel, c: &str| -> bool {
@@ -1346,7 +1338,7 @@ pub fn parse_stage_opts(path: &Path, render_art_flag: bool) -> Result<StageModel
         // a helper the stage builds carries its spawns already lowered to a fired projectile
         // (RTTFDamageZoneHandler's `spawnEnemy(DamageZone)`), named as the lowering names it
         let lowered = format!("getContent(\"{}Projectile\"", clean.to_ascii_lowercase());
-        let forms = [format!("new {c}("), format!("spawnEnemy({c}"), format!("spawnEnemy(\"{c}\""), format!("spawnItem({c}"), format!("getContent(\"{id}{c}\""), format!("getContent(\"{id}{clean}\""), format!("fireProjectile(\"{c}\""), lowered];
+        let forms = [format!("new {c}("), format!("spawnEnemy({c}"), format!("spawnEnemy(\"{c}\""), format!("spawnItem({c}"), format!("spawnPlatform({c}"), format!("createProjectile({c}"), format!("getContent(\"{id}{c}\""), format!("getContent(\"{id}{clean}\""), format!("fireProjectile(\"{c}\""), lowered];
         std::iter::once(m.reconstructed_script.as_deref().unwrap_or(""))
             .chain(m.actors.iter().filter_map(|a| a.reconstructed_script.as_deref()))
             .chain(std::iter::once(frame_texts.as_str()))
@@ -1599,11 +1591,8 @@ pub fn parse_stage_opts(path: &Path, render_art_flag: bool) -> Result<StageModel
     }
     if render_art_flag {
         // the ABC blocks, for hold-vs-loop: a sub-clip that stop()s carries a Flash timeline class.
-        let hz_abcs: Vec<crate::abc_parser::AbcFile> = crate::swf_parser::parse(&swf_data)
-            .map(|s| s.abc_blocks.iter().filter_map(|b| crate::abc_parser::parse(b).ok()).collect())
-            .unwrap_or_default();
         if let Ok(want) = std::env::var("PEPTIDE_DUMP_CLASS") {
-            for abc in &hz_abcs { crate::abc_parser::dump_class(abc, &want); }
+            for abc in &blocks { crate::abc_parser::dump_class(abc, &want); }
         }
         // a hazard's art clip is ENGINE-DRIVEN, not authored scenery: a clip placed inside another
         // SPRITE's timeline (the stage's background/terrain/foreground MCs) is scenery and must not
@@ -1657,7 +1646,7 @@ pub fn parse_stage_opts(path: &Path, render_art_flag: bool) -> Result<StageModel
                         .find(|(n, id)| clip_name_is(n, &want) && sprites.contains_key(id))
                         .map(|(_, id)| *id));
                     (id, id.map(|id| extract_labeled_clip_anims(
-                        id, &sprites, &sym_names, &shape_defs, &bitmaps, &planes, &hz_abcs, 0.0, 0.0, &[])))
+                        id, &sprites, &sym_names, &shape_defs, &bitmaps, &planes, &blocks, 0.0, 0.0, &[])))
                 }
             };
             // A PICTURE THE GAME'S OWN LIBRARY HOLDS. A platform can name a clip no package ships
@@ -1894,7 +1883,7 @@ pub fn parse_stage_opts(path: &Path, render_art_flag: bool) -> Result<StageModel
                     .collect();
                 // origin 0,0: the frames stay in the clip's LOCAL space, so the emitter centres them
                 // on the CGO (which is spawned at setX/setY) rather than the stage origin.
-                let anims = extract_labeled_clip_anims(cid, &sprites, &sym_names, &shape_defs, &bitmaps, &planes, &hz_abcs, 0.0, 0.0, &[]);
+                let anims = extract_labeled_clip_anims(cid, &sprites, &sym_names, &shape_defs, &bitmaps, &planes, &blocks, 0.0, 0.0, &[]);
                 // only adopt a multi-animation CGO when it's genuinely animated (>1 label or any
                 // multi-frame segment); a single static label is just the placeholder art.
                 if anims.len() > 1 || anims.iter().any(|a| a.frames.len() > 1) {
@@ -2046,19 +2035,18 @@ pub fn parse_stage_opts(path: &Path, render_art_flag: bool) -> Result<StageModel
     // found nothing to stand on, the beacons are all there is.
     let has_floor = platforms.iter().any(|p| !p.drop_through);
     if !has_floor {
-        let mut by_height: BTreeMap<i64, Vec<(&'static str, f64)>> = BTreeMap::new();
+        let mut by_height: BTreeMap<i64, Vec<(&'static str, f64, f64)>> = BTreeMap::new();
         for (side, x, y) in &ledge_marks {
-            by_height.entry((y / 4.0).round() as i64).or_default().push((side, *x));
+            by_height.entry((y / 4.0).round() as i64).or_default().push((side, *x, *y));
         }
-        for (hk, mut marks) in by_height {
-            let y = hk as f64 * 4.0;
+        for mut marks in by_height.into_values() {
             marks.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
             let mut i = 0;
             while i + 1 < marks.len() {
                 let (a, b) = (marks[i], marks[i + 1]);
                 i += 2;
                 if !(a.0 == "l" && b.0 == "r") { continue }
-                let (left, right) = (a.1, b.1);
+                let (left, right, y) = (a.1, b.1, (a.2 + b.2) / 2.0);
                 if right - left < 20.0 { continue }
                 let covered = platforms.iter().any(|p| (p.rect.top() - y).abs() < 24.0
                     && p.rect.left() < right - 10.0 && p.rect.right() > left + 10.0);
@@ -2091,11 +2079,7 @@ pub fn parse_stage_opts(path: &Path, render_art_flag: bool) -> Result<StageModel
     let main_floor_y = platforms.iter().filter(|p| !p.drop_through)
         .max_by(|a, b| a.rect.w.total_cmp(&b.rect.w)).map(|p| p.rect.y);
     // the timeline classes, for the frame-script jumps that chain a segmented clip's labels.
-    let art_abcs: Vec<crate::abc_parser::AbcFile> = if render_art_flag {
-        crate::swf_parser::parse(&swf_data)
-            .map(|s| s.abc_blocks.iter().filter_map(|b| crate::abc_parser::parse(b).ok()).collect())
-            .unwrap_or_default()
-    } else { Vec::new() };
+    let art_abcs: &[crate::abc_parser::AbcFile] = if render_art_flag { &blocks } else { &[] };
     if let Ok(want) = std::env::var("PEPTIDE_OWNER") {
         let want: u16 = want.parse().unwrap_or(0);
         for (sid, tags) in &sprites {
@@ -2173,7 +2157,7 @@ pub fn parse_stage_opts(path: &Path, render_art_flag: bool) -> Result<StageModel
     let collision_syms: std::collections::BTreeSet<String> = clip_roles.iter()
         .filter(|(_, r)| !r.kind.is_empty()).map(|(k, _)| k.clone()).collect();
     let mut art = if render_art_flag {
-        render_art_layers(&swf.tags, &sprites, &sym_names, &shape_defs, &bitmaps, ox, oy, scale, &planes, main_floor_y, &art_abcs, &cam_backgrounds, &object_art, &hidden_clips, &shown_clips, &collision_syms)
+        render_art_layers(&swf.tags, &sprites, &sym_names, &shape_defs, &bitmaps, ox, oy, scale, &planes, main_floor_y, art_abcs, &cam_backgrounds, &object_art, &hidden_clips, &shown_clips, &collision_syms)
     } else {
         StageArtSet::default()
     };
@@ -2209,12 +2193,11 @@ pub fn parse_stage_opts(path: &Path, render_art_flag: bool) -> Result<StageModel
 
     // ── the hazards switch ────────────────────────────────────────────────────
     // Which parts of the stage go quiet when a match turns hazards off is decided by the STAGE, not
-    // by the engine, so it is read out of the stage's own code (see `extract_hazard_gate`).
-    let hazard_gate = crate::swf_parser::parse(&swf_data).ok().and_then(|sw| {
-        sw.abc_blocks.iter().filter_map(|b| crate::abc_parser::parse(b).ok())
-            .map(|abc| crate::abc_parser::extract_hazard_gate(&abc, &id))
-            .find(|g| g.checked)
-    }).unwrap_or_default();
+    // by the engine, so it is read out of the stage's own code (see `extract_hazard_gate`): the
+    // class it declares, or the one named for its id where none is found.
+    let stage_class = abc_model.as_ref().map_or(id.as_str(), |m| m.doc_class.as_str());
+    let hazard_gate = blocks.iter().map(|abc| crate::abc_parser::extract_hazard_gate(abc, stage_class))
+        .find(|g| g.checked).unwrap_or_default();
     if std::env::var("PEPTIDE_STAGE_DEBUG").is_ok() {
         eprintln!("[hazard-gate] {hazard_gate:?}");
     }
@@ -2226,11 +2209,9 @@ pub fn parse_stage_opts(path: &Path, render_art_flag: bool) -> Result<StageModel
     // A stage can run more than one field at once (crateria falls rain AND acid), so each one the
     // class hands to the weather layer is built. Reading only the first left the other as a stub
     // that answers every ask with nothing, and crateria's acid never fell.
-    let weather_decls: Vec<crate::abc_parser::StageWeather> = crate::swf_parser::parse(&swf_data).ok()
-        .map(|sw| sw.abc_blocks.iter().filter_map(|b| crate::abc_parser::parse(b).ok())
-            .map(|abc| crate::abc_parser::extract_stage_weather(&abc, &id))
-            .find(|v| !v.is_empty()).unwrap_or_default())
-        .unwrap_or_default();
+    let weather_decls: Vec<crate::abc_parser::StageWeather> = blocks.iter()
+        .map(|abc| crate::abc_parser::extract_stage_weather(abc, stage_class))
+        .find(|v| !v.is_empty()).unwrap_or_default();
     let weathers: Vec<Weather> = weather_decls.into_iter().filter_map(|w| {
         (|| -> Option<Weather> {
         let dbg = std::env::var("PEPTIDE_STAGE_DEBUG").is_ok();
@@ -2335,13 +2316,10 @@ pub fn parse_stage_opts(path: &Path, render_art_flag: bool) -> Result<StageModel
         }
         // (and any other class of the package's that makes one: a background class the stage
         // hands its plane to, `CharacterBTTBackground.init(plane)`)
-        if let Ok(parsed) = crate::swf_parser::parse(&swf_data) {
-            for block in &parsed.abc_blocks {
-                let Ok(abc) = crate::abc_parser::parse(block) else { continue };
-                for body in &abc.method_bodies {
-                    let txt = crate::decompiler::decompile_method(body, &abc, "scan", &[]);
-                    for c in re.captures_iter(&txt) { names.insert(c[1].to_string()); }
-                }
+        for abc in &blocks {
+            for body in &abc.method_bodies {
+                let txt = crate::decompiler::decompile_method(body, abc, "scan", &[]);
+                for c in re.captures_iter(&txt) { names.insert(c[1].to_string()); }
             }
         }
         for name in names {
@@ -2350,7 +2328,7 @@ pub fn parse_stage_opts(path: &Path, render_art_flag: bool) -> Result<StageModel
             // platform's clip only the game's library draws is found there)
             let local = sym_names.iter().find(|(id, n)| clip_name_is(n, &want) && sprites.contains_key(id)).map(|(id, _)| *id);
             let mut frames: Vec<StageArt> = match local {
-                Some(cid) => lib_clip_frames(cid, &planes, &sym_names, &sprites, &shape_defs, &bitmaps, &art_abcs),
+                Some(cid) => lib_clip_frames(cid, &planes, &sym_names, &sprites, &shape_defs, &bitmaps, art_abcs),
                 None => {
                     let shared = (0..crate::shared_packages::manifest_packages().len()).filter_map(pkg_art).find_map(|a| {
                         let cid = a.sym_names.iter().find(|(id, n)| clip_name_is(n, &want) && a.sprites.contains_key(id)).map(|(id, _)| *id)?;
@@ -2404,7 +2382,7 @@ pub fn parse_stage_opts(path: &Path, render_art_flag: bool) -> Result<StageModel
     let terrain_art_moves = anchors.terrain_id.filter(|_| terrain_frames > 1).is_some_and(|tid| {
         let sprite_frames: BTreeMap<u16, Vec<Vec<PlacedChild>>> = sprites.iter().map(|(id, tags)| (*id, build_frames(tags))).collect();
         let labelled = labelled_clips(&sprites);
-        let clips = crate::nest::Clips::from_tags(sprites.iter().map(|(id, t)| (*id, t.as_slice())), &sym_names, std::borrow::Cow::Borrowed(&art_abcs));
+        let clips = crate::nest::Clips::from_tags(sprites.iter().map(|(id, t)| (*id, t.as_slice())), &sym_names, std::borrow::Cow::Borrowed(art_abcs));
         let Some(frames) = sprite_frames.get(&tid) else { return false };
         let walk = Walk { planes: &planes, sym_names: &sym_names, shape_defs: &shape_defs, sprite_frames: &sprite_frames,
                           clips: &clips, labelled: &labelled, hidden_syms: &hidden_clips, collision_syms: &collision_syms, hidden_too: false };
@@ -2948,9 +2926,8 @@ struct PkgArt {
 
 /// Read one shared package's art tables, once per package.
 fn pkg_art(index: usize) -> Option<&'static PkgArt> {
-    static CACHE: std::sync::OnceLock<std::sync::Mutex<BTreeMap<usize, &'static PkgArt>>> =
-        std::sync::OnceLock::new();
-    let cache = CACHE.get_or_init(Default::default);
+    static CACHE: crate::shared_packages::OfGame<std::sync::Mutex<BTreeMap<usize, &'static PkgArt>>> = crate::shared_packages::OfGame::new();
+    let cache = CACHE.get(Default::default);
     if let Some(a) = cache.lock().ok()?.get(&index) { return Some(a) }
     // (indexed over every package the manifest names: the ones loaded alongside come first)
     let pkg = crate::shared_packages::manifest_packages().get(index)?;
@@ -2999,7 +2976,7 @@ fn pkg_art(index: usize) -> Option<&'static PkgArt> {
             _ => {}
         }
     }
-    for (id, sh) in placed_picture_shapes(tags, &art.bitmaps).into_iter().chain(morph_start_shapes(tags)) {
+    for (id, sh) in placed_picture_shapes(tags, &art.bitmaps).into_iter().chain(morph_shapes(tags)) {
         let b = &sh.shape_bounds;
         art.shape_bounds.insert(id, (b.x_min.to_pixels(), b.y_min.to_pixels(), b.x_max.to_pixels(), b.y_max.to_pixels()));
         art.shape_defs.insert(id, sh);
@@ -4739,8 +4716,10 @@ fn render_art_layers(
         // ONE rate for the whole background, taken from its biggest picture: the estimate is a
         // function of size, so per-piece it would scroll the parts of one thing at as many speeds
         // as they have sizes and slide them apart as the camera moves.
+        // (as big as it is drawn, whatever size it ships at)
         let widest = cam_layers.iter().flat_map(|l| l.frames.iter())
-            .max_by_key(|f| f.w as u64 * f.h as u64).map(|f| (f.w, f.h));
+            .map(|f| ((f.w as f64 * f.scale_x.abs()).round() as u32, (f.h as f64 * f.scale_y.abs()).round() as u32))
+            .max_by_key(|(w, h)| *w as u64 * *h as u64);
         let fallback = widest.map(|(w, h)| parallax_pan(w, h))
             .filter(|(x, y)| *x != 0.0 || *y != 0.0);
         for mut l in cam_layers {
@@ -6033,15 +6012,31 @@ fn ssf_decompress(raw: &[u8], path: &Path) -> Result<Vec<u8>> {
     crate::ssf::decompress(raw).with_context(|| format!("decompress {}", path.display()))
 }
 
+/// The package's code, a block at a time, with every read of a class in one form. A compiler names
+/// a class in one step or in two (found, then read off what was found), and the two mean the same;
+/// everything a stage's code is read by from here on knows the one-step form.
+fn stage_blocks(swf_data: &[u8]) -> Vec<crate::abc_parser::AbcFile> {
+    let mut blocks: Vec<crate::abc_parser::AbcFile> = crate::swf_parser::parse(swf_data)
+        .map(|sw| sw.abc_blocks.iter().filter_map(|b| crate::abc_parser::parse(b).ok()).collect()).unwrap_or_default();
+    let local = |n: &str| n.rsplit('.').next().unwrap_or(n).to_string();
+    let classes: std::collections::BTreeSet<String> = blocks.iter().flat_map(|b| b.classes.iter().map(|c| local(&c.name))).collect();
+    for abc in &mut blocks {
+        let names: std::collections::BTreeSet<u32> = abc.multinames.iter().enumerate()
+            .filter(|(_, m)| classes.contains(&local(&m.name))).map(|(i, _)| i as u32).collect();
+        // (a class the package does not have is told by the call that makes one of it)
+        let makes: std::collections::BTreeSet<u32> = abc.multinames.iter().enumerate()
+            .filter(|(_, m)| matches!(&*m.name, "spawnEnemy" | "spawnItem" | "spawnPlatform" | "spawnProjectile")).map(|(i, _)| i as u32).collect();
+        for body in &mut abc.method_bodies { crate::abc_parser::one_step_reads(&mut body.bytecode, &names, &makes); }
+    }
+    blocks
+}
+
 /// Read the stage DAT's `Main` package metadata (`id`, `guid`, `music`) from the first
 /// ABC block that carries an `id` (the content id the engine knows the stage by).
 /// the stage's AS3 layer assignments + spawned actors (the document class extending `SSF2Stage`).
 /// `None` if the stage has no parseable SSF2Stage subclass (the heuristic path then takes over).
-fn stage_abc_model(swf_data: &[u8]) -> Option<crate::stage_abc::StageAbcModel> {
-    let swf = crate::swf_parser::parse(swf_data).ok()?;
-    let blocks: Vec<crate::abc_parser::AbcFile> = swf.abc_blocks.iter()
-        .filter_map(|b| crate::abc_parser::parse(b).ok()).collect();
-    let mut model = blocks.iter().find_map(crate::stage_abc::extract_stage)?;
+fn stage_abc_model(blocks: &[crate::abc_parser::AbcFile]) -> Option<crate::stage_abc::StageAbcModel> {
+    let mut model = blocks.iter().find_map(|abc| crate::stage_abc::extract_stage_in(abc, blocks))?;
     // Resolve each spawned hazard's get*() declarations across ALL abc blocks, not just the stage's.
     // The enemy class is usually compiled into the same block as the stage (extract_stage already
     // filled it from there), but a stage CAN split it into another block — and we follow the
@@ -6049,38 +6044,38 @@ fn stage_abc_model(swf_data: &[u8]) -> Option<crate::stage_abc::StageAbcModel> {
     // assuming co-location or scanning for SSF2Enemy subclasses by hand.
     for a in &mut model.actors {
         if a.attack_hitboxes.is_empty() {
-            for abc in &blocks {
+            for abc in blocks {
                 let hb = crate::abc_parser::extract_attack_stats_for(abc, &a.class_name);
                 if !hb.is_empty() { a.attack_hitboxes = hb; break; }
             }
         }
         if a.own_stats.is_empty() {
-            for abc in &blocks {
+            for abc in blocks {
                 let os = crate::abc_parser::extract_own_stats_for(abc, &a.class_name);
                 if !os.is_empty() { a.own_stats = os; break; }
             }
         }
         if a.anim_labels.is_empty() {
-            for abc in &blocks {
+            for abc in blocks {
                 let al = crate::abc_parser::extract_force_attack_labels(abc, &a.class_name);
                 if !al.is_empty() { a.anim_labels = al; break; }
             }
         }
         if a.faller.is_none() {
-            for abc in &blocks {
+            for abc in blocks {
                 if let Some(fc) = crate::abc_parser::extract_faller_cycle(abc, &a.class_name) {
                     a.faller = Some(fc); break;
                 }
             }
         }
         if a.behavior.shake.is_none() && a.behavior.self_platform.is_none() {
-            for abc in &blocks {
+            for abc in blocks {
                 let b = crate::abc_parser::extract_enemy_behavior(abc, &a.class_name);
                 if b.shake.is_some() || b.self_platform.is_some() || b.rise_yspeed.is_some() { a.behavior = b; break; }
             }
         }
         if a.reconstructed_script.is_none() {
-            for abc in &blocks {
+            for abc in blocks {
                 if let Some(s) = crate::abc_parser::reconstruct_enemy_script(abc, &a.class_name) { a.reconstructed_script = Some(s); break; }
             }
         }
@@ -6090,7 +6085,6 @@ fn stage_abc_model(swf_data: &[u8]) -> Option<crate::stage_abc::StageAbcModel> {
     // it would have from the stage's own file: same declarations, same reconstruction.
     let external: Vec<String> = model.external_classes.clone();
     for name in external {
-        if model.actors.iter().any(|a| a.class_name == name) { continue }
         let mut found = None;
         for (pi, pkg) in crate::shared_packages::packages().iter().enumerate() {
             let Ok(swf) = crate::swf_parser::parse(&pkg.swf) else { continue };
@@ -6108,14 +6102,21 @@ fn stage_abc_model(swf_data: &[u8]) -> Option<crate::stage_abc::StageAbcModel> {
             continue
         };
         log::info!("stage object '{name}' comes from the shared '{pkg_id}' package");
+        // (where the stage's code puts it, when that was read)
+        let (x, y) = model.actors.iter().position(|a| a.class_name == name).map(|i| model.actors.remove(i)).map_or((None, None), |a| (a.x, a.y));
+        // (one it fires is a projectile under its class's name, as one of its own is)
+        let mut projectiles = crate::abc_parser::extract_projectiles_for(&abc, &name);
+        if model.reconstructed_script.as_deref().is_some_and(|s| crate::dyn_re(&format!(r"createProjectile\(\s*{name}\b")).is_match(s)) {
+            if let Some(pd) = crate::stage_abc::fired_by_class(&abc, &name) { projectiles.insert(name.clone(), pd); }
+        }
         model.actors.push(crate::stage_abc::SpawnedActor {
-            class_name: name.clone(), base, x: None, y: None,
+            class_name: name.clone(), base, x, y,
             attack_hitboxes: crate::abc_parser::extract_attack_stats_for(&abc, &name),
             attack_by_anim: crate::abc_parser::extract_attack_stats_by_anim(&abc, &name),
             attack_rates: crate::abc_parser::extract_attack_rates_by_anim(&abc, &name),
             own_stats: crate::abc_parser::extract_own_stats_for(&abc, &name),
             own_flags: crate::abc_parser::extract_own_flags_for(&abc, &name),
-            projectiles: crate::abc_parser::extract_projectiles_for(&abc, &name),
+            projectiles,
             linkage_id: crate::abc_parser::extract_own_linkage_for(&abc, &name),
             anim_labels: crate::abc_parser::extract_force_attack_labels(&abc, &name),
             behavior: crate::abc_parser::extract_enemy_behavior(&abc, &name),
@@ -7632,20 +7633,9 @@ fn placed_picture_shapes(
     }).collect()
 }
 
-/// A morph shape is placed as itself too. It is read at its start state: the tween between its
-/// two states is not carried (a placement's ratio is not read), so the piece draws as it is on
-/// its first frame rather than not at all.
-fn morph_start_shapes(root: &[swf::Tag<'_>]) -> Vec<(u16, &'static swf::Shape)> {
-    root.iter().filter_map(|t| {
-        let swf::Tag::DefineMorphShape(m) = t else { return None };
-        let sh: &'static swf::Shape = Box::leak(Box::new(swf::Shape {
-            version: 3, id: m.id, shape_bounds: m.start.shape_bounds, edge_bounds: m.start.edge_bounds,
-            flags: swf::ShapeFlag::empty(),
-            styles: swf::ShapeStyles { fill_styles: m.start.fill_styles.clone(), line_styles: m.start.line_styles.clone() },
-            shape: m.start.shape.clone(),
-        }));
-        Some((m.id, sh))
-    }).collect()
+/// A morph shape is placed as itself too, each state of it one that stands still (`morph::read`).
+fn morph_shapes(root: &[swf::Tag<'_>]) -> Vec<(u16, &'static swf::Shape)> {
+    root.iter().filter_map(|t| if let swf::Tag::DefineMorphShape(m) = t { Some((m.id, &*Box::leak(Box::new(crate::morph::shape(m, 0))))) } else { None }).collect()
 }
 
 /// Every edge of a solid terrain's outline, typed by which side of it is solid, in FM coords.
@@ -7835,7 +7825,7 @@ mod tests {
                                                default: None, default_str: None, default_lit: None, type_name: None }],
             }],
             scripts: Vec::new(),
-            method_bodies: vec![MethodBody { method_idx: 0, max_stack: 2, local_count: 1, bytecode, activation_traits: Vec::new() }],
+            method_bodies: vec![MethodBody { method_idx: 0, max_stack: 2, local_count: 1, bytecode, activation_traits: Vec::new(), exceptions: Vec::new() }],
         }
     }
 
@@ -8046,5 +8036,82 @@ mod tests {
         let got = extract_labeled_clip_anims(2, &sprites, &classes, &shape_defs, &bitmaps, &planes, &code, 0.0, 0.0, &[]);
         assert_eq!(got[0].frames.iter().map(|f| (f.w, f.h)).collect::<Vec<_>>(), vec![(1, 1); 3]);
         assert_eq!(got[0].body, vec![vec![Rect { x: 20.0, y: 5.0, w: 10.0, h: 10.0 }]; 3]);
+    }
+
+    /// an object a stage's code makes whose class is in a package the game keeps loaded: its hit, its
+    /// code and its pictures come from that package
+    #[test]
+    fn an_object_another_package_holds_is_borrowed_with_its_art() {
+        use test_content::{source, Stage};
+        let object = |name: &str, base: &str, clip: &str, damage: u32| source(name, format!(r#"package {{
+	public class {name} extends {base} {{
+		public function {name}(arg0:*) {{
+			super(arg0);
+		}}
+
+		override public function getOwnStats():Object {{
+			return {{ linkage_id: "{clip}" }};
+		}}
+
+		override public function getAttackStats():Object {{
+			return {{ idle: {{ attackBoxes: {{ attackBox: {{ damage: {damage}, direction: 45, power: 60, kbConstant: 70 }} }} }} }};
+		}}
+
+		override public function update():void {{
+			SSF2API.playSound("splash");
+			setY(getY() + {damage});
+		}}
+	}}
+}}
+"#));
+        let lender = Stage::plain().edit(|s| {
+            s.id = "lender".into();
+            s.clips = vec![("lender_block".into(), [200, 40, 40], [-15.0, -30.0, 15.0, 0.0], String::new()), ("lender_spare".into(), [40, 40, 200], [-9.0, -9.0, 9.0, 9.0], String::new())];
+            s.sources = vec![object("Block", "SSF2Enemy", "lender_block", 7), object("Spare", "SSF2Projectile", "lender_spare", 8)];
+        });
+        let game = crate::ssf2_manifest::tests::Game::new("lender", true, &crate::ssf2_manifest::tests::full());
+        std::fs::rename(game.dir.join("game.swf"), game.dir.join("SSF2.swf")).unwrap();
+        test_content::write(&game.dir.join("data"), "KIT8", &lender.package());
+        // (a bank of sounds the game's list does not name)
+        let bank = test_content::Fighter::rival().edit(|f| f.sounds = ["splash", "other"].map(|n| (n.to_string(), test_content::tone(300.0, 0.02))).into());
+        test_content::write(&game.dir.join("data"), "BANK9", &bank.package());
+        for getlex in [false, true] {
+            let stage = |call: &str| {
+                let bytes = Stage::plain().edit(|s| {
+                    s.getlex = getlex;
+                    s.members = format!("\t\toverride public function initialize():void {{\n\t\t\t{call}\n\t\t}}\n");
+                }).package();
+                parse_stage_opts(&test_content::write(&game.dir, "meadow", &bytes), true).unwrap()
+            };
+            crate::shared_packages::note_game(&game.dir);
+            let m = stage("var p:* = SSF2API.spawnEnemy(Block);\n\t\t\tp.setX(100);\n\t\t\tp.setY(-50);");
+            let (out, _) = crate::stage_emit::emit_stage(&m, &game.dir.join(if getlex { "one" } else { "two" })).unwrap();
+            // one it fires is a projectile, made by its code alone, wherever it puts it
+            for (n, call) in ["SSF2API.spawnProjectile(Spare);", "SSF2API.spawnProjectile(Spare, this);", "var p:* = SSF2API.spawnProjectile(Spare);\n\t\t\tp.setX(100);\n\t\t\tp.setY(-50);"].iter().enumerate() {
+                let (out, _) = crate::stage_emit::emit_stage(&stage(call), &game.dir.join(format!("fired{n}{getlex}"))).unwrap();
+                let read = |f: &str| std::fs::read_to_string(out.join("library").join(f)).unwrap_or_else(|e| panic!("{call}, in one step {getlex}: {f}: {e}"));
+                assert!(read("manifest.json").contains("\"spareProjectile\""), "{call}, in one step {getlex}");
+                let script = read("scripts/stage/meadowScript.hx");
+                assert!(script.contains("getContent(\"spareProjectile\")") && !script.contains("bootObject({ i:"), "{call}, in one step {getlex}:\n{script}");
+                // (its code and its picture are the lender's: 8 of the source's pixels are 10.4)
+                assert!(read("scripts/Projectile/LenderSpareScript.hx").contains("self.setY(self.getY() + 10.4);"));
+                assert!(read("entities/lenderspareProjectile.entity").contains("\"IMAGE\""));
+                let lent: Vec<_> = std::fs::read_dir(out.join("library/sprites")).unwrap().flatten().map(|f| f.path()).filter(|f| f.extension().is_some_and(|x| x == "png")).collect();
+                let [png] = &lent[..] else { panic!("one picture: {lent:?}") };
+                assert_eq!(image::open(png).unwrap().to_rgba8().get_pixel(9, 9).0, [40, 40, 200, 255]);
+            }
+            crate::shared_packages::forget_game();
+            assert!(out.join("library/entities/meadowBlock.entity").is_file(), "it is written with the stage's own");
+            assert!(out.join("library/audio/splash.wav").is_file() && !out.join("library/audio/other.wav").exists(), "the sound it plays comes with it, and no other");
+            let [h] = &m.hazards[..] else { panic!("one object, in one step {getlex}: {:?}", m.hazards.iter().map(|h| &h.label).collect::<Vec<_>>()) };
+            assert_eq!((h.class_name.as_deref(), h.linkage_id.as_deref(), h.damage, h.x.round(), h.parked), (Some("Block"), Some("lender_block"), 7.0, 130.0, false), "in one step {getlex}");
+            assert_eq!([h.w, h.h].map(f64::round), [39.0, 39.0], "the size of the clip it is drawn with");
+            assert!(h.reconstructed_script.as_deref().is_some_and(|c| c.contains("self.setY(self.getY() + 7);")), "{:?}", h.reconstructed_script);
+            let f = &h.anims[0].frames[0];
+            let png = image::load_from_memory(&f.png).unwrap().to_rgba8();
+            assert_eq!((f.w, f.h, png.get_pixel(f.w / 2, f.h / 2).0), (30, 30, [200, 40, 40, 255]));
+            // (with no game at hand there is nothing behind it)
+            assert!(stage("SSF2API.spawnEnemy(Block);").hazards.iter().all(|h| h.anims.is_empty()));
+        }
     }
 }

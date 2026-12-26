@@ -264,7 +264,7 @@ pub fn extract_xframe_transforms(
     ssf2_to_fm: &BTreeMap<String, String>,
 ) -> anyhow::Result<BTreeMap<String, XframeTransform>> {
     let swf_buf = swf::decompress_swf(Cursor::new(swf_data))?;
-    let swf = swf::parse_swf(&swf_buf)?;
+    let swf = crate::morph::read(&swf_buf)?;
     extract_xframe_transforms_from_swf(&swf, char_name, ssf2_to_fm)
 }
 
@@ -477,7 +477,7 @@ pub fn parse_sprite_boxes(
     ssf2_to_fm: &BTreeMap<String, String>,
 ) -> anyhow::Result<BTreeMap<String, AnimationBoxData>> {
     let swf_buf = swf::decompress_swf(Cursor::new(swf_data))?;
-    let swf = swf::parse_swf(&swf_buf)?;
+    let swf = crate::morph::read(&swf_buf)?;
     let xform_map = extract_xframe_transforms_from_swf(&swf, char_name, ssf2_to_fm)
         .unwrap_or_default();
     parse_sprite_boxes_from_swf(&swf, char_name, ssf2_to_fm, &xform_map)
@@ -1616,7 +1616,7 @@ pub fn extract_xframe_scale(
     char_name: &str,
 ) -> anyhow::Result<(f64, f64)> {
     let swf_buf = swf::decompress_swf(Cursor::new(swf_data))?;
-    let swf = swf::parse_swf(&swf_buf)?;
+    let swf = crate::morph::read(&swf_buf)?;
     extract_xframe_scale_from_swf(&swf, char_name)
 }
 

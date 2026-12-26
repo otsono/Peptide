@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use super::manifest::{built_in_dir, find, images_script, sounds_script, too_old_for, valid_id, wrapped};
 use super::native_parts;
 use super::overrides::{translate, Override};
-use super::{injections_dir, read, read_jsonc, AddedCommand, Injection, Panel};
+use super::{injections_dir, settings, read, read_jsonc, AddedCommand, Injection, Panel};
 
 /// every injection there is: the ones that come with Peptide, then the injections folder's, by
 /// id. one that does not read cleanly is said so and left out.
@@ -51,11 +51,7 @@ pub fn choose(ids: &str) {
     }
     let _ = std::fs::write(&file, &line);
     native_parts::set_from(&found(&ids), false);
-    if line.is_empty() {
-        std::env::remove_var("PEPTIDE_INJECTIONS");
-    } else {
-        std::env::set_var("PEPTIDE_INJECTIONS", line);
-    }
+    settings::set("PEPTIDE_INJECTIONS", Some(line.as_str()).filter(|l| !l.is_empty()));
 }
 
 fn found(ids: &[&str]) -> Vec<Injection> {
@@ -64,20 +60,20 @@ fn found(ids: &[&str]) -> Vec<Injection> {
 
 /// Where the Injections menu's choice is kept between runs of the app: the ids that are on, one line.
 fn chosen_file() -> PathBuf {
-    dirs::config_dir().unwrap_or_default().join("peptide").join("injections-on.txt")
+    settings::kept_in().join("injections-on.txt")
 }
 
 /// A session's `--inject a,b`: the list this launch runs.
 pub fn launch_with(ids: &str) {
     let list: Vec<&str> = ids.split(',').map(str::trim).filter(|s| !s.is_empty()).collect();
     native_parts::set_from(&found(&list), true);
-    std::env::set_var("PEPTIDE_INJECTIONS", list.join(","));
+    settings::set("PEPTIDE_INJECTIONS", Some(&list.join(",")));
 }
 
 /// One more injection for this launch, after the ones already named: what a session's own
 /// flag for one of Peptide's injections does (`--rollback` is `--inject better-rollback`).
 pub fn launch_also(id: &str) {
-    let already = std::env::var("PEPTIDE_INJECTIONS").unwrap_or_default();
+    let already = settings::get("PEPTIDE_INJECTIONS").unwrap_or_default();
     let mut list: Vec<&str> = already.split(',').map(str::trim).filter(|s| !s.is_empty()).collect();
     if !list.contains(&id) {
         list.push(id);
@@ -87,7 +83,7 @@ pub fn launch_also(id: &str) {
 
 /// the injections this launch runs on `engine`: the ids of `PEPTIDE_INJECTIONS`, in the order given
 pub fn enabled(engine: &str) -> Vec<Injection> {
-    let want = std::env::var("PEPTIDE_INJECTIONS").unwrap_or_default();
+    let want = settings::get("PEPTIDE_INJECTIONS").unwrap_or_default();
     let mut out = Vec::new();
     for id in want.split(',').map(str::trim).filter(|s| !s.is_empty()) {
         if !valid_id(id) {
@@ -108,7 +104,7 @@ pub fn enabled(engine: &str) -> Vec<Injection> {
 /// The injections this launch names that need a newer Peptide than this one, and why each is
 /// not run.
 pub fn too_new() -> Vec<String> {
-    let ids = std::env::var("PEPTIDE_INJECTIONS").unwrap_or_default();
+    let ids = settings::get("PEPTIDE_INJECTIONS").unwrap_or_default();
     ids.split(',').map(str::trim).filter(|id| valid_id(id))
         .filter_map(|id| find(id).ok())
         .filter_map(|injection| too_old_for(&injection.needs_peptide).map(|why| format!("{} {why}", injection.id)))
@@ -118,7 +114,7 @@ pub fn too_new() -> Vec<String> {
 /// The injections this launch runs, whichever engine they are for: what they add to Peptide
 /// does not depend on the game.
 fn running() -> Vec<Injection> {
-    let ids = std::env::var("PEPTIDE_INJECTIONS").unwrap_or_default();
+    let ids = settings::get("PEPTIDE_INJECTIONS").unwrap_or_default();
     ids.split(',').map(str::trim)
         .filter(|id| valid_id(id))
         .filter_map(|id| find(id).ok())
@@ -130,7 +126,7 @@ fn running() -> Vec<Injection> {
 /// to (`PEPTIDE_HOOKS=1`, a session's `--hooks`). Otherwise the game's own functions are left
 /// exactly as they are, so a launch with nothing switched on plays as an unpatched game does.
 pub fn hooks_on() -> bool {
-    let asked_for = std::env::var("PEPTIDE_HOOKS").is_ok_and(|v| v == "1");
+    let asked_for = settings::get("PEPTIDE_HOOKS").is_some_and(|v| v == "1");
     // an injection that only names native parts listens at no hook
     let runs_a_script = running().iter().any(|injection| !injection.scripts.is_empty() || !injection.hooks.is_null());
     asked_for || runs_a_script

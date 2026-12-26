@@ -1104,6 +1104,8 @@ fn cut_ends(entity: &Path, f: &Fighting, stats: &str) -> anyhow::Result<BTreeMap
         // for an up special: that is for one whose code says so)
         if !again && line.is_some_and(|l| l.contains("nextState")) && !coded.iter().any(|(_, c)| c.contains("nextState: CState.")) { continue }
         if again { out.insert(name.clone(), vec![("endType".to_string(), "AnimationEndType.LOOP".to_string())]); }
+        // (for the timing check: `parse_splits`)
+        if std::env::var("PEPTIDE_DUMP_ANIM_SPLITS").is_ok() { eprintln!("[anim-trim] {name} 1"); }
         let trims: Vec<(String, Vec<(u32, usize)>)> = ls.iter().map(|l| (l.clone(), keyed(l))).collect();
         for (l, ks) in trims {
             let keep: Vec<serde_json::Value> = ks.iter().filter(|(at, _)| *at < cut).map(|(_, k)| json["keyframes"][*k]["$id"].clone()).collect();

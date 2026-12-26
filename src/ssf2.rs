@@ -324,9 +324,15 @@ fn cmd_patchcheck(args: &[String]) -> Result<()> {
     for (what, fastboot) in [("quick boot", Some(("mario", "battlefield"))), ("normal boot", None)] {
         let out = dir.join("SSF2.swf");
         let done = ssf2_converter::abc_inject::patch_file_with(swf, &out, |abc| apply_session_patches(abc, 20000, fastboot))
-            .and_then(|()| ssf2_converter::abc_inject::add_interpreter(&out, include_bytes!("ssf2_interp/peptide_interp.swf")));
+            .and_then(|()| ssf2_converter::abc_inject::add_interpreter(&out, include_bytes!("ssf2_interp/peptide_interp.swf")))
+            // (and the file it makes reads back: the game's own code, and the interpreter's)
+            .and_then(|()| {
+                let (was, now) = (ssf2_converter::abc_inject::read_blocks(swf)?.len(), ssf2_converter::abc_inject::read_blocks(&out)?.len());
+                if now != was + 1 { bail!("{now} blocks of code read back, not the {was} it had and the interpreter's"); }
+                Ok(now)
+            });
         match done {
-            Ok(()) => println!("  {what}: patched ({} bytes, from {})", std::fs::metadata(&out).map(|m| m.len()).unwrap_or(0), bytes.len()),
+            Ok(n) => println!("  {what}: patched ({} bytes, from {}), {n} blocks of code read back", std::fs::metadata(&out).map(|m| m.len()).unwrap_or(0), bytes.len()),
             Err(e) => { failed += 1; println!("  {what}: FAILED: {e:#}"); }
         }
     }

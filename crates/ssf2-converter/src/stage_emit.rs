@@ -23,8 +23,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use crate::stage_parser::{ParallaxMode, Rect, StageArt, StageModel};
-use crate::emit::stage_tables::{BootAt, BootCamBg, BootDraw, BootElement, BootFollow, BootGroup, BootObject,
-                                BootStructure, BootWeather, StageTables};
+use crate::emit::stage_tables::{BootAt, BootCamBg, BootElement, BootFollow, BootGroup, BootObject,
+                                BootStructure, StageTables};
 use crate::uuid_gen::det_uuid;
 
 /// Emit the FM stage package for `model` under `out_root/<id>/`. Returns the
@@ -192,10 +192,6 @@ pub fn emit_stage(model: &StageModel, out_root: &Path) -> Result<(PathBuf, PathB
                         }
                     }
                 }
-            }
-            if !want.is_empty() {
-                log::warn!("sounds the stage's objects ask for that no package carries: {}",
-                    want.iter().cloned().collect::<Vec<_>>().join(", "));
             }
         }
     }
@@ -550,7 +546,9 @@ pub fn emit_stage(model: &StageModel, out_root: &Path) -> Result<(PathBuf, PathB
         // far wider than the view) nor simply the biggest object works -- the biggest is usually a
         // full-screen FADE sheet, which is invisible almost always, and anchoring the picture on
         // it leaves the actual backdrop off in a corner of an empty canvas.
-        let biggest = |it: &mut dyn Iterator<Item = &ArtRef>| it.max_by_key(|f| f.w as u64 * f.h as u64).cloned();
+        // (as big as it is drawn: a picture too big for a texture ships smaller, with the scale that brings it back)
+        let drawn = |f: &ArtRef| ((f.w as f64 * f.scale_x.abs()).round() as u32, (f.h as f64 * f.scale_y.abs()).round() as u32);
+        let biggest = |it: &mut dyn Iterator<Item = &ArtRef>| it.max_by_key(|f| { let (w, h) = drawn(f); w as u64 * h as u64 }).cloned();
         let cam_all = || cam_bg_elems.iter().chain(cam_objs.iter().map(|&i| &promoted_bg[i]));
         let plate = biggest(&mut cam_all().filter(|l| !l.fades).flat_map(|l| l.frames.iter()))
             .or_else(|| biggest(&mut cam_all().flat_map(|l| l.frames.iter())));
@@ -563,7 +561,7 @@ pub fn emit_stage(model: &StageModel, out_root: &Path) -> Result<(PathBuf, PathB
             }
             eprintln!("[cambg] plate = {:?}", plate.map(|f| (f.w, f.h, f.x, f.y)));
         }
-        let (w, h) = plate.map(|f| (f.w, f.h)).unwrap_or((1, 1));
+        let (w, h) = plate.map(drawn).unwrap_or((1, 1));
         let (l, t) = plate.map(|f| (f.x, f.y)).unwrap_or((0.0, 0.0));
         // THE CLIP'S OWN ORIGIN IS WHAT THE SOURCE CENTRES: it puts a camera background with its
         // origin in the middle of the view as the camera looks at the stage's origin (read live off
@@ -763,7 +761,7 @@ pub fn emit_stage(model: &StageModel, out_root: &Path) -> Result<(PathBuf, PathB
                 .trim_end_matches(']').trim().to_string() }
         })
         .collect();
-    boot.weather = emit_weather(model, &lib)?;
+    emit_weather(model, &lib)?;
     for (i, w) in model.weathers.iter().enumerate() {
         plan.push(json!({ "kind": "weather", "id": format!("{}_weather{i}", model.id),
                           "var": format!("m_weather{i}"), "count": w.count.min(WEATHER_MAX_PARTICLES) }));
@@ -902,6 +900,20 @@ pub fn emit_stage(model: &StageModel, out_root: &Path) -> Result<(PathBuf, PathB
 
     // (each script keeps only the runtime it reaches, read once everything it reaches is written)
     crate::compile::prune::prune_unreached(&lib, &crate::compile::Runtime::locate().map(|d| crate::compile::Runtime::load(&d)).unwrap_or_default());
+    // (a sound any of them plays that is not here yet, from wherever the game has it: a shared bank
+    // need not be one the manifest names)
+    let re = crate::re!(r#"AudioClip\.play\([^()]*(?:\(\))?\.getContent\("([^"]+)"\)"#);
+    let mut dirs = vec![scripts.parent().unwrap_or(&scripts).to_path_buf()];
+    let mut asked: std::collections::BTreeSet<String> = Default::default();
+    while let Some(d) = dirs.pop() {
+        for p in std::fs::read_dir(&d).into_iter().flatten().flatten().map(|e| e.path()) {
+            if p.is_dir() { dirs.push(p) } else if p.extension().is_some_and(|x| x == "hx") {
+                asked.extend(re.captures_iter(&std::fs::read_to_string(&p).unwrap_or_default()).map(|c| c[1].to_string()));
+            }
+        }
+    }
+    let gone = crate::sound_extractor::ensure_project_sounds(lib.parent().unwrap_or(&lib), &asked.into_iter().collect::<Vec<_>>(), id);
+    if !gone.is_empty() { log::warn!("sounds the stage's objects ask for that no package carries: {}", gone.join(", ")) }
     crate::content_audit::audit_and_log(&lib, id);
 
     // WHICH SSF2 OBJECT EACH EMITTED ELEMENT CAME FROM. Written beside the project rather than
@@ -945,6 +957,7 @@ pub fn emit_stage(model: &StageModel, out_root: &Path) -> Result<(PathBuf, PathB
                    &json!({ "elements": sources, "objects": objects }))?;
     }
 
+    crate::emit::flat::shrink(&lib)?;
     let fraytools = dir.join(format!("{id}.fraytools"));
     write_json(&fraytools, &build_fraytools())?;
     write_json(&dir.join("verify.json"), &verify_plan(id, &lib, &plan, model))?;
@@ -1012,7 +1025,7 @@ fn verify_plan(id: &str, lib: &Path, made: &[Value], model: &StageModel) -> Valu
 /// element, each segment), so the compaction hangs off the write rather than off any one
 /// builder -- see [`crate::entity_compact`]. It only removes redundancy, so what the stage
 /// draws is unchanged.
-fn write_json(path: &Path, v: &Value) -> Result<()> {
+pub(crate) fn write_json(path: &Path, v: &Value) -> Result<()> {
     let text = if path.extension().and_then(|e| e.to_str()) == Some("entity") {
         let mut entity = v.clone();
         let st = crate::entity_compact::compact(&mut entity);
@@ -2720,16 +2733,30 @@ fn emit_hazard_projectiles(model: &StageModel, lib: &Path) -> Result<Vec<Value>>
     let raw = std::fs::read(&model.source).context("read the stage package")?;
     let bytes = crate::ssf::decompress(&raw).context("unwrap the stage package")?;
     let buf = swf::decompress_swf(&bytes[..]).context("decompress the stage swf")?;
-    let parsed = swf::parse_swf(&buf).context("parse the stage swf")?;
-    let found = crate::image_extractor::discover_projectiles_by_linkage(&parsed, &linkages);
+    let parsed = crate::morph::read(&buf).context("parse the stage swf")?;
+    let mut found = crate::image_extractor::discover_projectiles_by_linkage(&parsed, &linkages);
+    // the projectile's own pictures, and nothing else in the package
+    let only = crate::image_extractor::ids_under_sprites(&parsed, &found.iter().map(|p| p.sprite_id).collect::<Vec<_>>());
+    // one an object from another package fires is drawn with that package's clip
+    crate::image_extractor::forget_borrowed();
+    for hz in &model.hazards {
+        let Some(pkg) = hz.external_pkg.and_then(|i| crate::shared_packages::packages().get(i)) else { continue };
+        let left: Vec<String> = hz.projectiles.values().filter_map(|pd| pd.names.get("linkage_id").cloned())
+            .filter(|l| !found.iter().any(|p| p.name.eq_ignore_ascii_case(l))).collect();
+        if left.is_empty() { continue }
+        let buf = swf::decompress_swf(&pkg.swf[..]).context("decompress a lending package")?;
+        let lender = crate::morph::read(&buf).context("parse a lending package")?;
+        for p in crate::image_extractor::discover_projectiles_by_linkage(&lender, &left) {
+            crate::image_extractor::note_borrowed(&p.name, &pkg.swf);
+            found.push(p);
+        }
+    }
     for l in &linkages {
         if !found.iter().any(|p| p.name.eq_ignore_ascii_case(l)) {
             log::warn!("{}: a class declares a projectile by linkage '{l}' and the package carries no clip of that name; it fires nothing", model.id);
         }
     }
     if found.is_empty() { return Ok(Vec::new()); }
-    // the projectile's own pictures, and nothing else in the package
-    let only = crate::image_extractor::ids_under_sprites(&parsed, &found.iter().map(|p| p.sprite_id).collect::<Vec<_>>());
     let stage_dir = lib.parent().unwrap_or(lib);
     let img_result = crate::image_extractor::extract_images_from_swf_only(
         &parsed, stage_dir, &model.id, &std::collections::BTreeMap::new(), &std::collections::BTreeMap::new(), Some(&only), &[])?;
@@ -3887,15 +3914,14 @@ fn hazard_animation_stats_hx() -> String {
     "// AnimationStats for the stage hazard.\n{\n\tgameObjectIdle: { endType: AnimationEndType.NONE },\n\tgameObjectInactive: { endType: AnimationEndType.NONE }\n}\n".to_string()
 }
 
-// ── particle weather -> N looping VFX the stage drifts every frame ───────────
+// ── particle weather -> a looping VFX the stage's own code moves ───────────
 //
 // Weather is neither backdrop art nor a hazard: SSF2 builds it in CODE, so it is never placed on a
 // timeline for the art walk to find, and it damages nobody so the hazard path ignores it. A stage
 // converts with every layer correct and the air empty.
 //
-// One VFX ENTITY holds the particle; the stage spawns `count` copies and moves each itself.
-// Rise, drift and alpha are rolled PER PARTICLE from the ranges the source rolls them from, so the
-// field looks scattered rather than like one animation played N times.
+// One VFX ENTITY holds the particle; how many there are and where each goes is the weather class's
+// own code, which the stage's script runs.
 
 /// The particle entity: one still frame, looping forever, reparented like any backdrop VFX.
 fn weather_entity(eid: &str, guid: &str, w: u32, h: u32, scale: f64) -> Value {
@@ -3921,29 +3947,27 @@ fn weather_entity(eid: &str, guid: &str, w: u32, h: u32, scale: f64) -> Value {
     })
 }
 
-/// Write the particle art + entity. Returns the field's boot table row and its per-frame code.
 /// Ceiling on live weather particles. The source count is scaled up to keep the authored DENSITY
 /// over Fraymakers' larger view, and this stops a wide pull-out (or a misread source) turning that
 /// into a swarm.
 const WEATHER_MAX_PARTICLES: u32 = 200;
 
-/// Every field the stage runs, each with its own particles and its own strength.
-fn emit_weather(model: &StageModel, lib: &Path) -> Result<Vec<BootWeather>> {
-    let mut boot = Vec::new();
+/// Write each field's particle: its art and its entity.
+fn emit_weather(model: &StageModel, lib: &Path) -> Result<()> {
     for (i, w) in model.weathers.iter().enumerate() {
-        boot.extend(emit_one_weather(model, lib, w, i)?);
+        emit_one_weather(model, lib, w, i)?;
     }
-    Ok(boot)
+    Ok(())
 }
 
-fn emit_one_weather(model: &StageModel, lib: &Path, w: &crate::stage_parser::Weather, idx: usize) -> Result<Option<BootWeather>> {
+fn emit_one_weather(model: &StageModel, lib: &Path, w: &crate::stage_parser::Weather, idx: usize) -> Result<()> {
     // A count of zero means the class's own code did not yield one (the value is neither passed at
     // the construction nor declared as a default). Emitting anyway gives a loop over nothing: the
     // stage carries a weather entity and renders no weather, which looks like it works. Say so
     // instead, so it reads as a known gap rather than a silent one.
     if w.count == 0 {
         log::warn!("stage weather: found the particle ({}x{}) but not how many, so no weather is emitted", w.art.w, w.art.h);
-        return Ok(None);
+        return Ok(());
     }
     let eid = format!("{}_weather{}", model.id, idx);
     let sprites = lib.join("sprites").join("Stage");
@@ -3974,50 +3998,7 @@ fn emit_one_weather(model: &StageModel, lib: &Path, w: &crate::stage_parser::Wea
                    &weather_entity(&eid, &guid, w.art.w, w.art.h, model.scale))?;
     }
 
-    // SSF2 scatters over about 1.5x the camera area and wraps at those edges, which keeps
-    // particles arriving from off-screen instead of appearing at the frame edge.
-    let hw = (w.width * 0.75).round() as i64;
-    let hh = (w.height * 0.75).round() as i64;
-    let count = w.count.min(WEATHER_MAX_PARTICLES);   // a stage asking for thousands is a stage we misread
-    let vs = velocity_scale();
-    // The drifts are the SOURCE's, read off the weather class (`abc_parser::weather_motion`):
-    // rain falls fast and straight, embers rise and wander, and which one this stage authored is
-    // not something to pick. Per-frame speeds, so they convert like every other one. A class this
-    // pass could not read falls back to the drift bowserscastle's embers use, and says so.
-    let motion = w.motion.unwrap_or_else(|| {
-        log::warn!("stage weather: could not read the particle motion out of the weather class,                     so the particles drift instead of doing what the source does");
-        crate::abc_parser::WeatherMotion {
-            dy: crate::abc_parser::Drift { base: -1.0, rand: -2.0 },
-            dx: crate::abc_parser::Drift { base: -1.5, rand: 4.2 },
-            scale: None,
-        }
-    });
-    // `base + rand * U(0,1)` per axis, in FM units per frame. Drawn as integer hundredths
-    // because that is the randomness hscript offers.
-    let draw = |d: crate::abc_parser::Drift| BootDraw { lo: d.base * vs, span: (d.rand * vs * 100.0).round() as i64 };
-    // The SIZE the source gives each particle, read off the weather class the same way its drift
-    // is. SSF2 draws every raindrop from one clip and then scales it per drop, so a field of them
-    // has depth in it; emitted all at one size they are a hundred copies of one drop, and the
-    // whole field reads as moving together.
-    let scale = motion.scale.map(|d| BootDraw { lo: d.base, span: (d.rand * 100.0).round() as i64 });
-    // Both the scatter and the COUNT come off the live camera, not off the source numbers.
-    // SSF2's field is one SSF2 screenful; Fraymakers shows a good deal more world than that, so
-    // reusing the source's area scatters the particles into a band in the middle, and reusing the
-    // source's count spreads that many across a bigger screen and reads as thinner weather than
-    // the original. Scaling the count by the area ratio keeps the DENSITY the source authored,
-    // which is what actually looks the same. Capped so a big pull-out cannot spawn a swarm.
-    // The source area is what the count's DENSITY is relative to. A stage whose class names its
-    // area fields something this pass does not recognise reports none, and scaling would then be
-    // dividing by a number we do not have -- so the source count is used as-is instead.
-    // Every drop is drawn solid: the source fades the whole FIELD from the stage class
-    // (`m_rain.setAlpha` on its own timer), never one drop.
-    let src_area = (hw.max(0) * hh.max(0)) as f64;
-    let boot = BootWeather {
-        field: idx, id: eid.clone(), hw, hh, count, cap: WEATHER_MAX_PARTICLES,
-        area: (src_area > 0.0).then_some(src_area),
-        dy: draw(motion.dy), dx: draw(motion.dx), scale,
-    };
-    Ok(Some(boot))
+    Ok(())
 }
 
 // ── animated backdrop element -> independent-loop VFX, reparented into a background container ──

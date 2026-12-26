@@ -656,7 +656,9 @@ impl Sim<'_, '_, '_> {
             // ---- making things
             Op::NewObject { num_args } => {
                 let flat = self.pop_n(num_args * 2);
-                let kv = flat.chunks(2).map(|p| (p[0].clone(), p[1].clone())).collect();
+                let mut kv: Vec<(Expr, Expr)> = Vec::with_capacity(flat.len() / 2);
+                // (a name written twice is the first's value: the last pair is put in first)
+                for p in flat.chunks(2) { if p[1].has_effect() || !matches!(p[0], Expr::Str(_)) || !kv.iter().any(|(k, _)| *k == p[0]) { kv.push((p[0].clone(), p[1].clone())) } }
                 self.stack.push(Expr::Object(kv));
             }
             Op::NewArray { num_args } => { let a = self.pop_n(*num_args); self.stack.push(Expr::Array(a)) }

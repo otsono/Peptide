@@ -18,7 +18,7 @@ the per-change build/iterate mechanics live in [`TESTING.md`](../TESTING.md) and
    a table you would have to add a row to before a NEW character converts is a bug, however
    honestly its current rows were measured.
 4. per-character tuning goes in the JSONC mappings; code changes must be universal and proven on
-   a small sample (`cargo test` goldens + a few conversions). never convert the whole corpus.
+   a small sample (`cargo test` + a few conversions). never convert the whole corpus.
 5. convert-time success is not success: only live-engine behavior counts.
 6. never hand-edit converter OUTPUT; fix the converter and regenerate.
 

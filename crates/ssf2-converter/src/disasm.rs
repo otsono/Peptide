@@ -61,6 +61,7 @@ pub(crate) fn op(code: u8) -> Option<(&'static str, Ops)> {
         0x5F => ("finddef", Name), 0x60 => ("getlex", Name), 0x61 => ("setproperty", Name),
         0x62 => ("getlocal", U30), 0x63 => ("setlocal", U30), 0x64 => ("getglobalscope", None),
         0x65 => ("getscopeobject", U8), 0x66 => ("getproperty", Name),
+        0x67 => ("getouterscope", U30),
         0x68 => ("initproperty", Name), 0x6A => ("deleteproperty", Name),
         0x6C => ("getslot", U30), 0x6D => ("setslot", U30), 0x6E => ("getglobalslot", U30),
         0x6F => ("setglobalslot", U30),
@@ -89,7 +90,7 @@ pub(crate) fn op(code: u8) -> Option<(&'static str, Ops)> {
         0xD3 => ("getlocal3", None), 0xD4 => ("setlocal0", None), 0xD5 => ("setlocal1", None),
         0xD6 => ("setlocal2", None), 0xD7 => ("setlocal3", None),
         0xEF => ("debug", Debug), 0xF0 => ("debugline", U30), 0xF1 => ("debugfile", Str),
-        0xF2 => ("bkptline", U30),
+        0xF2 => ("bkptline", U30), 0xF3 => ("timestamp", None),
         _ => return Option::None,
     })
 }

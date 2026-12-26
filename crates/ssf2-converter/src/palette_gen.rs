@@ -782,6 +782,24 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    /// a costume list read back says of each costume what it was written with
+    #[test]
+    fn costumes_are_read_as_their_file_has_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("costumes.json");
+        fs::write(&file, json!({ "Night Owl": [
+            { "name": "Default", "colors": [1, 2], "replacements": [3, 4], "team": false, "pa_colors": [5], "pa_replacements": [6], "adjust": {} },
+            { "name": "Red", "colors": [1, 2], "replacements": [7, 8], "team": true, "pa_colors": [5, 9], "pa_replacements": [6], "adjust": {} },
+            { "name": "Grey", "colors": [], "replacements": [], "adjust": { "hue": 4.5 } },
+            { "name": "nothing", "colors": [], "replacements": [] }, { "name": "uneven", "colors": [1], "replacements": [] }] }).to_string()).unwrap();
+        let costume = |name: &str, replacements: &[u32], team: bool, portrait: bool, hue: Option<f64>| Ssf2Costume { name: name.into(), colors: if replacements.is_empty() { vec![] } else { vec![1, 2] }, replacements: replacements.to_vec(), team,
+            pa_colors: if portrait { vec![5] } else { vec![] }, pa_replacements: if portrait { vec![6] } else { vec![] }, adjust: hue.map(|h| ("hue".to_string(), h)).into_iter().collect() };
+        // (portrait lists that do not pair up are left out)
+        let want = vec![costume("Default", &[3, 4], false, true, None), costume("Red", &[7, 8], true, false, None), costume("Grey", &[], false, false, Some(4.5))];
+        assert_eq!(load_ssf2_costumes(&file, "nightowl"), Some(want));
+        assert_eq!(load_ssf2_costumes(&file, "owl"), None);
+    }
+
     #[test]
     fn colours_the_game_would_take_for_one_another_get_keys_of_their_own() {
         let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());

@@ -821,7 +821,10 @@ fn generate_character_stats(data: &CharacterData, char_id: &str) -> String {
     // 158 px against the source's 140, his short hop 48 against 39.
     let launch = |v: f64| if s.gravity > 0.0 { (v - 1.5 * gravity).max(0.0) } else { v };
     let (jump_speed, jump_speed_todo)      = if s.jump_height > 0.0      { (launch(ssf2_jump_to_fm(s.jump_height)), "") }      else { (c_num("jumpSpeed"), dflt) };
-    let dj_speed      = if s.double_jump_height > 0.0 { launch(ssf2_jump_to_fm(s.double_jump_height)) } else { 0.0 };
+    // one for each jump in the air (`max_jumps` counts the one off the ground too): the list's
+    // speed for it where the source keeps a list (its last, past the end of it), else the one speed it states
+    let dj_speeds: Vec<f64> = (0..(s.max_jumps - 1).max(1) as usize).map(|i| s.jump_speeds.get(i).or(s.jump_speeds.last()).copied().unwrap_or(s.double_jump_height))
+        .map(|v| if v > 0.0 { launch(ssf2_jump_to_fm(v)) } else { 0.0 }).collect();
     let (walk_cap, walk_cap_todo)          = if s.walk_speed > 0.0       { (ssf2_walk_to_fm(s.walk_speed), "") }       else { (c_num("walkSpeedCap"), dflt) };
     let (dash_speed, dash_speed_todo)      = if s.dash_speed > 0.0       { (ssf2_dash_to_fm(s.dash_speed), "") }       else { (c_num("dashSpeed"), dflt) };
     let (aerial_fric, aerial_fric_todo)    = if s.air_friction != 0.0    { (ssf2_air_to_fm(s.air_friction), "") }      else { (c_num("aerialFriction"), dflt) };
@@ -913,8 +916,8 @@ fn generate_character_stats(data: &CharacterData, char_id: &str) -> String {
     let ground_cap = if s.dash_speed > 0.0 { dash_speed } else { c_num("groundSpeedCap") };
 
     // doubleJumpSpeeds: the real converted value, or the character-template default.
-    let dj_array = if dj_speed > 0.0 {
-        format!("[{}]", fmt(dj_speed))
+    let dj_array = if dj_speeds.iter().any(|v| *v > 0.0) {
+        format!("[{}]", dj_speeds.iter().map(|v| fmt(*v)).collect::<Vec<_>>().join(", "))
     } else {
         format!("[{}]{}", c("doubleJumpSpeedFallback"), dflt)
     };
@@ -2596,7 +2599,7 @@ pub(crate) fn generate_projectile_script(
         // its own declared boxes, under the animation it flies with
         let (mut an, mut ix, mut ky, mut vl) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         if let Some(d) = ssf2_match {
-            for (i, hb) in d.hitboxes.iter().enumerate() {
+            for (i, hb) in d.boxes_in("attack_idle").into_iter().enumerate() {
                 for (k, v) in hb {
                     an.push(format!("\"{idle_anim}\"")); ix.push(i.to_string()); ky.push(format!("\"{k}\"")); vl.push(fmt_num(*v));
                 }
@@ -3260,7 +3263,11 @@ pub(crate) fn generate_projectile_hitbox_stats(
     proj: &entity_gen::ProjectileInfo,
     ssf2_match: Option<&crate::abc_parser::ProjectileData>,
 ) -> String {
-    projectile_hitbox_text(entity_id, &projectile_anim_names(proj).all, ssf2_match)
+    // (the state each animation of its other states is of; the rest it flies in)
+    let states: std::collections::BTreeMap<String, String> = proj.extra_states.iter().flat_map(|s| {
+        std::iter::once(entity_gen::ssf2_proj_label_to_fm_anim(&s.label)).chain(entity_gen::state_label_windows(s).into_iter().map(|w| w.0)).map(|a| (a, s.label.clone()))
+    }).collect();
+    projectile_hitbox_text(entity_id, &projectile_anim_names(proj).all, &states, ssf2_match)
 }
 
 /// a projectile's stats written again from the declaration another package states for it, where the
@@ -3304,11 +3311,17 @@ fn declared_projectile(decl: &crate::model::declare::Value) -> crate::abc_parser
         if out.is_empty() { for (_, v) in o { out.extend(boxes(v)); } }
         out
     }
+    let hitboxes = boxes(decl);
+    let mut box_states: Vec<String> = match decl.get("attackBoxes") {
+        None => decl.entries().iter().flat_map(|(k, v)| std::iter::repeat_n(k.clone(), boxes(v).len())).collect(),
+        Some(_) => vec![],
+    };
+    if box_states.len() != hitboxes.len() { box_states.clear(); }
     crate::abc_parser::ProjectileData {
         stats: decl.entries().iter().filter_map(|(k, v)| match v { Value::Num(n) => Some((k.clone(), *n)), _ => None }).collect(),
         flags: decl.entries().iter().filter_map(|(k, v)| match v { Value::Bool(b) => Some((k.clone(), *b)), _ => None }).collect(),
         names: decl.entries().iter().filter_map(|(k, v)| match v { Value::Str(x) => Some((k.clone(), x.clone())), _ => None }).collect(),
-        hitboxes: boxes(decl),
+        hitboxes, box_states,
     }
 }
 
@@ -3318,7 +3331,7 @@ pub(crate) fn add_declared(data: &mut crate::abc_parser::ProjectileData, decl: &
     for (k, v) in all.stats { data.stats.entry(k).or_insert(v); }
     for (k, v) in all.flags { data.flags.entry(k).or_insert(v); }
     for (k, v) in all.names { data.names.entry(k).or_insert(v); }
-    if data.hitboxes.is_empty() { data.hitboxes = all.hitboxes; }
+    if data.hitboxes.is_empty() { (data.hitboxes, data.box_states) = (all.hitboxes, all.box_states); }
 }
 
 /// a projectile's hitbox stats written again from the declaration another package states for it
@@ -3333,15 +3346,16 @@ pub(crate) fn restate_projectile_hitboxes(path: &Path, entity_id: &str, decl: &c
     let mut data = declared_projectile(decl);
     let mut seen = std::collections::BTreeSet::new();
     data.hitboxes.retain(|hb| seen.insert(hb.get(crate::abc_parser::BOX_INDEX_KEY).map(|v| *v as i64).unwrap_or(0)));
+    data.box_states.clear();
     if data.hitboxes.is_empty() { return Ok(false) }
     // (the animations it draws, as the file it replaces names them)
     let anims: Vec<String> = text.lines().filter_map(|l| l.strip_prefix("    ").and_then(|l| l.strip_suffix(": {")))
         .filter(|n| n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')).map(String::from).collect();
-    fs::write(path, projectile_hitbox_text(entity_id, &anims, Some(&data)))?;
+    fs::write(path, projectile_hitbox_text(entity_id, &anims, &Default::default(), Some(&data)))?;
     Ok(true)
 }
 
-fn projectile_hitbox_text(entity_id: &str, all_anims: &[String], ssf2_match: Option<&crate::abc_parser::ProjectileData>) -> String {
+fn projectile_hitbox_text(entity_id: &str, all_anims: &[String], states: &std::collections::BTreeMap<String, String>, ssf2_match: Option<&crate::abc_parser::ProjectileData>) -> String {
     let t = &crate::mappings::script_templates().projectile.stats;
     let req = crate::mappings::require_template;
     let mapping = crate::mappings::character_hitbox_stats();
@@ -3413,9 +3427,9 @@ fn projectile_hitbox_text(entity_id: &str, all_anims: &[String], ssf2_match: Opt
             parts.push(format!("absorbable: {}", projectile_flag(ssf2_match, "canBeAbsorbed")));
             parts.join(", ")
     };
-    let (idle_body, source_note) = match ssf2_match.filter(|d| !d.hitboxes.is_empty()) {
+    let body_in = |state: &str| match ssf2_match.filter(|d| !d.hitboxes.is_empty()) {
         Some(d) => {
-            let boxes: Vec<String> = d.hitboxes.iter().enumerate().map(|(i, hb)| {
+            let boxes: Vec<String> = d.boxes_in(state).into_iter().enumerate().map(|(i, hb)| {
                 let idx = hb.get(crate::abc_parser::BOX_INDEX_KEY).map(|v| *v as usize).unwrap_or(i);
                 req("projectile.stats.proj_hitbox_idle_matched", &t.proj_hitbox_idle_matched)
                     .replace("hitbox0", &format!("hitbox{idx}"))
@@ -3429,7 +3443,9 @@ fn projectile_hitbox_text(entity_id: &str, all_anims: &[String], ssf2_match: Opt
         ),
     };
 
-    // the hitbox payload goes on EVERY animation: the source's attack belongs to the projectile,
+    let (_, source_note) = body_in("attack_idle");
+    // the hitbox payload goes on EVERY animation (as the state it shows states it): the source's
+    // attack belongs to the projectile,
     // and its timeline decides where the boxes are placed (megaman's buster carries its box in
     // its `loop`, which had an empty entry, and flew through a fighter dealing nothing). an
     // animation with no boxes never reads its entry
@@ -3437,7 +3453,7 @@ fn projectile_hitbox_text(entity_id: &str, all_anims: &[String], ssf2_match: Opt
     for name in all_anims {
         {
             anim_blocks.push(req("projectile.stats.proj_hitbox_active_block", &t.proj_hitbox_active_block)
-                .replace("{{name}}", name).replace("{{idle_body}}", &idle_body));
+                .replace("{{name}}", name).replace("{{idle_body}}", &body_in(states.get(name).map_or("attack_idle", |s| s)).0));
         }
     }
     let body = req("projectile.stats.proj_hitbox_body", &t.proj_hitbox_body)
@@ -3481,7 +3497,7 @@ mod projectile_behaviour_tests {
             stats: stats.iter().map(|(k, v)| (k.to_string(), *v)).collect(),
             flags: flags.iter().map(|(k, v)| (k.to_string(), *v)).collect(),
             names: names.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
-            hitboxes: Vec::new(),
+            hitboxes: Vec::new(), box_states: Vec::new(),
         }
     }
 
@@ -3617,7 +3633,7 @@ impl BorrowedFrom {
     /// Build one borrowed effect's entity against the package it came from.
     pub fn build_entity(&self, char_id: &str, effect: &crate::image_extractor::DiscoveredEffect) -> String {
         let Ok(buf) = swf::decompress_swf(&self.swf[..]) else { return String::new() };
-        let Ok(parsed) = swf::parse_swf(&buf) else { return String::new() };
+        let Ok(parsed) = crate::morph::read(&buf) else { return String::new() };
         entity_gen::generate_effect_entity(char_id, effect, &self.images, &parsed)
     }
 }
@@ -3667,10 +3683,10 @@ fn import_shared_effects(
     let asked = want.len();
     let sprites = char_dir.join("library/sprites");
     let mut out = Vec::new();
-    for (pkg_id, swf_bytes) in crate::shared_packages::all_data_packages().into_iter().chain(std::iter::once_with(crate::shared_packages::beside_packages).flatten()) {
+    for (pkg_id, swf_bytes) in crate::shared_packages::all_data_packages().chain(std::iter::once_with(crate::shared_packages::beside_packages).flatten()) {
         if want.is_empty() { break }
         let Ok(buf) = swf::decompress_swf(&swf_bytes[..]) else { continue };
-        let Ok(parsed) = swf::parse_swf(&buf) else { continue };
+        let Ok(parsed) = crate::morph::read(&buf) else { continue };
         // (asked for by the names this character's code writes: those are the effects wanted here)
         let Ok((_, mine, _)) = crate::image_extractor::discover_projectiles_and_head_from_swf(
             &parsed, char_name, None, &|n| want.contains(n)) else { continue };

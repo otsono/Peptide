@@ -1,36 +1,15 @@
-//! Reading ABC with Ruffle's parser, into the shape this crate already speaks.
+//! Reading ABC with Ruffle's parser (`swf::avm2::read`), into the shape this crate speaks.
 //!
-//! `abc_parser` hand-rolls the byte-level walk of an ABC file: pools, namespaces, multinames,
-//! classes, traits, method bodies. The `swf` crate we already depend on ships that walk
-//! (`swf::avm2::read`), written and exercised by a Flash emulator.
-//!
-//! What this is NOT is a bug fix. Both readers were compared across every stage in the sweep and
-//! six characters -- sixteen files, sixteen ABC blocks -- and they agree exactly, so the hand
-//! walk was reading this content correctly. (An earlier version of this note blamed it for the
-//! slots-among-methods bug. That was wrong: the trait kind was recorded correctly and a caller
-//! ignored it, and Ruffle mixes slots into the same trait list too, so nothing about that reader
-//! would have prevented it.)
-//!
-//! The reason to prefer it is smaller surface, not present-day correctness: one implementation of
-//! a format instead of two, plus typed traits, real namespaces, method signatures and exception
-//! tables that the hand walk skipped and future work would otherwise have to add.
-//!
-//! This module does the mapping and nothing else. Everything downstream -- every extractor, the
-//! decompiler -- keeps its existing types, so the swap is a change of who does the reading rather
-//! than a change of what is read.
+//! This module does the mapping and nothing else: every extractor and the decompiler use
+//! `abc_parser`'s types.
 //!
 //! ## The indexing, which is the whole risk
 //!
-//! ABC pools are 1-based: index 0 is a reserved "none" that the file does not store. The two
-//! readers deal with that differently. `abc_parser` puts a dummy back at index 0 of EVERY pool, so
-//! `pool[i]` is ABC index `i` and the callers index directly. Ruffle stores only what the file
-//! contains, so ABC index `i` is `pool[i - 1]`.
-//!
-//! This module reproduces `abc_parser`'s convention, dummy for dummy -- including the dummies that
-//! look pointless, since being "more correct" here would shift every lookup in the crate by one
-//! and rename every symbol in the file without failing anything. The parity test is what
-//! established which pools were padded; the first attempt at this file guessed, guessed wrong
-//! about the numeric pools, and the test said so immediately.
+//! ABC pools are 1-based: index 0 is a reserved "none" that the file does not store. Ruffle keeps
+//! only what the file has, so ABC index `i` is `pool[i - 1]`. The rest of the crate indexes with
+//! the file's own numbers, so EVERY pool here gets a filler at 0: `pool[i]` is ABC index `i`. A
+//! pool without its filler shifts every lookup by one and renames every symbol in the file
+//! without failing anything; `tests/suite/abc_reader.rs` pins each of them.
 
 use crate::abc_parser::{AbcFile, Class, Method, MethodBody, Multiname, Script, Trait};
 use anyhow::{anyhow, Result};
@@ -49,10 +28,12 @@ mod trait_kind {
     pub const CONST: u8 = 6;
 }
 
-/// The string a pool index names, in `abc_parser`'s 1-based numbering.
+/// What a pool holds at the file's own 1-based index: nothing at 0, nor past its end.
+fn at<T>(pool: &[T], idx: u32) -> Option<&T> { pool.get((idx as usize).checked_sub(1)?) }
+
+/// The string a pool index names.
 fn string_at(pool: &[Vec<u8>], idx: u32) -> Arc<str> {
-    if idx == 0 { return Arc::from(""); }
-    pool.get(idx as usize - 1)
+    at(pool, idx)
         .map(|b| Arc::from(String::from_utf8_lossy(b).into_owned().as_str()))
         .unwrap_or_else(|| Arc::from(""))
 }
@@ -70,8 +51,9 @@ fn namespace_name(pool: &rt::ConstantPool, ns: &rt::Namespace) -> Arc<str> {
 /// The `(kind, name_idx, ns_idx)` triple `abc_parser` records for a multiname.
 ///
 /// The kind numbers are the format's own. Only the name and namespace are carried: that is what
-/// the crate resolves against, and a runtime-qualified name has neither until it runs.
-fn multiname_parts(mn: &rt::Multiname) -> (u8, u32, u32) {
+/// the crate resolves against, and a runtime-qualified name has neither until it runs. A type with
+/// parameters goes by its base's name (`Vector.<int>` is `Vector`).
+fn multiname_parts(pool: &rt::ConstantPool, mn: &rt::Multiname) -> (u8, u32, u32) {
     match mn {
         rt::Multiname::QName { namespace, name } => (0x07, name.0, namespace.0),
         rt::Multiname::QNameA { namespace, name } => (0x0D, name.0, namespace.0),
@@ -83,16 +65,22 @@ fn multiname_parts(mn: &rt::Multiname) -> (u8, u32, u32) {
         rt::Multiname::MultinameA { namespace_set: _, name } => (0x0E, name.0, 0),
         rt::Multiname::MultinameL { namespace_set: _ } => (0x1B, 0, 0),
         rt::Multiname::MultinameLA { namespace_set: _ } => (0x1C, 0, 0),
-        rt::Multiname::TypeName { base_type, .. } => (0x1D, base_type.0, 0),
+        rt::Multiname::TypeName { base_type, .. } => {
+            let base = at(&pool.multinames, base_type.0).filter(|b| !matches!(b, rt::Multiname::TypeName { .. }));
+            (0x1D, base.map_or(0, |b| multiname_parts(pool, b).1), 0)
+        }
     }
 }
 
-/// A numeric default, resolved against whichever pool the value kind names.
+/// A numeric default, resolved against whichever pool the value kind names. The reserved index 0
+/// is 0 for whole numbers and not-a-number for the rest, as the format has it.
 fn default_value(pool: &rt::ConstantPool, v: &rt::DefaultValue) -> Option<f64> {
     match v {
-        rt::DefaultValue::Int(i) => pool.ints.get(i.0 as usize - 1).map(|v| *v as f64),
-        rt::DefaultValue::Uint(i) => pool.uints.get(i.0 as usize - 1).map(|v| *v as f64),
-        rt::DefaultValue::Double(i) => pool.doubles.get(i.0 as usize - 1).copied(),
+        rt::DefaultValue::Int(rt::Index(0, _)) | rt::DefaultValue::Uint(rt::Index(0, _)) => Some(0.0),
+        rt::DefaultValue::Double(rt::Index(0, _)) => Some(f64::NAN),
+        rt::DefaultValue::Int(i) => at(&pool.ints, i.0).map(|v| *v as f64),
+        rt::DefaultValue::Uint(i) => at(&pool.uints, i.0).map(|v| *v as f64),
+        rt::DefaultValue::Double(i) => at(&pool.doubles, i.0).copied(),
         rt::DefaultValue::True => Some(1.0),
         rt::DefaultValue::False | rt::DefaultValue::Null | rt::DefaultValue::Undefined => Some(0.0),
         _ => None,
@@ -102,10 +90,11 @@ fn default_value(pool: &rt::ConstantPool, v: &rt::DefaultValue) -> Option<f64> {
 /// The value as the literal the port writes, every kind the source declares a default in.
 fn default_literal(pool: &rt::ConstantPool, v: &rt::DefaultValue) -> Option<String> {
     match v {
-        rt::DefaultValue::Int(i) => pool.ints.get(i.0 as usize - 1).map(|v| format!("{v}")),
-        rt::DefaultValue::Uint(i) => pool.uints.get(i.0 as usize - 1).map(|v| format!("{v}")),
-        rt::DefaultValue::Double(i) => pool.doubles.get(i.0 as usize - 1)
-            .map(|v| if v.fract() == 0.0 && v.abs() < 1e15 { format!("{}", *v as i64) } else { format!("{v}") }),
+        rt::DefaultValue::Int(_) | rt::DefaultValue::Uint(_) => default_value(pool, v).map(|v| format!("{v}")),
+        rt::DefaultValue::Double(_) => default_value(pool, v)
+            .map(|v| if v.is_nan() { "Math.NaN".into() }
+                else if v.is_infinite() { if v > 0.0 { "Math.POSITIVE_INFINITY" } else { "Math.NEGATIVE_INFINITY" }.into() }
+                else if v.fract() == 0.0 && v.abs() < 1e15 { format!("{}", v as i64) } else { format!("{v}") }),
         rt::DefaultValue::String(i) => Some(format!("\"{}\"", string_at(&pool.strings, i.0).replace('\\', "\\\\").replace('"', "\\\""))),
         rt::DefaultValue::True => Some("true".to_string()),
         rt::DefaultValue::False => Some("false".to_string()),
@@ -123,8 +112,7 @@ fn default_string(pool: &rt::ConstantPool, v: &rt::DefaultValue) -> Option<Strin
 }
 
 fn convert_trait(pool: &rt::ConstantPool, t: &rt::Trait) -> Trait {
-    let (_, name_idx, _) = multiname_parts(
-        pool.multinames.get(t.name.0 as usize - 1).unwrap_or(&rt::Multiname::RTQNameL));
+    let (_, name_idx, _) = multiname_parts(pool, at(&pool.multinames, t.name.0).unwrap_or(&rt::Multiname::RTQNameL));
     let name = string_at(&pool.strings, name_idx).to_string();
     let default_str = match &t.kind {
         rt::TraitKind::Slot { value, .. } | rt::TraitKind::Const { value, .. } =>
@@ -164,13 +152,8 @@ fn convert_trait(pool: &rt::ConstantPool, t: &rt::Trait) -> Trait {
     };
     // the slot's declared type, by the name its multiname carries (0 = untyped)
     let type_name = match &t.kind {
-        rt::TraitKind::Slot { type_name, .. } | rt::TraitKind::Const { type_name, .. } => {
-            let idx = type_name.0 as usize;
-            (idx > 0).then(|| pool.multinames.get(idx - 1)).flatten().map(|m| {
-                let (_, n, _) = multiname_parts(m);
-                string_at(&pool.strings, n).to_string()
-            })
-        }
+        rt::TraitKind::Slot { type_name, .. } | rt::TraitKind::Const { type_name, .. } =>
+            at(&pool.multinames, type_name.0).map(|m| string_at(&pool.strings, multiname_parts(pool, m).1).to_string()),
         _ => None,
     };
     Trait { name, kind, method_idx, slot_idx, default, default_str, default_lit, type_name }
@@ -182,8 +165,7 @@ pub fn parse(data: &[u8]) -> Result<AbcFile> {
     let abc = reader.read().map_err(|e| anyhow!("ruffle abc read: {e}"))?;
     let pool = &abc.constant_pool;
 
-    // pools, in abc_parser's numbering (see the module note): the reserved slot 0 put back on
-    // every one of them, with the same filler values the hand parser uses
+    // every pool with the reserved slot 0 put back (see the module note)
     let strings: Vec<Arc<str>> = std::iter::once(Arc::from(""))
         .chain(pool.strings.iter().map(|b| Arc::from(String::from_utf8_lossy(b).into_owned().as_str())))
         .collect();
@@ -191,7 +173,7 @@ pub fn parse(data: &[u8]) -> Result<AbcFile> {
     let multinames: Vec<Multiname> = std::iter::once(Multiname {
             kind: 0, name_idx: 0, ns_idx: 0, name: Arc::from("") })
         .chain(pool.multinames.iter().map(|mn| {
-            let (kind, name_idx, ns_idx) = multiname_parts(mn);
+            let (kind, name_idx, ns_idx) = multiname_parts(pool, mn);
             Multiname { kind, name_idx, ns_idx, name: string_at(&pool.strings, name_idx) }
         }))
         .collect();
@@ -213,10 +195,10 @@ pub fn parse(data: &[u8]) -> Result<AbcFile> {
     // two arrive as separate tables in the same order.
     let classes: Vec<Class> = abc.instances.iter().enumerate().map(|(i, inst)| {
         let qualified = |idx: u32| -> String {
-            let Some(mn) = pool.multinames.get(idx as usize - 1) else { return String::new() };
-            let (_, name_idx, ns_idx) = multiname_parts(mn);
+            let Some(mn) = at(&pool.multinames, idx) else { return String::new() };
+            let (_, name_idx, ns_idx) = multiname_parts(pool, mn);
             let name = string_at(&pool.strings, name_idx).to_string();
-            let ns = pool.namespaces.get(ns_idx as usize - 1)
+            let ns = at(&pool.namespaces, ns_idx)
                 .map(|n| namespace_name(pool, n).to_string()).unwrap_or_default();
             // The crate keeps a timeline class's package qualified (`sandbag_fla.AirDodge_78`)
             // and everything else local. The test is on the JOINED name, not the namespace: the
@@ -227,14 +209,8 @@ pub fn parse(data: &[u8]) -> Result<AbcFile> {
         };
         Class {
             name: qualified(inst.name.0),
-            super_name: {
-                let s = inst.super_name.0;
-                if s == 0 { String::new() } else {
-                    let (_, n, _) = multiname_parts(
-                        pool.multinames.get(s as usize - 1).unwrap_or(&rt::Multiname::RTQNameL));
-                    string_at(&pool.strings, n).to_string()
-                }
-            },
+            super_name: at(&pool.multinames, inst.super_name.0)
+                .map(|m| string_at(&pool.strings, multiname_parts(pool, m).1).to_string()).unwrap_or_default(),
             instance_methods: inst.traits.iter().map(|t| convert_trait(pool, t)).collect(),
             class_methods: abc.classes.get(i)
                 .map(|c| c.traits.iter().map(|t| convert_trait(pool, t)).collect())
@@ -255,6 +231,7 @@ pub fn parse(data: &[u8]) -> Result<AbcFile> {
         local_count: b.num_locals,
         bytecode: b.code.clone(),
         activation_traits: b.traits.iter().map(|t| convert_trait(pool, t)).collect(),
+        exceptions: b.exceptions.iter().map(|e| crate::abc_parser::Caught { from: e.from_offset as usize, to: e.to_offset as usize, target: e.target_offset as usize, ty: e.type_name.0, name: e.variable_name.0 }).collect(),
     }).collect();
 
     Ok(AbcFile {

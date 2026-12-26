@@ -1,0 +1,69 @@
+{
+  "animations": [
+    {
+      "$id": "04344189-063e-5d7b-a3aa-6a57f687cf20",
+      "layers": [
+        "90668d30-999a-53f7-bcf4-7ae3ab440226"
+      ],
+      "name": "active",
+      "pluginMetadata": {}
+    }
+  ],
+  "export": true,
+  "guid": "93d6a49c-781d-51c6-97c8-d5a2e9ac95ba",
+  "id": "fx_ring",
+  "keyframes": [
+    {
+      "$id": "66ff0009-68ce-55fc-8f7f-25541d3fd3c5",
+      "length": 2,
+      "pluginMetadata": {},
+      "symbol": "3a839a02-b49c-5bb4-a173-4ba8bcefa168",
+      "tweenType": "LINEAR",
+      "tweened": false,
+      "type": "IMAGE"
+    }
+  ],
+  "layers": [
+    {
+      "$id": "90668d30-999a-53f7-bcf4-7ae3ab440226",
+      "hidden": false,
+      "keyframes": [
+        "66ff0009-68ce-55fc-8f7f-25541d3fd3c5"
+      ],
+      "locked": false,
+      "name": "Image Layer 1",
+      "pluginMetadata": {},
+      "type": "IMAGE"
+    }
+  ],
+  "paletteMap": {},
+  "pluginMetadata": {
+    "com.fraymakers.FraymakersMetadata": {
+      "objectType": "VFX",
+      "version": "0.1.0"
+    }
+  },
+  "plugins": [
+    "com.fraymakers.FraymakersMetadata"
+  ],
+  "symbols": [
+    {
+      "$id": "3a839a02-b49c-5bb4-a173-4ba8bcefa168",
+      "alpha": 1,
+      "imageAsset": "20ca1f43-2da4-5e95-b078-7ce57a7de407",
+      "pivotX": 0,
+      "pivotY": 0,
+      "pluginMetadata": {},
+      "rotation": 0.0,
+      "scaleX": 1.0,
+      "scaleY": 1.0,
+      "type": "IMAGE",
+      "x": -5.0,
+      "y": -5.0
+    }
+  ],
+  "tags": [],
+  "terrains": [],
+  "tilesets": [],
+  "version": 14
+}

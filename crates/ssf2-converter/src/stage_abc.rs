@@ -142,7 +142,11 @@ fn method_body<'a>(abc: &'a AbcFile, class: &Class, name: &str) -> Option<&'a Me
 }
 
 /// run the plane + actor recovery over a stage's `initialize` (+ `update`).
-pub fn extract_stage(abc: &AbcFile) -> Option<StageAbcModel> {
+pub fn extract_stage(abc: &AbcFile) -> Option<StageAbcModel> { extract_stage_in(abc, std::slice::from_ref(abc)) }
+
+/// as `extract_stage`, for a stage whose package keeps its code in several blocks: the api layer its
+/// objects extend can be in another than the one the stage's class is in
+pub fn extract_stage_in(abc: &AbcFile, package: &[AbcFile]) -> Option<StageAbcModel> {
     let class = find_stage_class(abc)?;
     let mut v = StageVisitor::default();
     if let Some(body) = method_body(abc, class, "initialize") {
@@ -158,7 +162,9 @@ pub fn extract_stage(abc: &AbcFile) -> Option<StageAbcModel> {
     // apart) and misses its ClockTownFairy (two hundred). The class graph has no such gap: it says
     // what the package's objects ARE. The scan is kept for what only it knows -- the literal spawn
     // coordinates at the call site.
-    let declared = crate::ssf2_objects::game_object_classes(&abc.classes);
+    let classes: Vec<Class> = package.iter().flat_map(|b| &b.classes).map(|c| Class { name: c.name.clone(), super_name: c.super_name.clone(),
+        instance_methods: vec![], class_methods: vec![], constructor_idx: 0, class_init_idx: 0 }).collect();
+    let declared = crate::ssf2_objects::game_object_classes(&classes);
     for go in &declared {
         match v.actors.iter_mut().find(|a| a.class_name == go.class_name) {
             Some(found) => found.base = go.base.clone(),
@@ -252,15 +258,7 @@ pub fn extract_stage(abc: &AbcFile) -> Option<StageAbcModel> {
         for body in &abc.method_bodies { crate::abc_parser::scan_method(&body.bytecode, abc, &mut fired); }
         for class in fired.classes.iter().filter(|c| abc.classes.iter().any(|k| k.name == **c)) {
             if actors.iter().any(|a| a.projectiles.contains_key(class)) { continue }
-            let mut names = std::collections::BTreeMap::new();
-            if let Some(l) = crate::abc_parser::extract_own_linkage_for(abc, class) { names.insert("linkage_id".to_string(), l); }
-            if names.is_empty() { continue }
-            let pd = crate::abc_parser::ProjectileData {
-                stats: crate::abc_parser::extract_own_stats_for(abc, class),
-                flags: crate::abc_parser::extract_own_flags_for(abc, class),
-                names,
-                hitboxes: crate::abc_parser::extract_attack_stats_for(abc, class),
-            };
+            let Some(pd) = fired_by_class(abc, class) else { continue };
             if let Some(a) = actors.first_mut() { a.projectiles.insert(class.clone(), pd); }
         }
     }
@@ -270,11 +268,10 @@ pub fn extract_stage(abc: &AbcFile) -> Option<StageAbcModel> {
     if let Some(src) = reconstructed_script.as_deref() {
         static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
         let re = RE.get_or_init(|| regex::Regex::new(
-            r#"(?:spawnEnemy|spawnItem)\(\s*"?([A-Za-z_]\w*)"?\s*\)"#).expect("spawn regex"));
+            r#"(?:spawnEnemy|spawnItem|spawnPlatform)\(\s*"?([A-Za-z_]\w*)"?\s*\)|createProjectile\(\s*([A-Za-z_]\w*)\s*[,)]"#).expect("spawn regex"));
         for c in re.captures_iter(src) {
-            let name = c[1].to_string();
-            if actors.iter().any(|a| a.class_name == name) { continue }
-            if abc.classes.iter().any(|k| k.name == name) { continue }
+            let name = c.get(1).or(c.get(2)).map_or("", |m| m.as_str()).to_string();
+            if classes.iter().any(|k| k.name == name) { continue }
             if external_classes.contains(&name) { continue }
             external_classes.push(name);
         }
@@ -297,6 +294,17 @@ pub fn extract_stage(abc: &AbcFile) -> Option<StageAbcModel> {
     }
     Some(StageAbcModel { planes: v.planes, actors, doc_class: class.name.clone(), reconstructed_script,
         external_classes })
+}
+
+/// What a class some code fires says it is: its own stats, drawn with the clip it names.
+pub fn fired_by_class(abc: &AbcFile, class: &str) -> Option<crate::abc_parser::ProjectileData> {
+    let linkage = crate::abc_parser::extract_own_linkage_for(abc, class)?;
+    Some(crate::abc_parser::ProjectileData {
+        stats: crate::abc_parser::extract_own_stats_for(abc, class),
+        flags: crate::abc_parser::extract_own_flags_for(abc, class),
+        names: std::iter::once(("linkage_id".to_string(), linkage)).collect(),
+        hitboxes: crate::abc_parser::extract_attack_stats_for(abc, class), box_states: vec![],
+    })
 }
 
 /// stack-sim visitor: tags plane-accessor results + getlex class names so the chained
@@ -322,7 +330,7 @@ impl AbcVisitor for StageVisitor {
         }
         // SSF2API.spawnEnemy(<Class>) -> a new actor; tag the result for the following setX/setY.
         // (an item it spawns by class is one too: it runs its own class as an object)
-        if method == "spawnEnemy" || method == "spawnProjectile" || method == "spawnItem" {
+        if method == "spawnEnemy" || method == "spawnProjectile" || method == "spawnItem" || method == "spawnPlatform" {
             if let Some(StackVal::Tag(t)) = args.first() {
                 if let Some(class) = t.strip_prefix("lex:") {
                     let idx = self.actors.len();

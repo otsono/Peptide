@@ -2881,6 +2881,13 @@ impl<'o, 'a> Writer<'o, 'a> {
 
     // ---- tests and values ---------------------------------------------------------------------
 
+    /// whether code written out calls a method of its own classes' or another object's, which may do
+    /// something each time it is called (a getter answers alike)
+    fn acts(&self, code: &str) -> bool {
+        crate::re!(r"([\w.]*\b\w+)\(").captures_iter(code).any(|c| c[1].contains(".exports.") && !c[1].ends_with(".get")
+            || self.methods.iter().any(|(k, id)| *id == c[1] && !k.contains("::get:")))
+    }
+
     /// a value as a test, the source's way: false for null, false, 0, NaN and ""
     fn test(&mut self, e: &Expr) -> Result<String, String> {
         // (a field written out under its name, tested: whether it has been made)
@@ -2911,6 +2918,8 @@ impl<'o, 'a> Writer<'o, 'a> {
             Ty::Object if crate::re!(r"^[A-Za-z_][\w.]*(?:\.get\(\))?$").is_match(&t) && t != "self" =>
                 format!("({t} != null && ({t}.isDisposed == null || !{t}.isDisposed()))"),
             Ty::Object | Ty::Rect | Ty::Body | Ty::Controls => format!("{t} != null"),
+            // (what a call that may do something answers: asked once)
+            Ty::Str | Ty::Any if self.acts(&t) => format!("{}({t})", self.util("passes")?),
             Ty::Str => format!("({t} != null && {t} != \"\")"),
             Ty::Any => format!("({t} != null && {t} != false && {t} != 0)"),
         })
@@ -6118,7 +6127,7 @@ impl<'o, 'a> Writer<'o, 'a> {
                 // (a clip of it by name: the part under that name)
                 "getChildByName" => { self.util("planePart")?; Ok((format!("planePart({})", a(self, 0)?), Ty::Object)) }
                 // (a child of it by place: a picture placed there, `pixels`)
-                "getChildAt" => { self.util("pixels")?; Ok((format!("({who} == null ? null : {who}.childAt({}))", a(self, 0)?), Ty::Rect)) }
+                "getChildAt" => Ok((format!("({who} == null ? null : {who}.childAt({}))", a(self, 0)?), Ty::Rect)),
                 _ => Err(format!("calls {m} on a clip of its planes, which no plain form answers yet")),
             };
         }

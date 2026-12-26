@@ -13,7 +13,7 @@
 //! (`Vec<u8>`); we don't need to decode opcodes to add definitions, and an
 //! enter-frame hook only needs a small, well-understood splice (see `inject`).
 //!
-//! Round-trip invariant (tested against SSF2.swf): parse(b) -> write -> b.
+//! Round-trip invariant: parse(b) -> write -> b.
 
 use anyhow::{bail, Result};
 
@@ -609,25 +609,34 @@ impl Abc {
 mod tests {
     use super::*;
 
-    /// Round-trip the real SSF2.swf ABC block: parse -> write must be byte-identical.
+    /// A block read and written again is the same bytes: one with every kind of name, member, number,
+    /// default and handler there is, a compiled one with classes and code, the interpreter's (another
+    /// compiler's), and one with nothing in it.
     #[test]
-    fn roundtrip_ssf2_abc() {
-        let swf_path = "/Users/jimmy/Downloads/SSF2BetaMac_v1.4.0.1-standalone 2/SSF2.app/Contents/Resources/SSF2.swf";
-        let Ok(data) = std::fs::read(swf_path) else {
-            eprintln!("SSF2.swf not present; skipping round-trip");
-            return;
-        };
-        let buf = swf::decompress_swf(&data[..]).expect("decompress");
-        let parsed = swf::parse_swf(&buf).expect("parse swf");
-        let abc_bytes: &[u8] = parsed.tags.iter().find_map(|t| {
-            if let swf::Tag::DoAbc2(a) = t { Some(a.data) } else { None }
-        }).expect("DoAbc2");
+    fn a_block_is_written_as_it_was_read() {
+        let interpreter = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../src/ssf2_interp/peptide_interp.swf")).expect("src/ssf2_interp/peptide_interp.swf");
+        let interpreter = crate::swf_parser::parse(&interpreter).expect("a movie").abc_blocks.remove(0);
+        for (name, bytes) in [("every kind", test_content::blocks::every_kind()), ("nothing", test_content::blocks::nothing()), ("compiled", test_content::api().block.clone()), ("interpreter", interpreter)] {
+            assert!(write(&parse(&bytes).expect(name)) == bytes, "{name}");
+        }
+    }
 
-        let abc = parse(abc_bytes).expect("parse abc");
-        let re = write(&abc);
-        assert_eq!(re.len(), abc_bytes.len(), "ABC length differs: {} vs {}", re.len(), abc_bytes.len());
-        assert!(re == abc_bytes, "ABC bytes differ after round-trip");
-        eprintln!("round-trip OK: {} bytes; strings={} multinames={} methods={} classes={} bodies={}",
-            re.len(), abc.strings.len(), abc.multinames.len(), abc.methods.len(), abc.instances.len(), abc.bodies.len());
+    /// What `abc_parser` leaves out is kept: signatures, defaults, metadata, sets, interfaces and handlers.
+    #[test]
+    fn a_block_keeps_what_only_the_codec_reads() {
+        let abc = parse(&test_content::blocks::every_kind()).unwrap();
+        assert_eq!((abc.major, abc.minor), (46, 16));
+        assert_eq!(abc.namespaces.iter().map(|n| (n.kind, n.name)).collect::<Vec<_>>(),
+            [(0x16, 1), (0x16, 3), (0x16, 9), (0x16, 11), (0x05, 15), (0x18, 15), (0x1A, 15), (0x17, 9), (0x19, 16), (0x08, 17)]);
+        assert_eq!(abc.ns_sets.iter().map(|s| s.namespaces.clone()).collect::<Vec<_>>(), [vec![1, 5, 10], vec![1]]);
+        assert_eq!((abc.strings[23].as_str(), abc.strings_raw[23].as_slice()), ("caf\u{fffd}", &b"caf\xe9"[..]));
+        let m = &abc.methods[2];
+        assert_eq!((m.param_types.as_slice(), m.options.as_slice(), m.flags), (&[1, 5, 7, 6, 0][..], &[(1, 6), (11, 11), (25, 1), (12, 12)][..], 0x88));
+        assert_eq!(m.param_names.iter().map(|n| abc.strings[*n as usize - 1].as_str()).collect::<Vec<_>>(), ["x", "y", "on", "who", "extra"]);
+        assert_eq!(abc.metadata.iter().map(|m| m.items.len()).collect::<Vec<_>>(), [2, 0]);
+        assert_eq!(abc.instances.iter().map(|i| (i.flags, i.protected_ns, i.interfaces.clone())).collect::<Vec<_>>(), [(0x0B, 6, vec![10]), (0, 0, vec![]), (0x05, 0, vec![])]);
+        assert_eq!(abc.instances[0].traits.iter().filter(|t| t.kind_byte > 0x0F).map(|t| (t.kind_byte, t.metadata.clone())).collect::<Vec<_>>(), [(0x51, vec![0, 1]), (0x22, vec![]), (0x33, vec![])]);
+        let e: Vec<_> = abc.bodies[3].exceptions.iter().map(|e| (e.from, e.to, e.target, abc.multiname_local(e.exc_type), abc.multiname_local(e.var_name))).collect();
+        assert_eq!(e, [(2, 5, 5, Some("Error".to_string()), Some("e".to_string())), (0, 5, 5, None, None)]);
     }
 }

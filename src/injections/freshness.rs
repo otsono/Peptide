@@ -8,10 +8,12 @@
 //!
 //! 1. `version` is raised in the injection's `injection.jsonc` in the injections repository
 //! 2. `tools/sync-built-in.sh` has brought it here
-//! 3. `PEPTIDE_RECORD_INJECTIONS=1 cargo test built_in_injections` has recorded it
+//! 3. `PEPTIDE_RECORD_INJECTIONS=1 cargo test built_in_injections` has recorded it (that run
+//!    says so and fails: the one after it checks)
 //!
 //! the record (`built_in.lock`, next to this file) holds each one's version and a fingerprint
-//! of everything it is made of.
+//! of everything it is made of. `tools/sync-built-in.sh --check` says whether
+//! the copy here is what the other repository holds; a release takes a fresh one.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -158,7 +160,7 @@ fn newer(version: &str, than: &str) -> bool {
 #[test]
 fn built_in_injections_raise_their_version_when_what_they_do_changes() {
     let lock = repo().join("src/injections/built_in.lock");
-    let recorded = std::fs::read_to_string(&lock).unwrap_or_default();
+    let recorded = std::fs::read_to_string(&lock).expect("src/injections/built_in.lock");
     let recorded_of = |id: &str| recorded.lines().filter(|l| !l.starts_with('#')).find_map(|line| {
         let mut cells = line.split_whitespace();
         (cells.next() == Some(id)).then(|| (cells.next().unwrap_or("").to_string(), cells.next().unwrap_or("").to_string()))
@@ -180,40 +182,9 @@ fn built_in_injections_raise_their_version_when_what_they_do_changes() {
         let mut text = String::from("# each built-in injection's version and a fingerprint of what it is made of.\n# written by PEPTIDE_RECORD_INJECTIONS=1 cargo test built_in_injections (src/injections/freshness.rs)\n");
         for own in &now { text.push_str(&format!("{} {} {}\n", own.id, own.version, own.fingerprint)); }
         std::fs::write(&lock, text).unwrap();
+        // (what was just written is held to nothing: the run that counts is the next one)
+        panic!("recorded: run it again without PEPTIDE_RECORD_INJECTIONS");
     }
-}
-
-/// every file under a folder, by its path from the folder
-fn files_under(folder: &Path) -> Vec<(String, Vec<u8>)> {
-    let mut found = Vec::new();
-    let mut todo = vec![folder.to_path_buf()];
-    while let Some(dir) = todo.pop() {
-        for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
-            let path = entry.path();
-            if entry.file_name().to_string_lossy().starts_with('.') { continue }
-            if path.is_dir() { todo.push(path); continue }
-            let name = path.strip_prefix(folder).unwrap().to_string_lossy().replace('\\', "/");
-            found.push((name, std::fs::read(&path).unwrap_or_default()));
-        }
-    }
-    found.sort();
-    found
-}
-
-/// with the injections repository checked out next to this one (or named by
-/// `PEPTIDE_INJECTIONS_REPO`), the copy here is what it holds. without it there is nothing to
-/// compare with, and a release takes its copy from the repository itself.
-#[test]
-fn built_in_injections_are_the_injections_repository_s() {
-    let theirs = std::env::var("PEPTIDE_INJECTIONS_REPO").map(PathBuf::from).unwrap_or_else(|_| repo().join("../Peptide-Injections")).join("built-in");
-    if !theirs.is_dir() {
-        eprintln!("skipped: no injections repository at {}", theirs.display());
-        return;
-    }
-    let (ours, theirs) = (files_under(&repo().join("injections/built-in")), files_under(&theirs));
-    let differing: Vec<&str> = ours.iter().filter(|file| !theirs.contains(file)).chain(theirs.iter().filter(|file| !ours.contains(file)))
-        .map(|(name, _)| name.as_str()).collect::<BTreeSet<_>>().into_iter().collect();
-    assert!(differing.is_empty(), "injections/built-in is not what the injections repository's built-in/ holds ({}): edit it there, then run tools/sync-built-in.sh", differing.join(", "));
 }
 
 #[test]

@@ -643,164 +643,29 @@ mod tests {
 
     #[test]
     fn nothing_changed_writes_nothing() {
-        let (bytes, w) = write(&[], "mario", &palettes("0xFFFF0000"), &palettes("0xFFFF0000"), &BTreeMap::new()).unwrap();
+        let (bytes, w) = write(&[], "hero", &palettes("0xFFFF0000"), &palettes("0xFFFF0000"), &BTreeMap::new()).unwrap();
         assert!(bytes.is_none() && w.changed.is_empty() && w.not_written.is_empty());
     }
-    /// a fighter the game's table has nothing for gets an entry of its own, written as the table
-    /// writes the others: its costumes read back as the project has them, and every other fighter's
-    /// as they were. skips without the corpus.
-    #[test]
-    fn a_fighter_the_table_lacks_is_given_its_costumes_and_the_others_keep_theirs() {
-        let corpus = std::env::var("SSF2_SSFS_DIR").map(PathBuf::from).unwrap_or_else(|_| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../ssf2-ssfs"));
-        let Ok(archive) = std::fs::read(corpus.join("misc.ssf")) else { return };
-        let table = |bytes: &[u8]| -> BTreeMap<String, Vec<CostumeNumbers>> {
-            let parsed = crate::swf_parser::parse(&crate::ssf::decompress(bytes).unwrap()).unwrap();
-            parsed.abc_blocks.iter().filter_map(|b| abc_parser::parse(b).ok()).map(|a| abc_parser::scan_costume_numbers(&a)).find(|t| !t.is_empty()).unwrap()
-        };
-        let before = table(&archive);
-        let fighter = "ZzHero_1";
-        assert!(crate::palette_gen::costume_key(before.keys(), fighter).is_none());
-        let ids = ["a", "b", "c", "d", "e"];
-        let worn = |name: &str, base: bool, cs: [&str; 5]| json!({ "name": name, "pluginMetadata": { "com.fraymakers.FraymakersMetadata": { "isBase": base } },
-            "colors": ids.iter().zip(cs).map(|(id, c)| json!({ "paletteColorId": id, "targetColor": c })).collect::<Vec<_>>() });
-        let art = ["0xFF102030", "0xFF405060", "0xFF708090", "0xFFA0B0C0", "0xFFD0E0F0"];
-        let was = json!({ "colors": ids.iter().zip(art).map(|(id, c)| json!({ "$id": id, "color": c })).collect::<Vec<_>>(), "maps": [worn("Default", true, art)] });
-        let mut now = was.clone();
-        now["maps"] = json!([worn("Default", true, ["0xFF112233", art[1], art[2], art[3], art[4]]), worn("Night", false, ["0xFF000011", "0xFF000022", "0xFF000033", "0xFF000044", "0xFF000055"])]);
-        let (bytes, w) = write(&archive, fighter, &was, &now, &BTreeMap::new()).unwrap();
-        let bytes = bytes.unwrap_or_else(|| panic!("nothing written: {w:?}"));
-        assert!(w.not_written.is_empty(), "{w:?}");
-        let mut after = table(&bytes);
-        let got = after.remove(fighter).expect("the fighter's own costumes");
-        let argb = |l: &[&str]| l.iter().map(|c| u32::from_str_radix(&c[2..], 16).unwrap() as f64).collect::<Vec<_>>();
-        assert_eq!(got.len(), 2);
-        assert_eq!((got[0].costume.name.as_str(), &got[0].colors, &got[0].replacements), ("Default", &argb(&art), &argb(&["0xFF112233", art[1], art[2], art[3], art[4]])));
-        assert_eq!((&got[1].colors, &got[1].replacements), (&argb(&art), &argb(&["0xFF000011", "0xFF000022", "0xFF000033", "0xFF000044", "0xFF000055"])));
-        assert!(!got[1].costume.team && got[1].costume.name != "Default");
-        // (the bigger art wears the same)
-        assert_eq!((&got[0].pa_colors, &got[0].pa_replacements), (&got[0].colors, &got[0].replacements));
-        assert_eq!(after, before);
-        // an import of that table finds the fighter's costumes as any other's
-        assert_eq!(crate::palette_gen::costume_key(table(&bytes).keys(), fighter).as_deref(), Some(fighter));
-        // one the table names, with costumes of another form than lists of colours, keeps those
-        let (bytes, w) = write(&archive, "fox", &was, &now, &BTreeMap::new()).unwrap();
-        assert!(bytes.is_none() && w.changed.is_empty() && w.not_written.len() == 2, "{w:?}");
-        // and a fighter the table has is still written where it is
-        let listed = before.keys().next().unwrap().clone();
-        assert!(write(&archive, &listed, &was, &was, &BTreeMap::new()).unwrap().0.is_none());
-    }
 
-    /// costumes are known by their ids: one renamed keeps its place in the table, the default and the
-    /// teams' stay, and what the table has no place for is said. skips without the corpus
+    /// a number is pushed the way the one it takes the place of was, where that way holds it
     #[test]
-    fn a_renamed_costume_keeps_its_place_and_what_has_none_is_said() {
-        let corpus = std::env::var("SSF2_SSFS_DIR").map(PathBuf::from).unwrap_or_else(|_| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../ssf2-ssfs"));
-        let Ok(archive) = std::fs::read(corpus.join("misc.ssf")) else { eprintln!("skipped: no costume table"); return };
-        let table = |raw: &[u8]| -> BTreeMap<String, Vec<CostumeNumbers>> {
-            crate::swf_parser::parse(&crate::ssf::decompress(raw).unwrap()).unwrap().abc_blocks.iter().filter_map(|b| abc_parser::parse(b).ok())
-                .map(|a| abc_parser::scan_costume_numbers(&a)).find(|t| !t.is_empty()).unwrap()
-        };
-        let before = table(&archive);
-        let (fighter, have) = before.iter().find(|(_, l)| l[0].costume.name == "Default" && l.iter().any(|n| n.costume.team) && l.iter().filter(|n| !n.costume.team).count() > 2 && l.iter().all(|n| !n.replacements.is_empty())).unwrap();
-        let art: Vec<u32> = have[0].colors.iter().map(|c| rgb_of(*c)).collect();
-        let was = json!({ "colors": art.iter().enumerate().map(|(i, c)| json!({ "$id": i.to_string(), "color": format!("0xFF{c:06X}") })).collect::<Vec<_>>(),
-            "maps": have.iter().enumerate().map(|(i, n)| json!({ "$id": format!("m{i}"), "name": n.costume.name,
-                "colors": n.replacements.iter().take(art.len()).enumerate().map(|(i, c)| json!({ "paletteColorId": i.to_string(), "targetColor": format!("0xFF{:06X}", rgb_of(*c)) })).collect::<Vec<_>>() })).collect::<Vec<_>>() });
-        let run = |now: &Value| write(&archive, fighter, &was, now, &BTreeMap::new()).unwrap();
-        let team = have.iter().position(|n| n.costume.team).unwrap();
-        // every costume renamed: nothing to write
-        let mut now = was.clone();
-        for m in now["maps"].as_array_mut().unwrap() { m["name"] = json!(format!("My {}", m["name"].as_str().unwrap())); }
-        let (bytes, w) = run(&now);
-        assert!(bytes.is_none() && w.changed.is_empty() && w.not_written.len() == have.len(), "{w:?}");
-        // and one renamed and recoloured is recoloured where it is
-        let mut now = was.clone();
-        now["maps"][0]["name"] = json!("Normal");
-        now["maps"][0]["colors"][0]["targetColor"] = json!("0xFF12FE34");
-        let (bytes, w) = run(&now);
-        assert_eq!(w.not_written.len(), 1, "{w:?}");
-        let after = table(&bytes.unwrap());
-        assert_eq!((after[fighter].len(), after[fighter][0].costume.name.as_str(), rgb_of(after[fighter][0].replacements[0])), (have.len(), "Default", 0x12FE34));
-        // the default and a team's taken out, two swapped, a colour gone from the palette
-        let mut now = was.clone();
-        let maps = now["maps"].as_array_mut().unwrap();
-        maps.remove(team);
-        maps.remove(0);
-        let (bytes, w) = run(&now);
-        assert!(bytes.is_none() && w.not_written.len() == 2, "{w:?}");
-        let mut now = was.clone();
-        now["maps"].as_array_mut().unwrap().swap(1, 2);
-        let (bytes, w) = run(&now);
-        assert!(bytes.is_none() && w.not_written.len() == 1, "{w:?}");
-        let mut now = was.clone();
-        now["colors"].as_array_mut().unwrap().remove(0);
-        for m in now["maps"].as_array_mut().unwrap() { m["colors"].as_array_mut().unwrap().remove(0); }
-        let (bytes, w) = run(&now);
-        assert!(bytes.is_none() && w.not_written.len() == 1, "{w:?}");
+    fn a_number_is_pushed_as_its_neighbours_are() {
+        let mut abc = crate::abc_codec::parse(&test_content::blocks::nothing()).unwrap();
+        (abc.uints, abc.ints) = (vec![7], vec![-1]);
+        let mut put = |op: u8, v: f64| encode_like(op, v, &mut abc);
+        assert_eq!([put(OP_PUSHUINT, 7.0), put(OP_PUSHUINT, 4294967295.0), put(OP_PUSHINT, -1.0), put(OP_PUSHINT, -16777216.0)], [vec![0x2E, 1], vec![0x2E, 2], vec![0x2D, 1], vec![0x2D, 2]]);
+        // (past what the kind holds, and of any other kind, it is a fraction's)
+        assert_eq!([put(OP_PUSHUINT, -1.5), put(OP_PUSHINT, 4278190080.0), put(0x2F, 4278190080.0)], [vec![0x2F, 1], vec![0x2F, 2], vec![0x2F, 2]]);
+        assert_eq!((abc.uints, abc.ints, abc.doubles), (vec![7, u32::MAX], vec![-1, -16777216], vec![-1.5, 4278190080.0]));
     }
 
     /// a fighter the table does not name gets no other fighter's costumes
     #[test]
     fn a_fighter_finds_its_own_costumes_and_no_others() {
-        let keys = ["mario".to_string(), "game and watch".to_string()];
+        let keys = ["hero".to_string(), "game and watch".to_string()];
         let key = |n: &str| crate::palette_gen::costume_key(keys.iter(), n);
-        assert_eq!((key("mario").as_deref(), key("Mario").as_deref(), key("GameAndWatch").as_deref()), (Some("mario"), Some("mario"), Some("game and watch")));
-        assert_eq!((key("marioclone"), key("mar")), (None, None));
-    }
-
-    /// a fighter the table states by colour settings is read with them, and an edited, a new and a
-    /// taken-out costume of its go into its entry and nobody else's. skips without the corpus
-    #[test]
-    fn costumes_stated_as_settings_are_read_and_written_back() {
-        let corpus = std::env::var("SSF2_SSFS_DIR").map(PathBuf::from).unwrap_or_else(|_| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../ssf2-ssfs"));
-        let Ok(archive) = std::fs::read(corpus.join("misc.ssf")) else { eprintln!("skipped: no costume table"); return };
-        let table = |raw: &[u8]| -> BTreeMap<String, Vec<CostumeNumbers>> {
-            crate::swf_parser::parse(&crate::ssf::decompress(raw).unwrap()).unwrap().abc_blocks.iter().filter_map(|b| abc_parser::parse(b).ok())
-                .map(|a| abc_parser::scan_costume_numbers(&a)).find(|t| !t.is_empty()).unwrap()
-        };
-        let before = table(&archive);
-        let by_settings: Vec<&String> = before.iter().filter(|(_, l)| l.iter().any(|n| !n.costume.adjust.is_empty())).map(|x| x.0).collect();
-        assert!(!by_settings.is_empty());
-        for fighter in by_settings {
-            let have = &before[fighter];
-            assert!(have.iter().all(|n| !n.costume.adjust.is_empty()), "{fighter}: every costume one way");
-            let map = |id: &str, name: &str, set: Option<&BTreeMap<String, f64>>| json!({ "$id": id, "name": name, "colors": [],
-                "pluginMetadata": set.map_or(json!({}), |s| { let mut m = json!({}); m[crate::image_map::META] = json!({ "adjust": s }); m }) });
-            let mut maps = vec![map("base", "Default", None)];
-            maps.extend(have.iter().enumerate().map(|(i, n)| map(&i.to_string(), &n.costume.name, Some(&n.costume.adjust))));
-            let was = json!({ "colors": [], "maps": maps });
-            assert!(write(&archive, fighter, &was, &was, &BTreeMap::new()).unwrap().0.is_none());
-            // the first: one setting changed, one added that it lacks, one gone. the last: taken out. two new ones
-            let mut set = have[0].costume.adjust.clone();
-            set.insert("hue".into(), -123.5);
-            set.insert("alphaOffset".into(), -7.0);
-            let lost = set.keys().find(|k| *k != "hue" && *k != "alphaOffset").unwrap().clone();
-            set.remove(&lost);
-            let mut now = was.clone();
-            now["maps"][1] = map("0", &have[0].costume.name, Some(&set));
-            let list = now["maps"].as_array_mut().unwrap();
-            list.pop();
-            let night: BTreeMap<String, f64> = [("saturation".to_string(), -100.0), ("redMultiplier".to_string(), 0.25)].into();
-            list.insert(1, map("new-a", "Night", Some(&night)));
-            list.push(map("new-b", "Plain", Some(&BTreeMap::new())));
-            let (bytes, w) = write(&archive, fighter, &was, &now, &BTreeMap::new()).unwrap();
-            // (one of the new ones was put second, and the game's list takes it last)
-            assert!(w.not_written.len() == 1 && w.not_written[0].contains("order"), "{w:?}");
-            let mut after = table(&bytes.unwrap());
-            let mut want: Vec<(bool, BTreeMap<String, f64>)> = have.iter().map(|n| (n.costume.team, n.costume.adjust.clone())).collect();
-            want[0].1 = set;
-            want.pop();
-            want.extend([(false, night), (false, [("hue".to_string(), 0.0)].into())]);
-            assert_eq!(after.remove(fighter).unwrap().into_iter().map(|n| (n.costume.team, n.costume.adjust)).collect::<Vec<_>>(), want, "{fighter}");
-            let mut others = before.clone();
-            others.remove(fighter);
-            assert_eq!(after, others);
-            // a costume of single colours has no place there, and that is said
-            let mut now = was.clone();
-            now["maps"].as_array_mut().unwrap().push(map("list", "Listed", None));
-            let (bytes, w) = write(&archive, fighter, &was, &now, &BTreeMap::new()).unwrap();
-            assert!(bytes.is_none() && w.not_written.len() == 1, "{w:?}");
-        }
+        assert_eq!((key("hero").as_deref(), key("Hero").as_deref(), key("GameAndWatch").as_deref()), (Some("hero"), Some("hero"), Some("game and watch")));
+        assert_eq!((key("heroine"), key("her")), (None, None));
     }
 
     #[test]

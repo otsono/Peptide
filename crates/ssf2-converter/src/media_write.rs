@@ -13,7 +13,10 @@ use anyhow::{anyhow, bail, Result};
 use std::collections::BTreeMap;
 
 const DEFINE_BITS_LOSSLESS: u16 = 20;
+const DEFINE_BITS: u16 = 6;
+const DEFINE_BITS_JPEG2: u16 = 21;
 const DEFINE_BITS_JPEG3: u16 = 35;
+const DEFINE_BITS_JPEG4: u16 = 90;
 const DEFINE_BITS_LOSSLESS2: u16 = 36;
 const DEFINE_SOUND: u16 = 14;
 const SYMBOL_CLASS: u16 = 76;
@@ -81,7 +84,7 @@ pub fn write(swf_bytes: &[u8], media: &Media) -> Result<(Vec<u8>, BTreeMap<Strin
         let body = if head & 0x3f == 0x3f { a + 6 } else { a + 2 };
         let id = data.get(body..body + 2).map(|i| u16::from_le_bytes([i[0], i[1]]));
         match (code, id) {
-            (DEFINE_BITS_LOSSLESS | DEFINE_BITS_LOSSLESS2 | DEFINE_BITS_JPEG3, Some(id)) if media.pictures.contains_key(&id) => {
+            (DEFINE_BITS_LOSSLESS | DEFINE_BITS_LOSSLESS2 | DEFINE_BITS | DEFINE_BITS_JPEG2 | DEFINE_BITS_JPEG3 | DEFINE_BITS_JPEG4, Some(id)) if media.pictures.contains_key(&id) => {
                 out.extend(tag(DEFINE_BITS_LOSSLESS2, &picture_body(id, &media.pictures[&id])?));
                 found += 1;
             }

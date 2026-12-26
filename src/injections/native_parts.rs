@@ -81,7 +81,7 @@ const NATIVE_PARTS: &[NativePart] = &[
 /// whether this launch does the part: its setting is on, or an injection of the launch names it
 pub fn on(engine: &str, part: &str) -> bool {
     let by_setting = NATIVE_PARTS.iter().find(|known| known.name == part)
-        .is_some_and(|known| known.on.is_some() && std::env::var(known.setting).ok().as_deref() == known.on);
+        .is_some_and(|known| known.on.is_some() && super::settings::get(known.setting).as_deref() == known.on);
     by_setting || names(&enabled(engine), part)
 }
 
@@ -98,15 +98,11 @@ pub fn not_safe_online(engine: &str) -> bool {
 /// Set every part's setting from the injections that are on. `only_on` leaves a setting that
 /// is already on alone (a command line's own flag may have set it).
 pub fn set_from(injections: &[Injection], only_on: bool) {
-    let set = |name: &str, value: Option<&str>| match value {
-        Some(v) => std::env::set_var(name, v),
-        None => std::env::remove_var(name),
-    };
     for part in NATIVE_PARTS {
         if names(injections, part.name) {
-            set(part.setting, part.on);
+            super::settings::set(part.setting, part.on);
         } else if !only_on {
-            set(part.setting, part.off);
+            super::settings::set(part.setting, part.off);
         }
     }
 }

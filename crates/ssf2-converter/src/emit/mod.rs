@@ -6,6 +6,7 @@
 
 pub mod jumps;
 pub mod trim;
+pub mod flat;
 pub mod attack_reads;
 pub mod native_fighter;
 pub mod native_projectile;
@@ -925,9 +926,9 @@ fn made_anywhere(char_dir: &std::path::Path, key: &str, content: &str) -> bool {
 /// by its name or the clip it is drawn as: its name there and its declaration
 fn shared_shot(runtime: &Runtime, key: &str) -> Option<(String, Value)> {
     // (every shared package's items' shots, read once)
-    static SHOTS: std::sync::OnceLock<Vec<(String, Value)>> = std::sync::OnceLock::new();
+    static SHOTS: crate::shared_packages::OfGame<Vec<(String, Value)>> = crate::shared_packages::OfGame::new();
     let cid = crate::projectile_gen::projectile_content_id;
-    let all = SHOTS.get_or_init(|| crate::shared_packages::packages().iter().filter_map(|pkg| {
+    let all = SHOTS.get(|| crate::shared_packages::packages().iter().filter_map(|pkg| {
         let (m, _) = runtime.read_package(&pkg.swf).ok()?;
         Some(m.main_class()?.methods.iter()
             .filter_map(|meth| match crate::model::declare::returned(&meth.function.body) { Some(Value::Arr(list)) => Some(list), _ => None })
@@ -1299,7 +1300,7 @@ mod landing_stats_tests {
 /// each point as a layer the whole length of every animation named for it
 /// an animation's art turned `deg` degrees clockwise about the fighter's origin: a picture or a point
 /// about it whole, a box (which stays square to the axes) by its middle, its sides swapped on a
-/// quarter turn. a symbol another animation shows too is copied first, so that one keeps its own
+/// quarter turn, an item's box about the hand that holds it. a symbol another animation shows too is copied first, so that one keeps its own
 fn turn_art(json: &mut serde_json::Value, anim: &str, deg: f64, key: &str) -> bool {
     let Some(layers) = json["animations"].as_array().and_then(|a| a.iter().find(|a| a["name"] == anim))
         .and_then(|a| a["layers"].as_array()).map(|ls| ls.iter().filter_map(|l| l.as_str().map(String::from)).collect::<Vec<_>>()) else { return false };
@@ -1339,6 +1340,15 @@ fn turn_art(json: &mut serde_json::Value, anim: &str, deg: f64, key: &str) -> bo
                 let (ax, ay) = turn(n(sym, "x", 0.0) + px * sx, n(sym, "y", 0.0) + py * sy);
                 sym["x"] = serde_json::json!(ax - px * sx); sym["y"] = serde_json::json!(ay - py * sy);
                 sym["rotation"] = serde_json::json!(n(sym, "rotation", 0.0) + deg);
+            }
+            // (one held by a point that is not its middle, an item's by the hand, turns about it with the art)
+            "COLLISION_BOX" if (n(sym, "pivotY", 0.0) - n(sym, "scaleY", 0.0) / 2.0).abs() > 0.02 && !sym["pivotY"].is_null() => {
+                let (x, y, px, py, was) = (n(sym, "x", 0.0), n(sym, "y", 0.0), n(sym, "pivotX", 0.0), n(sym, "pivotY", 0.0), n(sym, "rotation", 0.0));
+                let now = (was + deg).rem_euclid(360.0);
+                let (at, off) = (crate::entity_transform::collision_box_anchor(x, y, px, py, was), crate::entity_transform::collision_box_anchor(0.0, 0.0, px, py, now));
+                let (ax, ay) = turn(at.0, at.1);
+                sym["x"] = serde_json::json!(ax - off.0); sym["y"] = serde_json::json!(ay - off.1);
+                sym["rotation"] = serde_json::json!(now);
             }
             "COLLISION_BOX" => {
                 let (w, h) = (n(sym, "scaleX", 0.0), n(sym, "scaleY", 0.0));

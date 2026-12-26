@@ -28,7 +28,7 @@ pub fn create(kind: &str, name: &str, parent: &Path) -> Result<PathBuf, String> 
         let template = crate::new_project::create(kind, name, &scratch)?;
         let template = template.parent().ok_or("the template has no folder")?;
         let out = scratch.join(".package");
-        let package = match kind { "music" => music(template, &out), "stage" => stage(template, &out), _ => character(template, &out) }.map_err(|e| format!("{e:#}"))?;
+        let package = api_layer().and_then(|api| match kind { "music" => music(template, &out, &api), "stage" => stage(template, &out, &api, &music_ids()?), _ => character(template, &out, &api) }).map_err(|e| format!("{e:#}"))?;
         let mut opts = ssf2_converter::ConvertOptions::new(&package);
         opts.output = parent.to_path_buf();
         if !name.trim().is_empty() { opts.display_name = Some(name.trim().to_string()); }
@@ -49,18 +49,31 @@ pub struct ApiLayer {
     pub version: u8,
 }
 
-/// the api layer, taken from the installed game's packages as they compiled it
-pub fn api_layer() -> Result<ApiLayer> {
+/// what the installed game lists, and the folder its packages are in
+fn installed() -> Result<(ssf2_converter::ssf2_manifest::Inventory, PathBuf)> {
     let app = crate::config::Config::load().ssf2_app().ok_or_else(|| anyhow!("SSF2 isn't installed, and a new SSF2 project is built from its packages"))?;
     let swf = crate::ssf2::ssf2_swf_path(&app);
     let data = swf.parent().map(|p| p.join("data")).unwrap_or_default();
-    let inv = ssf2_converter::ssf2_manifest::read(&swf, &data)?;
+    Ok((ssf2_converter::ssf2_manifest::read(&swf, &data)?, data))
+}
+
+/// the music a new stage plays: the first of the installed game's
+fn music_ids() -> Result<Vec<String>> { Ok(installed()?.0.music.into_keys().take(3).collect()) }
+
+/// the api layer, taken from the installed game's packages as they compiled it
+pub fn api_layer() -> Result<ApiLayer> {
+    let (inv, data) = installed()?;
     let file = |e: &ssf2_converter::ssf2_manifest::Entry| data.join(if e.file_pub.is_empty() { &e.file } else { &e.file_pub });
     // (two packages of different kinds: what they declare alike is what every package is built on)
     let a = inv.character.values().map(file).find(|f| f.is_file()).ok_or_else(|| anyhow!("the game has no fighter's package to read"))?;
     let b = inv.music.values().chain(inv.stage.values()).map(file).find(|f| f.is_file()).ok_or_else(|| anyhow!("the game has no package of another kind to read"))?;
-    let read = |f: &Path| -> Result<(BTreeMap<String, String>, Vec<Vec<u8>>, u8)> {
-        let swf = ssf2_converter::ssf::decompress(&std::fs::read(f)?)?;
+    layer_of(&std::fs::read(a)?, &std::fs::read(b)?)
+}
+
+/// the classes two packages declare alike, as the second has them, in the version the first is written in
+fn layer_of(a: &[u8], b: &[u8]) -> Result<ApiLayer> {
+    let read = |f: &[u8]| -> Result<(BTreeMap<String, String>, Vec<Vec<u8>>, u8)> {
+        let swf = ssf2_converter::ssf::decompress(f)?;
         let version = swf.get(3).copied().unwrap_or(10);
         let parsed = ssf2_converter::swf_parser::parse(&swf)?;
         let mut out = BTreeMap::new();
@@ -69,7 +82,7 @@ pub fn api_layer() -> Result<ApiLayer> {
         }
         Ok((out, parsed.abc_blocks, version))
     };
-    let ((one, _, version), (two, from, _)) = (read(&a)?, read(&b)?);
+    let ((one, _, version), (two, from, _)) = (read(a)?, read(b)?);
     let classes: Vec<String> = one.into_iter().filter(|(n, t)| two.get(n) == Some(t)).map(|(n, _)| n).collect();
     if classes.is_empty() { bail!("the game's packages declare nothing alike") }
     // (as the game compiled them: a class written back out as source is a reading of it, not the same code)
@@ -101,12 +114,11 @@ fn audio_file(project: &Path, id: &str) -> Option<PathBuf> {
 }
 
 /// the music template as an SSF2 package of music: its track, where it loops, and its song's details
-pub fn music(template: &Path, out: &Path) -> Result<PathBuf> {
+pub fn music(template: &Path, out: &Path, api: &ApiLayer) -> Result<PathBuf> {
     let m = manifest(template)?;
     let id = m["resourceId"].as_str().ok_or_else(|| anyhow!("the template's manifest names no resourceId"))?.to_string();
     let track = m["content"].as_array().into_iter().flatten().find(|c| c["type"] == "music").ok_or_else(|| anyhow!("the template has no music"))?;
     let audio = track["audioId"].as_str().and_then(|a| audio_file(template, a)).ok_or_else(|| anyhow!("the template's track has no audio file"))?;
-    let api = api_layer()?;
     let mut sources = vec![];
     let class = format!("{id}_track");
     let title = track["title"].as_str().or(track["name"].as_str()).unwrap_or(&id).to_string();
@@ -117,14 +129,14 @@ pub fn music(template: &Path, out: &Path) -> Result<PathBuf> {
     sources.push(as3c::Source { path: "Main.as".into(), text: fill(include_str!("../templates/ssf2/music/Main.as"), &values) });
     sources.push(as3c::Source { path: format!("{class}.as"), text: fill(include_str!("../templates/ssf2/music/Track.as"), &values) });
     let code = as3c::compile_beside(&api.classes, &sources).map_err(|e| anyhow!("the music's code does not compile: {}", e.join("; ")))?;
-    let mut parts = Parts { code, base: api.blocks, ..Default::default() };
+    let mut parts = Parts { code, base: api.blocks.clone(), ..Default::default() };
     parts.sounds.insert(class, ssf2_converter::sound_extractor::decode_file(&audio)?);
     write(out, &id, &package_build::swf(&parts, api.version, 30.0)?)
 }
 
 /// the stage template as an SSF2 stage: its pictures and collision where `templates/ssf2/stage/port.jsonc`
-/// puts them, its script and moving platform as `templates/ssf2/stage/*.as` port them
-pub fn stage(template: &Path, out: &Path) -> Result<PathBuf> {
+/// puts them, its script and moving platform as `templates/ssf2/stage/*.as` port them, playing `music`
+pub fn stage(template: &Path, out: &Path, api: &ApiLayer, music: &[String]) -> Result<PathBuf> {
     use package_build::{Clip, Place, What};
     let m = manifest(template)?;
     let id = m["content"].as_array().into_iter().flatten().find(|c| c["type"] == "stage").and_then(|c| c["id"].as_str())
@@ -239,13 +251,9 @@ pub fn stage(template: &Path, out: &Path) -> Result<PathBuf> {
         Place { depth: 3, what: What::Clip(stage_clip), matrix: [1.0, 0.0, 0.0, 1.0, cx, cy], name: Some("stageMC".into()), alpha: 1.0 },
     ];
 
-    let api = api_layer()?;
     let mut sources = vec![];
-    let app = crate::config::Config::load().ssf2_app().ok_or_else(|| anyhow!("SSF2 isn't installed"))?;
-    let swf_path = crate::ssf2::ssf2_swf_path(&app);
-    let inv = ssf2_converter::ssf2_manifest::read(&swf_path, &swf_path.parent().map(|p| p.join("data")).unwrap_or_default())?;
-    // (the template's own music is Fraymakers'; the stage plays the first of the game's own)
-    let music = inv.music.keys().take(3).map(|k| format!("{{ id: \"{}\" }}", quoted(k))).collect::<Vec<_>>().join(", ");
+    // (the template's own music is Fraymakers', so the stage plays the game's)
+    let music = music.iter().map(|k| format!("{{ id: \"{}\" }}", quoted(k))).collect::<Vec<_>>().join(", ");
     let pc = &port["cameraStart"];
     let (death, camera) = (&port["death"], &port["camera"]);
     let fmt = |v: f64| format!("{v:.3}");
@@ -269,7 +277,7 @@ pub fn stage(template: &Path, out: &Path) -> Result<PathBuf> {
         sources.push(as3c::Source { path: format!("{class}.as"), text: fill(include_str!("../templates/ssf2/stage/Marker.as"), &BTreeMap::from([("class", class.clone()), ("body", body.clone())])) });
     }
     parts.code = as3c::compile_beside(&api.classes, &sources).map_err(|e| anyhow!("the stage's code does not compile: {}", e.join("; ")))?;
-    parts.base = api.blocks;
+    parts.base = api.blocks.clone();
     write(out, &id, &package_build::swf(&parts, api.version, 30.0)?)
 }
 
@@ -278,7 +286,7 @@ pub fn stage(template: &Path, out: &Path) -> Result<PathBuf> {
 /// the template's), with its pictures and boxes at SSF2's size and its frame scripts as the port
 /// writes them, on a timeline labelled the way a fighter's is; its stats, attacks and projectile
 /// as the port states them, in a `Main` and the fighter's own class
-pub fn character(template: &Path, out: &Path) -> Result<PathBuf> {
+pub fn character(template: &Path, out: &Path, api: &ApiLayer) -> Result<PathBuf> {
     use package_build::{Clip, Place, What};
     let m = manifest(template)?;
     let fighter = m["content"].as_array().into_iter().flatten().find(|c| c["type"] == "character").ok_or_else(|| anyhow!("the template has no character"))?;
@@ -486,11 +494,10 @@ pub fn character(template: &Path, out: &Path) -> Result<PathBuf> {
         ("movieclips", quoted_list(&[format!("{id}_fighter"), proj_class.clone()])), ("sounds", quoted_list(&sounds)),
         ("cdata", cdata.clone()), ("adata", adata.clone()), ("pdata", pdata.clone()), ("class", ext.clone()),
     ]);
-    let api = api_layer()?;
     sources.push(as3c::Source { path: "Main.as".into(), text: fill(include_str!("../templates/ssf2/character/Main.as"), &values) });
     sources.push(as3c::Source { path: format!("{ext}.as"), text: fill(include_str!("../templates/ssf2/character/Ext.as"), &values) });
     parts.code = as3c::compile_beside(&api.classes, &sources).map_err(|e| anyhow!("the fighter's code does not compile: {}", e.join("; ")))?;
-    parts.base = api.blocks;
+    parts.base = api.blocks.clone();
     write(out, &id, &package_build::swf(&parts, api.version, 30.0)?)
 }
 
@@ -504,82 +511,177 @@ fn write(out: &Path, id: &str, swf: &[u8]) -> Result<PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    /// the music template, as the app fetches it, made a package of SSF2 music: it reads back as
-    /// music with the template's song. needs the template (`PEPTIDE_TEMPLATE_DIR`, holding
-    /// `music/`) and the installed game; skips without them.
+    use serde_json::{json, Value};
+    use ssf2_converter::sound_extractor::write_wav;
+    use std::path::{Path, PathBuf};
+    use test_content::{flat, tone, Fighter};
+
+    /// what two packages of different kinds are built on: the tests' own layer
+    fn layer() -> super::ApiLayer { super::layer_of(&Fighter::rival().package(), &test_content::music()).unwrap() }
+
+    /// a template of one content, in an empty folder of its own
+    fn template(name: &str, content: Value) -> (PathBuf, PathBuf) {
+        let root = std::env::temp_dir().join(format!("peptide-ssf2-new-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for d in ["entities", "audio", "sprites/Stage", "sprites/Parallax", "sprites/Platforms"] { std::fs::create_dir_all(root.join("template/library").join(d)).unwrap(); }
+        std::fs::write(root.join("template/library/manifest.json"), json!({ "resourceId": content["id"], "content": [content] }).to_string()).unwrap();
+        (root.clone(), root.join("template"))
+    }
+    fn write(at: &Path, v: Value) { std::fs::write(at, v.to_string()).unwrap(); }
+    fn swf_of(package: &Path) -> Vec<u8> { ssf2_converter::ssf::decompress(&std::fs::read(package).unwrap()).unwrap() }
+    fn port(text: &str) -> Value { serde_json::from_str(&ssf2_converter::mappings::strip_jsonc(text)).unwrap() }
+
+    /// the classes two packages both have, as they are compiled there, and none of either's own
     #[test]
-    fn the_music_template_is_a_package_of_music() {
-        let Ok(dir) = std::env::var("PEPTIDE_TEMPLATE_DIR") else { return };
-        let template = std::path::Path::new(&dir).join("music");
-        if crate::config::Config::load().ssf2_app().is_none() || !template.is_dir() { return }
-        let out = std::env::temp_dir().join(format!("peptide-ssf2-music-{}", std::process::id()));
-        let path = super::music(&template, &out).unwrap();
-        let swf = ssf2_converter::ssf::decompress(&std::fs::read(&path).unwrap()).unwrap();
-        let (track, music) = ssf2_converter::sound_extractor::music_track_in(&swf, "").unwrap();
-        assert!(music, "its code says it is music");
-        assert_eq!(track.title, "Bits for Breakfast");
-        assert_eq!(track.loop_ms, 1364.0);
-        assert!(track.sound.duration_secs() > 140.0, "{}", track.sound.duration_secs());
-        let _ = std::fs::remove_dir_all(&out);
+    fn the_api_layer_is_what_two_packages_declare_alike() {
+        let layer = layer();
+        let mut want = test_content::api().classes.clone();
+        want.sort();
+        assert_eq!((layer.classes, layer.version), (want.clone(), 10));
+        let mut held: Vec<String> = layer.blocks.iter().flat_map(|b| ssf2_converter::as3_source::classes(b).unwrap()).map(|c| c.name).collect();
+        held.sort();
+        assert_eq!(held, want);
+        // (a package beside itself shares everything, one of nothing alike is no layer)
+        let bare = test_content::Parts { code: as3c::compile_bytes(&[test_content::source("Main", "package {\n\tpublic class Main {\n\t}\n}\n")]).unwrap(), ..Default::default() };
+        let bare = ssf2_converter::package_build::container(&ssf2_converter::package_build::swf(&bare, 10, 30.0).unwrap());
+        assert!(super::layer_of(&test_content::music(), &bare).is_err_and(|e| e.to_string().contains("nothing alike")));
     }
 
-    /// the character template, made an SSF2 fighter and opened as a project: one animation for each
-    /// frame of the port, named as the fighter's frame labels, with the template's pictures and
-    /// boxes, and its stats read back as the port states them
+    /// a music template made a package of SSF2 music: it reads back as music with the template's song,
+    /// where it loops and all of its track
+    #[test]
+    fn the_music_template_is_a_package_of_music() {
+        let (root, dir) = template("music", json!({ "type": "music", "id": "tune", "audioId": "tune_audio", "title": "A Tune, Twice", "artist": "Nobody", "loopPoint": 1364 }));
+        write_wav(&tone(330.0, 2.0), &dir.join("library/audio/song.wav")).unwrap();
+        write(&dir.join("library/audio/song.wav.meta"), json!({ "id": "tune_audio", "guid": "g" }));
+        // (a shorter sound beside it, under another id, is not the track)
+        write_wav(&tone(330.0, 0.5), &dir.join("library/audio/another.wav")).unwrap();
+        write(&dir.join("library/audio/another.wav.meta"), json!({ "id": "another", "guid": "h" }));
+        let path = super::music(&dir, &root.join("out"), &layer()).unwrap();
+        assert_eq!(path, root.join("out/tune.ssf"));
+        let (track, music) = ssf2_converter::sound_extractor::music_track_in(&swf_of(&path), "").unwrap();
+        assert!(music, "its code says it is music");
+        assert_eq!((track.title.as_str(), track.artist.as_str(), track.loop_ms), ("A Tune, Twice", "Nobody", 1364.0));
+        assert!((track.sound.duration_secs() - 2.0).abs() < 0.05, "{}", track.sound.duration_secs());
+        assert_eq!((track.sound.sample_rate, track.sound.stereo), (22050, true));
+        // (a title with quotes and a backslash is one the package's code still holds whole)
+        let quoted = r#"The "Best" \ Tune"#;
+        write(&dir.join("library/manifest.json"), json!({ "resourceId": "tune", "content": [{ "type": "music", "id": "tune", "audioId": "tune_audio", "title": quoted }] }));
+        let path = super::music(&dir, &root.join("out"), &layer()).unwrap();
+        assert_eq!(ssf2_converter::sound_extractor::music_track_in(&swf_of(&path), "").unwrap().0.title, quoted);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// a character template (an animation for each the port names), made an SSF2 fighter and opened as
+    /// a project: one animation for each frame of the port, named as the fighter's frame labels, with
+    /// the template's pictures and boxes where they were, and its stats read back as the port states them
     #[test]
     fn the_character_template_is_an_ssf2_fighter() {
-        let Ok(dir) = std::env::var("PEPTIDE_TEMPLATE_DIR") else { return };
-        let template = std::path::Path::new(&dir).join("character");
-        if crate::config::Config::load().ssf2_app().is_none() || !template.is_dir() { return }
-        let out = std::env::temp_dir().join(format!("peptide-ssf2-character-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&out);
-        let path = super::character(&template, &out.join(".package")).unwrap();
+        let (root, dir) = template("character", json!({ "type": "character", "id": "charactertemplate", "name": "Newcomer" }));
+        let port = port(include_str!("../templates/ssf2/character/port.jsonc"));
+        let lib = dir.join("library");
+        for (name, rgb) in [("body", [40, 90, 160]), ("shot", [220, 90, 20])] {
+            flat(8, 8, rgb).save(lib.join(format!("sprites/{name}.png"))).unwrap();
+            write(&lib.join(format!("sprites/{name}.png.meta")), json!({ "guid": format!("g-{name}") }));
+        }
+        for name in ["jump1", "attack1"] { write_wav(&tone(500.0, 0.05), &lib.join(format!("audio/{name}.wav"))).unwrap(); }
+        // (each animation four of the template's frames, the attack's box on the last two; one six frames long)
+        let entity = |id: &str, picture: &str, anims: &[&str]| {
+            let (mut animations, mut layers, mut keyframes) = (vec![], vec![], vec![]);
+            for a in anims {
+                let len = if *a == "jab2" { 6 } else { 4 };
+                let all = [("Image", "IMAGE", vec![(json!("picture"), len)]), ("hurtbox0", "COLLISION_BOX", vec![(json!("hurt"), len)]), ("hitbox0", "COLLISION_BOX", vec![(Value::Null, 2), (json!("hit"), len - 2)])];
+                for (name, kind, kfs) in all {
+                    let l = format!("{a}-{name}");
+                    let ids: Vec<String> = (0..kfs.len()).map(|i| format!("{l}-{i}")).collect();
+                    for (id, (symbol, length)) in ids.iter().zip(&kfs) { keyframes.push(json!({ "$id": id, "type": kind, "length": length, "symbol": symbol })); }
+                    layers.push(json!({ "$id": l, "name": name, "type": kind, "keyframes": ids }));
+                }
+                animations.push(json!({ "$id": a, "name": a, "layers": [format!("{a}-hitbox0"), format!("{a}-hurtbox0"), format!("{a}-Image")] }));
+            }
+            json!({ "id": id, "guid": id, "animations": animations, "layers": layers, "keyframes": keyframes, "symbols": [
+                { "$id": "picture", "type": "IMAGE", "imageAsset": picture, "x": -26, "y": -65, "scaleX": 6.5, "scaleY": 8.125, "rotation": 0, "alpha": 1 },
+                { "$id": "hurt", "type": "COLLISION_BOX", "x": -13, "y": -65, "scaleX": 26, "scaleY": 65 },
+                { "$id": "hit", "type": "COLLISION_BOX", "x": 13, "y": -39, "scaleX": 39, "scaleY": 13 }] })
+        };
+        let frames = port["frames"].as_array().unwrap();
+        let anims: std::collections::BTreeSet<&str> = frames.iter().flat_map(|f| f["anims"].as_array().unwrap()).map(|a| a.as_str().unwrap()).collect();
+        write(&lib.join("entities/character.entity"), entity("charactertemplate", "g-body", &anims.into_iter().collect::<Vec<_>>()));
+        write(&lib.join("entities/shot.entity"), entity("charactertemplateShot", "g-shot", &["projectileIdle"]));
+
+        let path = super::character(&dir, &root.join("package"), &layer()).unwrap();
+        // (in the package, at SSF2's size)
+        let buf = ssf2_converter::swf::decompress_swf(&swf_of(&path)[..]).unwrap();
+        let parsed = ssf2_converter::swf::parse_swf(&buf).unwrap();
+        let hit = parsed.tags.iter().filter_map(|t| match t { ssf2_converter::swf::Tag::DefineSprite(s) => Some(&s.tags), _ => None }).flatten().find_map(|t| match t {
+            ssf2_converter::swf::Tag::PlaceObject(p) if p.name.is_some_and(|n| n == "attackBox") => p.matrix, _ => None }).expect("a placed attack box");
+        let near = |a: f64, b: f64| (a - b).abs() < 0.06;
+        assert!(near(hit.tx.to_pixels(), 10.0) && near(hit.ty.to_pixels(), -30.0) && near(hit.a.to_f64() * 100.0, 30.0) && near(hit.d.to_f64() * 100.0, 10.0), "{hit:?}");
+
         let mut opts = ssf2_converter::ConvertOptions::new(&path);
-        opts.output = out.clone();
+        opts.output = root.join("made");
         let summary = crate::native_project::convert_new(opts, true, false).unwrap();
-        let dir = crate::native_project::project_folder(&summary);
+        let made = crate::native_project::project_folder(&summary);
         let mut files = Vec::new();
-        crate::trail_view::walk(&dir.join("library/entities"), "entity", &mut files);
-        let port: serde_json::Value = serde_json::from_str(&ssf2_converter::mappings::strip_jsonc(include_str!("../templates/ssf2/character/port.jsonc"))).unwrap();
-        let labels: Vec<&str> = port["frames"].as_array().unwrap().iter().map(|f| f["xframe"].as_str().unwrap()).collect();
-        let fighter = files.iter().map(|f| serde_json::from_str::<serde_json::Value>(&std::fs::read_to_string(f).unwrap()).unwrap())
+        crate::trail_view::walk(&made.join("library/entities"), "entity", &mut files);
+        let labels: Vec<&str> = frames.iter().map(|f| f["xframe"].as_str().unwrap()).collect();
+        let fighter = files.iter().map(|f| serde_json::from_str::<Value>(&std::fs::read_to_string(f).unwrap()).unwrap())
             .find(|e| e["animations"].as_array().is_some_and(|a| a.len() == labels.len())).expect("an entity with an animation for each label");
         let names: Vec<&str> = fighter["animations"].as_array().unwrap().iter().map(|a| a["name"].as_str().unwrap()).collect();
         assert_eq!(names, labels);
         // (played a frame to each of the package's)
-        assert_eq!(crate::native_project::fps_of(&dir), crate::native_project::PACKAGE_FPS);
-        // (pictures and boxes on its jab)
-        let layers: std::collections::BTreeMap<&str, &serde_json::Value> = fighter["layers"].as_array().unwrap().iter().map(|l| (l["$id"].as_str().unwrap(), l)).collect();
+        assert_eq!(crate::native_project::fps_of(&made), crate::native_project::PACKAGE_FPS);
+        // (its jab: the port's three animations one after another, two, three and two frames, the box on the last of each)
+        let by = |list: &str, id: &Value| fighter[list].as_array().unwrap().iter().find(|x| x["$id"] == *id).unwrap_or(&Value::Null);
         let jab = fighter["animations"].as_array().unwrap().iter().find(|a| a["name"] == "a").unwrap();
-        let kinds: Vec<&str> = jab["layers"].as_array().unwrap().iter().filter_map(|l| layers[l.as_str().unwrap()]["type"].as_str()).collect();
-        assert!(kinds.contains(&"IMAGE") && kinds.contains(&"COLLISION_BOX"), "{kinds:?}");
-        // (and what it declares reads back from its stats scripts)
-        let declared = crate::native_project::declared_of(&dir).unwrap();
-        assert!(declared.values().any(|d| d.stats.is_some() && !d.attacks.is_empty()), "{:?}", declared.keys().collect::<Vec<_>>());
+        // (what each layer of it shows on each frame)
+        let lines: Vec<(&str, Vec<&Value>)> = jab["layers"].as_array().unwrap().iter().map(|l| by("layers", l)).map(|l| (l["type"].as_str().unwrap(),
+            l["keyframes"].as_array().unwrap().iter().map(|k| by("keyframes", k)).flat_map(|k| vec![by("symbols", &k["symbol"]); k["length"].as_u64().unwrap() as usize]).collect())).collect();
+        let at = |v: &Value| (!v.is_null()).then(|| ["x", "y", "scaleX", "scaleY"].map(|k| (v[k].as_f64().unwrap() * 100.0).round() / 100.0));
+        let shown = |kind: &str| -> Vec<Vec<Option<[f64; 4]>>> { lines.iter().filter(|(k, _)| *k == kind).map(|(_, l)| l.iter().map(|v| at(v)).collect()).collect() };
+        // (the template's sizes over the 1.3 Fraymakers is larger by)
+        assert_eq!(shown("IMAGE"), [vec![Some([-20.0, -50.0, 5.0, 6.25]); 7]]);
+        let (hit, hurt) = (Some([10.0, -30.0, 30.0, 10.0]), Some([-10.0, -50.0, 20.0, 50.0]));
+        let mut boxes = shown("COLLISION_BOX");
+        boxes.sort_by_key(|b| b[0].is_some());
+        assert_eq!(boxes, [vec![None, hit, None, hit, hit, None, hit], vec![hurt; 7]]);
+        let declared = crate::native_project::declared_of(&made).unwrap();
         // (under the id the package registers, which is the one the game asks for it by)
-        assert_eq!(declared.keys().map(String::as_str).collect::<Vec<_>>(), [path.file_stem().unwrap().to_str().unwrap()]);
-        let _ = std::fs::remove_dir_all(&out);
+        assert_eq!(declared.keys().map(String::as_str).collect::<Vec<_>>(), ["charactertemplate"]);
+        let d = &declared["charactertemplate"];
+        let stats = d.stats.as_ref().unwrap();
+        assert_eq!((stats.values["weight1"], stats.values["width"], stats.values["gravity"], stats.names["displayName"].as_str()), (100.0, 22.31, 2.46, "Newcomer"));
+        let box_of = |b: &std::collections::BTreeMap<String, f64>| ["damage", "direction", "power", "kbConstant"].map(|k| b[k]);
+        let attack = |name: &str| { let a = d.attacks.values().find(|a| a.source == name).unwrap_or_else(|| panic!("no {name}")); a.hitboxes.iter().map(box_of).collect::<Vec<_>>() };
+        assert_eq!(attack("a"), [[2.0, 80.0, 23.8, 6.0]]);
+        assert_eq!(attack("a_air_backward")[0], [8.0, 361.0, 65.5, 65.5]);
+        assert_eq!(attack("a_air_backward")[1][0], 14.0);
+        assert_eq!(d.projectiles.iter().map(|(k, p)| (k.as_str(), p.hitboxes.iter().map(box_of).collect())).collect::<Vec<(&str, Vec<[f64; 4]>)>>(), [("charactertemplate_projectile", vec![[6.0, 80.0, 77.4, 35.7]])]);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// the stage template, made an SSF2 stage: it reads back as a stage with the template's ground,
-    /// platforms and boxes, in SSF2's units
+    /// a stage template made an SSF2 stage: it reads back as a stage with the port's ground, platforms,
+    /// starts and boxes, in the template's own units, playing the music it is given
     #[test]
     fn the_stage_template_is_an_ssf2_stage() {
-        let Ok(dir) = std::env::var("PEPTIDE_TEMPLATE_DIR") else { return };
-        let template = std::path::Path::new(&dir).join("stage");
-        if crate::config::Config::load().ssf2_app().is_none() || !template.is_dir() { return }
-        let out = std::env::temp_dir().join(format!("peptide-ssf2-stage-{}", std::process::id()));
-        let path = super::stage(&template, &out).unwrap();
+        let (root, dir) = template("stage", json!({ "type": "stage", "id": "stagetemplate" }));
+        for (at, w, h) in [("Stage/stagetemplate_main", 64, 40), ("Stage/stagetemplate_foreground", 64, 20), ("Parallax/stagetemplate_parallax0", 64, 48),
+            ("Parallax/stagetemplate_parralax1", 80, 20), ("Parallax/stagetemplate_parralax2", 72, 20), ("Platforms/platform", 40, 10)] {
+            flat(w, h, [w as u8, h as u8, 90]).save(dir.join(format!("library/sprites/{at}.png"))).unwrap();
+        }
+        let path = super::stage(&dir, &root.join("out"), &layer(), &["bgm_one".into(), "bgm_two".into()]).unwrap();
         let model = ssf2_converter::stage_parser::parse_stage_opts(&path, false).unwrap();
-        eprintln!("{:?}", (&model.id, &model.platforms, &model.death_box, &model.camera_box, &model.entrances, &model.ledges));
+        let near = |a: &[f64], b: &[f64]| a.len() == b.len() && a.iter().zip(b).all(|(a, b)| (a - b).abs() < 0.6);
+        let rect = |b: &ssf2_converter::stage_parser::Rect| [b.x, b.y, b.w, b.h];
         assert_eq!(model.id, "stagetemplate");
-        assert_eq!(model.entrances.len(), 4);
-        assert_eq!(model.respawns.len(), 4);
-        assert_eq!(model.platforms.len(), 3);
-        let d = model.death_box.unwrap();
-        assert!((d.x + 988.0).abs() < 0.1 && (d.w - 1950.0).abs() < 0.1 && (d.h - 1250.0).abs() < 0.1, "{d:?}");
-        let e = &model.entrances[0];
-        assert!((e.x + 239.0).abs() < 0.1 && (e.y - 60.0).abs() < 0.1, "{e:?}");
-        let _ = std::fs::remove_dir_all(&out);
+        let ground: Vec<(bool, [f64; 4])> = model.platforms.iter().map(|p| (p.drop_through, rect(&p.rect))).collect();
+        let want = [(false, [-275.0, 123.0, 513.0, 227.0]), (true, [-212.0, -26.0, 143.0, 10.4]), (true, [33.0, -26.0, 143.0, 10.4])];
+        assert!(ground.len() == 3 && ground.iter().zip(&want).all(|(a, b)| a.0 == b.0 && near(&a.1, &b.1)), "{ground:?}");
+        assert!(near(&rect(model.death_box.as_ref().unwrap()), &[-988.0, -589.0, 1950.0, 1250.0]) && near(&rect(model.camera_box.as_ref().unwrap()), &[-839.0, -439.0, 1650.0, 950.0]), "{:?} {:?}", model.death_box, model.camera_box);
+        let places = |list: &[ssf2_converter::stage_parser::SpawnPoint]| list.iter().flat_map(|s| [s.x, s.y]).collect::<Vec<_>>();
+        assert!(near(&places(&model.entrances), &[-239.0, 60.0, 211.0, 60.0, -98.0, 60.0, 61.0, 60.0]) && near(&places(&model.respawns), &[-18.5, 70.0, -18.5, 70.0, -18.5, 70.0, -18.5, 70.0]), "{:?} {:?}", model.entrances, model.respawns);
+        assert!(model.ledges.is_some_and(|(l, r)| near(&[l, r], &[-275.0, 238.0])), "{:?}", model.ledges);
+        assert_eq!((&model.ssf2_music[..], &model.cam_backgrounds[..], model.warnings.len()), (&["bgm_one".to_string(), "bgm_two".to_string()][..], &["stagetemplate_bg".to_string()][..], 0), "{:?}", model.warnings);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

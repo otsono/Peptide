@@ -1,0 +1,239 @@
+{
+  "animations": [
+    {
+      "$id": "2596adae-00fc-5d9e-9f9b-bf23d8fbebe5",
+      "layers": [
+        "12478bbb-4b61-5091-b646-a15a299497d6"
+      ],
+      "name": "projectileSpawn",
+      "pluginMetadata": {}
+    },
+    {
+      "$id": "bc2f63f3-01a6-5405-9e47-332c68cd7aeb",
+      "layers": [
+        "9439b7e5-4a6b-5b2f-b430-a86afaa71831",
+        "725fcc87-8f9e-581c-ac69-d898166a033a"
+      ],
+      "name": "projectileIdle",
+      "pluginMetadata": {}
+    },
+    {
+      "$id": "082c3339-83c5-5e17-9c62-9a394d6abccb",
+      "layers": [
+        "2ce61878-e322-545e-9a5e-772a794fcde2",
+        "586dc704-ae15-5f78-8ae1-30ef98e5ba9d"
+      ],
+      "name": "projectileDestroy",
+      "pluginMetadata": {}
+    }
+  ],
+  "export": true,
+  "guid": "5abce9c3-720b-51c9-952d-c272bdb07867",
+  "id": "heroshotProjectile",
+  "keyframes": [
+    {
+      "$id": "3d1937e3-60ec-56a6-a19e-6d64e48630af",
+      "length": 2,
+      "pluginMetadata": {},
+      "symbol": "86c90543-266b-5726-a6f5-9936c9a268e2",
+      "tweenType": "LINEAR",
+      "tweened": false,
+      "type": "IMAGE"
+    },
+    {
+      "$id": "884d5863-a2bb-5588-98d6-1c274c40b8ee",
+      "length": 2,
+      "pluginMetadata": {},
+      "symbol": "1af86e9a-5475-5c68-bad7-e0a2e9812e92",
+      "tweenType": "LINEAR",
+      "tweened": false,
+      "type": "IMAGE"
+    },
+    {
+      "$id": "d4337255-7e40-5350-93bf-de9964392d6d",
+      "length": 2,
+      "pluginMetadata": {},
+      "symbol": "6249ab38-76bd-5bbd-a9f7-cd9d2d336c43",
+      "tweenType": "LINEAR",
+      "tweened": false,
+      "type": "IMAGE"
+    },
+    {
+      "$id": "3cdaadc9-f618-5e9e-8ac6-3f97fdd74744",
+      "length": 6,
+      "pluginMetadata": {},
+      "symbol": "724f5720-08ca-5f39-9043-422c67d61b63",
+      "tweenType": "LINEAR",
+      "tweened": false,
+      "type": "COLLISION_BOX"
+    },
+    {
+      "$id": "5cda8d46-7620-518e-ab07-13890f2dcfe9",
+      "length": 2,
+      "pluginMetadata": {},
+      "symbol": "86c90543-266b-5726-a6f5-9936c9a268e2",
+      "tweenType": "LINEAR",
+      "tweened": false,
+      "type": "IMAGE"
+    },
+    {
+      "$id": "789a659f-54de-566d-a5bb-f25c9be94c16",
+      "length": 2,
+      "pluginMetadata": {},
+      "symbol": "6249ab38-76bd-5bbd-a9f7-cd9d2d336c43",
+      "tweenType": "LINEAR",
+      "tweened": false,
+      "type": "IMAGE"
+    },
+    {
+      "$id": "7bf4d216-652d-5aba-a51b-ff2eccb981f4",
+      "length": 2,
+      "pluginMetadata": {},
+      "symbol": null,
+      "tweenType": "LINEAR",
+      "tweened": false,
+      "type": "FRAME_SCRIPT"
+    }
+  ],
+  "layers": [
+    {
+      "$id": "9439b7e5-4a6b-5b2f-b430-a86afaa71831",
+      "hidden": false,
+      "keyframes": [
+        "3d1937e3-60ec-56a6-a19e-6d64e48630af",
+        "884d5863-a2bb-5588-98d6-1c274c40b8ee",
+        "d4337255-7e40-5350-93bf-de9964392d6d"
+      ],
+      "locked": false,
+      "name": "Image Layer",
+      "pluginMetadata": {},
+      "type": "IMAGE"
+    },
+    {
+      "$id": "725fcc87-8f9e-581c-ac69-d898166a033a",
+      "defaultAlpha": 0.5,
+      "defaultColor": "0xff0000",
+      "hidden": false,
+      "keyframes": [
+        "3cdaadc9-f618-5e9e-8ac6-3f97fdd74744"
+      ],
+      "locked": false,
+      "name": "hitbox0",
+      "pluginMetadata": {
+        "com.fraymakers.FraymakersMetadata": {
+          "collisionBoxType": "HIT_BOX",
+          "index": 0
+        }
+      },
+      "type": "COLLISION_BOX"
+    },
+    {
+      "$id": "12478bbb-4b61-5091-b646-a15a299497d6",
+      "hidden": false,
+      "keyframes": [
+        "5cda8d46-7620-518e-ab07-13890f2dcfe9"
+      ],
+      "locked": false,
+      "name": "Image Layer",
+      "pluginMetadata": {},
+      "type": "IMAGE"
+    },
+    {
+      "$id": "2ce61878-e322-545e-9a5e-772a794fcde2",
+      "hidden": false,
+      "keyframes": [
+        "789a659f-54de-566d-a5bb-f25c9be94c16"
+      ],
+      "locked": false,
+      "name": "Image Layer",
+      "pluginMetadata": {},
+      "type": "IMAGE"
+    },
+    {
+      "$id": "586dc704-ae15-5f78-8ae1-30ef98e5ba9d",
+      "hidden": false,
+      "keyframes": [
+        "7bf4d216-652d-5aba-a51b-ff2eccb981f4"
+      ],
+      "locked": false,
+      "name": "Frame Script Layer",
+      "pluginMetadata": {},
+      "type": "FRAME_SCRIPT"
+    }
+  ],
+  "paletteMap": {
+    "paletteCollection": "5796fc99-8bb9-5ff6-9674-6ab930e5b61e",
+    "paletteMap": "06204c0c-eefb-5fed-85b8-957cc7c976c3"
+  },
+  "pluginMetadata": {
+    "com.fraymakers.FraymakersMetadata": {
+      "objectType": "PROJECTILE",
+      "version": "0.1.1"
+    }
+  },
+  "plugins": [
+    "com.fraymakers.FraymakersMetadata"
+  ],
+  "symbols": [
+    {
+      "$id": "86c90543-266b-5726-a6f5-9936c9a268e2",
+      "alpha": 1,
+      "imageAsset": "9aff1e59-b843-53fc-88e7-08b0d8854a8a",
+      "pivotX": 0,
+      "pivotY": 0,
+      "pluginMetadata": {},
+      "rotation": 0.0,
+      "scaleX": 1.0,
+      "scaleY": 1.0,
+      "type": "IMAGE",
+      "x": -6.0,
+      "y": -6.0
+    },
+    {
+      "$id": "1af86e9a-5475-5c68-bad7-e0a2e9812e92",
+      "alpha": 1,
+      "imageAsset": "9aff1e59-b843-53fc-88e7-08b0d8854a8a",
+      "pivotX": 0,
+      "pivotY": 0,
+      "pluginMetadata": {},
+      "rotation": 0.0,
+      "scaleX": 1.0,
+      "scaleY": 1.0,
+      "type": "IMAGE",
+      "x": -6.0,
+      "y": -5.0
+    },
+    {
+      "$id": "6249ab38-76bd-5bbd-a9f7-cd9d2d336c43",
+      "alpha": 1,
+      "imageAsset": "9aff1e59-b843-53fc-88e7-08b0d8854a8a",
+      "pivotX": 0,
+      "pivotY": 0,
+      "pluginMetadata": {},
+      "rotation": 0.0,
+      "scaleX": 1.0,
+      "scaleY": 1.0,
+      "type": "IMAGE",
+      "x": -6.0,
+      "y": -4.0
+    },
+    {
+      "$id": "724f5720-08ca-5f39-9043-422c67d61b63",
+      "alpha": 0.5,
+      "color": "0xff0000",
+      "pivotX": 6.0,
+      "pivotY": 6.0,
+      "pluginMetadata": {},
+      "rotation": 0.0,
+      "scaleX": 12.0,
+      "scaleY": 12.0,
+      "type": "COLLISION_BOX",
+      "x": -6.0,
+      "y": -6.0
+    }
+  ],
+  "tags": [],
+  "terrains": [],
+  "tilesets": [],
+  "version": 14
+}

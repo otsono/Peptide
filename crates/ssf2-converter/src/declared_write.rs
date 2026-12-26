@@ -161,7 +161,8 @@ impl Added {
 /// a stat the package does not state, put into the object its stats are stated in: the stat's
 /// name and number pushed after one of its stats stated as a plain number, and the object made with
 /// one more pair. which object that is, is asked of the reader: each one made after that stat is
-/// tried until the new stat reads as `v` and nothing else moved.
+/// tried until the new stat reads as `v` and nothing else moved (one made inside the stats, asked for
+/// a pair more, takes a pair of theirs).
 #[allow(clippy::too_many_arguments)]
 fn added(block: &crate::abc_codec::Abc, fighter: &str, path: &str, v: f64, now: &BTreeMap<String, f64>, tags: &BTreeMap<String, f64>, origins: &[Origin], taken: &[(usize, usize)]) -> Option<Added> {
     const TRIES: usize = 8;
@@ -171,6 +172,7 @@ fn added(block: &crate::abc_codec::Abc, fighter: &str, path: &str, v: f64, now: 
         (!negated && !o.boolean && !taken.contains(&(o.body, o.at))).then_some(o)
     })?;
     let code = &block.bodies.get(beside.body)?.code;
+    let was = abc_parser::bundle_keys(&abc_parser::parse(&crate::abc_codec::write(block)).ok()?, fighter);
     for (at, _) in instructions(code).into_iter().filter(|(a, _)| *a > beside.at && code[*a] == OP_NEWOBJECT).take(TRIES) {
         if taken.contains(&(beside.body, at)) { continue; }
         let mut p = at + 1;
@@ -185,7 +187,8 @@ fn added(block: &crate::abc_codec::Abc, fighter: &str, path: &str, v: f64, now: 
         let got = numbers(&read(&lossy, fighter));
         let right = got.get(path).is_some_and(|g| g.to_bits() == v.to_bits())
             && got.len() == now.len() + 1
-            && now.iter().all(|(p, x)| got.get(p).is_some_and(|g| g.to_bits() == x.to_bits()));
+            && now.iter().all(|(p, x)| got.get(p).is_some_and(|g| g.to_bits() == x.to_bits()))
+            && was.iter().zip(abc_parser::bundle_keys(&lossy, fighter)).all(|(a, b)| a.iter().all(|k| b.contains(k)));
         if right { return Some(a); }
     }
     None

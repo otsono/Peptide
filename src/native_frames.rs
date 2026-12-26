@@ -521,49 +521,41 @@ pub fn api_table(dir: &Path) -> Result<Value> {
 mod tests {
     use super::*;
 
-    const CLIP: &str = "package mario_fla {\n\timport flash.display.MovieClip;\n\n\tpublic dynamic class BAir_43 extends MovieClip {\n\t\tpublic var self:MarioExt;\n\t\tpublic var playsound:Number = 2;\n\t\tpublic static var shared:int;\n\n\t\tpublic function BAir_43() {\n\t\t\tsuper();\n\t\t\taddFrameScript(0, frame1, 3, frame4);\n\t\t}\n\n\t\tinternal function frame1():* {\n\t\t\tif (self) {\n\t\t\t\tself.say(\"}\");\n\t\t\t}\n\t\t}\n\n\t\tinternal function frame4():* {\n\t\t\tself.endAttack();\n\t\t}\n\t}\n}\n";
+    const CLIP: &str = "package hero_fla {\n\timport flash.display.MovieClip;\n\n\tpublic dynamic class Air_43 extends MovieClip {\n\t\tpublic var self:HeroExt;\n\t\tpublic var playsound:Number = 2;\n\t\tpublic static var shared:int;\n\n\t\tpublic function Air_43() {\n\t\t\tsuper();\n\t\t\taddFrameScript(0, frame1, 3, frame4);\n\t\t}\n\n\t\tinternal function frame1():* {\n\t\t\tif (self) {\n\t\t\t\tself.say(\"}\");\n\t\t\t}\n\t\t}\n\n\t\tinternal function frame4():* {\n\t\t\tself.endAttack();\n\t\t}\n\t}\n}\n";
 
-    /// a real package, imported, published untouched, edited, checked and completed from. skips
-    /// without the corpus (`$SSF2_SSFS_DIR`, else `../ssf2-ssfs`).
+    /// a package imported, published untouched, edited, checked and completed from
     #[test]
     fn a_packages_frame_code_goes_onto_the_animations_and_back() {
-        let corpus = std::env::var("SSF2_SSFS_DIR").map(PathBuf::from).unwrap_or_else(|_| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../ssf2-ssfs"));
-        let Some(ssf) = std::fs::read_dir(&corpus).ok().and_then(|d| d.flatten().map(|e| e.path()).find(|p| p.file_name().is_some_and(|n| n == "mario.ssf"))) else { return };
-        let out = std::env::temp_dir().join(format!("peptide-frames-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&out);
-        let mut opts = ssf2_converter::ConvertOptions::new(&ssf);
-        opts.output = out.clone();
-        let summary = crate::native_project::import(opts).unwrap();
-        let dir = summary.project_dir.clone();
-        let project = summary.fraytools_files[0].clone();
+        let mine = crate::native_project::tests::hero().copy("frames");
+        let (dir, project) = (mine.dir.clone(), mine.project.clone());
         let shown = crate::native_project::frame_scripts(&dir);
-        assert!(!shown.is_empty(), "the import records which clip each animation shows");
         // (untouched, it publishes as it came)
         let built = crate::native_project::for_ssf2(&project).unwrap();
-        assert_eq!(std::fs::read(&built.path).unwrap(), std::fs::read(crate::native_project::source_of(&dir).unwrap()).unwrap());
-        // the first frame with code: its keyframe holds the clip's own method body
-        let classes = classes_of(&dir).unwrap();
-        let (s, f, method) = shown.iter().find_map(|s| { let fl = frame_list(&classes[&s.class]); s.frames.iter().enumerate().find_map(|(k, f)| fl.get(&(f - 1)).filter(|m| !method_body(&classes[&s.class], m).unwrap_or_default().trim().is_empty()).map(|m| (s, k as u64 * s.step as u64, m.clone()))) }).unwrap();
-        let body = method_body(&classes[&s.class], &method).unwrap();
+        assert!(std::fs::read(&built.path).unwrap() == crate::native_project::tests::hero().package);
+        // the smash's first frame: its keyframe holds the clip's own method body, two lines of it
+        let s = shown.iter().find(|s| s.anim == "a_forwardsmash").expect("the import records which clip the animation shows");
+        assert_eq!((s.class.as_str(), &s.frames[..], s.step), ("hero_fla.A_forwardsmash_17", &[1, 2, 3, 4, 5, 6, 7, 8, 9][..], 1));
+        let body = "self = SSF2API.getCharacter(this);\nxframe = \"charging\";";
         let mut now = BTreeMap::new();
         on_frames(&dir, s, &mut HashMap::new(), &mut now, &mut BTreeSet::new(), &mut Vec::new()).unwrap();
-        assert!(now.values().flatten().any(|c| same(c, &body)), "{} frame {f}: {body}", s.anim);
+        let coded: Vec<(u32, &str)> = now.iter().flat_map(|(f, codes)| codes.iter().filter(|c| !c.is_empty()).map(|c| (*f, c.as_str()))).collect();
+        assert_eq!(coded, [(1, body), (3, "gotoAndPlay(\"charging\");"), (4, "xframe = \"attack\";"), (9, "self.endAttack();")]);
         // a syntax error is found where it is written
-        let probs = check(&dir, &s.entity.to_string_lossy(), &s.anim, f, &format!("{body}\nvar broken = (1;")).unwrap();
-        assert_eq!(probs.len(), 1, "{probs:?}");
-        assert_eq!(probs[0].line, body.lines().count() + 1, "{probs:?}");
-        assert!(check(&dir, &s.entity.to_string_lossy(), &s.anim, f, &body).unwrap().is_empty());
+        let probs = check(&dir, &s.entity.to_string_lossy(), &s.anim, 1, &format!("{body}\nvar broken = (1;")).unwrap();
+        assert_eq!(probs.iter().map(|p| p.line).collect::<Vec<_>>(), [3], "{probs:?}");
+        assert!(check(&dir, &s.entity.to_string_lossy(), &s.anim, 1, body).unwrap().is_empty());
         // an edit is compiled into the clip, and nothing else changes
         let path = dir.join(&s.entity);
-        let text = std::fs::read_to_string(&path).unwrap().replacen(&serde_json::to_string(&body).unwrap(), &serde_json::to_string(&format!("{body}\nvar more = 1;")).unwrap(), 1);
-        std::fs::write(&path, text).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        let held = serde_json::to_string(body).unwrap();
+        assert_eq!(text.matches(&held).count(), 1);
+        std::fs::write(&path, text.replace(&held, &serde_json::to_string(&format!("{body}\nvar more = 1;")).unwrap())).unwrap();
         let built = crate::native_project::for_ssf2(&project).unwrap();
-        assert_eq!(built.code, vec![format!("replaced {}.{method}", s.class)], "{:?}", built.code);
+        assert_eq!(built.code, ["replaced hero_fla.A_forwardsmash_17.frame1"]);
         // the editor completes from the package's classes, the clip's own among them
         let table = api_table(&dir).unwrap();
-        let short = s.class.rsplit('.').next().unwrap();
-        assert!(table["types"][short]["m"].as_array().is_some_and(|m| !m.is_empty()), "{short}");
-        let _ = std::fs::remove_dir_all(&out);
+        let members = table["types"]["A_forwardsmash_17"]["m"].to_string();
+        assert!(members.contains("xframe") && members.contains("frame9"), "{members}");
     }
 
     #[test]
@@ -576,14 +568,14 @@ mod tests {
     #[test]
     fn a_restated_clip_states_its_fields_the_changed_methods_and_the_frames() {
         let frames = BTreeMap::from([(0, "frame1".to_string()), (3, "frame4".to_string()), (5, "frame6".to_string())]);
-        let s = restated(CLIP, "mario_fla.BAir_43", &[("frame6".into(), "self.jump();".into())], Some(&frames)).unwrap();
-        assert!(s.contains("\t\tpublic var self:MarioExt;\n\t\tpublic var playsound:Number;\n"), "{s}");
+        let s = restated(CLIP, "hero_fla.Air_43", &[("frame6".into(), "self.jump();".into())], Some(&frames)).unwrap();
+        assert!(s.contains("\t\tpublic var self:HeroExt;\n\t\tpublic var playsound:Number;\n"), "{s}");
         assert!(!s.contains("shared"), "{s}");
         assert!(s.contains("addFrameScript(0, frame1, 3, frame4, 5, frame6);"), "{s}");
         assert!(s.contains("internal function frame6():* {\n\t\t\tself.jump();\n\t\t}"), "{s}");
         assert!(!s.contains("endAttack"), "{s}");
         // (an existing method keeps how it was declared)
-        let s = restated(CLIP, "mario_fla.BAir_43", &[("frame4".into(), "self.land();".into())], None).unwrap();
+        let s = restated(CLIP, "hero_fla.Air_43", &[("frame4".into(), "self.land();".into())], None).unwrap();
         assert!(s.contains("internal function frame4():* {\n\t\t\tself.land();\n\t\t}") && !s.contains("addFrameScript"), "{s}");
     }
 }

@@ -20,9 +20,11 @@ pub struct Changed {
 }
 
 /// `base` with the sources compiled into it. the errors name file, line and column, or the class.
-pub fn compile_into(base: Abc, sources: &[Source]) -> Result<(Abc, Changed), Vec<String>> {
+pub fn compile_into(base: Abc, sources: &[Source]) -> Result<(Abc, Changed), Vec<String>> { into_block(base, &[], sources) }
+
+fn into_block(base: Abc, beside: &[String], sources: &[Source]) -> Result<(Abc, Changed), Vec<String>> {
     let had = (base.instances.len(), base.ns_sets.len(), base.multinames.len());
-    let cc = gen::compile_into(base, sources)?;
+    let cc = gen::compile_into(base, beside, sources)?;
     let (mut abc, merges) = (cc.abc, cc.merges);
     let mut changed = Changed::default();
     for i in had.0..abc.instances.len() {
@@ -235,14 +237,17 @@ pub fn into_package(swf_bytes: &[u8], sources: &[Source]) -> Result<(Vec<u8>, Ch
     }
     let hit: Vec<usize> = blocks.iter().enumerate().filter(|(_, b)| b.3).map(|(i, _)| i).collect();
     if hit.len() > 1 { bail!("the classes these files change are in {} code blocks of the package: change one block's at a time", hit.len()); }
+    // (the package's other blocks' classes: a package's api layer can be a block of its own)
+    let beside: Vec<String> = blocks.iter().enumerate().filter(|(i, _)| hit.first() != Some(i))
+        .flat_map(|(_, b)| b.2.instances.iter().filter_map(|x| b.2.multiname_qualified(x.name))).collect();
     let Some(&at) = hit.first() else {
         // nothing of the package's own changes: the classes are added as a block of their own
-        let abc = crate::compile_bytes(sources).map_err(|e| anyhow!("{}", e.join("\n")))?;
+        let abc = gen::compile_beside(&beside, sources).map(|abc| abc_codec::write(&abc)).map_err(|e| anyhow!("{}", e.join("\n")))?;
         let out = ssf2_converter::package_code::add_code(swf_bytes, "peptide.own", &abc, &[])?;
         return Ok((out, Changed { classes: declared, ..Default::default() }));
     };
     let (tag_at, prefix, abc, _) = blocks.swap_remove(at);
-    let (abc, changed) = compile_into(abc, sources).map_err(|e| anyhow!("{}", e.join("\n")))?;
+    let (abc, changed) = into_block(abc, &beside, sources).map_err(|e| anyhow!("{}", e.join("\n")))?;
     let mut out = Vec::with_capacity(data.len() + 4096);
     for (i, &(a, b)) in ranges.iter().enumerate() {
         if i != tag_at { out.extend_from_slice(&data[a..b]); continue; }

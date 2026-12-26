@@ -20,7 +20,7 @@ pub fn parse(data: &[u8]) -> Result<SwfFile> {
 
     let version = swf.header.version();
     let frame_count = swf.header.num_frames();
-    let frame_rate = swf.header.frame_rate().get() as f32;
+    let frame_rate = swf.header.frame_rate().to_f32();
 
     log::debug!("SWF version={}, frames={}, rate={}", version, frame_count, frame_rate);
 

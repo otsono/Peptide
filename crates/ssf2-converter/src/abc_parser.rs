@@ -7,7 +7,7 @@
 ///
 /// ABC format reference: https://web.archive.org/web/2024/https://adobe.com/content/dam/amd/en/devnet/actionscript/articles/avm2overview.pdf
 
-use anyhow::{anyhow, Result};
+use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -31,7 +31,7 @@ const OP_CALLPROPERTY:  u8 = 0x46;
 const OP_CALLPROPVOID:  u8 = 0x4F;
 const OP_SETPROPERTY:   u8 = 0x61;
 const OP_GETPROPERTY:   u8 = 0x66;
-const OP_FINDPROP:      u8 = 0x5C;
+const OP_FINDPROP:      u8 = 0x5E;
 const OP_FINDPROPSTRICT:u8 = 0x5D;
 const OP_GETLEX:        u8 = 0x60;
 const OP_COERCE:        u8 = 0x80;
@@ -112,8 +112,8 @@ pub struct Method {
     pub name: Arc<str>,
     pub param_count: u32,
     pub return_type_idx: u32,
-    /// Declared defaults for the OPTIONAL trailing parameters, resolved against the numeric pools
-    /// (`None` for a non-numeric default). A call site is free to pass fewer arguments than the
+    /// One entry per parameter: its declared default resolved against the numeric pools (`None` for
+    /// one with no default, or a non-numeric one). A call site is free to pass fewer arguments than the
     /// signature takes, and what the object is actually built with then lives here rather than at
     /// the call: bowserscastle constructs its weather with one argument and takes the count and
     /// area from these.
@@ -169,6 +169,10 @@ pub struct Script {
     pub traits: Vec<Trait>,
 }
 
+/// one `catch`: the code it covers, where it starts, and the type and name it takes (0 for none)
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Caught { pub from: usize, pub to: usize, pub target: usize, pub ty: u32, pub name: u32 }
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MethodBody {
     pub method_idx: u32,
@@ -176,6 +180,9 @@ pub struct MethodBody {
     pub local_count: u32,
     pub bytecode: Vec<u8>,
     pub activation_traits: Vec<Trait>,  // named slots from newactivation
+    /// what its `try`s cover and catch
+    #[serde(default)]
+    pub exceptions: Vec<Caught>,
 }
 
 // ─── Extracted character data ─────────────────────────────────────────────────
@@ -317,6 +324,19 @@ pub struct ProjectileData {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub names:    BTreeMap<String, String>,
     pub hitboxes: Vec<BTreeMap<String, f64>>,
+    /// the state each box is stated under (`attack_idle`, `attack_toss`), in the boxes' order: none
+    /// where the declaration states its boxes itself
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub box_states: Vec<String>,
+}
+
+impl ProjectileData {
+    /// the boxes it has in a state: that state's own, else the ones it flies with
+    pub fn boxes_in(&self, state: &str) -> Vec<&BTreeMap<String, f64>> {
+        if self.box_states.is_empty() { return self.hitboxes.iter().collect() }
+        let of = |s: &str| self.box_states.iter().zip(&self.hitboxes).filter(|(l, _)| *l == s).map(|(_, b)| b).collect::<Vec<_>>();
+        [state, "attack_idle", &self.box_states[0]].into_iter().map(of).find(|b| !b.is_empty()).unwrap_or_default()
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -326,414 +346,12 @@ pub struct FrameAction {
     pub args: Vec<String>,
 }
 
-// ─── Reader helpers ───────────────────────────────────────────────────────────
-
-struct Reader<'a> {
-    data: &'a [u8],
-    pos: usize,
-}
-
-impl<'a> Reader<'a> {
-    fn new(data: &'a [u8]) -> Self {
-        Self { data, pos: 0 }
-    }
-
-    #[allow(dead_code)]
-    fn remaining(&self) -> usize {
-        self.data.len().saturating_sub(self.pos)
-    }
-
-    fn read_u8(&mut self) -> Result<u8> {
-        if self.pos >= self.data.len() {
-            return Err(anyhow!("read_u8: out of bounds at {}", self.pos));
-        }
-        let b = self.data[self.pos];
-        self.pos += 1;
-        Ok(b)
-    }
-
-    fn read_u16(&mut self) -> Result<u16> {
-        let lo = self.read_u8()? as u16;
-        let hi = self.read_u8()? as u16;
-        Ok(lo | (hi << 8))
-    }
-
-    #[allow(dead_code)]
-    fn read_u32(&mut self) -> Result<u32> {
-        let lo = self.read_u16()? as u32;
-        let hi = self.read_u16()? as u32;
-        Ok(lo | (hi << 16))
-    }
-
-    fn read_f64(&mut self) -> Result<f64> {
-        if self.pos + 8 > self.data.len() {
-            return Err(anyhow!("read_f64: out of bounds"));
-        }
-        let mut bytes = [0u8; 8];
-        bytes.copy_from_slice(&self.data[self.pos..self.pos + 8]);
-        self.pos += 8;
-        Ok(f64::from_le_bytes(bytes))
-    }
-
-    /// Variable-length encoded u30/u32
-    fn read_u30(&mut self) -> Result<u32> {
-        let mut result = 0u32;
-        let mut shift = 0;
-        loop {
-            let b = self.read_u8()? as u32;
-            result |= (b & 0x7F) << shift;
-            shift += 7;
-            if b & 0x80 == 0 || shift >= 35 {
-                break;
-            }
-        }
-        Ok(result)
-    }
-
-    /// Variable-length encoded s32
-    fn read_s32(&mut self) -> Result<i32> {
-        let v = self.read_u30()?;
-        // sign-extend from 29 bits
-        if v & 0x10000000 != 0 {
-            Ok((v | 0xE0000000) as i32)
-        } else {
-            Ok(v as i32)
-        }
-    }
-
-    fn read_string(&mut self) -> Result<String> {
-        let len = self.read_u30()? as usize;
-        if self.pos + len > self.data.len() {
-            return Err(anyhow!("read_string: length {} out of bounds at pos {}", len, self.pos));
-        }
-        // ABC strings are spec'd as UTF-8 but SSF2 SWFs sometimes carry a
-        // Windows-1252 byte (an `é` etc.) — `from_utf8_lossy` silently
-        // inserts U+FFFD, which downstream filters (`looks_like_char_name`,
-        // is-alphanumeric checks on xframe labels) then reject, losing the
-        // trait. Log a debug-level warning when we actually replaced any
-        // bytes so the loss is visible without spamming the normal log.
-        let raw = &self.data[self.pos..self.pos + len];
-        let s = match std::str::from_utf8(raw) {
-            Ok(valid) => valid.to_string(),
-            Err(_) => {
-                if log::log_enabled!(log::Level::Debug) {
-                    log::debug!(
-                        "read_string: non-UTF8 bytes at pos {} (len={}); \
-                         using lossy UTF-8 decode — character data may be \
-                         silently filtered later",
-                        self.pos, len
-                    );
-                }
-                String::from_utf8_lossy(raw).to_string()
-            }
-        };
-        self.pos += len;
-        Ok(s)
-    }
-
-    #[allow(dead_code)]
-    fn skip(&mut self, n: usize) -> Result<()> {
-        if self.pos + n > self.data.len() {
-            return Err(anyhow!("skip: {} out of bounds at {}", n, self.pos));
-        }
-        self.pos += n;
-        Ok(())
-    }
-}
-
 // ─── ABC parsing ─────────────────────────────────────────────────────────────
 
-/// Read an ABC file.
-///
-/// The reading is Ruffle's (`crate::abc_ruffle`); this crate keeps the shape and everything built
-/// on it. The hand-rolled walk that used to be here is [`parse_by_hand`], kept as the thing the
-/// parity test checks the mapping against -- a second opinion is worth having about a format where
-/// an off-by-one renames every symbol without failing anything.
+/// Read an ABC file. The reading is Ruffle's (`crate::abc_ruffle`); this crate keeps the shape and
+/// everything built on it.
 pub fn parse(data: &[u8]) -> Result<AbcFile> {
     crate::abc_ruffle::parse(data)
-}
-
-/// The hand-rolled ABC walk. Superseded by [`parse`]; see `tests/abc_reader_parity.rs`.
-pub fn parse_by_hand(data: &[u8]) -> Result<AbcFile> {
-    let mut r = Reader::new(data);
-
-    // Header: minor version, major version
-    let _minor = r.read_u16()?;
-    let _major = r.read_u16()?;
-
-    // ── Constant pool ──────────────────────────────────────────────────────────
-
-    // Integers
-    let int_count = r.read_u30()? as usize;
-    let mut ints = vec![0i32];
-    for _ in 1..int_count {
-        ints.push(r.read_s32()?);
-    }
-
-    // Unsigned integers
-    let uint_count = r.read_u30()? as usize;
-    let mut uints = vec![0u32];
-    for _ in 1..uint_count {
-        uints.push(r.read_u30()?);
-    }
-
-    // Doubles
-    let double_count = r.read_u30()? as usize;
-    let mut doubles = vec![f64::NAN];
-    for _ in 1..double_count {
-        doubles.push(r.read_f64()?);
-    }
-
-    // Strings
-    let string_count = r.read_u30()? as usize;
-    let mut strings: Vec<Arc<str>> = vec![Arc::from("")];
-    for _ in 1..string_count {
-        strings.push(Arc::from(r.read_string()?));
-    }
-
-    log::debug!("ABC constants: {} ints, {} uints, {} doubles, {} strings",
-        ints.len(), uints.len(), doubles.len(), strings.len());
-
-    // Namespaces
-    let ns_count = r.read_u30()? as usize;
-    let mut namespaces: Vec<String> = vec![String::new()];
-    for _ in 1..ns_count {
-        let _kind = r.read_u8()?;
-        let name_idx = r.read_u30()?;
-        namespaces.push(strings.get(name_idx as usize).map(|s| s.to_string()).unwrap_or_default());
-    }
-
-    // Namespace sets
-    let nsset_count = r.read_u30()? as usize;
-    for _ in 1..nsset_count {
-        let ns_count = r.read_u30()? as usize;
-        for _ in 0..ns_count {
-            r.read_u30()?;
-        }
-    }
-
-    // Multinames
-    let mn_count = r.read_u30()? as usize;
-    let mut multinames = vec![Multiname { kind: 0, name_idx: 0, ns_idx: 0, name: Arc::from("") }];
-    for _ in 1..mn_count {
-        let kind = r.read_u8()?;
-        let mn = match kind {
-            0x07 | 0x0D => { // QName, QNameA
-                let ns = r.read_u30()?;
-                let name_idx = r.read_u30()?;
-                let name = strings.get(name_idx as usize).cloned().unwrap_or_default();
-                Multiname { kind, name_idx, ns_idx: ns, name }
-            }
-            0x0F | 0x10 => { // RTQName, RTQNameA
-                let name_idx = r.read_u30()?;
-                Multiname { kind, name_idx, ns_idx: 0, name: strings.get(name_idx as usize).cloned().unwrap_or_default() }
-            }
-            0x11 | 0x12 => { // RTQNameL, RTQNameLA
-                Multiname { kind, name_idx: 0, ns_idx: 0, name: Arc::from("") }
-            }
-            0x09 | 0x0E => { // Multiname, MultinameA
-                let name_idx = r.read_u30()?;
-                let _ns_set = r.read_u30()?;
-                let name = strings.get(name_idx as usize).cloned().unwrap_or_default();
-                Multiname { kind, name_idx, ns_idx: 0, name }
-            }
-            0x1B | 0x1C => { // MultinameL, MultinameLA
-                let _ns_set = r.read_u30()?;
-                Multiname { kind, name_idx: 0, ns_idx: 0, name: Arc::from("") }
-            }
-            0x1D => { // TypeName (generic)
-                // A GENERIC IS STILL CALLED SOMETHING. `Vector.<int>` names Vector and then what
-                // it holds; left nameless, it reads as a name worked out at runtime, and the
-                // statement around it is rebuilt as one -- `m_underWaterList = new Vector.<int>()`
-                // came back as `Vector.m_underWaterList = int.new()`, which assigns a field of the
-                // wrong thing and leaves the real one null for the rest of the match. What it
-                // holds does not survive the trip anyway, so it is carried by its base name.
-                let base = r.read_u30()?;
-                let param_count = r.read_u30()? as usize;
-                for _ in 0..param_count { r.read_u30()?; }
-                Multiname { kind, name_idx: base, ns_idx: 0, name: Arc::from("") }
-            }
-            _ => {
-                log::warn!("Unknown multiname kind: 0x{:02X}", kind);
-                Multiname { kind, name_idx: 0, ns_idx: 0, name: Arc::from("") }
-            }
-        };
-        multinames.push(mn);
-    }
-    // ...and it is named from the one it is built on, which is only known once they all are.
-    let generic_bases: Vec<(usize, usize)> = multinames.iter().enumerate()
-        .filter(|(_, m)| m.kind == 0x1D && m.name.is_empty())
-        .map(|(i, m)| (i, m.name_idx as usize))
-        .collect();
-    for (at, base) in generic_bases {
-        if let Some(name) = multinames.get(base).map(|m| m.name.clone()) {
-            if !name.is_empty() { multinames[at].name = name; }
-        }
-    }
-
-    // ── Methods ───────────────────────────────────────────────────────────────
-
-    let method_count = r.read_u30()? as usize;
-    let mut methods = Vec::with_capacity(method_count);
-    for _ in 0..method_count {
-        let param_count = r.read_u30()?;
-        let return_type_idx = r.read_u30()?;
-        for _ in 0..param_count { r.read_u30()?; } // param types
-        let name_idx = r.read_u30()?;
-        let flags = r.read_u8()?;
-        let mut optionals: Vec<Option<f64>> = Vec::new();
-        let mut optional_defaults: Vec<Option<String>> = Vec::new();
-        if flags & 0x08 != 0 { // HAS_OPTIONAL
-            let opt_count = r.read_u30()? as usize;
-            for _ in 0..opt_count {
-                let vidx = r.read_u30()? as usize;
-                let kind = r.read_u8()?;
-                optionals.push(match kind {
-                    0x03 => ints.get(vidx).map(|v| *v as f64),      // Int
-                    0x04 => uints.get(vidx).map(|v| *v as f64),     // UInt
-                    0x06 => doubles.get(vidx).copied(),             // Double
-                    _ => None,
-                });
-                optional_defaults.push(match kind {
-                    0x03 => ints.get(vidx).map(|v| format!("{v}")),
-                    0x04 => uints.get(vidx).map(|v| format!("{v}")),
-                    0x06 => doubles.get(vidx).map(|v| if v.fract() == 0.0 && v.abs() < 1e15 { format!("{}", *v as i64) } else { format!("{v}") }),
-                    0x01 => strings.get(vidx).map(|v| format!("\"{}\"", v.replace('\\', "\\\\").replace('"', "\\\""))), // Utf8
-                    0x0B => Some("true".to_string()),
-                    0x0A => Some("false".to_string()),
-                    _ => None, // a null default (0x0C) changes nothing on the way in
-                });
-            }
-        }
-        if flags & 0x80 != 0 { // HAS_PARAM_NAMES
-            for _ in 0..param_count { r.read_u30()?; }
-        }
-        let name = strings.get(name_idx as usize).cloned().unwrap_or_default();
-        methods.push(Method { name_idx, name, param_count, return_type_idx, optionals, optional_defaults });
-    }
-
-    // ── Metadata ──────────────────────────────────────────────────────────────
-    let metadata_count = r.read_u30()? as usize;
-    for _ in 0..metadata_count {
-        r.read_u30()?; // name
-        let item_count = r.read_u30()? as usize;
-        for _ in 0..item_count {
-            r.read_u30()?; // key
-            r.read_u30()?; // value
-        }
-    }
-
-    // ── Classes ───────────────────────────────────────────────────────────────
-    let class_count = r.read_u30()? as usize;
-    let mut classes = Vec::with_capacity(class_count);
-
-    // Instance infos
-    for _ in 0..class_count {
-        let name_idx = r.read_u30()?;
-        let super_name_idx = r.read_u30()?;
-        let flags = r.read_u8()?;
-        if flags & 0x08 != 0 { r.read_u30()?; } // protected ns
-        let iface_count = r.read_u30()? as usize;
-        for _ in 0..iface_count { r.read_u30()?; }
-        let constructor_idx = r.read_u30()?;
-        let trait_count = r.read_u30()? as usize;
-        let mut instance_methods = Vec::new();
-        for _ in 0..trait_count {
-            if let Ok(t) = parse_trait(&mut r, &strings, &multinames, &ints, &uints, &doubles) {
-                instance_methods.push(t);
-            }
-        }
-        let name = multinames.get(name_idx as usize).map(|m| m.name.to_string()).unwrap_or_default();
-        let super_name = multinames.get(super_name_idx as usize).map(|m| m.name.to_string()).unwrap_or_default();
-        // Also resolve namespace-qualified name for _fla.* classes
-        let ns_name = if let Some(mn) = multinames.get(name_idx as usize) {
-            if mn.kind == 0x07 || mn.kind == 0x0D {
-                // QName: namespace_idx is stored, get namespace string
-                let ns_idx = mn.ns_idx as usize;
-                if ns_idx < namespaces.len() && !namespaces[ns_idx].is_empty() {
-                    format!("{}.{}", namespaces[ns_idx], mn.name)
-                } else {
-                    mn.name.to_string()
-                }
-            } else { mn.name.to_string() }
-        } else { name.clone() };
-        let full_name = if ns_name != name && ns_name.contains("_fla.") { ns_name } else { name.clone() };
-        classes.push(Class { name: full_name, super_name, instance_methods, class_methods: vec![], constructor_idx, class_init_idx: 0 });
-    }
-
-    // Class infos (static traits). One class_info per class, in order — the first
-    // loop pushed exactly `class_count` entries, so we can walk them directly.
-    for class in classes.iter_mut() {
-        class.class_init_idx = r.read_u30()?;
-        let trait_count = r.read_u30()? as usize;
-        for _ in 0..trait_count {
-            if let Ok(t) = parse_trait(&mut r, &strings, &multinames, &ints, &uints, &doubles) {
-                class.class_methods.push(t);
-            }
-        }
-    }
-
-    // ── Scripts ───────────────────────────────────────────────────────────────
-    let script_count = r.read_u30()? as usize;
-    let mut scripts = Vec::with_capacity(script_count);
-    for _ in 0..script_count {
-        let init_method_idx = r.read_u30()?;
-        let trait_count = r.read_u30()? as usize;
-        let mut traits = Vec::new();
-        for _ in 0..trait_count {
-            if let Ok(t) = parse_trait(&mut r, &strings, &multinames, &ints, &uints, &doubles) {
-                traits.push(t);
-            }
-        }
-        scripts.push(Script { init_method_idx, traits });
-    }
-
-    // ── Method bodies ─────────────────────────────────────────────────────────
-    let body_count = r.read_u30()? as usize;
-    let mut method_bodies = Vec::with_capacity(body_count);
-    for _ in 0..body_count {
-        let method_idx = r.read_u30()?;
-        let max_stack = r.read_u30()?;
-        let local_count = r.read_u30()?;
-        let _init_scope_depth = r.read_u30()?;
-        let _max_scope_depth = r.read_u30()?;
-        let code_len = r.read_u30()? as usize;
-        let start = r.pos;
-        let bytecode = if r.pos + code_len <= r.data.len() {
-            let bc = r.data[start..start + code_len].to_vec();
-            r.pos += code_len;
-            bc
-        } else {
-            r.pos = r.data.len();
-            vec![]
-        };
-
-        // Skip exception handlers
-        let ex_count = r.read_u30().unwrap_or(0) as usize;
-        for _ in 0..ex_count {
-            r.read_u30().ok(); // from
-            r.read_u30().ok(); // to
-            r.read_u30().ok(); // target
-            r.read_u30().ok(); // exc_type
-            r.read_u30().ok(); // var_name
-        }
-
-        // Parse method body traits (activation slot names)
-        let trait_count = r.read_u30().unwrap_or(0) as usize;
-        let mut activation_traits = Vec::new();
-        for _ in 0..trait_count {
-            match parse_trait(&mut r, &strings, &multinames, &ints, &uints, &doubles) {
-                Ok(t) => activation_traits.push(t),
-                Err(_) => break,
-            }
-        }
-
-        method_bodies.push(MethodBody { method_idx, max_stack, local_count, bytecode, activation_traits });
-    }
-
-    log::info!("ABC: {} methods, {} classes, {} method bodies", methods.len(), classes.len(), method_bodies.len());
-
-    Ok(AbcFile { strings, ints, uints, doubles, multinames, methods, classes, scripts, method_bodies })
 }
 
 /// Every constant and field a class states a value for (or a type whose zero is the value):
@@ -801,70 +419,6 @@ pub(crate) fn const_rhs(t: &Trait) -> Option<String> {
         Some("Boolean") => Some("false".to_string()),
         _ => None,
     }
-}
-
-fn parse_trait(r: &mut Reader, strings: &[Arc<str>], multinames: &[Multiname], ints: &[i32], uints: &[u32], doubles: &[f64]) -> Result<Trait> {
-    let name_idx = r.read_u30()?;
-    let kind_byte = r.read_u8()?;
-    let kind = kind_byte & 0x0F;
-    let has_metadata = kind_byte & 0x40 != 0;
-    let name = multinames.get(name_idx as usize).map(|m| m.name.to_string()).unwrap_or_default();
-
-    let mut default: Option<f64> = None;
-    let mut default_str: Option<String> = None;
-    let mut default_lit: Option<String> = None;
-    let mut type_name: Option<String> = None;
-    let (method_idx, slot_idx) = match kind {
-        0 | 6 => { // Slot, Const
-            let slot_id = r.read_u30()?;
-            let type_idx = r.read_u30()?;
-            if type_idx != 0 {
-                type_name = multinames.get(type_idx as usize).map(|m| m.name.to_string());
-            }
-            let vindex = r.read_u30()?;
-            if vindex != 0 {
-                let vkind = r.read_u8()?;
-                default = match vkind {
-                    0x03 => ints.get(vindex as usize).map(|v| *v as f64),
-                    0x04 => uints.get(vindex as usize).map(|v| *v as f64),
-                    0x06 => doubles.get(vindex as usize).copied(),
-                    _ => None,
-                };
-                // A constant is as often a NAME as a number -- which animation to play,
-                // which state to go to. Read as nothing, the move it names never plays.
-                if vkind == 0x01 {
-                    default_str = strings.get(vindex as usize).map(|v| v.to_string());
-                }
-                default_lit = match vkind {
-                    0x0B => Some("true".to_string()),
-                    0x0A => Some("false".to_string()),
-                    0x0C | 0x00 => Some("null".to_string()),
-                    _ => None,
-                };
-            }
-            (0, slot_id)
-        }
-        1..=3 => { // Method, Getter, Setter
-            let _disp_id = r.read_u30()?;
-            let method_idx = r.read_u30()?;
-            (method_idx, 0)
-        }
-        4 | 5 => { // Class, Function
-            let slot_id = r.read_u30()?;
-            let idx = r.read_u30()?;
-            (idx, slot_id)
-        }
-        _ => {
-            return Err(anyhow!("Unknown trait kind: {}", kind));
-        }
-    };
-
-    if has_metadata {
-        let mc = r.read_u30()? as usize;
-        for _ in 0..mc { r.read_u30()?; }
-    }
-
-    Ok(Trait { name, kind, method_idx, slot_idx, default, default_str, default_lit, type_name })
 }
 
 // ─── Character data extraction ────────────────────────────────────────────────
@@ -1505,17 +1059,14 @@ pub fn extract_character_with_timeline(
     // Each class name encodes the main-timeline frame number as a suffix (e.g. _47).
     // We map that back to an animation name via xframe_map (e.g. frame47 → "a").
     //
-    // Find the addFrameScript multiname index
-    let afs_mn_idx = abc.multinames.iter().position(|mn| &*mn.name == "addFrameScript");
-    if let Some(afs_idx) = afs_mn_idx {
-        // Encode afs_idx as u30 for pattern matching
-        let mut afs_enc = Vec::new();
-        let mut v = afs_idx as u32;
-        loop { if v < 0x80 { afs_enc.push(v as u8); break; } afs_enc.push((v as u8 & 0x7F) | 0x80); v >>= 7; }
-        let callpropvoid_afs: Vec<u8> = std::iter::once(0x4Fu8).chain(afs_enc.iter().copied()).collect();
-        let callproperty_afs: Vec<u8> = std::iter::once(0x46u8).chain(afs_enc.iter().copied()).collect();
-
-        
+    // every multiname that says addFrameScript: a compiler that gives each script a namespace set of
+    // its own writes one for each clip class
+    let afs: Vec<Vec<u8>> = abc.multinames.iter().enumerate().filter(|(_, mn)| &*mn.name == "addFrameScript").flat_map(|(at, _)| {
+        let (mut enc, mut v) = (Vec::new(), at as u32);
+        loop { if v < 0x80 { enc.push(v as u8); break; } enc.push((v as u8 & 0x7F) | 0x80); v >>= 7; }
+        [0x4Fu8, 0x46].map(|call| std::iter::once(call).chain(enc.iter().copied()).collect()) // callpropvoid, callproperty
+    }).collect();
+    if !afs.is_empty() {
         let fla_classes: Vec<&Class> = abc.classes.iter()
             .filter(|c| c.name.contains("_fla."))
             .collect();
@@ -1553,8 +1104,7 @@ pub fn extract_character_with_timeline(
             log::debug!("Sub-MC '{}': iinit {} bytes, anim='{}'", class.name, bc.len(), anim_name);
 
             // Quick scan: does this iinit contain addFrameScript at all?
-            let has_afs = bc.windows(callpropvoid_afs.len()).any(|w| w == callpropvoid_afs.as_slice())
-                || bc.windows(callproperty_afs.len()).any(|w| w == callproperty_afs.as_slice());
+            let has_afs = afs.iter().any(|call| bc.windows(call.len()).any(|w| w == call.as_slice()));
             if !has_afs {
                 log::debug!("Sub-MC '{}': no addFrameScript call in iinit", class.name);
             }
@@ -1563,10 +1113,10 @@ pub fn extract_character_with_timeline(
             // Pattern: pushbyte/pushshort <N>, newfunction <method_idx>, callpropvoid(addFrameScript, 2)
             let mut i = 0usize;
             while i < bc.len() {
-                // Match callpropvoid(addFrameScript, argc=2)
-                if bc[i..].starts_with(&callpropvoid_afs) || bc[i..].starts_with(&callproperty_afs) {
+                // Match callpropvoid(addFrameScript, argc=2) (or callproperty)
+                if let Some(call) = afs.iter().find(|call| bc[i..].starts_with(call)) {
                     // Check arg count = 2 after the multiname
-                    let after_mn = i + callpropvoid_afs.len();
+                    let after_mn = i + call.len();
                     let mut tmp = after_mn;
                     if let Some(argc) = read_u30_at(bc, &mut tmp) {
                         if argc >= 2 && argc % 2 == 0 {
@@ -2369,11 +1919,13 @@ fn scan_register_music_ids(body: &MethodBody, abc: &AbcFile) -> Vec<String> {
 
 /// Walk a method body to find `pushstring KEY ; pushstring VALUE ;
 /// callpropvoid register, 2` and return `VALUE`. Used for the
-/// string-valued `register` keys (`id`, `guid`).
+/// string-valued `register` keys (`id`, `guid`). A pair of the kind that no call takes (an `id` in
+/// a record: a track's, in the list of music) is the answer only where no call takes one.
 fn scan_register_string_arg(body: &MethodBody, abc: &AbcFile, key: &str) -> Option<String> {
     let key_idx = abc.strings.iter().position(|s| &**s == key)? as u32;
     let bc = &body.bytecode;
     let mut i = 0;
+    let mut loose: Option<String> = None;
     while i < bc.len() {
         let op = bc[i];
         if op == OP_PUSHSTRING {
@@ -2384,7 +1936,9 @@ fn scan_register_string_arg(body: &MethodBody, abc: &AbcFile, key: &str) -> Opti
             if s_idx == key_idx && j < bc.len() && bc[j] == OP_PUSHSTRING {
                 let mut k = j + 1;
                 let v_idx = read_u30_at(bc, &mut k)?;
-                return abc.strings.get(v_idx as usize).map(|s| s.to_string());
+                let value = abc.strings.get(v_idx as usize).map(|s| s.to_string());
+                if bc.get(k).is_some_and(|o| matches!(*o, OP_CALLPROPVOID | OP_CALLPROPERTY)) { return value }
+                loose = loose.or(value);
             }
             i = j;
             continue;
@@ -2392,7 +1946,7 @@ fn scan_register_string_arg(body: &MethodBody, abc: &AbcFile, key: &str) -> Opti
         i += 1;
         skip_opcode_operands(op, bc, &mut i);
     }
-    None
+    loose
 }
 
 /// Walk a method body to find `pushstring "characters" ; ... ; newarray N`
@@ -2765,7 +2319,8 @@ pub(crate) fn scan_method<V: AbcVisitor>(bytecode: &[u8], abc: &AbcFile, visitor
                         let pairs: Vec<_> = stack.drain(stack.len() - needed..).collect();
                         for chunk in pairs.chunks(2) {
                             if let StackVal::Str(k) = &chunk[0] {
-                                obj.insert(k.clone(), chunk[1].clone());
+                                // (a name written twice is the first's value: the last pair is put in first)
+                                obj.entry(k.clone()).or_insert_with(|| chunk[1].clone());
                             }
                         }
                     }
@@ -3462,7 +3017,8 @@ fn scan_hazard_gate(bc: &[u8], abc: &AbcFile, gate: &mut HazardGate) {
 
     // Second pass: inside a gated region, the thing most recently named is the class being spawned.
     let mut i = 0usize;
-    let mut last_lex: Option<String> = None;
+    // (a class is named in one step, or in two: found, then read off what was found)
+    let (mut last_lex, mut found): (Option<String>, u32) = (None, 0);
     while i < bc.len() {
         let op = bc[i];
         let op_at = i;
@@ -3473,16 +3029,42 @@ fn scan_hazard_gate(bc: &[u8], abc: &AbcFile, gate: &mut HazardGate) {
                 let mn = read_u30_at(bc, &mut i).unwrap_or(0);
                 last_lex = abc.multinames.get(mn as usize).map(|m| m.name.to_string());
             }
+            OP_FINDPROPSTRICT => found = read_u30_at(bc, &mut i).unwrap_or(0),
+            OP_GETPROPERTY => {
+                let mn = read_u30_at(bc, &mut i).unwrap_or(0);
+                if mn == found { last_lex = abc.multinames.get(mn as usize).map(|m| m.name.to_string()); }
+            }
             OP_CALLPROPERTY | OP_CALLPROPVOID => {
                 let mn = read_u30_at(bc, &mut i).unwrap_or(0);
                 let _argc = read_u30_at(bc, &mut i).unwrap_or(0);
                 let name = abc.multinames.get(mn as usize).map(|m| m.name.to_string()).unwrap_or_default();
-                if gated && (name == "spawnEnemy" || name == "spawnProjectile") {
+                if gated && matches!(name.as_str(), "spawnEnemy" | "spawnProjectile" | "spawnItem" | "spawnPlatform") {
                     if let Some(c) = last_lex.take() { gate.gated_classes.push(c); }
                 }
             }
             _ => { let mut j = op_at + 1; skip_opcode_operands(op, bc, &mut j); i = j; }
         }
+    }
+}
+
+/// a name in `names` found and then read off what was found, read in one step where it stands; the
+/// room it leaves does nothing, so every branch still lands where it did
+pub(crate) fn one_step_reads(bc: &mut [u8], names: &std::collections::BTreeSet<u32>, takes_class: &std::collections::BTreeSet<u32>) {
+    let mut i = 0;
+    while i < bc.len() {
+        let (at, op) = (i, bc[i]);
+        i += decompiler::instr_size(bc, at).max(1);
+        if op != OP_FINDPROPSTRICT || bc.get(i) != Some(&OP_GETPROPERTY) { continue }
+        let (mut a, mut b) = (at + 1, i + 1);
+        let (found, read) = (read_u30_at(bc, &mut a), read_u30_at(bc, &mut b));
+        // (what is handed straight to a call in `takes_class` is a class too, whoever defines it, and
+        // so is one handed with the object that makes it)
+        let call = if bc.get(b) == Some(&OP_GETLOCAL0) { b + 1 } else { b };
+        let handed = matches!(bc.get(call), Some(&(OP_CALLPROPERTY | OP_CALLPROPVOID))) && read_u30_at(bc, &mut (call + 1)).is_some_and(|c| takes_class.contains(&c));
+        if found.is_none() || found != read || !(handed || found.is_some_and(|n| names.contains(&n))) { continue }
+        bc[at] = OP_GETLEX;
+        bc[i..b].fill(OP_NOP);
+        i = b;
     }
 }
 
@@ -4614,6 +4196,10 @@ impl AbcVisitor for ProjectileVisitor {
         //
         // The NAME lives in the parent, so entries are recorded when the parent is built, and the
         // object is always handed back to the stack so the parent can still see its children.
+        //
+        // What a fighter's bundle names is not projectiles: its `cData` declares the fighter itself,
+        // with a `classAPI` too, and the map in its `pData` was taken as it was built.
+        if obj.contains_key("cData") && obj.contains_key("pData") { return NewObjectAction::PushObj(obj) }
         for (name, val) in &obj {
             let StackVal::Obj(inner) = val else { continue };
             // Every entry in getProjectileStats IS a projectile: the METHOD says so, not the name of
@@ -4635,7 +4221,13 @@ impl AbcVisitor for ProjectileVisitor {
                 }
             }
             let hitboxes = extract_hitboxes_from_val(val);
-            self.result.insert(name.clone(), ProjectileData { stats, flags, names, hitboxes });
+            let by_state: Vec<String> = match val {
+                StackVal::Obj(o) if !o.contains_key("attackBoxes") && !o.keys().any(|k| k.starts_with("attackBox")) =>
+                    o.iter().flat_map(|(k, v)| std::iter::repeat_n(k.clone(), if matches!(v, StackVal::Obj(_)) { extract_hitboxes_from_val(v).len() } else { 0 })).collect(),
+                _ => vec![],
+            };
+            let box_states = if by_state.len() == hitboxes.len() { by_state } else { vec![] };
+            self.result.insert(name.clone(), ProjectileData { stats, flags, names, hitboxes, box_states });
         }
         NewObjectAction::PushObj(obj)
     }
@@ -4763,8 +4355,16 @@ impl AbcVisitor for BundleVisitor {
     }
 }
 
-/// a fighter's stats as its bundle states them: every number of the object the bundle builds (the
-/// first one no other object holds), worked out the way the code works it out
+/// the names each object literal of a fighter's bundle states, in the order the literals are made
+pub(crate) fn bundle_keys(abc: &AbcFile, char_name: &str) -> Vec<Vec<String>> {
+    let mut v = BundleVisitor { objects: vec![] };
+    if let Some((body, _)) = find_bundle_method(abc, char_name) { scan_method(&body.bytecode, abc, &mut v); }
+    v.objects.into_iter().map(|o| o.into_keys().collect()).collect()
+}
+
+/// a fighter's stats as its bundle states them: every number of the object it hands back as its
+/// `cData`, or, where that is built apart, of the first one no other object holds, worked out the
+/// way the code works it out
 fn extract_ssf2_stats(bytecode: &[u8], abc: &AbcFile) -> Option<CharStats> {
     let mut v = BundleVisitor { objects: vec![] };
     scan_method(bytecode, abc, &mut v);
@@ -4772,10 +4372,11 @@ fn extract_ssf2_stats(bytecode: &[u8], abc: &AbcFile) -> Option<CharStats> {
         StackVal::Tag(t) if t.starts_with(BUNDLE_OBJECT) => Some(t.clone()),
         _ => None,
     }).collect();
-    let root = v.objects.iter().enumerate().find(|(i, _)| !held.contains(&format!("{BUNDLE_OBJECT}{i}")))?.1;
+    let stated = v.objects.iter().find_map(|o| match o.get("cData") { Some(StackVal::Tag(t)) => t.strip_prefix(BUNDLE_OBJECT)?.parse::<usize>().ok(), _ => None });
+    let root = match stated { Some(i) => &v.objects[i], None => v.objects.iter().enumerate().find(|(i, _)| !held.contains(&format!("{BUNDLE_OBJECT}{i}")))?.1 };
     let values: BTreeMap<String, f64> = root.iter().filter_map(|(k, x)| if let StackVal::Num(n) = x { Some((k.clone(), *n)) } else { None }).collect();
     let names = root.iter().filter_map(|(k, x)| if let StackVal::Str(t) = x { Some((k.clone(), t.clone())) } else { None }).collect();
-    (values.len() >= 3).then_some(CharStats { values, names })
+    (stated.is_some() || values.len() >= 3).then_some(CharStats { values, names })
 }
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
@@ -4918,7 +4519,7 @@ impl AbcVisitor for CostumeVisitor {
         if let Some(ps) = &swap {
             let colors = stackval_arr_to_u32(ps.get("colors"));
             let replacements = stackval_arr_to_u32(ps.get("replacements"));
-            if settings || (colors.len() >= 4 && colors.len() == replacements.len()) {
+            if settings || (!colors.is_empty() && colors.len() == replacements.len()) {
                 let char_key = current_char.clone().unwrap_or_else(|| "unknown".to_string());
                 let alt_n = self.alt_counters.entry(char_key.clone()).or_insert(0);
                 let team = !obj.contains_key("base") && matches!(obj.get("team"), Some(StackVal::Str(_)));
@@ -5146,6 +4747,21 @@ mod tests {
         let proj = &result["mario_fireball"];
         assert_eq!(proj.stats.get("gravity").copied(), Some(0.5));
         assert_eq!(proj.stats.get("xSpeed").copied(), Some(10.0));
+    }
+
+    #[test]
+    fn projectile_visitor_leaves_the_fighter_itself_alone() {
+        // { cData: { classAPI: "heroExt" }, pData: { hero_shot: { classAPI: "SSF2Projectile" } } }, all of
+        // it one literal
+        let abc = mk_abc(&["cData", "classAPI", "heroExt", "pData", "hero_shot", "SSF2Projectile"], &[], &[]);
+        let mut bc = Vec::new();
+        for s in 1..=3 { push_string(&mut bc, s); }
+        newobject(&mut bc, 1);
+        for s in [4, 5, 2, 6] { push_string(&mut bc, s); }
+        newobject(&mut bc, 1);
+        newobject(&mut bc, 1);
+        newobject(&mut bc, 2);
+        assert_eq!(extract_projectile_objects(&bc, &abc).keys().collect::<Vec<_>>(), ["hero_shot"]);
     }
 
     #[test]
