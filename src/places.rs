@@ -77,7 +77,10 @@ fn real(path: &Path, home: &Path) -> PathBuf {
         if links > 64 || !matches!(part.components().next(), Some(Component::Normal(_))) || (server(&out).is_some() && server(&out) != home) { continue }
         if let Ok(to) = std::fs::read_link(&out) { links += 1; out.pop(); todo.extend(parts(&plain(&to))); }
     }
-    out
+    // (windows has a short name for a folder too, `RUNNER~1`: what is there of the path, by its own name)
+    if !cfg!(windows) || links > 64 || (server(&out).is_some() && server(&out) != home) { return out; }
+    // (part by part: joining nothing would leave a `\` at the end)
+    out.ancestors().find_map(|a| Some(plain(&std::fs::canonicalize(a).ok()?).components().chain(out.strip_prefix(a).ok()?.components()).collect())).unwrap_or(out)
 }
 
 /// whether `path` is `base` or in it, both as `real` gives them
@@ -297,6 +300,17 @@ mod tests {
         assert_eq!(standing(&d.join("other"), &d.join("else/x.fra"), None).1, Standing::Ask);
         answered(&dir, &["../else".into()], false).unwrap();
         assert_eq!(how("../else"), Standing::No);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// a folder asked for by either of its names is the one place (the test machines' own temp folder has a short one)
+    #[test]
+    fn a_folder_of_two_names_is_one_place() {
+        let d = scratch("spelled"); let long = std::fs::canonicalize(&d).unwrap();
+        assert!(same(&d.join("proj"), &d.join("game/new/a.fra"), &long.join("game/new/a.fra")));
+        answered(&d.join("proj"), &["../game".into()], true).unwrap();
+        assert_eq!(standing(&long.join("proj"), &long.join("game/a.fra"), None).1, Standing::Fine);
+        assert_eq!(standing(&long.join("proj"), &long.join("library/a.fra"), Some(&d)).1, Standing::Ask);
         let _ = std::fs::remove_dir_all(&d);
     }
 
