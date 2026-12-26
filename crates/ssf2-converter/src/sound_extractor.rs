@@ -566,16 +566,17 @@ pub fn pull_shared_sounds(
     // (each read only once the search reaches it)
     let beside = beside.into_iter().filter_map(|f| {
         let raw = std::fs::read(&f).ok()?;
-        Some((f.file_name()?.to_string_lossy().into_owned(), crate::ssf::decompress(&raw).unwrap_or(raw), "neighbouring"))
+        Some((f.file_name()?.to_string_lossy().into_owned(), crate::ssf::decompress(&raw).unwrap_or(raw), "neighbouring", Some(f)))
     });
-    for (id, swf, from) in crate::shared_packages::picked().into_iter().map(|(n, s)| (n, s, "picked"))
+    for (id, swf, from, file) in crate::shared_packages::picked().into_iter().map(|(n, s)| (n, s, "picked", None))
         .chain(beside)
-        .chain(crate::shared_packages::every_package().into_iter().map(|(n, s)| (n, s, "shared"))) {
+        .chain(crate::shared_packages::every_package().into_iter().map(|(n, s)| (n, s, "shared", None))) {
         if want.is_empty() { break }
         let Ok(buf) = swf::decompress_swf(&swf[..]) else { continue };
         let Ok(parsed) = swf::parse_swf(&buf) else { continue };
         let found: Vec<_> = parse_sounds(&parsed).into_iter().filter(|e| want.iter().any(|w| wanted_as(w, &e.name))).collect();
         if found.is_empty() { continue }
+        match (file, from) { (Some(f), _) => crate::shared_packages::note_neighbour(&f), (None, "shared") => crate::shared_packages::note_shared(&id), _ => {} }
         take(found, &format!("the {from} '{id}' package"), want);
     }
     // then every package beside the game, named by the manifest or not: a shared sound bank need
@@ -587,6 +588,7 @@ pub fn pull_shared_sounds(
             let Ok(parsed) = swf::parse_swf(&buf) else { continue };
             let found: Vec<_> = parse_sounds(&parsed).into_iter().filter(|e| want.iter().any(|w| wanted_as(w, &e.name))).collect();
             if found.is_empty() { continue }
+            crate::shared_packages::note_shared(&id);
             take(found, &format!("the '{id}' package"), want);
         }
     }
@@ -598,6 +600,7 @@ pub fn pull_shared_sounds(
                 Ok(parse_sounds(&p))
             }) {
                 let found: Vec<_> = found.into_iter().filter(|e| want.iter().any(|w| wanted_as(w, &e.name))).collect();
+                if !found.is_empty() { crate::shared_packages::note_shared(""); }
                 take(found, "the game's own movie", want);
             }
         }

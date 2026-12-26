@@ -12,24 +12,106 @@ use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use crate::arg_val;
+use crate::places::Standing;
+
+/// what a package is made of, a mark of each part's content: what differs between two packages of a project says how
+/// much of a running game has to start over to show the new one (`trail_engine::Need`)
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Parts {
+    pub id: String,
+    /// the manifest, the sounds and the colours, and each library file's own settings
+    pub held: u64,
+    /// scripts a match runs from its start
+    pub scripts: u64,
+    /// scripts read afresh by whatever uses them next: the stats of anything, and what a projectile or an effect runs
+    pub stats: u64,
+    pub entities: u64,
+    pub pictures: u64,
+}
+
+impl Parts {
+    fn of(id: &str, lib: &Library) -> Parts {
+        use std::hash::{Hash, Hasher};
+        fn mark(what: impl FnOnce(&mut std::hash::DefaultHasher)) -> u64 { let mut h = std::hash::DefaultHasher::new(); what(&mut h); h.finish() }
+        // (which script is what is stated by the content that names it, in the manifest)
+        let mut afresh: BTreeSet<&str> = BTreeSet::new();
+        for c in lib.manifest["content"].as_array().into_iter().flatten() {
+            for (k, v) in c.as_object().into_iter().flatten() {
+                let made_in_play = matches!(c["type"].as_str(), Some("projectile" | "customGameObject"));
+                if k.ends_with("StatsId") || (k == "scriptId" && made_in_play) { afresh.extend(v.as_str()); }
+            }
+        }
+        let scripts = |of: bool| mark(|h| for s in lib.scripts.iter().filter(|s| s.meta["id"].as_str().is_some_and(|id| afresh.contains(id)) == of) { s.text.hash(h); });
+        let mut images: Vec<_> = lib.images.iter().collect();
+        images.sort();
+        Parts {
+            id: id.to_string(),
+            held: mark(|h| {
+                (lib.manifest.to_string(), lib.manifest_meta.to_string()).hash(h);
+                for s in &lib.scripts { s.meta.to_string().hash(h); }
+                for (p, m) in &lib.palettes { (p.to_string(), m.to_string()).hash(h); }
+                for a in &lib.audio { (a.meta.to_string(), &a.bytes).hash(h); }
+            }),
+            scripts: scripts(false),
+            stats: scripts(true),
+            entities: mark(|h| for e in &lib.entities { e.to_string().hash(h); }),
+            pictures: mark(|h| images.hash(h)),
+        }
+    }
+}
+
+fn game_of(args: &[String]) -> Option<PathBuf> {
+    arg_val(args, "--fraymakers-root").map(PathBuf::from).or_else(|| crate::config::Config::load().fraymakers_root()).filter(|p| p.is_dir())
+}
+
+/// the publish folders a project lists that the user has yet to allow, each as it ends up on this computer
+pub fn to_ask(project: &Path) -> Vec<String> {
+    let Some(dir) = project.parent() else { return Vec::new() };
+    // (one kept for SSF2 exports to the folders that say its form, and any other to the rest)
+    let ssf2 = crate::native_project::native_of(dir) == crate::native_project::Native::Ssf2;
+    let Some(v) = std::fs::read_to_string(project).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()) else { return Vec::new() };
+    let game = game_of(&[]);
+    let mut out: Vec<String> = crate::native_project::publish_folders(&v).filter(|(form, _)| form.is_some() == ssf2)
+        .map(|(_, p)| crate::places::standing(dir, &dir.join(p).join("a.fra"), game.as_deref())).filter(|(_, how)| *how == Standing::Ask)
+        // (one that is nowhere on this computer is skipped as it is; a server is asked about without a look at it)
+        .filter(|(to, _)| crate::places::unread(to, dir) || to.is_dir() || to.parent().is_some_and(Path::is_dir))
+        .map(|(to, _)| to.display().to_string()).collect();
+    out.sort(); out.dedup();
+    out
+}
+
+/// whether a file goes in a publish folder the project lists, or why not (and whether that is for the user to allow)
+pub fn may_write(project_dir: &Path, file: &Path, game: Option<&Path>, everywhere: bool) -> std::result::Result<(), (bool, String)> {
+    let dir = file.parent().unwrap_or(file);
+    let (to, how) = crate::places::standing(project_dir, file, game);
+    if !crate::places::unread(&to, project_dir) && !dir.is_dir() && !dir.parent().is_some_and(Path::is_dir) { return Err((false, format!("publish folder not found, skipped: {}", dir.display()))); }
+    if how == Standing::Fine || everywhere { return Ok(()); }
+    Err((true, format!("publish folder {}, skipped: {}", if how == Standing::Ask { "not allowed yet" } else { "not allowed" }, to.display())))
+}
 
 /// the warnings the packer gave (what it packed anyway), once the package is written
-pub fn pack(args: &[String]) -> Result<Vec<String>> {
+pub fn pack(args: &[String]) -> Result<Vec<String>> { pack_parts(args).map(|(warnings, _)| warnings) }
+
+/// the same, with what the package is made of
+pub fn pack_parts(args: &[String]) -> Result<(Vec<String>, Parts)> {
     if args.iter().any(|a| a == "--help" || a == "-h") {
-        println!("peptide pack --project <abs.fraytools> [--out <dir>]... [--test-root <dir>]\n\n\
+        println!("peptide pack --project <abs.fraytools> [--out <dir>]... [--everywhere] [--test-root <dir>]\n\n\
 build the engine package from the project's library, in-process, and write it to every\n\
 publish folder the project names (or only to the --out dirs when given, or only to\n\
-<test-root>/<id>/ for a build to test with). prints the path of each package written.");
-        return Ok(Vec::new());
+<test-root>/<id>/ for a build to test with). a folder outside the\n\
+project and the game is skipped until it is allowed in the app; --everywhere writes to\n\
+it anyway, this once. prints the path of each package written.");
+        return Ok(Default::default());
     }
     let project = arg_val(args, "--project").ok_or_else(|| anyhow!("pack: --project <.fraytools> is required"))?;
     // absolute, so the project's publish folders (relative to it) resolve against it and not
     // against wherever this was run from
-    let project = std::fs::canonicalize(&project).with_context(|| format!("pack: no project at {project}"))?;
+    let project = crate::places::project(Path::new(&project)).context("pack")?;
     // (a project native to SSF2 is packed as its Fraymakers build: its code translated, the rest as it stands)
     let (project, translated) = crate::native_project::for_fraymakers(&project)?;
     let project_dir = project.parent().map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from("."));
     let lib = project_dir.join("library");
+    crate::trail_textures::refresh(&project_dir).map_err(|e| anyhow!("cutting a trail texture: {e}"))?;
     if !lib.is_dir() { bail!("pack: no library beside the project at {}", lib.display()); }
     let problems = crate::project_check::check(&project);
     let said = |p: &crate::project_check::Problem| format!("{}{}: {}", p.file, p.line.map(|l| format!(":{l}")).unwrap_or_default(), p.message);
@@ -39,6 +121,7 @@ publish folder the project names (or only to the --out dirs when given, or only 
     // a build to test with goes in its own folder under `--test-root`, named for the package, and
     // nowhere else: a test never writes over what was published
     let test_root = arg_val(args, "--test-root").map(PathBuf::from);
+    let mut not_ours = Vec::new();
     let outs: Vec<PathBuf> = if test_root.is_some() { Vec::new() } else {
         let given: Vec<PathBuf> = args.windows(2).filter(|w| w[0] == "--out").map(|w| PathBuf::from(&w[1])).collect();
         if !given.is_empty() { given } else {
@@ -46,42 +129,47 @@ publish folder the project names (or only to the --out dirs when given, or only 
             // not the project lists it yet, unless it was taken off the list (`publish.game`)
             let taken_off = crate::native_project::ProjectTag::load(&project_dir)["publish"]["game"] == false;
             let stem = project.file_name().and_then(|s| s.to_str()).unwrap_or("").trim_end_matches(".fraytools").to_string();
-            let root = arg_val(args, "--fraymakers-root")
-                .map(PathBuf::from)
-                .or_else(|| crate::config::Config::load().fraymakers_root())
-                .filter(|p| p.is_dir() && !taken_off);
+            let root = game_of(args).filter(|_| !taken_off);
             if let Some(root) = root {
                 let custom = root.join("custom").join(&stem);
                 ensure_publish_folder(&project, &project_dir, &custom);
             }
             let proj: Value = serde_json::from_str(&std::fs::read_to_string(&project)?)?;
-            proj["publishFolders"].as_array().map(|a| a.iter()
-                .filter_map(|f| f["path"].as_str().map(|p| project_dir.join(p))).collect()).unwrap_or_default()
+            // (one whose id asks for a file of SSF2's gets nothing: neither game loads a Fraymakers project as one)
+            for (form, p) in crate::native_project::publish_folders(&proj) { if let Some(form) = form { not_ours.push(format!("a Fraymakers project has no {} to publish, skipped: {p}", form.to_uppercase())); } }
+            crate::native_project::publish_folders(&proj).filter(|(form, _)| form.is_none()).map(|(_, p)| project_dir.join(p)).collect()
         }
     };
     if outs.is_empty() && test_root.is_none() {
         bail!("pack: the project has no publish folder: add one in Project Settings, or set the Fraymakers path in Settings");
     }
 
-    let built = fra_pack::build(&read_library(&lib)?)?;
-    if built.name.is_empty() || built.name.contains('/') || built.name.contains('\\') || built.name.contains("..") {
+    let library = read_library(&lib)?;
+    let built = fra_pack::build(&library)?;
+    if built.name.is_empty() || !crate::places::goes_down(Path::new(&built.name)) || built.name.contains('/') || built.name.contains('\\') || built.name.contains("..") {
         bail!("pack: invalid resourceId {:?}", built.name);
     }
     // (the project's own publish folders, as against a folder asked for by --out or a test build's)
     let listed = test_root.is_none() && !args.iter().any(|a| a == "--out");
     let outs = match &test_root { Some(root) => vec![root.join(&built.name)], None => outs };
     let mut warnings = translated;
+    warnings.extend(not_ours);
     warnings.extend(built.warnings.iter().cloned());
     warnings.extend(problems.iter().filter(|p| p.level != "error").map(said));
-    let (mut wrote, mut failed) = (0, None);
+    let (mut wrote, mut held, mut failed) = (0, 0, None);
+    let game = game_of(args);
     for dir in outs {
-        // a publish folder the project lists is resolved beside it: one that points nowhere on this machine (the
-        // project was moved, or made on another one) is skipped, never built up folder by folder wherever it lands
-        if listed && !dir.is_dir() && !dir.parent().is_some_and(Path::is_dir) {
-            warnings.push(format!("publish folder not found, skipped: {}", dir.display()));
-            continue;
-        }
         let path = dir.join(format!("{}.fra", built.name));
+        // a publish folder the project lists is resolved beside it: one that points nowhere on this machine (the
+        // project was moved, or made on another one) is skipped, never built up folder by folder wherever it lands,
+        // and one outside the project and the game is written to only once the user has said so
+        if listed {
+            if let Err((turned_down, why)) = may_write(&project_dir, &path, game.as_deref(), args.iter().any(|a| a == "--everywhere")) {
+                warnings.push(why);
+                if turned_down { held += 1; }
+                continue;
+            }
+        }
         let put = std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))
             .and_then(|_| crate::platform::write_atomic(&path, &built.bytes).with_context(|| format!("writing {}", path.display())));
         match put {
@@ -91,12 +179,12 @@ publish folder the project names (or only to the --out dirs when given, or only 
         }
     }
     if wrote == 0 {
-        return Err(failed.unwrap_or_else(|| anyhow!("pack: none of the project's publish folders exists on this machine")));
+        return Err(failed.unwrap_or_else(|| anyhow!(if held > 0 { "pack: none of the project's publish folders is allowed on this computer: add one in Project Settings, name one with --out, or write to them all with --everywhere" } else { "pack: none of the project's publish folders exists on this machine" })));
     }
     for w in &warnings { eprintln!("pack: warning: {w}"); }
     eprintln!("pack: {} entities, {} scripts, {} audio, {} sheet(s), {} bytes",
         built.entities, built.scripts, built.audio, built.sheets, built.bytes.len());
-    Ok(warnings)
+    Ok((warnings, Parts::of(&built.name, &library)))
 }
 
 fn read_json(p: &Path) -> Result<Value> {
@@ -189,8 +277,7 @@ fn ensure_publish_folder(project_file: &Path, project_dir: &Path, folder: &Path)
     // existing entry pointing at the same resolved dir?
     for f in folders.iter_mut() {
         if let Some(p) = f.get("path").and_then(|v| v.as_str()) {
-            let resolved = std::fs::canonicalize(project_dir.join(p)).unwrap_or_else(|_| project_dir.join(p));
-            if resolved == target {
+            if crate::places::same(project_dir, &project_dir.join(p), &target) {
                 if p == rel { return; } // already correct
                 f["path"] = json!(rel); // self-heal a stale absolute/wrong entry
                 proj["publishFolders"] = Value::Array(folders);
@@ -331,6 +418,40 @@ mod tests {
         let there = game.join("custom/test/test.fra").is_file();
         let _ = std::fs::remove_dir_all(&dir);
         assert!(there);
+    }
+
+    /// a folder outside the project and the game is skipped, and asked about, until the user allows it
+    #[test]
+    fn a_publish_folder_elsewhere_waits_for_an_answer() {
+        let dir = std::env::temp_dir().join(format!("peptide-elsewhere-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (proj, away) = (dir.join("proj"), dir.join("away"));
+        std::fs::create_dir_all(&away).unwrap();
+        write(&proj.join("test.fraytools"), r#"{"publishFolders":[{"id":"a","path":"./build"},{"id":"b","path":"../away"}]}"#);
+        write(&proj.join("library/manifest.json"), r#"{"resourceId":"test","content":[]}"#);
+        write(&proj.join("library/manifest.json.meta"), r#"{"guid":"m","id":"manifest"}"#);
+        let project = proj.join("test.fraytools");
+        let run = || pack(&["--project".into(), project.display().to_string(), "--fraymakers-root".into(), dir.join("no-game").display().to_string()]).unwrap();
+        assert!(run().iter().any(|w| w.starts_with("publish folder not allowed yet, skipped:")));
+        assert!(proj.join("build/test.fra").is_file() && !away.join("test.fra").exists());
+        let ask = to_ask(&project);
+        assert_eq!(ask.len(), 1);
+        crate::places::answered(&proj, &ask, true).unwrap();
+        assert!(run().is_empty() && away.join("test.fra").is_file() && to_ask(&project).is_empty());
+        crate::places::answered(&proj, &["../away".into()], false).unwrap();
+        std::fs::remove_file(away.join("test.fra")).unwrap();
+        pack(&["--project".into(), project.display().to_string(), "--everywhere".into(), "--fraymakers-root".into(), dir.join("no-game").display().to_string()]).unwrap();
+        assert!(away.join("test.fra").is_file(), "a quick export goes to every folder");
+        std::fs::remove_file(away.join("test.fra")).unwrap();
+        run();
+        let there = away.join("test.fra").exists();
+        assert!(!there && to_ask(&project).is_empty(), "turned down once, not asked again");
+        // (a folder for a file of SSF2's gets nothing, and it is said, whatever is allowed)
+        write(&project, r#"{"publishFolders":[{"id":"a","path":"./build"},{"id":"dat0","path":"./dat"},{"id":"swf1","path":"../away"}]}"#);
+        let said = pack(&["--project".into(), project.display().to_string(), "--everywhere".into(), "--fraymakers-root".into(), dir.join("no-game").display().to_string()]).unwrap();
+        assert!(said.iter().filter(|w| w.contains("no DAT to publish") || w.contains("no SWF to publish")).count() == 2, "{said:?}");
+        assert!(!proj.join("dat").exists() && !away.join("test.fra").exists() && to_ask(&project).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

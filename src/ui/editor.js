@@ -486,7 +486,7 @@
     const runs=on=>{ const out=[]; let from=-1; for(let f=0;f<=N;f++){ const is=f<N&&on(f); if(is&&from<0) from=f; if(!is&&from>=0){ out.push([from, f-from]); from=-1; } } return out; };
     const blocks=(list, color, alpha)=>list.map(r=>"<div class='tv-blk' style='left:"+at(r[0])+";width:"+at(r[1])+";background:"+color+";opacity:"+alpha+";'></div>").join("");
     const ic=(name, act, title, cls)=>"<button class='tv-ic "+(cls||"")+"' onclick=\""+act+"\" title=\""+title+"\">"+TRAIL_ICONS[name]+"</button>";
-    let ticks=""; for(let f=1;f<=N;f++){ if(f===1||f%5===0) ticks+="<span style='left:"+at(f-0.5)+";'>"+f+"</span>"; }
+    let ticks=""; for(let f=1;f<=N;f++){ if(f===1||f%5===0) ticks+="<span"+(f>1&&f%10?" class='x'":"")+" style='left:"+at(f-0.5)+";'>"+f+"</span>"; }
     // (animations picked together sit side by side, each under its tab: the one the playhead is in shows its layers, at its place)
     const seq=seqList(), si=seq.indexOf(now.name), inSeq=seq.length>1&&si>=0, lens=seq.map(k=>k===now.name?N:seqLen(k)), off=inSeq?lens.slice(0, si).reduce((a, b)=>a+b, 0):0;
     TRAIL.seqOff=off; if(inSeq) box.style.setProperty("--n", lens.reduce((a, b)=>a+b, 0));
@@ -501,9 +501,9 @@
         return "<div class='tv-key"+(blank?" blank":"")+(tween?" tween":"")+(k.length<2?" one":"")+(on&&!one?" sel":"")+(ED.keys&&ED.keys[k.id]&&!one?" picked":"")+(l.type==="FRAME_SCRIPT"&&sndOf(k.code, l).length?" snd":"")+"' data-ctx='key' data-key='"+esc(k.id)+"' style='left:"+at(k.start)+";width:"+at(k.length)+";"+(blank?"":"background:rgba("+hue+","+(l.hidden?0.25:0.75)+");")+"'>"+(tween?"<i></i>":"")+(one?"<u style='left:"+at(part.f)+";'></u>":"")+(l.type==="LABEL"&&k.name?"<span class='tv-lbl'>"+trailEsc(k.name)+"</span>":"")+"</div>"; }).join("");
       const kids=fold?edMaskKids(move, l).length:0;
       return "<div class='tv-lane"+(child===true?" child":"")+(also?" sel":"")+(fold?" mask":child==="mask"?" masked":"")+"' data-ctx='layer' data-layer='"+esc(l.id)+"'><div class='hd'>"
-        +ic(l.hidden?"eyeoff":"eye", "edSet('layers','"+esc(l.id)+"',{hidden:"+(!l.hidden)+"})", l.hidden?"Show this layer":"Hide this layer", l.hidden?"set":"dim")
-        +ic("lock", "edSet('layers','"+esc(l.id)+"',{locked:"+(!l.locked)+"})", l.locked?"Unlock this layer":"Lock this layer", l.locked?"set":"dim")
-        +(fold?"<button class='tv-ic fold"+(kids?"":" dim")+"' style='color:rgb("+hue+");' onclick=\"ED.open['mask:"+esc(l.id)+"']="+(fold==="open"?"false":"true")+";trailLanes()\" title=\""+(fold==="open"?"Hide Layers":"Show Layers")+"\">"+TRAIL_ICONS[fold==="open"?"down":"right"]+"</button>":"<span class='dot' style='background:rgb("+hue+");'></span>")+"<span class='nm' title='"+esc(l.type+(l.kind?" · "+l.kind:""))+"'>"+trailEsc(l.name||l.type)+"</span></div><div class='tv-track'>"+keys+"</div></div>"
+        +ic(l.hidden?"eyeoff":"eye", "edSet('layers',"+jsArg(l.id)+",{hidden:"+(!l.hidden)+"})", l.hidden?"Show this layer":"Hide this layer", l.hidden?"set":"dim")
+        +ic("lock", "edSet('layers',"+jsArg(l.id)+",{locked:"+(!l.locked)+"})", l.locked?"Unlock this layer":"Lock this layer", l.locked?"set":"dim")
+        +(fold?"<button class='tv-ic fold"+(kids?"":" dim")+"' style='color:rgb("+hue+");' onclick=\"ED.open['mask:'+"+jsArg(l.id)+"]="+(fold==="open"?"false":"true")+";trailLanes()\" title=\""+(fold==="open"?"Hide Layers":"Show Layers")+"\">"+TRAIL_ICONS[fold==="open"?"down":"right"]+"</button>":"<span class='dot' style='background:rgb("+hue+");'></span>")+"<span class='nm' title='"+esc(l.type+(l.kind?" · "+l.kind:""))+"'>"+trailEsc(l.name||l.type)+"</span></div><div class='tv-track'>"+keys+"</div></div>"
         +(l.type==="FRAME_SCRIPT"?sndRowHtml(l, at, esc, ic):"");
     };
     trails.forEach(t=>{
@@ -515,7 +515,7 @@
         +ic(open?"down":"right", "ED.open["+t.i+"]=!ED.open["+t.i+"];trailLanes()", open?"Hide Boxes":"Show Boxes", kids.length?"":"dim")
         +ic(TRAIL.run?"eye":"eyeoff", "trailEye('trail')", "Toggle Trail", TRAIL.run?"dim":"set")
         +"<span class='dot' style='background:var(--clay);border-radius:50%;'></span><span class='nm' onclick=\"edSelect({kind:'trail',entry:"+t.i+"})\" title='Trail Layer'>"
-        +"Trail · "+trailEsc(String(t.e.mode||"trail").replace(/_/g," ").toLowerCase())+"</span></div><div class='tv-track'>"+blocks(draws, "var(--clay)", 1)+blocks(fade, "var(--clay)", 0.35)+"</div></div>";
+        +"Trail · "+trailEsc(String(get("mode")||t.e.mode||"trail").replace(/["']/g,"").replace(/_/g," ").toLowerCase())+"</span>"+(trailWhy(t.i)?ic("warn", "edSelect({kind:'trail',entry:"+t.i+"})", "Trail Problem", "wrong"):"")+"</div><div class='tv-track'>"+blocks(draws, "var(--clay)", 1)+blocks(fade, "var(--clay)", 0.35)+"</div></div>";
       if(open) kids.forEach(l=>{ h+=layerRow(l, true); });
     });
     // (a mask heads its group: the layers it masks go under it, shown or folded away)
@@ -722,7 +722,7 @@
   function overLanes(box){
     const o=overOf(TRAIL.over.stem); if(!o){ box.innerHTML=""; return; } const stem=TRAIL.over.stem, at=f=>"calc(var(--cw) * "+f+")", esc=t=>trailEsc(t).replace(/"/g,"&quot;").replace(/'/g,"&#39;");
     box.style.setProperty("--n", o.total); TRAIL.lanesN=TRAIL.most;
-    const every=o.total>2000?50:o.total>400?10:5; let ticks=""; for(let f=1;f<=o.total;f++){ if(f===1||f%every===0) ticks+="<span style='left:"+at(f-0.5)+";'>"+f+"</span>"; }
+    const every=o.total>2000?50:o.total>400?10:5; let ticks=""; for(let f=1;f<=o.total;f++){ if(f===1||f%every===0) ticks+="<span"+(f>1&&f%(every*2)?" class='x'":"")+" style='left:"+at(f-0.5)+";'>"+f+"</span>"; }
     const blocks=o.names.map((n, i)=>"<div class='tv-key tv-anim"+(overKey(stem, n)===TRAIL.anim?" sel":"")+(o.lens[i]<2?" one":"")+"' data-over='"+i+"' title='"+esc(n)+"' style='left:"+at(o.starts[i])+";width:"+at(o.lens[i])+";'><span class='tv-lbl'>"+trailEsc(n)+"</span></div>").join("");
     const same=box._view==="over:"+stem, sy=same?box.scrollTop:0, sx=same?box.scrollLeft:0; box._view="over:"+stem;
     box.innerHTML="<div class='tv-lane tv-rule' style='height:16px;'><div class='hd'></div><div class='tv-ruler'>"+ticks+"</div></div>"
@@ -782,46 +782,46 @@
       box.innerHTML=bh; $("trail-info").style.display="none"; $("trail-ins-title").textContent="Batch Properties"; return;
     }
     let h="<div class='tv-h'>"+trailEsc(l.name||l.type)+"</div><div class='tv-sub'>"+trailEsc(String(l.type).replace(/_/g," ").toLowerCase())+(l.kind?" · "+trailEsc(String(l.kind).replace(/_/g," ").toLowerCase()):"")+"</div>";
-    let lay="<div class='l-label'>Layer</div><table class='tv-vars'>"+row("name", "<input value=\""+esc(l.name||"")+"\" onchange=\"edSet('layers','"+esc(l.id)+"',{name:this.value})\">")
-      +row("hidden", "<select onchange=\"edSet('layers','"+esc(l.id)+"',{hidden:this.value==='yes'})\"><option"+(l.hidden?" selected":"")+">yes</option><option"+(l.hidden?"":" selected")+">no</option></select>")
-      +row("locked", "<select onchange=\"edSet('layers','"+esc(l.id)+"',{locked:this.value==='yes'})\"><option"+(l.locked?" selected":"")+">yes</option><option"+(l.locked?"":" selected")+">no</option></select>")
-      +(l.type==="IMAGE"&&edCan("masks")?row("mask", "<select onchange=\"edMaskRole('"+esc(l.id)+"',this.value)\"><option value=''"+(edMaskOf(l)?"":" selected")+">none</option><option value='mask'"+(edMaskOf(l)==="mask"?" selected":"")+">mask</option>"
+    let lay="<div class='l-label'>Layer</div><table class='tv-vars'>"+row("name", "<input value=\""+esc(l.name||"")+"\" onchange=\"edSet('layers',"+jsArg(l.id)+",{name:this.value})\">")
+      +row("hidden", "<select onchange=\"edSet('layers',"+jsArg(l.id)+",{hidden:this.value==='yes'})\"><option"+(l.hidden?" selected":"")+">yes</option><option"+(l.hidden?"":" selected")+">no</option></select>")
+      +row("locked", "<select onchange=\"edSet('layers',"+jsArg(l.id)+",{locked:this.value==='yes'})\"><option"+(l.locked?" selected":"")+">yes</option><option"+(l.locked?"":" selected")+">no</option></select>")
+      +(l.type==="IMAGE"&&edCan("masks")?row("mask", "<select onchange=\"edMaskRole("+jsArg(l.id)+",this.value)\"><option value=''"+(edMaskOf(l)?"":" selected")+">none</option><option value='mask'"+(edMaskOf(l)==="mask"?" selected":"")+">mask</option>"
         +(edMaskOf(l)&&edMaskOf(l)!=="mask"||edMaskUnder(move, l)?"<option value='masked'"+(edMaskOf(l)&&edMaskOf(l)!=="mask"?" selected":"")+">masked</option>":"")+"</select>"):"")+"</table>";
     if(!ph) h+=lay;      // (on a phone what the keyframe holds comes first, and the layer's own settings last)
     if(!k){ h+="<div class='l-label'>Keyframe</div><div class='tv-sub'>None on this frame</div>"; }
     else {
       const at0=h.length; h+="<div class='l-label'>Keyframe</div><table class='tv-vars'>"+row("frames", "<input value='"+(k.start+1)+" to "+(k.start+k.length)+"' disabled>")
-        +row("length", "<input type='number' min='1' step='1' value='"+k.length+"' onchange=\"edSet('keyframes','"+esc(k.id)+"',{length:Math.max(1,Math.round(+this.value||1))})\">")
-        +(y?row("tween", "<select onchange=\"edTweenSet('"+esc(k.id)+"',this.value)\"><option value=''>none</option>"+ED_TWEENS.map(t=>"<option value='"+t+"'"+(k.tweened&&(k.tweenType||"LINEAR")===t?" selected":"")+">"+t.replace(/^EASE_/, "").replace(/_/g, " ").toLowerCase()+"</option>").join("")+"</select>")
-          +(k.tweened?row("every", "<input type='number' min='1' step='1' value='"+edTweenStep(k)+"' onchange=\"edTweenStepSet('"+esc(k.id)+"',this.value)\">"):""):"")+"</table>";
+        +row("length", "<input type='number' min='1' step='1' value='"+k.length+"' onchange=\"edSet('keyframes',"+jsArg(k.id)+",{length:Math.max(1,Math.round(+this.value||1))})\">")
+        +(y?row("tween", "<select onchange=\"edTweenSet("+jsArg(k.id)+",this.value)\"><option value=''>none</option>"+ED_TWEENS.map(t=>"<option value='"+t+"'"+(k.tweened&&(k.tweenType||"LINEAR")===t?" selected":"")+">"+t.replace(/^EASE_/, "").replace(/_/g, " ").toLowerCase()+"</option>").join("")+"</select>")
+          +(k.tweened?row("every", "<input type='number' min='1' step='1' value='"+edTweenStep(k)+"' onchange=\"edTweenStepSet("+jsArg(k.id)+",this.value)\">"):""):"")+"</table>";
       const at1=h.length; if(y&&l.type==="COLLISION_BODY"){
         const own=!l.locked&&edCan("collisionBody"), names={ hipWidth:"hip width", hipXOffset:"hip x", hipYOffset:"hip y" };
         h+="<div class='l-label'>Body</div><table class='tv-vars'>";
-        ["head","foot","hipWidth","hipXOffset","hipYOffset"].forEach(n=>{ h+=row(names[n]||n, "<input type='number' step='0.5' value='"+(Math.round((typeof y[n]==="number"?y[n]:0)*1000)/1000)+"' "+(own?"":"disabled ")+"onchange=\"edSet('symbols',edKeySym('"+esc(k.id)+"'),{"+n+":+this.value||0})\">"); });
+        ["head","foot","hipWidth","hipXOffset","hipYOffset"].forEach(n=>{ h+=row(names[n]||n, "<input type='number' step='0.5' value='"+(Math.round((typeof y[n]==="number"?y[n]:0)*1000)/1000)+"' "+(own?"":"disabled ")+"onchange=\"edSet('symbols',edKeySym("+jsArg(k.id)+"),{"+n+":+this.value||0})\">"); });
         h+="</table>";
       }
       else if(y){
         const names=l.type==="COLLISION_BOX"?{ scaleX:"width", scaleY:"height" }:{};
         h+="<div class='l-label'>"+(l.type==="IMAGE"?"Picture":l.type==="POINT"?"Point":l.type==="LINE_SEGMENT"?"Line":"Shape")+"</div><table class='tv-vars'>";
-        if(l.type==="LINE_SEGMENT"){ const m=(y.pluginMetadata||{})["com.fraymakers.FraymakersMetadata"]||{}, off=l.locked?" disabled":"", pts=y.points||[], yn=(key)=>"<select"+off+" onchange=\"edLineMeta('"+esc(k.id)+"','"+key+"',this.value==='yes')\"><option"+(m[key]?" selected":"")+">yes</option><option"+(m[key]?"":" selected")+">no</option></select>";
-          h+=row("kind", "<select"+off+" onchange=\"edLineMeta('"+esc(k.id)+"','structureType',this.value)\">"+["FLOOR","LEFT_WALL","RIGHT_WALL","CEILING"].map(t=>"<option value='"+t+"'"+(m.structureType===t?" selected":"")+">"+t.replace(/_/g, " ").toLowerCase()+"</option>").join("")+"</select>")
+        if(l.type==="LINE_SEGMENT"){ const m=(y.pluginMetadata||{})["com.fraymakers.FraymakersMetadata"]||{}, off=l.locked?" disabled":"", pts=y.points||[], yn=(key)=>"<select"+off+" onchange=\"edLineMeta("+jsArg(k.id)+",'"+key+"',this.value==='yes')\"><option"+(m[key]?" selected":"")+">yes</option><option"+(m[key]?"":" selected")+">no</option></select>";
+          h+=row("kind", "<select"+off+" onchange=\"edLineMeta("+jsArg(k.id)+",'structureType',this.value)\">"+["FLOOR","LEFT_WALL","RIGHT_WALL","CEILING"].map(t=>"<option value='"+t+"'"+(m.structureType===t?" selected":"")+">"+t.replace(/_/g, " ").toLowerCase()+"</option>").join("")+"</select>")
             +row("drop through", yn("dropThrough"))+row("left ledge", yn("leftLedge"))+row("right ledge", yn("rightLedge"))
-            +row("points", "<input"+off+" value=\""+esc(pts.reduce((o, v, i)=>o+(i?(i%2?",":" "):"")+(Math.round(v*100)/100), ""))+"\" onchange=\"edLinePoints('"+esc(k.id)+"',this.value)\">"); }
-        ["x","y","scaleX","scaleY","rotation","pivotX","pivotY","alpha"].forEach(n=>{ if(typeof y[n]==="number") h+=row(names[n]||n, "<input type='number' step='"+(n==="alpha"?0.05:n.indexOf("scale")===0&&l.type!=="COLLISION_BOX"?0.05:0.5)+"' value='"+(Math.round(y[n]*1000)/1000)+"' "+(l.locked?"disabled ":"")+"onchange=\"edSet('symbols',edKeySym('"+esc(k.id)+"'),{"+n+":+this.value||0})\">"); });
+            +row("points", "<input"+off+" value=\""+esc(pts.reduce((o, v, i)=>o+(i?(i%2?",":" "):"")+(Math.round(v*100)/100), ""))+"\" onchange=\"edLinePoints("+jsArg(k.id)+",this.value)\">"); }
+        ["x","y","scaleX","scaleY","rotation","pivotX","pivotY","alpha"].forEach(n=>{ if(typeof y[n]==="number") h+=row(names[n]||n, "<input type='number' step='"+(n==="alpha"?0.05:n.indexOf("scale")===0&&l.type!=="COLLISION_BOX"?0.05:0.5)+"' value='"+(Math.round(y[n]*1000)/1000)+"' "+(l.locked?"disabled ":"")+"onchange=\"edSet('symbols',edKeySym("+jsArg(k.id)+"),{"+n+":+this.value||0})\">"); });
         h+="</table>";
       }
       if(y&&!l.locked&&dkCompactMode()&&typeof y.x==="number") h+=phNudgeHtml(k.id);
       const at2=h.length;
       if(l.kind==="HIT_BOX"&&l.index!=null){ const at=edHitFind(move, String(now.name).split("::").pop(), l);
         if(at&&at.root){ h+="<div class='l-label'>Hit</div>"; if(at.hit&&dkCompactMode()) h+=phDialHtml(l.id, (edHitStats(move, String(now.name).split("::").pop(), l)||{}).angle);
-          if(!at.hit) h+="<div class='tv-row' style='margin:0 0 8px;'><button class='inj-act' onclick=\"edHitAdd('"+esc(l.id)+"')\">Add its stats</button></div>";
+          if(!at.hit) h+="<div class='tv-row' style='margin:0 0 8px;'><button class='inj-act' onclick=\"edHitAdd("+jsArg(l.id)+")\">Add its stats</button></div>";
           else { const seen={}; h+="<table class='tv-vars'>"; at.hit.obj.fields.forEach(q=>{ seen[q.key]=1; const v=at.text.slice(q.vs, q.ve).trim(), num=/^-?[\d.]+$/.test(v);
-              h+=row(trailEsc(q.key), "<input "+(num?"type='number' step='any' ":"")+"value=\""+esc(v)+"\" onchange=\"edHitSet('"+esc(l.id)+"','"+esc(q.key)+"',this.value)\">"); });
-            ["damage","angle","baseKnockback","knockbackGrowth"].map(n=>at.names[n]||n).forEach(n=>{ if(!seen[n]) h+=row(n, "<input type='number' step='any' value='' onchange=\"edHitSet('"+esc(l.id)+"','"+n+"',this.value)\">"); }); h+="</table>"; } } }
+              h+=row(trailEsc(q.key), "<input "+(num?"type='number' step='any' ":"")+"value=\""+esc(v)+"\" onchange=\"edHitSet("+jsArg(l.id)+","+jsArg(q.key)+",this.value)\">"); });
+            ["damage","angle","baseKnockback","knockbackGrowth"].map(n=>at.names[n]||n).forEach(n=>{ if(!seen[n]) h+=row(n, "<input type='number' step='any' value='' onchange=\"edHitSet("+jsArg(l.id)+","+jsArg(n)+",this.value)\">"); }); h+="</table>"; } } }
       if(ph){ const at3=h.length; h=h.slice(0, at0)+h.slice(at2, at3)+h.slice(at1, at2)+h.slice(at0, at1); }      // (on a phone: the hit, then the shape, then the keyframe)
-      if(l.type==="LABEL") h+="<div class='l-label'>Label</div><table class='tv-vars'>"+row("name", "<input value=\""+esc(k.name||"")+"\" "+(l.locked?"disabled ":"")+"onchange=\"edSet('keyframes','"+esc(k.id)+"',{name:this.value})\">")+"</table>";
+      if(l.type==="LABEL") h+="<div class='l-label'>Label</div><table class='tv-vars'>"+row("name", "<input value=\""+esc(k.name||"")+"\" "+(l.locked?"disabled ":"")+"onchange=\"edSet('keyframes',"+jsArg(k.id)+",{name:this.value})\">")+"</table>";
       else if(k.name) h+="<div class='l-label'>Label</div><div class='tv-pre'>"+trailEsc(k.name)+"</div>";
-      if(l.type==="FRAME_SCRIPT") h+="<div class='tv-row' style='margin:8px 0 0;'><button class='inj-act' onclick=\"edOpenFrame('"+esc(l.id)+"','"+esc(k.id)+"')\">Edit script</button></div>";
+      if(l.type==="FRAME_SCRIPT") h+="<div class='tv-row' style='margin:8px 0 0;'><button class='inj-act' onclick=\"edOpenFrame("+jsArg(l.id)+","+jsArg(k.id)+")\">Edit script</button></div>";
 
     }
     if(ph) h+=lay; box.innerHTML=h; $("trail-info").style.display="none"; $("trail-ins-title").textContent="Properties";
@@ -1105,7 +1105,7 @@
   }
   function trailEntryText(){ const k="entry:"+TRAIL.entry; return TRAIL.edits[k]!==undefined?TRAIL.edits[k]:((TRAIL.data.entries[TRAIL.entry]||{}).text||"{}"); }
   function trailVars(){
-    phSel();
+    phSel(); trailStrip();
     const d=TRAIL.data, box=$("trail-vars"), now=trailNow(); if(!box||!d) return;
     // (the draft's preview moves the fighter for a trail, so it shows with the trail's settings and nowhere else)
     { const pv=$("trail-prev"), mine=!!(now&&now.entry)&&!(ED.sel&&/^(file|entity|project|clip|layer)$/.test(ED.sel.kind)); if(pv) pv.style.display=mine?"":"none"; }
@@ -1118,9 +1118,10 @@
     if(!now||!now.entry){ box.innerHTML=now&&now.name?"<div class='tv-h'>"+trailEsc(String(now.name).split("::").pop())+"</div>"+edAnimStatsHtml(now):""; edAnimStatsFill(); return; }
     const key="entry:"+TRAIL.entry;
     const live=trailBoxesOf(trailEntryText()), taken=now.move?trailBoxesTaken(now.move.entity):{}, shared=[live.front, live.back].filter((k, i, a)=>k&&taken[k]&&a.indexOf(k)===i);
-    box.innerHTML="<div class='tv-h'>"+trailEsc(now.name)+"</div>"+shared.map(k=>"<div class='tv-warn' title='"+taken[k]+" other animation"+(taken[k]===1?"":"s")+" use it with no trail'>"+trailEsc(trailBoxName(k))+" is used for something else too</div>").join("")
-      +"<div id='trail-fx' class='fx-in' data-doc=\""+key+"\"></div>"+edAnimStatsHtml(now);
-    fxDraw($("trail-fx"), key); edAnimStatsFill();
+    const html="<div class='tv-h'>"+trailEsc(now.name)+"</div>"+shared.map(k=>"<div class='tv-warn' title='"+taken[k]+" other animation"+(taken[k]===1?"":"s")+" use it with no trail'>"+trailEsc(trailBoxName(k))+" is used for something else too</div>").join("")
+      +"<div id='trail-look' class='lk' data-doc=\""+key+"\"></div><div id='trail-fx' class='fx-in' data-doc=\""+key+"\"></div>"+edAnimStatsHtml(now);
+    if(!$("trail-look")||$("trail-look").of!==html){ box.innerHTML=html; $("trail-look").of=html; }      // (the same trail's controls stay where they are: one may be held)
+    trkDraw(); trkPics(); fxDraw($("trail-fx"), key); edAnimStatsFill();
   }
   // an animation's own stats: its entry in the animation stats script its entity's content names in the manifest, edited
   // in place there. an animation the script has no entry for gets one when asked for
@@ -1148,7 +1149,7 @@
     const text="{ "+own.map(p=>p[0]+": "+p[1]).join(", ")+" }", k="entry:"+TRAIL.entry;
     if(text===d.entries[TRAIL.entry].text) delete TRAIL.edits[k]; else TRAIL.edits[k]=text;
     if(d.entries[TRAIL.entry].added&&key==="mode"){ d.entries[TRAIL.entry].mode=value.replace(/["']/g,""); trailFillPickers(); }
-    TRAIL.sims={}; TRAIL.js={}; trailCodeFill(); trailDraw();
+    TRAIL.sims={}; trailCodeFill(); trailDraw();
   }
   // ── the code panel: the open trail's entry or one of the project's trail scripts, edited here.
   // Run redraws the preview from the edited text and writes nothing; Save writes it into the
@@ -1177,6 +1178,7 @@
   }
   function trailCodeOnDisk(key){ const d=TRAIL.data; if(!d) return ""; if(key.indexOf("file:")===0) return TRAIL.docs[key.slice(5)]||"";
     if(key.indexOf("frame:")===0){ const f=frameDoc(key); return f?(f.kf.code||""):""; }
+    if(key==="looks") return d.looks||"";
     return key.indexOf("entry:")===0?((d.entries[+key.slice(6)]||{}).text||""):(((d.run||{}).objects||{})[key.slice(4)]||""); }
   function trailCodeFill(){
     const d=TRAIL.data, pick=$("trail-code-pick"); if(!d||!pick) return; trailCodeFlush();
@@ -1245,15 +1247,14 @@
     const added=key.indexOf("entry:")===0&&(TRAIL.data.entries[+key.slice(6)]||{}).added;
     if(added&&!text.trim()){ trailStatus("a new trail's entry cannot be empty: remove the trail instead"); return; }
     TRAIL.boxWas=text; codeKeep(key, text);
-    TRAIL.sims={}; TRAIL.js={}; trailCodeNote(); trailDraw();
+    TRAIL.sims={}; trailCodeNote(); trailDraw();
   }
   function trailCodeRevert(){ TRAIL.boxWas=$("trail-code-text").value; const frame=frameDoc(trailCodeKeyOf()); if(frame){ const op=ED.ops[frame.move.entity+"|keyframes|"+frame.kf.id+"|code"]; if(op) edSet("keyframes", frame.kf.id, { code:op.was }, false, frame); trailCodeFill(); return; }
-    delete TRAIL.edits[trailCodeKeyOf()]; docsFresh(); TRAIL.sims={}; TRAIL.js={}; trailCodeFill(); trailDraw(); }
+    delete TRAIL.edits[trailCodeKeyOf()]; docsFresh(); TRAIL.sims={}; trailCodeFill(); trailDraw(); }
   function trailCodeSave(){ trailCodeRun(); trailSaveAll(false); }
   function trailCodeKey(e){
     if(hxKey(e)) return;
-    if(e.key==="Enter"&&(e.metaKey||e.ctrlKey)){ e.preventDefault(); trailCodeRun(); }
-    else if(e.key==="Tab"){ e.preventDefault(); const t=e.target, a=t.selectionStart; t.value=t.value.slice(0,a)+"\t"+t.value.slice(t.selectionEnd); t.selectionStart=t.selectionEnd=a+1; trailCodeNote(); hxInput(); }
+    if(e.key==="Tab"){ e.preventDefault(); const t=e.target, a=t.selectionStart; t.value=t.value.slice(0,a)+"\t"+t.value.slice(t.selectionEnd); t.selectionStart=t.selectionEnd=a+1; trailCodeNote(); hxInput(); }
   }
   function trailToggleCode(){
     if(dkState().hidden.script) dkOpen("script"); else dkShut("script");

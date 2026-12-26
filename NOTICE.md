@@ -29,6 +29,12 @@ dynamically linked (see `DEVELOPMENT.md` §3).
   macros rewritten as `macro_rules!` so it builds on stable rust; `crates/as3c` reads AS3 source
   with it.
 
+## Aseprite blending
+
+* **`asefile`** -- [alpine-alpaca/asefile](https://github.com/alpine-alpaca/asefile), copyright (c) 2020
+  Alpine Alpaca Games. MIT. the blend arithmetic in `src/trail_view/aseprite.rs` follows its; the crate
+  itself is not linked.
+
 ## all direct Rust dependencies
 
 the crates the shipped `peptide` binary links, across the `peptide`, `ssf2_converter` and
@@ -104,8 +110,8 @@ Peptide is an unofficial fan tool. it is not affiliated with or endorsed by McLe
 Team Fray.
 
 original Super Smash Flash 2 character data, sprites, sounds, and costumes are © McLeodGaming.
-this tool is meant for personal mod development against assets the user already owns; no SSF2
-game data ships in this repository (`.gitignore` excludes `*.ssf` / `misc.ssf`).
+this tool is meant for personal mod development against assets the user already owns; but for a few
+icon-sized poses in the app's trail panel, no SSF2 game data ships in this repository (`.gitignore` excludes `*.ssf` / `misc.ssf`).
 
 the Fraymakers asset format is © Team Fray /
 [Fraymakers](https://fraymakers.com). the output this tool produces is meant for
@@ -129,6 +135,8 @@ anywhere), because it's copyrighted third-party material:
   copyrighted source).
 - **their assets or data files** -- `.ssf` / `.swf` / `misc.ssf`, `.fra` packages, sprites,
   sounds, palettes, or any extracted strings.
+  (the one exception: the icon-sized poses on the trail looks' tiles, `src/ui/look_examples.js`,
+  which are SSF2's and © McLeodGaming.)
 
 these are all git-ignored (`*.ssf`, `*.swf`, `characters/`, `tools/**/node_modules`, the
 `docs/` scratch folder, etc.) and stay only on the user's machine.

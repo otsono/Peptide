@@ -122,17 +122,14 @@ function alphasUpkeep(t) {
 }
 
 // ---- tints
-//: a colour is a shader of its own, in place of the last (values written to one already made add up)
 function tintsUpkeep(t) {
 	for (e in m_tint) {
 		var c = e.len > 0 ? t % e.len : t;
 		keyAt(e, c);
 		if (e.j == e.i) continue;
 		e.j = e.i;
-		if (e.s != null) e.v.removeShader(e.s);
 		var k = e.k[e.i];
-		e.s = new RgbaColorShader(k[1], k[2], k[3], 1, k[4], k[5], k[6], 0);
-		e.v.addShader(e.s);
+		e.s = tintOn(e.v, e.s, new RgbaColorShader(k[1], k[2], k[3], 1, k[4], k[5], k[6], 0));
 	}
 }
 

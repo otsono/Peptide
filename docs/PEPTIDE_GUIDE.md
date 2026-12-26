@@ -22,7 +22,10 @@ run `peptide` with no arguments (or open the app). the first run walks you throu
   api completion and error checks in the code editor.
 - **Live**: plays the animation you're editing in the running game, next to the draft view.
 - **Export / Publish**: Export (⌘/Ctrl+E) builds the project's `.fra` into the game's custom
-  folder; Publish… in the status menu does the same for any project and launches it.
+  folder and the project's publish folders, asking first about one outside the project and the
+  game. Quick Export (Ctrl+Enter, Control on a mac too) goes to every folder without asking.
+  in an SSF2 project each publish folder says which file it gets: DAT, SSF or SWF (Project Settings).
+  Publish… in the status menu does the same as Export for any project and launches it.
 
 everything below is the command line.
 
@@ -89,7 +92,7 @@ script API. run `peptide help` for the live list (it also lists every CLI mode).
 | `info` [`status`, `players`] | one-shot readout of the players: x, state, damage, team |
 | `reset` [`neutral`] | every player to neutral STAND, zero momentum |
 | `kill` [`ko`, `blast`] `<player>` | force a KO through the bottom blast zone |
-| `cam` [`camera`] `[stage\|free\|normal\|<x> <y>] [zoom]` | report or drive the camera, the same on both engines |
+| `cam` [`camera`] `[stage\|free\|normal\|p1\|<x> <y>] [zoom]` | report or drive the camera, the same on both engines. `p1` (to `p4`) keeps that fighter in the middle with no easing (needs `--hooks`) |
 | `shot` [`screenshot`, `png`] `[path]` | screenshot the live frame to a PNG (the whole display, not the camera view) |
 | `tree` [`dump`] `[depth]` | dump the live object tree (name/class/position/size/frame per node). default depth 6 |
 | `load` [`l`] | custom-`.fra` load probe (diagnostic; `spawn` does this itself) |

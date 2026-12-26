@@ -97,6 +97,8 @@ mod mac {
 
     #[repr(C)] #[derive(Clone, Copy)] struct CGPoint { x: f64, y: f64 }
     #[repr(C)] #[derive(Clone, Copy)] struct CGSize { w: f64, h: f64 }
+    // SAFETY: laid out as Cocoa's own CGRect, a point and a size.
+    unsafe impl objc2::Encode for CGRect { const ENCODING: objc2::Encoding = objc2::Encoding::Struct("CGRect", &[objc2::Encoding::Struct("CGPoint", &[f64::ENCODING, f64::ENCODING]), CGSize::ENCODING]); }
     // SAFETY: laid out as Cocoa's own CGSize, two doubles.
     unsafe impl objc2::Encode for CGSize { const ENCODING: objc2::Encoding = objc2::Encoding::Struct("CGSize", &[f64::ENCODING, f64::ENCODING]); }
     #[repr(C)] #[derive(Clone, Copy)] struct CGRect { o: CGPoint, s: CGSize }
@@ -137,7 +139,8 @@ mod mac {
     /// take a picture of the page as it is on screen now; `done` gets the JS that tells the page, once it is kept.
     pub fn snap(webview: &wry::WebView, done: impl Fn(String) + Send + 'static) {
         let started = std::time::Instant::now();
-        page_rgba(webview, move |w, h, rgba| {
+        // (half the page's size: it is only seen bent at a glass rim, and a whole one held up the first frame of the drag)
+        page_picture(webview, 0.5, move |w, h, rgba| {
             let s = Shot { n: next_n(), w, h, rgba: Arc::new(rgba) };
             if std::env::var_os("PEPTIDE_LENS_DEBUG").is_some() { eprintln!("lens: snapshot {}x{} in {:?}", w, h, started.elapsed()); }
             let js = told_snap(&s);
@@ -149,7 +152,10 @@ mod mac {
     /// a picture of the page as it is now, at the page's own size, as RGBA rows top first (alpha premultiplied: the page
     /// is see-through where it paints nothing). WebKit draws it apart from the screen, so a covered window or a locked
     /// screen gives it all the same. `done` runs off the main thread.
-    pub fn page_rgba(webview: &wry::WebView, done: impl FnOnce(u32, u32, Vec<u8>) + Send + 'static) {
+    pub fn page_rgba(webview: &wry::WebView, done: impl FnOnce(u32, u32, Vec<u8>) + Send + 'static) { page_picture(webview, 1.0, done) }
+
+    /// the same at this share of the page's size: less than the whole is of the page as last drawn, without waiting for it
+    fn page_picture(webview: &wry::WebView, share: f64, done: impl FnOnce(u32, u32, Vec<u8>) + Send + 'static) {
         use wry::WebViewExtMacOS;
         let done = Arc::new(std::sync::Mutex::new(Some(done)));
         let wv = webview.webview();
@@ -175,8 +181,18 @@ mod mac {
                 if let Some(f) = done.lock().ok().and_then(|mut f| f.take()) { f(w, h, rgba); }
             });
         });
-        // SAFETY: a plain WebKit call on the main thread; a nil configuration takes the whole visible page.
-        unsafe { let _: () = msg_send![&*wv, takeSnapshotWithConfiguration: std::ptr::null_mut::<AnyObject>(), completionHandler: &*block]; }
+        // SAFETY: plain WebKit calls on the main thread; a nil configuration takes the whole visible page, one made here is let go of after.
+        unsafe {
+            let how: *mut AnyObject = if share < 1.0 { objc2::runtime::AnyClass::get(c"WKSnapshotConfiguration").map_or(std::ptr::null_mut(), |c| msg_send![c, new]) } else { std::ptr::null_mut() };
+            if !how.is_null() {
+                let bounds: CGRect = msg_send![&*wv, bounds];
+                let wide: *mut AnyObject = msg_send![objc2::class!(NSNumber), numberWithDouble: (bounds.s.w * share).round()];
+                let _: () = msg_send![how, setSnapshotWidth: wide];
+                let _: () = msg_send![how, setAfterScreenUpdates: false];
+            }
+            let _: () = msg_send![&*wv, takeSnapshotWithConfiguration: how, completionHandler: &*block];
+            if !how.is_null() { let _: () = msg_send![how, release]; }
+        }
     }
 
     /// one frame of the page drawn now, asked for rather than waited on: a page whose screen is locked draws none by

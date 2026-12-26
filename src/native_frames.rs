@@ -176,7 +176,7 @@ pub fn put(dir: &Path, shown: &[Shown], swf_bytes: &[u8]) -> Result<Vec<Shown>> 
     let mut by_entity: BTreeMap<PathBuf, Vec<&Shown>> = BTreeMap::new();
     for s in shown { if let Some(rel) = rel_of(&s.entity) { by_entity.entry(rel).or_default().push(s); } }
     for (rel, list) in by_entity {
-        let path = dir.join(&rel);
+        let path = crate::places::at(dir, &rel);
         let Ok(text) = std::fs::read_to_string(&path) else { continue };
         let mut json: Value = serde_json::from_str(&text).with_context(|| format!("reading {}", path.display()))?;
         for s in list {
@@ -244,9 +244,9 @@ impl Read {
 /// `past` the frames with code that show no frame of the clip
 fn on_frames(dir: &Path, s: &Shown, parsed: &mut HashMap<PathBuf, Read>, out: &mut BTreeMap<u32, Vec<String>>, covered: &mut BTreeSet<u32>, past: &mut Vec<String>) -> Result<()> {
     // (an entity taken out of the project changes nothing of the package's)
-    if !parsed.contains_key(&s.entity) && !dir.join(&s.entity).is_file() { return Ok(()) }
+    if !parsed.contains_key(&s.entity) && !crate::places::at(dir, &s.entity).is_file() { return Ok(()) }
     // (each entity is read once: a fighter's is large, and every animation in it is asked about)
-    if !parsed.contains_key(&s.entity) { parsed.insert(s.entity.clone(), Read::of(&dir.join(&s.entity))?); }
+    if !parsed.contains_key(&s.entity) { parsed.insert(s.entity.clone(), Read::of(&crate::places::at(dir, &s.entity))?); }
     let e = &parsed[&s.entity];
     let Some(anim) = (if s.id.is_empty() { e.anims.get(&s.anim) } else { e.anim_ids.get(&s.id) }).map(|&i| &e.json["animations"][i]) else { return Ok(()) };
     let layers: Vec<&Value> = anim["layers"].as_array().into_iter().flatten().filter_map(|id| e.layer(id.as_str()?)).collect();

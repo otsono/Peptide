@@ -2304,13 +2304,15 @@ the live list of open converter issues. strike an entry when you fix it.
   setBlendMode exists anywhere in the scripting api. reaching the field
   needs engine injection, which is fine for peptide's own testing and useless for a converted
   stage, since that stage runs on the stock engine.
-  colour, though, IS reachable, and an earlier version of this note said otherwise: a DRAWABLE
-  takes `addShader(new RgbaColorShader(rMul, gMul, bMul, aMul, rOff, gOff, bOff, aOff))`, which is
-  swf's colour transform term for term, and a CONTAINER takes `addFilter` (hsbc colour, glow,
-  stroke, displacement, mask). both verified live. a shader is not a filter: handing a container a
-  shader fails with a cast error, which is what made this look impossible. the converter drives the
-  shader per frame for vfx-hosted elements and bakes the transform into the picture where nothing
-  can carry it.
+  colour, though, IS reachable: a DRAWABLE takes a shader and a filter, a CONTAINER only a filter
+  (hsbc colour, glow, stroke, displacement, mask); handing a container a shader fails with a cast
+  error. the colour shader only ADDS (its multipliers scale its own offsets, never the art), so
+  `tintOn` (`runtime/native/utils.hx`) shows a colour transform as the hsbc filter for the scale and
+  the shared offset, a shader for what each channel adds past that, or one flat colour where nothing
+  of the art is left. measured live against flash's sums: within 1 of 255 where the three channels
+  scale alike, but the brightest colours of a tint whose channels differ a lot come out duller. the
+  converter drives it per frame for vfx-hosted elements and bakes the transform into the picture
+  where nothing can carry it.
   so the converter SOLVES the blend against the art beneath it and emits the result as an ordinary
   alpha overlay in the foreground, above the character containers (`fit_blend_overlay` in
   `stage_parser.rs`): per pixel it picks `C = HardLight(base, mask)` at the mask's own alpha, which

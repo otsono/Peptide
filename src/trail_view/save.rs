@@ -29,14 +29,60 @@ fn with_entry_added(text: &str, entry: &str) -> Option<String> {
     let code = blank_comments(text);
     let at = code.find("exports.trails")?;
     let open = at + code[at..].find('[')?;
-    if !code[at + "exports.trails".len()..open].trim().starts_with('=') || code[at + "exports.trails".len()..open].trim() != "=" { return None; }
-    let close = open + bracketed(&code, open)?.len() - 1;
+    if code[at + "exports.trails".len()..open].trim() != "=" { return None; }
+    with_item_added(text, &code, open, entry)
+}
+
+/// the text with one more item at the end of the list whose bracket is at `open`
+fn with_item_added(text: &str, code: &str, open: usize, entry: &str) -> Option<String> {
+    let close = open + bracketed(code, open)?.len() - 1;
     // after the last thing written in the list (an entry, or the bracket of an empty list)
     let last = code[..close].rfind(|c: char| !c.is_whitespace())?;
     let line = &text[text[..last].rfind('\n').map_or(0, |n| n + 1)..];
     let indent: String = if last == open { "\t\t".into() } else { line.chars().take_while(|c| *c == ' ' || *c == '\t').collect() };
     let lead = if last == open || code.as_bytes()[last] == b',' { "" } else { "," };
     Some(format!("{}{lead}\n{indent}{entry}{}", &text[..=last], &text[last + 1..]))
+}
+
+/// where the script's own looks are written: the brackets of `exports.trailLooks = [ ... ]` and what is between them
+pub(super) fn looks_span(text: &str) -> Option<(usize, usize)> {
+    let (code, name) = (blank_comments(text), "exports.trailLooks");
+    code.match_indices(name).find_map(|(at, _)| {
+        let open = at + name.len() + code[at + name.len()..].find('[')?;
+        if code[at + name.len()..open].trim() != "=" { return None; }
+        Some((open, open + bracketed(&code, open)?.len()))
+    })
+}
+
+/// the looks as the page changed them from `was` to `looks`, put into the ones the script lists by now: a look written
+/// in the script since then stays
+fn looks_into(now: &str, was: &str, looks: &str) -> Option<String> {
+    let list = |t: &str| -> Vec<(Option<String>, String)> {
+        list_after(&blank_comments(&format!("exports.trailLooks = {t}")), "exports.trailLooks").unwrap_or_default().into_iter()
+            .map(|l| (fields(&l).iter().find(|(k, _)| k == "name").map(|(_, v)| unquote(v)), l.trim().to_string())).collect()
+    };
+    let (before, after) = (list(was), list(looks));
+    let mut out = now.to_string();
+    for (name, _) in before.iter().filter(|b| !after.iter().any(|a| a.0 == b.0)) {
+        if let Some((_, text)) = list(&out).iter().find(|l| l.0 == *name) { out = with_entry_removed(&out, text)?; }
+    }
+    for (name, look) in after.iter().filter(|a| !before.contains(a)) {
+        out = match list(&out).iter().find(|l| l.0 == *name) {
+            Some((_, text)) => if out.matches(text.as_str()).count() == 1 { out.replacen(text.as_str(), look, 1) } else { return None },
+            None => with_item_added(&out, &blank_comments(&out), 0, look)?,
+        };
+    }
+    Some(out)
+}
+
+/// the script with its own looks written as `looks`, on the line before its trail list where it has none yet
+pub(super) fn with_looks(text: &str, looks: &str) -> Option<String> {
+    if let Some((from, to)) = looks_span(text) { return Some(format!("{}{looks}{}", &text[..from], &text[to..])); }
+    let at = blank_comments(text).find("exports.trails")?;
+    let line = text[..at].rfind('\n').map_or(0, |n| n + 1);
+    let indent: String = text[line..].chars().take_while(|c| *c == ' ' || *c == '\t').collect();
+    let owner = &text[line..at][text[line..at].rfind(|c: char| !c.is_alphanumeric() && c != '_' && c != '.').map_or(0, |n| n + 1)..];
+    Some(format!("{}{indent}{owner}exports.trailLooks = {};\n{}", &text[..line], looks.replace('\n', &format!("\n{indent}")), &text[line..]))
 }
 
 /// the script with one entry of its trail list taken out, with the comma that parted it from the
@@ -472,6 +518,17 @@ fn stage_non_entity_edit(fraytools: &Path, edit: &Value, staged: &mut BTreeMap<P
     if let Some(entry) = edit["add"].as_str() {
         let added = with_entry_added(&text, entry.trim()).ok_or_else(|| format!("the trail list was not found in {rel}, so the new entry was not written"))?;
         staged.insert(path, (rel.clone(), added));
+        return Ok(rel);
+    }
+    if let Some(looks) = edit["looks"].as_str() {
+        if !looks.starts_with('[') || bracketed(&blank_comments(looks), 0).is_none_or(|b| b.len() != looks.len()) { return Err("the looks are not a list".into()); }
+        // (the script may have been edited since the page read its looks, and be saved here too)
+        let looks = match (looks_span(&text).map(|(a, b)| &text[a..b]), edit["was"].as_str()) {
+            (Some(now), Some(was)) if now != was => looks_into(now, was, looks).ok_or_else(|| format!("the looks in {rel} were changed as well: edit that file itself"))?,
+            _ => looks.to_string(),
+        };
+        let with = with_looks(&text, &looks).ok_or_else(|| format!("the trail list was not found in {rel}, so the look was not written"))?;
+        staged.insert(path, (rel.clone(), with));
         return Ok(rel);
     }
     if let Some(old) = edit["remove"].as_str() {

@@ -47,6 +47,8 @@ pub fn errors_take() -> Vec<String> {
     std::mem::take(&mut *ERRORS.lock().unwrap_or_else(|e| e.into_inner()))
 }
 static LAST_LABEL: Mutex<String> = Mutex::new(String::new());
+/// what each fighter had taken a frame ago (nothing known yet: NAN), so that a hit is seen as it lands
+static TAKEN: Mutex<[f64; 4]> = Mutex::new([f64::NAN; 4]);
 /// where the reader thread writes an announcement the moment it sees it. set by the session:
 /// queued for the session loop instead, an announcement could trail a reply the loop was
 /// writing when the frame arrived, and a driver reading the two in order was misled
@@ -71,6 +73,7 @@ fn push_log(line: &str) -> bool {
 /// announced even when it is the same word the old fighter ended on.
 pub fn anim_reset() {
     LAST_LABEL.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    *TAKEN.lock().unwrap_or_else(|e| e.into_inner()) = [f64::NAN; 4];
     FRAMES.lock().unwrap().clear();
 }
 
@@ -106,6 +109,16 @@ fn route_pushed(line: &str) -> bool {
                 if !push_log(&format!("ANIM:{}", label.to_uppercase())) {
                     ANIM_CHANGES.lock().unwrap_or_else(|e| e.into_inner()).push(label);
                 }
+            }
+        }
+        // a hit is written down as it lands, beside the log, as the other game writes its own (`trail_engine::hits_file`)
+        if let (Some(now), true) = (f.get(8).and_then(|d| d.trim().parse::<f64>().ok()), player < 4) {
+            let mut taken = TAKEN.lock().unwrap_or_else(|e| e.into_inner());
+            let rise = now - taken[player];
+            taken[player] = now;
+            if rise > 0.0 {
+                let log = PUSH_LOG.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                if let Some(mut out) = log.and_then(|p| std::fs::OpenOptions::new().create(true).append(true).open(p.with_file_name("hits")).ok()) { let _ = writeln!(out, "{player}|{rise}"); }
             }
         }
         let mut f = FRAMES.lock().unwrap();

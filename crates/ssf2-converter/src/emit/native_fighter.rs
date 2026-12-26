@@ -380,6 +380,8 @@ pub fn write(char_dir: &Path, char_pascal: &str, title: &str, f: &Fighting, firs
         }
         functions.push(format!("// ---- {b}\n{block}"));
     }
+    // (the colours its frames put on it, where its own code has not brought `tintOn` in already)
+    if blocks.contains("frame_tint") && !functions.iter().any(|f| f.contains(" tintOn(t, was, ct) {")) { functions.push(native::helper(rt, "utils", "tintOn", "tintOn", &[], &[]).map_err(one)?); }
     // (one that takes powers draws a power's move in poses of its own, `poses`)
     if blocks.contains("copy_power") { functions.push(format!("// ---- poses\n{}", native::helper(rt, "utils", "poses", "", &[], &[]).map_err(one)?)); }
     // the tables the rules read: the attack each animation is, and what each attack declares

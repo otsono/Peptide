@@ -1,221 +1,228 @@
 // TrailController.as : the SSF2 half of fraymakers/scripts/TrailController.hx: every setting and what it starts as, each mode's
-// trail version 2 (a project's older copy is brought up to this as Peptide opens it: leave this line as it is)
-// changes, and the checks that tell you about mistakes. a change to one is made to the other (the plugin's sync test compares them).
+// trail version 3 (a project's older copy is brought up to this as Peptide opens it: leave this line as it is)
+// row, and the checks that tell you about mistakes. a change to one is made to the other (tests/trail_halves.rs compares them).
 // the settings, notes and modes below are the .hx's own, line for line.
 package peptide.trail {
 	public class TrailController {
-		public static function pick(asked:*, mode:*, fallback:*):* { return asked != null ? asked : (mode != null ? mode : fallback); }
-		public static function settingsFor(asked:*, mode:*):Object {     // (mode: what the move's mode changes, under what the character's trailDefaults set)
-			var sword:Boolean = pick(asked.shape, mode.shape, "comet") == "sword";
-			return {
-				move: asked.move,                                                          // the animation that draws this trail
-				frames: asked.frames,                                                      // [first, last] frame of it to draw on (all, if left out)
-				shape: sword ? "sword" : "comet",                                           // set by the mode (CUSTOM_TRAIL: by you)
-				follows: pick(asked.follows, mode.follows, sword ? "limb" : "tip"),         // "tip": follows the box's outer end, as wide as the box is thick. "limb": sweeps the box round its inner end
-				frontBox: asked.frontBox,                                                   // the box that draws in front of the fighters (every move names its own)
-				backBox: asked.backBox,                                                     // the box that draws behind them (none, if left out)
-				length: pick(asked.length, mode.length, 12),                                // how many frames of movement the trail is long
-				overshoot: pick(asked.overshoot, mode.overshoot, 0),
-				overshootAhead: pick(asked.overshootAhead, mode.overshootAhead, pick(asked.overshoot, mode.overshoot, 0)),  // the same past the last box, if it differs
-					                       // a swing reaches this share of its first turn back past its first box, and of each turn on past the box it reaches
-				lead: pick(asked.lead, mode.lead, null),
-					                                   // [along, down], in boxes: a comet's first move counts as coming from that far off, so a
-					                       // limb that snaps out in one frame leaves a streak that long. it stays whole while its box holds still
-				fadeTrim: pick(asked.fadeTrim, mode.fadeTrim, 1.0),                         // how much of it is cut back from its tail as it fades (0: it fades whole)
-				fadeStages: pick(asked.fadeStages, mode.fadeStages, fadeStagesFor(pick(asked.fadeStyle, mode.fadeStyle, "EVEN"))),  // how a comet breaks up as it fades
-				fadeThin: pick(asked.fadeThin, mode.fadeThin, 0),
-					                          // how much of a sword blur's thickness goes as it fades: it thins to a sliver along its outer edge
-				fadeWisps: pick(asked.fadeWisps, mode.fadeWisps, 0),
-					                       // how much of fadeTrim its streak lines are spared, so they are left trailing as its body draws back
-				fadeIn: pick(asked.fadeIn, mode.fadeIn, 0),
-					                                // frames a swing takes to come in, the way it goes out: fainter, shorter and turned back by fadeTurn
-				fadeTurn: pick(asked.fadeTurn, mode.fadeTurn, 0),                           // degrees a swing carries on round, the way it was going, as it fades
-				fadeFrames: pick(asked.fadeFrames, mode.fadeFrames, 6),                     // how long it fades once the move's boxes end
-				holdStart: pick(asked.holdStart, mode.holdStart, 0),                        // extra frames it stays joined to where the box started
-				shortenWhenHeld: pick(asked.shortenWhenHeld, mode.shortenWhenHeld, false),  // its tail closes in by half a frame's worth each frame the box holds still
-				maxLength: pick(asked.maxLength, mode.maxLength, 0),                        // the longest it runs along its path, in pixels (0: no limit)
-				size: pick(asked.size, mode.size, 1.0),                                     // its width (a limb: its reach), of the box's thickness
-				minSize: pick(asked.minSize, mode.minSize, 10),                             // the least it is drawn from, in pixels: a thinner box at the tip counts as this thick
-				reachFrom: pick(asked.reachFrom, mode.reachFrom, 0.0),                      // a limb is filled from this share of the way out along it
-				opacity: pick(asked.opacity, mode.opacity, 1.0),                            // how solid the whole trail is
-				momentum: pick(asked.momentum, mode.momentum, 0.5),                         // how much the fighter's movement stretches it: 0 rides along, 1 stays put
-				tilt: pick(asked.tilt, mode.tilt, 1.0),                                    // a spin seen from the side: its circle's height over its width (1: face-on)
-				spin: pick(asked.spin, mode.spin, 0),                                       // the way a swing turns: 1 clockwise, -1 the other way, 0 the shorter way
-				switchAt: pick(asked.switchAt, mode.switchAt, -1),                          // how far through a sweep (0 to 1) it changes between in front and behind
-				minWidth: pick(asked.minWidth, mode.minWidth, -1),                          // a sword's band is as wide as its box moved that frame: no less than this
-				maxWidth: pick(asked.maxWidth, mode.maxWidth, 1.0),                         // and no more than this, of the box (minWidth -1: always all of it)
-				rounding: pick(asked.rounding, mode.rounding, 0),                           // 1: a limb's far end sweeps round the fighter's body
-				hitstopPause: pick(asked.hitstopPause, mode.hitstopPause, true),            // freeze with the fighter while a hit pauses them
-				glowColor: pick(asked.glowColor, mode.glowColor, 0xF06EB4),                 // the round glow at a comet's head, or along a sword's rim
-				glowSize: pick(asked.glowSize, mode.glowSize, 1.53),                        // of the box (0 for none)
-				glowOpacity: pick(asked.glowOpacity, mode.glowOpacity, 0.3),                // (swords)
+		public static function settingsFor(asked:*, all:*, mode:*):Object {     // (what the move lists, trailDefaults, and the mode's row)
+			var s:Object = {
+				// ---- which move, and where on it
+				move: asked.move,                        // the animation that draws this trail
+				frontBox: asked.frontBox,                // the box that draws in front of the fighters
+				backBox: asked.backBox,                  // the box that draws behind them (none, if left out)
+				frames: asked.frames,                    // [first, last] frame of the move to draw on (all, if left out)
+				// ---- the settings, each with what it starts as, the least it can be, and the most. every mode takes them all, and looks right at both ends
+				color: setting("color", asked.color, all.color, mode.color, 0xFFFFFF, 0, 0xFFFFFF),                 // its colour. its highlights and shading are made to suit
+				accent: setting("accent", asked.accent, all.accent, null, null, 0, 0xFFFFFF),                       // a second colour, for its edge or tail, glow and sparkles (the same one, if left out)
+				size: setting("size", asked.size, all.size, null, 1, 0.7, 1.35),                                    // how wide it is: 1 as the mode was drawn
+				length: setting("length", asked.length, all.length, null, 1, 0.6, 1.6),                             // how long it is: 1 as the mode was drawn
+				opacity: setting("opacity", asked.opacity, all.opacity, null, 1, 0.65, 1.15),                        // how solid it is: 1 as the mode was drawn
+				sparkles: setting("sparkles", asked.sparkles, all.sparkles, mode.sparkles, 0, 0, 1),                // twinkling stars it leaves behind: 0 none, 1 plenty
+				roundness: setting("roundness", asked.roundness, all.roundness, mode.roundness, 1, 0, 1),            // how round its path is: 1 one even curve, 0 straight through every box
+				// ---- the recipe: what a look is made of. the modes below set these, and a move needs none of them, but can. "along" runs 0 (head) to 1 (tail)
+				baseSize: pick(asked.baseSize, mode.baseSize, 1.0),                         // how big it is at size 1, of the box,
+				baseLength: pick(asked.baseLength, mode.baseLength, 8),                     // how many frames long at length 1,
+				baseOpacity: pick(asked.baseOpacity, mode.baseOpacity, 0.8),                // and how solid at opacity 1: 0 clear, 1 solid
+				fadeFrames: pick(asked.fadeFrames, all.fadeFrames, pick(mode.fadeFrames, null, 6)),                                 // how many frames it takes to fade once the boxes end
+				glowSize: pick(asked.glowSize, all.glowSize, pick(mode.glowSize, null, 0)),                                         // how big the glow is, of the box (0: none)
+				streaks: pick(asked.streaks, all.streaks, pick(mode.streaks, null, 0)),                                             // how many lines run along a sword,
+				strands: pick(asked.strands, all.strands, pick(mode.strands, null, 0)),                                             // or a comet
+				darkStreaks: pick(asked.darkStreaks, mode.darkStreaks, 0),                                                          // dark lines among a sword's
+				sprite: pick(asked.sprite, all.sprite, pick(mode.sprite, null, "")),                                                // (STOMP_TRAIL) an entity whose picture is smeared along it, in place of a body
+				texture: pick(asked.texture, all.texture, pick(mode.texture, null, "")),                                            // an image of your own, wrapped along the trail in place of its body: its right edge at the box, its top at the tip
+				momentum: pick(asked.momentum, all.momentum, pick(mode.momentum, null, 0.5)),                                       // how much the fighter's own movement stretches it: 0 rides along, 1 stays put
+				reachFrom: pick(asked.reachFrom, all.reachFrom, pick(mode.reachFrom, null, 0)),                                     // where along the box it starts: 0 at the hand, 0.5 halfway to the tip
+				rimWidth: pick(asked.rimWidth, all.rimWidth, pick(mode.rimWidth, null, 0)),                                         // how thick the bright line at a sword's edge is, in screen pixels
+				spriteAnimation: pick(asked.spriteAnimation, all.spriteAnimation, pick(mode.spriteAnimation, null, "smear")),       // (a sprite) its animation holding the picture, centred on the entity's origin,
+				spriteSize: pick(asked.spriteSize, all.spriteSize, pick(mode.spriteSize, null, [64, 64])),                          // that picture's [width, height] in pixels,
+				spacing: pick(asked.spacing, all.spacing, pick(mode.spacing, null, 1)),                                             // a copy of it every so many points,
+				stretch: pick(asked.stretch, all.stretch, pick(mode.stretch, null, 0)),                                             // how far each copy is stretched along the way the box went,
+				scatter: pick(asked.scatter, all.scatter, pick(mode.scatter, null, 0)),                                             // and how much the copies vary, in degrees
+				shape: pick(asked.shape, mode.shape, "comet"),                              // "comet": a band behind the box. "sword": a blade's sweep
+				follows: pick(asked.follows, mode.follows, pick(asked.shape, mode.shape, "comet") == "sword" ? "limb" : "tip"),  // the box's outer end ("tip"), or all of it swept round its inner end ("limb")
 				maxPoints: pick(asked.maxPoints, mode.maxPoints, 3),                        // the most points laid in a frame: more is smoother, and costs more
-				// comets and swooshes: the band, the head, the strands and the stars
-				colors: pick(asked.colors, mode.colors, [0xF2D36B, 0x48F096, 0x3FD8E8, 0x4287D3, 0x6A4BC8]),  // the band's colours, head to tail
-				colorsHeld: pick(asked.colorsHeld, mode.colorsHeld, 0.45),                  // how long each colour holds before blending into the next
-				bandTail: pick(asked.bandTail, mode.bandTail, 0.105),                       // the band's width at the tail, of the box
-				bandTaper: pick(asked.bandTaper, mode.bandTaper, 0.6),                      // how it narrows: under 1 stays wide longer, over 1 narrows fast
-				slices: pick(asked.slices, mode.slices, null), sliceSize: pick(asked.sliceSize, mode.sliceSize, 1.0),
-					  // a drawn picture laid along the trail in slices
-				slicesUnder: pick(asked.slicesUnder, mode.slicesUnder, null),               // a second drawing underneath, shown as the one on top fades
-				sliceUnderSize: pick(asked.sliceUnderSize, mode.sliceUnderSize, 1.0), sliceUnderReach: pick(asked.sliceUnderReach, mode.sliceUnderReach, 1.0),
-				sliceReach: pick(asked.sliceReach, mode.sliceReach, 1.0),                   // the share of the trail, from its head, the drawing covers
-				sliceStrength: pick(asked.sliceStrength, mode.sliceStrength, [[0, 1], [1, 1]]),   // how solid it is, head to tail
-				bandNose: pick(asked.bandNose, mode.bandNose, 0),
-					                          // over 0: the band widens from a point at its head, over this share of its run
-				bandStretch: pick(asked.bandStretch, mode.bandStretch, 0),
-					                 // over 0: its dots are drawn longer along the way the box went, so few points still join
-				bandLength: pick(asked.bandLength, mode.bandLength, 1.0),                   // how far the band runs along the trail (under 1: strands poke out past it)
-				innerBands: pick(asked.innerBands, mode.innerBands, []),                    // bands on top of it, each [colour, width, run] (shares of the band's)
-				strandFrom: pick(asked.strandFrom, mode.strandFrom, 0),                     // the strands start this share of a frame's points back from the head
-				firmBand: pick(asked.firmBand, mode.firmBand, false),                       // the band from firmer dots, for a crisper edge
-				bandStrength: pick(asked.bandStrength, mode.bandStrength, [[0, 0.35], [0.12, 0.75], [0.3, 1], [0.75, 0.9], [1, 0]]),  // [along the trail, how solid]
-				headColor: pick(asked.headColor, mode.headColor, 0xFFFFFF),                 // the white-hot head
-				headSize: pick(asked.headSize, mode.headSize, 0.84),                        // of the box (0 for none)
-				strands: pick(asked.strands, mode.strands, 5), strandColor: pick(asked.strandColor, mode.strandColor, 0xFFFFFF),  // lines out of the head (0: none)
-				strandWidth: pick(asked.strandWidth, mode.strandWidth, 0.237),              // the middle strand's width at the head, of the box
-				strandSpread: pick(asked.strandSpread, mode.strandSpread, 0.118),           // the gap between neighbouring strands, of the box
-				strandLength: pick(asked.strandLength, mode.strandLength, 0.92),            // how far the longest one runs along the trail
-				strandReach: pick(asked.strandReach, mode.strandReach, [[1.0, 1.0], [0.87, 0.78], [0.6, 0.71]]),  // each one's run, middle out
-				strandStrength: pick(asked.strandStrength, mode.strandStrength, [[0, 0.3], [0.08, 1], [0.3, 0.8], [1, 0.35]]),  // how solid they are, head to tail
-				strandTaper: pick(asked.strandTaper, mode.strandTaper, 2.5),                // how it narrows, like bandTaper
-				outline: pick(asked.outline, mode.outline, true), outlineColor: pick(asked.outlineColor, mode.outlineColor, 0x3A8EFF),  // a 1-pixel outline per strand
-				sparkles: pick(asked.sparkles, mode.sparkles, 0.35),                        // twinkling stars left along the trail, per frame on average
-				sprite: pick(asked.sprite, mode.sprite, null),                             // (a smear) the entity whose picture is smeared along the trail
-				spriteAnimation: pick(asked.spriteAnimation, mode.spriteAnimation, "smear"), // its animation holding that picture, centred on the entity's origin
-				spriteSize: pick(asked.spriteSize, mode.spriteSize, [64, 64]),              // the picture's [width, height] in pixels (it is drawn as tall as the box)
-				stretch: pick(asked.stretch, mode.stretch, 1.0),                            // how much of the way the box went that frame each copy is stretched over
-				spacing: pick(asked.spacing, mode.spacing, 1), scatter: pick(asked.scatter, mode.scatter, 0),  // a copy every so many points; how its copies vary
-				// swords: the body, the fine lines along it, and the rim
-				color: pick(asked.color, mode.color, 0x9AF0FF),                             // the body's colour on the tip side, blending into
-				innerColor: pick(asked.innerColor, mode.innerColor, 0x48B4F0),              // its colour on the hilt side
-				bodyFade: pick(asked.bodyFade, mode.bodyFade, [1.0]),                       // how solid it is along the trail: one entry per stretch, newest first
-				hiltOpacity: pick(asked.hiltOpacity, mode.hiltOpacity, 1.0),                // how solid its inner (hilt) half is, against the outer half
-				wideBody: pick(asked.wideBody, mode.wideBody, false),                       // the body as a few wide strips instead of rows
-				edgeBand: pick(asked.edgeBand, mode.edgeBand, 0.15),                        // a band along the tip blending into the rim's colour, of the blade
-				crescent: pick(asked.crescent, mode.crescent, 0),                           // over 0: the body is a moon, pointed at both ends (higher: slimmer tips)
-				crescentLean: pick(asked.crescentLean, mode.crescentLean, 1),               // under 1: a moon is fattest nearer its leading end, with a longer tail
-				darkStreakPlaces: pick(asked.darkStreakPlaces, mode.darkStreakPlaces, null),
-					  // where the dark lines run across the blur, 0 inner edge to 1 rim (over 1: outside it)
-				darkStreakColor: pick(asked.darkStreakColor, mode.darkStreakColor, null),      // their colour (unset: the inner colour)
-				wisps: pick(asked.wisps, mode.wisps, 0),                                    // a moon ends this share short of the tail, leaving its streaks as wisps
+				leastWide: pick(asked.leastWide, mode.leastWide, 0),                         // (a "tip") it is never thinner than this share of the box's length, so a long thin box still gives a full trail
+				angleStep: pick(asked.angleStep, mode.angleStep, 6),                        // (a swing) and how many degrees it turns for each
+				overshoot: pick(asked.overshoot, mode.overshoot, 0),                        // a swing reaches back past its first box by this share of its first turn,
+				overshootAhead: pick(asked.overshootAhead, mode.overshootAhead, pick(asked.overshoot, mode.overshoot, 0)),  // and on past each box by this share of the turn (the same, if left out)
+				spins: pick(asked.spins, mode.spins, false),                                // a limb is swung through its boxes' own places from its first frame (a spin seen from the side), not round the body
+				thrust: pick(asked.thrust, mode.thrust, false),                              // a straight streak along the way its box goes, from where the box starts; going back adds nothing
+				fadeTrim: pick(asked.fadeTrim, mode.fadeTrim, 1.0),                         // how much of it is cut back from its tail as it fades
+				fadeStages: pick(asked.fadeStages, mode.fadeStages, null),                  // the shares of the fade its glow, band, head, strands and under-drawing go over: [[from, to], ...]
+				fadeThin: pick(asked.fadeThin, mode.fadeThin, 0),                           // how much of its thickness goes as it fades
+				fadeIn: pick(asked.fadeIn, mode.fadeIn, 0),                                 // frames it takes to come in
+				fadeTurn: pick(asked.fadeTurn, mode.fadeTurn, 0),                           // degrees it carries on round as it fades
+				colorsHeld: pick(asked.colorsHeld, mode.colorsHeld, 0.45),                  // (comets) how long each colour holds before blending into the next
+				bandTail: pick(asked.bandTail, mode.bandTail, 0.105),                       // the band's width at its tail, of the box
+				bandTaper: pick(asked.bandTaper, mode.bandTaper, 0.6),                      // how it narrows: under 1 late, over 1 early
+				bandStrength: pick(asked.bandStrength, mode.bandStrength, [[0, 0.35], [0.12, 0.75], [0.3, 1], [0.75, 0.9], [1, 0]]),  // [along, how solid]
+				headSize: pick(asked.headSize, mode.headSize, 0),                           // the white-hot head, of the box
+				strandWidth: pick(asked.strandWidth, mode.strandWidth, 0.237),              // (comets) the middle line's width, of the box,
+				strandSpread: pick(asked.strandSpread, mode.strandSpread, 0.118),           // the gap between them, of the box,
+				strandLength: pick(asked.strandLength, mode.strandLength, 0.92),            // how far the longest runs along the trail,
+				strandTaper: pick(asked.strandTaper, mode.strandTaper, 2.5),                // how they narrow,
+				outline: pick(asked.outline, mode.outline, false),                          // and whether each has a blue outline
+				slices: pick(asked.slices, mode.slices, null),                              // a drawn picture laid along the trail, in place of the band,
+				sliceSize: pick(asked.sliceSize, mode.sliceSize, 1.0),                      // how tall it is, of the box,
+				slicesUnder: pick(asked.slicesUnder, mode.slicesUnder, null),               // and another under it, shown as it fades
+				sliceUnderSize: pick(asked.sliceUnderSize, mode.sliceUnderSize, 1.0),
+				bodyFade: pick(asked.bodyFade, mode.bodyFade, [1.0]),                       // (swords) how solid the body is along the trail: one entry per stretch
+				hiltOpacity: pick(asked.hiltOpacity, mode.hiltOpacity, 1.0),                // how solid its inner half is, against the outer
+				edgeBand: pick(asked.edgeBand, mode.edgeBand, 0.15),                        // how much of the blade blends into the rim's colour
 				tailCurve: pick(asked.tailCurve, mode.tailCurve, 1.2),                      // how the inner edge closes to a point at the tail: under 1 early
-				softEdge: pick(asked.softEdge, mode.softEdge, false),                       // a feathered inner edge instead of a clean one
-				shadowColor: pick(asked.shadowColor, mode.shadowColor, null),               // the inner edge's colour (innerColor, if left out)
-				shadowWidth: pick(asked.shadowWidth, mode.shadowWidth, 1.4),                // how wide a feathered inner edge is, against a row of the body
-				shineColor: pick(asked.shineColor, mode.shineColor, 0xFFFFFF),              // a band of light against the rim, melting into the body along the trail
-				shineWidth: pick(asked.shineWidth, mode.shineWidth, 0.0),                   // its width at the sword, of the blade (0 for none)
-				streaks: pick(asked.streaks, mode.streaks, 2),                              // light lines along the body (0 for none)
-				streakWidth: pick(asked.streakWidth, mode.streakWidth, 2),                  // how thick a light line starts, in screen pixels (it thins to 2)
-				streakStagger: pick(asked.streakStagger, mode.streakStagger, 0),            // over 0: the lines start at different places along it, up to this share
-				darkStreaks: pick(asked.darkStreaks, mode.darkStreaks, 0),                  // lines in the hilt colour among them
-				streakColor: pick(asked.streakColor, mode.streakColor, 0xFFFFFF), streakOpacity: pick(asked.streakOpacity, mode.streakOpacity, 0.35),
-				streakFade: pick(asked.streakFade, mode.streakFade, [[0, 1], [0.6, 0.8], [1, 0.3]]),  // [along the trail, how solid] for streaks and glow
-				rimColor: pick(asked.rimColor, mode.rimColor, 0xFFFFFF),                    // the bright line along the tip's path
-				rimWidth: pick(asked.rimWidth, mode.rimWidth, 3),                           // in screen pixels (0 for none)
-				rimOpacity: pick(asked.rimOpacity, mode.rimOpacity, 1.0),
-				tongues: pick(asked.tongues, mode.tongues, [[0.27, 0.4, 0.5], [0.54, 0.46, 0.78], [0.83, 0.42, 1.0]]),  // tongues: [across, width, run]
-				tornTail: pick(asked.tornTail, mode.tornTail, false),                       // the tail splits into pointed tongues, the inner ones ending first
-				tailColor: pick(asked.tailColor, mode.tailColor, 0x8450F0)                  // (a torn tail) the colour its body turns along the trail
+				shadowWidth: pick(asked.shadowWidth, mode.shadowWidth, 1.0),                // how soft the inner edge is
+				shadowDark: pick(asked.shadowDark, mode.shadowDark, 0),                     // and how much darker than innerColor
+				shineWidth: pick(asked.shineWidth, mode.shineWidth, 0),                     // a band of light against the rim, of the blade
+				streakWidth: pick(asked.streakWidth, mode.streakWidth, 2),                  // how thick a line starts, in screen pixels
+				streakStagger: pick(asked.streakStagger, mode.streakStagger, 0),            // how far apart the lines start along it
+				streakOpacity: pick(asked.streakOpacity, mode.streakOpacity, 0.35),
+				streakFade: pick(asked.streakFade, mode.streakFade, [[0, 1], [0.6, 0.8], [1, 0.3]]),  // [along, how solid], for lines and glow
+				darkStreakPlaces: pick(asked.darkStreakPlaces, mode.darkStreakPlaces, [0.62, 0.34, 0.86, 0.46]),  // where the dark lines are: 0 the hand, 1 the rim (over 1: outside it),
+				glowOpacity: pick(asked.glowOpacity, mode.glowOpacity, 0.3),
+				crescent: pick(asked.crescent, mode.crescent, 0),                           // over 0: a moon, pointed at both ends (higher: slimmer tips)
+				wisps: pick(asked.wisps, mode.wisps, 0),                                    // a moon ends this share short of the tail, leaving its lines
+				tornTail: pick(asked.tornTail, mode.tornTail, false)                        // the tail splits into pointed tongues
 			};
-		}
-		// fadeStyle: how a comet's parts go as it fades. each is [the share of the fade it starts going at, the share it is gone by], for its
-		// glow, its band (or drawing), its head, its strands and its under-drawing, in that order. give `fadeStages` in an entry to set your own
-		public static function fadeStagesFor(style:*):Array {
-			switch (style) {
-				case "BREAKUP": return [[0.2, 1.0], [0.0, 0.55], [0.1, 0.7], [0.45, 1.0], [0.5,
-					1.0]];   // the solid body goes first; glow and streaks are left, then thin away
-				case "SOFTEN": return [[0.3, 1.0], [0.0, 0.7], [0.0, 0.5], [0.0, 0.4], [0.0, 0.5]];      // streaks and core go first; a soft glow is left
-				case "STREAKS": return [[0.0, 0.4], [0.0, 0.5], [0.0, 0.5], [0.5, 1.0], [0.3, 1.0]];     // all but the streaks goes quickly
-				default: return null;                                                        // "EVEN": all of it together
+			// ---- the settings, put on what the mode was drawn as. a swing under size 1 thins from its inner edge, so it still ends at the tip
+			s.slim = Math.min(s.size, 1); if (s.slim < 1) { s.reachFrom = 1 - (1 - s.reachFrom) * s.slim; }
+			if (s.length < 1) { s.spacing = Math.max(Math.round(s.spacing * s.length), 1); }      // (a shorter smear keeps its copies, closer together)
+			s.size = s.size * s.baseSize; s.opacity = Math.min(s.opacity * s.baseOpacity, 1); s.length = Math.round(Math.max(s.length * s.baseLength, 1)); s.darkStreaks = Math.min(s.darkStreaks, s.streaks);
+			// its colours: the mode's own, shaded to suit `color` where one is given. `colors` sets each by itself: from a comet's head to its tail, or
+			// a sword's blade, by the hand, edge, glow and tail
+			var given:Array = pick(pick(asked.colors, null, asked.color == null ? all.colors : null), null, []); var own:Array = pick(mode.colors, null, []); var parts:Array = [];
+			var sword:Boolean = s.shape != "comet"; var main:* = pick(mode.color, null, s.color); if (s.color != main) { s.color = readable(s.color); }
+			if (given.length > 0 && own.length == 0) { s.color = given[0]; }
+			s.spriteFilled = asked.color != null || asked.colors != null;       // (a sprite is drawn as it is, or shaded with the colours its own move gives)
+			while (parts.length < Math.max(own.length, sword ? 5 : 0)) {
+				var n:* = parts.length; var part:* = n >= own.length ? (n == 0 ? s.color : 0xFFFFFF) : (mode.recolored == null || s.color == main ? shade(own[n], main, s.color)
+					: mix(s.color, mode.recolored[n] < 0 ? 0 : 0xFFFFFF, mode.recolored[n] < 0 ? -mode.recolored[n] : mode.recolored[n]));
+				parts.push(sword && n < given.length ? given[n] : part);
 			}
+			s.colors = !sword && given.length > 0 ? given : parts; if (s.colors.length == 0) { s.colors = [s.color]; }
+			if (sword) { s.color = parts[0]; }
+			var second:* = s.accent == null ? null : readable(s.accent); if (second != null && !sword && own.length > 0) { s.colors = [s.color, mix(s.color, second, 0.5), second]; }
+			s.innerColor = pick(asked.innerColor, all.innerColor, pick(mode.innerColor, null, sword ? parts[1] : s.color));
+			s.rimColor = pick(asked.rimColor, all.rimColor, second != null && !s.tornTail ? mix(second, 0xFFFFFF, 0.4) : pick(mode.rimColor, null, sword ? parts[2] : s.color));
+			s.glowColor = pick(asked.glowColor, all.glowColor, second != null ? second : (sword && mode.glowColor == null ? parts[3] : shade(pick(mode.glowColor, null, main), main, s.color)));
+			s.tailColor = pick(asked.tailColor, all.tailColor, second != null ? second : pick(mode.tailColor, null, sword ? parts[4] : s.color));
+			s.streakColor = pick(asked.streakColor, all.streakColor, mode.streakColor == null ? -1 : shade(mode.streakColor, main, s.color));   // the lines' (-1: between color and rimColor)
+			s.darkStreakColor = pick(asked.darkStreakColor, null, mode.darkStreakColor == null ? -1 : shade(mode.darkStreakColor, main, s.color));      // the dark ones' (-1: innerColor)
+			s.outlineColor = pick(asked.outlineColor, null, second != null ? second : shade(pick(mode.outlineColor, null, 0xFFFFFF), main, s.color));
+			// a drawn part (a flame, the stars) is turned from the colour it is drawn in to the trail's. (a mode with stars of its own has them as drawn)
+			var drawnIn:* = pick(asked.drawnIn, mode.drawnIn, null); s.laidOver = s.color == main || drawnIn == null || strengthOf(drawnIn) > 0.15 ? -1 : s.color;      // (a grey one has `color` laid over it instead)
+			s.drawnTurn = s.color == main || drawnIn == null || s.laidOver >= 0 ? null : turnTo(drawnIn, s.color);
+			s.underTurn = second == null || drawnIn == null ? s.drawnTurn : turnTo(drawnIn, second);
+			s.starTurn = second == null && s.color == main && mode.sparkles != null ? null : turnTo(0xFF63A1, second == null ? s.color : second);
+			return s;
 		}
-		// what each mode changes from the settings above
+		// ---- the modes: a row a look, all of it recipe but for `color` and `sparkles`, the settings it starts as something else.
+		// CUSTOM is a look of a move's own: copy a row onto its line and change it, { move: "jab1", mode: "CUSTOM", recipe: { shape: "sword", ... } }. a look in
+		// `trailLooks` takes a `recipe` the same way
 		public static function modeChanges(mode:*):Object {
 			switch (mode) {
-				case "COMET_TRAIL": return {};
-				case "CUSTOM_TRAIL": return {};      // nothing changed: the settings above, and whatever the move lists (shape: "sword" for a swing)
-				case "ATTACK_TRAIL_SWOOSH": return { follows: "limb", rounding: 1, reachFrom: 0.45, length: 8, fadeFrames: 4, colors: [0xF4F6FA, 0xB4BCCC], colorsHeld: 0,
-					bandTail: 0.09, bandTaper: 0.8,
-					bandStrength: [[0, 0.9], [0.5, 0.7], [1, 0]], glowSize: 0, headSize: 0, strands: 4, strandWidth: 0.136, strandSpread: 0.18, strandLength: 0.8,
-					strandTaper: 0.5, outline: false, sparkles: 0 };
-				case "ATTACK_TRAIL_LUNGE": return { lead: [14, 1.0], maxPoints: 16, length: 5, fadeFrames: 3, fadeTrim: 0.7, opacity: 0.9, slices: "flare",
-					sliceSize: 2.0, slicesUnder: "flame",
-					sliceUnderSize: 3.2, fadeStages: [[0.2, 1.0], [0.0, 0.3], [0.1, 0.7], [0.45, 1.0], [0.25, 1.0]], bandStrength: [[0, 0], [1, 0]],
-					glowColor: 0xFFF0A0, glowSize: 1.6, headSize: 0, strands: 0, sparkles: 0 };
-				case "ATTACK_TRAIL_FLARE": return { lead: [7.5, 1.5], maxPoints: 16, length: 4, fadeFrames: 6, fadeTrim: 0.25, opacity: 0.65, slices: "tongues",
-					sliceSize: 2.1, slicesUnder: "torch",
-					sliceUnderSize: 2.7, fadeStages: [[0.2, 1.0], [0.0, 0.3], [0.1, 0.7], [0.45, 1.0], [0.25, 1.0]], bandStrength: [[0, 0], [1, 0]],
-					glowColor: 0xFFE45A, glowSize: 2.0, headSize: 0, strands: 0, sparkles: 0 };
-				case "STOMP_TRAIL": return { maxPoints: 6, length: 4, fadeFrames: 3, momentum: 1, colors: [0xFFFFFF, 0xFFFFFF], bandTail: 0.75, bandTaper: 1.0,
-					bandStrength: [[0, 0.75], [0.3, 0.4], [1, 0]], glowSize: 0, headSize: 0, strands: 0, sparkles: 0 };
-				case "ATTACK_TRAIL_ARC": return { shape: "sword", wideBody: true, length: 3, fadeFrames: 5, fadeIn: 1, opacity: 1.0, fadeTrim: 0.8,
-					fadeTurn: 35, fadeThin: 0.7, fadeWisps: 0, fadeStages: [[0, 0.6], [0.4, 1.0], [0, 1], [0.3, 1.0], [0, 1]], size: 1.7,
-					reachFrom: 0.68, crescent: 0.6, crescentLean: 1.0, darkStreakPlaces: [1.06, 1.14, 0.62, 1.22], darkStreakColor: 0x5A5670, wisps: 0.25,
-						maxPoints: 40, overshoot: 1.1, overshootAhead: 0.65, darkStreaks: 4, streakStagger: 0.4, color: 0xFFFFFF,
-						innerColor: 0xF6F4FC, hiltOpacity: 1.0,
-					shadowColor: 0xFAF8FF, bodyFade: [1.0], edgeBand: 0.08, streaks: 4, streakWidth: 6, streakColor: 0xC8C8DC, streakOpacity: 0.6,
-					streakFade: [[0, 0], [0.18, 0], [0.3, 1], [0.7, 1], [1, 0]], rimColor: 0xFFFFFF, rimWidth: 0, glowColor: 0xE6DCFF,
-					glowSize: 1.3, glowOpacity: 0.8,
-					softEdge: true, shadowWidth: 3 };
-				case "SWORD_TRAIL": return { shape: "sword", length: 7, fadeFrames: 5, opacity: 0.6, glowColor: 0xFFFFFF, glowSize: 0 };
-				case "SWORD_TRAIL_BOLD": return { shape: "sword", length: 8, fadeFrames: 5, color: 0x58B8FF, innerColor: 0x1E5CD6, edgeBand: 0.3, tailCurve: 1.3,
-					streaks: 3, streakColor: 0xA8DCFF, streakOpacity: 0.55, streakFade: [[0, 1], [0.7, 1], [1, 0.7]], rimWidth: 7, glowColor: 0xFFFFFF,
-					glowSize: 0.45, glowOpacity: 0.35 };
-				case "SWORD_TRAIL_TORNTAILS": return { maxPoints: 14, shape: "sword", tornTail: true, length: 8, color: 0x8FD0FF, innerColor: 0x4F8CFF,
-					tailColor: 0x8450F0, opacity: 0.95, bodyFade: [1.0, 1.0, 1.0, 0.95, 0.85, 0.7], edgeBand: 0.25, streaks: 0, streakFade: [[0, 1], [0.6, 0.7], [1,
-					0]], shineColor: 0xFFFFFF, shineWidth: 0.3, rimColor: 0xFFFFFF, rimWidth: 2, glowColor: 0xDDEEFF, glowSize: 0.9, glowOpacity: 0.5 };
-				case "SWORD_TRAIL_FLAMES": return { shape: "sword", tornTail: true, maxPoints: 14, length: 8, opacity: 0.9, color: 0xFFD21E, innerColor: 0xFF8A12,
-					tailColor: 0xFF6A0E, bodyFade: [1.0, 1.0, 1.0, 0.95, 0.85, 0.7], streaks: 0, streakFade: [[0, 0.25], [0.4, 0.8], [0.7, 0.9], [1, 0.2]],
-						shineColor: 0xFFF27A,
-					shineWidth: 0.25, rimColor: 0xFFF27A, rimWidth: 2, glowColor: 0xF02008, glowSize: 1.25, glowOpacity: 0.6 };
-				case "SWORD_TRAIL_SSF2": return { shape: "sword", length: 8, color: 0x1C46A6, innerColor: 0x0A1A52, opacity: 0.65,
-					bodyFade: [1.0, 1.0, 0.9, 0.72, 0.5, 0.28], hiltOpacity: 0.35, wideBody: true, edgeBand: 0.2, softEdge: true, shadowColor: 0x040E30,
-					shadowWidth: 2.2, shineColor: 0xC0EDF0, shineWidth: 0.42, streaks: 3, darkStreaks: 4, streakColor: 0x78B4F0, streakOpacity: 0.45,
-					streakFade: [[0, 1], [0.5, 0.6], [1, 0]], rimColor: 0xEAF8FF, rimWidth: 5, glowColor: 0xFFFFFF, glowSize: 0.9, glowOpacity: 0.4 };
+				case "COMET_TRAIL": return { baseLength: 30, momentum: 1, color: 0xF2D36B, colors: [0xF2D36B, 0x48F096, 0x3FD8E8, 0x4287D3, 0x6A4BC8], glowSize: 1.53, strands: 5, sparkles: 0.35,
+					shape: "comet", glowColor: 0xF06EB4, maxPoints: 5, leastWide: 0.5, headSize: 0.84, bandTail: 0.6, outline: true, outlineColor: 0x3A8EFF };
+				case "ATTACK_TRAIL_SWOOSH": return { baseLength: 8, color: 0xF4F6FA, colors: [0xF4F6FA, 0xB4BCCC], strands: 4, fadeFrames: 4,
+					shape: "comet", follows: "limb", reachFrom: 0.45, colorsHeld: 0, bandTail: 0.09, bandTaper: 0.8,
+					bandStrength: [[0, 0.9], [0.5, 0.7], [1, 0]], strandWidth: 0.136, strandSpread: 0.18, strandLength: 0.8, strandTaper: 0.5 };
+				case "ATTACK_TRAIL_LUNGE": return { baseLength: 5, baseSize: 0.5, color: 0xFFC747, glowSize: 1.6, fadeFrames: 3,
+					shape: "comet", glowColor: 0xFFF0A0, drawnIn: 0xFFC747, thrust: true, maxPoints: 16, fadeTrim: 0.7,
+					slices: "flare", sliceSize: 2.0, slicesUnder: "flame", sliceUnderSize: 3.2, fadeStages: [[0.2, 1.0], [0.0, 0.3], [0.1, 0.7], [0.45, 1.0], [0.25, 1.0]] };
+				case "ATTACK_TRAIL_FLARE": return { baseLength: 4, baseSize: 0.5, baseOpacity: 0.65, color: 0xFFDD5C, glowSize: 2.0, fadeFrames: 6,
+					shape: "comet", glowColor: 0xFFE45A, drawnIn: 0xFFDD5C, thrust: true, maxPoints: 16, fadeTrim: 0.25,
+					slices: "tongues", sliceSize: 2.1, slicesUnder: "torch", sliceUnderSize: 2.7, fadeStages: [[0.2, 1.0], [0.0, 0.3], [0.1, 0.7], [0.45, 1.0], [0.25, 1.0]] };
+				case "STOMP_TRAIL": return { baseLength: 4, fadeFrames: 3, sprite: "", roundness: 0,
+					shape: "comet", momentum: 1, stretch: 1.0, maxPoints: 6, bandTail: 0.75, bandTaper: 1.0, bandStrength: [[0, 0.75], [0.3, 0.4], [1, 0]] };
+				case "ATTACK_TRAIL_ARC": return { baseLength: 3, baseSize: 1.7, color: 0xFFFFFF, colors: [0xFFFFFF, 0xF6F4FC, 0xFFFFFF, 0xE6DCFF], glowSize: 1.3, streaks: 4, fadeFrames: 5,
+					shape: "sword", reachFrom: 0.68, maxPoints: 31, angleStep: 6.5, overshoot: 1.1, overshootAhead: 0.65, crescent: 0.6, wisps: 0.25,
+					edgeBand: 0.08, shadowWidth: 3, fadeIn: 1, fadeTrim: 0.8, fadeTurn: 35, fadeThin: 0.7, fadeStages: [[0, 0.6], [0.4, 1.0], [0, 1], [0.3, 1.0], [0, 1]],
+					glowOpacity: 0.8, recolored: [0, -0.3, 0.7, 0.2], streakColor: 0xC8C8DC, streakWidth: 6, streakStagger: 0.4, streakOpacity: 0.6, streakFade: [[0, 0], [0.18, 0], [0.3, 1], [0.7, 1], [1, 0]],
+					darkStreaks: 4, darkStreakPlaces: [1.06, 1.14, 0.62, 1.22], darkStreakColor: 0x5A5670 };
+				case "SWORD_TRAIL": return { baseLength: 6, baseOpacity: 0.6, color: 0x9AF0FF, colors: [0x9AF0FF, 0x48B4F0, 0xFFFFFF, 0xDDF8FF], streaks: 2, fadeFrames: 5,
+					shape: "sword", rimWidth: 3 };
+				case "SWORD_TRAIL_BOLD": return { baseLength: 6, color: 0x58B8FF, colors: [0x58B8FF, 0x1E5CD6, 0xFFFFFF, 0xFFFFFF], glowSize: 0.45, streaks: 3, fadeFrames: 5,
+					shape: "sword", rimWidth: 7, edgeBand: 0.3, tailCurve: 1.3, streakOpacity: 0.55, streakFade: [[0, 1], [0.7, 1], [1, 0.7]], glowOpacity: 0.35 };
+				case "SWORD_TRAIL_TORNTAILS": return { baseLength: 6, color: 0x8FD0FF, colors: [0x8FD0FF, 0x4F8CFF, 0xFFFFFF, 0xDDEEFF, 0x8450F0], glowSize: 0.9,
+					shape: "sword", rimWidth: 2, tornTail: true, maxPoints: 14, bodyFade: [1.0, 1.0, 1.0, 0.95, 0.85, 0.7], shineWidth: 0.3, streakFade: [[0, 1], [0.6, 0.7], [1, 0]],
+					glowOpacity: 0.5 };
+				case "SWORD_TRAIL_FLAMES": return { baseLength: 6, color: 0xFFD21E, colors: [0xFFD21E, 0xFF8A12, 0xFFF27A, 0xF02008, 0xFF6A0E], glowSize: 1.25,
+					shape: "sword", rimWidth: 2, tornTail: true, maxPoints: 14, bodyFade: [1.0, 1.0, 1.0, 0.95, 0.85, 0.7], shineWidth: 0.25,
+					streakFade: [[0, 0.25], [0.4, 0.8], [0.7, 0.9], [1, 0.2]], glowOpacity: 0.6 };
+				case "SWORD_TRAIL_TEXTURE": return { baseLength: 7, baseOpacity: 0.9, color: 0xFFD21E, glowSize: 0.6, fadeFrames: 5, texture: "trail_fire",
+					shape: "sword", glowColor: 0xFF6A0E, drawnIn: 0xFFD21E, glowOpacity: 0.35 };
+				case "SWORD_TRAIL_SSF2": return { baseLength: 4, color: 0x1E58C8, colors: [0x1E58C8, 0x0E1E70, 0xD8FCFF, 0x3CC8EC], glowSize: 0.5, streaks: 5,
+					shape: "sword", rimWidth: 3, maxPoints: 14, bodyFade: [0.5, 0.9, 1.0, 0.95, 0.8, 0.5], hiltOpacity: 0.5, edgeBand: 0.3, shadowWidth: 2.2, shadowDark: 0.3,
+					shineWidth: 0.4, darkStreaks: 2, streakOpacity: 0.5, streakFade: [[0, 1], [0.5, 0.7], [1, 0]], glowOpacity: 0.6 };
+				case "CUSTOM": return { };
 			}
 			return null;
 		}
+		public static var owner:Object = null; public static var reading:* = null; public static var told:Array = []; public static const DARKEST:Number = 0.28;      // (owner: what the binding hands over)
+		public static function pick(asked:*, mode:*, fallback:*):* { return asked != null ? asked : (mode != null ? mode : fallback); }
+		// a look in trailLooks, by its name, and a move given it: its mode, and what it sets that the move does not
+		public static function lookOf(name:*):* { for each (var look:* in pick(owner.exports.trailLooks, null, [])) { if (name != null && look.name == name) { return look; } } return null; }
+		public static function wear(asked:*, look:*):void {
+			if (look == null) { return; } asked.mode = look.mode; asked.recipe = pick(asked.recipe, look.recipe, null);
+			asked.color = pick(asked.color, look.color, null); asked.accent = pick(asked.accent, look.accent, null); asked.size = pick(asked.size, look.size, null); asked.length = pick(asked.length, look.length, null);
+			asked.opacity = pick(asked.opacity, look.opacity, null); asked.sparkles = pick(asked.sparkles, look.sparkles, null); asked.roundness = pick(asked.roundness, look.roundness, null);
+			asked.innerColor = pick(asked.innerColor, look.innerColor, null); asked.rimColor = pick(asked.rimColor, look.rimColor, null); asked.glowColor = pick(asked.glowColor, look.glowColor, null); asked.tailColor = pick(asked.tailColor, look.tailColor, null);
+		}
+		// a setting's value: the move's, else its look's, else trailDefaults', else the mode's, else what it starts as, kept from `least` to `most`
+		public static function setting(name:String, asked:*, all:*, mode:*, start:*, least:*, most:*):* {
+			var value:* = pick(asked, all, pick(mode, null, start)); if (value == null) { return null; }
+			var fits:Number = Math.min(Math.max(value, least), most);
+			if (fits != value) { tell("\"" + reading.move + "\" has " + fits + " for " + name + ": " + value + " is not from " + least + " to " + most); } return fits;
+		}
+		// ---- colours: how light one is (0 to 1), which way round the colour wheel it lies (in radians), and how strong it is (0: a grey)
+		public static function lightOf(c:int):Number { return (((c >> 16) & 255) * 0.3 + ((c >> 8) & 255) * 0.59 + (c & 255) * 0.11) / 255; }
+		public static function hueOf(c:int):Number { var r:int = (c >> 16) & 255; var g:int = (c >> 8) & 255; var b:int = c & 255; return Math.atan2(1.732 * (g - b), 2 * r - g - b); }
+		public static function strengthOf(c:int):Number { var r:int = (c >> 16) & 255; var g:int = (c >> 8) & 255; var b:int = c & 255; return 1 - Math.min(r, Math.min(g, b)) / Math.max(Math.max(r, Math.max(g, b)), 1); }
+		// how a picture drawn in one colour is turned to another: [how far round the colour wheel, how much paler]
+		public static function turnTo(drawnIn:int, color:int):Array { return [strengthOf(color) == 0 ? 0 : hueOf(color) - hueOf(drawnIn), Math.min(strengthOf(color) / strengthOf(drawnIn), 1) - 1]; }
+		// `k` of the way from colour a to b
+		public static function mix(a:int, b:int, k:Number):int {
+			var out:int = 0; for each (var at:int in [16, 8, 0]) { out = out | (Math.round(((a >> at) & 255) * (1 - k) + ((b >> at) & 255) * k) << at); } return out;
+		}
+		// what `part` becomes as `main` becomes `color`: as much darker than it as before, or as much nearer to white
+		public static function shade(part:*, main:*, color:*):int {
+			if (color == main || part == main) { return color == main ? part : color; } var was:Number = lightOf(part); var of:Number = lightOf(main);
+			return was <= of ? mix(0, color, was / of) : mix(color, 0xFFFFFF, (was - of) / (1 - of));
+		}
+		// a colour too dark to make out over a stage, brought up until it isn't: stronger first, then paler
+		public static function readable(c:int):int {
+			var light:Number = lightOf(c); if (light >= DARKEST) { return c; } var most:int = Math.max((c >> 16) & 255, Math.max((c >> 8) & 255, c & 255));
+			var up:Number = most == 0 ? 1 : Math.min(DARKEST / light, 255 / most); var out:int = 0; for each (var at:int in [16, 8, 0]) { out = out | (Math.round(((c >> at) & 255) * up) << at); }
+			return mix(out, 0xFFFFFF, Math.max((DARKEST - light * up) / (1 - light * up), 0));
+		}
 		// ---- start: read the list, tell you about mistakes, and give back each move's settings (Trail takes them from there)
-		public static function settingsList(exports:*, hasAnimation:Function, tell:Function):Array {
-			var all:* = pick(exports.trailDefaults, null, {}); var list:Array = [];
+		public static function settingsList(exports:*, hasAnimation:Function, log:Function):Array {
+			owner = { hasAnimation: hasAnimation, log: log, exports: exports }; told = []; var all:* = pick(exports.trailDefaults, null, {}); var list:Array = [];
 			for each (var asked:* in pick(exports.trails, null, [])) {
-				var mode:* = pick(modeChanges(pick(asked.mode, all.mode, null)), null, {});
-				var settings:Object = settingsFor(asked, settingsFor(all, mode));
-				checkEntry(asked, settings, hasAnimation, tell); keepDrawable(settings, tell);
-				if (settings.frontBox != null) { list.push(settings); }
+				reading = asked; var worn:* = lookOf(pick(asked.mode, all.mode, null)); wear(asked, worn); var settings:Object = settingsFor(asked, all, pick(asked.recipe, modeChanges(pick(asked.mode, all.mode, null)), modeChanges(asked.shape == "sword" ? "SWORD_TRAIL" : "COMET_TRAIL")));
+				checkEntry(asked, settings); if (settings.frontBox != null) { list.push(settings); }
 			}
-			if (list.length > 0 && exports.trailDefaults != null) { checkEntry(all, list[0], hasAnimation, tell); }
+			if (all.mode != null && modeChanges(all.mode) == null && lookOf(all.mode) == null) { tell("\"" + all.mode + "\" (in trailDefaults) is not a mode"); }
+			if (all.frontBox != null || all.backBox != null) { tell("frontBox and backBox go on each move, not in trailDefaults"); }
+			if (list.length > 0) { checkNames(all, list[0], " (in trailDefaults)"); }
+			for each (var look:* in pick(owner.exports.trailLooks, null, [])) {
+				if (look.name == null || modeChanges(look.mode) == null) { tell("\"" + look.name + "\" (in trailLooks) needs a name and one of the modes"); }
+				if (look.recipe == null) { checkNames(look, { name: 0, color: 0, accent: 0, size: 0, length: 0, opacity: 0, sparkles: 0, roundness: 0, innerColor: 0, rimColor: 0, glowColor: 0, tailColor: 0 }, " (in trailLooks)"); }
+			}
 			return list;
 		}
-		// ---- the numbers it counts with, kept to what can be drawn: a trail of no frames, or of half a point, would stop the game
-		public static const MOST_POINTS:int = 640;      // the most points one trail is long: every one is a picture in each of its layers
-		public static function keepDrawable(s:*, tell:Function):void {
-			s.length = kept(s, "length", s.length, 1, true, tell); s.holdStart = kept(s, "holdStart", s.holdStart, 0, true, tell);
-			s.maxPoints = kept(s, "maxPoints", s.maxPoints, 1, true, tell); s.spacing = kept(s, "spacing", s.spacing, 1, true, tell);
-			s.strands = kept(s, "strands", s.strands, 0, true, tell); s.minSize = kept(s, "minSize", s.minSize, 1, false, tell); s.size = kept(s, "size", s.size, 0.01, false, tell);
-			s.fadeFrames = Math.max(s.fadeFrames, 1);       // (0 is gone at once, and so is 1)
-			if (s.maxPoints > MOST_POINTS) { tell("Trail: \"" + s.move + "\" cannot have maxPoints: " + s.maxPoints + ", so it has " + MOST_POINTS); s.maxPoints = MOST_POINTS; }
-			var points:Number = Math.max(s.maxPoints, s.shape == "sword" ? 9 : 3); var most:Number = Math.max(Math.floor(MOST_POINTS / points), 1);
-			if (s.length + s.holdStart > most) {
-				tell("Trail: \"" + s.move + "\" is too long to draw: its length and holdStart are cut to " + most + " frames");
-				s.length = Math.min(s.length, most); s.holdStart = most - s.length;
-			}
+		// ---- mistakes it tells you about, in the game's log, once each
+		public static function tell(problem:String):void { if (told.indexOf(problem) < 0) { told.push(problem); owner.log("Trail: " + problem); } }
+		public static function checkEntry(asked:*, s:*):void {
+			var where:String = " (on " + asked.move + ")"; if (!owner.hasAnimation(s.move)) { tell("no animation is called \"" + s.move + "\""); }
+			if (asked.mode == "STOMP_TRAIL" && s.sprite == "") { tell("STOMP_TRAIL" + where + " needs a sprite: the entity with the picture to smear"); }
+			if (asked.mode != null && modeChanges(asked.mode) == null) { tell("\"" + asked.mode + "\"" + where + " is not a mode"); }
+			if (asked.mode == "CUSTOM" && asked.recipe == null) { tell("CUSTOM" + where + " needs a recipe: what the look is made of"); }
+			if (asked.frontBox == null) { tell("\"" + asked.move + "\" names no frontBox: give it the box it draws from, like frontBox: CollisionBoxType.CUSTOMB"); }
+			checkNames(asked, s, where);
 		}
-		public static function kept(s:*, name:String, value:Number, least:Number, whole:Boolean, tell:Function):Number {
-			var fits:Number = Math.max(whole ? Math.round(value) : value, least);
-			if (fits != value) { tell("Trail: \"" + s.move + "\" cannot have " + name + ": " + value + ", so it has " + fits); } return fits;
-		}
-		// ---- mistakes it tells you about, in the game's log: a move or mode that doesn't exist, or a setting it doesn't know
-		public static function checkEntry(asked:*, s:*, hasAnimation:Function, tell:Function):void {
-			var where:String = " (on " + pick(asked.move, null, "trailDefaults") + ")"; if (!hasAnimation(s.move)) { tell("Trail: no animation is called \"" + s.move + "\""); }
-			if (asked.mode == "STOMP_TRAIL" && s.sprite == null) { tell("Trail: STOMP_TRAIL" + where + " needs a sprite: the entity with the picture to smear"); }
-			if (asked.mode != null && modeChanges(asked.mode) == null) { tell("Trail: \"" + asked.mode + "\"" + where + " is not a mode"); }
-			if (asked.move != null && asked.frontBox == null) { tell("Trail: \"" + asked.move + "\" names no frontBox: give it the box it draws from, like frontBox: CollisionBoxType.CUSTOMB"); }
-			if (asked.move == null && (asked.frontBox != null || asked.backBox != null)) { tell("Trail: frontBox and backBox go on each move, not in trailDefaults"); }
+		public static function checkNames(asked:*, s:*, where:String):void {
 			for (var name:String in asked) {
-				var misspelt:Boolean = !(name in s) && name != "mode";
-				if (misspelt) { tell("Trail: \"" + name + "\"" + where + " is not a setting: check its spelling"); }
+				if (!(name in s) && name != "mode" && name != "recipe" && name != "drawnIn" && name != "recolored") { tell("\"" + name + "\"" + where + " is not a setting: check its spelling"); }
 			}
 		}
 	}

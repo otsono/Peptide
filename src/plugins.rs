@@ -26,8 +26,10 @@ pub(crate) fn file(path: &str) -> Option<&'static [u8]> { FILES.iter().find(|(p,
 
 /// the trail kit put into a project's library, for the first trail made there: its files where the library
 /// has none of that name, its two manifest entries, and an empty list with the call that starts it at the top of
-/// the fighter's own `initialize`. what is there already is left as it is
+/// the fighter's own `initialize`. what is there already is left as it is. an SSF2 project gets the empty list alone:
+/// its package is given the rest as it is published
 pub fn trail_into_library(project_dir: &Path) -> Result<()> {
+    if crate::native_project::require(project_dir, "trailInPackage").is_ok() { return trail_list_into(project_dir); }
     crate::native_project::require(project_dir, "trailKit").map_err(|e| anyhow!(e))?;
     let lib = project_dir.join("library");
     let manifest_at = lib.join("manifest.json");
@@ -62,6 +64,22 @@ pub fn trail_into_library(project_dir: &Path) -> Result<()> {
     Ok(())
 }
 
+/// an empty list of trails for a project whose package is given the trail, beside its fighter's scripts
+fn trail_list_into(project_dir: &Path) -> Result<()> {
+    let lib = project_dir.join("library");
+    if crate::trail_view::trail_scripts(&lib).2.is_some() { return Ok(()); }
+    // (publishing needs to know where each animation's frames are in the package: said now, not once trails are drawn)
+    let stats: Value = std::fs::read_to_string(crate::places::at(project_dir, "conversion_stats.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+    if !stats["clip_frames"].is_object() { bail!("this project was imported before Peptide kept where each animation's frames are in the package: import it again to give it trails"); }
+    let fighter = crate::trail_view::fighter_folder(&lib).unwrap_or_else(|| lib.join("scripts"));
+    let at = std::iter::once("Trails.hx".to_string()).chain((2..).map(|n| format!("Trails{n}.hx"))).map(|n| fighter.join(n)).find(|p| !p.exists()).unwrap_or_else(|| fighter.join("Trails.hx"));
+    std::fs::create_dir_all(&fighter)?;
+    crate::platform::write_atomic(&at, b"// the trails Peptide puts in this package as it publishes it\nself.exports.trails = [\n];\n")?;
+    let meta = serde_json::to_vec_pretty(&crate::trail_view::library::new_meta(&lib, &at))?;
+    crate::platform::write_atomic(Path::new(&format!("{}.meta", at.display())), &meta)?;
+    Ok(())
+}
+
 /// what the trail put into a package: the classes it starts from, and the moves it draws on
 pub struct TrailIn { pub hooked: Vec<String>, pub moves: usize }
 
@@ -75,10 +93,10 @@ pub fn trail_into_ssf2(project_dir: &Path, swf: &[u8]) -> Result<Option<(Vec<u8>
     let entries = crate::trail_view::list_after(&code, "exports.trails").unwrap_or_default();
     if entries.is_empty() { return Ok(None); }
     let defaults = crate::trail_view::object_after(&code, "exports.trailDefaults");
+    let looks = crate::trail_view::list_after(&code, "exports.trailLooks").unwrap_or_default();
 
     // the boxes each listed move places, per frame
-    let parsed: Vec<(String, Value)> = crate::trail_view::library_entities(&lib).into_iter()
-        .filter_map(|(k, p)| std::fs::read_to_string(&p).ok().and_then(|t| serde_json::from_str(&t).ok()).map(|v| (k, v))).collect();
+    let parsed: Vec<_> = crate::trail_view::entities_read(&lib).into_iter().filter_map(|(k, _, read)| Some((k, read.ok()?.0))).collect();
     let mut boxes = String::new();
     let mut moves: Vec<String> = Vec::new();
     for e in &entries {
@@ -100,7 +118,7 @@ pub fn trail_into_ssf2(project_dir: &Path, swf: &[u8]) -> Result<Option<(Vec<u8>
 
     // where in the package's animations each move the trails are on plays (only those: two of the project's
     // animations can be the same frames, as a ladder pose borrowed from standing)
-    let stats: Value = serde_json::from_str(&std::fs::read_to_string(project_dir.join("conversion_stats.json"))
+    let stats: Value = serde_json::from_str(&std::fs::read_to_string(crate::places::at(project_dir, "conversion_stats.json"))
         .context("the trail needs the import's record of the package's animations (conversion_stats.json)")?)?;
     let ranges = stats["clip_frames"].as_object().ok_or_else(|| anyhow!("this project was imported before Peptide kept where each animation's frames are in the package: import it again"))?;
     let mut animations = String::new();
@@ -112,7 +130,17 @@ pub fn trail_into_ssf2(project_dir: &Path, swf: &[u8]) -> Result<Option<(Vec<u8>
     }
 
     // the pictures the trail draws with
-    let (pieces, pictures) = trail_pieces()?;
+    let (mut pieces, mut pictures) = trail_pieces()?;
+    let written = entries.iter().chain(&looks).chain(&defaults).cloned().collect::<Vec<_>>().join("\n");
+    let mut textures = crate::trail_textures::asked(&written);
+    if !textures.iter().any(|t| t == crate::trail_textures::FIRE) { textures.push(crate::trail_textures::FIRE.into()); }
+    for name in &textures {
+        let png = crate::trail_textures::bytes(project_dir, name).ok_or_else(|| anyhow!("a trail's texture is \"{name}\", and there is no {}/{name}.png", crate::trail_textures::FOLDER))?;
+        let img = crate::trail_textures::read(&png).map_err(|e| anyhow!("{name}.png: {e}"))?;
+        let class = format!("TrailPiece{}", pictures.len());
+        pieces.push_str(&format!("\t\t\tp.add(\"textures\", {}, [{{picture: new {class}(0, 0), x: 0, y: 0, length: 1}}]);\n", json_str(name)));
+        pictures.push(ssf2_converter::package_code::Picture { class: format!("peptide.trail.{class}"), width: img.width(), height: img.height(), rgba: img.into_raw() });
+    }
     let mut sources: Vec<as3c::Source> = files_under("trail/ssf2/").filter(|(p, _)| p.ends_with(".as"))
         .map(|(p, b)| as3c::Source { path: p.to_string(), text: String::from_utf8_lossy(b).into_owned() }).collect();
     for p in &pictures {
@@ -124,12 +152,14 @@ pub fn trail_into_ssf2(project_dir: &Path, swf: &[u8]) -> Result<Option<(Vec<u8>
         "// the project's trails, as it was published: written by Peptide\npackage peptide.trail {{\n\tpublic class TrailData {{\n\
          \t\tpublic static function trails():Array {{ return [{}]; }}\n\
          \t\tpublic static function defaults():* {{ return {}; }}\n\
+         \t\tpublic static function looks():Array {{ return [{}]; }}\n\
          \t\tpublic static function animations():Object {{ return {{{}}}; }}\n\
          \t\tpublic static function boxes():Object {{ return {{{}}}; }}\n\
+         \t\tpublic static function step():int {{ return {}; }}\n\
          \t\tpublic static function pieces(p:TrailPieces):void {{\n{}\t\t}}\n\t}}\n}}\n",
         entries.iter().map(|e| as3_value(e)).collect::<Vec<_>>().join(", "),
-        defaults.as_deref().map(as3_value).unwrap_or_else(|| "null".into()),
-        animations.trim_end_matches(", "), boxes.trim_end_matches(", "), pieces);
+        defaults.as_deref().map(as3_value).unwrap_or_else(|| "null".into()), looks.iter().map(|l| as3_value(l)).collect::<Vec<_>>().join(", "),
+        animations.trim_end_matches(", "), boxes.trim_end_matches(", "), (crate::native_project::fps_of(project_dir) / 30).max(1), pieces);
     sources.push(as3c::Source { path: "TrailData.as".into(), text: data });
     let abc = as3c::compile_bytes(&sources).map_err(|e| anyhow!("compiling the trail for SSF2:\n{}", e.join("\n")))?;
 
@@ -230,7 +260,7 @@ mod tests {
         let sources: Vec<as3c::Source> = files_under("trail/ssf2/").filter(|(p, _)| p.ends_with(".as"))
             .map(|(p, b)| as3c::Source { path: p.to_string(), text: String::from_utf8_lossy(b).into_owned() })
             .chain(std::iter::once(as3c::Source { path: "TrailData.as".into(), text: "package peptide.trail { public class TrailData {\n\
-                public static function trails():Array { return []; } public static function defaults():* { return null; }\n\
+                public static function trails():Array { return []; } public static function defaults():* { return null; } public static function looks():Array { return []; }\n\
                 public static function animations():Object { return {}; } public static function boxes():Object { return {}; }\n\
                 public static function pieces(p:TrailPieces):void { } } }".into() }))
             .collect();
@@ -257,6 +287,26 @@ mod tests {
         assert!(controller.is_some() && lister.is_some_and(|(p, _)| p.ends_with("Hero/Script.hx")));
         assert!(text.starts_with("function initialize() {\n\tself.exports.trails = [\n\t];\n\tmatch.createCustomApiObject(self.getResource().getContent(\"trail\"), self);\n\tvar a = 1;"));
         assert_eq!(manifest.matches("\"trailControllerScript\"").count() + manifest.matches("\"trailScript\"").count(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_package_projects_first_trail_is_an_empty_list_beside_its_fighter() {
+        let dir = std::env::temp_dir().join(format!("peptide-first-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("library/scripts/Hero")).unwrap();
+        std::fs::write(dir.join("library/manifest.json"), r#"{"content":[{"id":"hero","scriptId":"heroScript","type":"character"}]}"#).unwrap();
+        std::fs::write(dir.join("library/scripts/Hero/Script.as"), "").unwrap();
+        std::fs::write(dir.join("library/scripts/Hero/Script.as.meta"), r#"{"id":"heroScript"}"#).unwrap();
+        std::fs::write(dir.join("peptide.json"), r#"{ "native": "ssf2" }"#).unwrap();
+        // one that could not be published is not given a list
+        assert!(super::trail_into_library(&dir).is_err());
+        std::fs::write(dir.join("conversion_stats.json"), r#"{ "clip_frames": {} }"#).unwrap();
+        for _ in 0..2 { super::trail_into_library(&dir).unwrap(); }
+        let (_, controller, lister) = crate::trail_view::trail_scripts(&dir.join("library"));
+        let (at, code) = lister.unwrap();
+        assert!(controller.is_none() && at.ends_with("Hero/Trails.hx") && dir.join("library/scripts/Hero/Trails.hx.meta").is_file(), "{}", at.display());
+        assert!(crate::trail_view::list_after(&code, "exports.trails").unwrap().is_empty());
+        assert!(!dir.join("library/scripts/Hero/Trails2.hx").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

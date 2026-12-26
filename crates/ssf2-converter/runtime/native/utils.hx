@@ -184,10 +184,28 @@ function numberIn(n, base) {
 	return neg ? "-" + out : out;
 }
 
+// ---- hsbcOf
+// a hue, saturation, brightness and contrast the source sets (degrees, and -100 to 100), as the
+// engine's filter (none where it sets none of them)
+function hsbcOf(o) {
+	if (o == null || o == false || (o.hue == null && o.saturation == null && o.brightness == null && o.contrast == null)) return null;
+	var h = new HsbcColorFilter();
+	if (o.hue != null) h.hue = o.hue * Math.PI / 180;
+	if (o.saturation != null) h.saturation = o.saturation > 0 ? o.saturation * 0.03 : o.saturation / 100;
+	// (how much a contrast steepens, at each ten points of it)
+	var c = o.contrast == null ? 0 : Math.max(-99, Math.min(100, o.contrast)) / 10;
+	var steps = [0, 0.12, 0.25, 0.44, 0.71, 1, 1.6, 2.37, 4, 7.3, 10, 10];
+	var i = Math.floor(Math.max(0, c));
+	h.contrast = c < 0 ? c / 10 : steps[i] + (steps[i + 1] - steps[i]) * (c - i);
+	h.brightness = ((o.brightness == null ? 0 : o.brightness) + 64 * h.contrast / (1 + h.contrast)) / 255;
+	return h;
+}
+
 // ---- colorFilters
+//: needs hsbcOf tintOn
 // the colour settings its code puts on an object (`setColorFilters`): its alpha, a hue/saturation/
-// brightness/contrast filter, and a colour shader for the channels, each replacing the last it set
-// on that object; none (`null`, `false`) takes them off
+// brightness/contrast filter, and a tint for the channels, each replacing the last it set on that
+// object; none (`null`, `false`) takes them off
 var colorFiltersOn = self.makeObject(null);
 // (the colour settings its code last put on an object, which put back are the same)
 function colorFiltersOf(t) {
@@ -204,14 +222,8 @@ function colorFilters(t, o) {
 	if (t != null && t.sprite != null) {
 		if (t.hsbc != null) { t.sprite.removeFilter(t.hsbc); t.hsbc = null; }
 		t.colors = o;
-		if (o == null || o == false || (o.hue == null && o.saturation == null && o.brightness == null && o.contrast == null)) return;
-		var hs = new HsbcColorFilter();
-		if (o.hue != null) hs.hue = o.hue;
-		if (o.saturation != null) hs.saturation = o.saturation / 100;
-		if (o.brightness != null) hs.brightness = o.brightness / 100;
-		if (o.contrast != null) hs.contrast = o.contrast / 100;
-		t.sprite.addFilter(hs);
-		t.hsbc = hs;
+		t.hsbc = hsbcOf(o);
+		if (t.hsbc != null) t.sprite.addFilter(t.hsbc);
 		return;
 	}
 	// (a library clip its code made, a record: its colours are drawn nowhere here)
@@ -221,27 +233,18 @@ function colorFilters(t, o) {
 	var was = colorFiltersOn.get().get(key);
 	if (was != null) {
 		if (was.f != null) t.removeFilter(was.f);
-		if (was.s != null) t.removeShader(was.s);
+		tintOn(t, was.tint, null);
+		if (was.o.alphaMultiplier != null) t.setAlpha(1);
 		colorFiltersOn.get().remove(key);
 	}
 	if (o == null || o == false) { t.setAlpha(1); return; }
 	if (o.alphaMultiplier != null) t.setAlpha(o.alphaMultiplier);
-	var on = { f: null, s: null, o: o };
-	if (o.hue != null || o.saturation != null || o.brightness != null || o.contrast != null) {
-		var h = new HsbcColorFilter();
-		if (o.hue != null) h.hue = o.hue;
-		if (o.saturation != null) h.saturation = o.saturation / 100;
-		if (o.brightness != null) h.brightness = o.brightness / 100;
-		if (o.contrast != null) h.contrast = o.contrast / 100;
-		t.addFilter(h);
-		on.f = h;
-	}
+	var on = { f: hsbcOf(o), tint: null, o: o };
+	if (on.f != null) t.addFilter(on.f);
 	if (o.redMultiplier != null || o.greenMultiplier != null || o.blueMultiplier != null || o.redOffset != null || o.greenOffset != null || o.blueOffset != null) {
-		var sh = new RgbaColorShader(
+		on.tint = tintOn(t, null, new RgbaColorShader(
 			o.redMultiplier != null ? o.redMultiplier : 1, o.greenMultiplier != null ? o.greenMultiplier : 1, o.blueMultiplier != null ? o.blueMultiplier : 1, 1,
-			o.redOffset != null ? o.redOffset : 0, o.greenOffset != null ? o.greenOffset : 0, o.blueOffset != null ? o.blueOffset : 0, 0);
-		t.addShader(sh);
-		on.s = sh;
+			o.redOffset != null ? o.redOffset : 0, o.greenOffset != null ? o.greenOffset : 0, o.blueOffset != null ? o.blueOffset : 0, 0));
 	}
 	colorFiltersOn.get().set(key, on);
 }
@@ -583,20 +586,64 @@ function setPlaceX(o, v) { if (o == null) return; var a = anchorOf(o); o.setX((v
 function setPlaceY(o, v) { if (o == null) return; var a = anchorOf(o); o.setY((v - ORIGIN_Y) * SIZE + (a == null ? 0 : a.y)); }
 
 // ---- setBrightness
-// an object brightened or darkened by its code (-100 to 100, as the source's), replacing the last
-// it set on that object
+// an object brightened or darkened by its code (-100 to 100, as the source's)
 var brightOn = self.makeObject(null);
 function setBrightness(t, v) {
 	if (t == null || t.isDisposed()) return;
-	if (v > 100) v = 100;
-	if (v < -100) v = -100;
 	if (brightOn.get() == null) brightOn.set(new haxe.ds.StringMap());
 	var key = Std.string(t.getUid());
-	var was = brightOn.get().get(key);
-	if (was != null) t.removeShader(was);
-	var sh = new RgbaColorShader(1, 1, 1, 1, v * 2.55, v * 2.55, v * 2.55, 0);
-	t.addShader(sh);
-	brightOn.get().set(key, sh);
+	var h = brightOn.get().get(key);
+	if (h == null) {
+		h = new HsbcColorFilter();
+		t.addFilter(h);
+		brightOn.get().set(key, h);
+	}
+	h.brightness = Math.max(-100, Math.min(100, v)) / 100;
+}
+
+// ---- tintOn
+// a colour transform shown on an object or a picture in place of the last it was given (`was`), and
+// what it put on handed back, to be taken off in its turn (none: its own colours). the colour shader
+// only adds, so what scales or darkens goes on as a filter: one scale for the three channels, with
+// each channel's offset making up for its own
+function tintOn(t, was, ct) {
+	if (was != null && was.s != null) t.removeShader(was.s);
+	if (was != null && was.f != null) t.removeFilter(was.f);
+	if (was != null && was.a != null) { if (t.setAlpha != null) t.setAlpha(1); else t.alpha = 1; }
+	if (ct == null) return null;
+	var mul = [ct.redMultiplier, ct.greenMultiplier, ct.blueMultiplier];
+	var add = [ct.redOffset, ct.greenOffset, ct.blueOffset];
+	// (a channel turned over with nothing added is black)
+	for (i in 0...3) if (mul[i] < 0 && add[i] <= 0) mul[i] = 0;
+	var m = (mul[0] + mul[1] + mul[2]) / 3;
+	for (i in 0...3) add[i] += (mul[i] - m) * 110;
+	var low = Math.min(add[0], Math.min(add[1], add[2]));
+	var high = Math.max(add[0], Math.max(add[1], add[2]));
+	var on = { s: null, f: null, a: null };
+	var alpha = Math.max(0, Math.min(1, ct.alphaMultiplier + ct.alphaOffset / 255));
+	if (alpha != 1) { on.a = alpha; if (t.setAlpha != null) t.setAlpha(alpha); else t.alpha = alpha; }
+	// (next to nothing of its own colours left: one flat colour)
+	if (Math.abs(m) * 255 <= (high - low) / 2) {
+		var color = 0;
+		for (a in add) color = color * 256 + Math.round(Math.max(0, Math.min(255, a + m * 110)));
+		on.s = new SolidColorShader();
+		on.s.color = 0xff000000 | color;
+		t.addShader(on.s);
+		return on;
+	}
+	var same = Math.abs(m - 1) < 0.001;
+	var all = same && low >= 0 ? 0 : (m > 0 ? low : high);
+	if (low != all || high != all) {
+		on.s = new RgbaColorShader(1, 1, 1, 1, Math.min(255, (add[0] - all) / m), Math.min(255, (add[1] - all) / m), Math.min(255, (add[2] - all) / m), 0);
+		t.addShader(on.s);
+	}
+	if (!same || all != 0) {
+		on.f = new HsbcColorFilter();
+		on.f.contrast = m - 1;
+		on.f.brightness = (all - 127.5 * (1 - m)) / (255 * m);
+		t.addFilter(on.f);
+	}
+	return on;
 }
 
 // ---- startPosition
@@ -1000,6 +1047,7 @@ function cameraFloorFrame() {
 }
 
 // ---- pixels
+//: needs tintOn
 // the pictures its code draws on and from (`BitmapData`), drawn with the engine's sprites: a picture
 // is a record (`pxCanvas`): one of its library's (`anim`, the stage sprite's animation showing it),
 // one placed on the stage (where its corner sits and its scale, this engine's units), or one its
@@ -1010,7 +1058,7 @@ function cameraFloorFrame() {
 var pxSprites = 0;
 function pxCanvas(anim, w, h) {
 	return { anim: anim, width: w == null ? 0 : w, height: h == null ? 0 : h, x: 0.0, y: 0.0, sx: 1.0, sy: 1.0, placed: false,
-		root: null, paints: new haxe.ds.StringMap(), shader: null, cls: anim, rect: null };
+		root: null, paints: new haxe.ds.StringMap(), tint: null, cls: anim, rect: null };
 }
 // a picture shown on its own (`new Bitmap(data)`): drawn where its code puts it once it is in a plane
 function pxBitmap(data) {
@@ -1058,9 +1106,11 @@ function pxFill(c, x, y, w, h, color) {
 		var sp = pxSprite("px_white");
 		var sh = new SolidColorShader();
 		sp.addShader(sh);
-		p = { s: sp, sh: sh };
+		p = { s: sp, sh: sh, tintOn: null };
 		c.paints.set(key, p);
 	}
+	// (painted again: what changed its colours before is painted over)
+	if (p.tintOn != null) p.tintOn = tintOn(p.s, p.tintOn, null);
 	p.sh.color = color | 0xff000000;
 	p.s.x = x; p.s.y = y; p.s.scaleX = w; p.s.scaleY = h;
 	if (!p.s.visible || !p.on) { p.s.visible = true; p.on = true; pxRoot(c).addChild(p.s); }
@@ -1082,33 +1132,34 @@ function pxCopy(c, src, r, pt) {
 		var mask = pxSprite("px_white");
 		box.addChild(mask);
 		box.addFilter(new MaskFilter(mask));
-		p = { box: box, mask: mask, s: null };
+		p = { box: box, mask: mask, s: null, from: null, fromOn: null, tintOn: null };
 		c.paints.set(key, p);
 	}
 	if (src.anim != null) {
 		if (p.s == null) { p.s = pxSprite(src.anim); p.box.addChild(p.s); }
-		if (src.shader != null && p.sh != src.shader) { if (p.sh != null) p.s.removeShader(p.sh); p.s.addShader(src.shader); p.sh = src.shader; }
+		if (p.tintOn != null) p.tintOn = tintOn(p.s, p.tintOn, null);
+		if (p.from != src.tint) { p.fromOn = tintOn(p.s, p.fromOn, src.tint); p.from = src.tint; }
 		p.s.x = -r.x; p.s.y = -r.y;
 	} else {
 		var made = pxRoot(src);
-		if (p.s != made) { made.remove(); p.box.addChild(made); p.s = made; }
+		if (p.s != made) { made.remove(); p.box.addChild(made); p.s = made; p.made = true; }
 		made.x = -r.x; made.y = -r.y;
 	}
 	p.mask.x = 0; p.mask.y = 0; p.mask.scaleX = r.width; p.mask.scaleY = r.height;
 	p.box.x = pt.x; p.box.y = pt.y;
 	if (!p.box.visible || !p.on) { p.box.visible = true; p.on = true; pxRoot(c).addChild(p.box); }
 }
-// its colours changed (`colorTransform`): every sprite it shows takes them, and what it shows from
-// then on (a number in their place changes nothing)
+// its colours changed (`colorTransform`): every sprite it shows takes them, and what is copied from
+// it from then on (a number in their place changes nothing)
 function pxTint(c, ct) {
 	if (c == null || ct == null || !Std.isOfType(ct, RgbaColorShader)) return;
-	// (a copy made with its values: what is written to a shader after it is made adds to the ones before)
+	// (a copy of its values, which its code may change after)
 	ct = new RgbaColorShader(ct.redMultiplier, ct.greenMultiplier, ct.blueMultiplier, ct.alphaMultiplier, ct.redOffset, ct.greenOffset, ct.blueOffset, ct.alphaOffset);
-	c.shader = ct;
+	c.tint = ct;
+	// (a picture its code made is drawn in a container, which takes no shader)
 	for (k in c.paints.keys()) {
 		var p = c.paints.get(k);
-		if (p.s != null && p.box == null && p.sh != ct) { if (p.sh != null) p.s.removeShader(p.sh); p.s.addShader(ct); p.sh = ct; }
-		else if (p.s != null && p.box != null && p.sh2 != ct) { if (p.sh2 != null) p.s.removeShader(p.sh2); p.s.addShader(ct); p.sh2 = ct; }
+		if (p.s != null && p.made != true) p.tintOn = tintOn(p.s, p.tintOn, ct);
 	}
 }
 
@@ -1884,24 +1935,22 @@ function finalForm(c) {
 }
 
 // ---- metalOn
-// a fighter turned metal or back (`setMetalStatus`): the game's metal look (SATURATION, BRIGHTNESS,
-// CONTRAST, as its package declares it) laid over it as the engine's colour filter, taken off as
-// it turns back; its listeners for the change told (`charMetalChange`)
+//: needs hsbcOf tintOn
+// a fighter turned metal or back (`setMetalStatus`): the game's metal look, as its package declares
+// it, laid over it and taken off as it turns back; its listeners for the change told (`charMetalChange`)
 function metalOn(c, on) {
 	if (c == null || c.exports == null) return null;
 	var was = c.exports.__isMetal == true;
 	var now = on == true;
 	if (was == now) return null;
 	if (now) {
-		var h = new HsbcColorFilter();
-		h.saturation = SATURATION;
-		h.brightness = BRIGHTNESS;
-		h.contrast = CONTRAST;
-		c.addFilter(h);
-		c.exports.__metalFilter = h;
+		c.exports.__metalFilter = hsbcOf({ saturation: SATURATION, brightness: BRIGHTNESS, contrast: CONTRAST });
+		c.addFilter(c.exports.__metalFilter);
+		c.exports.__metalTint = tintOn(c, null, new RgbaColorShader(CHANNELS));
 	} else if (c.exports.__metalFilter != null) {
 		c.removeFilter(c.exports.__metalFilter);
 		c.exports.__metalFilter = null;
+		c.exports.__metalTint = tintOn(c, c.exports.__metalTint, null);
 	}
 	c.exports.__isMetal = now;
 	if (c.exports.__metalHeard != null) for (l in c.exports.__metalHeard.copy()) l({ caller: c, isMetal: now });

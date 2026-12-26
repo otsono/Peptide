@@ -53,7 +53,11 @@
   }
   function fxAvail(key, path){      // [{ n, value (what to start it as), d (what it is) }]
     const d=TRAIL.data, kind=fxKind(key, path); if(!kind) return [];
-    if(kind.trail){ const own=trailFields(fxText(key)), find=k=>{ const q=own.find(x=>x[0]===k); return q?q[1]:undefined; }, mode=trailFields((d.modeTexts||{})[String(find("mode")||"").replace(/["']/g, "")]||"{}"), falls=d.fallbacks||{}, notes=d.notes||{}, out=[], seen={};
+    if(kind.trail){ const own=trailFields(fxText(key)), find=k=>{ const q=own.find(x=>x[0]===k); return q?q[1]:undefined; }, named=find("mode")||((d.defaults||[]).find(q=>q.key==="mode")||{}).value||"", modeText=trkOn()?trkRow(String(named).replace(/["']/g, "")):(d.modeTexts||{})[String(named).replace(/["']/g, "")], mode=trailFields(modeText||"{}"), falls=d.fallbacks||{}, notes=d.notes||{}, out=[], seen={}, can=d.settings||{};
+      // (a settings script that says which settings there are: every mode takes them all, its row has what it starts them as)
+      if(Object.keys(can).length){ Object.keys(can).sort((a, b)=>can[a].at-can[b].at).forEach(k=>{ const m=mode.find(q=>q[0]===k); out.push({ n:k, value:m?m[1]:can[k].start!=="null"?can[k].start:find("color")||(mode.find(q=>q[0]==="color")||[])[1]||"0xFFFFFF", d:notes[k]||"", s:can[k] }); });
+        mode.filter(m=>m[1]==='""').forEach(m=>out.push({ n:m[0], value:m[1], d:notes[m[0]]||"" }));      // (one its row leaves empty is each move's to give)
+        ["frames", "backBox"].forEach(k=>out.push({ n:k, value:k==="frames"?"[1, 10]":"CollisionBoxType.CUSTOMC", d:notes[k]||"" })); if(!find("mode")) out.unshift({ n:"mode", value:named||JSON.stringify((d.modes||[])[0]||""), d:"" }); return out; }
       mode.map(m=>[m[0], m[1]]).concat(Object.keys(falls).map(k=>[k, falls[k]])).forEach(q=>{ if(q[0]!=="move"&&!seen[q[0]]){ seen[q[0]]=1; out.push({ n:q[0], value:String(q[1]===undefined||q[1]===null?"null":q[1]), d:notes[q[0]]||"" }); } });
       if(!seen.mode) out.unshift({ n:"mode", value:JSON.stringify((d.modes||[])[0]||""), d:"" }); return out; }
     return hxMembers(kind.type).filter(m=>m.k==="v").map(m=>({ n:m.n, value:/^(number|Number|Int|int|uint|Float)$/.test(m.t)?"0":/^(boolean|Boolean|Bool)$/.test(m.t)?"false":/^(string|String)$/.test(m.t)?'""':"null", d:m.d||m.t }));
@@ -71,19 +75,22 @@
   function fxDraw(box, key, at){    // the fields of the script under `key` (from the object at path `at` in it), into `box`. false if there is no such object
     at=at||[]; const d=TRAIL.data, text=fxText(key), root=fxAt(fxParse(text), at); if(!box) return !!root; if(!root){ box.innerHTML=""; return false; }
     const esc=t=>trailEsc(t).replace(/"/g, "&quot;").replace(/'/g, "&#39;"), dk=esc(key);
-    const walk=(o, path)=>{ const avail=fxAvail(key, path), about={}, kind=fxKind(key, path), stats=!!kind&&!kind.trail; avail.forEach(a=>{ about[a.n]=a.d; }); let h="";
-      o.fields.forEach(f=>{ const here=path.concat([f.key]), pj=esc(JSON.stringify(here)), tip=about[f.key]?' title="'+esc(about[f.key])+'"':"";
+    const walk=(o, path)=>{ const avail=fxAvail(key, path), about={}, kind=fxKind(key, path), stats=!!kind&&!kind.trail, looked=box.id==="trail-fx"&&!path.length&&trkOn(); avail.forEach(a=>{ about[a.n]=a.d; }); const trailCan=kind&&kind.trail&&d.settings||{}; let h="";
+      o.fields.forEach(f=>{ if(looked&&(f.key==="mode"||TRK_PARTS.includes(f.key)&&lwPanel()||trailCan[f.key]&&(trailCan[f.key].color||trailCan[f.key].least!==null))) return;      // (the look above has it)
+        const here=path.concat([f.key]), pj=esc(JSON.stringify(here)), tip=about[f.key]?' title="'+esc(about[f.key])+'"':"";
         if(f.obj){ const id=key+"|"+here.join("/"), open=!!FX.fold[id];
           h+='<div class="fx-grp" data-doc="'+dk+'" data-path="'+pj+'" onclick="fxFold(this)"'+tip+'>'+TRAIL_ICONS[open?"down":"right"]+'<span class="nm">'+trailEsc(f.key)+'</span><button class="fx-x" title="Remove" onclick="event.stopPropagation(); fxRemove(this.parentNode)">×</button></div>';
           if(open) h+='<div class="fx-kids">'+walk(f.obj, here)+'</div>'; return; }
-        const v=text.slice(f.vs, f.ve), pick=kindOf=>kindOf;
+        const v=text.slice(f.vs, f.ve), set=trailCan[f.key], mine=avail.find(a=>a.n===f.key), idle=!!set&&!mine;
         const field=(v==="true"||v==="false")?'<select onchange="fxEdit(this)"><option'+(v==="true"?" selected":"")+'>true</option><option'+(v==="false"?" selected":"")+'>false</option></select>'
-          :(key.indexOf("entry:")===0&&f.key==="mode"&&!path.length)?'<select onchange="fxEdit(this, true)">'+(d.modes||[]).map(m=>'<option'+(JSON.stringify(m)===v.replace(/'/g, '"')?" selected":"")+'>'+trailEsc(m)+'</option>').join("")+'</select>'
+          :(key.indexOf("entry:")===0&&f.key==="mode"&&!path.length)?'<select onchange="fxMode(this)">'+((trkOn()?trkAll():d.modes||[]).some(m=>JSON.stringify(m)===v.replace(/'/g, '"'))?"":'<option selected disabled>'+trailEsc(v.replace(/^["\']|["\']$/g, ""))+'</option>')+(trkOn()?trkAll():d.modes||[]).map(m=>'<option'+(JSON.stringify(m)===v.replace(/'/g, '"')?" selected":"")+'>'+trailEsc(m)+'</option>').join("")+'</select>'
+          :set&&set.color&&/^(0x[0-9a-f]{1,6}|\d+)$/i.test(v)?'<span class="fx-color"><input type="color" value="#'+(Number(v)&0xFFFFFF).toString(16).padStart(6, "0")+'" onchange="fxColor(this)"><input value="'+esc(v)+'" spellcheck="false" onchange="fxEdit(this)"></span>'
+          :set&&set.least!==null&&!set.color&&/^-?(\d+\.?\d*|\.\d+)$/.test(v)?'<input type="number" value="'+esc(v)+'" min="'+set.least+'" max="'+set.most+'" step="'+(set.whole?1:set.most>4?0.5:0.05)+'" onchange="fxNumber(this)">'
           :(()=>{ const en=stats?fxEnum(f.key, v):null; if(!en) return '<input value="'+esc(v)+'" spellcheck="false" onchange="fxEdit(this)">';
             const lid="fx-en-"+Math.abs(hxHash(key+"|"+here.join("/"))), opts=HX.api.types[en].m.filter(m=>m.k==="v"&&(m.st||/^[A-Z][A-Z0-9_]*$/.test(m.n))).map(m=>'<option value="'+esc(en+"."+m.n)+'">').join("");
             return '<input value="'+esc(v)+'" list="'+lid+'" spellcheck="false" onchange="fxEdit(this)"><datalist id="'+lid+'">'+opts+'</datalist>'; })();
-        h+='<div class="fx-row" data-doc="'+dk+'" data-path="'+pj+'"'+tip+'><span class="k">'+trailEsc(f.key)+'</span>'+field+'<button class="fx-x" title="Remove" onclick="fxRemove(this.parentNode)">×</button></div>'; });
-      const left=avail.filter(a=>!o.fields.some(f=>f.key===a.n)), lid="fx-dl-"+Math.abs(hxHash(key+"|"+path.join("/")));
+        h+='<div class="fx-row'+(idle?" idle":"")+'" data-doc="'+dk+'" data-path="'+pj+'"'+(idle?' title="Not Used by This Mode"':tip)+'><span class="k">'+trailEsc(f.key)+'</span>'+field+'<button class="fx-x" title="Remove" onclick="fxRemove(this.parentNode)">×</button></div>'; });
+      const left=avail.filter(a=>!o.fields.some(f=>f.key===a.n)&&!(looked&&(a.n==="mode"||trailCan[a.n]))), lid="fx-dl-"+Math.abs(hxHash(key+"|"+path.join("/")));
       h+='<div class="fx-new" data-doc="'+dk+'" data-path="'+esc(JSON.stringify(path))+'"><input placeholder="Add…" list="'+lid+'" spellcheck="false" onchange="fxAdd(this)" onkeydown="if(event.key===\'Enter\'){ event.preventDefault(); fxAdd(this); }"><datalist id="'+lid+'">'+left.map(a=>'<option value="'+esc(a.n)+'">').join("")+'</datalist></div>';
       return h; };
     const top=box.scrollTop; box.innerHTML='<div class="fx">'+walk(root, at)+'</div>'; box.scrollTop=top; return true;
@@ -93,10 +100,19 @@
   function fxCommit(key, text){     // the script's text is now this: an unsaved edit, shown everywhere it shows
     const entry=key.indexOf("entry:")===0?TRAIL.data.entries[+key.slice(6)]:null;
     if(text===trailCodeOnDisk(key)&&!(entry&&entry.added)) delete TRAIL.edits[key]; else TRAIL.edits[key]=text;
-    TRAIL.sims={}; TRAIL.js={}; if(trailCodeKeyOf()===key&&$("trail-code-text")){ $("trail-code-text").value=text; TRAIL.boxWas=$("trail-code-text").value; hxInput(true); trailCodeNote(); }
+    TRAIL.sims={}; if(trailCodeKeyOf()===key&&$("trail-code-text")){ $("trail-code-text").value=text; TRAIL.boxWas=$("trail-code-text").value; hxInput(true); trailCodeNote(); }
     fxShow(); trailDraw(); peerSoon();
   }
-  function fxEdit(el, quoted){ const r=fxRowOf(el), v=quoted?JSON.stringify(el.value):el.value.trim(); if(v==="") return fxRemove(el.closest("[data-doc]")); fxCommit(r.key, fxSetText(fxText(r.key), r.path, v)); }
+  // a colour as it is copied from elsewhere (#FF7FB8, #F7B; in a colour's own field FF7FB8 too), as a script writes it
+  function fxHex(v, bare){ const x=c=>"0x"+(c.length===3?c.replace(/./g, "$&$&"):c).toUpperCase(); if(bare&&/^[0-9a-f]{6}$/i.test(v)) return x(v);
+    return /["']/.test(v)?v:v.replace(/#([0-9a-f]{6}|[0-9a-f]{3})(?![0-9a-z])/gi, (_, c)=>x(c)); }
+  function fxEdit(el, quoted){ const r=fxRowOf(el), v=quoted?JSON.stringify(el.value):fxHex(el.value.trim(), !!el.closest(".fx-color")); if(v==="") return fxRemove(el.closest("[data-doc]")); fxCommit(r.key, fxSetText(fxText(r.key), r.path, v)); }
+  function fxMode(el){ const r=fxRowOf(el); if(!trkOn()) return fxEdit(el, true); fxCommit(r.key, trkGive(fxText(r.key), el.value)); trailVars(); trailLanes(); }
+  function fxColor(el){ const r=fxRowOf(el); fxCommit(r.key, fxSetText(fxText(r.key), r.path, "0x"+el.value.slice(1).toUpperCase())); }
+  function fxNumber(el){     // (kept to what the setting can be. half a number, like `-`, puts back what was there)
+    if(el.validity.badInput){ fxShow(); trailDraw(); return; }
+    const s=(TRAIL.data.settings||{})[fxRowOf(el).path[0]]; let n=el.value.trim()===""?NaN:Number(el.value); if(!isFinite(n)) return fxEdit(el);
+    n=Math.min(Math.max(n, s.least), s.most); el.value=String(s.whole?Math.round(n):n); fxEdit(el); }
   function fxRemove(row){ const r=fxRowOf(row); fxCommit(r.key, fxRemoveText(fxText(r.key), r.path)); }
   function fxAdd(el){
     const r=fxRowOf(el), name=el.value.trim(); if(!name) return; el.value=""; if(!/^[A-Za-z_$][\w$]*$/.test(name)){ trailStatus("a field's name is letters, digits and _"); return; }
@@ -105,6 +121,137 @@
     fxCommit(r.key, fxAddText(text, r.path, name, a?a.value:(below?"{}":"null")));
     if(below){ FX.fold[r.key+"|"+r.path.concat([name]).join("/")]=true; fxShow(); }
     const want=JSON.stringify(r.path.concat([name])); document.querySelectorAll(".fx-row").forEach(row=>{ if(row.dataset.doc===r.key&&row.dataset.path===want){ const i=row.querySelector("input, select"); if(i){ i.focus(); if(i.select) i.select(); } } });
+  }
+  // ── A TRAIL'S LOOK: a picture of the open move in each of the modes, its colours, and a slider for each number a move
+  // sets, wherever the project's settings script says which settings there are. what it leaves out is what the mode has
+  const TRK={ pics:{}, sims:null, entry:-1, raf:0, soon:0, held:false, scratch:[] };
+  const TRK_HUES=["0xFFFFFF", "0xFFD84A", "0xFF9838", "0xF0463C", "0xFF7FB8", "0xA66BF0", "0x5A78FF", "0x40A0FF", "0x4CE0E8", "0x5CDC78"];
+  const TRK_PARTS=["innerColor", "rimColor", "glowColor", "tailColor"];
+  function trkOn(){ const d=TRAIL.data; return !!d&&Object.keys(d.settings||{}).length>0&&(d.modes||[]).length>0; }
+  function trkWords(t){ return t.split(/[_\s]+/).filter(Boolean).map(w=>/\d/.test(w)?w:w.charAt(0).toUpperCase()+w.slice(1).toLowerCase()).join(" "); }
+  function trkName(m){ if(trkLook(m)) return m; const all=(TRAIL.data.modes||[]).map(x=>x.split("_")), left=m.split("_").filter(w=>all.length<2||all.filter(a=>a.includes(w)).length<all.length*.75); return trkWords(left.length?left.join("_"):m); }
+  // the looks saved here: each a name for one of the modes with some of its settings, written beside the trail list
+  function trkLooks(){
+    const text=TRAIL.data.looksRead?fxText("looks"):""; if(TRK.looks&&TRK.looks.of===text) return TRK.looks.list; const T=hxLex(text).toks.filter(t=>t.t!=="com"), list=[]; let d=0, from=null;
+    const end=(i, comma)=>{ if(from===null) return; const own=text.slice(T[from].s, T[i-1].e), say=k=>trkUnquote(trkOwn(own, k)); if(say("name")) list.push({ name:say("name"), mode:say("mode"), text:own, s:T[from].s, e:T[i-1].e, comma:comma }); from=null; };
+    T.forEach((t, i)=>{ const v=t.t==="p"?t.v:""; if(d===1&&v===",") return end(i, t.e); if(v==="]"&&d===1) end(i, 0); if(d===1&&from===null&&v!=="]") from=i; if("([{".indexOf(v)>=0&&v) d++; else if(")]}".indexOf(v)>=0&&v) d--; });
+    TRK.looks={ of:text, list:list }; return list; }
+  function trkLook(m){ return trkLooks().find(l=>l.name===m); }
+  function trkCustom(){ return (TRAIL.data.modes||[]).includes("CUSTOM"); }      // (a look on a trail's own line: what one is once a part of its mode is changed)
+  function trkAll(){ return (TRAIL.data.modes||[]).filter(m=>m!=="CUSTOM").concat(trkLooks().map(l=>l.name), trkCustom()?["CUSTOM"]:[]); }
+  function trkRowOf(text){ return trkOwn(text, "recipe")||trkRow(trkMode(text)); }
+  // the mode a recipe is nearest to: the one with the most parts the same
+  function trkNear(row){ const own=trailFields(row), score=m=>{ const r=trailFields(TRAIL.data.modeTexts[m]); return r.reduce((n, f)=>{ const o=own.find(q=>q[0]===f[0]); return n+(o&&o[1]===f[1]?1:f[0]==="shape"?-99:-1); }, 0); };
+    return (TRAIL.data.modes||[]).filter(m=>m!=="CUSTOM").map(m=>[m, score(m)]).sort((a, b)=>b[1]-a[1])[0][0]; }
+  function trkRow(m){ const l=trkLook(m), own=l&&trkOwn(l.text, "recipe"); return own||(TRAIL.data.modeTexts||{})[l?l.mode:m]||"{}"; }
+  // (all a look can hold beside its name and mode)
+  function trkKept(){ return ["recipe"].concat(Object.keys(TRAIL.data.settings||{}), TRK_PARTS); }
+  function trkLooksPut(text){ if(text===trailCodeOnDisk("looks")) delete TRAIL.edits.looks; else TRAIL.edits.looks=text; }
+  function trkLooksLess(l){      // the list without one of them, and without its line
+    const text=fxText("looks"); let a=l.s, b=l.comma||l.e; while(a>0&&/[ \t]/.test(text[a-1])) a--; if(text[a-1]==="\n") a--; let out=text.slice(0, a)+text.slice(b); if(!l.comma) out=out.slice(0, a).replace(/,\s*$/, "")+out.slice(a); return trkLooksPut(out); }
+  // the open trail's settings as a look of their own, which the trail then wears
+  function trkSave(){
+    const key=trkKey(), text=fxText(key), mode=trkMode(text), on=trkLook(mode), base=on?on.mode:mode; if(!(TRAIL.data.modeTexts||{})[base]) return;
+    appPrompt("New Look", "", "Save", name=>{
+      name=name.replace(/[^\p{L}\p{N} _.+-]/gu, "").trim(); if(!name) return; const same=x=>x.toLowerCase()===name.toLowerCase(); if((TRAIL.data.modes||[]).some(m=>same(m)||same(trkName(m)))){ toast(name+" is a built-in look"); return; }
+      const keep=trkKept().map(k=>[k, trkOwn(text, k)!==undefined?trkOwn(text, k):on&&trkOwn(on.text, k)]).filter(f=>f[1]), was=trkLooks().find(l=>same(l.name));
+      const row=(keep.find(f=>f[0]==="recipe")||[])[1], over=lwOver(row||trkRow(base), Object.fromEntries(keep.filter(f=>f[0]!=="recipe"))), kept=(row||over.recipe!==trkRow(base)?[["recipe", over.recipe]]:[]).concat(Object.entries(over.own));
+      const go=()=>{ if(was){ name=was.name; trkLooksLess(was); } const own="{ name: "+JSON.stringify(name)+", mode: "+JSON.stringify(base)+kept.map(f=>", "+f[0]+": "+f[1]).join("")+" }", now=fxText("looks"), list=trkLooks(), last=list[list.length-1];
+        trkLooksPut(last?now.slice(0, last.comma||last.e)+(last.comma?"":",")+"\n\t"+own+now.slice(last.comma||last.e):"[\n\t"+own+"\n]"); fxCommit(key, trkBare(trkPut(text, "mode", JSON.stringify(name)), true)); trailLanes(); histSoon(); };
+      if(was) appAsk("Replace "+was.name+"?", "Every trail with this look changes.", [{ label:"Cancel", quiet:true }, { label:"Replace", primary:true, act:go }]); else go(); });
+  }
+  // one of them gone: the trails that had it keep how they look
+  function trkLookDrop(name){
+    const l=trkLook(name), key=trkKey(); if(!l||!key) return; const over=t=>trkKept().reduce((x, k)=>{ const v=trkOwn(l.text, k); return v!==undefined&&trkOwn(x, k)===undefined?trkPut(x, k, v):x; }, trkPut(t, "mode", JSON.stringify(l.mode)));
+    TRAIL.data.entries.forEach((e, i)=>{ const k="entry:"+i; if(fxText(k)&&trkUnquote(trkOwn(fxText(k), "mode"))===name) TRAIL.edits[k]=over(fxText(k)); });
+    trkLooksLess(l); fxCommit(key, fxText(key)); trailLanes(); histSoon();
+  }
+  function trkBare(text, stay){ return trkKept().filter(k=>!stay||!lwStays(k)).reduce((t, k)=>trkPut(t, k, null), text); }
+  function trkReset(){ TRK.held=false; const key=trkKey(), text=fxText(key); fxCommit(key, trkBare(trkMode(text)==="CUSTOM"?trkTo(text, trkNear(trkRowOf(text))):text)); trailVars(); trailLanes(); histSoon(); }
+  function trkKey(){ const b=$("trail-look"); return b&&b.dataset.doc; }
+  function trkOwn(text, k){ const o=fxParse(text), f=o&&(o.fields||[]).find(x=>x.key===k); return f?text.slice(f.vs, f.ve):undefined; }
+  function trkUnquote(v){ v=String(v||"").trim(); return /^(["'])[^]*\1$/.test(v)?v.slice(1, -1).replace(/\\([^])/g, "$1"):v; }
+  // the look a trail has: its own, the defaults', else what the kit starts one with
+  function trkMode(text){ const m=trkUnquote(trkOwn(text, "mode")||((TRAIL.data.defaults||[]).find(q=>q.key==="mode")||{}).value); return trkAll().includes(m)?m:/sword/.test(trkOwn(text, "shape")||"")?"SWORD_TRAIL":"COMET_TRAIL"; }
+  // what a setting is where the entry does not say: the character's defaults, the mode's row, what the setting starts as
+  function trkFalls(text, k){ const d=TRAIL.data, all=(d.defaults||[]).find(q=>q.key===k), row=trkOwn(trkRowOf(text), k), l=trkLook(trkMode(text)), look=l&&trkOwn(l.text, k); return look!==undefined?look:all?all.value:row!==undefined?row:d.settings[k].start; }
+  function trkPut(text, k, v){ const o=fxAt(fxParse(text), []); if(!o) return text; const has=o.fields.some(f=>f.key===k); return v===null?(has?fxRemoveText(text, [k]):text):has?fxSetText(text, [k], v):fxAddText(text, [], k, v); }
+  function trkSet(k, v){ TRK.held=false; const key=trkKey(); fxCommit(key, trkPut(fxText(key), k, v)); histSoon(); }
+  // (while it is dragged: drawn once a frame, and written as an edit when it is let go)
+  function trkDrag(k, v){ trkDragTo(trkPut(fxText(trkKey()), k, v)); }
+  function trkDragTo(text){ const key=trkKey(); if(text===fxText(key)) return; TRK.held=true; TRAIL.edits[key]=text; TRAIL.sims={}; trkSync(); peerSoon(); if(!TRK.soon) TRK.soon=requestAnimationFrame(()=>{ TRK.soon=0; trailSimNow(); }); }      // (drawn as its answer comes)
+  // (what its old mode left each move to give goes with that mode)
+  function trkTo(text, mode){ const was=trkMode(text), left=trailFields(trkRowOf(text)).filter(f=>f[1]==='""'&&trkOwn(trkRow(mode), f[0])===undefined);
+    if(mode==="CUSTOM") return was===mode&&trkOwn(text, "recipe")?text:lwInto(text, lwTake(text));      // (as it is now, on a line of its own)
+    if(was==="CUSTOM") text=lwParts().concat(TRK_PARTS).reduce((t, k)=>trkPut(t, k, null), text);
+    return left.reduce((t, f)=>trkPut(t, f[0], null), trkPut(trkPut(text, "recipe", null), "mode", JSON.stringify(mode))); }
+  function trkGive(text, mode){ text=trkTo(text, mode);
+    trailFields(trkRow(mode)).forEach(f=>{ if(f[1]==='""'&&trkOwn(text, f[0])===undefined) text=trkPut(text, f[0], f[1]); }); return text; }      // (one its row leaves empty is each move's to give)
+  function trkWear(mode){ const key=trkKey(), text=trkGive(fxText(key), mode);
+    const e=TRAIL.data.entries[TRAIL.entry]; if(e&&e.added) e.mode=mode; fxCommit(key, text); trailLanes(); histSoon(); }
+  function trkHex(v){ return /^(0x[0-9a-f]{1,6}|\d+)$/i.test(String(v))?"#"+(Number(v)&0xFFFFFF).toString(16).padStart(6, "0"):null; }
+  function trkSwatches(){ const d=TRAIL.data, out=[], far=(a, b)=>[1, 3, 5].reduce((t, i)=>t+Math.abs(parseInt(a.substr(i, 2), 16)-parseInt(b.substr(i, 2), 16)), 0); const add=v=>{ const h=trkHex(v); if(h&&out.every(o=>far(o, h)>70)) out.push(h); };
+    d.entries.forEach((e, i)=>["color", "accent"].forEach(k=>add(trkOwn(fxText("entry:"+i), k)))); out.length=Math.min(out.length, 6); TRK_HUES.forEach(add); return out.slice(0, 12); }
+  function trkDraw(){
+    const box=$("trail-look"), d=TRAIL.data; if(!box) return; if(!trkOn()||!fxParse(fxText(box.dataset.doc))){ box.innerHTML=""; return; } if(LW.on&&box.firstChild) return;
+    const can=Object.keys(d.settings).sort((a, b)=>d.settings[a].at-d.settings[b].at), x=k=>"<button class='fx-x' title='Reset' onclick='trkSet(\""+k+"\", null)'>×</button>", say=k=>trailEsc(trkWords(k.replace(/([a-z])([A-Z])/g, "$1 $2")));
+    const html="<div class='l-label'>Look</div><div class='lk-tiles'>"+trkAll().map(m=>"<button class='lk-tile' data-mode='"+trailEsc(m)+"' onclick='trkWear(this.dataset.mode)'><span>"+trailEsc(trkName(m))+"</span></button>").join("")+(lwCan()?"<button class='lk-tile lk-plus' title='New Look' onclick='lwOpen()'><b>+</b></button>":"")+"</div>"
+      +can.filter(k=>d.settings[k].color).map(k=>"<div class='lk-row' data-k='"+k+"'><span class='k'>"+say(k)+"</span><span class='fx-color'><input type='color' title='"+say(k)+"' oninput='trkDrag(\""+k+"\", \"0x\"+this.value.slice(1).toUpperCase())' onchange='trkSet(\""+k+"\", \"0x\"+this.value.slice(1).toUpperCase())'><input class='v' placeholder='Auto' spellcheck='false' onchange='trkSet(\""+k+"\", this.value.trim()===\"\"?null:fxHex(this.value.trim(), true))'></span>"+x(k)
+        +"<span class='lk-sw'></span></div>").join("")
+      +can.filter(k=>!d.settings[k].color&&d.settings[k].least!==null).map(k=>{ const s=d.settings[k], lim="min='"+s.least+"' max='"+s.most+"' step='"+(s.whole?1:0.01)+"'";
+        return "<div class='lk-row' data-k='"+k+"'><span class='k'>"+say(k)+"</span><input type='range' title='"+say(k)+"' "+lim+" oninput='trkDrag(\""+k+"\", this.value)' onchange='trkSet(\""+k+"\", this.value)'><input type='number' class='v' "+lim+" onchange='trkNumber(this)'>"+x(k)+"</div>"; }).join("")
+      +(lwPanel()?lwMore():"")
+      +"<div class='tv-row lk-do'>"+(d.looksRead?"<button class='inj-act' data-do='save' onclick='trkSave()'>Save as New Look</button>":"")+"<button class='inj-act' data-do='reset' onclick='trkReset()'>Reset to Defaults</button></div>";
+    if(box.has===html&&box.firstChild) return trkSync(); box.has=html; box.innerHTML=html;
+    box.querySelectorAll(".lk-tile[data-mode]").forEach(t=>{ const p=TRK.pics[t.dataset.mode]||(TRK.pics[t.dataset.mode]=document.createElement("canvas")); t.prepend(p); });
+    trkSync();
+  }
+  function trkNumber(el){ const k=el.closest(".lk-row").dataset.k, s=TRAIL.data.settings[k], n=parseFloat(el.value); if(!isFinite(n)) return trkSet(k, null); trkSet(k, String(s.whole?Math.round(n):Math.min(Math.max(n, s.least), s.most))); }
+  function trkSync(){      // the controls as the entry has them now
+    const box=$("trail-look"); if(!box||!box.firstChild) return; const text=fxText(box.dataset.doc), mode=trkMode(text), sw=trkSwatches();
+    box.querySelectorAll(".lk-tile[data-mode]").forEach(t=>{ const on=t.dataset.mode===mode; t.classList.toggle("on", on); t.setAttribute("aria-pressed", on); });
+    box.querySelectorAll(".lk-do button").forEach(b=>{ b.disabled=trkBare(text)===text; });
+    if(box.querySelector(".lw-step")&&!LW.on){ lwHold(); lwSync(box.querySelector(".lw-step")); }
+    box.querySelectorAll(".lk-row").forEach(r=>{ const k=r.dataset.k, set=(TRAIL.data.settings||{})[k]; if(!set) return; const own=trkOwn(text, k), v=own!==undefined?own:trkFalls(text, k); r.classList.toggle("own", own!==undefined);
+      if(set.color){ const h=trkHex(v), well=r.querySelector("input[type=color]"); if(document.activeElement!==well) well.value=h||"#000000"; well.classList.toggle("none", !h); r.querySelector(".v").value=own!==undefined?(trkHex(own)||own).toUpperCase():""; r.querySelector(".v").placeholder=h?h.toUpperCase():"Auto";
+        const s=r.querySelector(".lk-sw"), sig=sw.join()+"|"+h; if(s.dataset.sig!==sig){ s.dataset.sig=sig; s.innerHTML=sw.map(c=>"<button style='background:"+c+"' title='"+c.toUpperCase()+"'"+(c===h?" class='on'":"")+" onclick='trkSet(\""+k+"\", \"0x"+c.slice(1).toUpperCase()+"\")'></button>").join(""); } }
+      else { r.querySelector("input[type=range]").value=v; r.querySelector(".v").value=isFinite(+v)?String(+(+v).toFixed(2)):v; } });
+  }
+  // the pictures, one a frame, whenever what they show has changed and no slider is held
+  function trkPics(){
+    if(TRK.held||TRK.raf||TRK.sims===TRAIL.sims&&TRK.entry===TRAIL.entry) return; const box=$("trail-look"); if(!box||!box.firstChild||!box.offsetParent||!trkArt()) return;
+    const todo=trkAll(), of=TRAIL.sims, at=TRAIL.entry; TRK.sims=of; TRK.entry=at;
+    const next=()=>{ TRK.raf=0; if(TRAIL.sims!==of||TRAIL.entry!==at){ TRK.sims=null; return trkPics(); } const m=todo.shift(); if(!m) return; try{ trkPic(m, res=>{ if(TRK.sims===of&&TRK.entry===at&&!TRK.raf&&!res.stopped) TRK.raf=requestAnimationFrame(next); }); }catch(e){ TRK.raf=requestAnimationFrame(next); } };
+    TRK.raf=requestAnimationFrame(next);
+  }
+  ["pointerup", "keyup"].forEach(ev=>window.addEventListener(ev, ()=>{ if(TRK.held){ TRK.held=false; requestAnimationFrame(trailDraw); } }));
+  // which example shows a look best: the kit's own as `LOOK_FOR` has them, any other by what its row is made of: a picture left behind on a run, a straight streak on a
+  // punch, a limb's sweep on a kick, a blade's on a sword, and a comet on something thrown
+  function trkScene(mode, own){ const l=trkLook(mode), row=own||trkRow(mode), of=l?l.mode:mode, as=LOOK_FOR[of==="CUSTOM"?trkNear(row):of]; if(as) return as; const has=k=>trkOwn(row, k)!==undefined, sword=/sword/.test(trkOwn(row, "shape")||""); return has("sprite")?"run":has("thrust")||has("lead")?"punch":has("follows")||(sword&&has("reachFrom"))?"kick":sword?"slash":"egg"; }
+  function trkArt(){      // the examples' pictures, read once
+    if(!TRK.art){ TRK.art={}; let left=0; Object.keys(LOOK_PICS).forEach(k=>{ const im=TRK.art[k]=new Image(); left++; im.onload=im.onerror=()=>{ if(!--left){ TRK.ready=true; trkPics(); } }; im.src=LOOK_PICS[k]; }); }
+    return TRK.ready;
+  }
+  // what the examples are played with: the project's trail on a fighter of their size, and a picture for one that smears its own
+  function trkRun(d){ if(TRK.runOf!==d.run){ TRK.runOf=d.run; TRK.run=Object.assign({}, d.run, d.run.kit||{}, { kit:null, stats:{ floorHeadPosition:60 } }); TRK.run.sprites=Object.assign({}, TRK.run.sprites, { lookShoe:{ smear:{ total:1, frames:[[0]], syms:[{ img:"shoe", x:-7.5, y:-4.5, sx:1, sy:1, rot:0 }] } } }); } return TRK.run; }
+  // one look on its example, with the open trail's own settings
+  function trkPic(mode, then){
+    const d=TRAIL.data, cv=TRK.pics[mode]; if(!cv||!d.run) return then({}); const worn=trkTo(fxText("entry:"+TRAIL.entry), mode), scene=trkScene(mode, trkOwn(worn, "recipe")), move=LOOK_MOVES[scene];
+    let text=worn; const put={ move:'"'+scene+'"', frontBox:"CollisionBoxType.CUSTOMB", backBox:move.raw.CUSTOMC?"CollisionBoxType.CUSTOMC":null, frames:null };
+    if(scene==="run") Object.assign(put, { sprite:'"lookShoe"', spriteAnimation:'"smear"', spriteSize:"[15, 9]", stretch:"0", spacing:"4", bandStrength:"[[0, 0.6], [1, 0]]" }); Object.keys(put).forEach(k=>{ text=trkPut(text, k, put[k]); });
+    trailAsk("tile", trailJob({ entries:[{ move:scene }], moves:{ [scene]:move }, defaults:d.defaults, looksRead:d.looksRead, run:trkRun(d), fps:60 }, 0, { text:text }), sim=>{ try{ trkPaint(cv, sim, move); } finally{ then(sim); } }); }
+  function trkPaint(cv, sim, move){
+    const was=TRAIL.imgs, pool=TRAIL.scratch, W=192, H=112, ctx=cv.getContext("2d"); TRAIL.imgs=Object.assign({}, was, TRK.art); TRAIL.scratch=TRK.scratch;
+    try{
+      const k=1/(sim.scale||1); cv.width=W; cv.height=H; ctx.imageSmoothingEnabled=false;
+      let best=null; sim.frames.forEach(fr=>{ if(!fr.any||fr.after) return; const b={ x0:1e9, y0:1e9, x1:-1e9, y1:-1e9 }; trailReach([fr], (x, y)=>{ b.x0=Math.min(b.x0, x*k); b.y0=Math.min(b.y0, y*k); b.x1=Math.max(b.x1, x*k); b.y1=Math.max(b.y1, y*k); });
+        const a=(b.x1-b.x0)*(b.y1-b.y0); if(!best||fr.f===move.show||(a>best.a&&best.fr.f!==move.show)) best={ a:a, fr:fr }; });      // (the frame the move is best seen at, else where the trail is largest)
+      if(!best) return; const fr=best.fr, L=fr.layers, put1=(steps, g)=>{ trailPaint(ctx, steps, [g.Z*k, g.x-fr.x*g.Z*k, g.y-fr.y*g.Z*k], 1, 0); ctx.setTransform(1,0,0,1,0,0); ctx.globalAlpha=1; };
+      const draw=g=>{ ctx.clearRect(0, 0, W, H); const pose=()=>{ trailPose(ctx, move, fr.f, g.Z, g.x, g.y, 1, 1); ctx.setTransform(1,0,0,1,0,0); }; put1(L.back, g); if(!move.over) pose(); put1(L.front, g); put1(L.screen, g); if(move.over) pose(); };
+      let g={ Z:.5, x:W/2, y:H*.7 }; draw(g);      // (once small, to see how far what shows reaches, then to fill the tile)
+      const p=ctx.getImageData(0, 0, W, H).data, q={ x0:W, y0:H, x1:0, y1:0 }; for(let y=0;y<H;y++) for(let x=0;x<W;x++) if(p[(y*W+x)*4+3]>40){ q.x0=Math.min(q.x0, x); q.y0=Math.min(q.y0, y); q.x1=Math.max(q.x1, x+1); q.y1=Math.max(q.y1, y+1); }
+      const b=[(q.x0-g.x)/g.Z, (q.y0-g.y)/g.Z, (q.x1-g.x)/g.Z, (q.y1-g.y)/g.Z], Z=Math.min(3, (W-8)/(b[2]-b[0]), (H-8)/(b[3]-b[1])); draw({ Z:Z, x:W/2-(b[0]+b[2])/2*Z, y:H/2-(b[1]+b[3])/2*Z });
+    } finally{ TRAIL.imgs=was; TRAIL.scratch=pool; }
   }
   function fxFold(el){ const r=fxRowOf(el), id=r.key+"|"+r.path.join("/"); FX.fold[id]=!FX.fold[id]; fxShow(); }
   // the Script panel: fields or text, for a script that can be either. (the Properties panel shows a trail's fields too)
@@ -115,7 +262,7 @@
     seg.style.display=can?"":"none"; trailSwitch("fx-seg-fields", fields); trailSwitch("fx-seg-script", !fields);
     box.style.display=fields?"":"none"; ed.style.display=fields?"none":""; $("trail-code-run").style.display=fields||$("trail-code-text").readOnly?"none":""; document.querySelector('.zm[data-zoom="script"]').style.display=fields?"none":"";
     if(fields) fxDraw(box, key); else if(TRAIL.codeOn) hxPaint();
-    const props=$("trail-fx"); if(props&&props.dataset.doc) fxDraw(props, props.dataset.doc);
+    const props=$("trail-fx"); if(props&&props.dataset.doc) fxDraw(props, props.dataset.doc); trkSync();
     if($("trail-anim-fx")) edAnimStatsFill();
   }
   function fxView(which){ const key=trailCodeKeyOf(), ta=$("trail-code-text"); if(which==="fields"&&ta.value!==fxText(key)) trailCodeRun(); FX.view[key]=which; fxShow(); if(which==="script") hxInput(true); }
@@ -353,7 +500,10 @@
     return { probs:probs, vars:vars, decl:decl };
   }
   function hxClose(T, i){ let d=0; for(let k=i;k<T.length;k++){ const t=T[k]; if(t.t!=="p") continue; if(t.v==="("||t.v==="["||t.v==="{") d++; else if(t.v===")"||t.v==="]"||t.v==="}"){ d--; if(d===0) return k; } } return -1; }
-  function hxLineOf(src, at){ let n=1; for(let i=0;i<at&&i<src.length;i++) if(src.charCodeAt(i)===10) n++; return n; }
+  function hxLineOf(src, at){
+    // (the open script's lines are already known by where they start: counting to each name from the top was most of a keystroke)
+    if(src===HX.src&&HX.startsOf===src){ let lo=0, hi=HX.starts.length; while(lo<hi){ const m=(lo+hi)>>1; if(HX.starts[m]<=at) lo=m+1; else hi=m; } return Math.max(1, lo); }
+    let n=1; for(let i=0;i<at&&i<src.length;i++) if(src.charCodeAt(i)===10) n++; return n; }
   // ── the editor's own parts
   function hxEls(){ return { ta:$("trail-code-text"), hl:$("hx-hl"), gut:$("hx-gut"), probs:$("hx-probs"), sig:$("hx-sig"), box:$("hx-ed") }; }
   function hxSelfOf(){              // what `self` is in the open script: the kind of object the project says runs it
@@ -390,7 +540,7 @@
   }
   function hxInput(now){
     const el=hxEls(); HX.src=el.ta.value; HX.lex=HX.on?hxLex(HX.src):HX.json?jsonLex(HX.src):{ toks:[], errs:[] };
-    HX.starts=[0]; for(let i=0;i<HX.src.length;i++) if(HX.src.charCodeAt(i)===10) HX.starts.push(i+1);
+    HX.starts=[0]; for(let i=HX.src.indexOf("\n"); i>=0; i=HX.src.indexOf("\n", i+1)) HX.starts.push(i+1); HX.startsOf=HX.src;
     hxPaint(); if(SH.open&&$("sh-pop")) shDraw(); clearTimeout(HX.timer); if(now) hxCheck(); else HX.timer=setTimeout(hxCheck, 220); hxFnsSoon();
   }
   function hxCheck(){

@@ -3484,7 +3484,9 @@ pub fn pull_shared_projectiles(
             let Ok(raw) = std::fs::read(&f) else { continue };
             let Some(name) = f.file_name().and_then(|n| n.to_str()) else { continue };
             let swf = crate::ssf::decompress(&raw).unwrap_or(raw);
+            let was = want.len();
             take(&swf, &format!("the '{name}' package beside it"), name, want, &mut got);
+            if want.len() < was { crate::shared_packages::note_neighbour(&f); }
         }
     }
     // a fighter converted from the installed game sits IN the data directory, so the walk
@@ -3493,18 +3495,24 @@ pub fn pull_shared_projectiles(
     if !walked_data {
         for (id, swf) in crate::shared_packages::every_package() {
             if want.is_empty() { break }
+            let was = want.len();
             take(&swf, &format!("the shared '{id}' package"), &id, want, &mut got);
+            if want.len() < was { crate::shared_packages::note_shared(&id); }
         }
         if !want.is_empty() {
             for (id, swf) in crate::shared_packages::all_data_packages() {
                 if want.is_empty() { break }
+                let was = want.len();
                 take(&swf, &format!("the '{id}' package"), &id, want, &mut got);
+                if want.len() < was { crate::shared_packages::note_shared(&id); }
             }
         }
     }
     if !want.is_empty() {
         if let Some(movie) = crate::shared_packages::game_movie() {
+            let was = want.len();
             take(movie, "the game's own movie", "", want, &mut got);
+            if want.len() < was { crate::shared_packages::note_shared(""); }
         }
     }
     // a class whose stated clip is another package's: that clip, wherever the game keeps it, run
@@ -3520,6 +3528,7 @@ pub fn pull_shared_projectiles(
                 if let Some(mut p) = discover_projectiles_by_linkage(&parsed, std::slice::from_ref(&link)).into_iter().next() {
                     log::info!("'{class}' draws with '{link}', which came across from the '{pid}' package");
                     p.name = class.clone();
+                    crate::shared_packages::note_shared(pid);
                     note_borrowed(&p.name, bytes);
                     want.remove(&id);
                     got.push(p);

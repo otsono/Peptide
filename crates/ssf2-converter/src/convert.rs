@@ -108,6 +108,9 @@ pub struct Missing {
     pub borrowed: Vec<String>,
     /// the linked game's own files were searched too, so picking files is unlikely to help
     pub searched_game: bool,
+    /// the files, beside the one converted or the game's, that gave it something it borrows
+    #[serde(skip)]
+    pub neighbours: Vec<PathBuf>,
 }
 
 /// whether an error is the disk's (full, or a file it would not write), not the content's
@@ -246,6 +249,9 @@ pub fn run_conversion(opts: ConvertOptions) -> Result<ConversionSummary> {
             .find_map(|abc| abc_parser::extract_main_package_metadata(&abc).and_then(|md| md.id))
             .or_else(|| opts.input.file_stem().and_then(|s| s.to_str()).map(|s| s.to_string()))
     } else { None };
+
+    // (each names a folder that is cleared before it is written)
+    for id in char_names.iter().chain(&project_id) { crate::haxe_gen::plain_name(id)?; }
 
     // Pre-compute each character's PascalCase form once.
     let all_pascals: Vec<String> = {

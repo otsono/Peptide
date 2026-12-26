@@ -422,30 +422,22 @@ function tickEndFrame() {
 }
 
 // ---- tint
-// a colour transform its code sets on its clip: the fighter shows it as one colour shader, made with
-// the transform's values as it is set, in place of the last (a value written to a shader after it is
-// made adds to the ones before, so the colour would build up)
+// a colour transform its code sets on its clip, shown on the fighter in place of the last
 var tintShown = self.makeObject(null);
 function showTint(ct) {
-	if (tintShown.get() != null) self.removeShader(tintShown.get());
-	var sh = new RgbaColorShader(ct.redMultiplier, ct.greenMultiplier, ct.blueMultiplier, ct.alphaMultiplier, ct.redOffset, ct.greenOffset, ct.blueOffset, ct.alphaOffset);
-	self.addShader(sh);
-	tintShown.set(sh);
+	tintShown.set(tintOn(self, tintShown.get(), ct));
 }
 
 // ---- frame_tint
 // a colour its animation's frames put on the whole fighter (the source places every piece of the
-// frame under one colour transform): the frame code of each frame that changes it puts a colour
-// shader of its own on in place of the last, a frame with none takes it off, and so does a change
-// of state into another animation than the one that put it on (a shader stays on through any
-// animation, and the change is told after the new animation's first frame code has run)
+// frame under one colour transform): the frame code of each frame that changes it puts its
+// colour on in place of the last, a frame with none takes it off, and so does a change of state
+// into another animation than the one that put it on (a colour stays on through any animation, and the change is told after the new animation's first frame code has run)
 var frameTintShown = self.makeObject(null);
 var frameTintIn = self.makeObject(null);
 // the fighter's colour from here on (none: its own)
-function frameTint(shader) {
-	if (frameTintShown.get() != null) self.removeShader(frameTintShown.get());
-	if (shader != null) self.addShader(shader);
-	frameTintShown.set(shader);
+function frameTint(ct) {
+	frameTintShown.set(tintOn(self, frameTintShown.get(), ct));
 	frameTintIn.set(self.getAnimation());
 }
 

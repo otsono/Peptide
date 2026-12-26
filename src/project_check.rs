@@ -3,9 +3,11 @@
 //! file, the line where it can, and what to change. it reads only what the FrayTools format
 //! defines (the manifest, `.meta`, `.entity`, `.palettes`), so it holds for any project.
 
+use rayon::prelude::*;
 use serde::Serialize;
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::borrow::Cow;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 #[derive(Serialize, Clone, Debug, PartialEq)]
@@ -25,7 +27,10 @@ pub struct Problem {
 struct Named { id: String, file: String, ext: String }
 
 /// everything wrong with the project `fraytools` is the project file of
-pub fn check(fraytools: &Path) -> Vec<Problem> {
+pub fn check(fraytools: &Path) -> Vec<Problem> { check_read(fraytools, &Default::default()) }
+
+/// the same, with the entities already read from this library (by their file) not read again
+pub fn check_read(fraytools: &Path, have: &HashMap<&Path, &Value>) -> Vec<Problem> {
     let dir = fraytools.parent().unwrap_or(Path::new("."));
     let rel = |p: &Path| p.strip_prefix(dir).unwrap_or(p).display().to_string().replace('\\', "/");
     let out = std::cell::RefCell::new(Vec::new());
@@ -45,9 +50,15 @@ pub fn check(fraytools: &Path) -> Vec<Problem> {
     walk(&lib, &mut files);
     let own = |p: &Path| p.extension().is_some_and(|x| x == "entity" || x == "palettes");
     let (mut named, mut guids): (Vec<Named>, BTreeMap<String, Vec<String>>) = (Vec::new(), BTreeMap::new());
-    let mut entities: Vec<(PathBuf, Value)> = Vec::new();
+    let mut entities: Vec<(PathBuf, Cow<Value>)> = Vec::new();
     let mut palettes: Vec<String> = Vec::new();
-    for file in files.iter().filter(|p| !file_name(p).starts_with('.')) {
+    // (read side by side: a big library is thousands of small files)
+    let read: Vec<Option<Result<Cow<Value>, _>>> = files.par_iter().map(|file| {
+        let is_meta = file.extension().is_some_and(|x| x == "meta");
+        if file_name(file).starts_with('.') || is_meta == own(&if is_meta { file.with_extension("") } else { file.clone() }) { return None; }
+        Some(match have.get(file.as_path()) { Some(v) => Ok(Cow::Borrowed(*v)), None => read_json(file).map(Cow::Owned) })
+    }).collect();
+    for (file, read) in files.iter().zip(read).filter(|(p, _)| !file_name(p).starts_with('.')) {
         let is_meta = file.extension().is_some_and(|x| x == "meta");
         let asset = if is_meta { file.with_extension("") } else { file.clone() };
         if is_meta == own(&asset) {
@@ -62,7 +73,8 @@ pub fn check(fraytools: &Path) -> Vec<Problem> {
             say("warning", rel(file), None, format!("{} is gone, so this .meta can go too.", file_name(&asset)));
             continue;
         }
-        let v = match read_json(file) {
+        let Some(read) = read else { continue };
+        let v = match read {
             Ok(v) => v,
             Err((line, e)) => {
                 let what = if is_meta { format!("{} won't show up", file_name(&asset)) } else { "this won't load".into() };
@@ -90,7 +102,7 @@ pub fn check(fraytools: &Path) -> Vec<Problem> {
     }
 
     // entities: their animations, and the pictures and palettes they use
-    let pictures: Vec<String> = guids.iter().filter(|(_, h)| h.iter().any(|f| is_picture(f))).map(|(g, _)| g.clone()).collect();
+    let pictures: HashSet<&str> = guids.iter().filter(|(_, h)| h.iter().any(|f| is_picture(f))).map(|(g, _)| g.as_str()).collect();
     let mut animations: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for (entity, e) in &entities {
         let names: Vec<String> = e["animations"].as_array().into_iter().flatten().filter_map(|a| a["name"].as_str().map(str::to_string)).collect();
@@ -101,7 +113,7 @@ pub fn check(fraytools: &Path) -> Vec<Problem> {
             }
         }
         // which animation a symbol shows in: animation -> layers -> keyframes -> symbol
-        let by_id = |list: &str| -> BTreeMap<String, Value> { e[list].as_array().into_iter().flatten().filter_map(|x| x["$id"].as_str().map(|i| (i.to_string(), x.clone()))).collect() };
+        let by_id = |list: &str| -> HashMap<&str, &Value> { e[list].as_array().into_iter().flatten().filter_map(|x| x["$id"].as_str().map(|i| (i, x))).collect() };
         let (layers, keys, symbols) = (by_id("layers"), by_id("keyframes"), by_id("symbols"));
         let mut told = Vec::new();
         for anim in e["animations"].as_array().into_iter().flatten() {
@@ -110,7 +122,7 @@ pub fn check(fraytools: &Path) -> Vec<Problem> {
                 let mut frame = 1;
                 for key in layer["keyframes"].as_array().into_iter().flatten().filter_map(|k| k.as_str().and_then(|k| keys.get(k))) {
                     let asset = key["symbol"].as_str().and_then(|s| symbols.get(s)).and_then(|s| s["imageAsset"].as_str());
-                    if let Some(a) = asset.filter(|a| !pictures.iter().any(|g| g == a)) {
+                    if let Some(a) = asset.filter(|a| !pictures.contains(a)) {
                         if !told.contains(&(aname.to_string(), a.to_string())) {
                             told.push((aname.to_string(), a.to_string()));
                             say("warning", rel(entity), None, format!("{aname}, frame {frame} ({}): uses picture {a}, which isn't in the library.", layer["name"].as_str().unwrap_or("?")));
@@ -277,7 +289,7 @@ fn line_of(text: &str, needle: &str) -> Option<usize> { text.find(needle).map(|a
 fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
     for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         let p = e.path();
-        if p.is_dir() { walk(&p, out); } else { out.push(p); }
+        if e.file_type().is_ok_and(|t| if t.is_symlink() { p.is_dir() } else { t.is_dir() }) { walk(&p, out); } else { out.push(p); }
     }
 }
 

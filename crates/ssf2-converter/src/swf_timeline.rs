@@ -48,8 +48,7 @@ impl Matrix {
 /// The fields beyond the matrix are the ones that were being dropped. They are not decoration:
 /// `alpha` is how Flash writes a fade or a flash, `visible` is how it hides something without
 /// removing it, `ratio` pins a graphic to one of its frames, and `blend` changes how it composites.
-/// A per-channel multiply and offset, as SWF stores a colour transform and as the engine's colour
-/// shader consumes one. Identity is all-ones, all-zeros.
+/// A per-channel multiply and offset, as SWF stores a colour transform. Identity is all-ones, all-zeros.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Tint {
     pub mul: [f64; 4],

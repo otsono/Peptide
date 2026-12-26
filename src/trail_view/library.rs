@@ -50,7 +50,7 @@ pub fn file_references(fraytools: &Path, rel: &str) -> Result<usize, String> {
 fn kind_folder(file: &Path) -> &'static str {
     match file.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase().as_str() {
         "wav" | "ogg" | "mp3" => "library/audio",
-        "png" | "jpg" | "jpeg" | "gif" => "library/sprites",
+        "png" | "jpg" | "jpeg" | "gif" | "ase" | "aseprite" => "library/sprites",
         "hx" | "as" => "library/scripts",
         "entity" => "library/entities",
         _ => "library",
@@ -73,27 +73,35 @@ fn frames_stem(src: &Path, fallback: &str) -> String {
 /// is shown for when that is known
 type Frame = (PathBuf, Vec<u8>, Option<u32>);
 
-/// a GIF's frames as PNGs in a folder named after it inside `into` (`spark/spark_00.png`, ...): each the whole picture as it
-/// shows at that frame, and for each how many of the project's frames (`fps` a second) it is shown for
-fn gif_frames(src: &Path, into: &Path, fps: u32) -> Result<Vec<Frame>, String> {
+/// a GIF's frames, each the whole picture as it shows at that frame, and how long for in milliseconds
+fn gif_shown(src: &Path) -> Result<Vec<aseprite::Shown>, String> {
     use image::AnimationDecoder;
-    let stem = frames_stem(src, "gif");
-    let folder = into.join(&stem);
-    if folder.exists() { return Err(format!("{stem} is already there")); }
     let file = std::io::BufReader::new(std::fs::File::open(src).map_err(|e| e.to_string())?);
-    let frames = image::codecs::gif::GifDecoder::new(file).map_err(|e| format!("{stem}: {e}"))?.into_frames().collect_frames().map_err(|e| format!("{stem}: {e}"))?;
-    if frames.is_empty() { return Err(format!("{stem} has no frames")); }
-    let width = frames.len().to_string().len().max(2);
-    let mut out = Vec::new();
-    for (i, f) in frames.into_iter().enumerate() {
+    let frames = image::codecs::gif::GifDecoder::new(file).and_then(|d| d.into_frames().collect_frames()).map_err(|e| e.to_string())?;
+    Ok(frames.into_iter().map(|f| {
         let (num, den) = f.delay().numer_denom_ms();
         let ms = if den == 0 { 100.0 } else { num as f64 / den as f64 };
         // (a GIF frame with no delay is shown for a tenth of a second, as browsers show it)
-        let ms = if ms <= 10.0 { 100.0 } else { ms };
+        (f.into_buffer(), if ms <= 10.0 { 100.0 } else { ms })
+    }).collect())
+}
+
+/// a GIF's or an Aseprite file's frames as PNGs in a folder named after it inside `into` (`spark/spark_00.png`, ...), and for
+/// each how many of the project's frames (`fps` a second) it is shown for
+fn file_frames(src: &Path, into: &Path, fps: u32, ext: &str) -> Result<Vec<Frame>, String> {
+    let stem = frames_stem(src, ext);
+    let folder = into.join(&stem);
+    if folder.exists() { return Err(format!("{stem} is already there")); }
+    let named = |e: String| format!("{stem}: {e}");
+    let frames: Box<dyn ExactSizeIterator<Item = Result<aseprite::Shown, String>>> = if ext == "gif" { Box::new(gif_shown(src).map_err(named)?.into_iter().map(Ok)) }
+        else { Box::new(aseprite::frames(&std::fs::read(src).map_err(|e| named(e.to_string()))?).map_err(named)?) };
+    if frames.len() == 0 { return Err(format!("{stem} has no frames")); }
+    let width = frames.len().to_string().len().max(2);
+    frames.enumerate().map(|(i, f)| {
+        let (img, ms) = f.map_err(named)?;
         let shown = ((ms * fps as f64 / 1000.0).round() as u32).max(1);
-        out.push((folder.join(format!("{stem}_{:0width$}.png", i)), png_bytes(&f.into_buffer())?, Some(shown)));
-    }
-    Ok(out)
+        Ok((folder.join(format!("{stem}_{i:0width$}.png")), png_bytes(&img)?, Some(shown)))
+    }).collect()
 }
 
 /// a sprite sheet cut along a grid of `cols` by `rows` cells, each cell a picture of its own in a folder named after the
@@ -130,7 +138,7 @@ fn tag_frames(meta: &mut Value, frames: u32) {
 }
 
 /// pictures of the library as the page places them on the timeline: each one's guid, the picture itself, and how many
-/// of the game's frames it is shown for when its bookkeeping says (a GIF's frames do)
+/// of the game's frames it is shown for when its bookkeeping says (a GIF's or an Aseprite file's frames do)
 pub fn place_json(fraytools: &Path, paths: &[String]) -> Result<String, String> {
     let mut out = Vec::new();
     for rel in paths {
@@ -164,6 +172,12 @@ fn library_ids(lib: &Path) -> (std::collections::HashSet<String>, std::collectio
 }
 
 /// `base` if no file of the library has it as its id yet; else with the folder it is in before it (`sheik_jump`), else numbered
+/// a new file's `.meta`, with an id nothing else in the library has
+pub(crate) fn new_meta(lib: &Path, path: &Path) -> Value {
+    let base: String = path.file_stem().map(|s| s.to_string_lossy().chars().filter(|c| c.is_alphanumeric() || *c == '_').collect()).unwrap_or_default();
+    meta_for(lib, path, &unique_id(&base, path, &library_ids(lib).0))
+}
+
 fn unique_id(base: &str, path: &Path, ids: &std::collections::HashSet<String>) -> String {
     if !ids.contains(base) { return base.to_string(); }
     let folder: String = path.parent().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().chars().filter(|c| c.is_alphanumeric() || *c == '_').collect()).unwrap_or_default();
@@ -180,6 +194,7 @@ fn unique_id(base: &str, path: &Path, ids: &std::collections::HashSet<String>) -
 /// written, and what it replaces is kept in the trash so the change can be undone. says what it did.
 pub fn library_op(fraytools: &Path, op: &Value) -> Result<String, String> {
     let dir = fraytools.parent().ok_or("project path has no parent")?;
+    crate::places::sealed(dir).map_err(|e| e.to_string())?;
     crate::native_project::opened(fraytools);
     if op["op"] == "undo" { return super::staged::undo(dir, op["stamp"].as_str().unwrap_or("")); }
     let mut plan = Plan::default();
@@ -221,12 +236,19 @@ fn plan_op(dir: &Path, op: &Value, plan: &mut Plan) -> Result<(String, String), 
             if n == 0 { return Err("the trail here is up to date".into()); }
             Ok((format!("updated {n} trail script(s), the old kept in {}", super::staged::TRASH), "Update Trail".into()))
         }
+        // a picture from anywhere made a texture trails can be wrapped in: `{ op: "texture", file }`
+        "texture" => {
+            let from = Path::new(op["file"].as_str().ok_or("a texture needs its picture")?);
+            let name = crate::trail_textures::add(dir, from, &library_ids(&lib).0, plan)?;
+            Ok((format!("added the texture {name}"), format!("Add Texture {name}")))
+        }
         "rename" => {
             let from = library_path(dir, op["from"].as_str().ok_or("a rename needs what to rename")?)?;
             let to = library_path(dir, op["to"].as_str().ok_or("a rename needs the new name")?)?;
             if !from.exists() { return Err("that file is not there any more".into()); }
             if to.exists() { return Err(format!("{} is already there", name_of(&to))); }
             if from == lib { return Err("the library itself keeps its name".into()); }
+            if from.parent() == Some(dir.join(crate::trail_textures::FOLDER).as_path()) && from.extension().is_some_and(|e| e == "png") { return Err("a trail texture keeps its name: trails ask for it by that".into()); }
             plan.rename(&from, &to);
             if meta_of(&from).exists() { plan.rename(meta_of(&from), meta_of(&to)); }
             Ok((format!("renamed to {}", name_of(&to)), format!("Rename {}", name_of(&from))))
@@ -252,10 +274,10 @@ fn plan_op(dir: &Path, op: &Value, plan: &mut Plan) -> Result<(String, String), 
                 if !src.is_file() || name.to_string_lossy().ends_with(".meta") { continue; }
                 let into = if whole { library_path(dir, kind_folder(src))? } else { library_path(dir, asked)? };
                 let ext = src.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
-                // a GIF is not a picture the editor can show: its frames come in as pictures of their own, in a folder named
+                // a GIF or an Aseprite file is not a picture the editor can show: its frames come in as pictures of their own, in a folder named
                 // after it, each saying how many of the game's frames it is shown for. a sheet cut along a grid comes in the same way
                 let cut = match (ext.as_str(), grid) {
-                    ("gif", _) => Some(gif_frames(src, &into, crate::native_project::fps_of(dir))?),
+                    ("gif" | "ase" | "aseprite", _) => Some(file_frames(src, &into, crate::native_project::fps_of(dir), &ext)?),
                     ("png" | "jpg" | "jpeg", Some((cols, rows, frames))) => Some(grid_frames(src, &into, cols, rows, frames)?),
                     _ => None,
                 };

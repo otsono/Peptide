@@ -14,7 +14,8 @@
 #include <time.h>
 #include <sys/mman.h>
 #include <fcntl.h>
-struct tap_info { unsigned int magic, surface, width, height; unsigned long long frames, copy_ns, last_ns; };
+// (want_*: the size Peptide shows the game at, in points, and that screen's scale in hundredths; 0 while it has not said)
+struct tap_info { unsigned int magic, surface, width, height; unsigned long long frames, copy_ns, last_ns; unsigned int want_w, want_h, want_scale, pad; };
 // (the clock Peptide reads too: nanoseconds, the same under Rosetta)
 static unsigned long long now_ns(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
 static void hide_windows(void);
@@ -53,7 +54,14 @@ static void hide_windows(void) {
     for (NSWindow *w in NSApp.windows) { if (w.alphaValue == 0) continue; w.alphaValue = 0; w.ignoresMouseEvents = YES; w.hasShadow = NO; }
 }
 static IMP was;
-static void flushed(id self, SEL _cmd) { tap(self); ((void (*)(id, SEL))was)(self, _cmd); }
+// its window is made the size it is shown at, so its picture fits there with nothing cut off (asked once for each size wanted).
+// in points whatever the screen's scale: it draws on the processor, and four times the pixels is four times the work
+static void fit(NSView *v) {
+    static unsigned int asked_w, asked_h; if (!info || !v.window || !info->want_w || !info->want_h || (info->want_w == asked_w && info->want_h == asked_h)) return;
+    asked_w = info->want_w; asked_h = info->want_h; NSWindow *w = v.window; NSSize size = NSMakeSize(asked_w, asked_h);
+    dispatch_async(dispatch_get_main_queue(), ^{ [w setContentSize:size]; });
+}
+static void flushed(id self, SEL _cmd) { tap(self); ((void (*)(id, SEL))was)(self, _cmd); fit(((NSOpenGLContext *)self).view); }
 __attribute__((constructor)) static void start(void) {
     Method m = class_getInstanceMethod([NSOpenGLContext class], @selector(flushBuffer));
     if (m) was = method_setImplementation(m, (IMP)flushed);

@@ -33,8 +33,8 @@
     "make": "new Matrix({args})",
     "is": "Matrix"
   },
-  // a colour transform is the engine's colour shader: the same eight values in the same order,
-  // and `color` sets the offsets as Flash's does
+  // a colour transform's values are kept in the engine's colour shader (the same eight, in the same
+  // order, and `color` sets the offsets as Flash's does); `tintOn` is what shows them
   "ColorTransform": {
     "make": "new RgbaColorShader({args})",
     "is": "RgbaColorShader"

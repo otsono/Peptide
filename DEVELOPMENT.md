@@ -112,9 +112,11 @@ peptide/  (repo root, Cargo workspace; the `peptide` binary is the product)
 │   ├── trail_engine.rs        the editor's Live: the open animation played for real in a game kept in the background
 │   ├── trail_stage.rs         the stage Live plays on, written out as a Fraymakers project
 │   ├── plugins.rs             the plugins built into peptide (`plugins/`), and putting the trail into an SSF2 package as it is published
+│   ├── trail_textures.rs      images as trail textures: sized, cut into slices, and the entity that holds them
 │   ├── trail_update.rs        a project's older copy of the trail brought up to the version built in, as the editor opens it
 │   ├── ui.rs / engine_link.rs ratatui TUI + headless TCP runtime + the launcher
 │   ├── manifest.rs            engine-symbol dependency table (doctor preflight)
+│   ├── places.rs              where a project may read and write on this computer (see below)
 │   ├── pack.rs                `peptide pack`: reads a project's library, crates/fra-pack builds the .fra
 │   ├── project_check.rs       `peptide check`: what would stop the game loading a project (manifest ids, `.meta`, entities), by file and line
 │   └── asm.rs / interpreter.rs  opcode helpers + the friendly-command vocabulary
@@ -359,8 +361,8 @@ the home screen's corner. playing the project:
   window is made see-through and click-through while the view is on (`PEPTIDE_FRAMETAP_HIDE`),
   so the game shows only inside Peptide.
   the editor's stage has a second way to show the open animation beside Draft (macOS and Windows):
-  Live plays it for real in the editor's own game, over and over, the project as it is on
-  disk with the game's physics on and a second fighter stood in front to be
+  Live plays it for real in the editor's own game, over and over, the project as the editor
+  has it (unsaved edits too) with the game's physics on and a second fighter stood in front to be
   hit, and the game's picture takes the stage over (`trail_engine::live_start`, the same
   view fed from that game's own file). it plays on a stage of its own (`trail_stage::write`):
   one long floor with the editor's grid as its backdrop, the two fighters coming in side by
@@ -383,39 +385,62 @@ the home screen's corner. playing the project:
   on macOS the game's picture lies under the page (the page is see-through there, the window's own
   colour behind the rest), so it takes the whole stage and the stage's trays float over it. the
   trays are faint until the mouse nears them.
-  a strip under the game holds what is used most: the move's loop on or off (off as Live opens), record, the
-  game's own collision boxes, the damage counters, how loud the game is, and a gear for the rest (what the second
-  fighter does and the damage it starts at, how a recording rolls back, the controls).
+  a strip under the game holds what is used most: the loop on or off (off as Live opens), record, the clip's
+  length with a button to clear it, the game's own collision boxes, the damage counters, how loud the game is, and a gear for the rest (what the second
+  fighter does and the damage it starts at, the online rollback test, the controls).
   while Live is up every key goes to the game, Escape and the editor's own single keys included, but for
   one typed in a text field, one for an open menu or dialog, and the app's shortcuts (cmd, ctrl off a
   Mac). the first controller goes to it too, text field or not. the stage is outlined while keys are the
   game's, and the first of them (or a click on the game, which also leaves a text field) has the loop stand
   aside until its button is pressed again (`live_by_hand`, `live_hold`; the page's `liveUp`, `liveTyping`).
-  saving while Live is on starts it again, so the game reads the saved project and plays the
-  move with the new values (a stale Fraymakers session is forgotten, an SSF2 one refreshed).
+  record keeps a clip: how the match stands as it begins and the controls held each frame until it is
+  pressed again (`Clip`, `LiveGame::mark` and `cut`). the loop then plays the clip from that moment, over and
+  over, in place of the move, until it is cleared or another is recorded; a key takes over by hand, the loop button goes back
+  to it. Fraymakers saves the match and puts it back; SSF2 cannot, so there the two fighters are stood where and how they were
+  (on their feet or in the air, not mid-move), as Fraymakers does when a new match has begun since (`back`).
+  an edit goes into the match as it plays, saved or not: the page sends its unsaved edits (`liveDraft`), a copy of the project
+  gets them (`drafted`, in `live-draft` beside the test packages), that copy is packed, and the loop takes it at its next turn
+  (`live_draft`, `LiveGame::take`). what a package is made of (`pack::Parts`, kept in the session's `holding`) says how much has to
+  start over (`Need`):
+
+  | changed | Fraymakers |
+  |---|---|
+  | a fighter's stats, boxes, timelines and pictures; what the functions of its scripts do, a function or a plain variable added or changed | nothing, taken in place (`src/live_take.hsx`) |
+  | what `initialize` does itself, state made with `self.make...`, a stat added or taken out | a new match, once Restart is pressed |
+  | the manifest, sounds, palettes, `.meta` files, a stage's or an assist's pictures | the game, once Restart is pressed |
+
+  SSF2 takes box numbers in place and needs the game started again for the rest, its scripts included. nothing starts over by itself, a save
+  included: a change that waits for it says Restart to Update on the game, with the button (`liveOwed`, `liveAgain`), and goes when the
+  change is undone. a script that cannot be read, or a stats script that does not run, is not taken, and says so.
+  a function already running is given its new body, so listeners and timers go on and call the new code (`tvSame`, `tvGive`). a new match
+  begun for an edit (`LiveGame::renew`) takes about a second, as the game has the package read by then: the clip goes on, or played by hand the
+  two are stood where they were. a start compares the same marks, made as the package is
+  packed, so it shows whatever changed since, a save made while it was starting too.
   what is held is written to the fighter at the start of every frame and kept by frame.
-  recording saves the match and rolls it back: put back to the state saved and played forward
-  again in one step, each replayed frame given the controls it was given first, then compared
-  with the first playing. whole turn rolls back once, over everything since the recording began
-  (in the loop, every turn as it ends); online style rolls back a few frames every few frames.
-  the strip says how many frames and whether each fighter came out the same; a difference reads
-  DESYNC, with what differed shown when pointed at or clicked (`live_record`, `rolled`,
-  `LIVE_SCRIPT`). a difference is state the fighter's scripts keep that a rollback does not put
+  the online rollback test (Live options, Fraymakers only) has nothing to do with the clip buttons: it plays the clip once, else the
+  open move, else two seconds as they are, puts the match back to where that began and plays it again in one step, each frame given the
+  controls it was given first, then compares the two. online style does it a few frames every few frames. it says how many
+  frames and whether each fighter came out the same; a difference reads DESYNC with what differed under it
+  (`live_test`, `rolled`, `LIVE_SCRIPT`). a difference is state the fighter's scripts keep that a rollback does not put
   back; the official template and a stock fighter come out the same.
-  the game reads a project's package once, so one saved since is forgotten by the game and read
-  again by the next match (`forget`; `read.json` beside the session holds what it read): a save
-  is in Live in a few seconds, with no restart.
   no pause or frame step: the game offers none to a match started this way. the game is held
   still while Live is not showing (Draft, Game or another screen, `trail_engine::live_pause`)
   and goes on when it shows again, but is never held while a start or the end of a loop still talks
   to it (`InUse`); keys and pads reach it while Peptide's window is in front.
   Live plays the game the project is native to (the project's notes), and only that one. a project
-  native to SSF2 is built into its package and played in SSF2 on a stage of its own, with the
+  native to SSF2 is built into its package and played in SSF2 on the game's own final destination with its
+  art hidden and Live's grid drawn in its place (`trail_stage::grid_ssf2`), so both games look the same, with the
   loop, hand play, the second fighter and its starting damage (a kept `peptide ssf2 session`
   beside the Fraymakers one). its picture is shared the same way by a second library
   (`src/frametap/airtap.m`), with the patched copy told to draw through the graphics card. SSF2
-  cannot save a match and put it back, so nothing is recorded there; its boxes and the second
+  starts with no countdown, no entrances and only its damage counters on screen (`PEPTIDE_SSF2_AT_ONCE`, for Live alone). it
+  cannot save a match and put it back, so it has no rollback test; its boxes and the second
   fighter's behaviour have no switch.
+  on macOS the drawn fighter melts into the live one: the page keeps a copy of the drawing (`meltTake`), the grid is found in
+  the game's first picture (`trail_stage::grid_seen`), and the copy moves to where the game's fighter stands as it fades.
+  each hit is written to `hits` beside the session's log as it lands (Fraymakers by script, `LIVE_HITS`; SSF2 by its
+  session, from the frame lines), and the page runs a soft wave of light over the panels for it (`onTrailHit`; off in Live
+  options, under reduced motion and while the window is hidden).
   a project that declares no fighter (shared effects like SSF2's `misc`) is played by hand, in a
   match of the game's default fighter. in Fraymakers a stage project is played by hand on that
   stage, a music project by hand on Live's own stage with the track open in the editor playing
@@ -429,6 +454,25 @@ the home screen's corner. playing the project:
   open beside it in `~/.peptide/instances/<n>` (`trail_engine::instance_root`). converting a project
   kept in SSF2 code carries both over under their converted ids, leaving out any whose conversion
   isn't installed in Fraymakers (said in the conversion's warnings).
+- **SSF2 publish folders** -- a folder's `id` says which file it gets (`native_project::form_of`):
+
+  | id | file |
+  | --- | --- |
+  | `dat0` | the archive the game reads, under the name the linked game has for it |
+  | `ssf0`, `swf0` | the movie in it, named for the project |
+  | any other | not one of SSF2's |
+
+  a Fraymakers project publishes nothing to a folder of the first three, and says so.
+
+  FrayTools keeps only `id` and `path` of a folder, and lets the user type any id, so nothing else may
+  carry it. a project that lists none exports to `export/`, as it was imported.
+- **where a project may reach** -- a project can come from anyone, so `src/places.rs` decides where one may reach. what the notes keep of an
+  import is a path in the project, or `{ "ssf2": "<path in the install>" }`; anything else is copied into
+  `source/packages/` or `source/beside/` (both left out of github sync). read a path a project's own
+  files give through `places::at`, and call `places::sealed` before the first read or write: it refuses
+  links that lead out. publish folders are FrayTools' own, `../` and all, judged by where they end up:
+  the project and the game's `custom` are written to, anywhere else is asked about once and the answer
+  kept on this computer. quick export (`peptide pack --everywhere`) skips the question.
 - **native projects** -- a project is always in the one format the editor works on; what
   differs is its code, and its notes say which game it is native to
   (`src/native_project.rs`). the notes are in the project's own files, under `com.peptide.Peptide` in
@@ -506,8 +550,8 @@ the home screen's corner. playing the project:
   is written with. the api layer a package is built on is read out of the installed game as the
   project is made. From SSF2 File starts from a package instead.
 - **SSF2 export** -- a project native to SSF2 publishes as its own package: `peptide export
-  --project <project.fraytools> [--out <dir>]` and the editor's Export (both into the project's
-  `export/`, the costume table beside the package when its colours changed), `peptide ssf2 export
+  --project <project.fraytools> [--out <dir>]` and the editor's Export (the costume table beside the
+  package when its colours changed), `peptide ssf2 export
   <project.fraytools> [-o out.ssf]`, and SSF2 Live all go through `native_project::for_ssf2`.
   (`peptide export` on any other project is `peptide pack`.) only what differs from what the package
   declares is written, in place, by `ssf2_converter::declared_write`: every number of the block is
@@ -609,7 +653,7 @@ the home screen's corner. playing the project:
     costume swap each of them
   every other fighter's costumes have to read as they did. the table is the one beside where the
   package was imported from, else the linked game's. the copy goes beside the package under
-  the game's own name for the table (`export/`), and Live puts it in place of the game's
+  the game's own name for the table, and Live puts it in place of the game's
   (`ssf2::live_swap`).
 - **SSF2 pictures and sounds** -- the import fingerprints every picture and sound it writes
   (`source/media.json`: size, time and sha256 per file, and the package id a picture or sound came
@@ -735,10 +779,13 @@ the home screen's corner. playing the project:
   more than one, the shown tab sits on a glass lozenge that slides to the tab picked (`dkThumbs`)
   as the panel's body comes up (`dkFrontIn`). a tab dragged out of the bar takes that panel
   alone, and a tab let go over another panel's bar flows into a tab opened there and is that
-  stack's shown tab; the bar round the tabs moves the whole stack. drag the bar onto one of
-  the lines that light up to dock the panel there (left, right or bottom, at any place among
-  the panels already there), or anywhere else to give it a window of its own; double-click
-  it, or the icon in it, to pop it out and put it back. the edges between panels and the stage,
+  stack's shown tab; the bar round the tabs moves the whole stack. drag the bar over a place it can dock (left, right or bottom, at any place among the panels
+  already there) and that place opens for it; let go anywhere else in the window it floats
+  there, and past the window's edge it becomes a window of its own (so does Open in New Window in its
+  menu). double-click it, or the icon in it, to pop it out and put it back: a button sends it
+  through the same motion as a hand does (`dkGo`). a window of its own is loaded out of sight and
+  shown once it has drawn (`paneWarm`, `paneShow`), and held over a place it can dock it flows
+  back into this one (`dkCome`). the edges between panels and the stage,
   between two panels of a zone, and of a floating window all drag to resize. panels close and
   reopen from the editor's View button, from a right click on any panel's name or on the top
   bar, and on macOS from the app's own View menu (`src/app_menu.rs`, which also gives the Edit
@@ -857,8 +904,10 @@ the home screen's corner. playing the project:
   folder, so folders are free; the right-click menu switches to the plain disk tree. a file
   brought into the library as a whole goes to its kind's usual folder (`kind_folder`), and gets an
   id no other file has (`unique_id`: `sheik_jump` beside `jump`).
-  a GIF comes in as its frames, PNGs in a folder named after it, each tagged with how many game
-  frames it shows (`gif_frames`, `frames:N` in its `.meta`); an MP3 comes in as Ogg (`write_ogg`).
+  a GIF or an Aseprite file (`.aseprite`, `.ase`) comes in as its frames, PNGs in a folder named after
+  it, each tagged with how many game frames it shows (`file_frames`, `frames:N` in its `.meta`). an
+  Aseprite frame is drawn as Aseprite shows it (`aseprite.rs`): hidden and reference layers left
+  out, blend modes, opacity, tilemaps and each frame's own layer order kept, tags not read; an MP3 comes in as Ogg (`write_ogg`).
   a project native to SSF2 also lists every movie clip its package exports, as folders under
   `library/sprites/clips`; opening one or dropping it on the timeline brings it in the same way, its
   frames drawn as the game shows them, a run of identical frames held as one picture
@@ -884,7 +933,7 @@ the home screen's corner. playing the project:
   (`native_project::require`). a feature the formats differ on gets its row there first.
   pictures dragged from the library (one, or a folder of them) or dropped from the desktop onto the
   timeline or the stage become a new picture layer from that frame, a keyframe each, shown for the
-  GIF's own timing or every n frames, asked in a popover only when there are several
+  file's own timing or every n frames, asked in a popover only when there are several
   (`edPlaceAsk`, `edPlacePictures`); one picture goes on over the frames of the picture it lands
   on, else one frame. a folder holding several pictures of its own is a run of frames as a movie
   clip is, and shows the same icon as the package's clips (`TRAIL_ICONS.clip`, `libPics`).
@@ -1004,7 +1053,9 @@ the home screen's corner. playing the project:
   list, shown as a folder over the custom box layers it reads. one is added from the new layer
   menu where the project has the trail kit (`trailLayerAdd`), with a box layer for it to draw from.
   the kit's scripts say their version, and an older copy is updated as the project is opened, its
-  owner's changes put in line by line (`src/trail_update.rs`).
+  owner's changes put in line by line (`src/trail_update.rs`). where they overlap the update, or the
+  project's trails set something the new version doesn't have, nothing is written and the issues list
+  offers to replace it.
   custom boxes are for anything (a converted fighter keeps its item boxes on them), so a new trail
   takes a kind nothing else on the entity uses and names it as its `frontBox`. a trail's boxes are
   only the ones its entry names (the kit has no fallback and reads none from modes or
@@ -1013,10 +1064,27 @@ the home screen's corner. playing the project:
   is drawn as a trail's, with the path it went (`trailUnder`); every other custom box is drawn as a
   box. its
   menu adds a box behind, and deleting it takes its boxes with it and its entry out of the list on
-  Save. picking it shows the trail's settings in place of the properties: every setting with its
-  value and where it comes from (the entry, the character's defaults, the mode, the settings
-  script's fallback), the settings script's own note on hover, and the draft's preview movement.
-  type a value to try it, empty it to stop setting it. the code icon swaps the inspector for the
+  Save. picking it shows its look in place of the properties (`trkDraw`, `src/ui/script_editor.js`): each
+  mode as a picture of it on an example move that suits it (`src/ui/look_examples.js`, picked by what the mode's row is made
+  of), colours with swatches, a slider for each number with a
+  range, then the rest of its entry's fields and the draft's preview movement. Save as New Look names the trail's mode and
+  settings in the script's `exports.trailLooks`, beside its trails, for any move to use; Reset to Defaults takes its settings out.
+  the + after the looks (`src/ui/look_wizard.js`) makes one in five steps beside the open move playing in it (paused, stepped and scrubbed under it), by the project's own
+  scripts: a mode, the recipe it starts from as changed, and its colours. a move whose boxes draw nothing yet plays an example instead.
+  a control a texture does nothing with (its tail) is disabled (`lwOff`). one that is part of another (a glow's colour) sits under it,
+  and changing it raises that one to the least that shows (`LW_UNDER`).
+  the same controls are in the Properties panel under More Settings (`lwMore`), on the open trail: changing one, or picking the Custom
+  tile, makes the trail `mode: "CUSTOM"` with the recipe it had on its own line (`lwInto`), and a look with a changed recipe is
+  CUSTOM too. Reset to Defaults, and Drawn on one with a texture, go back to the mode its recipe is nearest to (`trkNear`).
+  a picture is added there as a texture (`src/trail_textures.rs`: `library/sprites/trails/`, cut into slices for Fraymakers, one picture
+  for SSF2), and one drawn over later is cut again as the project is opened or published. an SSF2 project's first trail is an
+  empty list in its fighter's scripts folder (`Trails.hx`). what is dragged draws at
+  once, and a setting's reset takes it out of the entry.
+  the settings script says which settings there are and what each can be (`setting(...)` for one every
+  mode takes, `taken(...)` for one a mode's row has to name, read by `parse_settings`), so the panel
+  offers only what the trail's mode takes, a number is kept to its range and a colour has a picker. an
+  SSF2 project has no settings script of its own, so it is offered the built-in one's, and the draft draws its trails
+  with the kit's Fraymakers half (`built_in_kit`), run twice on each frame of a project kept at 30. the code icon swaps the inspector for the
   code editor.
   everything has a right-click menu (`ctxFor` in `src/ui/dock_glass.js`, one menu for the whole
   app): a layer, a keyframe, a trail, a box on the stage, an animation in the library, a
@@ -1109,11 +1177,18 @@ the home screen's corner. playing the project:
   inspector's Preview numbers move the fighter each frame, for trails that need movement. a
   call the page has no stand-in for stops the run and is shown as the reason. the scripts'
   own log lines show in the inspector.
+  a project can come from anyone, so its scripts never run in the page: `trailAsk` sends a job to a
+  worker in a sandboxed frame with nothing but the language in it (`trailWorker`), one that runs past
+  `RUN_MOST` is stopped, and the answer is read as plain numbers and text (`trailTaken`). project
+  text in markup goes through `trailEsc`, and `jsArg` as an argument of an inline handler. a trail
+  that fails by itself (`trailWrong`) gets a warning on its layer and a strip over its settings,
+  with whichever repair works when tried: the entry's defaults, or the trail's own scripts.
   the code editor works on the open trail's entry or either trail script: Run (ctrl/cmd +
   enter) redraws from the edited text and writes nothing, Revert drops the edit. the round
   arrow in the top bar reads files changed elsewhere. the boxes and the inspector's text
   always show the saved files.
   `peptide trail-view <project.fraytools> [out.json]` prints the same data as JSON.
+  the entities read are kept by date and size (`entities_read`), so opening, the check and a redraw parse a file once.
   Validate Project lists what `project_check` finds, and a project opens or saves with that list
   shown when the game would not load it. Publish stops on those errors.
 
@@ -1154,12 +1229,13 @@ they follow the theme too. the rules:
 - **glass moves like a liquid**: a segmented choice (and a row of name-only `.pick-card`s) is one lozenge that
   stretches as it slides (`segSync`); a menu grows out of the point it was asked from; a control on glass swells and
   lights when pressed, where a solid one squashes. a panel dragged rides in a drop of glass (`dkCarry`, `dkLiquid`):
-  the panel itself goes into `#dk-carrier`, kept at its own size and scaled as one to the drop's shape. lifted, it is a small
-  drop; pulled clear, it grows back to the panel's size, and over any place it can go it draws in to the drop again
-  (`sl.big`, sprung on `g.over`). the room it left is a gap (`DK.gaps`) that closes as the panels beside it flow in. the
+  the panel itself goes into `#dk-carrier`, laid out at the drop's own size and drawn at its own scale, so what is in it stays
+  sharp and reflows as the drop goes from the docked size to the floating one (`sl.out`), hanging still in the middle while the
+  glass stretches round it. a floating panel is carried the same way. over any place it can go it draws in to a small drop
+  (`sl.big`, sprung on `g.over`), scaled down (`sl.k`). the room it left is a gap (`DK.gaps`) that closes as the panels beside it flow in. the
   places it can go are dark wells; held over one a moment, the panels there part and the gap is a pool of glass that
   the drop leans into (`dkGapOpen`); let go over one before that moment has passed, as a quick flick does, it opens then and the drop goes there. held over another panel's tabs, a tab opens there (`dkJoinOpen`) and the drop reaches up into it; let go there, it flows into that tab as the panel draws in to it. let go elsewhere, the drop fills the pool with the panel growing in it, and the panel is handed over at
-  the size it is drawn at (`dkLet`). gaps move by
+  the size it is drawn at (`dkLet`); the glass stays hollow as it fades, so what is in the panel never goes out of sight. gaps move by
   their share of the column (`dkFlowApply`), so panels reflow for real and nothing is stretched; an emptied or filled
   column folds the same way (`DK.zf`). every flow is a critically damped spring from rest (`flowEase`). nothing bounces.
 - **everything carried rides the same glass** (`lqLift`, with `lqPress` for the press that becomes a drag): a layer
@@ -1181,6 +1257,10 @@ they follow the theme too. the rules:
 - **moves shown, not jumped** (`flipTake`, `flipPlay`): a change that redraws the timeline at once, undo and redo,
   slides each layer and keyframe still there from where it was to where it is now on the spring, and grows in each one
   that is new.
+- **what a frame of glass costs**: each separate blurred piece has the graphics chip read the page back, however small it
+  is, so the toolbar's groups share the strip's blur and nothing inside glass blurs again. a changing size is never a
+  variable on the dock while it moves (that restyles all it holds each frame): `dkEdgeVar` hands it to the few things
+  placed by it, and `dkLay` sets it for all once it settles. measure first and move after, never by turns in one frame.
 - **liquid glass** (`lqDraw`): the drop and the gaps are one body in one shader. each is a rounded box and they are
   joined with a polynomial smooth minimum of their distance fields, so a filleted neck grows as they near, thins as they
   part and snaps. the join's reach shrinks while two still overlap, so they don't swell. holding the panel, the drop is a rim of glass round it
@@ -1240,10 +1320,12 @@ they follow the theme too. the rules:
   (dark, light, system), panels (detached: the stage fills the window and everything floats over it on
   glass, the toolbar, the side panes and the timeline between them (a pane's contents are see-through, so
   the stage shows through it, and each pane is shaped as a folder by `dkCut`: its tabs and buttons on a
-  tab of glass, the bar beside them faint glass (a mask), the slot it is docked in, so a pane reads as
+  tab of glass, the bar beside them faint glass (a mask of css gradients: a picture is decoded apart from the page and blinks), the slot it is docked in, so a pane reads as
   something to pick up); the picture is centred in the opening they leave (`stageClear`), and in
-  Live on macOS the game is sharp in the opening with a blurred, enlarged copy of it filling the stage
-  behind the glass (`game_view::surround`); attached: the panes sit flush beside the stage with
+  Live on macOS all of the game's picture shows sharp in the opening with a blurred, enlarged copy of it filling the
+  stage behind the glass (`game_view::surround`). SSF2 draws at whatever size its window is, so it is asked for the
+  opening's (`game_view::fit`, read by `airtap.m`) once the panels are still; Fraymakers draws one shape only, and what
+  is left of the opening is the Live grid's colour; attached: the panes sit flush beside the stage with
   hairlines) and transparency (glass, or reduced: every glass solid, as the
   system's Reduce Transparency also does).
 

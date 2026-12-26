@@ -190,18 +190,14 @@ function NAME() {
 }
 
 // ---- tint_clip
-// a colour transform its code sets on a clip it holds (an effect, a part): shown on it as a colour
-// shader, the values copied in as it is set, the one it set before on that clip taken off
+// a colour transform its code sets on a clip it holds (an effect, a part), in place of the one it
+// set before on that clip
 var clipTints = self.makeObject(null);
 function tintClip(clip, ct) {
 	if (clip == null || clip.isDisposed() || ct == null) return;
 	if (clipTints.get() == null) clipTints.set(new haxe.ds.StringMap());
 	var key = Std.string(clip.getUid());
-	var was = clipTints.get().get(key);
-	if (was != null) clip.removeShader(was);
-	var sh = new RgbaColorShader(ct.redMultiplier, ct.greenMultiplier, ct.blueMultiplier, ct.alphaMultiplier, ct.redOffset, ct.greenOffset, ct.blueOffset, ct.alphaOffset);
-	clip.addShader(sh);
-	clipTints.get().set(key, sh);
+	clipTints.get().set(key, tintOn(clip, clipTints.get().get(key), ct));
 }
 
 // ---- inner_clips

@@ -65,7 +65,7 @@ pub fn picked() -> Vec<(String, Vec<u8>)> {
 }
 
 /// What the conversion looked for and found nowhere.
-static MISSING: std::sync::Mutex<crate::convert::Missing> = std::sync::Mutex::new(crate::convert::Missing { costumes: false, borrowed: Vec::new(), searched_game: false });
+static MISSING: std::sync::Mutex<crate::convert::Missing> = std::sync::Mutex::new(crate::convert::Missing { costumes: false, borrowed: Vec::new(), searched_game: false, neighbours: Vec::new() });
 
 /// Note something no package carries: a borrowed name, or `None` for the costume table.
 pub fn note_missing(what: Option<&str>) {
@@ -74,6 +74,22 @@ pub fn note_missing(what: Option<&str>) {
         None => g.costumes = true,
         Some(w) => if !g.borrowed.iter().any(|b| b == w) { g.borrowed.push(w.to_string()) },
     }
+}
+
+/// Note a file beside the content being converted that gave it something.
+pub fn note_neighbour(file: &Path) {
+    if let Ok(mut g) = MISSING.lock() { if !g.neighbours.iter().any(|f| f == file) { g.neighbours.push(file.to_path_buf()) } }
+}
+
+/// Note the game's own file a package came out of, by the id its search gave it (none: the game's movie).
+pub fn note_shared(id: &str) {
+    if let Some(f) = data_dir().into_iter().chain(input_dir()).map(|d| d.join(id)).find(|f| f.is_file()) { return note_neighbour(&f) }
+    let Some(dir) = data_dir() else { return };
+    let Some(movie) = game_swf(&dir) else { return };
+    if id.is_empty() { return note_neighbour(&movie) }
+    let Ok(inv) = crate::ssf2_manifest::read(&movie, &dir) else { return };
+    let entry = [&inv.misc, &inv.extra, &inv.modes, &inv.menu].into_iter().find_map(|s| s.get(id)).cloned();
+    if let Some(e) = entry { note_neighbour(&dir.join(if e.file_pub.is_empty() { e.file } else { e.file_pub })); }
 }
 
 /// What the conversion found missing, emptying the list.
@@ -160,6 +176,11 @@ pub fn every_package() -> Vec<(String, Vec<u8>)> {
     out
 }
 
+/// The packages in the folder the content being converted is in, where that is not the game's.
+pub fn beside_packages() -> Vec<(String, Vec<u8>)> {
+    input_dir().filter(|d| Some(d) != data_dir().as_ref()).map(|d| packages_in(&d)).unwrap_or_default()
+}
+
 /// EVERY package beside the game, whether the manifest names it or not.
 ///
 /// The manifest accounts for the packages the game keeps loaded; it does not account for every
@@ -167,8 +188,11 @@ pub fn every_package() -> Vec<(String, Vec<u8>)> {
 /// never mentions, so a search that stops at the manifest calls them missing. Reading the lot
 /// costs a couple of seconds, so it is the LAST place to look rather than the first.
 pub fn all_data_packages() -> Vec<(String, Vec<u8>)> {
-    let Some(dir) = data_dir() else { return Vec::new() };
-    let Ok(rd) = std::fs::read_dir(&dir) else { return Vec::new() };
+    data_dir().map(|d| packages_in(&d)).unwrap_or_default()
+}
+
+fn packages_in(dir: &Path) -> Vec<(String, Vec<u8>)> {
+    let Ok(rd) = std::fs::read_dir(dir) else { return Vec::new() };
     let mut files: Vec<PathBuf> = rd.filter_map(|e| e.ok().map(|e| e.path()))
         .filter(|p| p.extension().is_some_and(|e| e == "ssf")).collect();
     files.sort();

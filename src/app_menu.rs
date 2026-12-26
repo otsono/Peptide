@@ -37,6 +37,7 @@ const PUBLISH: isize = 1010;
 const RELOAD: isize = 1011;
 const QUIT: isize = 1012;
 const SHOW_LOG: isize = 1013;
+const QUICK: isize = 1014;
 
 /// set once the app is on its way out by its own choice: a quit asked of it from then on goes ahead
 pub static QUITTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -52,7 +53,7 @@ define_class!(
         #[unsafe(method(pick:))]
         fn pick(&self, sender: &NSMenuItem) {
             let tag = sender.tag();
-            let id = if tag == RESET { Some("reset".to_string()) } else if tag == SAVE { Some("save".to_string()) } else if tag == EXPORT { Some("export".to_string()) }
+            let id = if tag == RESET { Some("reset".to_string()) } else if tag == SAVE { Some("save".to_string()) } else if tag == EXPORT { Some("export".to_string()) } else if tag == QUICK { Some("quick".to_string()) }
                 else if tag == PROJECT { Some("project".to_string()) } else if tag == SETUP { Some("setup".to_string()) } else if tag == INJECTIONS { Some("injections".to_string()) } else if tag == OPEN { Some("open".to_string()) } else if tag == NEW { Some("new".to_string()) } else if tag == PUBLISH { Some("publish".to_string()) } else if tag == RELOAD { Some("reload".to_string()) } else if tag == QUIT { Some("quit".to_string()) } else if tag == SHOW_LOG { Some("show-log".to_string()) } else if tag == UNDO { Some("undo".to_string()) } else if tag == REDO { Some("redo".to_string()) } else { VIEW.with(|v| v.borrow().as_ref().and_then(|(_, _, ids)| ids.get(tag as usize).cloned())) };
             if let Some(id) = id { SEND.with(|s| { if let Some(send) = s.borrow().as_ref() { send(id); } }); }
         }
@@ -114,10 +115,11 @@ pub fn install(send: impl Fn(String) + 'static) {
         file.addItem(&it);
     }
     file.addItem(&NSMenuItem::separatorItem(mtm));
-    for (title, key, tag) in [("Save", "s", SAVE), ("Export", "e", EXPORT), ("Publish", "", PUBLISH)] {
+    for (title, key, tag) in [("Save", "s", SAVE), ("Export", "e", EXPORT), ("Quick Export", "\r", QUICK), ("Publish", "", PUBLISH)] {
         let it = item(mtm, title, Some(sel!(pick:)), key);
         // SAFETY: the target is kept alive in VIEW below and answers `pick:`.
         unsafe { it.setTarget(Some(target_obj)) };
+        if tag == QUICK { it.setKeyEquivalentModifierMask(objc2_app_kit::NSEventModifierFlags::Control); }
         it.setTag(tag);
         file.addItem(&it);
     }
