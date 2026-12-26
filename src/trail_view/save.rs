@@ -44,15 +44,39 @@ fn with_item_added(text: &str, code: &str, open: usize, entry: &str) -> Option<S
     Some(format!("{}{lead}\n{indent}{entry}{}", &text[..=last], &text[last + 1..]))
 }
 
-/// where the script's own looks are written: the brackets of `exports.trailLooks = [ ... ]` and what is between them
-pub(super) fn looks_span(text: &str) -> Option<(usize, usize)> {
-    let (code, name) = (blank_comments(text), "exports.trailLooks");
+/// where `<name> = [ ... ]` (or `{ ... }`, by `open`) is written: its brackets and what is between them
+fn span_of(code: &str, name: &str, open: char) -> Option<(usize, usize)> {
     code.match_indices(name).find_map(|(at, _)| {
-        let open = at + name.len() + code[at + name.len()..].find('[')?;
-        if code[at + name.len()..open].trim() != "=" { return None; }
-        Some((open, open + bracketed(&code, open)?.len()))
+        let from = at + name.len() + code[at + name.len()..].find(open)?;
+        if code[at + name.len()..from].trim() != "=" { return None; }
+        Some((from, from + bracketed(code, from)?.len()))
     })
 }
+pub(super) fn looks_span(text: &str) -> Option<(usize, usize)> { span_of(&blank_comments(text), "exports.trailLooks", '[') }
+/// (the settings every trail starts from)
+pub(super) fn defaults_span(text: &str) -> Option<(usize, usize)> { span_of(&blank_comments(text), "exports.trailDefaults", '{') }
+
+/// the objects of the list assigned to `name`, each just as the script writes it
+pub(super) fn items(text: &str, name: &str) -> Vec<String> {
+    let code = blank_comments(text);
+    let Some((from, to)) = span_of(&code, name, '[') else { return Vec::new() };
+    let (mut out, mut i, mut fresh) = (Vec::new(), from + 1, true);
+    while i < to - 1 {
+        let c = code.as_bytes()[i];
+        if matches!(c, b'{' | b'[' | b'(') {
+            let Some(part) = bracketed(&code, i) else { break };
+            if fresh && c == b'{' { out.push(text[i..i + part.len()].to_string()); }
+            i += part.len();
+            fresh = false;
+            continue;
+        }
+        if c == b',' { fresh = true } else if !c.is_ascii_whitespace() { fresh = false }
+        i += 1;
+    }
+    out
+}
+/// whether they can be written: they are there as an object, or not there at all
+pub(super) fn defaults_can(text: &str) -> bool { defaults_span(text).is_some() || !blank_comments(text).contains("exports.trailDefaults") }
 
 /// the looks as the page changed them from `was` to `looks`, put into the ones the script lists by now: a look written
 /// in the script since then stays
@@ -77,12 +101,25 @@ fn looks_into(now: &str, was: &str, looks: &str) -> Option<String> {
 
 /// the script with its own looks written as `looks`, on the line before its trail list where it has none yet
 pub(super) fn with_looks(text: &str, looks: &str) -> Option<String> {
-    if let Some((from, to)) = looks_span(text) { return Some(format!("{}{looks}{}", &text[..from], &text[to..])); }
-    let at = blank_comments(text).find("exports.trails")?;
+    with_named(text, "trailLooks", looks_span(text), looks)
+}
+/// the script with `exports.<name>` written as `value`: over what is at `span`, or just before its trail list. (after it, where
+/// the list is all that an `if` with no braces runs)
+pub(super) fn with_named(text: &str, name: &str, span: Option<(usize, usize)>, value: &str) -> Option<String> {
+    if let Some((from, to)) = span { return Some(format!("{}{value}{}", &text[..from], &text[to..])); }
+    let code = blank_comments(text);
+    let at = code.find("exports.trails")?;
     let line = text[..at].rfind('\n').map_or(0, |n| n + 1);
     let indent: String = text[line..].chars().take_while(|c| *c == ' ' || *c == '\t').collect();
-    let owner = &text[line..at][text[line..at].rfind(|c: char| !c.is_alphanumeric() && c != '_' && c != '.').map_or(0, |n| n + 1)..];
-    Some(format!("{}{indent}{owner}exports.trailLooks = {};\n{}", &text[..line], looks.replace('\n', &format!("\n{indent}")), &text[line..]))
+    let start = code[line..at].rfind(|c: char| !c.is_alphanumeric() && c != '_' && c != '.').map_or(line, |n| line + n + 1);
+    let set = format!("{}exports.{name} = {};", &text[start..at], value.replace('\n', &format!("\n{indent}")));
+    if !matches!(code[..start].trim_end().chars().last(), None | Some(';' | '{' | '}')) {
+        let mut end = span_of(&code, "exports.trails", '[')?.1;
+        if code[end..].trim_start().starts_with(';') { end += code[end..].find(';')? + 1; }
+        return Some(format!("{}\n{indent}{set}{}", &text[..end], &text[end..]));
+    }
+    if !text[line..start].trim().is_empty() { return Some(format!("{}{set} {}", &text[..start], &text[start..])); }
+    Some(format!("{}{indent}{set}\n{}", &text[..line], &text[line..]))
 }
 
 /// the script with one entry of its trail list taken out, with the comma that parted it from the
@@ -521,13 +558,21 @@ fn stage_non_entity_edit(fraytools: &Path, edit: &Value, staged: &mut BTreeMap<P
         return Ok(rel);
     }
     if let Some(looks) = edit["looks"].as_str() {
-        if !looks.starts_with('[') || bracketed(&blank_comments(looks), 0).is_none_or(|b| b.len() != looks.len()) { return Err("the looks are not a list".into()); }
+        if !looks.starts_with('[') || bracketed(&blank_comments(looks), 0).is_none_or(|b| b.len() != looks.len()) { return Err("the styles are not a list".into()); }
         // (the script may have been edited since the page read its looks, and be saved here too)
         let looks = match (looks_span(&text).map(|(a, b)| &text[a..b]), edit["was"].as_str()) {
-            (Some(now), Some(was)) if now != was => looks_into(now, was, looks).ok_or_else(|| format!("the looks in {rel} were changed as well: edit that file itself"))?,
+            (Some(now), Some(was)) if now != was => looks_into(now, was, looks).ok_or_else(|| format!("the styles in {rel} were changed as well: edit that file itself"))?,
             _ => looks.to_string(),
         };
-        let with = with_looks(&text, &looks).ok_or_else(|| format!("the trail list was not found in {rel}, so the look was not written"))?;
+        let with = with_looks(&text, &looks).ok_or_else(|| format!("the trail list was not found in {rel}, so the style was not written"))?;
+        staged.insert(path, (rel.clone(), with));
+        return Ok(rel);
+    }
+    if let Some(defaults) = edit["defaults"].as_str() {
+        if !defaults.starts_with('{') || bracketed(&blank_comments(defaults), 0).is_none_or(|b| b.len() != defaults.len()) { return Err("the settings for every trail are not an object".into()); }
+        let span = defaults_span(&text);
+        if !defaults_can(&text) || span.is_some_and(|(a, b)| edit["was"].as_str().is_some_and(|was| was != &text[a..b])) { return Err(format!("trailDefaults in {rel} was changed as well: edit that file itself")); }
+        let with = with_named(&text, "trailDefaults", span, defaults).ok_or_else(|| format!("the trail list was not found in {rel}, so the settings for every trail were not written"))?;
         staged.insert(path, (rel.clone(), with));
         return Ok(rel);
     }

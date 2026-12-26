@@ -1,6 +1,6 @@
 # Trail: trails for any move
 
-Trails drawn in code. You list a move and pick a look; a box you place on the move's animation says
+Trails drawn in code. You list a move and pick a style; a box you place on the move's animation says
 where the trail goes.
 
 ![preview](preview.png)
@@ -15,6 +15,12 @@ where the trail goes.
 | `SWORD_TRAIL_TORNTAILS` | a crescent that is white-hot at the sword, cools to blue and violet, and splits into three pointed tongues at the tail |
 | `SWORD_TRAIL_FLAMES` | the same shape as fire: yellow at the sword, orange tongues, and a red glow all round |
 | `SWORD_TRAIL_TEXTURE` | a picture bent round the swing: pixel fire, or an image of your own |
+| `SWORD_DIRECT` | a glowing blade for a sword pushed straight out: once the box has moved the blade glows, your colour at the hilt and white at its point, then fades out as it draws in to that point, once the push ends. a short streak follows it for a frame or two. put the box along the blade, a little thicker than it, and a first box where the stab starts |
+| `SWORD_DIRECT_BOLD` | the same for `SWORD_TRAIL_BOLD`: a strong blue blade with a thick white edge, and white lines in its streak |
+| `SWORD_DIRECT_SSF2` | for `SWORD_TRAIL_SSF2`: a deep blue blade with a pale edge and a cyan glow, fine lines behind it |
+| `SWORD_DIRECT_TORNTAILS` | for `SWORD_TRAIL_TORNTAILS`: white-hot at the point, cooling to violet, its streak parting into three points |
+| `SWORD_DIRECT_FLAMES` | for `SWORD_TRAIL_FLAMES`: the same as fire |
+| `SWORD_DIRECT_TEXTURE` | for `SWORD_TRAIL_TEXTURE`: a picture from where the stab starts to the sword's point, drawn in to that point as it fades |
 | `ATTACK_TRAIL_ARC` | a solid white crescent moon for a swung arm or leg: both edges crisp and curved the same way, pointed at both ends, with a pale glow. put a long box along the limb on two neighbouring frames (where the swing starts and where it ends): the crescent fills the sweep between them and a little past each, then stays and fades. or follow the limb over more frames: the crescent grows with it, its point running a little ahead of the last box (`overshootAhead: 0` ends it at the box). however the boxes are placed it stays a moon: its thickness follows the sweep's length, never more than an eighth of it. both edges run on one arc about the fighter's body, even where the limb's own path is not round (lower `roundness` to keep nearer to the limb) |
 | `ATTACK_TRAIL_LUNGE` | a long pointed streak for a straight punch or kick, laid along the way its box goes: a round white-hot bloom at the front, a yellow body, and thin orange lines trailing far back. gone three frames after the move's boxes end |
 | `ATTACK_TRAIL_FLARE` | the rounder, softer take on the same move: a solid yellow teardrop with a wide white core and a forked tail on top, a soft flame with loose streaks underneath, which is left glowing as the top one fades |
@@ -145,9 +151,9 @@ Copy a line, change the move's name.
 ## How the box shapes the trail
 
 - Each mode reads the box as a limb, and its `follows` says which part it draws from:
-  - `"tip"` (comet, lunge, flare, stomp): follows the box's outer end, as wide as the box is thick (a comet at least half as wide as the box is long). a comet's, lunge's or flare's path
-    is eased round its corners, so a hook or a kick that curves bends smoothly. a stomp goes straight from box to box, unless you give it some `roundness`.
-  - `"limb"` (every sword look, arc, swoosh): sweeps the box from its inner end, the one nearer the
+  - `"tip"` (comet, lunge, flare, stomp, `SWORD_DIRECT` styles): follows the box's outer end, as wide as the box is thick (a comet at least half as wide as the box is long). a comet's, lunge's or flare's path
+    is eased round its corners, so a hook or a kick that curves bends smoothly. a stomp goes straight from box to box, unless you give it some `roundness`. a sword pushed straight out follows the middle of its box.
+  - `"limb"` (every `SWORD_TRAIL` style, arc, swoosh): sweeps the box from its inner end, the one nearer the
     fighter's body, to its far end. its reach is the box's length. a sword, swoosh or arc is laid as one round curve about
     the middle of the body, so a box a little off on one frame leaves no bump (`roundness: 0` keeps to where the
     boxes are). a spin seen from the side, passing in front of the fighter and behind, keeps to its boxes
@@ -163,7 +169,7 @@ Copy a line, change the move's name.
   them (a move with no `backBox` only draws in front). Switch from one to the other partway through a
   move and the trail passes behind (or in front) there.
 - A limb needs a box at least twice as long as it is thick. a shorter one (a square box) is followed at
-  its tip instead, so a sword look on it draws a flat ribbon along the box's path: use it for a sweep
+  its tip instead, so a sword style on it draws a flat ribbon along the box's path: use it for a sweep
   seen edge-on.
 - Every mode reads the box the same way, so you can change a move's mode without redrawing anything.
 
@@ -193,8 +199,14 @@ self.exports.trails = [
 match.createCustomApiObject(self.getResource().getContent("trail"), self);
 ```
 
-**A look of your own.** Give a mode with your settings on it a name in `self.exports.trailLooks`, and any move can use it
-as its `mode` (Peptide's Trail panel writes these with Save as New Look):
+It takes a `recipe` too, for a `CUSTOM` style every move has. A move with a `mode` of its own does not take that recipe.
+
+In Peptide's Trail panel, **Default** writes here and **This Move** writes on the open move's line. A change in Default is
+taken up by every move with no setting of its own there, or the same one as the open move. A move that says something else keeps it
+until you press Change Those Too, beside the count of moves changed.
+
+**A style of your own.** Give a mode with your settings on it a name in `self.exports.trailLooks`, and any move can use it
+as its `mode` (Peptide's Trail panel writes these with Save as New Style):
 
 ```haxe
 self.exports.trailLooks = [
@@ -205,17 +217,17 @@ self.exports.trails = [
 ];
 ```
 
-A look holds a `mode` and any of the settings below but `move`, `frames` and the boxes, and can name `innerColor`, `rimColor`, `glowColor` and `tailColor` too. To change
+A style holds a `mode` and any of the settings below but `move`, `frames` and the boxes, and can name `innerColor`, `rimColor`, `glowColor` and `tailColor` too. To change
 the finer parts as well, give it a `recipe`: a mode's row from `TrailController.hx` with your changes, used in place of the mode's own.
-In Peptide, **+** after the looks makes one step by step beside a preview, and Edit… on a look's menu opens it again.
+In Peptide, **+** after the styles makes one step by step beside a preview, and Edit… on a style's menu opens it again.
 
 ```haxe
 { name: "LONG_FIRE", mode: "SWORD_TRAIL_TEXTURE", recipe: { shape: "sword", texture: "trail_fire", color: 0xFFD21E, drawnIn: 0xFFD21E, baseLength: 12 } }
 ```
 
-**A look for one move.** `CUSTOM` is a mode with nothing set: the move's own `recipe` says what it is made of. In Peptide, change
-a part of a trail's look that its mode sets (its glow, its tail) and the trail is made one of these, starting as it was. The
-settings below work on it too, and Save as New Look turns it into a look other moves can use.
+**A style for one move.** `CUSTOM` is a mode with nothing set: the move's own `recipe` says what it is made of. In Peptide, change
+a part of a trail's style that its mode sets (its glow, its tail) and the trail is made one of these, starting as it was. The
+settings below work on it too, and Save as New Style turns it into a style other moves can use.
 
 ```haxe
 { move: "jab1", mode: "CUSTOM", recipe: { shape: "sword", baseLength: 6, streaks: 2, glowSize: 0.8 }, frontBox: CollisionBoxType.CUSTOMB }
@@ -223,12 +235,15 @@ settings below work on it too, and Save as New Look turns it into a look other m
 
 **A texture of your own.** Any image can be a trail. Draw it flat, about four times as wide as it is tall: the right edge is the sword as it is
 now, the left edge the end of the tail, the top the sword's tip and the bottom its hand. What is see-through in it stays see-through. In
-Peptide's look maker, Download Template gives you the pixel fire in that shape to draw over, and Choose Texture adds yours to the project. Then
+Peptide's style maker, Download Template gives you the pixel fire in that shape to draw over, and Choose Texture adds yours to the project. Then
 `texture: "its_name"` in a recipe wears it. All seven settings work on it: `color` turns its colours toward the one you give (a
 grey one is tinted), and `drawnIn` says which colour it is drawn in, so that `color` left at that changes nothing.
 
-A move uses, in order: what its own line says, then its look, then `trailDefaults`, then what its mode sets, then the
-starting value in `TrailController.hx`.
+On a lunge the right edge is the front of the hit, and the image fills the box: as tall as it is, and out past its front edge. So draw the front
+round there, with nothing cut off flat, as `trail_fire_lunge` is (or to a point for a sword, as `trail_fire_direct` does). `textureAhead` is how far past the middle of the box it goes (0.5: to the edge).
+
+A move uses, in order: what its own line says, then its style, then `trailDefaults`, then what its mode sets, then the
+starting value in `TrailController.hx`. When the style is one `trailDefaults` names, the settings there are over the style's.
 
 Colours are hex codes, `0xRRGGBB` (`#FF7FB8` is `0xFF7FB8`; Peptide's Trail panel takes either). A number outside a setting's range is brought to the nearest that fits, and the
 log says so.
@@ -238,7 +253,7 @@ log says so.
 | setting | what it does |
 | --- | --- |
 | `move` | the animation the trail follows (needed) |
-| `mode` | which look it has: one of the modes, or a look of your own by its name |
+| `mode` | which style it has: one of the modes, or one of your own by its name |
 | `frontBox` | the custom box that draws it in front of the fighters (needed) |
 | `backBox` | the custom box that draws it behind them |
 | `frames` | `[first, last]`: draw only on these frames of the move. several lines for one move, each with its own frames and colours, give a combo a colour per hit |
@@ -250,7 +265,7 @@ Every mode takes all seven. A 1 is the look as it was drawn, on every mode, and 
 | setting | from | to | what it does |
 | --- | --- | --- | --- |
 | `color` |  |  | its colour. highlights and shading are made to suit, and one too dark to see over a stage is brought up a little |
-| `accent` |  |  | a second colour, for the edge (torn tails and flames: the tail), glow and sparkles. left out, they suit `color` |
+| `accent` |  |  | a second colour, for the edge (torn tails and flames: the tail), glow and sparkles (so nothing on `SWORD_DIRECT_TEXTURE` and `STOMP_TRAIL`, which have none, until `glowSize` or `sparkles` is set). left out, they suit `color` |
 | `size` | 0.7 | 1.35 | how wide it is. a smaller swing still ends at the blade's tip |
 | `length` | 0.6 | 1.6 | how long it is |
 | `opacity` | 0.65 | 1.15 | how solid it is |
@@ -260,7 +275,7 @@ Every mode takes all seven. A 1 is the look as it was drawn, on every mode, and 
 `STOMP_TRAIL` needs one more, `sprite`: the entity whose picture is smeared along it. The picture keeps its own colours; give the move a
 `color` and that is laid over it, with the picture still showing through.
 
-**Finer parts.** Everything else a look is made of sits in its mode's row in `TrailController.hx`, and a move can set any of it by name.
+**Finer parts.** Everything else a style is made of sits in its mode's row in `TrailController.hx`, and a move can set any of it by name.
 Nothing keeps these to what looks good. These also work in `trailDefaults`:
 
 | part | what it does |
@@ -278,8 +293,19 @@ Nothing keeps these to what looks good. These also work in `trailDefaults`:
 | `spacing`, `stretch`, `scatter` | a copy of that picture every so many points, how far each is stretched, and how much they vary, in degrees |
 
 **Every part of a mode.** Each mode is a row in `TrailController.hx` (`modeChanges`): its colour,
-then its recipe (how it narrows, breaks up, and so on). Copy a row into a look's
-`recipe` and change it. `settingsFor`, above the rows, has a note on every part.
+then its recipe (how it narrows, breaks up, and so on). Copy a row into a style's
+`recipe` and change it. `settingsFor`, above the rows, has a note on every part. some of them:
+
+| part | what it does |
+| --- | --- |
+| `blade` | `true`: once its box has moved, a blade glows along the whole box. for a drawn style that follows the tip |
+| `bladeEdge` | how thick an edge that blade has round it in `rimColor`, of its width (0: none) |
+| `bladeFade` | how many frames that blade takes to draw in to its point once the push ends (0: it stays lit until the box goes). 4 unless set |
+| `bladeCurve` | how soon that blade is at its full width, from its point: 1 is a needle, 4 a broad one. 2 unless set |
+| `bladeSplit` | how far up from the hilt it is split in two, of its length (0: it is whole) |
+| `bladeFlicker` | how much its edges lick back like a flame (0: they are smooth) |
+| `bladeFlash` | how big the white glint at its point is on the frames it is pushed out (0: none). 1 unless set |
+| `textureAhead` | how far past the middle of the box a lunge's picture goes, of the box (0.5: to its front edge) |
 
 ## Switching trails off and on
 
@@ -303,7 +329,7 @@ which script it is, with a button to replace it.
 
 ## Good to know
 
-- It only runs while a trail is showing or fading, and the moves that share a look share one set of
+- It only runs while a trail is showing or fading, and the moves that share a style share one set of
   pictures, so twenty moves with the same trail cost the same as one. A sword swing costs
   1 to 4 ms of CPU a frame in Fraymakers while it shows (`ATTACK_TRAIL_ARC` 4 to 5); a shorter `length` makes one cheaper.
   In SSF2 a mode adds up to 3 ms to a frame.

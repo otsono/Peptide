@@ -1,5 +1,5 @@
 // Trail.as : the SSF2 half of fraymakers/scripts/Trail.hx, function for function and line for line where the languages allow.
-// trail version 3 (a project's older copy is brought up to this as Peptide opens it: leave this line as it is)
+// trail version 4 (a project's older copy is brought up to this as Peptide opens it: leave this line as it is)
 // a change to one is made to the other (the plugin's sync test checks the constants and settings agree).
 // the engine is reached only through `owner`, `camera` and the three worlds a binding hands over, named as in Fraymakers.
 package peptide.trail {
@@ -26,19 +26,20 @@ package peptide.trail {
 		public static const WIDEST:Number = 2.65; public static const GROUND_UNDER:Number = 5;
 		public static const TAIL_SPEED:Number = 1.5;
 		public static const LEAST_SIZE:Number = 10; public static const MOST_POINTS:int = 640;
-		public static const PAINT_LONG:int = 64; public static const PAINT_TALL:int = 48; public static const CAP:int = 10; public static const DOTS_APART:Number = 0.2;     // (see makeLayer)
+		public static const PAINT_LONG:int = 64; public static const BLADE_PIECES:int = 32; public static const PAINT_TALL:int = 48; public static const CAP:int = 10; public static const DOTS_APART:Number = 0.2;     // (see makeLayer)
 		public static const BUILD_AFTER:int = 300;
 		public static const SCREEN_MIDDLE:Array = [320, 180];
 		public static const GLOW:Object = { length: 0.14, tail: 0.72, alpha: 0.3 }; public static const HEAD:Object = { length: 0.28, tail: 0.62, alpha: 0.95 };
 		public static const COLORS_FROM_TO:Array = [0.08, 0.92];
 		public static const OUTLINE_STRENGTH:Array = [[0, 0], [0.16, 0], [0.26, 1], [1, 0.45]];
 		public static const STRAND_REACH:Array = [[1.0, 1.0], [0.87, 0.78], [0.6, 0.71]]; public static const STRAND_STRENGTH:Array = [[0, 0.3], [0.08, 1], [0.3, 0.8], [1, 0.35]];
+		public static const IMAGE_STEPS:int = 16;      // the pieces a lunge's image is laid in (IMAGE_SLICES in Fraymakers)
 		public static const FOLD_STEPS:int = 9;        // the sides of the arc a comet turns back on itself round
 		public static const STARS:Object = { firstFrame: 5, side: 0.45, size: 1.15 };
 		public static const EDGE_WIDTH:Number = 0.39; public static const EDGE_BAND_STRENGTH:Number = 0.85; public static const SHINE_LENGTH:Number = 0.8; public static const SHINE_BLEND:Number = 0.85;
 		public static const STREAK_RUNS:Array = [0.92, 1.15, 0.8, 1.05, 0.7, 1.2, 0.88, 1.0];
 		public static const MOON_MOST:Number = 0.125; public static const TONGUE_HOLD:Number = 0.35; public static const TONGUE_POINT:Number = 1.2;
-		public static const STREAK_PLACES:Array = [0.8, 0.55, 0.68, 0.4, 0.9, 0.28, 0.48, 0.74]; public static const TONGUES:Array = [[0.27, 0.4, 0.5], [0.54, 0.46, 0.78], [0.83, 0.42, 1.0]];
+		public static const STREAK_PLACES:Array = [0.8, 0.55, 0.68, 0.4, 0.9, 0.28, 0.48, 0.74]; public static const TONGUES:Array = [[0.27, 0.4, 0.5], [0.54, 0.46, 0.78], [0.83, 0.42, 1.0]]; const STAB_TONGUES:Array = [[-0.42, 0.42, 0.7], [0.42, 0.42, 0.55], [0, 0.55, 1]];
 
 		// what the binding hands over: the fighter and camera (Fraymakers' calls, by name), the pictures, and the three worlds
 		// (in front of the fighters, behind them, and on the screen). `log` takes a line for the game's log
@@ -70,7 +71,7 @@ package peptide.trail {
 					slots: s.length * Math.max(sword ? SWORD_MAX_POINTS : POINTS_PER_FRAME[0], s.maxPoints), mostSlots: 0,
 					running: false, mirrored: false, moved: false, fadeFramesLeft: 0, caughtUp: false, heldFade: 1.0, framesHeld: 0, pointsLaid: -1, pointsAfterFrame: [], lastFramePoints: 1,
 					tailAt: -1, sawBox: false, travel: 0.0, travelTurn: 0.0, turned: 1, lastBoxes: [null, null], boxes: [{}, {}, {}], boxAt: 0,
-						hasHeading: false, cameIn: 0, headingX: 0.0, headingY: 0.0, due: false, trim: 0.0, shown: 0, spins: false, tilt: 1.0, lastTilt: 1.0, nodes: [], leaves: [], arrives: [], stretchBack: 0.0, stretch: null, stretchFrom: 0, stretchPoints: 0, carried: 0,
+						hasHeading: false, drawnBack: false, struck: false, longestStep: 0.0, lit: 1.0, pointX: 0.0, pointY: 0.0, cameIn: 0, headingX: 0.0, headingY: 0.0, due: false, bladeBox: null, trim: 0.0, shown: 0, spins: false, tilt: 1.0, lastTilt: 1.0, nodes: [], leaves: [], arrives: [], stretchBack: 0.0, stretch: null, stretchFrom: 0, stretchPoints: 0, carried: 0,
 					pathLeftX: 0.0, pathLeftY: -1.0, anchorX: 0.0, anchorY: 0.0, ownerX: 0.0, ownerY: 0.0,
 					x: 0.0, y: 0.0     // (the pivot moveAnchor turns about before any box was read)
 				});
@@ -117,17 +118,21 @@ package peptide.trail {
 			// its anchor (everything it has drawn) goes part of the way the fighter went: all of it with no momentum, or while held
 			var s:* = trail.settings; if (trail.running || trail.fadeFramesLeft > 0) { moveAnchor(trail, (paused || trail.framesHeld > 0) ? 1 : 1 - s.momentum); }
 			// in hitstop it holds as it is; the frame the hitstop starts, the fighter is already in a new pose, so it catches up once
-			if (paused && trail.caughtUp) { return; } trail.caughtUp = paused;
+			if (paused && trail.caughtUp) { if (s.blade && trail.running && animation != s.move) { trail.bladeBox = null; trail.due = true; } return; } trail.caughtUp = paused;
 			var onFrames:Boolean = s.frames == null || (owner.getCurrentFrame() >= s.frames[0] && owner.getCurrentFrame() <= s.frames[1]);
 			var box:* = animation == s.move && onFrames ? readBox(trail) : null;
 			var still:Boolean = paused && (box == null || !trail.running || sameBox(box, trail.lastBoxes[1]));     // (in hitstop it still finishes coming in)
-			if (still) { if (trail.running && trail.cameIn > 0 && trail.cameIn <= s.fadeIn) { drawIn(trail); } return; }
+			if (still) {
+				if (box == null && s.blade && trail.running) { trail.bladeBox = null; trail.due = true; }
+				if (trail.running && trail.cameIn > 0 && trail.cameIn <= s.fadeIn) { drawIn(trail); } return;
+			}
 			if (box == null) {
 				var late:Boolean = !trail.sawBox && animation == s.move && onFrames && owner.getCurrentFrame() >= (s.frames == null ? owner.getTotalFrames() * 0.8 : s.frames[1]);
 				if (late) { trail.sawBox = true; log("Trail: \"" + s.move + "\" played with no box on its frames, so it drew nothing"); }   // (asked once)
 				var fading:Boolean = trail.running || trail.fadeFramesLeft > 0;
 				trail.fadeFramesLeft = Math.max((trail.running ? s.fadeFrames : trail.fadeFramesLeft) - 1, 0); trail.running = false;
 				var left:Number = trail.fadeFramesLeft / Math.max(s.fadeFrames, 1);
+				if (fading && s.blade) { trail.bladeBox = null; }
 				if (fading) { setFade(trail, left * trail.heldFade); drawTrail(trail, (1 - left * trail.heldFade) * s.fadeTrim); }
 				// fadeTurn: as it fades it carries on round the last box's inner end, the way the swing was going
 				if (fading) { trail.carried = (1 - left) * s.fadeTurn * trail.turned; moveAnchor(trail, 0); } if (fading && left == 0) { hideTrail(trail); } return;
@@ -136,18 +141,23 @@ package peptide.trail {
 			// the box was read as a place measured from the fighter; points are measured from the anchor
 			box.x = box.fromOwnerX + trail.ownerX - trail.anchorX; box.y = box.fromOwnerY + trail.ownerY - trail.anchorY;
 			box.bodyX = trail.ownerX - trail.anchorX; box.bodyY = trail.ownerY - trail.anchorY - bodyHalf; box.standing = owner.isOnFloor();
-			var before:* = trail.lastBoxes[0]; var from:* = trail.lastBoxes[1];
+			var before:* = trail.lastBoxes[0]; var from:* = trail.lastBoxes[1]; if (s.blade && trail.running) { aimBlade(trail, box, from); }
 			if (!trail.running) {
 				trail.running = true; trail.lastBoxes[0] = box; trail.lastBoxes[1] = box; trail.boxAt = (trail.boxAt + 1) % 3;
 				layPoint(trail, box.x, box.y, box.size, box.angle, box.behind, box.swings, 1.0);
 			} else if ((sameBox(box, from) && (trail.moved || s.momentum < 1 || s.sprite != "" || Math.abs(box.x - from.x) + Math.abs(box.y - from.y) < 0.01)) || goesBack(trail, box, from)) {
 				// (but one that stays put, at momentum 1, is laid, a stomp's aside, by a box carried along that never moves on its owner: a thrown egg's)
 				// a box held still lays nothing (nor does a lunge's going back the way it came); held for more than a frame the trail fades out (crisp lines are cut back instead)
+				if (s.blade && goesBack(trail, box, from)) { trail.drawnBack = true; trail.stretch = null; trail.lastBoxes[0] = from; trail.lastBoxes[1] = box; trail.boxAt = (trail.boxAt + 1) % 3; }     // (the next push is from here)
 				trail.framesHeld = trail.framesHeld + 1; if (!s.thrust) { trail.pointsAfterFrame.push(trail.pointsLaid); }     // (a frame held is a frame of `length`)
 				trail.heldFade = Math.max(1 - (trail.framesHeld - 1) / s.fadeFrames, 0);
 				var same:Boolean = trail.framesHeld == 1 && trail.cameIn > s.fadeIn && camera.getZoomScaleX() == trail.pictures.zoom;
 				if (!same) { drawIn(trail); }   // (else nothing changed)
 			} else {
+				if (s.blade && !trail.hasHeading) {      // (a blade's streak sets off from the far end of where the blade was)
+					var behindBy:Number = (Math.cos(from.angle) * (box.x - from.x) + Math.sin(from.angle) * (box.y - from.y)) * from.reach / 2 / (speedOf(box.x - from.x, box.y - from.y) + 0.01);
+					from.x = from.x - Math.cos(from.angle) * behindBy; from.y = from.y - Math.sin(from.angle) * behindBy;
+				}
 				trail.moved = trail.moved || !sameBox(box, from);
 				var rested:Boolean = trail.heldFade < 1 && box.swings;     // (held long enough to fade, a blade sets off from rest, or its old speed would carry the trail past it)
 				if (trail.heldFade < 1) { setFade(trail, 1.0); } trail.framesHeld = 0; trail.heldFade = 1.0;
@@ -202,6 +212,9 @@ package peptide.trail {
 						arriveX = arriveX * (1 - r) + ((box.x - from.x) * 1.5 - leaveX / 2) * r; arriveY = arriveY * (1 - r) + ((box.y - from.y) * 1.5 - leaveY / 2) * r;
 					}
 					if (last != null && (bends || s.overshootAhead > 0)) { trail.pointsLaid = trail.stretchFrom; layTurn(trail, last, 0); }
+					if (s.blade) {      // (a blade's streak comes in along the blade)
+						var along:Number = Math.cos(box.angle) * (box.x - from.x) + Math.sin(box.angle) * (box.y - from.y) < 0 ? -trail.travel : trail.travel; arriveX = Math.cos(box.angle) * along; arriveY = Math.sin(box.angle) * along;
+					}
 					trail.stretchFrom = trail.pointsLaid; trail.stretch = { from: from, box: box, leaveX: leaveX, leaveY: leaveY, arriveX: arriveX, arriveY: arriveY, angle: fromAngle, turn: turn,
 						size: fromSize, toSize: toSize, points: points, back: back, tilt: tilt, crosses: crosses };
 					layTurn(trail, trail.stretch, s.overshootAhead);
@@ -211,6 +224,21 @@ package peptide.trail {
 				trail.lastFramePoints = trail.pointsLaid - (frames > 0 ? trail.pointsAfterFrame[frames - 1] : 0); trail.pointsAfterFrame.push(trail.pointsLaid);
 				drawIn(trail); leaveStars(trail);
 			}
+			if (s.blade && trail.hasHeading) { trail.bladeBox = trail.lit > 0.01 ? box : null; trail.due = true; }
+		}
+		// which end of a blade is its point: the one that led the longest step it has taken along itself, on the fighter. until it takes one, the end
+		// away from the body. drawing it back never turns it round, and the next push out starts the streak again
+		private function aimBlade(trail:*, box:*, from:*):void {
+			box.point = 1; var cos:Number = Math.cos(box.angle) * box.facing; var sin:Number = Math.sin(box.angle);
+			var step:Number = from.facing != box.facing ? 0 : cos * box.facing * (box.fromOwnerX - from.fromOwnerX) + sin * (box.fromOwnerY - from.fromOwnerY);
+			if (box.slender && Math.abs(step) > Math.max(box.reach * 0.2, trail.longestStep * 1.25) && (step > 0 || trail.longestStep == 0 || cos * trail.pointX + sin * trail.pointY <= 0)) {
+				trail.longestStep = Math.abs(step); trail.pointX = step < 0 ? -cos : cos; trail.pointY = step < 0 ? -sin : sin;
+				trail.drawnBack = trail.drawnBack || goesBack(trail, box, from);
+			}
+			if (trail.longestStep > 0) { box.point = cos * trail.pointX + sin * trail.pointY < 0 ? -1 : 1; trail.pointX = cos * box.point; trail.pointY = sin * box.point; }
+			if (trail.drawnBack && step * box.point > box.reach * 0.2) { trail.drawnBack = false; trail.hasHeading = false; trail.nodes = []; trail.stretch = null; trail.tailAt = trail.pointsLaid; }
+			// fully lit while it is pushed out, and for a frame after; then it fades out as it draws in to its point over `bladeFade` frames
+			var fade:Number = trail.settings.bladeFade; trail.lit = fade == 0 || step * box.point > box.reach * 0.03 ? 1 + 1 / Math.max(fade, 1) : Math.max(trail.lit - 1 / fade, 0); trail.struck = step * box.point > box.reach * 0.2;
 		}
 		// one stretch, from a box to the next: its inner end along a smooth curve, turning as the box did, and on past it by `ahead` of the turn
 		public function layTurn(trail:*, w:*, ahead:Number):void {
@@ -302,10 +330,10 @@ package peptide.trail {
 			makePictures(trail); var last:* = pick(trail.pictures.user, null, trail); last.running = false; last.due = false; last.fadeFramesLeft = 0;
 			hideTrail(trail); setFade(trail, 1.0); trail.pictures.user = trail; trail.pictures.hidden = false; trail.mirrored = !owner.isFacingRight();
 			trail.heldFade = 1.0; trail.starsDue = 0.5; trail.carried = 0; trail.moved = false; trail.cameIn = 0; trail.framesHeld = 0; trail.fadeFramesLeft = 0; trail.pointsLaid = -1;
-			trail.pointsAfterFrame = []; trail.lastFramePoints = 1; trail.tailAt = -1; trail.hasHeading = false; trail.nodes = []; trail.stretch = null; trail.tilt = 1.0; trail.lastTilt = 1.0; moveAnchor(trail, -1);
+			trail.pointsAfterFrame = []; trail.lastFramePoints = 1; trail.tailAt = -1; trail.hasHeading = false; trail.drawnBack = false; trail.longestStep = 0; trail.lit = 1; trail.pointX = 0; trail.pointY = 0; trail.nodes = []; trail.stretch = null; trail.tilt = 1.0; trail.lastTilt = 1.0; moveAnchor(trail, -1);
 		}
 		public function hideTrail(trail:*):void {
-			var set:* = trail.pictures; trail.due = false; if (set == null || set.hidden) { return; } set.hidden = true; for each (var body:* in set.bodies) { body.visible = false; }
+			var set:* = trail.pictures; trail.due = false; trail.bladeBox = null; if (set == null || set.hidden) { return; } set.hidden = true; for each (var body:* in set.bodies) { body.visible = false; }
 			for each (var layer:* in set.layers) { for each (var side:Shape in layer.sides) { side.graphics.clear(); } }
 		}
 		// how solid the soft parts are, 0 to 1 (a sword's body: its hilt halves first, then its outer halves)
@@ -336,12 +364,12 @@ package peptide.trail {
 			// a limb is swung round its inner end, so its far end sweeps a round arc (a blade seen end-on is still one). a tip (or a box too short to swing) is followed at its outer
 			// end, as wide as the box is thick: a square box's outer end is its middle
 			var swings:Boolean = s.follows == "limb" && (length >= LONG_BOX * thick || (trail.sword && last != null && last.swings)); if (!swings) { thick = Math.max(thick, length * s.leastWide); }
-			var size:Number = (swings ? length * s.size / s.slim : Math.max(thick * s.size, LEAST_SIZE * s.baseSize)) * ownerScale;
-			var toTip:Number = (length - thick) / 2;
+			var size:Number = (swings ? length * s.size / s.slim : Math.max(thick * s.size, LEAST_SIZE * (s.blade ? 0.4 : s.baseSize))) * ownerScale;
+			var toTip:Number = s.blade ? 0 : (length - thick) / 2;
 			x = swings ? x * facing * ownerScale - alongX * size / 2 : (x * facing + alongX * toTip) * ownerScale;
 			y = swings ? y * ownerScale - alongY * size / 2 : (y + alongY * toTip) * ownerScale;
 			box = trail.boxes[trail.boxAt];        // one of three kept boxes: the two read before it may still be in use
-			box.fromOwnerX = x; box.fromOwnerY = y; box.size = size; box.angle = Math.atan2(alongY, alongX); box.behind = behind; box.swings = swings; return box;
+			box.fromOwnerX = x; box.fromOwnerY = y; box.size = size; box.angle = Math.atan2(alongY, alongX); box.behind = behind; box.swings = swings; box.reach = length * ownerScale; box.slender = length > thick * 1.5; box.facing = facing; return box;
 		}
 		// whether the box is where it was on the fighter (the fighter's own movement doesn't count)
 		public static function sameBox(a:*, b:*):Boolean {
@@ -391,13 +419,13 @@ package peptide.trail {
 		}
 		// a comet: a round glow, a band of colour, a white-hot head, and strands (each outlined by a wider copy underneath)
 		public function makeCometLayers(s:*, set:*):void {
-			var glows:Boolean = s.glowSize > 0;
+			var glows:Boolean = s.glowSize > 0 && !s.blade;
 			makeLayer(set, { when: glows, picture: "haze", length: GLOW.length, head: s.glowSize, tail: s.glowSize * GLOW.tail, taper: 1.0,
 				color: s.glowColor, alpha: GLOW.alpha, fades: true, stage: 0 });
 			var from:Number = glows ? COLORS_FROM_TO[0] : 0.0; var gap:Number = s.colors.length > 1 ? ((glows ? COLORS_FROM_TO[1] : 1.0) - from) / (s.colors.length - 1) : 1;
 			if (s.texture != "") { makeImage(s, set, false); }
 			// (STOMP_TRAIL is all `sprite`, a picture of your own, which SSF2 has none of)
-			makeLayer(set, { when: s.slices == null && s.sprite == "" && s.texture == "", picture: "glow", length: 1.0, head: 1.0, tail: s.bandTail, taper: s.bandTaper, alpha: 1.0, strength: s.bandStrength, fades: true,
+			makeLayer(set, { when: s.slices == null && s.sprite == "" && s.texture == "" && !s.blade, picture: "glow", length: 1.0, head: 1.0, tail: s.bandTail, taper: s.bandTaper, alpha: 1.0, strength: s.bandStrength, fades: true,
 				stage: 1, colorAt: function(along:Number):int {
 					var color:int = colorFrom(s.colors, s.colorsHeld, (along - from) / gap); return along < from ? mixColors(s.glowColor, color, along / from) : color;
 				} });
@@ -407,16 +435,40 @@ package peptide.trail {
 			}
 			makeLayer(set, { when: s.headSize > 0, picture: "core", length: HEAD.length, head: s.headSize, tail: s.headSize * HEAD.tail, taper: 1.0,
 				color: 0xFFFFFF, alpha: HEAD.alpha, fades: true, stage: 2 });
+			// a glowing blade's streak, behind the fighter, narrowing back to where the blade was: one point, or (torn) three that part
+			for each (var tongue:Array in (s.blade ? (s.tornTail ? STAB_TONGUES : [[0, 1, 1]]) : [])) { makeTongue(s, set, tongue); }
 			var middle:Number = (s.strands - 1) / 2; for each (var outline:Boolean in (s.outline ? [true, false] : [false])) {
 				for (var i:int = 0; i < s.strands; i++) {
 					var out:Number = Math.round(Math.abs(i - middle)); var reach:Number = STRAND_REACH[Math.round(Math.min(out, STRAND_REACH.length - 1))][i > middle ? 1 : 0];
 					var strandWide:Number = Math.max(s.strandWidth * (1 - Math.abs(i - middle) / 9), 0.01);
-					makeLayer(set, { picture: "line", crisp: true, length: s.strandLength * reach, tail: 0.002, taper: s.strandTaper, alpha: 1.0, head: strandWide,
+					makeLayer(set, { picture: "line", beneath: s.blade, crisp: !s.blade, length: s.strandLength * reach, tail: 0.002, taper: s.strandTaper, alpha: 1.0, head: strandWide + (outline && s.blade ? 0.1 : 0),
 						color: outline ? s.outlineColor : 0xFFFFFF,
 						strength: outline ? OUTLINE_STRENGTH : STRAND_STRENGTH, offset: (middle - i) * s.strandSpread, pad: outline ? 2 : 0,
 						from: outline ? OUTLINE_STRENGTH[1][0] : 0, stage: 3 });
 				}
 			}
+			// a glowing blade over the front of it: two wider copies as its glow, its edge, then the blade, white at its point and `innerColor` at its hilt (it narrows a little there, or is split: two halves that part).
+			// last the glint at its point as it is pushed out: a long thin line each way
+			var edge:Number = 1 + s.bladeEdge;
+			for each (var part:* in (s.blade ? [[edge + s.glowSize, 0.25], [edge + s.glowSize / 2, 0.35], [edge, 1.0], [1, 1.0]] : [])) { if (part[1] < 1 ? s.glowSize > 0 : part[0] == 1 || edge > 1) { for each (var half:int in (s.bladeSplit > 0 && part[1] == 1 ? [-1, 1] : [0])) { makeBlade(s, set, part[0], part[1], half); } } }
+			for each (var arm:Array in (s.blade && s.bladeFlash > 0 ? [[2.6, 0], [1.5, Math.PI / 2]] : [])) {
+				makeLayer(set, { picture: "line", blade: true, glint: arm[0] * s.bladeFlash, glintTurn: arm[1], length: 1.0, alpha: 0.95,
+					widthAt: function(along:Number):Number { return 0.3 * s.bladeFlash * Math.pow(1 - Math.abs(2 * along - 1), 1.6); }, colorAt: function(along:Number):int { return 0xFFFFFF; } });
+			}
+		}
+		private function makeBlade(s:*, set:*, wide:Number, solid:Number, half:int):void {
+			var body:Number = s.innerColor == s.color ? 0.85 : 0.5;
+			makeLayer(set, { picture: "line", blade: true, prong: half * wide, length: 1.0, alpha: solid,
+				widthAt: function(along:Number):Number { return wide * (1 - Math.pow(1 - along, s.bladeCurve)) * (half != 0 ? 1 : Math.min(0.5 + (1 - along) * 4, 1)); },
+				colorAt: function(along:Number):int {
+					if (solid < 1) { return s.glowColor; } if (wide > 1) { return s.rimColor; }
+					return along < body ? mixColors(0xFFFFFF, s.color, along / body) : mixColors(s.color, s.innerColor, (along - body) / (1 - body));
+				} });
+		}
+		private function makeTongue(s:*, set:*, tongue:Array):void {
+			makeLayer(set, { picture: "line", beneath: true, length: tongue[2], alpha: 0.6, fades: true, stage: 1, offset: tongue[0],
+				widthAt: function(along:Number):Number { return (1 + s.glowSize / 2) * tongue[1] * Math.min(0.3 + along * 3.5, 1) * (1 - (1 - s.bandTail) * Math.pow(Math.min(along / tongue[2], 1), s.bandTaper)); },
+				colorAt: function(along:Number):int { return colorFrom(s.colors, s.colorsHeld, along * (s.colors.length - 1)); } });
 		}
 		// a sword: a soft glow along the rim, the body (its inner edge closing in to a point at the tail), streaks, a crisp rim
 		public function makeSwordLayers(s:*, set:*):void {
@@ -498,7 +550,7 @@ package peptide.trail {
 			// round: rows of soft dots, so its ends are round. crisp: whole pixels wide. hung: from the rim in. streak: ends where a moon does.
 			// offset: where it runs across the trail (0.5: a sword's rim). pad: extra width. from: shows on points this old. length: its run along the trail
 			var layer:* = {
-				round: round, crisp: look.crisp == true, pixels: look.pixels == true, hung: look.hung == true, streak: look.streak == true, fades: look.fades == true,
+				blade: look.blade == true, prong: pick(look.prong, null, 0), glint: pick(look.glint, null, 0), glintTurn: pick(look.glintTurn, null, 0), round: round, crisp: look.crisp == true, pixels: look.pixels == true, hung: look.hung == true, streak: look.streak == true, fades: look.fades == true,
 				stage: pick(look.stage, null, -1), offset: pick(look.offset, null, 0.0), pad: pick(look.pad, null, 0), from: pick(look.from, null, 0),
 				length: Math.min(look.length, 1), sliced: look.frames != null || look.image != null, image: look.image != null, deep: 1.0, solid: 1.0, widths: [], paint: null, sides: [new Shape(), new Shape()]
 			};
@@ -507,7 +559,7 @@ package peptide.trail {
 				var place:Number = at / (PAINT_LONG - 1); layer.widths.push(look.widthAt != null ? look.widthAt(place * layer.length) : look.tail + (look.head - look.tail) * Math.pow(1 - place, look.taper));
 			}
 			for (var side:int = 0; side < 2; side++) {
-				if (look.half != null) { set.bodies[look.half * 2 + side].addChild(layer.sides[side]); } else { set.anchors[side == 1 ? 1 : (layer.crisp ? 2 : 0)].addChild(layer.sides[side]); }
+				if (look.half != null) { set.bodies[look.half * 2 + side].addChild(layer.sides[side]); } else { set.anchors[side == 1 || look.beneath == true ? 1 : (layer.crisp ? 2 : 0)].addChild(layer.sides[side]); }
 			}
 			// (an image is drawn tail to head)
 			if (look.image != null) {
@@ -583,11 +635,34 @@ package peptide.trail {
 			var slim:Number = set.moon && total > 1 ? Math.min(MOON_MOST * (newest - lengths[(count - total) % slots]) / (set.size[(count - 1) % slots] + 0.01), 1) : 1;
 			for each (var layer:* in set.layers) {
 				var front:Shape = layer.sides[0]; var back:Shape = layer.sides[1]; front.graphics.clear(); back.graphics.clear();
-				var covers:int = Math.min(Math.round(layer.length * shownShare), count); if (covers < 2) { continue; }
+				if (layer.blade) { drawBlade(trail, trail.bladeBox, layer); continue; }
+				var covers:int = Math.min(Math.round(layer.length * shownShare), count); var lunge:Boolean = layer.image && count > 1 && trail.settings.textureAhead > 0 && !trail.lastBoxes[1].swings; if (covers < 2 && !lunge) { continue; }
 				var corners:Vector.<Number> = new Vector.<Number>(); var places:Vector.<Number> = new Vector.<Number>(); var ahead:Vector.<int> = new Vector.<int>(); var behind:Vector.<int> = new Vector.<int>();
 				var byPath:Number = set.moon && !layer.crisp ? 1 / (newest - lengths[(count - covers) % slots] + 0.01) : 0; var sharpen:Number = set.moon && trim > 0 && layer.hung && !layer.image ? 0.5 / trim : 0;
 				var top:int = layer.image && trail.mirrored && !trail.lastBoxes[1].swings ? 1 : 0; var thinned:Number = layer.image ? 1 : layer.hung ? thin * slim : (layer.round ? slim : 1); var run:Number = (layer.streak && set.moon ? covers : Math.min(layer.length * total, count)) - 1;
 				var offset:Number = layer.offset; var first:int = Math.round(layer.from * total); var normalX:Number = 0; var normalY:Number = 0; var points:int = 0; var folds:Array = [];
+				// (a lunge's image lies on one even curve through its start, its middle and the box, and goes on past the box's middle to cover what the box is on)
+				if (lunge) {
+					var front0:int = (count - 1) % slots; var last:Number = Math.max(Math.min(shownShare, Math.min(total, count)) - 1, 0); var whole:int = int(last); var kept:Number = newest - lengths[(count - 1 - whole) % slots];
+					if (last > whole) { whole++; kept = kept + (newest - lengths[(count - 1 - whole) % slots] - kept) * (last - whole + 1); }
+					var reachOn:Number = kept > 0.01 ? set.size[front0] / (trail.settings.size + 0.001) * trail.settings.textureAhead : 0;
+					var tipX:Number = xs[front0]; var tipY:Number = ys[front0]; var midX:Number = 0; var midY:Number = 0; var startX:Number = 0; var startY:Number = 0; var startSize:Number = 0; var at0:int = 0;
+					for each (var share:Number in [0.5, 1.0]) {
+						while (at0 < whole && lengths[(count - 2 - at0) % slots] > newest - kept * share) { at0++; }
+						var near0:int = (count - 1 - at0) % slots; var far0:int = at0 < Math.min(total, count) - 1 ? (count - 2 - at0) % slots : near0; var gap:Number = lengths[near0] - lengths[far0]; var part:Number = gap > 0.001 ? Math.min((lengths[near0] - newest + kept * share) / gap, 1) : 0;
+						midX = startX; midY = startY; startX = xs[near0] + (xs[far0] - xs[near0]) * part; startY = ys[near0] + (ys[far0] - ys[near0]) * part; startSize = set.size[near0];
+					}
+					midX = 2 * midX - (startX + tipX) / 2; midY = 2 * midY - (startY + tipY) / 2;
+					for (var i:int = reachOn > 0 ? IMAGE_STEPS : -1; i >= 0; i--) {
+						var goal:Number = newest + reachOn - i / IMAGE_STEPS * (kept + reachOn); var past:Number = Math.max(goal - newest, 0); goal = goal - past; while (at0 > 0 && lengths[(count - 1 - at0) % slots] < goal) { at0--; }
+						var t:Number = 1 - (newest - goal) / kept; var wayX:Number = (midX - startX) * (1 - t) + (tipX - midX) * t; var wayY:Number = (midY - startY) * (1 - t) + (tipY - midY) * t;
+						var far:Number = speedOf(wayX, wayY) + 0.001; wayX = wayX / far; wayY = wayY / far; var tall:Number = (startSize + (set.size[front0] - startSize) * t) * layer.widths[0] / 2;
+						var onX:Number = startX * (1 - t) * (1 - t) + 2 * midX * t * (1 - t) + tipX * t * t + wayX * past; var onY:Number = startY * (1 - t) * (1 - t) + 2 * midY * t * (1 - t) + tipY * t * t + wayY * past;
+						corners.push(onX + wayY * tall, onY - wayX * tall, onX - wayY * tall, onY + wayX * tall); places.push(i / IMAGE_STEPS, top, i / IMAGE_STEPS, 1 - top); points = points + 1;
+						if (points > 1) { var n:int = points * 2; (set.behind[(count - 1 - at0) % slots] ? behind : ahead).push(n - 4, n - 3, n - 2, n - 3, n - 1, n - 2); }
+					}
+					first = Math.max(first, covers);      // (all of it is laid)
+				}
 				for (var age:int = first; age < covers; age++) {
 					var slot:int = (count - 1 - age) % slots; var acrossX:Number = acrossXs[slot]; var acrossY:Number = acrossYs[slot]; var x:Number = xs[slot] + acrossX * offset; var y:Number = ys[slot] + acrossY * offset;
 					var width:Number = layer.widths[int((byPath > 0 ? (newest - lengths[slot]) * byPath : age / (covers - 1)) * (PAINT_LONG - 1) + 0.5)] * (sharpen > 0 ? 1 - Math.pow(age / covers, sharpen) : 1) * thinned;
@@ -648,6 +723,28 @@ package peptide.trail {
 				if (behind.length > 0) { back.graphics.beginBitmapFill(layer.paint, null, false, true); back.graphics.drawTriangles(corners, behind, places); back.graphics.endFill(); }
 			}
 		}
+		// a glowing blade lies on the box itself, point first, and goes the frame the box does. `bladeFlicker` sends licks down its edges, from the point back
+		private function drawBlade(trail:*, box:*, layer:*):void {
+			var glint:Boolean = layer.glint > 0; if (box == null || (glint && !trail.struck)) { return; }
+			var lit:Number = Math.min(trail.lit, 1); var s:* = trail.settings; var beat:Number = (trail.pointsAfterFrame.length + trail.framesHeld) * 0.37;
+			var corners:Vector.<Number> = new Vector.<Number>(); var places:Vector.<Number> = new Vector.<Number>(); var sheet:Vector.<int> = new Vector.<int>();
+			var shape:Shape = layer.sides[box.behind ? 1 : 0]; shape.alpha = layer.solid * lit;
+			var long:Number = glint ? box.size * layer.glint : box.reach * lit; var high:Number = box.size * Math.sqrt(lit) / 2;
+			var tipX:Number = box.x + Math.cos(box.angle) * box.reach / 2 * box.point; var tipY:Number = box.y + Math.sin(box.angle) * box.reach / 2 * box.point;
+			var cos:Number = Math.cos(box.angle + layer.glintTurn); var sin:Number = Math.sin(box.angle + layer.glintTurn);
+			for (var i:int = 0; i <= BLADE_PIECES; i++) {
+				var along:Number = i / BLADE_PIECES; var far:Number = ((glint ? 0.5 : 0) - along) * long * box.point; var x:Number = tipX + cos * far; var y:Number = tipY + sin * far;
+				var wide:Number = high * layer.widths[int(along * (PAINT_LONG - 1) + 0.5)]; var low:Number = -wide; var up:Number = wide;
+				var piece:Number = (Math.min(i, BLADE_PIECES - 1) + 0.5) / BLADE_PIECES;
+				if (s.bladeFlicker > 0 && !glint) { low = low * lick(s, piece * 2.2, beat); up = up * lick(s, piece * 3.1, beat + 0.6); }
+				if (layer.prong != 0) { var inner:Number = Math.max(along - 1 + s.bladeSplit, 0) / s.bladeSplit / Math.abs(layer.prong); if (layer.prong < 0) { up = low * inner; } else { low = up * inner; } }
+				corners.push(x - sin * low, y + cos * low, x - sin * up, y + cos * up); places.push(along, 0, along, 1);
+				if (i > 0) { sheet.push(2 * i - 2, 2 * i - 1, 2 * i, 2 * i - 1, 2 * i + 1, 2 * i); }
+			}
+			shape.graphics.beginBitmapFill(layer.paint, null, false, true); shape.graphics.drawTriangles(corners, sheet, places); shape.graphics.endFill();
+		}
+		// how far out a flickering blade's edge is here, of its width: it widens toward the hilt and drops back, a few times over (not the same on both edges, or it would look like a tree)
+		private function lick(s:*, along:Number, beat:Number):Number { var at:Number = along - beat; at = at - Math.floor(at); return 1 + s.bladeFlicker * (at * at * (at > 0.85 ? (1 - at) / 0.15 : 1) - 0.25); }
 		// how many points show: all while it is joined to its start, then the tail catches up (a box held still draws it in, but for a lunge's)
 		public function countShown(trail:*):int {
 			var s:* = trail.settings; var count:int = trail.pointsLaid; var frames:int = trail.pointsAfterFrame.length;

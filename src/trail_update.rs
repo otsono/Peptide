@@ -9,12 +9,13 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 /// the version of the trail built in. raised with every change to its Fraymakers files (the tests here say how)
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 4;
 const STAMP: &str = "// trail version ";
 const SCRIPTS: [&str; 2] = ["TrailController.hx", "Trail.hx"];
 
-/// settings version 2 counted in frames, boxes and how solid: now 1 is as the mode was drawn
+/// settings version 2 counted in frames, boxes and how solid: since RESCALED_IN 1 is as the mode was drawn
 const RESCALED: [&str; 3] = ["length", "size", "opacity"];
+const RESCALED_IN: u32 = 3;
 
 /// one of the trail's scripts in a project that is older than the one built in
 struct Old {
@@ -78,13 +79,14 @@ fn older(dir: &Path) -> Vec<Old> {
         Some(Old { path: path.clone(), ..updated(&std::fs::read_to_string(&path).ok()?)? })
     }).collect();
     if old.is_empty() { return old; }
-    let (_, gone) = gone(dir, &at(VERSION, "TrailController.hx"), true);
+    let rescaled = old.iter().any(|o| std::fs::read_to_string(&o.path).is_ok_and(|t| version_of(&t) < RESCALED_IN));
+    let (_, gone) = gone(dir, &at(VERSION, "TrailController.hx"), rescaled);
     old.into_iter().map(|o| Old { gone: gone.clone(), ..o }).collect()
 }
 
 /// what the project's lists of trails set that `controller`, this version's settings script, doesn't take as an earlier
-/// version did: a mode or setting it doesn't have, a number outside its range, and in an older copy's project (`older`) one
-/// of the RESCALED. with the first script that sets any
+/// version did: a mode or setting it doesn't have, a number outside its range, and in the project of a copy from before
+/// they were rescaled (`older`) one of the RESCALED. with the first script that sets any
 fn gone(dir: &Path, controller: &str, older: bool) -> (PathBuf, Vec<String>) {
     let kit = crate::trail_view::TrailKit::read(controller);
     let was: HashSet<String> = (1..VERSION).flat_map(|n| {
@@ -353,6 +355,15 @@ mod tests {
     }
 
     #[test]
+    fn a_size_set_since_the_rescale_is_kept() {
+        let dir = project("rescaled", |t| t);
+        for (file, name) in [("MyTrail.hx", "TrailController.hx"), ("Trail.hx", "Trail.hx")] { std::fs::write(dir.join("library/scripts").join(file), at(RESCALED_IN, name)).unwrap(); }
+        std::fs::write(dir.join("library/scripts/Script.hx"), "self.exports.trails = [{ move: \"a\", mode: \"SWORD_TRAIL\", size: 1.2 }];").unwrap();
+        assert_eq!(update(&dir), Ok(true));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn a_script_replaced_whole_takes_the_other_one_with_it() {
         let clash = |t: String| t.lines().enumerate().map(|(i, l)| if i == 0 { format!("{l}\n") } else { format!("{l} // mine\n") }).collect::<String>();
         let dir = project("pair", clash);
@@ -414,13 +425,14 @@ mod tests {
     ///
     /// 1. keep both scripts, as they were, in `plugins/trail/past/<the version they were>/`
     /// 2. raise `VERSION` here and the version line in both halves' scripts
-    /// 3. `PEPTIDE_RECORD_TRAIL=1 cargo test trail_versions` records it
+    /// 3. `PEPTIDE_RECORD_TRAIL=1 cargo test trail_versions` records it (and fails: the run after it checks)
     ///
     /// an update carries the scripts and what `added` lists: any other changed picture, `.entity` or `.meta` fails here until it is carried too
     #[test]
     fn trail_versions_are_what_was_recorded() {
         let lock = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/trail_versions.lock");
-        let recorded = std::fs::read_to_string(&lock).unwrap_or_default();
+        let recorded = std::fs::read_to_string(&lock).unwrap();
+        let mut now_recorded = Vec::new();
         for half in ["trail/fraymakers/scripts/TrailController.hx", "trail/fraymakers/scripts/Trail.hx", "trail/ssf2/peptide/trail/TrailController.as", "trail/ssf2/peptide/trail/Trail.as"] {
             let text = lines_lf(crate::plugins::file(half).unwrap());
             assert!(text.contains(STAMP) && version_of(&text) == VERSION, "{half} does not say it is version {VERSION}");
@@ -436,9 +448,11 @@ mod tests {
                 let mut all = std::fs::read_to_string(&lock).unwrap_or_default();
                 all.push_str(&format!("{}\n", line(n)));
                 std::fs::write(&lock, all).unwrap();
+                now_recorded.push(n);
                 continue;
             }
             assert_eq!(was, Some(line(n).as_str()), "version {n} of the trail is not what was recorded (what to do is said above this test)");
         }
+        assert!(now_recorded.is_empty(), "recorded version {now_recorded:?}: run it once more without PEPTIDE_RECORD_TRAIL");
     }
 }

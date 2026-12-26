@@ -1,7 +1,7 @@
 // Trail.hx : draws the trails that TrailController.hx sets up. Nothing here needs touching: the settings, modes and setup steps are all in there.
-// trail version 3 (a project's older copy is brought up to this as Peptide opens it: leave this line as it is)
+// trail version 4 (a project's older copy is brought up to this as Peptide opens it: leave this line as it is)
 // ---- fine details
-var PIECES = "trail_pieces"; var SLICES = 16; var HEAD_SLICES = 5; var PIECE_LENGTH = 64; var IMAGE_SLICES = 16;     // the entity holding the pictures, and how long its line pictures are, in pixels
+var PIECES = "trail_pieces"; var SLICES = 16; var HEAD_SLICES = 5; var PIECE_LENGTH = 64; var IMAGE_SLICES = 16; var BLADE_PIECES = 32;     // the entity holding the pictures, and how long its line pictures are, in pixels
 var DEGREES = 180 / Math.PI; var NEAR_HALF = 2.6; var LONG_BOX = 2.0;        // a limb this many times longer than it is thick swings round its inner end
 var POINTS_PER_FRAME = [3, 4];              // points laid each frame (a comet, a sword): more is rounder, fewer is cheaper
 var SWORD_MAX_POINTS = 14;     // a swung box also lays a point for every few degrees it turns (angleStep), up to 14 in one frame (or maxPoints)
@@ -21,7 +21,7 @@ var SHADED = 0.7;                           // how much of its colour covers a p
 // swords: how much of the blade its soft inner edge takes; where streaks sit across the blade (0 hilt, 1 tip) and how far each runs
 var EDGE_WIDTH = 0.39; var EDGE_BAND_STRENGTH = 0.85; var SHINE_LENGTH = 0.8; var SHINE_BLEND = 0.85; var STREAK_RUNS = [0.92, 1.15, 0.8, 1.05, 0.7, 1.2, 0.88, 1.0];
 var MOON_MOST = 0.125; var TONGUE_HOLD = 0.35; var TONGUE_POINT = 1.2;  // a moon is never thicker than this of its length; torn tongues hold, then narrow
-var STREAK_PLACES = [0.8, 0.55, 0.68, 0.4, 0.9, 0.28, 0.48, 0.74]; var TONGUES = [[0.27, 0.4, 0.5], [0.54, 0.46, 0.78], [0.83, 0.42, 1.0]];    // (a torn tail's tongues: [across, width, run])
+var STREAK_PLACES = [0.8, 0.55, 0.68, 0.4, 0.9, 0.28, 0.48, 0.74]; var TONGUES = [[0.27, 0.4, 0.5], [0.54, 0.46, 0.78], [0.83, 0.42, 1.0]]; var STAB_TONGUES = [[-0.42, 0.42, 0.7], [0.42, 0.42, 0.55], [0, 0.55, 1]];    // (a torn tail's tongues: [across, width, run])
 var owner = null; var ownerScale = 1.0; var bodyHalf = 0.0;     // (how much bigger the fighter is drawn than its animations, and half its height as it stands)
 var trails = []; var pictureSets = [];      // one trail per move listed; the pictures made so far (trails with the same look share a set)
 var worlds = []; var wasEnabled = true; var framesSeen = 0;      // (worlds: in front of the fighters, behind them, and on the screen)
@@ -49,7 +49,7 @@ function initialize() {
 			slots: s.length * Math.max(sword ? SWORD_MAX_POINTS : POINTS_PER_FRAME[0], s.maxPoints), mostSlots: 0,
 			running: false, mirrored: false, moved: false, fadeFramesLeft: 0, caughtUp: false, heldFade: 1.0, framesHeld: 0, pointsLaid: -1, pointsAfterFrame: [], lastFramePoints: 1,
 			tailAt: -1, sawBox: false, travel: 0.0, travelTurn: 0.0, turned: 1, lastBoxes: [null, null], boxes: [{}, {}, {}], boxAt: 0,
-				hasHeading: false, cameIn: 0, headingX: 0.0, headingY: 0.0, spins: false, tilt: 1.0, lastTilt: 1.0, nodes: [], leaves: [], arrives: [], stretchBack: 0.0, stretch: null, stretchFrom: 0, stretchPoints: 0,
+				hasHeading: false, drawnBack: false, struck: false, longestStep: 0.0, lit: 1.0, pointX: 0.0, pointY: 0.0, cameIn: 0, headingX: 0.0, headingY: 0.0, spins: false, tilt: 1.0, lastTilt: 1.0, nodes: [], leaves: [], arrives: [], stretchBack: 0.0, stretch: null, stretchFrom: 0, stretchPoints: 0,
 			pathLeftX: 0.0, pathLeftY: -1.0, anchorX: 0.0, anchorY: 0.0, ownerX: 0.0, ownerY: 0.0
 		});
 	}
@@ -88,17 +88,21 @@ function updateTrail(trail, animation, paused) {
 	// its anchor (everything it has drawn) goes part of the way the fighter went: all of it with no momentum, or while held
 	var s = trail.settings; if (trail.running || trail.fadeFramesLeft > 0) { moveAnchor(trail, (paused || trail.framesHeld > 0) ? 1 : 1 - s.momentum); }
 	// in hitstop it holds as it is; the frame the hitstop starts, the fighter is already in a new pose, so it catches up once
-	if (paused && trail.caughtUp) { return; } trail.caughtUp = paused;
+	if (paused && trail.caughtUp) { if (s.blade && trail.running && animation != s.move) { drawBlade(trail, null); } return; } trail.caughtUp = paused;
 	var onFrames = s.frames == null || (owner.getCurrentFrame() >= s.frames[0] && owner.getCurrentFrame() <= s.frames[1]);
 	var box = animation == s.move && onFrames ? readBox(trail) : null;
 	var still = paused && (box == null || !trail.running || sameBox(box, trail.lastBoxes[1]));     // (in hitstop it still finishes coming in)
-	if (still) { if (trail.running && trail.cameIn > 0 && trail.cameIn <= s.fadeIn) { drawIn(trail); } return; }
+	if (still) {
+		if (box == null && s.blade && trail.running) { drawBlade(trail, null); }
+		if (trail.running && trail.cameIn > 0 && trail.cameIn <= s.fadeIn) { drawIn(trail); } return;
+	}
 	if (box == null) {
 		var late = !trail.sawBox && animation == s.move && onFrames && owner.getCurrentFrame() >= (s.frames == null ? owner.getTotalFrames() * 0.8 : s.frames[1]);
 		if (late) { trail.sawBox = true; Engine.log("Trail: \"" + s.move + "\" played with no box on its frames, so it drew nothing"); }   // (asked once)
 		var fading = trail.running || trail.fadeFramesLeft > 0;
 		trail.fadeFramesLeft = Math.max((trail.running ? s.fadeFrames : trail.fadeFramesLeft) - 1, 0); trail.running = false;
 		var left = trail.fadeFramesLeft / Math.max(s.fadeFrames, 1);
+		if (fading && s.blade) { drawBlade(trail, null); }
 		if (fading) { setFade(trail, left * trail.heldFade); drawTrail(trail, (1 - left * trail.heldFade) * s.fadeTrim); }
 		// fadeTurn: as it fades it carries on round the last box's inner end, the way the swing was going
 		if (fading) { trail.carried = (1 - left) * s.fadeTurn * trail.turned; moveAnchor(trail, 0); } if (fading && left == 0) { hideTrail(trail); } return;
@@ -107,18 +111,23 @@ function updateTrail(trail, animation, paused) {
 	// the box was read as a place measured from the fighter; points are measured from the anchor
 	box.x = box.fromOwnerX + trail.ownerX - trail.anchorX; box.y = box.fromOwnerY + trail.ownerY - trail.anchorY;
 	box.bodyX = trail.ownerX - trail.anchorX; box.bodyY = trail.ownerY - trail.anchorY - bodyHalf; box.standing = owner.isOnFloor();
-	var before = trail.lastBoxes[0]; var from = trail.lastBoxes[1];
+	var before = trail.lastBoxes[0]; var from = trail.lastBoxes[1]; if (s.blade && trail.running) { aimBlade(trail, box, from); }
 	if (!trail.running) {
 		trail.running = true; trail.lastBoxes[0] = box; trail.lastBoxes[1] = box; trail.boxAt = (trail.boxAt + 1) % 3;
 		layPoint(trail, box.x, box.y, box.size, box.angle, box.behind, box.swings, 1.0);
 	} else if ((sameBox(box, from) && (trail.moved || s.momentum < 1 || s.sprite != "" || Math.abs(box.x - from.x) + Math.abs(box.y - from.y) < 0.01)) || goesBack(trail, box, from)) {
 		// (but one that stays put, at momentum 1, is laid, a stomp's aside, by a box carried along that never moves on its owner: a thrown egg's)
 		// a box held still lays nothing (nor does a lunge's going back the way it came); held for more than a frame the trail fades out (crisp lines are cut back instead)
+		if (s.blade && goesBack(trail, box, from)) { trail.drawnBack = true; trail.stretch = null; trail.lastBoxes[0] = from; trail.lastBoxes[1] = box; trail.boxAt = (trail.boxAt + 1) % 3; }     // (the next push is from here)
 		trail.framesHeld = trail.framesHeld + 1; if (!s.thrust) { trail.pointsAfterFrame.push(trail.pointsLaid); }     // (a frame held is a frame of `length`)
 		trail.heldFade = Math.max(1 - (trail.framesHeld - 1) / s.fadeFrames, 0);
 		var same = trail.framesHeld == 1 && trail.cameIn > s.fadeIn && match.getCamera().getZoomScaleX() == trail.pictures.zoom;
 		if (!same) { drawIn(trail); }   // (else nothing changed)
 	} else {
+		if (s.blade && !trail.hasHeading) {      // (a blade's streak sets off from the far end of where the blade was)
+			var behindBy = (Math.cos(from.angle) * (box.x - from.x) + Math.sin(from.angle) * (box.y - from.y)) * from.reach / 2 / (Math.calculateSpeed(box.x - from.x, box.y - from.y) + 0.01);
+			from.x = from.x - Math.cos(from.angle) * behindBy; from.y = from.y - Math.sin(from.angle) * behindBy;
+		}
 		trail.moved = trail.moved || !sameBox(box, from);
 		var rested = trail.heldFade < 1 && box.swings;     // (held long enough to fade, a blade sets off from rest, or its old speed would carry the trail past it)
 		if (trail.heldFade < 1) { setFade(trail, 1.0); } trail.framesHeld = 0; trail.heldFade = 1.0;
@@ -173,6 +182,9 @@ function updateTrail(trail, animation, paused) {
 				arriveX = arriveX * (1 - r) + ((box.x - from.x) * 1.5 - leaveX / 2) * r; arriveY = arriveY * (1 - r) + ((box.y - from.y) * 1.5 - leaveY / 2) * r;
 			}
 			if (last != null && (bends || s.overshootAhead > 0)) { trail.pointsLaid = trail.stretchFrom; trail.pictures.drawnAt = Math.min(trail.pictures.drawnAt, trail.stretchFrom); layTurn(trail, last, 0); }
+			if (s.blade) {      // (a blade's streak comes in along the blade)
+				var along = Math.cos(box.angle) * (box.x - from.x) + Math.sin(box.angle) * (box.y - from.y) < 0 ? -trail.travel : trail.travel; arriveX = Math.cos(box.angle) * along; arriveY = Math.sin(box.angle) * along;
+			}
 			trail.stretchFrom = trail.pointsLaid; trail.stretch = { from: from, box: box, leaveX: leaveX, leaveY: leaveY, arriveX: arriveX, arriveY: arriveY, angle: fromAngle, turn: turn,
 				size: fromSize, toSize: toSize, points: points, back: back, tilt: tilt, crosses: crosses };
 			layTurn(trail, trail.stretch, s.overshootAhead);
@@ -182,6 +194,21 @@ function updateTrail(trail, animation, paused) {
 		trail.lastFramePoints = trail.pointsLaid - (frames > 0 ? trail.pointsAfterFrame[frames - 1] : 0); trail.pointsAfterFrame.push(trail.pointsLaid);
 		drawIn(trail); leaveStars(trail);
 	}
+	if (s.blade && trail.hasHeading) { drawBlade(trail, trail.lit > 0.01 ? box : null); }
+}
+// which end of a blade is its point: the one that led the longest step it has taken along itself, on the fighter. until it takes one, the end
+// away from the body. drawing it back never turns it round, and the next push out starts the streak again
+function aimBlade(trail, box, from) {
+	box.point = 1; var cos = Math.cos(box.angle) * box.facing; var sin = Math.sin(box.angle);
+	var step = from.facing != box.facing ? 0 : cos * box.facing * (box.fromOwnerX - from.fromOwnerX) + sin * (box.fromOwnerY - from.fromOwnerY);
+	if (box.slender && Math.abs(step) > Math.max(box.reach * 0.2, trail.longestStep * 1.25) && (step > 0 || trail.longestStep == 0 || cos * trail.pointX + sin * trail.pointY <= 0)) {
+		trail.longestStep = Math.abs(step); trail.pointX = step < 0 ? -cos : cos; trail.pointY = step < 0 ? -sin : sin;
+		trail.drawnBack = trail.drawnBack || goesBack(trail, box, from);
+	}
+	if (trail.longestStep > 0) { box.point = cos * trail.pointX + sin * trail.pointY < 0 ? -1 : 1; trail.pointX = cos * box.point; trail.pointY = sin * box.point; }
+	if (trail.drawnBack && step * box.point > box.reach * 0.2) { trail.drawnBack = false; trail.hasHeading = false; trail.nodes = []; trail.stretch = null; trail.tailAt = trail.pointsLaid; }
+	// fully lit while it is pushed out, and for a frame after; then it fades out as it draws in to its point over `bladeFade` frames
+	var fade = trail.settings.bladeFade; trail.lit = fade == 0 || step * box.point > box.reach * 0.03 ? 1 + 1 / Math.max(fade, 1) : Math.max(trail.lit - 1 / fade, 0); trail.struck = step * box.point > box.reach * 0.2;
 }
 // one stretch, from a box to the next: its inner end along a smooth curve, turning as the box did, and on past it by `ahead` of the turn
 function layTurn(trail, w, ahead) {
@@ -273,7 +300,7 @@ function startTrail(trail) {
 	makePictures(trail); var last = pick(trail.pictures.user, null, trail); last.running = false; last.fadeFramesLeft = 0;
 	hideTrail(trail); setFade(trail, 1.0); trail.pictures.user = trail; trail.pictures.hidden = false; trail.mirrored = !owner.isFacingRight(); trail.pictures.drawnAt = 0;
 	trail.heldFade = 1.0; trail.starsDue = 0.5; trail.carried = 0; trail.moved = false; trail.cameIn = 0; trail.framesHeld = 0; trail.fadeFramesLeft = 0; trail.pointsLaid = -1;
-	trail.pointsAfterFrame = []; trail.lastFramePoints = 1; trail.tailAt = -1; trail.hasHeading = false; trail.nodes = []; trail.stretch = null; trail.tilt = 1.0; trail.lastTilt = 1.0; moveAnchor(trail, -1);
+	trail.pointsAfterFrame = []; trail.lastFramePoints = 1; trail.tailAt = -1; trail.hasHeading = false; trail.drawnBack = false; trail.longestStep = 0; trail.lit = 1; trail.pointX = 0; trail.pointY = 0; trail.nodes = []; trail.stretch = null; trail.tilt = 1.0; trail.lastTilt = 1.0; moveAnchor(trail, -1);
 }
 function hideTrail(trail) {
 	var set = trail.pictures; if (set == null || set.hidden) { return; } set.hidden = true; for (body in set.bodies) { body.visible = false; }
@@ -308,12 +335,12 @@ function readBox(trail) {
 	// a limb is swung round its inner end, so its far end sweeps a round arc (a blade seen end-on is still one). a tip (or a box too short to swing) is followed at its outer
 	// end, as wide as the box is thick: a square box's outer end is its middle
 	var swings = s.follows == "limb" && (length >= LONG_BOX * thick || (trail.sword && last != null && last.swings)); if (!swings) { thick = Math.max(thick, length * s.leastWide); }
-	var size = (swings ? length * s.size / s.slim : Math.max(thick * s.size, LEAST_SIZE * s.baseSize)) * ownerScale;
-	var toTip = (length - thick) / 2;
+	var size = (swings ? length * s.size / s.slim : Math.max(thick * s.size, LEAST_SIZE * (s.blade ? 0.4 : s.baseSize))) * ownerScale;
+	var toTip = s.blade ? 0 : (length - thick) / 2;
 	x = swings ? x * facing * ownerScale - alongX * size / 2 : (x * facing + alongX * toTip) * ownerScale;
 	y = swings ? y * ownerScale - alongY * size / 2 : (y + alongY * toTip) * ownerScale;
 	box = trail.boxes[trail.boxAt];        // one of three kept boxes: the two read before it may still be in use
-	box.fromOwnerX = x; box.fromOwnerY = y; box.size = size; box.angle = Math.atan2(alongY, alongX); box.behind = behind; box.swings = swings; return box;
+	box.fromOwnerX = x; box.fromOwnerY = y; box.size = size; box.angle = Math.atan2(alongY, alongX); box.behind = behind; box.swings = swings; box.reach = length * ownerScale; box.slender = length > thick * 1.5; box.facing = facing; return box;
 }
 // whether the box is where it was on the fighter (the fighter's own movement doesn't count)
 function sameBox(a, b) {
@@ -382,12 +409,12 @@ function makePictures(trail) {
 }
 // a comet: a round glow, a band of colour, a white-hot head, and strands (each outlined by a wider copy underneath)
 function makeCometLayers(s, set) {
-	var glows = s.glowSize > 0;
+	var glows = s.glowSize > 0 && !s.blade;
 	makeLayer(set, { when: glows, picture: "haze", length: GLOW.length, head: s.glowSize, tail: s.glowSize * GLOW.tail, taper: 1.0,
 		joins: true, color: s.glowColor, alpha: GLOW.alpha, fades: true, stage: 0 });
 	var from = glows ? COLORS_FROM_TO[0] : 0.0; var gap = s.colors.length > 1 ? ((glows ? COLORS_FROM_TO[1] : 1.0) - from) / (s.colors.length - 1) : 1;
 	if (s.texture != "") { makeImage(s, set); }
-	makeLayer(set, { when: s.slices == null && s.sprite == "" && s.texture == "", picture: "glow", joins: true, length: 1.0, head: 1.0, tail: s.bandTail, taper: s.bandTaper, alpha: 1.0,
+	makeLayer(set, { when: s.slices == null && s.sprite == "" && s.texture == "" && !s.blade, picture: "glow", joins: true, length: 1.0, head: 1.0, tail: s.bandTail, taper: s.bandTaper, alpha: 1.0,
 		strength: s.bandStrength, fades: true, stage: 1, colorAt: function(along) {
 			var color = colorFrom(s.colors, s.colorsHeld, (along - from) / gap); return along < from ? mixColors(s.glowColor, color, along / from) : color;
 		} });
@@ -400,15 +427,36 @@ function makeCometLayers(s, set) {
 	}
 	makeLayer(set, { when: s.headSize > 0, picture: "core", length: HEAD.length, head: s.headSize, tail: s.headSize * HEAD.tail, taper: 1.0,
 		joins: true, color: 0xFFFFFF, alpha: HEAD.alpha, fades: true, stage: 2 });
+	// a glowing blade's streak, behind the fighter, narrowing back to where the blade was: one point, or (torn) three that part
+	for (tongue in (s.blade ? (s.tornTail ? STAB_TONGUES : [[0, 1, 1]]) : [])) {
+		makeLayer(set, { picture: "line", beneath: true, length: tongue[2], alpha: 1.0, solid: 0.6, fades: true, stage: 1, overlap: OVERLAP, offset: tongue[0],
+			widthAt: function(along) { return (1 + s.glowSize / 2) * tongue[1] * Math.min(0.3 + along * 3.5, 1) * (1 - (1 - s.bandTail) * Math.pow(Math.min(along / tongue[2], 1), s.bandTaper)); },
+			colorAt: function(along) { return colorFrom(s.colors, s.colorsHeld, along * (s.colors.length - 1)); } });
+	}
 	var middle = (s.strands - 1) / 2; for (outline in (s.outline ? [true, false] : [false])) {
 		for (i in 0...s.strands) {
 			var out = Math.round(Math.abs(i - middle)); var reach = STRAND_REACH[Math.round(Math.min(out, STRAND_REACH.length - 1))][i > middle ? 1 : 0];
 			var wide = Math.max(s.strandWidth * (1 - Math.abs(i - middle) / 9), 0.01);
-			makeLayer(set, { picture: "line", crisp: true, length: s.strandLength * reach, tail: 0.002, taper: s.strandTaper, alpha: 1.0, head: wide,
+			makeLayer(set, { picture: "line", beneath: s.blade, crisp: !s.blade, length: s.strandLength * reach, tail: 0.002, taper: s.strandTaper, alpha: 1.0, head: wide + (outline && s.blade ? 0.1 : 0),
 				color: outline ? s.outlineColor : 0xFFFFFF,
 				strength: outline ? OUTLINE_STRENGTH : STRAND_STRENGTH, offset: (middle - i) * s.strandSpread, pad: outline ? 2 : 0,
 				from: outline ? OUTLINE_STRENGTH[1][0] : 0, overlap: OVERLAP, stage: 3 });
 		}
+	}
+	// a glowing blade over the front of it: two wider copies as its glow, its edge, then the blade, white at its point and `innerColor` at its hilt (it narrows a little there, or is split: two halves that part).
+	// last the glint at its point as it is pushed out: a long thin line each way
+	var edge = 1 + s.bladeEdge; var body = s.innerColor == s.color ? 0.85 : 0.5;
+	for (part in (s.blade ? [[edge + s.glowSize, 0.25], [edge + s.glowSize / 2, 0.35], [edge, 1.0], [1, 1.0]] : [])) { for (half in (s.bladeSplit > 0 && part[1] == 1 ? [-1, 1] : [0])) {
+		makeLayer(set, { when: part[1] < 1 ? s.glowSize > 0 : part[0] == 1 || edge > 1, picture: "line", blade: true, prong: half * part[0], length: 1.0, alpha: 1.0, solid: part[1],
+			widthAt: function(along) { return part[0] * (1 - Math.pow(1 - along, s.bladeCurve)) * (half != 0 ? 1 : Math.min(0.5 + (1 - along) * 4, 1)); },
+			colorAt: function(along) {
+				if (part[1] < 1) { return s.glowColor; } if (part[0] > 1) { return s.rimColor; }
+				return along < body ? mixColors(0xFFFFFF, s.color, along / body) : mixColors(s.color, s.innerColor, (along - body) / (1 - body));
+			} });
+	} }
+	for (arm in (s.blade && s.bladeFlash > 0 ? [[2.6, 0], [1.5, Math.PI / 2]] : [])) {
+		makeLayer(set, { picture: "line", blade: true, glint: arm[0] * s.bladeFlash, glintTurn: arm[1], length: 1.0, alpha: 1.0, solid: 0.95,
+			widthAt: function(along) { return 0.3 * s.bladeFlash * Math.pow(1 - Math.abs(2 * along - 1), 1.6); }, colorAt: function(along) { return 0xFFFFFF; } });
 	}
 }
 // a sword: a soft glow along the rim, the body (its inner edge closing in to a point at the tail), streaks, a crisp rim
@@ -501,7 +549,7 @@ function makeLayer(set, look) {
 	// box. inCell: in the streaks' containers. stride: a piece every this many points.
 	// offset: where it runs across the trail (0.5: a sword's rim). pad: extra width. from: shows on points this old. length: its run along the trail
 	var layer = {
-		image: false, round: picture == "haze" || picture == "glow" || picture == "core" || look.stretch != null, stretch: pick(look.stretch, null, -1),
+		image: false, blade: look.blade == true, prong: pick(look.prong, null, 0), glint: pick(look.glint, null, 0), glintTurn: pick(look.glintTurn, null, 0), solid: look.solid, round: picture == "haze" || picture == "glow" || picture == "core" || look.stretch != null, stretch: pick(look.stretch, null, -1),
 		joins: look.joins == true, longs: [], strips: [], scatter: pick(look.scatter, null, 0), pieceWidth: pick(look.width, null, 1),
 		crisp: look.crisp == true, pixels: look.pixels == true,
 		hung: look.hung == true, flush: look.flush == true, inCell: look.inCell == true, fades: look.fades == true, fade: 1.0,
@@ -533,10 +581,12 @@ function makeLayer(set, look) {
 	for (side in 0...2) {
 		if (look.half != null) { set.bodies[look.half * 2 + side].addChild(layer.sides[side]); }
 		if (look.half == null && (!layer.inCell || set.cellSides == layer.sides)) {
-			set.anchors[side == 1 ? 1 : (layer.crisp ? 2 : 0)].addChild(layer.sides[side]);
+			set.anchors[side == 1 || look.beneath == true ? 1 : (layer.crisp ? 2 : 0)].addChild(layer.sides[side]);
 		}
 	}
-	for (slot in 0...(layer.frames > 0 ? layer.cuts.length - 1 : set.slots)) {
+	// (a glowing blade's pieces, and its streak's, overlap too, so each side is flattened as a body is)
+	for (side in (look.solid != null ? layer.sides : [])) { side.addFilter(new HsbcColorFilter()); side.alpha = look.solid; side.visible = !layer.blade; }
+	for (slot in 0...(layer.frames > 0 ? layer.cuts.length - 1 : (layer.blade ? BLADE_PIECES : set.slots))) {
 		var entity = pick(look.entity, null, PIECES);       // (a smear's picture comes from the character's own entity)
 		var made = look.parts == null ? makePicture(picture, pick(look.color, null, 0xFFFFFF), look.colorAt != null, entity) : null;
 		layer.tints.push(made == null ? null : made.tint);
@@ -588,6 +638,7 @@ function drawTrail(trail, trim) {
 	var xs = set.x; var ys = set.y; var acrossXs = set.acrossX; var acrossYs = set.acrossY; var sizes = set.size; var behinds = set.behind;
 	var slim = set.moon && total > 1 ? Math.min(MOON_MOST * (newest - lengths[(count - total) % slots]) / (sizes[(count - 1) % slots] + 0.01), 1) : 1;
 	for (layer in set.layers) {
+		if (layer.blade) { continue; }
 		if (layer.image) { if (count > 0) { drawImage(trail, layer, total, shownShare); } continue; }
 		if (layer.frames > 0) { drawSlices(trail, layer, total, shownShare); continue; }
 		var covers = (layer.length * shownShare + 0.5) | 0; var hideTo = layer.drawn + added;
@@ -659,6 +710,29 @@ function drawTrail(trail, trim) {
 		}
 	}
 }
+// a glowing blade lies on the box itself, point first, and goes the frame the box does. `bladeFlicker` sends licks down its edges, from the point back
+function drawBlade(trail, box) {
+	var lit = Math.min(trail.lit, 1); var s = trail.settings; var beat = (trail.pointsAfterFrame.length + trail.framesHeld) * 0.37; 
+	var tipX = box == null ? 0 : box.x + Math.cos(box.angle) * box.reach / 2 * box.point; var tipY = box == null ? 0 : box.y + Math.sin(box.angle) * box.reach / 2 * box.point;
+	for (layer in trail.pictures.layers) {
+		if (!layer.blade) { continue; } var glint = layer.glint > 0; var on = box != null && (!glint || trail.struck);
+		layer.sides[0].visible = on && !box.behind; layer.sides[1].visible = on && box.behind; for (side in layer.sides) { side.alpha = layer.solid * lit; }
+		var long = !on ? 0 : (glint ? box.size * layer.glint : box.reach * lit); var angle = !on ? 0 : box.angle + layer.glintTurn; var high = !on ? 0 : box.size * Math.sqrt(lit) / 2;
+		var cos = Math.cos(angle); var sin = Math.sin(angle);
+		for (i in 0...BLADE_PIECES) {
+			var sprite = layer.sprites[i]; if (layer.showing[i] != on) { show(layer, i, on); } if (!on) { continue; }
+			var along = (i + 0.5) / BLADE_PIECES; var at = Math.round(along * (trail.pictures.slots - 1)); var far = ((glint ? 0.5 : 0) - along) * long * box.point;
+			var wide = high * layer.widths[at]; var low = -wide; var up = wide;
+			if (s.bladeFlicker > 0 && !glint) { low = low * lick(s, along * 2.2, beat); up = up * lick(s, along * 3.1, beat + 0.6); }
+			if (layer.prong != 0) { var inner = Math.max(along - 1 + s.bladeSplit, 0) / s.bladeSplit / Math.abs(layer.prong); if (layer.prong < 0) { up = low * inner; } else { low = up * inner; } }
+			sprite.x = tipX + cos * far - sin * (low + up) / 2; sprite.y = tipY + sin * far + cos * (low + up) / 2;
+			sprite.rotation = angle * DEGREES; sprite.scaleX = (long / BLADE_PIECES + 0.5) / PIECE_LENGTH; sprite.scaleY = (up - low) / layer.height; layer.tints[i].color = layer.colors[at];
+			if (layer.behind[i] != box.behind) { sprite.remove(); layer.behind[i] = box.behind; layer.sides[box.behind ? 1 : 0].addChild(sprite); }
+		}
+	}
+}
+// how far out a flickering blade's edge is here, of its width: it widens toward the hilt and drops back, a few times over (not the same on both edges, or it would look like a tree)
+function lick(s, along, beat) { var at = along - beat; at = at - Math.floor(at); return 1 + s.bladeFlicker * (at * at * (at > 0.85 ? (1 - at) / 0.15 : 1) - 0.25); }
 // a drawing cut into slices: each one stretched over its own share of the trail, tail first
 function drawSlices(trail, layer, total, shownShare) {
 	var set = trail.pictures; var newest = trail.pointsLaid > 0 ? trail.pointsLaid - 1 : 0; var slots = trail.slots; var wide = layer.widths[0]; var facing = 0.0;
@@ -690,12 +764,27 @@ function drawImage(trail, layer, shown, shownShare) {
 	var lengths = set.pathLength; var end = lengths[newest % slots]; var last = Math.max(Math.min(shownShare, total) - 1, 0); var whole = last | 0; var kept = end - lengths[(newest - whole) % slots];
 	if (last > whole) { whole = whole + 1; kept = kept + (end - lengths[(newest - whole) % slots] - kept) * (last - whole + 1); }
 	for (side in layer.sides) { side.alpha = layer.fade; }
+	// (a lunge's lies on one even curve through its start, its middle and the box, and goes on past the box's middle to cover what the box is on)
+	var front = newest % slots; var ahead = kept > 0.01 && !trail.lastBoxes[1].swings ? set.size[front] / (trail.settings.size + 0.001) * trail.settings.textureAhead : 0;
+	var tipX = set.x[front]; var tipY = set.y[front]; var midX = 0.0; var midY = 0.0; var startX = 0.0; var startY = 0.0; var startSize = 0.0; var at = 0;
+	for (share in (ahead > 0 ? [0.5, 1.0] : [])) {
+		while (at < whole && lengths[(newest - at - 1) % slots] > end - kept * share) { at = at + 1; }
+		var slot = (newest - at) % slots; var older = at < total - 1 ? (newest - at - 1) % slots : slot; var step = lengths[slot] - lengths[older]; var part = step > 0.001 ? Math.min((lengths[slot] - end + kept * share) / step, 1) : 0;
+		midX = startX; midY = startY; startX = set.x[slot] + (set.x[older] - set.x[slot]) * part; startY = set.y[slot] + (set.y[older] - set.y[slot]) * part; startSize = set.size[slot];
+	}
+	midX = 2 * midX - (startX + tipX) / 2; midY = 2 * midY - (startY + tipY) / 2;
 	var topX = 0.0; var topY = 0.0; var lowX = 0.0; var lowY = 0.0; var i = IMAGE_SLICES;
 	while (i >= 0) {
-		var goal = end - i / IMAGE_SLICES * kept; while (whole > 0 && lengths[(newest - whole) % slots] < goal) { whole = whole - 1; }
+		var goal = end + ahead - i / IMAGE_SLICES * (kept + ahead); var past = Math.max(goal - end, 0); goal = goal - past; while (whole > 0 && lengths[(newest - whole) % slots] < goal) { whole = whole - 1; }
 		var slot = (newest - whole) % slots; var older = whole < total - 1 ? (newest - whole - 1) % slots : slot; var step = lengths[slot] - lengths[older]; var part = step > 0.001 ? (lengths[slot] - goal) / step : 0;
 		var x = set.x[slot] + (set.x[older] - set.x[slot]) * part; var y = set.y[slot] + (set.y[older] - set.y[slot]) * part;
 		var acrossX = (set.acrossX[slot] + (set.acrossX[older] - set.acrossX[slot]) * part) * up; var acrossY = (set.acrossY[slot] + (set.acrossY[older] - set.acrossY[slot]) * part) * up;
+		if (ahead > 0) {
+			var t = 1 - (end - goal) / kept; var wayX = (midX - startX) * (1 - t) + (tipX - midX) * t; var wayY = (midY - startY) * (1 - t) + (tipY - midY) * t;
+			var far = Math.calculateSpeed(wayX, wayY) + 0.001; wayX = wayX / far; wayY = wayY / far; var size = startSize + (set.size[front] - startSize) * t;
+			x = startX * (1 - t) * (1 - t) + 2 * midX * t * (1 - t) + tipX * t * t + wayX * past; y = startY * (1 - t) * (1 - t) + 2 * midY * t * (1 - t) + tipY * t * t + wayY * past;
+			acrossX = wayY * size * up; acrossY = -wayX * size * up;
+		}
 		if (i < IMAGE_SLICES) {
 			if (layer.showing[i] != (kept > 0)) { show(layer, i, kept > 0); }
 			var alongX = x + acrossX - topX; var alongY = y + acrossY - topY; var lowAlongX = x - acrossX - lowX; var lowAlongY = y - acrossY - lowY; var downX = (lowX - topX) / 2 - acrossX; var downY = (lowY - topY) / 2 - acrossY;

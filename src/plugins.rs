@@ -134,6 +134,11 @@ pub fn trail_into_ssf2(project_dir: &Path, swf: &[u8]) -> Result<Option<(Vec<u8>
     let written = entries.iter().chain(&looks).chain(&defaults).cloned().collect::<Vec<_>>().join("\n");
     let mut textures = crate::trail_textures::asked(&written);
     if !textures.iter().any(|t| t == crate::trail_textures::FIRE) { textures.push(crate::trail_textures::FIRE.into()); }
+    // (and the picture a mode in the list is drawn with)
+    let kit = file("trail/ssf2/peptide/trail/TrailController.as").map(|b| crate::trail_view::TrailKit::read(&String::from_utf8_lossy(b))).ok_or_else(|| anyhow!("the trail has no settings script"))?;
+    for (_, row) in kit.modes.iter().filter(|(m, _)| written.contains(&format!("\"{m}\"")) || written.contains(&format!("'{m}'"))) {
+        for t in row.iter().filter(|(k, _)| k == "texture").map(|(_, v)| v.trim_matches(['"', '\'']).to_string()) { if !t.is_empty() && !textures.contains(&t) { textures.push(t); } }
+    }
     for name in &textures {
         let png = crate::trail_textures::bytes(project_dir, name).ok_or_else(|| anyhow!("a trail's texture is \"{name}\", and there is no {}/{name}.png", crate::trail_textures::FOLDER))?;
         let img = crate::trail_textures::read(&png).map_err(|e| anyhow!("{name}.png: {e}"))?;

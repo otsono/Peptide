@@ -19,6 +19,13 @@ pub const FOLDER: &str = "library/sprites/trails";
 /// the texture `SWORD_TRAIL_TEXTURE` starts with, and the sample to draw over
 pub const FIRE: &str = "trail_fire";
 
+/// and the one a lunge's starts with: a round front, and flames on both sides
+const LUNGE: &str = "trail_fire_lunge";
+/// and the one a sword pushed straight out starts with: a leaf of fire that comes to a point
+const DIRECT: &str = "trail_fire_direct";
+const OURS: [&str; 3] = [FIRE, LUNGE, DIRECT];
+
+fn built_in(name: &str) -> Option<&'static [u8]> { OURS.contains(&name).then(|| crate::plugins::file(&format!("trail/fraymakers/sprites/trails/{name}.png"))).flatten() }
 pub fn fire() -> &'static [u8] { crate::plugins::file("trail/fraymakers/sprites/trails/trail_fire.png").unwrap_or_default() }
 
 /// a texture as it is drawn: no bigger than it needs to be, its width a whole number of slices, and what is clear given
@@ -129,7 +136,7 @@ pub fn add(dir: &Path, from: &Path, ids: &HashSet<String>, plan: &mut Plan) -> R
     let own: String = from.file_stem().unwrap_or_default().to_string_lossy().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
     let base = match own.trim_matches('_') { "" => "texture".to_string(), b if b.starts_with(|c: char| c.is_ascii_digit()) => format!("texture_{b}"), b => b.to_string() };
     let lib = dir.join("library");
-    let taken = |n: &str| ids.contains(n) || n == FIRE || ["sprites/trails", "entities"].iter().zip(["png", "entity"]).any(|(d, e)| lib.join(d).join(format!("{n}.{e}")).exists());
+    let taken = |n: &str| ids.contains(n) || built_in(n).is_some() || ["sprites/trails", "entities"].iter().zip(["png", "entity"]).any(|(d, e)| lib.join(d).join(format!("{n}.{e}")).exists());
     let name = std::iter::once(base.clone()).chain((2..).map(|n| format!("{base}_{n}"))).find(|n| !taken(n)).unwrap_or(base);
     let cut = crate::native_project::require(dir, "trailKit").is_ok();
     files(&lib, &name, &bytes, cut, &|part| crate::trail_view::fresh_guid(&format!("{name}/{part}")), plan)?;
@@ -147,7 +154,7 @@ pub fn all(dir: &Path) -> Vec<(String, PathBuf)> {
 
 /// the pixels of the texture called `name`: the project's own, else the one built in
 pub fn bytes(dir: &Path, name: &str) -> Option<Vec<u8>> {
-    all(dir).into_iter().find(|(n, _)| n == name).and_then(|(_, p)| std::fs::read(p).ok()).or_else(|| (name == FIRE).then(|| fire().to_vec()))
+    all(dir).into_iter().find(|(n, _)| n == name).and_then(|(_, p)| std::fs::read(p).ok()).or_else(|| built_in(name).map(<[u8]>::to_vec))
 }
 
 /// slices the textures again whose png was changed since they were cut. whether any was
@@ -188,7 +195,7 @@ pub fn shown(dir: &Path) -> Value {
     // (Fraymakers draws one by its slices: a png put in the folder by hand has none)
     let sliced = |n: &str| crate::native_project::require(dir, "trailKit").is_err() || dir.join(format!("library/entities/{n}.entity")).is_file();
     let own = all(dir).into_iter().filter(|(n, _)| sliced(n)).filter_map(|(n, p)| Some((n, std::fs::read(p).ok()?, true)));
-    for (name, bytes, own) in std::iter::once((FIRE.to_string(), fire().to_vec(), false)).chain(own) {
+    for (name, bytes, own) in OURS.into_iter().filter(|n| *n == FIRE || sliced(n)).filter_map(|n| Some((n.to_string(), built_in(n)?.to_vec(), false))).chain(own) {
         let Ok(img) = read(&bytes) else { continue };
         out.insert(name, json!({ "color": color(&img), "own": own, "picture": format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(&bytes)) }));
     }
@@ -216,31 +223,37 @@ mod tests {
 
     fn picture(w: u32, h: u32) -> Vec<u8> { png(&RgbaImage::from_fn(w, h, |x, y| image::Rgba(if y < h / 2 { [(x * 255 / w) as u8, 40, 200, 255] } else { [0, 0, 0, 0] }))).unwrap() }
 
-    /// the kit's own texture is cut as any other is. `PEPTIDE_RECORD_TRAIL=1` cuts it again
+    /// the kit's own textures are cut as any other is. `PEPTIDE_RECORD_TRAIL=1` cuts them again and fails: the run after
+    /// it checks
     #[test]
     fn the_fire_is_cut_as_ours_are() {
         let kit = Path::new(env!("CARGO_MANIFEST_DIR")).join("plugins/trail/fraymakers");
-        let guid = |part: &str| {
-            use sha2::Digest;
-            let h: String = sha2::Sha256::digest(format!("peptide/trail_fire/{part}")).iter().map(|b| format!("{b:02x}")).collect();
-            format!("{}-{}-5{}-a{}-{}", &h[..8], &h[8..12], &h[13..16], &h[17..20], &h[20..32])
-        };
-        let source = std::fs::read(kit.join("sprites/trails/trail_fire.png")).unwrap();
-        let mut plan = Plan::default();
-        files(&kit, FIRE, &source, true, &guid, &mut plan).unwrap();
-        let mut made = vec![kit.join("entities/trail_fire.entity"), beside(&kit.join("sprites/trails/trail_fire.png"))];
-        made.extend((0..SLICES).map(|i| kit.join(format!("sprites/trails/cut/trail_fire_{i}.png"))).flat_map(|p| [beside(&p), p]));
-        for file in made {
-            let want = plan.planned(&file).unwrap();
-            if std::env::var("PEPTIDE_RECORD_TRAIL").is_ok_and(|v| v == "1") {
-                std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-                std::fs::write(&file, want).unwrap();
+        let recording = std::env::var("PEPTIDE_RECORD_TRAIL").is_ok_and(|v| v == "1");
+        for name in OURS {
+            let guid = |part: &str| {
+                use sha2::Digest;
+                let h: String = sha2::Sha256::digest(format!("peptide/{name}/{part}")).iter().map(|b| format!("{b:02x}")).collect();
+                format!("{}-{}-5{}-a{}-{}", &h[..8], &h[8..12], &h[13..16], &h[17..20], &h[20..32])
+            };
+            let source = std::fs::read(kit.join(format!("sprites/trails/{name}.png"))).unwrap();
+            let mut plan = Plan::default();
+            files(&kit, name, &source, true, &guid, &mut plan).unwrap();
+            let mut made = vec![kit.join(format!("entities/{name}.entity")), beside(&kit.join(format!("sprites/trails/{name}.png")))];
+            made.extend((0..SLICES).map(|i| kit.join(format!("sprites/trails/cut/{name}_{i}.png"))).flat_map(|p| [beside(&p), p]));
+            for file in made {
+                let want = plan.planned(&file).unwrap();
+                if recording {
+                    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+                    std::fs::write(&file, want).unwrap();
+                    continue;
+                }
+                let have = std::fs::read(&file).unwrap_or_default();
+                let same = if file.extension().is_some_and(|e| e == "png") { image::load_from_memory(&have).ok().map(|i| i.to_rgba8()) == image::load_from_memory(want).ok().map(|i| i.to_rgba8()) }
+                    else { String::from_utf8_lossy(&have).replace("\r\n", "\n").as_bytes() == want };
+                assert!(same, "{} is not as it would be cut now", file.display());
             }
-            let have = std::fs::read(&file).unwrap_or_default();
-            let same = if file.extension().is_some_and(|e| e == "png") { image::load_from_memory(&have).ok().map(|i| i.to_rgba8()) == image::load_from_memory(want).ok().map(|i| i.to_rgba8()) }
-                else { String::from_utf8_lossy(&have).replace("\r\n", "\n").as_bytes() == want };
-            assert!(same, "{} is not as it would be cut now", file.display());
         }
+        assert!(!recording, "cut again: run it once more without PEPTIDE_RECORD_TRAIL");
     }
 
     #[test]

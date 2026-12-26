@@ -777,6 +777,52 @@ fn a_look_is_saved_with_the_trails_and_worn_by_the_moves_that_name_it() {
 }
 
 #[test]
+fn the_settings_every_trail_starts_from_are_saved_with_the_trails() {
+    let (root, project) = scratch_project("defaults");
+    let script = root.join("library/Script.hx");
+    let read = || std::fs::read_to_string(&script).unwrap();
+    std::fs::write(&script, "function initialize() {\n\tself.exports.trails = [\n\t\t{ move: \"a\", mode: \"BOLD\" }\n\t];\n}\n").unwrap();
+    save(&project, &json!({ "batch": [{ "defaults": "{ mode: \"BOLD\", length: 3 }" }, { "old": "{ move: \"a\", mode: \"BOLD\" }", "new": "{ move: \"a\" }" }] })).unwrap();
+    assert_eq!(read(), "function initialize() {\n\tself.exports.trailDefaults = { mode: \"BOLD\", length: 3 };\n\tself.exports.trails = [\n\t\t{ move: \"a\" }\n\t];\n}\n");
+    let view: Value = serde_json::from_str(&super::view(&project, true, &[]).unwrap()).unwrap();
+    assert_eq!((view["defaultsText"].as_str(), view["defaultsCan"].as_bool()), (Some("{ mode: \"BOLD\", length: 3 }"), Some(true)));
+    let of = |v: &Value, k: &str| v["entries"][0]["settings"].as_array().unwrap().iter().find(|s| s["key"] == k).map(|s| (s["value"].clone(), s["from"].clone()));
+    assert_eq!(of(&view, "length"), Some((json!("3"), json!("defaults"))));
+    // written over in place, and not over what the script was changed to since it was read
+    save(&project, &json!({ "batch": [{ "defaults": "{ mode: \"RED\", length: 4 }", "was": "{ mode: \"BOLD\", length: 3 }" }, { "looks": "[{ name: \"RED\", mode: \"BOLD\", length: 9 }]" }] })).unwrap();
+    assert!(read().contains("\tself.exports.trailDefaults = { mode: \"RED\", length: 4 };\n"));
+    assert!(save(&project, &json!({ "batch": [{ "defaults": "{ length: 5 }", "was": "{ mode: \"BOLD\", length: 3 }" }] })).is_err());
+    assert!(save(&project, &json!({ "batch": [{ "defaults": "{ } + x" }] })).is_err());
+    // the defaults' settings are over the look they name, and a look a move names itself is over theirs. (in a script from before
+    // moves took a recipe from there, any look is)
+    let view: Value = serde_json::from_str(&super::view(&project, true, &[]).unwrap()).unwrap();
+    assert_eq!(of(&view, "length"), Some((json!("9"), json!("look"))));
+    std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/plugins/trail/fraymakers/scripts/TrailController.hx"), root.join("library/TrailController.hx")).unwrap();
+    let view: Value = serde_json::from_str(&super::view(&project, true, &[]).unwrap()).unwrap();
+    assert_eq!(of(&view, "length"), Some((json!("4"), json!("defaults"))));
+    save(&project, &json!({ "batch": [{ "old": "{ move: \"a\" }", "new": "{ move: \"a\", mode: \"RED\" }" }] })).unwrap();
+    let view: Value = serde_json::from_str(&super::view(&project, true, &[]).unwrap()).unwrap();
+    assert_eq!(of(&view, "length"), Some((json!("9"), json!("look"))));
+    // made some other way than as an object, they are left to the script
+    std::fs::write(&script, "exports.trailDefaults = made();\nexports.trails = [];\n").unwrap();
+    let view: Value = serde_json::from_str(&super::view(&project, true, &[]).unwrap()).unwrap();
+    assert_eq!(view["defaultsCan"], json!(false));
+    assert!(save(&project, &json!({ "batch": [{ "defaults": "{ }" }] })).is_err());
+    std::fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn the_settings_for_every_trail_go_where_the_list_is_set() {
+    let put = |t: &str| super::save::with_named(t, "trailDefaults", None, "{ size: 1 }").unwrap();
+    assert_eq!(put("function initialize() { self.exports.trails = [ ]; }"), "function initialize() { self.exports.trailDefaults = { size: 1 }; self.exports.trails = [ ]; }");
+    assert_eq!(put("\tif (on) // here\n\t\tself.exports.trails = [ ];\n"), "\tif (on) // here\n\t\tself.exports.trails = [ ];\n\t\tself.exports.trailDefaults = { size: 1 };\n");
+    // an entry is read as it is written, so one with a comment in it can be saved
+    let text = "exports.trails = [ { move: \"a\", /* } */ size: 1 }, // { b }\n\t{ move: \"b\" } ];";
+    assert_eq!(super::save::items(text, "exports.trails"), ["{ move: \"a\", /* } */ size: 1 }", "{ move: \"b\" }"]);
+    assert_eq!(super::fields("{mode:\"CUSTOM\", recipe: { size: 1 }}")[1].1, "{ size: 1 }");
+}
+
+#[test]
 fn an_image_is_added_as_a_texture_the_page_can_draw() {
     let (root, project) = scratch_project("texture");
     let from = root.join("My Slash.png");

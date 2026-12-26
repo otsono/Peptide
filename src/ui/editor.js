@@ -515,7 +515,7 @@
         +ic(open?"down":"right", "ED.open["+t.i+"]=!ED.open["+t.i+"];trailLanes()", open?"Hide Boxes":"Show Boxes", kids.length?"":"dim")
         +ic(TRAIL.run?"eye":"eyeoff", "trailEye('trail')", "Toggle Trail", TRAIL.run?"dim":"set")
         +"<span class='dot' style='background:var(--clay);border-radius:50%;'></span><span class='nm' onclick=\"edSelect({kind:'trail',entry:"+t.i+"})\" title='Trail Layer'>"
-        +"Trail · "+trailEsc(String(get("mode")||t.e.mode||"trail").replace(/["']/g,"").replace(/_/g," ").toLowerCase())+"</span>"+(trailWhy(t.i)?ic("warn", "edSelect({kind:'trail',entry:"+t.i+"})", "Trail Problem", "wrong"):"")+"</div><div class='tv-track'>"+blocks(draws, "var(--clay)", 1)+blocks(fade, "var(--clay)", 0.35)+"</div></div>";
+        +"Trail · "+trailEsc(String(trkModeOf(t.text)||"trail").replace(/_/g," ").toLowerCase())+"</span>"+(trailWhy(t.i)?ic("warn", "edSelect({kind:'trail',entry:"+t.i+"})", "Trail Problem", "wrong"):"")+"</div><div class='tv-track'>"+blocks(draws, "var(--clay)", 1)+blocks(fade, "var(--clay)", 0.35)+"</div></div>";
       if(open) kids.forEach(l=>{ h+=layerRow(l, true); });
     });
     // (a mask heads its group: the layers it masks go under it, shown or folded away)
@@ -1093,7 +1093,8 @@
   // character's defaults, the mode, the settings script's fallback), as the project's own files state them. a
   // value typed here goes into the entry (an unsaved edit, drawn at once); emptied, the entry stops setting it
   function trailFields(text){
-    const t=String(text||"").trim().replace(/^\{/,"").replace(/\}$/,""), out=[]; let depth=0, quote=null, cur="";
+    text=String(text||""); if(/\/[\/*]/.test(text)) hxLex(text).toks.filter(t=>t.t==="com").reverse().forEach(t=>{ text=text.slice(0, t.s)+" "+text.slice(t.e); });
+    const t=text.trim().replace(/^\{/,"").replace(/\}$/,""), out=[]; let depth=0, quote=null, cur="";
     for(const ch of t){
       if(quote){ cur+=ch; if(ch===quote) quote=null; continue; }
       if(ch==='"'||ch==="'"){ quote=ch; cur+=ch; continue; }
@@ -1178,7 +1179,7 @@
   }
   function trailCodeOnDisk(key){ const d=TRAIL.data; if(!d) return ""; if(key.indexOf("file:")===0) return TRAIL.docs[key.slice(5)]||"";
     if(key.indexOf("frame:")===0){ const f=frameDoc(key); return f?(f.kf.code||""):""; }
-    if(key==="looks") return d.looks||"";
+    if(key==="looks") return d.looks||""; if(key==="defaults") return d.defaultsText||"";
     return key.indexOf("entry:")===0?((d.entries[+key.slice(6)]||{}).text||""):(((d.run||{}).objects||{})[key.slice(4)]||""); }
   function trailCodeFill(){
     const d=TRAIL.data, pick=$("trail-code-pick"); if(!d||!pick) return; trailCodeFlush();

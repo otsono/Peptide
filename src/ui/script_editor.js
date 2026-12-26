@@ -129,7 +129,7 @@
   const TRK_PARTS=["innerColor", "rimColor", "glowColor", "tailColor"];
   function trkOn(){ const d=TRAIL.data; return !!d&&Object.keys(d.settings||{}).length>0&&(d.modes||[]).length>0; }
   function trkWords(t){ return t.split(/[_\s]+/).filter(Boolean).map(w=>/\d/.test(w)?w:w.charAt(0).toUpperCase()+w.slice(1).toLowerCase()).join(" "); }
-  function trkName(m){ if(trkLook(m)) return m; const all=(TRAIL.data.modes||[]).map(x=>x.split("_")), left=m.split("_").filter(w=>all.length<2||all.filter(a=>a.includes(w)).length<all.length*.75); return trkWords(left.length?left.join("_"):m); }
+  function trkName(m){ if(trkLook(m)) return m; if(m==="ATTACK_TRAIL_ARC") return "Crescent"; const all=(TRAIL.data.modes||[]).map(x=>x.split("_")), left=m.split("_").filter(w=>all.length<2||all.filter(a=>a.includes(w)).length<all.length*.75); return trkWords(left.length?left.join("_"):m); }
   // the looks saved here: each a name for one of the modes with some of its settings, written beside the trail list
   function trkLooks(){
     const text=TRAIL.data.looksRead?fxText("looks"):""; if(TRK.looks&&TRK.looks.of===text) return TRK.looks.list; const T=hxLex(text).toks.filter(t=>t.t!=="com"), list=[]; let d=0, from=null;
@@ -139,10 +139,16 @@
   function trkLook(m){ return trkLooks().find(l=>l.name===m); }
   function trkCustom(){ return (TRAIL.data.modes||[]).includes("CUSTOM"); }      // (a look on a trail's own line: what one is once a part of its mode is changed)
   function trkAll(){ return (TRAIL.data.modes||[]).filter(m=>m!=="CUSTOM").concat(trkLooks().map(l=>l.name), trkCustom()?["CUSTOM"]:[]); }
-  function trkRowOf(text){ return trkOwn(text, "recipe")||trkRow(trkMode(text)); }
+  // a look's kind, from what it is made of: a straight streak along its box's way or a sweep of the box, and whether it is a sword's, as the mode it comes from is
+  function trkKind(m){ const l=trkLook(m), row=trkRow(m), base=l?l.mode==="CUSTOM"?trkNear(row):l.mode:m, has=k=>{ const v=trkOwn(row, k); return v!==undefined&&v!=="false"; }, blade=/sword/.test(trkOwn(row, "shape")||""), sword=/^SWORD/.test(base)||blade&&!/^ATTACK/.test(base);
+    return has("thrust")?(sword?"Sword Direct":"Attack Direct"):blade||/limb/.test(trkOwn(row, "follows")||"")?(sword?"Sword Arc":"Attack Arc"):"Trailing"; }
+  function trkKinds(all, tile, more){      // the tiles under their kinds
+    const of=k=>all.filter(m=>m!=="CUSTOM"&&trkKind(m)===k), put=(k, inner)=>inner?"<div class='l-label'>"+k+"</div><div class='lk-tiles'>"+inner+"</div>":"";
+    return ["Sword Arc", "Sword Direct", "Attack Arc", "Attack Direct", "Trailing"].map(k=>put(k, of(k).map(tile).join(""))).join("")+put("Custom", (all.includes("CUSTOM")?tile("CUSTOM"):"")+(more||"")); }
+  function trkRowOf(text){ return trkOwn(text, "recipe")||!trkNames(text)&&(trkDefaults().find(q=>q.key==="recipe")||{}).value||trkRow(trkMode(text)); }
   // the mode a recipe is nearest to: the one with the most parts the same
-  function trkNear(row){ const own=trailFields(row), score=m=>{ const r=trailFields(TRAIL.data.modeTexts[m]); return r.reduce((n, f)=>{ const o=own.find(q=>q[0]===f[0]); return n+(o&&o[1]===f[1]?1:f[0]==="shape"?-99:-1); }, 0); };
-    return (TRAIL.data.modes||[]).filter(m=>m!=="CUSTOM").map(m=>[m, score(m)]).sort((a, b)=>b[1]-a[1])[0][0]; }
+  function trkNear(row, among){ const own=trailFields(row), score=m=>{ const r=trailFields(TRAIL.data.modeTexts[m]); return r.reduce((n, f)=>{ const o=own.find(q=>q[0]===f[0]); return n+(o&&o[1]===f[1]?1:f[0]==="shape"||f[0]==="texture"||f[0]==="sprite"&&!o?-99:-1); }, 0); };
+    return (among||(TRAIL.data.modes||[]).filter(m=>m!=="CUSTOM")).map(m=>[m, score(m)]).sort((a, b)=>b[1]-a[1])[0][0]; }
   function trkRow(m){ const l=trkLook(m), own=l&&trkOwn(l.text, "recipe"); return own||(TRAIL.data.modeTexts||{})[l?l.mode:m]||"{}"; }
   // (all a look can hold beside its name and mode)
   function trkKept(){ return ["recipe"].concat(Object.keys(TRAIL.data.settings||{}), TRK_PARTS); }
@@ -151,35 +157,109 @@
     const text=fxText("looks"); let a=l.s, b=l.comma||l.e; while(a>0&&/[ \t]/.test(text[a-1])) a--; if(text[a-1]==="\n") a--; let out=text.slice(0, a)+text.slice(b); if(!l.comma) out=out.slice(0, a).replace(/,\s*$/, "")+out.slice(a); return trkLooksPut(out); }
   // the open trail's settings as a look of their own, which the trail then wears
   function trkSave(){
-    const key=trkKey(), text=fxText(key), mode=trkMode(text), on=trkLook(mode), base=on?on.mode:mode; if(!(TRAIL.data.modeTexts||{})[base]) return;
-    appPrompt("New Look", "", "Save", name=>{
-      name=name.replace(/[^\p{L}\p{N} _.+-]/gu, "").trim(); if(!name) return; const same=x=>x.toLowerCase()===name.toLowerCase(); if((TRAIL.data.modes||[]).some(m=>same(m)||same(trkName(m)))){ toast(name+" is a built-in look"); return; }
-      const keep=trkKept().map(k=>[k, trkOwn(text, k)!==undefined?trkOwn(text, k):on&&trkOwn(on.text, k)]).filter(f=>f[1]), was=trkLooks().find(l=>same(l.name));
+    const text=trkText(), mode=trkMode(text), on=trkLook(mode), base=on?on.mode:mode; if(!(TRAIL.data.modeTexts||{})[base]) return;
+    appPrompt("New Style", "", "Save", name=>{
+      name=name.replace(/[^\p{L}\p{N} _.+-]/gu, "").trim(); if(!name) return; const same=x=>x.toLowerCase()===name.toLowerCase(); if((TRAIL.data.modes||[]).some(m=>same(m)||same(trkName(m)))){ toast(name+" is a built-in style"); return; }
+      const flat=trkFlat(text), keep=trkKept().map(k=>[k, trkOwn(flat, k)!==undefined?trkOwn(flat, k):on&&trkOwn(on.text, k)]).filter(f=>f[1]), was=trkLooks().find(l=>same(l.name));
       const row=(keep.find(f=>f[0]==="recipe")||[])[1], over=lwOver(row||trkRow(base), Object.fromEntries(keep.filter(f=>f[0]!=="recipe"))), kept=(row||over.recipe!==trkRow(base)?[["recipe", over.recipe]]:[]).concat(Object.entries(over.own));
       const go=()=>{ if(was){ name=was.name; trkLooksLess(was); } const own="{ name: "+JSON.stringify(name)+", mode: "+JSON.stringify(base)+kept.map(f=>", "+f[0]+": "+f[1]).join("")+" }", now=fxText("looks"), list=trkLooks(), last=list[list.length-1];
-        trkLooksPut(last?now.slice(0, last.comma||last.e)+(last.comma?"":",")+"\n\t"+own+now.slice(last.comma||last.e):"[\n\t"+own+"\n]"); fxCommit(key, trkBare(trkPut(text, "mode", JSON.stringify(name)), true)); trailLanes(); histSoon(); };
-      if(was) appAsk("Replace "+was.name+"?", "Every trail with this look changes.", [{ label:"Cancel", quiet:true }, { label:"Replace", primary:true, act:go }]); else go(); });
+        trkLooksPut(last?now.slice(0, last.comma||last.e)+(last.comma?"":",")+"\n\t"+own+now.slice(last.comma||last.e):"[\n\t"+own+"\n]"); trkDress(name, trkBare(trkPut(text, "mode", JSON.stringify(name)), true)); trailLanes(); histSoon(); };
+      if(was) appAsk("Replace "+was.name+"?", "Every trail with this style changes.", [{ label:"Cancel", quiet:true }, { label:"Replace", primary:true, act:go }]); else go(); });
   }
   // one of them gone: the trails that had it keep how they look
   function trkLookDrop(name){
-    const l=trkLook(name), key=trkKey(); if(!l||!key) return; const over=t=>trkKept().reduce((x, k)=>{ const v=trkOwn(l.text, k); return v!==undefined&&trkOwn(x, k)===undefined?trkPut(x, k, v):x; }, trkPut(t, "mode", JSON.stringify(l.mode)));
-    TRAIL.data.entries.forEach((e, i)=>{ const k="entry:"+i; if(fxText(k)&&trkUnquote(trkOwn(fxText(k), "mode"))===name) TRAIL.edits[k]=over(fxText(k)); });
-    trkLooksLess(l); fxCommit(key, fxText(key)); trailLanes(); histSoon();
+    const l=trkLook(name), key=trkKey(); if(!l||!key) return; const L=trkMap(l.text), mode=JSON.stringify(l.mode), all=trkAllText(), D=trkMap(all), raws=trkEntries().map(i=>[i, fxText("entry:"+i)]), is=v=>trkUnquote(v)===name;
+    const wants=raws.map(r=>{ const w=trkDrawn(trkMap(r[1]), D); if(is(w.mode)){ w.mode=mode; if(w.recipe===undefined&&L.recipe!==undefined) w.recipe=L.recipe; } return w; }), keep=trkKept().filter(k=>L[k]!==undefined&&(!trkNames("{}")||k==="recipe"?D[k]===undefined:true)), lost=L.recipe!==undefined&&!trkShared("recipe");
+    trkLooksLess(l); TRK.looks=null; trkMake(raws, is(D.mode)?keep.filter(k=>k!=="recipe"||!lost).reduce((t, k)=>trkPut(t, k, L[k]), trkPut(all, "mode", lost?null:mode)):all, wants, raws.map(()=>[])); fxCommit(key, fxText(key)); trailLanes(); histSoon();
   }
+  // ── ALL MOVES AND THIS MOVE. a change goes to `trailDefaults`, which every move starts from, unless This Move is chosen: then it
+  // goes on the open move's own line. a move that said the same as the open one follows it, and one that says something else keeps it
+  function trkAllCan(){ return !!TRAIL.data.defaultsCan; }
+  function trkScope(){ return trkAllCan()&&TRK.scope!=="this"?"all":"this"; }
+  function trkScopeSet(s){ TRK.scope=s; TRK.held=false; trkDraw(); }
+  function trkAllText(){ return fxText("defaults")||"{}"; }
+  function trkAllPut(text){ trkEdit("defaults", text===("{}")&&!TRAIL.data.defaultsText?"":text); }
+  function trkEdit(key, text){ const e=key.indexOf("entry:")===0&&TRAIL.data.entries[+key.slice(6)]; if(text===trailCodeOnDisk(key)&&!(e&&e.added)) delete TRAIL.edits[key]; else TRAIL.edits[key]=text; }
+  // (what an object says, as a map. a value of null is one it leaves unsaid)
+  function trkMap(text){ const m=TRK.maps=TRK.maps&&TRK.maps.size<3000?TRK.maps:new Map(); if(!m.has(text)) m.set(text, Object.fromEntries(trailFields(text).filter(f=>f[1]!=="null"))); return m.get(text); }
+  function trkDefaults(){ const t=trkAllText(); return t==="{}"&&TRAIL.edits.defaults===undefined?TRAIL.data.defaults||[]:Object.entries(trkMap(t)).map(f=>({ key:f[0], value:f[1] })); }
+  // whether the look a move has is over `trailDefaults`: one it names itself is. (in a script from before moves took a recipe from there, any is)
+  function trkNames(text){ return trkMap(text).mode!==undefined||!trkShared("recipe"); }
+  function trkFixed(k){ return /^(move|frames|frontBox|backBox|name)$/.test(k); }
+  function trkWorn(own, all){ const l=trkLook(trkUnquote(own.mode===undefined?all.mode:own.mode)); return l?trkMap(l.text):{}; }
+  // a move's line with what it gets from `trailDefaults` written out
+  function trkFlat(text, all){ if(!fxParse(text)) return text; all=trkMap(all||trkAllText()); const own=trkMap(text), names=trkNames(text), look=names?trkWorn(own, all):{};
+    return Object.keys(all).reduce((t, k)=>trkFixed(k)||own[k]!==undefined||names&&k==="recipe"||k!=="mode"&&look[k]!==undefined?t:trkPut(t, k, all[k]), text); }
+  // all a move is drawn with: its mode, a recipe over that mode's, and each setting something says
+  function trkDrawn(own, all){ const names=own.mode!==undefined||!trkShared("recipe"), look=trkWorn(own, all), out={}, one=(...v)=>v.find(x=>x!==undefined);
+    Object.keys(Object.assign({}, look, all, own)).filter(k=>!trkFixed(k)).forEach(k=>{ const v=k==="mode"?one(own[k], all[k]):k==="recipe"?one(own[k], names?undefined:all[k]):names?one(own[k], look[k], all[k]):one(own[k], all[k], look[k]); if(v!==undefined) out[k]=v; }); return out; }
+  function trkSame(a, b){ return Object.keys(Object.assign({}, a, b)).every(k=>a[k]===b[k]); }
+  function trkText(){ const t=fxText(trkKey()); return trkScope()==="all"?trkFlat(t):t; }
+  // whether `trailDefaults` can hold it: what the script reads there, but for a part a mode leaves each move to give
+  function trkShared(k){ return k==="mode"||(TRAIL.data.defaultReads||[]).includes(k)&&!trkFixed(k)&&!trkGiven(k); }
+  function trkGiven(k){ return Object.values(TRAIL.data.modeTexts||{}).some(r=>trkMap(r)[k]==='""'); }
+  function trkEntries(){ return TRAIL.data.entries.map((e, i)=>i).filter(i=>!entryGone(i)&&fxParse(fxText("entry:"+i))); }
+  function trkShot(){ return { flat:trkText(), all:trkAllText(), raws:trkEntries().map(i=>[i, fxText("entry:"+i)]) }; }
+  // `trailDefaults` and every move's line, written so that each move is drawn as `wants` has it. (`drops`: what a move no longer
+  // needs to say, if the defaults say it. what only some of them are to have goes on their own lines)
+  function trkMake(raws, all, wants, drops){
+    Object.keys(trkMap(all)).filter(k=>!trkFixed(k)&&k!=="recipe"&&wants.some(w=>w[k]===undefined)).forEach(k=>{ all=trkPut(all, k, null); }); trkAllPut(all); const D=trkMap(all);
+    raws.forEach(([i, t], n)=>{ const w=wants[n]; t=drops[n].reduce((x, k)=>trkPut(x, k, null), t); let e=trkDrawn(trkMap(t), D);
+      if(e.mode!==w.mode||e.recipe!==w.recipe){ ["mode", "recipe"].forEach(k=>{ t=trkPut(t, k, w[k]===undefined?null:w[k]); }); e=trkDrawn(trkMap(t), D); }
+      Object.keys(Object.assign({}, e, w)).forEach(k=>{ if(e[k]!==w[k]) t=trkPut(t, k, w[k]===undefined?null:w[k]); }); trkEdit("entry:"+i, t); }); }
+  // the open move as `text` has it, and with it the moves that say nothing else for themselves. a new look goes to those that had the same one
+  function trkSpread(shot, text){
+    if(trkScope()==="this") return trkEdit(trkKey(), text);
+    const was=trkMap(shot.flat), now=trkMap(text), D=trkMap(shot.all), keys=Object.keys(Object.assign({}, was, now)).filter(k=>!trkFixed(k)&&was[k]!==now[k]), pair=["mode", "recipe"], pairs=keys.some(k=>pair.includes(k)), at=trkDrawn(was, D), parts=keys.filter(k=>!pair.includes(k)&&(pairs||now[k]===undefined||now[k]!==at[k]));      // (what it is drawn with already is no change)
+    const over=parts.filter(k=>trkShared(k)||now[k]===undefined).concat(pairs&&(now.recipe===undefined||trkShared("recipe"))?pair:[]), all=over.reduce((t, k)=>trkPut(t, k, now[k]===undefined?null:now[k]), shot.all), next=trkMap(all);
+    const wants=[], drops=[]; shot.raws.forEach(([i, t])=>{ const own=trkMap(t), had=trkDrawn(own, D), look=own.mode!==undefined?trkWorn(own, D):{};
+      if(i===TRAIL.entry){ wants.push(trkDrawn(now, next)); drops.push(keys); return; }
+      const same=pairs&&(own.mode===undefined&&own.recipe===undefined||pair.every(k=>had[k]===at[k])); if(pairs&&!same){ wants.push(had); drops.push([]); return; }
+      const line=Object.assign({}, trkMap(trkFlat(t, shot.all))), put=(k, v)=>{ if(v===undefined) delete line[k]; else line[k]=v; }, takes=parts.filter(k=>trkShared(k)?own[k]===undefined&&look[k]===undefined||had[k]===at[k]:pairs&&now[k]===undefined);
+      takes.concat(same?pair:[]).forEach(k=>put(k, now[k])); wants.push(trkDrawn(line, next)); drops.push(takes.concat(same?pair:[])); });
+    trkMake(shot.raws, all, wants, drops); }
+  // how everything was before the drag that has not been set yet. (the button is let go of before the setting is told of it)
+  function trkFrom(){ return TRK.base&&TRK.to===trkState()?TRK.base:null; }
+  function trkWrite(text){ const shot=trkShot(), from=trkFrom()||shot, key=trkKey(); TRK.held=false; TRK.base=null; trkSpread(shot, text); trkTell(from); fxCommit(key, fxText(key)); }
+  // what a change to all moves did, said until something else is changed: how many are drawn another way, and how many say something else for themselves
+  function trkState(){ return JSON.stringify([trkScope(), TRAIL.entry, trkAllText()].concat(trkEntries().map(i=>fxText("entry:"+i)))); }
+  function trkTell(from){ TRK.note=null; if(trkScope()!=="all") return; const was=trkMap(from.all), D=trkMap(trkAllText()), old=new Map(from.raws), raws=trkEntries().map(i=>[i, fxText("entry:"+i)]).filter(r=>old.has(r[0])), had=raws.map(r=>trkDrawn(trkMap(old.get(r[0])), was)), has=raws.map(r=>trkDrawn(trkMap(r[1]), D)), n=raws.findIndex(r=>r[0]===TRAIL.entry); if(n<0) return;
+    const pair=["mode", "recipe"], all=Object.keys(Object.assign({}, had[n], has[n])).filter(k=>had[n][k]!==has[n][k]&&!trkGiven(k)), keys=all.some(k=>pair.includes(k))?pair:all; if(!keys.length) return;
+    const kept=raws.filter((q, i)=>keys.some(k=>has[i][k]!==has[n][k]&&(has[n][k]!==undefined||trkMap(q[1])[k]!==undefined))).map(q=>q[0]); TRK.note={ keys:keys, changed:has.filter((h, i)=>!trkSame(h, had[i])).length, kept:kept, at:trkState() }; }
+  // the same change to those that kept their own
+  function trkToo(){ const note=TRK.note, key=trkKey(), all=trkAllText(), D=trkMap(all); if(!note||note.at!==trkState()) return; const open=trkDrawn(trkMap(fxText(key)), D), raws=trkEntries().map(i=>[i, fxText("entry:"+i)]), pairs=note.keys.includes("mode"), does=r=>note.kept.includes(r[0]);
+    const wants=raws.map(r=>{ const own=trkMap(r[1]); if(!does(r)) return trkDrawn(own, D); const line=Object.assign({}, trkMap(trkFlat(r[1]))), put=(k, v)=>{ if(v===undefined) delete line[k]; else line[k]=v; }; note.keys.forEach(k=>put(k, open[k]));
+      if(pairs) Object.keys(Object.assign({}, line, open)).filter(k=>k!=="mode"&&trkGiven(k)).forEach(k=>put(k, open[k]===undefined?undefined:own[k]===undefined?open[k]:own[k])); return trkDrawn(line, D); });
+    trkMake(raws, all, wants, raws.map(r=>does(r)?note.keys:[])); TRK.note={ keys:note.keys, changed:note.changed+note.kept.length, kept:[], at:trkState() }; fxCommit(key, fxText(key)); trailVars(); trailLanes(); histSoon(); }
+  // the open move's settings are now the look `name`, which it wears as `text`. in Default so does each move that had the same look, where it stays as it was
+  function trkDress(name, text){ if(trkScope()==="this") return trkWrite(text);
+    const key=trkKey(), raw=fxText(key), all=trkAllText(), D=trkMap(all), L=trkMap(trkLook(name).text), at=trkDrawn(trkMap(raw), D), kept=trkKept(), mode=JSON.stringify(name), raws=trkEntries().map(i=>[i, fxText("entry:"+i)]), mine=trkMap(raw).mode!==undefined||trkMap(raw).recipe!==undefined;
+    const had=raws.map(r=>trkDrawn(trkMap(r[1]), D)), does=had.map((h, n)=>raws[n][0]===TRAIL.entry||["mode", "recipe"].every(k=>h[k]===at[k])&&kept.slice(1).every(k=>L[k]!==undefined?h[k]!==undefined:h[k]===at[k]||lwStays(k)));
+    const next=mine?all:kept.filter(k=>L[k]!==undefined&&D[k]===L[k]).reduce((t, k)=>trkPut(t, k, null), trkPut(trkPut(all, "recipe", null), "mode", mode));
+    trkMake(raws, next, raws.map((r, n)=>{ if(!does[n]) return had[n]; const w=Object.assign({}, had[n], { mode:mode }); delete w.recipe; if(r[0]===TRAIL.entry) kept.slice(1).forEach(k=>{ if(L[k]!==undefined) w[k]=L[k]; else if(!lwStays(k)) delete w[k]; }); return w; }),
+      had.map((h, n)=>does[n]?["mode", "recipe"].concat(kept.filter(k=>h[k]===L[k])):[])); fxCommit(key, fxText(key)); }
+  // whether the open move is set apart from most of the others in this: said on its own line, and not what they have
+  function trkApart(raw, k, rest){ if(trkMap(raw)[k]===undefined) return false; const v=trkMap(raw)[k]; return rest.filter(d=>d[k]===v).length*2<rest.length; }
+  // one setting of the open move, given to every move
+  function trkShare(k){ const key=trkKey(), raw=fxText(key), own=trkOwn(raw, k), v=own!==undefined?own:trkFalls(raw, k); if(v==null) return; const all=trkAllText(), raws=trkEntries().map(i=>[i, fxText("entry:"+i)]);
+    trkMake(raws, trkShared(k)?trkPut(all, k, v):all, raws.map(r=>Object.assign(trkDrawn(trkMap(r[1]), trkMap(all)), { [k]:v })), raws.map(()=>[k])); fxCommit(key, fxText(key)); trailVars(); histSoon(); }
+  function trkModeOf(text){ return trkUnquote(trkOwn(text, "mode")||(trkDefaults().find(q=>q.key==="mode")||{}).value); }
   function trkBare(text, stay){ return trkKept().filter(k=>!stay||!lwStays(k)).reduce((t, k)=>trkPut(t, k, null), text); }
-  function trkReset(){ TRK.held=false; const key=trkKey(), text=fxText(key); fxCommit(key, trkBare(trkMode(text)==="CUSTOM"?trkTo(text, trkNear(trkRowOf(text))):text)); trailVars(); trailLanes(); histSoon(); }
+  // (a move that has every move's look goes back to that, mode and all)
+  function trkClean(text){ if(trkScope()==="this"&&trkDefaults().some(q=>q.key==="mode")) return lwParts().concat("mode", Object.keys(trkMap(trkRowOf(text))).filter(trkGiven)).reduce((t, k)=>trkPut(t, k, null), trkBare(text)); return trkBare(trkMode(text)==="CUSTOM"?trkTo(text, trkNear(trkRowOf(text))):text); }
+  function trkReset(){ trkWrite(trkClean(trkText())); trailVars(); trailLanes(); histSoon(); }
   function trkKey(){ const b=$("trail-look"); return b&&b.dataset.doc; }
   function trkOwn(text, k){ const o=fxParse(text), f=o&&(o.fields||[]).find(x=>x.key===k); return f?text.slice(f.vs, f.ve):undefined; }
   function trkUnquote(v){ v=String(v||"").trim(); return /^(["'])[^]*\1$/.test(v)?v.slice(1, -1).replace(/\\([^])/g, "$1"):v; }
   // the look a trail has: its own, the defaults', else what the kit starts one with
-  function trkMode(text){ const m=trkUnquote(trkOwn(text, "mode")||((TRAIL.data.defaults||[]).find(q=>q.key==="mode")||{}).value); return trkAll().includes(m)?m:/sword/.test(trkOwn(text, "shape")||"")?"SWORD_TRAIL":"COMET_TRAIL"; }
+  function trkMode(text){ const m=trkUnquote(trkOwn(text, "mode")||(trkDefaults().find(q=>q.key==="mode")||{}).value); return trkAll().includes(m)?m:/sword/.test(trkOwn(text, "shape")||"")?"SWORD_TRAIL":"COMET_TRAIL"; }
   // what a setting is where the entry does not say: the character's defaults, the mode's row, what the setting starts as
-  function trkFalls(text, k){ const d=TRAIL.data, all=(d.defaults||[]).find(q=>q.key===k), row=trkOwn(trkRowOf(text), k), l=trkLook(trkMode(text)), look=l&&trkOwn(l.text, k); return look!==undefined?look:all?all.value:row!==undefined?row:d.settings[k].start; }
+  function trkFalls(text, k){ const d=TRAIL.data, all=trkDefaults().find(q=>q.key===k), row=trkOwn(trkRowOf(text), k), l=trkLook(trkMode(text)), look=l&&trkMap(l.text)[k]; return look!=null&&(trkNames(text)||!all)?look:all?all.value:row!==undefined?row:d.settings[k].start; }
   function trkPut(text, k, v){ const o=fxAt(fxParse(text), []); if(!o) return text; const has=o.fields.some(f=>f.key===k); return v===null?(has?fxRemoveText(text, [k]):text):has?fxSetText(text, [k], v):fxAddText(text, [], k, v); }
-  function trkSet(k, v){ TRK.held=false; const key=trkKey(); fxCommit(key, trkPut(fxText(key), k, v)); histSoon(); }
+  function trkSet(k, v){ trkWrite(trkPut(trkText(), k, v)); histSoon(); }
   // (while it is dragged: drawn once a frame, and written as an edit when it is let go)
-  function trkDrag(k, v){ trkDragTo(trkPut(fxText(trkKey()), k, v)); }
-  function trkDragTo(text){ const key=trkKey(); if(text===fxText(key)) return; TRK.held=true; TRAIL.edits[key]=text; TRAIL.sims={}; trkSync(); peerSoon(); if(!TRK.soon) TRK.soon=requestAnimationFrame(()=>{ TRK.soon=0; trailSimNow(); }); }      // (drawn as its answer comes)
+  function trkDrag(k, v){ trkDragTo(trkPut(trkText(), k, v)); }
+  function trkDragTo(text){ if(text===trkText()) return; if(!TRK.held) TRK.base=trkFrom()||trkShot(); TRK.held=true; trkSpread(TRK.base, text); TRK.to=trkState(); TRAIL.sims={}; trkSync(); peerSoon(); if(!TRK.soon) TRK.soon=requestAnimationFrame(()=>{ TRK.soon=0; trailSimNow(); }); }      // (drawn as its answer comes)
   // (what its old mode left each move to give goes with that mode)
   function trkTo(text, mode){ const was=trkMode(text), left=trailFields(trkRowOf(text)).filter(f=>f[1]==='""'&&trkOwn(trkRow(mode), f[0])===undefined);
     if(mode==="CUSTOM") return was===mode&&trkOwn(text, "recipe")?text:lwInto(text, lwTake(text));      // (as it is now, on a line of its own)
@@ -187,32 +267,32 @@
     return left.reduce((t, f)=>trkPut(t, f[0], null), trkPut(trkPut(text, "recipe", null), "mode", JSON.stringify(mode))); }
   function trkGive(text, mode){ text=trkTo(text, mode);
     trailFields(trkRow(mode)).forEach(f=>{ if(f[1]==='""'&&trkOwn(text, f[0])===undefined) text=trkPut(text, f[0], f[1]); }); return text; }      // (one its row leaves empty is each move's to give)
-  function trkWear(mode){ const key=trkKey(), text=trkGive(fxText(key), mode);
-    const e=TRAIL.data.entries[TRAIL.entry]; if(e&&e.added) e.mode=mode; fxCommit(key, text); trailLanes(); histSoon(); }
+  function trkWear(mode){ const e=TRAIL.data.entries[TRAIL.entry]; if(e&&e.added) e.mode=mode; trkWrite(trkGive(trkText(), mode)); trailLanes(); histSoon(); }
   function trkHex(v){ return /^(0x[0-9a-f]{1,6}|\d+)$/i.test(String(v))?"#"+(Number(v)&0xFFFFFF).toString(16).padStart(6, "0"):null; }
   function trkSwatches(){ const d=TRAIL.data, out=[], far=(a, b)=>[1, 3, 5].reduce((t, i)=>t+Math.abs(parseInt(a.substr(i, 2), 16)-parseInt(b.substr(i, 2), 16)), 0); const add=v=>{ const h=trkHex(v); if(h&&out.every(o=>far(o, h)>70)) out.push(h); };
-    d.entries.forEach((e, i)=>["color", "accent"].forEach(k=>add(trkOwn(fxText("entry:"+i), k)))); out.length=Math.min(out.length, 6); TRK_HUES.forEach(add); return out.slice(0, 12); }
+    d.entries.forEach((e, i)=>["color", "accent"].forEach(k=>add(trkOwn(fxText("entry:"+i), k)))); ["color", "accent"].forEach(k=>add(trkOwn(trkAllText(), k))); out.length=Math.min(out.length, 6); TRK_HUES.forEach(add); return out.slice(0, 12); }
   function trkDraw(){
     const box=$("trail-look"), d=TRAIL.data; if(!box) return; if(!trkOn()||!fxParse(fxText(box.dataset.doc))){ box.innerHTML=""; return; } if(LW.on&&box.firstChild) return;
     const can=Object.keys(d.settings).sort((a, b)=>d.settings[a].at-d.settings[b].at), x=k=>"<button class='fx-x' title='Reset' onclick='trkSet(\""+k+"\", null)'>×</button>", say=k=>trailEsc(trkWords(k.replace(/([a-z])([A-Z])/g, "$1 $2")));
-    const html="<div class='l-label'>Look</div><div class='lk-tiles'>"+trkAll().map(m=>"<button class='lk-tile' data-mode='"+trailEsc(m)+"' onclick='trkWear(this.dataset.mode)'><span>"+trailEsc(trkName(m))+"</span></button>").join("")+(lwCan()?"<button class='lk-tile lk-plus' title='New Look' onclick='lwOpen()'><b>+</b></button>":"")+"</div>"
+    const html=(trkAllCan()?"<div class='lk-top'><div class='tb-seg lk-scope' role='group' aria-label='Edit'>"+[["all", "Default"], ["this", "This Move"]].map(q=>"<button class='tv-seg"+(trkScope()===q[0]?" on":"")+"' aria-pressed='"+(trkScope()===q[0])+"' onclick='trkScopeSet(\""+q[0]+"\")'>"+q[1]+"</button>").join("")+"</div><div class='lk-note' role='status'><span></span><button class='inj-act' onclick='trkToo()'>Change Those Too</button></div></div>":"")+trkKinds(trkAll(), m=>"<button class='lk-tile' data-mode='"+trailEsc(m)+"' onclick='trkWear(this.dataset.mode)'><span>"+trailEsc(trkName(m))+"</span></button>", lwCan()?"<button class='lk-tile lk-plus' title='New Style' onclick='lwOpen()'><b>+</b></button>":"")
       +can.filter(k=>d.settings[k].color).map(k=>"<div class='lk-row' data-k='"+k+"'><span class='k'>"+say(k)+"</span><span class='fx-color'><input type='color' title='"+say(k)+"' oninput='trkDrag(\""+k+"\", \"0x\"+this.value.slice(1).toUpperCase())' onchange='trkSet(\""+k+"\", \"0x\"+this.value.slice(1).toUpperCase())'><input class='v' placeholder='Auto' spellcheck='false' onchange='trkSet(\""+k+"\", this.value.trim()===\"\"?null:fxHex(this.value.trim(), true))'></span>"+x(k)
         +"<span class='lk-sw'></span></div>").join("")
       +can.filter(k=>!d.settings[k].color&&d.settings[k].least!==null).map(k=>{ const s=d.settings[k], lim="min='"+s.least+"' max='"+s.most+"' step='"+(s.whole?1:0.01)+"'";
         return "<div class='lk-row' data-k='"+k+"'><span class='k'>"+say(k)+"</span><input type='range' title='"+say(k)+"' "+lim+" oninput='trkDrag(\""+k+"\", this.value)' onchange='trkSet(\""+k+"\", this.value)'><input type='number' class='v' "+lim+" onchange='trkNumber(this)'>"+x(k)+"</div>"; }).join("")
       +(lwPanel()?lwMore():"")
-      +"<div class='tv-row lk-do'>"+(d.looksRead?"<button class='inj-act' data-do='save' onclick='trkSave()'>Save as New Look</button>":"")+"<button class='inj-act' data-do='reset' onclick='trkReset()'>Reset to Defaults</button></div>";
+      +"<div class='tv-row lk-do'>"+(d.looksRead?"<button class='inj-act' data-do='save' onclick='trkSave()'>Save as New Style</button>":"")+"<button class='inj-act' data-do='reset' onclick='trkReset()'>"+(trkScope()==="this"&&trkDefaults().some(q=>q.key==="mode")?"Use Default":"Reset Style")+"</button>"+"</div>";
     if(box.has===html&&box.firstChild) return trkSync(); box.has=html; box.innerHTML=html;
     box.querySelectorAll(".lk-tile[data-mode]").forEach(t=>{ const p=TRK.pics[t.dataset.mode]||(TRK.pics[t.dataset.mode]=document.createElement("canvas")); t.prepend(p); });
     trkSync();
   }
   function trkNumber(el){ const k=el.closest(".lk-row").dataset.k, s=TRAIL.data.settings[k], n=parseFloat(el.value); if(!isFinite(n)) return trkSet(k, null); trkSet(k, String(s.whole?Math.round(n):Math.min(Math.max(n, s.least), s.most))); }
   function trkSync(){      // the controls as the entry has them now
-    const box=$("trail-look"); if(!box||!box.firstChild) return; const text=fxText(box.dataset.doc), mode=trkMode(text), sw=trkSwatches();
+    const box=$("trail-look"); if(!box||!box.firstChild) return; const raw=fxText(box.dataset.doc), text=trkText(), mode=trkMode(text), sw=trkSwatches(); const all=trkMap(trkAllText()), rest=trkAllCan()&&trkEntries().filter(i=>i!==TRAIL.entry).map(i=>trkDrawn(trkMap(fxText("entry:"+i)), all));
+    const top=box.querySelector(".lk-note"), note=!TRK.held&&TRK.note&&TRK.note.at===trkState()?TRK.note:null, moves=n=>n+" move"+(n===1?"":"s"); if(top){ top.classList.toggle("on", !!note); if(note){ top.firstChild.textContent=moves(note.changed)+" changed"+(note.kept.length?", "+note.kept.length+" kept "+(note.kept.length===1?"its":"their")+" own":""); top.lastChild.style.display=note.kept.length?"":"none"; } }
     box.querySelectorAll(".lk-tile[data-mode]").forEach(t=>{ const on=t.dataset.mode===mode; t.classList.toggle("on", on); t.setAttribute("aria-pressed", on); });
-    box.querySelectorAll(".lk-do button").forEach(b=>{ b.disabled=trkBare(text)===text; });
+    box.querySelectorAll(".lk-do button").forEach(b=>{ b.disabled=b.dataset.do==="reset"?trkClean(text)===text:trkBare(text)===text; });
     if(box.querySelector(".lw-step")&&!LW.on){ lwHold(); lwSync(box.querySelector(".lw-step")); }
-    box.querySelectorAll(".lk-row").forEach(r=>{ const k=r.dataset.k, set=(TRAIL.data.settings||{})[k]; if(!set) return; const own=trkOwn(text, k), v=own!==undefined?own:trkFalls(text, k); r.classList.toggle("own", own!==undefined);
+    box.querySelectorAll(".lk-row").forEach(r=>{ const k=r.dataset.k, set=(TRAIL.data.settings||{})[k]; if(!set) return; const own=trkOwn(text, k), v=own!==undefined?own:trkFalls(text, k); r.classList.toggle("own", own!==undefined); const from=rest&&trkApart(raw, k, rest)?"This Move":""; if(r.dataset.from!==from) r.dataset.from=from;
       if(set.color){ const h=trkHex(v), well=r.querySelector("input[type=color]"); if(document.activeElement!==well) well.value=h||"#000000"; well.classList.toggle("none", !h); r.querySelector(".v").value=own!==undefined?(trkHex(own)||own).toUpperCase():""; r.querySelector(".v").placeholder=h?h.toUpperCase():"Auto";
         const s=r.querySelector(".lk-sw"), sig=sw.join()+"|"+h; if(s.dataset.sig!==sig){ s.dataset.sig=sig; s.innerHTML=sw.map(c=>"<button style='background:"+c+"' title='"+c.toUpperCase()+"'"+(c===h?" class='on'":"")+" onclick='trkSet(\""+k+"\", \"0x"+c.slice(1).toUpperCase()+"\")'></button>").join(""); } }
       else { r.querySelector("input[type=range]").value=v; r.querySelector(".v").value=isFinite(+v)?String(+(+v).toFixed(2)):v; } });
@@ -236,10 +316,10 @@
   function trkRun(d){ if(TRK.runOf!==d.run){ TRK.runOf=d.run; TRK.run=Object.assign({}, d.run, d.run.kit||{}, { kit:null, stats:{ floorHeadPosition:60 } }); TRK.run.sprites=Object.assign({}, TRK.run.sprites, { lookShoe:{ smear:{ total:1, frames:[[0]], syms:[{ img:"shoe", x:-7.5, y:-4.5, sx:1, sy:1, rot:0 }] } } }); } return TRK.run; }
   // one look on its example, with the open trail's own settings
   function trkPic(mode, then){
-    const d=TRAIL.data, cv=TRK.pics[mode]; if(!cv||!d.run) return then({}); const worn=trkTo(fxText("entry:"+TRAIL.entry), mode), scene=trkScene(mode, trkOwn(worn, "recipe")), move=LOOK_MOVES[scene];
+    const d=TRAIL.data, cv=TRK.pics[mode]; if(!cv||!d.run) return then({}); const worn=trkTo(trkFlat(fxText("entry:"+TRAIL.entry)), mode), scene=trkScene(mode, trkOwn(worn, "recipe")), move=LOOK_MOVES[scene];
     let text=worn; const put={ move:'"'+scene+'"', frontBox:"CollisionBoxType.CUSTOMB", backBox:move.raw.CUSTOMC?"CollisionBoxType.CUSTOMC":null, frames:null };
     if(scene==="run") Object.assign(put, { sprite:'"lookShoe"', spriteAnimation:'"smear"', spriteSize:"[15, 9]", stretch:"0", spacing:"4", bandStrength:"[[0, 0.6], [1, 0]]" }); Object.keys(put).forEach(k=>{ text=trkPut(text, k, put[k]); });
-    trailAsk("tile", trailJob({ entries:[{ move:scene }], moves:{ [scene]:move }, defaults:d.defaults, looksRead:d.looksRead, run:trkRun(d), fps:60 }, 0, { text:text }), sim=>{ try{ trkPaint(cv, sim, move); } finally{ then(sim); } }); }
+    trailAsk("tile", trailJob({ entries:[{ move:scene }], moves:{ [scene]:move }, defaults:trkDefaults(), looksRead:d.looksRead, run:trkRun(d), fps:60 }, 0, { text:text }), sim=>{ try{ trkPaint(cv, sim, move); } finally{ then(sim); } }); }
   function trkPaint(cv, sim, move){
     const was=TRAIL.imgs, pool=TRAIL.scratch, W=192, H=112, ctx=cv.getContext("2d"); TRAIL.imgs=Object.assign({}, was, TRK.art); TRAIL.scratch=TRK.scratch;
     try{
