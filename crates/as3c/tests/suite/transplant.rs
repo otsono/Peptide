@@ -73,7 +73,7 @@ pub fn check() {
 
     let (abc, _) = compile_into(abc, &[src("Case.as", CASE)]).unwrap();
     // (the constructor is still the package's: hp starts at 12; the static constant reads the new value)
-    assert_eq!(common::run(&ssf2_converter::abc_codec::write(&abc), &["Case".to_string()]), [Ok("attack 10 20|fighter base|new 2|made|heavy attack 10 20".to_string())]);
+    assert_eq!(common::run(&as3c::abc::write(&abc), &["Case".to_string()]), [Ok("attack 10 20|fighter base|new 2|made|heavy attack 10 20".to_string())]);
 }
 
 #[test]
@@ -109,11 +109,11 @@ fn a_method_that_gives_back_anything_can_be_replaced_by_one_that_gives_back_noth
 
 #[test]
 fn a_package_takes_the_change_in_its_own_code_block_and_new_classes_in_one_of_their_own() {
-    let shipped = ssf2_converter::abc_codec::write(&compile(&[src("Base.as", SHIPPED), src("Fighter.as", FIGHTER)]).unwrap());
+    let shipped = as3c::abc::write(&compile(&[src("Base.as", SHIPPED), src("Fighter.as", FIGHTER)]).unwrap());
     let swf = as3c::movie(&shipped, "game.Fighter", 29).unwrap();
-    let blocks = |swf: &[u8]| -> Vec<ssf2_converter::abc_codec::Abc> {
+    let blocks = |swf: &[u8]| -> Vec<as3c::abc::Abc> {
         let buf = swf::decompress_swf(swf).unwrap();
-        swf::parse_swf(&buf).unwrap().tags.iter().filter_map(|t| match t { swf::Tag::DoAbc2(a) => Some(ssf2_converter::abc_codec::parse(a.data).unwrap()), _ => None }).collect()
+        swf::parse_swf(&buf).unwrap().tags.iter().filter_map(|t| match t { swf::Tag::DoAbc2(a) => Some(as3c::abc::parse(a.data).unwrap()), _ => None }).collect()
     };
     let (out, changed) = as3c::into_package(&swf, &[src("Fighter.as", EDIT)]).unwrap();
     assert_eq!(changed.added, vec!["game.Fighter.twice", "game.Fighter.made"]);

@@ -461,7 +461,7 @@ pub fn write(swf_bytes: &[u8], changes: &[Change]) -> Result<(Vec<u8>, Vec<Strin
     let buf = swf::decompress_swf(swf_bytes)?;
     let parsed = swf::parse_swf(&buf)?;
     let version = buf.header.version();
-    let ranges = crate::clip_write::tag_ranges(&buf.data)?;
+    let ranges = as3c::tags::tag_ranges(&buf.data)?;
     if ranges.len() != parsed.tags.len() { bail!("the package's tags read as {} and {}", ranges.len(), parsed.tags.len()); }
     // (each copy's id made one the package has free)
     let mut ids: HashMap<u16, u16> = HashMap::new();
@@ -502,7 +502,7 @@ pub fn write(swf_bytes: &[u8], changes: &[Change]) -> Result<(Vec<u8>, Vec<Strin
                 let head = u16::from_le_bytes([buf.data[a], buf.data[a + 1]]);
                 let body = if head & 0x3f == 0x3f { a + 6 } else { a + 2 };
                 let raw = &buf.data[body + 4..b];
-                let inner = crate::clip_write::tag_ranges(raw)?;
+                let inner = as3c::tags::tag_ranges(raw)?;
                 let tags: Vec<&swf::Tag> = s.tags.iter().filter(|t| !matches!(t, swf::Tag::End)).collect();
                 if inner.len() != tags.len() { bail!("clip {}'s tags read as {} and {}", s.id, inner.len(), tags.len()); }
                 // (the clip, then each copy of it, each with its own changes)

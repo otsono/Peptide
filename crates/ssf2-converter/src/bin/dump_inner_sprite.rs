@@ -41,7 +41,7 @@ fn main() {
                                 let sym = symbols.get(id).map(|s| s.as_str()).unwrap_or("?");
                                 println!("  [f{:2}] REPLACE id={} sym='{}' name={:?}", frame, id, sym, name);
                             }
-                            swf::PlaceObjectAction::Modify => {
+                            swf::PlaceObjectAction::Modify | swf::PlaceObjectAction::None => {
                                 println!("  [f{:2}] MODIFY depth={}", frame, po.depth);
                             }
                         }

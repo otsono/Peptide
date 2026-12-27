@@ -37,7 +37,7 @@ fn main() {
                 if let swf::Tag::PlaceObject(po) = stag {
                     let child_id = match &po.action {
                         swf::PlaceObjectAction::Place(id) | swf::PlaceObjectAction::Replace(id) => *id,
-                        swf::PlaceObjectAction::Modify => continue,
+                        swf::PlaceObjectAction::Modify | swf::PlaceObjectAction::None => continue,
                     };
                     let child_sym = sym_names.get(&child_id).cloned().unwrap_or_default();
                     if let Some(m) = &po.matrix {

@@ -3,16 +3,18 @@ name = "as3c"
 version = "0.1.0"
 edition = "2021"
 license = "Apache-2.0"
-description = "Peptide's ActionScript 3 compiler: AS3 source to AVM2 bytecode, no outside tools"
+description = "an ActionScript 3 compiler: source to AVM2 bytecode or a SWF, no Java or Flex needed"
+readme = "README.md"
 publish = false
 
 [dependencies]
 as3_parser = { path = "../as3-parser" }
-ssf2_converter = { path = "../ssf2-converter" }
 swf = { git = "https://github.com/ruffle-rs/ruffle", rev = "5edd0008936bc25b110ef071a1f45aec39fba1d5" }
 anyhow = "1.0"
 
+# (the tests and the examples only: neither the compiler nor its command line knows Peptide)
 [dev-dependencies]
+ssf2_converter = { path = "../ssf2-converter" }
 test_content = { path = "../test-content" }
 serde_json = { version = "1.0", features = ["float_roundtrip"] }
 # (the checks on real files: examples/real)

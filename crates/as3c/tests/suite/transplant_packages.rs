@@ -10,7 +10,7 @@
 
 use crate::common::{self, Load};
 use as3c::Source;
-use ssf2_converter::abc_codec::{self, Abc, Multiname, TraitKindData};
+use as3c::abc::{self as abc_codec, Abc, Multiname, TraitKindData};
 use std::sync::OnceLock;
 use test_content::{avm::write_code, source, Fighter, Parts, Stage};
 
@@ -164,7 +164,7 @@ bad:\ngetlocal0\npushstring wrong\ninitproperty s\nreturnvoid";
 fn beside_the_code(swf: &[u8], block: usize) -> Vec<Vec<u8>> {
     let data = swf::decompress_swf(swf).unwrap().data;
     let mut at = 0;
-    ssf2_converter::clip_write::tag_ranges(&data).unwrap().into_iter().filter(|&(a, _)| {
+    as3c::tags::tag_ranges(&data).unwrap().into_iter().filter(|&(a, _)| {
         let code = u16::from_le_bytes([data[a], data[a + 1]]) >> 6 == 82;
         at += code as usize;
         !(code && at == block + 1)

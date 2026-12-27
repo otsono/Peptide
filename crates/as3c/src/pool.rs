@@ -1,10 +1,10 @@
 //! the constant pool of the block being written: every string, namespace, name and number the
 //! code refers to, each kept once.
 
-use ssf2_converter::abc_codec::{Abc, Multiname, Namespace, NsSet};
+use crate::abc::{Abc, Multiname, Namespace, NsSet};
 use std::collections::HashMap;
 
-pub use ssf2_converter::abc_codec::{NS_INTERNAL, NS_PACKAGE, NS_PRIVATE, NS_PROTECTED, NS_STATIC_PROTECTED};
+pub use crate::abc::{NS_INTERNAL, NS_PACKAGE, NS_PRIVATE, NS_PROTECTED, NS_STATIC_PROTECTED};
 
 #[derive(Default)]
 pub struct Pool {
@@ -15,6 +15,7 @@ pub struct Pool {
     multinames: HashMap<(u32, u32), u32>,
     late: HashMap<u32, u32>,
     ints: HashMap<i32, u32>,
+    uints: HashMap<u32, u32>,
     doubles: HashMap<u64, u32>,
 }
 
@@ -41,6 +42,7 @@ impl Pool {
             }
         }
         for (i, v) in abc.ints.iter().enumerate() { p.ints.entry(*v).or_insert(i as u32 + 1); }
+        for (i, v) in abc.uints.iter().enumerate() { p.uints.entry(*v).or_insert(i as u32 + 1); }
         for (i, v) in abc.doubles.iter().enumerate() { p.doubles.entry(v.to_bits()).or_insert(i as u32 + 1); }
         p
     }
@@ -115,6 +117,14 @@ impl Pool {
         abc.ints.push(v);
         let i = abc.ints.len() as u32;
         self.ints.insert(v, i);
+        i
+    }
+
+    pub fn uint(&mut self, abc: &mut Abc, v: u32) -> u32 {
+        if let Some(i) = self.uints.get(&v) { return *i; }
+        abc.uints.push(v);
+        let i = abc.uints.len() as u32;
+        self.uints.insert(v, i);
         i
     }
 

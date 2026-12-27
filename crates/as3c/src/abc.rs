@@ -1,19 +1,6 @@
-//! abc_codec — a LOSSLESS AVM2 ABC (ActionScript Byte Code) reader + writer.
-//!
-//! The existing `abc_parser` is a lossy, extraction-oriented reader (flattened
-//! multinames, no namespaces/ns-sets, no method signatures/options, no metadata,
-//! no exception tables) — it cannot reproduce the input. To INJECT a runtime
-//! debug link into SSF2.swf we must parse the engine's ABC, add new strings /
-//! namespaces / multinames / methods / method-bodies, and re-serialize *exactly*
-//! (every untouched structure byte-identical). This module is that faithful
-//! codec, following the AVM2 Overview spec.
-//!
-//! Design: every pool/table is preserved verbatim as typed structs so the writer
-//! is the exact inverse of the reader. The method bytecode is kept opaque
-//! (`Vec<u8>`); we don't need to decode opcodes to add definitions, and an
-//! enter-frame hook only needs a small, well-understood splice (see `inject`).
-//!
-//! Round-trip invariant: parse(b) -> write -> b.
+//! a code block (AVM2's ABC, ActionScript Byte Code) read and written without loss: every pool and
+//! table is kept as it was, so a block read and written again is the same bytes, and one part can be
+//! changed with the rest left alone. a method's code stays bytes here: `bytecode` reads and changes it.
 
 use anyhow::{bail, Result};
 
@@ -615,13 +602,14 @@ mod tests {
     #[test]
     fn a_block_is_written_as_it_was_read() {
         let interpreter = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../src/ssf2_interp/peptide_interp.swf")).expect("src/ssf2_interp/peptide_interp.swf");
-        let interpreter = crate::swf_parser::parse(&interpreter).expect("a movie").abc_blocks.remove(0);
+        let interpreter = swf::decompress_swf(&interpreter[..]).expect("a movie");
+        let interpreter = swf::parse_swf(&interpreter).expect("a movie").tags.iter().find_map(|t| match t { swf::Tag::DoAbc2(a) => Some(a.data.to_vec()), _ => None }).expect("its code");
         for (name, bytes) in [("every kind", test_content::blocks::every_kind()), ("nothing", test_content::blocks::nothing()), ("compiled", test_content::api().block.clone()), ("interpreter", interpreter)] {
             assert!(write(&parse(&bytes).expect(name)) == bytes, "{name}");
         }
     }
 
-    /// What `abc_parser` leaves out is kept: signatures, defaults, metadata, sets, interfaces and handlers.
+    /// Everything a block can hold is kept: signatures, defaults, metadata, sets, interfaces and handlers.
     #[test]
     fn a_block_keeps_what_only_the_codec_reads() {
         let abc = parse(&test_content::blocks::every_kind()).unwrap();

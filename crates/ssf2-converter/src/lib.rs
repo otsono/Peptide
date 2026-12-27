@@ -98,7 +98,8 @@ pub mod fm_placement;
 pub mod vector_raster;
 pub mod morph;
 pub mod physics_sim;
-pub mod abc_codec;
+/// the compiler's reader and writer of code blocks, which the patcher changes the game's code with
+pub use as3c::abc as abc_codec;
 pub mod engine_probe;
 pub mod abc_inject;
 

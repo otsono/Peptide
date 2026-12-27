@@ -13,6 +13,7 @@
 //! land on (the first, where that frame is no longer played), so code that sends it to one still
 //! finds it.
 
+use as3c::tags::tag_ranges;
 use crate::clip_frames::{ClipDef, Mode, Play};
 use anyhow::{anyhow, bail, Result};
 use std::collections::{BTreeMap, HashMap};
@@ -195,26 +196,6 @@ pub fn same_but_code(a: &[u8], b: &[u8]) -> Result<bool> {
     };
     let (ra, rb) = (rest(&a.data)?, rest(&b.data)?);
     Ok(ra.len() == rb.len() && ra.iter().zip(&rb).all(|(&(s, e), &(t, f))| a.data[s..e] == b.data[t..f]))
-}
-
-/// each top-level tag's bytes, header and all, up to the End tag
-pub fn tag_ranges(data: &[u8]) -> Result<Vec<(usize, usize)>> {
-    let mut out = Vec::new();
-    let mut at = 0;
-    while at + 2 <= data.len() {
-        let head = u16::from_le_bytes([data[at], data[at + 1]]);
-        let (code, short) = (head >> 6, (head & 0x3f) as usize);
-        let (body, len) = if short == 0x3f {
-            let l = data.get(at + 2..at + 6).ok_or_else(|| anyhow!("a tag runs past the package"))?;
-            (at + 6, u32::from_le_bytes([l[0], l[1], l[2], l[3]]) as usize)
-        } else { (at + 2, short) };
-        if code == 0 { break }
-        let end = body + len;
-        if end > data.len() { bail!("a tag runs past the package") }
-        out.push((at, end));
-        at = end;
-    }
-    Ok(out)
 }
 
 /// the first character id past every one the package defines

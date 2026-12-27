@@ -165,7 +165,7 @@ pub fn check() {
     assert_eq!(classes, ["TopFriend", "game.Helper"]);
 
     let (abc, _) = compile_into(abc, &[src("Case.as", CASE)]).unwrap_or_else(|e| panic!("{}", e.join("\n")));
-    let got = common::run(&ssf2_converter::abc_codec::write(&abc), &["Case".to_string()]).remove(0).expect("the case did not throw");
+    let got = common::run(&as3c::abc::write(&abc), &["Case".to_string()]).remove(0).expect("the case did not throw");
     let want = [
         "attack 10 10+20 11 boom 20", "new base prot:f 9 t", "new 2 t", "HP=10", "30", "new 3,7,0", "new 1,2,2", "new later 10",
         "extra 5 new", "x", "heavy attack 10 10+20 11 boom 20", "4", "through heavy 9", "new s more", "friend new s more", "1 new5 2", "extra 5 new/new s more", "new2 1,2",

@@ -6,7 +6,7 @@
 use crate::gen::{self, Merge, Source};
 use crate::pool::{NS_PRIVATE, NS_STATIC_PROTECTED};
 use anyhow::{anyhow, bail, Result};
-use ssf2_converter::abc_codec::{self, Abc, Multiname, Trait, TraitKindData};
+use crate::abc::{self, Abc, Multiname, Trait, TraitKindData};
 
 /// what the sources did to the block
 #[derive(Debug, Default, Clone, PartialEq)]
@@ -115,7 +115,7 @@ fn static_code(abc: &mut Abc, name: &str, class: usize, source: u32, changed: &m
     let own = abc.classes[class].cinit;
     let body = |abc: &Abc, m: u32| abc.bodies.iter().position(|b| b.method == m);
     let (Some(a), Some(b)) = (body(abc, own), body(abc, source)) else { bail!("{name}: the class or the source has no initializer body") };
-    let Some(joined) = ssf2_converter::declared_write::run_after(&abc.bodies[a], &abc.bodies[b]) else {
+    let Some(joined) = crate::bytecode::run_after(&abc.bodies[a], &abc.bodies[b]) else {
         bail!("{name}: the class's own static initializer does not end in a way the source's static fields or loose code can follow: make them constants, or set them from a method")
     };
     abc.bodies[a] = joined;
@@ -218,7 +218,7 @@ fn same_signature(abc: &mut Abc, what: &str, old: u32, new: u32) -> Result<()> {
 /// the package with the sources compiled into it: into the code block that has the classes they
 /// change, or as a block of its own when they change none
 pub fn into_package(swf_bytes: &[u8], sources: &[Source]) -> Result<(Vec<u8>, Changed)> {
-    use ssf2_converter::clip_write::tag_ranges;
+    use crate::tags::tag_ranges;
     let buf = swf::decompress_swf(swf_bytes)?;
     let data = &buf.data;
     let ranges = tag_ranges(data)?;
@@ -231,7 +231,7 @@ pub fn into_package(swf_bytes: &[u8], sources: &[Source]) -> Result<(Vec<u8>, Ch
         let body_at = if head & 0x3f == 0x3f { a + 6 } else { a + 2 };
         let body = &data[body_at..b];
         let name_end = 4 + body[4..].iter().position(|c| *c == 0).ok_or_else(|| anyhow!("a code block's name runs on"))?;
-        let abc = abc_codec::parse(&body[name_end + 1..])?;
+        let abc = abc::parse(&body[name_end + 1..])?;
         let has = declared.iter().any(|d| abc.instances.iter().any(|x| abc.multiname_qualified(x.name).as_deref() == Some(d.as_str())));
         blocks.push((i, body[..name_end + 1].to_vec(), abc, has));
     }
@@ -242,8 +242,8 @@ pub fn into_package(swf_bytes: &[u8], sources: &[Source]) -> Result<(Vec<u8>, Ch
         .flat_map(|(_, b)| b.2.instances.iter().filter_map(|x| b.2.multiname_qualified(x.name))).collect();
     let Some(&at) = hit.first() else {
         // nothing of the package's own changes: the classes are added as a block of their own
-        let abc = gen::compile_beside(&beside, sources).map(|abc| abc_codec::write(&abc)).map_err(|e| anyhow!("{}", e.join("\n")))?;
-        let out = ssf2_converter::package_code::add_code(swf_bytes, "peptide.own", &abc, &[])?;
+        let abc = gen::compile_beside(&beside, sources).map(|abc| abc::write(&abc)).map_err(|e| anyhow!("{}", e.join("\n")))?;
+        let out = crate::tags::before_first_frame(swf_bytes, &crate::tags::code_tag("peptide.own", &abc))?;
         return Ok((out, Changed { classes: declared, ..Default::default() }));
     };
     let (tag_at, prefix, abc, _) = blocks.swap_remove(at);
@@ -252,7 +252,7 @@ pub fn into_package(swf_bytes: &[u8], sources: &[Source]) -> Result<(Vec<u8>, Ch
     for (i, &(a, b)) in ranges.iter().enumerate() {
         if i != tag_at { out.extend_from_slice(&data[a..b]); continue; }
         let mut body = prefix.clone();
-        body.extend(abc_codec::write(&abc));
+        body.extend(abc::write(&abc));
         out.extend_from_slice(&((82u16 << 6) | 0x3f).to_le_bytes());
         out.extend_from_slice(&(body.len() as u32).to_le_bytes());
         out.extend(body);

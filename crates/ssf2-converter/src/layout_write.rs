@@ -185,7 +185,7 @@ pub fn write(swf_bytes: &[u8], moves: &[(u16, u16, Affine, Affine)]) -> Result<V
     let buf = swf::decompress_swf(swf_bytes)?;
     let parsed = swf::parse_swf(&buf)?;
     let version = buf.header.version();
-    let ranges = crate::clip_write::tag_ranges(&buf.data)?;
+    let ranges = as3c::tags::tag_ranges(&buf.data)?;
     if ranges.len() != parsed.tags.len() { bail!("the package's tags read as {} and {}", ranges.len(), parsed.tags.len()); }
     let mut local: HashMap<(u16, u16), Affine> = HashMap::new();
     for (clip, depth, parent, world) in moves {
@@ -222,7 +222,7 @@ pub fn write(swf_bytes: &[u8], moves: &[(u16, u16, Affine, Affine)]) -> Result<V
                 let head = u16::from_le_bytes([buf.data[a], buf.data[a + 1]]);
                 let body = if head & 0x3f == 0x3f { a + 6 } else { a + 2 };
                 let raw = &buf.data[body + 4..b];
-                let inner = crate::clip_write::tag_ranges(raw)?;
+                let inner = as3c::tags::tag_ranges(raw)?;
                 let tags: Vec<&swf::Tag> = s.tags.iter().filter(|t| !matches!(t, swf::Tag::End)).collect();
                 if inner.len() != tags.len() { bail!("clip {}'s tags read as {} and {}", s.id, inner.len(), tags.len()); }
                 let mut body_out = Vec::with_capacity(raw.len() + 64);

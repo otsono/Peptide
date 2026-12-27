@@ -11,7 +11,8 @@
 
 use crate::abc_parser::{self, AbcFile};
 use crate::declared::Declared;
-use crate::disasm::{self, Ops};
+use crate::disasm;
+use as3c::bytecode::{instructions, rewrite, write_u30};
 use std::collections::BTreeMap;
 
 /// what a write did.
@@ -39,32 +40,6 @@ const TAG_BASE: f64 = 1_099_511_627_776.0;
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Origin { pub(crate) body: usize, pub(crate) at: usize, pub(crate) boolean: bool }
 
-/// each instruction of a body: (address, length)
-pub(crate) fn instructions(bc: &[u8]) -> Vec<(usize, usize)> {
-    let mut out = Vec::new();
-    let mut at = 0usize;
-    while at < bc.len() {
-        let start = at;
-        let code = bc[at];
-        at += 1;
-        match disasm::op(code).map(|o| o.1) {
-            None | Some(Ops::None) => {}
-            Some(Ops::U8) => at += 1,
-            Some(Ops::U30 | Ops::Name | Ops::Str | Ops::Int | Ops::Uint | Ops::Double) => { disasm::u30(bc, &mut at); }
-            Some(Ops::NameArgs | Ops::U30U30) => { disasm::u30(bc, &mut at); disasm::u30(bc, &mut at); }
-            Some(Ops::Branch) => at += 3,
-            Some(Ops::Switch) => {
-                at += 3;
-                let n = disasm::u30(bc, &mut at);
-                at += 3 * (n as usize + 1);
-            }
-            Some(Ops::Debug) => { at += 1; disasm::u30(bc, &mut at); at += 1; disasm::u30(bc, &mut at); }
-        }
-        out.push((start, at.min(bc.len()) - start));
-    }
-    out
-}
-
 /// the block with every number its code pushes swapped for a tag, and where each tag came from
 pub(crate) fn tagged(abc: &AbcFile) -> (AbcFile, Vec<Origin>) {
     let mut t = abc.clone();
@@ -87,15 +62,6 @@ pub(crate) fn tagged(abc: &AbcFile) -> (AbcFile, Vec<Origin>) {
         t.method_bodies[bi].bytecode = out;
     }
     (t, origins)
-}
-
-pub(crate) fn write_u30(out: &mut Vec<u8>, mut v: u32) {
-    loop {
-        let b = (v & 0x7F) as u8;
-        v >>= 7;
-        if v == 0 { out.push(b); break; }
-        out.push(b | 0x80);
-    }
 }
 
 /// the origin a read value carries, and whether the reader negated it on the way
@@ -293,57 +259,6 @@ pub(crate) fn encode(v: f64, boolean: bool, doubles: &mut Vec<f64>) -> Vec<u8> {
     out
 }
 
-/// a body's code with some instructions replaced, its branches and handlers moved to match
-pub(crate) fn rewrite(code: &[u8], exceptions: &mut [crate::abc_codec::Exception], edits: &BTreeMap<usize, Vec<u8>>) -> Vec<u8> {
-    let list = instructions(code);
-    // where each old address lands
-    let mut shift: Vec<(usize, i64)> = Vec::new();
-    let mut total = 0i64;
-    for (at, len) in &list {
-        if let Some(new) = edits.get(at) { total += new.len() as i64 - *len as i64; shift.push((*at + 1, total)); }
-    }
-    let moved = |old: usize| -> i64 {
-        let d = shift.iter().take_while(|(from, _)| *from <= old).last().map(|x| x.1).unwrap_or(0);
-        old as i64 + d
-    };
-    let s24 = |out: &mut Vec<u8>, v: i64| { let v = v as i32; out.extend_from_slice(&[(v & 0xFF) as u8, ((v >> 8) & 0xFF) as u8, ((v >> 16) & 0xFF) as u8]); };
-    let mut out = Vec::with_capacity(code.len() + 32);
-    for (at, len) in &list {
-        if let Some(new) = edits.get(at) { out.extend_from_slice(new); continue; }
-        let code_op = code[*at];
-        match disasm::op(code_op).map(|o| o.1) {
-            Some(Ops::Branch) => {
-                let mut p = at + 1;
-                let off = disasm::s24(code, &mut p) as i64;
-                let target = (at + len) as i64 + off;
-                out.push(code_op);
-                s24(&mut out, moved(target as usize) - moved(at + len));
-            }
-            Some(Ops::Switch) => {
-                let mut p = at + 1;
-                let base = moved(*at);
-                out.push(code_op);
-                let default = disasm::s24(code, &mut p) as i64;
-                s24(&mut out, moved((*at as i64 + default) as usize) - base);
-                let n_at = p;
-                let n = disasm::u30(code, &mut p);
-                out.extend_from_slice(&code[n_at..p]);
-                for _ in 0..=n {
-                    let c = disasm::s24(code, &mut p) as i64;
-                    s24(&mut out, moved((*at as i64 + c) as usize) - base);
-                }
-            }
-            _ => out.extend_from_slice(&code[*at..at + len]),
-        }
-    }
-    for e in exceptions.iter_mut() {
-        e.from = moved(e.from as usize) as u32;
-        e.to = moved(e.to as usize) as u32;
-        e.target = moved(e.target as usize) as u32;
-    }
-    out
-}
-
 /// the package's SWF with `fighter`'s declared values as `want` states them, where they differ
 /// from what it declares now.
 pub fn write_into(swf: &[u8], fighter: &str, want: &Declared) -> anyhow::Result<(Vec<u8>, Written)> {
@@ -461,96 +376,6 @@ pub fn box_changes(old: &[u8], new: &[u8], fighter: &str) -> anyhow::Result<Opti
     Ok(Some(out))
 }
 
-const OP_JUMP: u8 = 0x10;
-const OP_PUSHWITH: u8 = 0x1C;
-const OP_POPSCOPE: u8 = 0x1D;
-const OP_PUSHSCOPE: u8 = 0x30;
-const OP_GETLOCAL0: u8 = 0xD0;
-const OP_RETURNVOID: u8 = 0x47;
-const OP_RETURNVALUE: u8 = 0x48;
-const OP_THROW: u8 = 0x03;
-
-/// how many scopes `body` has pushed of its own at each instruction it reaches, by address
-fn scope_depths(code: &[u8], exceptions: &[crate::abc_codec::Exception]) -> Option<BTreeMap<usize, u32>> {
-    let list: BTreeMap<usize, usize> = instructions(code).into_iter().collect();
-    let mut depth: BTreeMap<usize, u32> = BTreeMap::new();
-    let mut work: Vec<(usize, u32)> = vec![(0, 0)];
-    // (a handler starts with none of the body's own)
-    work.extend(exceptions.iter().map(|e| (e.target as usize, 0)));
-    while let Some((at, d)) = work.pop() {
-        let Some(&len) = list.get(&at) else { continue };
-        match depth.get(&at) {
-            Some(&had) if had == d => continue,
-            Some(_) => return None,
-            None => { depth.insert(at, d); }
-        }
-        let code_op = code[at];
-        let after = match code_op {
-            OP_PUSHSCOPE | OP_PUSHWITH => d + 1,
-            OP_POPSCOPE => d.checked_sub(1)?,
-            _ => d,
-        };
-        let next = at + len;
-        match disasm::op(code_op).map(|o| o.1) {
-            Some(Ops::Branch) => {
-                let mut p = at + 1;
-                let off = disasm::s24(code, &mut p) as i64;
-                work.push(((next as i64 + off) as usize, after));
-                if code_op != OP_JUMP { work.push((next, after)); }
-            }
-            Some(Ops::Switch) => {
-                let mut p = at + 1;
-                work.push(((at as i64 + disasm::s24(code, &mut p) as i64) as usize, after));
-                let n = disasm::u30(code, &mut p);
-                for _ in 0..=n { work.push(((at as i64 + disasm::s24(code, &mut p) as i64) as usize, after)); }
-            }
-            _ if matches!(code_op, OP_RETURNVOID | OP_RETURNVALUE | OP_THROW) => {}
-            _ => work.push((next, after)),
-        }
-    }
-    Some(depth)
-}
-
-/// one body that runs `first` and then `then`, both of one method (a class's own initializer and
-/// one compiled for it): every return of `first` goes on to `then`, which takes the scope `first`
-/// pushed in place of its own. none when `first` does not return the way `then` starts: with its
-/// one own scope, the method's receiver.
-pub fn run_after(first: &crate::abc_codec::MethodBody, then: &crate::abc_codec::MethodBody) -> Option<crate::abc_codec::MethodBody> {
-    let opens = [OP_GETLOCAL0, OP_PUSHSCOPE];
-    if !first.code.starts_with(&opens) || !then.code.starts_with(&opens) { return None; }
-    let depths = scope_depths(&first.code, &first.exceptions)?;
-    let list = instructions(&first.code);
-    let returns: Vec<usize> = list.iter().filter(|(at, _)| first.code[*at] == OP_RETURNVOID && depths.contains_key(at)).map(|x| x.0).collect();
-    if returns.iter().any(|at| depths[at] != 1) { return None; }
-    // a return grows from one byte to a jump's four: where each lands, and where `then` starts
-    let grown = 3;
-    let end = first.code.len() + grown * returns.len();
-    let mut edits: BTreeMap<usize, Vec<u8>> = BTreeMap::new();
-    for (k, at) in returns.iter().enumerate() {
-        let lands = at + grown * k;
-        let off = end as i64 - (lands + 4) as i64;
-        let v = off as i32;
-        edits.insert(*at, vec![OP_JUMP, (v & 0xFF) as u8, ((v >> 8) & 0xFF) as u8, ((v >> 16) & 0xFF) as u8]);
-    }
-    let mut exceptions = first.exceptions.clone();
-    let mut code = rewrite(&first.code, &mut exceptions, &edits);
-    debug_assert_eq!(code.len(), end);
-    let tail = &then.code[opens.len()..];
-    let base = (end - opens.len()) as u32;
-    code.extend_from_slice(tail);
-    exceptions.extend(then.exceptions.iter().map(|e| crate::abc_codec::Exception { from: e.from + base, to: e.to + base, target: e.target + base, ..e.clone() }));
-    Some(crate::abc_codec::MethodBody {
-        method: first.method,
-        max_stack: first.max_stack.max(then.max_stack),
-        local_count: first.local_count.max(then.local_count),
-        init_scope_depth: first.init_scope_depth,
-        max_scope_depth: first.max_scope_depth.max(first.init_scope_depth + (then.max_scope_depth - then.init_scope_depth)),
-        code,
-        exceptions,
-        traits: first.traits.clone(),
-    })
-}
-
 /// the package's SWF with one text its code states given anew: the one push of `was` that `read`
 /// (reading the package the way an import does) gets the text from now pushes `now`. which push that
 /// is is found as numbers are: every push of `was` is given a tag of its own and the package read
@@ -591,25 +416,6 @@ pub fn write_text(swf: &[u8], was: &str, now: &str, read: impl Fn(&[u8]) -> Opti
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_branch_over_a_grown_instruction_still_lands_where_it_did() {
-        // jump +2 over (pushbyte 5), then returnvoid; the push grows to a pushdouble
-        let code = vec![0x10, 2, 0, 0, OP_PUSHBYTE, 5, 0x47];
-        let mut doubles = vec![];
-        let edits = BTreeMap::from([(4usize, encode(1.5, false, &mut doubles))]);
-        let mut ex = vec![crate::abc_codec::Exception { from: 4, to: 6, target: 6, exc_type: 0, var_name: 0 }];
-        let out = rewrite(&code, &mut ex, &edits);
-        assert_eq!(out, vec![0x10, 2, 0, 0, OP_PUSHDOUBLE, 1, 0x47]);
-        assert_eq!((ex[0].from, ex[0].to, ex[0].target), (4, 6, 6));
-        // a three-byte double index moves what follows
-        let mut many = vec![0.0; 200];
-        let edits = BTreeMap::from([(4usize, encode(2.5, false, &mut many))]);
-        let out = rewrite(&code, &mut ex, &edits);
-        assert_eq!(out[..4], [0x10, 3, 0, 0]);
-        assert_eq!(*out.last().unwrap(), 0x47);
-        assert_eq!(ex[0].target, 7);
-    }
 
     #[test]
     fn small_whole_numbers_and_bools_keep_their_short_form() {

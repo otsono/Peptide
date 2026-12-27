@@ -4424,6 +4424,7 @@ name = "ssf2_converter"
 version = "1.0.0-beta.12"
 dependencies = [
  "anyhow",
+ "as3c",
  "byteorder",
  "encoding_rs",
  "env_logger",

@@ -3,8 +3,31 @@
 //! package declares.
 
 use as3_parser::ns::*;
-use ssf2_converter::model::declare::Value;
 use std::rc::Rc;
+
+/// a value
+#[derive(Clone, Debug, PartialEq)]
+pub enum Value {
+    Null,
+    Bool(bool),
+    Num(f64),
+    Str(String),
+    /// a class, named by the declaration (`base: SomeClass`)
+    Class(String),
+    Arr(Vec<Value>),
+    Obj(Vec<(String, Value)>),
+    /// something worked out rather than stated
+    Computed(String),
+}
+
+impl Value {
+    pub fn get(&self, key: &str) -> Option<&Value> {
+        match self { Value::Obj(kv) => kv.iter().find(|(k, _)| k == key).map(|(_, v)| v), _ => None }
+    }
+    pub fn str(&self) -> Option<&str> { match self { Value::Str(s) => Some(s), _ => None } }
+    pub fn class(&self) -> Option<&str> { match self { Value::Class(s) => Some(s), _ => None } }
+    pub fn entries(&self) -> &[(String, Value)] { match self { Value::Obj(kv) => kv, _ => &[] } }
+}
 
 /// the value the text states, or why it is not one. a name on its own (`SomeClass`) reads as that
 /// class; anything worked out (a call, a sum) is refused

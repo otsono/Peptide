@@ -1,34 +1,37 @@
-//! Peptide's ActionScript 3 compiler: AS3 source to the bytecode Flash and AIR run, written in
+//! an ActionScript 3 compiler: AS3 source to the bytecode Flash and AIR run, written in
 //! rust so nothing has to be installed to build it.
 //!
 //! the source is read by the vendored `as3_parser`, compiled here into an ABC block
-//! (`ssf2_converter::abc_codec`'s model), and written out by that codec. `movie` wraps a block as
+//! (`abc`'s model), and written out by that codec. `movie` wraps a block as
 //! a SWF whose main class is one of the compiled classes.
 
+pub mod abc;
+pub mod bytecode;
 mod code;
 mod gen;
 mod pool;
 mod transplant;
 mod narrow;
 pub mod literal;
+pub mod tags;
 
-pub use gen::Source;
+pub use gen::{declared, Source};
 pub use transplant::{compile_into, into_package, Changed};
 pub use narrow::{changed_members, Narrowed};
 
 /// compiles the sources into one ABC block. the errors name file, line and column.
-pub fn compile(sources: &[Source]) -> Result<ssf2_converter::abc_codec::Abc, Vec<String>> {
+pub fn compile(sources: &[Source]) -> Result<abc::Abc, Vec<String>> {
     gen::compile(sources)
 }
 
 /// compiles the sources into ABC bytes
 pub fn compile_bytes(sources: &[Source]) -> Result<Vec<u8>, Vec<String>> {
-    compile(sources).map(|abc| ssf2_converter::abc_codec::write(&abc))
+    compile(sources).map(|abc| abc::write(&abc))
 }
 
 /// as `compile_bytes`, beside the classes named (`pkg.Name`) that another block of the package defines
 pub fn compile_beside(beside: &[String], sources: &[Source]) -> Result<Vec<u8>, Vec<String>> {
-    gen::compile_beside(beside, sources).map(|abc| ssf2_converter::abc_codec::write(&abc))
+    gen::compile_beside(beside, sources).map(|abc| abc::write(&abc))
 }
 
 /// a SWF that runs the block, `main` (`pkg.Name` or `Name`) as its main class

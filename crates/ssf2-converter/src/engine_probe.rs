@@ -179,7 +179,7 @@ fn for_each_static(abc: &Abc, class_idx: usize, mut f: impl FnMut(&str, &Const))
 /// to read `Main`'s int assignments + the camera-background config's mode strings.
 fn for_each_set(abc: &Abc, code: &[u8], mut f: impl FnMut(&str, &Const)) {
     let mut last: Option<Const> = None;
-    for (at, _) in crate::declared_write::instructions(code) {
+    for (at, _) in as3c::bytecode::instructions(code) {
         let n = crate::disasm::u30(code, &mut (at + 1));
         let k = (n as usize).checked_sub(1);
         match code[at] {
