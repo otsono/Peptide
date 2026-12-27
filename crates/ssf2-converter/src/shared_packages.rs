@@ -98,6 +98,21 @@ pub fn take_missing() -> crate::convert::Missing {
     m
 }
 
+thread_local! {
+    /// What the stage being converted on this thread looked for and found nowhere.
+    static STAGE_MISSING: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Note something a stage names that no package carries.
+pub fn note_stage_missing(what: &str) {
+    STAGE_MISSING.with_borrow_mut(|m| if !m.iter().any(|b| b == what) { m.push(what.to_string()) });
+}
+
+/// What the stage converted on this thread found missing, emptying the list.
+pub fn take_stage_missing() -> crate::convert::Missing {
+    crate::convert::Missing { borrowed: STAGE_MISSING.take(), searched_game: data_dir().is_some(), ..Default::default() }
+}
+
 /// The installed game the conversion was told about (`ConvertOptions::game`).
 static GAME: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
 

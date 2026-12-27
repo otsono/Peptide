@@ -123,6 +123,11 @@ pub(super) fn fra_is_stale(project_file: &std::path::Path, fra_path: &std::path:
 /// them. Resolves each fighter, offers to publish a picked project that isn't built, sets the
 /// stage and assists for this boot (FRAY_STAGE / FRAY_ASSIST), and quick-boots the two of them.
 pub(super) fn boot_match(json: &str, w: SharedWriter, cl: SharedCleanup, cn: SharedConn, px: EventLoopProxy<Ev>) {
+    // (looked for first: a game that is running is not closed for one that isn't there)
+    if let Err(e) = crate::config::Config::load().fraymakers_needed() {
+        let _ = px.send_event(Ev::Js(format!("window.onBootFailed && onBootFailed({})", js_str(&e))));
+        return;
+    }
     static TEST_MUSIC_OWNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     let pick = |k: &str| json_str_field(json, k).unwrap_or_default().trim().to_string();
     let (p1, p2, a1, a2, stage, music) = (pick("p1"), pick("p2"), pick("a1"), pick("a2"), pick("stage"), pick("music"));
@@ -279,7 +284,7 @@ pub(super) fn run_convert(json: &str, proxy: &EventLoopProxy<Ev>) {
     // the installed game, whose shared packages hold the items, sounds and effects a fighter
     // borrows: the convert screen's own field, else the SSF2 path the settings keep
     opts.game = json_str_field(json, "game").filter(|s| !s.is_empty())
-        .map(std::path::PathBuf::from).or_else(|| cfg.ssf2_app());
+        .map(|s| crate::platform::ssf2_install(&s)).or_else(|| cfg.ssf2_app());
     // (the files picked for what an earlier run found missing)
     opts.packages = serde_json::from_str::<serde_json::Value>(json).ok()
         .and_then(|j| j["packages"].as_array().map(|a| a.iter().filter_map(|p| p.as_str().map(std::path::PathBuf::from)).collect()))
@@ -476,6 +481,10 @@ pub(super) fn boot_new(writer: SharedWriter, cleanup: SharedCleanup, conn: Share
             proxy: EventLoopProxy<Ev>, chosen: String, quick: bool) {
     if BOOTING.swap(true, Ordering::SeqCst) { return; }
     let _boot_guard = BootGuard;
+    if let Err(e) = crate::config::Config::load().fraymakers_needed() {
+        let _ = proxy.send_event(Ev::Js(format!("window.onBootFailed && onBootFailed({})", js_str(&e))));
+        return;
+    }
     let (char_name, project) = launch_target(&chosen);
     // a project that was never published has nothing for the game to load: offer to publish it
     // rather than boot into a match that crashes as it spawns the fighter
@@ -575,6 +584,10 @@ pub(super) fn boot_new(writer: SharedWriter, cleanup: SharedCleanup, conn: Share
 pub(super) fn boot_ssf2(cleanup: SharedCleanup, proxy: EventLoopProxy<Ev>, char_name: Option<String>) {
     if BOOTING.swap(true, Ordering::SeqCst) { return; }
     let _boot_guard = BootGuard;
+    if let Err(e) = crate::config::Config::load().ssf2_needed() {
+        let _ = proxy.send_event(Ev::Js(format!("window.onSsf2BootFailed && onSsf2BootFailed({})", js_str(&e))));
+        return;
+    }
     // tear down whatever engine was running (Fraymakers or a prior SSF2).
     if let Some(mut c) = cleanup.lock().ok().and_then(|mut g| g.take()) { c.dispose(); }
 

@@ -445,6 +445,7 @@ Drive it with `peptide ssf2 tell \"<cmd>\"`, watch it with `peptide ssf2 log`.")
     let control = dir.join("control");
     let logp = dir.join("out.log");
     let metap = dir.join("meta");
+    if !args.iter().any(|a| a == "--attach") { crate::config::Config::load().ssf2_needed().map_err(|e| anyhow::anyhow!(e))?; }
     // One pairing at a time, the same rule the Fraymakers session follows: `--attach` drives
     // the session already running, anything else stands it down and takes its place. Two
     // daemons on one session dir read the same control file and steal each other's commands.

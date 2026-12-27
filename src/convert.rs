@@ -218,6 +218,9 @@ pub fn run_cli_as(args: &[String], native: bool) -> anyhow::Result<()> {
         println!("  found in no file given: {}", summary.missing.borrowed.join(", "));
         println!("  pass the fighter files that carry them with --with <FILE>");
     }
+    if (summary.missing.costumes || !summary.missing.borrowed.is_empty()) && !summary.missing.searched_game {
+        println!("  SSF2 wasn't found, which has them: set its path in Settings, or pass it with --game <PATH>");
+    }
     Ok(())
 }
 

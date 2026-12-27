@@ -127,7 +127,7 @@ next row to write is the one most content needs.
   - a floor-touch listener whose only work is to take the move to its landing section is
     `landType: TOUCH` into the move's landing animation.
   - steering is the move's `allowMovement`; a declared `cancel` is a check on its first frame.
-  - an autolink toward a point the clip names is the engine's autolink (`runtime/autolink.jsonc`),
+  - an autolink toward a point the clip names is the engine's autolink (`runtime/native/fighter_rules.hx`),
     with an `autolinkpoint<n>` layer per hitbox.
   - the source engine's own states are their animations' stats, first-frame code and points
     (`runtime/engine_animations.jsonc`).

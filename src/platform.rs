@@ -137,11 +137,6 @@ pub fn default_ssf2_app() -> Option<PathBuf> {
     None
 }
 
-/// The user-facing SSF2 install path to display/pre-fill in Setup if found.
-pub fn detected_ssf2_path() -> Option<PathBuf> {
-    default_ssf2_app()
-}
-
 // ─── Fraymakers install ────────────────────────────────────────────────────────
 
 /// Steam's own install folders for this OS, most likely first. Windows puts it under the
@@ -197,13 +192,10 @@ fn library_paths(vdf: &str) -> Vec<PathBuf> {
     }).collect()
 }
 
-/// the Fraymakers folder: the first Steam library that has it, else where the default
-/// library would hold it (what Setup offers before anything is installed).
-fn fraymakers_root_raw() -> Option<PathBuf> {
+/// the Fraymakers folder: the first Steam library that has it.
+pub fn default_fraymakers_root() -> Option<PathBuf> {
     if cfg!(test) { return None; }
-    let candidates: Vec<PathBuf> = steam_libraries().into_iter()
-        .map(|l| l.join("steamapps").join("common").join("Fraymakers")).collect();
-    candidates.iter().find(|d| d.is_dir()).cloned().or_else(|| candidates.into_iter().next())
+    steam_libraries().into_iter().map(|l| l.join("steamapps").join("common").join("Fraymakers")).find(|d| d.is_dir())
 }
 
 /// the game folder a Setup entry means. it forgives the usual slips: surrounding quotes and
@@ -239,23 +231,11 @@ pub fn nearest_existing_dir(hint: &Path) -> Option<PathBuf> {
     hint.ancestors().find(|a| !a.as_os_str().is_empty() && a.is_dir()).map(Path::to_path_buf)
 }
 
-/// The Fraymakers Steam install dir, if it exists on this machine.
-pub fn fraymakers_root() -> Option<PathBuf> {
-    fraymakers_root_raw().filter(|d| d.is_dir())
-}
-
-/// The per-OS default Fraymakers install path, whether or not it exists yet.
-/// Used by `Config::fraymakers_root` as the last-resort default (the harness
-/// used to read this from `ui.rs::default_install_dir`).
 /// the Fraymakers install to use: `FRAY_DIR`, then the saved config, then this OS's usual place
 /// (empty when none of them is there)
 #[cfg(not(target_os = "macos"))]
 pub fn fraymakers_root_or_default() -> PathBuf {
-    crate::config::Config::load().fraymakers_root().or_else(default_fraymakers_root).unwrap_or_default()
-}
-
-pub fn default_fraymakers_root() -> Option<PathBuf> {
-    fraymakers_root_raw()
+    crate::config::Config::load().fraymakers_root().unwrap_or_default()
 }
 
 /// Per-user Peptide home folder (`~/.peptide`, falling back to temp dir if home is unknown).
@@ -266,7 +246,7 @@ pub fn peptide_home_dir() -> PathBuf {
 /// `custom/<CharacterName>` under the Fraymakers install (not necessarily
 /// existing yet).
 pub fn fraymakers_custom_dir(char_name: &str) -> Option<PathBuf> {
-    crate::config::Config::load().fraymakers_root().map(|r| r.join("custom").join(char_name))
+    crate::config::Config::load().fraymakers_installed().map(|r| r.join("custom").join(char_name))
 }
 
 // ─── Installed packages ──────────────────────────────────────────────────────────
@@ -534,15 +514,13 @@ fn relative_path_folding(base: &Path, target: &Path, fold_case: bool) -> String 
 /// Returns the relative path that is present in publishFolders on success, or
 /// an error string.
 pub fn ensure_fraymakers_publish_folder(char_name: &str, char_output_path: &Path) -> Result<String, String> {
-    let custom_dir = fraymakers_custom_dir(char_name)
-        .ok_or_else(|| "Fraymakers install not found".to_string())?;
-
-    std::fs::create_dir_all(&custom_dir)
-        .map_err(|e| format!("create {}: {e}", custom_dir.display()))?;
+    let custom_dir = crate::config::Config::load().fraymakers_needed()?.join("custom").join(char_name);
 
     // Find the .fraytools project file in the character output dir.
     let proj = find_project_file(char_output_path)
         .ok_or_else(|| format!("no .fraytools in {}", char_output_path.display()))?;
+    std::fs::create_dir_all(&custom_dir)
+        .map_err(|e| format!("create {}: {e}", custom_dir.display()))?;
 
     let text = std::fs::read_to_string(&proj).map_err(|e| format!("read {}: {e}", proj.display()))?;
     let mut obj: serde_json::Value = serde_json::from_str(&text).map_err(|e| format!("parse {}: {e}", proj.display()))?;

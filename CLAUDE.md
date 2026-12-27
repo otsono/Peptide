@@ -82,7 +82,7 @@ their packages itself. see [`README.md`](README.md) for the pitch.
   review: a diff that adds `sleep` is wrong until it says why that wait has no frame to count.
 - **never convert the whole corpus, and never live-verify the whole stage corpus.** both take
   hours (the live one holds both engines the whole time) and stall every other iteration. prove
-  a fix didn't regress other content with `cargo test` (the character goldens) + `just
+  a fix didn't regress other content with `cargo test` (made-up packages) + `just
   sweep-stages` (a fixed ten-stage sample chosen for coverage), and live-verify the stages the
   change was made for plus that sample. SCANNING the corpus is fine (`--info` parses
   without emitting, minutes not hours) when you need to know how widespread something is.
@@ -93,7 +93,7 @@ their packages itself. see [`README.md`](README.md) for the pitch.
   `edCan` and the library on `native_project::require`.
 - **ONE command vocabulary, TWO engines.** a host-facing feature must behave the same on
   Fraymakers and SSF2 via the `DebugTarget` seam, never an `if engine == ...` branch in feature
-  logic. (enforced by `crates/ssf2-converter/tests/conventions.rs`.)
+  logic. (enforced by `crates/ssf2-converter/tests/suite/conventions.rs`.)
 - **compliance: no engine-RE in the repo, and that means BOTH engines.** never put the
   methodology for decompiling/patching an engine, its keys, or specific engine
   class/function/field names in any tracked file. this covers Fraymakers AND
@@ -106,11 +106,11 @@ their packages itself. see [`README.md`](README.md) for the pitch.
   and prefer not to carry the game's own secrets at all: keys and the like can be recovered
   from the installed game at runtime, which is both compliant and survives them changing.
   (AGENT_CONTEXT "engine-side knowledge is not in this repo"; partly enforced by
-  `tests/doc_freshness.rs` + `tests/conventions.rs`, whose needle lists are Fraymakers-side
+  `doc_freshness.rs` + `conventions.rs` in `crates/ssf2-converter/tests/suite/`, whose needle lists are Fraymakers-side
   only, so the SSF2 half is on you.)
 - **docs describe current state only, in lowercase casual voice, no em-dashes.** no "(fixed)"
   archaeology, no commit refs, no "previously/formerly". (em-dashes enforced by
-  `crates/ssf2-converter/tests/conventions.rs`.)
+  `crates/ssf2-converter/tests/suite/conventions.rs`.)
 - **keep docs succinct.** lead with the point, cut the throat-clearing and the AI tells (no
   "it's not just X, it's Y" antithesis, no rule-of-three padding). say it once: each topic has
   one home (status/TODOs live in `docs/STATUS.md`, the format reference in `AGENT_CONTEXT.md`),
@@ -123,17 +123,20 @@ their packages itself. see [`README.md`](README.md) for the pitch.
   how it works or when to use it. dialog bodies say what will happen in one short sentence.
   no chatty or roundabout phrasing ("put it back in the box", "what the mode gives"), no
   colon-and-gloss labels ("Draft: drawn here, at once"). (tooltips and menu labels enforced by
-  `crates/ssf2-converter/tests/conventions.rs`.)
+  `crates/ssf2-converter/tests/suite/conventions.rs`.)
 - **a plugin has two halves, and a change to one is made to the other.** `plugins/<name>/` holds a
   Fraymakers half (`fraymakers/`, hscript a project's library takes as is) and an SSF2 half
   (`ssf2/`, ActionScript that `crates/as3c` compiles into a package as it is published). they are
   hand-written ports of each other, line for line where the languages allow: fix a bug, add a
   setting or change a look in one and the same change goes into the other in the same commit.
-  `tests/trail_halves.rs` holds the trail's settings and modes to the same text; the drawing is
+  `tests/suite/trail_halves.rs` holds the trail's settings and modes to the same text; the drawing is
   held by running both on one scripted fighter and comparing what they draw.
-- **the test corpus isn't in the repo.** the SSF2 `.ssf` files are yours to supply (default
-  `../ssf2-ssfs/`, or set `$SSF2_SSFS_DIR`). you don't need them to build or `cargo test` --
-  corpus-dependent tests skip cleanly without them.
+- **every test runs from the repository alone.** no `.ssf` files, no installed game, no network, no
+  environment variable, and never a test that returns early and counts as passed. what a test reads
+  is made up by `crates/test-content`; what needs a real game or package is a tool, not a test
+  (TESTING "the tests"; enforced by `conventions.rs`).
+- **SSF2's own packages aren't in the repo.** the `.ssf` files the sweeps and `just convert` read are
+  yours to supply (default `../ssf2-ssfs/`, or set `$SSF2_SSFS_DIR`).
 
 ## before a PR
 

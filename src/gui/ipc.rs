@@ -14,43 +14,26 @@ pub(super) fn boot_char(verb: &str, prefix: &str) -> Option<String> {
 }
 
 /// A small JSON blob describing the current config + setup state, passed to the
-/// page's `bootRoute` so it can open the Setup wizard (first run / incomplete) or
-/// Home. Carries autodetect results so the wizard can pre-fill + badge the paths.
+/// page's `bootRoute` so it can open the Setup wizard (first run) or Home, with each game's
+/// location and whether it is really there.
 pub(super) fn config_json() -> String {
     let cfg = crate::config::Config::load();
     let s = |v: &str| js_str(v);
-    let frayroot = cfg.fraymakers_root().map(|p| p.display().to_string()).unwrap_or_default();
-    // Autodetect for the wizard: did we find each game on disk?
-    let fraymakers_detected = crate::platform::fraymakers_root().is_some();
-    // SSF2 — the second engine "Launch Peptide" can drive. Pre-fill with the
-    // configured path, else the autodetected install; flag whether one was found
-    // so the wizard can show a "detected" badge like Fraymakers'.
-    let ssf2_detected = crate::platform::detected_ssf2_path().is_some();
-    let ssf2_val = if !cfg.ssf2_app.is_empty() {
-        cfg.ssf2_app.clone()
-    } else {
-        crate::platform::detected_ssf2_path().map(|p| p.display().to_string()).unwrap_or_default()
-    };
-    // SSF2 is usable for Launch if the resolved path exists on disk.
-    let ssf2_ready = cfg.ssf2_app().map(|p| p.exists()).unwrap_or(false);
+    // (what is typed in Settings, else what is found on this computer; nothing where there is neither)
+    let shown = |p: Option<std::path::PathBuf>| p.map(|p| p.display().to_string()).unwrap_or_default();
+    let ssf2 = if cfg.ssf2_app.is_empty() { shown(cfg.ssf2_app()) } else { cfg.ssf2_app.clone() };
     format!(
-        "{{\"configured\":{},\"setupComplete\":{},\"currentChar\":{},\"stage\":{},\"assist\":{},\
-          \"fraymakersRoot\":{},\
-          \"fraymakersDetected\":{},\"fraymakersFound\":{},\
-          \"ssf2App\":{},\"ssf2Detected\":{},\"ssf2Ready\":{},\
+        "{{\"configured\":{},\"currentChar\":{},\"stage\":{},\"assist\":{},\
+          \"fraymakersRoot\":{},\"fraymakersFound\":{},\"ssf2App\":{},\"ssf2Ready\":{},\
           \"outputDir\":{},\"miscSsf\":{}}}",
         cfg.configured,
-        cfg.setup_complete(),
         s(&cfg.char_name()),
         s(&cfg.stage()),
         s(&cfg.assist()),
-        s(&frayroot),
-        fraymakers_detected,
-        // (the folder really holds the game, not just a guessed default path)
-        cfg.fraymakers_found(),
-        s(&ssf2_val),
-        ssf2_detected,
-        ssf2_ready,
+        s(&shown(cfg.fraymakers_root())),
+        cfg.fraymakers_installed().is_some(),
+        s(&ssf2),
+        cfg.ssf2_installed().is_some(),
         s(&cfg.output_dir().display().to_string()),
         s(&cfg.misc_ssf),
     )
@@ -387,10 +370,17 @@ pub(super) fn handle_screen_verb(verb: &str, proxy: &EventLoopProxy<Ev>) {
     } else if let Some(json) = verb.strip_prefix(SETUP_SAVE_PREFIX) {
         let (json, px) = (json.to_string(), proxy.clone());
         thread::spawn(move || save_setup(&json, &px));
-    } else if let Some(path) = verb.strip_prefix("@@setup:check:") {
-        // whether a Fraymakers folder typed in Settings holds the game, for its badge
-        let found = crate::config::Config::load().holds_fraymakers(path);
-        let _ = proxy.send_event(Ev::Js(format!("window.onSetupChecked && onSetupChecked({}, {found})", js_str(path))));
+    } else if let Some((game, path)) = verb.strip_prefix("@@setup:check:").and_then(|v| v.split_once(':')) {
+        // whether what is typed in Settings holds the game, for its badge
+        let (game, path, px) = (game.to_string(), path.to_string(), proxy.clone());
+        thread::spawn(move || {
+            let found = crate::config::Config::load().holds(&game, &path);
+            let _ = px.send_event(Ev::Js(format!("window.onSetupChecked && onSetupChecked({}, {}, {found})", js_str(&game), js_str(&path))));
+        });
+    } else if verb == "@@setup:look" {
+        // the page came back to the front with a game missing: it may have been installed meanwhile
+        let px = proxy.clone();
+        thread::spawn(move || { let _ = px.send_event(Ev::Js(format!("window.onGamesLooked && onGamesLooked({})", config_json()))); });
     } else if verb == SETUP_RESET {
         let px = proxy.clone();
         thread::spawn(move || reset_setup(&px));

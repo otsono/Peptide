@@ -6099,6 +6099,7 @@ fn stage_abc_model(blocks: &[crate::abc_parser::AbcFile]) -> Option<crate::stage
         let Some((pi, pkg_id, base, abc)) = found else {
             log::warn!("stage object '{name}' is named by the stage's own code but no package \
                         defines it: the spawn has nothing behind it");
+            crate::shared_packages::note_stage_missing(&name);
             continue
         };
         log::info!("stage object '{name}' comes from the shared '{pkg_id}' package");

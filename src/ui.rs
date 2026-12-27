@@ -289,17 +289,9 @@ pub fn patch_and_launch_with_progress(
     // Read launch settings through the persisted config (env vars still win —
     // see Config's resolver methods — then the saved config, then defaults).
     let cfg = crate::config::Config::load();
-    let fray_dir: PathBuf = cfg.fraymakers_root()
-        .ok_or_else(|| io_err("Fraymakers wasn't found. Set the Fraymakers folder in Settings (or FRAY_DIR)."))?;
+    let fray_dir: PathBuf = cfg.fraymakers_needed().map_err(|e| io_err(&e))?;
     let boot = cfg.boot_file(&fray_dir);
     let appid = fray_dir.join("steam_appid.txt");
-    if !boot.exists() {
-        return Err(io_err(&if fray_dir.is_dir() {
-            format!("{} has no hlboot-sdl.dat or hlboot.dat. Set the Fraymakers folder in Settings to the one holding the game.", fray_dir.display())
-        } else {
-            format!("Fraymakers wasn't found at {}. Set the Fraymakers folder in Settings.", fray_dir.display())
-        }));
-    }
 
     sweep_stale_engine_files(&fray_dir);
 

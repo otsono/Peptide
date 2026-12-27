@@ -194,6 +194,7 @@ pub fn emit_stage(model: &StageModel, out_root: &Path) -> Result<(PathBuf, PathB
                 }
             }
         }
+        want.iter().for_each(|w| crate::shared_packages::note_stage_missing(w));
     }
     if !shipped_sounds.is_empty() {
         log::info!("{} sounds shipped with the stage", shipped_sounds.len());
@@ -705,6 +706,7 @@ pub fn emit_stage(model: &StageModel, out_root: &Path) -> Result<(PathBuf, PathB
     let mut track_times: Vec<(String, f64, f64)> = Vec::new();
     for id in &model.ssf2_music {
         let Some(t) = crate::sound_extractor::music_track(id) else {
+            crate::shared_packages::note_stage_missing(id);
             log::warn!("the stage names the track '{id}', which no package of the game carries");
             continue;
         };

@@ -166,15 +166,40 @@ impl Config {
         platform::default_fraymakers_root()
     }
 
-    /// whether the resolved Fraymakers folder holds the game (its boot file), not just a path
-    /// that was guessed or typed.
-    pub fn fraymakers_found(&self) -> bool {
-        self.fraymakers_root().is_some_and(|d| self.boot_file(&d).is_file())
+    /// the Fraymakers folder where it holds the game (its boot file), not just a path that was typed.
+    /// anything that writes to the game's folders asks this one
+    pub fn fraymakers_installed(&self) -> Option<PathBuf> {
+        self.fraymakers_root().filter(|d| self.boot_file(d).is_file())
+    }
+
+    /// the SSF2 install where it holds the game
+    pub fn ssf2_installed(&self) -> Option<PathBuf> {
+        self.ssf2_app().filter(|a| crate::ssf2::ssf2_swf_path(a).is_file())
     }
 
     /// whether a folder entered in Settings holds the game, forgiving what `game_folder` forgives.
     pub fn holds_fraymakers(&self, entered: &str) -> bool {
         !entered.trim().is_empty() && self.boot_file(&platform::game_folder(entered, "Fraymakers")).is_file()
+    }
+
+    /// Fraymakers' folder, or what to say where the game isn't there
+    pub fn fraymakers_needed(&self) -> Result<PathBuf, String> {
+        self.fraymakers_installed().ok_or_else(|| not_found("Fraymakers", "folder", self.fraymakers_root()))
+    }
+
+    /// the SSF2 install, or what to say where the game isn't there
+    pub fn ssf2_needed(&self) -> Result<PathBuf, String> {
+        self.ssf2_installed().ok_or_else(|| not_found("SSF2", "path", self.ssf2_app()))
+    }
+
+    /// whether what is entered in Settings holds SSF2, forgiving what `ssf2_install` forgives.
+    pub fn holds_ssf2(entered: &str) -> bool {
+        !entered.trim().is_empty() && crate::ssf2::ssf2_swf_path(&platform::ssf2_install(entered)).is_file()
+    }
+
+    /// whether what is entered in Settings for `game` holds it
+    pub fn holds(&self, game: &str, entered: &str) -> bool {
+        match game { "ssf2" => Config::holds_ssf2(entered), _ => self.holds_fraymakers(entered) }
     }
 
     /// SSF2 application path. `PEPTIDE_SSF2_APP` env → config → autodetect.
@@ -290,13 +315,11 @@ impl Config {
         let base = default_output_dir().parent().map(PathBuf::from).unwrap_or_else(default_output_dir);
         base.join(p.components().filter(|c| !matches!(c, std::path::Component::CurDir)).collect::<PathBuf>())
     }
+}
 
-    /// True when the required setup path resolves to something usable: the Fraymakers root
-    /// exists. The character is NOT part of setup (it is chosen at launch time by picking a
-    /// `.fraytools` project), so it is not checked here.
-    pub fn setup_complete(&self) -> bool {
-        self.fraymakers_root().map(|p| p.is_dir()).unwrap_or(false)
-    }
+/// (the page offers Settings beside any message that names it)
+fn not_found(game: &str, what: &str, at: Option<PathBuf>) -> String {
+    format!("{game} wasn't found{}. Set the {game} {what} in Settings.", at.map(|p| format!(" at {}", p.display())).unwrap_or_default())
 }
 
 #[cfg(test)]
@@ -379,10 +402,22 @@ mod tests {
     }
 
     #[test]
-    fn setup_incomplete_with_bogus_paths() {
-        // a Fraymakers root that is not there → setup not complete (an explicit field wins
-        // over FRAY_DIR and the per-OS default)
-        let cfg = Config { fraymakers_root: "/no/such/fraymakers".into(), ..Default::default() };
-        assert!(!cfg.setup_complete());
+    fn a_game_counts_only_where_its_files_are() {
+        let dir = std::env::temp_dir().join(format!("peptide-games-{}", std::process::id()));
+        let (fray, ssf2) = (dir.join("Fraymakers"), dir.join("SSF2.app"));
+        let cfg = Config { fraymakers_root: fray.display().to_string(), ssf2_app: ssf2.display().to_string(), ..Default::default() };
+        let swf = crate::ssf2::ssf2_swf_path(&ssf2);
+        std::fs::create_dir_all(&fray).unwrap();
+        std::fs::create_dir_all(swf.parent().unwrap()).unwrap();
+        // (a folder that is there but holds no game is not one)
+        assert_eq!((cfg.fraymakers_installed(), cfg.ssf2_installed()), (None, None));
+        assert_eq!(cfg.ssf2_needed().unwrap_err(), format!("SSF2 wasn't found at {}. Set the SSF2 path in Settings.", ssf2.display()));
+        assert_eq!(Config::default().fraymakers_needed().unwrap_err(), "Fraymakers wasn't found. Set the Fraymakers folder in Settings.");
+        std::fs::write(fray.join("hlboot.dat"), "").unwrap();
+        std::fs::write(swf, "").unwrap();
+        assert_eq!((cfg.fraymakers_installed(), cfg.ssf2_installed()), (Some(fray), Some(ssf2.clone())));
+        assert!(Config::holds_ssf2(&ssf2.display().to_string()) && !Config::holds_ssf2(" "));
+        assert_eq!((Config::default().fraymakers_installed(), Config::default().ssf2_installed()), (None, None));
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

@@ -64,7 +64,6 @@
     // user's own edit.
     if(name==="convert" && !$("c-output").value){ $("c-output").value = CFG.outputDir || ""; }
     if(name==="convert" && !$("c-misc").value){ $("c-misc").value = CFG.miscSsf || ""; }
-    if(name==="convert" && !$("c-game").value){ $("c-game").value = CFG.ssf2App || ""; }
     if(name==="stage"){ if(typeof stageStartLoop==="function") stageStartLoop(); if(typeof STAGE!=="undefined" && !STAGE.loaded) stageStatus(""); }
     else if(name!=="stage" && typeof stageStopLoop==="function"){ stageStopLoop(); }
     if(name==="trail"){ if(TRAIL.data) trailDraw(); else trailStatus(""); if(TRAIL.liveOn&&TRAIL.livePaused){ TRAIL.livePaused=false; trailLiveGo(); } }
@@ -187,7 +186,7 @@
       const items=[]; if(msg){ items.push({ label:"Copy Message", act:()=>ctxCopy(msg.textContent) });
         if(msg.classList.contains("you")) items.push({ label:"Resend", act:()=>send(msg.textContent) }, { label:"Edit Again", act:()=>{ const i=$("input"); i.value=msg.textContent; i.focus(); } }); }
       items.push({ label:"Copy All", act:()=>ctxCopy(all()) }, { sep:1 }, { label:"Run Script…", off:!connected, act:()=>batchPick() }, { label:"Start Match…", act:()=>openLaunchModal() },
-        { label:engineName==="SSF2"&&!connected?"Boot SSF2…":"Reconnect", act:()=>startReconnect() }, { label:"Show Overlay", act:()=>ipcSend("@@overlay:show") }, { label:"Disconnect", danger:true, act:()=>connMenuDisconnect() }, { sep:1 });
+        { label:engineName==="SSF2"&&!connected?"Boot SSF2…":"Reconnect", act:()=>startReconnect() }, { label:"Show Overlay", off:!connected, act:()=>ipcSend("@@overlay:show") }, { label:"Disconnect", danger:true, off:!connected, act:()=>connMenuDisconnect() }, { sep:1 });
       return items.concat(ctxPlaces());
     }
     if(id==="screen-stage"){
@@ -285,7 +284,7 @@
         items.push.apply(items, frameItems(l, f0, "drawn"));
         items.push({ sep:1 }, { label:"Keyframe", sub:frameItems(l, f0, "key") }, { label:"Layer", sub:layerItems(l, true) }, { sep:1 }); }
       else if(now.entry) items.push({ label:"Trail Settings", act:()=>edSelect({ kind:"trail", entry:TRAIL.entry }) }, { sep:1 });
-      items.push({ label:"Play in Game", act:()=>trailLive(false, false) }, { label:TRAIL.playing?"Pause":"Play", act:()=>trailPlay() }, { sep:1 });
+      items.push({ label:"Play in Game", act:()=>{ if(gameNeeded(TRAIL.liveGame)) trailLive(false, false); } }, { label:TRAIL.playing?"Pause":"Play", act:()=>trailPlay() }, { sep:1 });
       items.push({ label:"View", sub:[{ label:"Grid", on:TRAIL.grid, act:()=>trailToggleGrid() }, { label:"Every Frame", on:TRAIL.tiles, act:()=>trailToggleTiles() },
           stageOpen()?{ sep:1 }:null, stageOpen()?{ label:"Rounded Camera Bounds", on:!!TRAIL.roundCam, act:()=>trailToggleRoundCam() }:null, stageOpen()?{ label:"Game Camera Limits", on:!!TRAIL.camLock, act:()=>trailToggleCamLock() }:null, stageOpen()?{ label:"Continue Backdrop", on:!!TRAIL.bgRun, act:()=>trailToggleBgRun() }:null] },
         { label:"Sound", sub:[{ label:"Sounds", on:!TRAIL.mute, act:()=>{ TRAIL.mute=!TRAIL.mute; } }, { label:"Conditional Sounds", on:!!TRAIL.sndAll, off:!!TRAIL.mute, act:()=>{ TRAIL.sndAll=!TRAIL.sndAll; trailLanes(); if(TRAIL.playing) sndReady(); } }] },
@@ -1985,7 +1984,7 @@ void main(){
     if(!msg) return;
     if(msg.ipc&&!PEER.pane){ if(String(msg.ipc).indexOf("@@game:view:")!==0) ipcSend(msg.ipc); return; }                       // (a panel's window wants the app asked something)
     if((msg.hello||msg.drawn)&&!PEER.pane&&!PEER.warm[from]) return;
-    if(msg.hello&&!PEER.pane){ PEER.out[from]=true; trailCodeFlush();                           // (a panel's window is up: everything the editor holds goes to it)
+    if(msg.hello&&!PEER.pane){ PEER.out[from]=true; peerCall(from, "onGamesLooked", [CFG]); trailCodeFlush();                           // (a panel's window is up: everything the editor holds goes to it)
       if(TRAIL.data){ peerCall(from, "onTrailView", [TRAIL.data, null]); peerSend(from, { docs:TRAIL.docs||{}, home:1 }); peerTell(from); }
       if(HX.apiFm) peerCall(from, "onTrailApi", [HX.apiFm]); if(HX.apiAs3) peerCall(from, "onTrailAs3Api", [HX.apiAs3]); if(HX.game) peerCall(from, "onTrailErrors", [HX.game]); peerSend(from, { draw:1 }); return; }
     if(msg.draw){ setTimeout(()=>{ void document.body.offsetHeight; peerSend("main", { drawn:1 }); }, 0); return; }
@@ -2000,7 +1999,7 @@ void main(){
   };
   // the main window: what the app hands back goes on to the panels' windows as well
   function peerRelay(){
-    Object.keys(window).filter(k=>/^onTrail/.test(k)&&typeof window[k]==="function").forEach(k=>{ const own=window[k];
+    Object.keys(window).filter(k=>/^on(Trail|Setup|GamesLooked)/.test(k)&&typeof window[k]==="function").forEach(k=>{ const own=window[k];
       window[k]=function(){ const r=own.apply(this, arguments); if(r!==false&&!PEER.pane&&Object.keys(PEER.out).length&&!window.__peerQuiet){ peerCall("all", k, Array.prototype.slice.call(arguments)); peerSoon(); } return r; }; });
   }
   window.onPaneSized = function(id, w, h){ const f=dkState().float[id]; if(f&&f.os){ f.w=Math.round(w); f.h=Math.round(h); dkKeep(); } };      // (its window resized: that is its size next time)

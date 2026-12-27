@@ -299,16 +299,17 @@
       </div>
 
       <div class="wiz-step" data-step="engines">
-        <h2>Game Locations</h2>
+        <h2>Game Locations <span class="opt">Optional</span></h2>
+        <p>Set the games you have, or skip this.</p>
         <div class="wiz-field">
-          <label class="wiz-label" title="Fraymakers Folder">Fraymakers <span class="badge" id="b-fray">–</span></label>
+          <label class="wiz-label" title="Fraymakers Folder">Fraymakers <span class="badge" id="b-fray" hidden></span></label>
           <div class="inrow">
             <input id="s-fraymakers" placeholder="…/Steam/steamapps/common/Fraymakers" />
             <button class="btn-sm" onclick="pickDir('s-fraymakers')">Browse…</button>
           </div>
         </div>
         <div class="wiz-field">
-          <label class="wiz-label" title="SSF2 App">SSF2 <span class="badge" id="b-ssf2">–</span> <span class="opt">Optional</span></label>
+          <label class="wiz-label" title="SSF2 App">SSF2 <span class="badge" id="b-ssf2" hidden></span></label>
           <div class="inrow">
             <input id="s-ssf2" placeholder="/Applications/SSF2.app (or the executable)" />
             <button class="btn-sm" onclick="pickFile('s-ssf2')">Browse…</button>
@@ -525,6 +526,8 @@
         </button>
       </div>
 
+      <p id="launch-missing" hidden></p>
+      <div id="launch-picks">
       <!-- 2: where it starts -->
       <div class="l-label">Start in</div>
       <div class="pick-cards" id="start-cards">
@@ -572,6 +575,7 @@
         <button class="l-link" onclick="openInjectionsModal()">Get More…</button>
       </div>
       <div class="inj-chips" id="launch-injections"></div>
+      </div>
 
       <div class="m-actions-row launch-actions">
         <button class="btn-ghost" onclick="closeLaunchModal()">Cancel</button>

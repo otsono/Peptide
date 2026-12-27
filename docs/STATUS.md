@@ -1822,7 +1822,7 @@ before treating one as a gap.
 
 **a power's projectiles and items come from the fighter it was taken from.** kirby carries the ones his
 own package declares and the shared items, nobody else's: his copy moves fire the rest out of the
-swallowed fighter's files (DEVELOPMENT, copied powers; the contract is `KIRBY_POWERS.md`). live, pichu,
+swallowed fighter's files (DEVELOPMENT, copied powers). live, pichu,
 mario, samus, pit and mega man swallowed in turn, tapped and held, floor and air: each shot is that
 fighter's content, owned by kirby, off him by what his code asks and what it declares, and hits for its
 own damage with kirby as its root owner. with no such projectile behind a power, each of his copy moves

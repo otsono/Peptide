@@ -26,29 +26,9 @@ use std::path::{Path, PathBuf};
 use ssf2_converter::physics_sim::{derive_fm_stats, simulate, ScaleParams, Ssf2Physics};
 use ssf2_converter::{abc_parser, ssf, swf_parser};
 
-/// The SSF2.app the patcher operates on. Resolved through the one config source
-/// of truth: `PEPTIDE_SSF2_APP` env → persisted `config.ssf2_app` → autodetect
-/// (`/Applications/SSF2.app` or a `~/Downloads/SSF2*/SSF2.app` standalone build).
-/// `peptide setup` / the GUI Setup wizard persist the path; falling back to the
-/// last-resort default keeps older invocations working if nothing is configured.
-fn ssf2_app() -> PathBuf {
-    crate::config::Config::load()
-        .ssf2_app()
-        .unwrap_or_else(|| {
-            // Last-resort platform default (only reached when config + env are both empty
-            // AND default_ssf2_app returned None — i.e. SSF2 isn't installed at any
-            // known location). The path is intentionally wrong so the caller's
-            // "SSF2.swf not found" error names the expected layout.
-            if cfg!(target_os = "macos") {
-                PathBuf::from("/Applications/SSF2.app")
-            } else if cfg!(windows) {
-                PathBuf::from("C:\\Program Files (x86)\\Super Smash Flash 2 Beta 1.4")
-            } else {
-                // (linux: where the linux build is looked for first, never a windows path)
-                dirs::data_dir().unwrap_or_else(|| PathBuf::from("~/.local/share")).join("SSF2")
-            }
-        })
-}
+/// the SSF2 install the patcher operates on (`PEPTIDE_SSF2_APP`, else Settings, else the one found on this
+/// computer), or why there is none
+fn ssf2_app() -> Result<PathBuf> { crate::config::Config::load().ssf2_needed().map_err(|e| anyhow!(e)) }
 
 // ── Cross-platform path helpers ────────────────────────────────────────────
 
@@ -58,7 +38,7 @@ fn ssf2_app() -> PathBuf {
 /// each one IS, followed from `SSF2.swf` to the mappings package it names. This is ground zero
 /// for a conversion: what exists, and its type, stated by the game rather than guessed from a name.
 fn cmd_manifest(args: &[String]) -> Result<()> {
-    let app = ssf2_app();
+    let app = ssf2_app()?;
     let swf = ssf2_swf_path(&app);
     let data = swf.parent().map(|p| p.join("data")).unwrap_or_default();
     let inv = ssf2_converter::ssf2_manifest::read(&swf, &data)?;
@@ -104,7 +84,7 @@ pub fn ssf2_exe_path(app: &Path) -> PathBuf {
 }
 
 /// Stem name for the staged patched copy (keeps `.app` on macOS for Finder/AIR).
-fn ssf2_patched_name() -> &'static str {
+pub(crate) fn ssf2_patched_name() -> &'static str {
     if cfg!(target_os = "macos") { "SSF2-patched.app" } else { "SSF2-patched" }
 }
 
@@ -348,9 +328,8 @@ fn cmd_patchcheck(args: &[String]) -> Result<()> {
 /// with the link payload injected (and resigned on macOS so Gatekeeper accepts it).
 fn cmd_install(args: &[String]) -> Result<PathBuf> {
     let heartbeat = args.iter().any(|a| a == "--heartbeat");
-    let app = ssf2_app();
+    let app = ssf2_app()?;
     let src_swf = ssf2_swf_path(&app);
-    if !src_swf.exists() { bail!("SSF2.swf not found at {}", src_swf.display()); }
     let dst_app = stage_patched_bundle(&app)?;
     let dst_swf = ssf2_swf_path(&dst_app);
     let marker = temp_str("peptide_ssf2_marker.txt");
@@ -383,9 +362,8 @@ fn cmd_install(args: &[String]) -> Result<PathBuf> {
 /// match (see `inject_quickboot`). `None` is a normal boot — the disclaimer plays and fires
 /// the event-driven READY (`inject_ready_signal`).
 pub fn install_patched(port: u16, fastboot: Option<(&str, &str)>) -> Result<PathBuf> {
-    let app = ssf2_app();
+    let app = ssf2_app()?;
     let src_swf = ssf2_swf_path(&app);
-    if !src_swf.exists() { bail!("SSF2.swf not found at {}", src_swf.display()); }
     let dst_app = stage_patched_bundle(&app)?;
     // (a game asked to share its frames draws through the graphics card, where they can be taken from)
     if let Ok(mode) = std::env::var("PEPTIDE_SSF2_RENDER") { render_mode(&dst_app, &mode); }
@@ -646,7 +624,7 @@ fn cmd_selftest(args: &[String]) -> Result<()> {
 /// link), boot, and report whether the resource content parses (LIB/STATS).
 fn cmd_loadtest(args: &[String]) -> Result<()> {
     let ch = args.iter().rev().find(|a| !a.starts_with("--")).cloned().unwrap_or_else(|| "sandbag".into());
-    let app = ssf2_app();
+    let app = ssf2_app()?;
     let src_swf = ssf2_swf_path(&app);
     let dst_app = stage_patched_bundle(&app)?;
     let dst_swf = ssf2_swf_path(&dst_app);
@@ -683,7 +661,7 @@ fn cmd_loadtest(args: &[String]) -> Result<()> {
 /// the char, jump it, and capture the per-frame trajectory. The LIVE SSF2 jump.
 fn cmd_autojump(args: &[String]) -> Result<()> {
     let ch = args.iter().rev().find(|a| !a.starts_with("--")).cloned().unwrap_or_else(|| "sandbag".into());
-    let app = ssf2_app();
+    let app = ssf2_app()?;
     let src_swf = ssf2_swf_path(&app);
     let dst_app = stage_patched_bundle(&app)?;
     let dst_swf = ssf2_swf_path(&dst_app);
@@ -729,10 +707,7 @@ fn cmd_autojump(args: &[String]) -> Result<()> {
 
 /// Quickboot the real SSF2.app (for manual observation / cross-checking).
 fn cmd_launch(_args: &[String]) -> Result<()> {
-    let app = ssf2_app();
-    if !app.exists() {
-        bail!("SSF2 not found at {} (set $PEPTIDE_SSF2_APP)", app.display());
-    }
+    let app = ssf2_app()?;
     println!("launching {}", app.display());
     #[cfg(target_os = "macos")]
     {
@@ -848,9 +823,8 @@ fn cmd_identify(args: &[String]) -> Result<()> {
 /// pass/fail checklist. A recompiled SSF2 renumbers every class/trait, so this triages a new
 /// build in one command. Exits non-zero if a critical symbol is gone.
 fn cmd_doctor(_args: &[String]) -> Result<()> {
-    let app = ssf2_app();
+    let app = ssf2_app()?;
     let swf = ssf2_swf_path(&app);
-    if !swf.exists() { bail!("SSF2.swf not found at {}", swf.display()); }
     let bytes = std::fs::read(&swf)?;
     let checks = ssf2_converter::engine_probe::ssf2_doctor(&bytes)
         .ok_or_else(|| anyhow!("could not read ABC from {}", swf.display()))?;
@@ -915,7 +889,7 @@ fn cmd_stage(args: &[String]) -> Result<()> {
     // game is through the one config source of truth.
     if std::env::var_os("PEPTIDE_SSF2_APP").is_none() && std::env::var_os("PEPTIDE_SSF2_DATA").is_none() {
         // SAFETY: single-threaded CLI setup, before any conversion work starts.
-        unsafe { std::env::set_var("PEPTIDE_SSF2_APP", ssf2_app()) };
+        if let Some(app) = crate::config::Config::load().ssf2_app() { unsafe { std::env::set_var("PEPTIDE_SSF2_APP", app) }; }
     }
     let mut model = ssf2_converter::parse_stage(&target)?;
     // suffix the content id (`<id>ssf2`) so a converted stage can't shadow a built-in FM
@@ -1278,7 +1252,7 @@ fn cmd_model(args: &[String]) -> Result<()> {
 
 /// the id the game knows a stage package by: its own stage of that package's file name, where it has one
 pub fn stage_known_as(package: &Path) -> Option<String> {
-    let swf = ssf2_swf_path(&ssf2_app());
+    let swf = ssf2_swf_path(&ssf2_app().ok()?);
     let data = swf.parent().map(|p| p.join("data")).unwrap_or_default();
     let inv = ssf2_converter::ssf2_manifest::read(&swf, &data).ok()?;
     let name = package.file_name()?.to_str()?;
@@ -1295,7 +1269,7 @@ pub fn stage_known_as(package: &Path) -> Option<String> {
 pub const LIVE_STAGE: &str = "finaldestination";
 
 pub fn live_swap(package: &Path, costumes: Option<&Path>, fighters: &[String], play_on: &str, dir: &Path) -> Result<(String, Option<String>)> {
-    let app = ssf2_app();
+    let app = ssf2_app()?;
     let swf = ssf2_swf_path(&app);
     let data = swf.parent().map(|p| p.join("data")).unwrap_or_default();
     let inv = ssf2_converter::ssf2_manifest::read(&swf, &data)?;
@@ -1465,7 +1439,7 @@ fn cmd_hook(args: &[String]) -> Result<()> {
     let (a, b) = (tmp.join("in.swf"), tmp.join("out.swf"));
     std::fs::write(&a, &swf)?;
     // the classes the game itself defines: its copy is the one that runs, whatever the package carries
-    let games = ssf2_converter::abc_inject::class_names(&ssf2_swf_path(&ssf2_app()))?;
+    let games = ssf2_converter::abc_inject::class_names(&ssf2_swf_path(&ssf2_app()?))?;
     let mut hooked = Vec::new();
     let mut reach = 0;
     ssf2_converter::abc_inject::patch_file_with(&a, &b, |blocks| { hooked = ssf2_converter::abc_inject::hook_every_method(blocks, &games); reach = ssf2_converter::abc_inject::add_member_access(blocks, &games); Ok(()) })?;
@@ -1483,7 +1457,7 @@ fn cmd_decompile(args: &[String]) -> Result<()> {
         .ok_or_else(|| anyhow::anyhow!("usage: peptide ssf2 decompile <ClassName> [method] [--swf <file> | --package <id|all>] [--asm] [--source]"))?;
     let method = args.get(1).filter(|a| !a.starts_with("--")).cloned();
     let swf_path = args.iter().position(|a| a == "--swf").and_then(|i| args.get(i + 1))
-        .map(PathBuf::from).unwrap_or_else(|| ssf2_swf_path(&ssf2_app()));
+        .map(|f| Ok(PathBuf::from(f))).unwrap_or_else(|| ssf2_app().map(|a| ssf2_swf_path(&a)))?;
     if !swf_path.exists() { bail!("swf not found: {}", swf_path.display()); }
     let raw = std::fs::read(&swf_path)?;
     // .ssf content is a wrapped/compressed SWF; the engine's own SWF is a plain one. Try it as
@@ -1495,7 +1469,7 @@ fn cmd_decompile(args: &[String]) -> Result<()> {
     // `--package <id>`: one of the installed game's shared packages, by its manifest id (`all`
     // reads every one), for classes that live outside the game movie
     if let Some(id) = args.iter().position(|a| a == "--package").and_then(|i| args.get(i + 1)) {
-        ssf2_converter::shared_packages::note_game(&ssf2_app());
+        ssf2_converter::shared_packages::note_game(&ssf2_app()?);
         let mut any = false;
         for (pid, swf) in ssf2_converter::shared_packages::every_package() {
             if id != "all" && &pid != id { continue }
@@ -1584,9 +1558,8 @@ fn cmd_decompile_in(bytes: &[u8], want: &str, method: Option<&str>, shown: &str,
 }
 
 fn cmd_doctor_injections(_args: &[String]) -> Result<()> {
-    let app = ssf2_app();
+    let app = ssf2_app()?;
     let swf = ssf2_swf_path(&app);
-    if !swf.exists() { bail!("SSF2.swf not found at {}", swf.display()); }
     let abc = ssf2_converter::abc_inject::read_blocks(&swf)?;
     let results = ssf2_converter::abc_inject::verify_symbols(&abc);
     let mut group = "";
@@ -1611,7 +1584,7 @@ fn cmd_doctor_injections(_args: &[String]) -> Result<()> {
 /// place for every event of `hooks.jsonc` and every class Peptide's helpers start from. Each
 /// event is tried on a copy of the game's code that is thrown away.
 fn cmd_doctor_events(_args: &[String]) -> Result<()> {
-    let app = ssf2_app();
+    let app = ssf2_app()?;
     let swf = ssf2_swf_path(&app);
     let mut scratch = ssf2_converter::abc_inject::read_blocks(&swf)?;
     println!("\ninjections on this build of the game:");

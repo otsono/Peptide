@@ -449,7 +449,8 @@ fn costumes_into(dir: &Path, fighters: &[String], package: &Path, out_dir: &Path
     // (the table beside where the package came from, else the linked game's own)
     let Some(table) = from.as_deref().and_then(ssf2_converter::costume_write::table_near)
         .or_else(|| crate::config::Config::load().ssf2_app().as_deref().and_then(ssf2_converter::shared_packages::data_of).as_deref().and_then(ssf2_converter::costume_write::table_near)) else {
-        said.not_written.push(format!("the colours: no costume table of the game's beside {}, and none in a linked game", from.map(|f| f.display().to_string()).unwrap_or_else(|| "where the package was imported from".into())));
+        if crate::config::Config::load().ssf2_installed().is_none() { said.not_written.push("the colors go in the game's costume table, and SSF2 wasn't found. Set the SSF2 path in Settings".into()); }
+        else { said.not_written.push(format!("the colours: no costume table of the game's beside {}, and none in a linked game", from.map(|f| f.display().to_string()).unwrap_or_else(|| "where the package was imported from".into()))); }
         return Ok((None, said));
     };
     let mut bytes = std::fs::read(&table).with_context(|| format!("reading the game's costume table {}", table.display()))?;
@@ -1215,18 +1216,28 @@ fn drop_made_up_fighter(made: &Path, summary: &mut ConversionSummary) -> Result<
     Ok(())
 }
 
+/// what a conversion left out because it had no SSF2 to look in, as a warning
+fn without_game(m: &ssf2_converter::Missing) -> Option<String> {
+    let names: Vec<&str> = m.costumes.then_some("costumes").into_iter().chain(m.borrowed.iter().map(String::as_str)).collect();
+    (!m.searched_game && !names.is_empty()).then(|| format!("SSF2 wasn't found, so these were left out: {}. Set the SSF2 path in Settings and convert again", names.join(", ")))
+}
+
 /// an SSF2 stage converted to a Fraymakers project in `out`
 fn stage_new(opts: &ConvertOptions, out: &Path) -> Result<ConversionSummary> {
     let _one = CONVERTING.lock().unwrap_or_else(|e| e.into_inner());
     ssf2_converter::shared_packages::note_options(opts);
+    ssf2_converter::shared_packages::take_stage_missing();
     ssf2_converter::progress::step(0.0, "Reading the stage");
     let mut model = ssf2_converter::parse_stage(&opts.input)?;
     ssf2_converter::progress::step(0.5, "Writing the stage");
     crate::ssf2::stage_id(&mut model, opts.id.clone());
     if let Some(name) = &opts.display_name { model.display_name = name.clone(); }
     let (dir, fraytools) = ssf2_converter::emit_stage(&model, out)?;
+    // (what a stage borrows is only ever in the game: there is no file of it to ask for)
+    let mut warnings = model.warnings.clone();
+    warnings.extend(without_game(&ssf2_converter::shared_packages::take_stage_missing()));
     Ok(ConversionSummary { project_dir: dir, characters: Vec::new(), multi_char: false, project_id: Some(model.id.clone()),
-        fraytools_files: vec![fraytools], log_blocks: Vec::new(), warnings: model.warnings.clone(), missing: Default::default() })
+        fraytools_files: vec![fraytools], log_blocks: Vec::new(), warnings, missing: Default::default() })
 }
 
 /// a project kept in SSF2's code made into a new project in Fraymakers code: the package it
@@ -2228,7 +2239,16 @@ pub fn export_ssf(project: &Path, everywhere: bool) -> Result<Exported> {
     let mut failed = None;
     for (form, dir) in folders {
         let name = match form {
-            Some("dat") => crate::ssf2::slot_of(&own, &fighters_of(home)).unwrap_or_else(|| own.with_extension("ssf")),
+            Some("dat") => crate::ssf2::slot_of(&own, &fighters_of(home)).unwrap_or_else(|| {
+                let name = own.with_extension("ssf");
+                // (one opened from the game's own file has its name already)
+                let games = own.file_stem().and_then(|s| s.to_str()?.strip_prefix("DAT")).is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+                if !games && crate::config::Config::load().ssf2_installed().is_none() {
+                    let why = format!("SSF2 wasn't found, so the name it reads this file by isn't known: written as {}. Set the SSF2 path in Settings", name.display());
+                    if !out.skipped.contains(&why) { out.skipped.push(why); }
+                }
+                name
+            }),
             Some(ext) => PathBuf::from(project.file_name().unwrap_or_default()).with_extension(ext),
             None => own.clone(),
         };
@@ -2278,9 +2298,13 @@ pub fn for_fraymakers(project: &Path) -> Result<(PathBuf, Vec<String>)> {
     let package = built.path;
     let translated = dir.join("build/translated");
     let packages = crate::places::packages(dir, &t.0);
+    let game = crate::config::Config::load().ssf2_app();
     // (converted again only when the package it publishes, its costume table, or a file picked for it, changes)
-    let stamp = stamp_of(&[package.clone()].into_iter().chain(built.costumes.clone()).chain(packages.iter().cloned()).collect::<Vec<_>>());
-    if std::fs::read_to_string(translated.join("stamp")).ok().as_deref() != Some(stamp.as_str()) {
+    let files = stamp_of(&[package.clone()].into_iter().chain(built.costumes.clone()).chain(packages.iter().cloned()).collect::<Vec<_>>());
+    // (and the game it borrows from: one set since has what was left out. one gone since leaves what was made with it)
+    let data = game.as_deref().and_then(ssf2_converter::shared_packages::data_of);
+    let stamp = data.as_ref().map_or(files.clone(), |d| format!("{files}|{}", d.display()));
+    if !std::fs::read_to_string(translated.join("stamp")).is_ok_and(|was| was == stamp || (data.is_none() && was.starts_with(&files))) {
         let _ = std::fs::remove_dir_all(&translated);
         let mut opts = ConvertOptions::new(&package);
         opts.output = translated.clone();
@@ -2289,7 +2313,7 @@ pub fn for_fraymakers(project: &Path) -> Result<(PathBuf, Vec<String>)> {
         // (the costume table with the project's colours in it, when it has any edited)
         opts.misc_ssf = built.costumes.clone().or_else(|| from.as_ref().map(|p| p.join("misc.ssf")).filter(|p| p.exists()));
         opts.beside = from;
-        opts.game = crate::config::Config::load().ssf2_app();
+        opts.game = game;
         opts.packages = packages;
         let mut found = json!({});
         if t["stage"].is_object() {
@@ -2300,7 +2324,7 @@ pub fn for_fraymakers(project: &Path) -> Result<(PathBuf, Vec<String>)> {
         } else {
             let summary = { let _one = CONVERTING.lock().unwrap_or_else(|e| e.into_inner()); run_conversion(opts) }.context("converting the project for Fraymakers")?;
             found = serde_json::to_value(&summary.missing)?;
-            found["warnings"] = json!(summary.warnings);
+            found["warnings"] = json!(summary.warnings.into_iter().chain(without_game(&summary.missing)).collect::<Vec<_>>());
         }
         std::fs::write(translated.join(MISSING), found.to_string())?;
         std::fs::write(translated.join("stamp"), &stamp)?;
@@ -2317,6 +2341,13 @@ pub(crate) mod tests {
     use super::*;
     use std::sync::OnceLock;
     use test_content::{costumes, misc, placed, rect, source, timeline, Fighter, Parts, Stage, What};
+
+    #[test]
+    fn what_a_missing_game_left_out_is_said() {
+        let of = |searched_game, borrowed: &[&str]| without_game(&ssf2_converter::Missing { costumes: false, borrowed: borrowed.iter().map(|b| b.to_string()).collect(), searched_game, neighbours: Vec::new() });
+        assert!(of(false, &["Bumper", "boom"]).is_some_and(|w| w.contains("SSF2 wasn't found") && w.contains("Bumper, boom")));
+        assert_eq!((of(true, &["Bumper"]), of(false, &[])), (None, None));
+    }
 
     /// a folder of this test's own, gone when the test is done with it
     pub(crate) struct Scratch(pub PathBuf);
@@ -3555,7 +3586,8 @@ pub(crate) mod tests {
         assert!(first(&out.wrote[0])[0] == 0x78 && first(&out.wrote[1])[1..] == *b"WS" && first(&out.wrote[2])[1..] == *b"WS");
         assert_eq!(swf_of(&std::fs::read(&out.wrote[0]).unwrap()), std::fs::read(&out.wrote[2]).unwrap());
         assert!(out.wrote[1].extension().unwrap() == "ssf" && out.wrote[2].extension().unwrap() == "swf" && !mine.dir.join("build/c").exists());
-        assert!(out.skipped.len() == 1 && crate::pack::to_ask(&mine.project).len() == 1 && std::fs::read_dir(&away).unwrap().next().is_none());
+        // (one skipped, and that the name the game reads isn't known with no game to look in)
+        assert!(out.skipped.len() == 2 && out.skipped[0].starts_with("SSF2 wasn't found") && crate::pack::to_ask(&mine.project).len() == 1 && std::fs::read_dir(&away).unwrap().next().is_none());
         assert_eq!(export_ssf(&mine.project, true).unwrap().wrote.len(), 4);
         // (a project that names none has it where it always went)
         folders(json!([{ "id": "build0", "path": "./build" }]));

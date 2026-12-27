@@ -25,10 +25,12 @@ pub fn create(kind: &str, name: &str, parent: &Path) -> Result<PathBuf, String> 
     let scratch = parent.join(format!(".new-ssf2-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&scratch);
     let made = (|| -> Result<PathBuf, String> {
+        // (first: nothing is downloaded for a project that can't be made)
+        let api = api_layer().map_err(|e| format!("{e:#}"))?;
         let template = crate::new_project::create(kind, name, &scratch)?;
         let template = template.parent().ok_or("the template has no folder")?;
         let out = scratch.join(".package");
-        let package = api_layer().and_then(|api| match kind { "music" => music(template, &out, &api), "stage" => stage(template, &out, &api, &music_ids()?), _ => character(template, &out, &api) }).map_err(|e| format!("{e:#}"))?;
+        let package = match kind { "music" => music(template, &out, &api), "stage" => music_ids().and_then(|ids| stage(template, &out, &api, &ids)), _ => character(template, &out, &api) }.map_err(|e| format!("{e:#}"))?;
         let mut opts = ssf2_converter::ConvertOptions::new(&package);
         opts.output = parent.to_path_buf();
         if !name.trim().is_empty() { opts.display_name = Some(name.trim().to_string()); }
@@ -51,7 +53,7 @@ pub struct ApiLayer {
 
 /// what the installed game lists, and the folder its packages are in
 fn installed() -> Result<(ssf2_converter::ssf2_manifest::Inventory, PathBuf)> {
-    let app = crate::config::Config::load().ssf2_app().ok_or_else(|| anyhow!("SSF2 isn't installed, and a new SSF2 project is built from its packages"))?;
+    let app = crate::config::Config::load().ssf2_needed().map_err(|e| anyhow!(e))?;
     let swf = crate::ssf2::ssf2_swf_path(&app);
     let data = swf.parent().map(|p| p.join("data")).unwrap_or_default();
     Ok((ssf2_converter::ssf2_manifest::read(&swf, &data)?, data))
