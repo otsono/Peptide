@@ -7,9 +7,9 @@ fn main() {
     let s = swf::parse_swf(&buf).unwrap();
     for t in &s.tags {
         let data = match t { swf::Tag::DoAbc2(a) => a.data, swf::Tag::DoAbc(d) => d, _ => continue };
-        let abc = ssf2_converter::abc_codec::parse(data).unwrap();
+        let abc = as3c::abc::parse(data).unwrap();
         for i in &abc.instances {
-            let nm = |m: u32| -> String { if m == 0 { return "*".into(); } match &abc.multinames[m as usize - 1] { ssf2_converter::abc_codec::Multiname::QName { name, .. } | ssf2_converter::abc_codec::Multiname::Multiname { name, .. } => abc.strings[*name as usize - 1].clone(), _ => "?".into() } };
+            let nm = |m: u32| -> String { if m == 0 { return "*".into(); } match &abc.multinames[m as usize - 1] { as3c::abc::Multiname::QName { name, .. } | as3c::abc::Multiname::Multiname { name, .. } => abc.strings[*name as usize - 1].clone(), _ => "?".into() } };
             println!("CLASS {} extends {} traits {}", nm(i.name), nm(i.super_name), i.traits.iter().map(|t| nm(t.name)).collect::<Vec<_>>().join(","));
         }
         for st in &abc.strings { println!("S {st}"); }

@@ -21,7 +21,7 @@ mod verify;
 
 pub use value::{Obj, Value};
 
-use ssf2_converter::abc_codec::{self as codec, Abc, Multiname, Trait, TraitKindData};
+use as3c::abc::{self as codec, Abc, Multiname, Trait, TraitKindData};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::OnceLock;

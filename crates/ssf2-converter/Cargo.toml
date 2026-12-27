@@ -17,6 +17,7 @@ path = "src/lib.rs"
 dev-tools = []
 
 [dependencies]
+as3c = { path = "../as3c" } # code blocks read and written
 fra_pack = { path = "../fra-pack" } # the frames of a tween
 rayon = "1.10" # the flattened pictures drawn side by side
 # ruffle publishes the crate rarely; this is its main branch at a fixed commit

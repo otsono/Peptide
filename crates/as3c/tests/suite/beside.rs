@@ -2,7 +2,7 @@
 //! some of its classes, and classes compiled beside ones another block defines.
 
 use as3c::Source;
-use ssf2_converter::abc_codec::{self, TraitKindData};
+use as3c::abc::{self as abc_codec, TraitKindData};
 
 fn src(path: &str, text: &str) -> Source { Source { path: path.into(), text: text.into() } }
 

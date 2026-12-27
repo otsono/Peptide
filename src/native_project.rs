@@ -1801,6 +1801,8 @@ fn own_code(dir: &Path, own: &[PathBuf], raw: &[u8]) -> Result<(Vec<as3c::Source
     let mut held = std::collections::HashSet::new();
     for f in own {
         let mut text = std::fs::read_to_string(f)?;
+        // (a byte-order mark, which Windows editors start a file with)
+        if text.starts_with('\u{feff}') { text.drain(..'\u{feff}'.len_utf8()); }
         let rel = f.strip_prefix(dir).unwrap_or(f).display().to_string();
         let meta: Value = std::fs::read_to_string(format!("{}.meta", f.display())).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);
         let guid = meta["guid"].as_str().unwrap_or_default();
@@ -3373,6 +3375,11 @@ pub(crate) mod tests {
         let (was, own) = (classes_in(&hero().package)["heroExt"].clone(), classes_in(&bytes)["heroExt"].clone());
         assert_eq!(own, was.replace("- arg0 < LIMIT", "- arg0 < 60"));
         assert_eq!(serde_json::to_value(ssf2_converter::declared_write::read_from(&swf_of(&bytes), "hero").unwrap()).unwrap(), serde_json::to_value(&declared_of(&mine.dir).unwrap()["hero"]).unwrap());
+        // saved with a byte-order mark and Windows line ends: no change by itself, and the same edit with one
+        let saved = |t: &str| format!("\u{feff}{}", t.replace('\n', "\r\n"));
+        let (same, built) = mine.with(&[(SCRIPT, saved(&code))]);
+        assert!(same == hero().package && built.code.is_empty() && built.not_written().is_empty(), "{:?}", built.not_written());
+        assert!(mine.with(&[(SCRIPT, saved(&code.replace("- arg0 < LIMIT", "- arg0 < 60")))]).0 == bytes);
         // a method taken out, and a script emptied
         let (from, to, _) = crate::native_frames::method_span(&code, "recover").unwrap();
         for (text, said) in [(format!("{}{}", &code[..from], &code[to..]), "heroExt.recover: taken out"), ("// nothing\n".into(), "emptied")] {

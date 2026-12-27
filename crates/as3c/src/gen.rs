@@ -9,7 +9,7 @@
 use crate::code::{op, Code, Label};
 use crate::pool::*;
 use as3_parser::ns::*;
-use ssf2_converter::abc_codec::{Abc, ClassInfo, Exception, InstanceInfo, MethodBody, MethodInfo, ScriptInfo, Trait, TraitKindData};
+use crate::abc::{Abc, ClassInfo, Exception, InstanceInfo, MethodBody, MethodInfo, ScriptInfo, Trait, TraitKindData};
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -27,6 +27,7 @@ const ATTR_OVERRIDE: u8 = 0x20;
 // constant kinds a slot's or a parameter's default value is stored as
 const K_UTF8: u8 = 0x01;
 const K_INT: u8 = 0x03;
+const K_UINT: u8 = 0x04;
 const K_DOUBLE: u8 = 0x06;
 const K_FALSE: u8 = 0x0A;
 const K_TRUE: u8 = 0x0B;
@@ -534,7 +535,8 @@ impl Compiler {
                     info.param_types.push(t);
                     if let Some(d) = &p.default_value {
                         let ty = Self::ty_of(&p.destructuring.type_annotation);
-                        match self.constant(d, ty) {
+                        let whole = match &**d { Expression::NumericLiteral(n) if ty == Ty::Uint => n.parse_double(false).ok().filter(|v| v.fract() == 0.0 && (0.0..=u32::MAX as f64).contains(v)), _ => None };
+                        match whole.map(|v| (self.pool.uint(&mut self.abc, v as u32), K_UINT)).or_else(|| self.constant(d, ty)) {
                             Some(v) => info.options.push(v),
                             None => { self.error(&d.location(), "a parameter's default has to be a literal"); info.options.push((0, 0)); }
                         }

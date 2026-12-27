@@ -1,5 +1,5 @@
 // prints a SWF's ABC blocks: each method body's sizes and its instructions
-use ssf2_converter::abc_codec;
+use as3c::abc as abc_codec;
 fn main() {
     let path = std::env::args().nth(1).expect("usage: dump <swf>");
     let raw = std::fs::read(&path).unwrap();

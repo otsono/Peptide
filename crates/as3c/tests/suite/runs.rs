@@ -34,6 +34,8 @@ const CASES: &[Case] = &[
         var i:int = 2147483647; i++; var t:int = 3.9; var u:uint = -1; var neg:int = -3.9;
         return i + " " + t + " " + u + " " + neg;
     }"#, "-2147483648 3 4294967295 -3"),
+    case("a uint's default", r#"public static function run():String { return some() + " " + some(1); }
+    private static function some(a:uint = 5, b:uint = 0xFFFF0000, c:uint = 0):String { return a + " " + b + " " + c; }"#, "5 4294901760 0 1 4294901760 0"),
     case("bitwise", r#"public static function run():String {
         var a:int = 0xF0; return [a & 0x3C, a | 1, a ^ 0xFF, ~a, a << 2, -16 >> 2, -16 >>> 28].join(",");
     }"#, "48,241,15,-241,960,-4,15"),

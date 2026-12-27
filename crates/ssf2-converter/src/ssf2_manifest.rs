@@ -282,7 +282,7 @@ fn blob(swf_bytes: &[u8]) -> Result<((usize, usize), String)> {
     let buf = swf::decompress_swf(swf_bytes).map_err(|e| anyhow!("decompress: {e}"))?;
     let data = &buf.data;
     let mut found = None;
-    for (s, e) in crate::clip_write::tag_ranges(data)? {
+    for (s, e) in as3c::tags::tag_ranges(data)? {
         let head = u16::from_le_bytes([data[s], data[s + 1]]);
         if head >> 6 != 87 { continue }
         if found.is_some() { bail!("the mappings package holds more than one embedded asset") }

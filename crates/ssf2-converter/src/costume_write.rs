@@ -9,7 +9,8 @@
 //! fighter's has to read as it did. nothing here knows how the table lays itself out.
 
 use crate::abc_parser::{self, CostumeNumbers};
-use crate::declared_write::{encode, instructions, origin_of, rewrite, tagged, write_u30, Origin};
+use crate::declared_write::{encode, origin_of, tagged, Origin};
+use as3c::bytecode::{instructions, rewrite, write_u30};
 use crate::disasm::{self, Ops};
 use anyhow::{bail, Result};
 use serde_json::Value;

@@ -40,7 +40,7 @@ fn main() {
                         let char_id = match &po.action {
                             swf::PlaceObjectAction::Place(id) => *id,
                             swf::PlaceObjectAction::Replace(id) => *id,
-                            swf::PlaceObjectAction::Modify => continue,
+                            swf::PlaceObjectAction::Modify | swf::PlaceObjectAction::None => continue,
                         };
                         let csym = sym_names.get(&char_id).cloned().unwrap_or_default();
                         if let Some(m) = &po.matrix {
@@ -83,7 +83,7 @@ fn main() {
                         if inst != "stance" { continue; }
                         let char_id = match &po.action {
                             swf::PlaceObjectAction::Place(id) | swf::PlaceObjectAction::Replace(id) => *id,
-                            swf::PlaceObjectAction::Modify => continue,
+                            swf::PlaceObjectAction::Modify | swf::PlaceObjectAction::None => continue,
                         };
                         let csym = sym_names.get(&char_id).cloned().unwrap_or_default();
                         if !csym.to_lowercase().contains(&anim_filter.to_lowercase()) { continue; }

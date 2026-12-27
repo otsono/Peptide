@@ -4,7 +4,8 @@
 //! (docs/SSF2_PACKAGE_FORMAT.md).
 
 use crate::abc_codec::{self, TraitKindData};
-use crate::clip_write::{next_id, tag_ranges};
+use crate::clip_write::next_id;
+use as3c::tags::{before_first_frame, code_tag, long_tag, tag_ranges};
 use anyhow::{anyhow, bail, Result};
 use std::io::Write;
 
@@ -45,14 +46,14 @@ pub fn only_classes(block: &[u8], names: &[String]) -> Result<Option<Vec<u8>>> {
     abc.bodies.retain(|b| !gone.contains(&b.method));
     for body in &mut abc.bodies {
         let mut edits = std::collections::BTreeMap::new();
-        for (at, _) in crate::declared_write::instructions(&body.code) {
+        for (at, _) in as3c::bytecode::instructions(&body.code) {
             if body.code[at] != 0x58 { continue; }
             let was = crate::disasm::u30(&body.code, &mut (at + 1)) as usize;
             let mut op = vec![0x58];
-            crate::declared_write::write_u30(&mut op, *now.get(was).ok_or_else(|| anyhow!("the code makes a class the block does not have"))?);
+            as3c::bytecode::write_u30(&mut op, *now.get(was).ok_or_else(|| anyhow!("the code makes a class the block does not have"))?);
             edits.insert(at, op);
         }
-        if !edits.is_empty() { body.code = crate::declared_write::rewrite(&body.code, &mut body.exceptions, &edits); }
+        if !edits.is_empty() { body.code = as3c::bytecode::rewrite(&body.code, &mut body.exceptions, &edits); }
     }
     let mut k = kept.iter();
     abc.scripts.retain(|_| *k.next().unwrap_or(&false));
@@ -69,12 +70,7 @@ pub fn only_classes(block: &[u8], names: &[String]) -> Result<Option<Vec<u8>>> {
 /// the package with `abc` added as a code block of its own and each picture linked to its class
 pub fn add_code(swf_bytes: &[u8], name: &str, abc: &[u8], pictures: &[Picture]) -> Result<Vec<u8>> {
     let buf = swf::decompress_swf(swf_bytes)?;
-    let data = &buf.data;
-    let ranges = tag_ranges(data)?;
-    let code_of = |a: usize| u16::from_le_bytes([data[a], data[a + 1]]) >> 6;
-    // (just before the first frame is shown)
-    let first_frame = ranges.iter().position(|&(a, _)| code_of(a) == 1).ok_or_else(|| anyhow!("the package shows no frame"))?;
-    let mut id = next_id(data, &ranges)?;
+    let mut id = next_id(&buf.data, &tag_ranges(&buf.data)?)?;
     let mut added = Vec::new();
     let mut links: Vec<(u16, String)> = Vec::new();
     for p in pictures {
@@ -101,37 +97,14 @@ pub fn add_code(swf_bytes: &[u8], name: &str, abc: &[u8], pictures: &[Picture]) 
         links.push((id, p.class.clone()));
         id = id.checked_add(1).ok_or_else(|| anyhow!("the package has no character id left for a picture"))?;
     }
-    let mut body = Vec::with_capacity(abc.len() + name.len() + 5);
-    body.extend_from_slice(&1u32.to_le_bytes());           // (its scripts run when a name they define is first looked up)
-    body.extend_from_slice(name.as_bytes());
-    body.push(0);
-    body.extend_from_slice(abc);
-    added.extend(long_tag(82, &body));
+    added.extend(code_tag(name, abc));
     if !links.is_empty() {
         let mut body = Vec::new();
         body.extend_from_slice(&(links.len() as u16).to_le_bytes());
         for (id, class) in &links { body.extend_from_slice(&id.to_le_bytes()); body.extend_from_slice(class.as_bytes()); body.push(0); }
         added.extend(long_tag(76, &body));
     }
-    let mut out = Vec::with_capacity(data.len() + added.len() + 2);
-    for (i, (a, b)) in ranges.iter().enumerate() {
-        if i == first_frame { out.extend_from_slice(&added); }
-        out.extend_from_slice(&data[*a..*b]);
-    }
-    out.extend_from_slice(&[0, 0]);
-    let h = &buf.header;
-    let header = swf::Header { compression: h.compression(), version: h.version(), stage_size: *h.stage_size(), frame_rate: h.frame_rate(), num_frames: h.num_frames() };
-    let mut swf_out = Vec::new();
-    swf::write::write_swf_raw_tags(&header, &out, &mut swf_out).map_err(|e| anyhow!("writing the package: {e}"))?;
-    Ok(swf_out)
-}
-
-fn long_tag(code: u16, body: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(body.len() + 6);
-    out.extend_from_slice(&((code << 6) | 0x3f).to_le_bytes());
-    out.extend_from_slice(&(body.len() as u32).to_le_bytes());
-    out.extend_from_slice(body);
-    out
+    before_first_frame(swf_bytes, &added)
 }
 
 /// the package with a call to `package.class.method(this)` put at the start of `member`, on every

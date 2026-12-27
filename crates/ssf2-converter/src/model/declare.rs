@@ -8,32 +8,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+pub use as3c::literal::Value;
+
 use super::ast::{Expr, Place, Stmt};
 use super::{ClassModel, SourceModel};
-
-/// A declared value.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Value {
-    Null,
-    Bool(bool),
-    Num(f64),
-    Str(String),
-    /// a class, named by the declaration (`classAPI: PichuExt`)
-    Class(String),
-    Arr(Vec<Value>),
-    Obj(Vec<(String, Value)>),
-    /// something a declaration computes rather than states
-    Computed(String),
-}
-
-impl Value {
-    pub fn get(&self, key: &str) -> Option<&Value> {
-        match self { Value::Obj(kv) => kv.iter().find(|(k, _)| k == key).map(|(_, v)| v), _ => None }
-    }
-    pub fn str(&self) -> Option<&str> { match self { Value::Str(s) => Some(s), _ => None } }
-    pub fn class(&self) -> Option<&str> { match self { Value::Class(s) => Some(s), _ => None } }
-    pub fn entries(&self) -> &[(String, Value)] { match self { Value::Obj(kv) => kv, _ => &[] } }
-}
 
 /// A fighter, as its package declares it.
 #[derive(Clone, Debug)]

@@ -65,7 +65,7 @@ fn main() {
                                     println!("  f{} depth={} REPLACE id={} sym={}",
                                         frame, po.depth, cid, if sym.is_empty() { "(none)" } else { &sym });
                                 }
-                                swf::PlaceObjectAction::Modify => {
+                                swf::PlaceObjectAction::Modify | swf::PlaceObjectAction::None => {
                                     println!("  f{} depth={} MODIFY", frame, po.depth);
                                 }
                             }

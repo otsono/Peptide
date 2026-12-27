@@ -54,7 +54,7 @@ fn main() {
                                         m.tx.get() as f64 / 20.0, m.ty.get() as f64 / 20.0);
                                 }
                             }
-                            swf::PlaceObjectAction::Modify => {
+                            swf::PlaceObjectAction::Modify | swf::PlaceObjectAction::None => {
                                 if let Some(entry) = display_list.get_mut(&depth) {
                                     if let Some(mat) = po.matrix {
                                         entry.1 = mat;

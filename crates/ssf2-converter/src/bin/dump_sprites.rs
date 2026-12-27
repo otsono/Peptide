@@ -6,7 +6,7 @@ fn char_id_from_action(action: &swf::PlaceObjectAction) -> Option<u16> {
     match action {
         swf::PlaceObjectAction::Place(id) => Some(*id),
         swf::PlaceObjectAction::Replace(id) => Some(*id),
-        swf::PlaceObjectAction::Modify => None,
+        swf::PlaceObjectAction::Modify | swf::PlaceObjectAction::None => None,
     }
 }
 

@@ -7,7 +7,8 @@
 //! picture is added under a new id with a shape that paints it at its own size, its top-left corner
 //! at the shape's origin, for a clip to place. every other tag of the package is kept byte for byte.
 
-use crate::clip_write::{next_id, tag_ranges};
+use crate::clip_write::next_id;
+use as3c::tags::tag_ranges;
 use crate::sound_extractor::Pcm;
 use anyhow::{anyhow, bail, Result};
 use std::collections::BTreeMap;

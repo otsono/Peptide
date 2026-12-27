@@ -30,6 +30,7 @@ pub const TRACKED_DOCS: &[&str] = &[
     "docs/CONVERTER_DESIGN.md",
     "injections/API.md",
     "plugins/trail/README.md",
+    "crates/as3c/README.md",
 ];
 
 #[test]
@@ -742,6 +743,7 @@ fn tests_need_nothing_but_the_checkout_and_never_pass_unchecked() {
     // what may stay, and why: (file, a piece of the line, the reason)
     const MAY: &[(&str, &str, &str)] = &[
         ("src/platform.rs", "/bin/sh", "every unix has it, and the test is about ending processes"),
+        ("tests/suite/command_line.rs", "CARGO_BIN_EXE_as3c", "the program the test is about, built along with it"),
     ];
     let (root, sources) = (repo_root().display().to_string(), test_sources());
     let tests: usize = sources.iter().map(|(.., t)| t.matches("#[test]").count()).sum();

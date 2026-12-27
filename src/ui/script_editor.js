@@ -386,12 +386,13 @@
     hxCheck(true);
   };
   // the text as pieces: comments, strings, numbers, words and marks, each with where it starts and ends
+  const BOM="\ufeff";      // (what Windows editors start a file with)
   function hxLex(src){
     const toks=[], errs=[], n=src.length; let i=0;
     const push=(t,s,e)=>toks.push({ t:t, v:src.slice(s,e), s:s, e:e });
     while(i<n){
       const c=src[i], s=i;
-      if(c===" "||c==="\t"||c==="\n"||c==="\r"){ i++; continue; }
+      if(c===" "||c==="\t"||c==="\n"||c==="\r"||c===BOM){ i++; continue; }
       if(c==="/"&&src[i+1]==="/"){ while(i<n&&src[i]!=="\n") i++; push("com",s,i); continue; }
       if(c==="/"&&src[i+1]==="*"){ const e=src.indexOf("*/",i+2); if(e<0){ errs.push({ s:s, e:s+2, m:"this comment is never closed", lv:"error" }); i=n; } else i=e+2; push("com",s,i); continue; }
       if(c==='"'||c==="'"){
@@ -706,7 +707,7 @@
   function jsonLex(src){
     const toks=[], n=src.length; let i=0;
     while(i<n){ const c=src[i];
-      if(c===" "||c==="\t"||c==="\n"||c==="\r"){ i++; continue; }
+      if(c===" "||c==="\t"||c==="\n"||c==="\r"||c===BOM){ i++; continue; }
       if(c==="/"&&src[i+1]==="/"){ let j=src.indexOf("\n", i); if(j<0) j=n; toks.push({ t:"com", s:i, e:j }); i=j; continue; }
       if(c==="/"&&src[i+1]==="*"){ let j=src.indexOf("*/", i+2); j=j<0?n:j+2; toks.push({ t:"com", s:i, e:j }); i=j; continue; }
       if(c==='"'){ let j=i+1; while(j<n&&src[j]!=='"'&&src[j]!=="\n"){ if(src[j]==="\\") j++; j++; } const ok=src[j]==='"'; toks.push({ t:ok?"str":"bad", s:i, e:ok?j+1:j, v:src.slice(i, ok?j+1:j) }); i=ok?j+1:j; continue; }

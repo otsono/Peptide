@@ -37,7 +37,7 @@ ops! {
 
 /// code written out, an instruction to a line: its name, then its operands: a name by itself (public, or
 /// whatever `name` makes of it), a number, a string, or for a branch the mark it goes to. `mark:` is a place
-pub fn assemble(text: &str, abc: &mut ssf2_converter::abc_codec::Abc, mut name: impl FnMut(&mut ssf2_converter::abc_codec::Abc, &str) -> u32) -> Vec<u8> {
+pub fn assemble(text: &str, abc: &mut as3c::abc::Abc, mut name: impl FnMut(&mut as3c::abc::Abc, &str) -> u32) -> Vec<u8> {
     fn u30(out: &mut Vec<u8>, mut v: u32) { loop { let b = (v & 0x7f) as u8; v >>= 7; if v == 0 { out.push(b); return; } out.push(b | 0x80); } }
     let (mut out, mut marks, mut goes) = (vec![], std::collections::HashMap::new(), vec![]);
     for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {

@@ -166,9 +166,10 @@ peptide/  (repo root, Cargo workspace; the `peptide` binary is the product)
 ├── crates/test-content/       made-up SSF2 packages for the tests, written by as3c and `package_build`
 │
 ├── crates/as3-parser/         the ActionScript 3 parser (hydroper/as3parser, vendored so it builds on stable rust)
-├── crates/as3c/               peptide's AS3 compiler: source to an ABC block a package can carry, or into one it
-│                              already has (`src/transplant.rs`). its tests run what they compile on the test machine in
-│                              `test_content::avm`; `cargo run --release -p as3c --example air` runs the same cases on a Mac's
+├── crates/as3c/               the AS3 compiler, a library and a command (`crates/as3c/README.md`): source to an ABC block
+│                              a package can carry, or into one it already has (`src/transplant.rs`). it knows nothing of
+│                              peptide: the converter reads and writes code blocks through its `abc`, `bytecode` and
+│                              `tags`. its tests run what they compile on the test machine in `test_content::avm`; `cargo run --release -p as3c --example air` runs the same cases on a Mac's
 │                              installed player, and `--example real` (`just real`) the checks on SSF2's own files
 │
 ├── plugins/                   features a project takes into its library, each in two halves kept line for line:
@@ -572,7 +573,7 @@ the home screen's corner. playing the project:
   too unless the file states one. so a file holds only what it changes. a new `override` takes
   the signature of what it overrides; a member a class under it already has (not as an override)
   is refused, as the game would refuse it. a file's static fields and loose code run after the
-  class's own static initializer (`declared_write::run_after`). a class the package hasn't is
+  class's own static initializer (`as3c::bytecode::run_after`). a class the package hasn't is
   added. the classes the
   import wrote (the fighter's `Script.as`, the projectiles', `library/scripts/Source`) count too: the
   import keeps each as it wrote it (`source/classes`), and an edited one is cut to the members

@@ -99,9 +99,9 @@ fn every_kind_of_member_is_written_as_it_is_declared() {
 #[test]
 fn what_cannot_be_read_is_marked() {
     let block = blocks::block(&[], &[source("Odd", "package { public class Odd { public var n:*; public function look():void { n = 1; } public function other():int { return 2; } } }")]);
-    let mut abc = ssf2_converter::abc_codec::parse(&block).unwrap();
+    let mut abc = as3c::abc::parse(&block).unwrap();
     write_code(&mut abc, "Odd", "look", 2, 1, "getlocal0\npushscope\ngetlocal0\ngetouterscope 0\nsetproperty n\nreturnvoid");
-    let all = classes(&ssf2_converter::abc_codec::write(&abc)).unwrap();
+    let all = classes(&as3c::abc::write(&abc)).unwrap();
     let text = &all[0].text;
     assert_eq!(errors("Odd", text), [""; 0], "{text}");
     assert_eq!(text.matches("/* ? */").count(), 1, "{text}");
@@ -114,9 +114,9 @@ fn what_cannot_be_read_is_marked() {
 fn calls_on_nothing_and_deep_choices_are_read() {
     let deep = (0..30).rev().fold("30".to_string(), |rest, k| format!("(a == {k} ? {k} : {rest})"));
     let block = blocks::block(&[], &[source("Odd", format!("package {{ public class Odd {{ public var n:*; public function look():void {{ n = 1; }} public function pick(a:int):int {{ return {deep}; }} }} }}"))]);
-    let mut abc = ssf2_converter::abc_codec::parse(&block).unwrap();
+    let mut abc = as3c::abc::parse(&block).unwrap();
     write_code(&mut abc, "Odd", "look", 4, 1, "getlocal0\npushscope\ngetlocal0\ngetlex String\ngetglobalscope\npushbyte 5\ncall 1\nsetproperty n\nreturnvoid");
-    let text = &classes(&ssf2_converter::abc_codec::write(&abc)).unwrap()[0].text;
+    let text = &classes(&as3c::abc::write(&abc)).unwrap()[0].text;
     assert_eq!(errors("Odd", text), [""; 0], "{text}");
     assert!(text.contains("\t\t\tn = String(5);\n") && !text.contains("/* ? */"), "{text}");
     let row = text.lines().find(|l| l.contains("return (")).unwrap_or_else(|| panic!("{text}")).replace("arg0", "a");

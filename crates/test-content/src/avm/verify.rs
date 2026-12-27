@@ -8,7 +8,7 @@
 use super::HashMap;
 use super::op::{form, op};
 use super::{Method, Traits, Value, Vm};
-use ssf2_converter::abc_codec::{Abc, MethodBody};
+use as3c::abc::{Abc, MethodBody};
 use std::rc::Rc;
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -149,7 +149,7 @@ pub fn body(vm: &mut Vm, abc: &Abc, base: Base, b: &MethodBody, m: &Method) -> R
         if from > to || target < to || target >= code.len() { return Err(format!("handler {i} covers bytes {} to {} and is at {}", e.from, e.to, e.target)); }
         for n in [e.exc_type, e.var_name] { if n as usize > abc.multinames.len() { return Err(format!("handler {i} names {n}")); } }
         let var: Vec<_> = if e.var_name == 0 { vec![] } else {
-            use ssf2_converter::abc_codec::{Trait, TraitKindData};
+            use as3c::abc::{Trait, TraitKindData};
             vec![Trait { name: e.var_name, kind_byte: 0, data: TraitKindData::Slot { slot_id: 1, type_name: e.exc_type, vindex: 0, vkind: 0 }, metadata: vec![] }]
         };
         let traits = Rc::new(vm.traits(abc, base, &var, None, "catch", None)?);

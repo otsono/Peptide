@@ -3205,7 +3205,7 @@ pub fn inject_stage_shape_check(blocks: &mut Blocks, doc_class: &str) -> anyhow:
 /// Absent from a stripped build, in which case there is simply nothing to say.
 fn source_location(abc: &Abc, code: &[u8]) -> Option<(String, u32)> {
     let (mut file, mut line) = (None, None);
-    for (at, _) in crate::declared_write::instructions(code) {
+    for (at, _) in as3c::bytecode::instructions(code) {
         if file.is_some() && line.is_some() { break }
         let first = crate::disasm::u30(code, &mut (at + 1));
         match code[at] {
@@ -3390,7 +3390,7 @@ pub fn inject_error_locator(blocks: &mut Blocks, doc_class: &str, class_local: &
 fn line_regions(code: &[u8]) -> Vec<(u32, u32, u32)> {
     let mut marks: Vec<(u32, u32)> = Vec::new();
     let mut whole = true;
-    for (at, len) in crate::declared_write::instructions(code) {
+    for (at, len) in as3c::bytecode::instructions(code) {
         if code[at] == 0xf0 { marks.push((at as u32, crate::disasm::u30(code, &mut (at + 1)))); }
         if marks.len() > 1000 { whole = at + len == code.len(); break }
     }
@@ -4762,7 +4762,7 @@ mod tests {
         let (before, after) = patched(false, 1, |b| inject_startup_marker(b, DOC, "/kit/marker.txt", "alive"));
         let ahead = put_ahead(&before, &after, DOC, "<ctor>");
         let abc = &after.abcs[after.index_of(DOC).unwrap()];
-        let said: Vec<&str> = crate::declared_write::instructions(&ahead).into_iter().filter(|(at, _)| ahead[*at] == OP_PUSHSTRING)
+        let said: Vec<&str> = as3c::bytecode::instructions(&ahead).into_iter().filter(|(at, _)| ahead[*at] == OP_PUSHSTRING)
             .map(|(at, _)| abc.strings[crate::disasm::u30(&ahead, &mut (at + 1)) as usize - 1].as_str()).collect();
         assert_eq!(said, ["/kit/marker.txt", "alive"]);
         assert_eq!(named(&after, DOC, &ahead)[..2], ["File", "FileStream"]);
