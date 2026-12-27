@@ -27,6 +27,9 @@ grab the zip for your system from [releases](https://github.com/otsono/Peptide/r
 
 bugs and requests: [github.com/otsono/Peptide/issues](https://github.com/otsono/Peptide/issues).
 
+the first run asks where your games are. both are optional: editing and converting work without
+Fraymakers or SSF2, and Peptide says so where something does need one.
+
 ---
 
 ## ✨ what it does
@@ -35,10 +38,17 @@ bugs and requests: [github.com/otsono/Peptide/issues](https://github.com/otsono/
 a timeline with layers, keyframes, tweens and masks, a stage you move and scale things on,
 hit box stats, collision boxes, sounds, costumes and colours, and a script editor with
 autocomplete and error checks. it works on projects Peptide didn't convert. **Export**
-builds the `.fra` straight into Fraymakers' custom folder.
+builds the `.fra` straight into Fraymakers' custom folder, or an SSF2 project as a DAT, SSF or
+SWF. **Quick Export** does it for every publish folder at once. GIF and Aseprite files come in
+as their frames.
+
+### ⚔️ add trails to moves
+pick a style for a sword swing or a kick, set its color and size, and watch it on the move as
+you go. a move can have its own, and you can draw your own texture. trails work in Fraymakers
+and SSF2.
 
 ### 🎮 play it live
-Live runs your project in Fraymakers or SSF2 inside the editor: fighters, stages, assists and
+Live runs your project in Fraymakers or SSF2 (whichever you have) inside the editor: fighters, stages, assists and
 music, with the game's console, a log of every hit and a rollback recorder.
 
 ### 💉 injections -- add-ons for the game

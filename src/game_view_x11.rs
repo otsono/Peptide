@@ -63,7 +63,13 @@ fn own_window(window: &tao::window::Window) -> Option<Window> {
 /// the folders the games run from: a window whose program was started from one of them is the game's.
 fn game_folders() -> Vec<String> {
     let mut v = vec![crate::platform::fraymakers_root_or_default().display().to_string()];
-    if let Some(ssf2) = crate::platform::default_ssf2_app() { v.push(ssf2.display().to_string()); }
+    if let Some(ssf2) = crate::config::Config::load().ssf2_app() {
+        // (the copy it runs from, beside the game)
+        if let Some(beside) = ssf2.parent() { v.push(beside.join(crate::ssf2::ssf2_patched_name()).display().to_string()); }
+        v.push(ssf2.display().to_string());
+    }
+    // (or where that could not go there)
+    for d in dirs::cache_dir().into_iter().chain([std::env::temp_dir()]) { v.push(d.join("peptide").join(crate::ssf2::ssf2_patched_name()).display().to_string()); }
     v.retain(|d| d.len() > 1);
     v
 }

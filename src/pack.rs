@@ -61,7 +61,8 @@ impl Parts {
 }
 
 fn game_of(args: &[String]) -> Option<PathBuf> {
-    arg_val(args, "--fraymakers-root").map(PathBuf::from).or_else(|| crate::config::Config::load().fraymakers_root()).filter(|p| p.is_dir())
+    // (one named is that one or none, never the installed game in its place)
+    match arg_val(args, "--fraymakers-root") { Some(root) => Some(PathBuf::from(root)).filter(|p| p.is_dir()), None => crate::config::Config::load().fraymakers_installed() }
 }
 
 /// the publish folders a project lists that the user has yet to allow, each as it ends up on this computer
@@ -121,7 +122,7 @@ it anyway, this once. prints the path of each package written.");
     // a build to test with goes in its own folder under `--test-root`, named for the package, and
     // nowhere else: a test never writes over what was published
     let test_root = arg_val(args, "--test-root").map(PathBuf::from);
-    let mut not_ours = Vec::new();
+    let (mut not_ours, mut no_game) = (Vec::new(), false);
     let outs: Vec<PathBuf> = if test_root.is_some() { Vec::new() } else {
         let given: Vec<PathBuf> = args.windows(2).filter(|w| w[0] == "--out").map(|w| PathBuf::from(&w[1])).collect();
         if !given.is_empty() { given } else {
@@ -130,6 +131,7 @@ it anyway, this once. prints the path of each package written.");
             let taken_off = crate::native_project::ProjectTag::load(&project_dir)["publish"]["game"] == false;
             let stem = project.file_name().and_then(|s| s.to_str()).unwrap_or("").trim_end_matches(".fraytools").to_string();
             let root = game_of(args).filter(|_| !taken_off);
+            no_game = root.is_none() && !taken_off;
             if let Some(root) = root {
                 let custom = root.join("custom").join(&stem);
                 ensure_publish_folder(&project, &project_dir, &custom);
@@ -141,7 +143,7 @@ it anyway, this once. prints the path of each package written.");
         }
     };
     if outs.is_empty() && test_root.is_none() {
-        bail!("pack: the project has no publish folder: add one in Project Settings, or set the Fraymakers path in Settings");
+        bail!("pack: the project has no publish folder: add one in Project Settings, or set the Fraymakers folder in Settings");
     }
 
     let library = read_library(&lib)?;
@@ -179,8 +181,9 @@ it anyway, this once. prints the path of each package written.");
         }
     }
     if wrote == 0 {
-        return Err(failed.unwrap_or_else(|| anyhow!(if held > 0 { "pack: none of the project's publish folders is allowed on this computer: add one in Project Settings, name one with --out, or write to them all with --everywhere" } else { "pack: none of the project's publish folders exists on this machine" })));
+        return Err(failed.unwrap_or_else(|| anyhow!(if held > 0 { "pack: none of the project's publish folders is allowed on this computer: add one in Project Settings, name one with --out, or write to them all with --everywhere" } else { "pack: none of the project's publish folders exists on this computer: add one in Project Settings, or set the Fraymakers folder in Settings" })));
     }
+    if no_game { warnings.push("Fraymakers wasn't found, so the package isn't in the game. Set the Fraymakers folder in Settings".into()); }
     for w in &warnings { eprintln!("pack: warning: {w}"); }
     eprintln!("pack: {} entities, {} scripts, {} audio, {} sheet(s), {} bytes",
         built.entities, built.scripts, built.audio, built.sheets, built.bytes.len());
@@ -437,7 +440,7 @@ mod tests {
         let ask = to_ask(&project);
         assert_eq!(ask.len(), 1);
         crate::places::answered(&proj, &ask, true).unwrap();
-        assert!(run().is_empty() && away.join("test.fra").is_file() && to_ask(&project).is_empty());
+        assert!(run().iter().all(|w| w.starts_with("Fraymakers wasn't found")) && away.join("test.fra").is_file() && to_ask(&project).is_empty());
         crate::places::answered(&proj, &["../away".into()], false).unwrap();
         std::fs::remove_file(away.join("test.fra")).unwrap();
         pack(&["--project".into(), project.display().to_string(), "--everywhere".into(), "--fraymakers-root".into(), dir.join("no-game").display().to_string()]).unwrap();

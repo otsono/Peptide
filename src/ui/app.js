@@ -871,7 +871,8 @@
   }
   window.onEngineParams = function(p){
     STAGE.params = p;
-    if(p && p.error){ stageParamsPanel("engine "+(p.engine||"")+": "+p.error+"\n(set the path in Settings)"); return; }
+    if(p && p.error){ stageParamsPanel(p.error); stageStatus(p.error); return; }
+    stageStatus("");
     stageParamsPanel(stageParamsText(p));
   };
   function clamp01h(v){ return Math.max(0, Math.min(0.5, v)); }
@@ -930,7 +931,7 @@
     STAGE.span = { x:Math.max(200,(maxx-minx)/2), y:Math.max(150,(maxy-miny)/2) };
     STAGE.loaded = true;
     stageStatus("");
-    stageSetEngine(STAGE.engine); // pull the active engine's parallax params from its executable
+    stageSetEngine(gameHere(STAGE.engine)||!CFG.fraymakersFound?STAGE.engine:"fraymakers"); // pull the active engine's parallax params from its executable
     stageStartLoop();
   }
   function stageCanvas(){ return $("stage-canvas"); }
@@ -1012,6 +1013,15 @@
     if(CFG.configured) closeSetupModal(); else openSetupModal();
   };
   $("gear").onclick = ()=>openSetupModal();
+  // ── the games. either can be missing: what needs one says so and offers Settings
+  function gameHere(g){ return !!(g==="ssf2"?CFG.ssf2Ready:CFG.fraymakersFound); }
+  function gameNeeded(g){ g=g==="ssf2"?g:"fraymakers";      // (an open project says "fm")
+    if(gameHere(g)) return true;
+    appAsk(gameName(g)+" Not Found", "Set where it is in Settings.", [{ label:"Cancel", quiet:true }, { label:"Open Settings", primary:true, act:()=>openSetupModal() }]);
+    return false;
+  }
+  window.addEventListener("focus", ()=>{ if(CFG.configured&&!(CFG.ssf2Ready&&CFG.fraymakersFound)) ipcSend("@@setup:look"); });
+  window.onGamesLooked=function(cfg){ CFG=cfg; if($("launch-overlay").classList.contains("show")) drawLaunch(); };
 
   // [Launch Peptide] → go STRAIGHT into the debugger console, disconnected. The
   // user connects an engine from there (the disconnected bar or the status button),
@@ -1030,13 +1040,7 @@
   // ── launch wizard modal ─────────────────────────────────
   const launchOverlay=$("launch-overlay");
   function openLaunchModal(){
-    // SSF2 tab is only enabled once an SSF2 app path resolves (Setup → SSF2 app).
-    const sf = $("etab-ssf2");
-    if(sf){
-      sf.disabled = !CFG.ssf2Ready;
-      sf.title = CFG.ssf2Ready ? "" : "Set SSF2 Path";
-    }
-    setLaunchEngine(!CFG.ssf2Ready ? "fraymakers" : CFG.fraymakersFound===false ? "ssf2" : launchEngine);      // (the game that is here, where only one is)
+    setLaunchEngine(gameHere(launchEngine) ? launchEngine : gameHere("ssf2") ? "ssf2" : "fraymakers");      // (the game that is here, where only one is)
     launchOverlay.classList.add("show");
     ipcSend("@@projects:list");          // Rust → onProjects([...])
     ipcSend("@@launch:content");         // Rust → onLaunchContent({...})
@@ -1075,12 +1079,14 @@
     document.querySelectorAll("#start-cards .pick-card").forEach(b=>b.classList.toggle("active", b.dataset.mode===mode));
     $("fray-match").style.display = inMatch ? "" : "none";
     $("ssf2-match").style.display = inMatch ? "" : "none";
-    const game = launchEngine==="ssf2" ? "SSF2" : "Fraymakers";
-    $("launch-go").textContent = inMatch ? "Start a match in " + game : "Launch " + game;
+    const game = gameName(launchEngine), here = gameHere(launchEngine);
+    $("launch-picks").hidden = !here; $("launch-missing").hidden = here; $("launch-missing").textContent = game + " wasn’t found.";
+    $("launch-go").textContent = !here ? "Open Settings" : inMatch ? "Start a match in " + game : "Launch " + game;
     drawLaunchInjections();
   }
   // the dialog's one button
   function launchChosen(){
+    if(!gameHere(launchEngine)){ closeLaunchModal(); openSetupModal(); return; }
     const inMatch = launchMode[launchEngine] === "match";
     if(launchEngine === "ssf2"){
       if(!inMatch){ $("ssf2-char").value = ""; launchSsf2(); }
@@ -1189,7 +1195,6 @@
   // Toggle the Launch modal between the Fraymakers project picker and the SSF2
   // character spawner. Same console drives whichever engine is launched.
   function setLaunchEngine(e){
-    if(e==="ssf2" && !CFG.ssf2Ready) e="fraymakers";
     launchEngine = e;
     document.querySelectorAll("#engine-tabs .etab").forEach(b=>b.classList.toggle("active", b.dataset.eng===e));
     $("launch-fray").style.display = e==="fraymakers" ? "" : "none";
@@ -2253,7 +2258,7 @@
     setupFirst = !CFG.configured;
     setupStep = 0;
     $("s-fraymakers").value = CFG.fraymakersRoot || "";
-    $("s-ssf2").value       = CFG.ssf2App || "";         // optional second engine
+    $("s-ssf2").value       = CFG.ssf2App || "";
     $("s-output").value     = CFG.outputDir || "";
     $("setup-modal").classList.toggle("settings", !setupFirst);      // (a reopen is Settings: every section at once, not the walk-through)
     $("set-title").hidden = setupFirst;
@@ -2306,23 +2311,16 @@
     appAsk("Reset Settings?", "Folders and appearance reset, and setup starts over.",
       [{ label:"Cancel", quiet:true }, { label:"Reset", primary:true, act:()=>{ prefSet("peptide.look", "{}"); lookApply(); ipcSend("@@setup:reset"); } }]);   // (Rust clears the config and opens setup again)
   }
-  function badge(id, ok, txt){
-    const b=$(id); if(!b) return;
-    b.className="badge "+(ok?"ok":"no"); b.textContent = ok ? (txt||"✓ Found") : "Not Found";
-  }
-  // the Fraymakers badge says whether the folder really holds the game: the saved value's answer
-  // came with the config, an edited one is asked of Rust (onSetupChecked). SSF2 is optional and
-  // only says whether a path is filled in.
+  function badge(id, ok){ const b=$(id); b.hidden=false; b.className="badge "+(ok?"ok":"no"); b.textContent=ok?"✓ Found":"Not Found"; }
+  // each badge says whether the game is really there (Rust looks: onSetupChecked). neither game is
+  // needed, so an empty box has none, and with both empty the step says Skip
+  const SETUP_GAMES=[["fraymakers","s-fraymakers","b-fray"],["ssf2","s-ssf2","b-ssf2"]];
   function revalidateSetup(){
-    const fr = $("s-fraymakers").value.trim();
-    const sf = $("s-ssf2").value.trim();
-    if(fr && fr===(CFG.fraymakersRoot||"")) badge("b-fray", !!CFG.fraymakersFound, "✓ Found");
-    else if(fr) ipcSend("@@setup:check:"+fr);
-    else badge("b-fray", false);
-    badge("b-ssf2", !!sf, CFG.ssf2Detected ? "✓ Detected" : "✓ Set");
+    SETUP_GAMES.forEach(([game, input, id])=>{ const at=$(input).value.trim(); if(at) ipcSend("@@setup:check:"+game+":"+at); else $(id).hidden=true; });
+    if(setupFirst&&SETUP_STEPS[setupStep]==="engines") $("wiz-next").textContent=SETUP_GAMES.some(([,input])=>$(input).value.trim()) ? "Next" : "Skip";
   }
-  window.onSetupChecked = function(path, found){
-    if(path===$("s-fraymakers").value.trim()) badge("b-fray", !!found, "✓ Found");
+  window.onSetupChecked = function(game, path, found){
+    const [,input,id]=SETUP_GAMES.find(g=>g[0]===game); if(path===$(input).value.trim()) badge(id, found);
   };
   ["s-fraymakers","s-ssf2"].forEach(id=>{
     const el=$(id); if(el) el.addEventListener("input", revalidateSetup);
@@ -2434,8 +2432,9 @@
       const who=(res.characters||[])[0]||(opening&&opening.name)||"This file", items=(miss.costumes?["misc.ssf (costumes)"]:[]).concat(borrowed);
       if(picked||miss.searched_game){ toast((picked?"Still missing: ":"Not found: ")+items.join(", "), "warn"); convFinish(res, opening); return; }
       const last=CONV_LAST;
-      appAsk("Files Missing", who+" uses things kept in other SSF2 files. Choose the files that have them:",
+      appAsk("Files Missing", "SSF2 wasn’t found, and "+who+" uses these from its files:",
         [{ label:"Continue", quiet:true, act:()=>convFinish(res, opening) },
+         { label:"Open Settings", act:()=>{ convFinish(res, opening); openSetupModal(); } },
          { label:"Choose Files…", primary:true, act:()=>{ CONV_PICK={ last, opening, res }; ipcSend("@@pick:files:onMissingPicked:ssf,swf"); } }],
         ()=>convFinish(res, opening));
       askList(items);
@@ -2474,7 +2473,7 @@
     }
     // Offer to add the Fraymakers publish folder (so publishing goes into the game).
     const c=(res.characters||[])[0];
-    if(c){
+    if(c && CFG.fraymakersFound){
       html += "\n";
       $("c-result").innerHTML = html;
       const btn=document.createElement("button"); btn.className="btn-sm"; btn.style.marginTop="6px";
@@ -2604,7 +2603,8 @@
     resetPatchbar();
     // a launch that failed before the engine ran (no install, a missing file, a failed patch)
     // is a setup problem, not a closed game: say so and offer Setup alongside a retry
-    const setupIssue=!!err && !/didn.t connect/i.test(err), game=engineName==="SSF2"?"SSF2":"Fraymakers";
+    const game=engineName==="SSF2"?"SSF2":"Fraymakers"; if(!err&&!gameHere(game==="SSF2"?"ssf2":"fraymakers")) err=game+" wasn’t found. Set where it is in Settings.";
+    const setupIssue=!!err && !/didn.t connect/i.test(err);
     mTitle.textContent=setupIssue ? game+" Couldn’t Start" : game+" Isn’t Open";
     mMsg.textContent=setupIssue ? "" : "Do you want to open it?"; mErr.textContent=err||""; actions.innerHTML="";
     if(setupIssue){
@@ -2793,6 +2793,7 @@
     again.className="btn-primary"; again.textContent="Try Again";
     again.onclick=()=>{ engineName="SSF2"; startBoot(!!charName); };
     actions.append(ok, again);
+    if(/in Settings/.test(msg||"")){ again.className="btn-ghost"; const st=document.createElement("button"); st.className="btn-primary"; st.textContent="Open Settings"; st.onclick=()=>{ dismissModal(); setStatus(false); openSetupModal(); }; actions.append(st); }
     overlay.classList.add("show"); blockUi(true);
   };
   window.onReconnected=function(p, ch, autospawn, eng){
@@ -2810,5 +2811,5 @@
 
   // Default screen before Rust calls bootRoute (e.g. the static :8777 preview,
   // where window.ipc is absent). Real runs get routed by bootRoute immediately.
-  if(!CFG.setupComplete && !document.querySelector(".screen.active")){ showScreen("home"); }
+  if(!document.querySelector(".screen.active")){ showScreen("home"); }
   peerRelay();

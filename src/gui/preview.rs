@@ -220,10 +220,8 @@ pub(super) fn engine_params_json(engine: &str) -> Result<String, String> {
     let cfg = crate::config::Config::load();
     match engine {
         "ssf2" => {
-            let app = cfg.ssf2_app().ok_or_else(|| "SSF2 wasn't found. Set the SSF2 path in Settings.".to_string())?;
-            let swf = [app.join("Contents/Resources/SSF2.swf"), app.join("SSF2.swf"), app.clone()]
-                .into_iter().find(|p| p.is_file())
-                .ok_or_else(|| format!("SSF2.swf not found under {}", app.display()))?;
+            // (another system's build of the game reads just as well)
+            let swf = match cfg.ssf2_app().map(|a| a.join("SSF2.swf")).filter(|f| f.is_file()) { Some(f) => f, None => crate::ssf2::ssf2_swf_path(&cfg.ssf2_needed()?) };
             let bytes = std::fs::read(&swf).map_err(|e| e.to_string())?;
             let e = ssf2_converter::engine_probe::ssf2_engine(&bytes)
                 .ok_or_else(|| "could not read engine params from SSF2.swf".to_string())?;
@@ -237,16 +235,18 @@ pub(super) fn engine_params_json(engine: &str) -> Result<String, String> {
             }).to_string())
         }
         "fraymakers" => {
-            let root = cfg.fraymakers_root().ok_or_else(|| "Fraymakers wasn't found. Set the Fraymakers folder in Settings.".to_string())?;
-            let hlboot = crate::config::Config::load().boot_file(&root);
-            let fm = fm_engine(&hlboot)
-                .ok_or_else(|| format!("could not read parallax params from {}", hlboot.display()))?;
+            // (its view is the same with no game to read the rest from)
+            let hlboot = cfg.fraymakers_installed().map(|root| cfg.boot_file(&root));
+            let fm = match &hlboot {
+                Some(f) => fm_engine(f).ok_or_else(|| format!("could not read parallax params from {}", f.display()))?,
+                None => FmEngine { modes: Vec::new(), config_fields: Vec::new() },
+            };
             let present = !fm.config_fields.is_empty();
             Ok(serde_json::json!({
                 "engine": "fraymakers", "label": "Fraymakers", "view_w": 640, "view_h": 360,
                 "auto": false, "divisor": 2, "formula": "explicit xPanMultiplier (inherits the SSF2 rate)",
                 "modes": fm.modes, "config_fields": fm.config_fields,
-                "source": format!("{} · ParallaxBG{}", hlboot.display(), if present { " ✓" } else { " (class not found)" }),
+                "source": hlboot.map_or("Fraymakers not found".to_string(), |f| format!("{} · ParallaxBG{}", f.display(), if present { " ✓" } else { " (class not found)" })),
             }).to_string())
         }
         other => Err(format!("unknown engine {other:?}")),
@@ -561,7 +561,7 @@ pub(super) fn edit_trail_view(json: &str, save: bool, proxy: &EventLoopProxy<Ev>
                 if built.boxes.is_empty() { String::new() } else { format!(", {} box(es) put back", built.boxes.len()) },
                 if built.boxes_not.is_empty() { String::new() } else { format!(" ({} box edit(s) the package has no place for: {})", built.boxes_not.len(), built.boxes_not.join(", ")) },
                 match &built.costumes { Some(t) => format!(", {} colour(s) put in the costume table beside it ({})", built.colours.len(), t.file_name().and_then(|n| n.to_str()).unwrap_or("")), None => String::new() },
-                if built.colours_not.is_empty() { String::new() } else { format!(" ({} colour edit(s) the costume table has no place for: {})", built.colours_not.len(), built.colours_not.join(", ")) },
+                if built.colours_not.is_empty() { String::new() } else { format!(" ({} colour edit(s) not written: {})", built.colours_not.len(), built.colours_not.join(", ")) },
                 if built.media.is_empty() { String::new() } else { format!(", {} picture(s) and sound(s) put in", built.media.len()) },
                 if built.media_not.is_empty() { String::new() } else { format!(" ({} not written: {})", built.media_not.len(), built.media_not.join(", ")) },
                 if built.written.not_written.is_empty() { String::new() } else { format!(" ({} change(s) the package has no value of its own for: {})", built.written.not_written.len(), built.written.not_written.join(", ")) }),

@@ -880,7 +880,7 @@ the home screen's corner. playing the project:
   error in the script opens it under the Script panel by itself, and it closes again when the
   script is clean, unless it was closed or opened by hand. a panel
   popped out is a real window with no title bar, moved by its panel's name: the same page again in a second webview, showing that panel
-  alone (`@@pane:open:` / `@@pane:close:` in `src/gui.rs`). every window holds the whole editor,
+  alone (`@@pane:open:` / `@@pane:close:` in `src/gui/mod.rs`). every window holds the whole editor,
   so each tells the others what changed after anything is done in it (the animation, the
   frame, what is picked, the unsaved edits, what the check found) through `@@peer:`, which the
   app only passes along; only the main window talks to the app, and hands on what comes back.
@@ -1047,7 +1047,7 @@ the home screen's corner. playing the project:
   keeping how far apart they started (`edKeyPaste`). right, the properties of what is selected: a layer's name,
   hidden and locked, its keyframe's length, its symbol's place, size, turn, pivot and
   alpha. a change is only ever to a field the entity file already holds (`settable` in
-  `src/trail_view.rs`), is made on the page at once as an unsaved edit, and Save writes it
+  `src/trail_view/save.rs`), is made on the page at once as an unsaved edit, and Save writes it
   into the entity's text where the value stands, so not one other byte of the file differs.
   a trail is a layer of the editor's own, not of the file: the trail's entry in the project's trail
   list, shown as a folder over the custom box layers it reads. one is added from the new layer
@@ -1096,7 +1096,7 @@ the home screen's corner. playing the project:
   the project into `~/.peptide/test-packages` and the game they start reads it from there
   (`PEPTIDE_TEST_PACKAGES`), so what was exported stays as it was. an SSF2 Live plays the package
   from its own session folder the same way.
-  the reader is `src/trail_view.rs`: each animation's layers and keyframes, the trail list
+  the reader is `src/trail_view/`: each animation's layers and keyframes, the trail list
   in the character's script, the modes, fallbacks and notes in the settings script, the
   costume colours in the palettes. what a file does not state shows as unread, and a project
   with no trail list at all (any plain Fraymakers project) opens the same, with no trails.
@@ -1192,7 +1192,7 @@ the home screen's corner. playing the project:
   Validate Project lists what `project_check` finds, and a project opens or saves with that list
   shown when the game would not load it. Publish stops on those errors.
 
-the webview glue lives in `src/gui.rs` (see [`docs/PEPTIDE_DESIGN.md`](docs/PEPTIDE_DESIGN.md)
+the webview glue lives in `src/gui/` (see [`docs/PEPTIDE_DESIGN.md`](docs/PEPTIDE_DESIGN.md)
 for the harness internals); there's no separate GUI crate anymore.
 
 **the design system.** the app follows Apple's Human Interface Guidelines for macOS, Liquid Glass

@@ -504,8 +504,7 @@ and `tools/runseq.sh` reboot per run: fine for scripted batches, wrong for itera
 
 **wedge discipline:** a crashed engine can leave an uninterruptible (UE) `hl .peptide-tmp/_conn-<pid>-<port>.dat` orphan
 that `kill -9` can't reap (GPU/Metal wedge). batch your checks into ONE session; if orphans
-pile up, the box needs a reboot before more boots behave. see
-`memory/project_peptide-env-wedge-lesson.md`.
+pile up, the box needs a reboot before more boots behave.
 
 ### commands
 
@@ -536,7 +535,7 @@ listener that throws does not stop the game: Fraymakers reports it as a
 script error, SSF2 keeps it for `e hookErrors()`.
 
 an injection is a folder with an `injection.jsonc` and scripts (the manifest's fields are at the
-top of `src/injections.rs`; `injections/hit-counter` is a worked one). it runs inside the game on a
+top of `src/injections/mod.rs`; `injections/hit-counter` is a worked one). it runs inside the game on a
 launch that names it, and can add to Peptide too:
 
 | what | how |

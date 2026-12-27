@@ -190,6 +190,10 @@ fn main() -> anyhow::Result<()> {
             w => (!(w.is_empty() || w.starts_with('-') || w.starts_with(gui::LINK_SCHEME) || RELEASE_COMMANDS.contains(&w)
                 || (args.len() == 2 && gui::opens_file(std::path::Path::new(w))))).then(|| w.to_string()),
         };
+        if args.len() >= 3 && word.ends_with(".dat") && !std::path::Path::new(word).exists() {
+            eprintln!("peptide: no file at {word}: give the hlboot-sdl.dat (or hlboot.dat) in the Fraymakers folder");
+            std::process::exit(2);
+        }
         if let Some(name) = refused {
             eprintln!("peptide: no command {name:?}\n\n{CLI_HELP}");
             std::process::exit(2);

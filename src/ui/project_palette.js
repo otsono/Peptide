@@ -1463,6 +1463,7 @@
   // (SSF2 has no assists)
   const SSF2_KINDS=NEW_KINDS.filter(k=>k[0]!=="assist");
   function homeNewKind(kind, game){
+    if(game==="ssf2"&&!gameNeeded("ssf2")) return;      // (an SSF2 project is built from the game's own files)
     const k=NEW_KINDS.find(x=>x[0]===kind)||NEW_KINDS[0];
     appGuard(()=>appPrompt(game==="ssf2"?"New SSF2 "+k[1]:"New "+k[1], k[2], "Create", name=>{ if(!name.trim()) return; TRAIL.newWait=true; ipcSend("@@trail:new:"+JSON.stringify({ kind:k[0], name:name.trim(), native:game||"fraymakers" })); },
       name=>"ID: "+resourceId(name)));
@@ -1899,7 +1900,7 @@
   }
   window.addEventListener("resize", liveLoadPlace);
   function trailSource(mode){
-    if(mode==="live"){ if(!GAMEVIEW.can||TRAIL.liveOn) return; TRAIL.liveOn=true; TRAIL.liveState="loading"; trailSegs(); trailLiveGo(); trailStage(); return; }
+    if(mode==="live"){ if(!GAMEVIEW.can||TRAIL.liveOn||!gameNeeded(TRAIL.liveGame)) return; TRAIL.liveOn=true; TRAIL.liveState="loading"; trailSegs(); trailLiveGo(); trailStage(); return; }
     if(TRAIL.liveOn){ TRAIL.liveOn=false; TRAIL.liveState="off"; LIVE.owed=false; liveOwed(); TRAIL.liveMove=null; TRAIL.liveFile=null; TRAIL.liveKind=null; liveLoadShow(false); liveLetGo(); ipcSend("@@trail:live-stop"); TRAIL.liveRec=TRAIL.liveTest=0; trailStatus(""); gameViewSync(); trailStage(); meltBack(); }
     trailSegs(); trailStage();
   }

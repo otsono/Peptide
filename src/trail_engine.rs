@@ -208,7 +208,11 @@ impl Link {
                 if let Some(why) = line.strip_prefix("<< E:ERR") { return Err(format!("the game's script stopped{why}")); }
             }
             // (a session whose game never answered it is over, and writes no log)
-            if want == LAUNCHED && std::fs::read_to_string(self.log.with_file_name("session.out")).is_ok_and(|t| t.contains("did not connect within")) { return Err("the game did not start in time: try Live again".into()); }
+            if want == LAUNCHED {
+                let said = std::fs::read_to_string(self.log.with_file_name("session.out")).unwrap_or_default();
+                if said.contains("did not connect within") { return Err("the game did not start in time: try Live again".into()); }
+                if let Some(why) = said.lines().find_map(|l| l.split_once("boot failed: ")) { return Err(why.1.to_string()); }
+            }
             if gone && Instant::now() > until { return Err("the game stopped".into()); }
             if Instant::now() > until { return Err(format!("the game gave no \"{}\" reply in {secs} seconds", want.trim())); }
             std::thread::sleep(Duration::from_millis(4));
@@ -852,9 +856,7 @@ impl LiveGame for Fraymakers {
     fn starting(&self) -> &'static str { "starting the game (about 20 seconds, the first time only)" }
     fn plays_content(&self, _target: &LiveTarget) -> bool { true }
     fn prepare(&self, project: &Path, project_dir: &Path, target: &LiveTarget, dir: &Path, note: &mut dyn FnMut(&str)) -> Result<LiveMatchSpec, String> {
-        if crate::config::Config::load().fraymakers_root().is_none() {
-            return Err("Fraymakers install not found (set it in Settings)".into());
-        }
+        crate::config::Config::load().fraymakers_needed()?;
         note("packing the project");
         let parts = Some(pack_for_test(project)?);
         // the stage of its own a match is played on, and what plays on it: a music project's music, else nothing
@@ -1143,6 +1145,7 @@ impl LiveGame for Ssf2 {
     }
     // the project plays as its own package, in the slot of the game's copy of that fighter
     fn prepare(&self, project: &Path, project_dir: &Path, target: &LiveTarget, dir: &Path, note: &mut dyn FnMut(&str)) -> Result<LiveMatchSpec, String> {
+        crate::config::Config::load().ssf2_needed()?;
         let fighter = target.fighter();
         note("building the package");
         let built = crate::native_project::for_ssf2(project).map_err(|e| format!("building the package: {e:#}"))?;

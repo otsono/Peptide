@@ -13,7 +13,7 @@ what happens.
 ## the app
 
 run `peptide` with no arguments (or open the app). the first run walks you through Setup
-(where your games are installed).
+(where your games are installed). either game, or both, can be left out.
 
 - **home screen**: Open Project… (any `.fraytools` project, or a `.ssf`/`.swf`, opened as a
   project kept in SSF2's code), New Project… (from an official Fraymakers template), Convert

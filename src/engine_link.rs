@@ -782,6 +782,8 @@ Drive it with `peptide tell \"<cmd>\"`, watch it with `peptide log`.");
             let opts = crate::fastboot::BootOptions::from_cli(args);
             let cmd = crate::fastboot::command(crate::fastboot::Engine::Fraymakers, &opts);
             if crate::session::adopt_pairing(&p, cmd.as_deref(), args, "peptide tell") { return; }
+            // (the one running is not closed for a game that isn't there)
+            if let (false, Err(e)) = (args.iter().any(|a| a == "--no-boot"), crate::config::Config::load().fraymakers_needed()) { eprintln!("peptide session: {e}"); std::process::exit(1); }
             eprintln!("peptide session: replacing the {} session already running (pid {})", p.engine, p.pid);
             crate::session::end_pairing(&p);
         }
@@ -845,7 +847,7 @@ Drive it with `peptide tell \"<cmd>\"`, watch it with `peptide log`.");
                     None => { eprintln!("peptide session: engine did not connect within 120s ({})", guard.exit_status().unwrap_or_else(|| "still running".into())); return; }
                 }
             }
-            Err(e) => { eprintln!("peptide session: boot failed: {e}"); return; }
+            Err(e) => { eprintln!("peptide session: boot failed: {e}"); std::process::exit(1); }
         }
     };
 
