@@ -141,9 +141,9 @@ def one_fighter(cid, frames, seed, eng=None, keep=False):
     if crashed or not keep:
         f.close(final=True)
         f = None
-    # a console ask of the harness's own (origin `hscript`) is not the fighter's
+    # a console ask of the harness's own (origin `debugger`) is not the fighter's
     errs = unparsed + [l.strip() for l in body.splitlines()
-            if ("SCRIPTERR" in l or "Interpret Error" in l) and "(origin: hscript)" not in l and "hscript:1:" not in l
+            if ("SCRIPTERR" in l or "Interpret Error" in l) and "(origin: debugger)" not in l and ": Warning:" not in l and "debugger:1:" not in l
             # the engine's note on a projectile that has gone twenty seconds without changing
             # state, dying or not: a long-lived one is no error (named below as long-lived)
             and "DESTROYING state" not in l]

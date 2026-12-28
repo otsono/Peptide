@@ -174,11 +174,13 @@ pub(super) fn home_cards() -> serde_json::Value {
         .and_then(|v| v["peptide.recent"].as_str().and_then(|s| serde_json::from_str::<Vec<String>>(s).ok())).unwrap_or_default();
     let recent: Vec<serde_json::Value> = kept.iter().map(|p| card(std::path::Path::new(p))).filter(|c| c["exists"] == true).collect();
     // the projects folder, and the folders the projects opened lately sit in (their neighbours are projects too)
-    let mut dirs: Vec<std::path::PathBuf> = resolved_project_dir().into_iter().collect();
+    let home = resolved_project_dir();
+    let mut dirs: Vec<std::path::PathBuf> = home.iter().cloned().collect();
     for p in &kept { if let Some(d) = std::path::Path::new(p).parent().and_then(|d| d.parent()) { if d.is_dir() && !dirs.iter().any(|x| x == d) { dirs.push(d.to_path_buf()); } } }
     let mut found: Vec<std::path::PathBuf> = Vec::new();
     for dir in dirs {
         crate::native_project::put_back(&dir);
+        if home.as_ref() == Some(&dir) { found = crate::native_project::projects_in(&dir); continue }
         for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
             let p = entry.path();
             if entry.file_name().to_string_lossy().starts_with('.') { continue }

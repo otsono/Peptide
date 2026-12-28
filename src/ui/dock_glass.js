@@ -410,7 +410,7 @@
     trailFillPickers();
     if(!keep) PAL.asked=null; if(!dkState().hidden.palette) palDraw();
     const done=()=>{ trailStatus(""); if(how.saved&&!PEER.pane){ if(appDirty()) recSave(); else recClear(data.path); }
-      if(answer) trailSaid(how); if(how.updated){ if(how.updated.error) trailFail(how.updated.error); else toast(how.updated.said, "ok"); } if(gone.length) trailFail("no longer in this project, so changes to it were dropped: "+gone.join(", "));
+      if(answer) trailSaid(how); if(how.updated){ if(how.updated.error) trailFail(how.updated.error); else toast(how.updated.said, "ok"); } if(gone.length) trailFail("Your changes to these were dropped, because they're not in the project any more: "+gone.join(", "));
       // (a project just opened shows its entity's timeline, at the first animation)
       if(!keep){ const ent=(data.entities||[]).find(e=>e.file===TRAIL.home), first=ent&&(ent.animations||[])[0]; if(first){ overEnter(TRAIL.home, first)||edOpenAnim(TRAIL.home, first); trailFillPickers(); } }
       // (a project read again keeps its entity's timeline where it was, reading that animation again when the read left it out)
@@ -1964,7 +1964,7 @@ void main(){
     if(had.typed&&!PEER.pane){ PEER.typed=st.typed; if(Object.keys(st).length===1) return; }      // (typed in the Script window and not run: unsaved work like the rest)
     if(had.ops) edTake(st.ops); if(had.shapes) edShapesTake(st.shapes); if(had.tops) ED.tops=st.tops; if(had.edits) editsTake(st.edits);
     ["entry","anim","frame","also","entityOpen","fileSel","code","run","grid","most","hidden","open","tabs","vx","vy"].forEach(k=>{ if(had[k]) TRAIL[k]=st[k]; });
-    if(had.open) ED.open=st.open; if(had.sel) ED.sel=st.sel; if(had.clip) ED.clip=st.clip; if(had.rows){ HX.rowsPeer=st.rows; if(!peerOwns("script")){ hxRowsDraw(st.rows); if(!PEER.pane) hxConsoleAuto(st.rows&&st.rows.errs?String(st.rows.errs):""); } }
+    if(had.open) ED.open=st.open; if(had.sel) ED.sel=st.sel; if(had.clip) ED.clip=st.clip; if(had.rows){ HX.rowsPeer=st.rows; if(!peerOwns("script")){ hxRowsDraw(st.rows); if(!PEER.pane) hxConsoleAuto(st.rows?hxErrSig(st.rows.errs?[String(st.rows.errs)]:[], st.rows.game):""); } }
     if(!TRAIL.data) return;
     if(had.edits||had.ops||had.shapes||had.run||had.entry||had.anim){ TRAIL.sims={}; } if(had.edits||had.tops){ palRetint(); palDraw(); }
     if(had.entityOpen||had.fileSel||had.also||had.entry||had.anim){ trailTree(); trailLibrary(); }

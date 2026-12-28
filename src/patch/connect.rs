@@ -650,18 +650,13 @@ pub(crate) fn connect_edit(
     let stage_entity_t = require_type(code, "pxf.entity.Stage")?;
     let stage_field = find_field(code, match_t, "stageEntity")
         .ok_or_else(|| anyhow::anyhow!("Match.stageEntity field not found"))?;
-    // ---- borrow a LIVE content interpreter for eval ----
-    // The stage entity owns an ApiScript whose runner already holds an interpreter with the
-    // content bindings in it (self/exports/camera/match/stage), put there by the runner's ctor.
-    // Using that interpreter is the difference between asking the engine what content can see and
-    // reconstructing it from the side. Our own names are additive on top, so `e` keeps p0..p3,
-    // characters and stageEntity as well.
+    // ---- an entity's OWN interpreter, for `e@` ----
+    // an entity owns an ApiScript, whose runner holds an interpreter with that content's bindings
+    // in it. a plain `e` line never runs there: it has an interpreter of its own (g_interp).
     let (stage_apiscript_field, api_script_t) = field_and_type(code, "pxf.entity.Stage", "_baseApiScriptObj")?;
     let (apiscript_runner_field, runner_iface_t) = field_and_type(code, "pxf.api.ApiScript", "runner")?;
     let hscript_runner_t = require_type(code, "pxf.api.runners.hscript.HscriptRunner")?;
     // `_baseApiScriptObj` lives on the base Entity, so the same walk reaches a CHARACTER's script.
-    // That matters because only hscript content carries a borrowable interpreter: a built-in stage
-    // is compiled and has none, but a converted character on that stage does.
     let entity_base_t = require_type(code, "pxf.entity.Entity")?;
     let runner_interp_field = require_field(code, "pxf.api.runners.hscript.HscriptRunner", "interpreter")?;
     // a COMPILED script's runner holds the script object, and the script object holds what the
@@ -684,20 +679,6 @@ pub(crate) fn connect_edit(
     let apiscript_apply_globals = require_fn(code, "applyInterpreterGlobals", Some("pxf.api.$ApiScript"))?;
     let (common_fi, _) = require_field_typed(code, "pxf.api.HaxeScript", "Common")?;
 
-    // The script-api sandbox IS reachable from `e`, by borrowing rather than rebuilding (see the
-    // interp acquisition further down). An interpreted script's ambient variables are written into
-    // its interpreter's variable map by its runner's constructor -- `self`/`exports` from the base
-    // hscript runner, `camera`/`match`/`stage` from the entity one -- so `e` runs in that same
-    // interpreter and inherits all of it.
-    //
-    // Rebuilding it instead does NOT work, and the reason is worth keeping: content's `match` is a
-    // fraymakers.api.FraymakersMatchApi, a SUBCLASS, not the pxf.api.MatchApi that Match.matchApi
-    // is typed as. Hand-binding that field gives an object that identifies correctly and takes the
-    // engine down on first touch. Same for reading Match.camera.cameraApi directly. Borrowing
-    // sidesteps the whole question by never naming the type.
-    //
-    // Entity methods (p0.getStateName()) work, API
-    // methods do not, so the sandbox has to be reached in bytecode the way `tree` is.
     let m_idx = add_int(code, 'm' as i32);
     let t_idx = add_int(code, 't' as i32);
     let m_ack_g = add_string_const(code, "M:JAB\n");
@@ -794,20 +775,12 @@ pub(crate) fn connect_edit(
     let hs_interp_ctor = require_fn(code, "__constructor__", Some("hscript.$Interp"))?;
     let hs_execute = require_fn(code, "execute", Some("hscript.Interp"))?;
     let hs_setvar = require_fn(code, "setVar", Some("hscript.Interp"))?;
-    // The engine NEVER runs a bare interp: Main::init registers FraymakersScriptGlobals.
-    // applyInterpreterGlobals as the globals-callback, and runs every program through
-    // ApiScript.interpretScript (resets depth/declared, runs exprReturn, TRAPS errors).
-    // We mirror that exactly so our top-scope interp is "loaded + ready" like the engine's.
-    let hs_apply_globals = require_fn(code, "applyInterpreterGlobals", Some("fraymakers.api.$FraymakersScriptGlobals"))?;
+    // The engine NEVER runs a bare interp: it gives each one its globals first, and runs every
+    // program through ApiScript.interpretScript (resets depth/declared, runs exprReturn, TRAPS
+    // errors). We mirror that exactly so our interp is "loaded + ready" like the engine's.
     let hs_interp_script = require_fn(code, "interpretScript", Some("pxf.api.$ApiScript"))?;
-    let eval_p0_g = add_string_const(code, "p0");  // bound to player-0 Character before each eval
-    let eval_p1_g = add_string_const(code, "p1");  // bound to player-1 Character (null until 2+ players)
-    let eval_p2_g = add_string_const(code, "p2");  // bound to player-2 Character (null until 3+ players)
-    let eval_p3_g = add_string_const(code, "p3");  // bound to player-3 Character (null until 4 players)
-    let eval_match_g = add_string_const(code, "match"); // bound to MatchController.currentMatch each eval
-    let eval_chars_g = add_string_const(code, "characters"); // bound to the live character ArrayObj each eval
-    let eval_stage_ent_g = add_string_const(code, "stageEntity"); // the raw entity behind it (tooling)
-    let eval_match_facade_probe_g = add_string_const(code, "match"); // pre-declared null on the fallback path
+    let eval_match_g = add_string_const(code, "__match"); // MatchController.currentMatch, before each line
+    let eval_each_g = add_string_const(code, "__each"); // commands.hsx's own: the live names bound off it
     // The command implementations, in hscript (ported from bytecode). Loaded ONCE into
     // the interp after applyInterpreterGlobals; every friendly command calls into these.
     // commands.hsx holds the end-user-facing helpers; the host-owned matchStatus icon
@@ -828,20 +801,18 @@ pub(crate) fn connect_edit(
     );
     // this launch's injections: each script is its own text, loaded after commands.hsx, so one that
     // does not parse leaves the rest standing
-    let injection_scripts: Vec<usize> = injections::enabled("fraymakers").iter()
-        .flat_map(|s| injections::scripts_for(s, "fraymakers").into_iter().map(|(_, ready)| ready))
-        .map(|text| add_string_const(code, &text)).collect();
+    // each with the name its errors give as their origin: the injection, then the file
+    let injection_scripts: Vec<(usize, usize)> = injections::enabled("fraymakers").iter()
+        .flat_map(|s| injections::scripts_for(s, "fraymakers").into_iter().map(|(name, ready)| (format!("{}/{name}", s.id), ready)))
+        .map(|(from, text)| (add_string_const(code, &text), add_string_const(code, &from))).collect();
+    // what the debugger's own lines, and commands.hsx, go by there
+    let (debugger_g, commands_from_g) = (add_string_const(code, "debugger"), add_string_const(code, "commands.hsx"));
     // the last script to load says what was left out. its text is not known until every patch
     // has had its turn, so it starts as nothing and is written at the end (`left_out`)
     let left_out_script_g = add_string_const(code, "0; /* what was left out */");
     left_out.extend(override_problems(code));
-    let injection_scripts: Vec<usize> = injection_scripts.into_iter().chain([left_out_script_g]).collect();
+    let injection_scripts: Vec<(usize, usize)> = injection_scripts.into_iter().chain([(left_out_script_g, commands_from_g)]).collect();
     let injection_error_g = add_string_const(code, "__injectionError");
-    // the pictures injections draw are read once and kept for the life of the game, not for the
-    // life of one interpreter: a script keeps them in `__loaded`, which is handed to every
-    // new interpreter and taken back once its scripts have loaded
-    let picture_store_name_g = add_string_const(code, "__loaded");
-    let g_picture_store = { code.globals.push(hlbc::types::RefType(ty::dynamic())); code.globals.len() - 1 };
     let (interp_vars_f, interp_vars_t) = field_and_type(code, "hscript.Interp", "variables")?;
     let interp_vars_get = require_fn(code, "get", Some("haxe.ds.StringMap"))?;
     // the game's classes a script can name: the drawing ones commands.hsx draws with, and the
@@ -898,6 +869,7 @@ pub(crate) fn connect_edit(
     let hs_interp_t = require_type(code, "hscript.Interp")?;
     // the parsed expression has no name to find it by, so it is what the parser gives back
     let hs_expr_t = fn_ret_type(code, hs_parse)? as u32;
+    let parser_line_f = require_field(code, "hscript.Parser", "line")?;
     let eval_script_g = add_string_const(code, "1 + 2");
     let eval_prefix_g = add_string_const(code, "E:");
     let eval_nl_g = add_string_const(code, "\n");
@@ -1153,12 +1125,6 @@ pub(crate) fn connect_edit(
     // entity objects) gets fresh ones
     let g_made_interp: Vec<usize> = (0..5).map(|_| { let g = code.globals.len(); code.globals.push(hlbc::types::RefType(ty::interp())); g }).collect();
     let g_made_entity: Vec<usize> = (0..5).map(|_| { let g = code.globals.len(); code.globals.push(hlbc::types::RefType(ty::dynamic())); g }).collect();
-    // Whether the cached interp is a borrowed CONTENT one. Without this, an `e` sent before the
-    // match starts would build the fallback interp and pin it forever, so the sandbox surface
-    // would never appear no matter what was running later.
-    let g_interp_is_content = code.globals.len();
-    code.globals.push(hlbc::types::RefType(ty::boolean())); // Bool
-
     // Injected HELD-control bitmask for the input-override handler ('i'). The
     // epilogue appended to Character.updateGameInput ORs this into
     // m_heldControls.buttons every frame and pulses its rising edge into
@@ -1221,17 +1187,15 @@ pub(crate) fn connect_edit(
     let rr = |i: u32| Reg(base + i);
     // eval regs: hscript Parser, Interp, Expr (parseString result), Dynamic (execute result).
     // Appended after the main block so every existing rr(i) index is unchanged.
-    let eval_regs_base = add_regs(f, &[hs_parser_t as usize, hs_interp_t as usize, hs_expr_t as usize, ty::dynamic()]);
-    let (e_parser, e_interp, e_expr, e_result) =
-        (Reg(eval_regs_base), Reg(eval_regs_base + 1), Reg(eval_regs_base + 2), Reg(eval_regs_base + 3));
+    let eval_regs_base = add_regs(f, &[hs_parser_t as usize, hs_interp_t as usize, hs_expr_t as usize, ty::dynamic(), str_t, ty::int()]);
+    let (e_parser, e_interp, e_expr, e_result, e_from, e_line) =
+        (Reg(eval_regs_base), Reg(eval_regs_base + 1), Reg(eval_regs_base + 2), Reg(eval_regs_base + 3), Reg(eval_regs_base + 4), Reg(eval_regs_base + 5));
     // Scratch for the `stage` binding (a typed Field read needs a register of the field's type).
     let stage_reg = Reg(add_regs(f, &[stage_entity_t]));
     // one register per api class statics, each of exactly that statics type
-    let cached_interp_reg = Reg(add_regs(f, &[ty::interp()]));   // hscript.Interp
     // one register per drawing class, of that class's own type
     let drawing_regs: Vec<Reg> = drawing_classes.iter().map(|(_, _, class_t)| Reg(add_regs(f, &[*class_t]))).collect();
-    let picture_base = add_regs(f, &[ty::dynamic(), interp_vars_t]);
-    let (picture_store_reg, interp_vars_reg) = (Reg(picture_base), Reg(picture_base + 1));
+    let interp_vars_reg = Reg(add_regs(f, &[interp_vars_t]));
     let borrow_entity_reg = Reg(add_regs(f, &[entity_base_t]));
     let apiscript_reg = Reg(add_regs(f, &[api_script_t]));
     let runner_iface_reg = Reg(add_regs(f, &[runner_iface_t]));
@@ -1998,13 +1962,6 @@ pub(crate) fn connect_edit(
     ops.push(Opcode::Call1 { dst: r_ret, fun: RefFun(cleanupmatch_fn), arg0: rr(44) });        // cleanupMatch(currentMatch)
     let idx_after_cleanup = ops.len();
     if let Opcode::JNull { offset, .. } = &mut ops[idx_jnocm] { *offset = idx_after_cleanup as i32 - idx_jnocm as i32 - 1; }
-    // the eval interpreter is borrowed from the live match's content and cached; a new match
-    // has new content, so the cache is marked stale here and the next eval borrows again (kept,
-    // it answered every eval against the match that was just torn down). the cached one itself
-    // is left in place: clearing it crashed the start of a match with a second, different
-    // converted fighter
-    ops.push(Opcode::Bool { dst: rr(9), value: ValBool(false) });
-    ops.push(Opcode::SetGlobal { global: RefGlobal(g_interp_is_content), src: rr(9) });
     // ---- create the match mode: createMode({ resource: <mode ref> }) ----
     // Pick trainingmode vs vsmode by roster size at runtime: parts = [s,char0,stage,assist,extras…]
     // so player count N = max(1, parts.length - 3); N >= 3 (parts.length >= 6) -> vsmode (free-for-all,
@@ -3734,144 +3691,17 @@ pub(crate) fn connect_edit(
     // Save the command line: rr14 is reused by commands.hsx load + p0/characters bindings
     // below, so we parse the command AFTER the interp is ready, from this saved copy.
     ops.push(Opcode::Mov { dst: rr(55), src: rr(14) });
-    // ---- get-or-create the PERSISTENT top-scope interp, loaded with the engine's global
-    // API via applyInterpreterGlobals (CState/HitboxStats/events/… — exactly how Main::init
-    // readies every script). Created once, reused for every eval; this is the single
-    // engine-linked interp all commands eventually move into as one hscript file. ----
+    // ---- get-or-create the one interpreter every line, hook and injection runs in ----
+    // made once, with the globals the engine gives a content script, and kept for as long as the
+    // game runs: what an injection keeps and listens to is there in every match. it is never a
+    // match's own (`e@` runs a line in one of those), so nothing here ends with a match.
     let _ = (hs_execute, eval_cs_g);
-    ops.push(Opcode::GetGlobal { dst: cached_interp_reg, global: RefGlobal(g_interp) });
-    ops.push(Opcode::GetGlobal { dst: rr(64), global: RefGlobal(g_interp_is_content) });
-    ops.push(Opcode::Mov { dst: e_interp, src: cached_interp_reg });
+    ops.push(Opcode::GetGlobal { dst: e_interp, global: RefGlobal(g_interp) });
     let idx_e_haveinterp = ops.len();
-    ops.push(Opcode::JTrue { cond: rr(64), offset: 0 });                // content interp cached -> reuse
-    // Prefer a LIVE content interpreter: currentMatch -> stageEntity -> its ApiScript -> runner ->
-    // interpreter. That one already holds the content bindings, so the sandbox surface is present
-    // by construction rather than reconstructed. Falls back to building our own when there is no
-    // match or the stage carries no script.
-    ops.push(Opcode::Null { dst: e_interp });
-    ops.push(Opcode::GetGlobal { dst: rr(43), global: RefGlobal(mc_g) });
-    ops.push(Opcode::Field { dst: rr(44), obj: rr(43), field: RefField(cm_field) });
-    let idx_bi_nomatch = ops.len();
-    ops.push(Opcode::JNull { reg: rr(44), offset: 0 });
-    ops.push(Opcode::Field { dst: stage_reg, obj: rr(44), field: RefField(stage_field) });
-    let idx_bi_nostage = ops.len();
-    ops.push(Opcode::JNull { reg: stage_reg, offset: 0 });
-    ops.push(Opcode::Field { dst: apiscript_reg, obj: stage_reg, field: RefField(stage_apiscript_field) });
-    let idx_bi_noscript = ops.len();
-    ops.push(Opcode::JNull { reg: apiscript_reg, offset: 0 });
-    ops.push(Opcode::Field { dst: runner_iface_reg, obj: apiscript_reg, field: RefField(apiscript_runner_field) });
-    let idx_bi_norunner = ops.len();
-    ops.push(Opcode::JNull { reg: runner_iface_reg, offset: 0 });
-    // The cast is GUARDED: only content authored as hscript runs on an HscriptRunner. A built-in
-    // stage is compiled haxescript and runs on a different runner entirely, so an unguarded cast
-    // throws and takes the engine down -- `e` would crash on every shipped stage. On a failed cast
-    // the trap leaves the interpreter null and the fallback below builds our own.
-    ops.push(Opcode::Null { dst: hscript_runner_reg });
-    let idx_bi_trap = ops.len();
-    ops.push(Opcode::Trap { exc: rr(28), offset: 0 });
-    ops.push(Opcode::SafeCast { dst: hscript_runner_reg, src: runner_iface_reg });
-    ops.push(Opcode::EndTrap { exc: rr(28) });
-    let idx_bi_castdone = ops.len();
-    ops.push(Opcode::JAlways { offset: 0 });
-    let idx_bi_castfail = ops.len();
-    ops.push(Opcode::EndTrap { exc: rr(28) });
-    ops.push(Opcode::Null { dst: hscript_runner_reg });
-    let idx_bi_castjoin = ops.len();
-    if let Opcode::Trap { offset, .. } = &mut ops[idx_bi_trap] { *offset = idx_bi_castfail as i32 - idx_bi_trap as i32; }
-    if let Opcode::JAlways { offset, .. } = &mut ops[idx_bi_castdone] { *offset = idx_bi_castjoin as i32 - idx_bi_castdone as i32 - 1; }
-    let idx_bi_nocast = ops.len();
-    ops.push(Opcode::JNull { reg: hscript_runner_reg, offset: 0 });
-    ops.push(Opcode::Field { dst: e_interp, obj: hscript_runner_reg, field: RefField(runner_interp_field) });
-    let idx_bi_done = ops.len();
-    for j in [idx_bi_nomatch, idx_bi_nostage, idx_bi_noscript, idx_bi_norunner, idx_bi_nocast] {
-        if let Opcode::JNull { offset, .. } = &mut ops[j] { *offset = idx_bi_done as i32 - j as i32 - 1; }
-    }
-    // borrowed successfully? mark the cache as content-backed and skip building
-    // Second source: a live CHARACTER's script. Converted characters are hscript, so this covers
-    // every built-in stage, which is most of them.
-    let idx_c_haveinterp = ops.len();
-    ops.push(Opcode::JNotNull { reg: e_interp, offset: 0 });    // stage gave us one -> done
-    ops.push(Opcode::GetGlobal { dst: rr(43), global: RefGlobal(mc_g) });
-    ops.push(Opcode::Field { dst: rr(44), obj: rr(43), field: RefField(cm_field) });
-    let idx_c_nomatch = ops.len();
-    ops.push(Opcode::JNull { reg: rr(44), offset: 0 });
-    ops.push(Opcode::Field { dst: rr(33), obj: rr(44), field: RefField(characters_field) });
-    let idx_c_noarr = ops.len();
-    ops.push(Opcode::JNull { reg: rr(33), offset: 0 });
-    ops.push(Opcode::Field { dst: rr(16), obj: rr(33), field: RefField(0) });   // length
-    ops.push(Opcode::Int { dst: rr(39), ptr: RefInt(zero_idx) });
-    let idx_c_empty = ops.len();
-    ops.push(Opcode::JSGte { a: rr(39), b: rr(16), offset: 0 });                // 0 >= length -> none
-    ops.push(Opcode::Field { dst: rr(32), obj: rr(33), field: RefField(1) });   // native array
-    ops.push(Opcode::GetArray { dst: rr(28), array: rr(32), index: rr(39) });   // characters[0]
-    ops.push(Opcode::Null { dst: borrow_entity_reg });
-    let idx_c_trap = ops.len();
-    ops.push(Opcode::Trap { exc: rr(29), offset: 0 });
-    ops.push(Opcode::SafeCast { dst: borrow_entity_reg, src: rr(28) });
-    ops.push(Opcode::EndTrap { exc: rr(29) });
-    let idx_c_castok = ops.len();
-    ops.push(Opcode::JAlways { offset: 0 });
-    let idx_c_castfail = ops.len();
-    ops.push(Opcode::EndTrap { exc: rr(29) });
-    ops.push(Opcode::Null { dst: borrow_entity_reg });
-    let idx_c_castjoin = ops.len();
-    if let Opcode::Trap { offset, .. } = &mut ops[idx_c_trap] { *offset = idx_c_castfail as i32 - idx_c_trap as i32; }
-    if let Opcode::JAlways { offset, .. } = &mut ops[idx_c_castok] { *offset = idx_c_castjoin as i32 - idx_c_castok as i32 - 1; }
-    let idx_c_nocast = ops.len();
-    ops.push(Opcode::JNull { reg: borrow_entity_reg, offset: 0 });
-    ops.push(Opcode::Field { dst: apiscript_reg, obj: borrow_entity_reg, field: RefField(stage_apiscript_field) });
-    let idx_c_noscript = ops.len();
-    ops.push(Opcode::JNull { reg: apiscript_reg, offset: 0 });
-    ops.push(Opcode::Field { dst: runner_iface_reg, obj: apiscript_reg, field: RefField(apiscript_runner_field) });
-    let idx_c_norunner = ops.len();
-    ops.push(Opcode::JNull { reg: runner_iface_reg, offset: 0 });
-    ops.push(Opcode::Null { dst: hscript_runner_reg });
-    let idx_c_trap2 = ops.len();
-    ops.push(Opcode::Trap { exc: rr(29), offset: 0 });
-    ops.push(Opcode::SafeCast { dst: hscript_runner_reg, src: runner_iface_reg });
-    ops.push(Opcode::EndTrap { exc: rr(29) });
-    let idx_c_cast2ok = ops.len();
-    ops.push(Opcode::JAlways { offset: 0 });
-    let idx_c_cast2fail = ops.len();
-    ops.push(Opcode::EndTrap { exc: rr(29) });
-    ops.push(Opcode::Null { dst: hscript_runner_reg });
-    let idx_c_cast2join = ops.len();
-    if let Opcode::Trap { offset, .. } = &mut ops[idx_c_trap2] { *offset = idx_c_cast2fail as i32 - idx_c_trap2 as i32; }
-    if let Opcode::JAlways { offset, .. } = &mut ops[idx_c_cast2ok] { *offset = idx_c_cast2join as i32 - idx_c_cast2ok as i32 - 1; }
-    let idx_c_nocast2 = ops.len();
-    ops.push(Opcode::JNull { reg: hscript_runner_reg, offset: 0 });
-    ops.push(Opcode::Field { dst: e_interp, obj: hscript_runner_reg, field: RefField(runner_interp_field) });
-    let idx_c_done = ops.len();
-    for j in [idx_c_nomatch, idx_c_noarr, idx_c_nocast, idx_c_noscript, idx_c_norunner, idx_c_nocast2] {
-        if let Opcode::JNull { offset, .. } = &mut ops[j] { *offset = idx_c_done as i32 - j as i32 - 1; }
-    }
-    if let Opcode::JNotNull { offset, .. } = &mut ops[idx_c_haveinterp] { *offset = idx_c_done as i32 - idx_c_haveinterp as i32 - 1; }
-    if let Opcode::JSGte { offset, .. } = &mut ops[idx_c_empty] { *offset = idx_c_done as i32 - idx_c_empty as i32 - 1; }
-
-    let idx_bi_have = ops.len();
-    ops.push(Opcode::JNull { reg: e_interp, offset: 0 });      // nothing borrowed -> fall through
-    ops.push(Opcode::Bool { dst: rr(64), value: ValBool(true) });
-    ops.push(Opcode::SetGlobal { global: RefGlobal(g_interp_is_content), src: rr(64) });
-    let idx_bi_borrowed = ops.len();
-    ops.push(Opcode::JAlways { offset: 0 });                   // -> prepare
-    // nothing to borrow: keep the fallback interp we built earlier, if any
-    ops.push(Opcode::Mov { dst: e_interp, src: cached_interp_reg });
-    let idx_bi_reuse_fallback = ops.len();
     ops.push(Opcode::JNotNull { reg: e_interp, offset: 0 });
     ops.push(Opcode::New { dst: e_interp });
     ops.push(Opcode::Call1 { dst: r_ret, fun: RefFun(hs_interp_ctor), arg0: e_interp });
-    ops.push(Opcode::Call1 { dst: r_ret, fun: RefFun(hs_apply_globals), arg0: e_interp }); // load engine API
-    // a fallback interp is NOT final: leaving the flag false means the next eval tries the borrow
-    // again, so `e` upgrades itself to the content interpreter as soon as a match is running.
-    ops.push(Opcode::Bool { dst: rr(64), value: ValBool(false) });
-    ops.push(Opcode::SetGlobal { global: RefGlobal(g_interp_is_content), src: rr(64) });
-    // Fallback path only: declare `match` as null so commands.hsx can test for a real one without
-    // throwing on an unset name. On the borrowed path the runner's own `match` must survive.
-    ops.push(Opcode::Null { dst: rr(28) });
-    ops.push(Opcode::GetGlobal { dst: rr(14), global: RefGlobal(eval_match_facade_probe_g) });
-    ops.push(Opcode::Call3 { dst: r_ret, fun: RefFun(hs_setvar), arg0: e_interp, arg1: rr(14), arg2: rr(28) });
-    let idx_bi_built = ops.len();
-    if let Opcode::JNotNull { offset, .. } = &mut ops[idx_bi_have] { *offset = idx_bi_built as i32 - idx_bi_have as i32 - 1; }
+    ops.push(Opcode::Call1 { dst: r_ret, fun: RefFun(apiscript_apply_globals), arg0: e_interp });
     ops.push(Opcode::SetGlobal { global: RefGlobal(g_interp), src: e_interp });
     // load the hscript command script (commands.hsx) (the ported command implementations) into the interp, once.
     ops.push(Opcode::New { dst: e_parser });
@@ -3880,10 +3710,6 @@ pub(crate) fn connect_edit(
     // `new Text(DefaultFont.get(), parent)`. a class this build does not have is left out.
     // and the classes this launch's injections import. before any script loads, so a script can
     // use one as it loads.
-    // the pictures read so far (nothing, the first time)
-    ops.push(Opcode::GetGlobal { dst: picture_store_reg, global: RefGlobal(g_picture_store) });
-    ops.push(Opcode::GetGlobal { dst: rr(14), global: RefGlobal(picture_store_name_g) });
-    ops.push(Opcode::Call3 { dst: r_ret, fun: RefFun(hs_setvar), arg0: e_interp, arg1: rr(14), arg2: picture_store_reg });
     for ((name_g, class_g, _), class_reg) in drawing_classes.iter().zip(&drawing_regs) {
         ops.push(Opcode::GetGlobal { dst: *class_reg, global: RefGlobal(*class_g) });
         // as the object it is: boxed, a script's call through it takes the game down
@@ -3892,8 +3718,8 @@ pub(crate) fn connect_edit(
         ops.push(Opcode::Call3 { dst: r_ret, fun: RefFun(hs_setvar), arg0: e_interp, arg1: rr(14), arg2: rr(28) });
     }
     ops.push(Opcode::GetGlobal { dst: rr(14), global: RefGlobal(commands_g) });
-    ops.push(Opcode::Null { dst: rr(15) });
-    ops.push(Opcode::Call3 { dst: e_expr, fun: RefFun(hs_parse), arg0: e_parser, arg1: rr(14), arg2: rr(15) });
+    ops.push(Opcode::GetGlobal { dst: e_from, global: RefGlobal(commands_from_g) });
+    ops.push(Opcode::Call3 { dst: e_expr, fun: RefFun(hs_parse), arg0: e_parser, arg1: rr(14), arg2: e_from });
     ops.push(Opcode::Call2 { dst: e_result, fun: RefFun(hs_interp_script), arg0: e_expr, arg1: e_interp });
     // bind __interp = the interp itself, __parser = this parser (both reused by __eval()).
     ops.push(Opcode::GetGlobal { dst: rr(14), global: RefGlobal(eval_interp_g) });
@@ -3909,12 +3735,15 @@ pub(crate) fn connect_edit(
     ops.push(Opcode::GetGlobal { dst: rr(14), global: RefGlobal(eval_td_g) });
     ops.push(Opcode::Call3 { dst: r_ret, fun: RefFun(hs_setvar), arg0: e_interp, arg1: rr(14), arg2: rr(28) });
     // the injections' scripts, each under its own trap: what one throws is kept in `__injectionError`
-    for g in &injection_scripts {
+    for (g, from) in &injection_scripts {
+        // (the lines are counted on from the script before, unless it is told to start again)
+        ops.push(Opcode::Int { dst: e_line, ptr: RefInt(one_idx) });
+        ops.push(Opcode::SetField { obj: e_parser, field: RefField(parser_line_f), src: e_line });
         ops.push(Opcode::GetGlobal { dst: rr(14), global: RefGlobal(*g) });
-        ops.push(Opcode::Null { dst: rr(15) });
+        ops.push(Opcode::GetGlobal { dst: e_from, global: RefGlobal(*from) });
         let trap_at = ops.len();
         ops.push(Opcode::Trap { exc: rr(29), offset: 0 });
-        ops.push(Opcode::Call3 { dst: e_expr, fun: RefFun(hs_parse), arg0: e_parser, arg1: rr(14), arg2: rr(15) });
+        ops.push(Opcode::Call3 { dst: e_expr, fun: RefFun(hs_parse), arg0: e_parser, arg1: rr(14), arg2: e_from });
         ops.push(Opcode::Call2 { dst: e_result, fun: RefFun(hs_interp_script), arg0: e_expr, arg1: e_interp });
         ops.push(Opcode::EndTrap { exc: rr(29) });
         let over_at = ops.len();
@@ -3926,99 +3755,14 @@ pub(crate) fn connect_edit(
         if let Opcode::Trap { offset, .. } = &mut ops[trap_at] { *offset = fail_at as i32 - trap_at as i32 - 1; }
         if let Opcode::JAlways { offset } = &mut ops[over_at] { *offset = next_at as i32 - over_at as i32 - 1; }
     }
-    // keep the pictures the scripts read, for the next interpreter
-    ops.push(Opcode::Field { dst: interp_vars_reg, obj: e_interp, field: RefField(interp_vars_f) });
-    ops.push(Opcode::GetGlobal { dst: rr(14), global: RefGlobal(picture_store_name_g) });
-    ops.push(Opcode::Call2 { dst: picture_store_reg, fun: RefFun(interp_vars_get), arg0: interp_vars_reg, arg1: rr(14) });
-    ops.push(Opcode::SetGlobal { global: RefGlobal(g_picture_store), src: picture_store_reg });
     let idx_e_interp_ready = ops.len();
-    if let Opcode::JTrue { offset, .. } = &mut ops[idx_e_haveinterp] { *offset = idx_e_interp_ready as i32 - idx_e_haveinterp as i32 - 1; }
-    if let Opcode::JNotNull { offset, .. } = &mut ops[idx_bi_reuse_fallback] { *offset = idx_e_interp_ready as i32 - idx_bi_reuse_fallback as i32 - 1; }
-    if let Opcode::JNull { offset, .. } = &mut ops[idx_bi_have] { *offset = idx_bi_borrowed as i32 - idx_bi_have as i32; }
-    if let Opcode::JAlways { offset, .. } = &mut ops[idx_bi_borrowed] { *offset = idx_bi_built as i32 - idx_bi_borrowed as i32 - 1; }
-    // ---- bind p0 = MatchController.currentMatch.characters[0] (as Dynamic; null if no match) ----
-    // so scripts can reach the live character: `p0.toState(...)`, `p0.body.x`, etc.
+    if let Opcode::JNotNull { offset, .. } = &mut ops[idx_e_haveinterp] { *offset = idx_e_interp_ready as i32 - idx_e_haveinterp as i32 - 1; }
+    // `__match`: the match there is, or null. commands.hsx's `__each` binds every live name off it
+    // (as the object it is: boxed, a script's call through it takes the game down)
     ops.push(Opcode::GetGlobal { dst: rr(43), global: RefGlobal(mc_g) });
-    ops.push(Opcode::Field { dst: rr(44), obj: rr(43), field: RefField(cm_field) });   // currentMatch
-    // NOTE: `match` is an hscript facade defined in commands.hsx (pxf.core.Match has no
-    // RTTI so its fields/methods don't reflect); we bind the reliable `characters` array
-    // below and the facade reads it. eval_match_g kept for reference.
-    let _ = eval_match_g;
-    let idx_e_p0null = ops.len();
-    ops.push(Opcode::JNull { reg: rr(44), offset: 0 });                                // no match -> p0 = null
-    ops.push(Opcode::Field { dst: rr(33), obj: rr(44), field: RefField(characters_field) }); // ArrayObj
-    // bind `characters` = the live character ArrayObj (reliable: field-index nav, hscript
-    // handles Array natively — characters[0], characters.length, characters[0].getStateName()).
-    ops.push(Opcode::ToDyn { dst: rr(28), src: rr(33) });
-    ops.push(Opcode::GetGlobal { dst: rr(14), global: RefGlobal(eval_chars_g) });
-    ops.push(Opcode::Call3 { dst: r_ret, fun: RefFun(hs_setvar), arg0: e_interp, arg1: rr(14), arg2: rr(28) });
-    let idx_e_chnull = ops.len();
-    ops.push(Opcode::JNull { reg: rr(33), offset: 0 });
-    ops.push(Opcode::Field { dst: rr(32), obj: rr(33), field: RefField(1) });          // .array (native)
-    ops.push(Opcode::Int { dst: rr(39), ptr: RefInt(zero_idx) });
-    ops.push(Opcode::GetArray { dst: rr(28), array: rr(32), index: rr(39) });          // characters[0] -> Dynamic
-    let idx_e_p0done = ops.len();
-    ops.push(Opcode::JAlways { offset: 0 });                                           // -> setVar
-    let idx_e_bindnull = ops.len();
-    ops.push(Opcode::Null { dst: rr(28) });
-    let idx_e_setp0 = ops.len();
-    ops.push(Opcode::GetGlobal { dst: rr(14), global: RefGlobal(eval_p0_g) });
-    ops.push(Opcode::Call3 { dst: r_ret, fun: RefFun(hs_setvar), arg0: e_interp, arg1: rr(14), arg2: rr(28) });
-    if let Opcode::JNull { offset, .. } = &mut ops[idx_e_p0null] { *offset = idx_e_bindnull as i32 - idx_e_p0null as i32 - 1; }
-    if let Opcode::JNull { offset, .. } = &mut ops[idx_e_chnull] { *offset = idx_e_bindnull as i32 - idx_e_chnull as i32 - 1; }
-    if let Opcode::JAlways { offset, .. } = &mut ops[idx_e_p0done] { *offset = idx_e_setp0 as i32 - idx_e_p0done as i32 - 1; }
-    // bind p1, p2, p3 = the live match's extra players (slots 1..3). We read the real
-    // currentMatch.characters ArrayObj LENGTH in bytecode (field 0 — works fine; only hscript
-    // lacks RTTI on this ArrayObj) and bind p<slot> = characters[slot] when slot < length, else
-    // null. getCharacters() in commands.hsx drops the nulls, so each p<slot> appears only once the
-    // match actually has that many players. Each bound p<slot> has the full Character API.
-    // currentMatch.characters -> rr33 (ArrayObj), length -> rr16, native array -> rr32. Defensive:
-    // no match / no array -> all extras null.
-    ops.push(Opcode::Int { dst: rr(16), ptr: RefInt(zero_idx) });                      // default length 0
-    ops.push(Opcode::Null { dst: rr(32) });                                            // default no native array
-    ops.push(Opcode::GetGlobal { dst: rr(43), global: RefGlobal(mc_g) });
-    ops.push(Opcode::Field { dst: rr(44), obj: rr(43), field: RefField(cm_field) });   // currentMatch
-    let idx_px_jnomatch = ops.len();
-    ops.push(Opcode::JNull { reg: rr(44), offset: 0 });                                // no match -> extras null
-    ops.push(Opcode::Field { dst: rr(33), obj: rr(44), field: RefField(characters_field) }); // ArrayObj
-    let idx_px_jnoarr = ops.len();
-    ops.push(Opcode::JNull { reg: rr(33), offset: 0 });                                // no array -> extras null
-    ops.push(Opcode::Field { dst: rr(16), obj: rr(33), field: RefField(0) });          // characters.length
-    ops.push(Opcode::Field { dst: rr(32), obj: rr(33), field: RefField(1) });          // characters.array (native)
-    let idx_px_ready = ops.len();
-    if let Opcode::JNull { offset, .. } = &mut ops[idx_px_jnomatch] { *offset = idx_px_ready as i32 - idx_px_jnomatch as i32 - 1; }
-    if let Opcode::JNull { offset, .. } = &mut ops[idx_px_jnoarr]   { *offset = idx_px_ready as i32 - idx_px_jnoarr as i32 - 1; }
-    // for slot in 1..=3: p<slot> = (slot < length && array != null) ? array[slot] : null
-    for (slot_idx, name_g) in [(one_idx, eval_p1_g), (two_idx, eval_p2_g), (three_idx, eval_p3_g)] {
-        ops.push(Opcode::Int { dst: rr(39), ptr: RefInt(slot_idx) });                  // slot
-        let idx_s_jnull = ops.len();
-        ops.push(Opcode::JSGte { a: rr(39), b: rr(16), offset: 0 });                   // slot >= length -> null
-        let idx_s_jnoarr = ops.len();
-        ops.push(Opcode::JNull { reg: rr(32), offset: 0 });                            // no array -> null
-        ops.push(Opcode::GetArray { dst: rr(28), array: rr(32), index: rr(39) });      // characters[slot]
-        let idx_s_jset = ops.len();
-        ops.push(Opcode::JAlways { offset: 0 });                                       // -> setVar
-        let idx_s_null = ops.len();
-        ops.push(Opcode::Null { dst: rr(28) });
-        let idx_s_set = ops.len();
-        if let Opcode::JSGte   { offset, .. } = &mut ops[idx_s_jnull]  { *offset = idx_s_null as i32 - idx_s_jnull as i32 - 1; }
-        if let Opcode::JNull   { offset, .. } = &mut ops[idx_s_jnoarr] { *offset = idx_s_null as i32 - idx_s_jnoarr as i32 - 1; }
-        if let Opcode::JAlways { offset, .. } = &mut ops[idx_s_jset]   { *offset = idx_s_set as i32 - idx_s_jset as i32 - 1; }
-        ops.push(Opcode::GetGlobal { dst: rr(14), global: RefGlobal(name_g) });
-        ops.push(Opcode::Call3 { dst: r_ret, fun: RefFun(hs_setvar), arg0: e_interp, arg1: rr(14), arg2: rr(28) });
-    }
-    // ---- bind stageEntity = the live stage entity (null if no match) ----
-    // Deliberately NOT named `stage`: the script API's ambient `stage` is the StageApi
-    // sandbox, a different object with a smaller surface, and calling one `stage` would
-    // imply a parity with converted scripts that doesn't hold (see the note at stage_field).
-    // This is the raw entity, for tooling that needs what's actually in the match rather
-    // than what content is allowed to touch — placement diffing against SSF2's display list.
-    ops.push(Opcode::GetGlobal { dst: rr(43), global: RefGlobal(mc_g) });
-    emit_guarded_chain(&mut ops, rr(43), rr(28), &[
-        Hop { field: cm_field, reg: rr(44) },        // currentMatch
-        Hop { field: stage_field, reg: stage_reg },  // .stageEntity
-    ]);
-    ops.push(Opcode::GetGlobal { dst: rr(14), global: RefGlobal(eval_stage_ent_g) });
+    ops.push(Opcode::Field { dst: rr(44), obj: rr(43), field: RefField(cm_field) });
+    ops.push(Opcode::UnsafeCast { dst: rr(28), src: rr(44) });
+    ops.push(Opcode::GetGlobal { dst: rr(14), global: RefGlobal(eval_match_g) });
     ops.push(Opcode::Call3 { dst: r_ret, fun: RefFun(hs_setvar), arg0: e_interp, arg1: rr(14), arg2: rr(28) });
     // ---- crash-proof eval: parse + run inside a Trap. On ANY error (parse OR runtime)
     // log to the engine (Sys.println -> engine log) AND return "ERR: <msg>" to Peptide.
@@ -4029,8 +3773,8 @@ pub(crate) fn connect_edit(
     ops.push(Opcode::Trap { exc: e_result, offset: 0 });                 // exception -> L_CATCH (patched)
     ops.push(Opcode::New { dst: e_parser });
     ops.push(Opcode::Call1 { dst: r_ret, fun: RefFun(hs_parser_ctor), arg0: e_parser });
-    ops.push(Opcode::Null { dst: rr(15) });
-    ops.push(Opcode::Call3 { dst: e_expr, fun: RefFun(hs_parse), arg0: e_parser, arg1: rr(55), arg2: rr(15) });
+    ops.push(Opcode::GetGlobal { dst: e_from, global: RefGlobal(debugger_g) });
+    ops.push(Opcode::Call3 { dst: e_expr, fun: RefFun(hs_parse), arg0: e_parser, arg1: rr(55), arg2: e_from });
     // guard: a null expr would make exprReturn segfault (uncatchable) — skip it.
     let idx_eval_jnotnull = ops.len();
     ops.push(Opcode::JNotNull { reg: e_expr, offset: 0 });               // expr != null -> run it
@@ -4044,6 +3788,11 @@ pub(crate) fn connect_edit(
     ops.push(Opcode::New { dst: rr(33) });
     ops.push(Opcode::Call1 { dst: r_ret, fun: RefFun(hs_arr_ctor), arg0: rr(33) });
     ops.push(Opcode::SetField { obj: e_interp, field: RefField(hs_declared_f), src: rr(33) });   // .declared = new
+    ops.push(Opcode::Field { dst: interp_vars_reg, obj: e_interp, field: RefField(interp_vars_f) });
+    ops.push(Opcode::GetGlobal { dst: rr(14), global: RefGlobal(eval_each_g) });
+    ops.push(Opcode::Call2 { dst: rr(28), fun: RefFun(interp_vars_get), arg0: interp_vars_reg, arg1: rr(14) });
+    ops.push(Opcode::JNull { reg: rr(28), offset: 1 });
+    ops.push(Opcode::CallClosure { dst: e_result, fun: rr(28), args: vec![] });
     ops.push(Opcode::Call2 { dst: e_result, fun: RefFun(hs_expr_return), arg0: e_interp, arg1: e_expr });
     let idx_eval_after_run = ops.len();
     ops.push(Opcode::Call1 { dst: rr(53), fun: RefFun(std_string), arg0: e_result }); // rr53 = result string
@@ -4450,8 +4199,8 @@ pub(crate) fn connect_edit(
     ops.push(Opcode::Trap { exc: e_result, offset: 0 });
     ops.push(Opcode::New { dst: e_parser });
     ops.push(Opcode::Call1 { dst: r_ret, fun: RefFun(hs_parser_ctor), arg0: e_parser });
-    ops.push(Opcode::Null { dst: rr(15) });
-    ops.push(Opcode::Call3 { dst: e_expr, fun: RefFun(hs_parse), arg0: e_parser, arg1: rr(55), arg2: rr(15) });
+    ops.push(Opcode::GetGlobal { dst: e_from, global: RefGlobal(debugger_g) });
+    ops.push(Opcode::Call3 { dst: e_expr, fun: RefFun(hs_parse), arg0: e_parser, arg1: rr(55), arg2: e_from });
     let idx_j_evnn = ops.len();
     ops.push(Opcode::JNotNull { reg: e_expr, offset: 0 });
     ops.push(Opcode::Null { dst: e_result });
@@ -4769,6 +4518,14 @@ pub(crate) fn connect_edit(
         // "Invalid function null" names nothing; the method the script asked for by name is said instead.
         if let Err(e) = inject_named_call_error(code, str_add) {
             eprintln!("inject_named_call_error: skipped ({e})");
+        }
+        // An error's origin names the mod as well as the script: two mods can each have a "Script".
+        if let Err(e) = inject_script_origins(code, str_add) {
+            eprintln!("inject_script_origins: skipped ({e})");
+        }
+        // Content that cannot be loaded is named, on a build that does not do it itself.
+        if let Err(e) = inject_content_errors(code, str_add) {
+            eprintln!("inject_content_errors: skipped ({e})");
         }
     }
     // Smooth motion is opt-in: off, the patch is byte for byte what it was. An injection can ask

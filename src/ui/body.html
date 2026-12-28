@@ -258,13 +258,14 @@
         <div class="dk-in">
           <div id="app-log" class="app-log" aria-live="polite"></div>
           <div id="hx-probs" class="hx-probs"></div>
-          <div id="live-con" class="live-con" hidden>
+          <div id="live-con" class="live-con idle" hidden>
             <div class="live-con-h"><span class="tv-h">Game</span><span class="spacer"></span>
               <select class="tv-select" id="live-hits-who" title="Fighter"><option value="1">Opponent</option><option value="0">Fighter</option></select>
               <select class="tv-select" id="live-hits-len" title="Frames"><option value="120">120 f</option><option value="240" selected>240 f</option><option value="480">480 f</option></select>
               <button class="inj-act" id="live-hits-go" onclick="liveHits()" title="Log Hits">Watch</button>
               <button class="tv-ic" title="Clear" onclick="liveConClear()"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
             </div>
+            <div id="hx-game" class="hx-game"></div>
             <div id="live-out" class="live-out"></div>
             <input class="l-input" id="live-in" placeholder="Command" spellcheck="false" autocomplete="off" onkeydown="liveConKey(event)">
           </div>
@@ -497,6 +498,8 @@
       <div class="pick-cards live-cards fm-only" id="live-online"></div>
       <div class="live-field fm-only"><span id="live-roll" class="roll"></span><button id="live-test" class="btn-sm" onclick="liveTest()">Run Test</button></div>
       <div class="l-label">Controls</div>
+      <label class="live-field" id="live-tag-keyboard" hidden><span>Keyboard tag</span><select class="tv-select" onchange="liveTagSet('keyboard', this.value)"></select></label>
+      <label class="live-field" id="live-tag-pad" hidden><span>Controller tag</span><select class="tv-select" onchange="liveTagSet('pad', this.value)"></select></label>
       <table class="tv-vars live-keys" id="live-keys"></table>
     </div>
   </div>

@@ -601,6 +601,8 @@
   @keyframes dmg-flash{0%{color:var(--red);transform:scale(1.3);text-shadow:0 0 10px color-mix(in srgb, var(--red) 60%, transparent);}}
   @media (prefers-reduced-motion: reduce){ .mstat.hit .mstat-meta b,.hits-row.rise .dial path,.hits-row.rise .dial .tip{animation:none;} }
   .live-con{flex:1;min-height:0;display:flex;flex-direction:column;gap:6px;padding:8px;} .live-con[hidden]{display:none;}
+  .live-con.idle :is(.live-con-h>:not(.tv-h,.spacer),.live-out,.l-input){display:none;}      /* (no game is up: only what the last one reported) */
+  .hx-game{flex:0 1 auto;min-height:0;max-height:60%;overflow-y:auto;} .hx-game:empty{display:none;} .live-con.idle .hx-game{max-height:none;}
   .live-con-h{display:flex;align-items:center;gap:6px;flex:none;} .live-con-h .spacer{flex:1;}
   .live-out{flex:1;min-height:40px;overflow-y:auto;display:flex;flex-direction:column;gap:2px;}
   .live-out .ln{font-family:var(--mono);font-size:var(--fs-label);white-space:pre-wrap;word-break:break-word;color:var(--label);padding:1px 2px;user-select:text;}
@@ -784,8 +786,8 @@
   .hx-prob:hover{background:var(--chip);}
   .hx-prob b{flex:none;min-width:34px;text-align:right;font-weight:var(--w-semibold);font-variant-numeric:tabular-nums;color:var(--muted);}
   .hx-prob.error b{color:var(--err-ink);} .hx-prob.warn b{color:var(--clay);} .hx-prob.game b{color:var(--hx-glob);}
-  .hx-prob.game:not([onclick]){cursor:default;} .hx-prob i{font-style:normal;color:var(--muted);} .hx-prob i.hx-fix{margin-left:6px;padding:1px 7px;border-radius:6px;background:var(--chip);color:var(--code-ink);cursor:pointer;} .hx-prob i.hx-fix:hover{background:var(--accent);color:#fff;} .hx-prob em{display:block;font-style:normal;color:var(--muted);font-size:var(--fs-label);}
-  .hx-phead.game{color:var(--hx-glob);border-top:1px solid var(--border);cursor:pointer;position:static;}
+  .hx-prob code{font-family:var(--mono);font-size:.94em;padding:0 4px;border-radius:4px;background:var(--chip);color:var(--ink);}
+  .hx-prob:not([onclick]){cursor:default;} .hx-prob i{font-style:normal;color:var(--muted);} .hx-prob i.hx-fix{margin-left:6px;padding:1px 7px;border-radius:6px;background:var(--chip);color:var(--code-ink);cursor:pointer;} .hx-prob i.hx-fix:hover{background:var(--accent);color:#fff;} .hx-prob em{display:block;font-style:normal;color:var(--muted);font-size:var(--fs-label);}
   .hx-gut div .game{opacity:1;color:var(--hx-glob);}
   .hx-pop{position:fixed;z-index:80;display:flex;align-items:flex-start;gap:0;border-radius:8px;border:1px solid var(--border);background:var(--surface);box-shadow:var(--shadow-pop);overflow:hidden;font-size:var(--fs-callout);}
   .hx-list{width:330px;max-height:206px;overflow-y:auto;padding:4px;}
@@ -1858,6 +1860,7 @@
 
   /* a glass panel's own contents are see-through, so the glass is what you see (and what is behind it, through it) */
   :is(:root[data-layout="detached"] .dk-zone>.dk-pane, .dk-pane.float) :is(.tv-lib,.tv-ins,.tv-code,.tv-side,.hx-probs,.hx-phead){background:transparent;}
+  :is(:root[data-layout="detached"] .dk-zone>.dk-pane, .dk-pane.float) .hx-phead{position:static;}      /* (see-through, so the rows would show behind one that stays) */
   :is(:root[data-layout="detached"] .dk-zone>.dk-pane, .dk-pane.float) .tv-lane .hd{background:color-mix(in srgb, var(--raised) 62%, transparent);}
   :is(:root[data-layout="detached"] .dk-zone>.dk-pane, .dk-pane.float) .tv-lane.sel .hd{background:color-mix(in srgb, var(--accent) 14%, color-mix(in srgb, var(--raised) 62%, transparent));}
   /* detached: the toolbar floats over the stage too, its glass groups on a soft edge that fades the stage under it */
@@ -1977,7 +1980,7 @@
   .crashlog-tabs .cl-tab{height:auto;padding:4px 12px;border-radius:var(--r-small);background:transparent;color:var(--label-2);font-weight:var(--w-medium);}
   .crashlog-tabs .cl-tab:hover{background:var(--fill-3);color:var(--label);}
   .crashlog-tabs .cl-tab.active{background:var(--glass-thick);color:var(--label);box-shadow:0 1px 3px rgba(0,0,0,.25), inset 0 0 0 .5px var(--glass-edge);}
-  .live-field{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:10px;font-size:var(--fs-body);color:var(--label);}
+  .live-field{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:10px;font-size:var(--fs-body);color:var(--label);} .live-field[hidden]{display:none;} .live-field+.live-keys{margin-top:10px;}
   .live-field .l-input{width:96px;font-variant-numeric:tabular-nums;text-align:right;}
   /* not connected: a glass capsule over the console, the one way to connect beside it */
   .disco-bar{align-self:center;margin:0 auto 10px;padding:5px 5px 5px 14px;border:none;border-radius:var(--r-pill);font-size:var(--fs-body);color:var(--label);

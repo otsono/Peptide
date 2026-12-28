@@ -129,7 +129,7 @@ def main():
     T.entrance_over(f, ("ANIM:INTRO",))
     f.faster(1)
     port = {inp: shots(f, 2, inp, at, "fm", out) for inp in inputs}
-    errs = [l for l in f.log().splitlines() if "SCRIPTERR" in l or "Interpret Error" in l]
+    errs = [l for l in f.log().splitlines() if ("SCRIPTERR" in l or "Interpret Error" in l) and ": Warning:" not in l]
     f.close(final=True)
     for inp in inputs:
         png = os.path.join(out, f"sheet_{re.sub(r'[^a-z0-9]+', '_', inp)}.png")

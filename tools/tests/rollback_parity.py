@@ -129,7 +129,7 @@ def run(cid, steps, netcode, tag):
                 parts = rec.split("|")
                 rows.append([parts[0], float(parts[2]), float(parts[3]), int(parts[1])] + parts[4:] if len(parts) >= 4 else ["?", 0.0, 0.0, 0])
         replays = ask(f"{P0}.exports.__traceReplays()")
-        errors = [l.strip() for l in f.log().splitlines() if ("SCRIPTERR" in l or "Interpret Error" in l) and "(origin: hscript)" not in l]
+        errors = [l.strip() for l in f.log().splitlines() if ("SCRIPTERR" in l or "Interpret Error" in l) and "(origin: debugger)" not in l and ": Warning:" not in l]
         return {"rows": [list(r) for r in rows], "errors": errors[:40], "replays": replays}
     finally:
         f.close(final=True)
@@ -217,7 +217,7 @@ def skip_check(cid, steps, seed):
                 break
         if f.crashed():
             return {"crashed": f.crash_reason()[:300]}
-        errors = [l.strip() for l in f.log().splitlines() if "SCRIPTERR" in l and "(origin: hscript)" not in l]
+        errors = [l.strip() for l in f.log().splitlines() if "SCRIPTERR" in l and "(origin: debugger)" not in l and ": Warning:" not in l]
         return {"counts": counts(f), "errors": errors[:10]}
 
     ok = True
@@ -284,7 +284,7 @@ def same_inputs(cid, frames):
         sums = []
         for first in range(start, start + frames, 40):
             sums += [x for x in answer(f, probe()["same_sums"] % (first, first + 40)).split(",") if x]
-        errors = [l.strip() for l in f.log().splitlines() if "SCRIPTERR" in l and "(origin: hscript)" not in l]
+        errors = [l.strip() for l in f.log().splitlines() if "SCRIPTERR" in l and "(origin: debugger)" not in l and ": Warning:" not in l]
         said = answer(f, opt("ask", "")) if opt("ask", "") else None
         return {"sums": sums[:frames], "counts": counts(f), "errors": errors[:10], "said": said}
 

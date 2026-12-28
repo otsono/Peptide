@@ -115,7 +115,7 @@
     n=Math.min(Math.max(n, s.least), s.most); el.value=String(s.whole?Math.round(n):n); fxEdit(el); }
   function fxRemove(row){ const r=fxRowOf(row); fxCommit(r.key, fxRemoveText(fxText(r.key), r.path)); }
   function fxAdd(el){
-    const r=fxRowOf(el), name=el.value.trim(); if(!name) return; el.value=""; if(!/^[A-Za-z_$][\w$]*$/.test(name)){ trailStatus("a field's name is letters, digits and _"); return; }
+    const r=fxRowOf(el), name=el.value.trim(); if(!name) return; el.value=""; if(!/^[A-Za-z_$][\w$]*$/.test(name)){ trailStatus("Names can only have letters, numbers and _"); return; }
     const text=fxText(r.key), o=fxAt(fxParse(text), r.path); if(!o||o.fields.some(f=>f.key===name)) return;
     const a=fxAvail(r.key, r.path).find(x=>x.n===name), kind=fxKind(r.key, r.path), below=fxKind(r.key, r.path.concat([name]))||(!kind&&r.path.length<2&&(TRAIL.data.scriptRoles||{})[fxPathOf(r.key)]);
     fxCommit(r.key, fxAddText(text, r.path, name, a?a.value:(below?"{}":"null")));
@@ -358,16 +358,23 @@
   function hxGlobals(){ return HX.lang==="as3"?{}:HX_GLOBALS; }      // (the game's own globals: a package's code has none of them)
   const HX_BUILTIN = new Set("trace Math Std String Array Int Float Bool Dynamic StringTools Type Lambda Date Map haxe".split(" "));   // (the script language's own)
   // what the game itself has reported (the More Hscript Errors patch writes its script errors into a session's log)
-  window.onTrailErrors = function(list){ HX.game = list||[]; if(HX.on&&TRAIL.codeOn){ hxProblems(); hxPaint(); } else if(!PEER.pane) hxConsoleAuto(hxErrSig([], hxGame().map(x=>({ message:x.e.message, where:x.where, line:x.line })))); };
+  window.onTrailErrors = function(list){ HX.game = list||[]; if((HX.on||HX.json)&&TRAIL.codeOn){ hxProblems(); hxPaint(); } else hxGameOnly(); if(window.__peerQuiet) setTimeout(peerSoon, 0); };
+  function hxGameOnly(){            // (no script is shown to check: what the game reported is shown all the same)
+    if(!peerOwns("script")){ hxRowsDraw(HX.rowsPeer||null); return; }
+    HX.rows=Object.assign({}, HX.on&&HX.rows&&!HX.rows.bare?HX.rows:{ bare:true, errs:0 }, { game:hxGameRows() });
+    hxRowsDraw(HX.rows); if(!PEER.pane) hxConsoleAuto(hxErrSig([], HX.rows.game)); peerSoon();
+  }
   function hxDocPath(){ const d=TRAIL.data; if(!d) return ""; const key=trailCodeKeyOf(); return key.indexOf("file:")===0?key.slice(5):key.indexOf("obj:")===0?(((d.run||{}).paths||{})[key.slice(4)]||""):(d.script||""); }
   function hxGame(){                // each report, and where in the open script it points (if it is this script's)
-    const d=TRAIL.data, cs=(d&&d.contentScripts)||{}, path=hxDocPath(), ids=Object.keys(cs);
-    return (HX.game||[]).filter(e=>{ const c=String(e.origin||"").split(":")[0]; return !e.origin||!ids.length||cs[c]!==undefined||c==="hscript"; }).map(e=>{
-      const parts=String(e.origin||"").split(":"), inFrame=parts.length>=3, here=!inFrame&&cs[parts[0]]===path&&e.line>0&&HX.starts&&e.line<=HX.starts.length;
+    const d=TRAIL.data||{}, cs=d.contentScripts||{}, ids=d.scriptIds||{}, path=hxDocPath(), none=!Object.keys(ids).length;
+    // an origin is a script by its mod's id and its own ("hero/heroScript"), or a frame of one ("hero/hero:jab:frame3"); a warning names the content alone
+    const of=e=>{ const o=String(e.origin||""), at=o.indexOf("/"), parts=o.slice(at+1).split(":"); return { mod:o.slice(0, Math.max(0, at)), parts:parts, file:ids[parts[0]]||cs[parts[0]] }; };
+    return (HX.game||[]).filter(e=>{ const o=of(e); return (!e.origin||none||(o.mod?o.mod===d.resourceId:o.file!==undefined||/^(debugger|hscript)$/.test(o.parts[0]))); }).map(e=>{
+      const o=of(e), parts=o.parts, inFrame=parts.length>=3, here=!inFrame&&!!o.file&&o.file===path&&e.line>0&&HX.starts&&e.line<=HX.starts.length;
       // (an error in a frame script names its animation and frame: the keyframe that holds that frame is the script to open)
-      let frame=null; if(inFrame&&d){ const n=+String(parts[2]).replace(/\D/g, ""), move=d.moves[parts[1]]; (move&&move.layers||[]).forEach(l=>{ if(l.type!=="FRAME_SCRIPT"||frame) return;
+      let frame=null; if(inFrame&&d.moves){ const n=+String(parts[2]).replace(/\D/g, ""), move=d.moves[parts[1]]; (move&&move.layers||[]).forEach(l=>{ if(l.type!=="FRAME_SCRIPT"||frame) return;
         const k=l.keyframes.find(q=>q.code&&n>=q.start&&n<q.start+q.length)||l.keyframes.find(q=>q.code&&n-1>=q.start&&n-1<q.start+q.length); if(k) frame=[parts[1], l.id, k.id, e.line||1]; }); }
-      return { e:e, here:here, frame:frame, line:here?e.line:0, where:inFrame?"frame script of "+parts[1]+", "+parts[2].replace("frame", "frame ")+(e.line?", line "+e.line:""):(e.origin&&!here?e.origin+(e.line?", line "+e.line:""):"") }; });
+      return { e:e, here:here, frame:frame, file:!here&&!inFrame&&o.file&&e.line>0?[o.file, e.line]:null, line:here?e.line:0, where:inFrame?"frame script of "+parts[1]+", "+parts[2].replace("frame", "frame ")+(e.line?", line "+e.line:""):(e.origin&&!here?parts[0]+(e.line?", line "+e.line:""):"") }; });
   }
   window.onTrailApi = function(table, err){
     HX.apiFm = table||null; if(HX.lang!=="as3"){ HX.api=HX.apiFm; HX.apiNote = table ? "api: "+(table.from||"") : (err||"no api"); }
@@ -394,10 +401,10 @@
       const c=src[i], s=i;
       if(c===" "||c==="\t"||c==="\n"||c==="\r"||c===BOM){ i++; continue; }
       if(c==="/"&&src[i+1]==="/"){ while(i<n&&src[i]!=="\n") i++; push("com",s,i); continue; }
-      if(c==="/"&&src[i+1]==="*"){ const e=src.indexOf("*/",i+2); if(e<0){ errs.push({ s:s, e:s+2, m:"this comment is never closed", lv:"error" }); i=n; } else i=e+2; push("com",s,i); continue; }
+      if(c==="/"&&src[i+1]==="*"){ const e=src.indexOf("*/",i+2); if(e<0){ errs.push({ s:s, e:s+2, m:"This comment is never closed", lv:"error" }); i=n; } else i=e+2; push("com",s,i); continue; }
       if(c==='"'||c==="'"){
         i++; while(i<n&&src[i]!==c){ if(src[i]==="\\") i++; i++; }
-        if(i>=n){ errs.push({ s:s, e:s+1, m:"this string is never closed", lv:"error" }); i=n; } else i++;
+        if(i>=n){ errs.push({ s:s, e:s+1, m:"This string is never closed", lv:"error" }); i=n; } else i++;
         push("str",s,i); continue;
       }
       if(c>="0"&&c<="9"){
@@ -408,7 +415,7 @@
       if(op){ i+=op.length; push("op",s,i); continue; }
       if("(){}[];,.:?@".indexOf(c)>=0){ i++; push("p",s,i); continue; }
       if("+-*/%=<>!&|^~".indexOf(c)>=0){ i++; push("op",s,i); continue; }
-      errs.push({ s:s, e:s+1, m:"`"+c+"` means nothing to a script here", lv:"error" }); i++; push("bad",s,i);
+      errs.push({ s:s, e:s+1, m:"`"+c+"` doesn't belong here", lv:"error" }); i++; push("bad",s,i);
     }
     return { toks:toks, errs:errs };
   }
@@ -444,7 +451,7 @@
     const fail=(tok, msg)=>{ if(!mute){ mute=true; const last=T[T.length-1]||{ s:0, e:0 }; probs.push({ s:tok?tok.s:Math.max(0,last.e-1), e:tok?tok.e:last.e, m:msg, lv:"error" }); } throw new Stop(); };
     const warn=(tok, msg)=>{ if(!mute) probs.push({ s:tok.s, e:tok.e, m:msg, lv:"warn" }); };
     const hint=(tok, msg)=>{ if(!mute) probs.push({ s:tok.s, e:tok.e, m:msg, lv:"hint" }); };
-    const want=(v, why)=>{ if(is(v)) return T[p++]; const t=peek(); fail(t||null, "expected `"+v+"` "+(why||"")+found(t)); };
+    const want=(v, why)=>{ if(is(v)) return T[p++]; const t=peek(); fail(t||null, "Expected `"+v+"` "+(why||"")+found(t)); };
     const setVar=(name, e)=>{ const ty=e?(e.arr?e.arr+"[]":(e.stat?null:e.ty))||null:null; vars[name]=Object.prototype.hasOwnProperty.call(vars, name)&&vars[name]!==ty?null:ty; };
     (HX.shared||[]).forEach(n=>{ decl[n]=1; });      // (a frame script runs among the names its entity's own script makes)
     // names the script makes its own anywhere in it (a class's name used for a variable is the variable)
@@ -455,38 +462,38 @@
     (function(){ const open=[], pair={ ")":"(", "]":"[", "}":"{" };
       for(let i=0;i<T.length;i++){ const t=T[i]; if(t.t!=="p") continue;
         if(t.v==="("||t.v==="["||t.v==="{") open.push(t);
-        else if(pair[t.v]){ const o=open.pop(); if(!o){ if(!mute){ probs.push({ s:t.s, e:t.e, m:"this `"+t.v+"` closes nothing", lv:"error" }); mute=true; } return; }
-          if(o.v!==pair[t.v]){ if(!mute){ probs.push({ s:t.s, e:t.e, m:"this `"+t.v+"` closes the `"+o.v+"` on line "+hxLineOf(src, o.s)+", which wants a `"+({ "(":")", "[":"]", "{":"}" })[o.v]+"`", lv:"error" }); mute=true; } return; } } }
-      if(open.length&&!mute){ const o=open[open.length-1]; probs.push({ s:o.s, e:o.e, m:"this `"+o.v+"` is never closed", lv:"error" }); mute=true; } })();
+        else if(pair[t.v]){ const o=open.pop(); if(!o){ if(!mute){ probs.push({ s:t.s, e:t.e, m:"There's nothing open for this `"+t.v+"` to close", lv:"error" }); mute=true; } return; }
+          if(o.v!==pair[t.v]){ if(!mute){ probs.push({ s:t.s, e:t.e, m:"This `"+t.v+"` doesn't match the `"+o.v+"` on line "+hxLineOf(src, o.s)+", which needs a `"+({ "(":")", "[":"]", "{":"}" })[o.v]+"`", lv:"error" }); mute=true; } return; } } }
+      if(open.length&&!mute){ const o=open[open.length-1]; probs.push({ s:o.s, e:o.e, m:"This `"+o.v+"` is never closed", lv:"error" }); mute=true; } })();
     function closeAngle(){ const t=peek(); if(t&&(t.v===">>"||t.v===">>>"||t.v===">=")){ const rest=t.v.slice(1); T.splice(p, 1, { t:"op", v:">", s:t.s, e:t.s+1 }, { t:"op", v:rest, s:t.s+1, e:t.e }); } want(">", "to close the type's <"); }
     function type(){
       if(is("?")) p++;
       if(is("(")){ p++; if(!is(")")){ type(); while(is(",")){ p++; type(); } } want(")", "to close the type"); }
-      else if(is("{")){ p++; while(!is("}")){ if(!peek()) fail(null, "a type's `{` is never closed"); if(is("?")) p++; if(is("var")) p++; p++; if(is(":")){ p++; type(); } if(is(",")||is(";")) p++; } p++; }
-      else { const t=peek(); if(!t||(t.t!=="id"&&t.t!=="kw")) fail(t||null, "expected a type"+found(t)); p++; while(is(".")&&peek(1)&&peek(1).t==="id") p+=2;
+      else if(is("{")){ p++; while(!is("}")){ if(!peek()) fail(null, "This type's `{` is never closed"); if(is("?")) p++; if(is("var")) p++; p++; if(is(":")){ p++; type(); } if(is(",")||is(";")) p++; } p++; }
+      else { const t=peek(); if(!t||(t.t!=="id"&&t.t!=="kw")) fail(t||null, "Expected a type"+found(t)); p++; while(is(".")&&peek(1)&&peek(1).t==="id") p+=2;
         if(is("<")){ p++; type(); while(is(",")){ p++; type(); } closeAngle(); } }
       while(is("->")){ p++; type(); }
     }
     function params(){
-      while(!is(")")){ if(is("?")) p++; const n=peek(); if(!n||n.t!=="id") fail(n||null, "expected an argument's name"+found(n)); p++; decl[n.v]=1; vars[n.v]=null;
+      while(!is(")")){ if(is("?")) p++; const n=peek(); if(!n||n.t!=="id") fail(n||null, "Expected an argument's name"+found(n)); p++; decl[n.v]=1; vars[n.v]=null;
         if(is(":")){ p++; type(); } if(is("=")){ p++; expr(); } if(is(",")) p++; else break; }
       want(")", "to close the arguments");
     }
     function args(c){
       let n=0; if(is(c)){ p++; return 0; }
-      for(;;){ expr(); n++; if(is(",")){ const k=T[p++]; if(is(c)){ if(c==="]") break; warn(k, "a `,` right before the `)`"); break; } continue; } break; }      // (a list may end in a comma)
+      for(;;){ expr(); n++; if(is(",")){ const k=T[p++]; if(is(c)){ if(c==="]") break; warn(k, "Extra `,` before the `)`"); break; } continue; } break; }      // (a list may end in a comma)
       want(c, c===")"?"to close the call":"to close the list"); return n;
     }
     function field(e, f){
       if(!HX.api||!e.ty) return { ty:null, blk:false };
       const m=hxMember(e.ty, f.v);
-      if(!m){ if(hxClosed(e.ty)) hint(f, "`"+f.v+"` is not in the api reference for "+e.ty+(e.name?" (what `"+e.name+"` is here)":"")); return { ty:null, blk:false }; }
+      if(!m){ if(hxClosed(e.ty)) hint(f, "`"+f.v+"` isn't in the "+e.ty+" api"+(e.name?" (`"+e.name+"` is a "+e.ty+" here)":"")); return { ty:null, blk:false }; }
       if(m.k==="f") return { fn:m, own:e.name==="self", ty:null, blk:false };
       return Object.assign({ blk:false }, hxTypeOf(m.t));
     }
     function call(e, n, at, lit){
       if(!e.fn) return { ty:null, blk:false };
-      if(e.own&&lit&&HX.anims&&e.fn.n==="playAnimation"){ const name=lit.v.slice(1, -1); if(!HX.anims[name]) warn(lit, "this entity has no animation named "+lit.v); }
+      if(e.own&&lit&&HX.anims&&e.fn.n==="playAnimation"){ const name=lit.v.slice(1, -1); if(!HX.anims[name]) warn(lit, "This entity has no animation called "+lit.v); }
       const a=e.fn.a; if(n<a[0]||(a[1]!==null&&n>a[1])) warn(at, "`"+e.fn.n+"` takes "+(a[1]===null?a[0]+" or more":a[0]===a[1]?a[0]:a[0]+" to "+a[1])+" argument"+(a[1]===1?"":"s")+", not "+n);
       return Object.assign({ blk:false }, hxTypeOf(e.fn.t));
     }
@@ -496,42 +503,42 @@
       const b=expr(); return { blk:b.blk, ty:null };
     }
     function struct(t){
-      const v=t.v, name=n=>{ if(!n||n.t!=="id") fail(n||null, "expected a name"+found(n)); p++; decl[n.v]=1; return n.v; };
+      const v=t.v, name=n=>{ if(!n||n.t!=="id") fail(n||null, "Expected a name"+found(n)); p++; decl[n.v]=1; return n.v; };
       if(t.t==="kw") switch(v){
         case "if": { want("(", "after `if`"); expr(); want(")", "to close the test"); const a=expr(); if(is(";")&&is("else", 1)) p++; if(is("else")){ p++; const b=expr(); return { blk:b.blk, ty:null }; } return { blk:a.blk, ty:null }; }
         case "var": case "final": { const n=name(peek()); if(is(":")){ p++; type(); } if(is("=")){ p++; const r=expr(); setVar(n, r); return { blk:r.blk, ty:null }; } return { blk:false, ty:null }; }
         case "while": { want("(", "after `while`"); expr(); want(")", "to close the test"); const b=expr(); return { blk:b.blk, ty:null }; }
-        case "do": { expr(); if(is(";")&&is("while", 1)) p++; if(!is("while")) fail(peek()||null, "expected `while` after the body of `do`"+found(peek())); p++; want("(", "after `while`"); expr(); want(")", "to close the test"); return { blk:false, ty:null }; }
+        case "do": { expr(); if(is(";")&&is("while", 1)) p++; if(!is("while")) fail(peek()||null, "Expected `while` after the body of `do`"+found(peek())); p++; want("(", "after `while`"); expr(); want(")", "to close the test"); return { blk:false, ty:null }; }
         case "for": { want("(", "after `for`"); const n=name(peek()); let two=false; if(is("=>")){ p++; vars[name(peek())]=null; two=true; }
-          if(!is("in")) fail(peek()||null, "expected `in` after the name"+found(peek())); p++; const it=expr(); if(two||!it.arr) vars[n]=null; else setVar(n, { ty:it.arr });
+          if(!is("in")) fail(peek()||null, "Expected `in` after the name"+found(peek())); p++; const it=expr(); if(two||!it.arr) vars[n]=null; else setVar(n, { ty:it.arr });
           want(")", "to close the `for (`"); const b=expr(); return { blk:b.blk, ty:null }; }
         case "break": case "continue": return { blk:false, ty:null };
-        case "else": fail(t, "this `else` has no `if` before it");
-        case "inline": if(!is("function")) fail(peek()||null, "expected `function` after `inline`"+found(peek())); p++; return fn();
+        case "else": fail(t, "This `else` has no `if` before it");
+        case "inline": if(!is("function")) fail(peek()||null, "Expected `function` after `inline`"+found(peek())); p++; return fn();
         case "function": return fn();
         case "return": { if(is(";")) return { blk:false, ty:null }; const r=expr(); return { blk:r.blk, ty:null }; }
-        case "new": { let last=peek(); if(!last||last.t!=="id") fail(last||null, "expected a class after `new`"+found(last)); p++;
-          while(is(".")){ p++; last=peek(); if(!last||last.t!=="id") fail(last||null, "expected a name after the `.`"+found(last)); p++; }
+        case "new": { let last=peek(); if(!last||last.t!=="id") fail(last||null, "Expected a class after `new`"+found(last)); p++;
+          while(is(".")){ p++; last=peek(); if(!last||last.t!=="id") fail(last||null, "Expected a name after the `.`"+found(last)); p++; }
           if(is("<")){ p++; type(); while(is(",")){ p++; type(); } closeAngle(); }
           want("(", "after the class"); args(")"); return { blk:false, ty:HX.api&&HX.api.types[last.v]&&!decl[last.v]?last.v:null }; }
         case "throw": { expr(); return { blk:false, ty:null }; }
         case "try": { expr(); let b=null; while(is("catch")){ p++; want("(", "after `catch`"); vars[name(peek())]=null; if(is(":")){ p++; type(); } want(")", "to close the `catch (`"); b=expr(); }
-          if(!b) fail(peek()||null, "expected `catch` after the body of `try`"+found(peek())); return { blk:b.blk, ty:null }; }
+          if(!b) fail(peek()||null, "Expected `catch` after the body of `try`"+found(peek())); return { blk:b.blk, ty:null }; }
         case "switch": { expr(); want("{", "after what is switched on");
-          for(;;){ const c=peek(); if(!c) fail(null, "a switch's `{` is never closed"); if(c.v==="}"&&c.t==="p"){ p++; break; }
+          for(;;){ const c=peek(); if(!c) fail(null, "This switch's `{` is never closed"); if(c.v==="}"&&c.t==="p"){ p++; break; }
             if(c.v==="case"){ p++; for(;;){ expr(); if(is(",")){ p++; continue; } break; } want(":", "after the case's values"); }
             else if(c.v==="default"){ p++; want(":", "after `default`"); }
-            else fail(c, "expected `case` or `default`"+found(c));
+            else fail(c, "Expected `case` or `default`"+found(c));
             while(peek()&&!is("case")&&!is("default")&&!is("}")) full(); }
           return { blk:true, ty:null }; }
-        case "case": case "default": case "catch": case "in": fail(t, "`"+v+"` cannot start a value here");
+        case "case": case "default": case "catch": case "in": fail(t, "`"+v+"` can't go here");
         default: return { ty:null, blk:false, name:v };          // (true, false, null, this, cast, untyped)
       }
       if(HX.api&&!mute&&!decl[v]&&!Object.prototype.hasOwnProperty.call(vars, v)&&v!=="self"&&!hxGlobals()[v]&&!HX.api.vars[v]&&!HX.api.types[v]&&!HX_BUILTIN.has(v)) unknown.push(t);
       return Object.assign({ blk:false }, hxBase(v, vars, decl));
     }
     function expr(){
-      const t=peek(); if(!t) fail(null, "the script ends where a value was expected");
+      const t=peek(); if(!t) fail(null, "The script ends too soon: a value is missing");
       if(t.t==="num"||t.t==="str"||t.t==="bad"){ p++; return next({ ty:null, blk:false }); }
       if(t.t==="kw"||t.t==="id"){ p++; return next(struct(t)); }
       if(t.v==="("){ p++;
@@ -541,14 +548,14 @@
         if(is("}")){ p++; return next({ blk:true, obj:true, ty:null }); }
         const a=peek(), b=peek(1);
         if(a&&(a.t==="id"||a.t==="str"||a.t==="kw")&&b&&b.v===":"&&b.t==="p"){
-          for(;;){ const k=peek(); if(!k||(k.t!=="id"&&k.t!=="str"&&k.t!=="kw")) fail(k||null, "expected a field's name"+found(k)); p++; want(":", "after the field's name"); expr(); if(is(",")){ p++; if(is("}")) break; continue; } break; }
+          for(;;){ const k=peek(); if(!k||(k.t!=="id"&&k.t!=="str"&&k.t!=="kw")) fail(k||null, "Expected a field's name"+found(k)); p++; want(":", "after the field's name"); expr(); if(is(",")){ p++; if(is("}")) break; continue; } break; }
           want("}", "to close the object (or a `,` before its next field)"); return next({ blk:true, obj:true, ty:null }); }
-        while(!is("}")){ if(!peek()) fail(null, "a `{` is never closed"); full(); }
+        while(!is("}")){ if(!peek()) fail(null, "There's a `{` that never gets closed"); full(); }
         p++; return { blk:true, ty:null }; }
       if(t.v==="["){ p++; args("]"); return next({ ty:null, blk:false }); }
       if(t.v==="@"){ p++; if(is(":")) p++; p++; if(is("(")){ p++; args(")"); } return expr(); }
       if(t.t==="op"&&(t.v==="-"||t.v==="!"||t.v==="++"||t.v==="--"||t.v==="~")){ p++; expr(); return { blk:false, ty:null }; }
-      fail(t, "`"+t.v+"` cannot start a value here");
+      fail(t, "`"+t.v+"` can't go here");
     }
     function next(e){
       const t=peek(); if(!t) return e;
@@ -559,7 +566,7 @@
         return { blk:r.blk, ty:null };
       }
       if(t.t!=="p") return e;
-      if(t.v==="."||t.v==="?."){ p++; const f=peek(); if(!f||(f.t!=="id"&&f.t!=="kw")) fail(f||null, "expected a name after the `.`"+found(f)); p++; return next(field(e, f)); }
+      if(t.v==="."||t.v==="?."){ p++; const f=peek(); if(!f||(f.t!=="id"&&f.t!=="kw")) fail(f||null, "Expected a name after the `.`"+found(f)); p++; return next(field(e, f)); }
       if(t.v==="("){
         if(e.blk&&!e.obj&&/\n/.test(src.slice(T[p-1].e, t.s))) warn(t, "this `(` is read as a call of the block above it: put a `;` after the `}`");
         p++; const lit=peek()&&peek().t==="str"&&peek(1)&&(peek(1).v===","||peek(1).v===")")?peek():null; const n=args(")"); return next(call(e, n, t, lit)); }
@@ -631,7 +638,7 @@
     HX.selfTy=hxSelfOf(); HX.anims=null; HX.shared=null;
     { const fr=frameDoc(trailCodeKeyOf()); if(fr&&TRAIL.data){ const path=(TRAIL.data.contentScripts||{})[fr.move.entityId]; HX.shared=(TRAIL.data.scriptNames||{})[path]||null; HX.anims={}; ((TRAIL.data.entities||[]).find(x=>x.file===fr.move.entity)||{ animations:[] }).animations.forEach(a=>{ HX.anims[a]=1; }); } }
     if(TRAIL.data&&hxDocPath()===TRAIL.data.script){ HX.anims={}; (TRAIL.data.animations||[]).forEach(a=>{ HX.anims[a]=1; }); }
-    let out; try{ out=hxParse(HX.src, HX.lex||hxLex(HX.src)); }catch(x){ out={ probs:[{ s:0, e:0, m:"the check itself failed: "+x.message, lv:"warn" }], vars:{}, decl:{} }; }
+    let out; try{ out=hxParse(HX.src, HX.lex||hxLex(HX.src)); }catch(x){ out={ probs:[{ s:0, e:0, m:"Couldn't check this script: "+x.message, lv:"warn" }], vars:{}, decl:{} }; }
     // ActionScript is checked by compiling it into its clip, the way publishing does: what the compiler says, and the text's own unclosed brackets and strings
     if(HX.lang==="as3"){ out.probs=((HX.lex&&HX.lex.errs)||[]).concat(HX.as3for===HX.src?(HX.as3probs||[]):[]); hxAs3Ask(); }
     const caret=el.ta.selectionStart;        // (a name still being typed is not yet a name to remark on)
@@ -724,7 +731,7 @@
     const value=()=>{ const t=next(); if(!t) err(null, "the file ends where a value should be");
       if(t.v==="{"){ const seen={}; if(peek()&&peek().v==="}"){ i++; return; }
         for(;;){ const k=next(); if(!k||!(k.key||k.t==="str")) err(k, k&&k.t==="bad"?"a string that is never closed":"a key (a string in double quotes) should be here");
-          const name=k.v.slice(1, -1); if(seen[name]) probs.push({ s:k.s, e:k.e, m:"\""+name+"\" is given twice: the last one wins", lv:"warn" }); seen[name]=1;
+          const name=k.v.slice(1, -1); if(seen[name]) probs.push({ s:k.s, e:k.e, m:"\""+name+"\" is in here twice. Only the last one counts.", lv:"warn" }); seen[name]=1;
           const c=next(); if(!c||c.v!==":") err(c||k, "a colon should follow the key"); value();
           const d=next(); if(d&&d.v==="}") return; if(!d||d.v!==",") err(d, "a comma or } should be here"); if(peek()&&peek().v==="}") err(d, "a comma before } is not json"); } }
       if(t.v==="["){ if(peek()&&peek().v==="]"){ i++; return; }
@@ -733,20 +740,15 @@
       err(t, t.t==="id"?"\""+t.v+"\" is not a json value (a string needs double quotes)":"\""+t.v+"\" should not be here"); };
     try{ if(!toks.length) return []; value(); if(i<toks.length) err(toks[i], "more after the end of the json"); }catch(x){ if(x&&x.m) probs.push(x); else throw x; }
     // (json allows no comments, though some tools write them)
-    lex.toks.filter(t=>t.t==="com").forEach(t=>probs.push({ s:t.s, e:t.e, m:"a comment is not json", lv:"warn" }));
+    lex.toks.filter(t=>t.t==="com").forEach(t=>probs.push({ s:t.s, e:t.e, m:"JSON can't have comments", lv:"warn" }));
     return probs.sort((a, b)=>a.s-b.s);
   }
   function hxAs3Ask(){
     const c=hxClipOf(trailCodeKeyOf()); if(!c||!TRAIL.data||HX.as3sent===HX.src) return; HX.as3sent=HX.src;
     ipcSend("@@trail:as3check:"+JSON.stringify({ project:TRAIL.data.path, entity:c.entity, anim:c.anim, start:c.start, code:HX.src }));
   }
-  function hxProblems(){            // what the check found, as rows any window can show (the script may be in another one)
-    if(!peerOwns("script")){ hxRowsDraw(HX.rowsPeer||null); return; }
-    const count=lv=>HX.probs.filter(x=>x.lv===lv).length, errs=count("error"), warns=count("warn"), notes=count("hint");
-    const say=(n, word)=>n?[n+" "+word+(n>1?"s":"")]:[];
-    HX.rows={ doc:hxDocPath().split("/").pop()||"", head:HX.probs.length?say(errs, "error").concat(say(warns, "warning"), say(notes, "note")).join(", "):"no problems found", errs:errs, warns:warns,
-      api:HX.apiNote||(HX.asked?"reading the api…":""), list:HX.probs.slice(0, 60).map(x=>({ lv:x.lv, m:x.m, line:hxLineOf(HX.src, x.s), s:x.s, e:x.e })),
-      game:hxGame().slice(0, 40).map(g=>{
+  function hxGameRows(){
+    return hxGame().slice(0, 40).map(g=>{
         // what the game said, with what can be told about it here: the check's own findings on that line of the open script, the
         // calls the line makes (where the game names no function), and what the script language's usual messages mean
         const m=String(g.e.message||""), hint=[];
@@ -754,16 +756,24 @@
           HX.probs.filter(x=>hxLineOf(HX.src, x.s)===g.line).forEach(x=>hint.push(x.m));
           const text=HX.src.slice(HX.starts[g.line-1]||0, g.line<HX.starts.length?HX.starts[g.line]-1:HX.src.length).replace(/\/\/.*$/, "");
           const calls=(text.match(/[A-Za-z_][\w.]*(?=\s*\()/g)||[]).filter(c=>!/^(if|for|while|switch|function|return|catch|new|trace)$/.test(c));
-          if(/^Invalid function/i.test(m)&&calls.length) hint.push("This line calls "+calls.map(c=>"`"+c+"()`").join(", ")+". One of them is null or misspelt.");
+          if(/^Invalid function null/i.test(m)&&calls.length) hint.push("This line calls "+calls.map(c=>"`"+c+"()`").join(", ")+". One of them is null or misspelt.");
         }
         if(!hint.length){
-          if(/^Invalid function/i.test(m)) hint.push("Something being called here is null. Usually a misspelt name, or the thing before the `.` is null.");
+          if(/^Invalid function null/i.test(m)) hint.push("Something being called here is null. Usually a misspelt name, or the thing before the `.` is null.");
           else if(/^Invalid access to field/i.test(m)) hint.push("This reads a field from something that's null, or that doesn't have that field.");
           else if(/^Unknown variable/i.test(m)) hint.push("Nothing in the script defines this name, and the game doesn't have one either.");
           else if(/^Invalid iterator/i.test(m)) hint.push("This `for` loop is going over something that isn't a list or a range.");
           else if(/^Unexpected/i.test(m)) hint.push("The script stops making sense here. Check for a missing `;`, `)` or `}` just before it.");
         }
-        return { here:g.here, frame:g.frame, line:g.line, message:m, hint:hint.join("; "), count:g.e.count, where:g.where }; }) };
+        return { here:g.here, frame:g.frame, file:g.file, line:g.line, message:m, hint:hint.join("; "), count:g.e.count, where:g.where, warn:!!g.e.warning }; });
+  }
+  function hxProblems(){            // what the check found, as rows any window can show (the script may be in another one)
+    if(!peerOwns("script")){ hxRowsDraw(HX.rowsPeer||null); return; }
+    const count=lv=>HX.probs.filter(x=>x.lv===lv).length, errs=count("error"), warns=count("warn"), notes=count("hint");
+    const say=(n, word)=>n?[n+" "+word+(n>1?"s":"")]:[];
+    HX.rows={ doc:hxDocPath().split("/").pop()||"", head:HX.probs.length?say(errs, "error").concat(say(warns, "warning"), say(notes, "note")).join(", "):"no problems found", errs:errs, warns:warns,
+      api:HX.apiNote||(HX.asked?"reading the api…":""), list:HX.probs.slice(0, 60).map(x=>({ lv:x.lv, m:x.m, line:hxLineOf(HX.src, x.s), s:x.s, e:x.e })),
+      game:hxGameRows() };
     hxRowsDraw(HX.rows); if(!PEER.pane) hxConsoleAuto(hxErrSig(HX.probs.filter(x=>x.lv==="error").map(x=>x.m+"@"+hxLineOf(HX.src, x.s)), HX.rows.game)); peerSoon();
   }
   // the console stays away until something is wrong: an error (the check's, or the game's) brings it up under the code. closed
@@ -776,32 +786,40 @@
     if(!fresh.length||!s.hidden.console) return;
     if(s.hidden.script) dkOpen("console"); else dkUnder("console", "script"); HX.conAuto=true;
   }
+  // a message on a page: what stands between backticks in it is code
+  const hxSaid = t=>trailEsc(t).replace(/`([^`]+)`/g, "<code>$1</code>");
   function hxRowsDraw(r){
     // (the project's own problems, when Validate Project or opening it found some, head the list whatever script is open)
     const iss=TRAIL.issues||[], ierr=iss.filter(it=>it.level==="error").length;
     const proj=iss.length?'<div class="hx-phead'+(ierr?" bad":" soso")+'">Project<span>'+iss.length+'</span></div>'
-      +iss.map((it, i)=>'<button class="hx-prob '+(it.level==="error"?"error":"warn")+'"'+(it.anim||it.file?' onclick="projectIssueOpen('+i+')"':'')+'><b>'+(it.level==="error"?"!":"?")+'</b><span>'+trailEsc(it.msg)+(it.fix?' <i class="hx-fix" onclick="event.stopPropagation(); libOp(TRAIL.issues['+i+'].fix)">'+(it.fix.op==="trail"?"Replace":"Add .meta")+'</i>':'')+'</span></button>').join(""):"";
-    const box=$("hx-probs"), sum=$("hx-sum");
-    if(!r){ if(box) box.innerHTML=proj; if(sum){ sum.textContent=iss.length?iss.length+" issue"+(iss.length===1?"":"s"):""; sum.className="hx-sum"+(ierr?" bad":""); } return; }
+      +iss.map((it, i)=>'<button class="hx-prob '+(it.level==="error"?"error":"warn")+'"'+(it.anim||it.file?' onclick="projectIssueOpen('+i+')"':'')+'><b>'+(it.level==="error"?"!":"?")+'</b><span>'+hxSaid(it.msg)+(it.fix?' <i class="hx-fix" onclick="event.stopPropagation(); libOp(TRAIL.issues['+i+'].fix)">'+(it.fix.op==="trail"?"Replace":"Add .meta")+'</i>':'')+'</span></button>').join(""):"";
+    const box=$("hx-probs"), sum=$("hx-sum"), game=$("hx-game");
+    // what the game reported goes with the game's own lines, under Game
+    if(game) game.innerHTML=((r&&r.game)||[]).map((g,i)=>'<button class="hx-prob '+(g.warn?"warn":"game")+'" '+(g.here?'onclick="hxRowGo('+g.line+')"':g.frame||g.file?'onclick="hxRowFrame('+i+')"':'')+'><b>'+(g.here?g.line:g.warn?"?":"·")+'</b><span>'+hxSaid(g.message)+(g.count>1?' <i>×'+g.count+'</i>':'')+(g.hint?'<em>'+hxSaid(g.hint)+'</em>':'')+(g.where?'<em>'+hxSaid(g.where)+'</em>':'')+'</span></button>').join("");
+    liveConSync();
+    if(!r||r.bare){ if(box) box.innerHTML=proj; if(sum){ sum.textContent=iss.length?iss.length+" issue"+(iss.length===1?"":"s"):""; sum.className="hx-sum"+(ierr?" bad":""); } return; }
     if(sum){ sum.textContent=r.list.length?r.head:"no problems"; sum.className="hx-sum"+(r.errs?" bad":r.warns?" soso":""); }
     if(!box) return;
-    let h='<div class="hx-phead'+(r.errs?" bad":r.warns?" soso":"")+'">'+trailEsc(r.doc)+" · "+r.head+'<span>'+trailEsc(/^(api: |reading the api)/.test(r.api)?"":r.api)+'</span></div>'
-      +r.list.map(x=>'<button class="hx-prob '+x.lv+'" onclick="hxRowGo('+x.line+','+x.s+','+x.e+')"><b>'+x.line+'</b>'+trailEsc(x.m)+'</button>').join("");
-    if(r.game.length) h+='<div class="hx-phead game" title="Game Script Errors" onclick="ipcSend(\'@@trail:errors\')">From the game<span>'+r.game.length+'</span></div>'
-      +r.game.map((g,i)=>'<button class="hx-prob game" '+(g.here?'onclick="hxRowGo('+g.line+')"':g.frame?'onclick="hxRowFrame('+i+')"':'')+'><b>'+(g.here?g.line:"·")+'</b><span>'+trailEsc(g.message)+(g.count>1?' <i>×'+g.count+'</i>':'')+(g.hint?'<em>'+trailEsc(g.hint)+'</em>':'')+(g.where?'<em>'+trailEsc(g.where)+'</em>':'')+'</span></button>').join("");
+    const h='<div class="hx-phead'+(r.errs?" bad":r.warns?" soso":"")+'">'+trailEsc(r.doc)+" · "+r.head+'<span>'+trailEsc(/^(api: |reading the api)/.test(r.api)?"":r.api)+'</span></div>'
+      +r.list.map(x=>'<button class="hx-prob '+x.lv+'" onclick="hxRowGo('+x.line+','+x.s+','+x.e+')"><b>'+x.line+'</b><span>'+hxSaid(x.m)+'</span></button>').join("");
     box.innerHTML=proj+h;
   }
-  function hxRowFrame(i){           // (an error the game reported in a frame script: open that script at its line)
-    const r=peerOwns("script")?HX.rows:HX.rowsPeer, g=r&&r.game[i]; if(!g||!g.frame) return;
-    if(PEER.pane){ peerCall("main", "hxFrameOpen", g.frame); return; } hxFrameOpen.apply(null, g.frame);
+  function hxRowFrame(i){           // (an error the game reported in a script that is not the one open: open that script at its line)
+    const r=peerOwns("script")?HX.rows:HX.rowsPeer, g=r&&r.game[i], to=g&&(g.frame||g.file), fn=g&&g.frame?"hxFrameOpen":"hxFileOpen"; if(!to) return;
+    if(PEER.pane){ peerCall("main", fn, to); return; } window[fn].apply(null, to);
   }
+  window.hxFileOpen = function(path, line){
+    dkReveal("script"); if(!peerOwns("script")) peerCall("script", "hxGoSoon", [path, line]); hxGoSoon(path, line); trailOpenFile(path, "script");
+  };
+  window.hxGoSoon = function(path, line){ TRAIL.goLine={ path:path, line:line }; };
   window.hxFrameOpen = function(move, layerId, kfId, line){
     const d=TRAIL.data; if(!d||!d.moves[move]) return; if(trailNow().name!==move){ const i=(d.entries||[]).findIndex(e=>e.move===move); if(i>=0) trailPick(i); else { TRAIL.anim=move; TRAIL.frame=1; trailDraw(); } }
-    edOpenFrame(layerId, kfId); setTimeout(()=>{ if(peerOwns("script")) hxGoLine(line); else peerCall("script", "hxGoLine", [line]); }, 60);
+    dkReveal("script"); edOpenFrame(layerId, kfId); setTimeout(()=>{ if(peerOwns("script")) hxGoLine(line); else peerCall("script", "hxGoLine", [line]); }, 60);
   };
   // a row clicked goes to its line, in whichever window the script is in
   function hxRowGo(line, s, e){
     if(!peerOwns("script")){ peerCall(PEER.pane?(PEER.rowsFrom||"main"):"script", "hxRowGo", [line, s, e]); return; }
+    if(!PEER.pane) dkReveal("script");      // (it may be behind the tab the row is in)
     if(s===undefined){ hxGoLine(line); return; } const el=hxEls(); el.ta.focus(); el.ta.setSelectionRange(s, Math.max(e, s)); el.ta.scrollTop=Math.max(0, (line-1)*HX.LH-el.ta.clientHeight/2); hxPaint();
   }
   function hxGoLine(n){ const el=hxEls(), s=HX.starts[n-1]||0, e=n<HX.starts.length?HX.starts[n]-1:HX.src.length; el.ta.focus(); el.ta.setSelectionRange(s, e); el.ta.scrollTop=Math.max(0, (n-1)*HX.LH-el.ta.clientHeight/2); hxPaint(); }

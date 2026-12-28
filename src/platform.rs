@@ -460,15 +460,15 @@ pub fn project_fighter_id(project_file: &Path) -> Option<String> {
 }
 
 /// the project under `out` that builds the fighter `id`: `<out>/<id>/<id>.fraytools` or
-/// `<out>/<id>.fraytools` by name, else whichever project's manifest declares that fighter.
+/// `<out>/<id>.fraytools` by name, else whichever project's manifest declares that fighter,
+/// the one kept least deep first (one further down can be an old copy).
 pub fn find_project_for(out: &Path, id: &str) -> Option<PathBuf> {
     if let Some(p) = find_project_file(&out.join(id)) { return Some(p); }
     let top = out.join(format!("{id}.fraytools"));
     if top.is_file() { return Some(top); }
-    std::fs::read_dir(out).ok()?.flatten().map(|e| e.path()).filter_map(|p| {
-        if p.is_dir() { find_project_file(&p) }
-        else { p.extension().is_some_and(|x| x == "fraytools").then_some(p) }
-    }).find(|p| project_fighter_id(p).as_deref() == Some(id))
+    let mut projects = crate::native_project::projects_in(out);
+    projects.sort_by_key(|p| p.components().count());
+    projects.into_iter().find(|p| project_fighter_id(p).as_deref() == Some(id))
 }
 
 /// the package that holds the `kind` (`character`, `stage`, `assist`) called `id`:
@@ -1082,7 +1082,10 @@ mod tests {
             "content":[{"id":"charactertemplateAi","type":"characterAi"},{"id":"charactertemplate","type":"character"}]}"#).unwrap();
         let file = proj.join("fraynkie.fraytools");
         assert_eq!(project_fighter_id(&file).as_deref(), Some("charactertemplate"));
-        assert_eq!(find_project_for(&out, "charactertemplate"), Some(file));
+        let old = out.join("archive/fray_fraynkie2");
+        std::fs::create_dir_all(old.join("library")).unwrap();
+        for f in ["fraynkie.fraytools", "library/manifest.json"] { std::fs::copy(proj.join(f), old.join(f)).unwrap(); }
+        assert_eq!(find_project_for(&out, "charactertemplate"), Some(file), "not the older copy a folder further down");
         assert_eq!(find_project_for(&out, "fraynkie"), None);
         let _ = std::fs::remove_dir_all(&out);
     }

@@ -374,7 +374,7 @@ fn panels_of(manifest: &serde_json::Value) -> Vec<Panel> {
 /// one script of an injection as the text the interpreter is given: in a scope of its own, so what
 /// it declares with `var` stays its own, with `INJECTION` naming it
 pub fn wrapped(injection: &Injection, text: &str) -> String {
-    format!("INJECTION = \"{}\";\n(function() {{\n{}\n}})();\n\"{} loaded\";", injection.id, text, injection.id)
+    format!("INJECTION = \"{}\"; (function() {{ {}\n}})();\n\"{} loaded\";", injection.id, text, injection.id)
 }
 
 /// How an engine's id is written for a person to read.

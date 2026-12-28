@@ -196,18 +196,23 @@ pub fn issues(dir: &Path) -> Vec<crate::project_check::Problem> {
         let (script, gone) = gone(dir, &kit, false);
         if gone.is_empty() { return Vec::new(); }
         return vec![crate::project_check::Problem { level: "warning", fix: None, file: name(&script), line: None,
-            message: format!("Your trails set {} in a way the trail no longer takes, so they may look different.", gone.join(", ")) }];
+            message: format!("Your trails use {}, which the trail handles differently now, so they might look different.", gone.join(", ")) }];
     }
     let old = older(dir);
-    old.iter().filter(|o| o.waits()).map(|o| {
+    let mut told: Vec<Vec<String>> = Vec::new();
+    old.iter().filter(|o| o.waits()).filter_map(|o| {
         let file = name(&o.path);
         let with: Vec<String> = old.iter().filter(|p| p.merged.is_none() && p.settings() != o.settings()).map(|p| name(&p.path)).collect();
-        let mut message = String::from("This trail script is out of date");
-        message.push_str(&if o.merged.is_none() { format!(", and your changes overlap version {VERSION}.") } else { ".".into() });
-        if !o.gone.is_empty() { message.push_str(&format!(" Your trails set {} in a way version {VERSION} doesn't take, so they may look different once it is replaced.", o.gone.join(", "))); }
-        if !with.is_empty() { message.push_str(&format!(" {} is replaced with it.", with.join(", "))); }
-        if o.merged.is_none() || !with.is_empty() { message.push_str(&format!(" What is replaced is kept in {}.", crate::trail_view::staged::TRASH)); }
-        crate::project_check::Problem { level: "warning", fix: Some(serde_json::json!({ "op": "trail", "path": file })), file, line: None, message }
+        // (scripts that are replaced together are one problem, not one each)
+        let all: Vec<String> = with.iter().cloned().chain([file.clone()]).collect();
+        if told.iter().any(|t| all.iter().all(|f| t.contains(f))) { return None }
+        told.push(all);
+        let mut message = format!("There's a newer version of this script (version {VERSION})");
+        message.push_str(if o.merged.is_none() { ", but it clashes with your edits." } else { "." });
+        if !o.gone.is_empty() { message.push_str(&format!(" Your trails use {}, which it handles differently, so they might look different.", o.gone.join(", "))); }
+        if !with.is_empty() { message.push_str(&format!(" Replacing it also replaces {}.", with.iter().map(|w| w.rsplit('/').next().unwrap_or(w)).collect::<Vec<_>>().join(", "))); }
+        if o.merged.is_none() || !with.is_empty() { message.push_str(&format!(" Your old {} will go to {}.", if with.is_empty() { "copy" } else { "copies" }, crate::trail_view::staged::TRASH)); }
+        Some(crate::project_check::Problem { level: "warning", fix: Some(serde_json::json!({ "op": "trail", "path": file })), file, line: None, message })
     }).collect()
 }
 
@@ -323,7 +328,7 @@ mod tests {
         needs(&dir, "Script.hx", "self.exports.trails = [{ move: \"a\", mode: \"SWORD_TRAIL\", minWidth: 0.2 }];");
         assert_eq!(update(&dir), Ok(false));
         let said = issues(&dir);
-        assert!(said[0].message.contains("set minWidth in a way"), "{}", said[0].message);
+        assert!(said[0].message.contains("Your trails use minWidth"), "{}", said[0].message);
         // one click brings both scripts up together, with what was tuned
         crate::trail_view::library_op(&dir.join("p.fraytools"), said[0].fix.as_ref().unwrap()).unwrap();
         assert_eq!((read(&dir, "MyTrail.hx"), read(&dir, "Trail.hx")), (at(VERSION, "TrailController.hx").replace(TUNED[0], TUNED[1]), at(VERSION, "Trail.hx")));
@@ -369,8 +374,9 @@ mod tests {
         let dir = project("pair", clash);
         std::fs::write(dir.join("library/scripts/Trail.hx"), clash(at(1, "Trail.hx"))).unwrap();
         let said = issues(&dir);
-        assert_eq!(said.len(), 2);
-        assert!(said[0].message.contains("Trail.hx is replaced with it"), "{}", said[0].message);
+        // (one problem, as the two go together)
+        assert_eq!(said.len(), 1);
+        assert!(said[0].message.contains("also replaces Trail.hx") || said[0].message.contains("also replaces MyTrail.hx"), "{}", said[0].message);
         crate::trail_view::library_op(&dir.join("p.fraytools"), said[0].fix.as_ref().unwrap()).unwrap();
         assert_eq!((read(&dir, "MyTrail.hx"), read(&dir, "Trail.hx")), (at(VERSION, "TrailController.hx"), at(VERSION, "Trail.hx")));
         let _ = std::fs::remove_dir_all(&dir);

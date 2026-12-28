@@ -592,12 +592,9 @@ BOOT_READY = {"fm": "auto-launching|READY|CRASH", "ssf2": "auto-launching|never 
 
 
 def shutdown():
-    """Leave no engine running. Two at once fight over the link port."""
-    for pat in ("peptide session", "peptide ssf2 session"):
-        P.end(cmdline=pat)
-    P.end(cmdline=P.SSF2, hard=True)
-    P.end_and_wait(name=P.ENGINE, hard=True)
-    P.end_and_wait(cmdline=P.SSF2)
+    """Leave neither engine of the sweep running."""
+    P.end_session(P.session_dir())
+    P.end_session(P.ssf2_session_dir())
     shutil.rmtree(P.session_dir(), ignore_errors=True)
 
 
@@ -658,6 +655,8 @@ def sweep_both(only=None):
     """Boot each engine in turn, sweep it, and compare -- the whole thing in one command."""
     for engine in ("fm", "ssf2"):
         shutdown()
+        if engine == "ssf2":
+            P.ssf2_free()
         print(f"\n=== booting {engine} ===")
         if not boot(engine):
             print(f"{engine} did not come up; see {log_path(engine)}")

@@ -91,7 +91,7 @@ impl Plan {
                 done.push(Done::Folder(f.clone()));
             }
             for (from, to) in &self.moves {
-                if !from.exists() { return Err(format!("{} is not there any more", rel(from)?)); }
+                if !from.exists() { return Err(format!("{} isn't there any more", rel(from)?)); }
                 if to.exists() { return Err(format!("{} is already there", rel(to)?)); }
                 if let Some(parent) = to.parent() { std::fs::create_dir_all(parent).map_err(|e| io(parent, e))?; }
                 std::fs::rename(from, to).map_err(|e| io(from, e))?;
@@ -214,24 +214,24 @@ pub fn trash_list(project: &Path) -> Value {
 /// goes back where it was, the folders it made go if they are empty. refused when a file it wrote has changed since, or
 /// something now stands where a file would go back to.
 pub fn undo(project: &Path, stamp: &str) -> Result<String, String> {
-    if stamp.is_empty() || stamp.contains(['/', '\\']) || stamp.starts_with('.') { return Err("that is not a change in the trash".into()); }
+    if stamp.is_empty() || stamp.contains(['/', '\\']) || stamp.starts_with('.') { return Err("that isn't in the trash".into()); }
     let bin = project.join(TRASH).join(stamp);
-    if !bin.is_dir() { return Err("that change is not in the trash any more".into()); }
+    if !bin.is_dir() { return Err("that isn't in the trash any more".into()); }
     let at = |r: &str| -> Result<PathBuf, String> {
         if cfg!(windows) && r.contains(['\\', ':']) || r.split('/').any(|p| p.is_empty() || p == "..") { return Err(format!("{r} is not a place in the project")); }
         Ok(project.join(r))
     };
     // (nothing Peptide puts in the trash is a link. one that came with a project could lead anywhere)
-    if project.join(TRASH).is_symlink() || bin.is_symlink() || has_link(&bin.join("before")) || has_link(&bin.join("after")) || std::fs::read_dir(&bin).into_iter().flatten().flatten().any(|e| e.path().is_symlink()) { return Err("that change holds a link to somewhere else, so it was not undone".into()); }
+    if project.join(TRASH).is_symlink() || bin.is_symlink() || has_link(&bin.join("before")) || has_link(&bin.join("after")) || std::fs::read_dir(&bin).into_iter().flatten().flatten().any(|e| e.path().is_symlink()) { return Err("that has a link to somewhere outside the project, so it wasn't undone".into()); }
     let journal: Option<Value> = std::fs::read_to_string(bin.join(JOURNAL)).ok().and_then(|t| serde_json::from_str(&t).ok());
     let Some(mut journal) = journal else {
         // a deletion from before changes were noted: every file under it goes back where it was
         let mut files = Vec::new();
         super::every_file(&bin, &mut files);
         files.retain(|f| !f.starts_with(bin.join("before")));
-        if files.is_empty() { return Err("that change never finished, so there is nothing to undo".into()); }
+        if files.is_empty() { return Err("that never finished, so there's nothing to undo".into()); }
         let back: Vec<(PathBuf, PathBuf)> = files.iter().filter_map(|f| f.strip_prefix(&bin).ok().map(|r| (f.clone(), project.join(r)))).collect();
-        if let Some((_, to)) = back.iter().find(|(_, to)| to.exists()) { return Err(format!("{} is there again, so nothing was put back", super::rel_of(project, to))); }
+        if let Some((_, to)) = back.iter().find(|(_, to)| to.exists()) { return Err(format!("{} already exists, so nothing was restored", super::rel_of(project, to))); }
         for (from, to) in &back {
             if let Some(parent) = to.parent() { std::fs::create_dir_all(parent).map_err(|e| e.to_string())?; }
             std::fs::rename(from, to).map_err(|e| e.to_string())?;
@@ -239,19 +239,19 @@ pub fn undo(project: &Path, stamp: &str) -> Result<String, String> {
         if !bin.join("before").exists() { let _ = std::fs::remove_dir_all(&bin); }
         return Ok(format!("put back {} file{}", back.len(), if back.len() == 1 { "" } else { "s" }));
     };
-    if journal["undone"].as_bool() == Some(true) { return Err("that change was already undone".into()); }
+    if journal["undone"].as_bool() == Some(true) { return Err("that was already undone".into()); }
     let list = |k: &str| journal[k].as_array().cloned().unwrap_or_default();
     let (writes, moves, trashed, folders) = (list("writes"), list("moves"), list("trashed"), list("folders"));
     // everything is checked before anything is touched
     for w in &writes {
         let r = w["path"].as_str().unwrap_or("");
         let now = std::fs::read(at(r)?).ok().map(|b| hash(&b));
-        if now.as_deref() != w["after"].as_str() { return Err(format!("{r} has changed since, so the change was not undone")); }
+        if now.as_deref() != w["after"].as_str() { return Err(format!("{r} has changed since then, so this can't be undone")); }
     }
     for m in moves.iter().chain(&trashed) {
         let (from, to) = (at(m["from"].as_str().unwrap_or(""))?, at(m["to"].as_str().unwrap_or(""))?);
-        if !to.exists() { return Err(format!("{} is not where the change put it", super::rel_of(project, &to))); }
-        if from.exists() { return Err(format!("{} is there again, so the change was not undone", super::rel_of(project, &from))); }
+        if !to.exists() { return Err(format!("{} isn't where it was moved to", super::rel_of(project, &to))); }
+        if from.exists() { return Err(format!("{} already exists, so this can't be undone", super::rel_of(project, &from))); }
     }
     // the steps made in the order they were made, taken back newest first
     let mut done: Vec<Done> = Vec::new();

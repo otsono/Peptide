@@ -605,7 +605,7 @@ pub(crate) fn report_injection_fit(code: &Bytecode, game_file: &str) -> anyhow::
         scratch.globals.push(hlbc::types::RefType(ty::int()));
         inject_smooth_motion(scratch, scratch.globals.len() - 1, 0)
     };
-    let parts: [(&str, Part); 8] = [
+    let parts: [(&str, Part); 9] = [
         (injections::native_parts::NO_MATCHMAKING, inject_no_matchmaking),
         (injections::native_parts::ROLLBACK_AUDIO, inject_rollback_audio),
         (injections::native_parts::ROLLBACK_IMPROVEMENTS, inject_rollback_improvements),
@@ -614,6 +614,7 @@ pub(crate) fn report_injection_fit(code: &Bytecode, game_file: &str) -> anyhow::
         (injections::native_parts::ROLLBACK_TIME_SYNC, inject_rollback_time_sync),
         (injections::native_parts::DRAW_OBJECTS_BETWEEN_TICKS, objects),
         (injections::native_parts::FPS_LIMITER_FIX, inject_fps_limiter_fix),
+        (injections::native_parts::MORE_HSCRIPT_ERRORS, inject_more_hscript_errors),
     ];
     for (name, apply) in parts {
         let mut reader = std::io::BufReader::new(std::fs::File::open(game_file)?);
@@ -1263,6 +1264,10 @@ pub(crate) fn inject_smooth_motion(code: &mut Bytecode, g_turbo: usize, dispatch
 pub(crate) fn inject_own_parser(code: &mut Bytecode) -> anyhow::Result<()> {
     use hlbc::types::{RefField, RefFun};
     let (statics, parser) = ("pxf.api.$ApiScript", "hscript.Parser");
+    if find_type(code, statics).is_some_and(|t| find_field(code, t, "_parser").is_none()) {
+        eprintln!("connect_edit: the game gives each script a parser of its own");
+        return Ok(());
+    }
     let (shared_f, parser_t) = require_field_typed(code, statics, "_parser")?;
     let statics_t = require_type(code, statics)?;
     let ctor = require_fn(code, "__constructor__", Some("hscript.$Parser"))?;
@@ -1550,41 +1555,30 @@ pub(crate) fn inject_logging_override(code: &mut Bytecode) -> anyhow::Result<()>
 }
 
 /// Force the in-game console to actually DISPLAY errors. A shipped build drops messages that
-/// are not marked important, and script errors are not, so the console never shows them (the
+/// are not marked important, and the script errors of a mod in the custom folder are not (a
+/// Workshop mod's are), so the console never shows them (the
 /// socket mirror still sees them; only the on-screen render is suppressed). One flag read
 /// becomes a constant so the display branch always runs. (which read:
 /// docs/ENGINE_INTERNALS.local.md)
 pub(crate) fn inject_console_display_override(code: &mut Bytecode) -> anyhow::Result<()> {
-    let log_fn = require_fn(code, "log", Some("pxf.core.$Tildebugger"))?;
-    let tilde_t = find_type(code, "pxf.core.$Tildebugger")
-        .ok_or_else(|| anyhow::anyhow!("pxf.core.$Tildebugger type not found"))?;
-    let prod_field = find_field(code, tilde_t, "production")
-        .ok_or_else(|| anyhow::anyhow!("Tildebugger.production field not found"))?;
-    let fidx = function_index_by_findex(code, log_fn)
-        .ok_or_else(|| anyhow::anyhow!("Tildebugger.log@{log_fn} not found"))?;
-    let targets: Vec<(usize, Reg)> = {
-        let f = &code.functions[fidx];
-        f.ops.iter().enumerate().filter_map(|(i, op)| match op {
-            Opcode::Field { dst, obj, field }
-                if field.0 == prod_field
-                    && f.regs.get(obj.0 as usize).map(|t| t.0) == Some(tilde_t) =>
-            {
-                Some((i, *dst))
-            }
-            _ => None,
-        }).collect()
-    };
-    if targets.is_empty() {
-        anyhow::bail!("production gate read not found in Tildebugger.log@{log_fn}");
+    let tilde = "pxf.core.$Tildebugger";
+    let tilde_t = require_type(code, tilde)?;
+    let prod_field = require_field(code, tilde, "production")?;
+    let mut sites = 0;
+    // the read is in the call that takes a message, or (newer builds, which keep messages until the
+    // console can draw them) in the one that hands them over
+    for name in ["log", "flushLogQueue"] {
+        let Some(fidx) = find_fn(code, name, Some(tilde)).and_then(|fx| function_index_by_findex(code, fx)) else { continue };
+        let f = &mut code.functions[fidx];
+        for i in 0..f.ops.len() {
+            let Opcode::Field { dst, obj, field } = f.ops[i] else { continue };
+            if field.0 != prod_field || f.regs[obj.0 as usize].0 != tilde_t { continue }
+            f.ops[i] = Opcode::Bool { dst, value: hlbc::types::ValBool(false) };
+            sites += 1;
+        }
     }
-    let f = &mut code.functions[fidx];
-    for (i, dst) in &targets {
-        f.ops[*i] = Opcode::Bool { dst: *dst, value: hlbc::types::ValBool(false) };
-    }
-    eprintln!(
-        "inject_console_display_override: production gate -> false in Tildebugger.log@{log_fn} ({} site); errors now render in the in-game console",
-        targets.len()
-    );
+    if sites == 0 { anyhow::bail!("nothing drops a message from the console where expected"); }
+    eprintln!("inject_console_display_override: errors now render in the in-game console ({sites} site)");
     Ok(())
 }
 
@@ -1675,7 +1669,7 @@ pub(crate) fn inject_console_batched_layout(code: &mut Bytecode) -> anyhow::Resu
 }
 
 /// A script that calls a method by a name the object does not have stops with that name in the
-/// message: "Invalid function: `getFoo` is null here". Unpatched, the lookup's empty answer is
+/// message: `Function "getFoo" could not be found (...).` Unpatched, the lookup's empty answer is
 /// called anyway and the message says only that the function was null, which names nothing to
 /// look for. The method call is a lookup by name and then a call on what it found; the check goes
 /// between them and leaves every call that finds its method as it was.
@@ -1717,7 +1711,7 @@ pub(crate) fn inject_named_call_error(code: &mut Bytecode, str_add: usize) -> an
         hlbc::types::Type::Enum { constructs, .. } => constructs.iter().position(|c| s(code, c.name) == "ECustom"),
         _ => None,
     }.ok_or_else(|| anyhow::anyhow!("the errors have no custom kind"))?;
-    let (head, tail) = (add_string_const(code, "Invalid function: `"), add_string_const(code, "` is null here (a misspelt name, or not on this object)"));
+    let (head, tail) = (add_string_const(code, "Function \""), add_string_const(code, "\" could not be found (a misspelt name, or not on this object)."));
     let f = &mut code.functions[fi];
     let mut types = vec![ty::string(), ty::string(), err_t, kind_t, fields[0].2, ty::void()];
     types.extend(fields.iter().map(|x| x.1));
@@ -1747,6 +1741,194 @@ pub(crate) fn inject_named_call_error(code: &mut Bytecode, str_add: usize) -> an
     insert_ops_at(f, 1, ops)?;
     eprintln!("inject_named_call_error: a call to a missing method names the method");
     Ok(())
+}
+
+/// a content field as the game's messages have it: "hitboxStatsId" is "Hitbox Stats", and an
+/// object's own stats are plain "Stats"
+fn field_words(field: &str) -> String {
+    let field = field.strip_suffix("Id").unwrap_or(field);
+    let mut words = String::new();
+    for c in field.strip_prefix("object").unwrap_or(field).chars() {
+        if words.is_empty() { words.push(c.to_ascii_uppercase()); continue }
+        if c.is_ascii_uppercase() { words.push(' '); }
+        words.push(c);
+    }
+    words
+}
+
+/// a content script goes by its mod's id and its own, `marth/marthScript`, wherever an error names it
+pub(crate) fn inject_script_origins(code: &mut Bytecode, str_add: usize) -> anyhow::Result<()> {
+    use crate::asm::Asm;
+    use hlbc::types::{RefField, RefFun, RefGlobal};
+    let class = "pxf.structs.PXFResource";
+    let parse = require_fn(code, "parseScript", Some("pxf.api.$ApiScript"))?;
+    let (id, resource_t) = (require_field(code, class, "id")?, require_type(code, class)?);
+    let slash = RefGlobal(add_string_const(code, "/"));
+    let at = function_index_by_findex(code, parse).ok_or_else(|| anyhow::anyhow!("no script parser"))?;
+    let f = &mut code.functions[at];
+    // the script's text, the name it goes by, and the mod it is from
+    let (name, from) = (Reg(1), Reg(2));
+    if f.regs.get(1).map(|t| t.0) != Some(ty::string()) || f.regs.get(2).map(|t| t.0) != Some(resource_t) {
+        anyhow::bail!("the script parser takes other arguments");
+    }
+    let mut a = Asm::new(f.regs.len() as u32);
+    let (whole, part) = (a.reg(ty::string()), a.reg(ty::string()));
+    let plain = a.label();
+    a.jnull(name, plain);
+    a.jnull(from, plain);
+    a.op(Opcode::Field { dst: whole, obj: from, field: RefField(id) });
+    a.jnull(whole, plain);
+    a.op(Opcode::GetGlobal { dst: part, global: slash });
+    a.op(Opcode::Call2 { dst: whole, fun: RefFun(str_add), arg0: whole, arg1: part });
+    a.op(Opcode::Call2 { dst: name, fun: RefFun(str_add), arg0: whole, arg1: name });
+    a.place(plain);
+    let (ops, regs) = a.finish();
+    add_regs(f, &regs);
+    insert_ops_front(f, ops);
+    eprintln!("inject_script_origins: an error names the mod its script is from");
+    Ok(())
+}
+
+/// A piece of content the game cannot load is said the way newer builds of the game say it. A
+/// script it names that is not there: `[author::hero.hero] Character Hitbox Stats file "x" could
+/// not be found.` One that fails as it is read is named, and the rest of its file still loads:
+/// "Content Import Error: hero (...) in hero". A build that says them itself is left as it is.
+pub(crate) fn inject_content_errors(code: &mut Bytecode, str_add: usize) -> anyhow::Result<()> {
+    use crate::asm::Asm;
+    use hlbc::types::{RefField, RefFun, RefGlobal, RefInt};
+    let (class, statics) = ("pxf.structs.PXFResource", "pxf.structs.$PXFResource");
+    if find_type(code, statics).is_some_and(|t| find_field(code, t, "formatContentImportErrorMessage").is_some()) {
+        eprintln!("inject_content_errors: the game says these itself");
+        return Ok(());
+    }
+    let missing = require_fn(code, "scriptMissingError", Some(class))?;
+    let import = require_fn(code, "importContent", Some(class))?;
+    let log_error = require_fn(code, "logError", Some(class))?;
+    let namespace = require_fn(code, "get_Namespace", Some("pxf.io.AbstractResource"))?;
+    let to_text = require_fn(code, "string", Some("$Std"))?;
+    let (char_at, upper) = (require_fn(code, "charAt", Some("String"))?, require_fn(code, "toUpperCase", Some("String"))?);
+    let length = require_field(code, "String", "length")?;
+    let (id_f, parent) = (require_field(code, class, "id")?, require_field_typed(code, class, "parent")?);
+    let ii = function_index_by_findex(code, import).ok_or_else(|| anyhow::anyhow!("no content import"))?;
+    // the content is the import's argument: a record with an `id` and a `type`
+    let record = |code: &Bytecode, t: usize| match &code.types[t] {
+        hlbc::types::Type::Virtual { fields } => fields.iter().map(|f| s(code, f.name).to_string()).collect::<Vec<_>>(),
+        _ => Vec::new(),
+    };
+    let content_fields = record(code, code.functions[ii].regs[1].0);
+    let content_f = |n: &str| content_fields.iter().position(|f| f == n).ok_or_else(|| anyhow::anyhow!("the content import takes no content with a {n}"));
+    let (content_id, content_type) = (content_f("id")?, content_f("type")?);
+    // each report of a missing script, with the words for the field that named it, read just before
+    let mut sites: Vec<(usize, String)> = Vec::new();
+    for (i, op) in code.functions[ii].ops.iter().enumerate() {
+        let Opcode::Call2 { fun, arg1: name, .. } = op else { continue };
+        if fun.0 != missing { continue }
+        let Some(Opcode::Field { dst, obj, field }) = i.checked_sub(1).map(|b| &code.functions[ii].ops[b]) else { anyhow::bail!("a missing script is not read from a field") };
+        let of = record(code, code.functions[ii].regs[obj.0 as usize].0);
+        let Some(field) = of.get(field.0).filter(|_| dst == name) else { anyhow::bail!("a missing script's field has no name") };
+        sites.push((i, field_words(field)));
+    }
+    if sites.is_empty() { anyhow::bail!("the content import reports no missing script"); }
+    // where a content is imported: the call, then what is done with it once it is in
+    let (ci, call) = code.functions.iter().enumerate()
+        .find_map(|(fi, f)| f.ops.iter().position(|op| matches!(op, Opcode::Call2 { fun, .. } if fun.0 == import)).map(|i| (fi, i)))
+        .ok_or_else(|| anyhow::anyhow!("nothing imports content"))?;
+    let after = code.functions[ci].ops[call..].iter().take(12).position(|op| matches!(op, Opcode::CallClosure { .. })).map(|n| call + n)
+        .filter(|&n| matches!(code.functions[ci].ops.get(n + 1), Some(Opcode::JAlways { .. })))
+        .ok_or_else(|| anyhow::anyhow!("the content import is not followed by what comes after it"))?;
+    let Opcode::Call2 { arg0: owner, arg1: content, .. } = code.functions[ci].ops[call] else { unreachable!() };
+    let sites: Vec<(usize, RefGlobal)> = sites.into_iter().map(|(at, words)| (at, RefGlobal(add_string_const(code, &format!(" {words} file \""))))).collect();
+    let mut text = |t: &str| RefGlobal(add_string_const(code, t));
+    let (open, colons, dot, close, space, end) = (text("["), text("::"), text("."), text("]"), text(" "), text("\" could not be found."));
+    let (failed, with, inside) = (text("Content Import Error: "), text(" ("), text(") in "));
+    let zero = RefInt(add_int(code, 0));
+
+    let f = &mut code.functions[ii];
+    let base = add_regs(f, &[ty::string(), ty::string(), parent.1, ty::string(), ty::string(), ty::int(), ty::int()]);
+    let [said, part, by, kind, letter, at_letter, letters] = std::array::from_fn(|k| Reg(base + k as u32));
+    for &(at, words) in sites.iter().rev() {
+        let Opcode::Call2 { dst, arg0, arg1: name, .. } = f.ops[at] else { unreachable!() };
+        f.ops[at] = Opcode::Call2 { dst, fun: RefFun(log_error), arg0, arg1: said };
+        let mut a = Asm::new(f.regs.len() as u32);
+        let join = |a: &mut Asm, arg1: Reg| a.op(Opcode::Call2 { dst: said, fun: RefFun(str_add), arg0: said, arg1 });
+        let say = |a: &mut Asm, global: RefGlobal| { a.op(Opcode::GetGlobal { dst: part, global }); join(a, part); };
+        let (alone, each, same, done) = (a.label(), a.label(), a.label(), a.label());
+        a.op(Opcode::GetGlobal { dst: said, global: open });
+        a.op(Opcode::GetThis { dst: by, field: RefField(parent.0) });
+        a.jnull(by, alone);
+        a.op(Opcode::Call1 { dst: part, fun: RefFun(namespace), arg0: by });
+        join(&mut a, part);
+        a.place(alone);
+        say(&mut a, colons);
+        a.op(Opcode::GetThis { dst: part, field: RefField(id_f) });
+        join(&mut a, part);
+        say(&mut a, dot);
+        a.op(Opcode::Field { dst: part, obj: Reg(1), field: RefField(content_id) });
+        join(&mut a, part);
+        say(&mut a, close);
+        // the content's type in words: "customGameObject" is " Custom Game Object"
+        a.op(Opcode::Field { dst: kind, obj: Reg(1), field: RefField(content_type) });
+        a.op(Opcode::NullCheck { reg: kind });
+        a.op(Opcode::Field { dst: letters, obj: kind, field: RefField(length) });
+        a.op(Opcode::Int { dst: at_letter, ptr: zero });
+        say(&mut a, space);
+        a.op(Opcode::Call2 { dst: letter, fun: RefFun(char_at), arg0: kind, arg1: at_letter });
+        a.op(Opcode::Call1 { dst: letter, fun: RefFun(upper), arg0: letter });
+        join(&mut a, letter);
+        a.op(Opcode::Incr { dst: at_letter });
+        a.place_loop(each);
+        a.jsgte(at_letter, letters, done);
+        a.op(Opcode::Call2 { dst: letter, fun: RefFun(char_at), arg0: kind, arg1: at_letter });
+        a.op(Opcode::Call1 { dst: part, fun: RefFun(upper), arg0: letter });
+        a.op(Opcode::Incr { dst: at_letter });
+        a.jnoteq(part, letter, same);
+        say(&mut a, space);
+        a.place(same);
+        join(&mut a, letter);
+        a.jalways(each);
+        a.place(done);
+        say(&mut a, words);
+        join(&mut a, name);
+        say(&mut a, end);
+        insert_ops_at(f, at, a.finish().0)?;
+    }
+
+    let f = &mut code.functions[ci];
+    let base = add_regs(f, &[ty::dynamic(), ty::string(), ty::string(), ty::void()]);
+    let (exc, said, part, void) = (Reg(base), Reg(base + 1), Reg(base + 2), Reg(base + 3));
+    let join = |arg1: Reg| Opcode::Call2 { dst: said, fun: RefFun(str_add), arg0: said, arg1 };
+    let caught = vec![
+        Opcode::GetGlobal { dst: said, global: failed },
+        Opcode::Field { dst: part, obj: content, field: RefField(content_id) },
+        join(part),
+        Opcode::GetGlobal { dst: part, global: with },
+        join(part),
+        Opcode::Call1 { dst: part, fun: RefFun(to_text), arg0: exc },
+        join(part),
+        Opcode::GetGlobal { dst: part, global: inside },
+        join(part),
+        Opcode::Field { dst: part, obj: owner, field: RefField(id_f) },
+        join(part),
+        Opcode::Call2 { dst: void, fun: RefFun(log_error), arg0: owner, arg1: said },
+    ];
+    let mut tail = vec![Opcode::EndTrap { exc }, Opcode::JAlways { offset: caught.len() as i32 }];
+    tail.extend(caught);
+    insert_ops_at(f, after + 1, tail)?;
+    // (over the import, what comes after it, the end of the trap and the jump)
+    insert_ops_at(f, call, vec![Opcode::Trap { exc, offset: (after + 1 - call) as i32 + 2 }])?;
+    eprintln!("inject_content_errors: content that cannot be loaded is named ({} script site(s))", sites.len());
+    Ok(())
+}
+
+/// Everything the `more-hscript-errors` injection does, for `doctor` to try on a build.
+pub(crate) fn inject_more_hscript_errors(code: &mut Bytecode) -> anyhow::Result<()> {
+    let str_add = require_fn(code, "__add__", Some("$String"))?;
+    inject_logging_override(code)?;
+    inject_console_display_override(code)?;
+    inject_console_batched_layout(code)?;
+    inject_named_call_error(code, str_add)?;
+    inject_script_origins(code, str_add)?;
+    inject_content_errors(code, str_add)
 }
 
 /// Mirror EVERY engine error onto the harness socket as a `SCRIPTERR:` line by prepending
@@ -2020,4 +2202,14 @@ pub(crate) fn probe_edit(code: &mut Bytecode, target_findex: usize) -> anyhow::R
     insert_ops_front(f, inject);
     eprintln!("injected ops at front; now {} ops", f.ops.len());
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_content_field_is_said_in_words() {
+        for (field, words) in [("scriptId", "Script"), ("objectStatsId", "Stats"), ("hitboxStatsId", "Hitbox Stats"), ("animationStatsId", "Animation Stats"), ("costumesId", "Costumes")] {
+            assert_eq!(super::field_words(field), words);
+        }
+    }
 }

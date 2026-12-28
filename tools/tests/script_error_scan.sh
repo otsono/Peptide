@@ -29,7 +29,7 @@
 #     of every action. `scenario` re-places both players and resets them to neutral, so
 #     it runs before every state.
 #   - TWO CHARACTERS. `scenario` addresses p0 AND p1, so a 1-character roster makes every
-#     park half-fail on a null p1 and floods the signature with hscript-origin noise.
+#     park half-fail on a null p1 and floods the signature with debugger-origin noise.
 set -u
 cd "$(cd "$(dirname "$0")/../.." && pwd)"
 
@@ -73,7 +73,7 @@ scan_one() {
   # One session. `toState` is enough to run a state's frame scripts; the move doesn't
   # need to connect, only to execute. The leading no-op read lets the character finish
   # constructing before the first park (a command sent too early reports its own
-  # hscript-origin error and pollutes the signature).
+  # debugger-origin error and pollutes the signature).
   # `awaitmatch` blocks until a character is actually readable. The throwaway read this
   # replaces lost the first driven state on every run: the match isn't up the instant
   # spawn returns, so the first observation always came back NoSample.
@@ -92,13 +92,13 @@ scan_one() {
 
   # Signature: error text only, deduped, sorted. No counts — a handler that fires every
   # frame would otherwise swamp the diff with timing noise.
-  # `hscript`-origin lines are OUR OWN driving commands (a park that raced the character's
+  # `debugger`-origin lines are OUR OWN driving commands (a park that raced the character's
   # construction), not the character's code, so they're dropped: they vary with engine
   # timing and would show up as phantom drift between two runs of the same build.
   local sig launched crash
   sig=$(grep -o 'Script Interpret Error: .*' "$log" \
         | sed 's/^Script Interpret Error: //; s/ (origin:.*//' \
-        | grep -v '^hscript:' \
+        | grep -v '^debugger:' \
         | sort -u)
   launched=$(grep -c 'LAUNCHED' "$log")
   # anchor on the crash REPORT, not the word: CRASH_BOUNCE / CRASH_GET_UP are states we

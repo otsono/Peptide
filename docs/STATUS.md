@@ -906,8 +906,10 @@ measured live afterwards, against what the source's own arithmetic says each lau
 - **`e` runs with the scripting surface content sees.** an expression has `match`, `camera`,
   `stage` and `self` as a stage's or character's own script has them, plus peptide's names on top
   (`p0`..`p3` and the bare `getCharacters()` reach the fighters themselves; `match.getCharacters()`
-  answers the content api's character objects). it works on shipped stages too, whose scripts are
-  compiled, by borrowing a character's, and an `e` sent before the match starts waits for it.
+  answers the content api's character objects). `self` is player 0's. it works on shipped stages
+  and fighters too, whose scripts are compiled. all lines of a session run in one interpreter of
+  Peptide's own, so a name a line sets is still there in the next match, and the names above are
+  the current match's on every line (null with no match).
   verified live:
 
   | expression | answers |
@@ -2639,6 +2641,13 @@ are catalogued in the two new sections above; the items here are the main conver
     hide and lock among them, and takes their clicks. the way out is the macOS shape: the game's
     frames captured on the graphics card and drawn under a see-through page, its keys sent from
     the page.
+  - Live's controls: a tag saved in Fraymakers can be picked for the keyboard and for the
+    controller (Live options), and SSF2's other players' keys for its keyboard. to do: SSF2 keeps
+    the controls of its named players for controllers alone, by the numbers the controller itself
+    gives its buttons, which has to be read off a save that has some.
+  - known issue (windows): a game that is put away as Live is left is taken out of Peptide's window
+    before it is held still. held inside it, it stopped Peptide at the next change of window. written
+    from the report and never run on windows.
   - `fix-engine-slowdowns` (built in, ssf2) runs in a match and changes nothing a match
     computes: four costumed marios on battlefield, one frame-locked input timeline (walks,
     jumps onto the platforms, landings, three attacks), and the driven fighter's per-frame

@@ -12,9 +12,9 @@ import procs as P
 
 
 def clear():
-    """no engine or session left up: two at once fight over the link port."""
-    P.end(cmdline="peptide session")
-    P.end_and_wait(name=P.ENGINE)
+    """neither of the gates' own engines left up."""
+    for kind in ("fraymakers", "ssf2"):
+        P.end_session(os.path.join(V.SESSIONS, kind))
 
 
 def main():

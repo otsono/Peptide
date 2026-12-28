@@ -546,7 +546,7 @@ def fm_animations(eng, stage, samples=4):
             # midground's clip is the stage clip's `terrain`)
             for pn in ("background", "foreground", "midground"):
                 clip = "terrain" if pn == "midground" else pn
-                lab = eng.eval(f'(stage.exports.__part == null || stage.exports.__part("{clip}") == null ? null : stage.exports.__part("{clip}").getLabel())')
+                lab = eng.eval(f'(stage.exports.__part == null || stage.exports.__part("{clip}") == null ? null : stage.exports.__part("{clip}").getLabel())', inside="stage")
                 if lab and lab not in ("None", "null"):
                     PLANE_LABELS.setdefault(pn, set()).add(lab)
             mark_tree = eng.tell("tree")

@@ -1332,9 +1332,13 @@ they follow the theme too. the rules:
 
 **double-clickable macOS app.** `./tools/make-app.sh` builds the `peptide`
 binary and wraps it in `build/Peptide.app` -- a normal Finder app (name, dock
-icon, `.ssf` association) with `peptide` as the bundle executable. it
+icon, the files it opens) with `peptide` as the bundle executable. it
 ad-hoc-codesigns the bundle so Gatekeeper allows a locally-built app to launch,
 then opens it on success (`--no-open` to just build). `build/` is git-ignored.
+
+a `.fraytools` or `.swf` file is offered under Open With and stays with the app that opens it now.
+on windows Peptide lists itself there for `.fraytools`, `.ssf` and `.swf` each time it starts
+(`windows_keys` in `src/gui/ipc.rs`).
 
 ```bash
 ./tools/make-app.sh            # build + assemble build/Peptide.app + launch

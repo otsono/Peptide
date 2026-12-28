@@ -220,10 +220,9 @@ pub const MANIFEST: &[Symbol] = &[
     sym!(fn "parseString" in "hscript.Parser",   "hscript-eval", "text -> Expr", true),
     sym!(fn "execute" in "hscript.Interp",       "hscript-eval", "run an Expr", true),
     sym!(fn "setVar" in "hscript.Interp",        "hscript-eval", "bind p0/p1/match into scope", true),
-    // The next three have pinned-index fallbacks in connect_edit (.unwrap_or):
+    // The next two have pinned-index fallbacks in connect_edit (.unwrap_or):
     // a miss here means we are silently relying on a STALE index — warn, don't abort.
     sym!(fn "exprReturn" in "hscript.Interp",    "hscript-eval", "engine-style program run (pinned fallback if missing)", false),
-    sym!(fn "applyInterpreterGlobals" in "fraymakers.api.$FraymakersScriptGlobals", "hscript-eval", "engine globals callback (pinned fallback if missing)", false),
     sym!(fn "interpretScript" in "pxf.api.$ApiScript", "hscript-eval", "engine's wrapped run (pinned fallback if missing)", false),
     sym!(fn "log" in "pxf.core.$Tildebugger",    "hscript-eval", "engine console log facade (pinned fallback if missing)", false),
     // an interpreter made for a compiled (built-in) script: `e@p0` on a fighter the engine ships

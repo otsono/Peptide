@@ -86,9 +86,9 @@ pub fn sayable(id: &str, animation: &str) -> Result<(), String> {
 pub fn live_play(id: &str, animation: &str, respawn: bool, session: Option<&Path>) -> Result<String, String> {
     sayable(id, animation)?;
     let dir = session.map(Path::to_path_buf).unwrap_or_else(|| crate::platform::peptide_home_dir().join("session"));
-    let meta = std::fs::read_to_string(dir.join("meta")).map_err(|_| "no game session is running".to_string())?;
+    let meta = std::fs::read_to_string(dir.join("meta")).map_err(|_| "no game is running".to_string())?;
     let field = |k: &str| meta.lines().find_map(|l| l.strip_prefix(&format!("{k}=")).map(str::to_string));
-    if crate::session::live_pairing(&dir).is_none() { return Err("no game session is running".into()); }
+    if crate::session::live_pairing(&dir).is_none() { return Err("no game is running".into()); }
     if field("engine").as_deref() != Some("fraymakers") { return Err("the running session is not Fraymakers".into()); }
     let mut link = Link::new(&dir, false);
     if respawn {
@@ -124,34 +124,85 @@ pub fn live_play(id: &str, animation: &str, respawn: bool, session: Option<&Path
 }
 
 /// one script error as the game reported it (the More Hscript Errors patch puts them in a
-/// session's log): what it said, the line it gave, and the content it named, each distinct one once
-/// with how often it came. the newest session logs are read, the last stretch of each.
+/// session's log): what it said, the line it gave, and the script or content it named, each distinct
+/// one once with how often it came. the newest session logs are read, the last stretch of each.
 pub fn script_errors() -> Value {
-    let home = crate::platform::peptide_home_dir();
     let mut seen: Vec<(String, usize, &str)> = Vec::new();
-    for (dir, from) in [(home.join("session"), "your game session"), (session_dir(), "the editor's Live view")] {
-        let Ok(bytes) = std::fs::read(dir.join("out.log")) else { continue };
-        let text = String::from_utf8_lossy(&bytes[bytes.len().saturating_sub(400_000)..]).to_string();
-        for line in text.lines() {
-            let Some(at) = line.find("SCRIPTERR: ") else { continue };
-            let said = line[at + 11..].trim().to_string();
-            match seen.iter_mut().find(|(s, _, _)| *s == said) { Some(row) => row.1 += 1, None => seen.push((said, 1, from)) }
+    for (log, from) in error_logs() {
+        let Some(text) = unread(&log) else { continue };
+        for (said, count) in reports(&text) {
+            match seen.iter_mut().find(|(s, _, _)| *s == said) { Some(row) => row.1 += count, None => seen.push((said, count, from)) }
         }
     }
     Value::Array(seen.into_iter().map(|(said, count, from)| { let mut e = script_error(&said); e["count"] = serde_json::json!(count); e["from"] = serde_json::json!(from); e }).collect())
 }
 
-/// the parts of one reported error: `{ said, message, line, origin }`.
+fn error_logs() -> [(PathBuf, &'static str); 2] {
+    [(crate::platform::peptide_home_dir().join("session").join("out.log"), "your game session"), (session_dir().join("out.log"), "the editor's Live view")]
+}
+
+/// how far into each log the errors were put away, and when that log was made (a new one is told from its start)
+type Marks = Vec<(PathBuf, u64, Option<std::time::SystemTime>)>;
+static CLEARED: std::sync::Mutex<Marks> = std::sync::Mutex::new(Vec::new());
+/// how often they were
+static CLEARS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// puts away what the game has reported so far: only what it reports from here on is told
+pub fn clear_script_errors() {
+    for (log, _) in error_logs() { put_away(&log); }
+    CLEARS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+}
+
+fn put_away(log: &Path) {
+    let mut marks = CLEARED.lock().unwrap_or_else(|e| e.into_inner());
+    marks.retain(|(p, _, _)| p != log);
+    if let Ok(m) = std::fs::metadata(log) { marks.push((log.to_path_buf(), m.len(), m.created().ok())); }
+}
+
+/// the last stretch of a log, from where its errors were last put away
+fn unread(log: &Path) -> Option<String> {
+    let mut f = std::fs::File::open(log).ok()?;
+    let m = f.metadata().ok()?;
+    let mark = CLEARED.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(p, at, made)| p == log && *at <= m.len() && *made == m.created().ok()).map_or(0, |(_, at, _)| *at);
+    let mut bytes = Vec::new();
+    f.seek(SeekFrom::Start(mark.max(m.len().saturating_sub(400_000)))).ok()?;
+    f.read_to_end(&mut bytes).ok()?;
+    Some(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// what a stretch of a session's log reports, in order, each once with how often it came. an error
+/// is told as `SCRIPTERR` and again as the console's own line; a warning, and some errors, only as that.
+fn reports(text: &str) -> Vec<(String, usize)> {
+    let mut seen: Vec<(String, usize, usize)> = Vec::new();
+    // a match that is cut short for the next one makes the game's own mode trip over it: that is not the project's doing
+    let mut swapping = false;
+    for line in text.lines() {
+        if line.starts_with(">> SENT \"s ") { swapping = true; } else if line.starts_with(LAUNCHED) { swapping = false; }
+        let (said, console) = if let Some((_, said)) = line.split_once("SCRIPTERR: ") { (said.trim().to_string(), false) }
+            else if let Some((_, said)) = line.split_once("SCRIPTLOG: [ Error ] ") { (said.trim().to_string(), true) }
+            else if let Some((_, said)) = line.split_once("SCRIPTLOG: [ Warn ] ") { (format!("Warning: {}", said.trim().trim_start_matches("Warning: ")), true) }
+            else { continue };
+        if swapping && said.starts_with("Null access ") { continue }
+        let at = seen.iter().position(|(s, _, _)| *s == said).unwrap_or_else(|| { seen.push((said, 0, 0)); seen.len() - 1 });
+        if console { seen[at].2 += 1; } else { seen[at].1 += 1; }
+    }
+    seen.into_iter().map(|(said, told, console)| (said, told.max(console))).collect()
+}
+
+/// the parts of one reported error: `{ said, message, line, origin, warning }`. a warning gives no origin, but can name the content it is about.
 pub fn script_error(said: &str) -> Value {
     let (body, origin) = match said.rfind(" (origin: ") { Some(i) => (&said[..i], said[i + 10..].trim_end_matches(')').to_string()), None => (said, String::new()) };
     let body = body.trim_start_matches("Script Interpret Error: ").trim_start_matches("Script Parse Error: ");
     let body = if !origin.is_empty() { body.strip_prefix(origin.as_str()).unwrap_or(body) } else { body };
-    let body = body.strip_prefix("hscript").unwrap_or(body);
+    let body = body.strip_prefix("debugger").or_else(|| body.strip_prefix("hscript")).unwrap_or(body);
     // a line number leads the message, between colons
     let digits: String = body.trim_start_matches(':').chars().take_while(|c| c.is_ascii_digit()).collect();
     let line = if body.starts_with(':') { digits.parse::<u64>().ok() } else { None };
     let message = match line { Some(_) => body.trim_start_matches(':')[digits.len()..].trim_start_matches(':').trim(), None => body.trim() };
-    serde_json::json!({ "said": said, "message": message, "line": line, "origin": origin })
+    let (message, warning) = match message.strip_prefix("Warning: ") { Some(m) => (m, true), None => (message, false) };
+    let about = message.split_once("content '").and_then(|(_, rest)| rest.split_once('\'')).map(|(id, _)| id);
+    let origin = if warning && origin.is_empty() { about.unwrap_or("").to_string() } else { origin };
+    serde_json::json!({ "said": said, "message": message, "line": line, "origin": origin, "warning": warning })
 }
 
 /// the name in an `ANIM:` line (the log can run the next reply or command straight on after it, unbroken)
@@ -210,7 +261,7 @@ impl Link {
             // (a session whose game never answered it is over, and writes no log)
             if want == LAUNCHED {
                 let said = std::fs::read_to_string(self.log.with_file_name("session.out")).unwrap_or_default();
-                if said.contains("did not connect within") { return Err("the game did not start in time: try Live again".into()); }
+                if said.contains("did not connect within") { return Err("the game took too long to start, try Live again".into()); }
                 if let Some(why) = said.lines().find_map(|l| l.split_once("boot failed: ")) { return Err(why.1.to_string()); }
             }
             if gone && Instant::now() > until { return Err("the game stopped".into()); }
@@ -360,8 +411,8 @@ fn done(answer: String) -> Result<(), String> { if answer == "ok" { Ok(()) } els
 fn take_package(link: &mut Link, id: &str, who: &str, drawn: bool, pictures: bool) -> Result<bool, String> {
     if !is_safe_id(who) { return Err(format!("{who} is not a name the game can be asked for")); }
     take_read(link, id)?;
-    if link.say(&format!("tvWhole(\"{who}\")"))? != "ok" { return Err("a stats script did not run, so the last ones that did are still in play".into()); }
-    if link.say("tvParsed()")? != "ok" { return Err("a script has an error in it, so the last one without is still in play".into()); }
+    if link.say(&format!("tvWhole(\"{who}\")"))? != "ok" { return Err("a stats script has an error, so the game is still using the last ones that worked".into()); }
+    if link.say("tvParsed()")? != "ok" { return Err("a script has an error, so the game is still using the last one that worked".into()); }
     if drawn { take_entities(link, id, pictures)?; done(link.say("tvSprites()")?)?; } else { done(link.say("tvAsDrawn()")?)?; }
     done(link.say(&format!("tvContents(\"{id}\")"))?)?;
     let numbers = [link.say(&format!("tvNumbers(\"{who}\")"))?, link.say(&format!("tvAnimNumbers(\"{who}\")"))?];
@@ -649,6 +700,8 @@ static LIVE_ONLINE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBoo
 static LIVE_BOXES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static LIVE_FOE_DAMAGE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 static LIVE_FOE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+/// whose saved controls the keyboard plays with, by the name the game keeps them under (empty: the game's own choice)
+static LIVE_TAG: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
 /// how loud the game is, in hundredths
 static LIVE_VOLUME: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(100);
 /// wakes the loop while it waits for something to be asked of it
@@ -656,7 +709,7 @@ static LIVE_WAKE: std::sync::Mutex<Option<std::sync::mpsc::Sender<()>>> = std::s
 
 fn live_wake() { if let Ok(tx) = LIVE_WAKE.lock() { if let Some(tx) = tx.as_ref() { let _ = tx.send(()); } } }
 
-/// the options of the Live game, from the page: `{ hud, boxes, foe: "stand" | "shield" | "jump" | "crouch", damage, online, volume: 0-100 }`.
+/// the options of the Live game, from the page: `{ hud, boxes, foe: "stand" | "shield" | "jump" | "crouch", damage, online, volume: 0-100, tag }`.
 /// what is not named stays as it is.
 pub fn live_options(o: &Value) {
     use std::sync::atomic::Ordering::SeqCst;
@@ -666,6 +719,7 @@ pub fn live_options(o: &Value) {
     if let Some(v) = o["volume"].as_u64() { LIVE_VOLUME.store(v.min(100) as u8, SeqCst); }
     if let Some(v) = o["damage"].as_u64() { LIVE_FOE_DAMAGE.store(v.min(999) as u32, SeqCst); }
     if let Some(v) = o["foe"].as_str() { LIVE_FOE.store(match v { "shield" => 1, "jump" => 2, "crouch" => 3, _ => 0 }, SeqCst); }
+    if let (Some(v), Ok(mut tag)) = (o["tag"].as_str(), LIVE_TAG.lock()) { *tag = v.to_string(); }
     live_wake();
 }
 
@@ -747,7 +801,7 @@ static LIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(
 static LIVE_RUN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// what the game was last told of the page's options, so it is told again only when they change
-struct Told { hud: bool, boxes: bool, foe: u8, mask: u32, volume: Option<u8> }
+struct Told { hud: bool, boxes: bool, foe: u8, mask: u32, volume: Option<u8>, tag: Option<String> }
 
 /// one game the Live loop can drive. everything the loop asks of a game goes through here, so it
 /// is one loop for both: what a game has no way to do, it says so here and the loop leaves it out.
@@ -810,6 +864,8 @@ trait LiveGame: Send {
     fn key(&self, link: &mut Link, code: u32, location: u32, down: bool) -> Result<(), String>;
     /// the page's options, where the game has them
     fn show(&self, _link: &mut Link, _told: &mut Told) -> Result<(), String> { Ok(()) }
+    /// the controls the game has saved by name: `{ name, kind: "keyboard" | "pad", pad: what each of a controller's own does }`
+    fn tags(&self, _link: &mut Link) -> Result<Vec<Value>, String> { Ok(Vec::new()) }
     /// how loud the whole game is, in hundredths
     fn volume(&self, link: &mut Link, volume: u8) -> Result<(), String>;
     /// a match can be saved and put back, so online's rollback can be tested: the state saved (and the last
@@ -834,6 +890,14 @@ trait LiveGame: Send {
     fn frames(&self, total: usize) -> usize { total }
     fn stride(&self) -> usize { 6 }
 }
+
+/// the tag asked for, when it is not the one the game was last told
+fn new_tag(told: &Told) -> Option<String> { LIVE_TAG.lock().ok().map(|t| t.clone()).filter(|t| told.tag.as_ref() != Some(t)) }
+
+/// a name as a script writes it, each space a tab (`tvTag` and `tvPad` read them back): a line's own spaces are made one
+/// on the way to the game, and its ends have none. (the list of tags ends with a "." of its own, so that it is never empty and
+/// the last name keeps its end)
+fn quoted(name: &str) -> String { json!(name).to_string().replace(' ', "\\t") }
 
 struct Fraymakers;
 struct Ssf2;
@@ -958,7 +1022,19 @@ impl LiveGame for Fraymakers {
             self.volume(link, volume)?;
             told.volume = Some(volume);
         }
+        if let Some(tag) = new_tag(told) {
+            link.say(&format!("tvTag({})", quoted(&tag)))?;
+            told.tag = Some(tag);
+        }
         Ok(())
+    }
+    fn tags(&self, link: &mut Link) -> Result<Vec<Value>, String> {
+        let said = link.say("tvTags()")?;
+        // (one that cannot be read is not offered, and takes none of the others with it)
+        Ok(said.split('\t').filter_map(|t| t.split_once(':')).filter_map(|(kind, name)| {
+            let pad = if kind == "pad" { serde_json::from_str(&link.say(&format!("tvPad({})", quoted(name))).ok()?).ok()? } else { Value::Null };
+            Some(json!({ "name": name, "kind": kind, "pad": pad }))
+        }).collect())
     }
     fn volume(&self, link: &mut Link, volume: u8) -> Result<(), String> {
         link.say(&format!("__Sound.get().masterVolume = {}; 1", f64::from(volume) / 100.0)).map(|_| ())
@@ -1157,7 +1233,7 @@ impl LiveGame for Ssf2 {
         // (a stage project is played on itself: the game's stage its package goes in for, or the
         // stage it is when the game lists it afresh)
         let stage = match target {
-            LiveTarget::Stage { .. } => own_stage.or_else(|| crate::ssf2::stage_known_as(&built.path)).ok_or("the game has no stage of this package's name to play it on")?,
+            LiveTarget::Stage { .. } => own_stage.or_else(|| crate::ssf2::stage_known_as(&built.path)).ok_or("the game couldn't find this stage")?,
             _ => crate::ssf2::LIVE_STAGE.to_string(),
         };
         Ok(LiveMatchSpec { roster: format!("{fighter},{fighter}"), stage, assist: String::new(), cache_key: target.cache_key(), parts: None })
@@ -1182,7 +1258,7 @@ impl LiveGame for Ssf2 {
     fn refreshable(&self, dir: &Path) -> bool { self.changes(dir).is_ok_and(|c| c.is_some()) }
     fn refresh(&self, link: &mut Link, dir: &Path) -> Result<bool, String> {
         if let Ok(mut set) = SSF2_SET.lock() { set.clear(); }
-        let Some(changes) = self.changes(dir)? else { return Err("the package changed in a way the running game cannot take".into()) };
+        let Some(changes) = self.changes(dir)? else { return Err("the game has to restart for this change".into()) };
         self.set_boxes(link, changes)
     }
     fn take(&self, link: &mut Link, dir: &Path, _new: &Fresh) -> Result<(Need, bool), String> {
@@ -1253,7 +1329,17 @@ impl LiveGame for Ssf2 {
             self.volume(link, volume)?;
             told.volume = Some(volume);
         }
+        if let Some(tag) = new_tag(told) {
+            self.ask(link, &format!("tvTag({})", quoted(&tag)))?;
+            told.tag = Some(tag);
+        }
         Ok(())
+    }
+    // (it keeps a set of keys for each of its players. the names its players give are kept for controllers alone)
+    fn tags(&self, link: &mut Link) -> Result<Vec<Value>, String> {
+        let said = self.ask(link, "tvTags()")?;
+        if said.starts_with("ERR") { return Err(said); }
+        Ok(said.split('\t').filter(|n| *n != ".").map(|n| json!({ "name": n, "kind": "keyboard" })).collect())
     }
     fn volume(&self, link: &mut Link, volume: u8) -> Result<(), String> {
         self.ask(link, &format!("lookup(\"flash.media.SoundMixer\").soundTransform = new flash.media.SoundTransform({}); 1", f64::from(volume) / 100.0)).map(|_| ())
@@ -1339,6 +1425,7 @@ fn game_up(g: &dyn LiveGame, home: &Path, project: &Path, project_dir: &Path, ta
         None => {
             note(g.starting());
             let _ = std::fs::remove_file(dir.join("out.log"));
+            CLEARED.lock().unwrap_or_else(|e| e.into_inner()).retain(|(p, _, _)| !p.starts_with(&dir));
             let exe = std::env::current_exe().map_err(|e| e.to_string())?;
             let quiet = || std::fs::File::create(dir.join("session.out")).map(std::process::Stdio::from).unwrap_or_else(|_| std::process::Stdio::null());
             let _ = if tap.is_empty() { std::fs::remove_file(dir.join("tapped")) } else { std::fs::write(dir.join("tapped"), "") };
@@ -1372,7 +1459,7 @@ fn game_up(g: &dyn LiveGame, home: &Path, project: &Path, project_dir: &Path, ta
         Ok(true) => note("the project's changes put into the running game"),
         Ok(false) => {}
         // (the next start begins the game on the new package)
-        Err(e) => { if let Some(p) = crate::session::live_pairing(&dir) { crate::session::end_pairing(&p); } return Err(format!("{e}: trying again starts the game on the new package")) }
+        Err(e) => { if let Some(p) = crate::session::live_pairing(&dir) { crate::session::end_pairing(&p); } return Err(format!("{e}. Try again and the game will restart with it")) }
     }
     if let Some(new) = new { now_holds(&dir, &new); }
     let _ = std::fs::write(dir.join("match"), match_key);
@@ -1476,15 +1563,30 @@ fn live_begin(want: u64, project: &Path, edits: &Value, move_name: &str, selecte
     // hits are told the moment they land, apart from the loop: it may be waiting on its own frames, or on the player
     let said: Said = std::sync::Arc::new(std::sync::Mutex::new(said));
     if let Ok(mut s) = LIVE_SAID.lock() { *s = Some(said.clone()); }
-    let (hits, tell_hit) = (dir.join("hits"), said.clone());
+    let (hits, log, tell_hit) = (dir.join("hits"), dir.join("out.log"), said.clone());
     std::thread::spawn(move || {
-        let mut seen = std::fs::metadata(&hits).map_or(0, |m| m.len());
+        // the whole lines added to a file since it was last read
+        let added = |file: &Path, seen: &mut u64| {
+            let mut more = Vec::new();
+            if let Ok(mut f) = std::fs::File::open(file) { if f.seek(SeekFrom::Start(*seen)).is_ok() { let _ = f.read_to_end(&mut more); } }
+            more.truncate(more.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1));
+            *seen += more.len() as u64;
+            String::from_utf8_lossy(&more).into_owned()
+        };
+        let (mut seen, mut logged) = (std::fs::metadata(&hits).map_or(0, |m| m.len()), 0);
+        // an error or a warning not said before is shown as it comes, a few times a second at most
+        let (mut known, mut fresh, mut shown) = (std::collections::HashSet::new(), false, None::<Instant>);
+        let mut clears = CLEARS.load(Ordering::SeqCst);
         while LIVE.load(Ordering::SeqCst) && LIVE_RUN.load(Ordering::SeqCst) == run {
-            let mut more = String::new();
-            if let Ok(mut f) = std::fs::File::open(&hits) { if f.seek(SeekFrom::Start(seen)).is_ok() { let _ = f.read_to_string(&mut more); } }
-            let whole = more.rfind('\n').map_or(0, |i| i + 1);
-            seen += whole as u64;
-            for hit in more[..whole].lines() { if let Ok(said) = tell_hit.lock() { said("hit", hit); } }
+            for hit in added(&hits, &mut seen).lines() { if let Ok(said) = tell_hit.lock() { said("hit", hit); } }
+            // (put away, each is new again; one that came since is told now)
+            let now = CLEARS.load(Ordering::SeqCst);
+            if now != clears { clears = now; known.clear(); fresh = true; }
+            for (report, _) in reports(&added(&log, &mut logged)) { fresh |= known.insert(report); }
+            if fresh && shown.is_none_or(|at| at.elapsed() > Duration::from_millis(300)) {
+                (fresh, shown) = (false, Some(Instant::now()));
+                if let Ok(said) = tell_hit.lock() { said("errors", ""); }
+            }
             // (a file the game adds to, with nothing to wake its reader: looked at again within the frame)
             std::thread::sleep(Duration::from_millis(12));
         }
@@ -1494,7 +1596,9 @@ fn live_begin(want: u64, project: &Path, edits: &Value, move_name: &str, selecte
         let said = |what: &str, m: &str| { if let Ok(said) = said.lock() { said(what, m); } };
         // (`want` too: Live can be left in the moment between the start's last look and this)
         let alive = || LIVE.load(Ordering::SeqCst) && LIVE_RUN.load(Ordering::SeqCst) == run && LIVE_WANT.load(Ordering::SeqCst) == want;
-        let mut told = Told { hud: true, boxes: false, foe: 0, mask: 0, volume: None };
+        let mut told = Told { hud: true, boxes: false, foe: 0, mask: 0, volume: None, tag: None };
+        // (a game that cannot say has none to pick)
+        said("tags", &json!(g.tags(&mut link).unwrap_or_default()).to_string());
         // (a move is said to be refused only when two turns in a row are: the first turn of a match can fall in its countdown)
         let (mut refused, mut refusals) = (false, 0);
         // a clip being recorded: how the two stood as it began. and whether this match can be put back to the clip's start
@@ -1520,7 +1624,7 @@ fn live_begin(want: u64, project: &Path, edits: &Value, move_name: &str, selecte
                 let Some(new) = LIVE_AGAIN.swap(false, Ordering::SeqCst).then(|| waiting.take()).flatten() else { return Ok(false) };
                 g.renew(link, &dir, &new)?;
                 *here = false;
-                *told = Told { hud: true, boxes: false, foe: 0, mask: 0, volume: told.volume };
+                *told = Told { hud: true, boxes: false, foe: 0, mask: 0, volume: told.volume, tag: None };
                 g.show(link, told)?;
                 said("draft", &json!({ "need": false }).to_string());
                 return Ok(true);
@@ -1701,6 +1805,14 @@ const LIVE_SCRIPT: &[&str] = &[
     "tvPose = function(a) { var all = match.getCharacters(); for (i in 0...all.length) { var c = all[i]; var t = a[i]; c.toState(t[0], t[1]); c.playFrame(t[2]); c.setX(t[3]); c.setY(t[4]); c.setXSpeed(t[5]); c.setYSpeed(t[6]); c.setDamage(t[7]); if (t[8]) c.faceRight(); else c.faceLeft(); } var m = p0.match; m.flushStates(); m.pushState(); tvFrom = m.elapsedFrames; tvPlay = true; return \"ok\"; }; 1",
     "tvRoll = function() { var m = p0.match; var a = tvSum(); var to = m.elapsedFrames; m.popState(); tvRe = true; var k = 0; while (m.elapsedFrames < to && k < 3000) { m.processTick(); k++; } tvRe = false; return a + \"/\" + k + \"/\" + tvSum(); }; 1",
     "tvStep = function() { var r = tvHeld ? tvRoll() : \"\"; p0.match.pushState(); tvHeld = true; return r; }; tvEnd = function() { var r = tvHeld ? tvRoll() : \"\"; tvHeld = false; return r; }; 1",
+    // the controls the game has saved by name, and one of them given to the fighter's keyboard until it is changed again (the
+    // game's own choice stays the one it remembers). a keyboard is the fighter's from the first key pressed: a key no game uses.
+    // (what the game chose is kept where a new match finds it: the keyboard it was taken from is the game's, not the match's)
+    "tvPr = __Type.resolveClass(\"pxf.input.devices.Profile\"); tvG = __Type.resolveClass(\"pxf.events.GameInputEvent\"); tvAt = [tvG.INPUT_UP, tvG.INPUT_DOWN, tvG.INPUT_LEFT, tvG.INPUT_RIGHT, tvG.INPUT_ATTACK, tvG.INPUT_SPECIAL, tvG.INPUT_ACTION, tvG.INPUT_JUMP, tvG.INPUT_SHIELD1, tvG.INPUT_SHIELD2, tvG.INPUT_GRAB]; 1",
+    "tvAt = tvAt.concat([tvG.INPUT_EMOTE, 0, tvG.INPUT_RIGHT_STICK_UP, tvG.INPUT_RIGHT_STICK_DOWN, tvG.INPUT_RIGHT_STICK_LEFT, tvG.INPUT_RIGHT_STICK_RIGHT, tvG.INPUT_DASH, 0, tvG.INPUT_SHORT_HOP, tvG.INPUT_SHIELD_AIR, tvG.INPUT_TILT, tvG.INPUT_STRONG, tvG.INPUT_TAP_JUMP, tvG.INPUT_CROUCH, tvG.INPUT_FULL_HOP]); 1",
+    "tvTags = function() { return [for (n in tvPr.profiles.keys()) tvPr.profiles.get(n).deviceType + \":\" + n].concat([\".\"]).join(\"\\t\"); }; 1",
+    "tvPad = function(n) { var q = tvPr.profiles.get(n.split(\"\\t\").join(\" \")); var s = []; for (k in q.inputMap.keys()) { var m = 0; for (e in q.inputMap.get(k)) { var i = tvAt.indexOf(e); if (i >= 0 && (i != 23 || q.flags & 1 != 0)) m = m | (1 << i); } if (m != 0) s.push(\"\\\"\" + k + \"\\\":\" + m); } return \"{\" + s.join(\",\") + \"}\"; }; 1",
+    "tvTag = function(n) { var l = p0.inputFeed.deviceList; if (l.length == 0) { if (n == \"\" && __loaded.keys == null) return \"\"; tvKey(135, 0, true); tvKey(135, 0, false); l = p0.inputFeed.deviceList; } if (l.length == 0) return \"\"; if (__loaded.keys == null) __loaded.keys = l[0].profile; var q = tvPr.profiles.get(n.split(\"\\t\").join(\" \")); tvPr.applyToDevice(l[0], q == null ? __loaded.keys : q, false); return n; }; 1",
 ];
 
 /// each hit written down as it lands: who took it and how much (`hits`, beside the log), but for one in frames played again
@@ -1717,6 +1829,9 @@ const LIVE_SCRIPT_SSF2: &[&str] = &[
     "tvMark = function() { p0.resetStaleMoves(); p1.resetStaleMoves(); tvLog = []; tvOn = true; return \"[\" + tvHow(p0) + \",\" + tvHow(p1) + \"]\"; }; 1",
     "tvPose = function(a) { for (i in 0...2) { var c = (i == 0) ? p0 : p1; var t = a[i]; c.resetMovement(); c.killAllSpeeds(); c.resetKnockback(); c.resetStaleMoves(); c.HitLag = 0; c.X = t[0]; c.Y = t[1]; c.toIdle(); if (t[6]) c.attachToGround(); c.XSpeed = t[2]; c.YSpeed = t[3]; c.setDamage(t[4]); if (t[5]) c.faceRight(); else c.faceLeft(); } return 1; }; 1",
     "tvLoad = function(a) { for (r in a) for (i in 0...r[0]) tvSeq.push(r[1]); return 1; }; tvGo = function() { var s = p0.ControlSettings; s.peptideSeq = tvSeq; s.peptideSeqIdx = 0; s.peptideActive = true; return 1; }; 1",
+    // the sets of keys the game has saved, one for each player it seats (the fighter's own is the first), and the one it plays with
+    "tvSet = function(i) { return raw(raw(lookup(\"com.mcleodgaming.ssf2.util::SaveData\"), \"ControlSettings\"), \"player\" + i); }; tvTags = function() { var s = []; for (i in 2...5) { var c = tvSet(i); if (c != null && (raw(c, \"LEFT\") != 0 || raw(c, \"BUTTON1\") != 0)) s.push(\"Player \" + i); } s.push(\".\"); return s.join(\"\\t\"); }; 1",
+    "tvTag = function(n) { var c = tvSet(1); for (i in 1...5) if (n == \"Player\\t\" + i && tvSet(i) != null) c = tvSet(i); p0.ControlSettings.setControls(c); return 1; }; 1",
 ];
 
 /// the sessions started from here (none, and no more to be, once the app is closing)
@@ -1757,6 +1872,10 @@ pub fn live_pause(on: bool) {
     if on { hold.settle(); } else { hold.let_go(&[session_dir(), ssf2_dir()]); }
 }
 
+/// the games that are to be held now are, as one that could not be before now can
+#[cfg(windows)]
+pub fn live_settle() { hold().settle(); }
+
 /// which of the editor's games are in use (by their session's folder, once for each start or loop using it), whether
 /// they are to be held while they are not, and the processes held now
 struct Hold { using: Vec<PathBuf>, want: bool, held: Vec<u32> }
@@ -1776,6 +1895,9 @@ impl Hold {
             let Some(pid) = crate::session::live_pairing(dir).and_then(|p| p.engine_pid) else { continue };
             // (once only: a process stopped twice has to be let go twice)
             if self.held.contains(&pid) { continue; }
+            // (nor while its window is part of the app's: it would hold the app still with it)
+            #[cfg(windows)]
+            if crate::game_view::inside(pid) { continue; }
             crate::platform::hold_process(pid, true);
             self.held.push(pid);
         }
@@ -1830,7 +1952,7 @@ mod tests {
     #[test]
     fn what_live_tells_the_game_fits_its_lines_and_every_step_asked_for_is_there() {
         let lines = take_lines();
-        for l in lines.iter().map(String::as_str).chain(LIVE_SCRIPT.iter().copied()).chain([LIVE_HITS]) { assert!(l.len() < 440, "{} letters: {l}", l.len()); }
+        for l in lines.iter().map(String::as_str).chain(LIVE_SCRIPT.iter().chain(LIVE_SCRIPT_SSF2).copied()).chain([LIVE_HITS]) { assert!(l.len() < 440, "{} letters: {l}", l.len()); }
         // (the two are one set of names in the game)
         let named = |l: &str| l.split_once(" = function").map(|(n, _)| n.to_string());
         for l in &lines { if let Some(n) = named(l) { assert!(!LIVE_SCRIPT.iter().any(|x| named(x).as_ref() == Some(&n)), "{n} is Live's already"); } }
@@ -1900,8 +2022,50 @@ mod tests {
         assert_eq!(e["message"], "Invalid function null");
         let e = script_error("Script Interpret Error: hscript:2133: Unknown variable: foo (origin: hero)");
         assert_eq!((e["line"].as_u64(), e["message"].as_str(), e["origin"].as_str()), (Some(2133), Some("Unknown variable: foo"), Some("hero")));
+        let e = script_error("Script Interpret Error: hero/heroScript:53: Unknown variable: foo (origin: hero/heroScript)");
+        assert_eq!((e["line"].as_u64(), e["message"].as_str(), e["origin"].as_str()), (Some(53), Some("Unknown variable: foo"), Some("hero/heroScript")));
+        let e = script_error("Script Interpret Error: hero/hero:jab:frame3:2: Unknown variable: foo (origin: hero/hero:jab:frame3)");
+        assert_eq!((e["line"].as_u64(), e["origin"].as_str()), (Some(2), Some("hero/hero:jab:frame3")));
+        let e = script_error("Script Interpret Error: debugger:1: Unknown variable: foo (origin: debugger)");
+        assert_eq!((e["line"].as_u64(), e["message"].as_str(), e["origin"].as_str()), (Some(1), Some("Unknown variable: foo"), Some("debugger")));
         let e = script_error("playAnimation: this entity has no animation named uncrouch");
         assert_eq!((e["line"].as_u64(), e["message"].as_str()), (None, Some("playAnimation: this entity has no animation named uncrouch")));
+        assert_eq!(e["warning"], false);
+        let e = script_error("Warning: Assist content 'helper' declares no charge.");
+        assert_eq!((e["message"].as_str(), e["origin"].as_str(), e["warning"].as_bool()), (Some("Assist content 'helper' declares no charge."), Some("helper"), Some(true)));
+        let e = script_error("Warning: attachToFloor() was called with a null structure");
+        assert_eq!((e["origin"].as_str(), e["warning"].as_bool()), (Some(""), Some(true)));
+    }
+
+    #[test]
+    fn errors_put_away_stay_away_until_they_come_again() {
+        let dir = std::env::temp_dir().join(format!("peptide_put_away_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = dir.join("out.log");
+        let said = || unread(&log).map(|t| reports(&t)).unwrap_or_default();
+        let a = "<< SCRIPTERR: Unknown variable: a\n";
+        std::fs::write(&log, a.repeat(3)).unwrap();
+        assert_eq!(said(), [("Unknown variable: a".to_string(), 3)]);
+        put_away(&log);
+        assert_eq!(said(), []);
+        std::fs::OpenOptions::new().append(true).open(&log).unwrap().write_all(a.as_bytes()).unwrap();
+        assert_eq!(said(), [("Unknown variable: a".to_string(), 1)]);
+        // a log begun again is told from its start
+        put_away(&log);
+        std::fs::write(&log, a).unwrap();
+        assert_eq!(said(), [("Unknown variable: a".to_string(), 1)]);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_log_reports_each_error_and_warning_once_with_its_count() {
+        let log = "<< SCRIPTERR: Null access .a\n<< SCRIPTLOG: [ Error ] Null access .a\n\
+            >> SENT \"s hero stage helper hero\"\n<< SCRIPTERR: Null access .b\n<< SCRIPTLOG: [ Error ] Null access .b\n\
+            << SCRIPTLOG: [ Warn ] Warning: no floor\n<< SCRIPTLOG: [ Warn ] no floor\n<< LAUNCHED hero\n\
+            << SCRIPTERR: Null access .a\n<< SCRIPTLOG: [ Error ] Null access .a\n\
+            << SCRIPTLOG: [ Error ] Warning: no charge\n<< SCRIPTERR: no animation\n<< SCRIPTLOG: hello\n";
+        let want = [("Null access .a", 2), ("Warning: no floor", 2), ("Warning: no charge", 1), ("no animation", 1)];
+        assert_eq!(reports(log), want.map(|(said, count)| (said.to_string(), count)));
     }
 
     #[test]
@@ -1953,6 +2117,28 @@ mod tests {
         // one played: the other is not left playing beside it
         hold.want = false;
         assert_eq!(hold.idle(&all), [&all[1]]);
+    }
+
+    #[test]
+    fn a_name_keeps_its_spaces_on_the_way_to_the_game() {
+        let line = format!("e tvTag({})", quoted("A  \"b\" "));
+        assert_eq!(line.split_whitespace().count(), 2);
+        assert_eq!(serde_json::from_str::<String>(&quoted("A  \"b\" ")).unwrap(), "A\t\t\"b\"\t");
+    }
+
+    #[test]
+    fn a_tag_is_told_once_and_again_in_a_new_match() {
+        let mut told = Told { hud: true, boxes: false, foe: 0, mask: 0, volume: None, tag: None };
+        live_options(&json!({ "tag": "Me \"2\"" }));
+        assert_eq!(new_tag(&told).as_deref(), Some("Me \"2\""));
+        told.tag = new_tag(&told);
+        // (options that name none leave it)
+        live_options(&json!({ "hud": true }));
+        assert_eq!(new_tag(&told), None);
+        live_options(&json!({ "tag": "" }));
+        assert_eq!(new_tag(&told).as_deref(), Some(""));
+        told.tag = None;
+        assert_eq!(new_tag(&told).as_deref(), Some(""));
     }
 
     #[test]

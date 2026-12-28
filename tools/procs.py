@@ -25,10 +25,17 @@ def tmp(name):
 
 def session_dir():
     """where a session started with no --dir keeps its files: the binary's own rule."""
-    d = os.environ.get("PEPTIDE_SESSION_DIR", "").strip()
-    if d:
-        return d
-    return os.path.join(os.environ.get("HOME") or tempfile.gettempdir(), ".peptide", "session")
+    return _session_dir("PEPTIDE_SESSION_DIR", "session")
+
+
+def ssf2_session_dir():
+    """the same, for `peptide ssf2 session`."""
+    return _session_dir("PEPTIDE_SSF2_SESSION_DIR", "ssf2-session")
+
+
+def _session_dir(setting, name):
+    d = os.environ.get(setting, "").strip()
+    return d or os.path.join(os.environ.get("HOME") or tempfile.gettempdir(), ".peptide", name)
 
 
 # ── processes ─────────────────────────────────────────────────────────────────────────────
@@ -98,6 +105,47 @@ def end_and_wait(name=None, cmdline=None, hard=False, tries=100):
         if not running(name, cmdline):
             return True
         time.sleep(0.05)
+    return False
+
+
+def meta(folder):
+    """what the session kept in `folder` wrote down about itself (nothing, where there is none)."""
+    try:
+        with open(os.path.join(folder, "meta"), encoding="utf8") as f:
+            return dict(l.split("=", 1) for l in f.read().splitlines() if "=" in l)
+    except OSError:
+        return {}
+
+
+def ssf2_free():
+    """stop here if an SSF2 that Peptide patched is still up: only one can be, and it is not
+    this tool's to close."""
+    up = pids(cmdline=SSF2)
+    if up:
+        sys.exit(f"SSF2 is already open from another session (pid {', '.join(map(str, up))}). Close it, then run this again.")
+
+
+def end_session(folder, tries=100):
+    """end the session kept in `folder` and the game it drives, and return once both are gone.
+    only those: a game someone is playing, or another session's, has the same name and is left
+    alone. a pid written down that some other program holds by now is left alone too."""
+    said = meta(folder)
+    games = set(pids(name=ENGINE)) | set(pids(cmdline=SSF2))
+    ours = [int(p) for key, among in (("pid", set(pids(cmdline=" session"))), ("engine_pid", games))
+            if (p := said.get(key, "").strip()).isdigit() and int(p) in among]
+    for hard in (False, True):
+        for pid in ours:
+            if not alive(pid):
+                continue
+            if WINDOWS:
+                subprocess.run(["taskkill", "/F", "/PID", str(pid)], capture_output=True)
+            else:
+                subprocess.run(["kill", "-9" if hard else "-TERM", str(pid)], capture_output=True)
+        # (the system gives no event for a stranger's process ending, so this is a short poll)
+        for _ in range(tries):
+            if not any(alive(pid) for pid in ours):
+                return True
+            time.sleep(0.05)
     return False
 
 
@@ -175,30 +223,27 @@ def _win_times(pid):
 _cpu_last = {}
 
 
-def cpu_percent(name):
-    """how much of one core the process called `name` is using, or None when it is not up.
+def cpu_percent(pid):
+    """how much of one core process `pid` is using, or None when it is not up.
     Windows keeps no running figure, so there it is the cpu used since this was last asked
     (since the process started, the first time) over the time that took."""
-    if not WINDOWS:
-        r = subprocess.run(["ps", "-A", "-o", "%cpu=,comm="], capture_output=True, text=True)
-        for line in r.stdout.splitlines():
-            parts = line.split(None, 1)
-            if len(parts) == 2 and os.path.basename(parts[1].strip()) == name:
-                try:
-                    return float(parts[0])
-                except ValueError:
-                    pass
+    if not str(pid or "").strip().isdigit():
         return None
-    for pid in pids(name):
-        t = _win_times(pid)
-        if t is None:
-            continue
-        age, used = t
-        was = _cpu_last.get(pid)
-        _cpu_last[pid] = (age, used)
-        span, spent = (age, used) if was is None else (age - was[0], used - was[1])
-        return 100.0 * spent / span if span > 0 else 0.0
-    return None
+    pid = int(pid)
+    if not WINDOWS:
+        r = subprocess.run(["ps", "-p", str(pid), "-o", "%cpu="], capture_output=True, text=True)
+        try:
+            return float(r.stdout)
+        except ValueError:
+            return None
+    t = _win_times(pid)
+    if t is None:
+        return None
+    age, used = t
+    was = _cpu_last.get(pid)
+    _cpu_last[pid] = (age, used)
+    span, spent = (age, used) if was is None else (age - was[0], used - was[1])
+    return 100.0 * spent / span if span > 0 else 0.0
 
 
 # ── following a log ───────────────────────────────────────────────────────────────────────
@@ -280,8 +325,9 @@ def steam_root():
 
 
 def fraymakers_root():
-    """the Fraymakers install: $FRAYMAKERS_DIR, else wherever Steam keeps it."""
-    for c in [os.environ.get("FRAYMAKERS_DIR", "")] + [os.path.join(l, "steamapps", "common", "Fraymakers")
+    """the Fraymakers install: $FRAY_DIR (the binary's own setting) or $FRAYMAKERS_DIR, else
+    wherever Steam keeps it."""
+    for c in [os.environ.get("FRAY_DIR", ""), os.environ.get("FRAYMAKERS_DIR", "")] + [os.path.join(l, "steamapps", "common", "Fraymakers")
                                                         for l in _steam_libraries()]:
         if c and os.path.isdir(c):
             return c

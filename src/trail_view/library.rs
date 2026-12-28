@@ -124,7 +124,7 @@ fn grid_frames(src: &Path, into: &Path, cols: u32, rows: u32, frames: Option<u32
             out.push((folder.join(format!("{stem}_{:0width$}.png", out.len())), png_bytes(&cell)?, frames));
         }
     }
-    if out.is_empty() { return Err(format!("{stem} has nothing drawn in it")); }
+    if out.is_empty() { return Err(format!("{stem} is empty")); }
     Ok(out)
 }
 
@@ -217,14 +217,14 @@ fn plan_op(dir: &Path, op: &Value, plan: &mut Plan) -> Result<(String, String), 
             let name = name_of(&path);
             if path.exists() { return Err(format!("{name} is already there")); }
             if op["folder"].as_bool() == Some(true) { plan.folder(&path); return Ok(("made the folder".into(), format!("New Folder {name}"))); }
-            if path.extension().is_none_or(|e| e != "hx" && e != "as") { return Err("a new file here is a script: its name ends in .hx or .as".into()); }
+            if path.extension().is_none_or(|e| e != "hx" && e != "as") { return Err("the name has to end in .hx or .as".into()); }
             plan.write(&path, Vec::new());
             plan.write_json(meta_of(&path), &meta_for(&lib, &path, &plain_id(&path)))?;
             Ok((format!("made {name}"), format!("New {name}")))
         }
         "meta" => {
             let path = library_path(dir, op["path"].as_str().ok_or("which file needs a .meta?")?)?;
-            if !path.is_file() { return Err("that file is not there any more".into()); }
+            if !path.is_file() { return Err("that file isn't there any more".into()); }
             if meta_of(&path).exists() { return Err(format!("{} already has a .meta", name_of(&path))); }
             let id = unique_id(&plain_id(&path), &path, &library_ids(&lib).0);
             plan.write_json(meta_of(&path), &meta_for(&lib, &path, &id))?;
@@ -233,7 +233,7 @@ fn plan_op(dir: &Path, op: &Value, plan: &mut Plan) -> Result<(String, String), 
         // the trail's newer version in place of a copy whose changes it cannot be put together with
         "trail" => {
             let n = crate::trail_update::replace(dir, &library_path(dir, op["path"].as_str().ok_or("which script should be replaced?")?)?, plan);
-            if n == 0 { return Err("the trail here is up to date".into()); }
+            if n == 0 { return Err("this trail is already up to date".into()); }
             Ok((format!("updated {n} trail script(s), the old kept in {}", super::staged::TRASH), "Update Trail".into()))
         }
         // a picture from anywhere made a texture trails can be wrapped in: `{ op: "texture", file }`
@@ -245,10 +245,10 @@ fn plan_op(dir: &Path, op: &Value, plan: &mut Plan) -> Result<(String, String), 
         "rename" => {
             let from = library_path(dir, op["from"].as_str().ok_or("a rename needs what to rename")?)?;
             let to = library_path(dir, op["to"].as_str().ok_or("a rename needs the new name")?)?;
-            if !from.exists() { return Err("that file is not there any more".into()); }
+            if !from.exists() { return Err("that file isn't there any more".into()); }
             if to.exists() { return Err(format!("{} is already there", name_of(&to))); }
-            if from == lib { return Err("the library itself keeps its name".into()); }
-            if from.parent() == Some(dir.join(crate::trail_textures::FOLDER).as_path()) && from.extension().is_some_and(|e| e == "png") { return Err("a trail texture keeps its name: trails ask for it by that".into()); }
+            if from == lib { return Err("the library folder can't be renamed".into()); }
+            if from.parent() == Some(dir.join(crate::trail_textures::FOLDER).as_path()) && from.extension().is_some_and(|e| e == "png") { return Err("trail textures can't be renamed, because trails look them up by name".into()); }
             plan.rename(&from, &to);
             if meta_of(&from).exists() { plan.rename(meta_of(&from), meta_of(&to)); }
             Ok((format!("renamed to {}", name_of(&to)), format!("Rename {}", name_of(&from))))
@@ -388,7 +388,7 @@ fn plan_op(dir: &Path, op: &Value, plan: &mut Plan) -> Result<(String, String), 
         // an entity's animations: `{ op: "animation", entity: <key>, do: "new" | "duplicate" | "rename" | "delete", name, to }`
         "animation" => {
             let key = op["entity"].as_str().ok_or("an animation change needs its entity")?;
-            let path = find_entity(&lib, key).ok_or_else(|| format!("no entity named {key} in this project"))?;
+            let path = find_entity(&lib, key).ok_or_else(|| format!("there's no entity called {key} in this project"))?;
             let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
             let before: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
             let mut entity = before.clone();
@@ -419,7 +419,7 @@ fn plan_op(dir: &Path, op: &Value, plan: &mut Plan) -> Result<(String, String), 
         // a new entity: `{ op: "entity", path, like }`, empty, of the kind the entity `like` (its key) is (or the project's first)
         "entity" => {
             let path = library_path(dir, op["path"].as_str().ok_or("a new entity needs its path")?)?;
-            if path.extension().is_none_or(|e| e != "entity") { return Err("an entity's name ends in .entity".into()); }
+            if path.extension().is_none_or(|e| e != "entity") { return Err("the name has to end in .entity".into()); }
             if path.exists() { return Err(format!("{} is already there", name_of(&path))); }
             let all = library_entities(&lib);
             let like = op["like"].as_str().and_then(|s| all.iter().find(|(k, _)| k == s)).or(all.first()).map(|(_, p)| p.clone());
@@ -469,7 +469,7 @@ fn content_like(lib: &Path, project: &Path, like_id: &str, new_id: &str, entity_
     let by_id = |id: &str| scripts["ids"][id].as_str().map(|rel| project.join(rel));
     let sprite = |c: &Value| c["objectStatsId"].as_str().and_then(by_id).and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| sprite_named(&t)).or_else(|| c["id"].as_str().map(str::to_string));
     let Some(model) = manifest.content().iter().find(|c| c["objectStatsId"].is_string() && sprite(c).as_deref() == Some(like_id)).cloned() else { return Ok(None) };
-    if manifest.content().iter().any(|c| c["id"] == new_id) { return Err(format!("the manifest already has content with the id {new_id}")); }
+    if manifest.content().iter().any(|c| c["id"] == new_id) { return Err(format!("{new_id} is already taken in the manifest")); }
     let model_id = model["id"].as_str().unwrap_or("");
     // (the new scripts go in a folder of their own beside the folder the model's scripts are in)
     let model_dir = manifest.content().iter().find(|c| c["id"] == model_id)
@@ -592,11 +592,11 @@ pub(super) fn animation_op(entity: &mut Value, op: &Value) -> Result<String, Str
     let has = |e: &Value, n: &str| e["animations"].as_array().is_some_and(|a| a.iter().any(|x| x["name"] == n));
     let fresh = |seed: &str| fresh_guid(&format!("{seed}|{name}|{to}"));
     let what = op["do"].as_str().unwrap_or("");
-    if what != "new" && !has(entity, name) { return Err(format!("no animation named {name}")); }
+    if what != "new" && !has(entity, name) { return Err(format!("there's no animation called {name}")); }
     if what != "delete" {
         let made = if what == "new" { name } else { to };
         if made.is_empty() { return Err("an animation needs a name".into()); }
-        if has(entity, made) { return Err(format!("an animation named {made} is already there")); }
+        if has(entity, made) { return Err(format!("there's already an animation called {made}")); }
     }
     let at = |e: &Value| e["animations"].as_array().and_then(|a| a.iter().position(|x| x["name"] == name));
     match what {
