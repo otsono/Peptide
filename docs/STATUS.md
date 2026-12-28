@@ -3079,8 +3079,7 @@ export"), and SSF2 Live plays that package. what is still missing:
 - colours: edits in a project imported with no costume table near, whose fighter the table does
   list, are reported, not written: its slots are the art's colours, which need not be ones the
   table's costumes swap. so are single colours changed on a fighter whose costumes are settings
-  over the whole art (fox, marth, donkey kong): their settings are edited instead. a new fighter's entry in the table has not been
-  played in the game yet (the table reads back right).
+  over the whole art (fox, marth, donkey kong): their settings are edited instead.
 - art and animation edits are written where the package has a placement for them (DEVELOPMENT
   "SSF2 animation pictures"), a piece of a clip the animation places included: it is written into
   that clip, so it changes wherever the clip is placed (the export says so; ness's up smash).
@@ -3125,18 +3124,18 @@ export"), and SSF2 Live plays that package. what is still missing:
 - a stage's layout (its platforms, camera and the art placed on it) and a project's content names
   and descriptions are reported on export, not written: a stage's layout is its code and clips, and
   a name is text in the package's code, where the writer only changes numbers.
-- a new SSF2 fighter's moves end as the port says, which is not yet checked in a match: its
-  landings, skids and the like end with the move's end, and its projectile does not break on the
-  ground as the template's does.
+- a new SSF2 fighter is played in the game (its moves, landings, grabs and throws, being hit, the
+  ledge, its projectile, and its costumes, head and portrait). picking up and throwing items is not
+  checked, and its select screen chip shows once Live has played it a match: the game reads the
+  chips of the packages it has loaded.
 - a frame label is written back when its animation is renamed. a label or animation added in the
   editor has no frames of the fighter's timeline to go on and is not written yet, and code that
   sends the fighter to a renamed label by its old name is left as it is.
 - SSF2 has no assists, and SSF2 Live plays a music project as one of no fighter: a stage picks its
   own music.
 - SSF2 Live plays a fighter the game ships in that fighter's slot, and lists one it does not have
-  in a copy of the game's fighter list. the game loads such a package; picking it on the select
-  screen and playing a match with it is not checked yet, and it has no chip or portrait art of
-  its own there.
+  in a copy of the game's fighter list. one with no `<id>_select`, `<id>_charselect` or
+  `<id>_stock` clip has no chip or icon there, and shows mario's portrait.
 
 ## where SSF2's frame time goes
 

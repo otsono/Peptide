@@ -36,10 +36,34 @@ pub fn create(kind: &str, name: &str, parent: &Path) -> Result<PathBuf, String> 
         if !name.trim().is_empty() { opts.display_name = Some(name.trim().to_string()); }
         let summary = crate::native_project::convert_new(opts, true, false).map_err(|e| format!("{e:#}"))?;
         let dir = crate::native_project::project_folder(&summary);
+        if kind == "character" { costumes_of(template, &dir).map_err(|e| format!("{e:#}"))?; }
         summary.fraytools_files.into_iter().find(|f| f.starts_with(&dir)).ok_or_else(|| "the package opened as no project".to_string())
     })();
     let _ = std::fs::remove_dir_all(&scratch);
     made
+}
+
+/// the template's costumes, put in the project's palettes: a package keeps none, the game's table has them
+fn costumes_of(template: &Path, dir: &Path) -> Result<()> {
+    let at = dir.join("library/costumes.palettes");
+    let palettes = |f: &Path| -> Result<Value> { serde_json::from_str(&std::fs::read_to_string(f).with_context(|| format!("reading {}", f.display()))?).with_context(|| format!("reading {}", f.display())) };
+    let (from, mut to) = (palettes(&template.join("library/costumes.palettes"))?, palettes(&at)?);
+    let list = |v: &Value| v.as_array().cloned().unwrap_or_default();
+    let colors = list(&to["colors"]);
+    for mut map in list(&from["maps"]) {
+        if map["pluginMetadata"].as_object().into_iter().flatten().any(|(_, m)| m["isBase"] == true) { continue }
+        // (each colour of the art, by the one of the template's it was drawn in)
+        let targets = list(&map["colors"]);
+        let swaps: Vec<Value> = colors.iter().map(|c| {
+            let id = list(&from["colors"]).into_iter().find(|t| t["color"] == c["color"]).map(|t| t["$id"].clone());
+            let target = targets.iter().find(|t| Some(&t["paletteColorId"]) == id.as_ref()).map_or(&c["color"], |t| &t["targetColor"]);
+            serde_json::json!({ "paletteColorId": c["$id"], "targetColor": target })
+        }).collect();
+        map["colors"] = Value::from(swaps);
+        to["maps"].as_array_mut().ok_or_else(|| anyhow!("the project has no costumes"))?.push(map);
+    }
+    std::fs::write(&at, serde_json::to_string_pretty(&to)?)?;
+    Ok(())
 }
 
 /// what every package's code is built on
@@ -342,7 +366,15 @@ pub fn character(template: &Path, out: &Path, api: &ApiLayer) -> Result<PathBuf>
             let mut frame = Vec::new();
             // (the first layer is drawn on top)
             for (i, (l, line)) in lines.iter().enumerate().rev() {
-                let Some(sym) = line.get(f).copied().flatten() else { continue };
+                let on = |f: usize| line.get(f).copied().flatten();
+                let sym = match l["type"].as_str() {
+                    // (a box on only between two frames played goes on the first)
+                    Some("COLLISION_BOX") => on(f).or_else(|| on(f + 1).filter(|_| on(f + step).is_none())),
+                    // (the game puts a held foe where the frame before said)
+                    Some("POINT") => on(f + step).or_else(|| on(f)),
+                    _ => on(f),
+                };
+                let Some(sym) = sym else { continue };
                 let depth = ((lines.len() - i) * 2) as u16;
                 match l["type"].as_str() {
                     Some("IMAGE") => {
@@ -359,6 +391,11 @@ pub fn character(template: &Path, out: &Path, api: &ApiLayer) -> Result<PathBuf>
                     Some("COLLISION_BOX") => {
                         let Some(name) = l["name"].as_str().and_then(|b| boxes[b].as_str()) else { continue };
                         frame.push(Place { depth, what: What::Clip(box_clip), matrix: [n(&sym["scaleX"]) * s / 100.0, 0.0, 0.0, n(&sym["scaleY"]) * s / 100.0, n(&sym["x"]) * s, n(&sym["y"]) * s], name: Some(name.to_string()), alpha: 1.0 });
+                    }
+                    // (SSF2 holds a foe by the middle of a small box)
+                    Some("POINT") => {
+                        let Some(name) = l["name"].as_str().and_then(|b| boxes[b].as_str()) else { continue };
+                        frame.push(Place { depth, what: What::Clip(box_clip), matrix: [0.04, 0.0, 0.0, 0.04, n(&sym["x"]) * s - 2.0, n(&sym["y"]) * s - 2.0], name: Some(name.to_string()), alpha: 1.0 });
                     }
                     _ => {}
                 }
@@ -388,48 +425,65 @@ pub fn character(template: &Path, out: &Path, api: &ApiLayer) -> Result<PathBuf>
     let voices: Vec<Value> = port["voices"].as_array().cloned().unwrap_or_default();
     for (i, x) in port["frames"].as_array().into_iter().flatten().enumerate() {
         let xframe = x["xframe"].as_str().ok_or_else(|| anyhow!("a frame of the port has no xframe"))?;
-        let anims: Vec<&str> = x["anims"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
-        let (looped, charge, held, end) = (x["loop"].as_str(), x["charge"].as_str(), x["while"].as_str(), x["end"].as_str());
+        let charge = x["charge"].as_str();
         let mut clip = Clip { class: Some(format!("{id}_{xframe}")), frames: Vec::new(), labels: BTreeMap::new() };
         let mut code: BTreeMap<usize, Vec<String>> = BTreeMap::new();
         code.entry(0).or_default().push("self = SSF2API.getCharacter(this);".into());
         let mut stats = serde_json::Map::new();
-        for (k, anim) in anims.iter().enumerate() {
-            let at = clip.frames.len();
-            let frames = frames_of(body, anim, &port["boxes"], &mut parts)?;
-            let len = frames.len().max(1);
-            clip.frames.extend(frames);
-            if clip.frames.len() == at { clip.frames.push(Vec::new()); }
-            let label = if Some(*anim) == charge { "charging" } else { anim };
-            if !clip.labels.values().any(|l| l == label) { clip.labels.insert(at, label.to_string()); }
-            // (the attack's boxes as its first animation with any has them; a later one with others sets its own)
-            let mine = stats_of(anim);
-            if !mine.is_empty() {
-                if stats.is_empty() { stats = mine; } else if mine != stats {
-                    for (b, v) in &mine { code.entry(at).or_default().push(format!("self.updateAttackBoxStats({}, {});", numbered(b), v)); }
-                    code.entry(at).or_default().push("self.refreshAttackID();".into());
+        for part in x["parts"].as_array().map_or_else(|| vec![x], |p| p.iter().collect()) {
+            let anims: Vec<&str> = part["anims"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+            let (looped, held, end) = (part["loop"].as_str(), part["while"].as_str(), part["end"].as_str());
+            let (attacks, given) = (part["attack"] != false, part["attack"] != false && part["stats"] != false);
+            let start = clip.frames.len();
+            for (k, anim) in anims.iter().enumerate() {
+                let at = clip.frames.len();
+                let mut frames = frames_of(body, anim, &port["boxes"], &mut parts)?;
+                if !attacks { for f in &mut frames { f.retain(|p| !p.name.as_deref().is_some_and(|n| n.starts_with("attackBox"))); } }
+                let len = frames.len().max(1);
+                clip.frames.extend(frames);
+                if clip.frames.len() == at { clip.frames.push(Vec::new()); }
+                let label = if Some(*anim) == charge { "charging" } else if k > 0 && Some(anims[k - 1]) == charge { "attack" } else if k == 0 { part["as"].as_str().unwrap_or(anim) } else { anim };
+                if !clip.labels.values().any(|l| l == label) { clip.labels.insert(at, label.to_string()); }
+                // (the attack's boxes as its first animation with any has them; a later one with others sets its own)
+                let mine = if given { stats_of(anim) } else { serde_json::Map::new() };
+                if !mine.is_empty() {
+                    if stats.is_empty() { stats = mine; } else if mine != stats {
+                        for (b, v) in &mine { code.entry(at).or_default().push(format!("self.updateAttackBoxStats({}, {});", numbered(b), v)); }
+                        code.entry(at).or_default().push("self.refreshAttackID();".into());
+                    }
+                }
+                for (f, line) in port["scripts"][*anim].as_object().into_iter().flatten() {
+                    let f: usize = f.parse().unwrap_or(0);
+                    if let Some(line) = line.as_str() { code.entry(at + (f / step).min(len - 1)).or_default().push(line.to_string()); }
+                }
+                if Some(*anim) == charge {
+                    code.entry(at).or_default().insert(0, "xframe = \"charging\";".into());
+                    // (one frame more, so that the last one is seen before it goes back)
+                    clip.frames.push(clip.frames[at + len - 1].clone());
+                    code.entry(at + len).or_default().push("self.stancePlayFrame(\"charging\");".into());
+                    if anims.get(k + 1).is_some() { code.entry(at + len + 1).or_default().insert(0, "xframe = \"attack\";".into()); }
+                }
+                if let (Some(l), Some(w)) = (looped, held) {
+                    if l == *anim || l == label { code.entry(at + len - 1).or_default().push(format!("if ({w}) self.stancePlayFrame(\"{l}\");")); }
                 }
             }
-            for (f, line) in port["scripts"][*anim].as_object().into_iter().flatten() {
+            let last = clip.frames.len() - 1;
+            for (f, line) in part["scripts"].as_object().into_iter().flatten() {
                 let f: usize = f.parse().unwrap_or(0);
-                if let Some(line) = line.as_str() { code.entry(at + (f / step).min(len - 1)).or_default().push(line.to_string()); }
+                let f = (start + f / step).min(last);
+                // (the clip's first line finds its fighter)
+                if let Some(line) = line.as_str() { code.entry(f).or_default().insert((f == 0) as usize, line.to_string()); }
             }
-            if Some(*anim) == charge {
-                code.entry(at).or_default().insert(0, "xframe = \"charging\";".into());
-                code.entry(at + len - 1).or_default().push("gotoAndPlay(\"charging\");".into());
-                if anims.get(k + 1).is_some() { code.entry(at + len).or_default().insert(0, "xframe = \"attack\";".into()); }
-            }
-            if let (Some(l), Some(w)) = (looped, held) {
-                if l == *anim { code.entry(at + len - 1).or_default().push(format!("if ({w}) gotoAndPlay(\"{l}\");")); }
-            }
+            // (what comes after the last frame is on one of its own, so that the last one is seen)
+            clip.frames.push(clip.frames[last].clone());
+            code.entry(last + 1).or_default().push(match (looped, held) {
+                _ if part["hold"] == true => format!("self.stancePlayFrame({});", last + 1),
+                (Some(l), None) => format!("self.stancePlayFrame(\"{l}\");"),
+                _ => end.unwrap_or("self.endAttack();").to_string(),
+            });
         }
-        let last = clip.frames.len() - 1;
-        match (looped, held) {
-            (Some(l), None) => code.entry(last).or_default().push(format!("gotoAndPlay(\"{}\");", if Some(l) == charge { "charging" } else { l })),
-            _ => code.entry(last).or_default().push(end.unwrap_or("self.endAttack();").to_string()),
-        }
-        if !stats.is_empty() {
-            let mut a = serde_json::Map::new();
+        if !stats.is_empty() || x["settings"].is_object() {
+            let mut a = x["settings"].as_object().cloned().unwrap_or_default();
             if charge.is_some() { a.insert("chargetime_max".into(), port["chargeFrames"].clone()); }
             for (v, voice) in voices.iter().enumerate() { a.insert(format!("attackVoice{}_id", v + 1), voice.clone()); }
             a.insert("attackBoxes".into(), Value::Object(stats));
@@ -458,12 +512,34 @@ pub fn character(template: &Path, out: &Path, api: &ApiLayer) -> Result<PathBuf>
     let proj_class = format!("{id}_projectile");
     let proj_entity = entities.iter().find(|e| e["animations"].as_array().into_iter().flatten().any(|a| a["name"] == pr["anim"]))
         .ok_or_else(|| anyhow!("the template has no projectile"))?;
+    // (and a clip of its end, which takes itself away after it is played)
+    let effect = format!("{id}_projectile_break");
+    let mut frames = frames_of(proj_entity, pr["break"].as_str().unwrap_or_default(), &pr["boxes"], &mut parts)?;
+    frames.push(Vec::new());
+    timeline(&effect, &BTreeMap::from([(frames.len() - 1, vec!["stop();".into(), "if (parent) parent.removeChild(this);".into()])]), &mut sources);
+    parts.clips.push(Clip { class: Some(effect.clone()), frames, labels: BTreeMap::new() });
     let frames = frames_of(proj_entity, pr["anim"].as_str().unwrap_or_default(), &pr["boxes"], &mut parts)?;
     parts.clips.push(Clip { class: None, frames, labels: BTreeMap::new() });
     let pc = parts.clips.len() - 1;
     parts.clips.push(Clip { class: Some(proj_class.clone()), frames: vec![vec![Place { depth: 1, what: What::Clip(pc), matrix: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0], name: Some("stance".into()), alpha: 1.0 }]],
         labels: BTreeMap::from([(0, "attack_idle".to_string())]) });
     sources.push(as3c::Source { path: format!("{proj_class}.as"), text: fill(include_str!("../templates/ssf2/stage/Clip.as"), &BTreeMap::from([("class", proj_class.clone())])) });
+
+    // its menu pictures: the clips the game looks up as `<id>_<what>`
+    let mut clips = vec![format!("{id}_fighter"), proj_class.clone(), effect.clone()];
+    for (what, p) in port["menu"].as_object().into_iter().flatten() {
+        let anim = p["anim"].as_str().unwrap_or_default();
+        let menus = entities.iter().find(|e| e["animations"].as_array().into_iter().flatten().any(|a| a["name"] == anim))
+            .ok_or_else(|| anyhow!("the template has no {anim} picture"))?;
+        let mut frames = frames_of(menus, anim, &Value::Null, &mut parts)?;
+        frames.truncate(1);
+        let by = n(&p["scale"]);
+        for place in frames.iter_mut().flatten() { place.matrix = place.matrix.map(|v| v * by); place.matrix[4] += n(&p["x"]); place.matrix[5] += n(&p["y"]); }
+        let class = format!("{id}_{what}");
+        parts.clips.push(Clip { class: Some(class.clone()), frames, labels: BTreeMap::new() });
+        sources.push(as3c::Source { path: format!("{class}.as"), text: fill(include_str!("../templates/ssf2/stage/Clip.as"), &BTreeMap::from([("class", class.clone())])) });
+        clips.push(class);
+    }
 
     // its sounds: every one of the template's, linked as `<id>_<file>`
     let mut sounds = Vec::new();
@@ -482,22 +558,23 @@ pub fn character(template: &Path, out: &Path, api: &ApiLayer) -> Result<PathBuf>
     let ext = format!("{id}Ext");
     let literal = |v: &Value| serde_json::to_string_pretty(v).unwrap_or_default();
     let mut cdata = port["stats"].as_object().cloned().unwrap_or_default();
-    for (k, v) in [("statsName", Value::from(id.as_str())), ("displayName", Value::from(display.as_str())), ("linkage_id", Value::from(format!("{id}_fighter"))), ("normalStats_id", Value::from(id.as_str()))] { cdata.insert(k.into(), v); }
+    for (k, v) in [("statsName", Value::from(id.as_str())), ("displayName", Value::from(display.as_str())), ("linkage_id", Value::from(format!("{id}_fighter"))), ("normalStats_id", Value::from(id.as_str())), ("thumbnail", Value::from(format!("{id}_head")))] { cdata.insert(k.into(), v); }
     cdata.insert("sounds".into(), port["sounds"].clone());
     let cdata = format!("{{ classAPI: {ext}, {}", literal(&Value::Object(cdata)).trim_start_matches('{'));
     let mut p = pr["stats"].as_object().cloned().unwrap_or_default();
     p.insert("linkage_id".into(), Value::from(proj_class.as_str()));
     p.insert("attack_idle".into(), serde_json::json!({ "attackBoxes": pr["attack"] }));
-    let pdata = format!("{{ {}: {{ classAPI: SSF2Projectile, {} }}", Value::from(proj_class.as_str()), literal(&Value::Object(p)).trim_start_matches('{'));
+    let pdata = format!("{{ {}: {{ classAPI: {proj_class}Ext, {} }}", Value::from(proj_class.as_str()), literal(&Value::Object(p)).trim_start_matches('{'));
     let adata = literal(&Value::Object(adata));
     let quoted_list = |v: &[String]| v.iter().map(|x| Value::from(x.as_str()).to_string()).collect::<Vec<_>>().join(", ");
     let values = BTreeMap::from([
         ("id", id.clone()), ("guid", ssf2_converter::uuid_gen::det_uuid(&format!("ssf2-new::{id}"))), ("getter", format!("get{id}")),
-        ("movieclips", quoted_list(&[format!("{id}_fighter"), proj_class.clone()])), ("sounds", quoted_list(&sounds)),
+        ("movieclips", quoted_list(&clips)), ("sounds", quoted_list(&sounds)),
         ("cdata", cdata.clone()), ("adata", adata.clone()), ("pdata", pdata.clone()), ("class", ext.clone()),
     ]);
     sources.push(as3c::Source { path: "Main.as".into(), text: fill(include_str!("../templates/ssf2/character/Main.as"), &values) });
     sources.push(as3c::Source { path: format!("{ext}.as"), text: fill(include_str!("../templates/ssf2/character/Ext.as"), &values) });
+    sources.push(as3c::Source { path: format!("{proj_class}Ext.as"), text: fill(include_str!("../templates/ssf2/character/Projectile.as"), &BTreeMap::from([("class", format!("{proj_class}Ext")), ("effect", effect)])) });
     parts.code = as3c::compile_beside(&api.classes, &sources).map_err(|e| anyhow!("the fighter's code does not compile: {}", e.join("; ")))?;
     parts.base = api.blocks.clone();
     write(out, &id, &package_build::swf(&parts, api.version, 30.0)?)
@@ -607,9 +684,16 @@ mod tests {
                 { "$id": "hit", "type": "COLLISION_BOX", "x": 13, "y": -39, "scaleX": 39, "scaleY": 13 }] })
         };
         let frames = port["frames"].as_array().unwrap();
-        let anims: std::collections::BTreeSet<&str> = frames.iter().flat_map(|f| f["anims"].as_array().unwrap()).map(|a| a.as_str().unwrap()).collect();
+        let anims: std::collections::BTreeSet<&str> = frames.iter().flat_map(|f| f["parts"].as_array().cloned().unwrap_or_else(|| vec![f.clone()]))
+            .flat_map(|p| p["anims"].as_array().unwrap().clone()).map(|a| a.as_str().unwrap().to_string()).map(|a| &*a.leak()).collect();
         write(&lib.join("entities/character.entity"), entity("charactertemplate", "g-body", &anims.into_iter().collect::<Vec<_>>()));
-        write(&lib.join("entities/shot.entity"), entity("charactertemplateShot", "g-shot", &["projectileIdle"]));
+        write(&lib.join("entities/shot.entity"), entity("charactertemplateShot", "g-shot", &["projectileIdle", "projectileDestroy"]));
+        write(&lib.join("entities/menu.entity"), entity("charactertemplateMenu", "g-body", &port["menu"].as_object().unwrap().values().map(|m| m["anim"].as_str().unwrap()).collect::<Vec<_>>()));
+        let color = |id: &str, c: &str| json!({ "$id": id, "name": id, "color": c });
+        let target = |id: &str, c: &str| json!({ "paletteColorId": id, "targetColor": c });
+        write(&lib.join("costumes.palettes"), json!({ "colors": [color("skin", "0xFF285AA0"), color("unused", "0xFF010203")], "maps": [
+            { "$id": "base", "name": "Base", "colors": [target("skin", "0xFF285AA0")], "pluginMetadata": { "com.fraymakers.FraymakersMetadata": { "isBase": true } } },
+            { "$id": "green", "name": "Green", "colors": [target("skin", "0xFF22AA33")], "pluginMetadata": { "com.fraymakers.FraymakersMetadata": { "isBase": false } } }] }));
 
         let path = super::character(&dir, &root.join("package"), &layer()).unwrap();
         // (in the package, at SSF2's size)
@@ -631,9 +715,16 @@ mod tests {
             .find(|e| e["animations"].as_array().is_some_and(|a| a.len() == labels.len())).expect("an entity with an animation for each label");
         let names: Vec<&str> = fighter["animations"].as_array().unwrap().iter().map(|a| a["name"].as_str().unwrap()).collect();
         assert_eq!(names, labels);
+        // (the template's own costumes, on the colours its art is drawn in; one that art does not use is left out)
+        super::costumes_of(&dir, &made).unwrap();
+        let palettes: Value = serde_json::from_str(&std::fs::read_to_string(made.join("library/costumes.palettes")).unwrap()).unwrap();
+        let green = palettes["maps"].as_array().unwrap().iter().find(|m| m["name"] == "Green").unwrap();
+        let skin = palettes["colors"].as_array().unwrap().iter().find(|c| c["color"] == "0xFF285AA0").unwrap();
+        assert_eq!(green["colors"].as_array().unwrap().len(), palettes["colors"].as_array().unwrap().len());
+        assert!(green["colors"].as_array().unwrap().iter().any(|t| t["paletteColorId"] == skin["$id"] && t["targetColor"] == "0xFF22AA33"));
         // (played a frame to each of the package's)
         assert_eq!(crate::native_project::fps_of(&made), crate::native_project::PACKAGE_FPS);
-        // (its jab: the port's three animations one after another, two, three and two frames, the box on the last of each)
+        // (its jab: the port's three animations one after another, two, three and two frames and each's last held one more, the box on the last of each)
         let by = |list: &str, id: &Value| fighter[list].as_array().unwrap().iter().find(|x| x["$id"] == *id).unwrap_or(&Value::Null);
         let jab = fighter["animations"].as_array().unwrap().iter().find(|a| a["name"] == "a").unwrap();
         // (what each layer of it shows on each frame)
@@ -642,11 +733,11 @@ mod tests {
         let at = |v: &Value| (!v.is_null()).then(|| ["x", "y", "scaleX", "scaleY"].map(|k| (v[k].as_f64().unwrap() * 100.0).round() / 100.0));
         let shown = |kind: &str| -> Vec<Vec<Option<[f64; 4]>>> { lines.iter().filter(|(k, _)| *k == kind).map(|(_, l)| l.iter().map(|v| at(v)).collect()).collect() };
         // (the template's sizes over the 1.3 Fraymakers is larger by)
-        assert_eq!(shown("IMAGE"), [vec![Some([-20.0, -50.0, 5.0, 6.25]); 7]]);
+        assert_eq!(shown("IMAGE"), [vec![Some([-20.0, -50.0, 5.0, 6.25]); 10]]);
         let (hit, hurt) = (Some([10.0, -30.0, 30.0, 10.0]), Some([-10.0, -50.0, 20.0, 50.0]));
         let mut boxes = shown("COLLISION_BOX");
         boxes.sort_by_key(|b| b[0].is_some());
-        assert_eq!(boxes, [vec![None, hit, None, hit, hit, None, hit], vec![hurt; 7]]);
+        assert_eq!(boxes, [vec![None, hit, hit, None, hit, hit, hit, None, hit, hit], vec![hurt; 10]]);
         let declared = crate::native_project::declared_of(&made).unwrap();
         // (under the id the package registers, which is the one the game asks for it by)
         assert_eq!(declared.keys().map(String::as_str).collect::<Vec<_>>(), ["charactertemplate"]);

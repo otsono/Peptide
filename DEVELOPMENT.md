@@ -549,9 +549,9 @@ the home screen's corner. playing the project:
   the official Fraymakers template of that kind, written as an SSF2 package and opened as any
   package is (`src/ssf2_new.rs`). the template's code is ported by hand in `templates/ssf2/<kind>/`:
   `port.jsonc` says which template animations make each fighter frame label, the frame scripts,
-  stats, attacks and projectile in SSF2's names and units, and the `.as` files are the classes it
-  is written with. the api layer a package is built on is read out of the installed game as the
-  project is made. From SSF2 File starts from a package instead.
+  stats, attacks, projectile and menu pictures in SSF2's names and units, and the `.as` files are the
+  classes it is written with. the template's costumes go in the project's palettes. the
+  api layer a package is built on is read out of the installed game as the project is made. From SSF2 File starts from a package instead.
 - **SSF2 export** -- a project native to SSF2 publishes as its own package: `peptide export
   --project <project.fraytools> [--out <dir>]` and the editor's Export (the costume table beside the
   package when its colours changed), `peptide ssf2 export
