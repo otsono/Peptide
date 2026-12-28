@@ -59,6 +59,12 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundleDocumentTypes</key>
   <array>
     <dict>
+      <key>CFBundleTypeName</key><string>Fraymakers Project</string>
+      <key>CFBundleTypeExtensions</key><array><string>fraytools</string></array>
+      <key>CFBundleTypeRole</key><string>Editor</string>
+      <key>LSHandlerRank</key><string>Alternate</string>
+    </dict>
+    <dict>
       <key>CFBundleTypeName</key><string>SSF2 Character</string>
       <key>CFBundleTypeExtensions</key><array><string>ssf</string></array>
       <key>CFBundleTypeRole</key><string>Viewer</string>

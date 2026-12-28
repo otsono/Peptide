@@ -173,18 +173,41 @@ pub(super) fn install_link_js(id: &str) -> String {
     format!("window.onInstallLink && onInstallLink({})", js_str(id))
 }
 
-/// Make this copy of Peptide the one the system opens for peptide:// links. macOS reads it
-/// from the app bundle; Windows and Linux are told here, each time the app starts, so a copy
-/// that was moved still works.
+/// What Windows is told of Peptide, as (key, value name, value), the empty name being the key's own: it
+/// opens peptide:// links, and is one of the apps a project or an SSF2 file can be opened with. which
+/// app opens those by itself stays the user's to pick.
+#[cfg(any(target_os = "windows", test))]
+fn windows_keys(exe: &str) -> Vec<(String, String, String)> {
+    let (classes, open) = (r"HKCU\Software\Classes", format!("\"{exe}\" \"%1\""));
+    let mut keys = vec![
+        (format!(r"{classes}\peptide"), String::new(), "URL:Peptide".to_string()),
+        (format!(r"{classes}\peptide"), "URL Protocol".to_string(), String::new()),
+        (format!(r"{classes}\peptide\shell\open\command"), String::new(), open.clone()),
+    ];
+    for (ext, what) in [("fraytools", "Fraymakers Project"), ("ssf", "SSF2 Character"), ("swf", "SSF2 Package")] {
+        let id = format!("Peptide.{ext}");
+        keys.push((format!(r"{classes}\{id}"), String::new(), what.to_string()));
+        keys.push((format!(r"{classes}\{id}\DefaultIcon"), String::new(), format!("\"{exe}\",0")));
+        keys.push((format!(r"{classes}\{id}\shell\open"), "FriendlyAppName".to_string(), "Peptide".to_string()));
+        keys.push((format!(r"{classes}\{id}\shell\open\command"), String::new(), open.clone()));
+        keys.push((format!(r"{classes}\.{ext}\OpenWithProgids"), id, String::new()));
+    }
+    keys
+}
+
+/// Make this copy of Peptide the one the system opens for peptide:// links, and offers for the
+/// files it opens. macOS reads both from the app bundle; Windows and Linux (links alone) are told
+/// here, each time the app starts, so a copy that was moved still works.
 pub(super) fn register_link_scheme() {
     let Ok(exe) = std::env::current_exe() else { return };
     #[cfg(target_os = "windows")]
     {
-        let key = r"HKCU\Software\Classes\peptide";
-        let run = |args: &[&str]| { let _ = crate::platform::no_console(std::process::Command::new("reg").args(args)).output(); };
-        run(&["add", key, "/ve", "/d", "URL:Peptide", "/f"]);
-        run(&["add", key, "/v", "URL Protocol", "/d", "", "/f"]);
-        run(&["add", &format!(r"{key}\shell\open\command"), "/ve", "/d", &format!("\"{}\" \"%1\"", exe.display()), "/f"]);
+        for (key, name, value) in windows_keys(&exe.display().to_string()) {
+            let mut add = std::process::Command::new("reg");
+            add.args(["add", &key]);
+            if name.is_empty() { add.arg("/ve"); } else { add.args(["/v", &name]); }
+            let _ = crate::platform::no_console(add.args(["/d", &value, "/f"])).output();
+        }
     }
     #[cfg(target_os = "linux")]
     {
@@ -696,4 +719,23 @@ fn recovery_unpref(project: &str) {
     let path = prefs_path();
     let Some(mut all) = std::fs::read_to_string(&path).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()) else { return };
     if all.as_object_mut().and_then(|o| o.remove(&recovery_pref(project))).is_some() { let _ = crate::platform::write_atomic(&path, all.to_string()); }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// every file Peptide opens is offered on Windows by a name that says how to open it, and no
+    /// file is taken from the app that opens it now
+    #[test]
+    fn windows_offers_peptide_for_its_files_and_takes_none() {
+        let keys = windows_keys(r"C:\Peptide\peptide.exe");
+        let value = |key: &str| keys.iter().find(|(k, name, _)| k == key && name.is_empty()).map(|(_, _, v)| v.as_str());
+        for ext in ["fraytools", "ssf", "swf"] {
+            let id = format!("Peptide.{ext}");
+            assert!(keys.iter().any(|(k, name, _)| *k == format!(r"HKCU\Software\Classes\.{ext}\OpenWithProgids") && *name == id));
+            assert_eq!(value(&format!(r"HKCU\Software\Classes\{id}\shell\open\command")), Some(r#""C:\Peptide\peptide.exe" "%1""#));
+            assert_eq!(value(&format!(r"HKCU\Software\Classes\.{ext}")), None);
+        }
+    }
 }
