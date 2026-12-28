@@ -287,6 +287,18 @@ pub struct FrameImageEntry {
     pub drawn: Drawn,
 }
 
+impl FrameImageEntry {
+    /// the picture where its animation is placed `by` away
+    pub(crate) fn shift(&mut self, by: [f64; 2]) {
+        self.world_tx += by[0];
+        self.world_ty += by[1];
+        self.anim_origin_x += by[0];
+        self.anim_origin_y += by[1];
+        if let Some((_, m)) = &mut self.baked { m[4] += by[0]; m[5] += by[1]; }
+        for e in self.under.iter_mut().flatten() { e.shift(by); }
+    }
+}
+
 /// where a frame's picture came from
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub enum Drawn {

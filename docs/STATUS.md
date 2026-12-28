@@ -3126,27 +3126,49 @@ export"), and SSF2 Live plays that package. what is still missing:
   from: the animation's own where the picture holds all a placement draws, else the pieces' inside
   the clip it places, each piece by its own (a picture drawn from the animation's placement and
   from pieces inside a clip it places moves each in its own clip: kirby's copied falcon punch).
-- box edits with no place in the package are reported, not written: a box frame past the end of the
-  clip it shows, a box layer on an animation with no box of the package, one the converter added
+- box edits with no place in the package are reported, not written: a box frame past the end of a
+  clip that keeps its length, a box layer on an animation with no box of the package, one the converter added
   for Fraymakers (the item box's custom boxes) edited (DEVELOPMENT "SSF2 boxes").
 - a picture edit changes the picture everywhere the package shows it: the package keeps one bitmap
   per picture, shared by every clip that places it. two files of the library drawn from one picture
   (two fighters of a package) are one edit: painted apart, one is put in and the other reported.
-- a picture's opacity edited, and an animation made shorter or taken out, are reported, not written:
-  the clip keeps its length and what it shows past the animation's end.
+- a picture's opacity is written on its placement (DEVELOPMENT "SSF2 animation pictures"). reported,
+  not written: the opacity of a picture the import drew from two or more pieces, and one wanted more
+  opaque than the faded clip it is in lets it be. a picture at no opacity at all does not come back in
+  when the package is imported again.
+- an animation made longer or shorter makes its clip as long (DEVELOPMENT "SSF2 clip lengths").
+  reported, not written: a clip another animation shows at another length, one the package plays
+  anywhere else, one an animation shows part of, one that shows nothing at all, and a cut that would take
+  a label or a frame its code goes to by number. a clip inside a longer one plays on in the new frames, whatever the layers show
+  there. a label inside the clip stays on the frame it is on. an animation taken out stays in the package.
+- two animations showing one clip: changed differently, the second gets its own copy of the clip where
+  its label places the clip itself. where it goes on with the first label's placement (most ground and
+  air specials), or the clip's class did not read whole, the first label's edits are written and the
+  second's reported. so is a frame of a short clip looping inside both, which each shows. changed on one
+  of them only, the clip changes for both, and that is not said. a
+  label placing the clip at another size or turn than the first one that placed it imports empty.
 - the written source names locals `localN` and untyped parameters `argN` (packages carry no
   names for them), and marks a value the decompiler can't read `(/* ? */ null)`. a field the
   class gets from outside the package (a clip's `x`) keeps its `this.`.
-- a stage's layout (its platforms, camera and the art placed on it) and a project's content names
-  and descriptions are reported on export, not written: a stage's layout is its code and clips, and
-  a name is text in the package's code, where the writer only changes numbers.
+- a stage's boundaries, spawn points and floors are written where the package places each as one piece.
+  reported, not written: its art, a platform added or taken out, its name (which the game has, not the
+  package) and any description (SSF2 shows none).
 - a new SSF2 fighter is played in the game (its moves, landings, grabs and throws, being hit, the
   ledge, its projectile, and its costumes, head and portrait). picking up and throwing items is not
   checked, and its select screen chip shows once Live has played it a match: the game reads the
   chips of the packages it has loaded.
-- a frame label is written back when its animation is renamed. a label or animation added in the
-  editor has no frames of the fighter's timeline to go on and is not written yet, and code that
-  sends the fighter to a renamed label by its old name is left as it is.
+- a frame label is written back when its animation is renamed. code that sends the fighter to a
+  renamed label by its old name is left as it is.
+- an animation added to a fighter becomes a label at the end of its timeline, with a clip and a class of
+  its own (DEVELOPMENT "SSF2 new animations"). its pictures, boxes, labels and frame scripts are written,
+  points and bodies are not. played in the game on an edited sandbag: a new move with values of its own
+  runs to its end and hits, a move made longer plays its new frames once the code that ends it is moved
+  to the new last frame, two moves that shared a clip each show their own opacity, and an added picture
+  wears the costumes. it plays only when
+  code sends the fighter to it, and its attacks need values under its name in the attack data; the export
+  says both. refused, and said: a fighter whose label frames do not all run one code (kirby), a name a
+  label has, a layer another animation is or was on, code that did not read or does not compile. one added to a
+  projectile, an effect, a menu entity or the second fighter of a package is not written.
 - SSF2 has no assists, and SSF2 Live plays a music project as one of no fighter: a stage picks its
   own music.
 - SSF2 Live plays a fighter the game ships in that fighter's slot, and lists one it does not have

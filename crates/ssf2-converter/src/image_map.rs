@@ -3,12 +3,13 @@
 //! and when it is published each image layer is compared with that, frame by frame: a picture moved,
 //! turned or scaled goes back into the placement it came from, one swapped for another picture has
 //! that placement show a shape painting the new one, one taken off a frame is taken off the clip
-//! there, and one put on a frame (or a whole new image layer) is placed on the clip there. a change
+//! there, and one put on a frame (or a whole new image layer) is placed on the clip there. an opacity
+//! changed goes into the colours of its placement. a change
 //! made in the editor's space is carried back through everything the import did to the picture on
 //! that frame, read off the frame itself: the clip placement, the shape's fill, and the pose the
 //! import gave it. a conversion records while `record` is held.
 
-use crate::box_map::{inverse, runs_now, symbol_on, then, Affine, Change, Plan, Slot};
+use crate::box_map::{inverse, runs_now, symbol_on, then, Affine, Change, Opacity, Plan, Slot};
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -91,6 +92,9 @@ pub struct LayerRead {
     /// of the package's clips (the placement a copy of it is placed by)
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub via: Vec<Option<Stack>>,
+    /// frames its clip was given to publish (`clip_length`) that show a clip inside it playing on
+    #[serde(skip)]
+    pub plays_on: Vec<usize>,
 }
 
 impl LayerRead {
@@ -188,7 +192,7 @@ pub(crate) fn seen_cut(from: &str, layer: &str, start: u32, end: u32) {
         stack: stacks(&was.stack), nest: stacks(&was.nest),
         pieces: was.pieces.iter().filter(|(i, _)| **i >= start && **i < end).map(|(i, p)| (i - start, p.clone())).collect(),
         piece_at: was.piece_at.iter().filter(|(i, _)| **i >= start && **i < end).map(|(i, p)| (i - start, p.clone())).collect(),
-        via: stacks(&was.via),
+        via: stacks(&was.via), ..Default::default()
     };
     v.layers.push(cut);
 }
@@ -280,7 +284,7 @@ pub fn keep(reads: &[LayerRead], painters: &BTreeMap<u16, Painter>, entities: &[
 
 /// the editor's space to a clip's on a frame, and that frame: read off a frame of the layer (or
 /// of another layer of its animation) where the import placed a picture of the package
-fn clip_space(src: &Src, was: &(String, Pose)) -> Option<Affine> {
+pub fn clip_space(src: &Src, was: &(String, Pose)) -> Option<Affine> {
     Some(then(&then(&src.matrix, &src.fill), &inverse(&drawn(&was.1))?))
 }
 
@@ -293,17 +297,17 @@ fn clip_space(src: &Src, was: &(String, Pose)) -> Option<Affine> {
 /// inside other clips, are both written: the placement the later one comes through places a copy of
 /// the clip, which takes its edits (and every other frame shown through that placement). two that
 /// reach it through one placement are one picture of the package, and said not written.
-pub fn plan(kept: &Images, entities: &[(String, Value)], painters: &HashMap<String, Painter>) -> Result<Plan> {
+pub fn plan(kept: &Images, entities: &[(String, Value)], painters: &HashMap<String, Painter>, fresh: &[crate::box_map::Fresh]) -> Result<Plan> {
     // (the copies: by the placement that places one, and the clip it copies, the copy's id. an id
     // past any a package uses until it is written, where the package gives it one it has free)
     let mut forks: BTreeMap<(u16, u16, u16), u16> = BTreeMap::new();
     loop {
-        let (mut plan, more) = plan_once(kept, entities, painters, &forks)?;
+        let (mut plan, more) = plan_once(kept, entities, painters, &forks, fresh)?;
         let fresh: Vec<(u16, u16, u16)> = more.into_iter().filter(|f| !forks.contains_key(f)).collect();
         if fresh.is_empty() || forks.len() > 64 {
             for ((clip, depth, of), id) in &forks {
-                if !plan.changes.contains(&Change::Copy { of: *of, id: *id }) { plan.changes.push(Change::Copy { of: *of, id: *id }); }
-                plan.changes.push(Change::Point { clip: *clip, depth: *depth, from: *of, to: *id });
+                if !plan.changes.contains(&Change::Copy { of: *of, id: *id, class: None }) { plan.changes.push(Change::Copy { of: *of, id: *id, class: None }); }
+                plan.changes.push(Change::Point { clip: *clip, depth: *depth, from: *of, to: *id, frame: None });
                 // (the copy is named by the animation whose edits went into it)
                 let theirs = format!("clip {id} inside it changed, wherever it is placed");
                 let at = plan.written.iter().find_map(|w| w.split_once(": ").filter(|(_, n)| *n == theirs).map(|(l, _)| l.to_string()));
@@ -320,7 +324,7 @@ pub fn plan(kept: &Images, entities: &[(String, Value)], painters: &HashMap<Stri
 
 /// one plan with the copies `forks` made: the edits that come through a placement placing a copy
 /// are the copy's. what it gives back too: the copies it wants made
-fn plan_once(kept: &Images, entities: &[(String, Value)], painters: &HashMap<String, Painter>, forks: &BTreeMap<(u16, u16, u16), u16>) -> Result<(Plan, BTreeSet<(u16, u16, u16)>)> {
+fn plan_once(kept: &Images, entities: &[(String, Value)], painters: &HashMap<String, Painter>, forks: &BTreeMap<(u16, u16, u16), u16>, fresh: &[crate::box_map::Fresh]) -> Result<(Plan, BTreeSet<(u16, u16, u16)>)> {
     let copied;
     let kept = if forks.is_empty() { kept } else {
         let mut k = kept.clone();
@@ -355,9 +359,24 @@ fn plan_once(kept: &Images, entities: &[(String, Value)], painters: &HashMap<Str
             for a in &k.anims { spaces.entry((k.entity.as_str(), a.as_str())).or_default().entry(r * k.step).or_insert((s.clip, s.frame, space)); }
         }
     }
+    // (a frame with no picture of the package's own is a frame of its clip all the same, where the
+    // animation plays that clip straight through and draws it in one place)
+    let mut runs: HashMap<(&str, &str), usize> = HashMap::new();
+    for k in &kept.layers { for a in &k.anims { let n = runs.entry((k.entity.as_str(), a.as_str())).or_default(); *n = (*n).max(k.read.frames.len() * k.step); } }
+    for (key, at) in &mut spaces {
+        let step = kept.layers.iter().find(|k| k.entity == key.0 && k.anims.iter().any(|a| a == key.1)).map_or(1, |k| k.step.max(1));
+        let Some((&i, &(clip, frame, space))) = at.first_key_value() else { continue };
+        let Some(from) = (frame as usize).checked_sub(i / step) else { continue };
+        if !at.iter().all(|(i, (c, f, s))| *c == clip && *f as usize == from + i / step && s.iter().zip(&space).all(|(a, b)| (a - b).abs() < 1e-3)) { continue }
+        for i in (0..runs.get(key).copied().unwrap_or(0)).step_by(step) { at.entry(i).or_insert((clip, (from + i / step) as u16, space)); }
+    }
+    for f in fresh {
+        let at = spaces.entry((f.entity.as_str(), f.anim.as_str())).or_default();
+        for i in 0..f.frames { at.entry(i * f.step).or_insert((f.clip, i as u16, f.space)); }
+    }
     let mut want = |key: (u16, u16, String), change: Option<Change>, by: String, edited: bool, via: Option<Stack>, plan: &mut Plan| {
         match set.get(&key) {
-            Some((other, who, true, was)) if edited && *other != change => match (via, was) {
+            Some((other, who, true, was)) if edited && !match (other, &change) { (Some(a), Some(b)) => a.alike(b), (a, b) => a == b } => match (via, was) {
                 // (two engine frames of one frame of the clip: the package plays 30 frames a second)
                 _ if by.rsplit_once(" frame ").zip(who.rsplit_once(" frame ")).is_some_and(|((a, n), (b, m))| a == b && n.parse::<i64>().ok().zip(m.parse::<i64>().ok()).is_some_and(|(n, m)| (n - m).abs() == 1)) =>
                     plan.not_written.push(format!("{by}: one frame of the package's clip with {who} (it plays 30 frames a second, each two of the editor's), set differently")),
@@ -393,9 +412,12 @@ fn plan_once(kept: &Images, entities: &[(String, Value)], painters: &HashMap<Str
             continue
         };
         let (line, alpha) = e.timeline(&k.read.layer);
-        let faded = line.iter().zip(&alpha).enumerate().filter(|(i, (n, a))| n.is_some() && !k.alpha.is_empty() && (k.alpha.get(*i).copied().unwrap_or(1.0) - **a).abs() >= SAME).count();
-        if faded > 0 { plan.not_written.push(format!("{label}: the opacity of {faded} picture frame(s)")); }
-        let mut changed = 0;
+        // (an opacity now and as imported, where it differs)
+        let faded = |i: usize| -> Option<(f64, f64)> {
+            let (now, was) = (*alpha.get(i)?, if k.alpha.is_empty() { return None } else { k.alpha.get(i).copied().unwrap_or(1.0) });
+            (line.get(i)?.is_some() && (now - was).abs() >= SAME).then_some((now, was))
+        };
+        let (mut changed, mut unfaded) = (BTreeSet::new(), 0);
         // the clips the animation places that its edits are written into (every place they show)
         let mut inside: BTreeSet<u16> = BTreeSet::new();
         let step = k.step.max(1);
@@ -407,13 +429,33 @@ fn plan_once(kept: &Images, entities: &[(String, Value)], painters: &HashMap<Str
             // (an engine frame inside one recorded frame is that frame of the package's clip too: left as
             // imported, it goes with the frame it starts on; edited, it is written there, as any other
             // frame showing that frame of the clip)
-            if i % step != 0 && !edited { continue }
+            if i % step != 0 && !edited && faded(i).is_none() { continue }
             // (the animation ends before this frame, and the package's clip does not)
             if now.is_none() && i >= runs {
                 if was.is_some() && !k.read.frames.is_empty() { shorter.entry(label.clone()).or_insert(runs); }
                 continue
             }
+            if k.read.plays_on.contains(&(i / step)) { continue }
             let src = k.read.frames.get(i / step).copied().flatten();
+            if let (Some((to, from)), Some(_)) = (faded(i), &was) {
+                let nested = k.read.nest.get(i / step).is_some_and(Option::is_some);
+                // (what it was imported at is the opacity of its own placement, times those of the clips it is in.
+                // drawn from one piece, it has that piece's opacity in it, and drawn from several, no one of them has it)
+                let at = match (src, k.read.pieces.get(&(i / step)).map(|(_, p)| p.as_slice())) {
+                    (Some(s), _) if !nested => Some((s, Opacity::To(to))),
+                    (Some(s), _) if from >= SAME => Some((s, Opacity::Times(to / from))),
+                    (None, Some([s])) if from >= SAME => Some((*s, Opacity::Times(to / from))),
+                    _ => None,
+                };
+                match at {
+                    Some((s, to)) => {
+                        want((s.clip, s.frame, format!("a{}", s.depth)), Some(Change::Fade { clip: s.clip, at: Slot::Depth(s.depth), frame: s.frame, to }), by.clone(), true, k.read.via.get(i / step).copied().flatten(), &mut plan);
+                        changed.insert(i);
+                        if nested { inside.insert(s.clip); }
+                    }
+                    None => unfaded += 1,
+                }
+            }
             match (src, &was) {
                 // a placement of the package's own on this frame: it moves, swaps, goes, or stays
                 (Some(s), Some(w)) => {
@@ -431,7 +473,7 @@ fn plan_once(kept: &Images, entities: &[(String, Value)], painters: &HashMap<Str
                         }
                         Some(_) => None,
                     };
-                    if change.is_some() { changed += 1; }
+                    if change.is_some() { changed.insert(i); }
                     if change.is_some() && k.read.nest.get(i / step).is_some_and(Option::is_some) { inside.insert(s.clip); }
                     want(key, change, by, edited, k.read.via.get(i / step).copied().flatten(), &mut plan);
                 }
@@ -445,9 +487,11 @@ fn plan_once(kept: &Images, entities: &[(String, Value)], painters: &HashMap<Str
                     let Some(&(shape, fill)) = painters.get(&n.0) else { plan.not_written.push(format!("{by}: a picture the package has no shape for")); continue };
                     let Some(unfill) = inverse(&fill) else { continue };
                     let matrix = then(&space, &then(&drawn(&n.1), &unfill));
-                    want((clip, frame, k.read.layer.to_string()), Some(Change::Add { clip, chain: k.read.layer.clone(), frame, shape, name: String::new(), matrix }), by, true, None, &mut plan);
+                    want((clip, frame, k.read.layer.to_string()), Some(Change::Add { clip, chain: k.read.layer.clone(), frame, shape, name: String::new(), matrix }), by.clone(), true, None, &mut plan);
+                    let to = alpha.get(i).copied().unwrap_or(1.0);
+                    if 1.0 - to >= SAME { want((clip, frame, format!("a{}", k.read.layer)), Some(Change::Fade { clip, at: Slot::Chain(k.read.layer.clone()), frame, to: Opacity::To(to) }), by, true, None, &mut plan); }
                     placed.push((k.entity.clone(), k.read.layer.clone(), clip, frame, i));
-                    changed += 1;
+                    changed.insert(i);
                 }
                 (_, _) if edited && k.read.held.contains(&(i / step)) => plan.not_written.push(format!("{by}: held over from a frame before, where the package's clip places nothing new")),
                 // a picture drawn from several pieces: moved, turned or scaled, every piece goes alike; taken off, every one goes
@@ -483,7 +527,7 @@ fn plan_once(kept: &Images, entities: &[(String, Value)], painters: &HashMap<Str
                                 let (Change::Move { clip, depth, frame, .. } | Change::Swap { clip, depth, frame, .. } | Change::Gone { clip, depth, frame }) = c else { continue };
                                 want((clip, frame, format!("d{depth}")), Some(c), by.clone(), true, None, &mut plan);
                             }
-                            changed += 1;
+                            changed.insert(i);
                         }
                         None => plan.not_written.push(format!("{by}: a picture the package has no shape for")),
                     }
@@ -493,10 +537,11 @@ fn plan_once(kept: &Images, entities: &[(String, Value)], painters: &HashMap<Str
                 _ => {}
             }
         }
-        if changed > 0 { plan.written.push(format!("{label}: {changed} picture frame(s)")); }
+        if unfaded > 0 { plan.not_written.push(format!("{label}: the opacity of {unfaded} picture frame(s), which no one placement of the package has")); }
+        if !changed.is_empty() { plan.written.push(format!("{label}: {} picture frame(s)", changed.len())); }
         for clip in inside { plan.written.push(format!("{label}: clip {clip} inside it changed, wherever it is placed")); }
     }
-    for (label, runs) in shorter { plan.not_written.push(format!("{label}: now {runs} frame(s), but the package's clip keeps its length, with its pictures past them as they were")); }
+    for (label, runs) in shorter { plan.not_written.push(format!("{label}: now {runs} frame(s), but the package's clip is longer, with its pictures past them as they were")); }
     // image layers the import did not make: placed on the clip their animation shows
     for (path, e) in &ents {
         for (id, l) in &e.layers {
@@ -505,8 +550,7 @@ fn plan_once(kept: &Images, entities: &[(String, Value)], painters: &HashMap<Str
             let label = format!("{path} {} {}", anims.first().map(String::as_str).unwrap_or(""), l["name"].as_str().unwrap_or(id));
             let mut added = 0;
             let (line, alpha) = e.timeline(id);
-            let faded = line.iter().zip(&alpha).filter(|(n, a)| n.is_some() && (1.0 - **a).abs() >= SAME).count();
-            if faded > 0 { plan.not_written.push(format!("{label}: the opacity of {faded} picture frame(s)")); }
+
             for (i, n) in line.iter().enumerate() {
                 let Some(n) = n else { continue };
                 let by = format!("{label} frame {}", i + 1);
@@ -516,11 +560,12 @@ fn plan_once(kept: &Images, entities: &[(String, Value)], painters: &HashMap<Str
                     plan.not_written.push(format!("{by}: a frame the package's clip has no frame of its own for"));
                     continue
                 };
-                if j != i && line.get(j) == Some(&Some(n.clone())) { continue }
+                if j != i && line.get(j) == Some(&Some(n.clone())) && alpha[j] == alpha[i] { continue }
                 let Some(&(shape, fill)) = painters.get(&n.0) else { plan.not_written.push(format!("{by}: a picture the package has no shape for")); continue };
                 let Some(unfill) = inverse(&fill) else { continue };
                 let matrix = then(&space, &then(&drawn(&n.1), &unfill));
-                want((clip, frame, id.to_string()), Some(Change::Add { clip, chain: id.to_string(), frame, shape, name: String::new(), matrix }), by, true, None, &mut plan);
+                want((clip, frame, id.to_string()), Some(Change::Add { clip, chain: id.to_string(), frame, shape, name: String::new(), matrix }), by.clone(), true, None, &mut plan);
+                if 1.0 - alpha[i] >= SAME { want((clip, frame, format!("a{id}")), Some(Change::Fade { clip, at: Slot::Chain(id.to_string()), frame, to: Opacity::To(alpha[i]) }), by, true, None, &mut plan); }
                 placed.push((path.to_string(), id.to_string(), clip, frame, i));
                 added += 1;
             }
@@ -769,7 +814,7 @@ mod tests {
         let moved = at(&[2.0, 0.0, 0.0, 2.0, 30.0, 20.0]);
         let now = entity(&[Some(("a", moved)), Some(("b", was)), None]);
         let painters = HashMap::from([("b".to_string(), (9u16, [0.5, 0.0, 0.0, 0.5, 0.0, 0.0]))]);
-        let p = plan(&kept, &[("e".into(), now)], &painters).unwrap();
+        let p = plan(&kept, &[("e".into(), now)], &painters, &[]).unwrap();
         let close = |a: &Affine, b: &Affine| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-6);
         match &p.changes[0] { Change::Move { frame: 0, depth: 3, matrix, .. } => assert!(close(matrix, &[2.0, 0.0, 0.0, 2.0, 30.0, 20.0]), "{matrix:?}"), c => panic!("{c:?}") }
         // (shape 9 paints its picture at half size, so it is placed at twice the scale)
@@ -792,7 +837,7 @@ mod tests {
         e["keyframes"][0]["tweened"] = json!(true);
         e["keyframes"][0]["tweenType"] = json!("EASE_IN_QUAD");
         let xs = |e: &Value| -> Vec<(u16, f64)> {
-            plan(&still(5), &[("e".into(), e.clone())], &HashMap::new()).unwrap().changes.iter().map(|c| match c { Change::Move { frame, matrix, .. } => (*frame, matrix[4]), c => panic!("{c:?}") }).collect()
+            plan(&still(5), &[("e".into(), e.clone())], &HashMap::new(), &[]).unwrap().changes.iter().map(|c| match c { Change::Move { frame, matrix, .. } => (*frame, matrix[4]), c => panic!("{c:?}") }).collect()
         };
         assert_eq!(xs(&e), vec![(1, 0.5), (2, 2.0), (3, 4.5), (4, 8.0)]);
         e["keyframes"][0]["pluginMetadata"] = json!({ META: { "tweenStep": 2 } });
@@ -800,18 +845,43 @@ mod tests {
     }
 
     #[test]
-    fn an_opacity_and_an_animation_cut_short_or_taken_out_are_said_not_written() {
-        let at = |a: f64, n: usize| { let mut e = entity(&vec![Some(("a", [0.0, 0.0, 1.0, 1.0, 0.0])); n]); e["symbols"][0]["alpha"] = json!(a); e };
-        let run = |e: Value| plan(&still(4), &[("e".into(), e)], &HashMap::new()).unwrap();
-        assert!(run(at(1.0, 4)).not_written.is_empty());
-        let p = run(at(0.3, 4));
-        assert_eq!((p.changes.len(), p.not_written), (0, vec!["e stand: the opacity of 1 picture frame(s)".to_string()]));
-        let p = run(at(1.0, 2));
+    fn an_animation_cut_short_or_taken_out_is_said_not_written() {
+        let at = |n: usize| entity(&vec![Some(("a", [0.0, 0.0, 1.0, 1.0, 0.0])); n]);
+        let run = |e: Value| plan(&still(4), &[("e".into(), e)], &HashMap::new(), &[]).unwrap();
+        assert!(run(at(4)).not_written.is_empty());
+        let p = run(at(2));
         assert!(p.changes.is_empty() && p.not_written.len() == 1 && p.not_written[0].contains("now 2 frame(s)"), "{p:?}");
-        let mut e = at(1.0, 4);
+        let mut e = at(4);
         e["animations"] = json!([]);
         let p = run(e);
         assert!(p.changes.is_empty() && p.not_written.len() == 1 && p.not_written[0].contains("taken out"), "{p:?}");
+    }
+
+    #[test]
+    fn an_opacity_goes_to_the_placement_a_picture_is_drawn_by() {
+        let mut faded = entity(&[Some(("a", [0.0, 0.0, 1.0, 1.0, 0.0])), Some(("a", [0.0, 0.0, 1.0, 1.0, 0.0]))]);
+        faded["symbols"][0]["alpha"] = json!(0.3);
+        let run = |k: &Images| plan(k, &[("e".into(), faded.clone())], &HashMap::new(), &[]).unwrap();
+        let fade = |clip, depth, to| Change::Fade { clip, at: Slot::Depth(depth), frame: 0, to };
+        // the clip's own: at what the editor says
+        let p = run(&still(2));
+        assert_eq!((p.changes, p.not_written.len(), &p.written[..]), (vec![fade(5, 3, Opacity::To(0.3))], 0, &["e stand: 1 picture frame(s)".to_string()][..]));
+        // one of a clip placed there, imported at 0.6 with the clip's own fade in it: half what it was
+        let mut nested = still(2);
+        let l = &mut nested.layers[0];
+        l.alpha[0] = 0.6;
+        l.read.nest = vec![Some(Stack { clip: 5, frame: 0, depth: 3, clips: None }); 2];
+        assert_eq!(run(&nested).changes, vec![fade(5, 3, Opacity::Times(0.5))]);
+        // drawn from one piece, which has a look of its own; from two, neither has the picture's opacity
+        let mut merged = still(2);
+        let l = &mut merged.layers[0];
+        let piece = l.read.frames[0].take().unwrap();
+        l.read.merged = vec![0];
+        l.read.pieces = BTreeMap::from([(0, (piece.matrix, vec![piece]))]);
+        assert_eq!(run(&merged).changes, vec![fade(5, 3, Opacity::Times(0.3))]);
+        merged.layers[0].read.pieces = BTreeMap::from([(0, (piece.matrix, vec![piece, Src { depth: 4, ..piece }]))]);
+        let p = run(&merged);
+        assert!(p.changes.is_empty() && p.written.is_empty() && p.not_written.len() == 1 && p.not_written[0].contains("the opacity of 1 picture"), "{p:?}");
     }
 
     #[test]
@@ -833,23 +903,23 @@ mod tests {
         let d = |s: &Slot| match s { Slot::Depth(d) => *d, Slot::Chain(_) => 0 };
         let clips = |p: &Plan| p.changes.iter().filter_map(|c| match c { Change::Clip { at, to, .. } => Some((d(at), to.as_ref().map(d))), _ => None }).collect::<Vec<_>>();
         // A made a mask over B: it masks depth 4 and not 6
-        let p = plan(&kept(None), &[("e".into(), entity([json!({ "mask": true }), json!({ "maskedBy": "A" }), json!({})]))], &HashMap::new()).unwrap();
+        let p = plan(&kept(None), &[("e".into(), entity([json!({ "mask": true }), json!({ "maskedBy": "A" }), json!({})]))], &HashMap::new(), &[]).unwrap();
         assert_eq!(clips(&p), vec![(2, Some(4))]);
         // over C as well: through 6
-        let p = plan(&kept(None), &[("e".into(), entity([json!({ "mask": true }), json!({ "maskedBy": "A" }), json!({ "maskedBy": "A" })]))], &HashMap::new()).unwrap();
+        let p = plan(&kept(None), &[("e".into(), entity([json!({ "mask": true }), json!({ "maskedBy": "A" }), json!({ "maskedBy": "A" })]))], &HashMap::new(), &[]).unwrap();
         assert_eq!(clips(&p), vec![(2, Some(6))]);
         // over C and not B: B sits between, so it is said, not written
-        let p = plan(&kept(None), &[("e".into(), entity([json!({ "mask": true }), json!({}), json!({ "maskedBy": "A" })]))], &HashMap::new()).unwrap();
+        let p = plan(&kept(None), &[("e".into(), entity([json!({ "mask": true }), json!({}), json!({ "maskedBy": "A" })]))], &HashMap::new(), &[]).unwrap();
         assert!(clips(&p).is_empty() && p.not_written.len() == 1, "{:?}", p.not_written);
         // the package's own mask, as it was: nothing to write; no longer a mask: masks nothing
-        let p = plan(&kept(Some(4)), &[("e".into(), entity([json!({ "mask": true }), json!({ "maskedBy": "A" }), json!({})]))], &HashMap::new()).unwrap();
+        let p = plan(&kept(Some(4)), &[("e".into(), entity([json!({ "mask": true }), json!({ "maskedBy": "A" }), json!({})]))], &HashMap::new(), &[]).unwrap();
         assert!(p.changes.is_empty(), "{:?}", p.changes);
-        let p = plan(&kept(Some(4)), &[("e".into(), entity([json!({}), json!({}), json!({})]))], &HashMap::new()).unwrap();
+        let p = plan(&kept(Some(4)), &[("e".into(), entity([json!({}), json!({}), json!({})]))], &HashMap::new(), &[]).unwrap();
         assert_eq!(clips(&p), vec![(2, None)]);
         // C put in A's group over B, as the editor stacks a group: the frame is stacked again, A masking C
         let mut e = entity([json!({ "mask": true }), json!({}), json!({ "maskedBy": "A" })]);
         e["animations"][0]["layers"] = json!(["A", "C", "B"]);
-        let p = plan(&kept(None), &[("e".into(), e)], &HashMap::new()).unwrap();
+        let p = plan(&kept(None), &[("e".into(), e)], &HashMap::new(), &[]).unwrap();
         assert!(p.not_written.is_empty(), "{:?}", p.not_written);
         assert!(p.changes.contains(&Change::Order { clip: 5, frame: 0, slots: vec![Slot::Depth(6), Slot::Depth(4)] }), "{:?}", p.changes);
         assert_eq!(clips(&p), vec![(2, Some(6))]);
@@ -873,13 +943,13 @@ mod tests {
         };
         let clips = |p: &Plan| p.changes.iter().filter_map(|c| match c { Change::Clip { clip, at: Slot::Depth(d), to, .. } => Some((*clip, *d, to.as_ref().map(|t| match t { Slot::Depth(d) => *d, Slot::Chain(_) => 0 }))), _ => None }).collect::<Vec<_>>();
         // A made a mask over B: clip 9's depth 1 masks through its depth 2, and clip 5 is left alone
-        let p = plan(&kept(None), &[("e".into(), entity([json!({ "mask": true }), json!({ "maskedBy": "A" }), json!({})]))], &HashMap::new()).unwrap();
+        let p = plan(&kept(None), &[("e".into(), entity([json!({ "mask": true }), json!({ "maskedBy": "A" }), json!({})]))], &HashMap::new(), &[]).unwrap();
         assert!(p.not_written.is_empty(), "{:?}", p.not_written);
         assert_eq!(clips(&p), vec![(9, 1, Some(2))]);
         // clip 9's own mask, as it was: nothing to write; no longer a mask: masks nothing
-        let p = plan(&kept(Some(2)), &[("e".into(), entity([json!({ "mask": true }), json!({ "maskedBy": "A" }), json!({})]))], &HashMap::new()).unwrap();
+        let p = plan(&kept(Some(2)), &[("e".into(), entity([json!({ "mask": true }), json!({ "maskedBy": "A" }), json!({})]))], &HashMap::new(), &[]).unwrap();
         assert!(p.changes.is_empty(), "{:?}", p.changes);
-        let p = plan(&kept(Some(2)), &[("e".into(), entity([json!({}), json!({}), json!({})]))], &HashMap::new()).unwrap();
+        let p = plan(&kept(Some(2)), &[("e".into(), entity([json!({}), json!({}), json!({})]))], &HashMap::new(), &[]).unwrap();
         assert_eq!(clips(&p), vec![(9, 1, None)]);
     }
 
@@ -892,7 +962,7 @@ mod tests {
             read: LayerRead { layer: "L".into(), frames: vec![src], stack: vec![Some(Stack { clip: 5, frame: 0, depth: 3, clips: None })],
                 nest: vec![Some(Stack { clip: 9, frame: 0, depth: 2, clips: None })], ..Default::default() },
             was: vec![Some(("a".into(), [14.0, 0.0, 1.0, 1.0, 0.0]))] }], painters: BTreeMap::new() };
-        let p = plan(&kept, &[("e".into(), entity(&[Some(("a", [20.0, 0.0, 1.0, 1.0, 0.0]))]))], &HashMap::new()).unwrap();
+        let p = plan(&kept, &[("e".into(), entity(&[Some(("a", [20.0, 0.0, 1.0, 1.0, 0.0]))]))], &HashMap::new(), &[]).unwrap();
         assert!(p.not_written.is_empty(), "{:?}", p.not_written);
         assert_eq!(p.changes, vec![Change::Move { clip: 9, depth: 2, frame: 0, matrix: [1.0, 0.0, 0.0, 1.0, 10.0, 0.0] }]);
         assert!(p.written.iter().any(|w| w.contains("clip 9 inside it changed")), "{:?}", p.written);
@@ -917,16 +987,16 @@ mod tests {
             "keyframes": [{ "$id": "kp", "length": 1, "symbol": "sp", "tweened": false }, { "$id": "km", "length": 1, "symbol": "sm", "tweened": false }],
             "symbols": [{ "$id": "sp", "imageAsset": "p", "x": 0.0, "y": 0.0, "scaleX": 1.0, "scaleY": 1.0, "rotation": 0.0 },
                         { "$id": "sm", "imageAsset": "m", "x": mx, "y": 0.0, "scaleX": 1.0, "scaleY": 1.0, "rotation": 0.0 }] });
-        let p = plan(&kept, &[("e".into(), e(10.0))], &HashMap::new()).unwrap();
+        let p = plan(&kept, &[("e".into(), e(10.0))], &HashMap::new(), &[]).unwrap();
         assert!(p.not_written.is_empty(), "{:?}", p.not_written);
         let moves: Vec<(u16, f64)> = p.changes.iter().filter_map(|c| match c { Change::Move { depth, matrix, .. } => Some((*depth, matrix[4])), _ => None }).collect();
         assert_eq!(moves.len(), 2, "{:?}", p.changes);
         assert!(moves.iter().any(|(d, x)| *d == 3 && (x - 15.0).abs() < 1e-6) && moves.iter().any(|(d, x)| *d == 4 && (x - 19.0).abs() < 1e-6), "{moves:?}");
-        assert!(plan(&kept, &[("e".into(), e(0.0))], &HashMap::new()).unwrap().changes.is_empty());
+        assert!(plan(&kept, &[("e".into(), e(0.0))], &HashMap::new(), &[]).unwrap().changes.is_empty());
         // drawn as another picture: the first piece's placement shows it where the picture is, the other goes
         let mut j = e(0.0);
         j["symbols"][1]["imageAsset"] = json!("x");
-        let p = plan(&kept, &[("e".into(), j)], &HashMap::from([("x".to_string(), (9u16, plain))])).unwrap();
+        let p = plan(&kept, &[("e".into(), j)], &HashMap::from([("x".to_string(), (9u16, plain))]), &[]).unwrap();
         assert!(p.not_written.is_empty(), "{:?}", p.not_written);
         assert_eq!(p.changes, vec![Change::Swap { clip: 5, depth: 3, frame: 0, shape: 9, matrix: plain }, Change::Gone { clip: 5, depth: 4, frame: 0 }]);
     }
@@ -940,8 +1010,8 @@ mod tests {
         let kept = Images { layers: vec![Kept { entity: "e".into(), anims: vec!["stand".into()], step: 1, sits: None, alpha: vec![],
             read: LayerRead { layer: "L".into(), frames: vec![Some(Src { clip: 5, frame: 0, depth: 3, shape: 7, matrix: skew, fill })], ..Default::default() },
             was: vec![Some(("a".into(), [3.0, 4.0, 1.0, 1.0, 0.0]))] }], painters: BTreeMap::new() };
-        assert!(plan(&kept, &[("e".into(), entity(&[Some(("a", [3.0, 4.0, 1.0, 1.0, 0.0]))]))], &HashMap::new()).unwrap().changes.is_empty());
-        let p = plan(&kept, &[("e".into(), entity(&[Some(("a", [13.0, 4.0, 1.0, 1.0, 0.0]))]))], &HashMap::new()).unwrap();
+        assert!(plan(&kept, &[("e".into(), entity(&[Some(("a", [3.0, 4.0, 1.0, 1.0, 0.0]))]))], &HashMap::new(), &[]).unwrap().changes.is_empty());
+        let p = plan(&kept, &[("e".into(), entity(&[Some(("a", [13.0, 4.0, 1.0, 1.0, 0.0]))]))], &HashMap::new(), &[]).unwrap();
         assert!(p.not_written.is_empty(), "{:?}", p.not_written);
         let [Change::Move { clip: 5, depth: 3, matrix, .. }] = p.changes.as_slice() else { panic!("{:?}", p.changes) };
         assert!(matrix.iter().zip([1.0, 0.0, 0.5, 1.0, 10.0, 0.0]).all(|(a, b)| (a - b).abs() < 1e-9), "{matrix:?}");
@@ -956,7 +1026,7 @@ mod tests {
         let kept = Images { layers: vec![Kept { entity: "e".into(), anims: vec!["stand".into()], step: 1, sits: None, alpha: vec![], was: vec![Some(("m".into(), pose))],
             read: LayerRead { layer: "L".into(), frames: vec![None], merged: vec![0], pieces: BTreeMap::from([(0, (plain, vec![piece(5, 3), piece(9, 1)]))]),
                 piece_at: BTreeMap::from([(0, vec![plain, [2.0, 0.0, 0.0, 2.0, 0.0, 0.0]])]), ..Default::default() } }], painters: BTreeMap::new() };
-        let p = plan(&kept, &[("e".into(), entity(&[Some(("m", [10.0, 0.0, 1.0, 1.0, 0.0]))]))], &HashMap::new()).unwrap();
+        let p = plan(&kept, &[("e".into(), entity(&[Some(("m", [10.0, 0.0, 1.0, 1.0, 0.0]))]))], &HashMap::new(), &[]).unwrap();
         assert!(p.not_written.is_empty(), "{:?}", p.not_written);
         let moves: Vec<(u16, f64)> = p.changes.iter().filter_map(|c| match c { Change::Move { clip, matrix, .. } => Some((*clip, matrix[4])), _ => None }).collect();
         assert_eq!(moves, vec![(5, 10.0), (9, 20.0)]);
@@ -980,10 +1050,10 @@ mod tests {
             }
             e
         };
-        let p = plan(&kept, &[("e".into(), entity([json!({ "mask": true }), json!({ "maskedBy": "A1" }), json!({}), json!({ "mask": true }), json!({ "maskedBy": "A2" }), json!({})]))], &HashMap::new()).unwrap();
+        let p = plan(&kept, &[("e".into(), entity([json!({ "mask": true }), json!({ "maskedBy": "A1" }), json!({}), json!({ "mask": true }), json!({ "maskedBy": "A2" }), json!({})]))], &HashMap::new(), &[]).unwrap();
         assert!(p.changes.is_empty() && p.not_written.is_empty(), "{:?} {:?}", p.changes, p.not_written);
         // both placements' masks over clip 9's depths 2 and 3
-        let p = plan(&kept, &[("e".into(), entity([json!({ "mask": true }), json!({ "maskedBy": "A1" }), json!({ "maskedBy": "A1" }), json!({ "mask": true }), json!({ "maskedBy": "A2" }), json!({ "maskedBy": "A2" })]))], &HashMap::new()).unwrap();
+        let p = plan(&kept, &[("e".into(), entity([json!({ "mask": true }), json!({ "maskedBy": "A1" }), json!({ "maskedBy": "A1" }), json!({ "mask": true }), json!({ "maskedBy": "A2" }), json!({ "maskedBy": "A2" })]))], &HashMap::new(), &[]).unwrap();
         assert!(p.not_written.is_empty(), "{:?}", p.not_written);
         assert!(p.changes.contains(&Change::Clip { clip: 9, at: Slot::Depth(1), frame: 0, to: Some(Slot::Depth(3)) }), "{:?}", p.changes);
         assert!(p.written.iter().any(|w| w.contains("clip 9 inside it changed")), "{:?}", p.written);
@@ -1006,15 +1076,15 @@ mod tests {
             "symbols": [{ "$id": "sg", "imageAsset": "a", "x": g, "y": 0.0, "scaleX": 1.0, "scaleY": 1.0, "rotation": 0.0 },
                         { "$id": "sa", "imageAsset": "a", "x": a, "y": 0.0, "scaleX": 1.0, "scaleY": 1.0, "rotation": 0.0 }] });
         // one edited: written into clip 9, which the other shows as well
-        let p = plan(&kept, &[("e".into(), e(10.0, 4.0))], &HashMap::new()).unwrap();
+        let p = plan(&kept, &[("e".into(), e(10.0, 4.0))], &HashMap::new(), &[]).unwrap();
         assert!(p.not_written.is_empty(), "{:?}", p.not_written);
         assert_eq!(p.changes, vec![Change::Move { clip: 9, depth: 2, frame: 0, matrix: [1.0, 0.0, 0.0, 1.0, 10.0, 0.0] }]);
         // both, two ways: clip 6 places a copy of clip 9, which takes the air move's edit
-        let p = plan(&kept, &[("e".into(), e(10.0, 20.0))], &HashMap::new()).unwrap();
+        let p = plan(&kept, &[("e".into(), e(10.0, 20.0))], &HashMap::new(), &[]).unwrap();
         assert!(p.not_written.is_empty(), "{:?}", p.not_written);
         let copy = u16::MAX;
         for c in [Change::Move { clip: 9, depth: 2, frame: 0, matrix: [1.0, 0.0, 0.0, 1.0, 10.0, 0.0] }, Change::Move { clip: copy, depth: 2, frame: 0, matrix: [1.0, 0.0, 0.0, 1.0, 20.0, 0.0] },
-                  Change::Copy { of: 9, id: copy }, Change::Point { clip: 6, depth: 1, from: 9, to: copy }] {
+                  Change::Copy { of: 9, id: copy, class: None }, Change::Point { clip: 6, depth: 1, from: 9, to: copy, frame: None }] {
             assert!(p.changes.contains(&c), "{c:?} not in {:?}", p.changes);
         }
         assert!(p.written.iter().any(|w| w == "e air: clip 9 copied where clip 6 places it at depth 1, and the copy changed"), "{:?}", p.written);
@@ -1022,7 +1092,7 @@ mod tests {
         // through one placement of the clip (one clip 5 places on two of its frames): the package draws it once for both
         let mut one = kept.clone();
         one.layers[1].read.via = vec![Some(Stack { clip: 5, frame: 4, depth: 3, clips: None })];
-        let p = plan(&one, &[("e".into(), e(10.0, 20.0))], &HashMap::new()).unwrap();
+        let p = plan(&one, &[("e".into(), e(10.0, 20.0))], &HashMap::new(), &[]).unwrap();
         assert!(p.not_written.iter().any(|w| w.contains("through one placement of it")), "{:?}", p.not_written);
         assert!(!p.changes.iter().any(|c| matches!(c, Change::Copy { .. })), "{:?}", p.changes);
     }
@@ -1034,7 +1104,7 @@ mod tests {
         let was: Pose = [0.0, 0.0, 1.0, 1.0, 0.0];
         let kept = Images { layers: vec![Kept { entity: "e".into(), anims: vec!["stand".into()], step: 1, sits: None, alpha: vec![],
             read: LayerRead { layer: "L".into(), frames: vec![at(0), at(1)], held: vec![1], ..Default::default() }, was: vec![Some(("a".into(), was)), Some(("a".into(), was))] }], painters: BTreeMap::new() };
-        let p = plan(&kept, &[("e".into(), entity(&[Some(("a", was)), Some(("a", [6.0, 0.0, 1.0, 1.0, 0.0]))]))], &HashMap::new()).unwrap();
+        let p = plan(&kept, &[("e".into(), entity(&[Some(("a", was)), Some(("a", [6.0, 0.0, 1.0, 1.0, 0.0]))]))], &HashMap::new(), &[]).unwrap();
         assert!(p.not_written.is_empty(), "{:?}", p.not_written);
         assert_eq!(p.changes, vec![Change::Move { clip: 5, depth: 3, frame: 1, matrix: [1.0, 0.0, 0.0, 1.0, 6.0, 0.0] }]);
     }
@@ -1047,11 +1117,11 @@ mod tests {
         let kept = Images { layers: vec![Kept { entity: "e".into(), anims: vec!["stand".into()], step: 2, sits: None, alpha: vec![],
             read: LayerRead { layer: "L".into(), frames: vec![src], ..Default::default() }, was: vec![Some(("a".into(), was)), Some(("a".into(), was))] }], painters: BTreeMap::new() };
         let moved = |x: f64| -> Pose { [x, 0.0, 1.0, 1.0, 0.0] };
-        let p = plan(&kept, &[("e".into(), entity(&[Some(("a", was)), Some(("a", moved(6.0)))]))], &HashMap::new()).unwrap();
+        let p = plan(&kept, &[("e".into(), entity(&[Some(("a", was)), Some(("a", moved(6.0)))]))], &HashMap::new(), &[]).unwrap();
         assert!(p.not_written.is_empty(), "{:?}", p.not_written);
         assert_eq!(p.changes, vec![Change::Move { clip: 5, depth: 3, frame: 0, matrix: [1.0, 0.0, 0.0, 1.0, 6.0, 0.0] }]);
         // both, two ways: the package has one frame for them
-        let p = plan(&kept, &[("e".into(), entity(&[Some(("a", moved(3.0))), Some(("a", moved(6.0)))]))], &HashMap::new()).unwrap();
+        let p = plan(&kept, &[("e".into(), entity(&[Some(("a", moved(3.0))), Some(("a", moved(6.0)))]))], &HashMap::new(), &[]).unwrap();
         assert!(p.not_written.iter().any(|w| w.contains("30 frames a second")), "{:?}", p.not_written);
     }
 
@@ -1078,11 +1148,11 @@ mod tests {
             read: LayerRead { layer: "L".into(), frames: vec![src, src, src], ..Default::default() }, was: vec![Some(("a".into(), was)); 3] }], painters: BTreeMap::new() };
         // one frame moved, the others as imported: the move is written, wherever the clip frame shows
         let moved = |x: f64| [x, 0.0, 1.0, 1.0, 0.0];
-        let p = plan(&kept, &[("e".into(), entity(&[Some(("a", was)), Some(("a", moved(5.0))), Some(("a", was))]))], &HashMap::new()).unwrap();
+        let p = plan(&kept, &[("e".into(), entity(&[Some(("a", was)), Some(("a", moved(5.0))), Some(("a", was))]))], &HashMap::new(), &[]).unwrap();
         assert!(p.not_written.is_empty(), "{:?}", p.not_written);
         assert_eq!(p.changes, vec![Change::Move { clip: 5, depth: 3, frame: 0, matrix: [1.0, 0.0, 0.0, 1.0, 5.0, 0.0] }]);
         // two frames moved apart: the first is written, the other said
-        let p = plan(&kept, &[("e".into(), entity(&[Some(("a", was)), Some(("a", moved(5.0))), Some(("a", moved(9.0)))]))], &HashMap::new()).unwrap();
+        let p = plan(&kept, &[("e".into(), entity(&[Some(("a", was)), Some(("a", moved(5.0))), Some(("a", moved(9.0)))]))], &HashMap::new(), &[]).unwrap();
         assert_eq!(p.changes.len(), 1);
         assert_eq!(p.not_written.len(), 1, "{:?}", p.not_written);
     }

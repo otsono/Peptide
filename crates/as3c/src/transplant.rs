@@ -236,7 +236,25 @@ pub fn into_package(swf_bytes: &[u8], sources: &[Source]) -> Result<(Vec<u8>, Ch
         blocks.push((i, body[..name_end + 1].to_vec(), abc, has));
     }
     let hit: Vec<usize> = blocks.iter().enumerate().filter(|(_, b)| b.3).map(|(i, _)| i).collect();
-    if hit.len() > 1 { bail!("the classes these files change are in {} code blocks of the package: change one block's at a time", hit.len()); }
+    if hit.len() > 1 {
+        // (a block at a time, the classes the package has not first: the others can name them)
+        let mut by_block: std::collections::BTreeMap<Option<usize>, Vec<Source>> = Default::default();
+        for s in sources {
+            let own = gen::declared(std::slice::from_ref(s)).map_err(|e| anyhow!("{}", e.join("\n")))?;
+            let on: Vec<usize> = hit.iter().copied().filter(|b| blocks[*b].2.instances.iter().any(|x| blocks[*b].2.multiname_qualified(x.name).is_some_and(|n| own.contains(&n)))).collect();
+            if on.len() > 1 { bail!("{}: the classes it changes are in {} code blocks of the package: change one block's in a file", s.path, on.len()); }
+            by_block.entry(on.first().copied()).or_default().push(s.clone());
+        }
+        let (mut swf, mut all) = (swf_bytes.to_vec(), Changed::default());
+        for sources in by_block.values() {
+            let (next, changed) = into_package(&swf, sources)?;
+            swf = next;
+            all.replaced.extend(changed.replaced);
+            all.added.extend(changed.added);
+            all.classes.extend(changed.classes);
+        }
+        return Ok((swf, all));
+    }
     // (the package's other blocks' classes: a package's api layer can be a block of its own)
     let beside: Vec<String> = blocks.iter().enumerate().filter(|(i, _)| hit.first() != Some(i))
         .flat_map(|(_, b)| b.2.instances.iter().filter_map(|x| b.2.multiname_qualified(x.name))).collect();

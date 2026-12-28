@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 pub const LANGUAGE: &str = "as3";
 
 /// the classes of a project's package, read once per package file as it stands
-fn classes_of(dir: &Path) -> Result<std::sync::Arc<HashMap<String, String>>> {
+pub(crate) fn classes_of(dir: &Path) -> Result<std::sync::Arc<HashMap<String, String>>> {
     use std::sync::{Arc, Mutex};
     type Cache = HashMap<PathBuf, (Option<std::time::SystemTime>, Arc<HashMap<String, String>>)>;
     static CACHE: Mutex<Option<Cache>> = Mutex::new(None);
@@ -272,15 +272,91 @@ fn on_frames(dir: &Path, s: &Shown, parsed: &mut HashMap<PathBuf, Read>, out: &m
     Ok(())
 }
 
-fn same(a: &str, b: &str) -> bool {
+pub(crate) fn same(a: &str, b: &str) -> bool {
     let n = |s: &str| s.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n");
     n(a) == n(b)
 }
 
+/// what a clip's class says about its length, for `clip_length`
+pub fn clip_code(dir: &Path, class: &str) -> Option<ssf2_converter::clip_length::Code> {
+    let classes = classes_of(dir).ok()?;
+    let text = classes.get(class)?;
+    let unread = |code: &str| ssf2_converter::as3_source::UNREAD.iter().any(|m| code.contains(m));
+    let short = class.rsplit('.').next().unwrap_or(class);
+    Some(ssf2_converter::clip_length::Code {
+        jumps: ssf2_converter::re!(r"\bgotoAnd(?:Play|Stop)\((\d+)\s*[,)]").captures_iter(text).filter_map(|c| c[1].parse().ok()).collect(),
+        read: !method_span(text, short).is_some_and(|(_, _, body)| unread(&text[body])),
+    })
+}
+
+/// the code each clip frame (1-based) of the one clip `shown` shows was given, where that is not the package's
+pub fn edited(dir: &Path, shown: &[Shown]) -> Result<BTreeMap<u32, String>> {
+    let (now, classes) = (frame_code(dir, shown)?.0, classes_of(dir)?);
+    Ok(now.iter().filter_map(|(name, code)| Some((classes.get(name)?, code))).flat_map(|(text, code)| {
+        let had = frame_list(text);
+        code.code.iter().filter_map(move |(f, codes)| {
+            let orig = f.checked_sub(1).and_then(|i| had.get(&i)).and_then(|m| method_body(text, m)).unwrap_or_default();
+            codes.iter().find(|c| !same(c, &orig)).map(|c| (*f, c.clone()))
+        })
+    }).collect())
+}
+
+/// a class for an animation the import did not make, playing its frame scripts over `frames` clip frames:
+/// `text`, the class `of` another of the fighter's clips, under the name `name`, with its fields and none
+/// of its methods
+pub fn new_class(dir: &Path, entity: &str, anim: (&str, &str), frames: u32, step: u32, text: &str, of: &str, name: &str) -> Result<as3c::Source> {
+    let shown = Shown { entity: entity.into(), anim: anim.0.into(), id: anim.1.into(), class: name.into(), frames: (1..=frames).collect(), step };
+    let code = frame_code(dir, &[shown])?.0.remove(name).unwrap_or_default().code;
+    let methods: Vec<(u32, String)> = code.into_iter().map(|(f, c)| (f, c.concat())).filter(|(_, c)| !c.trim().is_empty()).collect();
+    let text = crate::native_split::renamed(text, of, name);
+    let unread = |code: &str| ssf2_converter::as3_source::UNREAD.iter().any(|m| code.contains(m));
+    if let Some((f, _)) = methods.iter().find(|(_, c)| unread(c)) { bail!("the code on its frame {f} did not read") }
+    let list = methods.iter().map(|(f, _)| (f - 1, format!("frame{f}"))).collect();
+    let made = restated(&text, name, &methods.into_iter().map(|(f, c)| (format!("frame{f}"), c)).collect::<Vec<_>>(), Some(&list))?;
+    // (a new class starts its fields itself)
+    let started = text.lines().map(str::trim).filter(|l| l.contains(" = ") && l.ends_with(';')).filter_map(|l| Some((format!("\t\t{};\n", l.split(" = ").next()?), format!("\t\t{l}\n"))));
+    Ok(as3c::Source { path: format!("{name}.as"), text: started.fold(made, |t, (bare, whole)| t.replacen(&bare, &whole, 1)) })
+}
+
+/// the fighter's own class with the code of one more frame of its timeline, as the frames of its `labels`
+/// (each on its frame, from none) have it: the same on each but for the label it names, most their own
+pub fn label_code(text: &str, class: &str, labels: &BTreeMap<u32, String>, frame: u32, label: &str) -> Result<as3c::Source> {
+    let had = frame_list(text);
+    let named = |l: &str| format!("\"{l}\"");
+    let code = |f: &u32| had.get(f).and_then(|m| method_body(text, m)).unwrap_or_default();
+    let own = labels.iter().filter(|(f, l)| code(f).contains(&named(l))).count();
+    let bodies: BTreeSet<Vec<String>> = labels.keys().map(|f| {
+        labels.values().fold(code(f), |c, l| c.replace(&named(l), "\0")).lines().map(str::trim).filter(|l| !l.is_empty()).map(String::from).collect()
+    }).collect();
+    let names = |b: &BTreeSet<Vec<String>>| b.iter().any(|b| b.iter().any(|l| l.contains('\0')));
+    if names(&bodies) && own * 2 <= labels.len() { bail!("the fighter's label frames do not name their own labels") }
+    let [body] = &bodies.into_iter().collect::<Vec<_>>()[..] else { bail!("the fighter's label frames do not all run the same code") };
+    if ssf2_converter::as3_source::UNREAD.iter().any(|m| body.iter().any(|l| l.contains(m))) { bail!("the code of the fighter's label frames did not read") }
+    let mut frames = had.clone();
+    let mut methods = Vec::new();
+    if !body.is_empty() {
+        let mut m = format!("frame{}", frame + 1);
+        while text.contains(&format!("function {m}(")) { m.push('_'); }
+        frames.insert(frame, m.clone());
+        methods.push((m, body.join("\n").replace('\0', &named(label))));
+    }
+    Ok(as3c::Source { path: format!("{class}.label.as"), text: restated(text, class, &methods, (frames != had).then_some(&frames))? })
+}
+
+/// a class whose constructor lists `frames` beside its own, where it leaves any out
+pub fn listing(text: &str, class: &str, frames: &BTreeMap<u32, String>) -> Result<Option<as3c::Source>> {
+    let had = frame_list(text);
+    let all: BTreeMap<u32, String> = frames.iter().chain(&had).map(|(f, m)| (*f, m.clone())).collect();
+    if all == had { return Ok(None) }
+    Ok(Some(as3c::Source { path: format!("{class}.label.as"), text: restated(text, class, &[], Some(&all))? }))
+}
+
 /// what the project's frame scripts change in the package's clips, as source to compile in: per
 /// clip, the methods its changed frames run (and its constructor, where frames gained or lost code).
+/// `lengths` are the classes whose clips changed length, their frames before and now, and `copies` the
+/// classes made as copies of the package's, each with the one it is a copy of.
 /// and the frame scripts the package has no place for, said
-pub fn sources(dir: &Path, shown: &[Shown]) -> Result<(Vec<as3c::Source>, Vec<String>)> {
+pub fn sources(dir: &Path, shown: &[Shown], lengths: &BTreeMap<String, (u32, u32)>, copies: &BTreeMap<String, String>) -> Result<(Vec<as3c::Source>, Vec<String>)> {
     if shown.is_empty() { return Ok((vec![], vec![])) }
     // each clip's frame code as the animations hold it now; a clip whose code is as it was imported
     // changes nothing, and the package's classes are only read when one isn't
@@ -292,7 +368,8 @@ pub fn sources(dir: &Path, shown: &[Shown]) -> Result<(Vec<as3c::Source>, Vec<St
     let classes = classes_of(dir)?;
     let mut out = Vec::new();
     for (name, code) in changed {
-        let Some(text) = classes.get(name.as_str()) else { continue };
+        let Some(text) = classes.get(copies.get(name).unwrap_or(name)) else { continue };
+        let text = &copies.get(name).map_or_else(|| text.clone(), |of| crate::native_split::renamed(text, of, name));
         let had = frame_list(text);
         let (now, shown_frames) = (&code.code, &code.covered);
         // (a frame shown twice with two different changes can't be both)
@@ -304,13 +381,18 @@ pub fn sources(dir: &Path, shown: &[Shown]) -> Result<(Vec<as3c::Source>, Vec<St
             let one = match changed.as_slice() {
                 [] => orig,
                 [one] => (*one).clone(),
-                _ => bail!("{name} frame {f}: shown on more than one animation frame, changed differently on each: make them the same"),
+                [first, ..] => { not.push(format!("{name} frame {f}: shown on more than one animation frame, changed differently on each, so the first's code is the one written")); (*first).clone() }
             };
             if !one.trim().is_empty() { want.insert(*f, one); }
         }
         // what changes: code on a frame that had none or other code, and frames that lost theirs
         let mut methods: Vec<(String, String)> = Vec::new();
         let mut frames = had.clone();
+        // (a clip cut short runs nothing past its end)
+        if let Some((was, end)) = lengths.get(name).filter(|(was, now)| now < was) {
+            frames.retain(|i, _| i < end);
+            if had.get(&(was - 1)).and_then(|m| method_body(text, m)).is_some_and(|b| !b.trim().is_empty()) && !want.contains_key(end) { not.push(format!("{name}: its clip now ends on a frame with no code, and plays again from its start")); }
+        }
         for f in shown_frames {
             let i = f - 1;
             if want.get(f).is_some_and(|code| unread(code) && !had.get(&i).is_some_and(|m| same(&method_body(text, m).unwrap_or_default(), code))) {
@@ -427,7 +509,9 @@ pub struct Problem { pub line: usize, pub col: usize, pub message: String }
 pub fn check(dir: &Path, entity: &str, anim: &str, start: u64, code: &str) -> Result<Vec<Problem>> {
     let shown = crate::native_project::frame_scripts(dir);
     let s = shown.iter().find(|s| s.entity.to_string_lossy() == entity && s.anim == anim).ok_or_else(|| anyhow!("{anim}: its clip is not known"))?;
-    let f = *s.frames.get((start / s.step.max(1) as u64) as usize).ok_or_else(|| anyhow!("{anim}: frame {start} is past its clip"))?;
+    // (a frame the animation was given is the next one of its clip)
+    let at = (start / s.step.max(1) as u64) as usize;
+    let f = s.frames.get(at).copied().or_else(|| Some(s.frames.last()? + (at + 1 - s.frames.len()) as u32)).ok_or_else(|| anyhow!("{anim}: frame {start} is past its clip"))?;
     let classes = classes_of(dir)?;
     let text = classes.get(&s.class).ok_or_else(|| anyhow!("{}: not in the package", s.class))?;
     let mut frames = frame_list(text);

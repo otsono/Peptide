@@ -684,7 +684,9 @@ pub fn keyframes_with(path: &Path, key: &str, model: &SourceModel, pieces: &[Pie
             .map(|(f, l)| (2 * (f - p.from), l)).collect()).unwrap_or_default();
         if !marks.is_empty() {
             let shadowed = marks.iter().any(|(_, l)| *l == p.fm_name);
-            marks.insert(0, (0, if shadowed { String::new() } else { p.fm_name.clone() }));
+            // (kept in SSF2's format: the clip's own there, as its label layer has)
+            let own = || model.sprites.get(&p.sym).and_then(|s| s.labels.iter().find(|(f, _)| *f as u32 + 1 == p.from)).map(|(_, l)| l.clone()).unwrap_or_default();
+            marks.insert(0, (0, if crate::kept::on() { own() } else if shadowed { String::new() } else { p.fm_name.clone() }));
             // (two labels on one frame: the second is on the engine frame after)
             for n in 1..marks.len() { marks[n].0 = marks[n].0.max(marks[n - 1].0 + 1); }
             marks.retain(|(i, _)| *i < total);
