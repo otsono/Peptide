@@ -306,8 +306,8 @@ pub fn plan(kept: &Images, entities: &[(String, Value)], painters: &HashMap<Stri
         let fresh: Vec<(u16, u16, u16)> = more.into_iter().filter(|f| !forks.contains_key(f)).collect();
         if fresh.is_empty() || forks.len() > 64 {
             for ((clip, depth, of), id) in &forks {
-                if !plan.changes.contains(&Change::Copy { of: *of, id: *id }) { plan.changes.push(Change::Copy { of: *of, id: *id }); }
-                plan.changes.push(Change::Point { clip: *clip, depth: *depth, from: *of, to: *id });
+                if !plan.changes.contains(&Change::Copy { of: *of, id: *id, class: None }) { plan.changes.push(Change::Copy { of: *of, id: *id, class: None }); }
+                plan.changes.push(Change::Point { clip: *clip, depth: *depth, from: *of, to: *id, frame: None });
                 // (the copy is named by the animation whose edits went into it)
                 let theirs = format!("clip {id} inside it changed, wherever it is placed");
                 let at = plan.written.iter().find_map(|w| w.split_once(": ").filter(|(_, n)| *n == theirs).map(|(l, _)| l.to_string()));
@@ -372,7 +372,7 @@ fn plan_once(kept: &Images, entities: &[(String, Value)], painters: &HashMap<Str
     }
     let mut want = |key: (u16, u16, String), change: Option<Change>, by: String, edited: bool, via: Option<Stack>, plan: &mut Plan| {
         match set.get(&key) {
-            Some((other, who, true, was)) if edited && *other != change => match (via, was) {
+            Some((other, who, true, was)) if edited && !match (other, &change) { (Some(a), Some(b)) => a.alike(b), (a, b) => a == b } => match (via, was) {
                 // (two engine frames of one frame of the clip: the package plays 30 frames a second)
                 _ if by.rsplit_once(" frame ").zip(who.rsplit_once(" frame ")).is_some_and(|((a, n), (b, m))| a == b && n.parse::<i64>().ok().zip(m.parse::<i64>().ok()).is_some_and(|(n, m)| (n - m).abs() == 1)) =>
                     plan.not_written.push(format!("{by}: one frame of the package's clip with {who} (it plays 30 frames a second, each two of the editor's), set differently")),
@@ -1080,7 +1080,7 @@ mod tests {
         assert!(p.not_written.is_empty(), "{:?}", p.not_written);
         let copy = u16::MAX;
         for c in [Change::Move { clip: 9, depth: 2, frame: 0, matrix: [1.0, 0.0, 0.0, 1.0, 10.0, 0.0] }, Change::Move { clip: copy, depth: 2, frame: 0, matrix: [1.0, 0.0, 0.0, 1.0, 20.0, 0.0] },
-                  Change::Copy { of: 9, id: copy }, Change::Point { clip: 6, depth: 1, from: 9, to: copy }] {
+                  Change::Copy { of: 9, id: copy, class: None }, Change::Point { clip: 6, depth: 1, from: 9, to: copy, frame: None }] {
             assert!(p.changes.contains(&c), "{c:?} not in {:?}", p.changes);
         }
         assert!(p.written.iter().any(|w| w == "e air: clip 9 copied where clip 6 places it at depth 1, and the copy changed"), "{:?}", p.written);

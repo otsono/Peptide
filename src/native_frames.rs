@@ -3,7 +3,7 @@
 //! importing puts that code on the animations' frames; publishing puts what changed there back
 //! into the clips, as source the package's code is compiled with (`as3c`).
 
-use anyhow::{anyhow, bail, Context, Result};
+use anyhow::{anyhow, Context, Result};
 use serde_json::{json, Value};
 use ssf2_converter::frame_map::Shown;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 pub const LANGUAGE: &str = "as3";
 
 /// the classes of a project's package, read once per package file as it stands
-fn classes_of(dir: &Path) -> Result<std::sync::Arc<HashMap<String, String>>> {
+pub(crate) fn classes_of(dir: &Path) -> Result<std::sync::Arc<HashMap<String, String>>> {
     use std::sync::{Arc, Mutex};
     type Cache = HashMap<PathBuf, (Option<std::time::SystemTime>, Arc<HashMap<String, String>>)>;
     static CACHE: Mutex<Option<Cache>> = Mutex::new(None);
@@ -272,7 +272,7 @@ fn on_frames(dir: &Path, s: &Shown, parsed: &mut HashMap<PathBuf, Read>, out: &m
     Ok(())
 }
 
-fn same(a: &str, b: &str) -> bool {
+pub(crate) fn same(a: &str, b: &str) -> bool {
     let n = |s: &str| s.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n");
     n(a) == n(b)
 }
@@ -289,11 +289,24 @@ pub fn clip_code(dir: &Path, class: &str) -> Option<ssf2_converter::clip_length:
     })
 }
 
+/// the code each clip frame (1-based) of the one clip `shown` shows was given, where that is not the package's
+pub fn edited(dir: &Path, shown: &[Shown]) -> Result<BTreeMap<u32, String>> {
+    let (now, classes) = (frame_code(dir, shown)?.0, classes_of(dir)?);
+    Ok(now.iter().filter_map(|(name, code)| Some((classes.get(name)?, code))).flat_map(|(text, code)| {
+        let had = frame_list(text);
+        code.code.iter().filter_map(move |(f, codes)| {
+            let orig = f.checked_sub(1).and_then(|i| had.get(&i)).and_then(|m| method_body(text, m)).unwrap_or_default();
+            codes.iter().find(|c| !same(c, &orig)).map(|c| (*f, c.clone()))
+        })
+    }).collect())
+}
+
 /// what the project's frame scripts change in the package's clips, as source to compile in: per
 /// clip, the methods its changed frames run (and its constructor, where frames gained or lost code).
-/// `lengths` are the classes whose clips changed length, their frames before and now.
+/// `lengths` are the classes whose clips changed length, their frames before and now, and `copies` the
+/// classes made as copies of the package's, each with the one it is a copy of.
 /// and the frame scripts the package has no place for, said
-pub fn sources(dir: &Path, shown: &[Shown], lengths: &BTreeMap<String, (u32, u32)>) -> Result<(Vec<as3c::Source>, Vec<String>)> {
+pub fn sources(dir: &Path, shown: &[Shown], lengths: &BTreeMap<String, (u32, u32)>, copies: &BTreeMap<String, String>) -> Result<(Vec<as3c::Source>, Vec<String>)> {
     if shown.is_empty() { return Ok((vec![], vec![])) }
     // each clip's frame code as the animations hold it now; a clip whose code is as it was imported
     // changes nothing, and the package's classes are only read when one isn't
@@ -305,7 +318,8 @@ pub fn sources(dir: &Path, shown: &[Shown], lengths: &BTreeMap<String, (u32, u32
     let classes = classes_of(dir)?;
     let mut out = Vec::new();
     for (name, code) in changed {
-        let Some(text) = classes.get(name.as_str()) else { continue };
+        let Some(text) = classes.get(copies.get(name).unwrap_or(name)) else { continue };
+        let text = &copies.get(name).map_or_else(|| text.clone(), |of| crate::native_split::renamed(text, of, name));
         let had = frame_list(text);
         let (now, shown_frames) = (&code.code, &code.covered);
         // (a frame shown twice with two different changes can't be both)
@@ -317,7 +331,7 @@ pub fn sources(dir: &Path, shown: &[Shown], lengths: &BTreeMap<String, (u32, u32
             let one = match changed.as_slice() {
                 [] => orig,
                 [one] => (*one).clone(),
-                _ => bail!("{name} frame {f}: shown on more than one animation frame, changed differently on each: make them the same"),
+                [first, ..] => { not.push(format!("{name} frame {f}: shown on more than one animation frame, changed differently on each, so the first's code is the one written")); (*first).clone() }
             };
             if !one.trim().is_empty() { want.insert(*f, one); }
         }

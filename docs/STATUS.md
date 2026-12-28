@@ -3126,8 +3126,11 @@ export"), and SSF2 Live plays that package. what is still missing:
   anywhere else, one an animation shows part of, and a cut that would take a label or a frame its code
   goes to by number. a clip inside a longer one plays on in the new frames, whatever the layers show
   there. a label inside the clip stays on the frame it is on. an animation taken out stays in the package.
-- two animations showing one clip through one placement (ground and air specials) that give one of its
-  frames two boxes or two scripts stop the export, naming both.
+- two animations showing one clip: changed differently, the second gets its own copy of the clip where
+  its label places the clip itself. where it goes on with the first label's placement (most ground and
+  air specials), or the clip's class did not read whole, the first label's edits are written and the
+  second's reported. changed on one of them only, the clip changes for both, and that is not said. a
+  label placing the clip at another size or turn than the first one that placed it imports empty.
 - the written source names locals `localN` and untyped parameters `argN` (packages carry no
   names for them), and marks a value the decompiler can't read `(/* ? */ null)`. a field the
   class gets from outside the package (a clip's `x`) keeps its `this.`.

@@ -2071,20 +2071,22 @@ pub fn for_ssf2(project: &Path) -> Result<Ssf2Package> {
     }
     // (each once: two files can have swapped names)
     for at in kept_boxes.iter_mut().map(|k| &mut k.entity).chain(kept_images.layers.iter_mut().map(|k| &mut k.entity)) { if let Some(now) = moved.get(at) { *at = now.clone(); } }
-    // (each clip made as long as the animations showing it, and what it is compared with)
-    let mut shown = frame_scripts(dir);
-    let labels = &tag["labels"];
-    let root = labels["clip"].as_u64().map(|c| (c as u16, labels["ids"].as_object().into_iter().flatten().filter_map(|(id, l)| Some((l.as_str()?.to_string(), id.clone()))).collect()));
-    let fit = ssf2_converter::clip_length::fit(&swf, &mut kept_boxes, &mut kept_images, &mut shown, &entities, root, |class| crate::native_frames::clip_code(dir, class))?;
     let by_guid = pictures_by_guid(dir);
     let ids: std::collections::HashMap<String, u16> = std::fs::read_to_string(dir.join("source").join(MEDIA)).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok())
         .and_then(|m| m["pictures"].as_object().map(|p| p.iter().filter_map(|(k, v)| Some((v["guid"].as_str().unwrap_or(k).to_string(), u16::try_from(v["id"].as_u64()?).ok()?))).collect())).unwrap_or_default();
     let mut painters: std::collections::HashMap<String, ssf2_converter::image_map::Painter> = by_guid.iter()
         .filter_map(|(g, rel)| { let id = *ids.get(g).or(ids.get(rel))?; Some((g.clone(), kept_images.painters.get(&id).copied().unwrap_or((id, [1.0, 0.0, 0.0, 1.0, 0.0, 0.0])))) }).collect();
+    // (the clips edited apart split, and each made as long as the animations showing it, and what it is compared with)
+    let mut record = crate::native_split::Record { boxes: kept_boxes, images: kept_images, shown: frame_scripts(dir) };
+    let root = crate::native_split::Root::of(&tag["labels"], |e| moved.get(e).cloned().unwrap_or_else(|| e.to_string()));
+    let (apart, fit) = crate::native_split::fit(dir, &swf, &mut record, &entities, root.as_ref(), &painters)?;
+    let (kept_boxes, kept_images) = (record.boxes, record.images);
     let new_pictures: std::collections::BTreeMap<String, PathBuf> = ssf2_converter::image_map::pictures_edited_in(&kept_images, &entities).into_iter()
         .filter(|g| !painters.contains_key(g)).filter_map(|g| Some((g.clone(), dir.join(by_guid.get(&g)?)))).collect();
     let (swf, mut media, sound_classes, shapes) = media_into(dir, swf, &new_pictures).context("putting the pictures and sounds in the package")?;
     media.changed.extend(fit.written);
+    media.changed.extend(apart.written);
+    media.not_written.extend(apart.not_written);
     media.not_written.extend(fit.not_written);
     // (an entity or animation added, taken out or renamed: its package has the ones it came with, and
     // takes a new name only for the fighter's own, which are its labels)
@@ -2132,7 +2134,8 @@ pub fn for_ssf2(project: &Path) -> Result<Ssf2Package> {
     let (swf, boxes, boxes_not) = {
         let plan = ssf2_converter::box_map::plan(&kept_boxes, &entities)?;
         let pictures = ssf2_converter::image_map::plan(&kept_images, &entities, &painters)?;
-        let changes: Vec<ssf2_converter::box_map::Change> = fit.changes.iter().chain(&plan.changes).chain(&pictures.changes).cloned().collect();
+        let changes: Vec<ssf2_converter::box_map::Change> = apart.changes.iter().chain(&fit.changes).chain(&plan.changes).chain(&pictures.changes).cloned().collect();
+        let changes = crate::native_split::once(changes, &entities);
         media.changed.extend(pictures.written);
         media.not_written.extend(pictures.not_written);
         let (swf, notes, not) = ssf2_converter::box_map::write(&swf, &changes).context("putting the boxes and pictures back in the package")?;
@@ -2154,14 +2157,23 @@ pub fn for_ssf2(project: &Path) -> Result<Ssf2Package> {
     let (mut sources, code_not) = own_code(dir, &own, &raw)?;
     media.not_written.extend(code_not);
     // (and what its frame scripts change in the clips the animations show)
-    let (frames, frames_not) = crate::native_frames::sources(dir, &shown, &fit.lengths)?;
+    let (frames, frames_not) = crate::native_frames::sources(dir, &record.shown, &fit.lengths, &apart.classes)?;
     media.not_written.extend(frames_not);
     // (and the classes new sounds are played by)
     sources.extend(sound_classes);
     // (the clips' frames after the classes: one clip's class can be changed in both)
     let mut swf = swf;
     let mut taken = std::collections::HashSet::new();
-    for sources in [sources, frames].iter().filter(|s| !s.is_empty()) {
+    let copied = apart.classes.iter().map(|(name, of)| (name.clone(), of.clone())).collect::<Vec<_>>();
+    let (frames_of_copies, frames): (Vec<_>, Vec<_>) = frames.into_iter().partition(|s| apart.classes.keys().any(|c| s.path == format!("{c}.frames.as")));
+    for (n, sources) in [sources, Vec::new(), frames, frames_of_copies].into_iter().enumerate() {
+        // (a class copied for a clip of its own, as the project's code leaves it)
+        let sources = if n == 1 && !copied.is_empty() {
+            let texts = crate::native_frames::class_texts(&swf)?;
+            copied.iter().filter_map(|(name, of)| Some(as3c::Source { path: format!("{name}.as"), text: crate::native_split::renamed(texts.get(of)?, of, name) })).collect()
+        } else { sources };
+        if sources.is_empty() { continue }
+        let sources = &sources;
         let (next, changed) = as3c::into_package(&swf, sources).context("compiling the project's ActionScript into the package")?;
         swf = next;
         for m in changed.replaced.iter().chain(&changed.added) {
@@ -2480,8 +2492,8 @@ pub(crate) mod tests {
         })
     }
 
-    /// `hero_package` with a move between its up specials, so each of them places the clip anew, and the
-    /// air attack's picture at half its opacity on its third to fifth frames
+    /// `hero` with a move between its up specials, so each of them places their one clip itself, the air
+    /// one a little off, and the air attack's picture at half its opacity on its third to fifth frames
     fn moves_package() -> Vec<u8> {
         let hero = Fighter::hero().edit(|f| { let i = f.moves.iter().position(|m| m.label == "b_up_air").unwrap(); f.moves.swap(i, i + 1); });
         let (up, air) = (hero.clip_class("b_up"), hero.clip_class("a_air"));
@@ -2489,7 +2501,7 @@ pub(crate) mod tests {
             let at = |parts: &Parts, class: &str| parts.clips.iter().position(|c| c.class.as_deref() == Some(class)).unwrap();
             let (up, air, main) = (at(parts, &up), at(parts, &air), at(parts, "hero_fighter"));
             let second = *parts.clips[main].labels.iter().find(|(_, l)| *l == "b_up_air").unwrap().0;
-            parts.clips[main].frames[second] = vec![placed(3, up, 0.0, 0.0, "stance")];
+            parts.clips[main].frames[second] = vec![placed(3, up, 4.0, -2.0, "stance")];
             for f in &mut parts.clips[air].frames[2..5] { f[0].alpha = 0.5; }
         })
     }
@@ -2580,6 +2592,22 @@ pub(crate) mod tests {
             if let Some(mut s) = s { s["$id"] = id(i); e["symbols"].as_array_mut().unwrap().push(s); }
         }
         by_id(e, "layers", &json!(layer))["keyframes"].as_array().unwrap().clone()
+    }
+
+    /// a label placing the clip of a label before it shows that clip, where it places it
+    #[test]
+    fn a_clip_two_labels_place_is_on_both_animations() {
+        let mine = moves().copy("two");
+        let all = played(&mine.dir);
+        let (up, air) = (&all["b_up"], &all["b_up_air"]);
+        assert_eq!((up.len(), air.len()), (8, 8));
+        for (u, a) in up.iter().zip(air) {
+            let off = |x: &[f64], by: [f64; 2]| -> Vec<f64> { x.iter().enumerate().map(|(i, v)| v + by.get(i).unwrap_or(&0.0)).collect() };
+            assert_eq!(u.pictures.iter().map(|p| (p.0.clone(), off(&p.1, [4.0, -2.0]))).collect::<Vec<_>>(), a.pictures.iter().map(|p| (p.0.clone(), p.1.to_vec())).collect::<Vec<_>>());
+            assert_eq!(u.boxes.iter().map(|b| (b.0.clone(), off(&b.1, [4.0, -2.0]))).collect::<Vec<_>>(), a.boxes);
+            assert_eq!(u.code, a.code);
+        }
+        assert!(std::fs::read(&for_ssf2(&mine.project).unwrap().path).unwrap() == moves().package);
     }
 
     /// a picture's opacity on one frame, over a tween, on a picture the package fades and on a new layer
@@ -2738,6 +2766,122 @@ pub(crate) mod tests {
         mine.put(MAIN, e.to_string());
         let built = for_ssf2(&mine.project).unwrap();
         assert!(built.not_written().iter().any(|n| n.contains("its label attack is on a frame taken off")), "{:?}", built.not_written());
+    }
+
+    /// an animation's picture and one box moved on its third frame
+    fn change(e: &mut Value, anim: &str, by: f64) {
+        for kind in ["IMAGE", "COLLISION_BOX"] {
+            let layer = layers_on(e, anim, kind).remove(0);
+            let ids = apart(e, &layer);
+            let s = by_id(e, "symbols", &ids[2]);
+            s["x"] = json!(s["x"].as_f64().unwrap() + by);
+        }
+    }
+
+    /// code put on an animation's second frame
+    fn recode(e: &mut Value, anim: &str, code: &str) {
+        let layer = layers_on(e, anim, "FRAME_SCRIPT").remove(0);
+        let kfs: Vec<Value> = by_id(e, "layers", &json!(layer))["keyframes"].as_array().unwrap().clone();
+        let mut at: Vec<(String, u64)> = Vec::new();
+        for k in &kfs { let k = by_id(e, "keyframes", k); at.push((k["code"].as_str().unwrap_or_default().into(), k["length"].as_u64().unwrap())); }
+        let all: Vec<String> = at.into_iter().flat_map(|(c, n)| (0..n).map(move |i| if i == 0 { c.clone() } else { String::new() })).enumerate().map(|(i, c)| if i == 1 { code.to_string() } else { c }).collect();
+        for (i, c) in all.iter().enumerate() {
+            let mut k = by_id(e, "keyframes", &kfs[0]).clone();
+            (k["$id"], k["length"], k["code"]) = (json!(format!("{anim}-code-{i}")), json!(1), json!(c));
+            e["keyframes"].as_array_mut().unwrap().push(k);
+        }
+        by_id(e, "layers", &json!(layer))["keyframes"] = (0..all.len()).map(|i| json!(format!("{anim}-code-{i}"))).collect();
+    }
+
+    /// a layer again on its animation, on top and `by` to the side
+    fn beside(e: &mut Value, anim: &str, layer: &str, by: f64) {
+        let ids = apart(e, layer);
+        let new = format!("{layer}-new");
+        let mut l = by_id(e, "layers", &json!(layer)).clone();
+        (l["$id"], l["name"], l["keyframes"]) = (json!(new), json!("Beside"), (0..ids.len()).map(|i| json!(format!("{new}-{i}"))).collect());
+        e["layers"].as_array_mut().unwrap().push(l);
+        for (i, id) in ids.iter().enumerate() {
+            let mut k = by_id(e, "keyframes", id).clone();
+            k["$id"] = json!(format!("{new}-{i}"));
+            if k["symbol"].is_string() {
+                let mut s = by_id(e, "symbols", id).clone();
+                (s["$id"], s["x"], k["symbol"]) = (k["$id"].clone(), json!(s["x"].as_f64().unwrap() + by), k["$id"].clone());
+                e["symbols"].as_array_mut().unwrap().push(s);
+            }
+            e["keyframes"].as_array_mut().unwrap().push(k);
+        }
+        e["animations"].as_array_mut().unwrap().iter_mut().find(|a| a["name"] == anim).unwrap()["layers"].as_array_mut().unwrap().push(json!(new));
+    }
+
+    /// how many clips and classes a package has
+    fn counts(package: &[u8]) -> (usize, usize) {
+        let buf = ssf2_converter::swf::decompress_swf(&swf_of(package)[..]).unwrap();
+        let clips = ssf2_converter::swf::parse_swf(&buf).unwrap().tags.iter().filter(|t| matches!(t, ssf2_converter::swf::Tag::DefineSprite(_))).count();
+        (clips, classes_in(package).len())
+    }
+
+    /// two animations whose labels place one clip each for itself, changed differently: the second has a
+    /// copy of the clip, and a copy of its class where the code or the length differs
+    #[test]
+    fn animations_placing_one_clip_each_are_edited_apart() {
+        let (clips, classes) = counts(&moves().package);
+        type Edit = fn(&mut Value);
+        let cases: [(&str, (usize, usize), Edit); 7] = [
+            ("all", (1, 1), |e| { change(e, "b_up", 5.0); recode(e, "b_up", "self.endAttack();"); change(e, "b_up_air", -7.0); recode(e, "b_up_air", "self.setXSpeed(3);"); }),
+            ("look", (1, 0), |e| { change(e, "b_up", 5.0); change(e, "b_up_air", -7.0); }),
+            ("longer", (1, 1), |e| stretch(e, "b_up", 2)),
+            ("shorter", (1, 1), |e| stretch(e, "b_up_air", -1)),
+            // (alike, the off-set placement and all: one clip still)
+            ("alike", (0, 0), |e| for a in ["b_up", "b_up_air"] { change(e, a, 5.0); recode(e, a, "self.endAttack();"); }),
+            // (a new layer on both, alike)
+            ("both new", (0, 0), |e| for a in ["b_up", "b_up_air"] { let l = layers_on(e, a, "COLLISION_BOX").remove(0); beside(e, a, &l, 9.0); }),
+            ("both longer", (0, 0), |e| for a in ["b_up", "b_up_air"] { stretch(e, a, 1); }),
+        ];
+        for (name, more, edit) in cases {
+            let mine = moves().copy(name);
+            let mut e = mine.json(MAIN);
+            edit(&mut e);
+            mine.put(MAIN, e.to_string());
+            let built = for_ssf2(&mine.project).unwrap();
+            assert!(built.not_written().iter().all(|n| name == "shorter" && n.contains("ends on a frame with no code")), "{name}: {:?}", built.not_written());
+            assert_eq!(counts(&std::fs::read(&built.path).unwrap()), (clips + more.0, classes + more.1), "{name}");
+            plays_as(&mine, &built);
+        }
+        // a new picture on both, alike: placed once (an import draws two pictures as one, so the clip is read)
+        let mine = moves().copy("both pictures");
+        let mut e = mine.json(MAIN);
+        for a in ["b_up", "b_up_air"] { let l = layers_on(&e, a, "IMAGE").remove(0); beside(&mut e, a, &l, 30.0); }
+        mine.put(MAIN, e.to_string());
+        let built = for_ssf2(&mine.project).unwrap();
+        assert!(built.not_written().is_empty(), "{:?}", built.not_written());
+        let swf = ssf2_converter::swf::decompress_swf(&swf_of(&std::fs::read(&built.path).unwrap())[..]).unwrap();
+        let clip = clip_of(&ssf2_converter::swf::parse_swf(&swf).unwrap(), "hero_fla.B_up_20");
+        assert!(clip.iter().all(|f| f.iter().filter(|p| p.name.is_none()).count() == 2), "{clip:?}");
+        // only one of them edited: their one clip has the edit
+        let mine = moves().copy("one");
+        let mut e = mine.json(MAIN);
+        change(&mut e, "b_up", 5.0);
+        recode(&mut e, "b_up", "self.endAttack();");
+        mine.put(MAIN, e.to_string());
+        let built = for_ssf2(&mine.project).unwrap();
+        assert_eq!(counts(&std::fs::read(&built.path).unwrap()), (clips, classes));
+        // one placement both labels show: the first's edits are in the package, the second's said
+        let mine = hero().copy("held apart");
+        let mut e = mine.json(MAIN);
+        change(&mut e, "b_up", 5.0);
+        recode(&mut e, "b_up", "self.endAttack();");
+        change(&mut e, "b_up_air", -7.0);
+        recode(&mut e, "b_up_air", "self.setXSpeed(3);");
+        mine.put(MAIN, e.to_string());
+        let built = for_ssf2(&mine.project).unwrap();
+        assert_eq!(counts(&std::fs::read(&built.path).unwrap()), counts(&hero().package));
+        assert_eq!(built.not_written().len(), 3, "{:?}", built.not_written());
+        let again = Imported::new("hero", std::fs::read(&built.path).unwrap(), &[]).copy("held again");
+        let (want, got) = (played(&mine.dir), played(&again.dir));
+        for anim in ["b_up", "b_up_air"] {
+            assert_eq!(got[anim][1].code, want["b_up"][1].code);
+            assert!((got[anim][2].pictures[0].1[0] - want["b_up"][2].pictures[0].1[0]).abs() < 0.06);
+        }
     }
 
     /// what the clip linked to a class shows on each of its frames

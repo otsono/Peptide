@@ -305,10 +305,28 @@ pub enum Change {
     /// the clip plays `frames` frames: cut there, or its last frame held on to there
     Length { clip: u16, frames: u16 },
     /// a copy of clip `of`, as clip `id` (an id the plan gives it, made one the package has free as it
-    /// is written), defined right after it
-    Copy { of: u16, id: u16 },
-    /// every placement at `depth` of clip `clip` that places `from` places `to` instead
-    Point { clip: u16, depth: u16, from: u16, to: u16 },
+    /// is written), defined right after it, and linked to `class`, or else to what its clip is
+    Copy { of: u16, id: u16, class: Option<String> },
+    /// every placement at `depth` of clip `clip` that places `from` (on `frame`, where one is said)
+    /// places `to` instead
+    Point { clip: u16, depth: u16, from: u16, to: u16, frame: Option<u16> },
+}
+
+impl Change {
+    /// the same but for what rounding leaves between two editor spaces, and the layer a new placement is for
+    pub fn alike(&self, o: &Change) -> bool {
+        let near = |a: &Affine, b: &Affine| a.iter().zip(b).enumerate().all(|(i, (x, y))| (x - y).abs() <= if i < 4 { 2e-3 } else { 2e-2 });
+        let slot = |s: &Slot| match s { Slot::Depth(d) => Some(*d), Slot::Chain(_) => None };
+        match (self, o) {
+            (Change::Move { clip, depth, frame, matrix }, Change::Move { clip: c, depth: d, frame: f, matrix: m }) => (clip, depth, frame) == (c, d, f) && near(matrix, m),
+            (Change::Swap { clip, depth, frame, shape, matrix }, Change::Swap { clip: c, depth: d, frame: f, shape: s, matrix: m }) => (clip, depth, frame, shape) == (c, d, f, s) && near(matrix, m),
+            (Change::Add { clip, frame, shape, name, matrix, .. }, Change::Add { clip: c, frame: f, shape: s, name: n, matrix: m, .. }) => (clip, frame, shape, name) == (c, f, s, n) && near(matrix, m),
+            (Change::Fade { clip, at, frame, to }, Change::Fade { clip: c, at: a, frame: f, to: t }) => (clip, slot(at), frame) == (c, slot(a), f) && match (to, t) { (Opacity::To(x), Opacity::To(y)) | (Opacity::Times(x), Opacity::Times(y)) => (x - y).abs() < 5e-3, _ => false },
+            (Change::Clip { clip, at, frame, to }, Change::Clip { clip: c, at: a, frame: f, to: t }) => (clip, slot(at), frame, to.as_ref().map(slot)) == (c, slot(a), f, t.as_ref().map(slot)),
+            (Change::Order { clip, frame, slots }, Change::Order { clip: c, frame: f, slots: s }) => (clip, frame) == (c, f) && slots.iter().map(slot).eq(s.iter().map(slot)),
+            _ => self == o,
+        }
+    }
 }
 
 /// how opaque a placement is wanted: as said, or so many times what the package draws it at (a piece
@@ -361,25 +379,20 @@ fn shape_frame(k: &Kept, to_ed: &Affine) -> Option<Affine> {
 }
 
 /// each box of the project that differs from how it was imported, frame by frame, as the changes
-/// to the placements it goes back to. two boxes that go back to one placement on one frame have to agree.
+/// to the placements it goes back to. of two that go back to one placement on one frame and differ, the
+/// first is written and the second said.
 pub fn plan(kept: &[Kept], entities: &[(String, Value)]) -> Result<Plan> {
     let mut plan = Plan::default();
-    let mut at: BTreeMap<(u16, u16, u16), (Option<Affine>, String)> = BTreeMap::new();
-    let mut put = |key: (u16, u16, u16), want: Option<Affine>, by: &str, plan: &mut Plan| -> Result<()> {
+    let mut at: BTreeMap<(u16, u16, u16), (Change, String)> = BTreeMap::new();
+    let mut put = |key: (u16, u16, u16), want: Option<Affine>, by: &str, plan: &mut Plan| {
+        let want = match want {
+            Some(matrix) => Change::Move { clip: key.0, depth: key.1, frame: key.2, matrix },
+            None => Change::Gone { clip: key.0, depth: key.1, frame: key.2 },
+        };
         match at.get(&key) {
-            Some((other, who)) if match (other, &want) { (Some(a), Some(b)) => a.iter().zip(b).any(|(x, y)| (x - y).abs() > 1e-3), (None, None) => false, _ => true } => {
-                bail!("{by} and {who} are one box of the package on its frame {}, changed differently: make them the same", key.2 + 1)
-            }
-            Some(_) => {}
-            None => {
-                at.insert(key, (want, by.to_string()));
-                plan.changes.push(match want {
-                    Some(matrix) => Change::Move { clip: key.0, depth: key.1, frame: key.2, matrix },
-                    None => Change::Gone { clip: key.0, depth: key.1, frame: key.2 },
-                });
-            }
+            Some((other, who)) => if !other.alike(&want) { plan.not_written.push(format!("{by}: one box of the package with {who} on its frame {}, changed differently, so {who}'s is the one written", key.2 + 1)); },
+            None => { plan.changes.push(want.clone()); at.insert(key, (want, by.to_string())); }
         }
-        Ok(())
     };
     let ents: HashMap<&str, Ent> = entities.iter().map(|(p, j)| (p.as_str(), Ent::of(j))).collect();
     let mut shorter: BTreeMap<String, usize> = BTreeMap::new();
@@ -415,10 +428,10 @@ pub fn plan(kept: &[Kept], entities: &[(String, Value)]) -> Result<Plan> {
                 (Some(w), Some(n), Some(p)) if !same(&w, &n) => {
                     let Some(undo) = inverse(&frame_of(&w)) else { plan.not_written.push(format!("{label}: a box imported with no size")); continue };
                     let m = then(&back, &then(&then(&frame_of(&n), &undo), &then(&to_ed, &p.matrix)));
-                    put((k.read.clip, p.depth, f.frame), Some(m), &label, &mut plan)?;
+                    put((k.read.clip, p.depth, f.frame), Some(m), &label, &mut plan);
                     changed += 1;
                 }
-                (Some(_), None, Some(p)) => { put((k.read.clip, p.depth, f.frame), None, &label, &mut plan)?; changed += 1; }
+                (Some(_), None, Some(p)) => { put((k.read.clip, p.depth, f.frame), None, &label, &mut plan); changed += 1; }
                 (None, Some(n), _) => {
                     let Some((shape, unit)) = k.read.frames.iter().find_map(|f| f.placed.map(|p| p.shape)).zip(shape_frame(k, &to_ed)) else {
                         plan.not_written.push(format!("{label}: a box put on frame {} of a layer with no box of the package to copy", i + 1));
@@ -509,7 +522,7 @@ pub fn write(swf_bytes: &[u8], changes: &[Change]) -> Result<(Vec<u8>, Vec<Strin
     }
     let real = |c: &u16| ids.get(c).copied().unwrap_or(*c);
     // (a copy is as long as its clip is made)
-    let long = changes.iter().filter_map(|c| { let Change::Copy { of, id } = c else { return None }; let len = |clip: u16| changes.iter().find_map(|c| match c { Change::Length { clip: x, frames } if *x == clip => Some(*frames), _ => None }); len(*of).filter(|_| len(*id).is_none()).map(|frames| Change::Length { clip: *id, frames }) });
+    let long = changes.iter().filter_map(|c| { let Change::Copy { of, id, .. } = c else { return None }; let len = |clip: u16| changes.iter().find_map(|c| match c { Change::Length { clip: x, frames } if *x == clip => Some(*frames), _ => None }); len(*of).filter(|_| len(*id).is_none()).map(|frames| Change::Length { clip: *id, frames }) });
     let changes: Vec<Change> = changes.iter().cloned().chain(long).map(|c| {
         let mut c = c;
         match &mut c {
@@ -524,13 +537,13 @@ pub fn write(swf_bytes: &[u8], changes: &[Change]) -> Result<(Vec<u8>, Vec<Strin
     for c in &changes {
         match c {
             Change::Move { clip, .. } | Change::Swap { clip, .. } | Change::Gone { clip, .. } | Change::Add { clip, .. } | Change::Clip { clip, .. } | Change::Order { clip, .. } | Change::Fade { clip, .. } | Change::Length { clip, .. } | Change::Point { clip, .. } => by_clip.entry(*clip).or_default().push(c),
-            Change::Copy { of, id } => { let l = copies.entry(*of).or_default(); if !l.contains(id) { l.push(*id); } }
+            Change::Copy { of, id, .. } => { let l = copies.entry(*of).or_default(); if !l.contains(id) { l.push(*id); } }
         }
     }
     let sprites: HashSet<u16> = parsed.tags.iter().filter_map(|t| match t { swf::Tag::DefineSprite(s) => Some(s.id), _ => None }).collect();
     let (mut notes, mut not) = (Vec::new(), Vec::new());
     let mut out = Vec::with_capacity(buf.data.len() + 1024);
-    let mut done = 0;
+    let (mut done, mut links_at) = (0, 0);
     let none: Vec<&Change> = Vec::new();
     for (t, &(a, b)) in parsed.tags.iter().zip(&ranges) {
         match t {
@@ -559,8 +572,22 @@ pub fn write(swf_bytes: &[u8], changes: &[Change]) -> Result<(Vec<u8>, Vec<Strin
             }
             _ => out.extend_from_slice(&buf.data[a..b]),
         }
+        if matches!(t, swf::Tag::SymbolClass(_)) { links_at = out.len(); }
     }
     if done != by_clip.len() { bail!("the package has no clip {}", by_clip.keys().map(|c| c.to_string()).collect::<Vec<_>>().join(", ")) }
+    // (a copy is linked to its class as its clip is)
+    let mut links: Vec<(u16, String)> = Vec::new();
+    for c in &changes {
+        let Change::Copy { of, id, class } = c else { continue };
+        let own = || parsed.tags.iter().find_map(|t| match t { swf::Tag::SymbolClass(l) => l.iter().find(|l| l.id == *of).map(|l| l.class_name.to_str_lossy(encoding_rs::WINDOWS_1252).to_string()), _ => None });
+        if let Some(class) = class.clone().or_else(own).filter(|_| !links.iter().any(|l| l.0 == *id)) { links.push((*id, class)); }
+    }
+    if !links.is_empty() {
+        let links: Vec<swf::SymbolClassLink> = links.iter().map(|(id, c)| swf::SymbolClassLink { id: *id, class_name: swf::SwfStr::from_utf8_str(c) }).collect();
+        let mut tag = Vec::new();
+        swf::write::write_tag(&swf::Tag::SymbolClass(links), version, &mut tag).map_err(|e| anyhow!("linking a copy: {e}"))?;
+        out.splice(links_at..links_at, tag);
+    }
     if let Some(of) = copies.keys().find(|of| !sprites.contains(of)) { bail!("the package has no clip {of} to copy") }
     out.extend_from_slice(&[0, 0]);
     let h = &buf.header;
@@ -623,7 +650,7 @@ fn rewrite(tags: &[&swf::Tag], raw: &[u8], inner: &[(usize, usize)], changes: &[
         }
     }
     // (a placement pointed at another clip: what it places, by depth and the clip it placed)
-    let points: HashMap<(u16, u16), u16> = changes.iter().filter_map(|c| match c { Change::Point { depth, from, to, .. } => Some(((*depth, *from), *to)), _ => None }).collect();
+    let points: HashMap<(u16, u16, Option<u16>), u16> = changes.iter().filter_map(|c| match c { Change::Point { depth, from, to, frame, .. } => Some(((*depth, *from, *frame), *to)), _ => None }).collect();
     let used: BTreeSet<u16> = tags.iter().filter_map(|t| match t { swf::Tag::PlaceObject(p) => Some(p.depth), _ => None }).collect();
     let deepest = used.iter().next_back().copied().unwrap_or(0);
     let mut chains: BTreeMap<&str, u16> = BTreeMap::new();
@@ -709,7 +736,7 @@ fn rewrite(tags: &[&swf::Tag], raw: &[u8], inner: &[(usize, usize)], changes: &[
         match t {
             swf::Tag::PlaceObject(po) => {
                 let pointed = match po.action {
-                    swf::PlaceObjectAction::Place(c) | swf::PlaceObjectAction::Replace(c) => points.get(&(po.depth, c)).map(|to| {
+                    swf::PlaceObjectAction::Place(c) | swf::PlaceObjectAction::Replace(c) => points.get(&(po.depth, c, Some(frame))).or_else(|| points.get(&(po.depth, c, None))).map(|to| {
                         let mut p = crate::clip_write::copy(po);
                         p.action = if matches!(po.action, swf::PlaceObjectAction::Place(_)) { swf::PlaceObjectAction::Place(*to) } else { swf::PlaceObjectAction::Replace(*to) };
                         p
@@ -1054,14 +1081,16 @@ mod tests {
     }
 
     #[test]
-    fn two_animations_changing_one_box_differently_is_refused() {
+    fn two_animations_changing_one_box_differently_is_said() {
         let placed = Placed { depth: 3, shape: 1, matrix: PLAIN };
         let read = |l: &str| LayerRead { layer: l.into(), name: "attackBox".into(), occurrence: 0, clip: 1, clip_at: PLAIN, shift: [0.0; 2], frames: vec![FrameRead { frame: 0, placed: Some(placed) }] };
         let was = [0.0, 0.0, 10.0, 10.0, 0.0, 5.0, 5.0];
         let k = |l: &str| Kept { entity: l.into(), kind: "HIT_BOX".into(), anims: vec!["a".into()], flip: false, step: 1, read: read("L"), was: vec![Some(was)] };
         let moved = |x: f64| { let mut b = was; b[0] = x; entity(&[Some(b)]) };
-        assert!(plan(&[k("e1"), k("e2")], &[("e1".into(), moved(1.0)), ("e2".into(), moved(2.0))]).is_err());
-        assert!(plan(&[k("e1"), k("e2")], &[("e1".into(), moved(1.0)), ("e2".into(), moved(1.0))]).is_ok());
+        for (second, said) in [(2.0, 1), (1.0, 0)] {
+            let p = plan(&[k("e1"), k("e2")], &[("e1".into(), moved(1.0)), ("e2".into(), moved(second))]).unwrap();
+            assert!(matches!(&p.changes[..], [Change::Move { matrix, .. }] if matrix[4] == 1.0) && p.not_written.len() == said, "{:?} {:?}", p.changes, p.not_written);
+        }
     }
 
     #[test]
@@ -1205,14 +1234,22 @@ mod tests {
         let tags = vec![
             swf::Tag::DefineSprite(swf::Sprite { id: 2, num_frames: 1, tags: vec![place(swf::PlaceObjectAction::Place(1), 1, 5.0), swf::Tag::ShowFrame] }),
             swf::Tag::DefineSprite(swf::Sprite { id: 3, num_frames: 1, tags: vec![place(swf::PlaceObjectAction::Place(2), 1, 0.0), place(swf::PlaceObjectAction::Place(2), 2, 50.0), swf::Tag::ShowFrame] }),
+            swf::Tag::SymbolClass(vec![swf::SymbolClassLink { id: 2, class_name: "Move".into() }]),
             swf::Tag::ShowFrame,
         ];
         let mut package = Vec::new();
         swf::write_swf(&header, &tags, &mut package).unwrap();
         let copy = u16::MAX;
+        // (the copy is what its clip is, or a class of its own)
+        for (class, named) in [(None, "Move"), (Some("Move_2".to_string()), "Move_2")] {
+            let out = write(&package, &[Change::Copy { of: 2, id: copy, class }, Change::Point { clip: 3, depth: 2, from: 2, to: copy, frame: Some(0) }]).unwrap().0;
+            let read = swf::decompress_swf(&out[..]).unwrap();
+            let links: Vec<(u16, String)> = swf::parse_swf(&read).unwrap().tags.iter().filter_map(|t| match t { swf::Tag::SymbolClass(l) => Some(l.iter().map(|l| (l.id, l.class_name.to_string_lossy(swf::UTF_8))).collect::<Vec<_>>()), _ => None }).flatten().collect();
+            assert_eq!(links, [(2, "Move".to_string()), (4, named.to_string())]);
+        }
         let out = write(&package, &[
-            Change::Copy { of: 2, id: copy },
-            Change::Point { clip: 3, depth: 2, from: 2, to: copy },
+            Change::Copy { of: 2, id: copy, class: None },
+            Change::Point { clip: 3, depth: 2, from: 2, to: copy, frame: None },
             Change::Move { clip: copy, depth: 1, frame: 0, matrix: [1.0, 0.0, 0.0, 1.0, 7.0, 0.0] },
         ]).unwrap().0;
         let read = swf::decompress_swf(&out[..]).unwrap();

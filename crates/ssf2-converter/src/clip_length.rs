@@ -28,8 +28,12 @@ pub struct Fit {
     pub lengths: BTreeMap<String, (u32, u32)>,
 }
 
+/// a copy of clip `of` some of the fighter's labels place instead of it, linked to `class`
+#[derive(Clone, Debug)]
+pub struct Split { pub id: u16, pub of: u16, pub labels: Vec<String>, pub class: Option<String> }
+
 /// a clip of the package: its frames, the frames its labels are on, and the clips placing it
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct Clip { frames: u16, labels: Vec<(u16, String)>, within: BTreeSet<u16>, class: Option<String> }
 
 /// an animation: how many package frames it was and is (none: taken out), and the frame of each clip
@@ -46,8 +50,8 @@ impl Anim {
 }
 
 /// the records made to end where the project's animations do. `root` is the fighter's own timeline
-/// and the animation (`$id`) of each of its labels
-pub fn fit(swf_bytes: &[u8], boxes: &mut [Kept], images: &mut Images, shown: &mut [Shown], entities: &[(String, Value)], root: Option<(u16, HashMap<String, String>)>, code: impl Fn(&str) -> Option<Code>) -> Result<Fit> {
+/// and the animation (`$id`) of each of its labels, and `splits` the copies its labels are to place
+pub fn fit(swf_bytes: &[u8], boxes: &mut [Kept], images: &mut Images, shown: &mut [Shown], entities: &[(String, Value)], root: Option<&(u16, HashMap<String, String>)>, splits: &[Split], code: impl Fn(&str) -> Option<Code>) -> Result<Fit> {
     let mut out = Fit::default();
     // every animation, by its entity and `$id` (its name as imported, for one taken out)
     let mut anims: BTreeMap<(String, String), Anim> = BTreeMap::new();
@@ -91,7 +95,7 @@ pub fn fit(swf_bytes: &[u8], boxes: &mut [Kept], images: &mut Images, shown: &mu
                 c.frames = s.num_frames;
                 let mut frame = 0;
                 for t in &s.tags { match t { swf::Tag::ShowFrame => frame += 1, swf::Tag::FrameLabel(l) => c.labels.push((frame, l.label.to_str_lossy(encoding_rs::WINDOWS_1252).to_string())), _ => {} } }
-                if root.as_ref().is_some_and(|r| r.0 == s.id) {
+                if root.is_some_and(|r| r.0 == s.id) {
                     let mut label = String::new();
                     for (f, on) in crate::swf_timeline::frames(&s.tags).iter().enumerate() {
                         if let Some((_, l)) = clips[&s.id].labels.iter().rfind(|(at, _)| *at as usize == f) { label = l.clone(); }
@@ -104,7 +108,15 @@ pub fn fit(swf_bytes: &[u8], boxes: &mut [Kept], images: &mut Images, shown: &mu
             _ => {}
         }
     }
-    let by_class: HashMap<&str, u16> = clips.iter().filter_map(|(id, c)| Some((c.class.as_deref()?, *id))).collect();
+    for s in splits {
+        let copy = Clip { class: s.class.clone(), ..clips.get(&s.of).cloned().unwrap_or_default() };
+        clips.insert(s.id, copy);
+        for c in clips.values_mut() { if c.within.contains(&s.of) { c.within.insert(s.id); } }
+        if let Some(l) = root_labels.get_mut(&s.of) { l.retain(|l| !s.labels.contains(l)); }
+        root_labels.insert(s.id, s.labels.iter().cloned().collect());
+    }
+    // (a copy linked to its clip's own class goes by its clip)
+    let by_class: HashMap<&str, u16> = clips.iter().filter(|(id, c)| !splits.iter().any(|s| s.id == **id && clips.get(&s.of).is_some_and(|o| o.class == c.class))).filter_map(|(id, c)| Some((c.class.as_deref()?, *id))).collect();
     for s in shown.iter() {
         let Some(&clip) = by_class.get(s.class.as_str()) else { continue };
         let Some(a) = anims.values_mut().find(|a| a.id == s.id || (s.id.is_empty() && a.name == format!("{} {}", s.entity.display(), s.anim))) else { continue };
@@ -137,8 +149,7 @@ pub fn fit(swf_bytes: &[u8], boxes: &mut [Kept], images: &mut Images, shown: &mu
                     return Err(format!("{a} shows it too"))
                 }
                 for w in &clip.within {
-                    if root.as_ref().is_some_and(|r| r.0 == *w) {
-                        let ids = &root.as_ref().unwrap().1;
+                    if let Some((_, ids)) = root.filter(|r| r.0 == *w) {
                         if let Some(l) = root_labels.get(&c).into_iter().flatten().find(|l| !ids.get(*l).is_some_and(|id| list.iter().any(|a| a.id == *id))) { return Err(format!("the package shows it on {l} too")) }
                     } else if !to.get(w).is_some_and(|(was, now)| *was as usize == count && *now as usize == want) {
                         return Err("another clip of the package has it inside".into())
@@ -177,9 +188,15 @@ pub fn fit(swf_bytes: &[u8], boxes: &mut [Kept], images: &mut Images, shown: &mu
     // (a clip inside one made longer has frames of its own to go on to there, whatever the layers show)
     for t in &parsed.tags {
         let swf::Tag::DefineSprite(s) = t else { continue };
-        if !to.get(&s.id).is_some_and(|(was, now)| now > was) { continue }
+        let grown: Vec<u16> = std::iter::once(s.id).chain(splits.iter().filter(|x| x.of == s.id).map(|x| x.id)).filter(|c| to.get(c).is_some_and(|(was, now)| now > was)).collect();
+        if grown.is_empty() { continue }
         let inside: BTreeSet<u16> = crate::swf_timeline::frames(&s.tags).last().into_iter().flatten().map(|p| p.char_id).filter(|c| !to.contains_key(c) && clips.get(c).is_some_and(|c| c.frames > 1)).collect();
-        for a in &on[&s.id] { for c in &inside { out.not_written.push(format!("{}: clip {c} inside it plays on in its new frames, whatever its layers show there", a.name)); } }
+        for a in grown.iter().flat_map(|c| &on[c]) { for c in &inside { out.not_written.push(format!("{}: clip {c} inside it plays on in its new frames, whatever its layers show there", a.name)); } }
+    }
+
+    // (a copy that keeps its length, of a clip that doesn't)
+    for s in splits {
+        if let (true, false, Some(c)) = (to.contains_key(&s.of), to.contains_key(&s.id), clips.get(&s.id)) { out.changes.push(Change::Length { clip: s.id, frames: c.frames }); }
     }
 
     // the records made as long
@@ -279,7 +296,7 @@ mod tests {
         let mut images = Images { layers: vec![layer("a", None), layer("b", Some((7, 1))), layer("c", Some((8, 2)))], ..Default::default() };
         let ids = ["a", "b", "c"];
         let e = json!({ "animations": [{ "$id": "g", "name": "go", "layers": ids }], "layers": ids.map(|i| json!({ "$id": i, "name": i, "keyframes": [i] })), "keyframes": ids.map(|i| json!({ "$id": i, "length": now })) });
-        let fit = fit(swf, &mut [], &mut images, &mut [], &[("e".into(), e)], None, |c| (c == "Move").then(|| Code { jumps: jumps.to_vec(), read: true })).unwrap();
+        let fit = fit(swf, &mut [], &mut images, &mut [], &[("e".into(), e)], None, &[], |c| (c == "Move").then(|| Code { jumps: jumps.to_vec(), read: true })).unwrap();
         (fit, images)
     }
 

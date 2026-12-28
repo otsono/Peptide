@@ -485,7 +485,8 @@ the home screen's corner. playing the project:
   those files when the project is opened. `peptide import <file.ssf>` (the import screen's first choice) makes
   one native to SSF2: the structure converted the way the package has it (`ssf2_converter::kept`:
   one animation for each frame label of the fighter's own timeline, named as the label, in its
-  order, a label that places no clip of its own showing the one still there; nothing split, added
+  order, a label that places no clip of its own showing the one still there, one that places a clip
+  an earlier label placed first showing that clip, moved to where it is placed; nothing split, added
   or turned as a Fraymakers fighter needs), and the package kept in `source/`. its library is laid
   out as the conversion for Fraymakers lays it out: the same folders, file names, manifest and
   ids, each script a `.as` file whose `.meta` says `as3` and holding what the package itself has
@@ -623,6 +624,13 @@ the home screen's corner. playing the project:
   - `box_map::write` changes only those frames: the frames after get back what the clip had. an
     untouched layer writes nothing, and two layers that go back to one placement on one frame have
     to agree.
+- **SSF2 clips of their own** -- two of a fighter's labels can place one clip each for itself. each such
+  placement's animations are planned alone, and where two placements change one thing of the clip
+  differently (a box, a picture, a frame's code, the length) the later one places a copy
+  (`native_split::fit`): `Change::Copy`, and a `Change::Point` for that label's frame. the import's
+  record is turned to the copy, so the rest of the export writes to it as to any clip. the copy is linked
+  to its clip's class, or, where code or length differs, to a copy of that class under a new name,
+  compiled in before the frame code. what both animations put on one frame alike goes there once (`once`).
 - **SSF2 clip lengths** -- before the boxes, pictures and frame code are compared, each clip is made
   as long as the animations showing it (`ssf2_converter::clip_length::fit`). a longer animation's
   import record is given the clip's new frames, each as the clip's last one was, so what its layers show

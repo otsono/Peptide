@@ -1235,36 +1235,52 @@ fn process_character(
         }
     }
     // (kept in SSF2's format: a label that places no clip of its own shows the one already on its
-    // timeline there, as the package plays it)
+    // timeline there, as the package plays it, and one placing another label's clip shows that one,
+    // moved where it is placed. one it places at another size or turn is not read)
     if crate::kept::on() {
         let root = sprite_parser::find_root_sprite_id(parsed_swf, &swf.symbols, &char_name.to_lowercase());
-        let mut borrows: Vec<(String, String)> = Vec::new();
+        let mut borrows: Vec<(String, String, [f64; 2])> = Vec::new();
+        // (each clip's first label, and where that placed it)
+        let mut first: std::collections::BTreeMap<u16, (String, swf::Matrix)> = Default::default();
         for tag in &parsed_swf.tags {
             let swf::Tag::DefineSprite(sprite) = tag else { continue };
             if Some(sprite.id) != root { continue; }
             // (the label on, whether its first frame is shown yet, and the label whose clip is on
             // the timeline, at its depth)
-            let (mut label, mut shown, mut there): (Option<String>, bool, Option<(String, u16)>) = (None, true, None);
+            let (mut label, mut shown, mut there): (Option<String>, bool, Option<(String, u16, [f64; 2])>) = (None, true, None);
             for t in &sprite.tags {
                 match t {
                     swf::Tag::FrameLabel(l) => { label = Some(l.label.to_str_lossy(encoding_rs::WINDOWS_1252).to_string()); shown = false; }
                     swf::Tag::PlaceObject(po) if po.name.as_ref().is_some_and(|n| n.to_str_lossy(encoding_rs::WINDOWS_1252) == "stance")
                         && matches!(po.action, swf::PlaceObjectAction::Place(_) | swf::PlaceObjectAction::Replace(_)) => {
-                        there = label.clone().map(|l| (l, po.depth));
+                        there = label.clone().map(|l| {
+                            let (swf::PlaceObjectAction::Place(id) | swf::PlaceObjectAction::Replace(id)) = po.action else { return (l, po.depth, [0.0; 2]) };
+                            let m = po.matrix.unwrap_or(swf::Matrix::IDENTITY);
+                            let (owner, was) = first.entry(id).or_insert_with(|| (l.clone(), m));
+                            if (m.a, m.b, m.c, m.d) != (was.a, was.b, was.c, was.d) { return (l, po.depth, [0.0; 2]) }
+                            (owner.clone(), po.depth, [(m.tx - was.tx).to_pixels(), (m.ty - was.ty).to_pixels()])
+                        });
                     }
                     swf::Tag::RemoveObject(r) if there.as_ref().is_some_and(|t| t.1 == r.depth) => there = None,
                     swf::Tag::ShowFrame if !shown => {
                         shown = true;
-                        if let (Some(l), Some((owner, _))) = (&label, &there) { if l != owner { borrows.push((l.clone(), owner.clone())); } }
+                        if let (Some(l), Some((owner, _, by))) = (&label, &there) { if l != owner { borrows.push((l.clone(), owner.clone(), *by)); } }
                     }
                     _ => {}
                 }
             }
         }
-        for (label, owner) in borrows {
+        for (label, owner, by) in borrows {
             if sprite_boxes.contains_key(&label) { continue; }
-            if let Some(b) = sprite_boxes.get(&owner).cloned() { sprite_boxes.insert(label.clone(), sprite_parser::AnimationBoxData { fm_name: label.clone(), ..b }); }
-            if let Some(i) = img_result.anim_images.get(&owner).cloned() { img_result.anim_images.insert(label, i); }
+            if let Some(mut b) = sprite_boxes.get(&owner).cloned() {
+                for x in b.frames.values_mut().flatten() { x.x += by[0]; x.y += by[1]; }
+                if let Some((_, at)) = &mut b.clip { at[4] += by[0]; at[5] += by[1]; }
+                sprite_boxes.insert(label.clone(), sprite_parser::AnimationBoxData { fm_name: label.clone(), ..b });
+            }
+            if let Some(mut i) = img_result.anim_images.get(&owner).cloned() {
+                for e in i.frames.values_mut().flatten() { e.shift(by); }
+                img_result.anim_images.insert(label, i);
+            }
         }
     }
 
