@@ -124,6 +124,15 @@ fn a_package_takes_the_change_in_its_own_code_block_and_new_classes_in_one_of_th
     let (out, changed) = as3c::into_package(&swf, &[src("Extra.as", "package game { public class Extra { public function Extra() {} } }")]).unwrap();
     assert_eq!(changed.classes, vec!["game.Extra"]);
     assert_eq!(blocks(&out).len(), 2, "a block of its own");
+    // files for both blocks and a class of neither, one naming it: each goes to its own
+    let edits = [src("Fighter.as", EDIT), src("Extra.as", "package game { public class Extra { public function most():New { return new New(); } } }"), src("New.as", "package game { public class New { } }")];
+    let (out, changed) = as3c::into_package(&out, &edits).unwrap();
+    assert_eq!((changed.added, changed.classes), (vec!["game.Fighter.twice".into(), "game.Fighter.made".into(), "game.Extra.most".into()], vec!["game.New".to_string()]));
+    let got = blocks(&out);
+    assert_eq!(got.len(), 3);
+    for (class, member) in [("game.Fighter", "twice"), ("game.Extra", "most")] {
+        assert!(got.iter().any(|b| b.find_class_by_name(class).is_some_and(|f| b.instances[f].traits.iter().any(|t| b.multiname_local(t.name).as_deref() == Some(member)))), "{class}");
+    }
 }
 
 #[cfg(test)]
