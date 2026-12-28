@@ -2160,6 +2160,12 @@ is used by `entity_gen` (character hitboxes), `haxe_gen`
 (`generate_projectile_hitbox_stats`), and `extractor::convert_hitboxes`
 (single source of truth across the codebase).
 
+`flags` gives a true-or-false stat an engine field and value. a stat in `no_counterpart` goes into the
+box's metadata, which code reads back; a write of one, or of a stat no table names, is a gap in
+`port_report.json`. `shieldDamage` is worked out (`mappings.rs`, `shield_share`): the source's amount
+over the box's damage is `shieldDamageMultiplier`. so is `bury` (`Bury::fields`): the source's one
+count of frames is the engine's bury type, base and scaling.
+
 ---
 
 ## 7. 30 → 60 fps doubling

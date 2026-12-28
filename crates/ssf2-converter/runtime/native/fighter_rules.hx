@@ -52,6 +52,11 @@ function airBoxConnected(e) {
 	stats.hitstop = other.hitstop;
 	stats.selfHitstop = other.selfHitstop;
 	stats.hitstun = other.hitstun;
+	stats.shieldDamageMultiplier = other.shieldDamageMultiplier;
+	stats.hitstopNudgeMultiplier = other.hitstopNudgeMultiplier;
+	stats.buryType = other.buryType;
+	stats.buryTimeBase = other.buryTimeBase;
+	stats.buryTimeScaling = other.buryTimeScaling;
 }
 
 // ---- turning_boxes

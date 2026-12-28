@@ -4635,6 +4635,30 @@ impl<'o, 'a> Writer<'o, 'a> {
         Ok(format!("Std.int(Math.max(0, {} - 1))", paren(&v)))
     }
 
+    /// the shield damage the boxes its code writes state, one an attack: of the clip it runs on, or of
+    /// every attack for code no clip has (`n`: the one box, by the source's number)
+    fn shield_of(&self, n: Option<u32>) -> Vec<Option<f64>> {
+        let here: Vec<&super::ClipJumps> = match self.o.jumps.get(&self.class) { Some(j) => vec![j], None => self.o.jumps.values().collect() };
+        here.iter().flat_map(|j| &j.shield).filter(|(k, _)| n.is_none_or(|n| n == *k)).map(|(_, s)| *s).collect()
+    }
+
+    /// whether this class's code or its object's own class's writes the shield damage of a box, in
+    /// place or by a record worked out as it runs that may have it
+    fn writes_shield(&self) -> bool {
+        let writes = |c: &ClassModel| {
+            let mut any = false;
+            for m in &c.methods { walk_exprs(&m.function.body, &mut |e| if let Expr::Call(g, a) = e {
+                if !matches!(&**g, Expr::Member(_, n) | Expr::Name(n) if matches!(n.as_str(), "updateHitboxStats" | "updateAttackBoxStats")) { return }
+                any |= match a.get(1) {
+                    Some(Expr::Object(kv)) => kv.iter().any(|(k, _)| matches!(k, Expr::Str(k) if k == "shieldDamage")),
+                    _ => self.o.facts.record_keys.contains("shieldDamage"),
+                };
+            }); }
+            any
+        };
+        self.o.model.classes.get(&self.class).is_some_and(writes) || self.o.itself.is_some_and(writes)
+    }
+
     /// whether a box worked out as it runs is one the source has, 1 or more: a variable that starts at
     /// one and only counts up, or an argument every call hands one written out
     fn counts_boxes(&self, e: &Expr) -> bool {
@@ -6505,6 +6529,25 @@ impl<'o, 'a> Writer<'o, 'a> {
                             None => format!("if (r.{k} != null && (r.{k} == true) == {}) s.{} = {};", fl.when, fl.fm_field, fl.value),
                         });
                     }
+                    if let Some(b) = hb.bury.as_ref().filter(|b| has(&b.ssf2_key) && self.o.facts.writes_box(&b.ssf2_key)) {
+                        let k = &b.ssf2_key;
+                        cases.push(format!("if (r.{k} != null) {{ s.buryType = r.{k} > 0 ? BuryType.BURY : BuryType.NONE; s.buryTimeBase = r.{k} * {}; s.buryTimeScaling = {}; }}", number(b.frames), number(b.per_damage)));
+                    }
+                    let stated = self.shield_of(None);
+                    // (what a shield takes, an amount there and a share of the damage here)
+                    let kept = self.o.facts.writes_box("shieldDamage") && has("shieldDamage");
+                    if kept || has("damage") && stated.iter().any(|s| s.is_some()) {
+                        let declared = if self.o.fighter { Some("(box == null || box.metadata == null ? null : box.metadata.shieldDamage)".to_string()) }
+                            else { stated.first().copied().flatten().filter(|s| stated.iter().all(|x| *x == Some(*s))).map(number) };
+                        if declared.is_none() && stated.iter().any(|s| s.is_some()) { self.gaps.insert("writes its box's damage as it runs, where only some of its boxes state their shield damage".into()); }
+                        if kept || declared.is_some() {
+                            let stated = declared.unwrap_or_else(|| "null".into());
+                            cases.push("var box = o.getHitboxStats(i);".into());
+                            cases.push(format!("var shield = {};", if kept { format!("r.shieldDamage != null ? r.shieldDamage : {stated}") } else { stated }));
+                            cases.push("var damage = r.damage != null ? r.damage : (box == null ? 0 : box.damage);".into());
+                            cases.push("if (shield != null) s.shieldDamageMultiplier = shield >= 0 && damage > 0 ? shield / damage : 1;".into());
+                        }
+                    }
                     // (and what the fighter's rules judge a hit by, which its box's metadata carries)
                     if self.o.fighter {
                         let kept: Vec<String> = crate::emit::native_fighter::BOX_RULES.iter().filter(|k| has(k) && (written.is_some() || self.o.facts.writes_box(k))).map(|k| k.to_string()).collect();
@@ -6697,7 +6740,10 @@ impl<'o, 'a> Writer<'o, 'a> {
                             Err(_) if crate::emit::native_fighter::BOX_RULES.contains(&k.as_str()) => { self.box_meta.insert((self.class.clone(), 0, k.clone())); }
                             Err(_) => {}
                         }
-                        if !crate::mappings::character_hitbox_stats().flags.iter().any(|f| f.ssf2_key == *k) { continue }
+                        if !crate::mappings::character_hitbox_stats().flags.iter().any(|f| f.ssf2_key == *k) {
+                            if !crate::emit::native_fighter::BOX_RULES.contains(&k.as_str()) { self.gaps.insert(format!("writes its box's {k}, which this engine keeps none of")); }
+                            continue
+                        }
                     }
                     if live_fixed && matches!(k.as_str(), "weightKB" | "kbConstant" | "power") { continue }
                     // a fixed launch: worked out from the fields written with it, as a declared one is
@@ -6722,8 +6768,22 @@ impl<'o, 'a> Writer<'o, 'a> {
                         else if let Some(v) = &flag.otherwise { set.push(format!("{}: {v}", flag.fm_field)); }
                         continue;
                     }
+                    // (how long it buries a foe, or that it no longer does)
+                    if let Some(b) = hb.bury.as_ref().filter(|b| b.ssf2_key == *k) {
+                        let (v, _) = self.expr(v)?;
+                        match v.parse::<f64>() {
+                            Ok(n) => set.extend(b.fields(n).into_iter().map(|(f, v)| format!("{f}: {v}"))),
+                            Err(_) => set.push(format!("buryType: {} > 0 ? BuryType.BURY : BuryType.NONE, buryTimeBase: {} * {}, buryTimeScaling: {}", paren(&v), paren(&v), number(b.frames), number(b.per_damage))),
+                        }
+                        continue;
+                    }
+                    // (what a shield takes, a share of the damage beside it: below)
+                    if k == "shieldDamage" { continue }
                     // a stat this engine has no field for lands on nothing, as nothing reads it
-                    let Ok((field, scale)) = hitbox_field(k) else { continue };
+                    let Ok((field, scale)) = hitbox_field(k) else {
+                        self.gaps.insert(format!("writes its box's {k}, which this engine keeps none of"));
+                        continue
+                    };
                     set.push(match scale { Some(s) => format!("{field}: {}", self.scaled(v, s)?), None => format!("{field}: {}", self.expr(v)?.0) });
                 }
                 // (a damage written on a box whose freezes are unstated moves them too: the source works
@@ -6743,10 +6803,48 @@ impl<'o, 'a> Writer<'o, 'a> {
                         });
                     }
                 }
+                // (what a shield takes from the box, stated as an amount there and as a share of the
+                // damage here: a write of either moves it)
+                let mut kept_shield = None;
+                if let Some(s) = named("shieldDamage") {
+                    let (s, _) = self.expr(s)?;
+                    let d = match named("damage") { Some(d) => self.expr(d)?.0, None => format!("{who}.getHitboxStats({i}).damage") };
+                    match (s.parse::<f64>().ok(), d.parse::<f64>().ok()) {
+                        (Some(s), _) if s < 0.0 => set.push("shieldDamageMultiplier: 1".into()),
+                        (Some(s), Some(d)) => match crate::mappings::HitboxStatsMapping::shield_share(s, d) {
+                            Some(m) => set.push(format!("shieldDamageMultiplier: {}", crate::haxe_gen::fmt_num(m))),
+                            None => { self.gaps.insert("writes its box's shieldDamage beside no damage, which this engine has no share for".into()); }
+                        },
+                        (n, m) => {
+                            let mut when = Vec::new();
+                            if n.is_none() { when.push(format!("{} >= 0", paren(&s))); }
+                            if m.is_none() { when.push(format!("{} > 0", paren(&d))); }
+                            set.push(format!("shieldDamageMultiplier: {} ? {} / {} : 1", when.join(" && "), paren(&s), paren(&d)));
+                        }
+                    }
+                } else if let Some(d) = named("damage").filter(|_| mine) {
+                    let stated = self.shield_of(i.parse::<u32>().ok().map(|n| n + 1));
+                    let written = self.writes_shield();
+                    let (d, _) = self.expr(d)?;
+                    match stated.first().copied().flatten().filter(|s| !written && stated.iter().all(|x| *x == Some(*s))) {
+                        Some(s) => match d.parse::<f64>() {
+                            Ok(d) => if let Some(m) = crate::mappings::HitboxStatsMapping::shield_share(s, d) { set.push(format!("shieldDamageMultiplier: {}", crate::haxe_gen::fmt_num(m))); },
+                            Err(_) => set.push(format!("shieldDamageMultiplier: {} > 0 ? {} / {} : 1", paren(&d), number(s), paren(&d))),
+                        },
+                        None if !written && stated.iter().all(|s| s.is_none()) => {}
+                        // (one box or another, or one its code has written since: what the box says now)
+                        None if self.o.fighter => {
+                            let b = format!("{who}.getHitboxStats({i})");
+                            kept_shield = Some(format!("if ({b} != null && {b}.metadata != null && {b}.metadata.shieldDamage > 0 && {b}.damage > 0) {who}.updateHitboxStats({i}, {{ shieldDamageMultiplier: {b}.metadata.shieldDamage / {b}.damage }})"));
+                        }
+                        None => { self.gaps.insert("writes its box's damage alone, beside a shield damage that is not one known value".into()); }
+                    }
+                }
                 // (one that writes nothing this engine keeps writes nothing)
                 let mut out = Vec::new();
                 if !meta.is_empty() { out.push(format!("if ({who}.getHitboxStats({i}) != null) {who}.getHitboxStats({i}).updateMetadata({{ {} }})", meta.join(", "))); }
                 if !set.is_empty() { out.push(format!("{who}.updateHitboxStats({i}, {{ {} }})", set.join(", "))); }
+                out.extend(kept_shield);
                 if out.is_empty() { return Ok(("// (the source writes box stats here that this engine keeps none of)".into(), Ty::Any)) }
                 return Ok((out.join("; "), Ty::Any));
             }

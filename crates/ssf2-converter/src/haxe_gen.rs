@@ -729,6 +729,9 @@ fn format_attack(name: &str, hitboxes: &[Hitbox], inherited_from: Option<&str>, 
         if hb.shield_stun_multiplier > 0.0 {
             out.push_str(&format!(", shieldstunMultiplier: {}", fmt_num(hb.shield_stun_multiplier)));
         }
+        if let Some(v) = hb_cfg.keys_for("hitstopNudgeMultiplier").iter().find_map(|k| hb.raw.get(k.as_str())) {
+            out.push_str(&format!(", hitstopNudgeMultiplier: {}", fmt_num(*v)));
+        }
         out.push_str(&req("character.stats.hitbox_field_close", &t.hitbox_field_close)
             .replace("{{limb}}", &limb));
     }
@@ -781,9 +784,11 @@ pub fn hitbox_override_fields(raw: &std::collections::BTreeMap<String, f64>) -> 
         out.push((f.into(), n.to_string()));
     }
     if let Some(v) = pick("shieldstunMultiplier").filter(|v| *v > 0.0) { out.push(("shieldstunMultiplier".into(), fmt_num(v))); }
+    if let Some(v) = pick("hitstopNudgeMultiplier") { out.push(("hitstopNudgeMultiplier".into(), fmt_num(v))); }
     // last, as a box's own fields are: a flag that states a field (a box with no effect's launch)
     // is the one that holds
     out.extend(cfg.flag_fields(raw));
+    if let Some((b, v)) = cfg.bury.as_ref().and_then(|b| Some((b, *raw.get(b.ssf2_key.as_str())?))) { if v <= 0.0 { out.extend(b.fields(v)); } }
     out
 }
 

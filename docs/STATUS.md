@@ -163,6 +163,19 @@ different point of the hop and lands a different box of it (sweet against sour s
 rows are the harness's until it lands the same box; the boxes themselves are checked by
 `tools/tests/parity_check.py`.
 
+what a box states beside its launch, from each engine's published description of the stat (none of it
+measured in a match):
+
+| the source's | here | not carried |
+|---|---|---|
+| `shieldDamage`, 0 or more, an amount | `shieldDamageMultiplier`, that amount over the box's damage; code that writes either moves the share | the 1 a shield always loses at least; an amount on a box of no damage |
+| `sdiDistance`, how far the one hit can move itself while the hit holds it, 1 unless stated | `hitstopNudgeMultiplier`, as stated (0 holds it still) | the two engines' own distances are not compared |
+| `ignoreChargeDamage`, a box charging does not strengthen | `maxChargeDamageMultiplier: 1` | code that writes it back to false (megaman's) leaves it at 1 until the next animation |
+| `pitfall`, above 0, the source frames a foe on the ground is buried, 0.6 more for each percent | `buryType: BuryType.BURY`, `buryTimeBase` twice it, `buryTimeScaling: 1.2` | how fast struggling frees the foe is this engine's own |
+| `sleep`, the source frames a foe on the ground sleeps, 2 more for each percent | nothing: jigglypuff's up special lands its hit of no damage and no more | needs a rule of the fighter's own, and a match to show that such a hit is told to its listeners, how long this engine's disabled state holds, and what a hit does to a fighter in it |
+
+a stage's hazards write their boxes through their own code (`stage_emit.rs`), which carries none of these.
+
 the scoreboard (`tools/tests/scoreboard.py`), fourteen fighters: every one
 passes all six gates and soaks clean; states off 0 but for bowser (1) and pichu (2), freeze off 0 or 1,
 timing off 0, rollback replays off 0 to 4 of about 1400 each. what is left is mostly
@@ -1113,7 +1126,7 @@ measured live afterwards, against what the source's own arithmetic says each lau
     attaches to `self`: `self.int`/
     `self.uint`→`Std.int`, `self.Number(x)`→`Std.parseFloat(Std.string(x))` (`Std` is
     in character-script scope, confirmed by a live probe). Stat fields: `hasEffect`→
-    `flinch`, `sdiDistance`→`hitstopNudgeMultiplier` (value/6, since SSF2 default is 6),
+    `flinch`, `sdiDistance`→`hitstopNudgeMultiplier` (as stated: 1 is each engine's own distance),
     `shieldDamage`→`shieldDamageMultiplier: 1` with the old value kept in a TODO.
   - **method calls, `no_equivalent` (57), commented out.** item system (`getItem`,
     `getItems`, `getItemStat`, `tossItem`, `toToss`, `removeItem`,
@@ -1141,7 +1154,8 @@ measured live afterwards, against what the source's own arithmetic says each lau
     `isEqual`.
   - **hitbox/attack stat fields still with no FM mapping**, surfaced as compile/runtime
     "invalid stat" for per-site fixing: `camShake`, `chargedPriority`, `ignoreChargeDamage`,
-    `meteorBounce`, `onlyAffectsGround`. `stackKnockback` is actually a real FM
+    `meteorBounce`, `onlyAffectsGround` (the text pipeline's; a fighter's own box stats are in the
+    table under "what a box states beside its launch"). `stackKnockback` is actually a real FM
     `HitboxStatsProps` field (same name) so it passes through fine, not a gap. NB: the
     "Invalid hitbox stat" check fires only when a hitbox is ACTIVE in-engine, so an eval
     `updateHitboxStats(0, {x: 1})` on an inactive box won't surface it; confirm field

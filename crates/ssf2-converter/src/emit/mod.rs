@@ -54,7 +54,7 @@ pub struct Piece {
 /// makes, which play its clip (or the stance its clip places) by label
 pub fn own_jumps(model: &SourceModel, pieces: &[Piece], root: Option<u16>) -> crate::compile::ClipJumps {
     let own: Vec<&Piece> = pieces.iter().filter(|p| !p.borrowed && p.head == 0).collect();
-    let mut j = crate::compile::ClipJumps { anims: own.iter().map(|p| p.fm_name.clone()).collect(), labels: BTreeMap::new(), declared: BTreeMap::new(), sounds: BTreeMap::new(), freeze_unstated: (false, false) };
+    let mut j = crate::compile::ClipJumps { anims: own.iter().map(|p| p.fm_name.clone()).collect(), labels: BTreeMap::new(), declared: BTreeMap::new(), sounds: BTreeMap::new(), freeze_unstated: (false, false), shield: Vec::new() };
     // (its clip's own labels first: each one plays the stance it places there from its start, or the
     // clip itself from the label)
     if let Some(sp) = root.and_then(|r| model.sprites.get(&r)) {
@@ -135,7 +135,7 @@ pub fn label_jumps(model: &SourceModel, pieces: &[Piece]) -> BTreeMap<String, cr
         let Some(c) = model.class_of(sym) else { continue };
         let Some(sprite) = model.sprites.get(&sym) else { continue };
         let own: Vec<&Piece> = pieces.iter().filter(|p| p.sym == sym && !p.borrowed && p.head == 0).collect();
-        let mut j = crate::compile::ClipJumps { anims: own.iter().map(|p| p.fm_name.clone()).collect(), labels: BTreeMap::new(), declared: BTreeMap::new(), sounds: BTreeMap::new(), freeze_unstated: (false, false) };
+        let mut j = crate::compile::ClipJumps { anims: own.iter().map(|p| p.fm_name.clone()).collect(), labels: BTreeMap::new(), declared: BTreeMap::new(), sounds: BTreeMap::new(), freeze_unstated: (false, false), shield: Vec::new() };
         for (f0, label) in &sprite.labels {
             let f = *f0 as u32 + 1;
             let hits: Vec<&&Piece> = own.iter().filter(|p| f >= p.from && f < p.from + p.frames).collect();
@@ -814,6 +814,8 @@ fn landing_stats(dir: &std::path::Path, landings: &[(crate::compile::Landing, Ve
                 let raw: std::collections::BTreeMap<String, f64> = pairs.iter().cloned().collect();
                 let b = box_fields.entry(a.clone()).or_default().entry(*i).or_default();
                 for (field, text) in crate::haxe_gen::hitbox_override_fields(&raw) { b.retain(|(g, _)| *g != field); b.push((field, text)); }
+                // (what a shield takes, as the source states it: a share of the line's damage below)
+                if let Some(s) = raw.get("shieldDamage") { b.retain(|(g, _)| g != "shieldDamage"); b.push(("shieldDamage".into(), s.to_string())); }
             }
         }
     }
@@ -824,6 +826,20 @@ fn landing_stats(dir: &std::path::Path, landings: &[(crate::compile::Landing, Ve
             .filter(|p| !p.is_empty() && !fields.iter().any(|(f, _)| p.split(':').next().map(str::trim) == Some(f.as_str()))).collect();
         props.extend(fields.iter().map(|(f, t)| format!("{f}: {t}")));
         format!("{}{{ {} }}{}", &line[..o], props.join(", "), &line[c + 1..])
+    };
+    // a box's fields with what a shield takes from it, stated by them or by its line, as a share of
+    // the damage it has with them
+    let shielded = |line: &str, fields: &[(String, String)]| -> Vec<(String, String)> {
+        let on = |f: &str| crate::re!(r"\b(\w+): (-?[\d.]+)").captures_iter(line).find(|c| &c[1] == f).and_then(|c| c[2].parse::<f64>().ok());
+        let given = |f: &str| fields.iter().find(|(g, _)| g == f).and_then(|(_, t)| t.parse::<f64>().ok());
+        let mut out: Vec<(String, String)> = fields.iter().filter(|(f, _)| f != "shieldDamage").cloned().collect();
+        let shield = given("shieldDamage").or_else(|| Some(on("shieldDamageMultiplier")? * on("damage")?));
+        if let Some(s) = shield {
+            let share = given("damage").or_else(|| on("damage")).and_then(|d| crate::mappings::HitboxStatsMapping::shield_share(s, d));
+            out.retain(|(f, _)| f != "shieldDamageMultiplier");
+            out.push(("shieldDamageMultiplier".into(), crate::haxe_gen::fmt_num(share.unwrap_or(1.0))));
+        }
+        out
     };
     if !anim_fields.is_empty() {
         let path = dir.join("AnimationStats.hx");
@@ -860,7 +876,7 @@ fn landing_stats(dir: &std::path::Path, landings: &[(crate::compile::Landing, Ve
                     let t = line.trim_start().to_string();
                     for (n, fields) in boxes {
                         // the source numbers its boxes from 1, this engine from 0
-                        if t.starts_with(&format!("hitbox{}:", n.saturating_sub(1))) { *line = set(line, fields); }
+                        if t.starts_with(&format!("hitbox{}:", n.saturating_sub(1))) { *line = set(line, &shielded(line, fields)); }
                     }
                 }
             }
@@ -1240,7 +1256,7 @@ mod landing_stats_tests {
     fn a_write_before_a_jump_is_the_animation_s_it_starts() {
         let script = "{\n\tself.updateAnimationStats({ allowMovement: false, leaveGroundType: LeaveGroundType.NONE });\n\tself.playAnimation(\"aerial_up_land\");\n}\n\n{\n\tif (x) {\n\t\tself.updateAnimationStats({ friction: 2 });\n\t}\n\tself.playAnimation(\"crouch_loop\");\n}\n";
         let clip = |anims: &[&str], label: &str, at: &str, start: bool| crate::compile::ClipJumps { anims: anims.iter().map(|a| a.to_string()).collect(),
-            labels: [(label.to_string(), (at.to_string(), start))].into(), declared: BTreeMap::new(), sounds: BTreeMap::new(), freeze_unstated: (false, false) };
+            labels: [(label.to_string(), (at.to_string(), start))].into(), declared: BTreeMap::new(), sounds: BTreeMap::new(), freeze_unstated: (false, false), shield: Vec::new() };
         let mut jumps = BTreeMap::new();
         jumps.insert("Air".to_string(), clip(&["aerial_up", "aerial_up_land"], "continue", "aerial_up_land", true));
         jumps.insert("Head".to_string(), clip(&["jab1", "jab2"], "continue", "jab1", true));
@@ -1275,14 +1291,14 @@ mod landing_stats_tests {
         let dir = std::env::temp_dir().join(format!("peptide-landing-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("AnimationStats.hx"), "{\n\taerial_up: {landType:LandType.NONE},\n\taerial_up_land: {landType:LandType.NONE},\n}\n").unwrap();
-        std::fs::write(dir.join("HitboxStats.hx"), "{\n\taerial_up: {\n\t\thitbox0: { damage: 5, angle: 80, limb: AttackLimb.FOOT }\n\t},\n}\n").unwrap();
+        std::fs::write(dir.join("HitboxStats.hx"), "{\n\taerial_up: {\n\t\thitbox0: { damage: 5, angle: 80, limb: AttackLimb.FOOT }\n\t\thitbox1: { damage: 5, shieldDamageMultiplier: 3.6 }\n\t\thitbox2: { damage: 8 }\n\t},\n}\n").unwrap();
         let landing = crate::compile::Landing {
             label: "continue".into(), anim: Some("aerial_up_land".into()),
             attack: vec![("allowControl".into(), 0.0), ("cancelWhenAirborne".into(), 1.0)],
-            boxes: vec![(1, vec![("damage".into(), 9.0)])],
+            boxes: vec![(1, vec![("damage".into(), 9.0)]), (2, vec![("damage".into(), 9.0)]), (3, vec![("shieldDamage".into(), 20.0)])],
         };
         let mut jumps = BTreeMap::new();
-        jumps.insert("Clip".to_string(), crate::compile::ClipJumps { anims: vec!["aerial_up".into(), "aerial_up_land".into()], labels: BTreeMap::new(), declared: BTreeMap::new(), sounds: BTreeMap::new(), freeze_unstated: (false, false) });
+        jumps.insert("Clip".to_string(), crate::compile::ClipJumps { anims: vec!["aerial_up".into(), "aerial_up_land".into()], labels: BTreeMap::new(), declared: BTreeMap::new(), sounds: BTreeMap::new(), freeze_unstated: (false, false), shield: Vec::new() });
         landing_stats(&dir, &[(landing, vec!["aerial_up_land".into()])], &jumps).unwrap();
         let anim = std::fs::read_to_string(dir.join("AnimationStats.hx")).unwrap();
         let hit = std::fs::read_to_string(dir.join("HitboxStats.hx")).unwrap();
@@ -1292,6 +1308,9 @@ mod landing_stats_tests {
         assert!(hit.contains("\taerial_up_land: {"), "{hit}");
         assert!(hit.contains("hitbox0: { angle: 80, limb: AttackLimb.FOOT, damage: 9 }"), "{hit}");
         assert!(hit.contains("hitbox0: { damage: 5, angle: 80, limb: AttackLimb.FOOT }"), "the move's own entry stays: {hit}");
+        // (a shield takes the 18 the box stated, over 9 now; and the 20 the listener states, over 8)
+        assert!(hit.contains("hitbox1: { damage: 9, shieldDamageMultiplier: 2 }"), "{hit}");
+        assert!(hit.contains("hitbox2: { damage: 8, shieldDamageMultiplier: 2.5 }"), "{hit}");
     }
 }
 

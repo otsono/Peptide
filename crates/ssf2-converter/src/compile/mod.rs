@@ -158,5 +158,15 @@ pub struct ClipJumps {
     /// attacker's): the source works an unstated one out from the damage as the hit lands, so a
     /// damage its code writes moves it too
     pub freeze_unstated: (bool, bool),
+    /// each box of the attacks the clip shows, by the source's number, and the shield damage it
+    /// states (none: it takes its damage from a shield)
+    pub shield: Vec<(u32, Option<f64>)>,
+}
+
+/// each box an attack declares and the shield damage it states (`ClipJumps::shield`)
+pub fn shield_stated(attack: &crate::model::declare::Value) -> Vec<(u32, Option<f64>)> {
+    attack.get("attackBoxes").map(|b| b.entries().to_vec()).unwrap_or_default().iter()
+        .filter_map(|(n, b)| Some((n.strip_prefix("attackBox").map(|n| if n.is_empty() { Some(1) } else { n.parse().ok() })??,
+            match b.get("shieldDamage") { Some(crate::model::declare::Value::Num(s)) if *s >= 0.0 => Some(*s), _ => None }))).collect()
 }
 
