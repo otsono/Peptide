@@ -151,4 +151,4 @@ test_content = { path = "crates/test-content" }
 oxc_allocator = "0.163"
 oxc_parser = "0.163"
 oxc_semantic = "0.163"
-oxc_span = "0.163"
+oxc_span = "0.164"
