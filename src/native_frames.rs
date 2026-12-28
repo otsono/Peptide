@@ -277,10 +277,23 @@ fn same(a: &str, b: &str) -> bool {
     n(a) == n(b)
 }
 
+/// what a clip's class says about its length, for `clip_length`
+pub fn clip_code(dir: &Path, class: &str) -> Option<ssf2_converter::clip_length::Code> {
+    let classes = classes_of(dir).ok()?;
+    let text = classes.get(class)?;
+    let unread = |code: &str| ssf2_converter::as3_source::UNREAD.iter().any(|m| code.contains(m));
+    let short = class.rsplit('.').next().unwrap_or(class);
+    Some(ssf2_converter::clip_length::Code {
+        jumps: ssf2_converter::re!(r"\bgotoAnd(?:Play|Stop)\((\d+)\s*[,)]").captures_iter(text).filter_map(|c| c[1].parse().ok()).collect(),
+        read: !method_span(text, short).is_some_and(|(_, _, body)| unread(&text[body])),
+    })
+}
+
 /// what the project's frame scripts change in the package's clips, as source to compile in: per
 /// clip, the methods its changed frames run (and its constructor, where frames gained or lost code).
+/// `lengths` are the classes whose clips changed length, their frames before and now.
 /// and the frame scripts the package has no place for, said
-pub fn sources(dir: &Path, shown: &[Shown]) -> Result<(Vec<as3c::Source>, Vec<String>)> {
+pub fn sources(dir: &Path, shown: &[Shown], lengths: &BTreeMap<String, (u32, u32)>) -> Result<(Vec<as3c::Source>, Vec<String>)> {
     if shown.is_empty() { return Ok((vec![], vec![])) }
     // each clip's frame code as the animations hold it now; a clip whose code is as it was imported
     // changes nothing, and the package's classes are only read when one isn't
@@ -311,6 +324,11 @@ pub fn sources(dir: &Path, shown: &[Shown]) -> Result<(Vec<as3c::Source>, Vec<St
         // what changes: code on a frame that had none or other code, and frames that lost theirs
         let mut methods: Vec<(String, String)> = Vec::new();
         let mut frames = had.clone();
+        // (a clip cut short runs nothing past its end)
+        if let Some((was, end)) = lengths.get(name).filter(|(was, now)| now < was) {
+            frames.retain(|i, _| i < end);
+            if had.get(&(was - 1)).and_then(|m| method_body(text, m)).is_some_and(|b| !b.trim().is_empty()) && !want.contains_key(end) { not.push(format!("{name}: its clip now ends on a frame with no code, and plays again from its start")); }
+        }
         for f in shown_frames {
             let i = f - 1;
             if want.get(f).is_some_and(|code| unread(code) && !had.get(&i).is_some_and(|m| same(&method_body(text, m).unwrap_or_default(), code))) {
@@ -427,7 +445,9 @@ pub struct Problem { pub line: usize, pub col: usize, pub message: String }
 pub fn check(dir: &Path, entity: &str, anim: &str, start: u64, code: &str) -> Result<Vec<Problem>> {
     let shown = crate::native_project::frame_scripts(dir);
     let s = shown.iter().find(|s| s.entity.to_string_lossy() == entity && s.anim == anim).ok_or_else(|| anyhow!("{anim}: its clip is not known"))?;
-    let f = *s.frames.get((start / s.step.max(1) as u64) as usize).ok_or_else(|| anyhow!("{anim}: frame {start} is past its clip"))?;
+    // (a frame the animation was given is the next one of its clip)
+    let at = (start / s.step.max(1) as u64) as usize;
+    let f = s.frames.get(at).copied().or_else(|| Some(s.frames.last()? + (at + 1 - s.frames.len()) as u32)).ok_or_else(|| anyhow!("{anim}: frame {start} is past its clip"))?;
     let classes = classes_of(dir)?;
     let text = classes.get(&s.class).ok_or_else(|| anyhow!("{}: not in the package", s.class))?;
     let mut frames = frame_list(text);

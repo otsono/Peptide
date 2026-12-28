@@ -617,13 +617,20 @@ the home screen's corner. playing the project:
   - a new layer is placed as a new instance named the way the package names its kind
     (`attackBox2`), shaped after a box of that kind, on the clip its animation shows
   - a tween is written a frame at a time, where the editor shows it (`fra_pack::tween_frame`)
-  - an animation made shorter or taken out leaves the rest of its clip as the package has it, and
-    that is said. a layer that ends while its animation goes on has its boxes taken off
+  - an animation taken out leaves its clip as the package has it, and that is said. a layer that ends while its animation goes on has its boxes taken off
   - an entity is found again by its layers' ids when its file is renamed (`entities_moved`); one no
     longer in the project stays in the package, said
   - `box_map::write` changes only those frames: the frames after get back what the clip had. an
     untouched layer writes nothing, and two layers that go back to one placement on one frame have
     to agree.
+- **SSF2 clip lengths** -- before the boxes, pictures and frame code are compared, each clip is made
+  as long as the animations showing it (`ssf2_converter::clip_length::fit`). a longer animation's
+  import record is given the clip's new frames, each as the clip's last one was, so what its layers show
+  there is written like any other edit; a shorter one's record ends where the animation does, and the
+  clip with it, its frame code past that dropped from the constructor's list (`Change::Length`). a clip
+  grows only where every animation showing it grew alike, and is cut to the longest of them. it keeps its
+  length, and why is said, where an animation shows part of it, a label outside those animations or
+  another clip places it, or a cut would take a frame with a label or one its code goes to by number.
 - **SSF2 colours** -- a project native to SSF2 keeps its palettes as imported (`source/palettes.json`),
   each file with the fighter it was made for. a costume is known by its id, so a renamed one keeps
   its place; a name, an order other than the table's, a colour taken out of the palette and the
@@ -683,7 +690,7 @@ the home screen's corner. playing the project:
   - an opacity: the alpha of the placement's own colours on that frame, whatever tint they hold kept
     (`Change::Fade`). a piece of a clip the animation places was imported at its own opacity times the
     clip's, so it is written as so many times what it was (`Opacity::Times`)
-  - a tween, a shortened or deleted animation and a renamed entity: as for the boxes
+  - a tween, a deleted animation and a renamed entity: as for the boxes
   a piece of a clip the animation places is its innermost placement there (the import records the
   placements it goes through, `FrameImageEntry::nest`, and `placement()` gives the innermost), so
   its edit is written into that clip and shows wherever the clip is placed. a picture the import

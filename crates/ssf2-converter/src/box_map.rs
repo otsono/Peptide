@@ -181,17 +181,27 @@ pub(crate) fn symbol_on<'a>(kfs: &[&'a Value], syms: &HashMap<&str, &'a Value>, 
     })
 }
 
-/// how many frames the animation a kept layer was imported on runs now: the one it is on, else the one
-/// of that name, else (renamed) one with another of its layers. none once the animation is taken out
+/// how many frames the animation a kept layer was imported on runs now. none once the animation is taken out
 pub(crate) fn runs_now(entity: &Value, layers: &HashMap<&str, &Value>, kfs: &HashMap<&str, &Value>, layer: &str, anims: &[String], beside: impl Iterator<Item = String>) -> Option<usize> {
     if anims.is_empty() { return Some(usize::MAX) }
+    anims_now(entity, layer, anims, beside).into_iter().map(|a| total_of(a, |id| layers.get(id).copied(), |id| kfs.get(id).copied())).max()
+}
+
+/// an animation's frames, as its layers' keyframes add up
+pub(crate) fn total_of<'a>(anim: &Value, layer: impl Fn(&str) -> Option<&'a Value>, kf: impl Fn(&str) -> Option<&'a Value>) -> usize {
+    anim["layers"].as_array().into_iter().flatten().filter_map(|l| layer(l.as_str()?))
+        .map(|l| l["keyframes"].as_array().into_iter().flatten().filter_map(|k| kf(k.as_str()?)).map(|k| k["length"].as_u64().unwrap_or(1) as usize).sum()).max().unwrap_or(0)
+}
+
+/// the animations a kept layer was imported on: the one it is on, else the one of that name, else
+/// (renamed) one with another of its layers
+pub(crate) fn anims_now<'a>(entity: &'a Value, layer: &str, anims: &[String], beside: impl Iterator<Item = String>) -> Vec<&'a Value> {
     let all: Vec<&Value> = entity["animations"].as_array().into_iter().flatten().collect();
     let has = |a: &Value, id: &str| a["layers"].as_array().is_some_and(|ls| ls.iter().any(|l| l == id));
     let mut mine: Vec<&Value> = all.iter().copied().filter(|a| has(a, layer)).collect();
     if mine.is_empty() { mine = all.iter().copied().filter(|a| anims.iter().any(|n| a["name"] == n.as_str())).collect(); }
     if mine.is_empty() { let ids: Vec<String> = beside.collect(); mine = all.into_iter().filter(|a| ids.iter().any(|id| has(a, id))).collect(); }
-    mine.into_iter().map(|a| a["layers"].as_array().into_iter().flatten().filter_map(|l| layers.get(l.as_str()?))
-        .map(|l| l["keyframes"].as_array().into_iter().flatten().filter_map(|k| kfs.get(k.as_str()?)).map(|k| k["length"].as_u64().unwrap_or(1) as usize).sum()).max().unwrap_or(0)).max()
+    mine
 }
 
 /// the entity file each kept layer's entity is in now, found by its layers' ids where the file was
@@ -292,6 +302,8 @@ pub enum Change {
     Order { clip: u16, frame: u16, slots: Vec<Slot> },
     /// the placement at `at` is drawn at this opacity on the frame
     Fade { clip: u16, at: Slot, frame: u16, to: Opacity },
+    /// the clip plays `frames` frames: cut there, or its last frame held on to there
+    Length { clip: u16, frames: u16 },
     /// a copy of clip `of`, as clip `id` (an id the plan gives it, made one the package has free as it
     /// is written), defined right after it
     Copy { of: u16, id: u16 },
@@ -383,7 +395,9 @@ pub fn plan(kept: &[Kept], entities: &[(String, Value)]) -> Result<Plan> {
             continue
         };
         if k.read.frames.is_empty() {
-            if line != k.was { plan.not_written.push(format!("{label}: a box layer the package has no box for")); }
+            // (held longer, or cut with its animation, it is as it was)
+            let end = k.was.len().min(runs / k.step.max(1) as usize);
+            if line.len() < end || line.iter().enumerate().any(|(i, b)| k.was.get(i).or(k.was.last()) != Some(b)) { plan.not_written.push(format!("{label}: a box layer the package has no box for")); }
             continue
         }
         let to_ed = to_editor(&k.read.clip_at, k.read.shift, k.flip);
@@ -424,7 +438,7 @@ pub fn plan(kept: &[Kept], entities: &[(String, Value)]) -> Result<Plan> {
         if past > 0 { plan.not_written.push(format!("{label}: {past} box frame(s) past the end of the clip it shows")); }
         if changed > 0 { plan.written.push(format!("{label}: {changed} frame(s)")); }
     }
-    for (label, runs) in shorter { plan.not_written.push(format!("{label}: now {runs} frame(s), but the package's clip keeps its length, with its boxes past them as they were")); }
+    for (label, runs) in shorter { plan.not_written.push(format!("{label}: now {runs} frame(s), but the package's clip is longer, with its boxes past them as they were")); }
     // layers the import did not make: placed as a new instance named the way the package names
     // that kind, on the clip the animation shows
     let known: BTreeSet<(&str, &str)> = kept.iter().map(|k| (k.entity.as_str(), k.read.layer.as_str())).collect();
@@ -494,10 +508,12 @@ pub fn write(swf_bytes: &[u8], changes: &[Change]) -> Result<(Vec<u8>, Vec<Strin
         free = free.checked_add(1).ok_or_else(|| anyhow!("the package has no character id left for a copy of a clip"))?;
     }
     let real = |c: &u16| ids.get(c).copied().unwrap_or(*c);
-    let changes: Vec<Change> = changes.iter().map(|c| {
-        let mut c = c.clone();
+    // (a copy is as long as its clip is made)
+    let long = changes.iter().filter_map(|c| { let Change::Copy { of, id } = c else { return None }; let len = |clip: u16| changes.iter().find_map(|c| match c { Change::Length { clip: x, frames } if *x == clip => Some(*frames), _ => None }); len(*of).filter(|_| len(*id).is_none()).map(|frames| Change::Length { clip: *id, frames }) });
+    let changes: Vec<Change> = changes.iter().cloned().chain(long).map(|c| {
+        let mut c = c;
         match &mut c {
-            Change::Move { clip, .. } | Change::Swap { clip, .. } | Change::Gone { clip, .. } | Change::Add { clip, .. } | Change::Clip { clip, .. } | Change::Order { clip, .. } | Change::Fade { clip, .. } => *clip = real(clip),
+            Change::Move { clip, .. } | Change::Swap { clip, .. } | Change::Gone { clip, .. } | Change::Add { clip, .. } | Change::Clip { clip, .. } | Change::Order { clip, .. } | Change::Fade { clip, .. } | Change::Length { clip, .. } => *clip = real(clip),
             Change::Copy { id, .. } => *id = real(id),
             Change::Point { clip, to, .. } => { *clip = real(clip); *to = real(to); }
         }
@@ -507,7 +523,7 @@ pub fn write(swf_bytes: &[u8], changes: &[Change]) -> Result<(Vec<u8>, Vec<Strin
     let mut copies: HashMap<u16, Vec<u16>> = HashMap::new();
     for c in &changes {
         match c {
-            Change::Move { clip, .. } | Change::Swap { clip, .. } | Change::Gone { clip, .. } | Change::Add { clip, .. } | Change::Clip { clip, .. } | Change::Order { clip, .. } | Change::Fade { clip, .. } | Change::Point { clip, .. } => by_clip.entry(*clip).or_default().push(c),
+            Change::Move { clip, .. } | Change::Swap { clip, .. } | Change::Gone { clip, .. } | Change::Add { clip, .. } | Change::Clip { clip, .. } | Change::Order { clip, .. } | Change::Fade { clip, .. } | Change::Length { clip, .. } | Change::Point { clip, .. } => by_clip.entry(*clip).or_default().push(c),
             Change::Copy { of, id } => { let l = copies.entry(*of).or_default(); if !l.contains(id) { l.push(*id); } }
         }
     }
@@ -536,7 +552,8 @@ pub fn write(swf_bytes: &[u8], changes: &[Change]) -> Result<(Vec<u8>, Vec<Strin
                     said.dedup();
                     notes.extend(said.into_iter().map(|n| format!("clip {id} {n}")));
                     not.extend(failed.into_iter().map(|n| format!("clip {id} {n}")));
-                    out.extend(crate::clip_write::sprite_tag(id, s.num_frames, &tags));
+                    let long = mine.iter().find_map(|c| match c { Change::Length { frames, .. } => Some(*frames), _ => None });
+                    out.extend(crate::clip_write::sprite_tag(id, long.unwrap_or(s.num_frames), &tags));
                     done += 1;
                 }
             }
@@ -569,8 +586,12 @@ fn rewrite(tags: &[&swf::Tag], raw: &[u8], inner: &[(usize, usize)], changes: &[
     // (a change on a frame past the clip's last frame end, where its frame count runs on with nothing
     // new placed: that frame's end and the ones before it are written in)
     const SHOW: swf::Tag<'static> = swf::Tag::ShowFrame;
+    let long = changes.iter().find_map(|c| match c { Change::Length { frames, .. } => Some(*frames), _ => None });
+    let cut = long.and_then(|n| tags.iter().enumerate().filter(|(_, t)| matches!(t, swf::Tag::ShowFrame)).nth(n as usize - 1)).map_or(tags.len(), |(i, _)| i + 1);
+    let (tags, inner) = (&tags[..cut], &inner[..cut]);
     let shown = tags.iter().filter(|t| matches!(t, swf::Tag::ShowFrame)).count() as u16;
     let last = changes.iter().filter_map(|c| match c {
+        Change::Length { frames, .. } => frames.checked_sub(1),
         Change::Move { frame, .. } | Change::Swap { frame, .. } | Change::Gone { frame, .. } | Change::Add { frame, .. } | Change::Clip { frame, .. } | Change::Order { frame, .. } | Change::Fade { frame, .. } => Some(*frame),
         Change::Copy { .. } | Change::Point { .. } => None,
     }).max();
@@ -598,7 +619,7 @@ fn rewrite(tags: &[&swf::Tag], raw: &[u8], inner: &[(usize, usize)], changes: &[
             Change::Swap { depth, frame, shape, matrix, .. } => { want.insert((*depth, *frame), Some((matrix_of(matrix), Some(*shape)))); }
             Change::Gone { depth, frame, .. } => { want.insert((*depth, *frame), None); }
             Change::Add { chain, frame, shape, name, matrix, .. } => adds.entry(*frame).or_default().push((chain.as_str(), *shape, name.as_str(), matrix_of(matrix))),
-            Change::Clip { .. } | Change::Order { .. } | Change::Fade { .. } | Change::Copy { .. } | Change::Point { .. } => {}
+            Change::Clip { .. } | Change::Order { .. } | Change::Fade { .. } | Change::Length { .. } | Change::Copy { .. } | Change::Point { .. } => {}
         }
     }
     // (a placement pointed at another clip: what it places, by depth and the clip it placed)

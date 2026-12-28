@@ -1201,7 +1201,7 @@ pub fn generate_entity(
                             let parts = parts(f)?;
                             parts.iter().any(|(_, at)| at.iter().zip(&parts[0].1).any(|(a, b)| (a - b).abs() > 1e-9)).then(|| (f, parts.iter().map(|(_, at)| *at).collect()))
                         }).collect();
-                        crate::image_map::seen(crate::image_map::LayerRead { layer: img_layer_id.clone(), frames, held: held_at, merged, stack, nest, pieces, piece_at, via });
+                        crate::image_map::seen(crate::image_map::LayerRead { layer: img_layer_id.clone(), frames, held: held_at, merged, stack, nest, pieces, piece_at, via, ..Default::default() });
                     }
                     // each run of one picture on the layer takes the pivot its tweens fit best: the
                     // registration point (a turn about it) or the picture's corner (a scale about

@@ -3111,8 +3111,8 @@ export"), and SSF2 Live plays that package. what is still missing:
   from: the animation's own where the picture holds all a placement draws, else the pieces' inside
   the clip it places, each piece by its own (a picture drawn from the animation's placement and
   from pieces inside a clip it places moves each in its own clip: kirby's copied falcon punch).
-- box edits with no place in the package are reported, not written: a box frame past the end of the
-  clip it shows, a box layer on an animation with no box of the package, one the converter added
+- box edits with no place in the package are reported, not written: a box frame past the end of a
+  clip that keeps its length, a box layer on an animation with no box of the package, one the converter added
   for Fraymakers (the item box's custom boxes) edited (DEVELOPMENT "SSF2 boxes").
 - a picture edit changes the picture everywhere the package shows it: the package keeps one bitmap
   per picture, shared by every clip that places it. two files of the library drawn from one picture
@@ -3121,8 +3121,13 @@ export"), and SSF2 Live plays that package. what is still missing:
   not written: the opacity of a picture the import drew from two or more pieces, and one wanted more
   opaque than the faded clip it is in lets it be. a picture at no opacity at all does not come back in
   when the package is imported again.
-- an animation made shorter or taken out is reported, not written: the clip keeps its length and what
-  it shows past the animation's end.
+- an animation made longer or shorter makes its clip as long (DEVELOPMENT "SSF2 clip lengths").
+  reported, not written: a clip another animation shows at another length, one the package plays
+  anywhere else, one an animation shows part of, and a cut that would take a label or a frame its code
+  goes to by number. a clip inside a longer one plays on in the new frames, whatever the layers show
+  there. a label inside the clip stays on the frame it is on. an animation taken out stays in the package.
+- two animations showing one clip through one placement (ground and air specials) that give one of its
+  frames two boxes or two scripts stop the export, naming both.
 - the written source names locals `localN` and untyped parameters `argN` (packages carry no
   names for them), and marks a value the decompiler can't read `(/* ? */ null)`. a field the
   class gets from outside the package (a clip's `x`) keeps its `this.`.

@@ -92,6 +92,9 @@ pub struct LayerRead {
     /// of the package's clips (the placement a copy of it is placed by)
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub via: Vec<Option<Stack>>,
+    /// frames its clip was given to publish (`clip_length`) that show a clip inside it playing on
+    #[serde(skip)]
+    pub plays_on: Vec<usize>,
 }
 
 impl LayerRead {
@@ -189,7 +192,7 @@ pub(crate) fn seen_cut(from: &str, layer: &str, start: u32, end: u32) {
         stack: stacks(&was.stack), nest: stacks(&was.nest),
         pieces: was.pieces.iter().filter(|(i, _)| **i >= start && **i < end).map(|(i, p)| (i - start, p.clone())).collect(),
         piece_at: was.piece_at.iter().filter(|(i, _)| **i >= start && **i < end).map(|(i, p)| (i - start, p.clone())).collect(),
-        via: stacks(&was.via),
+        via: stacks(&was.via), ..Default::default()
     };
     v.layers.push(cut);
 }
@@ -356,6 +359,17 @@ fn plan_once(kept: &Images, entities: &[(String, Value)], painters: &HashMap<Str
             for a in &k.anims { spaces.entry((k.entity.as_str(), a.as_str())).or_default().entry(r * k.step).or_insert((s.clip, s.frame, space)); }
         }
     }
+    // (a frame with no picture of the package's own is a frame of its clip all the same, where the
+    // animation plays that clip straight through and draws it in one place)
+    let mut runs: HashMap<(&str, &str), usize> = HashMap::new();
+    for k in &kept.layers { for a in &k.anims { let n = runs.entry((k.entity.as_str(), a.as_str())).or_default(); *n = (*n).max(k.read.frames.len() * k.step); } }
+    for (key, at) in &mut spaces {
+        let step = kept.layers.iter().find(|k| k.entity == key.0 && k.anims.iter().any(|a| a == key.1)).map_or(1, |k| k.step.max(1));
+        let Some((&i, &(clip, frame, space))) = at.first_key_value() else { continue };
+        let Some(from) = (frame as usize).checked_sub(i / step) else { continue };
+        if !at.iter().all(|(i, (c, f, s))| *c == clip && *f as usize == from + i / step && s.iter().zip(&space).all(|(a, b)| (a - b).abs() < 1e-3)) { continue }
+        for i in (0..runs.get(key).copied().unwrap_or(0)).step_by(step) { at.entry(i).or_insert((clip, (from + i / step) as u16, space)); }
+    }
     let mut want = |key: (u16, u16, String), change: Option<Change>, by: String, edited: bool, via: Option<Stack>, plan: &mut Plan| {
         match set.get(&key) {
             Some((other, who, true, was)) if edited && *other != change => match (via, was) {
@@ -417,6 +431,7 @@ fn plan_once(kept: &Images, entities: &[(String, Value)], painters: &HashMap<Str
                 if was.is_some() && !k.read.frames.is_empty() { shorter.entry(label.clone()).or_insert(runs); }
                 continue
             }
+            if k.read.plays_on.contains(&(i / step)) { continue }
             let src = k.read.frames.get(i / step).copied().flatten();
             if let (Some((to, from)), Some(_)) = (faded(i), &was) {
                 let nested = k.read.nest.get(i / step).is_some_and(Option::is_some);
@@ -522,7 +537,7 @@ fn plan_once(kept: &Images, entities: &[(String, Value)], painters: &HashMap<Str
         if !changed.is_empty() { plan.written.push(format!("{label}: {} picture frame(s)", changed.len())); }
         for clip in inside { plan.written.push(format!("{label}: clip {clip} inside it changed, wherever it is placed")); }
     }
-    for (label, runs) in shorter { plan.not_written.push(format!("{label}: now {runs} frame(s), but the package's clip keeps its length, with its pictures past them as they were")); }
+    for (label, runs) in shorter { plan.not_written.push(format!("{label}: now {runs} frame(s), but the package's clip is longer, with its pictures past them as they were")); }
     // image layers the import did not make: placed on the clip their animation shows
     for (path, e) in &ents {
         for (id, l) in &e.layers {
