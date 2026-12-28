@@ -163,8 +163,10 @@ different point of the hop and lands a different box of it (sweet against sour s
 rows are the harness's until it lands the same box; the boxes themselves are checked by
 `tools/tests/parity_check.py`.
 
-what a box states beside its launch, from each engine's published description of the stat (none of it
-measured in a match):
+what a box states beside its launch, from each engine's published description of the stat. played in a
+match here: every field is taken, their unstated values are 1, 1, 1.4 and no bury, and a foe stays
+buried `buryTimeBase` plus `buryTimeScaling` for each percent, the hit's own included, and 8 frames.
+what a shield loses is not seen (it did not break in that match), nor are the two games compared:
 
 | the source's | here | not carried |
 |---|---|---|
