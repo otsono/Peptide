@@ -170,9 +170,9 @@ what a shield loses is not seen (it did not break in that match), nor are the tw
 
 | the source's | here | not carried |
 |---|---|---|
-| `shieldDamage`, 0 or more, an amount | `shieldDamageMultiplier`, that amount over the box's damage; code that writes either moves the share | the 1 a shield always loses at least; an amount on a box of no damage |
+| `shieldDamage`, 0 or more, an amount | `shieldDamageMultiplier`, that amount over the box's damage; code that writes either moves the share | the 1 a shield always loses at least; an amount on a box of no damage; a damage a fighter's code writes on its shot, whose share stays |
 | `sdiDistance`, how far the one hit can move itself while the hit holds it, 1 unless stated | `hitstopNudgeMultiplier`, as stated (0 holds it still) | the two engines' own distances are not compared |
-| `ignoreChargeDamage`, a box charging does not strengthen | `maxChargeDamageMultiplier: 1` | code that writes it back to false (megaman's) leaves it at 1 until the next animation |
+| `ignoreChargeDamage`, a box charging does not strengthen | `maxChargeDamageMultiplier: 1` | code that writes it as a value worked out as it runs (a gap, the rest of the write stays); code that writes it back to false (megaman's) leaves it at 1 until the next animation |
 | `pitfall`, above 0, the source frames a foe on the ground is buried, 0.6 more for each percent | `buryType: BuryType.BURY`, `buryTimeBase` twice it, `buryTimeScaling: 1.2` | how fast struggling frees the foe is this engine's own |
 | `sleep`, the source frames a foe on the ground sleeps, 2 more for each percent | nothing: jigglypuff's up special lands its hit of no damage and no more | needs a rule of the fighter's own, and a match to show that such a hit is told to its listeners, how long this engine's disabled state holds, and what a hit does to a fighter in it |
 

@@ -6533,7 +6533,8 @@ impl<'o, 'a> Writer<'o, 'a> {
                         let k = &b.ssf2_key;
                         cases.push(format!("if (r.{k} != null) {{ s.buryType = r.{k} > 0 ? BuryType.BURY : BuryType.NONE; s.buryTimeBase = r.{k} * {}; s.buryTimeScaling = {}; }}", number(b.frames), number(b.per_damage)));
                     }
-                    let stated = self.shield_of(None);
+                    // (one rule for every clip that writes this way, so for the boxes of them all)
+                    let stated: Vec<Option<f64>> = self.o.jumps.values().flat_map(|j| &j.shield).map(|(_, s)| *s).collect();
                     // (what a shield takes, an amount there and a share of the damage here)
                     let kept = self.o.facts.writes_box("shieldDamage") && has("shieldDamage");
                     if kept || has("damage") && stated.iter().any(|s| s.is_some()) {
@@ -6729,6 +6730,8 @@ impl<'o, 'a> Writer<'o, 'a> {
                 // (what the box's metadata carries, a flag the fighter's rules judge a hit by, goes
                 // into it: the engine merges it there, and the attack's animations put it back)
                 let mut meta = Vec::new();
+                // (what is worked out from the box once the write is on it)
+                let mut after: Vec<String> = Vec::new();
                 for (k, v) in pairs {
                     let Expr::Str(k) = k else { return Err("writes a box stat by a name worked out as it runs".into()) };
                     if self.o.fighter && who == "self" && crate::emit::native_fighter::box_meta_keys().contains(k) {
@@ -6763,17 +6766,23 @@ impl<'o, 'a> Writer<'o, 'a> {
                     // a true-or-false field the engine states under its own (`flags`): stated when it holds
                     let hb = crate::mappings::character_hitbox_stats();
                     if let Some(flag) = hb.flags.iter().find(|f| f.ssf2_key == *k) {
-                        let on = match literal(v).as_deref() { Some("true") => true, Some("false" | "0" | "null") => false, Some(n) if n.parse::<f64>().is_ok() => true, _ => return Err(format!("writes box flag {k} worked out as it runs")) };
+                        let on = match literal(v).as_deref() { Some("true") => true, Some("false" | "0" | "null") => false, Some(n) if n.parse::<f64>().is_ok() => true, _ => { self.gaps.insert(format!("writes box flag {k} worked out as it runs")); continue } };
                         if on == flag.when { set.push(format!("{}: {}", flag.fm_field, flag.value)); }
                         else if let Some(v) = &flag.otherwise { set.push(format!("{}: {v}", flag.fm_field)); }
                         continue;
                     }
                     // (how long it buries a foe, or that it no longer does)
-                    if let Some(b) = hb.bury.as_ref().filter(|b| b.ssf2_key == *k) {
+                    if let Some(bury) = hb.bury.as_ref().filter(|b| b.ssf2_key == *k) {
                         let (v, _) = self.expr(v)?;
                         match v.parse::<f64>() {
-                            Ok(n) => set.extend(b.fields(n).into_iter().map(|(f, v)| format!("{f}: {v}"))),
-                            Err(_) => set.push(format!("buryType: {} > 0 ? BuryType.BURY : BuryType.NONE, buryTimeBase: {} * {}, buryTimeScaling: {}", paren(&v), paren(&v), number(b.frames), number(b.per_damage))),
+                            Ok(n) => set.extend(bury.fields(n).into_iter().map(|(f, v)| format!("{f}: {v}"))),
+                            // (one that may not come out the same twice is worked out once, and read back)
+                            Err(_) if !repeats(&v) => {
+                                let b = format!("{who}.getHitboxStats({i})");
+                                set.push(format!("buryTimeBase: {} * {}, buryTimeScaling: {}", paren(&v), number(bury.frames), number(bury.per_damage)));
+                                after.push(format!("if ({b} != null) {who}.updateHitboxStats({i}, {{ buryType: {b}.buryTimeBase > 0 ? BuryType.BURY : BuryType.NONE }})"));
+                            }
+                            Err(_) => set.push(format!("buryType: {} > 0 ? BuryType.BURY : BuryType.NONE, buryTimeBase: {} * {}, buryTimeScaling: {}", paren(&v), paren(&v), number(bury.frames), number(bury.per_damage))),
                         }
                         continue;
                     }
@@ -6805,21 +6814,29 @@ impl<'o, 'a> Writer<'o, 'a> {
                 }
                 // (what a shield takes from the box, stated as an amount there and as a share of the
                 // damage here: a write of either moves it)
-                let mut kept_shield = None;
+                let on = format!("{who}.getHitboxStats({i})");
+                // (over a damage the box has once this is on it: one worked out here is worked out once)
+                let over = |share: String| format!("if ({on} != null && {on}.damage > 0) {who}.updateHitboxStats({i}, {{ shieldDamageMultiplier: {share} }})");
                 if let Some(s) = named("shieldDamage") {
                     let (s, _) = self.expr(s)?;
-                    let d = match named("damage") { Some(d) => self.expr(d)?.0, None => format!("{who}.getHitboxStats({i}).damage") };
-                    match (s.parse::<f64>().ok(), d.parse::<f64>().ok()) {
+                    let d = match named("damage") { Some(d) => Some(self.expr(d)?.0), None => None };
+                    match (s.parse::<f64>().ok(), d.as_ref().and_then(|d| d.parse::<f64>().ok())) {
                         (Some(s), _) if s < 0.0 => set.push("shieldDamageMultiplier: 1".into()),
                         (Some(s), Some(d)) => match crate::mappings::HitboxStatsMapping::shield_share(s, d) {
                             Some(m) => set.push(format!("shieldDamageMultiplier: {}", crate::haxe_gen::fmt_num(m))),
                             None => { self.gaps.insert("writes its box's shieldDamage beside no damage, which this engine has no share for".into()); }
                         },
-                        (n, m) => {
-                            let mut when = Vec::new();
-                            if n.is_none() { when.push(format!("{} >= 0", paren(&s))); }
-                            if m.is_none() { when.push(format!("{} > 0", paren(&d))); }
-                            set.push(format!("shieldDamageMultiplier: {} ? {} / {} : 1", when.join(" && "), paren(&s), paren(&d)));
+                        (n, m) => match d.filter(|d| repeats(d) && repeats(&s)) {
+                            Some(d) => {
+                                let mut when = Vec::new();
+                                if n.is_none() { when.push(format!("{} >= 0", paren(&s))); }
+                                if m.is_none() { when.push(format!("{} > 0", paren(&d))); }
+                                set.push(format!("shieldDamageMultiplier: {} ? {} / {} : 1", when.join(" && "), paren(&s), paren(&d)));
+                            }
+                            None => {
+                                let s = if !repeats(&s) && self.o.fighter && mine { format!("{on}.metadata.shieldDamage") } else { paren(&s) };
+                                after.push(over(if n.is_some() { format!("{s} / {on}.damage") } else { format!("{s} >= 0 ? {s} / {on}.damage : 1") }));
+                            }
                         }
                     }
                 } else if let Some(d) = named("damage").filter(|_| mine) {
@@ -6829,14 +6846,12 @@ impl<'o, 'a> Writer<'o, 'a> {
                     match stated.first().copied().flatten().filter(|s| !written && stated.iter().all(|x| *x == Some(*s))) {
                         Some(s) => match d.parse::<f64>() {
                             Ok(d) => if let Some(m) = crate::mappings::HitboxStatsMapping::shield_share(s, d) { set.push(format!("shieldDamageMultiplier: {}", crate::haxe_gen::fmt_num(m))); },
+                            Err(_) if !repeats(&d) => after.push(over(format!("{} / {on}.damage", number(s)))),
                             Err(_) => set.push(format!("shieldDamageMultiplier: {} > 0 ? {} / {} : 1", paren(&d), number(s), paren(&d))),
                         },
                         None if !written && stated.iter().all(|s| s.is_none()) => {}
                         // (one box or another, or one its code has written since: what the box says now)
-                        None if self.o.fighter => {
-                            let b = format!("{who}.getHitboxStats({i})");
-                            kept_shield = Some(format!("if ({b} != null && {b}.metadata != null && {b}.metadata.shieldDamage > 0 && {b}.damage > 0) {who}.updateHitboxStats({i}, {{ shieldDamageMultiplier: {b}.metadata.shieldDamage / {b}.damage }})"));
-                        }
+                        None if self.o.fighter => after.push(format!("if ({on} != null && {on}.metadata != null && {on}.metadata.shieldDamage > 0 && {on}.damage > 0) {who}.updateHitboxStats({i}, {{ shieldDamageMultiplier: {on}.metadata.shieldDamage / {on}.damage }})")),
                         None => { self.gaps.insert("writes its box's damage alone, beside a shield damage that is not one known value".into()); }
                     }
                 }
@@ -6844,7 +6859,7 @@ impl<'o, 'a> Writer<'o, 'a> {
                 let mut out = Vec::new();
                 if !meta.is_empty() { out.push(format!("if ({who}.getHitboxStats({i}) != null) {who}.getHitboxStats({i}).updateMetadata({{ {} }})", meta.join(", "))); }
                 if !set.is_empty() { out.push(format!("{who}.updateHitboxStats({i}, {{ {} }})", set.join(", "))); }
-                out.extend(kept_shield);
+                out.extend(after);
                 if out.is_empty() { return Ok(("// (the source writes box stats here that this engine keeps none of)".into(), Ty::Any)) }
                 return Ok((out.join("; "), Ty::Any));
             }
@@ -9152,6 +9167,9 @@ pub(super) fn number(n: f64) -> String {
     let s = format!("{n}");
     s
 }
+
+/// whether a value written out may be worked out twice: it asks nothing and changes nothing
+fn repeats(t: &str) -> bool { !crate::re!(r"\w\(|\+\+|--|[^=!<>]=[^=]").is_match(t) }
 
 /// a value bracketed when it is worked out (so it reads right inside another, or before a member)
 fn paren(t: &str) -> String {

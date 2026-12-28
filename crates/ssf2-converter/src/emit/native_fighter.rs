@@ -217,11 +217,12 @@ fn written<'a>(f: &Fighting<'a>, all: bool) -> Result<(native::Written, Parts<'a
     // (whether the attacks each clip shows leave their boxes' freezes unstated)
     let unstated = |a: &Value, key: &str| a.get("attackBoxes").map(|b| b.entries().to_vec()).unwrap_or_default().iter()
         .all(|(_, bx)| match bx.get(key) { Some(Value::Num(n)) => *n < 0.0 || *n == 255.0, None => true, _ => false });
-    for j in jumps.values_mut() {
+    for (class, j) in jumps.iter_mut() {
+        // (every attack the clip shows, a jab's too, whose clip is cut into animations of other names)
+        j.shield = f.pieces.iter().filter(|p| f.model.class_of(p.sym).is_some_and(|c| c.name == *class)).filter_map(|p| f.fighter.attacks.get(&p.label)).flat_map(compile::shield_stated).collect();
         let attacks: Vec<&Value> = f.pieces.iter().filter(|p| j.anims.contains(&p.fm_name)).filter_map(|p| f.fighter.attacks.get(&p.label)).collect();
         if attacks.is_empty() { continue }
         j.freeze_unstated = (attacks.iter().all(|a| unstated(a, "hitStun")), attacks.iter().all(|a| unstated(a, "selfHitStun")));
-        j.shield = attacks.iter().flat_map(|a| compile::shield_stated(a)).collect();
     }
     let labels = stance_labels(f.model, f.pieces);
     let frames_of = clip_frames_of(f.model, f.pieces);
