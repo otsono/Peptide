@@ -1248,14 +1248,21 @@ fn process_character(
             // (the label on, whether its first frame is shown yet, and the label whose clip is on
             // the timeline, at its depth)
             let (mut label, mut shown, mut there): (Option<String>, bool, Option<(String, u16, [f64; 2])>) = (None, true, None);
+            // (a clip put in another's place with no matrix of its own stands where that one did)
+            let mut stood: std::collections::BTreeMap<u16, swf::Matrix> = Default::default();
             for t in &sprite.tags {
+                match t {
+                    swf::Tag::PlaceObject(po) => if let Some(m) = po.matrix { stood.insert(po.depth, m); } else if matches!(po.action, swf::PlaceObjectAction::Place(_)) { stood.remove(&po.depth); },
+                    swf::Tag::RemoveObject(r) => { stood.remove(&r.depth); }
+                    _ => {}
+                }
                 match t {
                     swf::Tag::FrameLabel(l) => { label = Some(l.label.to_str_lossy(encoding_rs::WINDOWS_1252).to_string()); shown = false; }
                     swf::Tag::PlaceObject(po) if po.name.as_ref().is_some_and(|n| n.to_str_lossy(encoding_rs::WINDOWS_1252) == "stance")
                         && matches!(po.action, swf::PlaceObjectAction::Place(_) | swf::PlaceObjectAction::Replace(_)) => {
                         there = label.clone().map(|l| {
                             let (swf::PlaceObjectAction::Place(id) | swf::PlaceObjectAction::Replace(id)) = po.action else { return (l, po.depth, [0.0; 2]) };
-                            let m = po.matrix.unwrap_or(swf::Matrix::IDENTITY);
+                            let m = stood.get(&po.depth).copied().unwrap_or(swf::Matrix::IDENTITY);
                             let (owner, was) = first.entry(id).or_insert_with(|| (l.clone(), m));
                             if (m.a, m.b, m.c, m.d) != (was.a, was.b, was.c, was.d) { return (l, po.depth, [0.0; 2]) }
                             (owner.clone(), po.depth, [(m.tx - was.tx).to_pixels(), (m.ty - was.ty).to_pixels()])

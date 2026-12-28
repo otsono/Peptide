@@ -2990,6 +2990,35 @@ pub(crate) mod tests {
         }
     }
 
+    /// a clip put in another's place with no place of its own stands where that one did
+    #[test]
+    fn a_clip_put_in_anothers_place_is_imported_where_it_stands() {
+        use ssf2_converter::swf::{PlaceObjectAction, Tag, Twips};
+        let mut shift = None;
+        let package = test_content::media::edited(&moves_package(), |tags| {
+            let main = tags.iter().find_map(|t| match t { Tag::SymbolClass(l) => l.iter().find(|l| l.class_name.to_string_lossy(ssf2_converter::swf::UTF_8) == "hero_fighter").map(|l| l.id), _ => None }).unwrap();
+            let clip = tags.iter_mut().find_map(|t| match t { Tag::DefineSprite(s) if s.id == main => Some(s), _ => None }).unwrap();
+            let at = clip.tags.iter().position(|t| matches!(t, Tag::FrameLabel(l) if l.label.to_string_lossy(ssf2_converter::swf::UTF_8) == "b_up_air")).unwrap();
+            // (the frame before it takes its clip out: kept in, and moved, so the second goes in its place)
+            let put = at + clip.tags[at..].iter().position(|t| matches!(t, Tag::PlaceObject(_))).unwrap();
+            let Tag::PlaceObject(p) = &mut clip.tags[put] else { unreachable!() };
+            let (PlaceObjectAction::Place(id) | PlaceObjectAction::Replace(id)) = p.action else { panic!("{p:?}") };
+            (p.action, p.matrix) = (PlaceObjectAction::Replace(id), None);
+            let depth = p.depth;
+            clip.tags.retain({ let mut i = 0; move |t| { i += 1; !(i - 1 < put && i - 1 + 4 > at && matches!(t, Tag::RemoveObject(r) if r.depth == depth)) } });
+            let before = clip.tags.iter().take(at).rposition(|t| matches!(t, Tag::PlaceObject(p) if p.depth == depth)).unwrap();
+            let Tag::PlaceObject(p) = &mut clip.tags[before] else { unreachable!() };
+            let m = p.matrix.get_or_insert(ssf2_converter::swf::Matrix::IDENTITY);
+            (m.tx, m.ty) = (Twips::from_pixels(9.0), Twips::from_pixels(-6.0));
+            shift = Some([9.0, -6.0]);
+        });
+        let by = shift.unwrap();
+        let all = played(&Imported::new("hero", package, &[]).copy("in place").dir);
+        for (u, a) in all["b_up"].iter().zip(&all["b_up_air"]) {
+            for (u, a) in u.pictures.iter().zip(&a.pictures) { assert!((a.1[0] - u.1[0] - by[0]).abs() < 0.06 && (a.1[1] - u.1[1] - by[1]).abs() < 0.06, "{u:?} {a:?}"); }
+        }
+    }
+
     /// what the clip linked to a class shows on each of its frames
     fn clip_of(swf: &ssf2_converter::swf::Swf, class: &str) -> Vec<Vec<ssf2_converter::swf_timeline::Placed>> {
         use ssf2_converter::swf::Tag;
