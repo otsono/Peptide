@@ -702,6 +702,8 @@ static LIVE_FOE_DAMAGE: std::sync::atomic::AtomicU32 = std::sync::atomic::Atomic
 static LIVE_FOE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 /// whose saved controls the keyboard plays with, by the name the game keeps them under (empty: the game's own choice)
 static LIVE_TAG: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+/// the same for the controller, where the game reads it itself
+static LIVE_PAD: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
 /// how loud the game is, in hundredths
 static LIVE_VOLUME: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(100);
 /// wakes the loop while it waits for something to be asked of it
@@ -709,7 +711,7 @@ static LIVE_WAKE: std::sync::Mutex<Option<std::sync::mpsc::Sender<()>>> = std::s
 
 fn live_wake() { if let Ok(tx) = LIVE_WAKE.lock() { if let Some(tx) = tx.as_ref() { let _ = tx.send(()); } } }
 
-/// the options of the Live game, from the page: `{ hud, boxes, foe: "stand" | "shield" | "jump" | "crouch", damage, online, volume: 0-100, tag }`.
+/// the options of the Live game, from the page: `{ hud, boxes, foe: "stand" | "shield" | "jump" | "crouch", damage, online, volume: 0-100, tag, pad }`.
 /// what is not named stays as it is.
 pub fn live_options(o: &Value) {
     use std::sync::atomic::Ordering::SeqCst;
@@ -719,7 +721,7 @@ pub fn live_options(o: &Value) {
     if let Some(v) = o["volume"].as_u64() { LIVE_VOLUME.store(v.min(100) as u8, SeqCst); }
     if let Some(v) = o["damage"].as_u64() { LIVE_FOE_DAMAGE.store(v.min(999) as u32, SeqCst); }
     if let Some(v) = o["foe"].as_str() { LIVE_FOE.store(match v { "shield" => 1, "jump" => 2, "crouch" => 3, _ => 0 }, SeqCst); }
-    if let (Some(v), Ok(mut tag)) = (o["tag"].as_str(), LIVE_TAG.lock()) { *tag = v.to_string(); }
+    for (asked, kept) in [("tag", &LIVE_TAG), ("pad", &LIVE_PAD)] { if let (Some(v), Ok(mut tag)) = (o[asked].as_str(), kept.lock()) { *tag = v.to_string(); } }
     live_wake();
 }
 
@@ -801,7 +803,7 @@ static LIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(
 static LIVE_RUN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// what the game was last told of the page's options, so it is told again only when they change
-struct Told { hud: bool, boxes: bool, foe: u8, mask: u32, volume: Option<u8>, tag: Option<String> }
+struct Told { hud: bool, boxes: bool, foe: u8, mask: u32, volume: Option<u8>, tag: Option<String>, pad: Option<String> }
 
 /// one game the Live loop can drive. everything the loop asks of a game goes through here, so it
 /// is one loop for both: what a game has no way to do, it says so here and the loop leaves it out.
@@ -892,7 +894,7 @@ trait LiveGame: Send {
 }
 
 /// the tag asked for, when it is not the one the game was last told
-fn new_tag(told: &Told) -> Option<String> { LIVE_TAG.lock().ok().map(|t| t.clone()).filter(|t| told.tag.as_ref() != Some(t)) }
+fn new_tag(asked: &std::sync::Mutex<String>, told: &Option<String>) -> Option<String> { asked.lock().ok().map(|t| t.clone()).filter(|t| told.as_ref() != Some(t)) }
 
 /// a name as a script writes it, each space a tab (`tvTag` and `tvPad` read them back): a line's own spaces are made one
 /// on the way to the game, and its ends have none. (the list of tags ends with a "." of its own, so that it is never empty and
@@ -1022,7 +1024,7 @@ impl LiveGame for Fraymakers {
             self.volume(link, volume)?;
             told.volume = Some(volume);
         }
-        if let Some(tag) = new_tag(told) {
+        if let Some(tag) = new_tag(&LIVE_TAG, &told.tag) {
             link.say(&format!("tvTag({})", quoted(&tag)))?;
             told.tag = Some(tag);
         }
@@ -1310,9 +1312,8 @@ impl LiveGame for Ssf2 {
     // (its grab is the control the session calls action)
     fn hold(&self, link: &mut Link, mask: u32) -> Result<(), String> {
         // (nothing held hands the fighter back to its own controller, and so to the keyboard)
-        if mask == 0 { return self.ask(link, "if (p0 != null) p0.ControlSettings.peptideActive = false; 1").map(|_| ()); }
         let mask = if mask & 0x400 != 0 { (mask & !0x400) | 0x40 } else { mask };
-        link.tell(&format!("hold {mask}"), "<< hold", 10).map(|_| ())
+        self.ask(link, &format!("if (p0 != null) tvHold({}); 1", crate::vocab::fm_mask_to_ssf2(mask))).map(|_| ())
     }
     fn key(&self, link: &mut Link, code: u32, location: u32, down: bool) -> Result<(), String> {
         self.ask(link, &format!("tvKey({code}, {location}, {down})")).map(|_| ())
@@ -1329,17 +1330,22 @@ impl LiveGame for Ssf2 {
             self.volume(link, volume)?;
             told.volume = Some(volume);
         }
-        if let Some(tag) = new_tag(told) {
+        if let Some(tag) = new_tag(&LIVE_TAG, &told.tag) {
             self.ask(link, &format!("tvTag({})", quoted(&tag)))?;
             told.tag = Some(tag);
         }
+        if let Some(pad) = new_tag(&LIVE_PAD, &told.pad) {
+            self.ask(link, &format!("tvPick({})", quoted(&pad)))?;
+            told.pad = Some(pad);
+        }
         Ok(())
     }
-    // (it keeps a set of keys for each of its players. the names its players give are kept for controllers alone)
+    // (it keeps a set of keys for each of its players, and the names its players give for controllers alone. what a
+    // controller's buttons do is told by the numbers it gives them itself, so the game is left to read it: `tvPick`)
     fn tags(&self, link: &mut Link) -> Result<Vec<Value>, String> {
         let said = self.ask(link, "tvTags()")?;
         if said.starts_with("ERR") { return Err(said); }
-        Ok(said.split('\t').filter(|n| *n != ".").map(|n| json!({ "name": n, "kind": "keyboard" })).collect())
+        Ok(said.split('\t').filter_map(|t| t.split_once(':')).map(|(kind, name)| json!({ "name": name, "kind": kind })).collect())
     }
     fn volume(&self, link: &mut Link, volume: u8) -> Result<(), String> {
         self.ask(link, &format!("lookup(\"flash.media.SoundMixer\").soundTransform = new flash.media.SoundTransform({}); 1", f64::from(volume) / 100.0)).map(|_| ())
@@ -1596,7 +1602,7 @@ fn live_begin(want: u64, project: &Path, edits: &Value, move_name: &str, selecte
         let said = |what: &str, m: &str| { if let Ok(said) = said.lock() { said(what, m); } };
         // (`want` too: Live can be left in the moment between the start's last look and this)
         let alive = || LIVE.load(Ordering::SeqCst) && LIVE_RUN.load(Ordering::SeqCst) == run && LIVE_WANT.load(Ordering::SeqCst) == want;
-        let mut told = Told { hud: true, boxes: false, foe: 0, mask: 0, volume: None, tag: None };
+        let mut told = Told { hud: true, boxes: false, foe: 0, mask: 0, volume: None, tag: None, pad: None };
         // (a game that cannot say has none to pick)
         said("tags", &json!(g.tags(&mut link).unwrap_or_default()).to_string());
         // (a move is said to be refused only when two turns in a row are: the first turn of a match can fall in its countdown)
@@ -1624,7 +1630,7 @@ fn live_begin(want: u64, project: &Path, edits: &Value, move_name: &str, selecte
                 let Some(new) = LIVE_AGAIN.swap(false, Ordering::SeqCst).then(|| waiting.take()).flatten() else { return Ok(false) };
                 g.renew(link, &dir, &new)?;
                 *here = false;
-                *told = Told { hud: true, boxes: false, foe: 0, mask: 0, volume: told.volume, tag: None };
+                *told = Told { hud: true, boxes: false, foe: 0, mask: 0, volume: told.volume, tag: None, pad: None };
                 g.show(link, told)?;
                 said("draft", &json!({ "need": false }).to_string());
                 return Ok(true);
@@ -1830,8 +1836,20 @@ const LIVE_SCRIPT_SSF2: &[&str] = &[
     "tvPose = function(a) { for (i in 0...2) { var c = (i == 0) ? p0 : p1; var t = a[i]; c.resetMovement(); c.killAllSpeeds(); c.resetKnockback(); c.resetStaleMoves(); c.HitLag = 0; c.X = t[0]; c.Y = t[1]; c.toIdle(); if (t[6]) c.attachToGround(); c.XSpeed = t[2]; c.YSpeed = t[3]; c.setDamage(t[4]); if (t[5]) c.faceRight(); else c.faceLeft(); } return 1; }; 1",
     "tvLoad = function(a) { for (r in a) for (i in 0...r[0]) tvSeq.push(r[1]); return 1; }; tvGo = function() { var s = p0.ControlSettings; s.peptideSeq = tvSeq; s.peptideSeqIdx = 0; s.peptideActive = true; return 1; }; 1",
     // the sets of keys the game has saved, one for each player it seats (the fighter's own is the first), and the one it plays with
-    "tvSet = function(i) { return raw(raw(lookup(\"com.mcleodgaming.ssf2.util::SaveData\"), \"ControlSettings\"), \"player\" + i); }; tvTags = function() { var s = []; for (i in 2...5) { var c = tvSet(i); if (c != null && (raw(c, \"LEFT\") != 0 || raw(c, \"BUTTON1\") != 0)) s.push(\"Player \" + i); } s.push(\".\"); return s.join(\"\\t\"); }; 1",
-    "tvTag = function(n) { var c = tvSet(1); for (i in 1...5) if (n == \"Player\\t\" + i && tvSet(i) != null) c = tvSet(i); p0.ControlSettings.setControls(c); return 1; }; 1",
+    "tvSave = function(k) { return raw(lookup(\"com.mcleodgaming.ssf2.util::SaveData\"), k); }; tvSet = function(i) { return raw(tvSave(\"ControlSettings\"), \"player\" + i); }; 1",
+    "tvFields = function(o) { var s = []; lookup(\"JSON\").stringify(o, function(k, v) { if (k == \"\") return v; s.push(k); return null; }); return s; }; 1",
+    "tvNamed = function() { var s = []; var g = tvSave(\"Gamepads\"); for (d in tvFields(g)) { var all = raw(raw(g, d), \"names\"); for (n in tvFields(all)) if (tvFields(raw(all, n)).length > 0 && s.indexOf(\"pad:\" + n) < 0) s.push(\"pad:\" + n); } return s; }; 1",
+    "tvTags = function() { var s = []; for (i in 2...5) { var c = tvSet(i); if (c != null && (raw(c, \"LEFT\") != 0 || raw(c, \"BUTTON1\") != 0)) s.push(\"keyboard:Player \" + i); } return s.concat(tvNamed()).concat([\".\"]).join(\"\\t\"); }; 1",
+    "tvTag = function(n) { tvKeys = tvSet(1); for (i in 1...5) if (n == \"Player\\t\" + i && tvSet(i) != null) tvKeys = tvSet(i); p0.ControlSettings.setControls(tvKeys); tvTaps(tvKeys); return 1; }; tvTaps = function(c) { var s = p0.ControlSettings; s._TAP_JUMP = raw(c, \"TAP_JUMP\"); s._AUTO_DASH = raw(c, \"AUTO_DASH\"); s._DT_DASH = raw(c, \"DT_DASH\"); }; 1",
+    // a controller, which the game reads itself: the one the picked name has controls for, else the one the game gives the
+    // first player. the fighter is on it while anything is held there, and on the keyboard while nothing is (the game reads
+    // one of the two). `tvHeard` once the game has read it: until then the page's own reading stands in (`tvHold`)
+    "tvPad = null; tvPadSet = null; tvHeard = false; tvName = \"\"; tvAll = function() { return lookup(\"com.mcleodgaming.ssf2.input::GamepadManager\").getGamepads(); }; tvPick = function(n) { tvPad = null; tvPadSet = null; tvHeard = false; tvName = n.split(\"\\t\").join(\" \"); p0.ControlSettings.GamepadInstance = null; return 1; }; 1",
+    "tvFind = function() { var l = tvAll(); for (i in 0...l.length) { var g = l[i]; var d = raw(tvSave(\"Gamepads\"), g.Name); if (d == null) continue; var c = null; if (tvName != \"\") c = raw(raw(d, \"names\"), tvName); else if (raw(tvSave(\"PortInputs\"), \"1\") == g.Name + \" \" + g.Port) c = raw(raw(d, \"ports\"), \"port\" + g.Port); if (c != null) { tvPad = g; tvPadSet = c; g.importControls(c); return; } } }; 1",
+    "tvHeld = function() { for (k in [\"UP\",\"DOWN\",\"LEFT\",\"RIGHT\",\"BUTTON1\",\"BUTTON2\",\"GRAB\",\"JUMP\",\"JUMP2\",\"SHIELD\",\"SHIELD2\",\"TAUNT\",\"START\",\"DASH\",\"C_UP\",\"C_DOWN\",\"C_LEFT\",\"C_RIGHT\"]) if (raw(tvPad.ControlsMap, k)) return true; return false; }; 1",
+    "tvRead = function() { if (tvPad == null) tvFind(); if (tvPad == null) return; if (!tvHeard) for (c in tvPad.ControlsList) if (raw(c, \"prevValue\") != 0) tvHeard = true; var s = p0.ControlSettings; var on = tvHeld(); if (on == (s.GamepadInstance != null)) return; tvTaps(on ? tvPadSet : tvKeys); s.GamepadInstance = on ? tvPad : null; }; 1",
+    "tvKeys = tvSet(1); tvPick(\"\"); p0.MC.addEventListener(\"enterFrame\", function(ev) { if (p0 != null) tvRead(); }); 1",
+    "tvHold = function(m) { var s = p0.ControlSettings; if (m == 0 || tvPad != null && tvHeard) { s.peptideActive = false; return 1; } s.peptideSeq = null; s.peptideHoldMask = m; s.peptideActive = true; return 1; }; 1",
 ];
 
 /// the sessions started from here (none, and no more to be, once the app is closing)
@@ -2128,17 +2146,20 @@ mod tests {
 
     #[test]
     fn a_tag_is_told_once_and_again_in_a_new_match() {
-        let mut told = Told { hud: true, boxes: false, foe: 0, mask: 0, volume: None, tag: None };
+        let mut told = Told { hud: true, boxes: false, foe: 0, mask: 0, volume: None, tag: None, pad: None };
         live_options(&json!({ "tag": "Me \"2\"" }));
-        assert_eq!(new_tag(&told).as_deref(), Some("Me \"2\""));
-        told.tag = new_tag(&told);
+        assert_eq!(new_tag(&LIVE_TAG, &told.tag).as_deref(), Some("Me \"2\""));
+        told.tag = new_tag(&LIVE_TAG, &told.tag);
         // (options that name none leave it)
         live_options(&json!({ "hud": true }));
-        assert_eq!(new_tag(&told), None);
+        assert_eq!(new_tag(&LIVE_TAG, &told.tag), None);
         live_options(&json!({ "tag": "" }));
-        assert_eq!(new_tag(&told).as_deref(), Some(""));
+        assert_eq!(new_tag(&LIVE_TAG, &told.tag).as_deref(), Some(""));
         told.tag = None;
-        assert_eq!(new_tag(&told).as_deref(), Some(""));
+        assert_eq!(new_tag(&LIVE_TAG, &told.tag).as_deref(), Some(""));
+        // the controller's is its own
+        live_options(&json!({ "pad": "Clara B" }));
+        assert_eq!((new_tag(&LIVE_TAG, &told.tag).as_deref(), new_tag(&LIVE_PAD, &told.pad).as_deref()), (Some(""), Some("Clara B")));
     }
 
     #[test]
