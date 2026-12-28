@@ -170,6 +170,7 @@ measured in a match):
 |---|---|---|
 | `shieldDamage`, 0 or more, an amount | `shieldDamageMultiplier`, that amount over the box's damage; code that writes either moves the share | the 1 a shield always loses at least; an amount on a box of no damage |
 | `sdiDistance`, how far the one hit can move itself while the hit holds it, 1 unless stated | `hitstopNudgeMultiplier`, as stated (0 holds it still) | the two engines' own distances are not compared |
+| `ignoreChargeDamage`, a box charging does not strengthen | `maxChargeDamageMultiplier: 1` | code that writes it back to false (megaman's) leaves it at 1 until the next animation |
 
 the scoreboard (`tools/tests/scoreboard.py`), fourteen fighters: every one
 passes all six gates and soaks clean; states off 0 but for bowser (1) and pichu (2), freeze off 0 or 1,

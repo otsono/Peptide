@@ -63,7 +63,10 @@
     // laser leaves a standing fighter standing, and his back throw's laser leaves a flying one's
     // flight as it was, where both were held in their hurt state here). one its code gives its effect
     // back as it plays (a throw whose last hit lets go) makes it flinch again, `otherwise`
-    { "ssf2_key": "hasEffect",         "when": false, "fm_field": "flinch",               "value": "false", "otherwise": "true" }
+    { "ssf2_key": "hasEffect",         "when": false, "fm_field": "flinch",               "value": "false", "otherwise": "true" },
+    // a box that charging does not make hit harder: its most charged hit is its own damage. written
+    // on every box that states it, as it does nothing on a move that does not charge
+    { "ssf2_key": "ignoreChargeDamage", "when": true, "fm_field": "maxChargeDamageMultiplier", "value": "1" }
   ],
 
   // (`shieldDamage`, an amount, is written as the engine's `shieldDamageMultiplier`, a share of the

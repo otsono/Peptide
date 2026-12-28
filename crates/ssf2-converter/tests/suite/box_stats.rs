@@ -30,19 +30,23 @@ pub fn boxer() -> &'static Project {
         let coded = |label: &str, writes: &[&str]| writes.iter().enumerate()
             .fold(Move::new(label, writes.len() + 4).boxed("attackBox", front, 2, 5), |m, (k, w)| m.coded(k + 2, &format!("self.updateAttackBoxStats(1, {w});")))
             .coded(writes.len() + 3, "self.endAttack();");
+        let smash = |label: &str| Move::new(label, 9).labelled(0, "charging").labelled(3, "attack").boxed("attackBox", front, 5, 6)
+            .coded(0, "xframe = \"charging\";").coded(2, "gotoAndPlay(\"charging\");").coded(3, "xframe = \"attack\";").coded(8, "self.endAttack();");
         let moves = [
             ("a", coded("a", &[]), of(8, ", shieldDamage: 20, sdiDistance: 0")),
             ("a_forward_tilt", coded("a_forward_tilt", &["{ damage: 16 }", "{ damage: self.getDamage() }", "{ power: 50 }"]), of(8, ", shieldDamage: 20")),
             ("a_up_tilt", coded("a_up_tilt", &["{ shieldDamage: 30 }", "{ damage: 10, shieldDamage: 25 }", "{ damage: 10, shieldDamage: -1 }", "{ damage: 12 }"]), of(8, "")),
             ("a_air_down", coded("a_air_down", &["{ damage: 16 }"]), of(8, ", shieldDamage: -1")),
             ("a_air_forward", coded("a_air_forward", &["{ sdiDistance: 0 }", "{ sdiDistance: self.getAttackBoxStat(1, \"sdiDistance\") / 2 }"]), of(8, ", sdiDistance: 3")),
+            ("a_forwardsmash", smash("a_forwardsmash"), of(15, ", ignoreChargeDamage: true")),
+            ("a_up", smash("a_up").coded(5, "self.updateAttackBoxStats(1, { ignoreChargeDamage: true, damage: 12 });").coded(6, "self.updateAttackBoxStats(1, { ignoreChargeDamage: false, damage: 14 });"), of(14, ", ignoreChargeDamage: false")),
             ("a_air", coded("a_air", &["self.isOnGround() ? { damage: 10 } : { power: 30, shieldDamage: 12, sdiDistance: 0 }"]), of(0, ", shieldDamage: 20")),
         ];
         let boxer = Fighter::hero().edit(|f| {
             (f.id, f.display) = ("boxer".into(), "Boxer".into());
             f.moves.retain(|m| moves.iter().all(|(l, _, _)| *l != m.label));
             f.moves.extend(moves.iter().map(|(_, m, _)| m.clone()));
-            f.attacks = moves.iter().map(|(l, _, b)| format!("{l}: {{ attackBoxes: {{ attackBox: {b} }} }}")).collect::<Vec<_>>().join(", ");
+            f.attacks = moves.iter().map(|(l, _, b)| format!("{l}: {{ chargetime_max: 30, attackBoxes: {{ attackBox: {b} }} }}")).collect::<Vec<_>>().join(", ");
             f.shots = vec![Shot { name: "shot".into(), frames: 3, class: Some(("BoxerShot".into(), SHOT.into())),
                 stats: format!("width: 12, height: 12, time_max: 60, xspeed: 9, yspeed: 0, gravity: 0, attack_idle: {{ attackBoxes: {{ attackBox: {} }} }}", of(4, ", shieldDamage: 20, sdiDistance: 0")) }];
         });
@@ -126,6 +130,14 @@ fn a_box_states_how_far_its_victim_moves() {
     states("Projectile/BoxerShot", "projectileIdle", "hitstopNudgeMultiplier", Some("0"));
     assert_eq!(written("aerial_forward"), ["self.updateHitboxStats(0, { hitstopNudgeMultiplier: 0 });", "self.updateHitboxStats(0, { hitstopNudgeMultiplier: self.getHitboxStats(0).hitstopNudgeMultiplier / 2 });"]);
     assert!(boxer().text("boxer/library/scripts/Boxer/Script.hx").contains("if (r.sdiDistance != null) s.hitstopNudgeMultiplier = r.sdiDistance;"));
+}
+
+/// a smash whose box charging does not strengthen states so, and one that does not leaves it out
+#[test]
+fn a_box_states_that_charging_leaves_it_be() {
+    states("Boxer/", "strong_forward_attack", "maxChargeDamageMultiplier", Some("1"));
+    states("Boxer/", "strong_up_attack", "maxChargeDamageMultiplier", None);
+    assert_eq!(written("strong_up_attack").iter().map(|c| c.contains("maxChargeDamageMultiplier: 1")).collect::<Vec<_>>(), [true, false]);
 }
 
 /// a stat written that this engine has none of is said
