@@ -3117,14 +3117,18 @@ export"), and SSF2 Live plays that package. what is still missing:
 - a picture edit changes the picture everywhere the package shows it: the package keeps one bitmap
   per picture, shared by every clip that places it. two files of the library drawn from one picture
   (two fighters of a package) are one edit: painted apart, one is put in and the other reported.
-- a picture's opacity edited, and an animation made shorter or taken out, are reported, not written:
-  the clip keeps its length and what it shows past the animation's end.
+- a picture's opacity is written on its placement (DEVELOPMENT "SSF2 animation pictures"). reported,
+  not written: the opacity of a picture the import drew from two or more pieces, and one wanted more
+  opaque than the faded clip it is in lets it be. a picture at no opacity at all does not come back in
+  when the package is imported again.
+- an animation made shorter or taken out is reported, not written: the clip keeps its length and what
+  it shows past the animation's end.
 - the written source names locals `localN` and untyped parameters `argN` (packages carry no
   names for them), and marks a value the decompiler can't read `(/* ? */ null)`. a field the
   class gets from outside the package (a clip's `x`) keeps its `this.`.
-- a stage's layout (its platforms, camera and the art placed on it) and a project's content names
-  and descriptions are reported on export, not written: a stage's layout is its code and clips, and
-  a name is text in the package's code, where the writer only changes numbers.
+- a stage's boundaries, spawn points and floors are written where the package places each as one piece.
+  reported, not written: its art, a platform added or taken out, its name (which the game has, not the
+  package) and any description (SSF2 shows none).
 - a new SSF2 fighter's moves end as the port says, which is not yet checked in a match: its
   landings, skids and the like end with the move's end, and its projectile does not break on the
   ground as the template's does.

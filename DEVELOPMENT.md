@@ -680,8 +680,10 @@ the home screen's corner. playing the project:
   - a frame showing a different picture: the placement swapped to the shape that paints it
   - a picture taken off a frame, or put on one that had none, and a new image layer: the placement
     taken off, or placed
-  - a tween, a shortened or deleted animation and a renamed entity: as for the boxes. an opacity
-    edited is said, not written
+  - an opacity: the alpha of the placement's own colours on that frame, whatever tint they hold kept
+    (`Change::Fade`). a piece of a clip the animation places was imported at its own opacity times the
+    clip's, so it is written as so many times what it was (`Opacity::Times`)
+  - a tween, a shortened or deleted animation and a renamed entity: as for the boxes
   a piece of a clip the animation places is its innermost placement there (the import records the
   placements it goes through, `FrameImageEntry::nest`, and `placement()` gives the innermost), so
   its edit is written into that clip and shows wherever the clip is placed. a picture the import

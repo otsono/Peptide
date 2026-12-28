@@ -3,12 +3,13 @@
 //! and when it is published each image layer is compared with that, frame by frame: a picture moved,
 //! turned or scaled goes back into the placement it came from, one swapped for another picture has
 //! that placement show a shape painting the new one, one taken off a frame is taken off the clip
-//! there, and one put on a frame (or a whole new image layer) is placed on the clip there. a change
+//! there, and one put on a frame (or a whole new image layer) is placed on the clip there. an opacity
+//! changed goes into the colours of its placement. a change
 //! made in the editor's space is carried back through everything the import did to the picture on
 //! that frame, read off the frame itself: the clip placement, the shape's fill, and the pose the
 //! import gave it. a conversion records while `record` is held.
 
-use crate::box_map::{inverse, runs_now, symbol_on, then, Affine, Change, Plan, Slot};
+use crate::box_map::{inverse, runs_now, symbol_on, then, Affine, Change, Opacity, Plan, Slot};
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -393,9 +394,12 @@ fn plan_once(kept: &Images, entities: &[(String, Value)], painters: &HashMap<Str
             continue
         };
         let (line, alpha) = e.timeline(&k.read.layer);
-        let faded = line.iter().zip(&alpha).enumerate().filter(|(i, (n, a))| n.is_some() && !k.alpha.is_empty() && (k.alpha.get(*i).copied().unwrap_or(1.0) - **a).abs() >= SAME).count();
-        if faded > 0 { plan.not_written.push(format!("{label}: the opacity of {faded} picture frame(s)")); }
-        let mut changed = 0;
+        // (an opacity now and as imported, where it differs)
+        let faded = |i: usize| -> Option<(f64, f64)> {
+            let (now, was) = (*alpha.get(i)?, if k.alpha.is_empty() { return None } else { k.alpha.get(i).copied().unwrap_or(1.0) });
+            (line.get(i)?.is_some() && (now - was).abs() >= SAME).then_some((now, was))
+        };
+        let (mut changed, mut unfaded) = (BTreeSet::new(), 0);
         // the clips the animation places that its edits are written into (every place they show)
         let mut inside: BTreeSet<u16> = BTreeSet::new();
         let step = k.step.max(1);
@@ -407,13 +411,32 @@ fn plan_once(kept: &Images, entities: &[(String, Value)], painters: &HashMap<Str
             // (an engine frame inside one recorded frame is that frame of the package's clip too: left as
             // imported, it goes with the frame it starts on; edited, it is written there, as any other
             // frame showing that frame of the clip)
-            if i % step != 0 && !edited { continue }
+            if i % step != 0 && !edited && faded(i).is_none() { continue }
             // (the animation ends before this frame, and the package's clip does not)
             if now.is_none() && i >= runs {
                 if was.is_some() && !k.read.frames.is_empty() { shorter.entry(label.clone()).or_insert(runs); }
                 continue
             }
             let src = k.read.frames.get(i / step).copied().flatten();
+            if let (Some((to, from)), Some(_)) = (faded(i), &was) {
+                let nested = k.read.nest.get(i / step).is_some_and(Option::is_some);
+                // (what it was imported at is the opacity of its own placement, times those of the clips it is in.
+                // drawn from one piece, it has that piece's opacity in it, and drawn from several, no one of them has it)
+                let at = match (src, k.read.pieces.get(&(i / step)).map(|(_, p)| p.as_slice())) {
+                    (Some(s), _) if !nested => Some((s, Opacity::To(to))),
+                    (Some(s), _) if from >= SAME => Some((s, Opacity::Times(to / from))),
+                    (None, Some([s])) if from >= SAME => Some((*s, Opacity::Times(to / from))),
+                    _ => None,
+                };
+                match at {
+                    Some((s, to)) => {
+                        want((s.clip, s.frame, format!("a{}", s.depth)), Some(Change::Fade { clip: s.clip, at: Slot::Depth(s.depth), frame: s.frame, to }), by.clone(), true, k.read.via.get(i / step).copied().flatten(), &mut plan);
+                        changed.insert(i);
+                        if nested { inside.insert(s.clip); }
+                    }
+                    None => unfaded += 1,
+                }
+            }
             match (src, &was) {
                 // a placement of the package's own on this frame: it moves, swaps, goes, or stays
                 (Some(s), Some(w)) => {
@@ -431,7 +454,7 @@ fn plan_once(kept: &Images, entities: &[(String, Value)], painters: &HashMap<Str
                         }
                         Some(_) => None,
                     };
-                    if change.is_some() { changed += 1; }
+                    if change.is_some() { changed.insert(i); }
                     if change.is_some() && k.read.nest.get(i / step).is_some_and(Option::is_some) { inside.insert(s.clip); }
                     want(key, change, by, edited, k.read.via.get(i / step).copied().flatten(), &mut plan);
                 }
@@ -445,9 +468,11 @@ fn plan_once(kept: &Images, entities: &[(String, Value)], painters: &HashMap<Str
                     let Some(&(shape, fill)) = painters.get(&n.0) else { plan.not_written.push(format!("{by}: a picture the package has no shape for")); continue };
                     let Some(unfill) = inverse(&fill) else { continue };
                     let matrix = then(&space, &then(&drawn(&n.1), &unfill));
-                    want((clip, frame, k.read.layer.to_string()), Some(Change::Add { clip, chain: k.read.layer.clone(), frame, shape, name: String::new(), matrix }), by, true, None, &mut plan);
+                    want((clip, frame, k.read.layer.to_string()), Some(Change::Add { clip, chain: k.read.layer.clone(), frame, shape, name: String::new(), matrix }), by.clone(), true, None, &mut plan);
+                    let to = alpha.get(i).copied().unwrap_or(1.0);
+                    if 1.0 - to >= SAME { want((clip, frame, format!("a{}", k.read.layer)), Some(Change::Fade { clip, at: Slot::Chain(k.read.layer.clone()), frame, to: Opacity::To(to) }), by, true, None, &mut plan); }
                     placed.push((k.entity.clone(), k.read.layer.clone(), clip, frame, i));
-                    changed += 1;
+                    changed.insert(i);
                 }
                 (_, _) if edited && k.read.held.contains(&(i / step)) => plan.not_written.push(format!("{by}: held over from a frame before, where the package's clip places nothing new")),
                 // a picture drawn from several pieces: moved, turned or scaled, every piece goes alike; taken off, every one goes
@@ -483,7 +508,7 @@ fn plan_once(kept: &Images, entities: &[(String, Value)], painters: &HashMap<Str
                                 let (Change::Move { clip, depth, frame, .. } | Change::Swap { clip, depth, frame, .. } | Change::Gone { clip, depth, frame }) = c else { continue };
                                 want((clip, frame, format!("d{depth}")), Some(c), by.clone(), true, None, &mut plan);
                             }
-                            changed += 1;
+                            changed.insert(i);
                         }
                         None => plan.not_written.push(format!("{by}: a picture the package has no shape for")),
                     }
@@ -493,7 +518,8 @@ fn plan_once(kept: &Images, entities: &[(String, Value)], painters: &HashMap<Str
                 _ => {}
             }
         }
-        if changed > 0 { plan.written.push(format!("{label}: {changed} picture frame(s)")); }
+        if unfaded > 0 { plan.not_written.push(format!("{label}: the opacity of {unfaded} picture frame(s), which no one placement of the package has")); }
+        if !changed.is_empty() { plan.written.push(format!("{label}: {} picture frame(s)", changed.len())); }
         for clip in inside { plan.written.push(format!("{label}: clip {clip} inside it changed, wherever it is placed")); }
     }
     for (label, runs) in shorter { plan.not_written.push(format!("{label}: now {runs} frame(s), but the package's clip keeps its length, with its pictures past them as they were")); }
@@ -505,8 +531,7 @@ fn plan_once(kept: &Images, entities: &[(String, Value)], painters: &HashMap<Str
             let label = format!("{path} {} {}", anims.first().map(String::as_str).unwrap_or(""), l["name"].as_str().unwrap_or(id));
             let mut added = 0;
             let (line, alpha) = e.timeline(id);
-            let faded = line.iter().zip(&alpha).filter(|(n, a)| n.is_some() && (1.0 - **a).abs() >= SAME).count();
-            if faded > 0 { plan.not_written.push(format!("{label}: the opacity of {faded} picture frame(s)")); }
+
             for (i, n) in line.iter().enumerate() {
                 let Some(n) = n else { continue };
                 let by = format!("{label} frame {}", i + 1);
@@ -516,11 +541,12 @@ fn plan_once(kept: &Images, entities: &[(String, Value)], painters: &HashMap<Str
                     plan.not_written.push(format!("{by}: a frame the package's clip has no frame of its own for"));
                     continue
                 };
-                if j != i && line.get(j) == Some(&Some(n.clone())) { continue }
+                if j != i && line.get(j) == Some(&Some(n.clone())) && alpha[j] == alpha[i] { continue }
                 let Some(&(shape, fill)) = painters.get(&n.0) else { plan.not_written.push(format!("{by}: a picture the package has no shape for")); continue };
                 let Some(unfill) = inverse(&fill) else { continue };
                 let matrix = then(&space, &then(&drawn(&n.1), &unfill));
-                want((clip, frame, id.to_string()), Some(Change::Add { clip, chain: id.to_string(), frame, shape, name: String::new(), matrix }), by, true, None, &mut plan);
+                want((clip, frame, id.to_string()), Some(Change::Add { clip, chain: id.to_string(), frame, shape, name: String::new(), matrix }), by.clone(), true, None, &mut plan);
+                if 1.0 - alpha[i] >= SAME { want((clip, frame, format!("a{id}")), Some(Change::Fade { clip, at: Slot::Chain(id.to_string()), frame, to: Opacity::To(alpha[i]) }), by, true, None, &mut plan); }
                 placed.push((path.to_string(), id.to_string(), clip, frame, i));
                 added += 1;
             }
@@ -800,18 +826,43 @@ mod tests {
     }
 
     #[test]
-    fn an_opacity_and_an_animation_cut_short_or_taken_out_are_said_not_written() {
-        let at = |a: f64, n: usize| { let mut e = entity(&vec![Some(("a", [0.0, 0.0, 1.0, 1.0, 0.0])); n]); e["symbols"][0]["alpha"] = json!(a); e };
+    fn an_animation_cut_short_or_taken_out_is_said_not_written() {
+        let at = |n: usize| entity(&vec![Some(("a", [0.0, 0.0, 1.0, 1.0, 0.0])); n]);
         let run = |e: Value| plan(&still(4), &[("e".into(), e)], &HashMap::new()).unwrap();
-        assert!(run(at(1.0, 4)).not_written.is_empty());
-        let p = run(at(0.3, 4));
-        assert_eq!((p.changes.len(), p.not_written), (0, vec!["e stand: the opacity of 1 picture frame(s)".to_string()]));
-        let p = run(at(1.0, 2));
+        assert!(run(at(4)).not_written.is_empty());
+        let p = run(at(2));
         assert!(p.changes.is_empty() && p.not_written.len() == 1 && p.not_written[0].contains("now 2 frame(s)"), "{p:?}");
-        let mut e = at(1.0, 4);
+        let mut e = at(4);
         e["animations"] = json!([]);
         let p = run(e);
         assert!(p.changes.is_empty() && p.not_written.len() == 1 && p.not_written[0].contains("taken out"), "{p:?}");
+    }
+
+    #[test]
+    fn an_opacity_goes_to_the_placement_a_picture_is_drawn_by() {
+        let mut faded = entity(&[Some(("a", [0.0, 0.0, 1.0, 1.0, 0.0])), Some(("a", [0.0, 0.0, 1.0, 1.0, 0.0]))]);
+        faded["symbols"][0]["alpha"] = json!(0.3);
+        let run = |k: &Images| plan(k, &[("e".into(), faded.clone())], &HashMap::new()).unwrap();
+        let fade = |clip, depth, to| Change::Fade { clip, at: Slot::Depth(depth), frame: 0, to };
+        // the clip's own: at what the editor says
+        let p = run(&still(2));
+        assert_eq!((p.changes, p.not_written.len(), &p.written[..]), (vec![fade(5, 3, Opacity::To(0.3))], 0, &["e stand: 1 picture frame(s)".to_string()][..]));
+        // one of a clip placed there, imported at 0.6 with the clip's own fade in it: half what it was
+        let mut nested = still(2);
+        let l = &mut nested.layers[0];
+        l.alpha[0] = 0.6;
+        l.read.nest = vec![Some(Stack { clip: 5, frame: 0, depth: 3, clips: None }); 2];
+        assert_eq!(run(&nested).changes, vec![fade(5, 3, Opacity::Times(0.5))]);
+        // drawn from one piece, which has a look of its own; from two, neither has the picture's opacity
+        let mut merged = still(2);
+        let l = &mut merged.layers[0];
+        let piece = l.read.frames[0].take().unwrap();
+        l.read.merged = vec![0];
+        l.read.pieces = BTreeMap::from([(0, (piece.matrix, vec![piece]))]);
+        assert_eq!(run(&merged).changes, vec![fade(5, 3, Opacity::Times(0.3))]);
+        merged.layers[0].read.pieces = BTreeMap::from([(0, (piece.matrix, vec![piece, Src { depth: 4, ..piece }]))]);
+        let p = run(&merged);
+        assert!(p.changes.is_empty() && p.written.is_empty() && p.not_written.len() == 1 && p.not_written[0].contains("the opacity of 1 picture"), "{p:?}");
     }
 
     #[test]

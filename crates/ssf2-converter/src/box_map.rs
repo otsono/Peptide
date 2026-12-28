@@ -290,11 +290,31 @@ pub enum Change {
     Clip { clip: u16, at: Slot, frame: u16, to: Option<Slot> },
     /// the placements on a clip frame, bottom to top, as they are wanted stacked
     Order { clip: u16, frame: u16, slots: Vec<Slot> },
+    /// the placement at `at` is drawn at this opacity on the frame
+    Fade { clip: u16, at: Slot, frame: u16, to: Opacity },
     /// a copy of clip `of`, as clip `id` (an id the plan gives it, made one the package has free as it
     /// is written), defined right after it
     Copy { of: u16, id: u16 },
     /// every placement at `depth` of clip `clip` that places `from` places `to` instead
     Point { clip: u16, depth: u16, from: u16, to: u16 },
+}
+
+/// how opaque a placement is wanted: as said, or so many times what the package draws it at (a piece
+/// of a clip that is faded itself)
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Opacity { To(f64), Times(f64) }
+
+impl Opacity {
+    /// the clip's own colours on a placement, its alpha brought to this opacity. none where the package draws
+    /// it at none, which nothing multiplies, and whether it is wanted more opaque than whole
+    fn on(self, own: swf::ColorTransform) -> Option<(swf::ColorTransform, bool)> {
+        let (m, a) = (f64::from(own.a_multiply), own.a_add as f64 / 255.0);
+        let now = m + a;
+        let want = match self { Opacity::To(t) => t, Opacity::Times(by) => now.min(1.0) * by };
+        let to = want.clamp(0.0, 1.0);
+        let (m, a) = if now > 0.002 { (m * to / now, a * to / now) } else if matches!(self, Opacity::To(_)) { (to, 0.0) } else { return None };
+        Some((swf::ColorTransform { a_multiply: swf::Fixed8::from_f64(m), a_add: (a * 255.0).round() as i16, ..own }, want > 1.005))
+    }
 }
 
 /// a placement on a clip frame: one of the package's, by its depth, or a new one, by its chain
@@ -455,9 +475,9 @@ fn fresh_name<'a>(like: &str, taken: impl Iterator<Item = &'a str>) -> String {
 
 /// the package with each change made: on its frame a placement takes its new matrix, leaves, or is
 /// placed; on the frames after it, each depth has again what the clip had there. nothing else in the
-/// package changes.
-pub fn write(swf_bytes: &[u8], changes: &[Change]) -> Result<(Vec<u8>, Vec<String>)> {
-    if changes.is_empty() { return Ok((swf_bytes.to_vec(), Vec::new())) }
+/// package changes. says what came of it that no change asked for, and what could not be written.
+pub fn write(swf_bytes: &[u8], changes: &[Change]) -> Result<(Vec<u8>, Vec<String>, Vec<String>)> {
+    if changes.is_empty() { return Ok((swf_bytes.to_vec(), Vec::new(), Vec::new())) }
     let buf = swf::decompress_swf(swf_bytes)?;
     let parsed = swf::parse_swf(&buf)?;
     let version = buf.header.version();
@@ -477,7 +497,7 @@ pub fn write(swf_bytes: &[u8], changes: &[Change]) -> Result<(Vec<u8>, Vec<Strin
     let changes: Vec<Change> = changes.iter().map(|c| {
         let mut c = c.clone();
         match &mut c {
-            Change::Move { clip, .. } | Change::Swap { clip, .. } | Change::Gone { clip, .. } | Change::Add { clip, .. } | Change::Clip { clip, .. } | Change::Order { clip, .. } => *clip = real(clip),
+            Change::Move { clip, .. } | Change::Swap { clip, .. } | Change::Gone { clip, .. } | Change::Add { clip, .. } | Change::Clip { clip, .. } | Change::Order { clip, .. } | Change::Fade { clip, .. } => *clip = real(clip),
             Change::Copy { id, .. } => *id = real(id),
             Change::Point { clip, to, .. } => { *clip = real(clip); *to = real(to); }
         }
@@ -487,12 +507,12 @@ pub fn write(swf_bytes: &[u8], changes: &[Change]) -> Result<(Vec<u8>, Vec<Strin
     let mut copies: HashMap<u16, Vec<u16>> = HashMap::new();
     for c in &changes {
         match c {
-            Change::Move { clip, .. } | Change::Swap { clip, .. } | Change::Gone { clip, .. } | Change::Add { clip, .. } | Change::Clip { clip, .. } | Change::Order { clip, .. } | Change::Point { clip, .. } => by_clip.entry(*clip).or_default().push(c),
+            Change::Move { clip, .. } | Change::Swap { clip, .. } | Change::Gone { clip, .. } | Change::Add { clip, .. } | Change::Clip { clip, .. } | Change::Order { clip, .. } | Change::Fade { clip, .. } | Change::Point { clip, .. } => by_clip.entry(*clip).or_default().push(c),
             Change::Copy { of, id } => { let l = copies.entry(*of).or_default(); if !l.contains(id) { l.push(*id); } }
         }
     }
     let sprites: HashSet<u16> = parsed.tags.iter().filter_map(|t| match t { swf::Tag::DefineSprite(s) => Some(s.id), _ => None }).collect();
-    let mut notes = Vec::new();
+    let (mut notes, mut not) = (Vec::new(), Vec::new());
     let mut out = Vec::with_capacity(buf.data.len() + 1024);
     let mut done = 0;
     let none: Vec<&Change> = Vec::new();
@@ -511,10 +531,11 @@ pub fn write(swf_bytes: &[u8], changes: &[Change]) -> Result<(Vec<u8>, Vec<Strin
                         if id == s.id { out.extend_from_slice(&buf.data[a..b]); } else { out.extend(crate::clip_write::sprite_tag(id, s.num_frames, raw)); }
                         continue
                     };
-                    let mut said = Vec::new();
-                    let tags = rewrite(&tags, raw, &inner, if mine.is_empty() { &none } else { mine }, version, &sprites, &mut said).map_err(|e| anyhow!("clip {id}: {e}"))?;
+                    let (mut said, mut failed) = (Vec::new(), Vec::new());
+                    let tags = rewrite(&tags, raw, &inner, if mine.is_empty() { &none } else { mine }, version, &sprites, &mut said, &mut failed).map_err(|e| anyhow!("clip {id}: {e}"))?;
                     said.dedup();
                     notes.extend(said.into_iter().map(|n| format!("clip {id} {n}")));
+                    not.extend(failed.into_iter().map(|n| format!("clip {id} {n}")));
                     out.extend(crate::clip_write::sprite_tag(id, s.num_frames, &tags));
                     done += 1;
                 }
@@ -529,7 +550,7 @@ pub fn write(swf_bytes: &[u8], changes: &[Change]) -> Result<(Vec<u8>, Vec<Strin
     let header = swf::Header { compression: h.compression(), version: h.version(), stage_size: *h.stage_size(), frame_rate: h.frame_rate(), num_frames: h.num_frames() };
     let mut swf_out = Vec::new();
     swf::write::write_swf_raw_tags(&header, &out, &mut swf_out).map_err(|e| anyhow!("writing the package: {e}"))?;
-    Ok((swf_out, notes))
+    Ok((swf_out, notes, not))
 }
 
 fn plain_place<'a>(action: swf::PlaceObjectAction, depth: u16, matrix: swf::Matrix, name: Option<&'a swf::SwfStr>) -> swf::PlaceObject<'a> {
@@ -543,13 +564,14 @@ fn plain_place<'a>(action: swf::PlaceObjectAction, depth: u16, matrix: swf::Matr
 /// one clip's tags with its changes: each depth ends each frame as it is wanted there (its matrix,
 /// or not there), and as the clip has it where nothing is wanted; a placement that sets a matrix
 /// sets the wanted one in place. new placements take depths past every depth the clip uses.
-fn rewrite(tags: &[&swf::Tag], raw: &[u8], inner: &[(usize, usize)], changes: &[&Change], version: u8, sprites: &HashSet<u16>, notes: &mut Vec<String>) -> Result<Vec<u8>> {
+#[allow(clippy::too_many_arguments)]
+fn rewrite(tags: &[&swf::Tag], raw: &[u8], inner: &[(usize, usize)], changes: &[&Change], version: u8, sprites: &HashSet<u16>, notes: &mut Vec<String>, not: &mut Vec<String>) -> Result<Vec<u8>> {
     // (a change on a frame past the clip's last frame end, where its frame count runs on with nothing
     // new placed: that frame's end and the ones before it are written in)
     const SHOW: swf::Tag<'static> = swf::Tag::ShowFrame;
     let shown = tags.iter().filter(|t| matches!(t, swf::Tag::ShowFrame)).count() as u16;
     let last = changes.iter().filter_map(|c| match c {
-        Change::Move { frame, .. } | Change::Swap { frame, .. } | Change::Gone { frame, .. } | Change::Add { frame, .. } | Change::Clip { frame, .. } | Change::Order { frame, .. } => Some(*frame),
+        Change::Move { frame, .. } | Change::Swap { frame, .. } | Change::Gone { frame, .. } | Change::Add { frame, .. } | Change::Clip { frame, .. } | Change::Order { frame, .. } | Change::Fade { frame, .. } => Some(*frame),
         Change::Copy { .. } | Change::Point { .. } => None,
     }).max();
     let more = last.map_or(0, |l| (l + 1).saturating_sub(shown)) as usize;
@@ -576,7 +598,7 @@ fn rewrite(tags: &[&swf::Tag], raw: &[u8], inner: &[(usize, usize)], changes: &[
             Change::Swap { depth, frame, shape, matrix, .. } => { want.insert((*depth, *frame), Some((matrix_of(matrix), Some(*shape)))); }
             Change::Gone { depth, frame, .. } => { want.insert((*depth, *frame), None); }
             Change::Add { chain, frame, shape, name, matrix, .. } => adds.entry(*frame).or_default().push((chain.as_str(), *shape, name.as_str(), matrix_of(matrix))),
-            Change::Clip { .. } | Change::Order { .. } | Change::Copy { .. } | Change::Point { .. } => {}
+            Change::Clip { .. } | Change::Order { .. } | Change::Fade { .. } | Change::Copy { .. } | Change::Point { .. } => {}
         }
     }
     // (a placement pointed at another clip: what it places, by depth and the clip it placed)
@@ -643,6 +665,11 @@ fn rewrite(tags: &[&swf::Tag], raw: &[u8], inner: &[(usize, usize)], changes: &[
         let Some(d) = depth_of(at) else { continue };
         clips.insert((d, *frame), to.as_ref().map(|t| fin(*frame, depth_of(t).unwrap_or(d))));
     }
+    // the opacity a placement is wanted at on a frame. it is set by a tag of its own at the frame's end, where
+    // what is written differs from what is wanted, so a frame that wants none has the clip's own again
+    let fades: HashMap<(u16, u16), Opacity> = changes.iter().filter_map(|c| match c { Change::Fade { at, frame, to, .. } => Some(((depth_of(at)?, *frame), *to)), _ => None }).collect();
+    let plain = swf::ColorTransform::IDENTITY;
+    let mut has_look: BTreeMap<u16, swf::ColorTransform> = BTreeMap::new();
     let names: Vec<Vec<u8>> = adds.values().flatten().map(|(_, _, name, _)| name.as_bytes().to_vec()).collect();
     let mut name_at: HashMap<&str, &swf::SwfStr> = HashMap::new();
     for ((_, _, name, _), bytes) in adds.values().flatten().zip(&names) { name_at.entry(name).or_insert(swf::SwfStr::from_bytes(bytes)); }
@@ -718,6 +745,7 @@ fn rewrite(tags: &[&swf::Tag], raw: &[u8], inner: &[(usize, usize)], changes: &[
                 }
                 if sets { has.insert(d, (target, shown)); }
                 if sets || po.clip_depth.is_some() { has_clip.insert(d, clip); }
+                if is_place || po.color_transform.is_some() { has_look.insert(d, po.color_transform.unwrap_or(plain)); }
             }
             swf::Tag::RemoveObject(ro) => {
                 had.remove(&ro.depth);
@@ -754,6 +782,7 @@ fn rewrite(tags: &[&swf::Tag], raw: &[u8], inner: &[(usize, usize)], changes: &[
                                     back.depth = fin(frame, *d);
                                     back.clip_depth = clips.get(&(*d, frame)).copied().unwrap_or(fin_clip(frame, *d, p.clip_depth));
                                     has_clip.insert(*d, back.clip_depth);
+                                    has_look.insert(*d, p.color_transform.unwrap_or(plain));
                                     out.extend(encode(&swf::Tag::PlaceObject(Box::new(back)))?);
                                     has.insert(*d, target);
                                 }
@@ -772,7 +801,20 @@ fn rewrite(tags: &[&swf::Tag], raw: &[u8], inner: &[(usize, usize)], changes: &[
                                     back.clip_depth = *to;
                                     out.extend(encode(&swf::Tag::PlaceObject(Box::new(back)))?);
                                     has_clip.insert(*d, *to);
+                                    has_look.insert(*d, p.color_transform.unwrap_or(plain));
                                 }
+                            }
+                            let own = p.color_transform.unwrap_or(plain);
+                            let look = match fades.get(&(*d, frame)).map(|to| to.on(own)) {
+                                Some(Some((look, over))) => { if over { not.push(format!("frame {}: a picture wanted more opaque than the clip it is in is drawn, so it is as opaque as that lets it be", frame + 1)); } look }
+                                Some(None) => { not.push(format!("frame {}: the opacity of a picture its clip draws at none", frame + 1)); own }
+                                None => own,
+                            };
+                            if has_look.get(d).copied().unwrap_or(plain) != look {
+                                let mut set = plain_place(swf::PlaceObjectAction::Modify, fin(frame, *d), swf::Matrix::IDENTITY, None);
+                                (set.matrix, set.color_transform) = (None, Some(look));
+                                out.extend(encode(&swf::Tag::PlaceObject(Box::new(set)))?);
+                                has_look.insert(*d, look);
                             }
                         }
                     }
@@ -782,23 +824,31 @@ fn rewrite(tags: &[&swf::Tag], raw: &[u8], inner: &[(usize, usize)], changes: &[
                     .map(|(chain, shape, name, m)| (chains[chain], (*shape, *name, *m))).collect();
                 for (d, (shape, name, m)) in &here {
                     let clip = clips.get(&(*d, frame)).copied().flatten();
-                    let place = || { let mut p = plain_place(swf::PlaceObjectAction::Place(*shape), fin(frame, *d), *m, name_at.get(name).copied().filter(|_| !name.is_empty())); p.clip_depth = clip; p };
+                    let look = fades.get(&(*d, frame)).and_then(|to| to.on(plain)).map(|l| l.0);
+                    let place = || { let mut p = plain_place(swf::PlaceObjectAction::Place(*shape), fin(frame, *d), *m, name_at.get(name).copied().filter(|_| !name.is_empty())); (p.clip_depth, p.color_transform) = (clip, look); p };
+                    let faded = has_look.get(d).copied().unwrap_or(plain) != look.unwrap_or(plain);
                     match added.get(d) {
                         Some(now) if now.1 != clip => {
                             out.extend(encode(&swf::Tag::RemoveObject(swf::RemoveObject { depth: fin(frame, *d), character_id: None }))?);
                             out.extend(encode(&swf::Tag::PlaceObject(Box::new(place())))?);
                         }
-                        Some(now) if now.0 == *m => {}
-                        Some(_) => out.extend(encode(&swf::Tag::PlaceObject(Box::new(plain_place(swf::PlaceObjectAction::Modify, fin(frame, *d), *m, None))))?),
+                        Some(now) if now.0 == *m && !faded => {}
+                        Some(_) => {
+                            let mut set = plain_place(swf::PlaceObjectAction::Modify, fin(frame, *d), *m, None);
+                            if faded { set.color_transform = Some(look.unwrap_or(plain)); }
+                            out.extend(encode(&swf::Tag::PlaceObject(Box::new(set)))?);
+                        }
                         None => out.extend(encode(&swf::Tag::PlaceObject(Box::new(place())))?),
                     }
                     added.insert(*d, (*m, clip));
+                    has_look.insert(*d, look.unwrap_or(plain));
                     placed_as.insert(*d, (*shape, name.to_string()));
                 }
                 let off: Vec<u16> = added.keys().filter(|d| !here.contains_key(d)).copied().collect();
                 for d in off {
                     out.extend(encode(&swf::Tag::RemoveObject(swf::RemoveObject { depth: fin(frame, d), character_id: None }))?);
                     added.remove(&d);
+                    has_look.remove(&d);
                 }
                 out.extend_from_slice(&raw[a..b]);
                 frame += 1;
@@ -818,6 +868,7 @@ fn rewrite(tags: &[&swf::Tag], raw: &[u8], inner: &[(usize, usize)], changes: &[
                         back.action = swf::PlaceObjectAction::Place(c);
                         back.clip_depth = clips.get(&(*d, frame)).copied().unwrap_or(fin_clip(frame, *d, p.clip_depth)).filter(|_| has_clip.get(d).copied().flatten().is_some());
                         has_clip.insert(*d, back.clip_depth);
+                        has_look.insert(*d, p.color_transform.unwrap_or(plain));
                         out.extend(encode(&swf::Tag::PlaceObject(Box::new(back)))?);
                     }
                     for d in &new {
@@ -828,6 +879,7 @@ fn rewrite(tags: &[&swf::Tag], raw: &[u8], inner: &[(usize, usize)], changes: &[
                         p.clip_depth = clip;
                         out.extend(encode(&swf::Tag::PlaceObject(Box::new(p)))?);
                         added.insert(*d, (m, clip));
+                        has_look.insert(*d, plain);
                     }
                 }
             }
@@ -1059,6 +1111,46 @@ mod tests {
     }
 
     #[test]
+    fn an_opacity_is_on_the_frames_it_is_wanted_on_and_leaves_the_clip_s_colours() {
+        let write = |changes: &[Change]| super::write(&one_clip(matrix_of(&PLAIN), matrix_of(&PLAIN)), changes).unwrap();
+        let read = |bytes: &[u8]| -> Vec<Vec<(f64, [f64; 3], [f64; 3])>> {
+            let buf = swf::decompress_swf(bytes).unwrap();
+            let parsed = swf::parse_swf(&buf).unwrap();
+            let Some(swf::Tag::DefineSprite(s)) = parsed.tags.iter().find(|t| matches!(t, swf::Tag::DefineSprite(_))) else { panic!("no clip") };
+            crate::swf_timeline::frames(&s.tags).iter().map(|f| f.iter().map(|p| { let t = p.tint.unwrap_or(crate::swf_timeline::Tint::ID); ((p.alpha * 100.0).round() / 100.0, [t.mul[0], t.mul[1], t.mul[2]], [t.add[0], t.add[1], t.add[2]]) }).collect()).collect()
+        };
+        let whole = |a: f64| vec![(a, [1.0; 3], [0.0; 3])];
+        let fade = |frame, to| Change::Fade { clip: 2, at: Slot::Depth(1), frame, to };
+        // one frame of four, which has no placement of its own: whole again after it
+        assert_eq!(read(&write(&[fade(1, Opacity::To(0.5))]).0), [whole(1.0), whole(0.5), whole(1.0), whole(1.0)]);
+        // a new placement: placed faded, then whole, then gone
+        let add = |frame| Change::Add { clip: 2, chain: "n".into(), frame, shape: 1, name: String::new(), matrix: PLAIN };
+        let both = |a: f64| vec![whole(1.0)[0], whole(a)[0]];
+        assert_eq!(read(&write(&[add(0), add(1), add(2), Change::Fade { clip: 2, at: Slot::Chain("n".into()), frame: 0, to: Opacity::To(0.25) }]).0), [both(0.25), both(1.0), both(1.0), whole(1.0)]);
+        // a placement the clip draws tinted and at half by its offset: half that, its colours kept
+        let tint = swf::ColorTransform { r_multiply: swf::Fixed8::from_f64(0.5), g_add: 40, a_add: -128, ..swf::ColorTransform::IDENTITY };
+        let package = {
+            let first = one_clip(matrix_of(&PLAIN), matrix_of(&PLAIN));
+            let buf = swf::decompress_swf(&first[..]).unwrap();
+            let mut parsed = swf::parse_swf(&buf).unwrap();
+            for t in &mut parsed.tags { if let swf::Tag::DefineSprite(s) = t { if let swf::Tag::PlaceObject(p) = &mut s.tags[0] { p.color_transform = Some(tint); } } }
+            let h = &buf.header;
+            let mut out = Vec::new();
+            swf::write_swf(&swf::Header { compression: h.compression(), version: h.version(), stage_size: *h.stage_size(), frame_rate: h.frame_rate(), num_frames: h.num_frames() }, &parsed.tags, &mut out).unwrap();
+            out
+        };
+        let red = |a: f64| vec![(a, [0.5, 1.0, 1.0], [0.0, 40.0, 0.0])];
+        for to in [Opacity::Times(0.5), Opacity::To(0.25)] {
+            assert_eq!(read(&super::write(&package, &[fade(0, to), fade(2, to)]).unwrap().0), [red(0.25), red(0.5), red(0.25), red(0.5)]);
+        }
+        // taken off the frame before, it is placed again with its colours, then faded
+        assert_eq!(read(&super::write(&package, &[Change::Gone { clip: 2, depth: 1, frame: 0 }, fade(1, Opacity::To(0.25))]).unwrap().0), [vec![], red(0.25), red(0.5), red(0.5)]);
+        // more than whole is whole, and said
+        let (bytes, _, not) = super::write(&package, &[fade(0, Opacity::Times(3.0))]).unwrap();
+        assert_eq!((read(&bytes)[0].clone(), not.len()), (red(1.0), 1), "{not:?}");
+    }
+
+    #[test]
     fn a_frame_past_the_clip_s_last_frame_end_is_written_in() {
         // clip 2 runs six frames, its tags ending after four: the last two hold what the fourth shows
         let m = |x: f64| matrix_of(&[1.0, 0.0, 0.0, 1.0, x, 0.0]);
@@ -1173,7 +1265,7 @@ mod tests {
         swf::write_swf(&header, &[swf::Tag::DefineSprite(swf::Sprite { id: 2, num_frames: 4, tags: inner }), clip, swf::Tag::ShowFrame], &mut package).unwrap();
         let order = |f: u16, a: u16, b: u16| Change::Order { clip: 2, frame: f, slots: vec![Slot::Depth(a), Slot::Depth(b)] };
         let changes = vec![order(0, 1, 2), order(0, 3, 2), order(1, 3, 2), order(2, 2, 3), order(3, 2, 3), order(3, 1, 2)];
-        let (out, notes) = write(&package, &changes).unwrap();
+        let (out, notes, _) = write(&package, &changes).unwrap();
         let swapped = BTreeMap::from([(1u16, m(1.0)), (2, m(3.0)), (3, m(2.0))]);
         let was = BTreeMap::from([(1u16, m(1.0)), (2, m(2.0)), (3, m(3.0))]);
         assert_eq!(shown(&out), vec![swapped.clone(), swapped, was.clone(), was]);
