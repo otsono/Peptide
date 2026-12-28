@@ -1222,7 +1222,7 @@ dependencies = [
 
 [[package]]
 name = "fra_pack"
-version = "1.0.0-beta.12"
+version = "1.0.0-beta.13"
 dependencies = [
  "anyhow",
  "crc32fast",
@@ -3122,7 +3122,7 @@ dependencies = [
 
 [[package]]
 name = "peptide"
-version = "1.0.0-beta.12"
+version = "1.0.0-beta.13"
 dependencies = [
  "anyhow",
  "as3c",
@@ -4136,7 +4136,7 @@ dependencies = [
 
 [[package]]
 name = "ssf2_converter"
-version = "1.0.0-beta.12"
+version = "1.0.0-beta.13"
 dependencies = [
  "anyhow",
  "as3c",
