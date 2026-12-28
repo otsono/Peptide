@@ -557,7 +557,15 @@ fn file_sha(path: &Path) -> std::io::Result<Option<String>> {
     use std::io::ErrorKind::{NotADirectory, NotFound};
     let mut f = match std::fs::File::open(path) { Ok(f) => f, Err(e) if matches!(e.kind(), NotFound | NotADirectory) => return Ok(None), Err(e) => return Err(e) };
     let mut h = Sha1::new(); h.update(format!("blob {}\0", f.metadata()?.len()).as_bytes());
-    std::io::copy(&mut f, &mut h)?;
+    let mut part = [0; 65536];
+    loop {
+        match std::io::Read::read(&mut f, &mut part) {
+            Ok(0) => break,
+            Ok(n) => h.update(&part[..n]),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
     Ok(Some(h.finalize().iter().map(|b| format!("{b:02x}")).collect()))
 }
 
