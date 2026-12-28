@@ -60,7 +60,7 @@ fn units(swf_bytes: &[u8], root: &Root) -> Result<(BTreeMap<u16, Vec<Unit>>, Vec
     let (mut frame, mut label) = (0u16, None);
     for t in line {
         match t {
-            Tag::FrameLabel(l) => label = Some(l.label.to_string_lossy(swf::SwfStr::encoding_for_version(buf.header.version()))),
+            Tag::FrameLabel(l) => label = Some(l.label.to_string_lossy(swf::WINDOWS_1252)), // (as the import reads them)
             Tag::PlaceObject(p) => if let PlaceObjectAction::Place(c) | PlaceObjectAction::Replace(c) = p.action { there.insert(p.depth, (c, frame)); },
             Tag::RemoveObject(r) => { there.remove(&r.depth); }
             Tag::ShowFrame => {
@@ -166,9 +166,11 @@ pub fn fit(dir: &Path, swf_bytes: &[u8], record: &mut Record, entities: &[(Strin
                 let first = groups[0][0];
                 let coded = !class.is_empty() && g.iter().chain(&groups[0]).any(|i| !all[*i].code.is_empty() || all[*i].longer != all[first].longer);
                 let labels: Vec<String> = g.iter().flat_map(|i| list[*i].labels.clone()).collect();
-                let own = if coded {
+                // (its own class even where only what it shows differs: a class of two clips can't have either's code or length changed alone)
+                let own = if !class.is_empty() {
                     match own_class(dir, swf_bytes, &class, &apart.classes) {
                         Some(own) => { apart.classes.insert(own.clone(), class.clone()); Some(own) }
+                        None if !coded => None,
                         None => { apart.not_written.push(format!("{}: {} on a clip of its own, whose code ({class}) did not read whole", root.entity, labels.join(", "))); continue }
                     }
                 } else { None };
@@ -231,10 +233,15 @@ pub(crate) fn class_of(swf_bytes: &[u8], clip: u16) -> Result<Option<String>> {
     Ok(swf::parse_swf(&buf)?.tags.iter().find_map(|t| match t { Tag::SymbolClass(l) => l.iter().find(|l| l.id == clip).map(|l| l.class_name.to_string_lossy(swf::SwfStr::encoding_for_version(buf.header.version())).replace("::", ".")), _ => None }))
 }
 
-/// a class's source under another name of its package
+/// a class's source under another name of its package. a text, or a member of something, that is the same word stays
 pub fn renamed(text: &str, was: &str, now: &str) -> String {
     let short = |n: &str| n.rsplit('.').next().unwrap_or(n).to_string();
-    ssf2_converter::dyn_re(&format!(r"\b{}\b", regex::escape(&short(was)))).replace_all(text, short(now).as_str()).to_string()
+    let (class, now) = (short(was), short(now));
+    let whole = ssf2_converter::dyn_re(&format!(r#""(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\b{}\b"#, regex::escape(&class)));
+    whole.replace_all(text, |c: &regex::Captures| {
+        let before = &text[..c.get(0).map_or(0, |m| m.start())];
+        if c[0] != class || (before.ends_with('.') && !before.ends_with(was.strip_suffix(class.as_str()).filter(|p| !p.is_empty()).unwrap_or("\0"))) { c[0].to_string() } else { now.clone() }
+    }).to_string()
 }
 
 /// a name for a copy of a class, where its source reads whole and compiles under it
@@ -253,5 +260,15 @@ impl Root {
             timeline: (labels["clip"].as_u64()? as u16, labels["ids"].as_object()?.iter().filter_map(|(id, l)| Some((l.as_str()?.to_string(), id.clone()))).collect()),
             entity: entity(labels["entity"].as_str()?),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_class_renamed_leaves_texts_and_members_of_its_name() {
+        let text = "package a.b {\n\tpublic class go {\n\t\tpublic function go() {\n\t\t\tx = \"go\" + 'go' + \"\\\"go\";\n\t\t\tthis.go = going;\n\t\t\ta.b.go.last = go;\n\t\t}\n\t}\n}";
+        let want = "package a.b {\n\tpublic class go_2 {\n\t\tpublic function go_2() {\n\t\t\tx = \"go\" + 'go' + \"\\\"go\";\n\t\t\tthis.go = going;\n\t\t\ta.b.go_2.last = go_2;\n\t\t}\n\t}\n}";
+        assert_eq!(super::renamed(text, "a.b.go", "a.b.go_2"), want);
     }
 }

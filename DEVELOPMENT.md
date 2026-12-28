@@ -629,8 +629,9 @@ the home screen's corner. playing the project:
   differently (a box, a picture, a frame's code, the length) the later one places a copy
   (`native_split::fit`): `Change::Copy`, and a `Change::Point` for that label's frame. the import's
   record is turned to the copy, so the rest of the export writes to it as to any clip. the copy is linked
-  to its clip's class, or, where code or length differs, to a copy of that class under a new name,
-  compiled in before the frame code. what both animations put on one frame alike goes there once (`once`).
+  to a copy of its clip's class under a new name, compiled in before the frame code (to the class itself
+  where only the look differs and the class did not read). what both animations put on one frame alike
+  goes there once (`once`).
 - **SSF2 new animations** -- an animation of the fighter's that is none of its imported labels is put in
   its package (`native_label::add`). another label whose clip's class read, its constructor calling
   no method of the class but the frames it lists, is the model: the new clip is
@@ -646,7 +647,8 @@ the home screen's corner. playing the project:
   clip with it, its frame code past that dropped from the constructor's list (`Change::Length`). a clip
   grows only where every animation showing it grew alike, and is cut to the longest of them. it keeps its
   length, and why is said, where an animation shows part of it, a label outside those animations or
-  another clip places it, or a cut would take a frame with a label or one its code goes to by number.
+  another clip places it, a cut would take a frame with a label or one its code goes to by number, or a
+  cut clip's class is another clip's too.
 - **SSF2 colours** -- a project native to SSF2 keeps its palettes as imported (`source/palettes.json`),
   each file with the fighter it was made for. a costume is known by its id, so a renamed one keeps
   its place; a name, an order other than the table's, a colour taken out of the palette and the

@@ -2397,7 +2397,7 @@ pub fn for_fraymakers(project: &Path) -> Result<(PathBuf, Vec<String>)> {
 pub(crate) mod tests {
     use super::*;
     use std::sync::OnceLock;
-    use test_content::{costumes, misc, placed, rect, source, timeline, Fighter, Parts, Stage, What};
+    use test_content::{costumes, misc, placed, rect, source, timeline, Fighter, Parts, Place, Stage, What};
 
     #[test]
     fn projects_sorted_into_folders_are_found() {
@@ -2736,6 +2736,31 @@ pub(crate) mod tests {
         plays_as(&mine, &built);
     }
 
+    /// a clip a label shows that its import could not read there: its length changes for the other animation alone
+    #[test]
+    fn a_clip_a_label_shows_at_another_size_keeps_its_length_there() {
+        for (own, name) in [(true, "own"), (false, "held")] {
+            let hero = Fighter::hero().edit(|f| if own { let i = f.moves.iter().position(|m| m.label == "b_up_air").unwrap(); f.moves.swap(i, i + 1); });
+            let up = hero.clip_class("b_up");
+            let package = test_content::fighters_with(&[hero], |parts, _| {
+                let (main, up) = (main_clip(parts), parts.clips.iter().position(|c| c.class.as_deref() == Some(&up)).unwrap());
+                let second = *parts.clips[main].labels.iter().find(|(_, l)| *l == "b_up_air").unwrap().0;
+                parts.clips[main].frames[second] = vec![Place { matrix: [2.0, 0.0, 0.0, 2.0, 0.0, 0.0], ..placed(3, up, 0.0, 0.0, "stance") }];
+            });
+            let mine = Imported::new("hero", package.clone(), &[]).copy(name);
+            let built = for_ssf2(&mine.project).unwrap();
+            assert!(built.not_written().is_empty() && std::fs::read(&built.path).unwrap() == package, "{name}: {:?}", built.not_written());
+            let mut e = mine.json(MAIN);
+            stretch(&mut e, "b_up", 2);
+            mine.put(MAIN, e.to_string());
+            let built = for_ssf2(&mine.project).unwrap();
+            assert_eq!(clip_in(&built, "hero_fla.B_up_20").0, 8, "{name}");
+            // (placed for itself, it keeps the clip and the longer one has a copy; one placement for both keeps its length)
+            if own { assert!(built.not_written().is_empty() && clip_in(&built, "hero_fla.B_up_20_2").0 == 10, "{:?}", built.not_written()); }
+            else { assert!(built.not_written().iter().any(|n| n.contains("its clip keeps its 8: ") && n.contains("b_up_air")), "{:?}", built.not_written()); }
+        }
+    }
+
     /// an animation made shorter: its clip ends there, where nothing else shows the frames taken off
     #[test]
     fn an_animation_made_shorter_ends_its_clip() {
@@ -2838,14 +2863,14 @@ pub(crate) mod tests {
     }
 
     /// two animations whose labels place one clip each for itself, changed differently: the second has a
-    /// copy of the clip, and a copy of its class where the code or the length differs
+    /// copy of the clip and of its class
     #[test]
     fn animations_placing_one_clip_each_are_edited_apart() {
         let (clips, classes) = counts(&moves().package);
         type Edit = fn(&mut Value);
         let cases: [(&str, (usize, usize), Edit); 7] = [
             ("all", (1, 1), |e| { change(e, "b_up", 5.0); recode(e, "b_up", "self.endAttack();"); change(e, "b_up_air", -7.0); recode(e, "b_up_air", "self.setXSpeed(3);"); }),
-            ("look", (1, 0), |e| { change(e, "b_up", 5.0); change(e, "b_up_air", -7.0); }),
+            ("look", (1, 1), |e| { change(e, "b_up", 5.0); change(e, "b_up_air", -7.0); }),
             ("longer", (1, 1), |e| stretch(e, "b_up", 2)),
             ("shorter", (1, 1), |e| stretch(e, "b_up_air", -1)),
             // (alike, the off-set placement and all: one clip still)
@@ -3056,6 +3081,51 @@ pub(crate) mod tests {
     /// how many frames the fighter's timeline has
     fn moves_timeline(built: &Ssf2Package) -> usize { clip_in(built, "hero_fighter").1 }
 
+    /// a package a clip was copied in is edited again, each of the two alone, the same way every time
+    #[test]
+    fn a_package_with_a_copied_clip_is_edited_again() {
+        let mine = moves().copy("copied");
+        let mut e = mine.json(MAIN);
+        change(&mut e, "b_up", 5.0); change(&mut e, "b_up_air", -7.0);
+        mine.put(MAIN, e.to_string());
+        let second = Imported::new("hero", std::fs::read(&for_ssf2(&mine.project).unwrap().path).unwrap(), &[]);
+        assert!(std::fs::read(&for_ssf2(&second.copy("as it is").project).unwrap().path).unwrap() == second.package);
+        type Edit = fn(&mut Value);
+        let cases: [(&str, Edit); 4] = [("longer", |e| stretch(e, "b_up", 2)), ("air longer", |e| stretch(e, "b_up_air", 2)), ("air shorter", |e| stretch(e, "b_up_air", -3)),
+            ("code", |e| { recode(e, "b_up", "self.endAttack();"); recode(e, "b_up_air", "self.setXSpeed(3);"); })];
+        for (name, edit) in cases {
+            let mine = second.copy(name);
+            let mut e = mine.json(MAIN);
+            edit(&mut e);
+            mine.put(MAIN, e.to_string());
+            let built = for_ssf2(&mine.project).unwrap();
+            assert!(built.not_written().iter().all(|n| name == "air shorter" && n.contains("ends on a frame with no code")), "{name}: {:?}", built.not_written());
+            plays_as(&mine, &built);
+        }
+    }
+
+    /// a label that is not plain letters is read the same way by the import and the export
+    #[test]
+    fn a_clip_is_copied_for_a_label_of_any_letters() {
+        let hero = Fighter::hero().edit(|f| { let i = f.moves.iter().position(|m| m.label == "b_up_air").unwrap(); f.moves.swap(i, i + 1); });
+        let up = hero.clip_class("b_up");
+        let package = test_content::fighters_with(&[hero], |parts, _| {
+            let (main, up) = (main_clip(parts), parts.clips.iter().position(|c| c.class.as_deref() == Some(&up)).unwrap());
+            let second = *parts.clips[main].labels.iter().find(|(_, l)| *l == "b_up_air").unwrap().0;
+            parts.clips[main].labels.insert(second, "n\u{e9}".into());
+            parts.clips[main].frames[second] = vec![placed(3, up, 4.0, -2.0, "stance")];
+        });
+        let mine = Imported::new("hero", package.clone(), &[]).copy("letters");
+        let name = anims(&mine.dir).into_iter().find(|a| !a.is_ascii()).unwrap();
+        let mut e = mine.json(MAIN);
+        change(&mut e, "b_up", 5.0); change(&mut e, &name, -7.0);
+        mine.put(MAIN, e.to_string());
+        let built = for_ssf2(&mine.project).unwrap();
+        assert!(built.not_written().is_empty(), "{:?}", built.not_written());
+        assert_eq!(counts(&std::fs::read(&built.path).unwrap()).0, counts(&package).0 + 1);
+        plays_as(&mine, &built);
+    }
+
     /// a clip put in another's place with no place of its own stands where that one did
     #[test]
     fn a_clip_put_in_anothers_place_is_imported_where_it_stands() {
@@ -3082,6 +3152,27 @@ pub(crate) mod tests {
         let all = played(&Imported::new("hero", package, &[]).copy("in place").dir);
         for (u, a) in all["b_up"].iter().zip(&all["b_up_air"]) {
             for (u, a) in u.pictures.iter().zip(&a.pictures) { assert!((a.1[0] - u.1[0] - by[0]).abs() < 0.06 && (a.1[1] - u.1[1] - by[1]).abs() < 0.06, "{u:?} {a:?}"); }
+        }
+    }
+
+    /// an animation whose clip shows nothing has no layer its clip's length could go by, and that is said
+    #[test]
+    fn a_blank_animations_new_length_is_said() {
+        let blank = test_content::fighters_with(&[Fighter::hero()], |parts, _| {
+            let c = parts.clips.iter().position(|c| c.class.as_deref() == Some(&Fighter::hero().clip_class("flying"))).unwrap();
+            for f in &mut parts.clips[c].frames { f.clear(); }
+        });
+        let i = Imported::new("hero", blank, &[]);
+        let mine = i.copy("blank");
+        let built = for_ssf2(&mine.project).unwrap();
+        assert!(built.not_written().is_empty() && std::fs::read(&built.path).unwrap() == i.package, "{:?}", built.not_written());
+        for by in [-1, 2] {
+            let mine = i.copy("blank edit");
+            let mut e = mine.json(MAIN);
+            stretch(&mut e, "flying", by);
+            mine.put(MAIN, e.to_string());
+            let built = for_ssf2(&mine.project).unwrap();
+            assert!(built.not_written().len() == 1 && built.not_written()[0].contains("flying: ") && built.not_written()[0].contains("it shows nothing to go by"), "{:?}", built.not_written());
         }
     }
 

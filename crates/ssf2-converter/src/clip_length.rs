@@ -80,6 +80,15 @@ pub fn fit(swf_bytes: &[u8], boxes: &mut [Kept], images: &mut Images, shown: &mu
             of_layer.entry(layer.clone()).or_default().push((entity.clone(), id));
         }
     }
+    // (one whose clip shows nothing has no layer to go by. a single frame is what one the import could not read is given)
+    for s in shown.iter().filter(|s| !s.frames.is_empty()) {
+        let entity = s.entity.display().to_string();
+        let Some((json, ls, kfs)) = ents.get(entity.as_str()) else { continue };
+        let Some(a) = json["animations"].as_array().into_iter().flatten().find(|a| if s.id.is_empty() { a["name"] == s.anim.as_str() } else { a["$id"] == s.id.as_str() }) else { continue };
+        if anims.contains_key(&(entity.clone(), a["$id"].as_str().unwrap_or("").to_string())) { continue }
+        let now = total_of(a, |id| ls.get(id), |id| kfs.get(id)).div_ceil(s.step.max(1) as usize);
+        if now > 1 && now != s.frames.len() { out.not_written.push(format!("{entity} {}: {now} frame(s), but its clip keeps its {}: it shows nothing to go by", a["name"].as_str().unwrap_or(""), s.frames.len())); }
+    }
     if anims.values().all(|a| a.now.is_none_or(|n| n == a.was)) { return Ok(out) }
 
     let buf = swf::decompress_swf(swf_bytes)?;
@@ -116,10 +125,15 @@ pub fn fit(swf_bytes: &[u8], boxes: &mut [Kept], images: &mut Images, shown: &mu
         root_labels.insert(s.id, s.labels.iter().cloned().collect());
     }
     // (a copy linked to its clip's own class goes by its clip)
-    let by_class: HashMap<&str, u16> = clips.iter().filter(|(id, c)| !splits.iter().any(|s| s.id == **id && clips.get(&s.of).is_some_and(|o| o.class == c.class))).filter_map(|(id, c)| Some((c.class.as_deref()?, *id))).collect();
-    for s in shown.iter() {
-        let Some(&clip) = by_class.get(s.class.as_str()) else { continue };
+    let mut by_class: BTreeMap<&str, BTreeSet<u16>> = BTreeMap::new();
+    for (id, c) in clips.iter().filter(|(id, c)| !splits.iter().any(|s| s.id == **id && clips.get(&s.of).is_some_and(|o| o.class == c.class))) { if let Some(class) = &c.class { by_class.entry(class).or_default().insert(*id); } }
+    // (of two clips of one class, the one its animation's layers are on)
+    let mut clip_of: Vec<Option<u16>> = vec![None; shown.len()];
+    for (n, s) in shown.iter().enumerate() {
+        let Some(ids) = by_class.get(s.class.as_str()) else { continue };
         let Some(a) = anims.values_mut().find(|a| a.id == s.id || (s.id.is_empty() && a.name == format!("{} {}", s.entity.display(), s.anim))) else { continue };
+        let Some(&clip) = ids.iter().find(|c| a.clips.contains_key(c)).or(ids.first()) else { continue };
+        clip_of[n] = Some(clip);
         for (r, f) in s.frames.iter().enumerate() { if *f > 0 { a.clips.entry(clip).or_default().insert(r, *f as u16 - 1); } }
     }
 
@@ -157,6 +171,7 @@ pub fn fit(swf_bytes: &[u8], boxes: &mut [Kept], images: &mut Images, shown: &mu
                 }
                 if let Some((_, l)) = clip.labels.iter().find(|(f, _)| *f as usize >= want) { return Err(format!("its label {l} is on a frame taken off")) }
                 if want == 0 || want > u16::MAX as usize { return Err("a clip has a frame at least".into()) }
+                if want < count && clips.iter().any(|(id, o)| *id != c && o.class.is_some() && o.class == clip.class) { return Err("another clip of the package has its class".into()) }
                 if let Some(code) = clip.class.as_deref().and_then(&code).filter(|_| want < count) {
                     if !code.read { return Err("its code did not read".into()) }
                     if let Some(f) = code.jumps.iter().find(|f| **f as usize > want && **f as usize <= count) { return Err(format!("its code goes to frame {f}")) }
@@ -246,8 +261,8 @@ pub fn fit(swf_bytes: &[u8], boxes: &mut [Kept], images: &mut Images, shown: &mu
             for _ in 0..step { k.was.push(pic.clone()); if let Some(a) = alpha { k.alpha.push(a); } }
         }
     }
-    for s in shown.iter_mut() {
-        let Some(&(was, now)) = by_class.get(s.class.as_str()).and_then(|c| to.get(c)) else { continue };
+    for (s, clip) in shown.iter_mut().zip(clip_of) {
+        let Some(&(was, now)) = clip.and_then(|c| to.get(&c)) else { continue };
         if now < was { s.frames.retain(|f| *f <= now as u32); } else { s.frames.extend(was as u32 + 1..=now as u32); }
     }
     Ok(out)
@@ -327,5 +342,43 @@ mod tests {
         assert!(kept(&plain(None), 0, 2, &[3]).contains("its code goes to frame 3"));
         assert_eq!(kept(&plain(None), 0, 2, &[2]), "");
         assert!(fitted(&plain(None), 0, 6, &[2]).0.written.iter().any(|w| w.contains("by its number")));
+    }
+
+    #[test]
+    fn of_two_clips_of_one_class_an_animations_is_the_one_its_layers_are_on() {
+        // (clip 5, before clip 9, has its class too)
+        let swf = linked(&[(5, 4), (9, 4)], &["go"]);
+        let run = |swf: &[u8], now: usize| {
+            let layer = crate::image_map::Kept { entity: "e".into(), anims: vec!["go".into()], step: 1, was: vec![Some(("p".into(), [0.0; 5])); 4], alpha: vec![1.0; 4], sits: None, read: LayerRead { layer: "a".into(), frames: (0..4).map(|f| Some(Src { clip: 9, frame: f, depth: 1, shape: 1, matrix: PLAIN, fill: PLAIN })).collect(), ..Default::default() } };
+            let mut images = Images { layers: vec![layer], ..Default::default() };
+            let mut shown = [Shown { entity: "e".into(), anim: "go".into(), id: "g".into(), class: "Move".into(), frames: vec![1, 2, 3, 4], step: 1 }];
+            let e = json!({ "animations": [{ "$id": "g", "name": "go", "layers": ["a"] }], "layers": [{ "$id": "a", "name": "a", "keyframes": ["a"] }], "keyframes": [{ "$id": "a", "length": now }] });
+            let f = fit(swf, &mut [], &mut images, &mut shown, &[("e".into(), e)], Some(&(20, HashMap::from([("go".to_string(), "g".to_string())]))), &[], |_| Some(Code { jumps: vec![], read: true })).unwrap();
+            (f, shown[0].frames.len())
+        };
+        let (f, frames) = run(&swf, 6);
+        assert_eq!((&f.changes[..], frames), (&[Change::Length { clip: 9, frames: 6 }][..], 6));
+        // (cut, the class would lose the code the other clip still runs)
+        let (f, frames) = run(&swf, 2);
+        assert!(f.changes.is_empty() && frames == 4 && f.not_written[0].contains("another clip of the package has its class"), "{:?}", f.not_written);
+        // a label placing the clip whose animation the project has nothing of
+        let (f, frames) = run(&linked(&[(9, 4)], &["go", "other"]), 6);
+        assert!(f.changes.is_empty() && frames == 4 && f.not_written[0].contains("the package shows it on other too"), "{:?}", f.not_written);
+    }
+
+    /// empty clips of (id, frames), all linked to `Move`, the last of them on each label of timeline 20
+    fn linked(clips: &[(u16, u16)], labels: &[&'static str]) -> Vec<u8> {
+        use swf::Tag;
+        let mut tags: Vec<Tag> = clips.iter().map(|(id, n)| Tag::DefineSprite(swf::Sprite { id: *id, num_frames: *n, tags: (0..*n).map(|_| Tag::ShowFrame).collect() })).collect();
+        let on = clips.last().unwrap().0;
+        let line = labels.iter().flat_map(|l| [Tag::FrameLabel(swf::FrameLabel { label: swf::SwfStr::from_utf8_str(l), is_anchor: false }), Tag::PlaceObject(Box::new(swf::PlaceObject {
+            version: 2, action: swf::PlaceObjectAction::Place(on), depth: 1, matrix: None, color_transform: None, ratio: None, name: None, clip_depth: None, class_name: None,
+            filters: None, background_color: None, blend_mode: None, clip_actions: None, has_image: false, is_bitmap_cached: None, is_visible: None, amf_data: None,
+        })), Tag::ShowFrame, Tag::RemoveObject(swf::RemoveObject { depth: 1, character_id: None })]).collect();
+        tags.push(Tag::DefineSprite(swf::Sprite { id: 20, num_frames: labels.len() as u16, tags: line }));
+        tags.push(Tag::SymbolClass(clips.iter().map(|(id, _)| swf::SymbolClassLink { id: *id, class_name: swf::SwfStr::from_utf8_str("Move") }).collect()));
+        let mut out = Vec::new();
+        swf::write_swf(&swf::Header { compression: swf::Compression::None, version: 10, stage_size: Default::default(), frame_rate: swf::Fixed8::from_f32(30.0), num_frames: 1 }, &tags, &mut out).unwrap();
+        out
     }
 }
