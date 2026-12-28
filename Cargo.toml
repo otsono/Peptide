@@ -29,7 +29,7 @@ tao = "0.37.2"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = { version = "1.0", features = ["float_roundtrip"] }
 sha2 = "0.10" # checksums of injections downloaded from the registry
-sha1 = "0.10" # git's own hash of a file, so a project on github sends only what changed
+sha1 = "0.11" # git's own hash of a file, so a project on github sends only what changed
 diffy = "0.5" # two people's changes to one script put together by line
 flate2 = "1.1" # unpacking the api reference the code editor completes from
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "tga", "tiff"] } # (the formats a person has pictures in: the library's others took longer to build than the converter)
