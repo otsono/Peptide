@@ -1198,8 +1198,10 @@ impl Ssf2Target {
 
         // wait for the stage library to register (load-ready signal). More slack for
         // multiplayer (extra character resources to decrypt/parse).
-        // checked each frame the game draws (its own clock), within the same overall allowance
-        let mut ready = false;
+        // checked each frame the game draws (its own clock), within the same overall allowance.
+        // the stage's song joins what is loading as the stage comes in, and a match started
+        // without it can put its fighters at 0,0: everything asked for has to be there too
+        let (mut staged, mut ready) = (false, false);
         let deadline = std::time::Instant::now() + Duration::from_millis(400 * (40 + 15 * (n as u64 - 1)).max(40));
         while std::time::Instant::now() < deadline {
             crate::session::frame_wait(1, Duration::from_millis(400));
@@ -1207,13 +1209,18 @@ impl Ssf2Target {
             // match's own objects selected, and CALLS sets cur to what it got. a call that
             // throws still answers, with its error, and leaves cur where it was, so the reply
             // is checked too: an object that was already selected is not the stage's library
-            let _ = self.op("RM");
-            let asked = self.op(&format!("CALLS\tgetLibraryMC\tstage_{stage}"))
-                .map(|r| !r.starts_with("ERR")).unwrap_or(false);
-            if asked && self.op("READ").map(|r| r.contains("[object")).unwrap_or(false) { ready = true; break; }
+            if !staged {
+                let _ = self.op("RM");
+                let asked = self.op(&format!("CALLS\tgetLibraryMC\tstage_{stage}"))
+                    .map(|r| !r.starts_with("ERR")).unwrap_or(false);
+                staged = asked && self.op("READ").map(|r| r.contains("[object")).unwrap_or(false);
+            }
+            if staged && self.op("LOADED").is_ok_and(|r| r.trim() == "true") { ready = true; break; }
         }
         // the match starts at the game's own rate
         if let Some(r) = rate { self.set_stage_rate(r); }
+        // a match started with no stage never comes up, and the next one does not either
+        if !staged { return Err(anyhow!("the stage {stage} did not load: is it one of this game's?")); }
         self.op("GO")?;
 
         Ok(format!("spawn {} on {} (versus, {} player(s): lives={}, time={}, damage_ratio={}, loaded={ready})",
