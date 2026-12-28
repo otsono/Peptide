@@ -12,12 +12,10 @@
 //     p0.toState(CState.STAND)
 //
 // ---- Fraymakers ----
-// bound PER-EVAL by the eval hook (so these read live state at call time):
-//   match, camera, stage, self = the SANDBOX, exactly what a content script is handed. `e` runs
-//                in a live content interpreter (borrowed from the stage's own script runner), so
-//                anything a converted script can call, `e` can call. Peptide's own names are
-//                additive, so engine-level access content never gets is there in the same breath.
-//   p0, p1     = the match's characters, for ENTITY-level access. `match` is the content api, so
+// bound by `__each` before every line, and as a match starts for whatever listens:
+//   match, camera, stage, self = the content api, the same objects content scripts are handed
+//                (`self` is player 0's). all null while there is no match.
+//   p0..p3     = the match's characters, for ENTITY-level access. `match` is the content api, so
 //                match.getCharacters() hands back api objects with the script surface, not
 //                entities: no getStateName/body/damage on those.
 //   CState, HitboxStats, Assist, MatchModifier, ... = the engine script API.
@@ -36,9 +34,7 @@
 if (ENGINE == "fraymakers") {
   // Engine.log(x) writes to the in-game console (the same sink the eval hook reports
   // errors to). `log(x)` is a global shorthand.
-  // `e` runs in the live content's own interpreter, where the engine's own `Engine` is what that
-  // content logs through: the facade only fills in where there is none, since replacing it takes the
-  // engine down the next time the content logs from its own update.
+  // the engine's own `Engine` is kept where there is one: the facade only fills in for it.
   var __haveEngine = false;
   try { __haveEngine = Engine != null; } catch (err:Dynamic) {}
   if (!__haveEngine) Engine = {
@@ -58,19 +54,6 @@ if (ENGINE == "fraymakers") {
     ceil: function(x) { var whole = x - (x % 1); (whole < x) ? whole + 1 : whole; },
     round: function(x) { var up = x + 0.5; var whole = up - (up % 1); (whole > up) ? whole - 1 : whole; }
   };
-
-  // `match` facade — the fallback for when there is no live content interpreter to borrow.
-  // When Peptide can borrow one (see main.rs), `match` is already the REAL MatchApi the running
-  // content was handed, and it must NOT be overwritten: the stage script is still using it, and
-  // replacing it with this facade breaks the stage mid-match (its own getCamera call goes null).
-  // So the facade is only installed when nothing else has set `match`. Peptide sets it to null
-  // on the fallback path so this test can be made without throwing on an unset name.
-  matchFacade = {
-    getCharacters: function() { return getCharacters(); },
-    getCharacter: function(i) { return getCharacters()[i]; },
-    characterCount: function() { return getCharacters().length; }
-  };
-  if (match == null) match = matchFacade;
 
   // drawing: the layer things are put on, and the two things that can be put there. "world"
   // moves with the stage (a fighter's own coordinates); "screen" stays put (0,0 top left)
@@ -130,16 +113,29 @@ if (ENGINE == "fraymakers") {
     // the hooks that are handed the match keep p0..p3 current for every listener: between
     // lines typed at the debugger nothing else rebinds them
     if (name == "TICK_START" || name == "MATCH_STARTED") __fmBind(a);
+    // (a match ticks through its countdown before it has started, and timers run on the tick's end)
+    if (name == "TICK_END" && a.matchApi != match) __fmBind(a);
     return null;
   };
+  // the live names, off a match (null: there is none). `characters` and `stageEntity` are the
+  // game's own list and object, for tooling
   __fmBind = function(m) {
-    var all = (m != null) ? m.characters : null;
-    var n = (all != null) ? all.length : 0;
-    p0 = (n > 0) ? all[0] : null;
-    p1 = (n > 1) ? all[1] : null;
-    p2 = (n > 2) ? all[2] : null;
-    p3 = (n > 3) ? all[3] : null;
+    characters = (m != null) ? m.characters : null;
+    var n = (characters != null) ? characters.length : 0;
+    p0 = (n > 0) ? characters[0] : null;
+    p1 = (n > 1) ? characters[1] : null;
+    p2 = (n > 2) ? characters[2] : null;
+    p3 = (n > 3) ? characters[3] : null;
+    stageEntity = (m != null) ? m.stageEntity : null;
+    match = (m != null) ? m.matchApi : null;
+    camera = (m != null && m.camera != null) ? m.camera.cameraApi : null;
+    stage = (stageEntity != null && stageEntity._baseApiScriptObj != null) ? stageEntity._baseApiScriptObj.apiStage : null;
+    self = (p0 != null && p0._baseApiScriptObj != null) ? p0._baseApiScriptObj.apiCharacter : null;
   };
+  // Peptide puts the current match in `__match` before every line
+  __match = null;
+  __each = function() { __fmBind(__match); };
+  __fmBind(null);
   // a fighter losing a stock is its state going to KO
   __fmDerive = function(name, a, b, c) {
     if (name == "STATE_CHANGE" && b == CState.KO) __fromGame("KNOCK_OUT", a, null, null);
@@ -241,8 +237,6 @@ if (ENGINE == "ssf2") {
     return t;
   };
   __drawRemove = function(o) { if (o.parent != null) o.parent.removeChild(o); };
-  // there is one interpreter here for as long as Peptide is connected: it keeps what was read itself
-  __loaded = null;
   // a sound file handed to the player to read, as a picture is
   // an MP3 is loaded by the player itself. anything else reaches here as bare samples
   // (Peptide converts it as the injection loads): floats, two channels, 44100 a second
@@ -456,6 +450,8 @@ __removeTimer = function(id) {
 // ---- the camera kept on one fighter, in the middle of the picture on every tick, with no easing ----
 __cameraFollow = null;         // who, how far above the feet, how close, and the timer that does it
 __cameraFollowNow = function() {
+  // (a camera is its match's own: the next match starts with its camera free)
+  if (match != __cameraFollow.match) return stopFollowing();
   var fighter = [p0, p1, p2, p3][__cameraFollow.player];
   if (fighter != null) __centerCamera(__cameraFollow.lens, __middleOf(fighter, __cameraFollow.up), __cameraFollow.zoom);
 };
@@ -463,7 +459,7 @@ followPlayer = function(lens, player, up, zoom) {
   stopFollowing();
   var timer = Peptide.addTimer(1, 0, function() { __cameraFollowNow(); });
   if (__timers.length == 0) return timer;    // (events are off: it says so)
-  __cameraFollow = { lens: lens, player: player, up: up, zoom: zoom, timer: timer };
+  __cameraFollow = { match: match, lens: lens, player: player, up: up, zoom: zoom, timer: timer };
   __cameraFollowNow();
   return "cam on p" + (player + 1) + " zoom " + zoom;
 };
@@ -533,19 +529,16 @@ Peptide = {
 // the top left). each gives back the thing drawn: move it by setting its x and y, take it away
 // with draw.remove(it), or take everything away with draw.clear(). a colour is 0xRRGGBB.
 // nothing drawn is part of the match: it is a picture over it.
-__drawn = [];
 // the pictures and sounds injections carry (a manifest's "images" and "sounds"). Peptide hands
 // each over as it loads the injection, under "<injection id>/<file name>", and it is read then
 // and there: once, for as long as the game runs, so nothing is read while a match is being
 // played. a script names one by its file name alone, or in full when two injections carry a
 // file of the same name.
 //
-// what is read is kept in `__loaded`, which outlives this file being loaded again (a new match
-// loads it again on fraymakers), so nothing is read twice and nothing is left behind: there is
-// one of each for the life of the game.
-if (__loaded == null) {
-  __loaded = { pictureNames: [], pictures: [], soundNames: [], sounds: [] };
-}
+// what is read is kept in `__loaded`: this file is loaded once, so there is one of each for the
+// life of the game.
+__loaded = { pictureNames: [], pictures: [], soundNames: [], sounds: [] };
+__drawn = [];
 // where `name` is in `names`: in full, or as the file name after an injection's id
 __loadedAt = function(names, name) {
   var i = 0;

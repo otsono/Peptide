@@ -270,7 +270,7 @@ fn a_fraymakers_project_is_refused_what_its_files_cannot_carry() {
         assert!(said.contains("nestedClips") || said.contains("not a clip"), "{said}");
     }
     let said = library_op(&project, &json!({ "op": "clip", "from": "library/sprites/clips/a", "sub": [[1, 2]] })).unwrap_err();
-    assert!(said.contains("cannot have nestedClips"), "{said}");
+    assert!(said.contains("can't have nestedClips"), "{said}");
     assert!(clip_nested(&project, "library/sprites/clips/a", &[]).is_err());
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -735,6 +735,33 @@ fn scripts_in_either_language_and_data_files_are_saved_with_the_rest() {
     assert_eq!(std::fs::read_to_string(root.join("library/scripts/Hero/HitboxStats.as")).unwrap(), "two");
     for (file, text) in [("library/extra.json", "not json"), ("library/a.entity", "x"), ("library/scripts/None.as", "x"), ("library/../p.as", "x")] {
         assert!(save(&project, &json!({ "file": file, "text": text })).is_err(), "{file}");
+    }
+    std::fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn a_script_keeps_the_line_endings_it_has() {
+    let (root, project) = scratch_project("endings");
+    let script = root.join("library/Script.hx");
+    let read = || std::fs::read_to_string(&script).unwrap();
+    let list = "\u{feff}exports.trails = [\r\n\t{ move: \"a\",\r\n\t\tlength: 1\r\n\t}\r\n];\r\n";
+    std::fs::write(&script, list).unwrap();
+    // the page is given plain ones, in the script and in its trails
+    let page: Value = serde_json::from_str(&super::file_json(&project, "library/Script.hx").unwrap()).unwrap();
+    assert_eq!(page["text"], json!(list.replace("\r\n", "\n")));
+    let view: Value = serde_json::from_str(&super::view(&project, true, &[]).unwrap()).unwrap();
+    let entry = view["entries"][0]["text"].as_str().unwrap();
+    assert_eq!(entry, "{ move: \"a\",\n\t\tlength: 1\n\t}");
+    // a trail changed, one added and the script replaced each leave every line ending as the file had it
+    save(&project, &json!({ "batch": [{ "old": entry, "new": entry.replace('1', "2") }, { "add": "{ move: \"b\" }" }] })).unwrap();
+    assert_eq!(read(), "\u{feff}exports.trails = [\r\n\t{ move: \"a\",\r\n\t\tlength: 2\r\n\t},\r\n\t{ move: \"b\" }\r\n];\r\n");
+    save(&project, &json!({ "file": "library/Script.hx", "text": "one\ntwo\n" })).unwrap();
+    assert_eq!(read(), "one\r\ntwo\r\n");
+    // plain ones stay plain, and a file with both has the ones most of its lines have
+    for (was, now) in [("a\nb\n", "one\ntwo\n"), ("a\r\nb\nc\n", "one\ntwo\n"), ("a\r\nb\r\nc\n", "one\r\ntwo\r\n"), ("a", "one\ntwo\n"), ("", "one\ntwo\n")] {
+        std::fs::write(&script, was).unwrap();
+        save(&project, &json!({ "file": "library/Script.hx", "text": "one\ntwo\n" })).unwrap();
+        assert_eq!(read(), now, "{was:?}");
     }
     std::fs::remove_dir_all(&root).ok();
 }

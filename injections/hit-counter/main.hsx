@@ -10,6 +10,10 @@ function tally() {
   return taken.slice(0, fighters).join(", ");
 }
 
+Peptide.addEventListener(PeptideEvent.MATCH_STARTED, function(event) {
+  taken = [0, 0, 0, 0];
+});
+
 Peptide.addEventListener(PeptideEvent.HIT_RECEIVED, function(event) {
   var all = getCharacters();
   var i = 0;

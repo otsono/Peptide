@@ -173,7 +173,7 @@ def one_fighter(cid, names):
             continue
         body = f.log()[max(before, FRESH.get("mark", 0)):]
         errs = sorted({l.strip()[:220] for l in body.splitlines()
-                       if re.search(r"SCRIPTERR|Interpret Error|Invalid|not found|Null access|Exception", l)})
+                       if re.search(r"SCRIPTERR(?!: Warning:)|Interpret Error|Invalid|not found|Null access|Exception", l)})
         seen = [a for a in seq if a]
         missing = sorted({a for a in seen if anims and a not in anims})
         tail = [a for a in seq[-5:] if a]

@@ -668,44 +668,6 @@ pub(crate) fn field_and_type(code: &Bytecode, type_name: &str, field: &str) -> a
     Ok((idx, ft))
 }
 
-/// One hop of a guarded field walk: which field to read, and the typed register to read it into.
-pub(crate) struct Hop {
-    pub(crate) field: usize,
-    pub(crate) reg: Reg,
-}
-
-/// Emit `out = <root>.f1.f2…` as a Dynamic, or null if ANY hop is null, and patch every guard to
-/// land on the same join point.
-///
-/// This walk appears more than twenty times in the injector, and each copy hand-computes its own
-/// jump offsets. One wrong offset is a wrong branch target in live engine code, which is the worst
-/// failure mode in this file, so the arithmetic lives here once.
-pub(crate) fn emit_guarded_chain(
-    ops: &mut Vec<Opcode>,
-    root: Reg,
-    out_dyn: Reg,
-    hops: &[Hop],
-) {
-    ops.push(Opcode::Null { dst: out_dyn });
-    let mut guards: Vec<usize> = Vec::with_capacity(hops.len() + 1);
-    guards.push(ops.len());
-    ops.push(Opcode::JNull { reg: root, offset: 0 });
-    let mut obj = root;
-    for (i, hop) in hops.iter().enumerate() {
-        ops.push(Opcode::Field { dst: hop.reg, obj, field: hlbc::types::RefField(hop.field) });
-        // the LAST hop's null-check doubles as the guard on the value itself
-        guards.push(ops.len());
-        ops.push(Opcode::JNull { reg: hop.reg, offset: 0 });
-        obj = hop.reg;
-        let _ = i;
-    }
-    ops.push(Opcode::ToDyn { dst: out_dyn, src: obj });
-    let join = ops.len();
-    for g in guards {
-        if let Opcode::JNull { offset, .. } = &mut ops[g] { *offset = join as i32 - g as i32 - 1; }
-    }
-}
-
 pub(crate) fn add_regs(f: &mut hlbc::types::Function, types: &[usize]) -> u32 {
     let base = f.regs.len() as u32;
     for &t in types {

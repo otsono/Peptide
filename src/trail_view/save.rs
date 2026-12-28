@@ -352,7 +352,7 @@ pub(super) fn set_field(text: &mut String, id: &str, key: &str, value: &str) -> 
 pub(super) fn sync_shape(text: &mut String, shape: &Value) -> Result<(), String> {
     let entity: Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
     let name = shape["animation"].as_str().ok_or("a shape needs its animation's name")?;
-    let anim = entity["animations"].as_array().into_iter().flatten().find(|a| a["name"] == name).ok_or_else(|| format!("no animation named {name}"))?;
+    let anim = entity["animations"].as_array().into_iter().flatten().find(|a| a["name"] == name).ok_or_else(|| format!("there's no animation called {name}"))?;
     let by_id = |list: &str| -> BTreeMap<String, &Value> { entity[list].as_array().into_iter().flatten().filter_map(|v| v["$id"].as_str().map(|i| (i.to_string(), v))).collect() };
     let (layers, keys, syms) = (by_id("layers"), by_id("keyframes"), by_id("symbols"));
     let ids = |v: &Value| -> Vec<String> { v.as_array().into_iter().flatten().filter_map(|x| x.as_str().map(str::to_string)).collect() };
@@ -462,7 +462,7 @@ pub(super) fn sync_shape(text: &mut String, shape: &Value) -> Result<(), String>
 /// file written out afresh would reorder its keys and reround its numbers).
 fn prepare_entity(fraytools: &Path, stem: &str, changes: &[&Value]) -> Result<(PathBuf, String, String), String> {
     let dir = fraytools.parent().ok_or_else(|| "project path has no parent".to_string())?;
-    let found = find_entity(&dir.join("library"), stem).ok_or_else(|| format!("no entity named {stem} in this project"))?;
+    let found = find_entity(&dir.join("library"), stem).ok_or_else(|| format!("there's no entity called {stem} in this project"))?;
     let path = &found;
     let mut text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
     // what the entity itself says first: which palette file and which of its costumes it wears (`{ top: { paletteMap: { paletteCollection, paletteMap } } }`)
@@ -532,7 +532,7 @@ fn stage_non_entity_edit(fraytools: &Path, edit: &Value, staged: &mut BTreeMap<P
         // (a palette file is the project's too: its costumes' colours are edited as its text, which must stay what it is)
         if file.ends_with(".palettes") {
             let path = library_path(dir, file)?;
-            if !path.is_file() { return Err(format!("{file} is not one of this project's palette files")); }
+            if !path.is_file() { return Err(format!("{file} isn't one of this project's palette files")); }
             serde_json::from_str::<Value>(text).map_err(|e| format!("the change would have broken {file}: {e}"))?;
             staged.insert(path, (file.to_string(), text.to_string()));
             return Ok(file.to_string());
@@ -540,20 +540,20 @@ fn stage_non_entity_edit(fraytools: &Path, edit: &Value, staged: &mut BTreeMap<P
         // (a script in either language, or a data file of the library, which must stay what it is)
         let path = library_path(dir, file)?;
         let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
-        if !path.is_file() || !["hx", "as", "json"].contains(&ext.as_str()) { return Err(format!("{file} is not one of this project's scripts")); }
+        if !path.is_file() || !["hx", "as", "json"].contains(&ext.as_str()) { return Err(format!("{file} isn't one of this project's scripts")); }
         if ext == "json" { serde_json::from_str::<Value>(text).map_err(|e| format!("the change would have broken {file}: {e}"))?; }
         staged.insert(path, (file.to_string(), text.to_string()));
         return Ok(file.to_string());
     }
     let (_, _, lister) = trail_scripts(&dir.join("library"));
-    let (path, _) = lister.ok_or_else(|| "no script in this project lists trails".to_string())?;
+    let (path, _) = lister.ok_or_else(|| "no script in this project has a trail list".to_string())?;
     let text = match staged.get(&path) {
         Some((_, t)) => t.clone(),
-        None => std::fs::read_to_string(&path).map_err(|e| e.to_string())?,
+        None => std::fs::read_to_string(&path).map_err(|e| e.to_string())?.replace("\r\n", "\n"),
     };
     let rel = path.strip_prefix(dir).unwrap_or(&path).display().to_string().replace('\\', "/");
     if let Some(entry) = edit["add"].as_str() {
-        let added = with_entry_added(&text, entry.trim()).ok_or_else(|| format!("the trail list was not found in {rel}, so the new entry was not written"))?;
+        let added = with_entry_added(&text, entry.trim()).ok_or_else(|| format!("couldn't find the trail list in {rel}, so the new trail wasn't saved"))?;
         staged.insert(path, (rel.clone(), added));
         return Ok(rel);
     }
@@ -561,29 +561,29 @@ fn stage_non_entity_edit(fraytools: &Path, edit: &Value, staged: &mut BTreeMap<P
         if !looks.starts_with('[') || bracketed(&blank_comments(looks), 0).is_none_or(|b| b.len() != looks.len()) { return Err("the styles are not a list".into()); }
         // (the script may have been edited since the page read its looks, and be saved here too)
         let looks = match (looks_span(&text).map(|(a, b)| &text[a..b]), edit["was"].as_str()) {
-            (Some(now), Some(was)) if now != was => looks_into(now, was, looks).ok_or_else(|| format!("the styles in {rel} were changed as well: edit that file itself"))?,
+            (Some(now), Some(was)) if now != was => looks_into(now, was, looks).ok_or_else(|| format!("the styles in {rel} were changed too, so edit them in that file"))?,
             _ => looks.to_string(),
         };
-        let with = with_looks(&text, &looks).ok_or_else(|| format!("the trail list was not found in {rel}, so the style was not written"))?;
+        let with = with_looks(&text, &looks).ok_or_else(|| format!("couldn't find the trail list in {rel}, so the style wasn't saved"))?;
         staged.insert(path, (rel.clone(), with));
         return Ok(rel);
     }
     if let Some(defaults) = edit["defaults"].as_str() {
         if !defaults.starts_with('{') || bracketed(&blank_comments(defaults), 0).is_none_or(|b| b.len() != defaults.len()) { return Err("the settings for every trail are not an object".into()); }
         let span = defaults_span(&text);
-        if !defaults_can(&text) || span.is_some_and(|(a, b)| edit["was"].as_str().is_some_and(|was| was != &text[a..b])) { return Err(format!("trailDefaults in {rel} was changed as well: edit that file itself")); }
-        let with = with_named(&text, "trailDefaults", span, defaults).ok_or_else(|| format!("the trail list was not found in {rel}, so the settings for every trail were not written"))?;
+        if !defaults_can(&text) || span.is_some_and(|(a, b)| edit["was"].as_str().is_some_and(|was| was != &text[a..b])) { return Err(format!("trailDefaults in {rel} was changed too, so edit it in that file")); }
+        let with = with_named(&text, "trailDefaults", span, defaults).ok_or_else(|| format!("couldn't find the trail list in {rel}, so the default settings weren't saved"))?;
         staged.insert(path, (rel.clone(), with));
         return Ok(rel);
     }
     if let Some(old) = edit["remove"].as_str() {
-        let left = with_entry_removed(&text, old).ok_or_else(|| format!("the entry is not written in {rel} exactly as shown (a comment inside it, or the same entry twice): take it out of that file itself"))?;
+        let left = with_entry_removed(&text, old).ok_or_else(|| format!("couldn't match this trail in {rel} (it has a comment inside, or is in there twice), so remove it in that file"))?;
         staged.insert(path, (rel.clone(), left));
         return Ok(rel);
     }
-    let (Some(old), Some(new)) = (edit["old"].as_str(), edit["new"].as_str()) else { return Err("nothing to save".into()) };
+    let (Some(old), Some(new)) = (edit["old"].as_str(), edit["new"].as_str()) else { return Err("Nothing to save".into()) };
     if text.matches(old).count() != 1 {
-        return Err(format!("the entry is not written in {rel} exactly as shown (a comment inside it, or the same entry twice): edit that file itself"));
+        return Err(format!("couldn't match this trail in {rel} (it has a comment inside, or is in there twice), so edit it in that file"));
     }
     staged.insert(path, (rel.clone(), text.replacen(old, new, 1)));
     Ok(rel)
@@ -622,6 +622,15 @@ pub(super) fn stamp_of(fraytools: &Path, rel: &str) -> String {
     staged::hash(&bytes)
 }
 
+/// the text with the line endings the file has on disk (the ones most of its lines have). a new file's are left as they are
+fn with_endings_of(path: &Path, text: String) -> String {
+    let Ok(was) = std::fs::read(path) else { return text };
+    let ends = was.iter().filter(|b| **b == b'\n').count();
+    if ends == 0 { return text; }
+    let plain = text.replace("\r\n", "\n");
+    if was.windows(2).filter(|w| w == b"\r\n").count() * 2 > ends { plain.replace('\n', "\r\n") } else { plain }
+}
+
 fn save_staged(fraytools: &Path, edit: &Value) -> Result<String, String> {
     let mut batch: Vec<&Value> = edit["batch"].as_array().map(|b| b.iter().collect()).unwrap_or_else(|| vec![edit]);
     // (Peptide's notes go into the project file as this save leaves it)
@@ -646,13 +655,14 @@ fn save_staged(fraytools: &Path, edit: &Value) -> Result<String, String> {
         staged.insert(path, (rel.clone(), text));
         if !files.contains(&rel) { files.push(rel); }
     }
-    if files.is_empty() { return Err("nothing to save".into()); }
+    if files.is_empty() { return Err("Nothing to save".into()); }
     // a file changed by something else (FrayTools, a text editor, a sync) since the page read it is not written over
     // unasked: `read` is each file these edits were made over, with its stamp as read, and `force` writes regardless
     if edit["force"].as_bool() != Some(true) {
         let changed: Vec<&str> = edit["read"].as_object().into_iter().flatten().filter(|(rel, was)| *was != &stamp_of(fraytools, rel)).map(|(rel, _)| rel.as_str()).collect();
         if !changed.is_empty() { return Err(format!("{CHANGED_ON_DISK}{}", changed.join(", "))); }
     }
+    for (path, (_, text)) in staged.iter_mut() { *text = with_endings_of(path, std::mem::take(text)); }
     let write: Vec<(&Path, &[u8])> = staged.iter().map(|(path, (_, text))| (path.as_path(), text.as_bytes())).collect();
     crate::platform::write_all_atomic(&write).map_err(|e| format!("nothing was saved. {e}"))?;
     Ok(files.join(", "))

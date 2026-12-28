@@ -98,7 +98,7 @@ the evidence comes from two sources that cannot lie by leaving something out:
   the package declares, so a source row of a class outside it (an item the match dropped in)
   is the game's own and not paired.
 - **the self-report**: the emitted script counts its own frames and keeps a registry of
-  everything it made, and the live gates ask it (`e __verifyDump()` inside its own scope; a
+  everything it made, and the live gates ask it (`e@stage __verifyDump()`; a
   fighter through what its script hands out). a script that was dropped, hung, or never
   reached its spawn block cannot give the right answer, which is the point.
 
@@ -392,7 +392,7 @@ game play a match clean under the game's own desync check. don't call it safe be
 | `PEPTIDE_DISPOSE_WINDOW=N` | removed objects are kept N ticks before they are torn down (the game's 15; the option sets 48 with more than one state) |
 | `PEPTIDE_SSF2_PLAYER=/path/to/player` | an ssf2 session runs the patched game's movie in that program instead of the game's own, handing it the movie's path (`PEPTIDE_SSF2_PLAYER_ARGS` goes before it, split on spaces). the same commands then drive the game inside another flash player, so a match can be played with the same inputs in both and compared frame by frame. the player's own output lands in the session dir as `player.out` / `player.err`. the player has to allow local sockets and deliver a whole line per read |
 | `PEPTIDE_SSF2_SESSION_DIR=/path` | where an ssf2 session keeps its control file and log when `--dir` is not given (`~/.peptide/ssf2-session` otherwise; `PEPTIDE_SESSION_DIR` is the Fraymakers session's, so the two run side by side) |
-| `PEPTIDE_SESSIONS=/path` | a folder of its own for one run of the gates under `tools/`: it drives its own Fraymakers and leaves every other one open, so several runs go side by side (about 1 GB of memory a game). give each run different fighters: a package is installed once for all of them |
+| `PEPTIDE_SESSIONS=/path` | a folder of its own for one run of the gates under `tools/`: it drives its own Fraymakers, so several runs go side by side (every run ends only the games it started) (about 1 GB of memory a game). give each run different fighters: a package is installed once for all of them |
 | `PEPTIDE_FIXED_SEED=1` | test aid behind `--same-inputs`: random numbers start over and both fighters' buttons come from the frame number, from a frame the harness names. `PEPTIDE_FIXED_WALK=N` is how many ten-frame turns they first walk together |
 | `PEPTIDE_ROLLBACK_SKIP_VERIFY=3` | the audit pass, and each frame that differs prints both sides' frame dumps (`RBDIFF` lines) |
 

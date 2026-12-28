@@ -544,7 +544,11 @@ pub(super) fn handle_screen_verb(verb: &str, proxy: &EventLoopProxy<Ev>) {
                     let _ = px2.send_event(Ev::Js(format!("window.onTrailLive && onTrailLive(false, {})", js_str(m))));
                     return;
                 }
-                let call = match what { "rec" => "onTrailRec", "roll" => "onTrailRoll", "line" => "onTrailLine", "hand" => "onTrailHand", "hit" => "onTrailHit", "clip" => "onTrailClip", "draft" => "onTrailDraft", _ => "onTrailNote" };
+                if what == "errors" {
+                    let _ = px2.send_event(Ev::Js(format!("window.onTrailErrors && onTrailErrors({})", crate::trail_engine::script_errors())));
+                    return;
+                }
+                let call = match what { "rec" => "onTrailRec", "roll" => "onTrailRoll", "line" => "onTrailLine", "hand" => "onTrailHand", "hit" => "onTrailHit", "clip" => "onTrailClip", "tags" => "onTrailTags", "draft" => "onTrailDraft", _ => "onTrailNote" };
                 let _ = px2.send_event(Ev::Js(format!("window.{call} && {call}({})", js_str(m))));
             });
             match crate::trail_engine::live_start(std::path::Path::new(project), &req["batch"], name, file, &mut note, each) {
@@ -571,8 +575,9 @@ pub(super) fn handle_screen_verb(verb: &str, proxy: &EventLoopProxy<Ev>) {
         let _ = proxy.send_event(Ev::Menus(json.to_string()));
     } else if let Some(json) = verb.strip_prefix(TRAIL_PANELS_PREFIX) {
         let _ = proxy.send_event(Ev::Panels(json.to_string()));
-    } else if verb == TRAIL_ERRORS {
+    } else if verb == TRAIL_ERRORS || verb == TRAIL_ERRORS_CLEAR {
         let px = proxy.clone();
+        if verb == TRAIL_ERRORS_CLEAR { crate::trail_engine::clear_script_errors(); }
         thread::spawn(move || {
             let js = format!("window.onTrailErrors && onTrailErrors({})", crate::trail_engine::script_errors());
             let _ = px.send_event(Ev::Js(js));

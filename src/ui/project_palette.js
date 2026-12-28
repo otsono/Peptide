@@ -45,6 +45,17 @@
   function edTouchPan(e){ const cv=e.currentTarget, id=e.pointerId; let x=e.clientX, y=e.clientY; try{ cv.setPointerCapture(id); }catch(x_){}
     cv.onpointermove=ev=>{ if(ev.pointerId!==id) return; if(ev.pointerType!=="touch") cv.style.cursor="grabbing"; TRAIL.panX=(TRAIL.panX||0)+ev.clientX-x; TRAIL.panY=(TRAIL.panY||0)+ev.clientY-y; x=ev.clientX; y=ev.clientY; trailStage(); };
     cv.onpointerup=cv.onpointercancel=ev=>{ if(ev.pointerId!==id) return; cv.style.cursor=""; cv.onpointermove=null; cv.onpointerup=cv.onpointercancel=null; }; }
+  // the middle button held down moves the picture under it, whatever it was pressed on (the game's own picture has no view to move)
+  function midPan(e){
+    if(e.button!==1||e.pointerType==="touch"||!e.target.closest) return; const stage=e.target.closest(".tv-stage"), over=stage?$("trail-stage"):e.target.closest("#pal-view"); if(!over||(stage&&TRAIL.liveOn)) return;
+    e.preventDefault(); e.stopPropagation(); const id=e.pointerId, was=over.style.cursor; let x=e.clientX, y=e.clientY; over.style.cursor="grabbing"; try{ over.setPointerCapture(id); }catch(x_){}
+    const move=ev=>{ if(ev.pointerId!==id) return; if(!(ev.buttons&4)){ up(ev); return; } ev.stopPropagation(); const dx=ev.clientX-x, dy=ev.clientY-y; x=ev.clientX; y=ev.clientY;
+      if(stage){ TRAIL.panX=(TRAIL.panX||0)+dx; TRAIL.panY=(TRAIL.panY||0)+dy; trailStage(); } else { PAL.panX+=dx; PAL.panY+=dy; palPaint(); } };
+    const up=ev=>{ if(ev.pointerId!==id) return; over.style.cursor=was; window.removeEventListener("pointermove", move, true); ["pointerup","pointercancel"].forEach(n=>window.removeEventListener(n, up, true)); };
+    window.addEventListener("pointermove", move, true); ["pointerup","pointercancel"].forEach(n=>window.addEventListener(n, up, true));
+  }
+  // (Windows scrolls the page by a middle press of its own)
+  function midPress(e){ if(e.button===1&&e.target.closest&&e.target.closest(".tv-stage, #pal-view")) e.preventDefault(); }
   // two fingers on a touch screen pinch and move, through the same steps as a trackpad's pinch (a webkit that sends its own
   // gesture events does it with those): the first finger's own drag is called off as the second comes down
   const PINCH={ pts:{}, d0:0, first:null };
@@ -59,7 +70,7 @@
   // (a finger lifted; not the call-off sent to the first finger's drag)
   function pinchUp(e){ if(!e.isTrusted||!PINCH.pts[e.pointerId]) return; delete PINCH.pts[e.pointerId]; if(GEST.on){ e.stopPropagation(); if(pinchPts().length<2) GEST.on=false; } if(!pinchPts().length) PINCH.first=null; }
   function zoomStart(){ const sc=$("screen-trail"); sc.addEventListener("wheel", zoomWheel, { passive:false }); sc.addEventListener("gesturestart", gestStart, { passive:false }); sc.addEventListener("gesturechange", gestChange, { passive:false }); sc.addEventListener("gestureend", gestEnd, { passive:false });
-    sc.addEventListener("pointerdown", pinchDown, true); window.addEventListener("pointermove", pinchMove, true); window.addEventListener("pointerup", pinchUp, true); window.addEventListener("pointercancel", pinchUp, true); setTimeout(()=>Object.keys(ZOOM).forEach(zoomApply), 0); }
+    sc.addEventListener("pointerdown", midPan, true); sc.addEventListener("mousedown", midPress, true); sc.addEventListener("pointerdown", pinchDown, true); window.addEventListener("pointermove", pinchMove, true); window.addEventListener("pointerup", pinchUp, true); window.addEventListener("pointercancel", pinchUp, true); setTimeout(()=>Object.keys(ZOOM).forEach(zoomApply), 0); }
   function trailViewItems(){
     return [].concat(dkPanelItems(), [{ sep:1 }, { title:"Stage" }, { label:"Grid", ic:"grid", on:TRAIL.grid, act:()=>trailToggleGrid() }, { label:"Onion Skin", ic:"onion", on:!!TRAIL.onion, act:()=>trailToggleOnion() }].concat(stageOpen()?[{ label:"Rounded Camera Bounds", on:!!TRAIL.roundCam, act:()=>trailToggleRoundCam() }, { label:"Game Camera Limits", on:!!TRAIL.camLock, act:()=>trailToggleCamLock() }, { label:"Continue Backdrop", on:!!TRAIL.bgRun, act:()=>trailToggleBgRun() }]:[]));
   }
@@ -273,7 +284,7 @@
       if(v.state==="error") trailStatus("GitHub: "+v.message); }
     else if(v.op==="incoming"){ GH.inc[v.project]=v; ghIncoming(v); }
     else if(v.op==="fetching"){ GH.fetch=v; ghFetchDraw(); return; }
-    else if(v.op==="fetched"){ GH.fetch=null; GH.fetchOn=false; ghFetchDraw(); if(v.project) homeRecent(v.project); else toast("That repository has no project in it", "err"); return; }
+    else if(v.op==="fetched"){ GH.fetch=null; GH.fetchOn=false; ghFetchDraw(); if(v.project) homeRecent(v.project); else toast("There's no project in that repository", "err"); return; }
     else if(v.op==="error"){ GH.busy=""; GH.code=null; GH.err=v.message; GH.fetch=null; }
     else if(v.op==="history"||v.op==="version"||v.op==="restored"){ psetHistSaid(v); return; }
     ghDraw();
@@ -998,7 +1009,7 @@
     const d=TRAIL.data, now=trailNow(); if(!d||!now||!now.name||!now.move) return; const mode=trkDefaults().some(q=>q.key==="mode")?null:(d.modes||[])[0];      // (the first mode; the list on the right changes it)
     // (every trail names the box it draws from: the kind it was asked for on, else one nothing else on the fighter uses)
     if(!(typeof front==="string"&&front)) front=CUSTOM_KINDS.map(trailBoxKey).find(trailBoxFree(now));
-    if(!front){ trailStatus("every custom box is in use on this fighter: there is none left for a trail"); return; }
+    if(!front){ trailStatus("This fighter already uses every custom box, so there isn't one left for a trail."); return; }
     const from=", frontBox: CollisionBoxType."+front;
     const i=trailPutAdded("{ move: "+JSON.stringify(now.name)+(mode?", mode: "+JSON.stringify(mode):"")+from+" }");
     TRAIL.anim=null; TRAIL.entry=i; TRAIL.frame=1; TRAIL.sims={}; trailFillPickers(); trailCodeFill(); trailDraw();
@@ -1010,7 +1021,7 @@
   const CUSTOM_KINDS=["CUSTOM_BOX_A","CUSTOM_BOX_B","CUSTOM_BOX_C"];
   // (a package is given the trail as it is published: its project keeps only the list)
   function trailReady(){ const d=TRAIL.data; return !!d&&!!d.script&&(!!d.controller||edCan("trailInPackage")); }
-  function trailKitWhyNot(){ const d=TRAIL.data; if(!d) return "no project"; if(!trailReady()){ if(!edCan("trailKit")&&!edCan("trailInPackage")) return "trails are not made in this kind of project"; if(d.controller) return "no script in this project lists trails"; }
+  function trailKitWhyNot(){ const d=TRAIL.data; if(!d) return "no project"; if(!trailReady()){ if(!edCan("trailKit")&&!edCan("trailInPackage")) return "trails are not made in this kind of project"; if(d.controller) return "no script in this project has a trail list"; }
     const now=trailNow(); if(now&&now.name&&now.move&&now.move.entity!==TRAIL.home) return "trails go on the fighter's own animations"; return ""; }
   function entryGone(i){ return TRAIL.edits["entry:"+i]===""; }        // (a listed trail taken out: Save takes it out of the list)
   function trailBoxName(k){ const i=CUSTOM_KINDS.map(trailBoxKey).indexOf(k); return i<0?k:"Custom Box "+"ABC"[i]; }
@@ -1036,7 +1047,7 @@
     if(!trailReady()){ if(TRAIL.kitWait) return; TRAIL.kitWait=now.name; trailStatus("adding the trail kit…"); ipcSend("@@trail:kit:"+d.path); return; }
     // (it names the box it draws from, a kind nothing else on the fighter uses; a box behind is added on the trail when wanted)
     const free=trailBoxFree(now), mode=trkDefaults().some(q=>q.key==="mode")?null:(d.modes||[])[0], base="{ move: "+JSON.stringify(now.name)+(mode?", mode: "+JSON.stringify(mode):"");
-    const front=CUSTOM_KINDS.map(trailBoxKey).find(free); if(!front){ trailStatus("every custom box is in use on this fighter: there is none left for a trail"); return; }
+    const front=CUSTOM_KINDS.map(trailBoxKey).find(free); if(!front){ trailStatus("This fighter already uses every custom box, so there isn't one left for a trail."); return; }
     trailBoxLayer(front);
     const i=trailPutAdded(base+", frontBox: CollisionBoxType."+front+" }"); ED.open[i]=true;
     TRAIL.anim=null; TRAIL.entry=i; ED.sel={ kind:"trail", entry:i }; TRAIL.sims={}; trailFillPickers(); trailCodeFill(); trailDraw(); trailLanes(); histMark(); trailStatus("");
@@ -1213,6 +1224,8 @@
     const d=TRAIL.data, n=REC.want&&REC.want.path===path?REC.want.n:0; REC.want=null; if(!d||d.path!==path){ REC.open=null; return; }
     try{
       const snap=Object.assign({ edits:{}, ops:{}, tops:{}, shapes:{}, read:{}, entries:[] }, JSON.parse(REC.kept[path])), want=[], gone=[], typed=snap.unrun, frame=typed&&typed.key.indexOf("frame:")===0, drop=x=>{ if(gone.indexOf(x)<0) gone.push(x); };
+      // (a script's text is held with plain line endings, however it was kept)
+      snap.entries.forEach(e=>{ if(e.text) e.text=e.text.replace(/\r\n/g, "\n"); }); Object.keys(snap.edits).forEach(k=>{ snap.edits[k]=String(snap.edits[k]).replace(/\r\n/g, "\n"); });
       // (whether an animation is here: one the project has that is not read yet is asked for)
       const here=(stem, name)=>{ if(d.moves[overKey(stem, name)]) return true; const e=(d.entities||[]).find(x=>x.file===stem); if(n<3&&e&&(e.animations||[]).indexOf(name)>=0) want.push(stem+"::"+name); return false; };
       const bare=k=>k.indexOf("::")<0?k:k.split("::").slice(1).join("::");
@@ -1228,8 +1241,8 @@
       ED.ops=snap.ops; ED.tops=snap.tops; edReapply(d, null, snap.shapes); Object.assign(TRAIL.stamps, snap.read); edShapesTake(snap.shapes);
       editsTake(trails.edits); trails.add.forEach(trailPutAdded); if(frame){ if(frameDoc(typed.key)) codeKeep(typed.key, typed.text); else drop("a frame script"); }
       REC.open=null; TRAIL.sims={}; trailFillPickers(); trailCodeFill(); palRetint(); palDraw(); trailDraw(); trailSaveShow(); histMark(); peerSoon();
-      if(gone.length) trailFail("recovered, without what is no longer in this project: "+gone.join(", ")); else toast("Recovered", "ok");
-    }catch(x){ REC.open=null; trailFail("the unsaved edits could not be read: "+x.message); }
+      if(gone.length) trailFail("Recovered, except for these, which aren't in the project any more: "+gone.join(", ")); else toast("Recovered", "ok");
+    }catch(x){ REC.open=null; trailFail("Couldn't recover your unsaved edits: "+x.message); }
   }
   setInterval(recSave, 15000);
   function appAsk(title, text, buttons, onCancel){
@@ -1855,7 +1868,7 @@
     if(PEER.pane){ peerTell(); peerCall("main", "trailSaveAll", [andExport||false]); return; }      // (the main window saves: it holds what every window has unsaved)
     if(TRAIL.saving){ const was=TRAIL.saveAgain; TRAIL.saveAgain=andExport==="quick"||was==="quick"?"quick":andExport||was==="export"?"export":"save"; return; }      // (another, once the one running lands)
     const batch=trailBatch();
-    if(!batch.length&&!andExport){ const then=TRAIL.afterSave; TRAIL.afterSave=TRAIL.afterSaveFail=null; trailStatus("nothing to save"); if(then) then(); return; }      // (nothing to write: what waited on the save goes on)
+    if(!batch.length&&!andExport){ const then=TRAIL.afterSave; TRAIL.afterSave=TRAIL.afterSaveFail=null; trailStatus("Nothing to save"); if(then) then(); return; }      // (nothing to write: what waited on the save goes on)
     TRAIL.saving="all"; TRAIL.liveAfter=andExport||false; trailStatus(andExport?"exporting…":"saving…");
     // (each file these edits were made over, with the stamp it had: a field something else changed since is asked about whatever its file's)
     const read={}, held=editsHeld(); batch.forEach(b=>{ if(b.entity) held[edEntPath(b.entity)]=1; }); Object.keys(held).forEach(p=>{ if(TRAIL.stamps[p]!==undefined) read[p]=TRAIL.stamps[p]; });
@@ -1946,9 +1959,20 @@
   // the strip under the Live game: the damage counters shown or hidden, and a clip: a stretch played by hand and kept, which
   // Loop then plays over and over from the moment it was begun, with every change made since in it
   // its options are kept between runs: the counters, the boxes, what the second fighter does and starts at, how a rollback test rolls back
-  function liveOpts(){ return { hud:prefGet("peptide.live.hud")!=="0", boxes:prefGet("peptide.live.boxes")==="1", foe:prefGet("peptide.live.foe")||"stand", damage:+(prefGet("peptide.live.damage")||0)||0, online:prefGet("peptide.live.online")==="1", ripple:prefGet("peptide.live.ripple")!=="0", volume:Math.max(0, Math.min(100, +(prefGet("peptide.live.volume")||100))) }; }
+  function liveOpts(){ return { tag:liveTagOf("keyboard"), hud:prefGet("peptide.live.hud")!=="0", boxes:prefGet("peptide.live.boxes")==="1", foe:prefGet("peptide.live.foe")||"stand", damage:+(prefGet("peptide.live.damage")||0)||0, online:prefGet("peptide.live.online")==="1", ripple:prefGet("peptide.live.ripple")!=="0", volume:Math.max(0, Math.min(100, +(prefGet("peptide.live.volume")||100))) }; }
   function liveMute(){ const v=liveOpts().volume; if(v) prefSet("peptide.live.loud", String(v)); liveOptSet("volume", v?0:+(prefGet("peptide.live.loud")||100)); }
   function liveHudOn(){ return liveOpts().hud; }
+  // THE CONTROLS SAVED IN THE GAME: a tag picked for the keyboard is given to the game, one for the controller is read here,
+  // what each of its buttons does as the game's own controls. none picked: the keyboard's is the game's own choice
+  function liveTagKey(kind){ return "peptide.live.tag."+(TRAIL.liveGame==="ssf2"?"ssf2":"fm")+"."+kind; }
+  function liveTagOf(kind){ return prefGet(liveTagKey(kind))||""; }
+  function liveTagSet(kind, name){ prefSet(liveTagKey(kind), name); livePadRead(); liveOptSend(); liveModalDraw(); }
+  function livePadRead(){ const t=(TRAIL.liveTags||[]).find(t=>t.kind==="pad"&&t.name===liveTagOf("pad")); LIVE.map=t&&t.pad?Object.entries(t.pad):null; }
+  window.onTrailTags=function(json){ try{ TRAIL.liveTags=JSON.parse(json); }catch(x){ TRAIL.liveTags=[]; } livePadRead(); liveModalDraw(); };
+  function liveTagsDraw(){
+    ["keyboard", "pad"].forEach(kind=>{ const tags=(TRAIL.liveTags||[]).filter(t=>t.kind===kind), row=$("live-tag-"+kind), pick=row.querySelector("select"), now=liveTagOf(kind); row.hidden=!tags.length; row.querySelector("span").textContent=(kind==="pad"?"Controller":"Keyboard")+(TRAIL.liveGame==="ssf2"?"":" tag");
+      pick.innerHTML="<option value=''>"+(kind==="pad"?"Standard":"Game Default")+"</option>"+tags.map(t=>"<option value='"+trailEsc(t.name)+"'>"+trailEsc(t.name)+"</option>").join(""); pick.value=tags.some(t=>t.name===now)?now:""; });
+  }
   function liveOptSend(){ ipcSend("@@trail:live-opt:"+JSON.stringify(liveOpts())); }
   function liveOptSet(key, value){ prefSet("peptide.live."+key, typeof value==="boolean"?(value?"1":"0"):String(value)); liveOptSend(); liveStrip(); liveModalDraw(); }
   function liveHud(){ liveOptSet("hud", !liveOpts().hud); }
@@ -1962,7 +1986,8 @@
     liveTestDraw();
     const rp=$("live-ripple"); rp.classList.add("two"); rp.innerHTML=card("ripple", true, "On")+card("ripple", false, "Off");
     if(document.activeElement!==$("live-damage")) $("live-damage").value=o.damage;
-    $("live-keys").innerHTML=LIVE_KEYS.map(k=>"<tr><td class='k'>"+k[0]+"</td><td>"+k[1].map(x=>"<kbd>"+x+"</kbd>").join("")+"</td><td class='k'>"+k[2]+"</td></tr>").join("");
+    liveTagsDraw();
+    $("live-keys").innerHTML=(LIVE.map?LIVE_KEYS.slice(0, 1):LIVE_KEYS).map(k=>"<tr><td class='k'>"+k[0]+"</td><td>"+k[1].map(x=>"<kbd>"+x+"</kbd>").join("")+"</td><td class='k'>"+k[2]+"</td></tr>").join("");
   }
   // A HIT FELT IN THE GLASS: as one lands a soft swell of light runs out from the game across the panels round it, brighter
   // the harder it hit. each panel holds its own piece of the one wave, so it passes behind nothing and spills on nothing
@@ -1980,15 +2005,21 @@
   // aside for the first of them, until its button is pressed again
   // (a key goes to the game's own keyboard as it is pressed and let go, so the game's controls and the player's bindings
   // in it decide what it does; a controller is read here, as the same controls)
-  const LIVE={ keys:{}, pad:0, sent:0, on:false, away:false };
+  const LIVE={ keys:{}, map:null, pad:0, sent:0, on:false, away:false };
   const LIVE_KEYS=[["keyboard", ["Game Controls"], ""], ["move", [], "stick, d-pad"], ["attack", [], "A"], ["special", [], "B"], ["jump", [], "X, Y"], ["shield", [], "triggers"], ["grab", [], "RB"], ["strong", [], "LB"]];
   function liveUp(){ return !!TRAIL.liveOn&&TRAIL.liveState==="ready"&&!LIVE.away&&$("screen-trail").classList.contains("active")&&!document.querySelector(".overlay.show, #ctx, #ask, #cmdk"); }
   function liveTyping(){ const a=document.activeElement; return !!a&&(a.tagName==="TEXTAREA"||a.isContentEditable||(a.tagName==="INPUT"&&!/^(checkbox|radio|button|submit|range|color|file)$/.test(a.type))); }
   function liveKey(code, down){ const k=LIVE.keys[code]; if(!k) return; ipcSend("@@trail:live-key:"+(down?1:0)+":"+k.k+":"+k.l); }
   function liveKeysUp(){ Object.keys(LIVE.keys).forEach(c=>liveKey(c, false)); LIVE.keys={}; }
   function liveSend(){ if(LIVE.pad===LIVE.sent) return; LIVE.sent=LIVE.pad; ipcSend("@@trail:live-hold:"+LIVE.pad); }
+  // (the game's numbers for a controller's buttons, as the browser's; its axes are 1 to 6 with the way they are pushed, up being +)
+  const LIVE_BUTTONS={ 6:0, 7:1, 8:2, 9:3, 15:4, 16:5, 4:6, 5:7, 10:8, 12:9, 13:10, 14:11, 17:12, 18:13, 19:14, 20:15 };
+  function livePadMapped(map, b, ax){
+    return map.reduce((m, [at, does])=>{ const way=/^-([1-6])([+-])$/.exec(at); if(!way) return b(LIVE_BUTTONS[at])?m|does:m; const n=+way[1], up=way[2]==="+";
+      const on=n>4?up&&b(n+1):(n%2?ax(n-1):-ax(n-1))*(up?1:-1)>0.5; return on?m|does:m; }, 0);
+  }
   function livePad(){               // the first controller's sticks and buttons, as the same controls
-    let m=0; const pads=navigator.getGamepads?navigator.getGamepads():[]; for(let i=0;i<pads.length;i++){ const p=pads[i]; if(!p||!p.connected) continue; const b=n=>!!(p.buttons[n]&&p.buttons[n].pressed), ax=n=>p.axes[n]||0;
+    let m=0; const pads=navigator.getGamepads?navigator.getGamepads():[]; for(let i=0;i<pads.length;i++){ const p=pads[i]; if(!p||!p.connected) continue; const b=n=>!!(p.buttons[n]&&p.buttons[n].pressed), ax=n=>p.axes[n]||0; if(LIVE.map) return livePadMapped(LIVE.map, b, ax);
       if(ax(1)<-0.5||b(12)) m|=1; if(ax(1)>0.5||b(13)) m|=2; if(ax(0)<-0.5||b(14)) m|=4; if(ax(0)>0.5||b(15)) m|=8;
       if(b(0)) m|=0x10; if(b(1)) m|=0x20; if(b(2)||b(3)) m|=0x80; if(b(6)||b(7)) m|=0x100; if(b(5)) m|=0x400; if(b(4)) m|=0x40; break; }
     return m;
@@ -2005,9 +2036,9 @@
   // GAME MODE'S CONSOLE: a line typed here is run in the game Live plays in, between the loop's own, and what the game
   // answered is shown under it. the hits watch is such a line, run as the next turn's move begins
   const LIVECON={ past:[], at:0 };
-  function liveConSync(){ const b=$("live-con"); if(!b) return; const on=!!TRAIL.liveOn; if(b.hidden===!on) return; b.hidden=!on; if(on) dkOpen("console"); else liveHitsDone(); }
+  function liveConSync(){ const b=$("live-con"); if(!b) return; const on=!!TRAIL.liveOn, was=!b.classList.contains("idle"); b.hidden=!on&&!$("hx-game").firstChild; if(on===was) return; b.classList.toggle("idle", !on); if(on) dkOpen("console"); else liveHitsDone(); }
   function liveConAdd(cls, text){ const o=$("live-out"), d=document.createElement("div"); d.className="ln "+cls; d.textContent=text; o.appendChild(d); while(o.children.length>400) o.removeChild(o.firstChild); o.scrollTop=o.scrollHeight; return d; }
-  function liveConClear(){ $("live-out").innerHTML=""; }
+  function liveConClear(){ $("live-out").innerHTML=""; ipcSend("@@trail:errors:clear"); }
   function liveAsk(line, withMove){ line=String(line||"").trim(); if(!line||!TRAIL.liveOn) return; liveConAdd("you", line); ipcSend("@@trail:live-ask:"+JSON.stringify({ line:line, move:!!withMove })); }
   function liveConKey(e){ const el=e.target; e.stopPropagation();
     if(e.key==="Enter"){ const v=el.value.trim(); if(!v) return; LIVECON.past=LIVECON.past.filter(x=>x!==v).concat([v]).slice(-50); LIVECON.at=LIVECON.past.length; el.value=""; liveAsk(v, false); }

@@ -102,7 +102,7 @@
     (d.check||[]).forEach(p=>issues.push({ msg:p.file+(p.line?":"+p.line:"")+": "+p.message, level:p.level, file:p.file, line:p.line||0, fix:p.fix||null }));
     (d.problems||[]).forEach(p=>issues.push({ msg:String(p), level:"warning" }));
     (d.entries||[]).forEach(e=>(e.notes||[]).forEach(n=>issues.push({ msg:(e.move?e.move+": ":"")+n, level:"warning", anim:d.moves&&d.moves[e.move]?e.move:null })));
-    TRAIL.issues=issues; hxRowsDraw(HX.on?HX.rows:null);
+    TRAIL.issues=issues; hxRowsDraw(HX.on||HX.json||(HX.rows||{}).bare?HX.rows:null);
     if(!issues.length){ if(!quiet) toast("No issues found"); return; }
     if(!quiet||issues.some(it=>it.level==="error")) dkOpen("console");
   }
@@ -1246,7 +1246,7 @@
   function trailCodeRun(){
     if($("trail-code-text").readOnly) return; const key=trailCodeKeyOf(), text=$("trail-code-text").value;
     const added=key.indexOf("entry:")===0&&(TRAIL.data.entries[+key.slice(6)]||{}).added;
-    if(added&&!text.trim()){ trailStatus("a new trail's entry cannot be empty: remove the trail instead"); return; }
+    if(added&&!text.trim()){ trailStatus("A trail can't be empty. Remove it instead."); return; }
     TRAIL.boxWas=text; codeKeep(key, text);
     TRAIL.sims={}; trailCodeNote(); trailDraw();
   }

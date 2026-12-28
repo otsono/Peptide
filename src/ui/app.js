@@ -1921,7 +1921,7 @@
     const p="p"+slot, out=[];
     out.push({ label:"Run hscript…", act:()=>openCharModal(slot, id) }, { sep:1 });
     [0, 50, 100, 150].forEach(v=>out.push({ label:"Damage "+v+"%", act:()=>send("dmg "+p+" "+v) }));
-    out.push({ label:"Set Damage…", act:()=>appPrompt("Damage for "+id, "", "Set", v=>{ if(isFinite(parseFloat(v))) send("dmg "+p+" "+parseFloat(v)); else toast("Damage is a number", "err"); }) }, { sep:1 });
+    out.push({ label:"Set Damage…", act:()=>appPrompt("Damage for "+id, "", "Set", v=>{ if(isFinite(parseFloat(v))) send("dmg "+p+" "+parseFloat(v)); else toast("Damage has to be a number", "err"); }) }, { sep:1 });
     out.push({ label:"Log Hits on "+id, act:()=>hitsWatch(slot) }, { label:"Show Positions", act:()=>send("info") }, { label:"Reset Fighters", act:()=>send("reset") }, { sep:1 });
     out.push({ label:"KO "+id, danger:true, act:()=>{ mstatKo(slot); send("kill "+p); } });
     return out;
@@ -2462,7 +2462,7 @@
     // (an SSF2 file opened: its new project opens in the editor)
     const made=(res.files||[])[0];
     if(opening){ if(made){ showScreen("trail"); ipcSend("@@trail:reload:"+JSON.stringify({ project:made }));
-      const warned=res.warnings||[]; if(warned.length){ appAsk("Converted With Warnings", "The project is made, with these warnings.", [{ label:"Copy", quiet:true, act:()=>ctxCopy(warned.join("\n")) }, { label:"OK", primary:true }]); askList(warned); } } else toast("Can't open "+opening.name+": it made no project", "err"); return; }
+      const warned=res.warnings||[]; if(warned.length){ appAsk("Converted With Warnings", "The project is made, with these warnings.", [{ label:"Copy", quiet:true, act:()=>ctxCopy(warned.join("\n")) }, { label:"OK", primary:true }]); askList(warned); } } else toast("Couldn't open "+opening.name+": there's no project in it", "err"); return; }
     convHero(res);
     let html = "<span class='rok'>Converted "+escapeHtml((res.characters||[]).join(", "))+"</span>\n";
     html += "into "+escapeHtml(res.projectDir||"")+"\n";

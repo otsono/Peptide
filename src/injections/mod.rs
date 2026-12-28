@@ -241,6 +241,8 @@ mod tests {
         let s = read(&dir).unwrap();
         assert_eq!((s.id.as_str(), s.name.as_str(), s.online_safe), ("counter", "counter", OnlineSafe::Yes));
         let w = wrapped(&s, &s.scripts[0].1);
+        // its first line is the first line of what the game is given, so an error gives the file's own line
+        assert!(w.lines().next().unwrap().ends_with(s.scripts[0].1.lines().next().unwrap()));
         assert!(w.starts_with("INJECTION = \"counter\";") && w.contains("var n = 0;"));
     }
 

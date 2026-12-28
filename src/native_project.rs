@@ -63,6 +63,36 @@ fn project_files(project_dir: &Path) -> Vec<PathBuf> {
         .filter(|p| p.extension().is_some_and(|x| x == "fraytools") && !p.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.'))).collect()
 }
 
+/// every project in a folder of projects, however they are sorted into folders of their own there. a project's own
+/// folders are not looked in, nor hidden ones, nor a link further down (it can lead back up).
+pub fn projects_in(dir: &Path) -> Vec<PathBuf> {
+    // (a projects folder set to a whole disk is not read to its end)
+    const DEEP: usize = 6;
+    const FOLDERS: usize = 5000;
+    let mut found = project_files(dir);
+    let mut next = std::collections::VecDeque::from([(dir.to_path_buf(), 0)]);
+    let mut read = 0;
+    while let Some((at, deep)) = next.pop_front() {
+        read += 1;
+        if read > FOLDERS { break; }
+        for e in std::fs::read_dir(&at).into_iter().flatten().flatten() {
+            let p = e.path();
+            // (what the listing says of each is enough: asking of every file again is slow over a network)
+            let Ok(kind) = e.file_type() else { continue };
+            let link = kind.is_symlink();
+            if e.file_name().to_string_lossy().starts_with('.') || !(kind.is_dir() || (link && deep == 0 && p.is_dir())) { continue; }
+            match project_file(&p) {
+                Some(f) => found.push(f),
+                None if !link && deep + 1 < DEEP => next.push_back((p, deep + 1)),
+                None => {}
+            }
+        }
+    }
+    found.sort();
+    found.dedup();
+    found
+}
+
 fn read_json(p: &Path) -> Option<Value> { serde_json::from_str(&std::fs::read_to_string(p).ok()?).ok() }
 
 /// the `.meta` of each script in the library, read
@@ -654,7 +684,7 @@ fn media_into(dir: &Path, swf: Vec<u8>, new_pictures: &std::collections::BTreeMa
 /// an error unless the project in this folder may have `feature` built (`can`).
 pub fn require(project_dir: &Path, feature: &str) -> Result<()> {
     if can(project_dir).get(feature).copied().unwrap_or(false) { return Ok(()); }
-    bail!("a {} project cannot have {feature}: {} files do not carry it", format_of(project_dir), format_of(project_dir))
+    bail!("a {} project can't have {feature}, because {} files don't support it", format_of(project_dir), format_of(project_dir))
 }
 
 /// a project converted for Fraymakers is marked as native to it, with where it came from.
@@ -2343,6 +2373,21 @@ pub(crate) mod tests {
     use super::*;
     use std::sync::OnceLock;
     use test_content::{costumes, misc, placed, rect, source, timeline, Fighter, Parts, Stage, What};
+
+    #[test]
+    fn projects_sorted_into_folders_are_found() {
+        let s = Scratch::new("projects_in");
+        let put = |at: &str| { let p = s.0.join(at); std::fs::create_dir_all(p.parent().unwrap()).unwrap(); std::fs::write(&p, "{}").unwrap(); p };
+        let mut want = vec![put("loose.fraytools"), put("fox/fox.fraytools"), put("stages/desert/workspace/desert.fraytools"), put("stages/snow/snow.fraytools")];
+        // none of these is one of the folder's own projects: inside another, hidden, too deep, no project
+        for other in ["fox/library/old/old.fraytools", ".trash/gone/gone.fraytools", "1/2/3/4/5/6/7/deep.fraytools", "stages/desert/assets/sky.png"] { put(other); }
+        // a link back up is not followed round
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&s.0, s.0.join("stages/up")).unwrap();
+        want.sort();
+        assert_eq!(projects_in(&s.0), want);
+        assert!(projects_in(&s.0.join("nowhere")).is_empty());
+    }
 
     #[test]
     fn what_a_missing_game_left_out_is_said() {

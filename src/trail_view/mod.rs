@@ -87,7 +87,7 @@ pub fn view_have(fraytools: &Path, pictures: bool, also: &[String], have: &HashM
     let textures = crate::trail_textures::all(dir);
     let look = |name: &str| looks.iter().find(|l| l.iter().any(|(k, v)| k == "name" && unquote(v) == name));
     let known = parse_settings(&settings_code);
-    let lister_text = lister_path.as_ref().and_then(|p| std::fs::read_to_string(p).ok());
+    let lister_text = lister_path.as_ref().and_then(|p| std::fs::read_to_string(p).ok()).map(|t| t.replace("\r\n", "\n"));
     // (each entry as the script writes it, comments and all, which is what an edit to it is matched with)
     let written = lister_text.as_ref().map(|t| save::items(t, "exports.trails")).filter(|w| w.len() == listed.len()).unwrap_or_else(|| listed.clone());
     let defaults_text = lister_text.as_ref().and_then(|t| save::defaults_span(t).map(|(a, b)| t[a..b].to_string())).unwrap_or_default();
@@ -308,6 +308,7 @@ pub fn view_have(fraytools: &Path, pictures: bool, also: &[String], have: &HashM
         "projectFile": fraytools.file_name().and_then(|n| n.to_str()), "projectText": std::fs::read_to_string(fraytools).ok(), "manifestText": std::fs::read_to_string(lib.join("manifest.json")).ok(), "peptideText": crate::native_project::notes_text(dir),
         "check": check, "entries": entries, "moves": moves, "images": images, "imageStamps": stamps, "imageEntity": image_entity, "run": run, "problems": problems,
     });
+    out["resourceId"] = scripts_of["resource"].clone();
     out["defaultsText"] = json!(defaults_text);
     out["defaultsCan"] = json!(lister_text.as_deref().is_some_and(save::defaults_can));
     out["looks"] = json!(looks_text);
@@ -474,9 +475,9 @@ pub fn anim_json(fraytools: &Path, key: &str, have: &HashMap<String, String>) ->
     let dir = fraytools.parent().ok_or_else(|| "project path has no parent".to_string())?;
     let lib = dir.join("library");
     let (stem, anim) = key.split_once("::").ok_or_else(|| format!("{key} does not name an entity's animation"))?;
-    let (_, path, read) = entities_read(&lib).into_iter().find(|(k, _, _)| k == stem).ok_or_else(|| format!("no entity named {stem} in this project"))?;
+    let (_, path, read) = entities_read(&lib).into_iter().find(|(k, _, _)| k == stem).ok_or_else(|| format!("there's no entity called {stem} in this project"))?;
     let (entity, _) = read.map_err(|e| format!("{}: {e}", rel_of(dir, &path)))?;
-    let (data, images, _) = one_animation(stem, &entity, anim).ok_or_else(|| format!("{stem} has no animation named {anim}"))?;
+    let (data, images, _) = one_animation(stem, &entity, anim).ok_or_else(|| format!("{stem} has no animation called {anim}"))?;
     let (index, _) = picture_index(&lib);
     let (mut urls, mut stamps) = (serde_json::Map::new(), serde_json::Map::new());
     let used: Vec<&str> = images.iter().map(String::as_str).collect();
@@ -721,7 +722,7 @@ pub fn file_json(fraytools: &Path, rel: &str) -> Result<String, String> {
     let dir = fraytools.parent().ok_or_else(|| "project path has no parent".to_string())?;
     let lib = std::fs::canonicalize(dir.join("library")).map_err(|e| e.to_string())?;
     let path = std::fs::canonicalize(dir.join(rel)).map_err(|e| format!("{rel}: {e}"))?;
-    if !path.starts_with(&lib) { return Err(format!("{rel} is not in this project's library")); }
+    if !path.starts_with(&lib) { return Err(format!("{rel} isn't in this project's library")); }
     let bytes = std::fs::read(&path).map_err(|e| format!("{rel}: {e}"))?;
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
     let media = match ext.as_str() { "png" => Some("image/png"), "jpg" | "jpeg" => Some("image/jpeg"), "wav" => Some("audio/wav"), "ogg" => Some("audio/ogg"), "mp3" => Some("audio/mpeg"), _ => None };
@@ -736,7 +737,8 @@ pub fn file_json(fraytools: &Path, rel: &str) -> Result<String, String> {
         Some(kind) => out["url"] = json!(format!("data:{kind};base64,{}", base64::engine::general_purpose::STANDARD.encode(&bytes))),
         // (an entity is megabytes of structure: it is opened as its animations, not read as text)
         None if ext == "entity" => out["text"] = Value::Null,
-        None => out["text"] = json!(String::from_utf8_lossy(&bytes)),
+        // (with plain line endings, as the page's own text has: a save puts the file's own back)
+        None => out["text"] = json!(String::from_utf8_lossy(&bytes).replace("\r\n", "\n")),
     }
     Ok(out.to_string())
 }
@@ -1003,7 +1005,7 @@ pub(crate) fn content_scripts(lib: &Path, project: &Path) -> Value {
         made.dedup();
         names.insert(path.clone(), json!(made));
     }
-    json!({ "scripts": out, "roles": roles, "names": names, "hitboxStats": hits, "animationStats": anim_stats, "ids": by_id })
+    json!({ "scripts": out, "roles": roles, "names": names, "hitboxStats": hits, "animationStats": anim_stats, "ids": by_id, "resource": manifest["resourceId"].as_str().unwrap_or("") })
 }
 
 fn run_data(lib: &Path, scripts: &[PathBuf], controller: Option<&Path>, lister: Option<&Path>, listed: &[String], moves: &BTreeMap<String, Value>,
@@ -1020,7 +1022,7 @@ fn run_data(lib: &Path, scripts: &[PathBuf], controller: Option<&Path>, lister: 
     let project = lib.parent().unwrap_or(lib);
     for c in content.iter().filter(|c| c["type"].as_str() == Some("customApiObject")) {
         let (Some(id), Some(path)) = (c["id"].as_str(), c["scriptId"].as_str().and_then(script_of)) else { continue };
-        if let Ok(code) = std::fs::read_to_string(path) {
+        if let Ok(code) = std::fs::read_to_string(path).map(|c| c.replace("\r\n", "\n")) {
             objects.insert(id.to_string(), json!(code));
             paths.insert(id.to_string(), json!(path.strip_prefix(project).unwrap_or(path).display().to_string().replace('\\', "/")));
         }

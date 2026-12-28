@@ -201,6 +201,7 @@ const GITHUB_PREFIX: &str = "@@github:";          // @@github:<json{op, project?
 const TRAIL_FILEOP_PREFIX: &str = "@@trail:fileop:"; // @@trail:fileop:<json{project, also, op}> — a library file made, renamed, brought in or trashed, then the project read again
 const APP_MENUS_PREFIX: &str = "@@app:menus:"; // @@app:menus:<json[{key, items}]> — the page's menus, for the system's menu bar
 const TRAIL_PANELS_PREFIX: &str = "@@trail:panels:"; // @@trail:panels:<json[{id, name, on}]> — what the editor's panels are, for the app's View menu
+const TRAIL_ERRORS_CLEAR: &str = "@@trail:errors:clear";      // those put away: only what it reports from here on is told
 const TRAIL_ERRORS: &str = "@@trail:errors";      // the script errors the game has reported in this machine's sessions, for the code editor
 const TRAIL_AS3_API_PREFIX: &str = "@@trail:as3api:";   // a project native to SSF2: its package's classes, to complete its ActionScript from
 const TRAIL_AS3_CHECK_PREFIX: &str = "@@trail:as3check:"; // a frame's ActionScript compiled into its clip, for the problems the compiler finds

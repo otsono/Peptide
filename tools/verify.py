@@ -134,7 +134,8 @@ MOVES = ["jab", "dash_attack", "tilt_forward", "tilt_up", "tilt_down", "strong_f
 
 # the engine's own crash marker, not the word: a trace row naming a `crash_bounce` frame is the
 # fighter bouncing, and the moves gate reads every line of the run
-ERROR_RE = re.compile(r"SCRIPTERR|\[ Error \]|Unknown variable|Invalid (?:call|field|access)|Null (?:Object|access)|\[crash\]", re.I)
+# (a warning the game says about its content comes the way its errors do, and is not one)
+ERROR_RE = re.compile(r"SCRIPTERR(?!: Warning:)|\[ Error \](?! Warning:)|Unknown variable|Invalid (?:call|field|access)|Null (?:Object|access)|\[crash\]", re.I)
 
 
 def fraymakers_root():
@@ -402,12 +403,11 @@ class Engine:
                 return took
             # the engine could not start this match: it is replaced by a fresh one
             self.close(final=True)
+        P.end_session(self.dir)
         shutil.rmtree(self.dir, ignore_errors=True)
         os.makedirs(self.dir, exist_ok=True)
         self.mark0 = 0
         self.daemon_pid = None
-        if not APART:
-            P.end_and_wait(name=P.ENGINE)
         self._feed = None
         self.feed_start()
         self.proc = subprocess.Popen([BIN, "session", *args, "--dir", self.dir],
@@ -479,7 +479,7 @@ class Engine:
     # timeout is dead air: a script error on the very command whose reply we want, or the engine
     # dying. Detected AFTER the command's mark (commands are serialised), so it belongs to this
     # command's turn. This is what stops a probe on a stage whose source throws from eating 10 s.
-    _FAILFAST = re.compile(r"SCRIPTERR|Script (?:Interpret|Parse) Error|Unknown variable|\[crash\]|"
+    _FAILFAST = re.compile(r"SCRIPTERR(?!: Warning:)|Script (?:Interpret|Parse) Error|Unknown variable|\[crash\]|"
                            r"Uncaught exception|Called from|hl_error|LAUNCHFAIL")
 
     def reply(self, mark, prefix, timeout=10.0, failfast=True):
@@ -622,20 +622,21 @@ class Engine:
         except (TypeError, ValueError):
             return None
 
-    def eval(self, expr, timeout=10.0):
-        """the value of an expression in the running script's scope.
+    def eval(self, expr, timeout=10.0, inside=""):
+        """the value of an expression, in the scope of Peptide's own script, or `inside` one
+        entity's (`stage`, `p0`..), where the names its script keeps to itself are.
 
         every reply is tagged with its own number so it can never be paired with the wrong
         question: replies arrive on their own time, and the first one after a command was sent
         was, once in a while, the answer to the command before it."""
         self.n = getattr(self, "n", 0) + 1
         tag = f"v{self.n}:"
-        mark = self.tell(f'e "{tag}" + ({expr})')
+        mark = self.tell(f'e{"@" + inside if inside else ""} "{tag}" + ({expr})')
         got = self.reply(mark, "E:" + tag, timeout)
         return got
 
     def cpu(self):
-        return P.cpu_percent(P.ENGINE)
+        return P.cpu_percent(P.meta(self.dir).get("engine_pid"))
 
     # ── the match clock ───────────────────────────────────────
     # a moving platform is wherever its cycle has reached, and the two engines reach a moment
@@ -974,7 +975,7 @@ class Engine:
                 # an error in an expression the HARNESS evaluated (a probe, a self-check against a
                 # script that predates it) is the harness's, not the subject's: the gates that
                 # asked read its answer themselves
-                and "(origin: hscript)" not in l]
+                and "(origin: debugger)" not in l]
 
     def close(self, final=False):
         """the engine stays up for the next subject; `final` shuts it down."""
@@ -982,6 +983,8 @@ class Engine:
             return
         if LIVE.get(self.kind) is self:
             del LIVE[self.kind]
+        if not os.path.isdir(self.dir):
+            return  # nothing was ever started here
         self.feed_stop()
         try:
             self.tell("exit")
@@ -998,8 +1001,7 @@ class Engine:
         finally:
             if self.proc:
                 self.proc.terminate()
-            if not APART:
-                P.end(name=P.ENGINE)
+            P.end_session(self.dir)
 
 
 class Ssf2Engine(Engine):
@@ -1040,12 +1042,12 @@ class Ssf2Engine(Engine):
             if took is not None:
                 return took
             self.close(final=True)
+        P.end_session(self.dir)
+        P.ssf2_free()
         shutil.rmtree(self.dir, ignore_errors=True)
         os.makedirs(self.dir, exist_ok=True)
         self.mark0 = 0
         self.daemon_pid = None
-        P.end(cmdline="ssf2 session --")
-        P.end_and_wait(cmdline=P.SSF2)
         # SSF2 decrypts its assets on demand and a cold boot occasionally never reaches the
         # ready line within the window (a stale patched process, a slow decrypt). that is the
         # engine being flaky, not the stage being wrong, so a boot that times out is tried once
@@ -1053,8 +1055,7 @@ class Ssf2Engine(Engine):
         took = None
         for attempt in range(2):
             if attempt > 0:
-                P.end(cmdline="ssf2 session --")
-                P.end_and_wait(cmdline=P.SSF2)
+                P.end_session(self.dir)
                 self.mark0 = 0
             self.log_path = os.path.join(self.dir, "boot.log")
             # the events and replies land in out.log; the boot in boot.log
@@ -1149,6 +1150,8 @@ class Ssf2Engine(Engine):
             return
         if LIVE.get(self.kind) is self:
             del LIVE[self.kind]
+        if not os.path.isdir(self.dir):
+            return  # nothing was ever started here
         self.feed_stop()
         try:
             self.tell("exit")
@@ -1160,7 +1163,7 @@ class Ssf2Engine(Engine):
         finally:
             if self.proc:
                 self.proc.terminate()
-            P.end(cmdline=P.SSF2)
+            P.end_session(self.dir)
 
 
 # the inputs a fighter is driven with on both engines: a controller input means the same thing
@@ -1318,9 +1321,9 @@ def s_boot(ctx, r):
     # needs to attribute cpu. pinned means the frames stopped coming, not that the engine is
     # busy: a stage with six hundred collision structures (pokemon colosseum's painted stands,
     # every step of them solid in the source) runs the engine hot and still delivers every frame
-    f0 = eng.eval("__verifyFrames"); c0 = eng.cpu()
+    f0 = eng.eval("__verifyFrames", inside="stage"); c0 = eng.cpu()
     eng.nap(1.0)
-    f1 = eng.eval("__verifyFrames"); c1 = eng.cpu()
+    f1 = eng.eval("__verifyFrames", inside="stage"); c1 = eng.cpu()
     cpus = [c for c in (c0, c1) if c is not None]
     r.evidence["cpu"] = cpus
     try:
@@ -1335,9 +1338,9 @@ def s_boot(ctx, r):
     # the engine's rate is read at its own speed above; from here the frame-paced gates can run
     # several engine frames a tick and measure the same
     eng.faster(ctx["opts"].get("speed", 1))
-    p1 = eng.eval("__verifyFrames")
+    p1 = eng.eval("__verifyFrames", inside="stage")
     eng.nap(1.0)
-    p2 = eng.eval("__verifyFrames")
+    p2 = eng.eval("__verifyFrames", inside="stage")
     r.evidence["pulse"] = [p1, p2]
     try:
         if int(p2) <= int(p1):
@@ -1345,7 +1348,7 @@ def s_boot(ctx, r):
     except (TypeError, ValueError):
         r.fail(f"the stage script cannot be asked its frame count ({p1!r}): the script is not loaded")
         return
-    built = eng.eval("__verifyBuilt")
+    built = eng.eval("__verifyBuilt", inside="stage")
     r.evidence["built"] = built
     if built != "true":
         r.fail(f"the spawn block never completed (__verifyBuilt={built!r})")
@@ -1380,7 +1383,7 @@ def parse_dump(text):
 
 def s_built(ctx, r):
     eng = ctx["engine"]
-    dump = parse_dump(eng.eval("__verifyDump()", timeout=20))
+    dump = parse_dump(eng.eval("__verifyDump()", timeout=20, inside="stage"))
     ctx["dump0"] = dump
     planned = [m for m in ctx["plan"]["made"] if m["kind"] in ("vfx", "object", "structure")]
     r.evidence["planned"], r.evidence["reported"] = len(planned), len(dump)
@@ -1452,7 +1455,7 @@ def s_built(ctx, r):
     if bad:
         r.fail(f"{len(bad)} object(s) not as planned: {bad[0]}")
     for w in [m for m in ctx["plan"]["made"] if m["kind"] == "weather"]:
-        n = eng.eval(f"{w['var']}.length")
+        n = eng.eval(f"{w['var']}.length", inside="stage")
         r.evidence.setdefault("weather", {})[w["id"]] = n
         try:
             if int(n) < 1:
@@ -1461,7 +1464,7 @@ def s_built(ctx, r):
                 # with nothing drawn for them is the port's fault
                 # (the stage says how many clips its weather clip holds: a stage written natively
                 # publishes it, the runtime's holds its clip as `Weather.layer`)
-                held = eng.eval("(stage.exports.__weatherHeld != null ? stage.exports.__weatherHeld() : (Weather.layer == null ? 0 : Weather.layer.__kids.length))")
+                held = eng.eval("(stage.exports.__weatherHeld != null ? stage.exports.__weatherHeld() : (Weather.layer == null ? 0 : Weather.layer.__kids.length))", inside="stage")
                 if str(held) == "0":
                     r.note(f"{w['id']}: the stage's code put no weather in its clip this match")
                 else:
@@ -1476,7 +1479,7 @@ def s_motion(ctx, r):
     eng = ctx["engine"]
     # the frame count and every clock in ONE read, so each sample is one instant of the stage
     def sample():
-        got = eng.eval('__verifyFrames + "|" + __verifyDump()', timeout=20)
+        got = eng.eval('__verifyFrames + "|" + __verifyDump()', timeout=20, inside="stage")
         if got is None:
             raise RuntimeError("the stage did not answer its object dump" + (eng.crash_reason() or " (no reply in 20 s)"))
         p, dump = got.split("|", 1)

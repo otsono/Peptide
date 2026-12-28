@@ -219,34 +219,20 @@ pub(super) fn list_launch_content(proxy: &EventLoopProxy<Ev>) {
     let _ = proxy.send_event(Ev::Js(format!("window.onLaunchContent && onLaunchContent({json})")));
 }
 
-/// Enumerate the converted `.fraytools` projects in the output dir for the launch
-/// modal: each `<output>/<char>/<char>.fraytools` (and any top-level `.fraytools`).
+/// Enumerate the `.fraytools` projects in the output dir and its folders for the launch modal.
 /// Posts `onProjects([{char, path}, …])` back to the page.
 pub(super) fn list_projects(proxy: &EventLoopProxy<Ev>) {
     let dir = crate::config::Config::load().output_dir();
     let mut items: Vec<(String, String, &'static str, String, String)> = Vec::new();
-    if let Ok(rd) = std::fs::read_dir(&dir) {
-        for entry in rd.flatten() {
-            let p = entry.path();
-            let proj = if p.is_dir() {
-                crate::platform::find_project_file(&p)
-            } else if p.extension().map(|x| x == "fraytools").unwrap_or(false) {
-                Some(p.clone())
-            } else {
-                None
-            };
-            if let Some(proj) = proj {
-                if let Some(stem) = proj.file_stem().map(|s| s.to_string_lossy().into_owned()) {
-                    // Show the folder that holds the .fraytools, not the full path to the file.
-                    let folder = proj.parent().unwrap_or(&proj).display().to_string();
-                    let (id, kind) = match crate::platform::project_content(&proj) {
-                        Some(c) => (c.primary_id().to_string(), c.kind_str()),
-                        None => (stem.clone(), "character"),
-                    };
-                    if !stem.is_empty() { items.push((stem, id, kind, folder, proj.display().to_string())); }
-                }
-            }
-        }
+    for proj in crate::native_project::projects_in(&dir) {
+        let Some(stem) = proj.file_stem().map(|s| s.to_string_lossy().into_owned()).filter(|s| !s.is_empty()) else { continue };
+        // Show the folder that holds the .fraytools, not the full path to the file.
+        let folder = proj.parent().unwrap_or(&proj).display().to_string();
+        let (id, kind) = match crate::platform::project_content(&proj) {
+            Some(c) => (c.primary_id().to_string(), c.kind_str()),
+            None => (stem.clone(), "character"),
+        };
+        items.push((stem, id, kind, folder, proj.display().to_string()));
     }
     items.sort();
     items.dedup();
