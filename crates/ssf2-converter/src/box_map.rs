@@ -491,6 +491,12 @@ pub fn write(swf_bytes: &[u8], changes: &[Change]) -> Result<(Vec<u8>, Vec<Strin
             Change::Copy { of, id } => { let l = copies.entry(*of).or_default(); if !l.contains(id) { l.push(*id); } }
         }
     }
+    let bitmaps: HashSet<u16> = parsed.tags.iter().filter_map(|t| match t {
+        swf::Tag::DefineBits { id, .. } | swf::Tag::DefineBitsJpeg2 { id, .. } => Some(*id),
+        swf::Tag::DefineBitsJpeg3(j) => Some(j.id),
+        swf::Tag::DefineBitsLossless(l) => Some(l.id),
+        _ => None,
+    }).collect();
     let sprites: HashSet<u16> = parsed.tags.iter().filter_map(|t| match t { swf::Tag::DefineSprite(s) => Some(s.id), _ => None }).collect();
     let mut notes = Vec::new();
     let mut out = Vec::with_capacity(buf.data.len() + 1024);
@@ -512,7 +518,7 @@ pub fn write(swf_bytes: &[u8], changes: &[Change]) -> Result<(Vec<u8>, Vec<Strin
                         continue
                     };
                     let mut said = Vec::new();
-                    let tags = rewrite(&tags, raw, &inner, if mine.is_empty() { &none } else { mine }, version, &sprites, &mut said).map_err(|e| anyhow!("clip {id}: {e}"))?;
+                    let tags = rewrite(&tags, raw, &inner, if mine.is_empty() { &none } else { mine }, version, &sprites, &bitmaps, &mut said).map_err(|e| anyhow!("clip {id}: {e}"))?;
                     said.dedup();
                     notes.extend(said.into_iter().map(|n| format!("clip {id} {n}")));
                     out.extend(crate::clip_write::sprite_tag(id, s.num_frames, &tags));
@@ -543,7 +549,7 @@ fn plain_place<'a>(action: swf::PlaceObjectAction, depth: u16, matrix: swf::Matr
 /// one clip's tags with its changes: each depth ends each frame as it is wanted there (its matrix,
 /// or not there), and as the clip has it where nothing is wanted; a placement that sets a matrix
 /// sets the wanted one in place. new placements take depths past every depth the clip uses.
-fn rewrite(tags: &[&swf::Tag], raw: &[u8], inner: &[(usize, usize)], changes: &[&Change], version: u8, sprites: &HashSet<u16>, notes: &mut Vec<String>) -> Result<Vec<u8>> {
+fn rewrite(tags: &[&swf::Tag], raw: &[u8], inner: &[(usize, usize)], changes: &[&Change], version: u8, sprites: &HashSet<u16>, bitmaps: &HashSet<u16>, notes: &mut Vec<String>) -> Result<Vec<u8>> {
     // (a change on a frame past the clip's last frame end, where its frame count runs on with nothing
     // new placed: that frame's end and the ones before it are written in)
     const SHOW: swf::Tag<'static> = swf::Tag::ShowFrame;
@@ -562,6 +568,21 @@ fn rewrite(tags: &[&swf::Tag], raw: &[u8], inner: &[(usize, usize)], changes: &[
     };
     let encode = |tag: &swf::Tag| -> Result<Vec<u8>> {
         let mut out = Vec::new();
+        // (a picture placed itself is placed as one, and nothing else is: a swap can change which)
+        let kind;
+        let tag = match tag {
+            swf::Tag::PlaceObject(p) => match p.action {
+                swf::PlaceObjectAction::Place(c) | swf::PlaceObjectAction::Replace(c) if p.has_image != bitmaps.contains(&c) => {
+                    let mut p = crate::clip_write::copy(p);
+                    p.has_image = !p.has_image;
+                    if p.has_image { p.version = p.version.max(3); }
+                    kind = swf::Tag::PlaceObject(Box::new(p));
+                    &kind
+                }
+                _ => tag,
+            },
+            _ => tag,
+        };
         swf::write::write_tag(tag, version, &mut out).map_err(|e| anyhow!("writing a clip: {e}"))?;
         Ok(out)
     };
@@ -877,6 +898,29 @@ mod tests {
         let (x0, x1) = pts.iter().fold((f64::MAX, f64::MIN), |(l, h), p| (l.min(p.0), h.max(p.0)));
         let (y0, y1) = pts.iter().fold((f64::MAX, f64::MIN), |(l, h), p| (l.min(p.1), h.max(p.1)));
         [x0, y0, x1 - x0, y1 - y0, 0.0, (x1 - x0) / 2.0, (y1 - y0) / 2.0]
+    }
+
+    #[test]
+    fn a_picture_placed_itself_says_so_and_a_shape_swapped_in_for_one_does_not() {
+        use crate::package_build::{Clip, Parts, Place, What};
+        let place = |what| Place { depth: 1, what, matrix: PLAIN, name: None, alpha: 1.0 };
+        let mut parts = Parts::default();
+        for key in ["a", "b"] { parts.pictures.insert(key.into(), image::RgbaImage::from_pixel(2, 2, image::Rgba([1, 2, 3, 255]))); }
+        parts.clips.push(Clip { frames: vec![vec![place(What::Picture("a".into()))], vec![place(What::Rect([0.0, 0.0, 4.0, 4.0], [9, 9, 9, 255]))]], ..Default::default() });
+        // (pictures 1 and 2, shape 3, clip 4)
+        let swf = crate::package_build::swf(&parts, 10, 30.0).unwrap();
+        let swap = |frame, shape| Change::Swap { clip: 4, depth: 1, frame, shape, matrix: PLAIN };
+        let add = Change::Add { clip: 4, chain: "new".into(), frame: 0, shape: 2, name: String::new(), matrix: PLAIN };
+        let (out, _) = write(&swf, &[swap(0, 3), swap(1, 2), add]).unwrap();
+        let buf = swf::decompress_swf(&out[..]).unwrap();
+        let parsed = swf::parse_swf(&buf).unwrap();
+        let clip = parsed.tags.iter().find_map(|t| match t { swf::Tag::DefineSprite(s) => Some(s), _ => None }).unwrap();
+        let mut said: Vec<(u16, bool)> = clip.tags.iter().filter_map(|t| match t {
+            swf::Tag::PlaceObject(p) => match p.action { swf::PlaceObjectAction::Place(c) | swf::PlaceObjectAction::Replace(c) => Some((c, p.has_image)), _ => None },
+            _ => None,
+        }).collect();
+        said.sort();
+        assert_eq!(said, [(2, true), (2, true), (3, false)]);
     }
 
     #[test]
