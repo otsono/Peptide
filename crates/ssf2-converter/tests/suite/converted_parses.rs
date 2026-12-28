@@ -22,7 +22,7 @@ pub fn code_in(files: &BTreeMap<String, Vec<u8>>) -> Vec<(String, String)> {
 }
 
 /// every project the tests convert that has code in it
-pub fn projects() -> [(&'static str, &'static Project); 3] { [("hero", common::hero()), ("trio", common::trio()), ("crafty", crafty::crafty())] }
+pub fn projects() -> [(&'static str, &'static Project); 4] { [("hero", common::hero()), ("trio", common::trio()), ("crafty", crafty::crafty()), ("boxer", crate::box_stats::boxer())] }
 
 #[test]
 fn converted_scripts_parse() {

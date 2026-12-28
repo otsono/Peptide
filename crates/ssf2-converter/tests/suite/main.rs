@@ -5,6 +5,7 @@ mod common;
 mod abc_reader;
 mod another_form;
 mod borrowed_files;
+mod box_stats;
 mod classify_stage;
 mod clip_frames;
 mod constructor_walk_detection;

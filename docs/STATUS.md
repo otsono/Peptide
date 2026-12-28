@@ -163,6 +163,13 @@ different point of the hop and lands a different box of it (sweet against sour s
 rows are the harness's until it lands the same box; the boxes themselves are checked by
 `tools/tests/parity_check.py`.
 
+what a box states beside its launch, from each engine's published description of the stat (none of it
+measured in a match):
+
+| the source's | here | not carried |
+|---|---|---|
+| `shieldDamage`, 0 or more, an amount | `shieldDamageMultiplier`, that amount over the box's damage; code that writes either moves the share | the 1 a shield always loses at least; an amount on a box of no damage |
+
 the scoreboard (`tools/tests/scoreboard.py`), fourteen fighters: every one
 passes all six gates and soaks clean; states off 0 but for bowser (1) and pichu (2), freeze off 0 or 1,
 timing off 0, rollback replays off 0 to 4 of about 1400 each. what is left is mostly

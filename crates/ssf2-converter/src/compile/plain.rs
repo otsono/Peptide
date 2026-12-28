@@ -999,6 +999,7 @@ pub fn box_stats(script: &mut String, frames: &mut [String]) {
     let same = |k: &str| matches!(super::native::hitbox_field(k), Ok((f, None)) if f == k);
     if !uses(&mask(body), "arg0").is_empty() || crate::re!(r"\barg1\b(?:\.(\w+))?").captures_iter(body).any(|c| !c.get(1).is_some_and(|k| same(k.as_str()))) { return }
     let hb = crate::mappings::character_hitbox_stats();
+    let shields = script.contains("s.shieldDamageMultiplier =");
     let pair = crate::re!(r"^(\w+): (.*)$");
     let written = |x: &[String]| -> Option<String> {
         let [i, r] = x else { return None };
@@ -1008,6 +1009,8 @@ pub fn box_stats(script: &mut String, frames: &mut [String]) {
         for it in &items {
             let c = pair.captures(it.trim())?;
             let (k, v) = (&c[1], c[2].to_string());
+            // (one that moves what a shield takes is left to the rule that works it out)
+            if k == "shieldDamage" || k == "damage" && shields { return None }
             if k == "weightKB" { if v.parse::<f64>().is_ok_and(|n| n <= 0.0) { continue } return None }
             if crate::emit::native_fighter::BOX_RULES.contains(&k) { meta.push(format!("{k}: {v}")); }
             if let Some(f) = hb.flags.iter().find(|f| f.ssf2_key == *k) {

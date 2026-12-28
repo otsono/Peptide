@@ -209,11 +209,20 @@ pub struct HitboxFlag {
 }
 
 impl HitboxStatsMapping {
-    /// the engine fields a source box's flags give it, as `(field, value as written)`
+    /// the engine fields a source box's flags give it, as `(field, value as written)`, with what a
+    /// shield takes from it where the box states that
     pub fn flag_fields(&self, raw: &std::collections::BTreeMap<String, f64>) -> Vec<(String, String)> {
         self.flags.iter()
             .filter(|f| raw.get(f.ssf2_key.as_str()).is_some_and(|v| (*v != 0.0) == f.when))
-            .map(|f| (f.fm_field.clone(), f.value.clone())).collect()
+            .map(|f| (f.fm_field.clone(), f.value.clone()))
+            .chain(raw.get("shieldDamage").zip(raw.get("damage")).and_then(|(s, d)| Self::shield_share(*s, *d))
+                .map(|m| ("shieldDamageMultiplier".to_string(), crate::haxe_gen::fmt_num(m)))).collect()
+    }
+
+    /// what a shield takes from a hit that states it (`shieldDamage`, 0 or more), as the share of its
+    /// damage this engine states it as: none for one that leaves it out (-1) or deals no damage
+    pub fn shield_share(shield: f64, damage: f64) -> Option<f64> {
+        (shield >= 0.0 && damage > 0.0).then(|| shield / damage)
     }
 
     /// Whether a source hitbox states FIXED knockback (`weightKB`), which does not grow with the

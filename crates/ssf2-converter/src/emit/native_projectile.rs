@@ -286,7 +286,13 @@ pub fn write(char_dir: &Path, model: &SourceModel, runtime: &Runtime, spec: &Obj
     };
     let pkg = compile::Package::new(model, runtime);
     let owner_stores = |f: &str| pkg.stored.contains(f);
-    let jumps = label_jumps(model, pieces);
+    let mut jumps = label_jumps(model, pieces);
+    // (what its boxes take from a shield, by every declaration it is fired as, and for its own class,
+    // which shows none of its clips)
+    let shield: Vec<(u32, Option<f64>)> = std::iter::once(&spec.stats).chain(sharing.iter().copied())
+        .flat_map(|d| std::iter::once(d).chain(d.entries().iter().map(|(_, v)| v)).flat_map(compile::shield_stated).collect::<Vec<_>>()).collect();
+    for j in jumps.values_mut() { j.shield = shield.clone(); }
+    jumps.insert(String::new(), compile::ClipJumps { shield, ..Default::default() });
     // (the labels and frames of its clips, for a jump its code works out as it runs)
     let labels = super::native_fighter::stance_labels(model, pieces);
     let frames_of = super::native_fighter::clip_frames_of(model, pieces);
