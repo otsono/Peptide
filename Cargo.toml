@@ -36,7 +36,7 @@ image = { version = "0.25.10", default-features = false, features = ["png", "jpe
 libc = "0.2"       # parent-pid liveness check so the overlay self-exits when its session dies
 # ── Config persistence + native file dialogs ──
 dirs = "7"
-rfd = "0.15"
+rfd = "0.18"
 # ── In-process SSF2 → Fraymakers conversion (folded in; no more sidecar bin) ──
 ssf2_converter = { path = "crates/ssf2-converter" }
 # ── our own AS3 compiler: the SSF2 halves of plugins ──
