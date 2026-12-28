@@ -788,6 +788,7 @@ pub fn hitbox_override_fields(raw: &std::collections::BTreeMap<String, f64>) -> 
     // last, as a box's own fields are: a flag that states a field (a box with no effect's launch)
     // is the one that holds
     out.extend(cfg.flag_fields(raw));
+    if let Some((b, v)) = cfg.bury.as_ref().and_then(|b| Some((b, *raw.get(b.ssf2_key.as_str())?))) { if v <= 0.0 { out.extend(b.fields(v)); } }
     out
 }
 

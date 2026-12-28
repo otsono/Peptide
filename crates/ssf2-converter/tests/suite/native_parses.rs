@@ -72,8 +72,8 @@ fn native_rules_behave() {
     let link = [number("SIZE"), number("SPEED"), number("ACCEL")];
     let stat = [("KEPT", "heavyArmorStat".to_string()), ("DECLARED", "4".into())];
     type Rule<'a> = (&'a str, &'a str, &'a str, &'a str, &'a [(&'a str, String)]);
-    let rules: [Rule; 8] = [
-        ("ThrowBoxes", "fighter_rules", "throw_boxes", "", &[]), ("PoisonBoxes", "fighter_rules", "poison_boxes", "", &[]),
+    let rules: [Rule; 9] = [
+        ("ThrowBoxes", "fighter_rules", "throw_boxes", "", &[]), ("AirBoxes", "fighter_rules", "air_boxes", "", &[]), ("PoisonBoxes", "fighter_rules", "poison_boxes", "", &[]),
         ("MoveListeners", "fighter_rules", "move_listeners", "", &[]), ("FrameLinks", "fighter_rules", "frame_links", "", &[]),
         ("Autolink", "fighter_rules", "autolink", "", &link), ("CopyPower", "fighter_rules", "copy_power", "", &copy),
         ("GrantFinal", "utils", "grantFinal", "", &[]), ("OwnerStat", "helpers", "owner_stat", "ownerStat", &stat)];
@@ -87,9 +87,9 @@ fn native_rules_behave() {
         engine.module(module, &text).unwrap_or_else(|e| panic!("{module}: {e}"));
     }
     engine.run(include_str!("native_rules/Checks.hx")).unwrap();
-    for check in ["thrown", "poisoned", "copiedMove", "storedAnew", "rehearsed", "choosing", "granted", "ownerStat"] {
+    for check in ["thrown", "groundedByAnAirBox", "poisoned", "copiedMove", "storedAnew", "rehearsed", "choosing", "granted", "ownerStat"] {
         engine.call(check, &[]).unwrap_or_else(|e| panic!("{check}: {e}"));
     }
     assert_eq!(engine.run("failed.join(\"\\n\");").unwrap().text(), "", "native rules that do not behave");
-    assert_eq!(engine.run("checked;").unwrap().text(), "32", "every check was made");
+    assert_eq!(engine.run("checked;").unwrap().text(), "33", "every check was made");
 }

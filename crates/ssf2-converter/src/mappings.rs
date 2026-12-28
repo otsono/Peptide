@@ -195,6 +195,26 @@ pub struct HitboxStatsMapping {
     /// A source box's true-or-false field stated under an engine field (see hitbox_stats.jsonc).
     #[serde(default)]
     pub flags: Vec<HitboxFlag>,
+    /// How a box buries a foe on the ground (see hitbox_stats.jsonc).
+    #[serde(default)]
+    pub bury: Option<Bury>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Bury {
+    pub ssf2_key: String,
+    pub frames: f64,
+    pub per_damage: f64,
+}
+
+impl Bury {
+    /// the engine fields of a box that buries for this many of the source's frames, or of one its
+    /// code stops from burying
+    pub fn fields(&self, frames: f64) -> Vec<(String, String)> {
+        if frames <= 0.0 { return vec![("buryType".into(), "BuryType.NONE".into())] }
+        let num = crate::haxe_gen::fmt_num;
+        vec![("buryType".into(), "BuryType.BURY".into()), ("buryTimeBase".into(), num(frames * self.frames)), ("buryTimeScaling".into(), num(self.per_damage))]
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -210,13 +230,14 @@ pub struct HitboxFlag {
 
 impl HitboxStatsMapping {
     /// the engine fields a source box's flags give it, as `(field, value as written)`, with what a
-    /// shield takes from it where the box states that
+    /// shield takes from it and how long it buries a foe where the box states those
     pub fn flag_fields(&self, raw: &std::collections::BTreeMap<String, f64>) -> Vec<(String, String)> {
         self.flags.iter()
             .filter(|f| raw.get(f.ssf2_key.as_str()).is_some_and(|v| (*v != 0.0) == f.when))
             .map(|f| (f.fm_field.clone(), f.value.clone()))
             .chain(raw.get("shieldDamage").zip(raw.get("damage")).and_then(|(s, d)| Self::shield_share(*s, *d))
-                .map(|m| ("shieldDamageMultiplier".to_string(), crate::haxe_gen::fmt_num(m)))).collect()
+                .map(|m| ("shieldDamageMultiplier".to_string(), crate::haxe_gen::fmt_num(m))))
+            .chain(self.bury.iter().flat_map(|b| raw.get(b.ssf2_key.as_str()).filter(|v| **v > 0.0).map(|v| b.fields(*v)).unwrap_or_default())).collect()
     }
 
     /// what a shield takes from a hit that states it (`shieldDamage`, 0 or more), as the share of its

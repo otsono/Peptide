@@ -6529,6 +6529,10 @@ impl<'o, 'a> Writer<'o, 'a> {
                             None => format!("if (r.{k} != null && (r.{k} == true) == {}) s.{} = {};", fl.when, fl.fm_field, fl.value),
                         });
                     }
+                    if let Some(b) = hb.bury.as_ref().filter(|b| has(&b.ssf2_key) && self.o.facts.writes_box(&b.ssf2_key)) {
+                        let k = &b.ssf2_key;
+                        cases.push(format!("if (r.{k} != null) {{ s.buryType = r.{k} > 0 ? BuryType.BURY : BuryType.NONE; s.buryTimeBase = r.{k} * {}; s.buryTimeScaling = {}; }}", number(b.frames), number(b.per_damage)));
+                    }
                     let stated = self.shield_of(None);
                     // (what a shield takes, an amount there and a share of the damage here)
                     let kept = self.o.facts.writes_box("shieldDamage") && has("shieldDamage");
@@ -6762,6 +6766,15 @@ impl<'o, 'a> Writer<'o, 'a> {
                         let on = match literal(v).as_deref() { Some("true") => true, Some("false" | "0" | "null") => false, Some(n) if n.parse::<f64>().is_ok() => true, _ => return Err(format!("writes box flag {k} worked out as it runs")) };
                         if on == flag.when { set.push(format!("{}: {}", flag.fm_field, flag.value)); }
                         else if let Some(v) = &flag.otherwise { set.push(format!("{}: {v}", flag.fm_field)); }
+                        continue;
+                    }
+                    // (how long it buries a foe, or that it no longer does)
+                    if let Some(b) = hb.bury.as_ref().filter(|b| b.ssf2_key == *k) {
+                        let (v, _) = self.expr(v)?;
+                        match v.parse::<f64>() {
+                            Ok(n) => set.extend(b.fields(n).into_iter().map(|(f, v)| format!("{f}: {v}"))),
+                            Err(_) => set.push(format!("buryType: {} > 0 ? BuryType.BURY : BuryType.NONE, buryTimeBase: {} * {}, buryTimeScaling: {}", paren(&v), paren(&v), number(b.frames), number(b.per_damage))),
+                        }
                         continue;
                     }
                     // (what a shield takes, a share of the damage beside it: below)

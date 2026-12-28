@@ -39,7 +39,7 @@ fn converted_scripts_parse() {
 /// the names the engine's own script scope has: those measured in it, and the classes its published api has beside them
 pub fn engine_names() -> BTreeSet<&'static str> {
     include_str!("../../runtime/engine.names").lines().filter(|l| !l.is_empty() && !l.starts_with('#'))
-        .chain(["BlastZoneType", "CollisionBoxType", "Container", "FreezeType", "GrabbableAreaType", "MaskFilter", "ParallaxMode", "SolidColorShader", "StructureStats", "TumbleType"]).collect()
+        .chain(["BlastZoneType", "BuryType", "CollisionBoxType", "Container", "FreezeType", "GrabbableAreaType", "MaskFilter", "ParallaxMode", "SolidColorShader", "StructureStats", "TumbleType"]).collect()
 }
 
 /// a stage's code, its objects' included: one with a clip of its own code and another it moves. an

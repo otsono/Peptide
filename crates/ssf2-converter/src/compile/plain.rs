@@ -1009,8 +1009,8 @@ pub fn box_stats(script: &mut String, frames: &mut [String]) {
         for it in &items {
             let c = pair.captures(it.trim())?;
             let (k, v) = (&c[1], c[2].to_string());
-            // (one that moves what a shield takes is left to the rule that works it out)
-            if k == "shieldDamage" || k == "damage" && shields { return None }
+            // (one that buries, or moves what a shield takes, is left to the rule that works it out)
+            if hb.bury.as_ref().is_some_and(|b| b.ssf2_key == *k) || k == "shieldDamage" || k == "damage" && shields { return None }
             if k == "weightKB" { if v.parse::<f64>().is_ok_and(|n| n <= 0.0) { continue } return None }
             if crate::emit::native_fighter::BOX_RULES.contains(&k) { meta.push(format!("{k}: {v}")); }
             if let Some(f) = hb.flags.iter().find(|f| f.ssf2_key == *k) {

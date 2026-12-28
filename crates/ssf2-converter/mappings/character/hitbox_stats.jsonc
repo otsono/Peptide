@@ -69,6 +69,11 @@
     { "ssf2_key": "ignoreChargeDamage", "when": true, "fm_field": "maxChargeDamageMultiplier", "value": "1" }
   ],
 
+  // A box that buries a foe on the ground: `ssf2_key` above 0 is the frames it holds one of no damage,
+  // and each percent of the foe's damage adds 0.6 of a frame. `frames` and `per_damage` are those in
+  // this engine's frames, two to one of the source's (`buryTimeBase`, `buryTimeScaling`)
+  "bury": { "ssf2_key": "pitfall", "frames": 2, "per_damage": 1.2 },
+
   // (`shieldDamage`, an amount, is written as the engine's `shieldDamageMultiplier`, a share of the
   // damage: mappings.rs `shield_share`. the box's metadata keeps the amount, which code reads back)
   "no_counterpart": [

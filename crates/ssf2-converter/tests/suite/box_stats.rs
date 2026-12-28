@@ -36,11 +36,12 @@ pub fn boxer() -> &'static Project {
             ("a", coded("a", &[]), of(8, ", shieldDamage: 20, sdiDistance: 0")),
             ("a_forward_tilt", coded("a_forward_tilt", &["{ damage: 16 }", "{ damage: self.getDamage() }", "{ power: 50 }"]), of(8, ", shieldDamage: 20")),
             ("a_up_tilt", coded("a_up_tilt", &["{ shieldDamage: 30 }", "{ damage: 10, shieldDamage: 25 }", "{ damage: 10, shieldDamage: -1 }", "{ damage: 12 }"]), of(8, "")),
-            ("a_air_down", coded("a_air_down", &["{ damage: 16 }"]), of(8, ", shieldDamage: -1")),
+            ("a_air_down", coded("a_air_down", &["{ damage: 16 }"]), of(8, ", shieldDamage: -1, pitfall: 0")),
+            ("a_air_up", coded("a_air_up", &["{ pitfall: 20 }", "{ pitfall: 0 }", "{ pitfall: self.getDamage() }"]), of(8, ", pitfall: 30")),
             ("a_air_forward", coded("a_air_forward", &["{ sdiDistance: 0 }", "{ sdiDistance: self.getAttackBoxStat(1, \"sdiDistance\") / 2 }"]), of(8, ", sdiDistance: 3")),
             ("a_forwardsmash", smash("a_forwardsmash"), of(15, ", ignoreChargeDamage: true")),
             ("a_up", smash("a_up").coded(5, "self.updateAttackBoxStats(1, { ignoreChargeDamage: true, damage: 12 });").coded(6, "self.updateAttackBoxStats(1, { ignoreChargeDamage: false, damage: 14 });"), of(14, ", ignoreChargeDamage: false")),
-            ("a_air", coded("a_air", &["self.isOnGround() ? { damage: 10 } : { power: 30, shieldDamage: 12, sdiDistance: 0 }"]), of(0, ", shieldDamage: 20")),
+            ("a_air", coded("a_air", &["self.isOnGround() ? { damage: 10, pitfall: 25 } : { power: 30, shieldDamage: 12, sdiDistance: 0 }"]), of(0, ", shieldDamage: 20")),
         ];
         let boxer = Fighter::hero().edit(|f| {
             (f.id, f.display) = ("boxer".into(), "Boxer".into());
@@ -48,7 +49,7 @@ pub fn boxer() -> &'static Project {
             f.moves.extend(moves.iter().map(|(_, m, _)| m.clone()));
             f.attacks = moves.iter().map(|(l, _, b)| format!("{l}: {{ chargetime_max: 30, attackBoxes: {{ attackBox: {b} }} }}")).collect::<Vec<_>>().join(", ");
             f.shots = vec![Shot { name: "shot".into(), frames: 3, class: Some(("BoxerShot".into(), SHOT.into())),
-                stats: format!("width: 12, height: 12, time_max: 60, xspeed: 9, yspeed: 0, gravity: 0, attack_idle: {{ attackBoxes: {{ attackBox: {} }} }}", of(4, ", shieldDamage: 20, sdiDistance: 0")) }];
+                stats: format!("width: 12, height: 12, time_max: 60, xspeed: 9, yspeed: 0, gravity: 0, attack_idle: {{ attackBoxes: {{ attackBox: {} }} }}", of(4, ", shieldDamage: 20, sdiDistance: 0, pitfall: 15")) }];
         });
         Project::convert(&[("boxer", &boxer.package())], |_| {})
     })
@@ -107,7 +108,7 @@ fn a_write_moves_what_a_shield_takes() {
 /// a record worked out as it runs is written by the rule, run here: what it states over what the box has
 #[test]
 fn a_record_moves_what_a_shield_takes() {
-    assert_eq!(written("aerial_neutral"), ["boxWrite(self, 0, (self.isOnFloor() ? { damage: 10 } : { power: 30, shieldDamage: 12, sdiDistance: 0 }));"]);
+    assert_eq!(written("aerial_neutral"), ["boxWrite(self, 0, (self.isOnFloor() ? { damage: 10, pitfall: 25 } : { power: 30, shieldDamage: 12, sdiDistance: 0 }));"]);
     let script = boxer().text("boxer/library/scripts/Boxer/Script.hx");
     let rule: Vec<&str> = script.lines().skip_while(|l| !l.starts_with("function boxWrite(")).take_while(|l| *l != "}").collect();
     let engine = Script::new();
@@ -130,6 +131,22 @@ fn a_box_states_how_far_its_victim_moves() {
     states("Projectile/BoxerShot", "projectileIdle", "hitstopNudgeMultiplier", Some("0"));
     assert_eq!(written("aerial_forward"), ["self.updateHitboxStats(0, { hitstopNudgeMultiplier: 0 });", "self.updateHitboxStats(0, { hitstopNudgeMultiplier: self.getHitboxStats(0).hitstopNudgeMultiplier / 2 });"]);
     assert!(boxer().text("boxer/library/scripts/Boxer/Script.hx").contains("if (r.sdiDistance != null) s.hitstopNudgeMultiplier = r.sdiDistance;"));
+}
+
+/// a box that buries a foe does so for two frames here to one of the source's, and longer for each
+/// percent; one that states none, or none any more, does not
+#[test]
+fn a_box_states_how_long_it_buries() {
+    let bury = |file: &str, anim: &str| ["buryType", "buryTimeBase", "buryTimeScaling"].map(|f| declared(file, anim).get(f).cloned().unwrap_or_default());
+    assert_eq!(bury("Boxer/", "aerial_up"), ["BuryType.BURY", "60", "1.2"]);
+    assert_eq!(bury("Projectile/BoxerShot", "projectileIdle"), ["BuryType.BURY", "30", "1.2"]);
+    for none in ["aerial_down", "jab1"] { assert_eq!(bury("Boxer/", none), ["", "", ""], "{none}"); }
+    assert_eq!(written("aerial_up"), [
+        "self.updateHitboxStats(0, { buryType: BuryType.BURY, buryTimeBase: 40, buryTimeScaling: 1.2 });",
+        "self.updateHitboxStats(0, { buryType: BuryType.NONE });",
+        "self.updateHitboxStats(0, { buryType: self.getDamage() > 0 ? BuryType.BURY : BuryType.NONE, buryTimeBase: self.getDamage() * 2, buryTimeScaling: 1.2 });",
+    ]);
+    assert!(boxer().text("boxer/library/scripts/Boxer/Script.hx").contains("if (r.pitfall != null) { s.buryType = r.pitfall > 0 ? BuryType.BURY : BuryType.NONE; s.buryTimeBase = r.pitfall * 2; s.buryTimeScaling = 1.2; }"));
 }
 
 /// a smash whose box charging does not strengthen states so, and one that does not leaves it out
