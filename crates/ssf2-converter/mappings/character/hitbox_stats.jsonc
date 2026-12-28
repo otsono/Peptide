@@ -70,7 +70,7 @@
   // damage: mappings.rs `shield_share`. the box's metadata keeps the amount, which code reads back)
   "no_counterpart": [
     "camShake", "priority", "hurtSelf", "hurtSelfShield",
-    "paralysis", "sdiDistance", "shieldDamage", "shock", "effectSound",
+    "paralysis", "shieldDamage", "shock", "effectSound",
     // the engine has no armor of its own for a hit to state it goes through
     "bypassHeavyArmor", "bypassSuperArmor"
   ],
@@ -142,5 +142,8 @@
     // Both engines state how much longer a shield holds the defender for this hit; fraymakers
     // spells the middle of the name lower-case, which is the whole of the difference.
     { "fm_field": "shieldstunMultiplier", "ssf2_keys": ["shieldStunMultiplier"] },
+    // how far the one it hits can move itself while the hit holds it, over what it does by default:
+    // 0 holds it still
+    { "fm_field": "hitstopNudgeMultiplier", "ssf2_keys": ["sdiDistance"] },
   ],
 }

@@ -31,11 +31,12 @@ pub fn boxer() -> &'static Project {
             .fold(Move::new(label, writes.len() + 4).boxed("attackBox", front, 2, 5), |m, (k, w)| m.coded(k + 2, &format!("self.updateAttackBoxStats(1, {w});")))
             .coded(writes.len() + 3, "self.endAttack();");
         let moves = [
-            ("a", coded("a", &[]), of(8, ", shieldDamage: 20")),
+            ("a", coded("a", &[]), of(8, ", shieldDamage: 20, sdiDistance: 0")),
             ("a_forward_tilt", coded("a_forward_tilt", &["{ damage: 16 }", "{ damage: self.getDamage() }", "{ power: 50 }"]), of(8, ", shieldDamage: 20")),
             ("a_up_tilt", coded("a_up_tilt", &["{ shieldDamage: 30 }", "{ damage: 10, shieldDamage: 25 }", "{ damage: 10, shieldDamage: -1 }", "{ damage: 12 }"]), of(8, "")),
             ("a_air_down", coded("a_air_down", &["{ damage: 16 }"]), of(8, ", shieldDamage: -1")),
-            ("a_air", coded("a_air", &["self.isOnGround() ? { damage: 10 } : { power: 30, shieldDamage: 12 }"]), of(0, ", shieldDamage: 20")),
+            ("a_air_forward", coded("a_air_forward", &["{ sdiDistance: 0 }", "{ sdiDistance: self.getAttackBoxStat(1, \"sdiDistance\") / 2 }"]), of(8, ", sdiDistance: 3")),
+            ("a_air", coded("a_air", &["self.isOnGround() ? { damage: 10 } : { power: 30, shieldDamage: 12, sdiDistance: 0 }"]), of(0, ", shieldDamage: 20")),
         ];
         let boxer = Fighter::hero().edit(|f| {
             (f.id, f.display) = ("boxer".into(), "Boxer".into());
@@ -43,7 +44,7 @@ pub fn boxer() -> &'static Project {
             f.moves.extend(moves.iter().map(|(_, m, _)| m.clone()));
             f.attacks = moves.iter().map(|(l, _, b)| format!("{l}: {{ attackBoxes: {{ attackBox: {b} }} }}")).collect::<Vec<_>>().join(", ");
             f.shots = vec![Shot { name: "shot".into(), frames: 3, class: Some(("BoxerShot".into(), SHOT.into())),
-                stats: format!("width: 12, height: 12, time_max: 60, xspeed: 9, yspeed: 0, gravity: 0, attack_idle: {{ attackBoxes: {{ attackBox: {} }} }}", of(4, ", shieldDamage: 20")) }];
+                stats: format!("width: 12, height: 12, time_max: 60, xspeed: 9, yspeed: 0, gravity: 0, attack_idle: {{ attackBoxes: {{ attackBox: {} }} }}", of(4, ", shieldDamage: 20, sdiDistance: 0")) }];
         });
         Project::convert(&[("boxer", &boxer.package())], |_| {})
     })
@@ -102,7 +103,7 @@ fn a_write_moves_what_a_shield_takes() {
 /// a record worked out as it runs is written by the rule, run here: what it states over what the box has
 #[test]
 fn a_record_moves_what_a_shield_takes() {
-    assert_eq!(written("aerial_neutral"), ["boxWrite(self, 0, (self.isOnFloor() ? { damage: 10 } : { power: 30, shieldDamage: 12 }));"]);
+    assert_eq!(written("aerial_neutral"), ["boxWrite(self, 0, (self.isOnFloor() ? { damage: 10 } : { power: 30, shieldDamage: 12, sdiDistance: 0 }));"]);
     let script = boxer().text("boxer/library/scripts/Boxer/Script.hx");
     let rule: Vec<&str> = script.lines().skip_while(|l| !l.starts_with("function boxWrite(")).take_while(|l| *l != "}").collect();
     let engine = Script::new();
@@ -115,6 +116,16 @@ fn a_record_moves_what_a_shield_takes() {
     for (record, want) in [("{ damage: 10 }", "2"), ("{ power: 30, shieldDamage: 12 }", "1.5"), ("{ damage: 24 }", "0.5"), ("{ damage: 0 }", "1"), ("{ shieldDamage: -1 }", "1"), ("{ damage: 5 }", "1")] {
         assert_eq!(engine.run(&format!("share({record});")).unwrap().text(), want, "{record}");
     }
+}
+
+/// how far the one it hits can move itself while it is held is what the box states, none of it
+/// included, and is read back from there
+#[test]
+fn a_box_states_how_far_its_victim_moves() {
+    for (anim, want) in [("jab1", Some("0")), ("aerial_forward", Some("3")), ("tilt_forward", None)] { states("Boxer/", anim, "hitstopNudgeMultiplier", want); }
+    states("Projectile/BoxerShot", "projectileIdle", "hitstopNudgeMultiplier", Some("0"));
+    assert_eq!(written("aerial_forward"), ["self.updateHitboxStats(0, { hitstopNudgeMultiplier: 0 });", "self.updateHitboxStats(0, { hitstopNudgeMultiplier: self.getHitboxStats(0).hitstopNudgeMultiplier / 2 });"]);
+    assert!(boxer().text("boxer/library/scripts/Boxer/Script.hx").contains("if (r.sdiDistance != null) s.hitstopNudgeMultiplier = r.sdiDistance;"));
 }
 
 /// a stat written that this engine has none of is said

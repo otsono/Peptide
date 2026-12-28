@@ -169,6 +169,7 @@ measured in a match):
 | the source's | here | not carried |
 |---|---|---|
 | `shieldDamage`, 0 or more, an amount | `shieldDamageMultiplier`, that amount over the box's damage; code that writes either moves the share | the 1 a shield always loses at least; an amount on a box of no damage |
+| `sdiDistance`, how far the one hit can move itself while the hit holds it, 1 unless stated | `hitstopNudgeMultiplier`, as stated (0 holds it still) | the two engines' own distances are not compared |
 
 the scoreboard (`tools/tests/scoreboard.py`), fourteen fighters: every one
 passes all six gates and soaks clean; states off 0 but for bowser (1) and pichu (2), freeze off 0 or 1,
@@ -1120,7 +1121,7 @@ measured live afterwards, against what the source's own arithmetic says each lau
     attaches to `self`: `self.int`/
     `self.uint`→`Std.int`, `self.Number(x)`→`Std.parseFloat(Std.string(x))` (`Std` is
     in character-script scope, confirmed by a live probe). Stat fields: `hasEffect`→
-    `flinch`, `sdiDistance`→`hitstopNudgeMultiplier` (value/6, since SSF2 default is 6),
+    `flinch`, `sdiDistance`→`hitstopNudgeMultiplier` (as stated: 1 is each engine's own distance),
     `shieldDamage`→`shieldDamageMultiplier: 1` with the old value kept in a TODO.
   - **method calls, `no_equivalent` (57), commented out.** item system (`getItem`,
     `getItems`, `getItemStat`, `tossItem`, `toToss`, `removeItem`,

@@ -464,7 +464,7 @@
     // compile errors so the modder fixes per-site): aura, burn, shock,
     // paralysis, pitfall (would need FM `element` enum), camShake,
     // chargedPriority, hasEffect, ignoreChargeDamage, meteorBounce,
-    // onlyAffectsGround, sdiDistance, shieldDamage, stackKnockback.
+    // onlyAffectsGround, shieldDamage, stackKnockback.
     // (`priority` was confirmed unnecessary and is DROPPED in regex_replacements.)
   ],
 
@@ -807,15 +807,12 @@
       "replacement": "",
       "note": "drop SSF2 pitfall:0 (no bury) — first key"
     },
-    // SSF2 hitbox `sdiDistance` (default 6) → FM `hitstopNudgeMultiplier`, scaled by
-    // the multiplier that takes 6 to the SSF2 value (value / 6). Parenthesize the
-    // captured value so a compound expression keeps `/ 6` precedence.
-    // (Rust `regex` has no lookahead, so capture greedily up to the delimiter; the
-    // trailing space inside the capture is harmless: `(1 ) / 6` is valid.)
+    // SSF2 hitbox `sdiDistance` (1 when unstated) is FM `hitstopNudgeMultiplier`: both multiply
+    // their engine's own distance.
     {
       "pattern": "sdiDistance\\s*:\\s*([^,}]+)",
-      "replacement": "hitstopNudgeMultiplier: (${1}) / 6",
-      "note": "SSF2 sdiDistance/6 → FM hitstopNudgeMultiplier"
+      "replacement": "hitstopNudgeMultiplier: ${1}",
+      "note": "SSF2 sdiDistance → FM hitstopNudgeMultiplier"
     },
     // SSF2 hitbox `shieldDamage` has no direct FM field (FM shieldDamageMultiplier is a
     // multiplier, not additive damage); set the multiplier to 1 and keep the SSF2 value
