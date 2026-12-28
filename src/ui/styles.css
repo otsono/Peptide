@@ -422,7 +422,7 @@
   .wiz-step h2{display:flex;align-items:center;gap:10px;font-size:var(--fs-title2);}
   .wiz-step p{margin:6px 0 4px;}
   .wiz-step .inrow{margin-top:14px;}
-  .look-grid{display:grid;grid-template-columns:auto 1fr;gap:12px 16px;align-items:center;margin-top:16px;} .look-grid .l-label{margin:0;font-size:var(--fs-body);font-weight:var(--w-medium);color:var(--label-2);} .look-grid .inj-scopes{justify-self:start;}
+  .look-grid{display:grid;grid-template-columns:auto 1fr;gap:12px 16px;align-items:center;margin-top:16px;} .look-grid[hidden]{display:none;} .look-grid .l-label{margin:0;font-size:var(--fs-body);font-weight:var(--w-medium);color:var(--label-2);} .look-grid .inj-scopes{justify-self:start;}
   /* multiple labeled fields on one wizard step (Game locations) */
   .wiz-field{margin-top:16px;}
   .wiz-field .inrow{margin-top:7px;}

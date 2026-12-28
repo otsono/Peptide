@@ -72,13 +72,14 @@ pub(super) fn pick_path(dir: bool, reply_fn: &str, ext: &str, start: &str, proxy
     }
 }
 
-/// Persist the setup wizard form (`{fraymakersRoot, ssf2App, outputDir,
+/// Persist the setup wizard form (`{fraymakersRoot, bootName, ssf2App, outputDir,
 /// miscSsf}`) and report back whether setup is now complete. Marks the config as
 /// `configured` so the first-run wizard doesn't reappear. The character is no
 /// longer a setup field — it's chosen at launch by picking a `.fraytools` project.
 pub(super) fn save_setup(json: &str, proxy: &EventLoopProxy<Ev>) {
     let mut cfg = crate::config::Config::load();
     if let Some(v) = json_str_field(json, "fraymakersRoot") { cfg.fraymakers_root = v; }
+    if let Some(v) = json_str_field(json, "bootName")       { cfg.boot_name = v; }
     if let Some(v) = json_str_field(json, "ssf2App")        { cfg.ssf2_app = v; }
     if let Some(v) = json_str_field(json, "outputDir")      { cfg.output_dir = v; }
     if let Some(v) = json_str_field(json, "miscSsf")        { cfg.misc_ssf = v; }
@@ -433,7 +434,7 @@ pub(super) fn js_array(items: &[String]) -> String {
 /// Try to TCP back into the running session: re-bind the last port + token and wait a few
 /// seconds for the engine to dial in again (no relaunch). Succeeds only if a Fraymakers is
 /// alive and reconnects; otherwise the page advances its reconnect flow.
-pub(super) fn reconnect_existing(writer: SharedWriter, conn: SharedConn, proxy: EventLoopProxy<Ev>, char_name: String) {
+pub(super) fn reconnect_existing(writer: SharedWriter, cleanup: SharedCleanup, conn: SharedConn, proxy: EventLoopProxy<Ev>, char_name: String) {
     let (port, token) = conn.lock().ok().map(|g| g.clone()).unwrap_or((0, String::new()));
     if port == 0 {
         let _ = proxy.send_event(Ev::Js("window.onReconnectFailed && onReconnectFailed(\"no_session\")".into()));
@@ -443,7 +444,7 @@ pub(super) fn reconnect_existing(writer: SharedWriter, conn: SharedConn, proxy: 
         Some((reader, w)) => {
             if let Ok(mut g) = writer.lock() { *g = Some(w); }
             // reconnecting to a live match -> don't auto-spawn (the character already exists)
-            spawn_reader(reader, proxy.clone(), writer.clone(), None);
+            spawn_reader(reader, proxy.clone(), writer.clone(), cleanup, None);
             let _ = proxy.send_event(Ev::Js(format!(
                 "window.onReconnected && onReconnected({}, {}, false)", port, js_str(&char_name))));
             let _ = proxy.send_event(Ev::Overlay(true));
@@ -523,7 +524,7 @@ pub(super) fn boot_new(writer: SharedWriter, cleanup: SharedCleanup, conn: Share
                         crate::fastboot::command(crate::fastboot::Engine::Fraymakers,
                             &crate::fastboot::BootOptions { char_name: Some(char_name.clone()), ..Default::default() })
                     } else { None };
-                    spawn_reader(reader, proxy.clone(), writer.clone(), autostart);
+                    spawn_reader(reader, proxy.clone(), writer.clone(), cleanup.clone(), autostart);
                     let _ = proxy.send_event(Ev::Js(format!(
                         "window.onReconnected && onReconnected({}, {}, {})",
                         port, js_str(&char_name), if quick { "true" } else { "false" })));

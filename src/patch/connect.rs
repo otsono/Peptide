@@ -4436,6 +4436,9 @@ pub(crate) fn connect_edit(
     let menu_ready_g = add_string_const(code, "READY\n");
     let ready_hook = if headless { onloaded_fx } else { launchscreen_fx };
     inject_ready_flag(code, ready_hook, g_ready, g_sock, out_field, write_str, flush, menu_ready_g, sock_t, out_t, str_t, enc_t)?;
+    if let Err(e) = inject_goodbye(code, g_sock, out_field, write_str, flush, sock_t, out_t, str_t, enc_t, ty::dynamic()) {
+        eprintln!("inject_goodbye: skipped ({e})");
+    }
     // FAST BOOT (deeper): filter the boot required-resources load to skip ALL public:: base
     // content (the ~10.6s of base-character renders we don't need for a 1-char training
     // match). Keeps global:: (hscript/vfx/vsmode) + private:: (common/fonts). The match's

@@ -14,6 +14,8 @@ what happens.
 
 run `peptide` with no arguments (or open the app). the first run walks you through Setup
 (where your games are installed). either game, or both, can be left out.
+on Windows, Graphics under the Fraymakers folder picks which of the game's two builds Peptide runs:
+SDL (the default) or DirectX. it shows once the folder has both, and counts from the next launch.
 
 - **home screen**: Open Project… (any `.fraytools` project, or a `.ssf`/`.swf`, opened as a
   project kept in SSF2's code), New Project… (from an official Fraymakers template), Convert

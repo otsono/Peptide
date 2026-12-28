@@ -449,7 +449,7 @@ pub fn launch() -> std::io::Result<()> {
                                        ipc_proxy.clone(), ipc_char.clone());
             let b = body.as_str();
             if b == RECONNECT {
-                thread::spawn(move || reconnect_existing(w, cn, px, ch));
+                thread::spawn(move || reconnect_existing(w, cl, cn, px, ch));
             } else if let Some(json) = b.strip_prefix(BOOT_MATCH) {
                 let json = json.to_string();
                 thread::spawn(move || boot_match(&json, w, cl, cn, px));
@@ -1017,6 +1017,21 @@ fn read_crash_log() -> Option<String> {
     Some(format!("…{}", &t[start..]))
 }
 
+/// A game that said it is quitting is given this long to be gone. One that is not by then is ended, or it would stay behind
+/// with no window, and Steam would go on showing it as running. (its process says nothing as it ends: it is looked at)
+fn see_out(cleanup: &SharedCleanup, grace: Duration) {
+    let Some(pid) = cleanup.lock().ok().and_then(|g| g.as_ref().and_then(|c| c.engine_pid())) else { return };
+    let until = std::time::Instant::now() + grace;
+    loop {
+        if let Ok(mut g) = cleanup.lock() {
+            let Some(c) = g.as_mut().filter(|c| c.engine_pid() == Some(pid)) else { return };
+            if !c.runs(pid) { return; }
+            if std::time::Instant::now() >= until { c.dispose(); return; }
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+}
+
 /// The engine's connection ended. If it left a crash log, surface the crash modal with it;
 /// otherwise treat it as a transient drop and let the page run its reconnect flow.
 fn engine_gone(proxy: &EventLoopProxy<Ev>, resdiag: &[String]) {
@@ -1052,6 +1067,7 @@ fn crash_js(log: &str, resdiag: &[String]) -> String {
 struct GuiStreamSink {
     proxy: EventLoopProxy<Ev>,
     writer: SharedWriter,
+    cleanup: SharedCleanup,
     autostart: Option<String>, // the fastboot command, taken once on the first READY
     resdiag: Vec<String>,      // breadcrumbs for the Enhanced (advanced) crash log
     injections_loaded: bool,   // this launch's injections were sent for at its first READY
@@ -1112,6 +1128,10 @@ impl crate::session::FrayStreamSink for GuiStreamSink {
         tee_overlay(raw); // mirror to the standalone overlay's tail log (SCRIPTERR/ANIM/etc.)
         let _ = self.proxy.send_event(Ev::Line(raw.to_string()));
     }
+    fn on_bye(&mut self) {
+        let cleanup = self.cleanup.clone();
+        thread::spawn(move || see_out(&cleanup, Duration::from_secs(3)));
+    }
     fn on_eof(&mut self) {
         eval_forget();
         // The engine stream ended (crash or quit). The GUI survives to show reconnect, so the
@@ -1123,9 +1143,9 @@ impl crate::session::FrayStreamSink for GuiStreamSink {
 }
 
 fn spawn_reader(reader: BufReader<TcpStream>, proxy: EventLoopProxy<Ev>,
-                writer: SharedWriter, autostart: Option<String>) {
+                writer: SharedWriter, cleanup: SharedCleanup, autostart: Option<String>) {
     thread::spawn(move || {
-        let mut sink = GuiStreamSink { proxy, writer, autostart, resdiag: Vec::new(), injections_loaded: false };
+        let mut sink = GuiStreamSink { proxy, writer, cleanup, autostart, resdiag: Vec::new(), injections_loaded: false };
         crate::session::pump_fray_stream(reader, &mut sink);
     });
 }
@@ -1342,6 +1362,43 @@ fn app_icon() -> Option<tao::window::Icon> {
     let img = image::load_from_memory(include_bytes!("../../assets/icon/peptide-256.png")).ok()?.into_rgba8();
     let (w, h) = img.dimensions();
     tao::window::Icon::from_rgba(img.into_raw(), w, h).ok()
+}
+
+#[cfg(test)]
+#[cfg(unix)]
+mod quit_tests {
+    use super::*;
+
+    /// a program that runs until it is ended or its input closes
+    fn game() -> std::process::Child {
+        std::process::Command::new("/bin/sh").args(["-c", "read line"])
+            .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).spawn().unwrap()
+    }
+
+    #[test]
+    fn a_game_that_said_it_quits_is_ended_if_it_stays_and_no_other_is() {
+        let stays = game();
+        let pid = stays.id();
+        let held: SharedCleanup = Arc::new(Mutex::new(Some(crate::ui::Cleanup::for_engine(stays))));
+        see_out(&held, Duration::ZERO);
+        assert_eq!(held.lock().unwrap().as_ref().unwrap().engine_pid(), None, "it is ended");
+        // one that goes by itself is left to
+        let mut goes = game();
+        drop(goes.stdin.take());
+        *held.lock().unwrap() = Some(crate::ui::Cleanup::for_engine(goes));
+        see_out(&held, Duration::from_secs(60));
+        assert!(held.lock().unwrap().as_ref().unwrap().engine_pid().is_some_and(|p| p != pid));
+        // and one launched while the last was still going is not the one that said it
+        let last = game();
+        let next = game();
+        let next_pid = next.id();
+        *held.lock().unwrap() = Some(crate::ui::Cleanup::for_engine(last));
+        let other = held.clone();
+        let seen = thread::spawn(move || see_out(&other, Duration::from_secs(60)));
+        *held.lock().unwrap() = Some(crate::ui::Cleanup::for_engine(next));
+        if held.lock().unwrap().as_mut().unwrap().runs(next_pid) { drop(held.lock().unwrap().take()); }
+        seen.join().unwrap();
+    }
 }
 
 #[cfg(test)]

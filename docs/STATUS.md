@@ -2660,7 +2660,12 @@ are catalogued in the two new sections above; the items here are the main conver
   - Live's controls: a tag saved in either game can be picked for the controller (Live options), and
     for the keyboard one saved in Fraymakers or the keys of another of SSF2's players. SSF2 reads the
     controller itself, as only it can tell the buttons its tags name. until it has heard one, Live's
-    standard controls stand in. tried with a controller made up in the game, never with a real one.
+    standard controls stand in. Fraymakers keeps separate tags for its SDL and DirectX builds: both are
+    offered, the other build's by its name. tried with a controller made up in the game, never with a
+    real one, and on SDL only.
+  - known issue (windows, reported): Fraymakers launched with injections is said to stay running after it
+    is closed. it closes at once on macOS with every injection on, so the cause is not known. a game that
+    says it is quitting and is still there three seconds later is ended by Peptide.
   - known issue (windows): a game that is put away as Live is left is taken out of Peptide's window
     before it is held still. held inside it, it stopped Peptide at the next change of window. written
     from the report and never run on windows.
