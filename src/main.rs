@@ -89,6 +89,7 @@ mod game_view;
 mod lens; // the page under a piece of glass, as pixels the page can bend
 mod plugins; // the plugins Peptide ships with: a Fraymakers half and an SSF2 half each
 mod native_frames;
+mod native_label;
 mod native_split;
 mod native_project; // the running game's picture inside Peptide's own window (macOS, Windows)
 #[cfg(target_os = "macos")]

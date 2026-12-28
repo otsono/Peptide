@@ -3,7 +3,7 @@
 //! importing puts that code on the animations' frames; publishing puts what changed there back
 //! into the clips, as source the package's code is compiled with (`as3c`).
 
-use anyhow::{anyhow, Context, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use serde_json::{json, Value};
 use ssf2_converter::frame_map::Shown;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -299,6 +299,48 @@ pub fn edited(dir: &Path, shown: &[Shown]) -> Result<BTreeMap<u32, String>> {
             codes.iter().find(|c| !same(c, &orig)).map(|c| (*f, c.clone()))
         })
     }).collect())
+}
+
+/// a class for an animation the import did not make, playing its frame scripts over `frames` clip frames:
+/// `text`, the class `of` another of the fighter's clips, under the name `name`, with its fields and none
+/// of its methods
+pub fn new_class(dir: &Path, entity: &str, anim: (&str, &str), frames: u32, step: u32, text: &str, of: &str, name: &str) -> Result<as3c::Source> {
+    let shown = Shown { entity: entity.into(), anim: anim.0.into(), id: anim.1.into(), class: name.into(), frames: (1..=frames).collect(), step };
+    let code = frame_code(dir, &[shown])?.0.remove(name).unwrap_or_default().code;
+    let methods: Vec<(u32, String)> = code.into_iter().map(|(f, c)| (f, c.concat())).filter(|(_, c)| !c.trim().is_empty()).collect();
+    let text = crate::native_split::renamed(text, of, name);
+    let unread = |code: &str| ssf2_converter::as3_source::UNREAD.iter().any(|m| code.contains(m));
+    if let Some((f, _)) = methods.iter().find(|(_, c)| unread(c)) { bail!("the code on its frame {f} did not read") }
+    let list = methods.iter().map(|(f, _)| (f - 1, format!("frame{f}"))).collect();
+    let made = restated(&text, name, &methods.into_iter().map(|(f, c)| (format!("frame{f}"), c)).collect::<Vec<_>>(), Some(&list))?;
+    // (a new class starts its fields itself)
+    let started = text.lines().map(str::trim).filter(|l| l.contains(" = ") && l.ends_with(';')).filter_map(|l| Some((format!("\t\t{};\n", l.split(" = ").next()?), format!("\t\t{l}\n"))));
+    Ok(as3c::Source { path: format!("{name}.as"), text: started.fold(made, |t, (bare, whole)| t.replacen(&bare, &whole, 1)) })
+}
+
+/// the fighter's own class with the code of one more frame of its timeline, as the frames of its `labels`
+/// (each on its frame, from none) have it: the same on each but for the label it names, most their own
+pub fn label_code(text: &str, class: &str, labels: &BTreeMap<u32, String>, frame: u32, label: &str) -> Result<as3c::Source> {
+    let had = frame_list(text);
+    let named = |l: &str| format!("\"{l}\"");
+    let code = |f: &u32| had.get(f).and_then(|m| method_body(text, m)).unwrap_or_default();
+    let own = labels.iter().filter(|(f, l)| code(f).contains(&named(l))).count();
+    let bodies: BTreeSet<Vec<String>> = labels.keys().map(|f| {
+        labels.values().fold(code(f), |c, l| c.replace(&named(l), "\0")).lines().map(str::trim).filter(|l| !l.is_empty()).map(String::from).collect()
+    }).collect();
+    let names = |b: &BTreeSet<Vec<String>>| b.iter().any(|b| b.iter().any(|l| l.contains('\0')));
+    if names(&bodies) && own * 2 <= labels.len() { bail!("the fighter's label frames do not name their own labels") }
+    let [body] = &bodies.into_iter().collect::<Vec<_>>()[..] else { bail!("the fighter's label frames do not all run the same code") };
+    if ssf2_converter::as3_source::UNREAD.iter().any(|m| body.iter().any(|l| l.contains(m))) { bail!("the code of the fighter's label frames did not read") }
+    let mut frames = had.clone();
+    let mut methods = Vec::new();
+    if !body.is_empty() {
+        let mut m = format!("frame{}", frame + 1);
+        while text.contains(&format!("function {m}(")) { m.push('_'); }
+        frames.insert(frame, m.clone());
+        methods.push((m, body.join("\n").replace('\0', &named(label))));
+    }
+    Ok(as3c::Source { path: format!("{class}.label.as"), text: restated(text, class, &methods, (frames != had).then_some(&frames))? })
 }
 
 /// what the project's frame scripts change in the package's clips, as source to compile in: per

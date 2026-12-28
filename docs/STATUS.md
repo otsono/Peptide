@@ -3140,9 +3140,16 @@ export"), and SSF2 Live plays that package. what is still missing:
 - a new SSF2 fighter's moves end as the port says, which is not yet checked in a match: its
   landings, skids and the like end with the move's end, and its projectile does not break on the
   ground as the template's does.
-- a frame label is written back when its animation is renamed. a label or animation added in the
-  editor has no frames of the fighter's timeline to go on and is not written yet, and code that
-  sends the fighter to a renamed label by its old name is left as it is.
+- a frame label is written back when its animation is renamed. code that sends the fighter to a
+  renamed label by its old name is left as it is.
+- an animation added to a fighter becomes a label at the end of its timeline, with a clip and a class of
+  its own (DEVELOPMENT "SSF2 new animations"). **not yet run in the game:** what is checked is that the
+  package imports again with it as it was made (made-up fighters and five moves copied on sandbag). its
+  pictures, boxes, labels and frame scripts are written, points and bodies are not. it plays only when
+  code sends the fighter to it, and its attacks need values under its name in the attack data; the export
+  says both. refused, and said: a fighter whose label frames do not all run one code (kirby), a name a
+  label has, a layer another animation is on, code that did not read or does not compile. one added to a
+  projectile, an effect or a menu entity is not written.
 - SSF2 has no assists, and SSF2 Live plays a music project as one of no fighter: a stage picks its
   own music.
 - SSF2 Live plays a fighter the game ships in that fighter's slot, and lists one it does not have

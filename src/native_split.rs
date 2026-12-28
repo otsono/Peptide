@@ -119,8 +119,8 @@ fn edits(dir: &Path, swf_bytes: &[u8], record: &Record, root: &Root, unit: &Unit
     let entities = [(root.entity.clone(), e)];
     split_up(&mut r, root, &[(copy.clone(), class.to_string())]);
     if longer != 0 { ssf2_converter::clip_length::fit(swf_bytes, &mut r.boxes, &mut r.images, &mut r.shown, &entities, Some(&root.timeline), &[copy], |c| native_frames::clip_code(dir, c))?; }
-    let mut changes = ssf2_converter::box_map::plan(&r.boxes, &entities)?.changes;
-    changes.extend(ssf2_converter::image_map::plan(&r.images, &entities, painters)?.changes);
+    let mut changes = ssf2_converter::box_map::plan(&r.boxes, &entities, &[])?.changes;
+    changes.extend(ssf2_converter::image_map::plan(&r.images, &entities, painters, &[])?.changes);
     Ok(Edits { changes, code: native_frames::edited(dir, &r.shown)?, longer })
 }
 
@@ -226,7 +226,7 @@ pub fn once(changes: Vec<Change>, entities: &[(String, Value)]) -> Vec<Change> {
 }
 
 /// the class a clip is linked to
-fn class_of(swf_bytes: &[u8], clip: u16) -> Result<Option<String>> {
+pub(crate) fn class_of(swf_bytes: &[u8], clip: u16) -> Result<Option<String>> {
     let buf = swf::decompress_swf(swf_bytes)?;
     Ok(swf::parse_swf(&buf)?.tags.iter().find_map(|t| match t { Tag::SymbolClass(l) => l.iter().find(|l| l.id == clip).map(|l| l.class_name.to_string_lossy(swf::SwfStr::encoding_for_version(buf.header.version())).replace("::", ".")), _ => None }))
 }

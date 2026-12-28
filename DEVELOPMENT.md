@@ -631,6 +631,13 @@ the home screen's corner. playing the project:
   record is turned to the copy, so the rest of the export writes to it as to any clip. the copy is linked
   to its clip's class, or, where code or length differs, to a copy of that class under a new name,
   compiled in before the frame code. what both animations put on one frame alike goes there once (`once`).
+- **SSF2 new animations** -- an animation of the fighter's that is none of its imported labels is put in
+  its package (`native_label::add`). another label whose clip's class read is the model: the new clip is
+  placed as that one is (`clip_write::add_label`: one frame more at the end of the timeline), its class
+  has that clip's fields and constructor with the new frame scripts (`native_frames::new_class`), and the
+  frame's own code is what every label frame runs, with the new name in it (`native_frames::label_code`).
+  the clip starts empty, and the layers go on it as any new layer goes on a clip (`box_map::Fresh`),
+  boxes under the names the package gives their kind.
 - **SSF2 clip lengths** -- before the boxes, pictures and frame code are compared, each clip is made
   as long as the animations showing it (`ssf2_converter::clip_length::fit`). a longer animation's
   import record is given the clip's new frames, each as the clip's last one was, so what its layers show

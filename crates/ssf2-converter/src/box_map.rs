@@ -141,7 +141,7 @@ fn matrix_of(m: &Affine) -> swf::Matrix {
 }
 
 /// `p` after `q`
-pub(crate) fn then(p: &Affine, q: &Affine) -> Affine {
+pub fn then(p: &Affine, q: &Affine) -> Affine {
     [
         p[0] * q[0] + p[2] * q[1],
         p[1] * q[0] + p[3] * q[1],
@@ -152,7 +152,7 @@ pub(crate) fn then(p: &Affine, q: &Affine) -> Affine {
     ]
 }
 
-pub(crate) fn inverse(m: &Affine) -> Option<Affine> {
+pub fn inverse(m: &Affine) -> Option<Affine> {
     let det = m[0] * m[3] - m[1] * m[2];
     if det.abs() < 1e-12 { return None }
     let (a, b, c, d) = (m[3] / det, -m[1] / det, -m[2] / det, m[0] / det);
@@ -312,6 +312,11 @@ pub enum Change {
     Point { clip: u16, depth: u16, from: u16, to: u16, frame: Option<u16> },
 }
 
+/// an animation the import did not make, on a clip made for it (`clip_write::add_label`): the clip's
+/// frames, the editor's to each, and the editor's space to the clip's
+#[derive(Debug, Clone)]
+pub struct Fresh { pub entity: String, pub anim: String, pub clip: u16, pub frames: usize, pub step: usize, pub space: Affine }
+
 impl Change {
     /// the same but for what rounding leaves between two editor spaces, and the layer a new placement is for
     pub fn alike(&self, o: &Change) -> bool {
@@ -362,6 +367,9 @@ pub struct Plan {
 }
 
 /// from a clip's space to the editor's: the clip's placement, the shift, the mirror
+/// the editor's space to the clip's, on the layer's animation
+pub fn clip_space(k: &Kept) -> Option<Affine> { inverse(&to_editor(&k.read.clip_at, k.read.shift, k.flip)) }
+
 fn to_editor(clip_at: &Affine, shift: [f64; 2], flip: bool) -> Affine {
     let shifted = then(&[1.0, 0.0, 0.0, 1.0, shift[0], shift[1]], clip_at);
     if flip { then(&[-1.0, 0.0, 0.0, 1.0, 0.0, 0.0], &shifted) } else { shifted }
@@ -381,7 +389,7 @@ fn shape_frame(k: &Kept, to_ed: &Affine) -> Option<Affine> {
 /// each box of the project that differs from how it was imported, frame by frame, as the changes
 /// to the placements it goes back to. of two that go back to one placement on one frame and differ, the
 /// first is written and the second said.
-pub fn plan(kept: &[Kept], entities: &[(String, Value)]) -> Result<Plan> {
+pub fn plan(kept: &[Kept], entities: &[(String, Value)], fresh: &[Fresh]) -> Result<Plan> {
     let mut plan = Plan::default();
     let mut at: BTreeMap<(u16, u16, u16), (Change, String)> = BTreeMap::new();
     let mut put = |key: (u16, u16, u16), want: Option<Affine>, by: &str, plan: &mut Plan| {
@@ -455,34 +463,56 @@ pub fn plan(kept: &[Kept], entities: &[(String, Value)]) -> Result<Plan> {
     // layers the import did not make: placed as a new instance named the way the package names
     // that kind, on the clip the animation shows
     let known: BTreeSet<(&str, &str)> = kept.iter().map(|k| (k.entity.as_str(), k.read.layer.as_str())).collect();
+    let mut named: BTreeSet<(u16, String)> = BTreeSet::new();
     for (path, e) in &ents {
-        for (id, l) in &e.layers {
-            if l["type"] != "COLLISION_BOX" || known.contains(&(*path, *id)) { continue }
+        // (in the order its animations stack them, which is the order boxes of one kind are named in)
+        let mut on: Vec<&str> = e.json["animations"].as_array().into_iter().flatten().flat_map(|a| a["layers"].as_array().into_iter().flatten()).filter_map(Value::as_str).collect();
+        on.extend(e.layers.keys().filter(|id| !on.contains(id)).copied().collect::<BTreeSet<_>>());
+        let mut seen = BTreeSet::new();
+        for (id, l) in on.into_iter().filter(|id| seen.insert(*id)).filter_map(|id| Some((id, e.layers.get(id)?))) {
+            if l["type"] != "COLLISION_BOX" || known.contains(&(*path, id)) { continue }
             let line = e.timeline(id);
             if line.iter().all(Option::is_none) { continue }
             let kind = e.kind_of(id);
             let anims = e.anims_of(id);
             let label = format!("{path} {} {}", anims.first().map(String::as_str).unwrap_or(""), l["name"].as_str().unwrap_or(id));
-            // the animation's clip, from a layer the import made on it
-            let Some(host) = kept.iter().find(|k| k.entity == *path && !k.read.frames.is_empty() && k.anims.iter().any(|a| anims.contains(a))) else {
+            // the clip made for it, or the animation's, from a layer the import made on it
+            let own = fresh.iter().find(|f| f.entity == *path && anims.contains(&f.anim));
+            let host = kept.iter().find(|k| k.entity == *path && !k.read.frames.is_empty() && k.anims.iter().any(|a| anims.contains(a)));
+            if own.is_none() && host.is_none() {
                 plan.not_written.push(format!("{label}: a box layer on an animation with no box of the package"));
                 continue
-            };
+            }
+            let clip = own.map(|f| f.clip).or(host.map(|h| h.read.clip));
             // the kind's name and shape, from a box of that kind the package has (on this clip first)
             let Some(like) = kept.iter().filter(|k| k.kind == kind && k.read.frames.iter().any(|f| f.placed.is_some()))
-                .min_by_key(|k| (k.read.clip != host.read.clip, k.entity != *path)) else {
+                .min_by_key(|k| (Some(k.read.clip) != clip, k.entity != *path)) else {
                 plan.not_written.push(format!("{label}: the package has no box of this kind to name and shape a new one after"));
                 continue
             };
             let like_ed = to_editor(&like.read.clip_at, like.read.shift, like.flip);
             let Some((shape, unit_back)) = like.read.frames.iter().find_map(|f| f.placed.map(|p| p.shape)).zip(shape_frame(like, &like_ed).and_then(|u| inverse(&u))) else { continue };
-            let name = fresh_name(&like.read.name, kept.iter().filter(|k| k.read.clip == host.read.clip).map(|k| k.read.name.as_str()));
-            let to_ed = to_editor(&host.read.clip_at, host.read.shift, host.flip);
-            let Some(back) = inverse(&to_ed) else { continue };
+            let (clip, step, back, frames, name) = match (own, host) {
+                // (a clip of its own takes the names the package gives this kind, the most used first)
+                (Some(f), _) => {
+                    let mut uses: BTreeMap<&str, usize> = BTreeMap::new();
+                    for k in kept.iter().filter(|k| k.entity == *path && k.kind == kind && k.read.frames.iter().any(|f| f.placed.is_some())) { *uses.entry(&k.read.name).or_default() += 1; }
+                    let mut names: Vec<(&str, usize)> = uses.into_iter().collect();
+                    names.sort_by_key(|n| std::cmp::Reverse(n.1));
+                    let taken = |n: &str| named.contains(&(f.clip, n.to_string()));
+                    let name = names.iter().map(|n| n.0).find(|n| !taken(n)).map(String::from).unwrap_or_else(|| fresh_name(&like.read.name, named.iter().filter(|n| n.0 == f.clip).map(|n| n.1.as_str())));
+                    named.insert((f.clip, name.clone()));
+                    (f.clip, f.step, Some(f.space), (0..f.frames as u16).collect::<Vec<_>>(), name)
+                }
+                (None, Some(host)) => (host.read.clip, host.step as usize, inverse(&to_editor(&host.read.clip_at, host.read.shift, host.flip)), host.read.frames.iter().map(|f| f.frame).collect(),
+                    fresh_name(&like.read.name, kept.iter().filter(|k| k.read.clip == host.read.clip).map(|k| k.read.name.as_str()))),
+                (None, None) => continue,
+            };
+            let Some(back) = back else { continue };
             let mut added = 0;
-            for (i, f) in host.read.frames.iter().enumerate() {
-                let Some(n) = line.get(i * host.step as usize).copied().flatten() else { continue };
-                plan.changes.push(Change::Add { clip: host.read.clip, chain: id.to_string(), frame: f.frame, shape, name: name.clone(), matrix: then(&back, &then(&frame_of(&n), &unit_back)) });
+            for (i, frame) in frames.into_iter().enumerate() {
+                let Some(n) = line.get(i * step).copied().flatten() else { continue };
+                plan.changes.push(Change::Add { clip, chain: id.to_string(), frame, shape, name: name.clone(), matrix: then(&back, &then(&frame_of(&n), &unit_back)) });
                 added += 1;
             }
             if added > 0 { plan.written.push(format!("{label}: added as {name}, {added} frame(s)")); }
@@ -876,7 +906,7 @@ fn rewrite(tags: &[&swf::Tag], raw: &[u8], inner: &[(usize, usize)], changes: &[
                     let place = || { let mut p = plain_place(swf::PlaceObjectAction::Place(*shape), fin(frame, *d), *m, name_at.get(name).copied().filter(|_| !name.is_empty())); (p.clip_depth, p.color_transform) = (clip, look); p };
                     let faded = has_look.get(d).copied().unwrap_or(plain) != look.unwrap_or(plain);
                     match added.get(d) {
-                        Some(now) if now.1 != clip => {
+                        Some(now) if now.1 != clip || placed_as.get(d).is_some_and(|p| p.0 != *shape) => {
                             out.extend(encode(&swf::Tag::RemoveObject(swf::RemoveObject { depth: fin(frame, *d), character_id: None }))?);
                             out.extend(encode(&swf::Tag::PlaceObject(Box::new(place())))?);
                         }
@@ -990,7 +1020,7 @@ mod tests {
         wide[2] *= 2.0;
         wide[5] *= 2.0;
         let new = [0.0, 0.0, 6.0, 6.0, 0.0, 3.0, 3.0];
-        let p = plan(&[k.clone()], &[("e".into(), entity(&[Some(wide), None, Some(new)]))]).unwrap();
+        let p = plan(&[k.clone()], &[("e".into(), entity(&[Some(wide), None, Some(new)]))], &[]).unwrap();
         assert_eq!(p.changes.len(), 3, "{:?}", p.changes);
         let Change::Move { frame: 0, depth: 3, matrix, .. } = &p.changes[0] else { panic!("{:?}", p.changes[0]) };
         assert!(close(&{ let r = rect(&then(&to_ed, matrix)); [r[0], r[1], r[2], r[3], 0.0, 0.0] }, &[wide[0], wide[1], wide[2], wide[3], 0.0, 0.0]));
@@ -1001,7 +1031,7 @@ mod tests {
         let unit = shape_frame(&k, &to_ed).unwrap();
         assert!(close(&then(&then(&to_ed, matrix), &unit), &frame_of(&new)));
         // untouched, nothing to write
-        assert!(plan(&[k], &[("e".into(), entity(&[Some(was), Some(was), None]))]).unwrap().changes.is_empty());
+        assert!(plan(&[k], &[("e".into(), entity(&[Some(was), Some(was), None]))], &[]).unwrap().changes.is_empty());
     }
 
     /// an animation of one layer (`L`) with these keyframes: length, box x, and its tween if it has one
@@ -1025,7 +1055,7 @@ mod tests {
     #[test]
     fn a_tweened_box_is_written_where_the_editor_shows_it_on_each_frame() {
         let xs = |e: Value| -> Vec<(u16, f64)> {
-            let p = plan(&[still(5)], &[("e".into(), e)]).unwrap();
+            let p = plan(&[still(5)], &[("e".into(), e)], &[]).unwrap();
             assert!(p.not_written.is_empty(), "{:?}", p.not_written);
             p.changes.iter().map(|c| match c { Change::Move { frame, matrix, .. } => (*frame, (matrix[4] * 1000.0).round() / 1000.0), c => panic!("{c:?}") }).collect()
         };
@@ -1039,7 +1069,7 @@ mod tests {
 
     #[test]
     fn an_animation_cut_short_or_taken_out_leaves_the_rest_of_its_clip_and_says_so() {
-        let run = |e: Value| plan(&[still(4)], &[("e".into(), e)]).unwrap();
+        let run = |e: Value| plan(&[still(4)], &[("e".into(), e)], &[]).unwrap();
         let p = run(tweening(&[(2, 0.0, None)]));
         assert!(p.changes.is_empty() && p.not_written.len() == 1 && p.not_written[0].contains("now 2 frame(s)"), "{p:?}");
         // the animation runs on without this layer: its boxes go
@@ -1075,7 +1105,7 @@ mod tests {
         let read = LayerRead { layer: "L".into(), name: "customBox".into(), occurrence: 0, clip: 1, clip_at: PLAIN, shift: [0.0; 2], frames: vec![FrameRead { frame: 0, placed: Some(placed) }] };
         let k = Kept { entity: "e".into(), kind: "CUSTOM_BOX_A".into(), anims: vec!["a".into()], flip: false, step: 1, read, was: vec![Some(was)] };
         let now = [3.0, 4.0, 20.0, 6.0, 75.0, 10.0, 3.0];
-        let p = plan(&[k], &[("e".into(), entity(&[Some(now)]))]).unwrap();
+        let p = plan(&[k], &[("e".into(), entity(&[Some(now)]))], &[]).unwrap();
         let Change::Move { matrix, .. } = &p.changes[0] else { panic!() };
         assert!(close(matrix, &frame_of(&now)), "{matrix:?}");
     }
@@ -1088,7 +1118,7 @@ mod tests {
         let k = |l: &str| Kept { entity: l.into(), kind: "HIT_BOX".into(), anims: vec!["a".into()], flip: false, step: 1, read: read("L"), was: vec![Some(was)] };
         let moved = |x: f64| { let mut b = was; b[0] = x; entity(&[Some(b)]) };
         for (second, said) in [(2.0, 1), (1.0, 0)] {
-            let p = plan(&[k("e1"), k("e2")], &[("e1".into(), moved(1.0)), ("e2".into(), moved(second))]).unwrap();
+            let p = plan(&[k("e1"), k("e2")], &[("e1".into(), moved(1.0)), ("e2".into(), moved(second))], &[]).unwrap();
             assert!(matches!(&p.changes[..], [Change::Move { matrix, .. }] if matrix[4] == 1.0) && p.not_written.len() == said, "{:?} {:?}", p.changes, p.not_written);
         }
     }
