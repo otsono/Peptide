@@ -632,7 +632,8 @@ the home screen's corner. playing the project:
   to its clip's class, or, where code or length differs, to a copy of that class under a new name,
   compiled in before the frame code. what both animations put on one frame alike goes there once (`once`).
 - **SSF2 new animations** -- an animation of the fighter's that is none of its imported labels is put in
-  its package (`native_label::add`). another label whose clip's class read is the model: the new clip is
+  its package (`native_label::add`). another label whose clip's class read, its constructor calling
+  no method of the class but the frames it lists, is the model: the new clip is
   placed as that one is (`clip_write::add_label`: one frame more at the end of the timeline), its class
   has that clip's fields and constructor with the new frame scripts (`native_frames::new_class`), and the
   frame's own code is what every label frame runs, with the new name in it (`native_frames::label_code`).

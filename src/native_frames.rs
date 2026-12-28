@@ -343,6 +343,14 @@ pub fn label_code(text: &str, class: &str, labels: &BTreeMap<u32, String>, frame
     Ok(as3c::Source { path: format!("{class}.label.as"), text: restated(text, class, &methods, (frames != had).then_some(&frames))? })
 }
 
+/// a class whose constructor lists `frames` beside its own, where it leaves any out
+pub fn listing(text: &str, class: &str, frames: &BTreeMap<u32, String>) -> Result<Option<as3c::Source>> {
+    let had = frame_list(text);
+    let all: BTreeMap<u32, String> = frames.iter().chain(&had).map(|(f, m)| (*f, m.clone())).collect();
+    if all == had { return Ok(None) }
+    Ok(Some(as3c::Source { path: format!("{class}.label.as"), text: restated(text, class, &[], Some(&all))? }))
+}
+
 /// what the project's frame scripts change in the package's clips, as source to compile in: per
 /// clip, the methods its changed frames run (and its constructor, where frames gained or lost code).
 /// `lengths` are the classes whose clips changed length, their frames before and now, and `copies` the

@@ -2171,17 +2171,18 @@ pub fn for_ssf2(project: &Path) -> Result<Ssf2Package> {
     let copied = apart.classes.iter().map(|(name, of)| (name.clone(), of.clone())).collect::<Vec<_>>();
     let (frames_of_copies, frames): (Vec<_>, Vec<_>) = frames.into_iter().partition(|s| apart.classes.keys().any(|c| s.path == format!("{c}.frames.as")));
     for (n, sources) in [sources, Vec::new(), frames, frames_of_copies].into_iter().enumerate() {
-        // (a class copied for a clip of its own, as the project's code leaves it)
-        let sources = if n == 1 && !copied.is_empty() {
+        // (a class copied for a clip of its own, and the new labels' frames in the fighter's class, as the project's code leaves them)
+        let sources = if n == 1 && !(copied.is_empty() && added.code.1.is_empty()) {
             let texts = crate::native_frames::class_texts(&swf)?;
-            copied.iter().filter_map(|(name, of)| Some(as3c::Source { path: format!("{name}.as"), text: crate::native_split::renamed(texts.get(of)?, of, name) })).collect()
+            let labels = texts.get(&added.code.0).map(|t| crate::native_frames::listing(t, &added.code.0, &added.code.1)).transpose()?.flatten();
+            copied.iter().filter_map(|(name, of)| Some(as3c::Source { path: format!("{name}.as"), text: crate::native_split::renamed(texts.get(of)?, of, name) })).chain(labels).collect()
         } else { sources };
         if sources.is_empty() { continue }
         let sources = &sources;
         let (next, changed) = as3c::into_package(&swf, sources).context("compiling the project's ActionScript into the package")?;
         swf = next;
         for m in changed.replaced.iter().chain(&changed.added) {
-            if !taken.insert(m.clone()) { media.not_written.push(format!("{m}: changed in its script and on its animation, and the animation's is the one used")); }
+            if !taken.insert(m.clone()) && n != 1 { media.not_written.push(format!("{m}: changed in its script and on its animation, and the animation's is the one used")); }
         }
         code.extend(changed.replaced.iter().map(|m| format!("replaced {m}")));
         code.extend(changed.added.iter().map(|m| format!("added {m}")));
@@ -2989,6 +2990,71 @@ pub(crate) mod tests {
             assert_eq!(counts(&std::fs::read(&built.path).unwrap()), counts(package));
         }
     }
+
+    fn main_clip(parts: &Parts) -> usize { parts.clips.iter().position(|c| c.class.as_deref() == Some("hero_fighter")).unwrap() }
+
+    /// the package's classes as source
+    fn texts(built: &Ssf2Package) -> std::collections::HashMap<String, String> { crate::native_frames::class_texts(&swf_of(&std::fs::read(&built.path).unwrap())).unwrap() }
+
+    /// a new animation goes by the clip its animations show, whatever else the fighter's timeline has
+    #[test]
+    fn a_new_animation_goes_by_the_clip_the_others_show() {
+        // (a named clip under every label's)
+        let under = test_content::fighters_with(&[Fighter::hero()], |parts, _| {
+            let main = main_clip(parts);
+            for f in &mut parts.clips[main].frames { f.insert(0, placed(1, 0, 0.0, 0.0, "aura")); }
+        });
+        let mine = Imported::new("hero", under, &[]).copy("under");
+        let mut e = mine.json(MAIN);
+        again(&mut e, "a_down", "spin");
+        mine.put(MAIN, e.to_string());
+        let built = for_ssf2(&mine.project).unwrap();
+        assert!(built.not_written().is_empty(), "{:?}", built.not_written());
+        plays_as(&mine, &built);
+        // a class whose constructor calls a method of its own is not one to go by: the new class would not have it
+        let calls = test_content::fighters_with(&[Fighter::hero()], |_, src| for s in src.iter_mut().filter(|s| s.text.contains("package hero_fla")) {
+            s.text = s.text.replacen("super();", "super();\n\t\t\tsetUp();", 1);
+            let end = s.text.rfind("\t}\n}").unwrap();
+            s.text.insert_str(end, "\n\t\tinternal function setUp():* {\n\t\t\tthis.alpha = 1;\n\t\t}\n");
+        });
+        let mine = Imported::new("hero", calls, &[]).copy("calls");
+        let mut e = mine.json(MAIN);
+        again(&mut e, "a_down", "spin");
+        mine.put(MAIN, e.to_string());
+        let built = for_ssf2(&mine.project).unwrap();
+        assert!(!texts(&built).contains_key("hero_fla.Spin_1") && built.not_written().iter().any(|n| n.contains("no animation of the fighter has a clip whose code read")), "{:?}", built.not_written());
+        // an imported animation's layers on one that is not it: said, and nothing put in
+        let mine = moves().copy("moved");
+        let mut e = mine.json(MAIN);
+        let a = e["animations"].as_array_mut().unwrap().iter_mut().find(|a| a["name"] == "a_down").unwrap();
+        (a["$id"], a["name"]) = (json!("other"), json!("spin"));
+        mine.put(MAIN, e.to_string());
+        let built = for_ssf2(&mine.project).unwrap();
+        assert!(built.not_written().iter().any(|n| n.contains("spin: a new animation, not put in the package: which has a layer of one taken out")), "{:?}", built.not_written());
+        assert_eq!(counts(&std::fs::read(&built.path).unwrap()), counts(&moves().package));
+    }
+
+    /// the fighter's own constructor edited beside a new animation: the new label's frame still runs its code
+    #[test]
+    fn a_new_animations_label_runs_beside_an_edited_constructor() {
+        let mine = moves().copy("constructor");
+        let mut files = Vec::new();
+        files_under(&mine.dir.join("library/scripts"), &mut files);
+        let main = files.iter().find(|f| f.extension().is_some_and(|e| e == "as") && std::fs::read_to_string(f).unwrap().contains("class hero_fighter")).unwrap();
+        std::fs::write(main, std::fs::read_to_string(main).unwrap().replacen("super();", "super();\n\t\t\tthis.alpha = 1;", 1)).unwrap();
+        let mut e = mine.json(MAIN);
+        again(&mut e, "a_down", "spin");
+        mine.put(MAIN, e.to_string());
+        let built = for_ssf2(&mine.project).unwrap();
+        assert!(built.not_written().is_empty(), "{:?}", built.not_written());
+        let text = &texts(&built)["hero_fighter"];
+        let (frame, method) = crate::native_frames::frame_list(text).pop_last().unwrap();
+        assert_eq!(frame as usize + 1, moves_timeline(&built));
+        assert!(text.contains("alpha = 1") && text[crate::native_frames::method_span(text, &method).unwrap().2].contains("\"spin\""), "{text}");
+    }
+
+    /// how many frames the fighter's timeline has
+    fn moves_timeline(built: &Ssf2Package) -> usize { clip_in(built, "hero_fighter").1 }
 
     /// a clip put in another's place with no place of its own stands where that one did
     #[test]

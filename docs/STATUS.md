@@ -3148,8 +3148,8 @@ export"), and SSF2 Live plays that package. what is still missing:
   pictures, boxes, labels and frame scripts are written, points and bodies are not. it plays only when
   code sends the fighter to it, and its attacks need values under its name in the attack data; the export
   says both. refused, and said: a fighter whose label frames do not all run one code (kirby), a name a
-  label has, a layer another animation is on, code that did not read or does not compile. one added to a
-  projectile, an effect or a menu entity is not written.
+  label has, a layer another animation is or was on, code that did not read or does not compile. one added to a
+  projectile, an effect, a menu entity or the second fighter of a package is not written.
 - SSF2 has no assists, and SSF2 Live plays a music project as one of no fighter: a stage picks its
   own music.
 - SSF2 Live plays a fighter the game ships in that fighter's slot, and lists one it does not have
